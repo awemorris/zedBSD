@@ -720,6 +720,12 @@ decompress_upsample(
 		other = row - 1U;
 	far = plane->samples + (size_t)other * plane->stride;
 
+	/* The same size is the row as it is. */
+	if (ratio_h == 1 && ratio_v == 1) {
+		memcpy(out, near, cinfo->output_width);
+		return;
+	}
+
 	/* Decide by the method. */
 	switch (method) {
 	case ZJPEG_EXPAND_TRIANGLE_H:

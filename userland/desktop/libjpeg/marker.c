@@ -46,11 +46,10 @@
 #define JPEG_ADOBE_HEAD		12
 
 /*
- * The natural (row by row) position of each coefficient in zigzag order,
- * followed by 16 extra entries so that a corrupt run past 63 stays in the
- * block.  The table is constant for the life of the program.
+ * The natural (row by row) position of each coefficient in zigzag order.
+ * The table is constant for the life of the program.
  */
-const int jpeg_compat_natural_order[DCTSIZE2 + 16] = {
+const int jpeg_compat_natural_order[DCTSIZE2] = {
 	0, 1, 8, 16, 9, 2, 3, 10,
 	17, 24, 32, 25, 18, 11, 4, 5,
 	12, 19, 26, 33, 40, 48, 41, 34,
@@ -58,9 +57,7 @@ const int jpeg_compat_natural_order[DCTSIZE2 + 16] = {
 	35, 42, 49, 56, 57, 50, 43, 36,
 	29, 22, 15, 23, 30, 37, 44, 51,
 	58, 59, 52, 45, 38, 31, 39, 46,
-	53, 60, 61, 54, 47, 55, 62, 63,
-	63, 63, 63, 63, 63, 63, 63, 63,
-	63, 63, 63, 63, 63, 63, 63, 63
+	53, 60, 61, 54, 47, 55, 62, 63
 };
 
 static void jpeg_compat_refill(j_decompress_ptr cinfo);
@@ -74,6 +71,7 @@ static void jpeg_compat_check_progression(j_decompress_ptr cinfo, int approximat
 static void jpeg_compat_check_history(j_decompress_ptr cinfo);
 static void jpeg_compat_read_dqt(j_decompress_ptr cinfo);
 static void jpeg_compat_read_dht(j_decompress_ptr cinfo);
+static void jpeg_compat_read_dac(j_decompress_ptr cinfo);
 static void jpeg_compat_read_dri(j_decompress_ptr cinfo);
 static void jpeg_compat_read_other(j_decompress_ptr cinfo, int marker);
 static int jpeg_compat_saved_kind(int marker);
@@ -187,9 +185,7 @@ jpeg_compat_read_markers(
 			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_ARITHMETIC);
 			break;
 		case JPEG_DAC:
-			/* The arithmetic conditioning says nothing about a Huffman file. */
-			length = jpeg_compat_segment_length(cinfo);
-			jpeg_compat_skip_segment(cinfo, length);
+			jpeg_compat_read_dac(cinfo);
 			break;
 		case JPEG_DHT:
 			jpeg_compat_read_dht(cinfo);
@@ -447,10 +443,6 @@ jpeg_compat_read_scan(
 		component = &master->components[found];
 		component->dc_tbl_no = tables >> 4;
 		component->ac_tbl_no = tables & 15;
-		if (component->dc_tbl_no >= NUM_HUFF_TBLS)
-			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_HUFFMAN_INDEX, component->dc_tbl_no, 0);
-		if (component->ac_tbl_no >= NUM_HUFF_TBLS)
-			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_HUFFMAN_INDEX, component->ac_tbl_no, 0);
 		master->scan_components[index] = found;
 		blocks += component->h_samp_factor * component->v_samp_factor;
 	}
@@ -619,14 +611,13 @@ jpeg_compat_read_dqt(
 	}
 }
 
-/* Reads DHT: Huffman tables (their code counts and values), made ready for decoding. */
+/* Reads DHT: Huffman tables (their code counts and values), checked when a scan uses them. */
 static void
 jpeg_compat_read_dht(
 	j_decompress_ptr cinfo)
 {
 	struct jpeg_decomp_master *master;
 	JHUFF_TBL *table;
-	struct jpeg_huffman *huffman;
 	unsigned length;
 	unsigned total;
 	int value;
@@ -647,11 +638,8 @@ jpeg_compat_read_dht(
 		if (length < 17U)
 			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SEGMENT_LENGTH);
 		table = &master->dc_tables[number];
-		huffman = &master->dc[number];
-		if ((value >> 4) == 1) {
+		if ((value >> 4) == 1)
 			table = &master->ac_tables[number];
-			huffman = &master->ac[number];
-		}
 
 		/* The count of codes of each length, then the values. */
 		table->bits[0] = 0;
@@ -670,9 +658,8 @@ jpeg_compat_read_dht(
 		for (index = 0; index < (int)total; index++)
 			table->huffval[index] = (UINT8)jpeg_compat_read_byte(cinfo);
 
-		/* The table, ready for decoding. */
+		/* The table is known. */
 		table->sent_table = TRUE;
-		jpeg_compat_build_huffman(cinfo, table, huffman);
 		if ((value >> 4) == 1) {
 			cinfo->ac_huff_tbl_ptrs[number] = table;
 		} else {
@@ -681,6 +668,36 @@ jpeg_compat_read_dht(
 
 		/* The next table of the segment. */
 		length -= 17U + total;
+	}
+}
+
+/*
+ * Reads DAC, the conditioning of arithmetic coding.  A Huffman file does
+ * not use it, but its contents must be the format's (T.81 B.2.4.3): pairs
+ * of a table (the class in the high four bits, DC 0 or AC 1) and a value,
+ * which for a DC table holds the two bounds, the lower one not above the
+ * upper.
+ */
+static void
+jpeg_compat_read_dac(
+	j_decompress_ptr cinfo)
+{
+	unsigned length;
+	int table;
+	int value;
+
+	/* Whole pairs only. */
+	length = jpeg_compat_segment_length(cinfo);
+	if (length % 2U != 0)
+		jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SEGMENT_LENGTH);
+
+	/* Each pair: a table that exists, and bounds in order. */
+	while (length > 0) {
+		table = jpeg_compat_read_byte(cinfo);
+		value = jpeg_compat_read_byte(cinfo);
+		if (table > 0x1F || (table < 0x10 && (value & 15) > (value >> 4)))
+			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SEGMENT_LENGTH);
+		length -= 2U;
 	}
 }
 

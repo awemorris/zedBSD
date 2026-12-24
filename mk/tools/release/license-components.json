@@ -128,7 +128,6 @@
     "/usr/share/licenses/libjpeg/NOTICE"
    ],
    "paths": [
-    "userland/desktop/libjpeg/idct.c",
     "userland/desktop/libjpeg/huffman.c",
     "userland/desktop/libjpeg/decompress.c",
     "userland/desktop/libjpeg/error.c"

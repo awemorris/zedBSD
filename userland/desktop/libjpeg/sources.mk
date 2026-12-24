@@ -11,4 +11,8 @@ LIBJPEG_SOURCES := userland/desktop/libjpeg/error.c \
 	userland/desktop/libjpeg/parts/chroma_expand.c \
 	userland/desktop/libjpeg/parts/color_convert.c \
 	userland/desktop/libjpeg/parts/notice.c \
-	userland/desktop/libjpeg/parts/stream_rules.c
+	userland/desktop/libjpeg/parts/stream_rules.c \
+	userland/desktop/libjpeg/parts/code_table.c \
+	userland/desktop/libjpeg/parts/entropy_scan.c \
+	userland/desktop/libjpeg/parts/error_manager.c \
+	userland/desktop/libjpeg/parts/byte_source.c

@@ -8,9 +8,10 @@
 /*
  * libjpeg's private declarations: the decoder's state behind
  * cinfo->master and the functions the files share.  The rules of the
- * format that need no decoder state are in parts/: the inverse DCT, the
- * AC scans of a progressive image, upsampling, colour conversion, the
- * messages and the markers.
+ * format that need no decoder state are in parts/: the Huffman tables,
+ * the entropy-coded data, the inverse DCT, the AC scans of a progressive
+ * image, upsampling, colour conversion, the messages and the default
+ * error manager, the data sources and the markers.
  *
  * The decoder reads the whole image when jpeg_start_decompress is called:
  * each component's blocks go through the inverse DCT into a plane of
@@ -29,6 +30,9 @@
 #include <jpeglib.h>
 
 #include "parts/band_scan.h"
+#include "parts/byte_source.h"
+#include "parts/code_table.h"
+#include "parts/entropy_scan.h"
 #include "parts/notice.h"
 
 #include <stdint.h>
@@ -44,25 +48,8 @@
 /* The markers jpeg_save_markers can keep: APP0 to APP15, then COM. */
 #define JPEG_SAVED_KINDS	17
 
-/* The bits of the fast Huffman lookup. */
-#define JPEG_FAST_BITS		9
-
 /* The largest image decoded, in samples of all its planes. */
 #define JPEG_SAMPLES_MAX	((size_t)1024U * 1024U * 1024U)
-
-/*
- * A Huffman table ready for decoding: a lookup of the first
- * JPEG_FAST_BITS bits (the code's length above the value, or 0 for a
- * longer code), and, per length, the largest code and the offset of its
- * values.
- */
-struct jpeg_huffman {
-	int defined;
-	uint16_t fast[1U << JPEG_FAST_BITS];
-	int32_t maxcode[18];
-	int32_t valoffset[18];
-	uint8_t values[256];
-};
 
 /*
  * One component's decoded samples: the plane (stride bytes a row,
@@ -103,19 +90,28 @@ struct jpeg_pool_block {
 };
 
 /*
- * The decoder's state (cinfo->master): the pools, the tables, the frame
- * and its planes, the scan being read and its bits, and the output rows.
+ * The decoder's state (cinfo->master): the pools, the source, the tables,
+ * the frame and its planes, the scan being read and its data, and the
+ * output rows.
  */
 struct jpeg_decomp_master {
 	/* The allocations of each pool. */
 	struct jpeg_pool_block *pools[JPOOL_NUMPOOLS];
 
-	/* The tables as the file gave them, and the Huffman tables ready for decoding. */
+	/* The library's own data source once jpeg_stdio_src or jpeg_mem_src made it (NULL before). */
+	struct zjpeg_byte_source *byte_source;
+
+	/*
+	 * The tables as the file gave them, and the decoding tables of the
+	 * Huffman ones (DC in codes[0], AC in codes[1]; made when first used).
+	 * dc_codes and ac_codes are the ones each component of the scan uses.
+	 */
 	JQUANT_TBL quant[NUM_QUANT_TBLS];
 	JHUFF_TBL dc_tables[NUM_HUFF_TBLS];
 	JHUFF_TBL ac_tables[NUM_HUFF_TBLS];
-	struct jpeg_huffman dc[NUM_HUFF_TBLS];
-	struct jpeg_huffman ac[NUM_HUFF_TBLS];
+	struct zjpeg_code_table *codes[2][NUM_HUFF_TBLS];
+	const struct zjpeg_code_table *dc_codes[JPEG_COMPONENTS_MAX];
+	const struct zjpeg_code_table *ac_codes[JPEG_COMPONENTS_MAX];
 
 	/* The frame. */
 	int frame_seen;
@@ -132,17 +128,11 @@ struct jpeg_decomp_master {
 	int approximation;
 
 	/*
-	 * The entropy-coded bits: the accumulator, how many bits it holds, how
-	 * many of those at the bottom are zeros put after a marker, and the
-	 * marker met in the data (or 0).  insufficient is set once a code used
-	 * those zeros: the data ran out, and the rest of the segment's MCUs are
-	 * left at zero (uniform gray), as libjpeg leaves them.
+	 * The reader of the scan's entropy-coded data, the marker met after it
+	 * (or 0), and whether the source's end has been reported.
 	 */
-	uint64_t bits;
-	int bit_count;
-	int pad_bits;
+	struct zjpeg_entropy_reader entropy;
 	int marker;
-	int insufficient;
 	int eof_warned;
 
 	/* The restart interval's MCUs left, and the number of the next RSTn. */
@@ -151,12 +141,11 @@ struct jpeg_decomp_master {
 
 	/*
 	 * The AC scan of a progressive image being read: what it covers (with
-	 * the blocks an end-of-band run still passes over), where its bits come
-	 * from, and its Huffman table.
+	 * the blocks an end-of-band run still passes over), and where its bits
+	 * and codes come from.
 	 */
 	struct zjpeg_band band;
 	struct zjpeg_bit_source band_source;
-	const struct jpeg_huffman *band_table;
 
 	/*
 	 * For each coefficient of each component of a progressive frame, the
@@ -189,8 +178,8 @@ void jpeg_compat_warn(j_common_ptr cinfo, int code);
 void jpeg_compat_memory_init(j_common_ptr cinfo);
 void *jpeg_compat_alloc(j_decompress_ptr cinfo, int pool, size_t size);
 
-/* The natural position of each coefficient in zigzag order, with 16 guard entries (marker.c). */
-extern const int jpeg_compat_natural_order[DCTSIZE2 + 16];
+/* The natural position of each coefficient in zigzag order (marker.c). */
+extern const int jpeg_compat_natural_order[DCTSIZE2];
 
 /* The markers and the bytes of the source (marker.c). */
 int jpeg_compat_read_byte(j_decompress_ptr cinfo);
@@ -198,7 +187,6 @@ int jpeg_compat_read_markers(j_decompress_ptr cinfo, int in_image);
 int jpeg_compat_next_marker(j_decompress_ptr cinfo);
 
 /* Entropy decoding (huffman.c). */
-void jpeg_compat_build_huffman(j_decompress_ptr cinfo, const JHUFF_TBL *table, struct jpeg_huffman *huffman);
 void jpeg_compat_decode_scan(j_decompress_ptr cinfo);
 void jpeg_compat_finish_progressive(j_decompress_ptr cinfo);
 

@@ -227,7 +227,9 @@ struct jpeg_progress_mgr {
 /*
  * The data source: the bytes in hand, and how to get more.  A program
  * may supply its own (fill_input_buffer returning FALSE, suspension, is
- * treated as the end of the data).
+ * treated as the end of the data).  A source that passes its calls on to
+ * the library's own one (jpeg_stdio_src, jpeg_mem_src) sets cinfo->src
+ * back to that one while it calls its functions.
  */
 struct jpeg_source_mgr {
 	const JOCTET *next_input_byte;
