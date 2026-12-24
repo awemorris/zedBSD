@@ -1329,7 +1329,7 @@ int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_eng
     layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, struct layout_tree *previous, int cached, uint64_t *serial,
     int *took);
 int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
-void page_svg_references_mark(struct dom_document *document, uint32_t *seen, struct page *page);
+void page_svg_references_mark(struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
 int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);

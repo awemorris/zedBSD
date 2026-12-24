@@ -3,7 +3,9 @@
 # HTML: the coverage (luminance, alpha, content and region units, gradients),
 # references that cannot be had, the area (border box, inline spans, images, an
 # svg's own box, shadows), changes by script, an iframe's document, and that the
-# page itself is not fetched as an image.  Drawn by the CPU and the GPU.
+# page itself is not fetched as an image.  Drawn by the CPU and the GPU, and in
+# a view (tests/browser-mask-element-host-test.c), where a change after a
+# drawing takes boxes of the layout before.
 # Last line: browser-mask-element-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-mask-element-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -118,6 +120,51 @@ frame_blue = (0, 102, 153)
 write('frame', frame(inside), [('frame', 40, 40, frame_blue), ('frame', 4, 4, white)])
 write('frame-radius', frame(inside, later % "document.getElementById('r').setAttribute('r', '10');"),
       [('frame-radius', 40, 40, frame_blue), ('frame-radius', 14, 40, white)])
+add_mask = ('var n = "http://www.w3.org/2000/svg", m = document.createElementNS(n, "mask"), c = document.createElementNS(n, "circle");'
+    'm.setAttribute("id", "m"); c.setAttribute("cx", 40); c.setAttribute("cy", 40); c.setAttribute("r", 36); c.setAttribute("fill", "#fff");'
+    'm.appendChild(c); document.getElementById("s").appendChild(m);')
+empty = '<svg id=s width=0 height=0></svg>'
+frame_hidden = [(40, 40, white), (14, 40, white)]
+frame_shown = [(40, 40, frame_blue), (4, 4, white)]
+write('frame-add', frame(empty, later % add_mask), [('frame-add',) + point for point in frame_shown])
+write('frame-remove', frame(inside, later % "document.getElementById('m').remove();"), [('frame-remove',) + point for point in frame_hidden])
+
+# 15: the same in a view, drawn before and after each change, so that a change takes boxes of the layout before.
+def timers(*steps):
+    return '<script>document.body.offsetWidth; %s</script>' % ''.join('setTimeout(function () { %s }, %d);' % step for step in steps)
+
+def view(page, body, draws):
+    open(work + '/view-' + page + '.html', 'w').write('<!DOCTYPE html><meta charset=utf-8>' + body)
+    times = []
+    for index, (time, points) in enumerate(draws):
+        picture = 'view-%s-%d' % (page, index)
+        open(work + '/' + picture + '.txt', 'w').write('\n'.join('%d %d %d %d %d %s' % ((x, y) + colour + (picture,)) for x, y, colour in points))
+        times.append('%d %s\n' % (time, picture))
+    open(work + '/view-' + page + '.times', 'w').write(''.join(times))
+
+shown = [(40, 40, blue), (4, 4, white)]
+hidden = [(40, 40, white), (14, 40, white)]
+narrow = [(40, 40, blue), (14, 40, white)]
+wide = [(40, 40, blue), (14, 40, blue)]
+plain = scripted + '<div><div><div class=b></div></div></div><div><p id=p style="position:absolute;left:90px;top:80px">x</p></div>'
+named = circle.replace('<svg', '<svg id=s')
+# Changes of the text first, each laid out, so that the masked box is taken from the layout before twice or more.
+text = 'document.getElementById("p").firstChild.data = "%s";'
+steps = [(text % 'a', 300), (text % 'b', 600), (text % 'c', 900)]
+during = [(450, []), (750, []), (1050, [])]
+view('add', plain + empty + timers(*(steps + [(add_mask, 1200)])), [(0, hidden)] + during + [(1900, shown)])
+view('remove', plain + named + timers(*(steps + [('document.getElementById("m").remove();', 1200)])),
+     [(0, wide)] + during + [(1900, hidden)])
+# The mask's content changed twice, drawn between: the drawing is made again in place.
+view('radius', plain + circle + timers(('document.getElementById("r").setAttribute("r", "10");', 800),
+     ('document.getElementById("r").setAttribute("r", "36");', 2000)), [(0, wide), (1400, narrow), (2600, wide)])
+view('again', plain + named + timers(('window.k = document.getElementById("m"); k.remove();', 800),
+     ('k.firstElementChild.setAttribute("r", "10"); document.getElementById("s").appendChild(k);', 2000)),
+     [(0, wide), (1400, hidden), (2600, narrow)])
+view('pseudo', scripted + '<style>.q::before{content:"";display:block;width:80px;height:80px;background:#06c;mask:url(#m)}</style><div class=q></div>'
+     + empty + timers((add_mask, 800)), [(0, hidden), (1600, shown)])
+view('frame-add', frame(empty, timers((add_mask, 800))), [(1600, frame_shown)])
+view('frame-remove', frame(inside, timers(("document.getElementById('m').remove();", 800))), [(0, frame_shown), (1600, frame_hidden)])
 PY
 
 # Draws a page and checks its points (at a pixel ratio): $1 page, $2 render or
@@ -130,7 +177,13 @@ check() {
 		if [ $2 = render-gpu ]; then echo "SKIP $label"; else echo "FAIL $label"; status=1; fi
 		return
 	fi
-	if /usr/bin/python3 -I - "$output" "$work/$1.txt" $3 $4 $5 <<'PY'
+	points "$output" "$work/$1.txt" $3 $4 $5 "$label"
+}
+
+# Checks the points of a picture: $1 PPM, $2 points, $3 ratio, $4 width,
+# $5 height, $6 label.
+points() {
+	if /usr/bin/python3 -I - "$1" "$2" $3 $4 $5 <<'PY'
 import sys
 ratio, width, height = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
 data = open(sys.argv[1], 'rb').read()
@@ -147,7 +200,7 @@ if bad:
     print(bad)
 sys.exit(1 if bad else 0)
 PY
-	then echo "PASS $label"; else echo "FAIL $label"; status=1; fi
+	then echo "PASS $6"; else echo "FAIL $6"; status=1; fi
 }
 
 for ratio in 1 2; do
@@ -155,10 +208,27 @@ for ratio in 1 2; do
 		check still $mode $ratio 600 400
 	done
 done
-for page in add radius class remove frame frame-radius; do
+for page in add radius class remove frame frame-radius frame-add frame-remove; do
 	for mode in render render-gpu; do
 		check $page $mode 1 100 100
 	done
+done
+
+# The pages of the view, drawn at their times.
+lib=$(cd "$(dirname -- "$browser")/../lib" && pwd) || exit 1
+${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Iapps/keiland/include -I. \
+    tests/browser-mask-element-host-test.c userland/tests/browser-threads/threads-posix.c -lpthread \
+    -L"$lib" -lbrowser -l:libvulkan.so.1 -Wl,-rpath,"$lib" -Wl,-rpath-link,"$lib" -o "$work/view" > "$work/view-build.log" 2>&1 ||
+	{ echo "$name: FAIL (view build)"; exit 1; }
+for page in add remove radius again pseudo frame-add frame-remove; do
+	XDG_DATA_HOME="$work/data" timeout 60 "$work/view" "$work/view-$page.html" "$work/view-$page.times" "$work" > "$work/view-$page.log" 2>&1
+	if [ $? -ne 0 ]; then
+		echo "FAIL view $page"; status=1
+		continue
+	fi
+	while read -r time picture; do
+		points "$work/$picture.ppm" "$work/$picture.txt" 1 100 100 "$picture"
+	done < "$work/view-$page.times"
 done
 
 # mask: url(#id) names an element of the page: the page is asked for once.

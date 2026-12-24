@@ -1040,6 +1040,12 @@ struct layout_auto {
 	struct layout_box *box;
 };
 
+/* A box whose mask names a <mask> element of the document, or no picture now, in the list of its tree. */
+struct layout_mask_box {
+	struct layout_mask_box *next;
+	const struct layout_box *box;
+};
+
 /*
  * What a scroll container scrolls over (layout_scroll_measure): the size of its
  * content with the padding around it, in layout units, and whether each axis
@@ -1165,6 +1171,9 @@ struct layout_tree {
 	/* The elements with a box of content-visibility auto that can skip its content (in the arena; for the page to judge): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
 	struct layout_auto *auto_first;
 	struct layout_auto *auto_last;
+	/* The boxes whose masks may come, go or change with the document's elements (in the arena; the page marks them), listed as those of auto_first are. */
+	struct layout_mask_box *mask_first;
+	struct layout_mask_box *mask_last;
 	/* How many trees of boxes the arena holds besides its own (each one that a tree took boxes from). */
 	unsigned reuse_age;
 	/* The bytes the last tree built whole took, which the arena holds besides what its dead boxes keep. */
