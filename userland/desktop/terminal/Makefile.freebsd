@@ -45,4 +45,7 @@ KEILAND_FREEBSD_TERMINAL_SOURCES := \
 	$(LIBCRYPTO_SOURCES) \
 	$(LIBCRYPTO_POSIX_SOURCES)
 
+# The license of OpenBSD's bcrypt_pbkdf, whose steps ssh-bcrypt.c follows.
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland/bcrypt_pbkdf-LICENSE,userland/base/ssh/bcrypt_pbkdf-LICENSE))
+
 $(eval $(call KEILAND_FREEBSD_PROGRAM,terminal,bin,$(KEILAND_FREEBSD_TERMINAL_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libpng.so libz.so libvulkan.so.1,-lm -lutil))

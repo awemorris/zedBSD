@@ -243,6 +243,36 @@
    "note": ""
   },
   {
+   "id": "ssh-bcrypt",
+   "name": "bcrypt_pbkdf steps in the SSH programs (from OpenBSD)",
+   "when": "program:ssh",
+   "license": "ISC",
+   "upstream": "OpenBSD, by way of openssh-portable",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
+   ],
+   "paths": [
+    "userland/base/ssh/ssh-bcrypt.c"
+   ],
+   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
+  },
+  {
+   "id": "terminal-bcrypt",
+   "name": "bcrypt_pbkdf steps in the terminal (from OpenBSD)",
+   "when": "program:terminal",
+   "license": "ISC",
+   "upstream": "OpenBSD, by way of openssh-portable",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
+   ],
+   "paths": [
+    "userland/base/ssh/ssh-bcrypt.c"
+   ],
+   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
+  },
+  {
    "id": "openssh",
    "name": "OpenSSH",
    "when": "program:openssh",

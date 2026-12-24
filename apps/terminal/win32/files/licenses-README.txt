@@ -9,6 +9,10 @@ Awe Morris.  mikuterm's icon is Awe Morris's too, under the same license.
 The terminal's table of East Asian widths is derived from the Unicode
 Character Database (Unicode-License-V3.txt).
 
+The derivation of the key of an encrypted private key file follows
+OpenBSD's bcrypt_pbkdf, Copyright (c) 2013 Ted Unangst
+(bcrypt_pbkdf-LICENSE.txt).
+
 The fonts in share/fonts:
 
   keiland.ttf, keiland-bold.ttf, keiland-mono.ttf
