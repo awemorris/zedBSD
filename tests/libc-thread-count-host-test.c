@@ -820,7 +820,7 @@ run_case(
 	int status;
 	int i;
 
-	/* The child runs the case, whose end is always a call of exit(). */
+	/* The child runs the case, whose end is always a call of exit(), in a group of its own. */
 	fflush(stdout);
 	child = fork();
 	if (child < 0) {
@@ -828,6 +828,7 @@ run_case(
 		return 0;
 	}
 	if (child == 0) {
+		(void)setpgid(0, 0);
 		case_name = name;
 		atexit(ended_without_exit);
 		ensure_main();
@@ -843,14 +844,15 @@ run_case(
 			sleep_for(10L);
 	}
 	if (ended == 0) {
-		(void)kill(child, SIGKILL);
+		(void)kill(-child, SIGKILL);
 		(void)waitpid(child, &status, 0);
 		printf("FAIL: %s: the process never ended\n", name);
 		return 0;
 	}
 
-	/* A case that dies has failed as well. */
+	/* A case that dies has failed as well, and may leave a child of its own. */
 	if (ended != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		(void)kill(-child, SIGKILL);
 		printf("FAIL: %s\n", name);
 		return 0;
 	}
