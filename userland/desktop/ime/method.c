@@ -526,12 +526,12 @@ grab_modifiers(
 	UNUSED_PARAMETER(grab);
 	UNUSED_PARAMETER(serial);
 	UNUSED_PARAMETER(latched);
-	UNUSED_PARAMETER(locked);
 	UNUSED_PARAMETER(group);
 
-	/* Shift chooses the characters; the others tell the engines a shortcut. */
+	/* Shift and Num Lock choose the characters; the others tell the engines a shortcut. */
 	program = data;
 	program->modifiers = depressed;
+	program->locked = locked;
 }
 
 /*
@@ -715,11 +715,23 @@ method_press(
 	struct ime_engine *engine;
 	struct ime_key typed;
 	int repeats;
+	int keypad;
 
 	/* The key as the engines see it. */
 	typed.code = key;
 	typed.character = program_key_character(key, program->modifiers);
 	typed.modifiers = program_key_modifiers(program->modifiers);
+
+	/*
+	 * The keypad's characters join a composition but begin none: with
+	 * nothing composed the key is the application's, typed at once.
+	 */
+	keypad = program_key_is_keypad(key);
+	if (keypad) {
+		typed.character = 0;
+		if (program->composing)
+			typed.character = program_keypad_character(key, program->modifiers, program->locked);
+	}
 
 	/* The language chosen acts on it; a key heard while no text input is served goes back. */
 	engine = &program->engines[program->current];

@@ -27,6 +27,18 @@ wb_os_child_available(
 }
 
 /*
+ * Reports whether there is a program that may be run.
+ */
+int
+wb_os_child_program(
+	const char *path)
+{
+	/* None can be started here, whatever the path. */
+	(void)path;
+	return 0;
+}
+
+/*
  * Creates a file with no name to share with a child.
  */
 int

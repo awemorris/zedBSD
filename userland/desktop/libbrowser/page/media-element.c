@@ -453,9 +453,10 @@ media_element_seek(
 		return;
 	}
 
-	/* The engine moves; it leaves its ended state at once. */
+	/* The engine moves; it leaves its ended state at once, and a wait for data that was before the seek is over (media_busy reads it). */
 	media_engine_seek(media->engine, seconds);
 	media->seeks_asked++;
+	media->status.waiting = 0;
 	if (media->status.state == MEDIA_ENDED)
 		media->status.state = MEDIA_PAUSED;
 
@@ -1122,6 +1123,9 @@ media_element_select_child(
 		if (node == NULL)
 			break;
 		media->select_pointer = node;
+
+		/* The record's cell holds it now (a DOM node is made old and never moved, so no other barrier is needed). */
+		vm_heap_barrier(media->page->heap, &media->keep->cell, node);
 		if (!media_element_is_source(node))
 			continue;
 		candidate = (struct dom_element *)node;

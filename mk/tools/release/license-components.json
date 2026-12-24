@@ -31,7 +31,7 @@
   },
   {
    "id": "unicode-data",
-   "name": "Unicode data (in the kernel's FAT file system and the terminal)",
+   "name": "Unicode data (in the kernel's FAT file system, libc and the terminal)",
    "when": "always",
    "license": "Unicode-3.0",
    "upstream": "Unicode Character Database",
@@ -41,6 +41,7 @@
    ],
    "paths": [
     "src/kern/fs/fat.c",
+    "src/libc/columns.h",
     "userland/desktop/terminal/ambiguous.h"
    ],
    "note": "The case folding table of the FAT file system is made from the Unicode data; where the root is made (mk/rootfs.mk) the license is put in."
@@ -86,7 +87,7 @@
   },
   {
    "id": "brotli-data",
-   "name": "Brotli static dictionary, tables and parts of the decoder (RFC 7932)",
+   "name": "Brotli static dictionary and word transformations (RFC 7932)",
    "when": "program:libbrotli",
    "license": "BSD-2-Clause",
    "upstream": "IETF Trust (RFC 7932)",
@@ -95,10 +96,10 @@
     "/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause"
    ],
    "paths": [
-    "userland/desktop/libbrotli/dict.c",
+    "userland/desktop/libbrotli/dictionary.c",
     "userland/desktop/libbrotli/brotli.c"
    ],
-   "note": "The tables of dict.c, and in brotli.c the change of letters to upper case and the undoing of the move-to-front transform, come from RFC 7932."
+   "note": "dictionary.c holds the static dictionary and the word transformations of RFC 7932 (Appendices A and B), made from its text; brotli.c's short tables of the format's codes give the values of sections 3.5, 5 and 6."
   },
   {
    "id": "brotli-mit",
@@ -248,36 +249,6 @@
     "userland/base/libcrypto/cryc-gcm.c"
    ],
    "note": "The GHASH multiplication by integer products follows BearSSL's; the rest of libcrypto is written for zedBSD."
-  },
-  {
-   "id": "ssh-bcrypt",
-   "name": "bcrypt_pbkdf steps in the SSH programs (from OpenBSD)",
-   "when": "program:ssh",
-   "license": "ISC",
-   "upstream": "OpenBSD, by way of openssh-portable",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
-   ],
-   "paths": [
-    "userland/base/ssh/ssh-bcrypt.c"
-   ],
-   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
-  },
-  {
-   "id": "terminal-bcrypt",
-   "name": "bcrypt_pbkdf steps in the terminal (from OpenBSD)",
-   "when": "program:terminal",
-   "license": "ISC",
-   "upstream": "OpenBSD, by way of openssh-portable",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
-   ],
-   "paths": [
-    "userland/base/ssh/ssh-bcrypt.c"
-   ],
-   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
   },
   {
    "id": "ca-certificates",

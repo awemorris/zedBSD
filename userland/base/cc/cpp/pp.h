@@ -152,7 +152,7 @@ struct pp_options {
 	int preprocessed;		/* input is already preprocessed (.i): only line markers and #pragma are read, no macro is expanded */
 	int pedantic;			/* -pedantic: warn on extensions (LL in #if in C90, empty arguments) */
 	int pedantic_errors;		/* -pedantic-errors: those warnings are errors */
-	int strict_iso;			/* ISO C named by -std= or -ansi (-std=c17 and the like): a macro whose only parameter is variable, called with no argument, keeps the comma of ", ## a"; 0 by default */
+	int strict_iso;			/* ISO C named by -std= or -ansi (-std=c17 and the like): a macro whose only parameter is variable, called with no argument, keeps the comma of ", ## a", and // is no comment in C90; 0 by default */
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH given */
 	long source_epoch;		/* seconds since 1970-01-01 UTC */
 	int openmp;			/* -fopenmp: #pragma omp lines go to the front end as PRAGMA_BEGIN ... PRAGMA_END with their macros expanded, and _OPENMP is predefined as 200505 ([OMP52] 3.1, 3.2); 0 by default */
@@ -514,6 +514,7 @@ struct pp_state {
 	struct zc_hash tested_undefined;	/* -dU: name -> name, the names whose #undef was written */
 	int reading_definition;		/* pp_define_macro is reading a #define line: a kept // comment is spelled as a block comment */
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
+	int line_comment_reported;	/* 1 once a // was diagnosed under C90, so that a unit hears of it only once */
 	int text_output;		/* pp_write_text is reading: a quote left open on a text line is a warning, the line is written as it stands */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
 	unsigned long lookahead_breaks;	/* directive lines carried out and included files left: a macro's name and its '(' have none between them */

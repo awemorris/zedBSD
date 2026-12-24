@@ -120,9 +120,25 @@ enum page_media_route {
 /* The pixels a video's bitmap keeps besides its own to draw its pictures into (struct page_media). */
 #define MEDIA_SPARES		2
 
+struct page_media;
+
 /*
- * One media element of the page: the element (a root of the page's heap
- * while the page lives), its location, the request while it is fetched,
+ * The cell of the page's heap that holds a media element, one for each
+ * record (struct page_media), kept alive by media->keep (a root).  It holds
+ * the element strongly while the media is busy and weakly otherwise, so an
+ * element nothing but the table knows is collected.  It names no record
+ * before the record is in the table, nor after the record let its element go.
+ */
+struct media_keep {
+	struct vm_cell cell;
+	struct page_media *media;
+};
+
+/*
+ * One media element of the page: the element (held by the record's cell, as
+ * busy as the media is, and NULL once the record let it go: the record is
+ * lost then, and waits for its engine to be given up and to be freed), its
+ * location, the request while it is fetched,
  * the bytes it was fetched into (the engine's source reads them), the
  * engine, the state last read from it, the element's picture, whether it
  * is a local file, the controls the list draws over it, and the page.  An http(s) media fetched
@@ -166,6 +182,15 @@ struct page_media {
 	unsigned short_answers;
 	struct media_fetch fetches[MEDIA_RANGE_REQUESTS];
 	struct page *page;
+
+	/* The cell that keeps the element (a root of the page's heap), NULL once the record let the element go. */
+	struct media_keep *keep;
+	/* The work under way on the record (a round, an answer of the loader): the element is kept while it is not 0. */
+	unsigned held;
+	/* &bitmap was given to the layout (stored by its threads, read atomically): a lost record waits until nothing draws it. */
+	int shown;
+	/* The engine, the fetching and the layer of a lost record were given up. */
+	int released;
 
 	/* The element's state. */
 	int network_state;		/* BIND_MEDIA_NETWORK_* */

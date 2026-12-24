@@ -1,0 +1,23 @@
+# The fonts of the desktop.
+
+
+name=First
+version=1.0
+license=Zlib
+files=first.txt
+
+
+
+# A block that is only a comment.
+
+name=Second
+# A comment inside an item.
+license=OFL-1.1
+files=second.txt
+
+name=Third
+version=2.5
+license=mplus AND BSD-3-Clause AND LicenseRef-Sazanami
+files=third.txt third-notice.txt
+
+

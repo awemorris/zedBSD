@@ -97,6 +97,13 @@ const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 #define EXEC_VECTOR_STACK_ITEMS 64U
 
 static unsigned secure_execution;
+
+/*
+ * How many threads of the program have not ended, the main thread included and
+ * the one that joins detached threads not (pthread.c).  The last one stays
+ * counted while it runs exit(), so the count never falls below one.
+ */
+volatile uint32_t __libc_program_threads __attribute__((visibility("hidden"))) = 1U;
 extern void __pthread_cancel_point(void) __attribute__((weak));
 extern int __pthread_wait_cancelable(void) __attribute__((weak));
 extern void __pthread_fork_prepare(void) __attribute__((weak));
@@ -3953,6 +3960,7 @@ fork(
 	if (result == 0) {
 		__libc_atomic_fork_child();
 		alarm_fork_child();
+		__atomic_store_n(&__libc_program_threads, 1U, __ATOMIC_RELEASE);
 	} else {
 		__libc_atomic_fork_parent();
 	}
@@ -3994,9 +4002,11 @@ _Fork(
 	/* Computes the function result. */
 	function_result = (pid_t)call(KERN_SYS_fork, 0, 0, 0, 0, 0, 0);
 
-	/* The child does not inherit the timer of alarm. */
-	if (function_result == 0)
+	/* The child does not inherit the timer of alarm, nor the other threads. */
+	if (function_result == 0) {
 		alarm_fork_child();
+		__atomic_store_n(&__libc_program_threads, 1U, __ATOMIC_RELEASE);
+	}
 
 	/* Returns the computed result. */
 	return function_result;
@@ -10709,7 +10719,16 @@ floor_div(
 	return quotient;
 }
 
-/* Supports the civil from days operation. */
+/*
+ * Supports the civil from days operation.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), civil_from_days,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ * Unlike the source, it also gives the day of the year (0 for January 1),
+ * as the difference of two day counts.
+ */
 static void
 civil_from_days(
 	int64_t days,
@@ -10739,7 +10758,14 @@ civil_from_days(
 			       days_from_civil(civil_year, 1, 1));
 }
 
-/* Gregorian calendar conversion, with day zero equal to 1970-01-01. */
+/*
+ * Gregorian calendar conversion, with day zero equal to 1970-01-01.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ */
 static int64_t
 days_from_civil(
 	int64_t year,
