@@ -143,7 +143,7 @@ zjpeg_byte_source_resync(
 {
 	enum zjpeg_restart_action action;
 
-	/* Drops markers until one is to be used or kept (ITU-T T.81 (09/92) E.2.4). */
+	/* The recovery of the interface's jpeg_resync_to_restart: drops markers until one is to be used or kept. */
 	action = zjpeg_restart_decide(marker, expected);
 	while (action == ZJPEG_RESTART_DISCARD) {
 		marker = (*next_marker)(owner);

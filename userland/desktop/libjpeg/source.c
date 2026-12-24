@@ -22,30 +22,30 @@ static int jpeg_compat_resync_marker(void *owner);
 void
 jpeg_stdio_src(
 	j_decompress_ptr cinfo,
-	FILE *infile)
+	FILE *stream)
 {
 	struct jpeg_decomp_master *master;
 
 	/* The object's source state, reading the stream. */
 	master = cinfo->master;
-	master->byte_source = zjpeg_byte_source_stream(cinfo, master->byte_source, infile);
+	master->byte_source = zjpeg_byte_source_stream(cinfo, master->byte_source, stream);
 }
 
 /*
- * Reads the JPEG data from insize bytes in memory (which must stay until
- * the image is done with).
+ * Reads the JPEG data from data_length bytes in memory (which must stay
+ * until the image is done with).
  */
 void
 jpeg_mem_src(
 	j_decompress_ptr cinfo,
-	const unsigned char *inbuffer,
-	unsigned long insize)
+	const unsigned char *data,
+	unsigned long data_length)
 {
 	struct jpeg_decomp_master *master;
 
 	/* The object's source state, reading the memory. */
 	master = cinfo->master;
-	master->byte_source = zjpeg_byte_source_memory(cinfo, master->byte_source, inbuffer, (size_t)insize);
+	master->byte_source = zjpeg_byte_source_memory(cinfo, master->byte_source, data, (size_t)data_length);
 }
 
 /*
@@ -57,7 +57,7 @@ jpeg_mem_src(
 boolean
 jpeg_resync_to_restart(
 	j_decompress_ptr cinfo,
-	int desired)
+	int expected_number)
 {
 	struct jpeg_decomp_master *master;
 	int marker;
@@ -65,14 +65,14 @@ jpeg_resync_to_restart(
 	/* A mismatch is reported once. */
 	master = cinfo->master;
 	marker = master->marker;
-	if (marker != JPEG_RST0 + desired) {
+	if (marker != JPEG_RST0 + expected_number) {
 		cinfo->err->msg_parm.i[0] = marker;
-		cinfo->err->msg_parm.i[1] = desired;
+		cinfo->err->msg_parm.i[1] = expected_number;
 		jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_RESTART_MISMATCH);
 	}
 
 	/* The marker kept (0 when decoding goes on in the data). */
-	master->marker = zjpeg_byte_source_resync(marker, desired, jpeg_compat_resync_marker, cinfo);
+	master->marker = zjpeg_byte_source_resync(marker, expected_number, jpeg_compat_resync_marker, cinfo);
 	return TRUE;
 }
 

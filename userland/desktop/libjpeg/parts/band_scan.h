@@ -12,8 +12,6 @@
  * precision and then, in later scans, one more bit of precision at a time.
  * The caller owns the coefficients, the entropy-coded data and the Huffman
  * tables; this module knows what the codes mean.
- *
- * Reference: ITU-T T.81 (09/92) G.1.2.2, G.1.2.3 and Figure G.7.
  */
 
 #ifndef ZJPEG_BAND_SCAN_H
@@ -23,6 +21,12 @@
 
 /* The longest run of blocks without a coded coefficient that a code can announce. */
 #define ZJPEG_BAND_RUN_MAX 32767
+
+/*
+ * The place in natural order (8 * v + u) of each of the 64 zigzag indices of a
+ * block (ITU-T T.81 (09/92) Figure A.6).
+ */
+extern const uint8_t zjpeg_natural_of_zigzag[64];
 
 /*
  * Where the entropy-coded bits of one scan come from.
@@ -73,7 +77,7 @@ struct zjpeg_band {
 };
 
 /*
- * Decodes one block in the first scan of a band.
+ * Decodes one block in the first scan of a band (ITU-T T.81 (09/92) G.1.2.2).
  *
  * Input: `coefficient` points to the block's 64 coefficients in natural order.
  * Those of the band are zero before the call.  The caller does not call this
@@ -90,7 +94,8 @@ struct zjpeg_band {
 void zjpeg_band_decode_first(struct zjpeg_band *band, const struct zjpeg_bit_source *source, int16_t *coefficient);
 
 /*
- * Adds one bit of precision to one block of a band.
+ * Adds one bit of precision to one block of a band (ITU-T T.81 (09/92) G.1.2.3
+ * and Figure G.7).
  *
  * Input: as for zjpeg_band_decode_first(), except that the coefficients hold
  * what the earlier scans of the band left.

@@ -202,7 +202,18 @@ zjpeg_error_format(
 	output[used] = '\0';
 }
 
-/* Prints the message, ends the object and ends the process. */
+/*
+ * Ends the program after an error, for programs that set no error_exit.
+ *
+ * The caller cannot go on after an error, so this must not return.  The message is
+ * shown through output_message first, while everything it may refer to still
+ * exists.  Then jpeg_destroy gives back the object's memory, and the process exits
+ * with EXIT_FAILURE.
+ *
+ * The same procedure is also found in libjpeg-turbo 3.1.0 (based on the
+ * Independent JPEG Group's software), src/jerror.c,
+ * error_exit().
+ */
 static void
 error_standard_exit(
 	j_common_ptr cinfo)
@@ -246,7 +257,18 @@ error_standard_emit(
 		(*err->output_message)(cinfo);
 }
 
-/* Prints the current message on the standard error. */
+/*
+ * Shows the current message to the user.
+ *
+ * The text comes from format_message, which the program may have replaced, and has
+ * at most JMSG_LENGTH_MAX bytes with its terminator.  It is written to the standard
+ * error stream as one line.  Programs that have no such stream, or that show
+ * messages in their own way, replace this function.
+ *
+ * The same procedure is also found in libjpeg-turbo 3.1.0 (based on the
+ * Independent JPEG Group's software), src/jerror.c,
+ * output_message().
+ */
 static void
 error_standard_output(
 	j_common_ptr cinfo)

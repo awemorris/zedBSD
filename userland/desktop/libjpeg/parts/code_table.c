@@ -8,7 +8,7 @@
 /*
  * The lookup table of one Huffman code.
  *
- * The code words of a JPEG code (ITU-T T.81 (09/92) Annex C) are the binary
+ * The code words of a JPEG code are the binary
  * numbers counted up from zero, one bit longer at each new length.  Written in
  * 16 bits and padded with any tail, the code words therefore own consecutive
  * pieces of the 65536 bit strings, one piece after another in symbol order,
@@ -111,7 +111,8 @@ static uint32_t symbol_entry(int drop, int symbol);
 static void fill_entries(uint32_t *entry, uint32_t count, uint32_t contents);
 
 /*
- * Builds the table of one code.
+ * Builds the table of one code, whose code words are those of ITU-T T.81
+ * (09/92) Annex C.
  */
 int
 zjpeg_code_table_build(

@@ -17,8 +17,6 @@
  * at least 1 and without the samples that fill up the last block.  Nothing
  * past `width` samples of an input is read.  The output does not overlap an
  * input.  No function keeps state or fails.
- *
- * Reference: ITU-T T.871 (05/2011) clause 9 for the position of the samples.
  */
 
 #ifndef ZJPEG_CHROMA_EXPAND_H
@@ -55,7 +53,8 @@ enum zjpeg_expand_method {
 enum zjpeg_expand_method zjpeg_expand_choose(int across, int down, uint32_t width, int image_scale, int smooth);
 
 /*
- * Doubles one row to the side.
+ * Doubles one row to the side.  ITU-T T.871 (05/2011) clause 9 gives the
+ * position of the samples of a halved component.
  *
  * Output: 2 * width samples.  With p the input, and p[-1] and p[width] taken as
  * the first and the last sample:

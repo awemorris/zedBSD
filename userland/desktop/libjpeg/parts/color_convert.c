@@ -8,7 +8,7 @@
 /*
  * Converting rows of samples between the color spaces of JPEG files.
  *
- * The inverse transform of ITU-T T.871 (05/2011) clause 7 is evaluated in
+ * The inverse of the color transform of JFIF is evaluated in
  * fixed point with 16 fraction bits.  The corrections that the two color
  * differences make to Y are worked out for every pixel and rounded to whole
  * numbers, halves upwards, then added to Y and limited to the range of a
@@ -84,7 +84,7 @@ static inline void convert_pixel(uint8_t y, uint8_t cb, uint8_t cr, struct rgb_l
 static inline int16_t limit_level(int16_t level);
 
 /*
- * Converts one row from YCbCr to RGB.
+ * Converts one row from YCbCr to RGB (ITU-T T.871 (05/2011) clause 7).
  *
  * Only the bytes the layout names are written in each pixel.  The pixel has 3
  * bytes, or 4 with or without a byte that carries no color; each of the three

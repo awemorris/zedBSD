@@ -8,8 +8,7 @@
 /*
  * The rules for reading a JPEG file that need no state of the decoder.
  *
- * Every function here answers from its arguments alone.  The marker codes are
- * those of ITU-T T.81 (09/92) Table B.1.
+ * Every function here answers from its arguments alone.
  */
 
 #include "stream_rules.h"
@@ -115,7 +114,8 @@ zjpeg_component_scale(
 }
 
 /*
- * Classifies a marker found between segments.
+ * Classifies a marker found between segments by its code (ITU-T T.81 (09/92)
+ * Table B.1).
  */
 enum zjpeg_marker_kind
 zjpeg_marker_classify(
@@ -228,7 +228,22 @@ zjpeg_marker_find(
 }
 
 /*
- * Decides what to do with a marker found where a restart is due.
+ * Decides what a marker found at the end of a restart interval stands for.
+ *
+ * ITU-T T.81 (09/92) B.2.1 numbers restart markers modulo 8, so a number tells how
+ * far the data has slipped, provided it slipped by less than half a turn.  Let the
+ * distance be the number found less the number expected, modulo 8.
+ *  - 0: the marker expected; it is accepted.
+ *  - 1 or 2: it belongs to a later interval and the data between was lost.  It is
+ *    kept, and the intervals up to it have no data.
+ *  - 6 or 7: it belongs to an earlier interval; it is discarded.
+ *  - 3 to 5: too far to tell.  It is accepted as if it had the right number.
+ * A marker that is no restart marker is kept from X'C0' upwards, since it may
+ * start the next segment of the file, and discarded below that.
+ *
+ * The same procedure is also found in libjpeg-turbo 3.1.0 (based on the
+ * Independent JPEG Group's software), src/jdmarker.c,
+ * jpeg_resync_to_restart().
  */
 enum zjpeg_restart_action
 zjpeg_restart_decide(

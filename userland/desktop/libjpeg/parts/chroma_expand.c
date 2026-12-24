@@ -8,9 +8,9 @@
 /*
  * Spreading the rows of a subsampled component over the full image.
  *
- * ITU-T T.871 (05/2011) clause 9 places the first sample of a component that
- * is halved in a direction half an image sample further on than the first
- * sample of a full component.  An output sample of that direction then lies a
+ * The first sample of a component that is halved in a direction lies half an
+ * image sample further on than the first sample of a full component.  An
+ * output sample of that direction then lies a
  * quarter of a source step from its nearest source sample and three quarters
  * from the next one, so the triangle methods weigh the two 3 to 1.  The term
  * added before the shift differs between neighbouring outputs, so that exact
@@ -71,7 +71,8 @@ zjpeg_expand_choose(
 /*
  * Doubles one row to the side.
  *
- * Between two neighbouring samples lie two outputs, one leaning to each of
+ * ITU-T T.871 (05/2011) clause 9 gives the position of the samples of a
+ * halved component.  Between two neighbouring samples lie two outputs, one leaning to each of
  * them, and they are made together.  The first and the last output have no
  * neighbour on their outer side; with the edge sample standing in for it, both
  * formulas give back the sample itself.

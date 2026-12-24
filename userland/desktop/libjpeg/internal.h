@@ -6,22 +6,22 @@
  */
 
 /*
- * libjpeg's private declarations: the decoder's state behind
- * cinfo->master and the functions the files share.  The rules of the
- * format that need no decoder state are in parts/: the Huffman tables,
+ * The private declarations of the library: the state of a decompression
+ * object behind cinfo->master and the functions the files share.  The rules
+ * of the format that need no decoder state are in parts/: the Huffman tables,
  * the entropy-coded data, the inverse DCT, the AC scans of a progressive
- * image, upsampling, colour conversion, the messages and the default
- * error manager, the data sources and the markers.
+ * image, upsampling, colour conversion, the messages and the default error
+ * manager, the data sources and the markers.
  *
- * The decoder reads the whole image when jpeg_start_decompress is called:
- * each component's blocks go through the inverse DCT into a plane of
- * samples (padded to whole MCUs; scaled down by 1/2, 1/4 or 1/8 when
- * scale_num / scale_denom asks for it, each block then made smaller by
- * a reduced inverse DCT).  A progressive image keeps each
- * component's coefficients until its last scan, and goes through the
- * inverse DCT then.  jpeg_read_scanlines then upsamples each
- * component's row (libjpeg's "fancy" triangle filter by default) and
- * converts the colour, one row at a time.
+ * jpeg_start_decompress reads the whole image.  The blocks of each component
+ * are turned into a plane of samples, padded to whole MCUs; where
+ * scale_num / scale_denom asks for a smaller picture, each block gives fewer
+ * samples through a reduced inverse DCT.  A progressive image keeps the
+ * coefficients of each component until its last scan and is turned into
+ * samples then.  jpeg_read_scanlines makes one row at a time: each
+ * component's row is spread to the width of the picture, by the triangle
+ * methods unless plain repetition is asked for, and the colours are
+ * converted.
  */
 
 #ifndef KERN_LIBJPEG_INTERNAL_H
@@ -37,10 +37,23 @@
 
 #include <stdint.h>
 
-/* The states of a decompression object (global_state). */
-#define JPEG_STATE_START	200
-#define JPEG_STATE_READY	202
-#define JPEG_STATE_SCANNING	205
+/*
+ * The states of a decompression object (global_state).  The numbers are
+ * private to the library, except that 0 always means unusable.
+ */
+enum jpeg_state {
+	/* Never made, or destroyed. */
+	JPEG_STATE_UNUSABLE = 0,
+
+	/* Made or aborted: a header may be read. */
+	JPEG_STATE_CREATED = 1,
+
+	/* A header has been read: the image may be started. */
+	JPEG_STATE_HEADER_READ = 2,
+
+	/* The image has been started: rows may be read. */
+	JPEG_STATE_ROWS = 3
+};
 
 /* The most components a frame may have (gray, YCbCr, RGB, CMYK or YCCK). */
 #define JPEG_COMPONENTS_MAX	4
@@ -58,8 +71,10 @@
  * the plane (8, or 4, 2 or 1 when the output is scaled down: the
  * component's DCT_scaled_size), blocks_across by blocks_down blocks.
  * A progressive image also keeps the coefficients of each block of the
- * plane (64 a block, blocks row by row) and the quantization table the
- * component's first scan found in force (libjpeg latches it there too).
+ * plane (64 a block, block rows one after another) and a copy of the
+ * quantization table the component had at its first scan, because a later
+ * DQT may change that table before the blocks are turned into samples
+ * (ITU-T T.81 (09/92) B.2.2).
  */
 struct jpeg_plane {
 	JSAMPLE *samples;
@@ -162,8 +177,8 @@ struct jpeg_decomp_master {
 	unsigned int save_limit[JPEG_SAVED_KINDS];
 	jpeg_saved_marker_ptr last_saved;
 
-	/* The two bytes read when a source has no more (a fake EOI). */
-	JOCTET fake_eoi[2];
+	/* The two bytes of EOI, read in place of input that has run out. */
+	JOCTET end_of_input_marker[2];
 
 	/* The rows of each component upsampled to the output's width, and the output's own colour. */
 	JSAMPLE *upsampled[JPEG_COMPONENTS_MAX];
@@ -177,9 +192,6 @@ void jpeg_compat_warn(j_common_ptr cinfo, int code);
 /* Memory (memory.c). */
 void jpeg_compat_memory_init(j_common_ptr cinfo);
 void *jpeg_compat_alloc(j_decompress_ptr cinfo, int pool, size_t size);
-
-/* The natural position of each coefficient in zigzag order (marker.c). */
-extern const int jpeg_compat_natural_order[DCTSIZE2];
 
 /* The markers and the bytes of the source (marker.c). */
 int jpeg_compat_read_byte(j_decompress_ptr cinfo);

@@ -6,17 +6,19 @@
  */
 
 /*
- * The decompression calls: making and ending the object, the header and
- * its defaults, decoding the image (at jpeg_start_decompress), and the
- * output rows.  The output may be scaled down by 1/2, 1/4 or 1/8
- * (scale_num / scale_denom, chosen as libjpeg chooses): each block is
- * then decoded smaller by the reduced inverse DCT, and the chroma of a
- * subsampled image is decoded less reduced where that makes its
- * upsampling a whole ratio smaller.  Each output row takes each
- * component's row upsampled to the output's width (parts/chroma_expand.c)
- * and converts its colour (parts/color_convert.c), so that the samples
- * match libjpeg's.  A CMYK image is given as it is, and a YCCK one is made
- * CMYK (neither becomes RGB: libjpeg does not convert them either).
+ * The public calls of decompression.  jpeg_read_header reads the markers up
+ * to the first scan, jpeg_start_decompress reads every scan into planes of
+ * samples, and jpeg_read_scanlines makes one output row at a time.
+ *
+ * The output can be 1/2, 1/4 or 1/8 of the image in each direction, by
+ * inverse transforms that give 4, 2 or 1 samples on a block side.  A
+ * component with fewer samples than the picture is decoded less reduced
+ * where the enlargement left over stays a whole number (ITU-T T.81 (09/92)
+ * A.1.1 relates the sampling factors to the component sizes).  Each output
+ * row takes each component's row spread to the width of the picture
+ * (parts/chroma_expand.c) and converts its colour (parts/color_convert.c).
+ * A file of four components is given as CMYK, YCCK data turned into CMYK,
+ * and none of them becomes RGB.
  */
 
 #include "internal.h"
@@ -81,7 +83,7 @@ jpeg_CreateDecompress(
 
 	/* The memory manager and the decoder's state. */
 	jpeg_compat_memory_init((j_common_ptr)cinfo);
-	cinfo->global_state = JPEG_STATE_START;
+	cinfo->global_state = JPEG_STATE_CREATED;
 }
 
 /*
@@ -121,12 +123,12 @@ jpeg_read_header(
 	int marker;
 
 	/* Only a new object, or one whose last image ended. */
-	if (cinfo->global_state != JPEG_STATE_START)
+	if (cinfo->global_state != JPEG_STATE_CREATED)
 		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 	if (cinfo->src == NULL)
 		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 
-	/* A clean image: no frame, no marker pending or kept, no JFIF or Adobe facts (the tables stay, as in libjpeg). */
+	/* A clean image: no frame, no marker pending or kept, no JFIF or Adobe facts.  The tables stay for later images (ITU-T T.81 (09/92) B.2.4). */
 	master = cinfo->master;
 	master->frame_seen = 0;
 	master->last_saved = NULL;
@@ -153,7 +155,7 @@ jpeg_read_header(
 	/* The image's geometry and the output's defaults. */
 	decompress_geometry(cinfo);
 	decompress_defaults(cinfo);
-	decompress_state(cinfo, JPEG_STATE_READY);
+	decompress_state(cinfo, JPEG_STATE_HEADER_READ);
 	jpeg_calc_output_dimensions(cinfo);
 
 	/* Succeeded: the header is read. */
@@ -171,7 +173,7 @@ jpeg_calc_output_dimensions(
 	j_decompress_ptr cinfo)
 {
 	/* After the header, before the decoding. */
-	if (cinfo->global_state != JPEG_STATE_READY)
+	if (cinfo->global_state != JPEG_STATE_HEADER_READ)
 		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 
 	/* The scale, the size it gives, and the components of the colour space asked for. */
@@ -192,7 +194,7 @@ jpeg_start_decompress(
 	int marker;
 
 	/* After the header. */
-	if (cinfo->global_state != JPEG_STATE_READY)
+	if (cinfo->global_state != JPEG_STATE_HEADER_READ)
 		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 
 	/* The output's size and a conversion that exists, then the planes and rows. */
@@ -214,7 +216,7 @@ jpeg_start_decompress(
 
 	/* Succeeded: the rows can be read. */
 	cinfo->output_scanline = 0;
-	decompress_state(cinfo, JPEG_STATE_SCANNING);
+	decompress_state(cinfo, JPEG_STATE_ROWS);
 	return TRUE;
 }
 
@@ -231,7 +233,7 @@ jpeg_read_scanlines(
 	JDIMENSION count;
 
 	/* After jpeg_start_decompress. */
-	if (cinfo->global_state != JPEG_STATE_SCANNING)
+	if (cinfo->global_state != JPEG_STATE_ROWS)
 		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 
 	/* Asking for rows once every row has been read is reported. */
@@ -257,7 +259,7 @@ jpeg_finish_decompress(
 	j_decompress_ptr cinfo)
 {
 	/* Every row read. */
-	if (cinfo->global_state != JPEG_STATE_SCANNING)
+	if (cinfo->global_state != JPEG_STATE_ROWS)
 		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 	if (cinfo->output_scanline < cinfo->output_height)
 		jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_OUTPUT_INCOMPLETE);
@@ -270,7 +272,7 @@ jpeg_finish_decompress(
 	return TRUE;
 }
 
-/* Sets libjpeg's defaults of the output parameters for the image read. */
+/* Sets the colour spaces of the file and the output, then the other parameters a program may change before the image is started. */
 static void
 decompress_defaults(
 	j_decompress_ptr cinfo)
@@ -305,7 +307,7 @@ decompress_defaults(
 		cinfo->jpeg_color_space = JCS_RGB;
 	}
 
-	/* The rest as libjpeg sets them (most are not used by this decoder). */
+	/* The whole picture at full size and quality, without colour reduction. */
 	cinfo->scale_num = 1;
 	cinfo->scale_denom = 1;
 	cinfo->output_gamma = 1.0;
@@ -337,8 +339,8 @@ decompress_unknown_transform(
 /*
  * Works out the frame's geometry: the largest sampling factors, each
  * component's size in samples (unscaled; decompress_scale sets them at
- * the output's scale) and blocks, and the MCUs.  A lone component
- * is one block per MCU whatever its factors.
+ * the output's scale) and blocks, and the MCUs (ITU-T T.81 (09/92) A.1.1
+ * and A.2).  A lone component is one block per MCU whatever its factors.
  */
 static void
 decompress_geometry(
@@ -397,12 +399,12 @@ decompress_geometry(
 }
 
 /*
- * Chooses the output's scale (min_DCT_scaled_size: 8, or 4, 2 or 1 for
- * 1/2, 1/4 or 1/8), the output's size, and each component's block size
- * and size in samples at that scale.  A subsampled component's blocks are
- * made larger (by doubling, up to 8) while its upsampling stays a whole
- * ratio, so that its samples come from the transform rather than from
- * the upsampling (libjpeg-turbo's choice).
+ * Sets the size the output has and the size of the blocks of each component
+ * (ITU-T T.81 (09/92) A.1.1 and A.2).  The output is 1/1, 1/2, 1/4 or 1/8
+ * of the image (min_DCT_scaled_size 8, 4, 2 or 1), each side rounded up.  A
+ * component may take a larger block than the output, which leaves less to
+ * enlarge: parts/stream_rules.c chooses the size, or finds that the sampling
+ * factors leave no whole enlargement.
  */
 static void
 decompress_scale(
@@ -547,7 +549,7 @@ decompress_start_image(
 	}
 }
 
-/* Chooses how the colour is converted; a conversion libjpeg does not make is an error. */
+/* Chooses how jpeg_color_space becomes out_color_space; a pair without a conversion is an error naming both. */
 static enum color_conversion
 decompress_conversion(
 	j_decompress_ptr cinfo)
@@ -608,8 +610,9 @@ decompress_layout(
 	*layout = (struct zjpeg_pixel_layout){ 3, 0, 1, 2, -1 };
 
 	/*
-	 * The order's size and positions of red, green, blue and the filler
-	 * (libjpeg-turbo's JCS_EXT_* spaces; X is filled as alpha is).
+	 * The bytes of a pixel of the order, and the positions of red, green,
+	 * blue and a fourth byte.  A fourth byte, whether the space calls it X
+	 * or alpha, is written as 255.
 	 */
 	switch (space) {
 	case JCS_RGB:

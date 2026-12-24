@@ -16,8 +16,6 @@
  *
  * Damaged or missing data never makes it write outside a block, run forever or
  * fail.  Missing bits are zero.
- *
- * Reference: ITU-T T.81 (09/92) B.1.1.5, F.1.2, F.2.2 and G.1.2.1.
  */
 
 #ifndef ZJPEG_ENTROPY_SCAN_H
@@ -106,7 +104,8 @@ struct zjpeg_entropy_reader {
 };
 
 /*
- * Starts a scan.
+ * Starts a scan.  The data is the entropy-coded segment of ITU-T T.81 (09/92)
+ * B.1.1.5, with the stuffed zeros of F.1.2.3.
  *
  * `input` is copied.  The reader is ready for the first interval.
  */

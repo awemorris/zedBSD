@@ -6,7 +6,7 @@
  */
 
 /*
- * The markers of a JPEG file (ITU T.81 B.1): SOI, the frame (SOF0, SOF1
+ * The markers of a JPEG file: SOI, the frame (SOF0, SOF1
  * and SOF2, Huffman with 8-bit samples), the tables (DQT, DHT), the
  * restart interval (DRI), the scan header (SOS), and the APP0 (JFIF) and
  * APP14 (Adobe) markers whose facts decide the colour space.  APPn and
@@ -20,7 +20,7 @@
 
 #include <string.h>
 
-/* The markers (the byte after 0xFF). */
+/* The markers (the byte after 0xFF; ITU-T T.81 (09/92) Table B.1). */
 #define JPEG_SOF0		0xC0
 #define JPEG_SOF1		0xC1
 #define JPEG_SOF2		0xC2
@@ -38,27 +38,16 @@
 /* The most blocks in one MCU of an interleaved scan (T.81 B.2.3). */
 #define JPEG_MCU_BLOCKS_MAX	10
 
-/* The highest bit position a progressive scan may send (T.81 G.1.1.1.1). */
+/* The highest bit position a progressive scan may send (ITU-T T.81 (09/92) B.2.3, Table B.3). */
 #define JPEG_SHIFT_MAX		13
 
-/* The bytes of an APP0 (JFIF) and an APP14 (Adobe) segment that say what it is. */
+/*
+ * The bytes of an APP0 (JFIF, ITU-T T.871 (05/2011) 10.1) and an APP14
+ * (Adobe's published description of its APP14 marker) segment that say what
+ * it is.
+ */
 #define JPEG_JFIF_HEAD		14
 #define JPEG_ADOBE_HEAD		12
-
-/*
- * The natural (row by row) position of each coefficient in zigzag order.
- * The table is constant for the life of the program.
- */
-const int jpeg_compat_natural_order[DCTSIZE2] = {
-	0, 1, 8, 16, 9, 2, 3, 10,
-	17, 24, 32, 25, 18, 11, 4, 5,
-	12, 19, 26, 33, 40, 48, 41, 34,
-	27, 20, 13, 6, 7, 14, 21, 28,
-	35, 42, 49, 56, 57, 50, 43, 36,
-	29, 22, 15, 23, 30, 37, 44, 51,
-	58, 59, 52, 45, 38, 31, 39, 46,
-	53, 60, 61, 54, 47, 55, 62, 63
-};
 
 static void jpeg_compat_refill(j_decompress_ptr cinfo);
 static unsigned jpeg_compat_read_word(j_decompress_ptr cinfo);
@@ -79,8 +68,8 @@ static void jpeg_compat_parse_app0(j_decompress_ptr cinfo, const unsigned char *
 static void jpeg_compat_parse_app14(j_decompress_ptr cinfo, const unsigned char *head);
 
 /*
- * Reads the next byte of the source (a fake EOI once a program's own
- * source has nothing more).
+ * Reads the next byte of the source (EOI once a program's own source has
+ * nothing more).
  */
 int
 jpeg_compat_read_byte(
@@ -248,7 +237,7 @@ jpeg_compat_next_marker(
 
 /*
  * Fills an empty buffer of the source.  A source with nothing more to give
- * (or one that suspends) reads as a fake EOI.
+ * (or one that suspends) reads as EOI.
  */
 static void
 jpeg_compat_refill(
@@ -269,10 +258,10 @@ jpeg_compat_refill(
 	if (!master->eof_warned)
 		jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_INPUT_ENDS);
 	master->eof_warned = 1;
-	master->fake_eoi[0] = 0xFF;
-	master->fake_eoi[1] = JPEG_EOI;
-	source->next_input_byte = master->fake_eoi;
-	source->bytes_in_buffer = sizeof(master->fake_eoi);
+	master->end_of_input_marker[0] = 0xFF;
+	master->end_of_input_marker[1] = JPEG_EOI;
+	source->next_input_byte = master->end_of_input_marker;
+	source->bytes_in_buffer = sizeof(master->end_of_input_marker);
 }
 
 /* Reads a big-endian 16-bit word. */
@@ -337,7 +326,7 @@ jpeg_compat_skip_segment(
 	}
 }
 
-/* Reads SOF0, SOF1 or SOF2: the precision, the size and each component's sampling and table. */
+/* Reads SOF0, SOF1 or SOF2: the precision, the size and each component's sampling and table (ITU-T T.81 (09/92) B.2.2). */
 static void
 jpeg_compat_read_frame(
 	j_decompress_ptr cinfo,
@@ -402,7 +391,7 @@ jpeg_compat_read_frame(
 	master->frame_seen = 1;
 }
 
-/* Reads SOS: the scan's components and their Huffman tables, and the spectral selection. */
+/* Reads SOS: the scan's components and their Huffman tables, and the spectral selection (ITU-T T.81 (09/92) B.2.3). */
 static void
 jpeg_compat_read_scan(
 	j_decompress_ptr cinfo)
@@ -562,7 +551,7 @@ jpeg_compat_check_history(
 	}
 }
 
-/* Reads DQT: tables of 8-bit or 16-bit values, stored in natural order. */
+/* Reads DQT: tables of 8-bit or 16-bit values in zigzag order (ITU-T T.81 (09/92) B.2.4.1), stored in natural order. */
 static void
 jpeg_compat_read_dqt(
 	j_decompress_ptr cinfo)
@@ -601,7 +590,7 @@ jpeg_compat_read_dqt(
 			}
 
 			/* Stored at its natural position. */
-			table->quantval[jpeg_compat_natural_order[index]] = (UINT16)value;
+			table->quantval[zjpeg_natural_of_zigzag[index]] = (UINT16)value;
 		}
 
 		/* The table is known. */
@@ -611,7 +600,7 @@ jpeg_compat_read_dqt(
 	}
 }
 
-/* Reads DHT: Huffman tables (their code counts and values), checked when a scan uses them. */
+/* Reads DHT: Huffman tables (ITU-T T.81 (09/92) B.2.4.2: their code counts and values), checked when a scan uses them. */
 static void
 jpeg_compat_read_dht(
 	j_decompress_ptr cinfo)
@@ -701,7 +690,7 @@ jpeg_compat_read_dac(
 	}
 }
 
-/* Reads DRI: the number of MCUs between restart markers (0 for none). */
+/* Reads DRI: the number of MCUs between restart markers, 0 for none (ITU-T T.81 (09/92) B.2.4.4). */
 static void
 jpeg_compat_read_dri(
 	j_decompress_ptr cinfo)
@@ -799,7 +788,7 @@ jpeg_compat_saved_kind(
 	return -1;
 }
 
-/* Reads a JFIF header's version and density from the start of an APP0 segment. */
+/* Reads a JFIF header's version and density from the start of an APP0 segment (ITU-T T.871 (05/2011) 10.1). */
 static void
 jpeg_compat_parse_app0(
 	j_decompress_ptr cinfo,
@@ -821,7 +810,7 @@ jpeg_compat_parse_app0(
 	cinfo->Y_density = (UINT16)((head[10] << 8) | head[11]);
 }
 
-/* Reads Adobe's colour transform (0 for RGB or CMYK, 1 for YCbCr, 2 for YCCK) from the start of an APP14 segment. */
+/* Reads Adobe's colour transform (0 for RGB or CMYK, 1 for YCbCr, 2 for YCCK) from the start of an APP14 segment (Adobe's published description of its APP14 marker). */
 static void
 jpeg_compat_parse_app14(
 	j_decompress_ptr cinfo,

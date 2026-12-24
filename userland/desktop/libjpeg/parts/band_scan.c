@@ -9,11 +9,11 @@
  * Decoding the AC scans of a progressive JPEG image, one block at a time.
  *
  * A code of an AC scan has a run of zeros in its upper four bits and a size in
- * its lower four (ITU-T T.81 (09/92) G.1.2.2).  A size of zero announces
- * either the end of the band for a number of blocks or sixteen zeros; any
- * other size announces one coefficient that was zero until now.
+ * its lower four.  A size of zero announces either the end of the band for a
+ * number of blocks or sixteen zeros; any other size announces one coefficient
+ * that was zero until now.
  *
- * A later scan of a band (T.81 G.1.2.3) also adds one bit of precision to
+ * A later scan of a band also adds one bit of precision to
  * every coefficient that is already non-zero.  Those correction bits have no
  * code of their own: they follow the code whose run passes over the
  * coefficient, and a run counts only the coefficients that are still zero.
@@ -31,11 +31,15 @@
 #define ZJPEG_SIXTEEN_ZEROS_RUN 15
 
 /*
- * The place in natural order of each zigzag index (T.81 Figure A.6).
+ * The place in natural order (8 * v + u) of each zigzag index: the indices
+ * walk the diagonals u + v = 0 to 14 in turn, the direction changing at each
+ * diagonal.  It is constant, so any number of threads may read it.
  *
- * It is constant, so any number of threads may read it.
+ * Value(s) referenced: ITU-T T.81 (09/92), Figure A.6
+ * The same table is also found in libjpeg-turbo 3.1.0 (based on the
+ * Independent JPEG Group's software), src/jutils.c, jpeg_natural_order.
  */
-static const uint8_t zjpeg_natural_index[ZJPEG_BLOCK_COEFFICIENTS] = {
+const uint8_t zjpeg_natural_of_zigzag[ZJPEG_BLOCK_COEFFICIENTS] = {
 	 0,  1,  8, 16,  9,  2,  3, 10,
 	17, 24, 32, 25, 18, 11,  4,  5,
 	12, 19, 26, 33, 40, 48, 41, 34,
@@ -109,7 +113,7 @@ zjpeg_band_decode_first(
 			position = ZJPEG_BLOCK_COEFFICIENTS - 1;
 
 		/* Stores the value scaled to the bit position this scan sends. */
-		coefficient[zjpeg_natural_index[position]] = wrap_to_coefficient(value * (1 << band->shift));
+		coefficient[zjpeg_natural_of_zigzag[position]] = wrap_to_coefficient(value * (1 << band->shift));
 
 		/* Goes on after the coefficient. */
 		index++;
@@ -180,7 +184,7 @@ zjpeg_band_refine(
 				position = ZJPEG_BLOCK_COEFFICIENTS - 1;
 
 			/* One bit at this position always fits in a coefficient. */
-			coefficient[zjpeg_natural_index[position]] = (int16_t)placed;
+			coefficient[zjpeg_natural_of_zigzag[position]] = (int16_t)placed;
 		}
 
 		/* The next code starts after the zero just used. */
@@ -258,7 +262,7 @@ pass_zeros(
 
 	/* Walks the rest of the band in zigzag order. */
 	for (; index <= last; index++) {
-		place = &coefficient[zjpeg_natural_index[index]];
+		place = &coefficient[zjpeg_natural_of_zigzag[index]];
 
 		/* A non-zero coefficient takes a correction bit and is not counted. */
 		if (*place != 0) {
@@ -277,7 +281,23 @@ pass_zeros(
 	return index;
 }
 
-/* Reads one correction bit and applies it to a non-zero coefficient. */
+/*
+ * Applies one correction bit to a coefficient that is already nonzero.
+ *
+ * ITU-T T.81 (09/92) G.1.2.3: a bit of 1 makes the magnitude larger by the value
+ * of the bit position being sent, away from zero for either sign; a bit of 0
+ * changes nothing.
+ *
+ * In a sound file that position is still 0 in the coefficient.  A damaged file can
+ * send the same position again.  Then the coefficient, taken in two's complement,
+ * already has the bit set and is left alone, although the correction bit has been
+ * read.  So the bits that follow keep their places, and repeated scans cannot make
+ * a coefficient grow.
+ *
+ * The same procedure is also found in libjpeg-turbo 3.1.0 (based on the
+ * Independent JPEG Group's software), src/jdphuff.c,
+ * decode_mcu_AC_refine().
+ */
 static void
 correct_coefficient(
 	const struct zjpeg_bit_source *source,

@@ -11,8 +11,6 @@
  * The inputs are one row of samples for each component, already spread to the
  * width of the image.  The output is one row of pixels and does not overlap an
  * input.  No function keeps state or fails.
- *
- * Reference: ITU-T T.871 (05/2011) clause 7.
  */
 
 #ifndef ZJPEG_COLOR_CONVERT_H
@@ -44,7 +42,7 @@ struct zjpeg_pixel_layout {
 };
 
 /*
- * Converts one row from YCbCr to RGB.
+ * Converts one row from YCbCr to RGB (ITU-T T.871 (05/2011) clause 7).
  *
  * Output: width * layout->size bytes.  With u = cb - 128, v = cr - 128, >>
  * rounding down, and every result limited to 0..255:

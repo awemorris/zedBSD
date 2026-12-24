@@ -6,19 +6,18 @@
  */
 
 /*
- * The decoding of a Huffman scan over parts/: the tables are built
- * (parts/code_table.c), the data is read (parts/entropy_scan.c, which
- * also decodes the sequential blocks and the DC of a progressive image,
- * and parts/band_scan.c the AC bands), and the restart markers between
- * intervals are handled.  A sequential block goes through the inverse DCT
- * (parts/block_transform.c) into its component's plane at once; a
- * progressive scan adds to the coefficients kept for each block, which go
- * through the inverse DCT when the image ends
- * (jpeg_compat_finish_progressive).
+ * Decoding one scan: its Huffman tables are built (parts/code_table.c), its
+ * MCUs are read (parts/entropy_scan.c for sequential blocks and for the DC of
+ * a progressive image, parts/band_scan.c for a band of AC coefficients), and
+ * the restart intervals are crossed (ITU-T T.81 (09/92) B.2.1 and B.2.4.4).
+ * A sequential block is turned into samples at once
+ * (parts/block_transform.c).  A progressive scan only adds to the
+ * coefficients kept for each block, and jpeg_compat_finish_progressive turns
+ * them into samples after the last scan.
  *
- * Bad data does not stop the decoding: once an interval's data has run
- * out, the rest of its MCUs stay zero (uniform gray), and a code that is
- * in no table is reported and read as 0.
+ * Damaged data does not stop the decoding.  Once the data of an interval has
+ * run out, its remaining MCUs get no values (a sequential block is then
+ * uniform gray), and a code that no table has is reported and read as 0.
  */
 
 #include "internal.h"
@@ -212,11 +211,11 @@ jpeg_compat_scan_tables(
 }
 
 /*
- * Builds the decoding table of a DC (is_ac 0) or AC table of the scan,
- * once per scan (built has a bit for each).  A table a sequential file
- * never defined is the typical one of T.81 K.3 for numbers 0 and 1
- * (Motion JPEG frames leave the tables out); a progressive scan needs its
- * tables.
+ * Builds the decoding table of the DC (is_ac 0) or AC table with a number,
+ * unless this scan has built it already (built holds a bit for each).  A
+ * sequential file may leave tables 0 and 1 out, and the typical tables of
+ * ITU-T T.81 (09/92) K.3 then stand for them; a progressive scan needs
+ * every table it uses.
  */
 static const struct zjpeg_code_table *
 jpeg_compat_code_table(
@@ -411,7 +410,7 @@ jpeg_compat_decode_block(
 	int low;
 	int damaged;
 
-	/* A sequential block: its samples, or uniform gray when the data ran out. */
+	/* A sequential block becomes samples at once; without data its coefficients are all zero, which is uniform gray. */
 	master = cinfo->master;
 	if (!cinfo->progressive_mode) {
 		if (skip) {

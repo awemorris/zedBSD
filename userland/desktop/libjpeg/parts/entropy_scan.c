@@ -15,7 +15,7 @@
  *
  * Bytes are moved into the reservoir in groups while none of the next eight is
  * FF, and otherwise one at a time, which is where stuffed zeros and markers are
- * handled (ITU-T T.81 (09/92) B.1.1.5 and F.1.2.3).  Once the data of an
+ * handled.  Once the data of an
  * interval has ended, zero bits stand for what is missing and are only counted;
  * whether any of them were used is asked once for each MCU.
  */
@@ -54,38 +54,6 @@
 
 /* The run that, with a size of zero, means sixteen zeros and not the end of the block. */
 #define SIXTEEN_ZEROS_RUN 15
-
-/*
- * The place in natural order (8 * v + u) of each zigzag index.
- *
- * The indices walk the diagonals u + v = 0 to 14 in turn, the direction
- * changing at each diagonal (ITU-T T.81 (09/92) Figure A.6).  It is constant,
- * so any number of threads may read it.
- */
-static const uint8_t natural_of_zigzag[BLOCK_COEFFICIENTS] = {
-	/* The diagonals 0 to 3. */
-	0,
-	1, 8,
-	16, 9, 2,
-	3, 10, 17, 24,
-
-	/* The diagonals 4 to 7. */
-	32, 25, 18, 11, 4,
-	5, 12, 19, 26, 33, 40,
-	48, 41, 34, 27, 20, 13, 6,
-	7, 14, 21, 28, 35, 42, 49, 56,
-
-	/* The diagonals 8 to 11. */
-	57, 50, 43, 36, 29, 22, 15,
-	23, 30, 37, 44, 51, 58,
-	59, 52, 45, 38, 31,
-	39, 46, 53, 60,
-
-	/* The diagonals 12 to 14. */
-	61, 54, 47,
-	55, 62,
-	63
-};
 
 static inline uint64_t load_group(const uint8_t *bytes);
 static inline int group_has_prefix(uint64_t group);
@@ -285,7 +253,7 @@ zjpeg_entropy_sequential_block(
 			position = BLOCK_COEFFICIENTS - 1;
 
 		/* Stores the value, which is at most 15 bits long and so fits. */
-		coefficient[natural_of_zigzag[position]] = (int16_t)value;
+		coefficient[zjpeg_natural_of_zigzag[position]] = (int16_t)value;
 		highest = position;
 
 		/* Goes on after the coefficient. */

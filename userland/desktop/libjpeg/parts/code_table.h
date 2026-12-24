@@ -13,9 +13,6 @@
  * that is indexed with the next bits of the data, and checks it.  Where the bits
  * that select a value follow its code word closely enough, one lookup gives the
  * value as well.
- *
- * Reference: ITU-T T.81 (09/92) Annex C, and F.1.2.1 and F.1.2.2 for what the
- * symbols mean.
  */
 
 #ifndef ZJPEG_CODE_TABLE_H
@@ -86,7 +83,8 @@ struct zjpeg_code_table {
 };
 
 /*
- * Builds the table of one code.
+ * Builds the table of one code (ITU-T T.81 (09/92) Annex C; F.1.2.1 and F.1.2.2
+ * give what the symbols mean).
  *
  * Input: `counts` holds ZJPEG_CODE_LENGTHS numbers, the first one for the code
  * words of one bit.  `symbols` holds ZJPEG_CODE_SYMBOLS symbols, of which only as

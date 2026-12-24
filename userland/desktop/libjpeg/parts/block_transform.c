@@ -8,8 +8,8 @@
 /*
  * Turning one block of JPEG coefficients into samples.
  *
- * Each coefficient is first multiplied by its quantizer step (ITU-T T.81
- * (09/92) A.3.4).  The inverse cosine transform (A.3.3) is then done with
+ * Each coefficient is first multiplied by its quantizer step.  The inverse
+ * cosine transform is then done with
  * integer matrices in two passes, down the columns and then along the rows,
  * with one rounding after each pass.  A final level shift of 128 and a limit
  * to 0..255 give the sample.
@@ -159,7 +159,9 @@ static const int32_t basis_quarter[2][BLOCK_SIDE] = {
 };
 
 /*
- * Computes the 8 x 8 samples of one block.
+ * Computes the 8 x 8 samples of one block: the coefficients are multiplied by
+ * their quantizer steps (ITU-T T.81 (09/92) A.3.4) and turned into samples by
+ * the inverse cosine transform (A.3.3).
  */
 void
 zjpeg_block_to_samples(
