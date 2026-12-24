@@ -34,6 +34,7 @@ static uint32_t texture_round(uint32_t value);
 static void texture_region(const struct img_bitmap *image, const int *rect, uint32_t step, int *region);
 static void texture_texels(const int *region, uint32_t step, uint32_t *across, uint32_t *down);
 static int texture_find(const struct paint_gpu_textures *textures, uint64_t serial, const int *region, uint32_t step, int finer, size_t *index);
+static int texture_room(const struct paint_gpu_textures *textures, uint64_t frame, size_t need);
 static int texture_make(struct paint_gpu *gpu, const struct img_bitmap *image, const int *rect, uint32_t step, int64_t now, size_t *index);
 static int texture_patchable(const struct paint_gpu_texture *texture, const struct img_bitmap *image, uint32_t step);
 static void texture_fill(struct paint_gpu *gpu, struct paint_gpu_texture *texture, const struct img_bitmap *image, const int *part, const int *region, uint32_t step, int64_t now);
@@ -234,7 +235,7 @@ texture_wanted(
  * step or a finer one is used, the coarsest of them, so that a picture shown
  * smaller is not made anew.  When there is no room for one at the step, a
  * coarser one is used, or one of the step doubled up to TEXTURE_COARSER times
- * is made.
+ * is made; not with exact, for a picture that is never averaged.
  */
 int
 texture_take(
@@ -242,6 +243,7 @@ texture_take(
 	const struct img_bitmap *image,
 	const int *rect,
 	uint32_t step,
+	int exact,
 	size_t *index,
 	uint32_t *held)
 {
@@ -276,6 +278,10 @@ texture_take(
 		*held = step;
 		return 1;
 	}
+
+	/* A coarser copy would be an average. */
+	if (exact != 0)
+		return 0;
 
 	/* No room: a coarser one there is. */
 	texture_region(image, rect, step * 2U, region);
@@ -1219,13 +1225,46 @@ texture_find(
 }
 
 /*
+ * Says whether a texture of need bytes can be made for the frame being staged:
+ * what the frame drew already (which is not given up), with it, stays within
+ * the table and twice the budget.
+ */
+static int
+texture_room(
+	const struct paint_gpu_textures *textures,
+	uint64_t frame,
+	size_t need)
+{
+	const struct paint_gpu_texture *texture;
+	size_t bytes;
+	size_t count;
+	size_t at;
+
+	/* The textures of images the frame holds. */
+	bytes = 0;
+	count = 0;
+	for (at = 0; at < textures->table.count; at++) {
+		texture = wb_vector_at(&textures->table, at);
+		if (!texture->live || texture->canvas != NULL || texture->used < frame)
+			continue;
+		bytes += texture->memory_bytes;
+		count++;
+	}
+
+	/* Succeeded: whether one more fits. */
+	return count < PAINT_GPU_TEXTURES_MAX && bytes + need <= 2U * textures->budget;
+}
+
+/*
  * Makes the texture of an image at a step, for the frame being staged: 1 with
  * its place, 0 when there is no room.  An older picture of the image's lineage
  * that the frame has not drawn is not drawn again, and neither is a coarser copy
  * of the same rectangle: a texture of the same size takes the new picture in
  * place (only the texels that may differ from it are copied when the image tells
  * which they are).  Room is made by giving up the least recently used texture
- * that the frame being staged has not drawn.
+ * that the frame being staged has not drawn.  Nothing is given up when the
+ * frame has no room for one more texture: the copies kept from the last frame
+ * are then what the frame can still use.
  */
 static int
 texture_make(
@@ -1250,6 +1289,7 @@ texture_make(
 	int same;
 	int reused;
 	int patch;
+	int room;
 	VkResult error;
 
 	/* The texture's size, and the bytes it needs. */
@@ -1259,6 +1299,9 @@ texture_make(
 	width = texture_round(across);
 	height = texture_round(down);
 	need = (size_t)width * (size_t)height * 4U;
+
+	/* Whether what the frame drew already leaves room for one more. */
+	room = texture_room(textures, gpu->frame, need);
 
 	/*
 	 * An older picture of the same bitmap (a video's or a canvas's, drawn again) that the frame being staged has not
@@ -1281,8 +1324,13 @@ texture_make(
 			patch = texture_patchable(texture, image, step);
 			break;
 		}
-		texture_destroy(gpu, textures, texture);
+		if (room != 0)
+			texture_destroy(gpu, textures, texture);
 	}
+
+	/* A new one would not fit; one of the size taken in place adds nothing. */
+	if (!reused && room == 0)
+		return 0;
 
 	/* Room: the least recently used textures that no frame being staged has drawn go, until the table and the budget take one more. */
 	while (!reused && (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > textures->budget)) {
@@ -1299,10 +1347,8 @@ texture_make(
 		texture_destroy(gpu, textures, texture);
 	}
 
-	/* No texture to reuse: a new one, unless the frame alone has filled the table or twice the budget. */
+	/* No texture to reuse: a new one. */
 	if (!reused) {
-		if (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > 2U * textures->budget)
-			return 0;
 		if (!texture_slot(textures, &slot))
 			return 0;
 		texture = wb_vector_at(&textures->table, slot);

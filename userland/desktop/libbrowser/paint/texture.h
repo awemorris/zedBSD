@@ -113,7 +113,7 @@ VkResult texture_pool_open(struct paint_gpu *gpu);
 void texture_pool_close(struct paint_gpu *gpu);
 uint32_t texture_step(const struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t step);
 int texture_wanted(const struct paint_gpu *gpu, const struct img_bitmap *image, const int *rect, uint32_t step);
-int texture_take(struct paint_gpu *gpu, const struct img_bitmap *image, const int *rect, uint32_t step, size_t *index, uint32_t *held);
+int texture_take(struct paint_gpu *gpu, const struct img_bitmap *image, const int *rect, uint32_t step, int exact, size_t *index, uint32_t *held);
 int texture_held(struct paint_gpu *gpu, const struct img_bitmap *image);
 int texture_touch(struct paint_gpu *gpu, const struct img_bitmap *image);
 int texture_touch_drawn(struct paint_gpu *gpu, size_t index, uint64_t serial);

@@ -296,7 +296,7 @@ static int gpu_shelf(struct paint_gpu *gpu, uint32_t width, uint32_t height, uin
 static struct paint_gpu_slot *gpu_slot(struct paint_gpu *gpu, const uint8_t *bitmap);
 static int gpu_slots_grow(struct paint_gpu *gpu);
 static uint32_t gpu_step(float across, float down);
-static uint32_t gpu_texture_step(const struct paint_gpu *gpu, const struct paint_item *item, float across, float down);
+static uint32_t gpu_texture_step(const struct paint_gpu *gpu, const struct paint_item *item, const int *rect, float across, float down);
 static int gpu_image_stepped(const struct paint_gpu *gpu, const struct img_bitmap *image);
 static void gpu_whole_part(const struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t step, struct paint_gpu_image *part);
 static uint32_t gpu_middle(uint32_t first, uint32_t step, uint32_t end);
@@ -958,7 +958,7 @@ gpu_prefetch_textures(
 			shown_height = floorf(layout_to_px(item->y - scroll->scroll_y + item->height) + 0.5f) - floorf(layout_to_px(item->y - scroll->scroll_y) + 0.5f);
 			across = shown_width > 0.0f ? (float)(rect[2] - rect[0]) / shown_width : 0.0f;
 			down = shown_height > 0.0f ? (float)(rect[3] - rect[1]) / shown_height : 0.0f;
-			step = gpu_texture_step(gpu, item, across, down);
+			step = gpu_texture_step(gpu, item, rect, across, down);
 			if (step != 0U)
 				texture_prefetch(gpu, item->image, rect, step, limit);
 		}
@@ -5421,16 +5421,12 @@ gpu_image_instance(
 		rect[1] = (int)texel_y;
 		rect[2] = (int)texel_x + texel_width;
 		rect[3] = (int)texel_y + texel_height;
-		step = gpu_texture_step(gpu, item, instance.source[2], instance.source[3]);
+		step = gpu_texture_step(gpu, item, rect, instance.source[2], instance.source[3]);
 		wanted = 0;
 		if (step != 0U)
 			wanted = texture_wanted(gpu, item->image, rect, step);
 		if (wanted)
-			textured = texture_take(gpu, item->image, rect, step, texture, &held);
-
-		/* A pixelated picture is never averaged: a shrunk copy taken for want of room is left for the atlas. */
-		if (textured && held > 1U && item->nearest)
-			textured = 0;
+			textured = texture_take(gpu, item->image, rect, step, item->nearest, texture, &held);
 	}
 	if (textured) {
 		texture_size(gpu, *texture, &texture_width, &texture_height);
@@ -5634,17 +5630,24 @@ gpu_step(
 
 /*
  * The step of the texture of its own an image item shown with across and down
- * texels to a pixel is drawn from: the same as in the atlas, but 1 for a picture
- * drawn again that fits whole.  0 for a pixelated picture shown smaller, which
- * is not averaged and takes every step-th texel in the atlas.
+ * texels to a pixel is drawn from, rect being the texels it shows: the same as
+ * in the atlas, but 1 for a picture drawn again that fits whole, and finer
+ * while the copy would have too few texels for a texture to be made of it (the
+ * atlas would take every step-th texel rather than a mean).  0 for a pixelated
+ * picture shown smaller, which is not averaged and takes every step-th texel
+ * in the atlas.
  */
 static uint32_t
 gpu_texture_step(
 	const struct paint_gpu *gpu,
 	const struct paint_item *item,
+	const int *rect,
 	float across,
 	float down)
 {
+	uint64_t texels;
+	uint32_t width;
+	uint32_t height;
 	uint32_t step;
 
 	/* A texel for each pixel at least. */
@@ -5652,6 +5655,16 @@ gpu_texture_step(
 	step = texture_step(gpu, item->image, step);
 	if (item->nearest && step > 1U)
 		return 0U;
+
+	/* Finer while the copy of the shown texels would be too small for a texture. */
+	width = (uint32_t)(rect[2] - rect[0]);
+	height = (uint32_t)(rect[3] - rect[1]);
+	while (step > 1U) {
+		texels = (uint64_t)((width + step - 1U) / step) * (uint64_t)((height + step - 1U) / step);
+		if (texels >= PAINT_GPU_TEXTURE_TEXELS_MIN)
+			break;
+		step /= 2U;
+	}
 
 	/* Succeeded: the step. */
 	return step;
