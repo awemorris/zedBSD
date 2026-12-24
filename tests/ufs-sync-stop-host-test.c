@@ -37,6 +37,15 @@
  *   truncate         the disk refuses writes in the middle of a truncate
  *   readonly         a read-only mount whose disk fails a flush
  *   failing          a disk that goes on failing without refusing: told each time
+ *   two-syncs        another sync hears of the stop while this one writes the pages
+ *   readonly-later   the disk is marked read-only after a sync, then unmounted
+ *   readonly-later-plain
+ *                    the same on a volume without a journal
+ *   writes-refused   the writes are refused while the flushes work
+ *   writes-refused-plain
+ *                    the same on a volume without a journal
+ *   writes-refused-through
+ *                    the same on a volume that writes through
  *
  * Build and run it with tests/ufs-sync-stop-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -147,6 +156,9 @@ static void (*during_flush)(void);
 /* What happens while the next write is under way (NULL: nothing). */
 static void (*during_write)(void);
 
+/* What happens while a sync writes the volume's pages the next time (NULL: nothing). */
+static void (*in_pages)(void);
+
 /* The flusher's hook, which the journal's interval commit registers. */
 static void (*hook)(void *);
 static void *hook_argument;
@@ -187,6 +199,16 @@ static void scenario_tail(void);
 static void scenario_truncate(void);
 static void scenario_readonly(void);
 static void scenario_failing(void);
+static void scenario_two_syncs(void);
+static void scenario_readonly_later(void);
+static void scenario_readonly_later_plain(void);
+static void scenario_writes_refused(void);
+static void scenario_writes_refused_plain(void);
+static void scenario_writes_refused_through(void);
+static void other_sync(void);
+static void readonly_later(int flags);
+static void writes_refused(int flags);
+static void unmount_within(unsigned tries);
 static void setup(const char *path);
 static void volume_mount(int flags);
 static void unmount_ends(void);
@@ -222,7 +244,13 @@ static const struct scenario scenarios[] = {
 	{ "tail", scenario_tail },
 	{ "truncate", scenario_truncate },
 	{ "readonly", scenario_readonly },
-	{ "failing", scenario_failing }
+	{ "failing", scenario_failing },
+	{ "two-syncs", scenario_two_syncs },
+	{ "readonly-later", scenario_readonly_later },
+	{ "readonly-later-plain", scenario_readonly_later_plain },
+	{ "writes-refused", scenario_writes_refused },
+	{ "writes-refused-plain", scenario_writes_refused_plain },
+	{ "writes-refused-through", scenario_writes_refused_through }
 };
 
 /* The disk's driver. */
@@ -569,6 +597,104 @@ scenario_failing(void)
 	CHECK(have_directory("kept"));
 }
 
+/*
+ * A sync under way while another sync hears of a stop fails as well: what
+ * was lost may have been a change made before it.
+ */
+static void
+scenario_two_syncs(void)
+{
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	make_directory("mine");
+	in_pages = other_sync;
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(in_pages == NULL);
+	ANSWER(mount_sync_all(), 0);
+}
+
+/* A disk marked read-only while the volume is mounted does not keep it mounted. */
+static void
+scenario_readonly_later(void)
+{
+	readonly_later(0);
+}
+
+/* The same without a journal. */
+static void
+scenario_readonly_later_plain(void)
+{
+	readonly_later(MOUNT_NO_JOURNAL);
+}
+
+/* A disk whose writes are refused while its flushes work does not keep the volume mounted. */
+static void
+scenario_writes_refused(void)
+{
+	writes_refused(0);
+}
+
+/* The same without a journal. */
+static void
+scenario_writes_refused_plain(void)
+{
+	writes_refused(MOUNT_NO_JOURNAL);
+}
+
+/* The same on a volume that writes through. */
+static void
+scenario_writes_refused_through(void)
+{
+	writes_refused(MOUNT_WRITE_THROUGH);
+}
+
+/* Loses a directory to the flusher's commit, then syncs while the other sync is under way. */
+static void
+other_sync(void)
+{
+	lose_directory();
+	ANSWER(mount_sync_all(), EIO);
+}
+
+/* Marks the disk read-only after a sync, and unmounts. */
+static void
+readonly_later(
+	int flags)
+{
+	volume_mount(flags);
+	ANSWER(mount_sync_all(), 0);
+	volume_disk->d_flags |= DISK_READ_ONLY;
+	unmount_within(3U);
+}
+
+/* Refuses every write after a sync, and unmounts. */
+static void
+writes_refused(
+	int flags)
+{
+	volume_mount(flags);
+	ANSWER(mount_sync_all(), 0);
+	write_error = EROFS;
+	unmount_within(3U);
+}
+
+/* Unmounts, which ends within the tries; each try that fails answers EIO. */
+static void
+unmount_within(
+	unsigned tries)
+{
+	unsigned try;
+	int error;
+
+	error = EIO;
+	for (try = 0; try < tries && error != 0; try++) {
+		error = unmount("/vol", 0);
+		printf("unmount %u answered %d\n", try + 1U, error);
+		CHECK(error == 0 || error == EIO);
+	}
+	CHECK(error == 0);
+}
+
 /* Reads the image, makes the disk and the namespace. */
 static void
 setup(
@@ -877,6 +1003,30 @@ root_lookup(
 	(void)name;
 	*result = NULL;
 	return ENOENT;
+}
+
+/*
+ * The VM's pages of the mount, where a scenario runs what is to happen while
+ * a sync of the volume writes them.
+ */
+int
+vm_object_sync_mount_buffer(
+	struct mount *mountp,
+	void *scratch,
+	size_t capacity)
+{
+	void (*run)(void);
+
+	(void)scratch;
+	(void)capacity;
+
+	/* Runs it once, and only in the volume's page phase. */
+	run = in_pages;
+	if (mountp != volume || run == NULL)
+		return 0;
+	in_pages = NULL;
+	run();
+	return 0;
 }
 
 /*
