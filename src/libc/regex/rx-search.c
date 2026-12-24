@@ -546,6 +546,7 @@ probe_far_end(
 	const struct zed_rx_bits *ends;
 	int any;
 	int status;
+	int open;
 
 	/* Keeps the highest end. */
 	if (*found == ZED_RX_UNSET || position > *found)
@@ -553,7 +554,7 @@ probe_far_end(
 
 	/* Finds the highest end the root can have from this start. */
 	if (*bound == ZED_RX_UNSET) {
-		status = __zed_rx_memo_ends(&search->memo, search->root, start, &ends);
+		status = __zed_rx_memo_ends(&search->memo, search->root, start, &ends, &open);
 		if (status != REG_OK)
 			return status;
 
@@ -971,6 +972,7 @@ trial_branch(
 	size_t reached;
 	int any;
 	int status;
+	int open;
 
 	trial = &search->trial[search->trial_count - 1];
 
@@ -980,7 +982,7 @@ trial_branch(
 		trial->child++;
 
 		/* Passes over a branch the programs cannot run from here. */
-		status = __zed_rx_memo_ends(&search->memo, child, trial->start, &ends);
+		status = __zed_rx_memo_ends(&search->memo, child, trial->start, &ends, &open);
 		if (status != REG_OK)
 			return status;
 		any = __zed_rx_bits_highest(ends, trial->start, search->context->window->count, &high);
@@ -1502,6 +1504,7 @@ next_rest(
 	int first;
 	int found;
 	int status;
+	int open;
 
 	node = goal->node;
 	child = node->child[goal->index];
@@ -1543,7 +1546,7 @@ next_rest(
 	}
 
 	/* The ends of the child from which the rest reaches the end, the longest first. */
-	status = __zed_rx_memo_ends(&search->memo, child, position, &ends);
+	status = __zed_rx_memo_ends(&search->memo, child, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
 	status = __zed_rx_memo_starts(&search->memo, node, goal->index + 1, goal->end, &starts);
@@ -1578,6 +1581,7 @@ next_leaf(
 	int ascending;
 	int found;
 	int status;
+	int open;
 
 	/* A minimal node prefers the shortest end. */
 	ascending = 0;
@@ -1585,7 +1589,7 @@ next_leaf(
 		ascending = 1;
 
 	/* The ends of a leaf are exact, as it holds no back reference. */
-	status = __zed_rx_memo_ends(&search->memo, goal->node, position, &ends);
+	status = __zed_rx_memo_ends(&search->memo, goal->node, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
 	found = pick_end(cursor, ends, NULL, position, goal->end, ascending, &chosen);
@@ -1679,6 +1683,7 @@ next_end_first(
 	int ascending;
 	int found;
 	int status;
+	int open;
 
 	/* A minimal node prefers the shortest end. */
 	ascending = 0;
@@ -1686,7 +1691,7 @@ next_end_first(
 		ascending = 1;
 
 	/* The ends from the programs may be too many; the probe of each way refuses those. */
-	status = __zed_rx_memo_ends(&search->memo, goal->node, position, &ends);
+	status = __zed_rx_memo_ends(&search->memo, goal->node, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
 	found = pick_end(cursor, ends, NULL, position, ZED_RX_END_FREE, ascending, &chosen);
@@ -1724,6 +1729,7 @@ next_alt(
 	int reaches;
 	int any;
 	int status;
+	int open;
 
 	node = goal->node;
 
@@ -1733,7 +1739,7 @@ next_alt(
 		cursor->child++;
 
 		/* Finds where the branch can end from here. */
-		status = __zed_rx_memo_ends(&search->memo, child, position, &ends);
+		status = __zed_rx_memo_ends(&search->memo, child, position, &ends, &open);
 		if (status != REG_OK)
 			return status;
 
@@ -1865,6 +1871,7 @@ next_time(
 	int empty;
 	int found;
 	int status;
+	int open;
 
 	node = goal->node;
 	body = repeat_body(node, &chain);
@@ -1895,7 +1902,7 @@ next_time(
 		return status;
 
 	/* The ends of the body from here, and whether it can be empty here. */
-	status = __zed_rx_memo_ends(&search->memo, body, position, &ends);
+	status = __zed_rx_memo_ends(&search->memo, body, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
 	empty = __zed_rx_bits_test(ends, position);
@@ -1961,6 +1968,7 @@ next_empty(
 	int allowed;
 	int empty;
 	int status;
+	int open;
 
 	/* A repetition that has been through a time adds no empty one. */
 	if ((goal->node->flags & ZED_RX_NODE_TAIL) != 0)
@@ -1971,7 +1979,7 @@ next_empty(
 
 	/* The body has to match nothing here. */
 	body = repeat_body(goal->node, &chain);
-	status = __zed_rx_memo_ends(&search->memo, body, position, &ends);
+	status = __zed_rx_memo_ends(&search->memo, body, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
 	empty = __zed_rx_bits_test(ends, position);

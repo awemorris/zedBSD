@@ -319,9 +319,11 @@ __zed_rx_memo_ends(
 	struct zed_rx_memo *memo,
 	const struct zed_rx_node *node,
 	size_t start,
-	const struct zed_rx_bits **ends)
+	const struct zed_rx_bits **ends,
+	int *open)
 {
 	struct zed_rx_memo_entry *entry;
+	size_t reached;
 	int status;
 
 	/* Drops the older half before this call looks for or makes any set. */
@@ -336,7 +338,7 @@ __zed_rx_memo_ends(
 			return REG_ESPACE;
 
 		/* Sweeps the node forward from the start to the end of the window. */
-		status = __zed_rx_ends(memo->context, node, start, memo->context->window->count, &entry->bits);
+		status = __zed_rx_ends(memo->context, node, start, memo->context->window->count, &entry->bits, &reached);
 		if (status != REG_OK) {
 			memo_entry_free(entry);
 			return status;
@@ -348,6 +350,7 @@ __zed_rx_memo_ends(
 
 	/* Lends the caller the positions of the set. */
 	*ends = &entry->bits;
+	*open = entry->open;
 
 	/* Succeeded: the set is in the new half. */
 	return REG_OK;
@@ -852,6 +855,7 @@ memo_entry_new(
 	entry->node = node;
 	entry->child = child;
 	entry->position = position;
+	entry->open = 0;
 	entry->next = NULL;
 
 	/* Allocates its positions. */

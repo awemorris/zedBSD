@@ -412,6 +412,7 @@ resolve_spans(
 	struct zed_rx_bits targets;
 	size_t count;
 	size_t end;
+	size_t reached;
 	int status;
 
 	/* The positions where the match may end lie between the characters of the window. */
@@ -422,7 +423,7 @@ resolve_spans(
 
 	/* A longest match ends with the window; a minimal one ends wherever the root can. */
 	if (context->compiled->tree.has_minimal != 0) {
-		status = __zed_rx_ends(context, context->compiled->tree.root, 0, count, &targets);
+		status = __zed_rx_ends(context, context->compiled->tree.root, 0, count, &targets, &reached);
 		if (status != REG_OK) {
 			__zed_rx_bits_free(&targets);
 			return status;

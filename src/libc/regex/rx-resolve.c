@@ -211,10 +211,10 @@ __zed_rx_context_unset(struct zed_rx_context *context, size_t low,
  */
 int
 __zed_rx_ends(struct zed_rx_context *context, const struct zed_rx_node *node,
-		size_t start, size_t high, struct zed_rx_bits *ends)
+		size_t start, size_t high, struct zed_rx_bits *ends,
+		size_t *reached)
 {
 	struct zed_rx_bits seed;
-	size_t reached;
 	int status;
 
 	/* Clears the answer, as a sweep sets only the positions it passes. */
@@ -226,7 +226,7 @@ __zed_rx_ends(struct zed_rx_context *context, const struct zed_rx_node *node,
 		return status;
 
 	/* Runs the node's forward program from the one position. */
-	status = ends_within(context, &seed, node, start, high, ends, &reached);
+	status = ends_within(context, &seed, node, start, high, ends, reached);
 
 	/* Frees the set the sweep started from. */
 	__zed_rx_bits_free(&seed);

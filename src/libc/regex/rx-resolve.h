@@ -45,9 +45,11 @@ void __zed_rx_context_unset(struct zed_rx_context *context, size_t low, size_t h
 /*
  * Stores in ends (window count + 1 positions, cleared first) the positions k,
  * start <= k <= high, where node matches start .. k, with the forward program
- * from the node's entry to its exit.  Returns REG_OK or REG_ESPACE.
+ * from the node's entry to its exit.  *reached is the last position the
+ * program got to: below high no way was left to go on.  Returns REG_OK or
+ * REG_ESPACE.
  */
-int __zed_rx_ends(struct zed_rx_context *context, const struct zed_rx_node *node, size_t start, size_t high, struct zed_rx_bits *ends);
+int __zed_rx_ends(struct zed_rx_context *context, const struct zed_rx_node *node, size_t start, size_t high, struct zed_rx_bits *ends, size_t *reached);
 
 /*
  * Stores in starts (cleared first) the positions p >= low where node matches
