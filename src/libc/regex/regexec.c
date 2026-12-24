@@ -58,12 +58,20 @@ static tre_char_t tre_char_before(const char *string, regoff_t offset);
  */
 #define BAD_CHARACTER ((tre_char_t)-1)
 
+/*
+ * Reads the next character.  An ASCII one, the null included, is taken without
+ * mbtowc: every character set of the library has them as single bytes at the
+ * start of a character, and str_byte is always at one.
+ */
 #define GET_NEXT_WCHAR()                                                       \
 	do {                                                                   \
 		prev_c = next_c;                                               \
 		pos += pos_add_next;                                           \
-		if ((pos_add_next = mbtowc(&next_c, str_byte, MB_LEN_MAX)) <=  \
-		    0) {                                                       \
+		if ((unsigned char)*str_byte < 0x80U) {                        \
+			next_c = (unsigned char)*str_byte;                     \
+			pos_add_next = 1;                                      \
+		} else if ((pos_add_next = mbtowc(&next_c, str_byte,           \
+						  MB_LEN_MAX)) <= 0) {         \
 			if (pos_add_next < 0) {                                \
 				next_c = BAD_CHARACTER;                        \
 				(void)mbtowc(NULL, NULL, 0);                   \
