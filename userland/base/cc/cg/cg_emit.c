@@ -46,7 +46,8 @@
  */
 #define BYTES_PER_LINE		16U
 
-static const char *data_section(const struct ir_module *module, const struct ir_symbol *symbol);
+static const char *data_section(const struct ir_module *module, const struct ir_symbol *symbol, struct zc_buf *own);
+static const char *standard_data_section(const struct ir_module *module, const struct ir_symbol *symbol);
 static unsigned data_kind(const struct ir_module *module, const struct ir_symbol *symbol);
 static void emit_section_switch(const struct ir_module *module, const char *section, unsigned kind, struct zc_buf *out);
 static void emit_linkage(const struct ir_module *module, const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
@@ -131,15 +132,23 @@ cg_emit_function_begin(
 	const struct ir_symbol *entry;
 	const char *section;
 	const char *marker;
+	struct zc_buf own;
 
-	/* Chooses the section: the one the function names, or the code section. */
+	/* Chooses the section: the one the function names, or the code section, or one of the function's own name. */
+	zc_buf_init(&own);
 	entry = ir_symbol_at(module, symbol);
 	section = entry->section;
-	if (section == NULL)
+	if (section == NULL) {
 		section = ".text";
+		if (module->function_sections) {
+			zc_buf_printf(&own, ".text.%s", entry->name);
+			section = (const char *)own.data;
+		}
+	}
 
 	/* Switches to the section and says how the symbol is linked. */
 	emit_section_switch(module, section, SECTION_CODE, out);
+	zc_buf_free(&own);
 	emit_linkage(module, entry, entry->name, out);
 
 	/* Marks the symbol as a function. */
@@ -182,14 +191,17 @@ cg_emit_data(
 	const char *section;
 	const char *marker;
 	const char *type_name;
+	struct zc_buf own;
 	unsigned kind;
 	unsigned align;
 
 	/* Chooses the section the object goes to and switches to it. */
+	zc_buf_init(&own);
 	entry = ir_symbol_at(module, symbol);
-	section = data_section(module, entry);
+	section = data_section(module, entry, &own);
 	kind = data_kind(module, entry);
 	emit_section_switch(module, section, kind, out);
+	zc_buf_free(&own);
 	emit_linkage(module, entry, entry->name, out);
 
 	/* Marks the symbol as an object, or as a thread-local one. */
@@ -311,18 +323,41 @@ data_kind(
 	return SECTION_DATA;
 }
 
-/* Returns the section an object goes to by its flags and data. */
+/* Returns the section an object goes to: the one it names, the standard one, or with -fdata-sections one of its own, whose name is built in own. */
 static const char *
 data_section(
+	const struct ir_module *module,
+	const struct ir_symbol *symbol,
+	struct zc_buf *own)
+{
+	const char *standard;
+
+	/* A section named by the program wins, and no name is added to it. */
+	if (symbol->section != NULL)
+		return symbol->section;
+
+	/* Without -fdata-sections the object goes to the standard section; a string literal always stays in the shared one. */
+	standard = standard_data_section(module, symbol);
+	if (!module->data_sections)
+		return standard;
+	if (symbol->string_literal)
+		return standard;
+
+	/* The object gets a section of its own, named after it. */
+	zc_buf_printf(own, "%s.%s", standard, symbol->name);
+
+	/* Succeeded: the name is in own. */
+	return (const char *)own->data;
+}
+
+/* Returns the standard section of an object that names none, by its flags and data. */
+static const char *
+standard_data_section(
 	const struct ir_module *module,
 	const struct ir_symbol *symbol)
 {
 	unsigned kind;
 	int has_relocs;
-
-	/* A section named by the program wins. */
-	if (symbol->section != NULL)
-		return symbol->section;
 
 	/* The kind of section tells the standard name of it. */
 	kind = data_kind(module, symbol);

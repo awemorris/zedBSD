@@ -1169,6 +1169,41 @@ test_visibility_option(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fvisibility= a.c", "unknown visibility");
 }
 
+/* Checks -ffunction-sections and -fdata-sections and their -fno- words: off by default, the last word of a pair wins, each pair alone. */
+static void
+test_section_options(void)
+{
+	static const struct {
+		const char *line;
+		int functions;
+		int data;
+	} cases[] = {
+		{ "--sysroot=/s a.c", 0, 0 },
+		{ "--sysroot=/s -ffunction-sections a.c", 1, 0 },
+		{ "--sysroot=/s -fdata-sections a.c", 0, 1 },
+		{ "--sysroot=/s -ffunction-sections -fdata-sections a.c", 1, 1 },
+		{ "--sysroot=/s -ffunction-sections -fno-function-sections a.c", 0, 0 },
+		{ "--sysroot=/s -fdata-sections -fno-data-sections a.c", 0, 0 },
+		{ "--sysroot=/s -fno-function-sections -ffunction-sections a.c", 1, 0 },
+		{ "--sysroot=/s -fno-data-sections -fdata-sections a.c", 0, 1 }
+	};
+	struct session session;
+	size_t index;
+	int status;
+
+	/* Each line is parsed and the two switches are read. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, cases[index].line);
+		CHECK_I64(status, 0);
+		if (session.options.function_sections != cases[index].functions || session.options.data_sections != cases[index].data)
+			printf("  `%s' gives %d %d\n", cases[index].line, session.options.function_sections, session.options.data_sections);
+		CHECK_I64(session.options.function_sections, cases[index].functions);
+		CHECK_I64(session.options.data_sections, cases[index].data);
+		session_stop(&session);
+	}
+}
+
 /* Checks the command lines that are refused. */
 static void
 test_usage_errors(void)
@@ -5031,6 +5066,50 @@ test_fixed_address_end_to_end(void)
 	}
 }
 
+/* Checks that -ffunction-sections and -fdata-sections reach the assembly, with a switch's table in the function's own section. */
+static void
+test_section_options_end_to_end(void)
+{
+	static const char source[] =
+		"int counter;\n"
+		"const int constant = 3;\n"
+		"int pick(int n) { switch (n) { case 0: return 5; case 1: return 7; case 2: return 9; case 3: return 11; case 4: return 13; case 5: return 15; default: return counter + constant; } }\n"
+		"static int helper(void) { return pick(2); }\n"
+		"int user(void) { return helper() + pick(counter); }\n";
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_section_options_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	write_file_in_run("so.c", source);
+
+	/* Both options: a section for each function and each object; the text still assembles. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S -O2 --target x86_64 --sysroot /s -nostdinc -fno-inline -ffunction-sections -fdata-sections -o so.s so.c > so.out 2> so.err && test ! -s so.err && '%s/cc' -c --target x86_64 --sysroot /s -o so.o so.s", run_directory, host_bin, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cd '%s' && grep -q '\\.section \\.text\\.pick,' so.s && grep -q '\\.section \\.text\\.helper,' so.s && grep -q '\\.section \\.text\\.user,' so.s", run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cd '%s' && grep -q '\\.section \\.bss\\.counter,' so.s && grep -q '\\.section \\.rodata\\.constant,' so.s", run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* The body of a function, with its jump table, does not leave the function's section. */
+	snprintf(command, sizeof(command), "cd '%s' && ! awk '/^\\t\\.type pick,/ { f = 1 } /^\\t\\.size pick,/ { f = 0 } f && /^\\t\\.(section|text|data|bss)/ { found = 1 } END { exit !found }' so.s", run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* Without them the text is in the one code section. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S -O2 --target x86_64 --sysroot /s -nostdinc -fno-inline -o so.s so.c > so.out 2> so.err && test ! -s so.err && ! grep -q '\\.section \\.text\\.' so.s && ! grep -q '\\.section \\.bss\\.' so.s", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+}
+
 /* Checks the cc program with -pthread, -pipe, -g variants, -include, -Wp, (no files of the target are needed: nothing is linked and no header of the system is read). */
 static void
 test_extra_options_end_to_end(void)
@@ -6139,6 +6218,7 @@ main(void)
 	test_tool_versions();
 	test_meaning_options();
 	test_visibility_option();
+	test_section_options();
 	test_optimization_levels();
 	test_zcc_options();
 	test_cpu_options();
@@ -6168,6 +6248,7 @@ main(void)
 	test_zcc_list_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
 	test_fixed_address_end_to_end();
+	test_section_options_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();

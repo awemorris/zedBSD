@@ -297,6 +297,120 @@ test_fixed_address_constants(void)
 	ir_module_free(&module);
 }
 
+/* Checks -ffunction-sections and -fdata-sections: each symbol that names no section gets one of its own, a string literal stays shared, and a named section is kept as it is. */
+static void
+test_own_sections(void)
+{
+	static const unsigned char four[4] = { 1, 0, 0, 0 };
+	static const unsigned char text[4] = { 'a', 'b', 0, 0 };
+	static const unsigned char pointer[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+	static const char *const expected[] = {
+		"\t.section .text.fn,\"ax\",@progbits\n",
+		"\t.section .text.local_fn,\"ax\",@progbits\n",
+		"\t.section .init_text,\"ax\",@progbits\n",
+		"\t.section .rodata.constant,\"a\",@progbits\n",
+		"\t.section .data.rel.ro.table,\"aw\",@progbits\n",
+		"\t.section .data.counter,\"aw\",@progbits\n",
+		"\t.section .bss.zero,\"aw\",@nobits\n",
+		"\t.section .tdata.per_thread,\"awT\",@progbits\n",
+		"\t.section .tbss.per_thread_zero,\"awT\",@nobits\n",
+		"\t.section .rodata.str,\"a\",@progbits\n",
+		"\t.section .myro,\"a\",@progbits\n"
+	};
+	struct ir_module module;
+	struct zc_diag diag;
+	struct zc_buf out;
+	struct ir_symbol *symbol;
+	struct ir_data *data;
+	uint32_t number;
+	uint32_t zero;
+	size_t index;
+
+	/* One function or object of every kind of section, and one of each that names its own. */
+	start_module(&module, &diag, &zc_target_x86_64);
+	module.function_sections = 1;
+	module.data_sections = 1;
+	add_function(&module, "fn");
+	number = add_function(&module, "local_fn");
+	ir_symbol_at(&module, number)->linkage = IR_LINK_INTERNAL;
+	number = add_function(&module, "named_fn");
+	ir_symbol_at(&module, number)->section = ".init_text";
+
+	number = add_object(&module, "constant", 4, 4, four);
+	ir_symbol_at(&module, number)->read_only = 1;
+
+	zero = add_object(&module, "zero", 16, 8, NULL);
+	number = add_object(&module, "table", 8, 8, pointer);
+	symbol = ir_symbol_at(&module, number);
+	symbol->read_only = 1;
+	data = symbol->data;
+	ir_data_add_reloc(&module, data, 0, zero, 0);
+
+	add_object(&module, "counter", 4, 4, four);
+
+	number = add_object(&module, "per_thread", 4, 4, four);
+	ir_symbol_at(&module, number)->thread_local = 1;
+	number = add_object(&module, "per_thread_zero", 4, 4, NULL);
+	ir_symbol_at(&module, number)->thread_local = 1;
+
+	number = add_object(&module, ".str.0", 4, 1, text);
+	symbol = ir_symbol_at(&module, number);
+	symbol->linkage = IR_LINK_INTERNAL;
+	symbol->read_only = 1;
+	symbol->string_literal = 1;
+
+	number = add_object(&module, "named_ro", 4, 4, four);
+	symbol = ir_symbol_at(&module, number);
+	symbol->section = ".myro";
+	symbol->read_only = 1;
+
+	/* Each section line is in the text of the module. */
+	zc_buf_init(&out);
+	emit_all(&module, &out);
+	zc_buf_putc(&out, 0);
+	for (index = 0; index < ZC_COUNTOF(expected); index++) {
+		if (strstr((const char *)out.data, expected[index]) == NULL)
+			printf("  missing: %s", expected[index]);
+		CHECK(strstr((const char *)out.data, expected[index]) != NULL);
+	}
+	CHECK(strstr((const char *)out.data, ".myro.") == NULL);
+	CHECK(strstr((const char *)out.data, ".init_text.") == NULL);
+	CHECK(strstr((const char *)out.data, ".rodata.str.") == NULL);
+	zc_buf_free(&out);
+
+	/* With a fixed position the table is in .rodata, still under its own name. */
+	module.fixed_address = 1;
+	zc_buf_init(&out);
+	number = ir_symbol_find(&module, "table");
+	cg_emit_data(&module, number, &out);
+	zc_buf_putc(&out, 0);
+	CHECK(strstr((const char *)out.data, "\t.section .rodata.table,\"a\",@progbits\n") != NULL);
+	zc_buf_free(&out);
+	ir_module_free(&module);
+
+	/* The two options act alone: functions without data, data without functions. */
+	start_module(&module, &diag, &zc_target_x86_64);
+	module.function_sections = 1;
+	add_function(&module, "fn");
+	add_object(&module, "counter", 4, 4, four);
+	zc_buf_init(&out);
+	emit_all(&module, &out);
+	zc_buf_putc(&out, 0);
+	CHECK(strstr((const char *)out.data, "\t.section .text.fn,") != NULL);
+	CHECK(strstr((const char *)out.data, "\t.data\n") != NULL);
+	zc_buf_free(&out);
+
+	module.function_sections = 0;
+	module.data_sections = 1;
+	zc_buf_init(&out);
+	emit_all(&module, &out);
+	zc_buf_putc(&out, 0);
+	CHECK(strstr((const char *)out.data, "\t.text\n") != NULL);
+	CHECK(strstr((const char *)out.data, "\t.section .data.counter,") != NULL);
+	zc_buf_free(&out);
+	ir_module_free(&module);
+}
+
 /* Checks tls type marker. */
 static void
 test_tls_type_marker(void)
@@ -800,6 +914,7 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_section_choice();
 	test_fixed_address_constants();
+	test_own_sections();
 	test_tls_type_marker();
 	test_data_bytes_and_zero_runs();
 	test_data_relocs();

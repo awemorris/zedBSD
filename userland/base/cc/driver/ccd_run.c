@@ -596,6 +596,8 @@ set_module_options(
 
 	module->openmp = openmp_in_effect(options);
 	module->no_inline = options->no_inline;
+	module->function_sections = options->function_sections;
+	module->data_sections = options->data_sections;
 
 	/* The passes of the level and of -fzcc-pass, and the functions they are limited to. */
 	module->passes = options->passes;

@@ -1178,6 +1178,35 @@ matching
 .BR "#pragma GCC visibility pop" :
 see the pragmas in
 .BR "Preprocessing directives" .
+.TP
+.B \-ffunction\-sections
+.TQ
+.B \-fdata\-sections
+Put each function, or each object, that names no section of its own in a
+section of its own name:
+.BI .text. name
+for a function, and
+.BI .data. name \fR,
+.BI .bss. name \fR,
+.BI .rodata. name \fR,
+.BI .data.rel.ro. name \fR,
+.BI .tdata. name
+or
+.BI .tbss. name
+for an object, so that a linker that drops unused sections can drop them one
+by one.
+String literals stay together in
+.BR .rodata.str ,
+and a section the program names keeps its name.
+.TP
+.B \-fno\-function\-sections
+.TQ
+.B \-fno\-data\-sections
+Cancel an earlier
+.B \-ffunction\-sections
+or
+.BR \-fdata\-sections ;
+the last word of each pair wins.
 .SS Assembling
 .TP
 .BI \-Wa, list

@@ -214,6 +214,13 @@ independent output that `PT_GNU_RELRO` covers. Only when `-fno-pic` or
 fixed, does it go to `.rodata`; an object with a section named by the program
 stays there, writable while it holds pointers.
 
+With `-ffunction-sections` or `-fdata-sections`, a function or an object that
+names no section goes to one of its own name (`.text.f`, `.data.x`,
+`.rodata.x` and so on), so that a linker can drop the unused ones one by one.
+String literals stay together in `.rodata.str`. Note that a function called
+`boot` or `entry` then lands in `.text.boot` or `.text.entry`, names that a
+kernel's linker script may place first.
+
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
 define: a member is taken when it defines a symbol that is still undefined

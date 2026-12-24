@@ -76,6 +76,10 @@ enum flag_action {
 	FLAG_NO_OPENMP,
 	FLAG_INLINE,
 	FLAG_NO_INLINE,
+	FLAG_FUNCTION_SECTIONS,
+	FLAG_NO_FUNCTION_SECTIONS,
+	FLAG_DATA_SECTIONS,
+	FLAG_NO_DATA_SECTIONS,
 	FLAG_FREESTANDING,
 	FLAG_HOSTED,
 	FLAG_TRIGRAPHS,
@@ -358,6 +362,10 @@ static const struct flag_entry flag_table[] = {
 	{ "-fno-openmp", FLAG_NO_OPENMP },
 	{ "-finline", FLAG_INLINE },
 	{ "-fno-inline", FLAG_NO_INLINE },
+	{ "-ffunction-sections", FLAG_FUNCTION_SECTIONS },
+	{ "-fno-function-sections", FLAG_NO_FUNCTION_SECTIONS },
+	{ "-fdata-sections", FLAG_DATA_SECTIONS },
+	{ "-fno-data-sections", FLAG_NO_DATA_SECTIONS },
 	{ "-ffreestanding", FLAG_FREESTANDING },
 	{ "-fhosted", FLAG_HOSTED },
 	{ "-trigraphs", FLAG_TRIGRAPHS },
@@ -2094,6 +2102,18 @@ apply_flag(
 		break;
 	case FLAG_NO_INLINE:
 		options->no_inline = 1;
+		break;
+	case FLAG_FUNCTION_SECTIONS:
+		options->function_sections = 1;
+		break;
+	case FLAG_NO_FUNCTION_SECTIONS:
+		options->function_sections = 0;
+		break;
+	case FLAG_DATA_SECTIONS:
+		options->data_sections = 1;
+		break;
+	case FLAG_NO_DATA_SECTIONS:
+		options->data_sections = 0;
 		break;
 	case FLAG_FREESTANDING:
 		options->freestanding = 1;
