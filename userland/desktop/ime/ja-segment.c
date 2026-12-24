@@ -346,6 +346,9 @@ ja_segment_candidates(
  * Adds a candidate to a segment unless it has it already, or it is too
  * long, or the list is full.
  *
+ * An added candidate is recorded as one word the table does not know, over the
+ * whole segment, so that no record of an earlier conversion stays with it.
+ *
  * Returns whether the segment has the candidate afterwards.
  */
 bool
@@ -354,6 +357,7 @@ ja_segment_add_candidate(
 	const char *text,
 	size_t length)
 {
+	struct ja_candidate_words *words;
 	size_t i;
 	bool same;
 
@@ -371,6 +375,14 @@ ja_segment_add_candidate(
 	/* No room for another. */
 	if (segment->candidate_count >= IME_CANDIDATES_MAX)
 		return false;
+
+	/* Records the candidate as one unknown word, which the caller may replace. */
+	words = &segment->words[segment->candidate_count];
+	words->last_lexeme = JA_MODEL_WORD_UNKNOWN;
+	words->last_start = 0;
+	words->content_bytes = (uint8_t)length;
+	words->content_units = (uint8_t)(segment->end - segment->start);
+	words->content_known = false;
 
 	/* Succeeded: the candidate is last in the list. */
 	memcpy(segment->candidates[segment->candidate_count], text, length);

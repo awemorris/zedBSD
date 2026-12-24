@@ -247,6 +247,9 @@ struct ja_candidate_words {
 
 	/* The characters of the reading which that part has. */
 	uint8_t content_units;
+
+	/* Whether that part has a word of the table or of the user's own, not only words the table does not know. */
+	bool content_known;
 };
 
 /*
@@ -467,11 +470,11 @@ uint32_t ja_model_connect(const struct ja_model *model, uint32_t left, uint32_t 
 void ja_model_row(const struct ja_model *model, uint32_t left, uint32_t *first, uint32_t *end);
 bool ja_model_follower(const struct ja_model *model, uint32_t index, uint32_t *right, uint32_t *cost);
 
-/* ja-lattice.c: the table stays open while the lattice is used; spans has room for one span per character of the range. */
+/* ja-lattice.c: the table stays open while the lattice is used; spans has room for one span per character of the range; limit is 1 to 12 candidates. */
 int ja_lattice_create(struct ja_lattice **lattice, const struct ja_model *model);
 void ja_lattice_free(struct ja_lattice *lattice);
-bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, struct ja_user *chosen, struct ja_span *spans, size_t *count);
-void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, struct ja_user *chosen, struct ja_segment *segment);
+bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, const struct ja_user *chosen, struct ja_span *spans, size_t *count);
+void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, size_t limit, struct ja_segment *segment);
 void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, size_t index);
 
 /* ja-engine.c */
