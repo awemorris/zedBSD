@@ -168,7 +168,8 @@ static void box_late_abort_read(void *argument);
 
 /*
  * Starts an empty tree for a viewport of width by height pixels, for the boxes of a document (box_build_tree takes the
- * boxes of previous where nothing changed, within slack; unskip makes the content of the boxes with content-visibility hidden too).
+ * boxes of previous where nothing changed, within slack; unskip makes the content of the boxes with content-visibility
+ * hidden too).
  */
 static void
 box_tree_open(
@@ -460,9 +461,11 @@ layout_build_reusing(
 	error = box_build_tree(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0);
 	layout_reuse_close(tree);
 
-	/* The boxes taken are the tree's own now. */
-	if (error == 0 && previous != NULL)
-		(void)layout_reuse_adopt(tree, previous);
+	/* The boxes taken are the tree's own now, and so is their memory: what was counted for the previous tree goes. */
+	if (error == 0 && previous != NULL && layout_reuse_adopt(tree, previous) != 0) {
+		wb_stats_memory_add(WB_MEMORY_LAYOUT, -(int64_t)previous->stats_bytes);
+		previous->stats_bytes = 0;
+	}
 
 	/* What the tree holds is counted (for a tree built and released, as for one that failed: layout_release gives it back). */
 	tree->stats_bytes = wb_arena_bytes(&tree->arena);
