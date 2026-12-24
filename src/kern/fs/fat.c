@@ -579,9 +579,9 @@ static int fat_defer_orphan(struct fat_mount_state *filesystem,
 static int fat_raw_find_free_cluster(struct fat_mount_state *filesystem,
 	uint32_t *free_cluster);
 static int fat_raw_zero_cluster(struct fat_mount_state *filesystem,
-	uint32_t cluster, uint64_t owner);
+	uint32_t cluster);
 static int fat_raw_allocate_cluster(struct fat_mount_state *filesystem,
-	uint32_t *cluster, uint64_t owner);
+	uint32_t *cluster);
 static int fat_raw_directory_entry(struct fat_mount_state *filesystem,
 	const struct fat_directory *directory, uint32_t index,
 	uint32_t *entry_lba, uint16_t *entry_offset, const uint8_t **raw);
@@ -730,7 +730,7 @@ static void fat_chain_invalidate(struct fat_mount_state *state);
 static int fat_raw_get_cluster_copy(struct fat_mount_state *filesystem,
 	uint32_t cluster, unsigned copy, uint32_t *value);
 static int fat_raw_extend_cluster(struct fat_mount_state *filesystem,
-	uint32_t tail, uint32_t *added, uint64_t owner);
+	uint32_t tail, uint32_t *added);
 static int fat_raw_allocate_run(struct fat_mount_state *filesystem,
 	uint32_t tail, uint32_t wanted, uint32_t *first);
 static int fat_writeback_range(struct file *file, off_t offset, size_t length);
@@ -5166,19 +5166,20 @@ fat_raw_find_free_cluster(
 }
 
 /*
- * Fills a whole cluster with zero, for a directory or for a file.  The owner
- * says which, as for one sector.
+ * Fills a whole cluster with zero before it joins a chain.  The cluster is not
+ * linked into the table unless its zeroes are on the disk, so zeroes that
+ * cannot be written are given up as a file's bytes are, and nothing is lost.
  */
 static int
 fat_raw_zero_cluster(
 	struct fat_mount_state *filesystem,
-	uint32_t cluster,
-	uint64_t owner)
+	uint32_t cluster)
 {
 	int result;
 
 	/* The cluster is a run of one, cleared in a few writes (BUG-269). */
-	result = fat_raw_zero_clusters(filesystem, cluster, 1U, owner);
+	result = fat_raw_zero_clusters(filesystem, cluster, 1U,
+				       IO_CONTENT_UNKNOWN);
 	if (result != 0)
 		return result;
 
@@ -5240,8 +5241,7 @@ fat_raw_zero_clusters(
 static int
 fat_raw_allocate_cluster(
 	struct fat_mount_state *filesystem,
-	uint32_t *cluster,
-	uint64_t owner)
+	uint32_t *cluster)
 {
 	int error;
 	int result;
@@ -5252,7 +5252,7 @@ fat_raw_allocate_cluster(
 		return result;
 
 	/* A cluster handed out is zeroed before anything reads it. */
-	result = fat_raw_zero_cluster(filesystem, *cluster, owner);
+	result = fat_raw_zero_cluster(filesystem, *cluster);
 	if (result != 0)
 		return result;
 
@@ -5270,8 +5270,7 @@ static int
 fat_raw_extend_cluster(
 	struct fat_mount_state *filesystem,
 	uint32_t tail,
-	uint32_t *added,
-	uint64_t owner)
+	uint32_t *added)
 {
 	int error;
 
@@ -5285,7 +5284,7 @@ fat_raw_extend_cluster(
 		return error;
 
 	/* A cluster handed out is zeroed before anything reads it. */
-	error = fat_raw_zero_cluster(filesystem, *added, owner);
+	error = fat_raw_zero_cluster(filesystem, *added);
 	if (error != 0)
 		return error;
 
@@ -6194,8 +6193,7 @@ fat_raw_advance_cluster(
 			return EIO;
 
 		/* Grows the chain by one cluster past its old end. */
-		result = fat_raw_extend_cluster(file->mount, cluster, next,
-						IO_CONTENT_UNKNOWN);
+		result = fat_raw_extend_cluster(file->mount, cluster, next);
 		if (result != 0)
 			return result;
 	} else {
@@ -6243,8 +6241,7 @@ fat_raw_cluster_at(
 			return EIO;
 
 		/* Takes the first cluster of the file's own chain. */
-		result = fat_raw_allocate_cluster(file->mount, &cluster,
-						  IO_CONTENT_UNKNOWN);
+		result = fat_raw_allocate_cluster(file->mount, &cluster);
 		if (result != 0)
 			return result;
 
@@ -7185,7 +7182,7 @@ fat_raw_extend_directory(
 		return EIO;
 
 	/* Adds one zeroed cluster past the old last one. */
-	result = fat_raw_extend_cluster(filesystem, last, &added, 0);
+	result = fat_raw_extend_cluster(filesystem, last, &added);
 	if (result != 0)
 		return result;
 
@@ -7894,7 +7891,7 @@ fat_raw_mkdir(
 		return result;
 
 	/* A directory needs a cluster of its own before its name. */
-	result = fat_raw_allocate_cluster(filesystem, &cluster, 0);
+	result = fat_raw_allocate_cluster(filesystem, &cluster);
 	if (result != 0)
 		return result;
 
