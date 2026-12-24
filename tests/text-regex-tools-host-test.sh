@@ -119,6 +119,33 @@ printf 'caf\351 foo b\n' >l1
 check awk-bad-byte hit "$(run awk '/foo/{print "hit"}' l1)"
 check awk-bad-byte-gsub 'XcXaXfX?X' "$(printf 'caf\351\n' | run awk '{gsub(/x*/,"X");print}' | LC_ALL=C tr '\351' '?')"
 
+# sed, grep and ed step through characters of the locale too.
+check sed-empty-matches 'X漢XéX' "$(echo '漢é' | run sed 's/x*/X/g')"
+check ed-empty-matches 'X漢XéX' "$(printf 'a\n漢é\n.\ns/x*/X/g\np\nQ\n' | run ed -s)"
+check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
+check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
+
+# grep -w: the letters and digits of the locale, and _, make a word.
+check grep-w-before '' "$(echo '漢a' | run grep -w a)"
+check grep-w-after '' "$(echo 'a漢' | run grep -w a)"
+check grep-w-apart '漢 a' "$(echo '漢 a' | run grep -w a)"
+check grep-w-only '漢' "$(echo '漢 漢a' | run grep -ow '漢')"
+check grep-w-shorter "é漢
+é" "$(echo 'é漢 é' | run grep -ow 'é漢*')"
+check grep-w-inside '' "$(echo 'a-漢-' | run grep -ow -e '-漢-*')"
+
+# A byte of another encoding in sed and grep.
+check sed-bad-byte 'caf? X b' "$(run sed 's/foo/X/' l1 | LC_ALL=C tr '\351' '?')"
+check sed-bad-byte-empty 'XcXaXfX?X' "$(printf 'caf\351\n' | run sed 's/x*/X/g' | LC_ALL=C tr '\351' '?')"
+check grep-bad-byte 1 "$(run grep -c foo l1)"
+check grep-bad-byte-word 'caf? foo b' "$(run grep -w foo l1 | LC_ALL=C tr '\351' '?')"
+
+# The C locale has one byte to a character.
+export LC_ALL=C
+check c-sed-dot XXXXX "$(echo '漢é' | run sed 's/./X/g')"
+check c-grep-w '漢a' "$(echo '漢a' | run grep -w a)"
+check c-sed-bad-byte 'caf? X b' "$(run sed 's/foo/X/' l1 | tr '\351' '?')"
+
 # A sanitizer report on any program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
 

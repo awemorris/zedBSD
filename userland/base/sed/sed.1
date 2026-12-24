@@ -55,6 +55,13 @@ Accepted.
 \fB{\fR and \fB}\fR group commands; \fB=\fR writes the line number; \fBa\fR, \fBi\fR, \fBc\fR append, insert and change text; \fBb\fR, \fBt\fR, \fBT\fR branch to a label (\fB:\fR\fIlabel\fR defines one); \fBd\fR, \fBD\fR delete the pattern space or its first line; \fBe\fR runs a command; \fBF\fR writes the file name; \fBg\fR, \fBG\fR, \fBh\fR, \fBH\fR, \fBx\fR copy, append and exchange the pattern and hold spaces; \fBl\fR writes the pattern space in an unambiguous form; \fBn\fR, \fBN\fR read the next line; \fBp\fR, \fBP\fR write the pattern space or its first line; \fBq\fR, \fBQ\fR quit, with an optional exit status; \fBr\fR, \fBR\fR read a file or a line of a file; \fBs\fR substitutes; \fBv\fR is accepted; \fBw\fR, \fBW\fR write the pattern space or its first line to a file; \fBy\fR transliterates; \fBz\fR empties the pattern space; and \fB#\fR starts a comment.
 .SH ENVIRONMENT
 .TP
+.BR LANG ", " LC_ALL ", " LC_CTYPE
+The locale, which decides what a character of a regular expression or of an
+empty match is; in the C locale it is one byte.
+A byte that begins no character matches nothing in a regular expression, and
+is kept.
+The \fBy\fR command translates bytes.
+.TP
 POSIXLY_CORRECT
 If set, options after the first operand are operands.
 .SH EXIT STATUS

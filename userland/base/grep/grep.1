@@ -76,6 +76,8 @@ Do not ignore case (the default).
 .TP
 .B \-w
 Select only lines in which the match forms a whole word.
+A word is made of the letters and digits of the locale, and
+.BR _ .
 .TP
 .B \-x
 Select only lines that match entirely.
@@ -231,6 +233,11 @@ Most single-letter options also have a long form
 .BR \-\-regexp ,
 .BR \-\-with\-filename ).
 .SH ENVIRONMENT
+.TP
+.BR LANG ", " LC_ALL ", " LC_CTYPE
+The locale, which decides what a character is; in the C locale it is one
+byte.
+A byte that begins no character matches nothing in a regular expression.
 .TP
 .B POSIXLY_CORRECT
 If set, options after the first operand are treated as operands.
