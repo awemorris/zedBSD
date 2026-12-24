@@ -628,6 +628,13 @@ struct text_shaped {
 #define TEXT_SHAPE_NO_EMOJI	0x100U
 
 /*
+ * A bit of text_shape_begin's joins: no ligature of the font's face is formed
+ * and only an emoji sequence is one glyph for several characters, for a caller
+ * that keeps the letters apart (a letterSpacing).
+ */
+#define TEXT_SHAPE_NO_LIGATURES	0x200U
+
+/*
  * A walk over a range of a text, one glyph at a time (text_shape_begin): it
  * is the caller's, on its stack, and holds the text, font and text system by
  * their pointers.
@@ -653,6 +660,8 @@ struct text_shape_walk {
 	size_t emoji_scanned;
 	/* Whether emoji sequences are not looked for (TEXT_SHAPE_NO_EMOJI). */
 	int no_emoji;
+	/* Whether no ligature is formed (TEXT_SHAPE_NO_LIGATURES). */
+	int no_ligatures;
 };
 
 /* The glyphs of a text (shape.c). */
