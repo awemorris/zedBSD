@@ -41,6 +41,9 @@
 #         its debug information in <build>/Mikuscape.dbg)
 #   zip   <build>/Mikuscape-<version>-win64.zip (winarm64 on ARM64), the same files in the same
 #         order as the Makefile's zip
+#   jit-selftest  (x64 only) builds tests/script-core.exe, libbrowser's script core alone, and
+#         runs the self-tests of the just-in-time compilers with it (cmake/jit-selftest.cmake);
+#         the build of the program and the zip make none of it
 #
 # Files are fetched when the build is configured, each from the shared copy in
 # MIKUSCAPE_DISTFILES first and checked against its SHA-256: Vulkan's headers (or
@@ -598,4 +601,46 @@ if(Python3_Interpreter_FOUND)
 		COMMAND ${Python3_EXECUTABLE} -I ${MIKUSCAPE_DIR}/tools/make-zip.py ${MIKUSCAPE_DIST} ${MIKUSCAPE_ZIP}
 		VERBATIM)
 	add_dependencies(zip dist)
+endif()
+
+#
+# script-core.exe: libbrowser's script core (the base library, the virtual machine, JavaScript and
+# the operating-system layer) alone, the same files as the Makefile's libbrowser-script.a, in a
+# console program that links nothing else of the tree and no Vulkan.  It is not part of a build
+# that does not name it.
+#
+mikuscape_make_list(MIKUSCAPE_SCRIPT_SOURCES userland/desktop/libbrowser/sources.mk LIBBROWSER_SCRIPT_SOURCES)
+list(REMOVE_ITEM MIKUSCAPE_SCRIPT_SOURCES ${MIKUSCAPE_BROWSER_POSIX_SOURCES})
+set(MIKUSCAPE_SCRIPT_WIN32_SOURCES
+	userland/desktop/libbrowser/base/os-win32.c
+	userland/desktop/libbrowser/base/os-system-win32.c
+	userland/desktop/libbrowser/base/os-file-win32.c
+	userland/desktop/libbrowser/base/os-time-win32.c
+	userland/desktop/libbrowser/base/os-zones.c)
+list(TRANSFORM MIKUSCAPE_SCRIPT_WIN32_SOURCES PREPEND ${MIKUSCAPE_ROOT}/)
+add_library(mikuscape_script STATIC EXCLUDE_FROM_ALL ${MIKUSCAPE_SCRIPT_SOURCES} ${MIKUSCAPE_SCRIPT_WIN32_SOURCES})
+target_link_libraries(mikuscape_script PRIVATE mikuscape_strict)
+add_executable(script-core EXCLUDE_FROM_ALL ${MIKUSCAPE_DIR}/tools/script-core-main.c)
+target_link_libraries(script-core PRIVATE mikuscape_strict mikuscape_script ${MIKUSCAPE_SYSTEM_LIBRARIES})
+set_target_properties(script-core PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${MIKUSCAPE_BIN}/tests)
+
+# 8 MiB of stack for the main thread, which the engine's bounds on recursion count on (the linkers' default is 1 MiB).
+if(MIKUSCAPE_MSVC_STYLE)
+	target_link_options(script-core PRIVATE /STACK:8388608)
+else()
+	target_link_options(script-core PRIVATE -static LINKER:--stack,8388608)
+endif()
+
+#
+# The self-tests of the just-in-time compilers, run with script-core.exe (x64 only: the engine runs
+# no machine code on ARM64 Windows).  MIKUSCAPE_EXPECT_JIT says whether script-core.exe is to have
+# the compilers: the tests fail when the build is not what it says.
+#
+if(MIKUSCAPE_ARCH STREQUAL "x86_64")
+	set(MIKUSCAPE_EXPECT_JIT OFF)
+	add_custom_target(jit-selftest
+		COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:script-core> -DTESTS=${MIKUSCAPE_ROOT}/tests
+			-DEXPECT_JIT=${MIKUSCAPE_EXPECT_JIT} -P ${MIKUSCAPE_DIR}/cmake/jit-selftest.cmake
+		VERBATIM)
+	add_dependencies(jit-selftest script-core)
 endif()
