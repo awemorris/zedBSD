@@ -637,6 +637,8 @@ size_t hal_pmem_get_total_size(void) { return (size_t)256U * 1024U * 1024U; }
 bool hal_irq_disable(void) { return false; }
 void hal_irq_enable(void) { }
 uint64_t sched_ticks(void) { return ++ticks; }
+uint64_t clock_ticks(void) { return ++ticks; }
+uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
 uint64_t kern_ticks_to_ns(uint64_t count) { return count * 1000000U; }
 struct thread *thread_current(void) { return &test_thread; }
 void thread_start(struct thread *thread) { (void)thread; }

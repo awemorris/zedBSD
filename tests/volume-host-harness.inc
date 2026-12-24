@@ -165,10 +165,12 @@ static uint64_t ticks;
 static char path_buffer[KERN_PATH_BUFFER_BYTES];
 
 /*
- * The bad sectors, by their block on volume_disk; whether a read of one
- * fails as well; and how many ticks a failed write takes.
+ * The bad sectors, by their block on volume_disk; the errno a request for
+ * one gets; whether a read of one fails as well; and how many ticks a failed
+ * write takes.
  */
 static uint8_t bad_sectors[TEST_BAD_SECTORS];
+static int bad_errno = EIO;
 static int bad_reads;
 static uint64_t fail_cost;
 
@@ -443,11 +445,11 @@ image_submit(
 		}
 		error = write_error;
 		if (error == 0 && touches_bad(bio))
-			error = EIO;
+			error = bad_errno;
 		if (error != 0)
 			ticks += fail_cost;
 	} else if (bad_reads && touches_bad(bio)) {
-		error = EIO;
+		error = bad_errno;
 	}
 
 	/* Moves the data of a request that works. */

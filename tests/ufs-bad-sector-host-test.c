@@ -40,6 +40,8 @@
  *   lose-room         no block is given up without being told
  *   one-sync          the three steps of one sync count a failure once
  *   line-through      a write through answers for its own blocks
+ *   timeout-after     a sector that times out does not starve the lines past it
+ *   timeout-suspect   a pass ended by the line tried first goes on where it was
  *
  * Build and run it with tests/ufs-bad-sector-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -71,6 +73,8 @@ static void scenario_claim_skip(void);
 static void scenario_lose_room(void);
 static void scenario_one_sync(void);
 static void scenario_line_through(void);
+static void scenario_timeout_after(void);
+static void scenario_timeout_suspect(void);
 static void bad(uint64_t sector, int is);
 static void pass_time(uint64_t ms);
 static int put_answer(uint64_t block, uint64_t owner, uint8_t value);
@@ -103,7 +107,9 @@ static const struct scenario scenarios[] = {
 	{ "claim-skip", scenario_claim_skip },
 	{ "lose-room", scenario_lose_room },
 	{ "one-sync", scenario_one_sync },
-	{ "line-through", scenario_line_through }
+	{ "line-through", scenario_line_through },
+	{ "timeout-after", scenario_timeout_after },
+	{ "timeout-suspect", scenario_timeout_suspect }
 };
 
 /*
@@ -718,4 +724,61 @@ scenario_line_through(void)
 	CHECK(buf_range_dirty(volume_disk, 800, 1));
 	bad(800, 0);
 	CHECK(one_sync() == 0 && image_byte(800) == 21);
+}
+
+/*
+ * A sector whose write times out each time does not keep the newer lines
+ * past it from the disk: a pass it ended goes on behind it at the next sync.
+ */
+static void
+scenario_timeout_after(void)
+{
+	unsigned landed;
+	unsigned round;
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(800, 0, 1);
+	bad(800, 1);
+	bad_errno = ETIMEDOUT;
+	for (round = 0; round < 4; round++) {
+		pass_time(5000);
+		for (n = 0; n < 5; n++)
+			put_block(1600 + round * 80 + n * TEST_LINE_BLOCKS, 0, 0x9b);
+		CHECK(disk_sync(volume_disk) == ETIMEDOUT);
+		landed = 0;
+		for (n = 0; n < (round + 1) * 80; n += TEST_LINE_BLOCKS) {
+			if (image_byte(1600 + n) == 0x9b)
+				landed++;
+		}
+		printf("sync %u: %u good lines on the disk\n", round + 1, landed);
+		CHECK(landed == (round == 0 ? 0 : (round + 1) * 5));
+	}
+}
+
+/* A pass that the line it tried first ended goes on where the last one stopped. */
+static void
+scenario_timeout_suspect(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(800, 0, 1);
+	put_block(808, 0, 5);
+	bad(800, 1);
+	fail_cost = 12000;
+
+	/* A slow bad line ends the pass: it goes on at the line behind it. */
+	CHECK(one_sync() == EIO);
+	CHECK(volume_disk->d_sync_resume == 808 && volume_disk->d_sync_suspect == 801);
+	CHECK(image_byte(808) != 5);
+
+	/* The line tried first times out, which ends that pass at once. */
+	fail_cost = 0;
+	bad_errno = ETIMEDOUT;
+	CHECK(one_sync() == ETIMEDOUT);
+	CHECK(image_byte(808) != 5);
+	CHECK(volume_disk->d_sync_resume == 808);
+
+	/* The next one begins where the first stopped. */
+	CHECK(one_sync() == ETIMEDOUT);
+	CHECK(image_byte(808) == 5);
 }

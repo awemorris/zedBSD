@@ -29,8 +29,9 @@
  * A sync makes one pass over a disk's dirty lines and goes past the ones
  * that fail.  The lines that fail may take BUF_SYNC_FAILING_MS of a sync
  * in all its steps.  A pass that ends for that with lines left dirty says
- * so, and the next one goes on where it ended, after trying first the line
- * of metadata the last one failed at.
+ * so.  The next pass goes on where a pass ended early, for time or for an
+ * error that says nothing of the bytes, after trying first the line of
+ * metadata the last one failed at.
  */
 
 #include "kern/backing-claim.h"
@@ -1487,9 +1488,10 @@ buf_sync(
  *
  * The line of metadata the last pass failed at comes first, once a sync,
  * so that every sync judges it, however slow the lines before it are; then
- * the pass goes on where the last one ended, if that ran out of time.  With
- * tries, a failed line is judged against its count (see struct disk_tries);
- * without them, it stays dirty and its error is reported.
+ * the pass goes on where the last one ended, if that one ran out of time or
+ * met an error that says nothing of the bytes.  With tries, a failed line is
+ * judged against its count (see struct disk_tries); without them, it stays
+ * dirty and its error is reported.
  */
 int
 buf_sync_counted(
@@ -1644,7 +1646,8 @@ buf_sync_counted(
 
 	/*
 	 * Keeps the first failed line of metadata for the next sync, or the old
-	 * one when this pass did not meet it, and where a cut pass goes on.
+	 * one when this pass did not meet it, and where a pass that ended
+	 * early, cut or by an error, goes on.
 	 */
 	keep = pass.suspect;
 	if (keep == 0 && !first && !met)
@@ -1652,7 +1655,7 @@ buf_sync_counted(
 	irq = spin_lock_irqsave(&dirty_index_lock);
 
 	disk->d_sync_suspect = keep;
-	if (cut)
+	if (cut || error != 0)
 		disk->d_sync_resume = after;
 
 	spin_unlock_irqrestore(&dirty_index_lock, irq);
