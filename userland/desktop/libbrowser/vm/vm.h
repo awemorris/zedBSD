@@ -918,8 +918,6 @@ struct vm_stack_frame {
  * realm it runs in, innermost first): the function, its this value, and the
  * run of the interpreter and the frame in it that were running when it was
  * called, so a captured call stack puts the native frame above that frame.
- * pins is the height of the stack of pins (vm_pin_enter) as the native
- * began, which it has again when the native returns.
  */
 struct vm_native_frame {
 	const struct vm_native_frame *outer;
@@ -928,7 +926,6 @@ struct vm_native_frame {
 	const struct interpreter *run;
 	uint32_t base;
 	uint32_t flags;
-	size_t pins;
 };
 
 /* vm_stack_capture: a skip function that is not on the stack keeps every frame (Error.captureStackTrace's own frame, when it was called from C). */
@@ -1485,6 +1482,8 @@ int vm_value_is_constructor(vm_value value);
 int vm_function_make_method(struct vm_heap *heap, struct vm_function *function);
 int vm_construct_this(struct vm_realm *realm, vm_value constructor, vm_value *object);
 int vm_construct_prototype(struct vm_realm *realm, vm_value new_target, struct vm_object *fallback, struct vm_object **prototype);
+/* Runs a native for C code, with args as the code was itself given them, and takes off the pins the native leaves. */
+int vm_native_run(struct vm_realm *realm, vm_native native, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int vm_throw(struct vm_realm *realm, vm_value exception);
 int vm_throw_site(const struct vm_realm *realm, vm_value exception, uint32_t *line, uint32_t *column);
 const char *vm_throw_stack(const struct vm_realm *realm, vm_value exception);

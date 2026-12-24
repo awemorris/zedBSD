@@ -40,6 +40,7 @@ static int number_to_fixed(struct vm_realm *realm, vm_value this_value, const vm
 static int number_to_exponential(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int number_to_precision(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int number_this(struct vm_realm *realm, vm_value this_value, double *number);
+static int number_text(struct vm_realm *realm, double number, unsigned radix, vm_value *result);
 static int number_text_result(struct vm_realm *realm, struct wb_buffer *text, vm_value *result);
 static int number_constant(struct vm_realm *realm, struct vm_object *object, const char *name, double value);
 
@@ -340,7 +341,8 @@ number_construct(
 	int status;
 
 	/* The number, then the object. */
-	status = number_call(realm, this_value, args, count, &number);
+	vm_pin_local(realm->heap, &number);
+	status = vm_native_run(realm, number_call, this_value, args, count, &number);
 	if (status != 0)
 		return status;
 	status = vm_construct_prototype(realm, realm->new_target, realm->intrinsics[VM_INTRINSIC_NUMBER_PROTOTYPE], &prototype);
@@ -462,7 +464,8 @@ number_is_safe_integer(
 	int status;
 
 	/* An integer first. */
-	status = number_is_integer(realm, this_value, args, count, &integer);
+	vm_pin_local(realm->heap, &integer);
+	status = vm_native_run(realm, number_is_integer, this_value, args, count, &integer);
 	if (status != 0)
 		return status;
 	*result = VM_VALUE_FALSE;
@@ -484,7 +487,6 @@ number_to_string(
 	unsigned count,
 	vm_value *result)
 {
-	struct wb_buffer text;
 	vm_value radix_value;
 	double number;
 	double radix;
@@ -508,7 +510,22 @@ number_to_string(
 		return status;
 	}
 
-	/* The text. */
+	/* Succeeded: the text, or the failure to make it. */
+	return number_text(realm, number, (unsigned)radix, result);
+}
+
+/* Makes the string of a number's text in a radix from 2 to 36. */
+static int
+number_text(
+	struct vm_realm *realm,
+	double number,
+	unsigned radix,
+	vm_value *result)
+{
+	struct wb_buffer text;
+	int status;
+
+	/* The text, then its string. */
 	wb_buffer_init(&text);
 	status = vm_number_to_text(number, (int)radix, &text);
 	if (status == 0)
@@ -517,7 +534,7 @@ number_to_string(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the text. */
+	/* Succeeded: the string. */
 	return 0;
 }
 
@@ -530,13 +547,16 @@ number_to_locale_string(
 	unsigned count,
 	vm_value *result)
 {
+	double number;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
 	/* As toString(). */
-	status = number_to_string(realm, this_value, NULL, 0, result);
+	status = number_this(realm, this_value, &number);
+	if (status == 0)
+		status = number_text(realm, number, 10U, result);
 	if (status != 0)
 		return status;
 

@@ -226,7 +226,6 @@ static void font_cache_clear(struct text_system *system);
 static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
 static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
-static int font_weight_distance(const struct text_composite *composite, int weight);
 static void font_want(struct text_system *system, int entry);
 static int font_open_member(struct text_system *system, int entry, struct text_bytes *bytes);
 static int font_same_face(const struct text_system *system, const struct text_bytes *bytes, const struct text_adjust *adjust);
@@ -1028,9 +1027,8 @@ font_select_families(
 /*
  * Picks a family's composite for a weight and a style, as CSS font matching
  * does in short: the composites of the style asked for (or of the other
- * style when the family has none), the weight nearest the one asked for (a
- * face covering it, else a heavier one for bold weights and a lighter one
- * for the others).  A composite whose every member failed is not the
+ * style when the family has none), the weight nearest the one asked for
+ * (text_weight_distance).  A composite whose every member failed is not the
  * family's.  NULL when the family has none.
  */
 static const struct text_composite *
@@ -1062,7 +1060,7 @@ font_family_composite(
 		style_matches = 0;
 		if (entry->italic == italic)
 			style_matches = 1;
-		distance = font_weight_distance(entry, weight);
+		distance = text_weight_distance(entry->weight_min, entry->weight_max, weight);
 
 		/* A composite of the right style wins; among those of the same style, the nearer weight. */
 		if (best == NULL) {
@@ -1676,30 +1674,31 @@ text_face_open(
 }
 
 /*
- * Measures how far a face's weights are from a weight asked for, the way
- * CSS prefers: none inside its range; for a bold weight, heavier faces
- * before lighter ones; otherwise lighter faces before heavier ones.
+ * Measures how far a face that covers the weights weight_min to weight_max
+ * is from a weight asked for, the way CSS prefers: none inside its range;
+ * for a weight from 400 to 500, the heavier faces up to 500, then the lighter
+ * ones, then those past 500; for a lighter weight, lighter faces before
+ * heavier ones; for a heavier weight, heavier faces before lighter ones.
  */
-static int
-font_weight_distance(
-	const struct text_composite *family,
+int
+text_weight_distance(
+	int weight_min,
+	int weight_max,
 	int weight)
 {
 	/* A face covering the weight fits exactly. */
-	if (weight >= family->weight_min && weight <= family->weight_max)
+	if (weight >= weight_min && weight <= weight_max)
 		return 0;
 
-	/* A bold weight: heavier faces by how much heavier, then the lighter ones after them all. */
-	if (weight >= FONT_BOLD_WEIGHT) {
-		if (family->weight_min > weight)
-			return family->weight_min - weight;
-		return 1000 + weight - family->weight_max;
+	/* A heavier face: near a weight past 500 and, up to 500, a weight from 400; after every lighter one otherwise. */
+	if (weight_min > weight) {
+		if (weight > 500 || (weight >= 400 && weight_min <= 500))
+			return weight_min - weight;
+		return 2000 + weight_min - weight;
 	}
 
-	/* Another weight: lighter faces first, then the heavier ones. */
-	if (family->weight_max < weight)
-		return weight - family->weight_max;
-	return 1000 + family->weight_min - weight;
+	/* A lighter face comes between the two. */
+	return 1000 + weight - weight_max;
 }
 
 /*
@@ -2366,16 +2365,17 @@ font_bytes_count(
  * (Arabic, Hebrew, Thai, Hangul), else (for Japanese text) the Japanese
  * fallback face, else the fallback face, else the monospaced face, else (for
  * other text) the Japanese fallback face (it has the phonetic letters and
- * many signs the others lack), else (with color, for a pictograph) the
- * colour emoji face, else the face of signs or of another script that has
- * it, the last that may have it (not for a space).  A member
+ * many signs the others lack), else the face of signs or of another script
+ * that has it (not for a space), else (with color, for a pictograph) the
+ * colour emoji face, the last that may have it: a pictograph whose default is
+ * the text form keeps that form while any face has it.  A member
  * that is not open yet is made wanted, and the code point is drawn from the
  * next face until it is (*waiting is that member's number plus one, 0 when
  * none waits).  A default ignorable code point is the font's own space
- * (font_measure takes its width away).  A pictograph no face has is taken
- * from the colour emoji face last.  A code point of TEXT_GLYPH_EMOJI's range
- * is the emoji face's glyph by its number, and one of TEXT_GLYPH_PLAIN's is
- * the character looked for with the emoji face not preferred.
+ * (font_measure takes its width away).  A code point of TEXT_GLYPH_EMOJI's
+ * range is the emoji face's glyph by its number, and one of
+ * TEXT_GLYPH_PLAIN's is the character looked for with the emoji face not
+ * preferred.
  */
 static unsigned
 font_find(
@@ -2544,6 +2544,10 @@ font_find(
 		}
 	}
 
+	/* A sign or a letter no face above has takes the one font that has it; a space keeps the font's own (below). */
+	if (index == 0 && font_space_of(code_point) == NULL)
+		index = font_script_find(system, truetype_script_last(code_point), code_point, face_index);
+
 	/* A pictograph no face has, though its default is the text form, is the emoji face's when it has it. */
 	if (index == 0 && color) {
 		pictographic = text_grapheme_pictographic(code_point);
@@ -2553,10 +2557,6 @@ font_find(
 				*face_index = TEXT_FACE_EMOJI;
 		}
 	}
-
-	/* A sign or a letter no face above has takes the one font that has it; a space keeps the font's own (below). */
-	if (index == 0 && font_space_of(code_point) == NULL)
-		index = font_script_find(system, truetype_script_last(code_point), code_point, face_index);
 
 	/* A space no face has is the font's own space (font_measure gives it its width). */
 	if (index == 0 && font_space_of(code_point) != NULL) {

@@ -523,6 +523,7 @@ void text_fail_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
 int text_hide_face(struct text_system *system, int entry, int hidden);
 int text_glyph_hidden(struct text_system *system, const struct text_glyph *glyph);
+int text_weight_distance(int weight_min, int weight_max, int weight);
 int text_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, int weight, int italic, struct text_font *font, uint64_t *serial);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
@@ -628,6 +629,13 @@ struct text_shaped {
 #define TEXT_SHAPE_NO_EMOJI	0x100U
 
 /*
+ * A bit of text_shape_begin's joins: no ligature of the font's face is formed
+ * and only an emoji sequence is one glyph for several characters, for a caller
+ * that keeps the letters apart (a letterSpacing).
+ */
+#define TEXT_SHAPE_NO_LIGATURES	0x200U
+
+/*
  * A walk over a range of a text, one glyph at a time (text_shape_begin): it
  * is the caller's, on its stack, and holds the text, font and text system by
  * their pointers.
@@ -653,6 +661,8 @@ struct text_shape_walk {
 	size_t emoji_scanned;
 	/* Whether emoji sequences are not looked for (TEXT_SHAPE_NO_EMOJI). */
 	int no_emoji;
+	/* Whether no ligature is formed (TEXT_SHAPE_NO_LIGATURES). */
+	int no_ligatures;
 };
 
 /* The glyphs of a text (shape.c). */

@@ -118,10 +118,40 @@ cleanup:
 ```
 
 - C code does not call a native by its name, which would leave its
-  registrations behind. Share a helper with it.
+  registrations behind. Share a helper with it, or run it through
+  `vm_native_run` (below).
 - A node or another shared body that a called script could drop is kept with
   `vm_keep(&slot, node)` in a registered slot. The pointer is to the start of
   the cell, never into it.
+
+### Running a native from C
+
+Two natives that do the same thing share a helper: an ordinary function that
+takes C values (an element, a number, a string's value), and takes its
+registrations off. Each native reads its own arguments and calls it.
+
+Only a native that passes on **the arguments it was itself given** runs the
+other one, through `vm_native_run`, which takes off what the other leaves:
+
+```c
+	vm_value number;
+	int status;
+
+	vm_pin_local(realm->heap, &number);
+	status = vm_native_run(realm, number_call, this_value, args, count, &number);
+	if (status != 0)
+		return status;
+```
+
+- The receiver need not be registered: `vm_native_run` holds it while the
+  native runs. What it holds is its own copy: to use the receiver after the
+  call, register your variable.
+- The arguments are `args` as they were given, from any of them on
+  (`args + 1, count - 1U` when `count` is not 0; with a count of 0 the native
+  reads none, so the address may be the one past the last).
+- The result is the function's own `result`, or a registered variable.
+- `js_builtin_callee` still gives the caller's function, and `new.target` is
+  the caller's: a native that reads either is not run this way.
 
 ### Bodies that an object owns
 
@@ -157,8 +187,9 @@ The core functions take the values they read as `const vm_value *` and write
 their result through a `vm_value *`. Such an address is one of:
 
 - a registered variable, or an element of a registered local array;
-- a variable that holds nothing the collector moves, as above (a number, an
-  atom that is kept alive otherwise);
+- for a value the function only reads, a variable that holds nothing the
+  collector moves, as above (a number, an atom that is kept alive otherwise);
+  never for a result;
 - a field of a local structure, when the field is registered;
 - a slot the function was itself given, passed on as it is: `result`, or
   `args + n` when `n < count` (there is no slot past the last argument; pass

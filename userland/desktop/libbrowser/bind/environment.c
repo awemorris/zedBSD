@@ -5525,17 +5525,23 @@ environment_performance_json(
 	struct environment_timeline *timeline;
 	const struct bind_window *window;
 	struct vm_object *object;
-	struct vm_cell *root;
+	vm_value made;
 	vm_value timing;
 	vm_value navigation;
 	double origin;
 	int status;
 
+	/* The receiver, the two records and the dictionary are held to the end. */
+	vm_pin_argument(realm->heap, &receiver);
+	vm_pin_local(realm->heap, &timing);
+	vm_pin_local(realm->heap, &navigation);
+	vm_pin_local(realm->heap, &made);
+
 	/* The records, which the timeline of the receiver keeps. */
-	status = environment_performance_timing(realm, receiver, args, count, &timing);
+	status = vm_native_run(realm, environment_performance_timing, receiver, args, count, &timing);
 	if (status != 0)
 		return status;
-	status = environment_performance_navigation(realm, receiver, args, count, &navigation);
+	status = vm_native_run(realm, environment_performance_navigation, receiver, args, count, &navigation);
 	if (status != 0)
 		return status;
 
@@ -5548,17 +5554,11 @@ environment_performance_json(
 	if (window != NULL)
 		origin = window->time_origin;
 
-	/* The dictionary stays rooted while its properties are defined. */
-	root = NULL;
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
+	/* The dictionary. */
 	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL) {
-		vm_heap_remove_root(realm->heap, &root);
+	if (object == NULL)
 		return ENOMEM;
-	}
-	root = &object->cell;
+	made = vm_value_cell(object);
 
 	/* The three members, in the order browsers give them. */
 	status = js_builtin_value(realm, object, "timeOrigin", vm_value_number(origin), VM_PROPERTY_DEFAULT);
@@ -5566,7 +5566,6 @@ environment_performance_json(
 		status = js_builtin_value(realm, object, "timing", timing, VM_PROPERTY_DEFAULT);
 	if (status == 0)
 		status = js_builtin_value(realm, object, "navigation", navigation, VM_PROPERTY_DEFAULT);
-	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;
 

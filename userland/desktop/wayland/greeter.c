@@ -209,6 +209,9 @@
 #define GREETER_MESSAGE_COVERED	2U
 #define GREETER_MESSAGE_STEP	20
 
+/* What the room kept for a message goes with (greeter_message_room): the user, the style, the output's size and the column's width. */
+#define GREETER_ROOM_FACE	5U
+
 /* The dots of the power screen's spinner, and the time one turn takes. */
 #define GREETER_SPINNER_DOTS	8U
 #define GREETER_SPINNER_MS	1200U
@@ -343,6 +346,14 @@ static unsigned greeter_waiting;
 static unsigned greeter_starting;
 
 /*
+ * The room (pixels) the card keeps for the further lines of a message that
+ * has gone, 0 for none, and the face of the card it is kept for: only
+ * greeter_message_room touches them.
+ */
+static int32_t greeter_room;
+static int32_t greeter_room_face[GREETER_ROOM_FACE];
+
+/*
  * Shut Down or Restart pressed (ws099-p009): the power request waiting to
  * go ("poweroff" or "reboot", empty when none), whether it has gone, and the
  * frame count and time when it was pressed.  The screen says "Shutting
@@ -435,6 +446,7 @@ static unsigned greeter_lock_card;
 static struct kwl_lock_swipe greeter_swipe;
 
 static void greeter_message_break(struct kwl_server *server, struct greeter_lines *lines, int32_t limit, unsigned most);
+static int32_t greeter_message_room(struct kwl_server *server, const struct greeter_layout *layout, int32_t message_height);
 static void greeter_read_users(void);
 static void greeter_add_user(const char *name, const char *gecos);
 static void greeter_layout(struct kwl_server *server, struct greeter_layout *layout);
@@ -1435,6 +1447,9 @@ greeter_layout(
 		greeter_message_break(server, &lines, layout->column[1] + 16, layout->message_most);
 		message_height = (int32_t)(lines.count - 1U) * GREETER_MESSAGE_STEP;
 	}
+
+	/* The room of a message that has gone stays while the card has the same face. */
+	message_height = greeter_message_room(server, layout, message_height);
 
 	/* The card, as tall as its lines. */
 	card_height += message_height;
@@ -2550,6 +2565,46 @@ greeter_message_break(
 	/* Its lines' places in the whole message. */
 	for (index = first; index < lines->count; index++)
 		lines->start[index] += rest;
+}
+
+/*
+ * Gives the room the card has for its message's further lines: what the
+ * message shown now takes, or more where one shown before it on the same
+ * face took more.  The keypad then stays where it is when a digit takes the
+ * message away, while an answer is awaited and when a shorter message comes.
+ */
+static int32_t
+greeter_message_room(
+	struct kwl_server *server,
+	const struct greeter_layout *layout,
+	int32_t message_height)
+{
+	int32_t face[GREETER_ROOM_FACE];
+	int differs;
+
+	/* The face of the card now. */
+	face[0] = (int32_t)greeter_selected;
+	face[1] = (int32_t)greeter_style;
+	face[2] = (int32_t)server->width;
+	face[3] = (int32_t)server->height;
+	face[4] = layout->column[1];
+
+	/* Another face, or a screen starting or ending, gives the room up. */
+	differs = memcmp(greeter_room_face, face, sizeof(face));
+	if (differs != 0 || greeter_starting || greeter_powering[0] != '\0')
+		greeter_room = 0;
+
+	/* Only a screen that takes input keeps room. */
+	if (greeter_starting || greeter_powering[0] != '\0')
+		return message_height;
+
+	/* The taller of the two is kept from now. */
+	memcpy(greeter_room_face, face, sizeof(face));
+	if (greeter_room < message_height)
+		greeter_room = message_height;
+
+	/* Succeeded: the room for this face. */
+	return greeter_room;
 }
 
 /* Draws the card of a machine that is ending: "Shutting down..." or "Restarting...", and a turning ring of dots. */

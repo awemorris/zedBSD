@@ -56,7 +56,7 @@ static int direct_clip(int value, int low, int high);
 static int16_t direct_clamp_mv(int value);
 static int direct_min_positive(int first, int second);
 static int direct_colocated(const struct h264sw_slice_ctx *ctx, unsigned blk, struct direct_col *colocated);
-static int direct_neighbour_ref(const struct h264sw_slice_ctx *ctx, unsigned list, int xn, int yn, int *available);
+static int direct_neighbour_ref(const struct h264sw_mvpred_abc *abc, unsigned index, unsigned list);
 static void direct_spatial_prepare(struct h264sw_slice_ctx *ctx);
 static int direct_ref_id(const struct h264sw_slice_ctx *ctx, unsigned list, int ref_idx, uint32_t *ref_id);
 static int direct_quadrant_spatial(struct h264sw_slice_ctx *ctx, unsigned quadrant, int inference);
@@ -364,81 +364,59 @@ direct_colocated(
 }
 
 /*
- * Gives refIdxLXN of the neighbouring partition holding a luma location (8.4.1.3.2).
- *
- * The location is relative to the upper-left sample of the current
- * macroblock.  *available is 1 when the partition is available, whether
- * or not it holds a vector.  The reference index is -1 when it is not
- * available, is intra or does not use the list.
+ * Gives refIdxLXN of neighbour index (0 A, 1 B, 2 C or D) of the whole
+ * macroblock (8.4.1.3.2): -1 when it is not available, is intra or does
+ * not use the list.
  */
 static int
 direct_neighbour_ref(
-	const struct h264sw_slice_ctx *ctx,
-	unsigned list,
-	int xn,
-	int yn,
-	int *available)
+	const struct h264sw_mvpred_abc *abc,
+	unsigned index,
+	unsigned list)
 {
-	struct h264sw_mb *found;
-	unsigned xw;
-	unsigned yw;
-	unsigned blk;
+	const struct h264sw_mb *found;
 
-	/* Starts with the answer for a partition that is not available. */
-	*available = 0;
-
-	/* Finds the macroblock holding the location, as Table 6-3 says. */
-	found = h264sw_mb_locate(&ctx->n, xn, yn, DIRECT_MB_SIZE, DIRECT_MB_SIZE, &xw, &yw);
+	/* A partition that is not available or is intra has no reference index. */
+	found = abc->mb[index];
 	if (found == NULL)
 		return -1;
-
-	/* The partition is available from here on, whatever it holds. */
-	*available = 1;
-
-	/* Gives -1 for an intra macroblock. */
 	if (found->motion.intra != 0U)
 		return -1;
 
-	/* Takes the reference index of the 8x8 quadrant that holds the location. */
-	blk = h264sw_blk4x4_at(xw, yw);
-
-	/* Succeeded: the reference index, -1 when the list is not used. */
-	return found->motion.ref_idx[list][blk / 4U];
+	/* Succeeded: the reference index of the 8x8 quadrant of the block, -1 when the list is not used. */
+	return found->motion.ref_idx[list][abc->blk[index] / 4U];
 }
 
 /*
  * Derives what the spatial mode takes from the neighbours of the whole macroblock (8.4.1.2.2).
  *
  * The neighbours A, B and C (D in place of C) are those of the
- * macroblock as one 16x16 partition, the same for every 4x4 block.  The
- * reference indices and the predicted vectors are kept in the direct
- * structure for the macroblock's other direct quadrants.
+ * macroblock as one 16x16 partition, the same for every 4x4 block and for
+ * both lists, so they are taken once.  The reference indices and the
+ * predicted vectors are kept in the direct structure for the
+ * macroblock's other direct quadrants.
  */
 static void
 direct_spatial_prepare(
 	struct h264sw_slice_ctx *ctx)
 {
+	struct h264sw_mvpred_abc abc;
 	unsigned list;
 	int ref_a;
 	int ref_b;
 	int ref_c;
 	int ref_bc;
-	int available;
 	int ref[2];
 	int16_t mvp[2];
 
+	/* Takes the neighbours of the macroblock. */
+	h264sw_mvpred_abc_16x16(&ctx->n, &abc);
+
 	/* Derives refIdxL0 and refIdxL1 as MinPositive of the neighbours A, B and C (8-184, 8-185). */
 	for (list = 0; list < 2U; list++) {
-		/* Takes the reference index of the partition to the left (A). */
-		ref_a = direct_neighbour_ref(ctx, list, -1, 0, &available);
-
-		/* Takes the reference index of the partition above (B). */
-		ref_b = direct_neighbour_ref(ctx, list, 0, -1, &available);
-
-		/* Takes the reference index of the partition above and to the right (C), or above and to the left (D) when C is not available (8.4.1.3.2). */
-		ref_c = direct_neighbour_ref(ctx, list, (int)DIRECT_MB_SIZE, -1, &available);
-		if (!available)
-			ref_c = direct_neighbour_ref(ctx, list, -1, -1, &available);
+		ref_a = direct_neighbour_ref(&abc, 0U, list);
+		ref_b = direct_neighbour_ref(&abc, 1U, list);
+		ref_c = direct_neighbour_ref(&abc, 2U, list);
 
 		/* Combines B and C with MinPositive, then A with that. */
 		ref_bc = direct_min_positive(ref_b, ref_c);
@@ -464,7 +442,7 @@ direct_spatial_prepare(
 			continue;
 
 		/* Predicts the vector of the macroblock as one 16x16 partition (8.4.1.3). */
-		h264sw_mvpred(ctx, list, 0, 0, DIRECT_MB_SIZE, DIRECT_MB_SIZE, ref[list], mvp);
+		h264sw_mvpred_from_abc(&abc, list, ref[list], mvp);
 		ctx->direct.spatial_mv[list][0] = mvp[0];
 		ctx->direct.spatial_mv[list][1] = mvp[1];
 	}
@@ -531,6 +509,7 @@ direct_quadrant_spatial(
 	unsigned list;
 	int error;
 	int col_zero;
+	int col_matters;
 	int ref_idx[2];
 	uint32_t ref_id[2];
 	int16_t mv[2][4][2];
@@ -547,6 +526,11 @@ direct_quadrant_spatial(
 			return error;
 	}
 
+	/* colZeroFlag zeroes only the vector of a list whose reference index is 0, and only with a short-term RefPicList1[ 0 ]: otherwise the co-located blocks are not read. */
+	col_matters = 0;
+	if (ctx->direct.col_long_term == 0 && (ref_idx[0] == 0 || ref_idx[1] == 0))
+		col_matters = 1;
+
 	/* Derives the vectors of the four 4x4 blocks of the quadrant. */
 	for (sub = 0; sub < 4U; sub++) {
 		/* Chooses the co-located block: the corner of the quadrant with direct_8x8_inference_flag 1, else the block's own position. */
@@ -555,18 +539,17 @@ direct_quadrant_spatial(
 		if (inference != 0)
 			blk_col = direct_corner_blk[quadrant];
 
-		/* Derives mvCol and refIdxCol. */
-		error = direct_colocated(ctx, blk_col, &colocated);
-		if (error != 0)
-			return error;
-
-		/* Derives colZeroFlag: RefPicList1[ 0 ] is short-term, refIdxCol is 0 and both components of mvCol are within -1..1. */
+		/* Derives colZeroFlag: refIdxCol is 0 and both components of mvCol are within -1..1. */
 		col_zero = 0;
-		if (ctx->direct.col_long_term == 0 &&
-		    colocated.ref_idx == 0 &&
-		    colocated.mv[0] >= -1 && colocated.mv[0] <= 1 &&
-		    colocated.mv[1] >= -1 && colocated.mv[1] <= 1)
-			col_zero = 1;
+		if (col_matters != 0) {
+			error = direct_colocated(ctx, blk_col, &colocated);
+			if (error != 0)
+				return error;
+			if (colocated.ref_idx == 0 &&
+			    colocated.mv[0] >= -1 && colocated.mv[0] <= 1 &&
+			    colocated.mv[1] >= -1 && colocated.mv[1] <= 1)
+				col_zero = 1;
+		}
 
 		/* Gives each list the predicted vector, or 0 for an unused list or a colZeroFlag with reference index 0. */
 		for (list = 0; list < 2U; list++) {

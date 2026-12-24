@@ -13,9 +13,13 @@
  * atlas: the atlas then holds only glyphs and small images, which fit it for a
  * long time, and a large image is copied to the GPU once, when it is first
  * drawn, however many frames show it.  A texture is kept under the serial of
- * the image it holds (the same serial is the same pixels).  Its objects are the
- * image, its memory (host-visible, mapped for good), its view and the
- * descriptor set the image's instances are drawn through.  Only the drawing
+ * the image it holds (the same serial is the same pixels), the rectangle of the
+ * image's texels it holds and the step, the texels of the image on a side that
+ * one of its texels stands for (their mean): a picture shown smaller than it is
+ * takes a copy of the shown rectangle with about a texel a pixel, one shown as
+ * it is or larger takes the whole image at step 1.  Its objects are the image,
+ * its memory (host-visible, mapped for good), its view and the descriptor set
+ * the image's instances are drawn through.  Only the drawing
  * thread touches the pool, with the renderer.
  *
  * A texture is destroyed, or given another image of the same size, only when
@@ -46,8 +50,10 @@ struct paint_canvas_target;
 
 /*
  * One image's texture: the serial of the image it holds (0 for a place that
- * holds none) and that image's lineage (img_bitmap), its size in texels
- * (rounded up), and its Vulkan objects.  map
+ * holds none) and that image's lineage (img_bitmap), the step and the
+ * rectangle (left, top, right, bottom, in the image's texels) it holds (0 for
+ * a canvas's picture), its size in texels (rounded up), and its Vulkan
+ * objects.  map
  * is where the first row is and pitch the bytes between rows.  used is the
  * frame it was last drawn in and stamp the time of that, in microseconds.
  * fresh says it is still in the layout it was made in (texture_fresh lists
@@ -63,6 +69,8 @@ struct paint_gpu_texture {
 	/* Where the pixels may differ from the picture the bitmap had at changed_since, as the bitmap told when they were copied (image/image.h). */
 	uint64_t changed_since;
 	int changed[4];
+	uint32_t step;
+	int region[4];
 	uint32_t width;
 	uint32_t height;
 	VkImage image;
@@ -85,7 +93,8 @@ struct paint_gpu_texture {
  * life of its texture, and an empty place is used again), how many textures are
  * live and the bytes of their memory, the bytes (of texels) the frame being
  * staged has copied in so far, the descriptor pool their sets come from,
- * and the largest side a texture may have (0 when none can be made).  disabled
+ * the largest side a texture may have (0 when none can be made) and the budget
+ * of bytes, which the frame being staged sets from its target.  disabled
  * says the pool could not be made: every image then goes to the atlas.
  */
 struct paint_gpu_textures {
@@ -94,6 +103,7 @@ struct paint_gpu_textures {
 	size_t bytes;
 	size_t frame_bytes;
 	uint32_t edge;
+	size_t budget;
 	int disabled;
 	VkDescriptorPool pool;
 };
@@ -101,11 +111,14 @@ struct paint_gpu_textures {
 /* The textures (texture.c). */
 VkResult texture_pool_open(struct paint_gpu *gpu);
 void texture_pool_close(struct paint_gpu *gpu);
-int texture_wanted(const struct paint_gpu *gpu, const struct img_bitmap *image);
-int texture_take(struct paint_gpu *gpu, const struct img_bitmap *image, size_t *index);
+uint32_t texture_step(const struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t step);
+int texture_wanted(const struct paint_gpu *gpu, const struct img_bitmap *image, const int *rect, uint32_t step);
+int texture_take(struct paint_gpu *gpu, const struct img_bitmap *image, const int *rect, uint32_t step, int exact, size_t *index, uint32_t *held);
+int texture_held(struct paint_gpu *gpu, const struct img_bitmap *image);
 int texture_touch(struct paint_gpu *gpu, const struct img_bitmap *image);
-int texture_prefetch(struct paint_gpu *gpu, const struct img_bitmap *image, size_t limit);
-void texture_frame_begin(struct paint_gpu *gpu);
+int texture_touch_drawn(struct paint_gpu *gpu, size_t index, uint64_t serial);
+int texture_prefetch(struct paint_gpu *gpu, const struct img_bitmap *image, const int *rect, uint32_t step, size_t limit);
+void texture_frame_begin(struct paint_gpu *gpu, VkExtent2D extent);
 void texture_record(struct paint_gpu *gpu, VkCommandBuffer commands);
 size_t texture_fresh(const struct paint_gpu *gpu, VkImage *images, size_t room);
 void texture_settled(struct paint_gpu *gpu);

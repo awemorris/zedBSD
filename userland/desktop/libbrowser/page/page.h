@@ -1353,6 +1353,8 @@ void page_pdf_suspend(struct page *page);
 void page_pdf_resume(struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
+/* Tells whether the path of an about: URL is about:blank's. */
+int page_path_blank(const char *path);
 int page_dump_dom(const struct page *page, struct wb_buffer *out);
 int page_dump_style(struct page *page, struct wb_buffer *out);
 int page_open_fonts(struct page *page, const struct text_font_paths *paths);
@@ -1564,6 +1566,7 @@ int page_fonts_declare(void *context, struct dom_document *document, const uint1
 int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
+struct text_system *page_text_system(void *context);
 
 /* Scripts, events and time (script.c). */
 int page_start_scripts(struct page *page);
@@ -2271,7 +2274,6 @@ void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
-struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 

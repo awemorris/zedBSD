@@ -102,8 +102,7 @@ extern const uint8_t h264sw_cavlc_cbp_values[2][H264SW_CBP_CODES];
  * the chroma AC blocks, 4 for the 4:2:0 chroma DC).  levels receives
  * coeffLevel[ 0..max_coeff - 1 ]: the levels in the block's scan order,
  * written only where a level was sent (the caller zeroes the block
- * first).  *total_coeff receives TotalCoeff(
- * coeff_token ).
+ * first).  *total_coeff receives TotalCoeff( coeff_token ).
  *
  * coeff_token: the column of Table 9-5 nC selects (0 <= nC < 2, 2 <= nC
  * < 4, 4 <= nC < 8, 8 <= nC as the 6-bit fixed-length code, nC -1).  The

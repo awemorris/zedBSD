@@ -1228,7 +1228,7 @@ bind_element_scroll_to(
 	}
 
 	/* Succeeded: the document scrolls. */
-	status = bind_window_scroll_to(realm, VM_VALUE_UNDEFINED, args, count, result);
+	status = vm_native_run(realm, bind_window_scroll_to, VM_VALUE_UNDEFINED, args, count, result);
 	return status;
 }
 
@@ -1274,7 +1274,7 @@ bind_element_scroll_by(
 	}
 
 	/* Succeeded: the document scrolls. */
-	status = bind_window_scroll_by(realm, VM_VALUE_UNDEFINED, args, count, result);
+	status = vm_native_run(realm, bind_window_scroll_by, VM_VALUE_UNDEFINED, args, count, result);
 	return status;
 }
 
