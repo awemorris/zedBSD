@@ -4,8 +4,9 @@
 # host: each is under the policies of the document that started its load, 'self'
 # staying the origin of that one.  Each frame has a picture of the page's origin
 # and one of another, and the requests the server saw are compared with those
-# Chromium 156 makes.  Checks too that document.open() cancels the navigation
-# its frame waits to start.
+# Chromium 156 makes.  A data: document gone back to in the history is under
+# the policies it was first under.  Checks too that document.open() cancels the
+# navigation its frame waits to start.
 # Last line: browser-data-frame-policy-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-data-frame-policy-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -74,6 +75,13 @@ def clicked_frame(url):
 def move_top_on_click(url):
     """A page that moves the top-level window to a URL when it is clicked."""
     return ("<body style='margin:0;height:200px' onclick=\"console.log('told click');top.location='%s'\">x" % url)
+
+
+def visited(leave):
+    """The URL of a data: document whose pictures name its visit (window.name keeps it): the first one leaves by a script."""
+    return encoded("<body><script>const n=window.name==='seen'?2:1;window.name='seen';"
+                   "document.body.innerHTML='<img src={A}/a'+n+'-self.gif><img src={B}/a'+n+'-other.gif>';"
+                   "if(n===2)console.log('told visit 2');else onload=()=>setTimeout(()=>{%s},100)</script>" % leave)
 
 
 def write_blank(window):
@@ -190,6 +198,24 @@ PAGES = {
         "f.contentWindow.history.back();const d=f.contentDocument;d.open();d.write('new');d.close();"
         "setTimeout(()=>console.log('told body '+f.contentDocument.body.textContent),900)};"
         "f.contentWindow.location='/page-two'")),
+    # A data: document a page goes back to is under what it first took, not the
+    # parent's policies or those of the page that went back.
+    "going-back": ({}, on_load("setTimeout(()=>history.back(),300)")),
+    "going-back-none": (NONE, on_load("setTimeout(()=>history.back(),300)")),
+    "going-back-two": ({}, on_load("setTimeout(()=>history.go(-2),300)")),
+    "leaver-none": (NONE, on_load("location='%s'" % visited("location='{A}/going-back'"))),
+    "leaver-free": ({}, on_load("location='%s'" % visited("location='{A}/going-back'"))),
+    "back-own-none": ({}, frame("/leaver-none")),
+    "back-self-none": (SELF, frame("/leaver-none")),
+    "back-own-free": (SELF, frame("/leaver-free")),
+    "back-attribute": (SELF, frame(visited("location='{A}/going-back'"))),
+    "back-attribute-none": ({}, frame(visited("location='{A}/going-back-none'"))),
+    "back-foreign-none": ({}, frame("{B}/leaver-none")),
+    # The entry a fragment added holds it too.
+    "leaver-fragment": (NONE, on_load("location='%s'" % visited("location.hash='x';location='{A}/going-back-two'"))),
+    "leaver-hash": (NONE, on_load("location='%s'" % visited("location.hash='x';location='{A}/going-back'"))),
+    "back-fragment": ({}, frame("/leaver-fragment")),
+    "back-fragment-hash": ({}, frame("/leaver-hash")),
     # A frame that moves itself is under the policies of its own document, the parent's not added.
     "own-none": ({}, frame("/self-none")),
     "own-self-none": (SELF, frame("/self-none")),
@@ -320,6 +346,14 @@ check write-http "told body two "
 check open-page "told body two "
 check open-meta "told body two "
 check open-back "told body one "
+check back-own-none "told visit 2 "
+check back-self-none "told visit 2 "
+check back-own-free "a1-other a1-self a2-other a2-self told visit 2 "
+check back-attribute "a1-self a2-self told visit 2 "
+check back-attribute-none "a1-other a1-self a2-other a2-self told visit 2 "
+check back-foreign-none "told visit 2 "
+check back-fragment "told visit 2 "
+check back-fragment-hash "told visit 2 "
 if [ "$failed" -eq 0 ]; then
 	echo "browser-data-frame-policy-host-test: PASS"
 	exit 0
