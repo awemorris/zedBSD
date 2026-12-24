@@ -55,7 +55,7 @@ def sfnt(tables, last):
         head += struct.pack(">4sIII", tag.encode(), 0, places[tag], len(tables[tag]))
     return head + body
 
-# 1. Glyph 1's count of contours becomes zero; the entry stays as long as it was.
+# 1. A glyph of no contours whose entry has bytes after its header.
 long_loca = struct.unpack_from(">h", tables["head"], 50)[0]
 if long_loca:
     start, end = struct.unpack_from(">II", tables["loca"], 4)
@@ -67,8 +67,8 @@ struct.pack_into(">h", glyf, start, 0)
 changed = dict(tables, glyf=bytes(glyf))
 open(os.path.join(out, "contours.ttf"), "wb").write(sfnt(changed, "glyf"))
 
-# 2. A colour bitmap index whose format 4 subtable ends after its count of glyphs: one strike for glyph 1, its
-# array of subtables at 56, the subtable 8 bytes into it, and nothing after the count.
+# 2. A colour bitmap index of format 4 that is shorter than its list: one strike for glyph 1, its array of subtables
+# at 56 and the subtable 8 bytes into it.
 record = struct.pack(">IIII", 56, 20, 1, 0) + bytes(24) + struct.pack(">HHBBBB", 1, 1, 16, 16, 32, 1)
 cblc = struct.pack(">II", 0x00030000, 1) + record + struct.pack(">HHI", 1, 1, 8) + struct.pack(">HHII", 4, 17, 4, 0x10000000)
 changed = dict(tables, CBLC=cblc, CBDT=struct.pack(">I", 0x00030000))
