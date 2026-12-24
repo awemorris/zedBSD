@@ -653,6 +653,42 @@ fonts_open_arrived(
 	return 0;
 }
 
+/*
+ * Gives the fonts a canvas measures and draws its text with
+ * (bind_host.text_system; its context is the page), or NULL when the page has
+ * none.  A script may ask before the first layout, which would open them: they
+ * are opened here then, with the web fonts the document's sheets declare so
+ * far, so that the text asks for its web font and is measured with the
+ * fallback meanwhile.
+ */
+struct text_system *
+page_text_system(
+	void *context)
+{
+	struct page *page;
+	int error;
+
+	/* The fonts a layout or an earlier text opened. */
+	page = context;
+	if (page->text_open)
+		return &page->text;
+
+	/* Opens them; a page whose view has given it no fonts yet has none. */
+	if (page->font_paths == NULL)
+		return NULL;
+	error = page_open_fonts(page, page->font_paths);
+	if (error != 0)
+		return NULL;
+
+	/* The web fonts of the sheets as they are now (without them the text takes the fallback, and the next layout declares them). */
+	error = page_update_styles(page);
+	if (error == 0)
+		(void)fonts_open_arrived(page, 1);
+
+	/* Succeeded: the fonts are open. */
+	return &page->text;
+}
+
 /* How far a face's weights are from a weight, as the text system's font matching measures it. */
 static int
 fonts_weight_distance(

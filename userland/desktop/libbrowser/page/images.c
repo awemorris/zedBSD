@@ -5950,17 +5950,6 @@ page_element_bitmap(
 	return &image->bitmap;
 }
 
-/* Gives the fonts a canvas measures its text with (bind_host.text_system; its context is the page). */
-struct text_system *
-page_text_system(
-	void *context)
-{
-	struct page *page;
-
-	page = context;
-	return &page->text;
-}
-
 /* The most numbers of an area's coords the hit test reads (a polygon's points two by two). */
 #define IMAGES_MAP_COORDS	512
 
