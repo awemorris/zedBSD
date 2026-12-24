@@ -14,7 +14,7 @@
  * address to a device: it searches from the bottom of RAM up to the
  * caller's limit.  hal_pmem_alloc() serves memory only the CPUs touch, so
  * once the kernel's final tables are live it searches RAM above the first
- * GiB first and falls back to the whole of RAM.  This leaves the first GiB,
+ * GiB first, then the first GiB from its top down.  This leaves the first GiB,
  * the only RAM that the Raspberry Pi's V3D, display and firmware mailbox
  * reach, to the allocations that need it, rather than to kernel, user and
  * page-cache pages.  Before the final tables are live, every allocation
@@ -75,6 +75,13 @@ static volatile unsigned pmem_lock;
 static uint32_t first_free_high_candidate;
 
 /*
+ * All pages from this one up to PMEM_HIGH_FIRST_BASE are occupied, so that
+ * the search down the first GiB does not start at its top every time.
+ * Freeing a page there raises it.  Kept under pmem_lock.
+ */
+static uint32_t low_free_end;
+
+/*
  * Nonzero once the boot CPU runs on the kernel's final tables, which map
  * all of RAM.  Until then hal_pmem_alloc() takes pages from the bottom,
  * inside the boot map.  Written once by the boot CPU, before the
@@ -83,6 +90,7 @@ static uint32_t first_free_high_candidate;
 static volatile unsigned pmem_tables_live;
 
 static int alloc_ram(size_t size, size_t alignment, uint32_t floor, hal_physaddr_t max_paddr, size_t boundary, hal_physaddr_t *block);
+static int alloc_low_down(size_t size, size_t alignment, hal_physaddr_t *block);
 static void check_boot_reach(hal_physaddr_t block, size_t size);
 static uint32_t next_free(uint32_t page, uint32_t end);
 static uint32_t next_occupied(uint32_t page, uint32_t end);
@@ -164,6 +172,7 @@ arm64_page_init(void)
 	/* The first allocation skips the reserved prefix once, after boot reservations. */
 	first_free_candidate = 1;
 	first_free_high_candidate = PMEM_HIGH_FIRST_PAGE;
+	low_free_end = PMEM_HIGH_FIRST_PAGE;
 	hal_printf("hal: memory map is ready: %llu MiB total, %llu MiB free\n",
 	    (uint64_t)phys_pages * ARM64_PAGE_SIZE / (1024 * 1024),
 	    ((uint64_t)phys_pages - reserved_pages) * ARM64_PAGE_SIZE / (1024 * 1024));
@@ -294,6 +303,53 @@ alloc_ram(
 	arm64_irq_restore(state);
 
 	/* Publishes the allocated physical address. */
+	*block = (hal_physaddr_t)start * ARM64_PAGE_SIZE;
+	return HAL_OK;
+}
+
+/* Claims the highest fitting run of the first GiB; the caller holds pmem_lock and alloc_ram() has checked the request. */
+static int
+alloc_low_down(
+	size_t size,
+	size_t alignment,
+	hal_physaddr_t *block)
+{
+	uint32_t need, align_pages, start, end, occupied;
+
+	/* Rounds the request as alloc_ram() does. */
+	need = (uint32_t)((size + ARM64_PAGE_SIZE - 1) / ARM64_PAGE_SIZE);
+	align_pages = (uint32_t)(alignment / ARM64_PAGE_SIZE);
+
+	/* Lowers the end of the run until it fits; page 0 is always reserved. */
+	start = 0;
+	end = low_free_end;
+	while (end > need) {
+		/* Skips a whole occupied word below the end at once. */
+		if ((end & 31U) == 0 && page_bitmap[(end >> 5) - 1U] == UINT32_MAX) {
+			end -= 32U;
+			continue;
+		}
+
+		/* An occupied page in the run rules out every later end above that page. */
+		start = end - need;
+		start -= start % align_pages;
+		occupied = next_occupied(start, start + need);
+		if (occupied == start + need)
+			break;
+		end = occupied;
+	}
+
+	/* A search for one page has passed only occupied pages. */
+	if (need == 1U && align_pages == 1U)
+		low_free_end = end;
+
+	/* Reports exhaustion when no run remains. */
+	if (end <= need)
+		return HAL_ERR_NOMEM;
+
+	/* Succeeded: the run is claimed and accounted for. */
+	claim_run(start, need);
+	allocated_pages += need;
 	*block = (hal_physaddr_t)start * ARM64_PAGE_SIZE;
 	return HAL_OK;
 }
@@ -459,6 +515,10 @@ free_ram(
 	/* The search above the first GiB must revisit them too. */
 	if (first >= PMEM_HIGH_FIRST_PAGE && first < first_free_high_candidate)
 		first_free_high_candidate = first;
+
+	/* The search down the first GiB must revisit them as well. */
+	if (first < PMEM_HIGH_FIRST_PAGE && first + count > low_free_end)
+		low_free_end = first + count < PMEM_HIGH_FIRST_PAGE ? first + count : PMEM_HIGH_FIRST_PAGE;
 	arm64_irq_restore(state);
 
 	/* Clears the caller address so a double free is visible. */
@@ -495,7 +555,11 @@ hal_pmem_alloc(
 	if (pmem_tables_live)
 		error = alloc_ram(req_size, alignment, PMEM_HIGH_FIRST_PAGE, UINT64_MAX, 0, block);
 
-	/* Looks anywhere from the bottom when the high RAM held no fitting run or is not mapped yet. */
+	/* Then takes the top of the first GiB, away from the devices' runs at its bottom. */
+	if (pmem_tables_live && error == HAL_ERR_NOMEM)
+		error = alloc_low_down(req_size, alignment, block);
+
+	/* Looks anywhere from the bottom for a run across the first GiB's end, or before the high RAM is mapped. */
 	if (error == HAL_ERR_NOMEM)
 		error = alloc_ram(req_size, alignment, 0, UINT64_MAX, 0, block);
 

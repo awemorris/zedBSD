@@ -1,0 +1,92 @@
+#!/bin/sh
+# Builds and runs tests/arm64-page-placement-host-test.c, then checks that
+# it notices single changes of src/hal/arm64/page.c.
+#
+#   sh tests/arm64-page-placement-host-test.sh [WORKDIR]
+#
+# The unchanged page.c must PASS.  Each mutation then changes one thing in
+# a copy of the file; the test must FAIL for it.  Prints `Mn: KILLED` or
+# `Mn: SURVIVED`; exits 1 if the unchanged source did not pass, or if a
+# mutation survived, did not apply or did not build.
+#
+# Nothing is removed: the copies stay in WORKDIR (default build/tmp).
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/arm64-page-placement}
+CC=${CC:-clang}
+SRC=$ROOT/src/hal/arm64/page.c
+TEST=$ROOT/tests/arm64-page-placement-host-test.c
+mkdir -p "$WORK"
+survived=0
+
+# The unchanged source runs under the sanitizers; the mutations, which are many, without.
+SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
+
+# build SOURCE OUTPUT FLAGS: compiles the test around one version of page.c.
+build() {
+	"$CC" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-type-limits \
+	    -I"$ROOT" -I"$ROOT/include" -I"$ROOT/src/hal/arm64" \
+	    -I"$ROOT/src/hal/arm64/bsp-rpi5" -I"$ROOT/src/hal/arm64/bsp-rpi-common" \
+	    $3 -DPAGE_SOURCE="\"$1\"" "$TEST" -o "$2" >"$2.build.log" 2>&1
+}
+
+# The unchanged source must pass.
+if ! build "$SRC" "$WORK/test" "$SANITIZE"; then
+	echo "the test DID NOT BUILD (see $WORK/test.build.log)"
+	exit 1
+fi
+if ! timeout 300 "$WORK/test"; then
+	echo "the unchanged source FAILED"
+	exit 1
+fi
+
+# mutate ID PERL-EXPRESSION: applies the expression to a copy and runs the test.
+mutate() {
+	perl -0pe "$2" "$SRC" >"$WORK/$1.c"
+	if cmp -s "$SRC" "$WORK/$1.c"; then
+		echo "$1: DID NOT APPLY"
+		survived=1
+		return
+	fi
+	if ! build "$WORK/$1.c" "$WORK/$1" ""; then
+		echo "$1: DID NOT BUILD (see $WORK/$1.build.log)"
+		survived=1
+		return
+	fi
+	if timeout 300 "$WORK/$1" >"$WORK/$1.log" 2>&1; then
+		echo "$1: SURVIVED"
+		survived=1
+	else
+		echo "$1: KILLED"
+	fi
+}
+
+# The first GiB is searched from its bottom, as before.
+mutate M1 's/if \(pmem_tables_live && error == HAL_ERR_NOMEM\)\n/if (0)\n/'
+# The search down the first GiB starts before the final tables.
+mutate M2 's/if \(pmem_tables_live && error == HAL_ERR_NOMEM\)\n/if (error == HAL_ERR_NOMEM)\n/'
+# Freeing a page does not raise the end.
+mutate M3 's/first \+ count > low_free_end\)/0)/'
+# Freeing raises the end to the freed run's start only.
+mutate M4 's/low_free_end = first \+ count < PMEM_HIGH_FIRST_PAGE \? first \+ count/low_free_end = first < PMEM_HIGH_FIRST_PAGE ? first/'
+# Any search lowers the end, not only one for a single page.
+mutate M5 's/if \(need == 1U && align_pages == 1U\)/if (need != 0)/'
+# An aligned search for one page lowers the end.
+mutate M6 's/if \(need == 1U && align_pages == 1U\)/if (need == 1U)/'
+# The alignment is dropped.
+mutate M7 's/start -= start % align_pages;//'
+# A word with one free page is skipped.
+mutate M8 's/page_bitmap\[\(end >> 5\) - 1U\] == UINT32_MAX/(page_bitmap[(end >> 5) - 1U] | 1U) == UINT32_MAX/'
+# A word is skipped from an end that is not on a word.
+mutate M9 's/\(end & 31U\) == 0 && page_bitmap/page_bitmap/'
+# The pages are not accounted for.
+mutate M10 's/(claim_run\(start, need\);\n)\tallocated_pages \+= need;\n(\t\*block)/$1$2/'
+# A run across the end of the first GiB is not looked for.
+mutate M11 's/(before the high RAM is mapped\. \*\/\n\tif \()error == HAL_ERR_NOMEM/$1!pmem_tables_live/'
+# The end is not set at boot.
+mutate M12 's/\tlow_free_end = PMEM_HIGH_FIRST_PAGE;\n\thal_printf/\thal_printf/'
+# The end never goes down.
+mutate M13 's/\t\tlow_free_end = end;/\t\t(void)end;/'
+
+exit $survived

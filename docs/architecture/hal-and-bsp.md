@@ -289,10 +289,20 @@ The HAL manages page tables and hardware address translations:
   - `hal_pmem_alloc_limited()` (device memory, a limit and a boundary) always
     searches from the bottom of RAM up to the caller's limit.
   - `hal_pmem_alloc()` (memory only the CPUs touch) searches RAM above the first
-    GiB first and falls back to the whole of RAM. On the Raspberry Pi 4 and 5
-    the V3D, the display and the firmware mailbox reach only the first GiB
-    (their drivers ask for `0x3fffffff`), so kernel, user and page-cache pages
-    are kept out of it while other RAM lasts.
+    GiB first. On the Raspberry Pi 4 and 5 the V3D, the display and the
+    firmware mailbox reach only the first GiB (their drivers ask for
+    `0x3fffffff`), so kernel, user and page-cache pages are kept out of it
+    while other RAM lasts.
+  - When no run above the first GiB fits, `hal_pmem_alloc()` searches the first
+    GiB from its top end down, away from the devices' runs that grow from the
+    bottom. Device and CPU pages would otherwise share the same end, and a
+    frame buffer that is freed and allocated again would find its place cut up
+    by single pages. The two still meet when RAM runs out, so this makes a
+    long device run likely, not certain. On a machine with 1 GiB of RAM or
+    less, all CPU pages come from the top. A run that fits only across the end
+    of the first GiB is looked for last. The allocator remembers how far down
+    the first GiB is full, so that a nearly full machine does not read the
+    whole bitmap for every page.
   - Until `arm64_space_init()` has switched to the final tables, every
     allocation comes from the bottom: locore.S's boot tables map only the first
     GiB (`ARM64_BOOT_RAM_LIMIT`), and a board's early code writes the
