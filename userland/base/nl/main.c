@@ -29,6 +29,7 @@
  */
 
 #include <errno.h>
+#include <locale.h>
 #include <regex.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,6 +102,9 @@ main(
 	int status;
 	int compare;
 	int written;
+
+	/* Characters are those of the locale of the environment. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Reads the options; at most one file follows them. */
 	first = read_options(argc, argv, &state);

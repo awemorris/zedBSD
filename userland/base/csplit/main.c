@@ -31,6 +31,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <locale.h>
 #include <regex.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +104,9 @@ main(
 	long repetition;
 	int first;
 	int status;
+
+	/* Characters are those of the locale of the environment. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Reads the options; the file and the args follow them. */
 	first = read_options(argc, argv, &state);

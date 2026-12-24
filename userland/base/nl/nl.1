@@ -41,6 +41,14 @@ First number.
 .TP
 \fB\-w\fR \fIwidth\fR
 Width of the number.
+.SH ENVIRONMENT
+.TP
+.BR LANG ", " LC_ALL ", " LC_CTYPE
+The locale, which decides what a character is; in the C locale it is one
+byte.
+A byte that begins no character matches nothing in a regular expression.
+A regular expression with such a byte is invalid; to match bytes, set
+\fBLC_ALL\fR to \fBC\fR.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES
