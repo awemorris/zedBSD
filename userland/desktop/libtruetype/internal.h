@@ -36,6 +36,13 @@
  */
 #define TRUETYPE_PIXELS_MAX	1024U
 
+/*
+ * The widest and tallest box one glyph may have, in pixels.  A glyph may reach
+ * past its em, so the box is allowed twice the largest size.  The rasteriser
+ * keeps one row of coverage this wide, so both take their bound from here.
+ */
+#define TRUETYPE_BOX_MAX	(TRUETYPE_PIXELS_MAX * 2U)
+
 /* How deep a composite glyph may nest before it is called a loop. */
 #define TRUETYPE_COMPOSITE_DEPTH 8U
 
