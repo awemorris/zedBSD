@@ -50,17 +50,8 @@ static const struct vm_string *
 shadow_slot_element_name(
 	const struct dom_element *slot)
 {
-	const struct dom_attribute *attribute;
-	struct vm_string *name;
-
-	/* The name attribute, as an atom. */
-	name = vm_atom_from_ascii(slot->node.document->heap, "name");
-	if (name == NULL)
-		return NULL;
-	attribute = dom_element_find_attribute(slot, DOM_NS_NONE, name);
-	if (attribute == NULL)
-		return NULL;
-	return attribute->value;
+	/* Read by its characters: the lanes of a parallel layout ask too, and the table of atoms is not theirs to look into. */
+	return dom_attribute_ascii(slot, "name");
 }
 
 /*
@@ -71,20 +62,12 @@ const struct vm_string *
 dom_slot_name(
 	const struct dom_node *node)
 {
-	const struct dom_element *element;
-	const struct dom_attribute *attribute;
-	struct vm_string *name;
-
+	/* Text asks for the default. */
 	if (node->type != DOM_ELEMENT)
 		return NULL;
-	element = (const struct dom_element *)node;
-	name = vm_atom_from_ascii(node->document->heap, "slot");
-	if (name == NULL)
-		return NULL;
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
-	if (attribute == NULL)
-		return NULL;
-	return attribute->value;
+
+	/* Read by its characters, as a slot's name is. */
+	return dom_attribute_ascii((const struct dom_element *)node, "slot");
 }
 
 /*

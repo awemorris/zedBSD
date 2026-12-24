@@ -167,8 +167,57 @@ wcstold(
 	return value;
 }
 
-wchar_t *fgetws(wchar_t *s, int n, FILE *stream)
-{ int i = 0; wint_t c; if (!s || n <= 0) return NULL; while (i + 1 < n && (c = fgetwc(stream)) != WEOF) { s[i++] = (wchar_t)c; if (c == L'\n') break; } if (!i) return NULL; s[i] = 0; return s; }
+/*
+ * Implements the fgetws operation.
+ *
+ * A read or a conversion that fails gives no line, even after some characters.
+ */
+wchar_t *
+fgetws(
+	wchar_t *s,
+	int n,
+	FILE *stream)
+{
+	wint_t c;
+	int i;
+	int ended;
+
+	/* There is no place to put a line. */
+	if (s == NULL || n <= 0)
+		return NULL;
+
+	/* Takes characters up to the newline, the end or the room there is. */
+	c = 0;
+	i = 0;
+	while (i + 1 < n) {
+		c = fgetwc(stream);
+		if (c == WEOF)
+			break;
+		s[i++] = (wchar_t)c;
+		if (c == L'\n')
+			break;
+	}
+
+	/*
+	 * A failed read gives no line.  The end-of-file indicator tells that apart
+	 * from the last line of the input; the error indicator may be left from
+	 * before.
+	 */
+	if (c == WEOF) {
+		ended = feof(stream);
+		if (ended == 0)
+			return NULL;
+	}
+
+	/* Nothing was read. */
+	if (i == 0)
+		return NULL;
+
+	/* Succeeded: the line, with its end. */
+	s[i] = 0;
+	return s;
+}
+
 int fputws(const wchar_t *s, FILE *stream)
 { while (*s) if (fputwc(*s++, stream) == WEOF) return -1; return 0; }
 int ungetwc(wint_t c, FILE *stream)

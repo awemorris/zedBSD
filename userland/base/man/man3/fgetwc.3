@@ -101,6 +101,13 @@ in the middle of a character.
 .PP
 Errors of reading the stream are those of
 .BR fgetc (3).
+A read interrupted by a signal whose action does not have
+.B SA_RESTART
+fails with
+.BR EINTR ,
+and
+.B fgetws
+then returns a null pointer even after some characters were read.
 .B ungetwc
 can set
 .B EILSEQ

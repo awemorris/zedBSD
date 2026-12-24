@@ -162,7 +162,8 @@ canvas_pool_close(
  * Starts the next frame's staging, after the last frame's fence: a job the
  * last frame did not report is taken to have failed, the bands every frame
  * fills anew are emptied, pictures over the limits go (but not those the last
- * frame drew), and the places are given back when no picture is left.
+ * frame drew), and the places and the buffers are given back when no picture
+ * is left.
  */
 void
 canvas_frame_begin(
@@ -190,10 +191,18 @@ canvas_frame_begin(
 		texture_drop(gpu, victim);
 	}
 
-	/* No picture left: the places go too. */
+	/* No picture left: the places, the instances' buffer and the frame's tables go too. */
 	if (canvases->count == 0U) {
 		canvas_store_release(gpu, canvases, &canvases->masks);
 		canvas_store_release(gpu, canvases, &canvases->pictures);
+		canvas_instances_free(gpu, canvases);
+		wb_vector_release(&canvases->staged);
+		wb_vector_release(&canvases->draws);
+		wb_vector_release(&canvases->jobs);
+		free(canvases->table);
+		canvases->table = NULL;
+		canvases->table_capacity = 0U;
+		canvases->table_count = 0U;
 	}
 	wb_stats_set(WB_STAT_GPU_CANVASES_COUNT, (int64_t)canvases->count);
 }
@@ -236,8 +245,12 @@ canvas_target_take(
 	refused = canvas_frame_refused(frame);
 	if (refused)
 		return 0;
-	if (gpu->textures == NULL)
+
+	/* Without the textures' table there is no place for a picture: the canvas is told to keep to its pixels. */
+	if (gpu->textures == NULL) {
+		canvas_refuse(frame);
 		return 0;
+	}
 
 	/* The pool is made with the first canvas; when it cannot be, canvases are drawn by the CPU. */
 	canvases = gpu->canvases;
@@ -248,8 +261,10 @@ canvas_target_take(
 			return 0;
 		}
 	}
-	if (canvases->disabled)
+	if (canvases->disabled) {
+		canvas_refuse(frame);
 		return 0;
+	}
 
 	/* The picture's size, which the device may not take. */
 	width = canvas_round((uint32_t)image->width);
@@ -422,7 +437,10 @@ canvas_jobs_stage(
 			}
 		}
 	}
-	wb_stats_add(WB_STAT_GPU_CANVAS_QUADS_COUNT, (int64_t)canvases->staged.count);
+
+	/* The quads are counted for a frame that keeps them; one that refused is staged again. */
+	if (refused == 0)
+		wb_stats_add(WB_STAT_GPU_CANVAS_QUADS_COUNT, (int64_t)canvases->staged.count);
 	return refused;
 }
 

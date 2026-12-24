@@ -28,7 +28,15 @@
 #define CLUSTER_INCB	16U	/* A consonant, then only Extend and Linker characters. */
 #define CLUSTER_LINKED	32U	/* The consonant has been followed by a Linker. */
 
+/*
+ * The most units text_cluster_start goes back to find where a cluster surely
+ * starts: a longer cluster (a page can give any number of marks) is cut there.
+ */
+#define CLUSTER_BACK_MAX	4096U
+
 static unsigned grapheme_property(uint32_t c);
+static int grapheme_sure_start(const uint16_t *text, size_t offset);
+static uint32_t grapheme_before(const uint16_t *text, size_t offset, size_t *used);
 
 /*
  * Tells whether a code point has the Extended_Pictographic property (an
@@ -223,4 +231,120 @@ text_cluster_end(
 		end += used;
 	}
 	return end;
+}
+
+/*
+ * Finds where the cluster that holds the unit before a UTF-16 offset of a
+ * text starts.  The walk begins at a place before it where a cluster surely
+ * starts, or CLUSTER_BACK_MAX units back (which may be inside a long cluster:
+ * then the answer is inside it too); a run of regional indicators is gone
+ * back to its first, whatever its length, to pair them as a walk forward does.
+ */
+size_t
+text_cluster_start(
+	const uint16_t *text,
+	size_t length,
+	size_t offset)
+{
+	uint32_t code_point;
+	size_t start;
+	size_t used;
+	size_t end;
+	int sure;
+
+	/* The start of the text has no cluster before it. */
+	if (offset > length)
+		offset = length;
+	if (offset == 0)
+		return 0;
+
+	/* Back to where a cluster surely starts. */
+	start = offset - 1U;
+	while (start > 0 && offset - start < CLUSTER_BACK_MAX) {
+		sure = grapheme_sure_start(text, start);
+		if (sure)
+			break;
+		start--;
+	}
+
+	/* Not between the halves of a surrogate pair. */
+	if (start > 0 && text[start] >= 0xdc00U && text[start] <= 0xdfffU &&
+	    text[start - 1U] >= 0xd800U && text[start - 1U] <= 0xdbffU)
+		start--;
+
+	/* Regional indicators pair from the first of their run. */
+	(void)wb_utf16_decode(text + start, length - start, &code_point);
+	if ((grapheme_property(code_point) & TEXT_GCB_MASK) == TEXT_GCB_RI) {
+		while (start > 0) {
+			code_point = grapheme_before(text, start, &used);
+			if ((grapheme_property(code_point) & TEXT_GCB_MASK) != TEXT_GCB_RI)
+				break;
+			start -= used;
+		}
+	}
+
+	/* The clusters from there, up to the one that reaches the offset. */
+	while (start < offset) {
+		end = text_cluster_end(text, length, start);
+		if (end >= offset)
+			break;
+		start = end;
+	}
+
+	/* Succeeded: where that cluster starts. */
+	return start;
+}
+
+/*
+ * Tells whether a cluster surely starts at an offset inside a text: a
+ * character below U+0300 that is no line feed, that no prepended character
+ * stands before, and that no joiner has joined to an emoji.
+ */
+static int
+grapheme_sure_start(
+	const uint16_t *text,
+	size_t offset)
+{
+	uint32_t before;
+	size_t used;
+	int pictographic;
+
+	/* A mark, a jamo, a surrogate or a line feed may go on with what came before. */
+	if (text[offset] >= 0x300U || text[offset] == 0x0aU)
+		return 0;
+	if (offset == 0)
+		return 1;
+
+	/* A prepended character takes it. */
+	before = grapheme_before(text, offset, &used);
+	if ((grapheme_property(before) & TEXT_GCB_MASK) == TEXT_GCB_PREPEND)
+		return 0;
+
+	/* So does a joiner, when it is a picture after an emoji's joiner. */
+	pictographic = text_grapheme_pictographic(text[offset]);
+	if (before == 0x200dU && pictographic)
+		return 0;
+
+	/* Succeeded: a cluster starts here. */
+	return 1;
+}
+
+/* Reads the code point that ends right before an offset (not 0) of a text, and gives the units it takes. */
+static uint32_t
+grapheme_before(
+	const uint16_t *text,
+	size_t offset,
+	size_t *used)
+{
+	uint32_t code_point;
+
+	/* A surrogate pair, or one unit. */
+	*used = 1;
+	if (offset >= 2U && text[offset - 1U] >= 0xdc00U && text[offset - 1U] <= 0xdfffU &&
+	    text[offset - 2U] >= 0xd800U && text[offset - 2U] <= 0xdbffU)
+		*used = 2;
+	(void)wb_utf16_decode(text + offset - *used, *used, &code_point);
+
+	/* Succeeded: the code point. */
+	return code_point;
 }

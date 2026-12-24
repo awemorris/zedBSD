@@ -259,6 +259,9 @@ static VkResult gpu_instances(struct paint_gpu *gpu, size_t count);
 static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
 static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
+static VkResult gpu_stage_frame(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video, const int64_t *counts, int replay, int *status);
+static void gpu_stage_counts_restore(const int64_t *counts);
+static size_t gpu_canvas_items(const struct paint_list *list);
 static int gpu_stage_group(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
 static int gpu_stage_masked(struct gpu_stager *stager, size_t start, size_t end, int *skipped);
 static int gpu_stage_picture(struct paint_gpu *gpu, struct gpu_level *level, const struct img_bitmap *image, int x, int y, layout_unit group_scroll, VkExtent2D extent, const struct paint_clip *clip);
@@ -446,8 +449,9 @@ paint_gpu_prepare_at(
 }
 
 /* The counters the staging of a frame adds to, put back when the frame is staged again. */
-#define GPU_STAGE_COUNTS	9U
+#define GPU_STAGE_COUNTS	10U
 static const enum wb_stat gpu_stage_counts[GPU_STAGE_COUNTS] = {
+	WB_STAT_GPU_REPLAY_COUNT,
 	WB_STAT_GPU_GROUP_COUNT,
 	WB_STAT_GPU_GROUP_PIXELS,
 	WB_STAT_GPU_GROUP_FLAT_COUNT,
@@ -472,16 +476,18 @@ gpu_prepare(
 	int64_t counts[GPU_STAGE_COUNTS];
 	uint32_t canvas;
 	size_t count;
+	size_t attempt;
+	size_t limit;
 	int status;
-	int fresh;
-	int grown;
 	int ready;
+	int refused;
 	int lowered;
 	VkResult error;
 
 	/* The last frame has finished: the pictures over the budget go, and the new frame is counted. */
 	layer_frame_end(gpu);
 	layer_frame_begin(gpu);
+	canvas_frame_begin(gpu);
 	texture_frame_begin(gpu);
 
 	/* The backdrops the last frame staged are the ones a backdrop of this frame may be kept after. */
@@ -492,49 +498,43 @@ gpu_prepare(
 	if (gpu->full)
 		gpu_atlas_reset(gpu);
 
-	/* The frame's instances, with any new glyph copied into the atlas. */
-	fresh = gpu_atlas_empty(gpu);
+	/* The counts a staging adds to, as they are before the first. */
 	for (count = 0; count < GPU_STAGE_COUNTS; count++)
 		counts[count] = wb_stats_get(gpu_stage_counts[count]);
 	gpu->dropped = 0U;
 
-	/* A frame of the list the last frame staged, as it was but for its live pictures, is drawn again; any other is staged. */
+	/*
+	 * A frame of the list the last frame staged, as it was but for its live pictures, is drawn again; any other is
+	 * staged.  A canvas whose record does not fit the canvases' places is refused, which changes what it draws, so
+	 * the frame is staged again; each refusal is for good, so no more attempts than canvases are needed.
+	 */
 	ready = gpu->replay_valid;
 	gpu->replay_valid = 0;
-	gpu->replayed = ready && gpu_replay(gpu, list, scroll, extent, video);
-	if (gpu->replayed) {
-		status = 0;
-	} else {
-		for (count = 0; count < GPU_STAGE_COUNTS; count++)
-			wb_stats_set(gpu_stage_counts[count], counts[count]);
-		gpu->dropped = 0U;
-		status = gpu_stage(gpu, list, text, scroll, extent, video);
-	}
-
-	/* The atlas filled up with earlier frames' glyphs: the frame is staged again from an empty atlas. */
-	if (status == 0 && gpu->full && !fresh)
-		status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
-
-	/* The frame alone needs more than the atlas: a larger one, when the device takes it, and the frame is staged again over it. */
-	while (status == 0 && gpu->full) {
-		error = gpu_atlas_grow(gpu, &grown);
+	limit = 0U;
+	for (attempt = 0U; ; attempt++) {
+		error = gpu_stage_frame(gpu, list, text, scroll, extent, video, counts, ready, &status);
 		if (error != VK_SUCCESS)
 			return error;
-		if (!grown)
+		if (status != 0)
 			break;
-		status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
-	}
+		refused = canvas_jobs_stage(gpu);
+		if (refused == 0)
+			break;
 
-	/*
-	 * Still full: the frame's images are staged with half the texels on a side, and half again, until they fit.
-	 * A frame of no image (none placed, none refused) is not helped by it.
-	 */
-	while (status == 0 &&
-	       gpu->full &&
-	       gpu->coarse < GPU_COARSE_MAX &&
-	       (gpu->images.count != 0 || gpu->image_refused)) {
-		gpu->coarse++;
-		status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
+		/* A bound against a refusal that does not last. */
+		if (attempt == 0U)
+			limit = gpu_canvas_items(list) + 1U;
+		if (attempt >= limit) {
+			gpu->operation = "staging the canvases";
+			return VK_ERROR_OUT_OF_HOST_MEMORY;
+		}
+
+		/* The frame is staged again from the start, its pictures and jobs given back. */
+		layer_frame_reset(gpu);
+		canvas_frame_reset(gpu);
+		gpu_stage_counts_restore(counts);
+		gpu->dropped = 0U;
+		ready = 0;
 	}
 
 	/* Staging failed; a frame still full leaves out or flattens what did not fit, and the next frame starts over. */
@@ -543,8 +543,11 @@ gpu_prepare(
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
-	/* Pictures drawn without what did not fit the atlas, or from halved images, are not kept as the pictures of their groups. */
-	if (gpu->full || gpu->coarse != 0U)
+	/*
+	 * Pictures drawn without what did not fit the atlas, from halved images, or without a canvas there was no memory
+	 * for, are not kept as the pictures of their groups.
+	 */
+	if (gpu->full || gpu->coarse != 0U || gpu->image_missing)
 		layer_frame_discard(gpu);
 
 	/* A staging that used an eighth of the atlas leaves room for four times the texels: the next one has more. */
@@ -606,8 +609,75 @@ gpu_prepare(
 }
 
 /*
- * Stages the frame over again from an empty atlas: the pictures it took are
- * given back and its counts start over from those before the frame.
+ * Stages the frame (or, with replay, draws the last one's again when it may
+ * be).  A frame that does not fit the atlas is staged again over an atlas
+ * started over, then enlarged, then with its images at fewer texels.  *status
+ * is nonzero when the host ran out of memory; counts are the ones a staging
+ * adds to, as they were before the frame.
+ */
+static VkResult
+gpu_stage_frame(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	struct text_system *text,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent,
+	struct paint_video_state *video,
+	const int64_t *counts,
+	int replay,
+	int *status)
+{
+	int fresh;
+	int grown;
+	VkResult error;
+
+	/* The frame's instances, with any new glyph copied into the atlas. */
+	fresh = gpu_atlas_empty(gpu);
+	gpu->replayed = 0;
+	if (replay)
+		gpu->replayed = gpu_replay(gpu, list, scroll, extent, video);
+	if (gpu->replayed) {
+		*status = 0;
+	} else {
+		gpu_stage_counts_restore(counts);
+		gpu->dropped = 0U;
+		*status = gpu_stage(gpu, list, text, scroll, extent, video);
+	}
+
+	/* The atlas filled up with earlier frames' glyphs: the frame is staged again from an empty atlas. */
+	if (*status == 0 && gpu->full && !fresh)
+		*status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
+
+	/* The frame alone needs more than the atlas: a larger one, when the device takes it, and the frame is staged again over it. */
+	while (*status == 0 && gpu->full) {
+		error = gpu_atlas_grow(gpu, &grown);
+		if (error != VK_SUCCESS)
+			return error;
+		if (!grown)
+			break;
+		*status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
+	}
+
+	/*
+	 * Still full: the frame's images are staged with half the texels on a side, and half again, until they fit.
+	 * A frame of no image (none placed, none refused) is not helped by it.
+	 */
+	while (*status == 0 &&
+	       gpu->full &&
+	       gpu->coarse < GPU_COARSE_MAX &&
+	       (gpu->images.count != 0 || gpu->image_refused)) {
+		gpu->coarse++;
+		*status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
+	}
+
+	/* Succeeded: what staging came to is in *status. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Stages the frame over again from an empty atlas: the pictures and canvas
+ * jobs it took are given back and its counts start over from those before the
+ * frame.
  */
 static int
 gpu_stage_again(
@@ -619,14 +689,13 @@ gpu_stage_again(
 	struct paint_video_state *video,
 	const int64_t *counts)
 {
-	size_t count;
 	int status;
 
 	/* Gives back what the last staging took. */
 	gpu_atlas_reset(gpu);
 	layer_frame_reset(gpu);
-	for (count = 0; count < GPU_STAGE_COUNTS; count++)
-		wb_stats_set(gpu_stage_counts[count], counts[count]);
+	canvas_frame_reset(gpu);
+	gpu_stage_counts_restore(counts);
 	gpu->dropped = 0U;
 
 	/* Stages the list anew. */
@@ -636,6 +705,40 @@ gpu_stage_again(
 
 	/* Succeeded: the frame is staged over the empty atlas. */
 	return 0;
+}
+
+/* Puts back the counts a staging adds to, as they were before the frame. */
+static void
+gpu_stage_counts_restore(
+	const int64_t *counts)
+{
+	size_t count;
+
+	/* Each of the counts. */
+	for (count = 0; count < GPU_STAGE_COUNTS; count++)
+		wb_stats_set(gpu_stage_counts[count], counts[count]);
+}
+
+/* Counts the items of a list that draw a canvas from its record. */
+static size_t
+gpu_canvas_items(
+	const struct paint_list *list)
+{
+	const struct paint_item *item;
+	size_t index;
+	size_t count;
+
+	/* Every item with a record or a frame of one. */
+	count = 0U;
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->image == NULL)
+			continue;
+		if (item->image->record == NULL && item->image->drawn == NULL)
+			continue;
+		count++;
+	}
+	return count;
 }
 
 /*
@@ -1052,6 +1155,7 @@ paint_gpu_frame_done(
 	int submitted)
 {
 	layer_frame_done(gpu, submitted > 0);
+	canvas_frame_done(gpu, submitted);
 	paint_diagnose_submitted(gpu, submitted);
 }
 
@@ -3509,6 +3613,7 @@ gpu_stage(
 	gpu_jobs_release(gpu);
 	wb_vector_clear(&gpu->replay_images);
 	gpu->replay_blocked = 0;
+	gpu->image_missing = 0;
 	if (video != NULL)
 		video->count = 0;
 
@@ -3871,6 +3976,7 @@ gpu_replay(
 
 refused:
 	layer_frame_reset(gpu);
+	canvas_frame_reset(gpu);
 	return 0;
 }
 
@@ -4748,7 +4854,7 @@ gpu_stage_text(
 		 */
 		code_point = item->glyphs[index].code_point;
 		turned = item->vertical == 2 || (item->vertical == 1 &&
-		    !TEXT_GLYPH_IS_UPRIGHT(code_point));
+		    !TEXT_GLYPH_STANDS(code_point));
 		instance.atlas[2] = !turned ? GPU_KIND_GLYPH : item->vertical == 2 ? GPU_KIND_UP_GLYPH : GPU_KIND_VERTICAL_GLYPH;
 		if (item->vertical == 1 && !turned) {
 			origin_x = (int)floorf(layout_to_px(item->x + item->middle - glyph.advance_units / 2) + 0.5f) + glyph.left;
@@ -5178,6 +5284,9 @@ gpu_image_instance(
 	int stepped;
 	int placed;
 	int drawn;
+	int taken;
+	int textured;
+	int wanted;
 	int error;
 	uint32_t dropped;
 
@@ -5185,21 +5294,6 @@ gpu_image_instance(
 	drawn = img_bitmap_drawn(item->image);
 	if (!drawn)
 		return GPU_IMAGE_NONE;
-
-	/* A canvas's record or frame is drawn into pixels on the CPU first; the pictures cached of it are told apart by their serials as before. */
-	if (item->image->record != NULL || item->image->drawn != NULL) {
-		error = canvas_shown(item->image, &shown);
-		if (error != 0) {
-			/* The next frame tries again, rather than repeat this one without the picture. */
-			gpu->replay_blocked = 1;
-			return GPU_IMAGE_NONE;
-		}
-
-		/* The item, with those pixels. */
-		shown_item = *item;
-		shown_item.image = &shown;
-		item = &shown_item;
-	}
 
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
 	texel_x = 0U;
@@ -5244,8 +5338,46 @@ gpu_image_instance(
 	if (instance.rect[3] <= 0.0f || instance.rect[1] >= (float)extent.height)
 		return GPU_IMAGE_NONE;
 
-	/* A large image is drawn from a texture of its own: the shader reads the rectangle of texels from its first, in a texture of the size it is told. */
-	if (texture_wanted(gpu, item->image) && texture_take(gpu, item->image, texture)) {
+	/*
+	 * A canvas that keeps a record is drawn from a texture the GPU draws from it, its frame taken first so that the
+	 * picture shows all that was drawn.  A canvas that cannot have one is drawn into pixels on the CPU, and the
+	 * whole of it counts as changed, since the pixels around a changed rectangle may differ from the GPU's.
+	 */
+	taken = 0;
+	if (item->image->record != NULL || item->image->drawn != NULL) {
+		error = canvas_present(item->image);
+		if (error != 0) {
+			/* The next frame tries again, rather than repeat this one without the picture. */
+			gpu->replay_blocked = 1;
+			gpu->image_missing = 1;
+			return GPU_IMAGE_NONE;
+		}
+		taken = canvas_target_take(gpu, item->image, texture);
+		if (!taken) {
+			error = canvas_shown(item->image, &shown);
+			if (error != 0) {
+				/* The pixels could not be made either: the frame is drawn without the canvas, and the next tries again. */
+				gpu->replay_blocked = 1;
+				gpu->image_missing = 1;
+				return GPU_IMAGE_NONE;
+			}
+			shown.changed_since = 0U;
+
+			/* The item, with those pixels. */
+			shown_item = *item;
+			shown_item.image = &shown;
+			item = &shown_item;
+		}
+	}
+
+	/* A canvas's picture or a large image is drawn from a texture of its own: the shader reads the rectangle of texels from its first, in a texture of the size it is told. */
+	textured = taken;
+	if (!textured) {
+		wanted = texture_wanted(gpu, item->image);
+		if (wanted)
+			textured = texture_take(gpu, item->image, texture);
+	}
+	if (textured) {
 		texture_size(gpu, *texture, &texture_width, &texture_height);
 		instance.atlas[0] = (float)texel_x;
 		instance.atlas[1] = (float)texel_y;
@@ -6233,6 +6365,9 @@ gpu_record(
 
 	/* The same for the textures of large images, which the pictures of groups read too. */
 	texture_record(gpu, commands);
+
+	/* The canvases' pictures, drawn before the passes that sample them (in every way of drawing: a picture is kept for the frames that follow). */
+	canvas_targets_record(gpu, commands);
 
 	/* The pictures of the groups that are drawn again, each in a pass of its own, before the page reads them (none in the measuring modes that draw no picture). */
 	if (gpu->draw_mode != PAINT_DRAW_NONE && gpu->draw_mode != PAINT_DRAW_RECTS)

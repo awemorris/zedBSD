@@ -6761,7 +6761,17 @@ fflush(
 }
 
 /*
- * Implements the fread operation.
+ * Implements the fread operation, which every function that reads a stream
+ * goes through.
+ *
+ * Once the end-of-file indicator is set the call gives nothing and reads
+ * nothing, even when the file has more by then: a terminal needs one end of
+ * file and not two.  clearerr, a seek that succeeds and ungetc clear the
+ * indicator.  The error indicator does not stop a read.
+ *
+ * A read that a signal cuts short is an error like any other, with errno left
+ * at EINTR.  The bytes read before it are returned.  A signal whose action has
+ * SA_RESTART is not seen here, because the kernel restarts the read.
  */
 size_t
 fread(
@@ -6805,6 +6815,10 @@ fread(
 	if (stream->last_operation == 2 && stream_flush_locked(stream) == EOF)
 		goto read_done;
 	stream->last_operation = 1;
+
+	/* The end that was reached stays the end until the indicator is cleared. */
+	if (stream->eof)
+		goto read_done;
 
 	/* Handles the end-of-file condition. */
 	if (stream->ungot_character != EOF) {
@@ -6856,9 +6870,7 @@ fread(
 			break;
 		}
 
-		/* Handles the reported system error. */
-		if (errno == EINTR)
-			continue;
+		/* A read that failed, cut by a signal or not, is an error of the stream. */
 		stream->error = 1;
 		break;
 	}
@@ -7013,8 +7025,12 @@ fgets(
 	FILE *stream)
 {
 	int c, i, old;
+	int ended;
+	int cut;
 
+	c = 0;
 	i = 0;
+	cut = 0;
 
 	/* Handles the buffer availability. */
 	if (buffer == NULL || stream == NULL || size <= 0)
@@ -7038,8 +7054,19 @@ fgets(
 			break;
 	}
 
-	/* Checks the current index. */
-	if (i == 0) {
+	/*
+	 * A read that failed cuts the line off, and what was read of it is not a
+	 * whole line.  The end-of-file indicator tells that apart from the last
+	 * line of the input; the error indicator may be left from before.
+	 */
+	if (c == EOF) {
+		ended = feof(stream);
+		if (ended == 0)
+			cut = 1;
+	}
+
+	/* No line is given when nothing was read or the line was cut off. */
+	if (i == 0 || cut != 0) {
 		stream_leave(stream, old);
 
 		/* Reports that no result is available. */

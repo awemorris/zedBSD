@@ -3345,7 +3345,7 @@ inline_finish_line(
 		first++;
 	for (last = first; last < lone->count && (notes[last].at < end || (notes[last].at == end && (cuts & INLINE_LINE_CUT) == 0)); last++)
 		continue;
-	unseen.lone = notes + first;
+	unseen.lone = last > first ? notes + first : NULL;
 	unseen.lone_count = last - first;
 
 	/* Trailing spaces hang past the line and are dropped (the boxes around them stay on it). */

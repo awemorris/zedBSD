@@ -63,8 +63,9 @@ static int fork_fails;
 static int fork_interrupts;
 
 /*
- * What the fork hooks use of the threads library.  A case registers no fork
- * handler, so the list is empty, and the rest is only there to be written.
+ * What the fork hooks use of the threads library.  Only the cases about the
+ * order of the hooks register a fork handler, and the rest is only there to be
+ * written.
  */
 struct atfork_handler {
 	void (*prepare)(void);
@@ -78,7 +79,7 @@ struct pthread_tcb {
 	unsigned detached;
 	unsigned detached_queued;
 };
-static struct atfork_handler atfork_handlers[1];
+static struct atfork_handler atfork_handlers[2];
 static unsigned atfork_count;
 static unsigned atfork_active_count;
 static volatile uint32_t atfork_lock;
@@ -99,9 +100,11 @@ extern void __stdio_fork_child(void) __attribute__((weak));
 #define call(number, a, b, c, d, e, f) 0
 #define ensure_main() ((void)0)
 #define self_tcb() ((struct pthread_tcb *)NULL)
-#define RTLD_CALL(name) loader_hook
+#define RTLD_CALL(name) loader_##name
 
-static void loader_hook(void);
+static void loader_fork_prepare(void);
+static void loader_fork_parent(void);
+static void loader_fork_child(void);
 static void word_lock(volatile uint32_t *word);
 static void word_unlock(volatile uint32_t *word);
 void __pthread_fork_prepare(void);
@@ -172,6 +175,8 @@ static void case_fork_at_any_moment(void);
 static void case_interrupted_child(void);
 static void case_handler_forks(void);
 static void case_handler_set_meanwhile(void);
+static void case_loader_lock_released_first(void);
+static void case_loader_lock_inside_handlers(void);
 static void fork_in_handler(int signo);
 static void own_action_body(void);
 static void *call_system_often(void *argument);
@@ -232,6 +237,8 @@ main(
 	run_case("SIGINT in the shell's process before it is the shell", case_interrupted_child, &bad);
 	run_case("fork in a handler during the wait", case_handler_forks, &bad);
 	run_case("action set while a command runs", case_handler_set_meanwhile, &bad);
+	run_case("loader released before the child handlers", case_loader_lock_released_first, &bad);
+	run_case("loader held inside the parent's handlers", case_loader_lock_inside_handlers, &bad);
 
 	/* Reports the whole run. */
 	return bad;
@@ -252,11 +259,49 @@ test_sigaction(
 	return result;
 }
 
-/* Stands for the runtime loader's fork hooks. */
+/* The hooks and handlers that ran in the forking process, one letter each, in their order. */
+static char fork_order[16];
+
+/* Notes one of them; a fork without a handler leaves the record alone. */
 static void
-loader_hook(
+note_fork_step(
+	char letter)
+{
+	size_t length;
+
+	length = strlen(fork_order);
+	if (atfork_count == 0 || length + 1 >= sizeof(fork_order))
+		return;
+	fork_order[length] = letter;
+}
+
+/* Stands in for the loader's fork hooks, and counts the calls in the child. */
+static void
+loader_fork_prepare(
 	void)
 {
+	note_fork_step('L');
+}
+
+static void
+loader_fork_parent(
+	void)
+{
+	note_fork_step('U');
+}
+
+/* How many steps of the child have been taken, and at which step the loader and the handler ran. */
+static int child_steps;
+static int child_loader_step;
+static int child_handler_step;
+
+/* Notes when the loader was told it is in the child. */
+static void
+loader_fork_child(
+	void)
+{
+	child_steps++;
+	child_loader_step = child_steps;
 }
 
 /*
@@ -1205,4 +1250,98 @@ case_handler_set_meanwhile(
 	check(written == 1, "release");
 	pthread_join(caller.thread, NULL);
 	check(caller.status == EXITED_THREE, "the status of the command");
+}
+
+/* Notes when a program's handler of the child ran. */
+static void
+note_child_handler(
+	void)
+{
+	child_steps++;
+	child_handler_step = child_steps;
+}
+
+/*
+ * A handler of the child may call into the loader, so the loader is told it is
+ * in the child, which releases its lock, before any handler runs.
+ */
+static void
+case_loader_lock_released_first(
+	void)
+{
+	pid_t child;
+	int status;
+
+	atfork_handlers[0].child = note_child_handler;
+	atfork_count = 1;
+	child = test_fork();
+	check(child >= 0, "fork");
+
+	/* The child reports with its exit status. */
+	if (child == 0) {
+		failures = 0;
+		check(child_loader_step == 1, "the loader is told first");
+		check(child_handler_step == 2, "the handler runs after the loader");
+		fflush(stdout);
+		_exit(failures != 0);
+	}
+	status = wait_forked(child);
+	check(status == 0, "the child's order");
+}
+
+/* The handlers of the forking process: capital letters before the fork, small ones after. */
+static void
+prepare_first(
+	void)
+{
+	note_fork_step('A');
+}
+
+static void
+prepare_second(
+	void)
+{
+	note_fork_step('B');
+}
+
+static void
+parent_first(
+	void)
+{
+	note_fork_step('a');
+}
+
+static void
+parent_second(
+	void)
+{
+	note_fork_step('b');
+}
+
+/*
+ * A handler may wait for a mutex whose holder calls into the loader, so the
+ * loader's lock is taken after every prepare handler and released before every
+ * parent handler.
+ */
+static void
+case_loader_lock_inside_handlers(
+	void)
+{
+	pid_t child;
+	int same;
+
+	atfork_handlers[0].prepare = prepare_first;
+	atfork_handlers[0].parent = parent_first;
+	atfork_handlers[1].prepare = prepare_second;
+	atfork_handlers[1].parent = parent_second;
+	atfork_count = 2;
+	child = test_fork();
+	if (child == 0)
+		_exit(0);
+	check(child > 0, "fork");
+	wait_forked(child);
+
+	/* The prepare handlers run last registered first, the others in their order. */
+	same = strcmp(fork_order, "BALUab") == 0;
+	check(same, "the order of the loader's lock and the handlers");
 }

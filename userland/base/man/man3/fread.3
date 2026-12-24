@@ -28,6 +28,21 @@ for the rest.
 A stream without buffering is read directly; otherwise the data is read into the stream's buffer.
 If the last operation on the stream was a write, the output is flushed first.
 .PP
+Once the end-of-file indication of
+.I stream
+is set,
+.B fread
+returns 0 without reading, even if more data has arrived since.
+.BR clearerr (3),
+.BR fpurge (3),
+.BR freopen (3),
+.BR rewind (3),
+.BR ungetc (3)
+and a successful
+.BR fseek (3)
+clear the indication.
+The error indication does not stop a read.
+.PP
 .B fwrite
 writes
 .I count
@@ -42,7 +57,21 @@ A stream without buffering is written directly with
 Otherwise the data is collected in the buffer, which is flushed when it is full, or, for a line-buffered stream, when the data contains a newline.
 If the last operation on the stream was a read, the data that was read ahead is first given back by seeking.
 .PP
-Both functions hold the lock of the stream while they run, and retry a transfer that is interrupted by a signal.
+Both functions hold the lock of the stream while they run.
+.B fwrite
+retries a write that is interrupted by a signal.
+.B fread
+does not retry: a read that a signal interrupts is an error, with
+.I errno
+set to
+.BR EINTR ,
+the error indication set, and the elements read before it returned.
+When the action of the signal has
+.BR SA_RESTART ,
+the read is restarted instead and
+.B fread
+does not see the signal (see
+.BR sigaction (2)).
 .SH RETURN VALUE
 The number of complete elements that were transferred is returned.
 It is 0 if

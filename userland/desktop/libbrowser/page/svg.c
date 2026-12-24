@@ -16,7 +16,9 @@
  * opacity, fill-rule, stroke (its joins and caps, and in an image with no
  * sheet and no animation of its own its dashes) and display, from attributes
  * and the style attribute, inherited through g; linear and radial gradient
- * fills and strokes (href templates, units, transform, spread, stop-opacity).
+ * fills and strokes (href templates, units, transform, spread, stop-opacity)
+ * and pattern fills and strokes (href templates, units, transform, viewBox;
+ * the content clipped to the tile, styled where the pattern stands).
  * The root element's fill, stroke and color come from the page's CSS (which
  * also reads the root's attributes), and currentColor is the element's color.
  * Clip paths and masks are drawn; filters are not.  A mask's content takes
@@ -129,6 +131,21 @@
 
 /* The most opacity layers drawn at once; a deeper one fades its paints instead. */
 #define SVG_FADE_DEPTH		4
+
+/* The most patterns drawn at once, each inside the content of the one before. */
+#define SVG_PATTERN_DEPTH	8
+
+/* The most pixels of a side of a pattern's tile. */
+#define SVG_PATTERN_SIDE	4096
+
+/* The most tiles of patterns kept, to be painted from again. */
+#define SVG_TILES_KEPT		4
+
+/* The device pixels of a period up to which a tile is drawn whole whatever the shape reaches of it, so that it can be kept. */
+#define SVG_TILE_SMALL		256.0f
+
+/* The most elements a chain of href templates takes. */
+#define SVG_TEMPLATES_MAX	16
 
 /* The most lengths of a stroke-dasharray kept. */
 #define SVG_DASHES_MAX		VEC_DASHES_MAX
@@ -267,12 +284,82 @@ struct svg_gradient {
 	float fy;
 };
 
+/*
+ * A pattern ready to paint: the pixels (premultiplied float RGBA, width by
+ * height) of the rectangle (x, y, across, down) of the pattern's space, and
+ * along which axes they repeat (else they hold all that is looked up there).
+ */
+struct svg_tile {
+	float *pixels;
+	int width;
+	int height;
+	float x;
+	float y;
+	float across;
+	float down;
+	int repeat_x;
+	int repeat_y;
+	/* The kept tile that holds the pixels (NULL: they are the holder's own). */
+	struct svg_kept_tile *kept;
+};
+
+/* What the pixels of a tile of one period follow from. */
+struct svg_tile_key {
+	const struct dom_element *pattern;
+	/* The period, the device pixels a step of its space takes, and the box's size where the content is in its units. */
+	float x;
+	float y;
+	float width;
+	float height;
+	float scale_x;
+	float scale_y;
+	float box_width;
+	float box_height;
+	/* The viewport the content's percentages are of. */
+	float view_width;
+	float view_height;
+	/* How deep in layers of opacity and in uses it was drawn: either may leave out some of the content. */
+	int fades;
+	int uses;
+};
+
+/* A tile of one period kept (no pixels: none), and how many paints look it up now (it is not replaced meanwhile). */
+struct svg_kept_tile {
+	struct svg_tile_key key;
+	struct svg_tile tile;
+	int painting;
+};
+
+/* A pattern as its tile is drawn: what is drawn and where its periods lie. */
+struct svg_pattern {
+	/* The pattern the paint names, whose style the content inherits, and the first of its chain with content. */
+	const struct dom_element *named;
+	const struct dom_element *content;
+	/* One period of the tile in the pattern's space. */
+	float x;
+	float y;
+	float width;
+	float height;
+	/* Its viewBox, when viewed; else whether its content is in the units of the box (bbox). */
+	float view_box[4];
+	int viewed;
+	struct svg_aspect aspect;
+	int boxed;
+	float bbox[4];
+	/* The periods the tile's pixels lie over: their origins, at most two along each axis. */
+	float origin_x[2];
+	float origin_y[2];
+	int columns;
+	int rows;
+};
+
 /* What a paint server reference leads to. */
 enum svg_server {
 	SVG_SERVER_INVALID,
 	SVG_SERVER_NONE,
 	SVG_SERVER_SOLID,
-	SVG_SERVER_GRADIENT
+	SVG_SERVER_GRADIENT,
+	SVG_SERVER_PATTERN
 };
 
 /*
@@ -284,6 +371,8 @@ struct svg_source {
 	const struct img_bitmap *bitmap;
 	/* A gradient the pixel's user-space point is looked up in, instead of a bitmap (NULL: the bitmap). */
 	const struct svg_gradient *gradient;
+	/* A pattern's tile the pixel's point of the pattern's space is looked up in, instead (NULL: none). */
+	const struct svg_tile *tile;
 	struct svg_matrix inverse;
 	float x;
 	float y;
@@ -303,6 +392,12 @@ struct svg_run {
 	const struct dom_element *clips[SVG_CLIP_DEPTH];
 	int clip_count;
 	int mask_count;
+	/* The patterns being drawn: none is drawn inside itself. */
+	const struct dom_element *patterns[SVG_PATTERN_DEPTH];
+	int pattern_count;
+	/* The tiles kept, and the one replaced next. */
+	struct svg_kept_tile tiles[SVG_TILES_KEPT];
+	int tiles_next;
 	unsigned long visits;
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
@@ -550,10 +645,11 @@ static uint32_t svg_cover_texel(const float *pixel);
 static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, const struct dom_element *inner, float opacity, int depth);
 static const struct dom_element *svg_effect_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, const char *name, const char *kind);
 static const char *svg_style_declaration(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
-static void svg_mask_start(struct svg_run *run, const struct dom_element *mask, struct svg_style *style);
+static void svg_content_start(struct svg_run *run, const struct dom_element *holder, struct svg_style *style);
 static int svg_mask_boxed(const struct dom_element *mask, const char *name, int fallback);
 static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
 static int svg_mask_region(const struct dom_element *mask, const struct dom_element *element, float font_size, float region[4]);
+static void svg_mask_region_in(const struct dom_element *mask, const float box[4], float font_size, float region[4]);
 static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
 static int svg_shape_path(struct svg_shape *shape, const struct svg_matrix *matrix, const char *text);
@@ -589,7 +685,29 @@ static int svg_comment_names_sheet(const struct dom_character_data *comment);
 static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
-static enum svg_server svg_gradient_resolve(struct svg_run *run, const struct dom_element *root, const char *ref, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
+static enum svg_server svg_gradient_resolve(struct svg_run *run, const struct dom_element *root, const struct dom_element *named, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
+static unsigned svg_template_chain(const struct dom_element *root, const struct dom_element *named, int (*is_kind)(const struct dom_element *element), const struct dom_element **chain);
+static int svg_is_gradient(const struct dom_element *element);
+static int svg_is_pattern(const struct dom_element *element);
+static int svg_chain_says(const struct dom_element *const *chain, unsigned count, const char *name, const char *value);
+static void svg_chain_transform(const struct dom_element *const *chain, unsigned count, const char *name, struct svg_matrix *transform);
+static int svg_paint_server(struct svg_canvas *canvas, const struct dom_element *root, const char *ref, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, const struct svg_shape *shape, float margin, struct svg_gradient *gradient, struct svg_tile *tile, struct svg_source *source, uint32_t *solid, enum svg_server *server);
+static int svg_pattern_resolve(struct svg_canvas *canvas, const struct dom_element *root, const struct dom_element *named, const float bbox[4], const struct svg_matrix *matrix, const struct svg_shape *shape, float margin, struct svg_tile *tile, struct svg_matrix *inverse, enum svg_server *server);
+static int svg_pattern_hidden(struct svg_run *run, const struct dom_element *named);
+static const struct dom_element *svg_pattern_content(const struct dom_element *const *chain, unsigned count);
+static int svg_shape_device_bounds(const struct svg_shape *shape, int width, int height, float margin, float bounds[4]);
+static void svg_pattern_axis(float low, float high, float origin, float period, float scale, float *start, float *length, int *pixels, int *repeat);
+static int svg_pattern_periods(float origin, float period, float start, float length, int repeat, float origins[2]);
+static int svg_pattern_draw(struct svg_canvas *canvas, const struct svg_pattern *pattern, struct svg_tile *tile);
+static void svg_tile_key_of(struct svg_tile_key *key, const struct svg_pattern *pattern, float scale_x, float scale_y);
+static struct svg_kept_tile *svg_tile_find(struct svg_run *run, const struct svg_tile_key *key);
+static void svg_tile_keep(struct svg_run *run, const struct svg_tile_key *key, struct svg_tile *tile);
+static void svg_tile_release(struct svg_tile *tile);
+static void svg_tiles_free(struct svg_run *run);
+static int svg_tile_canvas(struct svg_canvas *canvas, struct svg_run *run, int width, int height);
+static void svg_pattern_copy(struct svg_canvas *whole, const struct svg_canvas *part, const struct svg_pattern *pattern, const struct svg_tile *tile, int column, int row);
+static void svg_tile_at(const struct svg_tile *tile, float x, float y, float out[4]);
+static void svg_tile_texels(float at, int size, int repeat, int *first, int *second, float *share);
 static void svg_gradient_at(const struct svg_gradient *gradient, float x, float y, float out[4]);
 static void svg_shape_user_bbox(const struct svg_shape *shape, const struct svg_matrix *matrix, float bbox[4]);
 static int svg_paint_fallback(const char *value, uint32_t *color, int *current);
@@ -1216,6 +1334,7 @@ svg_render(
 	error = root_opacity > 0.0f || hit != NULL ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
 	free(run.scratch);
 	run.scratch = NULL;
+	svg_tiles_free(&run);
 	while (run.spare_count > 0) {
 		run.spare_count--;
 		free(run.spare_pixels[run.spare_count]);
@@ -1808,9 +1927,12 @@ svg_paint_shape(
 	uint32_t solid;
 	float alpha;
 	float bbox[4];
+	float scale;
+	float reach;
 	int error;
 	struct svg_style hit_style;
 	struct svg_gradient gradient;
+	struct svg_tile tile;
 	struct svg_source source;
 
 	/* A hidden element paints nothing, and so is not hit. */
@@ -1831,6 +1953,7 @@ svg_paint_shape(
 	use = NULL;
 	root = NULL;
 	memset(&source, 0, sizeof(source));
+	memset(&tile, 0, sizeof(tile));
 	if (style->fill_ref[0] != '\0' || style->stroke_ref[0] != '\0') {
 		top = &element->node;
 		while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
@@ -1839,15 +1962,16 @@ svg_paint_shape(
 		svg_shape_user_bbox(shape, matrix, bbox);
 	}
 
-	/* A paint server's fill: a gradient is looked up per pixel; a reference that leads nowhere paints its fallback, or nothing. */
-	if (style->fill_ref[0] != '\0') {
-		server = svg_gradient_resolve(canvas->run, root, style->fill_ref, style->color, bbox, matrix, &gradient, &source.inverse, &solid);
+	/* A paint server's fill: a gradient or a pattern is looked up per pixel; a reference that leads nowhere paints its fallback, or nothing. */
+	if (style->fill_ref[0] != '\0' && alpha > 0.0f && !style->fill_none && shape->count >= 3U) {
+		error = svg_paint_server(canvas, root, style->fill_ref, style->color, bbox, matrix, shape, 0.0f, &gradient, &tile, &source, &solid, &server);
+		if (error != 0)
+			return error;
 		if (server == SVG_SERVER_NONE || (server == SVG_SERVER_INVALID && !style->fill_fallback))
 			alpha = 0.0f;
 		else if (server == SVG_SERVER_SOLID)
 			color = solid;
-		else if (server == SVG_SERVER_GRADIENT) {
-			source.gradient = &gradient;
+		else if (server == SVG_SERVER_GRADIENT || server == SVG_SERVER_PATTERN) {
 			color = 0xffffffffU;
 			use = &source;
 		}
@@ -1858,26 +1982,34 @@ svg_paint_shape(
 	if (alpha > 0.0f && !style->fill_none && shape->count >= 3U)
 		error = svg_fill_source(canvas, shape, color, alpha, style->rule, use);
 
+	/* The fill's tile is done with. */
+	svg_tile_release(&tile);
+
 	/* Then stroked, over the fill. */
 	if (error == 0 && !style->stroke_none && style->stroke_width > 0.0f) {
 		color = style->stroke_current ? style->color : style->stroke;
 		alpha = style->stroke_opacity * style->opacity;
 		use = NULL;
-		if (style->stroke_ref[0] != '\0') {
-			memset(&source, 0, sizeof(source));
-			server = svg_gradient_resolve(canvas->run, root, style->stroke_ref, style->color, bbox, matrix, &gradient, &source.inverse, &solid);
+		if (style->stroke_ref[0] != '\0' && alpha > 0.0f) {
+			/* How far the stroke reaches past the points, in device pixels: its width and its miter corners, and a pixel. */
+			scale = sqrtf(fabsf(matrix->a * matrix->d - matrix->b * matrix->c));
+			reach = style->stroke_miterlimit > 1.0f ? style->stroke_miterlimit : 1.0f;
+			error = svg_paint_server(canvas, root, style->stroke_ref, style->color, bbox, matrix, shape, style->stroke_width * scale * reach + 1.0f,
+			    &gradient, &tile, &source, &solid, &server);
+			if (error != 0)
+				return error;
 			if (server == SVG_SERVER_NONE || (server == SVG_SERVER_INVALID && !style->stroke_fallback))
 				alpha = 0.0f;
 			else if (server == SVG_SERVER_SOLID)
 				color = solid;
-			else if (server == SVG_SERVER_GRADIENT) {
-				source.gradient = &gradient;
+			else if (server == SVG_SERVER_GRADIENT || server == SVG_SERVER_PATTERN) {
 				color = 0xffffffffU;
 				use = &source;
 			}
 		}
 		if (alpha > 0.0f)
 			error = svg_stroke(canvas, element, shape, matrix, style, color, alpha, use);
+		svg_tile_release(&tile);
 	}
 
 	/* A hit test notes the shape that covers its point, or the outermost <use> it is drawn for. */
@@ -2435,7 +2567,7 @@ svg_text_chars(
 	/* Each glyph of them in turn. */
 	memset(&shape, 0, sizeof(shape));
 	error = 0;
-	text_shape_begin(&walk, system, &font, units, count, 0, count, 0U);
+	text_shape_begin(&walk, system, &font, units, count, 0, count, TEXT_SHAPE_NO_EMOJI);
 	while (error == 0) {
 		more = text_shape_next(&walk, &shaped);
 		if (more <= 0)
@@ -2559,6 +2691,9 @@ svg_draw_text(
 	float y;
 	float value;
 	int error;
+
+	/* The drawing has a <text>: one that shows nothing now may show with other fonts. */
+	canvas->run->has_text = 1;
 
 	/* Nothing to draw without fonts or paints. */
 	if (canvas->run->text == NULL || (style->fill_none && style->stroke_none))
@@ -2732,7 +2867,7 @@ svg_chain_has(
 	return has;
 }
 
-/* Reads one coordinate of a gradient: a number or percentage as a fraction in a bounding-box gradient, a length in the user space otherwise (axis: "x", "y" or "r"); the default is text. */
+/* Reads one coordinate of a gradient or a pattern: a number or percentage as a fraction in the box's units, a length in the user space otherwise (axis: "x", "y" or "r"); the default is text. */
 static float
 svg_gradient_coordinate(
 	const struct dom_element *const *chain,
@@ -2904,7 +3039,7 @@ static enum svg_server
 svg_gradient_resolve(
 	struct svg_run *run,
 	const struct dom_element *root,
-	const char *ref,
+	const struct dom_element *named,
 	uint32_t current_color,
 	const float bbox[4],
 	const struct svg_matrix *matrix,
@@ -2912,9 +3047,8 @@ svg_gradient_resolve(
 	struct svg_matrix *inverse,
 	uint32_t *solid)
 {
-	const struct dom_element *chain[16];
+	const struct dom_element *chain[SVG_TEMPLATES_MAX];
 	const struct dom_element *stops;
-	const struct dom_element *next;
 	const struct dom_node *child;
 	const struct css_style *computed;
 	struct wb_buffer buffer;
@@ -2933,51 +3067,19 @@ svg_gradient_resolve(
 	int user_space;
 	int radial;
 
-	chain[0] = svg_find_id(&root->node, ref, 0);
-	if (chain[0] == NULL || svg_gradient_kind(chain[0]) < 0)
+	/* The gradient the reference names, if it is one. */
+	radial = -1;
+	if (named != NULL)
+		radial = svg_gradient_kind(named);
+	if (radial < 0)
 		return SVG_SERVER_INVALID;
-	radial = svg_gradient_kind(chain[0]);
 
 	/* The template chain: this gradient, then the one its href names, and so on. */
-	count = 1;
-	while (count < 16U) {
-		wb_buffer_init(&buffer);
-		text = svg_href(chain[count - 1U], &buffer);
-		next = NULL;
-		if (text != NULL && text[0] == '#')
-			next = svg_find_id(&root->node, text + 1, 0);
-		wb_buffer_release(&buffer);
-		if (next == NULL || svg_gradient_kind(next) < 0)
-			break;
-		for (index = 0; index < count; index++) {
-			if (chain[index] == next)
-				break;
-		}
-		if (index < count)
-			break;
-		chain[count++] = next;
-	}
+	count = svg_template_chain(root, named, svg_is_gradient, chain);
 
 	/* Its units, transform and spread: the first of the chain that gives one. */
-	user_space = 0;
-	wb_buffer_init(&buffer);
-	text = svg_chain_attribute(chain, count, -1, "gradientUnits", &buffer);
-	if (text != NULL && strncmp(text, "userSpaceOnUse", 14) == 0)
-		user_space = 1;
-	wb_buffer_release(&buffer);
-	transform.a = 1.0f;
-	transform.b = 0.0f;
-	transform.c = 0.0f;
-	transform.d = 1.0f;
-	transform.e = 0.0f;
-	transform.f = 0.0f;
-	wb_buffer_init(&buffer);
-	text = svg_chain_attribute(chain, count, -1, "gradientTransform", &buffer);
-	if (text != NULL && !svg_matrix_parse(text, &local))
-		text = NULL;
-	if (text != NULL)
-		transform = local;
-	wb_buffer_release(&buffer);
+	user_space = svg_chain_says(chain, count, "gradientUnits", "userSpaceOnUse");
+	svg_chain_transform(chain, count, "gradientTransform", &transform);
 	memset(gradient, 0, sizeof(*gradient));
 	gradient->radial = radial;
 	wb_buffer_init(&buffer);
@@ -3065,6 +3167,953 @@ svg_gradient_resolve(
 	if (!svg_matrix_invert(&total, inverse))
 		return SVG_SERVER_INVALID;
 	return SVG_SERVER_GRADIENT;
+}
+
+/* Takes a paint server and the ones its href templates name, each of the kind, in turn (at most SVG_TEMPLATES_MAX, none twice). */
+static unsigned
+svg_template_chain(
+	const struct dom_element *root,
+	const struct dom_element *named,
+	int (*is_kind)(const struct dom_element *element),
+	const struct dom_element **chain)
+{
+	const struct dom_element *next;
+	struct wb_buffer buffer;
+	const char *text;
+	unsigned count;
+	unsigned index;
+	int kind;
+
+	/* The element itself, then each one its href names. */
+	chain[0] = named;
+	count = 1;
+	while (count < SVG_TEMPLATES_MAX) {
+		wb_buffer_init(&buffer);
+		text = svg_href(chain[count - 1U], &buffer);
+		next = NULL;
+		if (text != NULL && text[0] == '#')
+			next = svg_find_id(&root->node, text + 1, 0);
+		wb_buffer_release(&buffer);
+		if (next == NULL)
+			break;
+		kind = is_kind(next);
+		if (!kind)
+			break;
+
+		/* A chain that comes round ends there. */
+		for (index = 0; index < count; index++) {
+			if (chain[index] == next)
+				break;
+		}
+		if (index < count)
+			break;
+		chain[count++] = next;
+	}
+
+	/* Succeeded: how many the chain has. */
+	return count;
+}
+
+/* Tells whether an element is a linear or a radial gradient. */
+static int
+svg_is_gradient(
+	const struct dom_element *element)
+{
+	return svg_gradient_kind(element) >= 0;
+}
+
+/* Tells whether an element is an SVG pattern. */
+static int
+svg_is_pattern(
+	const struct dom_element *element)
+{
+	if (element->ns != DOM_NS_SVG)
+		return 0;
+	return svg_name_is(element, "pattern");
+}
+
+/* Tells whether the first element of a template chain that has an attribute starts it with a value. */
+static int
+svg_chain_says(
+	const struct dom_element *const *chain,
+	unsigned count,
+	const char *name,
+	const char *value)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	size_t length;
+	int apart;
+	int says;
+
+	/* The attribute, compared with the value. */
+	wb_buffer_init(&buffer);
+	text = svg_chain_attribute(chain, count, -1, name, &buffer);
+	apart = 1;
+	length = strlen(value);
+	if (text != NULL)
+		apart = strncmp(text, value, length);
+	says = !apart;
+	wb_buffer_release(&buffer);
+	return says;
+}
+
+/* Reads the transform list of the first element of a template chain that has the attribute; the identity when none does or it is not one. */
+static void
+svg_chain_transform(
+	const struct dom_element *const *chain,
+	unsigned count,
+	const char *name,
+	struct svg_matrix *transform)
+{
+	struct wb_buffer buffer;
+	struct svg_matrix local;
+	const char *text;
+	int valid;
+
+	/* The identity first. */
+	transform->a = 1.0f;
+	transform->b = 0.0f;
+	transform->c = 0.0f;
+	transform->d = 1.0f;
+	transform->e = 0.0f;
+	transform->f = 0.0f;
+
+	/* The attribute's list, when it is valid. */
+	wb_buffer_init(&buffer);
+	text = svg_chain_attribute(chain, count, -1, name, &buffer);
+	valid = 0;
+	if (text != NULL)
+		valid = svg_matrix_parse(text, &local);
+	if (valid)
+		*transform = local;
+	wb_buffer_release(&buffer);
+}
+
+/*
+ * Works out what a fill's or a stroke's url() paints: a pattern (its tile,
+ * drawn here or kept from before, and the inverse to its space) or a
+ * gradient (its geometry and inverse), else one color, nothing or invalid.
+ * margin is how far past the shape's points a stroke reaches in device
+ * pixels (0 for a fill).  What is looked up per pixel goes in source; the
+ * tile is the caller's to release (svg_tile_release).  Returns 0, or
+ * ENOMEM.
+ */
+static int
+svg_paint_server(
+	struct svg_canvas *canvas,
+	const struct dom_element *root,
+	const char *ref,
+	uint32_t current_color,
+	const float bbox[4],
+	const struct svg_matrix *matrix,
+	const struct svg_shape *shape,
+	float margin,
+	struct svg_gradient *gradient,
+	struct svg_tile *tile,
+	struct svg_source *source,
+	uint32_t *solid,
+	enum svg_server *server)
+{
+	const struct dom_element *named;
+	int pattern;
+	int error;
+
+	/* The element the reference names. */
+	memset(source, 0, sizeof(*source));
+	named = svg_find_id(&root->node, ref, 0);
+	pattern = 0;
+	if (named != NULL)
+		pattern = svg_is_pattern(named);
+
+	/* A gradient, or nothing usable. */
+	if (!pattern) {
+		*server = svg_gradient_resolve(canvas->run, root, named, current_color, bbox, matrix, gradient, &source->inverse, solid);
+		if (*server == SVG_SERVER_GRADIENT)
+			source->gradient = gradient;
+		return 0;
+	}
+
+	/* A pattern, its tile drawn here (a hit test and a clip path take its shape alone). */
+	error = svg_pattern_resolve(canvas, root, named, bbox, matrix, shape, margin, tile, &source->inverse, server);
+	if (error != 0)
+		return error;
+	if (*server == SVG_SERVER_SOLID)
+		*solid = 0xffffffffU;
+	if (*server == SVG_SERVER_PATTERN)
+		source->tile = tile;
+
+	/* Succeeded: what it paints. */
+	return 0;
+}
+
+/*
+ * Works out what a <pattern> paints a shape with: its tile (its attributes
+ * and content, from its href templates where it has none), drawn as large as
+ * the shape needs it looked up; the inverse of the transform from the
+ * pattern's space; nothing for one with no content, hidden, or being drawn
+ * already; invalid for one of no size (that paints the fallback).  Only the
+ * tile's one period, or the part of the space the shape covers when that is
+ * narrower, is drawn, so that the work does not grow with the number of
+ * periods.
+ */
+static int
+svg_pattern_resolve(
+	struct svg_canvas *canvas,
+	const struct dom_element *root,
+	const struct dom_element *named,
+	const float bbox[4],
+	const struct svg_matrix *matrix,
+	const struct svg_shape *shape,
+	float margin,
+	struct svg_tile *tile,
+	struct svg_matrix *inverse,
+	enum svg_server *server)
+{
+	const struct dom_element *chain[SVG_TEMPLATES_MAX];
+	struct svg_run *run;
+	struct svg_pattern pattern;
+	struct svg_matrix transform;
+	struct svg_matrix total;
+	struct svg_canvas counted;
+	struct svg_tile_key key;
+	struct svg_kept_tile *kept;
+	float device[4];
+	float range[4];
+	float corner_x;
+	float corner_y;
+	float x;
+	float y;
+	float scale_x;
+	float scale_y;
+	float area;
+	float most;
+	float shrink;
+	unsigned count;
+	unsigned index;
+	int user_space;
+	int hidden;
+	int viewed;
+	int found;
+	int allowed;
+	int canvases;
+	int keep;
+	int error;
+	int corner;
+
+	/* Nothing until it proves to paint. */
+	run = canvas->run;
+	memset(tile, 0, sizeof(*tile));
+
+	/* A clip path takes its content's shapes alone, whatever paints them. */
+	*server = SVG_SERVER_SOLID;
+	if (run->clip_count > run->mask_count)
+		return 0;
+
+	/* A pattern is not drawn inside itself (so that patterns naming each other end), nor past the depth. */
+	*server = SVG_SERVER_NONE;
+	for (index = 0; index < (unsigned)run->pattern_count; index++) {
+		if (run->patterns[index] == named)
+			return 0;
+	}
+	if (run->pattern_count >= SVG_PATTERN_DEPTH)
+		return 0;
+
+	/* display: none paints nothing, not even the fallback. */
+	hidden = svg_pattern_hidden(run, named);
+	if (hidden)
+		return 0;
+
+	/* The templates, and the units of its place and of its content. */
+	count = svg_template_chain(root, named, svg_is_pattern, chain);
+	memset(&pattern, 0, sizeof(pattern));
+	pattern.named = named;
+	user_space = svg_chain_says(chain, count, "patternUnits", "userSpaceOnUse");
+	pattern.boxed = svg_chain_says(chain, count, "patternContentUnits", "objectBoundingBox");
+	memcpy(pattern.bbox, bbox, sizeof(pattern.bbox));
+
+	/* One period of the tile; the box's units need a box. */
+	pattern.x = svg_gradient_coordinate(chain, count, -1, "x", "x", user_space, "0");
+	pattern.y = svg_gradient_coordinate(chain, count, -1, "y", "y", user_space, "0");
+	pattern.width = svg_gradient_coordinate(chain, count, -1, "width", "x", user_space, "0");
+	pattern.height = svg_gradient_coordinate(chain, count, -1, "height", "y", user_space, "0");
+	if (!user_space) {
+		*server = SVG_SERVER_INVALID;
+		if (!(bbox[2] > 0.0f) || !(bbox[3] > 0.0f))
+			return 0;
+		pattern.x = bbox[0] + pattern.x * bbox[2];
+		pattern.y = bbox[1] + pattern.y * bbox[3];
+		pattern.width *= bbox[2];
+		pattern.height *= bbox[3];
+	}
+	*server = SVG_SERVER_INVALID;
+	if (!(pattern.width > 0.0f) || !(pattern.height > 0.0f) || !isfinite(pattern.width) || !isfinite(pattern.height))
+		return 0;
+	if (!isfinite(pattern.x) || !isfinite(pattern.y))
+		return 0;
+
+	/* A hit test sees the shape alone: the content is not drawn (it would be hit itself). */
+	*server = SVG_SERVER_SOLID;
+	if (run->hit_mode)
+		return 0;
+
+	/* The viewBox of the first template that has one (one of no size paints nothing), and how it fits. */
+	*server = SVG_SERVER_NONE;
+	for (index = 0; index < count; index++) {
+		found = svg_chain_has(&chain[index], 1U, -1, "viewBox");
+		if (!found)
+			continue;
+		viewed = svg_view_box_read(chain[index], pattern.view_box);
+		if (viewed < 0)
+			return 0;
+		pattern.viewed = viewed;
+		break;
+	}
+	for (index = 0; index + 1U < count; index++) {
+		found = svg_chain_has(&chain[index], 1U, -1, "preserveAspectRatio");
+		if (found)
+			break;
+	}
+	svg_aspect_read(chain[index], &pattern.aspect);
+
+	/* The content: without any there is nothing to paint. */
+	pattern.content = svg_pattern_content(chain, count);
+	if (pattern.content == NULL)
+		return 0;
+
+	/* From the pattern's space to the device, and back. */
+	svg_chain_transform(chain, count, "patternTransform", &transform);
+	svg_matrix_multiply(&total, matrix, &transform);
+	*server = SVG_SERVER_INVALID;
+	found = svg_matrix_invert(&total, inverse);
+	if (!found)
+		return 0;
+
+	/* A recording takes no pixels looked up per pixel: it gives way to the CPU's drawing. */
+	*server = SVG_SERVER_PATTERN;
+	if (canvas->record != NULL)
+		return 0;
+
+	/* The device pixels each step of the pattern's space takes. */
+	scale_x = hypotf(total.a, total.b);
+	scale_y = hypotf(total.c, total.d);
+	*server = SVG_SERVER_INVALID;
+	if (!(scale_x > 0.0f) || !(scale_y > 0.0f) || !isfinite(scale_x) || !isfinite(scale_y))
+		return 0;
+
+	/* The part of the canvas the shape reaches, in the pattern's space, and a step round it. */
+	*server = SVG_SERVER_NONE;
+	found = svg_shape_device_bounds(shape, canvas->width, canvas->height, margin, device);
+	if (!found)
+		return 0;
+	for (corner = 0; corner < 4; corner++) {
+		corner_x = (corner & 1) != 0 ? device[2] : device[0];
+		corner_y = (corner & 2) != 0 ? device[3] : device[1];
+		x = inverse->a * corner_x + inverse->c * corner_y + inverse->e;
+		y = inverse->b * corner_x + inverse->d * corner_y + inverse->f;
+		if (corner == 0 || x < range[0])
+			range[0] = x;
+		if (corner == 0 || x > range[1])
+			range[1] = x;
+		if (corner == 0 || y < range[2])
+			range[2] = y;
+		if (corner == 0 || y > range[3])
+			range[3] = y;
+	}
+	range[0] -= 1.0f / scale_x;
+	range[1] += 1.0f / scale_x;
+	range[2] -= 1.0f / scale_y;
+	range[3] += 1.0f / scale_y;
+	if (!isfinite(range[1] - range[0]) || !isfinite(range[3] - range[2]))
+		return 0;
+
+	/* What is drawn of each axis, and in how many pixels: no more than a few canvases have, or a small tile. */
+	svg_pattern_axis(range[0], range[1], pattern.x, pattern.width, scale_x, &tile->x, &tile->across, &tile->width, &tile->repeat_x);
+	svg_pattern_axis(range[2], range[3], pattern.y, pattern.height, scale_y, &tile->y, &tile->down, &tile->height, &tile->repeat_y);
+	area = (float)tile->width * (float)tile->height;
+	most = fminf(fmaxf((float)canvas->width * (float)canvas->height * 4.0f, SVG_TILE_SMALL * SVG_TILE_SMALL), SVG_SHOWN_PIXELS_MAX);
+	if (area > most) {
+		shrink = sqrtf(most / area);
+		tile->width = (int)((float)tile->width * shrink);
+		tile->height = (int)((float)tile->height * shrink);
+		if (tile->width < 1)
+			tile->width = 1;
+		if (tile->height < 1)
+			tile->height = 1;
+	}
+
+	/*
+	 * A tile of one period drawn before for the same values is looked up again: only the tiles of patterns drawn by
+	 * the picture itself (not inside another pattern or a mask, whose content leaves what is being drawn out).
+	 */
+	keep = tile->repeat_x && tile->repeat_y && run->pattern_count == 0 && run->clip_count == 0 && run->cover == NULL;
+	if (keep) {
+		svg_tile_key_of(&key, &pattern, scale_x, scale_y);
+		key.fades = run->fades;
+		key.uses = run->use_count;
+		kept = svg_tile_find(run, &key);
+		if (kept != NULL) {
+			*tile = kept->tile;
+			tile->kept = kept;
+			kept->painting++;
+			*server = SVG_SERVER_PATTERN;
+			return 0;
+		}
+	}
+
+	/* The periods the pixels lie over. */
+	pattern.columns = svg_pattern_periods(pattern.x, pattern.width, tile->x, tile->across, tile->repeat_x, pattern.origin_x);
+	pattern.rows = svg_pattern_periods(pattern.y, pattern.height, tile->y, tile->down, tile->repeat_y, pattern.origin_y);
+	if (pattern.columns == 0 || pattern.rows == 0)
+		return 0;
+
+	/* The pixels count toward the picture's share of layers (two canvases when the periods are drawn apart). */
+	memset(&counted, 0, sizeof(counted));
+	counted.run = run;
+	counted.width = tile->width;
+	counted.height = tile->height;
+	canvases = 1;
+	if (pattern.columns * pattern.rows > 1)
+		canvases = 2;
+	allowed = svg_layers_allowed(&counted, canvases);
+	if (!allowed)
+		return 0;
+
+	/* The tile, drawn, and kept when it may be painted from again. */
+	error = svg_pattern_draw(canvas, &pattern, tile);
+	if (error != 0)
+		return error;
+	if (keep)
+		svg_tile_keep(run, &key, tile);
+
+	/* Succeeded: the shape is painted from the tile. */
+	*server = SVG_SERVER_PATTERN;
+	return 0;
+}
+
+/* Takes what a tile of one period of a pattern follows from. */
+static void
+svg_tile_key_of(
+	struct svg_tile_key *key,
+	const struct svg_pattern *pattern,
+	float scale_x,
+	float scale_y)
+{
+	/* Every byte set, as the keys are compared whole. */
+	memset(key, 0, sizeof(*key));
+	key->pattern = pattern->named;
+	key->x = pattern->x;
+	key->y = pattern->y;
+	key->width = pattern->width;
+	key->height = pattern->height;
+	key->scale_x = scale_x;
+	key->scale_y = scale_y;
+	if (pattern->boxed && !pattern->viewed) {
+		key->box_width = pattern->bbox[2];
+		key->box_height = pattern->bbox[3];
+	}
+	key->view_width = svg_view_width;
+	key->view_height = svg_view_height;
+}
+
+/* Finds the kept tile of a key; NULL when none is. */
+static struct svg_kept_tile *
+svg_tile_find(
+	struct svg_run *run,
+	const struct svg_tile_key *key)
+{
+	struct svg_kept_tile *kept;
+	int index;
+	int apart;
+
+	/* Each one that holds pixels. */
+	for (index = 0; index < SVG_TILES_KEPT; index++) {
+		kept = &run->tiles[index];
+		if (kept->tile.pixels == NULL)
+			continue;
+		apart = memcmp(&kept->key, key, sizeof(*key));
+		if (!apart)
+			return kept;
+	}
+
+	/* None has the values. */
+	return NULL;
+}
+
+/* Keeps a tile just drawn in the place of the oldest one not being painted from; with none free it stays the holder's. */
+static void
+svg_tile_keep(
+	struct svg_run *run,
+	const struct svg_tile_key *key,
+	struct svg_tile *tile)
+{
+	struct svg_kept_tile *kept;
+	int index;
+	int at;
+
+	/* The next place in turn that no paint looks up now. */
+	for (index = 0; index < SVG_TILES_KEPT; index++) {
+		at = (run->tiles_next + index) % SVG_TILES_KEPT;
+		kept = &run->tiles[at];
+		if (kept->painting != 0)
+			continue;
+		free(kept->tile.pixels);
+		kept->key = *key;
+		kept->tile = *tile;
+		tile->kept = kept;
+		kept->painting = 1;
+		run->tiles_next = (at + 1) % SVG_TILES_KEPT;
+		return;
+	}
+}
+
+/* Lets a tile go after its paint: the pixels of a kept one stay, those of the holder's own are freed. */
+static void
+svg_tile_release(
+	struct svg_tile *tile)
+{
+	if (tile->kept != NULL)
+		tile->kept->painting--;
+	else
+		free(tile->pixels);
+	memset(tile, 0, sizeof(*tile));
+}
+
+/* Frees the tiles a picture's drawing kept. */
+static void
+svg_tiles_free(
+	struct svg_run *run)
+{
+	int index;
+
+	for (index = 0; index < SVG_TILES_KEPT; index++) {
+		free(run->tiles[index].tile.pixels);
+		run->tiles[index].tile.pixels = NULL;
+	}
+}
+
+/* Tells whether a pattern is display: none, by its own attributes or its computed style where the picture has an engine. */
+static int
+svg_pattern_hidden(
+	struct svg_run *run,
+	const struct dom_element *named)
+{
+	const struct css_style *computed;
+	struct svg_style probe;
+	int hidden;
+	int error;
+
+	/* Its attributes and style attribute. */
+	memset(&probe, 0, sizeof(probe));
+	hidden = 0;
+	svg_style_read(named, &probe, &hidden, 0);
+	if (hidden || run->scratch == NULL)
+		return hidden;
+
+	/* The page's style of it. */
+	error = svg_css_style(run, (struct dom_element *)named, run->scratch, &computed);
+	if (error != 0)
+		return 0;
+	return computed->display == CSS_DISPLAY_NONE;
+}
+
+/* Finds the first element of a template chain that has an SVG element child; NULL when none has. */
+static const struct dom_element *
+svg_pattern_content(
+	const struct dom_element *const *chain,
+	unsigned count)
+{
+	const struct dom_node *child;
+	unsigned index;
+
+	/* Each template in turn. */
+	for (index = 0; index < count; index++) {
+		for (child = chain[index]->node.first_child; child != NULL; child = child->next) {
+			if (child->type == DOM_ELEMENT && ((const struct dom_element *)child)->ns == DOM_NS_SVG)
+				return chain[index];
+		}
+	}
+
+	/* None has content. */
+	return NULL;
+}
+
+/* Finds the pixels of a canvas (left, top, right, bottom) a shape reaches, margin past its points; 0 when there are none. */
+static int
+svg_shape_device_bounds(
+	const struct svg_shape *shape,
+	int width,
+	int height,
+	float margin,
+	float bounds[4])
+{
+	float min_x;
+	float min_y;
+	float max_x;
+	float max_y;
+	size_t index;
+
+	/* The extent of the points; one that is not a finite number gives no pixel. */
+	min_x = 0.0f;
+	min_y = 0.0f;
+	max_x = 0.0f;
+	max_y = 0.0f;
+	for (index = 0; index < shape->count; index++) {
+		if (!isfinite(shape->points[index].x) || !isfinite(shape->points[index].y))
+			return 0;
+		if (index == 0U || shape->points[index].x < min_x)
+			min_x = shape->points[index].x;
+		if (index == 0U || shape->points[index].x > max_x)
+			max_x = shape->points[index].x;
+		if (index == 0U || shape->points[index].y < min_y)
+			min_y = shape->points[index].y;
+		if (index == 0U || shape->points[index].y > max_y)
+			max_y = shape->points[index].y;
+	}
+
+	/* Widened to whole pixels, so that the tile's pixels line up with them, and kept on the canvas. */
+	bounds[0] = fmaxf(floorf(min_x - margin), 0.0f);
+	bounds[1] = fmaxf(floorf(min_y - margin), 0.0f);
+	bounds[2] = fminf(ceilf(max_x + margin), (float)width);
+	bounds[3] = fminf(ceilf(max_y + margin), (float)height);
+	return bounds[2] > bounds[0] && bounds[3] > bounds[1];
+}
+
+/*
+ * Chooses what of one axis of a tile is drawn: the range [low, high] the
+ * shape covers when it is narrower than one period that is not small, else
+ * one period (which repeats), with a pixel for each scale device pixels.
+ */
+static void
+svg_pattern_axis(
+	float low,
+	float high,
+	float origin,
+	float period,
+	float scale,
+	float *start,
+	float *length,
+	int *pixels,
+	int *repeat)
+{
+	float count;
+
+	/* The range, or the period (a small one always, as many narrow shapes may share its tile). */
+	if (high - low < period && period * scale > SVG_TILE_SMALL) {
+		*start = low;
+		*length = high - low;
+		*repeat = 0;
+	} else {
+		*start = origin;
+		*length = period;
+		*repeat = 1;
+	}
+
+	/* The pixels it takes, at least one and at most a side's. */
+	count = ceilf(*length * scale - 0.001f);
+	if (!(count >= 1.0f))
+		count = 1.0f;
+	if (count > (float)SVG_PATTERN_SIDE)
+		count = (float)SVG_PATTERN_SIDE;
+	*pixels = (int)count;
+}
+
+/* Finds the origins of the periods a tile's axis lies over (one that repeats over its own; a narrower range over one or two); 0 when they are not finite. */
+static int
+svg_pattern_periods(
+	float origin,
+	float period,
+	float start,
+	float length,
+	int repeat,
+	float origins[2])
+{
+	/* A repeating axis is its one period. */
+	if (repeat) {
+		origins[0] = origin;
+		return 1;
+	}
+
+	/* The period the range starts in, and the next one when the range reaches into it. */
+	origins[0] = origin + floorf((start - origin) / period) * period;
+	if (!isfinite(origins[0]))
+		return 0;
+	if (!(origins[0] + period < start + length))
+		return 1;
+	origins[1] = origins[0] + period;
+	return 2;
+}
+
+/*
+ * Draws a pattern's content into a tile's pixels: on one canvas when the
+ * tile lies in one period, else each period on a canvas of its own, copied
+ * where that period is.  The content is styled from initial values and the
+ * named pattern's own, as a mask's is.
+ */
+static int
+svg_pattern_draw(
+	struct svg_canvas *canvas,
+	const struct svg_pattern *pattern,
+	struct svg_tile *tile)
+{
+	struct svg_run *run;
+	struct svg_canvas whole;
+	struct svg_canvas part;
+	struct svg_canvas *target;
+	float *spare_pixels[SVG_SPARES];
+	float *spare_coverage[SVG_SPARES];
+	int spare_count;
+	float view_width;
+	float view_height;
+	int use_styled;
+	struct svg_style plain;
+	struct svg_matrix placed;
+	struct svg_matrix moved;
+	struct svg_matrix content;
+	struct svg_matrix unit;
+	int parts;
+	int column;
+	int row;
+	int error;
+
+	/* The canvas of the tile, and one for a period when there are more than one. */
+	run = canvas->run;
+	parts = pattern->columns * pattern->rows > 1;
+	error = svg_tile_canvas(&whole, run, tile->width, tile->height);
+	if (error != 0)
+		return error;
+	memset(&part, 0, sizeof(part));
+	if (parts) {
+		error = svg_tile_canvas(&part, run, tile->width, tile->height);
+		if (error != 0) {
+			free(whole.pixels);
+			free(whole.coverage);
+			return error;
+		}
+	}
+
+	/* The layers kept for the next one are of the canvas's size, not the tile's: they are set aside. */
+	spare_count = run->spare_count;
+	memcpy(spare_pixels, run->spare_pixels, sizeof(spare_pixels));
+	memcpy(spare_coverage, run->spare_coverage, sizeof(spare_coverage));
+	run->spare_count = 0;
+
+	/* The viewport of percentages is the viewBox's where there is one; the content is styled where it stands. */
+	view_width = svg_view_width;
+	view_height = svg_view_height;
+	if (pattern->viewed) {
+		svg_view_width = pattern->view_box[2];
+		svg_view_height = pattern->view_box[3];
+	}
+	use_styled = run->use_styled;
+	run->use_styled = run->use_count;
+	memset(&plain, 0, sizeof(plain));
+	plain.fill_opacity = 1.0f;
+	plain.opacity = 1.0f;
+	plain.rule = SVG_NONZERO;
+	plain.stroke_none = 1;
+	plain.stroke_width = 1.0f;
+	plain.stroke_opacity = 1.0f;
+	svg_content_start(run, pattern->named, &plain);
+	run->patterns[run->pattern_count++] = pattern->named;
+
+	/* The pattern's space onto the tile's pixels. */
+	placed.a = (float)tile->width / tile->across;
+	placed.b = 0.0f;
+	placed.c = 0.0f;
+	placed.d = (float)tile->height / tile->down;
+	placed.e = -tile->x * placed.a;
+	placed.f = -tile->y * placed.d;
+
+	/* Each period: the content from its corner, in the viewBox's or the box's units. */
+	for (row = 0; error == 0 && row < pattern->rows; row++) {
+		for (column = 0; error == 0 && column < pattern->columns; column++) {
+			target = &whole;
+			if (parts) {
+				target = &part;
+				memset(part.pixels, 0, (size_t)part.width * (size_t)part.height * 4U * sizeof(float));
+			}
+			unit.a = 1.0f;
+			unit.b = 0.0f;
+			unit.c = 0.0f;
+			unit.d = 1.0f;
+			unit.e = pattern->origin_x[column];
+			unit.f = pattern->origin_y[row];
+			svg_matrix_multiply(&moved, &placed, &unit);
+			content = moved;
+			if (pattern->viewed) {
+				svg_view_box_matrix(pattern->view_box, pattern->width, pattern->height, &pattern->aspect, &unit);
+				svg_matrix_multiply(&content, &moved, &unit);
+			} else if (pattern->boxed) {
+				unit.a = pattern->bbox[2];
+				unit.d = pattern->bbox[3];
+				unit.e = 0.0f;
+				unit.f = 0.0f;
+				svg_matrix_multiply(&content, &moved, &unit);
+			}
+			error = svg_walk(target, &pattern->content->node, &content, &plain, 1);
+			if (error == 0 && parts)
+				svg_pattern_copy(&whole, &part, pattern, tile, column, row);
+		}
+	}
+
+	/* Back as the drawing was, the tile's layers let go. */
+	run->pattern_count--;
+	run->use_styled = use_styled;
+	svg_view_width = view_width;
+	svg_view_height = view_height;
+	while (run->spare_count > 0) {
+		run->spare_count--;
+		free(run->spare_pixels[run->spare_count]);
+		free(run->spare_coverage[run->spare_count]);
+	}
+	memcpy(run->spare_pixels, spare_pixels, sizeof(spare_pixels));
+	memcpy(run->spare_coverage, spare_coverage, sizeof(spare_coverage));
+	run->spare_count = spare_count;
+	free(part.pixels);
+	free(part.coverage);
+	free(whole.coverage);
+	if (error != 0) {
+		free(whole.pixels);
+		return error;
+	}
+
+	/* Succeeded: the tile has its pixels. */
+	tile->pixels = whole.pixels;
+	return 0;
+}
+
+/* Makes a transparent canvas of a tile's size, drawn on by the CPU. */
+static int
+svg_tile_canvas(
+	struct svg_canvas *canvas,
+	struct svg_run *run,
+	int width,
+	int height)
+{
+	memset(canvas, 0, sizeof(*canvas));
+	canvas->run = run;
+	canvas->sink = &svg_sink_cpu;
+	canvas->width = width;
+	canvas->height = height;
+	canvas->top = height;
+	canvas->left = width;
+	canvas->pixels = calloc((size_t)width * (size_t)height * 4U, sizeof(float));
+	canvas->coverage = calloc((size_t)width + 2U, sizeof(float));
+	if (canvas->pixels == NULL || canvas->coverage == NULL) {
+		free(canvas->pixels);
+		free(canvas->coverage);
+		return ENOMEM;
+	}
+
+	/* Succeeded: an empty canvas. */
+	return 0;
+}
+
+/* Copies the pixels of a tile that lie in one of its periods from the canvas that period was drawn on. */
+static void
+svg_pattern_copy(
+	struct svg_canvas *whole,
+	const struct svg_canvas *part,
+	const struct svg_pattern *pattern,
+	const struct svg_tile *tile,
+	int column,
+	int row)
+{
+	float boundary;
+	int split_x;
+	int split_y;
+	int left;
+	int right;
+	int top;
+	int bottom;
+	int line;
+	size_t at;
+
+	/* Where the second period starts along each axis (the far edge when there is one). */
+	split_x = whole->width;
+	if (pattern->columns > 1) {
+		boundary = (pattern->origin_x[1] - tile->x) * (float)whole->width / tile->across;
+		split_x = (int)fminf(fmaxf(roundf(boundary), 0.0f), (float)whole->width);
+	}
+	split_y = whole->height;
+	if (pattern->rows > 1) {
+		boundary = (pattern->origin_y[1] - tile->y) * (float)whole->height / tile->down;
+		split_y = (int)fminf(fmaxf(roundf(boundary), 0.0f), (float)whole->height);
+	}
+
+	/* This period's rows and columns. */
+	left = column == 0 ? 0 : split_x;
+	right = column == 0 ? split_x : whole->width;
+	top = row == 0 ? 0 : split_y;
+	bottom = row == 0 ? split_y : whole->height;
+	for (line = top; line < bottom; line++) {
+		at = ((size_t)line * (size_t)whole->width + (size_t)left) * 4U;
+		memcpy(&whole->pixels[at], &part->pixels[at], (size_t)(right - left) * 4U * sizeof(float));
+	}
+}
+
+/* Finds the color of a tile at a point of the pattern's space (premultiplied r, g, b, a), blended from the four pixels round it. */
+static void
+svg_tile_at(
+	const struct svg_tile *tile,
+	float x,
+	float y,
+	float out[4])
+{
+	const float *first_row;
+	const float *second_row;
+	float share_x;
+	float share_y;
+	float top;
+	float bottom;
+	int column;
+	int next_column;
+	int row;
+	int next_row;
+	int channel;
+
+	/* The pixels round the point, and how far between them it is. */
+	svg_tile_texels((x - tile->x) * (float)tile->width / tile->across - 0.5f, tile->width, tile->repeat_x, &column, &next_column, &share_x);
+	svg_tile_texels((y - tile->y) * (float)tile->height / tile->down - 0.5f, tile->height, tile->repeat_y, &row, &next_row, &share_y);
+	first_row = &tile->pixels[(size_t)row * (size_t)tile->width * 4U];
+	second_row = &tile->pixels[(size_t)next_row * (size_t)tile->width * 4U];
+	for (channel = 0; channel < 4; channel++) {
+		top = first_row[column * 4 + channel] + (first_row[next_column * 4 + channel] - first_row[column * 4 + channel]) * share_x;
+		bottom = second_row[column * 4 + channel] + (second_row[next_column * 4 + channel] - second_row[column * 4 + channel]) * share_x;
+		out[channel] = top + (bottom - top) * share_y;
+	}
+}
+
+/* Finds the two pixels of one axis of a tile round a position, wrapped on an axis that repeats and kept inside else. */
+static void
+svg_tile_texels(
+	float at,
+	int size,
+	int repeat,
+	int *first,
+	int *second,
+	float *share)
+{
+	/* The position kept in range while still a float (one that is not a number cannot be turned into an int). */
+	if (!isfinite(at))
+		at = 0.0f;
+	if (repeat) {
+		at = fmodf(at, (float)size);
+		if (at < 0.0f)
+			at += (float)size;
+	} else {
+		at = fminf(fmaxf(at, 0.0f), (float)(size - 1));
+	}
+
+	/* The pixel before it and the one after. */
+	*first = (int)floorf(at);
+	*share = at - floorf(at);
+	if (*first >= size)
+		*first = repeat ? 0 : size - 1;
+	*second = *first + 1;
+	if (*second >= size)
+		*second = repeat ? 0 : size - 1;
 }
 
 /* Finds the color of a gradient at a point of its own space (straight r, g, b, a). */
@@ -5274,7 +6323,7 @@ svg_scan(
 	return 0;
 }
 
-/* Composites a color (or the texels of a source bitmap, or the colors of a gradient) over the columns [left, right) of a row with the row's coverage (premultiplied "over"). */
+/* Composites a color (or the texels of a source bitmap, or the colors of a gradient or a tile) over the columns [left, right) of a row with the row's coverage (premultiplied "over"). */
 static void
 svg_composite_row(
 	struct svg_canvas *canvas,
@@ -5336,6 +6385,21 @@ svg_composite_row(
 			green = rgba[1];
 			blue = rgba[2];
 			source_alpha = cover * alpha * rgba[3];
+		} else if (source != NULL && source->tile != NULL) {
+			float rgba[4];
+
+			user_x = source->inverse.a * ((float)column + 0.5f) + source->inverse.c * ((float)row + 0.5f) + source->inverse.e;
+			user_y = source->inverse.b * ((float)column + 0.5f) + source->inverse.d * ((float)row + 0.5f) + source->inverse.f;
+			svg_tile_at(source->tile, user_x, user_y, rgba);
+			red = 0.0f;
+			green = 0.0f;
+			blue = 0.0f;
+			if (rgba[3] > 0.0f) {
+				red = rgba[0] / rgba[3];
+				green = rgba[1] / rgba[3];
+				blue = rgba[2] / rgba[3];
+			}
+			source_alpha = cover * alpha * fminf(rgba[3], 1.0f);
 		} else if (source != NULL) {
 			user_x = source->inverse.a * ((float)column + 0.5f) + source->inverse.c * ((float)row + 0.5f) + source->inverse.e;
 			user_y = source->inverse.b * ((float)column + 0.5f) + source->inverse.d * ((float)row + 0.5f) + source->inverse.f;
@@ -7870,6 +8934,7 @@ page_svg_record(
 		error = svg_walk(&canvas, &svg->node, &frame.matrix, &style, 0);
 	free(run.scratch);
 	run.scratch = NULL;
+	svg_tiles_free(&run);
 
 	/* Whether it could be recorded: by the flags, not by what the walk returned. */
 	if (record.error || error == ENOMEM) {
@@ -8077,9 +9142,10 @@ page_svg_cover(
 		}
 	}
 
-	/* The canvases and the layers kept for the next one go. */
+	/* The canvases, the tiles and the layers kept for the next one go. */
 	free(run.scratch);
 	run.scratch = NULL;
+	svg_tiles_free(&run);
 	if (apart)
 		svg_cpu_drop(&shapes);
 	while (run.spare_count > 0) {
@@ -8091,6 +9157,165 @@ page_svg_cover(
 	free(whole.coverage);
 
 	/* The bitmap has the cover, unless a drawing or the bitmap failed. */
+	return error;
+}
+
+/*
+ * Draws the coverage of a <mask> element for a box: a bitmap of width by height pixels, white, its alpha how much of the
+ * box shows there.  place gives the area the bitmap covers around the box's border box, and the box's size; the mask's
+ * content is drawn in CSS pixels from the border box's top left (the box's units for maskContentUnits
+ * objectBoundingBox), styled by the page's styles, and cut to the mask's region.
+ *
+ * Returns 0, or an errno value (EINVAL for an area with no size).
+ */
+int
+page_svg_mask(
+	const struct dom_element *mask,
+	struct img_bitmap *bitmap,
+	const struct page_svg_mask_place *place,
+	int width,
+	int height,
+	const struct page_svg_paint *paint,
+	int *has_text)
+{
+	struct svg_canvas canvas;
+	struct svg_run run;
+	struct svg_style plain;
+	struct svg_matrix matrix;
+	struct svg_matrix content;
+	struct svg_matrix unit;
+	float box[4];
+	float region[4];
+	float saved_width;
+	float saved_height;
+	float across;
+	float down;
+	float alpha;
+	size_t count;
+	size_t index;
+	int boxed;
+	int error;
+
+	/* An area or a box of no size has nothing to draw. */
+	if (width < 1 || height < 1)
+		return EINVAL;
+	if (place->width <= 0.0f || place->height <= 0.0f || place->zoom <= 0.0f)
+		return EINVAL;
+
+	/* The canvas of the bitmap's size, drawn with the fonts and the document's web fonts. */
+	memset(&run, 0, sizeof(run));
+	run.text = paint->text;
+	run.page = paint->page;
+	run.font_scope = paint->font_scope;
+	canvas.run = &run;
+	canvas.width = width;
+	canvas.height = height;
+	canvas.top = height;
+	canvas.bottom = 0;
+	canvas.left = width;
+	canvas.right = 0;
+	canvas.sink = &svg_sink_cpu;
+	canvas.record = NULL;
+	canvas.frame = 0;
+	canvas.pixels = calloc((size_t)width * (size_t)height * 4U, sizeof(float));
+	canvas.coverage = calloc((size_t)width + 2U, sizeof(float));
+	if (canvas.pixels == NULL || canvas.coverage == NULL) {
+		free(canvas.pixels);
+		free(canvas.coverage);
+		return ENOMEM;
+	}
+
+	/* The content is styled by the page's engine, from the box's element and style. */
+	if (paint->css != NULL && paint->style != NULL && place->owner != NULL) {
+		run.css = paint->css;
+		run.root = place->owner;
+		run.root_style = paint->style;
+		run.scratch = malloc(2U * sizeof(*run.scratch));
+	}
+
+	/* The user units are CSS pixels from the border box's top left, which the area puts in the bitmap. */
+	across = (float)width / place->width;
+	down = (float)height / place->height;
+	matrix.a = place->zoom * across;
+	matrix.b = 0.0f;
+	matrix.c = 0.0f;
+	matrix.d = place->zoom * down;
+	matrix.e = -place->x * across;
+	matrix.f = -place->y * down;
+
+	/* The border box in user units, and the viewport percentages are of (the svg's that holds the mask). */
+	box[0] = 0.0f;
+	box[1] = 0.0f;
+	box[2] = place->box_width / place->zoom;
+	box[3] = place->box_height / place->zoom;
+	saved_width = svg_view_width;
+	saved_height = svg_view_height;
+	svg_view_width = box[2];
+	svg_view_height = box[3];
+	svg_clip_viewport(mask, &svg_view_width, &svg_view_height);
+
+	/* The content drawn from initial values of its own, the mask being drawn (one that names itself inside is not). */
+	memset(&plain, 0, sizeof(plain));
+	plain.fill = 0xffffffffU;
+	plain.fill_opacity = 1.0f;
+	plain.opacity = 1.0f;
+	plain.rule = SVG_NONZERO;
+	plain.stroke_none = 1;
+	plain.stroke_width = 1.0f;
+	plain.stroke_opacity = 1.0f;
+	run.clips[0] = mask;
+	run.clip_count = 1;
+	run.mask_count = 1;
+	svg_content_start(&run, mask, &plain);
+
+	/* The region the mask covers, its lengths of the mask's own font size, and the content in the box's units when it says so. */
+	svg_mask_region_in(mask, box, plain.font_size, region);
+	content = matrix;
+	boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
+	if (boxed) {
+		unit.a = box[2];
+		unit.b = 0.0f;
+		unit.c = 0.0f;
+		unit.d = box[3];
+		unit.e = box[0];
+		unit.f = box[1];
+		svg_matrix_multiply(&content, &matrix, &unit);
+	}
+	error = svg_walk(&canvas, &mask->node, &content, &plain, 1);
+
+	/* What was drawn becomes the coverage. */
+	if (error == 0)
+		svg_mask_cover(mask, &matrix, region, &canvas);
+	if (error == 0)
+		error = img_bitmap_create(bitmap, width, height);
+	if (error == 0) {
+		count = (size_t)width * (size_t)height;
+		for (index = 0; index < count; index++) {
+			alpha = canvas.pixels[index * 4U + 3U];
+			if (alpha < 0.0f)
+				alpha = 0.0f;
+			if (alpha > 1.0f)
+				alpha = 1.0f;
+			bitmap->pixels[index] = ((uint32_t)(alpha * 255.0f + 0.5f) << 24) | 0x00ffffffU;
+		}
+	}
+
+	/* The viewport, the canvas, the tiles and the layers kept for the next one go. */
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
+	free(run.scratch);
+	run.scratch = NULL;
+	svg_tiles_free(&run);
+	while (run.spare_count > 0) {
+		run.spare_count--;
+		free(run.spare_pixels[run.spare_count]);
+		free(run.spare_coverage[run.spare_count]);
+	}
+	free(canvas.pixels);
+	free(canvas.coverage);
+
+	/* The bitmap has the coverage, unless the drawing or the bitmap failed. */
+	*has_text = run.has_text;
 	return error;
 }
 
@@ -8376,7 +9601,7 @@ svg_draw_clipped(
 		styled = canvas->run->use_styled;
 		if (masks) {
 			canvas->run->use_styled = canvas->run->use_count;
-			svg_mask_start(canvas->run, clip, &plain);
+			svg_content_start(canvas->run, clip, &plain);
 		}
 		error = svg_walk(&mask, &clip->node, &content, &plain, depth + 1);
 		canvas->run->use_styled = styled;
@@ -8394,11 +9619,11 @@ svg_draw_clipped(
 	return error;
 }
 
-/* Gives a style (a clip path's plain one) the values a mask's content starts from: the initial ones, then the mask's own. */
+/* Gives a style (a clip path's plain one) the values a mask's or a pattern's content starts from: the initial ones, then the element's own. */
 static void
-svg_mask_start(
+svg_content_start(
 	struct svg_run *run,
-	const struct dom_element *mask,
+	const struct dom_element *holder,
 	struct svg_style *style)
 {
 	const struct dom_element *chain[SVG_DEPTH];
@@ -8408,7 +9633,7 @@ svg_mask_start(
 	int hidden;
 	int count;
 
-	/* The initial values that differ from a clip path's; whether the mask itself is displayed does not matter. */
+	/* The initial values that differ from a clip path's; whether the element itself is displayed does not matter. */
 	style->fill = 0xff000000U;
 	style->color = 0xff000000U;
 	style->stroke_miterlimit = 4.0f;
@@ -8417,10 +9642,10 @@ svg_mask_start(
 	style->image_zoom = 0.0f;
 	hidden = 0;
 
-	/* Without an engine, the attributes of the mask's ancestors are inherited too, the outermost's read first. */
+	/* Without an engine, the attributes of the element's ancestors are inherited too, the outermost's read first. */
 	count = 0;
 	if (run->css == NULL) {
-		for (up = mask->node.parent;
+		for (up = holder->node.parent;
 		    up != NULL && up->type == DOM_ELEMENT && count < SVG_DEPTH;
 		    up = up->parent) {
 			chain[count] = (const struct dom_element *)up;
@@ -8431,13 +9656,13 @@ svg_mask_start(
 		count--;
 		svg_style_read(chain[count], style, &hidden, 0);
 	}
-	svg_style_read(mask, style, &hidden, 0);
+	svg_style_read(holder, style, &hidden, 0);
 
-	/* The page's style of the mask, worked out from the root's down. */
+	/* The page's style of the element, worked out from the root's down. */
 	copy = NULL;
-	computed = svg_css_of(run, mask, NULL, &copy, &style->css);
+	computed = svg_css_of(run, holder, NULL, &copy, &style->css);
 	if (computed != NULL)
-		svg_css_apply(style, mask->node.document, computed, &hidden);
+		svg_css_apply(style, holder->node.document, computed, &hidden);
 	style->opacity = 1.0f;
 	free(copy);
 }
@@ -8514,6 +9739,33 @@ svg_mask_region(
 	int boxed;
 	int found;
 
+	/* In bounding box units, of the element's box. */
+	memset(box, 0, sizeof(box));
+	boxed = svg_mask_boxed(mask, "maskUnits", 1);
+	if (boxed) {
+		found = svg_reference_box(element, font_size, box);
+		if (!found)
+			return 0;
+	}
+	svg_mask_region_in(mask, box, font_size, region);
+
+	/* Succeeded: the region. */
+	return 1;
+}
+
+/*
+ * The region of a mask over a box (x, y, width, height, in user units) with the default units of the bounding box, or
+ * in user units (maskUnits="userSpaceOnUse", percentages of the viewport then, and box not read).
+ */
+static void
+svg_mask_region_in(
+	const struct dom_element *mask,
+	const float box[4],
+	float font_size,
+	float region[4])
+{
+	int boxed;
+
 	/* In user units, percentages are of the viewport. */
 	boxed = svg_mask_boxed(mask, "maskUnits", 1);
 	if (!boxed) {
@@ -8521,20 +9773,14 @@ svg_mask_region(
 		region[1] = svg_parse_attribute_number(mask, "y", font_size, -0.1f * svg_view_height);
 		region[2] = svg_parse_attribute_number(mask, "width", font_size, 1.2f * svg_view_width);
 		region[3] = svg_parse_attribute_number(mask, "height", font_size, 1.2f * svg_view_height);
-		return 1;
+		return;
 	}
 
-	/* In bounding box units, of the element's box. */
-	found = svg_reference_box(element, font_size, box);
-	if (!found)
-		return 0;
+	/* In bounding box units. */
 	region[0] = box[0] + svg_mask_fraction(mask, "x", -0.1f) * box[2];
 	region[1] = box[1] + svg_mask_fraction(mask, "y", -0.1f) * box[3];
 	region[2] = svg_mask_fraction(mask, "width", 1.2f) * box[2];
 	region[3] = svg_mask_fraction(mask, "height", 1.2f) * box[3];
-
-	/* Succeeded: the region. */
-	return 1;
 }
 
 /*
