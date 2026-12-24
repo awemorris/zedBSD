@@ -210,8 +210,16 @@ An object in which a thread has registered the destructor of a C++
 .B thread_local
 object stays loaded while that thread has not run it.
 .B dlclose
-returns 0, and the object is unloaded after the last such destructor has
-returned, by the thread that ran it.
+returns 0, and once the last such destructor has returned the object is
+unloaded by the next
+.B dlclose
+that leaves an object without a handle.
+.BR exit (3)
+does not run the destructors of the
+.B thread_local
+objects of the thread that calls it, so an object in which the main thread has
+registered one stays loaded unless that thread ends with
+.BR pthread_exit (3).
 An object opened again before that is the same one, and its constructors do not
 run again.
 .PP

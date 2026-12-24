@@ -88,7 +88,10 @@ struct __rtld_exports {
 	 * no object holds the address or it is never unloaded.
 	 */
 	void *(*object_hold)(const void *);
-	/* Releases what object_hold() answered; NULL releases nothing. */
+	/*
+	 * Releases what object_hold() answered; NULL releases nothing.  The
+	 * object is not unloaded here but by a later dlclose().
+	 */
 	void (*object_drop)(void *);
 };
 

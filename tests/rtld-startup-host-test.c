@@ -61,13 +61,21 @@
  *             to be released
  *   uN        releases the Nth hold, from 0, of hN or of hook("^");
  *             "dropped"
+ *   sN        remembers the stop() of the Nth object opened as an exit handler
+ *             of the C library; "stop", or "none" without one
+ *   x         runs that handler as exit() does before it asks the loader for
+ *             the destructors; "exited"
+ *   w         a thread releases every hold and ends; "ended"
  *
  * A constructor or destructor of some objects calls hook(), which opens a
  * library by name and closes it; "+" is written when both worked, "?" when one
  * did not.  Given an empty name, hook() writes the foo of the global scope
  * instead, as p does; given "~", it closes the first object opened; given "^",
  * it holds the object that called it, and writes "+", or "?" when nothing was
- * held.
+ * held; given "!", as the stop() of a library calls it, it has a thread release
+ * every hold and end, waits for it and writes "+", or "itself" when that very
+ * thread called it; given "%", as a __cxa_finalize() calls it, it runs the exit
+ * handler sN remembered, once.
  *
  * The constructor of a scripted object, libX.so, calls hook("#X"), and its
  * destructor hook("~X"); both carry out what TEST_SCRIPT says for them.  A
@@ -196,6 +204,16 @@ static void *test_holds[TEST_HANDLES_MAX];
 /* How many of test_holds are filled. */
 static unsigned test_hold_count;
 
+/* The exit handler of the script's library, until it runs. */
+static void (*test_exit_handler)(void);
+
+/*
+ * Set while the thread to start releases the holds instead of a script, and the
+ * number of that thread once it runs.
+ */
+static unsigned test_releasing;
+static uintptr_t test_releasing_thread;
+
 /* How many mmaps are left up to the one that FN makes fail, 0 when none. */
 static unsigned test_mmap_countdown;
 
@@ -247,6 +265,10 @@ static void *test_dlsym(void *value, const char *name);
 static void test_command(const char *command);
 static void *test_hold(const void *address);
 static void test_hold_handle(void *value);
+static void test_remember_stop(void *value);
+static void test_run_exit_handler(void);
+static void test_release_in_thread(void);
+static void test_release_holds(void);
 static int test_open_flags(char command);
 static void test_list(void);
 static void test_scope(void);
@@ -616,6 +638,23 @@ test_hook(
 		return;
 	}
 
+	/* A library's stop() ends its thread and waits for it. */
+	if (name[0] == '!' && name[1] == '\0') {
+		if (current_tid() == __atomic_load_n(&test_releasing_thread, __ATOMIC_SEQ_CST)) {
+			test_write("itself");
+			return;
+		}
+		test_release_in_thread();
+		test_write("+");
+		return;
+	}
+
+	/* The loader asks for the exit handlers of an object it unloads. */
+	if (name[0] == '%' && name[1] == '\0') {
+		test_run_exit_handler();
+		return;
+	}
+
 	/* A scripted object's constructor or destructor. */
 	if (name[0] == '#') {
 		test_constructor(name[1]);
@@ -745,6 +784,20 @@ test_command(
 		return;
 	}
 
+	/* Runs the exit handler as exit() does, the objects still in place. */
+	if (rtld_strcmp(command, "x") == 0) {
+		test_run_exit_handler();
+		test_write("exited");
+		return;
+	}
+
+	/* The thread that has the holds ends by itself. */
+	if (rtld_strcmp(command, "w") == 0) {
+		test_release_in_thread();
+		test_write("ended");
+		return;
+	}
+
 	/* Releases a hold, counted apart from the opened objects. */
 	if (command[0] == 'u') {
 		number = (unsigned)(command[1] - '0');
@@ -775,6 +828,8 @@ test_command(
 		test_write("bad-command");
 	} else if (command[0] == 'h') {
 		test_hold_handle(test_handles[number]);
+	} else if (command[0] == 's') {
+		test_remember_stop(test_handles[number]);
 	} else if (command[0] == 'g') {
 		test_get(test_handles[number]);
 	} else if (command[0] == 'f') {
@@ -837,6 +892,61 @@ test_hold_handle(
 		return;
 	}
 	test_write("held");
+}
+
+/* Remembers the stop() of an opened handle as an exit handler. */
+static void
+test_remember_stop(
+	void *value)
+{
+	/* The handler is called later, when the handle may be closed. */
+	test_exit_handler = (void (*)(void))(uintptr_t)__rtld_dlsym(value, "stop");
+	if (test_exit_handler == NULL) {
+		test_write("none");
+		return;
+	}
+	test_write("stop");
+}
+
+/* Runs the remembered exit handler once, off the list before it is called. */
+static void
+test_run_exit_handler(
+	void)
+{
+	void (*handler)(void);
+
+	/* The thread that asks first takes it. */
+	handler = __atomic_exchange_n(&test_exit_handler, NULL, __ATOMIC_SEQ_CST);
+	if (handler != NULL)
+		handler();
+}
+
+/* Has a thread release every hold, as one that ends does, and waits for it. */
+static void
+test_release_in_thread(
+	void)
+{
+	__atomic_store_n(&test_releasing, 1U, __ATOMIC_SEQ_CST);
+	test_spawn(1);
+	test_join(1);
+	__atomic_store_n(&test_releasing, 0U, __ATOMIC_SEQ_CST);
+}
+
+/* The body of that thread. */
+static void
+test_release_holds(
+	void)
+{
+	unsigned i;
+
+	/* A stop() that runs here would wait for this thread. */
+	__atomic_store_n(&test_releasing_thread, current_tid(), __ATOMIC_SEQ_CST);
+
+	/* Each hold once; NULL releases nothing. */
+	for (i = 0; i < test_hold_count; i++) {
+		__rtld_exports.object_drop(test_holds[i]);
+		test_holds[i] = NULL;
+	}
 }
 
 /* Gives the flags of dlopen() that a command asks for, or 0 when it opens nothing. */
@@ -1808,10 +1918,16 @@ test_thread_entry(
 	unsigned long number)
 {
 	unsigned rounds;
+	unsigned releasing;
 
 	/* The rounds take the place of the script while they run. */
 	rounds = __atomic_load_n(&test_rounds, __ATOMIC_SEQ_CST);
-	if (rounds != 0) {
+
+	/* So does the release of the holds. */
+	releasing = __atomic_load_n(&test_releasing, __ATOMIC_SEQ_CST);
+	if (releasing) {
+		test_release_holds();
+	} else if (rounds != 0) {
 		test_stress_thread((unsigned)number - 1U);
 	} else {
 		test_script_run((char)('0' + number));

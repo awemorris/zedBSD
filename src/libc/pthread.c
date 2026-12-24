@@ -880,7 +880,6 @@ __pthread_fork_prepare(
 	unsigned index;
 
 	ensure_main();
-	RTLD_CALL(fork_prepare)();
 	word_lock(&atfork_lock);
 
 	/* Process each remaining element. */
@@ -890,6 +889,13 @@ __pthread_fork_prepare(
 		if (atfork_handlers[index - 1U].prepare != NULL)
 			atfork_handlers[index - 1U].prepare();
 	}
+
+	/*
+	 * Takes the loader's lock only after the handlers above: one of them may
+	 * wait for a mutex whose holder calls into the loader, as a thread that
+	 * registers a thread-local destructor does.
+	 */
+	RTLD_CALL(fork_prepare)();
 
 	/* Keeps system() from changing its signals until the process is copied. */
 	word_lock(&system_lock);
@@ -907,6 +913,9 @@ __pthread_fork_parent(
 	/* Lets system() go on in the other threads. */
 	word_unlock(&system_lock);
 
+	/* Gives the loader's lock back before the handlers, as it was taken after them. */
+	RTLD_CALL(fork_parent)();
+
 	/* Process each remaining element. */
 	for (index = 0; index < atfork_active_count; index++) {
 		/* Handles the parent availability. */
@@ -915,7 +924,6 @@ __pthread_fork_parent(
 	}
 	atfork_active_count = 0;
 	word_unlock(&atfork_lock);
-	RTLD_CALL(fork_parent)();
 }
 
 /*
@@ -4287,7 +4295,7 @@ cxa_thread_run(
 		entry->destructor(entry->object);
 		free(entry);
 
-		/* Only now: releasing the library may unmap the destructor's code. */
+		/* Only now: once released, a dlclose() elsewhere may unmap the destructor's code. */
 		cxa_library_drop(library);
 	}
 }
@@ -4340,7 +4348,7 @@ cxa_library_drop(
 		return;
 
 #if defined(KERN_DYNAMIC_LIBC)
-	/* Lets the loader unload the object once nothing else keeps it. */
+	/* Lets a later dlclose() unload the object once nothing else keeps it. */
 	__rtld_exports.object_drop(library);
 #endif
 }

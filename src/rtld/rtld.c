@@ -8337,8 +8337,10 @@ rtld_object_hold(
 }
 
 /*
- * Releases a hold of rtld_object_hold(), and unloads what nothing uses any
- * more once the last handle or hold of the object is gone.
+ * Releases a hold of rtld_object_hold().  It unloads nothing: the caller is a
+ * thread that ends, and a library's destructors may wait for that very thread,
+ * or exit() may be running them in another one.  What nothing uses any more
+ * goes with the next dlclose() that leaves an object without a handle.
  */
 static void
 rtld_object_drop(
@@ -8351,17 +8353,13 @@ rtld_object_drop(
 		return;
 	object = held;
 
-	/* Gives up the hold as dlclose() gives up a handle's reference. */
+	/* Gives up the hold alone; the object stays mapped. */
 	loader_lock();
 
 	/* A hold that is not counted breaks the loader's bookkeeping. */
 	if (object->direct_refs == 0)
 		rtld_fatal("invalid shared-object direct reference");
 	object->direct_refs--;
-
-	/* Unloads what nothing uses any more once no handle or hold keeps the object. */
-	if (object->direct_refs == 0 && !object->permanent)
-		unload_unused_objects();
 
 	loader_unlock();
 }
