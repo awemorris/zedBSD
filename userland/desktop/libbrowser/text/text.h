@@ -606,6 +606,13 @@ struct text_shaped {
 };
 
 /*
+ * A bit of text_shape_begin's joins: each character is drawn by its own glyph
+ * and no emoji sequence is formed, for a caller that draws outlines (an
+ * emoji's picture has none).
+ */
+#define TEXT_SHAPE_NO_EMOJI	0x100U
+
+/*
  * A walk over a range of a text, one glyph at a time (text_shape_begin): it
  * is the caller's, on its stack, and holds the text, font and text system by
  * their pointers.
@@ -619,6 +626,16 @@ struct text_shape_walk {
 	size_t end;
 	/* The walk over the range's grapheme clusters up to the next glyph. */
 	struct text_cluster cluster;
+	/*
+	 * The emoji sequence the walk is in (the colour emoji face draws it):
+	 * where it starts and ends in units of the text (the end 0 before the
+	 * first one) and its kind (TEXT_EMOJI_*).
+	 */
+	size_t emoji_start;
+	size_t emoji_end;
+	int emoji_kind;
+	/* Whether emoji sequences are not looked for (TEXT_SHAPE_NO_EMOJI). */
+	int no_emoji;
 };
 
 /* The glyphs of a text (shape.c). */

@@ -506,6 +506,7 @@ static void list_fragment(struct list_walk *walk, const struct layout_fragment *
 static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, float opacity, struct paint_item *marks);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, const struct text_glyph *measured);
+static uint32_t list_vertical_glyph(struct list_walk *walk, const struct layout_fragment *fragment, const struct text_shaped *shaped, const struct text_glyph *measured);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 struct list_deco;
 static const struct layout_box *list_deco_box(const struct layout_fragment *fragment, int line);
@@ -1464,6 +1465,8 @@ paint_dump(
 			code_point = item->glyphs[glyph].code_point;
 			if (TEXT_GLYPH_IS_UPRIGHT(code_point))
 				code_point -= TEXT_GLYPH_UPRIGHT;
+			if (TEXT_GLYPH_IS_PLAIN(code_point))
+				code_point -= TEXT_GLYPH_PLAIN;
 			wb_buffer_append_utf8(out, code_point);
 		}
 		wb_buffer_append_string(out, "\"\n");
@@ -5223,6 +5226,52 @@ list_upright(
 	return form.index != plain.index;
 }
 
+/*
+ * Gives what text_glyph takes for a glyph of a run down a vertical line:
+ * the upright form of a character or a picture that stands unturned there,
+ * else the glyph as the walk gave it (turned with the line).
+ */
+static uint32_t
+list_vertical_glyph(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct text_shaped *shaped,
+	const struct text_glyph *measured)
+{
+	const struct css_style *style;
+	uint32_t code_point;
+	int upright;
+
+	/* An emoji's picture stands unless every glyph turns. */
+	style = fragment->box->style;
+	code_point = shaped->code_point;
+	if (TEXT_GLYPH_IS_EMOJI(code_point)) {
+		if (style->writing_sideways != 0 || style->text_orientation == CSS_TEXT_ORIENTATION_SIDEWAYS)
+			return code_point;
+
+		/* Succeeded: the standing picture. */
+		return code_point + (TEXT_GLYPH_EMOJI_UPRIGHT - TEXT_GLYPH_EMOJI);
+	}
+
+	/* A character asked for in its text form stands as it would by its code point. */
+	if (TEXT_GLYPH_IS_PLAIN(code_point)) {
+		upright = list_upright(walk, fragment, shaped->character, measured);
+		if (upright)
+			return TEXT_GLYPH_UPRIGHT + shaped->character;
+		return code_point;
+	}
+
+	/* A ligature turns with the line; a character stands when its orientation says so. */
+	if (code_point >= TEXT_GLYPH_NUMBERED)
+		return code_point;
+	upright = list_upright(walk, fragment, code_point, measured);
+	if (upright)
+		return TEXT_GLYPH_UPRIGHT + code_point;
+
+	/* Succeeded: turned with the line. */
+	return code_point;
+}
+
 /* The brackets a right-to-left run shows the other way round, in pairs. */
 static const uint32_t list_mirrored[] = { '(', ')', '[', ']', '{', '}', '<', '>', 0xabU, 0xbbU };
 
@@ -5376,8 +5425,8 @@ list_fragment(
 
 		/* Places it and moves the pen on (by its own advance, which the layout measured, also when it stands upright). */
 		glyphs[count].code_point = code_point;
-		if (vertical == 1 && code_point < TEXT_GLYPH_NUMBERED && list_upright(walk, fragment, code_point, &glyph))
-			glyphs[count].code_point = TEXT_GLYPH_UPRIGHT + code_point;
+		if (vertical == 1)
+			glyphs[count].code_point = list_vertical_glyph(walk, fragment, &shaped, &glyph);
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
@@ -5582,6 +5631,8 @@ list_emphasis(
 		original = text->glyphs[index].code_point;
 		if (TEXT_GLYPH_IS_UPRIGHT(original))
 			original -= TEXT_GLYPH_UPRIGHT;
+		if (TEXT_GLYPH_IS_PLAIN(original))
+			original -= TEXT_GLYPH_PLAIN;
 		if (original < TEXT_GLYPH_NUMBERED) {
 			joins = text_cluster_add(&cluster, original);
 			if ((joins && index != 0) || !layout_emphasis_marked(original))
@@ -6308,7 +6359,7 @@ list_deco_skipping(
 	pending = 0;
 	for (index = 0; index < count && walk->error == 0; index++) {
 		/* An upright glyph of a vertical line keeps it (its ink is not in the line's axes). */
-		if (TEXT_GLYPH_IS_UPRIGHT(glyphs[index].code_point))
+		if (TEXT_GLYPH_STANDS(glyphs[index].code_point))
 			continue;
 		if (!all && list_ink_kept(glyphs[index].code_point))
 			continue;
