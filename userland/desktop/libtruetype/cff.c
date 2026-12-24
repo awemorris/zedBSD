@@ -141,6 +141,7 @@ static int cff_dict_operator(struct cff_dict *dict, unsigned operator, const dou
 static int cff_real_read(const uint8_t *bytes, uint32_t length, uint32_t *position, double *value);
 static int cff_whole(double value, double minimum, double maximum, long *result);
 static int cff_offset(const struct truetype_cff *cff, double value, uint32_t *offset);
+static int cff_length(const struct truetype_cff *cff, double value, uint32_t *length);
 static int cff_font_matrix(const struct cff_dict *top, const struct cff_dict *font, unsigned units_per_em, double *matrix);
 static int cff_matrix_check(const double *matrix);
 static int cff_private_read(const struct truetype_cff *cff, const struct cff_dict *dict, const double *matrix, struct truetype_cff_private *private);
@@ -1061,6 +1062,29 @@ cff_offset(
 	return 0;
 }
 
+/* Gives a DICT's number as a length inside the table, which may reach the table's size. */
+static int
+cff_length(
+	const struct truetype_cff *cff,
+	double value,
+	uint32_t *length)
+{
+	double whole;
+
+	/* Refuses a number past the table, before converting it. */
+	if (!(value >= 0.0 && value <= (double)cff->size))
+		return EINVAL;
+
+	/* Refuses a fraction. */
+	whole = floor(value);
+	if (whole != value)
+		return EINVAL;
+
+	/* Succeeded: the length. */
+	*length = (uint32_t)value;
+	return 0;
+}
+
 /*
  * Gives the matrix from a glyph's charstring units to the face's design
  * units.  FontMatrix maps into the em of one unit, so what a DICT gives is
@@ -1164,8 +1188,8 @@ cff_private_read(
 	struct cff_dict inner;
 	uint32_t offset;
 	uint32_t place;
-	long length;
-	long relative;
+	uint32_t length;
+	uint32_t relative;
 	int error;
 
 	/* The matrix the glyphs of this private DICT are drawn with; no subroutines yet. */
@@ -1177,7 +1201,7 @@ cff_private_read(
 		return 0;
 
 	/* The private DICT's length is a whole number within the table. */
-	error = cff_whole(dict->private_size, 0.0, (double)cff->size, &length);
+	error = cff_length(cff, dict->private_size, &length);
 	if (error != 0)
 		return error;
 
@@ -1189,11 +1213,11 @@ cff_private_read(
 	error = cff_offset(cff, dict->private_offset, &offset);
 	if (error != 0)
 		return error;
-	if ((uint32_t)length > cff->size - offset)
+	if (length > cff->size - offset)
 		return EINVAL;
 
 	/* Reads it. */
-	error = cff_dict_read(cff->data + offset, (uint32_t)length, &inner);
+	error = cff_dict_read(cff->data + offset, length, &inner);
 	if (error != 0)
 		return error;
 
@@ -1202,14 +1226,14 @@ cff_private_read(
 		return 0;
 
 	/* The offset from the private DICT's start stays inside the table. */
-	error = cff_whole(inner.subrs, 0.0, (double)cff->size, &relative);
+	error = cff_length(cff, inner.subrs, &relative);
 	if (error != 0)
 		return error;
-	if ((uint32_t)relative >= cff->size - offset)
+	if (relative >= cff->size - offset)
 		return EINVAL;
 
 	/* The INDEX of the local subroutines. */
-	place = offset + (uint32_t)relative;
+	place = offset + relative;
 	error = cff_index_read(cff->data, cff->size, &place, &private->subrs);
 	if (error != 0)
 		return error;
@@ -1233,6 +1257,7 @@ cff_run_bytes(
 	double value;
 	uint32_t position;
 	unsigned byte;
+	int global;
 	int error;
 
 	/* Reads each number or operator. */
@@ -1265,7 +1290,10 @@ cff_run_bytes(
 
 		/* The calls, the hint mask, the escaped operators and the rest. */
 		if (byte == 10U || byte == 29U) {
-			error = cff_call(run, byte == 29U, depth);
+			global = 0;
+			if (byte == 29U)
+				global = 1;
+			error = cff_call(run, global, depth);
 		} else if (byte == 19U || byte == 20U) {
 			error = cff_hintmask(run, length, &position);
 		} else if (byte == 12U) {
@@ -1370,6 +1398,7 @@ cff_operator(
 	struct cff_run *run,
 	unsigned operator)
 {
+	int extra;
 	int error;
 
 	/* By the operator. */
@@ -1379,7 +1408,10 @@ cff_operator(
 	case 18:
 	case 23:
 		/* The stem hints: at least one pair, counted for hintmask. */
-		cff_width(run, (run->count % 2U) == 1U);
+		extra = 0;
+		if ((run->count % 2U) == 1U)
+			extra = 1;
+		cff_width(run, extra);
 		if (run->count < 2U)
 			return EINVAL;
 		error = cff_stems(run);
@@ -1405,7 +1437,12 @@ cff_operator(
 		break;
 	case 14:
 		/* endchar: a width may stand before it; four arguments draw an accent in the old way, which is not read. */
-		cff_width(run, run->count == 1U || run->count == 5U);
+		extra = 0;
+		if (run->count == 1U)
+			extra = 1;
+		if (run->count == 5U)
+			extra = 1;
+		cff_width(run, extra);
 		if (run->count != 0)
 			return EINVAL;
 		error = cff_close(run);
@@ -1509,6 +1546,7 @@ cff_move_operator(
 	double dx;
 	double dy;
 	unsigned wanted;
+	int extra;
 	int error;
 
 	/* rmoveto takes two numbers, the others one. */
@@ -1517,7 +1555,10 @@ cff_move_operator(
 		wanted = 2;
 
 	/* A number more than it takes is the width. */
-	cff_width(run, run->count == wanted + 1U);
+	extra = 0;
+	if (run->count == wanted + 1U)
+		extra = 1;
+	cff_width(run, extra);
 	if (run->count != wanted)
 		return EINVAL;
 
@@ -2016,7 +2057,6 @@ cff_roll(
 	double *low;
 	long size;
 	long shift;
-	long index;
 	int error;
 
 	/* Refuses a stack without N and J. */
@@ -2041,10 +2081,10 @@ cff_roll(
 	if (shift < 0)
 		shift += size;
 
-	/* Puts each of the top N where it goes, then copies them back. */
+	/* Moves the lower part of the top N up and the upper part to the bottom, then copies them back. */
 	low = run->stack + run->count - (unsigned)size;
-	for (index = 0; index < size; index++)
-		turned[(index + shift) % size] = low[index];
+	memcpy(turned + shift, low, (size_t)(size - shift) * sizeof(*low));
+	memcpy(turned, low + (size - shift), (size_t)shift * sizeof(*low));
 	memcpy(low, turned, (size_t)size * sizeof(*low));
 
 	/* Succeeded: the numbers are turned. */
@@ -2099,8 +2139,13 @@ static int
 cff_stems(
 	struct cff_run *run)
 {
+	int extra;
+
 	/* A width may stand before the first pairs. */
-	cff_width(run, (run->count % 2U) == 1U);
+	extra = 0;
+	if ((run->count % 2U) == 1U)
+		extra = 1;
+	cff_width(run, extra);
 
 	/* Stems are pairs. */
 	if ((run->count % 2U) != 0)

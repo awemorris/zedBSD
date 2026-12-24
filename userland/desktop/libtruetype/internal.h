@@ -172,7 +172,7 @@ struct truetype_face {
 
 	unsigned pixels;
 
-	/* Whether the outlines are made bold (truetype_set_bold, BUG-205): widened as vectors before they are drawn. */
+	/* Whether the outlines are made bold (truetype_set_bold): widened as vectors before they are drawn. */
 	unsigned bold;
 
 	/*

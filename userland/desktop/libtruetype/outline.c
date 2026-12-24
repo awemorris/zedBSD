@@ -299,7 +299,7 @@ truetype_outline_bounds(
  * a strength on each side, across (x_strength) and up and down
  * (y_strength), in pixels, then the whole is moved right and up by the
  * other half, so that the glyph still starts where it did and stands on
- * the baseline and only grows to the right and upward (BUG-205).
+ * the baseline and only grows to the right and upward.
  *
  * A vertex moves along the bisector of the normals of its two edges, as far
  * as keeps both edges the strength away (FreeType's FT_Outline_EmboldenXY):
