@@ -483,6 +483,17 @@ check_ranges(void)
 	check_range("^b", ERE | REG_NEWLINE, "a\nb", 2, 3, REG_NOTBOL, "(2,3)");
 	check_range("^b", ERE, "a\nb", 2, 3, REG_NOTBOL, "none");
 
+	/* A byte that begins no character matches nothing, and hides nothing after it. */
+	check_range("b", ERE, "a\377b", 0, 3, 0, "(2,3)");
+	check_range("^.*", ERE, "a\377b", 0, 3, 0, "(0,1)");
+	check_range("[^a]", ERE, "\377", 0, 1, 0, "none");
+	check_range("(b)\\1", ERE, "\303bb", 0, 3, 0, "(1,3)");
+	check_range("b", ERE, "\346\274b", 0, 3, 0, "(2,3)");
+	check_range("\\<b", ERE, "\303\251\251b", 3, 4, REG_NOTBOL, "(3,4)");
+
+	/* U+FFFF is a character like any other. */
+	check_range(".", ERE, "\357\277\277", 0, 3, 0, "(0,3)");
+
 	/* A part that ends before the subject does. */
 	check_range("b$", ERE, "abc", 0, 2, 0, "(1,2)");
 }

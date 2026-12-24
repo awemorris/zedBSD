@@ -70,6 +70,14 @@ and
 .I rm_eo
 set to \-1.
 .PP
+Characters are those of the current
+.B LC_CTYPE
+locale.
+A byte that begins no character counts as one of its own that no expression
+matches, not even
+.B .
+or a negated bracket expression; the rest of the string is still searched.
+.PP
 The whole match is the leftmost one, and the longest of those that start
 there.
 Within it the subpatterns are matched from left to right, each as long as

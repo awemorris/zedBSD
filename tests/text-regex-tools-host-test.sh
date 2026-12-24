@@ -8,9 +8,10 @@
 # The programs are compiled with the host's headers, but with the tree's
 # <regex.h> and with mbrtowc and mbtowc decoding as the zedBSD C library does
 # (tests/text-regex-tools-host-shim.c).  They run under AddressSanitizer and
-# UndefinedBehaviorSanitizer; SANITIZE=0 builds without them.  Each differing
-# case is printed; the last line is `text-regex-tools-host-test: PASS` or a
-# failure.  Exits 2 if it cannot build.
+# UndefinedBehaviorSanitizer; SANITIZE=0 builds without them.  REGEX_SOURCES
+# names other regcomp and regexec sources (paths from the top of the tree) to
+# test with.  Each differing case is printed; the last line is
+# `text-regex-tools-host-test: PASS` or a failure.  Exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -28,7 +29,11 @@ if [ "$SANITIZE" != 0 ]; then
 fi
 INCLUDES="-D_GNU_SOURCE -I$WORK/inc -I$ROOT -I$ROOT/include -idirafter $ROOT/include/libc"
 RENAME="-Dmbrtowc=zed_mbrtowc -Dmbtowc=zed_mbtowc"
-REGEX="$ROOT/src/libc/regex/regcomp.c $ROOT/src/libc/regex/regexec.c $ROOT/src/libc/regex/regerror.c $ROOT/src/libc/regex/tre-mem.c"
+REGEX_SOURCES=${REGEX_SOURCES:-src/libc/regex/regcomp.c src/libc/regex/regexec.c src/libc/regex/regerror.c src/libc/regex/tre-mem.c}
+REGEX=
+for source in $REGEX_SOURCES; do
+	REGEX="$REGEX $ROOT/$source"
+done
 
 $CC $SAN $INCLUDES -c "$ROOT/tests/text-regex-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
 for program in sed awk grep ed; do
@@ -108,6 +113,11 @@ check pax-group 'aaa[b]' "$(px ',\(b\),[\1],g' aaab)"
 check pax-word Xaaab "$(px ',\<,X,g' aaab)"
 check pax-no-match aaab "$(px ',zz,X,g' aaab)"
 check pax-grows "$x32$x32${x32}b" "$(px ",a,$x32,g" aaab)"
+
+# A byte that begins no character matches nothing, and hides nothing after it.
+printf 'caf\351 foo b\n' >l1
+check awk-bad-byte hit "$(run awk '/foo/{print "hit"}' l1)"
+check awk-bad-byte-gsub 'XcXaXfX?X' "$(printf 'caf\351\n' | run awk '{gsub(/x*/,"X");print}' | LC_ALL=C tr '\351' '?')"
 
 # A sanitizer report on any program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"

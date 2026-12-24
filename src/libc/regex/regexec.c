@@ -51,6 +51,13 @@ static tre_char_t tre_char_before(const char *string, regoff_t offset);
  from tre-match-utils.h
 ***********************************************************************/
 
+/*
+ * What a byte that begins no character is read as: a mark that nothing
+ * matches.  The transitions refuse it by name, because with a wchar_t of 16
+ * bits it is 0xFFFF, which . and [^x] would otherwise take.
+ */
+#define BAD_CHARACTER ((tre_char_t)-1)
+
 #define GET_NEXT_WCHAR()                                                       \
 	do {                                                                   \
 		prev_c = next_c;                                               \
@@ -58,8 +65,9 @@ static tre_char_t tre_char_before(const char *string, regoff_t offset);
 		if ((pos_add_next = mbtowc(&next_c, str_byte, MB_LEN_MAX)) <=  \
 		    0) {                                                       \
 			if (pos_add_next < 0) {                                \
-				ret = REG_NOMATCH;                             \
-				goto error_exit;                               \
+				next_c = BAD_CHARACTER;                        \
+				(void)mbtowc(NULL, NULL, 0);                   \
+				pos_add_next = 1;                              \
 			} else                                                 \
 				pos_add_next++;                                \
 		}                                                              \
@@ -356,7 +364,6 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 	int reg_notbol = eflags & REG_NOTBOL;
 	int reg_noteol = eflags & REG_NOTEOL;
 	int reg_newline = tnfa->cflags & REG_NEWLINE;
-	reg_errcode_t ret;
 
 	char *buf;
 	tre_tnfa_transition_t *trans_i;
@@ -570,7 +577,8 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 			     trans_i++) {
 				/* Does this transition match the input symbol?
 				 */
-				if (trans_i->code_min <= (tre_cint_t)prev_c &&
+				if (prev_c != BAD_CHARACTER &&
+				    trans_i->code_min <= (tre_cint_t)prev_c &&
 				    trans_i->code_max >= (tre_cint_t)prev_c) {
 					if (trans_i->assertions &&
 					    (CHECK_ASSERTIONS(
@@ -678,10 +686,14 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 	}
 
 	*match_end_ofs = match_eo;
-	ret = match_eo >= 0 ? REG_OK : REG_NOMATCH;
-error_exit:
 	xfree(buf);
-	return ret;
+
+	/* No path reached the end of the expression. */
+	if (match_eo < 0)
+		return REG_NOMATCH;
+
+	/* Succeeded: a match ends at match_eo. */
+	return REG_OK;
 }
 
 /***********************************************************************
@@ -1718,7 +1730,8 @@ restart:
 
 		next_state = NULL;
 		for (trans_i = state; trans_i->state; trans_i++) {
-			if (trans_i->code_min <= (tre_cint_t)prev_c &&
+			if (prev_c != BAD_CHARACTER &&
+			    trans_i->code_min <= (tre_cint_t)prev_c &&
 			    trans_i->code_max >= (tre_cint_t)prev_c) {
 				if (trans_i->assertions &&
 				    (CHECK_ASSERTIONS(trans_i->assertions) ||
