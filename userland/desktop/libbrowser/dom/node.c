@@ -1539,6 +1539,11 @@ document_finalize(
 	/* The heap stops tracing the document whole; subscription tokens independently keep their C registry alive until their cleanup. */
 	vm_heap_scan_always_remove(heap, cell);
 	document = (struct dom_document *)cell;
+
+	/* The last chance of a PDF file the document shows to be let go (the window or the page did it before, if they could). */
+	if (document->pdf_release != NULL)
+		document->pdf_release(document);
+
 	dom_removal_release(document);
 	dom_lookup_release(document);
 	free(document->kept);
@@ -1657,6 +1662,9 @@ node_trace(
 		VM_HEAP_VISIT_FIELD(heap, node->document->resource_mime);
 		VM_HEAP_VISIT_FIELD(heap, node->document->referrer);
 		VM_HEAP_VISIT_FIELD(heap, node->document->target);
+
+		/* The box of all the pages of a PDF file the document shows. */
+		VM_HEAP_VISIT_FIELD(heap, node->document->pdf_box);
 
 		/* Both fields are cells whose traces preserve prototype and implementation graphs. */
 		VM_HEAP_VISIT_FIELD(heap, node->document->binding_prototypes);

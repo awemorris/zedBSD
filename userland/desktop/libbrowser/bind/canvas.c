@@ -1699,9 +1699,9 @@ canvas_native_read(
 		return status;
 	}
 
-	/* The pixels. */
-	canvas_read(&context->surface, numbers[0], numbers[1], numbers[2], numbers[3], bytes);
-	return 0;
+	/* The pixels; a record that cannot be drawn into them fails the read, which must not give back a blank picture. */
+	status = canvas_read(&context->surface, numbers[0], numbers[1], numbers[2], numbers[3], bytes);
+	return status;
 }
 
 /* Writes the dirty rectangle of RGBA bytes onto the picture (canvasWrite). */

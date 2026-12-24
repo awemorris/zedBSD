@@ -557,10 +557,12 @@ serialize_units(
 		start = index + 1U;
 	}
 
-	/* Appends the final unchanged run. */
-	error = wb_units_append(out, units + start, length - start);
-	if (error != 0)
-		return error;
+	/* Appends the final unchanged run, when there is one (an empty text may have no array). */
+	if (start < length) {
+		error = wb_units_append(out, units + start, length - start);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the requested units are written. */
 	return 0;

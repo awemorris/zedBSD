@@ -6,11 +6,12 @@
  */
 
 /*
- * A colour glyph decoded and scaled (ws102-p019; color-glyph.h): the PNG
+ * A colour glyph decoded and scaled (color-glyph.h): the PNG
  * libtruetype finds is read with libpng into premultiplied pixels,
- * then made the size asked for, each pixel the average of the source
- * pixels it covers (the emoji fonts store large images, which text shows
- * small).
+ * then made the size asked for.  Made smaller, each pixel is the average of
+ * the source pixels it covers (the emoji fonts store large images, which
+ * text shows small); made larger, it is blended from the four source pixels
+ * about its centre.
  */
 
 #include "color-glyph.h"
@@ -27,6 +28,8 @@ static int color_decode(const struct truetype_color_glyph *glyph, uint32_t **pix
 static int color_size(const struct truetype_color_glyph *glyph, unsigned *width, unsigned *height);
 static void color_geometry(const struct truetype_color_glyph *found, unsigned source_width, unsigned source_height, unsigned pixels, struct kl_color_image *out);
 static void color_scale(const uint32_t *source, unsigned source_width, unsigned source_height, uint32_t *target, int width, int height);
+static void color_scale_up(const uint32_t *source, unsigned source_width, unsigned source_height, uint32_t *target, int width, int height);
+static void color_sample(unsigned target, unsigned source_size, unsigned target_size, unsigned *first, unsigned *second, uint32_t *weight);
 static int color_round(float value);
 
 /*
@@ -223,7 +226,7 @@ color_decode(
 	return 0;
 }
 
-/* Makes a picture another size: each target pixel the average of the source area it covers. */
+/* Makes a picture another size: smaller, each target pixel the average of the source area it covers. */
 static void
 color_scale(
 	const uint32_t *source,
@@ -245,6 +248,12 @@ color_scale(
 	unsigned channel;
 	int x;
 	int y;
+
+	/* An average over a larger picture would repeat each source pixel: blocks show, so it is blended. */
+	if ((unsigned)width > source_width || (unsigned)height > source_height) {
+		color_scale_up(source, source_width, source_height, target, width, height);
+		return;
+	}
 
 	/* Each target pixel. */
 	for (y = 0; y < height; y++) {
@@ -277,6 +286,88 @@ color_scale(
 			target[(size_t)y * (size_t)width + (size_t)x] = pixel;
 		}
 	}
+}
+
+/* Makes a picture larger: each target pixel the four source pixels about its centre, weighted by how near each is. */
+static void
+color_scale_up(
+	const uint32_t *source,
+	unsigned source_width,
+	unsigned source_height,
+	uint32_t *target,
+	int width,
+	int height)
+{
+	uint32_t corner[4];
+	uint32_t pixel;
+	uint32_t across;
+	uint32_t down;
+	uint32_t top;
+	uint32_t bottom;
+	unsigned x0;
+	unsigned x1;
+	unsigned y0;
+	unsigned y1;
+	unsigned shift;
+	int x;
+	int y;
+
+	/* Each target pixel between two rows and two columns of the source. */
+	for (y = 0; y < height; y++) {
+		color_sample((unsigned)y, source_height, (unsigned)height, &y0, &y1, &down);
+		for (x = 0; x < width; x++) {
+			color_sample((unsigned)x, source_width, (unsigned)width, &x0, &x1, &across);
+			corner[0] = source[(size_t)y0 * source_width + x0];
+			corner[1] = source[(size_t)y0 * source_width + x1];
+			corner[2] = source[(size_t)y1 * source_width + x0];
+			corner[3] = source[(size_t)y1 * source_width + x1];
+
+			/* Each channel blended across, then down (the colours are premultiplied, so they blend as they are). */
+			pixel = 0;
+			for (shift = 0; shift < 32U; shift += 8U) {
+				top = ((corner[0] >> shift) & 0xffU) * (256U - across) + ((corner[1] >> shift) & 0xffU) * across;
+				bottom = ((corner[2] >> shift) & 0xffU) * (256U - across) + ((corner[3] >> shift) & 0xffU) * across;
+				pixel |= ((top * (256U - down) + bottom * down + 32768U) >> 16) << shift;
+			}
+			target[(size_t)y * (size_t)width + (size_t)x] = pixel;
+		}
+	}
+}
+
+/*
+ * Finds the two source rows or columns a target one lies between when a
+ * picture is made larger (the centre of the target pixel among the centres of
+ * the source ones, clamped to the picture), and the weight of the second in
+ * 1/256.
+ */
+static void
+color_sample(
+	unsigned target,
+	unsigned source_size,
+	unsigned target_size,
+	unsigned *first,
+	unsigned *second,
+	uint32_t *weight)
+{
+	uint64_t at;
+
+	/* The centre of the target pixel in the source's pixel centres, in 1/256, not before the first one. */
+	at = (uint64_t)(2U * target + 1U) * source_size * 128U / target_size;
+	if (at > 128U)
+		at -= 128U;
+	else
+		at = 0;
+
+	/* The pixel before it and the one after, the last one twice at the end. */
+	*first = (unsigned)(at >> 8);
+	*weight = (uint32_t)(at & 255U);
+	if (*first + 1U >= source_size) {
+		*first = source_size - 1U;
+		*second = *first;
+		*weight = 0;
+		return;
+	}
+	*second = *first + 1U;
 }
 
 /* Rounds to the nearest whole number, halves away from zero. */

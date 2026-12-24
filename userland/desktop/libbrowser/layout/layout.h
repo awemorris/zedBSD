@@ -640,6 +640,12 @@ struct layout_box {
 	/* The mask image the style names, decoded (NULL when there is none, or it could not be had). */
 	const struct img_bitmap *mask;
 
+	/*
+	 * Set when the mask is a <mask> element of the document: mask is then its picture's record, which has no size or
+	 * pixels, and the display list asks for a drawing of it at the size it covers.
+	 */
+	unsigned char mask_element;
+
 	/* The border image the style names, decoded (NULL when there is none, a gradient, or it could not be had). */
 	const struct img_bitmap *border_image;
 
@@ -1035,6 +1041,12 @@ struct layout_auto {
 	struct layout_box *box;
 };
 
+/* A box whose mask names a <mask> element of the document, or no picture now, in the list of its tree. */
+struct layout_mask_box {
+	struct layout_mask_box *next;
+	const struct layout_box *box;
+};
+
 /*
  * What a scroll container scrolls over (layout_scroll_measure): the size of its
  * content with the padding around it, in layout units, and whether each axis
@@ -1108,6 +1120,8 @@ struct layout_tree {
 	void *image_context;
 	/* The document the tree is built from, whose style URLs url_lookup is asked for (the tree does not keep it alive). */
 	const struct dom_document *document;
+	/* The engine the tree is built with, which image_lookup is asked with for a box's <mask> element (read only while the boxes are made; not kept alive). */
+	struct css_engine *css;
 	layout_image_variant image_variant;
 	int measuring;
 	/* The min-content measurements in progress (a break at overflow-wrap: break-word does not count in one). */
@@ -1158,6 +1172,9 @@ struct layout_tree {
 	/* The elements with a box of content-visibility auto that can skip its content (in the arena; for the page to judge): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
 	struct layout_auto *auto_first;
 	struct layout_auto *auto_last;
+	/* The boxes whose masks may come, go or change with the document's elements (in the arena; the page marks them), listed as those of auto_first are. */
+	struct layout_mask_box *mask_first;
+	struct layout_mask_box *mask_last;
 	/* How many trees of boxes the arena holds besides its own (each one that a tree took boxes from). */
 	unsigned reuse_age;
 	/* The bytes the last tree built whole took, which the arena holds besides what its dead boxes keep. */
@@ -1286,6 +1303,9 @@ int layout_replaced_ratio(const struct layout_box *box, float *ratio);
 int layout_replaced_fills(const struct layout_box *box);
 /* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
 int layout_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
+/* The <mask> element of a document that a url() of a mask names by its fragment (NULL: none). */
+struct dom_element *layout_mask_element(struct dom_document *document, const struct vm_string *url);
+int layout_url_names_fragment(const struct vm_string *url);
 /*
  * Makes the boxes of the foreignObject elements of an svg whose picture the box shows (an absolute block each, under
  * the svg's box), and marks the box; element is the svg, style its style.

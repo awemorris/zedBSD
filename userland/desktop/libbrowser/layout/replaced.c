@@ -16,12 +16,14 @@
  */
 
 #include "layout/layout.h"
+#include "pdf/pdf-pages.h"
 
 /* The size of a <video> without a picture (HTML's default object size). */
 #define REPLACED_VIDEO_WIDTH	300
 #define REPLACED_VIDEO_HEIGHT	150
 
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
+static int replaced_canvas_size(const struct layout_box *box, int64_t *width, int64_t *height);
 static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
@@ -63,6 +65,9 @@ layout_replaced_size(
 	int video;
 	int flex;
 	int sideways;
+	int pages;
+	int64_t canvas_width;
+	int64_t canvas_height;
 	layout_unit limit;
 
 	/* The image's own size, which gives the ratio too. */
@@ -84,12 +89,15 @@ layout_replaced_size(
 
 	/* A <canvas>'s natural size is its width and height attributes' (300 by 150 when absent), and gives the ratio. */
 	if (box->image == NULL && layout_replaced_is_canvas(box)) {
-		natural_width = (layout_unit)REPLACED_VIDEO_WIDTH * LAYOUT_UNIT;
-		natural_height = (layout_unit)REPLACED_VIDEO_HEIGHT * LAYOUT_UNIT;
-		replaced_attribute(box, "width", &natural_width);
-		replaced_attribute(box, "height", &natural_height);
-		natural_width = (layout_unit)((float)natural_width * box->style->zoom_eff);
-		natural_height = (layout_unit)((float)natural_height * box->style->zoom_eff);
+		pages = replaced_canvas_size(box, &canvas_width, &canvas_height);
+		if (pages) {
+			/* A box of a document's pages is too large for float's 24 bits: it is zoomed in double, and held within the limit. */
+			natural_width = wb_pdf_units((double)canvas_width * (double)box->style->zoom_eff);
+			natural_height = wb_pdf_units((double)canvas_height * (double)box->style->zoom_eff);
+		} else {
+			natural_width = (layout_unit)((float)canvas_width * box->style->zoom_eff);
+			natural_height = (layout_unit)((float)canvas_height * box->style->zoom_eff);
+		}
 		box->natural_width = natural_width;
 		box->natural_height = natural_height;
 		has_ratio = 1;
@@ -419,6 +427,43 @@ replaced_attribute(
 }
 
 /*
+ * Finds a canvas's natural size before the zoom: its width and height attributes' (300 by 150 when absent), or,
+ * for the box of all the pages of a PDF document, the size its document holds (which the attributes cannot);
+ * reports 1 for the latter.
+ */
+static int
+replaced_canvas_size(
+	const struct layout_box *box,
+	int64_t *width,
+	int64_t *height)
+{
+	const struct dom_element *element;
+	const struct dom_document *document;
+	layout_unit given_width;
+	layout_unit given_height;
+
+	/* The box that stands for all the pages of its document. */
+	element = (const struct dom_element *)box->node;
+	document = element->node.document;
+	if (document->pdf_box == element) {
+		*width = document->pdf_box_width;
+		*height = document->pdf_box_height;
+		return 1;
+	}
+
+	/* An ordinary canvas's attributes. */
+	given_width = (layout_unit)REPLACED_VIDEO_WIDTH * LAYOUT_UNIT;
+	given_height = (layout_unit)REPLACED_VIDEO_HEIGHT * LAYOUT_UNIT;
+	replaced_attribute(box, "width", &given_width);
+	replaced_attribute(box, "height", &given_height);
+	*width = given_width;
+	*height = given_height;
+
+	/* Succeeded: not the box of a document's pages. */
+	return 0;
+}
+
+/*
  * Reads an SVG length from index: a number with an optional unit, em and ex
  * by the element's font size.  A percentage, a unit that needs the root or
  * the viewport, or anything else after the number gives no size.
@@ -587,7 +632,8 @@ layout_replaced_ratio(
 	float *ratio)
 {
 	layout_unit width;
-	layout_unit height;
+	int64_t canvas_width;
+	int64_t canvas_height;
 
 	/* A picture's own size (a width attribute sizes it by itself). */
 	if (box->image != NULL && box->image->width > 0 && box->image->height > 0) {
@@ -598,15 +644,12 @@ layout_replaced_ratio(
 		return 1;
 	}
 
-	/* A canvas's attributes (300 by 150 when absent). */
+	/* A canvas's natural size. */
 	if (box->image == NULL && layout_replaced_is_canvas(box)) {
-		width = (layout_unit)REPLACED_VIDEO_WIDTH * LAYOUT_UNIT;
-		height = (layout_unit)REPLACED_VIDEO_HEIGHT * LAYOUT_UNIT;
-		replaced_attribute(box, "width", &width);
-		replaced_attribute(box, "height", &height);
-		if (width <= 0 || height <= 0)
+		(void)replaced_canvas_size(box, &canvas_width, &canvas_height);
+		if (canvas_width <= 0 || canvas_height <= 0)
 			return 0;
-		*ratio = (float)width / (float)height;
+		*ratio = (float)canvas_width / (float)canvas_height;
 		return 1;
 	}
 	return 0;
