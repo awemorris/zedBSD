@@ -832,8 +832,8 @@ kwl_greeter_key(
 
 	/*
 	 * A lock screen before its card: a key that does more than modify
-	 * brings the card and goes on into it, so a keyboard alone can start
-	 * typing (ws187-p002); a key never opens the lock without the secret.
+	 * brings the card and goes on into it (Enter only brings it), so a
+	 * keyboard alone can start typing (ws187-p002); a key never opens the lock without the secret.
 	 */
 	if (server->locked && !greeter_lock_card) {
 		/* A modifier alone brings no card. */
@@ -846,6 +846,12 @@ kwl_greeter_key(
 		kwl_lock_swipe_reset(&greeter_swipe);
 		kwl_key_listen(&greeter_key);
 		printf("KWL LOCK card via=key\n");
+
+		/* Enter only brings it: nothing is typed yet, and an empty password is not one to try. */
+		if (key == GREETER_KEY_ENTER || key == GREETER_KEY_KPENTER) {
+			server->dirty = 1;
+			return 1;
+		}
 	}
 
 	/* Routes the key by its code. */
@@ -1098,6 +1104,7 @@ kwl_greeter_tick(
 		now_ms = kwl_milliseconds();
 		if (now_ms - server->lock_input_ms >= GREETER_CARD_IDLE_MS) {
 			greeter_lock_card = 0U;
+			greeter_message[0] = '\0';
 			(void)kwl_key_sleep(&greeter_key);
 			server->dirty = 1;
 			printf("KWL LOCK card hidden\n");
