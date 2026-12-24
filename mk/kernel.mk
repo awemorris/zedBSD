@@ -119,6 +119,7 @@ KERN_SOURCES := \
 	src/kern/vm/vmspace-copy.c \
 	src/kern/vm/vmspace-fork.c \
 	src/kern/vm/vmspace-map.c \
+	src/kern/vm/vm-lock-table.c \
 	src/kern/vm/vmspace-region.c \
 	src/kern/vm/vm-data-limit.c \
 	src/kern/vm/vmspace-unmap.c \

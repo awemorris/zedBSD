@@ -47,6 +47,19 @@ struct vm_private_page;
 struct vm_region;
 struct vmspace;
 struct vm_device_mapping;
+struct vm_lock_range;
+
+/*
+ * The locked ranges of an address space: sorted by address, never
+ * overlapping.  Changed with the metadata lock and the VM lock held;
+ * holding either one is enough to read it.
+ */
+struct vm_lock_table {
+	struct vm_lock_range **ranges;
+	size_t count;
+	size_t capacity;
+	uint64_t bytes;			/* the sum of the ranges' sizes */
+};
 
 #define VM_PAGE_RESIDENT		0x0001U
 #define VM_PAGE_DIRTY			0x0002U
@@ -340,11 +353,20 @@ struct vmspace {
 	uint64_t mapped_virtual_bytes;
 	uint64_t stack_limit;
 
+	/* The ranges locked in memory (mlock). */
+	struct vm_lock_table lock_table;
+
 	/*
 	 * RLIMIT_MEMLOCK in bytes, UINT64_MAX for none; changed with the
 	 * metadata lock and the VM lock held.
 	 */
 	uint64_t lock_limit;
+
+	/*
+	 * Nonzero while an mlock runs on the space.  A second mlock waits on
+	 * fault_waitq until the first one ends.
+	 */
+	int lock_busy;
 };
 
 enum vmspace_pinned_page_kind {
