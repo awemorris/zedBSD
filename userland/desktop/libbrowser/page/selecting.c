@@ -13,9 +13,10 @@
  * (selection-pointer.js).
  *
  * A press on a text field empties the document's selection; one on another
- * control, an iframe, a link, an image or another draggable element (a link
- * in an editing host excepted), in a shadow tree, or on text kept from being
- * selected (user-select none, outside the editing hosts) leaves it.  A press
+ * control, an iframe, a link (one in an editing host excepted), an image, a
+ * canvas, a video or another draggable element, in a shadow tree, or on text
+ * kept from being selected (user-select none, outside the editing hosts)
+ * leaves it.  A press
  * inside the selection waits: the pointer moving from it begins a new one
  * there, and a release empties the selection (or puts the caret there in an
  * editing host).  A drag that began in an editing host stays in it; one that
@@ -247,6 +248,7 @@ selecting_press_on(
 	struct vm_string *href;
 	int in_document;
 	int draggable;
+	int pictured;
 	int iframe;
 	int anchor;
 	int edited;
@@ -261,7 +263,7 @@ selecting_press_on(
 	if (!in_document)
 		return 0;
 
-	/* The node and what holds it: controls, iframes, and what a press would drag. */
+	/* The node and what holds it: controls, iframes, pictures, and what a press would drag. */
 	for (walk = hit; walk != NULL; walk = dom_flat_parent(walk)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
@@ -277,6 +279,15 @@ selecting_press_on(
 		if (kind != DOM_CONTROL_NONE || iframe)
 			return 0;
 
+		/* A picture, a canvas or a video is what is pressed: the page takes the drag on it as its own. */
+		pictured = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG);
+		if (!pictured)
+			pictured = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_CANVAS);
+		if (!pictured)
+			pictured = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_VIDEO);
+		if (pictured)
+			return 0;
+
 		/* A link is dragged, except one being edited. */
 		link = 0;
 		anchor = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_A);
@@ -289,7 +300,7 @@ selecting_press_on(
 		if (link && !edited)
 			return 0;
 
-		/* So are images and draggable elements. */
+		/* So are draggable elements. */
 		draggable = bind_element_draggable(element);
 		if (draggable && !link)
 			return 0;

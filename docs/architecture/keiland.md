@@ -340,8 +340,8 @@ it, canceling `mousemove` does not.
   rules are those of any selection); `layout/caret.c` finds the boundary point
   under a point of the page.
 - **Where nothing begins**, the existing selection is kept: on a link, a
-  draggable element, an image, a control, an iframe's frame, in a shadow tree,
-  and on text whose own computed `user-select` is `none` outside an editing
+  draggable element, an image, a canvas, a video, a control, an iframe's frame,
+  in a shadow tree, and on text whose own computed `user-select` is `none` outside an editing
   host. A press on a text field empties the document's selection; the field
   has its own. An editing host whose focus the page's listeners took away gets
   no caret.
