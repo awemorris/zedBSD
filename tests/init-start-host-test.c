@@ -150,6 +150,9 @@ static uint64_t record_at;
 static const char *record_text;
 static size_t record_read;
 
+/* When the desktop's mark of having taken the display is there from. */
+static uint64_t shown_at;
+
 /* When the service gives its end of the readiness pipe up without a record. */
 static uint64_t record_closed_at;
 
@@ -247,6 +250,10 @@ static void case_desktop_wait_stop(void);
 static void case_stop_beside_failure(void);
 static void case_stop_beside_success(void);
 static void case_stop_beside_disabled(void);
+static struct service *add_desktop_wait_stop(struct service **getty);
+static void case_desktop_shown_greeter(void);
+static void case_desktop_shown_restart(void);
+static void case_desktop_shown_requires(void);
 
 /* Reads the host's monotonic clock, which the control socket's own waits use. */
 static uint64_t
@@ -683,7 +690,7 @@ test_unlink(
 	return -1;
 }
 
-/* Finds nothing: the desktop never takes the display. */
+/* Finds the mark of the desktop shown from its planned moment on. */
 static int
 test_access(
 	const char *path,
@@ -691,6 +698,8 @@ test_access(
 {
 	(void)path;
 	(void)mode;
+	if (shown_at <= now_ms)
+		return 0;
 	errno = ENOENT;
 	return -1;
 }
@@ -865,6 +874,7 @@ reset(
 	record_text = "READY\n";
 	record_read = 0;
 	record_closed_at = NEVER;
+	shown_at = NEVER;
 
 	/* The records. */
 	kill_count = 0;
@@ -2015,6 +2025,103 @@ case_stop_beside_disabled(
 }
 
 /*
+ * A boot that waits for the desktop while a request stops a service: the
+ * greeter runs, the getty it stands in for is not started yet, a late network
+ * service will take its whole readiness time, and the display is shown while
+ * the stop is under way.
+ */
+static struct service *
+add_desktop_wait_stop(
+	struct service **getty)
+{
+	struct service *greeter;
+	struct service *network;
+
+	(void)add_slow_to_stop();
+	greeter = add_service("greeter", 0);
+	greeter->desktop = 1;
+	strcpy(greeter->replaces, "getty");
+	(void)add_running(greeter);
+	*getty = add_service("getty", 0);
+	network = add_service("net", 1);
+	network->late = 1;
+	network->notify_timeout = 30;
+	login_first = 1;
+	plan_request(100U, "ZSV1 STOP slow_stop\n");
+	shown_at = 500U;
+	return greeter;
+}
+
+/* A greeter that ends after the display was shown, inside the stop, gives the login before the late services. */
+static void
+case_desktop_shown_greeter(
+	void)
+{
+	struct service *greeter;
+	struct service *getty;
+	struct process *process;
+
+	reset();
+	greeter = add_desktop_wait_stop(&getty);
+	processes[1].ends_at = 600U;
+	RUN(start_enabled_services(), "shown_greeter");
+	CHECK(greeter->pid == 0, "shown_greeter: the greeter ended");
+	CHECK(getty->state == SERVICE_RUNNING, "shown_greeter: the getty runs");
+	process = process_of(getty->pid);
+	CHECK(process != NULL, "shown_greeter: the getty's process");
+	if (process != NULL)
+		CHECK(process->started_at < 3000U, "shown_greeter: before the late service's readiness");
+}
+
+/* A service that fails inside the stop is restarted before the late services, also once shown. */
+static void
+case_desktop_shown_restart(
+	void)
+{
+	struct service *getty;
+	struct service *other;
+	struct process *process;
+
+	reset();
+	(void)add_desktop_wait_stop(&getty);
+	other = add_service("other", 0);
+	other->restart_failure = 1;
+	(void)add_running(other);
+	processes[2].ends_at = 600U;
+	processes[2].status = EXITED_ONE;
+	RUN(start_enabled_services(), "shown_restart");
+	CHECK(other->state == SERVICE_RUNNING, "shown_restart: started again");
+	process = process_of(other->pid);
+	CHECK(process != NULL, "shown_restart: its new process");
+	if (process != NULL)
+		CHECK(process->started_at < 3000U, "shown_restart: before the late service's readiness");
+}
+
+/* A late service that requires the one restarted that way is started, not skipped. */
+static void
+case_desktop_shown_requires(
+	void)
+{
+	struct service *getty;
+	struct service *other;
+	struct service *client;
+
+	reset();
+	(void)add_desktop_wait_stop(&getty);
+	other = add_service("other", 0);
+	other->restart_failure = 1;
+	(void)add_running(other);
+	processes[2].ends_at = 600U;
+	processes[2].status = EXITED_ONE;
+	client = add_service("client", 0);
+	client->late = 1;
+	strcpy(client->requires, "other");
+	RUN(start_enabled_services(), "shown_requires");
+	CHECK(other->state == SERVICE_RUNNING, "shown_requires: the required one runs");
+	CHECK(client->state == SERVICE_RUNNING, "shown_requires: the late one started");
+}
+
+/*
  * Runs every case and reports the verdict.
  */
 int
@@ -2074,6 +2181,9 @@ main(
 	case_stop_beside_failure();
 	case_stop_beside_success();
 	case_stop_beside_disabled();
+	case_desktop_shown_greeter();
+	case_desktop_shown_restart();
+	case_desktop_shown_requires();
 	reset();
 
 	/* Reports the failed checks. */

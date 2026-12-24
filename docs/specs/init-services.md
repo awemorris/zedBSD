@@ -205,8 +205,8 @@ other requests until the wait is over and refuses more with `EBUSY`
 request was held, and still runs, is answered `OK started`; a `START` of a
 service that was running already is refused as before (`EBUSY`,
 `start-failed`). A oneshot is not counted as coming up: a `START` of it that
-arrives while it runs starts it again after it has ended. Once a halt, power-off or reboot was asked for, it takes
-no more connections.
+arrives while it runs starts it again after it has ended. Once a halt,
+power-off or reboot was asked for, it takes no more connections.
 Response lines are at most 512 bytes and the response ends exactly once with
 `ZSV1 END`:
 

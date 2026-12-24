@@ -1077,9 +1077,10 @@ requirements_state(
  * any more (it gave the screen back to the console), when the bound is
  * reached, or when a halt, power-off or reboot is asked for.  Meanwhile the
  * control socket is answered, and the services that ended are collected
- * before the desktop is looked for: a greeter that gave up, also one that
- * ended inside the stop a request asked for, lets the console's getty start
- * before the services this wait holds back.
+ * before the mark and the desktop are looked for, so that what an end calls
+ * for is done before the services this wait holds back, also for an end
+ * inside the stop a request asked for: a service is started again, and a
+ * greeter that gave up lets the console's getty start.
  */
 static void
 wait_for_desktop(
@@ -1099,15 +1100,15 @@ wait_for_desktop(
 		if (action_requested != 0)
 			return;
 
+		/* Collects the services that ended, and decides what a stop's wait left to decide. */
+		reap_children();
+
 		/* The desktop has taken the display. */
 		shown = access(KERN_INIT_DESKTOP_SHOWN, F_OK);
 		if (shown == 0) {
 			timeline_record("desktop", "shown");
 			return;
 		}
-
-		/* Collects the services that ended, and decides what a stop's wait left to decide. */
-		reap_children();
 
 		/* No desktop runs (none is enabled, or it gave the screen to the console). */
 		running = desktop_running();

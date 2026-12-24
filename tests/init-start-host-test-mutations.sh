@@ -140,6 +140,8 @@ mutate M39 's/services\[index\]\.end_success = success;/services[index].end_succ
 mutate M40 's/services\[index\]\.end_success = success;/services[index].end_success = 0;/'
 # M41: an end that was decided stays to be decided.
 mutate M41 's/(if \(!service->end_undecided\)\n\t\t\tcontinue;\n\t\t)service->end_undecided = 0;\n/$1/'
+# M42: the desktop's wait collects the ended services only after it looked for the mark.
+mutate M42 's/(decides what a stop.s wait left to decide\. \*\/\n\t\t)reap_children\(\);/$1/; s/(\t\trunning = desktop_running\(\);\n)/\t\treap_children();\n$1/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'
