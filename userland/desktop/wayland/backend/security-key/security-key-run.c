@@ -968,8 +968,11 @@ sk_race_failure(
 		if (next)
 			return SK_GO;
 	}
-	if ((key->failure == PK_FAILURE_STATUS && key->status == PK_CTAP2_NO_CREDENTIALS) ||
-	    (key->error == EPROTO && key->u2f_status == PK_U2F_SW_WRONG_DATA)) {
+
+	/* A key without the credential is noted for a sign-in. */
+	if (operation->operation == KL_BACKEND_SECURITY_KEY_GET &&
+	    ((key->failure == PK_FAILURE_STATUS && key->status == PK_CTAP2_NO_CREDENTIALS) ||
+	    (key->error == EPROTO && key->u2f_status == PK_U2F_SW_WRONG_DATA))) {
 		key->no_credential = 1;
 		return SK_RESTART;
 	}
@@ -1264,6 +1267,7 @@ sk_pin(
 
 			user = operation->pin_user;
 			if (user == 0U) {
+				operation->pin_question++;
 				operation->pin_wanted = 1;
 				operation->pin_given = 0;
 			}
@@ -1278,6 +1282,12 @@ sk_pin(
 				return SK_RESTART;
 			sk_rest(operation, &seen);
 		}
+
+		/* The person is told when the key gave no answer to the PIN before, though the key was chosen again since. */
+		if (*wrong == 0 && key->pin_silent)
+			*wrong = KL_BACKEND_SECURITY_KEY_PIN_UNANSWERED;
+
+		/* The PIN is asked, with what became of the one before. */
 		sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_PIN, 0U, retries, *wrong, 0U);
 
 		/* The answer; the keys are looked at while it is waited for. */
@@ -1303,6 +1313,15 @@ sk_pin(
 				pk_crypto_wipe(operation->secret->pin, sizeof(operation->secret->pin));
 
 				(void)pthread_mutex_unlock(&operation->lock);
+
+				/*
+				 * The key asked is gone or another is chosen: the screen starts over, so that what was
+				 * typed for this key reaches no other.
+				 */
+				if (outcome == SK_RESTART)
+					sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_WAIT, 0U, 0U, 0, 0U);
+
+				/* Lets the key rest before it is tried again. */
 				return outcome;
 			}
 			sk_rest(operation, &seen);
@@ -1317,7 +1336,14 @@ sk_pin(
 		if (key->error == 0) {
 			key->token_held = 1;
 			key->failures = 0U;
+			*wrong = 0;
 			return SK_GO;
+		}
+
+		/* The key gave no answer to the PIN: the person enters it again. */
+		if (key->pin_unanswered) {
+			*wrong = KL_BACKEND_SECURITY_KEY_PIN_UNANSWERED;
+			continue;
 		}
 		outcome = sk_failure(operation, key, wrong);
 		if (outcome != SK_GO)
@@ -1486,9 +1512,16 @@ sk_failure(
 	/* What the status says about the PIN and the user verification. */
 	switch (key->failure) {
 	case PK_FAILURE_PIN_WRONG:
+		/* A key without a PIN cannot have been given a wrong one: counted as any refusal. */
+		if (!pin_set) {
+			sk_count_failure(key);
+			return SK_RESTART;
+		}
+
+		/* The key wants the PIN, which was wrong. */
 		sk_drop_token(operation, key);
 		key->pin_required = 1;
-		*wrong = 1;
+		*wrong = KL_BACKEND_SECURITY_KEY_PIN_WRONG;
 		return SK_GO;
 	case PK_FAILURE_PIN_TOKEN:
 		if (key->token_retried)
@@ -1536,6 +1569,18 @@ sk_failure(
 	case PK_FAILURE_UV_BLOCKED:
 		if (!pin_set)
 			return KL_BACKEND_SECURITY_KEY_END_UNUSABLE;
+
+		/*
+		 * With the PIN's token already held, the PIN is not the way out:
+		 * the answer is counted as any refusal, so a key that keeps giving
+		 * it is left alone instead of being asked without end.
+		 */
+		if (key->token_held) {
+			sk_count_failure(key);
+			return SK_RESTART;
+		}
+
+		/* What the key itself said. */
 		key->uv_blocked = 1;
 		return SK_GO;
 	case PK_FAILURE_STATUS:
@@ -1556,7 +1601,10 @@ sk_failure(
 		key->bad = 1;
 		return SK_RESTART;
 	}
-	if (key->error == EPROTO && key->u2f_status == PK_U2F_SW_WRONG_DATA) {
+
+	/* For a sign-in only: a registration has no credential to be missing, and counts it. */
+	if (operation->operation == KL_BACKEND_SECURITY_KEY_GET && key->error == EPROTO &&
+	    key->u2f_status == PK_U2F_SW_WRONG_DATA) {
 		key->no_credential = 1;
 		return SK_RESTART;
 	}
@@ -1574,6 +1622,11 @@ sk_status_failure(
 	/* The status. */
 	switch (key->status) {
 	case PK_CTAP2_NO_CREDENTIALS:
+		/* For a registration it is no answer a key can give: counted with the rest. */
+		if (key->operation->operation != KL_BACKEND_SECURITY_KEY_GET)
+			break;
+
+		/* Counts it with the rest. */
 		key->no_credential = 1;
 		key->has_credential = 0;
 		key->maybe = 0;

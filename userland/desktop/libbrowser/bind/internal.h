@@ -397,6 +397,8 @@ struct bind_window {
 	int parser_aborted;
 	/* How many of the window's beforeunload, pagehide, visibilitychange (to hidden) and unload events are being dispatched (the document's unload counter). */
 	unsigned unload_depth;
+	/* How many of a frame's scripts that run after its parse are running: a write of theirs has no insertion point and is ignored. */
+	int ignore_writes;
 	struct vm_object *prototypes[BIND_INTERFACES];
 	struct vm_object *console;
 	struct vm_cell *listeners;
@@ -706,6 +708,8 @@ struct bind_window {
 	struct vm_cell *selection_hook;
 	/* The prelude's function that edits an editing host (NULL until the prelude sets it). */
 	struct vm_cell *editing_hook;
+	/* The live Range of the text an input method composes in an editing host of the window (NULL for none), which a paint underlines. */
+	struct vm_cell *composition_range;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
 	struct bind_clipboard_pending *clipboard_writes;
 	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
@@ -826,6 +830,31 @@ struct bind_listener {
 	int passive;
 	uint32_t generation;
 	struct vm_realm *incumbent;
+	/* The signal of the option signal, whose abort takes the listener away (NULL for none). */
+	struct bind_abort *signal;
+};
+
+/*
+ * The state of an AbortSignal (abort.c).  It is kept by the signal's set of
+ * listeners, by every listener added with the signal and by the signals made
+ * to follow it, and is never moved.
+ */
+struct bind_abort {
+	struct vm_cell cell;
+	/* The signal's object, the target its abort event is fired at. */
+	struct vm_object *object;
+	/* The signal's own set of listeners. */
+	struct bind_listeners *events;
+	int aborted;
+	/* Nonzero while an abort gathers the dependents, which keeps all of them. */
+	int gathering;
+	vm_value reason;
+	/* The sets of listeners that hold a listener of this signal, each once (struct vm_cell *, weak). */
+	struct wb_vector targets;
+	/* The states of the signals this one follows (struct vm_cell *, strong). */
+	struct wb_vector sources;
+	/* The states of the signals that follow this one (struct vm_cell *, weak). */
+	struct wb_vector dependents;
 };
 
 /*
@@ -835,6 +864,8 @@ struct bind_listeners {
 	struct vm_cell cell;
 	/* The realm whose EventTarget made the target of its own these are the listeners of (NULL for a node's and a window's). */
 	struct vm_realm *home;
+	/* The state of the AbortSignal these are the listeners of (NULL for any other target). */
+	struct bind_abort *abort;
 	struct bind_listener *items;
 	size_t count;
 	size_t capacity;
@@ -1263,6 +1294,13 @@ int bind_session_load(struct dom_element *element, const struct bind_origin *ini
 void bind_session_set_posted(struct bind_window *window, int posted);
 int bind_session_is_posted(struct bind_window *window);
 int bind_session_pending(const struct dom_element *element);
+
+/* AbortSignal's state and natives (abort.c). */
+int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
+struct bind_abort *bind_abort_of(struct vm_realm *realm, vm_value value);
+int bind_abort_watch(struct vm_heap *heap, struct bind_abort *state, struct bind_listeners *listeners);
+void bind_abort_unwatch(struct bind_abort *state, const struct bind_listeners *listeners);
+void bind_abort_listened(struct vm_heap *heap, struct bind_abort *state);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
@@ -1988,6 +2026,8 @@ int bind_listeners_find_handler(const struct bind_listeners *listeners, const st
 int bind_node_default_passive(const struct dom_node *node, const struct vm_string *type);
 int bind_default_passive(struct bind_window *window, vm_value target, const struct vm_string *type);
 void bind_listeners_remove(struct bind_listeners *listeners, size_t index);
+/* Takes every listener off a target's listeners. */
+void bind_listeners_clear(struct bind_listeners *listeners);
 
 /* Event handlers (handler.c). */
 int bind_define_handlers(struct bind_window *window, struct vm_object *prototype, int interface);

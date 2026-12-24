@@ -8,13 +8,15 @@
 /*
  * The page's requests for a security key (WebAuthn): the engine's
  * authenticate callback starts an operation of libkeiland's
- * kl_security_key_* for each request, and the operation's events and end
- * are taken in the main loop, where the answer goes back to the view
+ * kl_security_key_* for each request, and the operation's end is taken in
+ * the main loop, where the answer goes back to the view
  * (browser_view_authenticator_answer is called on the thread that runs the
  * view).
  *
- * The prompts are only logged for now: a key to plug in, a key to touch,
- * a PIN the key wants (which is refused: the page gets NotAllowedError).
+ * The system shows every prompt over the browser's window and takes the key,
+ * the touch, the PIN and the account itself: the PIN never comes to this
+ * program, which shows nothing and only passes the page's request and the
+ * answer.
  */
 
 #include "shell/internal.h"
@@ -25,7 +27,6 @@
 #include <string.h>
 
 static void shell_keys_wake(void *context);
-static void shell_keys_event(struct shell_keys *keys, struct shell_key_request *request, const struct kl_security_key_event *event);
 static void shell_keys_answer(struct shell_key_request *request, unsigned error);
 static void shell_keys_release(struct shell_key_request *request);
 static struct shell_key_request *shell_keys_find(struct shell_keys *keys, struct browser_view *view, uint64_t id);
@@ -44,11 +45,13 @@ shell_keys_open(
 }
 
 /*
- * Starts the operation a page asked for, or ends one the page gave up.
+ * Starts the operation a page asked for, over the window the page is in, or
+ * ends one the page gave up.
  */
 void
 shell_keys_start(
 	struct shell_keys *keys,
+	struct kl_window *window,
 	struct browser_view *view,
 	const struct browser_authenticator_request *request)
 {
@@ -66,7 +69,7 @@ shell_keys_start(
 		return;
 	}
 
-	/* A free place for the operation. */
+	/* A free place for the operation, and a window for the system to ask over. */
 	slot = NULL;
 	for (index = 0U;
 	     index < SHELL_KEYS_MAX;
@@ -76,25 +79,29 @@ shell_keys_start(
 			break;
 		}
 	}
-	if (slot == NULL || keys->app == NULL) {
-		fprintf(stderr, "browser: security key: too many requests\n");
+
+	/* A request with no place, application or window is refused. */
+	if (slot == NULL || keys->app == NULL || window == NULL) {
 		shell_keys_refuse(view, request->id, BROWSER_AUTHENTICATOR_NOT_ALLOWED);
 		return;
 	}
 
-	/* The request as libkeiland takes it. */
+	/* The request as libkeiland takes it; the system reads the client data, hashes it and shows its origin. */
 	memset(&start, 0, sizeof(start));
+	start.size = sizeof(start);
+	start.window = window;
 	start.operation = KL_SECURITY_KEY_GET;
 	if (request->operation == BROWSER_AUTHENTICATOR_CREATE)
 		start.operation = KL_SECURITY_KEY_CREATE;
 	start.rp_id = request->rp_id;
+	start.rp_name = request->rp_name;
 	start.appid = request->appid;
-	memcpy(start.client_data_hash, request->client_data_hash, sizeof(start.client_data_hash));
+	start.client_data = request->client_data_json;
+	start.client_data_length = request->client_data_json_length;
 	start.user_verification = (unsigned)request->user_verification;
 	start.resident_key = (unsigned)request->resident_key;
-	start.user_verification_option = request->user_verification_option;
-	start.resident_key_option = request->resident_key_option;
 	start.attachment = (unsigned)request->attachment;
+	start.attestation = (unsigned)request->attestation;
 	start.algorithms = request->algorithms;
 	start.algorithm_count = request->algorithm_count;
 	start.user_id = request->user_id;
@@ -129,41 +136,51 @@ shell_keys_start(
 	error = kl_security_key_start(&start, &slot->operation);
 	free(credentials);
 	if (error != 0) {
+		/* Too many at once is the page's refusal; anything else is not said more closely. */
 		fprintf(stderr, "browser: security key: cannot start: %d\n", error);
-		shell_keys_refuse(view, request->id, BROWSER_AUTHENTICATOR_NOT_ALLOWED);
+		if (error == EBUSY) {
+			shell_keys_refuse(view, request->id, BROWSER_AUTHENTICATOR_NOT_ALLOWED);
+		} else {
+			shell_keys_refuse(view, request->id, BROWSER_AUTHENTICATOR_UNKNOWN);
+		}
+
+		/* Remembers the request until it ends. */
 		return;
 	}
 	slot->used = 1;
 	slot->id = request->id;
 	slot->view = view;
-	fprintf(stderr, "browser: security key: %s for %s\n", request->operation == BROWSER_AUTHENTICATOR_CREATE ? "register" : "sign in", request->rp_id);
+	fprintf(stderr, "browser: security key: started\n");
 }
 
 /*
- * Takes what the operations have to tell and answers the views whose operation ended.
+ * Answers the views whose operation ended.
  */
 void
 shell_keys_round(
 	struct shell_keys *keys)
 {
-	struct kl_security_key_event event;
 	struct shell_key_request *request;
+	unsigned error;
 	size_t index;
-	int taken;
+	int ended;
 
 	/* Each operation that runs. */
 	for (index = 0U;
 	     index < SHELL_KEYS_MAX;
 	     index++) {
 		request = &keys->requests[index];
+		if (!request->used)
+			continue;
 
-		/* Its events, until it has none or it ended (the place is free then). */
-		while (request->used) {
-			taken = kl_security_key_take(request->operation, &event);
-			if (!taken)
-				break;
-			shell_keys_event(keys, request, &event);
-		}
+		/* One that ended answers its page and leaves its place. */
+		ended = kl_security_key_finished(request->operation, &error);
+		if (!ended)
+			continue;
+
+		/* Answers the page and frees the place. */
+		fprintf(stderr, "browser: security key: ended (%u)\n", error);
+		shell_keys_answer(request, error);
 	}
 }
 
@@ -189,6 +206,11 @@ shell_keys_close(
 /*
  * Tells how an operation's end is told to the page: the status of the
  * answer (the DOMException the page gets) for an error of libkeiland's.
+ *
+ * ConstraintError and NotSupportedError, which WebAuthn's table has for a
+ * key that cannot do what was asked, are never answered: they would tell a
+ * page what a key can do and what state it is in, which the system does not
+ * let a page know.
  */
 enum browser_authenticator_status
 shell_keys_status(
@@ -203,93 +225,29 @@ shell_keys_status(
 		/* A credential of the excluded list is on a key. */
 		return BROWSER_AUTHENTICATOR_INVALID_STATE;
 
-	case KL_SECURITY_KEY_ERROR_ALGORITHM:
-	case KL_SECURITY_KEY_ERROR_NO_VERIFICATION:
-		/* No key does what was asked. */
-		return BROWSER_AUTHENTICATOR_NOT_SUPPORTED;
-
-	case KL_SECURITY_KEY_ERROR_RESIDENT_KEY:
-		/* A requirement no key meets. */
-		return BROWSER_AUTHENTICATOR_CONSTRAINT;
-
-	case KL_SECURITY_KEY_ERROR_CANCELLED:
-	case KL_SECURITY_KEY_ERROR_TIMEOUT:
-	case KL_SECURITY_KEY_ERROR_DENIED:
-	case KL_SECURITY_KEY_ERROR_NO_AUTHENTICATOR:
-	case KL_SECURITY_KEY_ERROR_PIN_BLOCKED:
-	case KL_SECURITY_KEY_ERROR_IO:
-		/* The user declined or the time ran out, or no key could be used. */
+	case KL_SECURITY_KEY_ERROR_NOT_ALLOWED:
+	case KL_SECURITY_KEY_ERROR_BUSY:
+	case KL_SECURITY_KEY_ERROR_INVALID:
+		/* Declined, timed out, no key to use, another under way, or a request that does not agree. */
 		return BROWSER_AUTHENTICATOR_NOT_ALLOWED;
 
 	default:
-		/* Anything else. */
+		/* The system could not begin it, or anything else. */
 		return BROWSER_AUTHENTICATOR_UNKNOWN;
 	}
 }
 
-/* The operation's wake, on a thread of the library: has the main loop take its events. */
+/* The operation's wake, which may come on any thread: has the main loop look at its operations. */
 static void
 shell_keys_wake(
 	void *context)
 {
 	struct shell_keys *keys;
 
-	/* The post only wakes the loop; the events are taken there. */
+	/* The post only wakes the loop; the end is taken there. */
 	keys = context;
 	if (keys->app != NULL)
 		(void)kl_app_post(keys->app, SHELL_POST_KEY, NULL);
-}
-
-/* Handles one event of an operation: the prompts are logged, a PIN is refused, an end is answered. */
-static void
-shell_keys_event(
-	struct shell_keys *keys,
-	struct shell_key_request *request,
-	const struct kl_security_key_event *event)
-{
-	UNUSED_PARAMETER(keys);
-
-	/* What the event says. */
-	switch (event->kind) {
-	case KL_SECURITY_KEY_EVENT_NEED_KEY:
-		fprintf(stderr, "browser: security key: plug in a security key\n");
-		break;
-
-	case KL_SECURITY_KEY_EVENT_KEY_INSERTED:
-		fprintf(stderr, "browser: security key: a key was plugged in (%u now)\n", event->keys);
-		break;
-
-	case KL_SECURITY_KEY_EVENT_KEY_REMOVED:
-		fprintf(stderr, "browser: security key: a key was unplugged (%u now)\n", event->keys);
-		break;
-
-	case KL_SECURITY_KEY_EVENT_TOUCH:
-		fprintf(stderr, "browser: security key: touch the key\n");
-		break;
-
-	case KL_SECURITY_KEY_EVENT_PIN:
-		/* There is no place to type the PIN yet: the request is refused. */
-		fprintf(stderr, "browser: security key: the key needs its PIN (%u tries left%s); not supported yet, the request is refused\n", event->pin_retries, event->pin_wrong ? ", the last was wrong" : "");
-		(void)kl_security_key_pin(request->operation, NULL);
-		break;
-
-	case KL_SECURITY_KEY_EVENT_NO_CREDENTIAL:
-		/* The key is not registered for the site: the page is told it is not allowed. */
-		fprintf(stderr, "browser: security key: the key holds no credential for the site\n");
-		kl_security_key_cancel(request->operation);
-		break;
-
-	case KL_SECURITY_KEY_EVENT_DONE:
-		if (event->error != 0U)
-			fprintf(stderr, "browser: security key: failed (%u)\n", event->error);
-		else
-			fprintf(stderr, "browser: security key: done\n");
-		shell_keys_answer(request, event->error);
-		break;
-
-	default:
-		break;
-	}
 }
 
 /* Answers the view with the end of an operation, and lets the operation go. */
@@ -313,11 +271,9 @@ shell_keys_answer(
 	}
 	answer.status = status;
 
-	/* The answer's data, as the key gave it. */
+	/* The answer's data, in CTAP2's form whatever the key speaks. */
 	if (result != NULL) {
 		answer.form = BROWSER_AUTHENTICATOR_FORM_CTAP2;
-		if (result->form == KL_SECURITY_KEY_FORM_U2F)
-			answer.form = BROWSER_AUTHENTICATOR_FORM_U2F;
 		answer.credential_id = result->credential_id;
 		answer.credential_id_length = result->credential_id_length;
 		answer.authenticator_data = result->authenticator_data;
@@ -330,16 +286,9 @@ shell_keys_answer(
 		answer.attestation_statement = result->attestation_statement;
 		answer.attestation_statement_length = result->attestation_statement_length;
 		answer.transports = result->transports;
-		answer.attachment = BROWSER_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM;
+		answer.attachment = (enum browser_authenticator_attachment)result->attachment;
 		answer.appid_used = result->appid_used;
 		answer.resident_key = result->resident_key;
-		answer.u2f_presence = result->u2f_presence;
-		answer.u2f_counter = result->u2f_counter;
-		answer.u2f_signature = result->u2f_signature;
-		answer.u2f_signature_length = result->u2f_signature_length;
-		answer.u2f_public_key = result->u2f_public_key;
-		answer.u2f_certificate = result->u2f_certificate;
-		answer.u2f_certificate_length = result->u2f_certificate_length;
 	}
 
 	/* The view takes a copy; a page that no longer waits drops it. */

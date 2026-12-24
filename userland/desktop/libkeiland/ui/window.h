@@ -67,6 +67,7 @@ struct zwp_primary_selection_device_v1;
 struct zwp_primary_selection_source_v1;
 struct zwp_primary_selection_offer_v1;
 struct kl_menu_service;
+struct keiui_security_keys;
 struct kl_menu;
 struct kl_window_menu;
 struct kl_context_menu;
@@ -238,6 +239,9 @@ struct kl_app {
 
 	/* The copies of programs bound to the application, a list through their app_next (instance.c). */
 	struct kl_instance *instances;
+
+	/* The system's security keys, made by the first call that asks (security-key-client.c); NULL before. */
+	struct keiui_security_keys *security_keys;
 
 	/* The system and the menu service, and whether the service was tried (a compositor without it says so once). */
 	struct kl_system *system;
@@ -906,6 +910,9 @@ void keiui_clipboard_device_close(struct keiui_data_device *data);
 void keiui_primary_bind(struct kl_window *window, struct wl_registry *registry, uint32_t name);
 void keiui_primary_start(struct kl_window *window);
 void keiui_primary_close(struct kl_window *window);
+
+/* The security keys (security-key-client.c): let go as the application closes. */
+void keiui_security_keys_close(struct kl_app *app);
 
 /*
  * The pipes of a window's pastes and of its copies on their way (clipboard.c):
