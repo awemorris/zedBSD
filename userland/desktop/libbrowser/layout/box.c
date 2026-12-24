@@ -28,6 +28,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Static_assert(CSS_BACKGROUND_LAYERS <= 8, "a mask layer has a bit of a box's mask_elements");
+
 #if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
@@ -92,6 +94,7 @@ static int box_build_children(struct layout_tree *tree, struct css_engine *css, 
 static int box_build_child(struct layout_tree *tree, struct css_engine *css, struct dom_node *child, const struct css_style *style, struct layout_box *box, int depth);
 static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style, int writable);
 static int box_find_mask(struct layout_tree *tree, struct layout_box *box);
+static const struct img_bitmap *box_find_mask_picture(struct layout_tree *tree, struct layout_box *box, int index, const struct vm_string *url);
 static void box_append(struct layout_box *parent, struct layout_box *child);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
@@ -1491,6 +1494,7 @@ layout_paints_effect(
 	const struct layout_box *box)
 {
 	struct css_matrix matrix;
+	int masked;
 
 	/* A transform with a linear part. */
 	if (box_linear_part(box->style, &matrix))
@@ -1499,7 +1503,8 @@ layout_paints_effect(
 	/* A filter (the root's is not applied), a clip-path, a clip: rect() of a positioned box. */
 	if (box->style->filter_count != 0 && box->parent != NULL)
 		return 1;
-	if (box->style->clip_url != NULL || box->style->clip_shape != NULL || box->style->mask_image != NULL || box->style->mask_gradient != NULL)
+	masked = css_style_masked(box->style);
+	if (box->style->clip_url != NULL || box->style->clip_shape != NULL || masked)
 		return 1;
 	return box->style->clip_rect && (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED);
 }
@@ -1540,15 +1545,18 @@ box_makes_context(
 	const struct layout_box *box,
 	const struct css_style *style)
 {
+	int masked;
+
 	/* An inline box: what applies to it (containment does not, nor a transform unless it is positioned); a part of it between its blocks is inside the cut box. */
 	if (box->kind == LAYOUT_INLINE) {
 		if (box->split_part == 3)
 			return 0;
 		if (box_positioned_inline(box) && (style->transform_set || style->transform_own != 0))
 			return 1;
+		masked = css_style_masked(style);
 		return style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
 		    style->clip_shape != NULL || style->isolation != 0 || style->mix_blend_mode != 0 || (style->will_change_contains & CSS_WILL_CHANGE_INLINE) != 0 ||
-		    style->position == CSS_POSITION_STICKY || style->mask_image != NULL || style->mask_gradient != NULL;
+		    style->position == CSS_POSITION_STICKY || masked;
 	}
 
 	/* What its style makes (the style tells which values do, for the style engine to tell a change of them apart), containment only where it applies. */
@@ -2833,7 +2841,7 @@ box_build_element(
 		started = 0;
 		if (tree->construct_profile)
 			started = layout_profile_construct_start();
-		image = tree->image_lookup(tree->image_context, css, element, style, &unused_density);
+		image = tree->image_lookup(tree->image_context, css, element, style, 0, &unused_density);
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
@@ -2841,7 +2849,7 @@ box_build_element(
 		started = 0;
 		if (tree->construct_profile)
 			started = layout_profile_construct_start();
-		image = tree->image_lookup(tree->image_context, css, element, style, &unused_density);
+		image = tree->image_lookup(tree->image_context, css, element, style, 0, &unused_density);
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
@@ -2913,7 +2921,7 @@ box_build_element(
 			started = 0;
 			if (tree->construct_profile)
 				started = layout_profile_construct_start();
-			box->image = tree->image_lookup(tree->image_context, css, element, box->style, &box->image_density);
+			box->image = tree->image_lookup(tree->image_context, css, element, box->style, 0, &box->image_density);
 			if (tree->construct_profile)
 				layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 		}
@@ -4967,35 +4975,49 @@ box_build_children(
 }
 
 /*
- * Finds the mask a box's style names by URL.  A <mask> element of the document is a picture of the table's that is drawn
- * at the size the box is painted at; any other URL names an image of its own.  A box whose mask is such an element, or no
- * picture, is listed in its tree: the element may come, go or change.
+ * Finds the pictures of the masks a box's style names by URL, one for each layer.  A <mask> element of the document is a
+ * picture of the table's that is drawn at the size the box is painted at; any other URL names an image of its own.  A box
+ * with a layer that is such an element, or no picture, is listed in its tree: the element may come, go or change.
  */
 static int
 box_find_mask(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
-	const struct dom_element *mask;
+	struct css_mask_layer layer;
 	struct layout_mask_box *listed;
-	float unused_density;
+	const struct img_bitmap *picture;
+	int layers;
+	int index;
+	int wanted;
 
-	/* Looks the URL up as a <mask> element of the document, when the table can draw one. */
-	if (tree->image_lookup != NULL && tree->css != NULL && tree->document != NULL) {
-		mask = layout_mask_element((struct dom_document *)tree->document, box->style->mask_image);
-		if (mask != NULL) {
-			box->mask = tree->image_lookup(tree->image_context, tree->css, mask, box->style, &unused_density);
-			if (box->mask != NULL)
-				box->mask_element = 1;
-		}
+	/* A mask of several layers keeps a picture for each. */
+	layers = css_mask_layer_count(box->style);
+	if (layers > 1) {
+		box->mask_layers = wb_arena_zalloc(&tree->arena, (size_t)layers * sizeof(*box->mask_layers));
+		if (box->mask_layers == NULL)
+			return ENOMEM;
 	}
 
-	/* Otherwise the URL is an image's (an .svg or a .png of its own). */
-	if (!box->mask_element && tree->url_lookup != NULL)
-		box->mask = tree->url_lookup(tree->image_context, tree->document, box->style->mask_image);
+	/* Each layer that names a URL finds its picture. */
+	wanted = 0;
+	for (index = 0; index < layers; index++) {
+		css_mask_layer(box->style, index, &layer);
+		if (layer.base.image == NULL)
+			continue;
+		picture = box_find_mask_picture(tree, box, index, layer.base.image);
+		if (index == 0)
+			box->mask = picture;
+		if (box->mask_layers != NULL)
+			box->mask_layers[index] = picture;
 
-	/* Succeeded: a picture of the URL's own stands whatever becomes of the document's elements. */
-	if (box->mask != NULL && !box->mask_element)
+		/* A <mask> element, or a picture not there yet, may change with the document's elements. */
+		if (picture == NULL || (box->mask_elements & (1U << index)) != 0U)
+			wanted = 1;
+	}
+
+	/* Succeeded: pictures of the URLs' own stand whatever becomes of the document's elements. */
+	if (!wanted)
 		return 0;
 
 	/* The box is listed after the ones the tree has. */
@@ -5012,6 +5034,42 @@ box_find_mask(
 
 	/* Succeeded: the box is listed. */
 	return 0;
+}
+
+/*
+ * Finds the picture of the URL of one layer of a box's mask: the record of a <mask> element of the document (the layer's
+ * bit of mask_elements is then set), else the picture of an image of its own; NULL while there is neither.
+ */
+static const struct img_bitmap *
+box_find_mask_picture(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int index,
+	const struct vm_string *url)
+{
+	const struct dom_element *mask;
+	const struct img_bitmap *picture;
+	float unused_density;
+
+	/* Looks the URL up as a <mask> element of the document, when the table can draw one. */
+	if (tree->image_lookup != NULL && tree->css != NULL && tree->document != NULL) {
+		mask = layout_mask_element((struct dom_document *)tree->document, url);
+		if (mask != NULL) {
+			picture = tree->image_lookup(tree->image_context, tree->css, mask, box->style, index, &unused_density);
+			if (picture != NULL) {
+				box->mask_elements = (unsigned char)(box->mask_elements | (1U << index));
+				return picture;
+			}
+		}
+	}
+
+	/* Otherwise the URL is an image's (an .svg or a .png of its own), when the page can load one. */
+	if (tree->url_lookup == NULL)
+		return NULL;
+	picture = tree->url_lookup(tree->image_context, tree->document, url);
+
+	/* Succeeded: the image, NULL while there is none. */
+	return picture;
 }
 
 /* Allocates a box in the tree's arena, noting whether the layout writes its style (LAYOUT_WRITABLE_NO or _YES). */
@@ -5083,8 +5141,8 @@ box_new(
 	if (kind != LAYOUT_TEXT && style->background_image != NULL && tree->url_lookup != NULL)
 		box->background = tree->url_lookup(tree->image_context, tree->document, style->background_image);
 
-	/* An element's box finds the mask its style names: a <mask> element of the document, or a picture. */
-	if (kind != LAYOUT_TEXT && style->mask_image != NULL) {
+	/* An element's box finds the masks its style names: <mask> elements of the document, or pictures. */
+	if (kind != LAYOUT_TEXT && (style->mask_image != NULL || style->mask_more != NULL)) {
 		error = box_find_mask(tree, box);
 		if (error != 0)
 			return NULL;
