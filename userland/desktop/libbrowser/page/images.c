@@ -203,7 +203,7 @@ struct page_image {
 	size_t markup_length;
 	struct page_image_variant **variants;
 	size_t variant_count;
-	/* An inline svg's: the digests of the markup and of the page's style its bitmap was drawn from, the document's svg_reference_generation then, and the engine that styles it (drawn again at the size it is laid out at). */
+	/* An inline svg's: the digests of the markup and of the page's style its bitmap was drawn from, the document's svg_reference_generation then (a frame's with the page's added), and the engine that styles it (drawn again at the size it is laid out at). */
 	uint64_t markup_digest;
 	uint64_t style_digest;
 	uint32_t reference_generation;
@@ -228,8 +228,9 @@ struct page_image {
 	/*
 	 * Whether a box may show it for something else than an <img> watched for it (a style's URL, an <object>'s data), and
 	 * where it is in telling the layout it came (images_note_settled): 0 told (or never on its way with the loader), 1 on
-	 * its way with the loader, 2 come and among the ones being told now, 3 one of those for which a watched element of the
-	 * page's document was marked (one left at 2 had none, and every box is made again for it).
+	 * its way with the loader, 2 come and among the ones being told now, 3 one of those told of: a watched element of the
+	 * page's document was marked for it, or an inline svg draws it (one left at 2 had neither, and every box is made again
+	 * for it).
 	 */
 	int unwatched_use;
 	int arriving;
@@ -2689,8 +2690,14 @@ images_svg_picture(
 	if (error != 0)
 		return error;
 
-	/* No watch tells the layout of it; one held as far from the viewport before an svg named it is decoded now. */
-	image->unwatched_use = 1;
+	/*
+	 * No watch tells the layout of it.  Its pixels change no box of an svg of the page's document, which is drawn again
+	 * when they come (images_note_settled); for a frame's document every box is made again.
+	 */
+	if (element->node.document != page->document)
+		image->unwatched_use = 1;
+
+	/* One held as far from the viewport before an svg named it is decoded now. */
 	if (!image->svg_drawn) {
 		image->svg_drawn = 1;
 		if (image->held != NULL)
@@ -3584,9 +3591,11 @@ images_note_settled(
 		if (image->unwatched_use)
 			whole = 1;
 
-		/* An inline svg that draws it was drawn without it (page_svg_references_mark). */
-		if (image->svg_drawn)
+		/* An inline svg that draws it was drawn without it: the count has it drawn again (page_svg_references_mark). */
+		if (image->svg_drawn) {
 			page->document->svg_reference_generation++;
+			image->arriving = 3;
+		}
 	}
 
 	/* The boxes of the elements watched for them; one that came for no watched element may be shown by any box. */
@@ -3788,6 +3797,10 @@ images_svg(
 	else
 		digest_markup = page_svg_markup_digest(element);
 	generation = document->svg_reference_generation;
+
+	/* A picture that came for an svg of a frame's document is counted in the page's (images_note_settled); both only grow. */
+	if (document != page->document)
+		generation += page->document->svg_reference_generation;
 	if (image != NULL) {
 		image->svg_css = css;
 		image->epoch = page->images_epoch;
