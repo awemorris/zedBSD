@@ -1,0 +1,256 @@
+#!/bin/sh
+# Mutation check of tests/vmspace-lock-host-test.c.
+#
+#   sh tests/vmspace-lock-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of the kernel sources; the test
+# must FAIL for it (the copy is passed to the test script as TREE, built as
+# the kernel is built).  MUTANTS names the mutations to run (default: all)
+# and JOBS how many are built and run at once (default: 4).
+# Prints `ID: KILLED` with the failing cases or `ID: SURVIVED` and exits 1 if
+# any mutation survived, did not build or did not apply exactly once.
+# Nothing is removed: without a WORKDIR a new directory is made under
+# build/tmp each run.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+mkdir -p "$ROOT/build/tmp"
+WORK=${1:-$(mktemp -d "$ROOT/build/tmp/vmspace-lock-mut.XXXXXX")}
+mkdir -p "$WORK"
+echo "work directory: $WORK"
+exec /usr/bin/python3 - "$ROOT" "$WORK" <<'PYEOF'
+import concurrent.futures
+import os
+import shutil
+import subprocess
+import sys
+
+root = sys.argv[1]
+work = sys.argv[2]
+VM = "src/kern/vm"
+EXTRA = ("src/kern/proc/resource.c", "src/kern/exec/exec-stack.c")
+LOCK = "vmspace-lock.c"
+TRACK = "page-track.c"
+RECLAIM = "reclaim.c"
+UNMAP = "vmspace-unmap.c"
+
+# (id, file, text to find exactly once, replacement, what the mistake is)
+MUTATIONS = [
+    ("L1", RECLAIM,
+     "if (backing->wired_mappings != 0) {\n\t\tbacking->queue_prev = NULL;",
+     "if (0) {\n\t\tbacking->queue_prev = NULL;",
+     "a wired backing is queued for reclaim"),
+    ("L2", TRACK,
+     "if (covered && page->wire_count == 0) {",
+     "if (covered && page->wire_count == 0 && !covered) {",
+     "a page of a locked range is not wired when tracked"),
+    ("L3", TRACK,
+     "\t\tfresh->wired_mappings = 1;\n",
+     "\t\tfresh->wired_mappings = 0;\n",
+     "a copy on write does not count the wire on the new backing"),
+    ("L4", TRACK,
+     "\t\told->wired_mappings--;\n",
+     "",
+     "a copy on write leaves the wire on the old backing"),
+    ("L5", TRACK,
+     "old->queue_kind == VM_QUEUE_WIRED) {",
+     "old->queue_kind == VM_QUEUE_WIRED && wired == 0) {",
+     "a copy on write leaves the old backing on the wired list"),
+    ("L6", TRACK,
+     "\t\tbacking->wired_mappings--;\n\t\tpage->wire_count = 0;\n\t\tunwired = 1;",
+     "\t\tpage->wire_count = 0;\n\t\tunwired = 1;",
+     "an untracked mapping keeps its wire count"),
+    ("L7", TRACK,
+     "if (last_mapping || unwired)\n",
+     "if (last_mapping || (unwired && last_mapping))\n",
+     "the counters move only when the last mapping leaves"),
+    ("L8", TRACK,
+     "if ((backing->flags & VM_PAGE_TRACKED) == 0) {",
+     "if ((backing->flags & VM_PAGE_TRACKED) == 0 ||\n\t    (backing->flags & VM_PAGE_SWAPPED) != 0) {",
+     "a page on swap is not wired"),
+    ("L9", TRACK,
+     "if (backing->queue_kind == VM_QUEUE_RECLAIM) {\n\t\tvm_reclaim_queue_remove(backing);",
+     "if (backing->queue_kind != VM_QUEUE_NONE) {\n\t\tvm_reclaim_queue_remove(backing);",
+     "wiring moves a backing on swap to the wired list"),
+    ("L10", RECLAIM,
+     "\t\t\tif (!private_page_targets_source(backing, source_id))\n\t\t\t\tcontinue;\n",
+     "\t\t\tif (!private_page_targets_source(backing, source_id))\n\t\t\t\tcontinue;\n"
+     "\t\t\tif (backing->wired_mappings != 0) {\n"
+     "\t\t\t\tmutex_unlock(&reclaim_lock);\n"
+     "\t\t\t\tvm_metadata_leave();\n"
+     "\t\t\t\treturn EIO;\n"
+     "\t\t\t}\n",
+     "a drain refuses a wired page on swap"),
+    ("L11", "reclaim-internal.h",
+     "\treturn class;\n",
+     "\tif (wired_mappings != 0)\n\t\tclass |= VM_STAT_WIRED;\n\treturn class;\n",
+     "a wired backing with no page in memory counts as wired"),
+    ("V1", LOCK,
+     "if (page != NULL && (page->flags & VM_MAPPING_BUSY) != 0)\n\t\treturn LOCK_STEP_WAIT;\n",
+     "",
+     "a busy mapping is read"),
+    ("V2", LOCK,
+     "if ((flags & (VM_PAGE_RESIDENT | VM_PAGE_BUSY)) == VM_PAGE_RESIDENT)",
+     "if ((flags & VM_PAGE_RESIDENT) != 0)",
+     "a page under I/O counts as done"),
+    ("V3", LOCK,
+     "if (!covered || region == NULL ||",
+     "if (covered < 0 || region == NULL ||",
+     "a fault failure after munlock fails the mlock"),
+    ("V4", LOCK,
+     "vm_lock_table_remove(&vm->lock_table, start, end, 1, &spare,\n\t\t    &freed);",
+     "(void)spare;",
+     "a failed mlock leaves its pending ranges"),
+    ("V5", LOCK,
+     "if (freed.pages != 0)\n\t\t\tvm_commit_unlock(freed.pages, freed.anon);",
+     "if (freed.pages != 0)\n\t\t\t(void)freed.anon;",
+     "a failed mlock keeps its charge"),
+    ("V6", LOCK,
+     "\t\tlock_unwire_range_locked(vm, start, end);\n\t}\n",
+     "\t}\n",
+     "a failed mlock keeps its wires"),
+    ("V7", LOCK,
+     "vm_lock_table_settle(&vm->lock_table, start, end);",
+     "(void)0;",
+     "a successful mlock leaves its ranges pending"),
+    ("V8", LOCK,
+     "if (!exempt && bytes > room) {",
+     "if (!exempt && bytes > room + PAGE_SIZE) {",
+     "the lock limit lets one page more"),
+    ("V9", LOCK,
+     "\t    WAITQ_KILLABLE);\n",
+     "\t    0);\n",
+     "a wait cannot be cut by the end of the thread"),
+    ("V10", LOCK,
+     "if (fatal != SIGNAL_FATAL_NONE)",
+     "if (fatal != SIGNAL_FATAL_NONE && 0)",
+     "no end of the thread is seen between batches"),
+    ("V11", LOCK,
+     "if (!vm->lock_busy)\n",
+     "if (vm->lock_busy >= 0)\n",
+     "two mlocks of a space run at once"),
+    ("V12", LOCK,
+     "vm->lock_busy = 0;\n\tvmspace_fault_wake_locked(vm);",
+     "vm->lock_busy = 0;",
+     "waiting mlocks are not woken"),
+    ("V13", LOCK,
+     "vm->lock_busy = 0;\n",
+     "vm->lock_busy = 0;\n\tvmspace_generation_advance_locked(vm);\n",
+     "an mlock advances the generation"),
+    ("V14", LOCK,
+     "if (!covered)\n\t\tvm_page_unwire(page);",
+     "if (covered >= 0)\n\t\tvm_page_unwire(page);",
+     "a rollback takes wires other ranges hold"),
+    ("U1", UNMAP,
+     "\t/* What was unmapped is no longer locked. */\n\tvmspace_lock_forget_locked(vm, start, end, &lock_spare);\n",
+     "",
+     "an unmap leaves its ranges locked"),
+    ("U2", UNMAP,
+     "\t/* What was replaced is no longer locked. */\n\tvmspace_lock_forget_locked(vm, start, end, &lock_spare);\n",
+     "",
+     "a fixed mapping leaves the replaced ranges locked"),
+    ("U3", UNMAP,
+     "\t\tvmspace_lock_forget_locked(vm, new_end, old_end, &lock_spare);\n",
+     "",
+     "a shrunk break leaves its ranges locked"),
+    ("U4", UNMAP,
+     "\t\tvmspace_lock_forget_locked(vm, new_end, old_end, &lock_spare);\n"
+     "\t\tkern_free(lock_spare);\n\n"
+     "\t\t/* Gives back the commitment and the address space the break released. */\n"
+     "\t\tdifference = old_end - new_end;\n"
+     "\t\tvm_commit_release(difference);\n",
+     "\t\t/* Gives back the commitment and the address space the break released. */\n"
+     "\t\tdifference = old_end - new_end;\n"
+     "\t\tvm_commit_release(difference);\n"
+     "\t\tvmspace_lock_forget_locked(vm, new_end, old_end, &lock_spare);\n"
+     "\t\tkern_free(lock_spare);\n",
+     "a shrink returns commit before the locked pages are given back"),
+    ("U5", "vmspace.c",
+     "\tvmspace_lock_destroy(vm);\n",
+     "",
+     "the end of a space keeps its locked charge"),
+    ("U6", UNMAP,
+     "\terror = vmspace_lock_reserve_locked(vm, start, end, &lock_spare);\n"
+     "\tif (error != 0)\n\t\treturn error;\n\n"
+     "\t/* Splits the regions that straddle either end of the range. */\n"
+     "\terror = split_range_ends(vm, start, end, NULL, &splits);\n"
+     "\tif (error != 0) {\n\t\tkern_free(lock_spare);\n\t\treturn error;\n\t}\n",
+     "\t/* Splits the regions that straddle either end of the range. */\n"
+     "\terror = split_range_ends(vm, start, end, NULL, &splits);\n"
+     "\tif (error != 0)\n\t\treturn error;\n"
+     "\terror = vmspace_lock_reserve_locked(vm, start, end, &lock_spare);\n"
+     "\tif (error != 0)\n\t\treturn error;\n",
+     "an unmap splits before it has the lock record"),
+    ("U7", UNMAP,
+     "\t\terror = vmspace_lock_reserve_locked(vm, new_end, old_end,\n"
+     "\t\t    &lock_spare);\n",
+     "\t\tlock_spare = NULL;\n\t\terror = 0;\n",
+     "a shrink does not reserve its lock record"),
+    ("U8", LOCK,
+     "\tif (!splits)\n\t\treturn 0;\n",
+     "\tif (!splits)\n\t\treturn 0;\n"
+     "\tif (vm->lock_table.count >= VM_LOCK_RANGES_MAX)\n\t\treturn ENOMEM;\n",
+     "a full table refuses a removal from the middle"),
+    ("U9", "vmspace-fork.c",
+     "\tcopy->lock_limit = source->lock_limit;\n",
+     "\tcopy->lock_limit = source->lock_limit;\n\tcopy->lock_table = source->lock_table;\n",
+     "a fork copies the locked ranges"),
+    ("U10", LOCK,
+     "\t\t*charge = 2;\n",
+     "\t\t*charge = 1;\n",
+     "a private object page counts once"),
+    ("U11", LOCK,
+     "if ((region->flags & VM_REGION_SHARED) == 0 && region->commit_size != 0)",
+     "if ((region->flags & VM_REGION_SHARED) != 0 || region->commit_size != 0)",
+     "a shared page counts as anonymous commit"),
+    ("U12", UNMAP,
+     "\t/* Takes the record a locked range cut by the unmap would need. */\n",
+     "\tif (vmspace_lock_covers(vm, start))\n\t\treturn EBUSY;\n\n"
+     "\t/* Takes the record a locked range cut by the unmap would need. */\n",
+     "an unmap of a locked page is refused"),
+]
+
+
+def run_one(entry):
+    ident, name, old, new, what = entry
+    tree = os.path.join(work, ident)
+    shutil.copytree(os.path.join(root, VM), os.path.join(tree, VM),
+                    dirs_exist_ok=True)
+    for extra in EXTRA:
+        os.makedirs(os.path.join(tree, os.path.dirname(extra)), exist_ok=True)
+        shutil.copy(os.path.join(root, extra), os.path.join(tree, extra))
+    with open(os.path.join(root, VM, name)) as stream:
+        text = stream.read()
+    count = text.count(old)
+    if count != 1:
+        return False, "%s: NOT APPLIED (found %d times) -- %s" % (ident, count, what)
+    with open(os.path.join(tree, VM, name), "w") as stream:
+        stream.write(text.replace(old, new, 1))
+    run = subprocess.run(
+        ["sh", os.path.join(root, "tests/vmspace-lock-host-test.sh"),
+         os.path.join(tree, "work")],
+        env=dict(os.environ, TREE=tree, VARIANTS="plain"),
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        timeout=3600)
+    if "BUILD FAILED" in run.stdout:
+        return False, "%s: DID NOT BUILD -- %s" % (ident, what)
+    failing = [line.split()[1].rstrip(":") for line in run.stdout.splitlines()
+               if ": FAIL (status" in line]
+    if run.returncode == 0 or not failing:
+        return False, "%s: SURVIVED -- %s" % (ident, what)
+    return True, "%s: KILLED -- %s [%s]" % (ident, what, " ".join(failing))
+
+
+wanted = os.environ.get("MUTANTS", "").split()
+chosen = [entry for entry in MUTATIONS if not wanted or entry[0] in wanted]
+jobs = int(os.environ.get("JOBS", "4"))
+bad = 0
+with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+    for killed, line in pool.map(run_one, chosen):
+        print(line, flush=True)
+        if not killed:
+            bad += 1
+
+print("%d of %d mutations killed" % (len(chosen) - bad, len(chosen)))
+sys.exit(1 if bad else 0)
+PYEOF
