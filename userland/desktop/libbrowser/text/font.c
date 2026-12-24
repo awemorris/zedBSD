@@ -22,6 +22,7 @@
 
 #include "text/text.h"
 #include "base/os-system.h"
+#include "base/os-file.h"
 #include "base/stats.h"
 #include "base/thread.h"
 #include "base/os.h"
@@ -192,9 +193,9 @@ static unsigned font_face_pixels(const struct text_system *system, int face, con
 static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
 static int font_stroke_radius(const struct text_glyph_entry *entry);
 static int font_stroke(uint8_t *pixels, int width, int height, int radius);
-static int font_open_face(struct text_face *face, const char *path);
-static int font_file_get(const char *path, struct text_bytes **bytes);
-static int font_file_read(const char *path, struct text_bytes **bytes);
+static int font_open_face(struct text_face *face, const char *path, int mapped);
+static int font_file_get(const char *path, int mapped, struct text_bytes **bytes);
+static int font_file_read(const char *path, int mapped, struct text_bytes **bytes);
 static void font_fallback_open(struct text_system *system);
 static void font_fallback_ja_open(struct text_system *system);
 static void font_cache_clear(struct text_system *system);
@@ -269,7 +270,7 @@ text_system_open_with(
 	system->select_serial = font_generation_next();
 
 	/* The sans font must open. */
-	error = font_open_face(&system->faces[TEXT_FACE_SANS], paths->sans);
+	error = font_open_face(&system->faces[TEXT_FACE_SANS], paths->sans, 0);
 	if (error != 0)
 		return error;
 
@@ -284,7 +285,7 @@ text_system_open_with(
 
 	/* The others are optional; the monospace font has the same fallback. */
 	if (paths->mono != NULL) {
-		error = font_open_face(&system->faces[TEXT_FACE_MONO], paths->mono);
+		error = font_open_face(&system->faces[TEXT_FACE_MONO], paths->mono, 0);
 		if (error == 0)
 			(void)truetype_open_companions(system->faces[TEXT_FACE_MONO].face, NULL, fallback_mono);
 	}
@@ -1428,7 +1429,11 @@ text_bytes_release(
 
 	/* The last: the file goes. */
 	wb_stats_memory_add(WB_MEMORY_FONT, -(int64_t)bytes->counted);
-	wb_buffer_release(&bytes->data);
+	if (bytes->mapped) {
+		wb_os_file_unmap(bytes->data.data, bytes->data.length);
+	} else {
+		wb_buffer_release(&bytes->data);
+	}
 	free(bytes);
 }
 
@@ -3034,12 +3039,13 @@ font_table(
 static int
 font_open_face(
 	struct text_face *face,
-	const char *path)
+	const char *path,
+	int mapped)
 {
 	int error;
 
 	/* The file's bytes, read once for the process. */
-	error = font_file_get(path, &face->bytes);
+	error = font_file_get(path, mapped, &face->bytes);
 	if (error != 0) {
 		face->bytes = NULL;
 		return error;
@@ -3068,6 +3074,7 @@ font_open_face(
 static int
 font_file_get(
 	const char *path,
+	int mapped,
 	struct text_bytes **bytes)
 {
 	struct text_bytes *made;
@@ -3102,7 +3109,7 @@ font_file_get(
 	}
 
 	/* Not read yet: reads it, which the table's lock holds up only once for each path. */
-	error = font_file_read(path, &made);
+	error = font_file_read(path, mapped, &made);
 	if (error != 0) {
 		if (locked)
 			wb_static_mutex_unlock(&font_files_lock);
@@ -3131,13 +3138,21 @@ font_file_get(
 	return 0;
 }
 
-/* Reads a font file into bytes held once and counts it as the process's font memory. */
+/*
+ * Reads a font file into bytes held once and counts it as the process's font
+ * memory.  With mapped the file is mapped read-only instead of copied (its
+ * pages are not the process's font memory, so they are not counted); a file
+ * that cannot be mapped is read as any other.
+ */
 static int
 font_file_read(
 	const char *path,
+	int mapped,
 	struct text_bytes **bytes)
 {
 	struct text_bytes *made;
+	void *view;
+	size_t length;
 	int error;
 
 	/* The record of the bytes, held once by the caller. */
@@ -3146,6 +3161,21 @@ font_file_read(
 		return ENOMEM;
 	made->refs = 1U;
 	wb_buffer_init(&made->data);
+
+	/* Maps the file where that was asked for and can be done. */
+	if (mapped) {
+		error = wb_os_file_map(path, &view, &length);
+		if (error == 0) {
+			made->data.data = view;
+			made->data.length = length;
+			made->data.capacity = length;
+			made->mapped = 1;
+
+			/* Succeeded: the file's pages are the bytes. */
+			*bytes = made;
+			return 0;
+		}
+	}
 
 	/* Reads the file. */
 	error = wb_file_read(path, &made->data);
@@ -3181,7 +3211,7 @@ font_fallback_open(
 	system->fallback_path = NULL;
 
 	/* The fallback is optional: a file that does not open leaves the face closed. */
-	error = font_open_face(&system->faces[TEXT_FACE_FALLBACK], path);
+	error = font_open_face(&system->faces[TEXT_FACE_FALLBACK], path, 0);
 	if (error != 0)
 		portable_atomic_store(&system->faces[TEXT_FACE_FALLBACK].open, 0, PORTABLE_RELEASE);
 	free(path);
@@ -3211,7 +3241,7 @@ font_fallback_ja_open(
 	path = text_default_path(TEXT_FACE_FALLBACK_JA);
 	if (path == NULL || path[0] == '\0')
 		return;
-	error = font_open_face(&system->faces[TEXT_FACE_FALLBACK_JA], path);
+	error = font_open_face(&system->faces[TEXT_FACE_FALLBACK_JA], path, 0);
 	if (error != 0)
 		portable_atomic_store(&system->faces[TEXT_FACE_FALLBACK_JA].open, 0, PORTABLE_RELEASE);
 }

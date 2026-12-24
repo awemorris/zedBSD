@@ -152,6 +152,8 @@ struct text_bytes {
 	struct wb_buffer data;
 	/* The bytes of the file counted as the process's font memory (given back when the last hold lets go). */
 	size_t counted;
+	/* Whether data is the file's read-only mapping (wb_os_file_map) rather than heap, which the release tells apart. */
+	int mapped;
 };
 
 /*

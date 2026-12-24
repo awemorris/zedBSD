@@ -170,6 +170,119 @@ wb_os_file_read(
 }
 
 /*
+ * Maps a whole file for reading.
+ */
+int
+wb_os_file_map(
+	const char *path,
+	void **data,
+	size_t *length)
+{
+	BY_HANDLE_FILE_INFORMATION information;
+	wchar_t *wide;
+	HANDLE handle;
+	HANDLE mapping;
+	void *view;
+	uint64_t size;
+	int error;
+	int fetched;
+
+	/* Refuses a call that has nowhere to put the mapping. */
+	if (data == NULL || length == NULL)
+		return EINVAL;
+
+	/* Converts the path for the W functions; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(path, &wide);
+	if (error != 0)
+		return error;
+
+	/* Opens the file for reading and shares it with every other user. */
+	handle = CreateFileW(
+		wide,
+		GENERIC_READ,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL,
+		OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL,
+		NULL);
+	if (handle == INVALID_HANDLE_VALUE) {
+		error = os_open_error(wide);
+		free(wide);
+		return error;
+	}
+
+	/* Releases the converted path; the open handle does not need it. */
+	free(wide);
+
+	/* Learns what the file is and how long it is. */
+	fetched = GetFileInformationByHandle(handle, &information);
+	if (fetched == 0) {
+		error = os_file_error_here();
+		CloseHandle(handle);
+		return error;
+	}
+
+	/* Refuses a directory. */
+	if ((information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+		CloseHandle(handle);
+		return EISDIR;
+	}
+
+	/* Refuses an empty file, which has nothing to map, and one longer than an address can name. */
+	size = ((uint64_t)information.nFileSizeHigh << 32) | (uint64_t)information.nFileSizeLow;
+	if (size == 0U) {
+		CloseHandle(handle);
+		return EINVAL;
+	}
+	if (size > (uint64_t)SIZE_MAX) {
+		CloseHandle(handle);
+		return ENOMEM;
+	}
+
+	/* The mapping object, which holds the file while it lives. */
+	mapping = CreateFileMappingW(handle, NULL, PAGE_READONLY, 0, 0, NULL);
+	if (mapping == NULL) {
+		error = os_file_error_here();
+		CloseHandle(handle);
+		return error;
+	}
+
+	/* The view; the two handles may be closed once it exists. */
+	view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+	if (view == NULL) {
+		error = os_file_error_here();
+		CloseHandle(mapping);
+		CloseHandle(handle);
+		return error;
+	}
+	CloseHandle(mapping);
+	CloseHandle(handle);
+
+	/* Succeeded: the caller holds the mapping. */
+	*data = view;
+	*length = (size_t)size;
+	return 0;
+}
+
+/*
+ * Releases a mapping of wb_os_file_map.
+ */
+void
+wb_os_file_unmap(
+	void *data,
+	size_t length)
+{
+	UNUSED_PARAMETER(length);
+
+	/* Nothing was mapped. */
+	if (data == NULL)
+		return;
+
+	/* A release that fails leaves the pages, which the system gives back when the process ends. */
+	(void)UnmapViewOfFile(data);
+}
+
+/*
  * Creates or empties a file and writes length bytes to it.
  *
  * The file is written in binary; other programs may read it meanwhile.

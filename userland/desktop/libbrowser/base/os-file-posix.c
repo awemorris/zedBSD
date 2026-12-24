@@ -17,10 +17,12 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -167,6 +169,92 @@ wb_os_file_read(
 
 	/* Succeeded: the contents are appended and followed by a NUL. */
 	return 0;
+}
+
+/*
+ * Maps a whole regular file for reading.
+ */
+int
+wb_os_file_map(
+	const char *path,
+	void **data,
+	size_t *length)
+{
+	struct stat status;
+	void *mapped;
+	int descriptor;
+	int error;
+	int status_result;
+
+	/* Refuses a call that has nowhere to put the mapping. */
+	if (data == NULL || length == NULL)
+		return EINVAL;
+
+	/* Refuses a path that is NULL, empty, too long or not UTF-8. */
+	error = os_path_check(path, NULL);
+	if (error != 0)
+		return error;
+
+	/* Opens the file for reading. */
+	error = os_open(path, O_RDONLY | O_CLOEXEC, 0, &descriptor);
+	if (error != 0)
+		return error;
+
+	/* Learns what the file is and how long it is. */
+	status_result = fstat(descriptor, &status);
+	if (status_result != 0) {
+		error = os_file_error_from_errno(errno);
+		close(descriptor);
+		return error;
+	}
+
+	/* Refuses a directory. */
+	if ((status.st_mode & S_IFMT) == S_IFDIR) {
+		close(descriptor);
+		return EISDIR;
+	}
+
+	/* Refuses what has no bytes to map: another kind of file, or an empty one. */
+	if ((status.st_mode & S_IFMT) != S_IFREG || status.st_size <= 0) {
+		close(descriptor);
+		return EINVAL;
+	}
+
+	/* Refuses a file longer than an address can name. */
+	if ((uint64_t)status.st_size > (uint64_t)SIZE_MAX) {
+		close(descriptor);
+		return ENOMEM;
+	}
+
+	/* Maps the file's pages; the mapping stays when the descriptor is closed. */
+	mapped = mmap(NULL, (size_t)status.st_size, PROT_READ, MAP_PRIVATE, descriptor, 0);
+	if (mapped == MAP_FAILED) {
+		error = os_file_error_from_errno(errno);
+		close(descriptor);
+		return error;
+	}
+	close(descriptor);
+
+	/* Succeeded: the caller holds the mapping. */
+	*data = mapped;
+	*length = (size_t)status.st_size;
+	return 0;
+}
+
+/*
+ * Releases a mapping of wb_os_file_map.
+ */
+void
+wb_os_file_unmap(
+	void *data,
+	size_t length)
+{
+	/* Nothing was mapped. */
+	if (data == NULL)
+		return;
+
+	/* A release that fails leaves the pages, which the process gives back when it ends. */
+	(void)munmap(data, length);
 }
 
 /*
