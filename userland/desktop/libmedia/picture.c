@@ -47,6 +47,8 @@ static void picture_initialize(void);
 static void picture_release(struct media_picture *picture);
 static void gpu_slots_release(struct media_gpu_slots *slots, unsigned slot);
 static void picture_pool_destroy(struct media_picture_pool *pool);
+static void picture_convert_row(const struct media_picture *picture, uint32_t y, uint32_t *pixels);
+static void picture_blend_row(const uint32_t *top_row, const uint32_t *bottom_row, const unsigned *indices, const unsigned *fractions, unsigned fraction, uint32_t width, uint32_t *pixels);
 static uint32_t picture_pixel(const struct media_picture *picture, uint32_t x, uint32_t y);
 static unsigned picture_clamp(int32_t value);
 static uint32_t picture_blend(uint32_t a, uint32_t b, unsigned fraction);
@@ -556,12 +558,9 @@ media_picture_scale(
 	struct picture_scaler *scaler;
 	uint32_t y0;
 	uint32_t y1;
-	uint32_t x;
 	unsigned fraction;
 	int y;
 	double coordinate;
-	uint32_t top;
-	uint32_t bottom;
 	int error;
 
 	/* Validate destination shape before allocating a scaler or addressing source rows. */
@@ -589,35 +588,9 @@ media_picture_scale(
 
 	/* Equal-size pictures use the exact nearest chroma conversion without interpolation storage. */
 	if ((uint32_t)width == picture->width && (uint32_t)height == picture->height) {
-		int32_t(*table)[256];
-		uint32_t pair_end;
-
-		table = picture_colours[picture->colour][picture->full_range != 0 ? 1 : 0];
-		pair_end = picture->width & ~1U;
+		/* Converts each row straight into the caller's row. */
 		for (y = 0; y < height; y++) {
-			const uint8_t *luma_row = picture->luma + (size_t)y * picture->pitch;
-			const uint8_t *chroma_row = picture->chroma + (size_t)((uint32_t)y / 2U) * picture->pitch;
-
-			for (x = 0U; x < pair_end; x += 2U) {
-				unsigned u = chroma_row[x];
-				unsigned v = chroma_row[x + 1U];
-				int32_t cr_r = table[1][v];
-				int32_t c_g = table[2][u] + table[3][v];
-				int32_t cb_b = table[4][u];
-				int32_t l0 = table[0][luma_row[x]];
-				int32_t l1 = table[0][luma_row[x + 1U]];
-
-				pixels[x] = 0xff000000U |
-				    (picture_clamp(l0 + cr_r) << 16U) |
-				    (picture_clamp(l0 + c_g) << 8U) |
-				    picture_clamp(l0 + cb_b);
-				pixels[x + 1U] = 0xff000000U |
-				    (picture_clamp(l1 + cr_r) << 16U) |
-				    (picture_clamp(l1 + c_g) << 8U) |
-				    picture_clamp(l1 + cb_b);
-			}
-			if (pair_end < picture->width)
-				pixels[pair_end] = picture_pixel(picture, pair_end, (uint32_t)y);
+			picture_convert_row(picture, (uint32_t)y, pixels);
 			pixels = (uint32_t *)((uint8_t *)pixels + stride);
 		}
 
@@ -653,17 +626,17 @@ media_picture_scale(
 		fraction = (unsigned)((coordinate - y0) * 65536.0 + 0.5);
 
 		/* Convert source rows once for all horizontal interpolation in this destination row. */
-		for (x = 0U; x < picture->width; x++) {
-			scaler->rows[x] = picture_pixel(picture, x, y0);
-			scaler->rows[picture->width + x] = picture_pixel(picture, x, y1);
-		}
+		picture_convert_row(picture, y0, scaler->rows);
+		picture_convert_row(picture, y1, scaler->rows + picture->width);
 
 		/* Interpolate already converted colour with bounded integer weights. */
-		for (x = 0U; x < (uint32_t)width; x++) {
-			top = picture_blend(scaler->rows[scaler->indices[x * 2U]], scaler->rows[scaler->indices[x * 2U + 1U]], scaler->fractions[x]);
-			bottom = picture_blend(scaler->rows[picture->width + scaler->indices[x * 2U]], scaler->rows[picture->width + scaler->indices[x * 2U + 1U]], scaler->fractions[x]);
-			pixels[x] = picture_blend(top, bottom, fraction);
-		}
+		picture_blend_row(scaler->rows,
+				  scaler->rows + picture->width,
+				  scaler->indices,
+				  scaler->fractions,
+				  fraction,
+				  (uint32_t)width,
+				  pixels);
 
 		/* Advance the destination using its caller-supplied byte stride. */
 		pixels = (uint32_t *)((uint8_t *)pixels + stride);
@@ -788,6 +761,82 @@ picture_pool_destroy(
 	media_os_mutex_destroy(&pool->lock);
 	free(pool);
 	return;
+}
+
+/* Converts one row of the picture at its own width into opaque canvas pixels, each chroma pair shared by two of them. */
+static void
+picture_convert_row(
+	const struct media_picture *picture,
+	uint32_t y,
+	uint32_t *pixels)
+{
+	int32_t(*table)[256];
+	const uint8_t *luma_row;
+	const uint8_t *chroma_row;
+	uint32_t pair_end;
+	uint32_t x;
+	unsigned u;
+	unsigned v;
+	int32_t red_part;
+	int32_t green_part;
+	int32_t blue_part;
+	int32_t luma_left;
+	int32_t luma_right;
+
+	/* The row's samples and the tables of its colour space and range. */
+	table = picture_colours[picture->colour][0];
+	if (picture->full_range != 0)
+		table = picture_colours[picture->colour][1];
+	luma_row = picture->luma + (size_t)y * picture->pitch;
+	chroma_row = picture->chroma + (size_t)(y / 2U) * picture->pitch;
+
+	/* Converts two pixels at a time, which share one chroma pair. */
+	pair_end = picture->width & ~1U;
+	for (x = 0U; x < pair_end; x += 2U) {
+		u = chroma_row[x];
+		v = chroma_row[x + 1U];
+		red_part = table[1][v];
+		green_part = table[2][u] + table[3][v];
+		blue_part = table[4][u];
+		luma_left = table[0][luma_row[x]];
+		luma_right = table[0][luma_row[x + 1U]];
+
+		pixels[x] = 0xff000000U |
+		    (picture_clamp(luma_left + red_part) << 16U) |
+		    (picture_clamp(luma_left + green_part) << 8U) |
+		    picture_clamp(luma_left + blue_part);
+		pixels[x + 1U] = 0xff000000U |
+		    (picture_clamp(luma_right + red_part) << 16U) |
+		    (picture_clamp(luma_right + green_part) << 8U) |
+		    picture_clamp(luma_right + blue_part);
+	}
+
+	/* The last pixel of an odd width has a chroma pair to itself. */
+	if (pair_end < picture->width)
+		pixels[pair_end] = picture_pixel(picture, pair_end, y);
+}
+
+/* Interpolates two converted rows horizontally at the mapped positions, then vertically by one fraction. */
+static void
+picture_blend_row(
+	const uint32_t *top_row,
+	const uint32_t *bottom_row,
+	const unsigned *indices,
+	const unsigned *fractions,
+	unsigned fraction,
+	uint32_t width,
+	uint32_t *pixels)
+{
+	uint32_t top;
+	uint32_t bottom;
+	uint32_t x;
+
+	/* Makes each destination pixel from its two source columns in both rows. */
+	for (x = 0U; x < width; x++) {
+		top = picture_blend(top_row[indices[x * 2U]], top_row[indices[x * 2U + 1U]], fractions[x]);
+		bottom = picture_blend(bottom_row[indices[x * 2U]], bottom_row[indices[x * 2U + 1U]], fractions[x]);
+		pixels[x] = picture_blend(top, bottom, fraction);
+	}
 }
 
 /* Convert one visible NV12 sample, using its interleaved 4:2:0 chroma pair. */
