@@ -33,6 +33,7 @@ import base64
 import http.server
 import sys
 import threading
+import urllib.parse
 
 PORT_FILE, LOG_FILE = sys.argv[1], sys.argv[2]
 PICTURE = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
@@ -50,6 +51,41 @@ def data(tag, before=""):
 def frame(url, attributes=""):
     """An iframe of a URL."""
     return '<iframe %s src="%s"></iframe>' % (attributes, url)
+
+
+def encoded(body):
+    """The URL of a data: document of a piece of HTML, which a script's string or an attribute may hold."""
+    return "data:text/html," + urllib.parse.quote(body, safe="{}:/")
+
+
+def moved(before=""):
+    """The URL of a data: document that says it was shown, with a picture of each origin, after a piece of HTML."""
+    return encoded(before + "<script>console.log('told moved')</script>"
+                   "<img src={A}/a-self.gif><img src={B}/a-other.gif>")
+
+
+def on_load(script):
+    """A script that runs once the document has loaded."""
+    return "<script>onload=()=>{%s}</script>" % script
+
+
+def add_policy(policy):
+    """Script that gives the document a policy of a meta element."""
+    return ("const m=document.createElement('meta');m.httpEquiv='Content-Security-Policy';"
+            "m.content=\"%s\";document.head.append(m);" % policy)
+
+
+# A frame that moves itself once its document has loaded.
+MOVE_SELF = on_load("location='%s'" % moved())
+# The frame the pages of the other frames' moves point at.
+TARGET = '<iframe name=t src="/plain"></iframe>'
+# A sandboxed frame's document: it moves to a data: document, which goes to a page that goes back.
+BACK_FIRST = moved("<script>onload=()=>setTimeout(()=>{if(!name.includes('y')){name+='y';location='{A}/back'}},100)</script>")
+# The two documents of a frame that a sibling moves: the first one names its pictures by how often it was shown.
+SIBLING_FIRST = encoded("<script>window.V=name.includes('v1')?2:1;name='v1';"
+                        "document.write('<img src={A}/a'+V+'-self.gif><img src={B}/a'+V+'-other.gif>');"
+                        "if(V==1)setTimeout(()=>top.postMessage('go','*'),200)</script>")
+SIBLING_SECOND = encoded("<script>onload=()=>setTimeout(()=>history.back(),200)</script>")
 
 
 # name -> (headers, body): {A} is the pages' origin, {B} the other one.
@@ -72,6 +108,35 @@ PAGES = {
     "parent": (SELF, frame("/plain") + "<script>onload=()=>{frames[0].location="
                "'data:text/html,<img src={A}/a-self.gif><img src={B}/a-other.gif>'}</script>"),
     "plain": ({}, "<p>x</p>"),
+    # A frame that moves itself is under the policies of its own document, the parent's not added.
+    "own-none": ({}, frame("/self-none")),
+    "own-self-none": (SELF, frame("/self-none")),
+    "own-free": (SELF, frame("/self-free")),
+    "self-none": (NONE, MOVE_SELF),
+    "self-free": ({}, MOVE_SELF),
+    "foreign-none": ({}, frame("{B}/self-none")),
+    "foreign-free": (SELF, frame("{B}/self-free")),
+    # A frame moved by a sibling (by its location, by a link, by a function of a frame taken out of the document).
+    "sibling": ({}, TARGET + frame("/mover")),
+    "mover": (NONE, on_load("parent.frames.t.location='%s'" % moved())),
+    "link": ({}, TARGET + frame("/linker")),
+    "linker": (NONE, '<a id=a target=t href="%s">x</a>' % moved() + on_load("a.click()")),
+    "removed": ({}, TARGET + frame("/keeper", "id=g") +
+                on_load("const go=g.contentWindow.go;g.remove();setTimeout(go,50)")),
+    "keeper": (NONE, "<script>const T=parent.frames.t;function go(){T.location='%s'}</script>" % moved()),
+    # A meta element's policy with line breaks, tabs and a second policy behind a comma.
+    "odd": ({}, "<head></head><script>" + add_policy("img-src\\n'self'\\t{B}, img-src {A}") +
+            "const f=document.createElement('iframe');f.src='%s';document.documentElement.append(f)</script>" % moved()),
+    # A frame that goes back to a data: document in the history.
+    "sandbox-back": ({}, frame("/sandbox-first", "sandbox=allow-scripts")),
+    "sandbox-first": (NONE, on_load("location='%s'" % BACK_FIRST)),
+    "back": (NONE, on_load("setTimeout(()=>history.back(),100)")),
+    "back-sibling": (SELF, frame(SIBLING_FIRST, "name=t") + frame("/returner", "id=s") +
+                     "<script>onmessage=()=>s.contentWindow.go()</script>"),
+    "returner": ({}, "<script>function go(){parent.frames[0].location='%s'}</script>" % SIBLING_SECOND),
+    # A policy the page gets after its script moved the frame is not the frame's.
+    "late-meta": ({}, "<head></head>" + frame("/plain") +
+                  on_load("frames[0].location='%s';" % moved() + add_policy("img-src 'none'"))),
 }
 
 
@@ -136,6 +201,18 @@ check report "a-other a-self told report img-src "
 check later "a-other a-self "
 check itself "a-self "
 check parent "a-self "
+check own-none "told moved "
+check own-self-none "told moved "
+check own-free "a-other a-self told moved "
+check foreign-none "told moved "
+check foreign-free "a-other a-self told moved "
+check sibling "told moved "
+check link "told moved "
+check removed "told moved "
+check odd "a-self told moved "
+check sandbox-back "told moved "
+check back-sibling "a1-self a2-self "
+check late-meta "a-other a-self told moved "
 if [ "$failed" -eq 0 ]; then
 	echo "browser-data-frame-policy-host-test: PASS"
 	exit 0
