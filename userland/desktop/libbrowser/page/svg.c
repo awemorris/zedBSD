@@ -141,6 +141,9 @@
 /* The most tiles of patterns kept, to be painted from again. */
 #define SVG_TILES_KEPT		4
 
+/* The device pixels of a period up to which a tile is drawn whole whatever the shape reaches of it, so that it can be kept. */
+#define SVG_TILE_SMALL		256.0f
+
 /* The most elements a chain of href templates takes. */
 #define SVG_TEMPLATES_MAX	16
 
@@ -315,6 +318,9 @@ struct svg_tile_key {
 	/* The viewport the content's percentages are of. */
 	float view_width;
 	float view_height;
+	/* How deep in layers of opacity and in uses it was drawn: either may leave out some of the content. */
+	int fades;
+	int uses;
 };
 
 /* A tile of one period kept (no pixels: none), and how many paints look it up now (it is not replaced meanwhile). */
@@ -3381,6 +3387,7 @@ svg_pattern_resolve(
 	float scale_x;
 	float scale_y;
 	float area;
+	float most;
 	float shrink;
 	unsigned count;
 	unsigned index;
@@ -3520,12 +3527,13 @@ svg_pattern_resolve(
 	if (!isfinite(range[1] - range[0]) || !isfinite(range[3] - range[2]))
 		return 0;
 
-	/* What is drawn of each axis, and in how many pixels: no more than a canvas of a picture has. */
+	/* What is drawn of each axis, and in how many pixels: no more than a few canvases have, or a small tile. */
 	svg_pattern_axis(range[0], range[1], pattern.x, pattern.width, scale_x, &tile->x, &tile->across, &tile->width, &tile->repeat_x);
 	svg_pattern_axis(range[2], range[3], pattern.y, pattern.height, scale_y, &tile->y, &tile->down, &tile->height, &tile->repeat_y);
 	area = (float)tile->width * (float)tile->height;
-	if (area > SVG_SHOWN_PIXELS_MAX) {
-		shrink = sqrtf(SVG_SHOWN_PIXELS_MAX / area);
+	most = fminf(fmaxf((float)canvas->width * (float)canvas->height * 4.0f, SVG_TILE_SMALL * SVG_TILE_SMALL), SVG_SHOWN_PIXELS_MAX);
+	if (area > most) {
+		shrink = sqrtf(most / area);
 		tile->width = (int)((float)tile->width * shrink);
 		tile->height = (int)((float)tile->height * shrink);
 		if (tile->width < 1)
@@ -3541,6 +3549,8 @@ svg_pattern_resolve(
 	keep = tile->repeat_x && tile->repeat_y && run->pattern_count == 0 && run->clip_count == 0 && run->cover == NULL;
 	if (keep) {
 		svg_tile_key_of(&key, &pattern, scale_x, scale_y);
+		key.fades = run->fades;
+		key.uses = run->use_count;
 		kept = svg_tile_find(run, &key);
 		if (kept != NULL) {
 			*tile = kept->tile;
@@ -3771,8 +3781,8 @@ svg_shape_device_bounds(
 
 /*
  * Chooses what of one axis of a tile is drawn: the range [low, high] the
- * shape covers when it is narrower than one period, else one period (which
- * repeats), with a pixel for each scale device pixels.
+ * shape covers when it is narrower than one period that is not small, else
+ * one period (which repeats), with a pixel for each scale device pixels.
  */
 static void
 svg_pattern_axis(
@@ -3788,8 +3798,8 @@ svg_pattern_axis(
 {
 	float count;
 
-	/* The range, or the period. */
-	if (high - low < period) {
+	/* The range, or the period (a small one always, as many narrow shapes may share its tile). */
+	if (high - low < period && period * scale > SVG_TILE_SMALL) {
 		*start = low;
 		*length = high - low;
 		*repeat = 0;
