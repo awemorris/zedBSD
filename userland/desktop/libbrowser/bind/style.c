@@ -337,6 +337,7 @@ static int style_remove_covered(struct vm_realm *realm, struct style_list *list,
 static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int important, const struct vm_string *value, int *whole, int *changed, uint32_t *place);
 static int style_property_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
 static int style_standard_name(struct wb_units *name);
+static int style_mask_standard(struct vm_realm *realm, struct vm_string **name, struct vm_string **value);
 static int style_name_settable(const struct vm_string *name);
 static int style_accessor(struct vm_realm *realm, const char *name, struct vm_string *property, vm_value *value);
 static int style_accessor_key(struct vm_heap *heap, void *context, uint32_t index, vm_value *key);
@@ -1590,9 +1591,13 @@ style_parse_one(
 	valid = style_name_settable(name);
 	if (status == 0 && valid && (!custom || open || style_value_suspect(units, value_start, end)))
 		status = style_valid(realm, name, value, &valid);
-	if (status == 0 &&
-	    valid)
+	if (status == 0 && valid)
+		status = style_mask_standard(realm, &name, &value);
+	if (status == 0 && valid) {
+		name_root = &name->cell;
+		value_root = &value->cell;
 		status = style_list_append_declaration(realm, list, name, value, important);
+	}
 	vm_heap_remove_root(realm->heap, &value_root);
 	vm_heap_remove_root(realm->heap, &name_root);
 	if (status != 0)
@@ -2261,6 +2266,11 @@ style_set(
 		goto roots_cleanup;
 	if (!valid)
 		goto roots_cleanup;
+	status = style_mask_standard(realm, &name, &value);
+	if (status != 0)
+		goto roots_cleanup;
+	roots[0] = &name->cell;
+	roots[1] = &value->cell;
 	status = style_canonical_space(realm, name, value, &value);
 	if (status != 0)
 		goto roots_cleanup;
@@ -2493,6 +2503,11 @@ style_remove(
 	int old_registered;
 	int readback;
 	int status;
+
+	/* A -webkit- mask longhand's declarations are under the standard name. */
+	status = style_mask_standard(realm, &name, NULL);
+	if (status != 0)
+		return status;
 
 	/* The requested property remains live while its declaration list is built. */
 	name_root = &name->cell;
@@ -8146,6 +8161,60 @@ style_standard_name(
 }
 
 /*
+ * Puts the standard longhand's name, and words, in place of a -webkit- longhand of a mask that takes words of its own
+ * (-webkit-mask-composite is mask-composite): an element's declarations keep only the standard ones, as other browsers do.
+ * value is NULL where only the name counts, or else a value valid for the name.  Any other name stays as it is.  The
+ * caller keeps the new value alive (the name is an atom).
+ */
+static int
+style_mask_standard(
+	struct vm_realm *realm,
+	struct vm_string **name,
+	struct vm_string **value)
+{
+	const char *standard;
+	struct vm_string *atom;
+	struct vm_string *made;
+	struct wb_units source;
+	struct wb_units words;
+	int status;
+
+	/* A name of another property stays as it is. */
+	standard = css_mask_legacy_standard(*name);
+	if (standard == NULL)
+		return 0;
+
+	/* The standard name, an atom. */
+	atom = vm_atom_from_ascii(realm->heap, standard);
+	if (atom == NULL)
+		return ENOMEM;
+	*name = atom;
+	if (value == NULL)
+		return 0;
+
+	/* The value in the standard words. */
+	wb_units_init(&source);
+	wb_units_init(&words);
+	status = vm_string_append_units(*value, &source);
+	if (status == 0)
+		status = css_mask_legacy_words(source.data, source.length, &words);
+	made = NULL;
+	if (status == 0) {
+		made = vm_string_from_units(realm->heap, words.data, words.length);
+		if (made == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&words);
+	wb_units_release(&source);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value too is in the standard words. */
+	*value = made;
+	return 0;
+}
+
+/*
  * Tells whether a name is read back as itself: a custom property's of
  * name characters after "--", or another of lower-case letters, digits and
  * hyphens (no whitespace, escape or comment the style engine would read
@@ -8613,6 +8682,9 @@ style_get_property_value(
 	status = style_property_name(realm, js_argument(args, count, 0), &name);
 	if (status != 0)
 		return status;
+	status = style_mask_standard(realm, &name, NULL);
+	if (status != 0)
+		return status;
 	name_root = &name->cell;
 	status = vm_heap_add_root(realm->heap, &name_root);
 	if (status != 0)
@@ -8703,6 +8775,9 @@ style_get_property_priority(
 	if (status != 0)
 		return status;
 	status = style_property_name(realm, js_argument(args, count, 0), &name);
+	if (status != 0)
+		return status;
+	status = style_mask_standard(realm, &name, NULL);
 	if (status != 0)
 		return status;
 	name_root = &name->cell;
@@ -9075,8 +9150,11 @@ style_member_get(
 		return 0;
 	}
 
-	/* The element and the declarations. */
+	/* The element and the declarations (an atom name needs no root). */
 	status = style_element(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	status = style_mask_standard(realm, &name, NULL);
 	if (status != 0)
 		return status;
 	status = style_read(realm, element, &list, 0, NULL, NULL);

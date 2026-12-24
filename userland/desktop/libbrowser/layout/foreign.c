@@ -518,6 +518,7 @@ layout_svg_foreign_style(
 	if (fo->cover) {
 		style->clip_url = NULL;
 		style->mask_image = NULL;
+		style->mask_more = NULL;
 	}
 
 	/* One function of transform about the top left (identity until the layout of the svg gives its values). */
