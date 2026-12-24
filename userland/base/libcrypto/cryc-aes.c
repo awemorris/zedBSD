@@ -592,6 +592,10 @@ aes_inv_shift_rows(
  * twice; written out on the slices, output slice 0 is b6, slice 1 is
  * b6 + b7, slice 2 is b0 + b7, slice 3 is b1 + b6, slice 4 is b2 + b6 + b7,
  * slice 5 is b3 + b7, slice 6 is b4 and slice 7 is b5.
+ *
+ * Procedure referenced: BoringSSL (as in Chromium 158.0.8127.65)
+ * aes_nohw.cc.inc, the split of the inverse matrix into these two factors,
+ * which that file credits to Jussi Kivilinna.
  */
 static void
 aes_inv_mix_columns(

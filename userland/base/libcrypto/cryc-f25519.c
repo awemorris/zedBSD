@@ -673,6 +673,12 @@ f25519_square_times(
  *
  * x1_out receives a copy of the input (a may alias an output); the
  * caller wipes it.
+ *
+ * Procedure referenced: D. J. Bernstein, "Curve25519: new Diffie-Hellman
+ * speed records" (2006-02-09), section 5 (the reciprocal as the power
+ * p - 2, by a fixed sequence of squarings and multiplications); BoringSSL
+ * (as in Chromium 158.0.8127.65) curve25519.cc, the inversion, for the run
+ * lengths 10, 20, 40, 50, 100, 200 and 250.
  */
 static void
 f25519_chain_250(

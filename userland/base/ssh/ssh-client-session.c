@@ -1392,14 +1392,16 @@ client_enter_raw(
 	if (status != 0)
 		return;
 
-	/* Turns off line editing, echo, signals from keys, flow control and output processing. */
+	/*
+	 * Every byte must reach the remote terminal as it is, one at a time.
+	 * cfmakeraw leaves alone two things that would still come between: a
+	 * full input queue sending stop and start characters (IXOFF) with any
+	 * key restarting the output (IXANY), and the marking of a byte with an
+	 * error (PARMRK).
+	 */
 	raw = session->saved;
-	raw.c_iflag &= ~(tcflag_t)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON | IXANY | IXOFF);
-	raw.c_iflag |= IGNPAR;
-	raw.c_lflag &= ~(tcflag_t)(ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHONL | IEXTEN);
-	raw.c_oflag &= ~(tcflag_t)OPOST;
-	raw.c_cc[VMIN] = 1;
-	raw.c_cc[VTIME] = 0;
+	cfmakeraw(&raw);
+	raw.c_iflag &= ~(tcflag_t)(IXOFF | IXANY | PARMRK);
 	status = tcsetattr(STDIN_FILENO, TCSADRAIN, &raw);
 	if (status != 0)
 		return;
