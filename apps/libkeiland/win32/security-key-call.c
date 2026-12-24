@@ -75,6 +75,9 @@
 /* The longest line said. */
 #define KEY_LINE_MAX			96U
 
+/* The library's name in the system's directory. */
+#define KEY_LIBRARY_NAME		L"\\webauthn.dll"
+
 /* The empty map of CBOR, the statement of no attestation. */
 #define KEY_CBOR_EMPTY_MAP		0xA0U
 
@@ -392,8 +395,10 @@ key_dll_open(
 	PVOID *context)
 {
 	struct key_functions loaded;
+	WCHAR path[MAX_PATH];
 	HMODULE library;
 	DWORD version;
+	UINT length;
 	char line[KEY_LINE_MAX];
 	int found;
 
@@ -401,8 +406,14 @@ key_dll_open(
 	UNREFERENCED_PARAMETER(parameter);
 	UNREFERENCED_PARAMETER(context);
 
-	/* System32 alone: not a library beside the program, nor one loaded before under the name. */
-	library = LoadLibraryExW(L"webauthn.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	/* The library's whole path: a name alone would also find another library of the name that is loaded already. */
+	length = GetSystemDirectoryW(path, MAX_PATH);
+	if (length == 0U || length + sizeof(KEY_LIBRARY_NAME) / sizeof(WCHAR) > MAX_PATH)
+		return TRUE;
+	memcpy(path + length, KEY_LIBRARY_NAME, sizeof(KEY_LIBRARY_NAME));
+
+	/* The flag has the libraries it needs looked for in System32 alone too. */
+	library = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 	if (library == NULL)
 		return TRUE;
 
