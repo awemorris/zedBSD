@@ -50,4 +50,7 @@ struct text_grapheme_range {
 extern const struct text_grapheme_range text_grapheme_ranges[];
 extern const size_t text_grapheme_range_count;
 
+/* Tells whether a code point is Extended_Pictographic (grapheme.c). */
+int text_grapheme_pictographic(uint32_t code_point);
+
 #endif

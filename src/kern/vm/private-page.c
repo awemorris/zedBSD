@@ -74,6 +74,7 @@ vm_private_page_init(
 	backing->queue_prev = NULL;
 	backing->stat_class = 0;
 	backing->stat_file = 0;
+	backing->wired_mappings = 0;
 }
 
 /*
@@ -113,6 +114,7 @@ vm_private_page_put(
 	    backing->mappings != NULL ||
 	    backing->active_operations != 0 ||
 	    backing->pin_count != 0 ||
+	    backing->wired_mappings != 0 ||
 	    (backing->flags & (VM_PAGE_BUSY | VM_PAGE_TRACKED)) != 0)
 		HAL_FATAL("destroying active VM private backing");
 

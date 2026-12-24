@@ -60,6 +60,10 @@ the target design; the implementation follows ([rules](../style.md)).
   UDP discovery, X25519 + HKDF-SHA256 + ChaCha20 + HMAC-SHA256 pairing,
   one-shot `sessiond`/`rdpd` attachment, and non-blocking virtual extended
   display rendering in `wayland`.
+- [Script values in the browser's C code](browser-script-values.md):
+  How C code in the browser engine holds JavaScript values so that the garbage
+  collector can find and move them: registering, result slots, arrays, field
+  writes and the forms to avoid.
 
 ---
 

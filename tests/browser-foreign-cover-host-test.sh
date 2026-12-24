@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks, on the Linux host, what an svg's clip paths, masks and opacities and
 # its shapes painted after it do to the HTML of a <foreignObject>: the box is
-# cut and faded by those around it, hidden by the later shapes, and left as it
-# is when nothing around it covers it.
+# cut and faded by those around it, hidden by the later shapes (which are
+# painted over it, with no seam at their edges at any size), and left as it is
+# when nothing around it covers it.
 # Last line: browser-foreign-cover-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-foreign-cover-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -128,6 +129,7 @@ changes.append(box(3, '<g id="g3">' + FO + '</g>'))
 changes.append(box(4, '<g clip-path="url(#s4)">' + FO + '<rect id="r4" x="2" y="2" width="8" height="8" fill="#00c"/></g>', '<clipPath id="s4"><path d="%s"/></clipPath>' % C))
 changes.append(box(5, '<g id="g5" clip-path="url(#s5)">' + FO + '</g>', '<clipPath id="s5"><path d="%s"/></clipPath>' % C))
 changes.append(box(6, '<g clip-path="url(#s6)">' + FO + '<rect id="r6" x="2" y="2" width="8" height="8" fill="#00c"/></g>', '<clipPath id="s6"><path d="%s"/></clipPath>' % C))
+changes.append(box(7, '<g clip-path="url(#s7)">' + FO + '<rect id="r7" x="2" y="2" width="8" height="8" fill="#00c" fill-opacity=".5"/></g>', '<clipPath id="s7"><path d="%s"/></clipPath>' % C))
 changes.append('''<script>
 var $ = function (id) { return document.getElementById(id); };
 setTimeout(function () {
@@ -140,6 +142,7 @@ setTimeout(function () {
 	rect.setAttribute('x', '2'); rect.setAttribute('y', '2'); rect.setAttribute('width', '8'); rect.setAttribute('height', '8'); rect.setAttribute('fill', '#00c');
 	$('g5').appendChild(rect);
 	$('r6').remove();
+	$('r7').setAttribute('fill', '#0a0');
 }, 200);
 setTimeout(function () { $('g2').style.opacity = '1'; }, 400);
 </script>''')
@@ -154,20 +157,90 @@ at(3, (5, 5), PINK)
 at(4, (5, 5), RED); at(4, (5, 18), BLUE); at(4, GAP, WHITE)
 at(5, (5, 5), BLUE); at(5, (18, 20), RED); at(5, GAP, WHITE)
 at(6, (5, 5), RED); at(6, GAP, WHITE)
+# A translucent shape whose colour alone changed: half of it, half of the box.
+at(7, (5, 5), (102, 85, 0)); at(7, (5, 18), RED)
 open(work + '/changed.html', 'w').write(''.join(changes))
 open(work + '/changed.txt', 'w').write('\n'.join('%d %d %d %d %d' % ((x, y) + c) for x, y, c in checks))
+
+# What is painted over the box: each cell 48 pixels square, two pixels a user
+# unit, in a row of 60 pixels, cut by a clip path of the whole viewport so
+# that the box is masked.
+ALL = '<clipPath id="a%d"><rect width="24" height="24"/></clipPath>'
+def covered(number, inner, defs=''):
+    return (ALL % number) + defs + '<g clip-path="url(#a%d)">%s</g>' % (number, inner)
+def div(colour):
+    return '<div style="width:100%%;height:100%%;background:%s"></div>' % colour
+def fo(x, y, size, inner, attributes=''):
+    return '<foreignObject x="%d" y="%d" width="%d" height="%d"%s>%s</foreignObject>' % (x, y, size, size, attributes, inner)
+HALF = '<rect x="8" y="8" width="8" height="8" fill="#00c" fill-opacity=".5"/>'
+overs = []
+checks = []
+# The points where an edge covers part of a pixel, which are of ratio 1 alone
+# (the edges fall between pixels at ratio 2).
+partial = []
+def over(body, points, edges=()):
+    left = 60 * len(overs)
+    overs.append('<div class="c" style="left:%dpx;top:0"><svg viewBox="0 0 24 24" width="48" height="48">%s</svg></div>' % (left, body))
+    for (x, y), colour in points:
+        checks.append((left + x, y, colour))
+    for (x, y), colour in edges:
+        partial.append((left + x, y, colour))
+
+# 0: a translucent shape shows over the box, half and half.
+over(covered(0, fo(0, 0, 24, DIV) + HALF), [((24, 24), (102, 0, 102)), ((6, 6), RED)])
+# 1: over a box with no background it is painted once.
+over(covered(1, fo(0, 0, 24, '<div></div>') + HALF), [((24, 24), (128, 128, 230)), ((6, 6), WHITE)])
+# 2: two foreignObjects with a shape between and after them: the document's order.
+over(covered(2, fo(0, 0, 24, DIV) + '<rect x="4" y="4" width="10" height="10" fill="#0a0"/>' + fo(8, 8, 16, div('#cc0')) +
+     '<rect x="12" y="12" width="8" height="8" fill="#00c"/>'),
+     [((4, 4), RED), ((10, 10), (0, 170, 0)), ((20, 20), (204, 204, 0)), ((44, 44), (204, 204, 0)), ((32, 32), BLUE), ((26, 26), BLUE)])
+# 3: a shape across the clip's edge (half of the pixel column at x 4): none of
+# the box's colour shows there; beside the shape the box is half there.
+over('<clipPath id="a3"><rect x="2.25" y="2" width="19.75" height="20"/></clipPath><g clip-path="url(#a3)">' + fo(0, 0, 24, DIV) +
+     '<rect x="0" y="8" width="10" height="8" fill="#00c"/></g>',
+     [((5, 24), BLUE), ((3, 24), WHITE)], [((4, 24), (128, 128, 230)), ((4, 10), (230, 128, 128))])
+# 4: the box's CSS filter leaves the shapes' colours: the box is turned green,
+# and at the half column of the blue shape's edge the two are mixed.
+over(covered(4, fo(0, 0, 24, DIV, ' style="filter:hue-rotate(120deg)"') +
+     '<rect x="14.25" y="4" width="8" height="8" fill="#00c"/><rect x="4" y="14" width="8" height="8" fill="#00c" fill-opacity=".5"/>'),
+     [((6, 6), (0, 90, 0)), ((32, 16), BLUE), ((16, 36), (0, 45, 102))], [((28, 16), (0, 45, 102))])
+# 5: a group turned a quarter with a translucent shape.
+over(covered(5, '<g transform="rotate(90 12 12)">' + fo(0, 0, 24, DIV) + '<rect x="14" y="10" width="8" height="8" fill="#00c" fill-opacity=".5"/></g>'),
+     [((20, 36), (102, 0, 102)), ((20, 12), RED)])
+open(work + '/over.html', 'w').write('<!DOCTYPE html><style>body{margin:0;background:#fff}svg{display:block}div.c{position:absolute;width:48px;height:48px}</style><body>' + ''.join(overs))
+open(work + '/over.txt', 'w').write('\n'.join('%d %d %d %d %d' % ((x, y) + c) for x, y, c in checks))
+open(work + '/over-edges.txt', 'w').write('\n'.join('%d %d %d %d %d' % ((x, y) + c) for x, y, c in partial))
+
+# Thin shapes over the box stay (a pixel a unit): bars of 1, 2 and 10 pixels
+# and a slanted line.
+open(work + '/thin.html', 'w').write('<!DOCTYPE html><style>body{margin:0;background:#fff}svg{display:block}</style><body>'
+    '<svg width="100" height="100" viewBox="0 0 100 100"><clipPath id="t"><rect x="5" y="5" width="90" height="90"/></clipPath><g clip-path="url(#t)">'
+    '<foreignObject width="100" height="100">' + DIV + '</foreignObject><rect fill="#fff" x="20" y="20" width="1" height="60"/>'
+    '<rect fill="#fff" x="30" y="20" width="2" height="60"/><rect fill="#fff" x="45" y="20" width="10" height="60"/>'
+    '<line x1="65" y1="20" x2="90" y2="80" stroke="#fff" stroke-width="2"/></g></svg>')
+checks = [(x, 50, WHITE) for x in (20, 30, 31, 45, 49, 54, 77)] + [(x, 50, RED) for x in (19, 21, 29, 32, 44, 55)]
+open(work + '/thin.txt', 'w').write('\n'.join('%d %d %d %d %d' % ((x, y) + c) for x, y, c in checks))
+
+# The edge as edge.html's, the svg stretched to 200 pixels (the shape's bottom
+# edge at 133.3, its picture and the box's mask drawn at other sizes).
+open(work + '/wide.html', 'w').write('<!DOCTYPE html><style>body{margin:0;background:#fff}svg{display:block}</style><body>'
+    '<svg viewBox="0 0 24 24" width="200" height="200"><clipPath id="e"><rect x="2" y="2" width="20" height="20"/></clipPath>'
+    '<g clip-path="url(#e)">' + FO + '<rect x="11" y="8" width="16" height="8" fill="#00c"/></g></svg>')
 PY
 /usr/bin/python3 -I "$work/pages.py" "$work" || { echo "$name: FAIL (pages)"; exit 1; }
 
-# A colour is right within 3 in each channel.
+# A colour is right within 3 in each channel.  The points are of a page at
+# ratio 1; at another ratio each is the middle of its pixels.
 cat > "$work/check.py" <<'PY'
 import sys
 data = open(sys.argv[1], 'rb').read().split(b'\n', 3)
 width = int(data[1].split()[0])
 pixels = data[3]
+scale = int(sys.argv[3])
 bad = []
 for line in open(sys.argv[2]).read().split('\n'):
     x, y, red, green, blue = map(int, line.split())
+    x, y = x * scale + scale // 2, y * scale + scale // 2
     offset = (y * width + x) * 3
     found = tuple(pixels[offset:offset + 3])
     if max(abs(a - b) for a, b in zip(found, (red, green, blue))) > 3:
@@ -177,15 +250,16 @@ for entry in bad:
 sys.exit(1 if bad else 0)
 PY
 
-# The edge's row has the box's red and the shape's blue and none of the white.
+# The edge's rows have the box's red and the shape's blue and none of the white.
 cat > "$work/edge.py" <<'PY'
 import sys
 data = open(sys.argv[1], 'rb').read().split(b'\n', 3)
 width = int(data[1].split()[0])
 pixels = data[3]
+column, first, last = map(int, sys.argv[2:5])
 bad = []
-for y in (129, 130, 131):
-    offset = (y * width + 144) * 3
+for y in range(first, last + 1):
+    offset = (y * width + column) * 3
     red, green, blue = pixels[offset:offset + 3]
     if green > 3 or abs(red + blue - 204) > 4:
         bad.append((y, (red, green, blue)))
@@ -194,31 +268,52 @@ for entry in bad:
 sys.exit(1 if bad else 0)
 PY
 
-# Renders a page of a width and height and checks it, by the CPU and the GPU.
+# Renders a page of a width and height at a pixel ratio and checks it, by the
+# CPU and the GPU.
 run() {
 	page=$1
-	width=$2
-	height=$3
-	shift 3
+	width=$(($2 * $4))
+	height=$(($3 * $4))
+	ratio=$4
+	shift 4
 	for mode in render render-gpu; do
-		label="$page $mode"
-		timeout 90 "$browser" --$mode "$@" --output="$work/$page-$mode.ppm" --width="$width" --height="$height" "$work/$page.html" > "$work/$page-$mode.log" 2>&1
+		label="$page $mode ratio $ratio"
+		output="$work/$page-$mode-$ratio.ppm"
+		timeout 90 "$browser" --$mode "$@" --device-scale=$ratio --output="$output" --width="$width" --height="$height" "$work/$page.html" > "$work/$page-$mode-$ratio.log" 2>&1
 		if [ $? -ne 0 ]; then
 			if [ $mode = render-gpu ]; then echo "SKIP $label"; else echo "FAIL $label"; status=1; fi
 			continue
 		fi
-		if [ "$page" = edge ]; then
-			/usr/bin/python3 -I "$work/edge.py" "$work/$page-$mode.ppm"
-		else
-			/usr/bin/python3 -I "$work/check.py" "$work/$page-$mode.ppm" "$work/$page.txt"
+		case $page in
+		edge)
+			/usr/bin/python3 -I "$work/edge.py" "$output" 144 129 131
+			;;
+		wide)
+			/usr/bin/python3 -I "$work/edge.py" "$output" $((150 * ratio)) $((130 * ratio)) $((137 * ratio))
+			;;
+		*)
+			/usr/bin/python3 -I "$work/check.py" "$output" "$work/$page.txt" $ratio
+			;;
+		esac
+		found=$?
+		if [ "$page" = over ] && [ "$ratio" -eq 1 ] && [ $found -eq 0 ]; then
+			/usr/bin/python3 -I "$work/check.py" "$output" "$work/over-edges.txt" 1
+			found=$?
 		fi
-		if [ $? -eq 0 ]; then echo "PASS $label"; else echo "FAIL $label"; status=1; fi
+		if [ $found -eq 0 ]; then echo "PASS $label"; else echo "FAIL $label"; status=1; fi
 	done
 }
 
-run still 480 240
-run edge 192 192
-run changed 420 48 --threads
+run still 480 240 1
+run edge 192 192 1
+run wide 200 200 1
+run wide 200 200 2
+run over 360 48 1
+run over 360 48 2
+run thin 100 100 1
+run thin 100 100 2
+run changed 480 48 1 --threads
+run changed 480 48 2 --threads
 
 [ "$status" -eq 0 ] && echo "$name: PASS" || echo "$name: FAIL"
 exit "$status"

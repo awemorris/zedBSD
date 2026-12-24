@@ -366,20 +366,23 @@ kwl_power_dialog_draw(
 	int hover;
 	int choice;
 	int lit;
+	unsigned kept;
 
 	/* Only while it shows. */
 	dialog = &server->power_dialog;
 	if (!dialog->open)
 		return;
 
-	/* The desktop darkened, as far as the dialog has opened. */
+	/* The desktop darkened, as far as the dialog has opened: black in the dark appearance too. */
 	progress = power_progress(server);
 	server->layer_on = 0;
 	dark[0] = 0.0f;
 	dark[1] = 0.0f;
 	dark[2] = 0.0f;
 	dark[3] = POWER_DARK * progress;
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, dark);
+	kwl_accent_done(server, kept);
 
 	/* The card's frosted glass in the middle. */
 	kwl_power_layout((int32_t)server->width, (int32_t)server->height, &layout);

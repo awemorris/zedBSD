@@ -16,6 +16,7 @@
 
 #include "h264sw-recon.h"
 #include "h264sw-context.h"
+#include "h264sw-dsp.h"
 #include "h264sw-interp.h"
 #include "h264sw-intra.h"
 #include "h264sw-recon-private.h"
@@ -51,8 +52,8 @@ static void recon_samples_intra16x16(const struct h264sw_picture_ctx *picture, c
 static void recon_samples_intra_chroma(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
 static void recon_samples_chroma_residual(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job, int intra);
 static void recon_samples_luma_residual(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
-static void recon_samples_inter(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
-static void recon_samples_block(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job, const struct h264sw_mb *mb, unsigned x, unsigned y, unsigned size);
+static void recon_samples_inter(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
+static void recon_samples_block(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job, const struct h264sw_mb *mb, unsigned x, unsigned y, unsigned size);
 
 /*
  * Reconstructs the samples of a prepared macroblock.
@@ -65,6 +66,13 @@ h264sw_recon_samples(
 	const struct h264sw_picture_ctx *picture,
 	const struct h264sw_mb_job *job)
 {
+	const struct h264sw_dsp *dsp;
+
+	/* Takes the table of sample operations the decoder was made with, or the fastest one. */
+	dsp = picture->dsp;
+	if (dsp == NULL)
+		dsp = h264sw_dsp_best();
+
 	/* Writes the samples the way the macroblock's kind says. */
 	switch (job->kind) {
 	case H264SW_MB_I_PCM:
@@ -84,7 +92,7 @@ h264sw_recon_samples(
 		break;
 	default:
 		/* Every other kind the preparation accepts is an inter kind. */
-		recon_samples_inter(picture, job);
+		recon_samples_inter(dsp, picture, job);
 		break;
 	}
 }
@@ -540,6 +548,7 @@ recon_samples_luma_residual(
 /* Reconstructs an inter macroblock: the prediction of each block the work was cut in, then the residual (8.4.2, 8.5). */
 static void
 recon_samples_inter(
+	const struct h264sw_dsp *dsp,
 	const struct h264sw_picture_ctx *picture,
 	const struct h264sw_mb_job *job)
 {
@@ -554,20 +563,20 @@ recon_samples_inter(
 
 	/* A macroblock that moves as one is predicted as one 16x16 block. */
 	if ((job->layout & H264SW_JOB_WHOLE) != 0U) {
-		recon_samples_block(picture, job, mb, 0U, 0U, 16U);
+		recon_samples_block(dsp, picture, job, mb, 0U, 0U, 16U);
 	} else {
 		/* Otherwise each quadrant that moves as one is predicted as one block, and the others block by block. */
 		for (quadrant = 0; quadrant < 4U; quadrant++) {
 			x = 8U * (quadrant % 2U);
 			y = 8U * (quadrant / 2U);
 			if ((job->layout & (1U << quadrant)) != 0U) {
-				recon_samples_block(picture, job, mb, x, y, 8U);
+				recon_samples_block(dsp, picture, job, mb, x, y, 8U);
 				continue;
 			}
 
 			/* Predicts the quadrant block by block when its blocks move differently. */
 			for (part = 0; part < 4U; part++)
-				recon_samples_block(picture, job, mb, x + 4U * (part % 2U), y + 4U * (part / 2U), 4U);
+				recon_samples_block(dsp, picture, job, mb, x + 4U * (part % 2U), y + 4U * (part / 2U), 4U);
 		}
 	}
 
@@ -591,6 +600,7 @@ recon_samples_inter(
  */
 static void
 recon_samples_block(
+	const struct h264sw_dsp *dsp,
 	const struct h264sw_picture_ctx *picture,
 	const struct h264sw_mb_job *job,
 	const struct h264sw_mb *mb,
@@ -671,7 +681,7 @@ recon_samples_block(
 			out = dst[0];
 			out_stride = frame->stride[0];
 		}
-		h264sw_interp_luma(ref->plane[0], ref->stride[0], ref->width, ref->height, plane_x, plane_y, (unsigned)(mv_x - 4 * whole_x), (unsigned)(mv_y - 4 * whole_y), size, size, out, out_stride);
+		h264sw_interp_luma_with(dsp, ref->plane[0], ref->stride[0], ref->width, ref->height, plane_x, plane_y, (unsigned)(mv_x - 4 * whole_x), (unsigned)(mv_y - 4 * whole_y), size, size, out, out_stride);
 		prediction[list] = luma[list];
 
 		/* The chroma vector of a frame is the luma vector in eighth chroma samples (8.4.1.4); splits it likewise (8-227 to 8-230). */
@@ -689,14 +699,14 @@ recon_samples_block(
 				out = dst[1U + component];
 				out_stride = frame->stride[1U + component];
 			}
-			h264sw_interp_chroma(ref->plane[1U + component], ref->stride[1U + component], ref->width / 2U, ref->height / 2U, plane_x, plane_y, (unsigned)(mv_x - 8 * whole_x), (unsigned)(mv_y - 8 * whole_y), chroma_size, chroma_size, out, out_stride);
+			h264sw_interp_chroma_with(dsp, ref->plane[1U + component], ref->stride[1U + component], ref->width / 2U, ref->height / 2U, plane_x, plane_y, (unsigned)(mv_x - 8 * whole_x), (unsigned)(mv_y - 8 * whole_y), chroma_size, chroma_size, out, out_stride);
 		}
 	}
 
 	/* Weights the luma predictions into the frame (8.4.2.3), unless they went there already. */
 	if (direct[0] == 0) {
 		factors = &job->weights[quadrant][0];
-		h264sw_weights_apply(factors, prediction[0], prediction[1], size, size, size, dst[0], frame->stride[0]);
+		h264sw_weights_apply_with(dsp, factors, prediction[0], prediction[1], size, size, size, dst[0], frame->stride[0]);
 	}
 
 	/* Weights the Cb and Cr predictions likewise with the chroma factors. */
@@ -710,6 +720,6 @@ recon_samples_block(
 			prediction[0] = chroma[0][component];
 		if (job->ref[quadrant][1] != NULL)
 			prediction[1] = chroma[1][component];
-		h264sw_weights_apply(factors, prediction[0], prediction[1], chroma_size, chroma_size, chroma_size, dst[1U + component], frame->stride[1U + component]);
+		h264sw_weights_apply_with(dsp, factors, prediction[0], prediction[1], chroma_size, chroma_size, chroma_size, dst[1U + component], frame->stride[1U + component]);
 	}
 }

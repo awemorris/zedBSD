@@ -32,6 +32,18 @@
 /* How many end-of-file characters ignoreeof lets pass before exiting. */
 #define IGNOREEOF_LIMIT 10
 
+/* The number of locale categories, each with an LC_ variable of its own. */
+#define LOCALE_CATEGORY_COUNT 6
+
+/*
+ * One locale category and the shell variable that selects it when LC_ALL
+ * does not.
+ */
+struct locale_variable {
+	const char *name;
+	int category;
+};
+
 /* The environment the shell was started with, read once at startup. */
 extern char **environ;
 
@@ -57,6 +69,22 @@ const char *sh_arg0 = "sh";
  */
 static int default_prompt;
 
+/*
+ * The categories the shell sets again when a locale variable changes.
+ *
+ * It is constant; main registers a hook for each name and locale_changed
+ * walks it.
+ */
+static const struct locale_variable locale_variables[LOCALE_CATEGORY_COUNT] = {
+	{"LC_CTYPE", LC_CTYPE},
+	{"LC_COLLATE", LC_COLLATE},
+	{"LC_MESSAGES", LC_MESSAGES},
+	{"LC_MONETARY", LC_MONETARY},
+	{"LC_NUMERIC", LC_NUMERIC},
+	{"LC_TIME", LC_TIME},
+};
+
+static void locale_changed(const char *name);
 static int scan_startup_options(int argc, char **argv, int *login);
 static int run_interactive(void);
 static void run_profile(const char *path);
@@ -86,7 +114,11 @@ main(
 	int error_terminal;
 	int job_control;
 
-	/* The locale: the test builtin and set order strings by its collating sequence. */
+	/*
+	 * The locale of the environment: patterns and ${#name} count its
+	 * characters, and the test builtin and set order strings by its
+	 * collating sequence.
+	 */
 	(void)setlocale(LC_ALL, "");
 
 	/* The shell's identity, the signals it was given, and its variables. */
@@ -96,6 +128,18 @@ main(
 	sh_var_hook("PATH", sh_path_changed);
 	sh_var_hook("OPTIND", sh_getopts_reset);
 	sh_var_hook("HISTSIZE", sh_history_size_changed);
+
+	/*
+	 * A later change of a locale variable sets the shell's locale again.
+	 * vars.c must have room for every hook here: one past its limit is
+	 * dropped without a word.
+	 */
+	sh_var_hook("LANG", locale_changed);
+	sh_var_hook("LC_ALL", locale_changed);
+	for (index = 0; index < LOCALE_CATEGORY_COUNT; index++)
+		sh_var_hook(locale_variables[index].name, locale_changed);
+
+	/* $0 is the name the shell was run by until an operand names another. */
 	if (argc > 0 && argv[0] != NULL)
 		sh_arg0 = argv[0];
 
@@ -592,4 +636,53 @@ prompt_directory(
 
 	/* The home directory becomes ~, and what is under it follows. */
 	snprintf(text, size, "~%s", cwd + length);
+}
+
+/*
+ * Sets the shell's locale again after LANG or one of the LC_ variables
+ * changed.
+ *
+ * The values are the shell's variables, not the environment it was started
+ * with, so setlocale with an empty name is not used and each category is
+ * selected here in the order and with the default libc uses for an empty name
+ * (XBD 8.2): LC_ALL, the category's variable, LANG, then C.UTF-8, which libc
+ * names too.  One name libc cannot select leaves the whole shell in the POSIX
+ * locale, as it does at startup.  The words of commands are read byte by byte,
+ * so this does not change how later commands are read (XCU 2.5.3, LC_CTYPE).
+ */
+static void
+locale_changed(
+	const char *name)
+{
+	const char *all;
+	const char *lang;
+	const char *value;
+	const char *selected;
+	int index;
+
+	/* The hook is shared by every locale variable, so all are read again. */
+	(void)name;
+
+	/* Reads the two variables that apply to every category. */
+	all = sh_var_get("LC_ALL");
+	lang = sh_var_get("LANG");
+
+	/* Selects the locale of each category. */
+	for (index = 0; index < LOCALE_CATEGORY_COUNT; index++) {
+		/* The first of the variables with a value names it. */
+		value = all;
+		if (value == NULL || value[0] == '\0')
+			value = sh_var_get(locale_variables[index].name);
+		if (value == NULL || value[0] == '\0')
+			value = lang;
+		if (value == NULL || value[0] == '\0')
+			value = "C.UTF-8";
+
+		/* Sets the category, and gives up on all of them when it cannot. */
+		selected = setlocale(locale_variables[index].category, value);
+		if (selected == NULL) {
+			(void)setlocale(LC_ALL, "C");
+			return;
+		}
+	}
 }

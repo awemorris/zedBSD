@@ -906,6 +906,7 @@ kwl_admin_ask_draw(
 	float ink[4];
 	float soft[4];
 	float progress;
+	unsigned kept;
 	float opacity;
 	int armed;
 	int hover;
@@ -936,13 +937,15 @@ kwl_admin_ask_draw(
 	server->draw_section = KWL_SECTION_OTHER;
 	kwl_backdrop_reset(server);
 
-	/* The whole screen darkened, as far as the dialog has opened. */
+	/* The whole screen darkened, as far as the dialog has opened: black in the dark appearance too. */
 	progress = admin_progress();
 	dark[0] = 0.0f;
 	dark[1] = 0.0f;
 	dark[2] = 0.0f;
 	dark[3] = ADMIN_DARK * progress;
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, dark);
+	kwl_accent_done(server, kept);
 
 	/* The card's frosted glass in the middle. */
 	admin_card(server, card);
@@ -1042,6 +1045,7 @@ kwl_admin_ask_draw_head(
 	struct kwl_list *command)
 {
 	float dark[4];
+	unsigned kept;
 
 	/* Only while it shows over the desktop, in a head's pass. */
 	if (!admin_state.view.open)
@@ -1051,12 +1055,14 @@ kwl_admin_ask_draw_head(
 	if (server->view_width == 0U)
 		return;
 
-	/* The head's whole part of the plane, as dark as the output. */
+	/* The head's whole part of the plane, as dark as the output, in either appearance. */
 	dark[0] = 0.0f;
 	dark[1] = 0.0f;
 	dark[2] = 0.0f;
 	dark[3] = ADMIN_DARK * admin_progress();
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, (float)server->view_x, (float)server->view_y, (float)server->view_width, (float)server->view_height, 0.0f, dark);
+	kwl_accent_done(server, kept);
 }
 
 /*

@@ -14,10 +14,13 @@
 #include <dirent.h>
 #include <errno.h>
 #include <langinfo.h>
+#include <limits.h>
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "include/libc/locale-format.h"
 
@@ -45,6 +48,8 @@ static const char *const category_names[] = {
 };
 
 static int locale_list(void);
+static int has_locale_data(const char *directory, const char *name, int plain_files);
+static int is_readable_file(const char *path);
 static void print_environment(void);
 static const char *environment_value(const char *name);
 static void print_word(const char *value);
@@ -205,20 +210,26 @@ locale_list(
 	size_t index;
 	DIR *directory;
 	struct dirent *entry;
+	int plain_files;
+	int holds;
 
 	/*
-	 * A locale shows as an entry of the directory in either of the shapes
-	 * the library finds: a directory named for the locale (holding
-	 * locale.zloc), or a file named for it.  Each entry is listed by name.
+	 * A locale shows as an entry of the directory that holds its data: a
+	 * directory named for the locale with locale.zloc in it, or, in a
+	 * directory LOCPATH names, a file named for it, as the library finds
+	 * them.
 	 */
 	path = getenv("LOCPATH");
 	names = NULL;
 	count = 0;
 	capacity = 0;
 
-	/* Handles a failed strchr operation. */
-	if (path == NULL || strchr(path, ':') != NULL)
+	/* Only a LOCPATH that names one directory is listed, plain files too. */
+	plain_files = 1;
+	if (path == NULL || strchr(path, ':') != NULL) {
 		path = "/usr/share/locale";
+		plain_files = 0;
+	}
 	directory = opendir(path);
 
 	/* Handles the directory availability. */
@@ -227,6 +238,11 @@ locale_list(
 		while ((entry = readdir(directory)) != NULL) {
 			/* Handles the entry condition. */
 			if (entry->d_name[0] == '.')
+				continue;
+
+			/* Lists only an entry that holds the data of a locale. */
+			holds = has_locale_data(path, entry->d_name, plain_files);
+			if (!holds)
 				continue;
 
 			/* Checks the remaining item count. */
@@ -257,7 +273,10 @@ locale_list(
 	/* Process each remaining element. */
 	for (index = 0; index < sizeof(builtins) / sizeof(builtins[0]); index++)
 		puts(builtins[index]);
-	qsort(names, count, sizeof(*names), name_compare);
+
+	/* With no name there is no array to sort. */
+	if (count > 0)
+		qsort(names, count, sizeof(*names), name_compare);
 
 	/* Process each remaining element. */
 	for (index = 0; index < count; index++) {
@@ -285,6 +304,70 @@ failed:
 	fprintf(stderr, "locale: %s\n", strerror(errno));
 
 	/* Reports operation failure. */
+	return 1;
+}
+
+/*
+ * Tells whether an entry of a locale directory holds the data of a locale:
+ * the file directory/name/locale.zloc or, when plain files count, the file
+ * directory/name itself.
+ */
+static int
+has_locale_data(
+	const char *directory,
+	const char *name,
+	int plain_files)
+{
+	char file[PATH_MAX + 1];
+	int length;
+	int readable;
+
+	/* Looks for the record in the directory of the locale. */
+	length = snprintf(file, sizeof(file), "%s/%s/locale.zloc", directory, name);
+	if (length >= 0 && (size_t)length < sizeof(file)) {
+		readable = is_readable_file(file);
+		if (readable)
+			return 1;
+	}
+
+	/* The standard place holds no plain files. */
+	if (!plain_files)
+		return 0;
+
+	/* Looks for the older form, the compiled file itself. */
+	length = snprintf(file, sizeof(file), "%s/%s", directory, name);
+	if (length < 0 || (size_t)length >= sizeof(file))
+		return 0;
+	readable = is_readable_file(file);
+
+	/* Succeeded: whether the file is there to be read. */
+	return readable;
+}
+
+/*
+ * Tells whether path names a regular file the caller may read.  A symbolic
+ * link does not count, as the library does not open a record through one.
+ */
+static int
+is_readable_file(
+	const char *path)
+{
+	struct stat status;
+	int result;
+
+	/* Refuses anything but a regular file. */
+	result = lstat(path, &status);
+	if (result != 0)
+		return 0;
+	if (!S_ISREG(status.st_mode))
+		return 0;
+
+	/* Refuses a file without read permission. */
+	result = access(path, R_OK);
+	if (result != 0)
+		return 0;
+
+	/* Succeeded: the file can be read. */
 	return 1;
 }
 

@@ -6,10 +6,11 @@
  */
 
 /*
- * Web font files: a WOFF 1.0 file unpacked into the sfnt (TrueType) file it
- * wraps, each table inflated with libz, a WOFF 2.0 file turned into its sfnt
- * by libwoff, or a TrueType file taken as it is.  Fonts with CFF outlines
- * ("OTTO") are not read.
+ * Web font files: a WOFF 1.0 file unpacked into the sfnt (TrueType or
+ * OpenType) file it wraps, each table inflated with libz, a WOFF 2.0 file turned
+ * into its sfnt by libwoff, or a TrueType or OpenType ("OTTO", CFF outlines)
+ * file taken as it is.  libtruetype refuses what it does not read (CFF2
+ * outlines) when the face is opened.
  */
 
 #include "text/text.h"
@@ -38,8 +39,9 @@ static int woff_unpack2(const unsigned char *bytes, size_t length, struct wb_buf
 
 /*
  * Turns a font file's bytes into an sfnt file the text system opens: a
- * WOFF or WOFF 2.0 file unpacked, a TrueType file copied.  Returns ENOTSUP
- * for the formats this pass does not read and EINVAL for a damaged file.
+ * WOFF or WOFF 2.0 file unpacked, a TrueType or OpenType file copied.
+ * Returns ENOTSUP for the formats this pass does not read and EINVAL for a
+ * damaged file.
  */
 int
 text_font_file(
@@ -67,13 +69,13 @@ text_font_file(
 		return error;
 	}
 
-	/* A TrueType file (version 1.0, or Apple's "true") is taken as it is. */
-	if (signature == 0x00010000U || signature == 0x74727565U) {
+	/* A TrueType file (version 1.0, or Apple's "true") or an OpenType one of CFF outlines ("OTTO") is taken as it is. */
+	if (signature == 0x00010000U || signature == 0x74727565U || signature == 0x4f54544fU) {
 		error = wb_buffer_append(sfnt, bytes, length);
 		return error;
 	}
 
-	/* CFF outlines and anything else are not read. */
+	/* Anything else is not read. */
 	return ENOTSUP;
 }
 
@@ -169,8 +171,8 @@ woff_unpack(
 	if (count == 0 || length < WOFF_HEADER + count * WOFF_ENTRY)
 		return EINVAL;
 
-	/* Only TrueType outlines are read in this pass. */
-	if (flavor != 0x00010000U && flavor != 0x74727565U)
+	/* Only TrueType and CFF outlines are read. */
+	if (flavor != 0x00010000U && flavor != 0x74727565U && flavor != 0x4f54544fU)
 		return ENOTSUP;
 
 	/* The sfnt's size: its header, records, and every table padded to four bytes. */

@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include <link.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The most objects one run opens. */
@@ -29,6 +30,8 @@ static unsigned peer_handle_count;
 
 void hook(const char *name);
 static void peer_command(const char *command);
+static int peer_move_library(const char *command);
+static int peer_rename(const char *from, const char *to);
 static int peer_open_flags(char command);
 static int peer_list(struct dl_phdr_info *info, size_t size, void *directory);
 static void peer_get(void *handle);
@@ -99,6 +102,7 @@ peer_command(
 	unsigned number;
 	int flags;
 	int closed;
+	const char *message;
 
 	/*
 	 * The commands without an argument.  At the start of the program the order
@@ -118,6 +122,17 @@ peer_command(
 	}
 	if (strcmp(command, "p") == 0) {
 		peer_foo(dlopen(NULL, RTLD_NOW));
+		return;
+	}
+
+	/* Changes which file a library's name names. */
+	if (peer_move_library(command))
+		return;
+
+	/* What dlerror() reports, or "-" when nothing failed. */
+	if (strcmp(command, "e") == 0) {
+		message = dlerror();
+		printf("%s", message == NULL ? "-" : message);
 		return;
 	}
 
@@ -148,6 +163,75 @@ peer_command(
 	} else {
 		printf("bad-command");
 	}
+}
+
+/*
+ * Carries out hide, show, swap or unswap on the names of lib1.so in the
+ * directory of the libraries, and writes its word.  Returns 0 when the command
+ * is none of these.
+ */
+static int
+peer_move_library(
+	const char *command)
+{
+	int failed;
+
+	/* Each command moves fixed names, and can be taken back. */
+	if (strcmp(command, "hide") == 0) {
+		failed = peer_rename("/lib1.so", "/lib1.so.old");
+	} else if (strcmp(command, "show") == 0) {
+		failed = peer_rename("/lib1.so.old", "/lib1.so");
+	} else if (strcmp(command, "swap") == 0) {
+		failed = peer_rename("/lib1.so", "/lib1.so.old");
+		failed |= peer_rename("/lib1.so.new", "/lib1.so");
+	} else if (strcmp(command, "unswap") == 0) {
+		failed = peer_rename("/lib1.so", "/lib1.so.new");
+		failed |= peer_rename("/lib1.so.old", "/lib1.so");
+	} else {
+		return 0;
+	}
+
+	/* Says whether every rename worked. */
+	printf("%s", failed ? "failed" : "done");
+
+	/* The command was one of these. */
+	return 1;
+}
+
+/*
+ * Renames one name of the directory of LD_LIBRARY_PATH to another, each given
+ * with its leading slash.  Returns 0, or 1 when that did not work.
+ */
+static int
+peer_rename(
+	const char *from,
+	const char *to)
+{
+	const char *directory;
+	char from_path[4096];
+	char to_path[4096];
+	int length;
+	int result;
+
+	/* The libraries lie in the directory the loader searches. */
+	directory = getenv("LD_LIBRARY_PATH");
+	if (directory == NULL)
+		return 1;
+
+	/* The two paths, neither cut short. */
+	length = snprintf(from_path, sizeof(from_path), "%s%s", directory, from);
+	if (length < 0 || (size_t)length >= sizeof(from_path))
+		return 1;
+	length = snprintf(to_path, sizeof(to_path), "%s%s", directory, to);
+	if (length < 0 || (size_t)length >= sizeof(to_path))
+		return 1;
+
+	result = rename(from_path, to_path);
+	if (result != 0)
+		return 1;
+
+	/* Succeeded: the file is known by the new name. */
+	return 0;
 }
 
 /* Gives the flags of dlopen() that a command asks for, or 0 when it opens nothing. */

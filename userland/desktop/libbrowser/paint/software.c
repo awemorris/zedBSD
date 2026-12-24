@@ -20,6 +20,7 @@
  */
 
 #include "paint/paint.h"
+#include "canvas/canvas-log.h"
 #include "vector/vec-rrect.h"
 
 #include <errno.h>
@@ -110,6 +111,7 @@ static void software_shadow_columns(const struct software_shadow *shadow, int fi
 static void software_shadow_row(const struct software_shadow *shadow, float py, struct software_shadow_row *row);
 static float software_shadow_cover(const struct software_shadow *shadow, const struct software_shadow_row *row, const struct software_shadow_column *column, float px);
 static int software_text(struct paint_bitmap *bitmap, struct text_system *text, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static int software_glyph_pixel(const struct paint_item *item, const struct text_glyph *glyph, size_t at, float *coverage, uint32_t *color);
 static void software_image(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image_run(struct paint_bitmap *bitmap, int y, int from, int to, const uint32_t *texels, uint32_t fade);
 static void software_texel_axis(float place, int size, struct software_texel_axis *axis);
@@ -120,6 +122,7 @@ static size_t software_group_end(const struct paint_list *list, size_t start, si
 static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, struct software_memo *memo, const struct paint_clip *base);
 static void software_group_split(const struct paint_bitmap *dark, const struct paint_bitmap *light, int first_x, int first_y, int width, int height, float *pixels, float *alpha);
 static int software_group_single(const struct paint_list *list, size_t start, size_t end, uint32_t *color);
+static int software_group_front(const struct paint_list *fronts, struct text_system *text, const struct paint_scroll *scroll, struct paint_video_state *video, int width, int height, float *colors);
 static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, int *first_x, int *first_y, int *width, int *height, float **colors, float **coverage, int *flat);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
 static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
@@ -1454,7 +1457,7 @@ software_group_single(
 		return 0;
 	for (index = start + 1; index < end; index++) {
 		item = wb_vector_at(&list->items, index);
-		if (item->kind != PAINT_TEXT || item->image != NULL)
+		if (item->kind != PAINT_TEXT || item->image != NULL || item->colored)
 			return 0;
 		if (index == start + 1)
 			*color = item->color;
@@ -1480,6 +1483,75 @@ software_mask_end(
 			break;
 	}
 	return index;
+}
+
+/*
+ * Paints the pictures of a group's mask that are painted over it onto the group's colors (a width by a height pixels):
+ * where they cover a pixel, its color is theirs by their alpha.  The group's alpha stays as it is.
+ */
+static int
+software_group_front(
+	const struct paint_list *fronts,
+	struct text_system *text,
+	const struct paint_scroll *scroll,
+	struct paint_video_state *video,
+	int width,
+	int height,
+	float *colors)
+{
+	struct paint_bitmap dark;
+	struct paint_bitmap light;
+	float *pixels;
+	float *share;
+	size_t count;
+	size_t index;
+	size_t at;
+	int channel;
+	int error;
+
+	/* A group with nothing painted over it is left as it is. */
+	if (fronts->items.count == 0)
+		return 0;
+
+	/* The pictures drawn over black and over white, and the color and alpha that come of it. */
+	error = paint_bitmap_create(&dark, width, height);
+	if (error != 0)
+		return error;
+	error = paint_bitmap_create(&light, width, height);
+	if (error != 0) {
+		paint_bitmap_release(&dark);
+		return error;
+	}
+	count = (size_t)width * (size_t)height;
+	pixels = malloc(count * 3U * sizeof(float));
+	share = malloc(count * sizeof(float));
+	if (pixels == NULL || share == NULL)
+		error = ENOMEM;
+	if (error == 0) {
+		for (index = 0; index < count; index++)
+			light.pixels[index] = 0x00ffffffU;
+		error = software_items(fronts, text, 0, fronts->items.count, scroll, &dark, video, NULL, NULL);
+	}
+	if (error == 0)
+		error = software_items(fronts, text, 0, fronts->items.count, scroll, &light, video, NULL, NULL);
+
+	/* Each pixel's color: theirs by their alpha, the group's by the rest. */
+	if (error == 0) {
+		software_group_split(&dark, &light, 0, 0, width, height, pixels, share);
+		for (index = 0; index < count; index++) {
+			for (channel = 0; channel < 3; channel++) {
+				at = 3U * index + (size_t)channel;
+				colors[at] = pixels[at] * share[index] + colors[at] * (1.0f - share[index]);
+			}
+		}
+	}
+
+	/* The drawings go. */
+	free(pixels);
+	free(share);
+	paint_bitmap_release(&dark);
+	paint_bitmap_release(&light);
+	return error;
 }
 
 /*
@@ -1544,6 +1616,7 @@ software_group_colors(
 	struct software_memo memo;
 	struct paint_list shifted;
 	struct paint_list masks;
+	struct paint_list fronts;
 	struct paint_scroll moved;
 	struct paint_item grown;
 	struct paint_item item;
@@ -1639,6 +1712,8 @@ software_group_colors(
 	wb_vector_init(&shifted.items, sizeof(struct paint_item));
 	memset(&masks, 0, sizeof(masks));
 	wb_vector_init(&masks.items, sizeof(struct paint_item));
+	memset(&fronts, 0, sizeof(fronts));
+	wb_vector_init(&fronts.items, sizeof(struct paint_item));
 	mask_end = group->masked ? software_mask_end(list, start, end) : start + 1;
 	for (index = (int)start + 1; (size_t)index < end; index++) {
 		item = *(const struct paint_item *)wb_vector_at(&list->items, (size_t)index);
@@ -1646,11 +1721,18 @@ software_group_colors(
 		if (item.kind == PAINT_GROUP)
 			item.map_x -= shift_x;
 		if ((size_t)index < mask_end) {
-			item.masking = 0;
-			item.color |= 0x00ffffffU;
-			error = wb_vector_push(&masks.items, &item);
+			/* A picture painted over the group's colors is apart from its mask. */
+			if (item.masking == 2) {
+				item.masking = 0;
+				error = wb_vector_push(&fronts.items, &item);
+			} else {
+				item.masking = 0;
+				item.color |= 0x00ffffffU;
+				error = wb_vector_push(&masks.items, &item);
+			}
 			if (error != 0) {
 				wb_vector_release(&masks.items);
+				wb_vector_release(&fronts.items);
 				wb_vector_release(&shifted.items);
 				return error;
 			}
@@ -1663,6 +1745,7 @@ software_group_colors(
 		error = wb_vector_push(&shifted.items, &item);
 		if (error != 0) {
 			wb_vector_release(&masks.items);
+			wb_vector_release(&fronts.items);
 			wb_vector_release(&shifted.items);
 			return error;
 		}
@@ -1674,6 +1757,7 @@ software_group_colors(
 	error = paint_bitmap_create(&dark, source_width, source_height);
 	if (error != 0) {
 		wb_vector_release(&masks.items);
+		wb_vector_release(&fronts.items);
 		wb_vector_release(&shifted.items);
 		return error;
 	}
@@ -1683,6 +1767,7 @@ software_group_colors(
 	if (error != 0) {
 		paint_bitmap_release(&dark);
 		wb_vector_release(&masks.items);
+		wb_vector_release(&fronts.items);
 		wb_vector_release(&shifted.items);
 		return error;
 	}
@@ -1726,9 +1811,12 @@ software_group_colors(
 		software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
 		error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
 	}
+	if (error == 0 && group->masked && source_colors != NULL)
+		error = software_group_front(&fronts, text, &moved, &inner, source_width, source_height, source_colors);
 	if (error == 0 && group->masked)
 		error = software_group_mask(&masks, text, &moved, &inner, source_width, source_height, source_alpha);
 	wb_vector_release(&masks.items);
+	wb_vector_release(&fronts.items);
 	paint_bitmap_release(&dark);
 	if (!single)
 		paint_bitmap_release(&light);
@@ -1797,6 +1885,7 @@ software_group_turned(
 	struct software_memo memo;
 	struct paint_list shifted;
 	struct paint_list masks;
+	struct paint_list fronts;
 	struct paint_scroll still;
 	struct paint_video_state inner;
 	struct paint_bitmap dark;
@@ -1981,6 +2070,8 @@ software_group_turned(
 	wb_vector_init(&shifted.items, sizeof(struct paint_item));
 	memset(&masks, 0, sizeof(masks));
 	wb_vector_init(&masks.items, sizeof(struct paint_item));
+	memset(&fronts, 0, sizeof(fronts));
+	wb_vector_init(&fronts.items, sizeof(struct paint_item));
 	mask_end = group->masked ? software_mask_end(list, start, end) : start + 1;
 	for (index = (int)start + 1; (size_t)index < end; index++) {
 		item = *(const struct paint_item *)wb_vector_at(&list->items, (size_t)index);
@@ -1990,7 +2081,11 @@ software_group_turned(
 			item.map_x -= shift_x;
 			item.map_y -= shift_y;
 		}
-		if ((size_t)index < mask_end) {
+		if ((size_t)index < mask_end && item.masking == 2) {
+			/* A picture painted over the group's colors is apart from its mask. */
+			item.masking = 0;
+			error = wb_vector_push(&fronts.items, &item);
+		} else if ((size_t)index < mask_end) {
 			item.masking = 0;
 			item.color |= 0x00ffffffU;
 			error = wb_vector_push(&masks.items, &item);
@@ -1999,6 +2094,7 @@ software_group_turned(
 		}
 		if (error != 0) {
 			wb_vector_release(&masks.items);
+			wb_vector_release(&fronts.items);
 			wb_vector_release(&shifted.items);
 			return error;
 		}
@@ -2009,6 +2105,7 @@ software_group_turned(
 	error = paint_bitmap_create(&dark, source_width, source_height);
 	if (error != 0) {
 		wb_vector_release(&masks.items);
+		wb_vector_release(&fronts.items);
 		wb_vector_release(&shifted.items);
 		return error;
 	}
@@ -2016,6 +2113,7 @@ software_group_turned(
 	if (error != 0) {
 		paint_bitmap_release(&dark);
 		wb_vector_release(&masks.items);
+		wb_vector_release(&fronts.items);
 		wb_vector_release(&shifted.items);
 		return error;
 	}
@@ -2059,13 +2157,17 @@ software_group_turned(
 		paint_bitmap_release(&dark);
 		paint_bitmap_release(&light);
 		wb_vector_release(&masks.items);
+		wb_vector_release(&fronts.items);
 		return error;
 	}
 	software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
 	error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
 	if (error == 0 && group->masked)
+		error = software_group_front(&fronts, text, &still, &inner, source_width, source_height, source_colors);
+	if (error == 0 && group->masked)
 		error = software_group_mask(&masks, text, &still, &inner, source_width, source_height, source_alpha);
 	wb_vector_release(&masks.items);
+	wb_vector_release(&fronts.items);
 	paint_bitmap_release(&dark);
 	paint_bitmap_release(&light);
 	if (error != 0) {
@@ -3328,6 +3430,7 @@ software_image(
 	const struct paint_clip *clip)
 {
 	const struct img_bitmap *image;
+	struct img_bitmap shown;
 	const struct software_texel_axis *place;
 	struct software_texel_axis *columns;
 	struct software_texel_axis across;
@@ -3358,6 +3461,7 @@ software_image(
 	int first_y;
 	int last_y;
 	int direct;
+	int error;
 	int run_from;
 	int run_to;
 	int u;
@@ -3365,10 +3469,16 @@ software_image(
 	int x;
 	int y;
 
-	/* The stand-in of a video has no pixels to draw. */
+	/* The stand-in of a video has no pixels to draw; a canvas's record or frame is drawn into pixels first (one that cannot be draws nothing). */
 	image = item->image;
-	if (image->pixels == NULL)
+	if (!img_bitmap_drawn(image))
 		return;
+	if (image->record != NULL || image->drawn != NULL) {
+		error = canvas_shown(image, &shown);
+		if (error != 0)
+			return;
+		image = &shown;
+	}
 	fade = item->color >> 24;
 
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
@@ -3848,6 +3958,7 @@ software_text(
 	int pixel_x;
 	int pixel_y;
 	int turned;
+	int painted;
 	int u;
 	int v;
 	size_t index;
@@ -3946,14 +4057,15 @@ software_text(
 				if (pixel_x < clip->pixel_left || pixel_x >= clip->pixel_right ||
 				    pixel_y < clip->pixel_top || pixel_y >= clip->pixel_bottom)
 					continue;
-				coverage = (float)glyph.bitmap[(size_t)row * (size_t)glyph.width + (size_t)column] / 255.0f;
-				if (coverage > 0.0f && clip->round_count > 0)
+				painted = software_glyph_pixel(item, &glyph, (size_t)row * (size_t)glyph.width + (size_t)column, &coverage, &color);
+				if (!painted)
+					continue;
+				if (clip->round_count > 0)
 					coverage *= paint_clip_cover(clip, pixel_x, pixel_y);
 				if (coverage <= 0.0f)
 					continue;
 
-				/* The color, or the texel of the tiles under the pixel's centre (one before the first tile is the first's) faded by the item's alpha. */
-				color = item->color;
+				/* The texel of the tiles under the pixel's centre (one before the first tile is the first's) faded by the item's alpha, in place of the color. */
 				if (fill != NULL) {
 					u = (int)floorf(((float)pixel_x + 0.5f - fill_x) * scale_x);
 					v = (int)floorf(((float)pixel_y + 0.5f - fill_y) * scale_y);
@@ -3970,6 +4082,69 @@ software_text(
 
 	/* Succeeded: the run is drawn. */
 	return 0;
+}
+
+/*
+ * Gives the color and the coverage that one pixel of a glyph's bitmap (the
+ * at-th, rows of the glyph's width) paints with: the item's color by the
+ * pixel's coverage, or, for a colour glyph the item draws in its own colours,
+ * the pixel's color with the item's alpha.  Reports 0 when the pixel paints
+ * nothing.
+ */
+static int
+software_glyph_pixel(
+	const struct paint_item *item,
+	const struct text_glyph *glyph,
+	size_t at,
+	float *coverage,
+	uint32_t *color)
+{
+	uint32_t pixel;
+	uint32_t share;
+	uint32_t alpha;
+	uint32_t red;
+	uint32_t green;
+	uint32_t blue;
+
+	/* A coverage glyph takes the item's color. */
+	*color = item->color;
+	if (!glyph->colored) {
+		*coverage = (float)glyph->bitmap[at] / 255.0f;
+		if (*coverage <= 0.0f)
+			return 0;
+
+		/* Succeeded: the glyph covers the pixel. */
+		return 1;
+	}
+
+	/* A colour glyph's pixel; a transparent one paints nothing. */
+	pixel = ((const uint32_t *)(const void *)glyph->bitmap)[at];
+	share = pixel >> 24;
+	if (share == 0U)
+		return 0;
+
+	/* As a shadow or a fill, the pixel's alpha is its coverage in the item's color. */
+	if (!item->colored) {
+		*coverage = (float)share / 255.0f;
+		return 1;
+	}
+
+	/* In its own colours: the premultiplied channels taken back to straight ones, rounded, at the item's alpha. */
+	red = ((((pixel >> 16) & 0xffU) * 255U) + share / 2U) / share;
+	green = ((((pixel >> 8) & 0xffU) * 255U) + share / 2U) / share;
+	blue = (((pixel & 0xffU) * 255U) + share / 2U) / share;
+	if (red > 255U)
+		red = 255U;
+	if (green > 255U)
+		green = 255U;
+	if (blue > 255U)
+		blue = 255U;
+	alpha = (share * (item->color >> 24) + 127U) / 255U;
+
+	/* Succeeded: the pixel paints its own color over the whole pixel. */
+	*coverage = 1.0f;
+	*color = (alpha << 24) | (red << 16) | (green << 8) | blue;
+	return 1;
 }
 
 /* Blends a color over one pixel by a coverage, with the color's own alpha. */

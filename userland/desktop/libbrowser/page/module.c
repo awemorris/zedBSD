@@ -1010,10 +1010,12 @@ module_run_root(
 	struct page_module_ahead *ahead;
 	struct js_syntax_error syntax;
 	struct bind_window *window;
+	const char *event_type;
 	size_t index;
 	int saved;
 	int canceled;
 	int blank;
+	int own;
 	int status;
 
 	status = module_graph_ensure(m);
@@ -1052,26 +1054,35 @@ module_run_root(
 		ahead = module_ahead_find(m, url);
 		status = module_ahead_wait(m, &ahead, 1);
 	}
+
+	/* document.write is ignored in every module script, an inline one too, and in the microtasks it leaves; not in its load event. */
+	own = window == m->page->window;
+	if (own)
+		m->page->ignore_writes++;
+	window->ignore_writes++;
 	if (status == 0)
 		status = blank ? ENOENT : js_module_graph_run(m->graph, url, &syntax);
 	module_ahead_leave(m);
 	m->loading_trusted = saved;
-	if (status == ENOMEM) {
-		m->busy--;
-		return status;
-	}
-	if (status != 0 && !blank)
+	if (status != 0 && status != ENOMEM && !blank)
 		module_report(m, url, status, &syntax);
+	event_type = status == 0 || status == VM_THROWN ? "load" : "error";
 
-	/* A script with a src hears load when its graph fetched (even if it threw), else error. */
-	if (element != NULL) {
-		status = bind_fire_event(window, &element->node, status == 0 || status == VM_THROWN ? "load" : "error", 0, &canceled);
-		if (status == ENOMEM) {
-			m->busy--;
-			return status;
-		}
+	/* The microtasks run before the script's element hears of it. */
+	if (status != ENOMEM)
+		status = bind_checkpoint(window);
+	window->ignore_writes--;
+	if (own)
+		m->page->ignore_writes--;
+
+	/* A script with a src hears load when its graph fetched (even if it threw), else error; one that took its own frame away has no window to hear it. */
+	if (status == 0 && element != NULL && !window->detached) {
+		status = bind_fire_event(window, &element->node, event_type, 0, &canceled);
+		if (status != ENOMEM)
+			status = bind_checkpoint(window);
 	}
-	status = bind_checkpoint(window);
+
+	/* The graph may go with its frame from here on. */
 	m->busy--;
 	return status;
 }
@@ -2010,49 +2021,26 @@ module_ascii_equal(
 	return *text == '\0' && *lower == '\0';
 }
 
-/* Recognizes the JavaScript MIME essence, allowing ordinary parameters. */
+/* Tells whether a Content-Type (the last type of a list) is one a classic script may have: an empty or unreadable one is not. */
 static int
 module_javascript_mime(
 	const struct wb_buffer *type)
 {
-	static const char *const accepted[] = {
-		"text/javascript", "application/javascript",
-		"text/ecmascript", "application/ecmascript"
-	};
-	const unsigned char *bytes;
+	const char *mime;
 	size_t start;
 	size_t end;
-	size_t index;
-	size_t kind;
-	unsigned char unit;
 	int same;
+	int status;
 
-	bytes = type->data;
-	start = 0;
-	while (start < type->length && (bytes[start] == ' ' || bytes[start] == '\t'))
-		start++;
-	end = start;
-	while (end < type->length && bytes[end] != ';')
-		end++;
-	while (end > start && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t'))
-		end--;
-	for (kind = 0; kind < sizeof(accepted) / sizeof(accepted[0]); kind++) {
-		if (end - start != strlen(accepted[kind]))
-			continue;
-		same = 1;
-		for (index = 0; index < end - start; index++) {
-			unit = bytes[start + index];
-			if (unit >= 'A' && unit <= 'Z')
-				unit = (unsigned char)(unit + 0x20U);
-			if (unit != (unsigned char)accepted[kind][index]) {
-				same = 0;
-				break;
-			}
-		}
-		if (same)
-			return 1;
-	}
-	return 0;
+	/* The essence, without its parameters. */
+	mime = (const char *)type->data;
+	status = page_mime_essence(mime, type->length, &start, &end);
+	if (status != 0)
+		return 0;
+
+	/* The JavaScript types, whatever their case. */
+	same = page_script_mime_javascript(mime + start, end - start);
+	return same;
 }
 
 /* Reports a module failure without preventing the other scripts or load event. */

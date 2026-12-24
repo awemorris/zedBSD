@@ -58,7 +58,7 @@ ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -I"$out/inc" -I. -I$d/libbrowser -I$d/libtruetype \
     $d/libtruetype/face.c $d/libtruetype/cmap.c $d/libtruetype/outline.c $d/libtruetype/render.c \
     $d/libtruetype/glyph.c $d/libtruetype/design.c $d/libtruetype/contour.c $d/libtruetype/color.c \
-    $d/libtruetype/companion.c \
+    $d/libtruetype/companion.c $d/libtruetype/cff.c \
     $d/libbrowser/text/ligature.c $d/libbrowser/base/buffer.c $d/libbrowser/base/utf.c \
     $d/libbrowser/base/once.c $d/libbrowser/base/thread.c \
     tests/browser-ligature-bounds-host-test.c -lm -lpthread -o "$out/test" ||

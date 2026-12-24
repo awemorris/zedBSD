@@ -12,15 +12,35 @@ Standard C Library (libc)
 .fi
 .SH DESCRIPTION
 .B mlock
-marks the pages that contain the range of
+locks the pages that contain the range of
 .I len
 bytes at
 .I addr
-as locked.
-Every page of the range is brought into memory by taking a page fault, so
-a page of a file mapping is read.
+in memory.
+Every page of the range is brought in by taking a page fault (a page of a
+file mapping is read, a page on swap is read back), and a locked page is
+not written to swap.
+Pages that enter the range later, for example by copy on write after
+.BR fork (2),
+are locked as well.
+Locks do not nest: one
 .B munlock
-removes the mark and does not read any pages.
+of a page unlocks it, however many times it was locked.
+A lock in one process does not change the locks of another process or of
+another mapping of the same file.
+.PP
+Locks are removed by
+.B munlock
+and when the pages leave the address space: by
+.BR munmap (2),
+by a mapping made over them with
+.BR MAP_FIXED ,
+by a shrink of the data segment, by
+.BR execve (2)
+and when the process ends.
+A child made by
+.BR fork (2)
+does not inherit any lock, and its copy of locked memory is not protected.
 .PP
 .I addr
 need not be page aligned; it is rounded down to a page boundary and the
@@ -28,34 +48,91 @@ end of the range is rounded up.
 A
 .I len
 of 0 does nothing and succeeds.
-The whole range must be mapped and accessible: unmapped pages, guard pages
-and pages with the protection
-.B PROT_NONE
-are errors.
+Every page of the range must be mapped and must not be a guard page.
+.B mlock
+also refuses pages with the protection
+.BR PROT_NONE ;
+.B munlock
+accepts them.
+Of the main stack only the part already set aside for it, at its top, can
+be locked.
+Device mappings are always in memory and are not counted.
+.PP
+The pages locked by a process are limited by the
+.B RLIMIT_MEMLOCK
+resource limit (see
+.BR getrlimit (2)),
+and all locked memory of the system is limited to half of the memory that
+may be pinned.
+That system-wide limit counts what the superuser has locked too, and may
+count a page of a private file mapping twice.
+The superuser is held neither to
+.B RLIMIT_MEMLOCK
+nor to the system-wide half.
+Lowering
+.B RLIMIT_MEMLOCK
+keeps the locks already made; it only refuses new ones.
+.PP
+What is protected is what the program stores in a page after
+.B mlock
+has returned, for as long as the page stays locked.
+Not protected are data that was swapped out before the call, what remains
+in swap slots already freed, the copies made by
+.BR fork (2)
+(including a page only the child still holds after the parent stored to
+it), the write-back of a file mapping to its file, and copies the program
+makes elsewhere.
+.PP
+A page of a file mapping that has not been written to may still be dropped
+from the file cache while it is locked; the next access reads it again.
+For such pages
+.BR msync (2)
+with
+.B MS_INVALIDATE
+does not fail with
+.BR EBUSY .
 .SH RETURN VALUE
 On success, 0 is returned.
-On failure, \-1 is returned and
+On failure, \-1 is returned,
 .I errno
-is set.
+is set and the locks of the process are as they were before the call.
 .SH ERRORS
+.TP
+.B EAGAIN
+Some pages could not be locked: the system-wide limit of locked memory or
+the memory commitment limit was reached, memory ran short, a page could not
+be read from its device, or the process has too many separate locked
+ranges (only for
+.BR mlock ).
+.TP
+.B EINTR
+The thread is being ended by a signal (only for
+.BR mlock ).
 .TP
 .B EINVAL
 The process has no address space.
 .TP
 .B ENOMEM
-The range overflows or lies outside the user address range;
-or it contains an unmapped page, a guard page or a
-.B PROT_NONE
-page;
-or a page could not be read in by a page fault (only for
-.BR mlock );
-or a region of the range disappeared while it was processed.
+The range overflows or lies outside the user address range, or contains an
+unmapped page or a guard page.
+For
+.B mlock
+also: it contains a page with no access right, a page of the main stack
+below the part set aside, or a page that nothing backs (such as one past
+the end of a mapped file), or locking it would pass
+.BR RLIMIT_MEMLOCK .
+For
+.B munlock
+also: there is no memory for the record needed to split a locked range.
+.TP
+.B EPERM
+.B RLIMIT_MEMLOCK
+is 0 and the caller is not the superuser (only for
+.BR mlock ).
 .SH STANDARDS
 POSIX.1-2008.
-.SH NOTES
-There is no permission check and no limit such as
-.BR RLIMIT_MEMLOCK .
 .SH SEE ALSO
+.BR getrlimit (2),
 .BR mmap (2),
 .BR munmap (2),
 .BR mprotect (2),
