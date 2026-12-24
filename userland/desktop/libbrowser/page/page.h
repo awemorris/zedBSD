@@ -1358,6 +1358,11 @@ int page_load_html(struct page *page, const unsigned char *bytes, size_t length)
  * the caller releases what is left of it.  Returns 0, ENOMEM or EINVAL.
  */
 int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
+/*
+ * Whether a PDF is shown in the viewer here: the build lets it in
+ * (WB_PDF_ENTRY) and a helper can be started.  Found out once.
+ */
+int page_pdf_available(void);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
 void page_pdf_process(struct page *page);
 /*
@@ -2426,6 +2431,8 @@ struct page_document_choice {
 	enum dom_document_content content;
 	/* Whether it is shown as a document, rather than a file to save. */
 	int shown;
+	/* Whether it is a PDF the viewer shows (page_pdf_available), where shown is 0. */
+	int pdf;
 	/* The type decided, lowercase, with no parameter, cut when it is longer. */
 	char type[PAGE_DOCUMENT_TYPE_MAX];
 	/* The declared value it was read from, for its charset (in the caller's bytes; NULL when there is none). */

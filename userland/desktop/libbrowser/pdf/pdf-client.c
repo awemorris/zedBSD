@@ -827,6 +827,32 @@ wb_pdf_client_limits(
 }
 
 /*
+ * Reports whether a helper can be started here at all.
+ */
+int
+wb_pdf_client_available(
+	void)
+{
+	struct wb_pdf_limits limits;
+	int children;
+	int program;
+
+	/* A system that cannot isolate a child has no helper. */
+	children = wb_os_child_available();
+	if (!children)
+		return 0;
+
+	/* Its program has to be there to be started. */
+	wb_pdf_client_limits(&limits);
+	if (limits.helper == NULL)
+		return 0;
+	program = wb_os_child_program(limits.helper);
+
+	/* Reports whether it is. */
+	return program;
+}
+
+/*
  * Replaces the limits.
  */
 void

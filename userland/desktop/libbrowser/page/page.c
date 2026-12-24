@@ -17,12 +17,14 @@
 #include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "base/thread.h"
 #include "base/watch.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
+#include "pdf/pdf-client.h"
 #include "pdf/pdf-view.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
@@ -70,6 +72,10 @@ static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
 
 /* The number of the last display list any page painted (page->paint_generation), changed atomically: pages of several views paint on their own threads. */
 static uint64_t page_paint_next;
+
+/* Whether a PDF's reader can be started here (page_pdf_available), found once. */
+static struct wb_once page_pdf_once = WB_ONCE_INIT;
+static int page_pdf_found;
 
 /*
  * A work lent to the style thread with its arguments and what it gives
@@ -194,6 +200,7 @@ static void page_leave_heap(struct page *page);
 static void page_pdf_wake(void *context);
 static int page_pdf_seen(void *context, const struct dom_element *frame);
 static void page_pdf_timed(uint64_t began);
+static void page_pdf_look(void *argument);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
@@ -876,6 +883,24 @@ page_load_pdf(
 }
 
 /*
+ * Reports whether a PDF is shown in the viewer here.
+ */
+int
+page_pdf_available(
+	void)
+{
+	/* A build that does not let it in shows none. */
+	if (WB_PDF_ENTRY == 0)
+		return 0;
+
+	/* What the system has is looked at once. */
+	wb_once_run(&page_pdf_once, page_pdf_look, NULL);
+
+	/* Reports what was found. */
+	return page_pdf_found;
+}
+
+/*
  * Takes what the readers of the page's PDF documents answered.
  */
 void
@@ -971,6 +996,17 @@ page_pdf_seen(
 	/* What the top viewport shows of it. */
 	page_frame_seen(context, frame, edges, &any);
 	return any;
+}
+
+/* Finds out whether a PDF's reader can be started here (wb_once_run's call). */
+static void
+page_pdf_look(
+	void *argument)
+{
+	UNUSED_PARAMETER(argument);
+
+	/* The system and the helper's program. */
+	page_pdf_found = wb_pdf_client_available();
 }
 
 /* A reader's answer waits: the page's embedder is rung (called from the reader's thread). */

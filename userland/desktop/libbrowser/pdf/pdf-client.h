@@ -201,6 +201,12 @@ unsigned wb_pdf_client_collect(void);
 /* The limits in force. */
 void wb_pdf_client_limits(struct wb_pdf_limits *limits);
 
+/*
+ * Whether a helper can be started here at all: the system can start an
+ * isolated child, and the helper's program is there.  1 or 0.
+ */
+int wb_pdf_client_available(void);
+
 /* Replaces the limits (tests); helper's text is kept by the caller. */
 void wb_pdf_client_set_limits(const struct wb_pdf_limits *limits);
 

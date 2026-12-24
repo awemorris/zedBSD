@@ -102,6 +102,13 @@ struct wb_os_child_end {
 int wb_os_child_available(void);
 
 /*
+ * Reports whether there is a program at path that this process may run, for
+ * deciding before anything is started whether a child of it can be: 1 or 0
+ * (Windows: 0).
+ */
+int wb_os_child_program(const char *path);
+
+/*
  * Creates a file with no name, of size bytes, to share with a child: it is
  * gone when the last descriptor of it is closed.
  *
