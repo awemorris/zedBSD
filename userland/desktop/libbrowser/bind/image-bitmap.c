@@ -24,7 +24,8 @@
  *   Blob's), which is decoded.  When cropped is true the rectangle (sx, sy,
  *   sw, sh) of it is taken, a negative width or height naming the same
  *   rectangle; else all of it.  outWidth and outHeight are the size asked
- *   for, 0 for one not asked (the other side then keeps the ratio).
+ *   for, 0 for one not asked (the other side then keeps the ratio; a vector
+ *   picture with no natural size needs both asked).
  *   quality is 0 (pixelated) to 3 (high), and flip turns the picture upside
  *   down.  A picture that cannot be had throws InvalidStateError.
  *
@@ -54,6 +55,8 @@ struct image_bitmap_source {
 	int width;
 	int height;
 	int origin_clean;
+	/* A vector picture with no natural size, which is taken only at a size asked. */
+	int sizeless;
 };
 
 /* The rectangle of the source taken, the size asked for and how it is drawn. */
@@ -440,6 +443,12 @@ image_bitmap_native_make(
 	if (status != 0)
 		return status;
 
+	/* A vector picture with no natural size is taken only at a size asked (an element's, so nothing of its own to release). */
+	if (source.sizeless && (shape.out_width == 0.0 || shape.out_height == 0.0)) {
+		status = image_bitmap_refuse(realm, "The image source has no natural size.");
+		return status;
+	}
+
 	/* The rectangle of it, at the size asked. */
 	status = image_bitmap_render(realm, &source, &shape, &made);
 	img_bitmap_release(&source.own);
@@ -526,7 +535,7 @@ image_bitmap_read_source(
 
 	/* An element or an OffscreenCanvas. */
 	flags = 0;
-	status = bind_canvas_picture(realm, value, "'createImageBitmap' on 'Window'", &source->pixels, &flags, &source->width, &source->height);
+	status = bind_canvas_picture(realm, value, "'createImageBitmap' on 'Window'", &source->pixels, &flags, &source->width, &source->height, &source->sizeless);
 	if (status != 0)
 		return status;
 	if ((flags & BIND_PICTURE_TAINTED) != 0U)

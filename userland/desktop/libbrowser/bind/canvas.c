@@ -546,9 +546,11 @@ bind_canvas_is_picture(
 /*
  * Finds the picture createImageBitmap takes from an element or an
  * OffscreenCanvas, as drawImage would: *bitmap (NULL for a canvas with
- * nothing drawn on it, which is transparent), its size and whether it is of
- * another origin (*flags).  A picture that cannot be had (an image not loaded
- * or broken, a video with no frame, a canvas without area) throws
+ * nothing drawn on it, which is transparent), its size, whether it is of
+ * another origin (*flags) and whether it is a vector picture with no natural
+ * size (*sizeless), whose size is then the default one.  A picture that
+ * cannot be had (an image not loaded or broken or with a natural side of
+ * zero, a video with no frame, a canvas without area) throws
  * InvalidStateError, naming call; another value throws a TypeError.
  */
 int
@@ -559,7 +561,8 @@ bind_canvas_picture(
 	const struct img_bitmap **bitmap,
 	unsigned *flags,
 	int *width,
-	int *height)
+	int *height,
+	int *sizeless)
 {
 	struct canvas_picture_source source;
 	char message[200];
@@ -568,6 +571,7 @@ bind_canvas_picture(
 	int status;
 
 	/* The source; an ImageBitmap is its own picture and is not looked for here. */
+	*sizeless = 0;
 	known = canvas_picture_source_of(value, &source);
 	if (!known || source.image != NULL) {
 		snprintf(message, sizeof(message), "Failed to execute %s: The provided value is not an image source.", call);
@@ -592,6 +596,12 @@ bind_canvas_picture(
 		status = bind_throw_dom(realm, "InvalidStateError", message);
 		return status;
 	} else {
+		if ((*bitmap)->has_natural && ((*bitmap)->natural_width == 0 || (*bitmap)->natural_height == 0)) {
+			snprintf(message, sizeof(message), "Failed to execute %s: The image source has a width or height of 0.", call);
+			status = bind_throw_dom(realm, "InvalidStateError", message);
+			return status;
+		}
+		*sizeless = (*bitmap)->no_ratio || (*bitmap)->view_ratio > 0.0f;
 		*width = (*bitmap)->width;
 		*height = (*bitmap)->height;
 	}
@@ -2723,8 +2733,9 @@ canvas_word_set(
 /*
  * Draws a picture onto the canvas (drawImage): drawImage(image, dx, dy),
  * drawImage(image, dx, dy, dw, dh) or drawImage(image, sx, sy, sw, sh,
- * dx, dy, dw, dh).  The image is an <img>, a <video> or another <canvas>.  A picture of another origin makes the canvas
- * unreadable.
+ * dx, dy, dw, dh).  The image is an <img>, a <video>, a <canvas>, an
+ * OffscreenCanvas or an ImageBitmap.  A picture of another origin makes the
+ * canvas unreadable.
  */
 static int
 canvas_draw_image_method(
@@ -2952,10 +2963,10 @@ canvas_draw_source(
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
 
-	/* A record is drawn into pixels, which the drawing reads; without them there is no picture. */
+	/* A record is drawn into pixels, which the drawing reads; without the memory for them the call fails. */
 	status = canvas_settle(&from->surface);
 	if (status != 0)
-		return 0;
+		return status;
 	*bitmap = bind_canvas_bitmap(element);
 	if (*bitmap == NULL)
 		return 0;
@@ -2995,10 +3006,10 @@ canvas_draw_offscreen(
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
 
-	/* A record is drawn into pixels, which the drawing reads; without them there is no picture. */
+	/* A record is drawn into pixels, which the drawing reads; without the memory for them the call fails. */
 	status = canvas_settle(&from->surface);
 	if (status != 0)
-		return 0;
+		return status;
 	picture = &from->surface.bitmap;
 	drawn = img_bitmap_drawn(picture);
 	if (!drawn || picture->width != canvas_offscreen_side(offscreen->width) || picture->height != canvas_offscreen_side(offscreen->height))
@@ -3177,8 +3188,9 @@ canvas_create_conic_gradient(
 
 /*
  * Makes a pattern of a picture (createPattern): a copy of the picture an
- * <img>, a <video>, a <canvas> or an OffscreenCanvas has now, repeated as
- * the second argument says.  A picture that is not there yet gives null.
+ * <img>, a <video>, a <canvas>, an OffscreenCanvas or an ImageBitmap has now,
+ * repeated as the second argument says.  A picture that is not there yet
+ * gives null.
  */
 static int
 canvas_create_pattern(

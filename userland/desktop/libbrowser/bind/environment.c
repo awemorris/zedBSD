@@ -1872,7 +1872,8 @@ environment_install_factory(
  * structuredClone (the clone of the plain data a page keeps): written in the page's own language.  It is a function of
  * the natives that detach an ArrayBuffer and tell whether one is detached, and of those of the transferable platform
  * objects: transferKind (0 for no such object, 1 for an ImageBitmap, 2 for an OffscreenCanvas, 3 for a closed or
- * transferred one, 4 for an OffscreenCanvas with a context), transferCopy and transferDetach.
+ * transferred one, 4 for an OffscreenCanvas with a context, 5 for an ImageBitmap of another origin), transferCopy and
+ * transferDetach.
  */
 static const char environment_structured_clone[] =
 	"(function (detach, detached, transferKind, transferCopy, transferDetach) {\n"
@@ -1897,6 +1898,7 @@ static const char environment_structured_clone[] =
 	"      var kind = transferKind(x);\n"
 	"      if (kind !== 0) {\n"
 	"        if (kind === 3) throw new DOMException(pre + 'The object has been detached and could not be cloned.', 'DataCloneError');\n"
+	"        if (kind === 5) throw new DOMException(pre + 'The ImageBitmap is not origin-clean and could not be cloned.', 'DataCloneError');\n"
 	"        if (kind !== 1 && list.indexOf(x) < 0) throw fail('#<OffscreenCanvas>');\n"
 	"        r = transferCopy(x); seen.set(x, r); return r;\n"
 	"      }\n"
@@ -1965,15 +1967,22 @@ static const char environment_structured_clone[] =
 	"        list = Array.from(t);\n"
 	"      }\n"
 	"    }\n"
-	"    for (i = 0; i < list.length; i++) {\n"
+	"    // What may not be transferred is refused before anything is copied, and again before anything is detached: a getter\n"
+	"    // the copying runs may close, transfer or give a context to what is listed.\n"
+	"    function check() {\n"
+	"    for (var i = 0; i < list.length; i++) {\n"
 	"      var item = list[i], kind = item instanceof AB ? -1 : transferKind(item);\n"
 	"      if (kind === 0) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
 	"      if (list.indexOf(item) !== i) throw new DOMException(pre + (kind === -1 ? 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.' : 'Value at index ' + i + ' is a duplicate of an earlier one.'), 'DataCloneError');\n"
 	"      if (kind === -1 && detached(item)) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"      if (kind === 3) throw new DOMException(pre + 'Value at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"      if (kind === 4) throw new DOMException(pre + 'OffscreenCanvas at index ' + i + ' has a rendering context and cannot be transferred.', 'InvalidStateError');\n"
+	"      if (kind === 5) throw new DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
 	"    }\n"
+	"    }\n"
+	"    check();\n"
 	"    t = copy(value);\n"
+	"    check();\n"
 	"    for (i = 0; i < list.length; i++) {\n"
 	"      if (list[i] instanceof AB) detach(list[i]);\n"
 	"      else transferDetach(list[i]);\n"
@@ -2037,6 +2046,8 @@ environment_clone_transfer_kind(
 	kind = 0;
 	if (image != NULL) {
 		kind = 1;
+		if (!image->origin_clean)
+			kind = 5;
 		if (image->detached)
 			kind = 3;
 	} else if (offscreen != NULL) {
@@ -2068,10 +2079,14 @@ environment_clone_transfer_copy(
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The ImageBitmap's picture. */
+	/* The ImageBitmap's picture, which may only be copied when it is of the page's own origin. */
 	*result = VM_VALUE_UNDEFINED;
 	value = js_argument(args, count, 0);
 	image = bind_image_bitmap_of(value);
+	if (image != NULL && !image->origin_clean) {
+		status = bind_throw_dom(realm, "DataCloneError", "An ImageBitmap that is not origin-clean could not be cloned.");
+		return status;
+	}
 	if (image != NULL) {
 		status = bind_image_bitmap_clone(realm, image, result);
 		if (status != 0)

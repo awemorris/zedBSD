@@ -61,7 +61,7 @@ void bind_canvas_offscreen_detach(struct canvas_offscreen *offscreen);
 /* Whether a value is an <img>, <video> or <canvas> element, an OffscreenCanvas or an ImageBitmap (canvas.c). */
 int bind_canvas_is_picture(vm_value value);
 
-/* The picture createImageBitmap takes from an element or an OffscreenCanvas: NULL is a transparent one of the size (canvas.c). */
-int bind_canvas_picture(struct vm_realm *realm, vm_value value, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *width, int *height);
+/* The picture createImageBitmap takes from an element or an OffscreenCanvas: NULL is a transparent one of the size; *sizeless says that a vector picture has no natural size (canvas.c). */
+int bind_canvas_picture(struct vm_realm *realm, vm_value value, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *width, int *height, int *sizeless);
 
 #endif
