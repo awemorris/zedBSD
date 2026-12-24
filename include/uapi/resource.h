@@ -24,7 +24,8 @@
 #define RLIMIT_CPU	4
 #define RLIMIT_DATA	5
 #define RLIMIT_FSIZE	6
-#define RLIMIT_NLIMITS	7
+#define RLIMIT_MEMLOCK	7
+#define RLIMIT_NLIMITS	8
 #define RLIM_INFINITY	UINT64_MAX
 
 struct rlimit_record {

@@ -39,6 +39,7 @@
 #include <uapi/signal.h>
 #include <kern/kcrt.h>
 #include "reclaim-internal.h"
+#include "vmspace-internal.h"
 
 #define stats				vm_reclaim_counters
 
@@ -83,6 +84,7 @@ vm_page_track(
 	unsigned long irq;
 	int resident;
 	int swapped;
+	int covered;
 
 	/* Ignores a page without a private backing. */
 	if (page == NULL)
@@ -94,6 +96,10 @@ vm_page_track(
 	/* A mapped, untracked backing joins the queue head. */
 	vm_metadata_enter();
 	mutex_lock(&reclaim_lock);
+
+	/* Asks whether the page lies in a locked range; the metadata lock lets the table be read. */
+	covered = vmspace_lock_covers(page->vm, page->address);
+
 	irq = spin_lock_irqsave(&backing->state_lock);
 
 	/*
@@ -106,6 +112,12 @@ vm_page_track(
 
 	/* Marks the backing as one the reclaim queue now holds. */
 	backing->flags |= VM_PAGE_TRACKED;
+
+	/* A page of a locked range is wired as it is tracked. */
+	if (covered && page->wire_count == 0) {
+		page->wire_count = 1;
+		backing->wired_mappings++;
+	}
 
 	/* Counts the backing under its class now that it is tracked. */
 	vm_reclaim_class_update_locked(backing);
@@ -148,6 +160,7 @@ vm_page_untrack(
 	int resident;
 	int swapped;
 	int tracked;
+	int unwired;
 
 	/* Ignores a page without a private backing. */
 	if (page == NULL)
@@ -187,15 +200,32 @@ vm_page_untrack(
 	swapped = (backing->flags & VM_PAGE_SWAPPED) != 0;
 	tracked = (backing->flags & VM_PAGE_TRACKED) != 0;
 
-	/* A backing that no mapping refers to leaves the reclaim queue. */
-	if (last_mapping) {
-		backing->flags &= ~VM_PAGE_TRACKED;
-
-		/* Takes the backing out of the counters it was counted in. */
-		vm_reclaim_class_update_locked(backing);
+	/* A wired mapping stops counting as it leaves. */
+	unwired = 0;
+	if (page->wire_count != 0) {
+		if (backing->wired_mappings == 0)
+			HAL_FATAL("VM private backing wired counter underflow");
+		backing->wired_mappings--;
+		page->wire_count = 0;
+		unwired = 1;
 	}
 
+	/* A backing that no mapping refers to leaves the reclaim queue. */
+	if (last_mapping)
+		backing->flags &= ~VM_PAGE_TRACKED;
+
+	/* Takes the backing out of the counters it no longer belongs in. */
+	if (last_mapping || unwired)
+		vm_reclaim_class_update_locked(backing);
+
 	spin_unlock_irqrestore(&backing->state_lock, irq);
+
+	/* A backing whose last wired mapping left goes back to the reclaim queue. */
+	if (!last_mapping && backing->wired_mappings == 0 &&
+	    backing->queue_kind == VM_QUEUE_WIRED) {
+		vm_reclaim_queue_remove(backing);
+		vm_reclaim_queue_insert(backing);
+	}
 
 	/* Discharges the untracked backing from the reclaim counters. */
 	if (last_mapping && tracked) {
@@ -218,6 +248,93 @@ vm_page_untrack(
 }
 
 /*
+ * Wires a page's mapping, so that reclaim leaves its backing in memory.
+ *
+ * The caller holds the metadata lock and the VM lock.  A page with no
+ * private backing, a wired one and one whose backing is not tracked yet
+ * are left alone: tracking wires a page of a locked range.  A backing on
+ * swap stays on the swapped list until its page comes back.
+ */
+void
+vm_page_wire(
+	struct vm_page *page)
+{
+	struct vm_private_page *backing;
+	unsigned long irq;
+
+	/* Only a private page that is not wired yet is wired. */
+	if (page == NULL || page->private_page == NULL || page->wire_count != 0)
+		return;
+	backing = page->private_page;
+
+	/* Changes the count under the lock of the lists and the backing's own. */
+	mutex_lock(&reclaim_lock);
+	irq = spin_lock_irqsave(&backing->state_lock);
+
+	/* An untracked backing is wired when it is tracked. */
+	if ((backing->flags & VM_PAGE_TRACKED) == 0) {
+		spin_unlock_irqrestore(&backing->state_lock, irq);
+		mutex_unlock(&reclaim_lock);
+		return;
+	}
+
+	/* Counts the mapping. */
+	page->wire_count = 1;
+	backing->wired_mappings++;
+	vm_reclaim_class_update_locked(backing);
+
+	spin_unlock_irqrestore(&backing->state_lock, irq);
+
+	/* A backing reclaim could take leaves the reclaim queue for the wired list. */
+	if (backing->queue_kind == VM_QUEUE_RECLAIM) {
+		vm_reclaim_queue_remove(backing);
+		vm_reclaim_queue_insert(backing);
+	}
+
+	mutex_unlock(&reclaim_lock);
+}
+
+/*
+ * Takes the wire off a page's mapping.
+ *
+ * The caller holds the metadata lock and the VM lock.
+ */
+void
+vm_page_unwire(
+	struct vm_page *page)
+{
+	struct vm_private_page *backing;
+	unsigned long irq;
+
+	/* A page that is not wired is left alone. */
+	if (page == NULL || page->wire_count == 0)
+		return;
+	backing = page->private_page;
+
+	/* Takes the mapping off the count. */
+	mutex_lock(&reclaim_lock);
+	irq = spin_lock_irqsave(&backing->state_lock);
+
+	/* Traps on a count that does not include this mapping. */
+	if (backing->wired_mappings == 0)
+		HAL_FATAL("VM private backing wired counter underflow");
+	page->wire_count = 0;
+	backing->wired_mappings--;
+	vm_reclaim_class_update_locked(backing);
+
+	spin_unlock_irqrestore(&backing->state_lock, irq);
+
+	/* The last wired mapping gone, the backing goes back to the reclaim queue. */
+	if (backing->wired_mappings == 0 &&
+	    backing->queue_kind == VM_QUEUE_WIRED) {
+		vm_reclaim_queue_remove(backing);
+		vm_reclaim_queue_insert(backing);
+	}
+
+	mutex_unlock(&reclaim_lock);
+}
+
+/*
  * Moves a page from an owned backing to a fresh one, as a copy-on-write
  * fault does.
  */
@@ -234,6 +351,7 @@ vm_page_replace_private(
 	int old_resident;
 	int old_swapped;
 	int fresh_resident;
+	int wired;
 
 	/* Rejects a missing page or backing. */
 	if (page == NULL || fresh == NULL || page->private_page == NULL)
@@ -281,12 +399,20 @@ vm_page_replace_private(
 	old_last = old->mapping_count == 0;
 	old_resident = (old->flags & VM_PAGE_RESIDENT) != 0;
 	old_swapped = (old->flags & VM_PAGE_SWAPPED) != 0;
-	if (old_last) {
+	if (old_last)
 		old->flags &= ~VM_PAGE_TRACKED;
 
-		/* Takes the old backing out of the counters it was counted in. */
-		vm_reclaim_class_update_locked(old);
+	/* The page takes its wire with it to the fresh backing. */
+	wired = page->wire_count != 0;
+	if (wired) {
+		if (old->wired_mappings == 0)
+			HAL_FATAL("VM private backing wired counter underflow");
+		old->wired_mappings--;
 	}
+
+	/* Takes the old backing out of the counters it no longer belongs in. */
+	if (old_last || wired)
+		vm_reclaim_class_update_locked(old);
 
 	spin_unlock_irqrestore(&old->state_lock, old_irq);
 
@@ -301,6 +427,8 @@ vm_page_replace_private(
 	/* Gives the fresh backing this page as its one and only mapping. */
 	fresh->mapping_count = 1;
 	fresh->flags |= VM_PAGE_TRACKED;
+	if (wired)
+		fresh->wired_mappings = 1;
 
 	/* Decides whether the fresh backing counts as file memory, then counts it. */
 	fresh->stat_file = 0;
@@ -333,6 +461,13 @@ vm_page_replace_private(
 			stats.resident--;
 		if (old_swapped && stats.swapped)
 			stats.swapped--;
+	}
+
+	/* An old backing whose last wired mapping left goes back to the reclaim queue. */
+	if (!old_last && old->wired_mappings == 0 &&
+	    old->queue_kind == VM_QUEUE_WIRED) {
+		vm_reclaim_queue_remove(old);
+		vm_reclaim_queue_insert(old);
 	}
 
 	mutex_unlock(&reclaim_lock);

@@ -9,9 +9,11 @@
  * The commitment accounting that bounds anonymous and pinned memory.
  *
  * There are two books: the anonymous memory that may go to swap (anon) and
- * the pinned memory by kind (see vm_commit_pin_kind).  The arithmetic is in
- * vm-commit-logic.c; this file holds the books, the lock around them and
- * the question of who is asking.
+ * the pinned memory by kind (see vm_commit_pin_kind).  Locked anonymous
+ * memory stays in the anonymous book and is in the pinned book too, so what
+ * counts against T is the reservation less the locked part of it.  The
+ * arithmetic is in vm-commit-logic.c; this file holds the books, the lock
+ * around them and the question of who is asking.
  */
 
 #include "kern/vm-commit.h"
@@ -44,6 +46,7 @@ _Static_assert((int)VM_COMMIT_PIN_KERNEL == (int)VM_PINNED_KERNEL &&
     (int)VM_COMMIT_PIN_THREAD == (int)VM_PINNED_THREAD &&
     (int)VM_COMMIT_PIN_HALFIX == (int)VM_PINNED_HALFIX &&
     (int)VM_COMMIT_PIN_PIN == (int)VM_PINNED_PIN &&
+    (int)VM_COMMIT_PIN_LOCK == (int)VM_PINNED_LOCK &&
     (int)VM_COMMIT_PIN_KIND_COUNT == (int)VM_PINNED_KIND_COUNT,
     "the pinned kinds of the header and of the arithmetic must agree");
 
@@ -132,6 +135,7 @@ static atomic_uint_t commit_lock;
 static atomic_uint_t commit_initialized;
 
 static int commit_init_attempt(uint64_t window_total);
+static uint64_t commit_anon_locked(bool enabled);
 
 /* Tells whether the limits are published; the store that publishes them is a release. */
 static inline int
@@ -247,6 +251,25 @@ commit_pinned_force(
 }
 
 /*
+ * Gives the anonymous reservation that is not locked: what counts against T
+ * beside the pinned book, which already holds the locked part.  The lock is
+ * held; the caller says how to leave it.
+ */
+static uint64_t
+commit_anon_locked(
+	bool enabled)
+{
+	/* More locked than committed means the books are wrong. */
+	if (commit_stats.lock_anon_pages > commit_stats.used_pages) {
+		commit_lock_leave(enabled);
+		HAL_FATAL("VM locked pages exceed the commit");
+	}
+
+	/* Succeeded: the reservation without the locked part. */
+	return commit_stats.used_pages - commit_stats.lock_anon_pages;
+}
+
+/*
  * Checks that a request for more pinned pages is inside the limits for the
  * actor, and notes a refusal that only the reserve for the superuser caused.
  * The lock is held.
@@ -254,14 +277,17 @@ commit_pinned_force(
 static int
 commit_pinned_fits(
 	enum vm_commit_actor_class actor,
-	uint64_t add_pinned)
+	uint64_t add_pinned,
+	bool enabled)
 {
 	enum vm_commit_check answer;
+	uint64_t anonymous;
 	unsigned refused;
 
-	/* Asks the limits with the anonymous reservation and the pinned total as they stand. */
+	/* Asks the limits with the unlocked reservation and the pinned total as they stand. */
+	anonymous = commit_anon_locked(enabled);
 	answer = vm_commit_limit_check(actor, &commit_limits,
-	    commit_stats.used_pages, vm_pinned_total(&commit_pinned), 0,
+	    anonymous, vm_pinned_total(&commit_pinned), 0,
 	    add_pinned, &refused);
 	if (refused)
 		commit_stats.user_refused++;
@@ -456,6 +482,7 @@ vm_commit_resize_swap(
 	uint64_t replacement_pages)
 {
 	struct vm_commit_limits candidate;
+	uint64_t anonymous;
 	uint64_t limit;
 	bool enabled;
 
@@ -481,7 +508,8 @@ vm_commit_resize_swap(
 	if (commit_started()) {
 		candidate = vm_commit_limits_from_reserve(commit_r0_pages,
 		    commit_rres_pages, replacement_pages, commit_ram_pages);
-		if (!vm_commit_total_fits(commit_stats.used_pages,
+		anonymous = commit_anon_locked(enabled);
+		if (!vm_commit_total_fits(anonymous,
 		    vm_pinned_total(&commit_pinned), candidate.t_limit)) {
 			commit_lock_leave(enabled);
 			return ENOMEM;
@@ -513,6 +541,7 @@ vm_commit_reserve(
 	enum vm_commit_actor_class actor;
 	enum vm_commit_check answer;
 	unsigned refused;
+	uint64_t anonymous;
 	uint64_t pages;
 	bool enabled;
 
@@ -532,8 +561,9 @@ vm_commit_reserve(
 	}
 
 	/* Refuses to exceed the limit. */
+	anonymous = commit_anon_locked(enabled);
 	answer = vm_commit_limit_check(actor, &commit_limits,
-	    commit_stats.used_pages, vm_pinned_total(&commit_pinned), pages, 0,
+	    anonymous, vm_pinned_total(&commit_pinned), pages, 0,
 	    &refused);
 	if (refused)
 		commit_stats.user_refused++;
@@ -557,6 +587,7 @@ void
 vm_commit_release(
 	size_t bytes)
 {
+	uint64_t anonymous;
 	uint64_t pages;
 	bool enabled;
 
@@ -572,8 +603,9 @@ vm_commit_release(
 		HAL_FATAL("VM commit release before initialization");
 	}
 
-	/* Releasing more than was committed is a programming error. */
-	if (pages > commit_stats.used_pages) {
+	/* Releasing more than was committed and is not locked is a programming error. */
+	anonymous = commit_anon_locked(enabled);
+	if (pages > anonymous) {
 		commit_lock_leave(enabled);
 		HAL_FATAL("VM commit accounting underflow");
 	}
@@ -581,6 +613,124 @@ vm_commit_release(
 	commit_stats.used_pages -= pages;
 
 	commit_lock_leave(enabled);
+}
+
+/*
+ * Counts locked memory in the pinned book, keeping apart the part of it that
+ * the anonymous book already holds, so that T does not see that part twice.
+ */
+int
+vm_commit_lock(
+	uint64_t pages,
+	uint64_t anon,
+	int exempt)
+{
+	enum vm_commit_actor_class actor;
+	enum vm_commit_check answer;
+	uint64_t anonymous;
+	uint64_t half;
+	uint64_t locked;
+	unsigned refused;
+	bool enabled;
+	int over_half;
+
+	/* Nothing to count. */
+	if (pages == 0)
+		return 0;
+
+	/* The anonymous pages are some of the pages being locked. */
+	if (anon > pages)
+		HAL_FATAL("VM lock of more anonymous pages than pages");
+
+	/* The caller says who it acts for: a fault has no credential of its own. */
+	actor = VM_COMMIT_ACTOR_USER;
+	if (exempt)
+		actor = VM_COMMIT_ACTOR_PRIV;
+
+	/* Before the limits exist nothing is committed, and the rest is counted without a check. */
+	enabled = commit_lock_enter();
+	if (!commit_started()) {
+		if (anon != 0) {
+			commit_lock_leave(enabled);
+			HAL_FATAL("VM lock of committed memory before initialization");
+		}
+		vm_pinned_add(&commit_pinned, VM_PINNED_LOCK, pages);
+		commit_lock_leave(enabled);
+		return 0;
+	}
+
+	/* The anonymous pages being locked must be committed and not locked yet. */
+	anonymous = commit_anon_locked(enabled);
+	if (anon > anonymous) {
+		commit_lock_leave(enabled);
+		HAL_FATAL("VM lock of pages that are not committed");
+	}
+
+	/* Asks the limits as if the anonymous pages had already left that side. */
+	answer = vm_commit_limit_check(actor, &commit_limits, anonymous - anon,
+	    vm_pinned_total(&commit_pinned), 0, pages, &refused);
+
+	/* Holds a caller that is not exempt to half of the pinned limit, whoever locked before. */
+	over_half = 0;
+	half = commit_limits.p_limit / 2U;
+	locked = commit_pinned.kind[VM_PINNED_LOCK];
+	if (!exempt) {
+		if (locked > half)
+			over_half = 1;
+		else if (pages > half - locked)
+			over_half = 1;
+	}
+
+	/* A user refused by the reserve alone, or past the half whatever else refused, is counted once. */
+	if (refused || over_half)
+		commit_stats.user_refused++;
+
+	/* Counts nothing when either refuses. */
+	if (answer != VM_COMMIT_CHECK_OK || over_half) {
+		commit_lock_leave(enabled);
+		return ENOMEM;
+	}
+
+	/* Counts both, the pinned pages and the anonymous ones among them. */
+	vm_pinned_add(&commit_pinned, VM_PINNED_LOCK, pages);
+	commit_stats.lock_anon_pages += anon;
+
+	commit_lock_leave(enabled);
+
+	/* Succeeded: the pages are counted as locked. */
+	return 0;
+}
+
+/*
+ * Takes locked memory out of the books, both counts together or neither.
+ *
+ * The locked anonymous pages are some of the locked pages, before and after.
+ */
+void
+vm_commit_unlock(
+	uint64_t pages,
+	uint64_t anon)
+{
+	uint64_t locked;
+	bool enabled;
+	int failed;
+
+	/* Gives the pages back unless the two counts would no longer fit each other. */
+	enabled = commit_lock_enter();
+	locked = commit_pinned.kind[VM_PINNED_LOCK];
+	if (anon > pages || anon > commit_stats.lock_anon_pages)
+		failed = 1;
+	else if (pages > locked || commit_stats.lock_anon_pages - anon > locked - pages)
+		failed = 1;
+	else
+		failed = vm_pinned_sub(&commit_pinned, VM_PINNED_LOCK, pages);
+	if (!failed)
+		commit_stats.lock_anon_pages -= anon;
+	commit_lock_leave(enabled);
+
+	/* Giving back more than is locked is a programming error. */
+	if (failed)
+		HAL_FATAL("VM lock accounting underflow");
 }
 
 /*
@@ -613,7 +763,7 @@ vm_commit_pin(
 	}
 
 	/* Counts the pages when the limits for the actor allow it. */
-	if (!commit_pinned_fits(actor, pages)) {
+	if (!commit_pinned_fits(actor, pages, enabled)) {
 		commit_lock_leave(enabled);
 		return ENOMEM;
 	}
@@ -679,6 +829,7 @@ vm_commit_pin_unchecked(
 	size_t pages)
 {
 	enum vm_commit_check answer;
+	uint64_t anonymous;
 	unsigned refused;
 	bool enabled;
 	int over;
@@ -700,8 +851,9 @@ vm_commit_pin_unchecked(
 	over = 0;
 	enabled = commit_lock_enter();
 	if (commit_started()) {
+		anonymous = commit_anon_locked(enabled);
 		answer = vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &commit_limits,
-		    commit_stats.used_pages, vm_pinned_total(&commit_pinned), 0,
+		    anonymous, vm_pinned_total(&commit_pinned), 0,
 		    pages, &refused);
 		if (answer != VM_COMMIT_CHECK_OK)
 			over = 1;
@@ -776,7 +928,7 @@ vm_commit_meta_reserve(
 
 	/* Counts the new slabs inside the limits, once the limits exist. */
 	if (after > before && commit_started() &&
-	    !commit_pinned_fits(actor, after - before)) {
+	    !commit_pinned_fits(actor, after - before, enabled)) {
 		commit_meta_slots[pool] -= slots;
 		commit_lock_leave(enabled);
 		return ENOMEM;
@@ -956,7 +1108,7 @@ vm_commit_halfix_high_water(
 
 	/* Counts the tables above the mark inside the limits. */
 	pages = vm_pt_pages_for_tables(tables - commit_halfix_tables);
-	if (commit_started() && !commit_pinned_fits(actor, pages)) {
+	if (commit_started() && !commit_pinned_fits(actor, pages, enabled)) {
 		commit_lock_leave(enabled);
 		return ENOMEM;
 	}
@@ -1087,13 +1239,14 @@ vm_commit_stall_note(
 	    commit_stall_site_name(site));
 	kern_logf("kern: VM STALL: the strict commit promised this memory; an invariant is broken\n");
 	kern_logf("kern: VM STALL: nothing is killed; the wait goes on\n");
-	kern_logf("kern: VM STALL: commit limit=%llu used=%llu pinned=%llu/%llu kernel=%llu pin=%llu reserve=%llu wmin=%llu root=%llu/%llu\n",
+	kern_logf("kern: VM STALL: commit limit=%llu used=%llu pinned=%llu/%llu kernel=%llu pin=%llu lock=%llu reserve=%llu wmin=%llu root=%llu/%llu\n",
 	    (unsigned long long)stats.limit_pages,
 	    (unsigned long long)stats.used_pages,
 	    (unsigned long long)stats.pinned_used_pages,
 	    (unsigned long long)stats.pinned_limit_pages,
 	    (unsigned long long)stats.pinned_kind_pages[VM_COMMIT_PIN_KERNEL],
 	    (unsigned long long)stats.pinned_kind_pages[VM_COMMIT_PIN_PIN],
+	    (unsigned long long)stats.pinned_kind_pages[VM_COMMIT_PIN_LOCK],
 	    (unsigned long long)stats.reserve_pages,
 	    (unsigned long long)stats.working_min_pages,
 	    (unsigned long long)stats.root_reserve_t_pages,

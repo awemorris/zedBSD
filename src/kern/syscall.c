@@ -4257,12 +4257,22 @@ sys_mlock_call(
 	int lock)
 {
 	struct process *process;
+	const struct ucred *cred;
+	int exempt;
 	int error;
 
 	process = current_process();
 	if (process == NULL || process->vmspace == NULL)
 		return -EINVAL;
-	error = vmspace_lock_range(process->vmspace, args[0], args[1], lock);
+
+	/* A superuser is not held to its lock limit; its credential is read here alone. */
+	if (lock) {
+		cred = cred_current();
+		exempt = cred_is_superuser(cred);
+		error = vmspace_lock(process->vmspace, args[0], args[1], exempt);
+	} else {
+		error = vmspace_unlock(process->vmspace, args[0], args[1]);
+	}
 	if (error != 0)
 		return -error;
 	return 0;
