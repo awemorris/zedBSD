@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 /* One field found in a string: where it starts and how long it is. */
 struct piece {
@@ -40,7 +41,16 @@ struct pieces {
  */
 static struct pieces split_pieces;
 
-static int record_read_regex(FILE *stream, struct buffer *buffer, const char *separator, size_t separator_length, int first);
+/*
+ * The bytes given back to standard input, which the main input and getline
+ * read alike.  It lives until awk ends.
+ */
+static struct record_pushback standard_pushback;
+
+static int record_read_regex(FILE *stream, struct record_pushback *pushback, struct buffer *buffer, const char *separator, size_t separator_length, int first);
+static int record_getc(FILE *stream, struct record_pushback *pushback);
+static void record_unread(struct record_pushback *pushback, const char *bytes, size_t count);
+static int ends_inside_character(const struct buffer *buffer, size_t *start);
 static void set_record_terminator(const char *text, size_t length);
 static void split_record(void);
 static void split_string(const char *text, size_t length, const char *separator, size_t separator_length, regex_t *regex, int paragraph);
@@ -167,16 +177,17 @@ field_write(
 /*
  * Reads a record from a stream, separated by RS: its first character, a
  * regex when it is longer (gawk), or blank lines when RS is empty.  RT
- * (gawk's) is set to the text that ended the record.  started is 0 until a
- * record of the stream has been read, and is set here.  Returns 0 at the end
- * of the stream.
+ * (gawk's) is set to the text that ended the record.  reader keeps what
+ * carries over to the next record of the stream.  Returns 0 at the end of
+ * the stream.
  */
 int
 record_read(
 	FILE *stream,
 	struct buffer *buffer,
-	int *started)
+	struct record_reader *reader)
 {
+	struct record_pushback *pushback;
 	const char *separator;
 	size_t separator_length;
 	int character;
@@ -184,12 +195,18 @@ record_read(
 	int read_any;
 	int read;
 	int first;
+	char byte;
 
 	/* Whether this is the first record of the stream; the next one is not. */
 	first = 0;
-	if (!*started)
+	if (!reader->started)
 		first = 1;
-	*started = 1;
+	reader->started = 1;
+
+	/* Standard input has one set of bytes given back for all who read it. */
+	pushback = &reader->pushback;
+	if (stream == stdin)
+		pushback = &standard_pushback;
 
 	/* An empty record to fill. */
 	buffer->length = 0;
@@ -198,7 +215,7 @@ record_read(
 
 	/* gawk: a longer RS is a regex. */
 	if (separator_length > 1) {
-		read = record_read_regex(stream, buffer, separator, separator_length, first);
+		read = record_read_regex(stream, pushback, buffer, separator, separator_length, first);
 		return read;
 	}
 
@@ -206,7 +223,7 @@ record_read(
 	if (separator_length > 0) {
 		read_any = 0;
 		for (;;) {
-			character = getc(stream);
+			character = record_getc(stream, pushback);
 			if (character == EOF)
 				break;
 			read_any = 1;
@@ -230,9 +247,9 @@ record_read(
 	set_record_terminator("\n\n", 2);
 
 	/* Paragraph mode: newlines before the first record do not count. */
-	character = getc(stream);
+	character = record_getc(stream, pushback);
 	while (character == '\n')
-		character = getc(stream);
+		character = record_getc(stream, pushback);
 	if (character == EOF)
 		return 0;
 
@@ -241,15 +258,17 @@ record_read(
 		if (character == EOF)
 			return 1;
 		if (character == '\n') {
-			following = getc(stream);
+			following = record_getc(stream, pushback);
 			if (following == EOF)
 				return 1;
 			if (following == '\n') {
 				do {
-					following = getc(stream);
+					following = record_getc(stream, pushback);
 				} while (following == '\n');
-				if (following != EOF)
-					ungetc(following, stream);
+				if (following != EOF) {
+					byte = (char)following;
+					record_unread(pushback, &byte, 1);
+				}
 				return 1;
 			}
 
@@ -261,21 +280,21 @@ record_read(
 
 		/* Any other character. */
 		buffer_append_byte(buffer, (char)character);
-		character = getc(stream);
+		character = record_getc(stream, pushback);
 	}
 }
 
 /*
  * Reads a record separated by a regex RS (gawk): the bytes up to the first
- * match that more input could not make longer, which is RT.  The byte read
- * past the match goes back to the stream (a match found as soon as it is
- * complete ends at most one byte before what was read).  ^ matches only at
- * the start of the stream, where the first record is.  Returns 0 at the end
- * of the stream.
+ * match that more input could not make longer, which is RT.  The regex is
+ * searched where the bytes read end a character, and those read past the
+ * match are given back.  ^ matches only at the start of the stream, where
+ * the first record is.  Returns 0 at the end of the stream.
  */
 static int
 record_read_regex(
 	FILE *stream,
+	struct record_pushback *pushback,
 	struct buffer *buffer,
 	const char *separator,
 	size_t separator_length,
@@ -283,10 +302,12 @@ record_read_regex(
 {
 	regmatch_t match;
 	regex_t *regex;
+	size_t character_start;
 	size_t start;
 	size_t end;
 	int character;
 	int read_any;
+	int partial;
 	int result;
 	int flags;
 
@@ -298,12 +319,18 @@ record_read_regex(
 	/* The regex, and each byte in turn until a match is complete. */
 	regex = regex_compile(separator, separator_length, 1);
 	read_any = 0;
+	character_start = 0;
 	for (;;) {
-		character = getc(stream);
+		character = record_getc(stream, pushback);
 		if (character == EOF)
 			break;
 		read_any = 1;
 		buffer_append_byte(buffer, (char)character);
+
+		/* The rest of a character is read before a search. */
+		partial = ends_inside_character(buffer, &character_start);
+		if (partial)
+			continue;
 
 		/* A match that is not empty and ends before the last byte read. */
 		result = regexec(regex, buffer->data, 1, &match, flags | REG_NOTEOL);
@@ -314,8 +341,8 @@ record_read_regex(
 		if (end == start || end >= buffer->length)
 			continue;
 
-		/* The byte after the match goes back; the match is RT. */
-		ungetc((unsigned char)buffer->data[buffer->length - 1U], stream);
+		/* What is past the match is read again; the match is RT. */
+		record_unread(pushback, buffer->data + end, buffer->length - end);
 		set_record_terminator(buffer->data + start, end - start);
 		buffer->length = start;
 		buffer->data[start] = '\0';
@@ -328,12 +355,16 @@ record_read_regex(
 		return 0;
 	}
 
-	/* A match that reaches the end ends the last record too. */
+	/*
+	 * A match ends the last record too.  It can end before the bytes read
+	 * do, when those end inside a character.
+	 */
 	result = regexec(regex, buffer->data, 1, &match, flags);
-	if (result == 0 && match.rm_eo > match.rm_so &&
-	    (size_t)match.rm_eo == buffer->length) {
+	if (result == 0 && match.rm_eo > match.rm_so) {
 		start = (size_t)match.rm_so;
-		set_record_terminator(buffer->data + start, buffer->length - start);
+		end = (size_t)match.rm_eo;
+		record_unread(pushback, buffer->data + end, buffer->length - end);
+		set_record_terminator(buffer->data + start, end - start);
 		buffer->length = start;
 		buffer->data[start] = '\0';
 		return 1;
@@ -342,6 +373,78 @@ record_read_regex(
 	/* Succeeded: the last record, with no terminator. */
 	set_record_terminator("", 0);
 	return 1;
+}
+
+/* Reads a byte of a stream: one given back before, or the next of it. */
+static int
+record_getc(
+	FILE *stream,
+	struct record_pushback *pushback)
+{
+	int character;
+
+	/* The bytes given back come first. */
+	if (pushback->position < pushback->bytes.length) {
+		character = (unsigned char)pushback->bytes.data[pushback->position];
+		pushback->position++;
+		return character;
+	}
+
+	/* Succeeded: the next byte of the stream, or EOF. */
+	character = getc(stream);
+	return character;
+}
+
+/*
+ * Gives back the last count bytes read from a stream, which are at bytes, to
+ * be read again.  While some given back earlier are left, the ones read are
+ * still in place before them, so nothing is copied; once all were read, only
+ * these are left to keep.
+ */
+static void
+record_unread(
+	struct record_pushback *pushback,
+	const char *bytes,
+	size_t count)
+{
+	/* Still in place. */
+	if (pushback->position < pushback->bytes.length) {
+		pushback->position -= count;
+		return;
+	}
+
+	/* Succeeded: these alone. */
+	pushback->bytes.length = 0;
+	buffer_append(&pushback->bytes, bytes, count);
+	pushback->position = 0;
+}
+
+/*
+ * Returns whether the bytes end inside a character.  start is where the
+ * characters not yet passed begin, and moves past the whole ones; a byte
+ * that begins none counts on its own, as the regex takes it.
+ */
+static int
+ends_inside_character(
+	const struct buffer *buffer,
+	size_t *start)
+{
+	mbstate_t state;
+	size_t used;
+
+	/* Each character from there on. */
+	while (*start < buffer->length) {
+		memset(&state, 0, sizeof(state));
+		used = mbrtowc(NULL, buffer->data + *start, buffer->length - *start, &state);
+		if (used == (size_t)-2)
+			return 1;
+		if (used == (size_t)-1 || used == 0)
+			used = 1;
+		*start += used;
+	}
+
+	/* Succeeded: they end with a whole one. */
+	return 0;
 }
 
 /* Sets gawk's RT, the text that ended the record just read. */
@@ -387,7 +490,7 @@ input_next(
 		}
 
 		/* The next record of it; at its end, the next file. */
-		read = record_read(awk.input, buffer, &awk.input_started);
+		read = record_read(awk.input, buffer, &awk.input_reader);
 		if (read)
 			break;
 		input_skip_file();
@@ -412,7 +515,10 @@ input_skip_file(
 		fclose(awk.input);
 	awk.input = NULL;
 	awk.input_is_stdin = 0;
-	awk.input_started = 0;
+
+	/* What was read ahead of it goes; standard input's is kept apart. */
+	free(awk.input_reader.pushback.bytes.data);
+	memset(&awk.input_reader, 0, sizeof(awk.input_reader));
 }
 
 /*

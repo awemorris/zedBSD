@@ -81,6 +81,36 @@ check rs-getline '[|a][b a|]' "$(run awk 'BEGIN{RS="^a|;;"; while ((getline l < 
 check rs-reopened '[|a][b a|][|a][b a|]' "$(run awk 'BEGIN{RS="^a|;;"; for (i = 0; i < 2; i++) { while ((getline l < "f2") > 0) printf "[%s|%s]",l,RT; close("f2") } }')"
 check rs-word-start '[|a][|a][|b][ |a]' "$(printf 'aab a' | run awk -v RS='\\<.' "$records")"
 
+# A match of a regex RS is taken only where characters end, and every byte
+# read past it is read again.
+check rs-mb-class '[x|,、][y|,][z|]' "$(printf 'x,、y,z' | run awk -v RS='[,、]+' "$records")"
+check rs-mb-alternative '[|aé][b|]' "$(printf 'aéb' | run awk -v RS='a|aé' "$records")"
+check rs-mb-space '[x| 　][y| ][z|]' "$(printf 'x 　y z' | run awk -v RS='[[:space:]]+' "$records")"
+check rs-mb-optional '[x|,漢][y|,z]' "$(printf 'x,漢y,z' | run awk -v RS=',.?' "$records")"
+check rs-mb-not-separator '[x|,][、y|,][z|]' "$(printf 'x,、y,z' | run awk -v RS='[,;]+' "$records")"
+check rs-partial-end '[x|,][?|]' "$(printf 'x,\343' | run awk -v RS='[,;]+' "$records" | LC_ALL=C tr '\343' '?')"
+check rs-partial-bad '[x|,][?y|]' "$(printf 'x,\343y' | run awk -v RS='[,;]+' "$records" | LC_ALL=C tr '\343' '?')"
+printf 'x,、y,z' >f3
+check rs-mb-getline '[x|,、][y|,][z|]' "$(run awk 'BEGIN{RS="[,、]+"; while ((getline l < "f3") > 0) printf "[%s|%s]",l,RT}')"
+check rs-back-then-one '[a|,][b|;][c|]' "$(printf 'a,b;c' | run awk -v RS=',|;;' 'NR==1{RS=";"}{printf "[%s|%s]",$0,RT}')"
+
+# The bytes given back to standard input are seen by getline < "-" too.
+mixed='NR==1{printf "[%s]",$0; getline x < "-"; printf "{%s}",x} NR>1{printf "[%s]",$0}'
+check rs-mixed '[a]{b}[c][d]' "$(printf 'a,b,c,d' | run awk -v RS=',+' "$mixed")"
+check rs-mixed-getline-first '{a}[b][c]' "$(printf 'a,b,c' | run awk -v RS=',+' 'BEGIN{getline x < "/dev/stdin"; printf "{%s}",x} {printf "[%s]",$0}')"
+
+# A longer candidate that ends at a word edge gives back many bytes at once.
+printf 'xaaaab' >f4
+check rs-long-back '[x|a][|a][|a][|a][b|]' "$(run awk -v RS='xa*\\>|a' "$records" f4)"
+check rs-long-count 41:42 "$(printf 'x%040db' 0 | tr 0 a | run awk -v RS='xa*\\>|a' '{c+=length($0)+length(RT)} END{print NR ":" c}')"
+check rs-long-reopened '[x|a][|a][|a][|a][b|]' "$(run awk 'BEGIN{RS="xa*\\>|a"; getline l < "f4"; close("f4"); while ((getline l < "f4") > 0) printf "[%s|%s]",l,RT}')"
+check rs-long-nextfile '[x|a][x|a]' "$(run awk -v RS='xa*\\>|a' '{printf "[%s|%s]",$0,RT; nextfile}' f4 f4)"
+
+# A whole character, or a byte that begins none, waits for no more input.
+check rs-no-wait a "$( (printf 'a,b'; sleep 3) | timeout 2 "$BIN/awk" -v RS=',+' 'NR==1{print; exit}')"
+check rs-no-wait-multibyte a "$( (printf 'a,é'; sleep 3) | timeout 2 "$BIN/awk" -v RS=',+' 'NR==1{print; exit}')"
+check rs-no-wait-bad-byte a "$( (printf 'a,\377'; sleep 3) | timeout 2 "$BIN/awk" -v RS=',+' 'NR==1{print; exit}')"
+
 # awk takes gawk's \y, the edge of a word, outside brackets only.
 check y-each-edge 'XabX XyyX XcdX' "$(echo 'ab yy cd' | run awk '{gsub(/\y/,"X");print}')"
 check y-before-word 'ab yy Xd' "$(echo 'ab yy cd' | run awk '{gsub(/\yc/,"X");print}')"
