@@ -7,8 +7,8 @@
 
 /*
  * libgif: zedBSD's own implementation of giflib's high-level
- * decoding interface for its base programs.  It holds no giflib code; the names and values are giflib 5.2's.  The
- * structures are written here with giflib's field names and are not
+ * decoding interface for its base programs.  It holds no giflib code; the
+ * names and values are giflib 5.2's.  The structures are written here with giflib's field names and are not
  * promised to be laid out like the real ones: only programs built against
  * this header use the library (its SONAME is libgif.so).  Programs
  * of the packages use the real giflib (/usr/include/gif_lib.h); base
