@@ -550,6 +550,8 @@ h264sw_recon_threads_stop(
 	media_os_mutex_lock(&threads->lock);
 
 	threads->quit = 1;
+
+	/* Wakes every worker, each on its own condition. */
 	for (index = 0U;
 	     index + 1U < threads->count;
 	     index++)
@@ -568,6 +570,8 @@ h264sw_recon_threads_stop(
 		} else {
 			media_os_thread_join(&worker->thread);
 		}
+
+		/* Frees the condition, which nothing waits on or signals any more. */
 		media_os_cond_destroy(&worker->work);
 	}
 
@@ -723,6 +727,8 @@ recon_queue_threads(
 		worker = recon_wake_choose(threads, picture->width_mbs);
 
 		media_os_mutex_unlock(&threads->lock);
+
+		/* Wakes the worker chosen, if one waited. */
 		if (worker != NULL)
 			media_os_cond_signal(&worker->work);
 	}
@@ -794,8 +800,12 @@ recon_help(
 		if (took != 0) {
 			worker = recon_wake_choose(threads, RECON_WAKE_LAST);
 			media_os_mutex_unlock(&threads->lock);
+
+			/* Wakes the worker chosen, if one waited. */
 			if (worker != NULL)
 				media_os_cond_signal(&worker->work);
+
+			/* Does the work and records it. */
 			recon_run(threads, &task);
 			media_os_mutex_lock(&threads->lock);
 			recon_finish(threads, &task);
@@ -1145,8 +1155,10 @@ recon_finish(
  * Chooses the first waiting worker when least entries are not taken, else NULL (the mutex held).
  *
  * The parsing thread, the only one that wakes workers, signals the
- * worker's work once it let the mutex go.  A thread that finishes work
- * looks for more itself, so what it allowed is not left behind.
+ * worker's work once it let the mutex go.  A worker that finishes work
+ * looks for more itself.  The parsing thread does not once the ring has
+ * room: what its last piece allowed may then wait, if no worker is awake,
+ * until it hands over the next row or works beside the threads again.
  */
 static struct recon_worker *
 recon_wake_choose(
