@@ -123,8 +123,8 @@ struct riff_chunk {
 struct riff_facts {
 	enum riff_stop stop;
 
-	/* The file starts with a RIFF header (else it is a bare bitstream). */
-	int riff;
+	/* The data ends before the end File Size gives (a RIFF file only). */
+	int data_short;
 
 	/* A whole VP8X chunk was read, and what it says. */
 	int extended;
@@ -175,11 +175,11 @@ static enum riff_kind riff_kind_of(const uint8_t *tag);
 static enum riff_stop riff_take_chunk(struct riff_facts *facts, const struct riff_chunk *chunk, int first);
 static enum riff_stop riff_take_vp8x(struct riff_facts *facts, const struct riff_chunk *chunk);
 static enum riff_stop riff_skip_chunk(struct riff_reader *reader, const struct riff_chunk *chunk);
-static void riff_take_bare(const uint8_t *data, size_t size, struct riff_facts *facts);
+static void riff_take_headerless(const uint8_t *data, size_t size, struct riff_facts *facts);
 static int riff_decide(const struct riff_facts *facts, int complete, struct webpc_container *out);
 static int riff_decide_image(const struct riff_facts *facts, int complete, struct webpc_container *out);
 static void riff_read_frame(const uint8_t *stream, int lossless, struct riff_frame *frame);
-static int riff_frame_is_valid(const struct riff_frame *frame, size_t frame_size, int size_known);
+static int riff_frame_is_valid(const struct riff_frame *frame, size_t frame_size);
 
 /*
  * Parses a file's container, as riff.h describes.
@@ -207,18 +207,21 @@ webpc_riff_parse(
 	if (size < RIFF_HEADER_SIZE)
 		return ENOBUFS;
 
-	/* Reads the chunks of a RIFF file, or takes the data as a bare bitstream. */
+	/* Reads the chunks of a RIFF file, or takes the data as a bitstream without one. */
 	riff = tag_is(data, "RIFF");
 	if (riff) {
 		error = riff_open(data, size, &reader);
 		if (error != 0)
 			return error;
 
+		/* Notes a file that is not all here. */
+		if (reader.size < reader.end)
+			facts.data_short = 1;
+
 		/* Collects the facts chunk by chunk. */
-		facts.riff = 1;
 		riff_walk(&reader, &facts);
 	} else {
-		riff_take_bare(data, size, &facts);
+		riff_take_headerless(data, size, &facts);
 	}
 
 	/* Turns the facts into the result. */
@@ -393,9 +396,10 @@ riff_kind_of(
 /*
  * Records what one chunk says and reports whether it ends the walk.
  *
- * Procedure referenced: RFC 9649 2.7 and 2.7.1 (the VP8X chunk comes first,
- * the chunks that rebuild the image are in order, unknown chunks are passed
- * over).
+ * Procedure referenced: RFC 9649 2.5 and 2.6 (in a simple file the VP8 or
+ * VP8L chunk follows the file header at once), 2.7 and 2.7.1 (the VP8X
+ * chunk comes first, the chunks that rebuild the image are in order, unknown
+ * chunks are passed over).
  */
 static enum riff_stop
 riff_take_chunk(
@@ -413,6 +417,13 @@ riff_take_chunk(
 	if (!chunk->header_held)
 		return RIFF_STOP_DATA_END;
 
+	/* A file without the extended header starts with its bitstream and nothing else. */
+	if (first &&
+	    chunk->kind != RIFF_CHUNK_VP8X &&
+	    chunk->kind != RIFF_CHUNK_VP8 &&
+	    chunk->kind != RIFF_CHUNK_VP8L)
+		return RIFF_STOP_BROKEN;
+
 	/* A payload that passes the file's end is not a chunk of this file. */
 	if (!chunk->payload_in_file)
 		return RIFF_STOP_BROKEN;
@@ -426,11 +437,7 @@ riff_take_chunk(
 		stop = riff_take_vp8x(facts, chunk);
 		return stop;
 	case RIFF_CHUNK_ALPH:
-		/* A simple file has no alpha chunk; it is passed over there. */
-		if (!facts->extended)
-			break;
-
-		/* The last whole one is the one kept. */
+		/* Only an extended file gets this far; the last whole one is the one kept. */
 		facts->alpha_seen = 1;
 		if (chunk->payload_held) {
 			facts->alpha = chunk->payload;
@@ -529,28 +536,58 @@ riff_skip_chunk(
 }
 
 /*
- * Takes data without a RIFF header as the bitstream itself.
+ * Takes data without a RIFF header as one bitstream: either behind the header
+ * of its own chunk, whose size field then gives its length, or bare, when its
+ * length is that of the data.
  *
- * Procedure referenced: RFC 9649 3.4 (a lossless stream starts with 0x2f)
- * and RFC 6386 9.1 (the lowest bit of a key frame's first byte is 0, which
- * 0x2f's is not).
+ * Procedure referenced: RFC 9649 2.3 (a chunk header is a FourCC and a
+ * 32-bit little-endian size), 3.4 (a lossless stream starts with 0x2f) and
+ * RFC 6386 9.1 (the lowest bit of a key frame's first byte is 0, which
+ * 0x2f's is not; neither stream starts as a "VP8 " or "VP8L" header does,
+ * since a key frame has its start code in bytes 3 to 5).
  */
 static void
-riff_take_bare(
+riff_take_headerless(
 	const uint8_t *data,
 	size_t size,
 	struct riff_facts *facts)
 {
-	int vp8x;
+	enum riff_kind kind;
+	size_t declared;
+	size_t held;
+
+	/* Looks for a chunk header in front. */
+	kind = riff_kind_of(data);
 
 	/* An extended header needs the RIFF header around it. */
-	vp8x = tag_is(data, "VP8X");
-	if (vp8x) {
+	if (kind == RIFF_CHUNK_VP8X) {
 		facts->stop = RIFF_STOP_BROKEN;
 		return;
 	}
 
-	/* The first byte tells the format apart. */
+	/* A bitstream's chunk alone: the size field bounds the stream, and the data may hold less. */
+	if (kind == RIFF_CHUNK_VP8 || kind == RIFF_CHUNK_VP8L) {
+		declared = webpc_le32(data + 4);
+		if (declared > WEBPC_CHUNK_SIZE_MAX) {
+			facts->stop = RIFF_STOP_BROKEN;
+			return;
+		}
+
+		/* Counts the stream's bytes present. */
+		held = size - CHUNK_HEADER_SIZE;
+		if (held > declared)
+			held = declared;
+
+		/* Records the chunk as the bitstream found. */
+		facts->image_kind = kind;
+		facts->image = data + CHUNK_HEADER_SIZE;
+		facts->image_declared = declared;
+		facts->image_held = held;
+		facts->stop = RIFF_STOP_IMAGE;
+		return;
+	}
+
+	/* A bare stream's first byte tells the format apart. */
 	facts->image_kind = RIFF_CHUNK_VP8;
 	if (data[0] == VP8L_SIGNATURE)
 		facts->image_kind = RIFF_CHUNK_VP8L;
@@ -596,12 +633,17 @@ riff_decide(
 	case RIFF_STOP_ANIMATION:
 		break;
 	case RIFF_STOP_DATA_END:
-		/* A file still arriving is described by its VP8X chunk. */
+		/* The features of a file without its bitstream are those of its VP8X chunk. */
 		if (facts->extended && !complete)
 			break;
 		return ENOBUFS;
+	case RIFF_STOP_FILE_END:
+		/* So are those of a file whose File Size ends before any bitstream, which cannot be decoded. */
+		if (facts->extended && !complete)
+			break;
+		return EINVAL;
 	default:
-		/* The file is over without a bitstream, or a chunk is wrong. */
+		/* A chunk is wrong. */
 		return EINVAL;
 	}
 
@@ -623,7 +665,6 @@ riff_decide_image(
 	struct riff_frame frame;
 	size_t needed;
 	int lossless;
-	int size_known;
 	int valid;
 
 	/* The chunk's FourCC (or the first byte) gives the format. */
@@ -648,14 +689,9 @@ riff_decide_image(
 		return ENOBUFS;
 	}
 
-	/* A bare stream's length is known only once the data is the whole file. */
-	size_known = 0;
-	if (facts->riff || complete)
-		size_known = 1;
-
 	/* Reads the first bytes and judges them. */
 	riff_read_frame(facts->image, lossless, &frame);
-	valid = riff_frame_is_valid(&frame, facts->image_declared, size_known);
+	valid = riff_frame_is_valid(&frame, facts->image_declared);
 	if (!valid)
 		return EINVAL;
 
@@ -677,9 +713,13 @@ riff_decide_image(
 	out->bitstream_size = facts->image_declared;
 	out->available_size = facts->image_held;
 
-	/* Decoding needs every byte of it. */
-	if (complete && facts->image_held < facts->image_declared)
-		return ENOBUFS;
+	/* Decoding needs every byte of the bitstream, and of the file that holds it. */
+	if (complete) {
+		if (facts->image_held < facts->image_declared)
+			return ENOBUFS;
+		if (facts->data_short)
+			return ENOBUFS;
+	}
 
 	/* Succeeded: the bitstream is described. */
 	return 0;
@@ -742,14 +782,13 @@ riff_read_frame(
 
 /*
  * Tells whether a bitstream's first bytes describe something the decoder
- * can show.  frame_size is the bitstream's whole length, at least the
- * header's, and is used only when size_known is 1.
+ * can show.  frame_size is the length the bitstream is given (its chunk's
+ * size, or that of a bare stream's data), at least the header's.
  */
 static int
 riff_frame_is_valid(
 	const struct riff_frame *frame,
-	size_t frame_size,
-	int size_known)
+	size_t frame_size)
 {
 	/* The signature or start code. */
 	if (!frame->marker_ok)
@@ -774,8 +813,8 @@ riff_frame_is_valid(
 	if (frame->width == 0U || frame->height == 0U)
 		return 0;
 
-	/* The first partition follows the header inside the frame. */
-	if (size_known && frame->first_size > frame_size - VP8_HEADER_SIZE)
+	/* The first partition is smaller than the frame; that it fits behind the header is the decoder's check. */
+	if (frame->first_size >= frame_size)
 		return 0;
 
 	/* The header can be decoded from. */

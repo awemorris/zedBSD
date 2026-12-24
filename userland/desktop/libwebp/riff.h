@@ -89,7 +89,12 @@ struct webpc_container {
  * breaks the format, whatever may follow.  ENOBUFS: the data ends too soon.
  *
  * - Fewer than 12 bytes are ENOBUFS, whatever they are.
- * - Data without "RIFF" at its start is a bare bitstream.
+ * - Data without "RIFF" at its start is one bitstream: behind the 8 bytes of
+ *   its "VP8 " or "VP8L" chunk header, whose size field gives its length, or
+ *   bare, its length then being size.
+ * - In a RIFF file without a VP8X chunk the first chunk is "VP8 " or "VP8L";
+ *   anything else there is EINVAL.  After a VP8X chunk, unknown chunks before
+ *   the bitstream are passed over.
  * - Bytes after File Size + 8 are never used.  A chunk of an odd size is
  *   followed by one byte of padding.
  * - An extended file's canvas and flags come from its VP8X chunk; for an
@@ -99,10 +104,18 @@ struct webpc_container {
  *   File Size, a File Size without room for a chunk, a VP8X chunk without a
  *   RIFF header, and a canvas of 2^32 pixels or more are EINVAL.
  * - A frame header the decoder cannot show (not a key frame, not shown, a
- *   version above 3, a size of 0, a first partition that does not fit in the
- *   frame) and a lossless header with another version are EINVAL.
- * - With complete 0, a file that ends too soon after its whole VP8X chunk is
- *   a success: the canvas, the flags, what else is known, bitstream NULL.
+ *   version above 3, a size of 0, a first partition size not below the
+ *   frame's length) and a lossless header with another version are EINVAL.
+ *   Whether the first partition fits behind the frame's header is left to the
+ *   decoder.
+ * - With complete 0, a whole VP8X chunk and not yet the bitstream's first
+ *   bytes is a success, whether it is the data or File Size that ends there:
+ *   the canvas, the flags, what else is known, bitstream NULL.  With complete
+ *   1 the same file is ENOBUFS when the data ended and EINVAL when File Size
+ *   did.
+ * - With complete 1, data shorter than the bitstream chunk, or than File
+ *   Size + 8, is ENOBUFS even when the bitstream itself is whole.  An
+ *   animation is described by its VP8X chunk either way.
  * - Which failure a file with two faults gets is free.
  *
  * Returns 0 and fills out (cleared first); on failure out is unspecified.
