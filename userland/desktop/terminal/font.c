@@ -870,7 +870,8 @@ font_has(
 
 /*
  * Tells whether a combining character draws nothing: the joiners and the
- * controls of direction, the variation selectors, the tags and the fillers.
+ * controls of direction and of format, the variation selectors, the tags and
+ * the fillers.
  */
 static int
 font_mark_hidden(
@@ -906,6 +907,14 @@ font_mark_hidden(
 	if (codepoint >= 0xfe00U && codepoint <= 0xfe0fU)
 		return 1;
 	if (codepoint == 0xfeffU)
+		return 1;
+
+	/* The reserved ignorables below the specials, and the shorthand and musical format controls. */
+	if (codepoint >= 0xfff0U && codepoint <= 0xfff8U)
+		return 1;
+	if (codepoint >= 0x1bca0U && codepoint <= 0x1bca3U)
+		return 1;
+	if (codepoint >= 0x1d173U && codepoint <= 0x1d17aU)
 		return 1;
 
 	/* The tags and the supplementary variation selectors. */

@@ -860,10 +860,10 @@ pager_measure_character(
 	if (decoded == (size_t)-1 || decoded == (size_t)-2 || decoded == 0)
 		return;
 
-	/* Takes its length and the columns it is drawn in. */
+	/* Takes its length and the columns it is drawn in: none for a combining mark. */
 	*used = decoded;
 	columns = wcwidth(wide);
-	if (columns > 0)
+	if (columns >= 0)
 		*width = (unsigned)columns;
 }
 

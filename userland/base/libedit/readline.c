@@ -22,6 +22,8 @@
 #include "readline/readline.h"
 #include "readline/history.h"
 
+#include "src/libc/columns.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -263,6 +265,7 @@ static void prompt_drawn(void);
 static void line_position(const char *line, size_t upto, size_t width, size_t *row, size_t *col);
 static void text_advance(const char *text, size_t size, size_t width, size_t *row, size_t *col);
 static size_t char_width(const unsigned char *bytes, size_t size, size_t *used);
+static int char_listed(const struct columns_range *table, size_t count, unsigned long value);
 static size_t terminal_columns(void);
 static void cursor_to(size_t row, size_t col);
 static void cursor_step(size_t columns, char direction);
@@ -1268,8 +1271,9 @@ text_advance(
  * Tells the display width of the character at bytes (0, 1 or 2 columns)
  * and how many bytes it takes: UTF-8 decoded, an escape sequence (CSI)
  * taking no column, a control character none, a byte that is no UTF-8 one
- * column.  The wide ranges are libc's wcwidth's (src/libc/wide.c), so that
- * the editor counts as the system's terminal draws.
+ * column.  The widths of no column and of two are the tables of libc's
+ * wcwidth (src/libc/columns.h), so that the editor counts as the system's
+ * terminal draws.
  */
 static size_t
 char_width(
@@ -1280,6 +1284,7 @@ char_width(
 	unsigned long value;
 	size_t count;
 	size_t index;
+	int listed;
 
 	/* An escape sequence: ESC [ parameters and a final letter. */
 	*used = 1;
@@ -1330,29 +1335,55 @@ char_width(
 	/* The whole character is used. */
 	*used = count + 1U;
 
-	/* Combining marks take none. */
-	if ((value >= 0x0300UL && value <= 0x036fUL) ||
-	    (value >= 0x1ab0UL && value <= 0x1affUL) ||
-	    (value >= 0x1dc0UL && value <= 0x1dffUL) ||
-	    (value >= 0x20d0UL && value <= 0x20ffUL) ||
-	    (value >= 0xfe00UL && value <= 0xfe0fUL) ||
-	    (value >= 0xfe20UL && value <= 0xfe2fUL))
+	/* Combining marks and the other characters of no column take none. */
+	listed = char_listed(columns_zero, COLUMNS_ZERO_RANGES, value);
+	if (listed)
 		return 0;
 
 	/* East Asian wide and fullwidth characters take two. */
-	if ((value >= 0x1100UL && value <= 0x115fUL) ||
-	    (value >= 0x2e80UL && value <= 0xa4cfUL) ||
-	    (value >= 0xac00UL && value <= 0xd7a3UL) ||
-	    (value >= 0xf900UL && value <= 0xfaffUL) ||
-	    (value >= 0xfe10UL && value <= 0xfe6fUL) ||
-	    (value >= 0xff01UL && value <= 0xff60UL) ||
-	    (value >= 0xffe0UL && value <= 0xffe6UL) ||
-	    (value >= 0x1f300UL && value <= 0x1faffUL) ||
-	    (value >= 0x20000UL && value <= 0x3fffdUL))
+	listed = char_listed(columns_wide, COLUMNS_WIDE_RANGES, value);
+	if (listed)
 		return 2;
 
 	/* Succeeded: one column. */
 	return 1;
+}
+
+/* Tells whether one of the sorted ranges of a table of columns.h holds a value. */
+static int
+char_listed(
+	const struct columns_range *table,
+	size_t count,
+	unsigned long value)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Nothing below the first range is listed. */
+	if (value < table[0].first)
+		return 0;
+
+	/* Halves the ranges still in question until one holds the value or none is left. */
+	low = 0U;
+	high = count;
+	while (low < high) {
+		/* Compares the value with the range in the middle of those left. */
+		middle = low + (high - low) / 2U;
+		if (value < table[middle].first) {
+			/* The value is below this range. */
+			high = middle;
+		} else if (value > table[middle].last) {
+			/* The value is above this range. */
+			low = middle + 1U;
+		} else {
+			/* The value is in this range. */
+			return 1;
+		}
+	}
+
+	/* No range holds the value. */
+	return 0;
 }
 
 /* Tells the terminal's width in columns, or the usual 80 when it does not say. */

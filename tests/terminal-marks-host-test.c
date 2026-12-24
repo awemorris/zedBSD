@@ -60,6 +60,7 @@ static void test_glyphs_at(unsigned char *atlas, unsigned pixels);
 static void test_cluster_limit(unsigned char *atlas);
 static unsigned test_quad_slot(const struct terminal_build *build, const struct terminal_font *font, size_t quad);
 static void test_frames(unsigned char *atlas);
+static void test_written(unsigned char *atlas);
 
 /* The colour decoder is not linked: no font here is a colour font. */
 int
@@ -118,6 +119,7 @@ main(
 	test_glyphs(atlas);
 	test_cluster_limit(atlas);
 	test_frames(atlas);
+	test_written(atlas);
 
 	/* The full table comes last: it leaves the process's table with no room. */
 	test_table();
@@ -925,5 +927,128 @@ test_frames(
 	test_check("the bar fills its row", count / TERMINAL_QUAD_VERTICES == 40U);
 
 	terminal_build_close(&build);
+	terminal_font_close(&font);
+}
+
+/*
+ * Decomposed kana and Hangul, Thai and the characters that show nothing, as a
+ * program writes them: the cells that keep them, what copying gives back, how
+ * finding reads them and which slot draws them.
+ */
+static void
+test_written(
+	unsigned char *atlas)
+{
+	/* ka with U+3099 and x; ko kai with its vowel and tone; the jamo of U+AC01; marks that show nothing. */
+	static const char kana[] = "\xe3\x81\x8b\xe3\x82\x99x";
+	static const char thai[] = "\xe0\xb8\x81\xe0\xb8\xb4\xe0\xb9\x88";
+	static const char hangul[] = "\xe1\x84\x80\xe1\x85\xa1\xe1\x86\xa8";
+	static const char invisible[] = "a\xe2\x80\x8b\xe2\x81\xa0" "b";
+	static const char hyphen[] = "a\xc2\xad" "b";
+	static const char copied[] = "\xe3\x81\x8b\xe3\x82\x99x\r\n"
+	    "\xe0\xb8\x81\xe0\xb8\xb4\xe0\xb9\x88\r\n"
+	    "\xe1\x84\x80\xe1\x85\xa1\xe1\x86\xa8\r\n"
+	    "a\xe2\x80\x8b\xe2\x81\xa0" "b\r\n"
+	    "a\xc2\xad" "b";
+	static const char back[] = "\xe3\x81\x8b\xe3\x82\x99x\n"
+	    "\xe0\xb8\x81\xe0\xb8\xb4\xe0\xb9\x88\n"
+	    "\xe1\x84\x80\xe1\x85\xa1\xe1\x86\xa8\n"
+	    "a\xe2\x80\x8b\xe2\x81\xa0" "b\n"
+	    "a\xc2\xad" "b";
+	struct terminal_font font;
+	struct terminal_cell *cell;
+	uint32_t query[TERMINAL_SEARCH_LENGTH];
+	uint32_t marks[16];
+	char text[512];
+	unsigned long line;
+	unsigned column;
+	unsigned cells;
+	unsigned count;
+	size_t length;
+	size_t found_count;
+	int found;
+
+	/* The mark of a kana stays with it, in the cell two wide. */
+	test_init(20U, 3U);
+	test_write(kana);
+	count = test_marks_of(0U, 0U, marks);
+	test_check("ka keeps U+3099", count == 1U && marks[0] == 0x3099U && test_screen.cursor_column == 3U);
+
+	/* Thai's vowel and tone stay with the consonant, in one cell. */
+	test_init(20U, 3U);
+	test_write(thai);
+	count = test_marks_of(0U, 0U, marks);
+	test_check("ko kai keeps its vowel and tone", count == 2U && marks[0] == 0x0e34U && marks[1] == 0x0e48U && test_screen.cursor_column == 1U);
+
+	/* The vowel and the trailing consonant join the leading one. */
+	test_init(20U, 3U);
+	test_write(hangul);
+	count = test_marks_of(0U, 0U, marks);
+	test_check("the jamo of U+AC01 are one cell two wide", count == 2U && marks[0] == 0x1161U && marks[1] == 0x11a8U && test_screen.cursor_column == 2U);
+
+	/* The zero width space and the word joiner take no cell; the soft hyphen takes one. */
+	test_init(20U, 3U);
+	test_write(invisible);
+	count = test_marks_of(0U, 0U, marks);
+	test_check("U+200B and U+2060 stay with a", count == 2U && marks[0] == 0x200bU && marks[1] == 0x2060U && test_screen.cursor_column == 2U);
+	test_init(20U, 3U);
+	test_write(hyphen);
+	test_check("U+00AD takes its own cell", terminal_screen_cell(&test_screen, 1U, 0U)->codepoint == 0xadU && test_screen.cursor_column == 3U);
+
+	/* Copying gives back the characters as they were written. */
+	test_init(20U, 8U);
+	test_write(copied);
+	length = terminal_screen_text(&test_screen, text, sizeof(text));
+	test_check("copy gives the written characters back", length == sizeof(back) - 1U && memcmp(text, back, length) == 0);
+
+	/* The text looked for is composed the same way, and a mark that composes with nothing is left out. */
+	found_count = terminal_search_decode(kana, 6U, query, TERMINAL_SEARCH_LENGTH);
+	test_check("the query composes a decomposed kana", found_count == 1U && query[0] == 0x304cU);
+	found_count = terminal_search_decode(hangul, sizeof(hangul) - 1U, query, TERMINAL_SEARCH_LENGTH);
+	test_check("the query composes the jamo", found_count == 1U && query[0] == 0xac01U);
+	found_count = terminal_search_decode(thai, sizeof(thai) - 1U, query, TERMINAL_SEARCH_LENGTH);
+	test_check("the query leaves Thai marks out", found_count == 1U && query[0] == 0x0e01U);
+	found_count = terminal_search_decode(invisible, 4U, query, TERMINAL_SEARCH_LENGTH);
+	test_check("the query leaves U+200B out", found_count == 1U && query[0] == 'a');
+	test_check("the bar's caret after a decomposed kana and x", terminal_search_bar_column(kana, sizeof(kana) - 1U, 0) == 9U);
+
+	/* The composed and the decomposed text both find what was written decomposed. */
+	test_init(20U, 3U);
+	test_write(kana);
+	found_count = terminal_search_decode("\xe3\x81\x8c", 3U, query, TERMINAL_SEARCH_LENGTH);
+	found = terminal_search_find(&test_screen, query, found_count, 100UL, 0U, 1, &line, &column, &cells);
+	test_check("U+304C finds the written kana", found == 1 && column == 0U && cells == 2U);
+	found_count = terminal_search_decode(kana, 6U, query, TERMINAL_SEARCH_LENGTH);
+	found = terminal_search_find(&test_screen, query, found_count, 100UL, 0U, 1, &line, &column, &cells);
+	test_check("the decomposed query finds it", found == 1 && column == 0U && cells == 2U);
+	test_init(20U, 3U);
+	test_write(hangul);
+	found_count = terminal_search_decode("\xea\xb0\x81", 3U, query, TERMINAL_SEARCH_LENGTH);
+	found = terminal_search_find(&test_screen, query, found_count, 100UL, 0U, 1, &line, &column, &cells);
+	test_check("U+AC01 finds the written jamo", found == 1 && column == 0U && cells == 2U);
+	test_init(20U, 3U);
+	test_write(thai);
+	found_count = terminal_search_decode("\xe0\xb8\x81", 3U, query, TERMINAL_SEARCH_LENGTH);
+	found = terminal_search_find(&test_screen, query, found_count, 100UL, 0U, 1, &line, &column, &cells);
+	test_check("ko kai is found under its marks", found == 1 && column == 0U && cells == 1U);
+
+	/* The slots: the composed character for the kana and the jamo, the base's own for what shows nothing. */
+	test_font_open(&font, atlas, 16U, TEST_ATLAS, TEST_ATLAS);
+	test_init(20U, 3U);
+	test_write(kana);
+	cell = terminal_screen_cell(&test_screen, 0U, 0U);
+	test_check("the written kana draws U+304C", terminal_font_cluster_slot(&font, cell->codepoint, cell->marks, 2U) == terminal_font_wide_slot(&font, 0x304cU));
+	test_init(20U, 3U);
+	test_write(hangul);
+	cell = terminal_screen_cell(&test_screen, 0U, 0U);
+	test_check("the written jamo draw U+AC01", terminal_font_cluster_slot(&font, cell->codepoint, cell->marks, 2U) == terminal_font_wide_slot(&font, 0xac01U));
+	test_init(20U, 3U);
+	test_write(thai);
+	cell = terminal_screen_cell(&test_screen, 0U, 0U);
+	test_check("the written Thai has its own slot", terminal_font_cluster_slot(&font, cell->codepoint, cell->marks, 1U) != terminal_font_slot(&font, 0x0e01U));
+	test_init(20U, 3U);
+	test_write(invisible);
+	cell = terminal_screen_cell(&test_screen, 0U, 0U);
+	test_check("U+200B and U+2060 draw nothing over a", terminal_font_cluster_slot(&font, cell->codepoint, cell->marks, 1U) == terminal_font_slot(&font, 'a'));
 	terminal_font_close(&font);
 }
