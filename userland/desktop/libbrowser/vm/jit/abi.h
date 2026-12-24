@@ -29,9 +29,10 @@
  *   3. VM_JIT_ABI is written in the declaration, the definition and the type
  *	of the table or member that holds the function's address, between the
  *	type of the result and the name.  The address is made an integer in
- *	one place only, after an assignment to a member of the function's own
- *	type (vm_jit_bl_callee), because the compiler checks the convention in
- *	an assignment and not in a cast.
+ *	one place of the compilers (vm_jit_bl_callee) and one of the macro
+ *	assembler's self-test (check_address in masm-check.c), after an
+ *	assignment to a member of the function's own type, because the
+ *	compiler checks the convention in an assignment and not in a cast.
  *   4. C calls machine code through a pointer to a function whose type has
  *	VM_JIT_ABI.
  */
