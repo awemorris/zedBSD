@@ -60,7 +60,13 @@ or
 if it is set and not null; if not,
 .BR LANG ;
 and if that is not set either, the locale is
-.BR C .
+.BR C.UTF\-8 .
+This default is chosen by the implementation, as POSIX.1-2024 XBD 7.2 allows.
+A program that does not call
+.B setlocale
+stays in the
+.B POSIX
+locale.
 A variable that is set to the empty string counts as not set.
 When
 .B LC_ALL
@@ -92,12 +98,48 @@ The locales that exist are the built-in ones:
 and
 .B POSIX
 (ASCII) and
-.BR C.UTF-8 ,
-.B C.utf8
+.B C.UTF-8
 and
 .B UTF-8
-(UTF-8), and the locales read from locale files whose character set is UTF-8
-or US-ASCII.
+(UTF-8), the locales read from locale files whose character set is UTF-8
+or US-ASCII, and the usual locale names that have no locale file.
+Such a name is a language of two or three lower-case letters, then optionally
+.B _
+and a territory of two upper-case letters,
+.B .
+and a codeset that spells UTF-8 (in either case, with or without the hyphen),
+and
+.B @
+and a modifier of lower-case letters and digits, as in
+.BR en_US.UTF-8 ,
+.B ja_JP.utf8
+or
+.BR ja .
+When there is no locale file for such a name, it is a locale whose characters
+are UTF-8 and whose other values, such as the collating sequence and the
+formats of dates, numbers and money, are those of the
+.B C
+locale; a program that has translations for the language uses them.
+The name is kept: it is the one
+.B setlocale
+returns.
+Taking a name without a codeset as UTF-8 is chosen by the implementation.
+Any name of this form is accepted, also one for a language or a territory that
+does not exist.
+A name of another codeset, such as
+.BR ja_JP.eucJP ,
+or of another form fails.
+A locale file is found only under the exact name asked for, so data of
+.B ja_JP.UTF-8
+is not used for
+.BR ja_JP.utf8 ,
+which is then a locale of the usual name.
+The codeset of
+.B C.UTF-8
+may also be spelled in either case, with or without the hyphen, as in
+.BR C.utf8 ;
+the name returned is
+.BR C.UTF-8 .
 At most 16 named locales, and 16 cached locale records, can be in use.
 .PP
 A name that has a slash is the path of a locale file.

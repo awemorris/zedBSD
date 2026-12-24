@@ -22,6 +22,12 @@ const unsigned char *zed_locale_record_blob(const struct zed_locale_record *,
 int zed_locale_key_category(enum kern_locale_key);
 
 /*
+ * Nonzero when a name spells the built-in C.UTF-8 locale: "C." and then UTF-8
+ * in any case, with or without the hyphen.
+ */
+int zed_locale_name_is_c_utf8(const char *);
+
+/*
  * Nonzero once a record with character class tables has been loaded.
  *
  * It stays 0 in a program that never loads one, so the ctype functions can
