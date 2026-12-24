@@ -2720,6 +2720,7 @@ frame_load_activate(
 	struct page_document_choice choice;
 	const char *decided;
 	struct wb_buffer held;
+	const char *kept;
 	int differs;
 	int error;
 
@@ -3036,6 +3037,15 @@ frame_load_activate(
 
 		/* The history entry the document took keeps whether a form's POST brought it. */
 		bind_session_set_posted(window, load->posted);
+
+		/* And the policies it took, for a traversal back to it (a blob: URL's are its maker's, not the history's). */
+		kept = load->inherited;
+		differs = strncmp(wb_buffer_string(&load->requested), "blob:", 5U);
+		if (differs == 0)
+			kept = NULL;
+		error = bind_session_set_policies(window, kept);
+		if (error != 0)
+			goto release_roots;
 
 		/* The Content-Security-Policies its headers carry, before its scripts run (a blank or srcdoc document has none of its own: it inherits its parent's). */
 		if (!load->blank && !load->srcdoc) {

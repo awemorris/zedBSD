@@ -1299,6 +1299,7 @@ void bind_session_drop_pending(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
 int bind_session_load(struct dom_element *element, const struct bind_origin *initiator, const char *url, int posts, char **judged);
 void bind_session_set_posted(struct bind_window *window, int posted);
+int bind_session_set_policies(struct bind_window *window, const char *policies);
 int bind_session_is_posted(struct bind_window *window);
 int bind_session_pending(const struct dom_element *element);
 int bind_session_traversing(const struct dom_element *element);
