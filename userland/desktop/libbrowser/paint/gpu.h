@@ -73,6 +73,7 @@ struct paint_gpu_image;
 struct paint_gpu_group;
 struct paint_gpu_layers;
 struct paint_gpu_textures;
+struct paint_canvases;
 struct paint_diagnose;
 struct gpu_instance;
 
@@ -179,6 +180,8 @@ struct paint_gpu {
 	struct paint_gpu_layers *layers;
 	/* The textures of the large images, kept between frames (texture.h); NULL until the renderer is open. */
 	struct paint_gpu_textures *textures;
+	/* The pictures of canvases drawn from their records (canvas-gpu.h); NULL until the first is met. */
+	struct paint_canvases *canvases;
 	/* The number of the frame being staged, which the pictures' least-recently-used order counts in. */
 	uint64_t frame;
 	/* How many times the atlas was made or started over: the places of glyphs and images hold only while it stays. */
@@ -270,6 +273,9 @@ void paint_gpu_frame_done(struct paint_gpu *gpu, int submitted);
 /* What paint_gpu_frame_done is told when the caller did not say whether the frame was submitted. */
 #define PAINT_GPU_UNREPORTED	(-1)
 void paint_gpu_close(struct paint_gpu *gpu);
+
+/* Moves the images made since the last frame out of the layout they were made in, in a submission of its own (vulkan.c). */
+VkResult paint_gpu_settle(struct paint_gpu *gpu);
 
 /* Whether a staged instance is one the short way draws (vulkan.c). */
 int paint_instance_flat(const struct gpu_instance *instance);

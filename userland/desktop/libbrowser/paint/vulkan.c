@@ -33,6 +33,7 @@
  */
 
 #include "paint/gpu.h"
+#include "paint/canvas-gpu.h"
 #include "paint/damage.h"
 #include "paint/diagnose.h"
 #include "paint/instance.h"
@@ -40,6 +41,7 @@
 #include "paint/layer.h"
 #include "paint/texture.h"
 #include "paint/shaders.h"
+#include "canvas/canvas-log.h"
 #include "vector/vec-rrect.h"
 
 #include "base/os-system.h"
@@ -298,7 +300,6 @@ static void gpu_color(uint32_t color, float *out);
 static const struct paint_clip_round *gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
 static float gpu_round_reach(const float *rect, const struct paint_clip_round *round);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
-static VkResult gpu_settle(struct paint_gpu *gpu);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, int *submitted, const char **operation);
 static VkResult offscreen_device(struct paint_offscreen *offscreen);
 static VkResult offscreen_image(struct paint_offscreen *offscreen);
@@ -565,7 +566,7 @@ gpu_prepare(
 		return error;
 
 	/* The images made for the frame leave their first layout. */
-	error = gpu_settle(gpu);
+	error = paint_gpu_settle(gpu);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -817,16 +818,16 @@ gpu_prefetch_textures(
 }
 
 /*
- * Moves the atlas and the textures that were made since the last frame out of the layout they were
- * made in (the host wrote them in it; the transition keeps what was written), in one submission that
- * it waits for, so no frame's record depends on a report of whether it was submitted.
+ * Moves the atlas, the textures and the canvases' places that were made since the last frame out of the
+ * layout they were made in (the host wrote them in it; the transition keeps what was written), in one
+ * submission that it waits for, so no frame's record depends on a report of whether it was submitted.
  */
-static VkResult
-gpu_settle(
+VkResult
+paint_gpu_settle(
 	struct paint_gpu *gpu)
 {
 	VkImageMemoryBarrier barriers[TEXTURE_BARRIERS];
-	VkImage images[PAINT_GPU_TEXTURES_MAX + 1U];
+	VkImage images[PAINT_GPU_TEXTURES_MAX + 3U];
 	VkCommandBufferBeginInfo begin;
 	VkResult error;
 	size_t first;
@@ -840,6 +841,7 @@ gpu_settle(
 	if (gpu->atlas_fresh && gpu->atlas != VK_NULL_HANDLE)
 		images[count++] = gpu->atlas;
 	count += texture_fresh(gpu, images + count, PAINT_GPU_TEXTURES_MAX);
+	count += canvas_fresh(gpu, images + count, 2U);
 	if (count == 0)
 		return VK_SUCCESS;
 
@@ -889,6 +891,7 @@ gpu_settle(
 	if (submitted) {
 		gpu->atlas_fresh = 0;
 		texture_settled(gpu);
+		canvas_settled(gpu);
 	}
 	return error;
 }
@@ -1085,6 +1088,9 @@ paint_gpu_close(
 
 		/* The textures of large images. */
 		texture_pool_close(gpu);
+
+		/* The canvases' pictures' objects (the textures' table held their entries). */
+		canvas_pool_close(gpu);
 
 		/* The drawing objects. */
 		if (gpu->pipeline != VK_NULL_HANDLE)
@@ -3809,7 +3815,7 @@ gpu_replay(
 		if (!entry->live)
 			continue;
 		item = wb_vector_at(&list->items, entry->index);
-		pixels = item->image != NULL && item->image->pixels != NULL;
+		pixels = item->image != NULL && img_bitmap_drawn(item->image);
 		if (item->image != NULL && item->image->serial == entry->serial && pixels == entry->pixels)
 			continue;
 		if (entry->state == GPU_REPLAY_HELD || item->image == NULL || pixels != entry->pixels)
@@ -3873,7 +3879,7 @@ gpu_replay_note(
 	entry.index = index;
 	entry.staged = gpu->staged.count > staged ? staged : GPU_REPLAY_NONE;
 	entry.serial = item->image->serial;
-	entry.pixels = item->image->pixels != NULL;
+	entry.pixels = img_bitmap_drawn(item->image);
 	entry.live = item->live;
 	entry.state = entry.staged != GPU_REPLAY_NONE ? GPU_REPLAY_DRAWN : GPU_REPLAY_HIDDEN;
 	if (item->live)
@@ -3931,7 +3937,7 @@ gpu_replay_finish(
 		entry.staged = GPU_REPLAY_NONE;
 		entry.command = GPU_REPLAY_NONE;
 		entry.serial = item->image != NULL ? item->image->serial : 0U;
-		entry.pixels = item->image != NULL && item->image->pixels != NULL;
+		entry.pixels = item->image != NULL && img_bitmap_drawn(item->image);
 		entry.live = 1;
 		entry.state = item->kind == PAINT_IMAGE ? GPU_REPLAY_HIDDEN : GPU_REPLAY_HELD;
 		for (at = 0; at < gpu->jobs.count && entry.state == GPU_REPLAY_HIDDEN; at++) {
@@ -4948,6 +4954,8 @@ gpu_image_instance(
 	size_t *texture)
 {
 	struct gpu_instance instance;
+	struct paint_item shown_item;
+	struct img_bitmap shown;
 	uint32_t atlas_x;
 	uint32_t atlas_y;
 	uint32_t texel_x;
@@ -4957,11 +4965,29 @@ gpu_image_instance(
 	int texel_width;
 	int texel_height;
 	int placed;
+	int drawn;
+	int error;
 	uint32_t dropped;
 
 	/* The stand-in of a video has no pixels for the atlas. */
-	if (item->image->pixels == NULL)
+	drawn = img_bitmap_drawn(item->image);
+	if (!drawn)
 		return GPU_IMAGE_NONE;
+
+	/* A canvas's record or frame is drawn into pixels on the CPU first; the pictures cached of it are told apart by their serials as before. */
+	if (item->image->record != NULL || item->image->drawn != NULL) {
+		error = canvas_shown(item->image, &shown);
+		if (error != 0) {
+			/* The next frame tries again, rather than repeat this one without the picture. */
+			gpu->replay_blocked = 1;
+			return GPU_IMAGE_NONE;
+		}
+
+		/* The item, with those pixels. */
+		shown_item = *item;
+		shown_item.image = &shown;
+		item = &shown_item;
+	}
 
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
 	texel_x = 0U;

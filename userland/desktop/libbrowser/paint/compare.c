@@ -295,6 +295,13 @@ compare_image(
 		return NULL;
 	}
 
+	/* A canvas's record or its frame stands for a picture, which only the serial tells apart. */
+	if (first->record != NULL || first->drawn != NULL || second->record != NULL || second->drawn != NULL) {
+		if (first->serial != second->serial)
+			return "image.serial";
+		return NULL;
+	}
+
 	/* Both with pixels, or both without. */
 	if (first->pixels == NULL && second->pixels != NULL)
 		return "image.pixels";

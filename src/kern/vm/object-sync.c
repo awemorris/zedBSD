@@ -103,7 +103,7 @@ static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, s
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
 static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, int flags, unsigned *busy);
 static int object_has_writeback_locked(struct vm_object *object);
-static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end, uint64_t last_end, int error);
+static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end, uint64_t last_end, int error, int partly);
 static unsigned batch_limit(const struct vm_object *object, const struct vm_object_page *page, unsigned most);
 static int drop_behind_wanted(void);
 static int run_barrier(struct vm_object *object, struct file *file);
@@ -112,6 +112,7 @@ static void record_failure(struct vm_object *object, int error);
 static int write_dirty_pages(struct vm_object *object, uint64_t generation, uint64_t first, uint64_t last_end, off_t logical_size, int inode_io_owned, uint64_t failing_limit_ms, void *reserved_scratch, size_t reserved_capacity, uint64_t *written_end);
 static int write_page_run(struct vm_object *object, struct vm_object_page *first, uint64_t generation, off_t logical_size, unsigned io_flags, struct vm_object_page **pages, unsigned limit, uint64_t *position);
 static ssize_t write_through_file(void *argument, off_t offset, const void *buffer, size_t length);
+static ssize_t transfer_whole(struct file_io *io, const void *buffer, size_t length);
 static int run_stored(struct vm_object *object, struct vm_object_page *const *pages, unsigned count);
 
 /*
@@ -1081,16 +1082,15 @@ vm_object_write_page_data(
 		io.keep_times = 1;
 
 	io.context.content_generation = page->write_dirty_generation;
-	count = file_io_transfer(&io, (void *)hal_pmem_to_kernel(page->pmem.paddr), length);
+	count = transfer_whole(&io, hal_pmem_to_kernel(page->pmem.paddr), length);
 	file_io_end(&io);
 
-	if (count == (ssize_t)length)
-		return 0;
-
+	/* Reports why the page could not be written. */
 	if (count < 0)
 		return (int)-count;
 
-	return EIO;
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -1993,11 +1993,12 @@ vm_object_sync_range_buffer(
 /*
  * Copies already revoked WRITEBACK pages into bounded immutable transfer runs.
  *
- * A batch that fails for its own bytes does not keep the ones behind it from
- * the disk: the pass goes on until its failures have taken failing_limit_ms.
- * It reports the first failure.  Every page of the pass before *written_end
- * is on the volume or marked as failed; it is 0 after a failure that is not
- * of the bytes alone, which leaves every page as it was.
+ * A batch that fails for its own bytes, or that was taken in part before the
+ * room ran out, does not keep the ones behind it from the disk: the pass goes
+ * on until its failures have taken failing_limit_ms.  It reports the first
+ * failure.  Every page of the pass before *written_end is on the volume or
+ * marked as failed; it is 0 after any other failure, which leaves every page
+ * as it was.
  */
 static int
 write_dirty_pages(
@@ -2038,6 +2039,7 @@ write_dirty_pages(
 	int batch_open;
 	int page_io;
 	int stored;
+	int partly;
 	int first_error;
 	int error;
 
@@ -2079,6 +2081,7 @@ write_dirty_pages(
 	pages_written = 0;
 	batch_start = 0;
 	batch_open = 0;
+	partly = 0;
 	first_error = 0;
 	failing_ms = 0;
 	progress_started = clock_ticks();
@@ -2123,14 +2126,22 @@ write_dirty_pages(
 			    error != EACCES &&
 			    error != ETIMEDOUT &&
 			    error != ENXIO)
-				mark_write_failed(object, generation, batch_start, position, last_end, error);
+				mark_write_failed(object, generation, batch_start, position, last_end, error, partly);
 
 			/* A volume that stopped meanwhile (EROFS) outweighs what failed before. */
 			if (first_error == 0 || error == EROFS)
 				first_error = error;
 
-			/* Stops at a failure that is not of these bytes alone. */
-			if (error != EIO && error != EFBIG) {
+			/*
+			 * Stops at a failure that is not of these bytes alone, except
+			 * past a batch of which a part was taken before the volume or
+			 * a quota ran out of room: the batches behind it may have
+			 * their blocks already.  A pass may go on only past a batch
+			 * whose pages are marked as failed, as the release of the
+			 * pages cleans every unmarked one before written_end.
+			 */
+			if (error != EIO && error != EFBIG &&
+			    !(partly && (error == ENOSPC || error == EDQUOT))) {
 				*written_end = 0;
 				break;
 			}
@@ -2191,6 +2202,7 @@ write_dirty_pages(
 		start = page->offset;
 		batch_start = (uint64_t)start;
 		batch_open = 1;
+		partly = 0;
 		dirty_generation = page->write_dirty_generation;
 		stored = 0;
 		if ((page->flags & VM_OBJECT_PAGE_STORED) != 0)
@@ -2283,12 +2295,19 @@ write_dirty_pages(
 			io.keep_times = 1;
 
 		io.context.content_generation = dirty_generation;
-		count = file_io_transfer(&io, scratch, bytes);
+		count = transfer_whole(&io, scratch, bytes);
+
+		/*
+		 * Notes a batch of which a part was taken, by the offset the
+		 * transaction stepped past it, before the transaction ends.
+		 */
+		if (count < 0 && io.offset != start)
+			partly = 1;
 
 		file_io_end(&io);
 
-		if (count != (ssize_t)bytes)
-			error = count < 0 ? (int)-count : EIO;
+		if (count < 0)
+			error = (int)-count;
 	}
 
 	/* Returns scratch before the caller performs its durability barrier. */
@@ -2462,10 +2481,45 @@ write_through_file(
 	/* Writes at the offset the page cache names. */
 	io = argument;
 	io->offset = offset;
-	count = file_io_transfer(io, (void *)buffer, length);
+	count = transfer_whole(io, buffer, length);
 
-	/* Reports the bytes written or why none were. */
+	/* Reports length, or why the bytes could not all be written. */
 	return count;
+}
+
+/*
+ * Writes length bytes through a file, and what a short write left of them
+ * once more, so that the error that stopped it (a full volume, a spent
+ * quota) is the one told.  Reports length, or a negative error: -EIO when
+ * the first write took nothing, or the second was short as well.
+ */
+static ssize_t
+transfer_whole(
+	struct file_io *io,
+	const void *buffer,
+	size_t length)
+{
+	ssize_t count;
+	ssize_t rest;
+
+	/* Writes the bytes. */
+	count = file_io_transfer(io, (void *)buffer, length);
+	if (count < 0)
+		return count;
+	if (count == (ssize_t)length)
+		return count;
+	if (count == 0)
+		return -EIO;
+
+	/* Writes what was left, from where the transfer stepped the offset to. */
+	rest = file_io_transfer(io, (void *)((const char *)buffer + count), length - (size_t)count);
+	if (rest < 0)
+		return rest;
+	if (rest != (ssize_t)length - count)
+		return -EIO;
+
+	/* Succeeded. */
+	return (ssize_t)length;
 }
 
 /*
@@ -2502,9 +2556,16 @@ run_stored(
 /*
  * Notes that the write of the pages a pass took within [start, end)
  * failed; the pass counts it when it lets them go.  A failure of the bytes
- * themselves makes the next writes of those pages smaller.  Any other
- * failure lifts the limit from every page of the pass up to last_end, so
- * that a volume that fails for another reason is not tried page by page.
+ * themselves, or a batch of which only a part was taken (partly), makes the
+ * next writes of those pages smaller, so that the pages past the one that
+ * stopped it are written where they can be (not where a whole batch starts at
+ * a page without room).  Any other failure lifts the limit from every page of
+ * the pass up to last_end, so that a volume that fails for another reason is
+ * not tried page by page.
+ *
+ * Smaller writes change only the size of a batch: every failed pass still
+ * counts a failure against its batch's first page at least, and a page is
+ * given up at its last one, so a volume that keeps refusing comes to an end.
  */
 static void
 mark_write_failed(
@@ -2513,7 +2574,8 @@ mark_write_failed(
 	uint64_t start,
 	uint64_t end,
 	uint64_t last_end,
-	int error)
+	int error,
+	int partly)
 {
 	struct vm_object_page *page;
 	uint64_t walk_end;
@@ -2521,8 +2583,10 @@ mark_write_failed(
 	unsigned limit;
 	int narrow;
 
-	/* Only a failure of the bytes themselves makes the writes smaller. */
+	/* A failure of the bytes themselves, or a batch taken in part, makes the writes smaller. */
 	narrow = error == EIO || error == EFBIG;
+	if (partly)
+		narrow = 1;
 
 	/* Picks the next limit from the number of pages the failed batch had. */
 	limit = 1;

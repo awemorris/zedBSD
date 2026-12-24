@@ -46,9 +46,8 @@ struct bind_style_context {
 	int has_base;
 	/* The color schemes the Document's color-scheme meta asked for when it was last read (CSS_COLOR_SCHEME_ bits, 0: none). */
 	unsigned scheme_bits;
-	/* The Document it was made of (compared only), and its meta_generation the color scheme was read at. */
+	/* The Document it was made of (compared only). */
 	const struct dom_document *document;
-	unsigned long meta_generation;
 	/* The engine's size at the first change after it was made (one set of its styles; 0: not yet), and how far it has grown since. */
 	uint64_t arena_first;
 	uint64_t growth;
@@ -63,6 +62,7 @@ static int style_context_base_moved(struct bind_window *window, const struct bin
 static int style_context_grown(struct bind_style_context *context);
 static unsigned style_context_change_scope(void *argument, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void style_context_change_removed(void *argument, struct dom_node *node);
+static void style_context_changed(void *context, struct dom_element *element);
 static int style_context_resolve_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static float style_context_viewport(double exact, double scale);
 
@@ -212,6 +212,10 @@ bind_style_context_engine(
 		/* A kept engine is told what each change reaches and what leaves the tree; the marks made before it are of no use to it. */
 		if (window->host.keep_styles) {
 			(void)dom_changes_take_style(window->document, NULL, NULL);
+
+			/* The elements whose styles come out different are marked for a new layout, and the stale ones for a walk. */
+			css_engine_set_changed(context->engine, style_context_changed, NULL);
+			css_engine_set_marks(context->engine, 1);
 			window->document->change_scope = style_context_change_scope;
 			window->document->change_scope_context = window;
 			window->document->change_removed = style_context_change_removed;
@@ -338,8 +342,7 @@ style_context_create(
 		return error;
 	}
 
-	/* The color scheme its meta asks for, read again when a meta element changes. */
-	context->meta_generation = window->document->meta_generation;
+	/* The color scheme its meta asks for (read again as the cache follows the Document). */
 	context->scheme_bits = bind_document_color_scheme(window->document);
 
 	/* Succeeded: the cache is the caller's. */
@@ -418,11 +421,11 @@ style_context_follow(
 	css_engine_take_changes(context->engine, document);
 	context->generation = document->generation;
 
-	/* A meta element that came, went or changed may ask for another color scheme. */
-	if (context->meta_generation != document->meta_generation) {
-		context->scheme_bits = bind_document_color_scheme(document);
-		context->meta_generation = document->meta_generation;
-	}
+	/*
+	 * Any change may have moved which meta element gives the color scheme (only the first head of the root element counts, so
+	 * one put before it changes the answer with no meta element changing): read again.
+	 */
+	context->scheme_bits = bind_document_color_scheme(document);
 
 	/* Succeeded: the cache follows the Document. */
 	return 0;
@@ -1301,4 +1304,14 @@ style_context_viewport(
 	double scale)
 {
 	return (float)floor(exact * scale + STYLE_CONTEXT_PIXEL_SLACK) / (float)scale;
+}
+
+/* Marks the box of an element whose style came out different from the one kept of it, or that had none, for a new layout. */
+static void
+style_context_changed(
+	void *context,
+	struct dom_element *element)
+{
+	UNUSED_PARAMETER(context);
+	dom_changes_mark_layout(&element->node);
 }

@@ -18,6 +18,9 @@
  * each case needs.  A case sets copy-on-write marks by hand where no other
  * way to make them exists.
  *
+ * The wired cases mark a resident page as wired by hand and check that
+ * neither munmap() nor a fixed mapping over it is refused.
+ *
  * The file-tail cases follow the bytes a program stores into the page where
  * the data of a private file mapping ends, which the fault fills from the
  * file, through fork, protection changes and reclaim.  Their stores and loads
@@ -223,6 +226,8 @@ static void tail_made_writable(size_t pages);
 static void run_tail_made_writable_small(void);
 static void run_tail_made_writable_large(void);
 static void run_tail_read_only(void);
+static void run_unmap_wired(void);
+static void run_fixed_over_wired(void);
 
 /* The cases by the name the command line gives. */
 static const struct test_case cases[] = {
@@ -253,6 +258,8 @@ static const struct test_case cases[] = {
 	{ "file-tail-made-writable-small", run_tail_made_writable_small },
 	{ "file-tail-made-writable-large", run_tail_made_writable_large },
 	{ "file-tail-read-only", run_tail_read_only },
+	{ "unmap-wired", run_unmap_wired },
+	{ "fixed-over-wired", run_fixed_over_wired },
 };
 
 /*
@@ -2271,6 +2278,67 @@ run_tail_read_only(
 	value = user_load(child, BASE + 8);
 	CHECK(value == FILE_BYTE);
 	CHECK(file_reads == 3);
+}
+
+/*
+ * A resident page marked wired does not stop munmap(): the whole range goes,
+ * the page's translation with it.
+ */
+static void
+run_unmap_wired(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	struct vm_page *page;
+	struct fake_pte *pte;
+	int error;
+
+	vm = space_new();
+	(void)map_private(vm, BASE, 2, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	page = page_of(vm, BASE);
+	page->wire_count = 1;
+
+	error = vmspace_unmap(vm, BASE, 2 * PAGE_SIZE);
+	printf("munmap -> %d\n", error);
+	fflush(NULL);
+	CHECK(error == 0);
+	region = vmspace_find_region_locked(vm, BASE, 1);
+	CHECK(region == NULL);
+	pte = pte_find(vm->space, BASE);
+	CHECK(pte == NULL);
+}
+
+/*
+ * A resident page marked wired does not stop a fixed mapping over it: the
+ * new region replaces the old one.
+ */
+static void
+run_fixed_over_wired(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	struct vm_page *page;
+	struct fake_pte *pte;
+	int error;
+
+	vm = space_new();
+	(void)map_private(vm, BASE, 2, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	page = page_of(vm, BASE);
+	page->wire_count = 1;
+
+	error = vmspace_map_anon_fixed(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ, 0, &region);
+	printf("MAP_FIXED -> %d\n", error);
+	fflush(NULL);
+	CHECK(error == 0);
+	CHECK(region->prot == HAL_SPACE_READ);
+	page = vmspace_find_page(region, BASE);
+	CHECK(page == NULL);
+	pte = pte_find(vm->space, BASE);
+	CHECK(pte == NULL);
 }
 
 /* Finds the region of an address. */

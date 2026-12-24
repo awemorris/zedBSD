@@ -639,7 +639,7 @@ watch_item(
 		return;
 	}
 	if (item->kind == PAINT_IMAGE && (item->layer != 0 || (item->image != NULL && item->image->layer != 0))) {
-		if (count->video == 0 && item->image != NULL && item->image->pixels != NULL)
+		if (count->video == 0 && item->image != NULL && img_bitmap_drawn(item->image))
 			count->video = 1;
 		return;
 	}
@@ -672,7 +672,7 @@ watch_item(
 
 	/* and its picture, once it has pixels. */
 	if (item->kind == PAINT_IMAGE && item->image != NULL) {
-		ready = item->image->pixels != NULL;
+		ready = img_bitmap_drawn(item->image);
 		if (ready) {
 			count->images++;
 			content = watch_mix(content, item->image->serial);

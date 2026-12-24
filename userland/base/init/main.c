@@ -65,7 +65,7 @@
  */
 #define MAIN_LOOP_WAIT_MS 1000
 
-/* Requests held while a oneshot service runs, and how often init looks at the socket and the service then. */
+/* Requests held while init waits for a service, and how often it looks at the socket and a oneshot then. */
 #define DEFERRED_MAX 8
 #define ONESHOT_POLL_MS 100
 
@@ -198,15 +198,15 @@ static int thermal_descriptor = -1;
 static int services_stopping;
 
 /*
- * The control socket's listener (-1 without one).  It is served while a
- * oneshot service runs too: a oneshot that asks for the power to be
+ * The control socket's listener (-1 without one).  It is served while init
+ * waits for a service too: a oneshot that asks for the power to be
  * cut, through /sbin/poweroff, waits for init's answer while init waits for it.
  */
 static int control_listener = -1;
 
 /*
- * A request that starts or stops services, received while a oneshot service
- * ran: it is carried out when init is back in its loop, as it was when such a
+ * A request that starts or stops services, received while init waited for a
+ * service: it is carried out when init is back in its loop, as it was when such a
  * request waited in the listen queue.
  */
 struct deferred_request {
@@ -283,7 +283,7 @@ static void release_replaced(const struct service *service);
 static int terminal_state(enum service_state state);
 static int spawn_service(struct service *service);
 static int wait_for_oneshot(pid_t child, int *status);
-static void serve_while_oneshot(void);
+static void serve_while_waiting(void);
 static void handle_deferred_requests(void);
 static int wait_for_notification(struct service *service, int descriptor);
 static uint64_t monotonic_milliseconds(void);
@@ -305,6 +305,7 @@ static int receive_request(int client, struct zsv1_request *request);
 static int send_service(int client, const struct service *service);
 static enum zsv1_service_state zsv1_state(enum service_state state);
 static int send_dependencies(int client, const char *list, enum zsv1_record_type type);
+static void install_signals(void);
 static void signal_handler(int number);
 static unsigned stop_grace_ms(void);
 static void note_emergency(void);
@@ -330,10 +331,8 @@ main(
 		return 1;
 	}
 
-	(void)signal(SIGHUP, signal_handler);
-	(void)signal(SIGINT, signal_handler);
-	(void)signal(SIGTERM, signal_handler);
-	(void)signal(SIGUSR2, signal_handler);
+	/* Takes the signals init answers. */
+	install_signals();
 
 	/*
 	 * An end of a child wakes the loops (BUG-715): the processes handed down
@@ -410,7 +409,7 @@ main(
 			}
 		}
 
-		/* Carries out the requests held while a oneshot service ran. */
+		/* Carries out the requests held while init waited for a service. */
 		handle_deferred_requests();
 
 		/* Handles the listener condition. */
@@ -1336,8 +1335,8 @@ release_replaced(
 {
 	struct service *replaced;
 
-	/* Nothing named, or the system is stopping. */
-	if (service->replaces[0] == '\0' || services_stopping)
+	/* Nothing named, or the system is stopping or about to. */
+	if (service->replaces[0] == '\0' || services_stopping || action_requested != 0)
 		return;
 
 	/* The service it stood in for, when that one is enabled and was held back. */
@@ -1374,6 +1373,12 @@ spawn_service(
 	int count = 1, status, notify_pipe[2] = {-1, -1};
 	int waited;
 	pid_t child;
+
+	/* Once a halt, power-off or reboot was asked for, nothing starts any more. */
+	if (action_requested != 0) {
+		errno = ECANCELED;
+		return -1;
+	}
 
 	/* Handles the service condition. */
 	if (service->state == SERVICE_RUNNING ||
@@ -1478,6 +1483,14 @@ spawn_service(
 			error_local1 = errno;
 
 			close(notify_pipe[0]);
+
+			/* A system action came first: the process stays on record and is stopped with the others. */
+			if (error_local1 == ECANCELED) {
+				printf("init: %s still starting at the system action\n", service->name);
+				errno = ECANCELED;
+				return -1;
+			}
+
 			(void)kill(child, SIGTERM);
 			(void)waitpid(child, &status, 0);
 			service->pid = 0;
@@ -1576,7 +1589,7 @@ wait_for_oneshot(
 			return 1;
 
 		/* Answers the requests that came. */
-		serve_while_oneshot();
+		serve_while_waiting();
 
 		/* Waits a little for a connection, or only sleeps without a socket. */
 		if (control_listener >= 0) {
@@ -1591,13 +1604,14 @@ wait_for_oneshot(
 }
 
 /*
- * Serves the control socket while a oneshot service runs.  A system action
+ * Serves the control socket while init waits for a service: a oneshot to end,
+ * a readiness record, or the pause before a restart.  A system action
  * and the requests that only read are answered at once; one that starts or
  * stops services is held for init's loop (deferred_requests), or refused
  * when too many are held.
  */
 static void
-serve_while_oneshot(
+serve_while_waiting(
 	void)
 {
 	struct zsv1_request request;
@@ -1638,7 +1652,7 @@ serve_while_oneshot(
 				deferred_requests[deferred_count].request = request;
 				deferred_count++;
 			} else {
-				(void)zsv1_server_send_error_end_fd(client, EBUSY, "oneshot-running");
+				(void)zsv1_server_send_error_end_fd(client, EBUSY, "service-starting");
 				close(client);
 			}
 
@@ -1647,7 +1661,7 @@ serve_while_oneshot(
 	}
 }
 
-/* Carries out the requests held while a oneshot service ran, oldest first. */
+/* Carries out the requests held while init waited for a service, oldest first. */
 static void
 handle_deferred_requests(
 	void)
@@ -1665,7 +1679,12 @@ handle_deferred_requests(
 	}
 }
 
-/* Supports the wait for notification operation. */
+/*
+ * Waits for a service's readiness record while serving the control socket.
+ * Returns 0 when the service is ready, and -1 (errno) when it failed or its
+ * time is up, or with ECANCELED when a halt, power-off or reboot was asked for
+ * first.
+ */
 static int
 wait_for_notification(
 	struct service *service,
@@ -1755,6 +1774,12 @@ wait_for_notification(
 			return -1;
 		}
 
+		/* A system action asked for meanwhile ends the wait. */
+		if (action_requested != 0) {
+			errno = ECANCELED;
+			return -1;
+		}
+
 		/* Handles a failed monotonic milliseconds operation. */
 		if (monotonic_milliseconds() >= deadline) {
 			errno = ETIMEDOUT;
@@ -1764,6 +1789,9 @@ wait_for_notification(
 			/* Reports operation failure. */
 			return -1;
 		}
+
+		/* Answers the requests that came, then waits a little. */
+		serve_while_waiting();
 		usleep(10000);
 	}
 }
@@ -1901,12 +1929,16 @@ reap_children(
 				fprintf(stderr, "init: %s changed state status=%d\n", service->name, status);
 #endif
 
-			/* Handles an operation failure. */
-			if (service->enabled && service->failures < 5 &&
+			/* Starts it again after a pause, unless a halt, power-off or reboot was asked for. */
+			if (action_requested == 0 &&
+			    service->enabled && service->failures < 5 &&
 			    (service->restart_always ||
 			     (service->restart_failure && !success))) {
 				service->failures++;
 				sleep(1);
+
+				/* A request that came in the pause is not held behind the restarts. */
+				serve_while_waiting();
 				(void)spawn_service(service);
 			} else {
 				/* Not started again: the service it stands in for starts now (replaces=). */
@@ -2580,6 +2612,19 @@ send_dependencies(
 	return 0;
 }
 
+/* Takes the signals init answers: reload, reboot, halt, power-off and the thermal emergency. */
+static void
+install_signals(
+	void)
+{
+	/* One handler reads the signal's number. */
+	(void)signal(SIGHUP, signal_handler);
+	(void)signal(SIGINT, signal_handler);
+	(void)signal(SIGTERM, signal_handler);
+	(void)signal(SIGUSR1, signal_handler);
+	(void)signal(SIGUSR2, signal_handler);
+}
+
 /* Supports the signal handler operation. */
 static void
 signal_handler(
@@ -2596,13 +2641,15 @@ signal_handler(
 	if (emergency_requested)
 		return;
 
-	/* A reload, a reboot or a halt. */
+	/* A reload, a reboot, a halt or a power-off. */
 	if (number == SIGHUP)
 		reload_requested = 1;
 	else if (number == SIGINT)
 		action_requested = INIT_ACTION_REBOOT;
 	else if (number == SIGTERM)
 		action_requested = INIT_ACTION_HALT;
+	else if (number == SIGUSR1)
+		action_requested = INIT_ACTION_POWEROFF;
 }
 
 /* The grace a stopping process gets now: shorter once the thermal emergency began. */

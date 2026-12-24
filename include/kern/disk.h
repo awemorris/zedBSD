@@ -105,6 +105,14 @@ struct disk_info {
 };
 #endif
 
+/*
+ * What a disk's driver does.
+ *
+ * submit answers a request through bio_complete().  EROFS on a write or a
+ * flush says that the disk takes no more writes, and the file system stops
+ * its volume; a disk need not answer both with it.  A driver that can no
+ * longer read the medium either revokes it.
+ */
 struct disk_ops {
 	int (*open)(struct disk *disk);
 	void (*close)(struct disk *disk);

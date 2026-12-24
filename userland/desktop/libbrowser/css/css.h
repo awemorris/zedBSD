@@ -665,6 +665,14 @@ enum css_cursor {
 	CSS_CURSOR_ZOOM_OUT
 };
 
+/* The keywords of user-select (the computed value: a selection leaves out only what is none and is not edited, and takes auto as it takes text). */
+enum css_user_select {
+	CSS_USER_SELECT_AUTO,
+	CSS_USER_SELECT_TEXT,
+	CSS_USER_SELECT_NONE,
+	CSS_USER_SELECT_ALL
+};
+
 /*
  * The keywords of transform-box: the box an SVG element's transform-origin and percentages are measured in.  Any but the
  * view box is taken as the element's bounding box.
@@ -2095,6 +2103,8 @@ struct css_style {
 	int cursor;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;
+	/* user-select (css_user_select; inherited): whether the pointer and a copy take the text. */
+	int user_select;
 	/* Whether the element is inert (the inert attribute on it or above it, or a display a transition holds after the cascade gave none): no box of it is the target of the pointer. */
 	int inert;
 	/* image-rendering: 0 auto (and -webkit-optimize-contrast, which Chrome smooths like it), 1 pixelated, 2 crisp-edges (an image is scaled by its nearest texels), 3 -webkit-optimize-contrast (named apart only for the computed value). */
@@ -2596,6 +2606,8 @@ void css_style_svg_paint_take(struct css_style *style, const struct css_style *f
 int css_style_svg_paint_same(const struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same transform (its functions, its origin and the individual transform properties). */
 int css_style_transform_same(const struct css_style *kept, const struct css_style *style);
+/* Tells whether a style cuts or fades what is drawn inside it as a whole: a clip-path, a mask or an opacity under one. */
+int css_style_covers(const struct css_style *style);
 /* Sets the function told, in place of the changed one, of an element whose style came out different only in what is painted of its box (NULL: changed is told). */
 void css_engine_set_painted(struct css_engine *engine, void (*painted)(void *context, struct dom_element *element), void *context);
 /* Sets the function told of an element whose style came out different from the one kept (or had none kept). */
@@ -2626,6 +2638,8 @@ uint64_t css_engine_detached_styles(const struct css_engine *engine);
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
 /* A value that stays while every style the engine keeps for an SVG element stays the same and current (no two engines give the same). */
 uint64_t css_engine_svg_epoch(const struct css_engine *engine);
+/* A value of the engine and its settings: it moves when the engine forgets every style, and no two engines give the same. */
+uint64_t css_engine_serial(const struct css_engine *engine);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
 
 /* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's sets have a bit for each. */

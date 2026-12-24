@@ -4,7 +4,7 @@ halt \- stop the system
 .SH SYNOPSIS
 \fBhalt\fR
 .SH DESCRIPTION
-Ask \fBinit\fR to stop the system. The command asks \fBinit\fR to do it, through its control socket, and exits when \fBinit\fR has scheduled it. The services are then stopped and the file systems are synchronized by \fBinit\fR.
+Ask \fBinit\fR to stop the system. The command asks \fBinit\fR to do it, through its control socket, and exits when \fBinit\fR has scheduled it. The services are then stopped and the file systems are synchronized by \fBinit\fR. If the program itself cannot be started because its disk is gone, see \fBinit\fR(8).
 .SH EXIT STATUS
 .TP
 0

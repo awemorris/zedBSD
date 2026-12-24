@@ -107,7 +107,6 @@ void vmspace_region_page_unlink(struct vm_region *region, struct vm_page *page);
 int vmspace_region_page_linked(const struct vm_region *region, const struct vm_page *page);
 void vmspace_region_pages_move(struct vm_region *from, struct vm_region *to, uintptr_t start, uintptr_t end);
 void vmspace_region_pages_join(struct vm_region *into, struct vm_region *from);
-int vmspace_region_range_wired(struct vm_region *region, uintptr_t start, uintptr_t end);
 void vmspace_region_page_index_free(struct vm_region *region);
 int vmspace_find_free_range_bounded_locked(struct vmspace *vm, uintptr_t minimum, uintptr_t maximum, size_t size, size_t alignment, uintptr_t *mapped);
 int vmspace_find_free_range_locked(struct vmspace *vm, uintptr_t hint, size_t size, size_t alignment, uintptr_t *mapped);

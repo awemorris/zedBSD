@@ -17,17 +17,17 @@
  * on that thread (signal_interrupted); a question about another thread notes
  * nothing.
  *
+ * It also checks the lines written for a thread a fault killed: the registers
+ * for every process, and the words of the user stack, which are read from its
+ * memory, only for a process that is not init.
+ *
  * The kernel source src/kern/proc/signal.c is included into this file.  The
- * spin locks are replaced by ones that record which lock is held, and every
+ * spin locks are replaced by ones that record which lock is held, the user
+ * context, the log and the copy from user memory by ones that count, and every
  * other symbol the file names, which these paths never call, is a trap.
  *
  * Build and run from the top of the tree:
- *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
- *      -isystem $(clang -print-resource-dir)/include -DKERN_UAPI_NATIVE \
- *      -DKERN_TEST_CHECKPOINTS -DHAL_ARCH_X86_64 -Iinclude -Iinclude/libc \
- *      -Isrc tests/signal-fatal-host-test.c \
- *      -o build/tmp/signal-fatal-host-test
- *   build/tmp/signal-fatal-host-test
+ *   sh tests/signal-fatal-host-test.sh
  *
  * The last line is "signal-fatal-host-test: PASS".
  */
@@ -39,15 +39,14 @@
 #endif
 
 int printf(const char *, ...);
-void abort(void);
+void exit(int) __attribute__((noreturn));
 
 #define CHECK(condition)						\
 	do {								\
 		if (!(condition)) {					\
 			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
 			    #condition);				\
-			fflush(NULL);					\
-			abort();					\
+			exit(1);					\
 		}							\
 	} while (0)
 
@@ -78,13 +77,12 @@ void
 hal_fatal(const char *file, int line, const char *message)
 {
 	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
-	abort();
+	exit(1);
 }
 
 /* Symbols signal.c names that these paths never call. */
 #define UNUSED_STUB(name)						\
 	__asm__(".globl " #name "\n" #name ": ud2\n")
-UNUSED_STUB(copyin);
 UNUSED_STUB(copyout);
 UNUSED_STUB(cred_is_superuser);
 UNUSED_STUB(cred_process_ref);
@@ -92,11 +90,9 @@ UNUSED_STUB(cred_release);
 UNUSED_STUB(exit1_signal);
 UNUSED_STUB(hal_irq_disable);
 UNUSED_STUB(hal_irq_enable);
-UNUSED_STUB(hal_task_get_user_context);
 UNUSED_STUB(hal_task_signal_discard);
 UNUSED_STUB(hal_task_signal_enter);
 UNUSED_STUB(kern_freeze_user_return);
-UNUSED_STUB(kern_logf);
 UNUSED_STUB(kern_thread_sleep_signal_locked);
 UNUSED_STUB(process0);
 UNUSED_STUB(process_continue);
@@ -120,6 +116,36 @@ UNUSED_STUB(thread_exit);
 static struct process process;
 static struct thread thread;
 static struct thread other;
+
+/* How many lines were logged, and how often user memory was read. */
+static unsigned log_lines;
+static unsigned copyins;
+
+int
+hal_task_get_user_context(uintptr_t *pc, uintptr_t *stack_pointer,
+    intptr_t *return_value)
+{
+	*pc = 0x1000U;
+	*stack_pointer = 0x2000U;
+	*return_value = 3;
+	return 0;
+}
+
+void
+kern_logf(const char *format, ...)
+{
+	(void)format;
+	log_lines++;
+}
+
+int
+copyin(uintptr_t source, void *destination, size_t size)
+{
+	CHECK(source == 0x2000U);
+	memset(destination, 0, size);
+	copyins++;
+	return 0;
+}
 
 /* The thread that runs is the one the cases ask about. */
 struct thread *
@@ -281,6 +307,24 @@ main(void)
 	process.signal_pending = SIGNAL_BIT(SIGUSR1);
 	CHECK(signal_pending_unblocked(&thread) == 1);
 	CHECK(thread.signal_interrupted == 1);
+
+	/* S20: init's stack is not read; its registers are logged. */
+	reset();
+	process.pid = 1;
+	log_lines = 0;
+	copyins = 0;
+	signal_log_fault_context(&process, &thread);
+	CHECK(log_lines == 1);
+	CHECK(copyins == 0);
+
+	/* S21: any other process has its stack read and written, two lines. */
+	reset();
+	process.pid = 2;
+	log_lines = 0;
+	copyins = 0;
+	signal_log_fault_context(&process, &thread);
+	CHECK(log_lines == 3);
+	CHECK(copyins == 1);
 
 	printf("signal-fatal-host-test: PASS\n");
 	return 0;
