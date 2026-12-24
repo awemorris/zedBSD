@@ -358,6 +358,7 @@ void layer_pool_close(struct paint_gpu *gpu);
 int layer_take(struct paint_gpu *gpu, uint64_t key, uint32_t width, uint32_t height, int text, size_t *index, int *cached);
 int layer_take_temp(struct paint_gpu *gpu, uint32_t width, uint32_t height, size_t *index);
 void layer_give_back(struct paint_gpu *gpu, size_t index);
+int layer_filters_ready(const struct paint_gpu *gpu, const struct css_filter *filters, int count);
 int layer_filters(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, int turned);
 void layer_frame_begin(struct paint_gpu *gpu);
 void layer_frame_end(struct paint_gpu *gpu);

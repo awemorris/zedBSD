@@ -860,6 +860,12 @@ print_call(
 		zc_buf_putc(out, ' ');
 		print_bracketed(module, &call->ret_address, out);
 	}
+
+	/* The scope the call is made in, when it is known. */
+	if (call->scope != 0) {
+		zc_buf_puts(out, " scope ");
+		put_decimal(out, call->scope);
+	}
 }
 
 /* Prints an inline assembly statement: the text, the operands, then the marks and the clobbers. */
@@ -1044,6 +1050,7 @@ print_function(
 	const struct ir_param *param;
 	const struct ir_slot *slot;
 	const struct ir_block *block;
+	const uint32_t *parents;
 	unsigned index;
 	uint32_t inst_number;
 
@@ -1094,6 +1101,18 @@ print_function(
 
 	zc_buf_puts(out, " {\n");
 
+	/* The scopes below the root, each with its parent, before the slots that name them. */
+	parents = func->scopes.items;
+	for (index = 1;
+	     index < func->scopes.count;
+	     index++) {
+		zc_buf_puts(out, "  scope ");
+		put_decimal(out, index);
+		zc_buf_puts(out, " parent ");
+		put_decimal(out, parents[index]);
+		zc_buf_putc(out, '\n');
+	}
+
 	/* The frame slots. */
 	for (index = 0;
 	     index < func->slots.count;
@@ -1109,6 +1128,11 @@ print_function(
 			zc_buf_puts(out, " taken");
 		else
 			zc_buf_puts(out, " local");
+
+		if (slot->scope != 0) {
+			zc_buf_puts(out, " scope ");
+			put_decimal(out, slot->scope);
+		}
 
 		if (slot->name != NULL) {
 			zc_buf_putc(out, ' ');

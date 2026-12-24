@@ -1750,7 +1750,7 @@ node_remove_child(
 
 	/* It must be the parent's child. */
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "The node to be removed is not a child of this node.");
+		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be removed, and the node given is not one.");
 		return status;
 	}
 
@@ -1759,7 +1759,7 @@ node_remove_child(
 	if (status != 0)
 		return status;
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "The node to be removed is not a child of this node.");
+		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be removed, and the node given is not one.");
 		return status;
 	}
 
@@ -1801,7 +1801,7 @@ node_replace_child(
 
 	/* The child must be the parent's. */
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "The node to be replaced is not a child of this node.");
+		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be replaced, and the node given is not one.");
 		return status;
 	}
 
@@ -1823,7 +1823,7 @@ node_replace_child(
 	if (status != 0)
 		return status;
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "The node to be replaced is not a child of this node.");
+		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be replaced, and the node given is not one.");
 		return status;
 	}
 

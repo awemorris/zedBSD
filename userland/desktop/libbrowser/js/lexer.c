@@ -1137,7 +1137,7 @@ lexer_number(
 	} else {
 		/* A decimal integer part (possibly empty before a .); a separator never follows a leading 0. */
 		if (unit == '0' && second == '_')
-			lexer_fail(lexer, "Numeric separator can not be used after leading 0.");
+			lexer_fail(lexer, "a numeric separator cannot follow the 0 a number begins with");
 		lexer_digits(lexer, 10, numeral, &count, 1);
 	}
 

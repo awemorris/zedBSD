@@ -146,7 +146,7 @@ vm_async_iter_start(
 		goto cleanup;
 	is_object = vm_value_is_object(made);
 	if (!is_object) {
-		status = vm_throw_type_error(realm, "Result of the Symbol.asyncIterator method is not an object");
+		status = vm_throw_type_error(realm, "The value is not async iterable: its Symbol.asyncIterator method returned no object");
 		goto cleanup;
 	}
 	*iterator = made;
@@ -265,7 +265,7 @@ vm_iter_start_method(
 	if (builtin) {
 		if (vm_value_is_object(value) && ((struct vm_object *)vm_value_as_cell(value))->kind == VM_KIND_TYPED_ARRAY &&
 		    !realm->typed_length(value, &length)) {
-			status = vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype method on a detached ArrayBuffer");
+			status = vm_throw_type_error(realm, "The typed array cannot be iterated, as its ArrayBuffer is detached or has become too small");
 			goto cleanup;
 		}
 		*iterator = vm_value_cell(state);
@@ -288,7 +288,7 @@ vm_iter_start_method(
 	vm_heap_barrier_value(realm->heap, &state->cell, made);
 	is_object = vm_value_is_object(made);
 	if (!is_object) {
-		status = vm_throw_type_error(realm, "Result of the Symbol.iterator method is not an object");
+		status = vm_throw_type_error(realm, "The value is not iterable: its Symbol.iterator method returned no object");
 		goto cleanup;
 	}
 
@@ -983,7 +983,7 @@ spread_length(
 	/* A typed array's is its own too, which an array out of bounds or detached no longer has. */
 	if (object->kind == VM_KIND_TYPED_ARRAY) {
 		if (!realm->typed_length(source, length))
-			return vm_throw_type_error(realm, "Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer");
+			return vm_throw_type_error(realm, "The array iterator cannot go on, as the ArrayBuffer under its typed array is detached");
 		return 0;
 	}
 

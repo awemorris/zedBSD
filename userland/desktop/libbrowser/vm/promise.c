@@ -591,7 +591,7 @@ promise_resolve_with(
 
 	/* A promise resolved with itself can never settle: it is rejected. */
 	if (resolution == promise) {
-		status = vm_error_create(realm, VM_ERROR_TYPE, "Chaining cycle detected for promise #<Promise>", &error_value);
+		status = vm_error_create(realm, VM_ERROR_TYPE, "A promise cannot be resolved with itself, as that makes a cycle", &error_value);
 		if (status != 0)
 			return status;
 		status = promise_settle(realm, promise, VM_PROMISE_REJECTED, error_value);

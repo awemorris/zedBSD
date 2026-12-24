@@ -209,10 +209,43 @@ view_ports_send(
 		/* The end is cut: no number is taken, so the home waits for none. */
 		end->cut = 1;
 		ports_discard(ports, tape);
+
+		/* Whoever owns the end may act on it, after the registry is done with it (the call may change the list of ends). */
+		if (ports->route->cut != NULL)
+			ports->route->cut(ports->context, id);
 		return 0;
 	}
 	end->next_seq = seq + 1;
 	return 0;
+}
+
+/* Sends the last message of an end, however full the other end's queue is. */
+void
+view_ports_send_last(
+	struct view_ports *ports,
+	uint64_t from,
+	struct bind_tape *tape)
+{
+	struct view_port_end *end;
+	uint64_t id;
+	int64_t seq;
+
+	/* An end that is gone or closed gets nothing. */
+	id = from ^ 1U;
+	end = ports_find(ports, id);
+	if (from == 0 || end == NULL || end->state == PORT_CLOSED) {
+		ports_discard(ports, tape);
+		return;
+	}
+
+	/* The next number, past the bound. */
+	seq = end->next_seq;
+	(void)ports_route(ports, id, seq, tape, 0);
+
+	/* The end may have closed meanwhile (and the list may have moved). */
+	end = ports_find(ports, id);
+	if (end != NULL)
+		end->next_seq = seq + 1;
 }
 
 /* Sends a message again to an end, under its number. */
