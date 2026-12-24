@@ -69,6 +69,9 @@ void wb_pdf_pages_set_sizes(struct wb_pdf_pages *pages, uint32_t first, uint32_t
  */
 void wb_pdf_pages_arrange(struct wb_pdf_pages *pages, double zoom, double styled, double outside);
 
+/* The width of the widest page of the document at 100 %, shown or not, in CSS pixels. */
+double wb_pdf_pages_widest(const struct wb_pdf_pages *pages);
+
 /* The height of the box of the pages shown, in CSS pixels (0 when none is shown). */
 double wb_pdf_pages_height(const struct wb_pdf_pages *pages);
 

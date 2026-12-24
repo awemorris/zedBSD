@@ -20,6 +20,7 @@
 
 #include "base/encoding.h"
 #include "base/os-net.h"
+#include "base/os-time.h"
 #include "bind/internal.h"
 #include "dom/dom.h"
 #include "html/html.h"
@@ -53,9 +54,9 @@
 /* The sixty-fourths of a pixel in a pixel (a layout_unit's). */
 #define VIEW_UNITS_PIXEL	64.0
 
-/* The pauses of the last wait for readers let go: how long each is, and how many there are (two seconds in all). */
+/* The last wait for readers let go: how long each pause is, and how long the whole wait may be. */
 #define VIEW_WAIT_MS		10
-#define VIEW_WAIT_ROUNDS	200
+#define VIEW_WAIT_NS		2000000000ULL
 
 /* The viewer's page. */
 static const char view_markup[] =
@@ -160,8 +161,15 @@ pdf_view_attach(
 	struct vm_string *mime;
 	int error;
 
-	/* The location's fragment asks nothing yet. */
+	/* The location is not read: the viewer shows the document from its first page. */
 	UNUSED_PARAMETER(location);
+
+	/*
+	 * A window that was in use keeps the access scripts were given to it, a detached one would never let its
+	 * reader go, and the markup goes into an empty document.
+	 */
+	if (window->detached || document->pdf != NULL || document->node.first_child != NULL)
+		return EINVAL;
 
 	/* No script runs, and the document has an origin of its own. */
 	bind_window_sandbox_add(window, BIND_SANDBOX_ALL);
@@ -296,15 +304,20 @@ void
 pdf_view_wait_all(
 	void)
 {
+	uint64_t deadline;
+	uint64_t now;
 	size_t ready;
 	unsigned left;
-	int round;
 	int error;
 
 	/* Short pauses until none is left, or the two seconds are over. */
-	for (round = 0; round < VIEW_WAIT_ROUNDS; round++) {
+	deadline = wb_os_monotonic_ns() + VIEW_WAIT_NS;
+	for (;;) {
 		left = wb_pdf_client_collect();
 		if (left == 0U)
+			break;
+		now = wb_os_monotonic_ns();
+		if (now >= deadline)
 			break;
 		error = wb_os_poll(NULL, 0U, VIEW_WAIT_MS, &ready);
 		if (error != 0)
@@ -455,7 +468,7 @@ view_answer(
 	struct page_pdf *pdf,
 	const struct wb_pdf_answer *answer)
 {
-	/* The states and the sizes; tiles are not asked yet. */
+	/* States and sizes are what the viewer asks; any other answer is left. */
 	switch (answer->kind) {
 	case WB_PDF_ANSWER_STATE:
 		view_state(pdf, answer);
@@ -493,6 +506,9 @@ view_state(
 	if (error != 0) {
 		pdf->state = WB_PDF_STATE_FAILED;
 		pdf->failure = WB_PDF_FAILURE_TOO_LARGE;
+
+		/* The reader is let go with its helper, which nothing would ask any more. */
+		wb_pdf_client_detach(&pdf->client);
 		return;
 	}
 	pdf->opened = 1;
@@ -543,6 +559,7 @@ view_arrange(
 	double height;
 	double scale;
 	double zoom;
+	double widest;
 	double fit;
 	double limit;
 
@@ -556,13 +573,11 @@ view_arrange(
 	if (!(scale > 0.0))
 		scale = 1.0;
 
-	/* The widest page at 100 %. */
-	wb_pdf_pages_arrange(&pdf->pages, VIEW_ZOOM_FIRST_MOST, scale, VIEW_TOP + VIEW_BOTTOM);
-
 	/* The window's width, when it is known, and never more than 100 %. */
 	zoom = VIEW_ZOOM_FIRST_MOST;
-	if (viewport > 0.0 && pdf->pages.width > 0.0) {
-		fit = (viewport - 2.0 * VIEW_SIDE) / pdf->pages.width;
+	widest = wb_pdf_pages_widest(&pdf->pages);
+	if (viewport > 0.0 && widest > 0.0) {
+		fit = (viewport - 2.0 * VIEW_SIDE) / widest;
 		if (fit < zoom)
 			zoom = fit;
 		if (zoom < VIEW_ZOOM_LEAST)

@@ -22,6 +22,9 @@
 /* The sixty-fourths of a pixel in a pixel (a layout_unit's). */
 #define PAGES_UNITS_PIXEL	64.0
 
+/* How far under the zoom that fills the height the largest zoom is, past what summing the heights again rounds by. */
+#define PAGES_LIMIT_UNDER	(1.0 - 1e-9)
+
 static double pages_height_of(const struct wb_pdf_pages *pages, uint32_t page);
 static double pages_width_of(const struct wb_pdf_pages *pages, uint32_t page);
 
@@ -167,6 +170,29 @@ wb_pdf_pages_arrange(
 		if (width > pages->width)
 			pages->width = width;
 	}
+}
+
+/*
+ * Reports the width of the widest page of the document at 100 %.
+ */
+double
+wb_pdf_pages_widest(
+	const struct wb_pdf_pages *pages)
+{
+	uint32_t index;
+	double widest;
+	double width;
+
+	/* Every page, shown or not, in points. */
+	widest = 0.0;
+	for (index = 0U; index < pages->count; index++) {
+		width = (double)pages->sizes[index * 2U];
+		if (width > widest)
+			widest = width;
+	}
+
+	/* Succeeded: in CSS pixels. */
+	return widest * PAGES_PIXELS_POINT;
 }
 
 /*
@@ -326,8 +352,8 @@ wb_pdf_pages_zoom_limit(
 	if (!(room > 0.0) || !(heights > 0.0))
 		return 0.0;
 
-	/* Succeeded: the zoom that fills that room. */
-	return room / heights;
+	/* Succeeded: just under the zoom that fills that room, so that arranging at it keeps the page. */
+	return room / heights * PAGES_LIMIT_UNDER;
 }
 
 /*
