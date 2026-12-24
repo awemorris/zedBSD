@@ -267,6 +267,27 @@ MUTATIONS = [
      "\tobject->unsettled = inode->i_vm_unsettled;\n"
      "\tinode->i_vm_unsettled = 0;\n\n\t/* An optional",
      "an object that is never published takes the barrier with it"),
+    ("S77", SYNC, "rest = file_io_transfer(io, (void *)((const char *)buffer + count), length - (size_t)count);",
+     "rest = 0;",
+     "a short write is not made again"),
+    ("S78", SYNC, "(void *)((const char *)buffer + count), length - (size_t)count);",
+     "(void *)buffer, length - (size_t)count);",
+     "the rest is taken from the start of the bytes"),
+    ("S79", SYNC, "\trest = file_io_transfer(io,",
+     "\tio->offset += count;\n\trest = file_io_transfer(io,",
+     "the offset is stepped past the first bytes twice"),
+    ("S80", SYNC, "if (count == 0)\n\t\treturn -EIO;",
+     "if (count == 0)\n\t\treturn -ENOSPC;",
+     "a write that takes nothing is called a full volume"),
+    ("S81", SYNC, "if (rest != (ssize_t)length - count)",
+     "if (rest == 0)",
+     "a second short write passes as a whole one"),
+    ("S82", SYNC, "count = transfer_whole(&io, hal_pmem_to_kernel(page->pmem.paddr), length);",
+     "count = file_io_transfer(&io, (void *)hal_pmem_to_kernel(page->pmem.paddr), length);",
+     "a page written alone is not finished"),
+    ("S83", SYNC, "count = transfer_whole(io, buffer, length);",
+     "count = file_io_transfer(io, (void *)buffer, length);",
+     "a page of a run is not finished"),
 ]
 
 bad = 0

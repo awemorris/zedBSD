@@ -112,6 +112,7 @@ static void record_failure(struct vm_object *object, int error);
 static int write_dirty_pages(struct vm_object *object, uint64_t generation, uint64_t first, uint64_t last_end, off_t logical_size, int inode_io_owned, uint64_t failing_limit_ms, void *reserved_scratch, size_t reserved_capacity, uint64_t *written_end);
 static int write_page_run(struct vm_object *object, struct vm_object_page *first, uint64_t generation, off_t logical_size, unsigned io_flags, struct vm_object_page **pages, unsigned limit, uint64_t *position);
 static ssize_t write_through_file(void *argument, off_t offset, const void *buffer, size_t length);
+static ssize_t transfer_whole(struct file_io *io, const void *buffer, size_t length);
 static int run_stored(struct vm_object *object, struct vm_object_page *const *pages, unsigned count);
 
 /*
@@ -1081,16 +1082,15 @@ vm_object_write_page_data(
 		io.keep_times = 1;
 
 	io.context.content_generation = page->write_dirty_generation;
-	count = file_io_transfer(&io, (void *)hal_pmem_to_kernel(page->pmem.paddr), length);
+	count = transfer_whole(&io, hal_pmem_to_kernel(page->pmem.paddr), length);
 	file_io_end(&io);
 
-	if (count == (ssize_t)length)
-		return 0;
-
+	/* Reports why the page could not be written. */
 	if (count < 0)
 		return (int)-count;
 
-	return EIO;
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -2462,10 +2462,45 @@ write_through_file(
 	/* Writes at the offset the page cache names. */
 	io = argument;
 	io->offset = offset;
-	count = file_io_transfer(io, (void *)buffer, length);
+	count = transfer_whole(io, buffer, length);
 
-	/* Reports the bytes written or why none were. */
+	/* Reports length, or why the bytes could not all be written. */
 	return count;
+}
+
+/*
+ * Writes length bytes through a file, and what a short write left of them
+ * once more, so that the error that stopped it (a full volume, a spent
+ * quota) is the one told.  Reports length, or a negative error: -EIO when
+ * the first write took nothing, or the second was short as well.
+ */
+static ssize_t
+transfer_whole(
+	struct file_io *io,
+	const void *buffer,
+	size_t length)
+{
+	ssize_t count;
+	ssize_t rest;
+
+	/* Writes the bytes. */
+	count = file_io_transfer(io, (void *)buffer, length);
+	if (count < 0)
+		return count;
+	if (count == (ssize_t)length)
+		return count;
+	if (count == 0)
+		return -EIO;
+
+	/* Writes what was left, from where the transfer stepped the offset to. */
+	rest = file_io_transfer(io, (void *)((const char *)buffer + count), length - (size_t)count);
+	if (rest < 0)
+		return rest;
+	if (rest != (ssize_t)length - count)
+		return -EIO;
+
+	/* Succeeded. */
+	return (ssize_t)length;
 }
 
 /*
