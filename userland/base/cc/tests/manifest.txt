@@ -103,6 +103,8 @@ ld/ld_map.c
 ld/ld_out.c
 ld/ld_reloc.c
 ld/ld_relocatable.c
+ld/ld_script.c
+ld/ld_script.h
 ld/ld_sym.c
 ld/ld_tls.c
 ld/ld_version.c
@@ -546,6 +548,7 @@ tests/unit/test_ld_p64.c
 tests/unit/test_ld_p64_dyn.c
 tests/unit/test_ld_relocatable.c
 tests/unit/test_ld_rv.c
+tests/unit/test_ld_script.c
 tests/unit/test_ld_stub.c
 tests/unit/test_ld_sym.c
 tests/unit/test_ld_version.c
