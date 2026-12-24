@@ -83,10 +83,10 @@ static int exception_message_get(struct vm_realm *realm, vm_value this_value, co
 static int exception_code_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The state of a DOMException, which marks its strings. */
-static const struct vm_cell_type exception_state_type = { "dom-exception", exception_trace, NULL, 0 };
+static const struct vm_cell_type exception_state_type = { "dom-exception", exception_trace, NULL, VM_CELL_FIXED };
 
 /* The state of a DOMError, which marks its strings. */
-static const struct vm_cell_type exception_error_type = { "dom-error", exception_error_trace, NULL, 0 };
+static const struct vm_cell_type exception_error_type = { "dom-error", exception_error_trace, NULL, VM_CELL_FIXED };
 
 /*
  * The names that have a legacy code.  The table is constant for the life

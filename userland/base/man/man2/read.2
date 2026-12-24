@@ -69,7 +69,12 @@ is not open, or is open for writing only.
 A buffer is outside the accessible address space.
 .TP
 .B EINTR
-A wait for a lock or resize of the file was interrupted by a signal.
+A signal came while the call waited for data on a terminal, pipe, socket or
+other device, before any data was transferred.
+A signal whose action has
+.B SA_RESTART
+does not give this error: the call is restarted (see
+.BR sigaction (2)).
 .TP
 .B EINVAL
 .I offset

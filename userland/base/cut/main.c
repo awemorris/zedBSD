@@ -15,9 +15,11 @@
  * A list is positions and ranges (N, N-M, -M, N-) separated by commas or
  * blanks, counted from 1.  What is selected is written in the order of the
  * line, each part once, whatever order the list gives.  Characters are
- * bytes in the C locale, so -c is -b and -n changes nothing.  Fields are
- * separated by the delimiter (a tab by default) and written with it; a line
- * without the delimiter is written whole, unless -s.
+ * those of the locale (LC_CTYPE), bytes in the C locale; a byte that is part
+ * of no character is one of its own.  With -n a character is written whole
+ * when its last byte is selected, and otherwise not at all.  Fields are
+ * separated by the delimiter (one character, a tab by default) and written
+ * with it; a line without the delimiter is written whole, unless -s.
  *
  * GNU's extensions: --complement selects what the list does not,
  * --output-delimiter joins the fields (and the byte ranges) with a string
@@ -26,8 +28,10 @@
  */
 
 #include "userland/base/common/command.h"
+#include "userland/base/common/multibyte.h"
 
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,8 +39,9 @@
 
 /* What the list counts. */
 #define MODE_NONE	0
-#define MODE_BYTES	1	/* -b and -c */
+#define MODE_BYTES	1	/* -b */
 #define MODE_FIELDS	2	/* -f */
+#define MODE_CHARACTERS	3	/* -c */
 
 /* The codes of the long options that have no letter. */
 #define OPTION_COMPLEMENT	256
@@ -73,10 +78,13 @@ struct range {
 /* The options and the list. */
 struct options {
 	int mode;
-	char delimiter;
+	int whole;		/* -n: no part of a character */
+	const char *delimiter;
+	size_t delimiter_length;
 	int suppress;
 	struct range *ranges;
 	size_t count;
+	unsigned long highest;	/* the last position selected, or 0 for no end */
 
 	/* GNU's: the selection turned round, the string between parts, and the end of a line. */
 	int complement;
@@ -91,15 +99,27 @@ struct line {
 	size_t capacity;
 };
 
+/*
+ * The errno of the last read that failed.
+ *
+ * read_line keeps it when a read fails, before writing the line changes errno.
+ * It stays from one input to the next, so that standard input named twice is
+ * reported with the same reason both times.
+ */
+static int read_error;
+
 static int read_options(int argc, char **argv, struct options *options);
 static void apply_list(struct options *options, int code, const char *list);
 static void apply_delimiter(struct options *options, const char *text);
 static void write_delimiter(const struct options *options);
 static void parse_list(struct options *options, const char *list);
 static const char *parse_position(const char *cursor, unsigned long *value);
+static void set_highest(struct options *options);
 static int selected(const struct options *options, unsigned long position);
-static void cut_stream(const struct options *options, FILE *stream);
+static int cut_stream(const struct options *options, FILE *stream);
 static void cut_bytes(const struct options *options, const struct line *line);
+static void cut_characters(const struct options *options, const struct line *line);
+static size_t find_delimiter(const struct options *options, const struct line *line, size_t start);
 static void cut_fields(const struct options *options, const struct line *line);
 static int read_line(FILE *stream, struct line *line, int end);
 static void list_error(const char *message);
@@ -120,25 +140,39 @@ main(
 	int index;
 	int status;
 	int compare;
+	int ok;
+	int failed;
+
+	/* The characters are those of the locale the environment names. */
+	(void)setlocale(LC_CTYPE, "");
 
 	/* The options; one of -b, -c and -f is required. */
 	memset(&options, 0, sizeof(options));
-	options.delimiter = '\t';
+	options.delimiter = "\t";
+	options.delimiter_length = 1;
 	options.end = '\n';
 	count = read_options(argc, argv, &options);
+
+	/* Finds where the list ends, past which a line needs no look. */
+	set_highest(&options);
+
+	/* The operands follow argv[0]. */
 	first = 1;
 	argc = first + count;
 	if (options.mode == MODE_NONE)
 		usage();
 
 	/* Standard input when there is no file. */
+	status = 0;
 	if (count == 0) {
-		cut_stream(&options, stdin);
-		return 0;
+		ok = cut_stream(&options, stdin);
+		if (!ok) {
+			fprintf(stderr, "cut: standard input: %s\n", strerror(read_error));
+			status = 1;
+		}
 	}
 
 	/* Each file in turn. */
-	status = 0;
 	for (index = first; index < argc; index++) {
 		/* - is standard input. */
 		stream = stdin;
@@ -153,12 +187,26 @@ main(
 		}
 
 		/* The selected parts of its lines. */
-		cut_stream(&options, stream);
+		ok = cut_stream(&options, stream);
+		if (!ok) {
+			fprintf(stderr, "cut: %s: %s\n", argv[index], strerror(read_error));
+			status = 1;
+		}
+
+		/* The file is done with. */
 		if (stream != stdin)
 			fclose(stream);
 	}
 
-	/* Succeeded. */
+	/* Lines that could not be written are an error too. */
+	(void)fflush(stdout);
+	failed = ferror(stdout);
+	if (failed) {
+		fprintf(stderr, "cut: write error: %s\n", strerror(errno));
+		return 1;
+	}
+
+	/* Reports whether every input could be read. */
 	return status;
 }
 
@@ -191,7 +239,7 @@ read_options(
 			break;
 		switch (code) {
 		case 'n':
-			/* Bytes are characters here. */
+			options->whole = 1;
 			break;
 		case 's':
 			options->suppress = 1;
@@ -238,10 +286,14 @@ apply_list(
 		exit(1);
 	}
 
-	/* Succeeded: -b and -c select bytes, -f fields, from the list. */
+	/* -b selects bytes, -c characters, -f fields. */
 	options->mode = MODE_BYTES;
-	if (code == 'f')
+	if (code == 'c')
+		options->mode = MODE_CHARACTERS;
+	else if (code == 'f')
 		options->mode = MODE_FIELDS;
+
+	/* Succeeded: the positions the list selects. */
 	parse_list(options, list);
 }
 
@@ -251,14 +303,20 @@ apply_delimiter(
 	struct options *options,
 	const char *text)
 {
-	/* One character. */
-	if (text[0] == '\0' || text[1] != '\0') {
+	size_t length;
+	size_t character_end;
+
+	/* One character, of one byte or more. */
+	length = strlen(text);
+	character_end = multibyte_next(text, length, 0, NULL);
+	if (character_end != length) {
 		fprintf(stderr, "cut: the delimiter must be a single character\n");
 		exit(1);
 	}
 
 	/* Succeeded. */
-	options->delimiter = text[0];
+	options->delimiter = text;
+	options->delimiter_length = length;
 }
 
 /* Writes what goes between two parts: --output-delimiter, or the delimiter. */
@@ -273,7 +331,7 @@ write_delimiter(
 	}
 
 	/* The delimiter of the fields. */
-	putchar(options->delimiter);
+	fwrite(options->delimiter, 1, options->delimiter_length, stdout);
 }
 
 /* Parses a list of positions and ranges. */
@@ -350,6 +408,32 @@ parse_position(
 	return cursor;
 }
 
+/* Finds the last position the list selects; 0 when it has no end. */
+static void
+set_highest(
+	struct options *options)
+{
+	size_t index;
+
+	/* What the list does not select has no end. */
+	options->highest = 0;
+	if (options->complement)
+		return;
+
+	/* The largest end, unless a range goes to the end of the line. */
+	for (index = 0; index < options->count; index++) {
+		/* A range without an end selects to the end of every line. */
+		if (options->ranges[index].last == 0) {
+			options->highest = 0;
+			return;
+		}
+
+		/* Keeps the largest end. */
+		if (options->ranges[index].last > options->highest)
+			options->highest = options->ranges[index].last;
+	}
+}
+
 /* Reports whether the list selects a position. */
 static int
 selected(
@@ -372,14 +456,23 @@ selected(
 	return options->complement;
 }
 
-/* Cuts each line of an input. */
-static void
+/* Cuts each line of an input.  Returns 0 when reading failed. */
+static int
 cut_stream(
 	const struct options *options,
 	FILE *stream)
 {
 	struct line line;
+	size_t character_size;
+	int characters;
 	int read;
+	int failed;
+
+	/* Whether characters of several bytes matter: -c, or -b with -n. */
+	character_size = MB_CUR_MAX;
+	characters = 0;
+	if (character_size > 1 && (options->whole || options->mode == MODE_CHARACTERS))
+		characters = 1;
 
 	/* Each line of the stream. */
 	memset(&line, 0, sizeof(line));
@@ -392,12 +485,22 @@ cut_stream(
 		/* Its parts. */
 		if (options->mode == MODE_FIELDS)
 			cut_fields(options, &line);
+		else if (characters)
+			cut_characters(options, &line);
 		else
 			cut_bytes(options, &line);
 	}
 
 	/* The line's buffer goes. */
 	free(line.data);
+
+	/* Tells of an input that failed before its end. */
+	failed = ferror(stream);
+	if (failed)
+		return 0;
+
+	/* Succeeded: every line of the input is cut. */
+	return 1;
 }
 
 /* Writes the selected bytes of a line. */
@@ -431,6 +534,112 @@ cut_bytes(
 }
 
 /*
+ * Writes the selected characters of a line (-c), or with -b -n those whose
+ * last byte is selected.
+ */
+static void
+cut_characters(
+	const struct options *options,
+	const struct line *line)
+{
+	unsigned long position;
+	size_t start;
+	size_t end;
+	int chosen;
+	int parted;
+	int written;
+
+	/* Each character the list selects; --output-delimiter between ranges. */
+	written = 0;
+	parted = 0;
+	position = 0;
+	for (start = 0; start < line->length; start = end) {
+		/* Where it ends: an ASCII byte is a character by itself. */
+		end = start + 1U;
+		if (((unsigned char)line->data[start] & 0x80U) != 0)
+			end = multibyte_next(line->data, line->length, start, NULL);
+
+		/* -c counts characters; -b -n takes the number of the character's last byte. */
+		if (options->mode == MODE_BYTES)
+			position = (unsigned long)end;
+		else
+			position++;
+
+		/* Nothing is selected past the last position of the list. */
+		if (options->highest != 0 && position > options->highest)
+			break;
+
+		/* What is left out parts the ranges. */
+		chosen = selected(options, position);
+		if (!chosen) {
+			parted = 1;
+			continue;
+		}
+
+		/* The string between the ranges goes before a new one. */
+		if (options->output_delimiter != NULL && written && parted)
+			fputs(options->output_delimiter, stdout);
+
+		/* The bytes of the character. */
+		if (end - start == 1U)
+			putchar(line->data[start]);
+		else
+			fwrite(line->data + start, 1, end - start, stdout);
+
+		/* Something is written, and nothing is left out after it yet. */
+		written = 1;
+		parted = 0;
+	}
+
+	/* The line ends. */
+	putchar(options->end);
+}
+
+/* Returns where the next delimiter at or after start is, or the length of the line. */
+static size_t
+find_delimiter(
+	const struct options *options,
+	const struct line *line,
+	size_t start)
+{
+	const char *found;
+	size_t index;
+	int compare;
+
+	/* A delimiter of one byte stands wherever that byte does. */
+	if (options->delimiter_length == 1U) {
+		/* Looks for the byte in the rest of the line. */
+		found = memchr(line->data + start, options->delimiter[0], line->length - start);
+		if (found == NULL)
+			return line->length;
+
+		/* Succeeded: the delimiter stands here. */
+		return (size_t)(found - line->data);
+	}
+
+	/* Each place its first byte stands and the rest of it fits in. */
+	for (index = start; index + options->delimiter_length <= line->length; index++) {
+		/* The next place its first byte stands. */
+		found = memchr(line->data + index, options->delimiter[0], line->length - index);
+		if (found == NULL)
+			break;
+
+		/* The rest of it has to fit before the end of the line. */
+		index = (size_t)(found - line->data);
+		if (line->length - index < options->delimiter_length)
+			break;
+
+		/* Succeeded: the delimiter stands here. */
+		compare = memcmp(found, options->delimiter, options->delimiter_length);
+		if (compare == 0)
+			return index;
+	}
+
+	/* None. */
+	return line->length;
+}
+
+/*
  * Writes the selected fields of a line, joined by the delimiter.  A line
  * without the delimiter is written whole, unless -s.
  */
@@ -439,7 +648,6 @@ cut_fields(
 	const struct options *options,
 	const struct line *line)
 {
-	const char *found;
 	unsigned long field;
 	size_t start;
 	size_t end;
@@ -447,8 +655,8 @@ cut_fields(
 	int chosen;
 
 	/* A line without the delimiter. */
-	found = memchr(line->data, options->delimiter, line->length);
-	if (found == NULL) {
+	end = find_delimiter(options, line, 0);
+	if (end == line->length) {
 		if (options->suppress)
 			return;
 		fwrite(line->data, 1, line->length, stdout);
@@ -461,9 +669,7 @@ cut_fields(
 	field = 1;
 	start = 0;
 	for (;;) {
-		end = start;
-		while (end < line->length && line->data[end] != options->delimiter)
-			end++;
+		end = find_delimiter(options, line, start);
 		chosen = selected(options, field);
 		if (chosen) {
 			if (written)
@@ -475,7 +681,7 @@ cut_fields(
 		/* The field after the delimiter, unless the line ended. */
 		if (end >= line->length)
 			break;
-		start = end + 1U;
+		start = end + options->delimiter_length;
 		field++;
 	}
 
@@ -492,6 +698,17 @@ read_line(
 {
 	int value;
 	int newline;
+	int ended;
+	int failed;
+
+	/*
+	 * An input that has ended or failed is not read again: a terminal would
+	 * wait for more, and not every C library keeps to the end by itself.
+	 */
+	ended = feof(stream);
+	failed = ferror(stream);
+	if (ended || failed)
+		return 0;
 
 	/* Bytes up to the newline. */
 	line->length = 0;
@@ -499,8 +716,15 @@ read_line(
 	for (;;) {
 		/* The next byte. */
 		value = getc(stream);
-		if (value == EOF)
+		if (value == EOF) {
+			/* Why a read failed is kept now: writing the line changes errno. */
+			failed = ferror(stream);
+			if (failed)
+				read_error = errno;
 			break;
+		}
+
+		/* The end of the line. */
 		if (value == end) {
 			newline = 1;
 			break;

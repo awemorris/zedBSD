@@ -36,7 +36,13 @@
  * the kinds named (VM_GC_MOVE_STACK), so that a cell only an unregistered
  * local refers to dies and the local finds the poison.  The second takes
  * live cells from code that is right without it, so it is only in a program
- * built with VM_GC_TEST_STACK, as the test programs are.
+ * built with VM_GC_TEST_STACK, as some test programs are.  In such a program
+ * the test of moving also collects where C code is to expect it, and nowhere
+ * else: at the allocation of a cell that may move and where the slots of an
+ * object or the entries of a table grow (VM_HEAP_GROW_POINT), but not at the
+ * allocation of one that is never to move, which it does not move either
+ * (VM_CELL_FIXED).  And a place that may collect in a stretch of code that
+ * must not (vm_no_gc_begin) ends the program, with the test or without.
  *
  * A heap makes every cell old unless the environment asks for young cells
  * (VM_GC_YOUNG, see heap_parse_young): then there is no minor collection, the
@@ -104,11 +110,6 @@
 #include <sanitizer/asan_interface.h>
 #endif
 
-/* The test in which the C stack keeps no cell of some kinds (VM_GC_MOVE_STACK) is built in: only in the test programs. */
-#ifndef VM_GC_TEST_STACK
-#define VM_GC_TEST_STACK	0
-#endif
-
 #if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
@@ -145,11 +146,16 @@
 #define HEAP_WAS_DEAD		((uintptr_t)1U)
 
 #if VM_GC_TEST_STACK
-/* The kinds of cells the words of the C stack do not keep in the test of moving (VM_GC_MOVE_STACK, a sum): those of heap_script_types, the strings, and every other. */
+/*
+ * The kinds of cells the words of the C stack do not keep in the test of
+ * moving (VM_GC_MOVE_STACK, a sum): the script's own but for its strings, the
+ * cells that are never to move (VM_CELL_FIXED, VM_CELL_PRETENURE, an atom, a
+ * string made to stay), and the script's strings.
+ */
 #define HEAP_BLIND_SCRIPT	0x1U
-#define HEAP_BLIND_OTHER	0x2U
+#define HEAP_BLIND_FIXED	0x2U
 #define HEAP_BLIND_STRING	0x4U
-#define HEAP_BLIND_ALL		(HEAP_BLIND_SCRIPT | HEAP_BLIND_OTHER | HEAP_BLIND_STRING)
+#define HEAP_BLIND_ALL		(HEAP_BLIND_SCRIPT | HEAP_BLIND_FIXED | HEAP_BLIND_STRING)
 #endif
 
 /* Eight clean cards read as one word. */
@@ -187,17 +193,6 @@ struct heap_moved {
 	struct vm_cell cell;
 	const struct vm_cell_type *was;
 };
-
-#if VM_GC_TEST_STACK
-/* The names of the types of the script's own cells, which C code is to hold in registered slots only (HEAP_BLIND_SCRIPT). */
-static const char *const heap_script_types[] = {
-	"object", "array", "function", "promise", "proxy", "bigint", "accessor", "environment",
-	"generator", "generator delegate", "async generator request", "async iterator record",
-	"promise job", "promise resolution", "promise combinator", "promise element",
-	"iterator", "iterator state", "for-in", "arguments map", "stack trace",
-	"collection", "weak collection", "typed-view"
-};
-#endif
 
 /* Whether the calling thread is one heaps are lent to (vm_thread_set_borrower): each thread's own. */
 static PORTABLE_THREAD_LOCAL int heap_borrower;
@@ -256,6 +251,10 @@ static void heap_parse_move(struct vm_heap *heap);
 static int heap_parse_count(const char *name, size_t *count);
 #if VM_GC_TEST_STACK
 static int heap_stack_blind(struct vm_heap *heap, uintptr_t word);
+static int heap_test_alloc(struct vm_heap *heap, const struct vm_cell_type *type);
+static void heap_test_point(const struct vm_heap *heap);
+static void heap_test_stack(struct vm_heap *heap, const void *base);
+static void heap_test_thread(const struct vm_heap *heap);
 static void heap_refuse_move(void);
 #endif
 static int heap_clear_pins(struct vm_heap *heap);
@@ -578,6 +577,11 @@ vm_heap_set_stack_base(
 {
 	/* Remembers the base for every later collection. */
 	heap->stack_base = base;
+
+#if VM_GC_TEST_STACK
+	/* The heap's tasks run on the thread this stack is of from now on. */
+	heap_test_stack(heap, base);
+#endif
 }
 
 /*
@@ -673,23 +677,30 @@ vm_heap_alloc(
 	void **free_list;
 	uint32_t index;
 	unsigned eager;
+	int collects;
 	int small;
 	int error;
 
 	assert(!heap->collecting);
 	assert(size >= sizeof(struct vm_cell));
 
+	/* Any allocation may collect, but in the test of moving that of a cell that is never to move, which is made old too. */
+	collects = 1;
+#if VM_GC_TEST_STACK
+	collects = heap_test_alloc(heap, type);
+#endif
+
 	/* Collects when enough has been allocated since the last collection (not while the heap is lent: the cells may be held by the other thread). */
-	if (heap->allocated_since >= heap->threshold && heap->lent == 0U)
+	if (heap->allocated_since >= heap->threshold && heap->lent == 0U && collects)
 		vm_heap_collect(heap);
 
 	/* Refuses a cell that would take the live bytes past the limit. */
 	if (heap->limit != 0 && heap->live_bytes + size > heap->limit) {
-		if (heap->lent == 0U)
+		if (heap->lent == 0U && collects)
 			vm_heap_collect(heap);
 
 		/* Still past it: what the embedder keeps of its own is let go of, and the heap collects again. */
-		if (heap->live_bytes + size > heap->limit && heap->pressure != NULL && heap->lent == 0U && !heap_borrower) {
+		if (heap->live_bytes + size > heap->limit && heap->pressure != NULL && heap->lent == 0U && !heap_borrower && collects) {
 			heap->pressure(heap->pressure_context);
 			vm_heap_collect(heap);
 		}
@@ -711,7 +722,7 @@ vm_heap_alloc(
 	}
 
 	/* A cell that may move is made young, while the heap makes young cells and no pretenure scope runs. */
-	if (!heap->young_off && type != NULL && (type->flags & VM_CELL_PRETENURE) == 0U && heap->pretenure == 0U) {
+	if (!heap->young_off && type != NULL && (type->flags & VM_CELL_PRETENURE) == 0U && heap->pretenure == 0U && collects) {
 		cell = heap_alloc_young(heap, type, size_class);
 		if (cell != NULL)
 			return cell;
@@ -773,15 +784,53 @@ vm_heap_alloc_old(
 {
 	void *cell;
 
+#if VM_GC_TEST_STACK
+	/* The test of moving takes the cell for one that is never to move, whatever its type. */
+	heap->test_making_fixed++;
+#endif
+
 	/* Made as inside a pretenure scope. */
 	heap->pretenure++;
 	cell = vm_heap_alloc(heap, type, size);
 	heap->pretenure--;
+
+#if VM_GC_TEST_STACK
+	/* The next cell is what its type says. */
+	heap->test_making_fixed--;
+#endif
 	assert(cell == NULL || !vm_heap_is_young(heap, cell));
 
 	/* The cell, or NULL. */
 	return cell;
 }
+
+#if VM_GC_TEST_STACK
+/*
+ * The place where an array of values an object or a table owns is about to
+ * grow (VM_HEAP_GROW_POINT), which may collect as an allocation does: in the
+ * test of moving the heap collects here when one is due.  held is how many
+ * values there is room for now; as many again count as allocated.
+ */
+void
+vm_heap_test_grow(
+	struct vm_heap *heap,
+	size_t held)
+{
+	/* A place that may collect, whether the test runs or not. */
+	heap_test_point(heap);
+
+	/* Without the test the heap collects at its allocations only. */
+	if (!heap->move_stress)
+		return;
+
+	/* Collects when enough has been allocated since the last collection, as an allocation does. */
+	if (heap->allocated_since >= heap->threshold && heap->lent == 0U)
+		vm_heap_collect(heap);
+
+	/* The new array: twice the room there is. */
+	heap->allocated_since += (held + 1U) * 2U * sizeof(vm_value);
+}
+#endif
 
 /*
  * Tells whether a cell is young: in the young pool, whose blocks a minor
@@ -824,6 +873,11 @@ vm_heap_collect(
 		portable_atomic_fetch_add(&heap_borrower_slips, 1UL, PORTABLE_RELAXED);
 		return;
 	}
+
+#if VM_GC_TEST_STACK
+	/* Nor in a stretch of code that said nothing would. */
+	heap_test_point(heap);
+#endif
 
 #if HEAP_FAKE_FRAMES
 	/* The collector reads the poisoned places. */
@@ -3966,6 +4020,12 @@ heap_movable(
 	if (type == &vm_string_type && (((const struct vm_string *)cell)->flags & (VM_STRING_ATOM | VM_STRING_FIXED)) != 0U)
 		return 0;
 
+#if VM_GC_TEST_STACK
+	/* A cell C code keeps by its address, in the test of moving. */
+	if (heap->move_stress && (type->flags & VM_CELL_FIXED) != 0U)
+		return 0;
+#endif
+
 	/* Any other cell. */
 	return 1;
 }
@@ -4341,33 +4401,155 @@ heap_stack_blind(
 {
 	const struct vm_cell_type *type;
 	struct vm_cell *cell;
-	size_t index;
-	int differs;
 
 	/* Only a collection that moves cells poisons what the stack no longer keeps. */
 	if (!heap->move_stress || heap->head.gc_phase != VM_GC_PHASE_MARK)
 		return 0;
+
+	/* A word that points into no cell keeps nothing. */
 	cell = vm_heap_find_cell(heap, word);
 	if (cell == NULL || cell->type == NULL)
 		return 0;
 
-	/* A string, whose kinds (kept by C code, or the script's) no flag tells apart. */
+	/* An atom, or a string made to stay. */
 	type = cell->type;
-	differs = 0;
-	if (type != &vm_string_type)
-		differs = strcmp(type->name, "string buffer");
-	if (differs == 0)
+	if (type == &vm_string_type && (((const struct vm_string *)cell)->flags & (VM_STRING_ATOM | VM_STRING_FIXED)) != 0U)
+		return (heap->move_blind & HEAP_BLIND_FIXED) != 0U;
+
+	/* A string of the script's. */
+	if ((type->flags & VM_CELL_TEXT) != 0U)
 		return (heap->move_blind & HEAP_BLIND_STRING) != 0U;
 
-	/* A cell of the script's. */
-	for (index = 0; index < sizeof(heap_script_types) / sizeof(heap_script_types[0]); index++) {
-		differs = strcmp(type->name, heap_script_types[index]);
-		if (differs == 0)
-			return (heap->move_blind & HEAP_BLIND_SCRIPT) != 0U;
+	/* A cell that is never to move. */
+	if ((type->flags & (VM_CELL_FIXED | VM_CELL_PRETENURE)) != 0U)
+		return (heap->move_blind & HEAP_BLIND_FIXED) != 0U;
+
+	/* Any other cell is the script's. */
+	return (heap->move_blind & HEAP_BLIND_SCRIPT) != 0U;
+}
+
+/*
+ * Tells whether an allocation may collect, for the programs of the test of
+ * moving, and checks what it may not do: collect in a stretch of code that
+ * said nothing would, or take a cell that is never to move on a thread that
+ * has no turn at the heap.
+ *
+ * It may not when the cell is never to move, by its type or because it is
+ * made to stay (vm_heap_alloc_old): that is asked of a heap that moves its
+ * cells, and of one in such a stretch.  There an allocation of such a cell
+ * past the heap's limit fails at once, where it would collect first and try
+ * again without the test.
+ */
+static int
+heap_test_alloc(
+	struct vm_heap *heap,
+	const struct vm_cell_type *type)
+{
+	int fixed;
+
+	/* Whether the cell is never to move. */
+	fixed = 0;
+	if (heap->test_making_fixed != 0U) {
+		/* It is made to stay. */
+		fixed = 1;
+	} else if (type != NULL && (type->flags & (VM_CELL_FIXED | VM_CELL_PRETENURE)) != 0U) {
+		/* Its type says so. */
+		fixed = 1;
 	}
 
-	/* Any other cell. */
-	return (heap->move_blind & HEAP_BLIND_OTHER) != 0U;
+	/* Any other allocation is a place where the heap may collect. */
+	if (!fixed) {
+		heap_test_point(heap);
+		return 1;
+	}
+
+	/* The lists the cell is taken from have no lock. */
+	heap_test_thread(heap);
+
+	/* No collection comes with it. */
+	if (heap->move_stress || heap->no_gc != 0U)
+		return 0;
+
+	/* Without the test the heap collects at any allocation. */
+	return 1;
+}
+
+/* Ends the program at a place where the heap may collect, whether it is about to or not, in a stretch of code that must not collect. */
+static void
+heap_test_point(
+	const struct vm_heap *heap)
+{
+	/* The running code is in no such stretch. */
+	if (heap->no_gc == 0U)
+		return;
+
+	/* A pointer no slot has may be in use. */
+	fprintf(stderr, "browser: gc: a place that may collect between vm_no_gc_begin and vm_no_gc_end\n");
+	abort();
+}
+
+/*
+ * Notes the thread the heap's tasks run on from now on, by the base of its
+ * stack.  A base the heap had before is put back by the thread that ran the
+ * tasks meanwhile (vm_heap_stack_base), not by its own: the tasks are again
+ * its own thread's, and the threads that came after it are forgotten.  A new
+ * base is of the calling thread.
+ */
+static void
+heap_test_stack(
+	struct vm_heap *heap,
+	const void *base)
+{
+	unsigned index;
+
+	/* One put back, the one set last first. */
+	for (index = heap->test_stack_count; index > 0U; index--) {
+		if (heap->test_stacks[index - 1U].base == base) {
+			heap->test_stack_count = index;
+			return;
+		}
+	}
+
+	/* A new one, over those that wait. */
+	if (heap->test_stack_count == VM_TEST_STACKS) {
+		fprintf(stderr, "browser: gc: more than %u stack bases are to be put back\n", VM_TEST_STACKS);
+		abort();
+	}
+	heap->test_stacks[heap->test_stack_count].base = base;
+	heap->test_stacks[heap->test_stack_count].thread = &heap_borrower;
+	heap->test_stack_count++;
+}
+
+/*
+ * Ends the program when a thread takes a cell that is never to move without
+ * a turn at the heap.  The heap's own thread has it; so has one the heap is
+ * lent to; and while several make strings in the heap, only the one whose
+ * turn it is (vm_heap_share_strings).
+ */
+static void
+heap_test_thread(
+	const struct vm_heap *heap)
+{
+	int turn;
+
+	/* Whether the calling thread has the turn. */
+	turn = 0;
+	if (heap->strings_held != NULL) {
+		/* Several threads share the heap. */
+		turn = heap->strings_held();
+	} else if (heap->test_stack_count == 0U || heap->test_stacks[heap->test_stack_count - 1U].thread == &heap_borrower) {
+		/* The heap's own thread, or a heap nobody named one for. */
+		turn = 1;
+	} else if (heap->lent != 0U && heap_borrower) {
+		/* A thread the heap is lent to. */
+		turn = 1;
+	}
+	if (turn)
+		return;
+
+	/* Two threads may be changing the same lists. */
+	fprintf(stderr, "browser: gc: a cell that is never to move is made on a thread without a turn at the heap\n");
+	abort();
 }
 
 /*
@@ -4415,6 +4597,9 @@ heap_parse_move(
 		heap->move_dead = count;
 
 #if VM_GC_TEST_STACK
+	/* The test itself is asked for with a number, as its parts are. */
+	(void)heap_parse_count("VM_GC_MOVE", &count);
+
 	/* The stack; without the poison a cell it no longer keeps would be used again unseen. */
 	given = heap_parse_count("VM_GC_MOVE_STACK", &count);
 	if (given && count > HEAP_BLIND_ALL) {

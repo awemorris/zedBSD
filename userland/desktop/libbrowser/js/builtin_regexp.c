@@ -143,7 +143,7 @@ static int regexp_define_group(struct vm_realm *realm, struct vm_object *groups,
 static const struct vm_cell_type regexp_state_type = {
 	"regexp",
 	regexp_state_trace,
-	regexp_state_finalize, 0
+	regexp_state_finalize, VM_CELL_FIXED
 };
 
 /* The flag getters, in the flags getter's order (d g i m s u v y). */

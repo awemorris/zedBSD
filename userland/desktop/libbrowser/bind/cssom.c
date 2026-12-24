@@ -816,7 +816,7 @@ cssom_type(
 	void)
 {
 	/* The descriptor lives for the process and gives every native CSSOM state the same private brand. */
-	static const struct vm_cell_type type = { "inline-cssom", cssom_trace, NULL, 0 };
+	static const struct vm_cell_type type = { "inline-cssom", cssom_trace, NULL, VM_CELL_FIXED };
 
 	/* Succeeded: callers compare actual private type identity. */
 	return &type;

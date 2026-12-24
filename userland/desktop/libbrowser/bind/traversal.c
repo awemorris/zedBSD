@@ -66,7 +66,7 @@ static int walker_following(struct vm_realm *realm, struct walker_state *state, 
 static int walker_preceding(struct vm_realm *realm, struct walker_state *state, struct dom_node **answer);
 
 /* The private native brand traces callbacks and nodes while its wrapper is reachable. */
-static const struct vm_cell_type walker_type = { "tree-walker", walker_trace, NULL, 0 };
+static const struct vm_cell_type walker_type = { "tree-walker", walker_trace, NULL, VM_CELL_FIXED };
 
 /* Attributes expose live walker state, with only currentNode writable. */
 static const struct bind_attribute walker_attributes[] = {
@@ -379,7 +379,7 @@ walker_trace(
 	state = (struct walker_state *)cell;
 	vm_heap_mark(heap, &state->root->cell);
 	vm_heap_mark(heap, &state->current->cell);
-	vm_heap_mark_word(heap, state->filter);
+	VM_HEAP_TRACE_WORD(heap, state->filter);
 
 	/* A callback can unlink its candidate before triggering collection. */
 	if (state->pending != NULL)

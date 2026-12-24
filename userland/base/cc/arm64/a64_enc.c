@@ -29,7 +29,20 @@
  * the syntax of the operands, the writing of the word and its fixup, the
  * patching of a fixup that resolved inside the object, and the directives.
  *
- * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
+ * A mnemonic is read in any case.  The register, shift, extension, condition
+ * and barrier words and the operations of prfm and bti are read in lower or
+ * all upper case, the operations of dc, ic, tlbi and at in any case; an
+ * upper case word stays a symbol in the place of a label or of the literal
+ * of a load.  Where a condition or a barrier option stands, its name is that
+ * keyword even when .set, .equ or = has defined it; elsewhere an upper case
+ * one is a symbol once so defined, or before an operator.  A shift, an
+ * extension or msl is a symbol only where a number alone is taken, as by
+ * svc; where LLVM would read the keyword and GNU as a symbol, the line is
+ * refused.  So is one with ip0 or ip1 once so defined, which GNU as reads as
+ * x16 or x17 and LLVM as the symbol, but for the number of movz, movk and
+ * movn.  A symbol's name is always case-sensitive.
+ *
+ * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, fp, lr and the scalar
  * names b, h, s, d, q of the floating-point registers, the vector registers
  * with an arrangement ("v0.16b") or a lane ("v0.s[1]") and lists of them
  * ("{ v0.16b, v1.16b }", "{ v0.s, v1.s }[1]") and "msl #n" after the
@@ -82,7 +95,7 @@ static uint32_t a64_as_data_reloc(unsigned size, int pc_relative, unsigned modif
 static int a64_as_fill_code(unsigned char *out, size_t size);
 static int a64_system_register_lookup(const char *name, unsigned *value);
 static int a64_system_operation_lookup(const char *mnemonic, const char *name, unsigned *value);
-static int a64_parse_system_operation(struct as_ctx *ctx, struct as_lexer *lex, const char *mnemonic, struct a64_asm_operand *operand);
+static int a64_parse_system_operation(struct as_ctx *ctx, struct as_lexer *lex, const char *mnemonic, const char *written, struct a64_asm_operand *operand);
 static int a64_has_operation_names(const char *mnemonic);
 static int a64_is_system_register_place(const char *mnemonic, unsigned operand_index);
 static int a64_system_register_token(const struct as_token *token, unsigned *value, unsigned *pstate);
@@ -1366,6 +1379,7 @@ static const struct a64_register_name a64_register_names[] = {
 	{ "x28", A64_X28, 8, 0 },
 	{ "x29", A64_X29, 8, 0 },
 	{ "x30", A64_X30, 8, 0 },
+	{ "fp", A64_X29, 8, 0 },
 	{ "lr", A64_X30, 8, 0 },
 	{ "sp", A64_SP, 8, 0 },
 	{ "xzr", A64_XZR, 8, 0 },
@@ -2053,6 +2067,15 @@ static int a64_find_atomic_form(const struct a64_asm_inst *inst, struct a64_form
 static const struct a64_atomic_op *a64_split_atomic(const char *mnemonic, int *acquire, int *release, char *width);
 static int a64_condition_lookup(const char *text, size_t length, unsigned *code);
 static const struct a64_register_name *a64_register_lookup(const char *text, size_t length);
+static int a64_fold_upper(char *name);
+static unsigned a64_operand_place(const char *mnemonic, unsigned index);
+static int a64_name_listed(const char *name, const char *const *names);
+static int a64_is_modifier_token(const struct as_token *token);
+static int a64_follower(const struct as_lexer *lex, const struct as_token *token);
+static int a64_ends_operand(int follower);
+static int a64_names_set_symbol(struct as_ctx *ctx, const struct as_token *token);
+static int a64_is_set_ip_name(struct as_ctx *ctx, const struct as_lexer *lex, const struct as_token *token);
+static const struct a64_register_name *a64_register_token(const struct as_lexer *lex, const struct as_token *token);
 static int a64_reloc_is_pc_relative(uint32_t type);
 static int a64_wants_fixup(unsigned field_kind, const struct a64_asm_operand *operand);
 static int a64_add_fixup_record(struct a64_encoded *out, const struct a64_form *form, const struct a64_asm_operand *operand, const char **message);
@@ -2394,12 +2417,20 @@ a64_system_register_lookup(
 /*
  * Parses one operand (register, #immediate with modifier, memory, target, shift, condition, barrier): 0, or -1 after a diagnostic.
  * A system register is read by the caller, in its place in mrs and msr.
+ *
+ * The register, shift, extension, condition and barrier words are read in
+ * lower case or all upper case, as LLVM and GNU read them.  place, a set of
+ * A64_PLACE_* bits, says what stands at the operand: in the literal of a
+ * load an upper case word is a symbol; a condition or barrier name in its
+ * own place is that keyword; elsewhere an upper case one is a symbol before
+ * an operator or when .set, .equ or = has defined it.
  */
 int
 a64_parse_operand(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
-	struct a64_asm_operand *operand)
+	struct a64_asm_operand *operand,
+	unsigned place)
 {
 	struct as_token token;
 	const struct a64_register_name *entry;
@@ -2410,6 +2441,16 @@ a64_parse_operand(
 	int different;
 	int found;
 	int status;
+	int upper;
+	int follower;
+	int keyword;
+	int literal;
+	int number;
+	int amount_follows;
+	int bare;
+
+	literal = (place & A64_PLACE_LITERAL) != 0;
+	number = (place & A64_PLACE_NUMBER) != 0;
 
 	/* Starts from an operand that is nothing yet. */
 	memset(operand, 0, sizeof(*operand));
@@ -2480,8 +2521,25 @@ a64_parse_operand(
 		memcpy(name, token.text, token.length);
 		name[token.length] = '\0';
 
-		/* A register. */
+		/* An upper case name is folded, and may then be a keyword; one not folded matches no word below. */
+		upper = 0;
+		if (!literal)
+			upper = a64_fold_upper(name);
+		follower = a64_follower(lex, &token);
+		amount_follows = a64_amount_follows(lex, &token);
+
+		/* Whether an upper case condition or barrier word outside its own place is a keyword rather than a symbol. */
+		keyword = 1;
+		if (upper) {
+			keyword = a64_ends_operand(follower);
+			if (keyword && a64_names_set_symbol(ctx, &token))
+				keyword = 0;
+		}
+
+		/* A register, read even when .set has defined its upper case name, but not before an operator. */
 		entry = a64_register_lookup(name, token.length);
+		if (entry != NULL && upper && !a64_ends_operand(follower))
+			entry = NULL;
 		if (entry != NULL) {
 			as_lex_next(lex, &token);
 			operand->kind = A64_OPD_REG;
@@ -2489,6 +2547,22 @@ a64_parse_operand(
 			operand->size = entry->size;
 			operand->is_fp = entry->is_fp;
 			return 0;
+		}
+
+		/* ip0 or ip1 that .set has defined is refused where GNU as reads the register and LLVM the symbol. */
+		if ((place & (A64_PLACE_LITERAL | A64_PLACE_MOVE_WIDE)) == 0 && a64_is_set_ip_name(ctx, lex, &token)) {
+			zc_error(as_diag(ctx), as_location(ctx), "'%.*s' is a reserved word here", (int)token.length, token.text);
+			return -1;
+		}
+
+		/*
+		 * msl, or a shift in upper case, without its amount: a symbol where a number alone is taken,
+		 * and refused elsewhere, where LLVM reads the keyword and GNU as a symbol.
+		 */
+		bare = !amount_follows && !literal && !number;
+		if (bare && (strcmp(name, "msl") == 0 || (upper && a64_name_listed(name, a64_shift_names)))) {
+			zc_error(as_diag(ctx), as_location(ctx), "'%.*s' without its amount is a reserved word here", (int)token.length, token.text);
+			return -1;
 		}
 
 		/* A vector register with its arrangement. */
@@ -2503,6 +2577,8 @@ a64_parse_operand(
 		     a64_shift_names[index] != NULL;
 		     index++) {
 			different = strcmp(name, a64_shift_names[index]);
+			if (different == 0 && upper && !amount_follows)
+				different = 1;
 			if (different == 0) {
 				as_lex_next(lex, &token);
 				status = a64_parse_shift_amount(ctx, lex, &amount);
@@ -2520,6 +2596,8 @@ a64_parse_operand(
 		     a64_extend_names[index] != NULL;
 		     index++) {
 			different = strcmp(name, a64_extend_names[index]);
+			if (different == 0 && upper && number)
+				different = 1;
 			if (different == 0) {
 				as_lex_next(lex, &token);
 				amount = 0;
@@ -2540,7 +2618,7 @@ a64_parse_operand(
 
 		/* A condition. */
 		found = a64_condition_lookup(name, token.length, &code);
-		if (found == 0) {
+		if (found == 0 && (keyword || (place & A64_PLACE_CONDITION) != 0)) {
 			as_lex_next(lex, &token);
 			operand->kind = A64_OPD_COND;
 			operand->value = code;
@@ -2552,7 +2630,7 @@ a64_parse_operand(
 		     a64_barrier_names[index].name != NULL;
 		     index++) {
 			different = strcmp(name, a64_barrier_names[index].name);
-			if (different == 0) {
+			if (different == 0 && (keyword || (place & A64_PLACE_BARRIER) != 0)) {
 				as_lex_next(lex, &token);
 				operand->kind = A64_OPD_BARRIER;
 				operand->value = a64_barrier_names[index].option;
@@ -2699,19 +2777,27 @@ a64_has_operation_names(
 }
 
 /*
- * Parses the operation name of dc, ic, bti, psb, tsb, prfm or prfum: 0, or -1 after a diagnostic.
+ * Parses the operation name of dc, ic, tlbi, at, bti, psb, tsb, prfm or prfum: 0, or -1 after a diagnostic.
+ *
+ * Those of dc, ic, tlbi and at are read in any case and those of prfm and
+ * bti in lower or all upper case, as LLVM and GNU read them; written is the
+ * mnemonic as the source has it, for the messages.
  */
 static int
 a64_parse_system_operation(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const char *mnemonic,
+	const char *written,
 	struct a64_asm_operand *operand)
 {
 	struct as_token token;
 	char name[32];
 	unsigned value;
+	size_t index;
 	int status;
+	int any_case;
+	int upper_case;
 
 	/* The name is the next token. */
 	memset(operand, 0, sizeof(*operand));
@@ -2720,15 +2806,26 @@ a64_parse_system_operation(
 		return -1;
 
 	if (token.length >= sizeof(name)) {
-		zc_error(as_diag(ctx), as_location(ctx), "unknown operation of '%s'", mnemonic);
+		zc_error(as_diag(ctx), as_location(ctx), "unknown operation of '%s'", written);
 		return -1;
 	}
 
 	memcpy(name, token.text, token.length);
 	name[token.length] = '\0';
+
+	/* Folds the name by the rule of its instruction. */
+	any_case = strcmp(mnemonic, "dc") == 0 || strcmp(mnemonic, "ic") == 0 || strcmp(mnemonic, "tlbi") == 0 || strcmp(mnemonic, "at") == 0;
+	upper_case = strcmp(mnemonic, "prfm") == 0 || strcmp(mnemonic, "prfum") == 0 || strcmp(mnemonic, "bti") == 0;
+	if (any_case) {
+		for (index = 0; index < token.length; index++)
+			name[index] = (char)tolower((unsigned char)name[index]);
+	} else if (upper_case) {
+		(void)a64_fold_upper(name);
+	}
+
 	status = a64_system_operation_lookup(mnemonic, name, &value);
 	if (status != 0) {
-		zc_error(as_diag(ctx), as_location(ctx), "unknown operation '%s' of '%s'", name, mnemonic);
+		zc_error(as_diag(ctx), as_location(ctx), "unknown operation '%.*s' of '%s'", (int)token.length, token.text, written);
 		return -1;
 	}
 
@@ -2753,8 +2850,11 @@ a64_as_instruction(
 	struct as_token token;
 	unsigned char bytes[4];
 	char dotted[8];
+	char lowered[32];
 	const char *message;
+	const char *written;
 	uint64_t start;
+	size_t length;
 	unsigned index;
 	unsigned code;
 	int label_index;
@@ -2763,6 +2863,16 @@ a64_as_instruction(
 	int at_end;
 	int accepted;
 	int status;
+	unsigned place;
+
+	/* The mnemonic is read in any case, as LLVM and GNU read it; the messages keep the written one. */
+	written = mnemonic;
+	length = strlen(mnemonic);
+	if (length < sizeof(lowered)) {
+		for (index = 0; index <= length; index++)
+			lowered[index] = (char)tolower((unsigned char)mnemonic[index]);
+		mnemonic = lowered;
+	}
 
 	/* A conditional branch may be spelled without its dot: bne is b.ne. */
 	status = -1;
@@ -2782,7 +2892,7 @@ a64_as_instruction(
 	at_end = as_lex_at_end(lex);
 	while (!at_end) {
 		if (inst.operand_count == 5) {
-			zc_error(as_diag(ctx), as_location(ctx), "too many operands for '%s'", mnemonic);
+			zc_error(as_diag(ctx), as_location(ctx), "too many operands for '%s'", written);
 			return -1;
 		}
 		status = as_lex_peek(lex, &token);
@@ -2795,7 +2905,7 @@ a64_as_instruction(
 			is_system_register = a64_system_register_token(&token, &code, &pstate);
 		if (token.kind == AS_TOK_NAME && inst.operand_count == 0 && a64_has_operation_names(mnemonic)) {
 			/* The operation of dc, ic, bti, psb, tsb and prfm is a name only here, so that its names stay free as symbols elsewhere. */
-			status = a64_parse_system_operation(ctx, lex, mnemonic, &inst.op[0]);
+			status = a64_parse_system_operation(ctx, lex, mnemonic, written, &inst.op[0]);
 		} else if (is_system_register) {
 			/* A system register is a name only in its place in mrs and msr, so that its names stay free as symbols elsewhere. */
 			as_lex_next(lex, &token);
@@ -2810,7 +2920,8 @@ a64_as_instruction(
 			inst.op[inst.operand_count].kind = A64_OPD_TARGET;
 			status = as_parse_expr(ctx, lex, &inst.op[inst.operand_count].expr);
 		} else {
-			status = a64_parse_operand(ctx, lex, &inst.op[inst.operand_count]);
+			place = a64_operand_place(mnemonic, inst.operand_count);
+			status = a64_parse_operand(ctx, lex, &inst.op[inst.operand_count], place);
 		}
 		if (status != 0)
 			return -1;
@@ -2830,7 +2941,7 @@ a64_as_instruction(
 	     index < inst.operand_count;
 	     index++) {
 		if (inst.op[index].kind == A64_OPD_TARGET && inst.op[index].expr.modifier == 0 && a64_is_constant(&inst.op[index].expr)) {
-			zc_error(as_diag(ctx), as_location(ctx), "the target of '%s' must be a symbol", mnemonic);
+			zc_error(as_diag(ctx), as_location(ctx), "the target of '%s' must be a symbol", written);
 			return -1;
 		}
 	}
@@ -2838,7 +2949,7 @@ a64_as_instruction(
 	/* Encodes the instruction. */
 	status = a64_encode(&inst, &encoded, &message);
 	if (status != 0) {
-		zc_error(as_diag(ctx), as_location(ctx), "%s: '%s'", message, mnemonic);
+		zc_error(as_diag(ctx), as_location(ctx), "%s: '%s'", message, written);
 		return -1;
 	}
 
@@ -3361,6 +3472,10 @@ a64_waiting_tlsdesccall(
 		if (take) {
 			pending->fixup.flags &= ~AS_FIXUP_FOLLOWED;
 			waiting--;
+
+			/* Stops when none waits any more, so that each call does not walk the whole list. */
+			if (waiting == 0)
+				break;
 		}
 	}
 	as_set_state(ctx, A64_STATE_TLSDESC_WAITING, waiting);
@@ -4874,10 +4989,10 @@ a64_parse_memory(
 {
 	struct as_token token;
 	const struct a64_register_name *entry;
-	char name[32];
 	int has_offset;
 	int accepted;
 	int status;
+	int reserved;
 
 	/* The displacement is the constant 0 until one is written. */
 	has_offset = 0;
@@ -4889,12 +5004,7 @@ a64_parse_memory(
 	status = as_lex_next(lex, &token);
 	if (status != 0)
 		return -1;
-	entry = NULL;
-	if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
-		memcpy(name, token.text, token.length);
-		name[token.length] = '\0';
-		entry = a64_register_lookup(name, token.length);
-	}
+	entry = a64_register_token(lex, &token);
 	if (entry == NULL || entry->is_fp || entry->size != 8 || entry->reg == A64_XZR) {
 		zc_error(as_diag(ctx), as_location(ctx), "expected a 64-bit base register in the memory operand");
 		return -1;
@@ -4909,12 +5019,7 @@ a64_parse_memory(
 			return -1;
 
 		/* An index register, with what may follow it. */
-		entry = NULL;
-		if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
-			memcpy(name, token.text, token.length);
-			name[token.length] = '\0';
-			entry = a64_register_lookup(name, token.length);
-		}
+		entry = a64_register_token(lex, &token);
 		if (entry != NULL) {
 			if (entry->is_fp || (entry->size != 4 && entry->size != 8) || entry->reg == A64_SP) {
 				zc_error(as_diag(ctx), as_location(ctx), "the index register must be a general register other than sp");
@@ -4927,6 +5032,13 @@ a64_parse_memory(
 			if (status != 0)
 				return -1;
 		} else {
+			/* A shift or extension word alone, or ip0 or ip1 that .set has defined: LLVM and GNU as read it differently, so it is refused. */
+			reserved = a64_is_modifier_token(&token) || a64_is_set_ip_name(ctx, lex, &token);
+			if (reserved) {
+				zc_error(as_diag(ctx), as_location(ctx), "'%.*s' is a reserved word here", (int)token.length, token.text);
+				return -1;
+			}
+
 			/* An immediate offset, which may be a symbol with a modifier; the '#' is optional in front of the modifier. */
 			(void)as_lex_accept(lex, '#');
 			status = a64_parse_immediate(ctx, lex, &operand->expr);
@@ -4969,17 +5081,17 @@ a64_parse_memory(
 			status = as_lex_peek(lex, &token);
 			if (status != 0)
 				return -1;
-			entry = NULL;
-			if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
-				memcpy(name, token.text, token.length);
-				name[token.length] = '\0';
-				entry = a64_register_lookup(name, token.length);
-			}
+			entry = a64_register_token(lex, &token);
 			if (entry != NULL && !entry->is_fp && entry->size == 8 && entry->reg != A64_SP) {
 				as_lex_next(lex, &token);
 				operand->mem_mode = A64_MEM_POST_REGISTER;
 				operand->index = entry->reg;
 				return 0;
+			}
+			reserved = a64_is_set_ip_name(ctx, lex, &token);
+			if (reserved) {
+				zc_error(as_diag(ctx), as_location(ctx), "'%.*s' is a reserved word here", (int)token.length, token.text);
+				return -1;
 			}
 		}
 		status = as_parse_expr(ctx, lex, &operand->expr);
@@ -5033,6 +5145,9 @@ a64_parse_index_extension(
 		memcpy(name, token.text, token.length);
 		name[token.length] = '\0';
 	}
+
+	/* Only a keyword stands here, so an upper case one is folded without a look at what follows. */
+	(void)a64_fold_upper(name);
 
 	/* "lsl #n" scales a 64-bit index, and names no extension. */
 	different = strcmp(name, "lsl");
@@ -5526,6 +5641,251 @@ a64_register_lookup(
 
 	/* The text names no register. */
 	return NULL;
+}
+
+/*
+ * Folds a name written all in upper case to lower case, as LLVM and GNU
+ * take the words of an operand in lower or upper case but not mixed: 1 when
+ * it was folded, or 0 with the name unchanged.
+ */
+static int
+a64_fold_upper(
+	char *name)
+{
+	size_t index;
+	int upper;
+
+	/* A lower case letter anywhere leaves the name as written. */
+	upper = 0;
+	for (index = 0; name[index] != '\0'; index++) {
+		if (islower((unsigned char)name[index]))
+			return 0;
+		if (isupper((unsigned char)name[index]))
+			upper = 1;
+	}
+	if (!upper)
+		return 0;
+
+	for (index = 0; name[index] != '\0'; index++)
+		name[index] = (char)tolower((unsigned char)name[index]);
+
+	/* Succeeded: the name is in lower case now. */
+	return 1;
+}
+
+/*
+ * Returns the first character after a name token in the statement that is not
+ * a blank, or 0 at its end; nothing is consumed.
+ */
+static int
+a64_follower(
+	const struct as_lexer *lex,
+	const struct as_token *token)
+{
+	size_t position;
+
+	position = (size_t)(token->text - lex->text) + token->length;
+	while (position < lex->length && (lex->text[position] == ' ' || lex->text[position] == '\t'))
+		position++;
+	if (position >= lex->length)
+		return 0;
+
+	/* Succeeded: the character that follows. */
+	return (unsigned char)lex->text[position];
+}
+
+/*
+ * Tells whether a character that follows a word ends its operand, so that
+ * the word is not the start of an expression.
+ */
+static int
+a64_ends_operand(
+	int follower)
+{
+	return follower == 0 || follower == ',' || follower == ']';
+}
+
+/*
+ * Tells whether .set, .equ or = has defined the symbol a token names; the
+ * symbol table is not changed.
+ */
+static int
+a64_names_set_symbol(
+	struct as_ctx *ctx,
+	const struct as_token *token)
+{
+	const struct as_symbol *symbol;
+	void *found;
+
+	found = zc_hash_get(&ctx->symbol_index, token->text, token->length);
+	if (found == NULL)
+		return 0;
+	symbol = zc_vec_at(&ctx->symbols, (size_t)found - 1);
+
+	/* Succeeded: whether the value came from an assignment. */
+	return symbol->assigned;
+}
+
+/*
+ * Tells whether a token that ends its operand is ip0 or ip1, in lower or all
+ * upper case, defined by .set, .equ or =.
+ */
+static int
+a64_is_set_ip_name(
+	struct as_ctx *ctx,
+	const struct as_lexer *lex,
+	const struct as_token *token)
+{
+	int different;
+
+	/* Compares with the two names. */
+	if (token->kind != AS_TOK_NAME || token->length != 3)
+		return 0;
+	different = memcmp(token->text, "ip", 2) != 0 && memcmp(token->text, "IP", 2) != 0;
+	if (different || (token->text[2] != '0' && token->text[2] != '1'))
+		return 0;
+	if (!a64_ends_operand(a64_follower(lex, token)))
+		return 0;
+
+	/* Succeeded: whether it is so defined. */
+	return a64_names_set_symbol(ctx, token);
+}
+
+/*
+ * Finds the register a name token stands for in a memory operand, written in
+ * lower or all upper case, an upper case one ending its operand; NULL when
+ * it names none.
+ */
+static const struct a64_register_name *
+a64_register_token(
+	const struct as_lexer *lex,
+	const struct as_token *token)
+{
+	const struct a64_register_name *entry;
+	char name[32];
+	int upper;
+	int follower;
+
+	if (token->kind != AS_TOK_NAME || token->length >= sizeof(name))
+		return NULL;
+	memcpy(name, token->text, token->length);
+	name[token->length] = '\0';
+	upper = a64_fold_upper(name);
+	entry = a64_register_lookup(name, token->length);
+
+	/* An upper case name followed by an operator is a symbol of an expression. */
+	follower = a64_follower(lex, token);
+	if (entry != NULL && upper && !a64_ends_operand(follower))
+		return NULL;
+
+	/* Succeeded: the register, or none. */
+	return entry;
+}
+
+/*
+ * Tells whether an amount, a '#' or a digit, follows a shift name or msl.
+ */
+int
+a64_amount_follows(
+	const struct as_lexer *lex,
+	const struct as_token *token)
+{
+	int follower;
+
+	follower = a64_follower(lex, token);
+
+	/* Succeeded: whether an amount begins there. */
+	return follower == '#' || isdigit(follower);
+}
+
+/*
+ * Tells what stands at one operand of a mnemonic, as a set of A64_PLACE_*
+ * bits taken from its forms: a condition, a barrier option, a number alone,
+ * the number of movz, movk and movn, or the literal a load reads.
+ */
+static unsigned
+a64_operand_place(
+	const char *mnemonic,
+	unsigned index)
+{
+	const struct a64_form *form;
+	unsigned place;
+	unsigned field;
+
+	/* The second operand of ldr, ldrsw and prfm may be the literal they read. */
+	place = 0;
+	if (index == 1 && (strcmp(mnemonic, "ldr") == 0 || strcmp(mnemonic, "ldrsw") == 0 || strcmp(mnemonic, "prfm") == 0))
+		place |= A64_PLACE_LITERAL;
+
+	/* What the forms of the mnemonic take there. */
+	for (form = a64_forms;
+	     form->mnemonic != NULL;
+	     form++) {
+		if (index >= form->operand_count || strcmp(form->mnemonic, mnemonic) != 0)
+			continue;
+		if (form->operands[index] == A64F_COND)
+			place |= A64_PLACE_CONDITION;
+		if (form->operands[index] == A64F_BARRIER)
+			place |= A64_PLACE_BARRIER;
+
+		/* The numbers of svc, brk, hint, clrex, msr and tbz, where no keyword is read. */
+		field = form->fields[index];
+		if (field == A64FK_IMM16_SVC || field == A64FK_IMM16_LOW || field == A64FK_HINT || field == A64FK_CRM_IMM || field == A64FK_BITPOS)
+			place |= A64_PLACE_NUMBER;
+		if (field == A64FK_IMM16_HW)
+			place |= A64_PLACE_MOVE_WIDE;
+	}
+
+	/* dmb, dsb and isb take a number as well as a name, and LLVM reads the keywords there. */
+	if ((place & A64_PLACE_BARRIER) != 0)
+		place &= ~(unsigned)A64_PLACE_NUMBER;
+
+	/* Succeeded: the set of the operand. */
+	return place;
+}
+
+/*
+ * Tells whether a name in lower case is one of a list that NULL ends.
+ */
+static int
+a64_name_listed(
+	const char *name,
+	const char *const *names)
+{
+	unsigned index;
+
+	/* Compares with each name of the list. */
+	for (index = 0; names[index] != NULL; index++) {
+		if (strcmp(name, names[index]) == 0)
+			return 1;
+	}
+
+	/* The name is not listed. */
+	return 0;
+}
+
+/*
+ * Tells whether a token is a shift, an extension or msl, in lower or all
+ * upper case.
+ */
+static int
+a64_is_modifier_token(
+	const struct as_token *token)
+{
+	char name[32];
+	int found;
+
+	/* Only a name can be such a word. */
+	if (token->kind != AS_TOK_NAME || token->length >= sizeof(name))
+		return 0;
+	memcpy(name, token->text, token->length);
+	name[token->length] = '\0';
+	(void)a64_fold_upper(name);
+
+	found = a64_name_listed(name, a64_shift_names) || a64_name_listed(name, a64_extend_names) || strcmp(name, "msl") == 0;
+
+	/* Succeeded: whether it is one. */
+	return found;
 }
 
 /*

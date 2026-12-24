@@ -523,12 +523,12 @@ const struct bind_interface bind_screen_interface = {
 
 /* Observer payloads retain their actual callback, relevant timeline and pending records until collection. */
 static const struct vm_cell_type environment_performance_observer_type = {
-	"performance-observer", environment_performance_observer_trace, environment_performance_observer_finalize, 0
+	"performance-observer", environment_performance_observer_trace, environment_performance_observer_finalize, VM_CELL_FIXED
 };
 
 /* Delivered snapshots retain and release their own detached native mark vector. */
 static const struct vm_cell_type environment_performance_list_type = {
-	"performance-entry-list", environment_performance_list_trace, environment_performance_list_finalize, 0
+	"performance-entry-list", environment_performance_list_trace, environment_performance_list_finalize, VM_CELL_FIXED
 };
 
 /* Only genuine native observer wrappers carry this private operation identity. */
@@ -548,7 +548,7 @@ static const struct vm_native_operations environment_navigator_native = {
 
 /* Layout observers keep their callback through this payload of their object. */
 static const struct vm_cell_type environment_layout_observer_type = {
-	"layout-observer", environment_layout_observer_trace, environment_layout_observer_finalize, 0
+	"layout-observer", environment_layout_observer_trace, environment_layout_observer_finalize, VM_CELL_FIXED
 };
 
 /* Only the object a layout observer's constructor made carries this operation identity. */
@@ -558,7 +558,7 @@ static const struct vm_native_operations environment_layout_observer_native = {
 
 /* An entry keeps its target and rectangles through this payload of its object. */
 static const struct vm_cell_type environment_intersection_entry_type = {
-	"intersection-entry", environment_intersection_entry_trace, NULL, 0
+	"intersection-entry", environment_intersection_entry_trace, NULL, VM_CELL_FIXED
 };
 
 /* Only the object an observer's update made carries this operation identity. */
@@ -598,12 +598,12 @@ static const struct bind_attribute environment_entry_attributes[] = {
 
 /* A ResizeObserverEntry keeps its target, its rectangle and its sizes through this payload of its object. */
 static const struct vm_cell_type environment_resize_entry_type = {
-	"resize-entry", environment_resize_entry_trace, NULL, 0
+	"resize-entry", environment_resize_entry_trace, NULL, VM_CELL_FIXED
 };
 
 /* A ResizeObserverSize holds two numbers and no other value. */
 static const struct vm_cell_type environment_resize_size_type = {
-	"resize-size", NULL, NULL, 0
+	"resize-size", NULL, NULL, VM_CELL_FIXED
 };
 
 /* Only the object a ResizeObserver's update made carries this operation identity. */
@@ -694,12 +694,12 @@ const struct bind_interface bind_performance_observer_entry_list_interface = {
 
 /* The private timeline's type traces buffered wrappers and releases native vector storage. */
 static const struct vm_cell_type environment_timeline_type = {
-	"performance-timeline", environment_timeline_trace, environment_timeline_finalize, 0
+	"performance-timeline", environment_timeline_trace, environment_timeline_finalize, VM_CELL_FIXED
 };
 
 /* A mark's independently managed payload remains readable after its owner frame retires. */
 static const struct vm_cell_type environment_mark_type = {
-	"performance-mark", environment_mark_trace, NULL, 0
+	"performance-mark", environment_mark_trace, NULL, VM_CELL_FIXED
 };
 
 /* Distinct private native-operation identities brand ordinary extensible wrappers without virtual properties. */
@@ -3021,7 +3021,7 @@ environment_timeline_trace(
 
 	/* Every buffered wrapper owns its immutable entry state. */
 	timeline = (struct environment_timeline *)cell;
-	vm_heap_mark(heap, &timeline->owner_global->cell);
+	VM_HEAP_TRACE_FIELD(heap, timeline->owner_global);
 	VM_HEAP_VISIT_FIELD(heap, timeline->mark_prototype);
 	VM_HEAP_VISIT_FIELD(heap, timeline->list_prototype);
 	VM_HEAP_VISIT_FIELD(heap, timeline->timing_record);

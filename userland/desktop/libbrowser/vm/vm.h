@@ -414,6 +414,17 @@ enum vm_object_kind {
 	VM_KIND_ASYNC_GENERATOR
 };
 
+/*
+ * The test in which the C stack keeps no cell that is to move (VM_GC_MOVE and
+ * VM_GC_MOVE_STACK, vm/heap.c) is built in: only in test programs, and then in
+ * every file of the engine.  Anywhere else what the test needs of the other
+ * files (VM_HEAP_TRACE_FIELD and its like, VM_HEAP_GROW_POINT) is what the
+ * program does without it.
+ */
+#ifndef VM_GC_TEST_STACK
+#define VM_GC_TEST_STACK	0
+#endif
+
 /* Heap and cell identity precede the callbacks that refer to them. */
 struct vm_heap;
 struct vm_cell;
@@ -457,6 +468,19 @@ struct interpreter;
  * gained (vm_heap_set_verify_edges) does not.
  */
 #define VM_CELL_PRETENURE	0x4U
+
+/*
+ * VM_CELL_FIXED says that C code keeps the cells of the type by their address
+ * without telling the collector (vm/gc.h): the state behind an object, a DOM
+ * node.  Only the test of moving reads it (VM_GC_TEST_STACK): there such a
+ * cell is made without a collection, is never moved, and is kept by the C
+ * stack.  VM_CELL_PRETENURE says as much.  The cells of a type with neither
+ * flag are the script's own, which C code holds in slots the collector knows.
+ */
+#define VM_CELL_FIXED		0x8U
+
+/* VM_CELL_TEXT is of the two types a string that a script makes consists of: its own, and that of the buffer it may share. */
+#define VM_CELL_TEXT		0x10U
 
 struct vm_cell_type {
 	const char *name;
@@ -1218,6 +1242,9 @@ void vm_heap_set_pin_test(struct vm_heap *heap, unsigned permille);
 void vm_heap_set_fail_promote(struct vm_heap *heap, size_t from);
 void vm_heap_set_move_stress(struct vm_heap *heap, int on, size_t every);
 size_t vm_heap_moved_cells(const struct vm_heap *heap);
+#if VM_GC_TEST_STACK
+void vm_heap_test_grow(struct vm_heap *heap, size_t held);
+#endif
 void vm_heap_pretenure_begin(struct vm_heap *heap);
 void vm_heap_pretenure_end(struct vm_heap *heap);
 
@@ -2051,6 +2078,40 @@ vm_heap_visit_value(
 		if (vm_visited_ != (struct vm_cell *)(void *)(field))		\
 			(field) = (void *)vm_visited_;				\
 	} while (0)
+
+/*
+ * The mark of a field that refers to one of the script's own cells and is
+ * marked by value, which pins the cell: a pointer to a cell's structure
+ * (FIELD), a value (VALUE), and a value marked as a word (WORD).  In the
+ * programs of the test of moving (VM_GC_TEST_STACK) it is a visit instead, so
+ * that a pin does not hide who else kept the cell's old address.
+ */
+#if VM_GC_TEST_STACK
+#define VM_HEAP_TRACE_FIELD(heap, field)	VM_HEAP_VISIT_FIELD(heap, field)
+#define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_visit_value((heap), &(field))
+#define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_visit_value((heap), &(field))
+#else
+#define VM_HEAP_TRACE_FIELD(heap, field)	vm_heap_mark((heap), (struct vm_cell *)(void *)(field))
+#define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_mark_value((heap), (field))
+#define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_mark_word((heap), (field))
+#endif
+
+/*
+ * The place where the slots or the elements of an object, or the entries of
+ * a table, are about to grow (grows says whether they do; held is how many
+ * values they have room for now).  In the programs of the test of moving the
+ * heap may collect here, as it may at an allocation; anywhere else this is
+ * nothing, and neither grows nor held is computed.
+ */
+#if VM_GC_TEST_STACK
+#define VM_HEAP_GROW_POINT(heap, grows, held)					\
+	do {									\
+		if (grows)							\
+			vm_heap_test_grow((heap), (held));			\
+	} while (0)
+#else
+#define VM_HEAP_GROW_POINT(heap, grows, held)	((void)0)
+#endif
 
 /*
  * The write barrier after values were copied into an owner cell in bulk

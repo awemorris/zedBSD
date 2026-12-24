@@ -24,7 +24,7 @@ static void adopted_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void shadow_modal_walk(struct dom_node *root, unsigned depth, struct dom_element **modal, struct dom_element **fullscreen);
 
 /* The list of the sheets a root adopted. */
-static const struct vm_cell_type adopted_type = { "adopted-sheets", adopted_trace, NULL, VM_CELL_SIZED };
+static const struct vm_cell_type adopted_type = { "adopted-sheets", adopted_trace, NULL, VM_CELL_SIZED | VM_CELL_FIXED };
 
 /* Tells whether a string is the empty one (an absent slot name is the same). */
 static int
