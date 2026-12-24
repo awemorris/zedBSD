@@ -1,13 +1,14 @@
 #!/bin/sh
-# Mutation check of tests/rtld-symbol-version-host-test.sh and
-# tests/rtld-startup-host-test.sh.
+# Mutation check of tests/rtld-symbol-version-host-test.sh,
+# tests/rtld-startup-host-test.sh and tests/rtld-unload-host-test.sh.
 #
 #   sh tests/rtld-symbol-version-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of src/rtld/rtld.c; one of the two
-# tests must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a last line
-# with the count; exits 1 if any mutation survived, did not apply or did not
-# build.
+# Each mutation changes one thing in a copy of src/rtld/rtld.c; one of the
+# tests must FAIL for it.  The unload test is first run with the loader
+# unchanged, and only a check that does not fail then counts.  Prints
+# `Mn: KILLED` or `Mn: SURVIVED` and a last line with the count; exits 1 if any
+# mutation survived, did not apply or did not build.
 # WORKDIR must not hold an earlier run; nothing is removed.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -20,8 +21,21 @@ echo "work directory: $WORK"
 survived=0
 n=0
 
+# unload_failures LOG: the names of the checks that failed in a log, sorted.
+unload_failures() {
+	sed -n 's/^FAIL: \([^:]*\):.*/\1/p' "$1" | LC_ALL=C sort
+}
+
+# The unload test of the loader unchanged.
+TREE=$ROOT timeout 300 sh "$ROOT/tests/rtld-unload-host-test.sh" "$WORK/baseline" >"$WORK/baseline.log" 2>&1
+grep -q ' checks, ' "$WORK/baseline.log" || {
+	echo "the unload test did not run: $WORK/baseline.log"
+	exit 1
+}
+unload_failures "$WORK/baseline.log" >"$WORK/baseline.failures"
+
 # mutate ID PERL-EXPRESSION: applies the expression to a copy of the loader's
-# source, then runs the two tests on that copy.
+# source, then runs the three tests on that copy.
 mutate() {
 	id=$1
 	expr=$2
@@ -40,21 +54,24 @@ mutate() {
 	first=$?
 	TREE=$dir timeout 300 sh "$ROOT/tests/rtld-startup-host-test.sh" "$dir/startup" >>"$dir/run.log" 2>&1
 	second=$?
-	if [ $first -eq 0 ] && [ $second -eq 0 ]; then
-		echo "$id: SURVIVED"
-		survived=$((survived + 1))
-	elif grep -q '^BUILD FAILED' "$dir/run.log"; then
+	TREE=$dir timeout 300 sh "$ROOT/tests/rtld-unload-host-test.sh" "$dir/unload" >"$dir/unload.log" 2>&1
+	unload_failures "$dir/unload.log" >"$dir/unload.failures"
+	new=$(LC_ALL=C comm -13 "$WORK/baseline.failures" "$dir/unload.failures" | wc -l)
+	if grep -q '^BUILD FAILED' "$dir/run.log" "$dir/unload.log"; then
 		echo "$id: DID NOT BUILD"
 		survived=$((survived + 1))
+	elif [ $first -eq 0 ] && [ $second -eq 0 ] && [ "$new" -eq 0 ]; then
+		echo "$id: SURVIVED"
+		survived=$((survived + 1))
 	else
-		echo "$id: KILLED ($(grep -c '^FAIL: ' "$dir/run.log") checks failed)"
+		echo "$id: KILLED ($(($(grep -c '^FAIL: ' "$dir/run.log") + new)) checks failed)"
 	fi
 }
 
 # M1: a definition without a version never serves a reference to a version.
 mutate M1 's/return symbol_name->unversioned;/return NULL;/'
 # M2: a dlopen() puts what it loads in the global scope whatever its flags say.
-mutate M2 's/(\tif \(\(flags & RTLD_GLOBAL\) != 0\)\n\t\t)global_scope_add_group\(object\);\n\tdebug_map_publish/\tglobal_scope_add_group(object);\n\tdebug_map_publish/'
+mutate M2 's/\tif \(\(flags & RTLD_GLOBAL\) != 0\)\n\t(\tglobal_scope_add_group\(object\);\n)/$1/'
 # M3: only an object without a version table has definitions without a version.
 mutate M3 's/\(object->versym == NULL \|\| object->versym\[index\] <= VER_NDX_GLOBAL\)/object->versym == NULL/'
 # M4: only an object with a version table has them.
@@ -78,13 +95,13 @@ mutate M12 's/object->versym\[index\] <= VER_NDX_GLOBAL/(object->versym[index] &
 # M13: the index 1 is taken for a version.
 mutate M13 's/object->versym\[index\] <= VER_NDX_GLOBAL/object->versym[index] < VER_NDX_GLOBAL/'
 # M14: an object's dependencies are loaded right after it (depth first).
-mutate M14 's/\tparse_dynamic\(object\);\n\n/\tparse_dynamic(object);\n\tload_dependencies();\n\n/'
+mutate M14 's/(failed = parse_dynamic\(object\);\n\tif \(failed != 0\)\n\t\treturn NULL;\n)/$1\t(void)load_dependencies();\n/'
 # M15: the program's dependencies come before the preloaded objects.
-mutate M15 's/\tload_preload_objects\(\);\n\tload_dependencies\(\);/\tload_dependencies();\n\tload_preload_objects();\n\tload_dependencies();/'
-# M16: the dependencies of a loaded object are counted again at each dlopen().
+mutate M15 's/\tload_preload_objects\(\);\n\t\(void\)load_dependencies\(\);/\t(void)load_dependencies();\n\tload_preload_objects();\n\t(void)load_dependencies();/'
+# M16: the dependencies of a loaded object are looked for again at each dlopen().
 mutate M16 's/ \|\| object->needed_loaded\)/)/'
 # M17: the dependencies of an object that dlopen() maps are not loaded.
-mutate M17 's/\tload_dependencies\(\);\n\tlookup_group\(object\);/\tlookup_group(object);/'
+mutate M17 's/status = load_dependencies\(\);/status = 0;/'
 # M18: a lookup in an opened object goes down each library first (depth first).
 mutate M18 's/(\tfor \(i = 0; i < current->needed_count)/\tlast = current;\n$1/; s/(needed->lookup_next = )NULL;/$1last->lookup_next;/'
 # M19: it reaches only the libraries that the object names itself.
@@ -94,9 +111,9 @@ mutate M20 's/\tlookup_generation\+\+;\n//'
 # M21: an object is not held while its constructors run.
 mutate M21 's/\tobject->direct_refs\+\+;\n(\n\t\/\*\n\t \* Takes each object)/$1/; s/\tobject->direct_refs--;\n(\}\n\n\/\*\n \* Runs the constructors of an object,)/$1/'
 # M22: RTLD_GLOBAL puts a new object in the global scope only after its constructors.
-mutate M22 's/global_scope_add_group\(object\);\n(\tdebug_map_publish)/(void)0;\n$1/; s/(\tif \(\(flags & RTLD_GLOBAL\) != 0\)\n\t\tglobal_scope_add_group\(object\);\n)(\n\t\/\*\n\t \* Runs the constructors that have not run.*?\n\t\tinitialize_group\(object\);\n)/$2$1/s'
+mutate M22 's/(\tif \(\(flags & RTLD_GLOBAL\) != 0\)\n\t\tglobal_scope_add_group\(object\);\n)(\n\t\/\*\n\t \* Runs the constructors that have not run.*?\n\t\tinitialize_group\(object\);\n)/$2$1/s'
 # M23: RTLD_GLOBAL does not promote an object that was loaded before.
-mutate M23 's/loaded:\n(.*?)global_scope_add_group\(object\);/loaded:\n$1(void)0;/s'
+mutate M23 's/(loaded:\n.*?if \(\(flags & RTLD_GLOBAL\) != 0)\)/$1 && !present)/s'
 # M24: RTLD_GLOBAL promotes the object and not what it needs.
 mutate M24 's/member != NULL; member = member->lookup_next\)\n\t\tglobal_scope_add\(member\);/member == object; member = member->lookup_next)\n\t\tglobal_scope_add(member);/'
 # M25: an object that is unloaded stays in the global scope.
@@ -153,7 +170,43 @@ mutate M49 's/\t\t\tremove_initialization_record\(object\);\n\t\t\tobject->initi
 # M50: a dlopen() runs the program's constructors early.
 mutate M50 's/if \(member == main_object\)\n\t\t\t\tcontinue;/if (member == NULL)\n\t\t\t\tcontinue;/'
 # M51: an object found by its file under another name counts as new.
-mutate M51 's/\tif \(object->relocated\)\n\t\tpresent = 1;\n//'
+mutate M51 's/\*present = !object->loading;/*present = 0;/'
+# M52: no binding of a reference is recorded.
+mutate M52 's/if \(owner == object \|\| owner->permanent\)/if (owner != NULL)/'
+# M53: no binding of a thread-local reference is.
+mutate M53 's/status = remember_binding\(object, \*owner\);/status = 0;/'
+# M54: an object never unloaded does not keep what it uses.
+mutate M54 's/if \(object->permanent \|\| object->direct_refs != 0\)\n\t\t\tlast = mark_add/if (object->direct_refs != 0)\n\t\t\tlast = mark_add/'
+# M55: what is used is not found again after a destructor.
+mutate M55 's/\t(while \(!process_finalized\) \{\n)(\t\t\/\* Finds what is used now[^\n]*\n\t\tmark_used_objects\(\);\n)/\tmark_used_objects();\n\t$1/'
+# M56: two threads, or a destructor and its dlclose(), may unload at once.
+mutate M56 's/\tif \(unload_thread != 0\)\n\t\treturn;\n//'
+# M57: an object on its way out is unmapped though something uses it again.
+mutate M57 's/if \(object->active && object->lookup_mark != lookup_generation\)\n\t\t\t\trelease_object/if (object->active \&\& (object->lookup_mark != lookup_generation || object->unloading))\n\t\t\t\trelease_object/'
+# M58: a dlclose() unloads once exit() runs the destructors too.
+mutate M58 's/while \(!process_finalized\)/while (1)/'
+# M59: an object is unmapped as soon as its destructors have run.
+mutate M59 's/(\t\t\tfinalize_unused_object\(object\);\n)/$1\t\t\trelease_object(object);\n/'
+# M60: the group of an object on its way out stays until it is unmapped.
+mutate M60 's/search it no more\. \*\/\n\tforget_group\(object\);\n/search it no more. *\/\n/'
+# M61: the child of a fork keeps the parent's thread that unloads.
+mutate M61 's/\tif \(unload_thread == parent\)\n\t\tunload_thread = child;\n\telse\n\t\tunload_thread = 0;\n//'
+# M62: what a failed dlopen() mapped stays.
+mutate M62 's/if \(member->active && member->loading\)\n\t\t\trelease_object\(member\);/if (member->active \&\& member->loading)\n\t\t\t(void)0;/'
+# M63: a failure that a lookup only records is not looked at during relocation.
+# The check before a value is written and the one after the object is relocated
+# back each other up: either alone makes the load fail.
+mutate M63 's/\tif \(load_failure_pending\)\n\t\treturn -1;\n\t\*where = value;/\t*where = value;/; s/if \(status != 0 \|\| load_failure_pending\)\n\t\tgoto release;\n\tload_recoverable = 0;/if (status != 0)\n\t\tgoto release;\n\tload_recoverable = 0;/'
+# M64: a failed load keeps the descriptor of its file.
+mutate M64 's/(close_file:\n)\t\(void\)syscall6\(KERN_SYS_close[^\n]*\n/$1/'
+# M65: what a dlopen() loaded stays marked as loading.
+mutate M65 's/\t\t__atomic_store_n\(&member->loading, 0U, __ATOMIC_RELEASE\);\n//'
+# M66: a failed load joins the global scope first.
+mutate M66 's/(release:\n\tload_recoverable = 0;\n)/$1\tif (object != NULL) {\n\t\tlookup_group(object);\n\t\tglobal_scope_add_group(object);\n\t}\n/'
+# M67: the header's address is taken from an empty segment.
+mutate M67 's/\t\t    object->phdr\[i\]\.p_memsz == 0 \|\|\n//'
+# M68: the overlap of load segments is computed with an empty one.
+mutate M68 's/ \|\| phdr\[j\]\.p_memsz == 0//'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1
