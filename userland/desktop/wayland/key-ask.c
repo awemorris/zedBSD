@@ -970,6 +970,7 @@ key_ask_done(
 	unsigned state;
 	unsigned notice;
 	unsigned end;
+	int typing;
 	int shown;
 
 	/* Where the answer leads. */
@@ -996,14 +997,18 @@ key_ask_done(
 		end = KWL_KEY_END_FAILED;
 
 	/* Ends the request with what the key said; a PIN being typed is not left to the window. */
-	state = kwl_key_view_state_now();
+	typing = 0;
+	if (shown)
+		typing = kwl_key_view_typing();
+
+	/* The dialog goes, and the rest of the typing may be kept. */
 	key_ask_end(server, request, end, "keys");
-	if (shown && state == KWL_KEY_STATE_PIN)
+	if (typing)
 		key_ask_interrupted(server, end);
 }
 
 /*
- * The dialog went while a PIN was being typed and not by the person: the rest
+ * The dialog went while a PIN may have been typed and not by the person: the rest
  * of the typing is kept from the window (key-ask-view.c), and the person is
  * told that the request went (a time that ran out is told as it ends).
  */
@@ -1016,7 +1021,7 @@ key_ask_interrupted(
 	kwl_key_view_drain();
 
 	/* Says why the screen went. */
-	if (end != KWL_KEY_END_TIMED_OUT && end != KWL_KEY_END_SILENT_TIMED_OUT)
+	if (end != KWL_KEY_END_TIMED_OUT && end != KWL_KEY_END_SILENT_TIMED_OUT && end != KWL_KEY_END_RESULT)
 		(void)kwl_notify_system_post(server, kl_tr("Keiland security"), kl_tr("The security key request was cancelled."), 0U, NULL);
 }
 
@@ -1152,6 +1157,7 @@ key_ask_cancel(
 {
 	unsigned state;
 	unsigned end;
+	int typing;
 
 	/* A shown dialog. */
 	if (request->stage == KEY_ASK_SHOWN) {
@@ -1161,8 +1167,9 @@ key_ask_cancel(
 			return;
 
 		/* Ends the request with the reason; a PIN being typed is not left to the window. */
+		typing = kwl_key_view_typing();
 		key_ask_end(server, request, end, why);
-		if (state == KWL_KEY_STATE_PIN && cause != KWL_KEY_CLOSE_CANCEL && cause != KWL_KEY_CLOSE_LOCK)
+		if (typing && cause != KWL_KEY_CLOSE_CANCEL && cause != KWL_KEY_CLOSE_LOCK)
 			key_ask_interrupted(server, end);
 
 		/* The dialog is gone. */

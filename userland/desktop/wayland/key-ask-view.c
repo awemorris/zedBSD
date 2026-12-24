@@ -15,9 +15,10 @@
  * has been on screen for KEY_VIEW_ARM_MS, so that a press or a key meant
  * for the screen before is never one of this one's; Cancel and Esc act at
  * once.  Each time a PIN is asked for, the field takes no character, no
- * keypad press and no Enter until the typing has paused, at most
- * KEY_VIEW_PAUSE_MAX_MS: what was being typed into the window, or for the
- * key before, is not this PIN.  The field is drawn faint meanwhile.  A point
+ * keypad press and no Enter until it has been drawn and the typing has
+ * paused: what was being typed into the window, or for the key before, is
+ * not this PIN.  A held key repeating stops holding it back after
+ * KEY_VIEW_PAUSE_MAX_MS.  The field is drawn faint meanwhile.  A point
  * is read against the last drawn frame, which is what the person saw.  A
  * PIN is sent once per confirming, never again by itself.
  *
@@ -46,7 +47,7 @@
 /* How long a state is on screen before what accepts may act (ms). */
 #define KEY_VIEW_ARM_MS		500U
 
-/* How long the typing has to pause before a PIN's field takes it, and the longest it waits for that (ms). */
+/* How long the typing has to pause before a PIN's field takes it, and how long a repeating key holds it back (ms). */
 #define KEY_VIEW_PAUSE_MS	500U
 #define KEY_VIEW_PAUSE_MAX_MS	5000U
 
@@ -301,6 +302,34 @@ kwl_key_view_account(
 	    KWL_KEY_VIEW_NAME_CHARACTERS);
 }
 
+/*
+ * Tells whether a PIN may still be being typed: its field shows, or the keys
+ * are being waited for again within a moment of the last input to it.
+ */
+int
+kwl_key_view_typing(
+	void)
+{
+	uint64_t now;
+
+	/* Nothing shows. */
+	if (!key_view.open)
+		return 0;
+
+	/* The field itself. */
+	if (key_view.state == KWL_KEY_STATE_PIN)
+		return 1;
+
+	/* A wait that cut the typing off (a key that left or came back). */
+	now = kwl_milliseconds();
+	if (key_view.state == KWL_KEY_STATE_WAIT && key_view.pin_input_ms != 0U &&
+	    now < key_view.pin_input_ms + KEY_VIEW_DRAIN_QUIET_MS)
+		return 1;
+
+	/* No PIN is being typed. */
+	return 0;
+}
+
 /* Gives the state shown, or 0 without a dialog. */
 unsigned
 kwl_key_view_state_now(
@@ -335,10 +364,6 @@ kwl_key_view_due_ms(
 	/* While the PIN's field waits, the time it stops waiting. */
 	if (key_view.typing_ms != 0U) {
 		until = key_view.typing_ms + KEY_VIEW_PAUSE_MS;
-		if (until > key_view.typing_since_ms + KEY_VIEW_PAUSE_MAX_MS)
-			until = key_view.typing_since_ms + KEY_VIEW_PAUSE_MAX_MS;
-
-		/* Succeeded: drawn again then. */
 		return until;
 	}
 
@@ -386,8 +411,12 @@ kwl_key_view_waiting(
 	if (!key_view.open || key_view.typing_ms == 0U)
 		return 0;
 
-	/* The typing paused, or the field waited its longest. */
-	if (now >= key_view.typing_ms + KEY_VIEW_PAUSE_MS || now >= key_view.typing_since_ms + KEY_VIEW_PAUSE_MAX_MS) {
+	/* A field not drawn yet takes nothing. */
+	if (key_view.state_ms == 0U)
+		return 1;
+
+	/* The typing paused. */
+	if (now >= key_view.typing_ms + KEY_VIEW_PAUSE_MS) {
 		key_view.typing_ms = 0U;
 		return 0;
 	}
@@ -504,9 +533,12 @@ kwl_key_ask_button(
 			return 0;
 		}
 
-		/* The input goes on. */
+		/* Kept, and the input goes on; lent input is kept but changes nothing. */
 		key_view_buttons |= bit;
-		key_view_drain_input_ms = kwl_milliseconds();
+		if (!server->input_lent)
+			key_view_drain_input_ms = kwl_milliseconds();
+
+		/* Succeeded: the press is kept. */
 		return 1;
 	}
 
@@ -619,6 +651,10 @@ kwl_key_ask_key(
 
 	/* A PIN's field takes nothing until the typing pauses. */
 	pin = key_view.state == KWL_KEY_STATE_PIN;
+	if (pin && state != 0U)
+		key_view.pin_input_ms = kwl_milliseconds();
+
+	/* Whether it still waits for that. */
 	guarded = key_view_guarded(server, state);
 
 	/* A repeating Backspace erases; nothing else repeats. */
@@ -725,6 +761,10 @@ key_view_after_key(
 	if (state == 1U && key < KEY_VIEW_KEYS)
 		key_view_held[key / 8U] |= bit;
 
+	/* Lent input is kept but changes nothing. */
+	if (server->input_lent)
+		return 1;
+
 	/* The pause is counted from here. */
 	key_view_drain_input_ms = kwl_milliseconds();
 
@@ -756,8 +796,8 @@ key_view_guarded(
 	if (!waiting)
 		return 0;
 
-	/* A release does not count. */
-	if (state != 0U) {
+	/* A press starts the pause over, and a repeating key for a while; a release does not count. */
+	if (state == 1U || (state == 2U && now < key_view.typing_since_ms + KEY_VIEW_PAUSE_MAX_MS)) {
 		key_view.typing_ms = now;
 		key_view.typing_dropped = 1U;
 		server->dirty = 1;
@@ -888,6 +928,7 @@ key_view_press(
 
 	/* The keypad's key, lit while held; one tapped while the field waits is not the PIN's. */
 	if (item >= KEY_VIEW_KEYPAD) {
+		key_view.pin_input_ms = kwl_milliseconds();
 		guarded = key_view_guarded(server, 1U);
 		if (guarded)
 			return;

@@ -89,6 +89,9 @@ struct kwl_key_view {
 	uint64_t typing_since_ms;
 	unsigned typing_dropped;
 
+	/* The latest input while a PIN's field showed (0: none). */
+	uint64_t pin_input_ms;
+
 	/*
 	 * What the card names, made fit to be drawn at the open: the site, its
 	 * page's origin when the host is not the site ("" otherwise), whether

@@ -32,6 +32,7 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     userland/desktop/wayland/seat.c userland/desktop/wayland/input-secret.c \
     userland/desktop/wayland/secret-log.c userland/desktop/wayland/lock-keypad.c \
     userland/desktop/wayland/edge.c userland/desktop/libkeiland/motion.c \
+    userland/desktop/wayland/typed-character.c \
     -o "$WORK/input-secret" -lm
 "$WORK/input-secret"
 
