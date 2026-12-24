@@ -2217,6 +2217,121 @@ static const struct a64_vector vec_imm_vectors[] = {
 };
 
 /*
+ * The loads and stores of structures.  Rn is the base, bit 23 the post-index with Rm in bits 20:16 (31 for the number of
+ * bytes transferred).  The lane of a single structure is in Q, S and size.  The last three write a list as a range or
+ * name x30 as lr.
+ */
+static const struct a64_vector vec_mem_vectors[] = {
+	{ "ld1 { v17.8b }, [x9]", 0x0C407131U, "LD1: 0x0C407000 | 17 | 9<<5" },
+	{ "ld1 { v17.8b }, [x9], #8", 0x0CDF7131U, "LD1: 0x0C407131 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld1 { v17.8b }, [x9], x11", 0x0CCB7131U, "LD1: 0x0C407131 | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld1 { v18.2d }, [x9]", 0x4C407D32U, "LD1: 0x0C407000 | 18 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld1 { v19.8b, v20.8b }, [x9]", 0x0C40A133U, "LD1: 0x0C40A000 | 19 | 9<<5" },
+	{ "ld1 { v19.8b, v20.8b }, [x9], #16", 0x0CDFA133U, "LD1: 0x0C40A133 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld1 { v19.8b, v20.8b }, [x9], x11", 0x0CCBA133U, "LD1: 0x0C40A133 | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld1 { v20.2d, v21.2d }, [x9]", 0x4C40AD34U, "LD1: 0x0C40A000 | 20 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld1 { v21.8b, v22.8b, v23.8b }, [x9]", 0x0C406135U, "LD1: 0x0C406000 | 21 | 9<<5" },
+	{ "ld1 { v21.8b, v22.8b, v23.8b }, [x9], #24", 0x0CDF6135U, "LD1: 0x0C406135 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld1 { v21.8b, v22.8b, v23.8b }, [x9], x11", 0x0CCB6135U, "LD1: 0x0C406135 | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld1 { v22.2d, v23.2d, v24.2d }, [x9]", 0x4C406D36U, "LD1: 0x0C406000 | 22 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld1 { v23.8b, v24.8b, v25.8b, v26.8b }, [x9]", 0x0C402137U, "LD1: 0x0C402000 | 23 | 9<<5" },
+	{ "ld1 { v23.8b, v24.8b, v25.8b, v26.8b }, [x9], #32", 0x0CDF2137U, "LD1: 0x0C402137 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld1 { v23.8b, v24.8b, v25.8b, v26.8b }, [x9], x11", 0x0CCB2137U, "LD1: 0x0C402137 | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld1 { v24.2d, v25.2d, v26.2d, v27.2d }, [x9]", 0x4C402D38U, "LD1: 0x0C402000 | 24 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld2 { v25.8b, v26.8b }, [x9]", 0x0C408139U, "LD2: 0x0C408000 | 25 | 9<<5" },
+	{ "ld2 { v25.8b, v26.8b }, [x9], #16", 0x0CDF8139U, "LD2: 0x0C408139 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld2 { v25.8b, v26.8b }, [x9], x11", 0x0CCB8139U, "LD2: 0x0C408139 | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld2 { v26.2d, v27.2d }, [x9]", 0x4C408D3AU, "LD2: 0x0C408000 | 26 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld3 { v27.8b, v28.8b, v29.8b }, [x9]", 0x0C40413BU, "LD3: 0x0C404000 | 27 | 9<<5" },
+	{ "ld3 { v27.8b, v28.8b, v29.8b }, [x9], #24", 0x0CDF413BU, "LD3: 0x0C40413B | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld3 { v27.8b, v28.8b, v29.8b }, [x9], x11", 0x0CCB413BU, "LD3: 0x0C40413B | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld3 { v28.2d, v29.2d, v30.2d }, [x9]", 0x4C404D3CU, "LD3: 0x0C404000 | 28 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld4 { v29.8b, v30.8b, v31.8b, v0.8b }, [x9]", 0x0C40013DU, "LD4: 0x0C400000 | 29 | 9<<5" },
+	{ "ld4 { v29.8b, v30.8b, v31.8b, v0.8b }, [x9], #32", 0x0CDF013DU, "LD4: 0x0C40013D | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld4 { v29.8b, v30.8b, v31.8b, v0.8b }, [x9], x11", 0x0CCB013DU, "LD4: 0x0C40013D | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld4 { v30.2d, v31.2d, v0.2d, v1.2d }, [x9]", 0x4C400D3EU, "LD4: 0x0C400000 | 30 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "st1 { v31.8b }, [x9]", 0x0C00713FU, "ST1: 0x0C007000 | 31 | 9<<5" },
+	{ "st1 { v31.8b }, [x9], #8", 0x0C9F713FU, "ST1: 0x0C00713F | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st1 { v31.8b }, [x9], x11", 0x0C8B713FU, "ST1: 0x0C00713F | 1<<23 | 11<<16, post-index by x11" },
+	{ "st1 { v0.2d }, [x9]", 0x4C007D20U, "ST1: 0x0C007000 | 0 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "st1 { v1.8b, v2.8b }, [x9]", 0x0C00A121U, "ST1: 0x0C00A000 | 1 | 9<<5" },
+	{ "st1 { v1.8b, v2.8b }, [x9], #16", 0x0C9FA121U, "ST1: 0x0C00A121 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st1 { v1.8b, v2.8b }, [x9], x11", 0x0C8BA121U, "ST1: 0x0C00A121 | 1<<23 | 11<<16, post-index by x11" },
+	{ "st1 { v2.2d, v3.2d }, [x9]", 0x4C00AD22U, "ST1: 0x0C00A000 | 2 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "st1 { v3.8b, v4.8b, v5.8b }, [x9]", 0x0C006123U, "ST1: 0x0C006000 | 3 | 9<<5" },
+	{ "st1 { v3.8b, v4.8b, v5.8b }, [x9], #24", 0x0C9F6123U, "ST1: 0x0C006123 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st1 { v3.8b, v4.8b, v5.8b }, [x9], x11", 0x0C8B6123U, "ST1: 0x0C006123 | 1<<23 | 11<<16, post-index by x11" },
+	{ "st1 { v4.2d, v5.2d, v6.2d }, [x9]", 0x4C006D24U, "ST1: 0x0C006000 | 4 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "st1 { v5.8b, v6.8b, v7.8b, v8.8b }, [x9]", 0x0C002125U, "ST1: 0x0C002000 | 5 | 9<<5" },
+	{ "st1 { v5.8b, v6.8b, v7.8b, v8.8b }, [x9], #32", 0x0C9F2125U, "ST1: 0x0C002125 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st1 { v5.8b, v6.8b, v7.8b, v8.8b }, [x9], x11", 0x0C8B2125U, "ST1: 0x0C002125 | 1<<23 | 11<<16, post-index by x11" },
+	{ "st1 { v6.2d, v7.2d, v8.2d, v9.2d }, [x9]", 0x4C002D26U, "ST1: 0x0C002000 | 6 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "st2 { v7.8b, v8.8b }, [x9]", 0x0C008127U, "ST2: 0x0C008000 | 7 | 9<<5" },
+	{ "st2 { v7.8b, v8.8b }, [x9], #16", 0x0C9F8127U, "ST2: 0x0C008127 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st2 { v7.8b, v8.8b }, [x9], x11", 0x0C8B8127U, "ST2: 0x0C008127 | 1<<23 | 11<<16, post-index by x11" },
+	{ "st2 { v8.2d, v9.2d }, [x9]", 0x4C008D28U, "ST2: 0x0C008000 | 8 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "st3 { v9.8b, v10.8b, v11.8b }, [x9]", 0x0C004129U, "ST3: 0x0C004000 | 9 | 9<<5" },
+	{ "st3 { v9.8b, v10.8b, v11.8b }, [x9], #24", 0x0C9F4129U, "ST3: 0x0C004129 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st3 { v9.8b, v10.8b, v11.8b }, [x9], x11", 0x0C8B4129U, "ST3: 0x0C004129 | 1<<23 | 11<<16, post-index by x11" },
+	{ "st3 { v10.2d, v11.2d, v12.2d }, [x9]", 0x4C004D2AU, "ST3: 0x0C004000 | 10 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "st4 { v11.8b, v12.8b, v13.8b, v14.8b }, [x9]", 0x0C00012BU, "ST4: 0x0C000000 | 11 | 9<<5" },
+	{ "st4 { v11.8b, v12.8b, v13.8b, v14.8b }, [x9], #32", 0x0C9F012BU, "ST4: 0x0C00012B | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st4 { v11.8b, v12.8b, v13.8b, v14.8b }, [x9], x11", 0x0C8B012BU, "ST4: 0x0C00012B | 1<<23 | 11<<16, post-index by x11" },
+	{ "st4 { v12.2d, v13.2d, v14.2d, v15.2d }, [x9]", 0x4C000D2CU, "ST4: 0x0C000000 | 12 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld1 { v13.b }[15], [x9]", 0x4D401D2DU, "LD1: 0x0D400000 | 9<<5 | Q<<30 | 0x1C0D (RD_LDLANE)" },
+	{ "ld1 { v13.b }[15], [x9], #1", 0x4DDF1D2DU, "LD1: 0x4D401D2D | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld1 { v13.b }[15], [x9], x11", 0x4DCB1D2DU, "LD1: 0x4D401D2D | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld1 { v14.d }[1], [x9]", 0x4D40852EU, "LD1: 0x0D400000 | 9<<5 | Q<<30 | 0x840E (RD_LDLANE)" },
+	{ "ld2 { v15.b, v16.b }[15], [x9]", 0x4D601D2FU, "LD2: 0x0D600000 | 9<<5 | Q<<30 | 0x1C0F (RD_LDLANE)" },
+	{ "ld2 { v15.b, v16.b }[15], [x9], #2", 0x4DFF1D2FU, "LD2: 0x4D601D2F | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld2 { v15.b, v16.b }[15], [x9], x11", 0x4DEB1D2FU, "LD2: 0x4D601D2F | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld2 { v16.d, v17.d }[1], [x9]", 0x4D608530U, "LD2: 0x0D600000 | 9<<5 | Q<<30 | 0x8410 (RD_LDLANE)" },
+	{ "ld3 { v17.b, v18.b, v19.b }[15], [x9]", 0x4D403D31U, "LD3: 0x0D402000 | 9<<5 | Q<<30 | 0x1C11 (RD_LDLANE)" },
+	{ "ld3 { v17.b, v18.b, v19.b }[15], [x9], #3", 0x4DDF3D31U, "LD3: 0x4D403D31 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld3 { v17.b, v18.b, v19.b }[15], [x9], x11", 0x4DCB3D31U, "LD3: 0x4D403D31 | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld3 { v18.d, v19.d, v20.d }[1], [x9]", 0x4D40A532U, "LD3: 0x0D402000 | 9<<5 | Q<<30 | 0x8412 (RD_LDLANE)" },
+	{ "ld4 { v19.b, v20.b, v21.b, v22.b }[15], [x9]", 0x4D603D33U, "LD4: 0x0D602000 | 9<<5 | Q<<30 | 0x1C13 (RD_LDLANE)" },
+	{ "ld4 { v19.b, v20.b, v21.b, v22.b }[15], [x9], #4", 0x4DFF3D33U, "LD4: 0x4D603D33 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld4 { v19.b, v20.b, v21.b, v22.b }[15], [x9], x11", 0x4DEB3D33U, "LD4: 0x4D603D33 | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld4 { v20.d, v21.d, v22.d, v23.d }[1], [x9]", 0x4D60A534U, "LD4: 0x0D602000 | 9<<5 | Q<<30 | 0x8414 (RD_LDLANE)" },
+	{ "st1 { v21.b }[15], [x9]", 0x4D001D35U, "ST1: 0x0D000000 | 9<<5 | Q<<30 | 0x1C15 (RD_LDLANE)" },
+	{ "st1 { v21.b }[15], [x9], #1", 0x4D9F1D35U, "ST1: 0x4D001D35 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st1 { v21.b }[15], [x9], x11", 0x4D8B1D35U, "ST1: 0x4D001D35 | 1<<23 | 11<<16, post-index by x11" },
+	{ "st1 { v22.d }[1], [x9]", 0x4D008536U, "ST1: 0x0D000000 | 9<<5 | Q<<30 | 0x8416 (RD_LDLANE)" },
+	{ "st2 { v23.b, v24.b }[15], [x9]", 0x4D201D37U, "ST2: 0x0D200000 | 9<<5 | Q<<30 | 0x1C17 (RD_LDLANE)" },
+	{ "st2 { v23.b, v24.b }[15], [x9], #2", 0x4DBF1D37U, "ST2: 0x4D201D37 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st2 { v23.b, v24.b }[15], [x9], x11", 0x4DAB1D37U, "ST2: 0x4D201D37 | 1<<23 | 11<<16, post-index by x11" },
+	{ "st2 { v24.d, v25.d }[1], [x9]", 0x4D208538U, "ST2: 0x0D200000 | 9<<5 | Q<<30 | 0x8418 (RD_LDLANE)" },
+	{ "st3 { v25.b, v26.b, v27.b }[15], [x9]", 0x4D003D39U, "ST3: 0x0D002000 | 9<<5 | Q<<30 | 0x1C19 (RD_LDLANE)" },
+	{ "st3 { v25.b, v26.b, v27.b }[15], [x9], #3", 0x4D9F3D39U, "ST3: 0x4D003D39 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st3 { v25.b, v26.b, v27.b }[15], [x9], x11", 0x4D8B3D39U, "ST3: 0x4D003D39 | 1<<23 | 11<<16, post-index by x11" },
+	{ "st3 { v26.d, v27.d, v28.d }[1], [x9]", 0x4D00A53AU, "ST3: 0x0D002000 | 9<<5 | Q<<30 | 0x841A (RD_LDLANE)" },
+	{ "st4 { v27.b, v28.b, v29.b, v30.b }[15], [x9]", 0x4D203D3BU, "ST4: 0x0D202000 | 9<<5 | Q<<30 | 0x1C1B (RD_LDLANE)" },
+	{ "st4 { v27.b, v28.b, v29.b, v30.b }[15], [x9], #4", 0x4DBF3D3BU, "ST4: 0x4D203D3B | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "st4 { v27.b, v28.b, v29.b, v30.b }[15], [x9], x11", 0x4DAB3D3BU, "ST4: 0x4D203D3B | 1<<23 | 11<<16, post-index by x11" },
+	{ "st4 { v28.d, v29.d, v30.d, v31.d }[1], [x9]", 0x4D20A53CU, "ST4: 0x0D202000 | 9<<5 | Q<<30 | 0x841C (RD_LDLANE)" },
+	{ "ld1r { v29.8b }, [x9]", 0x0D40C13DU, "LD1R: 0x0D40C000 | 29 | 9<<5" },
+	{ "ld1r { v29.8b }, [x9], #1", 0x0DDFC13DU, "LD1R: 0x0D40C13D | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld1r { v29.8b }, [x9], x11", 0x0DCBC13DU, "LD1R: 0x0D40C13D | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld1r { v30.2d }, [x9]", 0x4D40CD3EU, "LD1R: 0x0D40C000 | 30 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld2r { v31.8b, v0.8b }, [x9]", 0x0D60C13FU, "LD2R: 0x0D60C000 | 31 | 9<<5" },
+	{ "ld2r { v31.8b, v0.8b }, [x9], #2", 0x0DFFC13FU, "LD2R: 0x0D60C13F | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld2r { v31.8b, v0.8b }, [x9], x11", 0x0DEBC13FU, "LD2R: 0x0D60C13F | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld2r { v0.2d, v1.2d }, [x9]", 0x4D60CD20U, "LD2R: 0x0D60C000 | 0 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld3r { v1.8b, v2.8b, v3.8b }, [x9]", 0x0D40E121U, "LD3R: 0x0D40E000 | 1 | 9<<5" },
+	{ "ld3r { v1.8b, v2.8b, v3.8b }, [x9], #3", 0x0DDFE121U, "LD3R: 0x0D40E121 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld3r { v1.8b, v2.8b, v3.8b }, [x9], x11", 0x0DCBE121U, "LD3R: 0x0D40E121 | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld3r { v2.2d, v3.2d, v4.2d }, [x9]", 0x4D40ED22U, "LD3R: 0x0D40E000 | 2 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld4r { v3.8b, v4.8b, v5.8b, v6.8b }, [x9]", 0x0D60E123U, "LD4R: 0x0D60E000 | 3 | 9<<5" },
+	{ "ld4r { v3.8b, v4.8b, v5.8b, v6.8b }, [x9], #4", 0x0DFFE123U, "LD4R: 0x0D60E123 | 1<<23 | 31<<16, post-index by the size: Rm=31" },
+	{ "ld4r { v3.8b, v4.8b, v5.8b, v6.8b }, [x9], x11", 0x0DEBE123U, "LD4R: 0x0D60E123 | 1<<23 | 11<<16, post-index by x11" },
+	{ "ld4r { v4.2d, v5.2d, v6.2d, v7.2d }, [x9]", 0x4D60ED24U, "LD4R: 0x0D60E000 | 4 | 9<<5 | Q<<30 | 0xC00 (size)" },
+	{ "ld4 { v29.8b-v0.8b }, [x9]", 0x0C40013DU, "LD4: 0x0C400000 | 29 | 9<<5, a range over v31" },
+	{ "ld2 { v15.b-v16.b }[15], [x9]", 0x4D601D2FU, "LD2: 0x0D600000 | 9<<5 | Q<<30 | 0x1C0F (RD_LDLANE), a range" },
+	{ "ld1 { v17.8b }, [x9], lr", 0x0CDE7131U, "LD1: 0x0C407131 | 1<<23 | 30<<16, post-index by x30" }
+};
+
+/*
  * The instructions that leave a relocation: branches, addresses, the low 12 bits of an address, the GOT and the thread-local storage.
  */
 static const struct a64_reloc_vector reloc_vectors[] = {
@@ -2621,7 +2736,17 @@ static const char *const rejected_texts[] = {
 	"movi v0.2d, #1", "movi v0.16b, #1, lsl #8", "fmov v0.8h, x1", "fmov v0.4s, #0.1", "movi v0.8b, #-129",
 	"movi v0.4s, #1, lsr #8", "movi v0.2s, #1, msl #24", "movi v0.2d, #0x1ff", "fmov v0.2d, #0x1", "orr v0.8b, #1",
 	"bic v0.2s, #1, msl #8", "mvni v0.8b, #1", "movi d0, #1, lsl #8", "movi v0.4h, #1, msl #8", "fmov v0.1d, #1.0",
-	"fmov v0.4s, #0.0"
+	"fmov v0.4s, #0.0",
+
+	/* The loads and stores of structures: addresses, post-indexes, lists and lanes that no form takes. */
+	"ld1 { v0.16b }, [x0, #16]", "ld1 { v0.16b }, [x0], #8", "ld1 { v0.16b }, [x0], xzr", "ld1 { v0.16b }, [x0], w1",
+	"ld1 { v0.16b }, [x0, #16]!", "ld1 { v0.16b, v2.16b }, [x0]", "ld1 { v0.16b, v1.8b }, [x0]", "ld2 { v0.16b }, [x0]",
+	"ld2 { v0.1d, v1.1d }, [x0]", "ld3 { v0.s, v1.s, v2.s }[4], [x0]", "ld1r { v0.4s }, [x0], #16", "ld1 v0.16b, [x0]",
+	"ld1 { v0.16b, [x0]", "ld1 { }, [x0]", "ldr x0, [x1], x2", "ld1 { v0.b }[16], [x0]", "ld1 { v0.d }[2], [x0]",
+	"ld1 { v0.b, v1.h }[0], [x0]", "ld1 { v0.b, v1.b }, [x0]", "ld4r { v0.8b, v1.8b, v2.8b, v3.8b }, [x0], #16",
+	"ld1 { v0.8b }, [x0], #16", "st1 { v0.16b }, [x0, :lo12:foo]", "ld1 { v0.16b }, [x0], sp", "ld1 { v0.16b }, [w0]",
+	"ld1r { v0.b }[0], [x0]", "st1 { v0.1s }, [x0]", "ld1 { v0.16b }, [x0], #x1", "ld1 { v0.8b }, [x0], #x1",
+	"ld2 { v0.8b-v2.8b }, [x0]", "ld1 { v0.b }[0], [x0], #2", "ld1r { v0.8b }", "ld1 { v0.s }[0], [x0, #4]", "ldr x0, [x1], xzr"
 };
 
 static void open_diagnostic_stream(void);
@@ -5903,8 +6028,8 @@ static void
 check_mnemonic_has_vector(
 	const char *name)
 {
-	const struct a64_vector *tables[17];
-	unsigned counts[17];
+	const struct a64_vector *tables[18];
+	unsigned counts[18];
 	unsigned table;
 	unsigned index;
 	int found;
@@ -5944,11 +6069,13 @@ check_mnemonic_has_vector(
 	counts[15] = sizeof(vec_lane_vectors) / sizeof(vec_lane_vectors[0]);
 	tables[16] = vec_imm_vectors;
 	counts[16] = sizeof(vec_imm_vectors) / sizeof(vec_imm_vectors[0]);
+	tables[17] = vec_mem_vectors;
+	counts[17] = sizeof(vec_mem_vectors) / sizeof(vec_mem_vectors[0]);
 
 	/* Looks for a row that starts with the name. */
 	found = 0;
 	for (table = 0;
-	     table < 17 && !found;
+	     table < 18 && !found;
 	     table++) {
 		for (index = 0;
 		     index < counts[table];
@@ -6012,7 +6139,8 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"shrn2", "rshrn", "rshrn2", "sqshrun", "sqshrun2", "sqrshrun", "sqrshrun2", "sqshrn", "sqshrn2", "uqshrn", "uqshrn2", "sqrshrn",
 		"sqrshrn2", "uqrshrn", "uqrshrn2", "sshll", "sshll2", "ushll", "ushll2", "sxtl", "sxtl2", "uxtl", "uxtl2",
 		"dup", "smov", "umov", "ins", "uzp1", "trn1", "zip1", "uzp2", "trn2", "zip2", "ext", "tbl", "tbx",
-		"movi", "mvni"
+		"movi", "mvni",
+		"ld1", "ld2", "ld3", "ld4", "st1", "st2", "st3", "st4", "ld1r", "ld2r", "ld3r", "ld4r"
 	};
 	unsigned index;
 
@@ -6124,6 +6252,9 @@ test_a64_enc_vector(void)
 
 	/* The instructions with a modified immediate. */
 	run_vectors(vec_imm_vectors, sizeof(vec_imm_vectors) / sizeof(vec_imm_vectors[0]));
+
+	/* The loads and stores of structures. */
+	run_vectors(vec_mem_vectors, sizeof(vec_mem_vectors) / sizeof(vec_mem_vectors[0]));
 }
 /*
  * Runs every test of this program and reports the counts.

@@ -25,8 +25,10 @@
  * or 2d, or with an element letter b, h, s or d and the index of a lane
  * (v2.s[1]), in either case; and a list of 1 to 4 registers of one
  * arrangement that follow one another, written with commas or as a range
- * ({ v0.4s, v1.4s } or { v0.4s-v3.4s }), v31 being followed by v0; and
- * "msl #n" after the immediate of movi and mvni.
+ * ({ v0.4s, v1.4s } or { v0.4s-v3.4s }), v31 being followed by v0; a list
+ * of element letters with the index of a lane ({ v0.s, v1.s }[1]); and
+ * "msl #n" after the immediate of movi and mvni.  The address of a load or
+ * store of structures is a memory operand, which a64_enc.c reads.
  */
 
 #include <string.h>
@@ -52,6 +54,7 @@
 #define A64VA_8H		(1U << 3)
 #define A64VA_2S		(1U << 4)
 #define A64VA_4S		(1U << 5)
+#define A64VA_1D		(1U << 6)
 #define A64VA_2D		(1U << 7)
 #define A64VA_SB		(1U << 8)
 #define A64VA_SH		(1U << 9)
@@ -63,6 +66,7 @@
 #define A64VA_I			(A64VA_BH | A64VA_2S | A64VA_4S)
 #define A64VA_A			(A64VA_I | A64VA_2D)
 #define A64VA_F			(A64VA_2S | A64VA_4S | A64VA_2D)
+#define A64VA_R			(A64VA_A | A64VA_1D)
 #define A64VA_N			(A64VA_8B | A64VA_4H | A64VA_2S)
 #define A64VA_NHS		(A64VA_4H | A64VA_2S)
 #define A64VA_L			(A64VA_BH | A64VA_4S)
@@ -87,7 +91,16 @@ enum a64_vec_shape {
 	A64VS_LB,		/* a list of 1 to 4 registers of 16 bytes */
 	A64VS_LSL,		/* "lsl #n", which may be left out; the last operand of its form */
 	A64VS_MSL,		/* "msl #n" */
-	A64VS_FIMM		/* a floating-point constant, or an integer constant that stands for one */
+	A64VS_FIMM,		/* a floating-point constant, or an integer constant that stands for one */
+	A64VS_L1,		/* a list of 1 register of t */
+	A64VS_L2,		/* a list of 2 registers of t */
+	A64VS_L3,		/* a list of 3 registers of t */
+	A64VS_L4,		/* a list of 4 registers of t */
+	A64VS_E1,		/* a lane of the element in 1 register */
+	A64VS_E2,		/* a lane of the element in each of 2 registers */
+	A64VS_E3,		/* a lane of the element in each of 3 registers */
+	A64VS_E4,		/* a lane of the element in each of 4 registers */
+	A64VS_MEM		/* [base], [base], #n or [base], xm; the last operand of its form */
 };
 
 /*
@@ -115,7 +128,8 @@ enum a64_vec_field {
 	A64VF_LSL16,		/* a shift of 0 or 8 in bit 13 */
 	A64VF_LSL32,		/* a shift of 0, 8, 16 or 24 in bits 14:13 */
 	A64VF_MSL,		/* a shift of 8 or 16 in bit 12 */
-	A64VF_FIMM8		/* the 8 bits of a floating-point immediate, where IMM8 goes */
+	A64VF_FIMM8,		/* the 8 bits of a floating-point immediate, where IMM8 goes */
+	A64VF_RD_LDLANE		/* the first register of a list in bits 4:0 and the lane in Q, S and size */
 };
 
 /*
@@ -128,7 +142,8 @@ enum a64_vec_size {
 	A64VK_SIZE8,		/* the width of the element in bits 22:16 (sxtl, uxtl), Q and the scalar class */
 	A64VK_FP,		/* the size of a floating-point element in bit 22, Q and the scalar class */
 	A64VK_GEN,		/* Q in bit 30 and the element size as the lowest set bit of imm5 (dup from a register) */
-	A64VK_QBIT		/* Q in bit 30 only, without the scalar class (movi of d0 and of v0.2d) */
+	A64VK_QBIT,		/* Q in bit 30 only, without the scalar class (movi of d0 and of v0.2d) */
+	A64VK_LDST		/* Q in bit 30 and the element size in bits 11:10 */
 };
 
 /* One form of a vector instruction. */
@@ -149,8 +164,8 @@ struct a64_vec_form {
  * same, two-register miscellaneous, across lanes, scalar pairwise, three
  * different, vector by indexed element, shift by immediate, copy, permute,
  * extract and table lookup, the moves between a general register and the
- * upper half of a vector register, modified immediate, and the scalar forms
- * of them.  The compare instructions written with the second
+ * upper half of a vector register, modified immediate, the loads and stores
+ * of multiple and of single structures, and the scalar forms of them.  The compare instructions written with the second
  * source first (cmlt, cmlo, cmle and cmls of two registers) are the aliases
  * of cmgt, cmhi, cmge and cmhs, mov of a vector is orr of the source twice,
  * and sxtl and uxtl are sshll and ushll by 0.
@@ -368,6 +383,33 @@ static const struct a64_vec_form a64_vec_forms[] = {
 	{ "bic", { A64VS_T, A64VS_IMM, A64VS_LSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_LSL32, 0 }, A64VA_2S | A64VA_4S, A64VK_Q, 0, 0x2F001400U },
 	{ "fmov", { A64VS_T, A64VS_FIMM, 0, 0 }, { A64VF_RD, A64VF_FIMM8, 0, 0 }, A64VA_2S | A64VA_4S, A64VK_Q, 0, 0x0F00F400U },
 	{ "fmov", { A64VS_T, A64VS_FIMM, 0, 0 }, { A64VF_RD, A64VF_FIMM8, 0, 0 }, A64VA_2D, A64VK_NONE, 0, 0x6F00F400U },
+	/* loads and stores of structures (rows of the lists) */
+	{ "ld1", { A64VS_L1, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0C407000U },
+	{ "ld1", { A64VS_L2, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0C40A000U },
+	{ "ld1", { A64VS_L3, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0C406000U },
+	{ "ld1", { A64VS_L4, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0C402000U },
+	{ "ld2", { A64VS_L2, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_A, A64VK_LDST, 0, 0x0C408000U },
+	{ "ld3", { A64VS_L3, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_A, A64VK_LDST, 0, 0x0C404000U },
+	{ "ld4", { A64VS_L4, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_A, A64VK_LDST, 0, 0x0C400000U },
+	{ "st1", { A64VS_L1, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0C007000U },
+	{ "st1", { A64VS_L2, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0C00A000U },
+	{ "st1", { A64VS_L3, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0C006000U },
+	{ "st1", { A64VS_L4, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0C002000U },
+	{ "st2", { A64VS_L2, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_A, A64VK_LDST, 0, 0x0C008000U },
+	{ "st3", { A64VS_L3, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_A, A64VK_LDST, 0, 0x0C004000U },
+	{ "st4", { A64VS_L4, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_A, A64VK_LDST, 0, 0x0C000000U },
+	{ "ld1", { A64VS_E1, A64VS_MEM, 0, 0 }, { A64VF_RD_LDLANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x0D400000U },
+	{ "ld2", { A64VS_E2, A64VS_MEM, 0, 0 }, { A64VF_RD_LDLANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x0D600000U },
+	{ "ld3", { A64VS_E3, A64VS_MEM, 0, 0 }, { A64VF_RD_LDLANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x0D402000U },
+	{ "ld4", { A64VS_E4, A64VS_MEM, 0, 0 }, { A64VF_RD_LDLANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x0D602000U },
+	{ "st1", { A64VS_E1, A64VS_MEM, 0, 0 }, { A64VF_RD_LDLANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x0D000000U },
+	{ "st2", { A64VS_E2, A64VS_MEM, 0, 0 }, { A64VF_RD_LDLANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x0D200000U },
+	{ "st3", { A64VS_E3, A64VS_MEM, 0, 0 }, { A64VF_RD_LDLANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x0D002000U },
+	{ "st4", { A64VS_E4, A64VS_MEM, 0, 0 }, { A64VF_RD_LDLANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x0D202000U },
+	{ "ld1r", { A64VS_L1, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0D40C000U },
+	{ "ld2r", { A64VS_L2, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0D60C000U },
+	{ "ld3r", { A64VS_L3, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0D40E000U },
+	{ "ld4r", { A64VS_L4, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0D60E000U },
 	{ NULL, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, 0, 0, 0, 0 }
 };
 
@@ -388,6 +430,8 @@ static int a64_vec_parse_list(struct as_ctx *ctx, struct as_lexer *lex, struct a
 static int a64_vec_parse_listed(struct as_ctx *ctx, struct as_lexer *lex, unsigned *number, unsigned *t);
 static void a64_vec_put_imm8(uint32_t *word, unsigned imm8);
 static int a64_vec_parse_msl(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
+static void a64_vec_put_load_lane(uint32_t *word, const struct a64_asm_operand *operand, unsigned n);
+static int a64_vec_put_address(uint32_t *word, const struct a64_asm_operand *list, const struct a64_asm_operand *memory, unsigned n);
 
 /*
  * Encodes a vector instruction: 0 with its word, 1 when no vector
@@ -601,6 +645,13 @@ a64_vec_match(
 	/* Adds what the arrangement sets. */
 	bits |= a64_vec_size_bits(form->size_kind, t);
 
+	/* The address of a load or store depends on the size of the transfer, which the whole word gives. */
+	if (form->shapes[count - 1] == A64VS_MEM) {
+		status = a64_vec_put_address(&bits, &inst->op[0], &inst->op[count - 1], a64_vec_element(t));
+		if (status != 0)
+			return 0;
+	}
+
 	/* Succeeded: the word of the form with these operands. */
 	*word = bits;
 	return 1;
@@ -675,6 +726,34 @@ a64_vec_shape_matches(
 
 	case A64VS_LB:
 		if (operand->kind != A64_OPD_LIST || operand->value != 1)
+			return 0;
+		return 1;
+
+	case A64VS_L1:
+	case A64VS_L2:
+	case A64VS_L3:
+	case A64VS_L4:
+		if (operand->kind != A64_OPD_LIST || operand->value != t)
+			return 0;
+		if (operand->count != shape - A64VS_L1 + 1)
+			return 0;
+		return 1;
+
+	case A64VS_E1:
+	case A64VS_E2:
+	case A64VS_E3:
+	case A64VS_E4:
+		if (operand->kind != A64_OPD_LIST_LANE || operand->value != n)
+			return 0;
+		if (operand->count != shape - A64VS_E1 + 1)
+			return 0;
+		return 1;
+
+	case A64VS_MEM:
+		if (operand->kind != A64_OPD_MEM)
+			return 0;
+		if (operand->mem_mode != A64_MEM_OFFSET && operand->mem_mode != A64_MEM_POST_INDEX &&
+		    operand->mem_mode != A64_MEM_POST_REGISTER)
 			return 0;
 		return 1;
 
@@ -911,6 +990,13 @@ a64_vec_put_field(
 		a64_vec_put_imm8(word, imm8);
 		return 0;
 
+	case A64VF_RD_LDLANE:
+		if (operand->lane >= (16U >> n))
+			return -1;
+		*word |= a64_hw_number(operand->reg);
+		a64_vec_put_load_lane(word, operand, n);
+		return 0;
+
 	default:
 		return 0;
 	}
@@ -979,6 +1065,8 @@ a64_vec_size_bits(
 		bits |= (uint32_t)(a64_vec_element(t) - 2) << 22;
 	if (size_kind == A64VK_GEN)
 		bits |= (1U << a64_vec_element(t)) << 16;
+	if (size_kind == A64VK_LDST)
+		bits |= a64_vec_element(t) << 10;
 
 	/* The bits of the arrangement. */
 	return bits;
@@ -1151,6 +1239,7 @@ a64_vec_parse_list(
 	unsigned first;
 	unsigned number;
 	unsigned count;
+	unsigned lane;
 	unsigned t;
 	unsigned next_t;
 	int accepted;
@@ -1205,16 +1294,29 @@ a64_vec_parse_list(
 		return -1;
 	}
 
-	/* Succeeded: the list is read. */
-	operand->kind = A64_OPD_LIST;
+	/* The registers of the list. */
 	operand->reg = (cg_reg)(A64_V0 + first);
-	operand->value = t;
 	operand->count = count;
+	if (t < A64_VEC_SCALAR) {
+		operand->kind = A64_OPD_LIST;
+		operand->value = t;
+		return 0;
+	}
+
+	/* A list of element letters names one lane of each register, whose index follows. */
+	status = a64_vec_parse_lane(ctx, lex, &lane);
+	if (status != 0)
+		return -1;
+	operand->kind = A64_OPD_LIST_LANE;
+	operand->value = t - A64_VEC_SCALAR;
+	operand->lane = lane;
+
+	/* Succeeded: the list and its lane are read. */
 	return 0;
 }
 
 /*
- * Parses one register of a list, which has an arrangement: 0, or -1 after a diagnostic.
+ * Parses one register of a list, which has an arrangement or an element letter: 0, or -1 after a diagnostic.
  */
 static int
 a64_vec_parse_listed(
@@ -1234,8 +1336,8 @@ a64_vec_parse_listed(
 	found = 0;
 	if (token.kind == AS_TOK_NAME)
 		found = a64_vec_register_name(token.text, token.length, number, t);
-	if (!found || *t >= A64_VEC_SCALAR) {
-		zc_error(as_diag(ctx), as_location(ctx), "expected a vector register with its arrangement in the list");
+	if (!found) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a vector register in the list");
 		return -1;
 	}
 
@@ -1294,4 +1396,92 @@ a64_vec_parse_msl(
 
 	/* Succeeded: the shift is read. */
 	return 1;
+}
+
+/*
+ * Writes the lane of a load or store of one structure into Q, S, size and the low bit of the opcode, for an element of
+ * 1 << n bytes.  The index is one the register has.
+ *
+ * Values referenced: [ARMARM] Advanced SIMD load/store single structure.
+ */
+static void
+a64_vec_put_load_lane(
+	uint32_t *word,
+	const struct a64_asm_operand *operand,
+	unsigned n)
+{
+	unsigned lane;
+
+	/* The index takes Q (bit 30), S (bit 12) and size (bits 11:10), in fewer of them the larger the element is. */
+	lane = operand->lane;
+	switch (n) {
+	case 0:
+		*word |= ((lane >> 3) << 30) | (((lane >> 2) & 1U) << 12) | ((lane & 3U) << 10);
+		break;
+
+	case 1:
+		*word |= 0x4000U | ((lane >> 2) << 30) | (((lane >> 1) & 1U) << 12) | ((lane & 1U) << 11);
+		break;
+
+	case 2:
+		*word |= 0x8000U | ((lane >> 1) << 30) | ((lane & 1U) << 12);
+		break;
+
+	default:
+		*word |= 0x8400U | (lane << 30);
+		break;
+	}
+}
+
+/*
+ * Writes the addressing of a load or store of structures: [base], [base], #n where n is the number of bytes the
+ * instruction transfers, or [base], xm.  Returns 0, or -1 when the address is none of them.
+ *
+ * Values referenced: [ARMARM] the post-index forms set bit 23 and put Rm in
+ * bits 20:16, 31 meaning the number of bytes.
+ */
+static int
+a64_vec_put_address(
+	uint32_t *word,
+	const struct a64_asm_operand *list,
+	const struct a64_asm_operand *memory,
+	unsigned n)
+{
+	unsigned bytes;
+	int constant;
+
+	/* A register post-index, which cannot be xzr since its number means the bytes. */
+	if (memory->mem_mode == A64_MEM_POST_REGISTER) {
+		if (memory->index == A64_XZR)
+			return -1;
+		*word |= 0x00800000U | (a64_hw_number(memory->index) << 16);
+		return 0;
+	}
+
+	/* The offset and the post-index immediate are numbers. */
+	constant = a64_is_constant(&memory->expr);
+	if (!constant || memory->expr.modifier != 0)
+		return -1;
+
+	/* Without a post-index the offset is 0. */
+	if (memory->mem_mode == A64_MEM_OFFSET) {
+		if (memory->expr.value != 0)
+			return -1;
+		return 0;
+	}
+
+	/* Whole registers of 8 or 16 bytes for multiple structures, one element of each for a single one. */
+	if ((*word & 0x0F000000U) == 0x0C000000U) {
+		bytes = list->count * 8U;
+		if ((*word & 0x40000000U) != 0)
+			bytes = list->count * 16U;
+	} else {
+		bytes = list->count << n;
+	}
+	if (memory->expr.value != (int64_t)bytes)
+		return -1;
+
+	/* Succeeded: the post-index by the size of the transfer. */
+	*word |= 0x00800000U | (31U << 16);
+	return 0;
 }

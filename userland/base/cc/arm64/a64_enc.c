@@ -32,11 +32,11 @@
  * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
  * names b, h, s, d, q of the floating-point registers, the vector registers
  * with an arrangement ("v0.16b") or a lane ("v0.s[1]") and lists of them
- * ("{ v0.16b, v1.16b }") and "msl #n" after the immediate of movi and mvni,
+ * ("{ v0.16b, v1.16b }", "{ v0.s, v1.s }[1]") and "msl #n" after the immediate of movi and mvni,
  * all read by a64_vec.c; "#expr" for an immediate, or "#1.0", "#-0.125" and the like
  * (a point or an exponent) for a floating-point one (fmov takes a decimal integer of the same value too,
  * fcmp and fcmpe only "#0.0"); "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm",
- * "[base, xm{, lsl|sxtx #n}]" and "[base, wm, uxtw|sxtw {#n}]" for memory,
+ * "[base], xm" (the vector loads and stores), "[base, xm{, lsl|sxtx #n}]" and "[base, wm, uxtw|sxtw {#n}]" for memory,
  * a negative or unaligned offset from -256 to 255 making the load or store
  * the unscaled one (ldr is ldur); ":lo12:sym" and the other names listed
  * in a64_modifier_names in front of a symbol, with or without the "#";
@@ -4656,8 +4656,8 @@ a64_hw_number(
  * Parses a memory operand in its five forms, after its opening bracket.
  *
  * [base], [base, #imm], [base, #imm]!, [base, :modifier:sym], [base, xm],
- * [base, xm, lsl|sxtx #n] and [base, wm, uxtw|sxtw {#n}] are inside the brackets; [base], #imm (post-index) has the
- * offset after the closing bracket.  A memory operand is always the last
+ * [base, xm, lsl|sxtx #n] and [base, wm, uxtw|sxtw {#n}] are inside the brackets; [base], #imm and [base], xm
+ * (post-index) have the offset after the closing bracket.  A memory operand is always the last
  * operand of an instruction, so a comma after the bracket can only start
  * the post-index offset.
  */
@@ -4756,7 +4756,26 @@ a64_parse_memory(
 			zc_error(as_diag(ctx), as_location(ctx), "a post-index offset follows a bare base register");
 			return -1;
 		}
-		(void)as_lex_accept(lex, '#');
+
+		/* A 64-bit register is the post-index of the loads and stores of structures. */
+		accepted = as_lex_accept(lex, '#');
+		if (!accepted) {
+			status = as_lex_peek(lex, &token);
+			if (status != 0)
+				return -1;
+			entry = NULL;
+			if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
+				memcpy(name, token.text, token.length);
+				name[token.length] = '\0';
+				entry = a64_register_lookup(name, token.length);
+			}
+			if (entry != NULL && !entry->is_fp && entry->size == 8 && entry->reg != A64_SP) {
+				as_lex_next(lex, &token);
+				operand->mem_mode = A64_MEM_POST_REGISTER;
+				operand->index = entry->reg;
+				return 0;
+			}
+		}
 		status = as_parse_expr(ctx, lex, &operand->expr);
 		if (status != 0)
 			return -1;
