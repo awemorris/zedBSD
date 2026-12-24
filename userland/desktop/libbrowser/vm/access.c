@@ -1482,7 +1482,7 @@ vm_in(
 	/* The right operand must be an object before the left operand is converted. */
 	is_object = vm_value_is_object(object);
 	if (!is_object) {
-		status = vm_throw_type_error(realm, "Cannot use 'in' operator to search for a key in a primitive");
+		status = vm_throw_type_error(realm, "The right side of 'in' has to be an object, and it is a primitive value");
 		goto cleanup;
 	}
 
@@ -1669,7 +1669,7 @@ vm_ordinary_has_instance(
 		goto cleanup;
 	is_object = vm_value_is_object(prototype);
 	if (!is_object) {
-		status = vm_throw_type_error(realm, "Function has non-object prototype in instanceof check");
+		status = vm_throw_type_error(realm, "instanceof cannot test against this function, as its prototype is not an object");
 		goto cleanup;
 	}
 
@@ -2988,7 +2988,7 @@ vm_to_property_descriptor(
 
 	/* A descriptor is an accessor or a data property, not both. */
 	if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U && (descriptor->has & (VM_HAS_VALUE | VM_HAS_WRITABLE)) != 0U) {
-		status = vm_throw_type_error(realm, "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+		status = vm_throw_type_error(realm, "A property descriptor holds get and set or value and writable, not some of both");
 		goto cleanup;
 	}
 
@@ -3297,7 +3297,7 @@ access_instanceof(
 	/* Otherwise only a callable right side answers instanceof. */
 	callable = vm_value_is_callable(constructor);
 	if (!callable) {
-		status = vm_throw_type_error(realm, "Right-hand side of 'instanceof' is not callable");
+		status = vm_throw_type_error(realm, "The right side of 'instanceof' is not callable");
 		return status;
 	}
 

@@ -4008,7 +4008,7 @@ regexp_species(
 	/* Anything else must be an object. */
 	is_object = vm_value_is_object(*constructor);
 	if (!is_object) {
-		status = vm_throw_type_error(realm, "The .constructor property is not an object");
+		status = vm_throw_type_error(realm, "The 'constructor' of the object is neither undefined nor an object");
 		return status;
 	}
 
@@ -4024,7 +4024,7 @@ regexp_species(
 	/* A species must be a constructor. */
 	is_constructor = vm_value_is_constructor(species);
 	if (!is_constructor) {
-		status = vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
+		status = vm_throw_type_error(realm, "What Symbol.species of the object's constructor names is not a constructor");
 		return status;
 	}
 
