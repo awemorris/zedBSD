@@ -21,12 +21,14 @@ extern "C" {
 
 typedef ptrdiff_t regoff_t;
 
-typedef struct re_pattern_buffer {
-	/* The number of parenthesized subexpressions. */
+/* A compiled expression.  Only re_nsub is for the program to read. */
+typedef struct {
 	size_t re_nsub;
-	/* What regcomp made of the pattern; NULL when the structure holds nothing. */
+
+	/* What regcomp made, or NULL. */
 	void *__compiled;
-	/* Not used; keeps the size of the structure. */
+
+	/* Room kept for later use; the size of the type is part of the ABI. */
 	void *__reserved[6];
 } regex_t;
 
