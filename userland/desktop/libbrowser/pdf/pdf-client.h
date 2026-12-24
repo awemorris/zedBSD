@@ -189,6 +189,12 @@ void wb_pdf_answer_release(struct wb_pdf_answer *answer);
 /* Ends the helper and keeps the bytes and what is known, but not a password typed (a page put away). */
 void wb_pdf_client_suspend(struct wb_pdf_client *client);
 
+/*
+ * Whether the document's bytes were given up, or are being given up, for
+ * other documents (WB_PDF_FAILURE_LOST): 1 or 0.  It has to be loaded again.
+ */
+int wb_pdf_client_lost(struct wb_pdf_client *client);
+
 /* Lets the document be shown again. */
 void wb_pdf_client_resume(struct wb_pdf_client *client);
 

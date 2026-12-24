@@ -8219,6 +8219,7 @@ view_restore(
 	struct view_kept kept;
 	size_t slot;
 	char *copy;
+	int lost;
 	int error;
 
 	/* The page kept for the step, whose location is still the step's and which holds all its responses. */
@@ -8228,8 +8229,10 @@ view_restore(
 	}
 	if (slot == view->kept_count || view->page == NULL)
 		return ENOENT;
+	/* A PDF whose bytes were given up for others has to be read again. */
+	lost = page_pdf_lost(view->kept[slot].page);
 	if (view->kept[slot].page->base == NULL || strcmp(view->kept[slot].page->base, view->history[index]) != 0 ||
-	    view->kept[slot].page->held_over) {
+	    view->kept[slot].page->held_over || lost) {
 		view_kept_remove(view, slot, 1);
 		return ENOENT;
 	}

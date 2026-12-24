@@ -44,8 +44,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The room above the box of the pages (the bar and a gap) and below it, in CSS pixels, as the markup's style says. */
+/*
+ * The room above the box of the pages (the bar and a gap; the gap alone without the bar) and below it, in CSS
+ * pixels, as the markup's style says.
+ */
 #define VIEW_TOP		52.0
+#define VIEW_TOP_BARE		8.0
 #define VIEW_BOTTOM		8.0
 
 /* The room at each side of the widest page when the zoom fits the window's width, in CSS pixels. */
@@ -93,7 +97,7 @@ static const char view_markup[] =
 	"#pdf-lock { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; margin: 0; padding: 16px; background: #323639; }\n"
 	"#pdf-password { height: 40px; }\n"
 	"#pdf-pages { display: block; margin: 0 auto; }\n"
-	"</style>\n</head>\n<body>\n"
+	"</style>\n</head>\n<body id=\"pdf-body\">\n"
 	"<div id=\"pdf-bar\" role=\"toolbar\" aria-label=\"PDF tools\" title=\"PDF tools\">\n"
 	"<input id=\"pdf-page\" type=\"number\" min=\"1\" value=\"1\" aria-label=\"Page number\" title=\"Page number\">\n"
 	"<span id=\"pdf-count\" aria-label=\"Number of pages\" title=\"Number of pages\" hidden></span>\n"
@@ -154,6 +158,8 @@ struct page_pdf {
 	unsigned results_count;
 	int noted;			/* the note says some pages could not be drawn */
 	int visible;			/* what the reader was last told */
+	double top;			/* the room above the box, in CSS pixels */
+	uint32_t wanted;		/* the page (from 1) the fragment asked for, not moved to yet; 0: none */
 
 	/* How the last list drew the pages, in device pixels. */
 	struct wb_pdf_tile_view shown;
@@ -176,6 +182,10 @@ struct view_painting {
 
 static int view_parse(struct dom_document *document);
 static void view_release(struct dom_document *document);
+static int view_fragment(struct dom_document *document, const char *fragment, size_t length);
+static void view_fragment_read(const char *text, size_t length, uint32_t *page, int *toolbar_off);
+static void view_toolbar_hide(struct page_pdf *pdf, struct dom_document *document);
+static void view_jump(struct page_pdf *pdf);
 static void view_free(struct page_pdf *pdf);
 static void view_take(struct page_pdf *pdf);
 static void view_answer(struct page_pdf *pdf, const struct wb_pdf_answer *answer);
@@ -232,7 +242,7 @@ pdf_view_attach(
 	struct vm_string *mime;
 	int error;
 
-	/* The location is not read: the viewer shows the document from its first page. */
+	/* The location is not read here: its fragment comes to the document as the page's does (view_fragment). */
 	UNUSED_PARAMETER(location);
 
 	/*
@@ -272,6 +282,7 @@ pdf_view_attach(
 	if (pdf == NULL)
 		return ENOMEM;
 	pdf->window = window;
+	pdf->top = VIEW_TOP;
 	error = wb_pdf_client_create(body, owner, wake, context, &pdf->client);
 	if (error != 0) {
 		free(pdf);
@@ -301,6 +312,7 @@ pdf_view_attach(
 	document->pdf = pdf;
 	document->pdf_release = view_release;
 	document->pdf_paint = view_paint;
+	document->pdf_fragment = view_fragment;
 
 	/* The reader starts the helper, unless the document is hidden. */
 	pdf->visible = !window->hidden;
@@ -457,6 +469,29 @@ pdf_view_suspend(
 }
 
 /*
+ * Reports whether a document of the page has to be loaded again.
+ */
+int
+pdf_view_lost(
+	const struct page_pdf *first)
+{
+	const struct page_pdf *pdf;
+	int lost;
+
+	/* Each viewer of the page: what it was told, and what the table has decided since. */
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		if (pdf->failure == WB_PDF_FAILURE_LOST || pdf->failure == WB_PDF_FAILURE_NO_ROOM)
+			return 1;
+		lost = wb_pdf_client_lost(pdf->client);
+		if (lost)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
  * Lets the documents of a page shown again be read.
  */
 void
@@ -578,6 +613,7 @@ view_release(
 	document->pdf = NULL;
 	document->pdf_release = NULL;
 	document->pdf_paint = NULL;
+	document->pdf_fragment = NULL;
 	document->pdf_box = NULL;
 
 	/* The reader and the record go. */
@@ -603,6 +639,134 @@ view_free(
 	wb_pdf_tiles_destroy(&pdf->tiles);
 	wb_pdf_pages_release(&pdf->pages);
 	free(pdf);
+}
+
+/* Takes the document's fragment as a place in the PDF (dom_document.pdf_fragment). */
+static int
+view_fragment(
+	struct dom_document *document,
+	const char *fragment,
+	size_t length)
+{
+	struct page_pdf *pdf;
+	uint32_t page;
+	int toolbar_off;
+
+	/* A viewer let go reads none. */
+	pdf = document->pdf;
+	if (pdf == NULL)
+		return 0;
+
+	/* Any other fragment is the document's own. */
+	view_fragment_read(fragment, length, &page, &toolbar_off);
+	if (page == 0U && !toolbar_off)
+		return 0;
+
+	/* The bar, and the page to move to (once the pages stand, when they do not yet). */
+	if (toolbar_off)
+		view_toolbar_hide(pdf, document);
+	if (page != 0U) {
+		pdf->wanted = page;
+		if (pdf->opened)
+			view_jump(pdf);
+	}
+
+	/* Succeeded: the fragment named a place in the PDF. */
+	return 1;
+}
+
+/*
+ * Reads #page=N (from 1) and #toolbar=0 out of a fragment, whose other keys, separated by '&', are left.  *page gets
+ * 0 when there is no page.
+ */
+static void
+view_fragment_read(
+	const char *text,
+	size_t length,
+	uint32_t *page,
+	int *toolbar_off)
+{
+	size_t start;
+	size_t end;
+	size_t digit;
+	uint32_t number;
+	int differs;
+
+	*page = 0U;
+	*toolbar_off = 0;
+	start = 0;
+	if (length != 0 && text[0] == '#')
+		start = 1;
+
+	/* One key and its value at a time. */
+	while (start < length) {
+		end = start;
+		while (end < length && text[end] != '&')
+			end++;
+
+		/* A page number: digits only, held down to the most pages shown. */
+		differs = 1;
+		if (end - start > 5U)
+			differs = memcmp(text + start, "page=", 5);
+		if (!differs) {
+			number = 0U;
+			for (digit = start + 5U; digit < end; digit++) {
+				if (text[digit] < '0' || text[digit] > '9')
+					break;
+				if (number <= WB_PDF_PAGES_SHOWN_MAX)
+					number = number * 10U + (uint32_t)(text[digit] - '0');
+			}
+			if (digit == end)
+				*page = number;
+		}
+
+		/* The bar left out. */
+		differs = 1;
+		if (end - start == 9U)
+			differs = memcmp(text + start, "toolbar=0", 9);
+		if (!differs)
+			*toolbar_off = 1;
+		start = end + 1U;
+	}
+}
+
+/* Leaves the bar out (#toolbar=0): the pages start at the top, and the note with them. */
+static void
+view_toolbar_hide(
+	struct page_pdf *pdf,
+	struct dom_document *document)
+{
+	/* The room above the box, as the style now says. */
+	pdf->top = VIEW_TOP_BARE;
+	view_show(document, "pdf-bar", 0);
+	view_attribute(document, "pdf-body", "style", "padding-top: 8px");
+	view_attribute(document, "pdf-note", "style", "top: 0");
+}
+
+/* Moves to the page a fragment asked for, when the pages stand; a page past the last shown is the last. */
+static void
+view_jump(
+	struct page_pdf *pdf)
+{
+	double scroll_x;
+	double scroll_y;
+	double place;
+	uint32_t index;
+
+	/* Nothing asked for, or no page stands yet. */
+	if (pdf->wanted == 0U || pdf->pages.shown == 0U)
+		return;
+	index = pdf->wanted - 1U;
+	pdf->wanted = 0U;
+	if (index >= pdf->pages.shown)
+		index = pdf->pages.shown - 1U;
+
+	/* The first page is the top of the document. */
+	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
+	place = 0.0;
+	if (index != 0U)
+		place = pdf->top + wb_pdf_pages_place(&pdf->pages, index, 0.0);
+	bind_window_scroll_move(pdf->window, scroll_x, place);
 }
 
 /* Takes a viewer's answers and the window's size, and writes what changed, keeping the place read. */
@@ -631,11 +795,11 @@ view_take(
 
 	/* The place being read, as a page and a part of it, before anything moves (none above the box). */
 	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
-	anchored = pdf->opened && pdf->pages.shown != 0U && scroll_y > VIEW_TOP;
+	anchored = pdf->opened && pdf->pages.shown != 0U && scroll_y > pdf->top;
 	page = 0U;
 	fraction = 0.0;
 	if (anchored)
-		wb_pdf_pages_anchor(&pdf->pages, scroll_y - VIEW_TOP, &page, &fraction);
+		wb_pdf_pages_anchor(&pdf->pages, scroll_y - pdf->top, &page, &fraction);
 
 	/* A window of another size or scale arranges the pages anew. */
 	bind_window_viewport_exact(pdf->window, &viewport, &height);
@@ -659,16 +823,27 @@ view_take(
 	if (!changed)
 		return;
 
+	/* A page the fragment asked for is kept among those shown, and moved to instead of the place read. */
+	if (pdf->wanted != 0U && pdf->opened) {
+		page = pdf->wanted - 1U;
+		if (page >= pdf->pages.count)
+			page = pdf->pages.count - 1U;
+		anchored = 0;
+	}
+
 	/* The pages at the zoom for the window, then the viewer's elements, and the list painted again. */
 	view_arrange(pdf, page);
 	view_write(pdf, document);
 	if (pdf->listed && pdf->stale == 0)
 		pdf->stale = 1;
 
+	/* The page asked for, once the pages stand. */
+	view_jump(pdf);
+
 	/* The place read stays where it was in the window. */
 	if (!anchored || pdf->pages.shown == 0U)
 		return;
-	place = VIEW_TOP + wb_pdf_pages_place(&pdf->pages, page, fraction);
+	place = pdf->top + wb_pdf_pages_place(&pdf->pages, page, fraction);
 	if (fabs(place - scroll_y) >= 0.5)
 		bind_window_scroll_move(pdf->window, scroll_x, place);
 }
@@ -796,10 +971,10 @@ view_arrange(
 	}
 
 	/* The height's limit does not take the current page away. */
-	limit = wb_pdf_pages_zoom_limit(&pdf->pages, current, scale, VIEW_TOP + VIEW_BOTTOM);
+	limit = wb_pdf_pages_zoom_limit(&pdf->pages, current, scale, pdf->top + VIEW_BOTTOM);
 	if (limit > 0.0 && limit < zoom)
 		zoom = limit;
-	wb_pdf_pages_arrange(&pdf->pages, zoom, scale, VIEW_TOP + VIEW_BOTTOM);
+	wb_pdf_pages_arrange(&pdf->pages, zoom, scale, pdf->top + VIEW_BOTTOM);
 }
 
 /* Writes what the viewer knows into its elements and the size of the box. */

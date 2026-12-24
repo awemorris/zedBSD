@@ -976,6 +976,22 @@ page_pdf_resume(
 	pdf_view_resume(page->pdfs);
 }
 
+/*
+ * Reports whether a PDF of the page lost its bytes.
+ */
+int
+page_pdf_lost(
+	const struct page *page)
+{
+	int lost;
+
+	/* Any viewer of the page or of its frames. */
+	lost = pdf_view_lost(page->pdfs);
+
+	/* Reports it. */
+	return lost;
+}
+
 /* Notes how long a run of the PDF viewers' work on the page's thread took. */
 static void
 page_pdf_timed(

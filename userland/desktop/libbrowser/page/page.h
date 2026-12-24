@@ -1373,6 +1373,8 @@ void page_pdf_frame(struct page *page);
 /* Ends the helpers of a page put away, and lets its documents be read again as it is shown again. */
 void page_pdf_suspend(struct page *page);
 void page_pdf_resume(struct page *page);
+/* Whether a PDF of a page put away lost its bytes, so that the page is loaded again instead. */
+int page_pdf_lost(const struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
 /* Tells whether the path of an about: URL is about:blank's. */

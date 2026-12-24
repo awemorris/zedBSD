@@ -966,6 +966,11 @@ struct dom_document {
 	 */
 	int (*pdf_paint)(const struct dom_document *document, struct paint_list *list, const struct paint_box *box);
 	/*
+	 * Takes a fragment of the document's URL (with or without '#') as a place in the PDF: 1 when it names one, and
+	 * then no element is looked for; 0 otherwise (NULL: the document shows no PDF).
+	 */
+	int (*pdf_fragment)(struct dom_document *document, const char *fragment, size_t length);
+	/*
 	 * The canvas that stands for all the pages of that document, and its natural size in layout units before the
 	 * zoom, which the layout reads in place of the canvas's attributes (they cannot hold a size this large).  It is
 	 * in 64 bits since a zoom below 1 lets it pass a layout_unit's range.  Only the engine writes them.  NULL: none.

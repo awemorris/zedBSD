@@ -69,6 +69,12 @@ int pdf_view_waiting(const struct page_pdf *first);
 /* Ends the helpers of a page put away, keeping the bytes and the places. */
 void pdf_view_suspend(struct page_pdf *first);
 
+/*
+ * Whether a document of the page lost its bytes for other documents (or found no room for them), so that the page
+ * has to be loaded again: 1 or 0.
+ */
+int pdf_view_lost(const struct page_pdf *first);
+
 /* Lets the documents of a page shown again be read again. */
 void pdf_view_resume(struct page_pdf *first);
 
