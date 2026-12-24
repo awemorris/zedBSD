@@ -168,6 +168,11 @@ reason has no control characters. Extra records, malformed or oversized text,
 early EOF or a timeout fail the start; init terminates and reaps the child and
 any `requires` dependents are skipped. This is separate from ZSV1.
 
+The wait ends early when a halt, power-off or reboot is asked for. A service
+that was still starting is then neither ready nor failed: its process stays on
+record and the shutdown stops it with the others. A record that is already in
+the pipe still counts.
+
 ## ZSV1 control protocol
 
 Privileged clients control PID 1 through `/run/init.sock`, a mode `0600` Unix
@@ -188,6 +193,10 @@ ZSV1 REBOOT
 
 A client sends one request, calls `shutdown(SHUT_WR)` and reads the response.
 PID 1 waits for EOF before acting and applies a five-second receive deadline.
+While PID 1 waits for a service (a oneshot to end, a readiness record, or the
+pause before a restart) it answers `LIST`, `SHOW`, `RELOAD`, `HALT`, `POWEROFF`
+and `REBOOT`; it holds up to eight other requests until the wait is over and
+refuses more with `EBUSY` (`service-starting`).
 Response lines are at most 512 bytes and the response ends exactly once with
 `ZSV1 END`:
 
@@ -252,6 +261,9 @@ When a supervised child exits, `restart=always` starts it again and
 `restart=on-failure` does so only after a non-zero or signalled exit. Init
 makes at most five automatic restarts per service and waits one second before
 each. A service that is not started again releases the service it replaces.
+Once a halt, power-off or reboot was asked for, nothing is started: neither the
+service that ended nor the one it replaces, nor one that a held request asks
+for (`ECANCELED`, `start-failed`).
 
 ## Shutdown
 
@@ -264,6 +276,20 @@ Once the shutdown has begun, no other signal or request changes its action;
 only a thermal emergency turns it into a power-off.
 The `kill` built into the shell sends these, so an open root shell can stop the
 system when the disk that holds `poweroff` is gone.
+
+The shutdown begins when init is back in its loop, so what init may be waiting
+for bounds how late it begins:
+
+| Wait | Limit | When a halt, power-off or reboot is asked for |
+| --- | --- | --- |
+| `/sbin/mount`, `/sbin/swapon` and `fsck` at the start of the boot | none | Seen when the command has ended; the control socket does not exist yet |
+| The readiness record of a service | `notify-timeout` | Ends the wait at once |
+| The end of a service whose readiness failed, after `SIGTERM` | none | Seen when the process has ended |
+| The end of a oneshot | none | Ends the wait at once |
+| The desktop taking the display | 30 seconds | Ends the wait at once |
+| The pause before a restart | 1 second | A signal ends it; a request is answered after it |
+| A request being received | 5 seconds | Carried out next |
+| A `STOP` or `RESTART` request | 5 seconds after `SIGTERM`, 5 more after `SIGKILL` | Carried out next |
 
 Init stops the services in the reverse of the loaded definition order (it is
 not a computed reverse dependency order), sending `SIGTERM`, waiting up to five
