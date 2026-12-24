@@ -9,9 +9,9 @@ zedBSD-LICENSE.txt
     (the browser's engine, its media, its text and pictures, the Keiland
     toolkit, and its TLS for https, libssl and libcrypto):
     the zlib licence.  Copyright (C) 2026 Awe Morris.
-    The building and the reading of the prefix codes in the zlib and Brotli
-    decoders follow puff.c of zlib 1.3.1, Copyright (C) 2002-2013 Mark
-    Adler, under the same licence.
+    The building and the reading of the prefix codes in the zlib decoder
+    follow puff.c of zlib 1.3.1, Copyright (C) 2002-2013 Mark Adler, under
+    the same licence.
 
 Mahora-LICENSE.txt
     The Mahora fonts (share/fonts/keiland.ttf, keiland-bold.ttf,
@@ -69,16 +69,11 @@ Public-Suffix-List-MPL-2.0.txt
     sites a security key may sign for: the Mozilla Public License 2.0.
 
 RFC7932-BSD-2-Clause.txt
-    The Brotli decoder's static dictionary, word transformations and
-    context tables (libbrotli), taken from RFC 7932, and its change of
-    letters to upper case and undoing of the move-to-front transform,
-    adapted from the code in that RFC: the BSD 2-Clause License of the
-    IETF Trust.
-
-brotli-MIT.txt
-    Parts of libbrotli's reading of prefix codes follow the Brotli library
-    1.1.0 (Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors): the
-    MIT License.
+    The Brotli decoder's static dictionary and word transformations
+    (libbrotli), made from the text of RFC 7932: the BSD 2-Clause License of
+    the IETF Trust.  The decoder's short tables of the format's codes and of
+    its context classes give the values of sections 3.5, 5, 6 and 7.1 of
+    that RFC.
 
 arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
     The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264

@@ -35,6 +35,11 @@ Compress with \fIalgo\fR: \fBlzw\fR (the default, \fB.Z\fR files), \fBdeflate\fR
 .TP
 \fB\-v\fR
 Write the name of each file that was replaced and the saving made.
+.SH ENVIRONMENT
+.TP
+.BR LANG ", " LC_ALL ", " LC_CTYPE ", " LC_MESSAGES
+The locale, which decides which answers to the question whether to overwrite a
+file mean yes; in the C locale they begin with \fBy\fR or \fBY\fR.
 .SH EXIT STATUS
 0 on success; 1 when a file could not be handled; 2 when the usage was wrong, or when some files were not compressed because they would not have become smaller and no other error happened; 3 when the method named with \fB\-m\fR is not known.
 .SH EXAMPLES
