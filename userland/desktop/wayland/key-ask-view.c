@@ -100,6 +100,7 @@ static int key_view_row_shown(unsigned row);
 static int key_view_inside(const int32_t *rect, int32_t x, int32_t y);
 static int key_view_hit(int32_t x, int32_t y);
 static void key_view_damage(struct kwl_server *server, int item);
+static void key_view_hover(struct kwl_server *server);
 static void key_view_press(struct kwl_server *server, int item);
 static void key_view_pad_press(struct kwl_server *server, unsigned index);
 static void key_view_activate(struct kwl_server *server, int item, const char *why);
@@ -681,18 +682,20 @@ kwl_key_ask_button(
 	/* Reads what is under the pointer. */
 	item = key_view_hit(server->pointer_x, server->pointer_y);
 
-	/* A press holds what it is on. */
+	/* A press holds what it is on; a release on what its press held takes it (the keypad's keys acted already). */
 	if (state != 0U) {
 		key_view_press(server, item);
-		return 1;
+	} else {
+		choice = key_view.pressed;
+		key_view.pressed = KEY_VIEW_NONE;
+		server->dirty = 1;
+		if (choice >= 0 && choice < KEY_VIEW_KEYPAD && item == choice)
+			key_view_activate(server, choice, "press");
 	}
 
-	/* A release on what its press held takes it (the keypad's keys acted already). */
-	choice = key_view.pressed;
-	key_view.pressed = KEY_VIEW_NONE;
-	server->dirty = 1;
-	if (choice >= 0 && choice < KEY_VIEW_KEYPAD && item == choice)
-		key_view_activate(server, choice, "press");
+	/* A finger's tap placed the pointer with no motion: what is under it now, while the dialog shows. */
+	if (key_view.open)
+		key_view_hover(server);
 
 	/* Succeeded: the button was the dialog's. */
 	return 1;
@@ -703,29 +706,12 @@ int
 kwl_key_ask_motion(
 	struct kwl_server *server)
 {
-	int item;
-
 	/* Only while it shows and the screen is not locked. */
 	if (!key_view.open || server->locked)
 		return 0;
 
-	/*
-	 * Only a change of what is under the pointer is drawn again: the two
-	 * things alone once a whole frame showed the dialog armed, everything
-	 * before that or over a changed screen.
-	 */
-	item = key_view_hit(server->pointer_x, server->pointer_y);
-	if (item != key_view.hover) {
-		if (!key_view.armed_drawn || key_view.refit || !key_view.laid_out) {
-			server->dirty = 1;
-		} else {
-			key_view_damage(server, key_view.hover);
-			key_view_damage(server, item);
-		}
-	}
-
-	/* The motion is the dialog's. */
-	key_view.hover = item;
+	/* What is under the pointer is drawn lit. */
+	key_view_hover(server);
 
 	/* Succeeded: the motion was the dialog's. */
 	return 1;
@@ -1084,6 +1070,32 @@ key_view_damage(
 
 	/* Its rectangle. */
 	kwl_damage_rect(server, rect[0] - 1, rect[1] - 1, rect[0] + rect[2] + 1, rect[1] + rect[3] + 1);
+}
+
+/*
+ * Keeps what is under the pointer as the hover.  Only a change of it is
+ * drawn again: the two things alone once a whole frame showed the dialog
+ * armed, everything before that or over a changed screen.
+ */
+static void
+key_view_hover(
+	struct kwl_server *server)
+{
+	int item;
+
+	/* A change of what is under the pointer. */
+	item = key_view_hit(server->pointer_x, server->pointer_y);
+	if (item != key_view.hover) {
+		if (!key_view.armed_drawn || key_view.refit || !key_view.laid_out) {
+			server->dirty = 1;
+		} else {
+			key_view_damage(server, key_view.hover);
+			key_view_damage(server, item);
+		}
+	}
+
+	/* What the next change is compared with. */
+	key_view.hover = item;
 }
 
 /* A press: a keypad's key acts at once, the field takes the keys' choice, the rest is held until let go. */
