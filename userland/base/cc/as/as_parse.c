@@ -36,7 +36,7 @@
 static void as_ctx_init(struct as_ctx *ctx, const struct zc_target *target, const struct as_target_ops *ops, struct zc_obj *obj, struct zc_diag *diag);
 static void as_ctx_free(struct as_ctx *ctx);
 static int as_process_text(struct as_ctx *ctx, const char *source_name, const char *text, size_t length);
-static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
+static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, int near_branches, struct zc_obj *obj, struct zc_diag *diag);
 static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, struct zc_diag *finish_diag, int *finished);
 static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
 static int as_blank_comments(struct as_ctx *ctx, char *text, size_t start, size_t length, unsigned long *joined);
@@ -91,6 +91,33 @@ as_assemble_with_paths(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
+	int status;
+
+	/* Assembles with each branch taking the form its CPU chooses. */
+	status = as_assemble_compiled(source_name, text, length, target, include_dirs, include_dir_count, 0, obj, diag);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: obj holds the assembled object. */
+	return 0;
+}
+
+/*
+ * Assembles the text the compiler wrote into obj, in one pass with every
+ * branch near when near_branches is set.
+ */
+int
+as_assemble_compiled(
+	const char *source_name,
+	const char *text,
+	size_t length,
+	const struct zc_target *target,
+	const char *const *include_dirs,
+	size_t include_dir_count,
+	int near_branches,
+	struct zc_obj *obj,
+	struct zc_diag *diag)
+{
 	const struct as_target_ops *ops;
 	int status;
 
@@ -102,7 +129,7 @@ as_assemble_with_paths(
 	}
 
 	/* Assembles with the CPU's own operation table. */
-	status = as_assemble_run(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag);
+	status = as_assemble_run(source_name, text, length, target, ops, include_dirs, include_dir_count, near_branches, obj, diag);
 	if (status != 0)
 		return -1;
 
@@ -210,7 +237,7 @@ as_assemble_ops(
 	int status;
 
 	/* Assembles with no directory for .incbin to search besides the current one. */
-	status = as_assemble_run(source_name, text, length, target, ops, NULL, 0, obj, diag);
+	status = as_assemble_run(source_name, text, length, target, ops, NULL, 0, 0, obj, diag);
 	if (status != 0)
 		return -1;
 
@@ -579,6 +606,7 @@ as_assemble_run(
 	const struct as_target_ops *ops,
 	const char *const *include_dirs,
 	size_t include_dir_count,
+	int near_branches,
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
@@ -589,8 +617,8 @@ as_assemble_run(
 	int finished;
 	int status;
 
-	/* A CPU whose instructions have one length is assembled in one pass, straight into the object. */
-	if (!ops->may_relax) {
+	/* A CPU whose instructions have one length, and a text that keeps every branch near, are assembled in one pass, straight into the object. */
+	if (!ops->may_relax || near_branches != 0) {
 		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, NULL, NULL, NULL);
 		if (status != 0)
 			return -1;

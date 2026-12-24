@@ -19,6 +19,10 @@
  * without waiting for the GPU.  An image made anew (a new size) waits for
  * nothing in flight, as it uses the queue.  The GPU path
  * (kl_gpu_buffer_v1) is not touched by any of this.
+ *
+ * A new image there is no memory for is not the client's fault: the buffer
+ * stays with the compositor and the image is tried again later, at waits
+ * that double up to a second.
  */
 
 #include "compose.h"
@@ -35,10 +39,23 @@
 #define ARROW_WIDTH	12U
 #define ARROW_HEIGHT	19U
 
+/* The waits between tries of an image there is no memory for: the first, doubled up to the longest (ms). */
+#define SHM_RETRY_FIRST_MS	100U
+#define SHM_RETRY_MOST_MS	1000U
+
+/*
+ * The timer that brings the pass for the earliest wl_shm image that waits
+ * for memory: kwl_shm_upload arms it for that try and disarms it while none
+ * waits.  It only wakes the event loop; the main thread is its only user.
+ */
+static struct kwl_timer shm_retry_timer;
+
 static int pool_create(struct kwl_object *shm, const unsigned char *bytes, size_t size);
 static int pool_buffer(struct kwl_object *pool, const unsigned char *bytes, size_t size);
 static int pool_resize(struct kwl_object *pool, const unsigned char *bytes, size_t size);
 static int surface_upload(struct kwl_server *server, struct kwl_object *surface);
+static void shm_wait_memory(struct kwl_server *server, struct kwl_object *surface, VkResult result);
+static void shm_image_drop(struct kwl_server *server, struct kwl_object *surface);
 static VkResult image_create(struct kwl_compose *compose, uint32_t width, uint32_t height, VkSampler sampler, struct kwl_import *import);
 static VkResult image_layout(struct kwl_compose *compose, VkImage image, VkImageLayout old_layout);
 static VkResult image_layout_record(VkCommandBuffer command, VkImage image, VkImageLayout old_layout);
@@ -138,7 +155,8 @@ kwl_pool_put(
  * image window mode samples, and releases the buffers.  A surface's copy
  * waits while a drawing given still copies its image's staging (or, for
  * an image to be made anew, while anything is in flight); a drawing's
- * completion brings the next try.
+ * completion brings the next try.  An image there was no memory for is
+ * brought back by the retry timer.
  */
 int
 kwl_shm_upload(
@@ -147,6 +165,8 @@ kwl_shm_upload(
 	struct kwl_client *client;
 	struct kwl_object *surface;
 	uint64_t mark;
+	uint64_t now;
+	uint64_t earliest;
 	int error;
 
 	/* Without window mode nothing is copied. */
@@ -155,6 +175,10 @@ kwl_shm_upload(
 
 	/* The copies and the images made for them are the main thread's work outside a walk (KWL PERF pass, ws213-p004). */
 	mark = kwl_cycles();
+
+	/* The earliest try of an image that waits for memory, none yet. */
+	now = kwl_milliseconds();
+	earliest = UINT64_MAX;
 
 	/* Each surface whose committed wl_shm image has not been copied. */
 	for (client = server->clients; client != NULL; client = client->next) {
@@ -169,9 +193,20 @@ kwl_shm_upload(
 			if (error != 0) {
 				(void)kwl_error(client, surface->id, "wl_shm image could not be copied");
 				surface->shm_upload = 0;
+				surface->shm_retries = 0U;
 			}
+
+			/* A try still to come; one whose time has passed waits for a drawing's completion. */
+			if (surface->shm_upload &&
+			    surface->shm_retries != 0U &&
+			    surface->shm_retry_ms > now &&
+			    surface->shm_retry_ms < earliest)
+				earliest = surface->shm_retry_ms;
 		}
 	}
+
+	/* The pass at that try, or none while nothing waits for memory. */
+	kwl_timer_wake_at(server, &shm_retry_timer, "shm-retry", earliest);
 
 	/* The time of the copies. */
 	kwl_perf_vk_outside(server, kwl_cycles() - mark);
@@ -183,24 +218,19 @@ kwl_shm_upload(
 /*
  * Releases a surface's wl_shm image: now when nothing given before may
  * still use it, otherwise after that, with no wait.  No frame takes its
- * staging from now on.
+ * staging from now on, and a wait for memory for a new one ends (the
+ * surface goes, or the GPU was lost).
  */
 void
 kwl_shm_image_destroy(
 	struct kwl_server *server,
 	struct kwl_object *surface)
 {
-	struct kwl_compose *compose;
+	/* Nothing waits for memory for it any more. */
+	surface->shm_retries = 0U;
 
-	/* A surface without an image has nothing to release. */
-	compose = server->compose;
-	if (surface->shm_image == NULL || compose == NULL)
-		return;
-
-	/* Let go, then the record. */
-	kwl_host_image_release(compose, surface->shm_image);
-	free(surface->shm_image);
-	surface->shm_image = NULL;
+	/* The image it has, if any. */
+	shm_image_drop(server, surface);
 }
 
 /*
@@ -781,9 +811,11 @@ surface_upload(
 	const struct kwl_shm_buffer *shm;
 	struct kwl_object *buffer;
 	struct kwl_import *image;
+	struct kwl_import *made;
 	const unsigned char *source;
 	unsigned char *target;
 	uint64_t mark;
+	uint64_t now;
 	uint32_t sum;
 	int32_t first;
 	int32_t last;
@@ -797,6 +829,7 @@ surface_upload(
 	buffer = surface->current;
 	if (buffer == NULL || buffer->shm == NULL) {
 		surface->shm_upload = 0;
+		surface->shm_retries = 0U;
 		return 0;
 	}
 
@@ -813,6 +846,15 @@ surface_upload(
 	remake = 0;
 	if (image == NULL || image->width != shm->width || image->height != shm->height)
 		remake = 1;
+
+	/* An image there was no memory for is not tried again before its time. */
+	if (remake && surface->shm_retries != 0U) {
+		now = kwl_milliseconds();
+		if (now < surface->shm_retry_ms)
+			return 0;
+	}
+
+	/* Nothing in flight may be using what is written. */
 	if (remake) {
 		writable = kwl_compose_host_writable(server);
 	} else {
@@ -822,34 +864,56 @@ surface_upload(
 	/* Not yet: the upload stays asked for. */
 	if (!writable)
 		return 0;
-	surface->shm_upload = 0;
 
 	/* An image of another size is made again, and then filled completely. */
 	first = 0;
 	last = (int32_t)shm->height;
 	if (remake) {
-		kwl_shm_image_destroy(server, surface);
-		image = calloc(1, sizeof(*image));
-		if (image == NULL)
-			return ENOMEM;
-		result = image_create(server->compose, shm->width, shm->height, server->compose->sampler, image);
+		/* The new one is made aside: the old picture stays shown if it cannot be. */
+		result = VK_ERROR_OUT_OF_HOST_MEMORY;
+		made = calloc(1, sizeof(*made));
+		if (made != NULL)
+			result = image_create(server->compose, shm->width, shm->height, server->compose->sampler, made);
+		if (result != VK_SUCCESS && made != NULL) {
+			kwl_host_image_release(server->compose, made);
+			free(made);
+		}
+
+		/* A lack of memory is waited out; the upload stays asked for and the buffer busy. */
+		if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) {
+			shm_wait_memory(server, surface, result);
+			return 0;
+		}
+
+		/* Any other failure is the client's protocol error, as the caller reports. */
 		if (result != VK_SUCCESS) {
 			printf("KWL VULKAN_ERROR operation=shm_image result=%d\n", (int)result);
-			kwl_host_image_release(server->compose, image);
-			free(image);
 			return EIO;
 		}
 
 		/* The surface keeps it until its size changes. */
-		surface->shm_image = image;
-	} else if (surface->committed_damaged) {
-		/* Otherwise only the damaged rows. */
+		shm_image_drop(server, surface);
+		surface->shm_image = made;
+		image = made;
+	} else if (surface->committed_damaged && surface->shm_retries == 0U) {
+		/* Otherwise only the damaged rows (all of it after a wait, whose image is older than the damage). */
 		first = surface->committed_damage[1];
 		last = surface->committed_damage[3];
 		if (first < 0)
 			first = 0;
 		if (last > (int32_t)shm->height)
 			last = (int32_t)shm->height;
+	}
+
+	/* The copy goes ahead from here. */
+	surface->shm_upload = 0;
+
+	/* A picture that waited for memory is drawn now: the commit's own frame went without it. */
+	if (surface->shm_retries != 0U) {
+		printf("KWL SHM_IMAGE ready client=%llu surface=%u failures=%u\n", (unsigned long long)surface->client->number, surface->id, surface->shm_retries);
+		surface->shm_retries = 0U;
+		server->dirty = 1;
+		server->compose->scene.changed = 1U;
 	}
 
 	/* XRGB8888's unused byte is not alpha. */
@@ -892,6 +956,66 @@ surface_upload(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Puts off a surface's new image that the device or the host has no memory
+ * for.  The client stays, its buffer busy and its damage owed, and the
+ * image is tried again after a wait that doubles up to SHM_RETRY_MOST_MS.
+ * The image of the old size stays shown after the first failure; the second
+ * lets go of it, as the new one may need its memory.
+ */
+static void
+shm_wait_memory(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	VkResult result)
+{
+	uint64_t now;
+
+	/* The first failure is told and starts the short wait; each later one waits twice as long. */
+	if (surface->shm_retries == 0U) {
+		printf("KWL VULKAN_ERROR operation=shm_image result=%d\n", (int)result);
+		surface->shm_retry_wait_ms = SHM_RETRY_FIRST_MS;
+	} else {
+		surface->shm_retry_wait_ms *= 2U;
+		if (surface->shm_retry_wait_ms > SHM_RETRY_MOST_MS)
+			surface->shm_retry_wait_ms = SHM_RETRY_MOST_MS;
+	}
+
+	/* When the next try is due. */
+	now = kwl_milliseconds();
+	surface->shm_retries++;
+	surface->shm_retry_ms = now + surface->shm_retry_wait_ms;
+
+	/* The old picture is given up, and the screen drawn without it. */
+	if (surface->shm_retries >= 2U && surface->shm_image != NULL) {
+		shm_image_drop(server, surface);
+		server->dirty = 1;
+		server->compose->scene.changed = 1U;
+	}
+}
+
+/*
+ * Lets go of a surface's wl_shm image, if it has one, leaving a wait for
+ * memory as it is.
+ */
+static void
+shm_image_drop(
+	struct kwl_server *server,
+	struct kwl_object *surface)
+{
+	struct kwl_compose *compose;
+
+	/* A surface without an image has nothing to release. */
+	compose = server->compose;
+	if (surface->shm_image == NULL || compose == NULL)
+		return;
+
+	/* Let go, then the record. */
+	kwl_host_image_release(compose, surface->shm_image);
+	free(surface->shm_image);
+	surface->shm_image = NULL;
 }
 
 /*

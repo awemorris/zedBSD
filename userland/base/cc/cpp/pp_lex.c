@@ -117,6 +117,7 @@ static size_t scan_quoted(struct pp_state *pp, struct pp_source *source, size_t 
 static size_t scan_punctuator(const char *text, size_t position, int c23);
 static int is_identifier_start(int character);
 static int is_identifier_char(int character);
+static int starts_line_comment(struct pp_state *pp, const struct pp_source *source, size_t position, int mode);
 static size_t skip_line_comment(const char *text, size_t position);
 static size_t scan_comment(struct pp_state *pp, struct pp_source *source, size_t position, int mode, int *bad);
 static const char *comment_spelling(struct pp_state *pp, const char *text, size_t length, size_t *spelled_length);
@@ -575,6 +576,7 @@ skip_white(
 	struct zc_loc loc;
 	int character;
 	int next;
+	int is_comment;
 
 	text = source->text;
 	length = source->length;
@@ -618,8 +620,9 @@ skip_white(
 			break;
 		}
 
-		/* A line comment exists in the later standards and in assembler input, never in the traditional mode. */
-		if (next == '/' && (pp->options->standard != PP_STD_C89 || pp->options->assembler) && !pp->options->traditional) {
+		/* A line comment ends before its new-line. */
+		is_comment = starts_line_comment(pp, source, position, loose);
+		if (is_comment) {
 			*saw_space |= LEX_WHITE_SEEN;
 			after = skip_line_comment(text, position);
 			if (after <= position)
@@ -989,6 +992,63 @@ is_identifier_char(
 
 	/* Reports that nothing else does. */
 	return 0;
+}
+
+/*
+ * Tells whether a // comment starts at position: 1 or 0.
+ *
+ * In ISO C90 as named (-std=c89, -ansi) two slashes are two operators, as in
+ * a division with a block comment right after it.  C90 has the first use in
+ * a unit diagnosed: the comment that the GNU dialect takes under -pedantic,
+ * and in ISO C90 two operators that a // comment was likely meant by.
+ *
+ * Procedure referenced: C99 6.4.9 paragraph 2; C90 6.1.9.
+ */
+static int
+starts_line_comment(
+	struct pp_state *pp,
+	const struct pp_source *source,
+	size_t position,
+	int mode)
+{
+	struct zc_loc loc;
+	int is_silent;
+
+	/* The traditional mode reads the slashes as text. */
+	if (source->text[position] != '/' || source->text[position + 1] != '/' || pp->options->traditional)
+		return 0;
+
+	/* The later standards have the comment, and assembler input whatever the standard. */
+	if (pp->options->standard != PP_STD_C89 || pp->options->assembler)
+		return 1;
+
+	/* A second use, a system header and a skipped group are left without a diagnostic. */
+	is_silent = (mode & (LEX_LOOSE | LEX_QUIET));
+	if (pp->line_comment_reported != 0 || source->system != 0)
+		is_silent = 1;
+
+	/* ISO C90 has two operators, never an error in themselves: a valid program may hold them. */
+	loc = pp_source_loc(source, position);
+	if (pp->options->strict_iso != 0) {
+		if (is_silent == 0 && source->text[position + 2] != '*') {
+			pp->line_comment_reported = 1;
+			zc_warning(pp->diag, &loc, "'//' does not start a comment in ISO C90; it is read as two '/' operators");
+		}
+
+		return 0;
+	}
+
+	/* The GNU dialect takes the comment, an extension that -pedantic asks to be told of. */
+	if (is_silent == 0 && pp->options->pedantic != 0) {
+		pp->line_comment_reported = 1;
+		if (pp->options->pedantic_errors != 0)
+			zc_error(pp->diag, &loc, "a '//' comment is an extension of ISO C90");
+		else
+			zc_warning(pp->diag, &loc, "a '//' comment is an extension of ISO C90");
+	}
+
+	/* Succeeded: the slashes start a comment. */
+	return 1;
 }
 
 /*
@@ -1427,8 +1487,8 @@ clean_text(
  * Returns the end of the comment at position, or 0 when none starts there.
  *
  * A comment that never closes runs to the end of the text, after a
- * diagnostic; a // comment (C99 and later and assembler input, never the
- * traditional mode) ends before its new-line.
+ * diagnostic; a // comment (see starts_line_comment) ends before its
+ * new-line.
  */
 static size_t
 scan_comment(
@@ -1441,6 +1501,7 @@ scan_comment(
 	const char *text;
 	size_t after;
 	struct zc_loc loc;
+	int is_comment;
 
 	text = source->text;
 	if (text[position] != '/')
@@ -1459,8 +1520,9 @@ scan_comment(
 		return source->length;
 	}
 
-	/* A line comment exists in the later standards and in assembler input, never in the traditional mode. */
-	if (text[position + 1] == '/' && (pp->options->standard != PP_STD_C89 || pp->options->assembler) && !pp->options->traditional)
+	/* A line comment runs to its new-line. */
+	is_comment = starts_line_comment(pp, source, position, mode);
+	if (is_comment)
 		return skip_line_comment(text, position);
 
 	/* Not a comment. */
