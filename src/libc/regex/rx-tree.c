@@ -329,8 +329,14 @@ __zed_rx_repeat(struct zed_rx_tree *tree, struct zed_rx_node *body, int min,
 	if (min == 0)
 		return tail;
 
-	/* One required copy and nothing after it needs no concatenation. */
-	if (min == 1 && tail == NULL) {
+	/*
+	 * One required copy and nothing after it needs no concatenation.  A
+	 * minimal one over an OPT or a STAR gets one all the same: the mark on
+	 * such a node would also say how it takes its times, and the body is to
+	 * take them as an ordinary repetition does.
+	 */
+	if (min == 1 && tail == NULL &&
+	    (minimal == 0 || (body->kind != ZED_RX_OPT && body->kind != ZED_RX_STAR))) {
 		result = copy[0];
 	} else {
 		/* Makes the concatenation of the required copies and the tail. */
