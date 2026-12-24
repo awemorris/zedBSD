@@ -114,7 +114,7 @@ static struct input current_input;
 static int multibyte_input;
 
 static int read_options(int argc, char **argv, struct options *options);
-static int count_stream(FILE *stream, struct counts *counts);
+static int count_stream(FILE *stream, const struct options *options, struct counts *counts);
 static int read_more(struct input *input);
 static size_t read_character(struct input *input, wint_t *character);
 static int compute_width(int argc, char **argv, int first, const struct options *options);
@@ -171,7 +171,7 @@ main(
 	/* Standard input when there is no file. */
 	status = 0;
 	if (first >= argc) {
-		ok = count_stream(stdin, &counts);
+		ok = count_stream(stdin, &options, &counts);
 		if (!ok)
 			status = 1;
 		print_counts(&options, &counts, NULL);
@@ -194,7 +194,7 @@ main(
 		}
 
 		/* The counts of the file, and the total. */
-		ok = count_stream(stream, &counts);
+		ok = count_stream(stream, &options, &counts);
 		if (!ok) {
 			fprintf(stderr, "wc: %s: %s\n", name, strerror(errno));
 			status = 1;
@@ -274,10 +274,14 @@ read_options(
 	return scan.operand_count;
 }
 
-/* Counts one input.  Returns 0 when reading failed. */
+/*
+ * Counts one input.  The words and the widest line are counted only when
+ * the options ask for them.  Returns 0 when reading failed.
+ */
 static int
 count_stream(
 	FILE *stream,
+	const struct options *options,
 	struct counts *counts)
 {
 	unsigned long long column;
@@ -321,15 +325,18 @@ count_stream(
 			counts->lines++;
 
 		/* The column the character leaves the line at, for -L. */
-		column = advance_column(column, character, &counts->longest);
+		if (options->longest)
+			column = advance_column(column, character, &counts->longest);
 
-		/* A word starts at a non-space after a space. */
-		space = is_space(character);
-		if (space) {
-			in_word = 0;
-		} else if (!in_word) {
-			in_word = 1;
-			counts->words++;
+		/* For -w, a word starts at a non-space after a space. */
+		if (options->words) {
+			space = is_space(character);
+			if (space) {
+				in_word = 0;
+			} else if (!in_word) {
+				in_word = 1;
+				counts->words++;
+			}
 		}
 	}
 

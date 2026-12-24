@@ -64,6 +64,10 @@ mutate W7 WC_MAIN "$WC_SOURCE" 's/\t\ttotal\.characters \+= counts\.characters;\
 mutate W8 WC_MAIN "$WC_SOURCE" 's/\tif \(ended \|\| failed\)\n\t\treturn 0;\n/\t(void)ended;\n\t(void)failed;\n/'
 # W9: the characters are never decoded.
 mutate W9 WC_MAIN "$WC_SOURCE" 's/multibyte_input = 1;/multibyte_input = 0;/'
+# W10: the words are not counted when -w asks for them.
+mutate W10 WC_MAIN "$WC_SOURCE" 's/if \(options->words\) \{/if (options->words > 1) {/'
+# W11: the widest line is not followed when -L asks for it.
+mutate W11 WC_MAIN "$WC_SOURCE" 's/if \(options->longest\)\n\t\t\tcolumn/if (options->longest > 1)\n\t\t\tcolumn/'
 
 # C1: -b -n counts characters, not bytes.
 mutate C1 CUT_MAIN "$CUT_SOURCE" 's/if \(options->mode == MODE_BYTES\)\n\t\t\tposition = \(unsigned long\)end;\n\t\telse\n\t\t\tposition\+\+;/position++;/'
@@ -85,6 +89,8 @@ mutate C8 CUT_MAIN "$CUT_SOURCE" 's/\tif \(ended \|\| failed\)\n\t\treturn 0;\n/
 mutate C9 CUT_MAIN "$CUT_SOURCE" 's/options->whole = 1;/options->whole = 0;/'
 # C10: -c selects bytes.
 mutate C10 CUT_MAIN "$CUT_SOURCE" 's/options->mode = MODE_CHARACTERS;/options->mode = MODE_BYTES;/'
+# C11: a delimiter of several bytes is found by its first byte alone.
+mutate C11 CUT_MAIN "$CUT_SOURCE" 's/options->delimiter_length == 1U/options->delimiter_length >= 1U/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

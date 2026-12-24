@@ -569,6 +569,17 @@ find_delimiter(
 	size_t index;
 	int compare;
 
+	/* A delimiter of one byte stands wherever that byte does. */
+	if (options->delimiter_length == 1U) {
+		/* Looks for the byte in the rest of the line. */
+		found = memchr(line->data + start, options->delimiter[0], line->length - start);
+		if (found == NULL)
+			return line->length;
+
+		/* Succeeded: the delimiter stands here. */
+		return (size_t)(found - line->data);
+	}
+
 	/* Each place its first byte stands and the rest of it fits in. */
 	for (index = start; index + options->delimiter_length <= line->length; index++) {
 		/* The next place its first byte stands. */
