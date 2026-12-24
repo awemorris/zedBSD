@@ -53,8 +53,10 @@ static void timer_replace(struct bind_window *window, size_t index);
 static void timer_first(const struct bind_window *window, size_t index, double until, uint64_t limit, size_t *first);
 static void timer_remove(struct bind_window *window, size_t index);
 static int timer_string_allowed(struct bind_window *window, struct vm_string *code, int *allowed);
-static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, int repeat, int own, vm_value *result);
+static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned flags, vm_value *result);
+static int timer_queue(struct vm_realm *realm, vm_value callback, vm_value arguments, double delay, unsigned flags, uint32_t *id);
 static int timer_clear(struct vm_realm *realm, const vm_value *args, unsigned count, int own, int animation);
+static void timer_drop(struct bind_window *window, uint32_t id, int own, int animation);
 static int timer_frame_add(struct vm_realm *realm, const vm_value *args, unsigned count, int own, vm_value *result);
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct bind_window *window, const struct bind_timer *timer);
@@ -652,7 +654,7 @@ bind_set_timeout(
 	UNUSED_PARAMETER(this_value);
 
 	/* A timer that runs once. */
-	status = timer_add(realm, args, count, 0, 0, result);
+	status = timer_add(realm, args, count, 0U, result);
 	if (status != 0)
 		return status;
 
@@ -677,7 +679,7 @@ bind_set_interval(
 	UNUSED_PARAMETER(this_value);
 
 	/* A timer that repeats. */
-	status = timer_add(realm, args, count, 1, 0, result);
+	status = timer_add(realm, args, count, BIND_TIMER_REPEAT, result);
 	if (status != 0)
 		return status;
 
@@ -718,7 +720,7 @@ bind_set_own_timer(
 	UNUSED_PARAMETER(this_value);
 	if (!vm_value_is_callable(js_argument(args, count, 0)))
 		return vm_throw_type_error(realm, "setOwnTimer: the callback is not a function.");
-	return timer_add(realm, args, count, 0, 1, result);
+	return timer_add(realm, args, count, BIND_TIMER_OWN, result);
 }
 
 /* Cancels a timer of the browser's own scripts by its number (clearOwnTimer(id)); an unknown number is ignored. */
@@ -748,10 +750,7 @@ timer_clear(
 	int animation)
 {
 	struct bind_window *window;
-	struct bind_timer *timer;
 	uint32_t id;
-	uint32_t place;
-	size_t index;
 	int status;
 
 	/*
@@ -764,9 +763,39 @@ timer_clear(
 	if (status != 0)
 		return status;
 
+	/* Succeeded: no timer has the number. */
+	timer_drop(window, id, own, animation);
+	return 0;
+}
+
+/* Stops a timer of the browser's own scripts by its number; an unknown number is ignored. */
+void
+bind_timer_stop(
+	struct vm_realm *realm,
+	uint32_t id)
+{
+	struct bind_window *window;
+
+	/* The timers of the realm's window. */
+	window = bind_window_of(realm);
+	timer_drop(window, id, 1, 0);
+}
+
+/* Takes away the timer of a number and a kind (timer_clear); an unknown number is ignored. */
+static void
+timer_drop(
+	struct bind_window *window,
+	uint32_t id,
+	int own,
+	int animation)
+{
+	struct bind_timer *timer;
+	uint32_t place;
+	size_t index;
+
 	/* No timer has the number 0. */
 	if (id == 0)
-		return 0;
+		return;
 
 	/* A callback of the rendering update that is running is cancelled too (it stays in its place, empty). */
 	for (index = 0; animation && index < window->frame_callbacks.count; index++) {
@@ -785,9 +814,6 @@ timer_clear(
 		}
 		place = timer->next;
 	}
-
-	/* Succeeded: no timer has the number. */
-	return 0;
 }
 
 /*
@@ -1068,17 +1094,16 @@ timer_add(
 	struct vm_realm *realm,
 	const vm_value *args,
 	unsigned count,
-	int repeat,
-	int own,
+	unsigned flags,
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct bind_timer timer;
 	struct vm_string *code;
 	vm_value callback;
 	vm_value arguments;
 	vm_value delay_argument;
 	double delay;
+	uint32_t id;
 	int callable;
 	int allowed;
 	int status;
@@ -1110,14 +1135,6 @@ timer_add(
 	if (status != 0)
 		return status;
 
-	/* Negative and NaN delays use zero without changing conversion order. */
-	if (!(delay > 0.0))
-		delay = 0.0;
-
-	/* Caps a large positive delay at the established signed timer range. */
-	if (delay > 2147483647.0)
-		delay = 2147483647.0;
-
 	/* The arguments after the delay, passed on to the function. */
 	arguments = VM_VALUE_UNDEFINED;
 	if (count > 2U) {
@@ -1127,10 +1144,76 @@ timer_add(
 	}
 
 	/* The timer. */
+	status = timer_queue(realm, callback, arguments, delay, flags, &id);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the number is reported. */
+	*result = vm_value_number((double)id);
+	return 0;
+}
+
+/*
+ * Starts a timer that calls a function, or runs a string as a script, with
+ * no arguments, and gives its number unless id is NULL.
+ *
+ * delay is in milliseconds.  flags: BIND_TIMER_OWN, BIND_TIMER_REPEAT.
+ * Returns 0, or ENOMEM (no timer is started).
+ */
+int
+bind_timer_start(
+	struct vm_realm *realm,
+	vm_value callback,
+	double delay,
+	unsigned flags,
+	uint32_t *id)
+{
+	uint32_t made;
+	int status;
+
+	/* The timer. */
+	status = timer_queue(realm, callback, VM_VALUE_UNDEFINED, delay, flags, &made);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: its number, when it is asked for. */
+	if (id != NULL)
+		*id = made;
+	return 0;
+}
+
+/*
+ * Queues a timer with a callback and the array of its arguments (undefined
+ * for none) and gives its number.  Nothing here allocates in the heap, so the
+ * two values need no pin.
+ */
+static int
+timer_queue(
+	struct vm_realm *realm,
+	vm_value callback,
+	vm_value arguments,
+	double delay,
+	unsigned flags,
+	uint32_t *id)
+{
+	struct bind_window *window;
+	struct bind_timer timer;
+	int status;
+
+	/* Negative and NaN delays use zero. */
+	if (!(delay > 0.0))
+		delay = 0.0;
+
+	/* Caps a large positive delay at the established signed timer range. */
+	if (delay > 2147483647.0)
+		delay = 2147483647.0;
+
+	/* The timer. */
+	window = bind_window_of(realm);
 	memset(&timer, 0, sizeof(timer));
-	timer.id = own ? window->next_own_timer_id : window->next_timer_id;
-	timer.own = own;
-	timer.repeat = repeat;
+	timer.own = (flags & BIND_TIMER_OWN) != 0U;
+	timer.repeat = (flags & BIND_TIMER_REPEAT) != 0U;
+	timer.id = timer.own ? window->next_own_timer_id : window->next_timer_id;
 	timer.due = bind_window_current_time(window) + delay;
 	timer.interval = delay;
 
@@ -1150,14 +1233,12 @@ timer_add(
 		return status;
 
 	/* Only successful queue publication advances the next identifiers. */
-	if (own)
+	if (timer.own)
 		window->next_own_timer_id++;
 	else
 		window->next_timer_id++;
 	window->next_sequence++;
-
-	/* Succeeded: the number is reported. */
-	*result = vm_value_number((double)timer.id);
+	*id = timer.id;
 
 	/* Succeeded: the published timeout or interval has its original identifier. */
 	return 0;

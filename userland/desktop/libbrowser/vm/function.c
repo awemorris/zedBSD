@@ -1610,6 +1610,7 @@ function_run_native(
 	struct vm_native_frame frame;
 	struct function_invocation invocation;
 	uint64_t queued;
+	size_t mark;
 	int status;
 
 	/* A native nested too deep for the C stack is a stack overflow for the script. */
@@ -1639,7 +1640,7 @@ function_run_native(
 		return status;
 
 	/* The pins of the native's callers, which are all there are when it returns. */
-	frame.pins = realm->heap->head.pin_count;
+	mark = vm_pin_enter(realm->heap);
 
 	/*
 	 * The function stays alive, and with it its realm (realm_owner), through
@@ -1654,8 +1655,10 @@ function_run_native(
 	status = native(realm, this_value, args, count, result);
 
 	/* The native took off its own pins at most: with fewer left than it was given, a caller's value was in no slot meanwhile. */
-	assert(realm->heap->head.pin_count >= frame.pins);
-	realm->heap->head.pin_count = frame.pins;
+	if (realm->heap->head.pin_count != mark) {
+		assert(realm->heap->head.pin_count > mark);
+		realm->heap->head.pin_count = mark;
+	}
 	realm->heap->native_depth--;
 	realm->natives = frame.outer;
 	if (status != 0) {
@@ -1682,6 +1685,46 @@ cleanup:
 
 	/* Succeeded: the native produced its result with the outer state intact. */
 	return 0;
+}
+
+/*
+ * Runs a native function for C code, with arguments the code was itself
+ * given or keeps in pinned slots, and a result that is a pinned slot or the
+ * code's own result.
+ *
+ * A native may leave its pins to whoever calls it (vm/gc.h).  A call of a
+ * script's comes through function_run_native, which takes them off, and so
+ * does this.  The receiver is pinned here, so that a body it owns is there
+ * for as long as the native runs.  The native runs as a part of its caller:
+ * callee, new.target and the native frames of the realm stay the caller's.
+ *
+ * Returns what the native returned.
+ */
+int
+vm_native_run(
+	struct vm_realm *realm,
+	vm_native native,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_heap *heap;
+	size_t mark;
+	int status;
+
+	/* The receiver, below the native's own pins. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &this_value);
+
+	/* The native itself, which has taken off its own pins at most. */
+	status = native(realm, this_value, args, count, result);
+	assert(heap->head.pin_count > mark);
+
+	/* Its pins, and the receiver's. */
+	vm_pin_leave(heap, mark);
+	return status;
 }
 
 /* Moves a foreign thrown value and its source metadata to the catching realm. */

@@ -8452,7 +8452,7 @@ prelude_rule_info(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 2U)
 		return 0;
-	return bind_cssom_rule_info(realm, args[0], args + 1, count - 1U, result);
+	return vm_native_run(realm, bind_cssom_rule_info, args[0], args + 1, count - 1U, result);
 }
 
 /* sheetMedia(sheet): the media text of a sheet; sheetMediaSet(sheet, text) sets it. */
@@ -8468,7 +8468,7 @@ prelude_sheet_media(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 1U)
 		return 0;
-	return bind_cssom_media_text(realm, args[0], args + 1, count - 1U, result);
+	return vm_native_run(realm, bind_cssom_media_text, args[0], args + 1, count - 1U, result);
 }
 
 static int
@@ -8483,7 +8483,7 @@ prelude_sheet_media_set(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 2U)
 		return 0;
-	return bind_cssom_media_set(realm, args[0], args + 1, count - 1U, result);
+	return vm_native_run(realm, bind_cssom_media_set, args[0], args + 1, count - 1U, result);
 }
 
 /* ruleReplace(sheet, index, text): replaces a rule of a sheet and gives its new identity. */
@@ -8499,7 +8499,7 @@ prelude_rule_replace(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 3U)
 		return 0;
-	return bind_cssom_rule_replace(realm, args[0], args + 1, count - 1U, result);
+	return vm_native_run(realm, bind_cssom_rule_replace, args[0], args + 1, count - 1U, result);
 }
 
 /* setPopover(element, open, modal): whether the element is in the top layer, as a popover or as a modal dialog (the page is styled again). */

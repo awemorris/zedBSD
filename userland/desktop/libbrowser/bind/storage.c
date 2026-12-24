@@ -30,6 +30,8 @@ static int storage_where(struct vm_realm *realm, struct bind_window *window, con
 static int storage_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int storage_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int storage_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int storage_item_read(struct vm_realm *realm, int area, const struct vm_string *name, vm_value *result);
+static int storage_item_drop(struct vm_realm *realm, int area, const struct vm_string *name);
 static int storage_get_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int storage_set_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int storage_remove_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -407,22 +409,42 @@ storage_get_item(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_string *name;
+	int area;
+	int status;
+
+	/* The area and the key. */
+	status = storage_area_of(realm, this_value, &area);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &name);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value, or the failure to read it. */
+	return storage_item_read(realm, area, name, result);
+}
+
+/* Reads the value of an area's item, or null when there is none.  The name is not read after the first allocation. */
+static int
+storage_item_read(
+	struct vm_realm *realm,
+	int area,
+	const struct vm_string *name,
+	vm_value *result)
+{
 	struct bind_window *window;
 	const struct bind_origin *origin;
 	struct wb_units key;
 	struct wb_units value;
 	int usable;
 	int found;
-	int area;
 	int status;
 
-	/* The area and the key. */
+	/* The key's units. */
 	window = bind_window_of(realm);
-	status = storage_area_of(realm, this_value, &area);
-	if (status != 0)
-		return status;
 	wb_units_init(&key);
-	status = storage_units(realm, js_argument(args, count, 0), &key);
+	status = vm_string_append_units(name, &key);
 	if (status != 0) {
 		wb_units_release(&key);
 		return status;
@@ -522,21 +544,40 @@ storage_remove_item(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	const struct bind_origin *origin;
-	struct wb_units key;
-	int usable;
+	struct vm_string *name;
 	int area;
 	int status;
 
 	/* The area and the key. */
 	*result = VM_VALUE_UNDEFINED;
-	window = bind_window_of(realm);
 	status = storage_area_of(realm, this_value, &area);
 	if (status != 0)
 		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &name);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the item is gone, or the failure to remove it. */
+	return storage_item_drop(realm, area, name);
+}
+
+/* Removes an area's item, if there is one of the name. */
+static int
+storage_item_drop(
+	struct vm_realm *realm,
+	int area,
+	const struct vm_string *name)
+{
+	struct bind_window *window;
+	const struct bind_origin *origin;
+	struct wb_units key;
+	int usable;
+	int status;
+
+	/* The key's units. */
+	window = bind_window_of(realm);
 	wb_units_init(&key);
-	status = storage_units(realm, js_argument(args, count, 0), &key);
+	status = vm_string_append_units(name, &key);
 	if (status != 0) {
 		wb_units_release(&key);
 		return status;
@@ -1024,10 +1065,9 @@ storage_native_delete(
 	struct bind_window *window;
 	struct vm_string *name;
 	struct vm_cell *roots[2];
-	vm_value args[1];
 	vm_value old_value;
-	vm_value ignored;
 	int is_cell;
+	int area;
 	int named;
 	int status;
 
@@ -1059,9 +1099,9 @@ storage_native_delete(
 	}
 
 	/* A name with no item is ordinary. */
-	args[0] = vm_value_cell(name);
+	area = (int)object->reserved;
 	old_value = VM_VALUE_NULL;
-	status = storage_get_item(window->realm, vm_value_cell(object), args, 1U, &old_value);
+	status = storage_item_read(window->realm, area, name, &old_value);
 	if (status == 0 && old_value != VM_VALUE_NULL) {
 		is_cell = vm_value_is_cell(old_value);
 		if (is_cell)
@@ -1069,9 +1109,9 @@ storage_native_delete(
 
 		/* The item goes, and the other windows hear of it. */
 		*handled = 1;
-		status = storage_remove_item(window->realm, vm_value_cell(object), args, 1U, &ignored);
+		status = storage_item_drop(window->realm, area, name);
 		if (status == 0)
-			status = storage_tell(window, (int)object->reserved, name, old_value, VM_VALUE_NULL);
+			status = storage_tell(window, area, name, old_value, VM_VALUE_NULL);
 	}
 	vm_heap_remove_root(heap, &roots[1]);
 	vm_heap_remove_root(heap, &roots[0]);

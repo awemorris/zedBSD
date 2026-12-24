@@ -2783,7 +2783,7 @@ options_index_get(
 	status = options_select(realm, receiver, &state, &select);
 	if (status != 0)
 		return status;
-	status = bind_select_index_get(realm, select, args, count, result);
+	status = vm_native_run(realm, bind_select_index_get, select, args, count, result);
 	return status;
 }
 
@@ -2804,7 +2804,7 @@ options_index_set(
 	status = options_select(realm, receiver, &state, &select);
 	if (status != 0)
 		return status;
-	status = bind_select_index_set(realm, select, args, count, result);
+	status = vm_native_run(realm, bind_select_index_set, select, args, count, result);
 	return status;
 }
 
@@ -2825,7 +2825,7 @@ options_add(
 	status = options_select(realm, receiver, &state, &select);
 	if (status != 0)
 		return status;
-	status = bind_select_add(realm, select, args, count, result);
+	status = vm_native_run(realm, bind_select_add, select, args, count, result);
 	return status;
 }
 
@@ -2850,7 +2850,7 @@ options_remove(
 		status = vm_throw_type_error(realm, "HTMLOptionsCollection.remove requires an index.");
 		return status;
 	}
-	status = bind_select_remove(realm, select, args, count, result);
+	status = vm_native_run(realm, bind_select_remove, select, args, count, result);
 	return status;
 }
 
@@ -3731,8 +3731,11 @@ form_length(
 	vm_value collection;
 	int status;
 
+	/* The collection is what the form's own getter gives. */
+	vm_pin_local(realm->heap, &collection);
+
 	/* The actual form getter checks namespace, local name and complete cache identity. */
-	status = form_elements(realm, receiver, args, count, &collection);
+	status = vm_native_run(realm, form_elements, receiver, args, count, &collection);
 	if (status != 0)
 		return status;
 	wrapper = (struct vm_object *)vm_value_as_cell(collection);

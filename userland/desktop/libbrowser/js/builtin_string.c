@@ -273,7 +273,8 @@ string_construct(
 	int status;
 
 	/* The string, and its wrapper. */
-	status = string_call(realm, this_value, args, count, &string);
+	vm_pin_local(realm->heap, &string);
+	status = vm_native_run(realm, string_call, this_value, args, count, &string);
 	if (status == 0)
 		status = vm_to_object(realm, string, &wrapped);
 	if (status != 0)

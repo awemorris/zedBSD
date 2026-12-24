@@ -79,6 +79,9 @@ static int element_remove_attribute(struct vm_realm *realm, vm_value this_value,
 static int element_has_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_has_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_get_attribute_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_attribute_put(struct vm_realm *realm, struct dom_element *element, vm_value name, vm_value value);
+static int element_attribute_drop(struct vm_realm *realm, struct dom_element *element, vm_value name);
+static int element_attribute_toggle(struct vm_realm *realm, struct dom_element *element, vm_value name, int given, int force, int *present);
 static int element_toggle_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_get_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_has_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1084,6 +1087,7 @@ element_hidden_set(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_element *element;
 	struct vm_cell *roots[2];
 	vm_value pair[2];
 	vm_value given;
@@ -1094,8 +1098,13 @@ element_hidden_set(
 	int remove;
 	int status;
 
-	/* The special keyword keeps its spelling; the other false-like values remove. */
+	/* The element. */
 	*result = VM_VALUE_UNDEFINED;
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The special keyword keeps its spelling; the other false-like values remove. */
 	given = js_argument(args, count, 0);
 	remove = 0;
 	new_value = "";
@@ -1137,9 +1146,9 @@ element_hidden_set(
 
 	/* The omitted state removes; all other values set the content attribute. */
 	if (remove)
-		status = element_remove_attribute(realm, this_value, pair, 1, result);
+		status = element_attribute_drop(realm, element, pair[0]);
 	else
-		status = element_set_attribute(realm, this_value, pair, 2, result);
+		status = element_attribute_put(realm, element, pair[0], pair[1]);
 
 cleanup:
 	/* Both temporary arguments leave the root set on every outcome. */
@@ -1187,24 +1196,28 @@ element_inert_set(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *root;
-	vm_value pair[2];
+	struct dom_element *element;
+	vm_value name;
+	int inert;
+	int present;
 	int status;
 
-	/* The name stays live while toggleAttribute allocates; the force is the value as a boolean. */
-	status = bind_string(realm, "inert", &pair[0]);
-	if (status != 0)
-		return status;
-	root = vm_value_as_cell(pair[0]);
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
-	pair[1] = vm_value_boolean(vm_to_boolean(js_argument(args, count, 0)));
-	status = element_toggle_attribute(realm, this_value, pair, 2, result);
-	vm_heap_remove_root(realm->heap, &root);
-	if (status != 0)
-		return status;
+	/* The element. */
 	*result = VM_VALUE_UNDEFINED;
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The attribute is there when the value is true, and not when it is false. */
+	status = bind_string(realm, "inert", &name);
+	if (status != 0)
+		return status;
+	inert = vm_to_boolean(js_argument(args, count, 0));
+	status = element_attribute_toggle(realm, element, name, 1, inert, &present);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute follows the value. */
 	return 0;
 }
 
@@ -1897,8 +1910,6 @@ bind_details_queue_toggle(
 {
 	struct vm_function *function;
 	struct vm_cell *roots[2];
-	vm_value arguments[2];
-	vm_value timer_id;
 	unsigned registered;
 	int was_open;
 	int found;
@@ -1930,9 +1941,7 @@ bind_details_queue_toggle(
 		goto cleanup;
 	registered++;
 	function->data = vm_value_cell(element);
-	arguments[0] = vm_value_cell(function);
-	arguments[1] = vm_value_int32(0);
-	status = bind_set_own_timer(window->realm, VM_VALUE_UNDEFINED, arguments, 2U, &timer_id);
+	status = bind_timer_start(window->realm, vm_value_cell(function), 0.0, BIND_TIMER_OWN, NULL);
 	if (status == 0) {
 		element->toggle_pending = 1;
 		element->toggle_was_open = was_open;
@@ -1955,8 +1964,6 @@ details_toggle_unqueue(
 {
 	const struct bind_timer *timer;
 	const struct vm_function *function;
-	vm_value id;
-	vm_value result;
 	size_t index;
 
 	*found = 0;
@@ -1970,8 +1977,8 @@ details_toggle_unqueue(
 			continue;
 
 		*found = 1;
-		id = vm_value_number((double)timer->id);
-		return bind_clear_own_timer(window->realm, VM_VALUE_UNDEFINED, &id, 1U, &result);
+		bind_timer_stop(window->realm, timer->id);
+		return 0;
 	}
 	return 0;
 }
@@ -2066,9 +2073,9 @@ details_open_set(
 		goto cleanup;
 	registered++;
 	if (open)
-		status = element_set_attribute(realm, this_value, pair, 2U, result);
+		status = element_attribute_put(realm, element, pair[0], pair[1]);
 	else
-		status = element_remove_attribute(realm, this_value, pair, 1U, result);
+		status = element_attribute_drop(realm, element, pair[0]);
 	if (status == 0 && was_open != open)
 		status = bind_details_queue_toggle(bind_window_of(realm), element);
 
@@ -2124,45 +2131,68 @@ element_set_attribute(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct dom_attribute *attribute;
-	struct vm_string *name;
-	struct vm_string *value;
 	int status;
 
-	/* The element, the attribute's name and the value. */
+	/* The element, then the attribute's name and the value. */
 	*result = VM_VALUE_UNDEFINED;
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = element_attribute_name(realm, element, js_argument(args, count, 0), &name);
-	if (status != 0)
-		return status;
-	status = bind_to_string(realm, js_argument(args, count, 1), &value);
-	if (status != 0)
-		return status;
-
-	/* An empty name is not a name. */
-	if (name->length == 0) {
-		status = bind_throw_dom(realm, "InvalidCharacterError", "The attribute name is not a valid name.");
-		return status;
-	}
-
-	/* An attribute of a namespace that this qualified name names takes the value in place. */
-	attribute = dom_element_find_attribute_qualified(element, name, 0);
-	if (attribute != NULL && attribute->ns != DOM_NS_NONE) {
-		status = dom_element_change_attribute(element, attribute, value);
-		if (status != 0)
-			return status;
-		return 0;
-	}
-
-	/* The element's attribute takes the value. */
-	status = dom_element_set_attribute(element, name, value);
+	status = element_attribute_put(realm, element, js_argument(args, count, 0), js_argument(args, count, 1));
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the attribute is set. */
 	return 0;
+}
+
+/*
+ * Sets an attribute of an element, adding it when needed.  The name and the
+ * value are any values, converted in this order; a name that is empty throws.
+ */
+static int
+element_attribute_put(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	vm_value name,
+	vm_value value)
+{
+	struct dom_attribute *attribute;
+	struct vm_string *atom;
+	struct vm_string *text;
+	size_t mark;
+	int status;
+
+	/* The two values, and in their places what they are converted to. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &name);
+	vm_pin_argument(realm->heap, &value);
+	status = element_attribute_name(realm, element, name, &atom);
+	if (status != 0)
+		goto cleanup;
+	name = vm_value_cell(atom);
+	status = bind_to_string(realm, value, &text);
+	if (status != 0)
+		goto cleanup;
+	value = vm_value_cell(text);
+
+	/* An empty name is not a name. */
+	if (atom->length == 0) {
+		status = bind_throw_dom(realm, "InvalidCharacterError", "The attribute name is not a valid name.");
+		goto cleanup;
+	}
+
+	/* An attribute of a namespace that this qualified name names takes the value in place; else the element's own does. */
+	attribute = dom_element_find_attribute_qualified(element, atom, 0);
+	if (attribute != NULL && attribute->ns != DOM_NS_NONE)
+		status = dom_element_change_attribute(element, attribute, text);
+	else
+		status = dom_element_set_attribute(element, atom, text);
+
+cleanup:
+	/* Succeeded or failed: the values are the caller's again. */
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
 
 /* Removes an attribute (removeAttribute). */
@@ -2175,29 +2205,50 @@ element_remove_attribute(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct dom_attribute *attribute;
-	struct vm_string *name;
 	int status;
 
-	/* The element and the attribute's name. */
+	/* The element, then the attribute's name. */
 	*result = VM_VALUE_UNDEFINED;
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = element_attribute_name(realm, element, js_argument(args, count, 0), &name);
+	status = element_attribute_drop(realm, element, js_argument(args, count, 0));
 	if (status != 0)
 		return status;
 
-	/* The attribute whose qualified name this is goes, if the element has it. */
-	attribute = dom_element_find_attribute_qualified(element, name, 0);
-	if (attribute != NULL) {
-		status = dom_element_remove_attribute_record(element, attribute);
-		if (status != 0)
-			return status;
-	}
-
 	/* Succeeded: the element does not have the attribute. */
 	return 0;
+}
+
+/* Removes the attribute of an element that has a qualified name, which is any value, converted; one that is not there is no failure. */
+static int
+element_attribute_drop(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	vm_value name)
+{
+	struct dom_attribute *attribute;
+	struct vm_string *atom;
+	size_t mark;
+	int status;
+
+	/* The name, and in its place the atom it is converted to. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &name);
+	status = element_attribute_name(realm, element, name, &atom);
+	if (status != 0)
+		goto cleanup;
+	name = vm_value_cell(atom);
+
+	/* The attribute goes, if the element has it. */
+	attribute = dom_element_find_attribute_qualified(element, atom, 0);
+	if (attribute != NULL)
+		status = dom_element_remove_attribute_record(element, attribute);
+
+cleanup:
+	/* Succeeded or failed: the name is the caller's again. */
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
 
 /* Reports whether the element has an attribute (hasAttribute). */
@@ -2322,16 +2373,11 @@ element_toggle_attribute(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct dom_attribute *attribute;
-	struct vm_string *name;
-	struct vm_cell *roots[2];
-	vm_value pair[2];
 	vm_value force;
-	unsigned registered;
-	int forced;
+	int present;
 	int status;
 
-	/* The element and the attribute's name, which is required and must be a valid name. */
+	/* The element and the attribute's name, which is required. */
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
@@ -2339,64 +2385,73 @@ element_toggle_attribute(
 		status = vm_throw_type_error(realm, "toggleAttribute requires an argument.");
 		return status;
 	}
-	status = element_attribute_name(realm, element, js_argument(args, count, 0), &name);
-	if (status != 0)
-		return status;
-	if (!bind_attribute_local_name_valid(name)) {
-		status = bind_throw_dom(realm, "InvalidCharacterError", "The attribute name is not a valid name.");
-		return status;
-	}
 
 	/* An absent or undefined force leaves the choice to the attribute's presence. */
 	force = js_argument(args, count, 1);
-	forced = force != VM_VALUE_UNDEFINED;
-	attribute = dom_element_find_attribute_qualified(element, name, 0);
+	status = element_attribute_toggle(realm, element, args[0], force != VM_VALUE_UNDEFINED, vm_to_boolean(force), &present);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: whether the element has the attribute now. */
+	*result = vm_value_boolean(present);
+	return 0;
+}
+
+/*
+ * Toggles an attribute of an element, or, with given, forces it to be there
+ * (force) or not to be, and tells whether it is there afterwards.  The name
+ * is any value; one that is converted to no valid name throws.
+ */
+static int
+element_attribute_toggle(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	vm_value name,
+	int given,
+	int force,
+	int *present)
+{
+	struct dom_attribute *attribute;
+	struct vm_string *atom;
+	vm_value empty;
+	size_t mark;
+	int status;
+
+	/* The name, and in its place the atom it is converted to, which must be a valid name. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &name);
+	vm_pin_local(realm->heap, &empty);
+	status = element_attribute_name(realm, element, name, &atom);
+	if (status != 0)
+		goto cleanup;
+	name = vm_value_cell(atom);
+	if (!bind_attribute_local_name_valid(atom)) {
+		status = bind_throw_dom(realm, "InvalidCharacterError", "The attribute name is not a valid name.");
+		goto cleanup;
+	}
 
 	/* A present attribute goes unless force asks for it to stay. */
+	attribute = dom_element_find_attribute_qualified(element, atom, 0);
 	if (attribute != NULL) {
-		if (forced && vm_to_boolean(force)) {
-			*result = VM_VALUE_TRUE;
-			return 0;
-		}
-		pair[0] = vm_value_cell(name);
-		status = element_remove_attribute(realm, this_value, pair, 1U, result);
-		if (status != 0)
-			return status;
-		*result = VM_VALUE_FALSE;
-		return 0;
+		*present = given && force;
+		if (!*present)
+			status = element_attribute_drop(realm, element, name);
+		goto cleanup;
 	}
 
 	/* An absent attribute stays absent only when force asks for that. */
-	if (forced && !vm_to_boolean(force)) {
-		*result = VM_VALUE_FALSE;
-		return 0;
-	}
+	*present = !given || force;
+	if (!*present)
+		goto cleanup;
 
 	/* Otherwise the attribute is added with an empty value. */
-	registered = 0U;
-	pair[0] = vm_value_cell(name);
-	roots[0] = &name->cell;
-	status = vm_heap_add_root(realm->heap, &roots[0]);
-	if (status != 0)
-		return status;
-	registered++;
-	status = bind_string(realm, "", &pair[1]);
-	if (status != 0)
-		goto cleanup;
-	roots[1] = vm_value_as_cell(pair[1]);
-	status = vm_heap_add_root(realm->heap, &roots[1]);
-	if (status != 0)
-		goto cleanup;
-	registered++;
-	status = element_set_attribute(realm, this_value, pair, 2U, result);
+	status = bind_string(realm, "", &empty);
 	if (status == 0)
-		*result = VM_VALUE_TRUE;
+		status = element_attribute_put(realm, element, name, empty);
 
 cleanup:
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
+	/* Succeeded or failed: the name is the caller's again. */
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -2742,7 +2797,7 @@ script_src_set(
 	unsigned count,
 	vm_value *result)
 {
-	return image_src_set(realm, this_value, args, count, result);
+	return vm_native_run(realm, image_src_set, this_value, args, count, result);
 }
 
 /* Reports the script's type attribute. */
@@ -2819,8 +2874,13 @@ script_async_set(
 	int asynchronous;
 	int status;
 
-	/* The attribute's name and the Boolean value. */
+	/* The element. */
 	*result = VM_VALUE_UNDEFINED;
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The attribute's name and the Boolean value. */
 	asynchronous = vm_to_boolean(js_argument(args, count, 0));
 	status = bind_string(realm, "async", &pair[0]);
 	if (status != 0)
@@ -2844,9 +2904,9 @@ script_async_set(
 
 	/* The requested Boolean chooses addition or removal. */
 	if (asynchronous) {
-		status = element_set_attribute(realm, this_value, pair, 2, result);
+		status = element_attribute_put(realm, element, pair[0], pair[1]);
 	} else {
-		status = element_remove_attribute(realm, this_value, pair, 1, result);
+		status = element_attribute_drop(realm, element, pair[0]);
 	}
 
 cleanup:
@@ -2861,9 +2921,6 @@ cleanup:
 		return status;
 
 	/* Setting the property, to either value, turns force-async off. */
-	status = element_this(realm, this_value, &element);
-	if (status != 0)
-		return status;
 	element->node.flags |= DOM_NODE_SCRIPT_ORDERED;
 
 	/* Succeeded: the attribute and ordering state follow the property. */
