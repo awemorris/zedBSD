@@ -31,7 +31,7 @@ extract() {
 }
 
 : >"$WORK/section.inc"
-for function in leave_program registry_add registry_find registry_remove \
+for function in leave_program registry_add_locked registry_find registry_remove \
     detached_enqueue ensure_detached_reaper detached_reaper pthread_create \
     pthread_exit pthread_detach; do
 	extract pthread.c $function >>"$WORK/section.inc" || exit 2

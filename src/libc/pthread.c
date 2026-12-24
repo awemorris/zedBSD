@@ -153,7 +153,7 @@ static void usync_wake_word(volatile uint32_t *a, unsigned n);
 static void usync_wake_word_flags(volatile uint32_t *address, unsigned count, int pshared);
 static struct pthread_tcb *self_tcb(void);
 static void ensure_main(void);
-static void registry_add(struct pthread_tcb *tcb);
+static void registry_add_locked(struct pthread_tcb *tcb);
 static void run_destructors(struct pthread_tcb *tcb);
 void __pthread_run_thread_objects(void);
 static int leave_program(void);
@@ -565,12 +565,22 @@ pthread_create(
 	size_t guard = attributes != NULL ? attributes->guardsize : 4096U;
 	size_t mapping_size;
 	int owns_stack;
+	int detached;
 	int error;
 
 	/* Handles the result availability. */
 	if (result == NULL || start == NULL || size < PTHREAD_STACK_MIN)
 		return EINVAL;
 	ensure_main();
+
+	/* A detached thread needs the reaper, without which it is not created. */
+	detached = 0;
+	if (attributes != NULL && attributes->detachstate == PTHREAD_CREATE_DETACHED) {
+		detached = 1;
+		error = ensure_detached_reaper();
+		if (error != 0)
+			return error;
+	}
 
 	/* Handles the attributes availability. */
 	if (attributes != NULL && attributes->stackset) {
@@ -625,6 +635,7 @@ pthread_create(
 	if (attributes != NULL)
 		tcb->schedparam = attributes->schedparam;
 	tcb->owns_stack = (unsigned)owns_stack;
+	tcb->detached = (unsigned)detached;
 	tcb->start = start;
 	tcb->argument = argument;
 
@@ -670,19 +681,34 @@ pthread_create(
 	__atomic_store_n(&threads_created, 1U, __ATOMIC_SEQ_CST);
 	(void)__atomic_add_fetch(&__libc_program_threads, 1U, __ATOMIC_ACQ_REL);
 
-	/* Starts the trampoline with its architecture's ordinary function-entry stack. */
+	/*
+	 * Starts the trampoline with its architecture's ordinary function-entry
+	 * stack.  The lock keeps the thread, which may run at once, and everyone
+	 * it tells its number from looking for it before it is registered.  A
+	 * joinable thread may be detached and freed as soon as the lock is given
+	 * back.
+	 */
+	word_lock(&registry_lock);
+
 	error =
 	    (int)call(KERN_SYS_thread_create, (uintptr_t)thread_trampoline,
 		      initial_stack, 0,
 		      (uintptr_t)tcb->runtime_tcb, 0, (uintptr_t)&tcb->tid);
+	if (error < 0) {
+		error = errno;
+	} else {
+		registry_add_locked(tcb);
+		*result = tcb->tid;
+	}
+
+	word_unlock(&registry_lock);
 
 	/*
 	 * Undoes the creation the kernel refused.  A kernel out of memory
 	 * for the thread is the lack of resources that pthread_create()
 	 * reports as EAGAIN.
 	 */
-	if (error < 0) {
-		error = errno;
+	if (error != 0) {
 		if (error == ENOMEM)
 			error = EAGAIN;
 		RTLD_CALL(thread_free)(tcb->runtime_tcb);
@@ -697,17 +723,10 @@ pthread_create(
 		/* Returns the computed result. */
 		return error;
 	}
-	registry_add(tcb);
-	*result = tcb->tid;
-	/* Handles the attributes availability. */
-	if (attributes != NULL &&
-	    attributes->detachstate == PTHREAD_CREATE_DETACHED) {
-		error = pthread_detach(tcb->tid);
 
-		/* Handles an operation failure. */
-		if (error != 0)
-			return error;
-	}
+	/* A thread created detached is the creator's until it is queued here. */
+	if (detached)
+		detached_enqueue(tcb);
 
 	/* Reports successful completion. */
 	return 0;
@@ -3782,15 +3801,13 @@ ensure_main(
 	__atomic_store_n(&main_attached, 1U, __ATOMIC_RELEASE);
 }
 
-/* Supports the registry add operation. */
+/* Adds a thread to the registry, whose lock the caller holds. */
 static void
-registry_add(
+registry_add_locked(
 	struct pthread_tcb *tcb)
 {
-	word_lock(&registry_lock);
 	tcb->next = tcb_list;
 	tcb_list = tcb;
-	word_unlock(&registry_lock);
 }
 
 /* Supports the run destructors operation. */

@@ -176,9 +176,8 @@ is not a known thread of the calling process, or is the initial thread.
 is already detached.
 .PP
 .B pthread_create
-also returns the error of the underlying thread creation, and of
-.B pthread_detach
-when a detached thread was requested; in the latter case the thread is already running.
+also returns the error of the underlying thread creation.
+When it returns an error, no thread has been created.
 Lower layers may return other errors.
 .SH STANDARDS
 POSIX.1-2008.
@@ -186,7 +185,14 @@ POSIX.1-2008.
 A thread identifier is an integer type.
 The initial thread cannot be detached.
 .PP
-A thread that is created detached is joinable for a short time between its creation and the detach.
+A thread that is created detached is so from its start: to join it or to detach it again, even from the thread itself, fails with
+.BR EINVAL .
+Any other thread may detach itself with
+.B pthread_detach(pthread_self())
+as soon as it runs.
+Its identifier may then no longer name a thread when
+.B pthread_create
+returns.
 .SH SEE ALSO
 .BR exit (3),
 .BR pthread_attr_init (3),

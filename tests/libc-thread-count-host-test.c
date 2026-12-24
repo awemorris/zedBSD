@@ -29,7 +29,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/futex.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -106,7 +108,7 @@ static struct pthread_tcb *self_tcb(void);
 static void ensure_main(void);
 static void run_destructors(struct pthread_tcb *tcb);
 static int leave_program(void);
-static void registry_add(struct pthread_tcb *tcb);
+static void registry_add_locked(struct pthread_tcb *tcb);
 static struct pthread_tcb *registry_find(unsigned long tid);
 static struct pthread_tcb *registry_remove(unsigned long tid);
 static void detached_enqueue(struct pthread_tcb *tcb);
@@ -202,6 +204,19 @@ static volatile int reaper_delay;
 /* Holds pthread_detach() after it has marked the thread, until the thread is freed or time is up. */
 static volatile int detach_waits;
 static volatile int blocks_freed;
+
+/* Holds the kernel's answer to a creation until the thread has detached itself, or time is up. */
+static volatile int answer_waits;
+static volatile int self_detached;
+
+/* Holds the creator after it has registered the thread, until the thread is freed or time is up. */
+static volatile int creator_waits;
+
+/* Makes the kernel refuse the thread that joins others. */
+static volatile int reaper_fails;
+
+/* What a thread that detaches itself is to be told. */
+static int self_detach_error;
 
 /* Raises the signal once in the calling thread after it has left the count. */
 static _Thread_local int signal_at_end;
@@ -303,7 +318,17 @@ word_unlock(
 	int i;
 
 	__atomic_store_n(word, 0U, __ATOMIC_RELEASE);
-	if (word != &registry_lock || detach_waits != 1 || own_tcb != &main_tcb)
+	if (word != &registry_lock || own_tcb != &main_tcb)
+		return;
+
+	/* The new thread is known: it runs to its end before its creator goes on. */
+	if (creator_waits) {
+		creator_waits = 0;
+		sem_post(&go_on);
+		for (i = 0; i < 30 && blocks_freed == 0; i++)
+			sleep_for(10L);
+	}
+	if (detach_waits != 1)
 		return;
 	if (tcb_list == NULL || (!tcb_list->detached && (tcb_list->next == NULL || !tcb_list->next->detached)))
 		return;
@@ -323,21 +348,16 @@ usync_wait_word(
 	uint32_t value,
 	const struct timespec *timeout)
 {
-	(void)timeout;
-	while (__atomic_load_n(address, __ATOMIC_ACQUIRE) == value)
-		sleep_for(1L);
-
-	return 0;
+	return (int)syscall(SYS_futex, address, FUTEX_WAIT_PRIVATE, value, timeout, NULL, 0);
 }
 
-/* The waiting side looks for itself. */
+/* Wakes those who wait for a word. */
 static void
 usync_wake_word(
 	volatile uint32_t *address,
 	unsigned count)
 {
-	(void)address;
-	(void)count;
+	(void)syscall(SYS_futex, address, FUTEX_WAKE_PRIVATE, count, NULL, NULL, 0);
 }
 
 /* The runtime's block of a thread is its control block here. */
@@ -390,9 +410,10 @@ create_thread(
 {
 	int place;
 	int error;
+	int i;
 
 	/* Refuses as a kernel without memory does. */
-	if (creation_fails) {
+	if (creation_fails || (reaper_fails && ((struct pthread_tcb *)tcb)->start == detached_reaper)) {
 		errno = ENOMEM;
 		return -1;
 	}
@@ -402,6 +423,13 @@ create_thread(
 	*tid = (unsigned long)place + 1UL;
 	error = pthread_create(&threads[place], NULL, thread_begin, tcb);
 	check(error == 0, "a thread of the host");
+
+	/* The new thread runs before its creator hears of it. */
+	if (answer_waits) {
+		answer_waits = 0;
+		for (i = 0; i < 30 && self_detached == 0; i++)
+			sleep_for(10L);
+	}
 
 	return 0;
 }
@@ -768,6 +796,122 @@ case_detach_ending(
 	zed_thread_exit(NULL);
 }
 
+/* Waits until a number of threads have been freed, and no more. */
+static void
+wait_freed(
+	int count)
+{
+	int i;
+
+	for (i = 0; i < 500 && blocks_freed < count; i++)
+		sleep_for(10L);
+	sleep_for(20L);
+	check(blocks_freed == count, "the threads that have ended are freed once");
+}
+
+/* A thread that detaches itself. */
+static void *
+body_detach_self(
+	void *argument)
+{
+	int error;
+
+	error = zed_detach(own_tcb->tid);
+	check(error == self_detach_error, "the answer to a thread that detaches itself");
+	self_detached = 1;
+	note("thread");
+	return argument;
+}
+
+/* A thread that detaches itself when it may go on. */
+static void *
+body_wait_detach_self(
+	void *argument)
+{
+	int result;
+
+	do {
+		result = sem_wait(&go_on);
+	} while (result != 0);
+	return body_detach_self(argument);
+}
+
+/* A thread can detach itself before its creator has heard of it. */
+static void
+case_self_detach_first(
+	void)
+{
+	unsigned long thread;
+
+	wanted = "thread main exit0";
+	answer_waits = 1;
+	thread = start(body_detach_self);
+	check(thread != 0UL, "the thread's number");
+	wait_freed(1);
+	note("main");
+	zed_thread_exit(NULL);
+}
+
+/* A thread that has detached itself may be gone before its creation returns. */
+static void
+case_self_detach_gone(
+	void)
+{
+	unsigned long thread;
+
+	wanted = "thread main exit0";
+	creator_waits = 1;
+	thread = start(body_wait_detach_self);
+	check(thread != 0UL, "the thread's number");
+	wait_freed(1);
+	note("main");
+	zed_thread_exit(NULL);
+}
+
+/* A thread that is created detached is so from its start, and is freed once. */
+static void
+case_created_detached(
+	void)
+{
+	struct zed_attributes attributes;
+	unsigned long thread;
+	int error;
+
+	wanted = "thread main exit0";
+	memset(&attributes, 0, sizeof(attributes));
+	attributes.detachstate = PTHREAD_CREATE_DETACHED;
+	self_detach_error = EINVAL;
+	(void)ensure_detached_reaper();
+	creator_waits = 1;
+	thread = 0UL;
+	error = zed_create(&thread, &attributes, body_wait_detach_self, NULL);
+	check(error == 0, "a creation");
+	check(thread != 0UL, "the thread's number");
+	wait_freed(1);
+	note("main");
+	zed_thread_exit(NULL);
+}
+
+/* A creation that reports an error has made no thread. */
+static void
+case_created_detached_fails(
+	void)
+{
+	struct zed_attributes attributes;
+	unsigned long thread;
+	int error;
+
+	wanted = "main exit0";
+	memset(&attributes, 0, sizeof(attributes));
+	attributes.detachstate = PTHREAD_CREATE_DETACHED;
+	reaper_fails = 1;
+	error = zed_create(&thread, &attributes, body_after_main, NULL);
+	check(error == EAGAIN, "the error of a refused creation");
+	check(thread_count == 0, "no thread was made");
+	note("main");
+	zed_thread_exit(NULL);
+}
+
 /* A signal whose handler ends the thread takes it out of the count only once. */
 static void
 case_signal_at_end(
@@ -878,6 +1022,10 @@ main(
 		{ "a detached thread", case_detached },
 		{ "a detached thread joined late", case_late_reaper },
 		{ "a thread that ends while it is detached", case_detach_ending },
+		{ "a thread that detaches itself at once", case_self_detach_first },
+		{ "a thread gone before its creation returns", case_self_detach_gone },
+		{ "a thread created detached", case_created_detached },
+		{ "a detached creation that fails", case_created_detached_fails },
 		{ "a signal at the end of a thread", case_signal_at_end },
 		{ "the signal mask at exit()", case_mask_at_exit },
 	};
