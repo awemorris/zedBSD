@@ -1559,8 +1559,8 @@ geometry_anchor_find(
 			}
 		}
 
-		/* What a box clips moves with its own scroll, not the page's alone. */
-		if (layout_clip_axes(child) != 0U)
+		/* What a box of clipped overflow holds moves with its own scroll, not the page's alone (one only contained in its painting does not scroll). */
+		if (layout_clips(child))
 			continue;
 		ended = geometry_anchor_find(child, view, depth + 1, found);
 		if (ended)
