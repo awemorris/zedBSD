@@ -61,6 +61,8 @@ sftp_view_handle_input(
 	struct kl_window_event wev;
 	int ux;
 	int uy;
+	int hover;
+	int redraw;
 
 	/* Validates arguments and converts coordinates to logical units. */
 	if (view == NULL || event == NULL)
@@ -69,11 +71,14 @@ sftp_view_handle_input(
 	uy = input_to_logical(view, event->y);
 	view->modifiers = event->modifiers;
 
+	/* Every input but the pointer's move redraws the view. */
+	redraw = 1;
+
 	/* Forwards the event to the immediate-mode UI layer first. */
 	if (view->ui != NULL) {
 		switch (event->kind) {
 		case TERMINAL_PICTURE_MOTION:
-			(void)kl_ui_pointer_motion(view->ui, (double)ux, (double)uy);
+			redraw = kl_ui_pointer_motion(view->ui, (double)ux, (double)uy);
 			break;
 		case TERMINAL_PICTURE_LEAVE:
 			(void)kl_ui_pointer_leave(view->ui);
@@ -116,9 +121,18 @@ sftp_view_handle_input(
 	/* Dispatches view-level input handling. */
 	switch (event->kind) {
 	case TERMINAL_PICTURE_MOTION:
+		/* A held button's drag (the divider, the band, the rows) follows the pointer's place. */
+		if ((ux != view->pointer_x || uy != view->pointer_y) &&
+		    (view->dragging_splitter || view->band_active || view->drag_pending || view->drag_active))
+			redraw = 1;
 		view->pointer_x = ux;
 		view->pointer_y = uy;
+
+		/* Follows the pointer; the context menu lights another item. */
+		hover = view->ctx_hover;
 		input_handle_motion(view, ux, uy);
+		if (view->ctx_hover != hover)
+			redraw = 1;
 		break;
 	case TERMINAL_PICTURE_LEAVE:
 		if (view->drag_active) {
@@ -173,8 +187,13 @@ sftp_view_handle_input(
 		break;
 	}
 
-	/* Marks the view dirty for redraw. */
-	view->dirty = 1;
+	/*
+	 * Marks the view dirty for redraw.  A move that lights nothing else and
+	 * drags nothing draws the same frame again: the window system may send
+	 * such moves without end, even for a pointer at rest.
+	 */
+	if (redraw)
+		view->dirty = 1;
 }
 
 /*

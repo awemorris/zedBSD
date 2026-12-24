@@ -547,7 +547,9 @@ set(MIKUSCAPE_SHARE
 	"licenses/libjpeg-README.ijg.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/README.ijg"
 	"licenses/libjpeg-LICENSE.md.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/LICENSE.md"
 	"licenses/libwebp-COPYING.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-COPYING"
-	"licenses/libwebp-PATENTS.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-PATENTS")
+	"licenses/libwebp-PATENTS.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-PATENTS"
+	"licenses/FreeType-FTL.txt=${MIKUSCAPE_ROOT}/userland/desktop/libtruetype/FTL.TXT"
+	"licenses/FreeType-NOTICE.txt=${MIKUSCAPE_ROOT}/userland/desktop/libtruetype/FreeType-NOTICE")
 set(MIKUSCAPE_STAGE ${MIKUSCAPE_BIN}/stage)
 set(MIKUSCAPE_STAGE_OUTPUTS)
 # On ARM64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it

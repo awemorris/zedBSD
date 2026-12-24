@@ -3038,7 +3038,7 @@ test_machine_features(void)
 	CHECK_U64(found, 3);
 	pp_options_free(&pp_options);
 
-	/* x86_64 without the vector registers has no SSE: the two macros are removed, and only then. */
+	/* x86_64 without the vector registers does not compute with SSE: the two macros are removed, and only then. */
 	pp_options_init(&pp_options, &zc_target_x86_64);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_x86_64, 0);
@@ -3049,10 +3049,10 @@ test_machine_features(void)
 	for (index = base; index < pp_options.predefines.count; index++) {
 		define = zc_vec_at(&pp_options.predefines, index);
 		CHECK_I64(define->undefine, 1);
-		different = strcmp(define->text, "__SSE__");
+		different = strcmp(define->text, "__SSE_MATH__");
 		if (different == 0)
 			found++;
-		different = strcmp(define->text, "__SSE2__");
+		different = strcmp(define->text, "__SSE2_MATH__");
 		if (different == 0)
 			found += 10;
 	}

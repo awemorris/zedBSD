@@ -2,7 +2,7 @@
  * zedBSD
  * Copyright (C) 2026 Awe Morris
  *
- * SPDX-License-Identifier: Zlib
+ * SPDX-License-Identifier: Zlib AND FTL
  */
 
 /*
@@ -317,6 +317,10 @@ truetype_outline_bounds(
  * outline's turning: TrueType's outer contours run clockwise (y up), but a
  * font whose contours run the other way is widened outward too.  The curves
  * are already segments here, so the widening is exact for what is drawn.
+ *
+ * Procedure referenced: FreeType 2.13.3 src/base/ftoutln.c
+ * (FT_Outline_EmboldenXY), Copyright (C) 1996-2024 by David Turner, Robert
+ * Wilhelm, and Werner Lemberg, under the FreeType Project LICENSE (FTL.TXT).
  *
  * Returns 0, or ENOMEM when the scratch for the vertices cannot be had.
  */

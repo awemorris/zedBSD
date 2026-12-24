@@ -1,0 +1,147 @@
+#!/bin/sh
+# Checks on the Linux host that text takes a web font a script brings in after the page came to rest: one second
+# after the load the script adds an @font-face rule (a style element, insertRule, an adopted sheet, a link), adds a
+# FontFace to document.fonts, or names a family the page declares but never used (font-family, a class).  Each is
+# tried with a font the server gives at once, with one it holds back for 0.6 s, and with a first source that fails.
+# The boxes of base.ttf are 400 units wide and those of the late font 950, so that a text's width names its font:
+#   --run --async: the width a timer of the page reads 1.5 s later (the headless clock waits for the font),
+#   --run --threads: the same with the page on its own threads, as the window runs it (two of the ways),
+#   --render --async: the ink of the picture (the glyphs drawn are the ones measured).
+# Last line: browser-font-late-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-font-late-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+work=${1:-$root/build/tmp/browser-font-late}
+python=${PYTHON:-/usr/bin/python3}
+[ -x "$browser" ] || { echo "browser-font-late-host-test: FAIL (build)"; exit 1; }
+mkdir -p "$work" || exit 1
+work=$(cd "$work" && pwd)
+
+"$python" -I - "$work" "$browser" <<'PY'
+import functools, http.server, os, re, subprocess, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+work, browser = sys.argv[1], sys.argv[2]
+
+def font(path, advance):
+    pen = TTGlyphPen(None)
+    pen.moveTo((20, 0))
+    pen.lineTo((20, 700))
+    pen.lineTo((advance - 20, 700))
+    pen.lineTo((advance - 20, 0))
+    pen.closePath()
+    builder = FontBuilder(1000, isTTF=True)
+    builder.setupGlyphOrder([".notdef", "space", "a"])
+    builder.setupCharacterMap({32: "space", 97: "a"})
+    builder.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "space": TTGlyphPen(None).glyph(), "a": pen.glyph()})
+    builder.setupHorizontalMetrics({".notdef": (500, 0), "space": (300, 0), "a": (advance, 20)})
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({"familyName": "Late", "styleName": "Regular"})
+    builder.setupOS2()
+    builder.setupPost()
+    builder.font.save(os.path.join(work, path))
+
+font("base.ttf", 400)
+font("now.ttf", 950)
+font("held.ttf", 950)
+
+# Each way: the page's own rules (RULE is the late font's @font-face) and what the script does.
+WAYS = {
+    "style": ("#t{font-family:F,B}",
+              "var s = document.createElement('style'); s.textContent = 'RULE'; document.head.appendChild(s);"),
+    "insertRule": ("#t{font-family:F,B}", "document.styleSheets[0].insertRule('RULE', 0);"),
+    "adopted": ("#t{font-family:F,B}",
+                "var s = new CSSStyleSheet(); s.replaceSync('RULE'); document.adoptedStyleSheets = [s];"),
+    "link": ("#t{font-family:F,B}",
+             "var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'SHEET'; document.head.appendChild(l);"),
+    "FontFace": ("#t{font-family:F,B}", "document.fonts.add(new FontFace('F', 'SOURCES'));"),
+    "font-family": ("RULE#t{font-family:B}", "t.style.fontFamily = 'F,B';"),
+    "class": ("RULE#t{font-family:B}#t.on{font-family:F,B}", "t.className = 'on';"),
+}
+SOURCES = {"now": "url(now.ttf)", "held": "url(held.ttf)", "second": "url(none.ttf),url(now.ttf)"}
+
+def page(way, source):
+    rule = "@font-face{font-family:F;src:%s}" % SOURCES[source]
+    sheet = source + ".css"
+    with open(os.path.join(work, sheet), "w") as out:
+        out.write(rule)
+    css, script = (part.replace("RULE", rule).replace("SHEET", sheet).replace("SOURCES", SOURCES[source]) for part in WAYS[way])
+    name = "%s-%s.html" % (way, source)
+    with open(os.path.join(work, name), "w") as out:
+        out.write('<!DOCTYPE html><meta charset="utf-8"><title>late</title><style>@font-face{font-family:B;src:url(base.ttf)}'
+                  '#t{font-size:100px;white-space:nowrap}%s</style><style>body{margin:0;background:#fff;color:#000}</style>'
+                  '<body><div><span id="t">aaaaaaaaaa</span></div><script>var t = document.getElementById("t"), before;\n'
+                  'function w() { return t.getBoundingClientRect().width.toFixed(0); }\n'
+                  'onload = function () { setTimeout(function () { before = w(); %s\n'
+                  'setTimeout(function () { console.log("RES " + before + " " + w()); }, 1500); }, 1000); };</script></body>' % (css, script))
+    return name
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/held.ttf":
+            time.sleep(0.6)
+        super().do_GET()
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=work))
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+def run(name, *args):
+    url = "http://127.0.0.1:%d/%s" % (server.server_address[1], name)
+    result = subprocess.run([browser] + list(args) + ["--width=1000", "--height=200", url],
+                            cwd=work, capture_output=True, text=True, errors="replace", timeout=120)
+    if result.returncode != 0:
+        return "the browser exits %d: %s" % (result.returncode, result.stderr[-500:])
+    return result.stdout + result.stderr
+
+# The width before and after the script's change.
+def widths(name, mode):
+    found = re.search(r"RES (\d+ \d+)", run(name, "--run", mode))
+    if found is None or found.group(1) != "400 950":
+        return ["%s widths %s" % (mode, found.group(1) if found else "none")]
+    return []
+
+# The dark pixels of a row across the ten boxes, each 91 wide.
+def ink(name):
+    picture = name + ".ppm"
+    run(name, "--render", "--async", "--output=" + picture)
+    data = open(os.path.join(work, picture), "rb").read()
+    header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+    width = int(header.group(1))
+    row = data[header.end() + 60 * width * 3:header.end() + 61 * width * 3]
+    dark = sum(1 for index in range(0, len(row), 3) if row[index] < 128)
+    if abs(dark - 910) > 10:
+        return ["ink %d" % dark]
+    return []
+
+def check(case):
+    way, source = case
+    name = page(way, source)
+    bad = widths(name, "--async") + ink(name)
+    if way in ("style", "font-family"):
+        bad += widths(name, "--threads")
+    return "%s, %s font" % (way, source), bad
+
+cases = [(way, source) for way in WAYS for source in SOURCES]
+failed = 0
+with ThreadPoolExecutor(3) as pool:
+    for name, bad in pool.map(check, cases):
+        print("%s %s %s" % ("FAIL" if bad else "ok  ", name, "; ".join(bad)))
+        failed += 1 if bad else 0
+print("%d of %d failed" % (failed, len(cases)))
+sys.exit(1 if failed else 0)
+PY
+status=$?
+if [ $status -eq 0 ]; then
+	echo "browser-font-late-host-test: PASS"
+	exit 0
+fi
+echo "browser-font-late-host-test: FAIL"
+exit 1

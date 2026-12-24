@@ -8,7 +8,10 @@
 /*
  * The Brotli decoder of libbrotli (brotli.c): the compressed data format of RFC 7932,
  * decoded all at once into a buffer the caller holds.  It is written from the
- * RFC's text.  The static tables of the format (the dictionary, the word
+ * RFC's text, except for the building and the reading of the prefix codes,
+ * which are altered from puff.c of zlib, and the change of letters to upper
+ * case, which is adapted from the RFC's own code; brotli.c holds their
+ * notices.  The static tables of the format (the dictionary, the word
  * transformations and the context lookup tables) are the committed
  * dict.c, made from the RFC by tools/gen-brotli-dict.py.
  *
