@@ -1,6 +1,6 @@
 # Regular expressions of the C library
 
-Status: design
+Status: current
 
 The C library's `regcomp`, `regexec`, `regerror` and `regfree` are zedBSD's
 own implementation of the basic and extended regular expressions of
