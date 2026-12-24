@@ -21,7 +21,9 @@
  * and shadow roots: a node of a shadow tree has bits of its own, and the ones
  * above it (the shadow root, the host, and up) the *_BELOW bits.  A change of
  * what the slots of a shadow tree are given, or of its root's children, is
- * recorded on its host, as one of the host's whole subtree.  The paint bit is
+ * recorded on the hosts: the style of the tree's own host's whole subtree
+ * (without a style engine, the outermost host's), and the layout of the
+ * outermost host.  The paint bit is
  * not set in a shadow tree (the layout bit stands for it).  A change of a
  * tree that is not in the document is not recorded at all (its nodes get
  * their bits when they are inserted).
@@ -359,6 +361,7 @@ change_record(
 {
 	struct dom_document *document;
 	struct dom_node *anchor;
+	struct dom_node *styled;
 	struct dom_node *parent;
 	struct dom_node *picture;
 	unsigned scope;
@@ -567,7 +570,15 @@ change_record(
 
 	/* A change of a shadow tree itself, more than of an element in it, is one of its host's whole subtree. */
 	if (anchor != node && (document->change_scope == NULL || change_moves_shadow(node, kind, child, attribute))) {
-		change_mark(anchor, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT);
+		/*
+		 * A style engine finds what the slots below the tree's own host move, so that host's subtree alone is styled
+		 * again.  The outermost host is laid out again.
+		 */
+		styled = anchor;
+		if (document->change_scope != NULL)
+			styled = &dom_shadow_of(dom_tree_root(node))->host->node;
+		change_mark(styled, DOM_CHANGED_STYLE_SUBTREE);
+		change_mark(anchor, DOM_CHANGED_LAYOUT);
 		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL)
 			change_clear_subtree(child);
 		return;
