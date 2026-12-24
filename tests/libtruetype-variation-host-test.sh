@@ -13,7 +13,8 @@
 # 4. HVAR by hand: implicit indices, delta set index maps of formats 0 and 1, long words, no variation.
 # 5. The answers for a missing axis, a static font, CFF outlines and a value that is not a number.
 # 6. fvar, avar, gvar and HVAR cut at every length and changed at random (SEEDS, 1000 by default), and a font
-#    whose work is large, deltas stacked on one point and a glyph scaled past an int: no sanitizer report.
+#    whose work is large, deltas stacked on one point and glyphs and curves scaled past an int: no sanitizer
+#    report.
 #
 # WORKDIR defaults to build/tmp/variation-host and is reused.  The last line is `libtruetype-variation-host-test: PASS`
 # or FAIL.
@@ -664,6 +665,19 @@ for g in (5, 6):
     if got[g]["pixel"][0] == 0:
         bad.append("glyph %d pixel %r" % (g, got[g]["pixel"]))
 report("6 a box past an int is held, and its pixels refused", not bad, "; ".join(bad))
+
+def raw_curve():
+    """4095 on-curve points climbing by the largest step, then one off-curve point where the last one is."""
+    points = 4096
+    out = struct.pack(">hhhhh", 1, 0, 0, 0, 0) + struct.pack(">HH", points - 1, 0)
+    out += bytes([0x01]) * (points - 1) + bytes([0x00])
+    steps = struct.pack(">h", 32767) * (points - 1) + struct.pack(">h", 0)
+    return out + steps + steps
+
+# A curve scaled so far that its distance from the chord is past an unsigned: the pixels are refused, not computed.
+curve = [b"", raw_curve()] + [raw_composite(k, TWICE) for k in range(1, 8)]
+got, _ = glyphs_of(raw_font("curve.ttf", curve, {}), [])
+report("6 a curve past an unsigned is bounded", got[8]["error"] == 0 and got[8]["pixel"][0] != 0, repr(got[8]["pixel"]))
 
 started = time.time()
 path = heavy()
