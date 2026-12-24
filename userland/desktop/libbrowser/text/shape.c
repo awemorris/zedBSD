@@ -23,6 +23,7 @@
  */
 
 #include "text/emoji.h"
+#include "text/grapheme.h"
 #include "text/text.h"
 
 #include <string.h>
@@ -156,13 +157,35 @@ shape_emoji_begin(
 	size_t used)
 {
 	size_t units;
+	uint16_t next;
 	int kind;
 	int presented;
 	int selected;
 	int draws;
+	int again;
+
+	/*
+	 * A picture inside a joined sequence already read (one whose pictures the
+	 * face does not draw) starts the rest of that sequence, which is not read
+	 * again: a long run of joiners would be read once for every picture of it.
+	 * A text selector or a tag after it makes a sequence of its own.
+	 */
+	next = walk->text[walk->position + used];
+	again = 0;
+	if (walk->position < walk->emoji_scanned && next != 0xfe0eU && next != 0xdb40U)
+		again = text_grapheme_pictographic(code_point);
 
 	/* The sequence the character starts, if any. */
-	kind = text_emoji_sequence(walk->text, walk->end, walk->position, &units);
+	if (again) {
+		units = walk->emoji_scanned - walk->position;
+		kind = TEXT_EMOJI_NONE;
+		if (units > used)
+			kind = TEXT_EMOJI_PICTURE;
+	} else {
+		kind = text_emoji_sequence(walk->text, walk->end, walk->position, &units);
+		if (kind == TEXT_EMOJI_PICTURE)
+			walk->emoji_scanned = walk->position + units;
+	}
 	if (kind == TEXT_EMOJI_NONE)
 		return 0;
 

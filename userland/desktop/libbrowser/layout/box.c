@@ -3415,7 +3415,6 @@ box_first_letter_in(
 	size_t start;
 	size_t end;
 	size_t length;
-	uint16_t unit;
 	int error;
 
 	if (depth > 16)
@@ -3456,10 +3455,8 @@ box_first_letter_in(
 		end = start;
 		while (end < length && box_letter_punctuation(child->text[end]) && end + 1U < length)
 			end++;
-		unit = child->text[end];
-		end++;
-		if (unit >= 0xd800 && unit < 0xdc00 && end < length)
-			end++;
+		/* The letter is its whole cluster, so that a flag, an emoji sequence or a letter's marks are not cut. */
+		end = text_cluster_end(child->text, length, end);
 		while (end < length && box_letter_punctuation(child->text[end]) &&
 		    (child->text[end] == '"' || child->text[end] == '\'' || child->text[end] == ')' || child->text[end] == ']' ||
 		    child->text[end] == 0x00bb || child->text[end] == 0x2019 || child->text[end] == 0x201d || child->text[end] == 0x203a))

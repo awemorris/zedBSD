@@ -635,6 +635,8 @@ struct text_shape_walk {
 	size_t emoji_start;
 	size_t emoji_end;
 	int emoji_kind;
+	/* Where the last joined sequence read ends, drawn as pictures or not (0 before the first one). */
+	size_t emoji_scanned;
 	/* Whether emoji sequences are not looked for (TEXT_SHAPE_NO_EMOJI). */
 	int no_emoji;
 };
