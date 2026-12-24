@@ -70,19 +70,19 @@ main(void)
 
 	status = regcomp(&compiled, "a(b|c)*d", REG_EXTENDED);
 	CHECK(status == 0);
-	CHECK(compiled.__opaque != NULL);
+	CHECK(compiled.__compiled != NULL);
 
 	/* regfree empties the structure, and a second regfree is harmless. */
 	regfree(&compiled);
-	CHECK(compiled.__opaque == NULL);
+	CHECK(compiled.__compiled == NULL);
 	regfree(&compiled);
-	CHECK(compiled.__opaque == NULL);
+	CHECK(compiled.__compiled == NULL);
 
 	/* A pattern that does not compile leaves nothing to free either. */
 	status = regcomp(&compiled, "a(", REG_EXTENDED);
 	CHECK(status != 0);
 	regfree(&compiled);
-	CHECK(compiled.__opaque == NULL);
+	CHECK(compiled.__compiled == NULL);
 
 	if (failures != 0) {
 		printf("libc-regfree-host-test: %d checks failed\n", failures);

@@ -22,11 +22,12 @@ extern "C" {
 typedef ptrdiff_t regoff_t;
 
 typedef struct re_pattern_buffer {
+	/* The number of parenthesized subexpressions. */
 	size_t re_nsub;
-	void *__opaque;
-	void *__padding[4];
-	size_t __nsub2;
-	char __padding2;
+	/* What regcomp made of the pattern; NULL when the structure holds nothing. */
+	void *__compiled;
+	/* Not used; keeps the size of the structure. */
+	void *__reserved[6];
 } regex_t;
 
 typedef struct {

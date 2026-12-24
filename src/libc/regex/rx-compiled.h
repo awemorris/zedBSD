@@ -6,7 +6,7 @@
  */
 
 /*
- * What regcomp makes and regexec reads; regex_t's __opaque points to it.
+ * What regcomp makes and regexec reads; regex_t's __compiled points to it.
  */
 
 #ifndef SRC_LIBC_REGEX_RX_COMPILED_H

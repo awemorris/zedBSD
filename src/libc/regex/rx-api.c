@@ -96,8 +96,7 @@ regcomp(
 
 	/* Empties the caller's structure first, which is what a failure leaves. */
 	regex->re_nsub = 0;
-	regex->__opaque = NULL;
-	regex->__nsub2 = 0;
+	regex->__compiled = NULL;
 
 	/* Allocates what the expression compiles into. */
 	compiled = (struct zed_rx_compiled *)calloc(1, sizeof *compiled);
@@ -117,7 +116,7 @@ regcomp(
 	}
 
 	/* Hands the compiled expression and its number of subexpressions to the caller. */
-	regex->__opaque = compiled;
+	regex->__compiled = compiled;
 	regex->re_nsub = compiled->tree.group_count;
 
 	/* Succeeded: the pattern is compiled. */
@@ -145,7 +144,7 @@ regexec(
 	int status;
 
 	/* Refuses an expression that holds nothing. */
-	compiled = (const struct zed_rx_compiled *)regex->__opaque;
+	compiled = (const struct zed_rx_compiled *)regex->__compiled;
 	if (compiled == NULL)
 		return REG_BADPAT;
 
@@ -182,13 +181,13 @@ regfree(
 	struct zed_rx_compiled *compiled;
 
 	/* An expression that holds nothing has nothing to give back. */
-	compiled = (struct zed_rx_compiled *)regex->__opaque;
+	compiled = (struct zed_rx_compiled *)regex->__compiled;
 	if (compiled == NULL)
 		return;
 
 	/* Frees the compiled expression and leaves the structure empty. */
 	compiled_destroy(compiled);
-	regex->__opaque = NULL;
+	regex->__compiled = NULL;
 }
 
 /* Parses a pattern into the tree and makes its programs; what was made stays in compiled. */
