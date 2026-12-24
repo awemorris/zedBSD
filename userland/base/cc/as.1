@@ -1013,9 +1013,10 @@ are accepted as well.
 .PP
 A mnemonic is read in any case.
 Registers, shifts, extensions, condition codes, barrier options,
-.B msl
-and the prefetch operations are read in lower case or all in upper case,
-not mixed, and the operations of
+.BR msl ,
+the prefetch operations and the operations of
+.B bti
+are read in lower case or all in upper case, not mixed, and the operations of
 .BR dc ,
 .BR ic ,
 .B tlbi
@@ -1028,17 +1029,33 @@ An upper case word is a symbol instead where a label stands, where
 and
 .B prfm
 take the literal they read, and before an operator, as in
-.BR X2+1 ;
-a shift, extension, condition code, barrier option or
-.B MSL
-is also a symbol when
+.BR X2+1 .
+The name of a register is the register even when
 .BR .set ,
 .B .equ
 or
 .B =
-has defined its name, while a register stays the register.
+has defined it.
+Where a condition code or a barrier option stands, its name is that keyword
+whether or not it is so defined; elsewhere an upper case one is a symbol once
+defined.
+A shift, extension or
+.B msl
+word without its
+.B #
+amount, and a name defined that way, is a symbol only where a number alone is
+taken, as by
+.BR svc ,
+.BR brk ,
+.BR hint ,
+.B clrex
+and the bit number of
+.BR tbz .
+Elsewhere it is refused, after a base register inside brackets too, as LLVM
+reads the keyword there and GNU as reads the symbol; write
+.B #
+in front of the name to use its value.
 The operations of
-.BR bti ,
 .B psb
 and
 .B tsb

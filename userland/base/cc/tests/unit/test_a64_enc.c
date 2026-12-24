@@ -5267,7 +5267,25 @@ test_a64_enc_upper_case(void)
 		{ "add x0, x1, #1, LSL #12", "add x0, x1, #1, lsl #12" },
 		{ "mov x0, XZR", "mov x0, xzr" },
 		{ "ldr x0, [SP]", "ldr x0, [sp]" },
-		{ "cset w0, EQ", "cset w0, eq" }
+		{ "cset w0, EQ", "cset w0, eq" },
+		{ "BTI C", "bti c" },
+		{ "bti J", "bti j" },
+		{ "bti JC", "bti jc" }
+	};
+	static const char *const refused[] = {
+		/* A shift, an extension or msl without its amount, where LLVM reads the keyword and GNU the .set symbol. */
+		".set LSL, 5\n\tmov x0, LSL", ".set UXTW, 3\n\tmov x0, UXTW", ".set LSL, 5\n\tadd x0, x1, LSL", ".set UXTB, 5\n\tadd x0, x1, UXTB",
+		".set UXTB, 5\n\tcmp x0, UXTB", ".set LSL, 5\n\tmov x0, LSL+1", ".set UXTB, 5\n\tmov x0, UXTB+1", ".set UXTB, 5\n\tadd x0, x1, w2, UXTB+1",
+		".set LSL, 5\n\tadd x0, x1, x2, LSL+3", ".set LSL, 5\n\tlsl x0, x1, LSL", ".set UXTB, 5\n\tccmp x0, x1, UXTB, ne", ".set MSL, 3\n\tmov x0, MSL",
+		".set msl, 3\n\tmov x0, msl", ".set msl, 3\n\tadd x0, x1, msl", ".set msl, 3\n\tmovz x0, msl+1", ".set msl, 3\n\tfmov d0, msl",
+		".set LSL, 8\n\tldr x0, [x1, LSL]", ".set lsl, 8\n\tldr x0, [x1, lsl]", ".set UXTB, 8\n\tldr x0, [x1, UXTB]!", ".set msl, 8\n\tldp x0, x1, [sp, msl]",
+		".set uxtb, 8\n\tldr x0, [x1, uxtb+0]", ".set LSL, 1\n\tdmb LSL", ".set UXTB, 1\n\tisb UXTB", ".set msl, 1\n\tdsb msl",
+
+		/* A barrier name where the barrier stands is that keyword, which no operator and no isb takes. */
+		".set ISH, 5\n\tdmb ISH+1", ".set ISH, 5\n\tisb ISH", ".set EQ, 1\n\tcsel x0, x1, x2, EQ+0",
+
+		/* bti takes its names in lower or all upper case. */
+		"bti Jc", "bti jC"
 	};
 	struct zc_obj upper;
 	struct zc_obj lower;
@@ -5323,8 +5341,44 @@ test_a64_enc_upper_case(void)
 	check_assembled_word(".set X2, 8\n\tadd x0, x0, #X2", 0x91002000U);
 	check_assembled_word(".set EQ, 5\n\tmov x0, EQ", 0xD28000A0U);
 	check_assembled_word(".set SY, 1\n\tmov x0, SY", 0xD2800020U);
-	check_assembled_word(".set LSL, 5\n\tmov x0, LSL", 0xD28000A0U);
-	check_assembled_word(".set UXTW, 3\n\tmov x0, UXTW", 0xD2800060U);
+
+	/* Where the keyword stands, .set of its name changes nothing: conditions, barrier options and msl. */
+	check_assembled_word(".set EQ, 1\n\tcsel x0, x1, x2, EQ", 0x9A820020U);
+	check_assembled_word(".set eq, 1\n\tcsel x0, x1, x2, eq", 0x9A820020U);
+	check_assembled_word(".set EQ, 1\n\tcset w0, EQ", 0x1A9F17E0U);
+	check_assembled_word(".set EQ, 5\n\tccmp x0, x1, #0, EQ", 0xFA410000U);
+	check_assembled_word(".set ISH, 5\n\tdmb ISH", 0xD5033BBFU);
+	check_assembled_word(".equ ISH, 5\n\tdsb ISH", 0xD5033B9FU);
+	check_assembled_word("ISH = 5\n\tdmb ISH", 0xD5033BBFU);
+	check_assembled_word(".set ish, 5\n\tdmb ish", 0xD5033BBFU);
+	check_assembled_word(".set SY, 0\n\tisb SY", 0xD5033FDFU);
+	check_assembled_word(".set SY, 0\n\tdmb SY", 0xD5033FBFU);
+	check_assembled_word(".set OSH, 0\n\tdmb OSH", 0xD50333BFU);
+	check_assembled_word(".set MSL, 3\n\tmovi v0.4s, #1, MSL #8", 0x4F00C420U);
+	check_assembled_word(".set msl, 3\n\tmovi v0.4s, #1, msl #8", 0x4F00C420U);
+	check_assembled_word(".set C, 5\n\tbti C", 0xD503245FU);
+
+	/* So it is for a shift or an extension with its amount, and for an extension after its register. */
+	check_assembled_word(".set LSL, 5\n\tadd x0, x1, x2, LSL #3", 0x8B020C20U);
+	check_assembled_word(".set LSL, 5\n\tadd x0, x1, x2, LSL 3", 0x8B020C20U);
+	check_assembled_word(".set LSL, 5\n\tadd x0, x1, #1, LSL #12", 0x91400420U);
+	check_assembled_word(".set LSL, 5\n\tmovz x0, #1, LSL #16", 0xD2A00020U);
+	check_assembled_word(".set UXTB, 5\n\tadd x0, x1, w2, UXTB", 0x8B220020U);
+	check_assembled_word(".set UXTB, 5\n\tcmp x0, w1, UXTB", 0xEB21001FU);
+	check_assembled_word(".set SXTW, 5\n\tadd x0, x1, w2, SXTW #2", 0x8B22C820U);
+
+	/* Where a number alone is taken, and after a bracket or '#', the words are symbols. */
+	check_assembled_word(".set LSL, 5\n\tsvc LSL", 0xD40000A1U);
+	check_assembled_word(".set UXTB, 1\n\thint UXTB", 0xD503203FU);
+	check_assembled_word(".set msl, 8\n\tudf msl", 0x00000008U);
+	check_assembled_word(".set LSL, 8\n\tldr x0, [x1], LSL", 0xF8408420U);
+	check_assembled_word(".set LSL, 8\n\tldr x0, [x1, #LSL]", 0xF9400420U);
+	check_assembled_word(".set EQ, 8\n\tldr x0, [x1, EQ]", 0xF9400420U);
+
+	for (index = 0;
+	     index < sizeof(refused) / sizeof(refused[0]);
+	     index++)
+		check_rejected(refused[index]);
 }
 
 /*

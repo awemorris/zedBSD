@@ -625,7 +625,7 @@ a64_vec_parse_operand(
 		different = strncmp(token.text, "msl", 3);
 		if (different != 0) {
 			upper = strncmp(token.text, "MSL", 3);
-			if (upper == 0 && a64_upper_amount_word(ctx, lex, &token))
+			if (upper == 0 && a64_amount_follows(lex, &token))
 				different = 0;
 		}
 	}
