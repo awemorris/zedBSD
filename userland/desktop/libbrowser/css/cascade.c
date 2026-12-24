@@ -5949,6 +5949,7 @@ cascade_compute(
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
+		style->user_select = parent->user_select;
 		style->image_rendering = parent->image_rendering;
 		style->color_scheme = parent->color_scheme;
 		style->orphans = parent->orphans;
@@ -19599,6 +19600,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
+		    property == CSS_PROP_USER_SELECT ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
 		    property == CSS_PROP_COLOR_SCHEME ||
 		    property == CSS_PROP_ORPHANS ||
@@ -20241,6 +20243,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = value->keyword;
+		break;
+	case CSS_PROP_USER_SELECT:
+		style->user_select = value->keyword;
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = value->keyword;
@@ -21470,6 +21475,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = parent->pointer_events;
+		break;
+	case CSS_PROP_USER_SELECT:
+		style->user_select = parent->user_select;
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = parent->image_rendering;
