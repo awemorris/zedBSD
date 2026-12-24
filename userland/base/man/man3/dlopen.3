@@ -206,6 +206,14 @@ An address that
 .B dlsym
 returned does not keep its object.
 Objects that use one another and that nothing else uses are unloaded together.
+An object in which a thread has registered the destructor of a C++
+.B thread_local
+object stays loaded while that thread has not run it.
+.B dlclose
+returns 0, and the object is unloaded after the last such destructor has
+returned, by the thread that ran it.
+An object opened again before that is the same one, and its constructors do not
+run again.
 .PP
 Unloading runs the destructors of the unused objects, the one initialized last
 first, and unmaps them once all of them have ended.

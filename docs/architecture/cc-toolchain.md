@@ -367,6 +367,12 @@ reach an object, not by counting references:
   reaches it through what each names (`DT_NEEDED`) and what its references are
   bound to. A lookup with `dlsym()` and the global scope keep nothing, so a
   cycle that nothing outside it uses goes as a whole.
+- A thread-local object of a library that has a destructor still to run keeps
+  the library mapped too. The C library asks the loader for a hold on it when
+  the destructor is registered (`__cxa_thread_atexit_impl`) and gives it back
+  after the destructor has returned, so the thread that ran the last one unloads
+  the library. A library that is never unloaded needs no hold. In the child of a
+  `fork()`, what another thread registered stays held.
 - The destructors of the unused objects run one at a time, the one initialized
   last first, without the loader lock; what is used is found again after each,
   and nothing is unmapped until all of them have ended. One thread does this at
