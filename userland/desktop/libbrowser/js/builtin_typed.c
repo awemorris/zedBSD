@@ -3178,6 +3178,30 @@ atomics_index(
 	return 0;
 }
 
+/* RevalidateAtomicAccess: the element is still there after the conversions, which may have run script that detached or shrank the buffer. */
+static int
+atomics_revalidate(
+	struct vm_realm *realm,
+	const struct typed_view *view,
+	uint32_t index)
+{
+	uint32_t length;
+	int outside;
+
+	/* The buffer was detached, or ends before the view does. */
+	outside = typed_view_out_of_bounds(view);
+	if (outside)
+		return vm_throw_type_error(realm, "Cannot perform Atomics operation on a detached ArrayBuffer");
+
+	/* A view that follows its buffer's length may end before the element now. */
+	length = typed_view_length(view);
+	if (index >= length)
+		return vm_throw_range_error(realm, "Invalid atomic access index");
+
+	/* Succeeded: the element's bytes may be read and written until script runs again. */
+	return 0;
+}
+
 /* The bytes of an element as an unsigned integer of the element's size. */
 static uint64_t
 atomics_raw(
@@ -3255,10 +3279,9 @@ atomics_access(
 				return status;
 		}
 	}
-	if (typed_view_out_of_bounds(view))
-		return vm_throw_type_error(realm, "Cannot perform Atomics operation on a detached ArrayBuffer");
-	if (index >= typed_view_length(view))
-		return vm_throw_range_error(realm, "Invalid atomic access index");
+	status = atomics_revalidate(realm, view, index);
+	if (status != 0)
+		return status;
 
 	/* Atomics.store gives back the converted value itself. */
 	if (operation == ATOMICS_STORE) {
@@ -3344,6 +3367,13 @@ atomics_load(
 	status = atomics_index(realm, view, js_argument(args, count, 1), &index);
 	if (status != 0)
 		return status;
+
+	/* The index's conversion may have run script that detached or shrank the buffer. */
+	status = atomics_revalidate(realm, view, index);
+	if (status != 0)
+		return status;
+
+	/* The element's value (a BigInt's is a new cell). */
 	return typed_load(realm->heap, view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type], (int)view->type, result);
 }
 
