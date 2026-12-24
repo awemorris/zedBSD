@@ -49,10 +49,10 @@ static const struct h264sw_dsp dsp_neon = {
 	h264sw_neon_bipred,		/* bipred */
 	NULL,				/* residual4x4 */
 	NULL,				/* residual8x8 */
-	h264sw_deblock_luma_across_c,	/* luma_edge_across */
-	h264sw_deblock_luma_down_c,	/* luma_edge_down */
-	h264sw_deblock_chroma_across_c,	/* chroma_edge_across */
-	h264sw_deblock_chroma_down_c	/* chroma_edge_down */
+	h264sw_neon_luma_edge_across,	/* luma_edge_across */
+	h264sw_neon_luma_edge_down,	/* luma_edge_down */
+	h264sw_neon_chroma_edge_across,	/* chroma_edge_across */
+	h264sw_neon_chroma_edge_down	/* chroma_edge_down */
 };
 #endif
 

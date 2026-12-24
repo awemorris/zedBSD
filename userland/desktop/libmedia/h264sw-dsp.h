@@ -39,9 +39,9 @@
  *   - The levels of residual4x4 and residual8x8 are in scan order, every
  *     value of the scale table is within -65535 to 65535, qp is 0 to 51,
  *     and a NULL coeffs means a block with only its DC (residual4x4 only).
- *   - An edge entry takes an edge at least one of whose lines can change
- *     (every field of the edge is filled); normal and strong are 1 exactly
- *     when a line has that mode.  q0 is the first q0 sample, and the
+ *   - An edge entry takes an edge with every field filled; normal and
+ *     strong are 1 exactly when a line has that mode, and an edge with no
+ *     such line changes nothing.  q0 is the first q0 sample, and the
  *     samples of every line of the edge are inside the plane: p3 to q3 for
  *     luma_edge_across, p2 to q2 (p3 to q3 when strong) for
  *     luma_edge_down, p1 to q1 of both planes for the chroma entries.  An
