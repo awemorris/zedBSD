@@ -26,8 +26,8 @@
  * rounded clip's corner is.
  *
  * The composition of layers (paint/layer.c) is compared the same way: each
- * cell a quad of a random mode, clip and place in the picture, with 0, 1, 2 or
- * 8 filter functions, drawn by the shader that loops over its functions
+ * cell a quad of a random mode, clip and place in the picture, with 0 to 8
+ * filter functions, drawn by the shader that loops over its functions
  * (tests/browser-paint-pack/old-composite.h) and by paint's.
  *
  *   PROGRAM [--skew | --dim]
@@ -87,7 +87,7 @@
 #define TEST_BLOCK_FLOATS	128U
 #define TEST_BLOCK_BYTES	(TEST_BLOCK_FLOATS * sizeof(float))
 #define TEST_COMPOSITE_FRAMES	4
-#define TEST_COUNTS		4
+#define TEST_COUNTS		9
 
 /* What the negative controls change in the packed items. */
 #define TEST_CHANGE_NONE	0
@@ -183,10 +183,7 @@ static long histogram[TEST_PASSES - 1][8];
 static long ways[TEST_WAYS];
 static long pieced;
 
-/* The numbers of filter functions a composed cell has in mode 1. */
-static const int function_counts[TEST_COUNTS] = {0, 1, 2, 8};
-
-/* The frame's push constants of each composed cell, and the cells drawn with each number of functions. */
+/* The frame's push constants of each composed cell, and the cells drawn with each number of functions (mode 1). */
 static float pushes[TEST_ITEMS][TEST_PUSH_FLOATS];
 static long counted[TEST_COUNTS];
 
@@ -1826,9 +1823,8 @@ random_cell(
 	mode = random_int(0, 3);
 	count = 0;
 	if (mode == 1) {
-		at = random_int(0, TEST_COUNTS - 1);
-		count = function_counts[at];
-		counted[at]++;
+		count = random_int(0, TEST_COUNTS - 1);
+		counted[count]++;
 	}
 	push[0] = TEST_SIDE;
 	push[1] = TEST_SIDE;
@@ -2185,7 +2181,7 @@ report(void)
 		if (difference > 1)
 			composed_beyond += composed_histogram[difference];
 	}
-	printf("\ncomposition cells by functions (0 1 2 8):");
+	printf("\ncomposition cells by functions (0 to 8):");
 	for (at = 0; at < TEST_COUNTS; at++) {
 		printf(" %ld", counted[at]);
 		if (counted[at] == 0)
