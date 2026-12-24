@@ -20,6 +20,7 @@
  */
 
 #include "paint/paint.h"
+#include "canvas/canvas-log.h"
 #include "vector/vec-rrect.h"
 
 #include <errno.h>
@@ -3328,6 +3329,7 @@ software_image(
 	const struct paint_clip *clip)
 {
 	const struct img_bitmap *image;
+	struct img_bitmap shown;
 	const struct software_texel_axis *place;
 	struct software_texel_axis *columns;
 	struct software_texel_axis across;
@@ -3358,6 +3360,7 @@ software_image(
 	int first_y;
 	int last_y;
 	int direct;
+	int error;
 	int run_from;
 	int run_to;
 	int u;
@@ -3365,10 +3368,16 @@ software_image(
 	int x;
 	int y;
 
-	/* The stand-in of a video has no pixels to draw. */
+	/* The stand-in of a video has no pixels to draw; a canvas's record or frame is drawn into pixels first (one that cannot be draws nothing). */
 	image = item->image;
-	if (image->pixels == NULL)
+	if (!img_bitmap_drawn(image))
 		return;
+	if (image->record != NULL || image->drawn != NULL) {
+		error = canvas_shown(image, &shown);
+		if (error != 0)
+			return;
+		image = &shown;
+	}
 	fade = item->color >> 24;
 
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */

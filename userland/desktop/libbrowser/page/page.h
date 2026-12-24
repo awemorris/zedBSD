@@ -202,6 +202,16 @@ struct page_scan {
 	struct wb_vector rules;
 };
 
+/* How a page's canvases draw (BROWSER_CANVAS, read once for the process). */
+enum page_canvas_mode {
+	/* As the program decides: today their own pixels. */
+	PAGE_CANVAS_AUTO,
+	/* Into their own pixels. */
+	PAGE_CANVAS_CPU,
+	/* A record of the drawing in place of pixels, where it may. */
+	PAGE_CANVAS_RECORD
+};
+
 /* How the cache of style and layout works (BROWSER_LAYOUT_CACHE, read once for the process). */
 enum page_cache_mode {
 	/* Style and layout are made again whole after every change, as they always were. */
@@ -1269,6 +1279,8 @@ struct page_pointer {
 
 /* Pages (page.c). */
 enum page_cache_mode page_cache_mode(void);
+enum page_canvas_mode page_canvas_mode(void);
+void page_set_canvas_record(struct page *page, const unsigned *edge);
 enum page_parallel_mode page_parallel_mode(void);
 enum page_parallel_order page_parallel_order(uint64_t *seed);
 int page_parallel_deep(void);
