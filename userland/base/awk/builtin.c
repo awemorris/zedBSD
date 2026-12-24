@@ -548,11 +548,11 @@ builtin_substr(
 	struct value string;
 	double start_number;
 	double length_number;
-	size_t total;
 	size_t start;
 	size_t length;
 	size_t first;
 	size_t end;
+	size_t passed;
 	int bytes;
 
 	/* The string and where to start. */
@@ -563,25 +563,23 @@ builtin_substr(
 	if (!(start_number >= 1))
 		start_number = 1;
 
-	/* How many characters the string has. */
-	bytes = text_is_bytes(string.text, string.length);
-	total = string.length;
-	if (!bytes)
-		total = text_count(string.text, string.length);
-
-	/* How many characters: the rest when no length is given. */
-	length = total;
+	/*
+	 * How many characters: the rest when no length is given.  A string has
+	 * no more characters than bytes, so its length in bytes bounds them
+	 * without counting, and the range below stops at the end of the string.
+	 */
+	length = string.length;
 	if (call->arguments->next->next != NULL) {
 		length_number = number_argument(call->arguments->next->next);
 		length_number = trunc(length_number);
 		if (!(length_number >= 1))
 			length_number = 0;
-		if (length_number < (double)total)
+		if (length_number < (double)string.length)
 			length = (size_t)length_number;
 	}
 
 	/* Nothing past the end. */
-	if (start_number > (double)total) {
+	if (start_number > (double)string.length) {
 		value_set_text(value, "", 0);
 		value_free(&string);
 		return;
@@ -589,13 +587,18 @@ builtin_substr(
 
 	/* The index of the first character, from 0. */
 	start = (size_t)start_number - 1U;
-	if (length > total - start)
-		length = total - start;
+	if (length > string.length - start)
+		length = string.length - start;
 
-	/* The same range in bytes. */
+	/* The same range in bytes, when a character can be more than one. */
+	bytes = text_is_bytes(string.text, string.length);
 	if (!bytes) {
-		first = text_offset(string.text, string.length, start);
-		end = first + text_offset(string.text + first, string.length - first, length);
+		first = 0;
+		for (passed = 0; passed < start && first < string.length; passed++)
+			first = text_next(string.text, string.length, first);
+		end = first;
+		for (passed = 0; passed < length && end < string.length; passed++)
+			end = text_next(string.text, string.length, end);
 		start = first;
 		length = end - first;
 	}

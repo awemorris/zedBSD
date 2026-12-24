@@ -79,6 +79,12 @@ mutate A16 io.c 's/clearerr\(stdin\);/;/'
 mutate A17 text.c 's/if \(seen >= 0x80U\)/if (seen > 0xffU)/'
 # A18: the locale is taken to have one byte to a character.
 mutate A18 main.c 's/awk\.multibyte = 1;/awk.multibyte = 0;/'
+# A19: substr starts one character early.
+mutate A19 builtin.c 's/passed < start && first < string\.length/passed + 1U < start && first < string.length/'
+# A20: substr takes one character too many.
+mutate A20 builtin.c 's/passed < length && end < string\.length/passed <= length && end < string.length/'
+# A21: substr steps past the end of the string.
+mutate A21 builtin.c 's/passed < length && end < string\.length/passed < length/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0
