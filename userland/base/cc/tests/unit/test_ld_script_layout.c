@@ -58,6 +58,7 @@ static int finish(struct fixture *fixture, enum stage last);
 static void diag_text(struct fixture *fixture, char *text, size_t size);
 static int said(struct fixture *fixture, const char *needle);
 static struct zc_obj *new_object(const struct zc_target *target);
+static struct zc_obj *comdat_object(const char *signature);
 static void free_objects(struct zc_obj **objects, size_t count);
 static uint32_t add_section(struct zc_obj *object, const char *name, uint32_t type, uint64_t flags, uint64_t align, uint64_t size, unsigned seed);
 static uint32_t add_code(struct zc_obj *object, const char *name);
@@ -72,6 +73,7 @@ static void refer(struct zc_obj *object, uint32_t section, uint64_t offset, uint
 static void outputs_text(const struct fixture *fixture, char *text);
 static void statements_text(const struct fixture *fixture, char *text);
 static void members_text(const struct fixture *fixture, const char *name, char *text);
+static void check_table_gone(const struct fixture *fixture);
 static const struct lk_output_section *output_named(const struct fixture *fixture, const char *name);
 static void check_output(const struct fixture *fixture, const char *name, uint32_t type, uint64_t flags, enum lk_section_rank rank, size_t members);
 static void check_orders(const char *script, struct zc_obj *object, const char *statements);
@@ -81,6 +83,9 @@ static void test_first_match(void);
 static void test_file_patterns(void);
 static void test_linker_file(void);
 static void test_orphans(void);
+static void test_orphan_kinds(void);
+static void test_output_flags(void);
+static void test_group(void);
 static void test_orphan_got(void);
 static void test_same_name(void);
 static void test_empty_sections(void);
@@ -91,6 +96,8 @@ static void test_archive(void);
 static void test_entry(void);
 static void test_got_size(void);
 static void test_got_unneeded(void);
+static void test_got_named(void);
+static void test_got_absolute(void);
 static void test_got_refused(void);
 static void test_bounds(void);
 static void test_refused_sections(void);
@@ -117,6 +124,9 @@ main(
 	test_file_patterns();
 	test_linker_file();
 	test_orphans();
+	test_orphan_kinds();
+	test_output_flags();
+	test_group();
 	test_orphan_got();
 	test_same_name();
 	test_empty_sections();
@@ -127,6 +137,8 @@ main(
 	test_entry();
 	test_got_size();
 	test_got_unneeded();
+	test_got_named();
+	test_got_absolute();
 	test_got_refused();
 	test_bounds();
 	test_refused_sections();
@@ -309,6 +321,35 @@ new_object(
 	/* The object. */
 	object = zc_xmalloc(sizeof(*object));
 	zc_obj_init(object, target);
+
+	/* Succeeded: the object. */
+	return object;
+}
+
+/* Makes an object with a COMDAT group of one code section ".text.f" whose signature is the global function signature. */
+static struct zc_obj *
+comdat_object(
+	const char *signature)
+{
+	struct zc_obj *object;
+	struct zc_obj_section *group;
+	uint32_t member_index;
+	uint32_t group_index;
+	uint32_t symbol_index;
+
+	/* The member section, flagged as a group member, with the signature symbol in it. */
+	object = new_object(&zc_target_x86_64);
+	member_index = add_section(object, ".text.f", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR | ZC_SHF_GROUP, 16, 1, 0xc3);
+	symbol_index = zc_obj_add_symbol(object, signature, ZC_STB_GLOBAL, ZC_STT_FUNC, member_index, 0, 1);
+
+	/* The group: the COMDAT flag word, then the member's section number; info names the signature symbol. */
+	group_index = zc_obj_add_section(object, ".group", ZC_SHT_GROUP, 0, 4, 4);
+	group = zc_obj_section_at(object, group_index);
+	zc_buf_put_le(&group->data, ZC_GRP_COMDAT, 4);
+	zc_buf_put_le(&group->data, member_index, 4);
+	group->size = group->data.length;
+	group->info = symbol_index;
+	zc_obj_section_at(object, member_index)->group = group_index;
 
 	/* Succeeded: the object. */
 	return object;
@@ -566,6 +607,39 @@ members_text(
 		strcat(text, input->section->name);
 		strcat(text, ")");
 	}
+}
+
+/* Checks that no input description holds the linker's table section. */
+static void
+check_table_gone(
+	const struct fixture *fixture)
+{
+	const struct lk_statement *section;
+	const struct lk_statement *statement;
+	const struct lk_input_section *input;
+	size_t index;
+	size_t other;
+	size_t member;
+	unsigned long held;
+
+	/* Every member of every input description of every output section. */
+	held = 0;
+	for (index = 0; index < fixture->ctx.script->statements.count; index++) {
+		section = *(struct lk_statement **)zc_vec_at(&fixture->ctx.script->statements, index);
+		if (section->kind != LK_STATEMENT_OUTPUT && section->kind != LK_STATEMENT_ORPHAN)
+			continue;
+		for (other = 0; other < section->output->statements.count; other++) {
+			statement = *(struct lk_statement **)zc_vec_at(&section->output->statements, other);
+			if (statement->kind != LK_STATEMENT_INPUT)
+				continue;
+			for (member = 0; member < statement->members.count; member++) {
+				input = *(struct lk_input_section **)zc_vec_at(&statement->members, member);
+				if (input == fixture->ctx.script_got)
+					held++;
+			}
+		}
+	}
+	CHECK_U64(held, 0);
 }
 
 /* Returns the output section of a name, or NULL. */
@@ -881,6 +955,105 @@ test_orphans(
 	check_orders("SECTIONS { . = 0x1000; x = .; }\n", object, ".,x,.text,.got,.data");
 	objects[0] = object;
 	free_objects(objects, 1);
+}
+
+/* An orphan follows the nearest kind the script has, and a section without members is of no kind. */
+static void
+test_orphan_kinds(
+	void)
+{
+	struct zc_obj *objects[1];
+
+	/* Code with no code to follow goes after the read-only data. */
+	objects[0] = new_object(&zc_target_x86_64);
+	add_readonly(objects[0], ".rodata");
+	add_data(objects[0], ".data");
+	add_code(objects[0], ".tx");
+	check_orders("SECTIONS { .rodata : { *(.rodata) } .data : { *(.data) *(.got) } }\n", objects[0], ".rodata,.tx,.data");
+	free_objects(objects, 1);
+
+	/* Writable data with none to follow goes after a table by name, else after the code. */
+	objects[0] = new_object(&zc_target_x86_64);
+	add_code(objects[0], ".text");
+	add_bss(objects[0], ".bss");
+	add_data(objects[0], ".rw");
+	check_orders("SECTIONS { .text : { *(.text) *(.got) } .bss : { *(.bss) } }\n", objects[0], ".text,.rw,.bss");
+	check_orders("SECTIONS { .text : { *(.text) } .got : { *(.got) } .bss : { *(.bss) } }\n", objects[0], ".text,.got,.rw,.bss");
+	free_objects(objects, 1);
+
+	/* The read-only data is followed before the code is. */
+	objects[0] = new_object(&zc_target_x86_64);
+	add_code(objects[0], ".text");
+	add_readonly(objects[0], ".rodata");
+	add_bss(objects[0], ".bss");
+	add_data(objects[0], ".rw");
+	check_orders("SECTIONS { .text : { *(.text) *(.got) } .rodata : { *(.rodata) } .bss : { *(.bss) } }\n", objects[0], ".text,.rodata,.rw,.bss");
+	free_objects(objects, 1);
+
+	/* Zero-filled data goes after the writable data, else after whatever the script has, down to the code. */
+	objects[0] = new_object(&zc_target_x86_64);
+	add_code(objects[0], ".text");
+	add_data(objects[0], ".data");
+	add_bss(objects[0], ".nb");
+	check_orders("SECTIONS { .data : { *(.data) *(.got) } .text : { *(.text) } }\n", objects[0], ".data,.nb,.text");
+	free_objects(objects, 1);
+	objects[0] = new_object(&zc_target_x86_64);
+	add_code(objects[0], ".text");
+	add_bss(objects[0], ".nb");
+	check_orders("SECTIONS { .text : { *(.text) *(.got) } . = 0x9000; }\n", objects[0], ".text,.nb,.");
+	free_objects(objects, 1);
+
+	/* A section of the script without members does not draw the orphans to it. */
+	objects[0] = new_object(&zc_target_x86_64);
+	add_data(objects[0], ".data");
+	add_data(objects[0], ".rw");
+	add_code(objects[0], ".text");
+	check_orders("SECTIONS { .data : { *(.data) } .text : { *(.text) *(.got) } .e : { . += 8; } }\n", objects[0], ".data,.rw,.text,.e");
+	free_objects(objects, 1);
+}
+
+/* The output's flags say only how its memory is used. */
+static void
+test_output_flags(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	int status;
+
+	/* A string section, which may be merged, and an ordinary one. */
+	objects[0] = new_object(&zc_target_x86_64);
+	add_section(objects[0], ".rodata.str1.1", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_MERGE | ZC_SHF_STRINGS, 1, 4, 1);
+	add_readonly(objects[0], ".rodata");
+	start(&fixture, "SECTIONS { .rodata : { *(.rodata*) } }\n");
+	status = run(&fixture, objects, NULL, 1, STAGE_ASSIGN);
+	CHECK_I64(status, 0);
+	check_output(&fixture, ".rodata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, LK_RANK_RODATA, 2);
+	stop(&fixture);
+	free_objects(objects, 1);
+}
+
+/* A COMDAT group's second copy is not placed, and the group flag stays with the input. */
+static void
+test_group(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[2];
+	char text[256];
+	int status;
+
+	/* Two objects with the same group. */
+	objects[0] = comdat_object("f");
+	objects[1] = comdat_object("f");
+	start(&fixture, "SECTIONS { .text : { *(.text*) } }\n");
+	status = run(&fixture, objects, NULL, 2, STAGE_ASSIGN);
+	CHECK_I64(status, 0);
+	members_text(&fixture, ".text", text);
+	CHECK_STR(text, "a.o(.text.f)");
+	check_output(&fixture, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, LK_RANK_TEXT, 1);
+	stop(&fixture);
+	free_objects(objects, 2);
 }
 
 /* The global offset table's orphan goes after the read-only data, or after the data when the script has PHDRS. */
@@ -1390,6 +1563,7 @@ test_got_unneeded(
 	add_code(objects[0], ".text");
 	add_readonly(objects[0], ".rodata");
 	add_data(objects[0], ".data");
+	add_bss(objects[0], ".bss");
 	start(&fixture, "SECTIONS { .text : { *(.text) } .data : { *(.data*) *(.got*) } }\n");
 	status = run(&fixture, objects, NULL, 1, STAGE_GOT);
 	CHECK_I64(status, 0);
@@ -1405,6 +1579,81 @@ test_got_unneeded(
 	CHECK_I64(status, 0);
 	check_output(&fixture, ".got", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, LK_RANK_GOT, 0);
 	CHECK_U64(output_named(&fixture, ".got")->align, 1);
+	check_table_gone(&fixture);
+	stop(&fixture);
+
+	/* A read-only section that had it is read-only again. */
+	start(&fixture, "SECTIONS { .text : { *(.text) } .rodata : { *(.rodata) *(.got) } .data : { *(.data) } }\n");
+	status = run(&fixture, objects, NULL, 1, STAGE_GOT);
+	CHECK_I64(status, 0);
+	check_output(&fixture, ".rodata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, LK_RANK_RODATA, 1);
+	check_table_gone(&fixture);
+	stop(&fixture);
+
+	/* A zero-filled one is zero-filled again. */
+	start(&fixture, "SECTIONS { .text : { *(.text) } .b : { *(.bss) *(.got) } }\n");
+	status = run(&fixture, objects, NULL, 1, STAGE_GOT);
+	CHECK_I64(status, 0);
+	check_output(&fixture, ".b", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, LK_RANK_BSS, 1);
+	check_table_gone(&fixture);
+	stop(&fixture);
+	free_objects(objects, 1);
+}
+
+/* Naming the table keeps it, even without a slot. */
+static void
+test_got_named(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	char text[256];
+	int status;
+
+	/* Only the name of the table's start. */
+	objects[0] = new_object(&zc_target_x86_64);
+	add_code(objects[0], ".text");
+	add_data(objects[0], ".data");
+	add_reference(objects[0], "_GLOBAL_OFFSET_TABLE_", ZC_STB_GLOBAL);
+	start(&fixture, "SECTIONS { .text : { *(.text) } .data : { *(.data*) *(.got*) } }\n");
+	status = run(&fixture, objects, NULL, 1, STAGE_GOT);
+	CHECK_I64(status, 0);
+	CHECK(fixture.ctx.script_got->output != NULL);
+	CHECK_U64(fixture.ctx.script_got->section->size, 0);
+	CHECK_U64(fixture.ctx.script_got->section->align, 8);
+	members_text(&fixture, ".data", text);
+	CHECK_STR(text, "a.o(.data),<common>(.got)");
+	CHECK_U64(output_named(&fixture, ".data")->align, 8);
+	stop(&fixture);
+	free_objects(objects, 1);
+}
+
+/* A load of an absolute value keeps its slot, as the script may put the code out of reach of it. */
+static void
+test_got_absolute(
+	void)
+{
+	static const unsigned char code[] = { 0x48, 0x8b, 0x05, 0, 0, 0, 0 };
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	struct zc_obj_section *section;
+	uint32_t text_index;
+	uint32_t symbol;
+	int status;
+
+	/* One load of an absolute symbol of the object. */
+	objects[0] = new_object(&zc_target_x86_64);
+	text_index = zc_obj_add_section(objects[0], ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 0);
+	section = zc_obj_section_at(objects[0], text_index);
+	zc_buf_append(&section->data, code, sizeof(code));
+	section->size = sizeof(code);
+	symbol = add_global(objects[0], "absolute", ZC_STT_NOTYPE, ZC_OBJ_ABS, 0x200000);
+	refer(objects[0], text_index, 3, ZC_R_X86_64_REX_GOTPCRELX, symbol);
+	start(&fixture, "SECTIONS { .text : { *(.text) } }\n");
+	status = run(&fixture, objects, NULL, 1, STAGE_GOT);
+	CHECK_I64(status, 0);
+	CHECK_U64(fixture.ctx.got.count, 1);
+	CHECK_U64(fixture.ctx.script_got->section->size, 8);
 	stop(&fixture);
 	free_objects(objects, 1);
 }

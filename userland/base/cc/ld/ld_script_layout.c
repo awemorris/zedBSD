@@ -754,7 +754,9 @@ summarize(
 	/* NOLOAD keeps the section out of the file whatever its members are. */
 	if (output->noload != 0)
 		nobits = 1;
-	*flags = all_flags;
+
+	/* The output keeps only how its memory is used; what the flags say of an input's contents, as merging and grouping, does not carry over. */
+	*flags = all_flags & (ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_EXECINSTR);
 	*align = largest;
 	*type = ZC_SHT_PROGBITS;
 	if (nobits != 0)
@@ -1153,7 +1155,6 @@ remove_got(
 		(void)summarize(section->output, &type, &flags, &align, &rank);
 		output->type = type;
 		output->flags = flags;
-		output->align = align;
 		output->rank = rank;
 	}
 
