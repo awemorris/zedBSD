@@ -2600,7 +2600,32 @@ static const struct a64_reloc_vector reloc_vectors[] = {
 	{ "prfm pldl1keep, foo", 0xD8000000U, 273, 0, "foo", "PRFM (literal): 0xD8000000 | 0" },
 	{ "prfm #5, foo", 0xD8000005U, 273, 0, "foo", "PRFM (literal) of the operation 5" },
 	{ "b.nv foo", 0x5400000FU, 280, 0, "foo", "B.cond NV: 0x54000000 | 15" },
-	{ "bnv foo", 0x5400000FU, 280, 0, "foo", "the same without the dot" }
+	{ "bnv foo", 0x5400000FU, 280, 0, "foo", "the same without the dot" },
+
+	/* The parts of an address: movz is 0xD2800000, movk 0xF2800000 and movn 0x92800000 for x registers, with the group in hw, bits 22:21. */
+	{ "movz x0, :abs_g0:foo", 0xD2800000U, 263, 0, "foo", "MOVZ, R_AARCH64_MOVW_UABS_G0 (263)" },
+	{ "movk x1, #:abs_g0_nc:foo", 0xF2800001U, 264, 0, "foo", "MOVK, MOVW_UABS_G0_NC (264): 0xF2800000 | 1" },
+	{ "movz x2, #:abs_g1:foo+8", 0xD2A00002U, 265, 8, "foo", "MOVZ, MOVW_UABS_G1 (265), hw 1: 0xD2800000 | 1<<21 | 2" },
+	{ "movk w3, :abs_g1_nc:foo", 0x72A00003U, 266, 0, "foo", "MOVK of a w register, MOVW_UABS_G1_NC (266): 0x72800000 | 1<<21 | 3" },
+	{ "movz x4, :abs_g2:foo", 0xD2C00004U, 267, 0, "foo", "MOVZ, MOVW_UABS_G2 (267), hw 2: 0xD2800000 | 2<<21 | 4" },
+	{ "movk x5, :abs_g2_nc:foo", 0xF2C00005U, 268, 0, "foo", "MOVK, MOVW_UABS_G2_NC (268): 0xF2800000 | 2<<21 | 5" },
+	{ "movn x6, :abs_g3:foo", 0x92E00006U, 269, 0, "foo", "MOVN, MOVW_UABS_G3 (269), hw 3: 0x92800000 | 3<<21 | 6" },
+
+	/* The TLS descriptor and the checked thread offsets: the types step by two from the 8-bit access to the 64-bit one. */
+	{ "adrp x0, :tlsdesc:foo", 0x90000000U, 562, 0, "foo", "ADRP, R_AARCH64_TLSDESC_ADR_PAGE21 (562)" },
+	{ "ldr x1, [x0, :tlsdesc_lo12:foo]", 0xF9400001U, 563, 0, "foo", "LDR, TLSDESC_LD64_LO12 (563): 0xF9400000 | 1" },
+	{ "add x0, x0, :tlsdesc_lo12:foo", 0x91000000U, 564, 0, "foo", "ADD, TLSDESC_ADD_LO12 (564)" },
+	{ "add x1, x2, #:tprel_lo12:foo", 0x91000041U, 550, 0, "foo", "ADD, TLSLE_ADD_TPREL_LO12 (550): 0x91000000 | 2<<5 | 1" },
+	{ "ldrb w1, [x2, :tprel_lo12:foo]", 0x39400041U, 552, 0, "foo", "LDRB, TLSLE_LDST8_TPREL_LO12 (552)" },
+	{ "ldrh w1, [x2, :tprel_lo12:foo]", 0x79400041U, 554, 0, "foo", "LDRH, TLSLE_LDST16_TPREL_LO12 (554)" },
+	{ "ldr w1, [x2, :tprel_lo12:foo]", 0xB9400041U, 556, 0, "foo", "LDR 32-bit, TLSLE_LDST32_TPREL_LO12 (556)" },
+	{ "ldr x1, [x2, :tprel_lo12:foo]", 0xF9400041U, 558, 0, "foo", "LDR 64-bit, TLSLE_LDST64_TPREL_LO12 (558)" },
+	{ "add x1, x2, :dtprel_lo12:foo+4", 0x91000041U, 529, 4, "foo", "ADD, TLSLD_ADD_DTPREL_LO12 (529)" },
+	{ "ldrb w1, [x2, :dtprel_lo12:foo]", 0x39400041U, 531, 0, "foo", "LDRB, TLSLD_LDST8_DTPREL_LO12 (531)" },
+	{ "ldrh w1, [x2, :dtprel_lo12:foo]", 0x79400041U, 533, 0, "foo", "LDRH, TLSLD_LDST16_DTPREL_LO12 (533)" },
+	{ "ldr s1, [x2, :dtprel_lo12:foo]", 0xBD400041U, 535, 0, "foo", "LDR single, TLSLD_LDST32_DTPREL_LO12 (535): 0xBD400000 | 2<<5 | 1" },
+	{ "str x1, [x2, :dtprel_lo12:foo]", 0xF9000041U, 537, 0, "foo", "STR 64-bit, TLSLD_LDST64_DTPREL_LO12 (537): 0xF9000000 | 2<<5 | 1" },
+	{ "ldr d1, [x2, :got_lo12:foo]", 0xFD400041U, 312, 0, "foo", "LDR double of the GOT entry, LD64_GOT_LO12_NC (312): 0xFD400000 | 2<<5 | 1" }
 };
 /*
  * One value of a bitmask immediate and the fields worked out for it by hand.
@@ -2850,7 +2875,7 @@ static const char *const rejected_texts[] = {
 
 	/* Modifiers on instructions that do not take them, and malformed modifiers. */
 	"add x0, x1, :got:foo", "add x0, x1, :got_lo12:foo", "add x0, x1, :gottprel:foo", "add x0, x1, :gottprel_lo12:foo", "add x0, x1, :tlsgd:foo",
-	"ldr x0, [x1, :got:foo]", "ldr w0, [x1, :got_lo12:foo]", "ldr q0, [x1, :got_lo12:foo]", "ldr d0, [x1, :got_lo12:foo]", "ldr x0, [x1, :tprel_hi12:foo]", "ldr q0, [x1, #:tprel_lo12_nc:foo]",
+	"ldr x0, [x1, :got:foo]", "ldr w0, [x1, :got_lo12:foo]", "ldr q0, [x1, :got_lo12:foo]", "ldr x0, [x1, :tprel_hi12:foo]", "ldr q0, [x1, #:tprel_lo12_nc:foo]",
 	"ldrsb x0, [x1, :got_lo12:foo]", "ldrsh x0, [x1, :got_lo12:foo]", "ldrsw x0, [x1, :got_lo12:foo]", "ldrsb x0, [x1, :gottprel_lo12:foo]",
 	"ldrsh x0, [x1, #:gottprel_lo12:foo]", "ldrsw x0, [x1, :gottprel_lo12:foo]", "ldrsb w0, [x1, :got_lo12:foo]", "ldrsh w0, [x1, :gottprel_lo12:foo]",
 	"ldrb w0, [x1, :got_lo12:foo]", "ldrh w0, [x1, :gottprel_lo12:foo]", "strb w0, [x1, :got_lo12:foo]", "strh w0, [x1, :gottprel_lo12:foo]",
@@ -4901,6 +4926,155 @@ test_a64_enc_tls_local_symbol(void)
 }
 
 /*
+ * Checks the parts of an address written from a number, the TLS descriptor sequence with its .tlsdesccall, and what these refuse.
+ */
+static void
+test_a64_enc_address_groups(void)
+{
+	/* The sequence of a descriptor: the call carries R_AARCH64_TLSDESC_CALL (569) at its own place and adds no word. */
+	static const char sequence_text[] = "\tadrp x0, :tlsdesc:v\n\tldr x1, [x0, :tlsdesc_lo12:v]\n\tadd x0, x0, :tlsdesc_lo12:v\n\t.tlsdesccall v\n\tblr x1\n";
+	static const uint32_t sequence_words[] = { 0x90000000U, 0xF9400001U, 0x91000000U, 0xD63F0020U };
+
+	/* A word of .inst is an instruction, and another section in between moves nothing in this one. */
+	static const char inst_text[] = "\t.tlsdesccall v\n\t.data\n\t.word 1\n\t.text\n\t.inst 0xD63F0020\n\tnop\n";
+	static const uint32_t inst_words[] = { 0xD63F0020U, 0xD503201FU };
+
+	/* Numbers set after their use: each group takes its 16 bits, hw as written. */
+	static const char later_text[] =
+		"\tmovz x0, :abs_g1:X\n\tmovk x0, :abs_g0_nc:X\n\t.set X, 0x12345678\n"
+		"\tmovz x0, :abs_g3:Y\n\tmovk x0, :abs_g2_nc:Y\n\tmovk x0, :abs_g1_nc:Y\n\t.set Y, 0x1122334455667788\n"
+		"\tmovz x0, :abs_g2:Z\n\t.set Z, 0x0000aaaabbbbcccc\n";
+	static const uint32_t later_words[] = { 0xD2A24680U, 0xF28ACF00U, 0xD2E22440U, 0xF2C66880U, 0xF2AAACC0U, 0xD2D55540U };
+
+	/* The highest group has no check, so a negative number set later gives its top bits. */
+	static const char negative_text[] = "\tmovz x0, :abs_g3:W\n\t.set W, -2\n";
+	static const uint32_t negative_words[] = { 0xD2FFFFE0U };
+
+	/* An instruction in another section, at another offset, leaves the directive waiting for the one of its own. */
+	static const char pushed_text[] = "\t.tlsdesccall v\n\t.pushsection .text.x,\"ax\"\n\tnop\n\t.popsection\n\tblr x1\n";
+	static const uint32_t pushed_words[] = { 0xD63F0020U };
+
+	/* Two directives may name one call. */
+	static const char twice_text[] = "\t.tlsdesccall v\n\t.tlsdesccall w\n\tblr x1\n";
+
+	/* A local label outside a thread-local section is named itself by each relocation of the sequence, as the descriptor belongs to it. */
+	static const char label_text[] =
+		".data\n\t.word 0\nb:\t.word 1\n.text\n\tadrp x0, :tlsdesc:b\n\tldr x1, [x0, :tlsdesc_lo12:b]\n"
+		"\tadd x0, x0, :tlsdesc_lo12:b\n\t.tlsdesccall b\n\tblr x1\n";
+	static const uint32_t label_types[] = { 562, 563, 564, 569 };
+	const struct zc_obj_symbol *symbol;
+
+	static const char *const refused[] = {
+		/* A checked group has no bits above it, and a number set later is checked the same way. */
+		"movz x0, :abs_g0:65536", "movz x0, :abs_g0:-1", "movz x0, :abs_g1:0x100000000", "movz x0, :abs_g2:0x1000000000000",
+		"movz x0, :abs_g0:W\n.set W, 65536", "movz x0, :abs_g1:W\n.set W, 0x100000000", "movz x0, :abs_g0:W\n.set W, -1",
+		"movz x0, :abs_g2:W\n.set W, -1",
+
+		/* The group places the chunk itself, a w register has two, and only movz, movk and movn take one. */
+		"movz w0, :abs_g2_nc:0", "movz w0, :abs_g3:0", "movz x0, :abs_g0:foo, lsl #0", "movz x0, :abs_g1:1, lsl #16",
+		"mov x0, :abs_g0:foo", "add x0, x0, :abs_g0:foo", "ldr x0, [x1, :abs_g0:foo]", "movz x0, :abs_g0:1f-1b",
+
+		/* A thread variable is a symbol, and so is what a d register takes from the GOT. */
+		"adrp x0, :tlsdesc:5", "add x0, x0, :tlsdesc_lo12:5", "ldr x1, [x0, :tlsdesc_lo12:5]", "add x0, x0, :tprel_lo12:5",
+		"add x0, x0, :dtprel_lo12:5", "ldr x1, [x0, :tprel_lo12:5]", "ldr d0, [x1, :got_lo12:5]", "add x0, x0, :dtprel_lo12:W\n.set W, 5",
+		"ldr d0, [x1, :got_lo12:W]\n.set W, 5",
+
+		/* A linker rewrites these loads into moves of an x register, so no other register or a store takes them. */
+		"ldr d0, [x1, :gottprel_lo12:foo]", "ldr d1, [x0, :tlsdesc_lo12:foo]", "str x1, [x0, :tlsdesc_lo12:foo]",
+		"ldr w1, [x0, :tlsdesc_lo12:foo]", "str d0, [x1, :got_lo12:foo]",
+
+		/* Sizes and instructions that have no such relocation. */
+		"ldr q0, [x0, :tprel_lo12:foo]", "ldr q0, [x0, :dtprel_lo12:foo]", "ldr q0, [x0, :got_lo12:foo]", "ldr s0, [x0, :got_lo12:foo]",
+		"adr x0, :tlsdesc:foo", "ldr x0, :tlsdesc:foo", "adds x0, x0, :tlsdesc_lo12:foo", "sub x0, x0, :tprel_lo12:foo",
+
+		/* .tlsdesccall names a variable and the instruction written next. */
+		".tlsdesccall v+8\nblr x1", ".tlsdesccall 4\nblr x1", ".tlsdesccall\nblr x1", ".tlsdesccall v, w\nblr x1",
+		".tlsdesccall v", ".tlsdesccall v\n.data\n.word 1", "nop\n.tlsdesccall v\n.p2align 4\nblr x1",
+		".tlsdesccall v\n.balign 16\nblr x1", ".tlsdesccall v\n.word 0\nret", ".tlsdesccall v\n.section .text.b\nnop",
+
+		/* Bytes may follow the directive and still no instruction be there: a literal pool, gaps and data at its place. */
+		"ldr x3, =0x123456789\nret\n.tlsdesccall v", ".tlsdesccall v\n.skip 4", ".tlsdesccall v\n.org 8",
+		".tlsdesccall v\n.word 7", ".tlsdesccall v\n.byte 1, 2, 3, 4", ".tlsdesccall v\n.ascii \"abcd\"",
+		".tlsdesccall v\n.word 0\n.tlsdesccall w\nblr x1",
+		".tlsdesccall v\n.section .text.b,\"ax\"\n.tlsdesccall w\nblr x1\n.text\n.word 0\nnop",
+
+		/* An instruction at the same offset of another section is not the one named. */
+		".tlsdesccall v\n.pushsection .text.x,\"ax\"\nnop\n.popsection",
+
+		/* A number set after its use is no variable either, for each access that leaves a relocation. */
+		".tlsdesccall W\nblr x1\n.set W, 5",
+		"add x0, x0, :tprel_lo12:W\n.set W, 8", "ldrb w0, [x0, :tprel_lo12:W]\n.set W, 8", "ldrh w0, [x0, :tprel_lo12:W]\n.set W, 8",
+		"ldr w0, [x0, :tprel_lo12:W]\n.set W, 8", "ldr x0, [x0, :tprel_lo12:W]\n.set W, 8",
+		"add x0, x0, :tlsdesc_lo12:W\n.set W, 8", "ldr x1, [x0, :tlsdesc_lo12:W]\n.set W, 8",
+		"ldrb w0, [x0, :dtprel_lo12:W]\n.set W, 8", "ldr x0, [x0, :dtprel_lo12:W]\n.set W, 8",
+
+		/* The distance between two labels is a number only the layout knows, which a group does not take. */
+		"2: nop\nmovz x0, :abs_g0:.-2b"
+	};
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	unsigned index;
+	int status;
+
+	/* A number under a group is written at once, without a relocation. */
+	check_assembled_word("movz x0, :abs_g0:65535", 0xD29FFFE0U);
+	check_assembled_word("movz x1, :abs_g1:0xffffffff", 0xD2BFFFE1U);
+	check_assembled_word("movk x0, :abs_g0_nc:-1", 0xF29FFFE0U);
+	check_assembled_word("movz x0, :abs_g1_nc:0x123456789", 0xD2A468A0U);
+	check_assembled_word("movk x0, :abs_g2:0x123456789abc", 0xF2C24680U);
+	check_assembled_word("movz x0, :abs_g3:-2", 0xD2FFFFE0U);
+	check_program(later_text, later_words, 6, 0);
+
+	/* The descriptor sequence leaves four relocations, the last on the call. */
+	check_program(sequence_text, sequence_words, 4, 4);
+	status = assemble_text(sequence_text, &obj, &diag);
+	check_count++;
+	section = text_section(&obj);
+	if (status != 0 || section->relocs.count != 4) {
+		check_fail(__FILE__, __LINE__, "the descriptor sequence leaves four relocations");
+	} else {
+		reloc = zc_vec_at(&section->relocs, 3);
+		check_count++;
+		if (reloc->type != ZC_R_AARCH64_TLSDESC_CALL || reloc->offset != 12 || reloc->addend != 0)
+			check_fail(__FILE__, __LINE__, "the call of the descriptor carries R_AARCH64_TLSDESC_CALL");
+	}
+	zc_obj_free(&obj);
+	check_program(inst_text, inst_words, 2, 1);
+	check_program(negative_text, negative_words, 1, 0);
+	check_program(pushed_text, pushed_words, 1, 1);
+	check_program(twice_text, pushed_words, 1, 2);
+
+	/* Each relocation of the sequence on the local label. */
+	status = assemble_text(label_text, &obj, &diag);
+	check_count++;
+	section = text_section(&obj);
+	if (status != 0 || section->relocs.count != 4) {
+		check_fail(__FILE__, __LINE__, "the descriptor sequence on a local label leaves four relocations");
+	} else {
+		for (index = 0;
+		     index < 4;
+		     index++) {
+			reloc = zc_vec_at(&section->relocs, index);
+			symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+			check_count++;
+			if (reloc->type != label_types[index] || reloc->addend != 0 || strcmp(symbol->name, "b") != 0) {
+				sprintf(check_message, "relocation %u is type %lu addend %ld symbol [%.40s], expected type %lu against b", index, (unsigned long)reloc->type, (long)reloc->addend, symbol->name, (unsigned long)label_types[index]);
+				check_fail(__FILE__, __LINE__, check_message);
+			}
+		}
+	}
+	zc_obj_free(&obj);
+
+	/* What the groups, the modifiers and the directive refuse. */
+	for (index = 0;
+	     index < sizeof(refused) / sizeof(refused[0]);
+	     index++)
+		check_rejected(refused[index]);
+}
+
+/*
  * Checks that the GOT sequence on a local symbol names the symbol itself, not the section and an offset of it.
  */
 static void
@@ -6548,6 +6722,7 @@ main(void)
 	test_a64_enc_atomics_tls();
 	test_a64_enc_tls_local_symbol();
 	test_a64_enc_got_local_symbol();
+	test_a64_enc_address_groups();
 	test_a64_enc_label_names();
 	test_a64_enc_errors();
 	test_a64_enc_roundtrip_random();

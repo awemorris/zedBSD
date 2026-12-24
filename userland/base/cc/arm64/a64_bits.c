@@ -36,6 +36,7 @@ static int a64_patch_address(uint32_t *word, int64_t value, int page, int checke
 static int a64_patch_low12(uint32_t *word, int64_t value, unsigned scale_log2, int checked, const char **message);
 static int a64_patch_wide(uint32_t *word, int64_t value, const char **message);
 static int a64_patch_wide_signed(uint32_t *word, int64_t value, const char **message);
+static int a64_patch_group(uint32_t *word, int64_t value, unsigned group, int checked, const char **message);
 
 /*
  * Tells whether value is a logical (bitmask) immediate of width bits: 1 with its N, immr and imms fields, or 0.
@@ -206,6 +207,30 @@ a64_patch_field(
 
 	case ZC_R_AARCH64_MOVW_UABS_G0:
 		status = a64_patch_wide(word, value, message);
+		break;
+
+	case ZC_R_AARCH64_MOVW_UABS_G0_NC:
+		status = a64_patch_group(word, value, 0, 0, message);
+		break;
+
+	case ZC_R_AARCH64_MOVW_UABS_G1:
+		status = a64_patch_group(word, value, 1, 1, message);
+		break;
+
+	case ZC_R_AARCH64_MOVW_UABS_G1_NC:
+		status = a64_patch_group(word, value, 1, 0, message);
+		break;
+
+	case ZC_R_AARCH64_MOVW_UABS_G2:
+		status = a64_patch_group(word, value, 2, 1, message);
+		break;
+
+	case ZC_R_AARCH64_MOVW_UABS_G2_NC:
+		status = a64_patch_group(word, value, 2, 0, message);
+		break;
+
+	case ZC_R_AARCH64_MOVW_UABS_G3:
+		status = a64_patch_group(word, value, 3, 0, message);
 		break;
 
 	case ZC_R_AARCH64_MOVW_SABS_G0:
@@ -488,6 +513,35 @@ a64_patch_wide(
 
 	/* Replaces the field, bits 20:5, with the value. */
 	*word = (*word & ~((uint32_t)0xFFFF << 5)) | ((uint32_t)value << 5);
+
+	/* Succeeded: the immediate is written. */
+	return 0;
+}
+
+/*
+ * Writes bits 16 group + 15 : 16 group of a value into the 16-bit immediate, refusing a checked value with bits above the group.
+ *
+ * Values referenced: [AAELF64] R_AARCH64_MOVW_UABS_G0_NC to G3: the chunk each takes, and the check 0 <= X < 2^(16 group + 16) of the types without _NC.
+ */
+static int
+a64_patch_group(
+	uint32_t *word,
+	int64_t value,
+	unsigned group,
+	int checked,
+	const char **message)
+{
+	uint64_t chunk;
+
+	/* A checked group must hold the highest bits that are set. */
+	if (checked && (value < 0 || ((uint64_t)value >> (16 * (group + 1))) != 0)) {
+		*message = "the address does not fit the group";
+		return -1;
+	}
+
+	/* Replaces the field, bits 20:5, with the chunk; hw was written by the encoder. */
+	chunk = ((uint64_t)value >> (16 * group)) & 0xFFFF;
+	*word = (*word & ~((uint32_t)0xFFFF << 5)) | ((uint32_t)chunk << 5);
 
 	/* Succeeded: the immediate is written. */
 	return 0;

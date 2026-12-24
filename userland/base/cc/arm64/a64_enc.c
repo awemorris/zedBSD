@@ -75,6 +75,8 @@ static int a64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, 
 static unsigned a64_as_modifier(const char *name);
 static int a64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
 static int a64_as_inst(struct as_ctx *ctx, struct as_lexer *lex);
+static int a64_directive_tlsdesccall(struct as_ctx *ctx, struct as_lexer *lex);
+static int a64_waiting_tlsdesccall(struct as_ctx *ctx, int take);
 static int a64_directive_variant_pcs(struct as_ctx *ctx, struct as_lexer *lex);
 static uint32_t a64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int a64_as_fill_code(unsigned char *out, size_t size);
@@ -95,6 +97,26 @@ static int a64_system_register_token(const struct as_token *token, unsigned *val
 #define A64_MOD_GOTTPREL_LO12	8U
 #define A64_MOD_TLSGD		9U
 #define A64_MOD_TLSGD_LO12	10U
+#define A64_MOD_TLSDESC		11U
+#define A64_MOD_TLSDESC_LO12	12U
+#define A64_MOD_TPREL_LO12	13U
+#define A64_MOD_DTPREL_LO12	14U
+
+/*
+ * The parts of an address movz, movk and movn take, in the order of their
+ * relocation types: A64_MOD_ABS_G0 + 2 * group, plus 1 for the unchecked
+ * form (:abs_g3: has none).
+ */
+#define A64_MOD_ABS_G0		15U
+#define A64_MOD_ABS_G0_NC	16U
+#define A64_MOD_ABS_G1		17U
+#define A64_MOD_ABS_G1_NC	18U
+#define A64_MOD_ABS_G2		19U
+#define A64_MOD_ABS_G2_NC	20U
+#define A64_MOD_ABS_G3		21U
+
+/* The target state slot that counts the .tlsdesccall fixups still waiting for their instruction. */
+#define A64_STATE_TLSDESC_WAITING	0U
 
 /* The word of the nop instruction, which pads code. */
 #define A64_NOP_WORD		0xD503201FU
@@ -1562,7 +1584,9 @@ static const struct a64_register_name a64_register_names[] = {
  * Values referenced: the assembly syntax of the relocation operators of
  * [AAELF64] (the "Relocation operations" columns of its static relocation
  * tables: :lo12:, :got:, :got_lo12:, :tprel_hi12:, :tprel_lo12_nc:,
- * :gottprel:, :gottprel_lo12:, :tlsgd:, :tlsgd_lo12:).
+ * :gottprel:, :gottprel_lo12:, :tlsgd:, :tlsgd_lo12:, :tlsdesc:,
+ * :tlsdesc_lo12:, :tprel_lo12:, :dtprel_lo12: and the :abs_g0: to
+ * :abs_g3: groups of movz, movk and movn).
  */
 static const struct a64_modifier_name a64_modifier_names[] = {
 	{ "lo12", A64_MOD_LO12 },
@@ -1574,6 +1598,17 @@ static const struct a64_modifier_name a64_modifier_names[] = {
 	{ "gottprel_lo12", A64_MOD_GOTTPREL_LO12 },
 	{ "tlsgd", A64_MOD_TLSGD },
 	{ "tlsgd_lo12", A64_MOD_TLSGD_LO12 },
+	{ "tlsdesc", A64_MOD_TLSDESC },
+	{ "tlsdesc_lo12", A64_MOD_TLSDESC_LO12 },
+	{ "tprel_lo12", A64_MOD_TPREL_LO12 },
+	{ "dtprel_lo12", A64_MOD_DTPREL_LO12 },
+	{ "abs_g0", A64_MOD_ABS_G0 },
+	{ "abs_g0_nc", A64_MOD_ABS_G0_NC },
+	{ "abs_g1", A64_MOD_ABS_G1 },
+	{ "abs_g1_nc", A64_MOD_ABS_G1_NC },
+	{ "abs_g2", A64_MOD_ABS_G2 },
+	{ "abs_g2_nc", A64_MOD_ABS_G2_NC },
+	{ "abs_g3", A64_MOD_ABS_G3 },
 	{ NULL, 0 }
 };
 
@@ -2021,8 +2056,10 @@ static const struct a64_register_name *a64_register_lookup(const char *text, siz
 static int a64_reloc_is_pc_relative(uint32_t type);
 static int a64_wants_fixup(unsigned field_kind, const struct a64_asm_operand *operand);
 static int a64_add_fixup_record(struct a64_encoded *out, const struct a64_form *form, const struct a64_asm_operand *operand, const char **message);
+static int a64_needs_symbol(const struct a64_form *form, unsigned modifier);
 static int a64_put_target(uint32_t *word, const struct a64_form *form, const struct a64_asm_operand *operand, const char **message);
 static int a64_put_immediate12(uint32_t *word, const struct a64_asm_operand *operand, const char **message);
+static int a64_put_address_group(uint32_t *word, const struct a64_asm_operand *operand, unsigned size, const char **message);
 static int a64_put_memory_offset(uint32_t *word, unsigned field_kind, const struct a64_asm_operand *operand, unsigned scale_log2, const char **message);
 static int a64_fold_shifts(const struct a64_form *form, struct a64_asm_inst *inst, const char **message);
 static int a64_check_overlap(const struct a64_form *form, const struct a64_asm_inst *inst, const char **message);
@@ -2805,6 +2842,9 @@ a64_as_instruction(
 		return -1;
 	}
 
+	/* A .tlsdesccall before the line names this instruction. */
+	a64_waiting_tlsdesccall(ctx, 1);
+
 	/* Appends the word to the current section, least significant byte first. */
 	start = as_offset(ctx);
 	zc_put_le(bytes, encoded.word, 4);
@@ -2947,7 +2987,7 @@ a64_label_operand_index(
 /*
  * Tells whether a relocation type makes the linker give its symbol a slot in the GOT or a TLS entry (1), or not (0).
  *
- * Values referenced: [AAELF64] static relocations: the GOT-relative and TLS types (ADR_GOT_PAGE, LD64_GOT_LO12_NC, TLSGD_*, TLSIE_*).
+ * Values referenced: [AAELF64] static relocations: the GOT-relative and TLS types (ADR_GOT_PAGE, LD64_GOT_LO12_NC, TLSGD_*, TLSIE_*, TLSDESC_*).
  * The slot belongs to the symbol, so the relocation cannot be rewritten against the section the symbol is in.
  */
 static int
@@ -2962,6 +3002,9 @@ a64_reloc_uses_got(
 	case ZC_R_AARCH64_TLSGD_ADD_LO12_NC:
 	case ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
 	case ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSDESC_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSDESC_LD64_LO12:
+	case ZC_R_AARCH64_TLSDESC_ADD_LO12:
 		return 1;
 
 	default:
@@ -3043,8 +3086,22 @@ a64_as_apply_fixup(
 	case ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
 	case ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
 	case ZC_R_AARCH64_TLSLE_ADD_TPREL_HI12:
+	case ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12:
 	case ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
-		/* The page of an address, the GOT and the thread offsets are known only to the linker, so these stay relocations. */
+	case ZC_R_AARCH64_TLSLE_LDST8_TPREL_LO12:
+	case ZC_R_AARCH64_TLSLE_LDST16_TPREL_LO12:
+	case ZC_R_AARCH64_TLSLE_LDST32_TPREL_LO12:
+	case ZC_R_AARCH64_TLSLE_LDST64_TPREL_LO12:
+	case ZC_R_AARCH64_TLSLD_ADD_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSLD_LDST8_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSLD_LDST16_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSLD_LDST32_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSLD_LDST64_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSDESC_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSDESC_LD64_LO12:
+	case ZC_R_AARCH64_TLSDESC_ADD_LO12:
+	case ZC_R_AARCH64_TLSDESC_CALL:
+		/* The page of an address, the GOT and the thread offsets are known only to the linker, so these stay relocations; a descriptor call computes nothing and takes no number. */
 		return 1;
 
 	default:
@@ -3124,8 +3181,8 @@ a64_as_modifier(
 }
 
 /*
- * Handles the arm64 directives (.inst, .xword, .dword, .variant_pcs and
- * .arch); 0 for others.
+ * Handles the arm64 directives (.inst, .xword, .dword, .variant_pcs,
+ * .tlsdesccall and .arch); 0 for others.
  *
  * .xword and .dword are 64-bit words, the same as .quad.  .arch accepts the
  * baseline armv8-a and armv8.1-a, with any extension list after them
@@ -3170,6 +3227,24 @@ a64_as_directive(
 		return status;
 	}
 
+	/* Alignment between a .tlsdesccall and its instruction could pad the gap, and the assemblers disagree on it. */
+	different = strcmp(name, "align");
+	if (different != 0)
+		different = strcmp(name, "p2align");
+	if (different != 0)
+		different = strcmp(name, "balign");
+	if (different == 0 && a64_waiting_tlsdesccall(ctx, 0)) {
+		zc_error(as_diag(ctx), as_location(ctx), "an instruction must follow .tlsdesccall");
+		return -1;
+	}
+
+	/* .tlsdesccall marks the call of a TLS descriptor for the linker. */
+	different = strcmp(name, "tlsdesccall");
+	if (different == 0) {
+		status = a64_directive_tlsdesccall(ctx, lex);
+		return status;
+	}
+
 	/* Any other directive but .arch is the core's. */
 	different = strcmp(name, "arch");
 	if (different != 0)
@@ -3208,6 +3283,92 @@ a64_as_directive(
 	return 1;
 }
 
+/*
+ * Records an R_AARCH64_TLSDESC_CALL at the place of the next instruction, the call of the TLS descriptor of the named variable: 1, or -1
+ * after a diagnostic.
+ *
+ * The directive writes no bytes.  The instruction it names has to be written at its place: other bytes there (data, padding or nothing
+ * at all) would be rewritten by the linker in place of the call.  The fixup is marked as followed until that instruction comes, and the
+ * assembler core refuses one still marked at the end.
+ *
+ * Values referenced: [AAELF64] R_AARCH64_TLSDESC_CALL 569: marks the BLR of the descriptor sequence for relaxation and computes nothing.
+ */
+static int
+a64_directive_tlsdesccall(
+	struct as_ctx *ctx,
+	struct as_lexer *lex)
+{
+	struct as_fixup fixup;
+	struct as_expr expr;
+	int status;
+
+	/* The operand is the variable itself. */
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+	if (expr.symbol == 0 || expr.minus_symbol != 0 || expr.value != 0 || expr.modifier != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a symbol name after .tlsdesccall");
+		return -1;
+	}
+
+	/* Records the fixup at the place of the instruction to come. */
+	memset(&fixup, 0, sizeof(fixup));
+	fixup.offset = as_offset(ctx);
+	fixup.size = 4;
+	fixup.reloc_type = ZC_R_AARCH64_TLSDESC_CALL;
+	fixup.expr = expr;
+	fixup.flags = AS_FIXUP_KEEP_SYMBOL | AS_FIXUP_FOLLOWED;
+	as_add_fixup(ctx, &fixup);
+
+	/* Counts it, so that the instructions written from now on look for it. */
+	as_set_state(ctx, A64_STATE_TLSDESC_WAITING, as_get_state(ctx, A64_STATE_TLSDESC_WAITING) + 1);
+
+	/* Succeeded: the directive is handled; the caller refuses anything after the name. */
+	return 1;
+}
+
+/*
+ * Tells whether a .tlsdesccall waits for an instruction at the place of the next byte (1) or not (0); take marks those as followed.
+ */
+static int
+a64_waiting_tlsdesccall(
+	struct as_ctx *ctx,
+	int take)
+{
+	struct as_pending_fixup *pending;
+	int64_t waiting;
+	uint64_t offset;
+	size_t index;
+	int found;
+
+	/* Nothing waits for an instruction, which is the usual case. */
+	waiting = as_get_state(ctx, A64_STATE_TLSDESC_WAITING);
+	if (waiting == 0)
+		return 0;
+
+	/* Several directives may name one instruction; those of another place or section keep waiting. */
+	offset = as_offset(ctx);
+	found = 0;
+	for (index = ctx->fixups.count;
+	     index > 0;
+	     index--) {
+		pending = zc_vec_at(&ctx->fixups, index - 1);
+		if ((pending->fixup.flags & AS_FIXUP_FOLLOWED) == 0)
+			continue;
+		if (pending->section != ctx->current || pending->fixup.offset != offset)
+			continue;
+		found = 1;
+		if (take) {
+			pending->fixup.flags &= ~AS_FIXUP_FOLLOWED;
+			waiting--;
+		}
+	}
+	as_set_state(ctx, A64_STATE_TLSDESC_WAITING, waiting);
+
+	/* Succeeded: the answer for this place. */
+	return found;
+}
+
 /* Writes the instruction words of .inst, each a constant of 32 bits: 0, or -1 after a diagnostic. */
 static int
 a64_as_inst(
@@ -3231,6 +3392,9 @@ a64_as_inst(
 			zc_error(as_diag(ctx), as_location(ctx), "an instruction word must be a constant of 32 bits");
 			return -1;
 		}
+
+		/* A word of .inst is an instruction, so a .tlsdesccall before it names it. */
+		a64_waiting_tlsdesccall(ctx, 1);
 
 		/* An instruction is stored with the least significant byte first whatever the order of the data. */
 		zc_put_le(bytes, (uint64_t)expr.value, 4);
@@ -3845,6 +4009,10 @@ a64_put_field(
 		return a64_put_memory_offset(word, field_kind, operand, scale_log2, message);
 
 	case A64FK_IMM16_HW:
+		/* An :abs_g*: part of an address names its chunk itself. */
+		if (operand->expr.modifier >= A64_MOD_ABS_G0 && operand->expr.modifier <= A64_MOD_ABS_G3)
+			return a64_put_address_group(word, operand, size, message);
+
 		/* A 16-bit chunk and the position of the chunk (hw) from an explicit "lsl #16n", 0 when none was written. */
 		if (operand->expr.modifier != 0) {
 			*message = "a modifier does not apply to a wide immediate";
@@ -4482,8 +4650,9 @@ a64_resolve_alias(
  * the table of the instruction each type applies to: B JUMP26, BL CALL26,
  * B.cond and CBZ CONDBR19, ADR ADR_PREL_LO21, ADRP ADR_PREL_PG_HI21,
  * ADRP :got: ADR_GOT_PAGE, ADD ADD_ABS_LO12_NC, LDR and STR LDST*_ABS_LO12_NC,
- * LDR :got_lo12: LD64_GOT_LO12_NC, and the TLS general-dynamic, initial-exec
- * and local-exec types.
+ * LDR :got_lo12: LD64_GOT_LO12_NC, MOVZ, MOVK and MOVN :abs_g*: MOVW_UABS_*,
+ * and the TLS general-dynamic, descriptor, local-dynamic (the offsets),
+ * initial-exec and local-exec types.
  */
 static uint32_t
 a64_reloc_for(
@@ -4494,6 +4663,7 @@ a64_reloc_for(
 	unsigned index;
 	int is_memory;
 	int is_adrp;
+	int is_load;
 	int different;
 
 	/* Looks at which field of the form holds the symbol. */
@@ -4535,8 +4705,12 @@ a64_reloc_for(
 			return ZC_R_AARCH64_TSTBR14;
 		}
 
-		/* The 16-bit immediate of a movz is the low chunk of a difference of labels. */
+		/* An :abs_g*: part names one of the MOVW_UABS types, in the order of the modifiers, for movz, movk and movn alike. */
 		if (form->fields[index] == A64FK_IMM16_HW) {
+			if (modifier >= A64_MOD_ABS_G0 && modifier <= A64_MOD_ABS_G3)
+				return ZC_R_AARCH64_MOVW_UABS_G0 + (modifier - A64_MOD_ABS_G0);
+
+			/* Without a modifier, the 16-bit immediate of a movz is the low chunk of a difference of labels. */
 			if (modifier != 0)
 				return 0;
 			different = strcmp(form->mnemonic, "movz");
@@ -4561,6 +4735,8 @@ a64_reloc_for(
 				return ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21;
 			if (modifier == A64_MOD_TLSGD)
 				return ZC_R_AARCH64_TLSGD_ADR_PAGE21;
+			if (modifier == A64_MOD_TLSDESC)
+				return ZC_R_AARCH64_TLSDESC_ADR_PAGE21;
 			return 0;
 		}
 	}
@@ -4586,6 +4762,12 @@ a64_reloc_for(
 			return ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC;
 		if (modifier == A64_MOD_TLSGD_LO12)
 			return ZC_R_AARCH64_TLSGD_ADD_LO12_NC;
+		if (modifier == A64_MOD_TLSDESC_LO12)
+			return ZC_R_AARCH64_TLSDESC_ADD_LO12;
+		if (modifier == A64_MOD_TPREL_LO12)
+			return ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12;
+		if (modifier == A64_MOD_DTPREL_LO12)
+			return ZC_R_AARCH64_TLSLD_ADD_DTPREL_LO12;
 		return 0;
 	}
 
@@ -4602,13 +4784,36 @@ a64_reloc_for(
 		return ZC_R_AARCH64_LDST128_ABS_LO12_NC;
 	}
 
-	/* The GOT entry and the initial-exec slot are 8 bytes: only ldr and str of an x register take them, not ldrsw and its kin. */
-	if (modifier == A64_MOD_GOT_LO12 || modifier == A64_MOD_GOTTPREL_LO12) {
-		if (form->operands[0] != A64F_X || form->scale_log2 != 3)
+	/*
+	 * The GOT entry, the initial-exec slot and the descriptor are 8 bytes: ldr and str of an x register take the first two, not ldrsw and its
+	 * kin.  An ldr of a d register takes the GOT entry as well.  A linker that relaxes a thread-local sequence rewrites its load into a move
+	 * of an x register, so the initial-exec slot goes to no d register and the descriptor only to an ldr of an x register.
+	 */
+	if (modifier == A64_MOD_GOT_LO12 || modifier == A64_MOD_GOTTPREL_LO12 || modifier == A64_MOD_TLSDESC_LO12) {
+		if (form->scale_log2 != 3)
 			return 0;
+		is_load = strcmp(form->mnemonic, "ldr") == 0;
+		if (form->operands[0] != A64F_X) {
+			if (modifier != A64_MOD_GOT_LO12 || form->operands[0] != A64F_D || !is_load)
+				return 0;
+			return ZC_R_AARCH64_LD64_GOT_LO12_NC;
+		}
 		if (modifier == A64_MOD_GOT_LO12)
 			return ZC_R_AARCH64_LD64_GOT_LO12_NC;
-		return ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC;
+		if (modifier == A64_MOD_GOTTPREL_LO12)
+			return ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC;
+		if (!is_load)
+			return 0;
+		return ZC_R_AARCH64_TLSDESC_LD64_LO12;
+	}
+
+	/* The checked thread offsets of a direct access step by two from the 8-bit types; there is none for 16 bytes here. */
+	if (modifier == A64_MOD_TPREL_LO12 || modifier == A64_MOD_DTPREL_LO12) {
+		if (form->scale_log2 > 3)
+			return 0;
+		if (modifier == A64_MOD_TPREL_LO12)
+			return ZC_R_AARCH64_TLSLE_LDST8_TPREL_LO12 + 2 * form->scale_log2;
+		return ZC_R_AARCH64_TLSLD_LDST8_DTPREL_LO12 + 2 * form->scale_log2;
 	}
 
 	/* The local-exec offset of a thread-local variable loaded or stored directly. */
@@ -5342,6 +5547,7 @@ a64_reloc_is_pc_relative(
 	case ZC_R_AARCH64_ADR_GOT_PAGE:
 	case ZC_R_AARCH64_TLSGD_ADR_PAGE21:
 	case ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
+	case ZC_R_AARCH64_TLSDESC_ADR_PAGE21:
 		return 1;
 
 	default:
@@ -5366,9 +5572,12 @@ a64_wants_fixup(
 	if (operand->kind == A64_OPD_IMM && a64_is_difference(&operand->expr))
 		return 1;
 
-	/* Only the 12-bit offset fields take a modifier. */
-	if (field_kind != A64FK_IMM12)
-		return 0;
+	/* Of the modifiers a wide immediate takes only :abs_g*:, and a number under one is already written. */
+	if (field_kind != A64FK_IMM12) {
+		if (operand->expr.modifier < A64_MOD_ABS_G0 || operand->expr.modifier > A64_MOD_ABS_G3)
+			return 0;
+		return !a64_is_constant(&operand->expr);
+	}
 
 	/* A plain number needs none. */
 	if (operand->expr.modifier == 0)
@@ -5390,6 +5599,7 @@ a64_add_fixup_record(
 {
 	uint32_t type;
 	int difference;
+	int constant;
 
 	/* An instruction word has room for one field to be finished later. */
 	if (out->fixup_count != 0) {
@@ -5415,6 +5625,13 @@ a64_add_fixup_record(
 		return -1;
 	}
 
+	/* A thread variable or a GOT entry belongs to a symbol; the assemblers disagree on a number in its place. */
+	constant = a64_is_constant(&operand->expr);
+	if (constant && a64_needs_symbol(form, operand->expr.modifier)) {
+		*message = "this modifier needs a symbol";
+		return -1;
+	}
+
 	/* Records the fixup; a difference must be a constant by the end of the assembly. */
 	out->fixup_count = 1;
 	out->fixup.reloc_type = type;
@@ -5426,6 +5643,22 @@ a64_add_fixup_record(
 
 	/* Succeeded: the fixup is recorded. */
 	return 0;
+}
+
+/*
+ * Tells whether a modifier takes only a symbol: the descriptor and the checked thread offsets, and the GOT entry loaded into a d register.
+ */
+static int
+a64_needs_symbol(
+	const struct a64_form *form,
+	unsigned modifier)
+{
+	/* The descriptor and the checked thread offsets. */
+	if (modifier >= A64_MOD_TLSDESC && modifier <= A64_MOD_DTPREL_LO12)
+		return 1;
+
+	/* A load of a d register from a GOT entry. */
+	return modifier == A64_MOD_GOT_LO12 && form->operands[0] == A64F_D;
 }
 
 /*
@@ -5458,6 +5691,69 @@ a64_put_target(
 		return -1;
 
 	/* Succeeded: the offset is in the word. */
+	return 0;
+}
+
+/*
+ * Writes the hw field of an :abs_g*: part of a wide immediate, and the chunk itself when the operand is a number: 0, or -1 with message set.
+ *
+ * :abs_gN: names bits 16N+15:16N of an address and places the chunk at lsl 16N, so no shift is written beside it.  Without
+ * _nc the address must have no bits above the chunk (G3 is the last chunk, so it has none to check).  A symbol leaves the
+ * immediate clear for the fixup.
+ *
+ * Values referenced: [AAELF64] R_AARCH64_MOVW_UABS_G0 to G3: the chunk each takes and the check 0 <= X < 2^(16 N + 16);
+ * [ARMARM] MOVZ, MOVN, MOVK: imm16 is bits 20:5 and hw bits 22:21.
+ */
+static int
+a64_put_address_group(
+	uint32_t *word,
+	const struct a64_asm_operand *operand,
+	unsigned size,
+	const char **message)
+{
+	uint64_t value;
+	unsigned index;
+	unsigned group;
+	int checked;
+	int constant;
+
+	/* The modifiers are numbered in pairs from G0, the plain one first; G3 has no _nc form. */
+	index = operand->expr.modifier - A64_MOD_ABS_G0;
+	group = index / 2;
+	checked = (index & 1) == 0 && group < 3;
+
+	/* The group names the position of the chunk. */
+	if (operand->value != 0) {
+		*message = "an :abs_g*: part takes no shift";
+		return -1;
+	}
+
+	/* A w register has no chunk above bit 31. */
+	if (size == 4 && group >= 2) {
+		*message = "a w register has no such chunk";
+		return -1;
+	}
+
+	/* A difference of labels has no relocation here, and the assemblers disagree on it. */
+	if (operand->expr.minus_symbol != 0 || operand->expr.layout_constant) {
+		*message = "a difference of labels cannot be used with :abs_g*:";
+		return -1;
+	}
+
+	/* A symbol leaves the chunk to the fixup; a number writes it now. */
+	constant = a64_is_constant(&operand->expr);
+	value = 0;
+	if (constant) {
+		value = (uint64_t)operand->expr.value;
+		if (checked && (operand->expr.value < 0 || (value >> (16 * (group + 1))) != 0)) {
+			*message = "the address does not fit the group";
+			return -1;
+		}
+		value = (value >> (16 * group)) & 0xFFFF;
+	}
+	*word |= ((uint32_t)value << 5) | ((uint32_t)group << 21);
+
+	/* Succeeded: the position is in the word, and the chunk when it is known. */
 	return 0;
 }
 
