@@ -93,7 +93,7 @@ void main()
 {
 	vec2 pixel = floor(pixel_position);
 	float share = rounded(pixel);
-	float detail = floor(item_paint.y / 256.0);
+	float detail = floor(item_paint.y * (1.0 / 256.0));
 	float alpha = (item_paint.y - detail * 256.0) / 255.0;
 	float kind = detail - 8.0;
 

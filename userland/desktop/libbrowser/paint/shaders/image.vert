@@ -27,7 +27,7 @@ layout(location = 3) flat out vec3 item_reach;
 void main()
 {
 	vec2 position = mix(floor(rect.xy), ceil(rect.zw), corner);
-	float detail = floor(paint.y / 256.0);
+	float detail = floor(paint.y * (1.0 / 256.0));
 	vec2 side = texels.z > 0.0 ? texels.zw : vec2(frame.size.z);
 
 	gl_Position = vec4(position / frame.size.xy * 2.0 - 1.0, 0.0, 1.0);

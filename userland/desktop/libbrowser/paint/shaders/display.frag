@@ -64,9 +64,9 @@ layout(location = 0) out vec4 color;
 // The color of a paint word: red, green and blue in 255ths.
 vec3 paint_color(float word)
 {
-	float red = floor(word / 65536.0);
+	float red = floor(word * (1.0 / 65536.0));
 	float rest = word - red * 65536.0;
-	float green = floor(rest / 256.0);
+	float green = floor(rest * (1.0 / 256.0));
 	return vec3(red, green, rest - green * 256.0) / 255.0;
 }
 
@@ -145,7 +145,7 @@ void main()
 	float whole = overlap.x * overlap.y;
 
 	// The detail word and the alpha.
-	float detail = floor(item_paint.y / 256.0);
+	float detail = floor(item_paint.y * (1.0 / 256.0));
 	float alpha = (item_paint.y - detail * 256.0) / 255.0;
 	bool nearest = detail > 15.5;
 	detail = nearest ? detail - 16.0 : detail;

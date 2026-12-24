@@ -23,16 +23,16 @@ layout(location = 2) flat out vec2 item_source;
 // The color of a paint word: red, green and blue in 255ths.
 vec3 paint_color(float word)
 {
-	float red = floor(word / 65536.0);
+	float red = floor(word * (1.0 / 65536.0));
 	float rest = word - red * 65536.0;
-	float green = floor(rest / 256.0);
+	float green = floor(rest * (1.0 / 256.0));
 	return vec3(red, green, rest - green * 256.0) / 255.0;
 }
 
 void main()
 {
 	vec2 position = mix(floor(rect.xy), ceil(rect.zw), corner);
-	float detail = floor(paint.y / 256.0);
+	float detail = floor(paint.y * (1.0 / 256.0));
 
 	gl_Position = vec4(position / frame.size.xy * 2.0 - 1.0, 0.0, 1.0);
 	pixel_position = position;
