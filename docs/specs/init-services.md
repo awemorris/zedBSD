@@ -168,6 +168,10 @@ reason has no control characters. Extra records, malformed or oversized text,
 early EOF or a timeout fail the start; init terminates and reaps the child and
 any `requires` dependents are skipped. This is separate from ZSV1.
 
+A child that has not ended is sent `SIGTERM`, and `SIGKILL` five seconds
+later. A process that has not exited five seconds after that is left behind,
+and the boot goes on.
+
 The wait ends early when a halt, power-off or reboot is asked for. A service
 that was still starting is then neither ready nor failed: its process stays on
 record and the shutdown stops it with the others. A record that is already in
@@ -193,10 +197,12 @@ ZSV1 REBOOT
 
 A client sends one request, calls `shutdown(SHUT_WR)` and reads the response.
 PID 1 waits for EOF before acting and applies a five-second receive deadline.
-While PID 1 waits for a service (a oneshot to end, a readiness record, or the
-pause before a restart) it answers `LIST`, `SHOW`, `RELOAD`, `HALT`, `POWEROFF`
-and `REBOOT`; it holds up to eight other requests until the wait is over and
-refuses more with `EBUSY` (`service-starting`).
+While PID 1 waits for a service (a oneshot to end, a readiness record, the end
+of a service whose readiness failed, or the pause before a restart) it answers
+`LIST`, `SHOW`, `RELOAD`, `HALT`, `POWEROFF` and `REBOOT`; it holds up to eight
+other requests until the wait is over and refuses more with `EBUSY`
+(`service-starting`). Once a halt, power-off or reboot was asked for, it takes
+no more connections.
 Response lines are at most 512 bytes and the response ends exactly once with
 `ZSV1 END`:
 
@@ -284,7 +290,7 @@ for bounds how late it begins:
 | --- | --- | --- |
 | `/sbin/mount`, `/sbin/swapon` and `fsck` at the start of the boot | none | Seen when the command has ended; the control socket does not exist yet |
 | The readiness record of a service | `notify-timeout` | Ends the wait at once |
-| The end of a service whose readiness failed, after `SIGTERM` | none | Seen when the process has ended |
+| The end of a service whose readiness failed | 5 seconds after `SIGTERM`, 5 more after `SIGKILL` | Ends the wait at once |
 | The end of a oneshot | none | Ends the wait at once |
 | The desktop taking the display | 30 seconds | Ends the wait at once |
 | The pause before a restart | 1 second | A signal ends it; a request is answered after it |
