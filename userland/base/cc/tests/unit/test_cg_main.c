@@ -589,6 +589,45 @@ test_general_regs_only_asm(void)
 		"}",
 		NULL
 	};
+	static const char *const ft_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"T\" () clobber(\"ft0\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const fs_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"T\" () clobber(\"fs11\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const fa_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"T\" () clobber(\"fa7\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const riscv_general_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"T\" () clobber(\"t0\", \"s1\", \"fp\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const double_value[] = {
+		"func $f global (f64 v1) -> f64 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		NULL
+	};
 
 	/* x86_64: an xmm clobber and an operand of the letter x are refused, a general clobber is not. */
 	CHECK(general_regs_refused(xmm_clobber, &zc_target_x86_64));
@@ -597,6 +636,13 @@ test_general_regs_only_asm(void)
 
 	/* arm64: a v clobber is refused. */
 	CHECK(general_regs_refused(v_clobber, &zc_target_arm64));
+
+	/* riscv64: a floating-point register clobber, by either name, and a double are refused; a general clobber is not. */
+	CHECK(general_regs_refused(ft_clobber, &zc_target_riscv64));
+	CHECK(general_regs_refused(fs_clobber, &zc_target_riscv64));
+	CHECK(general_regs_refused(fa_clobber, &zc_target_riscv64));
+	CHECK(general_regs_refused(double_value, &zc_target_riscv64));
+	CHECK(!general_regs_refused(riscv_general_clobber, &zc_target_riscv64));
 }
 
 /*

@@ -657,7 +657,8 @@ agg_needs_fp(
  * register: 1 or 0.  *clobber is the clobber that names one, or NULL when an
  * operand is in one.  A register letter of the vector kind ("x" on x86_64,
  * "w" on arm64) is what gives an operand the type F32 or F64; a clobber is a
- * canonical name of the target's table, xmm<N> or v<N> for a vector register.
+ * canonical name of the target's table, xmm<N> or v<N> for a vector register
+ * and ft<N>, fs<N> or fa<N> for a floating-point register of riscv64.
  */
 static int
 asm_needs_fp(
@@ -667,6 +668,7 @@ asm_needs_fp(
 {
 	const char *name;
 	unsigned number;
+	int refused;
 
 	*clobber = NULL;
 	for (number = 0; number < inline_asm->operand_count; number++) {
@@ -677,7 +679,14 @@ asm_needs_fp(
 		name = inline_asm->clobbers[number];
 		if (name == NULL)
 			continue;
-		if ((module->target->arch == ZC_ARCH_X86_64 && strncmp(name, "xmm", 3) == 0) || (module->target->arch == ZC_ARCH_ARM64 && name[0] == 'v')) {
+		refused = 0;
+		if (module->target->arch == ZC_ARCH_X86_64 && strncmp(name, "xmm", 3) == 0)
+			refused = 1;
+		if (module->target->arch == ZC_ARCH_ARM64 && name[0] == 'v')
+			refused = 1;
+		if (module->target->arch == ZC_ARCH_RISCV64 && (strncmp(name, "ft", 2) == 0 || strncmp(name, "fs", 2) == 0 || strncmp(name, "fa", 2) == 0))
+			refused = 1;
+		if (refused != 0) {
 			*clobber = name;
 			return 1;
 		}
