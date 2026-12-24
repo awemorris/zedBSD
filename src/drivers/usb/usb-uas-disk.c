@@ -72,6 +72,7 @@ static int uas_detach(struct drv_usb_interface *, unsigned);
 static int uas_quiesce(struct drv_usb_interface *);
 static int uas_submit(struct disk *, struct bio *);
 static void uas_log_refusal(const struct disk *, int);
+static int uas_write_failed_alone(const struct drv_usb_scsi_sense *);
 static int uas_ioctl(struct disk *, unsigned long, void *);
 static int uas_probe(struct uas_disk *, struct uas_media *, int);
 static int uas_reset_recover(struct uas_disk *);
@@ -314,6 +315,39 @@ uas_log_refusal(
 		  error);
 }
 
+/*
+ * Tells whether a failed write puts only its own blocks in doubt.
+ *
+ * A current MEDIUM ERROR does: the device ended this command because of the
+ * medium under it, and still answers for every other write it took.  The
+ * writer has the error, so the disk goes on.  Nothing else is as clear:
+ *
+ *  - no sense: the transport failed, or the device did not say why;
+ *  - a deferred error (71h, 73h): a write that had already succeeded is lost;
+ *  - any other key: the device may have lost its cache (HARDWARE ERROR,
+ *    ABORTED COMMAND, UNIT ATTENTION), or may take no write at all (DATA
+ *    PROTECT, ILLEGAL REQUEST).
+ */
+static int
+uas_write_failed_alone(
+	const struct drv_usb_scsi_sense *sense)
+{
+	/* The device did not say why. */
+	if (!sense->valid)
+		return 0;
+
+	/* What it says is of an earlier command. */
+	if (sense->response_code != 0x70U && sense->response_code != 0x72U)
+		return 0;
+
+	/* It is no MEDIUM ERROR. */
+	if (sense->key != 0x03U)
+		return 0;
+
+	/* Only the blocks of this write are in doubt. */
+	return 1;
+}
+
 static int
 uas_submit(struct disk *disk, struct bio *bio)
 {
@@ -325,6 +359,7 @@ uas_submit(struct disk *disk, struct bio *bio)
 	uint32_t count;
 	size_t expected;
 	unsigned i;
+	int alone;
 	int error;
 
 	owner = disk->d_data;
@@ -339,7 +374,8 @@ uas_submit(struct disk *disk, struct bio *bio)
 
 	/*
 	 * A disk that could not prove a write or a flush takes none from then
-	 * on, whatever state its transport is in now.
+	 * on, whatever state its transport is in now.  A bad sector is not such
+	 * a failure; see uas_write_failed_alone().
 	 */
 	if (owner->flush_error != 0 &&
 	    (bio->b_op == BIO_WRITE || bio->b_op == BIO_FLUSH)) {
@@ -406,10 +442,25 @@ uas_submit(struct disk *disk, struct bio *bio)
 	    bio->b_op == BIO_READ ? DRV_USB_UAS_READ : DRV_USB_UAS_WRITE, &result, &sense);
 	if (error == 0 && result.transferred != expected)
 		error = EIO;
-	/* A later successful abort or flush cannot certify an uncertain write. */
+
+	/*
+	 * A later successful abort or flush cannot certify an uncertain write.
+	 * One that failed for its own blocks only is left to its writer.
+	 */
 	if (error != 0 && bio->b_op == BIO_WRITE && owner->flush_error == 0) {
-		owner->flush_error = error;
-		uas_log_refusal(disk, error);
+		alone = uas_write_failed_alone(&sense);
+		if (alone) {
+			kern_logf("usb-uas: %s: the medium did not take a write (lba=%llu blocks=%u sense=%02x/%02x/%02x)\n",
+				  disk->d_name,
+				  (unsigned long long)lba,
+				  (unsigned)count,
+				  sense.key,
+				  sense.asc,
+				  sense.ascq);
+		} else {
+			owner->flush_error = error;
+			uas_log_refusal(disk, error);
+		}
 	}
 
 done:

@@ -40,13 +40,21 @@ are those of
 .BR usb-storage (4).
 The driver reads and writes with the 16-byte forms of the SCSI commands.
 .PP
-When a write or a cache flush fails, or the transport cannot be brought back for
-one, the driver cannot tell what reached the medium.
+When the device reports a medium error for a write, such as a bad sector, only
+the blocks of that write are lost.
+The write fails with
+.BR EIO ,
+and the disk takes later writes and flushes as before.
+.PP
+When a write fails in any other way, or a cache flush fails, or the transport
+cannot be brought back for one, the driver cannot tell what reached the medium.
 That request returns the error it met, and every later write and flush of the
 disk fails with
 .BR EROFS ,
 so that a file system on it stops writing, until the disk is published again:
 the medium is inserted again, or the device is attached again.
+A device that keeps written data in its cache may report a bad sector only at
+the flush, which is such a failure.
 .PP
 For a device that reports a removable medium, a thread of the driver looks at
 the device once a second to follow the medium.
@@ -61,6 +69,12 @@ A disk was published.
 The policy is 0 when the driver cannot make a write permanent, and 1, 2 or 3
 when it flushes with SYNCHRONIZE CACHE, relies on a write cache that is off, or
 uses forced unit access.
+.TP
+.BI "usb-uas: sd" X ": the medium did not take a write (lba=" l " blocks=" n " sense=" k/a/q )
+The device reported a medium error for the blocks from
+.I l
+on.
+That write failed, and the disk goes on.
 .TP
 .BI "usb-uas: sd" X ": a write or a flush could not be proven (error " e "): the disk refuses writes until its medium is published again"
 Writes and flushes fail with
