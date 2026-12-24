@@ -548,6 +548,53 @@ test_c99_program(void)
 	CHECK_I64(status, 0);
 }
 
+/* Checks c99 -mgeneral-regs-only: code that only puts floating constants in memory or converts them compiles, and uses no floating-point register. */
+static void
+test_c99_general_regs(void)
+{
+	static const char *const commands[] = {
+		"--target x86_64 --sysroot /s -mgeneral-regs-only -O 0 -c g.c",
+		"--target x86_64 --sysroot /s -mgeneral-regs-only -O 1 -c g.c",
+		"--target arm64 --sysroot /s -mgeneral-regs-only -O 0 -c g.c",
+		"--target riscv64 --sysroot /s -mabi=lp64 -O 0 -c g.c"
+	};
+	struct zc_buf text;
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = host_binaries("test_c99_general_regs");
+	if (host_bin == NULL)
+		return;
+
+	/* A zeroed structure with floating members, constant arithmetic converted to an integer and constants stored in members. */
+	write_file_in_run("g.c",
+	    "struct point { double x; double y; float z; };\n"
+	    "void use(struct point *);\n"
+	    "void zero(void) { struct point a = {0}; use(&a); }\n"
+	    "int product(void) { return (int)(1.5 * 2.0); }\n"
+	    "void set(struct point *p) { p->x = 2.5; p->z = -0.0f; }\n");
+	for (index = 0; index < ZC_COUNTOF(commands); index++) {
+		status = run_tool(host_bin, "c99", commands[index]);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			printf("  command: %s\n", commands[index]);
+	}
+
+	/* The assembly names no vector register. */
+	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -mgeneral-regs-only -O 0 -S g.c");
+	CHECK_I64(status, 0);
+	read_text_in_run("g.s", &text);
+	CHECK(strstr((const char *)text.data, "%xmm") == NULL);
+	zc_buf_free(&text);
+
+	/* Arithmetic on a floating value that is not a constant is still refused. */
+	write_file_in_run("h.c", "double d; double e; void twice(void) { e = d + d; }\n");
+	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -mgeneral-regs-only -c h.c");
+	CHECK_I64(status, 1);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -565,6 +612,7 @@ main(void)
 	test_c99_strict_ansi();
 	test_c99_library_names();
 	test_c99_program();
+	test_c99_general_regs();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ccd_c99");

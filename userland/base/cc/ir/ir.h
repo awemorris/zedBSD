@@ -1317,9 +1317,16 @@ uint32_t ir_pass_by_name(const char *name);
 /*
  * Optimizes every function of the module at level.
  *
- * Level 0 does nothing; level 1 runs the passes below to a fixed point, at
- * most 8 rounds.  At any level, the module's set of passes is first given to
- * every function with a body in its range (and written by opt_list).
+ * Level 0 does nothing but what the general-registers rule below needs;
+ * level 1 runs the passes below to a fixed point, at most 8 rounds.  At any
+ * level, the module's set of passes is first given to every function with a
+ * body in its range (and written by opt_list).
+ *
+ * Where the code may only use the general registers
+ * (ZC_FEAT_GENERAL_REGS_ONLY), at any level and after the passes, the
+ * floating constants of a block of a function with a floating value are
+ * folded, a float or double constant is stored as the integer of its bytes,
+ * and the dead code that leaves behind is removed.
  */
 void ir_opt_run(struct ir_module *module, int level);
 

@@ -1645,6 +1645,25 @@ and a structure or union passed, returned or taken by
 that the calling convention puts in a floating-point register (on x86_64 an
 eightbyte of class SSE, or a long double result; on arm64 a homogeneous
 floating-point aggregate).
+Work on floating constants alone is not such a need, at any level, when the
+constants are used in the same straight run of code that writes them:
+arithmetic, conversions and comparisons of them are done by the compiler, and a
+.B float
+or
+.B double
+constant put in memory is put there with the general registers, so that an
+initializer of a floating member compiles.
+It is still an error when the result of the arithmetic would be a NaN, when the
+constant is a
+.B long double
+in the x87 or the 128-bit format, when a
+.B float
+or
+.B double
+object is read (to copy it, or a local variable that
+.B \-O0
+keeps in memory), and when the constant is chosen by a branch, as in
+.IR "c ? 1.5 : 2.0" .
 On x86_64, arm64 and i386 a structure or union that only holds a
 floating-point member is not an error when the convention passes it in
 general registers or in memory.

@@ -164,6 +164,16 @@ set of the function they compile. No pass has a level yet, so every level above
 and the single passes to find the file, function and pass that changes a
 program's behaviour.
 
+Where the code may only use the general registers (`-mgeneral-regs-only`, and
+riscv64 `-mabi=lp64`), `ir_opt_run` does one more thing after the passes, at
+every level, `-O0` included. The back end refuses any floating-typed
+instruction, so for each function that has one, constants are folded inside each
+block, a `float` or `double` constant that is stored is turned into a store of
+the integer with the same bytes (as an initializer of a floating member needs),
+and the dead code left behind is removed. It runs after the passes because a
+store of an integer would no longer match the floating loads that promotion
+pairs it with. A function without a floating instruction is not touched.
+
 ## Targets
 
 | Target | Calling convention and ELF ABI | `char` | `long double` | Code | CPU level options |
@@ -763,8 +773,9 @@ for the points that concern a user of the compiler.
   targets: the code is generated for the base of each architecture. `-m32`
   and `-msoft-float` are not supported for them. On riscv64 `-mabi=lp64`
   selects the soft-float ABI, under which a function that needs a
-  floating-point value is an error, as under `-mgeneral-regs-only`. That
-  includes a structure, union or `_Complex` value of at most 64 bytes with a
+  floating-point value is an error, as under `-mgeneral-regs-only` (work on
+  floating constants alone is not such a need: see the end of the
+  optimization section). That includes a structure, union or `_Complex` value of at most 64 bytes with a
   `float` or `double` member passed, returned or taken by `va_arg`: the back
   end has the `lp64d` convention only, which would put the member in a
   floating-point register. The

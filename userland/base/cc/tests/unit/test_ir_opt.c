@@ -173,6 +173,7 @@ static void check_equivalent_c(const char *label, const char *path, const struct
 static int is_single_program(const char *file);
 static int sort_names(const void *left, const void *right);
 static void expect_range(uint32_t first, uint32_t last, unsigned mask);
+static void expect_general_regs(const char *label, const char *text, int general_regs, int level, const char *expected);
 
 /*
  * Returns the bytes of a buffer as the text they hold (the caller wrote a NUL after them).
@@ -5803,6 +5804,143 @@ test_pass_selection(void)
 	expect_range(3, 1, 0);
 }
 
+/*
+ * Checks that optimizing text at level, with or without the rule that only the general registers are used, turns the function $f into exactly the expected text.
+ */
+static void
+expect_general_regs(
+	const char *label,
+	const char *text,
+	int general_regs,
+	int level,
+	const char *expected)
+{
+	struct fixture fixture;
+	struct zc_buf printed;
+	int opened;
+
+	/* Reads the program. */
+	opened = fixture_open(&fixture, &zc_target_x86_64, text, 1);
+	if (opened != 0) {
+		fixture_close(&fixture);
+		return;
+	}
+
+	/* Sets the rule, optimizes the module and prints the function. */
+	if (general_regs != 0)
+		fixture.module.features |= ZC_FEAT_GENERAL_REGS_ONLY;
+
+	ir_opt_run(&fixture.module, level);
+	verify_fixture(&fixture);
+	print_function(&fixture, "f", &printed);
+	CHECK_STR(text_of(&printed), expected);
+	if (strcmp(text_of(&printed), expected) != 0)
+		printf("  case: %s\n  got:\n%s\n", label, text_of(&printed));
+
+	zc_buf_free(&printed);
+	fixture_close(&fixture);
+}
+
+/*
+ * Checks what the rule that only the general registers are used does with floating constants, at levels 0 and 1.
+ */
+static void
+test_general_regs(void)
+{
+	/* The bit patterns are IEEE 754: 1.5, 2.5f, 1.0 * 2.0 as an int, -0.0 and -0.0f. */
+	static const char stores[] =
+		"func $f global (i64 v1) -> void {\n"
+		"b0:\n"
+		"  v2 = const.f64 0x3ff8000000000000\n"
+		"  store.f64 [v1+0], v2 align 8\n"
+		"  v3 = const.f32 0x40200000\n"
+		"  store.f32 [v1+8], v3 align 4\n"
+		"  v4 = const.f64 0x3ff0000000000000\n"
+		"  v5 = const.f64 0x4000000000000000\n"
+		"  v6 = fmul.f64 v4, v5\n"
+		"  v7 = fptosi.i32.f64 v6\n"
+		"  store.i32 [v1+12], v7 align 4\n"
+		"  v8 = const.f64 0x8000000000000000\n"
+		"  store.f64 [v1+16], v8 align 8\n"
+		"  v9 = const.f32 0x80000000\n"
+		"  store.f32 [v1+24], v9 align 4\n"
+		"  ret\n"
+		"}\n";
+	static const char integers[] =
+		"func $f global (i64 v1) -> void {\n"
+		"b0:\n"
+		"  store.i64 [v1+0], 0x3ff8000000000000 align 8\n"
+		"  store.i32 [v1+8], 0x40200000 align 4\n"
+		"  store.i32 [v1+12], 2 align 4\n"
+		"  store.i64 [v1+16], 0x8000000000000000 align 8\n"
+		"  store.i32 [v1+24], 0x80000000 align 4\n"
+		"  ret\n"
+		"}\n";
+	/* A function without a floating value, whose constants stay as they are at level 0. */
+	static const char no_float[] =
+		"func $f global (i64 v1) -> void {\n"
+		"b0:\n"
+		"  v2 = const.i32 2\n"
+		"  v3 = add.i32 v2, 3\n"
+		"  store.i32 [v1+0], v3 align 4\n"
+		"  ret\n"
+		"}\n";
+	/* A floating slot, stored and read back: it must be promoted before its store is made one of an integer. */
+	static const char slot[] =
+		"func $f global () -> i32 {\n"
+		"  slot s0 size 8 align 8 local \"d\"\n"
+		"b0:\n"
+		"  v1 = slotaddr s0\n"
+		"  v2 = const.f64 0x4000000000000000\n"
+		"  store.f64 [v1+0], v2 align 8\n"
+		"  v3 = load.f64 [v1+0] align 8\n"
+		"  v4 = fptosi.i32.f64 v3\n"
+		"  ret v4\n"
+		"}\n";
+	static const char slot_folded[] =
+		"func $f global () -> i32 {\n"
+		"b0:\n"
+		"  v4 = const.i32 2\n"
+		"  ret v4\n"
+		"}\n";
+	/* The fold pass alone folds the same operations but keeps every store's type. */
+	static const char folded[] =
+		"func $f global (i64 v1) -> void {\n"
+		"b0:\n"
+		"  v2 = const.f64 0x3ff8000000000000\n"
+		"  store.f64 [v1+0], v2 align 8\n"
+		"  v3 = const.f32 0x40200000\n"
+		"  store.f32 [v1+8], v3 align 4\n"
+		"  v4 = const.f64 0x3ff0000000000000\n"
+		"  v5 = const.f64 0x4000000000000000\n"
+		"  v6 = const.f64 0x4000000000000000\n"
+		"  v7 = const.i32 2\n"
+		"  store.i32 [v1+12], 2 align 4\n"
+		"  v8 = const.f64 0x8000000000000000\n"
+		"  store.f64 [v1+16], v8 align 8\n"
+		"  v9 = const.f32 0x80000000\n"
+		"  store.f32 [v1+24], v9 align 4\n"
+		"  ret\n"
+		"}\n";
+
+	/* The stores become stores of integers at both levels, and the constants go. */
+	expect_general_regs("float stores at level 0", stores, 1, 0, integers);
+	expect_general_regs("float stores at level 1", stores, 1, 1, integers);
+
+	/* Without the rule, level 0 keeps the program. */
+	expect_general_regs("float stores without the rule", stores, 0, 0, stores);
+
+	/* A function without a floating value is not changed by the rule. */
+	expect_general_regs("no float", no_float, 1, 0, no_float);
+
+	/* The slot is promoted with the rule as without it. */
+	expect_general_regs("float slot", slot, 0, 1, slot_folded);
+	expect_general_regs("float slot with the rule", slot, 1, 1, slot_folded);
+
+	/* The fold pass by itself keeps the type of a store. */
+	expect_function_text("fold alone keeps float stores", stores, PASS_FOLD, folded);
+}
+
 int
 main(void)
 {
@@ -5830,6 +5968,7 @@ main(void)
 	test_inline();
 	test_inline_support();
 	test_pass_selection();
+	test_general_regs();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_opt");
