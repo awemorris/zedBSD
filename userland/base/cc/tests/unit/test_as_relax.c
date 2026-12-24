@@ -806,6 +806,76 @@ test_x64_not_shortened(void)
 	run_free(&result);
 }
 
+/* Checks a weak target, which the linker may replace, a label alias and a distance counted from '.'. */
+static void
+test_x64_target_names(void)
+{
+	static const unsigned char weak_near[] = { 0xe9, 0x00, 0x00, 0x00, 0x00 };
+	static const unsigned char alias_short[] = { 0xeb, 0x01, 0x90 };
+	static const unsigned char dot_short[] = { 0xeb, 0x03, 0x90, 0x90, 0x90 };
+	static const unsigned char dot_near[] = { 0xe9, 0xc3, 0x00, 0x00, 0x00 };
+
+	expect_x64(".text\n.weak W\njmp W\nW:\n", weak_near, 5, 5);
+	expect_x64(".text\n.set x, L\njmp x\nnop\nL:\n", alias_short, 3, 3);
+
+	/* .+5 counts from the start of the jump: three bytes past the end of the short form. */
+	expect_x64(".text\njmp .+5\nnop\nnop\nnop\n", dot_short, 5, 5);
+	expect_x64(".text\njmp .+200\n", dot_near, 5, 5);
+}
+
+/*
+ * Checks the distances .if and .rept take: between two labels with nothing
+ * whose length the layout decides between them it is a constant, and else it
+ * is refused.
+ */
+static void
+test_x64_distances(void)
+{
+	static const unsigned char repeated[] = { 0x90, 0x90, 0x90, 0x90, 0xf4 };
+	static const unsigned char kept16[] = { 0x40, 0xf4 };
+	static const unsigned char other_section[] = { 0x90, 0xf4 };
+	static const unsigned char equated[] = { 0x90, 0x90, 0xf4 };
+	static const char *const refused[] = {
+		/* A jump that may be shortened, forward or conditional. */
+		".text\na:\njmp c\nc:\nb:\n.if b - a\n.endif\n",
+		".text\na:\njne c\nc:\nb:\n.rept b - a\n.endr\n",
+		/* An alignment, in bytes too, and .org. */
+		".text\na:\nnop\n.p2align 2\nb:\n.if b - a\n.endif\n",
+		".text\na:\nnop\n.balign 8\nb:\n.if b - a\n.endif\n",
+		".text\na:\n.org 8\nb:\n.if b - a\n.endif\n",
+		/* A space, an immediate and a displacement whose size a varying distance gives. */
+		".text\na:\njmp c\nc:\ns:\n.skip c - a\nt:\n.if t - s\n.endif\n",
+		".text\na:\njmp c\nc:\ns:\naddq $(c - a), %rax\nt:\n.if t - s\n.endif\n",
+		".text\na:\njmp c\nc:\ns:\nmovq %rax, (c - a)(%rsp)\nt:\n.if t - s\n.endif\n",
+		".text\na:\njmp c\nc:\n.set n, c - a\ns:\naddq $n, %rax\nt:\n.if t - s\n.endif\n",
+		/* The varying distance itself, through .set and arithmetic. */
+		".text\na:\njmp c\nc:\n.set n, c - a\n.if n\n.endif\n",
+		".text\na:\njmp c\nc:\n.if -(c - a)\n.endif\n",
+		".text\na:\njmp c\nc:\n.if (c - a) + 1\n.endif\n"
+	};
+	struct run result;
+	size_t index;
+
+	/* Only fixed instructions between the labels: two bytes, so two more nops and a hlt. */
+	expect_x64(".text\na:\nnop\nnop\nb:\n.rept b - a\nnop\n.endr\n.if b - a == 4\n.error \"four\"\n.endif\n.if b - a == 2\nhlt\n.endif\n", repeated, 5, 5);
+
+	/* The 32-bit code of an x86_64 object has one length; incl is one byte there. */
+	expect_x64(".text\n.code32\na:\nincl %eax\nb:\n.code64\n.if b - a == 1\nhlt\n.endif\n", kept16, 2, 2);
+
+	/* What another section holds does not count. */
+	expect_x64(".text\na:\nnop\n.section .text.b,\"ax\"\njmp q\nq:\n.p2align 4\n.text\nb:\n.if b - a == 1\nhlt\n.endif\n", other_section, 2, 2);
+
+	/* A name set to a fixed distance is that distance. */
+	expect_x64(".text\na:\nnop\nnop\nb:\n.set d, b - a\n.if d == 2\nhlt\n.endif\n", equated, 3, 3);
+
+	for (index = 0; index < ZC_COUNTOF(refused); index++) {
+		run_x64(&result, refused[index]);
+		CHECK(result.status != 0);
+		CHECK_I64(run_said_times(&result, "must be a constant known before the layout"), 1);
+		run_free(&result);
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -831,6 +901,8 @@ main(void)
 	test_x64_align_and_sections();
 	test_x64_targets();
 	test_x64_not_shortened();
+	test_x64_target_names();
+	test_x64_distances();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_relax");
