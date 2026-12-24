@@ -983,6 +983,7 @@ mount_sync_buffer(
 	int error;
 	int observed;
 	struct io_error_snapshot snapshot;
+	struct io_error_snapshot before;
 	uint64_t target;
 	uint64_t started;
 	uint64_t pages_done;
@@ -995,6 +996,15 @@ mount_sync_buffer(
 		return EINVAL;
 
 	target = io_epoch_target(&mountp->m_write_epoch);
+
+	/*
+	 * Notes how many failures the mount had met, so that one met while this
+	 * sync writes fails it even when another sync was told of it first.
+	 */
+	before.sequence = 0;
+	before.error = 0;
+	if (io_error_snapshot != NULL && io_error_observe != NULL)
+		io_error_snapshot(&mountp->m_write_error, &before);
 
 	/* Drains authoritative VM data before publishing the filesystem barrier. */
 	started = clock_ticks();
@@ -1035,6 +1045,10 @@ mount_sync_buffer(
 			if (error == 0)
 				error = observed;
 		}
+
+		/* A failure met since this sync began is a failure of this sync. */
+		if (error == 0 && snapshot.sequence != before.sequence)
+			error = snapshot.error;
 	}
 
 	/* Reports the failure. */
