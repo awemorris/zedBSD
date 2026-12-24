@@ -92,6 +92,9 @@
  *   stop-transient    errnos that pass by themselves stop nothing
  *   stop-recovered    a success between the failures starts the count over
  *   stop-call         the file system's stop refuses the later writes
+ *   stop-nomem        a commit short of memory leaves the rest written and counted
+ *   stop-refused      a disk that refuses the flush beside such a commit stops the volume
+ *   stop-slow         tries of a slow disk are spaced from the end of the last one
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -172,6 +175,10 @@ static void scenario_stop_barrier(void);
 static void scenario_stop_transient(void);
 static void scenario_stop_recovered(void);
 static void scenario_stop_call(void);
+static void scenario_stop_nomem(void);
+static void scenario_stop_refused(void);
+static void scenario_stop_slow(void);
+static void short_of_memory(uint64_t journal);
 static void failing_syncs(void);
 static void stopped_ends(void);
 static int refused_directory(const char *name);
@@ -279,7 +286,10 @@ static const struct scenario scenarios[] = {
 	{ "stop-barrier", scenario_stop_barrier },
 	{ "stop-transient", scenario_stop_transient },
 	{ "stop-recovered", scenario_stop_recovered },
-	{ "stop-call", scenario_stop_call }
+	{ "stop-call", scenario_stop_call },
+	{ "stop-nomem", scenario_stop_nomem },
+	{ "stop-refused", scenario_stop_refused },
+	{ "stop-slow", scenario_stop_slow }
 };
 
 /*
@@ -2664,4 +2674,89 @@ scenario_stop_call(void)
 	volume->m_type->stop(volume, "a test", EIO);
 	CHECK(stops_said == 1);
 	ANSWER(refused_directory("after"), EROFS);
+}
+
+/* Lets the next write into the batched journal fail for want of memory, which fails its commit. */
+static void
+short_of_memory(
+	uint64_t journal)
+{
+	nomem_from = journal;
+	nomem_end = journal + 8192;
+	nomem_left = 1;
+}
+
+/*
+ * A commit that fails for want of memory is the sync's answer, though a later
+ * step fails too.  The lines the journal does not hold are written all the
+ * same, and the one that keeps failing is counted and stops the volume.
+ */
+static void
+scenario_stop_nomem(void)
+{
+	uint64_t journal;
+	uint64_t far;
+	unsigned n;
+
+	far = image_bytes / TEST_SECTOR - 64;
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	journal = find_magic("ZUJ3");
+	make_directory(volume->m_root, "a", NULL);
+	put_block(far, 0, 7);
+	put_block(far + 16, 0, 7);
+	bad(far + 16, 1);
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		short_of_memory(journal);
+		ANSWER(mount_sync_all(), ENOMEM);
+	}
+	CHECK(image_byte(far) == 7);
+	CHECK(stops_said == 0);
+	pass_time(5000);
+	short_of_memory(journal);
+	ANSWER(mount_sync_all(), ENOMEM);
+	CHECK(stops_said == 1);
+	CHECK(kern_strcmp(stop_reason_said, "the same write kept failing") == 0);
+}
+
+/* A write the disk refuses, beside a commit short of memory, stops the volume at once. */
+static void
+scenario_stop_refused(void)
+{
+	uint64_t far;
+
+	far = image_bytes / TEST_SECTOR - 64;
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	short_of_memory(find_magic("ZUJ3"));
+	make_directory(volume->m_root, "a", NULL);
+	put_block(far, 0, 7);
+	bad(far, 1);
+	bad_errno = EROFS;
+	ANSWER(mount_sync_all(), ENOMEM);
+	CHECK(stops_said == 1);
+	CHECK(kern_strcmp(stop_reason_said, "the disk refuses writes") == 0);
+}
+
+/*
+ * A disk that takes six seconds to fail a write: a sync that begins as the
+ * counted one ends is not another try, so syncs made one after another reach
+ * the third try with the fifth of them.
+ */
+static void
+scenario_stop_slow(void)
+{
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	put_block(TEST_LINE, 0, 7);
+	write_error = EIO;
+	fail_cost = kern_ms_to_ticks(6000);
+	for (n = 0; n < 4; n++)
+		ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 0);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
 }

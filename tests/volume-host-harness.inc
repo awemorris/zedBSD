@@ -185,6 +185,14 @@ static int bad_errno = EIO;
 static int bad_reads;
 static uint64_t fail_cost;
 
+/*
+ * How many more writes that reach the range of blocks from nomem_from up to
+ * nomem_end fail for want of memory.
+ */
+static uint64_t nomem_from;
+static uint64_t nomem_end;
+static unsigned nomem_left;
+
 /* How many writes there were, and the first block of each of the last ones. */
 static unsigned write_requests;
 static uint64_t write_log[TEST_WRITE_LOG];
@@ -460,6 +468,11 @@ image_submit(
 		error = write_error;
 		if (error == 0 && touches_bad(bio))
 			error = bad_errno;
+		if (nomem_left != 0 && bio->b_mapped_block - partition_shift >= nomem_from &&
+		    bio->b_mapped_block - partition_shift < nomem_end) {
+			nomem_left--;
+			error = ENOMEM;
+		}
 		if (error != 0)
 			ticks += fail_cost;
 	} else if (bad_reads && touches_bad(bio)) {
