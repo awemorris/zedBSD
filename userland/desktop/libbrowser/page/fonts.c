@@ -645,6 +645,7 @@ fonts_announce_window(
 	struct bind_window *child;
 	struct dom_document *document;
 	vm_value returned;
+	int began;
 	int status;
 	int error;
 
@@ -652,9 +653,12 @@ fonts_announce_window(
 	if (window->detached || window->document == NULL || depth >= 64U)
 		return 0;
 
-	/* The document's own set, when a script asked for it and one of its faces began. */
+	/* Whether a face of the window's document began. */
 	document = window->document;
-	if (document->font_started != NULL && fonts_scope_started(page, document->font_scope)) {
+	began = fonts_scope_started(page, document->font_scope);
+
+	/* The document's own set is told, when a script asked for it. */
+	if (document->font_started != NULL && began) {
 		status = vm_call(window->realm, vm_value_cell(document->font_started), VM_VALUE_UNDEFINED, NULL, 0, &returned);
 		error = bind_callback_status(window, status, "document.fonts");
 		if (error != 0)
