@@ -745,6 +745,27 @@ dom_element_editing_host(
 }
 
 /*
+ * Tells whether an element's own contenteditable is "plaintext-only", in any
+ * ASCII case: an editing host that keeps its text as plain lines.
+ */
+int
+dom_element_editing_plain(
+	const struct dom_element *element)
+{
+	struct vm_string *value;
+	int plain;
+
+	/* No attribute keeps none. */
+	value = dom_attribute_ascii(element, "contenteditable");
+	if (value == NULL)
+		return 0;
+
+	/* Succeeded: whether the attribute says plain text. */
+	plain = form_equal_folded(value, "plaintext-only");
+	return plain;
+}
+
+/*
  * Finds the editing host of an editable element: the outermost element of
  * its editable region that its own contenteditable makes editable.  Returns
  * NULL for an element that is not editable.
