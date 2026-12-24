@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates libbrotli's committed table (dict.c) from the text of RFC 7932.  The
+# Regenerates libbrotli's committed table (dictionary.c) from the text of RFC 7932.  The
 # RFC is downloaded into build/browser-lists/ (not the source tree), checked against the
 # SHA-256 pinned here, and turned into the table by gen-brotli-dict.py next to this script
 # (which also checks the length and the CRC-32 the RFC states for each table).  The notice of
@@ -30,5 +30,5 @@ fetch() {
 fetch https://www.rfc-editor.org/rfc/rfc7932.txt \
 	394abd1879e016f4eac89512c2acaf92f7b2d67feb8ab58b6b118c213be07146 rfc7932.txt
 
-"$python" "$src/tools/gen-brotli-dict.py" "$lists/rfc7932.txt" "$src/dict.c"
-echo "regenerate: $src/dict.c"
+"$python" "$src/tools/gen-brotli-dict.py" "$lists/rfc7932.txt" "$src/dictionary.c"
+echo "regenerate: $src/dictionary.c"

@@ -46,8 +46,9 @@
  */
 #define BYTES_PER_LINE		16U
 
-static const char *data_section(const struct ir_symbol *symbol);
-static unsigned data_kind(const struct ir_symbol *symbol);
+static const char *data_section(const struct ir_module *module, const struct ir_symbol *symbol, struct zc_buf *own);
+static const char *standard_data_section(const struct ir_module *module, const struct ir_symbol *symbol);
+static unsigned data_kind(const struct ir_module *module, const struct ir_symbol *symbol);
 static void emit_section_switch(const struct ir_module *module, const char *section, unsigned kind, struct zc_buf *out);
 static void emit_linkage(const struct ir_module *module, const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
 static void emit_visibility(const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
@@ -56,7 +57,7 @@ static void emit_reloc_word(const struct ir_module *module, const struct ir_data
 static unsigned pointer_size(const struct ir_module *module);
 static unsigned log2_align(unsigned align);
 static const char *type_marker(const struct ir_module *module);
-static void emit_instruction_alignment(const struct ir_module *module, struct zc_buf *out);
+static unsigned function_alignment(const struct ir_module *module, const struct ir_symbol *symbol);
 static uint64_t zero_run_length(const unsigned char *bytes, uint64_t length);
 static void emit_object_body(const struct ir_symbol *symbol, const struct ir_module *module, struct zc_buf *out);
 
@@ -132,31 +133,34 @@ cg_emit_function_begin(
 	const struct ir_symbol *entry;
 	const char *section;
 	const char *marker;
+	struct zc_buf own;
+	unsigned power;
 
-	/* Chooses the section: the one the function names, or the code section. */
+	/* Chooses the section: the one the function names, or the code section, or one of the function's own name. */
+	zc_buf_init(&own);
 	entry = ir_symbol_at(module, symbol);
 	section = entry->section;
-	if (section == NULL)
+	if (section == NULL) {
 		section = ".text";
+		if (module->function_sections) {
+			zc_buf_printf(&own, ".text.%s", entry->name);
+			section = (const char *)own.data;
+		}
+	}
 
 	/* Switches to the section and says how the symbol is linked. */
 	emit_section_switch(module, section, SECTION_CODE, out);
+	zc_buf_free(&own);
 	emit_linkage(module, entry, entry->name, out);
 
 	/* Marks the symbol as a function. */
 	marker = type_marker(module);
 	zc_buf_printf(out, "\t.type %s, %sfunction\n", entry->name, marker);
 
-	/*
-	 * Aligns the entry to 16 bytes.  With the no-function-align pass it is
-	 * aligned only as the instructions of the CPU need: the assembler does
-	 * not do that by itself after bytes of inline asm or of an object placed
-	 * in the same section.
-	 */
-	if (entry->func == NULL || (entry->func->passes & IR_PASS_NO_FUNCTION_ALIGN) == 0)
-		zc_buf_puts(out, "\t.p2align 4\n");
-	else
-		emit_instruction_alignment(module, out);
+	/* Aligns the entry. */
+	power = function_alignment(module, entry);
+	if (power != 0)
+		zc_buf_printf(out, "\t.p2align %u\n", power);
 
 	/* Puts the label of the function. */
 	zc_buf_printf(out, "%s:\n", entry->name);
@@ -193,14 +197,17 @@ cg_emit_data(
 	const char *section;
 	const char *marker;
 	const char *type_name;
+	struct zc_buf own;
 	unsigned kind;
 	unsigned align;
 
 	/* Chooses the section the object goes to and switches to it. */
+	zc_buf_init(&own);
 	entry = ir_symbol_at(module, symbol);
-	section = data_section(entry);
-	kind = data_kind(entry);
+	section = data_section(module, entry, &own);
+	kind = data_kind(module, entry);
 	emit_section_switch(module, section, kind, out);
+	zc_buf_free(&own);
 	emit_linkage(module, entry, entry->name, out);
 
 	/* Marks the symbol as an object, or as a thread-local one. */
@@ -273,6 +280,7 @@ cg_emit_alias(
 /* Returns the kind of section an object goes to by its flags and data. */
 static unsigned
 data_kind(
+	const struct ir_module *module,
 	const struct ir_symbol *symbol)
 {
 	int is_empty;
@@ -309,28 +317,56 @@ data_kind(
 	if (is_empty)
 		return SECTION_BSS;
 
-	/* Constants without pointers are read only; constants with pointers need the dynamic linker to write them first. */
+	/* Constants without pointers are read only. */
 	if (symbol->read_only && !has_relocs)
+		return SECTION_RODATA;
+
+	/* Constants with pointers are read only too when the position is fixed; otherwise the dynamic linker writes them first. */
+	if (symbol->read_only && module->fixed_address)
 		return SECTION_RODATA;
 
 	/* Succeeded: ordinary writable data. */
 	return SECTION_DATA;
 }
 
-/* Returns the section an object goes to by its flags and data. */
+/* Returns the section an object goes to: the one it names, the standard one, or with -fdata-sections one of its own, whose name is built in own. */
 static const char *
 data_section(
+	const struct ir_module *module,
+	const struct ir_symbol *symbol,
+	struct zc_buf *own)
+{
+	const char *standard;
+
+	/* A section named by the program wins, and no name is added to it. */
+	if (symbol->section != NULL)
+		return symbol->section;
+
+	/* Without -fdata-sections the object goes to the standard section; a string literal always stays in the shared one. */
+	standard = standard_data_section(module, symbol);
+	if (!module->data_sections)
+		return standard;
+	if (symbol->string_literal)
+		return standard;
+
+	/* The object gets a section of its own, named after it. */
+	zc_buf_printf(own, "%s.%s", standard, symbol->name);
+
+	/* Succeeded: the name is in own. */
+	return (const char *)own->data;
+}
+
+/* Returns the standard section of an object that names none, by its flags and data. */
+static const char *
+standard_data_section(
+	const struct ir_module *module,
 	const struct ir_symbol *symbol)
 {
 	unsigned kind;
 	int has_relocs;
 
-	/* A section named by the program wins. */
-	if (symbol->section != NULL)
-		return symbol->section;
-
 	/* The kind of section tells the standard name of it. */
-	kind = data_kind(symbol);
+	kind = data_kind(module, symbol);
 	if (kind == SECTION_TBSS)
 		return ".tbss";
 
@@ -615,28 +651,49 @@ type_marker(
 	return "@";
 }
 
-/* Aligns to the instructions of the CPU: nothing on x86, where an instruction may begin at any address. */
-static void
-emit_instruction_alignment(
+/*
+ * Returns the power of two a function is aligned to, 0 for none.  It is 16
+ * bytes; with the no-function-align pass only what the instructions of the
+ * CPU need (the assembler does not give that by itself after bytes of inline
+ * asm in the function before); and more when an aligned attribute asks.
+ */
+static unsigned
+function_alignment(
 	const struct ir_module *module,
-	struct zc_buf *out)
+	const struct ir_symbol *symbol)
 {
-	/* The same smallest instructions as the assembler assumes for the target. */
-	switch (module->target->arch) {
-	case ZC_ARCH_ARM64:
-	case ZC_ARCH_PPC32:
-	case ZC_ARCH_PPC64:
-		zc_buf_puts(out, "\t.p2align 2\n");
-		break;
+	unsigned power;
+	unsigned asked;
 
-	case ZC_ARCH_RISCV64:
-	case ZC_ARCH_M68K:
-		zc_buf_puts(out, "\t.p2align 1\n");
-		break;
+	/* The default of the level. */
+	power = 4;
+	if (symbol->func != NULL && (symbol->func->passes & IR_PASS_NO_FUNCTION_ALIGN) != 0) {
+		/* The same smallest instructions as the assembler assumes for the target; an x86 one may begin anywhere. */
+		switch (module->target->arch) {
+		case ZC_ARCH_ARM64:
+		case ZC_ARCH_PPC32:
+		case ZC_ARCH_PPC64:
+			power = 2;
+			break;
 
-	default:
-		break;
+		case ZC_ARCH_RISCV64:
+		case ZC_ARCH_M68K:
+			power = 1;
+			break;
+
+		default:
+			power = 0;
+			break;
+		}
 	}
+
+	/* The attribute raises the alignment and never lowers it. */
+	asked = log2_align(symbol->align);
+	if (asked > power)
+		power = asked;
+
+	/* Succeeded: the alignment. */
+	return power;
 }
 
 /* Writes the contents of an object: zeros for an empty image, otherwise bytes and pointer words in offset order. */

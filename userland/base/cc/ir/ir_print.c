@@ -408,6 +408,12 @@ print_attrs(
 		zc_buf_putc(out, (char)('0' + (int)IR_CC_REGPARM_COUNT(symbol->func->call_conv)));
 	}
 
+	/* An object's alignment is in its head line; a function's is here. */
+	if (symbol->kind == IR_SYM_FUNCTION && symbol->align != 0) {
+		zc_buf_puts(out, " align ");
+		put_decimal(out, symbol->align);
+	}
+
 	if (symbol->section != NULL) {
 		zc_buf_puts(out, " section ");
 		print_string(symbol->section, out);

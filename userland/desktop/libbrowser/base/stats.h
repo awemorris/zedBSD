@@ -357,6 +357,8 @@ enum wb_stat {
 	WB_STAT_PDF_FRAME_MAX_BYTES,
 	WB_STAT_PDF_WORK_MAX_US,
 	WB_STAT_PDF_CLIENT_MAX_US,
+	/* The records of media elements the pages hold now. */
+	WB_STAT_MEDIA_ELEMENTS,
 	WB_STAT_COUNT
 };
 

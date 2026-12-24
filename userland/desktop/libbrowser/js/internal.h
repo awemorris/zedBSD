@@ -163,7 +163,7 @@ struct js_token {
 	int legacy_octal;	/* JS_LEGACY_OCTAL or JS_LEGACY_DECIMAL, or 0 */
 	int template_tail;
 	int invalid_cooked;
-	const char *invalid_escape;	/* a template part's first invalid escape, in V8's words */
+	const char *invalid_escape;	/* what is wrong with a template part's first invalid escape */
 	const uint16_t *text;
 	size_t text_length;
 	const uint16_t *raw;

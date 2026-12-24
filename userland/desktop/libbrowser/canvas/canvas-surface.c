@@ -632,6 +632,59 @@ canvas_settle(
 }
 
 /*
+ * Gives a surface's picture to the caller, which releases it
+ * (transferToImageBitmap), and starts the surface again with a cleared one:
+ * transparent, or opaque black for an opaque surface.  The drawing state, the
+ * path and the clip stay, and nothing foreign is on the new picture.  Returns
+ * 0, EINVAL for a size that has no picture, or ENOMEM (the surface keeps its
+ * picture).
+ */
+int
+canvas_surface_take(
+	struct canvas_surface *surface,
+	struct img_bitmap *taken)
+{
+	struct img_bitmap picture;
+	int error;
+
+	/* A size with a picture. */
+	if (surface->width <= 0 || surface->height <= 0 || surface->width > CANVAS_SIDE_MAX || surface->height > CANVAS_SIDE_MAX)
+		return EINVAL;
+
+	/* The picture as pixels, made when nothing was drawn. */
+	error = canvas_settle(surface);
+	if (error != 0)
+		return error;
+	if (surface->bitmap.pixels == NULL) {
+		error = canvas_make_pixels(surface);
+		if (error != 0)
+			return error;
+	}
+
+	/* The picture leaves the surface, and with it the spare. */
+	picture = surface->bitmap;
+	memset(&surface->bitmap, 0, sizeof(surface->bitmap));
+	canvas_spare_drop(surface);
+	memset(surface->dirty, 0, sizeof(surface->dirty));
+
+	/* An opaque surface is black at once; a failure gives it its picture back. */
+	if (surface->opaque) {
+		error = canvas_make_pixels(surface);
+		if (error != 0) {
+			surface->bitmap = picture;
+			canvas_output_bitmap(surface);
+			return error;
+		}
+	}
+	surface->origin_clean = 1;
+	canvas_output_bitmap(surface);
+
+	/* Succeeded: the caller has the picture. */
+	*taken = picture;
+	return 0;
+}
+
+/*
  * Tells whether a surface may record its drawing: the program has threads
  * (a frame of a record has a lock), its page allows sides as long as its own,
  * it is large enough to be worth it, and the script did not say it reads the

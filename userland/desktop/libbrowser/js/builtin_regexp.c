@@ -2203,7 +2203,7 @@ regexp_compile_method(
 	other = regexp_state_of(pattern);
 	if (other != NULL) {
 		if (flags != VM_VALUE_UNDEFINED) {
-			error = vm_throw_type_error(realm, "Cannot supply flags when constructing one RegExp from another");
+			error = vm_throw_type_error(realm, "RegExp.prototype.compile takes no flags when its pattern is a RegExp");
 			return error;
 		}
 
@@ -2722,7 +2722,7 @@ regexp_initialize(
 	struct wb_buffer text;
 	const char *message;
 	const char *shown;
-	char description[200];
+	char description[240];
 	unsigned flag_bits;
 	uint32_t hash;
 	uint32_t slot;
@@ -2769,7 +2769,7 @@ regexp_initialize(
 		shown = "";
 		if (text.data != NULL)
 			shown = (const char *)text.data;
-		snprintf(description, sizeof(description), "Invalid flags supplied to RegExp constructor '%s'", shown);
+		snprintf(description, sizeof(description), "Unknown or repeated flag in '%.120s' for RegExp", shown);
 		wb_buffer_release(&text);
 		error = vm_throw_error(realm, VM_ERROR_SYNTAX, description);
 		return error;
@@ -2796,7 +2796,7 @@ regexp_initialize(
 			shown = (const char *)text.data;
 		if (message == NULL)
 			message = "syntax error";
-		snprintf(description, sizeof(description), "Invalid regular expression: /%.120s/: %s", shown, message);
+		snprintf(description, sizeof(description), "The pattern /%.120s/ is not a valid RegExp: %s", shown, message);
 		wb_buffer_release(&text);
 		error = vm_throw_error(realm, VM_ERROR_SYNTAX, description);
 		return error;

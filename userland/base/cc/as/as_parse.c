@@ -454,6 +454,9 @@ as_relax_item(
 		ctx->relax_error_cursor = ctx->relax_cursor;
 	}
 
+	/* The instruction's length is the layout's to decide, which a distance across it depends on. */
+	as_note_varying(ctx);
+
 	/* Remembers the question for the check at the end of the pass, when the labels have their places. */
 	seen = zc_vec_push(&ctx->relax_seen);
 	seen->request = *request;
@@ -491,6 +494,45 @@ as_relax_item(
 	/* A later pass met more items than the first: the text did not assemble the same way twice. */
 	zc_internal_error(__FILE__, __LINE__, "the number of relax items changed between passes");
 	return 1;
+}
+
+/*
+ * Notes an item of the current section whose length the layout may decide.
+ */
+void
+as_note_varying(
+	struct as_ctx *ctx)
+{
+	size_t *count;
+
+	/* A section met for the first time starts with none. */
+	while (ctx->varying.count <= (size_t)ctx->current) {
+		count = zc_vec_push(&ctx->varying);
+		*count = 0;
+	}
+
+	/* One more item of this section. */
+	count = zc_vec_at(&ctx->varying, ctx->current);
+	(*count)++;
+}
+
+/*
+ * Returns how many items of varying length section has had so far.
+ */
+size_t
+as_varying_count(
+	const struct as_ctx *ctx,
+	uint32_t section)
+{
+	const size_t *count;
+
+	/* A section that was never noted has had none. */
+	if ((size_t)section >= ctx->varying.count)
+		return 0;
+
+	/* Succeeded: the count of the section. */
+	count = zc_vec_at(&ctx->varying, section);
+	return *count;
 }
 
 /*
@@ -580,6 +622,7 @@ as_ctx_init(
 	zc_vec_init(&ctx->numeric_labels, sizeof(struct as_numeric_label));
 	zc_vec_init(&ctx->fixups, sizeof(struct as_pending_fixup));
 	zc_vec_init(&ctx->relax_seen, sizeof(struct as_relax_seen));
+	zc_vec_init(&ctx->varying, sizeof(size_t));
 	zc_vec_init(&ctx->literals, sizeof(struct as_literal));
 	as_macro_init(ctx);
 
@@ -779,6 +822,7 @@ as_ctx_free(
 	zc_hash_free(&ctx->symbol_index);
 	zc_vec_free(&ctx->fixups);
 	zc_vec_free(&ctx->relax_seen);
+	zc_vec_free(&ctx->varying);
 	zc_vec_free(&ctx->literals);
 	as_macro_free_all(ctx);
 	zc_intern_free(&ctx->names);

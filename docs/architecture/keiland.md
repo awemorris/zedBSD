@@ -706,6 +706,31 @@ side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
 
+## Terminal: the grid of characters
+
+The terminal keeps a grid of cells, one character with its colours in each; a
+wide character takes two. The widths are those of the C library's `wcwidth`,
+from the tables of `src/libc/columns.h` (generated from the Unicode Character
+Database, shared with the line editor), so that the grid and the programs
+agree. A combining character (any character of no width) takes no cell: it is
+kept with the cell before the cursor (the cursor's own while a wrap is pending
+in the last column), and is dropped at the start of a row. A cell holds at most
+four, as one number that names their list in a table of the process
+(`userland/desktop/terminal/marks.c`), so a cell stays 16 bytes. The table
+grows as lists arrive, up to 65535 of them; entries are not reclaimed, and a
+full table (or no memory to grow it) drops further new lists. Copying gives
+back the characters as they came. Finding composes the kana voicing marks and
+the Hangul letters, and overlooks other combining characters.
+
+The glyph atlas draws a cell with combining characters into a slot of its own:
+the composed character when there is one and a font has it, else the base with
+each mark laid over it (a mark with no advance centred on the base and moved
+off it and the marks before it). A mark whose ink is more than one and a half
+times as wide as the base's cells is not drawn. Such slots take at most a
+quarter of the atlas; after that the base is shown alone. The table of drawn
+characters is looked up before any font, and the entries that only share
+another slot are limited to the same number, so the table keeps empty places.
+
 ## Touch input, on-screen keyboard and input method
 
 The on-screen keyboard is drawn and controlled by the compositor itself. A

@@ -60,6 +60,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/jit.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-region.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
+	$(LIBBROWSER_DIR)/vm/jit/feedback.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-arm64.c \
@@ -79,6 +80,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/typed.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-slots.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-leave.c \
+	$(LIBBROWSER_DIR)/vm/jit/opt-lower.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-number.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
@@ -216,6 +218,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/shadow.c \
 	$(LIBBROWSER_DIR)/bind/media.c \
 	$(LIBBROWSER_DIR)/bind/object-url.c \
+	$(LIBBROWSER_DIR)/bind/image-bitmap.c \
+	$(LIBBROWSER_DIR)/bind/offscreen.c \
 	$(LIBBROWSER_DIR)/bind/mse.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-core.c \

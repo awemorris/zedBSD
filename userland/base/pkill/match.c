@@ -38,6 +38,7 @@
 
 #include <errno.h>
 #include <grp.h>
+#include <locale.h>
 #include <pwd.h>
 #include <regex.h>
 #include <signal.h>
@@ -195,6 +196,9 @@ pkill_run(
 	int consumed;
 	int matched;
 	int error;
+
+	/* Characters are those of the locale of the environment. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Starts from the defaults: TERM, one process ID to a line. */
 	memset(&request, 0, sizeof(request));

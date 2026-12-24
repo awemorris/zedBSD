@@ -1,5 +1,5 @@
 {
- "comment": "The components of a zedBSD image and their licenses, read by tools/release/license-inventory.py. when: always, program:NAME (selected userland package) or driver:CONFIG_NAME (kernel option y). notices: the files under /usr/share/licenses/ the image must carry for the component (empty when the license asks for none in binaries). paths: source path prefixes whose non-Zlib SPDX lines this component's notices cover. version: a literal, ext:NAME (ZEDBSD_EXT_NAME_VERSION) or empty. status: ok, gap (a notice the image lacks), decision (a decision on the license is pending) or decided (decision: the recorded decision and its source).",
+ "comment": "The components of a zedBSD image and their licenses, read by tools/release/license-inventory.py. when: always, program:NAME (selected userland package) or driver:CONFIG_NAME (kernel option y). arch: given for a component that is compiled only for one processor architecture (the first word of the target triple); the component is then present only where that architecture's build holds the program. notices: the files under /usr/share/licenses/ the image must carry for the component (empty when the license asks for none in binaries). paths: source path prefixes whose non-Zlib SPDX lines this component's notices cover. version: a literal, ext:NAME (ZEDBSD_EXT_NAME_VERSION) or empty. status: ok, gap (a notice the image lacks), decision (a decision on the license is pending) or decided (decision: the recorded decision and its source).",
  "components": [
   {
    "id": "zedbsd",
@@ -31,7 +31,7 @@
   },
   {
    "id": "unicode-data",
-   "name": "Unicode data (in the kernel's FAT file system and the terminal)",
+   "name": "Unicode data (in the kernel's FAT file system, libc and the terminal)",
    "when": "always",
    "license": "Unicode-3.0",
    "upstream": "Unicode Character Database",
@@ -41,6 +41,7 @@
    ],
    "paths": [
     "src/kern/fs/fat.c",
+    "src/libc/columns.h",
     "userland/desktop/terminal/ambiguous.h"
    ],
    "note": "The case folding table of the FAT file system is made from the Unicode data; where the root is made (mk/rootfs.mk) the license is put in."
@@ -86,7 +87,7 @@
   },
   {
    "id": "brotli-data",
-   "name": "Brotli static dictionary and tables (RFC 7932)",
+   "name": "Brotli static dictionary and word transformations (RFC 7932)",
    "when": "program:libbrotli",
    "license": "BSD-2-Clause",
    "upstream": "IETF Trust (RFC 7932)",
@@ -95,9 +96,10 @@
     "/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause"
    ],
    "paths": [
-    "userland/desktop/libbrotli/dict.c"
+    "userland/desktop/libbrotli/dictionary.c",
+    "userland/desktop/libbrotli/brotli.c"
    ],
-   "note": "Data only; libbrotli holds no code of the Brotli library."
+   "note": "dictionary.c holds the static dictionary and the word transformations of RFC 7932 (Appendices A and B), made from its text; brotli.c's short tables of the format's codes and of its context classes give the values of sections 3.5, 5, 6 and 7.1."
   },
   {
    "id": "libjpeg-ijg",
@@ -118,54 +120,6 @@
     "userland/desktop/libjpeg/error.c"
    ],
    "note": "The inverse DCT, the refinement of progressive AC coefficients, the fancy upsampling, the colour tables and the messages follow libjpeg-turbo 3.1.0. NOTICE holds the statement the IJG license asks for in the documentation of a binary."
-  },
-  {
-   "id": "libtruetype-freetype",
-   "name": "Bold outline steps of libtruetype (from FreeType)",
-   "when": "program:libtruetype",
-   "license": "FTL",
-   "upstream": "FreeType",
-   "version": "2.13.3",
-   "notices": [
-    "/usr/share/licenses/libtruetype/FTL.TXT",
-    "/usr/share/licenses/libtruetype/NOTICE"
-   ],
-   "paths": [
-    "userland/desktop/libtruetype/outline.c"
-   ],
-   "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
-  },
-  {
-   "id": "libtruetype-freetype-pdf",
-   "name": "Bold outline steps of libtruetype in the PDF helper (from FreeType)",
-   "when": "program:keiland-pdf",
-   "license": "FTL",
-   "upstream": "FreeType",
-   "version": "2.13.3",
-   "notices": [
-    "/usr/share/licenses/libtruetype/FTL.TXT",
-    "/usr/share/licenses/libtruetype/NOTICE"
-   ],
-   "paths": [
-    "userland/desktop/libtruetype/outline.c"
-   ],
-   "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
-  },
-  {
-   "id": "libtruetype-freetype-preview",
-   "name": "Bold outline steps of libtruetype in the preview maker (from FreeType)",
-   "when": "program:keiland-preview",
-   "license": "FTL",
-   "upstream": "FreeType",
-   "version": "2.13.3",
-   "notices": [
-    "/usr/share/licenses/libtruetype/FTL.TXT",
-    "/usr/share/licenses/libtruetype/NOTICE"
-   ],
-   "paths": [
-    "userland/desktop/libtruetype/outline.c"
-   ],
-   "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
   },
   {
    "id": "libwebp-values",
@@ -267,34 +221,19 @@
    "note": "Under the project's license file; no entry is copied from SKK-JISYO.L."
   },
   {
-   "id": "ssh-bcrypt",
-   "name": "bcrypt_pbkdf steps in the SSH programs (from OpenBSD)",
-   "when": "program:ssh",
-   "license": "ISC",
-   "upstream": "OpenBSD, by way of openssh-portable",
-   "version": "",
+   "id": "libcrypto-bearssl",
+   "name": "Carry-less product steps of AES-GCM (from BearSSL)",
+   "when": "program:libcrypto",
+   "license": "MIT",
+   "upstream": "BearSSL, src/hash/ghash_ctmul64.c",
+   "version": "0.6",
    "notices": [
-    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
+    "/usr/share/licenses/libcrypto/BearSSL-LICENSE"
    ],
    "paths": [
-    "userland/base/ssh/ssh-bcrypt.c"
+    "userland/base/libcrypto/cryc-gcm.c"
    ],
-   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
-  },
-  {
-   "id": "terminal-bcrypt",
-   "name": "bcrypt_pbkdf steps in the terminal (from OpenBSD)",
-   "when": "program:terminal",
-   "license": "ISC",
-   "upstream": "OpenBSD, by way of openssh-portable",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
-   ],
-   "paths": [
-    "userland/base/ssh/ssh-bcrypt.c"
-   ],
-   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
+   "note": "The GHASH multiplication by integer products follows BearSSL's; the rest of libcrypto is written for zedBSD."
   },
   {
    "id": "ca-certificates",
@@ -334,6 +273,20 @@
    ],
    "paths": [],
    "note": "The Unicode mapping of the glyphs taken is from Kaloffl's Hershey-Unicode-Mapping (Unlicense)."
+  },
+  {
+   "id": "llvm-arm-neon",
+   "name": "NEON intrinsics of LLVM's <arm_neon.h> (compiled into libmedia's H.264 decoder)",
+   "when": "program:libmedia",
+   "arch": "aarch64",
+   "license": "MIT",
+   "upstream": "build/llvm (toolchain), lib/clang/include/arm_neon.h",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/libmedia/arm_neon-LICENSE"
+   ],
+   "paths": [],
+   "note": "The header's inline functions become part of the code. It carries the MIT permission notice with no exception for object code; the other compiler headers it includes are Apache-2.0 WITH LLVM-exception, which asks for none."
   },
   {
    "id": "i915-firmware",

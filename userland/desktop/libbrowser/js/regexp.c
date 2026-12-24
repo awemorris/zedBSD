@@ -698,7 +698,7 @@ js_regexp_compile(
 	/* The whole pattern is one disjunction; a ) left over has no group to close. */
 	error = regexp_parse_disjunction(&parser, &root);
 	if (error == 0 && parser.position < parser.length)
-		error = regexp_fail(&parser, "unmatched ')'");
+		error = regexp_fail(&parser, "a ')' has no '(' before it");
 	if (error == 0)
 		error = regexp_resolve_names(&parser);
 
@@ -1360,12 +1360,12 @@ regexp_parse_term(
 	unit = regexp_unit(parser, 0);
 	if ((unit == '*' || unit == '+' || unit == '?' || unit == '{') && !quantifiable) {
 		if (unit != '{' || parser->unicode)
-			return regexp_fail(parser, "nothing to repeat");
+			return regexp_fail(parser, "the quantifier follows nothing it can repeat");
 		error = regexp_parse_braces(parser, &min, &max, &valid);
 		if (error != 0)
 			return error;
 		if (valid)
-			return regexp_fail(parser, "nothing to repeat");
+			return regexp_fail(parser, "the quantifier follows nothing it can repeat");
 	} else if (unit == '*' || unit == '+' || unit == '?' || unit == '{') {
 		error = regexp_parse_quantifier(parser, atom, capture_first, &atom);
 		if (error != 0)
@@ -1415,7 +1415,7 @@ regexp_parse_quantifier(
 		if (error != 0)
 			return error;
 		if (!valid && parser->unicode)
-			return regexp_fail(parser, "incomplete quantifier");
+			return regexp_fail(parser, "the '{' does not begin a complete quantifier");
 		if (!valid) {
 			*result = atom;
 			return 0;
@@ -1441,13 +1441,13 @@ regexp_parse_quantifier(
 	/* Another quantifier straight after is an error. */
 	unit = regexp_unit(parser, 0);
 	if (unit == '*' || unit == '+' || unit == '?')
-		return regexp_fail(parser, "nothing to repeat");
+		return regexp_fail(parser, "the quantifier follows nothing it can repeat");
 	if (unit == '{') {
 		error = regexp_parse_braces(parser, &min, &max, &valid);
 		if (error != 0)
 			return error;
 		if (valid || parser->unicode)
-			return regexp_fail(parser, "nothing to repeat");
+			return regexp_fail(parser, "the quantifier follows nothing it can repeat");
 	}
 
 	/* Succeeded: the repetition. */
@@ -1537,7 +1537,7 @@ regexp_parse_braces(
 	/* The bounds must be in order. */
 	*valid = 1;
 	if (*min > *max)
-		return regexp_fail(parser, "numbers out of order in {} quantifier");
+		return regexp_fail(parser, "the quantifier's minimum is larger than its maximum");
 
 	/* Succeeded: the bounds. */
 	return 0;
@@ -1583,22 +1583,22 @@ regexp_parse_atom(
 	case '*':
 	case '+':
 	case '?':
-		return regexp_fail(parser, "nothing to repeat");
+		return regexp_fail(parser, "the quantifier follows nothing it can repeat");
 	case '{':
 		/* A literal { without u, unless it would be a quantifier. */
 		if (parser->unicode)
-			return regexp_fail(parser, "lone quantifier brackets");
+			return regexp_fail(parser, "a bracket stands alone and needs a '\\' before it");
 		error = regexp_parse_braces(parser, &min, &max, &valid);
 		if (error != 0)
 			return error;
 		if (valid)
-			return regexp_fail(parser, "nothing to repeat");
+			return regexp_fail(parser, "the quantifier follows nothing it can repeat");
 		break;
 	case '}':
 	case ']':
 		/* Literal without u. */
 		if (parser->unicode)
-			return regexp_fail(parser, "lone quantifier brackets");
+			return regexp_fail(parser, "a bracket stands alone and needs a '\\' before it");
 		break;
 	default:
 		break;
@@ -1641,7 +1641,7 @@ regexp_parse_group(
 
 	/* Too deep a nesting is refused rather than run out of stack. */
 	if (parser->depth >= REGEXP_DEPTH_MAX)
-		return regexp_fail(parser, "regular expression too large");
+		return regexp_fail(parser, "the pattern is nested too deeply");
 
 	/* (?: does not capture, (?<name> captures with a name, (?ims-ims: changes flags, ( captures. */
 	parser->position++;
@@ -1667,7 +1667,7 @@ regexp_parse_group(
 					continue;
 				same = memcmp(&parser->name_units.data[other->offset], &parser->name_units.data[offset], length * sizeof(uint16_t));
 				if (same == 0)
-					return regexp_fail(parser, "duplicate capture group name");
+					return regexp_fail(parser, "two groups have the same name");
 			}
 
 			/* The name belongs to the next capture. */
@@ -1698,8 +1698,12 @@ regexp_parse_group(
 					bit = JS_REGEXP_MULTILINE;
 				else if (unit == 's')
 					bit = JS_REGEXP_DOT_ALL;
+				if (unit == '-')
+					return regexp_fail(parser, "a group's modifiers have more than one '-'");
+				if (bit == 0 && ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z')))
+					return regexp_fail(parser, "an unknown modifier letter in a group");
 				if (bit == 0)
-					return regexp_fail(parser, "invalid group");
+					return regexp_fail(parser, "'(?' is not followed by a known group form");
 				if (((added | removed) & bit) != 0)
 					return regexp_fail(parser, "repeated flag in modifiers");
 				if (minus)
@@ -1708,7 +1712,7 @@ regexp_parse_group(
 					added |= bit;
 			}
 			if (minus && added == 0 && removed == 0)
-				return regexp_fail(parser, "invalid group");
+				return regexp_fail(parser, "a group's modifiers are empty");
 			capturing = 0;
 		}
 	}
@@ -1730,7 +1734,7 @@ regexp_parse_group(
 		return error;
 	unit = regexp_unit(parser, 0);
 	if (unit != ')')
-		return regexp_fail(parser, "unterminated group");
+		return regexp_fail(parser, "a '(' has no ')' after it");
 	parser->position++;
 
 	/* A group that does not capture is its disjunction. */
@@ -1763,7 +1767,7 @@ regexp_parse_look(
 
 	/* Too deep a nesting is refused rather than run out of stack. */
 	if (parser->depth >= REGEXP_DEPTH_MAX)
-		return regexp_fail(parser, "regular expression too large");
+		return regexp_fail(parser, "the pattern is nested too deeply");
 
 	/* The body. */
 	parser->depth++;
@@ -1773,7 +1777,7 @@ regexp_parse_look(
 		return error;
 	unit = regexp_unit(parser, 0);
 	if (unit != ')')
-		return regexp_fail(parser, "unterminated group");
+		return regexp_fail(parser, "a '(' has no ')' after it");
 	parser->position++;
 
 	/* Succeeded: the lookaround. */
@@ -1805,7 +1809,7 @@ regexp_parse_atom_escape(
 	parser->position++;
 	unit = regexp_unit(parser, 0);
 	if (unit < 0)
-		return regexp_fail(parser, "\\ at end of pattern");
+		return regexp_fail(parser, "the pattern ends with a '\\'");
 
 	/* What the escape is. */
 	switch (unit) {
@@ -1847,7 +1851,7 @@ regexp_parse_atom_escape(
 		parser->position++;
 		unit = regexp_unit(parser, 0);
 		if (unit != '<')
-			return regexp_fail(parser, "invalid named reference");
+			return regexp_fail(parser, "'\\k' needs a group name in <>");
 		parser->position++;
 		error = regexp_parse_group_name(parser, &offset, &length);
 		if (error != 0)
@@ -1864,7 +1868,7 @@ regexp_parse_atom_escape(
 		unit = regexp_unit(parser, 1);
 		if (unit >= '0' && unit <= '9') {
 			if (parser->unicode)
-				return regexp_fail(parser, "invalid decimal escape");
+				return regexp_fail(parser, "a digit cannot follow '\\0'");
 			code_point = regexp_parse_legacy_octal(parser);
 			error = regexp_char_node(parser, code_point, result);
 			return error;
@@ -1907,7 +1911,7 @@ regexp_parse_atom_escape(
 
 		/* Otherwise an error under u, a legacy octal escape or the digit (8, 9) without it. */
 		if (parser->unicode)
-			return regexp_fail(parser, "invalid escape");
+			return regexp_fail(parser, "the number after '\\' names no group");
 		parser->position = start;
 		unit = regexp_unit(parser, 0);
 		if (unit >= '8') {
@@ -1962,7 +1966,7 @@ regexp_parse_group_name(
 	for (;;) {
 		unit = regexp_unit(parser, 0);
 		if (unit < 0)
-			return regexp_fail(parser, "invalid capture group name");
+			return regexp_fail(parser, "a group's name is not an identifier");
 		if (unit == '>')
 			break;
 
@@ -1971,13 +1975,13 @@ regexp_parse_group_name(
 			parser->position++;
 			unit = regexp_unit(parser, 0);
 			if (unit != 'u')
-				return regexp_fail(parser, "invalid capture group name");
+				return regexp_fail(parser, "a group's name is not an identifier");
 			parser->position++;
 			error = regexp_parse_unicode_escape(parser, &code_point, &valid);
 			if (error != 0)
 				return error;
 			if (!valid)
-				return regexp_fail(parser, "invalid capture group name");
+				return regexp_fail(parser, "a group's name is not an identifier");
 		} else {
 			code_point = (uint32_t)unit;
 			parser->position++;
@@ -2002,7 +2006,7 @@ regexp_parse_group_name(
 		else if (code_point >= 0x80U && (code_point < 0xD800U || code_point > 0xDFFFU))
 			allowed = 1;
 		if (!allowed)
-			return regexp_fail(parser, "invalid capture group name");
+			return regexp_fail(parser, "a group's name is not an identifier");
 		error = wb_units_append_code_point(&parser->name_units, code_point);
 		if (error != 0)
 			return error;
@@ -2012,7 +2016,7 @@ regexp_parse_group_name(
 	/* The > ends a name that is not empty. */
 	parser->position++;
 	if (first)
-		return regexp_fail(parser, "invalid capture group name");
+		return regexp_fail(parser, "a group's name is not an identifier");
 
 	/* Succeeded: where the name is. */
 	*offset = (uint32_t)start;
@@ -2080,7 +2084,7 @@ regexp_parse_character_escape(
 
 		/* \c followed by anything else. */
 		if (parser->unicode)
-			return regexp_fail(parser, "invalid unicode escape");
+			return regexp_fail(parser, "'\\c' is not followed by a letter");
 		*code_point = '\\';
 		return 0;
 	case 'x':
@@ -2094,7 +2098,7 @@ regexp_parse_character_escape(
 
 		/* \x without two digits. */
 		if (parser->unicode)
-			return regexp_fail(parser, "invalid escape");
+			return regexp_fail(parser, "'\\x' is not followed by two hexadecimal digits");
 		*code_point = 'x';
 		return 0;
 	case 'u':
@@ -2110,7 +2114,7 @@ regexp_parse_character_escape(
 
 		/* \u without its digits. */
 		if (parser->unicode)
-			return regexp_fail(parser, "invalid unicode escape");
+			return regexp_fail(parser, "'\\u' is not followed by a code point");
 		*code_point = 'u';
 		return 0;
 	default:
@@ -2129,7 +2133,7 @@ regexp_parse_character_escape(
 		if (in_class && value == '-')
 			valid = 1;
 		if (!valid)
-			return regexp_fail(parser, "invalid escape");
+			return regexp_fail(parser, "this character cannot follow a '\\'");
 	}
 
 	/* Succeeded: the character itself. */
@@ -2180,14 +2184,14 @@ regexp_parse_unicode_escape(
 
 			/* A code point past the last is an error. */
 			if (value > REGEXP_CODE_POINT_MAX)
-				return regexp_fail(parser, "invalid unicode escape");
+				return regexp_fail(parser, "'\\u' is not followed by a code point");
 			digits++;
 			parser->position++;
 		}
 
 		/* The braces must hold digits and close. */
 		if (digits == 0 || unit != '}')
-			return regexp_fail(parser, "invalid unicode escape");
+			return regexp_fail(parser, "'\\u' is not followed by a code point");
 		parser->position++;
 		*code_point = value;
 		*valid = 1;
@@ -2319,7 +2323,7 @@ regexp_parse_class(
 	for (;;) {
 		unit = regexp_unit(parser, 0);
 		if (unit < 0)
-			return regexp_fail(parser, "unterminated character class");
+			return regexp_fail(parser, "a '[' has no ']' after it");
 		if (unit == ']')
 			break;
 		error = regexp_parse_class_atom(parser, &low, &low_set);
@@ -2351,7 +2355,7 @@ regexp_parse_class(
 		/* A class escape at either end: an error under u, the parts and a - without it (Annex B). */
 		if (low_set || high_set) {
 			if (parser->unicode)
-				return regexp_fail(parser, "invalid character class");
+				return regexp_fail(parser, "a class escape cannot be the end of a range");
 			if (low_set != 0) {
 				error = regexp_add_atom_set(parser, low, low_set);
 			} else {
@@ -2375,7 +2379,7 @@ regexp_parse_class(
 
 		/* The range's ends in order. */
 		if (low > high)
-			return regexp_fail(parser, "range out of order in character class");
+			return regexp_fail(parser, "a range in a class ends before it starts");
 		error = regexp_add_range(parser, low, high);
 		if (error != 0)
 			return error;
@@ -2429,7 +2433,7 @@ regexp_parse_class_atom(
 	parser->position++;
 	unit = regexp_unit(parser, 0);
 	if (unit < 0)
-		return regexp_fail(parser, "\\ at end of pattern");
+		return regexp_fail(parser, "the pattern ends with a '\\'");
 	switch (unit) {
 	case 'd':
 	case 'D':
@@ -2498,7 +2502,7 @@ regexp_parse_class_atom(
 	case 'k':
 		/* The letter k without u. */
 		if (parser->unicode)
-			return regexp_fail(parser, "invalid escape");
+			return regexp_fail(parser, "this character cannot follow a '\\'");
 		parser->position++;
 		*code_point = 'k';
 		return 0;
@@ -2664,22 +2668,22 @@ regexp_parse_property(
 		negated = 1;
 	parser->position++;
 	if (regexp_unit(parser, 0) != '{')
-		return regexp_fail(parser, "invalid property name");
+		return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 	parser->position++;
 
 	/* A name (with digits, a lone value may have them; the name before an = may not). */
 	length = regexp_read_property_text(parser, 1, name);
 	if (length == 0)
-		return regexp_fail(parser, "invalid property name");
+		return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 
 	/* The name and a value, or a lone value. */
 	if (regexp_unit(parser, 0) == '=') {
 		parser->position++;
 		if (!regexp_property_char(name[0], 0) || strpbrk(name, "0123456789") != NULL)
-			return regexp_fail(parser, "invalid property name");
+			return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 		length = regexp_read_property_text(parser, 1, value);
 		if (length == 0)
-			return regexp_fail(parser, "invalid property name");
+			return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 		if (strcmp(name, "General_Category") == 0 || strcmp(name, "gc") == 0) {
 			kind = JS_PROPERTY_GENERAL_CATEGORY;
 		} else if (strcmp(name, "Script") == 0 || strcmp(name, "sc") == 0) {
@@ -2687,7 +2691,7 @@ regexp_parse_property(
 		} else if (strcmp(name, "Script_Extensions") == 0 || strcmp(name, "scx") == 0) {
 			kind = JS_PROPERTY_SCRIPT_EXTENSIONS;
 		} else {
-			return regexp_fail(parser, "invalid property name");
+			return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 		}
 
 		property = js_unicode_property(kind, value);
@@ -2704,7 +2708,7 @@ regexp_parse_property(
 
 				/* The }. */
 				if (regexp_unit(parser, 0) != '}')
-					return regexp_fail(parser, "invalid property name");
+					return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 				parser->position++;
 
 				/* Succeeded: the property of strings. */
@@ -2716,11 +2720,11 @@ regexp_parse_property(
 
 	/* A name the tables do not have. */
 	if (property == NULL)
-		return regexp_fail(parser, "invalid property name");
+		return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 
 	/* The }. */
 	if (regexp_unit(parser, 0) != '}')
-		return regexp_fail(parser, "invalid property name");
+		return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 	parser->position++;
 
 	/* Succeeded: the property. */
@@ -3365,7 +3369,7 @@ regexp_parse_class_strings(
 	parser->position += 2U;
 	unit = regexp_unit(parser, 0);
 	if (unit != '{')
-		return regexp_fail(parser, "invalid escape");
+		return regexp_fail(parser, "'\\q' is not followed by '{'");
 	parser->position++;
 	fold = (parser->flags & JS_REGEXP_IGNORE_CASE) != 0;
 	points = &parser->string_points;
@@ -3376,7 +3380,7 @@ regexp_parse_class_strings(
 	for (;;) {
 		unit = regexp_unit(parser, 0);
 		if (unit < 0)
-			return regexp_fail(parser, "unterminated character class");
+			return regexp_fail(parser, "a '[' has no ']' after it");
 		if (unit != '|' && unit != '}') {
 			error = regexp_parse_set_character(parser, &code_point);
 			if (error != 0)
@@ -4002,7 +4006,7 @@ regexp_parse_class_sets(
 
 	/* Too deep a nesting is refused rather than run out of stack. */
 	if (parser->depth >= REGEXP_DEPTH_MAX)
-		return regexp_fail(parser, "regular expression too large");
+		return regexp_fail(parser, "the pattern is nested too deeply");
 
 	/* [^ negates the class. */
 	parser->position++;
@@ -4029,7 +4033,7 @@ regexp_parse_class_sets(
 	if (negated) {
 		/* A class that could hold strings has no complement. */
 		if (set->may_contain_strings)
-			return regexp_fail(parser, "negated character class may contain strings");
+			return regexp_fail(parser, "a class that can match strings cannot be negated");
 		error = regexp_charset_complement(set);
 		if (error != 0)
 			return error;
@@ -4079,7 +4083,7 @@ regexp_parse_class_contents(
 		unit = regexp_unit(parser, 0);
 		next = regexp_unit(parser, 1);
 		if (unit < 0)
-			return regexp_fail(parser, "unterminated character class");
+			return regexp_fail(parser, "a '[' has no ']' after it");
 		if (unit == ']')
 			break;
 
@@ -4092,20 +4096,22 @@ regexp_parse_class_contents(
 		if (operator != REGEXP_SET_NONE) {
 			/* An operator needs a first operand (not a range) and the same operator throughout. */
 			if (count == 0)
-				return regexp_fail(parser, "invalid set operation in character class");
+				return regexp_fail(parser, "an operand is missing in a class");
 			if (mode == REGEXP_SET_NONE) {
 				if (count != 1U || first_range)
-					return regexp_fail(parser, "invalid set operation in character class");
+					return regexp_fail(parser, "misplaced operator in a class");
 				mode = operator;
 			} else if (mode != operator) {
-				return regexp_fail(parser, "invalid set operation in character class");
+				return regexp_fail(parser, "misplaced operator in a class");
 			}
 
 			/* No & may follow &&. */
 			parser->position += 2U;
 			unit = regexp_unit(parser, 0);
 			if (operator == REGEXP_SET_INTERSECT && unit == '&')
-				return regexp_fail(parser, "invalid set operation in character class");
+				return regexp_fail(parser, "misplaced operator in a class");
+			if (unit == ']')
+				return regexp_fail(parser, "an operand is missing in a class");
 
 			/* The right operand, which is no range. */
 			error = regexp_parse_class_operand(parser, operand, &single, &code_point);
@@ -4135,7 +4141,7 @@ regexp_parse_class_contents(
 
 		/* After the operands of an operator only another operator or the ] may come. */
 		if (mode == REGEXP_SET_INTERSECT || mode == REGEXP_SET_SUBTRACT)
-			return regexp_fail(parser, "invalid set operation in character class");
+			return regexp_fail(parser, "misplaced operator in a class");
 
 		/* A second element makes a union. */
 		if (count >= 1U)
@@ -4155,7 +4161,7 @@ regexp_parse_class_contents(
 				if (error != 0)
 					return error;
 				if (code_point > high)
-					return regexp_fail(parser, "range out of order in character class");
+					return regexp_fail(parser, "a range in a class ends before it starts");
 				error = regexp_charset_range(parser, operand, code_point, high);
 				if (count == 0)
 					first_range = 1;
@@ -4302,16 +4308,16 @@ regexp_parse_set_character(
 	/* The character, or the \ of an escape. */
 	unit = regexp_unit(parser, 0);
 	if (unit < 0)
-		return regexp_fail(parser, "unterminated character class");
+		return regexp_fail(parser, "a '[' has no ']' after it");
 	if (unit != '\\') {
 		/* These characters have a meaning of their own in a class. */
 		if (unit != 0 && unit < 0x80 && strchr("()[]{}/-\\|", unit) != NULL)
-			return regexp_fail(parser, "invalid character in character class");
+			return regexp_fail(parser, "this character needs a '\\' in a class");
 
 		/* A punctuation character may not be doubled. */
 		next = regexp_unit(parser, 1);
 		if (unit != 0 && unit < 0x80 && next == unit && strchr("&!#$%*+,.:;<=>?@^`~", unit) != NULL)
-			return regexp_fail(parser, "invalid set operation in character class");
+			return regexp_fail(parser, "misplaced operator in a class");
 
 		/* The character, a surrogate pair being one. */
 		*code_point = regexp_peek(parser, &size);
@@ -4325,7 +4331,7 @@ regexp_parse_set_character(
 	parser->position++;
 	unit = regexp_unit(parser, 0);
 	if (unit < 0)
-		return regexp_fail(parser, "\\ at end of pattern");
+		return regexp_fail(parser, "the pattern ends with a '\\'");
 
 	/* Backspace. */
 	if (unit == 'b') {
@@ -4727,7 +4733,7 @@ regexp_resolve_names(
 
 		/* A reference to a name no group has, or to the one group of its name. */
 		if (found == 0)
-			return regexp_fail(parser, "invalid named capture referenced");
+			return regexp_fail(parser, "'\\k' names a group that does not exist");
 		if (found == 1) {
 			regexp_node(parser, (int32_t)index)->kind = REGEXP_NODE_BACKREF;
 			regexp_node(parser, (int32_t)index)->value = capture;
@@ -5447,8 +5453,12 @@ regexp_class_has(
 	const struct regexp_class *class;
 	int has;
 
-	/* The class's sorted ranges. */
+	/* A class without ranges holds nothing; a program of such classes alone has no table to point into. */
 	class = &program->classes[class_index];
+	if (class->range_count == 0)
+		return 0;
+
+	/* The class's sorted ranges. */
 	has = regexp_ranges_has(&program->ranges[class->range_first], class->range_count, code_point);
 	return has;
 }
@@ -6195,7 +6205,11 @@ regexp_step_strings(
 	/* The set, and the ways it matches, collected from the shortest. */
 	program = matcher->program;
 	set = &program->string_sets[words[1]];
-	strings = &program->strings[set->string_first];
+
+	/* A set of the empty string alone has no strings, and the program may then have no table to point into. */
+	strings = NULL;
+	if (set->string_count != 0)
+		strings = &program->strings[set->string_first];
 	candidates = matcher->candidates;
 	backward = (words[0] & REGEXP_OP_BACKWARD) != 0;
 	fold = (words[0] & REGEXP_OP_FOLD) != 0;
