@@ -196,7 +196,8 @@ static int edge_met(struct search *search, int probing);
 static int search_starts(struct search *search, enum zed_rx_want want, size_t *start, size_t *end);
 static int search_from(struct search *search, enum zed_rx_want want, size_t at, size_t *end);
 static int probe(struct search *search, uint32_t number, size_t position, int far, size_t *reached);
-static int probe_far_end(struct search *search, size_t start, size_t position, size_t *found, size_t *bound);
+static int probe_alone(struct search *search, const struct zed_rx_node *node, size_t position, size_t *reached);
+static int probe_far_end(struct search *search, const struct zed_rx_node *node, size_t start, size_t position, size_t *found, size_t *bound);
 static int probe_enter(struct search *search, struct search_way *way);
 static int probe_back(struct search *search, struct search_way *way);
 static int probe_passes(struct search *search);
@@ -612,7 +613,7 @@ probe(
 			}
 
 			/* Records the end and goes on looking for a longer one. */
-			status = probe_far_end(search, position, way.position, &found, &bound);
+			status = probe_far_end(search, search->goals.goal[number].node, position, way.position, &found, &bound);
 			if (status != REG_NOMATCH)
 				break;
 		} else {
@@ -664,6 +665,45 @@ probe(
 }
 
 /*
+ * Finds the highest end a node has from a position whatever follows it, with
+ * its back references compared and the groups as they are.  Its states say
+ * something else than those of the walk's probes, and edge tells about the
+ * states of one set only, so it works on a set and an edge of its own.
+ */
+static int
+probe_alone(
+	struct search *search,
+	const struct zed_rx_node *node,
+	size_t position,
+	size_t *reached)
+{
+	struct zed_rx_visited kept;
+	uint32_t number;
+	int edge;
+	int status;
+
+	/* The node with any end, and nothing after it. */
+	status = goal_make(search, ZED_RX_GOAL_NODE, node, 0, ZED_RX_END_FREE, ZED_RX_GOAL_DONE, &number);
+	if (status != REG_OK)
+		return status;
+
+	/* Looks for the highest end with the states and the edge of the walk put aside. */
+	kept = search->visited;
+	edge = search->edge;
+	__zed_rx_visited_init(&search->visited, kept.width);
+	search->edge = 0;
+	search->longest = 1;
+	status = probe(search, number, position, 1, reached);
+	search->longest = 0;
+	__zed_rx_visited_free(&search->visited);
+	search->visited = kept;
+	search->edge = edge;
+
+	/* The end, or why there is none. */
+	return status;
+}
+
+/*
  * Records an end a longest end search reached.  Stops it (REG_OK) once the
  * highest end the programs allow is reached, and lets it go on (REG_NOMATCH)
  * otherwise.  The programs are asked only after a first end, so that a start
@@ -673,6 +713,7 @@ probe(
 static int
 probe_far_end(
 	struct search *search,
+	const struct zed_rx_node *node,
 	size_t start,
 	size_t position,
 	size_t *found,
@@ -691,9 +732,9 @@ probe_far_end(
 	if (search->cut != 0)
 		return REG_NOMATCH;
 
-	/* Finds the highest end the root can have from this start. */
+	/* Finds the highest end the node looked at can have from this start. */
 	if (*bound == ZED_RX_UNSET) {
-		status = __zed_rx_memo_ends(&search->memo, search->root, start, &ends, &open);
+		status = __zed_rx_memo_ends(&search->memo, node, start, &ends, &open);
 		if (status != REG_OK)
 			return status;
 
@@ -1756,9 +1797,10 @@ next_leaf(
 	int status;
 	int open;
 
-	/* A minimal node prefers the shortest end. */
+	/* A minimal node prefers the shortest end.  A probe for any way takes it first too, away from the edge of a cut window. */
 	ascending = 0;
-	if ((goal->node->flags & ZED_RX_NODE_MINIMAL) != 0)
+	if ((goal->node->flags & ZED_RX_NODE_MINIMAL) != 0 ||
+	    (search->cut != 0 && probing != 0 && search->longest == 0))
 		ascending = 1;
 
 	/* The ends of a leaf are exact inside the window, as it holds no back reference. */
@@ -1892,13 +1934,21 @@ next_end_first(
 	if ((goal->node->flags & ZED_RX_NODE_MINIMAL) != 0)
 		ascending = 1;
 
+	/* The programs let a back reference be any string: the highest true end is asked for, and the ways begin there. */
+	if (ascending == 0 && cursor->end == ZED_RX_UNSET && (goal->node->flags & ZED_RX_NODE_HAS_BACKREF) != 0) {
+		status = probe_alone(search, goal->node, position, &chosen);
+		if (status != REG_OK)
+			return status;
+		cursor->end = chosen + 1;
+	}
+
 	/* The ends from the programs may be too many; the probe of each way refuses those. */
 	status = ends_of(search, goal->node, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
 
-	/* A longer end past a cut window would come before every one inside it. */
-	if (open != 0 && ascending == 0) {
+	/* A longer end past a cut window would come before every one inside it, unless the highest end is known. */
+	if (open != 0 && ascending == 0 && cursor->end == ZED_RX_UNSET) {
 		status = edge_met(search, 0);
 		return status;
 	}
@@ -1906,7 +1956,7 @@ next_end_first(
 	found = pick_end(cursor, ends, NULL, position, ZED_RX_END_FREE, ascending, &chosen);
 	if (found == 0) {
 		/* The shortest first, the ends past the window come after those inside it. */
-		if (open != 0) {
+		if (open != 0 && ascending != 0) {
 			status = edge_met(search, 0);
 			return status;
 		}
