@@ -180,6 +180,18 @@ static uint32_t fault_command_other;
 static uint32_t fault_block;
 static unsigned fault_remaining;
 
+/* A command the card fails to answer, and how many more times it does. */
+static uint32_t refuse_index;
+static unsigned refuse_remaining;
+
+/* How many times each command was sent since the last clear, answered or not. */
+static unsigned issued_count[64];
+
+/* The lines the driver wrote, and its sleeps, of which those with the unit lock held. */
+static unsigned log_lines;
+static unsigned sleep_count;
+static unsigned locked_sleep_count;
+
 /* The commands seen since the last clear. */
 static struct log_entry command_log[LOG_MAX];
 static unsigned command_count;
@@ -208,6 +220,7 @@ static unsigned malloc_count;
 static int failures;
 
 bool kern_rtc_read_counter(uint64_t *counter, uint64_t *frequency_hz);
+void kern_usleep_range(unsigned min_us, unsigned max_us);
 struct disk *disk_alloc(void);
 int disk_create(struct disk *disk);
 int disk_destroy(struct disk *disk);
@@ -252,6 +265,10 @@ static void check_refused_card(uint32_t serial, uint32_t maker);
 static void test_no_card(void);
 static void test_reattach(void);
 static void test_publish_failure(void);
+static void test_check_answers(void);
+static void test_check_gone(void);
+static void test_reinitialize_errors(void);
+static void test_quiet_reattach(void);
 static void pack_csd(const uint8_t csd[CSD_BYTES], uint32_t response[CSD_WORDS]);
 static void make_csd_v1(uint32_t device_size, uint32_t multiplier, uint32_t block_length, uint32_t response[CSD_WORDS]);
 static void make_csd_v2(uint32_t device_size, uint32_t response[CSD_WORDS]);
@@ -332,6 +349,12 @@ main(
 	/* Runs the tests of bringing up the slot again as a new disk. */
 	test_reattach();
 	test_publish_failure();
+
+	/* Runs the tests of the check of a card that may be gone. */
+	test_check_answers();
+	test_check_gone();
+	test_reinitialize_errors();
+	test_quiet_reattach();
 
 	/* Reports the failed checks. */
 	if (failures != 0) {
@@ -501,6 +524,21 @@ mutex_unlock(
 	lock->held = 0;
 }
 
+/* Sleeps on the fake counter, and counts the sleeps made with the unit lock held. */
+void
+kern_usleep_range(
+	unsigned min_us,
+	unsigned max_us)
+{
+	(void)max_us;
+
+	/* Time passes without the processor. */
+	host_time += min_us;
+	sleep_count++;
+	if (sdhci_units[0].lock.held != 0)
+		locked_sleep_count++;
+}
+
 /* Prints a driver message when asked to. */
 void
 kern_logf(
@@ -508,6 +546,9 @@ kern_logf(
 	...)
 {
 	va_list arguments;
+
+	/* Counts the line. */
+	log_lines++;
 
 	/* Quiet unless "-v" was given. */
 	if (!verbose)
@@ -622,6 +663,14 @@ fake_command(
 	uint32_t count;
 	int application;
 	int answered;
+
+	/* Counts the command, and fails one the test made the card refuse. */
+	issued_count[index & 63U]++;
+	if (index == refuse_index && refuse_remaining != 0) {
+		refuse_remaining--;
+		fake_status |= INT_ERROR | FAKE_COMMAND_TIMEOUT_ERROR;
+		return;
+	}
 
 	/* A command no card answers ends with a command time-out. */
 	answered = card_answers(index, argument);
@@ -926,6 +975,10 @@ reset_log(
 	void)
 {
 	command_count = 0;
+	memset(issued_count, 0, sizeof(issued_count));
+	log_lines = 0;
+	sleep_count = 0;
+	locked_sleep_count = 0;
 }
 
 /* Submits one request to the driver and checks that it completed. */
@@ -1356,6 +1409,12 @@ test_reattach(
 	struct bio bio;
 	int error;
 
+	/* The card of the first disk is given up, as before a slot is brought up again. */
+	card_inserted = 0;
+	error = submit(BIO_READ, 700U, 1U, data, &bio);
+	check(error != 0 && sdhci_units[0].failed != 0, "reattach: the old card is given up");
+	gone_count = 0;
+
 	/* Brings up another card than the one of the first disk. */
 	insert_card(2U, 4U);
 	disk = NULL;
@@ -1422,6 +1481,194 @@ test_publish_failure(
 	/* The disk can be published afterwards. */
 	error = drv_sdhci_reattach(0, &disk);
 	check(error == 0 && disk == &fake_disk, "publish failure: a later publication succeeds");
+}
+
+/*
+ * The check of a card that answers: the status is asked, unless a transfer
+ * answered for the card a moment ago, and a card silent for a moment or put
+ * back is kept.
+ */
+static void
+test_check_answers(
+	void)
+{
+	static uint8_t data[512U];
+	struct bio bio;
+	int error;
+
+	/* A card that answers its status is there. */
+	leave_card_working();
+	host_time += 10000000U;
+	reset_log();
+	error = drv_sdhci_check(0);
+	check(error == 0 && issued_count[13] == 1U, "check: a card that answers is there");
+
+	/* A transfer made a moment ago answers for the card. */
+	error = submit(BIO_READ, 700U, 1U, data, &bio);
+	check(error == 0, "check: a read");
+	reset_log();
+	error = drv_sdhci_check(0);
+	check(error == 0 && issued_count[13] == 0, "check: a read just made answers for the card");
+	host_time += 10000000U;
+	reset_log();
+	error = drv_sdhci_check(0);
+	check(error == 0 && issued_count[13] == 1U, "check: five seconds later the card is asked");
+
+	/* A card that misses one or two questions is kept, without the lock held while waiting. */
+	reset_log();
+	refuse_index = 13U;
+	refuse_remaining = 2U;
+	error = drv_sdhci_check(0);
+	check(error == 0 && issued_count[13] == 3U, "check: a card that misses twice is asked again");
+	check(issued_count[0] == 0 && sdhci_units[0].failed == 0, "check: and is not initialized again");
+	check(sleep_count == 2U && locked_sleep_count == 0, "check: the waits are sleeps without the lock");
+
+	/* The same card put back has no address; it is initialized again and kept. */
+	insert_card(1U, 3U);
+	reset_log();
+	error = drv_sdhci_check(0);
+	check(error == 0 && issued_count[13] == 3U && issued_count[0] == 1U, "check: a card put back is initialized again");
+	check(sdhci_units[0].failed == 0, "check: and is kept");
+
+	/* A unit that was never attached has no card. */
+	error = drv_sdhci_check(1);
+	check(error == ENODEV, "check: a unit never attached is refused");
+}
+
+/* The check of a card that is gone: another card and an empty slot end it at once. */
+static void
+test_check_gone(
+	void)
+{
+	int error;
+
+	/* Another card is refused after one look at its identity. */
+	leave_card_working();
+	host_time += 10000000U;
+	insert_card(2U, 3U);
+	reset_log();
+	error = drv_sdhci_check(0);
+	check(error == ENXIO && sdhci_units[0].failed != 0, "check: another card is gone");
+	check(issued_count[2] == 1U, "check: the other card is identified once");
+	check(gone_count == 0, "check: the check leaves the revoking to its caller");
+
+	/* A unit given up stays given up without a command. */
+	reset_log();
+	error = drv_sdhci_check(0);
+	check(error == ENXIO && issued_count[13] == 0 && issued_count[0] == 0, "check: a unit given up stays so");
+
+	/* An empty slot is tried once and no more. */
+	leave_card_working();
+	host_time += 10000000U;
+	card_inserted = 0;
+	reset_log();
+	error = drv_sdhci_check(0);
+	check(error == ENXIO && sdhci_units[0].failed != 0, "check: an empty slot is gone");
+	check(issued_count[13] == 3U && issued_count[0] == 1U, "check: an empty slot is initialized once");
+
+	leave_card_working();
+}
+
+/*
+ * The initialization after an error is tried again when one bad answer may
+ * have caused it, both in a transfer and in the check.
+ */
+static void
+test_reinitialize_errors(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct bio bio;
+	int error;
+
+	/* One refused CMD2 in the recovery of a write leaves the card working. */
+	leave_card_working();
+	insert_card(1U, 3U);
+	fill_pattern(data, 4U, 9U);
+	reset_log();
+	refuse_index = 2U;
+	refuse_remaining = 1U;
+	gone_count = 0;
+	error = submit(BIO_WRITE, 700U, 4U, data, &bio);
+	check(error == 0 && gone_count == 0 && sdhci_units[0].failed == 0, "errors: one bad CMD2 is tried again");
+	check(issued_count[2] == 2U, "errors: CMD2 is sent again");
+
+	/* Three refused CMD3s give the card up. */
+	leave_card_working();
+	insert_card(1U, 3U);
+	reset_log();
+	refuse_index = 3U;
+	refuse_remaining = 3U;
+	error = submit(BIO_WRITE, 700U, 4U, data, &bio);
+	check(error != 0 && sdhci_units[0].failed != 0 && gone_count != 0, "errors: three bad CMD3s give the card up");
+	check(issued_count[3] == 3U, "errors: CMD3 is sent three times");
+
+	/* Another card is identified once, not three times. */
+	leave_card_working();
+	insert_card(2U, 3U);
+	reset_log();
+	error = submit(BIO_WRITE, 700U, 4U, data, &bio);
+	check(error != 0 && issued_count[2] == 1U, "errors: another card is not tried again");
+
+	/* An empty slot is not tried again. */
+	leave_card_working();
+	card_inserted = 0;
+	reset_log();
+	error = submit(BIO_READ, 700U, 1U, data, &bio);
+	check(error != 0 && issued_count[0] == 1U, "errors: an empty slot is not tried again");
+
+	/* The check tries a bad answer again, too, and gives up after three. */
+	leave_card_working();
+	host_time += 10000000U;
+	insert_card(1U, 3U);
+	reset_log();
+	refuse_index = 3U;
+	refuse_remaining = 1U;
+	error = drv_sdhci_check(0);
+	check(error == 0 && issued_count[3] == 2U && sdhci_units[0].failed == 0, "errors: the check tries CMD3 again");
+	check(locked_sleep_count == 0, "errors: the check sleeps without the lock");
+	insert_card(1U, 3U);
+	host_time += 10000000U;
+	reset_log();
+	refuse_index = 3U;
+	refuse_remaining = 3U;
+	error = drv_sdhci_check(0);
+	check(error == ENXIO && issued_count[3] == 3U && sdhci_units[0].failed != 0,
+	      "errors: the check gives up after three");
+	refuse_remaining = 0;
+
+	leave_card_working();
+}
+
+/*
+ * A new card is looked for without a word in the log, with sleeps, and an
+ * empty slot is left without power after a short try.
+ */
+static void
+test_quiet_reattach(
+	void)
+{
+	struct disk *disk;
+	int error;
+
+	/* An empty slot gives up after three unanswered CMD55s. */
+	card_inserted = 0;
+	reset_log();
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == ENODEV && disk == NULL, "quiet: an empty slot gives no disk");
+	check(issued_count[55] == 3U, "quiet: an empty slot is given up early");
+	check(log_lines == 0, "quiet: an empty slot writes nothing");
+	check(sleep_count >= 3U, "quiet: the waits are sleeps");
+	check((fake_registers[REG_POWER_CONTROL / 4U] >> (8U * (REG_POWER_CONTROL % 4U)) & 0xffU) == 0,
+	      "quiet: the bus is left without power");
+
+	/* A card put in is brought up without the bring-up's lines. */
+	insert_card(2U, 4U);
+	reset_log();
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "quiet: a card put in is a new disk");
+	check(log_lines == 0, "quiet: nothing is written");
+	check(sdhci_units[0].quiet == 0, "quiet: the unit speaks again afterwards");
 }
 
 /*

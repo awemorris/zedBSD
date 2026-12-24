@@ -106,6 +106,7 @@ KERN_SOURCES += \
 	src/drivers/platform/rpi4/rpi4-h264.c \
 	src/drivers/pci/pci-brcmstb.c \
 	src/drivers/mmc/sdhci.c \
+	src/drivers/mmc/mmc-slot.c \
 	src/drivers/generic/fdt.c
 # The manual pages (man4/NAME.4) of the drivers above.
 KERN_MANPAGES += sdhci serial-console

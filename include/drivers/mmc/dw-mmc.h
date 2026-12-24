@@ -151,6 +151,12 @@ int drv_dw_mmc_attach(const struct drv_dw_mmc_config *config, struct disk **disk
  * the unit published before must have been destroyed.
  */
 int drv_dw_mmc_reattach(unsigned unit, struct disk **disk);
+
+/*
+ * Asks whether the card the unit published is still in: 0, ENXIO when it is
+ * gone for good and every later request fails, or ENODEV.
+ */
+int drv_dw_mmc_check(unsigned unit);
 int drv_dw_mmc_card_info(unsigned unit, struct drv_dw_mmc_card *card);
 
 #endif

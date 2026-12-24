@@ -366,6 +366,15 @@
 #define DW_MMC_RECOVER_TRIES		3U
 
 /*
+ * How the check of a card that may be gone asks: the status a few times,
+ * apart, unless a read or a write went through so lately that there is no
+ * need to ask at all.
+ */
+#define DW_MMC_CHECK_TRIES		3U
+#define DW_MMC_CHECK_PAUSE_US		100000U
+#define DW_MMC_CHECK_QUIET_US		5000000ULL
+
+/*
  * The slowest card clock a block that fails every try moves the card
  * down to.  Such a block has the card clock halved and its tries again,
  * while the halved clock stays at or above this: from the default speed's
@@ -598,6 +607,20 @@ struct dw_mmc_unit {
 	 */
 	int failed;
 
+	/*
+	 * Nonzero while a slot with a card just put in, or none, is looked at
+	 * again: nothing is written to the log and the waits sleep instead of
+	 * spinning.
+	 */
+	int quiet;
+
+	/*
+	 * Nonzero once a read or a write went through, and the counter value
+	 * until which that answers for the card being there.  Under the lock.
+	 */
+	int transfer_recent;
+	uint64_t recent_deadline;
+
 	/* The raw interrupt status the last failed wait saw, for the failure report. */
 	uint32_t last_status;
 
@@ -696,6 +719,12 @@ static int publish_disk(struct dw_mmc_unit *unit, unsigned unit_number);
 static int slot_has_card(const struct drv_dw_mmc_config *config);
 static void forget_card(struct dw_mmc_unit *unit);
 static int bring_up_card(struct dw_mmc_unit *unit);
+static int ask_card(struct dw_mmc_unit *unit);
+static int recover_checked(struct dw_mmc_unit *unit);
+static void note_transfer(struct dw_mmc_unit *unit);
+static int transfer_is_recent(struct dw_mmc_unit *unit);
+static void pause_bring_up(const struct dw_mmc_unit *unit, uint64_t microseconds);
+static void power_off(struct dw_mmc_unit *unit);
 static void log_card(const struct dw_mmc_unit *unit);
 static const char *card_kind(const struct drv_dw_mmc_card *card);
 static int disk_submit(struct disk *disk, struct bio *bio);
@@ -821,14 +850,67 @@ drv_dw_mmc_reattach(
 		set_sample_phase(unit, unit->config.sample_phase);
 	}
 
-	/* Brings the card up and publishes it. */
+	/*
+	 * Brings the card up and publishes it.  A slot without a detect pin is
+	 * looked at this way every few seconds, so it is quiet, and leaves the
+	 * slot without power until the next look.
+	 */
+	unit->quiet = 1;
 	error = bring_up_card(unit);
-	if (error != 0)
+	unit->quiet = 0;
+	if (error != 0) {
+		power_off(unit);
+
+		/* Failed: there is no new disk. */
 		return error;
+	}
 
 	/* Succeeded: the card in the slot is a new disk. */
 	*disk = unit->disk;
 	return 0;
+}
+
+/*
+ * Asks whether the card the unit published is still in the slot.
+ *
+ * The card's status is asked a few times, and a card that does not answer
+ * is recovered once.  Returns 0 when the card is there, ENXIO when it is
+ * gone for good, after which every request of the unit fails, or ENODEV for
+ * a unit that was never attached.  The caller revokes the disk.  No lock is
+ * held while the check sleeps.
+ */
+int
+drv_dw_mmc_check(
+	unsigned unit_number)
+{
+	struct dw_mmc_unit *unit;
+	unsigned attempt;
+	int error;
+
+	/* Refuses a unit that was never attached. */
+	if (unit_number >= DRV_DW_MMC_UNIT_MAX)
+		return ENODEV;
+	unit = &dw_mmc_units[unit_number];
+	if (!unit->in_use)
+		return ENODEV;
+
+	/* Asks the card's status; an answer, or a unit already given up, ends the check. */
+	for (attempt = 0; attempt < DW_MMC_CHECK_TRIES; attempt++) {
+		mutex_lock(&unit->lock);
+		error = ask_card(unit);
+		mutex_unlock(&unit->lock);
+		if (error != EIO)
+			return error;
+
+		/* A card that was only busy for a moment answers a little later. */
+		kern_usleep_range(DW_MMC_CHECK_PAUSE_US, DW_MMC_CHECK_PAUSE_US);
+	}
+
+	/* Recovers the card once, as a failed transfer would. */
+	mutex_lock(&unit->lock);
+	error = recover_checked(unit);
+	mutex_unlock(&unit->lock);
+	return error;
 }
 
 /*
@@ -902,6 +984,9 @@ forget_card(
 	unit->dma_interrupts = 0;
 	unit->interrupt_driven = 0;
 
+	/* No transfer has answered for the card yet. */
+	unit->transfer_recent = 0;
+
 	/* What the attach found in the slot. */
 	kern_memset(&unit->card, 0, sizeof(unit->card));
 }
@@ -915,24 +1000,34 @@ static int
 bring_up_card(
 	struct dw_mmc_unit *unit)
 {
+	int quiet;
 	int error;
+
+	/* Keeps whether this is a silent look at the slot, which ends once the card has answered. */
+	quiet = unit->quiet;
 
 	/* Resets the controller and powers the card with its clock at 400 kHz. */
 	error = setup_controller(unit, &unit->config);
 	if (error != 0) {
-		kern_logf("dw-mmc: controller %u unusable (%d)\n", unit->config.unit, error);
+		if (!quiet)
+			kern_logf("dw-mmc: controller %u unusable (%d)\n", unit->config.unit, error);
 		return error;
 	}
 
 	/* Brings the card from the idle state to the transfer state. */
 	error = start_card(unit);
 	if (error != 0) {
-		kern_logf("dw-mmc: card in slot %u unusable (%d, status %x)\n",
-			  unit->config.unit,
-			  error,
-			  unit->last_status);
+		if (!quiet) {
+			kern_logf("dw-mmc: card in slot %u unusable (%d, status %x)\n",
+				  unit->config.unit,
+				  error,
+				  unit->last_status);
+		}
 		return error;
 	}
+
+	/* The card answers: from here on a failure is a card's, and is written and waited out as usual. */
+	unit->quiet = 0;
 
 	/* Publishes the card. */
 	error = publish_disk(unit, unit->config.unit);
@@ -942,10 +1037,107 @@ bring_up_card(
 	}
 
 	/* Writes what the card is to the boot log. */
-	log_card(unit);
+	if (!quiet)
+		log_card(unit);
 
 	/* Succeeded: the card is a disk. */
 	return 0;
+}
+
+/*
+ * Asks the card's status once, for the check of a card that may be gone.
+ *
+ * Returns 0 when the card answered, or a transfer went through so lately
+ * that it need not be asked; ENXIO when the unit is given up; EIO when the
+ * card did not answer.  Under the lock.
+ */
+static int
+ask_card(
+	struct dw_mmc_unit *unit)
+{
+	struct dw_mmc_command command;
+	int recent;
+	int error;
+
+	/* A unit given up stays given up. */
+	if (unit->failed)
+		return ENXIO;
+
+	/* The check is no harsher than ordinary I/O: a transfer just made answers for the card. */
+	recent = transfer_is_recent(unit);
+	if (recent)
+		return 0;
+
+	/* Asks for the status. */
+	prepare_command(&command, SD_SEND_STATUS, unit->card.rca << 16, DW_MMC_RESPONSE_SHORT);
+	error = send_command(unit, &command);
+	if (error != 0)
+		return EIO;
+
+	/* Succeeded: the card is there. */
+	return 0;
+}
+
+/*
+ * Recovers a card that did not answer the check, as a failed transfer would,
+ * and gives the unit up when it does not come back.  Under the lock.
+ */
+static int
+recover_checked(
+	struct dw_mmc_unit *unit)
+{
+	int recent;
+	int error;
+
+	/* A unit given up stays given up, and a transfer meanwhile answers for the card. */
+	if (unit->failed)
+		return ENXIO;
+	recent = transfer_is_recent(unit);
+	if (recent)
+		return 0;
+
+	/* A card that comes back to the transfer state is there. */
+	error = recover_card_tries(unit, "when it was checked");
+	if (error == 0)
+		return 0;
+
+	/* The card is gone: every later request fails at once. */
+	unit->failed = 1;
+	return ENXIO;
+}
+
+/* Keeps that a read or a write just went through.  Under the lock. */
+static void
+note_transfer(
+	struct dw_mmc_unit *unit)
+{
+	int error;
+
+	/* Without a counter no transfer counts as recent. */
+	unit->transfer_recent = 0;
+	error = start_deadline(DW_MMC_CHECK_QUIET_US, &unit->recent_deadline);
+	if (error == 0)
+		unit->transfer_recent = 1;
+}
+
+/* Tells whether a read or a write went through lately enough to answer for the card.  Under the lock. */
+static int
+transfer_is_recent(
+	struct dw_mmc_unit *unit)
+{
+	int passed;
+
+	/* Nothing went through since the card was brought up, or the last time has passed. */
+	if (!unit->transfer_recent)
+		return 0;
+	passed = deadline_passed(unit->recent_deadline);
+	if (passed) {
+		unit->transfer_recent = 0;
+		return 0;
+	}
+
+	/* Succeeded: the last transfer was a moment ago. */
+	return 1;
 }
 
 /* Reads one register of the controller. */
@@ -1036,6 +1228,36 @@ pause_microseconds(
 		if (passed)
 			break;
 	}
+}
+
+/*
+ * Waits a pause of the card's bring-up: spinning, as at boot, or sleeping
+ * while a slot is looked at again.
+ */
+static void
+pause_bring_up(
+	const struct dw_mmc_unit *unit,
+	uint64_t microseconds)
+{
+	/* A look at the slot leaves the processor to others. */
+	if (unit->quiet) {
+		kern_usleep_range((unsigned)microseconds, (unsigned)microseconds);
+		return;
+	}
+
+	/* Boot spins. */
+	pause_microseconds(microseconds);
+}
+
+/* Stops the card clock and switches the slot's power off. */
+static void
+power_off(
+	struct dw_mmc_unit *unit)
+{
+	/* The card side takes the stopped clock; a controller that does not is left as it is. */
+	write_register(unit, DW_MMC_CLOCK_ENABLE, 0);
+	(void)update_clock_registers(unit);
+	write_register(unit, DW_MMC_POWER_ENABLE, 0);
 }
 
 /*
@@ -1162,7 +1384,7 @@ setup_controller(
 
 	/* Switches the card's power on and waits the time the card needs after it. */
 	write_register(unit, DW_MMC_POWER_ENABLE, 1U);
-	pause_microseconds((uint64_t)config->power_on_delay_ms * 1000ULL);
+	pause_bring_up(unit, (uint64_t)config->power_on_delay_ms * 1000ULL);
 
 	/* Runs the card clock at the identification rate. */
 	error = set_card_clock(unit, DW_MMC_IDENTIFY_HZ);
@@ -2452,7 +2674,7 @@ wait_card_powered(
 			return ETIMEDOUT;
 
 		/* Gives the card time before the next request. */
-		pause_microseconds(DW_MMC_READY_RETRY_US);
+		pause_bring_up(unit, DW_MMC_READY_RETRY_US);
 	}
 
 	/* Succeeded: the conditions of the powered card. */
@@ -3535,6 +3757,10 @@ disk_submit(
 							run,
 							data + (size_t)done * DW_MMC_BLOCK_BYTES);
 		}
+
+		/* A transfer that went through answers for the card for a while. */
+		if (error == 0)
+			note_transfer(unit);
 
 		/* Counts the request, and reports it when it kept the thread long. */
 		if (counted)
