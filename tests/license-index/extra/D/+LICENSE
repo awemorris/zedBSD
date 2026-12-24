@@ -1,0 +1,4 @@
+name=Firmware
+license=LicenseRef-vendor
+files=LICENCE
+extra=WHENCE

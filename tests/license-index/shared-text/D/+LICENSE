@@ -1,0 +1,7 @@
+name=TRE
+license=BSD-2-Clause
+files=LICENSE
+
+name=musl
+license=MIT
+files=LICENSE

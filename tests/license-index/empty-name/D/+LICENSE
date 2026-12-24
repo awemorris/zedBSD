@@ -1,0 +1,11 @@
+name=
+license=Zlib
+files=LICENSE
+
+name=EmptyLicense
+license=
+files=LICENSE
+
+name=Good
+license=Zlib
+files=LICENSE

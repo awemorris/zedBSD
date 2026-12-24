@@ -1,0 +1,214 @@
+.TH LICENSES 5
+.SH NAME
+licenses \- the license texts of installed software and their index
+.SH DESCRIPTION
+The terms under which installed software may be used and passed on are kept
+as files, in one directory for each package or for each license:
+.TP
+.I /usr/share/licenses/NAME
+for the software of the system;
+.TP
+.I /usr/local/share/licenses/NAME
+for packages that are added to it.
+.PP
+A directory holds the license texts, as their authors wrote them, and a
+file named
+.B +LICENSE
+that says what the texts cover.
+The file is the index of the directory.
+One directory has one index; a directory with several components under
+different terms has one item for each in the index.
+.SS The form of the index
+The index is text in UTF-8, without a byte order mark.
+Lines end with a newline; the last line may lack it.
+A line is at most 1023 bytes, without its newline.
+The whole file is at most 65536 bytes and holds at most 256 items.
+.PP
+A line that begins with
+.B #
+is a comment.
+An empty line ends an item; several empty lines are as one, and those at the
+start and the end of the file are passed over.
+A block of lines that holds only comments is not an item.
+.PP
+Every other line has the form
+.PP
+.RS
+.EX
+key=value
+.EE
+.RE
+.PP
+The line is divided at the first
+.BR = ,
+so a value may hold more of them.
+Nothing is trimmed: a space beside the
+.B =
+is part of the key or of the value.
+There are no quotes and no escapes.
+A value holds no tab, carriage return or other control character; a long
+text belongs in a license file.
+The keys are:
+.TP
+.BI name= text
+The name shown to people.
+It must be given and must not be empty.
+.TP
+.BI version= text
+The version of the original work.
+It is left out when there is none or when it is not known.
+It is not the version of the package, which may carry a revision.
+.TP
+.BI license= expression
+The license, as an SPDX license expression, with
+.BR AND ,
+.BR OR ,
+.B WITH
+and parentheses.
+A license that SPDX does not name is written
+.RI \fBLicenseRef\-\fP name .
+It must be given and must not be empty.
+.TP
+.BI www= address
+The page of the original work.
+.TP
+.BI note= text
+One sentence that the license requires to be shown to people.
+.TP
+.BI files= names
+The files of the directory that hold the license texts, separated by spaces.
+The key must be given.
+The list is empty only when the original work has no license text, as for
+work in the public domain.
+.TP
+.BI extra= names
+Files of the directory that are shown with the item but hold no terms, such
+as a list of the files that a license applies to.
+.PP
+A name in
+.B files
+or
+.B extra
+is the name of a file in the same directory.
+It holds no
+.BR / ,
+is not
+.BR . ,
+.B ..
+or
+.BR +LICENSE ,
+and is given only once in an item.
+The same text may be named by two items.
+.PP
+A component under one set of terms is one item.
+A component to which several terms apply at once, or which may be used under
+a choice of them, is one item whose
+.B license
+says so with
+.B AND
+or
+.BR OR .
+.PP
+A directory is named for what its texts are, which need not be the package
+that installs it.
+Packages that install the same text install it under the same name, byte for
+byte; different versions of a text go under different names.
+.PP
+Keys that this manual does not list may be added in the future; they are
+passed over.
+.SS Faults
+An index written for the system has none of the faults below.
+A program that shows the licenses reads an index that has one as follows,
+so that no license text is lost to a mistake in an index.
+.IP \(bu 3
+An index that is missing, is a symbolic link or not an ordinary file, cannot
+be read, is not UTF-8, begins with a byte order mark, holds a NUL byte, is
+longer than 65536 bytes or holds more than 256 items is not used.
+The directory is shown by its name, with every file of it as an other file.
+So is a directory whose index has no usable item.
+.IP \(bu 3
+A wrong line drops its item: a line without
+.BR = ,
+with an empty key, with a control character or longer than 1023 bytes.
+A comment line with such a fault is passed over.
+.IP \(bu 3
+An item is dropped when a key is given twice, when
+.BR name ,
+.B license
+or
+.B files
+is missing, when
+.B name
+or
+.B license
+is empty, or when a name in
+.B files
+or
+.B extra
+may not be written or names a file that is not there.
+.IP \(bu 3
+An item whose file cannot be opened, or is not an ordinary file, is kept,
+and the file is shown as unreadable.
+A symbolic link is not followed.
+.IP \(bu 3
+A sub directory of a license directory is not looked into; it is shown as
+unreadable.
+.IP \(bu 3
+A
+.B license
+that is not a valid SPDX expression is shown as it is written.
+.IP \(bu 3
+A file, sub directory or link that no item names is shown as one of the
+other files of the directory, and so are the files that a dropped item
+named.
+.SS Items shown once
+Items of different directories under the same root are shown as one when
+their
+.BR name ,
+.BR version ,
+.BR license ,
+.B www
+and
+.B note
+are the same, their license texts are the same byte for byte in their order,
+and neither has
+.B extra
+files.
+Items of the system and of added packages are never joined.
+.SH FILES
+.TP
+.I /usr/share/licenses/NAME/+LICENSE
+The index of a directory of the system.
+.TP
+.I /usr/local/share/licenses/NAME/+LICENSE
+The index of a directory of an added package.
+.SH EXAMPLES
+The index of one component:
+.PP
+.RS
+.EX
+name=JPEG decoding parts (from libjpeg\-turbo)
+version=3.1.0
+license=IJG
+www=https://libjpeg\-turbo.org/
+note=This software is based in part on the work of the Independent JPEG Group.
+files=README.ijg LICENSE.md NOTICE
+.EE
+.RE
+.PP
+The index of a directory with two components:
+.PP
+.RS
+.EX
+# Two components that share one text.
+name=libc regular expressions (TRE)
+license=BSD\-2\-Clause
+files=LICENSE
+
+name=libc regular expressions (musl)
+license=MIT
+files=LICENSE
+.EE
+.RE
+.SH SEE ALSO
+.BR hier (7)

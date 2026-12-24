@@ -1,0 +1,12 @@
+name=Twice
+license=Zlib
+files=LICENSE LICENSE
+
+name=Both
+license=Zlib
+files=LICENSE
+extra=LICENSE
+
+name=Good
+license=Zlib
+files=LICENSE
