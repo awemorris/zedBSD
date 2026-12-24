@@ -139,6 +139,18 @@ that brought the object in (that object first, then what it needs, breadth
 first), and then in the loader itself.
 A definition without a version serves a reference to a version too.
 .PP
+.B dlopen
+binds every reference of the objects it loads before it returns, also with
+.BR RTLD_LAZY :
+a function that no object defines makes the call fail, where another loader may
+open the object and fail at the first call of the function.
+A weak reference that no object defines is not a failure.
+A call that fails unmaps what it loaded: no constructor or destructor of those
+objects runs, none of them joins the global scope, and the program goes on.
+While the program starts, the same failure ends it with status 127 and a message
+that begins with
+.IR "ld.so: " .
+.PP
 .B dlsym
 returns the address of the symbol
 .I name
@@ -218,7 +230,7 @@ it needs: it can get back an object that uses one whose destructors have run.
 returns the text of the last failure and clears it, so a second call returns
 .BR NULL .
 The text is kept per thread where a thread control block is available.
-The texts are fixed English strings such as
+The texts are English strings, most of them fixed, such as
 .IR "shared object not found" ,
 .IR "invalid dynamic-loader handle" ,
 .I "symbol not found"
@@ -313,6 +325,28 @@ or empty.
 .TP
 .I "symbol not found"
 The symbol is not defined in the searched objects.
+.PP
+When an object, or one it needs, cannot be mapped or bound, the text is that of
+the first step that failed; it may name the file, the symbol and the object that
+needed it, and is cut at 191 bytes.
+Among these texts are:
+.TP
+.I "cannot open shared object"
+A name without a slash was found in none of the places searched.
+.TP
+.BI "cannot open dependency \(dq" name "\(dq needed by \(dq" path \(dq
+An object named by another one was not found.
+.TP
+.BI "undefined symbol: " name " needed by \(dq" path \(dq
+No object in scope defines a symbol that
+.I path
+refers to;
+.BI @ version
+follows the name when the reference asks for a version.
+.TP
+.I "initial-exec TLS needs a startup-loaded module"
+The object reads thread-local storage in a way that only the objects loaded with
+the program can.
 .SH STANDARDS
 .BR dlopen ,
 .BR dlsym ,

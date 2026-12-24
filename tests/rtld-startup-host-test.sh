@@ -452,9 +452,10 @@ result "a library loaded before keeps its group" "open open none" "$got"
 got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" Old.so scope 2>&1 3>/dev/null)
 result "the loader opened as global stays out of the scope" "open " "$got"
 
-# A dependency that is not there ends the process, with its name in the text.
-got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libm.so" list 2>&1 3>"$WORK/written")
-result "opened, a dependency is not there" 127 $?
+# A dependency that is not there fails the dlopen(), with its name in the text.
+got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libm.so" e list 2>&1 3>"$WORK/written")
+result "opened, a dependency is not there" 0 $?
+result "opened, a dependency is not there, none" yes "$(printf '%s' "$got" | grep -q '^none ' && echo yes)"
 result "opened, a dependency is not there, its name" yes "$(printf '%s' "$got" | grep -q 'libz\.so' && echo yes)"
 result "opened, a dependency is not there, no constructor" "" "$(cat "$WORK/written")"
 

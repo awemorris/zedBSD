@@ -51,6 +51,12 @@
  *
  * The last four write "done", or "failed" when a rename did not work.
  *
+ *   e         the message of dlerror(), or "-" when there is none
+ *   FN        makes the Nth mmap the loader asks for from now on fail, once,
+ *             and writes "set"
+ *   bN        "elf" when the base dladdr() gives for the get() of the Nth
+ *             object opened holds its ELF header, "lost" otherwise
+ *
  * A constructor or destructor of some objects calls hook(), which opens a
  * library by name and closes it; "+" is written when both worked, "?" when one
  * did not.  Given an empty name, hook() writes the foo of the global scope
@@ -144,6 +150,7 @@
 #define HOST_ARCH_SET_FS	0x1002
 #define HOST_ARCH_GET_FS	0x1003
 #define HOST_ENOENT		2
+#define HOST_ENOMEM		12
 
 /* The threads a script may start, numbered from 1, and the room of each stack. */
 #define TEST_THREADS		4
@@ -159,7 +166,7 @@
 #define HOST_STAT_SIZE		6
 
 /* The most objects one run opens. */
-#define TEST_HANDLES_MAX	8
+#define TEST_HANDLES_MAX	48
 
 /* How many times the command kNAME opens and closes. */
 #define TEST_CYCLES		20U
@@ -172,6 +179,9 @@ static void *test_handles[TEST_HANDLES_MAX];
 
 /* How many of test_handles are filled. */
 static unsigned test_handle_count;
+
+/* How many mmaps are left up to the one that FN makes fail, 0 when none. */
+static unsigned test_mmap_countdown;
 
 /*
  * The first thread pointer the loader set, zero before it does: until then a
@@ -227,6 +237,7 @@ static void test_get(void *handle);
 static void test_foo(void *handle);
 static void test_version(void *handle);
 static void test_ask(void *handle);
+static void test_base(void *handle);
 static void test_value(const int *foo);
 static void test_write(const char *text);
 static void test_write_number(int number);
@@ -305,6 +316,13 @@ rtld_syscall6(
 	case KERN_SYS_mprotect:
 		return host_call(HOST_SYS_MPROTECT, a0, a1, a2, 0, 0, 0);
 	case KERN_SYS_mmap:
+		/* The call that FN asked to fail gets no memory, and only that one. */
+		if (test_mmap_countdown != 0) {
+			test_mmap_countdown--;
+			if (test_mmap_countdown == 0)
+				return -HOST_ENOMEM;
+		}
+
 		flags = 0;
 		if ((a3 & MAP_SHARED) != 0)
 			flags |= HOST_MAP_SHARED;
@@ -627,6 +645,9 @@ test_command(
 	const char *command)
 {
 	unsigned number;
+	unsigned countdown;
+	unsigned i;
+	const char *message;
 	void *program;
 	int flags;
 
@@ -656,6 +677,26 @@ test_command(
 	/* Changes which file a library's name names. */
 	if (test_move_library(command))
 		return;
+
+	/* What dlerror() reports, or "-" when nothing failed. */
+	if (rtld_strcmp(command, "e") == 0) {
+		message = __rtld_dlerror();
+		if (message == NULL)
+			test_write("-");
+		else
+			test_write(message);
+		return;
+	}
+
+	/* Makes a later mmap fail. */
+	if (command[0] == 'F') {
+		countdown = 0;
+		for (i = 1; command[i] >= '0' && command[i] <= '9'; i++)
+			countdown = countdown * 10U + (unsigned)(command[i] - '0');
+		test_mmap_countdown = countdown;
+		test_write("set");
+		return;
+	}
 
 	/* The rounds of two threads that open at once. */
 	if (command[0] == 'r') {
@@ -699,6 +740,8 @@ test_command(
 		test_version(test_handles[number]);
 	} else if (command[0] == 'a') {
 		test_ask(test_handles[number]);
+	} else if (command[0] == 'b') {
+		test_base(test_handles[number]);
 	} else if (command[0] == 'c') {
 		if (__rtld_dlclose(test_handles[number]) == 0)
 			test_write("closed");
@@ -796,6 +839,40 @@ test_ask(
 
 	foo = ask(RTLD_DEFAULT);
 	test_value(foo);
+}
+
+/* Writes whether the base dladdr() gives for a handle's get() holds its ELF header. */
+static void
+test_base(
+	void *handle)
+{
+	static const unsigned char magic[4] = { 0x7f, 'E', 'L', 'F' };
+	const unsigned char *header;
+	Dl_info information;
+	void *get;
+	unsigned i;
+	int found;
+
+	get = __rtld_dlsym(handle, "get");
+	if (get == NULL) {
+		test_write("none");
+		return;
+	}
+	found = __rtld_dladdr(get, &information);
+	if (!found) {
+		test_write("lost");
+		return;
+	}
+
+	/* The header begins with the four bytes every ELF file begins with. */
+	header = information.dli_fbase;
+	for (i = 0; i < 4U; i++) {
+		if (header[i] != magic[i]) {
+			test_write("lost");
+			return;
+		}
+	}
+	test_write("elf");
 }
 
 /* Calls the get() a lookup finds and writes what it returns. */

@@ -102,6 +102,7 @@ peer_command(
 	unsigned number;
 	int flags;
 	int closed;
+	const char *message;
 
 	/*
 	 * The commands without an argument.  At the start of the program the order
@@ -127,6 +128,13 @@ peer_command(
 	/* Changes which file a library's name names. */
 	if (peer_move_library(command))
 		return;
+
+	/* What dlerror() reports, or "-" when nothing failed. */
+	if (strcmp(command, "e") == 0) {
+		message = dlerror();
+		printf("%s", message == NULL ? "-" : message);
+		return;
+	}
 
 	/* Opens an object. */
 	flags = peer_open_flags(command[0]);

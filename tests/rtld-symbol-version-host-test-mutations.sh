@@ -95,13 +95,13 @@ mutate M12 's/object->versym\[index\] <= VER_NDX_GLOBAL/(object->versym[index] &
 # M13: the index 1 is taken for a version.
 mutate M13 's/object->versym\[index\] <= VER_NDX_GLOBAL/object->versym[index] < VER_NDX_GLOBAL/'
 # M14: an object's dependencies are loaded right after it (depth first).
-mutate M14 's/\tparse_dynamic\(object\);\n\n/\tparse_dynamic(object);\n\tload_dependencies();\n\n/'
+mutate M14 's/(failed = parse_dynamic\(object\);\n\tif \(failed != 0\)\n\t\treturn NULL;\n)/$1\t(void)load_dependencies();\n/'
 # M15: the program's dependencies come before the preloaded objects.
-mutate M15 's/\tload_preload_objects\(\);\n\tload_dependencies\(\);/\tload_dependencies();\n\tload_preload_objects();\n\tload_dependencies();/'
+mutate M15 's/\tload_preload_objects\(\);\n\t\(void\)load_dependencies\(\);/\t(void)load_dependencies();\n\tload_preload_objects();\n\t(void)load_dependencies();/'
 # M16: the dependencies of a loaded object are looked for again at each dlopen().
 mutate M16 's/ \|\| object->needed_loaded\)/)/'
 # M17: the dependencies of an object that dlopen() maps are not loaded.
-mutate M17 's/\tload_dependencies\(\);\n\tlookup_group\(object\);/\tlookup_group(object);/'
+mutate M17 's/status = load_dependencies\(\);/status = 0;/'
 # M18: a lookup in an opened object goes down each library first (depth first).
 mutate M18 's/(\tfor \(i = 0; i < current->needed_count)/\tlast = current;\n$1/; s/(needed->lookup_next = )NULL;/$1last->lookup_next;/'
 # M19: it reaches only the libraries that the object names itself.
@@ -170,11 +170,11 @@ mutate M49 's/\t\t\tremove_initialization_record\(object\);\n\t\t\tobject->initi
 # M50: a dlopen() runs the program's constructors early.
 mutate M50 's/if \(member == main_object\)\n\t\t\t\tcontinue;/if (member == NULL)\n\t\t\t\tcontinue;/'
 # M51: an object found by its file under another name counts as new.
-mutate M51 's/\tif \(object->relocated\)\n\t\tpresent = 1;\n//'
+mutate M51 's/\*present = !object->loading;/*present = 0;/'
 # M52: no binding of a reference is recorded.
 mutate M52 's/if \(owner == object \|\| owner->permanent\)/if (owner != NULL)/'
 # M53: no binding of a thread-local reference is.
-mutate M53 's/\t\tremember_binding\(object, \*owner\);\n//'
+mutate M53 's/status = remember_binding\(object, \*owner\);/status = 0;/'
 # M54: an object never unloaded does not keep what it uses.
 mutate M54 's/if \(object->permanent \|\| object->direct_refs != 0\)\n\t\t\tlast = mark_add/if (object->direct_refs != 0)\n\t\t\tlast = mark_add/'
 # M55: what is used is not found again after a destructor.
@@ -191,6 +191,22 @@ mutate M59 's/(\t\t\tfinalize_unused_object\(object\);\n)/$1\t\t\trelease_object
 mutate M60 's/search it no more\. \*\/\n\tforget_group\(object\);\n/search it no more. *\/\n/'
 # M61: the child of a fork keeps the parent's thread that unloads.
 mutate M61 's/\tif \(unload_thread == parent\)\n\t\tunload_thread = child;\n\telse\n\t\tunload_thread = 0;\n//'
+# M62: what a failed dlopen() mapped stays.
+mutate M62 's/if \(member->active && member->loading\)\n\t\t\trelease_object\(member\);/if (member->active \&\& member->loading)\n\t\t\t(void)0;/'
+# M63: a failure that a lookup only records is not looked at during relocation.
+# The check before a value is written and the one after the object is relocated
+# back each other up: either alone makes the load fail.
+mutate M63 's/\tif \(load_failure_pending\)\n\t\treturn -1;\n\t\*where = value;/\t*where = value;/; s/if \(status != 0 \|\| load_failure_pending\)\n\t\tgoto release;\n\tload_recoverable = 0;/if (status != 0)\n\t\tgoto release;\n\tload_recoverable = 0;/'
+# M64: a failed load keeps the descriptor of its file.
+mutate M64 's/(close_file:\n)\t\(void\)syscall6\(KERN_SYS_close[^\n]*\n/$1/'
+# M65: what a dlopen() loaded stays marked as loading.
+mutate M65 's/\t\t__atomic_store_n\(&member->loading, 0U, __ATOMIC_RELEASE\);\n//'
+# M66: a failed load joins the global scope first.
+mutate M66 's/(release:\n\tload_recoverable = 0;\n)/$1\tif (object != NULL) {\n\t\tlookup_group(object);\n\t\tglobal_scope_add_group(object);\n\t}\n/'
+# M67: the header's address is taken from an empty segment.
+mutate M67 's/\t\t    object->phdr\[i\]\.p_memsz == 0 \|\|\n//'
+# M68: the overlap of load segments is computed with an empty one.
+mutate M68 's/ \|\| phdr\[j\]\.p_memsz == 0//'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1

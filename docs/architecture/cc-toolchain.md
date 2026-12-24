@@ -356,6 +356,19 @@ reach an object, not by counting references:
   its reference and leaves the object to it. Once `exit()` runs the
   destructors, nothing is unmapped.
 
+**Load failures.** What fails while `dlopen()` loads does not end the process:
+
+- The step that fails records the first message and returns; its callers check
+  before they go on, and `dlopen()` returns NULL with that message for
+  `dlerror()`. While the program starts, the same failure ends the process with
+  status 127.
+- What a `dlopen()` loads is marked as loading until it has succeeded. On a
+  failure all of it is unmapped: it never joins the global scope, none of its
+  constructors or destructors run, and `dl_iterate_phdr()` does not list it
+  before that.
+- There is no lazy binding, so every reference is bound before `dlopen()`
+  returns and an undefined symbol is a failure of the load.
+
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local
 storage](../specs/executable-tls.md) specifies: variant II on x86_64 and

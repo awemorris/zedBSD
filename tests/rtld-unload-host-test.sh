@@ -228,6 +228,40 @@ closer '~' | library z
 { :; } | library 2
 "$LD" -shared -soname lib1.so -o "$D/lib1.so.new" "$WORK/lib2.o" || exit 1
 
+# 3 needs thirty libraries, more than the room for them inside an object and
+# more objects than the first chunk of the table holds, and reads a weak foo;
+# the first of the thirty has a thread-local variable.
+needed=
+number=1
+{ printf '\t.section .tdata,"awT",@progbits\n\t.globl bar\n\t.type bar,@tls_object\n\t.size bar,4\nbar:\t.long 7\n'; } | assemble nlocal
+while [ $number -le 30 ]; do
+	object=$WORK/entry.o
+	[ $number != 1 ] || object=$WORK/nlocal.o
+	"$LD" -shared -soname libn$number.so -o "$D/libn$number.so" "$object" || exit 1
+	needed="$needed $D/libn$number.so"
+	number=$((number + 1))
+done
+{ printf '\t.weak foo\n'; getter; } | assemble lib3
+"$LD" -shared --allow-shlib-undefined -soname lib3.so -o "$D/lib3.so" "$WORK/lib3.o" $needed || exit 1
+
+# ie reads its thread-local foo as only a module of startup can.
+{ thread_value 1; printf '\t.text\n\t.globl get\n\t.type get,@function\nget:\tmovq foo@GOTTPOFF(%%rip), %%rax\n\tmovl %%fs:(%%rax), %%eax\n\tret\n'; } | assemble libie
+"$LD" -shared -soname libie.so -o "$D/libie.so" "$WORK/libie.o" || exit 1
+
+# hash has a SysV hash table of no buckets, text a relocation in its code, and
+# top an empty load segment in place of its first header, at the top of the
+# address space.
+value 1 | assemble libhash
+"$LD" -shared --hash-style=sysv -soname libhash.so -o "$D/libhash.so" "$WORK/libhash.o" || exit 1
+offset=$(readelf -SW "$D/libhash.so" | sed -n 's/.* \.hash  *HASH  *[0-9a-f]*  *\([0-9a-f]*\) .*/\1/p')
+printf '\0\0\0\0' | dd of="$D/libhash.so" bs=1 seek=$((0x$offset)) conv=notrunc 2>/dev/null || exit 1
+printf '\t.text\n\t.globl code\ncode:\t.quad foo\n\t.data\n\t.globl foo\nfoo:\t.long 1\n' | assemble libtext
+"$LD" -shared -z notext -soname libtext.so -o "$D/libtext.so" "$WORK/libtext.o" || exit 1
+{ value 1; getter; } | assemble libtop
+"$LD" -shared -soname libtop.so -o "$D/libtop.so" "$WORK/libtop.o" || exit 1
+printf '\1\0\0\0\4\0\0\0\0\0\0\0\0\0\0\0\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\1\0\0\0\0\0\0\0' |
+    dd of="$D/libtop.so" bs=1 seek=64 conv=notrunc 2>/dev/null || exit 1
+
 # m needs s and a library whose file is not there; k needs s and c, whose file is
 # not a library; l is cut short.
 mkdir -p "$WORK/gone"
@@ -313,6 +347,8 @@ label="an undefined symbol, what was open before stays"
 both "open none ps 61" spPS "o$D/libp.so" "o$D/libr.so" list f0
 label="an undefined symbol, opened as global"
 both "none none" "" "O$D/libr.so" d
+label="an undefined symbol, then a global library"
+both "none open 61" spPS "O$D/libr.so" "O$D/libp.so" d
 label="an undefined symbol, then the needed library alone"
 both "none open 61 closed " spPS "o$D/libr.so" "o$D/libp.so" f1 c1 list
 label="an undefined symbol that a later global library defines"
@@ -331,6 +367,69 @@ label="a version that is not there"
 both "none " "" "o$D/libv.so" list
 label="a program goes on after many failures"
 both "none none none open 2" nN "o$D/libu.so" "o$D/libm.so" "o$D/libk.so" "o$D/libn.so" g3
+
+# The host's loader words its messages otherwise, so these are not compared.
+label="dlerror names the symbol and the object, once"
+one "none undefined symbol: nowhere needed by \"$D/libu.so\" -" "" "o$D/libu.so" e e
+label="dlerror names the library that is not there"
+one "none cannot open dependency \"libgone.so\" needed by \"$D/libm.so\"" "" "o$D/libm.so" e
+label="failed dlopen() calls leave no mapping behind"
+one "none changed none same" "" "o$D/libu.so" m "k$D/libu.so" m
+label="failed dlopen() calls of each kind leave no mapping behind"
+one "none none none none changed none none none none same" "" \
+    "o$D/libr.so" "o$D/libm.so" "o$D/libk.so" "o$D/libw.so" m \
+    "k$D/libr.so" "k$D/libm.so" "k$D/libk.so" "k$D/libw.so" m
+
+# The loader refuses these, which the host's loader may not.
+label="a thread-local reference that needs the static area"
+one "none" "" "o$D/libie.so"
+label="a hash table that cannot be"
+one "none" "" "o$D/libhash.so"
+label="relocations in the code"
+one "none" "" "o$D/libtext.so"
+
+# An empty segment maps nothing and is passed over, so the library opens, where
+# the host's loader refuses the file; what matters is that the loader does not
+# end the process on it, and that no address is taken from the empty segment.
+label="an empty load segment at the top of the address space"
+one "open 1 elf closed " "" "o$D/libtop.so" g0 b0 c0 list
+
+# Every mmap of a load fails once: the dlopen() either fails or succeeds, the
+# next one succeeds, and nothing is left of the failed one.
+label="each mmap of a load fails once"
+loaded=ps3$(printf 'n%.0s' $(seq 30))
+bad=
+failures=0
+round=1
+while [ $round -le 40 ]; do
+	got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" \
+	    "O$D/libp.so" "F$round" "o$D/lib3.so" "o$D/lib3.so" g2 list 2>&1 3>"$WORK/written")
+	status=$?
+	case "$status $got" in
+	"0 open set none open 61 $loaded") failures=$((failures + 1)) ;;
+	"0 open set open open 61 $loaded") ;;
+	*) bad="$bad F$round: $status $got;" ;;
+	esac
+	[ "$(cat "$WORK/written")" = spPS ] || bad="$bad F$round wrote $(cat "$WORK/written");"
+	round=$((round + 1))
+done
+result "$label" "" "$bad"
+result "$label, some dlopen() failed" yes "$([ $failures -gt 0 ] && echo yes)"
+
+# A failed load closes what it opened: after forty of them in one process with
+# few descriptors, a library still opens.
+label="failed loads keep no file open"
+rounds=
+answers=
+round=1
+while [ $round -le 40 ]; do
+	rounds="$rounds F$round o$D/lib3.so"
+	answers="${answers}set none "
+	round=$((round + 1))
+done
+got=$(ulimit -n 16; TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" \
+    $rounds "o$D/libb.so" 2>&1 3>/dev/null)
+result "$label" "${answers}open" "$got"
 
 # At the start of a program an undefined symbol still ends the process.
 "$LD" -pie --dynamic-linker /lib/ld.so --export-dynamic --allow-shlib-undefined \
