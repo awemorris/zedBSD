@@ -9,6 +9,7 @@
 #include "picture.h"
 #include "media-decoder.h"
 #include "media-os.h"
+#include "picture-neon.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,10 +41,18 @@ struct picture_scaler {
 /* Integer colour contributions, constructed once and immutable for all simultaneous video decoders. */
 static int32_t picture_colours[3][2][5][256];
 
+#ifdef MEDIA_PICTURE_NEON
+/* The same contributions as factors for the NEON conversion, constructed with the tables. */
+static struct media_picture_factors picture_factors[3][2];
+#endif
+
 /* Publishes mathematical colour coefficients before any picture is scaled. */
 static struct media_os_once picture_once = MEDIA_OS_ONCE_INIT;
 
 static void picture_initialize(void);
+#ifdef MEDIA_PICTURE_NEON
+static void picture_factor(struct media_picture_factors *factors, unsigned index, double coefficient);
+#endif
 static void picture_release(struct media_picture *picture);
 static void gpu_slots_release(struct media_gpu_slots *slots, unsigned slot);
 static void picture_pool_destroy(struct media_picture_pool *pool);
@@ -716,6 +725,16 @@ picture_initialize(
 				offset = 0.0;
 			}
 
+#ifdef MEDIA_PICTURE_NEON
+			/* The factors of this matrix and range, which give exactly the entries below. */
+			picture_factors[colour][full].luma_offset = (int32_t)offset;
+			picture_factor(&picture_factors[colour][full], 0U, yscale * 65536.0);
+			picture_factor(&picture_factors[colour][full], 1U, 2.0 * (1.0 - kr) * cscale * 65536.0);
+			picture_factor(&picture_factors[colour][full], 2U, 2.0 * kb * (1.0 - kb) / kg * cscale * 65536.0);
+			picture_factor(&picture_factors[colour][full], 3U, 2.0 * kr * (1.0 - kr) / kg * cscale * 65536.0);
+			picture_factor(&picture_factors[colour][full], 4U, 2.0 * (1.0 - kb) * cscale * 65536.0);
+#endif
+
 			/* Signed chroma contributions fit comfortably in 32-bit fixed-point arithmetic. */
 			for (value = 0U; value < 256U; value++) {
 				chroma = ((double)value - 128.0) * cscale * 65536.0;
@@ -731,6 +750,34 @@ picture_initialize(
 	/* Finish publishing all immutable colour contribution tables. */
 	return;
 }
+
+#ifdef MEDIA_PICTURE_NEON
+/*
+ * Sets one factor of the NEON conversion from a coefficient in 16.16 units:
+ * the coefficient times 65536, rounded up, split into its whole and fraction
+ * parts.  Rounding up makes the truncated products equal the table entries
+ * for every sample.
+ */
+static void
+picture_factor(
+	struct media_picture_factors *factors,
+	unsigned index,
+	double coefficient)
+{
+	double scaled;
+	uint64_t factor;
+
+	/* The factor in units of 2 to the minus 16 of a 16.16 unit, rounded up. */
+	scaled = coefficient * 65536.0;
+	factor = (uint64_t)scaled;
+	if ((double)factor < scaled)
+		factor++;
+
+	/* Its whole and fraction parts. */
+	factors->whole[index] = (int32_t)(factor >> 16);
+	factors->fraction[index] = (int32_t)(factor & 0xffffU);
+}
+#endif
 
 /* Release an individual CPU allocation; callers maintain the corresponding pool's live accounting. */
 static void
@@ -783,6 +830,7 @@ picture_convert_row(
 	const uint8_t *chroma_row;
 	uint32_t pair_end;
 	uint32_t x;
+	unsigned full;
 	unsigned u;
 	unsigned v;
 	int32_t red_part;
@@ -792,15 +840,22 @@ picture_convert_row(
 	int32_t luma_right;
 
 	/* The row's samples and the tables of its colour space and range. */
-	table = picture_colours[picture->colour][0];
+	full = 0U;
 	if (picture->full_range != 0)
-		table = picture_colours[picture->colour][1];
+		full = 1U;
+	table = picture_colours[picture->colour][full];
 	luma_row = picture->luma + (size_t)y * picture->pitch;
 	chroma_row = picture->chroma + (size_t)(y / 2U) * picture->pitch;
 
-	/* Converts two pixels at a time, which share one chroma pair. */
+	/* The pixels NEON converts first, where the build has it. */
+	x = 0U;
+#ifdef MEDIA_PICTURE_NEON
+	x = media_picture_neon_convert_row(&picture_factors[picture->colour][full], luma_row, chroma_row, picture->width, pixels);
+#endif
+
+	/* Converts the rest two pixels at a time, which share one chroma pair. */
 	pair_end = picture->width & ~1U;
-	for (x = 0U; x < pair_end; x += 2U) {
+	for (; x < pair_end; x += 2U) {
 		u = chroma_row[x];
 		v = chroma_row[x + 1U];
 		red_part = table[1][v];
@@ -839,8 +894,14 @@ picture_blend_row(
 	uint32_t bottom;
 	uint32_t x;
 
-	/* Makes each destination pixel from its two source columns in both rows. */
-	for (x = 0U; x < width; x++) {
+	/* The pixels NEON makes first, where the build has it. */
+	x = 0U;
+#ifdef MEDIA_PICTURE_NEON
+	x = media_picture_neon_blend_row(top_row, bottom_row, indices, fractions, fraction, width, pixels);
+#endif
+
+	/* Makes each remaining destination pixel from its two source columns in both rows. */
+	for (; x < width; x++) {
 		top = picture_blend(top_row[indices[x * 2U]], top_row[indices[x * 2U + 1U]], fractions[x]);
 		bottom = picture_blend(bottom_row[indices[x * 2U]], bottom_row[indices[x * 2U + 1U]], fractions[x]);
 		pixels[x] = picture_blend(top, bottom, fraction);
