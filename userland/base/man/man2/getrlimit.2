@@ -66,12 +66,21 @@ it, and then no more can be added.
 .TP
 .B RLIMIT_FSIZE
 The size of a file that the process may write.
+.TP
+.B RLIMIT_MEMLOCK
+The bytes of the address space that may be locked in memory with
+.BR mlock (2),
+counted as the total length of the locked ranges.
+Lowering the limit below what is locked leaves those locks in place, and then
+no more can be locked.
+The superuser is not held to it.
+An ordinary user is also held to a limit on the locked memory of the whole
+system, which the memory the superuser has locked counts against too.
 .PP
 No other resources exist; for example there is no
-.BR RLIMIT_NPROC ,
-.B RLIMIT_RSS
+.B RLIMIT_NPROC
 or
-.BR RLIMIT_MEMLOCK .
+.BR RLIMIT_RSS .
 The values of the constants differ from those of other systems.
 .PP
 The value
@@ -87,6 +96,8 @@ A new process has these limits: for
 1024 soft and 1024 hard; for
 .B RLIMIT_STACK
 8 MiB soft and no limit hard; for
+.B RLIMIT_MEMLOCK
+8 MiB soft and hard; for
 .B RLIMIT_AS
 the largest size of an address space; for
 .BR RLIMIT_CPU ,
@@ -106,9 +117,10 @@ descriptor table for
 .BR RLIMIT_NOFILE ,
 and the address space for
 .BR RLIMIT_AS ,
-.B RLIMIT_STACK
+.BR RLIMIT_STACK ,
+.B RLIMIT_DATA
 and
-.BR RLIMIT_DATA .
+.BR RLIMIT_MEMLOCK .
 When the process uses more than
 .B RLIMIT_CPU
 soft seconds of processor time it receives

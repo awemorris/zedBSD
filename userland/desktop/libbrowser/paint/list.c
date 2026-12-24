@@ -1290,7 +1290,7 @@ paint_around_begin(
 	clip = 0;
 	maps = 0;
 	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = layout_above(up)) {
-		cut = up == box ? own && layout_clips(up) : clip < count && clips[clip] == up;
+		cut = up == box ? own && layout_clip_axes(up) != 0U : clip < count && clips[clip] == up;
 		if (up != box && cut)
 			clip++;
 		mapped = maps < 16 && layout_paint_map(up, &map);
@@ -3130,8 +3130,8 @@ list_box_own(
 	if (part == LIST_BOX_DECORATION)
 		return;
 
-	/* A box that clips its overflow clips its content to its padding box. */
-	clips = layout_clips(box);
+	/* A box that clips its overflow, or whose painting is contained, clips its content to its padding box. */
+	clips = layout_clip_axes(box) != 0U;
 	clip_at = walk->list->items.count;
 	if (clips)
 		list_clip(walk, box);
@@ -4593,8 +4593,8 @@ list_fit_prefix(
 	layout_unit *width)
 {
 	struct text_glyph glyph;
-	uint32_t code_point;
-	uint32_t ligature;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
 	layout_unit whole;
 	layout_unit cluster;
 	layout_unit advance;
@@ -4602,52 +4602,45 @@ list_fit_prefix(
 	layout_unit word;
 	size_t offset;
 	size_t end;
-	size_t at;
-	size_t used;
-	size_t ligature_units;
+	int more;
 	int error;
 
-	/* Takes the characters one cluster at a time. */
+	/* Takes the glyphs one cluster at a time. */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
 	offset = 0;
 	whole = 0;
+	text_shape_begin(&shape, walk->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	more = text_shape_next(&shape, &shaped);
 	while (offset < fragment->length) {
 		/* The cluster: a character and the ones that continue it, and the letter-spacing after it. */
 		end = text_cluster_end(fragment->text, fragment->length, offset);
 		cluster = letter;
-		at = offset;
 
-		/* A ligature from it is one glyph, the whole of the characters it covers. */
-		if (text_ligature(walk->text, &fragment->font, fragment->text, fragment->length, offset, &ligature, &ligature_units)) {
-			error = text_glyph(walk->text, &fragment->font, ligature, 0, &glyph);
-			if (error != 0)
-				return error;
-			cluster += (layout_unit)glyph.advance_units;
-			at = offset + ligature_units;
-			if (end < at)
-				end = at;
-		}
-		for (; at < end; at += used) {
-			used = wb_utf16_decode(fragment->text + at, fragment->length - at, &code_point);
+		/* Its glyphs; a ligature is the whole of the characters it covers. */
+		for (;
+		     more > 0 && shaped.offset < end;
+		     more = text_shape_next(&shape, &shaped)) {
+			if (end < shaped.offset + shaped.units)
+				end = shaped.offset + shaped.units;
 
 			/* A preserved tab is a fragment of its own, as wide as the line made it, its spacing included. */
-			if (code_point == 0x09U && fragment->length == used) {
+			if (shaped.code_point == 0x09U && fragment->length == shaped.units) {
 				cluster = fragment->width;
 				continue;
 			}
-			error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
+			error = text_glyph(walk->text, &fragment->font, shaped.code_point, 0, &glyph);
 			if (error != 0)
 				return error;
 			advance = (layout_unit)glyph.advance_units;
-			if (code_point == 0x09U) {
+			if (shaped.code_point == 0x09U) {
 				error = text_glyph(walk->text, &fragment->font, 0x20U, 0, &glyph);
 				if (error != 0)
 					return error;
 				advance = (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
 			}
 			cluster += advance;
-			if (layout_word_separator(code_point))
+			if (layout_word_separator(shaped.code_point))
 				cluster += word;
 		}
 
@@ -5471,18 +5464,14 @@ list_fragment(
 	struct paint_item stroke;
 	struct paint_glyph *glyphs;
 	struct text_glyph glyph;
-	struct text_cluster cluster;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
 	uint32_t code_point;
-	uint32_t ligature;
 	layout_unit *ends;
 	layout_unit pen;
 	layout_unit letter;
 	layout_unit word;
 	size_t count;
-	size_t used;
-	size_t position;
-	size_t ligature_end;
-	size_t ligature_units;
 	size_t at;
 	float opacity;
 	float width;
@@ -5490,8 +5479,9 @@ list_fragment(
 	struct paint_item marks;
 	int marked;
 	int joined;
-	int inside;
+	int more;
 	int hidden;
+	int colored;
 	int error;
 
 	/* A fragment of a hidden box paints nothing. */
@@ -5539,29 +5529,19 @@ list_fragment(
 	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
-	memset(&cluster, 0, sizeof(cluster));
 	count = 0;
 	pen = 0;
-	position = 0;
-	ligature_end = 0;
 	hidden = 0;
-	while (position < fragment->length) {
-		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
-		inside = position < ligature_end;
-		if (letter != 0 && !text_cluster_add(&cluster, code_point) && position != 0 && !inside)
+	colored = 0;
+	text_shape_begin(&shape, walk->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	for (more = text_shape_next(&shape, &shaped);
+	     more > 0;
+	     more = text_shape_next(&shape, &shaped)) {
+		if (letter != 0 && shaped.starts && shaped.offset != 0)
 			pen += letter;
 
-		/* A character a ligature covers draws nothing (the ligature's glyph is drawn at its first). */
-		if (inside) {
-			position += used;
-			continue;
-		}
-		if (code_point != 0x09U &&
-		    text_ligature(walk->text, &fragment->font, fragment->text, fragment->length, position, &ligature, &ligature_units)) {
-			code_point = ligature;
-			ligature_end = position + ligature_units;
-		}
-		position += used;
+		/* A ligature's glyph is drawn at its first character; the others it covers draw nothing. */
+		code_point = shaped.code_point;
 
 		/* A preserved tab is as wide as several spaces and draws nothing. */
 		if (code_point == 0x09U) {
@@ -5594,6 +5574,8 @@ list_fragment(
 			ends[count - 1U] = pen;
 		if (layout_word_separator(code_point))
 			pen += word;
+		if (glyph.colored)
+			colored = 1;
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
@@ -5637,6 +5619,9 @@ list_fragment(
 	/* The backgrounds cut to text that reach it go under its shadow. */
 	if (walk->fills != NULL && !hidden)
 		(void)list_text_fills(walk, fragment->box, &item, opacity);
+
+	/* The text itself draws its colour glyphs in their colours; the fills under it took their shape. */
+	item.colored = (uint8_t)colored;
 
 	/* The glyphs take the fill color when it is set, the color otherwise. */
 	item.color = fragment->color;
@@ -5827,6 +5812,7 @@ list_emphasis(
 
 	/* The item: the text's place, moved across the line to the marks' baseline. */
 	*marks = *text;
+	marks->colored = (uint8_t)mark.colored;
 	marks->font = font;
 	marks->glyphs = glyphs;
 	marks->glyph_count = count;
@@ -5906,6 +5892,7 @@ list_text_shadows(
 		from = &style->text_shadows[index];
 		color = from->color == CSS_CURRENT_COLOR ? fragment->color : from->color;
 		shadows[count] = *item;
+		shadows[count].colored = 0;
 		shadows[count].x += layout_from_px(from->x);
 		shadows[count].y += layout_from_px(from->y);
 		shadows[count].color = color;
@@ -6384,6 +6371,10 @@ list_glyph_ink(
 	if (error != 0)
 		return -error;
 	if (glyph.width <= 0 || glyph.height <= 0)
+		return 0;
+
+	/* A colour glyph is not cut around: a line passes under it, as in Chromium. */
+	if (glyph.colored)
 		return 0;
 	first = (int)floorf(top) + glyph.top;
 	last = (int)floorf(bottom) + glyph.top;
@@ -8641,6 +8632,7 @@ list_text_run(
 	size_t count;
 	size_t used;
 	size_t position;
+	int colored;
 	int error;
 
 	/* Nothing to add after an error, or for no text. */
@@ -8659,6 +8651,7 @@ list_text_run(
 	pen = 0;
 	position = 0;
 	reach = 0.0f;
+	colored = 0;
 	while (position < length) {
 		used = wb_utf16_decode(units + position, length - position, &code_point);
 		position += used;
@@ -8678,6 +8671,8 @@ list_text_run(
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
+		if (glyph.colored)
+			colored = 1;
 	}
 
 	/* The text item. */
@@ -8691,6 +8686,7 @@ list_text_run(
 	item.glyphs = glyphs;
 	item.glyph_count = count;
 	item.reach = reach;
+	item.colored = (uint8_t)colored;
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
@@ -9315,6 +9311,7 @@ list_text_fills(
 
 		/* The glyphs, filled with the color or the tiles, faded by the inline boxes around the text. */
 		glyphs = *item;
+		glyphs.colored = 0;
 		if (fill->image != NULL) {
 			glyphs.image = fill->image;
 			glyphs.color = 0xffffffffU;

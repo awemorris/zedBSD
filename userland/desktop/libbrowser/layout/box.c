@@ -1756,7 +1756,7 @@ layout_layer_clips(
 		if ((escape == CSS_POSITION_ABSOLUTE && layout_contains_absolute(up)) ||
 		    (escape == CSS_POSITION_FIXED && layout_contains_fixed(up)))
 			escape = 0;
-		if (escape == 0 && layout_clips(up)) {
+		if (escape == 0 && layout_clip_axes(up) != 0U) {
 			if (count == max) {
 				memmove(around, around + 1, (size_t)(max - 1) * sizeof(*around));
 				count--;
@@ -1814,16 +1814,33 @@ layout_clips(
 	return 1;
 }
 
+/* Tells whether a box clips its content by paint containment, whatever its overflow (css-contain-2 section 3.3); the root's content is the page's. */
+static int
+box_clips_contained(
+	const struct layout_box *box)
+{
+	if (box->parent == NULL || ((box->style->contain & 4U) == 0 && box->style->content_visibility == 0))
+		return 0;
+
+	/* Where paint containment applies to the box. */
+	return (layout_containment(box) & 4U) != 0;
+}
+
 /*
- * Tells on which axes a box clips its content to its padding box
- * (LAYOUT_CLIP_X, LAYOUT_CLIP_Y; 0 when it does not clip): an axis left
- * visible beside clip on the other axis is not clipped.
+ * Tells on which axes a box clips the painting of its content to its padding
+ * box (LAYOUT_CLIP_X, LAYOUT_CLIP_Y; 0 when it does not clip): an axis left
+ * visible beside clip on the other axis is not clipped, and paint containment
+ * clips both.
  */
 unsigned
 layout_clip_axes(
 	const struct layout_box *box)
 {
 	unsigned axes;
+
+	/* Paint containment clips both axes. */
+	if (box_clips_contained(box))
+		return LAYOUT_CLIP_X | LAYOUT_CLIP_Y;
 
 	/* A box that does not clip clips no axis. */
 	if (!layout_clips(box))
@@ -1944,8 +1961,9 @@ layout_padding_radii(
 
 /*
  * Finds what a box that clips its overflow leaves of its content: its padding box, or the box overflow-clip-margin says
- * grown by its length when overflow is clip on both axes (a box that scrolls clips to its padding box, and one that
- * clips one axis alone does, as in other browsers).  The corners are round only when both axes are clipped.
+ * grown by its length when overflow is clip on both axes, or no axis scrolls under paint containment (a box that scrolls
+ * clips to its padding box, and one that clips one axis alone does, as in other browsers).  The corners are round only
+ * when both axes are clipped.
  * https://drafts.csswg.org/css-overflow-4/#overflow-clip-margin
  * Returns the axes clipped (layout_clip_axes): 0 leaves *area alone.
  */
@@ -1960,6 +1978,7 @@ layout_clip_area(
 	layout_unit *radius;
 	float ratio;
 	unsigned axes;
+	int contained;
 	int margin;
 	int corner;
 	int axis;
@@ -1983,7 +2002,14 @@ layout_clip_area(
 	/* Most boxes have no margin to their clip. */
 	style = box->style;
 	margin = style->clip_margin != 0.0f || style->clip_margin_box != CSS_CLIP_PADDING_BOX;
-	if (!margin || style->overflow_x != CSS_OVERFLOW_CLIP || style->overflow_y != CSS_OVERFLOW_CLIP)
+	if (!margin)
+		return axes;
+
+	/* It applies when both axes are clip; under paint containment a visible one is clipped too. */
+	contained = box_clips_contained(box);
+	if (style->overflow_x != CSS_OVERFLOW_CLIP && (!contained || style->overflow_x != CSS_OVERFLOW_VISIBLE))
+		return axes;
+	if (style->overflow_y != CSS_OVERFLOW_CLIP && (!contained || style->overflow_y != CSS_OVERFLOW_VISIBLE))
 		return axes;
 
 	/* How far the clip is outside the padding box on each side (inside it below 0); a margin past any screen is held, so that the sums stay within a layout unit. */

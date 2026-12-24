@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -113,6 +114,7 @@ static int continue_line(struct line_buffer *line, int escape, FILE *stream, uns
 static int copy_locale(struct locale_source *source, int category, const char *name);
 static int copy_builtin(struct locale_source *source, int category, const char *name);
 static int copy_record(struct locale_source *source, int category, const char *name);
+static int name_is_c_utf8(const char *name);
 static int is_readable_file(const char *path);
 static int locale_path(char path[PATH_MAX + 1U], const char *name);
 static int read_file(const char *path, unsigned char **data, size_t *size);
@@ -915,7 +917,7 @@ copy_builtin(
 	/* Selects the matching value. */
 	if (strcmp(name, "C") == 0 || strcmp(name, "POSIX") == 0)
 		utf8 = 0;
-	else if (strcmp(name, "C.UTF-8") == 0 || strcmp(name, "C.utf8") == 0) {
+	else if (name_is_c_utf8(name)) {
 		utf8 = 1;
 	} else {
 		errno = ENOENT;
@@ -996,10 +998,31 @@ copy_locale(
 {
 	/* Takes a built-in locale by its name. */
 	if (strcmp(name, "C") == 0 || strcmp(name, "POSIX") == 0 ||
-	    strcmp(name, "C.UTF-8") == 0 || strcmp(name, "C.utf8") == 0)
+	    name_is_c_utf8(name))
 		return copy_builtin(source, category, name);
 
 	return copy_record(source, category, name);
+}
+
+/*
+ * Tells whether a name spells the built-in C.UTF-8 locale, as setlocale reads
+ * it: "C." and then UTF-8 in any case, with or without the hyphen.
+ */
+static int
+name_is_c_utf8(
+	const char *name)
+{
+	/* Takes "C." in these letters only. */
+	if (name[0] != 'C' || name[1] != '.')
+		return 0;
+
+	/* Takes either spelling of the codeset. */
+	if (strcasecmp(name + 2, "utf8") != 0 &&
+	    strcasecmp(name + 2, "utf-8") != 0)
+		return 0;
+
+	/* Succeeded: the name is C.UTF-8. */
+	return 1;
 }
 
 /*

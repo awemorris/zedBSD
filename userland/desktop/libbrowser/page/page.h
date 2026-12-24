@@ -690,6 +690,26 @@ struct page_editing {
 	size_t cursor;
 };
 
+/*
+ * The drag of a selection by the main button or a tap (selecting.c): one
+ * from a press that could select until its release, or until the pointer
+ * leaves the view.  node is the node pressed, a root of the heap (NULL: no
+ * drag), whose document the drag stays in.  A press inside the selection is
+ * pending until the pointer moves from it (a new selection begins there) or
+ * is let go.  The press's place is kept in the view and in the document, and
+ * the place in the document last dragged to.
+ */
+struct page_selecting {
+	struct dom_node *node;
+	int pending;
+	int press_client_x;
+	int press_client_y;
+	int press_x;
+	int press_y;
+	int last_x;
+	int last_y;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1075,6 +1095,8 @@ struct page {
 	struct dom_element *focus_dropped;
 	/* What an input method composes in an editing host (its host a root of the heap). */
 	struct page_editing editing;
+	/* What the pointer selects now. */
+	struct page_selecting selecting;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -1583,8 +1605,8 @@ void page_input_frame_point(struct page *page, const struct dom_node *target, in
 /* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
 int page_input_disabled_around(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
-int page_focus_at(struct page *page, int x, int y);
-int page_focus_pressed(struct page *page, int x, int y);
+int page_focus_at(struct page *page, const struct page_pointer *pointer);
+int page_focus_pressed(struct page *page, const struct page_pointer *pointer);
 const struct bind_origin *page_document_origin(const struct page *page, const struct dom_document *document);
 int page_list_box_press(struct page *page, const struct page_pointer *pointer);
 int page_list_box_release(struct page *page, int canceled);
@@ -1691,7 +1713,14 @@ int page_editing_delete(struct page *page, uint32_t before, uint32_t after);
 int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
-int page_editing_place(struct page *page, int x, int y, const struct dom_element *focus);
+int page_editing_press_ends(struct page *page, int x, int y);
+struct dom_element *page_editing_host_of_node(const struct dom_node *node);
+
+/* Selecting with the pointer (selecting.c). */
+int page_selecting_press(struct page *page, const struct page_pointer *pointer, const struct dom_element *focus);
+int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
+int page_selecting_release(struct page *page, const struct page_pointer *pointer);
+void page_selecting_forget(struct page *page);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);
 
@@ -2013,6 +2042,8 @@ int page_image_current(void *context, struct dom_element *element, struct wb_buf
 const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
 /* The picture an <image> of an svg draws, as page_load_images fetched it (images.c); NULL while it has no pixels. */
 const struct img_bitmap *page_svg_image(struct page *page, const struct dom_element *element);
+/* Draws again the inline svgs that have a <text>: a web font's block period ended, and text drawn as nothing shows (page/images.c). */
+void page_images_fonts_shown(struct page *page);
 int page_image_source_moved(struct page *page, const struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value);
 
 /* What an inline svg's root takes from the page's style: its color (for currentColor) and its fill and stroke (css_paint_kind and the color of each). */
@@ -2029,13 +2060,16 @@ struct page_svg_paint {
 	float font_size;
 	int font_weight;
 	int monospace;
+	/* The document's web fonts its text may draw with (0: none, an SVG image's), and the number the fonts' picks hold under (text_select_serial). */
+	uint32_t font_scope;
+	uint64_t font_serial;
 	/* How many times the size its box shows it at an inline svg is drawn at (0 is taken as 1): a user unit is as much larger. */
 	float magnify;
 	struct text_system *text;
 	/* The page whose SVG documents a <use> may name by URL (page_svg_resource; NULL: a use names an element of its own tree only). */
 	struct page *page;
 };
-uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept);
+uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept, int *has_text);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
@@ -2060,9 +2094,9 @@ struct page_svg_mask_place {
 	const struct dom_element *owner;
 	int mode;
 };
-/* Draws the coverage of a <mask> element for a box: white, its alpha how much of the box shows (page/svg.c). */
+/* Draws the coverage of a <mask> element for a box: white, its alpha how much of the box shows (page/svg.c).  has_text is set when a <text> was drawn, with the fonts. */
 int page_svg_mask(const struct dom_element *mask, struct img_bitmap *bitmap, const struct page_svg_mask_place *place, int width, int height,
-    const struct page_svg_paint *paint);
+    const struct page_svg_paint *paint, int *has_text);
 
 /* The most shapes, points and nested clips a recorded picture holds (more: it is not recorded). */
 #define PAGE_SVG_SHAPES_MAX	256

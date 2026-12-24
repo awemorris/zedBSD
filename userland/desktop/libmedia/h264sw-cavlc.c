@@ -668,10 +668,9 @@ static int cavlc_run_before(struct vcodec_bitreader *bits, unsigned zeros_left, 
 /*
  * Reads one residual block (residual_block_cavlc, 7.3.5.3.2, and 9.2).
  *
- * The levels are zeroed first, so an early success (no coefficient) and the
- * levels between the coefficients are already right; then coeff_token, the
- * levels, total_zeros and the runs are read in the order of the syntax and
- * combined as 9.2.4 says.
+ * coeff_token, the levels, total_zeros and the runs are read in the order of
+ * the syntax and combined as 9.2.4 says.  Only the positions that have a
+ * level are written; the caller zeroes the block first.
  */
 int
 h264sw_cavlc_residual_block(
@@ -680,7 +679,7 @@ h264sw_cavlc_residual_block(
 	unsigned start,
 	unsigned end,
 	unsigned max_coeff,
-	int32_t *levels,
+	int16_t *levels,
 	unsigned *total_coeff)
 {
 	int32_t level_values[CAVLC_COEFF_MAX];
@@ -701,9 +700,7 @@ h264sw_cavlc_residual_block(
 	if (start > end || end >= max_coeff)
 		return EINVAL;
 
-	/* Starts with no coefficient: every level 0 and TotalCoeff 0. */
-	for (index = 0; index < max_coeff; index++)
-		levels[index] = 0;
+	/* Starts with no coefficient: TotalCoeff 0. */
 	*total_coeff = 0U;
 
 	/* Reads coeff_token, which gives TotalCoeff and TrailingOnes. */
@@ -770,11 +767,11 @@ h264sw_cavlc_residual_block(
 			return EINVAL;
 
 		/* Stores the level at its place in scan order and moves past it. */
-		levels[position] = level_values[index - 1U];
+		levels[position] = (int16_t)level_values[index - 1U];
 		position++;
 	}
 
-	/* Succeeded: levels holds coeffLevel and total_coeff TotalCoeff. */
+	/* Succeeded: levels holds coeffLevel at the positions sent and total_coeff TotalCoeff. */
 	return 0;
 }
 

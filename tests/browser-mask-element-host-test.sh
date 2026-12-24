@@ -22,9 +22,9 @@ status=0
 
 # The pages and the points that are checked in each: cells 100 pixels apart,
 # each with a box at 10 pixels in it, and the points from the box's top left.
-/usr/bin/python3 -I - "$work" <<'PY' || exit 1
+/usr/bin/python3 -I - "$work" "$root" <<'PY' || exit 1
 import sys
-work = sys.argv[1]
+work, root = sys.argv[1], sys.argv[2]
 blue, white, red, green, teal = (0, 102, 204), (255, 255, 255), (255, 0, 0), (0, 136, 0), (0, 128, 128)
 checks = {}
 
@@ -188,6 +188,13 @@ masked = [(40, 40, blue), (4, 4, white)]
 unmasked = [(40, 40, white), (4, 4, white)]
 view('own-style', styled + '<script>' + kind + '</script>', [(400, masked), (1800, unmasked)])
 view('own-runs', styled + lines + '<script>' + kind + '</script>', [(400, masked), (1800, unmasked)])
+# A <text> of the mask is drawn again with a web font that comes after it was first drawn (with swap the text shows in
+# the fallback until then): as one drawn with the font from the start (the text outside the page has it loaded at layout).
+face = '<style>@font-face{font-family:late;font-display:swap;src:url(%s/userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf)}</style>' % root
+lettered = ('<style>body{margin:0;background:#fff}.b{width:80px;height:80px;background:#06c;mask:url(#m)}</style><div class=b></div>'
+    '<svg width=0 height=0><mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=80 height=80><text x=4 y=64 font-family=late font-size=56 fill=#fff>MW</text></mask></svg>')
+view('font-early', face + lettered + '<div style="position:absolute;left:-500px;top:0;font-family:late">MW</div>', [(1000, [])])
+view('font-late', face + lettered, [(0, []), (1800, [])])
 view('frame-add', frame(empty, timers((add_mask, 800))), [(1600, frame_shown)])
 view('frame-remove', frame(inside, timers(("document.getElementById('m').remove();", 800))), [(0, frame_shown), (1600, frame_hidden)])
 PY
@@ -245,7 +252,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Iapps/keiland/i
     tests/browser-mask-element-host-test.c userland/tests/browser-threads/threads-posix.c -lpthread \
     -L"$lib" -lbrowser -l:libvulkan.so.1 -Wl,-rpath,"$lib" -Wl,-rpath-link,"$lib" -o "$work/view" > "$work/view-build.log" 2>&1 ||
 	{ echo "$name: FAIL (view build)"; exit 1; }
-for page in add remove radius again pseudo many-empty resize own-style own-runs frame-add frame-remove; do
+for page in add remove radius again pseudo many-empty resize own-style own-runs font-early font-late frame-add frame-remove; do
 	threads=
 	case $page in
 	own-*) threads=own ;;
@@ -259,6 +266,13 @@ for page in add remove radius again pseudo many-empty resize own-style own-runs 
 		points "$work/$picture.ppm" "$work/$picture.txt" 1 100 100 "$picture"
 	done < "$work/view-$page.times"
 done
+
+# The late web font changed the mask's text, to what one with the font from the start draws.
+if cmp -s "$work/view-font-late-1.ppm" "$work/view-font-early-0.ppm" && ! cmp -s "$work/view-font-late-0.ppm" "$work/view-font-late-1.ppm"; then
+	echo "PASS late web font"
+else
+	echo "FAIL late web font"; status=1
+fi
 
 # mask: url(#id) names an element of the page: the page is asked for once.
 mkdir -p "$work/served" || exit 1

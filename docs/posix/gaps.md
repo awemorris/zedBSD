@@ -26,7 +26,7 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 
 | Class | Gap | Impact | Effort | What is missing | Where |
 | --- | --- | --- | --- | --- | --- |
-| Base | Pattern matching of multibyte characters | L | M | in the shell a collating element of several characters is taken as the longest one that matches, and a shorter one is not tried when the rest of the pattern fails; the shell reads `LANG` and `LC_*` only at start. A range in a bracket expression is by code point in `regcomp`, `fnmatch` and the shell, not by the collating sequence | [shell](shell.md#pattern-matching-and-collation); [environment](environment.md) Regular expressions; `src/libc/fnmatch.c`, `userland/base/sh/glob.c` |
+| Base | Pattern matching of multibyte characters | L | M | in the shell a collating element of several characters is taken as the longest one that matches, and a shorter one is not tried when the rest of the pattern fails. A range in a bracket expression is by code point in `regcomp`, `fnmatch` and the shell, not by the collating sequence | [shell](shell.md#pattern-matching-and-collation); [environment](environment.md) Regular expressions; `src/libc/fnmatch.c`, `userland/base/sh/glob.c` |
 
 ### Headers and C library
 

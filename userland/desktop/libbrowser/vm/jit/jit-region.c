@@ -97,7 +97,6 @@ static size_t jit_round_down(size_t value, size_t unit);
 static void jit_region_block(struct vm_jit_region *region, uint64_t now_ns);
 static int jit_region_decommit(struct vm_jit_region *region);
 static int jit_region_relay(struct vm_jit_region *region, const struct vm_jit_calls *calls, size_t size, size_t align);
-static int jit_region_near(const void *block, size_t size, const void *anchor, uint64_t reach);
 static int jit_sites_fit(const struct vm_jit_region *region, const struct vm_jit_calls *calls, size_t size);
 static void jit_count_reservation(struct vm_heap *heap, const unsigned char *base_before);
 static uint64_t jit_region_gap(const struct vm_jit_region *region, uint32_t streak);
@@ -191,7 +190,7 @@ vm_jit_region_reserve(
 	/* The reservation: nothing committed, written or sealed. */
 	region->base = memory;
 	region->reserved = total;
-	region->reserved_near = jit_region_near(memory, total, anchor, reach);
+	region->reserved_near = wb_os_code_near(memory, total, anchor, reach);
 
 	/* Succeeded: the region has its address space. */
 	return 0;
@@ -1072,7 +1071,7 @@ vm_jit_idle(
  * times what the system could commit if a flush kept the commit charge
  * (detail: the rounds).  Each gives its region back before it returns.
  *
- * Modes 2 and 3 use the heap's region, which must not be reserved yet, with
+ * Modes 2 and 3 use the heap's region, which must hold no code yet, with
  * the heap's compilers on (else they give 100): mode 2 has the reservation
  * refused, which turns the heap's compilers off; mode 3 has a commit fall
  * short, which blocks the region until two stamps lift the block, and then
@@ -1185,7 +1184,7 @@ jit_region_relay(
 	size_t align)
 {
 	void *place;
-	unsigned char *zeros;
+	unsigned char *bytes;
 	uint64_t at;
 	size_t relay_size;
 	size_t end;
@@ -1204,27 +1203,39 @@ jit_region_relay(
 			return 0;
 	}
 
+	/* The addresses, so that where the put will put the relay is known before it is written. */
+	error = vm_jit_region_reserve(region, 0);
+	if (error != 0)
+		return error;
+	at = (uint64_t)(uintptr_t)region->base + jit_round_up(region->used, JIT_RELAY_ALIGN);
+
 	/* Its form, by whether every function is near from anywhere in the region's rest; the tests may ask for the far one. */
-	at = (uint64_t)(uintptr_t)region->base + region->used;
-	use_far = vm_masm_relay_far(calls->addresses, calls->address_count, at, (uint64_t)(uintptr_t)region->base + region->reserved);
+	use_far = vm_masm_relay_far(calls->addresses, calls->address_count, (uint64_t)(uintptr_t)region->base + region->used,
+	    (uint64_t)(uintptr_t)region->base + region->reserved);
 	if (calls->far_call != 0)
 		use_far = 1;
 	relay_size = vm_masm_relay_size(calls->address_count, use_far);
 
-	/* Its room, then its entries written where it was put, which is still writable. */
-	zeros = calloc(1U, relay_size);
-	if (zeros == NULL)
+	/* Its entries, written apart from the region, so that a failure takes none of it. */
+	bytes = calloc(1U, relay_size);
+	if (bytes == NULL)
 		return ENOMEM;
-	error = vm_jit_region_put(region, zeros, relay_size, JIT_RELAY_ALIGN, 0, &place);
-	free(zeros);
-	if (error != 0)
-		return error;
-	error = vm_masm_relay(place, (uint64_t)(uintptr_t)place, calls->addresses, calls->address_count, use_far);
+	error = vm_masm_relay(bytes, at, calls->addresses, calls->address_count, use_far);
 	if (error != 0) {
-		/* The bytes are no relay's.  A shortage of the buffer passes; anything else is a fault of the call. */
-		vm_jit_region_note_dead(region, relay_size);
+		/* A shortage of the buffer passes; anything else is a fault of the call. */
+		free(bytes);
 		if (error == ENOMEM)
 			return ENOMEM;
+		return EINVAL;
+	}
+
+	/* Then into the region, where it was written for. */
+	error = vm_jit_region_put(region, bytes, relay_size, JIT_RELAY_ALIGN, 0, &place);
+	free(bytes);
+	if (error != 0)
+		return error;
+	if ((uint64_t)(uintptr_t)place != at) {
+		vm_jit_region_note_dead(region, relay_size);
 		return EINVAL;
 	}
 
@@ -1235,41 +1246,6 @@ jit_region_relay(
 
 	/* Succeeded: the relay is in the region. */
 	return 0;
-}
-
-/*
- * Tells whether every byte of a block lies within the calls' reach of the
- * engine's code, less the margin the code's own size takes: then every call
- * from it is an offset's.  0 when calls reach nothing.
- */
-static int
-jit_region_near(
-	const void *block,
-	size_t size,
-	const void *anchor,
-	uint64_t reach)
-{
-	uint64_t window;
-	uint64_t center;
-	uint64_t start;
-	uint64_t end;
-
-	/* No reach, or none beyond the margin. */
-	if (reach <= WB_OS_CODE_NEAR_MARGIN)
-		return 0;
-
-	/* The block's ends, not too far below nor too far above. */
-	window = reach - WB_OS_CODE_NEAR_MARGIN;
-	center = (uint64_t)(uintptr_t)anchor;
-	start = (uint64_t)(uintptr_t)block;
-	end = start + size;
-	if (start < center && center - start > window)
-		return 0;
-	if (end > center && end - center > window)
-		return 0;
-
-	/* Succeeded: every byte of it is near enough. */
-	return 1;
 }
 
 /*

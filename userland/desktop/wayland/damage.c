@@ -368,12 +368,17 @@ kwl_damage_rects_add(
  * at least DAMAGE_CUT_AREA of the quad; the holes covering most are cut
  * first, and a hole that would leave more than KWL_CUT_PIECES pieces is not
  * cut.  A quad no hole is cut out of is its own one piece.
+ *
+ * With always a hole is cut however little it covers: its user draws the
+ * hole's place itself or must not draw there, so a piece that reached into it
+ * would be seen.  Only a hole of no whole pixel is then left uncut.
  */
 unsigned
 kwl_damage_rects_cut(
 	const float *quad,
 	const float (*holes)[4],
 	unsigned hole_count,
+	int always,
 	float (*pieces)[4])
 {
 	float shrunk[DAMAGE_CUT_HOLES][4];
@@ -431,9 +436,13 @@ kwl_damage_rects_cut(
 
 	/* Cuts each hole worth its draws out of every piece, while the pieces stay few. */
 	for (taken = 0U; taken < count; taken++) {
-		/* The rest cover too little to be worth their draws. */
+		/* The rest cover nothing. */
 		index = order[taken];
-		if (covered[index] < DAMAGE_CUT_AREA)
+		if (covered[index] <= 0.0f)
+			break;
+
+		/* The rest cover too little to be worth their draws. */
+		if (!always && covered[index] < DAMAGE_CUT_AREA)
 			break;
 
 		/* Every piece less the hole. */

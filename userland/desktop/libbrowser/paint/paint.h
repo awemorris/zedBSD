@@ -176,6 +176,11 @@ struct paint_item {
 	/* An image item scaled by the texel nearest each pixel's centre (image-rendering: pixelated or crisp-edges), not mixed from the four around it. */
 	uint8_t nearest;
 	/*
+	 * A text item that draws its colour glyphs (an emoji font's) in their own
+	 * colours (0: as a shadow or a fill, their shape in the item's colour).
+	 */
+	uint8_t colored;
+	/*
 	 * An item of the mask of the group it is in (the run right after the group's PAINT_GROUP).  1: its alpha covers what
 	 * the group draws.  2: a picture at the end of the run that is painted over the group's colors, the group's alpha
 	 * staying as it is.
