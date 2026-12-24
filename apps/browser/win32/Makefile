@@ -256,7 +256,9 @@ MIKUSCAPE_LICENSES = \
 	libjpeg-README.ijg.txt=userland/desktop/libjpeg/README.ijg \
 	libjpeg-LICENSE.md.txt=userland/desktop/libjpeg/LICENSE.md \
 	libwebp-COPYING.txt=userland/desktop/libwebp/libwebp-COPYING \
-	libwebp-PATENTS.txt=userland/desktop/libwebp/libwebp-PATENTS
+	libwebp-PATENTS.txt=userland/desktop/libwebp/libwebp-PATENTS \
+	FreeType-FTL.txt=userland/desktop/libtruetype/FTL.TXT \
+	FreeType-NOTICE.txt=userland/desktop/libtruetype/FreeType-NOTICE
 MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
 MIKUSCAPE_ZIP := $(MIKUSCAPE_WIN32_BUILD)/Mikuscape-$(MIKUSCAPE_VERSION)-$(WIN32_NAME).zip

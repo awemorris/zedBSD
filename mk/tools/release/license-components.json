@@ -117,6 +117,22 @@
    "note": "The inverse DCT, the refinement of progressive AC coefficients, the fancy upsampling, the colour tables and the messages follow libjpeg-turbo 3.1.0. NOTICE holds the statement the IJG license asks for in the documentation of a binary."
   },
   {
+   "id": "libtruetype-freetype",
+   "name": "Bold outline steps of libtruetype (from FreeType)",
+   "when": "program:libtruetype",
+   "license": "FTL",
+   "upstream": "FreeType",
+   "version": "2.13.3",
+   "notices": [
+    "/usr/share/licenses/libtruetype/FTL.TXT",
+    "/usr/share/licenses/libtruetype/NOTICE"
+   ],
+   "paths": [
+    "userland/desktop/libtruetype/outline.c"
+   ],
+   "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
+  },
+  {
    "id": "libwebp-values",
    "name": "WebP decoding values and steps (from libwebp)",
    "when": "program:libwebp",
