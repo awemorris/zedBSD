@@ -87,6 +87,23 @@ ROOTFS_DYNAMIC_FILES := \
 	--mode /lib/libc.so=0755 \
 	--mode /lib/libutil.so=0755
 
+# The licenses of what every image holds without any package choosing it: the
+# project's own, the C library's regular expressions (TRE and musl), and the
+# Unicode data in the kernel's FAT file system.  A package installs the
+# licenses of what it brings itself.
+ROOTFS_LICENSE_INPUTS := \
+	LICENSE \
+	src/libc/regex/LICENSE \
+	userland/base/licenses/browser/Unicode-License-V3
+
+ROOTFS_LICENSE_FILES := \
+	--file /usr/share/licenses/zedbsd/LICENSE=LICENSE \
+	--file /usr/share/licenses/libc-regex/LICENSE=src/libc/regex/LICENSE \
+	--file /usr/share/licenses/unicode/Unicode-License-V3=userland/base/licenses/browser/Unicode-License-V3 \
+	--mode /usr/share/licenses/zedbsd/LICENSE=0644 \
+	--mode /usr/share/licenses/libc-regex/LICENSE=0644 \
+	--mode /usr/share/licenses/unicode/Unicode-License-V3=0644
+
 ROOTFS_PACKAGE_LINKS ?= \
 	/usr/bin/env=/bin/env \
 	/sbin/umount=mount \
@@ -241,7 +258,7 @@ $(ROOTFS_CONFIG_STAMP): FORCE_ROOTFS_CONFIG
 # The programs the packages make are not among these: the root's rule takes
 # them, with their modes, from the packages' records, and follows the
 # packages' stamps.
-ROOTFS_INPUTS ?= $(ROOTFS_ACCOUNT_INPUTS) $(ROOTFS_SERVICE_INPUTS) $(ROOTFS_DYNAMIC_INPUTS)
-ROOTFS_FILES  ?= $(ROOTFS_ACCOUNT_FILES) $(ROOTFS_SPOOL_FILES) $(ROOTFS_SERVICE_FILES) $(ROOTFS_DYNAMIC_FILES)
+ROOTFS_INPUTS ?= $(ROOTFS_ACCOUNT_INPUTS) $(ROOTFS_SERVICE_INPUTS) $(ROOTFS_DYNAMIC_INPUTS) $(ROOTFS_LICENSE_INPUTS)
+ROOTFS_FILES  ?= $(ROOTFS_ACCOUNT_FILES) $(ROOTFS_SPOOL_FILES) $(ROOTFS_SERVICE_FILES) $(ROOTFS_DYNAMIC_FILES) $(ROOTFS_LICENSE_FILES)
 
 include mk/image-packages.mk
