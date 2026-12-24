@@ -214,7 +214,9 @@ parse display text. A service is in one of six states: `stopped`, `starting`,
 from one coherent snapshot. The shared client
 ([source](../../userland/base/service/zsv1-client.c)) uses one 310-second
 monotonic deadline for connecting, sending and receiving, and validates record
-types, success tokens, names, counts and sizes before accepting a result.
+types, success tokens, names, counts and sizes before accepting a result. A
+caller that must not wait long passes its own deadline; the power request of
+sessiond (the graphical login's session manager) waits 3 seconds.
 
 ## `/sbin/service`
 

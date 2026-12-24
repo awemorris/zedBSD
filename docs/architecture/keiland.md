@@ -734,7 +734,17 @@ behaves like the desktop. sessiond starts it like this:
    | `STYLES name` | `STYLES password[ pin][ fido2]`: the ways the account can log in now |
    | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
-   | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends |
+   | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends; `ERROR` when init could not be asked |
+
+   For `POWER poweroff` and `POWER reboot` sessiond starts no program: it asks
+   init on its control socket, waiting 3 seconds at most, and when that fails
+   sends init the signal that asks the same (`SIGUSR1` for power off, `SIGINT`
+   for restart), so a machine whose disk is gone can still be turned off. Once
+   init has answered on its socket that it scheduled a request, sessiond sends
+   nothing more and answers `OK`; when only the signal could be sent, it asks
+   again at the next request. It answers `ERROR busy` while it is stopping
+   itself. A session's `POWER` request is answered the same way, or
+   `FAIL wheel` for a user who is neither root nor in `wheel`.
 
    Anything else is answered `ERROR`, and a request that comes while another
    is answered (but `CANCEL`) is answered `ERROR busy`. The line after `AUTH`
