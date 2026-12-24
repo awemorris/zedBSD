@@ -695,7 +695,7 @@ static int view_parse_timeout(const struct browser_view *view);
 static int view_scripts_preparing(const struct browser_view *view);
 static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
-static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
+static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_buffer *pdf);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
 static int view_update_content(struct browser_view *view);
@@ -7457,6 +7457,7 @@ view_document_arrived(
 	size_t mime_length;
 	int64_t first_byte_us;
 	struct page_document_choice choice;
+	struct wb_buffer body;
 	const char *reason;
 	const char *stopped;
 	char *rules;
@@ -7573,9 +7574,19 @@ view_document_arrived(
 	/* Only an HTML document names scripts and sheets to fetch before its parser reaches them: not an XML one, nor a text. */
 	nosniff = page_policy_nosniff(view->arrived_headers, view->arrived_headers_length);
 	page_document_choose(mime, mime_length, nosniff, bytes, length, &choice);
+
+	/* A PDF goes to the viewer, which takes its bytes over without a copy: nothing in it is fetched ahead. */
+	if (choice.pdf) {
+		view_prefetch_clear(view);
+		wb_buffer_init(&body);
+		net_request_take_body(request, &body);
+		view_commit_document(view, bytes, length, url, mime, mime_length, &body);
+		wb_buffer_release(&body);
+		return;
+	}
 	if (choice.kind != PAGE_DOCUMENT_HTML) {
 		view_prefetch_clear(view);
-		view_commit_document(view, bytes, length, url, mime, mime_length);
+		view_commit_document(view, bytes, length, url, mime, mime_length, NULL);
 		return;
 	}
 
@@ -7588,7 +7599,7 @@ view_document_arrived(
 
 	/* Nothing to wait for (or no memory to wait with: the parser reads them at once): the page now. */
 	view_prefetch_clear(view);
-	view_commit_document(view, bytes, length, url, mime, mime_length);
+	view_commit_document(view, bytes, length, url, mime, mime_length, NULL);
 }
 
 /*
@@ -7990,6 +8001,10 @@ view_navigation_timing(
  * Makes the document that arrived the page shown, in a new page at its
  * final URL; a page that could not be made is reported and the page shown
  * stays.  The load's location goes.
+ *
+ * pdf is the response's body of a PDF, which the page's viewer takes over,
+ * or NULL; the response's policies are not the viewer's (it fetches nothing
+ * and runs no script, in a sandbox of its own).
  */
 static void
 view_commit_document(
@@ -7998,7 +8013,8 @@ view_commit_document(
 	size_t length,
 	const char *url,
 	const char *mime,
-	size_t mime_length)
+	size_t mime_length,
+	struct wb_buffer *pdf)
 {
 	struct page *page;
 	char *path;
@@ -8021,7 +8037,8 @@ view_commit_document(
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
-		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+		if (pdf == NULL)
+			error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
 		view_history_give(view, page, step, history_index);
 		if (error == 0) {
 			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
@@ -8038,10 +8055,13 @@ view_commit_document(
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
 
-	/* The document, at its final URL: an HTML one is parsed, and waits for its style sheets without blocking. */
+	/* The document, at its final URL: a PDF's viewer, or the parse (an HTML one waits for its style sheets without blocking). */
 	finish = 0;
 	if (error == 0) {
-		error = page_load_begin(page, bytes, length, url, mime, mime_length, &finish);
+		if (pdf != NULL)
+			error = page_load_pdf(page, pdf, url);
+		else
+			error = page_load_begin(page, bytes, length, url, mime, mime_length, &finish);
 		if (error != 0)
 			page_destroy(page);
 	}
@@ -11339,7 +11359,7 @@ view_keeps_page(
 	if (!attachment) {
 		nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
 		page_document_choose(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, &choice);
-		if (choice.shown)
+		if (choice.shown || choice.pdf)
 			return 0;
 	}
 
