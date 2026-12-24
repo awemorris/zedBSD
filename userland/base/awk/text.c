@@ -165,10 +165,15 @@ text_case(
 
 		/* An ASCII byte, changed without decoding. */
 		if (byte < 0x80U) {
-			if (upper && byte >= 'a' && byte <= 'z')
+			if (upper &&
+			    byte >= 'a' &&
+			    byte <= 'z') {
 				byte = (unsigned char)(byte - 'a' + 'A');
-			else if (!upper && byte >= 'A' && byte <= 'Z')
+			} else if (!upper &&
+				   byte >= 'A' &&
+				   byte <= 'Z') {
 				byte = (unsigned char)(byte - 'A' + 'a');
+			}
 			buffer_append_byte(out, (char)byte);
 			position++;
 			continue;
