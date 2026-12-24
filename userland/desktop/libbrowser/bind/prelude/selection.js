@@ -40,9 +40,9 @@
     }
     // The editing host a boundary is in, or null.
     function hostOf(node) {
-      var e = node && node.nodeType === 1 ? node : node && node.parentNode;
-      if (!e || e.nodeType !== 1 || !isEditable(e)) return null;
-      for (; e && e.nodeType === 1; e = e.parentNode) if (isEditingHost(e)) return e;
+      var e = node && NODE_TYPE(node) === 1 ? node : node && PARENT_NODE(node);
+      if (!e || NODE_TYPE(e) !== 1 || !isEditable(e)) return null;
+      for (; e && NODE_TYPE(e) === 1; e = PARENT_NODE(e)) if (isEditingHost(e)) return e;
       return null;
     }
     // The anchor's and the focus's boundary points of a range.

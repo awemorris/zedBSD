@@ -92,7 +92,6 @@ static int editing_inside(const struct dom_node *host, const struct dom_node *no
 static struct dom_element *editing_host_of_node(struct dom_node *node);
 static int editing_press_outside(struct page *page, struct dom_node *hit);
 static int editing_shown(const struct layout_box *box);
-static int editing_user_select(struct dom_node *node, const struct layout_box *box);
 static int editing_selected(struct page *page, struct dom_element *host, struct wb_units *text);
 static int editing_press_selects(const struct dom_node *node);
 static struct dom_node *editing_after(struct dom_node *node);
@@ -645,39 +644,6 @@ page_editing_place(
 }
 
 /*
- * Reports the value of user-select used for a node as a layout tree has it
- * (css_user_select, never auto): what is in an editing host is text
- * whatever its property says, and auto takes the value of what holds the
- * node in the flat tree, text at the top.
- */
-int
-page_user_select_of(
-	struct page *page,
-	const struct layout_tree *tree,
-	struct dom_node *node)
-{
-	struct layout_finder find;
-	const struct layout_box *box;
-	struct dom_node *walk;
-	int value;
-
-	/* The first box of the node, or of what holds it when it has none. */
-	editing_finder(page, tree, &find);
-	box = NULL;
-	for (walk = node; walk != NULL; walk = dom_flat_parent(walk)) {
-		box = find.lookup(find.context, walk);
-		if (box != NULL)
-			break;
-	}
-
-	/* The value the boxes give. */
-	value = editing_user_select(node, box);
-
-	/* Succeeded: the used value. */
-	return value;
-}
-
-/*
  * Adds to a display list just made of a document the line under the text an
  * input method composes in it, and the highlight of its selected text, or the
  * caret of a selection collapsed in the focused editing host, while the view
@@ -893,30 +859,6 @@ editing_shown(
 
 	/* Seen. */
 	return 1;
-}
-
-/* Reports the value of user-select used for a node whose box is given (NULL when nothing has one). */
-static int
-editing_user_select(
-	struct dom_node *node,
-	const struct layout_box *box)
-{
-	struct dom_element *host;
-	const struct layout_box *up;
-
-	/* What is edited is selected as text, whatever its property says. */
-	host = editing_host_of_node(node);
-	if (host != NULL)
-		return CSS_USER_SELECT_TEXT;
-
-	/* The first value up the boxes that is not auto (the computed value is inherited, so it is mostly the box's own). */
-	for (up = box; up != NULL; up = up->parent) {
-		if (up->style->user_select != CSS_USER_SELECT_AUTO)
-			return up->style->user_select;
-	}
-
-	/* Auto all the way up is text. */
-	return CSS_USER_SELECT_TEXT;
 }
 
 /* Appends the text selected within a host to text (nothing for a caret, or for a selection that leaves the host). */
@@ -1221,6 +1163,7 @@ editing_paint_text(
 	struct layout_rect local[EDITING_LINES];
 	struct layout_rect *rects;
 	const struct layout_box *box;
+	const struct dom_element *host;
 	struct layout_finder find;
 	struct paint_around around;
 	size_t capacity;
@@ -1228,7 +1171,6 @@ editing_paint_text(
 	size_t index;
 	size_t first;
 	uint32_t pin;
-	int selectable;
 	int seen;
 	int error;
 
@@ -1241,10 +1183,12 @@ editing_paint_text(
 	if (!seen)
 		return 0;
 
-	/* Text the page keeps from being selected is not highlighted (what is composed is in an editing host, always text). */
-	selectable = editing_user_select(node, box);
-	if (selectable == CSS_USER_SELECT_NONE)
-		return 0;
+	/* Text the page keeps from being selected is not highlighted; what is edited is selected whatever its property says. */
+	if (box->style->user_select == CSS_USER_SELECT_NONE) {
+		host = editing_host_of_node(node);
+		if (host == NULL)
+			return 0;
+	}
 
 	/* The lines it covers, the room doubled until they all fit. */
 	rects = local;

@@ -31,8 +31,8 @@
     // ancestor hides its children.
     var isRendered = function (element, cache) {
       if (!element.isConnected) return false;
-      for (var n = element; n; n = n.parentNode || n.host) {
-        if (n.nodeType !== 1) continue;
+      for (var n = element; n; n = NODE_PARENT(n) || (NODE_KIND(n) === 11 ? n.host : null)) {
+        if (NODE_KIND(n) !== 1) continue;
         if (styleOf(n, cache).display === 'none') return false;
         if (n !== element && childrenHidden(n)) return false;
       }
@@ -51,7 +51,7 @@
     var cellOnly = { 'table-cell': 1 }, rowOnly = { 'table-row': 1 };
     // Whether a row follows the element in its table.
     var rowFollows = function (element, cache) {
-      for (var n = element; n && n.nodeType === 1; n = n.parentElement) {
+      for (var n = element; n && NODE_KIND(n) === 1; n = NODE_PARENT(n)) {
         var d = styleOf(n, cache).display;
         if (d === 'table' || d === 'inline-table') return false;
         if (sibling(n, rowOnly, cache)) return true;
@@ -68,19 +68,8 @@
     var nodeAt = function (node, offset) {
       if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return node;
       if (offset < node.childNodes.length) return node.childNodes[offset];
-      for (; node; node = node.parentNode) if (node.nextSibling) return node.nextSibling;
+      for (; node; node = NODE_PARENT(node)) if (node.nextSibling) return node.nextSibling;
       return null;
-    };
-    // The value of user-select used for an element: text in what is edited, else the computed value, auto taking that of what
-    // holds it in the flat tree (text at the top).
-    var userSelectOf = function (element, cache) {
-      for (var n = element; n; n = n.assignedSlot || n.parentNode || n.host) {
-        if (n.nodeType !== 1) continue;
-        if (isEditable(n)) return 'text';
-        var value = styleOf(n, cache).userSelect;
-        if (value && value !== 'auto') return value;
-      }
-      return 'text';
     };
     // Collects the items of the node's children: with the limits of a selection, from the child its start is in and up to its end.
     var collectChildren = function (node, items, cache, limits) {
@@ -99,8 +88,9 @@
         if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else return; }
         style = styleOf(parent, cache);
         if (style.visibility !== 'visible') return;
-        // A selection takes no text the page keeps from being selected (innerText does).
-        if (limits && userSelectOf(node.assignedSlot || parent, cache) === 'none') return;
+        // A selection takes no text the page keeps from being selected (innerText does): the computed value of user-select is
+        // none, and it is not edited.  Auto, written out under none too, is taken as text is.
+        if (limits && styleOf(node.assignedSlot || parent, cache).userSelect === 'none' && !isEditable(parent)) return;
         to = node.data.length;
         if (limits && node === limits.startNode) from = limits.startOffset;
         if (limits && node === limits.endNode) to = limits.endOffset;
@@ -118,7 +108,7 @@
       count = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
       if (count) items.push(count);
       // A line break the page keeps from being selected is no character of a selection either.
-      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && !(limits && userSelectOf(node, cache) === 'none')) items.push({ text: '\n', collapsible: false });
+      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && !(limits && style.userSelect === 'none' && !isEditable(node))) items.push({ text: '\n', collapsible: false });
       if (!childrenHidden(node)) collectChildren(node, items, cache, limits);
       if (limits && limits.done) return;
       if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\t', collapsible: false });
@@ -157,7 +147,7 @@
       var first = nodeAt(sn, so), path = new Map(), n;
       while (root && root.nodeType !== 1) root = root.nodeType === 9 ? root.documentElement : root.parentNode;
       if (!first || !root) return '';
-      for (n = first; n && n !== root; n = n.parentNode) path.set(n.parentNode, n);
+      for (n = first; n && n !== root; n = NODE_PARENT(n)) path.set(NODE_PARENT(n), n);
       if (n === null) return '';
       return renderedText(root, { path: path, startNode: sn, startOffset: so, endNode: en, endOffset: eo, stop: nodeAt(en, eo), done: false });
     };

@@ -678,6 +678,7 @@ static const struct values_alias values_aliases[] = {
 	{ "grid-row-gap", "row-gap" },
 	{ "grid-column-gap", "column-gap" },
 	{ "-webkit-box-shadow", "box-shadow" },
+	{ "-webkit-user-select", "user-select" },
 	{ "-webkit-text-emphasis", "text-emphasis" },
 	{ "-webkit-text-emphasis-style", "text-emphasis-style" },
 	{ "-webkit-text-emphasis-color", "text-emphasis-color" },

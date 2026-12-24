@@ -665,7 +665,7 @@ enum css_cursor {
 	CSS_CURSOR_ZOOM_OUT
 };
 
-/* The keywords of user-select (the computed value; the value used also goes by what is edited and by the flat tree). */
+/* The keywords of user-select (the computed value: a selection leaves out only what is none and is not edited, and takes auto as it takes text). */
 enum css_user_select {
 	CSS_USER_SELECT_AUTO,
 	CSS_USER_SELECT_TEXT,
