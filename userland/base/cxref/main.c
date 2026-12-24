@@ -10,6 +10,7 @@
  */
 
 #include "userland/base/common/c_parser.h"
+#include "userland/base/common/command.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -193,6 +194,9 @@ main(
 		free(references[i_index_for2].file);
 	}
 	free(references);
+
+	/* Writes the table out, reporting standard output that could not be written. */
+	failed = command_finish_output(failed);
 
 	/* Returns the computed result. */
 	return failed;

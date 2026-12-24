@@ -203,6 +203,7 @@ static void csp_policy_free(struct bind_csp_policy *policy);
 static int csp_console(struct bind_window *window, int level, const char *first, const char *second, const char *third);
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
 static int csp_append(struct bind_csp_policy ***table, size_t *count, struct bind_csp_policy *policy);
+static int csp_carry_text(const char *text, struct wb_buffer *out);
 static int csp_add_value(struct bind_window *window, struct bind_csp_policy ***table, size_t *table_count, const char *text, size_t length, int report_only, int from_meta, const char *self);
 static int csp_list_nonce(const char *list, size_t length, const char *nonce, size_t nonce_length);
 static const char *csp_list(const struct csp_entry *entry, size_t *length);
@@ -219,7 +220,7 @@ static int csp_policy_decide(struct csp_check *check, const struct bind_csp_poli
 static int csp_pick(const struct bind_csp_policy *policy, const struct csp_kind *kind, int *position);
 static int csp_message(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position, struct wb_buffer *message);
 static int csp_blocked_uri(struct csp_check *check, struct wb_buffer *out);
-static int csp_form_uri(struct csp_check *check, struct wb_buffer *out);
+static int csp_report_uri(struct csp_check *check, struct wb_buffer *out);
 static int csp_frame_uri(struct csp_check *check, int console, struct wb_buffer *out);
 static int csp_event_string(struct bind_window *window, struct csp_event_values *event, const char *text, size_t length);
 static void csp_event_trace(struct vm_heap *heap, void *context);
@@ -736,6 +737,10 @@ csp_check_run(
 		if (trusted != NULL && !policy->report_only)
 			*trusted = 0;
 
+		/* The one asking may have to ask again where the violation can be told. */
+		if (request->violated != NULL)
+			*request->violated = 1;
+
 		/* A violation is told to the console and to the page, unless the request asks quietly. */
 		if (!request->quiet) {
 			error = csp_report(&check, policy, kind, position);
@@ -810,6 +815,189 @@ bind_csp_inherit(
 }
 
 /*
+ * Tells whether the document of a URL has no response to give it policies, so that it is under those of the document
+ * that started its load: a data:, blob: or about: URL.  about:srcdoc is not one, as its frame gives it its parent's.
+ */
+int
+bind_csp_url_inherits(
+	const char *url)
+{
+	int differs;
+
+	/* A data: URL has no response of its own. */
+	differs = strncmp(url, "data:", 5U);
+	if (differs == 0)
+		return 1;
+
+	/* Nor has a blob: URL. */
+	differs = strncmp(url, "blob:", 5U);
+	if (differs == 0)
+		return 1;
+
+	/* Any other scheme but about: has one. */
+	differs = strncmp(url, "about:", 6U);
+	if (differs != 0)
+		return 0;
+
+	/* A srcdoc document is given its policies when its frame is made. */
+	differs = strncmp(url, "about:srcdoc", 12U);
+	if (differs == 0)
+		return 0;
+
+	/* Succeeded: any other about: document takes them. */
+	return 1;
+}
+
+/*
+ * Appends to a text the policies of a window, for a navigation to carry to the document it loads.
+ *
+ * Each policy is a line "P <r|e><m|h> <self>\t<source>": r only reports and e stops, m was given by a meta element
+ * and h by a header, and self is empty for none.  A window under no policy gives the line "P" alone, which tells it
+ * from a navigation that carried nothing.  The other readers of a navigation's rules skip these lines.  Returns 0, or
+ * ENOMEM.
+ */
+int
+bind_csp_carry(
+	const struct bind_window *from,
+	struct wb_buffer *out)
+{
+	const struct bind_csp_policy *policy;
+	size_t index;
+	char disposition;
+	char origin;
+	int error;
+
+	/* A window under no policy says so. */
+	if (from->csp_count == 0) {
+		error = wb_buffer_append_string(out, "P\n");
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Writes the line of each policy. */
+	for (index = 0; index < from->csp_count; index++) {
+		policy = from->csp[index];
+
+		/* Whether it only reports, and what gave it. */
+		disposition = 'e';
+		if (policy->report_only)
+			disposition = 'r';
+		origin = 'h';
+		if (policy->from_meta)
+			origin = 'm';
+		error = wb_buffer_printf(out, "P %c%c ", disposition, origin);
+		if (error != 0)
+			return error;
+
+		/* The URL that 'self' stands for, then the policy's text. */
+		error = csp_carry_text(policy->self, out);
+		if (error != 0)
+			return error;
+		error = wb_buffer_append_string(out, "\t");
+		if (error != 0)
+			return error;
+		error = csp_carry_text(policy->source, out);
+		if (error != 0)
+			return error;
+		error = wb_buffer_append_string(out, "\n");
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the policies are in the text. */
+	return 0;
+}
+
+/*
+ * Puts a window under the policies a navigation carried (the lines bind_csp_carry wrote).
+ *
+ * Each is read again from its text and keeps the 'self' of the document that gave it.  Returns 0, EINVAL for a text
+ * that is not such lines, or ENOMEM.
+ */
+int
+bind_csp_take(
+	struct bind_window *to,
+	const char *carried)
+{
+	struct bind_csp_policy *copy;
+	const char *line;
+	const char *stop;
+	const char *self_text;
+	const char *tab;
+	char *self;
+	size_t length;
+	size_t self_length;
+	int report_only;
+	int from_meta;
+	int error;
+
+	/* A navigation that carries policies has a line for them at least. */
+	if (carried[0] == '\0')
+		return EINVAL;
+
+	/* Takes the policy of each line. */
+	for (line = carried; *line != '\0'; line = stop + 1) {
+		stop = strchr(line, '\n');
+		if (stop == NULL)
+			return EINVAL;
+		if (line[0] != 'P')
+			return EINVAL;
+
+		/* "P" alone stands for a document under no policy. */
+		length = (size_t)(stop - line);
+		if (length == 1U)
+			continue;
+
+		/* The two flags stand between spaces. */
+		if (length < 5U || line[1] != ' ' || line[4] != ' ')
+			return EINVAL;
+		if (line[2] != 'r' && line[2] != 'e')
+			return EINVAL;
+		if (line[3] != 'm' && line[3] != 'h')
+			return EINVAL;
+		report_only = 0;
+		if (line[2] == 'r')
+			report_only = 1;
+		from_meta = 0;
+		if (line[3] == 'm')
+			from_meta = 1;
+
+		/* The URL that 'self' stands for ends at the tab. */
+		self_text = line + 5;
+		tab = memchr(self_text, '\t', (size_t)(stop - self_text));
+		if (tab == NULL)
+			return EINVAL;
+		self = NULL;
+		self_length = (size_t)(tab - self_text);
+		if (self_length != 0) {
+			self = malloc(self_length + 1U);
+			if (self == NULL)
+				return ENOMEM;
+			memcpy(self, self_text, self_length);
+			self[self_length] = '\0';
+		}
+
+		/* The policy read from its text, which the window then holds. */
+		copy = NULL;
+		error = csp_parse(NULL, tab + 1, (size_t)(stop - (tab + 1)), report_only, from_meta, self, &copy);
+		free(self);
+		if (error != 0)
+			return error;
+		if (copy == NULL)
+			continue;
+		error = csp_append(&to->csp, &to->csp_count, copy);
+		if (error != 0) {
+			csp_policy_free(copy);
+			return error;
+		}
+	}
+
+	/* Succeeded: the window is under the carried policies. */
+	return 0;
+}
+
+/*
  * Releases the policies of a window.
  */
 void
@@ -857,6 +1045,35 @@ bind_csp_list_matches(
 	}
 
 	/* Failed: no expression covered the URL, or the list was empty. */
+	return 0;
+}
+
+/*
+ * Tells what a picture or other resource of a kind is judged by in a window: the window's number when one of its
+ * policies (a reporting one too, which has to tell) has a directive for the kind, 0 when none has or there is no
+ * window.  A caller keeps what was judged for one window apart from another's by this.
+ */
+uint64_t
+bind_csp_governs(
+	const struct bind_window *window,
+	enum bind_csp_kind kind)
+{
+	size_t index;
+	int position;
+	int picked;
+
+	/* A window under no policy judges nothing. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The first policy with a directive that answers the kind is enough. */
+	for (index = 0; index < window->csp_count; index++) {
+		picked = csp_pick(window->csp[index], &csp_kinds[kind], &position);
+		if (picked)
+			return window->number;
+	}
+
+	/* Succeeded: no policy looks at the kind. */
 	return 0;
 }
 
@@ -1146,7 +1363,7 @@ bind_csp_form_rules(
 	request.kind = BIND_CSP_FORM;
 	request.url = url;
 	csp_check_open(&check, NULL, &request);
-	error = csp_form_uri(&check, out);
+	error = csp_report_uri(&check, out);
 	csp_check_close(&check);
 	if (error != 0)
 		return error;
@@ -1271,7 +1488,7 @@ bind_csp_form_redirected(
 	csp_check_open(&decide, window, &reached);
 	wb_buffer_init(&shown);
 	wb_buffer_init(&action);
-	error = csp_form_uri(&decide, &shown);
+	error = csp_report_uri(&decide, &shown);
 	if (error == 0)
 		error = wb_buffer_append(&action, action_text, action_length);
 
@@ -2173,6 +2390,34 @@ csp_append(
 	return 0;
 }
 
+/* Appends a policy's text to a carried line, a line break or tab of it (a meta element's content) made a space. */
+static int
+csp_carry_text(
+	const char *text,
+	struct wb_buffer *out)
+{
+	size_t position;
+	char byte;
+	int error;
+
+	/* A policy without a 'self' has no text for it. */
+	if (text == NULL)
+		return 0;
+
+	/* Appends each byte, the line kept one line with one tab. */
+	for (position = 0; text[position] != '\0'; position++) {
+		byte = text[position];
+		if (byte == '\n' || byte == '\r' || byte == '\t')
+			byte = ' ';
+		error = wb_buffer_append(out, &byte, 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text is in the line. */
+	return 0;
+}
+
 /* Gives the source list of a directive (the text after its name). */
 static const char *
 csp_list(
@@ -2823,10 +3068,13 @@ csp_message(
 		else if (action == BIND_CSP_FRAME)
 			what = "Framing";
 
-		/* A frame's URL is shown as its event shows it (with a slash after an origin). */
+		/* A URL is shown as its event shows it (a frame's with a slash after an origin), but a form's, which is told whole. */
 		wb_buffer_init(&shown);
-		if (action == BIND_CSP_FRAME) {
-			error = csp_frame_uri(check, 1, &shown);
+		if (action != BIND_CSP_FORM) {
+			if (action == BIND_CSP_FRAME)
+				error = csp_frame_uri(check, 1, &shown);
+			else
+				error = csp_report_uri(check, &shown);
 			if (error != 0) {
 				wb_buffer_release(&shown);
 				return error;
@@ -2864,7 +3112,7 @@ csp_message(
 	return 0;
 }
 
-/* Gives what the event's blockedURI says: inline, eval, the origin of a frame's URL, or the URL. */
+/* Gives what the event's blockedURI says: inline, eval, the origin of a frame's URL, or the URL as a report may show it. */
 static int
 csp_blocked_uri(
 	struct csp_check *check,
@@ -2890,14 +3138,8 @@ csp_blocked_uri(
 		return error;
 	}
 
-	/* A form's URL is shown without what it may carry that names its user. */
-	if (check->request->kind == BIND_CSP_FORM) {
-		error = csp_form_uri(check, out);
-		return error;
-	}
-
-	/* Anything else shows its URL, the one asked for when it was redirected. */
-	error = wb_buffer_append_string(out, check->request->asked != NULL ? check->request->asked : check->request->url);
+	/* Any other URL is shown without what it may carry that names its user. */
+	error = csp_report_uri(check, out);
 	if (error != 0)
 		return error;
 
@@ -2906,19 +3148,32 @@ csp_blocked_uri(
 }
 
 /*
- * Gives what a form's violation shows of its URL: a web URL without its
- * credentials and fragment, and only the scheme of any other (javascript:,
- * data:, mailto:).
+ * Gives what the violation of an action that has a URL shows of it (CSP 3 5.4): a web URL without
+ * its credentials and fragment, and only the scheme of any other (javascript:, data:, mailto:).  A redirected action
+ * shows the URL it asked for: the one reached may tell the page what another origin answered.
  */
 static int
-csp_form_uri(
+csp_report_uri(
 	struct csp_check *check,
 	struct wb_buffer *out)
 {
+	struct csp_check asked;
+	struct bind_csp_request request;
 	struct net_url shown;
 	char empty[1];
 	int web;
 	int error;
+
+	/* A redirected action's is the URL it asked for. */
+	if (check->request->asked != NULL) {
+		request = *check->request;
+		request.url = request.asked;
+		request.asked = NULL;
+		csp_check_open(&asked, check->window, &request);
+		error = csp_report_uri(&asked, out);
+		csp_check_close(&asked);
+		return error;
+	}
 
 	/* A URL that cannot be read shows nothing. */
 	error = csp_request_url(check);
@@ -2976,7 +3231,7 @@ csp_frame_uri(
 		if (console)
 			error = wb_buffer_append_string(out, check->request->url);
 		else
-			error = csp_form_uri(check, out);
+			error = csp_report_uri(check, out);
 		return error;
 	}
 

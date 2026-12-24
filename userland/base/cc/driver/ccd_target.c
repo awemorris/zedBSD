@@ -80,6 +80,7 @@ static const struct feature_macro feature_macros[] = {
 	{ ZC_ARCH_M68K, ZC_FEAT_M68K_040, 0, "__mc68040__=1" },
 	{ ZC_ARCH_M68K, ZC_FEAT_M68K_040, 0, "__mc68040=1" },
 	{ ZC_ARCH_M68K, ZC_FEAT_M68K_881, 0, "__HAVE_68881__=1" },
+	{ ZC_ARCH_RISCV64, ZC_FEAT_SOFT_FLOAT, 0, "__riscv_float_abi_soft=1" },
 	{ ZC_ARCH_I386, 0, ZC_FEAT_X86_486 | ZC_FEAT_X86_586, "__ZCC_ATOMIC_BOOL_LOCK_FREE=1" },
 	{ ZC_ARCH_I386, 0, ZC_FEAT_X86_486 | ZC_FEAT_X86_586, "__ZCC_ATOMIC_CHAR_LOCK_FREE=1" },
 	{ ZC_ARCH_I386, 0, ZC_FEAT_X86_486 | ZC_FEAT_X86_586, "__ZCC_ATOMIC_CHAR16_T_LOCK_FREE=1" },
@@ -300,15 +301,21 @@ ccd_add_feature_macros(
 		add_feature_macro(pp_options, entry->text);
 	}
 
-	/* x86_64 code without the vector registers has no SSE. */
+	/* x86_64 code without the vector registers does not compute with SSE. */
 	if (target->arch == ZC_ARCH_X86_64 && (features & ZC_FEAT_GENERAL_REGS_ONLY) != 0) {
-		remove_feature_macro(pp_options, "__SSE__");
-		remove_feature_macro(pp_options, "__SSE2__");
+		remove_feature_macro(pp_options, "__SSE_MATH__");
+		remove_feature_macro(pp_options, "__SSE2_MATH__");
 	}
 
 	/* arm64 code without the floating-point registers has no floating point. */
 	if (target->arch == ZC_ARCH_ARM64 && (features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
 		remove_feature_macro(pp_options, "__ARM_FP");
+
+	/* riscv64 code of the soft-float ABI has no floating-point register and passes no value in one. */
+	if (target->arch == ZC_ARCH_RISCV64 && (features & ZC_FEAT_SOFT_FLOAT) != 0) {
+		remove_feature_macro(pp_options, "__riscv_flen");
+		remove_feature_macro(pp_options, "__riscv_float_abi_double");
+	}
 }
 
 /*

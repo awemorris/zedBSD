@@ -19,12 +19,18 @@
  * A composite glyph is flattened here.  Each component's points are
  * appended to the same arrays and moved by the component's offset and its
  * scale or matrix, so a caller sees one simple outline whatever the font did.
+ *
+ * On a face set to an instance of a variable font (variation.c), each
+ * glyph's points and each composite's component offsets are moved by gvar
+ * as they are read, and the whole outline is then moved back by the glyph's
+ * own left side phantom point, so that it keeps its origin.
  */
 
 #include "internal.h"
 
 #include <errno.h>
 #include <math.h>
+#include <stdlib.h>
 
 /* The flags each point of a simple glyph carries. */
 #define CONTOUR_ON_CURVE	0x01U
@@ -48,6 +54,12 @@
 #define CONTOUR_COMPONENTS_MAX	1024U
 
 /*
+ * How far from the origin a box taken from the points may reach: the largest
+ * float below 2^30, so that a width of two of them still fits an int.
+ */
+#define CONTOUR_BOX_LIMIT	1073741760.0f
+
+/*
  * One reading of a glyph's outline in progress.
  *
  * It lives on the stack of truetype_glyph_outline() for one call.  overflow
@@ -60,6 +72,10 @@ struct contour_walk {
 	struct truetype_glyph_outline *outline;
 	unsigned components;
 	unsigned overflow;
+
+	/* A varied face: how far the outline's own left side moved, and the work left for gvar. */
+	float origin;
+	unsigned long work;
 };
 
 /*
@@ -81,13 +97,70 @@ struct contour_transform {
 static int contour_outline(const struct truetype_face *face, unsigned glyph, struct truetype_glyph_outline *outline);
 static void contour_scale(struct truetype_glyph_outline *outline, unsigned from, unsigned to);
 static void contour_box(struct truetype_glyph_outline *outline);
+static float contour_bound(float value);
 static int contour_load_glyph(struct contour_walk *walk, unsigned glyph, unsigned depth);
-static int contour_load_simple(struct contour_walk *walk, const uint8_t *entry, uint32_t length);
-static int contour_load_composite(struct contour_walk *walk, const uint8_t *entry, uint32_t length, unsigned depth);
+static int contour_load_simple(struct contour_walk *walk, unsigned glyph, const uint8_t *entry, uint32_t length, unsigned depth);
+static int contour_vary_simple(struct contour_walk *walk, unsigned glyph, struct truetype_outline_point *points, unsigned count, unsigned contours, unsigned depth);
+static int contour_load_composite(struct contour_walk *walk, unsigned glyph, const uint8_t *entry, uint32_t length, unsigned depth);
+static int contour_place_components(struct contour_walk *walk, const uint8_t *entry, uint32_t length, unsigned depth, const float *delta_x, const float *delta_y);
+static int contour_count_components(const uint8_t *entry, uint32_t length, unsigned *count);
+static uint32_t contour_component_size(unsigned flags);
 static int contour_read_flags(struct truetype_outline_point *points, unsigned count, const uint8_t *entry, uint32_t length, uint32_t *position);
 static int contour_read_coordinates(struct truetype_outline_point *points, unsigned count, const uint8_t *entry, uint32_t length, uint32_t *position, unsigned vertical);
 static int contour_read_side_bearing(const struct truetype_face *face, unsigned glyph, int *bearing);
 static float contour_f2dot14(const uint8_t *bytes);
+
+/*
+ * Reports how many points gvar numbers for a glyph before its phantom
+ * points: a simple glyph's points, a composite's components, or none for a
+ * glyph with no entry.
+ */
+int
+truetype_contour_item_count(
+	const struct truetype_face *face,
+	unsigned glyph,
+	unsigned *count)
+{
+	const uint8_t *entry;
+	uint32_t offset;
+	uint32_t length;
+	int contours;
+	int error;
+
+	/* Finds the glyph's entry in glyf. */
+	error = truetype_glyph_range(face, glyph, &offset, &length);
+	if (error != 0)
+		return error;
+
+	/* A glyph with no entry, or no contours, has no points. */
+	*count = 0;
+	if (length == 0)
+		return 0;
+	if (length < 10U)
+		return EINVAL;
+
+	entry = face->glyf + offset;
+	contours = truetype_s16(entry);
+
+	/* A composite numbers its components. */
+	if (contours < 0) {
+		error = contour_count_components(entry, length, count);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	if (contours == 0)
+		return 0;
+
+	/* The last contour's end index says how many points there are. */
+	if (length < 10U + (uint32_t)contours * 2U)
+		return EINVAL;
+	*count = (unsigned)truetype_u16(entry + 10U + (size_t)(contours - 1) * 2U) + 1U;
+
+	/* Succeeded: the points are counted. */
+	return 0;
+}
 
 /*
  * Reads one glyph's contours out of glyf, in design units.
@@ -200,8 +273,8 @@ contour_outline(
 	if (error != 0)
 		return error;
 
-	/* A CFF glyph records no box: it is the box of its points. */
-	if (face->cff != NULL)
+	/* A CFF glyph records no box, and a varied one's header box is the default shape's: it is the box of its points. */
+	if (face->cff != NULL || face->variation != NULL)
 		contour_box(outline);
 
 	/* Succeeded: the outline holds every contour of the glyph. */
@@ -227,6 +300,7 @@ truetype_contour_points(
 	struct truetype_glyph_outline *outline)
 {
 	struct contour_walk walk;
+	unsigned index;
 	int error;
 
 	/* Starts the arrays empty. */
@@ -238,6 +312,8 @@ truetype_contour_points(
 	walk.outline = outline;
 	walk.components = 0;
 	walk.overflow = 0;
+	walk.origin = 0.0f;
+	walk.work = TRUETYPE_VARY_WORK_MAX;
 
 	/* Gathers the contours, flattening components as they come. */
 	error = contour_load_glyph(&walk, glyph, depth);
@@ -247,6 +323,12 @@ truetype_contour_points(
 	/* Reports arrays too small, with the counts saying what is needed. */
 	if (walk.overflow)
 		return ENOSPC;
+
+	/* A varied glyph keeps its origin: it moves back by what its left side moved. */
+	if (walk.origin != 0.0f) {
+		for (index = 0; index < outline->point_count; index++)
+			outline->points[index].x -= walk.origin;
+	}
 
 	/* Succeeded: the arrays hold every contour of the glyph. */
 	return 0;
@@ -319,11 +401,25 @@ contour_box(
 			maximum_y = outline->points[index].y;
 	}
 
-	/* The whole units that hold it. */
-	outline->x_min = (int)floorf(minimum_x);
-	outline->y_min = (int)floorf(minimum_y);
-	outline->x_max = (int)ceilf(maximum_x);
-	outline->y_max = (int)ceilf(maximum_y);
+	/* The whole units that hold it, kept to what an int (and a width of two of them) holds. */
+	outline->x_min = (int)floorf(contour_bound(minimum_x));
+	outline->y_min = (int)floorf(contour_bound(minimum_y));
+	outline->x_max = (int)ceilf(contour_bound(maximum_x));
+	outline->y_max = (int)ceilf(contour_bound(maximum_y));
+}
+
+/* Keeps a coordinate, which a damaged font's scales can make huge, inside the box's limit. */
+static float
+contour_bound(
+	float value)
+{
+	if (value < -CONTOUR_BOX_LIMIT)
+		return -CONTOUR_BOX_LIMIT;
+	if (value > CONTOUR_BOX_LIMIT)
+		return CONTOUR_BOX_LIMIT;
+
+	/* The coordinate as it is. */
+	return value;
 }
 
 /* Appends one glyph's contours, simple or composite. */
@@ -379,9 +475,9 @@ contour_load_glyph(
 
 	/* Reads the outline in the form the entry has. */
 	if (contours >= 0) {
-		error = contour_load_simple(walk, entry, length);
+		error = contour_load_simple(walk, glyph, entry, length, depth);
 	} else {
-		error = contour_load_composite(walk, entry, length, depth);
+		error = contour_load_composite(walk, glyph, entry, length, depth);
 	}
 
 	/* Reports why the entry could not be read. */
@@ -399,8 +495,10 @@ contour_load_glyph(
 static int
 contour_load_simple(
 	struct contour_walk *walk,
+	unsigned glyph,
 	const uint8_t *entry,
-	uint32_t length)
+	uint32_t length,
+	unsigned depth)
 {
 	struct truetype_glyph_outline *outline;
 	struct truetype_outline_point *points;
@@ -495,6 +593,13 @@ contour_load_simple(
 	if (error != 0)
 		return error;
 
+	/* A varied face moves the points from their defaults. */
+	if (walk->face->variation != NULL) {
+		error = contour_vary_simple(walk, glyph, points, count, contours, depth);
+		if (error != 0)
+			return error;
+	}
+
 	/* Replaces each point's flags with whether it is on the curve. */
 	for (index = 0; index < count; index++) {
 		if ((points[index].on_curve & CONTOUR_ON_CURVE) != 0) {
@@ -513,15 +618,138 @@ contour_load_simple(
 }
 
 /*
- * Appends a composite glyph: each component read in turn and moved into
- * place by its offset and its scale or matrix.
+ * Moves a simple glyph's points by gvar: points are the count points just
+ * read, whose contour ends follow the ones the outline already has.
+ */
+static int
+contour_vary_simple(
+	struct contour_walk *walk,
+	unsigned glyph,
+	struct truetype_outline_point *points,
+	unsigned count,
+	unsigned contours,
+	unsigned depth)
+{
+	struct truetype_glyph_outline *outline;
+	float *deltas;
+	float *delta_x;
+	float *delta_y;
+	size_t total;
+	unsigned first;
+	unsigned index;
+	int error;
+
+	outline = walk->outline;
+	first = outline->point_count;
+
+	/* Allocates the deltas of the points and the four phantom points. */
+	total = (size_t)count + 4U;
+	deltas = malloc(total * 2U * sizeof(*deltas));
+	if (deltas == NULL)
+		return ENOMEM;
+	delta_x = deltas;
+	delta_y = deltas + total;
+
+	/* Computes how far each one moves at the face's instance. */
+	error = truetype_vary_points(walk->face, glyph, points, count, outline->contour_ends + outline->contour_count,
+				     contours, first, &walk->work, delta_x, delta_y);
+	if (error != 0) {
+		free(deltas);
+		return error;
+	}
+
+	/* Moves the points. */
+	for (index = 0; index < count; index++) {
+		points[index].x += delta_x[index];
+		points[index].y += delta_y[index];
+	}
+
+	/* The glyph asked for keeps its origin at its left side phantom point. */
+	if (depth == 0)
+		walk->origin = delta_x[count];
+
+	free(deltas);
+
+	/* Succeeded: the points are at the instance. */
+	return 0;
+}
+
+/*
+ * Appends a composite glyph: on a varied face its component offsets are
+ * moved by gvar first, then each component is read and placed.
  */
 static int
 contour_load_composite(
 	struct contour_walk *walk,
+	unsigned glyph,
 	const uint8_t *entry,
 	uint32_t length,
 	unsigned depth)
+{
+	float *deltas;
+	float *delta_x;
+	float *delta_y;
+	size_t total;
+	unsigned count;
+	int error;
+
+	/* Refuses a font that nests components deeper than this follows. */
+	if (depth >= TRUETYPE_COMPOSITE_DEPTH)
+		return ELOOP;
+
+	/* An outline only being counted, or of the default instance, moves no component. */
+	deltas = NULL;
+	delta_x = NULL;
+	delta_y = NULL;
+	if (walk->face->variation != NULL && !walk->overflow) {
+		/* gvar numbers one point for each component, then the phantom points. */
+		error = contour_count_components(entry, length, &count);
+		if (error != 0)
+			return error;
+
+		/* Allocates their deltas. */
+		total = (size_t)count + 4U;
+		deltas = malloc(total * 2U * sizeof(*deltas));
+		if (deltas == NULL)
+			return ENOMEM;
+		delta_x = deltas;
+		delta_y = deltas + total;
+
+		/* Computes how far each one moves at the face's instance. */
+		error = truetype_vary_points(walk->face, glyph, NULL, count, NULL, 0, 0, &walk->work, delta_x, delta_y);
+		if (error != 0) {
+			free(deltas);
+			return error;
+		}
+
+		/* The glyph asked for keeps its origin at its left side phantom point. */
+		if (depth == 0)
+			walk->origin = delta_x[count];
+	}
+
+	/* Places each component. */
+	error = contour_place_components(walk, entry, length, depth, delta_x, delta_y);
+	free(deltas);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the composite is appended. */
+	return 0;
+}
+
+/*
+ * Reads each component of a composite glyph in turn and moves it into
+ * place by its offset and its scale or matrix; delta_x and delta_y, when
+ * not NULL, move each component's offset.
+ */
+static int
+contour_place_components(
+	struct contour_walk *walk,
+	const uint8_t *entry,
+	uint32_t length,
+	unsigned depth,
+	const float *delta_x,
+	const float *delta_y)
 {
 	struct truetype_glyph_outline *outline;
 	struct truetype_outline_point *point;
@@ -535,6 +763,7 @@ contour_load_composite(
 	unsigned index;
 	unsigned parent_point;
 	unsigned child_point;
+	unsigned ordinal;
 	float offset_x;
 	float offset_y;
 	float x;
@@ -543,13 +772,10 @@ contour_load_composite(
 
 	outline = walk->outline;
 
-	/* Refuses a font that nests components deeper than this follows. */
-	if (depth >= TRUETYPE_COMPOSITE_DEPTH)
-		return ELOOP;
-
 	/* The composite's points start where its first component's will. */
 	composite_first = outline->point_count;
 	position = 10U;
+	ordinal = 0;
 
 	/* Places each component until one says it is the last. */
 	do {
@@ -567,15 +793,7 @@ contour_load_composite(
 			return ENOTSUP;
 
 		/* Works out how many bytes the arguments and the transform take. */
-		needed = 2U;
-		if ((flags & COMPONENT_ARG_WORDS) != 0)
-			needed = 4U;
-		if ((flags & COMPONENT_HAVE_SCALE) != 0)
-			needed += 2U;
-		else if ((flags & COMPONENT_HAVE_XY_SCALE) != 0)
-			needed += 4U;
-		else if ((flags & COMPONENT_HAVE_MATRIX) != 0)
-			needed += 8U;
+		needed = contour_component_size(flags);
 
 		/* Refuses arguments or a transform the entry does not hold. */
 		if (needed > length - position)
@@ -604,6 +822,13 @@ contour_load_composite(
 			}
 			position += 2U;
 		}
+
+		/* A varied composite moves a component given by an offset (never one aligned by points). */
+		if (delta_x != NULL && (flags & COMPONENT_ARGS_XY) != 0) {
+			offset_x += delta_x[ordinal];
+			offset_y += delta_y[ordinal];
+		}
+		ordinal++;
 
 		/* Starts from the identity, which a component without a transform keeps. */
 		transform.xx = 1.0f;
@@ -687,6 +912,71 @@ contour_load_composite(
 
 	/* Succeeded: every component is appended in place. */
 	return 0;
+}
+
+/* Counts a composite glyph's components, checking that the entry holds each one. */
+static int
+contour_count_components(
+	const uint8_t *entry,
+	uint32_t length,
+	unsigned *count)
+{
+	uint32_t position;
+	uint32_t needed;
+	unsigned flags;
+	unsigned found;
+
+	/* Walks the component records until one says it is the last. */
+	position = 10U;
+	found = 0;
+	do {
+		/* Refuses a header the entry does not hold. */
+		if (position + 4U > length)
+			return EINVAL;
+
+		flags = truetype_u16(entry + position);
+		position += 4U;
+
+		/* Refuses more components than one glyph may visit. */
+		found++;
+		if (found > CONTOUR_COMPONENTS_MAX)
+			return ENOTSUP;
+
+		/* Skips the arguments and the transform. */
+		needed = contour_component_size(flags);
+		if (needed > length - position)
+			return EINVAL;
+		position += needed;
+	} while ((flags & COMPONENT_MORE) != 0);
+
+	*count = found;
+
+	/* Succeeded: the components are counted. */
+	return 0;
+}
+
+/* Reports how many bytes a component's arguments and transform take. */
+static uint32_t
+contour_component_size(
+	unsigned flags)
+{
+	uint32_t size;
+
+	/* Two byte arguments, or two words. */
+	size = 2U;
+	if ((flags & COMPONENT_ARG_WORDS) != 0)
+		size = 4U;
+
+	/* Then one scale, two scales or a matrix, or none. */
+	if ((flags & COMPONENT_HAVE_SCALE) != 0)
+		size += 2U;
+	else if ((flags & COMPONENT_HAVE_XY_SCALE) != 0)
+		size += 4U;
+	else if ((flags & COMPONENT_HAVE_MATRIX) != 0)
+		size += 8U;
+
+	/* The bytes after the component's header. */
+	return size;
 }
 
 /*

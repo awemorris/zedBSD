@@ -2849,6 +2849,14 @@ static const char *const rejected_texts[] = {
 	"mul sp, x0, x1", "lsl sp, x0, #1", "cbz sp, 1f", "br sp", "ldr sp, [x0]", "ldr x0, [xzr]", "ldr x0, [x1, sp]", "stp sp, x1, [x2]", "mrs sp, tpidr_el0",
 	"add wsp, w0, wsp", "mov x0, wsp", "sxtb x0, wsp", "cset sp, eq",
 
+	/*
+	 * Upper case words are read only when all their letters are upper case, as GNU does; an upper case register before
+	 * an operator stays a symbol; .set of a floating-point register name does not make it an integer (LLVM refuses it,
+	 * GNU does not).
+	 */
+	"add Xzr, x0, x1", "mov x0, Sp", "mov x0, Lr", "csel x0, x1, x2, Eq", "add x0, x1, x2, Lsl #1", "add x0, x1, w2, Sxtw #2",
+	"ldr x0, [x1, x2, Lsl #3]", "movi v0.4s, #1, Msl #8", "dmb Ish", "prfm PldL1Keep, [x0]", ".set D0, 8\n\tmov x0, D0",
+
 	/* Immediates that do not fit. */
 	"add x0, x1, #4097", "add x0, x1, #-4097", "add x0, x1, #-1, lsl #1", "add x0, x1, #-foo", "sub x0, x1, #0x1000000", "add x0, x1, #4096, lsl #12", "add x0, x1, #1, lsl #1", "add x0, x1, #1, lsl #24",
 	"add x0, x1, #1, lsr #12", "add x0, x1, #1, asr #12", "cmp x0, #4097", "cmn x0, #-4097", "bic x0, x1, #0", "bic x0, x1, #-1", "bic w0, w1, #0xffffffff", "bic w0, w1, #0x100000000",
@@ -2909,9 +2917,9 @@ static const char *const rejected_texts[] = {
 	"add x0, x1,", "add x0 x1, x2", "add x0, , x2", "add , x0, x1", "add x0, x1, #", "ldr x0, [x1", "ldr x0, [x1, #8", "ldr x0, x1]", "ldr x0, [x1, #8]]", "ldr x0, [x1, x2",
 	"ldr x0, []", "ldr x0, [, #8]", "ldr x0, [x1,]", "ldr x0, [#8]", "ldr x0, [x1] !", "ldr x0, [x1, x2]!", "ldr x0, [x1, x2], #8", "ldr x0, [x1], x2", "ldr x0, [x1, #8]!, #4",
 	"ldr x0, [x1], #8!", "ldp x0, x1, [sp, x2]", "stp x0, x1, [sp], x2", "ret,", "ret x30,", "mov x0, x1,", "bl", "b.eq", "svc #", "svc #0 #1", "add x0, x1, x2 x3",
-	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
-	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "fmov h0, h1", "fadd h0, h1, h2",
-	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, tpidr_el9", 
+	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e",
+	"add ip2, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "fmov h0, h1", "fadd h0, h1, h2",
+	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "mrs x0, tpidr_el9",
 	"fadd d0, d1, #1", "ldr d0, =1.0", "adr x0, foo, lsl #1", "clrex x0",
 
 	/* The conditional, multiply, bitfield, extract, exclusive, prefetch, sign-extending and floating-point instructions with operands they do not take. */
@@ -3533,7 +3541,7 @@ test_a64_enc_registers(void)
 	static const char *const refused[] = {
 		"add xzr, x0, #1", "add wzr, w0, #1", "orr sp, x0, x1", "orr wsp, w0, w1", "mov sp, xzr", "add sp, xzr, #1", "cmp x1, sp",
 		"and sp, x0, x1", "mul sp, x0, x1", "ldr x0, [xzr]", "ldr x0, [x1, sp]", "cbz sp, 1f", "br sp", "mov x0, w1", "add w0, x1, #1",
-		"add x31, x0, #1", "mov v0, v1", "ldr x0, [w1]", "add fp, sp, #16"
+		"add x31, x0, #1", "mov v0, v1", "ldr x0, [w1]", "add ip2, sp, #16"
 	};
 	char text[TEXT_SIZE];
 	struct a64_asm_operand operands[3];
@@ -3979,7 +3987,7 @@ test_a64_enc_system(void)
 {
 	static const char *const refused[] = {
 		"svc #65536", "svc #-1", "svc", "svc x0", "brk #-1", "brk #foo", "brk", "wfe #1", "nop #0", "mrs x0", "mrs w0, tpidr_el0",
-		"mrs x0, tpidr_el9", "mrs tpidr_el0, x0", "dmb", "dmb isb", "dmb ISH", "dmb ish, sy",
+		"mrs x0, tpidr_el9", "mrs tpidr_el0, x0", "dmb", "dmb isb", "dmb Ish", "dmb ish, sy",
 		"clrex x0",
 		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
 		"dsb", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
@@ -5140,7 +5148,22 @@ test_a64_enc_label_names(void)
 		{ "cbz x0, lsl", "lsl", ZC_R_AARCH64_CONDBR19 },
 		{ "adr x0, x1", "x1", ZC_R_AARCH64_ADR_PREL_LO21 },
 		{ "adrp x0, ish", "ish", ZC_R_AARCH64_ADR_PREL_PG_HI21 },
-		{ "tbz x0, #1, x1", "x1", ZC_R_AARCH64_TSTBR14 }
+		{ "tbz x0, #1, x1", "x1", ZC_R_AARCH64_TSTBR14 },
+		{ "bl W16", "W16", ZC_R_AARCH64_CALL26 },
+		{ "b X0", "X0", ZC_R_AARCH64_JUMP26 },
+		{ "B SP", "SP", ZC_R_AARCH64_JUMP26 },
+		{ "b EQ", "EQ", ZC_R_AARCH64_JUMP26 },
+		{ "B.EQ SY", "SY", ZC_R_AARCH64_CONDBR19 },
+		{ "CBZ X0, LSL", "LSL", ZC_R_AARCH64_CONDBR19 },
+		{ "cbz X0, X1", "X1", ZC_R_AARCH64_CONDBR19 },
+		{ "adr x0, LR", "LR", ZC_R_AARCH64_ADR_PREL_LO21 },
+		{ "ADRP X0, ISH", "ISH", ZC_R_AARCH64_ADR_PREL_PG_HI21 },
+		{ "tbz X0, #1, X1", "X1", ZC_R_AARCH64_TSTBR14 },
+		{ "ldr x0, X5", "X5", ZC_R_AARCH64_LD_PREL_LO19 },
+		{ "LDR W0, LR", "LR", ZC_R_AARCH64_LD_PREL_LO19 },
+		{ "ldrsw X0, SP", "SP", ZC_R_AARCH64_LD_PREL_LO19 },
+		{ "prfm pldl1keep, X5", "X5", ZC_R_AARCH64_LD_PREL_LO19 },
+		{ "PRFM PLDL1KEEP, LSL", "LSL", ZC_R_AARCH64_LD_PREL_LO19 }
 	};
 	struct zc_obj obj;
 	struct zc_diag diag;
@@ -5181,6 +5204,205 @@ test_a64_enc_label_names(void)
 		}
 		zc_obj_free(&obj);
 	}
+}
+
+/*
+ * Checks the upper case spellings: each assembles to the same .text as the
+ * lower case one, and an upper case register that .set has defined is still
+ * read as the register.
+ */
+static void
+test_a64_enc_upper_case(void)
+{
+	static const struct {
+		const char *upper;
+		const char *lower;
+	} pairs[] = {
+		{ "MOV X0, XZR", "mov x0, xzr" },
+		{ "MOV W0, WZR", "mov w0, wzr" },
+		{ "STP FP, LR, [SP, #-16]!", "stp x29, x30, [sp, #-16]!" },
+		{ "mov fp, sp", "mov x29, sp" },
+		{ "ldr x0, [fp, #8]", "ldr x0, [x29, #8]" },
+		{ "ld1 {v0.16b}, [x0], FP", "ld1 {v0.16b}, [x0], x29" },
+		{ "ADD X0, X1, X2", "add x0, x1, x2" },
+		{ "Add x0, x1, x2", "add x0, x1, x2" },
+		{ "STR LR, [SP, #-16]!", "str lr, [sp, #-16]!" },
+		{ "STR Q0, [SP, #-16]!", "str q0, [sp, #-16]!" },
+		{ "add x0, x1, x2, LSL #1", "add x0, x1, x2, lsl #1" },
+		{ "add x0, x1, x2, ASR 3", "add x0, x1, x2, asr 3" },
+		{ "add x0, x1, w2, SXTW #2", "add x0, x1, w2, sxtw #2" },
+		{ "add W0, W1, W2, UXTB #1", "add w0, w1, w2, uxtb #1" },
+		{ "add x0, x1, w2, UXTW", "add x0, x1, w2, uxtw" },
+		{ "ldr x0, [x1, w2, UXTW #3]", "ldr x0, [x1, w2, uxtw #3]" },
+		{ "LDR X0, [X1, W2, SXTW #3]", "ldr x0, [x1, w2, sxtw #3]" },
+		{ "ldr x0, [X1, X2, LSL #3]", "ldr x0, [x1, x2, lsl #3]" },
+		{ "csel x0, x1, x2, EQ", "csel x0, x1, x2, eq" },
+		{ "cset x0, NE", "cset x0, ne" },
+		{ "ccmp x0, x1, #0, HS", "ccmp x0, x1, #0, hs" },
+		{ "B.EQ 1f\n1:", "b.eq 1f\n1:" },
+		{ "b.Eq 1f\n1:", "b.eq 1f\n1:" },
+		{ "BNE 1f\n1:", "bne 1f\n1:" },
+		{ "movi v0.4s, #1, MSL #8", "movi v0.4s, #1, msl #8" },
+		{ "movi V0.2S, #1, MSL 16", "movi v0.2s, #1, msl 16" },
+		{ "dmb ISH", "dmb ish" },
+		{ "DSB ISHST", "dsb ishst" },
+		{ "isb SY", "isb sy" },
+		{ "dc CVAC, x0", "dc cvac, x0" },
+		{ "dc cVaC, x0", "dc cvac, x0" },
+		{ "ic IALLU", "ic iallu" },
+		{ "tlbi VmAlLe1", "tlbi vmalle1" },
+		{ "at S1E1R, x0", "at s1e1r, x0" },
+		{ "prfm PLDL1KEEP, [x0]", "prfm pldl1keep, [x0]" },
+		{ "PRFUM PSTL1STRM, [X0]", "prfum pstl1strm, [x0]" },
+		{ "MRS X0, CurrentEL", "mrs x0, currentel" },
+		{ "MSR DAIFSET, #2", "msr daifset, #2" },
+		{ "SVC #0", "svc #0" },
+		{ "RET", "ret" },
+		{ "NOP", "nop" },
+		{ "MOVZ X0, #1, LSL #16", "movz x0, #1, lsl #16" },
+		{ "FMOV D0, #1.0", "fmov d0, #1.0" },
+		{ "LDR Q1, [X0]", "ldr q1, [x0]" },
+		{ "ADD V0.4S, V1.4S, V2.4S", "add v0.4s, v1.4s, v2.4s" },
+		{ "ld1 {V0.16B}, [X0], X1", "ld1 {v0.16b}, [x0], x1" },
+		{ "mov V0.S[1], W2", "mov v0.s[1], w2" },
+		{ "CBZ W0, 1f\n1:", "cbz w0, 1f\n1:" },
+		{ "add X0, X1, #1", "add x0, x1, #1" },
+		{ "ADD x0, x1, #1", "add x0, x1, #1" },
+		{ "add x0, x1, #1, LSL #12", "add x0, x1, #1, lsl #12" },
+		{ "mov x0, XZR", "mov x0, xzr" },
+		{ "ldr x0, [SP]", "ldr x0, [sp]" },
+		{ "cset w0, EQ", "cset w0, eq" },
+		{ "BTI C", "bti c" },
+		{ "bti J", "bti j" },
+		{ "bti JC", "bti jc" }
+	};
+	static const char *const refused[] = {
+		/* A shift, an extension or msl without its amount, where LLVM reads the keyword and GNU the .set symbol. */
+		".set LSL, 5\n\tmov x0, LSL", ".set UXTW, 3\n\tmov x0, UXTW", ".set LSL, 5\n\tadd x0, x1, LSL", ".set UXTB, 5\n\tadd x0, x1, UXTB",
+		".set UXTB, 5\n\tcmp x0, UXTB", ".set LSL, 5\n\tmov x0, LSL+1", ".set UXTB, 5\n\tmov x0, UXTB+1", ".set UXTB, 5\n\tadd x0, x1, w2, UXTB+1",
+		".set LSL, 5\n\tadd x0, x1, x2, LSL+3", ".set LSL, 5\n\tlsl x0, x1, LSL", ".set UXTB, 5\n\tccmp x0, x1, UXTB, ne", ".set MSL, 3\n\tmov x0, MSL",
+		".set msl, 3\n\tmov x0, msl", ".set msl, 3\n\tadd x0, x1, msl", ".set msl, 3\n\tmovz x0, msl+1", ".set msl, 3\n\tfmov d0, msl",
+		".set LSL, 8\n\tldr x0, [x1, LSL]", ".set lsl, 8\n\tldr x0, [x1, lsl]", ".set UXTB, 8\n\tldr x0, [x1, UXTB]!", ".set msl, 8\n\tldp x0, x1, [sp, msl]",
+		".set uxtb, 8\n\tldr x0, [x1, uxtb+0]", ".set LSL, 1\n\tdmb LSL", ".set UXTB, 1\n\tisb UXTB", ".set msl, 1\n\tdsb msl",
+
+		/* ip0 and ip1 so defined, which GNU as reads as the registers and LLVM as the symbols. */
+		".set IP0, 8\n\tmov x0, IP0", ".set ip1, 8\n\tadd x0, x1, ip1", "IP1 = 8\n\tsub sp, sp, IP1", ".set IP0, 8\n\tldr x0, [x1, IP0]",
+		".set ip0, 8\n\tstr x0, [sp, ip0]!", ".set IP0, 8\n\tldr x0, [x1], IP0", ".set IP0, 8\n\tsvc IP0",
+
+		/* A barrier name where the barrier stands is that keyword, which no operator and no isb takes. */
+		".set ISH, 5\n\tdmb ISH+1", ".set ISH, 5\n\tisb ISH", ".set EQ, 1\n\tcsel x0, x1, x2, EQ+0",
+
+		/* bti takes its names in lower or all upper case. */
+		"bti Jc", "bti jC"
+	};
+	struct zc_obj upper;
+	struct zc_obj lower;
+	struct zc_diag upper_diag;
+	struct zc_diag lower_diag;
+	const struct zc_obj_section *upper_text;
+	const struct zc_obj_section *lower_text;
+	unsigned index;
+	int upper_status;
+	int lower_status;
+	int different;
+
+	for (index = 0;
+	     index < sizeof(pairs) / sizeof(pairs[0]);
+	     index++) {
+		/* Both spellings assemble. */
+		upper_status = assemble_text(pairs[index].upper, &upper, &upper_diag);
+		lower_status = assemble_text(pairs[index].lower, &lower, &lower_diag);
+		check_count++;
+		if (upper_status != 0 || lower_status != 0 || upper_diag.error_count != 0 || lower_diag.error_count != 0) {
+			sprintf(check_message, "[%s] or [%s] did not assemble", pairs[index].upper, pairs[index].lower);
+			check_fail(__FILE__, __LINE__, check_message);
+			zc_obj_free(&upper);
+			zc_obj_free(&lower);
+			continue;
+		}
+
+		/* The words and the number of relocations are the same. */
+		upper_text = text_section(&upper);
+		lower_text = text_section(&lower);
+		different = upper_text->data.length != lower_text->data.length || upper_text->relocs.count != lower_text->relocs.count;
+		if (!different)
+			different = memcmp(upper_text->data.data, lower_text->data.data, lower_text->data.length) != 0;
+		check_count++;
+		if (different) {
+			sprintf(check_message, "[%s] is not the words of [%s]", pairs[index].upper, pairs[index].lower);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		zc_obj_free(&upper);
+		zc_obj_free(&lower);
+	}
+
+	/* A register .set has defined is read as the register: ORR x0, xzr, x2 and the other forms by hand. */
+	check_assembled_word(".set X2, 8\n\tmov x0, X2", 0xAA0203E0U);
+	check_assembled_word("mov x0, X2\n\t.set X2, 8", 0xAA0203E0U);
+	check_assembled_word("X2 = 8\n\tmov x0, X2", 0xAA0203E0U);
+	check_assembled_word(".equ LR, 5\n\tmov x0, LR", 0xAA1E03E0U);
+	check_assembled_word(".set X2, 8\n\tldr x0, [x1, X2]", 0xF8626820U);
+	check_assembled_word(".set X2, 8\n\tadd x0, x0, X2", 0x8B020000U);
+	check_assembled_word(".set Q0, 8\n\tldr Q0, [x1]", 0x3DC00020U);
+
+	/* After '#', and in the place of an integer, the name is the symbol: ADD (immediate) and MOVZ of its value. */
+	check_assembled_word(".set X2, 8\n\tadd x0, x0, #X2", 0x91002000U);
+	check_assembled_word(".set EQ, 5\n\tmov x0, EQ", 0xD28000A0U);
+	check_assembled_word(".set SY, 1\n\tmov x0, SY", 0xD2800020U);
+
+	/* Before an operator an upper case word is the symbol: MOVZ, ADD (immediate) and LDR (unsigned offset) of the sums. */
+	check_assembled_word(".set EQ, 3\n\tmov x0, EQ-1", 0xD2800040U);
+	check_assembled_word(".set X2, 8\n\tmov x0, X2-1", 0xD28000E0U);
+	check_assembled_word(".set X2, 8\n\tadd x0, x1, X2!=8", 0x91000020U);
+	check_assembled_word(".set X2, 8\n\tldr x0, [x1, X2+8]", 0xF9400820U);
+
+	/* fp is x29 like the others; ip0 and ip1 are the symbols after '#' and as the number of movz. */
+	check_assembled_word(".equ FP, 16\n\tadd x0, sp, FP", 0x8B3D63E0U);
+	check_assembled_word(".equ FP, 16\n\tsub sp, sp, FP", 0xCB3D63FFU);
+	check_assembled_word("FP = 16\n\tldr x0, [sp, FP]", 0xF87D6BE0U);
+	check_assembled_word(".set fp, 8\n\tmov x0, fp", 0xAA1D03E0U);
+	check_assembled_word(".set IP0, 8\n\tadd x0, x0, #IP0", 0x91002000U);
+	check_assembled_word(".set IP0, 8\n\tmovz x0, IP0", 0xD2800100U);
+
+	/* Where the keyword stands, .set of its name changes nothing: conditions, barrier options and msl. */
+	check_assembled_word(".set EQ, 1\n\tcsel x0, x1, x2, EQ", 0x9A820020U);
+	check_assembled_word(".set eq, 1\n\tcsel x0, x1, x2, eq", 0x9A820020U);
+	check_assembled_word(".set EQ, 1\n\tcset w0, EQ", 0x1A9F17E0U);
+	check_assembled_word(".set EQ, 5\n\tccmp x0, x1, #0, EQ", 0xFA410000U);
+	check_assembled_word(".set ISH, 5\n\tdmb ISH", 0xD5033BBFU);
+	check_assembled_word(".equ ISH, 5\n\tdsb ISH", 0xD5033B9FU);
+	check_assembled_word("ISH = 5\n\tdmb ISH", 0xD5033BBFU);
+	check_assembled_word(".set ish, 5\n\tdmb ish", 0xD5033BBFU);
+	check_assembled_word(".set SY, 0\n\tisb SY", 0xD5033FDFU);
+	check_assembled_word(".set SY, 0\n\tdmb SY", 0xD5033FBFU);
+	check_assembled_word(".set OSH, 0\n\tdmb OSH", 0xD50333BFU);
+	check_assembled_word(".set MSL, 3\n\tmovi v0.4s, #1, MSL #8", 0x4F00C420U);
+	check_assembled_word(".set msl, 3\n\tmovi v0.4s, #1, msl #8", 0x4F00C420U);
+	check_assembled_word(".set C, 5\n\tbti C", 0xD503245FU);
+
+	/* So it is for a shift or an extension with its amount, and for an extension after its register. */
+	check_assembled_word(".set LSL, 5\n\tadd x0, x1, x2, LSL #3", 0x8B020C20U);
+	check_assembled_word(".set LSL, 5\n\tadd x0, x1, x2, LSL 3", 0x8B020C20U);
+	check_assembled_word(".set LSL, 5\n\tadd x0, x1, #1, LSL #12", 0x91400420U);
+	check_assembled_word(".set LSL, 5\n\tmovz x0, #1, LSL #16", 0xD2A00020U);
+	check_assembled_word(".set UXTB, 5\n\tadd x0, x1, w2, UXTB", 0x8B220020U);
+	check_assembled_word(".set UXTB, 5\n\tcmp x0, w1, UXTB", 0xEB21001FU);
+	check_assembled_word(".set SXTW, 5\n\tadd x0, x1, w2, SXTW #2", 0x8B22C820U);
+
+	/* Where a number alone is taken, and after a bracket or '#', the words are symbols. */
+	check_assembled_word(".set LSL, 5\n\tsvc LSL", 0xD40000A1U);
+	check_assembled_word(".set UXTB, 1\n\thint UXTB", 0xD503203FU);
+	check_assembled_word(".set LSL, 3\n\tclrex LSL", 0xD503335FU);
+	check_assembled_word(".set LSL, 3\n1:\ttbz x0, LSL, 1b", 0x36180000U);
+	check_assembled_word(".set msl, 8\n\tudf msl", 0x00000008U);
+	check_assembled_word(".set LSL, 8\n\tldr x0, [x1], LSL", 0xF8408420U);
+	check_assembled_word(".set LSL, 8\n\tldr x0, [x1, #LSL]", 0xF9400420U);
+	check_assembled_word(".set EQ, 8\n\tldr x0, [x1, EQ]", 0xF9400420U);
+
+	for (index = 0;
+	     index < sizeof(refused) / sizeof(refused[0]);
+	     index++)
+		check_rejected(refused[index]);
 }
 
 /*
@@ -6724,6 +6946,7 @@ main(void)
 	test_a64_enc_got_local_symbol();
 	test_a64_enc_address_groups();
 	test_a64_enc_label_names();
+	test_a64_enc_upper_case();
 	test_a64_enc_errors();
 	test_a64_enc_roundtrip_random();
 	test_a64_dec_known_words();

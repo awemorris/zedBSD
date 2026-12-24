@@ -37,7 +37,7 @@ static void shape_emoji_glyph(struct text_shape_walk *walk, struct text_shaped *
  * the font and the text system are kept by their pointers and must outlive
  * the walk.  joins says what outside the range joins to its letters; no
  * script whose letters join is shaped, so the units past end are not looked
- * at, and of joins only TEXT_SHAPE_NO_EMOJI is.
+ * at, and of joins only TEXT_SHAPE_NO_EMOJI and TEXT_SHAPE_NO_LIGATURES are.
  */
 void
 text_shape_begin(
@@ -61,6 +61,8 @@ text_shape_begin(
 	walk->end = end;
 	if ((joins & TEXT_SHAPE_NO_EMOJI) != 0U)
 		walk->no_emoji = 1;
+	if ((joins & TEXT_SHAPE_NO_LIGATURES) != 0U)
+		walk->no_ligatures = 1;
 }
 
 /*
@@ -121,7 +123,7 @@ text_shape_next(
 	/* Inside a sequence its pictures are drawn; else a ligature from the character is one glyph for it and the ones it covers. */
 	if (walk->position < walk->emoji_end) {
 		shape_emoji_glyph(walk, shaped, used);
-	} else if (!plain) {
+	} else if (!plain && !walk->no_ligatures) {
 		found = text_ligature(walk->system, walk->font, walk->text, walk->end, walk->position, &ligature, &ligature_units);
 		if (found) {
 			shaped->code_point = ligature;

@@ -6,15 +6,15 @@
  */
 
 /*
- * The objects of generators and async functions (ws074-p086):
+ * The objects of generators and async functions:
  * %GeneratorFunction.prototype% (what a generator function inherits
  * from), %GeneratorPrototype% with next, return and throw (what its
  * generators inherit from, through the function's prototype object), and
  * %AsyncFunction.prototype%.
  *
- * Not in this pass: the GeneratorFunction and AsyncFunction constructors
- * (functions from source text).  The toStringTag properties come from
- * js_builtin_install_tags (ws074-p087).
+ * The prototypes of the functions are made with their constructors in
+ * builtin_function.c.  The toStringTag properties come from
+ * js_builtin_install_tags.
  */
 
 #include "js/builtin.h"
@@ -42,7 +42,6 @@ js_builtin_install_generator(
 	struct vm_object *iterator_prototype;
 	struct vm_object *generator_prototype;
 	struct vm_object *function_prototype;
-	struct vm_object *async_prototype;
 	struct vm_object *async_iterator_prototype;
 	struct vm_object *async_generator_prototype;
 	struct vm_function *method;
@@ -65,21 +64,12 @@ js_builtin_install_generator(
 		return error;
 
 	/* %GeneratorFunction.prototype%, a function's prototype, linked both ways to %GeneratorPrototype% (configurable only). */
-	function_prototype = vm_object_create(realm->heap, realm->function_prototype);
-	if (function_prototype == NULL)
-		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE] = function_prototype;
+	function_prototype = realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE];
 	error = js_builtin_value(realm, function_prototype, "prototype", vm_value_cell(generator_prototype), VM_PROPERTY_CONFIGURABLE);
 	if (error == 0)
 		error = js_builtin_value(realm, generator_prototype, "constructor", vm_value_cell(function_prototype), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		return error;
-
-	/* %AsyncFunction.prototype%. */
-	async_prototype = vm_object_create(realm->heap, realm->function_prototype);
-	if (async_prototype == NULL)
-		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE] = async_prototype;
 
 	/* %AsyncIteratorPrototype%, whose Symbol.asyncIterator gives the iterator itself. */
 	async_iterator_prototype = vm_object_create(realm->heap, realm->object_prototype);
@@ -106,10 +96,7 @@ js_builtin_install_generator(
 		return error;
 
 	/* %AsyncGeneratorFunction.prototype%, linked both ways to %AsyncGeneratorPrototype% (configurable only). */
-	function_prototype = vm_object_create(realm->heap, realm->function_prototype);
-	if (function_prototype == NULL)
-		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE] = function_prototype;
+	function_prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE];
 	error = js_builtin_value(realm, function_prototype, "prototype", vm_value_cell(async_generator_prototype), VM_PROPERTY_CONFIGURABLE);
 	if (error == 0)
 		error = js_builtin_value(realm, async_generator_prototype, "constructor", vm_value_cell(function_prototype), VM_PROPERTY_CONFIGURABLE);

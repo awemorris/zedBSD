@@ -1,0 +1,500 @@
+# The browser's JavaScript JIT
+
+Status: design. The baseline compiler and the intermediate code exist. No
+machine code is generated from the intermediate code.
+
+This document is for anyone about to change the just-in-time compiler of the
+browser engine. It says how a function comes to run as machine code, how that
+code and the interpreter hand a run to each other, which file does what, and
+which rules a change must keep. All paths are relative to
+`userland/desktop/libbrowser/`.
+
+## Overview
+
+The engine compiles JavaScript into bytecode. A **code unit**
+(`struct vm_code`) is the bytecode of one function or script, and the
+interpreter (`vm/interpreter.c`) runs it. The **baseline compiler** turns a
+unit that runs often into machine code, instruction by instruction: for each
+bytecode instruction it writes either a short fixed sequence (a
+**template**) or a call of the C function that runs that instruction.
+
+```text
+  interpreter                      counts calls and loop heads of each unit
+      |  the unit's budget runs out
+      v
+  vm_jit_hot  ->  baseline compiler  ->  code region (written, then sealed)
+      |
+  interpreter loop  ->  vm_jit_run  ->  machine code  <----+
+      ^                                   |    |           |  a call or a return
+      |                                   |    +-----------+  goes on in the next
+      |_______ status, run->pc ___________|                   unit's code
+```
+
+The rule everything else serves: **with the compiler on, a script gives the
+same result as with it off.** The interpreter defines what each instruction
+means; the machine code may only be another way of doing it.
+
+The machine code uses the interpreter's frame and keeps no value of its own
+between instructions, so a run can leave it, and enter it again, at the start
+of any instruction.
+
+## Turning it on
+
+The compiler is **off** unless the environment variable `BROWSER_JIT` says
+otherwise.
+
+| `BROWSER_JIT` | Effect |
+|---|---|
+| unset or `0` | The interpreter only. |
+| `1` | Units that run often get baseline code. |
+| `2` | Meant to add the optimizing compiler; today it behaves as `1`. |
+
+There is no build option. The target decides, at compile time, whether there
+is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
+zedBSD and on Linux (not Android), arm64 on zedBSD and riscv64 on zedBSD.
+Every other target, Windows included, runs the interpreter whatever the
+variables say. `vm_jit_supported()` also asks the operating system layer
+whether it can give executable memory.
+
+The variables are read once per process, and each heap copies the result
+when it is made. A value that cannot be read is ignored, and a number out of
+range is brought into range, without a message. Tests and tools can set a
+heap's configuration directly with `vm_jit_heap_set_config`.
+
+### Variables that change how code is compiled and kept
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BROWSER_JIT_BASELINE` | 8 | Calls of a function before it is compiled. |
+| `BROWSER_JIT_LOOP_WEIGHT` | 100 | Loop iterations that count as one call. |
+| `BROWSER_JIT_MAX_WORDS` | `20000,4000` | Largest unit, in bytecode words: baseline, then the optimizing compiler's graphs. |
+| `BROWSER_JIT_CODE_MAX` | 16 MiB; 8 MiB on machines with 2 GiB or less | Code memory of a heap. Takes `K` and `M` suffixes. |
+| `BROWSER_JIT_SEAL_BYTES` | 16384 | Written code that is enough to seal it. |
+| `BROWSER_JIT_SEAL_MS` | 50 | Time after which written code is sealed. |
+| `BROWSER_JIT_SEAL_MISSES` | 512 | Attempts to run unsealed code after which it is sealed. |
+| `BROWSER_JIT_FLUSH_GAP_MS` | 1000 | Shortest time between flushes of a full region; it grows when flushes repeat. |
+
+`BROWSER_JIT_OPT`, `BROWSER_JIT_VERSIONS` and `BROWSER_JIT_DEOPT_MAX` are
+read and kept for the optimizing compiler. They do not change how anything
+runs now (`BROWSER_JIT_OPT` only moves a point the measurement reports).
+
+### Variables for testing and looking inside
+
+| Variable | Meaning |
+|---|---|
+| `BROWSER_JIT_EAGER=1` | Compile a unit at its first call. |
+| `BROWSER_JIT_STRESS_EXIT=N[,seed]` | Compile about one instruction in N as an exit to the interpreter, and refuse one entry into machine code in N. |
+| `BROWSER_JIT_CALL_FAR=1` | Emit the far form of calls of C functions. |
+| `BROWSER_JIT_IR_ONLY=1` | Build the intermediate code of hot units; make no machine code. |
+| `BROWSER_JIT_IR_ONLY=2` | Make no machine code; at each loop head, overwrite the registers the liveness analysis calls dead with a poison value. |
+| `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1`, check every flow and graph built. |
+| `BROWSER_JIT_DUMP=dir` | Write the machine code of each unit, with a text listing and a `perf` map, into `dir`; with `BROWSER_JIT_IR_ONLY=1`, the intermediate code as text. |
+| `BROWSER_JIT_MEASURE=1` | Only count what the compilers would be offered; compile nothing. |
+| `BROWSER_JIT_STEP_HIST=1` | Count, per opcode, the exits to the interpreter and the calls of instruction functions; printed to standard error when the heap is released. |
+| `BROWSER_JIT_TIME=1` | Time the compilations. |
+| `BROWSER_JIT_REGION_FAIL` | Make a code memory operation fail, for tests. |
+
+The counters of the compilers appear among the engine's statistics under
+names that begin with `js.jit.`.
+
+## The files
+
+| File | Responsibility |
+|---|---|
+| `vm/jit/jit.c`, `jit.h` | Configuration, the per-heap and per-unit state, the budget, and `vm_jit_hot`, where a hot unit goes. |
+| `vm/jit/baseline.c`, `baseline.h` | The baseline compiler's driver, the dispatcher `vm_jit_run`, the way from one unit's code into another's, and the helpers templates are written with. |
+| `vm/jit/baseline-control.c` | Templates of moves, constants, jumps and the loop head. |
+| `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
+| `vm/jit/masm.c`, `masm.h` | The macro assembler's part that is the same on every machine: buffer, labels, fixups, call sites. |
+| `vm/jit/masm-x86_64.c`, `masm-arm64.c`, `masm-riscv64.c` | Instruction encoding and register assignment of each machine. |
+| `vm/jit/masm-check.c` | The assembler's self-test: every operation run against C. |
+| `vm/jit/jit-region.c` | The code region: reserve, place, seal, flush, release. |
+| `vm/jit/jit-observe.c` | Dumps, the `perf` map and the histogram. |
+| `vm/jit/ir.h`, `ir.c` | The intermediate code and its storage. |
+| `vm/jit/ir-ops.c` | One table of what each opcode reads, writes and may do. |
+| `vm/jit/ir-flow.c` | Basic blocks and liveness. |
+| `vm/jit/ir-build.c` | Builds a graph from a flow. |
+| `vm/jit/ir-type.c` | Specializes a graph by what the unit's numbers were seen to be. |
+| `vm/jit/ir-verify.c`, `ir-walk.c` | Check a flow and a graph. |
+| `vm/jit/ir-mode.c` | The modes of `BROWSER_JIT_IR_ONLY`. |
+| `vm/jit/ir-dump.c` | A flow and a graph as text. |
+| `vm/jit/typed.c`, `typed.h` | The typed operations: a table and a C function for each. The specialization and the verifier read the operands and the result of each from the table. |
+| `vm/interpreter.c`, `interpreter-run.h` | The interpreter, the function that runs each instruction on the machine code's behalf, and what the two share. |
+| `vm/arith.h` | Number operations shared by C code. |
+| `base/os-system.h` | The operating system calls for code memory (`wb_os_code_*`). |
+
+## How a unit gets compiled
+
+**The budget.** Each unit has a countdown, `jit_budget`. A call of the
+function takes the loop weight from it (`interpreter_push`); each loop head
+(the `VM_OP_LOOP_HINT` instruction) takes one. When it goes below zero, the
+interpreter calls `vm_jit_hot`. With the defaults that is the eighth call;
+loop iterations count against the same budget, so a single long call gets
+there after about 700 of them. With the compiler off the budget is set out of
+reach.
+
+**Compiling.** `vm_jit_baseline_hot` compiles the unit, places the code in
+the heap's code region and links its calls. A unit is left to the interpreter
+if the machine has no assembler, if it is not compiled yet (`VM_CODE_LAZY`),
+if it works on raw numbers (`VM_CODE_RAW`), if it is empty or longer than the
+limit, or if an instruction has neither a template nor a function of its own.
+Such a refusal is remembered. A shortage of memory is not: the unit is tried
+again after a longer and longer wait.
+
+**Sealing.** Code cannot run until its pages are sealed, that is, made
+executable and no longer writable. The region seals in batches, so a unit
+compiled at a call may go on in the interpreter for a while. A unit whose
+loop is waiting has the region sealed at once.
+
+**Entering.** A function that has code is entered through `vm_jit_run` the
+next time the loop looks at its frame, or straight from the machine code that
+calls or returns to it. A unit that became hot at a loop head moves into the
+machine code in the middle of that call (on-stack replacement).
+
+`vm_jit_hot` creates no cell, never starts a flush and never fails: whatever
+goes wrong, the interpreter can run on.
+
+## The contract between the interpreter and machine code
+
+### One frame for both
+
+A frame is `FRAME_HEADER` words (caller, return point, function, result,
+`this`, argument count, `new.target`) followed by the unit's registers, on
+the realm's value stack. Machine code reads and writes the same registers as
+the interpreter; the collector walks the same frames
+(`vm_interpreter_trace_stack`) and cannot tell which of the two is running.
+
+The run itself is a `struct interpreter`: the realm, the current frame's
+base, `pc`, the unit and the result.
+
+### Registers
+
+Machine code is entered as `entry(run, registers, consts, target)` and keeps
+four fixed values in machine registers that the called C functions preserve:
+
+| Name | Holds |
+|---|---|
+| `RUN` | The `struct interpreter`. |
+| `REGS` | The first register of the frame. |
+| `CONSTS` | The unit's table of constants. |
+| `TAG` | The tag of int32 values. |
+
+Everything else is a temporary that lives inside one instruction. None of the
+four is a cell of the heap.
+
+### The dispatcher
+
+`vm_jit_run` decides, at the top of the interpreter loop, whether the current
+frame runs as machine code. It asks `jit_bl_at`, which changes nothing, and
+acts on the answer (returning 0 leaves the run and the status as they were):
+
+| `jit_bl_at` finds | What `vm_jit_run` does |
+|---|---|
+| no code of the region's current generation | Returns 0: the interpreter runs the frame. |
+| code that went with a flush | Gives the unit the budget of a new one, clears the mark and returns 0. |
+| `run->pc` is not the start of an instruction (not expected) | Counts it and returns 0. |
+| code not sealed yet | Counts the miss (enough of them seal the region) and returns 0. |
+| an instruction the code only leaves to the step | Reports `INTERPRETER_STEP` without entering. |
+| an entry the stress of the tests refuses | Returns 0. |
+| code to run | Calls the entry at the offset the unit's map gives for `run->pc`. |
+
+### Instruction functions
+
+An instruction without a fast path calls its own function in
+`vm/interpreter.c`, listed in `interpreter_ops[]`. It takes the run and the
+instruction's operands, runs the instruction at `run->pc` and does not
+advance `run->pc`. What it returns decides what the machine code does:
+
+| Status | Meaning |
+|---|---|
+| `0` | Done. Go on with the next instruction. |
+| `INTERPRETER_JUMP` | Done; take the instruction's jump (the `for`-`in` and `for`-`of` steps). |
+| `INTERPRETER_AGAIN` | The run is now in another frame or place. Go on in the code of that frame, or leave with `0` when it has none to enter. |
+| anything else | Leave and hand the status to the loop. |
+
+Machine code can also leave with `INTERPRETER_STEP`, which asks the
+interpreter to run the one instruction at `run->pc`. What the loop then does
+with a status:
+
+| Status | What the loop does |
+|---|---|
+| `0` | Reads the current frame again and goes on. |
+| `INTERPRETER_STEP` | Runs that instruction with `interpreter_step`. |
+| `INTERPRETER_DONE` | The entry frame returned: the run is over, successfully. |
+| `VM_THROWN` | Unwinds to a handler; without one the run ends. |
+| `VM_TERMINATED` or an error number | The run ends and its frames are dropped. |
+
+A template that needs a C function uses `vm_jit_bl_helper` if the function
+may throw, collect or run script: it writes `run->pc` first and leaves on a
+non-zero status. `vm_jit_bl_helper_plain` is only for functions that do none
+of these (`vm_to_boolean`, `vm_strict_equals`, `jit_bl_enter`).
+
+`run->pc` is therefore current at every call that may look at it and at every
+exit, not after every instruction.
+
+### Calls and returns
+
+No template pushes or pops a frame: call, construct and return instructions
+run their functions. A function that pushes the frame of a bytecode function
+of the same realm, or returns to a caller's frame, reports
+`INTERPRETER_AGAIN`, and so does a loop head's when the compilers say to look
+at the frame again. The unit's way out for a status then goes, not back to the
+loop, but to its `enter` sequence. That asks `jit_bl_enter`, which asks
+`jit_bl_at` about the frame now running. When there is code to run,
+`vm_masm_enter_unit` loads `REGS` and `CONSTS` of that frame's unit (`RUN` and
+`TAG` are the same for all) and jumps to the machine code of `run->pc`. The
+native stack does not grow: whichever unit leaves last returns from the call
+`vm_jit_run` made into the first. Otherwise the code returns `0`, and the loop
+reads the frame and asks `vm_jit_run`, which gets the same answer and acts on
+it.
+
+So the code goes on directly only where the table above says "code to run"; a
+flush and a disabled heap both move the generation on. A callee compiled by
+this very call may not be sealed yet, and then the interpreter runs it.
+
+Native functions, functions of another realm, generator and async functions
+and exotic callables are called inside the instruction's function, which
+reports `0`. A return from the run's entry frame reports `INTERPRETER_DONE`,
+which leaves the code.
+
+### Exceptions
+
+A status of `VM_THROWN` leaves the code. `interpreter_unwind` finds the
+handler from `run->pc` and the unit's handler table, exactly as for an
+interpreted frame, and the dispatcher may enter machine code at the handler.
+The compiler checks that every jump target and every handler position is the
+start of an instruction.
+
+### Loops and stopping a script
+
+The loop head's template looks at the agent's `terminate` request and at the
+budget. If a termination is asked for, or the budget would run out, it calls
+the instruction's function, which goes through `interpreter_loop_head`: that
+polls for termination and offers the unit to `vm_jit_hot`. A loop in machine
+code can therefore be stopped, like one in the interpreter; so can calls that
+stay in machine code, since `interpreter_push` polls for termination.
+
+## Templates and the macro assembler
+
+A template is written **once**, against the operations of `masm.h`: virtual
+registers (`RUN`, `REGS`, `CONSTS`, `TAG`, temporaries `T0` to `T5`, `RET`,
+floating point `F0` to `F3`), loads, stores, arithmetic, branches and calls.
+An architecture file only encodes those operations and assigns the registers.
+Nothing in `baseline*.c` is specific to a machine.
+
+- `RET` may be the same machine register as a temporary.
+- A call destroys the temporaries and the floating point registers.
+- An assembler error sticks and is reported once, at `vm_masm_finish`.
+
+Templates exist for moves, constant loads, jumps, the loop head, the
+arithmetic, bit, comparison and increment operators, negation, numeric
+conversion, equality, `!` and the nullish test. Property, element,
+environment, call and object instructions call their functions.
+
+A template has a **fast path** in line and a **cold path** after the unit's
+instructions. The rules (the comment at the top of `baseline.h`):
+
+- The fast path handles a subset of what the interpreter loop finishes
+  itself, and gives the same value, bit for bit.
+- Every other case goes to the cold path (`vm_jit_bl_slow`) **before anything
+  is written**; the cold path calls the instruction's function, which does
+  the whole instruction from the start.
+- The result is stored boxed into a frame register before the instruction
+  ends.
+- An instruction ends by falling through, or by jumping to the start of an
+  instruction.
+- A conditional branch goes only to a label of the same instruction, to the
+  start of an instruction or to a cold path, never straight to an exit.
+- A template writes at most `VM_JIT_BL_INSN_MAX` bytes, and a cold path at
+  most `VM_JIT_BL_SLOW_MAX`; the driver relies on it to keep branches in
+  reach.
+
+## Code memory
+
+Each heap has one region (`struct vm_jit_region`), reserved once and never
+moved, near the engine's own code so that calls are short. Memory in it is
+committed a chunk at a time:
+
+```text
+  [0 ............ sealed)   executable, never written again
+  [sealed ......... used)   written, waiting to be sealed (not executable)
+  [used ...... committed)   writable, free
+```
+
+A page is never writable and executable at the same time. Sealing changes the
+protection and flushes the instruction cache.
+
+When the region is full, or much of it belongs to units that are gone, it is
+**flushed**: all code is dropped and the generation number advances. Units
+keep their state, find that their code is of an old generation and are
+compiled again when they become hot. A flush happens only when no script is
+running (the outermost exit of the interpreter, or idle time), because a
+frame further down the C stack may be inside the code. So a unit's code stays
+in place while any script runs, even after the unit is collected.
+
+A failure that will not go away (no permission for executable memory) turns
+the compiler off for the heap and advances the generation. A passing shortage
+of memory only blocks the region for a time.
+
+## Intermediate code and the verifier
+
+The intermediate code is the input prepared for an optimizing compiler. The
+engine builds graphs only with `BROWSER_JIT_IR_ONLY=1`; they are checked if
+asked, counted and thrown away.
+
+- A **flow** is a unit's basic blocks, their order and the registers alive
+  between them. It depends on the code alone.
+- A **graph** is made from a flow for one entry (the start of the function,
+  or a loop head) in static single assignment form: each value is defined by
+  exactly one **node**.
+- A node has an operation, a representation of its result (boxed value,
+  int32, double, boolean, cell or pointer), marks that say what it may do
+  (throw, collect, run script, ...), the classes of memory it touches and,
+  where it may leave compiled code, a **state**: the values of the registers
+  alive before its instruction.
+- What each opcode reads, writes and may do is written once, in the table of
+  `ir-ops.c`. A compile-time assertion keeps it as long as the opcode list.
+  A row claims the widest effect unless reading the code shows less: a claim
+  too wide costs speed, a missing mark gives wrong code.
+
+Generator and async functions, units with exception handlers and a few
+instructions (direct `eval`, scope lookup by name and the like) are refused.
+
+### Specialization by the types of numbers
+
+`vm_jit_ir_build` takes an optional record of what a unit's numbers were seen
+to be (`struct vm_jit_ir_types`): for each instruction the bits of
+`enum vm_jit_ir_seen` (an operand was an int32, another number or no number;
+a result of int32s was no int32), and what to assume of an instruction with
+no record. **The engine records no types**: its only call of the builder
+(`ir-mode.c`) passes `NULL`, so the specialized graphs described here are
+made by tests alone.
+
+With a record, `ir-type.c` turns an arithmetic, bit, comparison or equality
+instruction on numbers alone, and `!` of its results, into **typed
+operations** (`typed.h`) on int32s, doubles and truths. A **check** takes a
+boxed value in, once in a block, and leaves compiled code at its state when
+the value is of another kind, as an int32 operation does when its answer is no
+int32. Phis are typed once all the blocks are made: int32 and double join into
+double, other mixes stay boxed, and a check on a typed phi is folded away or
+becomes a conversion. A typed node that nothing needs is taken out, but never
+a check of a boxed value for being unused: leaving there lets the interpreter
+run the value's conversion (`valueOf` and the like). Each typed operation has
+a C function in `typed.c` that says what it means; none has machine code yet.
+
+### The verifier
+
+The verifier does not trust the builder. `ir-verify.c` recomputes the
+liveness and the dominators, and checks the representations, the states, the
+number of each node's arguments, that no exit would have the interpreter
+repeat an effect or miss one, and that no check was taken out unless the
+typing of a phi made it needless. `ir-walk.c` follows the instructions again
+to check that each state and argument is the value the register holds, only
+for a graph as the builder made it, not a specialized one. Both read the
+opcode table, so neither sees a mistake in the table itself. A violation is
+counted, and the first one is printed to standard error. Two rules of the
+list are checked by nothing yet: a pointer into a cell stays in its block, and
+a slot is touched only under a shape guard.
+
+## Rules to keep
+
+### The garbage collector
+
+The collector must find, and may move or extend, every object a script can
+reach. See [script values in the browser's C
+code](browser-script-values.md) for what that asks of C functions, including
+those machine code calls.
+
+- **Values live in the frame.** Every value that outlives an instruction is
+  in a frame register, boxed.
+- **No cell address is kept** in a machine register across instructions, in
+  the code or in the constant table. A script's constants are read from
+  `code->constants` when the instruction runs.
+- **No template stores into a cell today.** Templates write only frame
+  registers, `run->pc` and the unit's budget, so machine code has no write
+  barrier. A template that stores into a cell must apply the barrier, and the
+  barrier sequence, with its test for values that are not cells, must be one
+  function that all such templates use.
+- **One place computes where a slot or element is.** A template or node that
+  reaches into an object must get the address from one function, after
+  comparing the object's shape (or the equivalent mark of an array), so that
+  a change of object layout is a change in one place. The same holds for any
+  other field read straight from a cell: one function for each type of cell.
+- **Different addresses do not prove different objects.** `===` in machine
+  code compares constants by their bits and passes two cells to
+  `vm_strict_equals`. Keep it that way, or put the slow path in one function.
+- **No barrier is removed as redundant.**
+- A sequence that concerns the collector, the status, `run->pc` or the
+  write-back of a result is written in one helper, not by hand in each
+  template.
+
+The comment in `ir.h` states the same rules for the lower-level nodes that
+later passes add.
+
+### Going from one unit to another
+
+- **The loop's locals are stale once machine code has run.** When
+  `vm_jit_run` returns 1, the `code`, `words`, `constants`, `registers` and
+  `pc` of `interpreter_loop` are those of the frame it offered. The run may
+  now be in another unit, and the first one may have been collected. Use none
+  of them until it is read from `run` again. For the same reason `vm_jit_run`
+  reads no `baseline` or `state` of the unit after it has entered the code.
+- **Nothing makes a cell between a frame's move and the jump.** After a
+  return, the code still running belongs to a unit whose frame is popped, and
+  it reads nothing of that unit's tables.
+- **Every unit's native frame has the same shape** (saved registers, size,
+  scratch slots), which the jumps need: a prologue change is one for all.
+- **Asking has no effect.** `jit_bl_at` writes nothing; whoever acts on its
+  answer counts it, once.
+
+### The meaning of values and numbers
+
+The interpreter defines what an operator does. Shared helpers for it are in
+`vm/arith.h` (integer results, bit operations, relations), double arithmetic
+is written in `vm/interpreter.c`, and `vm_value_number` in `vm/vm.h` decides
+how a number is boxed (an int32 when the value is exactly one and not `-0`).
+
+The templates state the same rules again in machine code. A change of any of
+these is a change of the templates too: a number boxed by machine code must be
+bit for bit the one `vm_value_number` would make, including the canonical
+NaN.
+
+### Adding an opcode
+
+1. `vm/bytecode.h`: the opcode, before `VM_OPCODE_COUNT`.
+2. `vm/code.c`: its row in `vm_opcodes[]` and any check of its operands.
+3. `js/compile.c`: emit it.
+4. `vm/interpreter.c`: `interpreter_step`; its function in
+   `interpreter_ops[]` (a unit using an opcode with neither a function nor a
+   template is not compiled, and a template's cold path needs the function);
+   and `interpreter_loop` if it gets a quick case there, which must agree
+   with the step.
+5. If it moves `pc` or changes the frame, its function follows the
+   `INTERPRETER_AGAIN` and `INTERPRETER_JUMP` statuses above, with `run->base`,
+   `run->code` and `run->pc` complete when it returns. If it never goes on to
+   the next instruction, `jit_bl_ends` in `baseline.c` says so.
+6. `vm/jit/ir-ops.c`: its row. Read the code before claiming less than
+   "may do anything".
+7. Optionally a template (a case in `jit_bl_template`, a function in
+   `baseline-control.c` or `baseline-number.c`) and, for an instruction on
+   numbers, a row in `ir-type.c`.
+
+## Checking a change
+
+Correct means the same output, exceptions and side effects as with
+`BROWSER_JIT=0`. Run scripts that exercise the change that way first, then:
+
+| Setting | What it exercises |
+|---|---|
+| `BROWSER_JIT=1` | The default thresholds: moving between interpreter and code, in the middle of loops too. |
+| `BROWSER_JIT=1 BROWSER_JIT_EAGER=1` | Every unit compiled at its first call. |
+| with `BROWSER_JIT_STRESS_EXIT=N` | Leaving and entering at many instructions. |
+| with `BROWSER_JIT_CALL_FAR=1` | The far form of calls. |
+| `BROWSER_JIT_IR_ONLY=1 BROWSER_JIT_VERIFY_IR=1` | Flows and unspecialized graphs against the verifier. |
+| `BROWSER_JIT_IR_ONLY=2` | That no register called dead at a loop head is read. |
+
+Combine them with the collector's stress variables (`VM_GC_MOVE`,
+`VM_GC_VERIFY` and their relatives) when a change touches values or objects.
+A change to an architecture file also needs the assembler's self-test, which
+the JavaScript test tool (`js/tool.c`) reaches through its `jitselftest()`
+function.

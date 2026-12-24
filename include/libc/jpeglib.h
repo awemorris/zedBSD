@@ -6,9 +6,8 @@
  */
 
 /*
- * libjpeg: zedBSD's own implementation of the IJG libjpeg
- * decompression interface for its base programs (plan/ws074/design.md
- * §10, following plan/ws035/ws.md D1 to D6).  It holds no libjpeg code;
+ * libjpeg: zedBSD's implementation of the IJG libjpeg decompression
+ * interface for its base programs.  This header declares the interface:
  * the names and values are libjpeg's (libjpeg-turbo's for the JCS_EXT_*
  * colour spaces), and JPEG_LIB_VERSION is 62 like libjpeg-turbo's default
  * build.  The structures are written here and are not laid out like the
@@ -20,10 +19,11 @@
  * It decodes baseline, extended sequential and progressive Huffman JPEG
  * (8-bit samples) with any sampling factors and restart intervals:
  * grayscale, YCbCr and RGB images into gray, RGB and the JCS_EXT_*
- * orders, and CMYK and YCCK images into CMYK (ws074-p019, p020).  The
- * APPn and COM markers can be kept (jpeg_save_markers).  Scaling,
- * buffered-image mode, raw data, arithmetic coding, 12-bit samples and
- * compression are not provided.
+ * orders, and CMYK and YCCK images into CMYK.  The APPn and COM markers
+ * can be kept (jpeg_save_markers), and the output can be scaled down by
+ * 1/2, 1/4 or 1/8 (scale_num and scale_denom).  Buffered-image mode, raw
+ * data, arithmetic coding, 12-bit samples and compression are not
+ * provided.
  *
  * As in libjpeg, an error calls err->error_exit, which must not return
  * (the caller longjmps out of it); the default one prints the message and
@@ -40,7 +40,7 @@
 extern "C" {
 #endif
 
-/* The interface's version (D1): libjpeg 6b's, as libjpeg-turbo builds it by default. */
+/* The interface's version: libjpeg 6b's, as libjpeg-turbo builds it by default. */
 #define JPEG_LIB_VERSION		62
 #define JPEG_LIB_VERSION_MAJOR		6
 #define JPEG_LIB_VERSION_MINOR		2

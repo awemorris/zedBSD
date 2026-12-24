@@ -3397,7 +3397,7 @@ void kwl_keyboard_predictions(struct kwl_server *server, uint32_t serial, const 
  * commit it where it was typed; a text input that goes takes it with it.
  */
 struct kwl_text_input;
-void kwl_keyboard_key_typed(struct kwl_server *server, uint32_t state);
+int kwl_keyboard_key_typed(struct kwl_server *server, uint32_t key, uint32_t state);
 void kwl_keyboard_focus_leaving(struct kwl_server *server);
 void kwl_keyboard_text_input_gone(struct kwl_server *server, struct kwl_text_input *input);
 

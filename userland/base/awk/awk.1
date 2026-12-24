@@ -14,6 +14,10 @@ A \fB/\fR is read as division unless the parser expects an operand, then as the 
 As in gawk, \fB\ey\fR outside a bracket expression matches at the edge of a word.
 .PP
 An \fBRS\fR longer than one character is a regular expression, as in gawk, and a \fB^\fR in it matches only at the start of a file or stream.
+.PP
+Characters are those of the locale. \fBlength\fR, \fBsubstr\fR, \fBindex\fR, \fBmatch\fR with \fBRSTART\fR, \fBRLENGTH\fR and the positions in the array of its third argument, the width and precision of \fBprintf\fR and \fBsprintf\fR, and an empty \fBFS\fR count characters, not bytes, and \fBtoupper\fR and \fBtolower\fR change the letters of the locale. A byte that is part of no character counts as a character of its own. A width counts characters, not the columns they take on a screen.
+.PP
+\fB%c\fR writes the first character of a string. For a number it writes the character with that code in the encoding of the locale, so that in a UTF\-8 locale a code from 128 to 255 is two bytes; a code the locale has no character for gives its low byte. In the C locale every byte is a character: a program that writes binary data with \fB%c\fR, or counts bytes, is run with \fBLC_ALL=C\fR.
 .SH OPTIONS
 .TP
 \fB\-F\fR \fIsepstring\fR, \fB\-\-field\-separator=\fR\fIsepstring\fR
@@ -37,6 +41,9 @@ Accepted; it changes nothing.
 \fB\-\-version\fR
 Write the version.
 .SH ENVIRONMENT
+.TP
+LC_ALL, LC_CTYPE, LC_COLLATE, LANG
+The locale: its encoding says what a character is, and its collating sequence orders the strings that are compared.
 .TP
 POSIXLY_CORRECT
 If set, behave as with \fB\-\-posix\fR.

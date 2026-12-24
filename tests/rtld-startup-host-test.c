@@ -140,6 +140,7 @@
 #define HOST_SYS_ARCH_PRCTL	158
 #define HOST_SYS_GETTID		186
 #define HOST_SYS_FUTEX		202
+#define HOST_SYS_GETCWD		79
 #define HOST_SYS_RENAME		82
 #define HOST_SYS_EXIT_GROUP	231
 
@@ -390,6 +391,7 @@ rtld_syscall6(
 
 		return 0;
 	case KERN_SYS_getcwd:
+		return host_call(HOST_SYS_GETCWD, a0, a1, 0, 0, 0, 0);
 	case KERN_SYS_readlinkat:
 		/* The names stay as they were given. */
 		return -HOST_ENOENT;

@@ -385,10 +385,12 @@ def main():
     header.append(" * appears with all copies of the data files, in")
     header.append(" * userland/base/licenses/browser/Unicode-License-V3, which is installed as")
     header.append(" * /usr/share/licenses/browser/Unicode-License-V3.")
-    header.append(" */")
-    header.append("")
+    header.append(" *")
 
-    lines = list(header)
+    def closed(license_expression):
+        return header + [" * SPDX-License-Identifier: %s" % license_expression, " */", ""]
+
+    lines = closed("Unicode-3.0")
     lines.append('#include "js/unicode-props.h"')
     lines.append("")
     lines.append("const struct js_property_range js_property_ranges[] = {")
@@ -438,7 +440,7 @@ def main():
     with open(output_c, "w", encoding="utf-8") as stream:
         stream.write("\n".join(lines))
 
-    lines = list(header)
+    lines = closed("Zlib AND Unicode-3.0")
     lines.append("#ifndef KEILAND_BROWSER_JS_UNICODE_PROPS_H")
     lines.append("#define KEILAND_BROWSER_JS_UNICODE_PROPS_H")
     lines.append("")

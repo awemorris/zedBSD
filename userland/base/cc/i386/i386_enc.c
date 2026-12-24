@@ -265,6 +265,7 @@ static int i386_parse_address_registers(struct as_ctx *ctx, struct as_lexer *lex
 static int i386_read_register_token(struct as_ctx *ctx, struct as_lexer *lex, const struct i386_register_name **entry);
 static int i386_names_equal_folded(const char *written, const char *lower);
 static int i386_name_listed(const char *name, const char *const *list);
+static const char *i386_fold_word(const char *written, char *lowered, size_t size);
 static unsigned i386_segment_number(const char *name);
 static unsigned i386_prefix_word(const char *word, unsigned *bits);
 static const struct i386_form *i386_find_form(const struct i386_asm_inst *inst, const char *mnemonic);
@@ -1429,6 +1430,8 @@ i386_parse_operand(
 {
 	struct as_token token;
 	char name[16];
+	char lowered[16];
+	const char *folded;
 	unsigned segment;
 	int status;
 	int accepted;
@@ -1481,8 +1484,11 @@ i386_parse_operand(
 	memcpy(name, token.text, token.length);
 	name[token.length] = '\0';
 
+	/* Registers are read in any case; the messages keep the written name. */
+	folded = i386_fold_word(name, lowered, sizeof(lowered));
+
 	/* A segment register followed by ':' overrides the segment of the memory operand that follows; alone it is an operand. */
-	segment = i386_segment_number(name);
+	segment = i386_segment_number(folded);
 	if (segment != 0) {
 		accepted = as_lex_accept(lex, ':');
 		if (!accepted) {
@@ -1498,9 +1504,9 @@ i386_parse_operand(
 	}
 
 	/* A control register: cr0, cr2, cr3 or cr4. */
-	if (name[0] == 'c' && name[1] == 'r' && (name[2] == '0' || name[2] == '2' || name[2] == '3' || name[2] == '4') && name[3] == '\0') {
+	if (folded[0] == 'c' && folded[1] == 'r' && (folded[2] == '0' || folded[2] == '2' || folded[2] == '3' || folded[2] == '4') && folded[3] == '\0') {
 		operand->kind = I386_OPD_CREG;
-		operand->reg = (cg_reg)(name[2] - '0');
+		operand->reg = (cg_reg)(folded[2] - '0');
 		return 0;
 	}
 
@@ -1595,7 +1601,7 @@ i386_format_inst(
  * alone.  The instruction is written in the mode the last .code16, .code16gcc,
  * .code32 or .code64 set; 64-bit code is handed to the x86_64 encoder.
  * data16 and data32 set the size of its operands, addr16 and addr32 the size
- * of its address.
+ * of its address.  The mnemonic and the prefix words are read in any case.
  */
 int
 i386_as_instruction(
@@ -1609,10 +1615,12 @@ i386_as_instruction(
 	struct as_token token;
 	struct as_relax_request request;
 	char name[I386_MNEMONIC_SIZE];
+	char lowered[I386_MNEMONIC_SIZE];
 	const struct zc_target *target;
 	const struct as_expr *candidate;
 	const char *message;
 	const char *prefix_word;
+	const char *folded;
 	uint64_t start;
 	int64_t mode;
 	unsigned fixup_index;
@@ -1641,7 +1649,8 @@ i386_as_instruction(
 	written_count = 0;
 	for (;;) {
 		prefix_word = mnemonic;
-		prefix_byte = i386_prefix_word(prefix_word, &prefix_bits);
+		folded = i386_fold_word(prefix_word, lowered, sizeof(lowered));
+		prefix_byte = i386_prefix_word(folded, &prefix_bits);
 		if (prefix_byte == 0)
 			break;
 		if (prefix_byte == I386_PREFIX_LOCK)
@@ -1689,7 +1698,9 @@ i386_as_instruction(
 		name[token.length] = '\0';
 		mnemonic = name;
 	}
-	inst.mnemonic = mnemonic;
+
+	/* The encoder is given the mnemonic in lower case; the messages keep the written one. */
+	inst.mnemonic = i386_fold_word(mnemonic, lowered, sizeof(lowered));
 
 	/* Reads the operands, separated by commas. */
 	at_end = as_lex_at_end(lex);
@@ -3946,18 +3957,21 @@ i386_register_lookup(
 	size_t length)
 {
 	const struct i386_register_name *entry;
-	size_t entry_length;
-	int different;
+	char name[16];
+	int matches;
 
-	/* Compares the whole name against each row. */
+	/* No register has a name this long. */
+	if (length >= sizeof(name))
+		return NULL;
+	memcpy(name, text, length);
+	name[length] = '\0';
+
+	/* Compares the whole name against each row, in any case, as LLVM and GNU as read it. */
 	for (entry = i386_register_names;
 	     entry->name != NULL;
 	     entry++) {
-		entry_length = strlen(entry->name);
-		if (entry_length != length)
-			continue;
-		different = memcmp(entry->name, text, length);
-		if (different == 0)
+		matches = i386_names_equal_folded(name, entry->name);
+		if (matches)
 			return entry;
 	}
 
@@ -4088,14 +4102,14 @@ i386_parse_register(
 	const struct i386_register_name *entry;
 	struct as_token token;
 	size_t length;
-	int different;
+	int matches;
 	int accepted;
 	int unsupported;
 	int status;
 
 	/* An x87 register is st or st(i). */
-	different = strcmp(name, "st");
-	if (different == 0) {
+	matches = i386_names_equal_folded(name, "st");
+	if (matches) {
 		operand->kind = I386_OPD_ST;
 		operand->reg = CG_REG_NONE;
 		operand->st_index = 0;
@@ -4313,7 +4327,34 @@ i386_segment_number(
 }
 
 /*
- * Tells whether a name is one of the names of a list ended by NULL.
+ * Returns a mnemonic, a prefix word or a register name in lower case, in
+ * lowered, as LLVM and GNU as read it in any case; one too long for lowered
+ * names nothing and is returned as written.
+ */
+static const char *
+i386_fold_word(
+	const char *written,
+	char *lowered,
+	size_t size)
+{
+	size_t length;
+	size_t index;
+
+	length = strlen(written);
+	if (length >= size)
+		return written;
+	for (index = 0; index <= length; index++) {
+		lowered[index] = written[index];
+		if (written[index] >= 'A' && written[index] <= 'Z')
+			lowered[index] = (char)(written[index] - 'A' + 'a');
+	}
+
+	/* Succeeded: the word in lower case. */
+	return lowered;
+}
+
+/*
+ * Tells whether a name is one of the names of a list ended by NULL, in any case.
  */
 static int
 i386_name_listed(
@@ -4321,14 +4362,14 @@ i386_name_listed(
 	const char *const *list)
 {
 	unsigned index;
-	int different;
+	int matches;
 
 	/* Compares the name with each name of the list. */
 	for (index = 0;
 	     list[index] != NULL;
 	     index++) {
-		different = strcmp(name, list[index]);
-		if (different == 0)
+		matches = i386_names_equal_folded(name, list[index]);
+		if (matches)
 			return 1;
 	}
 

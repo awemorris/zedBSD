@@ -251,9 +251,8 @@ and of the bytes 0x80 to 0xFF (so that a name may be written in UTF-8).
 It does not begin with a digit or
 .BR $ .
 Names are case sensitive.
-Mnemonics, registers and directives are written in lower case; only the
-names of the arm64 system registers and processor state fields may be
-written in any case.
+Mnemonics, registers and directives are written in lower case, but for the
+words that the sections of arm64 and x86_64 say may be written otherwise.
 .PP
 A number is decimal, or hexadecimal with the prefix
 .B 0x
@@ -425,7 +424,7 @@ A target modifier may follow a name (for example
 on x86_64).
 .SS "x86_64"
 The syntax is the AT&T one: the source comes first and the destination last.
-Registers are written with a percent sign and in lower case
+Registers are written with a percent sign
 .RB ( %rax ,
 .BR %eax ,
 .BR %al ,
@@ -434,6 +433,17 @@ Registers are written with a percent sign and in lower case
 and an immediate with a dollar sign
 .RB ( $1 ,
 .BR $sym+8 ).
+In x86_64 and i386 code a register after the percent sign, a mnemonic and a
+prefix word are read in any case
+.RB ( "MOVL %EAX, %EBX" ).
+The names of symbols keep their case.
+In x86_64 code a segment register is a prefix word too, in upper case only in
+front of an instruction;
+.B es
+and
+.BR ss ,
+which LLVM takes as prefix words and GNU as does not, are so only in lower
+case.
 .PP
 The mnemonic carries the operand size as a suffix
 .RB ( b ,
@@ -839,7 +849,8 @@ to
 .BR sp ,
 .BR wsp ,
 .BR xzr ,
-.B wzr
+.BR wzr ,
+.B fp
 and
 .BR lr ,
 and the scalar floating-point registers
@@ -1026,6 +1037,66 @@ general form, are read without regard to case, so
 and
 .B S3_0_C13_C0_4
 are accepted as well.
+.PP
+A mnemonic is read in any case.
+Registers, shifts, extensions, condition codes, barrier options,
+.BR msl ,
+the prefetch operations and the operations of
+.B bti
+are read in lower case or all in upper case, not mixed, and the operations of
+.BR dc ,
+.BR ic ,
+.B tlbi
+and
+.B at
+in any case.
+An upper case word is a symbol instead where a label stands, where
+.BR ldr ,
+.B ldrsw
+and
+.B prfm
+take the literal they read, and before an operator, as in
+.BR X2+1 .
+The name of a register is the register even when
+.BR .set ,
+.B .equ
+or
+.B =
+has defined it.
+.B ip0
+and
+.B ip1
+are not registers here; an instruction that uses one so defined without a
+.B #
+is refused, as GNU as reads the register and LLVM the symbol, except as the
+number of
+.BR movz ,
+.B movk
+and
+.B movn
+and before an operator.
+Where a condition code or a barrier option stands, its name is that keyword
+whether or not it is so defined; elsewhere an upper case one is a symbol once
+defined.
+An upper case shift or extension word, or
+.B msl
+in either case, that is so defined and has no amount after it is a symbol only
+where a number alone is taken, as by
+.BR svc ,
+.BR brk ,
+.BR hint ,
+.B clrex
+and the bit number of
+.BR tbz .
+Elsewhere it is refused, after a base register inside brackets too, as LLVM
+reads the keyword there and GNU as reads the symbol; write
+.B #
+in front of the name to use its value.
+The operations of
+.B psb
+and
+.B tsb
+are written in lower case.
 The operations of
 .B dc
 are
@@ -2068,6 +2139,8 @@ by the number of the macro expansions made so far, counted from 0; a
 that no parameter has is kept as it is.
 The name of a macro is matched exactly, and a macro is looked up before the
 directives and the instructions.
+A mnemonic written in another case than the macro of that name is the
+instruction, as in LLVM; GNU as calls the macro.
 A macro cannot be defined again while it is defined; the name of a macro is
 free again after
 .BR .purgem .

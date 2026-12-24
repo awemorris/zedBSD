@@ -210,7 +210,7 @@ iterator_trace(
 	state = (struct iterator_state *)cell;
 	vm_heap_mark(heap, &state->root->cell);
 	vm_heap_mark(heap, &state->reference.node->cell);
-	vm_heap_mark_word(heap, state->filter);
+	VM_HEAP_TRACE_WORD(heap, state->filter);
 
 	/* A removal callback may adjust the candidate before user filtering finishes. */
 	if (state->candidate.node != NULL)

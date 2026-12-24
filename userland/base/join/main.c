@@ -28,6 +28,8 @@
  * missing.  - is standard input for one of the files.
  */
 
+#include "userland/base/common/command.h"
+
 #include <errno.h>
 #include <locale.h>
 #include <stdio.h>
@@ -111,6 +113,7 @@ main(
 	size_t b;
 	int first;
 	int result;
+	int status;
 
 	/* The locale, whose collating sequence orders the keys. */
 	(void)setlocale(LC_ALL, "");
@@ -175,8 +178,11 @@ main(
 		read_group(&groups[1]);
 	}
 
-	/* Succeeded. */
-	return 0;
+	/* Writes the pairs out, reporting output that could not be written. */
+	status = command_finish_output(0);
+
+	/* Reports whether the output was written. */
+	return status;
 }
 
 /* Reads the options; returns the index of the first file. */
