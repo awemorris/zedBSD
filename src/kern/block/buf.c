@@ -88,9 +88,9 @@
  * flusher wakes every BUF_FLUSH_INTERVAL ticks and writes each buffer that
  * has been dirty for BUF_FLUSH_AGE ticks, oldest first, then flushes the
  * devices it wrote to (at most BUF_FLUSH_LEAVES of them, and at most
- * BUF_FLUSH_PASS_MAX buffers a pass).  A line whose last write failed waits
- * until the others are written.  A short-lived file is usually gone before
- * then.
+ * BUF_FLUSH_PASS_MAX buffers a pass).  A line whose write fails goes to the
+ * end of the dirty list, as though dirtied then, and the pass goes on.  A
+ * short-lived file is usually gone before then.
  *
  * Dirty memory is bounded by a 1/BUF_DIRTY_SHARE part of the cache, so it
  * never fills a small cache, and by BUF_DIRTY_SMALL as well for a write to a
@@ -117,7 +117,7 @@
 #define BUF_FLUSH_LEAVES	8U
 #define BUF_FLUSH_PASS_MAX	65536U
 
-/* The time the failing lines may take of one sync, in all its steps. */
+/* The time the failing lines may take of one sync, in all its steps, or of one pass of the flusher. */
 #define BUF_SYNC_FAILING_MS	10000U
 
 /*
@@ -569,7 +569,7 @@ static void hash_remove_locked(struct buf *buffer);
 static struct buf * hash_find_locked(struct disk *disk, uint64_t block);
 static void stat_add(volatile uint64_t *counter, uint64_t value);
 static void flusher(void *argument);
-static struct buf *oldest_aged(uint64_t cutoff, int failed);
+static struct buf *oldest_aged(uint64_t cutoff, struct disk *const *skipped, unsigned count);
 static int flush_aged(uint64_t cutoff);
 static int writes_delayed(const struct disk *disk, const struct io_context *context, int raw);
 static int write_range(struct disk *disk, uint64_t block, uint32_t count, const void *data, const struct io_context *context, int raw);
@@ -626,6 +626,9 @@ static int line_failed(struct buf *buffer, struct disk *leaf, struct disk_tries 
 static struct buf *dirty_next(struct disk *leaf, uint64_t after, uint64_t end);
 static int pass_line(struct buf_pass *pass, struct buf *buffer);
 static void dirty_clear(struct buf *buffer);
+static void dirty_requeue(struct buf *buffer);
+static void dirty_requeue_listed(const struct buf *buffer);
+static void dirty_requeue_locked(struct buf *buffer);
 static void dirty_unlink_locked(struct buf *buffer);
 static struct buf *dirty_reference(struct disk *disk, uint64_t start, uint64_t end, int reclaim);
 static int dirty_index_before(const struct buf *left, const struct buf *right);
@@ -4691,6 +4694,77 @@ dirty_clear(
 	spin_unlock_irqrestore(&dirty_index_lock, irq);
 }
 
+/*
+ * Moves a buffer still dirty to the end of the global list, as though it were
+ * dirtied now.
+ */
+static void
+dirty_requeue(
+	struct buf *buffer)
+{
+	unsigned long irq;
+
+	/* A buffer cleaned meanwhile is on no list. */
+	irq = spin_lock_irqsave(&dirty_index_lock);
+
+	if (buffer->b_dirty_linked)
+		dirty_requeue_locked(buffer);
+
+	spin_unlock_irqrestore(&dirty_index_lock, irq);
+}
+
+/*
+ * Moves a buffer to the end of the global list as dirty_requeue() does, when
+ * it is still on the list.  The caller holds no reference, so the pointer
+ * only names it: nothing is read through it before it is found on the list.
+ */
+static void
+dirty_requeue_listed(
+	const struct buf *buffer)
+{
+	struct buf *listed;
+	unsigned long irq;
+
+	/* Looks from the end, near which the caller left it. */
+	irq = spin_lock_irqsave(&dirty_index_lock);
+
+	for (listed = dirty_tail; listed != NULL; listed = listed->b_dirty_previous) {
+		if (listed == buffer) {
+			dirty_requeue_locked(listed);
+			break;
+		}
+	}
+
+	spin_unlock_irqrestore(&dirty_index_lock, irq);
+}
+
+/* Moves a linked buffer to the end of the global list, with the index guard held. */
+static void
+dirty_requeue_locked(
+	struct buf *buffer)
+{
+	/*
+	 * The age keeps the list in order.  Only a buffer not yet linked has
+	 * its age set elsewhere.
+	 */
+	buffer->b_dirty_tick = sched_ticks();
+	if (buffer == dirty_tail)
+		return;
+
+	/* Unlinks it, which leaves a buffer behind it to be the next one. */
+	if (buffer->b_dirty_previous != NULL)
+		buffer->b_dirty_previous->b_dirty_next = buffer->b_dirty_next;
+	else
+		dirty_head = buffer->b_dirty_next;
+	buffer->b_dirty_next->b_dirty_previous = buffer->b_dirty_previous;
+
+	/* Links it at the end.  The device's list and index do not change. */
+	buffer->b_dirty_previous = dirty_tail;
+	buffer->b_dirty_next = NULL;
+	dirty_tail->b_dirty_next = buffer;
+	dirty_tail = buffer;
+}
+
 /* Detaches both memberships with the index guard already held. */
 static void
 dirty_unlink_locked(
@@ -5857,30 +5931,47 @@ flusher(
 
 /*
  * Takes a reference to the oldest dirty buffer a journal does not pin,
- * when it has been dirty since the cutoff tick or earlier: of those whose
- * last write failed when failed is nonzero, of the others when it is zero.
+ * when it has been dirty since the cutoff tick or earlier.  A buffer of one
+ * of the count skipped physical disks met on the way goes to the end of the
+ * list, so that it is met only once.
  */
 static struct buf *
 oldest_aged(
 	uint64_t cutoff,
-	int failed)
+	struct disk *const *skipped,
+	unsigned count)
 {
 	struct buf *candidate;
+	struct buf *next;
+	struct disk *leaf;
 	unsigned long irq;
+	unsigned index;
 
 	/*
 	 * Walks the dirty list, which is in the order buffers became dirty,
-	 * past the old buffers a journal pins and those of the other kind.
-	 * The failure flag is only a hint here.
+	 * past the old buffers a journal pins.
 	 */
 	irq = spin_lock_irqsave(&dirty_index_lock);
 
 	candidate = dirty_head;
-	while (candidate != NULL &&
-	       candidate->b_dirty_tick <= cutoff &&
-	       (candidate->b_journal_pin ||
-		((candidate->b_flags & BUF_ERROR) != 0) != (failed != 0)))
-		candidate = candidate->b_dirty_next;
+	while (candidate != NULL && candidate->b_dirty_tick <= cutoff) {
+		next = candidate->b_dirty_next;
+		if (!candidate->b_journal_pin) {
+			/* Looks the buffer's physical disk up among those skipped. */
+			leaf = readahead_leaf(candidate->b_disk);
+			for (index = 0; index < count; index++) {
+				if (skipped[index] == leaf)
+					break;
+			}
+
+			/* A disk that is not skipped gives the buffer. */
+			if (index == count)
+				break;
+
+			dirty_requeue_locked(candidate);
+		}
+		candidate = next;
+	}
 
 	/* Holds a buffer old enough to write; a younger one is not taken. */
 	if (candidate != NULL && candidate->b_dirty_tick <= cutoff) {
@@ -5900,42 +5991,43 @@ oldest_aged(
  * flushes the devices written to.
  *
  * The global dirty list is in the order buffers became dirty, so the pass
- * stops at the first younger one.  A failed write ends the pass: the buffer
- * stays dirty, and the later passes go past it.  A pass that has no other
- * buffer left to write tries the failed ones again, oldest first.
+ * stops at the first younger one.  A buffer whose write fails goes to the
+ * end of the list and the pass goes on, until the failed writes have taken
+ * BUF_SYNC_FAILING_MS.  An error that says nothing of the bytes skips the
+ * rest of that physical disk for the pass.  Returns the first failure.
  */
 static int
 flush_aged(
 	uint64_t cutoff)
 {
 	struct disk *leaves[BUF_FLUSH_LEAVES];
+	struct disk *skipped[BUF_FLUSH_LEAVES];
+	const struct buf *failed[BUF_FLUSH_LEAVES];
 	struct buf *candidate;
 	unsigned long irq;
+	uint64_t began;
+	uint64_t failing;
+	uint64_t budget;
 	unsigned count;
+	unsigned skips;
 	unsigned index;
 	unsigned written;
+	int first_error;
 	int error;
 	int known;
-	int failed;
 
 	/*
 	 * Writes the oldest dirty buffer while it is old enough.  A buffer
 	 * rewritten during its own write stays first, so a pass is bounded.
 	 */
 	count = 0;
-	error = 0;
-	failed = 0;
+	skips = 0;
+	first_error = 0;
+	failing = 0;
+	budget = kern_ms_to_ticks(BUF_SYNC_FAILING_MS);
 	for (written = 0; written < BUF_FLUSH_PASS_MAX; written++) {
-		/* Takes the oldest buffer that has not failed. */
-		candidate = oldest_aged(cutoff, failed);
-
-		/* With nothing else to write, takes the ones that failed. */
-		if (candidate == NULL && !failed) {
-			failed = 1;
-			candidate = oldest_aged(cutoff, failed);
-		}
-
-		/* The pass ends when none is old enough. */
+		/* Takes the oldest buffer; the pass ends when none is old enough. */
+		candidate = oldest_aged(cutoff, skipped, skips);
 		if (candidate == NULL)
 			break;
 
@@ -5960,23 +6052,54 @@ flush_aged(
 		spin_unlock_irqrestore(&cache_lock, irq);
 
 		/* Writes the buffer, which leaves the dirty list when clean. */
+		began = clock_ticks();
 		error = busy_acquire(candidate);
 		if (error == 0)
 			error = buf_writeback(candidate);
+		if (error == 0) {
+			buf_release(candidate);
+			continue;
+		}
+
+		if (first_error == 0)
+			first_error = error;
+		failing += clock_ticks() - began;
+
+		/* It is tried again when its turn comes round. */
+		dirty_requeue(candidate);
+
+		/*
+		 * The other buffers of a disk that fails for no reason of the
+		 * bytes would meet the same.  The failed one is remembered, to
+		 * go behind them once the pass has met them.
+		 */
+		if (error != EIO && error != EFBIG) {
+			if (skips == BUF_FLUSH_LEAVES) {
+				buf_release(candidate);
+				break;
+			}
+			skipped[skips] = readahead_leaf(candidate->b_disk);
+			failed[skips] = candidate;
+			skips++;
+		}
 		buf_release(candidate);
 
-		/* A failed write ends the pass; the buffer is tried again later. */
-		if (error != 0)
+		/* Writes that keep failing do not hold the flusher for ever. */
+		if (failing >= budget)
 			break;
 	}
+
+	/* Puts each buffer that skipped its disk behind the ones skipped. */
+	for (index = 0; index < skips; index++)
+		dirty_requeue_listed(failed[index]);
 
 	/* Makes the written buffers durable on each device. */
 	for (index = 0; index < count; index++)
 		(void)bio_flush(leaves[index]);
 
-	/* Reports the write that failed. */
-	if (error != 0)
-		return error;
+	/* Reports the first write that failed. */
+	if (first_error != 0)
+		return first_error;
 
 	/* Succeeded: every aged buffer was written. */
 	return 0;

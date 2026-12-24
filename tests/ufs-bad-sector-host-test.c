@@ -26,7 +26,12 @@
  *   line-mixed        content of two files and metadata share a line
  *   line-skip         two bad lines among forty
  *   line-skip-vector  the same on a disk that takes page lists
- *   flush-failed      the flusher goes past a line that failed, and tries it last
+ *   flush-failed      the flusher goes past a line that failed, and tries it again
+ *                     when its turn comes round
+ *   flush-many        fifty bad lines ahead of a good one
+ *   flush-slow        slow bad lines end a pass after the time for failures
+ *   flush-younger     of two lines that failed, the younger heals and is written
+ *   flush-skip-disk   a failure that says nothing of the bytes skips the disk
  *   line-budget       slow bad metadata lines and a good one behind them
  *   edge-adjacent     the good blocks next to a bad one are written
  *   edge-untested     only the block a slow disk had time to test is given up
@@ -107,6 +112,10 @@ static void scenario_line_mixed(void);
 static void scenario_line_skip(void);
 static void scenario_line_skip_vector(void);
 static void scenario_flush_failed(void);
+static void scenario_flush_many(void);
+static void scenario_flush_slow(void);
+static void scenario_flush_younger(void);
+static void scenario_flush_skip_disk(void);
 static void scenario_line_budget(void);
 static void scenario_edge_adjacent(void);
 static void scenario_edge_untested(void);
@@ -212,6 +221,10 @@ static const struct scenario scenarios[] = {
 	{ "line-skip", scenario_line_skip },
 	{ "line-skip-vector", scenario_line_skip_vector },
 	{ "flush-failed", scenario_flush_failed },
+	{ "flush-many", scenario_flush_many },
+	{ "flush-slow", scenario_flush_slow },
+	{ "flush-younger", scenario_flush_younger },
+	{ "flush-skip-disk", scenario_flush_skip_disk },
 	{ "line-budget", scenario_line_budget },
 	{ "edge-adjacent", scenario_edge_adjacent },
 	{ "edge-untested", scenario_edge_untested },
@@ -460,8 +473,8 @@ scenario_line_skip_vector(void)
 }
 
 /*
- * A line that cannot be written ends one pass of the flusher only: the later
- * passes write the lines behind it, and try it once each, after all others.
+ * A line that cannot be written does not end a pass of the flusher: the lines
+ * behind it are written, and it waits at the end until it is old enough again.
  */
 static void
 scenario_flush_failed(void)
@@ -474,41 +487,140 @@ scenario_flush_failed(void)
 		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
 	bad(TEST_LINE, 1);
 
-	/* The first pass meets the oldest line and ends there. */
+	/* One pass meets the bad line and goes on to the three others. */
 	pass_time(5000);
 	before = write_requests;
 	flusher_pass();
-	CHECK(write_requests == before + 1);
-
-	/* The next one writes the three others, and tries the failed one last. */
-	before = write_requests;
-	flusher_pass();
 	CHECK(write_requests == before + 4);
-	CHECK(write_log[(before + 3) % TEST_WRITE_LOG] == TEST_LINE);
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE);
 	for (n = 1; n < 4; n++)
 		CHECK(image_byte(TEST_LINE + n * TEST_LINE_BLOCKS) == n + 1);
 
-	/* With nothing else to write, a pass tries it once. */
-	before = write_requests;
-	flusher_pass();
-	CHECK(write_requests == before + 1);
-
-	/* A line written later goes ahead of it. */
+	/* Old enough again, it is tried once a pass, and before a line dirtied later. */
 	put_block(TEST_LINE + 4 * TEST_LINE_BLOCKS, 0, 5);
 	pass_time(5000);
 	before = write_requests;
 	flusher_pass();
 	CHECK(write_requests == before + 2);
-	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE + 4 * TEST_LINE_BLOCKS);
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE);
 	CHECK(image_byte(TEST_LINE + 4 * TEST_LINE_BLOCKS) == 5);
 
 	/* Healed, it is written, and nothing is left. */
 	bad(TEST_LINE, 0);
+	pass_time(5000);
 	flusher_pass();
 	CHECK(image_byte(TEST_LINE) == 1);
 	before = write_requests;
+	pass_time(5000);
 	flusher_pass();
 	CHECK(write_requests == before);
+}
+
+/* A good line behind fifty bad ones is written by the first pass. */
+static void
+scenario_flush_many(void)
+{
+	unsigned n;
+	unsigned before;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n <= 50; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+		if (n < 50)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 51);
+	CHECK(image_byte(TEST_LINE + 50 * TEST_LINE_BLOCKS) == 51);
+}
+
+/*
+ * Bad lines that take a second each end a pass after ten seconds of them; the
+ * line behind them is written by the third pass, not left for ever.
+ */
+static void
+scenario_flush_slow(void)
+{
+	unsigned n;
+	unsigned before;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n <= 20; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+		if (n < 20)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+	fail_cost = 1000;
+
+	/* The first ten, then the other ten: the good line stays ahead of the first ten. */
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 10);
+	before = write_requests;
+	pass_time(5000);
+	flusher_pass();
+	CHECK(write_requests == before + 10);
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE + 10 * TEST_LINE_BLOCKS);
+	CHECK(image_byte(TEST_LINE + 20 * TEST_LINE_BLOCKS) == 0);
+
+	before = write_requests;
+	pass_time(5000);
+	flusher_pass();
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE + 20 * TEST_LINE_BLOCKS);
+	CHECK(image_byte(TEST_LINE + 20 * TEST_LINE_BLOCKS) == 21);
+}
+
+/* Two lines fail; the younger heals, and the flusher writes it. */
+static void
+scenario_flush_younger(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(TEST_LINE, 0, 1);
+	put_block(TEST_LINE + TEST_LINE_BLOCKS, 0, 2);
+	bad(TEST_LINE, 1);
+	bad(TEST_LINE + TEST_LINE_BLOCKS, 1);
+
+	pass_time(5000);
+	flusher_pass();
+	bad(TEST_LINE + TEST_LINE_BLOCKS, 0);
+	pass_time(5000);
+	flusher_pass();
+	CHECK(image_byte(TEST_LINE + TEST_LINE_BLOCKS) == 2);
+	CHECK(image_byte(TEST_LINE) == 0);
+}
+
+/*
+ * A line that times out skips the rest of its disk for that pass, and then
+ * waits behind the others, so that they are written first.
+ */
+static void
+scenario_flush_skip_disk(void)
+{
+	unsigned n;
+	unsigned before;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n < 3; n++)
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+	bad_errno = ETIMEDOUT;
+	bad(TEST_LINE, 1);
+
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 1);
+
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 3);
+	CHECK(write_log[(before + 2) % TEST_WRITE_LOG] == TEST_LINE);
+	CHECK(image_byte(TEST_LINE + TEST_LINE_BLOCKS) == 2);
+	CHECK(image_byte(TEST_LINE + 2 * TEST_LINE_BLOCKS) == 3);
 }
 
 /* Failing lines take about ten seconds of a sync, and the one behind them is still written. */
