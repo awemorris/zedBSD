@@ -33,6 +33,7 @@
  */
 
 #include "paint/gpu.h"
+#include "paint/canvas-gpu.h"
 #include "paint/damage.h"
 #include "paint/diagnose.h"
 #include "paint/instance.h"
@@ -280,7 +281,6 @@ static void gpu_color(uint32_t color, float *out);
 static const struct paint_clip_round *gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
 static float gpu_round_reach(const float *rect, const struct paint_clip_round *round);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
-static VkResult gpu_settle(struct paint_gpu *gpu);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, int *submitted, const char **operation);
 static VkResult offscreen_device(struct paint_offscreen *offscreen);
 static VkResult offscreen_image(struct paint_offscreen *offscreen);
@@ -544,7 +544,7 @@ gpu_prepare(
 		return error;
 
 	/* The images made for the frame leave their first layout. */
-	error = gpu_settle(gpu);
+	error = paint_gpu_settle(gpu);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -763,16 +763,16 @@ gpu_prefetch_textures(
 }
 
 /*
- * Moves the atlas and the textures that were made since the last frame out of the layout they were
- * made in (the host wrote them in it; the transition keeps what was written), in one submission that
- * it waits for, so no frame's record depends on a report of whether it was submitted.
+ * Moves the atlas, the textures and the canvases' places that were made since the last frame out of the
+ * layout they were made in (the host wrote them in it; the transition keeps what was written), in one
+ * submission that it waits for, so no frame's record depends on a report of whether it was submitted.
  */
-static VkResult
-gpu_settle(
+VkResult
+paint_gpu_settle(
 	struct paint_gpu *gpu)
 {
 	VkImageMemoryBarrier barriers[TEXTURE_BARRIERS];
-	VkImage images[PAINT_GPU_TEXTURES_MAX + 1U];
+	VkImage images[PAINT_GPU_TEXTURES_MAX + 3U];
 	VkCommandBufferBeginInfo begin;
 	VkResult error;
 	size_t first;
@@ -786,6 +786,7 @@ gpu_settle(
 	if (gpu->atlas_fresh && gpu->atlas != VK_NULL_HANDLE)
 		images[count++] = gpu->atlas;
 	count += texture_fresh(gpu, images + count, PAINT_GPU_TEXTURES_MAX);
+	count += canvas_fresh(gpu, images + count, 2U);
 	if (count == 0)
 		return VK_SUCCESS;
 
@@ -835,6 +836,7 @@ gpu_settle(
 	if (submitted) {
 		gpu->atlas_fresh = 0;
 		texture_settled(gpu);
+		canvas_settled(gpu);
 	}
 	return error;
 }
@@ -1031,6 +1033,9 @@ paint_gpu_close(
 
 		/* The textures of large images. */
 		texture_pool_close(gpu);
+
+		/* The canvases' pictures' objects (the textures' table held their entries). */
+		canvas_pool_close(gpu);
 
 		/* The drawing objects. */
 		if (gpu->pipeline != VK_NULL_HANDLE)

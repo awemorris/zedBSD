@@ -4,6 +4,9 @@
 #
 #   sh tests/libc-regex-host-test.sh [WORKDIR]
 #
+# The matcher is also built with a wchar_t of 16 bits, as the Windows vi builds
+# it, and run over tests/libc-regex-short-wchar-host-test.c.
+#
 # The sources of the matcher are compiled with the zedBSD headers and with the
 # public names changed to zed_<name>.  REGEX_SOURCES names other sources (paths
 # from the top of the tree) to test instead.  A build of its own gives the
@@ -49,6 +52,21 @@ build test-few-bits -DROUND_VALUE_BITS="${REGEX_ROUND_BITS:-14}" \
 "$WORK/test-few-bits" 3 || { echo "libc-regex-host-test: FAIL (with few bits)"; exit 1; }
 build test
 "$WORK/test" || exit 1
+
+# tests/libc-regex-short-wchar-host-test.c: the matcher with a wchar_t of 16
+# bits and the UTF-8 mbtowc of the Windows vi, with the host's headers.
+directory=$WORK/short.d
+mkdir -p "$directory/inc" || exit 2
+cp "$ROOT/include/libc/regex.h" "$directory/inc/regex.h" || exit 2
+SHORT="-std=gnu11 $SAN $WARN -fshort-wchar -D_GNU_SOURCE -Dmbtowc=vi_tre_mbtowc -I$directory/inc -I$ROOT -I$ROOT/include -idirafter $ROOT/include/libc"
+objects=
+for source in $REGEX_SOURCES apps/terminal/win32/vi-tre-win32.c tests/libc-regex-short-wchar-host-test.c; do
+	object=$directory/$(basename -- "$source" .c).o
+	$CC $SHORT -c "$ROOT/$source" -o "$object" || exit 2
+	objects="$objects $object"
+done
+$CC $SAN $objects -o "$WORK/short-wchar" || exit 2
+timeout 60 "$WORK/short-wchar" || { echo "libc-regex-host-test: FAIL (16-bit wchar_t)"; exit 1; }
 
 # tests/libc-regex-backref-host-test.c: the matcher of back references with
 # regexec.c compiled twice, with and without remembering its paths.
