@@ -66,7 +66,7 @@ static int builder_append(struct text_builder *builder, const char *text, size_t
 static int substitute_line(struct editor *editor, size_t index, regex_t *expression, const char *replacement, int global);
 static int append_replacement(struct text_builder *builder, const char *replacement, const char *source, const regmatch_t matches[10]);
 static int global_command(struct editor *editor, const char *command, int invert);
-static int write_atomic(struct editor *editor, const char *path, size_t first, size_t last);
+static int write_file(struct editor *editor, const char *path, size_t first, size_t last);
 
 /*
  * Runs the ed command.
@@ -453,9 +453,9 @@ execute_command(
 			first = range.addressed ? range.first : 0;
 			last = range.addressed ? range.last : editor->buffer.count - 1;
 
-		/* Handles a failed write atomic operation. */
+		/* Handles a failed write file operation. */
 		if (path_local3 == NULL || editor->buffer.count == 0 ||
-		    write_atomic(editor, path_local3, first, last) != 0)
+		    write_file(editor, path_local3, first, last) != 0)
 
 		/* Reports operation failure. */
 		return -1;
@@ -1242,88 +1242,60 @@ global_command(
 	return 0;
 }
 
-/* Supports the write atomic operation. */
+/*
+ * Writes a range of lines to a file and reports the number of bytes.
+ *
+ * The file itself is opened and truncated, not replaced by a new one, so that
+ * its owner, mode and links stay as they are and a device can be written.  A
+ * file that cannot be opened is not touched; an error after that leaves it
+ * short, and the lines are still in the buffer.
+ */
 static int
-write_atomic(
+write_file(
 	struct editor *editor,
 	const char *path,
 	size_t first,
 	size_t last)
 {
-	size_t path_length;
-	char *temporary;
 	int descriptor;
+	int error;
 	size_t index;
 	size_t length;
 	size_t bytes;
-	int status;
 
-	path_length = strlen(path);
-	bytes = 0;
-	status = -1;
-
-	/* Handles the path length condition. */
-	if (path_length > SIZE_MAX - 16) {
-		errno = EOVERFLOW;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	temporary = malloc(path_length + 16);
-
-	/* Handles the temporary availability. */
-	if (temporary == NULL)
-		return -1;
-	memcpy(temporary, path, path_length);
-	strcpy(temporary + path_length, ".ed.XXXXXX");
-	descriptor = mkstemp(temporary);
-
-	/* Checks the file descriptor. */
+	/* Opens the file, which is made when there is none. */
+	descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
 	if (descriptor < 0)
-		goto done;
+		return -1;
 
-	/* Process each remaining element. */
+	/* Writes each line and its newline. */
+	bytes = 0;
 	for (index = first; index <= last; index++) {
 		length = strlen(editor->buffer.line[index]);
-
-		/* Handles a failed command write all operation. */
 		if (command_write_all(descriptor, editor->buffer.line[index], length) != 0 ||
 		    command_write_all(descriptor, "\n", 1) != 0)
-			goto close_file;
+			goto fail;
 		bytes += length + 1;
 	}
 
-	/* Handles a failed fsync operation. */
-	if (fsync(descriptor) != 0)
-		goto close_file;
+	/* Puts it on the disk; EINVAL is from a file that has none, such as a device. */
+	error = fsync(descriptor);
+	if (error != 0 && errno != EINVAL)
+		goto fail;
 
-	/* Handles a failed close operation. */
-	if (close(descriptor) != 0) {
-		descriptor = -1;
-		goto close_file;
-	}
-	descriptor = -1;
+	/* An error that is only known at the close counts too. */
+	error = close(descriptor);
+	if (error != 0)
+		return -1;
 
-	/* Handles a failed rename operation. */
-	if (rename(temporary, path) != 0)
-		goto close_file;
-	status = 0;
-
-	/* The file is in place: reports its size. */
+	/* Succeeded: reports the size. */
 	print_byte_count(editor, bytes);
+	return 0;
 
-close_file:
-
-	/* Checks the file descriptor. */
-	if (descriptor >= 0)
-		(void)close(descriptor);
-
-	/* Checks the operation status. */
-	if (status != 0)
-		(void)unlink(temporary);
-done:
-	free(temporary);
-
-	/* Returns the computed result. */
-	return status;
+fail:
+	/* Closes the file and keeps the error that ended the writing. */
+	error = errno;
+	(void)close(descriptor);
+	errno = error;
+	return -1;
 }

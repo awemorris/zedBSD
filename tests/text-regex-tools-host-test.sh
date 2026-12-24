@@ -202,6 +202,50 @@ check ed-shell-command-read '9
 ?
 2
 11' "$(printf 'r !note\nr ./!note\nw e4\nq\n' | run ed e1)"
+
+# w writes into the file itself: its mode and its links stay, a link is followed.
+# w1 starts longer than what is written, and is written twice.
+seq 100 >w1
+chmod 640 w1
+[ -e w2 ] || ln w1 w2
+[ -h w3 ] || ln -s w1 w3
+check ed-write-in-place '9
+9
+9' "$(printf 'w w1\nw w3\nq\n' | run ed e1)"
+check ed-write-mode -rw-r----- "$(ls -l w1 | cut -c1-10)"
+check ed-write-hard-link "$(cat e1)" "$(cat w2)"
+check ed-write-one-file "$(ls -i w1 | cut -d' ' -f1)" "$(ls -i w2 | cut -d' ' -f1)"
+check ed-write-symlink l "$(ls -l w3 | cut -c1)"
+check ed-write-contents "$(cat e1)" "$(cat w1)"
+
+# A new file has the mode the umask allows; each run needs a name of its own.
+check ed-write-new '9
+9' "$(umask 027; printf 'w new.%s\nq\n' $$ | run ed e1)"
+check ed-write-new-mode -rw-r----- "$(ls -l new.$$ | cut -c1-10)"
+
+# A file that may not be written stays as it is.  Root may write any file.
+if [ "$(id -u)" != 0 ]; then
+	[ -e w4 ] || echo old >w4
+	chmod 444 w4
+	check ed-write-refused '9
+?
+9' "$(printf 'w w4\nw w1\nq\n' | run ed e1)"
+	check ed-write-refused-file old "$(cat w4)"
+fi
+
+# After a write that fails the buffer is kept and still counts as changed.
+if [ -c /dev/full ]; then
+	check ed-write-failed '9
+?
+?
+6
+6
+e6' "$(printf '1d\nw /dev/full\nq\nw e5\nw e6\nf\nq\n' | run ed e1)"
+	check ed-write-after-failure 漢é "$(cat e6)"
+fi
+check ed-write-device '9
+9' "$(printf 'w /dev/null\nq\n' | run ed e1)"
+
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
 

@@ -11,6 +11,10 @@ It counts bytes, not characters, and includes the newlines.
 If the last line of a file that is read has no newline, the count is that of the file, without the newline that \fBw\fR will add.
 Nothing is counted for a read or a write that fails.
 .PP
+\fBw\fR writes into the file itself: an existing file is truncated and keeps its owner, mode and links, and a new one gets the mode that the \fBumask\fR allows.
+A file that cannot be opened for writing is not changed.
+If the writing fails after that, for example because the disk is full, the file may be left short; the buffer is kept, and can be written again or to another file.
+.PP
 A shell command, \fB!\fIcommand\fR, in the place of the file of \fBr\fR and \fBw\fR is not supported and is refused; a file whose name begins with \fB!\fR can be named as \fB./!\fIname\fR.
 .SH OPTIONS
 .TP
