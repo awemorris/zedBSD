@@ -5,7 +5,8 @@
 # svg's own box, shadows), changes by script, an iframe's document, and that the
 # page itself is not fetched as an image.  Drawn by the CPU and the GPU, and in
 # a view (tests/browser-mask-element-host-test.c), where a change after a
-# drawing takes boxes of the layout before.
+# drawing takes boxes of the layout before, also on threads of the view's own,
+# where only the parts of a scene that changed are painted again.
 # Last line: browser-mask-element-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-mask-element-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -43,6 +44,8 @@ defs = ('<svg width=0 height=0 style="position:absolute"><defs>'
     '<mask id=pc><rect width=50% height=50% fill=#fff /></mask>'
     '<mask id=all maskUnits=userSpaceOnUse x=-100 y=-100 width=400 height=400><rect x=-100 y=-100 width=400 height=400 fill=#fff /></mask>'
     '<mask id=hv><rect class=k width=80 height=80 fill=#fff /></mask>'
+    '<mask id=em maskUnits=userSpaceOnUse x=0 y=0 width=1em height=1em><rect width=80 height=80 fill=#fff /></mask>'
+    '<mask id=em30 style="font-size:30px" maskUnits=userSpaceOnUse x=0 y=0 width=1em height=1em><rect width=80 height=80 fill=#fff /></mask>'
     '</defs></svg>')
 css = ('<style>body{margin:0;background:#fff}.c{position:absolute;width:100px;height:100px}'
     '.b{position:absolute;left:10px;top:10px;width:80px;height:80px;background:#06c}.k{fill:#888}</style>')
@@ -91,6 +94,9 @@ cell('svg-box', '<svg class=b style="background:none;mask:url(#lum)" width=80 he
 cell('shadow', box('url(#all)', 'box-shadow:0 0 0 6px #f00;width:80px'), [(-3, 40, red), (40, 40, blue), (83, 40, red), (40, -3, red)])
 # 12: the page's rules style the content.
 cell('class-rule', box('url(#hv)'), [(40, 40, (119, 173, 228))])
+# A length in em in the region is of the <mask>'s own font size, not the box's.
+cell('em-region', box('url(#em)', 'font-size:40px'), [(8, 8, blue), (20, 20, white)])
+cell('em-region-own', box('url(#em30)', 'font-size:10px'), [(24, 24, blue), (40, 40, white)])
 write('still', css + defs + ''.join(cells), points)
 
 # 13: changes by a script after the first layout, one page each.
@@ -163,6 +169,25 @@ view('again', plain + named + timers(('window.k = document.getElementById("m"); 
      [(0, wide), (1400, hidden), (2600, narrow)])
 view('pseudo', scripted + '<style>.q::before{content:"";display:block;width:80px;height:80px;background:#06c;mask:url(#m)}</style><div class=q></div>'
      + empty + timers((add_mask, 800)), [(0, hidden), (1600, shown)])
+# More sizes than the drawings a mask keeps: the boxes past them show nothing, not the whole box.
+sizes = ''.join('<div style="position:absolute;left:0;top:%dpx;width:%dpx;height:1px;background:#06c;mask:url(#m)"></div>' % (i, 20 + i) for i in range(70))
+view('many-empty', '<style>body{margin:0;background:#fff}</style><svg width=0 height=0><mask id=m></mask></svg>' + sizes, [(300, [(5, 5, white), (5, 69, white)])])
+# More than half as many sizes as that, all changed twice: every box is drawn after each change.
+sizes = ''.join('<div class=s style="position:absolute;left:0;top:%dpx;width:%dpx;height:2px"></div>' % (2 * i, 60 + i) for i in range(40))
+resize = 'var all = document.querySelectorAll(".s"); for (var i = 0; i < all.length; i++) all[i].style.width = (%d + i) + "px";'
+every = [(5, 2 * i + 1, blue) for i in range(40)]
+view('resize', '<style>body{margin:0;background:#fff}.s{background:#06c;mask:url(#m)}</style><svg width=0 height=0><mask id=m maskContentUnits=objectBoundingBox>'
+     '<rect width=1 height=1 fill=#fff /></mask></svg>' + sizes + timers((resize % 20, 800), (resize % 10, 2000)), [(300, every), (1400, every), (2600, every)])
+# The content's style alone changes (an ancestor's class) inside a stacking context, on the view's threads.
+styled = ('<style>body{margin:0;background:#fff}.b{width:80px;height:80px;background:#06c;mask:url(#m)}.a{fill:#fff}.k .a{fill:#000}</style>'
+    '<div class=b></div><div id=w style="position:relative;z-index:0;top:0"><svg width=20 height=20><circle class=a cx=10 cy=10 r=5 />'
+    '<mask id=m><circle class=a cx=40 cy=40 r=36 fill=#fff /></mask></svg></div>')
+lines = ''.join('<div style="position:absolute;left:90px;top:%dpx;width:3px;height:1px;background:#0a0;z-index:%d"></div>' % (i, 1 + i % 5) for i in range(40))
+kind = 'setTimeout(function () { document.getElementById("w").className = "k"; }, 800);'
+masked = [(40, 40, blue), (4, 4, white)]
+unmasked = [(40, 40, white), (4, 4, white)]
+view('own-style', styled + '<script>' + kind + '</script>', [(400, masked), (1800, unmasked)])
+view('own-runs', styled + lines + '<script>' + kind + '</script>', [(400, masked), (1800, unmasked)])
 view('frame-add', frame(empty, timers((add_mask, 800))), [(1600, frame_shown)])
 view('frame-remove', frame(inside, timers(("document.getElementById('m').remove();", 800))), [(0, frame_shown), (1600, frame_hidden)])
 PY
@@ -220,8 +245,12 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Iapps/keiland/i
     tests/browser-mask-element-host-test.c userland/tests/browser-threads/threads-posix.c -lpthread \
     -L"$lib" -lbrowser -l:libvulkan.so.1 -Wl,-rpath,"$lib" -Wl,-rpath-link,"$lib" -o "$work/view" > "$work/view-build.log" 2>&1 ||
 	{ echo "$name: FAIL (view build)"; exit 1; }
-for page in add remove radius again pseudo frame-add frame-remove; do
-	XDG_DATA_HOME="$work/data" timeout 60 "$work/view" "$work/view-$page.html" "$work/view-$page.times" "$work" > "$work/view-$page.log" 2>&1
+for page in add remove radius again pseudo many-empty resize own-style own-runs frame-add frame-remove; do
+	threads=
+	case $page in
+	own-*) threads=own ;;
+	esac
+	XDG_DATA_HOME="$work/data" timeout 60 "$work/view" "$work/view-$page.html" "$work/view-$page.times" "$work" $threads > "$work/view-$page.log" 2>&1
 	if [ $? -ne 0 ]; then
 		echo "FAIL view $page"; status=1
 		continue

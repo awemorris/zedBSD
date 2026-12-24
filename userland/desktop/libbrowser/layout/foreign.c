@@ -392,9 +392,14 @@ layout_mask_element(
 	struct wb_buffer buffer;
 	const char *text;
 	const char *fragment;
-	int differs;
+	int fragmented;
 	int named;
 	int error;
+
+	/* Only a URL with a fragment names an element; the others are not turned into text. */
+	fragmented = layout_url_names_fragment(url);
+	if (!fragmented)
+		return NULL;
 
 	/* Turns the url into text. */
 	wb_buffer_init(&buffer);
@@ -405,11 +410,10 @@ layout_mask_element(
 	}
 	text = wb_buffer_string(&buffer);
 
-	/* Takes the element of its fragment's id (a data: URL's '#' is of its content). */
+	/* Takes the element of its fragment's id. */
 	mask = NULL;
 	fragment = strchr(text, '#');
-	differs = strncmp(text, "data:", 5);
-	if (fragment != NULL && differs != 0) {
+	if (fragment != NULL) {
 		error = dom_document_first_id(document, fragment + 1, &found);
 		if (error == 0 && found != NULL && found->ns == DOM_NS_SVG) {
 			named = foreign_same_name(found->local_name, "mask");
@@ -421,6 +425,39 @@ layout_mask_element(
 
 	/* Succeeded: the element, or NULL. */
 	return mask;
+}
+
+/*
+ * Tells whether a URL may name an element by its fragment: it has a '#', and is no data: URL, whose '#' is of its content
+ * (and which may be a whole picture long).
+ */
+int
+layout_url_names_fragment(
+	const struct vm_string *url)
+{
+	const char *scheme;
+	size_t index;
+	uint16_t unit;
+
+	/* A data: URL begins so (a resolved URL's scheme is in lower case). */
+	scheme = "data:";
+	for (index = 0; scheme[index] != '\0' && index < url->length; index++) {
+		unit = vm_string_at(url, index);
+		if (unit != (uint16_t)scheme[index])
+			break;
+	}
+	if (scheme[index] == '\0')
+		return 0;
+
+	/* The fragment is at the end: the '#' is looked for from there. */
+	for (index = url->length; index > 0; index--) {
+		unit = vm_string_at(url, index - 1U);
+		if (unit == '#')
+			return 1;
+	}
+
+	/* Succeeded: no fragment. */
+	return 0;
 }
 
 /*

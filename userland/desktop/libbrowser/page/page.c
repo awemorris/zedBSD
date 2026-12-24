@@ -3440,6 +3440,7 @@ page_svg_references_mark(
 	int svg;
 	int error;
 
+	/* Nothing a reference draws changed since the last marking. */
 	if (document->svg_reference_generation == *seen)
 		return;
 
@@ -3451,9 +3452,13 @@ page_svg_references_mark(
 		return;
 	}
 	*seen = document->svg_reference_generation;
+
+	/* Each element of the document, those in shadow trees too. */
 	for (walk = document->node.first_child; walk != NULL; walk = dom_shadow_following(walk, &document->node)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
+
+		/* An inline svg that names an element by id draws its picture again. */
 		element = (const struct dom_element *)walk;
 		svg = 0;
 		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
@@ -3495,11 +3500,15 @@ page_mask_owners(
 			box = box->parent;
 		if (box == NULL)
 			continue;
+
+		/* Its address is collected. */
 		node = box->node;
 		error = wb_vector_push(owners, &node);
 		if (error != 0)
 			return error;
 	}
+
+	/* Sorted for the search (an empty list has no array). */
 	if (owners->count != 0)
 		qsort(owners->items, owners->count, owners->item_size, page_mask_owner_order);
 
@@ -3515,8 +3524,11 @@ page_mask_owner(
 {
 	const void *found;
 
+	/* None is in an empty list, which has no array. */
 	if (owners->count == 0)
 		return 0;
+
+	/* Searches the sorted addresses. */
 	found = bsearch(&node, owners->items, owners->count, owners->item_size, page_mask_owner_order);
 
 	/* Succeeded: whether it was found. */
@@ -3534,6 +3546,8 @@ page_mask_owner_order(
 
 	one = (uintptr_t)*(const struct dom_node *const *)first;
 	other = (uintptr_t)*(const struct dom_node *const *)second;
+
+	/* The lower address first. */
 	if (one < other)
 		return -1;
 	if (one > other)

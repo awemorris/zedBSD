@@ -12,11 +12,12 @@
  * tests/browser-mask-element-host-test.sh, which builds this and checks the
  * pixels.
  *
- *   browser-mask-element-host-test PAGE TIMES DIRECTORY
+ *   browser-mask-element-host-test PAGE TIMES DIRECTORY [own]
  *
  * Each line of TIMES is a time in milliseconds from the load and a name: the
  * page is drawn at that time into DIRECTORY/NAME.ppm.  The lines are in the
- * order of their times.  Run from the repository's root.
+ * order of their times.  With own the view runs its page on threads of its own,
+ * as a window's does.  Run from the repository's root.
  */
 
 #include <browser/browser.h>
@@ -46,8 +47,8 @@ main(int argc, char **argv)
 	double at;
 	int error;
 
-	if (argc != 4) {
-		fprintf(stderr, "usage: browser-mask-element-host-test PAGE TIMES DIRECTORY\n");
+	if (argc != 4 && argc != 5) {
+		fprintf(stderr, "usage: browser-mask-element-host-test PAGE TIMES DIRECTORY [own]\n");
 		return 2;
 	}
 	error = browser_threads_set(browser_threads_posix());
@@ -68,6 +69,8 @@ main(int argc, char **argv)
 	options.width = SIDE;
 	options.height = SIDE;
 	options.fetch = BROWSER_FETCH_AT_ONCE;
+	if (argc == 5)
+		options.threading = BROWSER_THREADING_OWN;
 	error = browser_view_create(&options, &view);
 	if (error != 0)
 		return 2;

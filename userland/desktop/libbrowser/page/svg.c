@@ -8019,7 +8019,6 @@ page_svg_mask(
 	float across;
 	float down;
 	float alpha;
-	float font_size;
 	size_t count;
 	size_t index;
 	int boxed;
@@ -8082,23 +8081,6 @@ page_svg_mask(
 	svg_view_height = box[3];
 	svg_clip_viewport(mask, &svg_view_width, &svg_view_height);
 
-	/* The region the mask covers, and the content in the box's units when it says so. */
-	font_size = 16.0f;
-	if (paint->font_size > 0.0f)
-		font_size = paint->font_size;
-	svg_mask_region_in(mask, box, font_size, region);
-	content = matrix;
-	boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
-	if (boxed) {
-		unit.a = box[2];
-		unit.b = 0.0f;
-		unit.c = 0.0f;
-		unit.d = box[3];
-		unit.e = box[0];
-		unit.f = box[1];
-		svg_matrix_multiply(&content, &matrix, &unit);
-	}
-
 	/* The content drawn from initial values of its own, the mask being drawn (one that names itself inside is not). */
 	memset(&plain, 0, sizeof(plain));
 	plain.fill = 0xffffffffU;
@@ -8112,6 +8094,20 @@ page_svg_mask(
 	run.clip_count = 1;
 	run.mask_count = 1;
 	svg_mask_start(&run, mask, &plain);
+
+	/* The region the mask covers, its lengths of the mask's own font size, and the content in the box's units when it says so. */
+	svg_mask_region_in(mask, box, plain.font_size, region);
+	content = matrix;
+	boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
+	if (boxed) {
+		unit.a = box[2];
+		unit.b = 0.0f;
+		unit.c = 0.0f;
+		unit.d = box[3];
+		unit.e = box[0];
+		unit.f = box[1];
+		svg_matrix_multiply(&content, &matrix, &unit);
+	}
 	error = svg_walk(&canvas, &mask->node, &content, &plain, 1);
 
 	/* What was drawn becomes the coverage. */

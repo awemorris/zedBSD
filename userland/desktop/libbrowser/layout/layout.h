@@ -639,6 +639,7 @@ struct layout_box {
 
 	/* The mask image the style names, decoded (NULL when there is none, or it could not be had). */
 	const struct img_bitmap *mask;
+
 	/*
 	 * Set when the mask is a <mask> element of the document: mask is then its picture's record, which has no size or
 	 * pixels, and the display list asks for a drawing of it at the size it covers.
@@ -1304,6 +1305,7 @@ int layout_replaced_fills(const struct layout_box *box);
 int layout_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 /* The <mask> element of a document that a url() of a mask names by its fragment (NULL: none). */
 struct dom_element *layout_mask_element(struct dom_document *document, const struct vm_string *url);
+int layout_url_names_fragment(const struct vm_string *url);
 /*
  * Makes the boxes of the foreignObject elements of an svg whose picture the box shows (an absolute block each, under
  * the svg's box), and marks the box; element is the svg, style its style.

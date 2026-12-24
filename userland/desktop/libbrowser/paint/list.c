@@ -227,7 +227,7 @@ struct list_walk {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	int error;
-	/* Whether a box painted has a clip-path url() (paint_list.url_clips). */
+	/* Whether a box painted has a clip-path url() or a <mask> element's mask (paint_list.url_clips). */
 	int url_clips;
 	/* While a view transition is painted: the tree, its transition, whether the named boxes are left out, and the box captured. */
 	const struct layout_tree *tree;
@@ -431,7 +431,7 @@ static void list_isolators_collect(struct list_walk *walk, const struct layout_b
 static int list_mask_grouped(const struct layout_box *box);
 static void list_group_mask(struct list_walk *walk, const struct layout_box *box, size_t at);
 static void list_mask_cover(struct list_walk *walk, const struct layout_box *box, size_t at, const struct list_area *area);
-static void list_mask_element(struct list_walk *walk, const struct layout_box *box, size_t at);
+static void list_mask_element(struct list_walk *walk, const struct layout_box *box);
 static int list_mask_border(const struct layout_box *box, struct list_area *area);
 static void list_mask_picture(struct list_walk *walk, const struct list_area *area, const struct img_bitmap *picture);
 static void list_mask_layer(const struct layout_box *box, struct css_background_layer *layer);
@@ -2457,7 +2457,7 @@ list_group_mask(
 
 	/* A <mask> element's drawing covers the box, its shadows and outline, whatever the other mask properties say. */
 	if (box->mask_element) {
-		list_mask_element(walk, box, at);
+		list_mask_element(walk, box);
 		return;
 	}
 	if (box->style->mask_gradient == NULL && box->mask == NULL)
@@ -2511,24 +2511,24 @@ list_mask_cover(
 }
 
 /*
- * Pushes the mask of a box whose mask is a <mask> element (its group at at): a drawing of the element over the area it
- * covers, at the size the box is shown at.  A box of no size shows nothing; a drawing that cannot be made leaves the
- * group unmasked.
+ * Pushes the mask of a box whose mask is a <mask> element (the group pushed last): a drawing of the element over the area it
+ * covers, at the size the box is shown at.  A box of no size, or a drawing that cannot be made, shows nothing.
  */
 static void
 list_mask_element(
 	struct list_walk *walk,
-	const struct layout_box *box,
-	size_t at)
+	const struct layout_box *box)
 {
 	struct paint_mask_area covered;
 	struct list_area area;
-	struct paint_item *group;
 	const struct img_bitmap *picture;
 	float magnify;
 	int width;
 	int height;
 	int found;
+
+	/* The element drawn is elsewhere: a change to it alone is painted only by painting the whole list again. */
+	walk->url_clips = 1;
 
 	/* The area: the border box, its shadows and outline; an empty one covers nothing. */
 	found = paint_mask_area(box, &covered);
@@ -2554,12 +2554,9 @@ list_mask_element(
 		picture = walk->source->image_variant(walk->source->image_context, box, box->mask, width, height, magnify);
 	}
 
-	/* Without one the box is painted unmasked. */
-	if (picture == NULL) {
-		group = wb_vector_at(&walk->list->items, at);
-		group->masked = 0;
+	/* Without one the group has no mask items, which shows nothing. */
+	if (picture == NULL)
 		return;
-	}
 
 	/* The drawing over the area. */
 	list_mask_picture(walk, &area, picture);
@@ -13262,7 +13259,7 @@ list_region_runs(
 	if (tree->stack_serial != cuts->serial || order_count != cuts->count)
 		return EAGAIN;
 
-	/* A clip a box takes from another element may move with a change to that element, which no run here holds. */
+	/* A clip or a mask a box takes from another element may change with that element, which no run here holds. */
 	if (list->url_clips)
 		return EAGAIN;
 

@@ -4011,9 +4011,14 @@ images_names_element(
 	struct wb_buffer text;
 	const char *start;
 	const char *fragment;
-	int differs;
+	int fragmented;
 	int local;
 	int error;
+
+	/* Only a URL with a fragment names an element; the others are not turned into text. */
+	fragmented = layout_url_names_fragment(url);
+	if (!fragmented)
+		return 0;
 
 	/* Turns the URL into text. */
 	wb_buffer_init(&text);
@@ -4027,8 +4032,7 @@ images_names_element(
 	/* Compares what is before the fragment with the document's own URL. */
 	local = 0;
 	fragment = strchr(start, '#');
-	differs = strncmp(start, "data:", 5);
-	if (fragment != NULL && differs != 0 && document != NULL)
+	if (fragment != NULL && document != NULL)
 		local = page_reference_local((struct dom_document *)document, start, (size_t)(fragment - start));
 	wb_buffer_release(&text);
 
@@ -4135,7 +4139,7 @@ images_svg_mask_refresh(
 
 /*
  * Draws, or finds, the drawing of a <mask> record at a pixel size for a box (page_svg_mask).  NULL when it cannot be
- * drawn (the box is then painted unmasked).
+ * drawn (the box then shows nothing).
  */
 static const struct img_bitmap *
 images_svg_mask_draw(
@@ -4159,6 +4163,7 @@ images_svg_mask_draw(
 	float box_size[2];
 	float zoom;
 	size_t index;
+	size_t current;
 	int found;
 	int apart_place;
 	int apart_box;
@@ -4177,12 +4182,14 @@ images_svg_mask_draw(
 	if (element == NULL || element != image->mask)
 		return NULL;
 
-	/* The area the drawing covers, from the border box. */
+	/* A drawing of no pixels, or one shown at none, is not made. */
 	if (width < 1 || height < 1)
 		return NULL;
 	(void)page_svg_shown_size(&width, &height);
 	if (width < 1 || height < 1)
 		return NULL;
+
+	/* The area the drawing covers, from the border box. */
 	found = paint_mask_area(box, &area);
 	if (!found)
 		return NULL;
@@ -4192,6 +4199,8 @@ images_svg_mask_draw(
 	place_in_box[3] = layout_to_px(area.height);
 	box_size[0] = layout_to_px(area.box_width);
 	box_size[1] = layout_to_px(area.box_height);
+
+	/* The zoom the content's lengths are scaled by (1 when the style has none). */
 	zoom = box->style->zoom_eff;
 	if (zoom <= 0.0f)
 		zoom = 1.0f;
@@ -4216,12 +4225,20 @@ images_svg_mask_draw(
 
 	/*
 	 * Its place before it is drawn: the stale record of this size, else one no list asks for, else a new one while the
-	 * drawings are few.  Without one nothing is drawn.
+	 * drawings this list asks for are few (those of the list before, which may still be shown, are kept and not counted).
+	 * Without one nothing is drawn.
 	 */
 	if (place == NULL)
 		place = images_variant_spare(page, image);
-	if (place == NULL && image->variant_count >= IMAGES_COVERS)
-		return NULL;
+	if (place == NULL) {
+		current = 0;
+		for (index = 0; index < image->variant_count; index++) {
+			if (image->variants[index]->used == page->images_variant_clock)
+				current++;
+		}
+		if (current >= IMAGES_COVERS || image->variant_count >= 2U * IMAGES_COVERS)
+			return NULL;
+	}
 
 	/* Drawn now (not put off: a list that shows it is being made). */
 	images_svg_paint(page, &page->text, image->svg_css, owner->style, &paint);
