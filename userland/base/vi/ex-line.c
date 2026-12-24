@@ -487,7 +487,11 @@ ex_read_line(
 
 	UNUSED_PARAMETER(editor);
 
-	/* Reads up to the newline. */
+	/*
+	 * Reads up to the newline.  The end of the input does not set errno, so
+	 * an old EINTR has to go first.
+	 */
+	errno = 0;
 #ifndef _WIN32
 	count = getline(&ex_line_storage, &ex_line_capacity, stdin);
 #else
