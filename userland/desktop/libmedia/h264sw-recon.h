@@ -129,7 +129,9 @@ int h264sw_recon_mb(struct h264sw_slice_ctx *ctx);
  * Everything h264sw_recon_mb does but writing the samples: the motion
  * (and ctx->decoded_4x4), intra4x4_mode and nonzero of the entry, the
  * checks of the frame and of the references, and the concealment count
- * (at most 1 added to ctx->concealed for the macroblock).  job is the
+ * (at most 1 added to ctx->concealed for the macroblock).  The motion is
+ * final then, and is copied into the frame's motion at the macroblock's
+ * address, for the direct prediction of later pictures.  job is the
  * record the macroblock was parsed into: it already holds the levels,
  * the bits of the blocks that have them and the I_PCM samples, and
  * receives the intra modes and the neighbours an intra prediction may
