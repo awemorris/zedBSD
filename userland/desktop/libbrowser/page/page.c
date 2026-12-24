@@ -201,6 +201,7 @@ static void page_pdf_wake(void *context);
 static int page_pdf_seen(void *context, const struct dom_element *frame);
 static void page_pdf_timed(uint64_t began);
 static void page_pdf_look(void *argument);
+static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
@@ -1009,6 +1010,51 @@ page_pdf_look(
 	page_pdf_found = wb_pdf_client_available();
 }
 
+/*
+ * Tells whether a local file is a PDF for the viewer: its name (a file: URL's before its query and fragment, when url
+ * is set) ends with .pdf in any case, and its first bytes are a PDF's.  Its type alone is read from its name.
+ */
+static int
+page_local_pdf(
+	const char *name,
+	int url,
+	const unsigned char *bytes,
+	size_t length)
+{
+	static const char suffix[] = ".pdf";
+	size_t end;
+	size_t index;
+	char character;
+	int differs;
+
+	/* Its first bytes. */
+	if (length < 5)
+		return 0;
+	differs = memcmp(bytes, "%PDF-", 5);
+	if (differs != 0)
+		return 0;
+
+	/* Where its name ends. */
+	if (url)
+		end = strcspn(name, "?#");
+	else
+		end = strlen(name);
+	if (end < sizeof(suffix) - 1)
+		return 0;
+
+	/* Its extension. */
+	for (index = 0; index < sizeof(suffix) - 1; index++) {
+		character = name[end - (sizeof(suffix) - 1) + index];
+		if (character >= 'A' && character <= 'Z')
+			character = (char)(character - 'A' + 'a');
+		if (character != suffix[index])
+			return 0;
+	}
+
+	/* Succeeded: both say it is a PDF. */
+	return 1;
+}
+
 /* A reader's answer waits: the page's embedder is rung (called from the reader's thread). */
 static void
 page_pdf_wake(
@@ -1694,6 +1740,7 @@ page_load_file(
 	struct net_timing timing;
 	struct page_document_choice choice;
 	const char *mime;
+	char *location;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -1732,10 +1779,20 @@ page_load_file(
 	/* What the file is as a document. */
 	mime = page_file_mime(path);
 	page_file_choose(mime, buffer.data, buffer.length, &choice);
+	if (choice.pdf)
+		choice.pdf = page_local_pdf(path, 0, buffer.data, buffer.length);
 	page_navigation_timing(page->window, page->base, 200, choice.type, strlen(choice.type), buffer.length, &timing, page->navigation_type);
 
-	/* Loads its bytes. */
-	error = page_load_chosen(page, buffer.data, buffer.length, &choice);
+	/* Loads its bytes: a PDF's viewer takes them (and sets the page's location anew, from a copy of it). */
+	if (choice.pdf) {
+		location = strdup(page->base);
+		error = ENOMEM;
+		if (location != NULL)
+			error = page_load_pdf(page, &buffer, location);
+		free(location);
+	} else {
+		error = page_load_chosen(page, buffer.data, buffer.length, &choice);
+	}
 	wb_buffer_release(&buffer);
 	if (error != 0)
 		return error;
@@ -1759,10 +1816,14 @@ page_load_location(
 	struct net_response response;
 	struct net_timing timing;
 	struct wb_buffer where;
+	struct wb_buffer body;
 	struct page_document_choice choice;
 	int local;
 	int blank;
 	int differs;
+	int file;
+	int nosniff;
+	int attachment;
 	int error;
 
 	/* An absolute path of the system's is a file's (a drive's path, C:\x, would parse as a URL). */
@@ -1821,22 +1882,47 @@ page_load_location(
 	page->no_store = response.no_store;
 	if (error == 0)
 		page_sandbox_add(page, page_policy_sandbox((const char *)response.headers.data, response.headers.length));
-	if (error == 0)
+
+	/*
+	 * What the document is, decided before the response's policies, which are not a PDF viewer's.  A file: URL with
+	 * a query or a fragment comes this way: its file is read by the rules of a path's.
+	 */
+	memset(&choice, 0, sizeof(choice));
+	file = 0;
+	if (error == 0) {
+		differs = strncmp(wb_buffer_string(&response.url), "file:", 5);
+		if (differs == 0)
+			file = 1;
+	}
+	if (error == 0 && file) {
+		page_file_choose(wb_buffer_string(&response.content_type), response.body.data, response.body.length, &choice);
+		if (choice.pdf)
+			choice.pdf = page_local_pdf(wb_buffer_string(&response.url), 1, response.body.data, response.body.length);
+	} else if (error == 0) {
+		nosniff = page_policy_nosniff((const char *)response.headers.data, response.headers.length);
+		page_document_choose(wb_buffer_string(&response.content_type), response.content_type.length, nosniff, response.body.data,
+		    response.body.length, &choice);
+		attachment = page_policy_attachment((const char *)response.headers.data, response.headers.length);
+		if (attachment)
+			choice.pdf = 0;
+	}
+	if (error == 0 && !choice.pdf)
 		error = page_policy_install(page->window, response.status, (const char *)response.headers.data, response.headers.length, page->base);
 	if (error == 0) {
 		page_navigation_timing(page->window, page->base, response.status, wb_buffer_string(&response.content_type), response.content_type.length,
 		    response.body.length, &timing, page->navigation_type);
 	}
-	if (error == 0) {
-		/* A file: URL with a query or a fragment comes this way: its file is read by the rules of a path's. */
-		differs = strncmp(wb_buffer_string(&response.url), "file:", 5);
-		if (differs == 0) {
-			page_file_choose(wb_buffer_string(&response.content_type), response.body.data, response.body.length, &choice);
-			error = page_load_chosen(page, response.body.data, response.body.length, &choice);
-		} else {
-			error = page_load_document(page, response.body.data, response.body.length,
-			    wb_buffer_string(&response.content_type), response.content_type.length);
-		}
+	if (error == 0 && choice.pdf) {
+		/* The viewer takes the body over without a copy. */
+		body = response.body;
+		wb_buffer_init(&response.body);
+		error = page_load_pdf(page, &body, wb_buffer_string(&where));
+		wb_buffer_release(&body);
+	} else if (error == 0 && file) {
+		error = page_load_chosen(page, response.body.data, response.body.length, &choice);
+	} else if (error == 0) {
+		error = page_load_document(page, response.body.data, response.body.length,
+		    wb_buffer_string(&response.content_type), response.content_type.length);
 	}
 	net_response_release(&response);
 	wb_buffer_release(&where);
