@@ -1776,6 +1776,8 @@ static const char *x64_check_addresses(const struct x64_form *form, const struct
 static unsigned x64_segment_prefix(unsigned segment);
 static int x64_is_port(const struct x64_asm_operand *operand);
 static unsigned x64_prefix_word(const char *word);
+static const char *x64_fold_word(const char *written, char *lowered, size_t size);
+static int x64_is_segment_prefix(unsigned prefix);
 static int x64_form_matches(const struct x64_form *form, const struct x64_asm_inst *inst);
 static unsigned x64_immediate_size(unsigned form_operand);
 static void x64_add_fixup(struct x64_encoded *out, unsigned offset, unsigned size, int pc_relative, uint32_t type, const struct as_expr *expr);
@@ -2108,7 +2110,7 @@ x64_parse_operand(
 	char name[16];
 	int status;
 	unsigned segment;
-	int different;
+	int matches;
 	int accepted;
 
 	/* Starts from an operand that is nothing yet, with the scale a memory operand has when none is written. */
@@ -2163,8 +2165,8 @@ x64_parse_operand(
 	for (segment = 0;
 	     x64_segment_names[segment] != NULL;
 	     segment++) {
-		different = strcmp(name, x64_segment_names[segment]);
-		if (different != 0)
+		matches = x64_names_equal_folded(name, x64_segment_names[segment]);
+		if (!matches)
 			continue;
 		accepted = as_lex_accept(lex, ':');
 		if (!accepted) {
@@ -2195,6 +2197,10 @@ x64_parse_operand(
  * A leading "lock", repeat prefix, "data16", "addr32", "rex64" or segment
  * register is a prefix word: the real mnemonic follows it.  Prefix words with
  * nothing after them are their bytes alone, which the next statement follows.
+ *
+ * The mnemonic and the prefix words are read in any case.  An upper case
+ * segment register is a prefix only in front of an instruction, and es and ss
+ * only in lower case, as GNU as refuses them otherwise.
  */
 static int
 x64_as_instruction(
@@ -2207,14 +2213,17 @@ x64_as_instruction(
 	struct as_fixup fixup;
 	struct as_token token;
 	char name[X64_MNEMONIC_SIZE];
+	char lowered[X64_MNEMONIC_SIZE];
 	const char *message;
 	const char *prefix_word;
+	const char *folded;
 	uint64_t start;
 	unsigned fixup_index;
 	int at_end;
 	int accepted;
 	int uses_got;
 	int status;
+	int upper_segment;
 	unsigned prefix;
 	unsigned written_count;
 	unsigned char written[X64_PREFIX_WORDS];
@@ -2232,7 +2241,16 @@ x64_as_instruction(
 	written_count = 0;
 	while (!inst.lock && inst.rep == 0) {
 		prefix_word = mnemonic;
-		prefix = x64_prefix_word(prefix_word);
+		folded = x64_fold_word(prefix_word, lowered, sizeof(lowered));
+		prefix = x64_prefix_word(folded);
+
+		/* An upper case segment register that is no prefix is left as an unknown mnemonic. */
+		upper_segment = x64_is_segment_prefix(prefix) && strcmp(folded, prefix_word) != 0;
+		if (upper_segment) {
+			at_end = as_lex_at_end(lex);
+			if (at_end || prefix == X64_PREFIX_SEGMENT_ES || prefix == X64_PREFIX_SEGMENT_SS)
+				prefix = 0;
+		}
 		if (prefix == 0)
 			break;
 		message = x64_note_prefix(&inst, prefix);
@@ -2263,8 +2281,8 @@ x64_as_instruction(
 		mnemonic = name;
 	}
 
-	/* The encoder is given the mnemonic as it is written. */
-	inst.mnemonic = mnemonic;
+	/* The encoder is given the mnemonic in lower case; the messages keep the written one. */
+	inst.mnemonic = x64_fold_word(mnemonic, lowered, sizeof(lowered));
 
 	/* Reads the operands, separated by commas. */
 	at_end = as_lex_at_end(lex);
@@ -3405,6 +3423,44 @@ x64_prefix_word(
 }
 
 /*
+ * Returns a mnemonic or prefix word in lower case, in lowered, as LLVM and
+ * GNU as read it in any case; one too long for lowered names nothing and is
+ * returned as written.
+ */
+static const char *
+x64_fold_word(
+	const char *written,
+	char *lowered,
+	size_t size)
+{
+	size_t length;
+	size_t index;
+
+	length = strlen(written);
+	if (length >= size)
+		return written;
+	for (index = 0; index <= length; index++) {
+		lowered[index] = written[index];
+		if (written[index] >= 'A' && written[index] <= 'Z')
+			lowered[index] = (char)(written[index] - 'A' + 'a');
+	}
+
+	/* Succeeded: the word in lower case. */
+	return lowered;
+}
+
+/*
+ * Tells whether a prefix byte is that of a segment register.
+ */
+static int
+x64_is_segment_prefix(
+	unsigned prefix)
+{
+	return prefix == X64_PREFIX_SEGMENT_ES || prefix == X64_PREFIX_SEGMENT_CS || prefix == X64_PREFIX_SEGMENT_SS ||
+	    prefix == X64_PREFIX_SEGMENT_DS || prefix == X64_PREFIX_SEGMENT_FS || prefix == X64_PREFIX_SEGMENT_GS;
+}
+
+/*
  * Tells whether a parsed operand fits a form's operand position.
  */
 static int
@@ -4532,7 +4588,7 @@ x64_error_message(
 }
 
 /*
- * Finds a register by name (written without the '%').
+ * Finds a register by name (written without the '%'), in any case, as LLVM and GNU as read it.
  */
 static const struct x64_register_name *
 x64_register_lookup(
@@ -4540,18 +4596,21 @@ x64_register_lookup(
 	size_t length)
 {
 	const struct x64_register_name *entry;
-	size_t entry_length;
-	int different;
+	char name[16];
+	int matches;
+
+	/* No register has a name this long. */
+	if (length >= sizeof(name))
+		return NULL;
+	memcpy(name, text, length);
+	name[length] = '\0';
 
 	/* Compares the whole name against each row. */
 	for (entry = x64_register_names;
 	     entry->name != NULL;
 	     entry++) {
-		entry_length = strlen(entry->name);
-		if (entry_length != length)
-			continue;
-		different = memcmp(entry->name, text, length);
-		if (different == 0)
+		matches = x64_names_equal_folded(name, entry->name);
+		if (matches)
 			return entry;
 	}
 
@@ -4669,13 +4728,13 @@ x64_parse_register(
 	const struct x64_register_name *entry;
 	struct as_token token;
 	size_t length;
-	int different;
+	int matches;
 	int accepted;
 	int status;
 
 	/* An x87 register is st or st(i). */
-	different = strcmp(name, "st");
-	if (different == 0) {
+	matches = x64_names_equal_folded(name, "st");
+	if (matches) {
 		operand->kind = X64_OPD_REG;
 		operand->size = X64_SIZE_X87;
 		operand->reg = CG_REG_NONE;

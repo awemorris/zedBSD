@@ -252,7 +252,7 @@ It does not begin with a digit or
 .BR $ .
 Names are case sensitive.
 Mnemonics, registers and directives are written in lower case, but for the
-words of arm64 that its section says may be written in upper case.
+words that the sections of arm64 and x86_64 say may be written otherwise.
 .PP
 A number is decimal, or hexadecimal with the prefix
 .B 0x
@@ -423,7 +423,7 @@ A target modifier may follow a name (for example
 on x86_64).
 .SS "x86_64"
 The syntax is the AT&T one: the source comes first and the destination last.
-Registers are written with a percent sign and in lower case
+Registers are written with a percent sign
 .RB ( %rax ,
 .BR %eax ,
 .BR %al ,
@@ -432,6 +432,16 @@ Registers are written with a percent sign and in lower case
 and an immediate with a dollar sign
 .RB ( $1 ,
 .BR $sym+8 ).
+In x86_64 and i386 code a register after the percent sign, a mnemonic and a
+prefix word are read in any case
+.RB ( "MOVL %EAX, %EBX" ).
+An upper case segment register is a prefix word only in front of an
+instruction, and
+.B es
+and
+.B ss
+are prefix words only in lower case, as GNU as refuses them otherwise.
+The names of symbols keep their case.
 .PP
 The mnemonic carries the operand size as a suffix
 .RB ( b ,

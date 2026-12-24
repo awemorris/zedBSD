@@ -1801,8 +1801,8 @@ static const char *const rejected_texts[] = {
 
 	/* A register the encoder does not use, or one that does not exist. */
 	"movq %rip, %rax", "movq %foo, %rax",
-	"movq %RAX, %rbx", "movq %xmm16, %xmm0", "movq %ymm16, %ymm0", "movw %ax, %cs", "movq %rax, %cs", "movw %ds, %es", "movw $1, %ds",
-	"movb %al, %ds", "movw %ax, %DS", "addw %ax, %ds",
+	"movq %xmm16, %xmm0", "movq %ymm16, %ymm0", "movw %ax, %cs", "movq %rax, %cs", "movw %ds, %es", "movw $1, %ds",
+	"movb %al, %ds", "addw %ax, %ds",
 
 	/* A memory operand that cannot be encoded. */
 	"movl (%rax,%ecx), %eax", "movl (%eax,%rcx), %eax", "movl (%eax,%esp), %eax", "movl (%eip,%ecx), %eax", "movl %eip, %eax",
@@ -3638,6 +3638,125 @@ test_enc_errors(void)
 	check_rejected("movq %eax, %rbx\nnop");
 }
 
+/*
+ * Checks the upper case spellings: the mnemonic, the prefix words and the
+ * registers are read in any case and give the bytes of the lower case ones.
+ */
+static void
+test_enc_upper_case(void)
+{
+	static const struct {
+		const char *upper;
+		const char *lower;
+	} pairs[] = {
+		{ "MOVL %EAX, %EBX", "movl %eax, %ebx" },
+		{ "MovL %eax, %eBx", "movl %eax, %ebx" },
+		{ "movq %RAX, %rbx", "movq %rax, %rbx" },
+		{ "movw %ax, %DS", "movw %ax, %ds" },
+		{ "REP; MOVSB", "rep; movsb" },
+		{ "LOCK; ADDL $1, (%RBX)", "lock; addl $1, (%rbx)" },
+		{ "LOCK", "lock" },
+		{ "REP", "rep" },
+		{ "DATA16 NOP", "data16 nop" },
+		{ "Data16 nop", "data16 nop" },
+		{ "ADDR32 NOP", "addr32 nop" },
+		{ "REX64 NOP", "rex64 nop" },
+		{ "FS MOVL (%RBX), %EAX", "fs movl (%rbx), %eax" },
+		{ "Gs movl (%rbx), %eax", "gs movl (%rbx), %eax" },
+		{ "CS MOVL (%RBX), %EAX", "cs movl (%rbx), %eax" },
+		{ "DS NOP", "ds nop" },
+		{ "MOVQ %FS:0, %RAX", "movq %fs:0, %rax" },
+		{ "movl %Gs:(%RBX), %eax", "movl %gs:(%rbx), %eax" },
+		{ "MOVW %DS, %AX", "movw %ds, %ax" },
+		{ "FADD %ST(1), %ST", "fadd %st(1), %st" },
+		{ "JMP *%RAX", "jmp *%rax" },
+		{ "CALL *8(%RBX,%RCX,4)", "call *8(%rbx,%rcx,4)" },
+		{ "LEAQ 8(%RIP), %RAX", "leaq 8(%rip), %rax" },
+		{ "MOVB %AH, %BL", "movb %ah, %bl" },
+		{ "MOVD %XMM0, %EAX", "movd %xmm0, %eax" },
+		{ "MOVQ %CR0, %RAX", "movq %cr0, %rax" },
+		{ "MOVQ %DR7, %RAX", "movq %dr7, %rax" },
+		{ "JNE 1f\n1:", "jne 1f\n1:" },
+		{ "SETNE %AL", "setne %al" },
+		{ "CMOVNE %EAX, %EBX", "cmovne %eax, %ebx" },
+		{ "INB %DX, %AL", "inb %dx, %al" },
+		{ "PUSHQ %R15", "pushq %r15" },
+		{ "MOVSLQ %EAX, %RBX", "movslq %eax, %rbx" },
+		{ "CQTO", "cqto" },
+		{ "STOSB", "stosb" },
+		{ "NOPW 0(%RAX,%RAX,1)", "nopw 0(%rax,%rax,1)" },
+		{ "ENDBR64", "endbr64" },
+		{ "SYSCALL", "syscall" },
+		{ "RET", "ret" }
+	};
+	static const struct x64_vector gnu_only[] = {
+		/* LLVM refuses an upper case mnemonic after a repeat or lock prefix, so these are compared with GNU as alone. */
+		{ "REP MOVSB", "F3 A4", "REP then MOVSB = A4" },
+		{ "Rep Movsb", "F3 A4", "REP then MOVSB = A4" },
+		{ "REP STOSQ", "F3 48 AB", "REP then REX.W STOSQ = AB" },
+		{ "REPNE SCASB", "F2 AE", "REPNE then SCASB = AE" },
+		{ "LOCK ADDL $1, (%RBX)", "F0 83 03 01", "LOCK then ADD r/m32,imm8 = 83 /0 ib, rm=rbx: ModRM 00 000 011" }
+	};
+	static const char *const rejected[] = {
+		/* GNU as refuses es and ss as prefix words; a segment register alone is a prefix in lower case only. */
+		"ES MOVL (%RBX), %EAX", "SS MOVL (%RBX), %EAX", "ES NOP", "SS NOP", "ES", "SS", "CS", "DS", "FS", "GS", "MOVSXD %EAX, %RBX"
+	};
+	static const struct x64_vector set_named = {
+		".set rax, 5\n\tmovq %RAX, %rbx", "48 89 C3", "MOV r/m64,r64 = REX.W 89 /r; reg=rax rm=rbx: ModRM 11 000 011"
+	};
+	struct zc_obj upper;
+	struct zc_obj lower;
+	struct zc_diag upper_diag;
+	struct zc_diag lower_diag;
+	const struct zc_obj_section *upper_text;
+	const struct zc_obj_section *lower_text;
+	unsigned index;
+	int upper_status;
+	int lower_status;
+	int different;
+
+	for (index = 0;
+	     index < ZC_COUNTOF(pairs);
+	     index++) {
+		/* Both spellings assemble. */
+		upper_status = assemble_text(pairs[index].upper, &upper, &upper_diag);
+		lower_status = assemble_text(pairs[index].lower, &lower, &lower_diag);
+		check_count++;
+		if (upper_status != 0 || lower_status != 0 || upper_diag.error_count != 0 || lower_diag.error_count != 0) {
+			sprintf(check_message, "[%s] or [%s] did not assemble", pairs[index].upper, pairs[index].lower);
+			check_fail(__FILE__, __LINE__, check_message);
+			zc_obj_free(&upper);
+			zc_obj_free(&lower);
+			continue;
+		}
+
+		/* The bytes are the same. */
+		upper_text = text_section(&upper);
+		lower_text = text_section(&lower);
+		different = upper_text->data.length != lower_text->data.length;
+		if (!different)
+			different = memcmp(upper_text->data.data, lower_text->data.data, lower_text->data.length) != 0;
+		check_count++;
+		if (different) {
+			sprintf(check_message, "[%s] is not the bytes of [%s]", pairs[index].upper, pairs[index].lower);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		zc_obj_free(&upper);
+		zc_obj_free(&lower);
+	}
+
+	/* The prefixed ones that only GNU as reads. */
+	for (index = 0; index < ZC_COUNTOF(gnu_only); index++)
+		check_vector(&gnu_only[index]);
+
+	/* The upper case words neither assembler takes, or only one does. */
+	for (index = 0; index < ZC_COUNTOF(rejected); index++)
+		check_rejected(rejected[index]);
+
+	/* A register stays the register when .set has defined its name. */
+	check_vector(&set_named);
+}
+
 /* Checks that every mnemonic of the encoder has at least one vector. */
 static void
 test_enc_every_mnemonic_has_vector(void)
@@ -3699,6 +3818,7 @@ main(void)
 	test_enc_handwritten();
 	test_enc_system();
 	test_enc_errors();
+	test_enc_upper_case();
 	test_enc_every_mnemonic_has_vector();
 
 	/* Prints the summary line the test runner reads. */
