@@ -5191,6 +5191,7 @@ compose_record(
 
 		/* The admin action's dialog over everything drawn, the candidates included (admin-ask.c). */
 		kwl_admin_ask_draw(server, command);
+		kwl_key_ask_draw(server, command);
 	}
 
 	/* Captures scene pixels before the cursor can contaminate the reusable background. */
@@ -5579,8 +5580,8 @@ kwl_compose_cursor_source(
 	int showing;
 	int chosen;
 
-	/* A drag's icon and marks are composed with the cursor, but not while the admin dialog shows (admin-ask.c). */
-	showing = kwl_admin_ask_showing();
+	/* A drag's icon and marks are composed with the cursor, but not while a system dialog shows (system-dialog.c). */
+	showing = kwl_system_dialog_showing();
 	if (!showing && server->dnd_active) {
 		*image = NULL;
 		*hotspot_x = 0;
@@ -5615,8 +5616,8 @@ kwl_compose_cursor_box(
 	/* Nothing yet. */
 	memset(box, 0, sizeof(*box));
 
-	/* The drag's icon, or the glass look's badge; the admin dialog shows neither. */
-	showing = kwl_admin_ask_showing();
+	/* The drag's icon, or the glass look's badge; a system dialog shows neither. */
+	showing = kwl_system_dialog_showing();
 	if (!showing && server->dnd_active) {
 		surface = server->dnd_icon;
 		image = NULL;

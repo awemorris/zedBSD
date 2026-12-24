@@ -1551,6 +1551,11 @@ and
 A name that is one of these followed by a dot and more takes the same
 flags.
 Any other name gets no flags and a warning.
+A section that holds an instruction, and
+.B .text
+in any case, is aligned for the instructions of the target even without a
+directive: 4 bytes for arm64 and the PowerPC targets, 2 for riscv64 and
+m68k, and 1 for i386 and x86_64.
 .B .pushsection
 also saves the section left, up to 16 levels deep.
 .TP

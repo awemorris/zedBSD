@@ -67,6 +67,14 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-build.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-ops.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-flow.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-dump.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-verify.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-walk.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-mode.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-element.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-number.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
@@ -311,6 +319,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/style.c \
 	$(LIBBROWSER_DIR)/image/decode.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-surface.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-mask.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-glyph.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-draw.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-image.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-text.c \
