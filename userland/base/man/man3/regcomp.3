@@ -50,9 +50,25 @@ as 0.
 .TP
 .B REG_MINIMAL
 Repetitions match as few characters as they can rather than as many.
-Without a back-reference the match is still the leftmost one.
-An expression that contains a back-reference finds the longest match all
-the same, and may start elsewhere.
+It applies to extended regular expressions only.
+.PP
+In an extended regular expression, a
+.B ?
+after a repetition
+.RB ( *? ", " +? ", " ?? " or " {m,n}? )
+makes that repetition minimal.
+With
+.B REG_MINIMAL
+every repetition is minimal and the added
+.B ?
+makes it take as many characters as it can again.
+The match still starts as far left as it can, but a minimal repetition is as
+short as the rest of the expression allows, so the match can end before the
+longest one:
+.B a+?
+matches only the first character of "aaa", and
+.B a+?b
+matches all of "aaab".
 .PP
 .B regexec
 matches the NUL-terminated
@@ -80,10 +96,11 @@ or a negated bracket expression; the rest of the string is still searched.
 A pattern that contains such a byte is invalid.
 To match text byte by byte, use the C locale.
 .PP
-The whole match is the leftmost one, and the longest of those that start
-there.
+The whole match is the leftmost one, and, without minimal repetitions, the
+longest of those that start there.
 Within it the subpatterns are matched from left to right, each as long as
-the ones before it allow.
+the ones before it allow, or as short where a repetition is minimal; of
+branches that reach the same length the first one is used.
 A subexpression that is repeated is reported as its last repetition matched
 it; what is inside it and took no part in that repetition is \-1, even if an
 earlier repetition matched it.
@@ -93,12 +110,14 @@ minimum count, or if the repeated expression matched nothing else: with
 .B (a*)*
 reports (0,1) for subexpression 1 in "a", and (0,0) in "b".
 .PP
-Where a part can match the empty string in several ways, only the first
-whose anchors hold is used, so a group that only a later way sets takes
-no part: with
-.B REG_EXTENDED
-.B (|(.*))\e2
-does not match "a".
+A back-reference matches the same characters as its subexpression did,
+without regard to case with
+.BR REG_ICASE .
+It does not match when its subexpression took no part, and an inner
+subexpression that did not match within the last match of the subexpression
+around it took no part:
+.B \e(a\e(b\e)*\e)*\e2
+does not match "abab".
 .PP
 .I eflags
 is the bitwise OR of:
@@ -128,8 +147,7 @@ is searched.
 The positions stored are relative to the beginning of
 .IR string .
 The range must lie within
-.IR string ,
-and a NUL byte inside the range ends it.
+.IR string .
 With
 .BR REG_NOTBOL ,
 the character before
@@ -140,21 +158,17 @@ With
 as well,
 .B ^
 matches at the start of the range when that character is a newline.
+.B REG_STARTEND
+is an extension; a NUL byte inside the range is an ordinary character there.
 .PP
-An expression that contains a back-reference is matched by a backtracking
-matcher; otherwise a parallel matcher is used.
-The backtracking matcher compares only the first and the last repetition of
-a repeated subexpression, so that when there are three or more the
-subexpressions can be reported at other positions than the rules above give.
-A back-reference matches the last string that its subexpression matched, also
-when a later repetition around the subexpression left it out and it is
-reported as \-1.
-It matches nothing when its subexpression took no part in the match so far.
-Trying every way such an expression can match can take a time that grows
-exponentially with the length of the string.
-The matcher drops a way that cannot do better than one it has already
-searched, but a long string or a large expression can still take very long,
-and the memory the search needs can grow with the length of the string.
+Without a back-reference, the whole match is found by running all the states
+of the expression over the string at once, and the subexpressions are then
+worked out inside the match, so the time grows polynomially with the length
+of the string.
+With a back-reference the ways of the expression are searched and the places
+already tried are remembered; this can take a very long time for some
+expressions and strings, and the memory needed grows with the length of the
+string.
 .PP
 .B regerror
 converts an error code returned by
@@ -171,7 +185,7 @@ truncated if needed.
 is not used.
 If
 .I errcode
-is not a known code, the message is "Unknown error".
+is not a known code, the message is "Unlisted error code".
 The message does not depend on the locale.
 .PP
 .B regfree
@@ -180,8 +194,9 @@ frees the memory that
 allocated for
 .IR preg .
 It does nothing if the expression was not compiled.
+After a failed
 .B regcomp
-calls it itself when it fails.
+there is nothing to free.
 .SH RETURN VALUE
 .B regcomp
 returns 0 on success.
@@ -207,8 +222,9 @@ On failure it returns one of these codes and frees what it allocated:
 .B REG_ERANGE
 (invalid range in brackets),
 .B REG_ESPACE
-(out of memory, the parse stack grew beyond its limit, or the expression
-needs more states or transitions than can be counted),
+(out of memory, subexpressions and repetitions nested more than 255 deep,
+an expression that is too large once its bounded repetitions are written
+out, or a bracket expression with more than 64 collating elements),
 .B REG_BADRPT
 (invalid repetition).
 .PP
@@ -218,6 +234,11 @@ returns 0 if there is a match,
 if there is none, and
 .B REG_ESPACE
 if memory could not be allocated.
+It returns
+.B REG_BADPAT
+if
+.I preg
+holds no compiled expression.
 With
 .BR REG_STARTEND ,
 .B REG_NOMATCH
@@ -243,12 +264,19 @@ None of these functions sets
 .IR errno ;
 errors are reported by the return value.
 .SH STANDARDS
-POSIX.1-2008.
+POSIX.1-2024, which added
 .B REG_MINIMAL
-and
+and the minimal repetitions.
 .B REG_STARTEND
-are POSIX.1-2024.
+is an extension.
 .SH NOTES
+An extremely deeply nested expression takes about half a megabyte of stack
+in
+.B regcomp
+and
+.BR regexec ,
+so a thread with a very small stack cannot use it.
+.PP
 The BSD extension flags such as
 .B REG_LITERAL
 and
