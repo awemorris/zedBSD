@@ -276,7 +276,7 @@ vp8_decode_rows(
 					&residue);
 			}
 
-			/* A token partition read past its end fails the frame (as libwebp fails it). */
+			/* A token partition read past its end fails the frame. */
 			ended = webpc_bool_ended(tokens);
 			if (ended)
 				return ENOBUFS;

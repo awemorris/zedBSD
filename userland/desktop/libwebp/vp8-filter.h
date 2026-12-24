@@ -6,11 +6,10 @@
  */
 
 /*
- * The loop filter of the lossy format (RFC 6386 section 15, and its
- * reference decoder's dixie_loopfilter.c, 20.6, which is correct where
- * the narrative differs): the control parameters of a macroblock, the
- * simple and the normal filters of one edge, and the four steps of one
- * macroblock.
+ * The loop filter of the lossy format (RFC 6386 sections 15 and 20.6;
+ * section 1 says which holds where they differ): the control parameters of
+ * a macroblock, the simple and the normal filters of one edge, and the four
+ * steps of one macroblock.
  */
 
 #ifndef LIBWEBP_VP8_FILTER_H
@@ -39,8 +38,8 @@ struct webpc_vp8_filter_params {
  * Works out a key-frame macroblock's controls (20.6): the level starts as
  * the header's, is replaced by (absolute) or added to (delta) the
  * segment's filter_level when segmentation is enabled, and is clamped to
- * 0..63 (a clamp libwebp does not make; cwebp's files, with absolute
- * segment values and no deltas, decode alike); when deltas_enabled, ref_delta[0] (intra frame) is added, and
+ * 0..63 (before the deltas, as well as after them); when deltas_enabled,
+ * ref_delta[0] (intra frame) is added, and
  * mode_delta[0] too for a B_PRED macroblock (b_pred 1), and it is clamped
  * to 0..63 again.  interior is the level shifted right by 2 (sharpness
  * above 4) or 1 (sharpness 1..4), at most 9 - sharpness, and at least 1;

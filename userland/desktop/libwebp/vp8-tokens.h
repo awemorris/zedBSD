@@ -45,7 +45,7 @@
  * A macroblock's dequantized coefficients: coeffs[block][position] in
  * raster order within the 4x4 block (positions de-zig-zagged), each
  * already multiplied by its factor and wrapped to 16 bits (webpc_wrap16,
- * as the reference decoder stores it).  Y blocks of a macroblock with Y2
+ * the width of a coefficient).  Y blocks of a macroblock with Y2
  * have position 0 zero here (the WHT fills it later).  coded has bit b
  * set for each block b whose token sequence was more than an immediate
  * EOB (its context value), and bit 31 set when any block's was (the
@@ -81,7 +81,7 @@ struct webpc_vp8_residue {
  * sequence ended at a later position than its first (at least one token
  * was not the immediate EOB, zeros included), else 0 (20.16: t = (c !=
  * first)).  RFC 6386 13.3's pseudocode differs here and in its plane
- * numbers; 20.16 is correct.
+ * numbers; this module follows 20.16.
  *
  * Fills residue (all coefficients, coded); reading past the end shows in
  * webpc_bool_ended, which the caller checks.

@@ -35,11 +35,9 @@
  * deltas); quantizer and filter_level the per-segment values (0 when not
  * sent); tree_probs the segment id probabilities (255 when not sent).
  *
- * A key frame starts from the reference decoder's state (RFC 6386 20.4):
- * absolute 0 (deltas) and every value 0, so a frame with segmentation
- * enabled but update_data 0 decodes every segment with the frame's own
- * quantizer and filter level.  (libwebp starts from absolute 1 instead,
- * which gives quantizer index 0 there; no encoder writes such a frame.)
+ * A key frame starts with absolute 0 (deltas) and every value 0 (RFC 6386
+ * 20.4), so a frame with segmentation enabled but update_data 0 decodes
+ * every segment with the frame's own quantizer and filter level.
  */
 struct webpc_vp8_segmentation {
 	int enabled;
@@ -155,9 +153,8 @@ int webpc_vp8_read_tag(const uint8_t *data, size_t size, struct webpc_vp8_header
  *
  * The token partitions (9.5) follow the first: (count - 1) sizes of 3
  * bytes little-endian (ENOBUFS when they do not fit), then the
- * partitions.  A size larger than what is left is cut to what is left
- * (as libwebp does); the last partition takes the rest and must not be
- * empty (ENOBUFS).
+ * partitions.  A size larger than what is left is cut to what is left;
+ * the last partition takes the rest and must not be empty (ENOBUFS).
  *
  * The dequantization factors (14.1, 20.4 dequant_init) are built with
  * webpc_vp8_dequant_build for each segment, from base_q, or from the

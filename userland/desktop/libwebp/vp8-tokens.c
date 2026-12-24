@@ -181,8 +181,8 @@ tokens_read_extra(
 }
 
 /*
- * Multiplies a coefficient by its factor and wraps it to the 16 bits the
- * reference decoder stores (RFC 6386 14.1).
+ * Multiplies a coefficient by its factor and wraps it to the 16 bits a
+ * coefficient is held in (RFC 6386 14.1).
  */
 static int16_t
 tokens_dequantize(

@@ -87,11 +87,11 @@ void webpc_prefix_pool_release(struct webpc_prefix_pool *pool);
  * symbol absent from the code) and appends its tables to pool.
  *
  * The codes are assigned as RFC 1951 3.2.2 assigns them (the format
- * names the code canonical and libwebp's encoder writes it so; RFC 9649
- * does not spell the assignment out): shorter codes before longer ones,
- * and within a length in the order of the symbols.  The first bit of a
- * code read from the stream (webpc_lbits_read(reader, 1)) is its most
- * significant bit.
+ * names the code canonical; RFC 9649 does not spell the assignment out,
+ * and the files in use are written with this one): shorter codes before
+ * longer ones, and within a length in the order of the symbols.  The first
+ * bit of a code read from the stream (webpc_lbits_read(reader, 1)) is its
+ * most significant bit.
  *
  * The code must be complete (the sum of 2^-length over the present
  * symbols is exactly 1), or have exactly one present symbol, of any length

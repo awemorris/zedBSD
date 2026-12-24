@@ -305,7 +305,7 @@ header_read_optional_signed(
 
 /*
  * Reads segmentation_enabled and update_segmentation() (RFC 6386 9.3,
- * 19.2); the values start from the reference decoder's key frame state.
+ * 19.2); the values start as a key frame's do (vp8-header.h).
  */
 static void
 header_read_segmentation(

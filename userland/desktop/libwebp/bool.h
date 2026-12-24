@@ -89,8 +89,7 @@ int webpc_bool_tree(struct webpc_bool *decoder, const int8_t *tree, const uint8_
  * literal) is decoded while the 8 bits of the window compared with the
  * split reach past the last byte, that is, when the decoding starts with
  * shifts + 8 > 8 * size.  A valid partition never does this (its encoder writes
- * enough bytes); libwebp's decoder fails such a frame, and the lossy
- * decoder here fails it with ENOBUFS.
+ * enough bytes); the lossy decoder fails such a frame with ENOBUFS.
  */
 int webpc_bool_ended(const struct webpc_bool *decoder);
 

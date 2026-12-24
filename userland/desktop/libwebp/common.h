@@ -54,8 +54,8 @@
  * those of RFC 9649 (WebP Image Format, November 2024) for the container,
  * the lossless format and the alpha chunk, and of RFC 6386 (VP8 Data
  * Format and Decoding Guide, November 2011) for the lossy format.  Where
- * RFC 6386's narrative and its reference decoder (its section 20) differ,
- * the reference decoder is correct (RFC 6386 section 1).
+ * RFC 6386's narrative and its program listings differ, its section 1 says
+ * which of them holds.
  */
 
 /*
@@ -113,9 +113,9 @@ int webpc_clamp255(int value);
 int32_t webpc_asr(int32_t value, unsigned shift);
 
 /*
- * Wraps value to the 16-bit two's complement range -32768..32767, as RFC
- * 6386's reference decoder stores a coefficient in a short: the result is
- * value plus or minus a multiple of 65536.
+ * Wraps value to the 16-bit two's complement range -32768..32767, the width
+ * a coefficient of the lossy format is held in: the result is value plus or
+ * minus a multiple of 65536.
  */
 int32_t webpc_wrap16(int32_t value);
 

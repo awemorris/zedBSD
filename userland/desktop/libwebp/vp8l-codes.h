@@ -58,7 +58,7 @@ struct webpc_vp8l_group {
  *   - simple (3.7.2.1.1): one or two symbols of length 1; the first is
  *     read with 1 or 8 bits as is_first_8bits says, the second with 8.  A
  *     symbol not below alphabet_size is left out of the code (RFC 9649
- *     does not say; libwebp reads it so); no symbol left is EINVAL.  Two
+ *     does not say what such a symbol means); no symbol left is EINVAL.  Two
  *     equal symbols make a code of that one symbol.
  *   - normal (3.7.2.1.2): num_code_lengths (4 + 4 bits) lengths of 3 bits
  *     in kCodeLengthCodeOrder (17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9,
@@ -70,7 +70,7 @@ struct webpc_vp8l_group {
  *     lengths from symbol 0 up, until alphabet_size lengths are filled or
  *     max_symbol code length symbols have been read: max_symbol counts the
  *     symbols read from the code length code (a repeat counts once,
- *     however many lengths it fills), as libwebp's encoder writes it; RFC
+ *     however many lengths it fills), as the files in use are written; RFC
  *     9649's "read up to max_symbol code lengths" is read this way.  0..15
  *     is a length (a non-zero one becomes the length 16 repeats); 16
  *     repeats the last non-zero length (8 when none was read yet) 3 + (2

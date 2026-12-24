@@ -134,7 +134,7 @@ webpc_vp8_idct_add(
 
 	/*
 	 * First pass, down each column of the input.  The results are wrapped
-	 * to 16 bits as the reference stores them in shorts.
+	 * to 16 bits, the width of the format's coefficients.
 	 */
 	for (column = 0; column < 4; column++) {
 		/* The column's four coefficients, top to bottom. */

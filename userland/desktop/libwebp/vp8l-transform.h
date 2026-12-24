@@ -42,8 +42,7 @@ unsigned webpc_vp8l_subsample(unsigned size, unsigned bits);
  * webpc_vp8l_subsample(width, size_bits) pixels a row, size_bits 2..9;
  * the mode of pixel (x, y) is the green of modes[(y >> size_bits) *
  * modes_width + (x >> size_bits)] taken modulo 16, and the modes 14 and 15
- * (which RFC 9649 does not define) predict as mode 0 does, as libwebp
- * reads them.
+ * (which RFC 9649 does not define) predict as mode 0 does.
  *
  * The predictions are Table 2's, per channel, with Average2 the floor of
  * the mean, Select as the RFC writes it (L when pL < pT, else T), and
