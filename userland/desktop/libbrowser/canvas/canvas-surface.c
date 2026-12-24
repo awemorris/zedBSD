@@ -30,6 +30,7 @@ static void canvas_spare_listed(struct canvas_surface *surface);
 static void canvas_grow(int *rect, int left, int top, int right, int bottom);
 static void canvas_spares_release(struct canvas_spares *spares);
 static void canvas_spare_drop(struct canvas_surface *surface);
+static void canvas_output_bitmap(struct canvas_surface *surface);
 
 /*
  * Puts a drawing state back to what a new canvas has: no transform and no
@@ -148,8 +149,9 @@ canvas_clip_release(
 
 /*
  * Makes a filter of its functions (count of them, which may be none) and
- * of the text the page wrote, both copied, held once by the caller.
- * Returns NULL when memory is short.
+ * of the text the page wrote, both copied, held once by the caller.  A
+ * drop-shadow's color is the actual color: the caller resolves currentcolor
+ * before passing the functions.  Returns NULL when memory is short.
  */
 struct canvas_filter *
 canvas_filter_create(
@@ -220,6 +222,32 @@ canvas_filter_release(
 	free(filter->functions);
 	free(filter->text);
 	free(filter);
+}
+
+/*
+ * Tells whether a state puts a drawing on the canvas as it is: source-over,
+ * with no shadow to be seen (a shadow of a color that is not transparent,
+ * blurred or moved) and no filter.
+ */
+int
+canvas_state_is_plain(
+	const struct canvas_state *state)
+{
+	/* A compositing other than the one a canvas starts with. */
+	if (state->composite != CANVAS_COMPOSITE_SOURCE_OVER)
+		return 0;
+
+	/* A shadow that shows: its color has alpha, and it is blurred or moved. */
+	if ((state->shadow_color >> 24) != 0U &&
+	    (state->shadow_blur != 0.0f || state->shadow_x != 0.0f || state->shadow_y != 0.0f))
+		return 0;
+
+	/* A filter with a function. */
+	if (state->filter != NULL && state->filter->count != 0)
+		return 0;
+
+	/* Succeeded: the drawing is put on as it is. */
+	return 1;
 }
 
 /*
@@ -401,6 +429,7 @@ canvas_touch(
 		error = canvas_make_pixels(surface);
 		if (error != 0)
 			return ENOENT;
+		canvas_output_bitmap(surface);
 		*note = CANVAS_NOTE_LAYOUT;
 		return 0;
 	}
@@ -412,8 +441,23 @@ canvas_touch(
 
 	/* A new serial: the pixels are another picture to a GPU. */
 	img_bitmap_renew(&surface->bitmap);
+	canvas_output_bitmap(surface);
 	*note = CANVAS_NOTE_PAINT;
 	return 0;
+}
+
+/* Points the drawing's output at the whole of the bitmap, whose pixels are the canvas's own. */
+static void
+canvas_output_bitmap(
+	struct canvas_surface *surface)
+{
+	/* The bitmap's pixels, from its top left. */
+	surface->out.pixels = surface->bitmap.pixels;
+	surface->out.stride = surface->bitmap.width;
+	surface->out.left = 0;
+	surface->out.top = 0;
+	surface->out.right = surface->bitmap.width;
+	surface->out.bottom = surface->bitmap.height;
 }
 
 /*
@@ -610,12 +654,18 @@ canvas_spares_create(
 	struct canvas_spares **spares)
 {
 	struct canvas_spares *made;
+	int error;
 
-	/* An empty list. */
+	/* An empty list, with an empty cache of glyphs. */
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
 	made->holds = 1;
+	error = canvas_glyphs_create(&made->glyphs);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
 
 	/* Succeeded: the page holds the list. */
 	*spares = made;
@@ -638,6 +688,9 @@ canvas_spares_close(
 	while (spares->first != NULL)
 		canvas_spare_drop(spares->first);
 	spares->closed = 1;
+
+	/* The glyphs the page's canvases drew go too (one that outlives the page draws them anew). */
+	canvas_glyphs_clear(spares->glyphs);
 
 	/* The page's hold. */
 	canvas_spares_release(spares);
@@ -669,8 +722,10 @@ canvas_spares_release(
 
 	/* The last hold's end is the list's. */
 	spares->holds--;
-	if (spares->holds == 0)
+	if (spares->holds == 0) {
+		canvas_glyphs_close(spares->glyphs);
 		free(spares);
+	}
 }
 
 /*

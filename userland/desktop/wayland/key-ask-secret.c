@@ -58,7 +58,10 @@ kwl_key_secret_open(
 		return error;
 	}
 
-	/* Kept in memory, so that the PIN is never written to swap. */
+	/*
+	 * Kept in memory, so that the PIN is not written to swap.  Refused, as at the limit of locked memory, the field
+	 * is used all the same: a sign-in that cannot be done costs more, and the PIN is zeroed right after its use.
+	 */
 	status = mlock(page, (size_t)size);
 	if (status != 0)
 		printf("KWL KEYASK mlock error=%d\n", errno);

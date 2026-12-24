@@ -1018,7 +1018,8 @@ page_compose_context(
  * cursor (none when begin is negative or not before the cursor).  Line
  * breaks are dropped and the value does not change; the page hears of the
  * composition (compositionstart, compositionupdate, and compositionend when
- * it ends so).
+ * it ends so).  An editing host takes the text into its document instead
+ * (editing.c).
  */
 int
 page_compose(
@@ -1038,7 +1039,7 @@ page_compose(
 	/* A control an input method composes in shows it; without one an editing host may hear of it (editing.c). */
 	element = page_compose_element(page);
 	if (element == NULL) {
-		error = page_editing_compose(page, text);
+		error = page_editing_compose(page, text, begin, cursor);
 		if (error != 0)
 			return error;
 		return 0;
@@ -1083,11 +1084,13 @@ page_commit_text(
 	/* A control that takes an input method's text takes it; without one an editing host may hear of it. */
 	element = page_text_element(page);
 	if (element == NULL) {
-		/* Nothing is deleted around a host's caret; no text and nothing to delete ends the composing. */
-		if (text[0] != '\0')
+		/* The deletion around a host's caret, then the text; no text and nothing to delete ends the composing. */
+		if (before != 0U || after != 0U)
+			error = page_editing_delete(page, before, after);
+		if (error == 0 && text[0] != '\0')
 			error = page_editing_commit(page, text);
-		else if (before == 0U && after == 0U)
-			error = page_editing_compose(page, "");
+		else if (error == 0 && before == 0U && after == 0U)
+			error = page_editing_compose(page, "", -1, -1);
 		if (error != 0)
 			return error;
 		return 0;

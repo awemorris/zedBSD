@@ -7,7 +7,7 @@
   // What clipboard.js asks of the selection of a document: the node its focus is in (or null), its text, and to select everything.
   // editing.js asks it too for the selection's ends, puts the caret where an edit left it and moves it for the keys.
   var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, all: function () { }, rendered: null, modify: null,
-                    points: function () { return null; }, put: function () { }, move: function () { } };
+                    points: function () { return null; }, put: function () { }, span: function () { }, move: function () { } };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function') (function () {
     var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype, SAFE_RANGE = g.Range;
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
@@ -258,6 +258,8 @@
       return r ? [START_NODE(r), START_OFFSET(r), END_NODE(r), END_OFFSET(r)] : null;
     };
     SELECTION.put = function (doc, node, off) { var s = selectionOf(doc); if (s) REFLECT_APPLY(collapse, s, [node, off]); };
+    var BASE_AND_EXTENT = Selection.prototype.setBaseAndExtent;
+    SELECTION.span = function (doc, an, ao, fn, fo) { var s = selectionOf(doc); if (s) REFLECT_APPLY(BASE_AND_EXTENT, s, [an, ao, fn, fo]); };
     SELECTION.move = function (doc, alter, direction, granularity) {
       var s = selectionOf(doc);
       if (s) REFLECT_APPLY(MODIFY, s, [alter, direction, granularity]);

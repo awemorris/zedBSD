@@ -529,6 +529,10 @@ load_simple(
 	/* The number of contours. */
 	contours = truetype_u16(glyf);
 
+	/* A glyph of no contours draws nothing, and has no end points to read. */
+	if (contours == 0U)
+		return 0;
+
 	/* Refuses a glyph with more contours than an outline holds. */
 	if (contours > TRUETYPE_CONTOURS_MAX)
 		return ENOTSUP;
