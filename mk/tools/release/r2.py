@@ -292,6 +292,23 @@ def cmd_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_old_tags(args: argparse.Namespace) -> int:
+    """Print the tags of the old releases in the list that `gh release list --json` gives on the standard input.
+
+    A nightly that was made an official release keeps its tag and is no longer a prerelease: it stays.
+    """
+    releases = []
+    for release in json.load(sys.stdin):
+        if tag_kind(release["tagName"]) == "nightly" and not release["isPrerelease"]:
+            continue
+        releases.append({"tag_name": release["tagName"], "published_at": release["publishedAt"]})
+    kept = [release["tag_name"] for release in newest_releases(releases)]
+    for release in releases:
+        if release["tag_name"] not in kept:
+            print(release["tag_name"])
+    return 0
+
+
 def cmd_publish_release(args: argparse.Namespace) -> int:
     client = build_client(args)
     assets = []
@@ -345,6 +362,9 @@ def main() -> int:
     p_prune = sub.add_parser("prune", help="Delete the old nightlies and UAT releases")
     p_prune.add_argument("--dry-run", action="store_true", help="Only print what would be deleted")
     p_prune.set_defaults(func=cmd_prune)
+
+    p_old = sub.add_parser("old-tags", help="Print the old nightly and UAT tags of a GitHub release list (JSON on stdin)")
+    p_old.set_defaults(func=cmd_old_tags)
 
     args = parser.parse_args()
     return args.func(args)
