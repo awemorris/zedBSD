@@ -302,7 +302,8 @@ is empty or too long.
 was given for an object that is not loaded.
 .TP
 .I "shared object not found"
-The file could not be opened.
+The file could not be opened, or a name without a slash was found in none of
+the places searched.
 .TP
 .I "invalid shared object"
 The file is not an acceptable ELF object.
@@ -330,9 +331,6 @@ When an object, or one it needs, cannot be mapped or bound, the text is that of
 the first step that failed; it may name the file, the symbol and the object that
 needed it, and is cut at 191 bytes.
 Among these texts are:
-.TP
-.I "cannot open shared object"
-A name without a slash was found in none of the places searched.
 .TP
 .BI "cannot open dependency \(dq" name "\(dq needed by \(dq" path \(dq
 An object named by another one was not found.

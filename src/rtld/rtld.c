@@ -8125,7 +8125,7 @@ release_object(
 	}
 
 	/*
-	 * Every removed object counts, with TLS or without (WS140 U5), but one
+	 * Every removed object counts, with TLS or without, but one
 	 * of a load that failed was never counted as added.
 	 */
 	if (!object->loading)
