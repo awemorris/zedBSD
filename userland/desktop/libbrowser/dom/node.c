@@ -1629,7 +1629,7 @@ node_trace(
 	/* Marks the script's object for the node and its listeners. */
 	node = (struct dom_node *)cell;
 	if (node->wrapper != NULL)
-		vm_heap_mark(heap, &node->wrapper->cell);
+		VM_HEAP_TRACE_FIELD(heap, node->wrapper);
 	vm_heap_visit(heap, &node->listeners);
 
 	/* Registered mutation observers live and die with the node they watch. */
@@ -1754,7 +1754,7 @@ element_trace(
 	if (element->inline_style_source != NULL)
 		vm_heap_mark(heap, &element->inline_style_source->cell);
 	if (element->inline_style_cache != NULL)
-		vm_heap_mark(heap, &element->inline_style_cache->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->inline_style_cache);
 
 	/* A reachable native style element retains its current binding-owned source model. */
 	if (element->style_sheet != NULL)
@@ -1766,7 +1766,7 @@ element_trace(
 
 	/* A canvas retains its 2D context, which owns its picture. */
 	if (element->canvas_context != NULL)
-		vm_heap_mark(heap, &element->canvas_context->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->canvas_context);
 
 	/* A frame element keeps the target name of its browsing context. */
 	if (element->frame_name != NULL)
@@ -1778,15 +1778,15 @@ element_trace(
 
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)
-		vm_heap_mark(heap, element->frame_proxy);
+		VM_HEAP_TRACE_FIELD(heap, element->frame_proxy);
 
 	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)
-		vm_heap_mark(heap, &element->controls_collection->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->controls_collection);
 
 	/* A control keeps the list of its labels a script asked for. */
 	if (element->control != NULL && element->control->labels_collection != NULL)
-		vm_heap_mark(heap, &element->control->labels_collection->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->control->labels_collection);
 
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {
@@ -1796,7 +1796,7 @@ element_trace(
 		}
 	}
 	if (element->attributes_collection != NULL)
-		vm_heap_mark(heap, &element->attributes_collection->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->attributes_collection);
 
 	/* The cached current select remains valid during option-owner reconciliation. */
 	if (element->option_select != NULL)
@@ -1806,15 +1806,15 @@ element_trace(
 
 	/* Native select caches survive while the actual select alone remains reachable. */
 	if (element->options_collection != NULL)
-		vm_heap_mark(heap, &element->options_collection->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->options_collection);
 
 	/* Table collection caches survive when only their native root remains reachable. */
 	if (element->bodies_collection != NULL)
-		vm_heap_mark(heap, &element->bodies_collection->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->bodies_collection);
 	if (element->rows_collection != NULL)
-		vm_heap_mark(heap, &element->rows_collection->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->rows_collection);
 	if (element->cells_collection != NULL)
-		vm_heap_mark(heap, &element->cells_collection->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->cells_collection);
 
 	/* Marks each attribute's strings. */
 	for (index = 0; index < element->attribute_count; index++) {
@@ -1938,7 +1938,7 @@ shadow_trace(
 	if (root->host != NULL)
 		vm_heap_mark(heap, &root->host->node.cell);
 	if (root->style_sheets != NULL)
-		vm_heap_mark(heap, &root->style_sheets->cell);
+		VM_HEAP_TRACE_FIELD(heap, root->style_sheets);
 	if (root->adopted != NULL)
 		vm_heap_mark(heap, &root->adopted->cell);
 }

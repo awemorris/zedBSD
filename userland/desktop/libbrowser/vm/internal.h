@@ -630,6 +630,18 @@ struct vm_heap {
 	unsigned no_gc;
 	struct wb_vector pin_globals;
 	struct wb_vector pin_roots;
+
+#if VM_GC_TEST_STACK
+	/*
+	 * Only in the programs of the test of moving: how many callers are
+	 * making a cell that is never to move whatever its type says
+	 * (vm_heap_alloc_old), and the thread that runs the heap's tasks, by the
+	 * address of a variable each thread has of its own (NULL before
+	 * vm_heap_set_stack_base).
+	 */
+	unsigned test_making_fixed;
+	const void *test_thread;
+#endif
 };
 
 /* The property key of a common name (VM_COMMON_KEY_*): no table probe and no allocation. */

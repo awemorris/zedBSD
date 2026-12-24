@@ -117,7 +117,12 @@ void vm_unpin_global(struct vm_heap *heap, const vm_value *slot);
 int vm_root_add(struct vm_heap *heap, vm_root_visit visit, void *context, unsigned flags);
 void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
 
-/* A stretch of code that must not collect, for it holds a pointer no slot has.  The two only count the stretches: nothing stops a collection in one. */
+/*
+ * A stretch of code that must not collect, for it holds a pointer no slot has.
+ * It allocates no cell that may move.  The two only count the stretches; in
+ * the programs of the test of moving (VM_GC_TEST_STACK) a place in one that
+ * may collect ends the program.
+ */
 void vm_no_gc_begin(struct vm_heap *heap);
 void vm_no_gc_end(struct vm_heap *heap);
 

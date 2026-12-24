@@ -976,16 +976,16 @@ realm_trace(
 	 */
 	realm = context;
 	if (realm->object_prototype != NULL)
-		vm_heap_mark(heap, &realm->object_prototype->cell);
+		VM_HEAP_TRACE_FIELD(heap, realm->object_prototype);
 	if (realm->function_prototype != NULL)
-		vm_heap_mark(heap, &realm->function_prototype->cell);
+		VM_HEAP_TRACE_FIELD(heap, realm->function_prototype);
 	if (realm->array_prototype != NULL)
-		vm_heap_mark(heap, &realm->array_prototype->cell);
+		VM_HEAP_TRACE_FIELD(heap, realm->array_prototype);
 
 	/* The other intrinsic objects the built-ins made. */
 	for (index = 0; index < VM_INTRINSICS; index++) {
 		if (realm->intrinsics[index] != NULL)
-			vm_heap_mark(heap, &realm->intrinsics[index]->cell);
+			VM_HEAP_TRACE_FIELD(heap, realm->intrinsics[index]);
 	}
 
 	/* The well-known symbols (a symbol is never moved). */
@@ -996,7 +996,7 @@ realm_trace(
 
 	/* The global object (made old and kept by C structures too, so by value), the exception being thrown, and the native call's callee and new.target. */
 	if (realm->global != NULL)
-		vm_heap_mark(heap, &realm->global->cell);
+		VM_HEAP_TRACE_FIELD(heap, realm->global);
 	vm_heap_visit_value(heap, &realm->exception);
 	vm_heap_visit_value(heap, &realm->throw_value);
 	vm_heap_visit_value(heap, &realm->throw_source);

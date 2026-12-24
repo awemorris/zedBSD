@@ -1036,6 +1036,7 @@ vm_object_define(
 			return EPERM;
 
 		/* Room for the index. */
+		VM_HEAP_GROW_POINT(heap, index >= object->element_capacity, object->element_capacity);
 		error = object_grow_elements(object, index);
 		if (error != 0)
 			return error;
@@ -1584,6 +1585,9 @@ vm_array_move_dense(
 					return 0;
 			}
 		}
+
+		/* Room for the last of them. */
+		VM_HEAP_GROW_POINT(heap, top > (uint64_t)array->element_capacity, array->element_capacity);
 		error = object_grow_elements(array, (uint32_t)(top - 1U));
 		if (error != 0)
 			return error;
@@ -1950,6 +1954,9 @@ vm_object_add_shaped(
 {
 	int error;
 
+	/* The test of moving may collect before the slots grow, and does so before the barrier. */
+	VM_HEAP_GROW_POINT(heap, slot >= object->slot_capacity, object->slot_capacity);
+
 	/* The value's barrier first: growing the slots collects nothing, so nothing comes between it and the store. */
 	vm_heap_barrier_value(heap, &object->cell, value);
 
@@ -2046,6 +2053,7 @@ object_store_named(
 
 	/* The slot, whose number is the count of slots before it. */
 	slot = vm_shape_slot_count(shape) - 1U;
+	VM_HEAP_GROW_POINT(heap, slot >= object->slot_capacity, object->slot_capacity);
 	error = object_grow_slots(object, slot + 1U);
 	if (error != 0)
 		goto cleanup;
@@ -2510,6 +2518,7 @@ vm_object_add_lazy_accessors(
 
 	/* The slots' room first, so that nothing fails once the object changes. */
 	base = vm_shape_slot_count(from);
+	VM_HEAP_GROW_POINT(heap, base + layout->count > object->slot_capacity, object->slot_capacity);
 	error = object_grow_slots(object, base + layout->count);
 	if (error != 0)
 		return error;

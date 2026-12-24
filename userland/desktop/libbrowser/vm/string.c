@@ -82,7 +82,7 @@ static PORTABLE_ALWAYS_INLINE struct vm_string *string_from_units(struct vm_heap
 const struct vm_cell_type vm_string_type = {
 	"string",
 	string_trace,
-	NULL, VM_CELL_SIZED
+	NULL, VM_CELL_SIZED | VM_CELL_TEXT
 };
 
 /*
@@ -92,7 +92,7 @@ const struct vm_cell_type vm_string_type = {
 static const struct vm_cell_type string_buffer_type = {
 	"string buffer",
 	NULL,
-	NULL, VM_CELL_SIZED
+	NULL, VM_CELL_SIZED | VM_CELL_TEXT
 };
 
 /*

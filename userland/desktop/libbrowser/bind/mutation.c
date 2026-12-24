@@ -251,7 +251,7 @@ static const struct vm_cell_type mutation_list_type = {
 
 /* A record keeps the nodes and strings it reports until it is delivered or collected. */
 static const struct vm_cell_type mutation_record_type = {
-	"mutation-record", mutation_record_trace, mutation_record_finalize, 0
+	"mutation-record", mutation_record_trace, mutation_record_finalize, VM_CELL_FIXED
 };
 
 /* Only the object an observer's constructor made carries this operation identity. */
@@ -1673,7 +1673,7 @@ mutation_observer_trace(
 	VM_HEAP_VISIT_FIELD(heap, observer->wrapper);
 	vm_heap_visit_value(heap, &observer->callback);
 	if (observer->owner_global != NULL)
-		vm_heap_mark(heap, &observer->owner_global->cell);
+		VM_HEAP_TRACE_FIELD(heap, observer->owner_global);
 	if (observer->incumbent != NULL && observer->incumbent->managed)
 		vm_heap_mark(heap, &observer->incumbent->cell);
 
@@ -1730,7 +1730,7 @@ mutation_list_trace(
 		if (registrations[index].core->observer != NULL)
 			vm_heap_mark(heap, &registrations[index].core->observer->cell);
 		if (registrations[index].filter != NULL)
-			vm_heap_mark(heap, registrations[index].filter);
+			VM_HEAP_TRACE_FIELD(heap, registrations[index].filter);
 	}
 
 	/* Succeeded: the list's graph is reachable. */
@@ -1798,7 +1798,7 @@ mutation_record_trace(
 	VM_HEAP_VISIT_FIELD(heap, record->added_list);
 	VM_HEAP_VISIT_FIELD(heap, record->removed_list);
 	if (record->global != NULL)
-		vm_heap_mark(heap, &record->global->cell);
+		VM_HEAP_TRACE_FIELD(heap, record->global);
 
 	/* Succeeded: the record's graph is reachable. */
 	return;
