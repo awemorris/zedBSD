@@ -372,8 +372,9 @@ void disk_persistence_forget(struct disk *disk);
 /* Closes old-medium admission without draining or flushing the current BIO. */
 void disk_media_revoke(struct disk *disk);
 /*
- * A physical device that went away while in use (BUG-192): revokes its
- * medium and posts the REMOVE of its partitions and of itself, once.
+ * A physical device whose medium is closed for good while it may be in use
+ * (pulled out, or given up after failures): revokes the medium and posts the
+ * REMOVE of its partitions and of itself, once.
  */
 void disk_media_gone(struct disk *disk);
 #ifndef KERN_HEADER_DRIVER_ONLY

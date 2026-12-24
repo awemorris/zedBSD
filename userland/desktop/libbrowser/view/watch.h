@@ -35,6 +35,18 @@
  *   work at= took= kind= in= boxes= js= by= native=
  *                                      a layout, or another work of a millisecond or more, ran for the page, and which
  *                                      script asked for it when one did (page/page.c)
+ *   work ... kind=frame ... why= styles= build=
+ *                                      the line of a layout of a frame's document also tells why the one kept of it was
+ *                                      not read (none, doc, engine, size, scroll, images, fonts), the styles computed and
+ *                                      the microseconds the boxes took to build (before by=)
+ *   changed at= children= text= attr= state= scroll= other= unseen= names=
+ *                                      what changed in a frame's document since its last layout, told before the layout:
+ *                                      the changes of each kind, the ones that marked nothing, and the first names of the
+ *                                      attributes and style properties changed (element.attribute, element.style:property)
+ *   engine at= took= why= arena= first= kept=
+ *                                      the style engine of a frame's document was made again: why, how long it took, and
+ *                                      the bytes, the bytes of one round and the styles the one that went held
+ *                                      (bind/style-context.c)
  *   look at= looks= cost=              how many looks at the page's elements there were and how long all took, every now and then
  *
  * The inside of the elements the environment leaves out (BROWSER_WATCH_OUT)

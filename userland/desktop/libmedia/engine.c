@@ -1010,6 +1010,9 @@ engine_pick(
 	int mark)
 {
 	struct media_frame *taken;
+	struct media_gpu_picture described;
+	int status;
+	int image;
 	double clock;
 	unsigned slot;
 	int taken_width;
@@ -1119,6 +1122,16 @@ engine_pick(
 	}
 	media_os_cond_broadcast(&engine->ready);
 	media_os_mutex_unlock(&engine->lock);
+
+	/* The picture taken: its time, and the decoder's image it is in (-1 for one in the CPU's memory). */
+	if (engine->av_trace && taken != NULL) {
+		image = -1;
+		status = media_frame_gpu(taken, &described);
+		if (status == 0)
+			image = (int)described.slot;
+		fprintf(stderr, "MEDIA PICTURE t_us=%llu engine=%p time=%.3f clock=%.3f slot=%d\n",
+		    (unsigned long long)(now_ns / 1000ULL), (void *)engine, taken_time, clock, image);
+	}
 
 	/* Writes the diagnostic line, outside the lock, as one call. */
 	if (write_line)
@@ -1567,7 +1580,7 @@ engine_create(
 	made->stepped_back = -1.0;
 	(void)media_os_mutex_init(&made->lock);
 
-	/* A developer's trace: MEDIA_AV_TRACE makes the taking of pictures write one line a second of how late they were. */
+	/* A developer's trace: MEDIA_AV_TRACE makes the taking of pictures write a line for each and one a second of how late they were. */
 	if (getenv("MEDIA_AV_TRACE") != NULL)
 		made->av_trace = 1;
 	(void)media_os_cond_init(&made->ready);

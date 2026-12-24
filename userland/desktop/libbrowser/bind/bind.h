@@ -803,6 +803,8 @@ struct bind_host {
 	int (*position_at)(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 	/* The rectangles of the part [start, end) of a text node's data, one for each line, in the page's pixels: returns 1 and the count (at most max). */
 	int (*text_rects)(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
+	/* The selection of a window's document changed (its highlight and caret are to be painted again). */
+	void (*selection_changed)(void *context);
 	/*
 	 * Appends used CSS-pixel Grid tracks to a caller-owned double vector and
 	 * reports how many implicit ones come before the explicit grid and how
@@ -1014,6 +1016,11 @@ struct bind_host {
 	 * called from the thread that runs the document's scripts only.  May be NULL: no link has a sheet.  0 or ENOMEM.
 	 */
 	int (*link_sheet_state)(void *context, struct dom_element *element, struct bind_link_state *state);
+	/*
+	 * A frame's cascade keeps its style engine over the changes of its document, dropping what they reach, instead of
+	 * making it again for each (0: made again; the cache of style and layout is off).
+	 */
+	int keep_styles;
 };
 
 /*
@@ -1316,9 +1323,9 @@ void bind_window_leave_script(struct bind_window *window, struct bind_script_sco
 int bind_media_notify(struct bind_window *window, struct dom_element *element, int what, const char *text, int *answer);
 /*
  * Appends the bytes of the Blob an object URL (blob:...) names to *out: the
- * window's own table is asked first, then those of the in-process frames
- * below its document (parents before children).  Returns 0; ENOENT when the URL names no Blob (revoked, never made, or a
- * MediaSource); ENOMEM; or EIO when the script side threw.  Runs script:
+ * window's own table is asked first, then those of the in-process frames of
+ * the window's origin below its document (parents before children).  Returns 0; ENOENT when the URL names no Blob (revoked,
+ * never made, a MediaSource's or another origin's); ENOMEM; or EIO when the script side threw.  Runs script:
  * call it from the page's thread only.
  */
 int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb_buffer *out);
@@ -1326,6 +1333,10 @@ int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb
 int bind_object_url_type(struct bind_window *window, const char *url, struct wb_buffer *out);
 /* Borrows active child cascade/viewport until its next DOM mutation; caller roots its Document. */
 int bind_window_child_styles(struct bind_window *window, struct css_engine **engine, int *width, int *height);
+/* A child's cascade made from nothing apart from its window's own, for a verification; the holder goes with bind_window_child_styles_discard. */
+struct bind_style_context;
+int bind_window_child_styles_fresh(struct bind_window *window, struct css_engine **engine, struct bind_style_context **holder);
+void bind_window_child_styles_discard(struct bind_style_context *holder);
 struct dom_document *bind_window_child_document(struct bind_window *window);
 /* Appends actual inline source for primary or managed-child rendering without DOM mutation. */
 int bind_style_sheet_source(struct dom_element *element, struct wb_units *units);
@@ -1466,6 +1477,17 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
  * *written that text holds what the page or its selection puts on the clipboard.
  */
 int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct wb_units *text, struct wb_units *written_text, int *written, int *handled);
+
+/*
+ * The selection of a window's document.  bind_selection_points gives its
+ * range's start and end and whether the focus is the start (backward),
+ * returning 0 without a selection in the document; bind_selection_place
+ * collapses it at a point (a press) or empties it (node NULL), and
+ * bind_selection_text appends its text, both through the prelude.
+ */
+int bind_selection_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset, int *backward);
+int bind_selection_place(struct bind_window *window, struct dom_node *node, uint32_t offset);
+int bind_selection_text(struct bind_window *window, struct wb_units *text);
 
 /* Tells whether anybody would hear a paste event fired at target (as bind_clipboard_fire takes it). */
 int bind_clipboard_wants_paste(struct bind_window *window, struct dom_node *target, int *wants);

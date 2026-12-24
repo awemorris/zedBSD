@@ -262,7 +262,27 @@ struct page_cache_counts {
 	/* The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let through with a larger rectangle (paint_scene_differs). */
 	uint64_t scenes;
 	uint64_t scene_grown;
+	/*
+	 * The layouts of frames' documents, the ones compared with a whole one made apart (BROWSER_LAYOUT_CACHE=verify),
+	 * and the differences and kept styles of elements no longer in their document that those found.
+	 */
+	uint64_t frames;
+	uint64_t frame_verified;
+	uint64_t frame_mismatches;
 };
+
+/*
+ * Why a layout of a frame's document was made instead of reading the one kept of it (page->frame_why, told on the
+ * lines of BROWSER_WATCH): none is kept, or the kept one was made of another document generation, engine, size, scroll,
+ * pictures or fonts.
+ */
+#define PAGE_FRAME_WHY_NONE	0x01U
+#define PAGE_FRAME_WHY_DOC	0x02U
+#define PAGE_FRAME_WHY_ENGINE	0x04U
+#define PAGE_FRAME_WHY_SIZE	0x08U
+#define PAGE_FRAME_WHY_SCROLL	0x10U
+#define PAGE_FRAME_WHY_IMAGES	0x20U
+#define PAGE_FRAME_WHY_FONTS	0x40U
 
 /*
  * A loaded page.
@@ -886,6 +906,11 @@ struct page {
 	uint32_t laid_out_gathered;
 	/* What the cache of style and layout did for this page (page_cache_report). */
 	struct page_cache_counts cache;
+	/*
+	 * Why the frame layout about to be made is made (PAGE_FRAME_WHY_ bits), set by its caller and told with it on the
+	 * lines of BROWSER_WATCH, which clear it.
+	 */
+	unsigned frame_why;
 	/* What the last complete layout was made with: the next one takes content from it only when these are all the same (page_layout_previous). */
 	const struct css_engine *reuse_engine;
 	uint32_t reuse_gathered;
@@ -1038,7 +1063,8 @@ struct page {
 	struct page_user_chain hover;
 	/*
 	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
-	 * the selection differs from the press's), and the option a shift press or the drag extends from (roots of the heap;
+	 * the selection differs from the press's), the option a shift press, a shift key or the drag extends from, and the
+	 * one the last press, drag or key ended at, which the keys move from in a multiple list box (roots of the heap;
 	 * NULL: none); the selectedness the drag gives the options from that one to the one under the pointer, and whether
 	 * the others keep what they had at the press (a press with Ctrl) or lose it.  Once the drag reached the list box
 	 * (list_scrolling), the list box scrolls every PAGE_LIST_SCROLL_MS (list_scroll_due, the page's time; 0: none)
@@ -1046,6 +1072,7 @@ struct page {
 	 */
 	struct dom_element *list_pressed;
 	struct dom_element *list_anchor;
+	struct dom_element *list_end;
 	int list_state;
 	int list_keep;
 	int list_scrolling;
@@ -1471,6 +1498,10 @@ void page_child_tree_release(struct page *page);
 void page_child_tree_mark_images(struct page *page, struct page_image_marks *marks);
 int page_child_tree_take(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y, struct layout_tree *tree);
 struct paint_frame *page_frame_laid_find(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+void page_frame_why(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+unsigned page_frame_why_better(unsigned bits, unsigned best);
+unsigned page_frame_laid_differs(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y, unsigned best);
+void page_child_verify(struct page *page, struct dom_document *document, struct css_engine *engine, struct layout_tree *tree, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
@@ -1610,6 +1641,9 @@ int page_editing_compose(struct page *page, const char *text);
 int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
+int page_editing_place(struct page *page, int x, int y, const struct dom_element *focus);
+int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+void page_selection_changed(void *context);
 
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);
@@ -2087,8 +2121,8 @@ const char *page_svg_href(const struct dom_element *element, struct wb_buffer *b
 const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
 int page_image_svg_pixels(struct page *page, const struct layout_box *box);
-const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
-int page_image_url_pending(void *context, const struct vm_string *url);
+const struct img_bitmap *page_image_by_url(void *context, const struct dom_document *document, const struct vm_string *url);
+int page_image_url_pending(void *context, const struct dom_document *document, const struct vm_string *url);
 void page_images_release(struct page *page);
 void page_images_engine_moved(struct page *page, const struct css_engine *from, struct css_engine *to);
 void page_images_sweep(struct page *page);
@@ -2217,6 +2251,8 @@ int page_send_response_now(struct page *page, const char *location, int kind, co
 int page_script_cors_fill(const char *origin, int cors, const char *location, struct wb_buffer *header, struct net_send *send);
 /* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
+/* The Blob of an object URL (blob:...) as a classic script's response: its bytes, the URL, its type and the status. */
+int page_script_fetch_blob(struct page *page, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
 /* Finds the essence of a declared Content-Type within it; EINVAL when it names no type (resource.c). */

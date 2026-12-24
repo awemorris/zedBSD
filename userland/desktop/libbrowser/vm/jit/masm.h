@@ -14,9 +14,11 @@
  * the physical register of each virtual one, and writes the entry and the
  * exit of a unit's code.  Code is written into a growing buffer of the C
  * library's memory, and the labels are resolved when the whole of it is
- * written (vm_masm_finish).  The code does not depend on where it is put:
- * branches inside it are relative, and everything outside it is reached
- * through the unit's constant table, whose address comes in at the entry.
+ * written (vm_masm_finish).  The code does not depend on where it is put,
+ * but for the calls of C functions: branches inside it are relative,
+ * everything else outside it is reached through the unit's constant table,
+ * whose address comes in at the entry, and each call is made straight to
+ * its function, linked once the code has its place (vm_masm_link).
  *
  * A failure is kept in the assembler (its error) and makes every later
  * call do nothing, so a caller looks at the result once, at the finish.
@@ -67,6 +69,23 @@
 /* The most arguments a C call takes, and the native frame's scratch slots of 8 bytes. */
 #define VM_MASM_ARGS_MAX	4U
 #define VM_MASM_SCRATCH_SLOTS	2U
+
+/* The most bytes one function's entry of a relay takes, and the room the code of one unit leaves for its relay. */
+#define VM_MASM_RELAY_ENTRY_MAX	40U
+#define VM_MASM_RELAY_ROOM	8192U
+
+/*
+ * A call of a C function goes straight to the function (no table of
+ * addresses is read): the places to link are the assembler's sites.
+ */
+#define VM_MASM_CALL_SITES	1
+
+/* The bytes of the call at a site: call rel32 on x86_64, bl and jal elsewhere. */
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV || VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+#define VM_MASM_SITE_BYTES	5U
+#else
+#define VM_MASM_SITE_BYTES	4U
+#endif
 
 /* A label that is not one (vm_masm_label_new failed). */
 #define VM_MASM_NO_LABEL	UINT32_MAX
@@ -165,6 +184,13 @@ struct vm_masm_fixup {
 	uint32_t kind;
 };
 
+/* One call of a C function in the code: what is patched once the code's place is known. */
+struct vm_masm_site {
+	uint32_t at;		/* the offset of the call instruction */
+	uint32_t callee;	/* the function's number among the compiler's */
+	uint64_t address;	/* the function */
+};
+
 /*
  * One piece of machine code being written, with its labels and the places
  * that wait for them.  It owns its buffers until vm_masm_release.
@@ -183,6 +209,12 @@ struct vm_masm {
 	uint32_t fixup_capacity;
 	uint32_t saved;		/* the machine's bits of the callee-saved registers the entry pushes */
 	uint32_t far_labels;	/* the labels below this number may be far from the branches to them */
+	struct vm_masm_site *sites;	/* the calls that wait for the code's place */
+	uint32_t site_count;
+	uint32_t site_capacity;
+	uint64_t place_low;	/* the code may be put anywhere in [place_low, place_high); */
+	uint64_t place_high;	/* 0 for a range not given, when no call reaches */
+	uint32_t far_calls;	/* calls emitted with their function's address, as it does not reach */
 };
 
 /* The assembler's management (masm.c). */
@@ -203,6 +235,9 @@ int vm_masm_finish(struct vm_masm *m);
 int vm_masm_supported(void);
 void vm_masm_emit_bytes(struct vm_masm *m, const void *bytes, size_t count);
 
+/* Says where the code may be put, anywhere in [low, high): what decides whether a call reaches.  Without it no call does. */
+void vm_masm_place_range(struct vm_masm *m, uint64_t low, uint64_t high);
+
 /* What the machines' files use from masm.c: writing, failing and waiting for a label. */
 void vm_masm_put8(struct vm_masm *m, uint32_t byte);
 void vm_masm_put32(struct vm_masm *m, uint32_t word);
@@ -210,6 +245,7 @@ void vm_masm_put64(struct vm_masm *m, uint64_t word);
 void vm_masm_fail(struct vm_masm *m, int error);
 void vm_masm_wait(struct vm_masm *m, vm_masm_label label, uint32_t at, uint32_t kind);
 void vm_masm_patch32(struct vm_masm *m, uint32_t at, uint32_t word);
+void vm_masm_put_site(struct vm_masm *m, uint32_t at, uint32_t callee, uint64_t address);
 
 /* What masm.c uses from the machine's file: resolving one place that waited for a label. */
 int vm_masm_arch_patch(struct vm_masm *m, const struct vm_masm_fixup *fixup, uint32_t target);
@@ -229,7 +265,9 @@ void vm_masm_mov_imm32(struct vm_masm *m, enum vm_masm_reg dst, int32_t value);
 
 /*
  * Memory at base plus disp (and plus index shifted, for the _index forms).
- * An index's shift is 0 to 3; any other is EINVAL.
+ * An index's shift is 0 to 3; any other is EINVAL.  riscv64 takes only a disp
+ * that is a multiple of the access's width (else EINVAL), and its templates
+ * keep base (plus the shifted index) a multiple of it too.
  */
 void vm_masm_load64(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
 void vm_masm_load32u(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
@@ -329,14 +367,51 @@ void vm_masm_fload_const(struct vm_masm *m, enum vm_masm_freg dst, uint32_t inde
 void vm_masm_fbranch(struct vm_masm *m, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
 
 /*
- * Calls the function whose address is the constant table's entry index (0 to
- * INT32_MAX / 8; any other is EINVAL) with args[0..count), count at most
- * VM_MASM_ARGS_MAX: the registers' values are moved into the ABI's argument
- * registers as one parallel move, then the constants and the scratch slots'
- * addresses are written.  The result is in RET (a C int in its low 32 bits);
- * every temporary, RET and double register is lost.
+ * Calls the C function at address, number callee among the compiler's, with
+ * args[0..count), count at most VM_MASM_ARGS_MAX: the registers' values are
+ * moved into the ABI's argument registers as one parallel move, then the
+ * constants and the scratch slots' addresses are written.  The result is in
+ * RET (a C int in its low 32 bits); every temporary, RET and double register
+ * is lost.
+ *
+ * The call is straight to the function when it reaches from every place the
+ * code may be put (vm_masm_place_range), and a site is then left for
+ * vm_masm_link; else the function's address is put in a register and called
+ * through it.  A machine whose call reaches nothing far (riscv64) calls a
+ * relay (vm_masm_relay) by the number callee, and leaves a site always.
  */
-void vm_masm_call(struct vm_masm *m, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
+void vm_masm_call(struct vm_masm *m, uint32_t callee, uint64_t address, uint32_t count, const struct vm_masm_arg *args);
+
+/*
+ * Goes on in another unit's machine code, whose frame has the same shape:
+ * REGS is read from scratch slot 0 and CONSTS from slot 1, and the address in
+ * RET is jumped to.
+ */
+void vm_masm_enter_unit(struct vm_masm *m);
+
+/* How far a call reaches (0 for a machine without the assembler): where the code region is to be. */
+uint64_t vm_masm_call_reach(void);
+
+/*
+ * The relay of a machine whose call does not reach the C functions: its size
+ * for count functions (0 where none is needed), how far from its start a call
+ * may be, and whether a relay in [low, high) is to use its far form, which
+ * reaches every address.
+ */
+size_t vm_masm_relay_size(uint32_t count, int use_far);
+uint32_t vm_masm_relay_reach(void);
+int vm_masm_relay_far(const uint64_t *addresses, uint32_t count, uint64_t low, uint64_t high);
+
+/* Writes the relay that runs at place into bytes: entry i goes to addresses[i] (0 for none).  0, or an error. */
+int vm_masm_relay(unsigned char *bytes, uint64_t place, const uint64_t *addresses, uint32_t count, int use_far);
+
+/*
+ * Writes the calls of code that runs at place into bytes, the code's copy:
+ * the only place that computes an address from where code is.  relay and far
+ * are those of the relay the calls go through (0 where there is none).  0, or
+ * EINVAL when a call does not reach.
+ */
+int vm_masm_link(const struct vm_masm_site *sites, uint32_t count, unsigned char *bytes, uint64_t place, uint64_t relay, int use_far);
 
 /*
  * Runs the code of every operation above on this machine and compares it with

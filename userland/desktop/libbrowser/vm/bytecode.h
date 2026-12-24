@@ -459,10 +459,18 @@ int vm_define_data_cached(struct vm_realm *realm, struct vm_code *code, uint32_t
 /* Bytecode functions and environments (function.c). */
 extern const struct vm_cell_type vm_env_type;
 extern const struct vm_cell_type vm_import_binding_type;
-struct vm_function *vm_function_create(struct vm_realm *realm, struct vm_code *code);
 struct vm_function *vm_closure_create(struct vm_realm *realm, struct vm_code *code, struct vm_env *env);
-struct vm_env *vm_env_create(struct vm_heap *heap, struct vm_env *parent, uint32_t count);
 vm_value *vm_env_slots(struct vm_env *env);
 struct vm_import_binding *vm_import_binding_create(struct vm_heap *heap, struct vm_env *env, uint32_t slot);
+
+/* The two makers of these on slots (core.c); what vm/core.h says of the makers holds for them. */
+int vm_function_new(struct vm_realm *realm, struct vm_code *code, vm_value *result);
+int vm_env_new(struct vm_heap *heap, struct vm_env *parent, uint32_t count, vm_value *result);
+
+#ifndef VM_SLOT_API
+/* The same outside slots, which a file that holds its values in slots does not have. */
+struct vm_function *vm_function_create(struct vm_realm *realm, struct vm_code *code);
+struct vm_env *vm_env_create(struct vm_heap *heap, struct vm_env *parent, uint32_t count);
+#endif
 
 #endif

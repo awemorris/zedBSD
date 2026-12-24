@@ -554,12 +554,15 @@ sticky_shift(
 	if (box->kind != LAYOUT_INLINE && box->kind != LAYOUT_TEXT) {
 		box->x += dx;
 		box->y += dy;
-		box->static_x += dx;
-		box->static_y += dy;
-		box->cb_left += dx;
-		box->cb_right += dx;
-		box->cb_top += dy;
-		box->cb_bottom += dy;
+		/* Only the placing of a box out of the flow reads these; one in the flow keeps what a flex record compares. */
+		if (box->out_of_flow) {
+			box->static_x += dx;
+			box->static_y += dy;
+			box->cb_left += dx;
+			box->cb_right += dx;
+			box->cb_top += dy;
+			box->cb_bottom += dy;
+		}
 		box->abs_x += dx;
 		box->abs_y += dy;
 	}

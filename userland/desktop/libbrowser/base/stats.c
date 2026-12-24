@@ -232,6 +232,12 @@ static const char *const stats_names[] = {
 	"js.jit.unsealed.count",
 	"js.jit.bad_entry.count",
 	"js.jit.baseline.ns",
+	"js.jit.region.near.count",
+	"js.jit.region.far.count",
+	"js.jit.call.near.count",
+	"js.jit.call.far.count",
+	"js.jit.relay.near.count",
+	"js.jit.relay.far.count",
 	"layout.build.us",
 	"layout.pass1.us",
 	"layout.absolute.us",
@@ -308,7 +314,8 @@ static const char *const stats_names[] = {
 	"paint.reframe.spans.us",
 	"paint.reframe.free.us",
 	"paint.reframe.bytes",
-	"paint.reframe.whole.count"
+	"paint.reframe.whole.count",
+	"style.frame.engines.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

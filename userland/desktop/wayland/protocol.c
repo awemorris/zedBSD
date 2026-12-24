@@ -1634,7 +1634,9 @@ kwl_surface_queue(
 		surface->queued = surface->pending;
 		surface->pending = NULL;
 	} else {
-		surface->queued = surface->current;
+		/* An image committed and not taken yet is newer than the one shown. */
+		if (!surface->ready)
+			surface->queued = surface->current;
 		kwl_buffer_get(surface->queued);
 	}
 

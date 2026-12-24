@@ -3538,6 +3538,7 @@ geometry_child_lend(
 	}
 
 	/* A new one. */
+	page_frame_why(page, document, epoch, width, height, scroll_x, scroll_y);
 	status = page_lend_layout(page, &lease->own, engine, document, width, height, scroll_x, scroll_y, NULL, &epoch);
 	if (status != 0) {
 		layout_release(&lease->own);
@@ -3638,6 +3639,7 @@ geometry_child_settle(
 		*scroll_y = layout_from_px((float)(y * zoom));
 		layout_release(&lease->own);
 		memset(&lease->own, 0, sizeof(lease->own));
+		page->frame_why = PAGE_FRAME_WHY_SCROLL;
 		status = page_lend_layout(page, &lease->own, engine, document, width, height, *scroll_x, *scroll_y, NULL, epoch);
 		if (status != 0)
 			return status;
@@ -5310,7 +5312,7 @@ geometry_paint_background(
 	/* Its picture; one that is not decoded yet counts only while it is on its way. */
 	bitmap = index == 0 ? box->background : (box->background_layers != NULL ? box->background_layers[index] : NULL);
 	if (bitmap == NULL || bitmap->width <= 0 || bitmap->height <= 0) {
-		if (!page_image_url_pending(paint->page, layer.image))
+		if (!page_image_url_pending(paint->page, box->node->document, layer.image))
 			return;
 		bitmap = NULL;
 	}

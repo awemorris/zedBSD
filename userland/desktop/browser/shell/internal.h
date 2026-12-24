@@ -580,7 +580,9 @@ struct shell_stats {
  * The rest is the thread's that places the video: the drawing thread in
  * the GPU's way, the window's thread in the CPU's.  allowed says holes are
  * drawn (the page's allowance, which the GPU's way gives only once the
- * swapchain is made with premultiplied alpha); sync that the video still
+ * swapchain is made with premultiplied alpha); fruitless that no layer was
+ * placed since the allowance was given (the video that asked for it is out
+ * of sight: the allowance stays, as it would only be asked for again); sync that the video still
  * waits for the window's commit; await is the fence (of the presenter's two)
  * whose signal says that commit was sent (-1 for none); used says a place
  * was made since the video was made; shown and place are what was placed last; identity and area those of the picture and the
@@ -598,6 +600,7 @@ struct shell_video {
 	int seen;
 	int lost;
 	int allowed;
+	int fruitless;
 	int sync;
 	int await;
 	int used;

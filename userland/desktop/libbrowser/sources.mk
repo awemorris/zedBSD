@@ -37,11 +37,13 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/unicode-props-table.c \
 	$(LIBBROWSER_DIR)/vm/heap.c \
 	$(LIBBROWSER_DIR)/vm/heap-check.c \
+	$(LIBBROWSER_DIR)/vm/heap-pin.c \
 	$(LIBBROWSER_DIR)/vm/string.c \
 	$(LIBBROWSER_DIR)/vm/atom.c \
 	$(LIBBROWSER_DIR)/vm/shape.c \
 	$(LIBBROWSER_DIR)/vm/object.c \
 	$(LIBBROWSER_DIR)/vm/function.c \
+	$(LIBBROWSER_DIR)/vm/core.c \
 	$(LIBBROWSER_DIR)/vm/realm.c \
 	$(LIBBROWSER_DIR)/vm/code.c \
 	$(LIBBROWSER_DIR)/vm/template.c \
@@ -138,6 +140,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/dom/gauge.c \
 	$(LIBBROWSER_DIR)/dom/sanitize.c \
 	$(LIBBROWSER_DIR)/dom/serialize.c \
+	$(LIBBROWSER_DIR)/dom/serialize-xml.c \
 	$(LIBBROWSER_DIR)/xml/parser.c \
 	$(LIBBROWSER_DIR)/xml/dom.c \
 	$(LIBBROWSER_DIR)/css/tokenizer.c \

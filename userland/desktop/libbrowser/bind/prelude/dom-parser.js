@@ -20,3 +20,17 @@
     tag(DOMParser, 'DOMParser');
     def(g, 'DOMParser', DOMParser);
   })();
+
+  // ---- XMLSerializer: serializeToString writes a node as XML (the native does the writing and checks the node).
+  (function () {
+    var serializers = new WeakSet();
+    class XMLSerializer {
+      constructor() { serializers.add(this); }
+      serializeToString(node) {
+        if (!serializers.has(this)) throw new TypeError('Illegal invocation');
+        return native.serializeXml(node);
+      }
+    }
+    tag(XMLSerializer, 'XMLSerializer');
+    def(g, 'XMLSerializer', XMLSerializer);
+  })();

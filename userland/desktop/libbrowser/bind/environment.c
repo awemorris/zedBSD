@@ -518,7 +518,7 @@ const struct bind_interface bind_navigator_interface = {
  * by environment_install_screen).
  */
 const struct bind_interface bind_screen_interface = {
-	"Screen", BIND_NO_PARENT, 0, NULL, NULL, NULL, NULL
+	"Screen", BIND_EVENT_TARGET, 0, NULL, NULL, NULL, NULL
 };
 
 /* Observer payloads retain their actual callback, relevant timeline and pending records until collection. */
@@ -884,7 +884,7 @@ static const struct bind_operation environment_performance_operations[] = {
  * The Performance interface.
  */
 const struct bind_interface bind_performance_interface = {
-	"Performance", BIND_NO_PARENT, 0, NULL, environment_performance_attributes, environment_performance_operations, NULL
+	"Performance", BIND_EVENT_TARGET, 0, NULL, environment_performance_attributes, environment_performance_operations, NULL
 };
 
 /*
@@ -1688,6 +1688,11 @@ environment_install_screen(
 	if (error != 0)
 		return error;
 
+	/* It is an event target (its changes of size are not announced). */
+	error = bind_event_target_init(realm, screen);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: screen is on the global object. */
 	return 0;
 }
@@ -1710,6 +1715,11 @@ environment_install_performance(
 
 	/* The ordinary global performance property retains this wrapper during initialization. */
 	error = environment_instance(window, BIND_PERFORMANCE, "performance", 1, &performance);
+	if (error != 0)
+		return error;
+
+	/* It is an event target, whose internal slot holds its listeners; the timeline is found through their realm. */
+	error = bind_event_target_init(realm, performance);
 	if (error != 0)
 		return error;
 
@@ -1738,9 +1748,6 @@ environment_install_performance(
 	timeline->navigation_record = NULL;
 	timeline->event_counts_record = NULL;
 	window->performance_timeline = &timeline->cell;
-	performance->kind = VM_KIND_PLATFORM;
-	performance->internal = vm_value_cell(timeline);
-	vm_heap_barrier(realm->heap, &performance->cell, timeline);
 	performance->native_operations = &environment_timeline_native;
 
 	/* Bind real observer construction and delivery to this already owned native timeline. */
@@ -3128,9 +3135,13 @@ environment_timeline_branded(
 		return status;
 	}
 
-	/* A malformed wrapper cannot become a native state pointer. */
+	/* performance itself holds its listeners there: its timeline is the one of the window they are of. */
 	cell = vm_value_as_cell(object->internal);
-	if (cell->type != &environment_timeline_type) {
+	if (brand == &environment_timeline_native)
+		cell = bind_window_of(((struct bind_listeners *)cell)->home)->performance_timeline;
+
+	/* A malformed wrapper cannot become a native state pointer. */
+	if (cell == NULL || cell->type != &environment_timeline_type) {
 		status = bind_throw_illegal(realm);
 		return status;
 	}

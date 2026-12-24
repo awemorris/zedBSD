@@ -208,7 +208,13 @@ one archive is searched until it gives nothing more before the next one is,
 and the scan repeats until nothing more is taken. An executable exports a
 name a shared object asked for, unless its definition is not visible outside
 the executable, so that the object finds it at run time, and it is no error
-when no archive defines such a name. The archives named before a
+when no archive defines such a name. The names given with `-u`
+(`--undefined`), and the entry symbol, count as strongly referenced by the
+command line from the first search on, so an archive member that defines one
+is taken; a shared object and a relocatable output look for the default entry
+symbol only when `-e` (`--entry`) names one, and it is no error when nothing
+defines a `-u` name that no input refers to (a weak reference to one counts
+as strong). The archives named before a
 shared object are searched in this way before the shared object's symbols are
 read, and all the archives once more when every input has been read. So of an
 archive and a shared object that both define a name, the one named first gives

@@ -1,0 +1,283 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The calls C code makes on values it holds in slots: properties, calls,
+ * the makers of objects and strings, and reading a string's characters.
+ *
+ * Every function below reports 0, or why it failed: an errno, or VM_THROWN
+ * or VM_TERMINATED.  Any of them may collect, as often as it likes, so a
+ * value the caller holds in no slot the collector knows (vm/gc.h) is of no
+ * use after the call.  They are called by their names only: nothing takes
+ * the address of one.
+ *
+ * What a caller gives:
+ *
+ * - A const vm_value * of one value is the address of a slot the collector
+ *   knows: a pinned variable, a field of a pinned local structure, a slot of
+ *   a VM frame or of the arguments, a slot the caller was itself given this
+ *   way, or vm_undefined_slot and vm_null_slot.  It is never a field of a
+ *   cell, of a native body or of a realm, which the script that runs inside
+ *   the call may write: such a value is copied to a pinned variable first.
+ * - A vm_value or a pointer to a cell given by value is kept by the function
+ *   itself for as long as it needs it.
+ * - args is a list of slots of the same kinds, or NULL when count is 0.
+ * - result is a slot the collector knows.  It may be the variable that is
+ *   also an input, but never one of args[0] to args[count - 1].  It may be
+ *   written any number of times before the function returns (a native
+ *   function may write it before it has read its arguments).
+ *
+ * After a failure *result says nothing, and an input that was the same
+ * variable is lost with it; the makers write it only when they succeed.
+ *
+ * A function that takes inputs in slots does not read them any more once it
+ * gave result to a call that reaches a native function or a script: what it
+ * needs later it copies to variables of its own before.
+ *
+ * A file that holds its values in slots says so before its first include
+ * (#define VM_SLOT_API 1).  The functions that take or give the same values
+ * outside slots are not declared to it, so it does not compile when it calls
+ * one.
+ *
+ * vm/vm.h includes this file at its end, after vm/gc.h; the bodies are in
+ * vm/core.c.  The two makers of bytecode functions and environments are
+ * declared in vm/bytecode.h.
+ */
+
+#ifndef KEILAND_BROWSER_VM_CORE_H
+#define KEILAND_BROWSER_VM_CORE_H
+
+#include "vm/vm.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * The characters of a string value, for reading: a string that may be moved,
+ * seen through a pointer that is good only until the next call that may
+ * collect (and so is every pointer to its characters).  A struct vm_string *
+ * is the other kind, a string that stays where it is.  Nothing makes one of
+ * its own: it is the string's cell itself.
+ */
+struct vm_text {
+	struct vm_string string;
+};
+
+/* Reads a property of any value. */
+int vm_property_get(struct vm_realm *realm, const vm_value *base, vm_key key, vm_value *result);
+/* Reads a property of base with another value as the this of a getter. */
+int vm_property_get_as(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result);
+/* Reads a method of a value: undefined when it is undefined or null, a TypeError when it is anything else that cannot be called. */
+int vm_method_get(struct vm_realm *realm, const vm_value *value, vm_key key, vm_value *method);
+/* Writes a property of any value as a sloppy assignment does. */
+int vm_property_put(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *value);
+/* Writes a property of any value; a refusal is a TypeError when strict is set. */
+int vm_property_set(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *value, int strict);
+/* Writes a property found from an object on, for receiver; *done tells whether it was not refused. */
+int vm_property_set_as(struct vm_realm *realm, const vm_value *object, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
+/* Defines a writable, enumerable and configurable data property on an object. */
+int vm_property_define_data(struct vm_realm *realm, const vm_value *object, vm_key key, const vm_value *value);
+/*
+ * Defines an object's own property from a descriptor; *done tells whether
+ * the object did not refuse it.  The descriptor is the caller's variable,
+ * with its three values pinned (vm_pin_descriptor).
+ */
+int vm_property_define(struct vm_realm *realm, const vm_value *object, vm_key key, const struct vm_descriptor *descriptor, int *done);
+/* Puts an own property with its attributes (VM_PROPERTY_*) on an object, which calls nothing of the script's. */
+int vm_property_put_own(struct vm_heap *heap, const vm_value *object, vm_key key, const vm_value *value, uint32_t attributes);
+/* Calls a function; a value that is none is a TypeError. */
+int vm_function_call(struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Constructs an object, as new does, for new_target (usually the constructor itself). */
+int vm_function_construct(struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
+/* Calls a function, or constructs with it, with the elements of an array as its arguments. */
+int vm_function_call_array(struct vm_realm *realm, const vm_value *function, const vm_value *this_value, const vm_value *array, int construct, vm_value *result);
+
+/* Makes an empty object with a prototype (NULL for none). */
+int vm_object_new(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
+/* Makes an empty array with a prototype. */
+int vm_array_new(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
+/* Makes a pending promise with a prototype (NULL for the realm's own). */
+int vm_promise_new(struct vm_realm *realm, struct vm_object *prototype, vm_value *result);
+/* Makes a Proxy of a target with a handler; either that is no object is a TypeError. */
+int vm_proxy_new(struct vm_realm *realm, vm_value target, vm_value handler, vm_value *result);
+/* Makes the pair of a getter and a setter an accessor property holds (undefined for a missing one). */
+int vm_accessor_new(struct vm_heap *heap, vm_value getter, vm_value setter, vm_value *result);
+/* Makes the function of a native C function, with its name and its length property. */
+int vm_function_new_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native, vm_value *result);
+/* Makes a string of Latin-1 bytes, which are in no string that may be moved. */
+int vm_string_new_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length, vm_value *result);
+/* Makes a string of UTF-16 units, which are in no string that may be moved. */
+int vm_string_new_units(struct vm_heap *heap, const uint16_t *units, size_t length, vm_value *result);
+/* Makes a string of UTF-8 bytes (a malformed sequence is U+FFFD). */
+int vm_string_new_utf8(struct vm_heap *heap, const char *bytes, size_t length, vm_value *result);
+/* Makes the string of one UTF-16 unit. */
+int vm_string_new_unit(struct vm_heap *heap, uint16_t unit, vm_value *result);
+/* Makes the string of one string's characters followed by another's. */
+int vm_string_new_concat(struct vm_heap *heap, vm_value left, vm_value right, vm_value *result);
+
+/* Reports the characters of a string's value, good until the next call that may collect. */
+static __inline const struct vm_text *
+vm_text_of(
+	vm_value string)
+{
+	/* The cell of a string's value begins with the string. */
+	return (const struct vm_text *)(void *)vm_value_as_cell(string);
+}
+
+/* Reports the characters of a string that stays where it is. */
+static __inline const struct vm_text *
+vm_text_of_string(
+	const struct vm_string *string)
+{
+	/* The string is the first member. */
+	return (const struct vm_text *)(const void *)string;
+}
+
+/* Reports how many UTF-16 units a string has. */
+static __inline size_t
+vm_text_length(
+	const struct vm_text *text)
+{
+	/* The same in both forms. */
+	return text->string.length;
+}
+
+/* Tells whether a string's characters are UTF-16 units (vm_text_units) rather than Latin-1 bytes (vm_text_latin1). */
+static __inline int
+vm_text_wide(
+	const struct vm_text *text)
+{
+	/* The form is a flag of the string's. */
+	if ((text->string.flags & VM_STRING_WIDE) != 0U)
+		return 1;
+
+	/* Bytes. */
+	return 0;
+}
+
+/* Reads the unit at index, which is below the length, whatever the form. */
+static __inline uint16_t
+vm_text_at(
+	const struct vm_text *text,
+	size_t index)
+{
+	/* A byte is widened. */
+	return vm_string_at(&text->string, index);
+}
+
+/* Tells whether two strings have the same characters. */
+static __inline int
+vm_text_equal(
+	const struct vm_text *left,
+	const struct vm_text *right)
+{
+	/* Two atoms compare at once. */
+	return vm_string_equal(&left->string, &right->string);
+}
+
+/* Tells whether a string is exactly the ASCII text. */
+static __inline int
+vm_text_equal_ascii(
+	const struct vm_text *text,
+	const char *ascii)
+{
+	/* The text ends with its NUL. */
+	return vm_string_equal_ascii(&text->string, ascii);
+}
+
+/* Tells whether a string is exactly length UTF-16 units. */
+static __inline int
+vm_text_equal_units(
+	const struct vm_text *text,
+	const uint16_t *units,
+	size_t length)
+{
+	/* The string may have either form. */
+	return vm_string_equal_units(&text->string, units, length);
+}
+
+/* Compares two strings by their UTF-16 units, as JavaScript's < does: negative, zero or positive. */
+static __inline int
+vm_text_compare(
+	const struct vm_text *left,
+	const struct vm_text *right)
+{
+	/* The strings may have different forms. */
+	return vm_string_compare(&left->string, &right->string);
+}
+
+/* Reports a string's hash, the same for the same characters in either form. */
+static __inline uint32_t
+vm_text_hash(
+	const struct vm_text *text)
+{
+	/* The string keeps the hash it computes the first time, which changes nothing a reader sees. */
+	return vm_string_hash((struct vm_string *)&text->string);
+}
+
+/* Finds the bytes of a string that is not wide, good as long as text is. */
+static __inline const unsigned char *
+vm_text_latin1(
+	const struct vm_text *text)
+{
+	/* As many bytes as the length. */
+	return vm_string_latin1(&text->string);
+}
+
+/* Finds the units of a wide string, good as long as text is. */
+static __inline const uint16_t *
+vm_text_units(
+	const struct vm_text *text)
+{
+	/* As many units as the length. */
+	return vm_string_units(&text->string);
+}
+
+/* Appends a string to a byte buffer as UTF-8 (a lone surrogate is U+FFFD). */
+static __inline int
+vm_text_to_utf8(
+	const struct vm_text *text,
+	struct wb_buffer *buffer)
+{
+	int error;
+
+	/* The buffer is no cell: growing it does not collect. */
+	error = vm_string_to_utf8(&text->string, buffer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is at the end of the buffer. */
+	return 0;
+}
+
+/* Appends a string's characters to a list of UTF-16 units. */
+static __inline int
+vm_text_append_units(
+	const struct vm_text *text,
+	struct wb_units *units)
+{
+	int error;
+
+	/* The list is no cell: growing it does not collect. */
+	error = vm_string_append_units(&text->string, units);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the characters are at the end of the list. */
+	return 0;
+}
+
+/* Converts a string to a number as JavaScript does (NaN when it is none). */
+static __inline double
+vm_text_to_number(
+	const struct vm_text *text)
+{
+	/* An empty string is 0. */
+	return vm_string_to_number(&text->string);
+}
+
+#endif

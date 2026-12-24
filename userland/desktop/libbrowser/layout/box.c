@@ -84,6 +84,8 @@ static int box_build_element(struct layout_tree *tree, struct css_engine *css, s
 static int box_build_contents(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent, int depth);
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
+static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
+static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
@@ -196,6 +198,7 @@ box_tree_open(
 	tree->image_lookup = image_lookup;
 	tree->url_lookup = url_lookup;
 	tree->image_context = image_context;
+	tree->document = document;
 	tree->transition = transition;
 	tree->viewport_width = (layout_unit)width * LAYOUT_UNIT;
 	tree->viewport_height = (layout_unit)height * LAYOUT_UNIT;
@@ -2440,6 +2443,52 @@ layout_button_style(
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 }
 
+/*
+ * Finds the URL of the picture an element of a style shows in place of its
+ * content: the style's content is one url(), with an alternative text or
+ * not.  Returns NULL for any other content, and for an element that keeps
+ * what it is whatever its content says (a control, a media element, a
+ * canvas, a frame, a bar and a break).
+ */
+const struct vm_string *
+layout_content_url(
+	const struct dom_element *element,
+	const struct css_style *style)
+{
+	const struct css_content *content;
+
+	/* Only a list whose first item is a URL and whose other items are its alternative text. */
+	if (style->content_kind != CSS_CONTENT_LIST || element->ns != DOM_NS_HTML)
+		return NULL;
+	content = style->content;
+	if (content->count == 0 || content->items[0].kind != CSS_CONTENT_ITEM_URL)
+		return NULL;
+	if (content->count > 1 && !content->items[1].is_alt)
+		return NULL;
+
+	/* The elements that are laid out as what they are. */
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+	case DOM_TAG_TEXTAREA:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_FIELDSET:
+	case DOM_TAG_VIDEO:
+	case DOM_TAG_AUDIO:
+	case DOM_TAG_CANVAS:
+	case DOM_TAG_IFRAME:
+	case DOM_TAG_OBJECT:
+	case DOM_TAG_EMBED:
+	case DOM_TAG_PROGRESS:
+	case DOM_TAG_METER:
+	case DOM_TAG_BR:
+	case DOM_TAG_WBR:
+		return NULL;
+	default:
+		return content->items[0].text;
+	}
+}
+
 /* Fills kind for an element of a style (box_build_element makes the box of it so). */
 void
 layout_kind_of(
@@ -2467,6 +2516,10 @@ layout_kind_of(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
 		kind->replaced = 1;
 	if (imaged)
+		kind->replaced = 1;
+
+	/* So is one whose content is a picture (the root stays the block of the page). */
+	if (!root && layout_content_url(element, style) != NULL)
 		kind->replaced = 1;
 	if (kind->replaced && (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK))
 		kind->kind = LAYOUT_REPLACED;
@@ -4238,9 +4291,9 @@ box_build_backdrop(
 /*
  * Builds an element's ::before or ::after box as the last child so far of
  * the element's box (or of the one its children's go to, for an element of
- * display: contents): a box of its display with its content as text, when
- * some rule gives it content.  It inherits from the element's style (from).
- * The boxes belong to no node.
+ * display: contents): a box of its display with its content as text and the
+ * pictures of its url() items, when some rule gives it content.  It
+ * inherits from the element's style (from).  The boxes belong to no node.
  */
 static int
 box_build_pseudo(
@@ -4254,14 +4307,12 @@ box_build_pseudo(
 {
 	struct css_style *style;
 	struct layout_box *generated;
-	struct layout_box *text_box;
 	const struct css_content_item *item;
 	const struct vm_string *part;
 	struct dom_attribute *attribute;
 	struct wb_units text;
 	struct layout_counter *counter;
 	const struct vm_string *key;
-	uint16_t *units;
 	uint16_t unit;
 	size_t index;
 	size_t position;
@@ -4298,7 +4349,42 @@ box_build_pseudo(
 	/* The pseudo-element's own counters; they stay in scope for the element's children, and go with the element. */
 	box_counters_apply(tree, NULL, style, depth + 1);
 
-	/* The text: the items' strings and attributes' values, the counters' numbers and the quotes, joined. */
+	/* The box: inline, or a block (out of the flow, or floating, as an element's). */
+	kind = LAYOUT_BLOCK;
+	if (style->display == CSS_DISPLAY_INLINE)
+		kind = LAYOUT_INLINE;
+	out_of_flow = style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED;
+	floating = !out_of_flow ? style->float_side : CSS_FLOAT_NONE;
+	atomic = !out_of_flow && floating == CSS_FLOAT_NONE && style->display == CSS_DISPLAY_INLINE_BLOCK;
+	generated = box_new(tree, kind, NULL, style, box_writable(style, NULL, box, 0, out_of_flow, floating, atomic));
+	if (generated == NULL) {
+		free(style);
+		return ENOMEM;
+	}
+
+	/* Out of the flow, or floating, as an element's box would be; otherwise an inline block is atomic. */
+	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED) {
+		generated->kind = LAYOUT_BLOCK;
+		generated->out_of_flow = 1;
+	} else if (style->float_side != CSS_FLOAT_NONE) {
+		generated->kind = LAYOUT_BLOCK;
+		generated->floating = style->float_side;
+	} else if (style->display == CSS_DISPLAY_INLINE_BLOCK) {
+		generated->atomic = 1;
+	}
+
+	/* The box goes into the element's. */
+	generated->pseudo = pseudo;
+
+	/* In the box of another element, it is not that element's ::before or ::after. */
+	if (box->node != &element->node)
+		generated->pseudo = LAYOUT_PSEUDO_CONTENTS;
+	box_append(box, generated);
+
+	/*
+	 * The content in order: the items' strings and attributes' values, the counters' numbers and the quotes are joined
+	 * into a text, which a picture (url()) ends and follows.
+	 */
 	wb_units_init(&text);
 	error = 0;
 	for (index = 0; index < style->content->count && error == 0; index++) {
@@ -4352,6 +4438,14 @@ box_build_pseudo(
 			continue;
 		}
 
+		/* A picture: the text before it gets its box, then the picture's. */
+		if (item->kind == CSS_CONTENT_ITEM_URL) {
+			error = box_pseudo_text(tree, generated, style, &text);
+			if (error == 0)
+				error = box_pseudo_image(tree, generated, style, item->text);
+			continue;
+		}
+
 		/* A string or an attribute's value adds its characters; the other items add nothing here. */
 		if (item->kind != CSS_CONTENT_ITEM_STRING && item->kind != CSS_CONTENT_ITEM_ATTR)
 			continue;
@@ -4379,63 +4473,12 @@ box_build_pseudo(
 		return error;
 	}
 
-	/* The box: inline, or a block (out of the flow, or floating, as an element's). */
-	kind = LAYOUT_BLOCK;
-	if (style->display == CSS_DISPLAY_INLINE)
-		kind = LAYOUT_INLINE;
-	out_of_flow = style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED;
-	floating = !out_of_flow ? style->float_side : CSS_FLOAT_NONE;
-	atomic = !out_of_flow && floating == CSS_FLOAT_NONE && style->display == CSS_DISPLAY_INLINE_BLOCK;
-	generated = box_new(tree, kind, NULL, style, box_writable(style, NULL, box, 0, out_of_flow, floating, atomic));
-	if (generated == NULL) {
+	/* The text left after the last picture. */
+	error = box_pseudo_text(tree, generated, style, &text);
+	if (error != 0) {
 		wb_units_release(&text);
 		free(style);
-		return ENOMEM;
-	}
-
-	/* Out of the flow, or floating, as an element's box would be; otherwise an inline block is atomic. */
-	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED) {
-		generated->kind = LAYOUT_BLOCK;
-		generated->out_of_flow = 1;
-	} else if (style->float_side != CSS_FLOAT_NONE) {
-		generated->kind = LAYOUT_BLOCK;
-		generated->floating = style->float_side;
-	} else if (style->display == CSS_DISPLAY_INLINE_BLOCK) {
-		generated->atomic = 1;
-	}
-
-	/* The box goes into the element's. */
-	generated->pseudo = pseudo;
-
-	/* In the box of another element, it is not that element's ::before or ::after. */
-	if (box->node != &element->node)
-		generated->pseudo = LAYOUT_PSEUDO_CONTENTS;
-	box_append(box, generated);
-
-	/* The text as a text box, its characters copied into the tree's arena. */
-	if (text.length != 0) {
-		units = wb_arena_alloc(&tree->arena, text.length * sizeof(uint16_t));
-		if (units == NULL) {
-			wb_units_release(&text);
-			free(style);
-			return ENOMEM;
-		}
-
-		/* The characters. */
-		memcpy(units, text.data, text.length * sizeof(uint16_t));
-
-		/* The text box takes the pseudo-element's style. */
-		text_box = box_new(tree, LAYOUT_TEXT, NULL, style, LAYOUT_WRITABLE_NO);
-		if (text_box == NULL) {
-			wb_units_release(&text);
-			free(style);
-			return ENOMEM;
-		}
-
-		/* It shows the characters, inside the pseudo-element's box. */
-		text_box->text = units;
-		text_box->text_length = text.length;
-		box_append(generated, text_box);
+		return error;
 	}
 
 	/* The text and the style were copied into the boxes. */
@@ -4448,6 +4491,80 @@ box_build_pseudo(
 		return error;
 
 	/* Succeeded: the pseudo-element's box is built. */
+	return 0;
+}
+
+/* Adds the text gathered for a pseudo-element's box as a text box of it, if there is any, and empties it. */
+static int
+box_pseudo_text(
+	struct layout_tree *tree,
+	struct layout_box *generated,
+	const struct css_style *style,
+	struct wb_units *text)
+{
+	struct layout_box *text_box;
+	uint16_t *units;
+
+	/* Nothing gathered makes no box. */
+	if (text->length == 0)
+		return 0;
+
+	/* The characters, copied into the tree's arena. */
+	units = wb_arena_alloc(&tree->arena, text->length * sizeof(uint16_t));
+	if (units == NULL)
+		return ENOMEM;
+	memcpy(units, text->data, text->length * sizeof(uint16_t));
+
+	/* The text box takes the pseudo-element's style. */
+	text_box = box_new(tree, LAYOUT_TEXT, NULL, style, LAYOUT_WRITABLE_NO);
+	if (text_box == NULL)
+		return ENOMEM;
+
+	/* It shows the characters, inside the pseudo-element's box. */
+	text_box->text = units;
+	text_box->text_length = text->length;
+	box_append(generated, text_box);
+
+	/* The next text starts empty. */
+	wb_units_clear(text);
+
+	/* Succeeded: the text has its box. */
+	return 0;
+}
+
+/*
+ * Adds the picture a url() of a pseudo-element's content names to its box,
+ * as an inline replaced box of its natural size.  A picture that cannot be
+ * had still has its box, which is empty.
+ */
+static int
+box_pseudo_image(
+	struct layout_tree *tree,
+	struct layout_box *generated,
+	const struct css_style *style,
+	const struct vm_string *url)
+{
+	struct css_style made;
+	struct layout_box *picture;
+
+	/* An anonymous inline box's style: what it inherits, and the zoom its natural size is under. */
+	box_anonymous_style(style, &made);
+	made.display = CSS_DISPLAY_INLINE;
+	made.zoom_eff = style->zoom_eff;
+
+	/* The box, which belongs to no node. */
+	picture = box_new(tree, LAYOUT_REPLACED, NULL, &made, box_writable(&made, NULL, generated, 1, 0, CSS_FLOAT_NONE, 0));
+	if (picture == NULL)
+		return ENOMEM;
+
+	/* It shows the image, one of its pixels to a CSS pixel. */
+	picture->replaced = 1;
+	picture->image_density = 1.0f;
+	if (tree->url_lookup != NULL)
+		picture->image = tree->url_lookup(tree->image_context, tree->document, url);
+	box_append(generated, picture);
+
+	/* Succeeded: the picture has its box. */
 	return 0;
 }
 
@@ -4870,15 +4987,15 @@ box_new(
 
 	/* An element's box finds the background image its style names (text shares its element's style, not its box). */
 	if (kind != LAYOUT_TEXT && style->background_image != NULL && tree->url_lookup != NULL)
-		box->background = tree->url_lookup(tree->image_context, style->background_image);
+		box->background = tree->url_lookup(tree->image_context, tree->document, style->background_image);
 
 	/* An element's box finds the mask image its style names. */
 	if (kind != LAYOUT_TEXT && style->mask_image != NULL && tree->url_lookup != NULL)
-		box->mask = tree->url_lookup(tree->image_context, style->mask_image);
+		box->mask = tree->url_lookup(tree->image_context, tree->document, style->mask_image);
 
 	/* An element's box finds the border image its style names. */
 	if (kind != LAYOUT_TEXT && style->border_image != NULL && style->border_image->image != NULL && tree->url_lookup != NULL)
-		box->border_image = tree->url_lookup(tree->image_context, style->border_image->image);
+		box->border_image = tree->url_lookup(tree->image_context, tree->document, style->border_image->image);
 
 	/* A background with several layers: each layer after the first finds its own image. */
 	if (kind != LAYOUT_TEXT && css_background_layer_count(style) > 1) {
@@ -4899,7 +5016,7 @@ box_new(
 	return box;
 }
 
-/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows and background lists in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background lists and generated content in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
@@ -4909,6 +5026,8 @@ box_own_effects(
 	struct css_transform_op *ops;
 	struct css_shadow *shadows;
 	struct css_background_more *layers;
+	struct css_content *content;
+	struct css_content_item *items;
 
 	/* The filters. */
 	if (style->filters != NULL && style->filter_count > 0) {
@@ -4953,6 +5072,25 @@ box_own_effects(
 			return ENOMEM;
 		memcpy(layers, style->background_more, sizeof(*layers));
 		style->background_more = layers;
+	}
+
+	/* The generated content, which a paint patch reads again for the picture of an element's url() (its strings are atoms). */
+	if (style->content != NULL) {
+		content = wb_arena_alloc(&tree->arena, sizeof(*content));
+		if (content == NULL)
+			return ENOMEM;
+		content->count = style->content->count;
+		content->items = NULL;
+
+		/* The items, when there are any. */
+		if (content->count > 0) {
+			items = wb_arena_alloc(&tree->arena, content->count * sizeof(*items));
+			if (items == NULL)
+				return ENOMEM;
+			memcpy(items, style->content->items, content->count * sizeof(*items));
+			content->items = items;
+		}
+		style->content = content;
 	}
 
 	/* Succeeded: the box points at nothing of the engine's. */
@@ -5567,7 +5705,7 @@ box_find_layer_images(
 		css_background_layer(box->style, index, &layer);
 		if (layer.image == NULL || tree->url_lookup == NULL)
 			continue;
-		images[index] = tree->url_lookup(tree->image_context, layer.image);
+		images[index] = tree->url_lookup(tree->image_context, tree->document, layer.image);
 	}
 
 	/* Succeeded: the box has the images of its layers. */
