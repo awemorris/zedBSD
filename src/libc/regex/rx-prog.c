@@ -243,8 +243,11 @@ pool_reserve_program(struct zed_rx_pool *pool)
  * entry to the exit therefore accepts just what the node matches.  The
  * recursion goes as deep as the tree.
  *
- * Procedure referenced: POSIX.1-2024 XBD 9.3.6 and 9.4.6 (concatenation and
- * repetition of expressions) and XBD 9.4.7 (ERE alternation).
+ * Procedure referenced: Ken Thompson, "Programming Techniques: Regular
+ * expression search algorithm", Communications of the ACM 11(6), June 1968,
+ * pp. 419-422 (the program built from the parts of the subexpressions);
+ * POSIX.1-2024 XBD 9.3.6 and 9.4.6 (concatenation and repetition of
+ * expressions) and XBD 9.4.7 (ERE alternation).
  */
 static int
 compile_node(struct zed_rx_pool *pool, struct zed_rx_node *node, int backward,

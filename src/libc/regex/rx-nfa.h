@@ -20,6 +20,7 @@
 enum zed_rx_find {
 	ZED_RX_FIND_ANY,      /* whether there is a match at all (start and end are one match) */
 	ZED_RX_FIND_START,    /* the leftmost start (end is that of some match from it) */
+	ZED_RX_FIND_SHORTEST, /* the leftmost start and the shortest end from it */
 	ZED_RX_FIND_LONGEST   /* the leftmost start and the longest end from it */
 };
 

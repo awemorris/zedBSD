@@ -10,9 +10,11 @@
  *
  * Three hash tables live here.  The goals are kept by number, so that equal
  * goals have one number.  The visited states are kept with what is known of
- * each.  The sets of positions are kept in two halves, the older of which is
- * dropped when the newer one is past its share.  Forgetting a state or a set
- * costs only time: the search works out the same answer again.
+ * each, all of them: they are what keeps the search from trying the same
+ * state again, so the set grows as long as memory lasts.  The sets of
+ * positions are kept in two halves, the older of which is dropped when the
+ * newer one is past its share; forgetting a set costs one sweep to work it
+ * out again.
  */
 
 #include "src/libc/regex/rx-memo.h"
@@ -226,7 +228,7 @@ __zed_rx_visited_pass(
 		return REG_OK;
 	}
 
-	/* Adds a state that the set forgot when it was full. */
+	/* Adds a state that is not in the set. */
 	status = visited_insert(visited, state, ZED_RX_KNOWN_PASSES);
 	if (status != REG_OK)
 		return status;
@@ -317,9 +319,11 @@ __zed_rx_memo_ends(
 	struct zed_rx_memo *memo,
 	const struct zed_rx_node *node,
 	size_t start,
-	const struct zed_rx_bits **ends)
+	const struct zed_rx_bits **ends,
+	int *open)
 {
 	struct zed_rx_memo_entry *entry;
+	size_t reached;
 	int status;
 
 	/* Drops the older half before this call looks for or makes any set. */
@@ -334,11 +338,17 @@ __zed_rx_memo_ends(
 			return REG_ESPACE;
 
 		/* Sweeps the node forward from the start to the end of the window. */
-		status = __zed_rx_ends(memo->context, node, start, memo->context->window->count, &entry->bits);
+		status = __zed_rx_ends(memo->context, node, start, memo->context->window->count, &entry->bits, &reached);
 		if (status != REG_OK) {
 			memo_entry_free(entry);
 			return status;
 		}
+
+		/* A sweep that reached the end of a window cut short may go on past it. */
+		entry->open = 0;
+		if (reached == memo->context->window->count && memo->context->window->at_end == 0)
+			entry->open = 1;
+		memo->swept += reached - start;
 
 		/* Keeps the finished set. */
 		memo_link(memo, entry);
@@ -346,6 +356,7 @@ __zed_rx_memo_ends(
 
 	/* Lends the caller the positions of the set. */
 	*ends = &entry->bits;
+	*open = entry->open;
 
 	/* Succeeded: the set is in the new half. */
 	return REG_OK;
@@ -375,6 +386,13 @@ __zed_rx_memo_starts(
 		status = memo_make_starts(memo, node, child, end, &entry);
 		if (status != REG_OK)
 			return status;
+
+		/* Counts what the backward sweep went over: at most the window up to end. */
+		if (end == ZED_RX_END_FREE) {
+			memo->swept += memo->context->window->count;
+		} else {
+			memo->swept += end;
+		}
 	}
 
 	/* Lends the caller the positions of the set. */
@@ -669,7 +687,11 @@ visited_insert(
 	return REG_OK;
 }
 
-/* Gives the set more places, or empties it when more would pass the limit of bytes. */
+/*
+ * Gives the set twice the places.  No state is ever dropped to make room, as
+ * the search would then try it again, and again at every step behind it; the
+ * set grows until memory runs out.
+ */
 static int
 visited_make_room(
 	struct zed_rx_visited *visited)
@@ -679,7 +701,6 @@ visited_make_room(
 	uint32_t *place;
 	size_t words;
 	size_t room;
-	size_t limit;
 	size_t i;
 
 	/* Refuses a width whose smallest table would not fit in a size. */
@@ -688,18 +709,14 @@ visited_make_room(
 
 	words = visited->width + 1;
 
-	/* Doubles the places, or gives the first ones, which are always allowed. */
-	room = VISITED_ROOM_MIN;
-	if (visited->room != 0) {
-		room = visited->room * 2;
+	/* Refuses a doubled table whose size in bytes would not fit. */
+	if (visited->room > SIZE_MAX / 2 / sizeof *key / words)
+		return REG_ESPACE;
 
-		/* Forgets the states instead of growing past the limit of bytes. */
-		limit = ZED_RX_MEMO_BYTES_MAX / (words * sizeof *key);
-		if (room > limit) {
-			__zed_rx_visited_clear(visited);
-			return REG_OK;
-		}
-	}
+	/* Doubles the places, or gives the first ones. */
+	room = visited->room * 2;
+	if (room == 0)
+		room = VISITED_ROOM_MIN;
 
 	/* Allocates the new table, leaving the old one as it is on failure. */
 	key = malloc(room * words * sizeof *key);
@@ -851,6 +868,7 @@ memo_entry_new(
 	entry->node = node;
 	entry->child = child;
 	entry->position = position;
+	entry->open = 0;
 	entry->next = NULL;
 
 	/* Allocates its positions. */

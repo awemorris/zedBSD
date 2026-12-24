@@ -17,6 +17,16 @@
  * and the probe and the walk take their ways from the same function, so they
  * agree on what the ways are.
  *
+ * The window may end before the subject does (window->at_end is 0).  A match
+ * found inside it is one, but that there is none, or that one is the longest,
+ * can be said only when the text after the window cannot change it.  A probe
+ * drops a way that depends on that text and sets a flag, and the search then
+ * answers that the window is too short (ZED_RX_SEARCH_MORE) rather than that
+ * there is no match; a walk answers the same when a way it prefers depends on
+ * that text.  A search of such a window that takes too many steps for its size
+ * is given up (ZED_RX_SEARCH_LONG).  When the window ends with the subject,
+ * none of this applies.
+ *
  * Neither the probe nor the walk calls itself; what they have to come back to
  * is kept in arrays on the heap.
  */
@@ -128,6 +138,20 @@ struct search {
 	struct zed_rx_visited visited;
 	struct zed_rx_memo memo;
 
+	/* 1 when the window ends before the subject does. */
+	int cut;
+
+	/* 1 while a probe looks for the highest end. */
+	int longest;
+
+	/* 1 once a probe has dropped a way that depends on the text after the window; never cleared. */
+	int edge;
+
+	/* The steps the probes have taken in a cut window, and the most they and the sweeps may take. */
+	size_t steps;
+	size_t steps_max;
+	size_t swept_max;
+
 	/* Where each group that is being matched was opened (ZED_RX_UNSET when none); owned. */
 	size_t *open;
 
@@ -165,7 +189,10 @@ struct search {
 };
 
 static int search_open(struct search *search, struct zed_rx_context *context);
+static size_t part_budget(size_t positions, size_t per_position);
 static void search_close(struct search *search);
+static int ends_of(struct search *search, const struct zed_rx_node *node, size_t position, const struct zed_rx_bits **ends, int *open);
+static int edge_met(struct search *search, int probing);
 static int search_starts(struct search *search, enum zed_rx_want want, size_t *start, size_t *end);
 static int search_from(struct search *search, enum zed_rx_want want, size_t at, size_t *end);
 static int probe(struct search *search, uint32_t number, size_t position, int far, size_t *reached);
@@ -192,12 +219,12 @@ static int next_pass(const struct zed_rx_goal *goal, size_t position, struct sea
 static int next_group(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
 static int next_cat(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
 static int next_rest(struct search *search, const struct zed_rx_goal *goal, size_t position, int probing, struct search_cursor *cursor, struct search_way *way);
-static int next_leaf(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
-static int next_backref(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
+static int next_leaf(struct search *search, const struct zed_rx_goal *goal, size_t position, int probing, struct search_cursor *cursor, struct search_way *way);
+static int next_backref(struct search *search, const struct zed_rx_goal *goal, size_t position, int probing, struct search_cursor *cursor, struct search_way *way);
 static int next_end_first(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
 static int next_alt(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
-static int next_repeat(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
-static int next_time(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
+static int next_repeat(struct search *search, const struct zed_rx_goal *goal, size_t position, int probing, struct search_cursor *cursor, struct search_way *way);
+static int next_time(struct search *search, const struct zed_rx_goal *goal, size_t position, int probing, struct search_cursor *cursor, struct search_way *way);
 static int next_empty(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_way *way);
 static enum search_part repeat_part(const struct zed_rx_goal *goal, unsigned number);
 static const struct zed_rx_node *repeat_body(const struct zed_rx_node *node, const struct zed_rx_node **chain);
@@ -269,6 +296,12 @@ search_open(
 	search->context = context;
 	search->root = tree->root;
 
+	/* A window cut short leaves what follows it unknown, and is searched only so far. */
+	if (context->window->at_end == 0)
+		search->cut = 1;
+	search->steps_max = part_budget(context->window->count + 1, ZED_RX_PART_STEPS);
+	search->swept_max = part_budget(context->window->count + 1, ZED_RX_PART_SWEPT);
+
 	/* Lists the groups back references name. */
 	for (group = 1; group <= REFERENCED_MAX; group++) {
 		if ((tree->referenced & (1U << group)) != 0 && group <= tree->group_count) {
@@ -302,6 +335,20 @@ search_open(
 	return REG_OK;
 }
 
+/* Gives positions times per_position, or the largest size when that does not fit. */
+static size_t
+part_budget(
+	size_t positions,
+	size_t per_position)
+{
+	/* A budget too large for a size is never reached anyway. */
+	if (per_position != 0 && positions > SIZE_MAX / per_position)
+		return SIZE_MAX;
+
+	/* The budget of the whole window. */
+	return positions * per_position;
+}
+
 /* Frees everything a search owns. */
 static void
 search_close(
@@ -322,8 +369,51 @@ search_close(
 }
 
 /*
+ * Gives the ends of a node begun at position, and whether it may also end past
+ * the window.  Once the end of a match is settled inside the window, cut is 0
+ * and nothing past it matters.
+ */
+static int
+ends_of(
+	struct search *search,
+	const struct zed_rx_node *node,
+	size_t position,
+	const struct zed_rx_bits **ends,
+	int *open)
+{
+	int status;
+
+	status = __zed_rx_memo_ends(&search->memo, node, position, ends, open);
+	if (status != REG_OK)
+		return status;
+	if (search->cut == 0)
+		*open = 0;
+
+	/* Succeeded: ends and open say where the node can end. */
+	return REG_OK;
+}
+
+/*
+ * Meets a way that depends on the text after the window.  A walk must stop and
+ * ask for more text; a probe drops that way only, remembering that it did.
+ */
+static int
+edge_met(
+	struct search *search,
+	int probing)
+{
+	/* A walk cannot choose without the text. */
+	if (probing == 0)
+		return ZED_RX_SEARCH_MORE;
+
+	/* The probe goes on through the other ways. */
+	search->edge = 1;
+	return REG_NOMATCH;
+}
+
+/*
  * Tries each position the root can begin at, from the lowest, until one gives a
- * match.
+ * match.  In a cut window every position is tried, and none left gives MORE.
  */
 static int
 search_starts(
@@ -340,6 +430,23 @@ search_starts(
 	int status;
 
 	count = search->context->window->count;
+
+	/* In a cut window the root may begin where only the text after it lets it go on. */
+	if (search->cut != 0) {
+		/* Tries the starts one by one, the first first. */
+		for (at = 0; at < count; at++) {
+			status = search_from(search, want, at, end);
+			if (status != REG_NOMATCH) {
+				/* A match, or the first start that cannot be settled here. */
+				*start = at;
+				return status;
+			}
+		}
+
+		/* No match begins in the window; one may begin after it. */
+		*start = count;
+		return ZED_RX_SEARCH_MORE;
+	}
 
 	/* Makes a set of its own, as the memo's sets change under later calls. */
 	status = __zed_rx_bits_init(&begins, count + 1);
@@ -412,7 +519,9 @@ search_from(
 		far = 1;
 
 	/* Asks whether there is a match here, and for the longest end. */
+	search->longest = far;
 	status = probe(search, whole, at, far, &reached);
+	search->longest = 0;
 	if (status != REG_OK)
 		return status;
 
@@ -425,6 +534,9 @@ search_from(
 
 	/* The states of a longest end search say something else than a probe's, so they are forgotten. */
 	if (minimal == 0) {
+		/* The end is settled inside the window, so the walk depends on nothing after it. */
+		search->cut = 0;
+
 		__zed_rx_visited_clear(&search->visited);
 
 		status = goal_make(search, ZED_RX_GOAL_NODE, search->root, 0, reached, ZED_RX_GOAL_DONE, &whole);
@@ -445,7 +557,10 @@ search_from(
  * Asks whether a goal can be carried through from a position, leaving the
  * groups as they were.  With far, goes on through every way and reports the
  * highest position the end was reached at; otherwise stops at the first and
- * reports that position (nothing when it stops at a state known to pass).
+ * reports that position (nothing when it stops at a state known to pass).  In a
+ * cut window a failure, or an end not known to be the highest, gives MORE when
+ * a way was dropped for the text after the window, and a probe that takes too
+ * long gives LONG.
  */
 static int
 probe(
@@ -472,6 +587,21 @@ probe(
 
 	/* Goes on way by way, and back when a way ends. */
 	for (;;) {
+		if (search->cut != 0) {
+			/* A search of a part is given up when it costs more than it is worth. */
+			search->steps++;
+			if (search->steps > search->steps_max || search->memo.swept > search->swept_max) {
+				status = ZED_RX_SEARCH_LONG;
+				break;
+			}
+
+			/* A longer end than any found may depend on the text after the window. */
+			if (far != 0 && search->edge != 0) {
+				status = ZED_RX_SEARCH_MORE;
+				break;
+			}
+		}
+
 		/* Everything has matched, or a goal is to be taken. */
 		if (way.goal == ZED_RX_GOAL_DONE) {
 			/* The first end is enough without far. */
@@ -507,6 +637,10 @@ probe(
 			break;
 	}
 
+	/* A way dropped for the text after the window may lead to a match, or to a longer one. */
+	if (status == REG_NOMATCH && search->edge != 0)
+		status = ZED_RX_SEARCH_MORE;
+
 	/* A longest end search that went through every way succeeded when it reached an end at all. */
 	if (far != 0) {
 		if (status == REG_NOMATCH && found != ZED_RX_UNSET)
@@ -533,7 +667,8 @@ probe(
  * Records an end a longest end search reached.  Stops it (REG_OK) once the
  * highest end the programs allow is reached, and lets it go on (REG_NOMATCH)
  * otherwise.  The programs are asked only after a first end, so that a start
- * that matches nothing costs no sweep to the end of the window.
+ * that matches nothing costs no sweep to the end of the window.  A cut window
+ * does not show the highest end they allow, so there every way is taken.
  */
 static int
 probe_far_end(
@@ -546,14 +681,19 @@ probe_far_end(
 	const struct zed_rx_bits *ends;
 	int any;
 	int status;
+	int open;
 
 	/* Keeps the highest end. */
 	if (*found == ZED_RX_UNSET || position > *found)
 		*found = position;
 
+	/* The programs know nothing past a cut window. */
+	if (search->cut != 0)
+		return REG_NOMATCH;
+
 	/* Finds the highest end the root can have from this start. */
 	if (*bound == ZED_RX_UNSET) {
-		status = __zed_rx_memo_ends(&search->memo, search->root, start, &ends);
+		status = __zed_rx_memo_ends(&search->memo, search->root, start, &ends, &open);
 		if (status != REG_OK)
 			return status;
 
@@ -825,7 +965,9 @@ walk_step(
 
 /*
  * Moves way on to the first way of its goal that can be carried through.  The
- * last way is taken without asking, as the goal can be carried through.
+ * last way is taken without asking, as the goal can be carried through.  When
+ * the ways after the one held depend on the text after the window, the one held
+ * is taken if it can be carried through, and MORE is answered if not.
  */
 static int
 walk_choose(
@@ -860,6 +1002,15 @@ walk_choose(
 		status = next_way(search, number, position, 0, &cursor, &other);
 		if (status == REG_NOMATCH)
 			break;
+		if (status == ZED_RX_SEARCH_MORE) {
+			/* The way held is preferred to the ones past the window, if it goes through. */
+			status = probe(search, held.goal, held.position, 0, &reached);
+			if (status == REG_NOMATCH)
+				return ZED_RX_SEARCH_MORE;
+			if (status != REG_OK)
+				return status;
+			break;
+		}
 		if (status != REG_OK)
 			return status;
 
@@ -971,6 +1122,7 @@ trial_branch(
 	size_t reached;
 	int any;
 	int status;
+	int open;
 
 	trial = &search->trial[search->trial_count - 1];
 
@@ -979,12 +1131,12 @@ trial_branch(
 		child = trial->node->child[trial->child];
 		trial->child++;
 
-		/* Passes over a branch the programs cannot run from here. */
-		status = __zed_rx_memo_ends(&search->memo, child, trial->start, &ends);
+		/* Passes over a branch the programs cannot run from here, past the window included. */
+		status = ends_of(search, child, trial->start, &ends, &open);
 		if (status != REG_OK)
 			return status;
 		any = __zed_rx_bits_highest(ends, trial->start, search->context->window->count, &high);
-		if (any == 0)
+		if (any == 0 && open == 0)
 			continue;
 
 		/* The branch begins with the groups of the alternation unset. */
@@ -1363,13 +1515,13 @@ next_way(
 		status = next_rest(search, &goal, position, probing, cursor, way);
 		break;
 	case FORM_REPEAT:
-		status = next_repeat(search, &goal, position, cursor, way);
+		status = next_repeat(search, &goal, position, probing, cursor, way);
 		break;
 	case FORM_LEAF:
-		status = next_leaf(search, &goal, position, cursor, way);
+		status = next_leaf(search, &goal, position, probing, cursor, way);
 		break;
 	case FORM_BACKREF:
-		status = next_backref(search, &goal, position, cursor, way);
+		status = next_backref(search, &goal, position, probing, cursor, way);
 		break;
 	case FORM_END_FIRST:
 		status = next_end_first(search, &goal, position, cursor, way);
@@ -1480,7 +1632,10 @@ next_cat(
 /*
  * The ways of the children of a concatenation from one on: the first of them,
  * then the rest.  The walk chooses the child's end, the longest first, where the
- * child has no minimal repetition or back reference of its own.
+ * child has no minimal repetition or back reference of its own.  Where the end
+ * of the concatenation is open in a cut window, the programs cannot say from
+ * where the rest reaches it, and a longer end of the child past the window is
+ * preferred to every one inside it.
  */
 static int
 next_rest(
@@ -1499,20 +1654,27 @@ next_rest(
 	size_t end;
 	size_t chosen;
 	int reaches;
+	int unknown;
 	int first;
 	int found;
 	int status;
+	int open;
 
 	node = goal->node;
 	child = node->child[goal->index];
 
-	/* Looks whether the children from here on can reach the end at all. */
-	status = __zed_rx_memo_starts(&search->memo, node, goal->index, goal->end, &starts);
-	if (status != REG_OK)
-		return status;
-	reaches = __zed_rx_bits_test(starts, position);
-	if (reaches == 0)
-		return REG_NOMATCH;
+	/* Looks whether the children from here on can reach the end at all, unless the window cannot say. */
+	unknown = 0;
+	if (search->cut != 0 && goal->end == ZED_RX_END_FREE)
+		unknown = 1;
+	if (unknown == 0) {
+		status = __zed_rx_memo_starts(&search->memo, node, goal->index, goal->end, &starts);
+		if (status != REG_OK)
+			return status;
+		reaches = __zed_rx_bits_test(starts, position);
+		if (reaches == 0)
+			return REG_NOMATCH;
+	}
 
 	/* The last child ends where the concatenation does; the others are followed by the rest. */
 	rest = goal->next;
@@ -1543,13 +1705,22 @@ next_rest(
 	}
 
 	/* The ends of the child from which the rest reaches the end, the longest first. */
-	status = __zed_rx_memo_ends(&search->memo, child, position, &ends);
+	status = ends_of(search, child, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
-	status = __zed_rx_memo_starts(&search->memo, node, goal->index + 1, goal->end, &starts);
-	if (status != REG_OK)
-		return status;
-	found = pick_end(cursor, ends, starts, position, ZED_RX_END_FREE, 0, &chosen);
+	if (unknown != 0) {
+		/* A longer end past the window would come first; inside it the probe drops the ends the rest cannot follow. */
+		if (open != 0) {
+			status = edge_met(search, probing);
+			return status;
+		}
+		found = pick_end(cursor, ends, NULL, position, ZED_RX_END_FREE, 0, &chosen);
+	} else {
+		status = __zed_rx_memo_starts(&search->memo, node, goal->index + 1, goal->end, &starts);
+		if (status != REG_OK)
+			return status;
+		found = pick_end(cursor, ends, starts, position, ZED_RX_END_FREE, 0, &chosen);
+	}
 	if (found == 0)
 		return REG_NOMATCH;
 
@@ -1564,12 +1735,17 @@ next_rest(
 	return REG_OK;
 }
 
-/* The ways of a leaf: each end it can have, the longest first, or the shortest for a minimal one. */
+/*
+ * The ways of a leaf: each end it can have, the longest first, or the shortest
+ * for a minimal one.  An open end past a cut window comes before the ones inside
+ * it for the longest first, and after them for the shortest first.
+ */
 static int
 next_leaf(
 	struct search *search,
 	const struct zed_rx_goal *goal,
 	size_t position,
+	int probing,
 	struct search_cursor *cursor,
 	struct search_way *way)
 {
@@ -1578,19 +1754,35 @@ next_leaf(
 	int ascending;
 	int found;
 	int status;
+	int open;
 
 	/* A minimal node prefers the shortest end. */
 	ascending = 0;
 	if ((goal->node->flags & ZED_RX_NODE_MINIMAL) != 0)
 		ascending = 1;
 
-	/* The ends of a leaf are exact, as it holds no back reference. */
-	status = __zed_rx_memo_ends(&search->memo, goal->node, position, &ends);
+	/* The ends of a leaf are exact inside the window, as it holds no back reference. */
+	status = ends_of(search, goal->node, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
+	if (goal->end != ZED_RX_END_FREE)
+		open = 0;
+
+	/* A walk, and a probe for the longest end, need the ends past the window first. */
+	if (open != 0 && ascending == 0 && (probing == 0 || search->longest != 0)) {
+		status = edge_met(search, probing);
+		return status;
+	}
+
 	found = pick_end(cursor, ends, NULL, position, goal->end, ascending, &chosen);
-	if (found == 0)
+	if (found == 0) {
+		/* The ends inside the window are spent; one past it may still go through. */
+		if (open != 0) {
+			status = edge_met(search, probing);
+			return status;
+		}
 		return REG_NOMATCH;
+	}
 
 	way->goal = goal->next;
 	way->position = chosen;
@@ -1605,13 +1797,15 @@ next_leaf(
  *
  * Procedure referenced: POSIX.1-2024 XBD 9.3.6 (a back reference matches the
  * same string of characters as its subexpression did, and nothing when the
- * subexpression did not take part).
+ * subexpression did not take part).  A string that runs past a cut window, and
+ * agrees with the text up to its end, depends on the text after it.
  */
 static int
 next_backref(
 	struct search *search,
 	const struct zed_rx_goal *goal,
 	size_t position,
+	int probing,
 	struct search_cursor *cursor,
 	struct search_way *way)
 {
@@ -1619,11 +1813,13 @@ next_backref(
 	size_t group;
 	size_t from;
 	size_t length;
+	size_t compared;
 	size_t i;
 	int allowed;
 	int first;
 	int icase;
 	int same;
+	int status;
 
 	/* There is only the one way. */
 	first = cursor_once(cursor);
@@ -1638,24 +1834,34 @@ next_backref(
 	if (from == ZED_RX_UNSET || search->context->group_end[group] == ZED_RX_UNSET)
 		return REG_NOMATCH;
 
-	/* The string has to fit in the window. */
+	/* The string has to fit in the window, unless the window is cut and the end open. */
 	length = search->context->group_end[group] - from;
-	if (length > window->count - position)
-		return REG_NOMATCH;
-
-	/* The goal has to be able to end after it. */
-	allowed = end_allows(goal->end, position + length);
-	if (allowed == 0)
-		return REG_NOMATCH;
+	compared = length;
+	if (length > window->count - position) {
+		if (search->cut == 0 || goal->end != ZED_RX_END_FREE)
+			return REG_NOMATCH;
+		compared = window->count - position;
+	} else {
+		/* The goal has to be able to end after it. */
+		allowed = end_allows(goal->end, position + length);
+		if (allowed == 0)
+			return REG_NOMATCH;
+	}
 
 	/* Compares the characters, ignoring case when regcomp was asked to. */
 	icase = 0;
 	if ((search->context->compiled->tree.cflags & REG_ICASE) != 0)
 		icase = 1;
-	for (i = 0; i < length; i++) {
+	for (i = 0; i < compared; i++) {
 		same = __zed_rx_same(window->code[from + i], window->code[position + i], icase);
 		if (same == 0)
 			return REG_NOMATCH;
+	}
+
+	/* The rest of the string is past the window. */
+	if (compared < length) {
+		status = edge_met(search, probing);
+		return status;
 	}
 
 	way->goal = goal->next;
@@ -1679,6 +1885,7 @@ next_end_first(
 	int ascending;
 	int found;
 	int status;
+	int open;
 
 	/* A minimal node prefers the shortest end. */
 	ascending = 0;
@@ -1686,12 +1893,25 @@ next_end_first(
 		ascending = 1;
 
 	/* The ends from the programs may be too many; the probe of each way refuses those. */
-	status = __zed_rx_memo_ends(&search->memo, goal->node, position, &ends);
+	status = ends_of(search, goal->node, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
+
+	/* A longer end past a cut window would come before every one inside it. */
+	if (open != 0 && ascending == 0) {
+		status = edge_met(search, 0);
+		return status;
+	}
+
 	found = pick_end(cursor, ends, NULL, position, ZED_RX_END_FREE, ascending, &chosen);
-	if (found == 0)
+	if (found == 0) {
+		/* The shortest first, the ends past the window come after those inside it. */
+		if (open != 0) {
+			status = edge_met(search, 0);
+			return status;
+		}
 		return REG_NOMATCH;
+	}
 
 	/* The node again, with the chosen end. */
 	status = goal_make(search, ZED_RX_GOAL_NODE, goal->node, 0, chosen, goal->next, &way->goal);
@@ -1724,6 +1944,7 @@ next_alt(
 	int reaches;
 	int any;
 	int status;
+	int open;
 
 	node = goal->node;
 
@@ -1733,7 +1954,7 @@ next_alt(
 		cursor->child++;
 
 		/* Finds where the branch can end from here. */
-		status = __zed_rx_memo_ends(&search->memo, child, position, &ends);
+		status = ends_of(search, child, position, &ends, &open);
 		if (status != REG_OK)
 			return status;
 
@@ -1745,7 +1966,7 @@ next_alt(
 			after = goal->next;
 		} else {
 			any = __zed_rx_bits_highest(ends, position, search->context->window->count, &high);
-			if (any == 0)
+			if (any == 0 && open == 0)
 				continue;
 
 			status = goal_make(search, ZED_RX_GOAL_BRANCH, node, 0, ZED_RX_END_FREE, goal->next, &after);
@@ -1775,6 +1996,7 @@ next_repeat(
 	struct search *search,
 	const struct zed_rx_goal *goal,
 	size_t position,
+	int probing,
 	struct search_cursor *cursor,
 	struct search_way *way)
 {
@@ -1800,9 +2022,9 @@ next_repeat(
 		if (part == PART_NONE)
 			break;
 
-		/* One more time has a way for each end; it is left when they are gone. */
+		/* One more time has its ways; the part is left when they are gone. */
 		if (part == PART_TIME) {
-			status = next_time(search, goal, position, cursor, way);
+			status = next_time(search, goal, position, probing, cursor, way);
 			if (status != REG_NOMATCH)
 				return status;
 			cursor->part++;
@@ -1833,14 +2055,21 @@ next_repeat(
 
 /*
  * The ways of one more time of a repetition, not empty, from where the
- * repetition can go on: the longest end first where the body has no minimal
- * repetition, else one way that leaves the end to the body.
+ * repetition can go on.  The walk, for a body without a minimal repetition,
+ * takes the ends one by one, the longest first.  Else there is one way that
+ * leaves the end to the body: a minimal repetition decides it itself, and the
+ * probe asks only whether there is a way, so the order of the ends does not
+ * matter to it.  A goal for each end would multiply the states by the length
+ * of the text for each level of nested repetitions.  Where the end of the
+ * repetition is open in a cut window, the programs cannot say from where it can
+ * go on, and a body that may end past the window can give one more time.
  */
 static int
 next_time(
 	struct search *search,
 	const struct zed_rx_goal *goal,
 	size_t position,
+	int probing,
 	struct search_cursor *cursor,
 	struct search_way *way)
 {
@@ -1855,19 +2084,22 @@ next_time(
 	size_t limit;
 	size_t end;
 	size_t chosen;
-	int minimal;
+	int body_end;
 	int empty;
 	int found;
 	int status;
+	int open;
 
 	node = goal->node;
 	body = repeat_body(node, &chain);
 
-	/* A body that decides its own end gives one way only. */
-	minimal = 0;
+	/* The end is left to the body in a probe, and for a body with a minimal repetition. */
+	body_end = probing;
 	if ((body->flags & ZED_RX_NODE_HAS_MINIMAL) != 0)
-		minimal = 1;
-	if (minimal != 0 && cursor->end != ZED_RX_UNSET)
+		body_end = 1;
+
+	/* Then there is one way only, given already. */
+	if (body_end != 0 && cursor->end != ZED_RX_UNSET)
 		return REG_NOMATCH;
 
 	/* What comes after the time, and where the time may end so that it can go on. */
@@ -1887,29 +2119,43 @@ next_time(
 		return status;
 
 	/* The ends of the body from here, and whether it can be empty here. */
-	status = __zed_rx_memo_ends(&search->memo, body, position, &ends);
+	status = ends_of(search, body, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
+	if (goal->end != ZED_RX_END_FREE)
+		open = 0;
 	empty = __zed_rx_bits_test(ends, position);
+
+	/* A walk choosing the longest end first needs the ends past the window before the ones inside it. */
+	if (open != 0 && body_end == 0) {
+		status = edge_met(search, 0);
+		return status;
+	}
 
 	/* Keeps to the ends the rest can follow, or to the goal's end when nothing follows. */
 	reach = NULL;
 	limit = goal->end;
 	if (reach_node != NULL) {
-		status = __zed_rx_memo_starts(&search->memo, reach_node, reach_child, goal->end, &reach);
-		if (status != REG_OK)
-			return status;
+		if (search->cut == 0 || goal->end != ZED_RX_END_FREE) {
+			status = __zed_rx_memo_starts(&search->memo, reach_node, reach_child, goal->end, &reach);
+			if (status != REG_OK)
+				return status;
+		}
 		limit = ZED_RX_END_FREE;
 	}
 
-	/* The next end past where the time begins. */
+	/* The next end past where the time begins; a body that may end past the window can take one with none here. */
+	chosen = position;
 	found = pick_end(cursor, ends, reach, position + 1, limit, 0, &chosen);
-	if (found == 0)
-		return REG_NOMATCH;
+	if (found == 0) {
+		if (open == 0)
+			return REG_NOMATCH;
+		cursor->end = position;
+	}
 
-	/* A body without a minimal repetition ends where chosen; the last copy of a chain ends where the chain does. */
+	/* The end chosen, or left to the body; the last copy of a chain ends where the chain does. */
 	end = chosen;
-	if (minimal != 0) {
+	if (body_end != 0) {
 		if (node->kind == ZED_RX_OPT && chain == NULL && goal->end != ZED_RX_END_FREE) {
 			end = goal->end;
 		} else {
@@ -1953,6 +2199,7 @@ next_empty(
 	int allowed;
 	int empty;
 	int status;
+	int open;
 
 	/* A repetition that has been through a time adds no empty one. */
 	if ((goal->node->flags & ZED_RX_NODE_TAIL) != 0)
@@ -1963,7 +2210,7 @@ next_empty(
 
 	/* The body has to match nothing here. */
 	body = repeat_body(goal->node, &chain);
-	status = __zed_rx_memo_ends(&search->memo, body, position, &ends);
+	status = __zed_rx_memo_ends(&search->memo, body, position, &ends, &open);
 	if (status != REG_OK)
 		return status;
 	empty = __zed_rx_bits_test(ends, position);

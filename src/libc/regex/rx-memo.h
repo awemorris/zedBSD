@@ -90,12 +90,12 @@ void __zed_rx_visited_init(struct zed_rx_visited *visited, size_t width);
 
 /*
  * Stores in known what is known of a state, and adds the state as TRIED when
- * that is NEW.  A set that would pass ZED_RX_MEMO_BYTES_MAX is emptied first.
+ * that is NEW.  The set forgets no state: it grows as long as memory lasts.
  * Returns REG_OK or REG_ESPACE.
  */
 int __zed_rx_visited_add(struct zed_rx_visited *visited, const uint32_t *state, enum zed_rx_known *known);
 
-/* Makes a state PASSES; a state that is no longer in the set is added as __zed_rx_visited_add does.  Returns REG_OK or REG_ESPACE. */
+/* Makes a state PASSES; a state that is not in the set is added as __zed_rx_visited_add does.  Returns REG_OK or REG_ESPACE. */
 int __zed_rx_visited_pass(struct zed_rx_visited *visited, const uint32_t *state);
 
 /* Removes every state. */
@@ -115,6 +115,9 @@ struct zed_rx_memo_entry {
 	size_t position;
 
 	struct zed_rx_bits bits;
+
+	/* For ends 1 when the node may also end past the window (see __zed_rx_memo_ends); for starts 0. */
+	int open;
 
 	/* The next entry of the same place of the table. */
 	struct zed_rx_memo_entry *next;
@@ -136,6 +139,9 @@ struct zed_rx_memo {
 
 	/* The bytes of the entries of each half. */
 	size_t bytes[2];
+
+	/* How many characters the sweeps that made the sets have gone over, at most. */
+	size_t swept;
 };
 
 /* Makes an empty memo for the window of the context.  Returns REG_OK or REG_ESPACE (the memo is then empty). */
@@ -145,9 +151,11 @@ int __zed_rx_memo_init(struct zed_rx_memo *memo, struct zed_rx_context *context)
  * Gives the positions where node, begun at start, can end (the back
  * references in it taken as any string).  The set stays valid until the
  * second call after this one of __zed_rx_memo_ends or __zed_rx_memo_starts.
- * Returns REG_OK or REG_ESPACE.
+ * *open is 1 when the window ends before the subject does and the node was
+ * still going on at the end of the window, so that it may have ends past it;
+ * otherwise 0, and the set holds every end.  Returns REG_OK or REG_ESPACE.
  */
-int __zed_rx_memo_ends(struct zed_rx_memo *memo, const struct zed_rx_node *node, size_t start, const struct zed_rx_bits **ends);
+int __zed_rx_memo_ends(struct zed_rx_memo *memo, const struct zed_rx_node *node, size_t start, const struct zed_rx_bits **ends, int *open);
 
 /*
  * Gives the positions from which node can match up to end, or up to any

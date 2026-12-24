@@ -10,9 +10,13 @@
  *
  * regcomp keeps everything a match needs in one struct zed_rx_compiled and
  * regexec only reads it, so threads may share a compiled expression.  A match
- * first finds where it can begin with the scan over the subject; only the
- * stretch from there on is turned into characters, and only when the parts of
- * the match are asked for or the expression has back references.
+ * first finds with the scan over the subject where it can begin, and where it
+ * ends too when no choice has to be made for that.  Characters are made only
+ * when the parts of the match are asked for, or when the search is needed: for
+ * back references, and for minimal repetitions of more than single characters.
+ * The search begins with a short part of the subject and takes a longer one
+ * only when the text past it matters, so that a match settled within a short
+ * part costs as much as that part and not as the rest of the subject.
  */
 
 #include "src/libc/regex/rx-parse.h"
@@ -28,8 +32,11 @@ static void compiled_destroy(struct zed_rx_compiled *compiled);
 static int make_subject(struct zed_rx_subject *subject, int cflags, const char *string, size_t nmatch, const regmatch_t *pmatch, int eflags);
 static zed_rx_code previous_character(const char *bytes, size_t position);
 static int match_without_search(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch);
-static int resolve_spans(struct zed_rx_context *context, size_t nmatch, regmatch_t *pmatch);
+static int resolve_spans(struct zed_rx_context *context, int settled, size_t nmatch, regmatch_t *pmatch);
 static int match_with_search(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch);
+static int match_in_parts(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch, size_t limit, size_t *from, zed_rx_code *before);
+static int match_window(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch, size_t to, size_t *from, zed_rx_code *before, size_t *count, size_t *passed);
+static size_t part_end(const struct zed_rx_subject *subject, size_t from, size_t count);
 static void store_whole(regmatch_t *pmatch, size_t nmatch, size_t start, size_t end);
 static void store_groups(regmatch_t *pmatch, size_t nmatch, const struct zed_rx_context *context, size_t start, size_t end);
 
@@ -325,8 +332,10 @@ previous_character(
 }
 
 /*
- * Matches an expression without back references: the scan finds the whole
- * match, and the resolver chooses the parts of it when they are asked for.
+ * Matches an expression without back references.  The scan finds where the
+ * match begins, and its end too unless a minimal repetition of more than single
+ * characters has to be chosen; such an expression is searched in short parts,
+ * and the resolver chooses the parts of the match when they are asked for.
  */
 static int
 match_without_search(
@@ -339,19 +348,24 @@ match_without_search(
 	struct zed_rx_context context;
 	enum zed_rx_find find;
 	zed_rx_code before;
+	zed_rx_code part_before;
 	size_t start;
 	size_t end;
+	size_t from;
 	size_t window_end;
 	int need_spans;
+	int settled;
 	int status;
 
 	/* Asks the scan for no more than the answer needs. */
 	if (nmatch == 0) {
 		find = ZED_RX_FIND_ANY;
-	} else if (compiled->tree.has_minimal != 0) {
-		find = ZED_RX_FIND_START;
-	} else {
+	} else if (compiled->tree.has_minimal == 0) {
 		find = ZED_RX_FIND_LONGEST;
+	} else if ((compiled->tree.root->flags & ZED_RX_NODE_LINEAR) != 0) {
+		find = ZED_RX_FIND_SHORTEST;
+	} else {
+		find = ZED_RX_FIND_START;
 	}
 
 	/* Finds where the leftmost match begins. */
@@ -368,15 +382,29 @@ match_without_search(
 	if (nmatch > 1 && compiled->tree.group_count != 0)
 		need_spans = 1;
 
+	/* The scan has found the end of the match unless a minimal repetition leaves it open. */
+	settled = 0;
+	if (find != ZED_RX_FIND_START)
+		settled = 1;
+
 	/* The scan has already found the whole match when nothing has to be chosen. */
-	if (need_spans == 0 && compiled->tree.has_minimal == 0) {
+	if (need_spans == 0 && settled != 0) {
 		store_whole(pmatch, nmatch, start, end);
 		return REG_OK;
 	}
 
-	/* A minimal repetition may end the match anywhere up to the end of the subject. */
+	/* The end of an open match is looked for in short parts of the subject first. */
+	if (settled == 0) {
+		from = start;
+		part_before = before;
+		status = match_in_parts(compiled, subject, nmatch, pmatch, ZED_RX_PART_MAX, &from, &part_before);
+		if (status != ZED_RX_SEARCH_LONG)
+			return status;
+	}
+
+	/* A match that is not settled may end anywhere up to the end of the subject. */
 	window_end = end;
-	if (compiled->tree.has_minimal != 0)
+	if (settled == 0)
 		window_end = subject->end;
 
 	/* Turns the part of the subject the match lies in into characters. */
@@ -392,7 +420,7 @@ match_without_search(
 	}
 
 	/* Chooses the end and the parts of the match, stores them, and gives the memory back. */
-	status = resolve_spans(&context, nmatch, pmatch);
+	status = resolve_spans(&context, settled, nmatch, pmatch);
 	__zed_rx_context_free(&context);
 	__zed_rx_window_free(&window);
 	if (status != REG_OK)
@@ -402,16 +430,21 @@ match_without_search(
 	return REG_OK;
 }
 
-/* Chooses the parts of a match that begins at the start of the context's window and stores pmatch. */
+/*
+ * Chooses the parts of a match that begins at the start of the context's window
+ * and stores pmatch.  With settled the match ends where the window does.
+ */
 static int
 resolve_spans(
 	struct zed_rx_context *context,
+	int settled,
 	size_t nmatch,
 	regmatch_t *pmatch)
 {
 	struct zed_rx_bits targets;
 	size_t count;
 	size_t end;
+	size_t reached;
 	int status;
 
 	/* The positions where the match may end lie between the characters of the window. */
@@ -420,9 +453,9 @@ resolve_spans(
 	if (status != REG_OK)
 		return status;
 
-	/* A longest match ends with the window; a minimal one ends wherever the root can. */
-	if (context->compiled->tree.has_minimal != 0) {
-		status = __zed_rx_ends(context, context->compiled->tree.root, 0, count, &targets);
+	/* A settled match ends with the window; another ends wherever the root can. */
+	if (settled == 0) {
+		status = __zed_rx_ends(context, context->compiled->tree.root, 0, count, &targets, &reached);
 		if (status != REG_OK) {
 			__zed_rx_bits_free(&targets);
 			return status;
@@ -447,7 +480,8 @@ resolve_spans(
 /*
  * Matches an expression with back references (or any one, for the tests): the
  * scan finds the first place where a match could begin, and the search looks
- * for the leftmost match from there on in one window.
+ * for the leftmost match from there on, in short parts of the subject first and
+ * then in one window up to its end.
  */
 static int
 match_with_search(
@@ -456,12 +490,102 @@ match_with_search(
 	size_t nmatch,
 	regmatch_t *pmatch)
 {
-	struct zed_rx_window window;
-	struct zed_rx_context context;
-	enum zed_rx_want want;
 	zed_rx_code before;
 	size_t start;
 	size_t end;
+	size_t count;
+	size_t passed;
+	int status;
+
+	/* Finds the first position where a match could begin, with the back references as any string. */
+	status = __zed_rx_leftmost(&compiled->pool, ZED_RX_FORWARD, compiled->tree.set, subject, subject->start, ZED_RX_FIND_START, &start, &end, &before);
+	if (status != REG_OK)
+		return status;
+
+	/* Looks in short parts from there; start and before move past the text where no match begins. */
+	status = match_in_parts(compiled, subject, nmatch, pmatch, (size_t)-1, &start, &before);
+
+	/* Searches the rest of the subject as one window when parts are not worth it. */
+	if (status == ZED_RX_SEARCH_LONG)
+		status = match_window(compiled, subject, nmatch, pmatch, subject->end, &start, &before, &count, &passed);
+
+	/* Reports why there is no match. */
+	if (status != REG_OK)
+		return status;
+
+	/* Succeeded: the match is stored. */
+	return REG_OK;
+}
+
+/*
+ * Searches a part of the subject from *from on, of ZED_RX_PART_FIRST characters
+ * at first and longer while the text past it matters, and moves it past the
+ * text where no match begins.  Stores a match found.  Answers
+ * ZED_RX_SEARCH_LONG when a part would be longer than limit or half the rest of
+ * the subject, or a search of one cost too much; *from and *before (the
+ * character before *from) then give a place no match begins before.
+ */
+static int
+match_in_parts(
+	const struct zed_rx_compiled *compiled,
+	const struct zed_rx_subject *subject,
+	size_t nmatch,
+	regmatch_t *pmatch,
+	size_t limit,
+	size_t *from,
+	zed_rx_code *before)
+{
+	size_t size;
+	size_t to;
+	size_t count;
+	size_t passed;
+	int status;
+
+	/* Searches longer and longer parts of the subject from *from, until one settles the answer. */
+	size = ZED_RX_PART_FIRST;
+	for (;;) {
+		/* A part that long costs about as much as the rest of the subject. */
+		if (size > limit || (subject->end - *from) / 2 <= size)
+			return ZED_RX_SEARCH_LONG;
+		to = part_end(subject, *from, size);
+		if (to == subject->end)
+			return ZED_RX_SEARCH_LONG;
+
+		/* Searches this part; a match or a failure ends the search. */
+		status = match_window(compiled, subject, nmatch, pmatch, to, from, before, &count, &passed);
+		if (status != ZED_RX_SEARCH_MORE)
+			return status;
+
+		/*
+		 * A start not settled in the first half of the part needs a longer
+		 * one.  The equal case counts, or a part of one character would
+		 * never grow.
+		 */
+		if (passed <= count / 2)
+			size *= ZED_RX_PART_GROWTH;
+	}
+}
+
+/*
+ * Searches one window of the subject from *from to to, and stores a match found.
+ * On ZED_RX_SEARCH_MORE or ZED_RX_SEARCH_LONG no match begins before window
+ * position *passed, out of *count characters; *from and *before are moved there.
+ */
+static int
+match_window(
+	const struct zed_rx_compiled *compiled,
+	const struct zed_rx_subject *subject,
+	size_t nmatch,
+	regmatch_t *pmatch,
+	size_t to,
+	size_t *from,
+	zed_rx_code *before,
+	size_t *count,
+	size_t *passed)
+{
+	struct zed_rx_window window;
+	struct zed_rx_context context;
+	enum zed_rx_want want;
 	size_t found_start;
 	size_t found_end;
 	int status;
@@ -475,13 +599,8 @@ match_with_search(
 		want = ZED_RX_WANT_RANGE;
 	}
 
-	/* Finds the first position where a match could begin, with the back references as any string. */
-	status = __zed_rx_leftmost(&compiled->pool, ZED_RX_FORWARD, compiled->tree.set, subject, subject->start, ZED_RX_FIND_START, &start, &end, &before);
-	if (status != REG_OK)
-		return status;
-
-	/* Turns the rest of the subject into characters, once for every start the search tries. */
-	status = __zed_rx_window_load(&window, subject, start, subject->end, before);
+	/* Turns the window into characters, once for every start the search tries. */
+	status = __zed_rx_window_load(&window, subject, *from, to, *before);
 	if (status != REG_OK)
 		return status;
 
@@ -493,6 +612,8 @@ match_with_search(
 	}
 
 	/* Looks for the leftmost match. */
+	found_start = 0;
+	found_end = 0;
 	status = __zed_rx_search(&context, want, &found_start, &found_end);
 
 	/* Stores what was asked for, turning the window positions into byte offsets. */
@@ -504,16 +625,43 @@ match_with_search(
 		}
 	}
 
-	/* Gives the memory of the match back. */
+	/* Moves past the characters no match begins at, before the window is given back. */
+	if (status == ZED_RX_SEARCH_MORE || status == ZED_RX_SEARCH_LONG) {
+		*count = window.count;
+		*passed = found_start;
+		if (found_start > 0) {
+			*before = window.code[found_start - 1];
+			*from = window.offset[found_start];
+		}
+	}
+
+	/* Gives the memory of the window back. */
 	__zed_rx_context_free(&context);
 	__zed_rx_window_free(&window);
 
-	/* Reports why there is no match. */
-	if (status != REG_OK)
-		return status;
+	/* The match, no match, or why the search stopped. */
+	return status;
+}
 
-	/* Succeeded: the match is stored. */
-	return REG_OK;
+/* Gives the byte offset count characters after from, or the end of the subject when that comes first. */
+static size_t
+part_end(
+	const struct zed_rx_subject *subject,
+	size_t from,
+	size_t count)
+{
+	zed_rx_code code;
+	size_t position;
+
+	/* Steps over one character after another, as the window reads them. */
+	position = from;
+	while (count != 0 && position < subject->end) {
+		position += __zed_rx_decode(subject->bytes + position, subject->end - position, &code);
+		count--;
+	}
+
+	/* The end of the part. */
+	return position;
 }
 
 /* Stores the whole match, given in byte offsets, and no subexpression (nmatch > 0). */

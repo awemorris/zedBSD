@@ -71,6 +71,13 @@ enum zed_rx_assert {
  */
 #define ZED_RX_NODE_LIVE 0x200U
 
+/*
+ * The only choices in the node are minimal repetitions of one character
+ * (CHAR, ANY or SET), so that the end the rules prefer is always the lowest
+ * one that lets the rest go on.  Set by __zed_rx_tree_finish.
+ */
+#define ZED_RX_NODE_LINEAR 0x400U
+
 /* No program. */
 #define ZED_RX_NO_PROGRAM ((size_t)-1)
 
