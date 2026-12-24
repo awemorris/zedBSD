@@ -4110,7 +4110,11 @@ software_glyph_pixel(
 	*color = item->color;
 	if (!glyph->colored) {
 		*coverage = (float)glyph->bitmap[at] / 255.0f;
-		return *coverage > 0.0f;
+		if (*coverage <= 0.0f)
+			return 0;
+
+		/* Succeeded: the glyph covers the pixel. */
+		return 1;
 	}
 
 	/* A colour glyph's pixel; a transparent one paints nothing. */

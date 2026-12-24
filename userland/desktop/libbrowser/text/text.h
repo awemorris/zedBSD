@@ -333,14 +333,15 @@ struct text_metrics {
  * font's design units at the font's fractional size) and, once drawn, its
  * bitmap (width by height, placed left and top from the pen and baseline):
  * one byte of coverage a pixel, or, for a glyph of a colour font (colored),
- * one premultiplied 0xAARRGGBB word a pixel (rows of width words).  The box (width, height, left and top) is
- * known before the bitmap is drawn: width is the bitmap's stride, a pixel
- * wider than the ink (the outline, with the margin of a bold glyph drawn
- * without a bold face), and width and height are zero for a glyph without
- * ink.  A character a declared face covers and draws once it is open is
- * drawn from the next face until then, and the glyph names that face (the
- * number of the declared face plus one; 0 for none).  bold tells whether
- * the glyph is drawn bold (from its face's bold companion, or emboldened).
+ * one premultiplied 0xAARRGGBB word a pixel (rows of width words).  The box
+ * (width, height, left and top) is known before the bitmap is drawn: width
+ * is the bitmap's stride, a pixel wider than the ink (the outline, with the
+ * margin of a bold glyph drawn without a bold face), and width and height
+ * are zero for a glyph without ink.  A character a declared face covers and
+ * draws once it is open is drawn from the next face until then, and the
+ * glyph names that face (the number of the declared face plus one; 0 for
+ * none).  bold tells whether the glyph is drawn bold (from its face's bold
+ * companion, or emboldened).
  */
 struct text_glyph {
 	int face;

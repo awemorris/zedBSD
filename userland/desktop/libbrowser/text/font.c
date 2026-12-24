@@ -3492,9 +3492,12 @@ font_emoji_index(
 {
 	unsigned index;
 
+	/* The face, opened the first time; one that does not open has no glyph. */
 	font_emoji_open(system);
 	if (!system->faces[TEXT_FACE_EMOJI].open)
 		return 0;
+
+	/* Succeeded: the face's glyph, or 0 when it has none. */
 	index = truetype_glyph_index(system->faces[TEXT_FACE_EMOJI].face, code_point);
 	return index;
 }

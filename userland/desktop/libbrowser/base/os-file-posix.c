@@ -233,6 +233,8 @@ wb_os_file_map(
 		close(descriptor);
 		return error;
 	}
+
+	/* The mapping needs the descriptor no longer. */
 	close(descriptor);
 
 	/* Succeeded: the caller holds the mapping. */

@@ -321,6 +321,19 @@ struct view_authentication {
 	struct bind_window *window;
 };
 
+/*
+ * What a drawing's glyph cache is forgotten past (view_trim_glyphs): the
+ * bytes the glyphs of one drawing took, measured after the cache was last
+ * forgotten (0: not measured for the page shown); whether it was forgotten
+ * before the drawing done last, so that it holds that drawing's glyphs alone
+ * (fresh); and the page the measure is of (the view's page_serial).
+ */
+struct view_glyph_budget {
+	size_t frame_bytes;
+	int fresh;
+	uint32_t page_serial;
+};
+
 struct browser_view {
 	struct page *page;
 	char *path;
@@ -442,6 +455,9 @@ struct browser_view {
 	struct wb_mutex render_lock;
 	struct text_system render_text;
 	int render_text_open;
+	/* When the glyphs of the drawing thread's text system, and of the page's (drawings of the caller's thread), are forgotten. */
+	struct view_glyph_budget render_budget;
+	struct view_glyph_budget page_budget;
 	/* The generation of the text system whose glyphs the GPU's atlas holds now (0: none yet). */
 	uint64_t gpu_text_generation;
 	struct view_commit *drawn;
@@ -716,13 +732,14 @@ static void view_gpu_target(struct browser_view *view, const struct browser_targ
 static void view_framebuffers_release(struct browser_view *view);
 static int view_render_gpu(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
-static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, const struct text_adjust *adjust, int *changed);
+static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, const struct text_adjust *adjust, uint32_t page_serial, int *changed);
 static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
 static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
 static int view_turn_list(const struct paint_list *list, float degrees, struct paint_list *copy, const struct paint_list **used);
 static void view_gpu_frame_done(struct browser_view *view);
 static void view_trim_page_text(struct browser_view *view);
+static int view_trim_glyphs(struct view_glyph_budget *budget, struct text_system *system, uint32_t page_serial);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
 static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x, float y, struct page_pointer *pointer);
 static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
@@ -5275,7 +5292,7 @@ view_render_gpu(
 
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
-	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, commit->page_serial, &changed);
 	if (error == 0)
 		error = view_gpu_ready(view, target);
 
@@ -5376,7 +5393,7 @@ view_render_cpu(
 
 	/* The frames of other agents its list shows, and the drawing's faces for the fonts (a GPU atlas of other glyphs starts over). */
 	view_render_frames(view, commit->scene, &drawing);
-	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, commit->page_serial, &changed);
 	if (error != 0) {
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
@@ -5449,14 +5466,16 @@ view_render_cpu(
 /*
  * Makes the drawing's text system draw a scene's glyphs: opened at the
  * first drawing on the view's fonts (the page's base faces), its web
- * faces on the font files and overrides the scene holds.  *changed says the glyphs it
- * cached were forgotten.
+ * faces on the font files and overrides the scene holds.  page_serial is
+ * the page the scene is of.  *changed says the glyphs it cached were
+ * forgotten.
  */
 static int
 view_render_text(
 	struct browser_view *view,
 	struct text_bytes *const *faces,
 	const struct text_adjust *adjust,
+	uint32_t page_serial,
 	int *changed)
 {
 	int replaced;
@@ -5467,7 +5486,7 @@ view_render_text(
 	/* The glyphs drawn so far go when they hold too much; the GPU's atlas of them starts over too. */
 	*changed = 0;
 	if (view->render_text_open) {
-		trimmed = text_system_trim(&view->render_text, TEXT_GLYPH_CACHE_BYTES);
+		trimmed = view_trim_glyphs(&view->render_budget, &view->render_text, page_serial);
 		if (trimmed)
 			*changed = 1;
 	}
@@ -5479,13 +5498,21 @@ view_render_text(
 			return error;
 		view->render_text_open = 1;
 		*changed = 1;
+
+		/* An empty cache: what it holds after this drawing is one drawing's. */
+		view->render_budget.frame_bytes = 0;
+		view->render_budget.fresh = 1;
+		view->render_budget.page_serial = page_serial;
 	}
 
 	/* Each web face, the scene's. */
 	for (face = TEXT_FACE_WEB; face < TEXT_FACES; face++) {
 		error = text_system_use_face(&view->render_text, face, faces[face], &adjust[face], &replaced);
-		if (replaced)
+		if (replaced) {
+			/* A replaced face forgot every glyph: this drawing's are all the cache takes. */
 			*changed = 1;
+			view->render_budget.fresh = 1;
+		}
 		if (error != 0)
 			return error;
 	}
@@ -5494,13 +5521,56 @@ view_render_text(
 	return 0;
 }
 
-/* Forgets the page's cached glyphs when they hold more than the limit (a view of the caller's, before a drawing). */
+/* Forgets the page's cached glyphs when they hold too much (a view of the caller's, before a drawing). */
 static void
 view_trim_page_text(
 	struct browser_view *view)
 {
+	/* A page that drew no text has no cache yet. */
 	if (view->page->text_open)
-		(void)text_system_trim(&view->page->text, TEXT_GLYPH_CACHE_BYTES);
+		(void)view_trim_glyphs(&view->page_budget, &view->page->text, view->page_serial);
+}
+
+/*
+ * Forgets a drawing's cached glyphs before a drawing, when they hold more
+ * than TEXT_GLYPH_CACHE_BYTES and more than twice what one drawing of the
+ * page took: a page whose visible glyphs alone pass the fixed limit (large
+ * pictures of emoji) does not make them all anew at each drawing.  Reports 1
+ * when it forgot them, 0 otherwise.
+ */
+static int
+view_trim_glyphs(
+	struct view_glyph_budget *budget,
+	struct text_system *system,
+	uint32_t page_serial)
+{
+	size_t limit;
+	int trimmed;
+
+	/* Another page: the size of the last one's drawings is not this one's. */
+	if (budget->page_serial != page_serial) {
+		budget->frame_bytes = 0;
+		budget->fresh = 0;
+		budget->page_serial = page_serial;
+	}
+
+	/* The cache was forgotten before the drawing done last: it holds what one drawing takes. */
+	if (budget->fresh) {
+		budget->frame_bytes = system->cache_bytes;
+		budget->fresh = 0;
+	}
+
+	/* The fixed limit, or twice a drawing's glyphs when that is more. */
+	limit = TEXT_GLYPH_CACHE_BYTES;
+	if (budget->frame_bytes > limit / 2U)
+		limit = budget->frame_bytes * 2U;
+	trimmed = text_system_trim(system, limit);
+	if (!trimmed)
+		return 0;
+
+	/* Succeeded: the glyphs are forgotten, and the next drawing is measured. */
+	budget->fresh = 1;
+	return 1;
 }
 
 /*

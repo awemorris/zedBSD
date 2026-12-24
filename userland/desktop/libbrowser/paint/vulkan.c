@@ -4922,6 +4922,8 @@ gpu_stage_color_glyph(
 	} else if (turned) {
 		turn = 1;
 	}
+
+	/* The picture's place in the atlas, copied there the first time. */
 	placed = gpu_place(gpu, glyph, turn, &atlas_x, &atlas_y);
 	if (!placed)
 		return 0;
@@ -4953,6 +4955,7 @@ gpu_stage_color_glyph(
 	instance.color[3] = (float)(item->color >> 24) / 255.0f;
 	gpu_round(&instance, clip);
 
+	/* The instance joins the frame's. */
 	error = wb_vector_push(&gpu->staged, &instance);
 	if (error != 0)
 		return error;

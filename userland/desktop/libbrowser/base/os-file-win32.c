@@ -234,6 +234,8 @@ wb_os_file_map(
 		CloseHandle(handle);
 		return EINVAL;
 	}
+
+	/* A longer file has no address for each of its bytes. */
 	if (size > (uint64_t)SIZE_MAX) {
 		CloseHandle(handle);
 		return ENOMEM;
@@ -255,6 +257,8 @@ wb_os_file_map(
 		CloseHandle(handle);
 		return error;
 	}
+
+	/* The view holds the file by itself. */
 	CloseHandle(mapping);
 	CloseHandle(handle);
 
