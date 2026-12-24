@@ -551,6 +551,7 @@ static void svg_mask_start(struct svg_run *run, const struct dom_element *mask, 
 static int svg_mask_boxed(const struct dom_element *mask, const char *name, int fallback);
 static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
 static int svg_mask_region(const struct dom_element *mask, const struct dom_element *element, float font_size, float region[4]);
+static void svg_mask_region_in(const struct dom_element *mask, const float box[4], float font_size, float region[4]);
 static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
 static int svg_shape_path(struct svg_shape *shape, const struct svg_matrix *matrix, const char *text);
@@ -7988,6 +7989,165 @@ page_svg_cover(
 	return error;
 }
 
+/*
+ * Draws the coverage of a <mask> element for a box: a bitmap of width by height pixels, white, its alpha how much of the
+ * box shows there.  place gives the area the bitmap covers around the box's border box, and the box's size; the mask's
+ * content is drawn in CSS pixels from the border box's top left (the box's units for maskContentUnits
+ * objectBoundingBox), styled by the page's styles, and cut to the mask's region.
+ *
+ * Returns 0, or an errno value (EINVAL for an area with no size).
+ */
+int
+page_svg_mask(
+	const struct dom_element *mask,
+	struct img_bitmap *bitmap,
+	const struct page_svg_mask_place *place,
+	int width,
+	int height,
+	const struct page_svg_paint *paint)
+{
+	struct svg_canvas canvas;
+	struct svg_run run;
+	struct svg_style plain;
+	struct svg_matrix matrix;
+	struct svg_matrix content;
+	struct svg_matrix unit;
+	float box[4];
+	float region[4];
+	float saved_width;
+	float saved_height;
+	float across;
+	float down;
+	float alpha;
+	float font_size;
+	size_t count;
+	size_t index;
+	int boxed;
+	int error;
+
+	/* An area or a box of no size has nothing to draw. */
+	if (width < 1 || height < 1)
+		return EINVAL;
+	if (place->width <= 0.0f || place->height <= 0.0f || place->zoom <= 0.0f)
+		return EINVAL;
+
+	/* The canvas of the bitmap's size. */
+	memset(&run, 0, sizeof(run));
+	run.text = paint->text;
+	run.page = paint->page;
+	canvas.run = &run;
+	canvas.width = width;
+	canvas.height = height;
+	canvas.top = height;
+	canvas.bottom = 0;
+	canvas.left = width;
+	canvas.right = 0;
+	canvas.sink = &svg_sink_cpu;
+	canvas.record = NULL;
+	canvas.frame = 0;
+	canvas.pixels = calloc((size_t)width * (size_t)height * 4U, sizeof(float));
+	canvas.coverage = calloc((size_t)width + 2U, sizeof(float));
+	if (canvas.pixels == NULL || canvas.coverage == NULL) {
+		free(canvas.pixels);
+		free(canvas.coverage);
+		return ENOMEM;
+	}
+
+	/* The content is styled by the page's engine, from the box's element and style. */
+	if (paint->css != NULL && paint->style != NULL && place->owner != NULL) {
+		run.css = paint->css;
+		run.root = place->owner;
+		run.root_style = paint->style;
+		run.scratch = malloc(2U * sizeof(*run.scratch));
+	}
+
+	/* The user units are CSS pixels from the border box's top left, which the area puts in the bitmap. */
+	across = (float)width / place->width;
+	down = (float)height / place->height;
+	matrix.a = place->zoom * across;
+	matrix.b = 0.0f;
+	matrix.c = 0.0f;
+	matrix.d = place->zoom * down;
+	matrix.e = -place->x * across;
+	matrix.f = -place->y * down;
+
+	/* The border box in user units, and the viewport percentages are of (the svg's that holds the mask). */
+	box[0] = 0.0f;
+	box[1] = 0.0f;
+	box[2] = place->box_width / place->zoom;
+	box[3] = place->box_height / place->zoom;
+	saved_width = svg_view_width;
+	saved_height = svg_view_height;
+	svg_view_width = box[2];
+	svg_view_height = box[3];
+	svg_clip_viewport(mask, &svg_view_width, &svg_view_height);
+
+	/* The region the mask covers, and the content in the box's units when it says so. */
+	font_size = 16.0f;
+	if (paint->font_size > 0.0f)
+		font_size = paint->font_size;
+	svg_mask_region_in(mask, box, font_size, region);
+	content = matrix;
+	boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
+	if (boxed) {
+		unit.a = box[2];
+		unit.b = 0.0f;
+		unit.c = 0.0f;
+		unit.d = box[3];
+		unit.e = box[0];
+		unit.f = box[1];
+		svg_matrix_multiply(&content, &matrix, &unit);
+	}
+
+	/* The content drawn from initial values of its own, the mask being drawn (one that names itself inside is not). */
+	memset(&plain, 0, sizeof(plain));
+	plain.fill = 0xffffffffU;
+	plain.fill_opacity = 1.0f;
+	plain.opacity = 1.0f;
+	plain.rule = SVG_NONZERO;
+	plain.stroke_none = 1;
+	plain.stroke_width = 1.0f;
+	plain.stroke_opacity = 1.0f;
+	run.clips[0] = mask;
+	run.clip_count = 1;
+	run.mask_count = 1;
+	svg_mask_start(&run, mask, &plain);
+	error = svg_walk(&canvas, &mask->node, &content, &plain, 1);
+
+	/* What was drawn becomes the coverage. */
+	if (error == 0)
+		svg_mask_cover(mask, &matrix, region, &canvas);
+	if (error == 0)
+		error = img_bitmap_create(bitmap, width, height);
+	if (error == 0) {
+		count = (size_t)width * (size_t)height;
+		for (index = 0; index < count; index++) {
+			alpha = canvas.pixels[index * 4U + 3U];
+			if (alpha < 0.0f)
+				alpha = 0.0f;
+			if (alpha > 1.0f)
+				alpha = 1.0f;
+			bitmap->pixels[index] = ((uint32_t)(alpha * 255.0f + 0.5f) << 24) | 0x00ffffffU;
+		}
+	}
+
+	/* The viewport, the canvas and the layers kept for the next one go. */
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
+	free(run.scratch);
+	run.scratch = NULL;
+	while (run.spare_count > 0) {
+		run.spare_count--;
+		free(run.spare_pixels[run.spare_count]);
+		free(run.spare_coverage[run.spare_count]);
+	}
+	free(canvas.pixels);
+	free(canvas.coverage);
+
+	/* The bitmap has the coverage, unless the drawing or the bitmap failed. */
+	return error;
+}
+
 /* Takes one more reference to a picture. */
 void
 page_svg_picture_retain(
@@ -8408,6 +8568,33 @@ svg_mask_region(
 	int boxed;
 	int found;
 
+	/* In bounding box units, of the element's box. */
+	memset(box, 0, sizeof(box));
+	boxed = svg_mask_boxed(mask, "maskUnits", 1);
+	if (boxed) {
+		found = svg_reference_box(element, font_size, box);
+		if (!found)
+			return 0;
+	}
+	svg_mask_region_in(mask, box, font_size, region);
+
+	/* Succeeded: the region. */
+	return 1;
+}
+
+/*
+ * The region of a mask over a box (x, y, width, height, in user units) with the default units of the bounding box, or
+ * in user units (maskUnits="userSpaceOnUse", percentages of the viewport then, and box not read).
+ */
+static void
+svg_mask_region_in(
+	const struct dom_element *mask,
+	const float box[4],
+	float font_size,
+	float region[4])
+{
+	int boxed;
+
 	/* In user units, percentages are of the viewport. */
 	boxed = svg_mask_boxed(mask, "maskUnits", 1);
 	if (!boxed) {
@@ -8415,20 +8602,14 @@ svg_mask_region(
 		region[1] = svg_parse_attribute_number(mask, "y", font_size, -0.1f * svg_view_height);
 		region[2] = svg_parse_attribute_number(mask, "width", font_size, 1.2f * svg_view_width);
 		region[3] = svg_parse_attribute_number(mask, "height", font_size, 1.2f * svg_view_height);
-		return 1;
+		return;
 	}
 
-	/* In bounding box units, of the element's box. */
-	found = svg_reference_box(element, font_size, box);
-	if (!found)
-		return 0;
+	/* In bounding box units. */
 	region[0] = box[0] + svg_mask_fraction(mask, "x", -0.1f) * box[2];
 	region[1] = box[1] + svg_mask_fraction(mask, "y", -0.1f) * box[3];
 	region[2] = svg_mask_fraction(mask, "width", 1.2f) * box[2];
 	region[3] = svg_mask_fraction(mask, "height", 1.2f) * box[3];
-
-	/* Succeeded: the region. */
-	return 1;
 }
 
 /*

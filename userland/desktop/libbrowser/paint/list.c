@@ -113,6 +113,9 @@
 /* The farthest a shadow's offset or spread reaches, in pixels (a farther one is off any screen, and the shape's sums stay within a layout unit). */
 #define LIST_SHADOW_LENGTH_MAX	1048576.0f
 
+/* The farthest past its border box, in CSS pixels, that a <mask> element's drawing covers for a box's shadows and outline. */
+#define LIST_MASK_REACH_MAX	1024.0f
+
 /*
  * Which part of a block is being painted: the whole box; its own background
  * and borders, or what is inside it, while a stacking context's content waits
@@ -428,6 +431,9 @@ static void list_isolators_collect(struct list_walk *walk, const struct layout_b
 static int list_mask_grouped(const struct layout_box *box);
 static void list_group_mask(struct list_walk *walk, const struct layout_box *box, size_t at);
 static void list_mask_cover(struct list_walk *walk, const struct layout_box *box, size_t at, const struct list_area *area);
+static void list_mask_element(struct list_walk *walk, const struct layout_box *box, size_t at);
+static int list_mask_border(const struct layout_box *box, struct list_area *area);
+static void list_mask_picture(struct list_walk *walk, const struct list_area *area, const struct img_bitmap *picture);
 static void list_mask_layer(const struct layout_box *box, struct css_background_layer *layer);
 static int list_mask_solid(const struct layout_box *box);
 static const struct layout_box *list_group_open(const struct list_walk *walk);
@@ -455,6 +461,7 @@ static void list_shadow(struct list_walk *walk, const struct list_shape *border,
 static void list_shadow_open(layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height, const struct list_shape *border, int open,
     layout_unit beyond);
 static layout_unit list_shadow_unit(int64_t value);
+static layout_unit list_shadow_length(float px);
 static layout_unit list_whole_pixel(int64_t position);
 static void list_inset_shadows(struct list_walk *walk, const struct layout_box *box, int open);
 static void list_inset_shadow(struct list_walk *walk, const struct list_shape *padding, const struct css_shadow *shadow, int open);
@@ -1023,6 +1030,95 @@ paint_region_release(
 
 	/* The last one. */
 	list_region_free(region);
+}
+
+/*
+ * Finds the area a <mask> element's drawing covers for a box: its border box (an inline box's spans as one piece), grown
+ * on each side to where its outer shadows and its outline reach, at most LIST_MASK_REACH_MAX pixels.  The mask's drawing
+ * and the display list's item both take it.
+ */
+int
+paint_mask_area(
+	const struct layout_box *box,
+	struct paint_mask_area *area)
+{
+	const struct css_shadow *shadow;
+	struct list_area border;
+	layout_unit reach[4];
+	layout_unit grow;
+	layout_unit moved_x;
+	layout_unit moved_y;
+	layout_unit blur;
+	layout_unit deviation;
+	layout_unit limit;
+	float zoom;
+	int index;
+	int side;
+	int found;
+
+	/* The border box, which an inline box without spans has none of. */
+	found = list_mask_border(box, &border);
+	if (!found)
+		return 0;
+	for (side = 0; side < 4; side++)
+		reach[side] = 0;
+
+	/* As far as each outer shadow that shows reaches: its spread and blur, moved by its offset. */
+	for (index = 0; index < box->style->shadow_count; index++) {
+		shadow = &box->style->shadows[index];
+		if (shadow->inset || (shadow->color >> 24) == 0)
+			continue;
+		grow = list_shadow_length(shadow->spread);
+		blur = list_shadow_length(shadow->blur);
+		if (blur >= LAYOUT_UNIT / 2) {
+			deviation = blur / 2;
+			if (deviation > PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT)
+				deviation = PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT;
+			grow += deviation * PAINT_SHADOW_REACH;
+		}
+		moved_x = list_shadow_length(shadow->x);
+		moved_y = list_shadow_length(shadow->y);
+		if (grow - moved_x > reach[CSS_LEFT])
+			reach[CSS_LEFT] = grow - moved_x;
+		if (grow + moved_x > reach[CSS_RIGHT])
+			reach[CSS_RIGHT] = grow + moved_x;
+		if (grow - moved_y > reach[CSS_TOP])
+			reach[CSS_TOP] = grow - moved_y;
+		if (grow + moved_y > reach[CSS_BOTTOM])
+			reach[CSS_BOTTOM] = grow + moved_y;
+	}
+
+	/* As far as the outline reaches, its width past its offset. */
+	if (box->style->outline_width > 0.0f) {
+		grow = list_shadow_length(box->style->outline_width) + list_shadow_length(box->style->outline_offset);
+		for (side = 0; side < 4; side++) {
+			if (grow > reach[side])
+				reach[side] = grow;
+		}
+	}
+
+	/* A reach past the limit stops at it. */
+	zoom = box->style->zoom_eff;
+	if (zoom <= 0.0f)
+		zoom = 1.0f;
+	limit = list_shadow_length(LIST_MASK_REACH_MAX * zoom);
+	for (side = 0; side < 4; side++) {
+		if (reach[side] > limit)
+			reach[side] = limit;
+	}
+
+	/* The border box and the area around it. */
+	area->box_x = border.x;
+	area->box_y = border.y;
+	area->box_width = border.width;
+	area->box_height = border.height;
+	area->x = border.x - reach[CSS_LEFT];
+	area->y = border.y - reach[CSS_TOP];
+	area->width = list_shadow_unit((int64_t)border.width + reach[CSS_LEFT] + reach[CSS_RIGHT]);
+	area->height = list_shadow_unit((int64_t)border.height + reach[CSS_TOP] + reach[CSS_BOTTOM]);
+
+	/* Succeeded: the area. */
+	return 1;
 }
 
 /*
@@ -2340,34 +2436,28 @@ list_group_mask(
 {
 	struct css_background_layer layer;
 	struct list_area area;
-	struct layout_box placed;
 	struct paint_item *item;
-	const struct layout_box *block;
 	const struct layout_box *fill_owner;
 	size_t first;
 	size_t index;
+	int found;
 
 	/* The mask's area: the border box, or an inline box's spans as one piece. */
-	area.x = box->x;
-	area.y = box->y;
-	area.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	area.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (box->kind == LAYOUT_INLINE) {
-		for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
-			continue;
-		if (block == NULL || !layout_inline_border_union(block, box, &placed))
-			return;
-		area.x = placed.x;
-		area.y = placed.y;
-		area.width = placed.border[CSS_LEFT] + placed.padding[CSS_LEFT] + placed.width + placed.padding[CSS_RIGHT] + placed.border[CSS_RIGHT];
-		area.height = placed.border[CSS_TOP] + placed.padding[CSS_TOP] + placed.height + placed.padding[CSS_BOTTOM] + placed.border[CSS_BOTTOM];
-	}
+	found = list_mask_border(box, &area);
+	if (!found)
+		return;
 	item = wb_vector_at(&walk->list->items, at);
 	item->masked = 1;
 
 	/* A covered foreignObject's box is masked by what its svg shows of it. */
 	if (box->svg_fo != NULL && box->svg_fo->cover) {
 		list_mask_cover(walk, box, at, &area);
+		return;
+	}
+
+	/* A <mask> element's drawing covers the box, its shadows and outline, whatever the other mask properties say. */
+	if (box->mask_element) {
+		list_mask_element(walk, box, at);
 		return;
 	}
 	if (box->style->mask_gradient == NULL && box->mask == NULL)
@@ -2397,11 +2487,9 @@ list_mask_cover(
 	size_t at,
 	const struct list_area *area)
 {
-	struct paint_item item;
 	struct paint_item *group;
 	const struct img_bitmap *cover;
 	float magnify;
-	int error;
 
 	/* The cover, asked for of the svg's picture at the box's size as its transform scales it. */
 	cover = NULL;
@@ -2418,7 +2506,111 @@ list_mask_cover(
 		return;
 	}
 
-	/* One white picture over the border box, whose alpha covers. */
+	/* The cover over the border box. */
+	list_mask_picture(walk, area, cover);
+}
+
+/*
+ * Pushes the mask of a box whose mask is a <mask> element (its group at at): a drawing of the element over the area it
+ * covers, at the size the box is shown at.  A box of no size shows nothing; a drawing that cannot be made leaves the
+ * group unmasked.
+ */
+static void
+list_mask_element(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	size_t at)
+{
+	struct paint_mask_area covered;
+	struct list_area area;
+	struct paint_item *group;
+	const struct img_bitmap *picture;
+	float magnify;
+	int width;
+	int height;
+	int found;
+
+	/* The area: the border box, its shadows and outline; an empty one covers nothing. */
+	found = paint_mask_area(box, &covered);
+	if (!found)
+		return;
+	if (covered.width <= 0 || covered.height <= 0)
+		return;
+	area.x = covered.x;
+	area.y = covered.y;
+	area.width = covered.width;
+	area.height = covered.height;
+
+	/* The drawing at the size the area is shown at, at least a pixel. */
+	picture = NULL;
+	if (walk->source != NULL && walk->source->image_variant != NULL) {
+		magnify = list_magnify(box);
+		width = (int)(layout_to_px(area.width) * magnify + 0.5f);
+		height = (int)(layout_to_px(area.height) * magnify + 0.5f);
+		if (width < 1)
+			width = 1;
+		if (height < 1)
+			height = 1;
+		picture = walk->source->image_variant(walk->source->image_context, box, box->mask, width, height, magnify);
+	}
+
+	/* Without one the box is painted unmasked. */
+	if (picture == NULL) {
+		group = wb_vector_at(&walk->list->items, at);
+		group->masked = 0;
+		return;
+	}
+
+	/* The drawing over the area. */
+	list_mask_picture(walk, &area, picture);
+}
+
+/* Takes a box's border box as its mask's area, or an inline box's spans as one piece; 0 for an inline box with none found. */
+static int
+list_mask_border(
+	const struct layout_box *box,
+	struct list_area *area)
+{
+	struct layout_box placed;
+	const struct layout_box *block;
+	int found;
+
+	/* The box's own border box. */
+	area->x = box->x;
+	area->y = box->y;
+	area->width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	area->height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	if (box->kind != LAYOUT_INLINE)
+		return 1;
+
+	/* An inline box's spans, in the block whose lines hold them. */
+	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
+		continue;
+	if (block == NULL)
+		return 0;
+	found = layout_inline_border_union(block, box, &placed);
+	if (!found)
+		return 0;
+	area->x = placed.x;
+	area->y = placed.y;
+	area->width = placed.border[CSS_LEFT] + placed.padding[CSS_LEFT] + placed.width + placed.padding[CSS_RIGHT] + placed.border[CSS_RIGHT];
+	area->height = placed.border[CSS_TOP] + placed.padding[CSS_TOP] + placed.height + placed.padding[CSS_BOTTOM] + placed.border[CSS_BOTTOM];
+
+	/* Succeeded: the area. */
+	return 1;
+}
+
+/* Pushes a picture that masks a group: a white picture over the area, whose alpha covers. */
+static void
+list_mask_picture(
+	struct list_walk *walk,
+	const struct list_area *area,
+	const struct img_bitmap *picture)
+{
+	struct paint_item item;
+	int error;
+
+	/* One white picture over the area, whose alpha covers. */
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_IMAGE;
 	item.color = 0xffffffffU;
@@ -2426,23 +2618,23 @@ list_mask_cover(
 	item.y = area->y;
 	item.width = area->width;
 	item.height = area->height;
-	item.image = cover;
+	item.image = picture;
 	item.tint = 1;
 	item.masking = 1;
 
 	/* A cover with shapes painted over the box has the mask in its upper rows. */
-	if (cover->front_row > 0) {
-		item.texel_width = cover->width;
-		item.texel_height = cover->front_row;
+	if (picture->front_row > 0) {
+		item.texel_width = picture->width;
+		item.texel_height = picture->front_row;
 	}
 	error = wb_vector_push(&walk->list->items, &item);
 
 	/* Then those shapes, its lower rows, in their colors over the same area. */
-	if (error == 0 && cover->front_row > 0) {
+	if (error == 0 && picture->front_row > 0) {
 		item.tint = 0;
 		item.masking = 2;
-		item.texel_y = cover->front_row;
-		item.texel_height = cover->height - cover->front_row;
+		item.texel_y = picture->front_row;
+		item.texel_height = picture->height - picture->front_row;
 		error = wb_vector_push(&walk->list->items, &item);
 	}
 	if (error != 0)
@@ -9167,6 +9359,10 @@ list_mask_solid(
 
 	/* A box without a mask, or one that draws itself. */
 	if (box->style->mask_image == NULL && box->style->mask_gradient == NULL)
+		return 0;
+
+	/* A <mask> element's drawing covers more than the color (it is not tiled into it). */
+	if (box->mask_element)
 		return 0;
 	if (box->control != DOM_CONTROL_NONE || box->replaced || box->vt_old != NULL || box->vt_new != NULL)
 		return 0;

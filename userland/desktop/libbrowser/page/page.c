@@ -2226,7 +2226,7 @@ page_layout_run(
 
 	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes) when such an element may have changed. */
 	if (page->document != NULL)
-		page_svg_references_mark(page->document, &page->svg_reference_seen);
+		page_svg_references_mark(page->document, &page->svg_reference_seen, page);
 
 	/* The styles of every element a tree is made of, made current before it (with the query containers' sizes of the last layout). */
 	page->restyled = 0;
@@ -3420,14 +3420,20 @@ page_layout_previous(
  * takes neither its box nor the boxes around it from the previous tree.  An
  * svg the paint mark cannot tell of (in a shadow tree, or with a
  * foreignObject) is marked for a new layout instead.
+ *
+ * With page not NULL (the document is the page's own), an element whose box has a mask is marked for a new layout too: its
+ * <mask> element may have come, gone or changed.
  */
 void
 page_svg_references_mark(
 	struct dom_document *document,
-	uint32_t *seen)
+	uint32_t *seen,
+	struct page *page)
 {
 	struct dom_node *walk;
 	const struct dom_element *element;
+	const struct layout_box *box;
+	int svg;
 
 	if (document->svg_reference_generation == *seen)
 		return;
@@ -3436,8 +3442,20 @@ page_svg_references_mark(
 		if (walk->type != DOM_ELEMENT)
 			continue;
 		element = (const struct dom_element *)walk;
-		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && page_svg_has_references(element))
+		svg = 0;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+			svg = 1;
+		if (svg && page_svg_has_references(element))
 			dom_changes_mark_paint(walk);
+
+		/* A box of HTML's, or of an svg's own, finds its mask anew. */
+		if (page == NULL || !page->laid_out)
+			continue;
+		if (!svg && element->ns != DOM_NS_HTML)
+			continue;
+		box = page_first_box(page, walk);
+		if (box != NULL && box->style->mask_image != NULL)
+			dom_changes_mark_layout(walk);
 	}
 }
 

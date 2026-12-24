@@ -735,6 +735,22 @@ struct paint_around {
 /* The display list (list.c) and its scenes (scene.c). */
 layout_unit paint_item_scroll(const struct paint_scroll *scroll, const struct paint_item *item);
 void paint_pin_items(struct paint_list *list, size_t first, uint32_t pin);
+/*
+ * The area a <mask> element's drawing covers for a box: its rectangle and the box's border box (an inline box's spans as
+ * one piece), in layout units where the box is.
+ */
+struct paint_mask_area {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit box_x;
+	layout_unit box_y;
+	layout_unit box_width;
+	layout_unit box_height;
+};
+/* Finds that area: the border box grown to where its shadows and outline reach; 0 for an inline box whose spans are not found. */
+int paint_mask_area(const struct layout_box *box, struct paint_mask_area *area);
 int paint_transition_capture(const struct layout_tree *tree, const struct layout_transition *transition, const struct layout_box *box, struct paint_snapshot **out);
 void paint_snapshot_release(struct paint_snapshot *snapshot);
 int paint_build(struct paint_list *list, const struct layout_tree *tree);
