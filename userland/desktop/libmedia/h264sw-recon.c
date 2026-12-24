@@ -180,11 +180,13 @@ h264sw_recon_mb(
 {
 	int error;
 
-	/* Refuses a missing context. */
+	/* Refuses a missing context, and a macroblock whose syntax was not parsed into the context's own record. */
 	if (ctx == NULL)
 		return EINVAL;
+	if (ctx->job != &ctx->own_job)
+		return EINVAL;
 
-	/* The samples are made here and now, so the work goes in the context's own record, not in a ring. */
+	/* The record holds the levels; it is no longer the slice's place. */
 	ctx->job = NULL;
 
 	/* Derives the motion and the modes, checks the references and records the work. */
@@ -342,12 +344,9 @@ h264sw_recon_queue(
 	if (picture->rows_done == NULL)
 		return EINVAL;
 
-	/* Takes the place of the macroblock's work unless the slice already has it. */
-	if (ctx->job == NULL) {
-		error = h264sw_recon_place(ctx);
-		if (error != 0)
-			return error;
-	}
+	/* The macroblock must have been parsed into a place of the ring (h264sw_recon_place): its levels are there. */
+	if (ctx->job == NULL || ctx->job == &ctx->own_job)
+		return EINVAL;
 
 	/* With threads the parsing only prepares the work and hands it over. */
 	if (picture->threads != NULL) {
