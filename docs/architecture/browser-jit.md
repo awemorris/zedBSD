@@ -52,8 +52,10 @@ otherwise.
 There is no build option. The target decides, at compile time, whether there
 is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
 zedBSD and on Linux (not Android), arm64 on zedBSD and riscv64 on zedBSD.
-Every other target, Windows included, runs the interpreter whatever the
-variables say. `vm_jit_supported()` also asks the operating system layer
+Every other target runs the interpreter whatever the variables say, and so
+does the browser on Windows; the one program there that has the compilers is
+the test program `script-core` of the CMake build for x64, which defines
+`VM_MASM_ARCH` itself. `vm_jit_supported()` also asks the operating system layer
 whether it can give executable memory.
 
 The variables are read once per process, and each heap copies the result
@@ -215,10 +217,10 @@ the Microsoft convention two rules:
 - The entry sets `rbp` after its pushes and after the `sub` that takes the
   frame (the System V entry does it right after the push of `rbp`). `rbp` then
   gives the whole frame back wherever the locals have moved `rsp` to.
-- The body of a unit holds no `jmp` with a 32-bit displacement that leaves the
-  unit, and no `jmp` to a register with a REX.W prefix: the unwinder reads
-  both as the end of an exit. Code leaves a unit by a call, or by `jmp rax`
-  without that prefix.
+- A unit holds no `jmp` with a 32-bit displacement that leaves the unit, none
+  that goes back to the unit's first byte, and no `jmp` to a register with a
+  REX.W prefix: the unwinder reads all three as the end of an exit. Code leaves
+  a unit by a call, or by `jmp rax` without that prefix.
 
 ### The dispatcher
 

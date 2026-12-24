@@ -30,6 +30,9 @@ cmake_minimum_required(VERSION 3.21)
 #   CHECK_NAME_OUTPUT       what the program is to write, to the byte
 # and one that compares two runs has in the place of the output
 #   CHECK_NAME_WITHOUT      the variables of the second run, which is to have no compiler on
+#   CHECK_NAME_RAN          what the first run writes to its standard error when machine code ran, a
+#                           regular expression: a function that could not be compiled is interpreted,
+#                           and the outputs are the same then too
 #
 # CHECKS are those of every build, and CHECKS_WITH_JIT those of one that is to have the compilers.
 #
@@ -43,8 +46,11 @@ set(CHECK_region_OUTPUT "region ok\ncommit ok\n")
 
 # A script's own code in machine code, compiled at each function's first call, and in the interpreter.
 set(CHECK_same_SCRIPT browser-jit-same.js)
-set(CHECK_same_ENVIRONMENT BROWSER_JIT=1 BROWSER_JIT_EAGER=1)
+# With BROWSER_JIT_STEP_HIST=1 the machine code counts the C functions it calls for the instructions, and
+# the program ends with a line for each instruction: "jit-inside <the heap> <the instruction> <the count>".
+set(CHECK_same_ENVIRONMENT BROWSER_JIT=1 BROWSER_JIT_EAGER=1 BROWSER_JIT_STEP_HIST=1)
 set(CHECK_same_WITHOUT BROWSER_JIT=0)
+set(CHECK_same_RAN "jit-inside [0-9]+ [a-z0-9_]+ [1-9]")
 
 # The machine code of each of the macro assembler's operations, run and compared with C.
 set(CHECK_masm_SCRIPT browser-jit-selftest-masm.js)
@@ -125,6 +131,10 @@ foreach(name IN LISTS CHECKS)
 		# The same script without the compilers writes the same, but for the mode.
 		take_mode(${name} "${mode_with}" "${output}")
 		set(with "${rest}")
+		if(EXPECT_JIT AND NOT errors MATCHES "${CHECK_${name}_RAN}")
+			message(FATAL_ERROR "jit-selftest: ${name}: no machine code ran\n"
+				"expected on standard error: ${CHECK_${name}_RAN}\nstandard error:\n${errors}")
+		endif()
 		run_script(${name} ${CHECK_${name}_WITHOUT})
 		take_mode(${name} "${mode_without}" "${output}")
 		if(NOT with STREQUAL rest)
