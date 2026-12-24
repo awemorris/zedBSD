@@ -145,6 +145,8 @@ struct page_font {
 	int dropped;
 	/* Whether document.fonts.load asked for it (a text of the page uses it too: drawn, or the text system's word). */
 	int asked;
+	/* Whether no page text names it (a script's load of a face that is not in document.fonts): the document's set does not wait for it. */
+	int quiet;
 };
 
 /*
@@ -265,6 +267,7 @@ static int fonts_kept_site(const char *origin, size_t length, struct wb_buffer *
 static int fonts_kept_key(const struct page_font *font, const char *location, struct wb_buffer *key);
 static struct text_bytes *fonts_kept_find(const struct page_font *font, const char *location);
 static void fonts_keep(struct page_font *font);
+static int fonts_scope_coming(const struct page *page, uint32_t scope, int quiet_too);
 
 /*
  * Starts a page's table of web fonts empty.
@@ -383,6 +386,7 @@ page_fonts_declare(
 	}
 
 	/* The page is laid out again with it (not for a face no text names), and the script gets its number. */
+	font->quiet = quiet;
 	if (!quiet)
 		page->fonts_generation++;
 	*id = font->script_id;
@@ -464,7 +468,8 @@ page_fonts_drop(
  * bind_fonts_state: unasked also for a number the document has no face for,
  * and for a face whose file is in (another face's) that nothing asked for
  * and no text was looked up in.  Number 0 is every face of the document:
- * coming while a layout's fetch or a sheet of it is on its way, else in.
+ * coming while a layout's fetch is on its way, unasked while only a sheet of
+ * it is (it may name faces), else in.
  */
 int
 page_fonts_state(
@@ -482,13 +487,15 @@ page_fonts_state(
 
 	/* Number 0: the faces a layout asked for, then the sheets that may name more (a document no window shows takes none). */
 	if (id == 0U) {
-		coming = page_fonts_loading_scope(page, document->font_scope);
-		if (!coming && document == page->document)
-			coming = page_sheets_pending(page);
-		else if (!coming && page_document_shown(page, document))
-			coming = page_sheets_frame_pending(page, document);
+		coming = fonts_scope_coming(page, document->font_scope, 0);
 		if (coming)
 			return BIND_FONTS_COMING;
+		if (document == page->document)
+			coming = page_sheets_pending(page);
+		else if (page_document_shown(page, document))
+			coming = page_sheets_frame_pending(page, document);
+		if (coming)
+			return BIND_FONTS_UNASKED;
 		return BIND_FONTS_IN;
 	}
 
@@ -995,6 +1002,22 @@ page_fonts_loading_scope(
 	const struct page *page,
 	uint32_t scope)
 {
+	int coming;
+
+	/* Every face of the document, the ones no page text names too. */
+	coming = fonts_scope_coming(page, scope, 1);
+
+	/* Succeeded: whether one is on its way. */
+	return coming;
+}
+
+/* The same, without the faces no page text names unless quiet_too. */
+static int
+fonts_scope_coming(
+	const struct page *page,
+	uint32_t scope,
+	int quiet_too)
+{
 	const struct page_font *font;
 	size_t index;
 
@@ -1002,7 +1025,7 @@ page_fonts_loading_scope(
 		return 0;
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
-		if (font->scope != scope)
+		if (font->scope != scope || (font->quiet && !quiet_too))
 			continue;
 		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_DECODING || font->state == FONTS_ARRIVED)
 			return 1;

@@ -349,8 +349,45 @@
     });
     tag(FontFace, 'FontFace');
     def(g, 'FontFace', FontFace);
+    // The event a set fires as its fonts load: fontfaces are the set's faces it tells of (the faces of sheets are not listed).
+    var OBJECT_FREEZE = Object.freeze, EVENT_FACES = new SAFE_WEAK_MAP();
+    function append(list, value) {
+      REFLECT_DEFINE_PROPERTY(list, list.length, { __proto__: null, value: value, writable: true, enumerable: true, configurable: true });
+    }
+    class FontFaceSetLoadEvent extends SAFE_EVENT {
+      constructor(type) {
+        var init = arguments[1], faces = [], list, face;
+        if (arguments.length < 1)
+          throw contextTypeError("Failed to construct 'FontFaceSetLoadEvent': ", '1 argument required, but only 0 present.');
+        super(type, init);
+        list = init === undefined || init === null ? undefined : init.fontfaces;
+        if (list !== undefined) {
+          for (face of list) {
+            if (faceState(face) === null)
+              throw contextTypeError("Failed to construct 'FontFaceSetLoadEvent': ", "Failed to convert value to 'FontFace'.");
+            append(faces, face);
+          }
+        }
+        WEAK_MAP_SET(EVENT_FACES, this, OBJECT_FREEZE(faces));
+      }
+      get fontfaces() {
+        var faces = WEAK_MAP_GET(EVENT_FACES, this);
+        if (faces === undefined) throw illegal();
+        return faces;
+      }
+    }
+    tag(FontFaceSetLoadEvent, 'FontFaceSetLoadEvent');
+    def(g, 'FontFaceSetLoadEvent', FontFaceSetLoadEvent);
+    class FontFaceSet extends EventTarget {
+      constructor() { throw illegalConstructor('FontFaceSet', new.target); }
+    }
+    ownHandler(FontFaceSet.prototype, 'loading');
+    ownHandler(FontFaceSet.prototype, 'loadingdone');
+    ownHandler(FontFaceSet.prototype, 'loadingerror');
+    tag(FontFaceSet, 'FontFaceSet');
+    def(g, 'FontFaceSet', FontFaceSet);
     // The members of a set that hold its faces (the ones scripts added), declared in the set's document while they are in it;
-    // begin and end count one of them on its way in the set.
+    // begin and end count one of them on its way in the set.  Returns what a set's events ask of them.
     function faceMembers(set, doc, begin, end) {
       var members = new SAFE_SET(), records = new SAFE_WEAK_MAP();
       function need(length, op) {
@@ -376,8 +413,8 @@
         need(arguments.length, 'add');
         s = state(face, 'add');
         if (SET_HAS(members, face)) return set;
-        // A face that failed has no source to declare; it is still a member.
-        record = { __proto__: null, doc: doc, id: 0, begin: begin, end: end };
+        // A face that failed has no source to declare; it is still a member.  One loaded or failed already is no news of the set's.
+        record = { __proto__: null, doc: doc, id: 0, begin: begin, end: end, told: s.status !== 'unloaded' && !s.pending };
         if (s.status !== 'error') record.id = fontsDeclare(doc, cssText(s, s.family, s.values.display), false);
         WEAK_MAP_SET(records, face, record);
         s.sets[s.sets.length] = record;
@@ -415,17 +452,37 @@
       def(set, 'keys', function keys() { return SET_VALUES(members); });
       def(set, 'entries', function entries() { return SET_ENTRIES(members); });
       OBJECT_DEFINE_PROPERTY(set, Symbol.iterator, { __proto__: null, value: values, writable: true, configurable: true, enumerable: false });
+      return {
+        __proto__: null,
+        // A face the page's use fetched is loaded too, so that its status says so when an event tells of it.
+        refresh: function () {
+          var faces = setValues(members), i;
+          for (i = 0; i < faces.length; i++) refresh(faceState(faces[i]));
+        },
+        // Puts the faces that came or failed since they were last told of into the two lists.
+        tell: function (arrived, failed) {
+          var faces = setValues(members), i, s, record;
+          for (i = 0; i < faces.length; i++) {
+            s = faceState(faces[i]);
+            record = WEAK_MAP_GET(records, faces[i]);
+            if (record.told || (s.status !== 'loaded' && s.status !== 'error')) continue;
+            record.told = true;
+            append(s.status === 'loaded' ? arrived : failed, faces[i]);
+          }
+        }
+      };
     }
     OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'fonts', {
       get: function () {
         var doc = this, set = REFLECT_APPLY(desc.get, this, []);
         if (set && typeof set.load !== 'function') {
-          // The set's loading state: the load() calls and faces not settled yet, whether one fetched a face since ready was last released,
-          // and the ready promise the set shows. The first ready is released when the page is done (the native ready) and its
-          // load() calls and faces are settled; once it is, a load() that fetches a face (or a face of the set that is loaded),
-          // or a face the layout asks for when ready is read, makes the set loading again, with a new ready released when the last
-          // of them settles. The status is "loading" until the ready is released.
-          var waiting = [], pending = 0, loading = false, ready, release = null;
+          OBJECT_SET_PROTOTYPE_OF(set, FontFaceSet.prototype);
+          // The set's loading state: the load() calls and faces not settled yet, whether a font came since ready was last released
+          // (the loading event was queued, and loadingdone is owed), and the ready promise the set shows. The first ready is
+          // released when the page is done (the native ready) and its load() calls and faces are settled; once it is, a load() that
+          // fetches a face (or a face of the set that is loaded), or a face the layout asks for when ready is read, makes the set
+          // loading again, with a new ready released when the last of them settles. The status is "loading" while a font comes.
+          var waiting = [], pending = 0, announced = false, ready, release = null, faces;
           ready = new SAFE_PROMISE(function (resolve) {
             release = resolve;
             PROMISE_THEN(set.ready, function () {
@@ -444,25 +501,63 @@
             PROMISE_THEN(PROMISE_RESOLVE(), function () {
               var r = release;
               if (pending !== 0 || r === null) return;
-              release = null;
-              loading = false;
-              r(set);
+              // No font came: ready is released at once, with no event.
+              if (!announced) {
+                release = null;
+                r(set);
+                return;
+              }
+              // Else the events come first, in a task, and then ready.
+              SET_TIMEOUT(done, 0);
             });
           };
-          // A load() call or a face on its way counts, and the set is loading until the last of them ends.
-          var begin = function () {
+          // Fires one of the set's events with the faces it tells of.
+          var fire = function (type, list) {
+            var event = new FontFaceSetLoadEvent(type);
+            WEAK_MAP_SET(EVENT_FACES, event, OBJECT_FREEZE(list));
+            native.fire(set, event, type);
+          };
+          // A font started to come: loading, in a task, once until the set is loaded again.
+          var announce = function () {
+            if (announced) return;
+            announced = true;
+            SET_TIMEOUT(function () { fire('loading', []); }, 0);
+          };
+          // The set is loaded: loadingdone (and loadingerror when a face of the set failed), then ready.  A load() a listener
+          // starts makes the set loading again, with a ready of its own.
+          var done = function () {
+            var r, arrived = [], failed = [];
+            if (pending !== 0 || release === null) return;
+            faces.refresh();
+            if (pending !== 0) return;
+            faces.tell(arrived, failed);
+            r = release;
+            release = null;
+            announced = false;
+            fire('loadingdone', arrived);
+            if (failed.length !== 0) fire('loadingerror', failed);
+            r(set);
+          };
+          // A load() call or a face on its way counts, and the set is loading until the last of them ends.  quiet: the wait
+          // may be for a sheet only, which no event tells of.
+          var begin = function (quiet) {
             if (!waiting && release === null) ready = new SAFE_PROMISE(function (r) { release = r; });
             pending++;
-            loading = true;
+            if (!quiet) announce();
           };
           var end = function () {
             pending--;
             // The set is loaded once the last one settles (its own reactions run first).
             if (pending === 0 && waiting === null) loaded();
           };
-          faceMembers(set, doc, begin, end);
-          // Whether a face a layout of the document asked for, or a sheet that may name one, is on its way.
-          var coming = function () { return fontsState(doc, 0) === 1; };
+          faces = faceMembers(set, doc, begin, end);
+          // Whether a face a layout of the document asked for (the set's loading, announced), or a sheet that may name one, is
+          // on its way.
+          var coming = function () {
+            var state = fontsState(doc, 0);
+            if (state === 1) announce();
+            return state !== 0;
+          };
           // Before ready is released or given again: the document is laid out as it is now (a geometry question does), so that
           // the faces a change brought in are asked for; while one is on its way the set is loading.
           var lay = function () {
@@ -476,7 +571,7 @@
           var hold = function () {
             lay();
             if (!coming()) return;
-            begin();
+            begin(true);
             watch(function () {
               if (coming()) return false;
               // A sheet that came may name faces only a layout asks for.
@@ -488,7 +583,7 @@
           };
           var renew = function () { if (release === null && waiting === null) hold(); };
           OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, get: function () { renew(); return ready; }, enumerable: true, configurable: true });
-          OBJECT_DEFINE_PROPERTY(set, 'status', { __proto__: null, get: function () { return loading || coming() ? 'loading' : 'loaded'; }, enumerable: false, configurable: true });
+          OBJECT_DEFINE_PROPERTY(set, 'status', { __proto__: null, get: function () { return announced || fontsState(doc, 0) === 1 ? 'loading' : 'loaded'; }, enumerable: false, configurable: true });
           // Whether a load() call is settled now (its faces in, or one failed); false while one is still on its way.
           var settle = function (w) {
             var now, error, failed = false;

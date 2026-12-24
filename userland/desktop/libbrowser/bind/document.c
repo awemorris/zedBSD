@@ -1796,6 +1796,11 @@ document_fonts(
 		registered++;
 	}
 
+	/* The set takes listeners: the prelude gives it the interface of a set of faces, an event target's. */
+	status = bind_event_target_init(realm, set);
+	if (status != 0)
+		goto cleanup;
+
 	status = vm_promise_create(realm, NULL, &promise);
 	if (status != 0)
 		goto cleanup;
