@@ -58,6 +58,8 @@ static mbstate_t bootstrap_states[4];
 #define PLURAL_DEPTH_LIMIT 24U
 #define LANGUAGE_LENGTH 1024U
 #define LOCALE_NAME_LENGTH 64U
+#define MISSING_CATALOG_COUNT 32U
+#define MISSING_CATALOG_LENGTH 256U
 
 struct domain_binding {
 	char name[TEXTDOMAIN_MAX + 1U];
@@ -166,6 +168,24 @@ static struct message_catalog message_catalogs[MESSAGE_CATALOG_COUNT];
 static char current_textdomain[TEXTDOMAIN_MAX + 1U] = "messages";
 static char default_locale_directory[] = "/usr/share/locale";
 
+/*
+ * The paths of the catalogs that were not there.
+ *
+ * A lookup does not open such a path again, so a program that has no
+ * catalog for its locale does not try the same files for every message.
+ * Only a path the open refused with ENOENT or ENOTDIR and that fits is kept;
+ * an empty entry is free.  locale_lock protects the entries, and a
+ * successful setlocale and a bindtextdomain that names a directory empty
+ * them all.
+ */
+static char missing_catalogs[MISSING_CATALOG_COUNT][MISSING_CATALOG_LENGTH];
+
+/*
+ * The entry of missing_catalogs that the next path takes: the oldest one is
+ * replaced when all are used.  locale_lock protects it.
+ */
+static unsigned missing_catalog_next;
+
 extern const void *__pthread_locale_exchange(const void *, int)
     __attribute__((weak));
 extern void *__pthread_mbstate(unsigned) __attribute__((weak));
@@ -184,6 +204,9 @@ static void nlspath_split_locale(const char *locale, struct nlspath_parts *parts
 static int nlspath_append(char *result, size_t capacity, size_t *used, const char *text, size_t text_length);
 static int nlspath_try_catalog(const char *path, void *context);
 static int message_lookup_nlspath(const char *domain, const char *locale_name, const char *identifier, unsigned long int number, int plural, const char **translated);
+static int missing_catalog_known_locked(const char *path);
+static void missing_catalog_add(const char *path);
+static void missing_catalog_forget_locked(void);
 
 static void
 locale_cancel_point(void)
@@ -369,9 +392,11 @@ locale_environment_value(const char *variable)
 
 /*
  * Returns the locale name that the environment selects for CATEGORY
- * (XBD 8.2): LC_ALL, then the variable of the category, then LANG, then "C".
- * A variable that is unset or null is skipped.  When LC_ALL is set the
- * variable of the category is not read.
+ * (XBD 8.2): LC_ALL, then the variable of the category, then LANG, then
+ * "C.UTF-8", the default this library chooses for an environment that names
+ * no locale (XBD 7.2 lets it be any locale).  A program that does not call
+ * setlocale stays in the POSIX locale.  A variable that is unset or null is
+ * skipped.  When LC_ALL is set the variable of the category is not read.
  */
 static const char *
 locale_environment_name(unsigned category)
@@ -383,7 +408,7 @@ locale_environment_name(unsigned category)
 		value = locale_environment_value(locale_variable_names[category]);
 	if (value == NULL)
 		value = locale_environment_value("LANG");
-	return value != NULL ? value : "C";
+	return value != NULL ? value : "C.UTF-8";
 }
 
 /*
@@ -544,6 +569,7 @@ setlocale(int category, const char *name)
 		locale_lock();
 		for (i = first; i < last; i++)
 			global_category[i] = categories[i];
+		missing_catalog_forget_locked();
 		locale_unlock();
 		return category == LC_ALL ? global_locale_name()
 					  : (char *)categories[first]->name;
@@ -552,6 +578,7 @@ setlocale(int category, const char *name)
 		locale_lock();
 		for (i = 0; i < LOCALE_CATEGORY_COUNT; i++)
 			global_category[i] = categories[i];
+		missing_catalog_forget_locked();
 		locale_unlock();
 		return global_locale_name();
 	}
@@ -563,6 +590,7 @@ setlocale(int category, const char *name)
 	locale_lock();
 	for (i = first; i < last; i++)
 		global_category[i] = locale;
+	missing_catalog_forget_locked();
 	locale_unlock();
 	return category == LC_ALL ? global_locale_name() : (char *)locale->name;
 }
@@ -809,6 +837,7 @@ bindtextdomain(const char *domainname, const char *dirname)
 	strcpy(binding->directory, dirname);
 	binding->directory_set = 1;
 	result = binding->directory;
+	missing_catalog_forget_locked();
 	locale_unlock();
 	return result;
 }
@@ -1399,6 +1428,58 @@ catalog_cached_locked(const char *path)
 	return NULL;
 }
 
+/* Reports whether an earlier lookup found nothing at a path; locale_lock is held. */
+static int
+missing_catalog_known_locked(
+	const char *path)
+{
+	unsigned index;
+	int compare;
+
+	/* Looks at every entry; an empty one matches no path. */
+	for (index = 0; index < MISSING_CATALOG_COUNT; index++) {
+		compare = strcmp(missing_catalogs[index], path);
+		if (compare == 0)
+			return 1;
+	}
+
+	/* The path is not known to be missing. */
+	return 0;
+}
+
+/* Remembers that nothing was at a path, in place of the oldest entry. */
+static void
+missing_catalog_add(
+	const char *path)
+{
+	size_t length;
+
+	/* A path too long to keep is opened again the next time. */
+	length = strlen(path);
+	if (length >= MISSING_CATALOG_LENGTH)
+		return;
+
+	/* Takes the next entry and moves on to the one after it. */
+	locale_lock();
+
+	memcpy(missing_catalogs[missing_catalog_next], path, length + 1U);
+	missing_catalog_next = (missing_catalog_next + 1U) % MISSING_CATALOG_COUNT;
+
+	locale_unlock();
+}
+
+/* Forgets every missing path, so each is tried again; locale_lock is held. */
+static void
+missing_catalog_forget_locked(void)
+{
+	unsigned index;
+
+	/* Frees every entry and starts again from the first. */
+	for (index = 0; index < MISSING_CATALOG_COUNT; index++)
+		missing_catalogs[index][0] = '\0';
+	missing_catalog_next = 0;
+}
+
 static struct message_catalog *
 catalog_load(const char *path)
 {
@@ -1409,16 +1490,32 @@ catalog_load(const char *path)
 	size_t done = 0;
 	unsigned index;
 	int descriptor;
+	int missing;
 
+	/* Takes a loaded catalog, or learns that the path has none. */
 	locale_lock();
+
 	catalog = catalog_cached_locked(path);
+	missing = missing_catalog_known_locked(path);
+
 	locale_unlock();
+
+	/* A loaded catalog is used as it is. */
 	if (catalog != NULL)
 		return catalog;
+
+	/* A path an earlier lookup found nothing at is not opened again. */
+	if (missing)
+		return NULL;
+
+	/* Opens the file, remembering only a path that names nothing. */
 	memset(&loaded, 0, sizeof(loaded));
 	descriptor = open(path, O_RDONLY);
-	if (descriptor < 0)
+	if (descriptor < 0) {
+		if (errno == ENOENT || errno == ENOTDIR)
+			missing_catalog_add(path);
 		return NULL;
+	}
 	end = lseek(descriptor, 0, SEEK_END);
 	if (end < 0 || (uint64_t)end > SIZE_MAX ||
 	    lseek(descriptor, 0, SEEK_SET) != 0) {

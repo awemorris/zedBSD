@@ -90,6 +90,13 @@ is the name of the locale for the category.
 The file is looked for also when the locale is
 .BR C .
 Up to 16 catalogs are read once and cached; they are never released.
+The names of up to 32 files that were not there are remembered too and are
+not opened again, until
+.BR setlocale (3)
+sets the locale or
+.BR bindtextdomain (3)
+names a directory, so a running program may not see a catalog that is put in
+place later.
 .PP
 Without a translation, the functions for singular messages return
 .IR msgid ,

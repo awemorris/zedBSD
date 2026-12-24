@@ -60,7 +60,13 @@ or
 if it is set and not null; if not,
 .BR LANG ;
 and if that is not set either, the locale is
-.BR C .
+.BR C.UTF\-8 .
+This default is chosen by the implementation, as POSIX.1-2024 XBD 7.2 allows.
+A program that does not call
+.B setlocale
+stays in the
+.B POSIX
+locale.
 A variable that is set to the empty string counts as not set.
 When
 .B LC_ALL

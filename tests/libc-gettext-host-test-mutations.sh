@@ -124,6 +124,14 @@ mutate M35 's/if \(locale\[0\] == \x27\\0\x27 \|\| locale\[0\] == \x27_\x27 \|\|
 mutate M36 's/memchr\(locale, \x27\.\x27, \(size_t\)\(modifier - locale\)\)/memchr(locale, \x27.\x27, whole_length)/; s/memchr\(locale, \x27_\x27, \(size_t\)\(modifier - locale\)\)/memchr(locale, \x27_\x27, whole_length)/'
 # M37: catopen of an empty name fails with EINVAL.
 mutate_catalog M37 's/(\*name == \x27\\0\x27\) \{\n\t\terrno = )ENOENT;/${1}EINVAL;/'
+# M38: a catalog that could not be opened for another reason is remembered too.
+mutate M38 's/if \(errno == ENOENT \|\| errno == ENOTDIR\)\n\t\t\tmissing_catalog_add\(path\);/missing_catalog_add(path);/'
+# M39: bindtextdomain does not forget the missing catalogs.
+mutate M39 's/(result = binding->directory;\n)\tmissing_catalog_forget_locked\(\);/$1/'
+# M40: setlocale does not forget the missing catalogs.
+mutate M40 's/(\n\t\tglobal_category\[i\] = locale;\n)\tmissing_catalog_forget_locked\(\);/$1/'
+# M41: a missing catalog is opened again every time.
+mutate M41 's/if \(missing\)\n\t\treturn NULL;/if (0)\n\t\treturn NULL;/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"
