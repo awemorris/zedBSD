@@ -87,10 +87,10 @@ mutate no-record $U 's/\tif \(io_error_record != NULL\)\n\t\tio_error_record\(&m
 mutate record-after-log $U 's/\tif \(io_error_record != NULL\)\n\t\tio_error_record\(&mountp->m_write_error, EIO\);\n\n// or die "no match\n"; s/(\t\t  reason,\n\t\t  error\);\n)\}/$1\tif (io_error_record != NULL)\n\t\tio_error_record(&mountp->m_write_error, EIO);\n}/ or die "no match\n"' \
     in-log
 # A disk that refuses writes does not stop the volume.
-mutate no-stop-on-erofs $U 's/if \(error == EROFS && !stopped\)/if (error == -1 \&\& !stopped)/' \
+mutate no-stop-on-erofs $U 's/if \(\(error == EROFS \|\| written == EROFS\) && !stopped\)/if ((error == -1 || written == -1) \&\& !stopped)/' \
     refused refused-umount refused-plain refused-through refused-hook
 # A volume that had stopped is stopped again by the refusal it meets.
-mutate stop-after-stopped $U 's/if \(error == EROFS && !stopped\)/if (error == EROFS)/' \
+mutate stop-after-stopped $U 's/if \(\(error == EROFS \|\| written == EROFS\) && !stopped\)/if (error == EROFS || written == EROFS)/' \
     readonly-log
 # The line about the writes is left out for a medium that is gone.
 mutate skip-line-when-gone $U 's/(\tif \(!was_writable\)\n\t\treturn;\n\n)(\t\/\* Names the disk the volume lives on\. \*\/\n)/$1\tif (mountp->m_disk != NULL \&\& disk_media_status(mountp->m_disk) != 0)\n\t\treturn;\n\n$2/' \
