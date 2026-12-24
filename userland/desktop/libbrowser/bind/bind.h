@@ -956,10 +956,17 @@ struct bind_host {
 	 * Declares for a document the web face of one @font-face rule a script made (css text), with a number that drops it
 	 * again (quiet: no page text names it).  0, EINVAL when the text names no face to fetch, or ENOMEM.  fonts_drop
 	 * takes that face away again, and fonts_state tells where it is (enum bind_fonts_state).
+	 * fonts_state of number 0 tells whether any face of the document is on its way (coming), or else a sheet of it that
+	 * may name one (unasked), or neither (in).
 	 */
 	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id);
+	/*
+	 * Notes that the document's set of faces wants to hear of fetches that begin (the page then calls the
+	 * function the document keeps for it at its next turn), and gives how many faces of the document's sheets failed.
+	 */
+	int (*fonts_watch)(void *context, struct dom_document *document);
 	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
