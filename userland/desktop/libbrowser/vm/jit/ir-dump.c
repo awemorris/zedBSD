@@ -214,15 +214,20 @@ dump_number(
 	uint32_t id;
 	uint32_t node;
 	uint32_t number;
+	uint32_t steps;
 
 	/* Nothing has a number yet. */
 	for (node = 0; node < graph->node_count; node++)
 		values[node] = VM_JIT_IR_NONE;
 
-	/* Block after block. */
+	/* Block after block; a wrong list (a cycle, an id out of the table) ends at the graph's size. */
 	number = 0;
 	for (id = 0; id < graph->block_count; id++) {
-		for (node = graph->blocks[id].first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next) {
+		steps = 0;
+		for (node = graph->blocks[id].first;
+		     node < graph->node_count && steps < graph->node_count;
+		     node = graph->nodes[node].next) {
+			steps++;
 			if (graph->nodes[node].repr == VM_JIT_REPR_NONE)
 				continue;
 			values[node] = number;
@@ -241,6 +246,7 @@ dump_block(
 {
 	const struct vm_jit_ir_block *block;
 	uint32_t node;
+	uint32_t steps;
 	int error;
 
 	/* What kind of block it is, or where its instructions start. */
@@ -255,11 +261,16 @@ dump_block(
 			error = wb_buffer_printf(out, " pc=%u", block->pc);
 	}
 
-	/* Its edges and dominator, then its nodes. */
+	/* Its edges and dominator, then its nodes; a wrong list ends at the graph's size. */
 	if (error == 0)
 		error = dump_edges(graph, id, out);
-	for (node = block->first; error == 0 && node != VM_JIT_IR_NONE; node = graph->nodes[node].next)
+	steps = 0;
+	for (node = block->first;
+	     error == 0 && node < graph->node_count && steps < graph->node_count;
+	     node = graph->nodes[node].next) {
+		steps++;
 		error = dump_node(graph, node, values, out);
+	}
 	if (error != 0)
 		return error;
 

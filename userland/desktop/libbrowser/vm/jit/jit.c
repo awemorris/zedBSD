@@ -649,6 +649,7 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_IR_UNWALKED_COUNT, counts->ir_unwalked);
 	jit_stats_add(WB_STAT_JS_JIT_IR_UNWALKED_GRAPH_COUNT, counts->ir_unwalked_graph);
 	jit_stats_add(WB_STAT_JS_JIT_IR_POISON_COUNT, counts->ir_poison);
+	jit_stats_add(WB_STAT_JS_JIT_IR_POISON_MISS_COUNT, counts->ir_poison_miss);
 	jit_stats_add(WB_STAT_JS_JIT_IR_NS, counts->ir_ns);
 
 	/* The most of one graph is a largest value, not a sum. */

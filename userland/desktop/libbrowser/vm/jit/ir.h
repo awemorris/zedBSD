@@ -307,7 +307,7 @@ struct vm_jit_ir {
  * The instructions after which a walk goes into no further block, in all its
  * runs together: the last block may take it past.
  */
-#define VM_JIT_IR_WALK_MOST	65536U
+#define VM_JIT_IR_WALK_MOST	(1U << 21)
 
 /* What a check found. */
 struct vm_jit_ir_report {

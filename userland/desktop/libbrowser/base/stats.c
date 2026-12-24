@@ -251,6 +251,7 @@ static const char *const stats_names[] = {
 	"js.jit.ir.unwalked.graph.count",
 	"js.jit.ir.unwalked.max",
 	"js.jit.ir.poison.count",
+	"js.jit.ir.poison.miss.count",
 	"js.jit.ir.ns",
 	"layout.build.us",
 	"layout.pass1.us",

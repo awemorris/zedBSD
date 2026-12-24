@@ -9,10 +9,12 @@
  * The two modes of BROWSER_JIT_IR_ONLY, which run the intermediate code over
  * the units that run and make no machine code.
  *
- * Mode 1 looks at a unit once.  It makes the unit's flow and the graph of
- * each entry, checks them when BROWSER_JIT_VERIFY_IR asks, counts what they
- * hold and throws them away.  A graph is walked only when its structure has
- * nothing wrong.
+ * Mode 1 looks at a unit when its budget runs out, which goes out of reach
+ * then: once, unless that runs out too.  It makes the unit's flow and the
+ * graph of each entry, checks them when BROWSER_JIT_VERIFY_IR asks, counts
+ * what they hold and throws them away.  A graph whose structure is wrong is
+ * neither walked nor counted.  The first thing found wrong in a unit is
+ * written on a line when it is found.
  *
  * Mode 2 keeps, for each loop's head, the set of the registers the liveness
  * takes for dead there, and at every pass of a head writes a mark into each
@@ -95,7 +97,7 @@ static void ir_mode_look(struct ir_mode_unit *unit);
 static int ir_mode_flow(struct ir_mode_unit *unit);
 static void ir_mode_graphs(struct ir_mode_unit *unit);
 static void ir_mode_graph(struct ir_mode_unit *unit, uint32_t pc, uint32_t kind);
-static void ir_mode_check(struct ir_mode_unit *unit, const struct vm_jit_ir *graph);
+static int ir_mode_check(struct ir_mode_unit *unit, const struct vm_jit_ir *graph);
 static void ir_mode_count(struct ir_mode_unit *unit, const struct vm_jit_ir *graph);
 static void ir_mode_span(struct ir_mode_unit *unit, const struct vm_jit_ir *graph);
 static uint32_t ir_mode_span_block(struct ir_mode_unit *unit, uint32_t block);
@@ -141,7 +143,7 @@ vm_jit_ir_dead_free(
 	free(dead);
 }
 
-/* Looks at a unit once: its budget goes out of reach, and what was found is counted. */
+/* Looks at a unit: its budget goes out of reach, and what was found is counted. */
 static void
 ir_mode_build(
 	struct vm_heap *heap,
@@ -151,7 +153,7 @@ ir_mode_build(
 	uint64_t start_ns;
 	uint64_t end_ns;
 
-	/* One unit looked at, once. */
+	/* One unit looked at; not again until its budget runs out. */
 	heap->jit.counts.hot++;
 	heap->jit.counts.dirty = 1;
 	code->jit_budget = INT32_MAX;
@@ -175,11 +177,8 @@ ir_mode_build(
 			heap->jit.counts.ir_ns += end_ns - start_ns;
 	}
 
-	/* What was wrong, and one line of the first of it. */
-	if (unit.violations != 0U) {
-		heap->jit.counts.ir_violation += unit.violations;
-		ir_mode_complain(&unit);
-	}
+	/* What was wrong. */
+	heap->jit.counts.ir_violation += unit.violations;
 
 	/* The dump, then what was taken. */
 	ir_mode_dump_write(&unit);
@@ -323,7 +322,7 @@ ir_mode_graphs(
 	}
 }
 
-/* Makes one entry's graph, checks it when asked, counts what it holds and lets it go. */
+/* Makes one entry's graph, checks it when asked, counts what a sound one holds and lets it go. */
 static void
 ir_mode_graph(
 	struct ir_mode_unit *unit,
@@ -331,6 +330,7 @@ ir_mode_graph(
 	uint32_t kind)
 {
 	struct vm_jit_ir graph;
+	int sound;
 	int status;
 
 	/* The graph. */
@@ -343,10 +343,14 @@ ir_mode_graph(
 	/* One more graph. */
 	unit->jit->counts.ir_graph++;
 
-	/* The checks and what it holds. */
+	/* The checks. */
+	sound = 1;
 	if (unit->jit->config.verify_ir != 0U)
-		ir_mode_check(unit, &graph);
-	ir_mode_count(unit, &graph);
+		sound = ir_mode_check(unit, &graph);
+
+	/* What it holds; a wrong structure's lists are not followed. */
+	if (sound)
+		ir_mode_count(unit, &graph);
 
 	/* Its text in the dump. */
 	if (unit->dumping) {
@@ -356,8 +360,11 @@ ir_mode_graph(
 	vm_jit_ir_release(&graph);
 }
 
-/* Checks a graph's structure, then walks it beside its instructions when nothing is wrong. */
-static void
+/*
+ * Checks a graph's structure, then walks it beside its instructions when
+ * nothing is wrong.  Returns 0 when the structure is wrong, else 1.
+ */
+static int
 ir_mode_check(
 	struct ir_mode_unit *unit,
 	const struct vm_jit_ir *graph)
@@ -366,17 +373,23 @@ ir_mode_check(
 	struct vm_jit_counts *counts;
 	int status;
 
-	/* The structure; the walk follows its ids and edges, so it needs them whole. */
+	/* The structure. */
+	counts = &unit->jit->counts;
 	memset(&report, 0, sizeof(report));
 	status = vm_jit_ir_verify(graph, &report);
-	if (status == 0 && report.total == 0U)
+
+	/* The walk follows the graph's ids and edges, so it needs them whole. */
+	if (status == 0 && report.total != 0U) {
+		ir_mode_violated(unit, &report, graph->entry_pc);
+		return 0;
+	}
+	if (status == 0)
 		status = vm_jit_ir_walk(graph, &report);
 
 	/* A report of a check with no memory may be partial. */
-	counts = &unit->jit->counts;
 	if (status != 0) {
 		counts->ir_fail++;
-		return;
+		return 1;
 	}
 
 	/* What is wrong. */
@@ -390,6 +403,9 @@ ir_mode_check(
 		if (report.unwalked > counts->ir_unwalked_max)
 			counts->ir_unwalked_max = report.unwalked;
 	}
+
+	/* Succeeded: the structure is sound. */
+	return 1;
 }
 
 /* Counts a graph's nodes, its phis, the entries of its states and the values that cross a collection. */
@@ -579,22 +595,24 @@ ir_mode_failed(
 	ir_mode_violated(unit, &report, entry);
 }
 
-/* Adds a report's violations to the unit's, keeping the place of the first. */
+/* Adds a report's violations to the unit's; the first is written at once, before anything goes on with what it found. */
 static void
 ir_mode_violated(
 	struct ir_mode_unit *unit,
 	const struct vm_jit_ir_report *report,
 	uint32_t entry)
 {
-	/* The first of the unit. */
+	/* The first of the unit, and its line. */
 	if (unit->violations == 0U) {
 		unit->rule = report->rule;
 		unit->entry = entry;
 		unit->block = report->block;
 		unit->node = report->node;
 		unit->pc = report->pc;
+		ir_mode_complain(unit);
 	}
 
+	/* All of them are counted. */
 	unit->violations += report->total;
 }
 
@@ -650,6 +668,7 @@ ir_mode_dump_add(
 	struct ir_mode_unit *unit,
 	int error)
 {
+	/* A dump with a part missing would mislead: none is written. */
 	if (error != 0)
 		unit->dumping = 0;
 }
@@ -763,10 +782,7 @@ ir_mode_prepare(
 	}
 
 	/* What the flow's maker found wrong. */
-	if (unit.violations != 0U) {
-		heap->jit.counts.ir_violation += unit.violations;
-		ir_mode_complain(&unit);
-	}
+	heap->jit.counts.ir_violation += unit.violations;
 }
 
 /* Keeps, for each loop's head of a flow, the registers dead before it (nothing with no loop). */
@@ -835,7 +851,11 @@ ir_mode_keep(
 	state->dead = dead;
 }
 
-/* Writes the mark into each register dead at the head at pc, in the frame that is running it. */
+/*
+ * Writes the mark into each register dead at the head at pc, in the frame that
+ * is running it, and counts them; a head with no set, or in another frame,
+ * is counted as missed.
+ */
 static void
 ir_mode_write(
 	struct vm_realm *realm,
@@ -843,6 +863,7 @@ ir_mode_write(
 	const struct vm_jit_ir_dead *dead,
 	uint32_t pc)
 {
+	struct vm_jit_counts *counts;
 	const struct interpreter *run;
 	const uint32_t *set;
 	vm_value *registers;
@@ -850,26 +871,36 @@ ir_mode_write(
 	uint32_t reg;
 	int held;
 
-	/* Only the frame that reached the head. */
+	/* What is counted is added to the process's at the run's end. */
+	counts = &realm->heap->jit.counts;
+	counts->dirty = 1;
+
+	/* Only the frame that reached the head; a code cell never moves, so its address names the unit. */
 	run = realm->running;
-	if (run == NULL || run->code != code || run->pc != pc)
+	if (run == NULL || run->code != code || run->pc != pc) {
+		counts->ir_poison_miss++;
 		return;
+	}
 
 	/* The head's set. */
 	for (index = 0; index < dead->count; index++) {
+		/* Another head's. */
 		if (dead->data[index] != pc)
 			continue;
+
+		/* Each register dead there. */
 		set = &dead->data[(size_t)dead->count + (size_t)index * dead->words];
 		registers = &realm->stack[run->base + FRAME_HEADER];
 		for (reg = 0; reg < code->register_count; reg++) {
 			held = vm_jit_ir_set_has(set, reg);
-			if (held)
-				registers[reg] = vm_value_int32(IR_MODE_POISON);
+			if (!held)
+				continue;
+			registers[reg] = vm_value_int32(IR_MODE_POISON);
+			counts->ir_poison++;
 		}
-
-		/* One more head written over. */
-		realm->heap->jit.counts.ir_poison++;
-		realm->heap->jit.counts.dirty = 1;
 		return;
 	}
+
+	/* A head the flow did not reach: the flow and the run do not agree. */
+	counts->ir_poison_miss++;
 }

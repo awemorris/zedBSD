@@ -62,7 +62,8 @@ enum wb_memory {
  * The js.jit.ir.* ones are the intermediate code's (BROWSER_JIT_IR_ONLY only): the units given a flow and the graphs of
  * their entries, the units the optimizing compiler does not take, no memory and what the checks found wrong, the
  * graphs' nodes, phis and state entries, the values alive across a collection, the edges no walk went along (in all, the
- * graphs with one, and the most of one graph), the loop heads whose dead registers were written over, and the time.
+ * graphs with one, and the most of one graph), the dead registers written over and the loop heads reached with no set of
+ * theirs or in another frame, and the time.
  */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,
@@ -252,6 +253,7 @@ enum wb_stat {
 	WB_STAT_JS_JIT_IR_UNWALKED_GRAPH_COUNT,
 	WB_STAT_JS_JIT_IR_UNWALKED_MAX,
 	WB_STAT_JS_JIT_IR_POISON_COUNT,
+	WB_STAT_JS_JIT_IR_POISON_MISS_COUNT,
 	WB_STAT_JS_JIT_IR_NS,
 	WB_STAT_LAYOUT_BUILD_US,
 	WB_STAT_LAYOUT_PASS1_US,

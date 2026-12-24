@@ -215,7 +215,8 @@ struct vm_jit_counts {
 	uint64_t ir_unwalked;		/* edges no walk went along */
 	uint64_t ir_unwalked_graph;	/* the graphs with such an edge */
 	uint64_t ir_unwalked_max;	/* and the most of one graph */
-	uint64_t ir_poison;		/* loop heads whose dead registers were written over */
+	uint64_t ir_poison;		/* dead registers written over at loop heads */
+	uint64_t ir_poison_miss;	/* loop heads reached with no set of theirs, or in another frame */
 	uint64_t ir_ns;			/* the intermediate code's time (0 unless config.time) */
 };
 
