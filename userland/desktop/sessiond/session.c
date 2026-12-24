@@ -196,6 +196,9 @@ sessiond_session_run(
 	int status;
 	int error;
 
+	/* What POWER falls back on once the disk is gone, read again for each session. */
+	sessiond_power_account(account);
+
 	/* The seat is the user's now (the greeter keeps what it has open until it ends). */
 	sessiond_seat_give(account->passwd.pw_uid, account->passwd.pw_gid, 1);
 

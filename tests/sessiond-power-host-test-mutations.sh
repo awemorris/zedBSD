@@ -3,8 +3,9 @@
 #
 #   sh tests/sessiond-power-host-test-mutations.sh [WORKDIR]
 #
-# Each M mutation changes one thing in a copy of sessiond's power.c or
-# power-rules.c, or of zsv1-client.c; the tests must run and FAIL for it.
+# Each M mutation changes one thing in a copy of sessiond's power.c,
+# power-rules.c or service.c, of account.c or of zsv1-client.c; the tests
+# must run and FAIL for it.
 # Each G mutation takes one mock out of a copy of the first test, or calls a
 # program with no mock; the check of the objects must refuse it, and nothing
 # is linked (the script is run with GATE_ONLY=1, so a check that does not work
@@ -21,6 +22,8 @@ n=0
 power_c=$ROOT/userland/desktop/sessiond/power.c
 rules_c=$ROOT/userland/desktop/sessiond/power-rules.c
 client_c=$ROOT/userland/base/service/zsv1-client.c
+service_c=$ROOT/userland/desktop/sessiond/service.c
+account_c=$ROOT/userland/base/common/account.c
 test_c=$ROOT/tests/sessiond-power-host-test.c
 
 # copy_with ID SOURCE PERL-EXPRESSION: makes a changed copy; reports whether it changed.
@@ -93,6 +96,30 @@ mutate M13 SESSIOND_POWER_C "$power_c" 's/\tsyslog\(LOG_NOTICE, "%s from %s", wh
 mutate M14 SESSIOND_POWER_C "$power_c" 's/if \(power_scheduled\) \{/if (power_scheduled || sessiond_power_started) {/'
 # M15: a request that is not sent leaves no line in sessiond's log.
 mutate M15 SESSIOND_POWER_C "$power_c" 's/\t\tsessiond_log\("SESSIOND POWER %s from=%s asked=no reason=[a-z]*", what, from\);\n//g'
+# M16: a user read as removed keeps the answer of the session's start.
+mutate M16 SESSIOND_POWER_C "$power_c" 's/\tif \(unread == 0 && !in_wheel\)\n\t\taccount->wheel_at_start = 0;\n//'
+# M17: the answer of the start decides even when the file was read.
+mutate M17 SESSIOND_POWER_RULES_C "$rules_c" 's/(if \(error == 0\)\n\t\treturn )in_wheel;/$1at_start + in_wheel * 0;/'
+# M18: the answer of the start adds to a read.
+mutate M18 SESSIOND_POWER_RULES_C "$rules_c" 's/(if \(error == 0\)\n\t\treturn )in_wheel;/$1in_wheel || at_start;/'
+# M19: any failure of the read leaves the start's answer to decide.
+mutate M19 SESSIOND_POWER_RULES_C "$rules_c" 's/if \(error == ENXIO \|\| error == EIO\)/if (error != 0)/'
+# M20: a start that cannot read the file counts the user as in wheel.
+mutate M20 SESSIOND_POWER_C "$power_c" 's/wheel_at_start = error == 0 && in_wheel;/wheel_at_start = error != 0 || in_wheel;/'
+# M21: a read during the session raises the start's answer.
+mutate M21 SESSIOND_POWER_C "$power_c" 's/if \(unread == 0 && !in_wheel\)\n\t\taccount->wheel_at_start = 0;/if (unread == 0)\n\t\taccount->wheel_at_start = in_wheel;/'
+# M22: what SERVICE, ADMIN and sudo ask keeps the last read answer.
+mutate M22 ACCOUNT_C "$account_c" 's/\t\(void\)account_wheel_read\(name, primary, &in_wheel\);\n\treturn in_wheel;/\tstatic int last;\n\n\tif (account_wheel_read(name, primary, &in_wheel) == 0)\n\t\tlast = in_wheel;\n\treturn last;/'
+# M23: SERVICE takes the start's answer too.
+mutate M23 SESSIOND_SERVICE_C "$service_c" 's/in_wheel = account_in_wheel\(name, account->passwd.pw_gid\);/in_wheel = account_in_wheel(name, account->passwd.pw_gid) || account->wheel_at_start;/'
+# M24: errno is not cleared, so a group not there looks like a failed read.
+mutate M24 ACCOUNT_C "$account_c" 's/\terrno = 0;\n(\twheel = getgrnam)/$1/'
+# M25: the line about the unread file is written before init is asked.
+mutate M25 SESSIOND_POWER_C "$power_c" 's/(\terror = sessiond_power_ask\(&way, what, name\);\n)\n(\t\/\* Logged only after asking[^\n]*\n\tif \(unread != 0\)\n\t\tsessiond_log\([^\n]*\n)/$2$1/'
+# M26: the user ID is taken for the group ID when the right is read.
+mutate M26 SESSIOND_POWER_C "$power_c" 's/unread = account_wheel_read\(name, account->passwd\.pw_gid, &in_wheel\);/unread = account_wheel_read(name, account->passwd.pw_uid, &in_wheel);/'
+# M27: a read that ran out of memory leaves the start's answer to decide.
+mutate M27 SESSIOND_POWER_RULES_C "$rules_c" 's/if \(error == ENXIO \|\| error == EIO\)/if (error == ENXIO || error == EIO || error == ENOMEM)/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'

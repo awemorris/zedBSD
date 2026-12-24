@@ -31,5 +31,6 @@ struct sessiond_power_way {
 
 int sessiond_power_way(const char *what, struct sessiond_power_way *way);
 int sessiond_power_decide(const char *what, uid_t uid, int in_wheel, struct sessiond_power_way *way);
+int sessiond_power_wheel(int error, int in_wheel, int at_start);
 
 #endif

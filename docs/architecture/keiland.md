@@ -807,6 +807,13 @@ behaves like the desktop. sessiond starts it like this:
    itself. A session's `POWER` request is answered the same way, or
    `FAIL wheel` for a user who is neither root nor in `wheel`.
 
+   Membership of `wheel` is read from the group file at each request. When the
+   disk that holds the file is gone (`ENXIO` or `EIO`), the answer read as the
+   session started is used, unless a read since then showed the user removed;
+   the compositor likewise keeps offering the power actions it last offered.
+   This is for `POWER` alone: `SERVICE`, the admin actions and `sudo` take a
+   file they cannot read as no.
+
    Anything else is answered `ERROR`, and a request that comes while another
    is answered (but `CANCEL`) is answered `ERROR busy`. The line after `AUTH`
    is always the secret, never a request. The reasons of `FAIL` are

@@ -20,6 +20,10 @@
  * request, nothing more is asked; after the signal alone, which proves
  * nothing, a later request asks again.  Every request is logged to the
  * authentication log.
+ *
+ * A session's user's membership of wheel is read from the group file at
+ * each request; when the disk that holds it is gone, the answer read as the
+ * session started stands (sessiond_power_wheel).
  */
 
 #include "sessiond.h"
@@ -124,19 +128,37 @@ sessiond_power_ask(
 }
 
 /*
+ * Notes whether the account is in wheel as its session starts: what POWER
+ * falls back on when the disk of the group file is gone.
+ */
+void
+sessiond_power_account(
+	struct sessiond_account *account)
+{
+	int in_wheel;
+	int error;
+
+	/* Read now; a file that cannot be read gives nothing to fall back on. */
+	error = account_wheel_read(account->passwd.pw_name, account->passwd.pw_gid, &in_wheel);
+	account->wheel_at_start = error == 0 && in_wheel;
+}
+
+/*
  * Answers a session's "POWER poweroff|reboot": decided by power-rules.c (root
  * or wheel), then carried out; "POWER suspend" and "POWER cancel" go to the
  * sleep (sleep.c), for any session user.
  */
 void
 sessiond_power_session(
-	const struct sessiond_account *account,
+	struct sessiond_account *account,
 	int control,
 	const char *what)
 {
 	struct sessiond_power_way way;
 	const char *name;
 	int in_wheel;
+	int may;
+	int unread;
 	int decided;
 	int differs;
 	int error;
@@ -154,10 +176,21 @@ sessiond_power_session(
 		return;
 	}
 
+	/*
+	 * The group file is read now and its answer holds; once it shows the
+	 * user not in wheel, the answer of the session's start is taken back
+	 * too.  Only a lost disk leaves that answer to decide.
+	 */
+	unread = account_wheel_read(name, account->passwd.pw_gid, &in_wheel);
+	if (unread == 0 && !in_wheel)
+		account->wheel_at_start = 0;
+	may = sessiond_power_wheel(unread, in_wheel, account->wheel_at_start);
+
 	/* Decided: the word and the user's right. */
-	in_wheel = account_in_wheel(name, account->passwd.pw_gid);
-	decided = sessiond_power_decide(what, account->passwd.pw_uid, in_wheel, &way);
+	decided = sessiond_power_decide(what, account->passwd.pw_uid, may, &way);
 	if (decided == EPERM) {
+		if (unread != 0)
+			sessiond_log("SESSIOND POWER by %s: errno=%d reading the group file, wheel_at_start=%d", name, unread, account->wheel_at_start);
 		sessiond_log("SESSIOND POWER %.16s by %s refused (not in wheel)", what, name);
 		syslog(LOG_WARNING, "%.16s by %s refused (not in wheel)", what, name);
 		(void)write(control, "FAIL wheel\n", 11U);
@@ -173,6 +206,12 @@ sessiond_power_session(
 
 	/* Carried out: init is asked. */
 	error = sessiond_power_ask(&way, what, name);
+
+	/* Logged only after asking: the log is a file, and may be on the lost disk. */
+	if (unread != 0)
+		sessiond_log("SESSIOND POWER by %s: errno=%d reading the group file, wheel_at_start=%d", name, unread, account->wheel_at_start);
+
+	/* sessiond is stopping. */
 	if (error == EBUSY) {
 		(void)write(control, "ERROR busy\n", 11U);
 		return;

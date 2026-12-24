@@ -52,6 +52,33 @@ sessiond_power_way(
 }
 
 /*
+ * Gives whether a POWER request counts its user as in wheel, from the group
+ * file read now (error its errno, in_wheel its answer) and the answer at the
+ * session's start.  A file that was read holds.  Only when the disk it is on
+ * is gone (ENXIO, or EIO) does the answer of the start stand; any other
+ * failure says no.  EIO is also how the C library reports a read of the file
+ * that failed part way, for want of memory too: the start's answer then
+ * serves only a user who was in wheel and whom no read since showed removed.
+ */
+int
+sessiond_power_wheel(
+	int error,
+	int in_wheel,
+	int at_start)
+{
+	/* Read: what it says. */
+	if (error == 0)
+		return in_wheel;
+
+	/* The disk is gone: what it said as the session started. */
+	if (error == ENXIO || error == EIO)
+		return at_start;
+
+	/* Not read for another reason: no. */
+	return 0;
+}
+
+/*
  * Decides a session's POWER request: the word (EINVAL for another), and
  * the right (EPERM when the session's user is neither root nor a member of
  * wheel).  Returns 0 with how init is to be asked.
