@@ -77,6 +77,9 @@ struct scan_tables {
 
 /* The best match the scan has seen so far. */
 struct scan_match {
+	/* 1 when a match that ends later from the same start is not wanted. */
+	int shortest;
+
 	int found;
 	size_t start;
 	size_t end;
@@ -168,6 +171,9 @@ __zed_rx_leftmost(const struct zed_rx_pool *pool, size_t number,
 		context.at_end = 1;
 
 	/* Starts the first thread, which may already match the empty string. */
+	match.shortest = 0;
+	if (find == ZED_RX_FIND_SHORTEST)
+		match.shortest = 1;
 	match.found = 0;
 	match.start = 0;
 	match.end = 0;
@@ -187,8 +193,8 @@ __zed_rx_leftmost(const struct zed_rx_pool *pool, size_t number,
 			if (tables.now.count == 0)
 				break;
 
-			/* The start is settled when no thread began before it. */
-			if (find == ZED_RX_FIND_START && tables.now.start[0] >= match.start)
+			/* The start is settled when no thread began before it, and with SHORTEST the end too. */
+			if ((find == ZED_RX_FIND_START || find == ZED_RX_FIND_SHORTEST) && tables.now.start[0] >= match.start)
 				break;
 		}
 
@@ -662,13 +668,13 @@ scan_add(const struct zed_rx_pool *pool, struct scan_tables *tables,
 	if (hit == 0)
 		return;
 
-	/* A match is better when it begins earlier, or begins at the same place and ends later. */
+	/* A match is better when it begins earlier, or, unless the shortest is wanted, at the same place and ends later. */
 	better = 0;
 	if (match->found == 0) {
 		better = 1;
 	} else if (start < match->start) {
 		better = 1;
-	} else if (start == match->start && position > match->end) {
+	} else if (start == match->start && position > match->end && match->shortest == 0) {
 		better = 1;
 	}
 
