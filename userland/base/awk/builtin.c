@@ -1034,7 +1034,7 @@ builtin_random(
 	value_set_number(value, previous);
 }
 
-/* tolower and toupper, for ASCII letters. */
+/* tolower and toupper, for the letters of the locale. */
 static void
 builtin_case(
 	struct node *call,
@@ -1042,12 +1042,28 @@ builtin_case(
 	struct value *value)
 {
 	struct value string;
+	struct buffer changed;
 	size_t index;
 	char character;
+	int bytes;
 
-	/* The string, changed letter by letter. */
+	/* The string. */
 	memset(&string, 0, sizeof(string));
 	string_argument(call->arguments, &string);
+
+	/* Characters of several bytes can change length, so they go to a new string. */
+	bytes = text_is_bytes(string.text, string.length);
+	if (!bytes) {
+		memset(&changed, 0, sizeof(changed));
+		buffer_append(&changed, "", 0);
+		text_case(&changed, string.text, string.length, upper);
+		value_set_text(value, changed.data, changed.length);
+		free(changed.data);
+		value_free(&string);
+		return;
+	}
+
+	/* One byte to a character: changed in place, letter by letter. */
 	for (index = 0; index < string.length; index++) {
 		character = string.text[index];
 		if (upper && character >= 'a' && character <= 'z')
