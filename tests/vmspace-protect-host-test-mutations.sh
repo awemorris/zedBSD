@@ -30,6 +30,7 @@ work = sys.argv[2]
 VM = "src/kern/vm"
 FAULT = "vmspace-fault.c"
 UNMAP = "vmspace-unmap.c"
+MAP = "vmspace-map.c"
 FORK = "vmspace-fork.c"
 RECLAIM = "reclaim.c"
 
@@ -103,6 +104,30 @@ MUTATIONS = [
      "\t\tif (region->hold_count != 0) {\n\t\t\terror = EAGAIN;\n\t\t\tgoto out_locked;\n\t\t}\n"
      "\t\tif (region->pages != NULL && region->pages->wire_count != 0) {\n\t\t\terror = EAGAIN;\n\t\t\tgoto out_locked;\n\t\t}\n",
      "a fixed mapping refuses a wired page"),
+    ("M16", UNMAP,
+     "(whole->backing == VM_BACKING_FILE ||\n\t     whole->object != NULL) &&",
+     "whole->backing == VM_BACKING_FILE &&",
+     "the right part of shared anonymous memory starts at the object's first page"),
+    ("M17", UNMAP,
+     "(whole->backing == VM_BACKING_FILE ||\n\t     whole->object != NULL) &&",
+     "whole->backing != VM_BACKING_FILE && whole->object != NULL &&",
+     "the right part of a file mapping starts at the whole one's offset"),
+    ("M18", UNMAP,
+     "(a->file != NULL ||\n\t     a->object != NULL) &&",
+     "a->file != NULL &&",
+     "two places of a shared object that do not follow each other are joined"),
+    ("M19", MAP,
+     "region->backing == VM_BACKING_FILE &&\n\t\t    region->object != NULL &&",
+     "region->object != NULL &&",
+     "an msync() drops shared anonymous memory"),
+    ("M20", MAP,
+     "region->backing == VM_BACKING_FILE &&\n\t\t    region->object != NULL &&",
+     "region->backing == VM_BACKING_ANON &&\n\t\t    region->object != NULL &&",
+     "an msync() leaves the file out"),
+    ("M21", UNMAP,
+     "(whole->backing == VM_BACKING_FILE ||\n\t     whole->object != NULL) &&",
+     "whole->object != NULL &&",
+     "the right part of a file mapping without an object starts at the whole one's offset"),
 ]
 
 bad = 0

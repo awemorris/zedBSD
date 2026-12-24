@@ -1603,9 +1603,11 @@ computed_value_of(
 	if (element->node.document->view != NULL)
 		window = element->node.document->view;
 
-	/* The value's text. */
+	/* The value's text (the style it is written from stays while the layout is asked). */
 	wb_units_init(&units);
+	bind_style_context_hold(window);
 	status = computed_write(window, element, property, &units);
+	bind_style_context_let_go(window);
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;
@@ -6803,7 +6805,7 @@ computed_gradient_geometry(
 	 */
 	if (gradient->circle != 0) {
 		if (gradient->extent[0] == CSS_GRADIENT_EXTENT_NONE) {
-			if (gradient->radius[0].percent != 0.0f) {
+			if (gradient->radius[0].percent != 0.0f || gradient->radius[0].kept != 0) {
 				error = computed_ascii("circle ", out);
 				if (error != 0)
 					return error;
@@ -6886,7 +6888,9 @@ static int
 computed_gradient_middle(
 	const struct css_gradient *gradient)
 {
-	/* Each coordinate is half of the box and nothing more. */
+	/* Each coordinate is half of the box and nothing more (a computed length is never that). */
+	if (gradient->at[0].kept != 0 || gradient->at[1].kept != 0)
+		return 0;
 	if (gradient->at[0].percent != 50.0f || gradient->at[1].percent != 50.0f)
 		return 0;
 	if (gradient->at[0].pixels != 0.0f || gradient->at[1].pixels != 0.0f)
@@ -6923,6 +6927,8 @@ computed_gradient_center(
 		offset_form = 1;
 	if (gradient->at[1].percent == 100.0f && gradient->at[1].pixels != 0.0f)
 		offset_form = 1;
+	if (gradient->at[0].kept != 0 || gradient->at[1].kept != 0)
+		offset_form = 0;
 	if (offset_form) {
 		error = computed_gradient_edge(&gradient->at[0], "left ", "right ", out);
 		if (error != 0)
@@ -6985,6 +6991,13 @@ computed_gradient_length(
 	struct css_length sum;
 	int error;
 
+	/* A computed length is written as the other lengths are. */
+	if (length->kept != 0) {
+		sum = css_gradient_held_length(length->percent, &length->held);
+		error = computed_length(&sum, out);
+		return error;
+	}
+
 	/* Pixels alone, with the zoom taken out as every length is. */
 	if (length->percent == 0.0f) {
 		error = computed_pixels(length->pixels, out);
@@ -7007,6 +7020,7 @@ computed_gradient_stop(
 	struct wb_units *out)
 {
 	const struct css_gradient_stop *stop;
+	struct css_length length;
 	int error;
 
 	/* The color of a color stop. */
@@ -7031,7 +7045,12 @@ computed_gradient_stop(
 			return error;
 	}
 
-	/* The position in its unit. */
+	/* The position in its unit; a computed length is written as the other lengths are. */
+	if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
+		length = css_gradient_held_length(stop->position, &stop->held);
+		error = computed_length(&length, out);
+		return error;
+	}
 	if (stop->unit == CSS_GRADIENT_AT_PERCENT) {
 		error = computed_number(stop->position, out);
 		if (error != 0)

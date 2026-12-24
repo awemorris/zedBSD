@@ -37,6 +37,7 @@
  */
 
 #include "page/page.h"
+#include "text/emoji.h"
 
 #include <errno.h>
 #include <math.h>
@@ -147,6 +148,7 @@ static int form_holds_text(const struct dom_element *element);
 static int form_keeps_focus(struct page *page, const struct dom_element *element);
 static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
+static size_t form_erase_back(const struct wb_units *units, size_t offset);
 static size_t form_limit(const struct dom_element *element);
 static struct dom_element *form_default_button(struct dom_element *form, int enabled);
 static int form_blocks_submission(const struct dom_element *element);
@@ -713,7 +715,11 @@ page_place_caret(
 	pen = 0;
 	best = first;
 	for (index = first; index < last; index = next) {
-		next = index + wb_utf16_decode(value.data + index, last - index, &code_point);
+		/* A password's units are bullets, a character at a time; other text is passed a cluster at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			next = index + wb_utf16_decode(value.data + index, last - index, &code_point);
+		else
+			next = text_cluster_end(value.data, last, index);
 		from = layout_shown_unit(&shown, index);
 		to = layout_shown_unit(&shown, next);
 		if (kind == DOM_CONTROL_PASSWORD)
@@ -2471,12 +2477,18 @@ form_edit(
 	}
 	switch (edit) {
 	case FORM_EDIT_BACKSPACE:
-		/* The character before the caret. */
-		start = form_step_back(&value, start);
+		/* What the caret stands after (an emoji's sequence goes whole); a password's characters one at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			start = form_step_back(&value, start);
+		else
+			start = form_erase_back(&value, start);
 		break;
 	case FORM_EDIT_DELETE:
-		/* The character after the caret. */
-		end = form_step_on(&value, end);
+		/* The cluster after the caret; a password's characters one at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			end = form_step_on(&value, end);
+		else if (end < value.length)
+			end = text_cluster_end(value.data, value.length, end);
 		break;
 	case FORM_EDIT_WORD_BACKSPACE:
 		/* The word before the caret; a password's words are not told. */
@@ -2494,16 +2506,24 @@ form_edit(
 		/* The line up to the caret, or the line break before it at the line's start. */
 		while (start > 0 && value.data[start - 1U] != 0x0aU)
 			start--;
-		if (start == caret)
+		if (start == caret && kind == DOM_CONTROL_PASSWORD)
 			start = form_step_back(&value, start);
+		else if (start == caret)
+			start = form_erase_back(&value, start);
 		break;
 	case FORM_EDIT_LEFT:
-		/* One character back. */
-		caret = form_step_back(&value, caret);
+		/* One cluster back; a password's characters one at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			caret = form_step_back(&value, caret);
+		else
+			caret = text_cluster_start(value.data, value.length, caret);
 		break;
 	case FORM_EDIT_RIGHT:
-		/* One character on. */
-		caret = form_step_on(&value, caret);
+		/* One cluster on; a password's characters one at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			caret = form_step_on(&value, caret);
+		else if (caret < value.length)
+			caret = text_cluster_end(value.data, value.length, caret);
 		break;
 	case FORM_EDIT_HOME:
 		caret = 0;
@@ -2592,6 +2612,42 @@ form_step_on(
 
 	/* The next character's start. */
 	return offset;
+}
+
+/*
+ * Finds where what Backspace removes before an offset starts: the last
+ * character or emoji sequence of the cluster there, with the variation
+ * selectors after it (a combining mark or a skin tone that is not part of a
+ * sequence goes by itself).
+ */
+static size_t
+form_erase_back(
+	const struct wb_units *units,
+	size_t offset)
+{
+	size_t at;
+	size_t last;
+	size_t step;
+
+	/* The start has nothing before it. */
+	if (offset == 0)
+		return 0;
+
+	/* The sequences and characters of the cluster up to the offset, the last one's start kept. */
+	at = text_cluster_start(units->data, units->length, offset);
+	last = at;
+	while (at < offset) {
+		last = at;
+		(void)text_emoji_sequence(units->data, offset, at, &step);
+		at += step;
+
+		/* A variation selector belongs to what it follows. */
+		while (at < offset && units->data[at] >= 0xfe00U && units->data[at] <= 0xfe0fU)
+			at++;
+	}
+
+	/* Succeeded: the start of the last of them. */
+	return last;
 }
 
 /*

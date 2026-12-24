@@ -28,6 +28,7 @@
 #include "base/thread.h"
 #include "net/net.h"
 #include "page/page.h"
+#include "pdf/pdf-view.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -129,8 +130,9 @@ browser_instance_destroy(
 	if (instance->view_count != 0)
 		return EBUSY;
 
-	/* Succeeded: the instance is gone. */
+	/* Succeeded: the instance is gone, and the PDF readers let go by its views have had a moment to end. */
 	instance_free(instance);
+	pdf_view_wait_all();
 	return 0;
 }
 

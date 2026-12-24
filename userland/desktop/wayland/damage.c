@@ -134,7 +134,7 @@ kwl_damage_pointer(
 	 * was drawn with changes only the cursor.
 	 */
 	if (server->glass) {
-		if (kwl_system_dialog_showing() || kwl_power_dialog_showing(server)) {
+		if (kwl_system_dialog_showing() || kwl_power_dialog_showing(server) || kwl_bluetooth_ask_showing()) {
 			/* Pointer motion is intercepted by the modal dialog; underlying glass hover does not change. */
 			calm = 1;
 		} else {

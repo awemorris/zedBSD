@@ -103,10 +103,19 @@ _Static_assert(TRUETYPE_SCRIPTS <= 32, "the scripts still to try fit the bits of
  * index): the glyph of a ligature, which no character maps to.  A glyph's
  * index is below a face's glyph count (a 16-bit value, which text_ligature
  * checks the glyph against), so these code points end below
- * TEXT_GLYPH_UPRIGHT's.
+ * TEXT_GLYPH_EMOJI's.
  */
 #define TEXT_GLYPH_NUMBERED	0x110000U
 #define TEXT_NUMBERED_LIMIT	0x10000U
+
+/*
+ * The code points from which text_glyph takes a glyph of the colour emoji
+ * face by its number (TEXT_GLYPH_EMOJI + the glyph's index): the pictures of
+ * the emoji sequences.  TEXT_GLYPH_EMOJI_UPRIGHT + the index is the same
+ * picture standing unturned in vertical text.
+ */
+#define TEXT_GLYPH_EMOJI		0x120000U
+#define TEXT_GLYPH_EMOJI_UPRIGHT	0x130000U
 
 /*
  * The code points from which text_glyph takes the glyph of a code point
@@ -119,12 +128,35 @@ _Static_assert(TRUETYPE_SCRIPTS <= 32, "the scripts still to try fit the bits of
 #define TEXT_GLYPH_UPRIGHT	0x140000U
 #define TEXT_UPRIGHT_LIMIT	0x40000U
 
+/*
+ * The code points from which text_glyph takes a character (below
+ * TEXT_UPRIGHT_LIMIT) that is not drawn as an emoji's picture, asked for in
+ * its text form: TEXT_GLYPH_PLAIN + the code point.
+ */
+#define TEXT_GLYPH_PLAIN	0x180000U
+
 /* Tells whether a code point text_glyph takes is an upright glyph's (TEXT_GLYPH_UPRIGHT + a code point). */
 #define TEXT_GLYPH_IS_UPRIGHT(code_point) \
 	((code_point) >= TEXT_GLYPH_UPRIGHT && (code_point) < TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT)
 
-_Static_assert(TEXT_GLYPH_NUMBERED + TEXT_NUMBERED_LIMIT <= TEXT_GLYPH_UPRIGHT, "the glyphs by number end below the upright glyphs");
-_Static_assert(TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT <= 0x200000U, "the upright glyphs fit the 21 bits of a glyph's key");
+/* Tells whether a code point text_glyph takes is an emoji face's glyph by its number, standing or not. */
+#define TEXT_GLYPH_IS_EMOJI(code_point) \
+	((code_point) >= TEXT_GLYPH_EMOJI && (code_point) < TEXT_GLYPH_EMOJI_UPRIGHT + TEXT_NUMBERED_LIMIT)
+
+/* Tells whether a code point text_glyph takes is a character asked for in its text form. */
+#define TEXT_GLYPH_IS_PLAIN(code_point) \
+	((code_point) >= TEXT_GLYPH_PLAIN && (code_point) < TEXT_GLYPH_PLAIN + TEXT_UPRIGHT_LIMIT)
+
+/* Tells whether a code point text_glyph takes stands unturned in a vertical line, a character's glyph or a picture. */
+#define TEXT_GLYPH_STANDS(code_point) \
+	(TEXT_GLYPH_IS_UPRIGHT(code_point) || \
+	 ((code_point) >= TEXT_GLYPH_EMOJI_UPRIGHT && (code_point) < TEXT_GLYPH_EMOJI_UPRIGHT + TEXT_NUMBERED_LIMIT))
+
+_Static_assert(TEXT_GLYPH_NUMBERED + TEXT_NUMBERED_LIMIT <= TEXT_GLYPH_EMOJI, "the glyphs by number end below the emoji glyphs");
+_Static_assert(TEXT_GLYPH_EMOJI + TEXT_NUMBERED_LIMIT <= TEXT_GLYPH_EMOJI_UPRIGHT, "the emoji glyphs end below the upright emoji glyphs");
+_Static_assert(TEXT_GLYPH_EMOJI_UPRIGHT + TEXT_NUMBERED_LIMIT <= TEXT_GLYPH_UPRIGHT, "the upright emoji glyphs end below the upright glyphs");
+_Static_assert(TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT <= TEXT_GLYPH_PLAIN, "the upright glyphs end below the glyphs in text form");
+_Static_assert(TEXT_GLYPH_PLAIN + TEXT_UPRIGHT_LIMIT <= 0x200000U, "every glyph's code point fits the 21 bits of a glyph's key");
 
 /* The most ligature subtables, and single substitution subtables, of a face that text_ligature reads. */
 #define TEXT_LIGATURE_TABLES	16U
@@ -529,6 +561,9 @@ int text_font_char_widths(struct text_system *system, const struct text_font *fo
 unsigned text_vertical_index(struct text_system *system, int face, unsigned index);
 int32_t text_upright_top(struct text_system *system, const struct text_font *font, int face);
 int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, uint32_t *glyph, size_t *units);
+int text_emoji_ligature(struct text_system *system, const uint16_t *text, size_t length, size_t offset, uint32_t *glyph, size_t *units);
+unsigned text_emoji_index(struct text_system *system, uint32_t code_point);
+int text_emoji_draws(struct text_system *system, const struct text_font *font, uint32_t code_point, int selected);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
 
 /* Vertical orientation (orientation.c, orientation-table.c). */
@@ -569,6 +604,7 @@ struct text_cluster {
 /* Grapheme clusters (grapheme.c). */
 int text_cluster_add(struct text_cluster *cluster, uint32_t code_point);
 size_t text_cluster_end(const uint16_t *text, size_t length, size_t offset);
+size_t text_cluster_start(const uint16_t *text, size_t length, size_t offset);
 
 /*
  * One glyph of a walk over a text (text_shape_next): what text_glyph takes
@@ -585,6 +621,13 @@ struct text_shaped {
 };
 
 /*
+ * A bit of text_shape_begin's joins: each character is drawn by its own glyph
+ * and no emoji sequence is formed, for a caller that draws outlines (an
+ * emoji's picture has none).
+ */
+#define TEXT_SHAPE_NO_EMOJI	0x100U
+
+/*
  * A walk over a range of a text, one glyph at a time (text_shape_begin): it
  * is the caller's, on its stack, and holds the text, font and text system by
  * their pointers.
@@ -598,6 +641,18 @@ struct text_shape_walk {
 	size_t end;
 	/* The walk over the range's grapheme clusters up to the next glyph. */
 	struct text_cluster cluster;
+	/*
+	 * The emoji sequence the walk is in (the colour emoji face draws it):
+	 * where it starts and ends in units of the text (the end 0 before the
+	 * first one) and its kind (TEXT_EMOJI_*).
+	 */
+	size_t emoji_start;
+	size_t emoji_end;
+	int emoji_kind;
+	/* Where the last joined sequence read ends, drawn as pictures or not (0 before the first one). */
+	size_t emoji_scanned;
+	/* Whether emoji sequences are not looked for (TEXT_SHAPE_NO_EMOJI). */
+	int no_emoji;
 };
 
 /* The glyphs of a text (shape.c). */

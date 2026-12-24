@@ -43,6 +43,9 @@
 #define VALUES_NEST_MAX		128U
 #define VALUES_MATH_NEST_MAX	100U
 
+/* The greatest angle in degrees, or percentage, css_parse_angle_component gives. */
+#define VALUES_ANGLE_MAX	33554432.0
+
 /*
  * Where the areas form of grid-template is in a row: before it, after its
  * leading line names, after its string, after its size, or after its
@@ -3800,6 +3803,87 @@ css_parse_filters(
 		return error;
 
 	/* Succeeded: the functions are in the value. */
+	return 0;
+}
+
+/*
+ * Reads one length or percentage, a single token or a math function, into a
+ * declared value whose calculation is in the parse's arena.  Returns 0,
+ * EINVAL for another value, or ENOMEM.
+ */
+int
+css_parse_length_component(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	int error;
+
+	/* A fresh value. */
+	memset(value, 0, sizeof(*value));
+
+	/* A math function is read as the background position's is: a plain number is no length, and it may be negative. */
+	if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		error = values_calc(parse, CSS_PROP_BACKGROUND_POSITION_X, tokens, count, value);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Anything else is one zero, percentage or dimension. */
+	if (count != 1U)
+		return EINVAL;
+	error = values_length(tokens, 0, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the length. */
+	return 0;
+}
+
+/*
+ * Reads one angle, a dimension or a math function, in degrees; with percent
+ * not NULL a math function of percentages is read too, and *percent is then 1.
+ * A NaN is zero and the number is held to a finite range.  Returns 0 or
+ * EINVAL for another value.
+ */
+int
+css_parse_angle_component(
+	const struct css_token *tokens,
+	size_t count,
+	float *value,
+	int *percent)
+{
+	struct values_fixed fixed;
+	double number;
+	int error;
+
+	/* An angle unless the caller takes a percentage and it is one. */
+	if (percent != NULL)
+		*percent = 0;
+
+	/* The value of the whole calculation or dimension. */
+	error = values_fixed_evaluate(tokens, count, &fixed);
+	if (error != 0)
+		return EINVAL;
+	if (fixed.type == VALUES_FIXED_PERCENT && percent != NULL) {
+		*percent = 1;
+	} else if (fixed.type != VALUES_FIXED_ANGLE) {
+		return EINVAL;
+	}
+
+	/* No NaN or infinity is computed with. */
+	number = fixed.value;
+	if (isnan(number))
+		number = 0.0;
+	if (number > VALUES_ANGLE_MAX)
+		number = VALUES_ANGLE_MAX;
+	if (number < -VALUES_ANGLE_MAX)
+		number = -VALUES_ANGLE_MAX;
+
+	/* Succeeded: the degrees or the percent. */
+	*value = (float)number;
 	return 0;
 }
 

@@ -139,6 +139,7 @@ static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
 static void geometry_margins_scale(const struct bind_margins *margins, double zoom, struct bind_margins *out);
 static int geometry_child_box(struct page *page, struct dom_node *node, int pseudo, struct bind_box *box, int scroll);
 static const struct layout_box *geometry_pseudo_child(const struct layout_box *first, int pseudo);
+static int geometry_grid_copy(const struct layout_box *box, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct geometry_child_lease *lease, int *width, int *height, double *zoom);
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
 static int geometry_child_settle(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct page_child_tree *record);
@@ -1317,28 +1318,50 @@ page_grid_tracks(
 	int *found)
 {
 	struct page *page;
-	const struct layout_box *box;
-	const double *tracks;
-	int count;
-	int index;
+	struct geometry_child_lease lease;
+	int width;
+	int height;
+	double zoom;
 	int laid_out;
 	int error;
 
-	/* Child Documents use transient geometry trees and need a separate owned-copy path. */
 	page = page_of_document(context, node->document);
 	*found = 0;
 	*leading = 0;
 	*repeats = 0;
-	if (node->document != page->document)
-		return 0;
+
+	/* A frame's grid is read in the layout of its document, which is lent until its tracks are copied. */
+	if (node->document != page->document) {
+		if (node->document->view == NULL || !geometry_child_tree(page, node->document->view, &lease, &width, &height, &zoom))
+			return 0;
+		error = geometry_grid_copy(geometry_lease_box(page, &lease, node), columns, sizes, leading, repeats, found);
+		geometry_child_return(page, &lease);
+		return error;
+	}
 
 	/* Flush style and layout before reading the current generation's solver output. */
 	laid_out = geometry_layout(page);
 	if (!laid_out)
 		return 0;
+	return geometry_grid_copy(geometry_first_box(page, node), columns, sizes, leading, repeats, found);
+}
+
+/* Copies the used tracks of one axis of a grid's box; found stays as it is when the box (or none) has no used tracks. */
+static int
+geometry_grid_copy(
+	const struct layout_box *box,
+	int columns,
+	struct wb_vector *sizes,
+	int *leading,
+	int *repeats,
+	int *found)
+{
+	const double *tracks;
+	int count;
+	int index;
+	int error;
 
 	/* Only a real supported Grid snapshot supplies used rather than computed tracks. */
-	box = geometry_first_box(page, node);
 	if (box == NULL)
 		return 0;
 
@@ -3681,8 +3704,10 @@ page_child_tree_make(
 
 		/* What the end of a lent work starts may have replaced or removed the table's record: it is found again. */
 		record = page_child_tree_find(page, document);
+
+		/* An inline svg that names an element by id, and the boxes of masks, are marked when what they draw may have changed. */
 		if (restyled && record != NULL && record->on)
-			page_svg_references_mark(document, &record->svg_reference_seen);
+			page_svg_references_mark(document, &record->svg_reference_seen, &record->tree);
 	}
 
 	/* The table's tree stands when nothing that reaches a box changed. */

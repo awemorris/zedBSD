@@ -1074,7 +1074,8 @@ control_line(
 }
 
 /*
- * Measures the advance of a run of UTF-16 text in a font, in layout units.
+ * Measures the advance of a run of UTF-16 text in a font, in layout units, as
+ * the walk over its glyphs draws it (an emoji sequence is one picture).
  */
 int
 layout_units_width(
@@ -1085,18 +1086,18 @@ layout_units_width(
 	layout_unit *width)
 {
 	struct text_glyph glyph;
-	uint32_t code_point;
-	size_t position;
-	size_t used;
+	struct text_shape_walk walk;
+	struct text_shaped shaped;
+	int more;
 	int error;
 
-	/* Each character's advance, added up. */
+	/* Each glyph's advance, added up. */
 	*width = 0;
-	position = 0;
-	while (position < length) {
-		used = wb_utf16_decode(units + position, length - position, &code_point);
-		position += used;
-		error = text_glyph(text, font, code_point, 0, &glyph);
+	text_shape_begin(&walk, text, font, units, length, 0, length, 0);
+	for (more = text_shape_next(&walk, &shaped);
+	     more > 0;
+	     more = text_shape_next(&walk, &shaped)) {
+		error = text_glyph(text, font, shaped.code_point, 0, &glyph);
 		if (error != 0)
 			return error;
 		*width += (layout_unit)glyph.advance_units;
@@ -1659,9 +1660,13 @@ layout_text_lines_next(
 {
 	struct text_glyph glyph;
 	struct text_cluster cluster;
+	struct text_shape_walk walk;
+	struct text_shaped shaped;
 	uint32_t code_point;
 	uint32_t previous;
 	layout_unit pen;
+	layout_unit advance;
+	int more;
 	size_t start;
 	size_t hard;
 	size_t index;
@@ -1695,6 +1700,10 @@ layout_text_lines_next(
 		cluster.property = 0;
 		cluster.flags = 0;
 		index = start;
+
+		/* The glyphs of the line, as the drawing walks them. */
+		text_shape_begin(&walk, lines->text, &lines->font, lines->units, hard, start, hard, 0);
+		more = text_shape_next(&walk, &shaped);
 		while (index < hard) {
 			used = wb_utf16_decode(lines->units + index, hard - index, &code_point);
 			joined = text_cluster_add(&cluster, code_point);
@@ -1711,11 +1720,18 @@ layout_text_lines_next(
 				wrap_at = index;
 			}
 
+			/* The glyph that starts here, when one does: a character the glyph before covers takes no room. */
+			advance = 0;
+			if (more > 0 && shaped.offset == index) {
+				error = text_glyph(lines->text, &lines->font, shaped.code_point, 0, &glyph);
+				if (error != 0)
+					return error;
+				advance = (layout_unit)glyph.advance_units;
+				more = text_shape_next(&walk, &shaped);
+			}
+
 			/* A character other than a space that passes the room wraps the line. */
-			error = text_glyph(lines->text, &lines->font, code_point, 0, &glyph);
-			if (error != 0)
-				return error;
-			if (index > start && !space && !joined && pen + (layout_unit)glyph.advance_units > lines->room) {
+			if (index > start && !space && !joined && pen + advance > lines->room) {
 				if (wrap_at > start) {
 					line->end = wrap_at;
 					line->soft = 1;
@@ -1728,7 +1744,7 @@ layout_text_lines_next(
 				}
 				over = 1;
 			}
-			pen += (layout_unit)glyph.advance_units;
+			pen += advance;
 			previous = text_break_previous(previous, code_point);
 			index += used;
 		}

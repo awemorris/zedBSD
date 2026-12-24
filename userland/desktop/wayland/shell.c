@@ -2440,6 +2440,10 @@ kwl_glass_pointer_calm(
 	enum shell_hit hit;
 	int still;
 
+	/* The login and lock screens lie over every window, and light what is under the pointer (greeter.c). */
+	if (server->greeter || server->locked)
+		return 0;
+
 	/* A still look. */
 	still = kwl_glass_still(server);
 	if (!still)
@@ -10685,7 +10689,7 @@ glass_motion_take(
 	 * window's own area only the cursor is, damage.c), unless no hover the
 	 * scene was drawn with changes.
 	 */
-	if (!kwl_power_dialog_showing(server)) {
+	if (!kwl_power_dialog_showing(server) && !kwl_bluetooth_ask_showing()) {
 		calm = kwl_glass_pointer_calm(server, server->pointer_x, server->pointer_y);
 		if (!calm)
 			calm = kwl_hover_damage(server);
@@ -10695,11 +10699,9 @@ glass_motion_take(
 			server->dirty = 1;
 	}
 
-	/* The login screen lights its buttons under the pointer, and takes the motion. */
-	if (server->greeter) {
-		server->dirty = 1;
+	/* The login screen takes the motion; what it lights under the pointer is damaged above. */
+	if (server->greeter)
 		return 1;
-	}
 
 	/* So do a pairing's question and the power dialog while they show (bluetooth-ask.c, power-dialog.c). */
 	taken = kwl_bluetooth_ask_motion(server);
