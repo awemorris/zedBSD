@@ -1105,7 +1105,7 @@ static const char *const rejected_texts[] = {
 
 	/* A register that does not exist in 32-bit code, or one that does not exist. */
 	"movl %rax, %ebx", "movl %eax, %rbx", "movl %r8d, %eax", "movb %sil, %al", "movb %al, %dil", "movl %rip, %eax",
-	"movl %foo, %eax", "movl %EAX, %ebx",
+	"movl %foo, %eax", "movl %RAX, %ebx",
 	"movl %xmm0, %eax", "movl %st(0), %eax",
 
 	/* A memory operand that cannot be encoded. */

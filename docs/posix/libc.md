@@ -451,7 +451,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `iswalnum_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2144`) |
 | `iswalpha` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
 | `iswalpha_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1460`) |
-| `iswblank` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswblank` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; in a UTF-8 locale without class tables, the characters of `iswspace` that do not end a line; checked in a host test (tests/libc-wide-space-host-test.sh) |
 | `iswblank_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1469`) |
 | `iswcntrl` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
 | `iswcntrl_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1478`) |
@@ -467,7 +467,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `iswprint_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1514`) |
 | `iswpunct` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
 | `iswpunct_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1523`) |
-| `iswspace` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswspace` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; in a UTF-8 locale without class tables, Unicode's White_Space (U+0085 with it) less the no-break spaces U+00A0, U+2007 and U+202F; checked in a host test (tests/libc-wide-space-host-test.sh) |
 | `iswspace_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1532`) |
 | `iswupper` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
 | `iswupper_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1541`) |

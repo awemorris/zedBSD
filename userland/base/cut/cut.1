@@ -10,26 +10,26 @@ cut \- select parts of each line
 .SH DESCRIPTION
 Write selected parts of each line of each \fIfile\fR, or of standard input. A \fIlist\fR is positions and ranges (\fBN\fR, \fBN\-M\fR, \fB\-M\fR, \fBN\-\fR) separated by commas or blanks, counted from 1. What is selected is written in the order of the line, each part once, whatever order the list gives.
 .PP
-In the C locale a character is a byte, so \fB\-c\fR is the same as \fB\-b\fR and \fB\-n\fR changes nothing. Fields are separated by the delimiter, a tab by default, and written with it. A line without the delimiter is written whole, unless \fB\-s\fR is given.
+Characters are those of the locale; in the C locale a character is a byte, so \fB\-c\fR selects the same as \fB\-b\fR and \fB\-n\fR changes nothing. A byte that is part of no character of the locale is a character of its own. Fields are separated by the delimiter, a tab by default, and written with it. A line without the delimiter is written whole, unless \fB\-s\fR is given.
 .SH OPTIONS
 .TP
 \fB\-b\fR \fIlist\fR
-Select bytes.
+Select bytes. A character of several bytes can be cut apart, unless \fB\-n\fR is given.
 .TP
 \fB\-c\fR \fIlist\fR
-Select characters.
+Select characters: a position counts one character, however many bytes it has.
 .TP
 \fB\-f\fR \fIlist\fR
 Select fields.
 .TP
 \fB\-d\fR \fIdelim\fR
-The field delimiter.
+The field delimiter, one character of the locale, which may be several bytes. A \fIdelim\fR that is a byte of no character is looked for as a byte, so it is also found inside a character.
 .TP
 \fB\-s\fR
 Do not write lines that have no delimiter.
 .TP
 \fB\-n\fR
-Accepted with \fB\-b\fR; it changes nothing.
+With \fB\-b\fR, do not split a character: a character is written whole when its last byte is selected, and not at all otherwise.
 .TP
 \fB\-\-complement\fR
 Select what the list does not.
@@ -39,6 +39,13 @@ Join fields (and byte ranges) with \fIstring\fR.
 .TP
 \fB\-z\fR
 Lines end with a NUL byte.
+.SH ENVIRONMENT
+.TP
+LC_ALL, LC_CTYPE, LANG
+The locale whose characters are selected.
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

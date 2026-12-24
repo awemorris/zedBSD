@@ -88,6 +88,7 @@ static void escape_forward(struct mx_draft *draft, char command, const char *arg
 static void escape_command(char command, const char *arguments);
 static void read_stream_into_body(struct mx_draft *draft, FILE *stream, size_t *lines, size_t *bytes);
 static void joined_addresses(const struct mx_list *list, struct mx_buf *out);
+static enum line_action ask_copies(const char *label, struct mx_list *list);
 static void prompt_for_list(const char *label, struct mx_list *list);
 static char *read_answer(const char *prompt);
 static void print_list_field(FILE *out, const char *label, const struct mx_list *list);
@@ -200,7 +201,8 @@ mx_collect(
 				continue;
 			}
 
-			/* Ends the message. */
+			/* Ends the message, but not the questions and the commands that are read after it. */
+			clearerr(input);
 			what = LINE_SEND;
 			continue;
 		}
@@ -214,21 +216,23 @@ mx_collect(
 		what = collect_line(draft, line);
 	}
 
-	/* Gives back the memory for lines and the interrupt handling. */
+	/* Gives back the memory for lines. */
 	free(line);
-	sigaction(SIGINT, &old_action, NULL);
 
 	/* Asks for the lists of copies when the variables ask for them, after a message that is to be sent. */
 	if (what == LINE_SEND) {
 		wanted = (mx_var_get("askcc") != NULL);
 		if (wanted)
-			prompt_for_list("Cc: ", &draft->cc);
+			what = ask_copies("Cc: ", &draft->cc);
 
-		/* Does the same for the blind copies. */
+		/* Does the same for the blind copies, unless the message was given up. */
 		wanted = (mx_var_get("askbcc") != NULL);
-		if (wanted)
-			prompt_for_list("Bcc: ", &draft->bcc);
+		if (wanted && what == LINE_SEND)
+			what = ask_copies("Bcc: ", &draft->bcc);
 	}
+
+	/* Gives back the interrupt handling, now that nothing more is read. */
+	sigaction(SIGINT, &old_action, NULL);
 
 	/* Reports a message that is to be sent. */
 	if (what == LINE_SEND)
@@ -456,6 +460,9 @@ run_escape(
 	case 'h':
 		/* Asks for the header fields again. */
 		escape_headers(draft);
+
+		/* An interrupt at a question ended that question, and is not one of the text typed next. */
+		interrupted = 0;
 		return LINE_CONTINUE;
 
 	case 'i':
@@ -1057,6 +1064,50 @@ joined_addresses(
 	}
 }
 
+/*
+ * Asks for a list of copies at the end of a message.
+ *
+ * The interrupt key does here what it does in the text: with ignore set the
+ * question is asked again, and otherwise a second interrupt with no answer
+ * between them gives the message up, to be saved.  Gives LINE_SEND or
+ * LINE_ABORT_SAVE.
+ */
+static enum line_action
+ask_copies(
+	const char *label,
+	struct mx_list *list)
+{
+	int interrupt_seen;
+	int ignoring;
+
+	/* Asks until an interrupt does not cut the question short. */
+	interrupt_seen = 0;
+	prompt_for_list(label, list);
+	while (interrupted) {
+		/* The interrupt is handled here, and is not seen again by what reads next. */
+		interrupted = 0;
+
+		/* A second interrupt gives the message up. */
+		ignoring = (mx_var_get("ignore") != NULL);
+		if (interrupt_seen && !ignoring)
+			return LINE_ABORT_SAVE;
+
+		/* With ignore set, drops the answer being typed; otherwise asks for another interrupt. */
+		if (ignoring) {
+			fputs("@\n", stdout);
+		} else {
+			fputs("(Interrupt -- one more to kill letter)\n", stdout);
+			interrupt_seen = 1;
+		}
+
+		/* Asks again. */
+		prompt_for_list(label, list);
+	}
+
+	/* Succeeded: the question was answered, or left with an end of file. */
+	return LINE_SEND;
+}
+
 /* Asks for a list of addresses, showing the present ones, and replaces the list by the answer if it is not empty. */
 static void
 prompt_for_list(
@@ -1092,7 +1143,7 @@ prompt_for_list(
 	free(answer);
 }
 
-/* Writes a prompt and reads a line of answer, without its newline; gives NULL at the end of the input. */
+/* Writes a prompt and reads a line of answer, without its newline; gives NULL at the end of the input or an interrupt. */
 static char *
 read_answer(
 	const char *prompt)
@@ -1102,7 +1153,8 @@ read_answer(
 	size_t capacity;
 	ssize_t got;
 
-	/* Writes the prompt. */
+	/* Writes the prompt.  Only an interrupt from here on belongs to this question. */
+	interrupted = 0;
 	fputs(prompt, stdout);
 	fflush(stdout);
 
@@ -1110,8 +1162,10 @@ read_answer(
 	line = NULL;
 	capacity = 0;
 	got = getline(&line, &capacity, collect_input);
-	if (got < 0) {
-		clearerr(collect_input);
+
+	/* An end typed here ends the answer, with text before it or without, and not the message after it. */
+	clearerr(collect_input);
+	if (got < 0 || interrupted) {
 		free(line);
 		return NULL;
 	}

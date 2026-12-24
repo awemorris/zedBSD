@@ -572,6 +572,8 @@ group_from_gid(
  * Reads up to and including the delimiter, growing the caller's buffer to
  * fit.  The buffer and its size are published on every path that changes
  * them, including a failure, so the caller always owns what was allocated.
+ * A read that fails gives -1 even after some bytes were read, so a line that
+ * was cut off is never taken for a whole one.
  */
 ssize_t
 getdelim(
@@ -586,6 +588,7 @@ getdelim(
 	size_t wanted;
 	size_t used;
 	int byte;
+	int ended;
 
 	/* Handles the arguments availability. */
 	if (line == NULL || capacity == NULL || stream == NULL ||
@@ -631,6 +634,17 @@ getdelim(
 	}
 	*line = buffer;
 	*capacity = size;
+
+	/*
+	 * A read that failed gives no line.  The end-of-file indicator tells that
+	 * apart from the last line of the input; the error indicator may be left
+	 * from before.
+	 */
+	if (byte == EOF) {
+		ended = feof(stream);
+		if (ended == 0)
+			return -1;
+	}
 
 	/* Reports the end of the stream, having read nothing. */
 	if (used == 0U)

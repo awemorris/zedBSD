@@ -113,6 +113,8 @@ main(void)
 	check(sscanf("0x1p4", "%lf", &number) == 1 && number == 16.0, "%lf hexadecimal");
 	check(sscanf("inf", "%lf", &number) == 1 && isinf(number), "inf");
 	check(sscanf("-Infinity", "%lf", &number) == 1 && isinf(number) && number < 0.0, "-Infinity");
+	check(sscanf("infinity7", "%lf%d", &number, &first) == 2 && isinf(number) && first == 7, "infinity ends at its last letter");
+	check(sscanf("infinit", "%lf", &number) == 0, "infinit does not match");
 	check(sscanf("nan(x1)", "%lf", &number) == 1 && isnan(number), "nan with characters");
 	check(sscanf("2.5e", "%lf", &number) == 0, "an exponent without digits does not match");
 	check(sscanf(".5,", "%lf%c", &number, &letter) == 2 && number == 0.5 && letter == ',', "a leading point");
@@ -135,6 +137,9 @@ main(void)
 	check(sscanf("50%", "%d%%", &first) == 1 && first == 50, "%%");
 	check(sscanf("0x1234", "%p", &pointer) == 1 && pointer == (void *)(uintptr_t)0x1234, "%p");
 	check(sscanf("1 2", "%*d %d", &first) == 1 && first == 2, "a suppressed item is not counted");
+	check(sscanf("1", "%*d %d", &first) == 0, "the end after a suppressed item is not EOF");
+	check(sscanf("", "%*d %d", &first) == EOF, "the end before a suppressed item is EOF");
+	check(sscanf("%", "%%%d", &first) == EOF, "%% is no conversion");
 
 	/* The report. */
 	if (failures != 0) {

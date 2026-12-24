@@ -1478,6 +1478,7 @@ static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *e
 static const struct css_gradient *cascade_gradient(struct css_engine *engine, const struct css_gradient *gradient, float font_size);
 static void cascade_gradient_stop(struct css_engine *engine, struct css_gradient_stop *stop, float font_size);
 static void cascade_gradient_length(struct css_engine *engine, struct css_gradient_length *length, float font_size, float basis);
+static struct css_length cascade_gradient_computed(struct css_engine *engine, const struct css_value *declared, float font_size, float basis);
 static float cascade_gradient_held(float value);
 static const struct css_gradient *cascade_gradient_color(struct css_engine *engine, const struct css_gradient *gradient, uint32_t color);
 static void cascade_gradients_color(struct css_engine *engine, struct css_style *style);
@@ -27176,7 +27177,8 @@ cascade_gradient(
 		} else if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
 			cascade_gradient_stop(engine, stop, font_size);
 		}
-		stop->position = cascade_gradient_held(stop->position);
+		if (stop->unit != CSS_GRADIENT_AT_LENGTH)
+			stop->position = cascade_gradient_held(stop->position);
 	}
 
 	/* Each radius (a negative result of a calculation is zero). */
@@ -27206,8 +27208,8 @@ cascade_gradient_stop(
 	struct css_length length;
 
 	/* The declared value as a width is computed, its percentages the layout's (here the gradient line's). */
-	length = cascade_length_on(engine, stop->declared, font_size, CASCADE_BASIS_LAYOUT);
-	stop->declared = NULL;
+	length = cascade_gradient_computed(engine, stop->held.declared, font_size, CASCADE_BASIS_LAYOUT);
+	memset(&stop->held, 0, sizeof(stop->held));
 
 	/* A position of one kind is the plain form of it. */
 	if (length.unit == CSS_UNIT_PX) {
@@ -27222,7 +27224,9 @@ cascade_gradient_stop(
 	}
 
 	/* Pixels and a percentage together, or a calculation the layout measures. */
-	stop->length = length;
+	stop->position = length.value;
+	stop->held.computed.unit = length.unit;
+	stop->held.computed.offset = length.offset;
 }
 
 /*
@@ -27249,27 +27253,58 @@ cascade_gradient_length(
 	}
 
 	/* The declared calculation. */
-	computed = cascade_length_on(engine, length->declared, font_size, basis);
-	length->declared = NULL;
+	computed = cascade_gradient_computed(engine, length->held.declared, font_size, basis);
+	memset(&length->held, 0, sizeof(length->held));
 
 	/* A result of one kind is the plain form of it, held at zero where a negative one is zero. */
 	if (computed.unit == CSS_UNIT_PX) {
 		length->kept = 0;
-		length->pixels = cascade_gradient_held(computed.value);
+		length->pixels = computed.value;
 		if (basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE && length->pixels < 0.0f)
 			length->pixels = 0.0f;
 		return;
 	}
 	if (computed.unit == CSS_UNIT_PERCENT && computed.offset == 0.0f) {
 		length->kept = 0;
-		length->percent = cascade_gradient_held(computed.value);
+		length->percent = computed.value;
 		if (basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE && length->percent < 0.0f)
 			length->percent = 0.0f;
 		return;
 	}
 
 	/* Pixels and a percentage together, or a calculation the layout measures. */
-	length->length = computed;
+	length->percent = computed.value;
+	length->held.computed.unit = computed.unit;
+	length->held.computed.offset = computed.offset;
+}
+
+/*
+ * Computes a declared position or length of a gradient, its pixels and its
+ * percentage held to the range of a length (the number of a kept calculation
+ * names its entry and stays as it is).
+ */
+static struct css_length
+cascade_gradient_computed(
+	struct css_engine *engine,
+	const struct css_value *declared,
+	float font_size,
+	float basis)
+{
+	struct css_length computed;
+
+	/* The declared value as a length is computed. */
+	computed = cascade_length_on(engine, declared, font_size, basis);
+
+	/* Pixels, or a percentage with the pixels added to it. */
+	if (computed.unit == CSS_UNIT_PX) {
+		computed.value = cascade_gradient_held(computed.value);
+	} else if (computed.unit == CSS_UNIT_PERCENT) {
+		computed.value = cascade_gradient_held(computed.value);
+		computed.offset = cascade_gradient_held(computed.offset);
+	}
+
+	/* Succeeded: the computed length. */
+	return computed;
 }
 
 /* Holds a position or a length of a gradient to the range of a length, a NaN to zero, so that no infinity is computed with. */

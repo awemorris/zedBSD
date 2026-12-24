@@ -26,7 +26,7 @@ static int sheet_link_href(struct dom_element *element, struct vm_string **out);
 static int sheet_link_get(struct dom_element *element, struct bind_style_sheet **sheet);
 
 /* This descriptor owns traced state storage without registering a permanent root; <style> and <link> sheets share it. */
-static const struct vm_cell_type sheet_type = { "inline-style-source", sheet_trace, sheet_finalize, 0 };
+static const struct vm_cell_type sheet_type = { "inline-style-source", sheet_trace, sheet_finalize, VM_CELL_FIXED };
 
 /*
  * Obtains the actual current source state of a connected HTML style element.
@@ -255,11 +255,11 @@ sheet_trace(
 
 	/* Public wrapper identity belongs to this actual source even after DOM retires it. */
 	if (sheet->wrapper != NULL)
-		vm_heap_mark(heap, &sheet->wrapper->cell);
+		VM_HEAP_TRACE_FIELD(heap, sheet->wrapper);
 
 	/* A lazily created rule collection retains its identity through the same native source. */
 	if (sheet->rules != NULL)
-		vm_heap_mark(heap, &sheet->rules->cell);
+		VM_HEAP_TRACE_FIELD(heap, sheet->rules);
 
 	/* Succeeded: every native owner edge of the retained source state was traced. */
 	return;

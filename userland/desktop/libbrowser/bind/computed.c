@@ -493,7 +493,7 @@ static int computed_backdrop_filter(const struct css_style *style, struct wb_uni
 static int computed_filter_list(const struct css_filter *filters, int count, unsigned current, struct wb_units *out);
 
 /* The state of a computed declaration, which marks its element's object. */
-static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, 0 };
+static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, VM_CELL_FIXED };
 
 /*
  * Properties the style engine does not read but the CSSOM still lists, with
@@ -2047,7 +2047,7 @@ computed_trace(
 
 	/* The element. */
 	ref = (struct computed_ref *)cell;
-	vm_heap_mark_value(heap, ref->element);
+	VM_HEAP_TRACE_VALUE(heap, ref->element);
 }
 
 /* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2) or a border (3: width style color), and its longhands. */
@@ -7034,7 +7034,8 @@ computed_gradient_length(
 
 	/* A computed length is written as the other lengths are. */
 	if (length->kept != 0) {
-		error = computed_length(&length->length, out);
+		sum = css_gradient_held_length(length->percent, &length->held);
+		error = computed_length(&sum, out);
 		return error;
 	}
 
@@ -7060,6 +7061,7 @@ computed_gradient_stop(
 	struct wb_units *out)
 {
 	const struct css_gradient_stop *stop;
+	struct css_length length;
 	int error;
 
 	/* The color of a color stop. */
@@ -7086,7 +7088,8 @@ computed_gradient_stop(
 
 	/* The position in its unit; a computed length is written as the other lengths are. */
 	if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
-		error = computed_length(&stop->length, out);
+		length = css_gradient_held_length(stop->position, &stop->held);
+		error = computed_length(&length, out);
 		return error;
 	}
 	if (stop->unit == CSS_GRADIENT_AT_PERCENT) {

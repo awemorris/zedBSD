@@ -27,6 +27,11 @@ converted to an
 .B getchar
 reads from the standard input stream.
 All of them are functions, not macros.
+Once the end-of-file indication of the stream is set they return
+.B EOF
+without reading, until the indication is cleared as
+.BR fread (3)
+describes.
 .PP
 .B getc_unlocked
 and
@@ -72,10 +77,18 @@ It does not set
 .B EINVAL
 .I stream
 is a null pointer.
+.TP
+.B EINTR
+A signal whose action does not have
+.B SA_RESTART
+interrupted the read.
+The read is not retried; the reading functions return
+.B EOF
+and set the error indication.
 .PP
 The errors of
 .BR read (2)
-are passed through; a read interrupted by a signal is retried.
+are passed through.
 .SH STANDARDS
 .BR fgetc ,
 .BR getc ,

@@ -90,6 +90,17 @@ struct scan_source {
 	 * then count multibyte characters, not bytes.
 	 */
 	int characters;
+
+	/* How many bytes of the UTF-8 character last taken are still to come. */
+	int tail;
+
+	/*
+	 * Nonzero once a read of the stream failed, as opposed to reaching the
+	 * end, and the errno it gave.  Nothing is read after that, and the item
+	 * the failure cut short is no item.
+	 */
+	int failed;
+	int error;
 };
 
 /*
@@ -437,6 +448,7 @@ scan_format(
 	void *target;
 	int numbering;
 	int assigned;
+	int converted;
 	int space;
 
 	/*
@@ -455,13 +467,21 @@ scan_format(
 	/* Keeps the first argument, which a %n$ specification counts from. */
 	va_copy(start, ap);
 
-	/* Nothing assigned yet. */
+	/* Nothing converted or assigned yet, and no read has failed. */
 	assigned = 0;
+	converted = 0;
 	outcome = SCAN_MATCHED;
+	source->tail = 0;
+	source->failed = 0;
+	source->error = 0;
 
 	/* Carries out the directives in order until one fails or the format ends. */
 	while (*format != '\0') {
-		/* A white-space directive skips any white space, new-lines included. */
+		/*
+		 * A white-space directive skips any white space, new-lines included.
+		 * It never fails: after a read that failed, as at the end of the input,
+		 * the next directive that wants a character does.
+		 */
 		space = scan_is_space((unsigned char)*format);
 		if (space) {
 			format = scan_skip_format_space(format);
@@ -513,8 +533,13 @@ scan_format(
 		if (outcome != SCAN_MATCHED)
 			break;
 
-		/* An item stored counts; %n and %% are not items. */
-		if (target != NULL && spec.conversion != 'n')
+		/* %n and %% convert nothing from the input. */
+		if (spec.conversion == 'n' || spec.conversion == '%')
+			continue;
+
+		/* An item is converted even when it is suppressed, but only a stored one counts. */
+		converted = 1;
+		if (target != NULL)
 			assigned++;
 	}
 
@@ -522,12 +547,21 @@ scan_format(
 	va_end(start);
 
 	/*
-	 * An input failure before anything was assigned is reported as EOF.
-	 * No buffer allocated for an m item is alive then: an item that
-	 * succeeded counts as assigned, so EOF cannot follow it, and an item
-	 * that failed freed its own buffer.
+	 * A failed read is reported with its own error, whatever was called since.
+	 * It is an input failure even when only white space of the format met it.
 	 */
-	if (outcome == SCAN_INPUT_FAILURE && assigned == 0)
+	if (source->failed != 0) {
+		errno = source->error;
+		outcome = SCAN_INPUT_FAILURE;
+	}
+
+	/*
+	 * An input failure before the first conversion was done is reported as
+	 * EOF.  No buffer allocated for an m item is alive then: an item that
+	 * succeeded was converted, so EOF cannot follow it, and an item that
+	 * failed freed its own buffer.
+	 */
+	if (outcome == SCAN_INPUT_FAILURE && converted == 0)
 		return EOF;
 
 	/* Succeeded or stopped at a mismatch: the items assigned. */
@@ -943,6 +977,17 @@ scan_convert(
 		break;
 	}
 
+	/*
+	 * A read that failed inside the item, or before the character that shows
+	 * where it ends, leaves an item that may be cut short.  It is not one the
+	 * caller gets, nor is the buffer allocated for it.  %n reads nothing, so an
+	 * earlier failure does not touch it.
+	 */
+	if (source->failed != 0 && spec->conversion != 'n') {
+		scan_sink_release(&sink);
+		outcome = SCAN_INPUT_FAILURE;
+	}
+
 	/* A buffer allocated for a finished item is the caller's from now on. */
 	if (outcome == SCAN_MATCHED)
 		scan_sink_deliver(&sink, target);
@@ -984,17 +1029,32 @@ scan_continuation(
 	return 0;
 }
 
-/* Takes the source's next character, or EOF at its end. */
+/* Takes the source's next character, or EOF at its end and from a failed read on. */
 static int
 scan_get(
 	struct scan_source *source)
 {
 	int character;
 	int continuation;
+	int error;
+	int ended;
+
+	/* A stream whose read failed is not read again. */
+	if (source->failed != 0)
+		return EOF;
 
 	/* The next character of the stream or of the string. */
 	if (source->stream != NULL) {
 		character = getc(source->stream);
+		if (character == EOF) {
+			/* Without the end of the stream it was a read that failed. */
+			error = errno;
+			ended = feof(source->stream);
+			if (ended == 0) {
+				source->failed = 1;
+				source->error = error;
+			}
+		}
 	} else if (*source->string != '\0') {
 		character = *source->string;
 		source->string++;
@@ -1007,8 +1067,14 @@ scan_get(
 
 	/* A character taken counts as used, for %n, until it is given back. */
 	if (character != EOF) {
-		if (continuation == 0)
+		if (continuation == 0) {
 			source->consumed++;
+			source->tail = 0;
+			if (source->characters != 0 && MB_CUR_MAX > 1)
+				source->tail = (character >= 0xc0) + (character >= 0xe0) + (character >= 0xf0);
+		} else if (source->tail > 0) {
+			source->tail--;
+		}
 	}
 
 	/* The character, or EOF. */
@@ -1033,10 +1099,17 @@ scan_unget(
 	else
 		source->string--;
 
-	/* A continuation byte was never counted, so it is not uncounted. */
+	/*
+	 * A continuation byte was never counted, so it is not uncounted: it is
+	 * still to come again.
+	 */
 	continuation = scan_continuation(source, character);
-	if (continuation == 0)
+	if (continuation == 0) {
 		source->consumed--;
+		source->tail = 0;
+	} else {
+		source->tail++;
+	}
 }
 
 /* Takes the next character of an item, or EOF once its width is used up. */
@@ -1054,7 +1127,7 @@ scan_next(
 	 * character, so the rest of that character is still taken.
 	 */
 	if (*remaining == 0U) {
-		if (source->characters == 0)
+		if (source->characters == 0 || source->tail == 0)
 			return EOF;
 
 		/* The next byte goes on with the character, or begins another. */
@@ -1420,8 +1493,8 @@ scan_integer(
 	scan_text_init(&text);
 	error = scan_integer_text(source, &remaining, &text, &base);
 
-	/* The value, stored when the item was read and is wanted. */
-	if (error == 0 && target != NULL)
+	/* The value, stored when the item was read whole and is wanted. */
+	if (error == 0 && target != NULL && source->failed == 0)
 		scan_integer_store(&text, base, is_signed, spec->size, target);
 
 	/* The text is done with. */
@@ -1623,8 +1696,8 @@ scan_float(
 	scan_text_init(&text);
 	error = scan_float_text(source, &remaining, &text);
 
-	/* The value, stored in the precision of its object. */
-	if (error == 0)
+	/* The value of an item read whole, stored in the precision of its object. */
+	if (error == 0 && source->failed == 0)
 		error = scan_float_store(&text, spec->size, target);
 
 	/* The text is done with. */
@@ -1683,17 +1756,24 @@ scan_float_infinity(
 	int character)
 {
 	size_t matched;
+	int last;
+	int error;
 
-	/* As much of infinity as the input spells. */
-	matched = scan_word(source, remaining, text, &character, "infinity");
+	/* As much of infinity as the input spells, up to its last letter. */
+	matched = scan_word(source, remaining, text, &character, "infinit");
 
-	/* The character after it stays unread. */
+	/* The last letter ends the infinity; nothing after it is read. */
+	last = scan_is_letter(character, 'y');
+	if (matched == 7U && last != 0) {
+		error = scan_text_add(text, character);
+		return error;
+	}
+
+	/* The character after a shorter word stays unread. */
 	scan_unget(source, character);
 
-	/* inf and infinity are infinities; a word cut between them is not. */
+	/* inf is an infinity; a word cut between it and infinity is not. */
 	if (matched == 3U)
-		return 0;
-	if (matched == 8U)
 		return 0;
 
 	/* Any other spelling does not match. */
@@ -2138,7 +2218,7 @@ scan_chars(
 		index++;
 
 		/* A wide-character call takes the rest of the multibyte character too. */
-		while (source->characters != 0) {
+		while (source->characters != 0 && source->tail != 0) {
 			character = scan_get(source);
 			continuation = scan_continuation(source, character);
 			if (continuation == 0) {
@@ -2250,6 +2330,10 @@ scan_wide_one(
 		/* The character goes on into the next byte. */
 		next = scan_get(source);
 		if (next == EOF) {
+			/*
+			 * An input that ends inside a character is a bad sequence.  A read
+			 * that failed reports its own error when the call ends.
+			 */
 			errno = EILSEQ;
 			return SCAN_INPUT_FAILURE;
 		}

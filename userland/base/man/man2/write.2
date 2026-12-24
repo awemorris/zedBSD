@@ -81,7 +81,12 @@ The write would start beyond
 or the end of the file would exceed the largest file offset.
 .TP
 .B EINTR
-A wait for a lock or resize of the file was interrupted by a signal.
+A signal came while the call waited for room on a terminal, pipe, socket or
+other device, before any data was transferred.
+A signal whose action has
+.B SA_RESTART
+does not give this error: the call is restarted (see
+.BR sigaction (2)).
 .TP
 .B EINVAL
 .I offset
