@@ -12,7 +12,7 @@
     "/usr/share/licenses/zedbsd/LICENSE"
    ],
    "paths": [],
-   "note": "The zlib license asks for no notice in binaries; the image carries the project's license (the zedbsd-license package, needed by every selected package) as the list's first entry."
+   "note": "The zlib license asks for no notice in binaries; the image carries the project's license (the zedbsd-license package) as the list's first entry."
   },
   {
    "id": "llvm-runtime",
@@ -25,7 +25,7 @@
     "/usr/share/licenses/llvm/LICENSE.TXT"
    ],
    "paths": [],
-   "note": "The compiler runtime archive in the images is built from src/libc/rt, not from compiler-rt; libmedia on arm64 compiles clang's <arm_neon.h>. The text is userland/base/licenses/llvm/LICENSE.TXT, a copy of the toolchain source's compiler-rt/LICENSE.TXT."
+   "note": "The compiler runtime archive in the images is built from src/libc/rt, not from compiler-rt; libmedia on arm64 compiles clang's <arm_neon.h>. The text for that path is userland/base/licenses/llvm/LICENSE.TXT, a copy of the toolchain source's compiler-rt/LICENSE.TXT."
   },
   {
    "id": "musl-regex",
