@@ -99,6 +99,15 @@ struct line {
 	size_t capacity;
 };
 
+/*
+ * The errno of the last read that failed.
+ *
+ * read_line keeps it when a read fails, before writing the line changes errno.
+ * It stays from one input to the next, so that standard input named twice is
+ * reported with the same reason both times.
+ */
+static int read_error;
+
 static int read_options(int argc, char **argv, struct options *options);
 static void apply_list(struct options *options, int code, const char *list);
 static void apply_delimiter(struct options *options, const char *text);
@@ -107,7 +116,7 @@ static void parse_list(struct options *options, const char *list);
 static const char *parse_position(const char *cursor, unsigned long *value);
 static void set_highest(struct options *options);
 static int selected(const struct options *options, unsigned long position);
-static void cut_stream(const struct options *options, FILE *stream);
+static int cut_stream(const struct options *options, FILE *stream);
 static void cut_bytes(const struct options *options, const struct line *line);
 static void cut_characters(const struct options *options, const struct line *line);
 static size_t find_delimiter(const struct options *options, const struct line *line, size_t start);
@@ -131,6 +140,8 @@ main(
 	int index;
 	int status;
 	int compare;
+	int ok;
+	int failed;
 
 	/* The characters are those of the locale the environment names. */
 	(void)setlocale(LC_CTYPE, "");
@@ -152,13 +163,16 @@ main(
 		usage();
 
 	/* Standard input when there is no file. */
+	status = 0;
 	if (count == 0) {
-		cut_stream(&options, stdin);
-		return 0;
+		ok = cut_stream(&options, stdin);
+		if (!ok) {
+			fprintf(stderr, "cut: standard input: %s\n", strerror(read_error));
+			status = 1;
+		}
 	}
 
 	/* Each file in turn. */
-	status = 0;
 	for (index = first; index < argc; index++) {
 		/* - is standard input. */
 		stream = stdin;
@@ -173,12 +187,26 @@ main(
 		}
 
 		/* The selected parts of its lines. */
-		cut_stream(&options, stream);
+		ok = cut_stream(&options, stream);
+		if (!ok) {
+			fprintf(stderr, "cut: %s: %s\n", argv[index], strerror(read_error));
+			status = 1;
+		}
+
+		/* The file is done with. */
 		if (stream != stdin)
 			fclose(stream);
 	}
 
-	/* Succeeded. */
+	/* Lines that could not be written are an error too. */
+	(void)fflush(stdout);
+	failed = ferror(stdout);
+	if (failed) {
+		fprintf(stderr, "cut: write error: %s\n", strerror(errno));
+		return 1;
+	}
+
+	/* Reports whether every input could be read. */
 	return status;
 }
 
@@ -428,8 +456,8 @@ selected(
 	return options->complement;
 }
 
-/* Cuts each line of an input. */
-static void
+/* Cuts each line of an input.  Returns 0 when reading failed. */
+static int
 cut_stream(
 	const struct options *options,
 	FILE *stream)
@@ -438,6 +466,7 @@ cut_stream(
 	size_t character_size;
 	int characters;
 	int read;
+	int failed;
 
 	/* Whether characters of several bytes matter: -c, or -b with -n. */
 	character_size = MB_CUR_MAX;
@@ -464,6 +493,14 @@ cut_stream(
 
 	/* The line's buffer goes. */
 	free(line.data);
+
+	/* Tells of an input that failed before its end. */
+	failed = ferror(stream);
+	if (failed)
+		return 0;
+
+	/* Succeeded: every line of the input is cut. */
+	return 1;
 }
 
 /* Writes the selected bytes of a line. */
@@ -679,8 +716,15 @@ read_line(
 	for (;;) {
 		/* The next byte. */
 		value = getc(stream);
-		if (value == EOF)
+		if (value == EOF) {
+			/* Why a read failed is kept now: writing the line changes errno. */
+			failed = ferror(stream);
+			if (failed)
+				read_error = errno;
 			break;
+		}
+
+		/* The end of the line. */
 		if (value == end) {
 			newline = 1;
 			break;
