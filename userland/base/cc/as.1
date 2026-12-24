@@ -1572,7 +1572,10 @@ A name already made weak is an error.
 Make each name a local symbol.
 A name
 .B .comm
-already made common is an error.
+already made common is an error: write
+.B .local
+before
+.BR .comm .
 .TP
 .BI .weak " name" ", ..."
 Make each name a weak symbol.
@@ -1744,6 +1747,9 @@ When
 named the symbol before, it is instead a local object of that size and
 alignment in
 .BR .bss .
+Without it, a temporary label is an error, and so is a name that
+.B .weak
+already made weak.
 .TP
 .BI .lcomm " name" ", \fIsize\fP, \fIalign\fP"
 Make the name a local symbol that takes the room in
