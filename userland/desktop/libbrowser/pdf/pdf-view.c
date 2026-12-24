@@ -14,6 +14,13 @@
  * size of the box of the pages.  The box is a canvas element whose natural
  * size the document records for the layout (dom_document.pdf_box), since a
  * canvas's attributes cannot say a size as large as a long document's.
+ *
+ * What the box shows is drawn into the display list by the viewer
+ * (dom_document.pdf_paint): a grey ground, the pages white, and the tiles of
+ * the pages (pdf/pdf-tiles.h) over the screen and one screen around it, past
+ * which a white column stands.  The page's thread asks the tiles that show,
+ * puts at most one that came into its record at a time, and has the list
+ * painted again when the screen comes near the end of what it draws.
  */
 
 #include "pdf/pdf-view.h"
@@ -24,8 +31,10 @@
 #include "bind/internal.h"
 #include "dom/dom.h"
 #include "html/html.h"
+#include "paint/paint.h"
 #include "pdf/pdf-client.h"
 #include "pdf/pdf-pages.h"
+#include "pdf/pdf-tiles.h"
 #include "vm/vm.h"
 
 #include <errno.h>
@@ -53,6 +62,16 @@
 
 /* The sixty-fourths of a pixel in a pixel (a layout_unit's). */
 #define VIEW_UNITS_PIXEL	64.0
+
+/* The ground behind the pages, and the pages under their tiles. */
+#define VIEW_GROUND		0xff525659U
+#define VIEW_PAPER		0xffffffffU
+
+/* The tiles' answers kept until they are put into their records (no more are ever out). */
+#define VIEW_RESULTS_MAX	(2U * WB_PDF_TILES_ASKED_MAX)
+
+/* The most tiles of a scale before drawn under one place of a new one. */
+#define VIEW_PREVIOUS_MAX	16U
 
 /* The last wait for readers let go: how long each pause is, and how long the whole wait may be. */
 #define VIEW_WAIT_MS		10
@@ -103,6 +122,7 @@ static const char view_markup[] =
 #define VIEW_COUNT		"/ %u"
 #define VIEW_ZOOM		"%u%%"
 #define VIEW_BOX_LABEL		"PDF document, %u pages"
+#define VIEW_NOT_DRAWN		"Some pages could not be drawn."
 
 /*
  * The viewer of one document.  It holds no cell of the heap: the document
@@ -123,6 +143,31 @@ struct page_pdf {
 	uint32_t asked;			/* the pages whose sizes have been asked */
 	double viewport;		/* the window's width the pages were arranged for, in CSS pixels */
 	double scale;			/* and its device pixels in a CSS pixel */
+
+	/* The tiles, and the answers for them not put into their records yet. */
+	struct wb_pdf_tiles *tiles;
+	struct wb_pdf_tile_result results[VIEW_RESULTS_MAX];
+	unsigned results_count;
+	int noted;			/* the note says some pages could not be drawn */
+	int visible;			/* what the reader was last told */
+
+	/* How the last list drew the pages, in device pixels. */
+	struct wb_pdf_tile_view shown;
+	struct wb_pdf_tile_area range;	/* the part of the box it drew tiles for */
+	double origin_x;		/* the box's place in the document */
+	double origin_y;
+	double screen_width;		/* the viewport's size then */
+	double screen_height;
+	double box_height;
+	int listed;			/* a list drew the box since the viewer was made */
+	int stale;			/* 1: the list no longer draws what is wanted; 2: and the page was told */
+};
+
+/* What the list's painting of the tiles works on. */
+struct view_painting {
+	struct page_pdf *pdf;
+	struct paint_list *list;
+	int error;
 };
 
 static int view_parse(struct dom_document *document);
@@ -141,6 +186,27 @@ static void view_show(struct dom_document *document, const char *id, int shown);
 static void view_text(struct dom_document *document, const char *id, const char *text);
 static void view_attribute(struct dom_document *document, const char *id, const char *name, const char *value);
 static struct dom_element *view_element(struct dom_document *document, const char *id);
+static int view_tile_ask(void *context, const struct wb_pdf_tile_request *request);
+static int view_tile_cancel(void *context, uint64_t tag);
+static int view_tile_take(void *context, struct wb_pdf_tile_result *result);
+static void view_tile_answer(struct page_pdf *pdf, struct wb_pdf_answer *answer);
+static void view_screen(const struct page_pdf *pdf, double *scale, double *width, double *height, struct wb_pdf_tile_area *visible);
+static int view_paint(const struct dom_document *document, struct paint_list *list, const struct paint_box *box);
+static void view_measure(struct page_pdf *pdf, const struct paint_box *box);
+static int view_paint_ground(struct page_pdf *pdf, struct paint_list *list, const struct paint_box *box);
+static int view_paint_rect(struct page_pdf *pdf, struct paint_list *list, double left, double top, double width, double height, uint32_t color);
+static int view_paint_tile(void *context, const struct wb_pdf_tile_place *place);
+static int view_paint_previous(struct view_painting *painting, const struct wb_pdf_tile_place *place);
+static int view_paint_record(struct view_painting *painting, const struct wb_pdf_tile_place *place, struct wb_pdf_tile_record *record);
+static int view_paint_item(struct view_painting *painting, int kind, const struct img_bitmap *image, double left, double top, double width, double height);
+static int view_range_short(const struct page_pdf *pdf);
+
+/* The tiles of a viewer are the reader's. */
+static const struct pdf_tile_maker view_maker = {
+	view_tile_ask,
+	view_tile_cancel,
+	view_tile_take
+};
 
 /*
  * Makes a window's empty document the viewer of a PDF.
@@ -196,7 +262,7 @@ pdf_view_attach(
 	document->pdf_box_height = 0;
 	dom_note_change(&box->node, DOM_CHANGE_STATE, NULL, NULL);
 
-	/* The viewer's record and its reader. */
+	/* The viewer's record, its tiles and its reader. */
 	pdf = calloc(1, sizeof(*pdf));
 	if (pdf == NULL)
 		return ENOMEM;
@@ -214,6 +280,12 @@ pdf_view_attach(
 			view_note(document, VIEW_START);
 		return 0;
 	}
+	error = wb_pdf_tiles_create(&view_maker, pdf, &pdf->tiles);
+	if (error != 0) {
+		wb_pdf_client_detach(&pdf->client);
+		free(pdf);
+		return error;
+	}
 
 	/* Into the page's list, and the document. */
 	pdf->next = *list;
@@ -223,9 +295,11 @@ pdf_view_attach(
 	*list = pdf;
 	document->pdf = pdf;
 	document->pdf_release = view_release;
+	document->pdf_paint = view_paint;
 
-	/* The reader starts the helper. */
-	wb_pdf_client_set_visible(pdf->client, 1);
+	/* The reader starts the helper, unless the document is hidden. */
+	pdf->visible = !window->hidden;
+	wb_pdf_client_set_visible(pdf->client, pdf->visible);
 
 	/* Succeeded: the answers come by wake. */
 	return 0;
@@ -246,6 +320,122 @@ pdf_view_process(
 }
 
 /*
+ * Puts at most one tile that came into its record; returns 1 when one did.
+ */
+int
+pdf_view_apply(
+	struct page_pdf *first)
+{
+	struct page_pdf *pdf;
+	struct dom_document *document;
+	int changed;
+
+	/* The first viewer that has one, shown. */
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		if (!pdf->visible)
+			continue;
+		changed = wb_pdf_tiles_apply(pdf->tiles);
+		if (!changed)
+			continue;
+
+		/* A page that could not be drawn is noted once. */
+		document = pdf->window->document;
+		if (!pdf->noted && wb_pdf_tiles_failed(pdf->tiles) && document != NULL && document->pdf == pdf) {
+			pdf->noted = 1;
+			view_write(pdf, document);
+		}
+		return 1;
+	}
+
+	/* None came. */
+	return 0;
+}
+
+/*
+ * Brings each viewer up to where the screen is: whether it shows, the tiles
+ * it asks, and whether the list is to be painted again (which is returned).
+ */
+int
+pdf_view_step(
+	struct page_pdf *first,
+	int (*seen)(void *context, const struct dom_element *frame),
+	void *context)
+{
+	struct wb_pdf_tile_area visible;
+	struct page_pdf *pdf;
+	struct dom_document *document;
+	double scale;
+	double width;
+	double height;
+	int shown;
+	int repaint;
+	int done;
+
+	/* Each viewer of the page. */
+	repaint = 0;
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		document = pdf->window->document;
+		if (document == NULL || document->pdf != pdf)
+			continue;
+
+		/* Shown when the document is, and for a frame's, when the frame shows. */
+		shown = !pdf->window->hidden;
+		if (shown && pdf->window->frame != NULL)
+			shown = seen(context, pdf->window->frame);
+		if (shown != pdf->visible) {
+			pdf->visible = shown;
+			wb_pdf_client_set_visible(pdf->client, shown);
+		}
+		if (!shown) {
+			wb_pdf_tiles_hide(pdf->tiles);
+			continue;
+		}
+		if (!pdf->listed)
+			continue;
+
+		/* A list that draws another scale, screen or too little around it is painted again. */
+		if (pdf->stale == 0 && view_range_short(pdf))
+			pdf->stale = 1;
+		if (pdf->stale == 1) {
+			pdf->stale = 2;
+			repaint = 1;
+			if (pdf->window->frame != NULL && document->pdf_box != NULL)
+				dom_note_change(&document->pdf_box->node, DOM_CHANGE_STATE, NULL, NULL);
+		}
+		if (pdf->stale != 0)
+			continue;
+
+		/* The tiles the screen shows; with all of them there, the ones of the scale before are done with. */
+		view_screen(pdf, &scale, &width, &height, &visible);
+		done = wb_pdf_tiles_ask(pdf->tiles, &pdf->shown, &visible);
+		if (done)
+			wb_pdf_tiles_forget_previous(pdf->tiles);
+	}
+
+	/* Succeeded: whether the list is to be painted again. */
+	return repaint;
+}
+
+/*
+ * Tells whether a tile that came waits to be put into its record.
+ */
+int
+pdf_view_waiting(
+	const struct page_pdf *first)
+{
+	const struct page_pdf *pdf;
+
+	/* Any viewer shown with an answer kept. */
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		if (pdf->visible && pdf->results_count != 0U)
+			return 1;
+	}
+
+	/* None waits. */
+	return 0;
+}
+
+/*
  * Ends the helpers of a page put away.
  */
 void
@@ -255,8 +445,10 @@ pdf_view_suspend(
 	struct page_pdf *pdf;
 
 	/* Each viewer of the page; the bytes, the sizes and the scroll stay. */
-	for (pdf = first; pdf != NULL; pdf = pdf->next)
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		wb_pdf_tiles_hide(pdf->tiles);
 		wb_pdf_client_suspend(pdf->client);
+	}
 }
 
 /*
@@ -380,6 +572,7 @@ view_release(
 	/* The document forgets it. */
 	document->pdf = NULL;
 	document->pdf_release = NULL;
+	document->pdf_paint = NULL;
 	document->pdf_box = NULL;
 
 	/* The reader and the record go. */
@@ -396,8 +589,13 @@ view_free(
 	if (pdf->next != NULL)
 		pdf->next->link = pdf->link;
 
-	/* The reader ends by itself. */
+	/* The reader ends by itself; the answers kept and the tiles go (those a list draws go with it). */
 	wb_pdf_client_detach(&pdf->client);
+	while (pdf->results_count != 0U) {
+		pdf->results_count--;
+		free(pdf->results[pdf->results_count].pixels);
+	}
+	wb_pdf_tiles_destroy(&pdf->tiles);
 	wb_pdf_pages_release(&pdf->pages);
 	free(pdf);
 }
@@ -442,17 +640,22 @@ view_take(
 		taken = wb_pdf_client_take(pdf->client, &answer);
 		if (!taken)
 			break;
-		view_answer(pdf, &answer);
-		if (answer.kind != WB_PDF_ANSWER_TILE)
+		if (answer.kind == WB_PDF_ANSWER_TILE) {
+			view_tile_answer(pdf, &answer);
+		} else {
+			view_answer(pdf, &answer);
 			changed = 1;
+		}
 		wb_pdf_answer_release(&answer);
 	}
 	if (!changed)
 		return;
 
-	/* The pages at the zoom for the window, then the viewer's elements. */
+	/* The pages at the zoom for the window, then the viewer's elements, and the list painted again. */
 	view_arrange(pdf, page);
 	view_write(pdf, document);
+	if (pdf->listed && pdf->stale == 0)
+		pdf->stale = 1;
 
 	/* The place read stays where it was in the window. */
 	if (!anchored || pdf->pages.shown == 0U)
@@ -649,6 +852,10 @@ view_write(
 		view_note(document, text);
 		return;
 	}
+	if (pdf->noted) {
+		view_note(document, VIEW_NOT_DRAWN);
+		return;
+	}
 	view_note(document, NULL);
 }
 
@@ -793,4 +1000,449 @@ view_element(
 
 	/* Succeeded: the element, or NULL when there is none. */
 	return element;
+}
+
+/* Asks the reader a tile. */
+static int
+view_tile_ask(
+	void *context,
+	const struct wb_pdf_tile_request *request)
+{
+	struct page_pdf *pdf;
+	struct wb_pdf_tile tile;
+	int error;
+
+	/* The request as the reader takes it. */
+	pdf = context;
+	memset(&tile, 0, sizeof(tile));
+	tile.page = request->page;
+	tile.scale = request->scale;
+	tile.x = request->x;
+	tile.y = request->y;
+	tile.width = request->width;
+	tile.height = request->height;
+	tile.tag = request->tag;
+	error = wb_pdf_client_ask_tile(pdf->client, &tile);
+	return error;
+}
+
+/* Takes back a tile asked of the reader and not sent. */
+static int
+view_tile_cancel(
+	void *context,
+	uint64_t tag)
+{
+	struct page_pdf *pdf;
+	int canceled;
+
+	/* The reader says whether it was still waiting. */
+	pdf = context;
+	canceled = wb_pdf_client_cancel(pdf->client, tag);
+	return canceled;
+}
+
+/* Gives the oldest tile the reader answered. */
+static int
+view_tile_take(
+	void *context,
+	struct wb_pdf_tile_result *result)
+{
+	struct page_pdf *pdf;
+	unsigned index;
+
+	/* None waits. */
+	pdf = context;
+	if (pdf->results_count == 0U)
+		return 0;
+
+	/* The first, and the others moved up. */
+	*result = pdf->results[0];
+	pdf->results_count--;
+	for (index = 0; index < pdf->results_count; index++)
+		pdf->results[index] = pdf->results[index + 1U];
+	return 1;
+}
+
+/* Keeps a tile's answer, with its pixels, until it is put into its record. */
+static void
+view_tile_answer(
+	struct page_pdf *pdf,
+	struct wb_pdf_answer *answer)
+{
+	struct wb_pdf_tile_result *result;
+
+	/* No more are ever out than there is room for; one that came past that is dropped. */
+	if (pdf->results_count >= VIEW_RESULTS_MAX)
+		return;
+
+	/* The answer, the pixels taken over. */
+	result = &pdf->results[pdf->results_count];
+	result->tag = answer->tile.tag;
+	result->drawn = answer->drawn;
+	result->blank = answer->blank;
+	result->pixels = answer->pixels;
+	answer->pixels = NULL;
+	pdf->results_count++;
+}
+
+/*
+ * Reports the screen the viewer's window shows: its device pixels in a CSS
+ * pixel, its size, and the part of the box it shows, all in device pixels.
+ */
+static void
+view_screen(
+	const struct page_pdf *pdf,
+	double *scale,
+	double *width,
+	double *height,
+	struct wb_pdf_tile_area *visible)
+{
+	double viewport_width;
+	double viewport_height;
+	double scroll_x;
+	double scroll_y;
+	double device;
+
+	/* The window's size and scroll, in CSS pixels, at its scale. */
+	device = pdf->window->device_scale;
+	if (!(device > 0.0))
+		device = 1.0;
+	bind_window_viewport_exact(pdf->window, &viewport_width, &viewport_height);
+	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
+	*scale = device;
+	*width = viewport_width * device;
+	*height = viewport_height * device;
+
+	/* The screen, in the box's coordinates. */
+	visible->left = scroll_x * device - pdf->origin_x;
+	visible->top = scroll_y * device - pdf->origin_y;
+	visible->right = visible->left + *width;
+	visible->bottom = visible->top + *height;
+}
+
+/*
+ * Draws what the box of the pages shows into a display list
+ * (dom_document.pdf_paint): the ground, the pages and their tiles.
+ */
+static int
+view_paint(
+	const struct dom_document *document,
+	struct paint_list *list,
+	const struct paint_box *box)
+{
+	struct view_painting painting;
+	struct page_pdf *pdf;
+	int error;
+
+	/* Nothing before the pages are there. */
+	pdf = document->pdf;
+	if (pdf == NULL || !pdf->opened || pdf->pages.shown == 0U)
+		return 0;
+	if (box->width <= 0 || box->height <= 0)
+		return 0;
+
+	/* How the pages are shown now, then the ground and the pages, then their tiles. */
+	view_measure(pdf, box);
+	error = view_paint_ground(pdf, list, box);
+	if (error == 0) {
+		painting.pdf = pdf;
+		painting.list = list;
+		painting.error = 0;
+		(void)wb_pdf_tiles_each(&pdf->shown, &pdf->range, view_paint_tile, &painting);
+		error = painting.error;
+	}
+	pdf->listed = error == 0;
+	pdf->stale = 0;
+	return error;
+}
+
+/* Works out how the pages stand in the box and on the screen, and the part of the box the list draws tiles for. */
+static void
+view_measure(
+	struct page_pdf *pdf,
+	const struct paint_box *box)
+{
+	struct wb_pdf_tile_page page;
+	struct wb_pdf_tile_area visible;
+	double device;
+	double width;
+	double height;
+	double box_width;
+	double box_height;
+	double widest;
+
+	/* The box, on whole device pixels. */
+	pdf->origin_x = floor((double)box->x / VIEW_UNITS_PIXEL + 0.5);
+	pdf->origin_y = floor((double)box->y / VIEW_UNITS_PIXEL + 0.5);
+	box_width = (double)box->width / VIEW_UNITS_PIXEL;
+	box_height = (double)box->height / VIEW_UNITS_PIXEL;
+	pdf->box_height = box_height;
+
+	/* The screen, and the rate it draws at. */
+	view_screen(pdf, &device, &width, &height, &visible);
+	pdf->screen_width = width;
+	pdf->screen_height = height;
+	widest = wb_pdf_pages_widest(&pdf->pages);
+	pdf->shown.pages = &pdf->pages;
+	pdf->shown.styled = (double)box->zoom;
+	pdf->shown.box_width = box_width;
+	pdf->shown.rate = wb_pdf_tiles_rate(width, height, pdf->pages.zoom, (double)box->zoom, widest);
+	wb_pdf_tiles_page(&pdf->shown, 0U, &page);
+	wb_pdf_tiles_viewport(pdf->tiles, width, height);
+	wb_pdf_tiles_scale(pdf->tiles, page.scale);
+
+	/* The screen and a screen on each side of it, within the box. */
+	pdf->range.left = visible.left - width;
+	pdf->range.right = visible.right + width;
+	pdf->range.top = visible.top - height;
+	pdf->range.bottom = visible.bottom + height;
+	if (pdf->range.left < 0.0)
+		pdf->range.left = 0.0;
+	if (pdf->range.top < 0.0)
+		pdf->range.top = 0.0;
+	if (pdf->range.right > box_width)
+		pdf->range.right = box_width;
+	if (pdf->range.bottom > box_height)
+		pdf->range.bottom = box_height;
+}
+
+/* Draws the grey ground, the white column past what the list draws, and the pages it draws as white paper. */
+static int
+view_paint_ground(
+	struct page_pdf *pdf,
+	struct paint_list *list,
+	const struct paint_box *box)
+{
+	struct wb_pdf_tile_page page;
+	double box_width;
+	double box_height;
+	double column;
+	double left;
+	uint32_t first;
+	uint32_t end;
+	uint32_t index;
+	int error;
+
+	/* The ground over the box. */
+	box_width = (double)box->width / VIEW_UNITS_PIXEL;
+	box_height = pdf->box_height;
+	error = view_paint_rect(pdf, list, 0.0, 0.0, box_width, box_height, VIEW_GROUND);
+	if (error != 0)
+		return error;
+
+	/* Above and below what the list draws, a column as wide as the widest page, so a fast scroll shows paper. */
+	column = ceil(wb_pdf_pages_widest(&pdf->pages) * pdf->pages.zoom * pdf->shown.styled);
+	if (column > box_width)
+		column = box_width;
+	left = floor((box_width - column) / 2.0);
+	if (pdf->range.top > 0.0) {
+		error = view_paint_rect(pdf, list, left, 0.0, column, pdf->range.top, VIEW_PAPER);
+		if (error != 0)
+			return error;
+	}
+	if (pdf->range.bottom < box_height) {
+		error = view_paint_rect(pdf, list, left, pdf->range.bottom, column, box_height - pdf->range.bottom, VIEW_PAPER);
+		if (error != 0)
+			return error;
+	}
+
+	/* The pages in what the list draws. */
+	wb_pdf_pages_visible(&pdf->pages, pdf->range.top / pdf->shown.styled - 2.0, pdf->range.bottom / pdf->shown.styled + 2.0, &first, &end);
+	for (index = first; index < end; index++) {
+		wb_pdf_tiles_page(&pdf->shown, index, &page);
+		error = view_paint_rect(pdf, list, (double)page.left, (double)page.top, (double)page.width, (double)page.height, VIEW_PAPER);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the paper is drawn. */
+	return 0;
+}
+
+/* Adds a rectangle of the box, given in device pixels. */
+static int
+view_paint_rect(
+	struct page_pdf *pdf,
+	struct paint_list *list,
+	double left,
+	double top,
+	double width,
+	double height,
+	uint32_t color)
+{
+	int error;
+
+	/* In the list's units, at the box's place. */
+	error = paint_add_rect(list, (layout_unit)((pdf->origin_x + left) * VIEW_UNITS_PIXEL), (layout_unit)((pdf->origin_y + top) * VIEW_UNITS_PIXEL),
+	    (layout_unit)(width * VIEW_UNITS_PIXEL), (layout_unit)(height * VIEW_UNITS_PIXEL), color);
+	return error;
+}
+
+/* Draws one tile of the range: the tiles of the scale before under one with no pixels, then the tile's picture. */
+static int
+view_paint_tile(
+	void *context,
+	const struct wb_pdf_tile_place *place)
+{
+	struct view_painting *painting;
+	struct wb_pdf_tile_record *record;
+	int state;
+
+	/* The tile's record, held by the list. */
+	painting = context;
+	record = wb_pdf_tiles_hold(painting->pdf->tiles, place);
+	if (record == NULL) {
+		painting->error = ENOMEM;
+		return 1;
+	}
+	painting->error = paint_keep_add(painting->list, record, wb_pdf_tiles_drop);
+	if (painting->error != 0) {
+		wb_pdf_tiles_drop(record);
+		return 1;
+	}
+
+	/* A blank tile is the white paper; one not drawn too. */
+	state = wb_pdf_tiles_state(record);
+	if (state == WB_PDF_TILE_BLANK || state == WB_PDF_TILE_FAILED)
+		return 0;
+
+	/* While it has nothing, what the scale before showed of the same part. */
+	if (state == WB_PDF_TILE_WAITING) {
+		painting->error = view_paint_previous(painting, place);
+		if (painting->error != 0)
+			return 1;
+	}
+
+	/* The tile's picture, filled when its pixels come. */
+	painting->error = view_paint_item(painting, PAINT_IMAGE, wb_pdf_tiles_bitmap(record), (double)place->left, (double)place->top,
+	    (double)(place->right - place->left), (double)(place->bottom - place->top));
+	return painting->error != 0;
+}
+
+/* Draws, cut to a tile's place, the tiles of the scale before that show the same part of the page. */
+static int
+view_paint_previous(
+	struct view_painting *painting,
+	const struct wb_pdf_tile_place *place)
+{
+	struct wb_pdf_tile_record *records[VIEW_PREVIOUS_MAX];
+	size_t count;
+	size_t index;
+	int error;
+
+	/* The records of the page at the scale before. */
+	count = wb_pdf_tiles_previous(painting->pdf->tiles, place->page, records, VIEW_PREVIOUS_MAX);
+	if (count == 0)
+		return 0;
+
+	/* Cut to the place, each one that reaches into it; the others are let go. */
+	error = view_paint_item(painting, PAINT_CLIP, NULL, (double)place->left, (double)place->top,
+	    (double)(place->right - place->left), (double)(place->bottom - place->top));
+	for (index = 0; index < count; index++) {
+		if (error != 0) {
+			wb_pdf_tiles_drop(records[index]);
+			continue;
+		}
+		error = view_paint_record(painting, place, records[index]);
+	}
+	if (error == 0)
+		error = view_paint_item(painting, PAINT_UNCLIP, NULL, 0.0, 0.0, 0.0, 0.0);
+	return error;
+}
+
+/* Draws a record of the scale before, stretched to the scale now, when it reaches into a place; the list holds it then. */
+static int
+view_paint_record(
+	struct view_painting *painting,
+	const struct wb_pdf_tile_place *place,
+	struct wb_pdf_tile_record *record)
+{
+	struct wb_pdf_tile_place old;
+	struct wb_pdf_tile_page page;
+	const struct page_pdf *pdf;
+	double factor;
+	double left;
+	double top;
+	double width;
+	double height;
+	int error;
+
+	/* Where its part of the page shows now. */
+	pdf = painting->pdf;
+	wb_pdf_tiles_page(&pdf->shown, place->page, &page);
+	wb_pdf_tiles_record_place(record, &old);
+	factor = (double)page.scale / (double)old.scale / pdf->shown.rate;
+	left = (double)page.left + floor((double)old.x * factor + 0.5);
+	top = (double)page.top + floor((double)old.y * factor + 0.5);
+	width = floor((double)old.width * factor + 0.5);
+	height = floor((double)old.height * factor + 0.5);
+	if (left >= (double)place->right || left + width <= (double)place->left || top >= (double)place->bottom || top + height <= (double)place->top) {
+		wb_pdf_tiles_drop(record);
+		return 0;
+	}
+
+	/* The list's hold, then its picture. */
+	error = paint_keep_add(painting->list, record, wb_pdf_tiles_drop);
+	if (error != 0) {
+		wb_pdf_tiles_drop(record);
+		return error;
+	}
+	error = view_paint_item(painting, PAINT_IMAGE, wb_pdf_tiles_bitmap(record), left, top, width, height);
+	return error;
+}
+
+/* Adds an item of a kind (a picture, or the start or end of a clip) over a rectangle of the box, in device pixels. */
+static int
+view_paint_item(
+	struct view_painting *painting,
+	int kind,
+	const struct img_bitmap *image,
+	double left,
+	double top,
+	double width,
+	double height)
+{
+	struct paint_item item;
+	struct page_pdf *pdf;
+	int error;
+
+	/* In the list's units, at the box's place. */
+	pdf = painting->pdf;
+	memset(&item, 0, sizeof(item));
+	item.kind = kind;
+	item.color = 0xff000000U;
+	item.x = (layout_unit)((pdf->origin_x + left) * VIEW_UNITS_PIXEL);
+	item.y = (layout_unit)((pdf->origin_y + top) * VIEW_UNITS_PIXEL);
+	item.width = (layout_unit)(width * VIEW_UNITS_PIXEL);
+	item.height = (layout_unit)(height * VIEW_UNITS_PIXEL);
+	item.image = image;
+	error = wb_vector_push(&painting->list->items, &item);
+	return error;
+}
+
+/* Tells whether the list no longer draws what the screen needs: another scale or screen size, or near the end of what it draws. */
+static int
+view_range_short(
+	const struct page_pdf *pdf)
+{
+	struct wb_pdf_tile_area visible;
+	double device;
+	double width;
+	double height;
+
+	/* A screen of another size draws at another rate. */
+	view_screen(pdf, &device, &width, &height, &visible);
+	if (width != pdf->screen_width || height != pdf->screen_height)
+		return 1;
+
+	/* Within half a screen of an end of what is drawn that is not the box's end. */
+	if (visible.top - height / 2.0 < pdf->range.top && pdf->range.top > 0.5)
+		return 1;
+	if (visible.bottom + height / 2.0 > pdf->range.bottom && pdf->range.bottom < pdf->box_height - 0.5)
+		return 1;
+	if (visible.left - width / 2.0 < pdf->range.left && pdf->range.left > 0.5)
+		return 1;
+	if (visible.right + width / 2.0 > pdf->range.right && pdf->range.right < pdf->shown.box_width - 0.5)
+		return 1;
+	return 0;
 }

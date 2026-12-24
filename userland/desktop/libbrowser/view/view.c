@@ -692,6 +692,7 @@ static int view_shown_timeout(const struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
+static int view_update_content(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
 static void view_take_scroll(struct browser_view *view);
@@ -9461,9 +9462,36 @@ view_reframe_scene(
 	return 1;
 }
 
-/* Lays the page out at the view's size and paints it when it changed (view_update). */
+/*
+ * Lays the page out and paints it (view_update_content), with the page's PDF viewers brought up to the screen before
+ * (a list they need painted again is) and after (the tiles of a new list are asked).
+ */
 static int
 view_update_page(
+	struct browser_view *view)
+{
+	int error;
+
+	/* The viewers first, the page as it was. */
+	if (view->page != NULL)
+		page_pdf_frame(view->page);
+
+	/* The page laid out and painted. */
+	error = view_update_content(view);
+	if (error != 0)
+		return error;
+
+	/* Then the viewers again, over what was painted. */
+	if (view->page != NULL)
+		page_pdf_frame(view->page);
+
+	/* Succeeded: the page is ready to draw. */
+	return 0;
+}
+
+/* Lays the page out at the view's size and paints it when it changed (view_update). */
+static int
+view_update_content(
 	struct browser_view *view)
 {
 	int changed;
