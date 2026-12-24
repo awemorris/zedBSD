@@ -186,6 +186,15 @@ struct paint_item {
 	 * staying as it is.
 	 */
 	uint8_t masking;
+	/*
+	 * Not 0 for the mark that begins one layer of a mask of several (or of one whose operator, clip, origin or mode is
+	 * not the initial one): 1 and the operator (enum css_mask_composite) that joins the layer onto the ones before it in
+	 * the run.  A mark is a masking rectangle of no color, which draws nothing; the items after it, up to the next mark,
+	 * are the layer's.
+	 */
+	uint8_t mask_layer;
+	/* A mark's: the layer covers by the luminance of what it draws (0: by its alpha). */
+	uint8_t mask_luminance;
 	/* A group that is masked by the run of masking items right after it (none: it shows nothing). */
 	uint8_t masked;
 	/* A rectangle that is a piece of a border or an outline: a scale that does not take it to nothing leaves it no thinner than a pixel. */

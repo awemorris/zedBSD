@@ -4,11 +4,13 @@
 # mask-composite and mask-mode, written by the shorthand, by the longhands and
 # by their -webkit- forms); the declarations a script reads and writes, where
 # the -webkit- longhands with words of their own are kept under the standard
-# names and words; the coverage a <mask> element gives in each mask-mode, drawn
-# by the CPU and the GPU and in a view (tests/browser-mask-element-host-test.c)
-# that draws before and after a change by a script, also with many <mask>
-# elements added and removed; and the pictures of later layers in the layout
-# dump.
+# names and words; the coverage a <mask> element gives in each mask-mode; the
+# layers joined by mask-composite, cut by mask-clip, placed by mask-origin and
+# read by mask-mode, on the page, inside boxes drawn apart and scrolled, by the
+# CPU and the GPU (with the renderer's own check of its damage); the same in a
+# view (tests/browser-mask-element-host-test.c) that draws before and after a
+# change by a script, also with many <mask> elements added and removed; and the
+# layers in the layout and paint dumps.
 # Last line: browser-mask-layers-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-mask-layers-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -215,6 +217,7 @@ done
 # The pages drawn and checked at points from each box's top left: a box of 80
 # pixels in cells 100 apart, the views 100 pixels square.
 /usr/bin/python3 -I - "$work" <<'PY' || exit 1
+import math
 import sys
 work = sys.argv[1]
 blue, white = (0, 102, 204), (255, 255, 255)
@@ -267,17 +270,144 @@ view('change', small + timers((change, 800)),
      [(300, [(10, 10, white), (10, 30, white), (60, 10, blue), (60, 30, white)]),
       (1600, [(10, 10, white), (10, 30, blue), (60, 10, white), (60, 30, blue)])])
 
-# A box whose second layer is a <mask> of its own: more records than the table keeps free of a sweep are added, then
-# removed, and the box's picture stays (the first layer covers the second's, so the picture is the same either way).
-sweep = ('<style>body{margin:0;background:#fff}.a{width:40px;height:40px;background:#06c;mask:url(#l),url(#q)}</style>'
-    '<div class=a></div><svg width=0 height=0 style="position:absolute"><mask id=l maskContentUnits=objectBoundingBox><rect width=.5 height=1 fill=#fff /></mask>'
+# Boxes whose later layers are <mask> elements, one drawn by its later layer alone, and more records than the table keeps
+# free of a sweep: first of inline svg elements with no id, whose coming leaves the boxes as they were laid out, so only
+# the sweep's marks keep their pictures; then of <mask> elements.  The boxes' pictures stay.
+sweep = ('<style>body{margin:0;background:#fff}.a{float:left;width:40px;height:40px;margin-right:10px;background:#06c}</style>'
+    '<div id=keep style="height:40px"><div class=a style="mask:url(#l),url(#q)"></div><div class=a style="mask:none,url(#q)"></div></div>'
+    '<svg width=0 height=0 style="position:absolute"><mask id=l maskContentUnits=objectBoundingBox><rect width=.5 height=1 fill=#fff /></mask>'
     '<mask id=q maskContentUnits=objectBoundingBox><rect width=.5 height=.5 fill=#fff /></mask></svg><div id=more></div>')
+plain = ('var h = "", i; for (i = 0; i < 80; i++) h += "<svg width=4 height=1 style=\\"position:absolute;left:94px;top:" + i + "px\\">'
+    '<rect width=4 height=1 /></svg>"; document.getElementById("more").innerHTML = h;')
 add = ('var h = "<svg width=0 height=0>", i; for (i = 0; i < 80; i++) h += "<mask id=m" + i + "><rect width=4 height=4 fill=#fff /></mask>";'
-    ' h += "</svg>"; for (i = 0; i < 80; i++) h += "<div style=\\"position:absolute;left:50px;top:" + i + "px;width:4px;height:1px;mask:url(#m" + i + ")\\"></div>";'
+    ' h += "</svg>"; for (i = 0; i < 80; i++) h += "<div style=\\"position:absolute;left:94px;top:" + i + "px;width:4px;height:1px;mask:url(#m" + i + ")\\"></div>";'
     ' document.getElementById("more").innerHTML = h;')
-kept = [(10, 10, blue), (10, 30, blue), (30, 10, white), (30, 30, white)]
-view('sweep', sweep + timers((add, 800), ('document.getElementById("more").innerHTML = "";', 1600), (add, 2400)),
+kept = [(10, 10, blue), (10, 30, blue), (30, 10, white), (30, 30, white),
+        (60, 10, blue), (60, 30, white), (80, 10, white), (80, 30, white)]
+view('sweep', sweep + timers((plain, 800), ('document.getElementById("more").innerHTML = "";', 1600), (add, 2400)),
      [(300, kept), (1200, kept), (2000, kept), (3200, kept)])
+
+# The layers joined, cut, placed and colored: a box in each cell, checked at points from its top left.
+F = 'linear-gradient(#000,#000)'
+L = 'linear-gradient(90deg,#000 50%,#0000 50%)'
+T = 'linear-gradient(#000 50%,#0000 50%)'
+red, green = (255, 0, 0), (0, 170, 0)
+
+def quarter(shown):
+    names = {'LT': (20, 20), 'RT': (60, 20), 'LB': (20, 60), 'RB': (60, 60)}
+    return [(x, y, blue if name in shown.split() else white) for name, (x, y) in names.items()]
+
+def at(colour, *places):
+    return [(x, y, colour) for x, y in places]
+
+two = 'mask:%s,%s;mask-composite:' % (L, T)
+ring = [(5, 40, blue), (40, 40, white)]
+rounded = 'width:48px;height:48px;border:8px solid #06c;padding:8px;border-radius:24px;mask:%s;mask-clip:' % F
+placed = 'width:60px;height:60px;padding:10px;mask-origin:content-box;mask-image:'
+shadowed = 'box-shadow:0 0 0 6px red;mask:%s;' % F
+layered = [
+    (two + 'add', quarter('LT RT LB')),
+    (two + 'subtract', quarter('LB')),
+    (two + 'intersect', quarter('LT')),
+    (two + 'exclude', quarter('RT LB')),
+    ('mask:linear-gradient(90deg,#000 75%%,#0000 75%%),%s,%s;mask-composite:subtract,add' % (L, T),
+     at(blue, (50, 60)) + at(white, (20, 20), (50, 20), (20, 60), (70, 60))),
+    ('mask:none,%s;mask-composite:intersect' % L, quarter('LT LB')),
+    ('mask:%s,none;mask-composite:intersect' % F, quarter('')),
+    ('mask:%s,none,%s;mask-composite:subtract,intersect' % (F, L), quarter('RT RB')),
+    ('mask:url(#missing),%s;mask-composite:intersect' % L, quarter('LT LB')),
+    ('mask:url(nofile.png),%s;mask-composite:intersect' % L, quarter('LT LB')),
+    ('mask:url(#e),%s;mask-composite:intersect' % L, quarter('')),
+    ('mask:none,none', quarter('LT RT LB RB')),
+    ('mask:url(#missing),url(nofile.png)', quarter('')),
+    ('mask:%s intersect' % F, quarter('LT RT LB RB')),
+    ('mask:none,url(#l)', quarter('LT LB')),
+    ('mask:url(#k),url(#l)', quarter('LT LB')),
+    ('mask:url(#k) alpha,url(#l)', quarter('LT RT LB')),
+    ('width:60px;height:60px;padding:10px;mask:%s content-box exclude,%s' % (F, F), ring),
+    ('width:60px;height:60px;padding:10px;-webkit-mask:%s content-box,%s;-webkit-mask-composite:xor' % (F, F), ring),
+    (rounded + 'padding-box', at(blue, (12, 40), (14, 14)) + at(white, (4, 40), (10, 10))),
+    (rounded + 'content-box', at(blue, (20, 40), (20, 20)) + at(white, (12, 40), (17, 17))),
+    (placed + T, at(blue, (40, 20), (40, 75)) + at(white, (40, 5), (40, 60))),
+    (placed + T + ';mask-repeat:no-repeat', at(blue, (40, 20)) + at(white, (40, 5), (40, 60), (40, 75))),
+    ('mask:linear-gradient(#0008,#0008),linear-gradient(#0008,#0008)', at((56, 135, 215), (40, 40))),
+    ('mask:linear-gradient(#f00,#f00) luminance', at((201, 222, 244), (40, 40))),
+    (shadowed + 'mask-clip:no-clip', at(red, (-3, 40)) + at(blue, (40, 40))),
+    (shadowed, at(white, (-3, 40)) + at(blue, (40, 40))),
+    (shadowed + 'border-radius:20px;mask-clip:no-clip', at(red, (-3, 40)) + at(green, (-3, -3))),
+]
+masks = ('<svg width=0 height=0 style="position:absolute"><defs>'
+    '<mask id=l maskContentUnits=objectBoundingBox><rect width=.5 height=1 fill=#fff /></mask>'
+    '<mask id=k maskContentUnits=objectBoundingBox><rect width=1 height=.5 fill=#000 /></mask>'
+    '<mask id=e></mask></defs></svg>')
+cells = []
+points = []
+for index, (style, checks) in enumerate(layered):
+    left, top = 100 * (index % 6) + 10, 100 * (index // 6) + 10
+    # A child past the corner of the box that rounds its no-clip area, which the box's radius must not cut.
+    child = '<i style="position:absolute;left:-6px;top:-6px;width:6px;height:6px;background:#0a0"></i>' if 'border-radius:20px' in style else ''
+    cells.append('<div class=b style="left:%dpx;top:%dpx;%s">%s</div>' % (left, top, style, child))
+    points += [(left + x, top + y, colour) for x, y, colour in checks]
+page('layered', css + masks + ''.join(cells))
+points_file('layered', points)
+
+# Inside boxes drawn apart (turned, filtered, blended, turned twice): the middles of the quarters, turned with them.
+turns = [('', 0), ('transform:rotate(20deg)', 20), ('filter:contrast(1.0001)', 0), ('mix-blend-mode:multiply', 0),
+         ('transform:rotate(20deg)', 45)]
+cells = []
+points = []
+for index, (effect, angle) in enumerate(turns):
+    left = 10 + 80 * index
+    inner = '<div class=m></div>'
+    if angle == 45:
+        inner = '<div style="transform:rotate(25deg)">%s</div>' % inner
+    cells.append('<div style="position:absolute;top:10px;left:%dpx;width:60px;height:60px;%s">%s</div>' % (left, effect, inner))
+    cos, sin = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    for dx, dy, colour in ((-15, -15, white), (15, -15, blue), (-15, 15, blue), (15, 15, white)):
+        points.append((int(left + 30 + dx * cos - dy * sin), int(10 + 30 + dx * sin + dy * cos), colour))
+page('turned', '<style>body{margin:0;background:#fff}.m{width:60px;height:60px;background:#06c;mask:%s,%s;mask-composite:exclude}</style>' % (L, T)
+     + ''.join(cells))
+points_file('turned', points)
+
+# A scrolled page, for the renderer's check of the parts it draws again.
+page('scrolled', css + masks + '<div class=b style="left:10px;top:50px;mask:%s,%s;mask-composite:exclude"></div>'
+     '<div class=b style="left:110px;top:50px;mask:none,url(#l)"></div><div style="height:600px"></div>'
+     '<script>window.scrollTo(0, 37);</script>' % (L, T))
+points_file('scrolled', [(30, 33, white), (70, 33, blue), (30, 73, blue), (70, 73, white), (130, 33, blue), (170, 33, white)])
+
+# Views: the operator, the mode, the clip and the layers of boxes changed by a script, on the view's threads too.
+def corners(left, top, shown, colour=blue):
+    names = {'LT': (10, 10), 'RT': (30, 10), 'LB': (10, 30), 'RB': (30, 30)}
+    return [(left + x, top + y, colour if name in shown.split() else white) for name, (x, y) in names.items()]
+
+quad = '<style>body{margin:0;background:#fff}.q{position:absolute;width:40px;height:40px;background:#06c}</style>'
+boxes = ('<div class=q id=a style="left:0;top:0;mask:%s,%s"></div><div class=q id=b style="left:50px;top:0;mask:linear-gradient(#f00,#f00)"></div>'
+    '<div class=q id=c style="left:0;top:50px;width:20px;height:20px;padding:10px;mask:%s"></div>'
+    '<div class=q id=d style="left:50px;top:50px;mask:%s"></div>') % (L, T, F, L)
+change = ('function set(composite, mode, clip, image) { var by = function (id) { return document.getElementById(id).style; };'
+    ' by("a").maskComposite = composite; by("b").maskMode = mode; by("c").maskClip = clip; by("d").maskImage = image; }')
+first = corners(0, 0, 'LT RT LB') + at(blue, (70, 20), (5, 70), (20, 70)) + corners(50, 50, 'LT LB')
+second = corners(0, 0, 'RT LB') + at((201, 222, 244), (70, 20)) + at(white, (5, 70)) + at(blue, (20, 70)) + corners(50, 50, 'LT RT LB')
+third = corners(0, 0, 'LB') + at(blue, (70, 20), (5, 70), (20, 70)) + corners(50, 50, 'LT LB')
+steps = (('set("exclude", "luminance", "content-box", "%s, %s");' % (L, T), 800),
+         ('set("subtract", "match-source", "border-box", "%s");' % L, 2000))
+for name in ('restyle', 'own-restyle'):
+    view(name, quad + boxes + '<script>' + change + '</script>' + timers(*steps), [(300, first), (1400, second), (2600, third)])
+
+# A scroll, with a box cut by the edge of the view before and after it.
+half = '<style>body{margin:0;background:#fff}.q{position:absolute;width:40px;height:40px;background:#06c;mask:%s,%s;mask-composite:exclude}</style>' % (L, T)
+view('scroll', half + '<div class=q style="left:0;top:30px"></div><div class=q style="left:50px;top:80px"></div><div style="height:400px"></div>'
+     + timers(('window.scrollTo(0, 37);', 800)),
+     [(300, at(white, (10, 40), (30, 60), (60, 90)) + at(blue, (30, 40), (10, 60), (80, 90))),
+      (1600, at(white, (10, 3), (30, 23), (60, 53), (80, 73)) + at(blue, (30, 3), (10, 23), (80, 53), (60, 73)))])
+
+# Only the color of the box beside changes: the masked box is as before in the parts painted again.
+beside = half + '<div class=q style="left:0;top:0"></div><div id=n style="position:absolute;left:40px;top:0;width:40px;height:40px;background:#0a0"></div>'
+view('own-beside', beside + timers(('document.getElementById("n").style.background = "#f00";', 800)),
+     [(300, corners(0, 0, 'RT LB') + at(green, (60, 20))), (1600, corners(0, 0, 'RT LB') + at(red, (60, 20)))])
+
+# The paint dump marks each layer with the operator joining it (0 add at the bottom) and a luminance layer.
+page('paint', '<style>div{width:40px;height:40px;background:#06c;mask:%s,linear-gradient(#f00,#f00) luminance;mask-composite:exclude}</style><div></div>' % L)
 PY
 
 # Checks the points of a picture: $1 PPM, $2 points, $3 ratio, $4 width,
@@ -316,6 +446,60 @@ for ratio in 1 2; do
 	done
 done
 
+# The layered boxes, on the page and inside boxes drawn apart: $1 page, $2 width, $3 height; each drawing checked, and the
+# GPU's alike the CPU's.
+for spec in "layered 600 500" "turned 400 80"; do
+	set -- $spec
+	for ratio in 1 2; do
+		for mode in render render-gpu; do
+			label="$1 $mode ratio $ratio"
+			output="$work/$1-$mode-$ratio.ppm"
+			timeout 120 "$browser" --$mode --device-scale=$ratio --output="$output" --width=$(($2 * ratio)) --height=$(($3 * ratio)) \
+			    "$work/$1.html" > "$work/$1-$mode-$ratio.log" 2>&1
+			if [ $? -ne 0 ]; then
+				if [ $mode = render-gpu ]; then echo "SKIP $label"; else echo "FAIL $label"; status=1; fi
+				continue
+			fi
+			points "$output" "$work/$1.txt" $ratio $2 $3 "$label"
+			[ $mode = render-gpu ] || continue
+			if /usr/bin/python3 -I - "$work/$1-render-$ratio.ppm" "$output" $(($2 * $3 * ratio * ratio)) <<'PY'
+import sys
+count = int(sys.argv[3]) * 3
+cpu, gpu = [open(path, 'rb').read()[-count:] for path in sys.argv[1:3]]
+apart = max(abs(a - b) for a, b in zip(cpu, gpu))
+if apart > 8:
+    print('unlike the CPU drawing by', apart)
+sys.exit(1 if apart > 8 else 0)
+PY
+			then echo "PASS $1 alike ratio $ratio"; else echo "FAIL $1 alike ratio $ratio"; status=1; fi
+		done
+	done
+done
+
+# The scrolled page by the CPU, and by the GPU three frames with its check of what it draws again.
+timeout 60 "$browser" --render --output="$work/scrolled.ppm" --width=200 --height=100 "$work/scrolled.html" > "$work/scrolled.log" 2>&1
+if [ $? -eq 0 ]; then points "$work/scrolled.ppm" "$work/scrolled.txt" 1 200 100 "scrolled render"; else echo "FAIL scrolled render"; status=1; fi
+BROWSER_GPU_CHECK=1 timeout 120 "$browser" --render-gpu --render-frames=3 --output="$work/scrolled-gpu.ppm" --width=200 --height=100 \
+    "$work/scrolled.html" > "$work/scrolled-gpu.log" 2>&1
+if [ $? -ne 0 ]; then
+	echo "SKIP scrolled render-gpu"
+else
+	points "$work/scrolled-gpu.ppm" "$work/scrolled.txt" 1 200 100 "scrolled render-gpu"
+	if grep -q 'frames compared, 0 differed' "$work/scrolled-gpu.log" && ! grep -q 'differs in' "$work/scrolled-gpu.log"; then
+		echo "PASS scrolled gpu check"
+	else
+		echo "FAIL scrolled gpu check"; status=1
+	fi
+fi
+
+# The paint dump's marks.
+timeout 60 "$browser" --dump=paint --width=100 --height=100 "$work/paint.html" > "$work/paint.log" 2>&1
+if [ $? -eq 0 ] && grep -q 'mask-layer 0 luminance' "$work/paint.log" && grep -q 'mask-layer 3$' "$work/paint.log"; then
+	echo "PASS paint dump"
+else
+	echo "FAIL paint dump"; status=1
+fi
+
 # The layout dump has the second layer's picture, a <mask> record of no size.
 timeout 60 "$browser" --dump=layout --width=100 --height=100 "$work/dump.html" > "$work/dump.log" 2>&1
 if [ $? -eq 0 ] && grep -q 'block <div>.*mask-layer 0x0' "$work/dump.log"; then echo "PASS dump"; else echo "FAIL dump"; status=1; fi
@@ -326,8 +510,12 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Iapps/keiland/i
     tests/browser-mask-element-host-test.c userland/tests/browser-threads/threads-posix.c -lpthread \
     -L"$lib" -lbrowser -l:libvulkan.so.1 -Wl,-rpath,"$lib" -Wl,-rpath-link,"$lib" -o "$work/view" > "$work/view-build.log" 2>&1 ||
 	{ echo "$name: FAIL (view build)"; exit 1; }
-for page in change sweep; do
-	XDG_DATA_HOME="$work/data" timeout 60 "$work/view" "$work/view-$page.html" "$work/view-$page.times" "$work" > "$work/view-$page.log" 2>&1
+for page in change sweep restyle own-restyle scroll own-beside; do
+	threads=
+	case $page in
+	own-*) threads=own ;;
+	esac
+	XDG_DATA_HOME="$work/data" timeout 60 "$work/view" "$work/view-$page.html" "$work/view-$page.times" "$work" $threads > "$work/view-$page.log" 2>&1
 	if [ $? -ne 0 ]; then
 		echo "FAIL view $page"; status=1
 		continue

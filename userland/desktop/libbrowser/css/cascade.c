@@ -4377,7 +4377,11 @@ css_style_paint_only(
 	if (css_style_makes_context(kept, 1) != css_style_makes_context(style, 1))
 		return 0;
 
-	/* The new style with the kept one's values of those properties is the kept one (copied whole, so that what the fields leave between them is compared as it is). */
+	/*
+	 * The new style with the kept one's values of those properties is the kept one (copied whole, so that what the fields leave
+	 * between them is compared as it is).  The mask's lists (mask_more) are not taken over: the engine keeps one structure for
+	 * each content, so changed lists differ here, and the boxes are made again with their layers' pictures.
+	 */
 	memcpy(&mixed, style, sizeof(mixed));
 	mixed.background_color = kept->background_color;
 	memcpy(mixed.background_position, kept->background_position, sizeof(mixed.background_position));

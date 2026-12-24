@@ -117,6 +117,12 @@
 #define LIST_MASK_REACH_MAX	1024.0f
 
 /*
+ * The background-clip of a layer that cuts nothing (mask-clip: no-clip), known in this file only.  A background layer's
+ * 3 is text and CSS_MASK_NO_CLIP is 3 too, so a mask layer's no-clip is not copied into its base's clip as it is.
+ */
+#define LIST_CLIP_OPEN		4
+
+/*
  * Which part of a block is being painted: the whole box; its own background
  * and borders, or what is inside it, while a stacking context's content waits
  * for its negative layers; or one painting phase of a block of a flow, whose
@@ -431,7 +437,10 @@ static void list_isolators_collect(struct list_walk *walk, const struct layout_b
 static int list_mask_grouped(const struct layout_box *box);
 static void list_group_mask(struct list_walk *walk, const struct layout_box *box, size_t at);
 static void list_mask_cover(struct list_walk *walk, const struct layout_box *box, size_t at, const struct list_area *area);
-static void list_mask_element(struct list_walk *walk, const struct layout_box *box);
+static void list_mask_element(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *base);
+static void list_mask_layers(struct list_walk *walk, const struct layout_box *box, const struct list_area *area);
+static void list_mask_mark(struct list_walk *walk, const struct paint_mask_area *whole, int composite, int luminance);
+static void list_mask_origin(const struct layout_box *box, int origin, const struct list_area *area, struct list_area *placed);
 static int list_mask_border(const struct layout_box *box, struct list_area *area);
 static void list_mask_picture(struct list_walk *walk, const struct list_area *area, const struct img_bitmap *picture);
 static void list_mask_layer(const struct layout_box *box, struct css_background_layer *layer);
@@ -1480,6 +1489,10 @@ paint_dump(
 			wb_buffer_printf(out, "rect %.2f %.2f %.2f %.2f ", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
 			    (double)layout_to_px(item->width), (double)layout_to_px(item->height));
 			list_color(out, item->color);
+			if (item->mask_layer != 0)
+				wb_buffer_printf(out, " mask-layer %d", item->mask_layer - 1);
+			if (item->mask_luminance)
+				wb_buffer_append_string(out, " luminance");
 			if (item->rounded) {
 				wb_buffer_append_string(out, " radius");
 				for (corner = 0; corner < 4; corner++)
@@ -2417,16 +2430,19 @@ static int
 list_mask_grouped(
 	const struct layout_box *box)
 {
+	int masked;
+
 	/* A covered foreignObject's box is masked by its cover. */
 	if (box->svg_fo != NULL && box->svg_fo->cover)
 		return 1;
-	if (box->style->mask_image == NULL && box->style->mask_gradient == NULL)
+	masked = css_style_masked(box->style);
+	if (!masked)
 		return 0;
 	return box->parent != NULL && !list_mask_solid(box);
 }
 
 /*
- * Marks a box's group (the item at) as masked and pushes its mask's first layer right after it, as items that cover
+ * Marks a box's group (the item at) as masked and pushes its mask's layers right after it, as items that cover
  * the group rather than paint: placed in the border box, or for an inline box in the union of its spans.  A mask
  * image that is not there leaves the group with no mask items, which shows nothing.  An inline box whose spans cannot
  * be found is painted as if it had no mask.
@@ -2458,9 +2474,15 @@ list_group_mask(
 		return;
 	}
 
+	/* Several layers, or an operator, a clip, an origin or a mode of their own, are joined as they are painted. */
+	if (box->style->mask_more != NULL) {
+		list_mask_layers(walk, box, &area);
+		return;
+	}
+
 	/* A <mask> element's drawing covers the box, its shadows and outline, whatever the other mask properties say. */
 	if ((box->mask_elements & 1U) != 0U) {
-		list_mask_element(walk, box);
+		list_mask_element(walk, box, box->mask);
 		return;
 	}
 	if (box->style->mask_gradient == NULL && box->mask == NULL)
@@ -2514,13 +2536,15 @@ list_mask_cover(
 }
 
 /*
- * Pushes the mask of a box whose mask is a <mask> element (the group pushed last): a drawing of the element over the area it
- * covers, at the size the box is shown at.  A box of no size, or a drawing that cannot be made, shows nothing.
+ * Pushes the mask of a box's layer that is a <mask> element (the group pushed last), base its record's picture: a drawing
+ * of the element over the area it covers, at the size the box is shown at.  A box of no size, or a drawing that cannot be
+ * made, shows nothing.
  */
 static void
 list_mask_element(
 	struct list_walk *walk,
-	const struct layout_box *box)
+	const struct layout_box *box,
+	const struct img_bitmap *base)
 {
 	struct paint_mask_area covered;
 	struct list_area area;
@@ -2554,7 +2578,7 @@ list_mask_element(
 			width = 1;
 		if (height < 1)
 			height = 1;
-		picture = walk->source->image_variant(walk->source->image_context, box, box->mask, width, height, magnify);
+		picture = walk->source->image_variant(walk->source->image_context, box, base, width, height, magnify);
 	}
 
 	/* Without one the group has no mask items, which shows nothing. */
@@ -2563,6 +2587,167 @@ list_mask_element(
 
 	/* The drawing over the area. */
 	list_mask_picture(walk, &area, picture);
+}
+
+/*
+ * Pushes the mask of a box whose mask has several layers, or an operator, a clip, an origin or a mode of its own (the group
+ * pushed last): each layer that has a picture or a gradient, from the bottom one (the last of the list), after a mark of
+ * how it is read and joined onto those under it.  A layer of none, or of a picture that cannot be had, is left out of the
+ * joining.  area is the border box, or an inline box's spans as one piece.
+ */
+static void
+list_mask_layers(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct list_area *area)
+{
+	struct paint_mask_area whole;
+	struct css_mask_layer layer;
+	struct list_area reached;
+	struct list_area placed;
+	const struct list_area *painting;
+	const struct layout_box *clip_box;
+	const struct layout_box *fill_owner;
+	const struct img_bitmap *picture;
+	struct paint_item *item;
+	size_t first;
+	size_t at;
+	uint32_t tint;
+	int layers;
+	int index;
+	int composite;
+	int element;
+	int luminance;
+	int found;
+
+	/* What a <mask> element's drawing and no-clip cover: the border box, its shadows and outline. */
+	found = paint_mask_area(box, &whole);
+	if (!found)
+		return;
+	reached.x = whole.x;
+	reached.y = whole.y;
+	reached.width = whole.width;
+	reached.height = whole.height;
+
+	/* The layers' tiles are not taken by a box's background-clip: text. */
+	first = walk->list->items.count;
+	fill_owner = walk->fill_owner;
+	walk->fill_owner = NULL;
+
+	/* Each layer, from the bottom one, which those above are joined onto. */
+	layers = css_mask_layer_count(box->style);
+	for (index = layers - 1; index >= 0; index--) {
+		css_mask_layer(box->style, index, &layer);
+		picture = NULL;
+		if (index == 0)
+			picture = box->mask;
+		else if (box->mask_layers != NULL)
+			picture = box->mask_layers[index];
+
+		/* A layer with nothing to show takes no part. */
+		if (layer.base.gradient == NULL && picture == NULL)
+			continue;
+
+		/* The bottom layer of the list has nothing under it for its operator to act on: it is added. */
+		composite = layer.composite;
+		if (index == layers - 1)
+			composite = CSS_MASK_ADD;
+
+		/* A <mask> element's mode is read into its drawing; another layer of luminance keeps its colors. */
+		element = 0;
+		if ((box->mask_elements & (1U << index)) != 0U)
+			element = 1;
+		luminance = 0;
+		if (!element && layer.mode == CSS_MASK_LUMINANCE)
+			luminance = 1;
+
+		/* The mark, then the layer's items. */
+		list_mask_mark(walk, &whole, composite, luminance);
+		if (element) {
+			list_mask_element(walk, box, picture);
+			continue;
+		}
+
+		/* Placed in its mask-origin box, painted in its mask-clip box (no-clip: the whole area, its corners not rounded). */
+		list_mask_origin(box, layer.origin, area, &placed);
+		painting = area;
+		clip_box = box;
+		if (layer.clip == CSS_MASK_NO_CLIP) {
+			painting = &reached;
+			clip_box = NULL;
+			layer.base.clip = LIST_CLIP_OPEN;
+		}
+
+		/* A layer of alpha is painted white, its alpha covering; one of luminance in its own colors. */
+		tint = 0xffffffffU;
+		if (luminance)
+			tint = 0U;
+		list_background_layer(walk, box, &layer.base, layer.base.gradient != NULL ? NULL : picture, &placed, painting, clip_box, tint);
+	}
+
+	/* All that was pushed is the group's mask. */
+	walk->fill_owner = fill_owner;
+	for (at = first; at < walk->list->items.count; at++) {
+		item = wb_vector_at(&walk->list->items, at);
+		if (item->masking == 0)
+			item->masking = 1;
+	}
+}
+
+/* Pushes the mark that begins a layer of a mask: a masking rectangle of no color over the whole area, which draws nothing. */
+static void
+list_mask_mark(
+	struct list_walk *walk,
+	const struct paint_mask_area *whole,
+	int composite,
+	int luminance)
+{
+	struct paint_item item;
+	int error;
+
+	/* The rectangle, carrying how the layer is read and joined. */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_RECT;
+	item.x = whole->x;
+	item.y = whole->y;
+	item.width = whole->width;
+	item.height = whole->height;
+	item.masking = 1;
+	item.mask_layer = (uint8_t)(1 + composite);
+	item.mask_luminance = (uint8_t)luminance;
+
+	/* Pushed as it is (list_rect would drop a rectangle of no color). */
+	error = wb_vector_push(&walk->list->items, &item);
+	if (error != 0)
+		walk->error = error;
+}
+
+/* Takes the box of a mask-origin in a mask's area: the border box, or the padding or the content box inside it. */
+static void
+list_mask_origin(
+	const struct layout_box *box,
+	int origin,
+	const struct list_area *area,
+	struct list_area *placed)
+{
+	/* The border box is the area. */
+	*placed = *area;
+	if (origin == CSS_MASK_BORDER)
+		return;
+
+	/* Within the border. */
+	placed->x += box->border[CSS_LEFT];
+	placed->y += box->border[CSS_TOP];
+	placed->width -= box->border[CSS_LEFT] + box->border[CSS_RIGHT];
+	placed->height -= box->border[CSS_TOP] + box->border[CSS_BOTTOM];
+	if (origin != CSS_MASK_CONTENT)
+		return;
+
+	/* Within the padding too. */
+	placed->x += box->padding[CSS_LEFT];
+	placed->y += box->padding[CSS_TOP];
+	placed->width -= box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
+	placed->height -= box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 }
 
 /* Takes a box's border box as its mask's area, or an inline box's spans as one piece; 0 for an inline box with none found. */
@@ -9409,6 +9594,10 @@ list_mask_solid(
 	if (box->style->mask_image == NULL && box->style->mask_gradient == NULL)
 		return 0;
 
+	/* A mask of several layers, or of an operator, a clip, an origin or a mode of its own, is not tiled into the color. */
+	if (box->style->mask_more != NULL)
+		return 0;
+
 	/* A <mask> element's drawing covers more than the color (it is not tiled into it). */
 	if ((box->mask_elements & 1U) != 0U)
 		return 0;
@@ -9696,7 +9885,9 @@ list_background_layer(
 	}
 
 	/* The tiles, inside the painting area (a box's rounded as the area its background-clip leaves is), up to a number no page needs. */
-	rounded = box != walk->canvas_box && list_clip_shape(box, clip_box != NULL ? layer->clip : 0, &shape);
+	rounded = 0;
+	if (box != walk->canvas_box && layer->clip != LIST_CLIP_OPEN)
+		rounded = list_clip_shape(box, clip_box != NULL ? layer->clip : 0, &shape);
 	at = walk->list->items.count;
 	list_clip_rect(walk, painting);
 	if (rounded && walk->list->items.count > at) {
