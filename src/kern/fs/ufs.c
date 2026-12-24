@@ -4671,7 +4671,7 @@ state(
  * A volume stops taking writes when a rollback, a quota credit or a journal
  * step leaves its on-disk state uncertain, since a later write would build
  * on that state.  Until the next mount the volume answers EROFS, and
- * without this report nothing says why (BUG-288).  Only the transition is
+ * without this report nothing says why.  Only the transition is
  * reported, so a volume that keeps failing does not flood the log.
  */
 static void

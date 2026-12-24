@@ -66,7 +66,8 @@ uses forced unit access.
 Writes and flushes fail with
 .B EROFS
 from now on.
-The message is not logged when the medium is gone.
+Once the driver has marked the medium as gone the message is not logged; a disk
+that is pulled out may still log it before that.
 .TP
 .BI "usb-uas: attach error=" e "; owner retained for stop"
 The attach failed in a way that left the device to be stopped when it is
