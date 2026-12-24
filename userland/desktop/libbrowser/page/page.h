@@ -204,11 +204,11 @@ struct page_scan {
 
 /* How a page's canvases draw (BROWSER_CANVAS, read once for the process). */
 enum page_canvas_mode {
-	/* As the program decides: today their own pixels. */
+	/* A record where the view's GPU draws it (paint_gpu_canvas_edge), else their own pixels. */
 	PAGE_CANVAS_AUTO,
 	/* Into their own pixels. */
 	PAGE_CANVAS_CPU,
-	/* A record of the drawing in place of pixels, where it may. */
+	/* A record of the drawing in place of pixels, where it may, with or without a GPU. */
 	PAGE_CANVAS_RECORD
 };
 
