@@ -1,0 +1,210 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Where the values of a specialized graph are held when it becomes machine
+ * code, and the plan of everything that moves them (opt-slots.c).
+ *
+ * A BOXED value, which may be a cell, has one home: the registers of the
+ * bytecode in the VM's frame.  It is never held in the native frame or in a
+ * machine register from one node to another.  A typed value (an int32, a
+ * double or a truth) has a slot of the native frame, shared with other typed
+ * values whose lives do not meet.  A constant (undefined, empty, an int32, a
+ * constant of the unit) has no home: it is made where it is used.
+ *
+ * The plan says, for each node, where its operands are read from, what is
+ * converted and moved into the frame before it, and how the frame is made
+ * whole when it leaves (its exit record); and, for each edge, what is copied
+ * into the typed phis it comes to.  Whoever writes the machine code emits
+ * the plan and decides nothing again.
+ *
+ * The plan follows what each register of the frame holds, node after node.
+ * The frame is written only as said here, and the code must keep to it:
+ * - At a block's start, a register alive there holds its phi when it has one
+ *   of a boxed kind, nothing known when its phi is typed, else the value
+ *   every predecessor's end has for it when they agree and it is boxed (a
+ *   constant is), else nothing known.  On the block on the edge a for-in or
+ *   for-of loop goes on, the loop's result register holds nothing known: the
+ *   loop's function wrote it.
+ * - An ENTRY node's register holds it.
+ * - Before an instruction done generically, a call, a construction, a for-in
+ *   or for-of step, a return or a throw, the frame holds what the node reads,
+ *   the boxed and constant values of its state and, when it may go on in a
+ *   new frame (FRAME), every value of its state.
+ * - Before a block's last node the frame also holds the values alive at the
+ *   block's end: the boxed and constant ones, and the typed ones a successor
+ *   takes in a boxed phi.
+ * - After an instruction done generically, a call or a construction, its
+ *   second result register holds the second result and then its result
+ *   register the result.  Its function writes no other register of the frame:
+ *   scripts it runs have their own frames, and a collector changes addresses
+ *   in place, so the values stay the same.
+ * - A for-in or for-of step writes its result register only on the way on.
+ * - A typed operation, a loop's head, a jump and the constants' nodes write
+ *   no register of the frame (a MOV is no node at all).
+ */
+
+#ifndef KEILAND_BROWSER_VM_JIT_OPT_H
+#define KEILAND_BROWSER_VM_JIT_OPT_H
+
+#include "vm/jit/ir.h"
+
+#include <stdint.h>
+
+/* The most local slots a version has: the reach of a one-instruction load on riscv64. */
+#define VM_JIT_OPT_SLOTS_MAX	240U
+
+/* No slot, no exit. */
+#define VM_JIT_OPT_NONE		UINT32_MAX
+
+/* Where a value is read from or written to. */
+enum vm_jit_opt_place_kind {
+	VM_JIT_OPT_PLACE_REGISTER,	/* where: a register of the frame */
+	VM_JIT_OPT_PLACE_SLOT,		/* where: a local slot of the native frame */
+	VM_JIT_OPT_PLACE_SCRATCH,	/* the one machine register a cycle of moves is broken with */
+	VM_JIT_OPT_PLACE_BITS,		/* bits: an immediate (a value that is no cell, or a typed slot's bits) */
+	VM_JIT_OPT_PLACE_POOL		/* where: a constant of the unit, read when the code runs */
+};
+
+/* One place. */
+struct vm_jit_opt_place {
+	uint32_t kind;		/* VM_JIT_OPT_PLACE_* */
+	uint32_t where;
+	uint64_t bits;
+};
+
+/*
+ * One copy of 64 bits.  The moves of a list are done in their order; none of
+ * them calls a function, so the scratch register may hold a value of the
+ * frame between two of them.
+ */
+struct vm_jit_opt_move {
+	struct vm_jit_opt_place to;
+	struct vm_jit_opt_place from;
+};
+
+/*
+ * A call of a typed operation's function (BOX_INT32, BOX_BOOL, BOX_DOUBLE or
+ * INT32_TO_DOUBLE) that turns a local slot's value into a temporary slot.
+ * The conversions of a list are all done before its moves, so no function is
+ * called while a move is under way.
+ */
+struct vm_jit_opt_convert {
+	uint32_t operation;	/* the typed operation's enum vm_jit_ir_op */
+	uint32_t from;		/* the slot it reads */
+	uint32_t to;		/* the temporary slot it writes */
+};
+
+/* What is written before a node, or on an edge: the conversions, then the moves, both in their order. */
+struct vm_jit_opt_writes {
+	uint32_t first_convert;		/* in the plan's converts */
+	uint32_t convert_count;
+	uint32_t first_move;		/* in the plan's moves */
+	uint32_t move_count;
+};
+
+/*
+ * What is done at one node.  A typed operation reads its operands from the
+ * places of its operands and writes its result into its slot.  A conditional
+ * jump has one operand: a slot holding its truth, or a boxed value (a
+ * register or a constant), whose truth the code takes into the truth slot
+ * before it does the writes and then branches on.
+ */
+struct vm_jit_opt_node {
+	struct vm_jit_opt_writes writes;	/* before the node, after a jump's truth */
+	uint32_t first_operand;			/* in the plan's operands */
+	uint32_t operand_count;
+	uint32_t exit;				/* its exit record, VM_JIT_OPT_NONE for none */
+};
+
+/* What is written on a block's edges, by successor. */
+struct vm_jit_opt_block {
+	struct vm_jit_opt_writes edges[2];
+};
+
+/* How a register's value is made when the code leaves. */
+enum vm_jit_opt_from {
+	VM_JIT_OPT_FROM_INT32,		/* a local slot holding an int32 (where: the slot) */
+	VM_JIT_OPT_FROM_DOUBLE,		/* a local slot holding a double */
+	VM_JIT_OPT_FROM_BOOL,		/* a local slot holding a truth */
+	VM_JIT_OPT_FROM_REGISTER,	/* another register of the frame (where: it) */
+	VM_JIT_OPT_FROM_CONSTANT_INT32,	/* an int32 constant (where: its bits) */
+	VM_JIT_OPT_FROM_POOL,		/* a constant of the unit (where: its index) */
+	VM_JIT_OPT_FROM_UNDEFINED,
+	VM_JIT_OPT_FROM_EMPTY
+};
+
+/* One register an exit writes, and where its value comes from. */
+struct vm_jit_opt_value {
+	uint32_t reg;
+	uint32_t kind;		/* VM_JIT_OPT_FROM_* */
+	uint32_t where;
+};
+
+/* Why the code leaves at an exit. */
+enum vm_jit_opt_why {
+	VM_JIT_OPT_WHY_OPERATION,	/* a typed operation that would not take its operands */
+	VM_JIT_OPT_WHY_LOOP,		/* a loop's head asked to end; not a failure of the code */
+	VM_JIT_OPT_WHY_STRESS		/* the tests' forced exit */
+};
+
+/*
+ * One exit record: the instruction the interpreter goes on at, and the
+ * registers written before it does, those whose frame does not already hold
+ * their value.  All the values are read before any is written, so a record
+ * may exchange registers.
+ */
+struct vm_jit_opt_exit {
+	uint32_t pc;
+	uint32_t first;		/* in the plan's values */
+	uint32_t count;
+	uint16_t why;		/* VM_JIT_OPT_WHY_* */
+	uint16_t note;		/* VM_JIT_TYPED_NOTE_*: what the type feedback of pc gets */
+};
+
+/*
+ * The plan of one graph.  slot, nodes and blocks are by the graph's ids; the
+ * vectors hold what they name.  The slots are the values' first
+ * (value_slots), then the conversions' temporaries (temp_slots), then the
+ * truth of a conditional jump.
+ */
+struct vm_jit_opt_plan {
+	uint32_t node_count;
+	uint32_t block_count;
+	uint32_t value_slots;
+	uint32_t temp_slots;
+	uint32_t truth_slot;
+	uint32_t slot_count;
+	uint32_t *slot;				/* by node: its value's slot, VM_JIT_OPT_NONE for one with none */
+	struct vm_jit_opt_node *nodes;		/* by node */
+	struct vm_jit_opt_block *blocks;	/* by block */
+	struct wb_vector converts;		/* struct vm_jit_opt_convert */
+	struct wb_vector moves;			/* struct vm_jit_opt_move */
+	struct wb_vector operands;		/* struct vm_jit_opt_place */
+	struct wb_vector exits;			/* struct vm_jit_opt_exit */
+	struct wb_vector values;		/* struct vm_jit_opt_value */
+};
+
+/*
+ * Makes the plan of a specialized graph (opt-slots.c).  Returns 0, ENOMEM,
+ * E2BIG when it needs more slots than VM_JIT_OPT_SLOTS_MAX (the entry is not
+ * optimized), or EINVAL for a graph not specialized or one a boxed value has
+ * no home in.  After a failure the plan holds nothing and needs no release.
+ */
+int vm_jit_opt_plan_make(struct vm_jit_opt_plan *plan, const struct vm_jit_ir *graph);
+void vm_jit_opt_plan_release(struct vm_jit_opt_plan *plan);
+
+/*
+ * Puts copies that are to happen at once into an order that does the same one
+ * at a time: each place is read before it is written over, and a cycle is
+ * broken with the scratch register.  The places written are all different;
+ * ordered has room for twice the copies.  Returns 0, ENOMEM, or EINVAL for a
+ * write of a place that is no register or slot, or two writes of one place.
+ */
+int vm_jit_opt_copies(const struct vm_jit_opt_move *wanted, uint32_t count, struct vm_jit_opt_move *ordered, uint32_t *ordered_count);
+
+#endif
