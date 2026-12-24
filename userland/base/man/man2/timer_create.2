@@ -139,7 +139,9 @@ a process whose own threads have all ended with
 .BR pthread_exit (3)
 goes on and is still notified, until something calls
 .BR exit (3)
-or a signal ends it.
+or
+.B SIGKILL
+ends it: the threads that are left block every other signal.
 .PP
 .B timer_delete
 of a

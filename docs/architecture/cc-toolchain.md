@@ -383,7 +383,8 @@ itself, for the program and for every shared object:
   joins detached threads takes itself out of the count when it starts, so it
   keeps no process alive. The one behind `SIGEV_THREAD` stays in it: a program
   that has asked for such notifications gets them after its own threads have
-  ended, and ends by `exit()` or a signal.
+  ended, and ends by `exit()` or `SIGKILL`: the threads that are left block
+  every other signal.
 - A thread blocks every signal before it leaves the count. A handler that ended
   the thread again would otherwise take it out twice, and `exit(0)` would end
   the process under a thread that still runs.

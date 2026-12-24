@@ -79,7 +79,10 @@ or
 .BR mq_notify (3),
 the process ends by
 .BR exit (3)
-or a signal, and not when the last of the program's threads terminates.
+or
+.BR SIGKILL ,
+and not when the last of the program's threads terminates; the library's
+threads that are left block every other signal.
 .PP
 .B pthread_join
 waits until the thread
