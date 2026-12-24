@@ -47,13 +47,13 @@
  * the end the whole outline shifts right and up by the pen radii, so that the
  * left and bottom sides of upright and level edges stay where they were.
  *
- * Sources:
- *   W. Tiller and E. G. Hanson, "Offsets of Two-Dimensional Profiles", IEEE
- *   Computer Graphics and Applications 4(9), 1984 (offsetting a profile by
- *   intersecting the lines of its moved edges).
- *   M. de Berg, O. Cheong, M. van Kreveld and M. Overmars, "Computational
- *   Geometry: Algorithms and Applications", 3rd ed., Springer, 2008,
- *   chapter 13 (Minkowski sums).
+ * Procedure referenced: W. Tiller and E. G. Hanson, "Offsets of
+ * Two-Dimensional Profiles", IEEE Computer Graphics and Applications 4(9),
+ * 1984 (offsetting a profile by intersecting the lines of its moved edges).
+ *
+ * Procedure referenced: M. de Berg, O. Cheong, M. van Kreveld and M. Overmars,
+ * "Computational Geometry: Algorithms and Applications", 3rd ed., Springer,
+ * 2008, chapter 13 (Minkowski sums).
  */
 
 /* How far a corner may travel, in multiples of the larger move of its two edges. */
