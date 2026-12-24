@@ -219,7 +219,7 @@ static int csp_policy_decide(struct csp_check *check, const struct bind_csp_poli
 static int csp_pick(const struct bind_csp_policy *policy, const struct csp_kind *kind, int *position);
 static int csp_message(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position, struct wb_buffer *message);
 static int csp_blocked_uri(struct csp_check *check, struct wb_buffer *out);
-static int csp_form_uri(struct csp_check *check, struct wb_buffer *out);
+static int csp_report_uri(struct csp_check *check, struct wb_buffer *out);
 static int csp_frame_uri(struct csp_check *check, int console, struct wb_buffer *out);
 static int csp_event_string(struct bind_window *window, struct csp_event_values *event, const char *text, size_t length);
 static void csp_event_trace(struct vm_heap *heap, void *context);
@@ -1179,7 +1179,7 @@ bind_csp_form_rules(
 	request.kind = BIND_CSP_FORM;
 	request.url = url;
 	csp_check_open(&check, NULL, &request);
-	error = csp_form_uri(&check, out);
+	error = csp_report_uri(&check, out);
 	csp_check_close(&check);
 	if (error != 0)
 		return error;
@@ -1304,7 +1304,7 @@ bind_csp_form_redirected(
 	csp_check_open(&decide, window, &reached);
 	wb_buffer_init(&shown);
 	wb_buffer_init(&action);
-	error = csp_form_uri(&decide, &shown);
+	error = csp_report_uri(&decide, &shown);
 	if (error == 0)
 		error = wb_buffer_append(&action, action_text, action_length);
 
@@ -2862,7 +2862,7 @@ csp_message(
 			if (action == BIND_CSP_FRAME)
 				error = csp_frame_uri(check, 1, &shown);
 			else
-				error = csp_form_uri(check, &shown);
+				error = csp_report_uri(check, &shown);
 			if (error != 0) {
 				wb_buffer_release(&shown);
 				return error;
@@ -2927,7 +2927,7 @@ csp_blocked_uri(
 	}
 
 	/* Any other URL is shown without what it may carry that names its user. */
-	error = csp_form_uri(check, out);
+	error = csp_report_uri(check, out);
 	if (error != 0)
 		return error;
 
@@ -2936,12 +2936,12 @@ csp_blocked_uri(
 }
 
 /*
- * Gives what a form's violation, or one of another action that has a URL, shows of it (CSP 3 5.4): a web URL without
+ * Gives what the violation of an action that has a URL shows of it (CSP 3 5.4): a web URL without
  * its credentials and fragment, and only the scheme of any other (javascript:, data:, mailto:).  A redirected action
  * shows the URL it asked for: the one reached may tell the page what another origin answered.
  */
 static int
-csp_form_uri(
+csp_report_uri(
 	struct csp_check *check,
 	struct wb_buffer *out)
 {
@@ -2958,7 +2958,7 @@ csp_form_uri(
 		request.url = request.asked;
 		request.asked = NULL;
 		csp_check_open(&asked, check->window, &request);
-		error = csp_form_uri(&asked, out);
+		error = csp_report_uri(&asked, out);
 		csp_check_close(&asked);
 		return error;
 	}
@@ -3019,7 +3019,7 @@ csp_frame_uri(
 		if (console)
 			error = wb_buffer_append_string(out, check->request->url);
 		else
-			error = csp_form_uri(check, out);
+			error = csp_report_uri(check, out);
 		return error;
 	}
 
