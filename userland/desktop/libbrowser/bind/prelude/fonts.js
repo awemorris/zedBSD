@@ -11,7 +11,7 @@
   (function () {
     var desc = typeof g.Document === 'function' ? Object.getOwnPropertyDescriptor(g.Document.prototype, 'fonts') : null;
     if (!desc || !desc.get) return;
-    var fontsLoad = native.fontsLoad, fontsDeclare = native.fontsDeclare, fontsDrop = native.fontsDrop, fontsState = native.fontsState;
+    var fontsLoad = native.fontsLoad, fontsDeclare = native.fontsDeclare, fontsDrop = native.fontsDrop, fontsState = native.fontsState, fontsWatch = native.fontsWatch;
     var BASE_URI = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'baseURI').get), BTOA = g.btoa;
     var FROM_CHAR_CODE = String.fromCharCode, CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt), TRIM = UNCURRY(String.prototype.trim);
     var FROM_CODE_POINT = String.fromCodePoint, TO_UPPER_CASE = UNCURRY(String.prototype.toUpperCase);
@@ -482,7 +482,7 @@
           // released when the page is done (the native ready) and its load() calls and faces are settled; once it is, a load() that
           // fetches a face (or a face of the set that is loaded), or a face the layout asks for when ready is read, makes the set
           // loading again, with a new ready released when the last of them settles. The status is "loading" while a font comes.
-          var waiting = [], pending = 0, announced = false, ready, release = null, faces;
+          var waiting = [], pending = 0, announced = false, holding = false, failures = 0, ready, release = null, faces;
           ready = new SAFE_PROMISE(function (resolve) {
             release = resolve;
             PROMISE_THEN(set.ready, function () {
@@ -511,9 +511,10 @@
               SET_TIMEOUT(done, 0);
             });
           };
-          // Fires one of the set's events with the faces it tells of.
+          // Fires one of the set's events with the faces it tells of.  The event is made as a FontFaceSetLoadEvent without running
+          // its constructor, whose chain of prototypes a page may have changed to one that throws.
           var fire = function (type, list) {
-            var event = new FontFaceSetLoadEvent(type);
+            var event = REFLECT_CONSTRUCT(SAFE_EVENT, [type], FontFaceSetLoadEvent);
             WEAK_MAP_SET(EVENT_FACES, event, OBJECT_FREEZE(list));
             native.fire(set, event, type);
           };
@@ -523,20 +524,28 @@
             announced = true;
             SET_TIMEOUT(function () { fire('loading', []); }, 0);
           };
-          // The set is loaded: loadingdone (and loadingerror when a face of the set failed), then ready.  A load() a listener
-          // starts makes the set loading again, with a ready of its own.
+          // The set is loaded: loadingdone (and loadingerror when a face of the set or of a sheet failed), then ready.  A load() a
+          // listener starts makes the set loading again, with a ready of its own.
           var done = function () {
-            var r, arrived = [], failed = [];
+            var r, count, sheetFailed, arrived = [], failed = [];
             if (pending !== 0 || release === null) return;
             faces.refresh();
             if (pending !== 0) return;
             faces.tell(arrived, failed);
+            // The faces of sheets are not listed: the event of their failure carries none.
+            count = fontsWatch(doc);
+            sheetFailed = count > failures;
+            failures = count;
             r = release;
             release = null;
             announced = false;
-            fire('loadingdone', arrived);
-            if (failed.length !== 0) fire('loadingerror', failed);
-            r(set);
+            // ready is released even if an event could not be fired; the error is the timer task's to report.
+            try {
+              fire('loadingdone', arrived);
+              if (failed.length !== 0 || sheetFailed) fire('loadingerror', failed);
+            } finally {
+              r(set);
+            }
           };
           // A load() call or a face on its way counts, and the set is loading until the last of them ends.  quiet: the wait
           // may be for a sheet only, which no event tells of.
@@ -568,18 +577,30 @@
               if (root !== null) { BOUNDS(root); BOUNDS(root); }
             } catch (e) {}
           };
-          var hold = function () {
-            lay();
-            if (!coming()) return;
+          // Counts the set loading until no face a layout asked for is on its way (one such count at a time).
+          var keep = function () {
+            if (holding) return;
+            holding = true;
             begin(true);
             watch(function () {
               if (coming()) return false;
               // A sheet that came may name faces only a layout asks for.
               lay();
               if (coming()) return false;
+              holding = false;
               end();
               return true;
             });
+          };
+          var hold = function () {
+            lay();
+            if (coming()) keep();
+          };
+          // A face of the document began to be fetched (the page says so at its turn; the face may be in already).  The first ready
+          // waits for the page to come to rest and holds the set itself then, so before that only loading is told.
+          var started = function () {
+            announce();
+            if (!waiting) keep();
           };
           var renew = function () { if (release === null && waiting === null) hold(); };
           OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, get: function () { renew(); return ready; }, enumerable: true, configurable: true });
@@ -623,6 +644,10 @@
             if (state < 0) throw notFont(f);
             return state === 0;
           });
+          // Faces whose fetch begins from now are told of (started), and faces that failed before are not told of again; one
+          // already on its way makes the set loading now.
+          failures = fontsWatch(doc, started);
+          coming();
         }
         return set;
       },

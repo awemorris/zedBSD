@@ -963,6 +963,11 @@ struct bind_host {
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id);
 	/*
+	 * Notes that the document's set of faces wants to hear of fetches that begin (the page then calls the
+	 * function the document keeps for it at its next turn), and gives how many faces of the document's sheets failed.
+	 */
+	int (*fonts_watch)(void *context, struct dom_document *document);
+	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
 	 * document the focus is in), or NULL (the body stands for it).  The element is not retargeted: one in a shadow

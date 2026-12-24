@@ -1077,6 +1077,10 @@ struct page {
 	uint32_t laid_out_fonts;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
+	/* A script asked for a document's set of faces (from then on a face's fetch that begins is noted for it). */
+	int fonts_watched;
+	/* A face's fetch began since the sets were last told (the next turn tells them). */
+	int fonts_start_due;
 	uint32_t styling;
 	page_console console;
 	void *console_context;
@@ -1573,6 +1577,8 @@ void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
 int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+int page_fonts_watch(void *context, struct dom_document *document);
+int page_fonts_announce(struct page *page);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
 struct text_system *page_text_system(void *context);

@@ -68,6 +68,8 @@ def later(js):
     return "onload = function () { setTimeout(function () { %s }, 600); };" % js
 
 LATE = "CSS('@font-face{font-family:F;src:url(held.ttf)}#t{font-family:F,B}');"
+# A line a good while later, when whatever the page's fonts did has long been told.
+END = "setTimeout(function () { L('end ' + W() + ' ' + document.fonts.status); }, 2000);"
 ADD = "var f = new FontFace('G', 'url(%s)'); document.fonts.add(f); t.style.fontFamily = 'G,B';"
 CYCLE = ["loading [] loading", "loadingdone [] loaded"]
 
@@ -126,10 +128,29 @@ PAGES = {
                        "Array.prototype[Symbol.iterator] = function () { L('iterator'); return [][Symbol.iterator](); }; "
                        + LATE + " READY();"),
                  ["on loading", "loadingdone [] loaded", "ready 950 loaded"]),
+    # A set that only listens hears of the fonts a layout asks for, without the page reading ready, status or load().
+    "listens": ("LISTEN(); " + END, CYCLE + ["end 950 loaded"], "held.ttf?b"),
+    "listens-ready": ("LISTEN(); READY(); " + END, CYCLE + ["ready 950 loaded", "end 950 loaded"], "held.ttf?b"),
+    "style-after-load": ("LISTEN(); " + later(LATE) + END, CYCLE + ["end 950 loaded"]),
+    "used-added": ("LISTEN(); " + later(ADD % "held.ttf") + END,
+                   ["loading [] loading", "loadingdone [G:loaded] loaded", "end 950 loaded"]),
+    # A face of a sheet that no source gives is an error of the set, though the event lists no face.
+    "first-missing": ("LISTEN(); document.fonts.ready.then(function () { L('ready ' + document.fonts.status); }); "
+                      "setTimeout(function () { L('end ' + document.fonts.status); }, 2000);",
+                      CYCLE + ["loadingerror [] loaded", "ready loaded", "end loaded"], "none.ttf"),
+    "late-missing": (later("LISTEN(); CSS('@font-face{font-family:F;src:url(none.ttf)}#t{font-family:F,B}'); READY();"),
+                     CYCLE + ["loadingerror [] loaded", "ready 400 loaded"]),
+    # A page that changes what the event interface inherits from does not stop the events or ready.
+    "changed-interface": (later("window.onerror = function () { L('error'); }; "
+                                "Object.setPrototypeOf(FontFaceSetLoadEvent, function () { throw new Error('changed'); }); "
+                                "LISTEN(); " + LATE + " READY();"),
+                          CYCLE + ["ready 950 loaded"]),
 }
-for name, (script, want) in PAGES.items():
+# A page is its script, the lines it must log and, when it is not base.ttf, the font its text starts with.
+for name, page in PAGES.items():
+    head = HEAD if len(page) == 2 else HEAD.replace("url(base.ttf)", "url(%s)" % page[2])
     with open(os.path.join(work, name + ".html"), "w") as out:
-        out.write(HEAD + script + "</script></body>")
+        out.write(head + page[0] + "</script></body>")
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
