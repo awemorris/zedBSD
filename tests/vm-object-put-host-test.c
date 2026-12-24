@@ -50,12 +50,7 @@
  * leaves with status 42 only when the message is the one the step expects,
  * so a stop for another reason does not pass for it.
  *
- * Build and run from the top of the tree:
- *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
- *      -isystem $(clang -print-resource-dir)/include -DKERN_UAPI_NATIVE \
- *      -DKERN_TEST_CHECKPOINTS -Iinclude -Iinclude/libc -Isrc \
- *      tests/vm-object-put-host-test.c -o build/tmp/vm-object-put-host-test
- *   build/tmp/vm-object-put-host-test
+ * Build and run both ways with tests/vm-object-put-host-test.sh.
  *
  * The last line is "vm-object-put-host-test: PASS".
  */
