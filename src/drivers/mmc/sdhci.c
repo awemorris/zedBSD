@@ -218,6 +218,28 @@
 /* The pause between two status questions while the card is busy. */
 #define SD_STATUS_POLL_MICROSECONDS 1000U
 
+/*
+ * How the check of a card that may be gone asks: the status a few times,
+ * apart, unless a read or a write went through so lately that there is no
+ * need to ask at all.
+ */
+#define SD_CHECK_ATTEMPTS 3U
+#define SD_CHECK_PAUSE_MICROSECONDS 100000U
+#define SD_CHECK_QUIET_MICROSECONDS 5000000U
+
+/*
+ * How many times a card that does not answer as expected is initialized
+ * again before it is given up, and the pause between the tries.
+ */
+#define SD_INIT_ATTEMPTS 3U
+#define SD_INIT_PAUSE_MICROSECONDS 10000U
+
+/*
+ * How many CMD55s in a row an empty slot is allowed to leave unanswered
+ * when a new card is looked for.
+ */
+#define SD_QUIET_MISSES 3U
+
 /* The bytes of one block, the only block length the driver uses. */
 #define SD_BLOCK_BYTES 512U
 
@@ -249,6 +271,13 @@
  */
 #define RESPONSE_WORDS 4U
 #define RESPONSE_DROPPED_BITS 8U
+
+/*
+ * The bits of the highest response word that belong to a long response,
+ * which has 120 bits.  The eight bits above keep what the register held
+ * before, such as a part of the answer to an automatic CMD12.
+ */
+#define RESPONSE_HIGH_WORD_MASK 0x00ffffffU
 
 /*
  * The fields of the CSD that give the card's size, as the CSD's own bit
@@ -305,6 +334,13 @@ struct sdhci_unit {
 	/* What the attach found; card.rca is the card's address. */
 	struct drv_sdhci_card card;
 
+	/*
+	 * The identity (CID) of the card the attach brought up, as the four
+	 * response words without the bits above the answer.  A card
+	 * initialized again after an error must have the same one.
+	 */
+	uint32_t cid[RESPONSE_WORDS];
+
 	/* The published disk, or NULL before the attach finished. */
 	struct disk *disk;
 
@@ -320,12 +356,31 @@ struct sdhci_unit {
 	struct mutex lock;
 
 	/*
+	 * Nonzero once the lock is prepared, which the first claim of the
+	 * unit does; a lock that may be held is never prepared again.
+	 */
+	int lock_ready;
+
+	/*
 	 * Set once a failed transfer could neither be recovered nor the card
 	 * initialized again.  Every later transfer fails at once instead of
 	 * waiting out its deadlines, so a sync or a shutdown that meets a dead
 	 * card ends with an error rather than hanging.  Under the lock.
 	 */
 	int failed;
+
+	/*
+	 * Nonzero while a slot with a card just put in, or none, is looked at
+	 * again: nothing is written to the log.
+	 */
+	int quiet;
+
+	/*
+	 * Nonzero once a read or a write went through, and the counter value
+	 * until which that answers for the card being there.  Under the lock.
+	 */
+	int transfer_recent;
+	uint64_t recent_deadline;
 
 	/*
 	 * The interrupt status the last failed wait saw, an error or a
@@ -360,6 +415,13 @@ static int start_deadline(uint64_t microseconds, uint64_t *deadline);
 static int deadline_passed(uint64_t deadline);
 static void pause_microseconds(unsigned microseconds);
 static void report_card_detect(const struct drv_sdhci_config *config);
+static int bring_up_card(struct sdhci_unit *unit);
+static int ask_card(struct sdhci_unit *unit);
+static int initialize_checked(struct sdhci_unit *unit, int last);
+static void note_transfer(struct sdhci_unit *unit);
+static int transfer_is_recent(struct sdhci_unit *unit);
+static int reinitialize_card(struct sdhci_unit *unit);
+static void pause_bring_up(const struct sdhci_unit *unit, unsigned microseconds);
 static int controller_init(struct sdhci_unit *unit);
 static int set_clock(struct sdhci_unit *unit, uint64_t target);
 static void read_long_response(const struct sdhci_unit *unit, uint32_t response[RESPONSE_WORDS]);
@@ -388,7 +450,8 @@ static const struct disk_ops sd_ops = {
 };
 
 /*
- * Brings up the card in a controller's slot and publishes it as a disk.
+ * Claims a controller, brings up the card in its slot and publishes it as a
+ * disk.
  *
  * Returns 0 with the disk, EBUSY when the unit number is outside the table
  * or already in use, or the errno of the step that failed; a failed attach
@@ -400,10 +463,6 @@ drv_sdhci_attach(
 	struct disk **disk)
 {
 	struct sdhci_unit *unit;
-	uint32_t capabilities;
-	uint32_t present;
-	uint32_t status;
-	uint16_t version;
 	int error;
 
 	/* Refuses a description without registers, or nowhere to put the disk. */
@@ -441,60 +500,139 @@ drv_sdhci_attach(
 	if (unit->max_clock_hz == 0)
 		unit->max_clock_hz = SD_DEFAULT_CLOCK_HZ;
 
+	/* Prepares the lock that serializes the unit's commands, once for the unit's life. */
+	if (!unit->lock_ready) {
+		error = mutex_init(&unit->lock, LOCK_RANK_DISK, "sdhci");
+		if (error != 0)
+			return error;
+		unit->lock_ready = 1;
+	}
+
 	/* Writes what the slot's card detect says to the boot log. */
 	report_card_detect(config);
 
-	/* Reads what the controller advertises. */
-	capabilities = read_register32(unit, REG_CAPABILITIES);
-	present = read_register32(unit, REG_PRESENT);
-	version = read_register16(unit, REG_HOST_VERSION);
-
-	/* Keeps the capabilities for the card's description and the version for the clock divisor. */
-	unit->card.capabilities = capabilities;
-	unit->card.rca = 0;
-	unit->card.high_capacity = 0;
-	unit->card.block_count = SD_UNKNOWN_BLOCK_COUNT;
-	unit->card.bus_width = 1U;
-	unit->card.card_clock = 0;
-	unit->spec_version = (unsigned)(version & 0xffU);
-
-	/* Writes the controller's address and what it advertises to the boot log. */
-	kern_logf("sdhci: base=%p caps=%x present=%x version=%x\n",
-		  (void *)(uintptr_t)unit->physical_base,
-		  capabilities,
-		  present,
-		  (unsigned)version);
-
-	/* Resets the controller and brings the card to the transfer state. */
-	error = controller_init(unit);
-	if (error != 0) {
-		status = read_register32(unit, REG_INT_STATUS);
-		present = read_register32(unit, REG_PRESENT);
-		kern_logf("sdhci: init error=%u status=%x present=%x\n",
-			  (unsigned)error,
-			  status,
-			  present);
-
-		/* Failed: the card did not come up. */
-		return error;
-	}
-
-	/* Publishes the card as a disk. */
-	error = publish_disk(unit);
+	/* Brings the card up and publishes it. */
+	error = bring_up_card(unit);
 	if (error != 0)
 		return error;
-
-	/* Writes how the card is addressed to the boot log. */
-	if (unit->card.high_capacity) {
-		kern_logf("sdhci: %s ready (block addressing)\n", unit->disk->d_name);
-	} else {
-		kern_logf("sdhci: %s ready (byte addressing)\n", unit->disk->d_name);
-	}
 
 	/* Succeeded: the unit is taken and the card is a disk. */
 	unit->attached = 1;
 	*disk = unit->disk;
 	return 0;
+}
+
+/*
+ * Brings up whatever card is in the slot of an attached controller as a new
+ * disk, after the disk of the card that was there has been destroyed.
+ *
+ * The new disk is a new object even when the card is the one that was there:
+ * its identity is not compared with the old disk's.  Returns 0 with the disk,
+ * EINVAL or ENODEV for a unit that was never attached, or the errno of the
+ * step that failed; a failed call leaves no disk and may be repeated.
+ */
+int
+drv_sdhci_reattach(
+	unsigned unit_number,
+	struct disk **disk)
+{
+	struct sdhci_unit *unit;
+	int error;
+
+	/* Refuses nowhere to put the disk, or a unit that was never attached. */
+	if (disk == NULL)
+		return EINVAL;
+	if (unit_number >= DRV_SDHCI_UNIT_MAX)
+		return ENODEV;
+	unit = &sdhci_units[unit_number];
+	if (!unit->attached)
+		return ENODEV;
+
+	/*
+	 * Forgets the card that was there.  The old disk is gone, so no request
+	 * reaches the unit and its lock is not taken; with no disk, the card's
+	 * identity is not compared.
+	 */
+	*disk = NULL;
+	unit->disk = NULL;
+	unit->transfer_mode = 0;
+	unit->block_size = 0;
+	unit->failed = 0;
+	unit->last_error_status = 0;
+	unit->transfer_recent = 0;
+
+	/*
+	 * Brings the card up and publishes it.  An empty slot is looked at this
+	 * way every few seconds, so it is quiet, and leaves the bus without
+	 * power until the next look.
+	 */
+	unit->quiet = 1;
+	error = bring_up_card(unit);
+	unit->quiet = 0;
+	if (error != 0) {
+		write_register16(unit, REG_CLOCK_CONTROL, 0);
+		write_register8(unit, REG_POWER_CONTROL, 0);
+
+		/* Failed: there is no new disk. */
+		return error;
+	}
+
+	/* Succeeded: the card in the slot is a new disk. */
+	*disk = unit->disk;
+	return 0;
+}
+
+/*
+ * Asks whether the card the unit published is still in the slot.
+ *
+ * The card's status is asked a few times; a card that does not answer is
+ * initialized again, which only the same card passes.  Returns 0 when the
+ * card is there, ENXIO when it is gone for good, after which every transfer
+ * of the unit fails, or ENODEV for a unit that was never attached.  The
+ * caller revokes the disk.  No lock is held between its questions and tries;
+ * the waits of an initialization sleep under the unit's lock.
+ */
+int
+drv_sdhci_check(
+	unsigned unit_number)
+{
+	struct sdhci_unit *unit;
+	unsigned attempt;
+	int last;
+	int error;
+
+	/* Refuses a unit that was never attached. */
+	if (unit_number >= DRV_SDHCI_UNIT_MAX)
+		return ENODEV;
+	unit = &sdhci_units[unit_number];
+	if (!unit->attached)
+		return ENODEV;
+
+	/* Asks the card's status; an answer, or a unit already given up, ends the check. */
+	for (attempt = 0; attempt < SD_CHECK_ATTEMPTS; attempt++) {
+		mutex_lock(&unit->lock);
+		error = ask_card(unit);
+		mutex_unlock(&unit->lock);
+		if (error != EIO)
+			return error;
+
+		/* A card that was only busy for a moment answers a little later. */
+		kern_usleep_range(SD_CHECK_PAUSE_MICROSECONDS, SD_CHECK_PAUSE_MICROSECONDS);
+	}
+
+	/* Initializes the card again; the last try that fails gives the unit up. */
+	for (attempt = 0; attempt < SD_INIT_ATTEMPTS; attempt++) {
+		last = attempt + 1U == SD_INIT_ATTEMPTS;
+		mutex_lock(&unit->lock);
+		error = initialize_checked(unit, last);
+		mutex_unlock(&unit->lock);
+		if (error != EIO)
+			return error;
+		kern_usleep_range(SD_INIT_PAUSE_MICROSECONDS, SD_INIT_PAUSE_MICROSECONDS);
+	}
+
+	/* Not reached: the last try has given the unit up. */
+	return ENXIO;
 }
 
 /*
@@ -723,6 +861,25 @@ pause_microseconds(
 }
 
 /*
+ * Waits a pause of the card's bring-up: spinning during the attach, or
+ * sleeping afterwards, when the card is looked at or initialized again.
+ */
+static void
+pause_bring_up(
+	const struct sdhci_unit *unit,
+	unsigned microseconds)
+{
+	/* An attached unit is only driven by threads that may sleep, with the unit's mutex at most. */
+	if (unit->attached) {
+		kern_usleep_range(microseconds, microseconds);
+		return;
+	}
+
+	/* The attach spins. */
+	pause_microseconds(microseconds);
+}
+
+/*
  * Asks the glue's card detect whether a card is in the slot, for the log.
  *
  * The card is initialized whatever the answer: a detect pin that is wired
@@ -753,6 +910,186 @@ report_card_detect(
 }
 
 /*
+ * Reads what the controller advertises, brings the card to the transfer
+ * state and publishes it as the unit's disk.
+ */
+static int
+bring_up_card(
+	struct sdhci_unit *unit)
+{
+	uint32_t capabilities;
+	uint32_t present;
+	uint32_t status;
+	uint16_t version;
+	int quiet;
+	int error;
+
+	/* Keeps whether this is a silent look at the slot, which ends once the card has answered. */
+	quiet = unit->quiet;
+
+	/* Reads what the controller advertises. */
+	capabilities = read_register32(unit, REG_CAPABILITIES);
+	present = read_register32(unit, REG_PRESENT);
+	version = read_register16(unit, REG_HOST_VERSION);
+
+	/* Keeps the capabilities for the card's description and the version for the clock divisor. */
+	unit->card.capabilities = capabilities;
+	unit->card.rca = 0;
+	unit->card.high_capacity = 0;
+	unit->card.block_count = SD_UNKNOWN_BLOCK_COUNT;
+	unit->card.bus_width = 1U;
+	unit->card.card_clock = 0;
+	unit->spec_version = (unsigned)(version & 0xffU);
+
+	/* Writes the controller's address and what it advertises to the boot log. */
+	if (!quiet) {
+		kern_logf("sdhci: base=%p caps=%x present=%x version=%x\n",
+			  (void *)(uintptr_t)unit->physical_base,
+			  capabilities,
+			  present,
+			  (unsigned)version);
+	}
+
+	/* Resets the controller and brings the card to the transfer state. */
+	error = controller_init(unit);
+	if (error != 0) {
+		if (!quiet) {
+			status = read_register32(unit, REG_INT_STATUS);
+			present = read_register32(unit, REG_PRESENT);
+			kern_logf("sdhci: init error=%u status=%x present=%x\n",
+				  (unsigned)error,
+				  status,
+				  present);
+		}
+
+		/* Failed: the card did not come up. */
+		return error;
+	}
+
+	/* The card answers: from here on a failure is a card's, and is written and waited out as usual. */
+	unit->quiet = 0;
+
+	/* Publishes the card as a disk. */
+	error = publish_disk(unit);
+	if (error != 0)
+		return error;
+
+	/* Writes how the card is addressed to the boot log. */
+	if (!quiet && unit->card.high_capacity) {
+		kern_logf("sdhci: %s ready (block addressing)\n", unit->disk->d_name);
+	} else if (!quiet) {
+		kern_logf("sdhci: %s ready (byte addressing)\n", unit->disk->d_name);
+	}
+
+	/* Succeeded: the card is a disk. */
+	return 0;
+}
+
+/*
+ * Asks the card's status once, for the check of a card that may be gone.
+ *
+ * Returns 0 when the card answered, or a transfer went through so lately
+ * that it need not be asked; ENXIO when the unit is given up; EIO when the
+ * card did not answer.  Under the lock.
+ */
+static int
+ask_card(
+	struct sdhci_unit *unit)
+{
+	int recent;
+	int error;
+
+	/* A unit given up stays given up. */
+	if (unit->failed)
+		return ENXIO;
+
+	/* The check is no harsher than ordinary I/O: a transfer just made answers for the card. */
+	recent = transfer_is_recent(unit);
+	if (recent)
+		return 0;
+
+	/* Asks for the status; a failed command leaves the command line reset for the next. */
+	error = command(unit, 13, unit->card.rca << 16, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, NULL);
+	if (error != 0)
+		return EIO;
+
+	/* Succeeded: the card is there. */
+	return 0;
+}
+
+/*
+ * Initializes a card again that did not answer the check.
+ *
+ * Returns 0 when the same card answers again, or a transfer has gone
+ * through meanwhile; ENXIO after the unit is given up, which another card,
+ * an empty slot or the last try does; EIO when it may be tried again.
+ * Under the lock.
+ */
+static int
+initialize_checked(
+	struct sdhci_unit *unit,
+	int last)
+{
+	int recent;
+	int error;
+
+	/* A unit given up stays given up, and a transfer meanwhile answers for the card. */
+	if (unit->failed)
+		return ENXIO;
+	recent = transfer_is_recent(unit);
+	if (recent)
+		return 0;
+
+	/* Initializes the card, which only the card of the disk passes. */
+	error = controller_init(unit);
+	if (error == 0)
+		return 0;
+
+	/* A failure that one bad answer can cause is tried again. */
+	if (error != ENXIO && error != ETIMEDOUT && !last)
+		return EIO;
+
+	/* The card is gone: every later transfer fails at once. */
+	kern_logf("sdhci: the card does not answer (error %d); failing every later transfer\n", error);
+	unit->failed = 1;
+	return ENXIO;
+}
+
+/* Keeps that a read or a write just went through.  Under the lock. */
+static void
+note_transfer(
+	struct sdhci_unit *unit)
+{
+	int error;
+
+	/* Without a counter no transfer counts as recent. */
+	unit->transfer_recent = 0;
+	error = start_deadline(SD_CHECK_QUIET_MICROSECONDS, &unit->recent_deadline);
+	if (error == 0)
+		unit->transfer_recent = 1;
+}
+
+/* Tells whether a read or a write went through lately enough to answer for the card.  Under the lock. */
+static int
+transfer_is_recent(
+	struct sdhci_unit *unit)
+{
+	int passed;
+
+	/* Nothing went through since the card was brought up, or the last time has passed. */
+	if (!unit->transfer_recent)
+		return 0;
+	passed = deadline_passed(unit->recent_deadline);
+	if (passed) {
+		unit->transfer_recent = 0;
+		return 0;
+	}
+
+	/* Succeeded: the last transfer was a moment ago. */
+	return 1;
+}
+
+/*
  * Resets the controller and brings the card from the idle state to the
  * transfer state.
  *
@@ -766,6 +1103,7 @@ static int
 controller_init(
 	struct sdhci_unit *unit)
 {
+	uint32_t cid[RESPONSE_WORDS];
 	uint32_t csd[RESPONSE_WORDS];
 	uint64_t deadline;
 	uint64_t blocks;
@@ -773,6 +1111,8 @@ controller_init(
 	uint32_t response;
 	uint8_t host_control;
 	uint8_t pending;
+	unsigned misses;
+	int different;
 	int passed;
 	int error;
 
@@ -818,24 +1158,26 @@ controller_init(
 	write_register32(unit, REG_SIGNAL_ENABLE, 0);
 
 	/* Lets the card's supply settle. */
-	pause_microseconds(SD_POWER_SETTLE_MICROSECONDS);
+	pause_bring_up(unit, SD_POWER_SETTLE_MICROSECONDS);
 
 	/* Starts the card clock at the identification rate. */
 	error = set_clock(unit, SD_IDENTIFY_CLOCK_HZ);
 	if (error != 0) {
-		kern_logf("sdhci: clock identification %u\n", (unsigned)error);
+		if (!unit->quiet)
+			kern_logf("sdhci: clock identification %u\n", (unsigned)error);
 
 		/* Failed: the clock did not become stable. */
 		return error;
 	}
 
 	/* Gives the card the clocks it counts before its first command. */
-	pause_microseconds(SD_POWER_SETTLE_MICROSECONDS);
+	pause_bring_up(unit, SD_POWER_SETTLE_MICROSECONDS);
 
 	/* Puts the card in the idle state. */
 	error = command(unit, 0, 0, 0, NULL);
 	if (error != 0) {
-		kern_logf("sdhci: CMD0 %u\n", (unsigned)error);
+		if (!unit->quiet)
+			kern_logf("sdhci: CMD0 %u\n", (unsigned)error);
 
 		/* Failed: the controller did not send the command. */
 		return error;
@@ -844,11 +1186,11 @@ controller_init(
 	/* Tells the card the voltage; an older card that does not answer is still tried. */
 	response = 0;
 	error = command(unit, 8, CMD8_ARGUMENT, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, &response);
-	if (error != 0) {
+	if (error != 0 && !unit->quiet) {
 		kern_logf("sdhci: CMD8 error=%u irq=%x\n",
 			  (unsigned)error,
 			  unit->last_error_status);
-	} else {
+	} else if (!unit->quiet) {
 		kern_logf("sdhci: CMD8 response=%x\n", response);
 	}
 
@@ -859,11 +1201,24 @@ controller_init(
 		return error;
 
 	/* Asks the card to power up until it says it has, or the deadline passes. */
+	misses = 0;
 	for (;;) {
+		/* CMD55 says that ACMD41 follows, which goes only to a card that answered it. */
+		error = command(unit, 55, unit->card.rca << 16, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, NULL);
+		if (error == 0) {
+			misses = 0;
+			error = command(unit, 41, OCR_REQUEST, CMD_RESP_SHORT, &response);
+		} else {
+			misses++;
+		}
+
 		/* A card that answers with its power-up bit set is ready. */
-		error = app_command(unit, 41, OCR_REQUEST, CMD_RESP_SHORT, &response);
 		if (error == 0 && (response & OCR_POWERED_UP) != 0)
 			break;
+
+		/* A silent look at the slot gives up a slot that answers nothing at once. */
+		if (unit->quiet && misses >= SD_QUIET_MISSES)
+			return ENODEV;
 
 		/* A card that stays busy past the deadline is given up on below. */
 		passed = deadline_passed(deadline);
@@ -871,15 +1226,17 @@ controller_init(
 			break;
 
 		/* Gives the card time to power up before it is asked again. */
-		pause_microseconds(SD_POWER_UP_POLL_MICROSECONDS);
+		pause_bring_up(unit, SD_POWER_UP_POLL_MICROSECONDS);
 	}
 
 	/* Refuses a card that never answered or never powered up. */
 	if (error != 0 || (response & OCR_POWERED_UP) == 0) {
-		kern_logf("sdhci: ACMD41 error=%u irq=%x ocr=%x\n",
-			  (unsigned)error,
-			  unit->last_error_status,
-			  response);
+		if (!unit->quiet) {
+			kern_logf("sdhci: ACMD41 error=%u irq=%x ocr=%x\n",
+				  (unsigned)error,
+				  unit->last_error_status,
+				  response);
+		}
 
 		/* Failed: the card did not power up in time. */
 		return ETIMEDOUT;
@@ -893,16 +1250,37 @@ controller_init(
 	/* Asks the card for its identity, which moves it to the identification state. */
 	error = command(unit, 2, 0, CMD_RESP_LONG | CMD_CRC, NULL);
 	if (error != 0) {
-		kern_logf("sdhci: CMD2 %u\n", (unsigned)error);
+		if (!unit->quiet)
+			kern_logf("sdhci: CMD2 %u\n", (unsigned)error);
 
 		/* Failed: the card did not identify itself. */
 		return error;
 	}
 
+	/* Reads the card's identity, without the bits that are not the answer's. */
+	read_long_response(unit, cid);
+	cid[RESPONSE_WORDS - 1U] &= RESPONSE_HIGH_WORD_MASK;
+
+	/*
+	 * Refuses another card than the one the disk was published for: the
+	 * disk's requests would write the first card's data onto it.
+	 */
+	different = kern_memcmp(unit->cid, cid, sizeof(cid));
+	if (unit->disk != NULL && different != 0) {
+		kern_logf("sdhci: another card is in the slot of %s\n", unit->disk->d_name);
+
+		/* Failed: the disk's card was taken out. */
+		return ENXIO;
+	}
+
+	/* Keeps the identity, for the next time the card is initialized. */
+	kern_memcpy(unit->cid, cid, sizeof(cid));
+
 	/* Asks the card for its address on the bus. */
 	error = command(unit, 3, 0, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, &response);
 	if (error != 0) {
-		kern_logf("sdhci: CMD3 %u\n", (unsigned)error);
+		if (!unit->quiet)
+			kern_logf("sdhci: CMD3 %u\n", (unsigned)error);
 
 		/* Failed: the card published no address. */
 		return error;
@@ -916,7 +1294,8 @@ controller_init(
 	/* Reads the card's CSD. */
 	error = command(unit, 9, unit->card.rca << 16, CMD_RESP_LONG | CMD_CRC, NULL);
 	if (error != 0) {
-		kern_logf("sdhci: CMD9 %u\n", (unsigned)error);
+		if (!unit->quiet)
+			kern_logf("sdhci: CMD9 %u\n", (unsigned)error);
 
 		/* Failed: the card did not send its CSD. */
 		return error;
@@ -935,14 +1314,17 @@ controller_init(
 
 	/* Writes the CSD's version and the size taken from it to the boot log. */
 	structure = csd_field(csd, CSD_STRUCTURE_BIT, CSD_STRUCTURE_WIDTH);
-	kern_logf("sdhci: csd structure=%u blocks=%llu\n",
-		  (unsigned)structure,
-		  (unsigned long long)unit->card.block_count);
+	if (!unit->quiet) {
+		kern_logf("sdhci: csd structure=%u blocks=%llu\n",
+			  (unsigned)structure,
+			  (unsigned long long)unit->card.block_count);
+	}
 
 	/* Selects the card, which moves it to the transfer state. */
 	error = command(unit, 7, unit->card.rca << 16, CMD_RESP_BUSY | CMD_CRC | CMD_INDEX, NULL);
 	if (error != 0) {
-		kern_logf("sdhci: CMD7 %u\n", (unsigned)error);
+		if (!unit->quiet)
+			kern_logf("sdhci: CMD7 %u\n", (unsigned)error);
 
 		/* Failed: the card was not selected. */
 		return error;
@@ -958,7 +1340,8 @@ controller_init(
 	/* Raises the card clock to the transfer rate. */
 	error = set_clock(unit, unit->max_clock_hz);
 	if (error != 0) {
-		kern_logf("sdhci: clock transfer %u\n", (unsigned)error);
+		if (!unit->quiet)
+			kern_logf("sdhci: clock transfer %u\n", (unsigned)error);
 
 		/* Failed: the clock did not become stable. */
 		return error;
@@ -1625,7 +2008,7 @@ restore_card(
 	if (recovery != 0) {
 		kern_logf("sdhci: the card did not return to the transfer state (error %d); initializing it again\n",
 			  recovery);
-		recovery = controller_init(unit);
+		recovery = reinitialize_card(unit);
 	}
 
 	/* A card that cannot be initialized either fails its I/O from now on. */
@@ -1638,6 +2021,37 @@ restore_card(
 
 	/* Succeeded: the card takes the next transfer. */
 	return 0;
+}
+
+/*
+ * Initializes a card again that would not return to the transfer state,
+ * trying again after a failure that one bad answer can cause.
+ *
+ * Another card (ENXIO) and a card that does not power up (ETIMEDOUT), such
+ * as an empty slot, end the tries at once: asking again would not change the
+ * answer.  Under the lock.
+ */
+static int
+reinitialize_card(
+	struct sdhci_unit *unit)
+{
+	unsigned attempt;
+	int error;
+
+	/* Tries the initialization until it succeeds, gives a final answer or the tries run out. */
+	for (attempt = 0;; attempt++) {
+		error = controller_init(unit);
+		if (error == 0 || error == ENXIO || error == ETIMEDOUT)
+			break;
+		if (attempt + 1U >= SD_INIT_ATTEMPTS)
+			break;
+
+		/* Gives the card a moment before it is asked again. */
+		kern_usleep_range(SD_INIT_PAUSE_MICROSECONDS, SD_INIT_PAUSE_MICROSECONDS);
+	}
+
+	/* Reports how the last try ended. */
+	return error;
 }
 
 /*
@@ -1820,9 +2234,6 @@ publish_disk(
 	if (disk == NULL)
 		return ENOMEM;
 
-	/* Prepares the lock that serializes the unit's commands. */
-	(void)mutex_init(&unit->lock, LOCK_RANK_DISK, "sdhci");
-
 	/* Names the disk after the unit; the table holds fewer than ten units. */
 	disk->d_name[0] = 'm';
 	disk->d_name[1] = 'm';
@@ -1841,24 +2252,35 @@ publish_disk(
 	disk->d_ops = &sd_ops;
 	disk->d_data = unit;
 
-	/* Takes page lists when a run can be staged; without the staging only buffers come. */
-	unit->staging = kern_malloc((size_t)SD_RUN_BLOCKS * SD_BLOCK_BYTES);
+	/*
+	 * Takes page lists when a run can be staged; without the staging only
+	 * buffers come.  The staging is taken once and kept for the disks to
+	 * come.
+	 */
+	if (unit->staging == NULL)
+		unit->staging = kern_malloc((size_t)SD_RUN_BLOCKS * SD_BLOCK_BYTES);
 	if (unit->staging != NULL)
 		disk->d_flags |= DISK_PAGE_VECTOR;
 
 	/* Lists the card in the disk statistics as an SD/MMC disk. */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_SDMMC);
 
-	/* Publishes the disk; a disk that could not be published gives the staging back. */
+	/*
+	 * Names the disk in the unit before it is published: the events of a new
+	 * disk are read at once, and the unit must compare the identity of the
+	 * card for it from then on.
+	 */
+	unit->disk = disk;
+
+	/* Publishes the disk; a disk that could not be published is given back. */
 	error = disk_create(disk);
 	if (error != 0) {
-		kern_free(unit->staging);
-		unit->staging = NULL;
+		unit->disk = NULL;
+		(void)disk_destroy(disk);
 		return error;
 	}
 
 	/* Succeeded: the unit's disk is published. */
-	unit->disk = disk;
 	return 0;
 }
 
@@ -1882,6 +2304,7 @@ sd_submit(
 	uint32_t run;
 	size_t transferred;
 	int write;
+	int gone;
 	int error;
 
 	/* Finds the unit behind the disk and the request's data. */
@@ -1894,6 +2317,7 @@ sd_submit(
 		write = 1;
 
 	/* Picks the requests the card serves. */
+	gone = 0;
 	error = 0;
 	if (bio->b_op == BIO_FLUSH) {
 		/* A flush has nothing left to write. */
@@ -1946,8 +2370,19 @@ sd_submit(
 							data + (size_t)done * SD_BLOCK_BYTES);
 		}
 
+		/* A transfer that went through answers for the card for a while. */
+		if (error == 0)
+			note_transfer(unit);
+
+		/* A card marked failed is taken as taken out of the slot. */
+		gone = unit->failed;
+
 		mutex_unlock(&unit->lock);
 	}
+
+	/* Closes the disk of a card that is gone, so that its mounts can be released. */
+	if (gone)
+		disk_media_gone(disk);
 
 	/* Reports a failed request with what it asked for. */
 	if (error != 0) {

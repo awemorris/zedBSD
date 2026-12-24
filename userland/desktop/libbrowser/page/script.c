@@ -80,7 +80,7 @@ struct page_script {
 	int module;
 	int ordered;
 
-	/* A parser-inserted async external classic script: it runs once the parse ends, and the window's load waits for it. */
+	/* A parser-inserted async external classic script: it runs once the parse ends. */
 	int delays_load;
 
 	/* Why a failed entry failed (an errno value; 0 is not known), for the console. */
@@ -407,14 +407,14 @@ static int script_document_stream_start(void *context, struct html_parser *parse
 static int script_document_stream_end(void *context);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_inert(const struct dom_node *node);
-static int script_defer(struct page *page, struct dom_element *script, struct vm_string *src);
-static void script_deferred_drop(struct page *page);
+static void script_deferred_drop(struct page_modules *m);
 static void script_mark_inert(struct dom_node *node, int inert, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct dom_attribute *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int script_run_ready(struct page *page);
+static void script_load_resume(struct page *page);
 static int script_finish(struct page_script *entry, struct bind_window *window);
 static struct bind_window *script_entry_window(struct page_script *entry);
 static int script_ordered_waits(struct page *page, size_t index, const struct dom_document *document);
@@ -1411,6 +1411,7 @@ script_prefetched_prepare(
 	struct page_prefetched *entry)
 {
 	int encoding;
+	int refused;
 
 	/* Only a script whose response is one a script runs. */
 	if (entry->kind != NET_FETCH_SCRIPT || entry->error != 0 || entry->status < 200 || entry->status > 299)
@@ -1420,6 +1421,11 @@ script_prefetched_prepare(
 	if (entry->bytes.length < SCRIPT_PREPARE_MIN || entry->cors != PAGE_CORS_NONE)
 		return;
 	if (entry->waiter != NULL || entry->page->script_jobs_ended || entry->script_job != NULL)
+		return;
+
+	/* Nor one whose type a response that forbids sniffing does not allow to run. */
+	refused = page_nosniff_refuses(NET_FETCH_SCRIPT, wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+	if (refused)
 		return;
 
 	/* Begun with the encoding known so far; without it the script is parsed where it runs. */
@@ -1825,7 +1831,7 @@ page_prefetched_fill(
 	page = entry->page;
 	script_waiter_go(waiter, entry);
 	(void)script_run_ready(page);
-	(void)page_fire_load_resume(page);
+	script_load_resume(page);
 }
 
 /*
@@ -1964,6 +1970,7 @@ page_start_scripts(
 	host.caret_rect = page_caret_rect;
 	host.position_at = page_position_at;
 	host.text_rects = page_text_rects;
+	host.selection_changed = page_selection_changed;
 	host.grid_tracks = page_grid_tracks;
 	host.document_size = page_document_size;
 	host.scroll = page_scroll;
@@ -1975,6 +1982,8 @@ page_start_scripts(
 	host.scroll_reveal = page_auto_reveal;
 	host.snap_place = page_snap_place;
 	host.scroll_rest = page_snap_rest;
+	host.scroll_script = page_scroll_motion_script;
+	host.scroll_motion = page_scroll_motion_step;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
@@ -2020,6 +2029,9 @@ page_start_scripts(
 	host.view_transition_duration = page_view_transition_duration;
 	host.view_transition_style = page_view_transition_style;
 	host.fonts_load = page_fonts_load;
+	host.fonts_declare = page_fonts_declare;
+	host.fonts_drop = page_fonts_drop;
+	host.fonts_state = page_fonts_state;
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.animation_catch_up = page_animation_catch_up;
@@ -2034,6 +2046,9 @@ page_start_scripts(
 	host.link_sheet_state = page_sheets_link_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
+
+	/* A frame keeps its style engine as the page does, unless the cache of style and layout is off. */
+	host.keep_styles = page_cache_mode() != PAGE_CACHE_OFF;
 
 	/* The window's interfaces live as long as it does, so they are made among the old cells. */
 	vm_heap_pretenure_begin(page->heap);
@@ -3271,6 +3286,7 @@ page_script_fetch_cors_now(
 	struct wb_buffer header;
 	struct wb_buffer rules;
 	int policy;
+	int refused;
 	int failed;
 	int error;
 
@@ -3304,16 +3320,26 @@ page_script_fetch_cors_now(
 			error = failed;
 	}
 
-	/* Only an ok response is judged. */
-	*status = error == 0 ? response.status : 0;
-	if (error == 0 && response.status >= 200 && response.status <= 299)
-		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location, (const char *)response.headers.data, response.headers.length);
-	if (error == 0)
-		error = wb_buffer_append(bytes, response.body.data, response.body.length);
+	/* The URL the response came from is kept even for one refused below, whose redirect is still told of. */
 	if (error == 0) {
 		wb_buffer_clear(final_url);
 		error = wb_buffer_append(final_url, response.url.data, response.url.length);
 	}
+
+	/* Only an ok response is judged. */
+	*status = error == 0 ? response.status : 0;
+	if (error == 0 && response.status >= 200 && response.status <= 299)
+		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location, (const char *)response.headers.data, response.headers.length);
+
+	/* An ok response that forbids sniffing runs only as a JavaScript one. */
+	if (error == 0 && response.status >= 200 && response.status <= 299) {
+		refused = page_nosniff_judge(window, NET_FETCH_SCRIPT, response.url.length != 0 ? wb_buffer_string(&response.url) : location,
+		    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length);
+		if (refused)
+			error = EACCES;
+	}
+	if (error == 0)
+		error = wb_buffer_append(bytes, response.body.data, response.body.length);
 	if (error == 0) {
 		wb_buffer_clear(mime);
 		error = wb_buffer_append(mime, response.content_type.data, response.content_type.length);
@@ -4517,7 +4543,7 @@ page_run_script_element(
 	uint32_t column)
 {
 	struct page *page;
-	struct dom_attribute *src;
+	struct vm_string *src;
 	struct dom_attribute *defer;
 	struct dom_attribute *async;
 	struct dom_node *child;
@@ -4529,6 +4555,7 @@ page_run_script_element(
 	int runs;
 	int module;
 	int empty;
+	int svg;
 	int failed;
 	int canceled;
 	int allowed;
@@ -4539,7 +4566,9 @@ page_run_script_element(
 	page = context;
 	runs = page_script_classic(script);
 	module = !runs && page_script_module(script);
-	empty = dom_attribute_ascii(script, "src") == NULL;
+	svg = script->ns == DOM_NS_SVG;
+	src = dom_script_source(script);
+	empty = src == NULL;
 	for (child = script->node.first_child; empty && child != NULL; child = child->next) {
 		if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
 		    ((const struct dom_character_data *)child)->data.length != 0)
@@ -4550,25 +4579,33 @@ page_run_script_element(
 		return 0;
 	}
 
-	/* Modules wait until parsing ends; classic scripts keep parser order. */
+	/* Modules wait until parsing ends; classic scripts keep parser order.  An SVG module's file is not supported. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+	if (module && svg)
+		return 0;
 	if (module)
 		return page_module_enqueue(page, NULL, script);
 
-	/* A classic script for browsers without modules does not run. */
-	if (dom_attribute_ascii(script, "nomodule") != NULL)
+	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
+	if (!svg && dom_attribute_ascii(script, "nomodule") != NULL)
 		return 0;
 
-	/* Its src, and for an external one whether it is deferred or async. */
-	error = script_attribute(page, script, "src", &src);
-	if (error != 0)
-		return error;
+	/* For an external one whether it is deferred or async (an SVG one is never deferred). */
+	error = 0;
 	defer = NULL;
 	async = NULL;
 	if (src != NULL) {
-		error = script_attribute(page, script, "defer", &defer);
+		if (!svg)
+			error = script_attribute(page, script, "defer", &defer);
 		if (error == 0)
 			error = script_attribute(page, script, "async", &async);
+		if (error != 0)
+			return error;
+	}
+
+	/* The src is rooted until the script is through with it: a listener that runs in the wait for the sheets may change the attribute. */
+	if (src != NULL) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&src);
 		if (error != 0)
 			return error;
 	}
@@ -4576,32 +4613,44 @@ page_run_script_element(
 	/* The style sheets linked before it block a parser-blocking one (a deferred one waits for them after the parse, an async one for none). */
 	if (defer == NULL && async == NULL) {
 		error = page_wait_sheets(page);
-		if (error != 0)
+		if (error != 0) {
+			if (src != NULL)
+				vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 			return error;
+		}
 	}
 
 	/* A script with a src runs the file. */
 	if (src != NULL) {
 		/* A parser-inserted external classic script with defer (and not async) waits until parsing ends. */
-		if (defer != NULL && async == NULL)
-			return script_defer(page, script, src->value);
+		if (defer != NULL && async == NULL) {
+			error = page_script_defer(page, page->window, script, src);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+			return error;
+		}
 
 		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
-		if (async != NULL)
-			return script_prepare_external(page, page->window, script, src->value, 1);
+		if (async != NULL) {
+			error = script_prepare_external(page, page->window, script, src, 1);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+			return error;
+		}
 
 		/* The element hears error when its script could not be fetched, otherwise load after it ran; it is rooted, as the script may remove it. A fatal external-script failure must also stop the parser. */
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
-		if (error != 0)
+		if (error != 0) {
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 			return error;
+		}
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
-			error = script_run_file(page, script, src->value, &failed);
+			error = script_run_file(page, script, src, &failed);
 			bind_window_leave_script(page->window, &scope);
 		}
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 		if (error != 0)
 			return error;
 
@@ -4798,7 +4847,7 @@ script_document_stream_start(
 
 	/* The deferred scripts and modules of the replaced parse that have not run never do; the page's own end not at its events yet stops. */
 	page->stream_opens++;
-	script_deferred_drop(page);
+	script_deferred_drop(&page->modules);
 	page_modules_drop(page);
 	if (!page->end_events)
 		page->end_dropped = 1;
@@ -4838,7 +4887,7 @@ script_document_stream_end(
 	page->load_pending = 0;
 	error = page_wait_sheets(page);
 	if (error == 0)
-		error = page_deferred_run(page);
+		error = page_deferred_run(page, page->window);
 	if (error == 0)
 		error = page_scripts_run_ready(page);
 	if (error == 0)
@@ -5239,6 +5288,10 @@ script_take_ahead(
 	    (const char *)ahead->headers.data, ahead->headers.length) != 0) {
 		entry->failed = 1;
 		entry->fail_error = EACCES;
+	} else if (page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, ahead->final_url != NULL ? ahead->final_url : entry->location,
+	    wb_buffer_string(&ahead->mime), ahead->mime.length, (const char *)ahead->headers.data, ahead->headers.length)) {
+		entry->failed = 1;
+		entry->fail_error = EACCES;
 	} else {
 		/* The script prepared from the bytes, or one begun from them now, else their text. */
 		entry->prepared = script_prefetched_prepared(ahead, entry->element);
@@ -5615,11 +5668,15 @@ script_prepare_external(
 		begun = wb_stats_now_us();
 		if (cors != PAGE_CORS_NONE && remote)
 			error = page_script_fetch_cors_now(page, window, script, cors, entry->location, &bytes, &final, &content_type, &status);
+		else if (strncmp(entry->location, "blob:", 5U) == 0)
+			error = page_script_fetch_blob(page, window, entry->location, &bytes, &final, &content_type, &status);
 		else
 			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status);
 
-		/* A redirect the policies do not allow is a script they refused. */
-		if ((error == 0 || error == EPERM) && remote && final.length != 0) {
+		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
+		if ((error == 0 || error == EPERM || error == EACCES) &&
+		    remote &&
+		    final.length != 0) {
 			judged = bind_csp_script_redirected(window, script, entry->rules, entry->location, wb_buffer_string(&final), &refused);
 			if (judged != 0)
 				error = judged;
@@ -5821,45 +5878,55 @@ script_run_ready(
 	size_t index;
 	void *runner;
 	void *own;
+	int progress;
 	int error;
 
 	/* A script's checkpoint may recurse while this loop runs. */
 	if (page->scripts_running)
 		return 0;
 
-	/* Each ready entry runs once, in the table's insertion order. */
+	/*
+	 * Each ready entry runs once, in the table's insertion order.  One before the entry that runs may become ready
+	 * while it does (the nested call above returned at once), so the pass repeats while it ran or dropped any; one
+	 * left to another thread is not progress.
+	 */
 	own = bind_thread_runner();
 	page->scripts_running = 1;
 	error = 0;
-	for (index = 0; index < page->scripts.count && error == 0; index++) {
-		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
-		if (entry->done || !entry->ready)
-			continue;
+	do {
+		progress = 0;
+		for (index = 0; index < page->scripts.count && error == 0; index++) {
+			entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+			if (entry->done || !entry->ready)
+				continue;
 
-		/* A parser-inserted async script waits until the parse ends. */
-		if (entry->delays_load && entry->page->parser != NULL)
-			continue;
+			/* A parser-inserted async script waits until the parse ends. */
+			if (entry->delays_load && entry->page->parser != NULL)
+				continue;
 
-		/* A script whose window is gone is dropped without running. */
-		window = script_entry_window(entry);
-		if (window == NULL) {
-			script_complete(entry);
-			continue;
+			/* A script whose window is gone is dropped without running. */
+			window = script_entry_window(entry);
+			if (window == NULL) {
+				script_complete(entry);
+				progress = 1;
+				continue;
+			}
+
+			/* A script waits for the ordered ones before it in its own document; async entries pass it. */
+			if (entry->ordered && script_ordered_waits(page, index, entry->document))
+				continue;
+
+			/* Another thread's script is left to it. */
+			runner = bind_window_runner(window);
+			if (runner != own) {
+				script_ring(page, runner);
+				continue;
+			}
+			entry->ready = 0;
+			error = script_finish(entry, window);
+			progress = 1;
 		}
-
-		/* A script waits for the ordered ones before it in its own document; async entries pass it. */
-		if (entry->ordered && script_ordered_waits(page, index, entry->document))
-			continue;
-
-		/* Another thread's script is left to it. */
-		runner = bind_window_runner(window);
-		if (runner != own) {
-			script_ring(page, runner);
-			continue;
-		}
-		entry->ready = 0;
-		error = script_finish(entry, window);
-	}
+	} while (progress && error == 0);
 
 	/* Later checkpoints may drain entries that arrive afterwards. */
 	page->scripts_running = 0;
@@ -5930,6 +5997,21 @@ script_ring(
 		page->frame_calls->ring(page->frame_calls_context, runner);
 }
 
+/*
+ * Goes on with the loads that waited for a script: the frames' documents
+ * first, then the window's.
+ */
+static void
+script_load_resume(
+	struct page *page)
+{
+	/* A frame's document that waited for the script completes now. */
+	(void)page_frames_checkpoint(page);
+
+	/* So does the window's load, when nothing else holds it. */
+	(void)page_fire_load_resume(page);
+}
+
 /* Marks an entry done: its roots go and its source is released. */
 static void
 script_complete(
@@ -5995,6 +6077,7 @@ script_finish(
 		if (error == 0) {
 			/* document.write is ignored while a file's script runs after the parse. */
 			entry->page->ignore_writes++;
+			window->ignore_writes++;
 			error = bind_window_enter_script(window, entry->element, &scope);
 			if (error == 0) {
 				/* What was prepared from its bytes, else its source. */
@@ -6004,6 +6087,7 @@ script_finish(
 					error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url), entry->csp_trusted);
 				bind_window_leave_script(window, &scope);
 			}
+			window->ignore_writes--;
 			entry->page->ignore_writes--;
 		}
 		wb_buffer_release(&url);
@@ -6039,6 +6123,7 @@ script_arrived(
 	const char *reached;
 	char *location;
 	int refused;
+	int sniffed;
 	int judged;
 	int begun;
 	int error;
@@ -6069,6 +6154,14 @@ script_arrived(
 	/* A crossorigin script is read only when its response lets its origin read it. */
 	if (error == 0 && entry->cors != PAGE_CORS_NONE)
 		error = script_cors_check(entry->page, entry->cors, entry->cors_origin, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location, (const char *)response->headers.data, response->headers.length);
+
+	/* A response that forbids sniffing its type runs only as a JavaScript one. */
+	if (error == 0) {
+		sniffed = page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length);
+		if (sniffed)
+			error = EACCES;
+	}
 	if (error == 0) {
 		location = strdup(wb_buffer_string(&response->url));
 		if (location == NULL) {
@@ -6095,10 +6188,10 @@ script_arrived(
 	}
 	entry->ready = 1;
 
-	/* Loader callbacks are task boundaries; a load held back for an async script goes on once it ran. */
+	/* Loader callbacks are task boundaries; a load held back for the script goes on once it ran. */
 	page = entry->page;
 	(void)script_run_ready(page);
-	(void)page_fire_load_resume(page);
+	script_load_resume(page);
 }
 
 /* Runs the scripts that are ready: the parser-inserted async ones that waited for the parse to end. */
@@ -6187,20 +6280,41 @@ page_scripts_prepared(
 
 	/* They run in their order; a load held back for one of them goes on. */
 	(void)script_run_ready(page);
-	(void)page_fire_load_resume(page);
+	script_load_resume(page);
 }
 
-/* Tells whether a parser-inserted async script has not run yet (the window's load waits for it). */
+/*
+ * Tells whether a document still waits for one of its external scripts, or a
+ * module a script added, to run: its window's load waits for them.  Not once
+ * the document is complete, so that a script added from then on (a load
+ * listener, a frame that keeps adding them) holds back nothing.
+ */
 int
 page_scripts_pending(
-	const struct page *page)
+	const struct page *page,
+	const struct dom_document *document)
 {
 	const struct page_script *entry;
+	const struct bind_window *window;
 	size_t index;
+	int complete;
 
+	/* A document without a window waits for nothing. */
+	if (document == NULL)
+		return 0;
+	window = document->view;
+	if (window == NULL)
+		return 0;
+
+	/* Neither does one whose load has begun. */
+	complete = strcmp(window->ready_state, "complete");
+	if (complete == 0)
+		return 0;
+
+	/* Any script of it that has not run. */
 	for (index = 0; index < page->scripts.count; index++) {
-		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
-		if (entry->delays_load && !entry->done)
+		entry = *(struct page_script *const *)wb_vector_at(&page->scripts, index);
+		if (!entry->done && entry->document == document)
 			return 1;
 	}
 	return 0;
@@ -6401,6 +6515,13 @@ page_fire_load_resume(
 	int error;
 
 	/* Nothing waits. */
+	if (!page->load_pending)
+		return 0;
+
+	/* A script left ready and not run (one that came while another ran and failed) runs first; its listeners may fire the load. */
+	error = script_run_ready(page);
+	if (error != 0)
+		return error;
 	if (!page->load_pending)
 		return 0;
 
@@ -7434,6 +7555,30 @@ script_kind(
 	return SCRIPT_KIND_NONE;
 }
 
+/*
+ * Tells whether a MIME essence is one of the JavaScript types, whatever its case.
+ */
+int
+page_script_mime_javascript(
+	const char *essence,
+	size_t length)
+{
+	size_t index;
+	int same;
+
+	/* Each of the types a classic script may have. */
+	for (index = 0; script_types[index] != NULL; index++) {
+		if (strlen(script_types[index]) != length)
+			continue;
+		same = script_scan_starts((const unsigned char *)essence, length, 0, script_types[index]);
+		if (same)
+			return 1;
+	}
+
+	/* Another type. */
+	return 0;
+}
+
 /* Tells whether a script asks for the module path. */
 int
 page_script_module(
@@ -7568,9 +7713,12 @@ script_run_file(
 	if (error == 0 && !blocked)
 		error = script_fetch_file(page, element, wb_buffer_string(&href), wb_buffer_string(&rules), &bytes, &location, &mime, &prepared);
 
-	/* A redirect the policies do not allow is a script they refused (only a web one is redirected). */
+	/* A redirect the policies do not allow is a script they refused (only a web one is redirected); one its response fails still tells of its redirect. */
 	remote = resolved.length != 0 && net_loader_takes(wb_buffer_string(&resolved));
-	if (!blocked && (error == 0 || error == EPERM) && remote && location.length != 0) {
+	if (!blocked &&
+	    (error == 0 || error == EPERM || error == EACCES) &&
+	    remote &&
+	    location.length != 0) {
 		status = bind_csp_script_redirected(page->window, element, wb_buffer_string(&rules), wb_buffer_string(&resolved), wb_buffer_string(&location), &refused);
 		if (status != 0) {
 			error = status;
@@ -7703,6 +7851,7 @@ script_fetch_file(
 	int status;
 	int given;
 	int cors;
+	int refused;
 	int error;
 
 	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead, and what was fetched ahead in its mode. */
@@ -7730,6 +7879,13 @@ script_fetch_file(
 		}
 	}
 
+	/* An object URL names a Blob the script side holds, not a place to fetch from. */
+	if (error == 0 && entry == NULL && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0) {
+		error = page_script_fetch_blob(page, page->window, wb_buffer_string(&location), bytes, final_url, mime, &status);
+		wb_buffer_release(&location);
+		return error;
+	}
+
 	/* A crossorigin script not fetched ahead is fetched now as the CORS request it is. */
 	if (error == 0 && entry == NULL && cors != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location))) {
 		error = page_script_fetch_cors_now(page, page->window, element, cors, wb_buffer_string(&location), bytes, final_url, mime, &status);
@@ -7741,7 +7897,10 @@ script_fetch_file(
 
 	/* A script fetched ahead ends as its fetch ended, without the network; a CORS one's ok response is judged as one fetched now is. */
 	if (entry != NULL) {
-		if (entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
+		/* The URL the bytes came from, given for a response that is then refused too, whose redirect is still told of. */
+		if (entry->final_url != NULL)
+			error = wb_buffer_append_string(final_url, entry->final_url);
+		if (error == 0 && entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
 			error = script_cors_check(page, cors, entry->cors_origin, entry->final_url != NULL ? entry->final_url : wb_buffer_string(&location),
 			    (const char *)entry->headers.data, entry->headers.length);
 		wb_buffer_release(&location);
@@ -7751,6 +7910,12 @@ script_fetch_file(
 			return entry->error;
 		if (entry->status < 200 || entry->status > 299)
 			return EINVAL;
+
+		/* A response that forbids sniffing its type runs only as a JavaScript one. */
+		refused = page_nosniff_judge(page->window, NET_FETCH_SCRIPT, entry->final_url != NULL ? entry->final_url : entry->location,
+		    wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+		if (refused)
+			return EACCES;
 
 		/* The script prepared from its bytes, or the bytes, copied for the caller, and their Content-Type. */
 		*prepared = script_prefetched_prepared(entry, element);
@@ -7762,13 +7927,6 @@ script_fetch_file(
 		error = wb_buffer_append(mime, entry->mime.data, entry->mime.length);
 		if (error != 0)
 			return error;
-
-		/* The URL they came from. */
-		if (entry->final_url != NULL) {
-			error = wb_buffer_append_string(final_url, entry->final_url);
-			if (error != 0)
-				return error;
-		}
 
 		/* Succeeded: the bytes fetched ahead. */
 		return 0;
@@ -7783,6 +7941,71 @@ script_fetch_file(
 		return EINVAL;
 
 	/* Succeeded: the bytes are read. */
+	return 0;
+}
+
+/*
+ * Reads the Blob an object URL (blob:...) names as a script's response: its
+ * bytes, its type as the Content-Type, the URL itself and status 200.  The
+ * table of the window asking is read first; a frame of the page's origin
+ * reads the page's own URLs too.  The bytes are copied now, so a URL revoked
+ * after the script asked for it still runs.  Returns 0, ENOENT (revoked,
+ * never made, a MediaSource's or another origin's), ENOMEM or EIO.
+ */
+int
+page_script_fetch_blob(
+	struct page *page,
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *final_url,
+	struct wb_buffer *mime,
+	int *status)
+{
+	struct wb_buffer origin;
+	struct wb_buffer own;
+	int given;
+	int differs;
+	int opaque;
+	int error;
+
+	/* No status until the Blob is read; the window's own table first. */
+	*status = 0;
+	error = bind_object_url_bytes(window, url, bytes);
+
+	/* The page's object URLs are read only for a frame that is of the page's origin (an about:blank one takes it). */
+	if (error == ENOENT && window != page->window) {
+		wb_buffer_init(&origin);
+		wb_buffer_init(&own);
+		given = 0;
+		error = bind_window_request_origin(window, &origin, &given);
+		if (error == 0 && given) {
+			error = page_origin_text(page, &own);
+			if (error == 0) {
+				opaque = strcmp(wb_buffer_string(&origin), "null");
+				differs = strcmp(wb_buffer_string(&origin), wb_buffer_string(&own));
+				if (opaque == 0 || differs != 0)
+					error = ENOENT;
+			}
+		}
+		wb_buffer_release(&own);
+		wb_buffer_release(&origin);
+		if (error == 0) {
+			window = page->window;
+			error = bind_object_url_bytes(window, url, bytes);
+		}
+	}
+
+	/* The Blob's type, and the URL as the script's own. */
+	if (error == 0)
+		error = bind_object_url_type(window, url, mime);
+	if (error == 0)
+		error = wb_buffer_append_string(final_url, url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the Blob answered as a response that is OK. */
+	*status = 200;
 	return 0;
 }
 
@@ -8498,28 +8721,43 @@ struct page_deferred {
 	struct vm_string *src;
 	/* It ran, or a script opened the document before it did: it does not run (again). */
 	int dropped;
-	/* The page's own modules queued when the parser reached it: they run before it, as both wait in one list. */
+	/* The window's modules queued when the parser reached it: they run before it, as both wait in one list. */
 	size_t modules_before;
 };
 
-/* Keeps a parser-inserted deferred script, with its src, until the parse ends. */
-static int
-script_defer(
+/*
+ * Keeps a parser-inserted deferred script of a window, with its src, until
+ * the window's document is parsed.
+ */
+int
+page_script_defer(
 	struct page *page,
+	struct bind_window *window,
 	struct dom_element *script,
 	struct vm_string *src)
 {
+	struct page_modules *m;
 	struct page_deferred *entry;
+	struct net_url base;
+	struct net_url parsed;
 	struct wb_buffer href;
 	struct wb_buffer location;
 	int error;
 
+	/* The window's list; a detached frame's scripts never run. */
+	error = page_modules_of(page, window, 1, &m);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* The entry roots its element. */
 	entry = calloc(1, sizeof(*entry));
 	if (entry == NULL)
 		return ENOMEM;
 	entry->element = script;
 	entry->src = src;
-	entry->modules_before = page->modules.scripts.count;
+	entry->modules_before = m->scripts.count;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->element);
 	if (error != 0) {
 		free(entry);
@@ -8528,13 +8766,24 @@ script_defer(
 
 	/*
 	 * The src is resolved now, as an absolute URL that resolves to itself when it runs; one that names nothing
-	 * or is no URL is kept as it is, and fails to load when it runs.
+	 * or is no URL is kept as it is, and fails to load when it runs.  A frame's resolves against its own
+	 * document's base.
 	 */
+	memset(&base, 0, sizeof(base));
+	memset(&parsed, 0, sizeof(parsed));
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
 	error = vm_string_to_utf8(src, &href);
 	if (error == 0 && !page_url_blank(wb_buffer_string(&href))) {
-		error = page_resolve_href_url(page, wb_buffer_string(&href), &location);
+		if (window == page->window) {
+			error = page_resolve_href_url(page, wb_buffer_string(&href), &location);
+		} else {
+			error = bind_reflection_base(script->node.document, &base);
+			if (error == 0)
+				error = net_url_parse(wb_buffer_string(&href), href.length, &base, &parsed);
+			if (error == 0)
+				error = net_url_serialize(&parsed, 0, &location);
+		}
 		if (error == 0) {
 			entry->src = vm_string_from_utf8(page->heap, wb_buffer_string(&location), location.length);
 			if (entry->src == NULL)
@@ -8543,12 +8792,14 @@ script_defer(
 			error = 0;
 		}
 	}
+	net_url_release(&base);
+	net_url_release(&parsed);
 	wb_buffer_release(&href);
 	wb_buffer_release(&location);
 	if (error == 0)
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->src);
 	if (error == 0)
-		error = wb_vector_push(&page->deferred_scripts, &entry);
+		error = wb_vector_push(&m->deferred, &entry);
 	if (error != 0) {
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->src);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->element);
@@ -8563,13 +8814,13 @@ script_defer(
 /* Marks the deferred scripts still waiting as dropped: a script opened the document before they ran. */
 static void
 script_deferred_drop(
-	struct page *page)
+	struct page_modules *m)
 {
 	struct page_deferred *entry;
 	size_t index;
 
-	for (index = 0; index < page->deferred_scripts.count; index++) {
-		entry = *(struct page_deferred **)wb_vector_at(&page->deferred_scripts, index);
+	for (index = 0; index < m->deferred.count; index++) {
+		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
 		entry->dropped = 1;
 	}
 }
@@ -8577,102 +8828,131 @@ script_deferred_drop(
 /* Lets the deferred scripts that ran or were dropped go, with their roots; those still to run stay. */
 static void
 script_deferred_prune(
-	struct page *page)
+	struct page_modules *m)
 {
 	struct page_deferred *entry;
 	size_t index;
 	size_t kept;
 
 	kept = 0;
-	for (index = 0; index < page->deferred_scripts.count; index++) {
-		entry = *(struct page_deferred **)wb_vector_at(&page->deferred_scripts, index);
+	for (index = 0; index < m->deferred.count; index++) {
+		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
 		if (!entry->dropped) {
-			*(struct page_deferred **)wb_vector_at(&page->deferred_scripts, kept++) = entry;
+			*(struct page_deferred **)wb_vector_at(&m->deferred, kept++) = entry;
 			continue;
 		}
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->src);
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->element);
+		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->src);
+		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
 		free(entry);
 	}
-	page->deferred_scripts.count = kept;
+	m->deferred.count = kept;
 }
 
 /* Drops the deferred scripts still waiting, with their roots. */
 void
 page_deferred_release(
-	struct page *page)
+	struct page_modules *m)
 {
 	struct page_deferred *entry;
 	size_t index;
 
-	for (index = 0; index < page->deferred_scripts.count; index++) {
-		entry = *(struct page_deferred **)wb_vector_at(&page->deferred_scripts, index);
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->src);
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->element);
+	for (index = 0; index < m->deferred.count; index++) {
+		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
+		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->src);
+		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
 		free(entry);
 	}
-	page->deferred_scripts.count = 0;
+	m->deferred.count = 0;
 }
 
 /*
- * Runs the scripts that wait for the parse to end, in document order, once parsing has ended: the
- * parser-inserted deferred scripts and the page's own parser-inserted modules (the standard's one list of
- * scripts that will execute when the document has finished parsing).
+ * Runs a window's scripts that wait for its document to be parsed, in
+ * document order, once the parse has ended: the parser-inserted deferred
+ * scripts and parser-inserted modules (the standard's one list of scripts that
+ * will execute when the document has finished parsing).  The window is the
+ * page's own or a frame's; a frame's that is removed runs no more of them.
  */
 int
 page_deferred_run(
-	struct page *page)
+	struct page *page,
+	struct bind_window *window)
 {
+	struct page_modules *m;
 	struct page_deferred *entry;
 	struct dom_element *script;
 	struct bind_script_scope scope;
 	unsigned opens;
 	size_t index;
+	int own;
 	int failed;
 	int canceled;
 	int error;
 
+	/* A frame with no list has no deferred script and no module. */
+	error = page_modules_of(page, window, 0, &m);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* The list is not released while it is walked, even when a script removes its frame. */
+	m->busy++;
+
 	/* Each runs the file its src named when the parser reached it, even if the attribute was changed or removed since. */
-	error = 0;
+	own = window == page->window;
 	opens = page->stream_opens;
-	for (index = 0; error == 0 && index < page->deferred_scripts.count; index++) {
-		entry = *(struct page_deferred **)wb_vector_at(&page->deferred_scripts, index);
+	for (index = 0; error == 0 && !window->detached && index < m->deferred.count; index++) {
+		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
 		if (entry->dropped)
 			continue;
 
 		/* The modules the parser queued before it run first; one that opened the document stops the run. */
-		error = page_modules_run_before(page, entry->modules_before);
-		if (error != 0 || page->stream_opens != opens)
+		error = page_modules_run_before(page, window, entry->modules_before);
+		if (error != 0 || window->detached || (own && page->stream_opens != opens))
 			break;
 		script = entry->element;
 		entry->dropped = 1;
 
 		/* One moved to another document, or into a template's contents, does not run, and hears nothing. */
-		if (script->node.document != page->document || script_inert(&script->node))
+		if (script->node.document != window->document || script_inert(&script->node))
 			continue;
+
 		/* document.write is ignored while it runs: the parse is over. */
-		page->ignore_writes++;
-		error = bind_window_enter_script(page->window, script, &scope);
+		if (own)
+			page->ignore_writes++;
+		window->ignore_writes++;
+		failed = 0;
+		error = bind_window_enter_script(window, script, &scope);
 		if (error == 0) {
-			error = script_run_file(page, script, entry->src, &failed);
-			bind_window_leave_script(page->window, &scope);
+			if (own)
+				error = script_run_file(page, script, entry->src, &failed);
+			else
+				error = page_frame_script_run(page, window, script, entry->src, &failed);
+			bind_window_leave_script(window, &scope);
 		}
-		page->ignore_writes--;
+		window->ignore_writes--;
+		if (own)
+			page->ignore_writes--;
 
 		/* One that opened the document stops the run (the end of that parse may have let the entries go). */
-		if (page->stream_opens != opens)
+		if (own && page->stream_opens != opens)
 			break;
-		if (error == 0 && !page->window->detached)
-			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
+		if (error == 0 && !window->detached)
+			error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
+
+		/* A frame's script that fails is only that script's failure. */
+		if (!own && error != ENOMEM)
+			error = 0;
 	}
 
 	/* The modules the parser queued after the last of them. */
-	if (error == 0 && page->stream_opens == opens)
-		error = page_modules_run(page, NULL);
+	if (error == 0 && !window->detached && (!own || page->stream_opens == opens))
+		error = page_modules_run(page, window);
 
-	/* Those that ran or were dropped go (a fatal error drops the rest); a script-created parse's own wait for its end. */
-	if (error != 0)
-		script_deferred_drop(page);
-	script_deferred_prune(page);
+	/* Those that ran or were dropped go (a fatal error drops the rest, as a removed frame does); a script-created parse's own wait for its end. */
+	if (error != 0 || window->detached)
+		script_deferred_drop(m);
+	script_deferred_prune(m);
+	m->busy--;
 	return error;
 }

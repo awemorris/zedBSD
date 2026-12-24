@@ -67,6 +67,7 @@ static struct vm_string *string_concat_flat(struct vm_heap *heap, const struct v
 static struct vm_string *string_concat_in_place(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right, size_t length);
 static struct vm_string *string_concat_buffered(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right, size_t length, int is_wide, unsigned generation);
 static struct vm_string_buffer *string_buffer_alloc(struct vm_heap *heap, size_t capacity, size_t unit_size);
+static struct vm_string *string_copy_as_old(struct vm_heap *heap, const struct vm_string *string);
 static void string_copy_units(void *destination, int destination_wide, const struct vm_string *source);
 static const void *string_characters(const struct vm_string *string);
 static PORTABLE_ALWAYS_INLINE struct vm_string *string_alloc(struct vm_heap *heap, size_t length, int wide, int old);
@@ -487,6 +488,36 @@ string_copy_units(
 		wide[index] = narrow[index];
 }
 
+/*
+ * Copies a string into an ordinary one among the old cells, in its form, with
+ * its hash when that is known (allocating may collect; the caller keeps the
+ * source).  Returns NULL without memory.
+ */
+static struct vm_string *
+string_copy_as_old(
+	struct vm_heap *heap,
+	const struct vm_string *string)
+{
+	struct vm_string *copy;
+	int wide;
+
+	/* The copy, in the source's form. */
+	wide = (string->flags & VM_STRING_WIDE) != 0;
+	copy = string_alloc(heap, string->length, wide, 1);
+	if (copy == NULL)
+		return NULL;
+	string_copy_units(copy + 1, wide, string);
+
+	/* The hash goes along when it is known. */
+	if ((string->flags & VM_STRING_HASHED) != 0) {
+		copy->hash = string->hash;
+		copy->flags |= VM_STRING_HASHED;
+	}
+
+	/* Succeeded: the copy has the source's characters. */
+	return copy;
+}
+
 /* Finds where a string's characters are: after its header, or in its buffer. */
 static const void *
 string_characters(
@@ -840,20 +871,12 @@ vm_string_copy_old(
 	struct vm_string *string)
 {
 	struct vm_string *copy;
-	uint32_t hash;
-	int wide;
 
-	/* The copy, in the source's form (allocating may collect; the caller keeps the source). */
-	hash = vm_string_hash(string);
-	wide = (string->flags & VM_STRING_WIDE) != 0;
-	copy = string_alloc(heap, string->length, wide, 1);
+	/* The hash an atom has, which the copy takes with the characters. */
+	(void)vm_string_hash(string);
+	copy = string_copy_as_old(heap, string);
 	if (copy == NULL)
 		return NULL;
-
-	/* The characters, and the hash already known. */
-	string_copy_units(copy + 1, wide, string);
-	copy->hash = hash;
-	copy->flags |= VM_STRING_HASHED;
 
 	/* Succeeded: the copy has the source's characters. */
 	return copy;
@@ -873,27 +896,128 @@ vm_string_tenure(
 	struct vm_string *string)
 {
 	struct vm_string *copy;
-	int wide;
 
 	/* An old string, and every string while there are no young cells, serves as it is. */
 	if (!vm_heap_is_young(heap, string))
 		return string;
 
-	/* The copy, in the string's form. */
-	wide = (string->flags & VM_STRING_WIDE) != 0;
-	copy = string_alloc(heap, string->length, wide, 1);
+	/* The copy, without which the string itself has to do. */
+	copy = string_copy_as_old(heap, string);
 	if (copy == NULL)
 		return string;
-	string_copy_units(copy + 1, wide, string);
-
-	/* The hash goes along when it is known. */
-	if ((string->flags & VM_STRING_HASHED) != 0) {
-		copy->hash = string->hash;
-		copy->flags |= VM_STRING_HASHED;
-	}
 
 	/* The copy has the string's characters. */
 	return copy;
+}
+
+/*
+ * Reports a string with the characters of a string's value that is never
+ * moved, for C code that keeps it by its address: the string itself when it
+ * is an atom or was made to stay, and a copy of it otherwise.  Returns NULL
+ * without memory for the copy.
+ */
+struct vm_string *
+vm_string_fix(
+	struct vm_heap *heap,
+	vm_value string)
+{
+	struct vm_string *source;
+	struct vm_string *copy;
+
+	/* A string that stays already. */
+	source = (struct vm_string *)(void *)vm_value_as_cell(string);
+	if ((source->flags & (VM_STRING_ATOM | VM_STRING_FIXED)) != 0)
+		return source;
+
+	/* The copy has its characters after its header, whatever the source has. */
+	copy = string_copy_as_old(heap, source);
+	if (copy == NULL)
+		return NULL;
+
+	/* From here on no collection moves it. */
+	copy->flags |= VM_STRING_FIXED;
+
+	/* Succeeded: the copy stays where it is. */
+	return copy;
+}
+
+/*
+ * Makes a string of length Latin-1 bytes that is never moved.
+ */
+struct vm_string *
+vm_string_fixed_latin1(
+	struct vm_heap *heap,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct vm_string *string;
+
+	/* A string that is never young. */
+	string = vm_string_from_latin1_old(heap, bytes, length);
+	if (string == NULL)
+		return NULL;
+
+	/* From here on no collection moves it. */
+	string->flags |= VM_STRING_FIXED;
+
+	/* Succeeded: the string stays where it is. */
+	return string;
+}
+
+/*
+ * Makes a string of length UTF-16 units that is never moved, narrowed as
+ * vm_string_from_units does.
+ */
+struct vm_string *
+vm_string_fixed_units(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length)
+{
+	struct vm_string *string;
+
+	/* A string that is never young. */
+	string = vm_string_from_units_old(heap, units, length);
+	if (string == NULL)
+		return NULL;
+
+	/* From here on no collection moves it. */
+	string->flags |= VM_STRING_FIXED;
+
+	/* Succeeded: the string stays where it is. */
+	return string;
+}
+
+/*
+ * Makes a string of UTF-8 bytes (malformed sequences become U+FFFD) that is
+ * never moved.
+ */
+struct vm_string *
+vm_string_fixed_utf8(
+	struct vm_heap *heap,
+	const char *bytes,
+	size_t length)
+{
+	struct vm_string *string;
+	struct wb_units units;
+	int error;
+
+	/* Decodes the bytes into UTF-16. */
+	wb_units_init(&units);
+	error = wb_utf8_to_units((const unsigned char *)bytes, length, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return NULL;
+	}
+
+	/* Makes the string from the units and frees them. */
+	string = vm_string_fixed_units(heap, units.data, units.length);
+	wb_units_release(&units);
+	if (string == NULL)
+		return NULL;
+
+	/* Succeeded: the string stays where it is. */
+	return string;
 }
 
 /* Allocates a string's cell, among the old cells when old is set; the characters are left zero (inlined: the common allocation pays no extra call). */
@@ -918,6 +1042,7 @@ string_alloc(
 		unit_size = 2;
 	size = sizeof(*string) + length * unit_size;
 	if (old) {
+		heap_strings_check(heap);
 		string = vm_heap_alloc_old(heap, &vm_string_type, size);
 	} else {
 		string = vm_heap_alloc(heap, &vm_string_type, size);

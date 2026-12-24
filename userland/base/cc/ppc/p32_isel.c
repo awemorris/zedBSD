@@ -3743,7 +3743,7 @@ p32_prepare_argument(
 	switch (arg->type) {
 	case IR_BLK:
 		/* The callee may change its copy, so the caller makes one in a slot of its own and passes its address. */
-		align = arg->agg->align;
+		align = arg->agg->abi_align;
 		if (align < 4)
 			align = 4;
 

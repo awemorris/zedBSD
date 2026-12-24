@@ -8,12 +8,15 @@
 /*
  * The CSS values a canvas's 2D context reads from strings a script gives
  * it, parsed outside any style sheet: the color of fillStyle and
- * strokeStyle, and the font of the font attribute.
+ * strokeStyle, the font of the font attribute, the lengths of
+ * letterSpacing and wordSpacing, and the functions of the filter
+ * attribute.
  */
 
 #include "css/internal.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -53,8 +56,12 @@ static const char *const canvas_font_ignored[] = {
 	"normal", "small-caps", "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded", NULL
 };
 
-/* The unit of a dimension and how many pixels one of it is (the font-relative units are the caller's). */
-static const struct { const char *name; double pixels; } canvas_font_units[] = {
+/*
+ * The units of a length and how many pixels one of each is, 0 for those
+ * that depend on a font, a line or a viewport.  The first ones are in the
+ * order of css_canvas_unit.  The table is constant.
+ */
+static const struct { const char *name; double pixels; } canvas_units[] = {
 	{ "px", 1.0 },
 	{ "pt", 4.0 / 3.0 },
 	{ "pc", 16.0 },
@@ -62,6 +69,48 @@ static const struct { const char *name; double pixels; } canvas_font_units[] = {
 	{ "cm", 96.0 / 2.54 },
 	{ "mm", 96.0 / 25.4 },
 	{ "q", 96.0 / 101.6 },
+	{ "em", 0.0 },
+	{ "rem", 0.0 },
+	{ "ex", 0.0 },
+	{ "rex", 0.0 },
+	{ "ch", 0.0 },
+	{ "rch", 0.0 },
+	{ "ic", 0.0 },
+	{ "ric", 0.0 },
+	{ "cap", 0.0 },
+	{ "rcap", 0.0 },
+	{ "lh", 0.0 },
+	{ "rlh", 0.0 },
+	{ "vw", 0.0 },
+	{ "vh", 0.0 },
+	{ "vi", 0.0 },
+	{ "vb", 0.0 },
+	{ "vmin", 0.0 },
+	{ "vmax", 0.0 },
+	{ "svw", 0.0 },
+	{ "svh", 0.0 },
+	{ "svi", 0.0 },
+	{ "svb", 0.0 },
+	{ "svmin", 0.0 },
+	{ "svmax", 0.0 },
+	{ "lvw", 0.0 },
+	{ "lvh", 0.0 },
+	{ "lvi", 0.0 },
+	{ "lvb", 0.0 },
+	{ "lvmin", 0.0 },
+	{ "lvmax", 0.0 },
+	{ "dvw", 0.0 },
+	{ "dvh", 0.0 },
+	{ "dvi", 0.0 },
+	{ "dvb", 0.0 },
+	{ "dvmin", 0.0 },
+	{ "dvmax", 0.0 },
+	{ "cqw", 0.0 },
+	{ "cqh", 0.0 },
+	{ "cqi", 0.0 },
+	{ "cqb", 0.0 },
+	{ "cqmin", 0.0 },
+	{ "cqmax", 0.0 },
 	{ NULL, 0.0 }
 };
 
@@ -73,6 +122,8 @@ static void canvas_font_family_add(struct css_canvas_font *font, const uint16_t 
 static void canvas_text_append(char *text, size_t *used, const char *more, size_t length);
 static int canvas_name_plain(const uint16_t *units, size_t length);
 static int canvas_name_is(const uint16_t *units, size_t length, const char *word);
+static float canvas_filter_pixels(const struct css_value *value, float em, float rem);
+static float canvas_filter_number(double number);
 
 /*
  * Parses a color a script gave a canvas (a named color, transparent,
@@ -122,6 +173,175 @@ css_canvas_color(
 	/* Succeeded: the color. */
 	*color = parsed;
 	return 0;
+}
+
+/*
+ * Parses what a script gave a canvas's letterSpacing or wordSpacing: one
+ * dimension of a length unit and nothing around it but comments.  A
+ * number too large for a float is kept as the largest one.
+ *
+ * Returns 0 with the length, EINVAL for text that is not one, or ENOMEM.
+ */
+int
+css_canvas_length(
+	const uint16_t *units,
+	size_t length,
+	struct css_canvas_length *out)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	double number;
+	int error;
+
+	/* The text as tokens, without the end that every list has. */
+	wb_arena_init(&arena, 0);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+	if (count > 0 && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+
+	/* The tokens are one finite dimension. */
+	error = EINVAL;
+	if (count != 1U || tokens[0].type != CSS_TOKEN_DIMENSION || !isfinite(tokens[0].number))
+		goto done;
+
+	/* Its unit among the names. */
+	for (index = 0; canvas_units[index].name != NULL; index++) {
+		if (canvas_text_is(&tokens[0], canvas_units[index].name))
+			break;
+	}
+	if (canvas_units[index].name == NULL)
+		goto done;
+
+	/* The number as a float; a negative zero is zero. */
+	number = tokens[0].number;
+	if (number > (double)FLT_MAX)
+		number = (double)FLT_MAX;
+	else if (number < -(double)FLT_MAX)
+		number = -(double)FLT_MAX;
+	else if (number == 0.0)
+		number = 0.0;
+	out->value = (float)number;
+	out->unit = (int)index;
+	error = 0;
+
+done:
+	wb_arena_release(&arena);
+	return error;
+}
+
+/*
+ * Parses what a script gave a canvas's filter attribute: none, or a list
+ * of filter functions as the CSS filter property takes them, with white
+ * space allowed around it.  The lengths are made pixels (em and rem are
+ * what they stand for), as the cascade makes them: a blur() and a
+ * drop-shadow's third length are kept as written, hue-rotate's angle is in
+ * degrees and the other amounts are numbers.  currentcolor stays
+ * CSS_CURRENT_COLOR.  A reference to an SVG filter is kept as a function
+ * without its URL, as the string the parse made belongs to the heap, which
+ * nothing of a canvas's state would keep alive.
+ *
+ * Returns 0 with the functions (none for none), EINVAL for text that is not
+ * a filter, or ENOMEM.
+ */
+int
+css_canvas_filter(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	float em,
+	float rem,
+	struct css_filter filters[CSS_FILTERS],
+	int *count)
+{
+	struct wb_arena arena;
+	struct css_parse parse;
+	struct css_token *tokens;
+	struct css_value value;
+	const struct css_declared_filter *declared;
+	struct css_filter *made;
+	size_t total;
+	size_t first;
+	size_t index;
+	int error;
+
+	/* The text as tokens, without the end that every list has. */
+	wb_arena_init(&arena, 0);
+	error = css_tokenize(&arena, units, length, &tokens, &total);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+	if (total > 0 && tokens[total - 1U].type == CSS_TOKEN_EOF)
+		total--;
+
+	/* The white space around the list is no part of it, and a text with nothing else is not a filter. */
+	first = 0;
+	while (first < total && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	while (total > first && tokens[total - 1U].type == CSS_TOKEN_WHITESPACE)
+		total--;
+
+	/* Nothing but white space or comments is no filter. */
+	error = EINVAL;
+	if (first == total)
+		goto done;
+
+	/* The functions, read as the filter property reads them. */
+	parse.heap = heap;
+	parse.arena = &arena;
+	memset(&value, 0, sizeof(value));
+	error = css_parse_filters(&parse, tokens + first, total - first, &value);
+	if (error != 0)
+		goto done;
+
+	/* Each function in canvas pixels; the URL of a reference stays NULL. */
+	for (index = 0; index < value.filters->count; index++) {
+		declared = &value.filters->filters[index];
+		made = &filters[index];
+		memset(made, 0, sizeof(*made));
+		made->kind = declared->kind;
+		made->amount = canvas_filter_number(declared->amount.number);
+
+		/* blur()'s argument is a length, not a plain number. */
+		if (declared->kind == CSS_FILTER_BLUR)
+			made->amount = canvas_filter_pixels(&declared->amount, em, rem);
+
+		/* drop-shadow() has lengths and a color in place of an amount. */
+		if (declared->kind == CSS_FILTER_DROP_SHADOW) {
+			made->dx = canvas_filter_pixels(&declared->shadow.lengths[0], em, rem);
+			made->dy = canvas_filter_pixels(&declared->shadow.lengths[1], em, rem);
+			made->blur = canvas_filter_pixels(&declared->shadow.lengths[2], em, rem);
+			made->color = declared->shadow.color;
+		}
+	}
+	*count = (int)value.filters->count;
+	error = 0;
+
+done:
+	wb_arena_release(&arena);
+	return error;
+}
+
+/* The name of a unit css_canvas_length gave. */
+const char *
+css_canvas_unit_name(
+	int unit)
+{
+	return canvas_units[unit].name;
+}
+
+/* How many pixels one of an absolute unit is, 0 for a unit that is not absolute. */
+double
+css_canvas_unit_pixels(
+	int unit)
+{
+	return canvas_units[unit].pixels;
 }
 
 /* Tells whether a token's text (an identifier, or a dimension's unit) spells a name, ASCII letters folded to lower case. */
@@ -239,9 +459,9 @@ canvas_font_size(
 	}
 
 	/* The absolute units. */
-	for (index = 0; canvas_font_units[index].name != NULL; index++) {
-		if (canvas_text_is(token, canvas_font_units[index].name)) {
-			pixels = canvas_font_units[index].pixels * token->number;
+	for (index = 0; canvas_units[index].name != NULL; index++) {
+		if (canvas_units[index].pixels > 0.0 && canvas_text_is(token, canvas_units[index].name)) {
+			pixels = canvas_units[index].pixels * token->number;
 			*size = (float)pixels;
 			return 0;
 		}
@@ -603,4 +823,79 @@ canvas_name_is(
 			return 0;
 	}
 	return word[length] == '\0';
+}
+
+/*
+ * The pixels a declared length of a filter stands for: an absolute unit by
+ * this file's table of units, em and rem by the sizes given, ex as half an
+ * em; a viewport or a container unit, and any other, stands for none.
+ */
+static float
+canvas_filter_pixels(
+	const struct css_value *value,
+	float em,
+	float rem)
+{
+	double unit;
+	float pixels;
+
+	/* How many pixels one of the unit stands for. */
+	switch (value->unit) {
+	case CSS_DUNIT_PX:
+		unit = canvas_units[CSS_CANVAS_UNIT_PX].pixels;
+		break;
+	case CSS_DUNIT_PT:
+		unit = canvas_units[CSS_CANVAS_UNIT_PT].pixels;
+		break;
+	case CSS_DUNIT_PC:
+		unit = canvas_units[CSS_CANVAS_UNIT_PC].pixels;
+		break;
+	case CSS_DUNIT_IN:
+		unit = canvas_units[CSS_CANVAS_UNIT_IN].pixels;
+		break;
+	case CSS_DUNIT_CM:
+		unit = canvas_units[CSS_CANVAS_UNIT_CM].pixels;
+		break;
+	case CSS_DUNIT_MM:
+		unit = canvas_units[CSS_CANVAS_UNIT_MM].pixels;
+		break;
+	case CSS_DUNIT_Q:
+		unit = canvas_units[CSS_CANVAS_UNIT_Q].pixels;
+		break;
+	case CSS_DUNIT_EM:
+		unit = (double)em;
+		break;
+	case CSS_DUNIT_REM:
+		unit = (double)rem;
+		break;
+	case CSS_DUNIT_EX:
+		unit = (double)em / 2.0;
+		break;
+	default:
+		unit = 0.0;
+		break;
+	}
+
+	/* The length in pixels. */
+	pixels = canvas_filter_number(unit * (double)value->number);
+	return pixels;
+}
+
+/* A number of a filter as a float: what does not fit is the largest one, and one that is not a number (0 of an endless unit) is 0. */
+static float
+canvas_filter_number(
+	double number)
+{
+	/* The state keeps no number that is not one. */
+	if (isnan(number))
+		return 0.0f;
+
+	/* One too large either way is the largest a float holds. */
+	if (number > (double)FLT_MAX)
+		return FLT_MAX;
+	if (number < -(double)FLT_MAX)
+		return -FLT_MAX;
+
+	/* Succeeded: the number fits. */
+	return (float)number;
 }

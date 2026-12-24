@@ -120,6 +120,7 @@ static int set_mount_path(struct mount *mountp, const struct path *directory, co
 static MOUNT_HIGH int valid_private_path(const char *path);
 static void mount_info_private_source(struct kern_mount_info *info, const struct mount *source);
 static struct mount *mount_sync_target(struct mount *mountp);
+static int mount_sync_every(int final);
 static int mount_adopt_private(const char *type_name, int flags, void *data, const struct path *parent, const char *name);
 static void unlink_child(struct mount *mountp);
 static int prepare_filesystem_destroy(struct mount *mountp, unsigned expected_refs);
@@ -982,6 +983,7 @@ mount_sync_buffer(
 	int error;
 	int observed;
 	struct io_error_snapshot snapshot;
+	struct io_error_snapshot before;
 	uint64_t target;
 	uint64_t started;
 	uint64_t pages_done;
@@ -994,6 +996,15 @@ mount_sync_buffer(
 		return EINVAL;
 
 	target = io_epoch_target(&mountp->m_write_epoch);
+
+	/*
+	 * Notes how many failures the mount had met, so that one met while this
+	 * sync writes fails it even when another sync was told of it first.
+	 */
+	before.sequence = 0;
+	before.error = 0;
+	if (io_error_snapshot != NULL && io_error_observe != NULL)
+		io_error_snapshot(&mountp->m_write_error, &before);
 
 	/* Drains authoritative VM data before publishing the filesystem barrier. */
 	started = clock_ticks();
@@ -1034,6 +1045,10 @@ mount_sync_buffer(
 			if (error == 0)
 				error = observed;
 		}
+
+		/* A failure met since this sync began is a failure of this sync. */
+		if (error == 0 && snapshot.sequence != before.sequence)
+			error = snapshot.error;
 	}
 
 	/* Reports the failure. */
@@ -1051,72 +1066,36 @@ int
 mount_sync_all(
 	void)
 {
-	struct mount *snapshot[MOUNT_MAX];
-	unsigned count;
-	unsigned index;
-	unsigned long irq;
-	struct mount *mountp;
-	struct mount *target;
-	const char *type_name;
-	int first_error;
 	int error;
-	int taken;
 
-	count = 0;
-	first_error = 0;
-	irq = spin_lock_irqsave(&namespace_lock);
+	/* Every failure counts, a medium that is gone included. */
+	error = mount_sync_every(0);
+	if (error != 0)
+		return error;
 
-	/* References keep the snapshot valid while slow filesystem sync runs. */
-	for (mountp = mount_head; mountp != NULL && count < MOUNT_MAX;
-	     mountp = mountp->m_next) {
-		if (mountp->m_state != MOUNT_STATE_LIVE)
-			continue;
+	/* Succeeded: every volume is written out. */
+	return 0;
+}
 
-		/* Picks the filesystem this entry stands for, once. */
-		target = mount_sync_target(mountp);
-		if (target == NULL)
-			continue;
-		taken = 0;
-		for (index = 0; index < count; index++) {
-			if (snapshot[index] == target)
-				taken = 1;
-		}
+/*
+ * Flushes every live non-bind mount before the machine stops.
+ *
+ * What a medium that is gone never took is lost whatever the machine does,
+ * so such a volume is named in the log and does not hold the machine.
+ */
+int
+mount_sync_final(
+	void)
+{
+	int error;
 
-		/* Skips a filesystem an earlier entry already stands for. */
-		if (taken)
-			continue;
-		mount_ref(target);
-		snapshot[count++] = target;
-	}
+	/* Only a volume that is still there can be written by a retry. */
+	error = mount_sync_every(1);
+	if (error != 0)
+		return error;
 
-	spin_unlock_irqrestore(&namespace_lock, irq);
-
-	/* Syncs each mount and drops its reference. */
-	for (index = 0; index < count; index++) {
-		error = mount_sync(snapshot[index]);
-
-		/*
-		 * A failed sync is named, since the caller sees only the
-		 * first error and a shutdown waits on it (BUG-288).
-		 */
-		if (error != 0) {
-			type_name = "no type";
-			if (snapshot[index]->m_type != NULL)
-				type_name = snapshot[index]->m_type->fs_name;
-			kern_logf("mount: the sync of %s (%s) failed: error %d\n",
-				  snapshot[index]->m_path,
-				  type_name,
-				  error);
-		}
-
-		/* The first failure is what the caller is told. */
-		if (first_error == 0 && error != 0)
-			first_error = error;
-		mount_release(snapshot[index]);
-	}
-
-	/* Reports the first error. */
-	return first_error;
+	/* Succeeded: every volume that is there is written out. */
+	return 0;
 }
 
 /*
@@ -2579,6 +2558,99 @@ mount_sync_target(
 
 	/* Succeeded: the bind stands for the private mount behind it. */
 	return source;
+}
+
+/* Flushes every live non-bind mount; a final flush forgives a medium that is gone. */
+static int
+mount_sync_every(
+	int final)
+{
+	struct mount *snapshot[MOUNT_MAX];
+	unsigned count;
+	unsigned index;
+	unsigned long irq;
+	struct mount *mountp;
+	struct mount *target;
+	const char *type_name;
+	int first_error;
+	int error;
+	int media_error;
+	int taken;
+
+	count = 0;
+	first_error = 0;
+	irq = spin_lock_irqsave(&namespace_lock);
+
+	/* References keep the snapshot valid while slow filesystem sync runs. */
+	for (mountp = mount_head; mountp != NULL && count < MOUNT_MAX;
+	     mountp = mountp->m_next) {
+		if (mountp->m_state != MOUNT_STATE_LIVE)
+			continue;
+
+		/* Picks the filesystem this entry stands for, once. */
+		target = mount_sync_target(mountp);
+		if (target == NULL)
+			continue;
+		taken = 0;
+		for (index = 0; index < count; index++) {
+			if (snapshot[index] == target)
+				taken = 1;
+		}
+
+		/* Skips a filesystem an earlier entry already stands for. */
+		if (taken)
+			continue;
+		mount_ref(target);
+		snapshot[count++] = target;
+	}
+
+	spin_unlock_irqrestore(&namespace_lock, irq);
+
+	/* Syncs each mount and drops its reference. */
+	for (index = 0; index < count; index++) {
+		error = mount_sync(snapshot[index]);
+
+		/*
+		 * A failed sync is named, since the caller sees only the
+		 * first error and a shutdown waits on it.
+		 */
+		if (error != 0) {
+			type_name = "no type";
+			if (snapshot[index]->m_type != NULL)
+				type_name = snapshot[index]->m_type->fs_name;
+			kern_logf("mount: the sync of %s (%s) failed: error %d\n",
+				  snapshot[index]->m_path,
+				  type_name,
+				  error);
+		}
+
+		/*
+		 * Nothing written later can save what was meant for a medium
+		 * that is gone.  The medium is looked at after the sync, so one
+		 * that went during it counts, and also when the file system
+		 * answered success.
+		 */
+		if (final && snapshot[index]->m_disk != NULL) {
+			media_error = disk_media_status(snapshot[index]->m_disk);
+			if (media_error != 0) {
+				kern_logf("mount: the medium of %s is gone; what it had not taken is lost\n",
+					  snapshot[index]->m_path);
+				error = 0;
+			}
+		}
+
+		/* The first failure is what the caller is told. */
+		if (first_error == 0 && error != 0)
+			first_error = error;
+		mount_release(snapshot[index]);
+	}
+
+	/* Reports the first error. */
+	if (first_error != 0)
+		return first_error;
+
+	/* Succeeded: every volume that counts is written out. */
+	return 0;
 }
 
 /*

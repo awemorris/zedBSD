@@ -13,8 +13,8 @@
  * Ownership: the decoder (h264sw-decoder.c) owns one picture context and
  * one slice context and fills them; the parsing (h264sw-macroblock.c,
  * h264sw-cavlc.c, h264sw-cabac-se.c), the reconstruction
- * (h264sw-recon.c with the intra, inter, transform and direct parts) and
- * the deblocking (h264sw-deblock.c) read them and write only the fields
+ * (h264sw-recon.c with its preparation and samples files and the intra,
+ * inter, transform and direct parts) and the deblocking (h264sw-deblock.c) read them and write only the fields
  * their comments name.  Nothing here allocates; the decoder sizes the
  * arrays.
  */
@@ -34,6 +34,7 @@
 #include "h264sw-transform.h"
 #include "h264sw-weight.h"
 
+struct h264sw_dsp;
 struct h264sw_recon_threads;
 
 /*
@@ -67,9 +68,12 @@ struct h264sw_slice_params {
  * The work of reconstructing one macroblock's samples, as the parsing
  * leaves it: one entry of the picture's ring of macroblock work.
  *
- * The parsing (h264sw_recon_prepare) fills an entry from the slice
- * context after it has derived the macroblock's motion and modes into
- * its struct h264sw_mb and checked everything the samples depend on; the
+ * The parsing fills an entry in two steps.  The macroblock layer
+ * (h264sw_macroblock_parse) writes the levels, the I_PCM samples and
+ * coded straight into the entry as it reads them.  Then
+ * h264sw_recon_prepare fills the rest from the slice context, after it
+ * has derived the macroblock's motion and modes into its struct h264sw_mb
+ * and checked everything the samples depend on.  The
  * reconstruction (h264sw_recon_samples) reads only the entry, the
  * macroblock's struct h264sw_mb and the picture, and cannot fail.  An
  * entry holds no pointer into the slice context or its header, which the
@@ -90,9 +94,14 @@ struct h264sw_slice_params {
  *   bits 0..15 the luma 4x4 blocks by luma4x4BlkIdx, or with an 8x8
  *   transform bits 0..3 the 8x8 blocks; bit 16 the Intra_16x16 DC; bits
  *   17 and 18 a chroma component with any level; bits 19..26 the chroma
- *   AC blocks.  Only the blocks marked hold their levels below.
- * Levels are kept in 16 bits in scan order, as struct h264sw_mb_syntax
- * has them.  luma_dc: Intra16x16DCLevel.  luma: the levels of each luma
+ *   AC blocks.  Only the blocks marked hold their levels below; the
+ *   contents of the others are undefined.  When bit 16 is set all 16
+ *   levels of luma_dc are written, and when bit 17 or 18 is set all four
+ *   chroma_dc levels of that component.
+ * Levels are kept in 16 bits in scan order; the parser keeps every level
+ * within -2^15 .. 2^15 - 1 (the range of cij that 8.5.12.1 and 8.5.13.1
+ * give for 8 bits) and refuses a block that leaves it.  luma_dc:
+ * Intra16x16DCLevel.  luma: the levels of each luma
  * 4x4 block (16 each) or 8x8 block (64 each), entry 0 of an Intra_16x16
  * block 0; pcm: the 384 samples of I_PCM in its place.  chroma_dc: the
  * 2x2 DC levels of Cb and Cr in raster order; chroma_ac: the levels of
@@ -161,6 +170,8 @@ struct h264sw_mb_job {
  * NULL when the caller does it all; with them, rows_done and deblock_row
  * are kept under the threads' mutex, and job_head and job_count are not
  * used.
+ * dsp: the table of sample operations the decoder was made with, NULL for
+ * the fastest one there is (h264sw_dsp_best).
  */
 struct h264sw_picture_ctx {
 	struct h264sw_frame *frame;
@@ -184,6 +195,7 @@ struct h264sw_picture_ctx {
 	unsigned deblock_row;
 	int filter;
 	struct h264sw_recon_threads *threads;
+	const struct h264sw_dsp *dsp;
 };
 
 /*
@@ -204,23 +216,9 @@ struct h264sw_picture_ctx {
  *   sub-macroblock partition, c 0 horizontal and 1 vertical.
  * cbp_luma, cbp_chroma: CodedBlockPatternLuma and CodedBlockPatternChroma.
  * qp_delta: mb_qp_delta (0 when absent).
- * luma_dc: Intra16x16DCLevel in scan order (16 levels).
- * luma[blk]: for each luma4x4BlkIdx, the 16 levels of the block in scan
- *   order; for an Intra_16x16 macroblock, entry 0 is left 0 and the AC
- *   levels are at 1..15 (i16x16AClevel shifted by one, as 8.5.2 builds
- *   lumaList).
- * luma8x8[blk]: for an 8x8 transform, the 64 levels of each luma8x8BlkIdx
- *   in 8x8 scan order (with CAVLC, the four interleaved 4x4 lists of
- *   7.3.5.3.2 already put together: luma8x8[b][4 * i + k] is the level
- *   i of the 4x4 list k).
- * chroma_dc[c]: the four ChromaDCLevel values of Cb (c 0) and Cr (c 1).
- * chroma_ac[c][blk]: the levels of each chroma4x4BlkIdx with entry 0
- *   left 0 and the AC levels at 1..15.
- * pcm: the 384 samples of I_PCM (256 luma, 64 Cb, 64 Cr, raster order).
  *
- * Levels are int32_t; the parser keeps every level within -2^15 ..
- * 2^15 - 1 (the range of cij that 8.5.12.1 and 8.5.13.1 give for 8
- * bits) and refuses a block that leaves it.
+ * The levels of the residual and the samples of I_PCM are not kept here:
+ * the parser writes them into the macroblock's struct h264sw_mb_job.
  */
 struct h264sw_mb_syntax {
 	unsigned mb_type;
@@ -234,12 +232,6 @@ struct h264sw_mb_syntax {
 	unsigned cbp_luma;
 	unsigned cbp_chroma;
 	int qp_delta;
-	int32_t luma_dc[16];
-	int32_t luma[16][16];
-	int32_t luma8x8[4][64];
-	int32_t chroma_dc[2][4];
-	int32_t chroma_ac[2][4][16];
-	uint8_t pcm[384];
 };
 
 /*
@@ -258,7 +250,7 @@ struct h264sw_mb_syntax {
  * (h264sw_mb_neighbours), n.current is the entry being written.
  * decoded_4x4: the bits (luma4x4BlkIdx) of the current macroblock's 4x4
  * blocks whose motion is already derived, for h264sw_mvpred; cleared by
- * h264sw_slice_data before each macroblock, set by the reconstruction.
+ * h264sw_slice_row before each macroblock, set by the reconstruction.
  * qp: QPY of the last macroblock (QPY,PREV of 7.4.5), first
  * SliceQPY.  prev_qp_delta_nonzero: whether the previous macroblock in
  * decoding order had a non-zero mb_qp_delta (the CABAC context of
@@ -271,6 +263,12 @@ struct h264sw_mb_syntax {
  * the CAVLC loop of 7.3.4).
  * concealed: the macroblocks of this slice decoded with errors.
  * syntax: the current macroblock's syntax.
+ * next_addr: the address h264sw_slice_row decodes next, first
+ * first_mb_in_slice (h264sw_slice_begin).
+ * job: where the current macroblock's work is built (h264sw_recon_place),
+ * into which the macroblock layer writes its levels; NULL between
+ * macroblocks.  own_job: that record when the picture has no
+ * ring of work.
  */
 struct h264sw_slice_ctx {
 	struct h264sw_picture_ctx *picture;
@@ -295,6 +293,9 @@ struct h264sw_slice_ctx {
 	unsigned concealed;
 
 	struct h264sw_mb_syntax syntax;
+	unsigned next_addr;
+	struct h264sw_mb_job *job;
+	struct h264sw_mb_job own_job;
 };
 
 #endif

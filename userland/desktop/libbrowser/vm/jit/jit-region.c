@@ -18,6 +18,11 @@
  * failed for good; a transient one (a shortage) blocks it until a later
  * stamp, at a retry time, lifts the block.
  *
+ * The reservation is asked for near the engine's own code, so that the calls
+ * of the machine code may go straight to the C functions; a relay of the
+ * calls, for a machine whose call does not reach that far, is put into the
+ * region by the heap's layer before the code that goes through it.
+ *
  * The functions of the region know neither the heap nor the clock: the time
  * comes in their now_ns, 0 when the caller does not know it, and then
  * nothing that needs the time is decided and the marks that need one wait
@@ -47,6 +52,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The constants the self-test's code returns: they fit riscv64's 12-bit immediate and arm64's movz. */
@@ -69,6 +75,9 @@
 /* The time the self-test gives its region: any value but 0, which means the time is not known. */
 #define JIT_SELFTEST_NOW	1U
 
+/* The alignment of a relay of the calls in the region. */
+#define JIT_RELAY_ALIGN		8U
+
 /* The stage the heap's modes give when the heap is not as they need it: its compilers on and its region not reserved. */
 #define JIT_SELFTEST_PREMISE	100
 
@@ -87,6 +96,9 @@ static size_t jit_round_up(size_t value, size_t unit);
 static size_t jit_round_down(size_t value, size_t unit);
 static void jit_region_block(struct vm_jit_region *region, uint64_t now_ns);
 static int jit_region_decommit(struct vm_jit_region *region);
+static int jit_region_relay(struct vm_jit_region *region, const struct vm_jit_calls *calls, size_t size, size_t align);
+static int jit_sites_fit(const struct vm_jit_region *region, const struct vm_jit_calls *calls, size_t size);
+static void jit_count_reservation(struct vm_heap *heap, const unsigned char *base_before);
 static uint64_t jit_region_gap(const struct vm_jit_region *region, uint32_t streak);
 static uint64_t jit_clock(struct vm_heap *heap);
 static void jit_count_fail(struct vm_heap *heap);
@@ -101,10 +113,88 @@ static int jit_selftest_normal(int64_t *detail);
 static int jit_selftest_reuse(struct vm_jit_region *region, void *first, int64_t *detail);
 static int jit_selftest_write(void);
 static int jit_selftest_commit(int64_t *detail);
-static int jit_selftest_premise(const struct vm_heap *heap);
+static int jit_selftest_premise(struct vm_heap *heap);
 static int jit_selftest_lasting(struct vm_heap *heap);
 static int jit_selftest_transient(struct vm_heap *heap);
 static int jit_selftest_masm(int64_t *detail);
+
+/*
+ * Reserves a region's address space, with no commit charge yet, when it has
+ * none: near the engine's code, so that the calls of the machine code may
+ * reach the C functions, when the system finds such a place (else anywhere).
+ *
+ * Returns 0 (also when it is reserved already); EINVAL for a region with no
+ * limit, or when the system refuses for another reason (which fails the
+ * region for good); the region's failure for good; EAGAIN while it is
+ * blocked; ENOMEM for no address space now (the region is then blocked).
+ */
+int
+vm_jit_region_reserve(
+	struct vm_jit_region *region,
+	uint64_t now_ns)
+{
+	const void *anchor;
+	void *memory;
+	size_t total;
+	uint64_t reach;
+	int error;
+
+	/* A region never given its limit, failed for good or waiting. */
+	if (region->limit == 0)
+		return EINVAL;
+	if (region->failed != 0)
+		return region->failed;
+	if (region->blocked != 0)
+		return EAGAIN;
+
+	/* The page size, read once (and kept by a release), and the chunk of commits made of it. */
+	if (region->page == 0) {
+		region->page = wb_os_code_page_size();
+		region->chunk_size = (size_t)VM_JIT_CHUNK_PAGES * region->page;
+	}
+
+	/* Reserved already. */
+	if (region->base != NULL)
+		return 0;
+
+	/* Near the engine's own code, which is what the machine code calls. */
+	total = jit_round_up(region->limit, region->chunk_size);
+	anchor = (const void *)(uintptr_t)vm_jit_region_put;
+	reach = vm_masm_call_reach();
+	memory = NULL;
+	if (region->fail_test == VM_JIT_FAIL_RESERVE_DENIED) {
+		/* The tests' refusal of the system's policy. */
+		error = EACCES;
+	} else {
+		error = wb_os_code_reserve(total, anchor, reach, &memory);
+	}
+
+	/* The system refuses code memory for good. */
+	if (error == EACCES || error == ENOTSUP) {
+		region->failed = error;
+		return error;
+	}
+
+	/* No address space now: a later tick may find some. */
+	if (error == ENOMEM) {
+		jit_region_block(region, now_ns);
+		return ENOMEM;
+	}
+
+	/* Any other failure is one the system will give again: the region fails for good. */
+	if (error != 0) {
+		region->failed = EINVAL;
+		return EINVAL;
+	}
+
+	/* The reservation: nothing committed, written or sealed. */
+	region->base = memory;
+	region->reserved = total;
+	region->reserved_near = wb_os_code_near(memory, total, anchor, reach);
+
+	/* Succeeded: the region has its address space. */
+	return 0;
+}
 
 /*
  * Puts code into a region and gives where it went.
@@ -129,9 +219,7 @@ vm_jit_region_put(
 	uint64_t now_ns,
 	void **place)
 {
-	void *memory;
 	size_t start;
-	size_t total;
 	size_t pages_size;
 	size_t commit_end;
 	int error;
@@ -169,39 +257,10 @@ vm_jit_region_put(
 	if (align == 0 || (align & (align - 1U)) != 0 || align > region->page)
 		return EINVAL;
 
-	/* The first put reserves the whole region, with no commit charge yet. */
-	if (region->base == NULL) {
-		total = jit_round_up(region->limit, region->chunk_size);
-		memory = NULL;
-		if (region->fail_test == VM_JIT_FAIL_RESERVE_DENIED) {
-			/* The tests' refusal of the system's policy. */
-			error = EACCES;
-		} else {
-			error = wb_os_code_reserve(total, &memory);
-		}
-
-		/* The system refuses code memory for good. */
-		if (error == EACCES || error == ENOTSUP) {
-			region->failed = error;
-			return error;
-		}
-
-		/* No address space now: a later tick may find some. */
-		if (error == ENOMEM) {
-			jit_region_block(region, now_ns);
-			return ENOMEM;
-		}
-
-		/* Any other failure is one the system will give again: the region fails for good. */
-		if (error != 0) {
-			region->failed = EINVAL;
-			return EINVAL;
-		}
-
-		/* The reservation: nothing committed, written or sealed. */
-		region->base = memory;
-		region->reserved = total;
-	}
+	/* The first put reserves the whole region, unless it was reserved already. */
+	error = vm_jit_region_reserve(region, now_ns);
+	if (error != 0)
+		return error;
 
 	/* Refuses code larger than the whole reservation: it never fits, so the region is not full. */
 	if (size > region->reserved)
@@ -540,7 +599,8 @@ vm_jit_region_flush(
 			region->full_streak++;
 	}
 
-	/* The region is empty from its start again. */
+	/* The region is empty from its start again, the relay with it. */
+	region->relay = NULL;
 	region->committed = 0;
 	region->sealed = 0;
 	region->used = 0;
@@ -614,6 +674,7 @@ vm_jit_region_release(
 
 	/* The whole reservation goes. */
 	wb_os_release(region->base, region->reserved);
+	region->relay = NULL;
 	region->base = NULL;
 	region->reserved = 0;
 	region->committed = 0;
@@ -630,6 +691,23 @@ vm_jit_region_release(
 
 	/* Succeeded: the region has no reservation. */
 	return 0;
+}
+
+/*
+ * Gives back a region's reservation that no code used: nothing committed or
+ * written, so nothing is lost and no generation moves.  A region with code, or
+ * with no reservation, is left as it is.
+ */
+void
+vm_jit_region_release_unused(
+	struct vm_jit_region *region)
+{
+	/* No reservation, or one that code went into. */
+	if (region->base == NULL || region->committed != 0U || region->used != 0U)
+		return;
+
+	/* With nothing committed, the release cannot fail. */
+	(void)vm_jit_region_release(region, 1, 0);
 }
 
 /*
@@ -693,14 +771,48 @@ vm_jit_may_place(
 }
 
 /*
+ * Reserves the heap's region, when it has none, so that the code compiled for
+ * it may know where it will be: vm_jit_region_reserve, with the time not
+ * known.  Returns 0; ENOTSUP while the heap's compilers are off; else what
+ * the reservation returns (a lasting failure turns them off).
+ */
+int
+vm_jit_prepare(
+	struct vm_heap *heap)
+{
+	struct vm_jit_region *region;
+	const unsigned char *base;
+	int failed;
+	int error;
+
+	/* The compilers are off: no code is to be placed. */
+	if (heap->jit.mode == VM_JIT_MODE_OFF)
+		return ENOTSUP;
+
+	/* The reservation, with what a failure of it means for the heap. */
+	region = &heap->jit.region;
+	base = region->base;
+	failed = region->failed;
+	error = vm_jit_region_reserve(region, 0);
+	jit_count_reservation(heap, base);
+	jit_after_call(heap, error, failed);
+	return error;
+}
+
+/*
  * Puts machine code into the heap's region (vm_jit_region_put, with the
- * time not known) and gives where it went.
+ * time not known) and gives where it went.  calls, when given, are the code's
+ * calls of C functions, which are linked to its place (with the relay they go
+ * through put before it, when the last one is too far).  A site that does not
+ * fit the code or the relay, and a call that does not reach, give EINVAL (the
+ * bytes put counted dead) and leave the compilers on.
  *
  * Returns 0; ENOTSUP while the heap's compilers are off; what the region's
  * put returns otherwise: EFBIG (the code never fits), ENOSPC (full), EAGAIN
  * (blocked) and ENOMEM (a shortage just now) say to try later, and a lasting
- * failure (EACCES, ENOTSUP, EINVAL) turns the heap's compilers off.  A
- * failure the system gave just now is counted.
+ * failure of the region's (EACCES, ENOTSUP, EINVAL) turns the heap's
+ * compilers off.  A failure the system gave just now is counted; a relay's
+ * ENOMEM of the program's own memory is not one.
  */
 int
 vm_jit_place(
@@ -708,11 +820,15 @@ vm_jit_place(
 	const void *bytes,
 	size_t size,
 	size_t align,
+	const struct vm_jit_calls *calls,
 	void **place)
 {
 	struct vm_jit_region *region;
+	const unsigned char *base;
+	const unsigned char *relay;
 	size_t committed;
 	int failed;
+	int fits;
 	int error;
 
 	/* Nothing is placed yet. */
@@ -723,11 +839,45 @@ vm_jit_place(
 	if (heap->jit.mode == VM_JIT_MODE_OFF)
 		return ENOTSUP;
 
-	/* The put, with what the region was before it. */
+	/* The relay, when the code's calls want one, then the put, with what the region was before them. */
 	region = &heap->jit.region;
+	base = region->base;
+	relay = region->relay;
 	committed = region->committed;
 	failed = region->failed;
-	error = vm_jit_region_put(region, bytes, size, align, 0, place);
+	error = 0;
+	if (calls != NULL && calls->site_count != 0U) {
+		error = jit_region_relay(region, calls, size, align);
+		if (error == 0) {
+			fits = jit_sites_fit(region, calls, size);
+			if (!fits)
+				error = EINVAL;
+		}
+	}
+	if (error == 0)
+		error = vm_jit_region_put(region, bytes, size, align, 0, place);
+
+	/* The calls, linked to the place while it is still writable: the only step that gives the code its address. */
+	if (error == 0 && calls != NULL && calls->site_count != 0U) {
+		error = vm_masm_link(calls->sites, calls->site_count, *place, (uint64_t)(uintptr_t)*place,
+		    (uint64_t)(uintptr_t)region->relay, region->relay_far);
+		if (error != 0) {
+			/* A call that does not reach: the bytes are no code's. */
+			vm_jit_region_note_dead(region, size);
+			*place = NULL;
+			error = EINVAL;
+		}
+	}
+
+	/* A reservation made now, and a relay put now, by their form. */
+	jit_count_reservation(heap, base);
+	if (region->relay != NULL && region->relay != relay) {
+		if (region->relay_far != 0)
+			heap->jit.counts.relay_far++;
+		else
+			heap->jit.counts.relay_near++;
+		heap->jit.counts.dirty = 1;
+	}
 
 	/* The chunks it committed, and what a failure means for the heap. */
 	jit_code_bytes(committed, region->committed);
@@ -921,7 +1071,7 @@ vm_jit_idle(
  * times what the system could commit if a flush kept the commit charge
  * (detail: the rounds).  Each gives its region back before it returns.
  *
- * Modes 2 and 3 use the heap's region, which must not be reserved yet, with
+ * Modes 2 and 3 use the heap's region, which must hold no code yet, with
  * the heap's compilers on (else they give 100): mode 2 has the reservation
  * refused, which turns the heap's compilers off; mode 3 has a commit fall
  * short, which blocks the region until two stamps lift the block, and then
@@ -1019,6 +1169,139 @@ jit_region_block(
 	region->retry_ns = 0;
 	if (now_ns != 0)
 		region->retry_ns = now_ns + region->flush_gap_ns;
+}
+
+/*
+ * Puts a relay for the calls before code of size bytes at align, when the
+ * machine's calls go through one and there is none near enough: 0, or what
+ * the put or the relay says.
+ */
+static int
+jit_region_relay(
+	struct vm_jit_region *region,
+	const struct vm_jit_calls *calls,
+	size_t size,
+	size_t align)
+{
+	void *place;
+	unsigned char *bytes;
+	uint64_t at;
+	size_t relay_size;
+	size_t end;
+	int use_far;
+	int error;
+
+	/* No relay on a machine whose calls reach. */
+	relay_size = vm_masm_relay_size(calls->address_count, 0);
+	if (relay_size == 0U)
+		return 0;
+
+	/* The newest one is near enough to the end the code would have. */
+	if (region->relay != NULL) {
+		end = jit_round_up(region->used, align) + size;
+		if ((size_t)(region->base + end - region->relay) <= (size_t)vm_masm_relay_reach())
+			return 0;
+	}
+
+	/* The addresses, so that where the put will put the relay is known before it is written. */
+	error = vm_jit_region_reserve(region, 0);
+	if (error != 0)
+		return error;
+	at = (uint64_t)(uintptr_t)region->base + jit_round_up(region->used, JIT_RELAY_ALIGN);
+
+	/* Its form, by whether every function is near from anywhere in the region's rest; the tests may ask for the far one. */
+	use_far = vm_masm_relay_far(calls->addresses, calls->address_count, (uint64_t)(uintptr_t)region->base + region->used,
+	    (uint64_t)(uintptr_t)region->base + region->reserved);
+	if (calls->far_call != 0)
+		use_far = 1;
+	relay_size = vm_masm_relay_size(calls->address_count, use_far);
+
+	/* Its entries, written apart from the region, so that a failure takes none of it. */
+	bytes = calloc(1U, relay_size);
+	if (bytes == NULL)
+		return ENOMEM;
+	error = vm_masm_relay(bytes, at, calls->addresses, calls->address_count, use_far);
+	if (error != 0) {
+		/* A shortage of the buffer passes; anything else is a fault of the call. */
+		free(bytes);
+		if (error == ENOMEM)
+			return ENOMEM;
+		return EINVAL;
+	}
+
+	/* Then into the region, where it was written for. */
+	error = vm_jit_region_put(region, bytes, relay_size, JIT_RELAY_ALIGN, 0, &place);
+	free(bytes);
+	if (error != 0)
+		return error;
+	if ((uint64_t)(uintptr_t)place != at) {
+		vm_jit_region_note_dead(region, relay_size);
+		return EINVAL;
+	}
+
+	/* The calls go through it from now on. */
+	region->relay = place;
+	region->relay_far = use_far;
+	region->relay_count = calls->address_count;
+
+	/* Succeeded: the relay is in the region. */
+	return 0;
+}
+
+/*
+ * Tells whether the sites of code of size bytes can be linked: every one
+ * within the bytes, and, where the calls go through a relay, to an entry of
+ * the relay that goes to the site's function.
+ */
+static int
+jit_sites_fit(
+	const struct vm_jit_region *region,
+	const struct vm_jit_calls *calls,
+	size_t size)
+{
+	const struct vm_masm_site *site;
+	size_t relay_size;
+	uint32_t i;
+
+	/* Whether the calls of this machine go through a relay. */
+	relay_size = vm_masm_relay_size(calls->address_count, 0);
+
+	/* Checks every site: its bytes, and the relay's entry it goes to. */
+	for (i = 0; i < calls->site_count; i++) {
+		site = &calls->sites[i];
+		if (site->at > size || size - site->at < VM_MASM_SITE_BYTES)
+			return 0;
+		if (relay_size == 0U)
+			continue;
+		if (region->relay == NULL || site->callee >= region->relay_count || site->callee >= calls->address_count)
+			return 0;
+		if (calls->addresses[site->callee] != site->address)
+			return 0;
+	}
+
+	/* Succeeded: every site can be linked. */
+	return 1;
+}
+
+/* Counts a reservation of the heap's region made since base_before was read, by whether it lies near. */
+static void
+jit_count_reservation(
+	struct vm_heap *heap,
+	const unsigned char *base_before)
+{
+	const struct vm_jit_region *region;
+
+	/* Reserved already then, or not reserved now. */
+	region = &heap->jit.region;
+	if (base_before != NULL || region->base == NULL)
+		return;
+
+	/* The process learns of it at the next exit. */
+	if (region->reserved_near != 0)
+		heap->jit.counts.region_near++;
+	else
+		heap->jit.counts.region_far++;
+	heap->jit.counts.dirty = 1;
 }
 
 /* Gives a region's committed pages back to the reserved state: 0, or the failure (the tests' included). */
@@ -1120,8 +1403,8 @@ jit_after_call(
 		return;
 	}
 
-	/* A shortage just now: the region is blocked. */
-	if (error == ENOMEM)
+	/* A shortage just now blocked the region; a shortage of the program's own memory did not, and is not counted. */
+	if (error == ENOMEM && heap->jit.region.blocked != 0)
 		jit_count_fail(heap);
 }
 
@@ -1560,10 +1843,15 @@ jit_selftest_commit(
 /* Tells whether the heap is as the heap's modes need it: 0, or the stage of a broken premise. */
 static int
 jit_selftest_premise(
-	const struct vm_heap *heap)
+	struct vm_heap *heap)
 {
-	/* A heap whose compilers are on, and whose region was never reserved (a failure could not be made otherwise). */
-	if (heap == NULL || heap->jit.mode == VM_JIT_MODE_OFF || heap->jit.region.base != NULL)
+	/* A heap whose compilers are on. */
+	if (heap == NULL || heap->jit.mode == VM_JIT_MODE_OFF)
+		return JIT_SELFTEST_PREMISE;
+
+	/* With a region no code went into yet, its reservation given back (a failure could not be made otherwise). */
+	vm_jit_region_release_unused(&heap->jit.region);
+	if (heap->jit.region.base != NULL)
 		return JIT_SELFTEST_PREMISE;
 
 	/* The heap can be tested. */
@@ -1606,7 +1894,7 @@ jit_selftest_lasting(
 	generation = region->generation;
 	fail_test = region->fail_test;
 	region->fail_test = VM_JIT_FAIL_RESERVE_DENIED;
-	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, &place);
+	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, &place);
 	region->fail_test = fail_test;
 	if (error != EACCES)
 		return 1;
@@ -1665,7 +1953,7 @@ jit_selftest_transient(
 	stage = 0;
 
 	/* Stage 1: the place gives the shortage. */
-	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, &place);
+	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, &place);
 	if (error != ENOMEM)
 		stage = 1;
 
@@ -1680,7 +1968,7 @@ jit_selftest_transient(
 
 	/* Stage 3: a place while blocked waits, and is no new failure. */
 	if (stage == 0) {
-		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, &place);
+		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, &place);
 		if (error != EAGAIN || heap->jit.counts.fails != fails + 1U)
 			stage = 3;
 	}
@@ -1696,7 +1984,7 @@ jit_selftest_transient(
 
 	/* Stage 5: the place goes through once the block is lifted. */
 	if (stage == 0) {
-		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, &place);
+		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, &place);
 		if (error != 0 || place == NULL)
 			stage = 5;
 	}

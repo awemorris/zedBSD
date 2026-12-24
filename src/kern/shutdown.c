@@ -34,7 +34,7 @@ extern void drv_pci_shutdown(void) __attribute__((weak));
 
 extern int writeback_shutdown_begin(void) __attribute__((weak));
 extern void writeback_shutdown_finish(int) __attribute__((weak));
-extern int mount_sync_all(void) __attribute__((weak));
+extern int mount_sync_final(void) __attribute__((weak));
 
 extern int readahead_boundary_begin(struct readahead_boundary *, struct mount *) __attribute__((weak));
 extern void readahead_boundary_end(struct readahead_boundary *) __attribute__((weak));
@@ -116,8 +116,8 @@ system_shutdown_prepare(
 	}
 
 	/* Writes every mounted volume out; a failure keeps the devices alive for a retry. */
-	if (mount_sync_all != NULL) {
-		error = mount_sync_all();
+	if (mount_sync_final != NULL) {
+		error = mount_sync_final();
 		if (error != 0) {
 			kern_logf("shutdown: the volumes could not be synced (error %d); the devices stay up for a retry\n",
 				  error);

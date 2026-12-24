@@ -56,6 +56,9 @@
 #define OS_CODE_MAP_FLAG	MAP_NORESERVE
 #endif
 
+/* The pages a hint for a reservation near an address is a multiple of. */
+#define OS_CODE_GRANULE_PAGES	64U
+
 
 /* The most bytes one read of the random device asks for, so a huge request is served in pieces. */
 #define OS_RANDOM_PIECE		(1U << 20)
@@ -314,6 +317,143 @@ wb_os_code_page_size(void)
 	return os_page_size();
 }
 
+#ifdef OS_CODE_MAP_FLAG
+/*
+ * Tells the address the blocks near anchor are tried around: anchor rounded
+ * down to the granule of the tries.
+ */
+static uintptr_t
+os_code_center(
+	const void *anchor)
+{
+	uintptr_t granule;
+
+	/* The granule is some pages. */
+	granule = (uintptr_t)os_page_size() * OS_CODE_GRANULE_PAGES;
+	return (uintptr_t)anchor - (uintptr_t)anchor % granule;
+}
+
+/*
+ * Tells whether a block lies within window of anchor, on both sides.
+ */
+static int
+os_code_near(
+	const void *block,
+	size_t size,
+	uintptr_t anchor,
+	uint64_t window)
+{
+	uintptr_t start;
+	uintptr_t end;
+
+	/* The block's ends. */
+	start = (uintptr_t)block;
+	end = start + size;
+
+	/* Not too far below, nor too far above. */
+	if (start < anchor && anchor - start > window)
+		return 0;
+	if (end > anchor && end - anchor > window)
+		return 0;
+
+	/* Succeeded: every byte of it is near enough. */
+	return 1;
+}
+
+/*
+ * Maps a code memory block within window of anchor, trying the addresses on
+ * both sides at steps of step bytes: NULL when none gave one.
+ */
+static void *
+os_code_map_near(
+	size_t size,
+	uintptr_t anchor,
+	uint64_t step,
+	uint64_t window)
+{
+	uint64_t distance;
+	uintptr_t hint;
+	void *block;
+	unsigned side;
+	unsigned n;
+	int near_enough;
+
+	/* Nearer first, above near and then below it. */
+	for (n = 1U; n <= WB_OS_CODE_NEAR_TRIES; n++) {
+		for (side = 0; side < 2U; side++) {
+			distance = step * n;
+
+			/* One whose block could not lie within the window is not asked for. */
+			if (side == 0U) {
+				if (distance + size > window)
+					continue;
+			} else {
+				if (distance > window)
+					continue;
+				if (size > distance && size - distance > window)
+					continue;
+			}
+
+			/* An address past the address space is not tried. */
+			if (side == 0U) {
+				if (distance > UINTPTR_MAX - anchor)
+					continue;
+				hint = anchor + (uintptr_t)distance;
+			} else {
+				if (distance > anchor)
+					continue;
+				hint = anchor - (uintptr_t)distance;
+			}
+
+			/* The system takes the hint when the address is free, else chooses one of its own. */
+			block = mmap((void *)hint, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | OS_CODE_MAP_FLAG, -1, 0);
+			if (block == MAP_FAILED)
+				continue;
+			near_enough = os_code_near(block, size, anchor, window);
+			if (near_enough)
+				return block;
+			(void)munmap(block, size);
+		}
+	}
+
+	/* None of them. */
+	return NULL;
+}
+#endif
+
+/*
+ * Tells whether a block of code memory is near enough to anchor for a call
+ * that reaches reach.
+ */
+int
+wb_os_code_near(
+	const void *block,
+	size_t size,
+	const void *anchor,
+	uint64_t reach)
+{
+#ifdef OS_CODE_MAP_FLAG
+	uintptr_t center;
+	int near_enough;
+
+	/* No anchor, or no reach beyond the margin. */
+	if (anchor == NULL || reach <= WB_OS_CODE_NEAR_MARGIN)
+		return 0;
+
+	/* The test the reservation takes a block by. */
+	center = os_code_center(anchor);
+	near_enough = os_code_near(block, size, center, reach - WB_OS_CODE_NEAR_MARGIN);
+	return near_enough;
+#else
+	/* The system has no code memory the layer knows. */
+	(void)block;
+	(void)size;
+	(void)anchor;
+	(void)reach;
+	return 0;
+#endif
+}
+
 /*
  * Reserves address space for code with no access, which carries no commit
  * charge.
@@ -321,9 +461,14 @@ wb_os_code_page_size(void)
 int
 wb_os_code_reserve(
 	size_t size,
+	const void *anchor,
+	uint64_t reach,
 	void **memory)
 {
 #ifdef OS_CODE_MAP_FLAG
+	uint64_t granule;
+	uint64_t step;
+	uintptr_t center;
 	size_t page;
 	void *block;
 #endif
@@ -341,6 +486,21 @@ wb_os_code_reserve(
 	if (size == 0 || (size & (page - 1U)) != 0)
 		return EINVAL;
 
+	/* First near the address asked for, when one is and a call of the code reaches that far. */
+	if (anchor != NULL && reach > WB_OS_CODE_NEAR_MARGIN) {
+		granule = (uint64_t)page * OS_CODE_GRANULE_PAGES;
+		step = reach / 16U;
+		if (step < size)
+			step = size;
+		step = (step + granule - 1U) / granule * granule;
+		center = os_code_center(anchor);
+		block = os_code_map_near(size, center, step, reach - WB_OS_CODE_NEAR_MARGIN);
+		if (block != NULL) {
+			*memory = block;
+			return 0;
+		}
+	}
+
 	/* Maps the pages inaccessible: the system commits them only when they are made accessible. */
 	block = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | OS_CODE_MAP_FLAG, -1, 0);
 	if (block == MAP_FAILED) {
@@ -357,6 +517,8 @@ wb_os_code_reserve(
 #else
 	/* The system has no code memory the layer knows. */
 	(void)size;
+	(void)anchor;
+	(void)reach;
 	return ENOTSUP;
 #endif
 }

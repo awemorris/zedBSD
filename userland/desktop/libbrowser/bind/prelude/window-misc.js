@@ -275,6 +275,66 @@
       enumerable: true, configurable: true
     });
   })();
+  // performance.onresourcetimingbufferfull (the browser drops the entries that find the buffer full and fires no event for it).
+  if (g.Performance) ownHandler(g.Performance.prototype, 'resourcetimingbufferfull');
+  // ---- Screen and screen.orientation
+  // What the viewport hook calls: the orientation object tells its listeners when the screen's shape has turned.
+  var screenTurned = function () {};
+  if (g.screen && g.Screen) (function () {
+    var screen = g.screen, proto = g.Screen.prototype, names = OBJECT_KEYS(proto), orientation = null, last = '', i;
+    var LOCKS = { __proto__: null, any: 1, natural: 1, landscape: 1, portrait: 1, 'portrait-primary': 1, 'portrait-secondary': 1, 'landscape-primary': 1, 'landscape-secondary': 1 };
+    var width = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, 'width').get), height = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, 'height').get);
+    // The members answer for the object of any window, which the registry knows, and refuse any other this.
+    function state(self, kind) {
+      var s = WEAK_MAP_GET(REGISTRY, self);
+      if (s === undefined || s.kind !== kind) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return s;
+    }
+    function checked(name, d) {
+      OBJECT_DEFINE_PROPERTY(proto, name, {
+        __proto__: null, get: function () { state(this, 'Screen'); return d.get ? REFLECT_APPLY(d.get, this, []) : d.value; }, enumerable: true, configurable: true
+      });
+    }
+    // The screen is never turned from its natural position (angle 0), so its shape alone names the orientation.
+    function type() { return height(screen) > width(screen) ? 'portrait-primary' : 'landscape-primary'; }
+    class ScreenOrientation extends EventTarget {
+      constructor() {
+        if (arguments[0] !== KEY) throw illegalConstructor('ScreenOrientation', new.target);
+        super();
+        WEAK_MAP_SET(REGISTRY, this, { kind: 'ScreenOrientation', type: type });
+      }
+      get angle() { state(this, 'ScreenOrientation'); return 0; }
+      get type() { return state(this, 'ScreenOrientation').type(); }
+      lock(orientation) {
+        var context = "Failed to execute 'lock' on 'ScreenOrientation': ", text;
+        try {
+          state(this, 'ScreenOrientation');
+          if (arguments.length < 1) throw contextTypeError(context, '1 argument required, but only 0 present.');
+          text = `${orientation}`;
+          if (!(text in LOCKS)) throw contextTypeError(context, "The provided value '" + text + "' is not a valid enum value of type OrientationLockType.");
+          throw new SAFE_DOM_EXCEPTION('screen.orientation.lock() is not available on this device.', 'NotSupportedError');
+        } catch (e) { return PROMISE_REJECT(e); }
+      }
+      unlock() { state(this, 'ScreenOrientation'); }
+    }
+    ownHandler(ScreenOrientation.prototype, 'change');
+    tag(ScreenOrientation, 'ScreenOrientation');
+    def(g, 'ScreenOrientation', ScreenOrientation);
+    for (i = 0; i < names.length; i++) checked(names[i], REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, names[i]));
+    WEAK_MAP_SET(REGISTRY, screen, { kind: 'Screen', orientation: function () {
+      if (orientation === null) { orientation = new ScreenOrientation(KEY); last = type(); }
+      return orientation;
+    } });
+    checked('orientation', { get: function () { return state(this, 'Screen').orientation(); } });
+    ownHandler(proto, 'change');
+    // There is one screen (undefined outside a secure context).
+    checked('isExtended', { get: function () { return secureContext() ? false : undefined; } });
+    screenTurned = function () {
+      if (orientation === null || type() === last) return;
+      last = type();
+      native.fire(orientation, new SAFE_EVENT('change'), 'change');
+    };
+  })();
   // ---- navigator.permissions: Permissions and PermissionStatus.  query() answers each name Chrome knows as Chrome answers it for a
   // page nobody gave a permission to (the state, and the name Chrome reports, which is its own for some), and refuses the names
   // Chrome refuses with Chrome's words.  The answer comes in a later task, as a browser's does (it asks its process).
@@ -418,7 +478,12 @@
   })();
   if (!g.open) def(g, 'open', function open() { return null; });
   if (!g.close) def(g, 'close', function close() {});
-  if (!g.focus) { def(g, 'focus', function focus() {}); def(g, 'blur', function blur() {}); }
+  if (!g.focus) {
+    // focus() gives the keys to the window's document, which its root element stands for (6: BIND_FOCUS_WINDOW); blur() does nothing, as in Chromium.
+    var DOCUMENT_ROOT = g.Document ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'documentElement').get) : null;
+    def(g, 'focus', function focus() { native.focus(DOCUMENT_ROOT((this === undefined || this === null ? g : this).document), 6); });
+    def(g, 'blur', function blur() {});
+  }
   // Node.baseURI: the document's base URL, which the host finds (the first HTML <base href> resolved against its URL, or the URL).
   if (g.Node && !('baseURI' in g.Node.prototype)) {
     OBJECT_DEFINE_PROPERTY(g.Node.prototype, 'baseURI', {
@@ -426,3 +491,56 @@
       configurable: true, enumerable: true
     });
   }
+  // The console's methods beside its five levels.  They write lines through the native levels, kept before a page replaces them; what
+  // only a developer tool shows (the closing of a group, clearing, the marks of a profile and of a timeline) does nothing.
+  if (g.console) (function () {
+    var CONSOLE = g.console, LOG = CONSOLE.log, WARN = CONSOLE.warn, ERROR = CONSOLE.error, performanceObject = g.performance;
+    var counts = new SAFE_MAP(), timers = new SAFE_MAP();
+    function write(level, args) { REFLECT_APPLY(level, undefined, args); }
+    function labelOf(label) { return label === undefined ? 'default' : `${label}`; }
+    function now() { return PERFORMANCE_NOW !== null && performanceObject ? REFLECT_APPLY(PERFORMANCE_NOW, performanceObject, []) : 0; }
+    // The line of a timer: its label, the time since it started and the values given with it (data[0] is the label); returns the label.
+    function elapsed(data) {
+      var label = labelOf(data[0]), start = MAP_GET(timers, label);
+      if (start === undefined) { write(WARN, ["Timer '" + label + "' does not exist"]); return label; }
+      data[0] = label + ': ' + (now() - start) + ' ms';
+      write(LOG, data);
+      return label;
+    }
+    var methods = {
+      dir(...data) { write(LOG, [data[0]]); },
+      dirxml(...data) { write(LOG, data); },
+      table(...data) { write(LOG, [data[0]]); },
+      trace(...data) { write(LOG, data.length > 0 ? data : ['console.trace']); },
+      group(...data) { write(LOG, data.length > 0 ? data : ['console.group']); },
+      groupCollapsed(...data) { write(LOG, data.length > 0 ? data : ['console.groupCollapsed']); },
+      groupEnd() {},
+      clear() {},
+      count(...data) {
+        var label = labelOf(data[0]), n = (MAP_GET(counts, label) || 0) + 1;
+        MAP_SET(counts, label, n);
+        write(LOG, [label + ': ' + n]);
+      },
+      countReset(...data) {
+        var label = labelOf(data[0]);
+        if (MAP_HAS(counts, label)) MAP_DELETE(counts, label);
+        else write(WARN, ["Count for '" + label + "' does not exist"]);
+      },
+      assert(...data) {
+        if (data[0]) return;
+        data[0] = data.length > 1 ? 'Assertion failed:' : 'Assertion failed';
+        write(ERROR, data);
+      },
+      profile() {},
+      profileEnd() {},
+      time(...data) {
+        var label = labelOf(data[0]);
+        if (MAP_HAS(timers, label)) write(WARN, ["Timer '" + label + "' already exists"]);
+        else MAP_SET(timers, label, now());
+      },
+      timeLog(...data) { elapsed(data); },
+      timeEnd(...data) { MAP_DELETE(timers, elapsed(data)); },
+      timeStamp() {}
+    }, names = OBJECT_KEYS(methods), i;
+    for (i = 0; i < names.length; i++) def(CONSOLE, names[i], methods[names[i]]);
+  })();

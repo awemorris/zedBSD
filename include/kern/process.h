@@ -14,6 +14,7 @@
 
 #include <uapi/limits.h>
 #include <uapi/types.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <uapi/signal.h>
 #include <kern/signal.h>
@@ -176,6 +177,14 @@ struct process {
 	 * to learn whether a SIGCONT came after.
 	 */
 	volatile unsigned continue_sequence;
+
+	/*
+	 * The count above as it was when the signal of the stop under way was
+	 * taken.  While the two are equal no SIGCONT came after that signal,
+	 * and a SIGCONT sent before it, whose sender is late, leaves the stop
+	 * alone.
+	 */
+	unsigned stop_continue_sequence;
 	volatile uint64_t cpu_ticks;
 	volatile uint64_t child_cpu_ticks;
 	volatile uint64_t user_ticks;
@@ -637,6 +646,15 @@ process_thread_retired(
 void
 process_exit_if_last_thread(
 	int status);
+
+/*
+ * Tells whether init ends with the calling thread: it is a thread of
+ * process 1 that is exiting already, or whose other threads have all
+ * committed their exits.  Thread context, no lock held.
+ */
+bool
+process_ends_init(
+	void);
 
 void
 process_resource_count(

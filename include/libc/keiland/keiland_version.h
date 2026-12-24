@@ -188,6 +188,11 @@ extern "C" {
  * 123: the clipboard by type, without waiting for its owner, kl_window_copy_items
  * 125: a secret field's text input, KL_TEXT_PURPOSE_PASSWORD and _PIN, KL_TEXT_HINT_HIDDEN and _SENSITIVE, and
  *      kl_ui_text_secret
+ * 126: the security keys are asked for by the system: kl_security_key_* takes a window and the client data, the
+ *      system shows every prompt and takes the PIN, and kl_security_key_take, kl_security_key_pin and the events
+ *      are gone (<keiland/keiland_security_key.h>)
+ * 127: the text's fonts of other scripts and of signs: struct kl_text holds more faces (KL_TEXT_FACES)
+ *      and scripts_tried, so a program that holds one is built again
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -197,7 +202,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 125U
+#define KL_VERSION 127U
 
 /*
  * Reports the interface version of the library that was loaded.

@@ -263,7 +263,7 @@ def check_one(path):
     info = parse(open(path, "rb").read())
     out = os.path.join(data_dir, path.replace("/", "_") + ".out.ttf")
     r = decode(path, out)
-    if info["flavor"] == 0x4F54544F:
+    if info["flavor"] == 0x4F54544F and table(info, "CFF ") is None:
         return path, r == errno.ENOTSUP, ["not supported expected, got %d" % r]
     if r != 0:
         return path, False, ["decode returned %d" % r]

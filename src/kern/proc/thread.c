@@ -495,14 +495,22 @@ thread_exit(
 	int status)
 {
 	struct thread *thread;
+	bool ends_init;
 
 	/* Exiting needs a current thread. */
 	thread = curthread;
 	if (thread == NULL)
 		HAL_FATAL("thread_exit without current thread");
 
-	/* Hands the robust mutexes the thread still holds to their waiters (XSH pthread_mutex_lock, EOWNERDEAD). */
-	robust_release_current();
+	/*
+	 * Hands the robust mutexes the thread still holds to their waiters
+	 * (XSH pthread_mutex_lock, EOWNERDEAD).  Not when init ends with this
+	 * thread: the walk reads its memory, which may wait for good on a disk
+	 * that is gone, and init's end must not wait.
+	 */
+	ends_init = process_ends_init();
+	if (!ends_init)
+		robust_release_current();
 
 	/* The last thread of a user process takes the process with it. */
 	if (thread->proc != NULL && thread->proc != &process0)

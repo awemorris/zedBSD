@@ -404,8 +404,10 @@ vm_object_put_release_quiet_locked(
 	quiet = object->writeback_error == 0 &&
 	    object->write_file == NULL &&
 	    !vm_object_has_dirty_pages_locked(object);
-	if (quiet && !needs_room)
+	if (quiet && !needs_room) {
 		object->store_mapped = 0;
+		object->lost_error = 0;
+	}
 	spin_unlock_irqrestore(&object->lock, irq);
 	if (!quiet)
 		return VM_OBJECT_QUIET_TEARDOWN;
@@ -482,6 +484,7 @@ vm_object_put_release_early_locked(
 	    object->write_file == NULL &&
 	    !vm_object_has_dirty_pages_locked(object);
 	object->store_mapped = 0;
+	object->lost_error = 0;
 
 	spin_unlock_irqrestore(&object->lock, irq);
 
@@ -542,6 +545,7 @@ vm_object_put_release_anonymous_locked(
 	/* No mapping can store into a page any more. */
 	irq = spin_lock_irqsave(&object->lock);
 	object->store_mapped = 0;
+	object->lost_error = 0;
 	spin_unlock_irqrestore(&object->lock, irq);
 
 	/* Drops the mapping and refuses new operations while the pins last. */
@@ -697,9 +701,10 @@ retry_mapping:
 	if ((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0)
 		HAL_FATAL("released VM object entered final teardown");
 
-	/* With the last mapping gone, no mapping can store into a page. */
+	/* With the last mapping gone, no mapping can store into a page, and none is left to tell of a loss. */
 	irq = spin_lock_irqsave(&object->lock);
 	object->store_mapped = 0;
+	object->lost_error = 0;
 	spin_unlock_irqrestore(&object->lock, irq);
 
 	/*
@@ -977,6 +982,12 @@ retry_lookup:
 
 	object->registry_generation = ++object_registry_generation;
 	vm_object_cache_mark_used_locked(object);
+
+	/* Takes over the barrier that the file's last object still owed. */
+	if (inode->i_vm_unsettled != 0) {
+		object->unsettled = 1;
+		inode->i_vm_unsettled = 0;
+	}
 
 	/* Publishes the new object with the inode's current end of file. */
 	vm_object_initialize_eof_locked(object, inode);
@@ -1356,6 +1367,7 @@ vm_object_unlink_locked(
 	struct vm_object *object)
 {
 	struct vm_object **link;
+	unsigned long irq;
 	unsigned bucket;
 
 	/* Refuses to unlink an object that still owns work. */
@@ -1365,6 +1377,14 @@ vm_object_unlink_locked(
 	/* Reports an object the registry does not hold. */
 	if ((object->flags & VM_OBJECT_REGISTERED) == 0)
 		return 0;
+
+	/* Leaves the inode the barrier the object still owes, for the next object. */
+	irq = spin_lock_irqsave(&object->lock);
+
+	if (object->settled < object->unsettled)
+		object->inode->i_vm_unsettled = 1;
+
+	spin_unlock_irqrestore(&object->lock, irq);
 
 	/* Splices the object out of the registry list. */
 	if (object->previous != NULL)

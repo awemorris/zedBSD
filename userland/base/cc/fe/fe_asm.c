@@ -120,7 +120,7 @@ static void dump_asm_operand(const struct fe_asm_operand *operand, const char *w
  * and "cc" clobbers) and Simple-Constraints.html (several letters in one
  * constraint are alternatives, of which the compiler takes one; g).
  * Values referenced: GCC 14 manual, Machine-Constraints.html, x86 family
- * (the letters a, b, c, d, S, D, q and x) and RISC-V (the letter f); the
+ * (the letters a, b, c, d, S, D, q, Q and x) and RISC-V (the letter f); the
  * letters of each target are in its table (ir_asm_target).
  */
 struct fe_stmt *
@@ -740,9 +740,10 @@ parse_constraint(
  * Returns the one letter that the letters of a constraint are read as, or
  * zero when they are not understood.  Each letter is an alternative, and
  * any of them may be taken: the first register letter written (a synonym
- * of the target and g read as r), else m, else i or n.  A constant letter
- * of the target is dropped beside another alternative, and a digit stands
- * alone.
+ * of the target and g read as r), else m, else i or n.  r beside a Q
+ * written first is taken instead, because the registers of Q are among those
+ * of r.  A constant letter of the target is dropped beside another
+ * alternative, and a digit stands alone.
  */
 static char
 choose_letter(
@@ -779,7 +780,8 @@ choose_letter(
 			if (immediate == '\0')
 				immediate = letter;
 		} else if (is_output_letter(target, letter) != 0) {
-			if (chosen == '\0')
+			/* The first register letter, or r in place of the narrower Q. */
+			if (chosen == '\0' || (chosen == 'Q' && letter == 'r'))
 				chosen = letter;
 		} else if (letter_is_in(target->constant_letters, letter) == 0) {
 			return '\0';
@@ -1622,8 +1624,9 @@ modifier_is_known(
  *
  * Values referenced: GCC 14 manual, Extended-Asm.html, "x86 Operand
  * Modifiers" (k, q, w and b: the 32-, 64-, 16- and low 8-bit register
- * names; c: a constant without '$'), "Generic Operand Modifiers" (c).  The
- * modifiers a target knows are those of its table.
+ * names; h: the high 8-bit name; c: a constant without '$'), "Generic
+ * Operand Modifiers" (c).  The modifiers a target knows are those of its
+ * table.
  */
 static const char *
 rewrite_template(

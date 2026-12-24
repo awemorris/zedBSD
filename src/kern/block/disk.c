@@ -47,6 +47,13 @@
 #define DISK_GONE		3U
 #define DISK_HIGH		__attribute__((section(".hightext")))
 
+/*
+ * How many counted failures of one thing use up its tries, and how long the
+ * last one must have been over before the next sync's failure counts.
+ */
+#define DISK_FAILURES_MAX	3U
+#define DISK_FAILURE_SPACING_MS	1000U
+
 /* The most disks (a device and its partitions) whose going one removal posts (disk_media_gone). */
 #define DISK_GONE_POST_MAX	32U
 
@@ -1792,12 +1799,13 @@ disk_media_revoke(
 }
 
 /*
- * Revokes the medium of a physical device that went away while it is in use
- * (a mounted USB stick pulled out, BUG-192), and posts the REMOVE of its
- * live partitions and of itself to the system's events, once.  The disks
- * stay registered until they are idle and retired (disk_media_retire); in
- * the meantime every I/O and open fails with ENXIO, so a reader that looks
- * again sees them gone.
+ * Tells, once, that a physical device's medium is closed for good while it
+ * may be in use (a mounted USB stick pulled out, or a device given up after
+ * failures): revokes the medium if it is not revoked yet, and posts the
+ * REMOVE of its live partitions and of itself to the system's events.  The
+ * disks stay registered until they are idle and retired (disk_media_retire);
+ * in the meantime every I/O and open fails with ENXIO, so a reader that
+ * looks again sees them gone.
  */
 void
 disk_media_gone(
@@ -2304,6 +2312,10 @@ bio_flush(
 		disk_persistence_invalidate_locked(leaf);
 	}
 
+	/* A flush the device completed restarts the count of failed flushes. */
+	if (error == 0)
+		leaf->d_flush_good++;
+
 	leaf->d_flush_busy = 0;
 	waitq_wake_all(&leaf->d_waitq);
 
@@ -2534,6 +2546,133 @@ disk_sync(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Tells whether a failed write or flush counts against what was written.
+ *
+ * It counts when it says something of the bytes or of the device that a
+ * later try does not change, on a disk whose medium is still there.
+ * Returns 1 when it counts, 0 when it does not.
+ */
+int
+disk_failure_counts(
+	const struct disk *disk,
+	int error)
+{
+	int status;
+
+	/* Leaves out what passes by itself, what a later try may not meet, and what refuses the write. */
+	switch (error) {
+	case 0:
+	case ENOMEM:
+	case EBUSY:
+	case EAGAIN:
+	case EINTR:
+	case EACCES:
+	case ETIMEDOUT:
+	case ENXIO:
+	case EROFS:
+	case EINVAL:
+	case EBADF:
+	case EOPNOTSUPP:
+		return 0;
+	default:
+		break;
+	}
+
+	/* A medium that is gone has nothing left to count against. */
+	status = disk_media_status(disk);
+	if (status != 0)
+		return 0;
+
+	/* Succeeded: the failure counts. */
+	return 1;
+}
+
+/*
+ * Counts one more failure of a thing, and tells whether it used up its tries.
+ *
+ * A failure is not counted when the sync that met it began before the last
+ * counted one had been over for a second, so that a burst of syncs is one
+ * try.  Returns 1 at the last try and starts the count over, 0 otherwise.
+ */
+int
+disk_failure_next(
+	unsigned *failures,
+	uint64_t *failed_at,
+	uint64_t started)
+{
+	uint64_t spacing;
+
+	/* Leaves out a failure too close to the last counted one. */
+	spacing = kern_ms_to_ticks(DISK_FAILURE_SPACING_MS);
+	if (*failures != 0 && started < *failed_at + spacing)
+		return 0;
+
+	/* Counts it and notes when. */
+	(*failures)++;
+	*failed_at = clock_ticks();
+
+	/* The thing has tries left. */
+	if (*failures < DISK_FAILURES_MAX)
+		return 0;
+
+	/* Succeeded: the tries are used up, and the count starts over. */
+	*failures = 0;
+	return 1;
+}
+
+/*
+ * Writes a disk's dirty lines and flushes it, as one step of a sync that
+ * counts what keeps failing.
+ *
+ * A flush that fails and counts, with no flush the device completed since
+ * the last one, uses up its tries at the third and sets used_up.
+ */
+int
+disk_sync_counted(
+	struct disk *disk,
+	struct disk_tries *tries)
+{
+	struct disk *leaf;
+	unsigned long irq;
+	int counts;
+	int last;
+	int error;
+
+	/* Writes the buffers back before flushing the device. */
+	error = buf_sync_counted(disk, tries);
+	if (error != 0)
+		return error;
+
+	/* Flushes the device. */
+	error = bio_flush(disk);
+	if (error == 0)
+		return 0;
+
+	/* A failure that does not count is only told. */
+	counts = disk_failure_counts(disk, error);
+	if (!counts)
+		return error;
+
+	/* Counts it on this disk, starting over after a flush that succeeded. */
+	leaf = disk_leaf(disk);
+	irq = spin_lock_irqsave(&leaf->d_lock);
+
+	if (disk->d_flush_seen != leaf->d_flush_good)
+		disk->d_flush_failures = 0;
+	disk->d_flush_seen = leaf->d_flush_good;
+	last = disk_failure_next(&disk->d_flush_failures, &disk->d_flush_failed_at, tries->started);
+
+	spin_unlock_irqrestore(&leaf->d_lock, irq);
+
+	/* Tells the caller that the flush used up its tries. */
+	if (last)
+		tries->used_up = error;
+
+	/* Reports why the flush failed. */
+	return error;
 }
 
 /*

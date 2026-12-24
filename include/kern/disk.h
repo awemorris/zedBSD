@@ -105,6 +105,14 @@ struct disk_info {
 };
 #endif
 
+/*
+ * What a disk's driver does.
+ *
+ * submit answers a request through bio_complete().  EROFS on a write or a
+ * flush says that the disk takes no more writes, and the file system stops
+ * its volume; a disk need not answer both with it.  A driver that can no
+ * longer read the medium either revokes it.
+ */
 struct disk_ops {
 	int (*open)(struct disk *disk);
 	void (*close)(struct disk *disk);
@@ -115,6 +123,42 @@ struct disk_ops {
 #include <kern/io-error.h>
 #include <kern/io-context.h>
 #include <kern/backing-claim.h>
+
+/* The most runs of content one sync can report as given up. */
+#define DISK_LOST_MAX	16U
+
+/* Content the buffer cache gave up writing: where, whose, and why. */
+struct disk_lost {
+	uint64_t block;
+	uint64_t owner;
+	uint32_t count;
+	int error;
+};
+
+/*
+ * What one sync of a file system learns of the writes that keep failing.
+ * The caller zeroes it, sets started, and passes it to each step of the
+ * sync.
+ */
+struct disk_tries {
+	/* When the sync began, in clock_ticks(). */
+	uint64_t started;
+	/* The errno of metadata or a flush that failed its last try, or 0. */
+	int used_up;
+	/* The first failure of content; no step returns it. */
+	int content_error;
+	/* Content is neither counted nor given up, as nobody here can tell its file. */
+	int keep_content;
+	/* The ticks the failed lines took in all the steps of the sync. */
+	uint64_t failing;
+	/* That time ended a pass while lines it did not try stayed dirty. */
+	int unfinished;
+	/* This sync already tried first the line the last one failed at. */
+	int suspect_tried;
+	/* The content given up. */
+	unsigned lost_count;
+	struct disk_lost lost[DISK_LOST_MAX];
+};
 
 struct disk {
 	struct io_error_state d_write_error;
@@ -186,6 +230,23 @@ struct disk {
 	uint64_t d_flush_busy_waits;
 	uint64_t d_flush_proof_skips;
 	unsigned d_flush_busy;
+	/*
+	 * On a leaf, the flushes the device completed (d_flush_good).  On the
+	 * disk a sync flushes, the count of d_flush_good seen at its last
+	 * counted failure, when that failure was, and how many there were
+	 * since a flush last succeeded.  The leaf's d_lock.
+	 */
+	uint64_t d_flush_good;
+	uint64_t d_flush_seen;
+	uint64_t d_flush_failed_at;
+	unsigned d_flush_failures;
+	/*
+	 * Where the last buf_sync pass of this disk stopped for lack of time,
+	 * and the block after the first line of metadata it failed to write
+	 * (0: none).  The buffer cache's dirty-index guard.
+	 */
+	uint64_t d_sync_resume;
+	uint64_t d_sync_suspect;
 	/* Non-NULL only while the whole-disk replacement owner is admitted. */
 	struct thread *d_reload_owner;
 	/* Borrowed from the sole open description; registry lock protects it. */
@@ -372,8 +433,9 @@ void disk_persistence_forget(struct disk *disk);
 /* Closes old-medium admission without draining or flushing the current BIO. */
 void disk_media_revoke(struct disk *disk);
 /*
- * A physical device that went away while in use (BUG-192): revokes its
- * medium and posts the REMOVE of its partitions and of itself, once.
+ * A physical device whose medium is closed for good while it may be in use
+ * (pulled out, or given up after failures): revokes the medium and posts the
+ * REMOVE of its partitions and of itself, once.
  */
 void disk_media_gone(struct disk *disk);
 #ifndef KERN_HEADER_DRIVER_ONLY
@@ -383,6 +445,12 @@ int disk_media_retire(struct disk *disk);
 #endif
 /* Caller retains the disk and its immutable physical ancestry. */
 int disk_media_status(const struct disk *disk);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Counting of failed writes and flushes; kernel only. */
+int disk_failure_counts(const struct disk *disk, int error);
+int disk_failure_next(unsigned *failures, uint64_t *failed_at, uint64_t started);
+int disk_sync_counted(struct disk *disk, struct disk_tries *tries);
+#endif
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Buffer pins; kernel only. */
 int disk_buffer_acquire(struct disk *disk);

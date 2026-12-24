@@ -9,9 +9,17 @@
  * The canvas surface: making and ending its pixels, getting them ready to
  * be drawn into, and copying them to and from the 8-bit RGBA bytes of an
  * ImageData.
+ *
+ * Where its page lets it, a surface records its drawing in place of pixels
+ * (canvas_begin) and draws the record into pixels when something needs them
+ * (canvas_settle); it then waits longer each time before recording again.
  */
 
+#include "base/stats.h"
+#include "base/thread.h"
 #include "canvas/canvas.h"
+#include "css/css.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -19,6 +27,13 @@
 
 /* The color a canvas starts with and an opaque canvas clears to: opaque black. */
 #define CANVAS_BLACK 0xff000000U
+
+/* The fewest pixels of a canvas worth recording its drawing for. */
+#define CANVAS_RECORD_PIXELS_MIN	((int64_t)128 * 128)
+
+/* The most drawings over the whole canvas a settled canvas waits for, and how many recorded ones forgive the waits. */
+#define CANVAS_RECORD_WAIT_MAX		63U
+#define CANVAS_RECORD_CALM		64U
 
 static void canvas_fill_black(struct canvas_surface *surface);
 static void canvas_state_clear(struct canvas_surface *surface);
@@ -29,13 +44,18 @@ static void canvas_spare_listed(struct canvas_surface *surface);
 static void canvas_grow(int *rect, int left, int top, int right, int bottom);
 static void canvas_spares_release(struct canvas_spares *spares);
 static void canvas_spare_drop(struct canvas_surface *surface);
+static void canvas_output_bitmap(struct canvas_surface *surface);
+static int canvas_may_record(const struct canvas_surface *surface);
+static int canvas_record_start(struct canvas_surface *surface);
+static void canvas_record_changed(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole);
+static void canvas_settled(struct canvas_surface *surface, int refused);
 
 /*
  * Puts a drawing state back to what a new canvas has: no transform and no
- * clip, black fills and strokes, a line one pixel wide, and the text state
- * of ten pixel sans-serif placed from the start at the alphabetic
- * baseline.  A clip the state had is not let go of (the caller does that
- * first).
+ * clip, black fills and strokes, a line one pixel wide, source-over, no
+ * shadow and no filter, and the text state of ten pixel sans-serif placed
+ * from the start at the alphabetic baseline.  A clip or a filter the state
+ * had is not let go of (the caller does that first).
  */
 void
 canvas_state_reset(
@@ -47,6 +67,14 @@ canvas_state_reset(
 	vec_matrix_identity(&state->matrix);
 	state->clip = NULL;
 	state->global_alpha = 1.0;
+	state->composite = CANVAS_COMPOSITE_SOURCE_OVER;
+
+	/* A shadow of transparent black, not moved and not blurred, which casts none; and no filter. */
+	state->shadow_color = 0U;
+	state->shadow_blur = 0.0f;
+	state->shadow_x = 0.0f;
+	state->shadow_y = 0.0f;
+	state->filter = NULL;
 
 	/* The paints are opaque black, the width one pixel. */
 	state->fill.color = CANVAS_BLACK;
@@ -104,12 +132,15 @@ canvas_surface_release(
 	surface->stack = NULL;
 	surface->capacity = 0;
 	vec_path_release(&surface->path);
+	vec_path_release(&surface->placed);
 	vec_lines_release(&surface->lines);
 	vec_lines_release(&surface->outline);
 	vec_coverage_release(&surface->cover);
 	vec_coverage_release(&surface->scratch);
 
-	/* The bitmap lets go of its pixels, and the spare of its. */
+	/* The record goes, the bitmap lets go of its pixels, and the spare of its. */
+	canvas_log_destroy(surface->log);
+	surface->log = NULL;
 	img_bitmap_release(&surface->bitmap);
 	canvas_spare_drop(surface);
 	canvas_spares_release(surface->spares);
@@ -137,8 +168,111 @@ canvas_clip_release(
 }
 
 /*
- * Puts the drawing state back to its start: the saved states and the clips
- * are let go of, the current path is emptied.
+ * Makes a filter of its functions (count of them, which may be none) and
+ * of the text the page wrote, both copied, held once by the caller.  A
+ * drop-shadow's color is the actual color: the caller resolves currentcolor
+ * before passing the functions.  Returns NULL when memory is short.
+ */
+struct canvas_filter *
+canvas_filter_create(
+	const struct css_filter *functions,
+	int count,
+	const uint16_t *text,
+	size_t text_length)
+{
+	struct canvas_filter *filter;
+
+	/* The filter itself, empty and held once. */
+	filter = calloc(1, sizeof(*filter));
+	if (filter == NULL)
+		return NULL;
+	filter->refs = 1U;
+
+	/* Its functions. */
+	if (count > 0) {
+		filter->functions = malloc((size_t)count * sizeof(*filter->functions));
+		if (filter->functions == NULL) {
+			canvas_filter_release(filter);
+			return NULL;
+		}
+		memcpy(filter->functions, functions, (size_t)count * sizeof(*filter->functions));
+		filter->count = count;
+	}
+
+	/* The text as it was written. */
+	if (text_length > 0U) {
+		filter->text = malloc(text_length * sizeof(*filter->text));
+		if (filter->text == NULL) {
+			canvas_filter_release(filter);
+			return NULL;
+		}
+		memcpy(filter->text, text, text_length * sizeof(*filter->text));
+		filter->text_length = text_length;
+	}
+
+	/* Succeeded: the caller holds the filter. */
+	return filter;
+}
+
+/* Counts one more state that has a filter (none when there is none). */
+void
+canvas_filter_retain(
+	struct canvas_filter *filter)
+{
+	/* No filter has nothing to count. */
+	if (filter == NULL)
+		return;
+	filter->refs++;
+}
+
+/* Lets go of a filter a state had: it goes with the last that holds it. */
+void
+canvas_filter_release(
+	struct canvas_filter *filter)
+{
+	/* Held by others still. */
+	if (filter == NULL)
+		return;
+	if (filter->refs > 1U) {
+		filter->refs--;
+		return;
+	}
+
+	/* The last. */
+	free(filter->functions);
+	free(filter->text);
+	free(filter);
+}
+
+/*
+ * Tells whether a state puts a drawing on the canvas as it is: source-over,
+ * with no shadow to be seen (a shadow of a color that is not transparent,
+ * blurred or moved) and no filter.
+ */
+int
+canvas_state_is_plain(
+	const struct canvas_state *state)
+{
+	/* A compositing other than the one a canvas starts with. */
+	if (state->composite != CANVAS_COMPOSITE_SOURCE_OVER)
+		return 0;
+
+	/* A shadow that shows: its color has alpha, and it is blurred or moved. */
+	if ((state->shadow_color >> 24) != 0U &&
+	    (state->shadow_blur != 0.0f || state->shadow_x != 0.0f || state->shadow_y != 0.0f))
+		return 0;
+
+	/* A filter with a function. */
+	if (state->filter != NULL && state->filter->count != 0)
+		return 0;
+
+	/* Succeeded: the drawing is put on as it is. */
+	return 1;
+}
+
+/*
+ * Puts the drawing state back to its start: the saved states, their clips
+ * and filters are let go of, the current path is emptied.
  */
 static void
 canvas_state_clear(
@@ -146,21 +280,25 @@ canvas_state_clear(
 {
 	size_t index;
 
-	/* The clips of the states put away, and of the one in use. */
-	for (index = 0; index < surface->depth; index++)
+	/* The clips and filters of the states put away, and of the one in use. */
+	for (index = 0; index < surface->depth; index++) {
 		canvas_clip_release(surface->stack[index].clip);
+		canvas_filter_release(surface->stack[index].filter);
+	}
 	surface->depth = 0;
 	surface->overflow = 0;
 	canvas_clip_release(surface->state.clip);
 	surface->state.clip = NULL;
+	canvas_filter_release(surface->state.filter);
+	surface->state.filter = NULL;
 
 	/* No path. */
 	vec_path_reset(&surface->path);
 }
 
 /*
- * Puts the state of the drawing on the stack (save): a clip is shared, not
- * copied.  Past the limit the state is not kept, and the restore that
+ * Puts the state of the drawing on the stack (save): a clip and a filter
+ * are shared, not copied.  Past the limit the state is not kept, and the restore that
  * pairs with the save does nothing.
  */
 void
@@ -190,10 +328,11 @@ canvas_save(
 		surface->capacity = capacity;
 	}
 
-	/* The state, its clip shared. */
+	/* The state, its clip and filter shared. */
 	surface->stack[surface->depth] = surface->state;
 	if (surface->state.clip != NULL)
 		surface->state.clip->refs++;
+	canvas_filter_retain(surface->state.filter);
 	surface->depth++;
 }
 
@@ -212,6 +351,7 @@ canvas_restore(
 
 	/* The state in use goes, the one put away returns. */
 	canvas_clip_release(surface->state.clip);
+	canvas_filter_release(surface->state.filter);
 	surface->depth--;
 	surface->state = surface->stack[surface->depth];
 }
@@ -233,10 +373,11 @@ canvas_surface_reset(
 {
 	int had;
 	int same;
+	int may;
 	int error;
 
-	/* Whether pixels exist now and whether the new size is the old. */
-	had = surface->bitmap.pixels != NULL;
+	/* Whether there is a picture now and whether the new size is the old. */
+	had = img_bitmap_drawn(&surface->bitmap);
 	same = had && surface->bitmap.width == width && surface->bitmap.height == height;
 
 	/* The state starts again, whatever the pixels do, and nothing foreign is on the new picture. */
@@ -246,6 +387,28 @@ canvas_surface_reset(
 	surface->width = width;
 	surface->height = height;
 
+	/*
+	 * Clearing pixels that have a picture draws over the whole canvas, as canvas_begin counts it: it counts
+	 * down the wait after a settling, and a record starts once the waits are over.  A record that could not
+	 * start leaves the pixels, cleared below.
+	 */
+	may = 0;
+	if (same && surface->log == NULL)
+		may = canvas_may_record(surface);
+	if (may) {
+		if (surface->wait > 0U)
+			surface->wait--;
+		else
+			(void)canvas_record_start(surface);
+	}
+
+	/* A record of the same size is cleared, which every pixel of it changes by. */
+	if (same && surface->log != NULL) {
+		canvas_record_changed(surface, 0, 0, width, height, 1);
+		canvas_log_clear(surface->log, surface->opaque ? CANVAS_BLACK : 0U);
+		return CANVAS_NOTE_PAINT;
+	}
+
 	/* Pixels of the same size are cleared in place (the frame that holds them keeps the old). */
 	if (same) {
 		error = canvas_make_pixels(surface);
@@ -254,13 +417,30 @@ canvas_surface_reset(
 		return CANVAS_NOTE_PAINT;
 	}
 
+	/* A record of the old size goes, its numbers kept for the next one. */
+	if (surface->log != NULL) {
+		surface->next_run = surface->log->end;
+		canvas_log_destroy(surface->log);
+		surface->log = NULL;
+	}
+
 	/* Other pixels go, and the spare of the old size. */
 	if (had)
 		img_bitmap_release(&surface->bitmap);
 	canvas_spare_drop(surface);
 
-	/* An opaque canvas is black from the start; it has pixels at once. */
+	/* An opaque canvas is black from the start; it has a picture at once, a record from black where it may. */
 	if (surface->opaque && width > 0 && height > 0 && width <= CANVAS_SIDE_MAX && height <= CANVAS_SIDE_MAX) {
+		error = EAGAIN;
+		may = canvas_may_record(surface);
+		if (may) {
+			if (surface->wait > 0U)
+				surface->wait--;
+			else
+				error = canvas_record_start(surface);
+		}
+		if (error == 0)
+			return CANVAS_NOTE_LAYOUT;
 		error = canvas_make_pixels(surface);
 		if (error == 0)
 			return CANVAS_NOTE_LAYOUT;
@@ -283,7 +463,8 @@ canvas_surface_reset(
  * Returns 0 with *note CANVAS_NOTE_LAYOUT when the pixels were made now or
  * CANVAS_NOTE_PAINT when they were drawn on before, or ENOENT when the
  * canvas has no bitmap (its size is empty or too large, or memory is
- * short): the drawing is then dropped.
+ * short): the drawing is then dropped.  A record is drawn into pixels
+ * first; the error of that (ENOMEM) is returned as it is, the record staying.
  */
 int
 canvas_touch(
@@ -304,11 +485,17 @@ canvas_touch(
 	if (surface->width > CANVAS_SIDE_MAX || surface->height > CANVAS_SIDE_MAX)
 		return ENOENT;
 
+	/* Pixels are written directly here, which a record has none of: one that cannot be drawn into them stays. */
+	error = canvas_settle(surface);
+	if (error != 0)
+		return error;
+
 	/* The first drawing makes the pixels, transparent (an opaque canvas has them already). */
 	if (surface->bitmap.pixels == NULL) {
 		error = canvas_make_pixels(surface);
 		if (error != 0)
 			return ENOENT;
+		canvas_output_bitmap(surface);
 		*note = CANVAS_NOTE_LAYOUT;
 		return 0;
 	}
@@ -320,8 +507,300 @@ canvas_touch(
 
 	/* A new serial: the pixels are another picture to a GPU. */
 	img_bitmap_renew(&surface->bitmap);
+	canvas_output_bitmap(surface);
 	*note = CANVAS_NOTE_PAINT;
 	return 0;
+}
+
+/*
+ * Gets a surface ready for a drawing operation over the rectangle
+ * left..right, top..bottom (cut to the canvas), as canvas_touch does, for
+ * the drawing to go out through canvas-emit.c.  Where the canvas may and
+ * nothing under the drawing is kept (it is the first, or it sets every
+ * pixel), the surface starts a record in place of its pixels; one with a
+ * record goes on recording.
+ *
+ * Returns 0 with *note as canvas_touch gives it, or ENOENT.
+ */
+int
+canvas_begin(
+	struct canvas_surface *surface,
+	int left,
+	int top,
+	int right,
+	int bottom,
+	int whole,
+	int *note)
+{
+	int refused;
+	int had;
+	int may;
+	int error;
+
+	/* A canvas that has no size has no picture. */
+	*note = CANVAS_NOTE_NONE;
+	if (surface->width <= 0 || surface->height <= 0)
+		return ENOENT;
+	if (surface->width > CANVAS_SIDE_MAX || surface->height > CANVAS_SIDE_MAX)
+		return ENOENT;
+	may = canvas_may_record(surface);
+	had = img_bitmap_drawn(&surface->bitmap);
+
+	/* A record the canvas may keep no longer, or that the drawing side refused, is drawn into pixels. */
+	if (surface->log != NULL) {
+		refused = canvas_log_refused(surface->log);
+		if (!may || refused) {
+			error = canvas_settle(surface);
+			if (error == 0 && refused)
+				canvas_settled(surface, 1);
+		}
+	}
+
+	/* A record starts where nothing under it is kept, once the waits of the settlings are over. */
+	if (surface->log == NULL && may && (whole || !had)) {
+		if (surface->wait > 0U)
+			surface->wait--;
+		else
+			(void)canvas_record_start(surface);
+	}
+
+	/* A record takes the drawing. */
+	if (surface->log != NULL) {
+		canvas_record_changed(surface, left, top, right, bottom, whole);
+		*note = had ? CANVAS_NOTE_PAINT : CANVAS_NOTE_LAYOUT;
+		return 0;
+	}
+
+	/* Into pixels of the canvas's own. */
+	error = canvas_touch(surface, left, top, right, bottom, whole, note);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drawing may go out. */
+	return 0;
+}
+
+/*
+ * Draws a surface's record into pixels, which it then has in its place (a
+ * surface without a record needs nothing).  The pixels are another picture
+ * to a GPU as a whole: its values differ a little from those it drew of the
+ * record.  Returns 0, or ENOMEM (the record stays).
+ */
+int
+canvas_settle(
+	struct canvas_surface *surface)
+{
+	struct img_bitmap fresh;
+	struct canvas_output out;
+	int error;
+
+	/* Pixels already. */
+	if (surface->log == NULL)
+		return 0;
+
+	/* The record drawn into new pixels. */
+	error = img_bitmap_create(&fresh, surface->bitmap.width, surface->bitmap.height);
+	if (error != 0)
+		return error;
+	out.pixels = fresh.pixels;
+	out.stride = fresh.width;
+	out.left = 0;
+	out.top = 0;
+	out.right = fresh.width;
+	out.bottom = fresh.height;
+	canvas_log_paint(surface->log, &out);
+
+	/* The record goes, its numbers kept for the next one. */
+	surface->next_run = surface->log->end;
+	canvas_log_destroy(surface->log);
+	surface->log = NULL;
+
+	/* The bitmap has the new pixels in place of its frame, all of them changed. */
+	img_bitmap_drop_pixels(&surface->bitmap);
+	surface->bitmap.pixels = fresh.pixels;
+	surface->bitmap.hold = fresh.hold;
+	img_bitmap_renew(&surface->bitmap);
+	surface->bitmap.changed_since = 0U;
+	memset(surface->bitmap.changed, 0, sizeof(surface->bitmap.changed));
+	memset(surface->dirty, 0, sizeof(surface->dirty));
+	canvas_output_bitmap(surface);
+	canvas_settled(surface, 0);
+	wb_stats_add(WB_STAT_CANVAS_SETTLES_COUNT, 1);
+
+	/* Succeeded: the surface draws into pixels. */
+	return 0;
+}
+
+/*
+ * Tells whether a surface may record its drawing: the program has threads
+ * (a frame of a record has a lock), its page allows sides as long as its own,
+ * it is large enough to be worth it, and the script did not say it reads the
+ * pixels often.
+ */
+static int
+canvas_may_record(
+	const struct canvas_surface *surface)
+{
+	unsigned edge;
+	int threads;
+
+	/* A program without threads makes no frame of a record. */
+	threads = wb_threads_ready();
+	if (!threads)
+		return 0;
+
+	/* A page that lets none, or a canvas read often. */
+	if (surface->spares == NULL || surface->spares->record_edge == NULL || surface->will_read)
+		return 0;
+
+	/* A side too long for the drawing side, or too few pixels. */
+	edge = portable_atomic_load(surface->spares->record_edge, PORTABLE_RELAXED);
+	if (surface->width <= 0 || surface->height <= 0)
+		return 0;
+	if ((unsigned)surface->width > edge || (unsigned)surface->height > edge)
+		return 0;
+	if ((int64_t)surface->width * (int64_t)surface->height < CANVAS_RECORD_PIXELS_MIN)
+		return 0;
+
+	/* Succeeded: it may. */
+	return 1;
+}
+
+/*
+ * Starts a record in place of a surface's pixels, from the canvas's ground
+ * (what it shows before any drawing).  The drawing that starts it keeps
+ * nothing of the pixels.  Returns 0, or ENOMEM (the surface is as it was).
+ */
+static int
+canvas_record_start(
+	struct canvas_surface *surface)
+{
+	uint32_t ground;
+	int shaped;
+	int error;
+
+	/* A canvas without a picture gets the size and the lineage of one. */
+	shaped = 0;
+	if (!img_bitmap_drawn(&surface->bitmap)) {
+		error = img_bitmap_shape(&surface->bitmap, surface->width, surface->height);
+		if (error != 0)
+			return error;
+		shaped = 1;
+	}
+
+	/* The record, numbered after what the canvas used. */
+	ground = surface->opaque ? CANVAS_BLACK : 0U;
+	error = canvas_log_create(&surface->log, &surface->bitmap, surface->opaque, ground, surface->next_run);
+	if (error != 0) {
+		if (shaped)
+			img_bitmap_release(&surface->bitmap);
+		return error;
+	}
+
+	/* The pixels and the spare go. */
+	img_bitmap_drop_pixels(&surface->bitmap);
+	canvas_spare_drop(surface);
+	memset(surface->dirty, 0, sizeof(surface->dirty));
+	surface->bitmap.changed_since = 0U;
+	memset(surface->bitmap.changed, 0, sizeof(surface->bitmap.changed));
+	wb_stats_add(WB_STAT_CANVAS_RECORDS_COUNT, 1);
+
+	/* Succeeded: the drawing is recorded. */
+	return 0;
+}
+
+/*
+ * Notes that the rectangle left..right, top..bottom (whole: every pixel) of
+ * a recording surface is about to be drawn: the changes of the bitmap are
+ * counted from the frame a committed frame still holds, and the bitmap is
+ * another picture.  Nothing is to be written to directly.
+ */
+static void
+canvas_record_changed(
+	struct canvas_surface *surface,
+	int left,
+	int top,
+	int right,
+	int bottom,
+	int whole)
+{
+	int shared;
+
+	/* The rectangle on the canvas. */
+	if (whole) {
+		left = 0;
+		top = 0;
+		right = surface->bitmap.width;
+		bottom = surface->bitmap.height;
+	}
+	if (left < 0)
+		left = 0;
+	if (top < 0)
+		top = 0;
+	if (right > surface->bitmap.width)
+		right = surface->bitmap.width;
+	if (bottom > surface->bitmap.height)
+		bottom = surface->bitmap.height;
+
+	/*
+	 * The first drawing after the frame a committed frame holds was taken counts from that frame; later ones add to
+	 * what differs from it.
+	 */
+	shared = img_bitmap_shared(&surface->bitmap);
+	if (shared && surface->log->current) {
+		surface->bitmap.changed_since = surface->bitmap.serial;
+		memset(surface->bitmap.changed, 0, sizeof(surface->bitmap.changed));
+	}
+	if (right > left && bottom > top)
+		canvas_grow(surface->bitmap.changed, left, top, right, bottom);
+	img_bitmap_renew(&surface->bitmap);
+
+	/* The pixels are drawn from the record. */
+	surface->out.pixels = NULL;
+	surface->out.stride = surface->bitmap.width;
+	surface->out.left = 0;
+	surface->out.top = 0;
+	surface->out.right = surface->bitmap.width;
+	surface->out.bottom = surface->bitmap.height;
+
+	/* A record that lasted through enough drawings over the whole canvas earns short waits again. */
+	if (whole && surface->calm < CANVAS_RECORD_CALM) {
+		surface->calm++;
+		if (surface->calm == CANVAS_RECORD_CALM)
+			surface->wait_step = 0;
+	}
+}
+
+/*
+ * Makes a surface that was settled wait for drawings over the whole canvas
+ * before it records again: one, then three, seven and so on; the most after
+ * the drawing side refused a record.
+ */
+static void
+canvas_settled(
+	struct canvas_surface *surface,
+	int refused)
+{
+	/* Each settling doubles the wait, up to the most. */
+	surface->wait_step = surface->wait_step * 2U + 1U;
+	if (surface->wait_step > CANVAS_RECORD_WAIT_MAX || refused)
+		surface->wait_step = CANVAS_RECORD_WAIT_MAX;
+	surface->wait = surface->wait_step;
+	surface->calm = 0;
+}
+
+/* Points the drawing's output at the whole of the bitmap, whose pixels are the canvas's own. */
+static void
+canvas_output_bitmap(
+	struct canvas_surface *surface)
+{
+	/* The bitmap's pixels, from its top left. */
+	surface->out.pixels = surface->bitmap.pixels;
+	surface->out.stride = surface->bitmap.width;
+	surface->out.left = 0;
+	surface->out.top = 0;
+	surface->out.right = surface->bitmap.width;
+	surface->out.bottom = surface->bitmap.height;
 }
 
 /*
@@ -518,12 +997,18 @@ canvas_spares_create(
 	struct canvas_spares **spares)
 {
 	struct canvas_spares *made;
+	int error;
 
-	/* An empty list. */
+	/* An empty list, with an empty cache of glyphs. */
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
 	made->holds = 1;
+	error = canvas_glyphs_create(&made->glyphs);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
 
 	/* Succeeded: the page holds the list. */
 	*spares = made;
@@ -542,10 +1027,16 @@ canvas_spares_close(
 	if (spares == NULL)
 		return;
 
+	/* No surface records from now on. */
+	spares->record_edge = NULL;
+
 	/* Every surface on it, each taken off as its spare goes. */
 	while (spares->first != NULL)
 		canvas_spare_drop(spares->first);
 	spares->closed = 1;
+
+	/* The glyphs the page's canvases drew go too (one that outlives the page draws them anew). */
+	canvas_glyphs_clear(spares->glyphs);
 
 	/* The page's hold. */
 	canvas_spares_release(spares);
@@ -577,8 +1068,10 @@ canvas_spares_release(
 
 	/* The last hold's end is the list's. */
 	spares->holds--;
-	if (spares->holds == 0)
+	if (spares->holds == 0) {
+		canvas_glyphs_close(spares->glyphs);
 		free(spares);
+	}
 }
 
 /*
@@ -616,11 +1109,12 @@ canvas_spares_sweep(
  * Reads a rectangle of the picture as RGBA bytes (straight alpha), four a
  * pixel, rows top to bottom.  What is outside the canvas, or all of it
  * when the canvas has no pixels, is transparent black.  rgba holds
- * width * height * 4 bytes.
+ * width * height * 4 bytes.  Returns 0, or ENOMEM when a record cannot be
+ * drawn into pixels (nothing is read; the record stays).
  */
-void
+int
 canvas_read(
-	const struct canvas_surface *surface,
+	struct canvas_surface *surface,
 	int64_t x,
 	int64_t y,
 	int64_t width,
@@ -635,11 +1129,17 @@ canvas_read(
 	int64_t first;
 	int64_t last;
 	uint32_t pixel;
+	int error;
+
+	/* A record is drawn into pixels first. */
+	error = canvas_settle(surface);
+	if (error != 0)
+		return error;
 
 	/* Everything starts transparent black. */
 	memset(rgba, 0, (size_t)width * (size_t)height * 4U);
 	if (surface->bitmap.pixels == NULL)
-		return;
+		return 0;
 
 	/* The columns of the rectangle that are on the canvas. */
 	first = 0;
@@ -649,7 +1149,7 @@ canvas_read(
 	if (x + width > (int64_t)surface->bitmap.width)
 		last = (int64_t)surface->bitmap.width - x;
 	if (last <= first)
-		return;
+		return 0;
 
 	/* Each row on the canvas, its pixels into bytes. */
 	for (row = 0; row < height; row++) {
@@ -666,6 +1166,9 @@ canvas_read(
 			out[3] = (uint8_t)(pixel >> 24);
 		}
 	}
+
+	/* Succeeded: the rectangle is in rgba. */
+	return 0;
 }
 
 /*

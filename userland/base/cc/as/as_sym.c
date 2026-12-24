@@ -97,7 +97,8 @@ static void as_relocate_symbol(struct as_ctx *ctx, uint32_t section, const struc
 static void as_emit_relocation(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, uint32_t symbol, int64_t addend);
 static int as_symbol_is_local_definition(const struct as_symbol *symbol);
 static int as_relax_fits(struct as_ctx *ctx, const struct as_relax_seen *seen);
-static int as_symbol_in_tls_section(const struct as_ctx *ctx, const struct as_symbol *symbol);
+static int as_symbol_needs_name(const struct as_ctx *ctx, const struct as_symbol *symbol);
+static int as_symbol_in_section_with(const struct as_ctx *ctx, const struct as_symbol *symbol, uint64_t flag);
 
 /*
  * 0, or -1 after a diagnostic.
@@ -1503,9 +1504,9 @@ as_emit_symbols(
 			continue;
 		if (symbol->binding != ZC_STB_LOCAL)
 			continue;
-		/* A temporary label of a thread-local section that a relocation names keeps its name, as such a relocation names the label. */
-		if (symbol->temporary && !symbol->keep &&
-		    !(symbol->referenced && as_symbol_in_tls_section(ctx, symbol)))
+
+		/* A temporary label stays out of the table, unless a relocation names it. */
+		if (symbol->temporary && !as_symbol_needs_name(ctx, symbol))
 			continue;
 		as_emit_one_symbol(ctx, symbol, ZC_STB_LOCAL);
 	}
@@ -1825,7 +1826,16 @@ as_relocate_symbol(
 		keeps_symbol = 1;
 
 	/* A label of a thread-local section is named itself, because the linker keeps the slots of the dynamic models per symbol. */
-	if (local_definition && as_symbol_in_tls_section(ctx, symbol))
+	if (local_definition && as_symbol_in_section_with(ctx, symbol, ZC_SHF_TLS))
+		keeps_symbol = 1;
+
+	/*
+	 * A label of a mergeable section is named itself when there is an addend.  The linker moves each piece of such a
+	 * section on its own, and finds the piece from the symbol: the section's symbol and the whole offset would find the
+	 * piece at the label plus the addend, which is another one when the addend is the -4 of a PC-relative field.  Without
+	 * an addend the offset is the label's own, and finds the right piece.
+	 */
+	if (local_definition && addend != 0 && as_symbol_in_section_with(ctx, symbol, ZC_SHF_MERGE))
 		keeps_symbol = 1;
 
 	/* A local definition is named by its section's symbol, unless the target wants the label itself. */
@@ -1852,11 +1862,38 @@ as_emit_relocation(
 	zc_obj_add_reloc(ctx->obj, section, fixup->offset, fixup->reloc_type, symbol, addend);
 }
 
-/* Tells whether the symbol is defined in a thread-local section. */
+/* Tells whether a temporary label has to be in the symbol table, because a relocation names it (as_relocate_symbol). */
 static int
-as_symbol_in_tls_section(
+as_symbol_needs_name(
 	const struct as_ctx *ctx,
 	const struct as_symbol *symbol)
+{
+	int in_section;
+
+	/* The target asked for the label itself. */
+	if (symbol->keep)
+		return 1;
+
+	/* A relocation to a label of a thread-local section names the label. */
+	in_section = as_symbol_in_section_with(ctx, symbol, ZC_SHF_TLS);
+	if (in_section && symbol->referenced)
+		return 1;
+
+	/* One to a label of a mergeable section names it when there is an addend. */
+	in_section = as_symbol_in_section_with(ctx, symbol, ZC_SHF_MERGE);
+	if (in_section && symbol->offset_used)
+		return 1;
+
+	/* Every other relocation names the section. */
+	return 0;
+}
+
+/* Tells whether the symbol is defined in a section that has the flag (ZC_SHF_*). */
+static int
+as_symbol_in_section_with(
+	const struct as_ctx *ctx,
+	const struct as_symbol *symbol,
+	uint64_t flag)
 {
 	/* An undefined, absolute or common symbol has no section. */
 	if (!symbol->defined)
@@ -1867,10 +1904,10 @@ as_symbol_in_tls_section(
 		return 0;
 
 	/* Asks the section's flags. */
-	if ((zc_obj_section_at(ctx->obj, symbol->section)->flags & ZC_SHF_TLS) != 0)
+	if ((zc_obj_section_at(ctx->obj, symbol->section)->flags & flag) != 0)
 		return 1;
 
-	/* Succeeded: an ordinary section. */
+	/* Succeeded: a section without the flag. */
 	return 0;
 }
 

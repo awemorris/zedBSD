@@ -9,29 +9,207 @@
  * The canvas's text measure (measureText): how wide a text is in a font,
  * how far the ink of its glyphs reaches from the point it is drawn at, and
  * the vertical measures of the font, all taken against the context's
- * alignment and baseline.
+ * alignment and baseline; and the text's drawing (fillText and strokeText).
  *
- * The widths are the advances of the glyphs at the font's fractional size;
- * the ink is the boxes of the glyphs (whole pixels).
+ * The glyphs are those of the walk over the text that the layout draws with
+ * (text_shape_next): a ligature of the font's face is one glyph for the
+ * characters it covers, unless a letterSpacing keeps the letters apart.
+ * The widths are the advances of the glyphs at the font's fractional size,
+ * with the context's letterSpacing after each grapheme cluster that shows
+ * and its wordSpacing after each space; the ink is the boxes of the glyphs
+ * (whole pixels).
+ *
+ * A text filled with a color, put on the canvas as it is and cut by nothing
+ * or by a box of pixels, is drawn glyph by glyph from the masks kept for the
+ * glyphs (canvas-glyph.c), each pen at a quarter of a pixel.  Any other, and
+ * a text whose glyphs overlap, is drawn as one path of all its outlines.
+ * Either way, a text filled or stroked through a transform that neither
+ * turns nor slants it has its baseline on a whole pixel.
  */
 
 #include "canvas/canvas.h"
+#include "css/css.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <truetype/truetype.h>
 
+/* How many glyphs before it a glyph's ink is compared with, to tell whether a text overlaps itself. */
+#define CANVAS_OVERLAP_REACH	8U
 
-struct canvas_glyph_scratch;
-struct canvas_glyph_map;
+/* What two coverages multiplied (in 0 to 255) must pass for two glyphs to overlap. */
+#define CANVAS_OVERLAP_LEVEL	24U
 
+/*
+ * The spacing of a text being walked, code point by code point from its
+ * first: the grapheme clusters so far, whether the one at hand shows
+ * anything, and the pixels put after a cluster and after a space.
+ */
+struct canvas_spacer {
+	struct text_cluster cluster;
+	int shown;
+	double letter;
+	double word;
+};
+
+/* A glyph of a text being drawn: what text_glyph takes for it, what the text system said of it, and how far along the line from the start it stands. */
+struct canvas_placed {
+	uint32_t code_point;
+	struct text_glyph glyph;
+	double pen;
+};
+
+static int canvas_spacing_of(struct text_system *system, const struct text_font *font, const struct canvas_spacing *spacing, double *pixels);
+static int canvas_spacer_start(struct canvas_spacer *spacer, const struct canvas_state *state, struct text_system *system, const struct text_font *font);
+static double canvas_spacing_after(struct canvas_spacer *spacer, const uint32_t *points, size_t count, size_t index);
+static int canvas_invisible(uint32_t code_point);
 static void canvas_text_anchor(const struct canvas_state *state, int rtl, double ascent, double descent, double width, double *shift, double *offset);
-static void canvas_glyph_contour(struct canvas_surface *surface, const struct canvas_glyph_map *map, const struct truetype_outline_point *points, unsigned count);
-static int canvas_glyph_read(struct text_system *system, const struct text_font *font, uint32_t code_point, struct canvas_glyph_scratch *scratch, struct truetype_glyph_outline *outline, unsigned *units_per_em);
+static double canvas_text_baseline(const struct vec_matrix *matrix, double baseline);
+static int canvas_text_place(struct canvas_spacer *spacer, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, struct canvas_placed *placed, size_t *glyphs, double *width);
+static int canvas_text_glyphs(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const struct canvas_placed *placed, size_t count, double start, double baseline, int *handled, int *note);
+static size_t canvas_text_cut(struct canvas_quad *quads, size_t count, const int box[4]);
+static void canvas_text_paint(struct canvas_surface *surface, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count, int *note);
+static int canvas_text_overlaps(const struct canvas_quad *quads, size_t count, const struct canvas_quad *quad, struct canvas_mask *const *masks);
+static int canvas_text_outlines(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const struct canvas_placed *placed, size_t count, double start, double baseline, int stroke, int *note);
+static void canvas_glyph_map_point(const struct canvas_glyph_map *map, const struct truetype_outline_point *point, double *x, double *y);
 
 /* How far above the alphabetic baseline the hanging baseline is, as a part of the font's ascent. */
 #define CANVAS_HANGING_PART 0.8
+
+/*
+ * The pixels a letterSpacing or wordSpacing stands for in a font: an em,
+ * an ic (and their root forms) are the font's size, an ex its x-height, a
+ * ch the advance of its "0" and a cap its ascent; a unit that depends on a
+ * line or a viewport is nothing.  Returns 0, or an error when the font
+ * could not be measured.
+ */
+static int
+canvas_spacing_of(
+	struct text_system *system,
+	const struct text_font *font,
+	const struct canvas_spacing *spacing,
+	double *pixels)
+{
+	struct text_metrics vertical;
+	struct text_glyph glyph;
+	float x_height;
+	double one;
+	int error;
+
+	/* An absolute unit, or none that has a size. */
+	*pixels = 0.0;
+	if (spacing->value == 0.0f)
+		return 0;
+	one = css_canvas_unit_pixels(spacing->unit);
+
+	/* The units of the font. */
+	switch (spacing->unit) {
+	case CSS_CANVAS_UNIT_EM:
+	case CSS_CANVAS_UNIT_REM:
+	case CSS_CANVAS_UNIT_IC:
+	case CSS_CANVAS_UNIT_RIC:
+		one = (double)font->size;
+		break;
+	case CSS_CANVAS_UNIT_EX:
+	case CSS_CANVAS_UNIT_REX:
+		/* A font that does not say its x-height has half its size. */
+		error = text_font_x_height(system, font, &x_height);
+		one = (double)font->size / 2.0;
+		if (error == 0)
+			one = (double)x_height;
+		break;
+	case CSS_CANVAS_UNIT_CH:
+	case CSS_CANVAS_UNIT_RCH:
+		error = text_glyph(system, font, '0', 0, &glyph);
+		if (error != 0)
+			return error;
+		one = (double)glyph.advance_units / 64.0;
+		break;
+	case CSS_CANVAS_UNIT_CAP:
+	case CSS_CANVAS_UNIT_RCAP:
+		error = text_font_metrics(system, font, &vertical);
+		if (error != 0)
+			return error;
+		one = (double)vertical.ascent;
+		break;
+	default:
+		break;
+	}
+	*pixels = (double)spacing->value * one;
+
+	/* Succeeded: the pixels. */
+	return 0;
+}
+
+/* Starts the walk of a text's spacing with a state's letterSpacing and wordSpacing in a font; returns 0, or an error of the font. */
+static int
+canvas_spacer_start(
+	struct canvas_spacer *spacer,
+	const struct canvas_state *state,
+	struct text_system *system,
+	const struct text_font *font)
+{
+	int error;
+
+	memset(spacer, 0, sizeof(*spacer));
+	error = canvas_spacing_of(system, font, &state->font.letter, &spacer->letter);
+	if (error != 0)
+		return error;
+	error = canvas_spacing_of(system, font, &state->font.word, &spacer->word);
+	return error;
+}
+
+/*
+ * The space put after the code point at index, for which it is called in
+ * order from 0: the letter spacing when the code point ends a grapheme
+ * cluster that shows something (the text's last one too), and the word
+ * spacing when it is a space or a no-break space.
+ */
+static double
+canvas_spacing_after(
+	struct canvas_spacer *spacer,
+	const uint32_t *points,
+	size_t count,
+	size_t index)
+{
+	double space;
+	int joins;
+
+	/* Without either there is nothing to walk. */
+	if (spacer->letter == 0.0 && spacer->word == 0.0)
+		return 0.0;
+
+	/* The walk is a code point ahead, to see where the cluster ends. */
+	if (index == 0U)
+		(void)text_cluster_add(&spacer->cluster, points[0]);
+	if (!canvas_invisible(points[index]))
+		spacer->shown = 1;
+	joins = 0;
+	if (index + 1U < count)
+		joins = text_cluster_add(&spacer->cluster, points[index + 1U]);
+
+	/* After a word, and after the cluster that ends here. */
+	space = 0.0;
+	if (points[index] == ' ' || points[index] == 0xa0U)
+		space += spacer->word;
+	if (!joins) {
+		if (spacer->shown)
+			space += spacer->letter;
+		spacer->shown = 0;
+	}
+	return space;
+}
+
+/* Tells whether a code point is one that only controls the text around it and shows nothing of its own. */
+static int
+canvas_invisible(
+	uint32_t code_point)
+{
+	/* The soft hyphen, the zero width and direction marks, the embeddings, the invisible operators and the byte order mark. */
+	return code_point == 0xadU || (code_point >= 0x200bU && code_point <= 0x200fU) || (code_point >= 0x202aU && code_point <= 0x202eU) ||
+	    (code_point >= 0x2060U && code_point <= 0x2064U) || code_point == 0xfeffU;
+}
 
 /*
  * Where a text of a width starts against the point it is drawn at (shift,
@@ -104,8 +282,12 @@ canvas_measure(
 	double metrics[CANVAS_METRICS])
 {
 	struct text_metrics vertical;
-	struct text_glyph glyph;
+	const struct text_glyph *glyph;
+	struct canvas_spacer spacer;
+	struct canvas_placed *placed;
+	size_t glyphs;
 	double pen;
+	double width;
 	double ink_left;
 	double ink_right;
 	double ink_ascent;
@@ -125,42 +307,55 @@ canvas_measure(
 		return error;
 	ascent = (double)vertical.ascent;
 	descent = (double)vertical.descent;
+	error = canvas_spacer_start(&spacer, state, system, font);
+	if (error != 0)
+		return error;
 
-	/* The glyphs in order: the pen's advance and the reach of the ink. */
-	pen = 0.0;
+	/* The glyphs, and where each stands along the line. */
+	if (count >= SIZE_MAX / sizeof(*placed))
+		return ENOMEM;
+	placed = malloc((count + 1U) * sizeof(*placed));
+	if (placed == NULL)
+		return ENOMEM;
+	error = canvas_text_place(&spacer, system, font, code_points, count, placed, &glyphs, &width);
+	if (error != 0) {
+		free(placed);
+		return error;
+	}
+
+	/* The reach of their ink. */
 	has_ink = 0;
 	ink_left = 0.0;
 	ink_right = 0.0;
 	ink_ascent = 0.0;
 	ink_descent = 0.0;
-	for (index = 0; index < count; index++) {
-		error = text_glyph(system, font, code_points[index], 0, &glyph);
-		if (error != 0)
-			return error;
-		if (glyph.width > 1 && glyph.height > 0) {
-			edge = pen + (double)glyph.left;
+	for (index = 0; index < glyphs; index++) {
+		glyph = &placed[index].glyph;
+		pen = placed[index].pen;
+		if (glyph->width > 1 && glyph->height > 0) {
+			edge = pen + (double)glyph->left;
 			if (!has_ink || edge < ink_left)
 				ink_left = edge;
-			edge = pen + (double)glyph.left + (double)(glyph.width - 1);
+			edge = pen + (double)glyph->left + (double)(glyph->width - 1);
 			if (!has_ink || edge > ink_right)
 				ink_right = edge;
-			if (!has_ink || (double)glyph.top > ink_ascent)
-				ink_ascent = (double)glyph.top;
-			if (!has_ink || (double)(glyph.height - glyph.top) > ink_descent)
-				ink_descent = (double)(glyph.height - glyph.top);
+			if (!has_ink || (double)glyph->top > ink_ascent)
+				ink_ascent = (double)glyph->top;
+			if (!has_ink || (double)(glyph->height - glyph->top) > ink_descent)
+				ink_descent = (double)(glyph->height - glyph->top);
 			has_ink = 1;
 		}
-		pen += (double)glyph.advance_units / 64.0;
 	}
+	free(placed);
 
 	/* Where the text starts against the point it is drawn at, and the baseline it sits on. */
-	canvas_text_anchor(state, rtl, ascent, descent, pen, &shift, &offset);
+	canvas_text_anchor(state, rtl, ascent, descent, width, &shift, &offset);
 
 	/*
 	 * The twelve numbers; the vertical ones are measured from the baseline the text sits on, up positive, so a
 	 * baseline above the alphabetic one (offset) takes that much from the distances above it and adds it to those below.
 	 */
-	metrics[0] = pen;
+	metrics[0] = width;
 	metrics[1] = has_ink ? -(shift + ink_left) : 0.0;
 	metrics[2] = has_ink ? shift + ink_right : 0.0;
 	metrics[3] = ascent - offset;
@@ -178,44 +373,15 @@ canvas_measure(
 }
 
 /*
- * The scratch the outlines of the glyphs are read into, grown to what the
- * largest glyph of a text needs.
+ * Adds one contour of a glyph's outline to a path, its points mapped by the
+ * matrix: quadratic curves through the points, an off-curve point after an
+ * off-curve one implying the on-curve point between them, as the glyf table
+ * stores it.
  */
-struct canvas_glyph_scratch {
-	struct truetype_outline_point *points;
-	unsigned point_capacity;
-	unsigned *ends;
-	unsigned contour_capacity;
-};
-
-/* Where a glyph's design units go in the user's space: the pen's place, the scale and the baseline. */
-struct canvas_glyph_map {
-	double x;
-	double y;
-	double scale_x;
-	double scale_y;
-};
-
-/* Maps a point of a glyph's outline (design units, y up) to the user's space. */
-static void
-canvas_glyph_map_point(
-	const struct canvas_glyph_map *map,
-	const struct truetype_outline_point *point,
-	double *x,
-	double *y)
-{
-	*x = map->x + (double)point->x * map->scale_x;
-	*y = map->y - (double)point->y * map->scale_y;
-}
-
-/*
- * Adds one contour of a glyph's outline to the surface's path: quadratic
- * curves through the points, an off-curve point after an off-curve one
- * implying the on-curve point between them, as the glyf table stores it.
- */
-static void
+void
 canvas_glyph_contour(
-	struct canvas_surface *surface,
+	struct vec_path *path,
+	const struct vec_matrix *matrix,
 	const struct canvas_glyph_map *map,
 	const struct truetype_outline_point *points,
 	unsigned count)
@@ -251,7 +417,7 @@ canvas_glyph_contour(
 		start.on_curve = 1U;
 	}
 	canvas_glyph_map_point(map, &start, &x, &y);
-	canvas_path_move_to(surface, x, y);
+	canvas_path_move_to(path, matrix, x, y);
 
 	/* The rest of the points. */
 	pending = 0;
@@ -263,10 +429,10 @@ canvas_glyph_contour(
 			canvas_glyph_map_point(map, &points[index], &x, &y);
 			if (pending) {
 				canvas_glyph_map_point(map, &control, &cx, &cy);
-				canvas_path_quad_to(surface, cx, cy, x, y);
+				canvas_path_quad_to(path, matrix, cx, cy, x, y);
 				pending = 0;
 			} else {
-				canvas_path_line_to(surface, x, y);
+				canvas_path_line_to(path, matrix, x, y);
 			}
 		} else if (pending) {
 			middle.x = (control.x + points[index].x) / 2.0f;
@@ -274,7 +440,7 @@ canvas_glyph_contour(
 			middle.on_curve = 1U;
 			canvas_glyph_map_point(map, &control, &cx, &cy);
 			canvas_glyph_map_point(map, &middle, &x, &y);
-			canvas_path_quad_to(surface, cx, cy, x, y);
+			canvas_path_quad_to(path, matrix, cx, cy, x, y);
 			control = points[index];
 		} else {
 			control = points[index];
@@ -286,28 +452,28 @@ canvas_glyph_contour(
 	if (pending) {
 		canvas_glyph_map_point(map, &control, &cx, &cy);
 		canvas_glyph_map_point(map, &start, &x, &y);
-		canvas_path_quad_to(surface, cx, cy, x, y);
+		canvas_path_quad_to(path, matrix, cx, cy, x, y);
 	}
-	canvas_path_close(surface);
+	canvas_path_close(path);
 }
 
 /*
  * Reads a glyph's outline into the scratch, which grows when the glyph needs
- * more than it has.  Returns 0, ENOMEM, or an error for a glyph whose
- * outline cannot be had (it draws as nothing).
+ * more than it has; *face says which face it came from.  Returns 0, ENOMEM,
+ * or an error for a glyph whose outline cannot be had (it draws as nothing).
  */
-static int
+int
 canvas_glyph_read(
 	struct text_system *system,
 	const struct text_font *font,
 	uint32_t code_point,
 	struct canvas_glyph_scratch *scratch,
 	struct truetype_glyph_outline *outline,
-	unsigned *units_per_em)
+	unsigned *units_per_em,
+	int *face)
 {
 	struct truetype_outline_point *points;
 	unsigned *ends;
-	int face;
 	int error;
 
 	/* The first try with what the scratch has; the second with what the glyph said it needs. */
@@ -317,7 +483,7 @@ canvas_glyph_read(
 		outline->point_capacity = scratch->point_capacity;
 		outline->contour_ends = scratch->ends;
 		outline->contour_capacity = scratch->contour_capacity;
-		error = text_glyph_outline(system, font, code_point, outline, units_per_em, &face);
+		error = text_glyph_outline(system, font, code_point, outline, units_per_em, face);
 		if (error != ENOSPC)
 			return error;
 		if (outline->point_count <= scratch->point_capacity && outline->contour_count <= scratch->contour_capacity)
@@ -340,13 +506,13 @@ canvas_glyph_read(
 }
 
 /*
- * Draws a text (fillText and strokeText): the glyphs' outlines as a path
- * with the point (x, y) at the context's alignment and baseline, filled
- * with the fill paint or stroked with the stroke paint and the line's
- * style, through the transform, the clip and the global alpha.  A text
- * wider than max_width (when it is above 0) is squeezed across to that
- * width, by a transform about where it starts.  The current path is left as it was.  rtl says the text's direction
- * is right to left (it turns start and end).
+ * Draws a text (fillText and strokeText) with the point (x, y) at the
+ * context's alignment and baseline: filled with the fill paint, or stroked
+ * with the stroke paint and the line's style, through the transform, the
+ * clip and the global alpha.  A text wider than max_width (when it is above
+ * 0) is squeezed across to that width, by a transform about where it starts.
+ * The current path is left as it was.  rtl says the text's direction is
+ * right to left (it turns start and end).
  *
  * Returns 0, or ENOMEM.  A glyph without an outline draws nothing.
  */
@@ -364,38 +530,41 @@ canvas_draw_text(
 	int stroke,
 	int *note)
 {
-	struct canvas_glyph_scratch scratch;
-	struct truetype_glyph_outline outline;
-	struct canvas_glyph_map map;
 	struct text_metrics vertical;
-	struct text_glyph glyph;
-	struct vec_path saved;
+	struct canvas_spacer spacer;
+	struct canvas_placed *placed;
 	struct vec_matrix matrix;
-	unsigned units_per_em;
-	unsigned from;
-	unsigned contour;
+	size_t glyphs;
 	double pen;
 	double width;
 	double squeeze;
 	double shift;
 	double offset;
-	double size;
-	size_t index;
+	double baseline;
+	int handled;
 	int error;
 
-	/* The font's vertical measures, and the text's width. */
+	/* The font's vertical measures, and the spacing of the text. */
 	*note = CANVAS_NOTE_NONE;
 	if (count == 0U || surface->width <= 0 || surface->height <= 0)
 		return 0;
 	error = text_font_metrics(system, font, &vertical);
 	if (error != 0)
 		return 0;
-	pen = 0.0;
-	for (index = 0; index < count; index++) {
-		error = text_glyph(system, font, code_points[index], 0, &glyph);
-		if (error != 0)
-			return error == ENOMEM ? ENOMEM : 0;
-		pen += (double)glyph.advance_units / 64.0;
+	error = canvas_spacer_start(&spacer, &surface->state, system, font);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : 0;
+
+	/* The glyphs, and where each stands along the line. */
+	if (count > SIZE_MAX / sizeof(*placed))
+		return ENOMEM;
+	placed = malloc(count * sizeof(*placed));
+	if (placed == NULL)
+		return ENOMEM;
+	error = canvas_text_place(&spacer, system, font, code_points, count, placed, &glyphs, &pen);
+	if (error != 0) {
+		free(placed);
+		return error == ENOMEM ? ENOMEM : 0;
 	}
 
 	/* A text wider than it may be is squeezed to the width, then placed by it. */
@@ -412,36 +581,501 @@ canvas_draw_text(
 	if (squeeze != 1.0)
 		canvas_transform_multiply(surface, squeeze, 0.0, 0.0, 1.0, (x + shift) * (1.0 - squeeze), 0.0);
 
-	/* The glyphs' outlines as the surface's path, which is put away meanwhile. */
+	/* The baseline, which every way of drawing the text takes. */
+	baseline = canvas_text_baseline(&surface->state.matrix, y + offset);
+
+	/* Glyph by glyph from the kept masks when the text can be drawn so; else its outlines as one path. */
+	handled = 0;
+	error = 0;
+	if (!stroke)
+		error = canvas_text_glyphs(surface, system, font, placed, glyphs, x + shift, baseline, &handled, note);
+	if (error == 0 && !handled)
+		error = canvas_text_outlines(surface, system, font, placed, glyphs, x + shift, baseline, stroke, note);
+	surface->state.matrix = matrix;
+	free(placed);
+	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/*
+ * Gives the baseline, in the user's space, of a text through a transform
+ * that neither turns nor slants it (flipped or not): the one that
+ * stands on a whole pixel of the canvas, half a pixel going down, so that
+ * the same rows of the glyphs are sharp wherever the text is put.  Another
+ * transform leaves the baseline as it is.
+ */
+static double
+canvas_text_baseline(
+	const struct vec_matrix *matrix,
+	double baseline)
+{
+	double device;
+
+	/* Turned, slanted or flattened: as asked. */
+	if (matrix->b != 0.0f || matrix->c != 0.0f || matrix->d == 0.0f)
+		return baseline;
+
+	/* The canvas's row nearest the baseline, taken back to the user's space. */
+	device = (double)matrix->d * baseline + (double)matrix->f;
+	return (floor(device + 0.5) - (double)matrix->f) / (double)matrix->d;
+}
+
+/*
+ * Finds the glyphs of a text in order and where each stands along the line,
+ * with the context's spacing: a walk over the text gives a ligature of the
+ * font's as one glyph for the characters it covers, except while a
+ * letterSpacing keeps the letters apart.  placed has room for count glyphs;
+ * *glyphs is how many were used and *width the text's advance.  Returns 0,
+ * ENOMEM, or an error of the font.
+ */
+static int
+canvas_text_place(
+	struct canvas_spacer *spacer,
+	struct text_system *system,
+	const struct text_font *font,
+	const uint32_t *code_points,
+	size_t count,
+	struct canvas_placed *placed,
+	size_t *glyphs,
+	double *width)
+{
+	struct text_shape_walk walk;
+	struct text_shaped shaped;
+	uint16_t *units;
+	uint32_t code_point;
+	double pen;
+	size_t length;
+	size_t index;
+	size_t offset;
+	size_t end;
+	size_t used;
+	int ligatures;
+	int more;
+	int error;
+
+	/* The walk reads the text in UTF-16 units; letters a spacing keeps apart are not joined, and are walked without it. */
+	ligatures = spacer->letter == 0.0;
+	units = NULL;
+	if (ligatures) {
+		if (count >= SIZE_MAX / 2U / sizeof(*units))
+			return ENOMEM;
+		units = malloc((count * 2U + 1U) * sizeof(*units));
+		if (units == NULL)
+			return ENOMEM;
+		length = 0;
+		for (index = 0; index < count; index++)
+			length += wb_utf16_encode(code_points[index], units + length);
+
+		/* The walk makes no emoji sequences: the canvas draws each of their characters on its own. */
+		text_shape_begin(&walk, system, font, units, length, 0, length, TEXT_SHAPE_NO_EMOJI);
+	}
+
+	/* Each glyph, then its advance and the spacing after the characters it covers. */
+	error = 0;
+	pen = 0.0;
+	index = 0;
+	offset = 0;
+	used = 0;
+	while (index < count) {
+		/* The next glyph, and where in the units what it covers ends. */
+		if (ligatures) {
+			more = text_shape_next(&walk, &shaped);
+			if (more <= 0)
+				break;
+			code_point = shaped.code_point;
+			end = shaped.offset + shaped.units;
+		} else {
+			code_point = code_points[index];
+			end = offset + 1U;
+		}
+		error = text_glyph(system, font, code_point, 0, &placed[used].glyph);
+		if (error != 0)
+			break;
+		placed[used].code_point = code_point;
+		placed[used].pen = pen;
+		pen += (double)placed[used].glyph.advance_units / 64.0;
+		used++;
+
+		/* The characters covered, a code point past U+FFFF taking two units. */
+		while (index < count && offset < end) {
+			pen += canvas_spacing_after(spacer, code_points, count, index);
+			offset++;
+			if (ligatures && code_points[index] > 0xffffU)
+				offset++;
+			index++;
+		}
+	}
+	free(units);
+	if (error != 0)
+		return error;
+	*glyphs = used;
+	*width = pen;
+
+	/* Succeeded: the text is placed. */
+	return 0;
+}
+
+/*
+ * Draws a filled text from the masks of its glyphs, when the state allows it:
+ * a color, put on as it is, through a transform that does not flatten the
+ * canvas, cut by no clip or by a box of pixels, with no glyph too large and
+ * none over another.  *handled says whether it was drawn (and *note what the
+ * page must be told then); when not, nothing was changed.  Returns 0, or
+ * ENOMEM.
+ */
+static int
+canvas_text_glyphs(
+	struct canvas_surface *surface,
+	struct text_system *system,
+	const struct text_font *font,
+	const struct canvas_placed *placed,
+	size_t count,
+	double start,
+	double baseline,
+	int *handled,
+	int *note)
+{
+	const struct canvas_state *state;
+	struct canvas_inverse inverse;
+	struct canvas_glyph_image image;
+	struct canvas_quad *quads;
+	struct canvas_quad *quad;
+	struct canvas_mask **masks;
+	float linear[4];
+	uint32_t color;
+	double along;
+	double point_x;
+	double point_y;
+	double quarter_x;
+	double quarter_y;
+	int box[4];
+	int column;
+	int row;
+	unsigned phase_x;
+	unsigned phase_y;
+	size_t quad_count;
+	size_t painted;
+	size_t index;
+	int overlaps;
+	int usable;
+	int plain;
+	int error;
+
+	/* A text the masks cannot give: from a paint source, put on another way, cut by a shape, or flattened by the transform. */
+	*handled = 0;
+	state = &surface->state;
+	if (surface->spares == NULL || state->fill.source != NULL)
+		return 0;
+	plain = canvas_state_is_plain(state);
+	if (!plain)
+		return 0;
+	if (state->clip != NULL && !state->clip->plain)
+		return 0;
+	error = canvas_matrix_invert(&inverse, &state->matrix);
+	if (error != 0)
+		return 0;
+
+	/* A color that is not seen paints nothing. */
+	color = canvas_fade(state->fill.color, state->global_alpha);
+	if ((color >> 24) == 0U) {
+		*handled = 1;
+		return 0;
+	}
+
+	/* The pixels the drawing may change. */
+	box[0] = 0;
+	box[1] = 0;
+	box[2] = surface->width;
+	box[3] = surface->height;
+	if (state->clip != NULL) {
+		box[0] = state->clip->box[0];
+		box[1] = state->clip->box[1];
+		box[2] = state->clip->box[2];
+		box[3] = state->clip->box[3];
+	}
+
+	/* Room for a quad and a mask of every glyph. */
+	quads = calloc(count, sizeof(*quads));
+	if (quads == NULL)
+		return ENOMEM;
+	masks = calloc(count, sizeof(*masks));
+	if (masks == NULL) {
+		free(quads);
+		return ENOMEM;
+	}
+
+	/*
+	 * The quad of each glyph with ink, whole, its pen at a quarter of a pixel; the box cuts
+	 * them after the overlaps are judged, so that a clip does not change how a text is drawn.
+	 */
+	linear[0] = state->matrix.a;
+	linear[1] = state->matrix.b;
+	linear[2] = state->matrix.c;
+	linear[3] = state->matrix.d;
+	quad_count = 0;
+	usable = 1;
+	error = 0;
+	for (index = 0; index < count; index++) {
+		/* A pen beyond what a coordinate holds is left to the path. */
+		along = start + placed[index].pen;
+		point_x = (double)state->matrix.a * along + (double)state->matrix.c * baseline + (double)state->matrix.e;
+		point_y = (double)state->matrix.b * along + (double)state->matrix.d * baseline + (double)state->matrix.f;
+		if (!(fabs(point_x) <= (double)VEC_COORD_MAX && fabs(point_y) <= (double)VEC_COORD_MAX)) {
+			usable = 0;
+			break;
+		}
+
+		/* The pen's pixel, and the quarter of it the pen stands at. */
+		quarter_x = floor(point_x * 4.0 + 0.5);
+		quarter_y = floor(point_y * 4.0 + 0.5);
+		column = (int)floor(quarter_x / 4.0);
+		row = (int)floor(quarter_y / 4.0);
+		phase_x = (unsigned)(quarter_x - (double)column * 4.0);
+		phase_y = (unsigned)(quarter_y - (double)row * 4.0);
+
+		/* The glyph's mask, kept or drawn now. */
+		error = canvas_glyph_take(surface->spares->glyphs, system, font, placed[index].code_point, &placed[index].glyph, linear, phase_x, phase_y, &image);
+		if (error != 0)
+			break;
+		if (image.large) {
+			usable = 0;
+			break;
+		}
+		if (image.mask == NULL)
+			continue;
+
+		/* The mask's rectangle at the pen. */
+		quad = &quads[quad_count];
+		quad->left = column + image.left;
+		quad->top = row + image.top;
+		quad->right = quad->left + image.mask->width;
+		quad->bottom = quad->top + image.mask->height;
+		quad->color = color;
+		quad->coverage = 255U;
+		quad->mask_x = 0;
+		quad->mask_y = 0;
+		masks[quad_count] = image.mask;
+		quad->mask = (uint32_t)quad_count + 1U;
+		quad_count++;
+
+		/* Glyphs over one another are one shape, which the path paints. */
+		overlaps = canvas_text_overlaps(quads, quad_count - 1U, quad, masks);
+		if (overlaps) {
+			usable = 0;
+			break;
+		}
+	}
+
+	/* The quads painted, the whole text at once. */
+	if (error == 0 && usable) {
+		*handled = 1;
+		painted = canvas_text_cut(quads, quad_count, box);
+		canvas_text_paint(surface, quads, painted, masks, quad_count, note);
+	}
+
+	/* The holds of the masks, and the lists. */
+	for (index = 0; index < quad_count; index++)
+		canvas_mask_release(masks[index]);
+	free(masks);
+	free(quads);
+	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/*
+ * Cuts the quads of a text to the box of pixels the drawing may change and
+ * drops those left empty, keeping their order; returns how many are left.
+ */
+static size_t
+canvas_text_cut(
+	struct canvas_quad *quads,
+	size_t count,
+	const int box[4])
+{
+	struct canvas_quad quad;
+	size_t kept;
+	size_t index;
+
+	/* Each quad, moved up over those dropped before it. */
+	kept = 0;
+	for (index = 0; index < count; index++) {
+		quad = quads[index];
+		if (quad.left < box[0]) {
+			quad.mask_x += box[0] - quad.left;
+			quad.left = box[0];
+		}
+		if (quad.top < box[1]) {
+			quad.mask_y += box[1] - quad.top;
+			quad.top = box[1];
+		}
+		if (quad.right > box[2])
+			quad.right = box[2];
+		if (quad.bottom > box[3])
+			quad.bottom = box[3];
+		if (quad.right <= quad.left || quad.bottom <= quad.top)
+			continue;
+		quads[kept] = quad;
+		kept++;
+	}
+
+	/* Succeeded: the quads left stand at the front. */
+	return kept;
+}
+
+/*
+ * Paints the quads of a text, the canvas made ready once for the rectangle
+ * that holds them all.  A canvas without pixels drops them.
+ */
+static void
+canvas_text_paint(
+	struct canvas_surface *surface,
+	const struct canvas_quad *quads,
+	size_t count,
+	struct canvas_mask *const *masks,
+	size_t mask_count,
+	int *note)
+{
+	int bounds[4];
+	size_t index;
+	int error;
+
+	/* No ink on the canvas. */
+	if (count == 0U)
+		return;
+
+	/* The rectangle that holds every quad. */
+	bounds[0] = quads[0].left;
+	bounds[1] = quads[0].top;
+	bounds[2] = quads[0].right;
+	bounds[3] = quads[0].bottom;
+	for (index = 1; index < count; index++) {
+		if (quads[index].left < bounds[0])
+			bounds[0] = quads[index].left;
+		if (quads[index].top < bounds[1])
+			bounds[1] = quads[index].top;
+		if (quads[index].right > bounds[2])
+			bounds[2] = quads[index].right;
+		if (quads[index].bottom > bounds[3])
+			bounds[3] = quads[index].bottom;
+	}
+
+	/* The canvas ready, and the quads over it. */
+	error = canvas_begin(surface, bounds[0], bounds[1], bounds[2], bounds[3], 0, note);
+	if (error != 0) {
+		*note = CANVAS_NOTE_NONE;
+		return;
+	}
+	canvas_emit_quads(surface, CANVAS_RUN_OVER, quads, count, masks, mask_count);
+}
+
+/*
+ * Tells whether the ink of a quad meets that of one of the quads before it
+ * (the last CANVAS_OVERLAP_REACH of them), where both cover a pixel more than
+ * a little.
+ */
+static int
+canvas_text_overlaps(
+	const struct canvas_quad *quads,
+	size_t count,
+	const struct canvas_quad *quad,
+	struct canvas_mask *const *masks)
+{
+	const struct canvas_quad *other;
+	const struct canvas_mask *mine;
+	const struct canvas_mask *theirs;
+	unsigned first_alpha;
+	unsigned second_alpha;
+	size_t index;
+	size_t first;
+	int left;
+	int top;
+	int right;
+	int bottom;
+	int row;
+	int column;
+
+	/* The quads near enough in the line. */
+	first = 0;
+	if (count > CANVAS_OVERLAP_REACH)
+		first = count - CANVAS_OVERLAP_REACH;
+	mine = masks[quad->mask - 1U];
+	for (index = first; index < count; index++) {
+		/* Where the two rectangles meet. */
+		other = &quads[index];
+		left = quad->left > other->left ? quad->left : other->left;
+		top = quad->top > other->top ? quad->top : other->top;
+		right = quad->right < other->right ? quad->right : other->right;
+		bottom = quad->bottom < other->bottom ? quad->bottom : other->bottom;
+		if (right <= left || bottom <= top)
+			continue;
+
+		/* A pixel both cover there. */
+		theirs = masks[other->mask - 1U];
+		for (row = top; row < bottom; row++) {
+			for (column = left; column < right; column++) {
+				first_alpha = mine->alpha[(size_t)(quad->mask_y + row - quad->top) * (size_t)mine->width + (size_t)(quad->mask_x + column - quad->left)];
+				second_alpha = theirs->alpha[(size_t)(other->mask_y + row - other->top) * (size_t)theirs->width + (size_t)(other->mask_x + column - other->left)];
+				if (first_alpha * second_alpha / 255U > CANVAS_OVERLAP_LEVEL)
+					return 1;
+			}
+		}
+	}
+
+	/* Succeeded: it stands apart. */
+	return 0;
+}
+
+/*
+ * Draws a text as the path of its glyphs' outlines, filled or stroked: the
+ * surface's path is put away meanwhile.  Returns 0, or ENOMEM.
+ */
+static int
+canvas_text_outlines(
+	struct canvas_surface *surface,
+	struct text_system *system,
+	const struct text_font *font,
+	const struct canvas_placed *placed,
+	size_t count,
+	double start,
+	double baseline,
+	int stroke,
+	int *note)
+{
+	struct canvas_glyph_scratch scratch;
+	struct truetype_glyph_outline outline;
+	struct canvas_glyph_map map;
+	struct vec_path saved;
+	unsigned units_per_em;
+	unsigned from;
+	unsigned contour;
+	double size;
+	size_t index;
+	int face;
+	int error;
+
+	/* The glyphs' outlines as the surface's path. */
 	saved = surface->path;
 	vec_path_init(&surface->path);
 	memset(&scratch, 0, sizeof(scratch));
 	size = (double)font->size;
-	pen = 0.0;
 	error = 0;
 	for (index = 0; index < count; index++) {
-		error = text_glyph(system, font, code_points[index], 0, &glyph);
-		if (error != 0)
-			break;
 		units_per_em = 0U;
-		error = canvas_glyph_read(system, font, code_points[index], &scratch, &outline, &units_per_em);
+		error = canvas_glyph_read(system, font, placed[index].code_point, &scratch, &outline, &units_per_em, &face);
 		if (error == ENOMEM)
 			break;
 		if (error == 0 && units_per_em != 0U) {
-			map.x = x + shift + pen;
-			map.y = y + offset;
+			map.x = start + placed[index].pen;
+			map.y = baseline;
 			map.scale_x = size / (double)units_per_em;
 			map.scale_y = size / (double)units_per_em;
 			from = 0U;
 			for (contour = 0; contour < outline.contour_count; contour++) {
 				if (outline.contour_ends[contour] >= outline.point_count)
 					break;
-				canvas_glyph_contour(surface, &map, outline.points + from, outline.contour_ends[contour] + 1U - from);
+				canvas_glyph_contour(&surface->path, &surface->state.matrix, &map, outline.points + from, outline.contour_ends[contour] + 1U - from);
 				from = outline.contour_ends[contour] + 1U;
 			}
 		}
 		error = 0;
-		pen += (double)glyph.advance_units / 64.0;
 	}
 	free(scratch.points);
 	free(scratch.ends);
@@ -449,12 +1083,23 @@ canvas_draw_text(
 	/* Painted, and the path given back. */
 	if (error != ENOMEM) {
 		if (stroke)
-			canvas_path_stroke(surface, note);
+			canvas_path_stroke(surface, &surface->path, note);
 		else
-			canvas_path_fill(surface, VEC_FILL_NONZERO, note);
+			canvas_path_fill(surface, &surface->path, VEC_FILL_NONZERO, note);
 	}
 	vec_path_release(&surface->path);
 	surface->path = saved;
-	surface->state.matrix = matrix;
 	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/* Maps a point of a glyph's outline (design units, y up) to the user's space. */
+static void
+canvas_glyph_map_point(
+	const struct canvas_glyph_map *map,
+	const struct truetype_outline_point *point,
+	double *x,
+	double *y)
+{
+	*x = map->x + (double)point->x * map->scale_x;
+	*y = map->y - (double)point->y * map->scale_y;
 }

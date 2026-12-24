@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		10
+#define BROWSER_API_VERSION		11
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -1202,6 +1202,8 @@ int browser_instance_create(const struct browser_instance_options *options, stru
 /*
  * Destroys an instance once its views are destroyed: writes what its
  * backend has not written yet, closes the backend and frees the rest.
+ * It may wait up to two seconds for the readers of PDF documents that
+ * views of the process have let go to end.
  * Returns 0, EBUSY (a view of it remains: nothing is done) or EINVAL
  * (NULL).
  */
@@ -1445,8 +1447,13 @@ int browser_view_touch_actions_used(const struct browser_view *view);
  * of another agent counts from where the gesture began, and its range is only known to end on a side once the gesture
  * came there: the answer then changes, and a program that glides on by itself asks again on the way.
  * browser_view_scroll_by moves the inner scroller of the gesture by a distance, inside its range, and nothing else;
- * one that is gone (removed, or another page shown) does not move.  browser_view_scroll_end ends the gesture.  The
- * view's options and BROWSER_API_VERSION are unchanged (calls added).
+ * one that is gone (removed, or another page shown) does not move.  browser_view_scroll_end ends the gesture.
+ *
+ * An inner scroller may snap (CSS scroll-snap-type; snaps in the answer): the program does not glide it itself after
+ * the fingers lift, but ends the gesture with browser_view_scroll_release and the velocity of the scroll then (pixels
+ * a second, positive scrolls down and right; 0 for fingers that rested), and the view moves the scroller to the snap
+ * position that a glide of that velocity comes to.  For a scroller that does not snap it ends the gesture as
+ * browser_view_scroll_end does.  (BROWSER_API_VERSION 11: the target gained snaps, browser_view_scroll_release added.)
  *
  * BROWSER_SCROLL_TARGET_HELD is the page's own scroll too, which the page may stop: a listener of the wheel that is not
  * passive is on the way from the place up to the window, or the place is in a frame (of the page, or of another agent).
@@ -1467,24 +1474,27 @@ struct browser_scroll_target {
 	double high_y;
 	double width;
 	double height;
+	int snaps;
 };
 
 int browser_view_scroll_begin(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
 int browser_view_scroll_target(const struct browser_view *view, uint32_t gesture, struct browser_scroll_target *target);
 int browser_view_scroll_by(struct browser_view *view, uint32_t gesture, float dx, float dy);
 int browser_view_scroll_end(struct browser_view *view, uint32_t gesture);
+int browser_view_scroll_release(struct browser_view *view, uint32_t gesture, float vx, float vy);
 
 /*
  * An input method: whether the focused element takes its text (1 for a
- * text field or a textarea; BROWSER_TEXT_TARGET_SECRET for a password
- * field, which takes committed text but shows no composing), with the
- * caret's rectangle in the view's pixels (x, y, width, height) for
- * the program's text input; the text it is composing, shown at the
- * caret underlined without changing the value (empty when it goes;
- * begin and end are its cursor's byte offsets, -1 when hidden); and
- * the text it commits, after delete_before and delete_after bytes of
- * UTF-8 around the caret are deleted, which fires input.  Each
- * reports 0, or an errno value when the page's scripts failed.
+ * text field, a textarea or an editing host (contenteditable);
+ * BROWSER_TEXT_TARGET_SECRET for a password field, which takes committed
+ * text but shows no composing), with the caret's rectangle in the view's
+ * pixels (x, y, width, height) for the program's text input; the text it
+ * is composing, shown at a control's caret underlined without changing
+ * the value (an editing host only hears of it in events), gone when
+ * empty, with begin and end its cursor's byte offsets (-1 when hidden);
+ * and the text it commits, after delete_before and delete_after bytes of
+ * UTF-8 around the caret are deleted, which fires input.  Each reports 0,
+ * or an errno value when the page's scripts failed.
  */
 #define BROWSER_TEXT_TARGET_SECRET	2
 int browser_view_text_target(struct browser_view *view, float caret[4]);

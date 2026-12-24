@@ -2716,8 +2716,8 @@ media_size_follow(
  * not in its document's tree, or one that had no box (not displayed), is
  * not laid out: a layout that gives it a box makes the box anew, which
  * takes the picture the video has then.  One of a frame's document, whose
- * boxes this page's layout is not made of, lays out every box that shows
- * an image, as for one that arrived.
+ * boxes this page's layout is not made of, lays out its document again, as
+ * for a picture of it that arrived.
  */
 static void
 media_sized_layout(
@@ -2726,19 +2726,21 @@ media_sized_layout(
 	struct page *page;
 	struct dom_element *element;
 
-	/* One of a frame's document: every box that shows an image. */
+	/* One with no box: not in the tree. */
 	page = media->page;
 	element = media->element;
+	if (!dom_is_connected(&element->node))
+		return;
+
+	/* One of a frame's document: its document alone is laid out again. */
 	if (element->node.document != page->document) {
 		page->images_generation++;
-		page->images_whole_generation++;
-		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		element->node.document->images_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 		return;
 	}
 
-	/* One with no box: not in the tree, or none in the last layout. */
-	if (!dom_is_connected(&element->node))
-		return;
+	/* One with no box in the last layout. */
 	if (page->laid_out && !page->laying_out && !page->gate_verifying && page->painting == 0 && !page_node_has_box(page, &element->node))
 		return;
 
@@ -3044,8 +3046,10 @@ media_source_remove(
 
 /*
  * Tells the presenter how the engine's pictures go: those the GPU holds go
- * to the layer while the video asks for one (or has it), the others are
- * the drawing's.
+ * to the layer while the video asks for one, has it, or gave it up and
+ * waits for the CPU's pictures (they come from the engine's next key frame,
+ * and the video would stand still until then), the others are the
+ * drawing's.
  */
 static void
 media_source_sync(
@@ -3057,7 +3061,7 @@ media_source_sync(
 	if (!media->presenting)
 		return;
 	want = VIEW_VIDEO_ROUTE_CPU;
-	if (media->route == PAGE_MEDIA_ASK_GPU || media->route == PAGE_MEDIA_LAYER)
+	if (media->route == PAGE_MEDIA_ASK_GPU || media->route == PAGE_MEDIA_LAYER || (media->route == PAGE_MEDIA_ASK_CPU && !media->layer_refused))
 		want = VIEW_VIDEO_ROUTE_LAYER;
 	if (want == media->source_route)
 		return;
@@ -3212,7 +3216,7 @@ media_layer_demote(
 	struct page_media *media,
 	int route)
 {
-	/* The engine gives the pictures in the CPU's memory again (the presenter wants no others). */
+	/* The engine gives the pictures in the CPU's memory again. */
 	media->route = route;
 	media_source_sync(media);
 	(void)media_engine_set_gpu(media->engine, 0U);

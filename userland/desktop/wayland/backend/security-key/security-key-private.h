@@ -177,6 +177,10 @@ struct sk_key {
 	size_t reply_count;
 	struct pk_made_credential *made;
 	int sent_resident;
+	int pin_unanswered;
+
+	/* Whether the key gave no answer in time to the last PIN, kept for the next PIN screen across the key being chosen again. */
+	int pin_silent;
 
 	/* The worker's: the command given, when to give it again, and since and until when the key answered busy. */
 	enum sk_command issued;
@@ -265,6 +269,8 @@ struct kl_backend_security_key {
 	int pin_wanted;
 	int pin_given;
 	unsigned pin_user;
+	unsigned pin_question;		/* numbers each time a PIN is asked for */
+	unsigned question_taken;	/* the number of the last one the event loop took */
 	int account_wanted;
 	int account_given;
 	unsigned account_index;

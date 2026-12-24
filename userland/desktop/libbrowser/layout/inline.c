@@ -39,6 +39,10 @@
 #define LAYOUT_STORE_ALIGN	16U
 #define LAYOUT_STORE_MIN	256U
 
+/* The bits of a word's faces outside its own: the fallback face, and the colour emoji face. */
+#define INLINE_USES_FALLBACK	1
+#define INLINE_USES_EMOJI	2
+
 /*
  * One piece of inline content: a word (or a run that cannot break), a
  * collapsed space, a forced line break, or a replaced box.  A collapsed
@@ -56,6 +60,8 @@ struct inline_piece {
 	int forced_break;
 	int replaced;
 	int uses_fallback;
+	/* The scripts' and signs' faces the word draws from (bit face - TEXT_FACE_SCRIPT). */
+	unsigned script_faces;
 	int edge;
 	int wrap_before;
 	struct text_font font;
@@ -186,6 +192,7 @@ struct inline_cutter {
 	size_t word_length;
 	layout_unit word_width;
 	int word_fallback;
+	unsigned word_script_faces;
 	/* Whether the word so far is all white space, and whether it is a preserved tab. */
 	int word_blank;
 	int word_tab;
@@ -403,7 +410,7 @@ static void inline_run_tabs(struct layout_tree *tree, const struct layout_box *b
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_run_end(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_hyphen_piece(const struct inline_piece *pieces, size_t start, size_t end);
-static layout_unit inline_run_hyphenated(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static layout_unit inline_run_hyphenated(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_splits(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
@@ -428,6 +435,7 @@ static void inline_line_height(const struct layout_tree *tree, const struct css_
 static layout_unit inline_tab_interval(const struct css_style *style, layout_unit space);
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
 static void inline_piece_extent(struct layout_tree *tree, const struct inline_piece *piece, layout_unit *above, layout_unit *below);
+static void inline_raise_extent(struct layout_tree *tree, const struct inline_piece *piece, int face, layout_unit *above, layout_unit *below);
 static int inline_vertical_absolute_grid(const struct layout_box *box);
 static void inline_collect_ruby(struct inline_cutter *cutter, struct layout_box *ruby);
 static void inline_ruby_space(struct inline_cutter *cutter, struct layout_box *box);
@@ -1545,9 +1553,10 @@ inline_cut_text(
 	struct text_cluster before;
 	layout_unit letter;
 	layout_unit word;
-	uint32_t ligature;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
 	size_t ligature_end;
-	size_t ligature_units;
+	int more;
 	int inside;
 	int tab;
 	int apart;
@@ -1581,9 +1590,10 @@ inline_cut_text(
 	cutter->box = box;
 	cutter->font = font;
 
-	/* Walks the code points (none is inside a ligature yet). */
+	/* Walks the code points (none is inside a ligature yet), and the glyphs of the text beside them. */
 	offset = 0;
 	ligature_end = 0;
+	text_shape_begin(&shape, cutter->tree->text, &cutter->font, box->text, box->text_length, 0, box->text_length, 0);
 	while (offset < box->text_length && cutter->error == 0) {
 		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
 		space = text_is_space(code_point);
@@ -1692,6 +1702,7 @@ inline_cut_text(
 			cutter->word_length = 0;
 			cutter->word_width = 0;
 			cutter->word_fallback = 0;
+			cutter->word_script_faces = 0;
 			cutter->word_blank = 1;
 		}
 
@@ -1703,12 +1714,13 @@ inline_cut_text(
 			cutter->word_width += inline_tab_interval(box->style, inline_advance(cutter, 0x20U));
 		} else if (inside) {
 			/* A character the ligature before it covers adds nothing. */
-		} else if (text_ligature(cutter->tree->text, &cutter->font, box->text, box->text_length, offset, &ligature, &ligature_units)) {
-			/* The face draws this character and the ones after it as one glyph. */
-			cutter->word_width += inline_advance(cutter, ligature);
-			ligature_end = offset + ligature_units;
 		} else {
-			cutter->word_width += inline_advance(cutter, code_point);
+			/* This character's glyph, past those of the characters skipped above (a ligature's is for those after it too). */
+			more = text_shape_next(&shape, &shaped);
+			while (more > 0 && shaped.offset < offset)
+				more = text_shape_next(&shape, &shaped);
+			cutter->word_width += inline_advance(cutter, shaped.code_point);
+			ligature_end = offset + shaped.units;
 		}
 
 		/* The letter-spacing follows each cluster (a ligature is one), counted from the word's start. */
@@ -2075,6 +2087,7 @@ inline_flush_word(
 	cutter->word_length = 0;
 	cutter->word_width = 0;
 	cutter->word_fallback = 0;
+	cutter->word_script_faces = 0;
 	cutter->word_tab = 0;
 }
 
@@ -2106,9 +2119,11 @@ inline_add_piece(
 		cutter->after_arabic = 0;
 	}
 
-	/* A word drawn partly in the fallback face remembers it for the line's height. */
-	if (text != NULL && !space)
+	/* A word drawn partly in the fallback or a script's face remembers it for the line's height. */
+	if (text != NULL && !space) {
 		piece.uses_fallback = cutter->word_fallback;
+		piece.script_faces = cutter->word_script_faces;
+	}
 
 	/* Appends it. */
 	error = wb_vector_push(&cutter->pieces, &piece);
@@ -2180,9 +2195,18 @@ inline_advance(
 		return 0;
 	}
 
-	/* A glyph the font's own face lacks came from the fallback face (a member of the font's composite is not a fallback). */
-	if (glyph.face != cutter->font.face && glyph.face < TEXT_FACE_WEB)
-		cutter->word_fallback = 1;
+	/*
+	 * A glyph the font's own face lacks came from the colour emoji face, from
+	 * a script's face (each remembered by itself) or from the fallback face (a
+	 * member of the font's composite is not a fallback).
+	 */
+	if (glyph.face == TEXT_FACE_EMOJI) {
+		cutter->word_fallback |= INLINE_USES_EMOJI;
+	} else if (glyph.face >= TEXT_FACE_SCRIPT && glyph.face < TEXT_FACE_WEB) {
+		cutter->word_script_faces |= 1U << (glyph.face - TEXT_FACE_SCRIPT);
+	} else if (glyph.face != cutter->font.face && glyph.face < TEXT_FACE_WEB) {
+		cutter->word_fallback |= INLINE_USES_FALLBACK;
+	}
 
 	/* Reports the advance in layout units. */
 	return (layout_unit)glyph.advance_units;
@@ -2409,6 +2433,7 @@ inline_hyphen_piece(
  */
 static layout_unit
 inline_run_hyphenated(
+	struct layout_tree *tree,
 	const struct inline_piece *pieces,
 	size_t index,
 	size_t count,
@@ -2419,8 +2444,14 @@ inline_run_hyphenated(
 	layout_unit hyphen;
 	size_t end;
 	size_t mark;
+	layout_unit room;
+	layout_unit head;
 	size_t next;
 	size_t last;
+	size_t word;
+	size_t units;
+	int fills;
+	int error;
 
 	/* A run too wide without a hyphen is too wide. */
 	width = inline_run_width(pieces, index, count, limit);
@@ -2442,6 +2473,22 @@ inline_run_hyphenated(
 		follow += pieces[next].width;
 	if (next >= count || pieces[next].forced_break)
 		return width;
+
+	/* The line goes on past the run into a next one that break-all cuts to fill it, where a letter of it fits. */
+	fills = inline_run_fills(tree, pieces, next, count, limit - follow);
+	if (fills) {
+		/* The first text of the next run, after the edges of the boxes it starts in. */
+		room = limit - follow;
+		for (word = next; word + 1U < count && pieces[word].edge != 0; word++)
+			room -= pieces[word].width;
+
+		/* A letter of it that the line takes leaves the soft hyphen inside the line. */
+		if (inline_breaks_all(tree, &pieces[word])) {
+			error = inline_split_point(tree, &pieces[word], room, 0, &units, &head);
+			if (error == 0 && units != 0)
+				return width;
+		}
+	}
 
 	/* The line goes on past the run when the next one fits, with its own hyphen. */
 	follow += inline_run_width(pieces, next, count, limit - follow);
@@ -2659,20 +2706,37 @@ inline_split_point(
 	layout_unit letter;
 	layout_unit word;
 	struct text_cluster walk;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
+	const uint16_t *text;
 	uint32_t last;
-	uint32_t ligature;
+	size_t length;
+	size_t base;
 	size_t fit;
 	size_t ligature_end;
-	size_t ligature_units;
 	layout_unit fit_width;
 	int letters;
 	int joined;
+	int covered;
+	int more;
 	int error;
 
 	/* A word that breaks between any letters still keeps closing punctuation off a line's start and opening punctuation off its end. */
 	letters = inline_breaks_all(tree, piece);
 	fit = 0;
 	fit_width = 0;
+
+	/* The glyphs are walked over the box's whole text where the piece is a part of it, else over the piece's own. */
+	text = piece->text;
+	length = piece->length;
+	base = 0;
+	if (piece->unit != SIZE_MAX) {
+		text = piece->box->text;
+		length = piece->box->text_length;
+		base = piece->unit;
+	}
+	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, 0);
+	more = text_shape_next(&shape, &shaped);
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
 	letter = layout_letter_spacing(piece->box->style);
@@ -2683,20 +2747,24 @@ inline_split_point(
 	offset = 0;
 	whole = 0;
 	while (offset < piece->length) {
-		/* The cluster: this character and the ones that continue it (and those a ligature from it covers), and the letter-spacing after it. */
+		/* The cluster: this character and the ones that continue it (and those a ligature from them covers), and the letter-spacing after it. */
 		end = offset;
 		cluster = letter;
 		ligature_end = 0;
-		if (text_ligature(tree->text, &piece->font, piece->text, piece->length, offset, &ligature, &ligature_units))
-			ligature_end = offset + ligature_units;
 		for (;;) {
-			if (end == offset && ligature_end != 0)
-				code_point = ligature;
+			/* The glyph that starts here, when one does: a character a ligature covers takes no room. */
+			covered = 1;
+			if (more > 0 && shaped.offset == base + end) {
+				covered = 0;
+				code_point = shaped.code_point;
+				ligature_end = end + shaped.units;
+				more = text_shape_next(&shape, &shaped);
+			}
 			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
 			advance = (layout_unit)glyph.advance_units;
-			if (end > offset && end < ligature_end)
+			if (covered)
 				advance = 0;
 			if (code_point == 0x09U) {
 				error = text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph);
@@ -3111,7 +3179,7 @@ inline_build_lines(
 			wraps = pieces[index].wrap_before;
 		if (wraps && !pieces[index].space && clones)
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
-		if (wraps && !pieces[index].space && x + inline_run_hyphenated(pieces, index, count, line_width - x - close) + close > line_width &&
+		if (wraps && !pieces[index].space && x + inline_run_hyphenated(tree, pieces, index, count, line_width - x - close) + close > line_width &&
 		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
 			before = cursor;
 			error = inline_finish_line(tree, box, pieces, begin, start, index, rest, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
@@ -3277,7 +3345,7 @@ inline_finish_line(
 		first++;
 	for (last = first; last < lone->count && (notes[last].at < end || (notes[last].at == end && (cuts & INLINE_LINE_CUT) == 0)); last++)
 		continue;
-	unseen.lone = notes + first;
+	unseen.lone = last > first ? notes + first : NULL;
 	unseen.lone_count = last - first;
 
 	/* Trailing spaces hang past the line and are dropped (the boxes around them stay on it). */
@@ -6206,9 +6274,10 @@ layout_strut(
 /*
  * Measures how far a piece's line reaches above and below the baseline.
  *
- * With line-height: normal, a word drawn partly in the fallback face also
- * reaches as far as that face's own line does, as in Chromium, where every
- * font a run uses counts toward a normal line's height.
+ * With line-height: normal, a word drawn partly in the fallback face, the
+ * colour emoji face or a script's face also reaches as far as that face's own
+ * line does, as in
+ * Chromium, where every font a run uses counts toward a normal line's height.
  */
 static void
 inline_piece_extent(
@@ -6217,9 +6286,8 @@ inline_piece_extent(
 	layout_unit *above,
 	layout_unit *below)
 {
-	struct text_font fallback;
-	layout_unit fallback_above;
-	layout_unit fallback_below;
+	int face;
+	int script;
 
 	/* The line of the piece's own style. */
 	inline_line_height(tree, piece->box->style, above, below);
@@ -6228,21 +6296,49 @@ inline_piece_extent(
 	if (piece->box->style->line_height.unit != CSS_UNIT_NORMAL)
 		return;
 
-	/* A piece in its own face alone needs nothing more. */
-	if (!piece->uses_fallback)
-		return;
-
 	/* The fallback face at the piece's size raises the extent where it reaches further. */
-	fallback = piece->font;
-	fallback.face = TEXT_FACE_FALLBACK;
-	if (piece->font.japanese && text_face_open(tree->text, TEXT_FACE_FALLBACK_JA))
-		fallback.face = TEXT_FACE_FALLBACK_JA;
-	fallback.composite = 0;
-	inline_font_extent(tree, &fallback, piece->box->style, &fallback_above, &fallback_below);
-	if (fallback_above > *above)
-		*above = fallback_above;
-	if (fallback_below > *below)
-		*below = fallback_below;
+	if ((piece->uses_fallback & INLINE_USES_FALLBACK) != 0) {
+		face = TEXT_FACE_FALLBACK;
+		if (piece->font.japanese && text_face_open(tree->text, TEXT_FACE_FALLBACK_JA))
+			face = TEXT_FACE_FALLBACK_JA;
+		inline_raise_extent(tree, piece, face, above, below);
+	}
+
+	/* The emoji face, the same way. */
+	if ((piece->uses_fallback & INLINE_USES_EMOJI) != 0)
+		inline_raise_extent(tree, piece, TEXT_FACE_EMOJI, above, below);
+
+	/* So does each script's face the word draws from. */
+	for (script = 0; script < TRUETYPE_SCRIPTS; script++) {
+		if ((piece->script_faces & (1U << script)) != 0)
+			inline_raise_extent(tree, piece, TEXT_FACE_SCRIPT + script, above, below);
+	}
+}
+
+/* Raises a piece's reach above and below the baseline to the line of a face at the piece's size, where that goes further. */
+static void
+inline_raise_extent(
+	struct layout_tree *tree,
+	const struct inline_piece *piece,
+	int face,
+	layout_unit *above,
+	layout_unit *below)
+{
+	struct text_font font;
+	layout_unit face_above;
+	layout_unit face_below;
+
+	/* The piece's font drawn from that face alone. */
+	font = piece->font;
+	font.face = face;
+	font.composite = 0;
+	inline_font_extent(tree, &font, piece->box->style, &face_above, &face_below);
+
+	/* The further of the two on each side. */
+	if (face_above > *above)
+		*above = face_above;
+	if (face_below > *below)
+		*below = face_below;
 }
 
 /* Measures how far a font's line reaches above and below the baseline under a style's line-height. */

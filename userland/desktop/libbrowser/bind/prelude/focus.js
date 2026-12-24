@@ -9,10 +9,15 @@
   var ELEMENT_NAMESPACE = g.Element ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'namespaceURI').get) : null;
   // Its local name, whatever property a page put on the element itself.
   var ELEMENT_LOCAL_NAME = g.Element ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'localName').get) : null;
+  // A node's parent and type, and an element's attribute, whatever a form puts on itself: a control of a form is a property
+  // of the form under its name, and would hide these (and lead a walk up the tree round in a circle).
+  var NODE_PARENT = g.Node ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'parentNode').get) : null;
+  var NODE_KIND = g.Node ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get) : null;
+  var ELEMENT_ATTRIBUTE = g.Element ? UNCURRY(g.Element.prototype.getAttribute) : null;
   // The state of the contenteditable attribute: 'true' (also the empty value), 'false', 'plaintext-only', or 'inherit'
   // (absent or any other value).  The keywords are matched in ASCII case-insensitively.
   function editableState(el) {
-    var v = el.getAttribute('contenteditable');
+    var v = ELEMENT_ATTRIBUTE(el, 'contenteditable');
     if (v === null) return 'inherit';
     v = asciiLower(v);
     if (v === '' || v === 'true') return 'true';
@@ -27,7 +32,7 @@
   // shadow root, a fragment or the document).
   function isEditable(el) {
     var e, state;
-    for (e = el; e && e.nodeType === 1 && e.namespaceURI === EDIT_NS_HTML; e = e.parentNode) {
+    for (e = el; e && NODE_KIND(e) === 1 && ELEMENT_NAMESPACE(e) === EDIT_NS_HTML; e = NODE_PARENT(e)) {
       state = editableState(e);
       if (state === 'true' || state === 'plaintext-only') return true;
       if (state === 'false') return false;
@@ -37,9 +42,9 @@
   // An editing host that focus() takes: an HTML element that is made editable by its own attribute, inside no editable
   // HTML parent (a host nested in an editable region is part of it, as in Chromium).
   function isEditingHost(el) {
-    var state = editableState(el), p = el.parentNode;
+    var state = editableState(el), p = NODE_PARENT(el);
     if (state !== 'true' && state !== 'plaintext-only') return false;
-    return !(p && p.nodeType === 1 && p.namespaceURI === EDIT_NS_HTML && isEditable(p));
+    return !(p && NODE_KIND(p) === 1 && ELEMENT_NAMESPACE(p) === EDIT_NS_HTML && isEditable(p));
   }
 
   // ---- HTMLOrSVGElement: tabIndex, nonce, autofocus, focus() and blur() of HTMLElement, SVGElement and MathMLElement.
@@ -219,7 +224,7 @@
     install(g.SVGElement, NS_SVG);
     install(g.MathMLElement, 'http://www.w3.org/1998/Math/MathML');
     // activeElement and hasFocus() are members of Document.prototype.  A document of no window (one a script made) has its body (or null)
-    // as its active element and does not have the focus; the getter of body is also the check that this is a document.
+    // as its active element and does not have the focus, and one of a window has it while it or a frame in it has the focus of the program's window; the getter of body is also the check that this is a document.
     var DocumentProto = g.Document.prototype;
     var DOCUMENT_BODY = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(DocumentProto, 'body').get);
     if (!('activeElement' in DocumentProto)) {
@@ -234,6 +239,6 @@
     }
     def(DocumentProto, 'hasFocus', function hasFocus() {
       DOCUMENT_BODY(this);
-      return this === document;
+      return native.hasFocus(this);
     });
   })();

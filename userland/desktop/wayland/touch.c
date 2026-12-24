@@ -2557,6 +2557,7 @@ touch_down(
 
 	/* A finger in the client's window is the person's press (admin-ask.c asks again after it). */
 	surface->client->pressed_ms = kwl_milliseconds();
+	kwl_key_ask_pressed(surface);
 
 	/* The finger is the surface's; down's serial is what a move or a menu the client asks for names. */
 	contact->route = ROUTE_CLIENT;

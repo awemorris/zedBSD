@@ -20,6 +20,8 @@
 #include "h264sw-reflist.h"
 #include "h264sw-slice.h"
 
+struct h264sw_dsp;
+
 /* The weighting of a slice: none (8.4.2.3.1), explicit (the slice's table), implicit (from the order counts). */
 #define H264SW_WEIGHT_DEFAULT 0U
 #define H264SW_WEIGHT_EXPLICIT 1U
@@ -46,14 +48,22 @@ struct h264sw_weights {
  * The factors of one prediction of one component (8.4.3 outputs): logWD,
  * w0, w1, o0, o1, and whether they apply (weighted 0: the default
  * prediction of 8.4.2.3.1).
+ *
+ * They take 8 bytes, as every prediction's factors are part of a
+ * macroblock's work.  The values of a slice fit: log_wd 0..7; the explicit
+ * weights -128..127 in the syntax and 2^logWD (up to 128) when a flag
+ * leaves them inferred; the implicit weights -64..128 (w1 is 64 - w0); the
+ * offsets -128..127 (the samples are of 8 bits, so they are not scaled).
+ *
+ * Values referenced: ITU-T H.264 (08/2021) 7.4.3.2, 8.4.2.3.
  */
 struct h264sw_weight_factors {
-	int weighted;
-	unsigned log_wd;
-	int w0;
-	int w1;
-	int o0;
-	int o1;
+	uint8_t weighted;
+	uint8_t log_wd;
+	int16_t w0;
+	int16_t w1;
+	int8_t o0;
+	int8_t o1;
 };
 
 /*
@@ -91,5 +101,19 @@ void h264sw_weights_of(const struct h264sw_weights *weights, int ref_idx0, int r
  * may be p0.
  */
 void h264sw_weights_apply(const struct h264sw_weight_factors *factors, const uint8_t *p0, const uint8_t *p1, size_t p_stride, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
+
+/*
+ * As h264sw_weights_apply, with the table of sample operations dsp (the one
+ * above uses the C table): the table's average, single or bipred does the
+ * work for a destination that is no source, weights within 32 bits and a
+ * block of a size the table takes; every other call goes through the C
+ * code.  A NULL dsp writes nothing.
+ */
+void h264sw_weights_apply_with(const struct h264sw_dsp *dsp, const struct h264sw_weight_factors *factors, const uint8_t *p0, const uint8_t *p1, size_t p_stride, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
+
+/* The C entries average, single and bipred of the table (h264sw-dsp.h). */
+void h264sw_weight_average_c(const uint8_t *p0, const uint8_t *p1, size_t p_stride, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
+void h264sw_weight_single_c(const uint8_t *source, size_t source_stride, int weight, int offset, unsigned log_wd, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
+void h264sw_weight_bipred_c(const struct h264sw_weight_factors *factors, const uint8_t *p0, const uint8_t *p1, size_t p_stride, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 
 #endif

@@ -31,6 +31,7 @@
  */
 
 #include "userland/base/sed/sed.h"
+#include "userland/base/common/multibyte.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -749,6 +750,7 @@ substitute(
 	size_t match_start;
 	size_t match_end;
 	size_t previous_end;
+	size_t next;
 	unsigned long count;
 	int have_previous;
 	int replaced;
@@ -767,24 +769,30 @@ substitute(
 	have_previous = 0;
 	previous_end = 0;
 	while (start <= length) {
-		/* The next match; ^ matches only at the start of the space. */
-		flags = 0;
+		/*
+		 * The next match; ^ matches only at the start of the space.  The
+		 * whole space is given, so that the regex sees the character
+		 * before start.
+		 */
+		flags = REG_STARTEND;
 		if (start > 0)
-			flags = REG_NOTBOL;
-		matched = regex_match(state, s->regex, text + start, matches,
-				      flags);
+			flags |= REG_NOTBOL;
+		matches[0].rm_so = (regoff_t)start;
+		matches[0].rm_eo = (regoff_t)length;
+		matched = regex_match(state, s->regex, text, matches, flags);
 		if (!matched)
 			break;
-		match_start = start + (size_t)matches[0].rm_so;
-		match_end = start + (size_t)matches[0].rm_eo;
+		match_start = (size_t)matches[0].rm_so;
+		match_end = (size_t)matches[0].rm_eo;
 
 		/* An empty match right after the previous one is skipped. */
 		if (match_start == match_end && have_previous &&
 		    match_start == previous_end) {
 			if (match_start >= length)
 				break;
-			buffer_add(&out, text[match_start]);
-			start = match_start + 1U;
+			next = multibyte_next(text, length, match_start, NULL);
+			buffer_append(&out, text + match_start, next - match_start);
+			start = next;
 			continue;
 		}
 
@@ -792,8 +800,7 @@ substitute(
 		count++;
 		buffer_append(&out, text + start, match_start - start);
 		if (count == s->occurrence || (s->global && count > s->occurrence)) {
-			add_replacement(&out, s->replacement, text + start,
-					matches);
+			add_replacement(&out, s->replacement, text, matches);
 			replaced = 1;
 		} else {
 			buffer_append(&out, text + match_start,
@@ -807,9 +814,10 @@ substitute(
 		/* On past the match; past one character for an empty one. */
 		start = match_end;
 		if (match_start == match_end) {
+			next = multibyte_next(text, length, match_start, NULL);
 			if (match_start < length)
-				buffer_add(&out, text[match_start]);
-			start = match_start + 1U;
+				buffer_append(&out, text + match_start, next - match_start);
+			start = next;
 		}
 
 		/* Without g, the first replacement is the only one. */
@@ -1786,9 +1794,10 @@ buffer_append(
 	const char *data,
 	size_t length)
 {
-	/* Room, then the bytes. */
+	/* Room, then the bytes; an empty text may have no bytes to copy from. */
 	buffer_reserve(buffer, buffer->length + length);
-	memcpy(buffer->data + buffer->length, data, length);
+	if (length != 0)
+		memcpy(buffer->data + buffer->length, data, length);
 	buffer->length += length;
 	buffer->data[buffer->length] = '\0';
 }

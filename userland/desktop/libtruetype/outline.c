@@ -18,7 +18,8 @@
  * A composite glyph is built from other glyphs placed at offsets, which is
  * how accented letters are made.  It is flattened by the same walk as the
  * vector outlines (contour.c), which bounds the nesting so that a font
- * cannot ask this to recurse forever.
+ * cannot ask this to recurse forever.  A CFF face's glyphs (cff.c) come
+ * through the same walk, already as quadratic curves.
  */
 
 #include "internal.h"
@@ -207,6 +208,14 @@ truetype_outline_load(
 	int contours;
 	int error;
 
+	/* A CFF face's glyph is read as points in design units, then traced as a composite's are. */
+	if (face->cff != NULL) {
+		error = load_composite(face, glyph, outline, depth);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
 	/* Finds the glyph in glyf. */
 	error = truetype_glyph_range(face, glyph, &offset, &length);
 	if (error != 0)
@@ -290,7 +299,7 @@ truetype_outline_bounds(
  * a strength on each side, across (x_strength) and up and down
  * (y_strength), in pixels, then the whole is moved right and up by the
  * other half, so that the glyph still starts where it did and stands on
- * the baseline and only grows to the right and upward (BUG-205).
+ * the baseline and only grows to the right and upward.
  *
  * A vertex moves along the bisector of the normals of its two edges, as far
  * as keeps both edges the strength away (FreeType's FT_Outline_EmboldenXY):
@@ -519,6 +528,10 @@ load_simple(
 
 	/* The number of contours. */
 	contours = truetype_u16(glyf);
+
+	/* A glyph of no contours draws nothing, and has no end points to read. */
+	if (contours == 0U)
+		return 0;
 
 	/* Refuses a glyph with more contours than an outline holds. */
 	if (contours > TRUETYPE_CONTOURS_MAX)
@@ -836,8 +849,8 @@ trace_contour(
 }
 
 /*
- * Reads a composite glyph: other glyphs placed by offsets or by matching
- * points, each with its scale or matrix.
+ * Reads a composite glyph (other glyphs placed by offsets or by matching
+ * points, each with its scale or matrix), or a CFF face's glyph.
  *
  * The components are flattened in design units the way truetype_glyph_outline()
  * flattens them (contour.c), so that the two paths agree, and the result is

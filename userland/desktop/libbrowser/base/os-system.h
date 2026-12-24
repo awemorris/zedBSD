@@ -125,15 +125,36 @@ size_t wb_os_code_page_size(void);
  * charge.
  *
  * size:   bytes; a multiple of the page size, more than 0.
+ * anchor: an address the block is to be near, or NULL for anywhere.
+ * reach:  how far a call of the code reaches, 0 for anywhere: the whole block
+ *         is to lie within reach less WB_OS_CODE_NEAR_MARGIN of anchor.
  * memory: receives the block (page aligned), or NULL on failure.
  * Returns 0, EINVAL (memory NULL, size 0 or not a multiple of the page
  * size), ENOMEM (no address space), ENOTSUP (wb_os_code_supported is 0).
- * zedBSD: mmap PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_JIT.
+ *
+ * The addresses anchor + n * step and anchor - n * step (n from 1 to
+ * WB_OS_CODE_NEAR_TRIES, step the larger of size and reach / 16) are tried,
+ * without MAP_FIXED, which would break a mapping that is there; when none
+ * gives a block near enough, any address is taken.
+ * zedBSD: mmap PROT_NONE, MAP_ANON | MAP_PRIVATE.
  * Linux: mmap PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE.
  * Windows: VirtualAlloc MEM_RESERVE, PAGE_NOACCESS.
  * The block is committed with wb_os_commit and released with wb_os_release.
  */
-int wb_os_code_reserve(size_t size, void **memory);
+int wb_os_code_reserve(size_t size, const void *anchor, uint64_t reach, void **memory);
+
+/*
+ * Tells whether a block of code memory lies near enough to anchor for a call
+ * that reaches reach: every byte within reach less WB_OS_CODE_NEAR_MARGIN of
+ * anchor, rounded down to the granule the addresses are tried at, the test
+ * wb_os_code_reserve takes a block near anchor by.  0 also for no anchor and
+ * for a reach the margin takes.
+ */
+int wb_os_code_near(const void *block, size_t size, const void *anchor, uint64_t reach);
+
+/* How much less than a call's reach the block near an address lies, and the tries each side. */
+#define WB_OS_CODE_NEAR_MARGIN	(32U * 1024U * 1024U)
+#define WB_OS_CODE_NEAR_TRIES	7U
 
 /*
  * Makes [start, start + size) of a reserved block, committed and written,

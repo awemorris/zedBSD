@@ -29,9 +29,14 @@ enum grid_track_function {
 	GRID_TRACK_FLEX
 };
 
-/* What the size of the axis is bound by: a definite size, or the content's min-content or max-content size. */
+/*
+ * What the size of the axis is bound by: a definite size, nothing (an
+ * automatic height, whose free space is indefinite), or the content's
+ * min-content or max-content size while that size is being asked for.
+ */
 enum grid_track_constraint {
 	GRID_TRACK_DEFINITE,
+	GRID_TRACK_INDEFINITE,
 	GRID_TRACK_MIN_CONSTRAINT,
 	GRID_TRACK_MAX_CONSTRAINT
 };

@@ -79,6 +79,9 @@ static void signal_log_fault_context(const struct process *process, const struct
 static int signal_stop(int s);
 static int signal_ignored_default(int s);
 static int signal_ignored_disposition_locked(const struct process *process, int signo);
+static int signal_init_spared(const struct process *process, int signo, const struct signal_info *info, int sending);
+static int signal_interrupting_locked(const struct thread *thread);
+static int signal_interrupt_claim_locked(struct thread *thread, struct signal_info *completed);
 static void signal_timer_completion_add(struct signal_timer_completion *completions, unsigned *count, const struct signal_info *info);
 static void signal_timer_completions_run(struct process *process, const struct signal_timer_completion *completions, unsigned count);
 static void signal_timer_complete_one(struct process *process, const struct signal_info *info);
@@ -139,6 +142,9 @@ signal_pending_unblocked_locked(
 
 /*
  * Tests whether a thread has a deliverable signal.
+ *
+ * A thread that asks about itself and is told of one is noted as told
+ * (signal_interrupted).
  */
 int
 signal_pending_unblocked(
@@ -162,19 +168,28 @@ signal_pending_unblocked(
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
+	/*
+	 * A system call of this thread that ends with EINTR was then told of a
+	 * signal, and runs again if no signal is left for this thread.
+	 */
+	if (pending != 0 && thread == curthread)
+		curthread->signal_interrupted = 1;
+
 	/* Reports the check result. */
 	return pending;
 }
 
 /*
- * Consumes a pending default-action stop signal before a syscall returns.
+ * Consumes a pending default-action stop signal before a syscall returns, and
+ * takes for the thread the signal that interrupts the call.
  *
- * The process stops here.  The result tells the syscall layer whether
- * another effective signal was also pending, which forces an EINTR
- * return, or whether the syscall may be redispatched transparently.  A stop
- * signal that is dropped, for an orphaned process group or for a SIGCONT that
- * came after it was taken, is consumed without stopping, and the result is the
- * same as after a stop.
+ * The process stops here.  The result tells the syscall layer whether a signal
+ * is this thread's to take, which forces an EINTR return, or whether the
+ * syscall may be redispatched transparently.  A caught signal sent to the
+ * process moves to the thread, so that no other thread takes it; a default
+ * action stays with the process.  A stop signal that is dropped, for an
+ * orphaned process group or for a SIGCONT that came after it was taken, is
+ * consumed without stopping, and the result is the same as after a stop.
  */
 enum signal_stop_return_result
 signal_stop_before_return(
@@ -182,12 +197,12 @@ signal_stop_before_return(
 {
 	struct process *process;
 	struct signal_info ignored_info;
-	const struct signal_action *action;
+	struct signal_info claimed_info;
 	sigset_t pending;
 	unsigned long irq;
 	unsigned continue_sequence;
 	int interrupt_pending;
-	int candidate;
+	int claimed;
 	int signo;
 
 	/* Nothing has interrupted the caller yet. */
@@ -200,6 +215,7 @@ signal_stop_before_return(
 	if (process == NULL || process == &process0)
 		return 0;
 	kern_memset(&ignored_info, 0, sizeof(ignored_info));
+	kern_memset(&claimed_info, 0, sizeof(claimed_info));
 
 	/* Gathers the unblocked pending signals, always including the unmaskable. */
 	irq = spin_lock_irqsave(&process->lock);
@@ -221,23 +237,11 @@ signal_stop_before_return(
 	 * stop.  A caught signal already made the syscall return EINTR;
 	 * after SIGCONT it must reach user mode before a newly-ready I/O
 	 * condition can win a transparent redispatch.  Fatal defaults follow
-	 * the same ordering.
+	 * the same ordering.  The signal is not taken yet: while the process
+	 * is stopped, it stays where any thread may take it.
 	 */
-	for (candidate = 1; candidate < NSIG; candidate++) {
-		if ((pending & SIGNAL_BIT(candidate)) == 0)
-			continue;
-		action = &process->signal_actions[candidate];
-		if (action->handler == (uintptr_t)SIG_IGN ||
-		    (action->handler == (uintptr_t)SIG_DFL &&
-		    signal_ignored_default(candidate)))
-			continue;
-		if (signal_stop(candidate) &&
-		    (candidate == SIGSTOP ||
-		    action->handler == (uintptr_t)SIG_DFL))
-			continue;
+	if (signal_interrupting_locked(thread) != 0)
 		interrupt_pending = 1;
-		break;
-	}
 
 	/* Takes the first default-action stop signal from the thread or process. */
 	for (signo = 1; signo < NSIG; signo++) {
@@ -258,14 +262,29 @@ signal_stop_before_return(
 		break;
 	}
 
+	/*
+	 * Without a stop signal the call's answer is decided now, under the
+	 * same hold of the lock that saw the signals.
+	 */
+	if (signo == NSIG) {
+		claimed = signal_interrupt_claim_locked(thread, &claimed_info);
+
+		spin_unlock_irqrestore(&process->lock, irq);
+
+		signal_timer_complete_one(process, &claimed_info);
+
+		/* A signal that is this thread's ends the call. */
+		if (claimed != 0)
+			return SIGNAL_STOP_RETURN_INTERRUPT;
+
+		/* The call returns as it is. */
+		return SIGNAL_STOP_RETURN_NONE;
+	}
+
 	/* Notes the SIGCONTs sent so far: a later one ends the stop. */
 	continue_sequence = process->continue_sequence;
 
 	spin_unlock_irqrestore(&process->lock, irq);
-
-	/* Without a stop signal the syscall returns normally. */
-	if (signo == NSIG)
-		return SIGNAL_STOP_RETURN_NONE;
 
 	/* Completes a timer notification. */
 	signal_timer_complete_one(process, &ignored_info);
@@ -281,9 +300,30 @@ signal_stop_before_return(
 	if (signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
 		return SIGNAL_STOP_RETURN_INTERRUPT;
 
-	/* Reports whether another signal interrupts the syscall. */
-	if (interrupt_pending)
+	/*
+	 * A signal that came only during the stop is left to the redispatched
+	 * call, which finds it as it would any other.
+	 */
+	if (interrupt_pending == 0)
+		return SIGNAL_STOP_RETURN_REDISPATCH;
+
+	/*
+	 * Looks again for the signal: another thread may have taken it, or a
+	 * SIGCONT discarded it, while the process was stopped.
+	 */
+	irq = spin_lock_irqsave(&process->lock);
+
+	claimed = signal_interrupt_claim_locked(thread, &claimed_info);
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	signal_timer_complete_one(process, &claimed_info);
+
+	/* A signal that is this thread's ends the call. */
+	if (claimed != 0)
 		return SIGNAL_STOP_RETURN_INTERRUPT;
+
+	/* Succeeded: the stop was all that interrupted the call. */
 	return SIGNAL_STOP_RETURN_REDISPATCH;
 }
 
@@ -622,6 +662,7 @@ signal_send_process_info(
 	unsigned long irq;
 	unsigned completion_count;
 	int queued_notification;
+	int dropped;
 
 	completion_count = 0;
 
@@ -647,8 +688,11 @@ signal_send_process_info(
 		    &completion_count);
 	}
 
-	/* An ignored signal is dropped, but SIGCONT still continues. */
-	if (signal_ignored_disposition_locked(process, signo)) {
+	/* An ignored signal, or one init is spared, is dropped, but SIGCONT still continues. */
+	dropped = signal_ignored_disposition_locked(process, signo);
+	if (!dropped)
+		dropped = signal_init_spared(process, signo, info, 1);
+	if (dropped) {
 		spin_unlock_irqrestore(&process->lock, irq);
 		signal_timer_completions_run(process, completions, completion_count);
 		signal_timer_complete_one(process, info);
@@ -1077,6 +1121,7 @@ signal_deliver_on_user_return(
 	unsigned used_altstack;
 	int context_error;
 	int offer_stop;
+	int spared;
 
 	/* Kernel threads and threads without a process deliver nothing. */
 	thread = curthread;
@@ -1233,6 +1278,11 @@ retry:
 			/* SIGCONT may have made SIGHUP or another signal deliverable. */
 			goto retry;
 		}
+
+		/* Init outlives a signal it had blocked when it was sent. */
+		spared = signal_init_spared(process, signo, &selected_info, 0);
+		if (spared && signo != SIGKILL)
+			goto retry;
 
 		/*
 		 * A fault-derived signal means the program went wrong, so it
@@ -1438,6 +1488,7 @@ signal_send_thread_info(
 	struct process *process;
 	unsigned long irq;
 	unsigned completion_count;
+	int dropped;
 
 	/* No timer has completed yet. */
 	completion_count = 0;
@@ -1472,8 +1523,11 @@ signal_send_thread_info(
 		    &completion_count);
 	}
 
-	/* An ignored signal is dropped, but SIGCONT still continues. */
-	if (signal_ignored_disposition_locked(process, signo)) {
+	/* An ignored signal, or one init is spared, is dropped, but SIGCONT still continues. */
+	dropped = signal_ignored_disposition_locked(process, signo);
+	if (!dropped)
+		dropped = signal_init_spared(process, signo, info, 1);
+	if (dropped) {
 		spin_unlock_irqrestore(&process->lock, irq);
 		signal_timer_completions_run(process, completions, completion_count);
 		signal_timer_complete_one(process, info);
@@ -1704,6 +1758,10 @@ signal_timedwait(
 		if (signal_pending_unblocked_locked(thread)) {
 			thread->signal_waiting = 0;
 			thread->signal_wait_set = 0;
+
+			/* The call runs again if this signal goes elsewhere. */
+			thread->signal_interrupted = 1;
+
 			spin_unlock_irqrestore(&process->lock, irq);
 			return EINTR;
 		}
@@ -1783,6 +1841,144 @@ signal_ignored_disposition_locked(
 	if (action->handler == (uintptr_t)SIG_DFL && signal_ignored_default(signo))
 		return 1;
 	return 0;
+}
+
+/*
+ * Tests whether init (PID 1) is spared the default action of a signal, for
+ * nothing else adopts the orphans or shuts the system down.  A sender holds the
+ * lock, and a signal that init handles or that a thread blocks is kept: init may
+ * take it with sigwait().  A thread that takes the default action asks again.
+ */
+static int
+signal_init_spared(
+	const struct process *process,
+	int signo,
+	const struct signal_info *info,
+	int sending)
+{
+	const struct thread *thread;
+
+	/* Any other process, or an init that handles the signal, takes it. */
+	if (process->pid != 1 || info == NULL)
+		return 0;
+	if (sending && process->signal_actions[signo].handler != (uintptr_t)SIG_DFL)
+		return 0;
+
+	/* The kernel's own kill and stop, for a limit or a tracer, are meant. */
+	if (signo == SIGKILL || signo == SIGSTOP) {
+		if (info->code == SI_KERNEL)
+			return 0;
+		return 1;
+	}
+
+	/* A fault, which has a code of its own, would only be taken again. */
+	if (info->code > 0 && info->code != SI_KERNEL)
+		return 0;
+
+	/* Keeps a signal that is sent while a thread blocks it. */
+	for (thread = process->threads; sending && thread != NULL;
+	     thread = thread->proc_next) {
+		if ((thread->signal_mask & SIGNAL_BIT(signo)) != 0)
+			return 0;
+	}
+
+	/* Nothing but the default action could come of the signal. */
+	return 1;
+}
+
+/*
+ * Reports the number of the lowest signal that ends a system call of the
+ * thread with EINTR, or zero when there is none; the caller holds the process
+ * lock.
+ *
+ * Signals claimed by a sigtimedwait() of another thread, masked and ignored
+ * ones, and the default stops do not count; SIGKILL always does.
+ */
+static int
+signal_interrupting_locked(
+	const struct thread *thread)
+{
+	const struct process *process;
+	const struct signal_action *action;
+	sigset_t pending;
+	int signo;
+
+	/* Gathers the unblocked pending signals, always including the kill. */
+	process = thread->proc;
+	pending = (thread->signal_pending |
+	    (process->signal_pending & ~signal_wait_claims_locked(process))) &
+	    ~thread->signal_mask;
+	pending |= (thread->signal_pending | process->signal_pending) &
+	    SIGNAL_BIT(SIGKILL);
+
+	/* Finds the first one that neither ignores nor stops the process. */
+	for (signo = 1; signo < NSIG; signo++) {
+		if ((pending & SIGNAL_BIT(signo)) == 0)
+			continue;
+		action = &process->signal_actions[signo];
+		if (action->handler == (uintptr_t)SIG_IGN ||
+		    (action->handler == (uintptr_t)SIG_DFL &&
+		     signal_ignored_default(signo)))
+			continue;
+		if (signal_stop(signo) &&
+		    (signo == SIGSTOP ||
+		     action->handler == (uintptr_t)SIG_DFL))
+			continue;
+		return signo;
+	}
+
+	/* No signal interrupts the call. */
+	return 0;
+}
+
+/*
+ * Takes for the calling thread the signal that interrupts its system call,
+ * and reports whether there is one; the caller holds the process lock.
+ *
+ * A caught signal sent to the process moves to the thread, so that the thread
+ * whose call returns EINTR is the one that runs the handler.  A default action
+ * stays with the process, where it outlives an exec and ends the process from
+ * any thread; a thread that exec retires leaves every signal to the new image.
+ * The caller zeroes completed, and after letting go of the lock completes the
+ * timer notification it then holds, if a signal moved.
+ */
+static int
+signal_interrupt_claim_locked(
+	struct thread *thread,
+	struct signal_info *completed)
+{
+	struct process *process;
+	int signo;
+
+	/* Finds the signal that interrupts the call; without one there is nothing to take. */
+	signo = signal_interrupting_locked(thread);
+	if (signo == 0)
+		return 0;
+
+	/* A default action is taken where the signal is. */
+	process = thread->proc;
+	if (process->signal_actions[signo].handler == (uintptr_t)SIG_DFL)
+		return 1;
+
+	/* A retiring thread takes no signal with it. */
+	if (thread->terminate_requested)
+		return 1;
+
+	/* The thread has one already, and one record holds it. */
+	if ((thread->signal_pending & SIGNAL_BIT(signo)) != 0)
+		return 1;
+
+	/*
+	 * Moves the signal and its information to the thread.  The timer
+	 * notification is completed here, so the thread's record names none.
+	 */
+	signal_take_process_locked(process, signo, completed);
+	thread->signal_info[signo] = *completed;
+	thread->signal_info[signo].timer_generation = 0;
+	thread->signal_pending |= SIGNAL_BIT(signo);
+
+	/* Succeeded: the signal is this thread's. */
+	return 1;
 }
 
 /* Remembers a discarded timer notification once for completion. */
@@ -2080,7 +2276,7 @@ signal_kill_all_selects(
  * program it was and its user stack: the stack pointer, the first
  * argument register, and the words at the stack pointer (where the
  * functions called on the way saved their return addresses), as far as
- * they can be read.
+ * they can be read.  Of init (process 1) only the registers are written.
  */
 static void
 signal_log_fault_context(
@@ -2101,6 +2297,13 @@ signal_log_fault_context(
 	kern_logf("kern: pid %ld tid %ld (%s) pc %p sp %p a0 %p\n",
 		  (long)process->pid, (long)thread->tid, process->command,
 		  (void *)pc, (void *)sp, (void *)argument);
+
+	/*
+	 * init's stack is not read: its end is the end of the system and must
+	 * not wait, as the copy may, for good, on a disk that is gone.
+	 */
+	if (process->pid == 1)
+		return;
 
 	/* The words at the stack pointer, when they can be read. */
 	kern_memset(words, 0, sizeof(words));

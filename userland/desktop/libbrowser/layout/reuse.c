@@ -21,6 +21,10 @@
  * again it keeps what it has, and the final pass, which makes the positions
  * absolute, moves its content to where the block is now.
  *
+ * A tree with scrolled or stuck content is taken from as well: what a scroll
+ * or a sticky box moves, its content box (abs) moves with it, so the content
+ * is put again by the difference and the old moves drop out.
+ *
  * Only blocks whose whole content is plain flow are shared: blocks, inline
  * boxes, text, line breaks, images, floats and inline blocks, none of them
  * positioned, transformed, scrolled, in columns or with a first line of its
@@ -53,11 +57,11 @@
 #include <string.h>
 
 /*
- * How many trees the arena of a tree may hold besides its own, how many bytes it may hold beyond twice what the
- * last tree built whole took (what dead boxes keep), and how many bytes in all, before the next tree is built whole.
+ * How many trees the arena of a tree may hold besides its own, and how many bytes in all, before the next tree is built
+ * whole.  It also is when the arena holds more than twice what the last tree built whole took (what dead boxes keep) and
+ * the caller's slack besides (layout_build_reusing).
  */
 #define REUSE_AGE_MAX		512U
-#define REUSE_BYTES_SLACK	((size_t)32 << 20)
 #define REUSE_BYTES_MAX		((size_t)1 << 30)
 
 /*
@@ -91,6 +95,7 @@ static int reuse_sealed_local(const struct layout_box *box);
 static int reuse_sealed_below(const struct layout_box *box, int depth, int placed_later, int *escape, int *oof);
 static int reuse_whole(const struct layout_box *box);
 static void reuse_auto_take(struct layout_tree *tree, struct layout_tree *previous);
+static void reuse_mask_take(struct layout_tree *tree, struct layout_tree *previous);
 static size_t reuse_slot(const struct reuse_entry *table, size_t capacity, const struct dom_node *node);
 static struct reuse_entry *reuse_find(const struct layout_reuse *reuse, const struct dom_node *node);
 static unsigned reuse_inputs(const struct layout_tree *tree, const struct layout_box *box, int own_context, int recording);
@@ -102,13 +107,15 @@ static size_t reuse_hash(const void *pointer);
 
 /*
  * Starts the search of the previous tree: its root's box is known.  Without
- * memory, or when the previous tree holds too much, the tree is built whole
- * (the tree has no index).
+ * memory, or when the previous tree holds too much (slack: how many bytes it
+ * may hold beyond twice what the last tree built whole took), the tree is
+ * built whole (the tree has no index).
  */
 int
 layout_reuse_open(
 	struct layout_tree *tree,
-	const struct layout_tree *previous)
+	const struct layout_tree *previous,
+	size_t slack)
 {
 	struct layout_reuse *reuse;
 	size_t bytes;
@@ -121,14 +128,10 @@ layout_reuse_open(
 	if (previous->reuse_age >= REUSE_AGE_MAX || bytes > REUSE_BYTES_MAX)
 		return 0;
 
-	/* The final positions of a tree with scrolled content have the scrolls in them, which the final pass of a tree that takes boxes from it would add again. */
-	if (previous->scrolled)
-		return 0;
-
 	/* A subtree taken does not pass through the counters and quotes of the walk, which would then number what follows wrongly. */
 	if (previous->ordered_content)
 		return 0;
-	if (previous->reuse_age != 0 && bytes > previous->reuse_base * 2U + REUSE_BYTES_SLACK)
+	if (previous->reuse_age != 0 && bytes > previous->reuse_base * 2U + slack)
 		return 0;
 
 	/* The index, with the root's box in it. */
@@ -180,6 +183,7 @@ layout_reuse_adopt(
 	if (tree->reuse_boxes == 0)
 		return 0;
 	reuse_auto_take(tree, previous);
+	reuse_mask_take(tree, previous);
 	tree->reuse_base = previous->reuse_age == 0 ? wb_arena_bytes(&previous->arena) : previous->reuse_base;
 	wb_arena_adopt(&tree->arena, &previous->arena);
 	tree->reuse_age = previous->reuse_age + 1U;
@@ -225,6 +229,44 @@ reuse_auto_take(
 	/* The entries of the previous tree are the new one's, or of boxes that are in no tree. */
 	previous->auto_first = NULL;
 	previous->auto_last = NULL;
+}
+
+/*
+ * Moves the boxes listed for their masks that came with the boxes taken from the previous tree into the list of the new
+ * one, as reuse_auto_take moves those of content-visibility auto.
+ */
+static void
+reuse_mask_take(
+	struct layout_tree *tree,
+	struct layout_tree *previous)
+{
+	const struct layout_box *above;
+	struct layout_mask_box *listed;
+	struct layout_mask_box *next;
+
+	/* Each box the previous tree listed. */
+	for (listed = previous->mask_first; listed != NULL; listed = next) {
+		next = listed->next;
+
+		/* Looks for a box of this tree above it. */
+		above = listed->box->parent;
+		while (above != NULL && above->born != tree->serial)
+			above = above->parent;
+		if (above == NULL)
+			continue;
+
+		/* Lists it after the ones the tree has. */
+		listed->next = NULL;
+		if (tree->mask_last != NULL)
+			tree->mask_last->next = listed;
+		else
+			tree->mask_first = listed;
+		tree->mask_last = listed;
+	}
+
+	/* The entries of the previous tree are the new one's, or of boxes that are in no tree. */
+	previous->mask_first = NULL;
+	previous->mask_last = NULL;
 }
 
 /*

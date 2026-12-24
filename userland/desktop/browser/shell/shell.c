@@ -461,6 +461,7 @@ shell_window_create(
 	struct shell_state *tail;
 	char url_room[SHELL_LOG_URL_ROOM];
 	const char *start_said;
+	unsigned keys_offered;
 	int status;
 	int error;
 
@@ -511,8 +512,11 @@ shell_window_create(
 	callbacks.context = state;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
-	if ((kl_security_key_capabilities() & KL_SECURITY_KEY_USB) != 0U)
+	keys_offered = kl_security_key_capabilities(program->app);
+	if ((keys_offered & KL_SECURITY_KEY_AVAILABLE) != 0U)
 		callbacks.authenticate = shell_authenticate;
+
+	/* The view as the options describe it. */
 	memset(&view_options, 0, sizeof(view_options));
 	view_options.version = BROWSER_API_VERSION;
 	view_options.fonts = options->fonts;
@@ -2768,7 +2772,7 @@ shell_field(
 	shell_show_state(state);
 }
 
-/* The view's callback: a page asks for a security key; the request is carried out by libkeiland and answered in the main loop. */
+/* The view's callback: a page asks for a security key; the system carries the request out over the window, and the main loop answers. */
 static void
 shell_authenticate(
 	void *context,
@@ -2779,7 +2783,7 @@ shell_authenticate(
 
 	/* The request, or the end of one. */
 	state = context;
-	shell_keys_start(&state->keys, view, request);
+	shell_keys_start(&state->keys, state->window.kui, view, request);
 }
 
 /* Reports a string the view published, or "" before it published one. */
@@ -2813,6 +2817,8 @@ shell_touch_round(
 	uint32_t gesture;
 	double dx;
 	double dy;
+	double vx;
+	double vy;
 	const struct shell_touch_event *input;
 	double largest_x;
 	double largest_y;
@@ -2854,9 +2860,12 @@ shell_touch_round(
 
 	/* Which scroller the gesture moves, when the view has answered. */
 	gesture = shell_touch_asking(&state->touch);
-	if (gesture != 0U && browser_view_scroll_target(state->view, gesture, &target))
+	if (gesture != 0U && browser_view_scroll_target(state->view, gesture, &target)) {
 		shell_touch_target(&state->touch, gesture, target.kind, target.x, target.y, target.low_x,
 		    target.high_x, target.low_y, target.high_y, target.width, target.height);
+		if (target.snaps)
+			shell_touch_snaps(&state->touch, gesture);
+	}
 
 	/* How far the scroller of a glide goes, which the view may only have found on the way. */
 	gesture = shell_touch_gliding(&state->touch);
@@ -2899,8 +2908,12 @@ shell_touch_round(
 	if (shell_touch_inner(&state->touch, &gesture, &dx, &dy))
 		(void)browser_view_scroll_by(state->view, gesture, (float)dx, (float)dy);
 	gesture = shell_touch_ended(&state->touch);
-	if (gesture != 0U)
-		(void)browser_view_scroll_end(state->view, gesture);
+	if (gesture != 0U) {
+		if (shell_touch_released(&state->touch, gesture, &vx, &vy))
+			(void)browser_view_scroll_release(state->view, gesture, (float)vx, (float)vy);
+		else
+			(void)browser_view_scroll_end(state->view, gesture);
+	}
 	if (shell_touch_question(&state->touch, &question)) {
 		if (question.pad) {
 			question.x = (float)state->window.pointer_x;

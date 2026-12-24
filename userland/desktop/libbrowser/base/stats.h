@@ -59,6 +59,13 @@ enum wb_memory {
  * to js.jit.baseline.ns ones are the machine code's: the entries into it, the instructions it left to the interpreter's
  * step, the units compiled, those never taken and those put off, their bytecode words and machine code's bytes, the loops
  * told to go on in it, the frames that found it not yet sealed or entered at no instruction, and the compiles' time.
+ * The js.jit.region.*, js.jit.call.* and js.jit.relay.* ones are the reservations of code memory and the calls and
+ * relays put in it, by their form.
+ * The js.jit.ir.* ones are the intermediate code's (BROWSER_JIT_IR_ONLY only): the units given a flow and the graphs of
+ * their entries, the units the optimizing compiler does not take, no memory and what the checks found wrong, the
+ * graphs' nodes, phis and state entries, the values alive across a collection, the edges no walk went along (in all, the
+ * graphs with one, and the most of one graph), the dead registers written over and the loop heads reached with no set of
+ * theirs or in another frame, and the time.
  */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,
@@ -150,6 +157,12 @@ enum wb_stat {
 	WB_STAT_GPU_BACKDROP_COUNT,
 	WB_STAT_GPU_BACKDROP_HITS_COUNT,
 	WB_STAT_GPU_REPLAY_COUNT,
+	WB_STAT_GPU_CANVAS_PASSES_COUNT,
+	WB_STAT_GPU_CANVAS_REDRAWS_COUNT,
+	WB_STAT_GPU_CANVAS_QUADS_COUNT,
+	WB_STAT_GPU_CANVAS_UPLOAD_BYTES,
+	WB_STAT_GPU_CANVAS_REFUSED_COUNT,
+	WB_STAT_GPU_CANVASES_COUNT,
 	WB_STAT_PAINT_GRADIENT_PIXELS,
 	WB_STAT_SVG_RASTER_PIXELS,
 	WB_STAT_SVG_RECORD_COUNT,
@@ -229,6 +242,27 @@ enum wb_stat {
 	WB_STAT_JS_JIT_UNSEALED_COUNT,
 	WB_STAT_JS_JIT_BAD_ENTRY_COUNT,
 	WB_STAT_JS_JIT_BASELINE_NS,
+	WB_STAT_JS_JIT_REGION_NEAR_COUNT,
+	WB_STAT_JS_JIT_REGION_FAR_COUNT,
+	WB_STAT_JS_JIT_CALL_NEAR_COUNT,
+	WB_STAT_JS_JIT_CALL_FAR_COUNT,
+	WB_STAT_JS_JIT_RELAY_NEAR_COUNT,
+	WB_STAT_JS_JIT_RELAY_FAR_COUNT,
+	WB_STAT_JS_JIT_IR_UNIT_COUNT,
+	WB_STAT_JS_JIT_IR_GRAPH_COUNT,
+	WB_STAT_JS_JIT_IR_REFUSED_COUNT,
+	WB_STAT_JS_JIT_IR_FAIL_COUNT,
+	WB_STAT_JS_JIT_IR_VIOLATION_COUNT,
+	WB_STAT_JS_JIT_IR_NODE_COUNT,
+	WB_STAT_JS_JIT_IR_PHI_COUNT,
+	WB_STAT_JS_JIT_IR_ENTRY_COUNT,
+	WB_STAT_JS_JIT_IR_SPAN_COUNT,
+	WB_STAT_JS_JIT_IR_UNWALKED_COUNT,
+	WB_STAT_JS_JIT_IR_UNWALKED_GRAPH_COUNT,
+	WB_STAT_JS_JIT_IR_UNWALKED_MAX,
+	WB_STAT_JS_JIT_IR_POISON_COUNT,
+	WB_STAT_JS_JIT_IR_POISON_MISS_COUNT,
+	WB_STAT_JS_JIT_IR_NS,
 	WB_STAT_LAYOUT_BUILD_US,
 	WB_STAT_LAYOUT_PASS1_US,
 	WB_STAT_LAYOUT_ABSOLUTE_US,
@@ -306,6 +340,13 @@ enum wb_stat {
 	WB_STAT_PAINT_REFRAME_FREE_US,
 	WB_STAT_PAINT_REFRAME_BYTES,
 	WB_STAT_PAINT_REFRAME_WHOLE_COUNT,
+	/* The style engines made for the documents of frames (not the ones a verification makes). */
+	WB_STAT_STYLE_FRAME_ENGINES_COUNT,
+	/* The canvases' records of drawing: those started, those drawn into pixels again, the quads recorded and the bytes the records hold now. */
+	WB_STAT_CANVAS_RECORDS_COUNT,
+	WB_STAT_CANVAS_SETTLES_COUNT,
+	WB_STAT_CANVAS_QUADS_COUNT,
+	WB_STAT_CANVAS_RECORD_BYTES,
 	WB_STAT_COUNT
 };
 

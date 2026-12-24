@@ -15,6 +15,7 @@
  */
 
 #include "userland/base/awk/awk.h"
+#include "userland/base/common/multibyte.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -44,6 +45,8 @@ struct cached_regex {
 static struct cached_regex regex_cache[REGEX_CACHE_SIZE];
 static size_t regex_cache_next;
 
+static char *regex_pattern(const char *text, size_t length);
+static size_t regex_bracket_end(const char *text, size_t length, size_t open);
 static void string_argument(struct node *argument, struct value *value);
 static double number_argument(struct node *argument);
 static void builtin_length(struct node *call, struct value *value);
@@ -288,7 +291,7 @@ regex_compile(
 	}
 
 	/* The ERE; an empty one matches everywhere. */
-	pattern = awk_copy(text, length);
+	pattern = regex_pattern(text, length);
 	if (length == 0) {
 		free(pattern);
 		pattern = awk_copy("()", 2);
@@ -308,6 +311,96 @@ regex_compile(
 
 	/* Succeeded. */
 	return regex;
+}
+
+/*
+ * Copies an ERE of awk as regcomp takes it: gawk's \y, the edge of a word, is
+ * \b there (which awk reads as a backspace).  Bracket expressions stay as
+ * they are.
+ */
+static char *
+regex_pattern(
+	const char *text,
+	size_t length)
+{
+	char *pattern;
+	size_t index;
+
+	/* The copy, whose length the change does not alter. */
+	pattern = awk_copy(text, length);
+
+	/* Turns each \y outside brackets into \b. */
+	for (index = 0; index < length; index++) {
+		/* A bracket expression is passed over whole. */
+		if (text[index] == '[') {
+			index = regex_bracket_end(text, length, index);
+			continue;
+		}
+
+		/* Only a backslash with a character after it begins an escape. */
+		if (text[index] != '\\' || index + 1U >= length)
+			continue;
+
+		/* The escaped character goes with the backslash, and y becomes b. */
+		index++;
+		if (text[index] == 'y')
+			pattern[index] = 'b';
+	}
+
+	/* Succeeded. */
+	return pattern;
+}
+
+/*
+ * Returns where the bracket expression that opens at open is closed by its ],
+ * or length when the pattern ends first.  A ] first in it, or right after its
+ * ^, is a character, and a class, a collating symbol or an equivalence class
+ * ends at its own mark.
+ */
+static size_t
+regex_bracket_end(
+	const char *text,
+	size_t length,
+	size_t open)
+{
+	size_t index;
+	size_t first;
+	char mark;
+
+	/* Where a ] is still a character of the list. */
+	first = open + 1U;
+	if (first < length && text[first] == '^')
+		first++;
+
+	/* Looks for the closing ], passing over the inner brackets. */
+	mark = '\0';
+	for (index = open + 1U; index < length; index++) {
+		/* Inside [: [. or [=, only the same mark before a ] ends it. */
+		if (mark != '\0') {
+			if (text[index] == mark && index + 1U < length && text[index + 1U] == ']') {
+				mark = '\0';
+				index++;
+			}
+			continue;
+		}
+
+		/* The [ of a class, a collating symbol or an equivalence class. */
+		if (text[index] == '[' && index + 1U < length &&
+		    (text[index + 1U] == ':' ||
+		     text[index + 1U] == '.' ||
+		     text[index + 1U] == '=')) {
+			index++;
+			mark = text[index];
+			continue;
+		}
+
+		/* The end of the brackets. */
+		if (text[index] == ']' && index != first)
+			return index;
+	}
+
+	/* The pattern ends inside the brackets, which regcomp refuses. */
+	return length;
 }
 
 /*
@@ -354,17 +447,22 @@ regex_search(
 	if (from > length)
 		return 0;
 
-	/* The match, not at the beginning of a line past the start. */
-	flags = 0;
+	/*
+	 * The match, not at the beginning of a line past the start.  The whole
+	 * string is given, so that the regex sees the character before from.
+	 */
+	flags = REG_STARTEND;
 	if (from > 0)
-		flags = REG_NOTBOL;
-	error = regexec(regex, text + from, 1, match, flags);
+		flags |= REG_NOTBOL;
+	match[0].rm_so = (regoff_t)from;
+	match[0].rm_eo = (regoff_t)length;
+	error = regexec(regex, text, 1, match, flags);
 	if (error != 0)
 		return 0;
 
 	/* Succeeded: where it is in the whole string. */
-	*match_start = from + (size_t)match[0].rm_so;
-	*match_end = from + (size_t)match[0].rm_eo;
+	*match_start = (size_t)match[0].rm_so;
+	*match_end = (size_t)match[0].rm_eo;
 	return 1;
 }
 
@@ -581,6 +679,7 @@ builtin_substitute(
 	size_t position;
 	size_t match_start;
 	size_t match_end;
+	size_t next;
 	size_t count;
 	size_t last_end;
 	int have_last;
@@ -633,9 +732,10 @@ builtin_substitute(
 		/* An empty match just after a match is passed over. */
 		if (match_start == match_end && have_last && match_start == last_end) {
 			buffer_append(&buffer, target.text + position, match_start - position);
+			next = multibyte_next(target.text, target.length, match_start, NULL);
 			if (match_start < target.length)
-				buffer_append_byte(&buffer, target.text[match_start]);
-			position = match_start + 1U;
+				buffer_append(&buffer, target.text + match_start, next - match_start);
+			position = next;
 			continue;
 		}
 
@@ -648,9 +748,10 @@ builtin_substitute(
 
 		/* After an empty match, the character it stood before. */
 		if (match_end == match_start) {
+			next = multibyte_next(target.text, target.length, match_start, NULL);
 			if (match_start < target.length)
-				buffer_append_byte(&buffer, target.text[match_start]);
-			position = match_start + 1U;
+				buffer_append(&buffer, target.text + match_start, next - match_start);
+			position = next;
 		} else {
 			position = match_end;
 		}

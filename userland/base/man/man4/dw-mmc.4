@@ -44,8 +44,8 @@ The data of a run is moved with preemption off, because a FIFO that is left
 full stops the card clock in the middle of a block and the data then fails its
 CRC.
 .PP
-The card is brought up once, when the kernel attaches the controller during the
-boot.
+The card is brought up when the kernel attaches the controller during the
+boot, and again when a card is put into the watched slot later (see below).
 The driver resets the card and asks for its interface condition and operating
 conditions at 400 kHz, reads its identity and size (CID and CSD), selects it,
 runs the clock at the default speed (25 MHz, or the nearest lower rate that the
@@ -84,8 +84,26 @@ each block with its own tries.
 A block that fails every try is tried at half the card clock, repeatedly, until
 it moves or the clock would fall below 5 MHz.
 A card that cannot be brought back to the transfer state in three attempts is
-taken as gone: the driver marks it failed, and every later request fails with
-.BR EIO .
+taken as gone: the disk is closed, every later request fails with
+.BR ENXIO ,
+and a mount of the disk can only be released by force.
+.PP
+When the slot had a card at the boot, the kernel watches it once the root file
+system is mounted.
+When the card detect pin read that card as in, the pin is read every second,
+and a reading of no card asks the card at once; otherwise the card is asked
+every five seconds.
+The pin alone never takes the disk away.
+Unless a read or a write went through in the last five seconds, the card is
+asked for its status up to three times, and a card that does not answer is
+brought back to the transfer state as above; a card that does not come back is
+taken as gone.
+Once nothing holds the disk any more, such as after its mounts are released,
+the disk is destroyed, and a card found in the slot is published as a new disk,
+whose partition table is read.
+A card taken out and put back is such a new disk.
+A slot that had no card at the boot is not watched, so a card put into it
+afterwards is not used until the next boot.
 .PP
 When a read at a clock above the default speed fails with a data CRC, a
 missing start bit or a missing end bit, the driver first reads the failed run
@@ -148,6 +166,16 @@ The recovery steps described above.
 .B dw-mmc: the card did not come back %s (%d, status %x); it is taken as gone
 The card could not be brought back to the transfer state; every later request
 fails.
+.TP
+.B mmc-slot: mmcblk0: the card is gone
+.TP
+.B mmc-slot: a card is in, published as %s
+A card was taken out of the slot, or put into it.
+.TP
+.B vf2-mmc: the slot is not watched (%d)
+.TP
+.B mmc-slot: the slots are not watched (%d)
+The disk works, but a card taken out is not noticed until a transfer fails.
 .SH SEE ALSO
 .BR disk (4),
 .BR ramdisk (4),

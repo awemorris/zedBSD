@@ -2,23 +2,48 @@
 .SH NAME
 ed \- line\-oriented text editor
 .SH SYNOPSIS
-\fBed\fR [\fB\-s\fR] [\fB\-p\fR \fIstring\fR] [\fIfile\fR]
+\fBed\fR [\fB\-s\fR | \fB\-\fR] [\fB\-p\fR \fIstring\fR] [\fIfile\fR]
 .SH DESCRIPTION
 Edit a file with line\-oriented commands read from standard input. If \fIfile\fR is given, it is read into the buffer first. The commands implemented are: \fBa\fR append, \fBi\fR insert, \fBc\fR change, \fBd\fR delete, \fBp\fR print, \fBn\fR print with line numbers, \fB=\fR print the line number, \fBs\fR substitute, \fBg\fR and \fBv\fR run commands on the lines that match or do not match a regular expression, \fBu\fR undo, \fBr\fR read a file into the buffer, \fBw\fR write the buffer to a file, \fBf\fR show or set the default file name, \fBH\fR turn the writing of error messages on or off, \fBh\fR is accepted, and \fBq\fR and \fBQ\fR quit (\fBQ\fR without checking for unwritten changes).
+.PP
+When a file has been read, at the start or by \fBr\fR, and when \fBw\fR has written one, the number of bytes is written to standard output on a line of its own.
+It counts bytes, not characters, and includes the newlines.
+If the last line of a file that is read has no newline, the count is that of the file, without the newline that \fBw\fR will add.
+Nothing is counted for a read or a write that fails.
+.PP
+\fBw\fR writes into the file itself: an existing file is truncated and keeps its owner, mode and links, and a new one gets the mode that the \fBumask\fR allows.
+A file that cannot be opened for writing is not changed.
+If the writing fails after that, for example because the disk is full, the file may be left short; the buffer is kept, and can be written again or to another file.
+A buffer whose writing fails part way counts as unsaved, so \fBq\fR refuses to quit.
+While a regular file is written, \fBSIGINT\fR, \fBSIGHUP\fR and \fBSIGTERM\fR wait until it is whole, and then end the editor.
+A write that passes the limit of the file size fails as one on a full disk does.
+A name that stands for a descriptor that is open already, such as \fB/dev/stdout\fR, is written at the position of that descriptor, or at the end when it appends, and what the file holds before is kept.
+There is no \fBwq\fR command; type \fBw\fR and \fBq\fR on separate lines.
+.PP
+A shell command, \fB!\fIcommand\fR, in the place of the file of \fBr\fR and \fBw\fR is not supported and is refused; a file whose name begins with \fB!\fR can be named as \fB./!\fIname\fR.
 .SH OPTIONS
 .TP
 \fB\-p\fR \fIstring\fR
 Use \fIstring\fR as the prompt.
 .TP
 \fB\-s\fR
-Accepted; it changes nothing.
+Do not write the byte counts. The operand \fB\-\fR, before \fIfile\fR, means the same.
+.SH ENVIRONMENT
+.TP
+.BR LANG ", " LC_ALL ", " LC_CTYPE
+The locale, which decides what a character is; in the C locale it is one
+byte.
+A byte that begins no character matches nothing in a regular expression, and
+is kept.
+A regular expression with such a byte is invalid; to match bytes, set
+\fBLC_ALL\fR to \fBC\fR.
 .SH EXIT STATUS
 .TP
 0
 Success.
 .TP
 1
-The initial file could not be read.
+The initial file could not be read, or a command failed, which writes \fB?\fR.
 .TP
 2
 The usage was invalid.
@@ -26,7 +51,7 @@ The usage was invalid.
 Make an edit by a script:
 .RS
 .EX
-printf '1s/old/new/\enw\enq\en' | ed file.txt
+printf '1s/old/new/\enw\enq\en' | ed \-s file.txt
 .EE
 .RE
 .SH SEE ALSO

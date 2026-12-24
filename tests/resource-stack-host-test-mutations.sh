@@ -69,5 +69,10 @@ mutate M6 c 's/error = vmspace_set_stack_limit\(process->vmspace, requested->cur
 # M7: a new address space ignores a failed stack charge.
 mutate M7 c 's/error = vmspace_set_stack_limit\(vm, stack\.current\);/(void)vmspace_set_stack_limit(vm, stack.current);/'
 
+# R1: a changed locked-memory limit is not pushed to the address space.
+mutate R1 c 's/error = vmspace_set_lock_limit\(process->vmspace, requested->current\);/error = 0;/'
+# R2: a new address space is not given the locked-memory limit.
+mutate R2 c 's/error = vmspace_set_lock_limit\(vm, memlock\.current\);/error = 0;/'
+
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

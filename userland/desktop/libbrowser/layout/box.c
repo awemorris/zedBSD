@@ -84,11 +84,14 @@ static int box_build_element(struct layout_tree *tree, struct css_engine *css, s
 static int box_build_contents(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent, int depth);
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
+static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
+static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
 static int box_build_child(struct layout_tree *tree, struct css_engine *css, struct dom_node *child, const struct css_style *style, struct layout_box *box, int depth);
 static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style, int writable);
+static int box_find_mask(struct layout_tree *tree, struct layout_box *box);
 static void box_append(struct layout_box *parent, struct layout_box *child);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
@@ -151,8 +154,9 @@ static struct layout_box *box_unskip_stub(struct layout_tree *tree, const struct
 static int box_unskip_apart(const struct layout_box *box, int depth);
 static int box_unskip_above(struct css_engine *css, struct dom_element *element, struct css_style **out, int *depth);
 static int box_unskip_within(struct layout_tree *tree, struct css_engine *css, const struct layout_box *holder, int *made);
-static void box_tree_open(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
-static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
+static void box_document_measure(struct layout_tree *tree);
+static void box_tree_open(struct layout_tree *tree, const struct layout_tree *previous, size_t slack, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
+static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, size_t slack, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
 static uint64_t box_serial;
@@ -165,12 +169,14 @@ static void box_late_abort_read(void *argument);
 
 /*
  * Starts an empty tree for a viewport of width by height pixels, for the boxes of a document (box_build_tree takes the
- * boxes of previous where nothing changed; unskip makes the content of the boxes with content-visibility hidden too).
+ * boxes of previous where nothing changed, within slack; unskip makes the content of the boxes with content-visibility
+ * hidden too).
  */
 static void
 box_tree_open(
 	struct layout_tree *tree,
 	const struct layout_tree *previous,
+	size_t slack,
 	int cached,
 	struct css_engine *css,
 	struct text_system *text,
@@ -195,6 +201,8 @@ box_tree_open(
 	tree->image_lookup = image_lookup;
 	tree->url_lookup = url_lookup;
 	tree->image_context = image_context;
+	tree->document = document;
+	tree->css = css;
 	tree->transition = transition;
 	tree->viewport_width = (layout_unit)width * LAYOUT_UNIT;
 	tree->viewport_height = (layout_unit)height * LAYOUT_UNIT;
@@ -208,8 +216,34 @@ box_tree_open(
 	tree->trace = layout_trace_enabled();
 	tree->construct_profile = layout_profile_on();
 	if (previous != NULL && !css_engine_orders_content(css))
-		(void)layout_reuse_open(tree, previous);
+		(void)layout_reuse_open(tree, previous, slack);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
+}
+
+/*
+ * Makes the document as tall as what can be scrolled to when a box left out of its height, for lying before the side
+ * scrolled from, reaches further down: what is inside it, or its transform, may still be in view.
+ */
+static void
+box_document_measure(
+	struct layout_tree *tree)
+{
+	const struct layout_box *root;
+	struct layout_scroll_extent extent;
+	layout_unit bottom;
+
+	/* Nothing left out reaches past the document. */
+	if (tree->before_start_bottom <= tree->document_height)
+		return;
+
+	/* What the root scrolls over, which cuts and maps each box as it is painted, from the root's padding box down. */
+	root = tree->root;
+	layout_scroll_measure(root, 0, 0, &extent);
+	bottom = root->y + root->border[CSS_TOP] + extent.height;
+
+	/* A document scrolled from its bottom takes its height from the measure alone. */
+	if (!extent.flip_y && bottom > tree->document_height)
+		tree->document_height = bottom;
 }
 
 /*
@@ -221,6 +255,7 @@ static int
 box_build_tree(
 	struct layout_tree *tree,
 	const struct layout_tree *previous,
+	size_t slack,
 	int cached,
 	struct css_engine *css,
 	struct text_system *text,
@@ -250,7 +285,7 @@ box_build_tree(
 	/* Starts an empty tree for the viewport. */
 	begun = layout_profile_now();
 	layout_profile_build_begin();
-	box_tree_open(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, unskip);
+	box_tree_open(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, unskip);
 
 	/* The styles may be computed ahead of the walk that builds the boxes; without memory for it the walk computes them itself. */
 	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, unskip, &tree->ahead);
@@ -374,6 +409,9 @@ box_build_tree(
 	if (error != 0)
 		return error;
 
+	/* A box left out of the document's height may still hold or paint something in view. */
+	box_document_measure(tree);
+
 	/* How the time went by stage, and how much memory the tree took. */
 	finished = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_BUILD_US, built - begun);
@@ -412,7 +450,8 @@ layout_build_reusing(
 	int height,
 	layout_unit scroll_x,
 	layout_unit scroll_y,
-	const struct layout_transition *transition)
+	const struct layout_transition *transition,
+	size_t slack)
 {
 	int error;
 
@@ -421,12 +460,14 @@ layout_build_reusing(
 		previous->stack_kept = 0;
 
 	/* The tree, then the index of the previous one goes. */
-	error = box_build_tree(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0);
+	error = box_build_tree(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0);
 	layout_reuse_close(tree);
 
-	/* The boxes taken are the tree's own now. */
-	if (error == 0 && previous != NULL)
-		(void)layout_reuse_adopt(tree, previous);
+	/* The boxes taken are the tree's own now, and so is their memory: what was counted for the previous tree goes. */
+	if (error == 0 && previous != NULL && layout_reuse_adopt(tree, previous) != 0) {
+		wb_stats_memory_add(WB_MEMORY_LAYOUT, -(int64_t)previous->stats_bytes);
+		previous->stats_bytes = 0;
+	}
 
 	/* What the tree holds is counted (for a tree built and released, as for one that failed: layout_release gives it back). */
 	tree->stats_bytes = wb_arena_bytes(&tree->arena);
@@ -456,7 +497,7 @@ layout_build_unskipped(
 {
 	int error;
 
-	error = box_build_tree(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 1);
+	error = box_build_tree(tree, NULL, 0U, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 1);
 	layout_reuse_close(tree);
 	tree->stats_bytes = wb_arena_bytes(&tree->arena);
 	wb_stats_memory_add(WB_MEMORY_LAYOUT, (int64_t)tree->stats_bytes);
@@ -499,7 +540,7 @@ layout_build_unskipped_within(
 		return 0;
 
 	/* The tree, then the boxes; the counters are only in scope while they are built. */
-	box_tree_open(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, NULL, 1);
+	box_tree_open(tree, NULL, 0U, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, NULL, 1);
 	error = box_unskip_within(tree, css, holder, made);
 	free(tree->counters);
 	tree->counters = NULL;
@@ -916,7 +957,7 @@ layout_build(
 	layout_unit scroll_y,
 	const struct layout_transition *transition)
 {
-	return layout_build_reusing(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition);
+	return layout_build_reusing(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0U);
 }
 
 /*
@@ -1258,6 +1299,36 @@ layout_fixed_to_viewport(
 			return 0;
 	}
 	return 1;
+}
+
+/*
+ * Tells whether a box out of the flow placed in the initial containing block is wholly before the side a horizontal
+ * document scrolls from: nothing scrolls to it, so it makes the document no taller.
+ */
+int
+layout_before_scroll_start(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_box *containing;
+	layout_unit reach;
+
+	/* One in another box counts with what else that box holds, and a vertical document's sides are left as they are. */
+	containing = layout_containing_box(box);
+	if (containing != NULL)
+		return 0;
+	if (tree->root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* How far the box reaches past the side scrolled from (a right-to-left document's is the viewport's right one). */
+	reach = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	if (tree->root->style->direction == CSS_DIRECTION_RTL)
+		reach = tree->viewport_width - box->x;
+	if (reach <= 0)
+		return 1;
+
+	/* Succeeded: some of it can be scrolled to. */
+	return 0;
 }
 
 /*
@@ -1685,7 +1756,7 @@ layout_layer_clips(
 		if ((escape == CSS_POSITION_ABSOLUTE && layout_contains_absolute(up)) ||
 		    (escape == CSS_POSITION_FIXED && layout_contains_fixed(up)))
 			escape = 0;
-		if (escape == 0 && layout_clips(up)) {
+		if (escape == 0 && layout_clip_axes(up) != 0U) {
 			if (count == max) {
 				memmove(around, around + 1, (size_t)(max - 1) * sizeof(*around));
 				count--;
@@ -1743,16 +1814,33 @@ layout_clips(
 	return 1;
 }
 
+/* Tells whether a box clips its content by paint containment, whatever its overflow (css-contain-2 section 3.3); the root's content is the page's. */
+static int
+box_clips_contained(
+	const struct layout_box *box)
+{
+	if (box->parent == NULL || ((box->style->contain & 4U) == 0 && box->style->content_visibility == 0))
+		return 0;
+
+	/* Where paint containment applies to the box. */
+	return (layout_containment(box) & 4U) != 0;
+}
+
 /*
- * Tells on which axes a box clips its content to its padding box
- * (LAYOUT_CLIP_X, LAYOUT_CLIP_Y; 0 when it does not clip): an axis left
- * visible beside clip on the other axis is not clipped.
+ * Tells on which axes a box clips the painting of its content to its padding
+ * box (LAYOUT_CLIP_X, LAYOUT_CLIP_Y; 0 when it does not clip): an axis left
+ * visible beside clip on the other axis is not clipped, and paint containment
+ * clips both.
  */
 unsigned
 layout_clip_axes(
 	const struct layout_box *box)
 {
 	unsigned axes;
+
+	/* Paint containment clips both axes. */
+	if (box_clips_contained(box))
+		return LAYOUT_CLIP_X | LAYOUT_CLIP_Y;
 
 	/* A box that does not clip clips no axis. */
 	if (!layout_clips(box))
@@ -1873,8 +1961,9 @@ layout_padding_radii(
 
 /*
  * Finds what a box that clips its overflow leaves of its content: its padding box, or the box overflow-clip-margin says
- * grown by its length when overflow is clip on both axes (a box that scrolls clips to its padding box, and one that
- * clips one axis alone does, as in other browsers).  The corners are round only when both axes are clipped.
+ * grown by its length when overflow is clip on both axes, or no axis scrolls under paint containment (a box that scrolls
+ * clips to its padding box, and one that clips one axis alone does, as in other browsers).  The corners are round only
+ * when both axes are clipped.
  * https://drafts.csswg.org/css-overflow-4/#overflow-clip-margin
  * Returns the axes clipped (layout_clip_axes): 0 leaves *area alone.
  */
@@ -1889,6 +1978,7 @@ layout_clip_area(
 	layout_unit *radius;
 	float ratio;
 	unsigned axes;
+	int contained;
 	int margin;
 	int corner;
 	int axis;
@@ -1912,7 +2002,14 @@ layout_clip_area(
 	/* Most boxes have no margin to their clip. */
 	style = box->style;
 	margin = style->clip_margin != 0.0f || style->clip_margin_box != CSS_CLIP_PADDING_BOX;
-	if (!margin || style->overflow_x != CSS_OVERFLOW_CLIP || style->overflow_y != CSS_OVERFLOW_CLIP)
+	if (!margin)
+		return axes;
+
+	/* It applies when both axes are clip; under paint containment a visible one is clipped too. */
+	contained = box_clips_contained(box);
+	if (style->overflow_x != CSS_OVERFLOW_CLIP && (!contained || style->overflow_x != CSS_OVERFLOW_VISIBLE))
+		return axes;
+	if (style->overflow_y != CSS_OVERFLOW_CLIP && (!contained || style->overflow_y != CSS_OVERFLOW_VISIBLE))
 		return axes;
 
 	/* How far the clip is outside the padding box on each side (inside it below 0); a margin past any screen is held, so that the sums stay within a layout unit. */
@@ -2380,6 +2477,52 @@ layout_button_style(
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 }
 
+/*
+ * Finds the URL of the picture an element of a style shows in place of its
+ * content: the style's content is one url(), with an alternative text or
+ * not.  Returns NULL for any other content, and for an element that keeps
+ * what it is whatever its content says (a control, a media element, a
+ * canvas, a frame, a bar and a break).
+ */
+const struct vm_string *
+layout_content_url(
+	const struct dom_element *element,
+	const struct css_style *style)
+{
+	const struct css_content *content;
+
+	/* Only a list whose first item is a URL and whose other items are its alternative text. */
+	if (style->content_kind != CSS_CONTENT_LIST || element->ns != DOM_NS_HTML)
+		return NULL;
+	content = style->content;
+	if (content->count == 0 || content->items[0].kind != CSS_CONTENT_ITEM_URL)
+		return NULL;
+	if (content->count > 1 && !content->items[1].is_alt)
+		return NULL;
+
+	/* The elements that are laid out as what they are. */
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+	case DOM_TAG_TEXTAREA:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_FIELDSET:
+	case DOM_TAG_VIDEO:
+	case DOM_TAG_AUDIO:
+	case DOM_TAG_CANVAS:
+	case DOM_TAG_IFRAME:
+	case DOM_TAG_OBJECT:
+	case DOM_TAG_EMBED:
+	case DOM_TAG_PROGRESS:
+	case DOM_TAG_METER:
+	case DOM_TAG_BR:
+	case DOM_TAG_WBR:
+		return NULL;
+	default:
+		return content->items[0].text;
+	}
+}
+
 /* Fills kind for an element of a style (box_build_element makes the box of it so). */
 void
 layout_kind_of(
@@ -2407,6 +2550,10 @@ layout_kind_of(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
 		kind->replaced = 1;
 	if (imaged)
+		kind->replaced = 1;
+
+	/* So is one whose content is a picture (the root stays the block of the page). */
+	if (!root && layout_content_url(element, style) != NULL)
 		kind->replaced = 1;
 	if (kind->replaced && (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK))
 		kind->kind = LAYOUT_REPLACED;
@@ -3296,7 +3443,6 @@ box_first_letter_in(
 	size_t start;
 	size_t end;
 	size_t length;
-	uint16_t unit;
 	int error;
 
 	if (depth > 16)
@@ -3337,10 +3483,8 @@ box_first_letter_in(
 		end = start;
 		while (end < length && box_letter_punctuation(child->text[end]) && end + 1U < length)
 			end++;
-		unit = child->text[end];
-		end++;
-		if (unit >= 0xd800 && unit < 0xdc00 && end < length)
-			end++;
+		/* The letter is its whole cluster, so that a flag, an emoji sequence or a letter's marks are not cut. */
+		end = text_cluster_end(child->text, length, end);
 		while (end < length && box_letter_punctuation(child->text[end]) &&
 		    (child->text[end] == '"' || child->text[end] == '\'' || child->text[end] == ')' || child->text[end] == ']' ||
 		    child->text[end] == 0x00bb || child->text[end] == 0x2019 || child->text[end] == 0x201d || child->text[end] == 0x203a))
@@ -4178,9 +4322,9 @@ box_build_backdrop(
 /*
  * Builds an element's ::before or ::after box as the last child so far of
  * the element's box (or of the one its children's go to, for an element of
- * display: contents): a box of its display with its content as text, when
- * some rule gives it content.  It inherits from the element's style (from).
- * The boxes belong to no node.
+ * display: contents): a box of its display with its content as text and the
+ * pictures of its url() items, when some rule gives it content.  It
+ * inherits from the element's style (from).  The boxes belong to no node.
  */
 static int
 box_build_pseudo(
@@ -4193,15 +4337,15 @@ box_build_pseudo(
 	int depth)
 {
 	struct css_style *style;
+	struct css_style bare;
+	const struct css_style *own;
 	struct layout_box *generated;
-	struct layout_box *text_box;
 	const struct css_content_item *item;
 	const struct vm_string *part;
 	struct dom_attribute *attribute;
 	struct wb_units text;
 	struct layout_counter *counter;
 	const struct vm_string *key;
-	uint16_t *units;
 	uint16_t unit;
 	size_t index;
 	size_t position;
@@ -4229,8 +4373,8 @@ box_build_pseudo(
 		return error;
 	}
 
-	/* No content, or display: none, makes no box. */
-	if (style->content_kind == CSS_CONTENT_NONE || style->display == CSS_DISPLAY_NONE) {
+	/* No content, or display: none, makes no box; nor does a table column, which shows no content. */
+	if (style->content_kind == CSS_CONTENT_NONE || style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {
 		free(style);
 		return 0;
 	}
@@ -4238,7 +4382,54 @@ box_build_pseudo(
 	/* The pseudo-element's own counters; they stay in scope for the element's children, and go with the element. */
 	box_counters_apply(tree, NULL, style, depth + 1);
 
-	/* The text: the items' strings and attributes' values, the counters' numbers and the quotes, joined. */
+	/* The box's style: the pseudo-element's, or for display: contents a plain inline box's, but for the animations (which reuse asks for). */
+	own = style;
+	if (style->display == CSS_DISPLAY_CONTENTS) {
+		box_anonymous_style(box->style, &bare);
+		bare.display = CSS_DISPLAY_INLINE;
+		bare.animation_name = style->animation_name;
+		bare.animation_more = style->animation_more;
+		own = &bare;
+	}
+
+	/* The box: inline, or a block (out of the flow, or floating, as an element's). */
+	kind = LAYOUT_BLOCK;
+	if (own->display == CSS_DISPLAY_INLINE)
+		kind = LAYOUT_INLINE;
+	out_of_flow = own->position == CSS_POSITION_ABSOLUTE || own->position == CSS_POSITION_FIXED;
+	floating = !out_of_flow ? own->float_side : CSS_FLOAT_NONE;
+	atomic = !out_of_flow && floating == CSS_FLOAT_NONE &&
+	    (own->display == CSS_DISPLAY_INLINE_BLOCK || own->display == CSS_DISPLAY_INLINE_TABLE ||
+	     own->display == CSS_DISPLAY_INLINE_GRID || own->display == CSS_DISPLAY_INLINE_FLEX);
+	generated = box_new(tree, kind, NULL, own, box_writable(own, NULL, box, 0, out_of_flow, floating, atomic));
+	if (generated == NULL) {
+		free(style);
+		return ENOMEM;
+	}
+
+	/* Out of the flow, or floating, as an element's box would be; otherwise an inline block is atomic. */
+	if (out_of_flow) {
+		generated->kind = LAYOUT_BLOCK;
+		generated->out_of_flow = 1;
+	} else if (floating != CSS_FLOAT_NONE) {
+		generated->kind = LAYOUT_BLOCK;
+		generated->floating = floating;
+	} else if (atomic) {
+		generated->atomic = 1;
+	}
+
+	/* The box goes into the element's. */
+	generated->pseudo = pseudo;
+
+	/* In the box of another element, it is not that element's ::before or ::after. */
+	if (box->node != &element->node)
+		generated->pseudo = LAYOUT_PSEUDO_CONTENTS;
+	box_append(box, generated);
+
+	/*
+	 * The content in order: the items' strings and attributes' values, the counters' numbers and the quotes are joined
+	 * into a text, which a picture (url()) ends and follows.
+	 */
 	wb_units_init(&text);
 	error = 0;
 	for (index = 0; index < style->content->count && error == 0; index++) {
@@ -4292,6 +4483,14 @@ box_build_pseudo(
 			continue;
 		}
 
+		/* A picture: the text before it gets its box, then the picture's. */
+		if (item->kind == CSS_CONTENT_ITEM_URL) {
+			error = box_pseudo_text(tree, generated, style, &text);
+			if (error == 0)
+				error = box_pseudo_image(tree, generated, style, item->text);
+			continue;
+		}
+
 		/* A string or an attribute's value adds its characters; the other items add nothing here. */
 		if (item->kind != CSS_CONTENT_ITEM_STRING && item->kind != CSS_CONTENT_ITEM_ATTR)
 			continue;
@@ -4319,63 +4518,12 @@ box_build_pseudo(
 		return error;
 	}
 
-	/* The box: inline, or a block (out of the flow, or floating, as an element's). */
-	kind = LAYOUT_BLOCK;
-	if (style->display == CSS_DISPLAY_INLINE)
-		kind = LAYOUT_INLINE;
-	out_of_flow = style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED;
-	floating = !out_of_flow ? style->float_side : CSS_FLOAT_NONE;
-	atomic = !out_of_flow && floating == CSS_FLOAT_NONE && style->display == CSS_DISPLAY_INLINE_BLOCK;
-	generated = box_new(tree, kind, NULL, style, box_writable(style, NULL, box, 0, out_of_flow, floating, atomic));
-	if (generated == NULL) {
+	/* The text left after the last picture. */
+	error = box_pseudo_text(tree, generated, style, &text);
+	if (error != 0) {
 		wb_units_release(&text);
 		free(style);
-		return ENOMEM;
-	}
-
-	/* Out of the flow, or floating, as an element's box would be; otherwise an inline block is atomic. */
-	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED) {
-		generated->kind = LAYOUT_BLOCK;
-		generated->out_of_flow = 1;
-	} else if (style->float_side != CSS_FLOAT_NONE) {
-		generated->kind = LAYOUT_BLOCK;
-		generated->floating = style->float_side;
-	} else if (style->display == CSS_DISPLAY_INLINE_BLOCK) {
-		generated->atomic = 1;
-	}
-
-	/* The box goes into the element's. */
-	generated->pseudo = pseudo;
-
-	/* In the box of another element, it is not that element's ::before or ::after. */
-	if (box->node != &element->node)
-		generated->pseudo = LAYOUT_PSEUDO_CONTENTS;
-	box_append(box, generated);
-
-	/* The text as a text box, its characters copied into the tree's arena. */
-	if (text.length != 0) {
-		units = wb_arena_alloc(&tree->arena, text.length * sizeof(uint16_t));
-		if (units == NULL) {
-			wb_units_release(&text);
-			free(style);
-			return ENOMEM;
-		}
-
-		/* The characters. */
-		memcpy(units, text.data, text.length * sizeof(uint16_t));
-
-		/* The text box takes the pseudo-element's style. */
-		text_box = box_new(tree, LAYOUT_TEXT, NULL, style, LAYOUT_WRITABLE_NO);
-		if (text_box == NULL) {
-			wb_units_release(&text);
-			free(style);
-			return ENOMEM;
-		}
-
-		/* It shows the characters, inside the pseudo-element's box. */
-		text_box->text = units;
-		text_box->text_length = text.length;
-		box_append(generated, text_box);
+		return error;
 	}
 
 	/* The text and the style were copied into the boxes. */
@@ -4388,6 +4536,80 @@ box_build_pseudo(
 		return error;
 
 	/* Succeeded: the pseudo-element's box is built. */
+	return 0;
+}
+
+/* Adds the text gathered for a pseudo-element's box as a text box of it, if there is any, and empties it. */
+static int
+box_pseudo_text(
+	struct layout_tree *tree,
+	struct layout_box *generated,
+	const struct css_style *style,
+	struct wb_units *text)
+{
+	struct layout_box *text_box;
+	uint16_t *units;
+
+	/* Nothing gathered makes no box. */
+	if (text->length == 0)
+		return 0;
+
+	/* The characters, copied into the tree's arena. */
+	units = wb_arena_alloc(&tree->arena, text->length * sizeof(uint16_t));
+	if (units == NULL)
+		return ENOMEM;
+	memcpy(units, text->data, text->length * sizeof(uint16_t));
+
+	/* The text box takes the pseudo-element's style. */
+	text_box = box_new(tree, LAYOUT_TEXT, NULL, style, LAYOUT_WRITABLE_NO);
+	if (text_box == NULL)
+		return ENOMEM;
+
+	/* It shows the characters, inside the pseudo-element's box. */
+	text_box->text = units;
+	text_box->text_length = text->length;
+	box_append(generated, text_box);
+
+	/* The next text starts empty. */
+	wb_units_clear(text);
+
+	/* Succeeded: the text has its box. */
+	return 0;
+}
+
+/*
+ * Adds the picture a url() of a pseudo-element's content names to its box,
+ * as an inline replaced box of its natural size.  A picture that cannot be
+ * had still has its box, which is empty.
+ */
+static int
+box_pseudo_image(
+	struct layout_tree *tree,
+	struct layout_box *generated,
+	const struct css_style *style,
+	const struct vm_string *url)
+{
+	struct css_style made;
+	struct layout_box *picture;
+
+	/* An anonymous inline box's style: what it inherits, and the zoom its natural size is under. */
+	box_anonymous_style(style, &made);
+	made.display = CSS_DISPLAY_INLINE;
+	made.zoom_eff = style->zoom_eff;
+
+	/* The box, which belongs to no node. */
+	picture = box_new(tree, LAYOUT_REPLACED, NULL, &made, box_writable(&made, NULL, generated, 1, 0, CSS_FLOAT_NONE, 0));
+	if (picture == NULL)
+		return ENOMEM;
+
+	/* It shows the image, one of its pixels to a CSS pixel. */
+	picture->replaced = 1;
+	picture->image_density = 1.0f;
+	if (tree->url_lookup != NULL)
+		picture->image = tree->url_lookup(tree->image_context, tree->document, url);
+	box_append(generated, picture);
+
+	/* Succeeded: the picture has its box. */
 	return 0;
 }
 
@@ -4743,6 +4965,54 @@ box_build_children(
 	return 0;
 }
 
+/*
+ * Finds the mask a box's style names by URL.  A <mask> element of the document is a picture of the table's that is drawn
+ * at the size the box is painted at; any other URL names an image of its own.  A box whose mask is such an element, or no
+ * picture, is listed in its tree: the element may come, go or change.
+ */
+static int
+box_find_mask(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	const struct dom_element *mask;
+	struct layout_mask_box *listed;
+	float unused_density;
+
+	/* Looks the URL up as a <mask> element of the document, when the table can draw one. */
+	if (tree->image_lookup != NULL && tree->css != NULL && tree->document != NULL) {
+		mask = layout_mask_element((struct dom_document *)tree->document, box->style->mask_image);
+		if (mask != NULL) {
+			box->mask = tree->image_lookup(tree->image_context, tree->css, mask, box->style, &unused_density);
+			if (box->mask != NULL)
+				box->mask_element = 1;
+		}
+	}
+
+	/* Otherwise the URL is an image's (an .svg or a .png of its own). */
+	if (!box->mask_element && tree->url_lookup != NULL)
+		box->mask = tree->url_lookup(tree->image_context, tree->document, box->style->mask_image);
+
+	/* Succeeded: a picture of the URL's own stands whatever becomes of the document's elements. */
+	if (box->mask != NULL && !box->mask_element)
+		return 0;
+
+	/* The box is listed after the ones the tree has. */
+	listed = wb_arena_alloc(&tree->arena, sizeof(*listed));
+	if (listed == NULL)
+		return ENOMEM;
+	listed->next = NULL;
+	listed->box = box;
+	if (tree->mask_last != NULL)
+		tree->mask_last->next = listed;
+	else
+		tree->mask_first = listed;
+	tree->mask_last = listed;
+
+	/* Succeeded: the box is listed. */
+	return 0;
+}
+
 /* Allocates a box in the tree's arena, noting whether the layout writes its style (LAYOUT_WRITABLE_NO or _YES). */
 static struct layout_box *
 box_new(
@@ -4810,15 +5080,18 @@ box_new(
 
 	/* An element's box finds the background image its style names (text shares its element's style, not its box). */
 	if (kind != LAYOUT_TEXT && style->background_image != NULL && tree->url_lookup != NULL)
-		box->background = tree->url_lookup(tree->image_context, style->background_image);
+		box->background = tree->url_lookup(tree->image_context, tree->document, style->background_image);
 
-	/* An element's box finds the mask image its style names. */
-	if (kind != LAYOUT_TEXT && style->mask_image != NULL && tree->url_lookup != NULL)
-		box->mask = tree->url_lookup(tree->image_context, style->mask_image);
+	/* An element's box finds the mask its style names: a <mask> element of the document, or a picture. */
+	if (kind != LAYOUT_TEXT && style->mask_image != NULL) {
+		error = box_find_mask(tree, box);
+		if (error != 0)
+			return NULL;
+	}
 
 	/* An element's box finds the border image its style names. */
 	if (kind != LAYOUT_TEXT && style->border_image != NULL && style->border_image->image != NULL && tree->url_lookup != NULL)
-		box->border_image = tree->url_lookup(tree->image_context, style->border_image->image);
+		box->border_image = tree->url_lookup(tree->image_context, tree->document, style->border_image->image);
 
 	/* A background with several layers: each layer after the first finds its own image. */
 	if (kind != LAYOUT_TEXT && css_background_layer_count(style) > 1) {
@@ -4839,7 +5112,7 @@ box_new(
 	return box;
 }
 
-/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows and background lists in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background lists and generated content in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
@@ -4849,6 +5122,8 @@ box_own_effects(
 	struct css_transform_op *ops;
 	struct css_shadow *shadows;
 	struct css_background_more *layers;
+	struct css_content *content;
+	struct css_content_item *items;
 
 	/* The filters. */
 	if (style->filters != NULL && style->filter_count > 0) {
@@ -4895,6 +5170,25 @@ box_own_effects(
 		style->background_more = layers;
 	}
 
+	/* The generated content, which a paint patch reads again for the picture of an element's url() (its strings are atoms). */
+	if (style->content != NULL) {
+		content = wb_arena_alloc(&tree->arena, sizeof(*content));
+		if (content == NULL)
+			return ENOMEM;
+		content->count = style->content->count;
+		content->items = NULL;
+
+		/* The items, when there are any. */
+		if (content->count > 0) {
+			items = wb_arena_alloc(&tree->arena, content->count * sizeof(*items));
+			if (items == NULL)
+				return ENOMEM;
+			memcpy(items, style->content->items, content->count * sizeof(*items));
+			content->items = items;
+		}
+		style->content = content;
+	}
+
 	/* Succeeded: the box points at nothing of the engine's. */
 	return 0;
 }
@@ -4923,8 +5217,10 @@ layout_box_paint_patchable(
 	if (box->svg_fo != NULL)
 		return 0;
 
-	/* The element's one box, or its ::before's or ::after's, standing as the layout left it. */
+	/* The element's one box, or its ::before's or ::after's, standing as the layout left it (not the plain one of display: contents). */
 	if (box->pseudo != 0 && box->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && box->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return 0;
+	if (box->pseudo != 0 && from->display == CSS_DISPLAY_CONTENTS)
 		return 0;
 	if (box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
@@ -4981,10 +5277,12 @@ layout_box_transform_differs(
  * A box whose content moves has its content box where the final pass put it
  * (the content moves by what that moves; a scroll or a pin moved that place
  * with the box).  A replaced box is taken only when its new transform leaves
- * it where it stands.  A box out of the flow does
- * not make the document taller with the new transform, and when the document
- * is as tall as it reaches, it reaches as far with the new transform (one
- * that moves it across, or turns it, leaves the document as tall).
+ * it where it stands.  A box out of the flow does not cross the side the
+ * document scrolls from and does not make the document taller with the new
+ * transform, and when the document is as tall as it reaches, it reaches as far
+ * with the new transform (one that moves it across, or turns it, leaves the
+ * document as tall).  One that stays before that side is held so against the
+ * lowest bottom of the boxes there.
  */
 static int
 box_transform_patchable(
@@ -5005,9 +5303,12 @@ box_transform_patchable(
 	layout_unit old_y;
 	layout_unit new_x;
 	layout_unit new_y;
+	layout_unit height;
 	int scrolled;
 	int turns;
 	int turned;
+	int before;
+	int moved_before;
 
 	/* A block with a transform before and after, not the root, nor a piece of a line; an element's, or a ::before's or ::after's. */
 	if (box->kind != LAYOUT_BLOCK || box->atomic || box->parent == NULL)
@@ -5057,6 +5358,7 @@ box_transform_patchable(
 	memcpy(&moved, box, sizeof(moved));
 	moved.style = &style;
 	box_transform_place(&moved, &dx, &dy);
+	moved.x += dx;
 	moved.y += dy;
 
 	/* A replaced box (an svg's picture drawn as a block) is taken only where it stands: one the transform only turns or scales. */
@@ -5077,10 +5379,20 @@ box_transform_patchable(
 	 * it stands) and that would reach elsewhere: the document's height would be another.
 	 */
 	if (box->out_of_flow && !layout_fixed_to_viewport(box)) {
-		reach = box_transform_reach(box);
-		if (box_transform_reach(&moved) > tree->document_height)
+		/* One moved across the side the document scrolls from starts or stops making it taller. */
+		before = layout_before_scroll_start(tree, box);
+		moved_before = layout_before_scroll_start(tree, &moved);
+		if (before != moved_before)
 			return 0;
-		if (reach >= tree->document_height && box_transform_reach(&moved) != reach)
+
+		/* One that stays before it is held against what was remembered of the boxes left out. */
+		height = tree->document_height;
+		if (before)
+			height = tree->before_start_bottom;
+		reach = box_transform_reach(box);
+		if (box_transform_reach(&moved) > height)
+			return 0;
+		if (reach >= height && box_transform_reach(&moved) != reach)
 			return 0;
 	}
 	return 1;
@@ -5169,7 +5481,7 @@ box_transform_place(
 /*
  * Gives a style the transform of another: its functions (written in ops,
  * room for them, unless ops is NULL: the other's are pointed at), its
- * origin and the individual transform properties.
+ * origin, its transform-box and the individual transform properties.
  */
 static void
 box_transform_take(
@@ -5190,7 +5502,8 @@ box_transform_take(
 		style->transform_op_count = from->transform_op_count;
 	}
 
-	/* The origin and the individual properties. */
+	/* The reference box, the origin and the individual properties. */
+	style->transform_box = from->transform_box;
 	memcpy(style->transform_origin, from->transform_origin, sizeof(style->transform_origin));
 	style->transform_origin_z = from->transform_origin_z;
 	style->transform_set = from->transform_set;
@@ -5457,6 +5770,9 @@ layout_box_patch_paint(
 			up->memo->valid = 0;
 	}
 
+	/* What a box left out of the document's height holds may have come into view. */
+	box_document_measure(tree);
+
 	/* Succeeded: the box paints the style's values where its transform puts it. */
 	return 0;
 }
@@ -5487,7 +5803,7 @@ box_find_layer_images(
 		css_background_layer(box->style, index, &layer);
 		if (layer.image == NULL || tree->url_lookup == NULL)
 			continue;
-		images[index] = tree->url_lookup(tree->image_context, layer.image);
+		images[index] = tree->url_lookup(tree->image_context, tree->document, layer.image);
 	}
 
 	/* Succeeded: the box has the images of its layers. */
@@ -6824,6 +7140,7 @@ box_anonymous_style(
 	style->overflow_wrap = parent->overflow_wrap;
 	style->cursor = parent->cursor;
 	style->pointer_events = parent->pointer_events;
+	style->user_select = parent->user_select;
 	style->inert = parent->inert;
 	style->image_rendering = parent->image_rendering;
 	style->color_scheme = parent->color_scheme;

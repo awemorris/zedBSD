@@ -7,8 +7,9 @@
 
 /*
  * What the tests and the tools see of the just-in-time compilers: the files
- * of the machine code placed (BROWSER_JIT_DUMP) and the exits to the step by
- * instruction (BROWSER_JIT_STEP_HIST).
+ * of the machine code placed (BROWSER_JIT_DUMP), and by instruction the exits
+ * to the step and the runs of the helper within the machine code
+ * (BROWSER_JIT_STEP_HIST).
  *
  * Nothing here runs unless its name is in the environment.  It makes no
  * cell, reads the unit's cells only while the unit is compiled, and stops
@@ -46,9 +47,6 @@
 /* The room of a file's path: the directory's and a name's. */
 #define JIT_OBSERVE_PATH_MAX	(VM_JIT_DUMP_MAX + 64U)
 
-/* The room of a function's name in the files; a longer one is cut. */
-#define JIT_OBSERVE_NAME_MAX	128U
-
 /* The most codes a process dumps, two files each: a long run's compiles after flushes would go on for ever. */
 #define JIT_OBSERVE_CODES_MAX	16384U
 
@@ -79,7 +77,8 @@ static int jit_observe_code(const char *directory, const struct vm_code *code, c
 static int jit_observe_bytes(uint32_t number, const struct vm_jit_baseline *baseline);
 static int jit_observe_text(uint32_t number, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
 static int jit_observe_map(const struct vm_jit_baseline *baseline, const char *name);
-static void jit_observe_name(const struct vm_code *code, char *name);
+static void jit_observe_count(struct vm_heap *heap, uint64_t **hist, uint32_t opcode);
+static void jit_observe_write(const struct vm_heap *heap, const char *what, uint64_t **hist);
 
 /*
  * Writes a unit's machine code, just placed, to the process's dump, which
@@ -123,45 +122,100 @@ vm_jit_observe_step(
 	struct vm_heap *heap,
 	uint32_t opcode)
 {
-	/* The counts are made at the first exit. */
-	if (heap->jit.step_hist == NULL) {
-		heap->jit.step_hist = calloc((size_t)VM_OPCODE_COUNT, sizeof(*heap->jit.step_hist));
-		if (heap->jit.step_hist == NULL) {
-			heap->jit.config.step_hist = 0;
-			return;
-		}
-	}
-
-	/* One more (the compiler took the unit, so its words are instructions). */
-	if (opcode < (uint32_t)VM_OPCODE_COUNT)
-		heap->jit.step_hist[opcode]++;
+	/* One more exit. */
+	jit_observe_count(heap, &heap->jit.step_hist, opcode);
 }
 
 /*
- * Writes the exits to the step a heap counted to standard error, a line for
- * each instruction that had one, and frees them.  A line begins with the
- * heap's number, for a page's workers have heaps of their own.
+ * Runs an instruction as vm_jit_helper_step does and counts it: what the
+ * machine code calls in the helper's place when it was compiled with
+ * config.step_hist set.  An instruction the helper leaves to the step is
+ * counted at its exit instead.
+ */
+int
+vm_jit_observe_step_inside(
+	struct interpreter *run)
+{
+	struct vm_heap *heap;
+	uint32_t opcode;
+	int status;
+
+	/* The instruction, read before it runs. */
+	heap = run->realm->heap;
+	opcode = run->code->words[run->pc];
+
+	/* The helper's run, counted unless the instruction is the step's. */
+	status = vm_jit_helper_step(run);
+	if (status != INTERPRETER_STEP && heap->jit.config.step_hist != 0U)
+		jit_observe_count(heap, &heap->jit.inside_hist, opcode);
+	return status;
+}
+
+/*
+ * Counts an instruction whose own function the machine code calls: what code
+ * compiled with config.step_hist set calls before it, with run->pc at the
+ * instruction.
+ */
+void
+vm_jit_observe_inside(
+	struct interpreter *run)
+{
+	struct vm_heap *heap;
+
+	/* One more run within the code, unless the counts were given up. */
+	heap = run->realm->heap;
+	if (heap->jit.config.step_hist != 0U)
+		jit_observe_count(heap, &heap->jit.inside_hist, run->code->words[run->pc]);
+}
+
+/*
+ * Writes the counts a heap made to standard error, a line for each
+ * instruction that had one, and frees them: the exits to the step, then the
+ * runs within the machine code of the helper and of the instructions' own
+ * functions.
  */
 void
 vm_jit_observe_release(
 	struct vm_heap *heap)
 {
-	uint32_t opcode;
+	/* The exits, then the runs within. */
+	jit_observe_write(heap, "jit-step", &heap->jit.step_hist);
+	jit_observe_write(heap, "jit-inside", &heap->jit.inside_hist);
+}
 
-	/* Nothing was counted. */
-	if (heap->jit.step_hist == NULL)
+/*
+ * Gives a unit's name in ASCII in name, which has VM_JIT_OBSERVE_NAME_MAX
+ * bytes: a longer one is cut, and a character that is not printable ASCII is
+ * a question mark.
+ */
+void
+vm_jit_observe_name(
+	const struct vm_code *code,
+	char *name)
+{
+	uint16_t unit;
+	size_t length;
+	size_t index;
+
+	/* A unit without a name (a script's, or an anonymous function's). */
+	if (code->name == NULL || code->name->length == 0U) {
+		snprintf(name, VM_JIT_OBSERVE_NAME_MAX, "(anonymous)");
 		return;
-
-	/* The instructions, in the order of their numbers. */
-	for (opcode = 0; opcode < (uint32_t)VM_OPCODE_COUNT; opcode++) {
-		if (heap->jit.step_hist[opcode] == 0U)
-			continue;
-		fprintf(stderr, "jit-step %" PRIu32 " %s %" PRIu64 "\n", heap->jit.number, vm_opcodes[opcode].name, heap->jit.step_hist[opcode]);
 	}
 
-	/* The counts go. */
-	free(heap->jit.step_hist);
-	heap->jit.step_hist = NULL;
+	/* As much of the name as there is room for. */
+	length = code->name->length;
+	if (length > VM_JIT_OBSERVE_NAME_MAX - 1U)
+		length = VM_JIT_OBSERVE_NAME_MAX - 1U;
+
+	/* Its characters. */
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(code->name, index);
+		if (unit < 0x20U || unit > 0x7eU)
+			unit = '?';
+		name[index] = (char)unit;
+	}
+	name[length] = '\0';
 }
 
 /*
@@ -218,7 +272,7 @@ jit_observe_code(
 	const struct vm_code *code,
 	const struct vm_jit_baseline *baseline)
 {
-	char name[JIT_OBSERVE_NAME_MAX];
+	char name[VM_JIT_OBSERVE_NAME_MAX];
 	struct jit_observe_dump *dump;
 	uint32_t number;
 	int error;
@@ -244,7 +298,7 @@ jit_observe_code(
 	/* The files, one after the other. */
 	number = dump->next;
 	dump->next++;
-	jit_observe_name(code, name);
+	vm_jit_observe_name(code, name);
 	error = jit_observe_bytes(number, baseline);
 	if (error == 0)
 		error = jit_observe_text(number, code, baseline, name);
@@ -358,33 +412,55 @@ jit_observe_map(
 	return 0;
 }
 
-/* Gives a unit's name in ASCII, cut to JIT_OBSERVE_NAME_MAX: a character that is not printable ASCII is a question mark. */
+/*
+ * Counts an instruction in one of a heap's histograms, made at its first
+ * count.  Without memory for it the counting ends (config.step_hist).
+ */
 static void
-jit_observe_name(
-	const struct vm_code *code,
-	char *name)
+jit_observe_count(
+	struct vm_heap *heap,
+	uint64_t **hist,
+	uint32_t opcode)
 {
-	uint16_t unit;
-	size_t length;
-	size_t index;
+	/* The counts are made at the first one. */
+	if (*hist == NULL) {
+		*hist = calloc((size_t)VM_OPCODE_COUNT, sizeof(**hist));
+		if (*hist == NULL) {
+			heap->jit.config.step_hist = 0;
+			return;
+		}
+	}
 
-	/* A unit without a name (a script's, or an anonymous function's). */
-	if (code->name == NULL || code->name->length == 0U) {
-		snprintf(name, JIT_OBSERVE_NAME_MAX, "(anonymous)");
+	/* One more (the compiler took the unit, so its words are instructions). */
+	if (opcode < (uint32_t)VM_OPCODE_COUNT)
+		(*hist)[opcode]++;
+}
+
+/*
+ * Writes one histogram's lines, in the order of the instructions' numbers,
+ * and frees it.  A line begins with what is counted and the heap's number,
+ * for a page's workers have heaps of their own.
+ */
+static void
+jit_observe_write(
+	const struct vm_heap *heap,
+	const char *what,
+	uint64_t **hist)
+{
+	uint32_t opcode;
+
+	/* Nothing was counted. */
+	if (*hist == NULL)
 		return;
+
+	/* The instructions that have a count. */
+	for (opcode = 0; opcode < (uint32_t)VM_OPCODE_COUNT; opcode++) {
+		if ((*hist)[opcode] == 0U)
+			continue;
+		fprintf(stderr, "%s %" PRIu32 " %s %" PRIu64 "\n", what, heap->jit.number, vm_opcodes[opcode].name, (*hist)[opcode]);
 	}
 
-	/* As much of the name as there is room for. */
-	length = code->name->length;
-	if (length > JIT_OBSERVE_NAME_MAX - 1U)
-		length = JIT_OBSERVE_NAME_MAX - 1U;
-
-	/* Its characters. */
-	for (index = 0; index < length; index++) {
-		unit = vm_string_at(code->name, index);
-		if (unit < 0x20U || unit > 0x7eU)
-			unit = '?';
-		name[index] = (char)unit;
-	}
-	name[length] = '\0';
+	/* The counts go. */
+	free(*hist);
+	*hist = NULL;
 }

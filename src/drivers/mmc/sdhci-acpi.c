@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include <drivers/acpi/acpi.h>
+#include <drivers/mmc/mmc-slot.h>
 #include <drivers/mmc/sdhci.h>
 #include <drivers/kapi/disk.h>
 #include <uapi/errno.h>
@@ -189,6 +190,7 @@ sdhci_acpi_visitor(
 	struct sdhci_acpi_walk_state *state;
 	struct sdhci_acpi_resource_info res_info;
 	struct drv_sdhci_config config;
+	struct mmc_slot_config slot;
 	struct disk *disk;
 	char path[64];
 	void *registers;
@@ -256,6 +258,16 @@ sdhci_acpi_visitor(
 
 	kern_logf("sdhci-acpi: %s at 0x%llx attached as %s\n",
 		  path, (unsigned long long)res_info.base, disk->d_name);
+
+	/* Watches the slot for the card being taken out and put back; without a detect line the card is asked. */
+	slot.unit = config.unit;
+	slot.check = drv_sdhci_check;
+	slot.attach = drv_sdhci_reattach;
+	slot.card_present = NULL;
+	slot.context = NULL;
+	error = mmc_slot_register(&slot, disk);
+	if (error != 0)
+		kern_logf("sdhci-acpi: %s is not watched (%d)\n", path, error);
 
 	/* Return 1 to skip children of this controller device */
 	return 1;

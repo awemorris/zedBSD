@@ -35,8 +35,10 @@ struct vm_heap;
 struct vm_realm;
 struct vm_code;
 struct vm_jit_baseline;
+struct vm_masm_site;
 struct vm_jit_feedback;
 struct vm_jit_versions;
+struct vm_jit_ir_dead;
 
 /* The modes of BROWSER_JIT. */
 #define VM_JIT_MODE_OFF		0U	/* the interpreter only */
@@ -47,6 +49,9 @@ struct vm_jit_versions;
 #define VM_JIT_CALLS_MAX	(1U << 20)	/* BROWSER_JIT_BASELINE, BROWSER_JIT_OPT */
 #define VM_JIT_WEIGHT_MAX	(1U << 20)	/* BROWSER_JIT_LOOP_WEIGHT */
 #define VM_JIT_DUMP_MAX		256U		/* BROWSER_JIT_DUMP's directory, with its NUL */
+
+/* The room of a function's name in what the compilers write of it; a longer one is cut. */
+#define VM_JIT_OBSERVE_NAME_MAX	128U
 
 /* The pages of one chunk: the granule the region commits its reservation in. */
 #define VM_JIT_CHUNK_PAGES	64U
@@ -122,7 +127,7 @@ struct vm_jit_config {
 	uint32_t stress_exit;		/* BROWSER_JIT_STRESS_EXIT's N (0 off) */
 	uint32_t stress_seed;		/* and its seed */
 	uint32_t verify_ir;		/* BROWSER_JIT_VERIFY_IR */
-	uint32_t ir_only;		/* BROWSER_JIT_IR_ONLY */
+	uint32_t ir_only;		/* BROWSER_JIT_IR_ONLY: 1 the intermediate code alone, 2 dead registers written over */
 	uint32_t measure;		/* BROWSER_JIT_MEASURE */
 	uint32_t seal_bytes;		/* BROWSER_JIT_SEAL_BYTES */
 	uint32_t seal_ms;		/* BROWSER_JIT_SEAL_MS */
@@ -130,6 +135,7 @@ struct vm_jit_config {
 	uint32_t seal_misses;		/* BROWSER_JIT_SEAL_MISSES */
 	uint32_t region_fail;		/* BROWSER_JIT_REGION_FAIL (tests): VM_JIT_FAIL_* */
 	uint32_t step_hist;		/* BROWSER_JIT_STEP_HIST */
+	uint32_t call_far;		/* BROWSER_JIT_CALL_FAR (tests): no call of the code goes straight to its function */
 	uint32_t time;			/* BROWSER_JIT_TIME */
 	uint32_t island_reach;		/* how far a cold path may be from its branch, in bytes (tests; no name of the environment; 0: the machine's) */
 	char dump[VM_JIT_DUMP_MAX];	/* BROWSER_JIT_DUMP ("" none) */
@@ -162,6 +168,7 @@ struct vm_jit_code {
 	struct vm_jit_baseline *baseline;	/* the baseline compiler's */
 	struct vm_jit_feedback *feedback;	/* the type feedback's */
 	struct vm_jit_versions *versions;	/* the optimizing compiler's */
+	struct vm_jit_ir_dead *dead;		/* the dead registers of its loops' heads (BROWSER_JIT_IR_ONLY=2) */
 };
 
 /* What a heap counted since its counts were last added to the process's (vm_jit_flush_stats). */
@@ -190,6 +197,27 @@ struct vm_jit_counts {
 	uint64_t unsealed;		/* frames the interpreter ran because the code was not yet sealed */
 	uint64_t bad_entry;		/* frames at a pc that is no instruction's head (not to happen) */
 	uint64_t bl_ns;			/* the baseline compiler's time (0 unless config.time) */
+	uint64_t region_near;		/* reservations within the calls' reach of the engine's code */
+	uint64_t region_far;		/* and those that are not */
+	uint64_t call_near;		/* calls of C functions placed as the machine's call of an offset (on riscv64 every call, to the relay, whose form is relay_near or relay_far) */
+	uint64_t call_far;		/* and those placed with the address in the code (none on riscv64) */
+	uint64_t relay_near;		/* relays of the calls put into the region, of the near form */
+	uint64_t relay_far;		/* and of the far form */
+	uint64_t ir_unit;		/* units given a flow (BROWSER_JIT_IR_ONLY) */
+	uint64_t ir_graph;		/* graphs made of their entries */
+	uint64_t ir_refused;		/* units the optimizing compiler does not take, or past a limit */
+	uint64_t ir_fail;		/* no memory */
+	uint64_t ir_violation;		/* what the checks found wrong */
+	uint64_t ir_node;		/* the graphs' nodes */
+	uint64_t ir_phi;		/* and phis */
+	uint64_t ir_entry;		/* the entries of their states */
+	uint64_t ir_span;		/* values alive across a collection */
+	uint64_t ir_unwalked;		/* edges no walk went along */
+	uint64_t ir_unwalked_graph;	/* the graphs with such an edge */
+	uint64_t ir_unwalked_max;	/* and the most of one graph */
+	uint64_t ir_poison;		/* dead registers written over at loop heads */
+	uint64_t ir_poison_miss;	/* loop heads reached with no set of theirs, or in another frame */
+	uint64_t ir_ns;			/* the intermediate code's time (0 unless config.time) */
 };
 
 /*
@@ -219,6 +247,10 @@ struct vm_jit_region {
 	int blocked;			/* a transient failure: no put, no seal and no flush until a tick lifts it at retry_ns */
 	int failed;			/* a lasting failure's error (EACCES, ENOTSUP); 0 for none */
 	uint32_t fail_test;		/* config.region_fail */
+	unsigned char *relay;		/* the newest relay of the calls (vm_masm_relay), in [base, base + used); NULL for none */
+	int relay_far;			/* and whether it has the far form */
+	uint32_t relay_count;		/* and its entries */
+	int reserved_near;		/* whether the reservation lies within the calls' reach of the engine's code */
 };
 
 /* The heap's part (struct vm_heap's jit). */
@@ -234,8 +266,27 @@ struct vm_jit_heap {
 	uint32_t stress_count;		/* the dispatcher's entries under BROWSER_JIT_STRESS_EXIT, from its seed on */
 	uint32_t number;		/* the heap's number in the process, from 0 in the order they are made */
 	uint64_t *step_hist;		/* the exits to the step by opcode, VM_OPCODE_COUNT of them (malloc'd; NULL until the first with config.step_hist) */
+	uint64_t *inside_hist;		/* the instructions the helper ran within the machine code by opcode, as step_hist */
 	struct vm_jit_region region;
 	struct vm_jit_counts counts;
+};
+
+/* A relay is made in a buffer of its own and then put, so that a shortage takes none of the region. */
+#define VM_JIT_RELAY_BUFFERED	1
+
+/*
+ * What vm_jit_place links in a unit's code once it has its place: the calls
+ * of C functions that wait for it, and, for a machine whose calls go through
+ * a relay, every function by its number.  A relay is used again by later
+ * places, so every place of a heap passes the same functions by the same
+ * numbers and the same far_call.
+ */
+struct vm_jit_calls {
+	const struct vm_masm_site *sites;
+	uint32_t site_count;
+	const uint64_t *addresses;	/* address_count functions (0 for none) */
+	uint32_t address_count;
+	int far_call;			/* the code was compiled to reach nothing (BROWSER_JIT_CALL_FAR): so is a relay */
 };
 
 /*
@@ -277,7 +328,11 @@ void vm_jit_measure_segment(struct vm_heap *heap, struct vm_code *code, uint64_t
 void vm_jit_flush_stats(struct vm_heap *heap);
 void vm_jit_observe_release(struct vm_heap *heap);
 
+/* A function's name as the compilers write it, in VM_JIT_OBSERVE_NAME_MAX bytes (jit-observe.c). */
+void vm_jit_observe_name(const struct vm_code *code, char *name);
+
 /* The code region, which knows neither the heap nor the clock: the time comes in now_ns, 0 when not known (jit-region.c). */
+int vm_jit_region_reserve(struct vm_jit_region *region, uint64_t now_ns);
 int vm_jit_region_put(struct vm_jit_region *region, const void *bytes, size_t size, size_t align, uint64_t now_ns, void **place);
 int vm_jit_region_seal(struct vm_jit_region *region, int whole, uint64_t now_ns);
 int vm_jit_region_sealed(const struct vm_jit_region *region, const void *place, size_t size);
@@ -290,7 +345,9 @@ void vm_jit_region_stamp(struct vm_jit_region *region, uint64_t now_ns);
 
 /* The heap's code region: placing, sealing, the exits' ticks and the idle time (jit-region.c). */
 int vm_jit_may_place(struct vm_heap *heap);
-int vm_jit_place(struct vm_heap *heap, const void *bytes, size_t size, size_t align, void **place);
+void vm_jit_region_release_unused(struct vm_jit_region *region);
+int vm_jit_prepare(struct vm_heap *heap);
+int vm_jit_place(struct vm_heap *heap, const void *bytes, size_t size, size_t align, const struct vm_jit_calls *calls, void **place);
 int vm_jit_seal(struct vm_heap *heap, int urgent);
 void vm_jit_note_unsealed(struct vm_heap *heap);
 void vm_jit_disable(struct vm_heap *heap);
@@ -305,6 +362,10 @@ void vm_jit_idle(struct vm_heap *heap);
  * the run as they were, when the interpreter is to run the frame (baseline.c).
  */
 int vm_jit_run(struct interpreter *run, int *status);
+
+/* The modes of BROWSER_JIT_IR_ONLY, their part of vm_jit_hot, and the end of what they kept for a unit (ir-mode.c). */
+void vm_jit_ir_hot(struct vm_realm *realm, struct vm_code *code, unsigned why, uint32_t pc);
+void vm_jit_ir_dead_free(struct vm_jit_ir_dead *dead);
 
 /* The baseline compiler's part of vm_jit_hot, and the end of what it made for a unit (baseline.c). */
 int vm_jit_baseline_hot(struct vm_realm *realm, struct vm_code *code, unsigned why, uint32_t pc);

@@ -129,7 +129,11 @@ has not yet arrived. Its properties are the ones other stages rely on.
   riscv64.
 - A structure, a union or an array is not a value. It exists in memory, and
   crosses a call as an aggregate described by its scalar leaves (offset and
-  type), which is all a calling convention needs to classify it.
+  type) and the alignment the calling convention places it by, which is all a
+  calling convention needs to classify it. That alignment is the natural one of
+  the structure or union, which a typedef's `aligned` attribute does not change;
+  the alignment of the object, which bounds the accesses to it, is recorded
+  apart.
 - Stack objects are frame slots; an instruction takes the address of a slot.
 - The front end splits the 128-bit integers of `__int128` into 64-bit halves
   before any other stage sees the module, so the optimizer and the back ends
@@ -194,11 +198,23 @@ requires, and every object marks its stack as not executable.
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
 define: a member is taken when it defines a symbol that is still undefined
-and is referenced strongly (a weak undefined reference takes no member; a
+and is referenced strongly, by an object or by a shared object that does not
+define it (a weak undefined reference takes no member, and neither does a
+reference of a shared object that asks for a version of the name, since the
+members of an archive define names without one; a
 name of hidden, internal or protected visibility is undefined although a
 shared object defines it, for the loader could not find it there), and
 one archive is searched until it gives nothing more before the next one is,
-and the scan repeats until nothing more is taken. The archives named before a
+and the scan repeats until nothing more is taken. An executable exports a
+name a shared object asked for, unless its definition is not visible outside
+the executable, so that the object finds it at run time, and it is no error
+when no archive defines such a name. The names given with `-u`
+(`--undefined`), and the entry symbol, count as strongly referenced by the
+command line from the first search on, so an archive member that defines one
+is taken; a shared object and a relocatable output look for the default entry
+symbol only when `-e` (`--entry`) names one, and it is no error when nothing
+defines a `-u` name that no input refers to (a weak reference to one counts
+as strong). The archives named before a
 shared object are searched in this way before the shared object's symbols are
 read, and all the archives once more when every input has been read. So of an
 archive and a shared object that both define a name, the one named first gives
@@ -267,19 +283,39 @@ nodes also gives each exported name the version of its node:
   mangled name that the script does not write out, the link fails rather than
   export the wrong set.
 
-The linker does not read the versions of the shared objects it links
-against: the references of its outputs carry no version, and there is no
+Of the versions of the shared objects it links against, the linker only looks
+at whether a reference asks for one (`.gnu.version`), for the archive members
+above: the references of its outputs carry no version, and there is no
 `.gnu.version_r` (`DT_VERNEED`). The run-time loader binds a reference
 without a version to the default version of a name, so an output of this
 linker works with a library that has versions, whichever linker made it. In
 the other direction, an output of a linker that records versions names the
-version it was linked against, and the run-time loader binds it only to a
-library that defines that version. The same holds for the references of a
-library to the names it defines itself with a version: the run-time loader
-binds them to a definition of that version only, so a definition without a
-version, such as one in the program, does not replace the library's own. A
-library that is to serve such programs therefore must keep the nodes of its
-script.
+version it was linked against, and a library refers with a version to the names
+it defines itself with one. The run-time loader binds such a reference as
+follows:
+
+- It looks through the global scope, an ordered list: the program, the objects
+  loaded with it (the preloaded objects, the libraries the program names, and
+  then the ones that the preloaded objects and those libraries name in turn,
+  breadth first), and then each object opened with `RTLD_GLOBAL` together with
+  the objects it needs, breadth first, in the order they joined. For an object
+  that `dlopen()` brought in, it then looks through the group of that call: the
+  object opened and the objects it needs, breadth first. The loader itself is
+  searched last. Within one object a definition of the version comes first; a
+  definition of another version never serves.
+- A definition without a version serves every reference. The program or an
+  `LD_PRELOAD` object therefore replaces a function of a library that has
+  versions (`operator new`, for example) without naming the version. A library
+  that has lost all its versions still serves the programs linked against them,
+  but one that has only other versions does not.
+- The names of an object opened without `RTLD_GLOBAL` are not in the global
+  scope, so a plug-in does not take the names of a library loaded after it,
+  whether its definitions have versions or not.
+- `dlsym()` with `RTLD_DEFAULT` looks through the global scope and then the
+  group of the `dlopen()` that brought in the object holding the calling code,
+  so such a plug-in finds its own names. The C library hands the loader the
+  return address for this. When the object the group was opened by is
+  unloaded, each member still mapped keeps a group of itself and what it needs.
 
 The layout is chosen to satisfy the kernel's loader and the run-time loader.
 The file starts with the ELF header, the program headers and the read-only
@@ -304,7 +340,52 @@ and fini arrays when the inputs have them, `DT_FLAGS` with `DF_BIND_NOW`,
 and `DT_DEBUG` in an executable. Only the System V hash table is written;
 there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-O` with a level,
 `-z now`, `-z relro` and `-z separate-code` and changes nothing because of
-them, since the output has one form and always has those properties.
+them, since the output has one form and always has those properties; `ld.1`
+lists every option that is accepted in this way.
+
+**Constructors.** The run-time loader runs the init and fini functions
+itself, for the program and for every shared object:
+
+- An object's constructors run after those of the objects it needs, and
+  `dlopen()` returns only once they have ended for the object and for what it
+  needs: it runs those not yet started, and waits for those another thread
+  runs. It does not wait for the calling thread's own constructor, nor when
+  threads would wait for each other, nor, at the start of the program, for a
+  constructor the starting thread runs of an object loaded with the program.
+  The loader lock is not held while a constructor runs or a thread waits; a
+  constructor must not wait for the end of a thread that may open a library.
+- An object joins the initialization order when its constructors start, and
+  `exit()` runs the destructors in the reverse of that order, leaving out an
+  object whose constructors still run. In the child of a `fork()`, what
+  another thread was starting counts as started and is not finalized.
+
+**Unloading.** The run-time loader decides what to unload by what can still
+reach an object, not by counting references:
+
+- An object stays mapped while one that a handle holds, or one that is never
+  unloaded (loaded with the program, `DF_1_NODELETE` or `RTLD_NODELETE`),
+  reaches it through what each names (`DT_NEEDED`) and what its references are
+  bound to. A lookup with `dlsym()` and the global scope keep nothing, so a
+  cycle that nothing outside it uses goes as a whole.
+- The destructors of the unused objects run one at a time, the one initialized
+  last first, without the loader lock; what is used is found again after each,
+  and nothing is unmapped until all of them have ended. One thread does this at
+  a time, so a `dlclose()` from a destructor or from another thread only drops
+  its reference and leaves the object to it. Once `exit()` runs the
+  destructors, nothing is unmapped.
+
+**Load failures.** What fails while `dlopen()` loads does not end the process:
+
+- The step that fails records the first message and returns; its callers check
+  before they go on, and `dlopen()` returns NULL with that message for
+  `dlerror()`. While the program starts, the same failure ends the process with
+  status 127.
+- What a `dlopen()` loads is marked as loading until it has succeeded. On a
+  failure all of it is unmapped: it never joins the global scope, none of its
+  constructors or destructors run, and `dl_iterate_phdr()` does not list it
+  before that.
+- There is no lazy binding, so every reference is bound before `dlopen()`
+  returns and an undefined symbol is a failure of the load.
 
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local
@@ -400,9 +481,12 @@ written for GCC and clang often use:
   types;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
-  `used`, `noreturn`, `alias`, `constructor`, `destructor`, and on i386
-  `regparm`) and some of which are read and ignored because they only guide the
-  optimizer or a warning. An attribute that changes the code, the layout, the
+  `used`, `noreturn`, `alias`, `constructor`, `destructor`, `returns_twice`,
+  and on i386 `regparm`) and some of which are read and ignored because they only
+  guide the optimizer or a warning. Where a declaration cannot take one of
+  `section`, `weak`, `alias`, `packed`, `constructor`, `destructor` or
+  `returns_twice`, `fe_builtin_check_place` warns and drops it, or reports an
+  error where the program would not link or be placed as written. An attribute that changes the code, the layout, the
   calling convention or the linkage and that the compiler does not carry out
   (`ifunc`, `naked`, `cleanup`, `vector_size`, `mode`, `musttail`, `weakref`,
   `transparent_union` and the others that `cc(1)` lists) is an error rather
@@ -413,9 +497,12 @@ written for GCC and clang often use:
   `gnu_inline` is an error only on a function that is not `static`, and `target`
   only with a word that takes the floating-point registers away from the one
   function (`general-regs-only`, `no-sse`, `+nofp`) and that no later word
-  takes back. `#pragma GCC target`, `push_options`, `pop_options` and
-  `reset_options` go from the preprocessor to the front end, which reads their
-  words with the same function and refuses the definition of a function under
+  takes back. `#pragma GCC target`, `push_options`, `pop_options`,
+  `reset_options` and `visibility` go from the preprocessor to the front end.
+  `visibility push(...)` and `pop` keep a stack of their own, whose top gives
+  the visibility to each name with external linkage declared after it for which
+  no declaration named one (the attribute comes first). The front end reads the
+  words of the other four with the same function and refuses the definition of a function under
   such a word. Both are judged for a `static` function when the unit is
   complete, and only when something reaches it (`mark_reached` in `fe_main.c`
   follows the references of the function bodies), so a header may hold such

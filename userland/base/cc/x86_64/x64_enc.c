@@ -364,6 +364,22 @@ static const struct x64_form x64_forms[] = {
 	{ "movzw", 2, { X64F_RM16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "movzw", 2, { X64F_RM16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
+	/*
+	 * The extending moves named by neither size, as the manual names them: both registers give the sizes.
+	 * A memory source is a byte only with a 16-bit destination, where no other size fits; elsewhere its size is unknown.
+	 */
+	{ "movzx", 2, { X64F_RM8, X64F_R16, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0xB6, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movzx", 2, { X64F_R8, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xB6, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movzx", 2, { X64F_R8, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xB6, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movzx", 2, { X64F_R16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movzx", 2, { X64F_R16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsx", 2, { X64F_RM8, X64F_R16, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0xBE, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsx", 2, { X64F_R8, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xBE, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsx", 2, { X64F_R8, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xBE, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsx", 2, { X64F_R16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xBF, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsx", 2, { X64F_R16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xBF, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsx", 2, { X64F_R32, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x63, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+
 	/* Values referenced: [SDM2] Vol.2 LEA instruction page, Opcode table (8D /r), and PUSH and POP pages (50+rd, 6A ib, 68 id, FF /6, 58+rd, 8F /0; the immediate is sign-extended to 64 bits, and 66 makes the operand 16 bits). */
 	{ "leaq", 2, { X64F_M, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x8D, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "leal", 2, { X64F_M, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x8D, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -1376,8 +1392,8 @@ static const struct x64_form *const x64_form_tables[] = {
  * of that size, the far calls, jumps and returns and the system returns without
  * a letter are 32 bits wide, and pushf and popf without one are 64 bits wide.
  * An x87 integer of 64 bits has the letters ll beside q.  loopz and loopnz are
- * loope and loopne, and the sign extensions of the accumulator have the names
- * of the manual beside those of AT&T syntax.
+ * loope and loopne, and the sign extensions of the accumulator and movsxd have
+ * the names of the manual beside those of AT&T syntax.
  */
 static const struct x64_mnemonic_alias x64_mnemonic_aliases[] = {
 	{ "callq", "call" },
@@ -1407,6 +1423,7 @@ static const struct x64_mnemonic_alias x64_mnemonic_aliases[] = {
 	{ "cwd", "cwtd" },
 	{ "cdq", "cltd" },
 	{ "cqo", "cqto" },
+	{ "movsxd", "movslq" },
 	{ "fxsaveq", "fxsave64" },
 	{ "fxrstorq", "fxrstor64" },
 	{ "xsaveq", "xsave64" },

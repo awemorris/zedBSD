@@ -43,6 +43,9 @@
 #define VALUES_NEST_MAX		128U
 #define VALUES_MATH_NEST_MAX	100U
 
+/* The greatest angle in degrees, or percentage, css_parse_angle_component gives. */
+#define VALUES_ANGLE_MAX	33554432.0
+
 /*
  * Where the areas form of grid-template is in a row: before it, after its
  * leading line names, after its string, after its size, or after its
@@ -268,6 +271,8 @@ static const struct values_name values_names[] = {
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
 	{ "pointer-events", CSS_PROP_POINTER_EVENTS },
+	{ "user-select", CSS_PROP_USER_SELECT },
+	{ "-webkit-user-select", CSS_PROP_USER_SELECT },
 	{ "image-rendering", CSS_PROP_IMAGE_RENDERING },
 	{ "text-decoration-line", CSS_PROP_TEXT_DECORATION_LINE },
 	{ "text-decoration-style", CSS_PROP_TEXT_DECORATION_STYLE },
@@ -313,6 +318,7 @@ static const struct values_name values_names[] = {
 	{ "object-position", SHORT_OBJECT_POSITION },
 	{ "transform-origin", SHORT_TRANSFORM_ORIGIN },
 	{ "-webkit-transform-origin", SHORT_TRANSFORM_ORIGIN },
+	{ "transform-box", CSS_PROP_TRANSFORM_BOX },
 	{ "overflow-x", CSS_PROP_OVERFLOW_X },
 	{ "overflow-y", CSS_PROP_OVERFLOW_Y },
 	{ "overflow-inline", CSS_PROP_OVERFLOW_INLINE },
@@ -675,6 +681,7 @@ static const struct values_alias values_aliases[] = {
 	{ "grid-row-gap", "row-gap" },
 	{ "grid-column-gap", "column-gap" },
 	{ "-webkit-box-shadow", "box-shadow" },
+	{ "-webkit-user-select", "user-select" },
 	{ "-webkit-text-emphasis", "text-emphasis" },
 	{ "-webkit-text-emphasis-style", "text-emphasis-style" },
 	{ "-webkit-text-emphasis-color", "text-emphasis-color" },
@@ -1030,6 +1037,16 @@ static const struct values_keyword values_visibility[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of transform-box, by enum css_transform_box. */
+static const struct values_keyword values_transform_box[] = {
+	{ "view-box", CSS_TRANSFORM_BOX_VIEW },
+	{ "content-box", CSS_TRANSFORM_BOX_CONTENT },
+	{ "border-box", CSS_TRANSFORM_BOX_BORDER },
+	{ "fill-box", CSS_TRANSFORM_BOX_FILL },
+	{ "stroke-box", CSS_TRANSFORM_BOX_STROKE },
+	{ NULL, 0 }
+};
+
 /* The keywords of stroke-linecap. */
 static const struct values_keyword values_stroke_linecap[] = {
 	{ "butt", 0 },
@@ -1100,6 +1117,15 @@ static const struct values_keyword values_pointer_events[] = {
 	{ "stroke", 0 },
 	{ "all", 0 },
 	{ "bounding-box", 0 },
+	{ NULL, 0 }
+};
+
+/* The keywords of user-select; Chrome takes these four only. */
+static const struct values_keyword values_user_select[] = {
+	{ "auto", CSS_USER_SELECT_AUTO },
+	{ "text", CSS_USER_SELECT_TEXT },
+	{ "none", CSS_USER_SELECT_NONE },
+	{ "all", CSS_USER_SELECT_ALL },
 	{ NULL, 0 }
 };
 
@@ -3754,6 +3780,110 @@ css_parse_color(
 	if (error != 0)
 		return error;
 	*color = css_color_pack(&value);
+	return 0;
+}
+
+/*
+ * Parses the value of the filter property into the parse's arena: none, or
+ * a list of filter functions (values_filters()).  Returns 0, EINVAL for
+ * another value, or ENOMEM.
+ */
+int
+css_parse_filters(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	int error;
+
+	/* The same grammar the property takes. */
+	error = values_filters(parse, tokens, count, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the functions are in the value. */
+	return 0;
+}
+
+/*
+ * Reads one length or percentage, a single token or a math function, into a
+ * declared value whose calculation is in the parse's arena.  Returns 0,
+ * EINVAL for another value, or ENOMEM.
+ */
+int
+css_parse_length_component(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	int error;
+
+	/* A fresh value. */
+	memset(value, 0, sizeof(*value));
+
+	/* A math function is read as the background position's is: a plain number is no length, and it may be negative. */
+	if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		error = values_calc(parse, CSS_PROP_BACKGROUND_POSITION_X, tokens, count, value);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Anything else is one zero, percentage or dimension. */
+	if (count != 1U)
+		return EINVAL;
+	error = values_length(tokens, 0, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the length. */
+	return 0;
+}
+
+/*
+ * Reads one angle, a dimension or a math function, in degrees; with percent
+ * not NULL a math function of percentages is read too, and *percent is then 1.
+ * A NaN is zero and the number is held to a finite range.  Returns 0 or
+ * EINVAL for another value.
+ */
+int
+css_parse_angle_component(
+	const struct css_token *tokens,
+	size_t count,
+	float *value,
+	int *percent)
+{
+	struct values_fixed fixed;
+	double number;
+	int error;
+
+	/* An angle unless the caller takes a percentage and it is one. */
+	if (percent != NULL)
+		*percent = 0;
+
+	/* The value of the whole calculation or dimension. */
+	error = values_fixed_evaluate(tokens, count, &fixed);
+	if (error != 0)
+		return EINVAL;
+	if (fixed.type == VALUES_FIXED_PERCENT && percent != NULL) {
+		*percent = 1;
+	} else if (fixed.type != VALUES_FIXED_ANGLE) {
+		return EINVAL;
+	}
+
+	/* No NaN or infinity is computed with. */
+	number = fixed.value;
+	if (isnan(number))
+		number = 0.0;
+	if (number > VALUES_ANGLE_MAX)
+		number = VALUES_ANGLE_MAX;
+	if (number < -VALUES_ANGLE_MAX)
+		number = -VALUES_ANGLE_MAX;
+
+	/* Succeeded: the degrees or the percent. */
+	*value = (float)number;
 	return 0;
 }
 
@@ -8427,8 +8557,14 @@ values_single(
 	case CSS_PROP_POINTER_EVENTS:
 		table = values_pointer_events;
 		break;
+	case CSS_PROP_USER_SELECT:
+		table = values_user_select;
+		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		table = values_image_rendering;
+		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		table = values_transform_box;
 		break;
 	case CSS_PROP_STROKE_LINECAP:
 		table = values_stroke_linecap;
@@ -12844,6 +12980,14 @@ values_takes_length(
 	case CSS_PROP_RADIUS_BOTTOM_RIGHT_Y:
 	case CSS_PROP_RADIUS_BOTTOM_LEFT_X:
 	case CSS_PROP_RADIUS_BOTTOM_LEFT_Y:
+	case CSS_PROP_RADIUS_START_START_X:
+	case CSS_PROP_RADIUS_START_START_Y:
+	case CSS_PROP_RADIUS_START_END_X:
+	case CSS_PROP_RADIUS_START_END_Y:
+	case CSS_PROP_RADIUS_END_END_X:
+	case CSS_PROP_RADIUS_END_END_Y:
+	case CSS_PROP_RADIUS_END_START_X:
+	case CSS_PROP_RADIUS_END_START_Y:
 	case CSS_PROP_WIDTH:
 	case CSS_PROP_HEIGHT:
 	case CSS_PROP_MIN_WIDTH:
@@ -15809,12 +15953,18 @@ values_border_radius(
 	struct css_value vertical[4];
 	size_t slash;
 	size_t corner;
+	int depth;
 	int error;
 
-	/* The slash between the two lists, if there is one. */
+	/* The slash between the two lists, if there is one; a slash inside a calculation divides. */
 	slash = count;
+	depth = 0;
 	for (corner = 0; corner < count; corner++) {
-		if (tokens[corner].type == CSS_TOKEN_DELIM && tokens[corner].delim == '/') {
+		if (tokens[corner].type == CSS_TOKEN_FUNCTION || tokens[corner].type == CSS_TOKEN_OPEN_PAREN) {
+			depth++;
+		} else if (tokens[corner].type == CSS_TOKEN_CLOSE_PAREN) {
+			depth--;
+		} else if (depth == 0 && tokens[corner].type == CSS_TOKEN_DELIM && tokens[corner].delim == '/') {
 			slash = corner;
 			break;
 		}

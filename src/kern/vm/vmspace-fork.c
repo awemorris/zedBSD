@@ -184,6 +184,7 @@ vmspace_fork_locked(
 	copy->address_limit = source->address_limit;
 	copy->data_limit = source->data_limit;
 	copy->stack_limit = source->stack_limit;
+	copy->lock_limit = source->lock_limit;
 
 	/* Copies each region, then shares each of its private pages. */
 	for (source_region = source->regions;
@@ -474,7 +475,7 @@ fork_share_page(
 	entry->copy_page = copy_page;
 	entry->backing = backing;
 	entry->page_address = source_page->address;
-	entry->cow_prot = source_region->prot & ~HAL_SPACE_WRITE;
+	entry->cow_prot = vm_prot_without_store(source_region->prot);
 	entry->source_mapped = 0;
 	if ((source_page->flags & VM_MAPPING_MAPPED) != 0)
 		entry->source_mapped = 1;

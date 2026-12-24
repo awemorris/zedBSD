@@ -345,6 +345,38 @@ css_calc_kept_crowded(
 }
 
 /*
+ * Tells whether the table has few free chunks while the holder holds one: what
+ * holds chunks of a nearly full table and is made again gives them back.
+ */
+int
+css_calc_kept_short(
+	const struct css_calc_holder *holder)
+{
+	unsigned int free_chunks;
+	int error;
+
+	assert(holder != NULL);
+
+	/* A holder of no chunk has nothing to give back. */
+	if (holder->pins == 0)
+		return 0;
+
+	/* The free chunks as they are now. */
+	error = wb_static_mutex_lock(&calc_kept_mutex);
+	if (error != 0)
+		return 0;
+	free_chunks = calc_kept_free();
+	wb_static_mutex_unlock(&calc_kept_mutex);
+
+	/* A table with room is not short. */
+	if (free_chunks >= CALC_KEPT_RESERVE)
+		return 0;
+
+	/* Succeeded: the table is short and the holder holds some of it. */
+	return 1;
+}
+
+/*
  * Copies a kept calculation out.
  *
  * Reports 0 for a number that is none of the table's (a value that was never kept), 1 when it copied.

@@ -35,6 +35,9 @@
 #include <uapi/errno.h>
 #include <kern/kcrt.h>
 
+/* The bytes a fresh process may lock in memory, soft and hard. */
+#define RESOURCE_MEMLOCK_DEFAULT	(8ULL * 1024ULL * 1024ULL)
+
 static uint64_t resource_cap(int resource);
 
 /*
@@ -134,6 +137,8 @@ resource_limits_default(
 	limits->values[RLIMIT_DATA].maximum = RLIM_INFINITY;
 	limits->values[RLIMIT_FSIZE].current = RLIM_INFINITY;
 	limits->values[RLIMIT_FSIZE].maximum = RLIM_INFINITY;
+	limits->values[RLIMIT_MEMLOCK].current = RESOURCE_MEMLOCK_DEFAULT;
+	limits->values[RLIMIT_MEMLOCK].maximum = RESOURCE_MEMLOCK_DEFAULT;
 }
 
 /*
@@ -221,6 +226,8 @@ resource_limit_set(
 		error = vmspace_set_stack_limit(process->vmspace, requested->current);
 	if (error == 0 && resource == RLIMIT_DATA && process->vmspace != NULL)
 		error = vmspace_set_data_limit(process->vmspace, requested->current);
+	if (error == 0 && resource == RLIMIT_MEMLOCK && process->vmspace != NULL)
+		error = vmspace_set_lock_limit(process->vmspace, requested->current);
 
 	/* Records the accepted limit and re-arms the CPU limit signal. */
 	irq = spin_lock_irqsave(&process->lock);
@@ -274,6 +281,7 @@ resource_limit_apply_vm(
 	struct rlimit_record address;
 	struct rlimit_record data;
 	struct rlimit_record stack;
+	struct rlimit_record memlock;
 	unsigned long irq;
 	int error;
 
@@ -281,12 +289,13 @@ resource_limit_apply_vm(
 	if (process == NULL || vm == NULL)
 		return EINVAL;
 
-	/* Snapshots the three limits under the process lock. */
+	/* Snapshots the four limits under the process lock. */
 	irq = spin_lock_irqsave(&process->lock);
 
 	address = process->limits.values[RLIMIT_AS];
 	data = process->limits.values[RLIMIT_DATA];
 	stack = process->limits.values[RLIMIT_STACK];
+	memlock = process->limits.values[RLIMIT_MEMLOCK];
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
@@ -296,6 +305,8 @@ resource_limit_apply_vm(
 		error = vmspace_set_stack_limit(vm, stack.current);
 	if (error == 0)
 		error = vmspace_set_data_limit(vm, data.current);
+	if (error == 0)
+		error = vmspace_set_lock_limit(vm, memlock.current);
 
 	/* Reports why the application failed. */
 	if (error != 0)
@@ -373,6 +384,7 @@ resource_cap(
 	case RLIMIT_CPU:
 	case RLIMIT_DATA:
 	case RLIMIT_FSIZE:
+	case RLIMIT_MEMLOCK:
 		cap = RLIM_INFINITY;
 		break;
 	default:

@@ -20,9 +20,15 @@
  * width, a constant for each of the luma widths 16, 8 and 4, so that a
  * compiler turns them into operations on a whole row at a time.  A chroma
  * block at a whole-sample position is copied.
+ *
+ * The filtering of a block whose samples are all at hand is done by an
+ * entry of a table of sample operations (h264sw-dsp.h); the C entries are
+ * here.  The choice of the plane or the window, and a chroma block that
+ * reaches outside the plane, stay outside the table.
  */
 
 #include "h264sw-interp.h"
+#include "h264sw-dsp.h"
 #include "userland/desktop/portable.h"
 
 #include <stddef.h>
@@ -68,16 +74,15 @@
 static size_t interp_clamp_coordinate(int64_t value, unsigned size);
 static int interp_inside(unsigned plane_width, unsigned plane_height, int x, int y, unsigned width, unsigned height, unsigned before, unsigned after);
 static void interp_fetch_window(const uint8_t *plane, size_t stride, unsigned plane_width, unsigned plane_height, int x, int y, unsigned width, unsigned height, uint8_t *window);
+static int interp_table_luma(unsigned width, unsigned height);
+static int interp_table_chroma(unsigned width, unsigned height);
 static void interp_luma_position(const uint8_t *src, size_t src_stride, unsigned position, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
-static void interp_chroma_inside(const uint8_t *plane, size_t stride, int x, int y, const int *weight, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 static void interp_chroma_clamped(const uint8_t *plane, size_t stride, unsigned plane_width, unsigned plane_height, int x, int y, const int *weight, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 
 /*
  * Predicts a block of luma samples from a reference plane (8.4.2.2.1).
  *
- * A call that cannot describe a block (a missing plane or output, an
- * empty plane, a block that is empty or larger than 16 by 16) writes
- * nothing.  The fractional parts are taken modulo 4.
+ * The C code is the table it uses.
  */
 void
 h264sw_interp_luma(
@@ -94,12 +99,47 @@ h264sw_interp_luma(
 	uint8_t *out,
 	size_t out_stride)
 {
+	const struct h264sw_dsp *dsp;
+
+	/* Predicts with the table of the C code. */
+	dsp = h264sw_dsp_c();
+	h264sw_interp_luma_with(dsp, plane, stride, plane_width, plane_height, x, y, frac_x, frac_y, width, height, out, out_stride);
+}
+
+/*
+ * Predicts a block of luma samples from a reference plane with a table of
+ * sample operations (8.4.2.2.1).
+ *
+ * A call that cannot describe a block (a missing table, plane or output,
+ * an empty plane, a block that is empty or larger than 16 by 16) writes
+ * nothing.  The fractional parts are taken modulo 4.
+ */
+void
+h264sw_interp_luma_with(
+	const struct h264sw_dsp *dsp,
+	const uint8_t *plane,
+	size_t stride,
+	unsigned plane_width,
+	unsigned plane_height,
+	int x,
+	int y,
+	unsigned frac_x,
+	unsigned frac_y,
+	unsigned width,
+	unsigned height,
+	uint8_t *out,
+	size_t out_stride)
+{
 	uint8_t window[INTERP_WINDOW_SIDE * INTERP_WINDOW_SIDE];
 	const uint8_t *src;
 	size_t src_stride;
+	unsigned position;
 	int inside;
+	int table;
 
-	/* Refuses a block without a source or a destination. */
+	/* Refuses a block without a table, a source or a destination. */
+	if (dsp == NULL)
+		return;
 	if (plane == NULL)
 		return;
 	if (out == NULL)
@@ -134,16 +174,20 @@ h264sw_interp_luma(
 		src_stride = INTERP_WINDOW_SIDE;
 	}
 
-	/* Derives the block's samples at the position xFracL, yFracL. */
-	interp_luma_position(src, src_stride, frac_x * 4U + frac_y, width, height, out, out_stride);
+	/* Derives the block's samples at the position xFracL, yFracL, by the table for a block of a size it takes. */
+	position = frac_x * 4U + frac_y;
+	table = interp_table_luma(width, height);
+	if (table) {
+		dsp->luma_inside(src, src_stride, position, width, height, out, out_stride);
+	} else {
+		interp_luma_position(src, src_stride, position, width, height, out, out_stride);
+	}
 }
 
 /*
  * Predicts a block of chroma samples from a reference plane (8.4.2.2.2).
  *
- * A call that cannot describe a block (a missing plane or output, an
- * empty plane, a block that is empty or larger than 16 by 16) writes
- * nothing.  The fractional parts are taken modulo 8.
+ * The C code is the table it uses.
  */
 void
 h264sw_interp_chroma(
@@ -160,10 +204,45 @@ h264sw_interp_chroma(
 	uint8_t *out,
 	size_t out_stride)
 {
+	const struct h264sw_dsp *dsp;
+
+	/* Predicts with the table of the C code. */
+	dsp = h264sw_dsp_c();
+	h264sw_interp_chroma_with(dsp, plane, stride, plane_width, plane_height, x, y, frac_x, frac_y, width, height, out, out_stride);
+}
+
+/*
+ * Predicts a block of chroma samples from a reference plane with a table of
+ * sample operations (8.4.2.2.2).
+ *
+ * A call that cannot describe a block (a missing table, plane or output,
+ * an empty plane, a block that is empty or larger than 16 by 16) writes
+ * nothing.  The fractional parts are taken modulo 8.
+ */
+void
+h264sw_interp_chroma_with(
+	const struct h264sw_dsp *dsp,
+	const uint8_t *plane,
+	size_t stride,
+	unsigned plane_width,
+	unsigned plane_height,
+	int x,
+	int y,
+	unsigned frac_x,
+	unsigned frac_y,
+	unsigned width,
+	unsigned height,
+	uint8_t *out,
+	size_t out_stride)
+{
+	const uint8_t *src;
 	int weight[4];
 	int inside;
+	int table;
 
-	/* Refuses a block without a source or a destination. */
+	/* Refuses a block without a table, a source or a destination. */
+	if (dsp == NULL)
+		return;
 	if (plane == NULL)
 		return;
 	if (out == NULL)
@@ -189,12 +268,88 @@ h264sw_interp_chroma(
 	weight[2] = (int)(8U - frac_x) * (int)frac_y;
 	weight[3] = (int)frac_x * (int)frac_y;
 
-	/* Reads the plane directly when every A, B, C and D of the block is inside it, else clamps each position (8-262 to 8-269). */
+	/* A block whose A, B, C and D are not all inside the plane clamps each position (8-262 to 8-269). */
 	inside = interp_inside(plane_width, plane_height, x, y, width, height, 0U, 1U);
-	if (inside) {
-		interp_chroma_inside(plane, stride, x, y, weight, width, height, out, out_stride);
-	} else {
+	if (!inside) {
 		interp_chroma_clamped(plane, stride, plane_width, plane_height, x, y, weight, width, height, out, out_stride);
+		return;
+	}
+
+	/* Reads the plane directly, by the table for a block of a size it takes. */
+	src = plane + (size_t)y * stride + (size_t)x;
+	table = interp_table_chroma(width, height);
+	if (table) {
+		dsp->chroma_inside(src, stride, weight, width, height, out, out_stride);
+	} else {
+		h264sw_interp_chroma_inside_c(src, stride, weight, width, height, out, out_stride);
+	}
+}
+
+/*
+ * Interpolates a block at one fractional position in C, as the C table's
+ * luma_inside entry (h264sw-dsp.h).
+ */
+void
+h264sw_interp_luma_inside_c(
+	const uint8_t *src,
+	size_t src_stride,
+	unsigned position,
+	unsigned width,
+	unsigned height,
+	uint8_t *out,
+	size_t out_stride)
+{
+	/* The expansion of the position for the block width does the work. */
+	interp_luma_position(src, src_stride, position, width, height, out, out_stride);
+}
+
+/*
+ * Interpolates a chroma block whose samples A, B, C and D all lie inside the
+ * plane (8-270 without a clamp), as the C table's chroma_inside entry
+ * (h264sw-dsp.h).
+ *
+ * weight holds the weights of A, B, C and D; the sum is at most 255 * 64
+ * + 32, so it needs no clip.  When both fractions are 0 the weights of B, C
+ * and D are 0 and the weight of A is 64, so the block is a copy of A.
+ */
+void
+h264sw_interp_chroma_inside_c(
+	const uint8_t *src,
+	size_t src_stride,
+	const int *weight,
+	unsigned width,
+	unsigned height,
+	uint8_t *out,
+	size_t out_stride)
+{
+	const uint8_t *upper;
+	const uint8_t *lower;
+	uint8_t *dst;
+	unsigned row;
+	unsigned col;
+	int sum;
+
+	/* Copies the samples A when the position is a whole sample (xFracC and yFracC 0). */
+	if (weight[0] == 64) {
+		/* Copies each row. */
+		for (row = 0; row < height; row++)
+			memcpy(out + (size_t)row * out_stride, src + (size_t)row * src_stride, width);
+
+		/* The copy is the whole prediction. */
+		return;
+	}
+
+	/* Combines each row with the row below it. */
+	for (row = 0; row < height; row++) {
+		upper = src + (size_t)row * src_stride;
+		lower = upper + src_stride;
+		dst = out + (size_t)row * out_stride;
+
+		/* Combines A, B, C and D of Figure 8-5 around each position with rounding by 8-270. */
+		for (col = 0; col < width; col++) {
+			sum = weight[0] * upper[col] + weight[1] * upper[col + 1U] + weight[2] * lower[col] + weight[3] * lower[col + 1U] + 32;
+			dst[col] = (uint8_t)(sum >> 6);
+		}
 	}
 }
 
@@ -347,6 +502,50 @@ interp_inside(
 		return 0;
 
 	/* Every sample the block reads is inside the plane. */
+	return 1;
+}
+
+/* Tells whether a luma block's size is one the table of sample operations takes (h264sw-dsp.h). */
+static int
+interp_table_luma(
+	unsigned width,
+	unsigned height)
+{
+	/* Refuses a width that no luma partition has. */
+	if (width != 4U &&
+	    width != 8U &&
+	    width != 16U)
+		return 0;
+
+	/* Refuses a height that no luma partition has. */
+	if (height != 4U &&
+	    height != 8U &&
+	    height != 16U)
+		return 0;
+
+	/* The table takes the block. */
+	return 1;
+}
+
+/* Tells whether a chroma block's size is one the table of sample operations takes (h264sw-dsp.h). */
+static int
+interp_table_chroma(
+	unsigned width,
+	unsigned height)
+{
+	/* Refuses a width that no chroma partition has. */
+	if (width != 2U &&
+	    width != 4U &&
+	    width != 8U)
+		return 0;
+
+	/* Refuses a height that no chroma partition has. */
+	if (height != 2U &&
+	    height != 4U &&
+	    height != 8U)
+		return 0;
+
+	/* The table takes the block. */
 	return 1;
 }
 
@@ -717,56 +916,6 @@ interp_luma_position(
 	default:
 		interp_luma_block(src, src_stride, position, width, height, out, out_stride);
 		break;
-	}
-}
-
-/*
- * Predicts a chroma block whose samples A, B, C and D all lie inside the plane (8-270 without a clamp).
- *
- * weight holds the weights of A, B, C and D; the sum is at most 255 * 64
- * + 32, so it needs no clip.  When both fractions are 0 the weights of B, C
- * and D are 0 and the weight of A is 64, so the block is a copy of A.
- */
-static void
-interp_chroma_inside(
-	const uint8_t *plane,
-	size_t stride,
-	int x,
-	int y,
-	const int *weight,
-	unsigned width,
-	unsigned height,
-	uint8_t *out,
-	size_t out_stride)
-{
-	const uint8_t *upper;
-	const uint8_t *lower;
-	uint8_t *dst;
-	unsigned row;
-	unsigned col;
-	int sum;
-
-	/* Copies the samples A when the position is a whole sample (xFracC and yFracC 0). */
-	if (weight[0] == 64) {
-		/* Copies each row. */
-		for (row = 0; row < height; row++)
-			memcpy(out + (size_t)row * out_stride, plane + ((size_t)y + row) * stride + (size_t)x, width);
-
-		/* The copy is the whole prediction. */
-		return;
-	}
-
-	/* Combines each row with the row below it. */
-	for (row = 0; row < height; row++) {
-		upper = plane + ((size_t)y + row) * stride + (size_t)x;
-		lower = upper + stride;
-		dst = out + (size_t)row * out_stride;
-
-		/* Combines A, B, C and D of Figure 8-5 around each position with rounding by 8-270. */
-		for (col = 0; col < width; col++) {
-			sum = weight[0] * upper[col] + weight[1] * upper[col + 1U] + weight[2] * lower[col] + weight[3] * lower[col + 1U] + 32;
-			dst[col] = (uint8_t)(sum >> 6);
-		}
 	}
 }
 

@@ -17,6 +17,7 @@
 #include "base/thread.h"
 #include "base/os-time.h"
 #include "base/unicode.h"
+#include "svg/svg-values.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -108,6 +109,17 @@ struct cascade_scope_memo {
 /* The places of the memo of the directionality :dir() reads (a power of two), and how many elements of one walk up it keeps. */
 #define CASCADE_DIR_MEMO	1024U
 #define CASCADE_DIR_PATH	64U
+
+/*
+ * One walk over the changed nodes of a document (css_engine_take_changes):
+ * the node whose styles it retired last, and whether its following siblings
+ * (with theirs) went too.
+ */
+struct cascade_change_pass {
+	struct css_engine *engine;
+	const struct dom_node *covered;
+	int siblings;
+};
 
 /* One remembered directionality of an element in a document's tree, current while the document's generation is the one kept. */
 struct cascade_dir_memo {
@@ -773,6 +785,8 @@ struct css_engine {
 	 * engine starts at a value no other starts at.
 	 */
 	uint64_t svg_epoch;
+	/* Grows each time every kept style is forgotten (css_engine_serial); an engine starts at a value no other starts at. */
+	uint64_t serial;
 	/* How many styles css_engine_restyle found current (they are not counted in stat_hits: the layout that follows counts its own). */
 	uint64_t stat_restyle_hits;
 	/* The bytes the engine took from its arena for what it keeps until it goes (custom properties, kept values, grid areas and names, shapes), not counting the tables that find them: css_engine_arena_bytes. */
@@ -1104,15 +1118,20 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 	{ NULL, NULL }
 };
 
-/* An SVG presentation attribute: its name (the property it sets), the name's length, and whether a bare number is in pixels. */
+/* How the bare numbers of an SVG presentation attribute are read: as the CSS parser reads them, as one length in pixels, or as transform-origin's lengths in pixels. */
+#define CASCADE_SVG_VALUE	0
+#define CASCADE_SVG_LENGTH	1
+#define CASCADE_SVG_ORIGIN	2
+
+/* An SVG presentation attribute: its name (the property it sets), the name's length, and how its numbers are read. */
 struct cascade_svg_hint {
 	const char *name;
 	size_t length;
-	int svg_length;
+	int numbers;
 };
 
 /* The SVG presentation attributes, in the order their declarations are made. */
-#define CASCADE_SVG_HINT(name, svg_length) { name, sizeof(name) - 1U, svg_length }
+#define CASCADE_SVG_HINT(name, numbers) { name, sizeof(name) - 1U, numbers }
 static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("fill", 0), CASCADE_SVG_HINT("stroke", 0), CASCADE_SVG_HINT("color", 0), CASCADE_SVG_HINT("opacity", 0),
 	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-family", 0),
@@ -1121,7 +1140,7 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
-	CASCADE_SVG_HINT("overflow", 0)
+	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -1148,9 +1167,14 @@ static int cascade_svg_default(struct css_engine *engine, const struct dom_eleme
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
+static int cascade_svg_transform_has_units(const char *text);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_origin(struct wb_units *units, const struct vm_string *value);
+static int cascade_hint_white(uint16_t unit);
+static int cascade_hint_bare_number(const struct vm_string *value, size_t start, size_t end);
 static int cascade_svg_hint_of(const struct vm_string *name);
 static int cascade_hint_add(struct css_engine *engine, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
 static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, enum cascade_hint_kind kind, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
@@ -1250,6 +1274,8 @@ static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
+static int cascade_svg_foreign_moved(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
+static int cascade_holds_foreign(const struct dom_node *node, unsigned depth);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
@@ -1347,6 +1373,8 @@ static struct cascade_cached *cascade_style_slot(struct css_engine *engine, cons
 static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, uint32_t contained_reach, uint64_t contained_key, int takes);
 static int cascade_style_grow(struct css_engine *engine);
 static void cascade_style_forget(struct css_engine *engine);
+static int cascade_change_visit(void *context, struct dom_node *node, unsigned bits);
+static int cascade_change_covered(const struct cascade_change_pass *pass, const struct dom_node *node);
 static void cascade_table_free(struct cascade_cached *table, size_t capacity);
 static const struct css_style *cascade_style_before(struct css_engine *engine, const struct dom_element *element);
 static void cascade_before_drop(struct css_engine *engine, const struct dom_element *element);
@@ -1445,6 +1473,10 @@ static int cascade_motion_style_compose(struct css_engine *engine, int channel, 
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
 static const struct css_gradient *cascade_gradient(struct css_engine *engine, const struct css_gradient *gradient, float font_size);
+static void cascade_gradient_stop(struct css_engine *engine, struct css_gradient_stop *stop, float font_size);
+static void cascade_gradient_length(struct css_engine *engine, struct css_gradient_length *length, float font_size, float basis);
+static struct css_length cascade_gradient_computed(struct css_engine *engine, const struct css_value *declared, float font_size, float basis);
+static float cascade_gradient_held(float value);
 static const struct css_gradient *cascade_gradient_color(struct css_engine *engine, const struct css_gradient *gradient, uint32_t color);
 static void cascade_gradients_color(struct css_engine *engine, struct css_style *style);
 static void cascade_border_image_initial(struct css_border_image *image);
@@ -1678,6 +1710,7 @@ css_engine_create(
 	created->scripting = 1;
 	created->share_epoch = 1;
 	created->svg_epoch = (uint64_t)portable_atomic_fetch_add(&cascade_engine_serial, 1ULL, PORTABLE_RELAXED) << 32;
+	created->serial = created->svg_epoch;
 	created->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
@@ -2864,6 +2897,21 @@ css_engine_calc_crowded(
 	return css_calc_kept_crowded(&engine->home->calc_holder);
 }
 
+/*
+ * Tells whether the engine should be made again for the table of kept
+ * calculations: the table has few free chunks while the engine holds one.
+ */
+int
+css_engine_calc_short(
+	const struct css_engine *engine)
+{
+	int answer;
+
+	/* What the engine holds, against the table's room. */
+	answer = css_calc_kept_short(&engine->home->calc_holder);
+	return answer;
+}
+
 /* Tells how many styles the engine keeps now. */
 uint64_t
 css_engine_kept_styles(
@@ -2926,6 +2974,17 @@ css_engine_svg_epoch(
 	const struct css_engine *engine)
 {
 	return engine->svg_epoch;
+}
+
+/*
+ * Tells the engine's serial: a number of the engine and of what every style it keeps was made under.  It differs between
+ * engines and moves only when the engine forgets all its styles (a viewport, zoom, screen, scheme or scripting change).
+ */
+uint64_t
+css_engine_serial(
+	const struct css_engine *engine)
+{
+	return engine->serial;
 }
 
 /*
@@ -3528,6 +3587,8 @@ css_engine_commit(
 					paint_only = engine->painted != NULL &&
 					    (css_style_paint_only(cached->style, style, cascade_element_root(element), pseudo_takes) || cascade_svg_drawn(element) ||
 					    cascade_img_shown(element, cached->style, style, cascade_element_root(element), pseudo_takes));
+					if (paint_only && cascade_svg_foreign_moved(element, cached->style, style))
+						paint_only = 0;
 					if (paint_only)
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
@@ -4001,7 +4062,7 @@ css_engine_concurrent_begin(
 	}
 
 	/* The process's lock of the atoms. */
-	error = css_atom_concurrent_begin();
+	error = css_atom_concurrent_begin(engine->heap);
 	if (error != 0)
 		return ENOMEM;
 
@@ -4026,7 +4087,7 @@ css_engine_concurrent_end(
 	/* The lanes opened from now on take no lock; the lock itself stays for the next sharing. */
 	cascade_hints_give(engine);
 	engine->lanes_lock = NULL;
-	css_atom_concurrent_end();
+	css_atom_concurrent_end(engine->heap);
 
 	/* The texts the lanes parsed are parsed for the engine's tables, which nothing else uses now. */
 	cascade_hints_take(engine);
@@ -4581,8 +4642,8 @@ css_style_svg_paint_same(
 
 /*
  * Tells whether two styles have the same transform: the functions of
- * transform (by what they are: each copy has its own), its origin, and the
- * individual transform properties.
+ * transform (by what they are: each copy has its own), its origin and
+ * transform-box, and the individual transform properties.
  */
 int
 css_style_transform_same(
@@ -4597,7 +4658,9 @@ css_style_transform_same(
 	    memcmp(kept->transform_ops, style->transform_ops, (size_t)kept->transform_op_count * sizeof(*kept->transform_ops)) != 0))
 		return 0;
 
-	/* The origin and the individual properties. */
+	/* The reference box, the origin and the individual properties. */
+	if (kept->transform_box != style->transform_box)
+		return 0;
 	if (kept->transform_set != style->transform_set || kept->transform_own != style->transform_own)
 		return 0;
 	if (memcmp(kept->transform_origin, style->transform_origin, sizeof(kept->transform_origin)) != 0 ||
@@ -4608,6 +4671,25 @@ css_style_transform_same(
 	if (memcmp(kept->rotate_own, style->rotate_own, sizeof(kept->rotate_own)) != 0 || memcmp(kept->scale_own, style->scale_own, sizeof(kept->scale_own)) != 0)
 		return 0;
 	return 1;
+}
+
+/* Tells whether a style cuts or fades what is drawn inside it as a whole: a clip-path, a mask or an opacity under one. */
+int
+css_style_covers(
+	const struct css_style *style)
+{
+	/* A clip path, of a url() or a basic shape. */
+	if (style->clip_url != NULL || style->clip_shape != NULL)
+		return 1;
+
+	/* A mask, of an image or a gradient. */
+	if (style->mask_image != NULL || style->mask_gradient != NULL)
+		return 1;
+
+	/* An opacity under one. */
+	if (style->opacity < 1.0f)
+		return 1;
+	return 0;
 }
 
 /* Tells whether an element is the document's root (its parent is the document). */
@@ -4673,6 +4755,57 @@ cascade_svg_drawn(
 			return 0;
 		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
 			return ((const struct dom_element *)node)->tag != DOM_TAG_FOREIGNOBJECT;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether a new style of an element drawn in an inline svg's picture moves or hides the boxes of the
+ * foreignObjects in it: its transform, its display or whether it covers what it holds changed and it holds one.  The
+ * svg's box is made again then (a cover's value that changes and stays a cover is drawn again with the picture).
+ */
+static int
+cascade_svg_foreign_moved(
+	const struct dom_element *element,
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int same;
+	int covered;
+	int covers;
+
+	/* Only an SVG element with no box of its own. */
+	if (element->ns != DOM_NS_SVG || !element->node.document->svg_foreign_seen || !cascade_svg_drawn(element))
+		return 0;
+
+	/* What places the boxes below it. */
+	same = css_style_transform_same(kept, style);
+	covered = css_style_covers(kept);
+	covers = css_style_covers(style);
+	if (same && kept->display == style->display && covered == covers)
+		return 0;
+	return cascade_holds_foreign(&element->node, 0U);
+}
+
+/* Tells whether a node's subtree has a foreignObject of the SVG namespace (too deep a tree says no). */
+static int
+cascade_holds_foreign(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+
+	if (depth > CASCADE_BOXLESS_DEPTH)
+		return 0;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+			return 1;
+		if (cascade_holds_foreign(child, depth + 1U))
+			return 1;
 	}
 	return 0;
 }
@@ -5834,6 +5967,7 @@ cascade_compute(
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
+		style->user_select = parent->user_select;
 		style->image_rendering = parent->image_rendering;
 		style->color_scheme = parent->color_scheme;
 		style->orphans = parent->orphans;
@@ -7734,12 +7868,13 @@ cascade_directionality(
 }
 
 /*
- * Adds the user agent's declaration for an svg that is not the document's
- * root: its overflow is hidden, so it draws nothing outside its viewport,
- * and as a flex or grid item it has no automatic minimum.
+ * Adds the user agent's declarations of an SVG element: an svg element that
+ * is not the root clips to its viewport, and every SVG element but an
+ * outermost svg (one with no SVG element around it, or in a foreignObject)
+ * has its transform-origin at the origin of its user space.
  *
  * The user agent's sheet holds the rules of the HTML namespace only and is
- * not matched with an SVG element, which gets its rule here.
+ * not matched with an SVG element, which gets its rules here.
  * https://www.w3.org/TR/SVG2/styling.html#UAStyleSheet
  */
 static int
@@ -7750,35 +7885,51 @@ cascade_svg_default(
 	struct wb_arena *scratch)
 {
 	const struct css_declaration *declarations;
+	const struct dom_element *parent;
 	struct wb_units units;
 	size_t count;
+	int outermost;
+	int clips;
 	int error;
 
-	/* Only an svg element, and not the root, whose overflow is the viewport's. */
-	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
-		return 0;
-	if (element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT)
+	/* Only an SVG element has these rules. */
+	if (element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Its declaration, parsed once for the engine. */
+	/* An outermost svg is one no SVG element holds, but a foreignObject's HTML. */
+	parent = NULL;
+	if (element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
+		parent = (const struct dom_element *)element->node.parent;
+	outermost = element->tag == DOM_TAG_SVG && (parent == NULL || parent->ns != DOM_NS_SVG || parent->tag == DOM_TAG_FOREIGNOBJECT);
+
+	/* The root's overflow is the viewport's, so it keeps its own. */
+	clips = element->tag == DOM_TAG_SVG && !cascade_element_root(element);
+	if (outermost && !clips)
+		return 0;
+
+	/* Its declarations, parsed once for the engine. */
 	wb_units_init(&units);
-	error = cascade_hint_ascii(&units, "overflow:hidden;");
+	error = 0;
+	if (clips)
+		error = cascade_hint_ascii(&units, "overflow:hidden;");
+	if (error == 0 && !outermost)
+		error = cascade_hint_ascii(&units, "transform-origin:0 0;");
 	if (error == 0)
 		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units.data, units.length, &declarations, &count);
 	wb_units_release(&units);
 	if (error == ENOMEM)
 		return error;
 
-	/* Without the declaration the svg keeps the initial value, as an element does whose hint does not parse. */
+	/* Without the declarations the element keeps the initial values, as an element does whose hint does not parse. */
 	if (error != 0)
 		return 0;
 
-	/* It ranks with the user agent's sheet, under every rule and attribute of the author's. */
+	/* They rank with the user agent's sheet, under every rule and attribute of the author's. */
 	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL, 1U);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the svg has its default. */
+	/* Succeeded: the element has its defaults. */
 	return 0;
 }
 
@@ -7900,8 +8051,10 @@ cascade_presentational(
 		for (index = 0; error == 0 && index < CASCADE_SVG_HINT_COUNT; index++) {
 			if (svg_values[index] == NULL)
 				continue;
-			if (cascade_svg_hints[index].svg_length)
+			if (cascade_svg_hints[index].numbers == CASCADE_SVG_LENGTH)
 				error = cascade_hint_svg_length(&units, cascade_svg_hints[index].name, svg_values[index]);
+			else if (cascade_svg_hints[index].numbers == CASCADE_SVG_ORIGIN)
+				error = cascade_hint_svg_origin(&units, svg_values[index]);
 			else
 				error = cascade_hint_value(&units, cascade_svg_hints[index].name, svg_values[index]);
 		}
@@ -7915,6 +8068,13 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "height");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_svg_length(&units, "height", value);
+	}
+
+	/* The transform attribute is one too, its own syntax written as the transform property's. */
+	if (error == 0 && element->ns == DOM_NS_SVG) {
+		value = dom_attribute_ascii(element, "transform");
+		if (value != NULL)
+			error = cascade_hint_svg_transform(&units, value);
 	}
 
 	/* The geometry attributes of the SVG elements that have them (a bare number is in pixels). */
@@ -8517,6 +8677,121 @@ cascade_hint_value(
 	return error;
 }
 
+/*
+ * Appends the transform declaration an SVG transform attribute gives: the
+ * matrix its functions make (its numbers need no unit, and rotate() takes a
+ * center).  An attribute that is empty or not wholly valid gives none, and
+ * so does one with a unit or a percentage, which browsers do not read.
+ */
+static int
+cascade_hint_svg_transform(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	struct wb_buffer text;
+	struct wb_buffer number;
+	struct vec_matrix matrix;
+	float values[6];
+	const char *cursor;
+	int index;
+	int has_units;
+	int error;
+
+	/* The attribute as text; white space alone gives nothing. */
+	wb_buffer_init(&text);
+	wb_buffer_init(&number);
+	error = vm_string_to_utf8(value, &text);
+	if (error != 0)
+		goto done;
+	cursor = wb_buffer_string(&text);
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r' || *cursor == '\f')
+		cursor++;
+	if (*cursor == '\0')
+		goto done;
+
+	/* A unit or a percentage is not read in the attribute, as browsers do (CSS Transforms 1 would allow units). */
+	has_units = cascade_svg_transform_has_units(cursor);
+	if (has_units)
+		goto done;
+
+	/* The matrix of its functions; a value that is not one is ignored. */
+	if (svg_parse_transform(cursor, &matrix) != 0)
+		goto done;
+	values[0] = matrix.a;
+	values[1] = matrix.b;
+	values[2] = matrix.c;
+	values[3] = matrix.d;
+	values[4] = matrix.e;
+	values[5] = matrix.f;
+
+	/* The declaration, its numbers written as they round trip, whatever the locale. */
+	error = cascade_hint_ascii(units, "transform:matrix(");
+	for (index = 0; index < 6 && error == 0; index++) {
+		wb_buffer_clear(&number);
+		error = vm_number_to_text((double)values[index], 10, &number);
+		if (error == 0)
+			error = cascade_hint_ascii(units, wb_buffer_string(&number));
+		if (error == 0)
+			error = cascade_hint_ascii(units, index < 5 ? "," : ");");
+	}
+
+done:
+	wb_buffer_release(&number);
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Tells whether the text of an SVG transform attribute has a percent sign or a unit: a run of letters that is neither a
+ * function's name (followed by its parenthesis) nor the e of a number's exponent.
+ */
+static int
+cascade_svg_transform_has_units(
+	const char *text)
+{
+	const char *at;
+	const char *end;
+	const char *after;
+	int exponent;
+
+	/* Looks at each run of letters. */
+	for (at = text; *at != '\0'; at++) {
+		/* A percent sign is a unit. */
+		if (*at == '%')
+			return 1;
+
+		/* Only letters make a unit or a name. */
+		if (!((*at >= 'a' && *at <= 'z') || (*at >= 'A' && *at <= 'Z')))
+			continue;
+
+		/* Where the run ends, and what follows it after white space. */
+		for (end = at; (*end >= 'a' && *end <= 'z') || (*end >= 'A' && *end <= 'Z'); end++)
+			continue;
+		for (after = end; *after == ' ' || *after == '\t' || *after == '\n' || *after == '\r' || *after == '\f'; after++)
+			continue;
+
+		/* A function's name. */
+		if (*after == '(') {
+			at = end - 1;
+			continue;
+		}
+
+		/* An exponent: a lone e after a digit or a dot, then digits with or without a sign. */
+		exponent = 0;
+		if (end == at + 1 && (*at == 'e' || *at == 'E') && at > text && ((at[-1] >= '0' && at[-1] <= '9') || at[-1] == '.')) {
+			if (*end >= '0' && *end <= '9')
+				exponent = 1;
+			else if ((*end == '+' || *end == '-') && end[1] >= '0' && end[1] <= '9')
+				exponent = 1;
+		}
+		if (!exponent)
+			return 1;
+	}
+
+	/* Succeeded: no unit. */
+	return 0;
+}
+
 /* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
 static int
 cascade_hint_svg_length(
@@ -8569,6 +8844,104 @@ cascade_hint_svg_length(
 	if (error == 0)
 		error = cascade_hint_ascii(units, "px;");
 	return error;
+}
+
+/*
+ * Appends the transform-origin declaration an SVG transform-origin attribute gives: each word that is a bare number is in
+ * pixels, and the rest (keywords, percentages, lengths with units and calculations) is left as it is.  A value that
+ * could end the declaration or start another or a comment, or with unbalanced parentheses, gives none.
+ */
+static int
+cascade_hint_svg_origin(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	size_t index;
+	size_t start;
+	uint16_t unit;
+	int depth;
+	int found;
+	int error;
+
+	/* Only letters, digits and what numbers and calculations are written with are copied. */
+	found = 0;
+	depth = 0;
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (cascade_hint_white(unit))
+			continue;
+		if ((unit < '0' || unit > '9') && (unit < 'a' || unit > 'z') && (unit < 'A' || unit > 'Z') &&
+		    unit != '.' && unit != '+' && unit != '-' && unit != '%' && unit != '(' && unit != ')' && unit != ',' &&
+		    unit != '*' && unit != '/')
+			return 0;
+		if (unit == '/' && index + 1U < value->length && vm_string_at(value, index + 1U) == '*')
+			return 0;
+		if (unit == '(')
+			depth++;
+		if (unit == ')') {
+			depth--;
+			if (depth < 0)
+				return 0;
+		}
+		found = 1;
+	}
+
+	/* White space alone is not a hint. */
+	if (!found || depth != 0)
+		return 0;
+
+	/* The words one by one, a space before each (a function's spaces do not end its word). */
+	error = cascade_hint_ascii(units, "transform-origin:");
+	index = 0;
+	while (index < value->length && error == 0) {
+		if (cascade_hint_white(vm_string_at(value, index))) {
+			index++;
+			continue;
+		}
+		error = cascade_hint_ascii(units, " ");
+		for (start = index; index < value->length && error == 0; index++) {
+			unit = vm_string_at(value, index);
+			if (depth == 0 && cascade_hint_white(unit))
+				break;
+			if (unit == '(')
+				depth++;
+			if (unit == ')')
+				depth--;
+			error = wb_units_append_code_point(units, unit);
+		}
+		if (error == 0 && cascade_hint_bare_number(value, start, index))
+			error = cascade_hint_ascii(units, "px");
+	}
+	if (error == 0)
+		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/* Tells whether a code unit is ASCII white space. */
+static int
+cascade_hint_white(
+	uint16_t unit)
+{
+	return unit == ' ' || unit == '\t' || unit == '\n' || unit == '\r' || unit == '\f';
+}
+
+/* Tells whether a word of a value is a number with no unit (it ends in a digit and has no other letter than an exponent's). */
+static int
+cascade_hint_bare_number(
+	const struct vm_string *value,
+	size_t start,
+	size_t end)
+{
+	size_t index;
+	uint16_t unit;
+
+	for (index = start; index < end; index++) {
+		unit = vm_string_at(value, index);
+		if ((unit < '0' || unit > '9') && unit != '.' && unit != '+' && unit != '-' && unit != 'e' && unit != 'E')
+			return 0;
+	}
+	unit = vm_string_at(value, end - 1U);
+	return unit >= '0' && unit <= '9';
 }
 
 /* Finds the SVG presentation attribute of a name in cascade_svg_hints (-1: the name is none). */
@@ -15133,6 +15506,34 @@ cascade_features(
 	return features;
 }
 
+/*
+ * Drops from the kept styles what the changes recorded on a document reach,
+ * taking their marks (dom_changes_take_style); a change that asks for every
+ * style retires them all, each to be computed again and compared with the one
+ * kept.
+ */
+void
+css_engine_take_changes(
+	struct css_engine *engine,
+	struct dom_document *document)
+{
+	struct cascade_change_pass pass;
+	int everything;
+
+	/* Read before the walk, which clears it. */
+	everything = document->change_full_style != 0U;
+
+	/* Each changed node's reach. */
+	pass.engine = engine;
+	pass.covered = NULL;
+	pass.siblings = 0;
+	(void)dom_changes_take_style(document, cascade_change_visit, &pass);
+
+	/* Everything when a change asked for it. */
+	if (everything)
+		css_engine_invalidate(engine, NULL, CSS_RESTYLE_RETIRE_ALL);
+}
+
 /* The states of the user's doings (DOM_USER_*) the engine's sheets name. */
 unsigned
 css_engine_user_states(
@@ -17469,6 +17870,7 @@ cascade_style_forget(
 	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
 	engine->restyle_whole = 1;
 	engine->svg_epoch++;
+	engine->serial++;
 
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
@@ -17761,6 +18163,8 @@ cascade_share_hint_named(
 			if (vm_string_equal_ascii(attribute->name, geometry[at]))
 				return 1;
 		}
+		if (vm_string_equal_ascii(attribute->name, "transform"))
+			return 1;
 		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
 		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
 	}
@@ -19215,6 +19619,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
+		    property == CSS_PROP_USER_SELECT ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
 		    property == CSS_PROP_COLOR_SCHEME ||
 		    property == CSS_PROP_ORPHANS ||
@@ -19374,6 +19779,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_ISOLATION:
 		style->isolation = value->keyword;
+		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		style->transform_box = value->keyword;
 		break;
 	case CSS_PROP_TRANSITION_PROPERTY:
 		style->transition_property = value->keyword == 2 ? value->ident : NULL;
@@ -19854,6 +20262,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = value->keyword;
+		break;
+	case CSS_PROP_USER_SELECT:
+		style->user_select = value->keyword;
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = value->keyword;
@@ -20745,6 +21156,9 @@ cascade_inherit(
 	case CSS_PROP_ISOLATION:
 		style->isolation = parent->isolation;
 		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		style->transform_box = parent->transform_box;
+		break;
 	case CSS_PROP_BACKDROP_FILTER:
 		error = cascade_inherit_filters(engine, parent->backdrop_filters, parent->backdrop_filter_count, parent->current_backdrops,
 		    &filters);
@@ -21080,6 +21494,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = parent->pointer_events;
+		break;
+	case CSS_PROP_USER_SELECT:
+		style->user_select = parent->user_select;
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = parent->image_rendering;
@@ -26265,7 +26682,8 @@ cascade_border_image_inherit(
 
 /*
  * Keeps a gradient in the engine's arena: its pixels scaled by the page zoom
- * as every length is, its ems turned to pixels by the font size.
+ * as every length is, its ems turned to pixels by the font size, and the
+ * lengths it kept declared computed.
  */
 static const struct css_gradient *
 cascade_gradient(
@@ -26275,7 +26693,6 @@ cascade_gradient(
 {
 	struct css_gradient resolved;
 	struct css_gradient_stop *stop;
-	struct css_gradient_length *length;
 	unsigned index;
 
 	/* A copy, with the padding of the original so that equal gradients keep equal bytes. */
@@ -26289,25 +26706,151 @@ cascade_gradient(
 			stop->unit = CSS_GRADIENT_AT_PX;
 		} else if (stop->unit == CSS_GRADIENT_AT_PX) {
 			stop->position *= engine->work.zoom_eff;
+		} else if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
+			cascade_gradient_stop(engine, stop, font_size);
 		}
+		if (stop->unit != CSS_GRADIENT_AT_LENGTH)
+			stop->position = cascade_gradient_held(stop->position);
 	}
 
-	/* Each radius: the pixels scaled, the ems added as pixels. */
-	for (index = 0; index < 2U; index++) {
-		length = &resolved.radius[index];
-		length->pixels = length->pixels * engine->work.zoom_eff + length->ems * font_size;
-		length->ems = 0.0f;
-	}
+	/* Each radius (a negative result of a calculation is zero). */
+	for (index = 0; index < 2U; index++)
+		cascade_gradient_length(engine, &resolved.radius[index], font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE);
 
-	/* Each coordinate of the center, the same way. */
-	for (index = 0; index < 2U; index++) {
-		length = &resolved.at[index];
-		length->pixels = length->pixels * engine->work.zoom_eff + length->ems * font_size;
-		length->ems = 0.0f;
-	}
+	/* Each coordinate of the center. */
+	for (index = 0; index < 2U; index++)
+		cascade_gradient_length(engine, &resolved.at[index], font_size, CASCADE_BASIS_LAYOUT);
 
 	/* The kept copy. */
 	return cascade_keep(engine, &resolved, sizeof(resolved));
+}
+
+/*
+ * Computes the position of a stop that was kept as a declared length: pixels
+ * (zoomed as a length is) or a percentage when one of them says it, else the
+ * computed length for the painting to measure against the gradient line.  The
+ * declared value is not kept (equal gradients must keep equal bytes).
+ */
+static void
+cascade_gradient_stop(
+	struct css_engine *engine,
+	struct css_gradient_stop *stop,
+	float font_size)
+{
+	struct css_length length;
+
+	/* The declared value as a width is computed, its percentages the layout's (here the gradient line's). */
+	length = cascade_gradient_computed(engine, stop->held.declared, font_size, CASCADE_BASIS_LAYOUT);
+	memset(&stop->held, 0, sizeof(stop->held));
+
+	/* A position of one kind is the plain form of it. */
+	if (length.unit == CSS_UNIT_PX) {
+		stop->unit = CSS_GRADIENT_AT_PX;
+		stop->position = length.value;
+		return;
+	}
+	if (length.unit == CSS_UNIT_PERCENT && length.offset == 0.0f) {
+		stop->unit = CSS_GRADIENT_AT_PERCENT;
+		stop->position = length.value;
+		return;
+	}
+
+	/* Pixels and a percentage together, or a calculation the layout measures. */
+	stop->position = length.value;
+	stop->held.computed.unit = length.unit;
+	stop->held.computed.offset = length.offset;
+}
+
+/*
+ * Computes one length of a gradient's geometry, its pixels zoomed and its ems
+ * added as pixels.  A declared calculation becomes pixels or a percentage
+ * when one of them says it, else stays the computed length; the declared
+ * value is not kept.
+ */
+static void
+cascade_gradient_length(
+	struct css_engine *engine,
+	struct css_gradient_length *length,
+	float font_size,
+	float basis)
+{
+	struct css_length computed;
+
+	/* The pixels scaled, the ems added as pixels, when the sum says the length. */
+	if (length->kept == 0) {
+		length->pixels = cascade_gradient_held(length->pixels * engine->work.zoom_eff + length->ems * font_size);
+		length->percent = cascade_gradient_held(length->percent);
+		length->ems = 0.0f;
+		return;
+	}
+
+	/* The declared calculation. */
+	computed = cascade_gradient_computed(engine, length->held.declared, font_size, basis);
+	memset(&length->held, 0, sizeof(length->held));
+
+	/* A result of one kind is the plain form of it, held at zero where a negative one is zero. */
+	if (computed.unit == CSS_UNIT_PX) {
+		length->kept = 0;
+		length->pixels = computed.value;
+		if (basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE && length->pixels < 0.0f)
+			length->pixels = 0.0f;
+		return;
+	}
+	if (computed.unit == CSS_UNIT_PERCENT && computed.offset == 0.0f) {
+		length->kept = 0;
+		length->percent = computed.value;
+		if (basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE && length->percent < 0.0f)
+			length->percent = 0.0f;
+		return;
+	}
+
+	/* Pixels and a percentage together, or a calculation the layout measures. */
+	length->percent = computed.value;
+	length->held.computed.unit = computed.unit;
+	length->held.computed.offset = computed.offset;
+}
+
+/*
+ * Computes a declared position or length of a gradient, its pixels and its
+ * percentage held to the range of a length (the number of a kept calculation
+ * names its entry and stays as it is).
+ */
+static struct css_length
+cascade_gradient_computed(
+	struct css_engine *engine,
+	const struct css_value *declared,
+	float font_size,
+	float basis)
+{
+	struct css_length computed;
+
+	/* The declared value as a length is computed. */
+	computed = cascade_length_on(engine, declared, font_size, basis);
+
+	/* Pixels, or a percentage with the pixels added to it. */
+	if (computed.unit == CSS_UNIT_PX) {
+		computed.value = cascade_gradient_held(computed.value);
+	} else if (computed.unit == CSS_UNIT_PERCENT) {
+		computed.value = cascade_gradient_held(computed.value);
+		computed.offset = cascade_gradient_held(computed.offset);
+	}
+
+	/* Succeeded: the computed length. */
+	return computed;
+}
+
+/* Holds a position or a length of a gradient to the range of a length, a NaN to zero, so that no infinity is computed with. */
+static float
+cascade_gradient_held(
+	float value)
+{
+	if (isnan(value))
+		return 0.0f;
+	if (value > CASCADE_LENGTH_MAX)
+		return CASCADE_LENGTH_MAX;
+	if (value < -CASCADE_LENGTH_MAX)
+		return -CASCADE_LENGTH_MAX;
+	return value;
 }
 
 /*
@@ -29449,6 +29992,93 @@ cascade_name_covered(
 	while (above != NULL) {
 		if ((above->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
 			return 1;
+		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
+		above = host != NULL ? &host->node : above->parent;
+	}
+	return 0;
+}
+
+/*
+ * Drops the styles the engine kept for what a changed node reaches: the node
+ * alone for a style bit, and its subtree for a subtree bit (a node whose style
+ * comes out different tells the engine to retire the elements that inherit
+ * from it).  A node that an earlier one of the pass reached already is passed
+ * over: the nodes come in tree order, so what the last one reached (its
+ * subtree, and its following siblings' when they went too) is all that can
+ * hold the nodes after it.
+ */
+static int
+cascade_change_visit(
+	void *context,
+	struct dom_node *node,
+	unsigned bits)
+{
+	struct cascade_change_pass *pass;
+	unsigned scope;
+	int covered;
+
+	/* The document itself changed (its children): every style. */
+	pass = context;
+	if (node->type == DOM_DOCUMENT) {
+		css_engine_invalidate(pass->engine, NULL, CSS_RESTYLE_ALL);
+		pass->covered = node;
+		pass->siblings = 0;
+		return 0;
+	}
+
+	/* Only elements have styles, and the ones reached already are retired. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	covered = cascade_change_covered(pass, node);
+	if (covered)
+		return 0;
+
+	/* An element whose animations or transitions alone moved. */
+	if ((bits & ~DOM_CHANGED_STYLE_TICK) == 0U) {
+		css_engine_invalidate(pass->engine, (struct dom_element *)node, CSS_RESTYLE_SELF | CSS_RESTYLE_TICK);
+		return 0;
+	}
+
+	/* The element, what is below it and its following siblings, as its bits say. */
+	scope = CSS_RESTYLE_SELF;
+	if ((bits & DOM_CHANGED_STYLE_SUBTREE) != 0U)
+		scope = CSS_RESTYLE_SUBTREE;
+	if ((bits & DOM_CHANGED_STYLE_SIBLINGS) != 0U)
+		scope |= CSS_RESTYLE_SIBLINGS;
+	css_engine_invalidate(pass->engine, (struct dom_element *)node, scope);
+
+	/* The node alone leaves its descendants unreached, so a later node below it is not covered. */
+	if ((scope & CSS_RESTYLE_SUBTREE) == 0U)
+		return 0;
+	pass->covered = node;
+	pass->siblings = (scope & CSS_RESTYLE_SIBLINGS) != 0U;
+	return 0;
+}
+
+/* Tells whether what the pass retired last holds a node: the node is in its subtree, or in a following sibling's when those went too. */
+static int
+cascade_change_covered(
+	const struct cascade_change_pass *pass,
+	const struct dom_node *node)
+{
+	const struct dom_node *covered;
+	const struct dom_node *above;
+	const struct dom_element *host;
+
+	/* Nothing retired yet. */
+	covered = pass->covered;
+	if (covered == NULL)
+		return 0;
+
+	/* The node or an ancestor of it is the one retired, or a sibling of it (one that comes later, as the node comes later). */
+	above = node;
+	while (above != NULL) {
+		if (above == covered)
+			return 1;
+		if (pass->siblings && covered->parent != NULL && above->parent == covered->parent)
+			return 1;
+
+		/* On to the parent, or from the root of a shadow tree to its host. */
 		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
 		above = host != NULL ? &host->node : above->parent;
 	}

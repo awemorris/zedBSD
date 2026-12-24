@@ -15,13 +15,18 @@
  * foreignObject is placed by is written when the svg is laid out (its size is known then): layout_svg_foreign_fit.
  *
  * Boxes of the HTML are drawn above the picture's shapes, whatever the order of the elements in the svg is, and the
- * svg's own opacity and filter do not reach them.  They are painted in the layer of the positioned boxes, so they
+ * svg's own opacity and filter do not reach them.  A box that a clip path, a mask or an opacity around it covers
+ * (its own clip path or url() mask too) is masked by what the picture shows of it (page_svg_cover), so those cut and
+ * fade it, and the shapes painted after it hide it; a box with nothing around it stays above every shape, and a
+ * filter or a blend mode reaches neither.  The boxes are painted in the layer of the positioned boxes, so they
  * also come above the text of the page that follows the svg and overlaps it.  The svg cuts them at its content box
- * (the box's overflow is hidden once it has them).  A foreignObject's own overflow and transform properties are not
- * looked at: the box is cut to its rectangle and placed by the svg.  A foreignObject inside a nested <svg> is not
- * shown, nor is one whose display is contents.  Only the children of a <g>, an <a> and, of a <switch>, the first one
- * whose conditional processing attributes hold are looked at (the elements a picture does not draw, as <defs> and
- * <symbol>, are not).  A transform that scales the svg itself scales them with it, about its transform-origin.
+ * (the box's overflow is hidden once it has them).  The transforms of the foreignObject and of the groups around it,
+ * from their styles (of which the transform attribute is a part), place the box as they place the picture's shapes.
+ * A foreignObject's own overflow is not looked at: the box is cut to its rectangle.  A foreignObject inside a nested
+ * <svg> is not shown, nor is one whose display is contents.  Only the children of a <g>, an <a> and, of a <switch>,
+ * the first one whose conditional processing attributes hold are looked at (the elements a picture does not draw, as
+ * <defs> and <symbol>, are not).  A transform that scales the svg itself scales them with it, about its
+ * transform-origin.
  */
 
 #include "layout/layout.h"
@@ -47,9 +52,11 @@ struct foreign_run {
 	int visits;
 };
 
-static int foreign_children(struct foreign_run *run, const struct dom_node *node, const struct css_style *style, const struct vec_matrix *group, int depth, int first_only);
-static int foreign_visit(struct foreign_run *run, struct dom_element *element, const struct css_style *parent, const struct vec_matrix *group, int depth);
-static int foreign_make(struct foreign_run *run, struct dom_element *element, const struct css_style *parent, const struct vec_matrix *matrix, int depth);
+static int foreign_children(struct foreign_run *run, const struct dom_node *node, const struct css_style *style, const struct layout_svg_fo_step *steps, int cover, int depth, int first_only);
+static int foreign_visit(struct foreign_run *run, struct dom_element *element, const struct css_style *parent, const struct layout_svg_fo_step *steps, int cover, int depth);
+static int foreign_step(struct foreign_run *run, const struct dom_element *element, const struct css_style *style, const struct layout_svg_fo_step **steps);
+static int foreign_make(struct foreign_run *run, struct dom_element *element, const struct css_style *parent, const struct layout_svg_fo_step *steps, int cover, int depth);
+static int foreign_url_attribute(const struct dom_element *element, const char *name);
 static const char *foreign_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int foreign_same_name(const struct vm_string *string, const char *name);
 static int foreign_holds(const struct dom_element *element);
@@ -71,7 +78,6 @@ layout_svg_foreign_build(
 	int depth)
 {
 	struct foreign_run run;
-	struct vec_matrix group;
 	int error;
 
 	/* Nothing is walked when the document has no foreignObject, nor when the svg has none under it. */
@@ -83,8 +89,7 @@ layout_svg_foreign_build(
 	run.css = css;
 	run.box = box;
 	run.visits = 0;
-	vec_matrix_identity(&group);
-	error = foreign_children(&run, &element->node, style, &group, depth + 1, 0);
+	error = foreign_children(&run, &element->node, style, NULL, 0, depth + 1, 0);
 	return error;
 }
 
@@ -94,7 +99,8 @@ foreign_children(
 	struct foreign_run *run,
 	const struct dom_node *node,
 	const struct css_style *style,
-	const struct vec_matrix *group,
+	const struct layout_svg_fo_step *steps,
+	int cover,
 	int depth,
 	int first_only)
 {
@@ -118,29 +124,29 @@ foreign_children(
 		if (first_only) {
 			if (!foreign_holds(element))
 				continue;
-			return foreign_visit(run, element, style, group, depth);
+			return foreign_visit(run, element, style, steps, cover, depth);
 		}
-		error = foreign_visit(run, element, style, group, depth);
+		error = foreign_visit(run, element, style, steps, cover, depth);
 		if (error != 0)
 			return error;
 	}
 	return 0;
 }
 
-/* Looks at one element: a group, a link or a switch is walked into with its transform, a foreignObject is made a box. */
+/* Looks at one element: a group, a link or a switch is walked into with its style's transform, a foreignObject is made a box. */
 static int
 foreign_visit(
 	struct foreign_run *run,
 	struct dom_element *element,
 	const struct css_style *parent,
-	const struct vec_matrix *group,
+	const struct layout_svg_fo_step *steps,
+	int cover,
 	int depth)
 {
 	struct css_style *own;
-	struct vec_matrix local;
-	struct vec_matrix next;
-	struct wb_buffer buffer;
-	const char *text;
+	int covers;
+	int attribute;
+	const struct dom_element *masked;
 	int is_group;
 	int is_switch;
 	int is_foreign;
@@ -171,41 +177,154 @@ foreign_visit(
 		return 0;
 	}
 
-	/* Its transform attribute: an invalid one is ignored. */
-	vec_matrix_identity(&local);
-	wb_buffer_init(&buffer);
-	text = foreign_attribute(element, "transform", &buffer);
-	if (text != NULL && svg_parse_transform(text, &local) != 0)
-		vec_matrix_identity(&local);
-	wb_buffer_release(&buffer);
-	vec_matrix_multiply(&next, &local, group);
+	/*
+	 * Whether the box of what it holds is covered: a group's clip path, mask or opacity, and a foreignObject's own
+	 * url() clip path or mask of a <mask> (its own opacity, basic shape, gradient mask and image mask are its box's).
+	 */
+	if (is_foreign) {
+		masked = NULL;
+		if (own->mask_image != NULL)
+			masked = layout_mask_element(element->node.document, own->mask_image);
+		covers = 0;
+		if (masked != NULL)
+			covers = 1;
+		else if (own->clip_url != NULL)
+			covers = 1;
+	} else {
+		covers = css_style_covers(own);
+	}
+
+	/* So does an attribute of either that names one by url() (none names nothing). */
+	attribute = foreign_url_attribute(element, "clip-path");
+	if (!attribute)
+		attribute = foreign_url_attribute(element, "mask");
+	if (covers || attribute)
+		cover = 1;
+
+	/* Its style's transform, the transform attribute's among them, is the next step in. */
+	error = foreign_step(run, element, own, &steps);
+	if (error != 0) {
+		free(own);
+		return error;
+	}
 
 	/* A foreignObject has its box. */
 	if (is_foreign) {
 		free(own);
-		return foreign_make(run, element, parent, &next, depth);
+		return foreign_make(run, element, parent, steps, cover, depth);
 	}
 
-	/* A group, a link or a switch: the children go on with the matrix. */
-	error = foreign_children(run, &element->node, own, &next, depth + 1, is_switch);
+	/* A group, a link or a switch: the children go on with its transform. */
+	error = foreign_children(run, &element->node, own, steps, cover, depth + 1, is_switch);
 	free(own);
 	return error;
 }
 
-/* Makes the box of a foreignObject under the svg's: its geometry and matrix kept for the layout of the svg, its HTML built as any. */
+/*
+ * Adds a style's transform to the ones around it, when it has one (the list of functions is copied: the style goes).
+ * A group, a link or a switch whose transform-box is its bounding box, which is not known here, keeps its transform
+ * attribute alone; one whose display is contents has no transform.
+ */
+static int
+foreign_step(
+	struct foreign_run *run,
+	const struct dom_element *element,
+	const struct css_style *style,
+	const struct layout_svg_fo_step **steps)
+{
+	struct layout_svg_fo_step *step;
+	struct css_transform_op *ops;
+	struct vec_matrix matrix;
+	struct wb_buffer buffer;
+	const char *text;
+	size_t size;
+	int attribute;
+	int is_foreign;
+	int error;
+
+	/* An element whose display is contents has no box, and so no transform. */
+	if (style->display == CSS_DISPLAY_CONTENTS)
+		return 0;
+
+	/* No function and no individual property leaves the chain as it is (transform: none wins over the attribute). */
+	if (style->transform_op_count == 0 && style->transform_own == 0)
+		return 0;
+
+	/* A foreignObject's bounding box is its rectangle; a group has none here. */
+	is_foreign = element->tag == DOM_TAG_FOREIGNOBJECT;
+	attribute = !is_foreign && style->transform_box != CSS_TRANSFORM_BOX_VIEW;
+
+	/* The attribute's matrix (an invalid one is ignored), or nothing. */
+	if (attribute) {
+		wb_buffer_init(&buffer);
+		text = foreign_attribute(element, "transform", &buffer);
+		error = EINVAL;
+		if (text != NULL)
+			error = svg_parse_transform(text, &matrix);
+		wb_buffer_release(&buffer);
+		if (error != 0)
+			return 0;
+	}
+
+	/* The step, in the tree's memory. */
+	step = wb_arena_zalloc(&run->tree->arena, sizeof(*step));
+	if (step == NULL)
+		return ENOMEM;
+
+	if (attribute) {
+		/* One matrix about the origin of the user space. */
+		ops = wb_arena_zalloc(&run->tree->arena, sizeof(*ops));
+		if (ops == NULL)
+			return ENOMEM;
+		ops->kind = CSS_TRANSFORM_MATRIX;
+		ops->number[0] = matrix.a;
+		ops->number[1] = matrix.b;
+		ops->number[2] = matrix.c;
+		ops->number[3] = matrix.d;
+		ops->number[4] = matrix.e;
+		ops->number[5] = matrix.f;
+		step->parts.ops = ops;
+		step->parts.op_count = 1;
+		step->parts.origin[0].unit = CSS_UNIT_PX;
+		step->parts.origin[1].unit = CSS_UNIT_PX;
+		step->parts.zoom = 1.0f;
+	} else {
+		/* The parts of the style, a foreignObject's own measured in its rectangle for another transform-box. */
+		css_transform_parts_of(style, &step->parts);
+		step->own_box = style->transform_box != CSS_TRANSFORM_BOX_VIEW;
+
+		/* The list is copied, as the style goes. */
+		if (step->parts.op_count > 0) {
+			size = (size_t)step->parts.op_count * sizeof(*ops);
+			ops = wb_arena_alloc(&run->tree->arena, size);
+			if (ops == NULL)
+				return ENOMEM;
+			memcpy(ops, step->parts.ops, size);
+			step->parts.ops = ops;
+		}
+	}
+
+	/* Succeeded: it is the innermost one. */
+	step->outer = *steps;
+	*steps = step;
+	return 0;
+}
+
+/* Makes the box of a foreignObject under the svg's: its geometry and transforms kept for the layout of the svg, its HTML built as any. */
 static int
 foreign_make(
 	struct foreign_run *run,
 	struct dom_element *element,
 	const struct css_style *parent,
-	const struct vec_matrix *matrix,
+	const struct layout_svg_fo_step *steps,
+	int cover,
 	int depth)
 {
 	struct layout_svg_fo *fo;
 	struct layout_box *before;
 	int error;
 
-	/* The geometry as written, and the matrix of the groups. */
+	/* The geometry as written, and the transforms around it. */
 	fo = wb_arena_zalloc(&run->tree->arena, sizeof(*fo));
 	if (fo == NULL)
 		return ENOMEM;
@@ -213,12 +332,8 @@ foreign_make(
 	foreign_length(element, "y", &fo->value[1], &fo->unit[1]);
 	foreign_length(element, "width", &fo->value[2], &fo->unit[2]);
 	foreign_length(element, "height", &fo->value[3], &fo->unit[3]);
-	fo->matrix[0] = matrix->a;
-	fo->matrix[1] = matrix->b;
-	fo->matrix[2] = matrix->c;
-	fo->matrix[3] = matrix->d;
-	fo->matrix[4] = matrix->e;
-	fo->matrix[5] = matrix->f;
+	fo->step = steps;
+	fo->cover = cover;
 	fo->op.kind = CSS_TRANSFORM_MATRIX;
 	fo->op.number[0] = 1.0f;
 	fo->op.number[3] = 1.0f;
@@ -234,6 +349,114 @@ foreign_make(
 	/* The svg's box has foreignObject boxes under it when the element made one. */
 	if (run->box->last_child != before)
 		run->box->svg_foreign = 1;
+	return 0;
+}
+
+/* Tells whether an element's attribute of a name names something by url(), as the svg's drawing reads it. */
+static int
+foreign_url_attribute(
+	const struct dom_element *element,
+	const char *name)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	int differs;
+	int named;
+
+	/* The value past its leading spaces. */
+	wb_buffer_init(&buffer);
+	text = foreign_attribute(element, name, &buffer);
+	named = 0;
+	if (text != NULL) {
+		while (*text == ' ')
+			text++;
+		differs = strncmp(text, "url(", 4);
+		if (differs == 0)
+			named = 1;
+	}
+	wb_buffer_release(&buffer);
+	return named;
+}
+
+/*
+ * Finds the <mask> element of a document that a url() of a mask names by its fragment, which the svg's drawing draws (an
+ * image of its own, which the box draws, is not one).  NULL for none.
+ */
+struct dom_element *
+layout_mask_element(
+	struct dom_document *document,
+	const struct vm_string *url)
+{
+	struct dom_element *found;
+	struct dom_element *mask;
+	struct wb_buffer buffer;
+	const char *text;
+	const char *fragment;
+	int fragmented;
+	int named;
+	int error;
+
+	/* Only a URL with a fragment names an element; the others are not turned into text. */
+	fragmented = layout_url_names_fragment(url);
+	if (!fragmented)
+		return NULL;
+
+	/* Turns the url into text. */
+	wb_buffer_init(&buffer);
+	error = vm_string_to_utf8(url, &buffer);
+	if (error != 0) {
+		wb_buffer_release(&buffer);
+		return NULL;
+	}
+	text = wb_buffer_string(&buffer);
+
+	/* Takes the element of its fragment's id. */
+	mask = NULL;
+	fragment = strchr(text, '#');
+	if (fragment != NULL) {
+		error = dom_document_first_id(document, fragment + 1, &found);
+		if (error == 0 && found != NULL && found->ns == DOM_NS_SVG) {
+			named = foreign_same_name(found->local_name, "mask");
+			if (named)
+				mask = found;
+		}
+	}
+	wb_buffer_release(&buffer);
+
+	/* Succeeded: the element, or NULL. */
+	return mask;
+}
+
+/*
+ * Tells whether a URL may name an element by its fragment: it has a '#', and is no data: URL, whose '#' is of its content
+ * (and which may be a whole picture long).
+ */
+int
+layout_url_names_fragment(
+	const struct vm_string *url)
+{
+	const char *scheme;
+	size_t index;
+	uint16_t unit;
+
+	/* A data: URL begins so (a resolved URL's scheme is in lower case). */
+	scheme = "data:";
+	for (index = 0; scheme[index] != '\0' && index < url->length; index++) {
+		unit = vm_string_at(url, index);
+		if (unit != (uint16_t)scheme[index])
+			break;
+	}
+	if (scheme[index] == '\0')
+		return 0;
+
+	/* The fragment is at the end: the '#' is looked for from there. */
+	for (index = url->length; index > 0; index--) {
+		unit = vm_string_at(url, index - 1U);
+		if (unit == '#')
+			return 1;
+	}
+
+	/* Succeeded: no fragment. */
 	return 0;
 }
 
@@ -288,6 +511,15 @@ layout_svg_foreign_style(
 	style->z_index_auto = 1;
 	style->z_index = 0;
 
+	/*
+	 * A covered box's url() clip path and mask are drawn into its cover, so it does not apply them again; its own
+	 * basic shape stays its box's, and its own gradient or image mask gives way to the cover's.
+	 */
+	if (fo->cover) {
+		style->clip_url = NULL;
+		style->mask_image = NULL;
+	}
+
 	/* One function of transform about the top left (identity until the layout of the svg gives its values). */
 	style->transform_ops = &fo->op;
 	style->transform_op_count = 1;
@@ -300,9 +532,9 @@ layout_svg_foreign_style(
 
 /*
  * Places a foreignObject's box in its svg's content box: the svg's viewBox (fitted by preserveAspectRatio, or the
- * zoom alone when it has none) and the groups' matrix put its top left somewhere and scale and turn it; the box is as
- * big as the rectangle before that, so what is in it is drawn as big as the rectangle's user units make it.  svg is
- * laid out: its size is known.
+ * zoom alone when it has none) and the transforms around it put its top left somewhere and scale and turn it; the
+ * box is as big as the rectangle before that, so what is in it is drawn as big as the rectangle's user units make it.
+ * svg is laid out: its size is known.
  */
 int
 layout_svg_foreign_fit(
@@ -319,8 +551,13 @@ layout_svg_foreign_fit(
 	struct svg_aspect aspect;
 	struct vec_rect view_box;
 	struct vec_matrix view;
-	struct vec_matrix group;
+	struct vec_matrix local;
 	struct vec_matrix whole;
+	struct vec_matrix shift;
+	struct vec_matrix grow;
+	const struct layout_svg_fo_step *step;
+	struct css_matrix transform;
+	int has;
 	struct vec_point point;
 	struct wb_buffer buffer;
 	const char *text;
@@ -328,12 +565,14 @@ layout_svg_foreign_fit(
 	float content_width;
 	float content_height;
 	float geometry[4];
+	float viewport[4];
 	float number[4];
 	float left;
 	float top;
 	int have_view;
 	int identity;
 	int index;
+	int error;
 
 	/* The svg's content box in pixels, and the zoom a user unit is made larger by. */
 	fo = box->svg_fo;
@@ -386,14 +625,51 @@ layout_svg_foreign_fit(
 	if (geometry[3] < 0.0f)
 		geometry[3] = 0.0f;
 
-	/* The groups' matrix, then the viewBox's: where the top left goes, and the linear part the box is scaled and turned by. */
-	group.a = fo->matrix[0];
-	group.b = fo->matrix[1];
-	group.c = fo->matrix[2];
-	group.d = fo->matrix[3];
-	group.e = fo->matrix[4];
-	group.f = fo->matrix[5];
-	vec_matrix_multiply(&whole, &group, &view);
+	/* The reference box of a transform in the viewport. */
+	viewport[0] = 0.0f;
+	viewport[1] = 0.0f;
+	viewport[2] = context.viewport_width;
+	viewport[3] = context.viewport_height;
+
+	/*
+	 * The transforms from the innermost out (their percentages of the viewport, or of the rectangle for a transform-box
+	 * that is the bounding box), then the viewBox's: where the top left goes, and the linear part the box is scaled and
+	 * turned by.
+	 */
+	vec_matrix_identity(&whole);
+	for (step = fo->step; step != NULL; step = step->outer) {
+		has = css_transform_parts_matrix(&step->parts, step->own_box ? geometry : viewport, &transform);
+		if (!has)
+			continue;
+		local.a = transform.a;
+		local.b = transform.b;
+		local.c = transform.c;
+		local.d = transform.d;
+		local.e = transform.e;
+		local.f = transform.f;
+		vec_matrix_multiply(&whole, &whole, &local);
+	}
+
+	/*
+	 * A covered box's mask is drawn in the svg's user space: from there back through the transforms, past the
+	 * rectangle's corner and by the zoom, to the pixels of the box (nothing is shown for one that cannot be undone).
+	 */
+	if (fo->cover) {
+		error = vec_matrix_invert(&fo->cover_map, &whole);
+		if (error != 0) {
+			memset(&fo->cover_map, 0, sizeof(fo->cover_map));
+		} else {
+			vec_matrix_identity(&shift);
+			shift.e = -geometry[0];
+			shift.f = -geometry[1];
+			vec_matrix_multiply(&fo->cover_map, &fo->cover_map, &shift);
+			vec_matrix_identity(&grow);
+			grow.a = zoom;
+			grow.d = zoom;
+			vec_matrix_multiply(&fo->cover_map, &fo->cover_map, &grow);
+		}
+	}
+	vec_matrix_multiply(&whole, &whole, &view);
 	point.x = geometry[0];
 	point.y = geometry[1];
 	point = vec_matrix_apply(&whole, point);

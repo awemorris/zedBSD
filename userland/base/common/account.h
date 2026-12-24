@@ -87,6 +87,7 @@ int account_password_hash(const char *password, char *hash, size_t size);
 int account_shadow_replace(const char *text, size_t length, const char *name, const char *hash, long day, char *output, size_t capacity, size_t *written);
 int account_shadow_set(const char *name, const char *hash);
 int account_in_wheel(const char *name, gid_t primary);
+int account_wheel_read(const char *name, gid_t primary, int *in_wheel);
 int account_files_lock(void);
 void account_files_unlock(void);
 int account_file_read(const char *path, char *buffer, size_t capacity, size_t *length);

@@ -37,6 +37,7 @@
  */
 
 #include "page/page.h"
+#include "text/emoji.h"
 
 #include <errno.h>
 #include <math.h>
@@ -118,6 +119,7 @@ static const char *const form_widget_types[] = {
 };
 
 static struct dom_element *form_editable(struct page *page);
+static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, long rows, unsigned modifiers, int *handled);
 static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
 static int form_number(const struct dom_element *element);
@@ -136,7 +138,6 @@ static int form_compose_over(struct page *page, struct dom_element *element);
 static void form_compose_clear(struct page *page, struct dom_element *element);
 static int form_commit(struct page *page, struct dom_element *element, const char *text, uint32_t before, uint32_t after);
 static int form_remove_around(struct page *page, struct dom_element *element, uint32_t before, uint32_t after, int composing);
-static int form_text_units(const char *text, int lines, struct wb_units *units);
 static int form_compose_finish(struct page *page, struct dom_element *element);
 static int form_edit(struct page *page, struct dom_element *element, int edit);
 static int form_before(struct page *page, struct dom_element *element, const char *input_type, const struct wb_units *data, int composing, int *canceled);
@@ -147,12 +148,14 @@ static int form_holds_text(const struct dom_element *element);
 static int form_keeps_focus(struct page *page, const struct dom_element *element);
 static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
+static size_t form_erase_back(const struct wb_units *units, size_t offset);
 static size_t form_limit(const struct dom_element *element);
 static struct dom_element *form_default_button(struct dom_element *form, int enabled);
 static int form_blocks_submission(const struct dom_element *element);
 static int form_blocking_fields(struct dom_element *form);
 static int form_disabled(const struct dom_element *element);
 static int form_toggle(struct page *page, struct dom_element *element);
+static int form_mode_purpose(const struct dom_element *element, int *purpose);
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
@@ -418,8 +421,9 @@ page_is_editing(
  * Does what a key does in the focused text control: types its text, or
  * moves the caret or deletes (Backspace, Delete, the arrows, Home, End;
  * with Control, Backspace and Delete take a word; Enter in a textarea
- * starts a new line).  *handled says whether the key was the control's;
- * the others keep their default action.
+ * starts a new line).  Without a control, the focused editing host takes it
+ * (editing.c).  *handled says whether the key was one of theirs; the others
+ * keep their default action.
  */
 int
 page_edit_key(
@@ -434,11 +438,17 @@ page_edit_key(
 	int edit;
 	int error;
 
-	/* Only a text control with the focus takes keys. */
+	/* Only a text control or an editing host with the focus takes keys. */
 	*handled = 0;
 	element = form_editable(page);
-	if (element == NULL)
+	if (element == NULL) {
+		error = page_editing_key(page, key, text, modifiers, handled);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the host's key is carried out, or nobody's. */
 		return 0;
+	}
 
 	/* A key held with Control, Alt or Meta is a command, not typing. */
 	typing = text != NULL && text[0] != '\0';
@@ -705,7 +715,11 @@ page_place_caret(
 	pen = 0;
 	best = first;
 	for (index = first; index < last; index = next) {
-		next = index + wb_utf16_decode(value.data + index, last - index, &code_point);
+		/* A password's units are bullets, a character at a time; other text is passed a cluster at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			next = index + wb_utf16_decode(value.data + index, last - index, &code_point);
+		else
+			next = text_cluster_end(value.data, last, index);
 		from = layout_shown_unit(&shown, index);
 		to = layout_shown_unit(&shown, next);
 		if (kind == DOM_CONTROL_PASSWORD)
@@ -909,8 +923,6 @@ page_compose_context(
 	int *purpose,
 	unsigned *hints)
 {
-	static const char *const modes[] = { "numeric", "decimal", "tel", "email", "url" };
-	static const int mode_purposes[] = { PAGE_PURPOSE_DIGITS, PAGE_PURPOSE_NUMBER, PAGE_PURPOSE_PHONE, PAGE_PURPOSE_EMAIL, PAGE_PURPOSE_URL };
 	static const char *const types[] = { "number", "tel", "email", "url" };
 	static const int type_purposes[] = { PAGE_PURPOSE_NUMBER, PAGE_PURPOSE_PHONE, PAGE_PURPOSE_EMAIL, PAGE_PURPOSE_URL };
 	struct dom_element *element;
@@ -929,8 +941,15 @@ page_compose_context(
 	*purpose = PAGE_PURPOSE_NORMAL;
 	*hints = 0U;
 	element = page_text_element(page);
-	if (element == NULL)
-		return 0;
+	if (element == NULL) {
+		/* An editing host: its text is not told; its inputmode is, and it may have several lines. */
+		element = page_editing_host(page);
+		if (element == NULL)
+			return 0;
+		(void)form_mode_purpose(element, purpose);
+		*hints = PAGE_HINT_MULTILINE;
+		return 1;
+	}
 	control = element->control;
 	if (control == NULL)
 		return 0;
@@ -978,16 +997,9 @@ page_compose_context(
 		*hints |= PAGE_HINT_MULTILINE;
 
 	/* Its inputmode, which says it best. */
-	mode = dom_attribute_ascii(element, "inputmode");
-	if (mode != NULL) {
-		for (index = 0; index < sizeof(modes) / sizeof(modes[0]); index++) {
-			same = form_equal_folded(mode, modes[index]);
-			if (same) {
-				*purpose = mode_purposes[index];
-				return 1;
-			}
-		}
-	}
+	same = form_mode_purpose(element, purpose);
+	if (same)
+		return 1;
 
 	/* Else its type. */
 	type = dom_attribute_ascii(element, "type");
@@ -1012,7 +1024,8 @@ page_compose_context(
  * cursor (none when begin is negative or not before the cursor).  Line
  * breaks are dropped and the value does not change; the page hears of the
  * composition (compositionstart, compositionupdate, and compositionend when
- * it ends so).
+ * it ends so).  An editing host takes the text into its document instead
+ * (editing.c).
  */
 int
 page_compose(
@@ -1029,10 +1042,14 @@ page_compose(
 	if (error != 0)
 		return error;
 
-	/* Only a control an input method composes in shows it. */
+	/* A control an input method composes in shows it; without one an editing host may hear of it (editing.c). */
 	element = page_compose_element(page);
-	if (element == NULL)
+	if (element == NULL) {
+		error = page_editing_compose(page, text, begin, cursor);
+		if (error != 0)
+			return error;
 		return 0;
+	}
 
 	/* The text, while the element is kept alive across the page's listeners. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
@@ -1070,10 +1087,20 @@ page_commit_text(
 	if (error != 0)
 		return error;
 
-	/* Only a control that takes an input method's text takes it. */
+	/* A control that takes an input method's text takes it; without one an editing host may hear of it. */
 	element = page_text_element(page);
-	if (element == NULL)
+	if (element == NULL) {
+		/* The deletion around a host's caret, then the text; no text and nothing to delete ends the composing. */
+		if (before != 0U || after != 0U)
+			error = page_editing_delete(page, before, after);
+		if (error == 0 && text[0] != '\0')
+			error = page_editing_commit(page, text);
+		else if (error == 0 && before == 0U && after == 0U)
+			error = page_editing_compose(page, "", -1, -1);
+		if (error != 0)
+			return error;
 		return 0;
+	}
 
 	/* The text, while the element is kept alive across the page's listeners. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
@@ -1100,7 +1127,19 @@ page_compose_settle(
 {
 	struct dom_element *element;
 	struct dom_element *composes;
+	struct dom_element *host;
 	int error;
+
+	/* A composition in an editing host goes on while the host still takes it. */
+	if (page->editing.composing) {
+		host = page_editing_host(page);
+		if (host != page->editing.host) {
+			error = page_editing_end(page, PAGE_EDITING_END);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
 
 	/* The focused control the page was told of a composition in. */
 	element = page_focused_element(page);
@@ -1121,12 +1160,53 @@ page_compose_settle(
 	return 0;
 }
 
+/* Gives UTF-8 text as UTF-16 into units, which it initializes (the caller releases it on either outcome); without its line breaks unless lines says so. */
+int
+page_text_units(
+	const char *text,
+	int lines,
+	struct wb_units *units)
+{
+	size_t length;
+	size_t index;
+	size_t kept;
+	int error;
+
+	/* The text. */
+	wb_units_init(units);
+	length = strlen(text);
+	error = wb_utf8_to_units((const unsigned char *)text, length, units);
+	if (error != 0)
+		return error;
+	if (lines)
+		return 0;
+
+	/* Without its line breaks. */
+	kept = 0;
+	for (index = 0; index < units->length; index++) {
+		if (units->data[index] == 0x0aU || units->data[index] == 0x0dU)
+			continue;
+		units->data[kept] = units->data[index];
+		kept++;
+	}
+	units->length = kept;
+
+	/* Succeeded: the text is in units. */
+	return 0;
+}
+
 /* Ends what an input method was composing in a control that loses the focus. */
 void
 page_compose_end(
 	struct page *page,
 	struct dom_element *element)
 {
+	/* An editing host's composition ends without events. */
+	if (element != NULL && element == page->editing.host) {
+		(void)page_editing_end(page, PAGE_EDITING_DROP);
+		return;
+	}
+
 	/* A control that was not composing has nothing to end; an element that left the page hears nothing. */
 	if (element == NULL || element->control == NULL)
 		return;
@@ -1154,6 +1234,11 @@ page_compose_commit(
 	struct dom_element *element)
 {
 	int error;
+
+	/* What an input method composes in an editing host ends with the focus, even when no element had it. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
 
 	/* No control has nothing to commit. */
 	if (element == NULL)
@@ -1263,7 +1348,7 @@ form_edit_key(
 	kind = dom_control_kind(element);
 	if (text != NULL && strcmp(key, "Enter") != 0) {
 		*handled = 1;
-		error = form_text_units(text, 1, &typed);
+		error = page_text_units(text, 1, &typed);
 		if (error == 0)
 			error = form_type(page, element, &typed, 0);
 		wb_units_release(&typed);
@@ -1322,7 +1407,7 @@ form_compose(
 	control = dom_control_of(element);
 	if (control == NULL)
 		return ENOMEM;
-	error = form_text_units(text, 0, &composed);
+	error = page_text_units(text, 0, &composed);
 	if (error != 0) {
 		wb_units_release(&composed);
 		return error;
@@ -1578,7 +1663,7 @@ form_commit(
 	}
 
 	/* The text, the last of a composition when there is one. */
-	error = form_text_units(text, 1, &committed);
+	error = page_text_units(text, 1, &committed);
 	composing = control->composing;
 	if (error == 0 && composing)
 		error = form_compose_told(page, element, &committed);
@@ -1651,41 +1736,6 @@ form_remove_around(
 		return error;
 
 	/* Succeeded: the text is out of the value. */
-	return 0;
-}
-
-/* Gives UTF-8 text as UTF-16 into units, which it initializes (the caller releases it on either outcome); without its line breaks unless lines says so. */
-static int
-form_text_units(
-	const char *text,
-	int lines,
-	struct wb_units *units)
-{
-	size_t length;
-	size_t index;
-	size_t kept;
-	int error;
-
-	/* The text. */
-	wb_units_init(units);
-	length = strlen(text);
-	error = wb_utf8_to_units((const unsigned char *)text, length, units);
-	if (error != 0)
-		return error;
-	if (lines)
-		return 0;
-
-	/* Without its line breaks. */
-	kept = 0;
-	for (index = 0; index < units->length; index++) {
-		if (units->data[index] == 0x0aU || units->data[index] == 0x0dU)
-			continue;
-		units->data[kept] = units->data[index];
-		kept++;
-	}
-	units->length = kept;
-
-	/* Succeeded: the text is in units. */
 	return 0;
 }
 
@@ -2427,12 +2477,18 @@ form_edit(
 	}
 	switch (edit) {
 	case FORM_EDIT_BACKSPACE:
-		/* The character before the caret. */
-		start = form_step_back(&value, start);
+		/* What the caret stands after (an emoji's sequence goes whole); a password's characters one at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			start = form_step_back(&value, start);
+		else
+			start = form_erase_back(&value, start);
 		break;
 	case FORM_EDIT_DELETE:
-		/* The character after the caret. */
-		end = form_step_on(&value, end);
+		/* The cluster after the caret; a password's characters one at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			end = form_step_on(&value, end);
+		else if (end < value.length)
+			end = text_cluster_end(value.data, value.length, end);
 		break;
 	case FORM_EDIT_WORD_BACKSPACE:
 		/* The word before the caret; a password's words are not told. */
@@ -2450,16 +2506,24 @@ form_edit(
 		/* The line up to the caret, or the line break before it at the line's start. */
 		while (start > 0 && value.data[start - 1U] != 0x0aU)
 			start--;
-		if (start == caret)
+		if (start == caret && kind == DOM_CONTROL_PASSWORD)
 			start = form_step_back(&value, start);
+		else if (start == caret)
+			start = form_erase_back(&value, start);
 		break;
 	case FORM_EDIT_LEFT:
-		/* One character back. */
-		caret = form_step_back(&value, caret);
+		/* One cluster back; a password's characters one at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			caret = form_step_back(&value, caret);
+		else
+			caret = text_cluster_start(value.data, value.length, caret);
 		break;
 	case FORM_EDIT_RIGHT:
-		/* One character on. */
-		caret = form_step_on(&value, caret);
+		/* One cluster on; a password's characters one at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			caret = form_step_on(&value, caret);
+		else if (caret < value.length)
+			caret = text_cluster_end(value.data, value.length, caret);
 		break;
 	case FORM_EDIT_HOME:
 		caret = 0;
@@ -2551,6 +2615,42 @@ form_step_on(
 }
 
 /*
+ * Finds where what Backspace removes before an offset starts: the last
+ * character or emoji sequence of the cluster there, with the variation
+ * selectors after it (a combining mark or a skin tone that is not part of a
+ * sequence goes by itself).
+ */
+static size_t
+form_erase_back(
+	const struct wb_units *units,
+	size_t offset)
+{
+	size_t at;
+	size_t last;
+	size_t step;
+
+	/* The start has nothing before it. */
+	if (offset == 0)
+		return 0;
+
+	/* The sequences and characters of the cluster up to the offset, the last one's start kept. */
+	at = text_cluster_start(units->data, units->length, offset);
+	last = at;
+	while (at < offset) {
+		last = at;
+		(void)text_emoji_sequence(units->data, offset, at, &step);
+		at += step;
+
+		/* A variation selector belongs to what it follows. */
+		while (at < offset && units->data[at] >= 0xfe00U && units->data[at] <= 0xfe0fU)
+			at++;
+	}
+
+	/* Succeeded: the start of the last of them. */
+	return last;
+}
+
+/*
  * Tells the page that the user is about to edit a control: it gets
  * beforeinput, with the text that would go in (NULL: none); *canceled says
  * that a listener canceled the edit (one of a composition cannot be).
@@ -2633,6 +2733,36 @@ form_changed(
 		return error;
 
 	/* Succeeded: the page heard of it. */
+	return 0;
+}
+
+/* Gives the purpose an element's inputmode says, when it says one; returns 0 and leaves *purpose otherwise. */
+static int
+form_mode_purpose(
+	const struct dom_element *element,
+	int *purpose)
+{
+	static const char *const modes[] = { "numeric", "decimal", "tel", "email", "url" };
+	static const int mode_purposes[] = { PAGE_PURPOSE_DIGITS, PAGE_PURPOSE_NUMBER, PAGE_PURPOSE_PHONE, PAGE_PURPOSE_EMAIL, PAGE_PURPOSE_URL };
+	struct vm_string *mode;
+	size_t index;
+	int same;
+
+	/* No inputmode says nothing. */
+	mode = dom_attribute_ascii(element, "inputmode");
+	if (mode == NULL)
+		return 0;
+
+	/* The purpose of the mode it names. */
+	for (index = 0; index < sizeof(modes) / sizeof(modes[0]); index++) {
+		same = form_equal_folded(mode, modes[index]);
+		if (same) {
+			*purpose = mode_purposes[index];
+			return 1;
+		}
+	}
+
+	/* Another mode says no purpose. */
 	return 0;
 }
 
@@ -3321,6 +3451,7 @@ page_list_box_press(
 	(void)dom_select_choose(select, option, page->list_anchor, how);
 	if (how != DOM_SELECT_RANGE || page->list_anchor == NULL || dom_option_select(&page->list_anchor->node) != owner)
 		page->list_anchor = option;
+	page->list_end = option;
 
 	/* The drag gives the range from the anchor what the press gave the option; a press with Ctrl keeps the others. */
 	page->list_pressed = select;
@@ -3355,6 +3486,7 @@ page_list_box_drag(
 		page->list_scrolling = 1;
 	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION) && dom_option_select(node) == &select->node) {
 		page->list_scrolling = 1;
+		page->list_end = (struct dom_element *)node;
 		if (page->list_anchor != NULL && dom_option_select(&page->list_anchor->node) == &select->node)
 			(void)dom_select_drag(select, page->list_anchor, (struct dom_element *)node, page->list_state, page->list_keep);
 	}
@@ -4079,7 +4211,8 @@ page_select_typeahead(
  * The default action of a key at a closed select (a drop-down menu): the arrows, Page Up and Down, Home and End move
  * the selection, and a typed character takes it to the option whose label begins with the text typed; each change the
  * person makes fires input and change.  Enter, Space (when it is not typing) and Alt with Down or Up do nothing here,
- * and do not reach the page's scrolling or activation either.  *handled says the key was the select's.
+ * and do not reach the page's scrolling or activation either.  A list box takes the keys that move its selection
+ * (form_list_box_key).  *handled says the key was the select's.
  */
 int
 page_select_key(
@@ -4096,12 +4229,19 @@ page_select_key(
 	long rows;
 	int how;
 	int typing;
+	int error;
 
 	*handled = 0;
 	select = page_focused_element(page);
-	if (select == NULL || !dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows(select) != 0 ||
-	    bind_element_disabled(select))
+	if (select == NULL || !dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_SELECT) || bind_element_disabled(select))
 		return 0;
+
+	/* A list box has keys of its own. */
+	rows = dom_select_list_rows(select);
+	if (rows != 0) {
+		error = form_list_box_key(page, select, key, rows, modifiers, handled);
+		return error;
+	}
 
 	/* Alt with Down or Up is the menu's opening (it does nothing yet); any other key with Ctrl, Alt or Meta is the program's. */
 	if ((modifiers & BIND_MOD_ALT) != 0U && (modifiers & (BIND_MOD_CTRL | BIND_MOD_META)) == 0U &&
@@ -4166,6 +4306,107 @@ page_select_key(
 	(void)dom_select_choose(select, target, NULL, DOM_SELECT_ONLY);
 	if (!dom_select_changed_since(select))
 		return 0;
+	return page_select_changed(page, select);
+}
+
+/*
+ * The default action of a key at a list box (a select shown as rows): the arrows move the selection by an option, Page
+ * Up and Down by the rows shown less one, Home and End take it to the first and last; in a multiple one, Shift selects
+ * from the anchor to there.  An arrow past an end, and a key with Ctrl, Alt or Meta, is left to the page.  A selection
+ * that changed fires input and change.
+ */
+static int
+form_list_box_key(
+	struct page *page,
+	struct dom_element *select,
+	const char *key,
+	long rows,
+	unsigned modifiers,
+	int *handled)
+{
+	struct dom_element *current;
+	struct dom_element *anchor;
+	struct dom_element *target;
+	struct dom_node *owner;
+	int multiple;
+	int changed;
+	int held;
+	int how;
+
+	/* A key with Ctrl, Alt or Meta is the program's. */
+	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+
+	/* The keys move from the first selected option; in a multiple one from where the last move ended, while it is selected. */
+	multiple = dom_attribute_ascii(select, "multiple") != NULL;
+	current = dom_select_chosen(select);
+	owner = NULL;
+	if (multiple && page->list_end != NULL && page->list_end->option_selected)
+		owner = dom_option_select(&page->list_end->node);
+	if (owner == &select->node)
+		current = page->list_end;
+
+	/* Where the key goes; from no option, the up keys start at an end of the list, and a page past an end stays there. */
+	target = NULL;
+	if (strcmp(key, "ArrowDown") == 0) {
+		target = page_select_step(select, current, PAGE_SELECT_NEXT);
+	} else if (strcmp(key, "ArrowUp") == 0) {
+		how = current == NULL ? PAGE_SELECT_LAST : PAGE_SELECT_PREVIOUS;
+		target = page_select_step(select, current, how);
+	} else if (strcmp(key, "Home") == 0) {
+		target = page_select_step(select, current, PAGE_SELECT_FIRST);
+	} else if (strcmp(key, "End") == 0) {
+		target = page_select_step(select, current, PAGE_SELECT_LAST);
+	} else if (strcmp(key, "PageDown") == 0) {
+		target = page_select_skip(select, current, PAGE_SELECT_NEXT, rows - 1);
+		if (target == NULL)
+			target = current;
+	} else if (strcmp(key, "PageUp") == 0) {
+		if (current == NULL)
+			target = page_select_step(select, NULL, PAGE_SELECT_FIRST);
+		else
+			target = page_select_skip(select, current, PAGE_SELECT_PREVIOUS, rows - 1);
+		if (target == NULL)
+			target = current;
+	}
+	/* A key that goes nowhere, and any other key, is not the list box's. */
+	if (target == NULL)
+		return 0;
+	*handled = 1;
+
+	/* Shift in a multiple one selects the range from the anchor, which stays; any other move selects the target alone. */
+	how = DOM_SELECT_ONLY;
+	anchor = target;
+	if (multiple && (modifiers & BIND_MOD_SHIFT) != 0U) {
+		how = DOM_SELECT_RANGE;
+		owner = NULL;
+		if (page->list_anchor != NULL && page->list_anchor->option_selected)
+			owner = dom_option_select(&page->list_anchor->node);
+		if (owner == &select->node)
+			anchor = page->list_anchor;
+		else if (current != NULL)
+			anchor = current;
+	}
+
+	/*
+	 * The person chose it: the list shows the row, and the change is told.  While the button holds the list box, what
+	 * the press remembered stays unless this key moves the selection, so that the release still tells the press's change.
+	 */
+	held = page->list_pressed == select;
+	if (!held)
+		dom_select_remember(select);
+	changed = dom_select_choose(select, target, anchor, how);
+	page->list_anchor = anchor;
+	page->list_end = target;
+	(void)page_layout_current(page);
+	form_list_reveal(page, select, target);
+	if (!changed)
+		return 0;
+
+	/* This change is told now: the release tells only what a drag changes after it (the listeners' changes among them). */
+	dom_select_remember(select);
+
+	/* Reports how telling the change ended. */
 	return page_select_changed(page, select);
 }
 

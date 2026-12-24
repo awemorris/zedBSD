@@ -16,6 +16,8 @@
 #include "vm/jit/jit.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
+
 /* How many steps of long native functions go between two looks at the request to end the task (a power of two, less one). */
 #define VM_STEPS_MASK		0xFFFU
 
@@ -551,8 +553,9 @@ struct vm_heap {
 	int64_t last_sweep_us;
 	int idle_collect;
 
-	/* The heap's atoms. */
+	/* The heap's atoms, and while several threads make them, whether the calling one may now (vm_heap_share_strings; NULL while only one does). */
 	struct vm_atom_table atoms;
+	int (*strings_held)(void);
 
 	/* The atoms of the keys asked for most often (VM_COMMON_KEY_*), made with the heap and as lasting as its atoms. */
 	struct vm_string *common_keys[VM_COMMON_KEY_COUNT];
@@ -605,6 +608,28 @@ struct vm_heap {
 
 	/* The just-in-time compilers' part: their configuration and mode, the units' states, the code memory and the counts. */
 	struct vm_jit_heap jit;
+
+	/*
+	 * What else the test of moving does (heap_parse_move): the collections
+	 * the places of the dead cells are kept poisoned for (0: the dead cells
+	 * are not poisoned), and the kinds of cells the words of the C stack do
+	 * not keep (HEAP_BLIND_*, 0: the stack keeps all, as it always does in a
+	 * program not built with VM_GC_TEST_STACK).
+	 */
+	size_t move_dead;
+	unsigned move_blind;
+
+	/*
+	 * What C code told the collector of (vm/gc.h, vm/heap-pin.c), beside
+	 * the pins of the running functions, which are in the head: the
+	 * highest their stack was at a collection; how many stretches that
+	 * must not collect the running code is in; the slots that live long;
+	 * and the functions that visit a structure's slots.
+	 */
+	size_t pin_peak;
+	unsigned no_gc;
+	struct wb_vector pin_globals;
+	struct wb_vector pin_roots;
 };
 
 /* The property key of a common name (VM_COMMON_KEY_*): no table probe and no allocation. */
@@ -774,6 +799,7 @@ vm_termination_poll(
 	return VM_TERMINATED;
 }
 
+#ifndef VM_SLOT_API
 /*
  * The registration calls of the engine's own files, with the common case
  * written in place: a root or tracer is added to the end of its list when
@@ -859,6 +885,7 @@ vm_heap_remove_tracer_fast(
 	/* Another tracer is found by the general call. */
 	vm_heap_remove_tracer(heap, tracer, context);
 }
+#endif
 
 /* Counts a script entered on a borrower thread, which never should be (heap.c). */
 void vm_borrower_entry(void);
@@ -899,9 +926,39 @@ void vm_jobs_release(struct vm_heap *heap);
 void vm_jobs_trace(struct vm_heap *heap);
 int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
 
+/* Says which check failed and where, and ends the program (atom.c). */
+void vm_heap_strings_unheld(const char *file, int line);
+
+/* Checks, while several threads make strings in the heap (vm_heap_share_strings), that the turn is the calling one's. */
+#define heap_strings_check(heap)	heap_strings_check_at((heap), __FILE__, __LINE__)
+
+/* The check, for the place in the source that the message of a failure names. */
+static __inline void
+heap_strings_check_at(
+	const struct vm_heap *heap,
+	const char *file,
+	int line)
+{
+	int held;
+
+	/* One thread has the heap to itself. */
+	if (heap->strings_held == NULL)
+		return;
+
+	/* Another thread may be changing the same lists now. */
+	held = heap->strings_held();
+	if (!held)
+		vm_heap_strings_unheld(file, line);
+}
+
 /* The atom table (atom.c). */
 size_t vm_atom_table_trace(struct vm_heap *heap, size_t from, size_t count);
 void vm_atom_table_release(struct vm_heap *heap);
+
+/* The slots C code keeps its values in (heap-pin.c): their tables, and the visit of each slot at a collection. */
+int heap_pins_create(struct vm_heap *heap);
+void heap_pins_destroy(struct vm_heap *heap);
+void heap_pins_visit(struct vm_heap *heap);
 
 /* The references the cells held at the last collection, for the check of the barrier (heap-check.c). */
 struct vm_heap_edges *vm_heap_edges_create(void);

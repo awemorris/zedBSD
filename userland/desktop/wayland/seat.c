@@ -102,6 +102,7 @@ static void report_seat(struct kwl_client *client);
 static int keyboard_keymap(struct kwl_object *keyboard);
 static uint32_t pointer_button(struct kwl_object *target, uint32_t time, uint32_t button, uint32_t state, unsigned complete);
 static void interactive_clear(struct kwl_server *server);
+static void seat_key_pressed(struct kwl_server *server, uint32_t state);
 
 /*
  * Reserves the next nonzero event serial shared by configure and input events.
@@ -526,6 +527,7 @@ kwl_seat_motion_shell(
 {
 	int fullscreen;
 	int taken;
+	int calm;
 
 	/* The event's time, for whatever measures the pointer's speed (corner.c). */
 	server->input_time = time;
@@ -547,12 +549,29 @@ kwl_seat_motion_shell(
 	if (server->locked) {
 		/* Lets the lock screen follow a press being swiped. */
 		kwl_greeter_motion(server);
-		server->dirty = 1;
+
+		/*
+		 * Only what the pointer came onto or left is drawn again.  A far
+		 * viewer's motion is not followed by the cursor's own damage
+		 * (netdisp.c), so it draws the whole output.
+		 */
+		calm = 0;
+		if (!server->input_lent)
+			calm = kwl_hover_damage(server);
+		if (!calm)
+			server->dirty = 1;
 		return 1;
 	}
 
 	/* The admin dialog takes every motion while it shows (admin-ask.c), and no frame shows its arrow. */
 	taken = kwl_admin_ask_motion(server);
+	if (taken) {
+		kwl_cursor_frame(server, 0U);
+		return 1;
+	}
+
+	/* The security key's dialog takes it the same way (key-ask-view.c). */
+	taken = kwl_key_ask_motion(server);
 	if (taken) {
 		kwl_cursor_frame(server, 0U);
 		return 1;
@@ -722,6 +741,13 @@ kwl_seat_button_shell(
 		return 1;
 	}
 
+	/* The security key's dialog too (key-ask-view.c). */
+	taken = kwl_key_ask_button(server, button, state);
+	if (taken) {
+		interactive_clear(server);
+		return 1;
+	}
+
 	/* A drag and drop takes the buttons; the release of the last one ends it (data.c). */
 	if (server->dnd_active) {
 		/* Drag-and-drop ownership supersedes a previous window operation. */
@@ -832,6 +858,7 @@ kwl_seat_button_deliver(
 	/* A delivered press authorizes requests from this live client's actual button, which start where it was pressed. */
 	if (state != 0U) {
 		target->client->pressed_ms = kwl_milliseconds();
+		kwl_key_ask_pressed(target);
 		server->press_serial = serial;
 		server->press_surface = target;
 		server->press_button = button;
@@ -1176,6 +1203,18 @@ kwl_seat_key(
 		return;
 	}
 
+	/* The security key's dialog the same way (key-ask-view.c). */
+	taken = kwl_key_ask_key(server, key, state);
+	if (taken) {
+		/* A key of the person's: the screen's idle time starts over. */
+		server->lock_input_ms = kwl_milliseconds();
+		if (key == SEAT_KEY_L &&
+		    state != 0U &&
+		    (server->modifiers & SEAT_MODIFIER_SUPER) != 0U)
+			(void)kwl_lock(server, "key");
+		return;
+	}
+
 	/*
 	 * App Home, while it shows, takes every key (home.c), and so does an
 	 * open menu (menu-shell.c), then a titlebar's text field with the
@@ -1304,23 +1343,39 @@ kwl_seat_key(
 		if (taken)
 			return;
 		taken = kwl_ime_field_key(server, time, key, state);
-		if (taken)
+		if (taken) {
+			seat_key_pressed(server, state);
 			return;
+		}
+
+		/* A titlebar's field with the keyboard is typed in as its window is. */
 		taken = kwl_titlebar_key(server, key, state);
-		if (taken)
+		if (taken) {
+			seat_key_pressed(server, state);
 			return;
+		}
+
+		/* The compositor's shortcuts (shell.c). */
 		taken = kwl_glass_key(server, key, state);
 		if (taken)
 			return;
 		taken = kwl_ime_key_grab(server, time, key, state, 1);
-		if (taken)
+		if (taken) {
+			seat_key_pressed(server, state);
 			return;
+		}
+
+		/* A key the menu took is done. */
 		taken = kwl_menu_key(server, key, state);
 		if (taken)
 			return;
+
+		/* A key of the window's tabs is the person's input there too. */
 		taken = kwl_titlebar_tab_key(server, key, state);
-		if (taken)
+		if (taken) {
+			seat_key_pressed(server, state);
 			return;
+		}
 	} else {
 		/* The plain look's open popups and App Home. */
 		taken = kwl_plain_shell_key(server, time, key, state);
@@ -1330,11 +1385,25 @@ kwl_seat_key(
 
 	/* The input method takes the key while it serves a text input (input-method.c). */
 	taken = kwl_ime_key_grab(server, time, key, state, 0);
-	if (taken)
+	if (taken) {
+		seat_key_pressed(server, state);
 		return;
+	}
 
 	/* The focused client hears the key. */
+	seat_key_pressed(server, state);
 	kwl_seat_key_deliver(server, time, key, state);
+}
+
+/* Counts a key press that goes to the focused window, its input method or its client, as the person's input there (key-ask.c). */
+static void
+seat_key_pressed(
+	struct kwl_server *server,
+	uint32_t state)
+{
+	/* Only a press, and only with a window to count it for. */
+	if (state == 1U && server->focus != NULL)
+		kwl_key_ask_pressed(server->focus);
 }
 
 /*

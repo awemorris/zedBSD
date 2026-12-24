@@ -830,6 +830,12 @@ as_dir_binding(
 		} else if (entry->argument == AS_BINDING_WEAK) {
 			symbol->binding = ZC_STB_WEAK;
 		} else {
+			/* The linker merges a common symbol by its name, so one that .comm already made cannot be kept to this file. */
+			if (symbol->defined && symbol->section == ZC_OBJ_COMMON) {
+				zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already common; .local must come before .comm", symbol->name);
+				failed = 1;
+				continue;
+			}
 			symbol->binding = ZC_STB_LOCAL;
 		}
 		symbol->binding_explicit = 1;
@@ -1961,6 +1967,7 @@ as_dir_comm(
 	uint32_t bss_index;
 	uint32_t saved;
 	int power_of_two;
+	int is_local;
 	int accepted;
 	int status;
 
@@ -2004,16 +2011,38 @@ as_dir_comm(
 		return -1;
 	}
 
-	/* A common symbol is global, with the alignment in place of its value, and is merged by the linker. */
+	/* .comm of a symbol .local named is an object of this file alone, which takes room in .bss as .lcomm does. */
+	is_local = 1;
 	if (entry->argument == AS_COMM_COMMON) {
+		is_local = 0;
+		if (symbol->binding_explicit && symbol->binding == ZC_STB_LOCAL)
+			is_local = 1;
+
+		/* Either way the symbol is data, unless .type said otherwise. */
+		if (symbol->type == ZC_STT_NOTYPE)
+			symbol->type = ZC_STT_OBJECT;
+	}
+
+	/* The linker merges a common symbol by its name, which a temporary name does not keep. */
+	if (!is_local && symbol->temporary) {
+		zc_error(ctx->diag, &ctx->loc, "temporary symbol '%s' cannot be common without .local before .comm", symbol->name);
+		return -1;
+	}
+
+	/* A common symbol is global, so .comm would silently undo the weak binding. */
+	if (!is_local && symbol->binding_explicit && symbol->binding == ZC_STB_WEAK) {
+		zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already weak", symbol->name);
+		return -1;
+	}
+
+	/* A common symbol is global, with the alignment in place of its value, and is merged by the linker. */
+	if (!is_local) {
 		symbol->defined = 1;
 		symbol->section = ZC_OBJ_COMMON;
 		symbol->value = (uint64_t)alignment;
 		symbol->size = (uint64_t)size;
 		symbol->binding = ZC_STB_GLOBAL;
 		symbol->binding_explicit = 1;
-		if (symbol->type == ZC_STT_NOTYPE)
-			symbol->type = ZC_STT_OBJECT;
 		symbol->defined_at = ctx->loc;
 		return 0;
 	}

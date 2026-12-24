@@ -22,6 +22,13 @@
  * registers and two scratch slots of 8 bytes at the bottom of a 64-byte
  * frame, so the stack is aligned to 16 bytes at every call the code makes.
  *
+ * A C function is called with jal to its entry of a relay
+ * (vm_masm_relay) near the code, which jumps on with a single indirect jump
+ * per function, so that the machine's small predictor of indirect jumps sees
+ * one place per function; the relay writes no link register and t6 is no
+ * link register, so the return of the called function is predicted as after a
+ * direct call.
+ *
  * Every instruction is 32 bits (no compressed ones).  A conditional branch
  * reaches 4 KiB only: one to a label marked far (vm_masm_far_labels), or to
  * one bound farther behind, is the inverted branch over a jump of 1 MiB.
@@ -32,6 +39,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <string.h>
 
 #if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
 
@@ -149,8 +157,20 @@
 #define RV_JUMP_MIN	(-1048576)
 #define RV_JUMP_MAX	1048574
 
-/* The most machine code of one unit: what a jump reaches. */
-#define RV_CODE_MAX	((size_t)1U * 1024U * 1024U)
+/*
+ * The most machine code of one unit: what a jump reaches, less the room for
+ * the relay the unit's calls go through, which lies before it.
+ */
+#define RV_CODE_MAX	((size_t)1U * 1024U * 1024U - VM_MASM_RELAY_ROOM)
+
+/* The bytes of one entry of a relay, in its near form and its far one. */
+#define RV_RELAY_NEAR	8U
+#define RV_RELAY_FAR	VM_MASM_RELAY_ENTRY_MAX
+
+/* The instructions the relay is made of besides the ones riscv_li writes. */
+#define RV_OP_AUIPC	0x17U
+#define RV_NOP		0x13U
+#define RV_EBREAK	0x00100073U
 
 /*
  * The distance a cold path may be from the oldest branch to it: below the
@@ -221,6 +241,7 @@ static int32_t riscv_low12(int64_t value);
 static void riscv_li(struct vm_masm *m, unsigned rd, int64_t value);
 static void riscv_move(struct vm_masm *m, unsigned rd, unsigned rs);
 static unsigned riscv_address(struct vm_masm *m, unsigned base, int32_t disp, int32_t *offset);
+static int riscv_aligned(struct vm_masm *m, unsigned funct3, int32_t disp);
 static void riscv_load(struct vm_masm *m, unsigned opcode, unsigned funct3, unsigned rd, unsigned base, int32_t disp);
 static void riscv_store(struct vm_masm *m, unsigned funct3, unsigned rs, unsigned base, int32_t disp);
 static unsigned riscv_index(struct vm_masm *m, unsigned base, unsigned index, unsigned shift);
@@ -236,6 +257,8 @@ static void riscv_branch_to(struct vm_masm *m, unsigned funct3, unsigned rs1, un
 static void riscv_compare(struct vm_masm *m, enum vm_masm_cond cond, unsigned rs1, unsigned rs2, vm_masm_label label);
 static void riscv_farith(struct vm_masm *m, unsigned funct7, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 static int riscv_call_args(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
+static int riscv_pair_reaches(uint64_t from, uint64_t to);
+static void riscv_relay_entry(struct vm_masm *m, uint64_t place, uint64_t address, int use_far);
 
 /*
  * Gives the most machine code of one unit.
@@ -638,7 +661,8 @@ vm_masm_store8_imm(
 
 /*
  * Loads 64 bits from base plus index shifted left by shift (0 to 3) plus
- * disp.
+ * disp.  disp is checked (riscv_aligned); that base plus the shifted index
+ * is a multiple of 8 is the template's to keep, as only the run knows it.
  */
 void
 vm_masm_load64_index(
@@ -672,7 +696,8 @@ vm_masm_load64_index(
 
 /*
  * Stores 64 bits at base plus index shifted left by shift (0 to 3) plus
- * disp.
+ * disp.  disp is checked (riscv_aligned); that base plus the shifted index
+ * is a multiple of 8 is the template's to keep, as only the run knows it.
  */
 void
 vm_masm_store64_index(
@@ -1513,21 +1538,22 @@ vm_masm_fbranch(
 }
 
 /*
- * Calls the function at the constant table's entry index with the
- * arguments moved into a0 to a3, through t6.
+ * Calls the C function at address, number callee, with the arguments in a0 to
+ * a3: jal to the function's entry of the relay, which the linking fills in.
  */
 void
 vm_masm_call(
 	struct vm_masm *m,
-	uint32_t index,
+	uint32_t callee,
+	uint64_t address,
 	uint32_t count,
 	const struct vm_masm_arg *args)
 {
-	unsigned consts;
+	uint32_t at;
 	int error;
 
-	/* Too many arguments, none where some are said to be, or an entry whose offset the table cannot have. */
-	if (count > VM_MASM_ARGS_MAX || index > INT32_MAX / 8 || (count > 0U && args == NULL)) {
+	/* Too many arguments, none where some are said to be, or no function. */
+	if (count > VM_MASM_ARGS_MAX || address == 0U || (count > 0U && args == NULL)) {
 		vm_masm_fail(m, EINVAL);
 		return;
 	}
@@ -1537,10 +1563,244 @@ vm_masm_call(
 	if (error != 0)
 		return;
 
-	/* ld t6, 8 * index(consts); jalr ra, 0(t6). */
-	consts = riscv_registers[VM_MASM_CONSTS];
-	riscv_load(m, RV_OP_LOAD, RV_F3_D, RV_T6, consts, (int32_t)(index * 8U));
-	riscv_i(m, RV_OP_JALR, 0, RV_RA, RV_T6, 0);
+	/* jal ra, relay entry: the offset is left for the linking. */
+	at = (uint32_t)vm_masm_offset(m);
+	vm_masm_put32(m, riscv_jump_word(RV_RA, 0));
+	vm_masm_put_site(m, at, callee, address);
+}
+
+/*
+ * Goes on in another unit's code: REGS from scratch slot 0, CONSTS from slot
+ * 1, then a jump to the address in RET (jalr zero, 0(a0)).
+ * Values referenced: The RISC-V Instruction Set Manual, Volume I, version
+ * 20240411 (RV64I LD; JALR).
+ */
+void
+vm_masm_enter_unit(
+	struct vm_masm *m)
+{
+	unsigned registers;
+	unsigned consts;
+	unsigned target;
+
+	/* The other unit's frame and table, then its code. */
+	registers = riscv_reg(m, VM_MASM_REGS);
+	consts = riscv_reg(m, VM_MASM_CONSTS);
+	target = riscv_reg(m, VM_MASM_RET);
+	riscv_load(m, RV_OP_LOAD, RV_F3_D, registers, RV_SP, 0);
+	riscv_load(m, RV_OP_LOAD, RV_F3_D, consts, RV_SP, 8);
+	riscv_i(m, RV_OP_JALR, 0, RV_ZERO, target, 0);
+}
+
+/* Gives how far an auipc and jalr pair reaches. */
+uint64_t
+vm_masm_call_reach(void)
+{
+	return UINT64_C(0x80000000);
+}
+
+/* Gives the bytes of a relay for count functions. */
+size_t
+vm_masm_relay_size(
+	uint32_t count,
+	int use_far)
+{
+	if (use_far != 0)
+		return (size_t)count * RV_RELAY_FAR;
+	return (size_t)count * RV_RELAY_NEAR;
+}
+
+/* Gives how far from the relay's start a call may be: what a jal reaches. */
+uint32_t
+vm_masm_relay_reach(void)
+{
+	return (uint32_t)RV_JUMP_MAX + 2U;
+}
+
+/*
+ * Tells whether a relay anywhere in [low, high) is to use its far form: when
+ * the range is not given, or a function is out of an auipc and jalr pair's
+ * reach from some place of it.
+ */
+int
+vm_masm_relay_far(
+	const uint64_t *addresses,
+	uint32_t count,
+	uint64_t low,
+	uint64_t high)
+{
+	uint32_t i;
+	int reaches_low;
+	int reaches_high;
+
+	/* No range: nothing is known to be near. */
+	if (high < low || high - low < RV_RELAY_NEAR)
+		return 1;
+
+	/* Every function there is, from the farthest places of an entry. */
+	for (i = 0; i < count; i++) {
+		if (addresses[i] == 0U)
+			continue;
+		reaches_low = riscv_pair_reaches(low, addresses[i]);
+		reaches_high = riscv_pair_reaches(high - RV_RELAY_NEAR, addresses[i]);
+		if (!reaches_low || !reaches_high)
+			return 1;
+	}
+
+	/* All of them are near. */
+	return 0;
+}
+
+/*
+ * Writes the relay that runs at place into bytes: an entry each, in order of
+ * the functions' numbers, that goes to the function (one with no function
+ * traps).  0, or an error.
+ */
+int
+vm_masm_relay(
+	unsigned char *bytes,
+	uint64_t place,
+	const uint64_t *addresses,
+	uint32_t count,
+	int use_far)
+{
+	struct vm_masm m;
+	size_t size;
+	uint32_t i;
+	int error;
+
+	/* The entries in a buffer of their size. */
+	size = vm_masm_relay_size(count, use_far);
+	vm_masm_init(&m, size);
+	for (i = 0; i < count; i++)
+		riscv_relay_entry(&m, place + vm_masm_offset(&m), addresses[i], use_far);
+
+	/* Into the caller's bytes when they were all written. */
+	error = m.error;
+	if (error == 0 && (m.size != size || size == 0U))
+		error = EINVAL;
+	if (error == 0)
+		memcpy(bytes, m.bytes, size);
+	vm_masm_release(&m);
+	return error;
+}
+
+/*
+ * Writes the offset of every jal into the code's copy at bytes, which runs at
+ * place, to the callee's entry of the relay: EINVAL for no relay or one a jal
+ * does not reach.
+ */
+int
+vm_masm_link(
+	const struct vm_masm_site *sites,
+	uint32_t count,
+	unsigned char *bytes,
+	uint64_t place,
+	uint64_t relay,
+	int use_far)
+{
+	uint64_t target;
+	uint64_t entry;
+	int64_t distance;
+	uint32_t word;
+	uint32_t at;
+	uint32_t i;
+
+	/* The size of one entry of the relay. */
+	entry = vm_masm_relay_size(1U, use_far);
+	if (count != 0U && relay == 0U)
+		return EINVAL;
+
+	/* Each call: the offset counts from the jal itself. */
+	for (i = 0; i < count; i++) {
+		at = sites[i].at;
+		word = (uint32_t)bytes[at] | ((uint32_t)bytes[at + 1U] << 8) | ((uint32_t)bytes[at + 2U] << 16) |
+		    ((uint32_t)bytes[at + 3U] << 24);
+		if (word != 0x000000efU)
+			return EINVAL;
+		target = relay + (uint64_t)sites[i].callee * entry;
+		distance = (int64_t)(target - (place + at));
+
+		/* A jal reaches 1 MiB each way, in steps of 2. */
+		if (distance < RV_JUMP_MIN || distance > RV_JUMP_MAX || distance % 2 != 0)
+			return EINVAL;
+		word = riscv_jump_word(RV_RA, (int32_t)distance);
+		bytes[at] = (unsigned char)(word & 0xffU);
+		bytes[at + 1U] = (unsigned char)((word >> 8) & 0xffU);
+		bytes[at + 2U] = (unsigned char)((word >> 16) & 0xffU);
+		bytes[at + 3U] = (unsigned char)((word >> 24) & 0xffU);
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Tells whether an auipc at from and the jalr after it reach to: an offset in
+ * [-2^31 - 2^11, 2^31 - 2^11).
+ */
+static int
+riscv_pair_reaches(
+	uint64_t from,
+	uint64_t to)
+{
+	if (to >= from)
+		return to - from < UINT64_C(0x7ffff800);
+	return from - to <= UINT64_C(0x80000800);
+}
+
+/*
+ * Writes one entry of a relay, which runs at place and goes to address.
+ *
+ * The near form is auipc t6 and jalr zero, lo(t6); the far one builds the
+ * address in t6 and jumps with jalr zero, 0(t6), padded to its size.
+ * Values referenced: The RISC-V Instruction Set Manual, Volume I, version
+ * 20240411 (AUIPC, U-type with opcode 0010111; JALR; EBREAK 0x00100073; NOP,
+ * addi x0, x0, 0).
+ */
+static void
+riscv_relay_entry(
+	struct vm_masm *m,
+	uint64_t place,
+	uint64_t address,
+	int use_far)
+{
+	size_t start;
+	uint64_t offset;
+	uint32_t high;
+	int32_t low;
+	int reaches;
+
+	/* The entry's end, whatever it is made of. */
+	start = vm_masm_offset(m);
+
+	/* No function: traps. */
+	if (address == 0U) {
+		while (vm_masm_offset(m) - start < vm_masm_relay_size(1U, use_far) && m->error == 0)
+			vm_masm_put32(m, RV_EBREAK);
+		return;
+	}
+
+	/* The far form. */
+	if (use_far != 0) {
+		riscv_li(m, RV_T6, (int64_t)address);
+		riscv_i(m, RV_OP_JALR, 0, RV_ZERO, RV_T6, 0);
+		while (vm_masm_offset(m) - start < RV_RELAY_FAR && m->error == 0)
+			vm_masm_put32(m, RV_NOP);
+		return;
+	}
+
+	/* The near form, which the caller has judged to reach. */
+	reaches = riscv_pair_reaches(place, address);
+	if (!reaches) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+	offset = address - place;
+	low = riscv_low12((int64_t)offset);
+	high = (uint32_t)((offset - (uint64_t)(int64_t)low) >> 12) & 0xfffffU;
+	vm_masm_put32(m, RV_OP_AUIPC | ((uint32_t)RV_T6 << 7) | (high << 12));
+	riscv_i(m, RV_OP_JALR, 0, RV_ZERO, RV_T6, low);
 }
 
 /* Gives a virtual register's physical one (EINVAL, and zero, for one that is none). */
@@ -1835,6 +2095,33 @@ riscv_address(
 	return RV_T6;
 }
 
+/*
+ * Tells whether disp is a multiple of the width of an access (funct3's low
+ * two bits are its log2), and fails the assembler with EINVAL when it is not:
+ * a misaligned access traps on a machine that does not do it in hardware,
+ * where the firmware's emulation takes hundreds of times as long.
+ */
+static int
+riscv_aligned(
+	struct vm_masm *m,
+	unsigned funct3,
+	int32_t disp)
+{
+	uint32_t size;
+
+	/* The bytes of the access: 1, 2, 4 or 8. */
+	size = 1U << (funct3 & 3U);
+
+	/* The low bits of a negative disp's two's complement tell as much as a positive one's. */
+	if (((uint32_t)disp & (size - 1U)) != 0U) {
+		vm_masm_fail(m, EINVAL);
+		return 0;
+	}
+
+	/* Succeeded: the access is aligned where base is. */
+	return 1;
+}
+
 /* Writes a load of the given width (opcode and funct3) from base plus disp. */
 static void
 riscv_load(
@@ -1847,6 +2134,12 @@ riscv_load(
 {
 	unsigned address;
 	int32_t offset;
+	int aligned;
+
+	/* An access the width does not divide is refused. */
+	aligned = riscv_aligned(m, funct3, disp);
+	if (!aligned)
+		return;
 
 	/* The address, then the load. */
 	address = riscv_address(m, base, disp, &offset);
@@ -1864,6 +2157,12 @@ riscv_store(
 {
 	unsigned address;
 	int32_t offset;
+	int aligned;
+
+	/* An access the width does not divide is refused. */
+	aligned = riscv_aligned(m, funct3, disp);
+	if (!aligned)
+		return;
 
 	/* The address, then the store. */
 	address = riscv_address(m, base, disp, &offset);
@@ -2091,11 +2390,11 @@ riscv_branch_to(
 	vm_masm_label label)
 {
 	uint32_t word;
-	int far;
+	int use_far;
 
 	/* The long form: b<inverse> +8; jal zero, label. */
-	far = riscv_is_far(m, label);
-	if (far) {
+	use_far = riscv_is_far(m, label);
+	if (use_far) {
 		word = riscv_branch_word(funct3 ^ 1U, rs1, rs2, 8);
 		vm_masm_put32(m, word);
 		riscv_jump_to(m, label);

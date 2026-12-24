@@ -61,6 +61,11 @@
  * does, so that layout measures with the web font and the page is not laid
  * out and painted again when it comes.  A face first wanted while the page
  * is painted is fetched instead, and comes at once (fonts_start).
+ *
+ * A script declares faces of its own (FontFace and document.fonts): each
+ * is an entry apart from the sheets' faces, with a number that drops it
+ * again.  The script faces of the same sources share the file the first of
+ * them got, so a face loaded and then added is not fetched twice.
  */
 
 #include "page/page.h"
@@ -131,6 +136,14 @@ struct page_font {
 	/* Its sfnt file once it came, held (in place of data) when the process keeps it, and how long its response said it stays fresh (milliseconds; 0: not kept). */
 	struct text_bytes *bytes;
 	uint64_t keep_ms;
+	/*
+	 * The number a script's face was declared with (0: a sheet's face), and whether the script took it away again.  A
+	 * script's face keeps its file (bytes) once it came, for the other script faces of the same sources.
+	 */
+	uint32_t script_id;
+	int dropped;
+	/* Whether document.fonts.load asked for it (a text of the page uses it too: drawn, or the text system's word). */
+	int asked;
 };
 
 /*
@@ -222,9 +235,13 @@ enum fonts_state {
 };
 
 static int fonts_open_arrived(struct page *page, int declare);
-static int fonts_add_face(struct page *page, struct dom_document *document, const struct css_font_face *face);
+static void fonts_number(struct page *page, struct dom_document *document);
+static int fonts_add_face(struct page *page, struct dom_document *document, const struct css_font_face *face, uint32_t script_id, struct page_font **added);
+static int fonts_sources_same(const struct page_font *left, const struct page_font *right);
+static int fonts_share_allowed(const struct page_font *left, const struct page_font *right);
+static void fonts_share(struct page_font *from, struct page_font *to);
+static void fonts_share_later(struct page_font *from);
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
-static int fonts_url_ends(const struct vm_string *url, const char *ending);
 static int fonts_same(const struct page_font *left, const struct page_font *right);
 static uint16_t fonts_fold(uint16_t unit);
 static int fonts_family_units(const struct vm_string *family, const uint16_t *units, size_t length);
@@ -262,6 +279,7 @@ page_fonts_init(
 	page->painted_fonts_hidden = 0;
 	page->laid_out_fonts = 0;
 	page->fonts_held = 0;
+	page->fonts_script_id = 0;
 }
 
 /*
@@ -284,20 +302,197 @@ page_fonts_add_sheet(
 		return 0;
 
 	/* The document's number for its fonts. */
-	if (document->font_scope == 0) {
-		page->font_scopes++;
-		document->font_scope = page->font_scopes;
-	}
+	fonts_number(page, document);
 
 	/* Each rule's face. */
 	for (index = 0; index < count; index++) {
-		error = fonts_add_face(page, document, css_sheet_font_face(sheet, index));
+		error = fonts_add_face(page, document, css_sheet_font_face(sheet, index), 0U, NULL);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the sheet's faces are declared. */
 	return 0;
+}
+
+/*
+ * Declares one face a script made for a document, from the text of an
+ * @font-face rule.  *id is the number that drops it again.  The face waits
+ * for a character to need it, or takes the file of another script face of
+ * the same sources that has it already.  With quiet, no page text names the
+ * face, so the page is not laid out again for it.  Returns 0, EINVAL when
+ * the text names no face to fetch, or ENOMEM.
+ */
+int
+page_fonts_declare(
+	void *context,
+	struct dom_document *document,
+	const uint16_t *units,
+	size_t length,
+	int quiet,
+	uint32_t *id)
+{
+	struct page *page;
+	struct css_sheet *sheet;
+	struct page_font *font;
+	struct page_font *other;
+	size_t count;
+	size_t index;
+	int same;
+	int error;
+
+	/* The page of the document, and no number yet. */
+	page = page_of_document(context, document);
+	*id = 0U;
+
+	/* The rule is parsed as a sheet of its own. */
+	sheet = NULL;
+	error = css_sheet_create(&sheet, page->heap, units, length);
+	if (error != 0)
+		return error;
+
+	/* A text without a face (a rule with no source to read) declares nothing. */
+	count = css_sheet_font_face_count(sheet);
+	if (count == 0) {
+		css_sheet_destroy(sheet);
+		return EINVAL;
+	}
+
+	/* The face is declared as an entry of its own, with the next number. */
+	fonts_number(page, document);
+	page->fonts_script_id++;
+	font = NULL;
+	error = fonts_add_face(page, document, css_sheet_font_face(sheet, 0), page->fonts_script_id, &font);
+	css_sheet_destroy(sheet);
+	if (error != 0)
+		return error;
+
+	/* A face with no source this pass reads is not declared. */
+	if (font == NULL)
+		return EINVAL;
+
+	/* The file another script face of the same sources has is this one's too, so it is not fetched again. */
+	for (index = 0; index < page->fonts.count && font->bytes == NULL; index++) {
+		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (other == font)
+			continue;
+		same = fonts_share_allowed(other, font);
+		if (same)
+			fonts_share(other, font);
+	}
+
+	/* The page is laid out again with it (not for a face no text names), and the script gets its number. */
+	if (!quiet)
+		page->fonts_generation++;
+	*id = font->script_id;
+
+	/* Succeeded: the face is declared. */
+	return 0;
+}
+
+/*
+ * Takes away the face a script declared with a number: its fetch is let go,
+ * its family no longer has it, and the faces that waited for its fetch fetch
+ * their own.  A number the document has no face for changes nothing.
+ */
+void
+page_fonts_drop(
+	void *context,
+	struct dom_document *document,
+	uint32_t id)
+{
+	struct page *page;
+	struct page_font *font;
+	struct page_font *other;
+	size_t index;
+
+	/* The entry of the number. */
+	page = page_of_document(context, document);
+	font = NULL;
+	for (index = 0; index < page->fonts.count; index++) {
+		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (other->script_id == id && other->scope == document->font_scope && !other->dropped)
+			font = other;
+	}
+	/* A number with no face of the document (none, or taken away already) changes nothing. */
+	if (font == NULL)
+		return;
+
+	/* The fetch, the preload it waits for and its file on the font threads are let go. */
+	net_request_cancel(font->request);
+	font->request = NULL;
+
+	/* A preload it waits for forgets it. */
+	if (font->waiting_on != NULL) {
+		font->waiting_on->font_waiter = NULL;
+		font->waiting_on->used = 0;
+		font->waiting_on = NULL;
+	}
+	fonts_drop_job(font);
+	wb_buffer_release(&font->data);
+	font->leader = NULL;
+	font->held = 0;
+
+	/* The faces that waited for its fetch fetch their own. */
+	for (index = 0; index < page->fonts.count; index++) {
+		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (other->leader != font)
+			continue;
+		other->leader = NULL;
+		if (other->given_up) {
+			other->state = FONTS_UNUSED;
+		} else {
+			other->state = FONTS_WANTED;
+		}
+	}
+
+	/* Its family no longer has it, and the page is laid out again without it (it keeps its file for a face declared later). */
+	font->dropped = 1;
+	font->state = FONTS_FAILED;
+
+	/* The text system gives up the face it declared for it. */
+	if (page->text_open && font->entry >= 0)
+		text_fail_face(&page->text, font->entry);
+
+	/* The next layout picks the family again. */
+	page->fonts_generation++;
+}
+
+/*
+ * Tells where the face a script declared with a number is, as an enum
+ * bind_fonts_state: unasked also for a number the document has no face for,
+ * and for a face whose file is in (another face's) that nothing asked for
+ * and no text was looked up in.
+ */
+int
+page_fonts_state(
+	void *context,
+	struct dom_document *document,
+	uint32_t id)
+{
+	struct page *page;
+	struct page_font *font;
+	size_t index;
+
+	/* The entry of the number, not one taken away. */
+	page = page_of_document(context, document);
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (font->script_id != id || font->scope != document->font_scope || font->dropped)
+			continue;
+		if (font->held || font->state == FONTS_WANTED || font->state == FONTS_FETCHING || font->state == FONTS_DECODING)
+			return BIND_FONTS_COMING;
+		if (font->state == FONTS_DECLARED)
+			return BIND_FONTS_UNASKED;
+		if (font->state == FONTS_FAILED)
+			return BIND_FONTS_FAILED;
+		if (font->state == FONTS_UNUSED || font->asked || font->drawn || (page->text_open && text_face_used(&page->text, font->entry)))
+			return BIND_FONTS_IN;
+		return BIND_FONTS_UNASKED;
+	}
+
+	/* No face has the number. */
+	return BIND_FONTS_UNASKED;
 }
 
 /*
@@ -400,6 +595,8 @@ fonts_open_arrived(
 			} else {
 				declared = 1;
 				(void)text_adjust_face(&page->text, font->entry, &font->adjust);
+				if (font->script_id != 0)
+					text_script_face(&page->text, font->entry);
 				font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
 				(void)text_hide_face(&page->text, font->entry, font->hidden);
 			}
@@ -432,8 +629,11 @@ fonts_open_arrived(
 				fonts_next_source(font);
 			}
 			wb_buffer_release(&font->data);
-			text_bytes_release(font->bytes);
-			font->bytes = NULL;
+			/* A script's face that opened keeps its file for the other script faces of its sources. */
+			if (font->script_id == 0 || font->state != FONTS_ADDED) {
+				text_bytes_release(font->bytes);
+				font->bytes = NULL;
+			}
 		}
 
 		/* A face that failed or was given up (here or on the page's thread) is no font of its family. */
@@ -525,7 +725,7 @@ fonts_scan(
 		best = NULL;
 		for (member = 0; member < page->fonts.count; member++) {
 			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
-			if (face->scope != document->font_scope || !fonts_family_units(face->family, font->family[index], font->family_length[index]))
+			if (face->dropped || face->scope != document->font_scope || !fonts_family_units(face->family, font->family[index], font->family_length[index]))
 				continue;
 			if (best == NULL || (face->italic == font->italic && best->italic != font->italic) ||
 			    (face->italic == best->italic && fonts_weight_distance(face, font->weight) < fonts_weight_distance(best, font->weight)))
@@ -535,7 +735,7 @@ fonts_scan(
 			continue;
 		for (member = 0; member < page->fonts.count; member++) {
 			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
-			if (face->scope != best->scope || !page_fonts_family_same(face->family, best->family) || face->italic != best->italic)
+			if (face->dropped || face->scope != best->scope || !page_fonts_family_same(face->family, best->family) || face->italic != best->italic)
 				continue;
 			if (face->weight_min != best->weight_min || face->weight_max != best->weight_max)
 				continue;
@@ -543,6 +743,7 @@ fonts_scan(
 				continue;
 			if (start) {
 				/* A face nothing asked for yet is fetched now (the text system no longer waits to ask). */
+				face->asked = 1;
 				if (face->state == FONTS_DECLARED) {
 					if (page->text_open && face->entry >= 0)
 						(void)text_take_wanted(&page->text, face->entry);
@@ -819,16 +1020,35 @@ page_fonts_release(
 	wb_vector_release(&page->fonts);
 }
 
+/* Gives a document its number for its web fonts, when it has none yet. */
+static void
+fonts_number(
+	struct page *page,
+	struct dom_document *document)
+{
+	/* It keeps the number it has. */
+	if (document->font_scope != 0)
+		return;
+
+	/* The page's next one. */
+	page->font_scopes++;
+	document->font_scope = page->font_scopes;
+}
+
 /*
- * Declares one @font-face rule's face of a document: nothing when it has
- * no source this pass reads or the page has it already; otherwise an entry
- * that waits until a character needs it.
+ * Declares one @font-face rule's face of a document (script_id 0 for a
+ * sheet's, the number of a script's face otherwise): nothing when it has
+ * no source this pass reads or the page has a sheet's face of it already;
+ * otherwise an entry that waits until a character needs it, which *added
+ * (when not NULL) is then.
  */
 static int
 fonts_add_face(
 	struct page *page,
 	struct dom_document *document,
-	const struct css_font_face *face)
+	const struct css_font_face *face,
+	uint32_t script_id,
+	struct page_font **added)
 {
 	struct wb_buffer resolved;
 	struct page_font *font;
@@ -837,6 +1057,7 @@ fonts_add_face(
 	struct net_send send;
 	size_t index;
 	int same;
+	int readable;
 	int own;
 	int error;
 
@@ -859,6 +1080,7 @@ fonts_add_face(
 	font->entry = -1;
 	font->display = face->display;
 	font->started = -1.0;
+	font->script_id = script_id;
 	wb_buffer_init(&font->data);
 
 	/* Its ranges are its own. */
@@ -877,7 +1099,8 @@ fonts_add_face(
 
 	/* The locations of its sources this pass reads, in the rule's order (resolved with the sheet's URLs already). */
 	for (index = 0; index < face->source_count; index++) {
-		if (!fonts_source_readable(face, index))
+		readable = fonts_source_readable(face, index);
+		if (!readable)
 			continue;
 		wb_buffer_init(&location);
 		error = vm_string_to_utf8(face->sources[index], &location);
@@ -913,10 +1136,10 @@ fonts_add_face(
 		return 0;
 	}
 
-	/* A face the page has already is not declared again. */
-	for (index = 0; index < page->fonts.count; index++) {
+	/* A sheet's face the page has already is not declared again (a script's faces are each their own). */
+	for (index = 0; index < page->fonts.count && script_id == 0; index++) {
 		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
-		same = fonts_same(other, font);
+		same = other->script_id == 0 && fonts_same(other, font);
 		if (same) {
 			fonts_free(font);
 			return 0;
@@ -955,77 +1178,161 @@ fonts_add_face(
 		fonts_free(font);
 		return error;
 	}
+	/* The caller that keeps track of the entry gets it. */
+	if (added != NULL)
+		*added = font;
 
 	/* Succeeded: the face is declared. */
 	return 0;
 }
 
+/* Tells whether two faces name the same sources in the same order. */
+static int
+fonts_sources_same(
+	const struct page_font *left,
+	const struct page_font *right)
+{
+	int index;
+	int differs;
+
+	/* Lists of different lengths differ. */
+	if (left->source_count != right->source_count)
+		return 0;
+
+	/* Each source in turn. */
+	for (index = 0; index < left->source_count; index++) {
+		differs = strcmp(left->sources[index], right->sources[index]);
+		if (differs != 0)
+			return 0;
+	}
+
+	/* The same sources. */
+	return 1;
+}
+
+/*
+ * Tells whether two script faces may share a file: they name the same
+ * sources, and belong to one document or to documents of one origin (a
+ * FontFace a script of one is added to the other, and keeps its file).
+ */
+static int
+fonts_share_allowed(
+	const struct page_font *left,
+	const struct page_font *right)
+{
+	const char *one;
+	const char *other;
+	int differs;
+	int same;
+
+	/* Only script faces of the same sources. */
+	if (left->script_id == 0 || right->script_id == 0)
+		return 0;
+	same = fonts_sources_same(left, right);
+	if (!same)
+		return 0;
+
+	/* One document's faces share. */
+	if (left->scope == right->scope)
+		return 1;
+
+	/* A frame whose document was gone when it declared a face has no origin to share by. */
+	if ((left->framed && left->initiator == NULL) || (right->framed && right->initiator == NULL))
+		return 0;
+
+	/* The origins of the documents that fetch them: a frame's own, the page's otherwise. */
+	one = left->page->origin.text;
+	if (left->framed && left->initiator != NULL)
+		one = left->initiator;
+	other = right->page->origin.text;
+	if (right->framed && right->initiator != NULL)
+		other = right->initiator;
+
+	/* An opaque origin is no other's. */
+	differs = strcmp(one, "null");
+	if (differs == 0)
+		return 0;
+	differs = strcmp(one, other);
+	if (differs != 0)
+		return 0;
+
+	/* Documents of one origin. */
+	return 1;
+}
+
+/* Gives a face the file another face of its sources has, if it has one: it has arrived, and waits for the next layout. */
+static void
+fonts_share(
+	struct page_font *from,
+	struct page_font *to)
+{
+	int error;
+
+	/* A file not yet held (an arrived one before the text system is open) is held first. */
+	if (from->bytes == NULL && from->state == FONTS_ARRIVED) {
+		error = text_bytes_make(&from->data, &from->bytes);
+		if (error != 0)
+			return;
+	}
+	/* Nothing to give while it has none. */
+	if (from->bytes == NULL)
+		return;
+
+	/* The same file, held by both, and the source it came from. */
+	portable_atomic_fetch_add(&from->bytes->refs, 1U, PORTABLE_RELAXED);
+	to->bytes = from->bytes;
+	to->source = from->source;
+	to->state = FONTS_ARRIVED;
+}
+
+/* Gives a script's face's file to the other script faces of its sources that were declared while it was on its way. */
+static void
+fonts_share_later(
+	struct page_font *from)
+{
+	struct page *page;
+	struct page_font *other;
+	size_t index;
+	int same;
+
+	/* Only a script's face shares its file so. */
+	if (from->script_id == 0)
+		return;
+
+	/* Each script face of the same sources that has not asked for its file. */
+	page = from->page;
+	for (index = 0; index < page->fonts.count; index++) {
+		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (other == from || other->state != FONTS_DECLARED)
+			continue;
+		same = fonts_share_allowed(other, from);
+		if (same)
+			fonts_share(from, other);
+	}
+}
+
 /*
  * Tells whether one of a face's sources is one this pass reads: a declared
- * WOFF, WOFF2 or TrueType (or OpenType) one, or one without a format whose
- * name ends in .woff, .woff2, .ttf or .otf.
+ * WOFF, WOFF2 or TrueType (or OpenType) one, or one without a format,
+ * whatever its name ends in (its bytes say what it is once it came, and one
+ * that is not read is followed by the face's next source).
  */
 static int
 fonts_source_readable(
 	const struct css_font_face *face,
 	size_t index)
 {
-	const struct vm_string *url;
-	int ends;
+	int format;
 
-	/* A declared format this pass reads. */
-	url = face->sources[index];
-	if (face->formats[index] == CSS_FONT_FORMAT_WOFF || face->formats[index] == CSS_FONT_FORMAT_WOFF2 || face->formats[index] == CSS_FONT_FORMAT_TRUETYPE)
+	/* A format this pass reads, or none declared. */
+	format = face->formats[index];
+	if (format == CSS_FONT_FORMAT_UNKNOWN)
 		return 1;
-	if (face->formats[index] != CSS_FONT_FORMAT_UNKNOWN)
-		return 0;
-
-	/* No format: the name's ending decides. */
-	ends = fonts_url_ends(url, ".woff");
-	if (ends)
-		return 1;
-	ends = fonts_url_ends(url, ".woff2");
-	if (ends)
-		return 1;
-	ends = fonts_url_ends(url, ".ttf");
-	if (ends)
-		return 1;
-	ends = fonts_url_ends(url, ".otf");
-	if (ends)
+	if (format == CSS_FONT_FORMAT_WOFF || format == CSS_FONT_FORMAT_WOFF2 || format == CSS_FONT_FORMAT_TRUETYPE)
 		return 1;
 
 	/* A source this pass does not read. */
 	return 0;
-}
-
-/* Tells whether a URL ends in an ASCII ending, ignoring ASCII case (a query or fragment after it is not looked at). */
-static int
-fonts_url_ends(
-	const struct vm_string *url,
-	const char *ending)
-{
-	size_t length;
-	size_t index;
-	uint16_t unit;
-	uint16_t wanted;
-
-	/* The URL must be at least as long as the ending. */
-	length = strlen(ending);
-	if (url->length < length)
-		return 0;
-
-	/* Compares its last characters, folding ASCII upper case. */
-	for (index = 0; index < length; index++) {
-		unit = vm_string_at(url, url->length - length + index);
-		if (unit >= 'A' && unit <= 'Z')
-			unit = (uint16_t)(unit + 0x20U);
-		wanted = (unsigned char)ending[index];
-		if (unit != wanted)
-			return 0;
-	}
-
-	/* The URL ends so. */
-	return 1;
 }
 
 /* Tells whether two fonts are the same face: the family, weights, style, unicode-range and first source are the same. */
@@ -1377,6 +1684,7 @@ fonts_unpacked(
 	/* It waits for the next layout. */
 	font->state = FONTS_ARRIVED;
 	fonts_settle_followers(font);
+	fonts_share_later(font);
 }
 
 /*
@@ -1533,8 +1841,11 @@ page_fonts_periods(
 		/* A face nothing fetches yet hides as its period says when it starts (text drawn as nothing while it was wanted is painted again). */
 		if (font->state == FONTS_DECLARED && font->entry >= 0 && page->text_open) {
 			font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
-			if (text_hide_face(&page->text, font->entry, font->hidden))
+			if (text_hide_face(&page->text, font->entry, font->hidden)) {
 				page->fonts_hidden_generation++;
+				if (!font->hidden)
+					page_images_fonts_shown(page);
+			}
 			continue;
 		}
 		/* A fetch started since the last turn counts from this one (the clock did not move while the layout that started it ran). */
@@ -1559,8 +1870,13 @@ page_fonts_periods(
 			font->hidden = hidden;
 
 			/* Hiding changes only what is painted, not the layout: the list is made again when its text drew differently. */
-			if (page->text_open && font->entry >= 0 && text_hide_face(&page->text, font->entry, hidden))
+			if (page->text_open && font->entry >= 0 && text_hide_face(&page->text, font->entry, hidden)) {
 				page->fonts_hidden_generation++;
+
+				/* An svg's picture holds its text's drawing, which a new list alone does not draw again. */
+				if (!hidden)
+					page_images_fonts_shown(page);
+			}
 		}
 	}
 }

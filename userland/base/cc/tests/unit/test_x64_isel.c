@@ -4306,6 +4306,40 @@ expect_asm_function(
 	fixture_close(&fx);
 }
 
+/* Lowers one function of IR text and checks the register of every operand of its inline assembly statement (places ends with CG_REG_NONE). */
+static void
+expect_asm_places(
+	const char *const *ir_lines,
+	const char *function,
+	const cg_reg *places)
+{
+	struct fixture fx;
+	const struct cg_inst *inst;
+	unsigned number;
+
+	fixture_parse(&fx, ir_lines);
+	if (fx.parsed)
+		fixture_lower(&fx, function);
+
+	/* The function lowers, and each operand is where it is expected. */
+	CHECK(fx.lowered);
+	if (fx.lowered) {
+		inst = find_instruction(&fx.func, X64_ASM, 0);
+		CHECK(inst != NULL);
+		for (number = 0;
+		     inst != NULL && places[number] != CG_REG_NONE;
+		     number++) {
+			CHECK(number < inst->inline_asm->operand_count);
+			if (number >= inst->inline_asm->operand_count)
+				break;
+
+			CHECK_U64(inst->inline_asm->operands[number].reg, places[number]);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* Lowers function name of ir_lines and checks that the lowering refuses it with a diagnostic that holds needle. */
 static void
 expect_asm_refused(
@@ -4557,6 +4591,170 @@ test_lower_asm(void)
 		"}",
 		NULL
 	};
+	static const char *const high_source_ir[] = {
+		"func $hs global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  asm \"T %h0\" (in S.i32 v1)",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const high_clobbered_ir[] = {
+		"func $hr global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  asm \"T %h0\" (in r.i32 v1) clobber(\"rax\", \"rcx\", \"rdx\", \"rbx\")",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	/* Only the matching input is written with %h, and rsi would be the first free register. */
+	static const char *const high_matched_ir[] = {
+		"func $hm global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  asm \"T %h1\" (out r.i32 [v2], in 0.i32 v1) clobber(\"rax\", \"rcx\", \"rdx\")",
+		"  v3 = load.i32 [v2+0] align 4",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const high_matched_mir[] = {
+		"0: MOV v0.4, %rdi.4",
+		"0: JMP b1",
+		"1: LEA v1.8, [s0+0].8",
+		"1: MOV %rbx.4, v0.4",
+		"1: ASM",
+		"1: MOV [v1+0].4, %rbx.4",
+		"1: MOV v2.4, [v1+0].4",
+		"1: MOV %rax.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const struct asm_operand_expectation high_matched_operands[2] = {
+		{ CG_ASM_REG, X64_RBX, 4, 0 }, { CG_ASM_REG, X64_RBX, 4, 0 }
+	};
+	static const cg_reg high_matched_uses[] = { X64_RBX, CG_REG_NONE };
+	static const cg_reg high_matched_defs[] = { X64_RBX, CG_REG_NONE };
+	static const cg_reg high_matched_clobbers[] = { X64_RAX, X64_RCX, X64_RDX, CG_REG_NONE };
+	static const char *const high_last_ir[] = {
+		"func $hl global () -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"  slot s2 size 4 align 4 taken",
+		"  slot s3 size 4 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v2 = slotaddr s1",
+		"  v3 = slotaddr s2",
+		"  v4 = slotaddr s3",
+		"  asm \"T %h3\" (out r.i32 [v1], out r.i32 [v2], out r.i32 [v3], out r.i32 [v4]) clobber(\"rbx\")",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_last_places[] = { X64_RAX, X64_RCX, X64_RSI, X64_RDX, CG_REG_NONE };
+	static const char *const high_inputs_ir[] = {
+		"func $hi global (i32 v1, i32 v2) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  v4 = slotaddr s1",
+		"  asm \"T %h2 %h3\" (out& r.i32 [v3], out& r.i32 [v4], in r.i32 v1, in r.i32 v2) clobber(\"rcx\")",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_inputs_places[] = { X64_RAX, X64_RSI, X64_RBX, X64_RDX, CG_REG_NONE };
+	static const char *const high_first_ir[] = {
+		"func $hf global (i32 v1) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"  slot s2 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  v3 = slotaddr s1",
+		"  v4 = slotaddr s2",
+		"  asm \"T %h3\" (out r.i32 [v2], out r.i32 [v3], out r.i32 [v4], in r.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_first_places[] = { X64_RAX, X64_RCX, X64_RDX, X64_RBX, CG_REG_NONE };
+	static const char *const high_variable_ir[] = {
+		"func $hv global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T %h0\" (in r@r8.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	/* A modifier of another letter and an escaped percent sign ask for nothing: the operand takes the first free register. */
+	static const char *const high_escaped_ir[] = {
+		"func $he global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T %%h0 %b0 %w0\" (in r.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_escaped_places[] = { X64_RAX, CG_REG_NONE };
+	/* The first two registers with a high byte are those of a lettered output and a lettered input. */
+	static const char *const high_fixed_ir[] = {
+		"func $hk global (i32 v1) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  v3 = slotaddr s1",
+		"  asm \"T %h1\" (out b.i32 [v2], out r.i32 [v3], in d.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_fixed_places[] = { X64_RBX, X64_RCX, X64_RDX, CG_REG_NONE };
+	/* Nothing is written with %h: the letter alone asks for the four registers, and a matching input follows its output. */
+	static const char *const letter_q_ir[] = {
+		"func $qa global (i32 v1, i32 v2) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  v4 = slotaddr s1",
+		"  asm \"T\" (out r.i32 [v3], out Q.i32 [v4], in Q.i32 v1, in 1.i32 v2) clobber(\"rcx\", \"rdx\")",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg letter_q_places[] = { X64_RSI, X64_RBX, X64_RAX, X64_RBX, CG_REG_NONE };
+	static const char *const letter_q_variable_ir[] = {
+		"func $qv global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T\" (in Q@rdx.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg letter_q_variable_places[] = { X64_RDX, CG_REG_NONE };
+	static const char *const letter_q_other_ir[] = {
+		"func $qo global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T\" (in Q@rsi.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const letter_q_full_ir[] = {
+		"func $qf global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T\" (in Q.i32 v1, in Q.i32 v1, in Q.i32 v1, in Q.i32 v1, in Q.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
 	struct fixture fx;
 	const struct cg_inst *inst;
 	struct cg_operand_info info;
@@ -4595,6 +4793,27 @@ test_lower_asm(void)
 
 	/* A register variable in a spill scratch register would be overwritten by the reload of a later input: the six-argument system call form. */
 	expect_asm_refused(scratch_ir, "s", "s: register variable in r10, which this compiler keeps for spill code, is not supported");
+
+	/* A register written with %h is rax, rbx, rcx or rdx: the output of a matching input written with it goes there. */
+	expect_asm_function("asm high byte of a matching input", high_matched_ir, "hm", high_matched_mir, 2, high_matched_operands, high_matched_uses, high_matched_defs, high_matched_clobbers, (uint64_t)1 << X64_RBX);
+
+	/* An operand written with %h finds a register whatever comes before it, and takes rbx first, so that the others keep rax, rcx and rdx. */
+	expect_asm_places(high_last_ir, "hl", high_last_places);
+	expect_asm_places(high_inputs_ir, "hi", high_inputs_places);
+	expect_asm_places(high_first_ir, "hf", high_first_places);
+	expect_asm_places(high_escaped_ir, "he", high_escaped_places);
+	expect_asm_places(high_fixed_ir, "hk", high_fixed_places);
+
+	/* The letter Q is rax, rbx, rcx or rdx: chosen here, or named by a register variable. */
+	expect_asm_places(letter_q_ir, "qa", letter_q_places);
+	expect_asm_places(letter_q_variable_ir, "qv", letter_q_variable_places);
+	expect_asm_refused(letter_q_other_ir, "qo", "qo: asm operand 0 is in rsi, but its constraint Q asks for rax, rbx, rcx or rdx");
+	expect_asm_refused(letter_q_full_ir, "qf", "qf: no register is left for asm operand 4");
+
+	/* rsi has no high byte, and clobbers of the four registers that have one leave none for an r operand. */
+	expect_asm_refused(high_source_ir, "hs", "hs: asm operand 0 is written with the modifier h, but rsi has no high byte");
+	expect_asm_refused(high_variable_ir, "hv", "hv: asm operand 0 is written with the modifier h, but r8 has no high byte");
+	expect_asm_refused(high_clobbered_ir, "hr", "hr: no register is left for asm operand 0");
 }
 
 /* Checks every ir opcode covered: every IR operation has a lowering test. */

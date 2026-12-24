@@ -12,6 +12,9 @@
 # these two cannot be started.
 include userland/base/libcrypto/sources.mk
 
+# The security keys' engine (kl_backend_security_key_*) and the files of libpasskey it speaks with.
+include userland/desktop/wayland/backend/security-key/sources.mk
+
 WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/wire.c \
 	userland/desktop/wayland/objects.c \
@@ -143,6 +146,26 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
 	userland/desktop/wayland/system-dialog.c \
+	$(KL_BACKEND_SECURITY_KEY_SOURCES) \
+	userland/base/libpasskey/os-linux.c \
+	userland/base/libpasskey/os-no-card.c \
+	userland/desktop/website/webauthn-rules.c \
+	userland/desktop/website/psl.c \
+	userland/desktop/website/psl-table.c \
+	userland/desktop/wayland/key-client-data.c \
+	userland/desktop/wayland/key-rules.c \
+	userland/desktop/wayland/key-states.c \
+	userland/desktop/wayland/key-text.c \
+	userland/desktop/wayland/key-ask.c \
+	userland/desktop/wayland/key-ask-request.c \
+	userland/desktop/wayland/key-ask-rules.c \
+	userland/desktop/wayland/key-ask-view.c \
+	userland/desktop/wayland/key-ask-secret.c \
+	userland/desktop/wayland/key-ask-layout.c \
+	userland/desktop/wayland/key-ask-picture.c \
+	userland/desktop/wayland/key-ask-draw.c \
+	userland/desktop/wayland/text-wrap.c \
+	userland/desktop/wayland/typed-character.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/power-menu.c \
@@ -189,9 +212,32 @@ $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-bold.ttf,userland/desktop/f
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-mono.ttf,userland/desktop/fonts/mahora/Mahora-Mono.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback-mono.ttf,userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback.ttf,userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-hebrew.ttf,userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-thai.ttf,userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-hangul.ttf,userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-symbols2.ttf,userland/desktop/fonts/noto-sans-symbols2/NotoSansSymbols2-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-symbols.ttf,userland/desktop/fonts/noto-sans-symbols/NotoSansSymbols-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-math.ttf,userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-latin.ttf,userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-yi.ttf,userland/desktop/fonts/noto-sans-yi/NotoSansYi-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-kannada.ttf,userland/desktop/fonts/noto-sans-kannada/NotoSansKannada-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-canadian.ttf,userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-tibetan.ttf,userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/Mahora-LICENSE.txt,userland/desktop/fonts/mahora/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/JetBrainsMono-OFL.txt,userland/desktop/fonts/jetbrains-mono/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt,userland/desktop/fonts/droid-sans-fallback/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansHebrew-OFL.txt,userland/desktop/fonts/noto-sans-hebrew/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansThai-OFL.txt,userland/desktop/fonts/noto-sans-thai/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/GothicA1-OFL.txt,userland/desktop/fonts/gothic-a1/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansSymbols2-OFL.txt,userland/desktop/fonts/noto-sans-symbols2/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansSymbols-OFL.txt,userland/desktop/fonts/noto-sans-symbols/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansMath-OFL.txt,userland/desktop/fonts/noto-sans-math/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSans-OFL.txt,userland/desktop/fonts/noto-sans/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansYi-OFL.txt,userland/desktop/fonts/noto-sans-yi/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansKannada-OFL.txt,userland/desktop/fonts/noto-sans-kannada/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt,userland/desktop/fonts/noto-sans-canadian-aboriginal/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt,userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland/Public-Suffix-List-MPL-2.0,userland/base/licenses/browser/Public-Suffix-List-MPL-2.0))
 
 # The emoji font is the file committed with its directory.
 KEILAND_LINUX_EMOJI := userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf

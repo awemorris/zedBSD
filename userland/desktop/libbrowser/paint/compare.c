@@ -83,6 +83,8 @@ paint_items_differ(
 		return "tint";
 	else if (first->nearest != second->nearest)
 		return "nearest";
+	else if (first->colored != second->colored)
+		return "colored";
 	else if (first->masking != second->masking)
 		return "masking";
 	else if (first->masked != second->masked)
@@ -290,6 +292,13 @@ compare_image(
 	if (live) {
 		if (first->lineage != second->lineage)
 			return "image.lineage";
+		if (first->serial != second->serial)
+			return "image.serial";
+		return NULL;
+	}
+
+	/* A canvas's record or its frame stands for a picture, which only the serial tells apart. */
+	if (first->record != NULL || first->drawn != NULL || second->record != NULL || second->drawn != NULL) {
 		if (first->serial != second->serial)
 			return "image.serial";
 		return NULL;

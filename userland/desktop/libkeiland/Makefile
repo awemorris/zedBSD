@@ -18,4 +18,4 @@ STANDALONE_INPUTS += userland/desktop/locale $(patsubst $(REPO_ROOT)/%/,%,$(sort
 
 LIBKEILAND_IMAGE_DATA := $(foreach catalog,$(LIBKEILAND_CATALOGS),/usr/share/keiland/locale/$(patsubst $(REPO_ROOT)/userland/desktop/locale/%,%,$(catalog))=$(catalog))
 
-$(eval $(call USERLAND_PACKAGE,libkeiland,libkeiland,x86_64,y,library,$(LIBKEILAND_SOURCES) $(LIBKEILAND_SECURITY_KEY_SOURCES) $(LIBKEILAND_SECURITY_KEY_ZEDBSD_SOURCES),y,desktop,desktop/libkeiland,desktop/libwayland desktop/libtruetype desktop/libvulkan desktop/libpng base/libz base/libcrypto,,shared-library,$(LIBKEILAND_IMAGE_DATA),,usr/lib))
+$(eval $(call USERLAND_PACKAGE,libkeiland,libkeiland,x86_64,y,library,$(LIBKEILAND_SOURCES),y,desktop,desktop/libkeiland,desktop/libwayland desktop/libtruetype desktop/libvulkan desktop/libpng base/libz,,shared-library,$(LIBKEILAND_IMAGE_DATA),,usr/lib))

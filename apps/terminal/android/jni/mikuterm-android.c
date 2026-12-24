@@ -89,6 +89,7 @@ struct main_state {
 	char font[MIKUTERM_PATH_MAX];
 	char fallback[MIKUTERM_PATH_MAX];
 	char companion[MIKUTERM_PATH_MAX];
+	char scripts[MIKUTERM_PATH_MAX];
 	char page_font[MIKUTERM_PATH_MAX];
 	char page_fallback[MIKUTERM_PATH_MAX];
 };
@@ -103,6 +104,7 @@ static struct kl_app *main_app;
 static int main_network_lost;
 
 static void main_read_conf(struct mikuterm_conf *conf);
+static int main_script_fonts(char *path, size_t size);
 #if !MIKUTERM_ANDROID_ECHO
 static void main_connector_init(struct mikuterm_connector *connector, const struct mikuterm_conf *conf);
 #endif
@@ -179,6 +181,8 @@ mikuterm_android_main(void)
 		error = mikuterm_font(main_state.fallback, sizeof(main_state.fallback), main_state.conf.fallback);
 	if (error == 0)
 		error = mikuterm_font(main_state.companion, sizeof(main_state.companion), MAIN_COMPANION);
+	if (error == 0)
+		error = main_script_fonts(main_state.scripts, sizeof(main_state.scripts));
 	if (error != 0) {
 		__android_log_print(ANDROID_LOG_ERROR, "mikuterm", "the fonts' paths are too long (%d)", error);
 		return;
@@ -226,6 +230,7 @@ mikuterm_android_main(void)
 	run.companion = main_state.companion;
 	run.fallback = main_state.fallback;
 	run.emoji = NULL;
+	run.scripts = main_state.scripts;
 	run.pixels = main_state.conf.font_size;
 	run.pixels_given = 0;
 	run.scale = keiland_android_scale();
@@ -417,6 +422,30 @@ mikuterm_font(
 		return ENAMETOOLONG;
 
 	/* Succeeded: the path (the run says so when the font is not there). */
+	return 0;
+}
+
+/* The program's fonts of other scripts and of signs (fonts/ of its data), read as characters need them.  Returns 0 or an error number. */
+static int
+main_script_fonts(
+	char *path,
+	size_t size)
+{
+	char directory[MIKUTERM_PATH_MAX];
+	int written;
+	int error;
+
+	/* Where the program's data was unpacked. */
+	error = kl_data_directory(directory, sizeof(directory));
+	if (error != 0)
+		return error;
+
+	/* Its fonts. */
+	written = snprintf(path, size, "%s/fonts", directory);
+	if (written < 0 || (size_t)written >= size)
+		return ENAMETOOLONG;
+
+	/* Succeeded. */
 	return 0;
 }
 

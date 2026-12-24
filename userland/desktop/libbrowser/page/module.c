@@ -98,7 +98,6 @@ static struct page_module_ahead module_ahead_failure;
 static struct bind_window *modules_window(const struct page_modules *m);
 static struct vm_realm *modules_realm(const struct page_modules *m);
 static int modules_base(const struct page_modules *m, struct wb_buffer *out);
-static int modules_of(struct page *page, struct bind_window *window, int create, struct page_modules **modules);
 static void modules_release(struct page_modules *m);
 static int modules_run(struct page *page, struct page_modules *m, size_t end);
 static int module_resolve(void *context, const char *base, const uint16_t *specifier,
@@ -157,8 +156,8 @@ page_modules_init(
 	page->modules.page = page;
 	wb_vector_init(&page->modules.scripts, sizeof(struct page_inline_module *));
 	wb_vector_init(&page->modules.ahead, sizeof(struct page_module_ahead *));
+	wb_vector_init(&page->modules.deferred, sizeof(void *));
 	wb_vector_init(&page->frame_modules, sizeof(struct page_modules *));
-	wb_vector_init(&page->deferred_scripts, sizeof(void *));
 }
 
 /* Gives the window a module state runs scripts in. */
@@ -238,9 +237,14 @@ modules_base(
 	return modules_base_text(&url, out);
 }
 
-/* Finds the module state of a window (the page's own for NULL or the page's window), making one for a frame when create is set; ENOENT: its window is detached. */
-static int
-modules_of(
+/*
+ * Finds the module state of a window (the page's own for NULL or the page's
+ * window), making one for a frame when create is set.
+ *
+ * ENOENT: a frame has none and none is made (create is 0, or it is detached).
+ */
+int
+page_modules_of(
 	struct page *page,
 	struct bind_window *window,
 	int create,
@@ -275,6 +279,7 @@ modules_of(
 	m->page = page;
 	m->window = window;
 	wb_vector_init(&m->scripts, sizeof(struct page_inline_module *));
+	wb_vector_init(&m->deferred, sizeof(void *));
 	wb_vector_init(&m->ahead, sizeof(struct page_module_ahead *));
 
 	/* The frame's realm is kept while this lives, so its window is not freed under the graph. */
@@ -303,6 +308,8 @@ modules_release(
 	struct page_inline_module *entry;
 	size_t index;
 
+	page_deferred_release(m);
+	wb_vector_release(&m->deferred);
 	module_ahead_clear(m);
 	wb_vector_release(&m->ahead);
 	js_module_graph_release(m->graph);
@@ -361,8 +368,6 @@ page_modules_release(
 	}
 	wb_vector_release(&page->frame_modules);
 	modules_release(&page->modules);
-	page_deferred_release(page);
-	wb_vector_release(&page->deferred_scripts);
 }
 
 /* Saves one inline parser script's source without running it during parsing. */
@@ -375,7 +380,7 @@ page_module_enqueue(
 	struct page_modules *m;
 	int status;
 
-	status = modules_of(page, window, 1, &m);
+	status = page_modules_of(page, window, 1, &m);
 	if (status == ENOENT)
 		return 0;
 	if (status != 0)
@@ -400,7 +405,7 @@ page_module_prepare(
 	int status;
 
 	*url = NULL;
-	status = modules_of(page, window, 1, &m);
+	status = page_modules_of(page, window, 1, &m);
 	if (status == ENOENT)
 		return 0;
 	if (status != 0)
@@ -663,7 +668,7 @@ page_modules_run(
 	struct page_modules *m;
 	int status;
 
-	status = modules_of(page, window, 0, &m);
+	status = page_modules_of(page, window, 0, &m);
 	if (status == ENOENT)
 		return 0;
 	if (status != 0)
@@ -672,15 +677,25 @@ page_modules_run(
 }
 
 /*
- * Runs the page's own parser-inserted modules among the first end of its list that have not run: a deferred
+ * Runs the parser-inserted modules of a window among the first end of its list that have not run: a deferred
  * script waits for the modules the parser queued before it, as both wait in one list in document order.
  */
 int
 page_modules_run_before(
 	struct page *page,
+	struct bind_window *window,
 	size_t end)
 {
-	return modules_run(page, &page->modules, end);
+	struct page_modules *m;
+	int status;
+
+	/* A frame with no module state queued none. */
+	status = page_modules_of(page, window, 0, &m);
+	if (status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+	return modules_run(page, m, end);
 }
 
 /* Runs the parser-inserted modules among the first end of a module state's list that have not run. */
@@ -782,7 +797,7 @@ page_module_run(
 	struct page_modules *m;
 	int status;
 
-	status = modules_of(page, window, 1, &m);
+	status = page_modules_of(page, window, 1, &m);
 	if (status == ENOENT)
 		return 0;
 	if (status != 0)
@@ -995,10 +1010,12 @@ module_run_root(
 	struct page_module_ahead *ahead;
 	struct js_syntax_error syntax;
 	struct bind_window *window;
+	const char *event_type;
 	size_t index;
 	int saved;
 	int canceled;
 	int blank;
+	int own;
 	int status;
 
 	status = module_graph_ensure(m);
@@ -1037,26 +1054,35 @@ module_run_root(
 		ahead = module_ahead_find(m, url);
 		status = module_ahead_wait(m, &ahead, 1);
 	}
+
+	/* document.write is ignored in every module script, an inline one too, and in the microtasks it leaves; not in its load event. */
+	own = window == m->page->window;
+	if (own)
+		m->page->ignore_writes++;
+	window->ignore_writes++;
 	if (status == 0)
 		status = blank ? ENOENT : js_module_graph_run(m->graph, url, &syntax);
 	module_ahead_leave(m);
 	m->loading_trusted = saved;
-	if (status == ENOMEM) {
-		m->busy--;
-		return status;
-	}
-	if (status != 0 && !blank)
+	if (status != 0 && status != ENOMEM && !blank)
 		module_report(m, url, status, &syntax);
+	event_type = status == 0 || status == VM_THROWN ? "load" : "error";
 
-	/* A script with a src hears load when its graph fetched (even if it threw), else error. */
-	if (element != NULL) {
-		status = bind_fire_event(window, &element->node, status == 0 || status == VM_THROWN ? "load" : "error", 0, &canceled);
-		if (status == ENOMEM) {
-			m->busy--;
-			return status;
-		}
+	/* The microtasks run before the script's element hears of it. */
+	if (status != ENOMEM)
+		status = bind_checkpoint(window);
+	window->ignore_writes--;
+	if (own)
+		m->page->ignore_writes--;
+
+	/* A script with a src hears load when its graph fetched (even if it threw), else error; one that took its own frame away has no window to hear it. */
+	if (status == 0 && element != NULL && !window->detached) {
+		status = bind_fire_event(window, &element->node, event_type, 0, &canceled);
+		if (status != ENOMEM)
+			status = bind_checkpoint(window);
 	}
-	status = bind_checkpoint(window);
+
+	/* The graph may go with its frame from here on. */
 	m->busy--;
 	return status;
 }
@@ -1086,7 +1112,7 @@ page_import_module(
 	/* A removed frame imports nothing, whether or not its module state is still kept. */
 	if (window != NULL && window != page->window && window->detached)
 		return vm_throw_error(window->realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
-	status = modules_of(page, window, 1, &m);
+	status = page_modules_of(page, window, 1, &m);
 	if (status == ENOENT)
 		return vm_throw_error(window != NULL ? window->realm : page->realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
 	if (status != 0)
@@ -1565,8 +1591,8 @@ module_json_mime(
 
 /*
  * Fetches a module's URL as a module script is fetched (the CORS mode): the
- * page's own (its origin, a data: URL, its object URL) is read as it is;
- * another origin's is asked for with the page's Origin, without the page's
+ * page's own data: URL and object URL are read as they are; any other is
+ * asked for with the page's Origin, another origin's without the page's
  * cookies unless its root asked for credentials, and must allow the page's
  * origin to read it.  Each redirect is asked of rules (NULL or empty:
  * none); a refused one is EPERM, and the response holds the URL it was going
@@ -1585,7 +1611,6 @@ module_fetch_response(
 	struct wb_buffer header;
 	struct net_send send;
 	int credentials;
-	int ruled;
 	int own;
 	int status;
 
@@ -1610,52 +1635,36 @@ module_fetch_response(
 		wb_buffer_release(&origin);
 		return status;
 	}
-	ruled = rules != NULL && rules[0] != '\0' && net_loader_takes(url);
-	if (own) {
+
+	/* A data: URL or a local file is read as it is, with no cookie. */
+	net_http_set_kind(NET_FETCH_SCRIPT);
+	if (own && !net_loader_takes(url)) {
 		wb_buffer_release(&origin);
-		net_http_set_kind(NET_FETCH_SCRIPT);
-		if (net_loader_takes(url)) {
-			/* Its cookies go only while it stays in its origin; a root's "use-credentials" keeps them, judged by the page's site. */
-			memset(&send, 0, sizeof(send));
-			send.keep_kind = 1;
-			send.credentials = NET_CREDENTIALS_SAME_ORIGIN;
-			if (credentials) {
-				send.credentials = NET_CREDENTIALS_INCLUDE;
-				page_window_cookie_send(page, m->window, &send);
-			}
-			if (ruled) {
-				send.hop_check = bind_csp_hop_refused;
-				send.hop_rules = rules;
-			}
-			status = net_http_fetch_send(page_cookies(page), url, &send, response);
-		} else {
-			/* A data: URL or a local file, which no cookie goes with. */
-			status = page_fetch_response(NULL, url, url, response);
-		}
+		status = page_fetch_response(NULL, url, url, response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		return status;
 	}
 
-	/* Another origin's, with the credentials its root asked for. */
+	/* Any other says which origin asks, its own too (a redirect may leave it), with the credentials its root asked for. */
 	wb_buffer_init(&source);
 	wb_buffer_init(&header);
-	status = wb_buffer_printf(&header, "Origin: %s\r\n", wb_buffer_string(&origin));
-	if (status == 0) {
-		memset(&send, 0, sizeof(send));
-		send.headers = wb_buffer_string(&header);
-		if (ruled) {
-			send.hop_check = bind_csp_hop_refused;
-			send.hop_rules = rules;
-		}
-		status = page_referrer_send(page, m->window, &source, &send);
-		if (status == 0)
-			status = net_http_fetch_send(credentials ? page_cookies(page) : NULL, url, &send, response);
+	memset(&send, 0, sizeof(send));
+	send.keep_kind = 1;
+	status = page_referrer_send(page, m->window, &source, &send);
+	if (status == 0)
+		status = page_script_cors_fill(wb_buffer_string(&origin), credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, url, &header, &send);
+	if (rules != NULL && rules[0] != '\0') {
+		send.hop_check = bind_csp_hop_refused;
+		send.hop_rules = rules;
 	}
+	if (status == 0)
+		status = net_http_fetch_send(page_cookies(page), url, &send, response);
+	net_http_set_kind(NET_FETCH_DOCUMENT);
 	wb_buffer_release(&header);
 	wb_buffer_release(&source);
 
-	/* Its response must let the page's origin read it. */
-	if (status == 0 && !page_cors_allows_origin(wb_buffer_string(&origin), (const char *)response->headers.data, response->headers.length, credentials)) {
+	/* Another origin's response must let the page's origin read it. */
+	if (status == 0 && !own && !page_cors_allows_origin(wb_buffer_string(&origin), (const char *)response->headers.data, response->headers.length, credentials)) {
 		net_response_release(response);
 		net_response_init(response);
 		status = module_refused(m, url, wb_buffer_string(&origin));
@@ -1939,7 +1948,10 @@ module_fetch_blob(
 {
 	struct bind_window *window;
 	struct wb_buffer origin;
+	struct wb_buffer own;
 	int given;
+	int differs;
+	int opaque;
 	int status;
 
 	window = modules_window(m);
@@ -1947,17 +1959,26 @@ module_fetch_blob(
 		return ENOENT;
 	status = bind_object_url_bytes(window, url, &response->body);
 
-	/* The page's own object URLs only for a frame that is of the page's origin. */
+	/* The page's object URLs are read only for a frame that is of the page's origin (an about:blank one takes it), as a script's are. */
 	if (status == ENOENT && m->window != NULL && m->page->window != NULL) {
 		wb_buffer_init(&origin);
+		wb_buffer_init(&own);
 		given = 0;
 		status = bind_window_request_origin(m->window, &origin, &given);
+		if (status == 0 && given) {
+			status = page_origin_text(m->page, &own);
+			if (status == 0) {
+				opaque = strcmp(wb_buffer_string(&origin), "null");
+				differs = strcmp(wb_buffer_string(&origin), wb_buffer_string(&own));
+				if (opaque == 0 || differs != 0)
+					status = ENOENT;
+			}
+		}
+		wb_buffer_release(&own);
 		wb_buffer_release(&origin);
-		if (status == 0 && !given) {
+		if (status == 0) {
 			window = m->page->window;
 			status = bind_object_url_bytes(window, url, &response->body);
-		} else if (status == 0) {
-			status = ENOENT;
 		}
 	}
 	if (status == 0)
@@ -2000,49 +2021,26 @@ module_ascii_equal(
 	return *text == '\0' && *lower == '\0';
 }
 
-/* Recognizes the JavaScript MIME essence, allowing ordinary parameters. */
+/* Tells whether a Content-Type (the last type of a list) is one a classic script may have: an empty or unreadable one is not. */
 static int
 module_javascript_mime(
 	const struct wb_buffer *type)
 {
-	static const char *const accepted[] = {
-		"text/javascript", "application/javascript",
-		"text/ecmascript", "application/ecmascript"
-	};
-	const unsigned char *bytes;
+	const char *mime;
 	size_t start;
 	size_t end;
-	size_t index;
-	size_t kind;
-	unsigned char unit;
 	int same;
+	int status;
 
-	bytes = type->data;
-	start = 0;
-	while (start < type->length && (bytes[start] == ' ' || bytes[start] == '\t'))
-		start++;
-	end = start;
-	while (end < type->length && bytes[end] != ';')
-		end++;
-	while (end > start && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t'))
-		end--;
-	for (kind = 0; kind < sizeof(accepted) / sizeof(accepted[0]); kind++) {
-		if (end - start != strlen(accepted[kind]))
-			continue;
-		same = 1;
-		for (index = 0; index < end - start; index++) {
-			unit = bytes[start + index];
-			if (unit >= 'A' && unit <= 'Z')
-				unit = (unsigned char)(unit + 0x20U);
-			if (unit != (unsigned char)accepted[kind][index]) {
-				same = 0;
-				break;
-			}
-		}
-		if (same)
-			return 1;
-	}
-	return 0;
+	/* The essence, without its parameters. */
+	mime = (const char *)type->data;
+	status = page_mime_essence(mime, type->length, &start, &end);
+	if (status != 0)
+		return 0;
+
+	/* The JavaScript types, whatever their case. */
+	same = page_script_mime_javascript(mime + start, end - start);
+	return same;
 }
 
 /* Reports a module failure without preventing the other scripts or load event. */

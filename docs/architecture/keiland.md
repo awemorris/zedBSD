@@ -113,6 +113,7 @@ extensions, for example:
 | `kl_keyboard_inset_manager_v1` | How much of a window the on-screen keyboard covers, so the window can keep the caret in view |
 | `kl_ime_status_manager_v1` | The input method's state (language, mode) for the system bar's indicator, and the on-screen keyboard's predictions: the compositor asks for the words a reading starts and has the word chosen learned (version 2) |
 | `kl_theme_v1` | The desktop's appearance, light or dark, the accent the user chose (version 2) and the theme's colours (version 3): told when a client binds it and again whenever the user changes them, so that applications draw in them and redraw when they change |
+| `kl_security_key_manager_v1` | A sign-in or registration with a security key (WebAuthn): the compositor shows its own dialog and speaks to the key; the application gets only the result |
 
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are
@@ -211,7 +212,7 @@ glass belongs to the glass, and does not move.
 
 [libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
-Vulkan. Its API is public and stable. `KL_VERSION` (122 at the time of
+Vulkan. Its API is public and stable. `KL_VERSION` (126 at the time of
 writing, in `<keiland/keiland_version.h>`) increases when calls are added, and
 `kl_version()` reports the version of the library actually loaded, so a program can detect an older
 library.
@@ -227,7 +228,7 @@ include:
 | Input | The keyboard inset of the on-screen keyboard, editing operations |
 | Widgets | The widgets' input (`kl_ui_*`): each frame records the parts that take input. A change of the widget under the pointer names only the widget lit when the last frame was drawn and the one lit now, however many the pointer crossed in between; with the application's own changes (`kl_ui_damage`) they are taken as a few parts of the window to draw and show (`kl_ui_take_frame`, `kl_window_present_parts`). A part that draws the same with the pointer on it, such as a picture a press drags, is recorded with `kl_ui_hit_still` and asks for no drawing |
 | Video | A video shown under a window (`kl_video_*`, `kl_window_video_caps`, `KL_WINDOW_VIDEO_CAPS`): the window's frame has a see-through hole, and the decoded picture of the GPU is shown below it in a surface of its own, so that the compositor's overlay plane can show it without a copy. The compositor's `kl_gpu_buffer_v1` tells what the overlay can show; a program offers its pictures, and cuts the hole, only while it tells NV12. Where the compositor has no such overlay (Linux, FreeBSD, an ordinary Wayland compositor, Windows, Android) the calls answer `ENOTSUP` and the program draws its video itself |
-| System | The network, including Wi-Fi control, saved keys, links and DNS (`kl_system_network_*`); the sound output's devices, volume and mute (`kl_system_audio_*`) and audio streams (`kl_audio_*`); the desktop's settings (`kl_settings_*`); recent files (`kl_recent_*`) |
+| System | The network, including Wi-Fi control, saved keys, links and DNS (`kl_system_network_*`); the sound output's devices, volume and mute (`kl_system_audio_*`) and audio streams (`kl_audio_*`); the desktop's settings (`kl_settings_*`); recent files (`kl_recent_*`); sign-in and registration with security keys (`kl_security_key_*`) |
 
 A call is handled in one of two places, and the application does not need to
 know which:
@@ -326,6 +327,42 @@ keys of the clipboard do nothing and scripts are refused.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
 
+#### Selecting with the pointer
+
+A press and a drag of the main button select the page's text, as a mousedown's
+default action; canceling `mousedown`, `pointerdown` or `selectstart` stops
+it, canceling `mousemove` does not.
+
+- **Layers**: [page/selecting.c](../../userland/desktop/libbrowser/page/selecting.c)
+  decides where a selection may begin, keeps the press and follows the drag;
+  `bind/prelude/selection-pointer.js` fires `selectstart` and applies the
+  places to the `Selection` (so `selectionchange`, the painting and the focus
+  rules are those of any selection); `layout/caret.c` finds the boundary point
+  under a point of the page.
+- **Where nothing begins**, the existing selection is kept: on a link, a
+  draggable element, an image, a canvas, a video, a control, an iframe's frame,
+  in a shadow tree, and on text whose own computed `user-select` is `none` outside an editing
+  host. A press on a text field empties the document's selection; the field
+  has its own. An editing host whose focus the page's listeners took away gets
+  no caret.
+- **The point**: a transform is undone; the lines of what the point is on are
+  looked at first, then those of what holds it, then the whole document. A
+  point above a line goes to its start and one below it to its end. A drag
+  outside the view is taken to the view's edge.
+- **Boundaries**: a selection stays in the document it began in. One that began
+  in an editing host ends at the host's edge; one that began outside stops
+  before or after a host or a shadow host it would end in. An island (an
+  element not edited inside the edited content, as a chip or a mention) is
+  taken whole or not at all: a drag from the content stops before or after it,
+  and one that began in it stops at its start or end.
+- **A press inside the selection** waits: a drag from it begins a new
+  selection (there is no drag and drop of text), and a release without moving
+  empties it, or puts the caret there in an editing host. A click handler that
+  selects something else keeps what it selected.
+- **Cost**: without a press held, a move adds no work; a view on its own
+  threads merges the moves that wait, so a drag changes the selection once for
+  them.
+
 ### Typed text in logs
 
 The lines the programs write go into the session's log, which every program of
@@ -356,7 +393,8 @@ What tells the text in another way is left out as well:
 of these. With it the log tells what was typed, so it is removed when the
 diagnosis is done. A field known to be a secret is written by no line, with
 this set too: neither its text nor its length (the PDF viewer's password card
-writes no line for its keys). The compositor says once at its start whether the
+writes no line for its keys). The PIN of the security key dialog is such a
+field, and no line names the site or the accounts of a request. The compositor says once at its start whether the
 texts are written.
 
 The browser's window follows the same switch (`userland/desktop/browser/shell/log.c`):
@@ -469,16 +507,47 @@ of a buffer and the capabilities of the compositor's overlay plane. This is
 the one place where the zedBSD compositor's graphics path is not shared with
 an ordinary Wayland compositor.
 
-The security keys (`kl_security_key_*`, `<keiland/keiland_security_key.h>`) are
-the one area that does not go through the compositor. An operation (a WebAuthn
-sign-in or registration) is carried out inside the application's process:
-libkeiland opens the key's raw HID node itself (`/dev/input/hidrawN`) and speaks
-CTAP2 and U2F to it with libpasskey, on threads of its own, so a key's wait for
-a touch never blocks the application's main loop. The library only tells what
-is needed (insert a key, touch it, a PIN is asked, no credential on the key,
-the end) as events the application takes after the wake it gave; what is
-shown is the application's. There is no extension and no helper process.
-Where the system has no keys to offer, `kl_security_key_capabilities` answers 0.
+The security keys (`kl_security_key_*`, `<keiland/keiland_security_key.h>`) go
+through the compositor too, with `kl_security_key_manager_v1`. An application
+asks for a WebAuthn sign-in or registration, naming its window, and gets only
+the result. The compositor shows its own dialog, takes the PIN, lists the
+accounts and speaks CTAP2 and U2F to the key with libpasskey on threads of its
+own ([wayland/backend/security-key/](../../userland/desktop/wayland/backend/security-key/)),
+so the PIN and the accounts' names never reach an application. A program whose
+dialog ended without success is shown another only after the person has pressed
+or typed in its window (its title bar and tabs and the on-screen keyboard
+included). The PIN's page is locked in memory; where that is refused, as at the
+limit of locked memory, the dialog goes on all the same, because a sign-in that
+cannot be done costs more and the PIN is zeroed right after its use. The global
+is not offered on the login screen, by a headless compositor or to another
+user's program. Where the system has no keys to offer,
+`kl_security_key_capabilities` answers 0. The limits of this are in
+[Security](security.md#security-keys-for-applications).
+
+The dialog shows what to do largest, with a picture of the key and the hand
+where there is one. Who asks (the compositor's mark, the site, the origin, the
+application and any warning) comes before it: in a column on the left with the
+buttons under it on a wide screen, above it on a tall one. The shape follows the
+screen's aspect ratio: a square or wider screen has two columns, a taller one
+has one, and a screen keeps the shape it has until the other side is a tenth
+longer. A low screen packs the two columns closer. The card, the site and the
+buttons do not move while the dialog changes between the PIN, the touch, the
+insertion and the check. The mark, the site, the origin, the application and
+the warning are never left out; where the screen is too small, the key's model,
+the heading, the account's name, the top page and the line of explanation are.
+In two columns the site takes two lines, and the page two or (in a low card)
+three, before their left is cut, so that the end that names their owner stays.
+The site's second line starts after a '.' where that fills at least half of it.
+Where the left column would not keep the top page, the page and then the site
+give up their extra lines first. A request long enough to
+say that its time is nearly over keeps the line for it from the start, and an
+account or a button that moves for any reason while its state is on screen takes
+no press until it has been seen there for 500 ms. So does another list of
+accounts under the same state.
+When the screen's size, scale or turning changes, what is held is let go, the
+card is laid out again and no press is taken until the new places have been on
+screen for 500 ms; the keyboard, the typed PIN and the request go on.  The
+administrator permission dialog lets go of its buttons the same way.
 
 ### 2. On Keiland's compositor for Linux and FreeBSD
 
@@ -515,12 +584,12 @@ which gives the window and the input from the system and fills in the rest:
   [Audio, section 6.3](audio.md#63-libkeiland-without-a-keiland-compositor));
   the Windows and Android layers do not have it yet, and their audio calls
   are stubs.
-- **Security keys** are in process and need no compositor, so the Linux layers
-  (Keiland's and the ordinary Wayland one) open `/dev/hidrawN` and serve them
-  like zedBSD does. Hot plug is found by listing the nodes again every 500 ms
-  while an operation waits. The Windows and Android layers answer "not
-  supported" and report no capabilities (Windows can later put the system's
-  own sheet behind `KL_SECURITY_KEY_PLATFORM_UI`).
+- **Security keys** are served by Keiland's compositor only. The Linux layer
+  has libkeiland's client of `kl_security_key_manager_v1`, which an ordinary
+  Wayland compositor does not offer, so `kl_security_key_capabilities` answers
+  0 there. The Windows and Android layers answer "not supported" and report no
+  capabilities (Windows can later put the system's own sheet behind
+  `KL_SECURITY_KEY_PLATFORM_UI`).
 - **Every other device area** (Bluetooth, Wi-Fi control, the phone, printers
   and so on) is answered "not supported". For each function of the public
   headers that the layer does not implement, `unsupported.c` has a stub: a
@@ -726,7 +795,24 @@ behaves like the desktop. sessiond starts it like this:
    | `STYLES name` | `STYLES password[ pin][ fido2]`: the ways the account can log in now |
    | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
-   | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends |
+   | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends; `ERROR` when init could not be asked |
+
+   For `POWER poweroff` and `POWER reboot` sessiond starts no program: it asks
+   init on its control socket, waiting 3 seconds at most, and when that fails
+   sends init the signal that asks the same (`SIGUSR1` for power off, `SIGINT`
+   for restart), so a machine whose disk is gone can still be turned off. Once
+   init has answered on its socket that it scheduled a request, sessiond sends
+   nothing more and answers `OK`; when only the signal could be sent, it asks
+   again at the next request. It answers `ERROR busy` while it is stopping
+   itself. A session's `POWER` request is answered the same way, or
+   `FAIL wheel` for a user who is neither root nor in `wheel`.
+
+   Membership of `wheel` is read from the group file at each request. When the
+   disk that holds the file is gone (`ENXIO` or `EIO`), the answer read as the
+   session started is used, unless a read since then showed the user removed;
+   the compositor likewise keeps offering the power actions it last offered.
+   This is for `POWER` alone: `SERVICE`, the admin actions and `sudo` take a
+   file they cannot read as no.
 
    Anything else is answered `ERROR`, and a request that comes while another
    is answered (but `CANCEL`) is answered `ERROR busy`. The line after `AUTH`

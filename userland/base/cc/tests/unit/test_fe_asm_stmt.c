@@ -101,7 +101,8 @@ static const struct error_case error_cases[] = {
 	{ "__asm__(\"x\" : : : L\"memory\");", "an asm clobber must be an ordinary string literal" },
 	{ "__asm__(\"a\\0b\");", "the asm template contains a null character" },
 	{ "__asm__(\"x\" : \"=r,m\"(a));", "unsupported asm constraint '=r,m'" },
-	{ "__asm__(\"x\" : \"=Q\"(a));", "unsupported asm constraint '=Q'" },
+	{ "__asm__(\"x\" : \"=R\"(a));", "unsupported asm constraint '=R'" },
+	{ "__asm__(\"x\" : \"=Q\"(z));", "the type of asm operand 0 does not fit its constraint" },
 	{ "__asm__(\"x\" : : \"N\"(1));", "unsupported asm constraint 'N'" },
 	{ "__asm__(\"x\" : \"=r\"(a) : \"0r\"(b));", "unsupported asm constraint '0r'" },
 	{ "__asm__(\"x\" : \"=ri\"(a));", "unsupported asm constraint '=ri'" },
@@ -136,7 +137,8 @@ static const struct error_case error_cases[] = {
 	{ "__asm__(\"x\" : [n] \"=r\"(a) : [n] \"r\"(b));", "duplicate asm operand name 'n'" },
 	{ "__asm__(\"%[z]\" : \"=r\"(a));", "the asm template names no operand 'z'" },
 	{ "__asm__(\"%2\" : \"=r\"(a) : \"r\"(b));", "the asm template names operand 2, but there are 2" },
-	{ "__asm__(\"%h0\" : \"=r\"(a));", "unsupported asm operand modifier 'h'" },
+	{ "__asm__(\"%h0\" : \"=x\"(z));", "the asm operand modifier 'h' does not fit operand 0" },
+	{ "__asm__(\"%h0\" : \"=m\"(a));", "the asm operand modifier 'h' does not fit operand 0" },
 	{ "__asm__(\"%l0\" : \"=r\"(a));", "unsupported asm operand modifier 'l'" },
 	{ "__asm__(\"%k0\" : \"=x\"(z));", "the asm operand modifier 'k' does not fit operand 0" },
 	{ "__asm__(\"%c0\" : \"=r\"(a));", "the asm operand modifier 'c' does not fit operand 0" },
@@ -174,7 +176,12 @@ static const char *const ok_cases[] = {
 	"__asm__(\"x\" : \"=x\"(z) : \"0\"(z));",
 	"__asm__(\"movq %q1, %w0 # %b0 %k1\" : \"=r\"(a) : \"r\"(b));",
 	"__asm__(\"inb %w1, %b0\" : \"=a\"(a) : \"Nd\"(0x60));",
-	"__asm__(\"x %w1\" : \"=qm\"(a) : \"Nd\"(b));"
+	"__asm__(\"x %w1\" : \"=qm\"(a) : \"Nd\"(b));",
+	"__asm__(\"xchgb %b0, %h0\" : \"+a\"(a));",
+	"__asm__(\"xchgb %b0, %h0\" : \"+Q\"(a));",
+	"__asm__(\"movb %h1, %b0\" : \"=&Q\"(a) : \"Qi\"(b));",
+	"__asm__(\"movb %h1, %b0\" : \"=Qm\"(a) : \"mQ\"(b));",
+	"__asm__(\"movb %h1, %b0\" : \"=Qr\"(a) : \"Qg\"(b));"
 };
 
 /*
@@ -217,6 +224,7 @@ static void test_translation_forms(void);
 static void test_riscv64_asm(void);
 static void test_arm64_asm(void);
 static void test_register_variables(void);
+static void test_letter_choice(void);
 
 /*
  * Opens source under a target and standard: 0, or -1.
@@ -626,8 +634,8 @@ test_syntax_recovery(void)
 	const struct fe_stmt *stmt;
 	int status;
 
-	/* Two mistakes of meaning (the letter Q, the register foo): exactly two errors, and both statements read as null. */
-	status = open_source(&unit, "x86_64", "unsigned a, b;\nvoid f(void)\n{ __asm__(\"x\" : \"=Q\"(a)); b = 1; __asm__(\"y\" : : : \"foo\"); b = 2; }\n", FE_STD_C89, FE_TEST_SYNTAX_ONLY);
+	/* Two mistakes of meaning (the letter R, the register foo): exactly two errors, and both statements read as null. */
+	status = open_source(&unit, "x86_64", "unsigned a, b;\nvoid f(void)\n{ __asm__(\"x\" : \"=R\"(a)); b = 1; __asm__(\"y\" : : : \"foo\"); b = 2; }\n", FE_STD_C89, FE_TEST_SYNTAX_ONLY);
 	if (status == 0) {
 		fe_test_parse(&unit);
 		CHECK_U64(fe_test_error_count(&unit), 2);
@@ -1292,6 +1300,40 @@ test_arm64_asm(void)
 }
 
 /*
+ * Checks which letter of several the IR of the statement has on x86_64: the
+ * first register letter, but r in place of a Q written before it.
+ */
+static void
+test_letter_choice(void)
+{
+	static const struct {
+		const char *source;
+		const char *needle;	/* the operand as the IR prints it */
+	} cases[] = {
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Q\"(b)); }\n", "(in Q.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"rQ\"(b)); }\n", "(in r.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qr\"(b)); }\n", "(in r.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qq\"(b)); }\n", "(in r.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qg\"(b)); }\n", "(in r.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qi\"(b)); }\n", "(in Q.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"mQ\"(b)); }\n", "(in Q.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qa\"(b)); }\n", "(in Q.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"ar\"(b)); }\n", "(in a.i32 v" },
+		{ "void f(void)\n{ int a; __asm__(\"x\" : \"=Qm\"(a)); }\n", "(out Q.i32 [v" },
+		{ "void f(void)\n{ int a; __asm__(\"x\" : \"=Qr\"(a)); }\n", "(out r.i32 [v" }
+	};
+	const char *needles[2];
+	unsigned index;
+
+	/* Translates one statement for each constraint. */
+	needles[1] = NULL;
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		needles[0] = cases[index].needle;
+		expect_ir_on("x86_64", cases[index].source, needles);
+	}
+}
+
+/*
  * A register variable with an asm label holds its register in an asm
  * statement that uses it as an operand: the registers of the three
  * targets, and the mistakes the compiler finds.
@@ -1372,6 +1414,7 @@ main(void)
 	test_riscv64_asm();
 	test_arm64_asm();
 	test_register_variables();
+	test_letter_choice();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_asm_stmt");

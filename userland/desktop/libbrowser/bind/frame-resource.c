@@ -479,12 +479,17 @@ bind_frame_install(
 		host.console = parent->host.console;
 		host.node_box = parent->host.node_box;
 		host.pseudo_box = parent->host.pseudo_box;
+		host.grid_tracks = parent->host.grid_tracks;
 		host.node_scroll_box = parent->host.node_scroll_box;
 		host.node_local_point = parent->host.node_local_point;
 		host.intersections = parent->host.intersections;
 		host.frames_note = parent->host.frames_note;
 		host.node_rects = parent->host.node_rects;
+		host.selection_changed = parent->host.selection_changed;
 		host.fonts_load = parent->host.fonts_load;
+		host.fonts_declare = parent->host.fonts_declare;
+		host.fonts_drop = parent->host.fonts_drop;
+		host.fonts_state = parent->host.fonts_state;
 		host.user_agent = parent->host.user_agent;
 		host.checkpoint = parent->host.checkpoint;
 		host.node_inserted = parent->host.node_inserted;
@@ -494,6 +499,7 @@ bind_frame_install(
 		host.child_scroll_to = parent->host.child_scroll_to;
 		host.snap_place = parent->host.snap_place;
 		host.scroll_rest = parent->host.scroll_rest;
+		host.scroll_script = parent->host.scroll_script;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
 
@@ -511,6 +517,7 @@ bind_frame_install(
 		host.link_sheet_state = parent->host.link_sheet_state;
 		host.sheets_generation = parent->host.sheets_generation;
 		host.sheets_came = parent->host.sheets_came;
+		host.keep_styles = parent->host.keep_styles;
 
 		/* A canvas measures and draws its text with the page's fonts, and the page that lays the frame out shows its changes. */
 		host.text_system = parent->host.text_system;

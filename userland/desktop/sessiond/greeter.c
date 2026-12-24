@@ -17,7 +17,8 @@
  *                          security key waits, then OK, or FAIL reason
  *                          after a delay that grows with the failures
  *   CANCEL                 stops a security key attempt
- *   POWER poweroff|reboot  ends the machine; OK
+ *   POWER poweroff|reboot  ends the machine; OK, ERROR busy (sessiond is
+ *                          stopping) or ERROR
  *   POWER suspend          sleeps it (sleep.c): SLEPT woke=…,
  *                          NOSLEEP …, ERROR busy or ERROR when it is done
  *   POWER cancel           stops a sleep before the kernel is asked; no answer
@@ -690,7 +691,7 @@ greeter_power(
 	struct greeter *greeter,
 	const char *what)
 {
-	const char *program;
+	struct sessiond_power_way way;
 	int differs;
 	int error;
 
@@ -706,15 +707,21 @@ greeter_power(
 		return;
 	}
 
-	/* Which program ends the machine that way (power-rules.c). */
-	program = sessiond_power_program(what);
-	if (program == NULL) {
+	/* How init is asked to end the machine that way (power-rules.c). */
+	error = sessiond_power_way(what, &way);
+	if (error != 0) {
 		greeter_reply(greeter, "ERROR");
 		return;
 	}
 
-	/* Runs it; it asks init, which stops sessiond among the rest. */
-	error = sessiond_power_run(program, what, "the graphical login");
+	/* Asks init, which stops sessiond among the rest. */
+	error = sessiond_power_ask(&way, what, "the graphical login");
+	if (error == EBUSY) {
+		greeter_reply(greeter, "ERROR busy");
+		return;
+	}
+
+	/* Neither way reached init. */
 	if (error != 0) {
 		greeter_reply(greeter, "ERROR");
 		return;

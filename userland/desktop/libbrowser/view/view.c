@@ -44,6 +44,7 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "bind/internal.h"
+#include "canvas/canvas-log.h"
 #include "net/net.h"
 #include "page/page.h"
 #include "paint/gpu.h"
@@ -320,6 +321,19 @@ struct view_authentication {
 	struct bind_window *window;
 };
 
+/*
+ * What a drawing's glyph cache is forgotten past (view_trim_glyphs): the
+ * bytes the glyphs of one drawing took, measured after the cache was last
+ * forgotten (0: not measured for the page shown); whether it was forgotten
+ * before the drawing done last, so that it holds that drawing's glyphs alone
+ * (fresh); and the page the measure is of (the view's page_serial).
+ */
+struct view_glyph_budget {
+	size_t frame_bytes;
+	int fresh;
+	uint32_t page_serial;
+};
+
 struct browser_view {
 	struct page *page;
 	char *path;
@@ -441,6 +455,9 @@ struct browser_view {
 	struct wb_mutex render_lock;
 	struct text_system render_text;
 	int render_text_open;
+	/* When the glyphs of the drawing thread's text system, and of the page's (drawings of the caller's thread), are forgotten. */
+	struct view_glyph_budget render_budget;
+	struct view_glyph_budget page_budget;
 	/* The generation of the text system whose glyphs the GPU's atlas holds now (0: none yet). */
 	uint64_t gpu_text_generation;
 	struct view_commit *drawn;
@@ -715,19 +732,21 @@ static void view_gpu_target(struct browser_view *view, const struct browser_targ
 static void view_framebuffers_release(struct browser_view *view);
 static int view_render_gpu(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
-static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, const struct text_adjust *adjust, int *changed);
+static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, const struct text_adjust *adjust, uint32_t page_serial, int *changed);
 static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
 static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
 static int view_turn_list(const struct paint_list *list, float degrees, struct paint_list *copy, const struct paint_list **used);
 static void view_gpu_frame_done(struct browser_view *view);
 static void view_trim_page_text(struct browser_view *view);
+static int view_trim_glyphs(struct view_glyph_budget *budget, struct text_system *system, uint32_t page_serial);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
 static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x, float y, struct page_pointer *pointer);
 static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held, uint32_t contact);
 static int view_scroll_choose(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy, int framed);
+static int view_scroll_finish(struct browser_view *view, uint32_t gesture, int released, float vx, float vy);
 static void view_scroll_answer_keep(struct browser_view *view, uint32_t gesture, const struct browser_scroll_target *target);
 static int view_scroll_frame_begin(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
 static void view_scroll_frame_forget(struct browser_view *view);
@@ -742,6 +761,7 @@ static void view_pointer_at(const struct browser_view *view, float x, float y, i
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers, uint32_t contact);
+static int view_selecting_release(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator, const struct bind_post *post);
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
@@ -1799,6 +1819,8 @@ browser_view_process(
 
 	/* The round of work, then the navigation's marks the page reached in it. */
 	view_process_round(view);
+	if (view->page != NULL)
+		vm_pin_round_end(view->page->heap);
 	view_clipboard_expire(&view->clipboard, view, view->page, &view->callbacks);
 	view_stats_poll(view);
 
@@ -1829,6 +1851,11 @@ view_idle_collect(
 	/* No page, no heap. */
 	if (view->page == NULL)
 		return 0;
+
+	/* The C code that pinned slots has returned: what ran since the round is over too. */
+	vm_pin_round_end(view->page->heap);
+
+	/* The wait, in the heap's units. */
 	wait_us = -1;
 	if (wait_ms >= 0)
 		wait_us = (int64_t)wait_ms * 1000;
@@ -2320,6 +2347,8 @@ browser_view_pointer_move(
 		error = page_list_box_drag(view->page, &pointer);
 	if (error == 0 && !canceled)
 		error = page_range_drag(view->page, &pointer);
+	if (error == 0)
+		error = page_selecting_drag(view->page, &pointer);
 	if (error != 0)
 		return error;
 
@@ -2550,6 +2579,10 @@ view_pointer_button_run(
 			clicked = 1;
 	}
 
+	/* A new press of the main button ends a selection's drag, even when its mousedown is canceled. */
+	if (pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL)
+		page_selecting_forget(view->page);
+
 	/* A press remembers its button and place; any release ends the press. */
 	view->press_button = -1;
 	if (pressed) {
@@ -2602,9 +2635,9 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		if (contact == 0U)
-			error = page_focus_pressed(view->page, pointer.x, pointer.y);
+			error = page_focus_pressed(view->page, &pointer);
 		else
-			error = page_focus_at(view->page, pointer.x, pointer.y);
+			error = page_focus_at(view->page, &pointer);
 
 		/* The keys go where the press left the focus, whatever a frame says of a press before. */
 		if (view->front != NULL)
@@ -2654,13 +2687,18 @@ view_pointer_button_run(
 			clicked = 1;
 	}
 
-	/* A release that is not a click does nothing more (a canceled mouseup is still followed by its click). */
-	if (!clicked)
-		return 0;
+	/* A release that is not a click only ends a selection's drag (a canceled mouseup is still followed by its click). */
+	if (!clicked) {
+		error = view_selecting_release(view, x, y, button, pressed, modifiers);
+		return error;
+	}
 
-	/* The main button's click. */
+	/* The main button's click, then the end of the selection's drag. */
 	if (button == BROWSER_BUTTON_PRIMARY) {
 		error = view_click(view, x, y, modifiers, contact);
+		if (error != 0)
+			return error;
+		error = view_selecting_release(view, x, y, button, pressed, modifiers);
 		if (error != 0)
 			return error;
 		return 0;
@@ -2785,10 +2823,11 @@ browser_view_pointer_leave(
 		if (error != 0)
 			return error;
 
-		/* No release of a slider that was held will come. */
+		/* No release of a slider that was held will come, nor of a selection's drag. */
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
+		page_selecting_forget(view->page);
 		view_changed(view);
 	}
 
@@ -3075,11 +3114,13 @@ view_scroll_choose(
 	int offset_y;
 	int blank;
 	int held;
+	int snaps;
 	int error;
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
 	held = 0;
+	snaps = 0;
 	memset(&state, 0, sizeof(state));
 	error = 0;
 	if (view->page != NULL) {
@@ -3108,9 +3149,11 @@ view_scroll_choose(
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
 
-		/* A scroller that snaps takes the gesture as a run, which may not go past its stops. */
-		if (scroller != NULL && scroller->type == DOM_ELEMENT)
-			page_snap_range(view->page, scroller, &state);
+		/* A finger stops a scroll under way; a scroller that snaps takes the gesture as a run, which may not go past its stops. */
+		if (scroller != NULL && scroller->type == DOM_ELEMENT) {
+			page_scroll_motion_stop(view->page, scroller);
+			snaps = page_snap_range(view->page, scroller, &state);
+		}
 	}
 
 	/* The answer. */
@@ -3128,6 +3171,7 @@ view_scroll_choose(
 		answer.high_y = state.high_y;
 		answer.width = state.width;
 		answer.height = state.height;
+		answer.snaps = snaps;
 	}
 	view_scroll_answer_keep(view, gesture, &answer);
 	return error;
@@ -3363,8 +3407,38 @@ browser_view_scroll_end(
 	struct browser_view *view,
 	uint32_t gesture)
 {
+	int error;
+
+	error = view_scroll_finish(view, gesture, 0, 0.0f, 0.0f);
+	return error;
+}
+
+/* Ends the program's scroll gesture as the fingers lift at a velocity: a scroller that snaps goes on to where it comes to rest. */
+int
+browser_view_scroll_release(
+	struct browser_view *view,
+	uint32_t gesture,
+	float vx,
+	float vy)
+{
+	int error;
+
+	error = view_scroll_finish(view, gesture, 1, vx, vy);
+	return error;
+}
+
+/* Ends the program's scroll gesture (released: with the velocity of the fingers' lift). */
+static int
+view_scroll_finish(
+	struct browser_view *view,
+	uint32_t gesture,
+	int released,
+	float vx,
+	float vy)
+{
 	struct dom_node *scroller;
 	int moved;
+	int step;
 
 	if (gesture == 0U)
 		return EINVAL;
@@ -3372,8 +3446,10 @@ browser_view_scroll_end(
 	/* A frame of another agent has the gesture, or is asked whether it does. */
 	if (view->front != NULL && view_remotes_scroll_step(view_scroll_remotes(view), gesture, 1, 0.0, 0.0))
 		return 0;
-	if (view_front_window(view))
-		return view_front_scroll_gesture(view, 2, gesture, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (view_front_window(view)) {
+		step = released ? 3 : 2;
+		return view_front_scroll_gesture(view, step, gesture, 0.0f, 0.0f, vx, vy);
+	}
 	if (view->scroll_frame != 0 && view->scroll_frame_gesture == gesture) {
 		view_scroll_frame_forget(view);
 		return 0;
@@ -3386,7 +3462,10 @@ browser_view_scroll_end(
 		/* A scroller that snaps comes to rest now that the gesture is over. */
 		if (scroller != NULL) {
 			view_page_time_sync(view);
-			moved = page_snap_rest(view->page, scroller);
+			if (released)
+				moved = page_snap_release(view->page, scroller, (double)vx, (double)vy);
+			else
+				moved = page_snap_rest(view->page, scroller);
 			if (moved)
 				view_changed(view);
 		}
@@ -3987,8 +4066,9 @@ browser_view_text_session(
 
 /*
  * Tells whether the focused element takes an input method's text: 1 for a
- * text field or a textarea that takes typing, BROWSER_TEXT_TARGET_SECRET
- * for a password field (it takes committed text and no composing), else 0.
+ * text field or a textarea that takes typing and for an editing host,
+ * BROWSER_TEXT_TARGET_SECRET for a password field (it takes committed text
+ * and no composing), else 0.
  * caret gets the caret's rectangle in the view's pixels as the last
  * drawing placed it (x, y, width, height; zero before the control is
  * drawn).
@@ -3999,12 +4079,15 @@ browser_view_text_target(
 	float caret[4])
 {
 	struct layout_tree *tree;
+	struct layout_rect rect;
 	struct dom_element *element;
 	struct dom_element *composes;
 	struct dom_control *control;
 	layout_unit frame_top;
 	layout_unit left;
 	layout_unit top;
+	int editing;
+	int placed;
 	int windowed;
 	const struct view_snapshot *shown;
 
@@ -4024,10 +4107,20 @@ browser_view_text_target(
 	if (view->page == NULL)
 		return 0;
 
-	/* The control that takes an input method's text, if the focus is in one. */
+	/* The control that takes an input method's text, if the focus is in one; else an editing host, whose caret is at its start. */
 	element = page_text_element(view->page);
-	if (element == NULL)
-		return 0;
+	if (element == NULL) {
+		editing = page_editing_caret(view->page, &rect, &placed);
+		if (!editing)
+			return 0;
+		if (placed) {
+			caret[0] = layout_to_px(rect.x);
+			caret[1] = layout_to_px(rect.y - view_drawn_scroll(view));
+			caret[2] = 1.0f;
+			caret[3] = layout_to_px(rect.height);
+		}
+		return 1;
+	}
 
 	/* Its caret where the display list drew it (an iframe's document is placed on the page apart), below the scroll the page is drawn at. */
 	control = element->control;
@@ -4050,9 +4143,10 @@ browser_view_text_target(
 
 /*
  * Shows the text an input method is composing at the focused control's
- * caret, underlined, without changing its value (an empty text ends it):
- * begin and end are its cursor's byte offsets, -1 when hidden (the caret
- * is drawn at end, or at the text's end when hidden).
+ * caret, underlined, without changing its value; an editing host takes it
+ * into its document (editing.c).  An empty text ends it.  begin and end are
+ * its cursor's byte offsets, -1 when hidden (the caret is drawn at end, or
+ * at the text's end when hidden).
  */
 int
 browser_view_compose(
@@ -4237,6 +4331,10 @@ browser_view_settle(
 	/* Drains each task batch before laying out and releasing its font-ready reactions. */
 	settled = 0;
 	for (rounds = 0; rounds < VIEW_SETTLE_ROUNDS; rounds++) {
+		/* The C code of the pass before that pinned slots has returned. */
+		if (view->page != NULL)
+			vm_pin_round_end(view->page->heap);
+
 		/* The current page may change while queued native responses are delivered. */
 		error = view_settle_network(view, deadline);
 		if (error != 0)
@@ -5218,7 +5316,7 @@ view_render_gpu(
 
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
-	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, commit->page_serial, &changed);
 	if (error == 0)
 		error = view_gpu_ready(view, target);
 
@@ -5319,7 +5417,7 @@ view_render_cpu(
 
 	/* The frames of other agents its list shows, and the drawing's faces for the fonts (a GPU atlas of other glyphs starts over). */
 	view_render_frames(view, commit->scene, &drawing);
-	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, commit->page_serial, &changed);
 	if (error != 0) {
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
@@ -5392,14 +5490,16 @@ view_render_cpu(
 /*
  * Makes the drawing's text system draw a scene's glyphs: opened at the
  * first drawing on the view's fonts (the page's base faces), its web
- * faces on the font files and overrides the scene holds.  *changed says the glyphs it
- * cached were forgotten.
+ * faces on the font files and overrides the scene holds.  page_serial is
+ * the page the scene is of.  *changed says the glyphs it cached were
+ * forgotten.
  */
 static int
 view_render_text(
 	struct browser_view *view,
 	struct text_bytes *const *faces,
 	const struct text_adjust *adjust,
+	uint32_t page_serial,
 	int *changed)
 {
 	int replaced;
@@ -5410,7 +5510,7 @@ view_render_text(
 	/* The glyphs drawn so far go when they hold too much; the GPU's atlas of them starts over too. */
 	*changed = 0;
 	if (view->render_text_open) {
-		trimmed = text_system_trim(&view->render_text, TEXT_GLYPH_CACHE_BYTES);
+		trimmed = view_trim_glyphs(&view->render_budget, &view->render_text, page_serial);
 		if (trimmed)
 			*changed = 1;
 	}
@@ -5422,13 +5522,21 @@ view_render_text(
 			return error;
 		view->render_text_open = 1;
 		*changed = 1;
+
+		/* An empty cache: what it holds after this drawing is one drawing's. */
+		view->render_budget.frame_bytes = 0;
+		view->render_budget.fresh = 1;
+		view->render_budget.page_serial = page_serial;
 	}
 
 	/* Each web face, the scene's. */
 	for (face = TEXT_FACE_WEB; face < TEXT_FACES; face++) {
 		error = text_system_use_face(&view->render_text, face, faces[face], &adjust[face], &replaced);
-		if (replaced)
+		if (replaced) {
+			/* A replaced face forgot every glyph: this drawing's are all the cache takes. */
 			*changed = 1;
+			view->render_budget.fresh = 1;
+		}
 		if (error != 0)
 			return error;
 	}
@@ -5437,13 +5545,56 @@ view_render_text(
 	return 0;
 }
 
-/* Forgets the page's cached glyphs when they hold more than the limit (a view of the caller's, before a drawing). */
+/* Forgets the page's cached glyphs when they hold too much (a view of the caller's, before a drawing). */
 static void
 view_trim_page_text(
 	struct browser_view *view)
 {
+	/* A page that drew no text has no cache yet. */
 	if (view->page->text_open)
-		(void)text_system_trim(&view->page->text, TEXT_GLYPH_CACHE_BYTES);
+		(void)view_trim_glyphs(&view->page_budget, &view->page->text, view->page_serial);
+}
+
+/*
+ * Forgets a drawing's cached glyphs before a drawing, when they hold more
+ * than TEXT_GLYPH_CACHE_BYTES and more than twice what one drawing of the
+ * page took: a page whose visible glyphs alone pass the fixed limit (large
+ * pictures of emoji) does not make them all anew at each drawing.  Reports 1
+ * when it forgot them, 0 otherwise.
+ */
+static int
+view_trim_glyphs(
+	struct view_glyph_budget *budget,
+	struct text_system *system,
+	uint32_t page_serial)
+{
+	size_t limit;
+	int trimmed;
+
+	/* Another page: the size of the last one's drawings is not this one's. */
+	if (budget->page_serial != page_serial) {
+		budget->frame_bytes = 0;
+		budget->fresh = 0;
+		budget->page_serial = page_serial;
+	}
+
+	/* The cache was forgotten before the drawing done last: it holds what one drawing takes. */
+	if (budget->fresh) {
+		budget->frame_bytes = system->cache_bytes;
+		budget->fresh = 0;
+	}
+
+	/* The fixed limit, or twice a drawing's glyphs when that is more. */
+	limit = TEXT_GLYPH_CACHE_BYTES;
+	if (budget->frame_bytes > limit / 2U)
+		limit = budget->frame_bytes * 2U;
+	trimmed = text_system_trim(system, limit);
+	if (!trimmed)
+		return 0;
+
+	/* Succeeded: the glyphs are forgotten, and the next drawing is measured. */
+	budget->fresh = 1;
+	return 1;
 }
 
 /*
@@ -6057,6 +6208,7 @@ browser_view_image_at(
 	struct browser_image *image)
 {
 	const struct img_bitmap *bitmap;
+	struct img_bitmap shown;
 	struct page_pointer pointer;
 	struct wb_buffer source;
 	const char *url;
@@ -6085,6 +6237,12 @@ browser_view_image_at(
 	view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0U, &pointer);
 	wb_buffer_init(&source);
 	error = page_image_at(view->page, pointer.x, pointer.y, &bitmap, &source);
+
+	/* A canvas's record is drawn into pixels, which are copied. */
+	if (error == 0 && bitmap != NULL && (bitmap->record != NULL || bitmap->drawn != NULL)) {
+		error = canvas_shown(bitmap, &shown);
+		bitmap = &shown;
+	}
 	if (error != 0 ||
 	    bitmap == NULL ||
 	    bitmap->pixels == NULL) {
@@ -6810,6 +6968,9 @@ view_make_page(
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 
+	/* It begins with the focus of the view's program as the view has it, which is no change its scripts hear of. */
+	made->window_focused = view->has_focus;
+
 	/* Its videos may be shown in the layers of the view's board. */
 	page_set_video(made, view->video, 1);
 
@@ -7018,7 +7179,7 @@ view_show_page(
 	if (view->gpu_open)
 		paint_gpu_forget_layers(&view->gpu);
 
-	/* The new page has the focus of the view's program as the view has it (it has no focused element to tell yet). */
+	/* The new page has the focus of the view's program as the view has it now (its scripts hear of a change since it was made). */
 	(void)page_window_focus(page, view->has_focus);
 
 	/* The old document is left: the program's full screen goes with it, and so does a paste or a cut that waits, with the input held. */
@@ -7156,9 +7317,9 @@ view_start_request(
     const unsigned char *body,
     size_t body_length)
 {
-	static const unsigned char none[1] = { 0 };
 	struct net_send send;
 	struct wb_buffer headers;
+	const char *origin;
 	char *copy;
 	int web;
 	int error;
@@ -7210,12 +7371,8 @@ view_start_request(
 	wb_buffer_init(&headers);
 	error = 0;
 	if (method != NULL && strcmp(method, "POST") == 0) {
-		send.method = "POST";
-		send.body = body != NULL ? body : none;
-		send.body_length = body != NULL ? body_length : 0U;
-
 		/* It says where it was started from, "null" for a document with no web origin. */
-		send.origin = "null";
+		origin = "null";
 		web = 0;
 		if (initiator != NULL)
 			web = page_net_is_remote(initiator);
@@ -7226,20 +7383,11 @@ view_start_request(
 		 * policy hides where it comes from, and the origin is hidden with it.
 		 */
 		if (web && (referrer != NULL || policy != NET_REFERRER_UNSAFE_URL))
-			send.origin = initiator;
-
-		/* It goes to the server, never to a kept response, and reaches it at most once: it is not sent again when a connection is lost. */
-		send.cache = NET_CACHE_NO_CACHE;
-		send.once = 1;
+			origin = initiator;
 
 		/* What a secure page sends to an insecure address is told to the console. */
 		view_warn_insecure_post(view, initiator, path);
-
-		/* The body's type, as a header line. */
-		if (content_type != NULL && content_type[0] != '\0') {
-			error = wb_buffer_printf(&headers, "Content-Type: %s\r\n", content_type);
-			send.headers = wb_buffer_string(&headers);
-		}
+		error = page_post_fill(&send, &headers, content_type, body, body_length, origin);
 	}
 	if (error == 0)
 		error = page_net_fetch_send_progress(view->loader, path, NET_FETCH_DOCUMENT, &send, view_document_arrived, view_document_progress, view, &view->pending);
@@ -7282,10 +7430,11 @@ view_document_arrived(
 	size_t length;
 	size_t mime_length;
 	int64_t first_byte_us;
-	enum dom_document_content content;
+	struct page_document_choice choice;
 	const char *reason;
 	const char *stopped;
 	char *rules;
+	int nosniff;
 	int kept;
 	int told;
 	int error;
@@ -7395,9 +7544,10 @@ view_document_arrived(
 		return;
 	}
 
-	/* A strict XHTML document has no HTML parser-blocking script prefetch in this scope. */
-	error = page_document_content(mime, mime_length, &content);
-	if (error == 0 && content == DOM_CONTENT_XHTML) {
+	/* Only an HTML document names scripts and sheets to fetch before its parser reaches them: not an XML one, nor a text. */
+	nosniff = page_policy_nosniff(view->arrived_headers, view->arrived_headers_length);
+	page_document_choose(mime, mime_length, nosniff, bytes, length, &choice);
+	if (choice.kind != PAGE_DOCUMENT_HTML) {
 		view_prefetch_clear(view);
 		view_commit_document(view, bytes, length, url, mime, mime_length);
 		return;
@@ -7969,6 +8119,7 @@ view_keep(
 	 * requests bring is held until then.  The fingers that are down are no longer its.
 	 */
 	page_frames_suspend(page);
+	page_pdf_suspend(page);
 	page_pointer_put_away(page);
 	page->put_away = 1;
 
@@ -8053,6 +8204,7 @@ view_restore(
 		free(copy);
 		return ENOENT;
 	}
+	page_pdf_resume(kept.page);
 
 	/* The atlas's glyphs are the page shown's; that page is kept in its turn. */
 	if (view->gpu_open)
@@ -10451,6 +10603,37 @@ view_click(
 	return error;
 }
 
+/* Ends a selection's drag at the release of the main button, after its click (nothing for another button, or a press). */
+static int
+view_selecting_release(
+	struct browser_view *view,
+	float x,
+	float y,
+	int button,
+	int pressed,
+	uint32_t modifiers)
+{
+	struct page_pointer pointer;
+	int error;
+
+	/* Only the main button's release of a press that drags. */
+	if (pressed || button != BROWSER_BUTTON_PRIMARY || view->page == NULL || view->page->selecting.node == NULL)
+		return 0;
+
+	/* The selection where the release is, in the boxes the click left. */
+	error = view_update(view);
+	if (error != 0)
+		return error;
+	view_pointer_at(view, x, y, button, modifiers, &pointer);
+	error = page_selecting_release(view->page, &pointer);
+	if (error != 0)
+		return error;
+	view_changed(view);
+
+	/* Succeeded: the drag is over. */
+	return 0;
+}
+
 /*
  * Gives a view opened for a page's request what the request left it: the
  * name its first document's window takes, the sandboxing flags its
@@ -11084,13 +11267,12 @@ view_keeps_page(
 	const char *url,
 	const char **reason)
 {
-	char type[PAGE_DOCUMENT_TYPE_MAX];
+	struct page_document_choice choice;
 	struct wb_buffer origin;
 	struct wb_buffer line;
 	struct net_url parts;
 	int attachment;
 	int nosniff;
-	int shown;
 	int error;
 
 	/* No content. */
@@ -11103,8 +11285,8 @@ view_keeps_page(
 	attachment = page_policy_attachment((const char *)response->headers.data, response->headers.length);
 	if (!attachment) {
 		nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
-		shown = page_response_shown(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, type);
-		if (shown)
+		page_document_choose(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, &choice);
+		if (choice.shown)
 			return 0;
 	}
 
@@ -11118,7 +11300,7 @@ view_keeps_page(
 	if (error == 0 && attachment)
 		error = wb_buffer_printf(&line, "Downloads are not supported yet, so no file is saved: %s", wb_buffer_string(&origin));
 	else if (error == 0)
-		error = wb_buffer_printf(&line, "A document of type %s cannot be shown yet, and downloads are not supported, so no file is saved: %s", type, wb_buffer_string(&origin));
+		error = wb_buffer_printf(&line, "A document of type %s cannot be shown yet, and downloads are not supported, so no file is saved: %s", choice.type, wb_buffer_string(&origin));
 	if (error == 0)
 		view_console(view, 1, wb_buffer_string(&line), line.length);
 	net_url_release(&parts);
@@ -11169,6 +11351,8 @@ view_key_default(
 	int action;
 	int pressable;
 	int handled;
+	int step;
+	int moved;
 	int error;
 
 	/* The key among the ones with an action, and the modifiers held. */
@@ -11226,6 +11410,20 @@ view_key_default(
 	/* The keys that scroll are the editing's where they edit. */
 	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
 		return 0;
+
+	/* A scroller around what has the keys takes a key's scroll before the page does (not from a form field). */
+	step = page_scroll_key_step(view->page, key, shift);
+	if (step != PAGE_SCROLL_NONE) {
+		/* It is found on the page as it is laid out now. */
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		moved = page_scroll_step(view->page, NULL, step);
+		if (moved) {
+			view_changed(view);
+			return 0;
+		}
+	}
 
 	/* The focus, the activation and scrolling. */
 	error = 0;

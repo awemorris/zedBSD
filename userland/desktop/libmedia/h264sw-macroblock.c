@@ -90,7 +90,7 @@ static int mb_sub_pred(struct h264sw_slice_ctx *ctx, int *no_sub_part_less_than_
 static int mb_residual(struct h264sw_slice_ctx *ctx);
 static int mb_residual_luma(struct h264sw_slice_ctx *ctx);
 static int mb_residual_chroma(struct h264sw_slice_ctx *ctx);
-static int mb_residual_block(struct h264sw_slice_ctx *ctx, unsigned cat, unsigned blk, unsigned component, unsigned max_coeff, int32_t *levels);
+static int mb_residual_block(struct h264sw_slice_ctx *ctx, unsigned cat, unsigned blk, unsigned component, unsigned max_coeff, int16_t *levels, unsigned *has_level);
 static int mb_slice_skip(struct h264sw_slice_ctx *ctx, int *skipped);
 static int mb_slice_end(struct h264sw_slice_ctx *ctx, int skipped, int *more_data);
 
@@ -104,13 +104,37 @@ int
 h264sw_slice_data(
 	struct h264sw_slice_ctx *ctx)
 {
-	struct h264sw_picture_ctx *picture;
-	struct h264sw_mb *entry;
-	unsigned addr;
-	int skipped;
-	int more_data;
+	int more;
 	int error;
 
+	/* Starts the slice. */
+	error = h264sw_slice_begin(ctx);
+	if (error != 0)
+		return error;
+
+	/* Decodes one macroblock row per round until the slice has no more. */
+	more = 1;
+	while (more != 0) {
+		/* Decodes the row the slice has come to. */
+		error = h264sw_slice_row(ctx, &more);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the slice's macroblocks are decoded. */
+	return 0;
+}
+
+/*
+ * Starts the decoding of a slice's macroblocks.
+ *
+ * The specification is the comment of the declaration in
+ * h264sw-macroblock.h.
+ */
+int
+h264sw_slice_begin(
+	struct h264sw_slice_ctx *ctx)
+{
 	/* Refuses a slice type that has no macroblock layer here. */
 	if (ctx->header->slice_type != H264SW_SLICE_I &&
 	    ctx->header->slice_type != H264SW_SLICE_P &&
@@ -118,17 +142,43 @@ h264sw_slice_data(
 		return ENOTSUP;
 
 	/* Starts the slice: no macroblock before the first, no skip run being counted, and the first mb_qp_delta context seeing no previous macroblock. */
-	picture = ctx->picture;
 	ctx->prev_mb_addr = -1;
 	ctx->prev_qp_delta_nonzero = 0;
 	ctx->prev_skipped = 0;
 	ctx->skip_run = -1;
-	addr = ctx->header->first_mb;
+	ctx->next_addr = ctx->header->first_mb;
+	ctx->job = NULL;
 
-	/* Decodes one macroblock per round until the slice says it has no more. */
-	more_data = 1;
-	while (more_data != 0) {
+	/* Succeeded: the first row can be decoded. */
+	return 0;
+}
+
+/*
+ * Decodes a slice's macroblocks up to the end of a macroblock row.
+ *
+ * The specification is the comment of the declaration in
+ * h264sw-macroblock.h.
+ */
+int
+h264sw_slice_row(
+	struct h264sw_slice_ctx *ctx,
+	int *more)
+{
+	struct h264sw_picture_ctx *picture;
+	struct h264sw_mb *entry;
+	unsigned addr;
+	int skipped;
+	int more_data;
+	int error;
+
+	/* Nothing follows until a macroblock says so: an error ends the slice. */
+	*more = 0;
+	picture = ctx->picture;
+
+	/* Decodes one macroblock per round until the slice says it has no more, or the row ends. */
+	do {
 		/* Refuses a slice that goes on after the last macroblock of the picture. */
+		addr = ctx->next_addr;
 		if (addr >= picture->size_mbs)
 			return EINVAL;
 
@@ -146,9 +196,17 @@ h264sw_slice_data(
 		/* Finds the available neighbours of the macroblock. */
 		h264sw_mb_neighbours(picture->mbs, picture->width_mbs, addr, &ctx->n);
 
+		/* Chooses where the macroblock's work is built, before it is parsed. */
+		error = h264sw_recon_place(ctx);
+		if (error != 0) {
+			h264sw_mb_reset(entry, -1);
+			return error;
+		}
+
 		/* Reads the skip indication: mb_skip_run for CAVLC, mb_skip_flag for CABAC, nothing in an I slice. */
 		error = mb_slice_skip(ctx, &skipped);
 		if (error != 0) {
+			ctx->job = NULL;
 			h264sw_mb_reset(entry, -1);
 			return error;
 		}
@@ -156,6 +214,7 @@ h264sw_slice_data(
 		/* Parses the macroblock into ctx->syntax and its entry. */
 		error = h264sw_macroblock_parse(ctx, skipped);
 		if (error != 0) {
+			ctx->job = NULL;
 			h264sw_mb_reset(entry, -1);
 			return error;
 		}
@@ -181,15 +240,16 @@ h264sw_slice_data(
 			return error;
 
 		/* Moves to the next macroblock address; there are no slice groups. */
-		addr++;
-	}
+		ctx->next_addr = addr + 1U;
+	} while (more_data != 0 && ctx->next_addr % picture->width_mbs != 0U);
 
-	/* Succeeded: the slice's macroblocks are decoded. */
+	/* Succeeded: the row is decoded, and the slice goes on when more says so. */
+	*more = more_data;
 	return 0;
 }
 
 /*
- * Parses one macroblock (7.3.5 and below) into ctx->syntax.
+ * Parses one macroblock (7.3.5 and below) into ctx->syntax and ctx->job.
  *
  * The specification is the comment of the declaration in
  * h264sw-macroblock.h.
@@ -217,12 +277,19 @@ h264sw_macroblock_parse(
 	if (mb == NULL)
 		return EINVAL;
 
+	/* Takes the place of the macroblock's work, where the levels and I_PCM samples go (h264sw_recon_place). */
+	if (ctx->job == NULL)
+		return EINVAL;
+
+	/* Starts the work with no block marked as having a level; the residual marks each as it is read. */
+	ctx->job->coded = 0;
+
 	/* Takes the pieces the syntax depends on. */
 	syntax = &ctx->syntax;
 	pps = ctx->picture->pps;
 	slice_type = ctx->header->slice_type;
 
-	/* Starts the syntax from its inferred values: no partitions read, every list unused, no motion vector difference, every level 0. */
+	/* Starts the syntax from its inferred values: no partitions read, every list unused, no motion vector difference. */
 	mb_syntax_reset(syntax);
 
 	/* Handles a skipped macroblock, which carries no more syntax. */
@@ -490,46 +557,13 @@ mb_store_mvd(
 	}
 }
 
-/*
- * Gives the syntax of a macroblock its inferred values before anything is read.
- *
- * Every level is 0 afterwards, but only the blocks the previous
- * macroblock can have written are cleared: a residual block is read only
- * where the kind and the coded block pattern name it (7.3.5.3; the
- * conditions below are those of mb_residual_luma and mb_residual_chroma),
- * those stay in the syntax until this reset, and every other level is
- * still 0 from the clears before (the slice context starts zeroed).
- */
+/* Gives the syntax of a macroblock its inferred values before anything is read. */
 static void
 mb_syntax_reset(
 	struct h264sw_mb_syntax *syntax)
 {
 	unsigned list;
 	unsigned part;
-	unsigned quadrant;
-
-	/* Clears the Intra_16x16 DC block, which an Intra_16x16 macroblock always reads. */
-	if (syntax->type.kind == H264SW_MB_I_16X16)
-		memset(syntax->luma_dc, 0, sizeof(syntax->luma_dc));
-
-	/* Clears each quadrant the luma pattern named, both as four 4x4 blocks and as one 8x8 block. */
-	for (quadrant = 0; quadrant < 4U; quadrant++) {
-		/* A quadrant the pattern left out holds no level. */
-		if (((syntax->cbp_luma >> quadrant) & 1U) == 0U)
-			continue;
-
-		/* Clears its four 4x4 blocks and its 8x8 block. */
-		memset(syntax->luma[4U * quadrant], 0, 4U * sizeof(syntax->luma[0]));
-		memset(syntax->luma8x8[quadrant], 0, sizeof(syntax->luma8x8[0]));
-	}
-
-	/* Clears the chroma DC blocks, which are read when any chroma is coded. */
-	if ((syntax->cbp_chroma & 3U) != 0U)
-		memset(syntax->chroma_dc, 0, sizeof(syntax->chroma_dc));
-
-	/* Clears the chroma AC blocks, which are read when the chroma AC is coded. */
-	if ((syntax->cbp_chroma & 2U) != 0U)
-		memset(syntax->chroma_ac, 0, sizeof(syntax->chroma_ac));
 
 	/* Clears the types, the intra mode records and the motion vector differences. */
 	syntax->mb_type = 0;
@@ -852,7 +886,7 @@ mb_parse_pcm(
 
 	/* Reads the samples with the CABAC engine, which finds the byte position itself and restarts afterwards. */
 	if (ctx->cabac_mode != 0) {
-		error = vcodec_cabac_pcm(&ctx->cabac.engine, ctx->syntax.pcm, MB_PCM_BYTES);
+		error = vcodec_cabac_pcm(&ctx->cabac.engine, ctx->job->u.pcm, MB_PCM_BYTES);
 		if (error != 0)
 			return error;
 	} else {
@@ -868,7 +902,7 @@ mb_parse_pcm(
 
 		/* Reads the 256 luma samples and the 2 * 64 chroma samples. */
 		for (index = 0; index < MB_PCM_BYTES; index++)
-			ctx->syntax.pcm[index] = (uint8_t)vcodec_bitreader_u(&ctx->bits, 8U);
+			ctx->job->u.pcm[index] = (uint8_t)vcodec_bitreader_u(&ctx->bits, 8U);
 	}
 
 	/* An I_PCM macroblock counts as fully coded for the contexts, has QPY 0 for the deblocking filter, and leaves QPY of the slice as it was. */
@@ -883,7 +917,7 @@ mb_parse_pcm(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the samples are in ctx->syntax.pcm. */
+	/* Succeeded: the samples are in ctx->job->u.pcm. */
 	return 0;
 }
 
@@ -1167,52 +1201,70 @@ mb_residual(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the levels are in the syntax. */
+	/* Succeeded: the levels are in the macroblock's work. */
 	return 0;
 }
 
-/* Reads residual_luma (7.3.5.3.1). */
+/*
+ * Reads residual_luma (7.3.5.3.1) into the macroblock's work: each block
+ * read is zeroed first and marked in job->coded when it has a level.
+ */
 static int
 mb_residual_luma(
 	struct h264sw_slice_ctx *ctx)
 {
 	struct h264sw_mb *mb;
 	struct h264sw_mb_syntax *syntax;
+	struct h264sw_mb_job *job;
+	int16_t *block;
 	unsigned quadrant;
 	unsigned part;
 	unsigned blk;
 	unsigned index;
-	int32_t list[16];
+	unsigned has_level;
+	int16_t list[16];
 	int intra16x16;
 	int error;
 
-	/* Takes the entry being written, the syntax being filled and the kind of the luma prediction. */
+	/* Takes the entry being written, the syntax being filled, the work and the kind of the luma prediction. */
 	mb = ctx->n.current;
 	syntax = &ctx->syntax;
+	job = ctx->job;
 	intra16x16 = 0;
 	if (syntax->type.kind == H264SW_MB_I_16X16)
 		intra16x16 = 1;
 
 	/* Reads the Intra_16x16 DC block first. */
 	if (intra16x16 != 0) {
-		error = mb_residual_block(ctx, H264SW_CAT_LUMA_DC, 0U, 0U, 16U, syntax->luma_dc);
+		memset(job->luma_dc, 0, sizeof(job->luma_dc));
+		error = mb_residual_block(ctx, H264SW_CAT_LUMA_DC, 0U, 0U, 16U, job->luma_dc, &has_level);
 		if (error != 0)
 			return error;
+		if (has_level != 0U)
+			job->coded = job->coded | ((uint32_t)1U << H264SW_JOB_LUMA_DC);
 	}
 
 	/* Reads the four 8x8 luma blocks in order. */
 	for (quadrant = 0; quadrant < 4U; quadrant++) {
-		/* A quadrant whose pattern bit is clear has all its levels 0, which the syntax already holds. */
+		/* A quadrant whose pattern bit is clear has no level, and no bit in job->coded. */
 		if (((syntax->cbp_luma >> quadrant) & 1U) == 0U)
 			continue;
 
 		/* An 8x8 transform with CABAC is one block of 64 levels, coded without coded_block_flag; its four 4x4 flags are the inferred flag. */
 		if (mb->transform_8x8 != 0 && ctx->cabac_mode != 0) {
-			error = mb_residual_block(ctx, H264SW_CAT_LUMA_8X8, quadrant, 0U, 64U, syntax->luma8x8[quadrant]);
+			block = &job->u.luma[64U * quadrant];
+			memset(block, 0, 64U * sizeof(block[0]));
+			error = mb_residual_block(ctx, H264SW_CAT_LUMA_8X8, quadrant, 0U, 64U, block, &has_level);
 			if (error != 0)
 				return error;
+			if (has_level != 0U)
+				job->coded = job->coded | ((uint32_t)1U << quadrant);
 			continue;
 		}
+
+		/* The four lists of an 8x8 transform with CAVLC fill one block of 64 levels, zeroed once. */
+		if (mb->transform_8x8 != 0)
+			memset(&job->u.luma[64U * quadrant], 0, 64U * sizeof(job->u.luma[0]));
 
 		/* Otherwise reads four 4x4 blocks of the quadrant. */
 		for (part = 0; part < 4U; part++) {
@@ -1220,52 +1272,79 @@ mb_residual_luma(
 
 			/* An Intra_16x16 AC block has 15 levels placed at 1..15; the DC position stays 0. */
 			if (intra16x16 != 0) {
-				error = mb_residual_block(ctx, H264SW_CAT_LUMA_AC, blk, 0U, 15U, &syntax->luma[blk][1]);
+				block = &job->u.luma[16U * blk];
+				memset(block, 0, 16U * sizeof(block[0]));
+				error = mb_residual_block(ctx, H264SW_CAT_LUMA_AC, blk, 0U, 15U, &block[1], &has_level);
 				if (error != 0)
 					return error;
+				if (has_level != 0U)
+					job->coded = job->coded | ((uint32_t)1U << blk);
 				continue;
 			}
 
 			/* An 8x8 transform with CAVLC interleaves the four lists into the 64 levels: list number part supplies level 4 * i + part (7.3.5.3.1). */
 			if (mb->transform_8x8 != 0) {
-				error = mb_residual_block(ctx, H264SW_CAT_LUMA_4X4, blk, 0U, 16U, list);
+				memset(list, 0, sizeof(list));
+				error = mb_residual_block(ctx, H264SW_CAT_LUMA_4X4, blk, 0U, 16U, list, &has_level);
 				if (error != 0)
 					return error;
+				if (has_level == 0U)
+					continue;
 				for (index = 0; index < 16U; index++)
-					syntax->luma8x8[quadrant][4U * index + part] = list[index];
+					job->u.luma[64U * quadrant + 4U * index + part] = list[index];
+				job->coded = job->coded | ((uint32_t)1U << quadrant);
 				continue;
 			}
 
 			/* A 4x4 block has 16 levels. */
-			error = mb_residual_block(ctx, H264SW_CAT_LUMA_4X4, blk, 0U, 16U, syntax->luma[blk]);
+			block = &job->u.luma[16U * blk];
+			memset(block, 0, 16U * sizeof(block[0]));
+			error = mb_residual_block(ctx, H264SW_CAT_LUMA_4X4, blk, 0U, 16U, block, &has_level);
 			if (error != 0)
 				return error;
+			if (has_level != 0U)
+				job->coded = job->coded | ((uint32_t)1U << blk);
 		}
 	}
 
-	/* Succeeded: the luma levels are in the syntax. */
+	/* Succeeded: the luma levels are in the macroblock's work. */
 	return 0;
 }
 
-/* Reads the chroma part of residual (7.3.5.3) for 4:2:0: both DC blocks, then the AC blocks of Cb and of Cr. */
+/*
+ * Reads the chroma part of residual (7.3.5.3) for 4:2:0 into the
+ * macroblock's work: both DC blocks, then the AC blocks of Cb and of Cr.
+ * A component with any level is marked in job->coded, and then all four of
+ * its DC levels are read by the reconstruction, so both DC blocks are
+ * zeroed before either is read.
+ */
 static int
 mb_residual_chroma(
 	struct h264sw_slice_ctx *ctx)
 {
 	struct h264sw_mb_syntax *syntax;
+	struct h264sw_mb_job *job;
+	int16_t *block;
 	unsigned component;
 	unsigned blk;
+	unsigned has_level;
 	int error;
 
-	/* Takes the syntax being filled. */
+	/* Takes the syntax being filled and the work. */
 	syntax = &ctx->syntax;
+	job = ctx->job;
 
 	/* Reads the chroma DC block of Cb then Cr when any chroma is coded. */
 	if ((syntax->cbp_chroma & 3U) != 0U) {
+		memset(job->chroma_dc, 0, sizeof(job->chroma_dc));
+
+		/* Cb then Cr, each marked when it has a level. */
 		for (component = 0; component < 2U; component++) {
-			error = mb_residual_block(ctx, H264SW_CAT_CHROMA_DC, 0U, component + 1U, 4U, syntax->chroma_dc[component]);
+			error = mb_residual_block(ctx, H264SW_CAT_CHROMA_DC, 0U, component + 1U, 4U, job->chroma_dc[component], &has_level);
 			if (error != 0)
 				return error;
+			if (has_level != 0U)
+				job->coded = job->coded | ((uint32_t)1U << (H264SW_JOB_CHROMA + component));
 		}
 	}
 
@@ -1273,21 +1352,29 @@ mb_residual_chroma(
 	if ((syntax->cbp_chroma & 2U) != 0U) {
 		for (component = 0; component < 2U; component++) {
 			for (blk = 0; blk < 4U; blk++) {
-				error = mb_residual_block(ctx, H264SW_CAT_CHROMA_AC, blk, component + 1U, 15U, &syntax->chroma_ac[component][blk][1]);
+				block = job->chroma_ac[component][blk];
+				memset(block, 0, 16U * sizeof(block[0]));
+				error = mb_residual_block(ctx, H264SW_CAT_CHROMA_AC, blk, component + 1U, 15U, &block[1], &has_level);
 				if (error != 0)
 					return error;
+				if (has_level == 0U)
+					continue;
+				job->coded = job->coded | ((uint32_t)1U << (H264SW_JOB_CHROMA_AC + 4U * component + blk));
+				job->coded = job->coded | ((uint32_t)1U << (H264SW_JOB_CHROMA + component));
 			}
 		}
 	}
 
-	/* Succeeded: the chroma levels are in the syntax. */
+	/* Succeeded: the chroma levels are in the macroblock's work. */
 	return 0;
 }
 
 /*
  * Reads one residual block with the slice's entropy coder and records
  * what the contexts of the blocks after it read: TotalCoeff for CAVLC,
- * coded_block_flag for CABAC.
+ * coded_block_flag for CABAC.  The levels that are not zero are written
+ * into levels, which the caller zeroed; *has_level is not 0 when there is
+ * at least one.
  */
 static int
 mb_residual_block(
@@ -1296,7 +1383,8 @@ mb_residual_block(
 	unsigned blk,
 	unsigned component,
 	unsigned max_coeff,
-	int32_t *levels)
+	int16_t *levels,
+	unsigned *has_level)
 {
 	struct h264sw_mb *mb;
 	unsigned total_coeff;
@@ -1336,6 +1424,9 @@ mb_residual_block(
 			}
 		}
 
+		/* A coded block has at least one level that is not zero. */
+		*has_level = coded;
+
 		/* Succeeded: the levels and the flag are recorded. */
 		return 0;
 	}
@@ -1372,6 +1463,9 @@ mb_residual_block(
 		mb->total_coeff[blk] = (uint8_t)total_coeff;
 	if (cat == H264SW_CAT_CHROMA_AC)
 		mb->total_coeff[MB_TOTAL_CHROMA_AC + 4U * (component - 1U) + blk] = (uint8_t)total_coeff;
+
+	/* TotalCoeff counts the levels that are not zero. */
+	*has_level = total_coeff;
 
 	/* Succeeded: the levels and the count are recorded. */
 	return 0;

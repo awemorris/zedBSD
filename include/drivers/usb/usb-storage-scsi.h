@@ -14,6 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <uapi/errno.h>
 
 struct drv_usb_scsi_sense {
 	uint8_t key;
@@ -302,6 +303,28 @@ drv_usb_scsi_make_mode_sense6_cache_cdb(void *cdb, size_t length,
 	return 1;
 }
 
+/*
+ * The error a disk refuses writes and flushes with, given the error of the
+ * write or flush it could not prove (0: none, and nothing is refused).
+ *
+ * The answer is EROFS: the disk takes no more writes, and the file system
+ * stops its volume.  The error that was kept is not answered again:
+ * ETIMEDOUT, say, tells the caller that another try may succeed, and the
+ * writeback keeps such a page and writes it again without an end.
+ */
+static inline int
+drv_usb_scsi_refused_error(
+	int sticky_error)
+{
+	/* Nothing failed, so nothing is refused. */
+	if (sticky_error == 0)
+		return 0;
+
+	/* Every later write and flush is refused the same way. */
+	return EROFS;
+}
+
+/* Keeps the error of the first cache flush that failed. */
 static inline void
 drv_usb_scsi_record_flush_result(enum drv_usb_scsi_flush_policy policy,
 	int error, int *sticky_error)

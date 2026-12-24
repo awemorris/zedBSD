@@ -19,7 +19,10 @@
  * ends the session as App Home's Log Out did, Cancel closes it.  Esc, a
  * press outside the card and a swipe of two fingers down on the touch pad
  * cancel; Tab and the arrows move the keys' choice, Enter and Space take
- * it.  While it shows it takes every key, button and motion.
+ * it.  While it shows it takes every key, button and motion.  A Power Off
+ * or Restart that cannot be asked, or that sessiond does not carry out, is
+ * said as a notification (kwl_power_failed_notify), in the words of the one
+ * that was asked.
  * Log: "KWL POWER dialog open source=S poweroff=0|1 restart=0|1" and
  * "KWL POWER choice=poweroff|restart|logout|cancel via=V error=E".
  */
@@ -30,6 +33,7 @@
 
 #include <keiland/keiland.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -317,6 +321,34 @@ kwl_power_dialog_tick(
 }
 
 /*
+ * Says that the machine could not be turned off or restarted, as a
+ * notification of the compositor's own (a locked screen shows nothing of
+ * it, and it stays in the notification log).  A request held off by another
+ * one (error EBUSY) is to be tried again; any other leaves the power button,
+ * held, which loses what was not written.
+ */
+void
+kwl_power_failed_notify(
+	struct kwl_server *server,
+	unsigned restart,
+	int error)
+{
+	const char *title;
+	const char *body;
+
+	/* What did not happen. */
+	title = kl_tr("Could not turn off");
+	if (restart)
+		title = kl_tr("Could not restart");
+
+	/* What to do next. */
+	body = kl_tr("Hold the power button to turn off. Recent changes may be lost.");
+	if (error == EBUSY)
+		body = kl_tr("Busy. Try again.");
+	(void)kwl_notify_post_system(server, title, body, 0U);
+}
+
+/*
  * Draws the dialog over everything but the cursor: the darkened desktop and
  * the card with its four buttons, fading in as it opens and out as it
  * closes.
@@ -334,20 +366,23 @@ kwl_power_dialog_draw(
 	int hover;
 	int choice;
 	int lit;
+	unsigned kept;
 
 	/* Only while it shows. */
 	dialog = &server->power_dialog;
 	if (!dialog->open)
 		return;
 
-	/* The desktop darkened, as far as the dialog has opened. */
+	/* The desktop darkened, as far as the dialog has opened: black in the dark appearance too. */
 	progress = power_progress(server);
 	server->layer_on = 0;
 	dark[0] = 0.0f;
 	dark[1] = 0.0f;
 	dark[2] = 0.0f;
 	dark[3] = POWER_DARK * progress;
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, dark);
+	kwl_accent_done(server, kept);
 
 	/* The card's frosted glass in the middle. */
 	kwl_power_layout((int32_t)server->width, (int32_t)server->height, &layout);
@@ -425,6 +460,7 @@ power_choose(
 	int choice,
 	const char *via)
 {
+	unsigned restart;
 	int enabled;
 	int error;
 
@@ -454,6 +490,19 @@ power_choose(
 
 	/* The log says what was chosen and how it went. */
 	printf("KWL POWER choice=%s via=%s error=%d\n", kwl_power_choice_name(choice), via, error);
+
+	/* A request that could not even be sent is said at once (sessiond's answer to one sent comes by handoff.c). */
+	restart = 0U;
+	if (choice == KWL_POWER_RESTART)
+		restart = 1U;
+	if (error != 0) {
+		kwl_power_failed_notify(server, restart, error);
+		return;
+	}
+
+	/* One sent is kept in mind, for the words of its failure. */
+	if (choice == KWL_POWER_POWEROFF || choice == KWL_POWER_RESTART)
+		server->power_restart = restart;
 }
 
 /*
@@ -493,6 +542,7 @@ power_draw_button(
 	float alpha;
 	const char *text;
 	int32_t width;
+	unsigned kept;
 	int enabled;
 
 	/* A choice that may not be taken is faint. */
@@ -531,6 +581,11 @@ power_draw_button(
 		}
 	}
 
+	/* The white words on the red stay white in the dark appearance too, which turns a white over. */
+	kept = server->keep_colours;
+	if (choice == KWL_POWER_POWEROFF)
+		kept = kwl_accent_as_is(server);
+
 	/* The button. */
 	glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], POWER_BUTTON_RADIUS, fill);
 
@@ -538,6 +593,7 @@ power_draw_button(
 	text = power_words(choice);
 	width = glass_text_width(server, SIZE_SEARCH, text);
 	glass_draw_text(server, command, SIZE_SEARCH, rect[0] + (rect[2] - width) / 2, rect[1] + rect[3] / 2 + 7, text, rect[2] - 24, ink);
+	kwl_accent_done(server, kept);
 }
 
 /* Gives a choice's words in the session's language. */

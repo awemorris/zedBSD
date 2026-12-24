@@ -110,19 +110,46 @@
   },
   {
    "id": "keiland-fonts",
-   "name": "Desktop fonts (Mahora, JetBrains Mono, Droid Sans Fallback)",
+   "name": "Desktop fonts (Mahora, JetBrains Mono, Droid Sans Fallback, VL Gothic, Noto Sans and Serif, Gothic A1)",
    "when": "program:wayland",
-   "license": "Zlib AND OFL-1.1 AND Apache-2.0",
-   "upstream": "Mahora (Awe Morris), JetBrains/JetBrainsMono, AOSP",
+   "license": "Zlib AND OFL-1.1 AND Apache-2.0 AND BSD-3-Clause AND LicenseRef-mplus-font AND LicenseRef-Sazanami",
+   "upstream": "Mahora (Awe Morris), JetBrains/JetBrainsMono, AOSP, vlgothic, notofonts, google/fonts",
    "version": "",
    "notices": [
     "/usr/share/licenses/keiland-fonts/Mahora-LICENSE.txt",
     "/usr/share/licenses/keiland-fonts/JetBrainsMono-OFL.txt",
     "/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt",
+    "/usr/share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansHebrew-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansThai-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/GothicA1-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansSymbols2-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansSymbols-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansMath-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSans-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansYi-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansKannada-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt",
     "/usr/share/licenses/keiland-fonts/Apache-2.0.txt"
    ],
    "paths": [],
    "note": ""
+  },
+  {
+   "id": "keiland-public-suffix-list",
+   "name": "Public Suffix List (the compositor's relying-party rules for security keys)",
+   "when": "program:wayland",
+   "license": "MPL-2.0",
+   "upstream": "publicsuffix.org",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/keiland/Public-Suffix-List-MPL-2.0"
+   ],
+   "paths": [
+    "userland/desktop/website/psl-table.c"
+   ],
+   "note": "A generated table of the list."
   },
   {
    "id": "noct",

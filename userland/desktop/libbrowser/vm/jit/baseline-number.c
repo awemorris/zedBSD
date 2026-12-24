@@ -207,12 +207,12 @@ vm_jit_bl_truth(
 	args[0].kind = VM_MASM_ARG_REG;
 	args[0].reg = VM_MASM_T0;
 	args[0].value = 0;
-	vm_masm_call(m, VM_JIT_K_H_TRUTH, 1U, args);
+	vm_jit_bl_helper_plain(bl, VM_JIT_C_TRUTH, 1U, args);
 	vm_masm_branch32_imm(m, VM_MASM_EQ, VM_MASM_RET, 0, is_false);
 	vm_masm_jump(m, is_true);
 }
 
-/* Writes ADD or SUB: two int32s, then two numbers; an addition of others is baseline-element.c's. */
+/* Writes ADD or SUB: two int32s, then two numbers; an addition of others takes the cold path. */
 static void
 jit_bl_sum(
 	struct vm_jit_bl *bl,
@@ -263,7 +263,7 @@ jit_bl_sum(
 	if (op[0] == VM_OP_ADD) {
 		vm_masm_jump(m, done);
 		vm_masm_bind(m, other);
-		vm_jit_bl_add_other(bl, pc, op, slow);
+		vm_masm_jump(&bl->masm, slow);
 	}
 
 	/* The next instruction. */
@@ -618,7 +618,7 @@ jit_bl_strict_other(
 	args[1].kind = VM_MASM_ARG_REG;
 	args[1].reg = VM_MASM_T1;
 	args[1].value = 0;
-	vm_masm_call(m, VM_JIT_K_H_STRICT_EQ, 2U, args);
+	vm_jit_bl_helper_plain(bl, VM_JIT_C_STRICT_EQ, 2U, args);
 	vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_RET, 0, is_true);
 	vm_masm_jump(m, is_false);
 }

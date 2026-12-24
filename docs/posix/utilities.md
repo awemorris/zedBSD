@@ -48,7 +48,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `dirname` | Base | dir | supported | P | installed |
 | `du` | Base | dir | supported | P | installed |
 | `echo` | Base | dir+builtin | supported | H | installed; shell case(s) b49 as expected |
-| `ed` | Base | dir | supported | P | installed |
+| `ed` | Base | dir | partial | R | userland/base/ed/main.c: byte counts are written after the reads and writes of the first file, `r` and `w`, and `-s` stops them. The commands `e`, `E`, `G`, `j`, `k`, `l`, `m`, `P`, `t`, `V` and `!` are absent, and so are `!command` as the file of `r` and `w`, and addresses by a regular expression, a mark or an offset. `h` is accepted and writes nothing, a `,` or `;` needs an address on both sides, and `w` of an empty buffer is refused |
 | `env` | Base | dir | supported | P | installed |
 | `ex` | UP | dir | partial | P | the package `userland/base/ex` builds `ex` from the sources of `userland/base/vi`; the edit options, `EXINIT`, `.exrc`, `map`, `abbreviate`, `preserve` and `recover` are implemented, but `tag` and `-t` are not (they need `ctags`, which is missing) |
 | `expand` | Base | dir | supported | P | installed |
@@ -180,7 +180,7 @@ The utilities that order or compare text by the collating sequence of `LC_COLLAT
 - `test` and `[` (the shell's built-in and `/bin/test` share one source): `<` and `>` use `strcoll`; `=` and `!=` compare bytes.
 - `find` and `pax` call `setlocale(LC_ALL, "")` at start, so that the patterns of `-name`, `-path`, `-iname`, `-ipath` and `-regex`, and the patterns and `-s` substitutions of `pax`, take characters, classes and case from `LC_CTYPE` of the locale named by `LANG` or `LC_*` (in the `C` locale a byte is a character).
 
-Not changed, so still in byte order: `diff -r` (the order of the names in a directory), `asort` and `asorti` of `awk` (gawk extensions), and `make`'s `$(sort)`. `uniq` was not read against its reference page and is not changed. The shell reads `LANG` and `LC_*` once at start (see [shell.md](shell.md#pattern-matching-and-collation)).
+Not changed, so still in byte order: `diff -r` (the order of the names in a directory), `asort` and `asorti` of `awk` (gawk extensions), and `make`'s `$(sort)`. `uniq` was not read against its reference page and is not changed. The shell reads `LANG` and `LC_*` at start and again when one of them changes (see [shell.md](shell.md#pattern-matching-and-collation)).
 
 Programs of `userland/base` that the standard does not list (`ifconfig`, `mount`, `top`, ...) are zedBSD's own and are not part of this comparison.
 

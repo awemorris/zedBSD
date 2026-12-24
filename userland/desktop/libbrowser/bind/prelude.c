@@ -83,6 +83,15 @@ struct prelude_publish {
 /* The most rectangles one textRects lists. */
 #define PRELUDE_RECTS_MAX	1048576U
 
+/* What the editing hook is asked (the prelude's editing.js holds the same numbers). */
+#define PRELUDE_EDITING_TARGET		0
+#define PRELUDE_EDITING_APPLY		1
+#define PRELUDE_EDITING_MOVE		2
+#define PRELUDE_EDITING_COMPOSE_TARGET	3
+#define PRELUDE_EDITING_COMPOSE		4
+#define PRELUDE_EDITING_AROUND_TARGET	5
+#define PRELUDE_EDITING_AROUND		6
+
 static int prelude_compile(struct bind_window *window, const struct prelude_piece *pieces, size_t count, vm_value *function);
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -123,7 +132,9 @@ static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, c
 static int prelude_reset_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_action_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_set_form_rules(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_send_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_post_through(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct bind_window *prelude_post_window(struct vm_realm *realm);
 static int prelude_form_bytes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_give_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -143,6 +154,7 @@ static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const 
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_caret_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_position_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -197,6 +209,12 @@ static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, 
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_editing_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_editing_call(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, vm_value *returned, int *called);
+static int prelude_editing_range(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, struct vm_cell **range);
+static int prelude_composition_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_animation_tick(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -231,13 +249,16 @@ static int prelude_register_property(struct vm_realm *realm, vm_value this_value
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_drop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
-static int prelude_post_argument(struct vm_realm *realm, const vm_value *args, unsigned count, struct bind_post **post, int *refused);
+static int prelude_post_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned first, struct bind_post **post, int *refused);
 static int prelude_form_type(const char *type);
 static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -410,7 +431,7 @@ prelude_set_url(
 }
 
 /*
- * navigateFrame(url, policy, source, revalidate): points the window's own frame at the URL; whether it is a frame (a
+ * navigateFrame(url, policy, source, revalidate, body, type): points the window's own frame at the URL; whether it is a frame (a
  * top-level window is not).  A reload (revalidate) asks the server again, not only the cache.  The navigation carries
  * the URL of the document of source (the element that started it; else the window whose script asked) as its referrer,
  * under the referrer policy the hyperlink named (a token; else that document's).
@@ -430,10 +451,12 @@ prelude_navigate_frame(
 	struct wb_buffer location;
 	struct wb_buffer referrer;
 	struct wb_buffer token;
+	struct bind_post *post;
 	int policy;
 	int present;
 	int started;
 	int revalidate;
+	int refused;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -474,6 +497,20 @@ prelude_navigate_frame(
 	if (policy == 0)
 		policy = NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
 
+	/* What a form posts to the frame; a body that is no form's navigates nowhere. */
+	status = prelude_post_argument(realm, args, count, 4, &post, &refused);
+	if (status != 0 || refused) {
+		wb_buffer_release(&location);
+		return status;
+	}
+
+	/* A reload of the page a form's POST brought would post again, which nothing asks the user about: it is not made. */
+	if (revalidate && post == NULL && bind_session_is_posted(window)) {
+		bind_console(window, BIND_CONSOLE_WARN, "The page a form's POST brought is not asked for again.");
+		wb_buffer_release(&location);
+		return 0;
+	}
+
 	/* The frame loads it at its next scan (a frame of another agent asks its parent's agent to load it, as its script's own navigation does). */
 	started = 0;
 	wb_buffer_init(&referrer);
@@ -481,23 +518,25 @@ prelude_navigate_frame(
 	if (status != 0) {
 		wb_buffer_release(&referrer);
 		wb_buffer_release(&location);
+		free(post);
 		return status;
 	}
 	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
 		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
 		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), revalidate ? BIND_NAVIGATION_REVALIDATE : 0,
-		    bind_form_rules(source, wb_buffer_string(&location)));
+		    bind_form_rules(source, wb_buffer_string(&location)), post);
 		if (status == 0 && navigator == window)
 			window->top_navigation_policy = policy;
 		started = status == 0;
 	} else {
 		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length,
-		    bind_form_rules(source, wb_buffer_string(&location)), &started);
+		    bind_form_rules(source, wb_buffer_string(&location)), post, &started);
 		if (status == 0 && started)
 			window->frame->child_revalidate = revalidate;
 	}
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
+	free(post);
 	if (status != 0)
 		return status;
 
@@ -677,7 +716,7 @@ prelude_navigate_top(
 		return ENOMEM;
 
 	/* What it posts, if anything; a body of a type no form sends navigates nothing. */
-	status = prelude_post_argument(realm, args, count, &post, &refused);
+	status = prelude_post_argument(realm, args, count, 4, &post, &refused);
 	if (status != 0 || refused) {
 		free(copy);
 		return status;
@@ -3243,7 +3282,7 @@ prelude_form_bytes(
  * (their form-action) let it be sent to url; a violation is told to that
  * document.  A form whose document has no window of its own answers to this
  * window's policies.  false refuses; true allows; a string allows and is the
- * rules that the send's redirects are asked of (setFormRules).
+ * rules that the send's redirects are asked of (sendForm).
  */
 static int
 prelude_form_action_allowed(
@@ -3312,22 +3351,28 @@ prelude_form_action_allowed(
 }
 
 /*
- * setFormRules(form, rules, url): keeps, for the window of the form's document,
- * the rules that a navigation to url carries while the form is sent (rules
- * null: none are kept).
+ * sendForm(form, rules, url, send): calls send as the window of the form's
+ * document (its incumbent, so that what send navigates carries that window's
+ * origin and referrer), with the rules that a navigation to url carries meanwhile
+ * (rules not a string: none).
  */
 static int
-prelude_set_form_rules(
+prelude_send_form(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_incumbent_saved saved;
 	struct bind_window *window;
 	struct dom_element *form;
 	struct wb_buffer rules;
 	struct wb_buffer url;
+	struct vm_cell *kept;
+	vm_value returned;
+	char *outer_rules;
+	char *outer_url;
 	char *rules_copy;
 	char *url_copy;
 	int present;
@@ -3340,43 +3385,146 @@ prelude_set_form_rules(
 	/* The window whose form it is, chosen as formActionAllowed chooses it. */
 	form = prelude_form_argument(js_argument(args, count, 0));
 	if (form == NULL)
-		return vm_throw_type_error(realm, "setFormRules: parameter 1 is not a form.");
+		return vm_throw_type_error(realm, "sendForm: parameter 1 is not a form.");
 	window = form->node.document->view;
 	if (window == NULL || window->detached)
 		window = bind_window_of(realm);
 
-	/* Both texts, copied before what is kept now goes. */
+	/* Both texts, copied before the send runs. */
 	rules_copy = NULL;
 	url_copy = NULL;
 	wb_buffer_init(&rules);
 	wb_buffer_init(&url);
-	status = prelude_utf8_argument(args, count, 1, &rules, &present);
+	present = 0;
+	status = 0;
+	if (vm_value_is_string(js_argument(args, count, 1)))
+		status = prelude_utf8_argument(args, count, 1, &rules, &present);
 	if (status == 0 && present)
 		status = prelude_utf8_argument(args, count, 2, &url, &given);
 	if (status == 0 && present) {
 		rules_copy = strdup(wb_buffer_string(&rules));
-		if (rules_copy == NULL)
-			status = ENOMEM;
-	}
-	if (status == 0 && present) {
 		url_copy = strdup(wb_buffer_string(&url));
-		if (url_copy == NULL)
+		if (rules_copy == NULL || url_copy == NULL)
 			status = ENOMEM;
 	}
 	wb_buffer_release(&rules);
 	wb_buffer_release(&url);
+
+	/* The window stays while the send runs, though the page's own script may let go of it. */
+	kept = &window->realm->cell;
+	if (status == 0)
+		status = vm_heap_add_root(realm->heap, &kept);
 	if (status != 0) {
 		free(rules_copy);
 		free(url_copy);
 		return status;
 	}
-	free(window->form_rules);
-	free(window->form_rules_url);
+	outer_rules = window->form_rules;
+	outer_url = window->form_rules_url;
 	window->form_rules = rules_copy;
 	window->form_rules_url = url_copy;
 
-	/* Succeeded: the window keeps them, or keeps none. */
-	return 0;
+	vm_incumbent_enter(realm->heap, window->realm, &saved);
+
+	status = vm_call(realm, js_argument(args, count, 3), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+
+	vm_incumbent_leave(realm->heap, &saved);
+
+	/* The rules go from the window they were put on, however the send ended, and those of a send around this one come back. */
+	free(window->form_rules);
+	free(window->form_rules_url);
+	window->form_rules = outer_rules;
+	window->form_rules_url = outer_url;
+	vm_heap_remove_root(realm->heap, &kept);
+	return status;
+}
+
+/*
+ * The window whose script a navigation through another window asks as (its
+ * incumbent, as a proxy's location chooses it): what a form posts is put on it
+ * and taken from it.
+ */
+static struct bind_window *
+prelude_post_window(
+	struct vm_realm *realm)
+{
+	struct bind_window *window;
+
+	/* The incumbent, or the calling window where that one has no document. */
+	window = bind_window_incumbent(realm);
+	if (window->document == NULL)
+		window = bind_window_of(realm);
+	return window;
+}
+
+/*
+ * postThrough(body, type, url, navigate): calls navigate, which points a window
+ * of another origin at url, with what a form posts there; the first navigation to
+ * url that the call makes takes it.  Gives whether navigate was called (not with a
+ * body that is no form's).
+ */
+static int
+prelude_post_through(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_post *post;
+	struct bind_post *outer_post;
+	struct wb_buffer url;
+	struct vm_cell *kept;
+	vm_value returned;
+	char *outer_url;
+	char *url_copy;
+	int present;
+	int refused;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+
+	/* The window whose script the navigation asks as. */
+	window = prelude_post_window(realm);
+
+	/* The body and URL, copied before anything runs. */
+	status = prelude_post_argument(realm, args, count, 0, &post, &refused);
+	if (status != 0 || post == NULL)
+		return status;
+	url_copy = NULL;
+	wb_buffer_init(&url);
+	status = prelude_utf8_argument(args, count, 2, &url, &present);
+	if (status == 0 && present) {
+		url_copy = strdup(wb_buffer_string(&url));
+		if (url_copy == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&url);
+	kept = &window->realm->cell;
+	if (status == 0 && url_copy != NULL)
+		status = vm_heap_add_root(realm->heap, &kept);
+	if (status != 0 || url_copy == NULL) {
+		free(post);
+		free(url_copy);
+		return status;
+	}
+	outer_post = window->form_post;
+	outer_url = window->form_post_url;
+	window->form_post = post;
+	window->form_post_url = url_copy;
+
+	*result = vm_value_boolean(1);
+	status = vm_call(realm, js_argument(args, count, 3), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+
+	/* What no navigation took goes from the window it was put on, and that of a call around this one comes back. */
+	free(window->form_post);
+	free(window->form_post_url);
+	window->form_post = outer_post;
+	window->form_post_url = outer_url;
+	vm_heap_remove_root(realm->heap, &kept);
+	return status;
 }
 
 /*
@@ -3401,6 +3549,38 @@ bind_form_rules(
 
 	/* The form's rules. */
 	return source->form_rules;
+}
+
+/*
+ * Takes what a navigation of a window to url posts: *post is the body of the form
+ * that posts to url now, which the caller frees, and NULL for any other
+ * navigation.  Gives 0 when a form posts now but to another URL: the body cannot
+ * be used, and nothing is navigated in its place with GET.
+ */
+int
+bind_form_post_take(
+	struct bind_window *source,
+	const char *url,
+	struct bind_post **post)
+{
+	int differs;
+
+	/* No form of the window posts now. */
+	*post = NULL;
+	if (source == NULL || source->form_post == NULL || source->form_post_url == NULL)
+		return 1;
+
+	/* A navigation elsewhere cannot carry it. */
+	differs = strcmp(source->form_post_url, url);
+	if (differs != 0)
+		return 0;
+
+	/* The form's post, which is sent this once. */
+	*post = source->form_post;
+	source->form_post = NULL;
+	free(source->form_post_url);
+	source->form_post_url = NULL;
+	return 1;
 }
 
 /* requestSubmit(form, submitter): submits a form for a script as its submit button would (submitter null for none): the submit event, then the submission unless it is canceled. */
@@ -4693,6 +4873,8 @@ prelude_frame_find(
 {
 	struct bind_frame_found found;
 	struct bind_window *source;
+	struct bind_window *asker;
+	struct bind_post *post;
 	struct wb_buffer location;
 	struct wb_buffer referrer;
 	vm_value name;
@@ -4723,14 +4905,18 @@ prelude_frame_find(
 	wb_buffer_init(&location);
 	status = prelude_utf8_argument(args, count, 2, &location, &present);
 	started = 0;
-	if (status == 0 && present) {
+	/* It asks as the window a form's post is taken from does (a form sent by a script of another window: the form's own). */
+	asker = prelude_post_window(realm);
+	post = NULL;
+	if (status == 0 && present && bind_form_post_take(asker, wb_buffer_string(&location), &post)) {
 		wb_buffer_init(&referrer);
-		status = bind_window_referrer_url(source, &referrer);
+		status = bind_window_referrer_url(asker, &referrer);
 		if (status == 0)
-			status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
-			    wb_buffer_string(&location), location.length, bind_form_rules(source, wb_buffer_string(&location)), &started);
+			status = bind_frame_navigate(found.window, bind_window_origin(asker), wb_buffer_string(&referrer), bind_window_referrer_policy(asker),
+			    wb_buffer_string(&location), location.length, bind_form_rules(asker, wb_buffer_string(&location)), post, &started);
 		wb_buffer_release(&referrer);
 	}
+	free(post);
 	wb_buffer_release(&location);
 	if (status == 0 && started)
 		status = prelude_flag_set(realm, js_argument(args, count, 1), "navigated");
@@ -4756,6 +4942,7 @@ prelude_window_navigate(
 	struct bind_window *window;
 	struct bind_window *target;
 	struct bind_window *source;
+	struct bind_post *post;
 	struct wb_buffer text;
 	struct wb_buffer page;
 	struct wb_buffer href;
@@ -4801,6 +4988,7 @@ prelude_window_navigate(
 	wb_buffer_init(&referrer);
 	memset(&base_url, 0, sizeof(base_url));
 	memset(&place, 0, sizeof(place));
+	post = NULL;
 	status = prelude_utf8_argument(args, count, 1, &text, &present);
 	if (status == 0 && !present)
 		status = EINVAL;
@@ -4862,12 +5050,16 @@ prelude_window_navigate(
 		goto done;
 	if (status == 0)
 		status = bind_window_referrer_url(source, &referrer);
+	if (status == 0 && !bind_form_post_take(source, wb_buffer_string(&href), &post))
+		goto done;
 	if (status == 0)
 		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&referrer),
 		    source->navigation_referrer_policy != 0 ? source->navigation_referrer_policy : bind_window_referrer_policy(source),
-		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), bind_form_rules(source, wb_buffer_string(&href)));
+		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), bind_form_rules(source, wb_buffer_string(&href)),
+		    post);
 
 done:
+	free(post);
 	net_url_release(&place);
 	net_url_release(&base_url);
 	wb_buffer_release(&text);
@@ -5739,6 +5931,569 @@ prelude_set_animation_hook(
 		return vm_throw_type_error(realm, "setAnimationHook: parameter 1 is not a function.");
 	window = bind_window_of(realm);
 	window->animation_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * selectionChanged(range, backward, paint): the Range the document's
+ * selection holds now (null when it is empty), and whether what is painted
+ * of it changes.  The page paints again too when the last paint drew the
+ * selection somewhere else than it is now (bind_selection_drawn).
+ */
+static int
+prelude_selection_changed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	vm_value range;
+	int backward;
+	int paint;
+	int found;
+
+	/* The range the selection holds, kept for the engine to read its points. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	range = js_argument(args, count, 0);
+	window->selection_range = NULL;
+	if (vm_value_is_object(range))
+		window->selection_range = vm_value_as_cell(range);
+	window->selection_backward = vm_to_boolean(js_argument(args, count, 1));
+
+	/* The page paints it again when what it shows of it changes. */
+	paint = vm_to_boolean(js_argument(args, count, 2));
+
+	/* And when what was drawn is not where the selection now is (a script may have moved its Range with no word). */
+	if (!paint && window->selection_drawn) {
+		found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+		if (!found) {
+			paint = 1;
+		} else if (start != window->selection_drawn_start ||
+			   end != window->selection_drawn_end ||
+			   start_offset != window->selection_drawn_start_offset ||
+			   end_offset != window->selection_drawn_end_offset) {
+			paint = 1;
+		}
+	}
+	if (paint && window->host.selection_changed != NULL)
+		window->host.selection_changed(window->host.context);
+	return 0;
+}
+
+/* compositionChanged(range): the live Range of the text an input method composes in an editing host (null when none is), which a paint underlines. */
+static int
+prelude_composition_changed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value range;
+	int object;
+
+	/* The range, kept for the engine to read its points. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	range = js_argument(args, count, 0);
+	window->composition_range = NULL;
+	object = vm_value_is_object(range);
+	if (object)
+		window->composition_range = vm_value_as_cell(range);
+
+	/* The page paints its line again. */
+	if (window->host.selection_changed != NULL)
+		window->host.selection_changed(window->host.context);
+	return 0;
+}
+
+/* setSelectionHook(function): the function bind_selection_place, bind_selection_text and bind_selection_point call (what, node, offset, hit, how). */
+static int
+prelude_set_selection_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	/* Only a function can be called later. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setSelectionHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->selection_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* setEditingHook(function): the function the edits of an editing host call (what, host, edit or move or count, text or extend or count, extra). */
+static int
+prelude_set_editing_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+	int callable;
+
+	/* Only a function can be called later. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	callable = vm_value_is_callable(hook);
+	if (!callable)
+		return vm_throw_type_error(realm, "setEditingHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->editing_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * The StaticRange an edit of an editing host would reach.
+ */
+int
+bind_editing_target(
+	struct bind_window *window,
+	struct dom_node *host,
+	int edit,
+	struct vm_cell **range)
+{
+	int status;
+
+	/* The hook's answer: a range, or nothing when the selection is not the host's. */
+	status = prelude_editing_range(window, host, PRELUDE_EDITING_TARGET, edit, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED, range);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/*
+ * The StaticRange of what an update of an input method's composition would
+ * replace, which is selected first.
+ */
+int
+bind_editing_composing_target(
+	struct bind_window *window,
+	struct dom_node *host,
+	int first,
+	struct vm_cell **range)
+{
+	int status;
+
+	/* The hook's answer: a range, or nothing when the selection is not the host's. */
+	status = prelude_editing_range(window, host, PRELUDE_EDITING_COMPOSE_TARGET, first, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED, range);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/*
+ * Puts an input method's composed text into an editing host.
+ */
+int
+bind_editing_compose(
+	struct bind_window *window,
+	struct dom_node *host,
+	const uint16_t *data,
+	size_t length,
+	size_t begin,
+	size_t cursor,
+	int over,
+	int *changed)
+{
+	vm_value text;
+	vm_value placed;
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The text composed. */
+	*changed = 0;
+	status = bind_units(window->realm, data, length, &text);
+	if (status != 0)
+		return status;
+
+	/* A committed text is told no cursor: the caret stands at begin. */
+	placed = VM_VALUE_UNDEFINED;
+	if (!over)
+		placed = vm_value_int32((int32_t)cursor);
+
+	/* The change, and whether one was made; the cursor's ends are within the text. */
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_COMPOSE, (int)begin, text, placed, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*changed = vm_to_boolean(returned);
+
+	/* Succeeded: the document holds the composed text. */
+	return 0;
+}
+
+/*
+ * The StaticRange an input method's deletion around the caret would reach.
+ */
+int
+bind_editing_around(
+	struct bind_window *window,
+	struct dom_node *host,
+	uint32_t before,
+	uint32_t after,
+	int composing,
+	struct vm_cell **range)
+{
+	vm_value counted;
+	int status;
+
+	/* A count past any text is the whole of it. */
+	if (before > INT32_MAX)
+		before = INT32_MAX;
+	if (after > INT32_MAX)
+		after = INT32_MAX;
+
+	/* The hook's answer: a range, or nothing when there is nothing to delete. */
+	counted = vm_value_int32((int32_t)after);
+	status = prelude_editing_range(window, host, PRELUDE_EDITING_AROUND_TARGET, (int)before, counted, vm_value_boolean(composing), range);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/*
+ * Makes an input method's deletion around the caret.
+ */
+int
+bind_editing_remove_around(
+	struct bind_window *window,
+	struct dom_node *host,
+	uint32_t before,
+	uint32_t after,
+	int composing,
+	int *changed)
+{
+	vm_value counted;
+	vm_value returned;
+	int called;
+	int status;
+
+	/* A count past any text is the whole of it. */
+	*changed = 0;
+	if (before > INT32_MAX)
+		before = INT32_MAX;
+	if (after > INT32_MAX)
+		after = INT32_MAX;
+
+	/* The change, and whether one was made. */
+	counted = vm_value_int32((int32_t)after);
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_AROUND, (int)before, counted, vm_value_boolean(composing), &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*changed = vm_to_boolean(returned);
+
+	/* Succeeded: the document holds the deletion. */
+	return 0;
+}
+
+/*
+ * The start and end of the text an input method composes in an editing host of
+ * the window, while the window holds it.
+ */
+int
+bind_composition_points(
+	struct bind_window *window,
+	struct dom_node **start,
+	uint32_t *start_offset,
+	struct dom_node **end,
+	uint32_t *end_offset)
+{
+	int found;
+
+	/* A composition that holds a range. */
+	if (window == NULL || window->detached || window->composition_range == NULL)
+		return 0;
+	found = bind_range_points(window->composition_range, start, start_offset, end, end_offset);
+
+	/* The points, or none. */
+	return found;
+}
+
+/*
+ * Forgets the composed text of a window, which is painted without its line.
+ */
+void
+bind_composition_clear(
+	struct bind_window *window)
+{
+	/* A window without one has nothing to forget. */
+	if (window == NULL || window->composition_range == NULL)
+		return;
+	window->composition_range = NULL;
+	if (window->host.selection_changed != NULL)
+		window->host.selection_changed(window->host.context);
+}
+
+/*
+ * Makes an edit of an editing host.
+ */
+int
+bind_editing_apply(
+	struct bind_window *window,
+	struct dom_node *host,
+	int edit,
+	const uint16_t *data,
+	size_t length,
+	int *changed)
+{
+	vm_value text;
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The text of an insert. */
+	*changed = 0;
+	text = VM_VALUE_UNDEFINED;
+	if (data != NULL) {
+		status = bind_units(window->realm, data, length, &text);
+		if (status != 0)
+			return status;
+	}
+
+	/* The change, and whether it was made. */
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_APPLY, edit, text, VM_VALUE_UNDEFINED, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*changed = vm_to_boolean(returned);
+
+	/* Succeeded: the document holds the edit. */
+	return 0;
+}
+
+/*
+ * Moves the caret of an editing host, or with extend the selection's focus.
+ */
+int
+bind_editing_move(
+	struct bind_window *window,
+	struct dom_node *host,
+	int move,
+	int extend,
+	int *moved)
+{
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The move, and whether the selection was the host's to move. */
+	*moved = 0;
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_MOVE, move, vm_value_boolean(extend), VM_VALUE_UNDEFINED, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*moved = vm_to_boolean(returned);
+
+	/* Succeeded: the selection moved, or was not the host's. */
+	return 0;
+}
+
+/*
+ * The start and end of the window's selection, while both are in its
+ * document.
+ */
+int
+bind_selection_points(
+	struct bind_window *window,
+	struct dom_node **start,
+	uint32_t *start_offset,
+	struct dom_node **end,
+	uint32_t *end_offset,
+	int *backward)
+{
+	const struct dom_node *walk;
+	const struct dom_node *root;
+	int found;
+
+	/* A selection that holds a range. */
+	if (window == NULL || window->detached || window->selection_range == NULL || window->document == NULL)
+		return 0;
+	found = bind_range_points(window->selection_range, start, start_offset, end, end_offset);
+	if (!found)
+		return 0;
+
+	/* One a script moved out of the document no longer counts. */
+	root = NULL;
+	for (walk = *start; walk != NULL; walk = walk->parent)
+		root = walk;
+	if (root != &window->document->node)
+		return 0;
+	root = NULL;
+	for (walk = *end; walk != NULL; walk = walk->parent)
+		root = walk;
+	if (root != &window->document->node)
+		return 0;
+
+	/* Which end the focus is at. */
+	*backward = window->selection_backward;
+
+	/* Succeeded: the selection's ends. */
+	return 1;
+}
+
+/*
+ * Keeps what a paint of the window's document drew of its selection: the
+ * ends drawn, or nothing (start NULL).
+ */
+void
+bind_selection_drawn(
+	struct bind_window *window,
+	const struct dom_node *start,
+	uint32_t start_offset,
+	const struct dom_node *end,
+	uint32_t end_offset)
+{
+	/* A window without one keeps nothing. */
+	if (window == NULL)
+		return;
+
+	/* The ends, compared later and never followed. */
+	window->selection_drawn = start != NULL;
+	window->selection_drawn_start = start;
+	window->selection_drawn_end = end;
+	window->selection_drawn_start_offset = start_offset;
+	window->selection_drawn_end_offset = end_offset;
+}
+
+/*
+ * Puts the caret of the window's selection at a point, or empties the
+ * selection (node NULL).
+ */
+int
+bind_selection_place(
+	struct bind_window *window,
+	struct dom_node *node,
+	uint32_t offset)
+{
+	vm_value arguments[3];
+	vm_value returned;
+	int status;
+
+	/* Without the prelude's hook there is no selection to move. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* The point, as the hook takes it. */
+	arguments[0] = vm_value_int32(0);
+	arguments[1] = VM_VALUE_NULL;
+	if (node != NULL) {
+		status = bind_wrap(window, node, &arguments[1]);
+		if (status != 0)
+			return status;
+	}
+	arguments[2] = vm_value_number((double)offset);
+
+	/* The hook, and the microtasks its events left. */
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 3U, &returned);
+	status = bind_callback_status(window, status, "the selection");
+	if (status != 0)
+		return status;
+	return bind_checkpoint(window);
+}
+
+/*
+ * Appends the text of the window's selection to text.
+ */
+int
+bind_selection_text(
+	struct bind_window *window,
+	struct wb_units *text)
+{
+	vm_value arguments[1];
+	vm_value returned;
+	int status;
+
+	/* Without the prelude's hook there is no text to give. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* The hook's answer (one that threw is reported and gives nothing). */
+	arguments[0] = vm_value_int32(1);
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 1U, &returned);
+	if (status != 0)
+		return bind_callback_status(window, status, "the selection");
+	if (!vm_value_is_string(returned))
+		return 0;
+
+	/* Succeeded: the text is appended. */
+	return vm_string_append_units((struct vm_string *)vm_value_as_cell(returned), text);
+}
+
+/*
+ * Selects with the pointer at a point of the document (the prelude's
+ * selection-pointer.js): how is BIND_SELECT_START, with BIND_SELECT_KEEP for
+ * a press, or BIND_SELECT_EXTEND, and hit is the node the pointer is on.
+ * *answer is what came of it, a BIND_SELECT_*.
+ */
+int
+bind_selection_point(
+	struct bind_window *window,
+	struct dom_node *node,
+	uint32_t offset,
+	struct dom_node *hit,
+	int how,
+	int *answer)
+{
+	vm_value arguments[5];
+	vm_value returned;
+	int number;
+	int status;
+
+	/* Without the prelude's hook nothing is selected. */
+	*answer = BIND_SELECT_REFUSED;
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* The point and the node under the pointer, as the hook takes them. */
+	arguments[0] = vm_value_int32(2);
+	status = bind_wrap(window, node, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = vm_value_number((double)offset);
+	status = bind_wrap(window, hit, &arguments[3]);
+	if (status != 0)
+		return status;
+	arguments[4] = vm_value_int32(how);
+
+	/* The hook, which fires selectstart and moves the selection. */
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 5U, &returned);
+	if (status != 0)
+		return bind_callback_status(window, status, "the selection");
+	number = vm_value_is_number(returned);
+	if (number)
+		*answer = (int)vm_value_as_number(returned);
+
+	/* Succeeded: the microtasks the events left are run. */
+	status = bind_checkpoint(window);
+	if (status != 0)
+		return status;
 	return 0;
 }
 
@@ -7609,6 +8364,132 @@ prelude_fonts_load(
 	return 0;
 }
 
+/*
+ * fontsDeclare(document, cssText, quiet): declares for the document the web
+ * face of one @font-face rule a script made (quiet: no page text names it).
+ * The number that drops it again, or 0 when the text names no face to fetch.
+ */
+static int
+prelude_fonts_declare(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct vm_string *string;
+	struct wb_units units;
+	uint32_t id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = vm_value_number(0.0);
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_declare == NULL)
+		return 0;
+
+	/* The rule's text. */
+	status = bind_to_string(realm, js_argument(args, count, 1), &string);
+	if (status != 0)
+		return status;
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+
+	/* The face, declared for the document. */
+	id = 0U;
+	if (status == 0)
+		status = window->host.fonts_declare(window->host.context, (struct dom_document *)node, units.data, units.length, js_argument(args, count, 2) == VM_VALUE_TRUE, &id);
+	wb_units_release(&units);
+
+	/* A text that names no face to fetch is told by the number 0. */
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+	*result = vm_value_number((double)id);
+
+	/* Succeeded: the face's number. */
+	return 0;
+}
+
+/* fontsState(document, id): where the face of the document a script declared with a number is (enum bind_fonts_state). */
+static int
+prelude_fonts_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	double id;
+	int state;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = vm_value_number((double)BIND_FONTS_UNASKED);
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_state == NULL)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 1), &id);
+	if (status != 0)
+		return status;
+
+	/* Only a number a face can have. */
+	if (id >= 1.0 && id <= 4294967295.0) {
+		state = window->host.fonts_state(window->host.context, (struct dom_document *)node, (uint32_t)id);
+		*result = vm_value_number((double)state);
+	}
+
+	/* Succeeded: where the face is. */
+	return 0;
+}
+
+/* fontsDrop(document, id): takes away the face of the document a script declared with a number. */
+static int
+prelude_fonts_drop(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	double id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_drop == NULL)
+		return 0;
+
+	/* The number, taken away. */
+	status = vm_to_number(realm, js_argument(args, count, 1), &id);
+	if (status != 0)
+		return status;
+
+	/* Only a number a face can have. */
+	if (id >= 1.0 && id <= 4294967295.0)
+		window->host.fonts_drop(window->host.context, (struct dom_document *)node, (uint32_t)id);
+
+	/* Succeeded: the face is gone. */
+	return 0;
+}
+
 /* ruleInfo(sheet, index): the rule of a sheet as "id type source", or undefined. */
 static int
 prelude_rule_info(
@@ -8011,6 +8892,41 @@ prelude_focus(
 }
 
 /*
+ * hasFocus(document): whether a document, or one of a frame in it, has the
+ * focus of the program's window (what a clipboard write asks too); a document
+ * no window shows has not.
+ */
+static int
+prelude_has_focus(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *home;
+	struct dom_node *node;
+	int focused;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The window that shows the document now. */
+	*result = VM_VALUE_FALSE;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT)
+		return 0;
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.clipboard == NULL)
+		return 0;
+
+	/* Succeeded: the page knows where the focus is. */
+	focused = home->host.clipboard->focused(home->host.context, home);
+	*result = vm_value_boolean(focused);
+	return 0;
+}
+
+/*
  * focused(): the element that has the window's focus, null when none does,
  * or undefined when the window's scripts keep the focus themselves.
  */
@@ -8289,16 +9205,17 @@ prelude_body_argument(
 }
 
 /*
- * Reads what navigateTop's body and type arguments post: *post is NULL when
- * there is no body.  The pending submission a window hands on is a property a
- * page can set itself, so only the types a form sends are posted: any other
- * sets *refused.
+ * Reads what a native's body and type arguments (at first and after it) post:
+ * *post is NULL when there is no body.  The pending submission a window hands
+ * on is a property a page can set itself, so only the types a form sends are
+ * posted: any other sets *refused.
  */
 static int
 prelude_post_argument(
 	struct vm_realm *realm,
 	const vm_value *args,
 	unsigned count,
+	unsigned first,
 	struct bind_post **post,
 	int *refused)
 {
@@ -8314,14 +9231,14 @@ prelude_post_argument(
 	*refused = 0;
 	wb_buffer_init(&body);
 	wb_buffer_init(&type);
-	status = prelude_body_argument(realm, args, count, 4, &body, &present);
+	status = prelude_body_argument(realm, args, count, first, &body, &present);
 	if (status != 0 || !present) {
 		wb_buffer_release(&body);
 		return status;
 	}
 
 	/* Its type, one of those a form's enctype names. */
-	status = prelude_utf8_argument(args, count, 5, &type, &typed);
+	status = prelude_utf8_argument(args, count, first + 1U, &type, &typed);
 	form = 0;
 	if (status == 0 && typed)
 		form = prelude_form_type(wb_buffer_string(&type));
@@ -9753,13 +10670,19 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "navigateFrame", 4, prelude_navigate_frame, NULL, &function);
+		status = js_builtin_function(realm, "navigateFrame", 6, prelude_navigate_frame, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_session_install(realm, natives);
 	if (status == 0)
 		status = bind_compression_install(realm, natives);
+	if (status == 0)
+		status = bind_abort_install(realm, natives);
+	if (status == 0)
+		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "keepListeners", 1, prelude_keep_listeners, NULL, &function);
 	if (status == 0)
@@ -9901,9 +10824,13 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "formActionAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "setFormRules", 3, prelude_set_form_rules, NULL, &function);
+		status = js_builtin_function(realm, "sendForm", 4, prelude_send_form, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setFormRules", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, natives, "sendForm", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "postThrough", 4, prelude_post_through, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "postThrough", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
 	if (status == 0)
@@ -9960,6 +10887,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "focused", 0, prelude_focused, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "focused", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "hasFocus", 1, prelude_has_focus, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "hasFocus", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "caretRect", 2, prelude_caret_rect, NULL, &function);
 	if (status == 0)
@@ -10060,6 +10991,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "fontsLoad", 4, prelude_fonts_load, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "fontsLoad", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsDeclare", 3, prelude_fonts_declare, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsDeclare", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsDrop", 2, prelude_fonts_drop, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsDrop", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsState", 2, prelude_fonts_state, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsState", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ruleInfo", 2, prelude_rule_info, NULL, &function);
 	if (status == 0)
@@ -10220,6 +11163,22 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "selectionChanged", 3, prelude_selection_changed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "selectionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setSelectionHook", 1, prelude_set_selection_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setSelectionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "compositionChanged", 1, prelude_composition_changed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "compositionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setEditingHook", 1, prelude_set_editing_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setEditingHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)
@@ -10399,4 +11358,71 @@ bind_install_prelude(
 	if (status != 0)
 		return status;
 	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));
+}
+
+/* Calls the editing hook for a host; *called is 0 without a hook, and after one that threw (which is reported). */
+static int
+prelude_editing_call(
+	struct bind_window *window,
+	struct dom_node *host,
+	int what,
+	int kind,
+	vm_value data,
+	vm_value extra,
+	vm_value *returned,
+	int *called)
+{
+	vm_value arguments[5];
+	int status;
+
+	/* Without the prelude's hook there is nothing to edit. */
+	*called = 0;
+	if (window == NULL || window->detached || window->editing_hook == NULL)
+		return 0;
+
+	/* The host and what is asked of it. */
+	arguments[0] = vm_value_int32(what);
+	status = bind_wrap(window, host, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = vm_value_int32(kind);
+	arguments[3] = data;
+	arguments[4] = extra;
+
+	/* The hook (one that threw is reported and does nothing). */
+	status = vm_call(window->realm, vm_value_cell(window->editing_hook), VM_VALUE_UNDEFINED, arguments, 5U, returned);
+	if (status != 0)
+		return bind_callback_status(window, status, "the editing");
+	*called = 1;
+
+	/* Succeeded: the hook answered. */
+	return 0;
+}
+
+/* Asks the editing hook for a range of an edit, into *range (left alone without one). */
+static int
+prelude_editing_range(
+	struct bind_window *window,
+	struct dom_node *host,
+	int what,
+	int kind,
+	vm_value data,
+	vm_value extra,
+	struct vm_cell **range)
+{
+	vm_value returned;
+	int called;
+	int object;
+	int status;
+
+	/* The hook's answer. */
+	status = prelude_editing_call(window, host, what, kind, data, extra, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	object = vm_value_is_object(returned);
+	if (object)
+		*range = vm_value_as_cell(returned);
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
 }

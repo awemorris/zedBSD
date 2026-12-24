@@ -64,7 +64,37 @@ are not read.
 A path that contains a slash is opened as it is.
 An object that is already loaded (the same path, or for a name without a slash
 the same file name) is shared.
-A new object is checked, mapped and relocated, and its constructors are run.
+A new object is checked, mapped and relocated.
+.PP
+.B dlopen
+returns once the constructors of the object and of the objects it needs have
+run.
+It runs those not yet started, each object after what it needs, also for an
+object loaded with the program whose turn at the start has not come, and it
+waits for those that another thread runs.
+The program's own constructors run at its start alone.
+It does not wait for a constructor that the calling thread itself runs (a
+constructor may open its own library, or one that needs it), nor when
+threads would wait for each other, as when the constructors of two libraries
+open each other in two threads; the object can then come back before that
+constructor has ended.
+Once
+.BR exit (3)
+has started, opening an object loaded before runs no constructor.
+.PP
+A constructor must not wait for the end of a thread that may open a library:
+that thread may need the constructor to end, or may have taken over the
+constructors that the waiting thread needs, and then neither goes on.
+While the program starts, a thread does not wait for the constructors of an
+object loaded with the program that the starting thread runs, so such a thread
+can see that object before its constructors have ended; this does not cover
+every case of the rule above.
+A constructor that is left by
+.BR longjmp (3),
+.BR pthread_exit (3)
+or
+.BR pthread_cancel (3)
+never ends, and other threads that open the object wait for it for ever.
 .PP
 .I flags
 must contain exactly one of
@@ -74,10 +104,18 @@ and
 and may in addition contain any of the following, ORed:
 .TP
 .B RTLD_GLOBAL
-Make the symbols of the object available to objects loaded later.
+Put the object and the objects it needs, breadth first, at the end of the global
+scope, where the references of objects loaded later and lookups with
+.B RTLD_DEFAULT
+find their symbols.
+Opening an object that is already loaded with this flag does the same.
+They stay in the global scope until they are unloaded.
 .TP
 .B RTLD_LOCAL
 The default, with the value 0.
+The symbols of the object and of the objects it needs are not made available to
+others.
+An object already in the global scope stays there.
 .TP
 .B RTLD_NODELETE
 The object is not unloaded by
@@ -85,6 +123,33 @@ The object is not unloaded by
 .TP
 .B RTLD_NOLOAD
 Do not load the object; succeed only if it is already loaded.
+With
+.BR RTLD_GLOBAL ,
+it puts the loaded object into the global scope.
+.PP
+The global scope is an ordered list: the program, the objects loaded with it
+(the preloaded ones and those the program needs, breadth first), and then each
+object opened with
+.B RTLD_GLOBAL
+and the objects it needs, in the order they joined.
+A reference of an object is bound to the first definition in the global scope,
+then in the objects of the
+.B dlopen
+that brought the object in (that object first, then what it needs, breadth
+first), and then in the loader itself.
+A definition without a version serves a reference to a version too.
+.PP
+.B dlopen
+binds every reference of the objects it loads before it returns, also with
+.BR RTLD_LAZY :
+a function that no object defines makes the call fail, where another loader may
+open the object and fail at the first call of the function.
+A weak reference that no object defines is not a failure.
+A call that fails unmaps what it loaded: no constructor or destructor of those
+objects runs, none of them joins the global scope, and the program goes on.
+While the program starts, the same failure ends it with status 127 and a message
+that begins with
+.IR "ld.so: " .
 .PP
 .B dlsym
 returns the address of the symbol
@@ -92,11 +157,24 @@ returns the address of the symbol
 from the object
 .IR handle ,
 including the objects it depends on.
+Only those are searched, breadth first: the object itself, the objects it names,
+and then the ones those name in turn.
 If
 .I handle
-is
-.B RTLD_DEFAULT
-or the handle of the main program, the global scope is searched.
+is the handle of the main program, the global scope is searched.
+If it is
+.BR RTLD_DEFAULT ,
+the global scope is searched, and then the objects of the
+.B dlopen
+that brought in the object whose code made the call (that object first, then
+what it needs), so that a plug-in opened without
+.B RTLD_GLOBAL
+finds its own symbols.
+The loader takes the caller from the return address: a function that ends in
+.B return dlsym(RTLD_DEFAULT, ...)
+may be compiled to jump to
+.BR dlsym ,
+and the search is then made for the object that called that function.
 A symbol whose value is
 .B NULL
 is told from a failure by checking
@@ -110,18 +188,49 @@ but selects the symbol version
 which must not be
 .B NULL
 or empty.
+A definition without a version is found only in an object that has no versions
+at all.
 .PP
 .B dlclose
 drops one reference to
-.IR handle ;
-when the last one is gone the object is unloaded, unless it was opened with
-.BR RTLD_NODELETE .
+.IR handle .
+An object stays loaded while a handle holds it or a loaded object uses it: one
+that names it among the objects it needs, or that has a reference bound to a
+definition in it, directly or through further objects.
+Objects loaded with the program, marked
+.B DF_1_NODELETE
+or opened with
+.B RTLD_NODELETE
+are never unloaded, nor is what they use.
+An address that
+.B dlsym
+returned does not keep its object.
+Objects that use one another and that nothing else uses are unloaded together.
+.PP
+Unloading runs the destructors of the unused objects, the one initialized last
+first, and unmaps them once all of them have ended.
+One thread does it at a time: a
+.B dlclose
+from a destructor, or from another thread while the destructors run, only drops
+its reference and returns 0, and the objects left unused are unloaded after
+that destructor has returned.
+Once
+.BR exit (3)
+has started, nothing is unloaded.
+A destructor that is left by
+.BR longjmp (3),
+.BR pthread_exit (3)
+or
+.BR pthread_cancel (3)
+never ends, and from then on nothing is unloaded.
+A thread must not open an object while another thread unloads it or an object
+it needs: it can get back an object that uses one whose destructors have run.
 .PP
 .B dlerror
 returns the text of the last failure and clears it, so a second call returns
 .BR NULL .
 The text is kept per thread where a thread control block is available.
-The texts are fixed English strings such as
+The texts are English strings, most of them fixed, such as
 .IR "shared object not found" ,
 .IR "invalid dynamic-loader handle" ,
 .I "symbol not found"
@@ -193,7 +302,8 @@ is empty or too long.
 was given for an object that is not loaded.
 .TP
 .I "shared object not found"
-The file could not be opened.
+The file could not be opened, or a name without a slash was found in none of
+the places searched.
 .TP
 .I "invalid shared object"
 The file is not an acceptable ELF object.
@@ -216,6 +326,25 @@ or empty.
 .TP
 .I "symbol not found"
 The symbol is not defined in the searched objects.
+.PP
+When an object, or one it needs, cannot be mapped or bound, the text is that of
+the first step that failed; it may name the file, the symbol and the object that
+needed it, and is cut at 191 bytes.
+Among these texts are:
+.TP
+.BI "cannot open dependency \(dq" name "\(dq needed by \(dq" path \(dq
+An object named by another one was not found.
+.TP
+.BI "undefined symbol: " name " needed by \(dq" path \(dq
+No object in scope defines a symbol that
+.I path
+refers to;
+.BI @ version
+follows the name when the reference asks for a version.
+.TP
+.I "initial-exec TLS needs a startup-loaded module"
+The object reads thread-local storage in a way that only the objects loaded with
+the program can.
 .SH STANDARDS
 .BR dlopen ,
 .BR dlsym ,

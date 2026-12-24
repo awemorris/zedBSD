@@ -44,6 +44,9 @@
 #define MAIN_COMPANION		"keiland-fallback-mono.ttf"
 #define MAIN_EMOJI		"keiland-emoji.ttf"
 
+/* The program's fonts of other scripts and of signs (share\fonts), read as characters need them. */
+#define MAIN_SCRIPTS		"share/fonts"
+
 /* The fonts the settings' tab draws its words with (share\fonts): the interface's and its fallback. */
 #define MAIN_PAGE_FONT		"keiland.ttf"
 #define MAIN_PAGE_FALLBACK	"keiland-fallback.ttf"
@@ -70,6 +73,7 @@ struct main_state {
 	char fallback[MIKUTERM_PATH_MAX];
 	char companion[MIKUTERM_PATH_MAX];
 	char emoji[MIKUTERM_PATH_MAX];
+	char scripts[MIKUTERM_PATH_MAX];
 	char page_font[MIKUTERM_PATH_MAX];
 	char page_fallback[MIKUTERM_PATH_MAX];
 };
@@ -139,6 +143,8 @@ wWinMain(
 		error = mikuterm_font(main_state.companion, sizeof(main_state.companion), MAIN_COMPANION);
 	if (error == 0)
 		error = mikuterm_font(main_state.emoji, sizeof(main_state.emoji), MAIN_EMOJI);
+	if (error == 0)
+		error = mikuterm_path(main_state.scripts, sizeof(main_state.scripts), MAIN_SCRIPTS);
 	if (error != 0) {
 		main_say("mikuterm's folder path is too long for its fonts.");
 		return 1;
@@ -184,6 +190,7 @@ wWinMain(
 	run.companion = main_state.companion;
 	run.fallback = main_state.fallback;
 	run.emoji = main_state.emoji;
+	run.scripts = main_state.scripts;
 	run.pixels = main_state.conf.font_size;
 	run.pixels_given = 0;
 	run.scale = GetDpiForSystem();

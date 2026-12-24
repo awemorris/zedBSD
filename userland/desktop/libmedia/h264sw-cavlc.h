@@ -101,7 +101,8 @@ extern const uint8_t h264sw_cavlc_cbp_values[2][H264SW_CBP_CODES];
  * for a 4x4 block and Intra16x16DCLevel, 15 for Intra16x16ACLevel and
  * the chroma AC blocks, 4 for the 4:2:0 chroma DC).  levels receives
  * coeffLevel[ 0..max_coeff - 1 ]: the levels in the block's scan order,
- * 0 where no level was sent.  *total_coeff receives TotalCoeff(
+ * written only where a level was sent (the caller zeroes the block
+ * first).  *total_coeff receives TotalCoeff(
  * coeff_token ).
  *
  * coeff_token: the column of Table 9-5 nC selects (0 <= nC < 2, 2 <= nC
@@ -123,7 +124,7 @@ extern const uint8_t h264sw_cavlc_cbp_values[2][H264SW_CBP_CODES];
  * Main and Extended profiles, and no 8-bit level needs a prefix above
  * 25 (levelSuffixSize stays below 32 bits).
  */
-int h264sw_cavlc_residual_block(struct vcodec_bitreader *bits, int nc, unsigned start, unsigned end, unsigned max_coeff, int32_t *levels, unsigned *total_coeff);
+int h264sw_cavlc_residual_block(struct vcodec_bitreader *bits, int nc, unsigned start, unsigned end, unsigned max_coeff, int16_t *levels, unsigned *total_coeff);
 
 /*
  * Derives nC for a block of the current macroblock (9.2.1).

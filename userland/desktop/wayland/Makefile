@@ -12,6 +12,7 @@ WAYLAND_MAKEFILE_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 
 include $(WAYLAND_MAKEFILE_DIR)../package.mk
 include $(WAYLAND_MAKEFILE_DIR)backend/zedbsd/sources.mk
+include $(WAYLAND_MAKEFILE_DIR)backend/security-key/sources.mk
 
 KEILAND_SHOT_SOURCE := userland/desktop/wayland/shot-none.c
 
@@ -156,6 +157,26 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
 	userland/desktop/wayland/system-dialog.c \
+	$(KL_BACKEND_SECURITY_KEY_SOURCES) \
+	userland/base/libpasskey/os-zedbsd.c \
+	userland/base/libpasskey/transport-nfc.c \
+	userland/desktop/website/webauthn-rules.c \
+	userland/desktop/website/psl.c \
+	userland/desktop/website/psl-table.c \
+	userland/desktop/wayland/key-client-data.c \
+	userland/desktop/wayland/key-rules.c \
+	userland/desktop/wayland/key-states.c \
+	userland/desktop/wayland/key-text.c \
+	userland/desktop/wayland/key-ask.c \
+	userland/desktop/wayland/key-ask-request.c \
+	userland/desktop/wayland/key-ask-rules.c \
+	userland/desktop/wayland/key-ask-view.c \
+	userland/desktop/wayland/key-ask-secret.c \
+	userland/desktop/wayland/key-ask-layout.c \
+	userland/desktop/wayland/key-ask-picture.c \
+	userland/desktop/wayland/key-ask-draw.c \
+	userland/desktop/wayland/text-wrap.c \
+	userland/desktop/wayland/typed-character.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/power-menu.c \
@@ -198,13 +219,36 @@ KEILAND_FONT_DATA := \
 	/usr/share/fonts/keiland-fallback-mono.ttf=userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf \
 	/usr/share/fonts/keiland-fallback.ttf=userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf \
 	/usr/share/fonts/keiland-fallback-ja.ttf=userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf \
+	/usr/share/fonts/keiland-hebrew.ttf=userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf \
+	/usr/share/fonts/keiland-thai.ttf=userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf \
+	/usr/share/fonts/keiland-hangul.ttf=userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf \
+	/usr/share/fonts/keiland-symbols2.ttf=userland/desktop/fonts/noto-sans-symbols2/NotoSansSymbols2-Regular.ttf \
+	/usr/share/fonts/keiland-symbols.ttf=userland/desktop/fonts/noto-sans-symbols/NotoSansSymbols-Regular.ttf \
+	/usr/share/fonts/keiland-math.ttf=userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf \
+	/usr/share/fonts/keiland-latin.ttf=userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf \
+	/usr/share/fonts/keiland-yi.ttf=userland/desktop/fonts/noto-sans-yi/NotoSansYi-Regular.ttf \
+	/usr/share/fonts/keiland-kannada.ttf=userland/desktop/fonts/noto-sans-kannada/NotoSansKannada-Regular.ttf \
+	/usr/share/fonts/keiland-canadian.ttf=userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf \
+	/usr/share/fonts/keiland-tibetan.ttf=userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf \
 	/usr/share/licenses/keiland-fonts/Mahora-LICENSE.txt=userland/desktop/fonts/mahora/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/JetBrainsMono-OFL.txt=userland/desktop/fonts/jetbrains-mono/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt=userland/desktop/fonts/droid-sans-fallback/LICENSE.txt \
-	/usr/share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt=userland/desktop/fonts/vl-gothic/LICENSE.txt
+	/usr/share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt=userland/desktop/fonts/vl-gothic/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansHebrew-OFL.txt=userland/desktop/fonts/noto-sans-hebrew/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansThai-OFL.txt=userland/desktop/fonts/noto-sans-thai/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/GothicA1-OFL.txt=userland/desktop/fonts/gothic-a1/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansSymbols2-OFL.txt=userland/desktop/fonts/noto-sans-symbols2/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansSymbols-OFL.txt=userland/desktop/fonts/noto-sans-symbols/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansMath-OFL.txt=userland/desktop/fonts/noto-sans-math/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSans-OFL.txt=userland/desktop/fonts/noto-sans/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansYi-OFL.txt=userland/desktop/fonts/noto-sans-yi/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansKannada-OFL.txt=userland/desktop/fonts/noto-sans-kannada/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt=userland/desktop/fonts/noto-sans-canadian-aboriginal/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt=userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt
 
 KEILAND_DATA := $(KEILAND_FONT_DATA) \
 	/usr/libexec/keiland-x11=userland/desktop/wayland/keiland-x11 \
-	/etc/keiland/apps.conf=userland/desktop/wayland/apps.conf
+	/etc/keiland/apps.conf=userland/desktop/wayland/apps.conf \
+	/usr/share/licenses/keiland/Public-Suffix-List-MPL-2.0=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0
 
 $(eval $(call USERLAND_PACKAGE,wayland,wayland - Wayland compositor,x86_64,y,basic,$(KEILAND_SOURCES),y,desktop,desktop/wayland,desktop/libvulkan desktop/libtruetype desktop/libkeiland desktop/sessiond desktop/mediastorage desktop/libmedia desktop/libpng base/libz base/libcrypto desktop/libjpeg desktop/fonts/noto-color-emoji desktop/fonts/hand-hershey,0755,program,$(KEILAND_DATA),,usr/bin))
