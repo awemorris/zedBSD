@@ -83,6 +83,7 @@ struct pthread_tcb {
 	void *argument;
 	struct __pthread_cleanup *cleanup;
 	unsigned detached;
+	unsigned ended;
 	unsigned owns_stack;
 	struct pthread_tcb *next;
 	struct pthread_tcb *detached_next;
@@ -147,7 +148,6 @@ static volatile uint32_t registry_lock;
 static volatile uint32_t detached_lock;
 static volatile uint32_t detached_generation;
 static struct pthread_tcb *detached_head;
-static struct pthread_tcb *detached_tail;
 static unsigned long detached_reaper_tid;
 static unsigned detached_reaper_started;
 static volatile uint32_t __libc_program_threads = 1U;
@@ -211,6 +211,9 @@ static volatile int self_detached;
 
 /* Holds the creator after it has registered the thread, until the thread is freed or time is up. */
 static volatile int creator_waits;
+
+/* Lets a thread end just before the thread that joins others goes to sleep. */
+static volatile int sleep_waits;
 
 /* Makes the kernel refuse the thread that joins others. */
 static volatile int reaper_fails;
@@ -348,6 +351,12 @@ usync_wait_word(
 	uint32_t value,
 	const struct timespec *timeout)
 {
+	if (sleep_waits) {
+		sleep_waits = 0;
+		sem_post(&go_on);
+		wait_ended(1);
+	}
+
 	return (int)syscall(SYS_futex, address, FUTEX_WAIT_PRIVATE, value, timeout, NULL, 0);
 }
 
@@ -809,6 +818,57 @@ wait_freed(
 	check(blocks_freed == count, "the threads that have ended are freed once");
 }
 
+/* Detached threads are freed as they end, whatever a detached one before them does. */
+static void
+case_detached_behind_running(
+	void)
+{
+	unsigned long thread;
+	int error;
+	int i;
+
+	wanted = "running thread main exit0";
+	thread = start(body_wait);
+	error = zed_detach(thread);
+	check(error == 0, "the detachment of a thread that goes on");
+	sleep_for(50L);
+
+	/* The later ones end and go while the first one runs. */
+	for (i = 0; i < 5; i++) {
+		thread = start(body_nothing);
+		error = zed_detach(thread);
+		check(error == 0, "a detachment");
+	}
+	wait_freed(5);
+	note("running");
+
+	/* Then the first one goes as well. */
+	sem_post(&go_on);
+	wait_freed(6);
+	note("main");
+	zed_thread_exit(NULL);
+}
+
+/* A detached thread that ends when the joining thread has just looked at it is freed. */
+static void
+case_end_before_sleep(
+	void)
+{
+	unsigned long thread;
+	int error;
+
+	wanted = "thread main exit0";
+	(void)ensure_detached_reaper();
+	sleep_for(50L);
+	thread = start(body_wait);
+	sleep_waits = 1;
+	error = zed_detach(thread);
+	check(error == 0, "a detachment");
+	wait_freed(1);
+	note("main");
+	zed_thread_exit(NULL);
+}
+
 /* A thread that detaches itself. */
 static void *
 body_detach_self(
@@ -1022,6 +1082,8 @@ main(
 		{ "a detached thread", case_detached },
 		{ "a detached thread joined late", case_late_reaper },
 		{ "a thread that ends while it is detached", case_detach_ending },
+		{ "detached threads behind one that runs", case_detached_behind_running },
+		{ "a thread that ends as the other goes to sleep", case_end_before_sleep },
 		{ "a thread that detaches itself at once", case_self_detach_first },
 		{ "a thread gone before its creation returns", case_self_detach_gone },
 		{ "a thread created detached", case_created_detached },

@@ -388,6 +388,18 @@ itself, for the program and for every shared object:
 - A thread blocks every signal before it leaves the count. A handler that ended
   the thread again would otherwise take it out twice, and `exit(0)` would end
   the process under a thread that still runs.
+- One party at a time owns a thread's control block, stack and thread-local
+  storage. The creator has them until the thread is in the registry, or, when
+  it creates the thread detached, until it queues it. A joinable thread belongs
+  to whoever joins or detaches it. A detached one belongs to the library's
+  joining thread from the moment it is queued, which only the call that made it
+  detached does. A thread never frees or queues itself: its last act in the
+  library is to mark its block as ended, and the joining thread takes only
+  marked blocks, waits for the kernel to end the thread and frees them. So a
+  detached thread that runs for long holds back no other.
+- The creator holds the registry's lock from the system call that starts the
+  thread until the thread is registered. The thread may run at once, and what
+  looks for it, itself included, waits for the lock and finds it.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:

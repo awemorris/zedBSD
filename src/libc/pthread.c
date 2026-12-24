@@ -68,7 +68,14 @@ struct pthread_tcb {
 	 * block from being freed meanwhile.
 	 */
 	char name[THREAD_NAME_MAX];
+	/*
+	 * Who frees the thread: its joiner, or the reaper once detached is set.
+	 * Only the call that sets detached queues the thread, and from then on the
+	 * block is the reaper's.  The thread itself sets ended as the last thing
+	 * it does here, and the reaper takes only threads that have.
+	 */
 	unsigned detached;
+	unsigned ended;
 	unsigned owns_stack;
 	struct pthread_tcb *next;
 	struct pthread_tcb *detached_next;
@@ -110,7 +117,6 @@ static volatile uint32_t environment_lock;
 static volatile uint32_t detached_lock;
 static volatile uint32_t detached_generation;
 static struct pthread_tcb *detached_head;
-static struct pthread_tcb *detached_tail;
 static pthread_t detached_reaper_tid;
 static unsigned detached_reaper_started;
 static volatile uint32_t atfork_lock;
@@ -770,7 +776,20 @@ pthread_exit(
 	/* Gives the thread's cached small heap blocks back before it goes. */
 	__libc_heap_thread_exit();
 
-	/* Ends the thread; pthread_detach() has queued a detached one for the reaper. */
+	/*
+	 * Tells the reaper that a detached thread is about to end.  A detach that
+	 * is not seen here queues the thread after ended is set, and wakes the
+	 * reaper itself.  The block stays until the kernel has ended the thread.
+	 */
+	if (tcb != NULL) {
+		__atomic_store_n(&tcb->ended, 1U, __ATOMIC_SEQ_CST);
+		if (__atomic_load_n(&tcb->detached, __ATOMIC_SEQ_CST) != 0U) {
+			__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
+			usync_wake_word(&detached_generation, 1);
+		}
+	}
+
+	/* Ends the thread. */
 	(void)__syscall6(KERN_SYS_thread_exit, (uintptr_t)value, 0, 0, 0, 0,
 			 0);
 
@@ -899,13 +918,12 @@ pthread_detach(
 		/* Returns the computed result. */
 		return EINVAL;
 	}
-	tcb->detached = 1;
+	__atomic_store_n(&tcb->detached, 1U, __ATOMIC_SEQ_CST);
 	word_unlock(&registry_lock);
 
 	/*
-	 * Only here is the thread queued, whether it still runs or has ended: the
-	 * reaper waits for its end and frees the control block, which nothing may
-	 * touch from here on.
+	 * Queues the thread, whether it still runs or has ended: the reaper frees
+	 * the control block after its end, and nothing may touch it from here on.
 	 */
 	detached_enqueue(tcb);
 
@@ -1023,7 +1041,7 @@ __pthread_fork_child(
 	key_lock = 0;
 	detached_lock = 0;
 	detached_generation = 0;
-	detached_head = detached_tail = NULL;
+	detached_head = NULL;
 	detached_reaper_started = 0;
 	detached_reaper_tid = 0;
 
@@ -3859,14 +3877,8 @@ detached_enqueue(
 	struct pthread_tcb *tcb)
 {
 	word_lock(&detached_lock);
-	tcb->detached_next = NULL;
-
-	/* Handles the detached tail availability. */
-	if (detached_tail != NULL)
-		detached_tail->detached_next = tcb;
-	else
-		detached_head = tcb;
-	detached_tail = tcb;
+	tcb->detached_next = detached_head;
+	detached_head = tcb;
 	__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
 	word_unlock(&detached_lock);
 	usync_wake_word(&detached_generation, 1);
@@ -4245,6 +4257,7 @@ static void *
 detached_reaper(
 	void *argument)
 {
+	struct pthread_tcb **link;
 	struct pthread_tcb *tcb;
 	uint32_t generation;
 
@@ -4256,20 +4269,22 @@ detached_reaper(
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
+		/*
+		 * Takes a thread that has ended, past those that still run.  The
+		 * generation is read first: a thread that ends after it was looked
+		 * at changes it, and the wait below returns at once.
+		 */
 		word_lock(&detached_lock);
-		tcb = detached_head;
 
-		/* Handles the tcb availability. */
-		if (tcb != NULL) {
-			detached_head = tcb->detached_next;
-
-			/* Handles the detached head availability. */
-			if (detached_head == NULL)
-				detached_tail = NULL;
-			tcb->detached_next = NULL;
-		}
 		generation =
 		    __atomic_load_n(&detached_generation, __ATOMIC_ACQUIRE);
+		link = &detached_head;
+		while (*link != NULL && __atomic_load_n(&(*link)->ended, __ATOMIC_SEQ_CST) == 0U)
+			link = &(*link)->detached_next;
+		tcb = *link;
+		if (tcb != NULL)
+			*link = tcb->detached_next;
+
 		word_unlock(&detached_lock);
 
 		/* Handles the tcb availability. */

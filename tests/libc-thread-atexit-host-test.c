@@ -67,6 +67,8 @@ struct pthread_tcb {
 	struct __pthread_cleanup *cleanup;
 	struct cxa_thread_entry *thread_objects;
 	int cancel_state;
+	unsigned detached;
+	unsigned ended;
 };
 
 /*
@@ -77,6 +79,7 @@ static void ensure_main(void);
 static void word_lock(volatile uint32_t *word);
 static void word_unlock(volatile uint32_t *word);
 static void test_heap_thread_exit(void);
+static void usync_wake_word(volatile uint32_t *address, unsigned count);
 static intptr_t test_syscall(int number, uintptr_t value);
 static intptr_t test_cancel(int number, uintptr_t request);
 static void *test_malloc(size_t size);
@@ -120,6 +123,9 @@ static volatile uint32_t cancel_requested;
 
 /* How many threads of the program have not ended, as in the library. */
 static volatile uint32_t __libc_program_threads = 1U;
+
+/* What the thread that joins detached threads waits for; no case detaches one. */
+static volatile uint32_t detached_generation;
 
 #if defined(KERN_DYNAMIC_LIBC)
 static void *test_object_hold(const void *address);
@@ -286,6 +292,16 @@ word_unlock(
 	volatile uint32_t *word)
 {
 	*word = 0U;
+}
+
+/* Wakes nobody. */
+static void
+usync_wake_word(
+	volatile uint32_t *address,
+	unsigned count)
+{
+	(void)address;
+	(void)count;
 }
 
 /* Gives back nothing. */

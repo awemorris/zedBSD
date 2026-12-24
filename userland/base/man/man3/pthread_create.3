@@ -41,11 +41,7 @@ and the guard area at its low end is made inaccessible.
 A stack supplied by the caller is used as it is and is never freed by the library.
 The new thread inherits the signal mask of its creator.
 .PP
-If the attributes request a detached thread,
-.B pthread_create
-calls
-.B pthread_detach
-on the new thread after creating it.
+If the attributes request a detached thread, the thread is detached from its start.
 .PP
 .B pthread_exit
 terminates the calling thread.
@@ -104,6 +100,7 @@ as detached: its resources are released automatically when it terminates,
 and it can no longer be joined.
 Detaching a thread that has already terminated succeeds; its resources are
 then released later by the library.
+Detached threads that still run do not hold back the release of others.
 .PP
 .B pthread_self
 returns the identifier of the calling thread.
@@ -185,7 +182,7 @@ POSIX.1-2008.
 A thread identifier is an integer type.
 The initial thread cannot be detached.
 .PP
-A thread that is created detached is so from its start: to join it or to detach it again, even from the thread itself, fails with
+A thread that is created detached cannot detach itself again: that fails with
 .BR EINVAL .
 Any other thread may detach itself with
 .B pthread_detach(pthread_self())
