@@ -104,9 +104,11 @@ static void resolver_close(struct resolver *resolver);
 static struct resolve_set *set_take(struct resolver *resolver);
 static void set_give(struct resolver *resolver, struct resolve_set *set);
 static void chain_give(struct resolver *resolver, struct resolve_set *chain);
-static int ends_within(struct zed_rx_context *context, struct zed_rx_bits *seed, const struct zed_rx_node *node, size_t start, size_t high, struct zed_rx_bits *ends, size_t *reached);
+static int ends_within(struct zed_rx_context *context, struct zed_rx_bits *seed, const struct zed_rx_node *node, size_t start, size_t high, struct zed_rx_bits *ends, size_t *reached, const struct resolve_target *allowed, size_t from);
+static int holds_allowed_end(const struct zed_rx_bits *ends, const struct resolve_target *allowed, size_t from, size_t limit);
+static int takes_shortest(const struct zed_rx_node *node);
 static int starts_within(struct resolver *resolver, const struct zed_rx_node *node, const struct resolve_target *target, size_t low, struct zed_rx_bits *starts);
-static void choose_ends(struct resolver *resolver, struct resolve_set *ends, size_t reached, const struct resolve_target *follow, size_t start, size_t from, struct resolve_choice *choice);
+static void choose_ends(struct resolver *resolver, struct resolve_set *ends, size_t reached, const struct resolve_target *follow, size_t start, size_t from, int shortest, struct resolve_choice *choice);
 static int child_choose(struct resolver *resolver, const struct zed_rx_node *child, size_t start, size_t from, const struct resolve_target *follow, struct resolve_choice *choice);
 static int target_has(const struct resolve_target *target, size_t position);
 static void target_point(struct resolver *resolver, struct resolve_target *target, size_t position);
@@ -226,7 +228,7 @@ __zed_rx_ends(struct zed_rx_context *context, const struct zed_rx_node *node,
 		return status;
 
 	/* Runs the node's forward program from the one position. */
-	status = ends_within(context, &seed, node, start, high, ends, reached);
+	status = ends_within(context, &seed, node, start, high, ends, reached, NULL, start);
 
 	/* Frees the set the sweep started from. */
 	__zed_rx_bits_free(&seed);
@@ -407,8 +409,10 @@ chain_give(struct resolver *resolver, struct resolve_set *chain)
 
 /*
  * Stores in ends the positions start .. high where the node can end when it
- * begins at start; ends is defined only over start .. *reached, and the node
- * cannot end above *reached.
+ * begins at start; ends is defined only over start .. *reached.  With allowed
+ * NULL the node cannot end above *reached; otherwise the run may stop once
+ * ends holds an end at from or above that allowed has, which is then the
+ * lowest such end.
  *
  * The sweep is first given a short range, and a much longer one when it came to
  * the end of the range, so that the work follows how far the node can reach and
@@ -418,10 +422,12 @@ chain_give(struct resolver *resolver, struct resolve_set *chain)
 static int
 ends_within(struct zed_rx_context *context, struct zed_rx_bits *seed,
 		const struct zed_rx_node *node, size_t start, size_t high,
-		struct zed_rx_bits *ends, size_t *reached)
+		struct zed_rx_bits *ends, size_t *reached,
+		const struct resolve_target *allowed, size_t from)
 {
 	size_t length;
 	size_t limit;
+	int found;
 	int status;
 
 	/* The sweep starts its one thread at start. */
@@ -444,6 +450,13 @@ ends_within(struct zed_rx_context *context, struct zed_rx_bits *seed,
 		if (*reached < limit || limit == high)
 			break;
 
+		/* The ends inside the range are all of them there, so an allowed one found is the lowest. */
+		if (allowed != NULL) {
+			found = holds_allowed_end(ends, allowed, from, limit);
+			if (found != 0)
+				break;
+		}
+
 		/* The next range is longer, and never longer than all that is left. */
 		if (length > (high - start) / ENDS_LENGTH_GROWTH) {
 			length = high - start;
@@ -461,6 +474,53 @@ ends_within(struct zed_rx_context *context, struct zed_rx_bits *seed,
 
 	/* Succeeded: the ends are set up to *reached. */
 	return REG_OK;
+}
+
+/* Tells whether ends holds, among the positions from .. limit, one that allowed has. */
+static int
+holds_allowed_end(const struct zed_rx_bits *ends,
+		const struct resolve_target *allowed, size_t from, size_t limit)
+{
+	size_t high;
+	size_t position;
+	int found;
+
+	/* A single allowed position is in the range or not. */
+	if (allowed->set == NULL) {
+		if (allowed->value < from || allowed->value > limit)
+			return 0;
+		found = __zed_rx_bits_test(ends, allowed->value);
+		return found;
+	}
+
+	/* No member of the allowed set is above value. */
+	high = limit;
+	if (allowed->value < high)
+		high = allowed->value;
+	if (from > high)
+		return 0;
+
+	/* Looks for a position both sets have. */
+	found = __zed_rx_bits_lowest_both(ends, allowed->set, from, high, &position);
+
+	/* Succeeded: says whether there is one. */
+	return found;
+}
+
+/*
+ * Tells whether the rules take, for a node, the lowest of the ends that are
+ * allowed: a minimal repetition does, and so does a node whose only choices
+ * are minimal repetitions of one character.
+ */
+static int
+takes_shortest(const struct zed_rx_node *node)
+{
+	/* The two marks mean the same to the choice of an end. */
+	if ((node->flags & (ZED_RX_NODE_MINIMAL | ZED_RX_NODE_LINEAR)) != 0)
+		return 1;
+
+	/* Any other node takes the longest, or leaves the choice to its parts. */
+	return 0;
 }
 
 /*
@@ -507,13 +567,13 @@ starts_within(struct resolver *resolver, const struct zed_rx_node *node,
 
 /*
  * Keeps of the ends of a child, defined over start .. reached, those from
- * position from on that follow allows.  Takes the set over: choice->target
- * holds it, or it is given back.
+ * position from on that follow allows, or with shortest only the lowest of
+ * them.  Takes the set over: choice->target holds it, or it is given back.
  */
 static void
 choose_ends(struct resolver *resolver, struct resolve_set *ends, size_t reached,
 		const struct resolve_target *follow, size_t start, size_t from,
-		struct resolve_choice *choice)
+		int shortest, struct resolve_choice *choice)
 {
 	size_t high;
 	size_t top;
@@ -526,7 +586,7 @@ choose_ends(struct resolver *resolver, struct resolve_set *ends, size_t reached,
 	if (follow->value < high)
 		high = follow->value;
 
-	/* Finds the highest and the lowest end that follow allows. */
+	/* Finds the highest and the lowest end that follow allows; with shortest the lowest is the only one. */
 	found = 0;
 	top = 0;
 	bottom = 0;
@@ -535,6 +595,9 @@ choose_ends(struct resolver *resolver, struct resolve_set *ends, size_t reached,
 			found = __zed_rx_bits_test(&ends->bits, follow->value);
 		top = follow->value;
 		bottom = follow->value;
+	} else if (from <= high && shortest != 0) {
+		found = __zed_rx_bits_lowest_both(&ends->bits, follow->set, from, high, &bottom);
+		top = bottom;
 	} else if (from <= high) {
 		found = __zed_rx_bits_highest_both(&ends->bits, follow->set, from, high, &top);
 		if (found != 0)
@@ -579,8 +642,16 @@ child_choose(struct resolver *resolver, const struct zed_rx_node *child,
 		struct resolve_choice *choice)
 {
 	struct resolve_set *ends;
+	const struct resolve_target *allowed;
 	size_t reached;
+	int shortest;
 	int status;
+
+	/* A child that takes its lowest end need not be run past the first one follow allows. */
+	shortest = takes_shortest(child);
+	allowed = NULL;
+	if (shortest != 0)
+		allowed = follow;
 
 	/* Takes a set for the ends of the child. */
 	ends = set_take(resolver);
@@ -588,7 +659,7 @@ child_choose(struct resolver *resolver, const struct zed_rx_node *child,
 		return REG_ESPACE;
 
 	/* Runs the child forward from start as far as follow reaches. */
-	status = ends_within(resolver->context, &resolver->seed, child, start, follow->value, &ends->bits, &reached);
+	status = ends_within(resolver->context, &resolver->seed, child, start, follow->value, &ends->bits, &reached, allowed, from);
 	if (status != REG_OK) {
 		set_give(resolver, ends);
 		return status;
@@ -598,7 +669,7 @@ child_choose(struct resolver *resolver, const struct zed_rx_node *child,
 	choice->empty = __zed_rx_bits_test(&ends->bits, start);
 
 	/* Keeps the ends follow allows. */
-	choose_ends(resolver, ends, reached, follow, start, from, choice);
+	choose_ends(resolver, ends, reached, follow, start, from, shortest, choice);
 
 	/* Succeeded: choice says what the child may take. */
 	return REG_OK;
@@ -678,7 +749,10 @@ node_is_split(const struct zed_rx_node *node)
  * Chooses the end of the whole node first where the rules call for it: the
  * shortest end for a minimal repetition, the longest for a part with no
  * minimal repetition in it.  A part with a minimal repetition inside keeps the
- * set, and its parts choose.
+ * set, and its parts choose, unless its only choices are minimal repetitions
+ * of one character.  Such a node takes characters one item after another, and
+ * the path that leaves each repetition as soon as it may is never behind any
+ * other at the same place, so it ends at the lowest allowed end.
  *
  * Procedure referenced: POSIX.1-2024 XBD 9.1 (the longest of the leftmost
  * matches) and 9.4.6 (a repetition modified by '?' takes the shortest).
@@ -688,10 +762,11 @@ settle_target(struct resolver *resolver, struct resolve_step *step)
 {
 	const struct zed_rx_node *node;
 	struct resolve_set *ends;
+	const struct resolve_target *allowed;
 	size_t reached;
 	size_t high;
 	size_t chosen;
-	int minimal;
+	int shortest;
 	int found;
 	int status;
 
@@ -702,11 +777,14 @@ settle_target(struct resolver *resolver, struct resolve_step *step)
 		return REG_OK;
 
 	/* A part with a minimal repetition inside, but not one itself, leaves the choice to its parts. */
-	minimal = 0;
-	if ((node->flags & ZED_RX_NODE_MINIMAL) != 0)
-		minimal = 1;
-	if (minimal == 0 && (node->flags & ZED_RX_NODE_HAS_MINIMAL) != 0)
+	shortest = takes_shortest(node);
+	if (shortest == 0 && (node->flags & ZED_RX_NODE_HAS_MINIMAL) != 0)
 		return REG_OK;
+
+	/* The lowest end allowed ends the run for a node that takes it. */
+	allowed = NULL;
+	if (shortest != 0)
+		allowed = &step->target;
 
 	/* Takes a set for the ends of the node. */
 	ends = set_take(resolver);
@@ -714,7 +792,7 @@ settle_target(struct resolver *resolver, struct resolve_step *step)
 		return REG_ESPACE;
 
 	/* Runs the node forward from its start as far as the target reaches. */
-	status = ends_within(resolver->context, &resolver->seed, node, step->start, step->target.value, &ends->bits, &reached);
+	status = ends_within(resolver->context, &resolver->seed, node, step->start, step->target.value, &ends->bits, &reached, allowed, step->start);
 	if (status != REG_OK) {
 		set_give(resolver, ends);
 		return status;
@@ -724,7 +802,7 @@ settle_target(struct resolver *resolver, struct resolve_step *step)
 	high = reached;
 	if (step->target.value < high)
 		high = step->target.value;
-	if (minimal != 0) {
+	if (shortest != 0) {
 		found = __zed_rx_bits_lowest_both(&ends->bits, step->target.set, step->start, high, &chosen);
 	} else {
 		found = __zed_rx_bits_highest_both(&ends->bits, step->target.set, step->start, high, &chosen);
