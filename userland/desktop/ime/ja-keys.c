@@ -15,9 +15,10 @@
  * candidates and the segments, Shift with the arrows makes the segment in
  * focus longer or shorter, Enter commits, Escape goes back to the kana,
  * and F6 to F10 give the forms, the first two also Ctrl+U (hiragana) and
- * Ctrl+I (katakana) while something is composed.  A letter typed with shift starts a word
- * in letters.  This file binds keys to the operations of ja-engine.c and
- * nothing else, so that another way of converting replaces it alone.
+ * Ctrl+I (katakana) while something is composed.  A letter typed with
+ * shift starts a word in letters.  This file binds keys to the operations
+ * of ja-engine.c and nothing else, so that another way of converting
+ * replaces it alone.
  */
 
 #include "ja.h"
