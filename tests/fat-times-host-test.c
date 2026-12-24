@@ -163,7 +163,8 @@ must(const char *what, int error)
 void clock_realtime(time_t *seconds, long *nanoseconds) { *seconds = now; *nanoseconds = 0; }
 int disk_media_status(const struct disk *disk) { (void)disk; return 0; }
 int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
-int disk_sync(struct disk *disk) { (void)disk; return flush_error; }
+int disk_sync_counted(struct disk *disk, struct disk_tries *tries) { (void)disk; (void)tries; return flush_error; }
+uint64_t clock_ticks(void) { static uint64_t ticks; return ++ticks; }
 void kern_logf(const char *format, ...) { (void)format; log_lines++; }
 void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
 void *kern_malloc(size_t size) { return malloc(size); }

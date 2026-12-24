@@ -225,6 +225,17 @@ struct fat_mount_state {
 	uint32_t lost_count;
 	uint32_t lost_synced;
 	uint8_t sync_lost;
+
+	/*
+	 * What the buffer cache could not put on the disk for this volume.
+	 * content_error is the errno of a file's bytes that failed to be
+	 * written; the next sync that otherwise succeeds tells it and clears
+	 * it (0 when there is nothing to tell).  used_up is the errno of the
+	 * volume's own sectors, or of the flush, once they failed their last
+	 * try (0 when none has).  The mount lock protects both.
+	 */
+	int content_error;
+	int used_up;
 };
 
 /*
@@ -470,13 +481,15 @@ static uint32_t fat_engine_get32(const uint8_t *bytes);
 static int fat_sector_read(struct fat_mount_state *state, uint32_t lba,
 	void *buffer);
 static int fat_sector_write(struct fat_mount_state *state, uint32_t lba,
-	const void *buffer);
+	const void *buffer, uint64_t owner);
 static int fat_engine_flush(struct fat_mount_state *filesystem);
-static int fat_sectors_write(struct fat_mount_state *state, uint32_t lba, uint32_t count, const void *buffer);
+static int fat_engine_flush_as(struct fat_mount_state *filesystem, uint64_t owner);
+static int fat_disk_sync(struct fat_mount_state *state);
+static int fat_sectors_write(struct fat_mount_state *state, uint32_t lba, uint32_t count, const void *buffer, uint64_t owner);
 static int fat_engine_forget_range(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count);
 static int fat_engine_write_run(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count, const uint8_t *input);
-static int fat_engine_zero_run(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count);
-static int fat_raw_zero_clusters(struct fat_mount_state *filesystem, uint32_t first, uint32_t count);
+static int fat_engine_zero_run(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count, uint64_t owner);
+static int fat_raw_zero_clusters(struct fat_mount_state *filesystem, uint32_t first, uint32_t count, uint64_t owner);
 static int fat_raw_write_next_cluster(struct fat_file_state *file, uint32_t cluster, uint32_t remaining, struct fat_chain_cursor *cursor, uint32_t *next_cluster);
 static int fat_raw_write_sectors(struct fat_file_state *file, uint32_t *cluster, uint32_t sector_index, const uint8_t *input, int zero, uint32_t length, struct fat_chain_cursor *cursor, uint32_t *written);
 static void fat_engine_invalidate(struct fat_mount_state *filesystem);
@@ -1271,12 +1284,17 @@ fat_sector_read(
 	return error;
 }
 
-/* Writes one 512-byte sector of the volume, in mount order. */
+/*
+ * Writes one 512-byte sector of the volume, in mount order.  The owner says
+ * what the bytes are to the buffer cache: IO_CONTENT_UNKNOWN for a file's
+ * content, 0 for the volume's own sectors.
+ */
 static int
 fat_sector_write(
 	struct fat_mount_state *state,
 	uint32_t lba,
-	const void *buffer)
+	const void *buffer,
+	uint64_t owner)
 {
 	struct io_context context;
 	int written;
@@ -1296,6 +1314,9 @@ fat_sector_write(
 	if (error != 0)
 		return error;
 
+	/* Tells the buffer cache whose bytes these are. */
+	context.content_owner = owner;
+
 	/* Writes the sector out through that context, into its block. */
 	written = disk_sector_transfer(state->disk, lba, 1, (void *)buffer, 1,
 				       0, &context);
@@ -1305,15 +1326,17 @@ fat_sector_write(
 }
 
 /*
- * Writes a run of whole 512-byte sectors of the volume in one request, in
- * mount order (BUG-269: a run, not a request per sector).
+ * Writes a run of whole 512-byte sectors of the volume in one request rather
+ * than one for each sector, in mount order.  The owner says what the bytes
+ * are, as for one sector.
  */
 static int
 fat_sectors_write(
 	struct fat_mount_state *state,
 	uint32_t lba,
 	uint32_t count,
-	const void *buffer)
+	const void *buffer,
+	uint64_t owner)
 {
 	struct io_context context;
 	int written;
@@ -1340,6 +1363,9 @@ fat_sectors_write(
 	if (error != 0)
 		return error;
 
+	/* Tells the buffer cache whose bytes these are. */
+	context.content_owner = owner;
+
 	/* Writes the run out through that context, in whole blocks where it can. */
 	written = disk_sector_transfer(state->disk, lba, count, (void *)buffer,
 				       1, 0, &context);
@@ -1351,13 +1377,33 @@ fat_sectors_write(
 }
 
 /*
- * Writes the one cached sector back when it has been changed.  A volume that
- * takes no more writes drops the change instead and counts it as lost, so that
- * other sectors can still be read.
+ * Writes the one cached sector back when it has been changed, as one of the
+ * volume's own sectors.
  */
 static int
 fat_engine_flush(
 	struct fat_mount_state *filesystem)
+{
+	int error;
+
+	/* Writes it back with no file named. */
+	error = fat_engine_flush_as(filesystem, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cached sector owes the volume nothing. */
+	return 0;
+}
+
+/*
+ * Writes the one cached sector back when it has been changed, as bytes of the
+ * kind the owner says.  A volume that takes no more writes drops the change
+ * instead and counts it as lost, so that other sectors can still be read.
+ */
+static int
+fat_engine_flush_as(
+	struct fat_mount_state *filesystem,
+	uint64_t owner)
 {
 	int result;
 
@@ -1380,7 +1426,7 @@ fat_engine_flush(
 
 	/* Writes the one cached sector back where it came from. */
 	result = fat_sector_write(filesystem, filesystem->sector_cache_lba,
-				  filesystem->sector_cache);
+				  filesystem->sector_cache, owner);
 	if (result == 0) {
 		filesystem->sector_cache_dirty = 0;
 
@@ -1410,6 +1456,60 @@ fat_engine_invalidate(
 	filesystem->sector_cache_dirty = 0;
 	kern_memset(filesystem->clean_sectors, 0, sizeof(filesystem->clean_sectors));
 	fat_chain_invalidate(filesystem);
+}
+
+/*
+ * Writes the volume's dirty lines out and flushes its disk, before and after a
+ * change that the order of the writes protects.
+ *
+ * A file's bytes that cannot be written do not fail this, so that they do not
+ * stop every change of the volume: the errno is kept in the mount's state for
+ * the next sync to tell, and the sectors the cache gave up are logged.  A pass
+ * that ran out of time with lines left unwritten is not a disk that holds
+ * them, and fails with EIO.  The caller holds the mount's lock.
+ */
+static int
+fat_disk_sync(
+	struct fat_mount_state *state)
+{
+	struct disk_tries tries;
+	unsigned index;
+	int error;
+
+	/* Begins the record of what this sync learns. */
+	kern_memset(&tries, 0, sizeof(tries));
+	tries.started = clock_ticks();
+
+	/* Writes the dirty lines and flushes the disk. */
+	error = disk_sync_counted(state->disk, &tries);
+
+	/* Names each place the cache gave up writing. */
+	for (index = 0; index < tries.lost_count; index++) {
+		kern_logf("fat: %s: %u sectors at block %llu of the device given up, as they could not be written (error %d)\n",
+			  state->disk->d_name,
+			  tries.lost[index].count,
+			  (unsigned long long)tries.lost[index].block,
+			  tries.lost[index].error);
+	}
+
+	/* Keeps the first failure of a file's bytes for the next sync to tell. */
+	if (state->content_error == 0)
+		state->content_error = tries.content_error;
+
+	/* Keeps the failure of the volume's own sectors that had their last try. */
+	if (tries.used_up != 0)
+		state->used_up = tries.used_up;
+
+	/* Reports why the lines or the flush failed. */
+	if (error != 0)
+		return error;
+
+	/* A pass cut short has not put everything on the disk. */
+	if (tries.unfinished)
+		return EIO;
+
+	/* Succeeded: all but the content already noted is on the disk. */
+	return 0;
 }
 
 /*
@@ -1481,7 +1581,7 @@ fat_engine_write_run(
 		io_epoch_begin(&filesystem->owner->m_write_epoch);
 
 	/* Writes the caller's bytes over the run. */
-	error = fat_sectors_write(filesystem, lba, count, input);
+	error = fat_sectors_write(filesystem, lba, count, input, IO_CONTENT_UNKNOWN);
 
 	/* The epoch closes whatever the write reported. */
 	if (filesystem->owner != NULL)
@@ -1509,7 +1609,8 @@ static int
 fat_engine_zero_run(
 	struct fat_mount_state *filesystem,
 	uint32_t lba,
-	uint32_t count)
+	uint32_t count,
+	uint64_t owner)
 {
 	struct disk *leaf;
 	uint64_t mapped;
@@ -1554,7 +1655,7 @@ fat_engine_zero_run(
 
 		/* Writes one block of zeroes. */
 		error = fat_sectors_write(filesystem, lba + done, chunk,
-					  fat_zero_block);
+					  fat_zero_block, owner);
 		if (error != 0)
 			break;
 	}
@@ -3595,7 +3696,7 @@ fat_raw_set_cluster_immediate(
 	/* Puts the volume on disk in the state the capture just recorded. */
 	error = fat_engine_flush(filesystem);
 	if (error == 0)
-		error = disk_sync(filesystem->disk);
+		error = fat_disk_sync(filesystem);
 	if (error != 0)
 		return error;
 
@@ -3616,7 +3717,7 @@ fat_raw_set_cluster_immediate(
 
 	/* Makes the change durable before reporting that it happened. */
 	if (error == 0)
-		error = disk_sync(filesystem->disk);
+		error = fat_disk_sync(filesystem);
 
 	/* Succeeded: every copy carries the new value. */
 	if (error == 0) {
@@ -3644,7 +3745,7 @@ fat_raw_set_cluster_immediate(
 	}
 
 	/* The restored values are only back once they reach the disk. */
-	restore = disk_sync(filesystem->disk);
+	restore = fat_disk_sync(filesystem);
 	if (rollback == 0)
 		rollback = restore;
 
@@ -3735,7 +3836,7 @@ fat_sector_images_commit(
 	 * Make initialization or directory detachment durable before changing
 	 * reachability.
 	 */
-	error = disk_sync(filesystem->disk);
+	error = fat_disk_sync(filesystem);
 	if (error != 0) {
 		return error;
 	}
@@ -3754,7 +3855,7 @@ fat_sector_images_commit(
 
 		/* Writes one mirror of the table out. */
 		error = fat_sector_write(filesystem, slots[n].lba,
-					 slots[n].new_bytes);
+					 slots[n].new_bytes, 0);
 		if (error != 0)
 			break;
 	}
@@ -3766,17 +3867,17 @@ fat_sector_images_commit(
 	if (error == 0 && publish_lba != UINT32_MAX) {
 		/* Every mirror is made durable before publishing. */
 		if (used > 1)
-			error = disk_sync(filesystem->disk);
+			error = fat_disk_sync(filesystem);
 		if (error == 0) {
 			error = fat_sector_write(
 				filesystem, publish_lba,
-				fat_batch_bytes(slots, used, publish_lba));
+				fat_batch_bytes(slots, used, publish_lba), 0);
 		}
 	}
 
 	/* And the publishing write has to be durable in its turn. */
 	if (error == 0)
-		error = disk_sync(filesystem->disk);
+		error = fat_disk_sync(filesystem);
 
 	/*
 	 * Restore all captured sectors, including writes that may have
@@ -3790,13 +3891,13 @@ fat_sector_images_commit(
 		for (n = 0; n < used; n++) {
 			/* Writes the bytes it held before the batch. */
 			restored = fat_sector_write(filesystem, slots[n].lba,
-						    slots[n].old_bytes);
+						    slots[n].old_bytes, 0);
 			if (rollback == 0 && restored != 0)
 				rollback = restored;
 		}
 
 		/* The restored sectors have to reach the volume as well. */
-		restored = disk_sync(filesystem->disk);
+		restored = fat_disk_sync(filesystem);
 		if (rollback == 0)
 			rollback = restored;
 
@@ -5071,7 +5172,7 @@ fat_raw_zero_cluster(
 	int result;
 
 	/* The cluster is a run of one, cleared in a few writes (BUG-269). */
-	result = fat_raw_zero_clusters(filesystem, cluster, 1U);
+	result = fat_raw_zero_clusters(filesystem, cluster, 1U, 0);
 	if (result != 0)
 		return result;
 
@@ -5087,7 +5188,8 @@ static int
 fat_raw_zero_clusters(
 	struct fat_mount_state *filesystem,
 	uint32_t first,
-	uint32_t count)
+	uint32_t count,
+	uint64_t owner)
 {
 	uint32_t first_lba;
 	uint32_t last_lba;
@@ -5120,7 +5222,7 @@ fat_raw_zero_clusters(
 		return EIO;
 
 	/* Writes the zeroes over the whole run. */
-	result = fat_engine_zero_run(filesystem, first_lba, sectors);
+	result = fat_engine_zero_run(filesystem, first_lba, sectors, owner);
 	if (result != 0)
 		return result;
 
@@ -5294,7 +5396,7 @@ fat_raw_allocate_run(
 
 		/* Clears the run. */
 		error = fat_raw_zero_clusters(filesystem, clusters[n],
-					      run_end - n);
+					      run_end - n, IO_CONTENT_UNKNOWN);
 		if (error != 0)
 			return error;
 	}
@@ -6274,12 +6376,22 @@ fat_raw_write_bytes(
 		else
 			copy_bytes(sector + within, input, chunk);
 
-		/* The change reaches the volume once the sector is written. */
+		/* The sector in the cache now differs from the volume's. */
 		result = fat_engine_mark_sector_dirty(file->mount);
-		if (result == 0)
-			result = fat_engine_flush(file->mount);
 		if (result != 0)
 			return result;
+
+		/*
+		 * The change reaches the volume once the sector is written.  Its
+		 * bytes are a file's, so a failure is the file's and not the
+		 * volume's; the changed sector is then dropped, so that it does
+		 * not stand in the way of every other sector.
+		 */
+		result = fat_engine_flush_as(file->mount, IO_CONTENT_UNKNOWN);
+		if (result != 0) {
+			fat_engine_invalidate(file->mount);
+			return result;
+		}
 
 		/* A zeroing pass has no input of its own to advance. */
 		if (!zero)
@@ -6461,7 +6573,7 @@ fat_raw_write_sectors(
 
 	/* Writes the run: zeroes for a gap, or the caller's bytes. */
 	if (zero) {
-		result = fat_engine_zero_run(fat, first_lba, sectors);
+		result = fat_engine_zero_run(fat, first_lba, sectors, IO_CONTENT_UNKNOWN);
 	} else {
 		result = fat_engine_write_run(fat, first_lba, sectors, input);
 	}
@@ -7784,7 +7896,7 @@ fat_raw_mkdir(
 					      cluster,
 					      parent.first_cluster);
 	if (result == 0)
-		result = disk_sync(filesystem->disk);
+		result = fat_disk_sync(filesystem);
 
 	/* Publishes the name in the parent, marked as a directory. */
 	if (result == 0) {
@@ -11210,9 +11322,12 @@ fat_fsync(
 		error = fat_raw_flush_file(state);
 	}
 
-	/* What was written is made durable. */
+	/*
+	 * What was written is made durable.  A file's bytes that could not be
+	 * written were told to their writer, so this does not tell them again.
+	 */
 	if (error == 0)
-		error = disk_sync(file->f_inode->i_mount->m_disk);
+		error = fat_disk_sync(mount_state);
 
 	mutex_unlock(&mount_state->lock);
 
@@ -12767,7 +12882,7 @@ fat_sync_mount(
 	if (error == 0)
 		error = fat_engine_flush(state);
 	if (error == 0)
-		error = disk_sync(mountp->m_disk);
+		error = fat_disk_sync(state);
 
 	/* A disk that refuses writes stops the volume, as a failed rollback does. */
 	if (error == EROFS && !state->read_only) {
@@ -12793,6 +12908,12 @@ fat_sync_mount(
 	/* A sync that otherwise succeeded tells of a loss once. */
 	if (error == 0)
 		error = fat_report_loss(state, &state->lost_synced);
+
+	/* And of a file's bytes that could not be written, once. */
+	if (error == 0) {
+		error = state->content_error;
+		state->content_error = 0;
+	}
 
 	mutex_unlock(&state->lock);
 

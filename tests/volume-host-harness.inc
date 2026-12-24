@@ -84,6 +84,11 @@ ssize_t read(int, void *, size_t);
 		}							\
 	} while (0)
 
+/* The file system of the volume; a test of another one names it before it includes this file. */
+#ifndef VOLUME_FILESYSTEM
+#define VOLUME_FILESYSTEM	ufs_filesystem_type
+#endif
+
 /* The unit an image is counted in. */
 #define TEST_SECTOR	512U
 
@@ -287,7 +292,7 @@ setup(
 	namecache_reset();
 	mount_reset();
 	CHECK(filesystem_register(&root_type) == 0);
-	CHECK(filesystem_register(&ufs_filesystem_type) == 0);
+	CHECK(filesystem_register(&VOLUME_FILESYSTEM) == 0);
 	refcount_init(&root_inode.i_refs, 1);
 	root_inode.i_type = INODE_DIR;
 	root_inode.i_ino = 2;
