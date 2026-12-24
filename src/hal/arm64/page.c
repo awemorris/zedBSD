@@ -328,6 +328,8 @@ alloc_low_down(
 	/* Rounds the request as alloc_ram() does. */
 	need = (uint32_t)((size + ARM64_PAGE_SIZE - 1) / ARM64_PAGE_SIZE);
 	align_pages = (uint32_t)(alignment / ARM64_PAGE_SIZE);
+	if (need == 0)
+		return HAL_ERR_NOMEM;
 
 	/* Drops the remembered end to the highest free page, whatever the request's length. */
 	low_free_end = free_end(low_free_end);
