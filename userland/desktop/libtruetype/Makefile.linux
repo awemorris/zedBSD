@@ -8,3 +8,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))sources.mk
 KEILAND_LINUX_TRUETYPE_SOURCES := $(LIBTRUETYPE_SOURCES)
 
 $(eval $(call KEILAND_LINUX_LIBRARY,truetype,libtruetype.so,$(KEILAND_LINUX_TRUETYPE_SOURCES),,-lm,userland/desktop/libtruetype/exports.map))
+
+# The license and the notice of the FreeType Project, whose steps the bold outlines follow.
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/libtruetype/FTL.TXT,userland/desktop/libtruetype/FTL.TXT))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/libtruetype/NOTICE,userland/desktop/libtruetype/FreeType-NOTICE))

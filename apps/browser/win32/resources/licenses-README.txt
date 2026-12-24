@@ -81,3 +81,8 @@ libwebp-COPYING.txt, libwebp-PATENTS.txt
     The WebP decoder (libwebp of this project) takes values and decoding
     steps from Google's libwebp 1.5.0: the BSD 3-Clause License, and the
     patent grant that goes with that library.
+
+FreeType-FTL.txt, FreeType-NOTICE.txt
+    The bold outlines of the text reader (libtruetype of this project)
+    follow FreeType 2.13.3: the FreeType Project License, and the notice it
+    asks for.

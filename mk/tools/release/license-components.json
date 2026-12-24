@@ -120,6 +120,54 @@
    "note": "The inverse DCT, the refinement of progressive AC coefficients, the fancy upsampling, the colour tables and the messages follow libjpeg-turbo 3.1.0. NOTICE holds the statement the IJG license asks for in the documentation of a binary."
   },
   {
+   "id": "libtruetype-freetype",
+   "name": "Bold outline steps of libtruetype (from FreeType)",
+   "when": "program:libtruetype",
+   "license": "FTL",
+   "upstream": "FreeType",
+   "version": "2.13.3",
+   "notices": [
+    "/usr/share/licenses/libtruetype/FTL.TXT",
+    "/usr/share/licenses/libtruetype/NOTICE"
+   ],
+   "paths": [
+    "userland/desktop/libtruetype/outline.c"
+   ],
+   "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
+  },
+  {
+   "id": "libtruetype-freetype-pdf",
+   "name": "Bold outline steps of libtruetype in the PDF helper (from FreeType)",
+   "when": "program:keiland-pdf",
+   "license": "FTL",
+   "upstream": "FreeType",
+   "version": "2.13.3",
+   "notices": [
+    "/usr/share/licenses/libtruetype/FTL.TXT",
+    "/usr/share/licenses/libtruetype/NOTICE"
+   ],
+   "paths": [
+    "userland/desktop/libtruetype/outline.c"
+   ],
+   "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
+  },
+  {
+   "id": "libtruetype-freetype-preview",
+   "name": "Bold outline steps of libtruetype in the preview maker (from FreeType)",
+   "when": "program:keiland-preview",
+   "license": "FTL",
+   "upstream": "FreeType",
+   "version": "2.13.3",
+   "notices": [
+    "/usr/share/licenses/libtruetype/FTL.TXT",
+    "/usr/share/licenses/libtruetype/NOTICE"
+   ],
+   "paths": [
+    "userland/desktop/libtruetype/outline.c"
+   ],
+   "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
+  },
+  {
    "id": "libwebp-values",
    "name": "WebP decoding values and steps (from libwebp)",
    "when": "program:libwebp",
@@ -217,6 +265,36 @@
     "userland/desktop/ime/skk-dict/"
    ],
    "note": "Under the project's license file; no entry is copied from SKK-JISYO.L."
+  },
+  {
+   "id": "ssh-bcrypt",
+   "name": "bcrypt_pbkdf steps in the SSH programs (from OpenBSD)",
+   "when": "program:ssh",
+   "license": "ISC",
+   "upstream": "OpenBSD, by way of openssh-portable",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
+   ],
+   "paths": [
+    "userland/base/ssh/ssh-bcrypt.c"
+   ],
+   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
+  },
+  {
+   "id": "terminal-bcrypt",
+   "name": "bcrypt_pbkdf steps in the terminal (from OpenBSD)",
+   "when": "program:terminal",
+   "license": "ISC",
+   "upstream": "OpenBSD, by way of openssh-portable",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
+   ],
+   "paths": [
+    "userland/base/ssh/ssh-bcrypt.c"
+   ],
+   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
   },
   {
    "id": "ca-certificates",

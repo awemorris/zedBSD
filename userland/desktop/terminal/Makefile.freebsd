@@ -45,4 +45,10 @@ KEILAND_FREEBSD_TERMINAL_SOURCES := \
 	$(LIBCRYPTO_SOURCES) \
 	$(LIBCRYPTO_POSIX_SOURCES)
 
+# The license of OpenBSD's bcrypt_pbkdf, whose steps ssh-bcrypt.c follows.
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/ssh/bcrypt_pbkdf-LICENSE,userland/base/ssh/bcrypt_pbkdf-LICENSE))
+
+# The license of the Unicode data in the table of East Asian widths (ambiguous.h).
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/unicode/Unicode-License-V3,userland/base/licenses/browser/Unicode-License-V3))
+
 $(eval $(call KEILAND_FREEBSD_PROGRAM,terminal,bin,$(KEILAND_FREEBSD_TERMINAL_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libpng.so libz.so libvulkan.so.1,-lm -lutil))
