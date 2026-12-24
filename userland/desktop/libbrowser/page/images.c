@@ -153,6 +153,14 @@ struct page_image_variant {
 	uint32_t used;
 	struct img_bitmap bitmap;
 	struct images_wait wait;
+	/*
+	 * A cover's drawing (page_svg_cover): the foreignObject it is of (only compared, never read; NULL: a drawing of the
+	 * picture), and the map and the svg's size it was drawn with.
+	 */
+	const struct dom_element *cover;
+	struct vec_matrix cover_map;
+	int cover_svg_width;
+	int cover_svg_height;
 };
 
 struct page_image {
@@ -384,6 +392,7 @@ static void images_queue_remove(struct images_job *job);
 static void images_free(struct page_image *image);
 static struct page_image *images_of_bitmap(struct page *page, const struct img_bitmap *bitmap);
 static int images_svg_base_draw(struct page *page, struct page_image *image, const struct layout_box *box);
+static const struct img_bitmap *images_svg_cover(struct page *page, const struct layout_box *box, const struct img_bitmap *base, int width, int height);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
 static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, int resource, const char *initiator, struct page_image **loaded);
 static int images_svg_resource(struct page *page, const struct dom_element *use);
@@ -2798,6 +2807,8 @@ images_free(
 
 /* How many drawings of a vector picture are kept (page_svg_render bounds the pixels of each). */
 #define IMAGES_VARIANTS		8U
+/* How many covers of its foreignObjects an inline svg's picture keeps (each draws the whole svg twice). */
+#define IMAGES_COVERS		64U
 
 /* The shortest side, in pixels, of a drawing that also serves the sizes a pixel off its own. */
 #define IMAGES_SLACK_SIDE	16
@@ -3046,7 +3057,114 @@ images_variant_redraw(
 	variant->magnify = magnify;
 	variant->stale = 0;
 	variant->used = page->images_variant_clock;
+	variant->cover = NULL;
 	return 0;
+}
+
+/*
+ * Draws, or finds, the cover of a covered foreignObject's box (page_svg_cover) at a pixel size, of the svg whose
+ * picture base is: a drawing among the picture's, which a change of the svg makes stale.  NULL when it cannot be
+ * drawn (the box is then painted unmasked).
+ */
+static const struct img_bitmap *
+images_svg_cover(
+	struct page *page,
+	const struct layout_box *box,
+	const struct img_bitmap *base,
+	int width,
+	int height)
+{
+	struct page_image *image;
+	struct page_image_variant **grown;
+	struct page_image_variant *variant;
+	struct page_image_variant *place;
+	struct img_bitmap drawn;
+	struct page_svg_paint paint;
+	const struct dom_element *svg;
+	const struct dom_element *foreign;
+	const struct vec_matrix *map;
+	size_t covers;
+	size_t index;
+	int svg_width;
+	int svg_height;
+	int same;
+	int error;
+
+	/* The svg whose picture the foreignObject is in. */
+	image = images_of_bitmap(page, base);
+	if (image == NULL || !image->inline_svg)
+		return NULL;
+	svg = images_svg_element(image, box->parent);
+	if (svg == NULL || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return NULL;
+	(void)page_svg_shown_size(&width, &height);
+	if (width < 1 || height < 1)
+		return NULL;
+	foreign = (const struct dom_element *)box->node;
+	map = &box->svg_fo->cover_map;
+	svg_width = (int)(layout_to_px(box->parent->width) + 0.5f);
+	svg_height = (int)(layout_to_px(box->parent->height) + 0.5f);
+
+	/* One drawn before, of the same place and size: again when the svg changed since. */
+	covers = 0;
+	place = NULL;
+	for (index = 0; index < image->variant_count; index++) {
+		variant = image->variants[index];
+		if (variant->cover == NULL)
+			continue;
+		covers++;
+		if (variant->cover != foreign)
+			continue;
+		same = variant->width == width && variant->height == height && variant->cover_svg_width == svg_width &&
+		    variant->cover_svg_height == svg_height && memcmp(&variant->cover_map, map, sizeof(*map)) == 0;
+		if (same && !variant->stale) {
+			variant->used = page->images_variant_clock;
+			return &variant->bitmap;
+		}
+		if (variant->stale)
+			place = variant;
+	}
+
+	/* Drawn now (not put off: a list that shows it is being made). */
+	images_svg_paint(page, &page->text, image->svg_css, box->parent->style, &paint);
+	paint.magnify = 1.0f;
+	memset(&drawn, 0, sizeof(drawn));
+	error = page_svg_cover(svg, foreign, &drawn, svg_width, svg_height, map, layout_to_px(box->width), layout_to_px(box->height),
+	    width, height, &paint);
+	if (error != 0)
+		return NULL;
+
+	/* Kept in this box's stale record, else one no list asks for, else a new one while the covers are few. */
+	if (place == NULL)
+		place = images_variant_spare(page, image);
+	if (place == NULL && covers < IMAGES_COVERS) {
+		place = calloc(1, sizeof(*place));
+		grown = place != NULL ? realloc(image->variants, (image->variant_count + 1U) * sizeof(*grown)) : NULL;
+		if (grown == NULL) {
+			free(place);
+			img_bitmap_release(&drawn);
+			return NULL;
+		}
+		image->variants = grown;
+		image->variants[image->variant_count++] = place;
+	}
+	if (place == NULL) {
+		img_bitmap_release(&drawn);
+		return NULL;
+	}
+	img_bitmap_release(&place->bitmap);
+	place->bitmap = drawn;
+	place->width = width;
+	place->height = height;
+	place->magnify = 1.0f;
+	place->stale = 0;
+	place->used = page->images_variant_clock;
+	place->wait.pending = 0;
+	place->cover = foreign;
+	place->cover_map = *map;
+	place->cover_svg_width = svg_width;
+	place->cover_svg_height = svg_height;
+	return &place->bitmap;
 }
 
 /*
@@ -3078,8 +3196,13 @@ page_image_variant(
 	int shrunk;
 	int slack;
 	int error;
+	size_t drawings;
 
 	page = context;
+
+	/* The mask of a covered foreignObject's box, which the display list asks for of its svg's picture. */
+	if (box != NULL && box->svg_fo != NULL && box->svg_fo->cover && box->parent != NULL && base == box->parent->image)
+		return images_svg_cover(page, box, base, width, height);
 	image = NULL;
 	if (width < 1 ||
 	    height < 1 ||
@@ -3137,7 +3260,12 @@ page_image_variant(
 		slack = 1;
 
 	/* One drawn before, again first when the svg changed since. */
+	drawings = 0;
 	for (index = 0; index < image->variant_count; index++) {
+		/* A cover is no drawing of the picture. */
+		if (image->variants[index]->cover != NULL)
+			continue;
+		drawings++;
 		if (abs(image->variants[index]->width - key_width) > slack || abs(image->variants[index]->height - key_height) > slack)
 			continue;
 
@@ -3170,7 +3298,7 @@ page_image_variant(
 		}
 		return &image->variants[index]->bitmap;
 	}
-	if (image->variant_count >= IMAGES_VARIANTS) {
+	if (drawings >= IMAGES_VARIANTS) {
 		made = images_variant_spare(page, image);
 		if (made != NULL && images_variant_redraw(page, image, made, box, element, width, height, key_width, key_height, magnify) == 0)
 			return &made->bitmap;
@@ -3205,7 +3333,7 @@ page_image_variant(
 		error = page_svg_render(element, &drawn, width, height, &paint);
 	} else
 		error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
-	if (error != 0 || (made = malloc(sizeof(*made))) == NULL) {
+	if (error != 0 || (made = calloc(1, sizeof(*made))) == NULL) {
 		if (error == 0)
 			img_bitmap_release(&drawn);
 		if (image->inline_svg)

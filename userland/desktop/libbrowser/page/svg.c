@@ -323,6 +323,9 @@ struct svg_run {
 	int computed;
 	/* The fonts text is drawn with (NULL: text draws nothing). */
 	struct text_system *text;
+	/* The foreignObject whose cover is drawn (page_svg_cover; NULL: the picture), and whether its white is being filled. */
+	const struct dom_element *cover;
+	int covering;
 	/* The page whose SVG documents a use may name by URL (NULL: a use names an element of its own document only). */
 	struct page *page;
 	/*
@@ -529,6 +532,7 @@ static int svg_draw_target(struct svg_canvas *canvas, const struct dom_element *
 static int svg_needs_layer(const struct dom_element *element, const struct svg_style *style);
 static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct dom_element *clip, const struct dom_element *mask, const struct svg_matrix *matrix, struct svg_style *style, float inherited, int depth);
 static int svg_draw_node(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
+static int svg_draw_cover(struct svg_canvas *canvas, const struct svg_style *style);
 static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, const struct dom_element *inner, float opacity, int depth);
 static const struct dom_element *svg_effect_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, const char *name, const char *kind);
 static const char *svg_style_declaration(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
@@ -1359,6 +1363,7 @@ svg_walk(
 	float box[4];
 	int boxed;
 	int hidden;
+	int covered;
 	int error;
 
 	/* Nested too deep draws nothing more. */
@@ -1389,8 +1394,9 @@ svg_walk(
 		if (!svg_visit(canvas->run))
 			break;
 
-		/* What is not drawn: definitions and the elements that only describe. */
-		if (svg_never_drawn(element))
+		/* What is not drawn: definitions and the elements that only describe (but the foreignObject a cover is of). */
+		covered = element == canvas->run->cover && canvas->run->use_count == 0;
+		if (!covered && svg_never_drawn(element))
 			continue;
 
 		/* Its style over the inherited. */
@@ -1404,6 +1410,12 @@ svg_walk(
 		if (computed != NULL) {
 			svg_css_apply(&style, element->node.document, computed, &hidden);
 			style.opacity = computed->opacity;
+		}
+
+		/* The foreignObject of a cover is painted whole: its opacity and visibility are its box's own. */
+		if (covered) {
+			style.opacity = 1.0f;
+			hidden = 0;
 		}
 		if (hidden)
 			continue;
@@ -5186,7 +5198,13 @@ svg_composite_row(
 	float texel_y;
 	uint32_t texel;
 	int column;
+	int dark;
 
+	/*
+	 * A cover's other shapes are black, their coverage their own: what is painted after its foreignObject hides it.
+	 * What a clip path or a mask is made of keeps its colors.
+	 */
+	dark = canvas->run->cover != NULL && !canvas->run->covering && canvas->run->clip_count == 0;
 	red = (float)((color >> 16) & 0xffU) / 255.0f;
 	green = (float)((color >> 8) & 0xffU) / 255.0f;
 	blue = (float)(color & 0xffU) / 255.0f;
@@ -5238,6 +5256,11 @@ svg_composite_row(
 			green = (float)((texel >> 8) & 0xffU) / 255.0f;
 			blue = (float)(texel & 0xffU) / 255.0f;
 			source_alpha = cover * alpha * (float)(texel >> 24) / 255.0f;
+		}
+		if (dark) {
+			red = 0.0f;
+			green = 0.0f;
+			blue = 0.0f;
 		}
 		pixel = &canvas->pixels[((size_t)row * (size_t)canvas->width + (size_t)column) * 4U];
 		pixel[0] = red * source_alpha + pixel[0] * (1.0f - source_alpha);
@@ -6712,13 +6735,44 @@ svg_draw_node(
 		return svg_walk(canvas, &element->node, matrix, style, depth + 1);
 	if (svg_name_is(element, "use"))
 		return svg_draw_use(canvas, element, matrix, style, depth);
-	if (svg_name_is(element, "foreignObject"))
-		return 0;
+	if (svg_name_is(element, "foreignObject")) {
+		/* Its HTML has boxes of its own; only the one a cover is of is painted, white. */
+		if (element != canvas->run->cover || canvas->run->use_count != 0)
+			return 0;
+		return svg_draw_cover(canvas, style);
+	}
 	if (svg_name_is(element, "text"))
 		return svg_draw_text(canvas, element, matrix, style);
 	if (svg_name_is(element, "image"))
 		return svg_draw_image(canvas, element, matrix, style);
 	return svg_draw_element(canvas, element, matrix, style);
+}
+
+/* Fills the whole canvas white with a style's opacity: the foreignObject of a cover, which what is around it then cuts. */
+static int
+svg_draw_cover(
+	struct svg_canvas *canvas,
+	const struct svg_style *style)
+{
+	struct svg_shape shape;
+	struct svg_matrix identity;
+	int error;
+
+	/* A rectangle of the canvas's pixels. */
+	memset(&identity, 0, sizeof(identity));
+	identity.a = 1.0f;
+	identity.d = 1.0f;
+	memset(&shape, 0, sizeof(shape));
+	error = svg_shape_rect(&shape, &identity, 0.0f, 0.0f, (float)canvas->width, (float)canvas->height, 0.0f, 0.0f);
+
+	/* Filled white, which the dark drawing of the others leaves white. */
+	if (error == 0) {
+		canvas->run->covering = 1;
+		error = svg_fill(canvas, &shape, 0xffffffffU, style->opacity, SVG_NONZERO);
+		canvas->run->covering = 0;
+	}
+	free(shape.points);
+	return error;
 }
 
 /*
@@ -7671,6 +7725,153 @@ page_svg_record(
 	free(record.frames);
 	*picture = made;
 	wb_stats_add(WB_STAT_SVG_RECORD_COUNT, 1);
+	return 0;
+}
+
+/*
+ * Draws what of a foreignObject's box its svg's picture shows: a bitmap of width by height pixels, white, its alpha the
+ * part shown.  map takes the svg's user space to the box's pixels (box_width by box_height), and the svg is laid out
+ * at svg_width by svg_height.  The clip paths, masks and opacities around the foreignObject cut and fade it, and the
+ * shapes painted after it hide it.
+ *
+ * Returns 0, or an errno value (EINVAL for an svg or a box with no area).
+ */
+int
+page_svg_cover(
+	const struct dom_element *svg,
+	const struct dom_element *foreign,
+	struct img_bitmap *bitmap,
+	int svg_width,
+	int svg_height,
+	const struct vec_matrix *map,
+	float box_width,
+	float box_height,
+	int width,
+	int height,
+	const struct page_svg_paint *paint)
+{
+	struct svg_canvas whole;
+	struct svg_canvas shapes;
+	struct svg_run run;
+	struct svg_frame frame;
+	struct svg_matrix matrix;
+	struct svg_style style;
+	float across;
+	float down;
+	float white;
+	float total;
+	float under;
+	float cover;
+	size_t count;
+	size_t index;
+	int apart;
+	int error;
+
+	/* The viewport its percentage lengths are of (the box's size is checked for the map's scale). */
+	if (box_width <= 0.0f || box_height <= 0.0f)
+		return EINVAL;
+	error = svg_size(svg, svg_width, svg_height, 0, 0, paint, &frame);
+	if (error != 0)
+		return error;
+	svg_view_width = frame.view_width;
+	svg_view_height = frame.view_height;
+
+	/* The bitmap first, which refuses a size too large. */
+	error = img_bitmap_create(bitmap, width, height);
+	if (error != 0)
+		return error;
+
+	/* The user space to the box's pixels, then to the bitmap's. */
+	across = (float)width / box_width;
+	down = (float)height / box_height;
+	matrix.a = map->a * across;
+	matrix.b = map->b * down;
+	matrix.c = map->c * across;
+	matrix.d = map->d * down;
+	matrix.e = map->e * across;
+	matrix.f = map->f * down;
+
+	/* The canvas the foreignObject is drawn white on, and everything else black. */
+	memset(&run, 0, sizeof(run));
+	run.text = paint != NULL ? paint->text : NULL;
+	run.cover = foreign;
+	whole.run = &run;
+	whole.width = width;
+	whole.height = height;
+	whole.top = height;
+	whole.bottom = 0;
+	whole.left = width;
+	whole.right = 0;
+	whole.sink = &svg_sink_cpu;
+	whole.record = NULL;
+	whole.frame = 0;
+	whole.pixels = calloc((size_t)width * (size_t)height * 4U, sizeof(float));
+	whole.coverage = calloc((size_t)width + 2U, sizeof(float));
+	if (whole.pixels == NULL || whole.coverage == NULL) {
+		free(whole.pixels);
+		free(whole.coverage);
+		img_bitmap_release(bitmap);
+		return ENOMEM;
+	}
+
+	/* Both drawings start as the picture's does, the root's opacity being the box's own. */
+	svg_style_start(svg, paint, 0, &run, &style);
+	style.opacity = 1.0f;
+	error = svg_walk(&whole, &svg->node, &matrix, &style, 0);
+
+	/* The picture's shapes alone, on a second canvas: how much they cover under the box. */
+	apart = 0;
+	if (error == 0) {
+		error = svg_cpu_apart(&shapes, &whole);
+		if (error == 0)
+			apart = 1;
+	}
+	if (error == 0) {
+		run.cover = NULL;
+		run.visits = 0;
+		run.layer_pixels = 0;
+		error = svg_walk(&shapes, &svg->node, &matrix, &style, 0);
+	}
+
+	/*
+	 * A pixel's alpha is what the box laid over the shapes must be to give what the whole drawing covers (at a later
+	 * shape's edge the two coverages do not add up to the whole), and no less than what the whole shows of the box.
+	 */
+	if (error == 0) {
+		count = (size_t)width * (size_t)height;
+		for (index = 0; index < count; index++) {
+			white = whole.pixels[index * 4U];
+			total = whole.pixels[index * 4U + 3U];
+			under = shapes.pixels[index * 4U + 3U];
+			cover = 0.0f;
+			if (under < 0.999f)
+				cover = (total - under) / (1.0f - under);
+			if (cover < white)
+				cover = white;
+			if (cover > 1.0f)
+				cover = 1.0f;
+			bitmap->pixels[index] = ((uint32_t)(cover * 255.0f + 0.5f) << 24) | 0x00ffffffU;
+		}
+	}
+
+	/* The canvases and the layers kept for the next one go. */
+	free(run.scratch);
+	run.scratch = NULL;
+	if (apart)
+		svg_cpu_drop(&shapes);
+	while (run.spare_count > 0) {
+		run.spare_count--;
+		free(run.spare_pixels[run.spare_count]);
+		free(run.spare_coverage[run.spare_count]);
+	}
+	free(whole.pixels);
+	free(whole.coverage);
+	if (error != 0) {
+		img_bitmap_release(bitmap);
+		return error;
+	}
+
+	/* Succeeded: the bitmap has the cover. */
 	return 0;
 }
 
