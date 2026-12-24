@@ -28,6 +28,19 @@ for the rest.
 A stream without buffering is read directly; otherwise the data is read into the stream's buffer.
 If the last operation on the stream was a write, the output is flushed first.
 .PP
+Once the end-of-file indication of
+.I stream
+is set,
+.B fread
+returns 0 without reading, even if more data has arrived since.
+.BR clearerr (3),
+a successful
+.BR fseek (3)
+and
+.BR ungetc (3)
+clear the indication.
+The error indication does not stop a read.
+.PP
 .B fwrite
 writes
 .I count

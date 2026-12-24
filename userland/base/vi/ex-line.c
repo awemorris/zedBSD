@@ -753,6 +753,8 @@ input_from_stdin(
 	ex_string_init(&line);
 	status = ex_read_line(editor, &line);
 	if (status == EX_READ_END) {
+		/* The end typed at a terminal ends the text; the commands go on. */
+		clearerr(stdin);
 		ex_string_free(&line);
 		*finished = 1;
 		return 0;

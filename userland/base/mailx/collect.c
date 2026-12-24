@@ -200,7 +200,8 @@ mx_collect(
 				continue;
 			}
 
-			/* Ends the message. */
+			/* Ends the message, but not the questions and the commands that are read after it. */
+			clearerr(input);
 			what = LINE_SEND;
 			continue;
 		}
