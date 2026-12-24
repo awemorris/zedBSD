@@ -141,6 +141,9 @@ mutate no-patience 's/now >= controller->io_recovery_retry &&\n\t\t    //' gone 
 # It is never tried again.
 mutate no-second-try 's/controller->io_recovery_retry = retry;/controller->io_recovery_retry = retry + UINT32_MAX;/' \
     gone gone-and-back busy-handler
+# The bound taken before waiting out a recovery is kept.
+mutate stale-admission-bound 's/\t\tdeadline = clock_ticks\(\) \+ controller->command_timeout_ticks;\n(\t\tirq = spin_lock_irqsave)/$1/' \
+    late-gate
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then

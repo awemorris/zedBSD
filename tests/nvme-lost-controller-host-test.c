@@ -45,6 +45,8 @@
  *   slow-start        the ready bit comes back later than the attach would wait
  *   patient-waiter    another thread's recovery outlasts a command's timeout
  *   after-shutdown    a recovery that runs after a shutdown claimed the controller
+ *   late-gate         a request let in after a recovery longer than a command,
+ *                     with a flush ahead of it
  *
  * Build and run it with tests/nvme-lost-controller-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -150,6 +152,11 @@ static uint64_t start_at;
 static uint64_t owner_ends;
 static uint64_t recovery_ends;
 
+/* When another request's recovery starts and ends, and when the flush after it ends; 0 without one. */
+static uint64_t gate_start;
+static uint64_t gate_online;
+static uint64_t gate_open;
+
 /* The tick a stopped clock stands at, 0 while it runs. */
 static uint64_t stopped_at;
 
@@ -218,6 +225,7 @@ static void scenario_slow_stop(void);
 static void scenario_slow_start(void);
 static void scenario_patient_waiter(void);
 static void scenario_after_shutdown(void);
+static void scenario_late_gate(void);
 static void expect_recovered(void);
 static void wait_forever(void);
 static int pending_now(void);
@@ -256,7 +264,8 @@ static const struct scenario scenarios[] = {
 	{ "slow-stop", scenario_slow_stop },
 	{ "slow-start", scenario_slow_start },
 	{ "patient-waiter", scenario_patient_waiter },
-	{ "after-shutdown", scenario_after_shutdown }
+	{ "after-shutdown", scenario_after_shutdown },
+	{ "late-gate", scenario_late_gate }
 };
 
 /* The name of the scenario that runs, for the line that says it passed. */
@@ -713,6 +722,35 @@ scenario_after_shutdown(void)
 	CHECK((*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_ENABLE) == 0);
 }
 
+/*
+ * A request stopped at the slot wait by another request's recovery that
+ * outlasts a command's timeout still succeeds, with a flush ahead of it
+ * once the queue is back.
+ */
+static void
+scenario_late_gate(void)
+{
+	unsigned index;
+	int error;
+
+	setup();
+
+	/* Every slot is taken, so the write waits for one. */
+	for (index = 0; index < controller_state.io_slot_count; index++)
+		controller_state.io_slots[index].state = NVME_IO_SLOT_ACTIVE;
+	controller_state.io_slot_free_hint = 0;
+
+	/* The other recovery starts, outlasts a command, and lets a flush in first. */
+	gate_start = ticks + 50U;
+	gate_online = gate_start + TEST_COMMAND_TICKS + 100U;
+	gate_open = gate_online + 20U;
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == 0);
+	CHECK(gate_open == 0);
+}
+
 /* Expects one lost command to be recovered from, with nothing told as lost. */
 static void
 expect_recovered(void)
@@ -853,6 +891,7 @@ time_passes(
 	unsigned amount)
 {
 	void (*look)(void);
+	unsigned index;
 
 	ticks += amount;
 
@@ -860,6 +899,36 @@ time_passes(
 	if (handler_ends != 0 && ticks >= handler_ends) {
 		handler_ends = 0;
 		controller_state.irq_busy = 0;
+	}
+
+	/* Another request's recovery starts: the slots come free and the waiters are stopped. */
+	if (gate_start != 0 && ticks >= gate_start) {
+		gate_start = 0;
+		controller_state.io_fault = ETIMEDOUT;
+		controller_state.io_recovery_needed = 1;
+		controller_state.io_recovery_busy = 1;
+		controller_state.stopping = 1;
+		for (index = 0; index < controller_state.io_slot_count; index++)
+			controller_state.io_slots[index].state = NVME_IO_SLOT_FREE;
+		waitq_wake_all(&controller_state.io_state_waitq);
+	}
+
+	/* It ends with the queue online again and a flush admitted ahead. */
+	if (gate_online != 0 && ticks >= gate_online) {
+		gate_online = 0;
+		controller_state.io_fault = 0;
+		controller_state.io_recovery_needed = 0;
+		controller_state.io_recovery_busy = 0;
+		controller_state.stopping = 0;
+		controller_state.io_flush_active = 1;
+		waitq_wake_all(&controller_state.io_state_waitq);
+	}
+
+	/* That flush ends. */
+	if (gate_open != 0 && ticks >= gate_open) {
+		gate_open = 0;
+		controller_state.io_flush_active = 0;
+		waitq_wake_all(&controller_state.io_state_waitq);
 	}
 
 	/* The other thread's recovery ends and wakes the waiters. */

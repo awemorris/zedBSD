@@ -178,11 +178,11 @@ _Static_assert(NVME_IO_MAX_SLOTS <= 64U, "the free-slot hint is one 64-bit word"
 #define NVME_DMA_SETTLE_SPINS 1000000U
 
 /*
- * Controller enable happens during platform discovery, before the platform
- * enables interrupts.  The clock therefore cannot be the sole timeout
- * source for CSTS.RDY.  This secondary, policy-bounded MMIO-read budget keeps
- * an absent controller from hanging boot while the tick deadline remains the
- * authoritative limit once ticks advance.
+ * Controller enable first happens during platform discovery, in the boot's
+ * worker thread with interrupts enabled, and the tick deadline is the
+ * authoritative limit on CSTS.RDY once ticks advance.  This secondary,
+ * policy-bounded MMIO-read budget bounds a wait during which the clock has
+ * not moved, so that an absent controller cannot hang boot.
  */
 #define NVME_READY_SPINS_PER_MS 2000U
 #define NVME_READY_SPIN_LIMIT 100000000U
@@ -5025,14 +5025,14 @@ nvme_io_wait_locked(
 	int error;
 
 	/*
-	 * Early VFS discovery runs in CPU0's idle thread.  An idle thread
-	 * cannot enter the ordinary wait-queue sleep path: when no other thread
-	 * is runnable the scheduler immediately selects the same idle context
-	 * while the irqsave state remains disabled.  A CPU0-targeted MSI (and
-	 * the timer which advances the deadline) would then remain pending
-	 * forever.  Poll like the boot-time admin path in that context,
-	 * restoring interrupts on every pass.  Once regular threads exist, use
-	 * the wait queue normally.
+	 * An idle thread cannot enter the ordinary wait-queue sleep path: when
+	 * no other thread is runnable the scheduler immediately selects the same
+	 * idle context while the irqsave state remains disabled.  An MSI aimed
+	 * at that CPU (and the timer which advances the deadline) would then
+	 * remain pending forever.  Poll like the boot-time admin path in that
+	 * context, restoring interrupts on every pass.  Discovery and mounting
+	 * run in the boot's worker thread, which uses the wait queue like any
+	 * other.
 	 */
 	if (!kern_thread_in_idle()) {
 		sequence = waitq_sequence(waitq);
@@ -5149,6 +5149,9 @@ nvme_io_begin_bio(
 		error = nvme_io_ensure_online(controller);
 		if (error != 0)
 			return error;
+
+		/* A recovery can outlast the bound taken above: the waits below start afresh. */
+		deadline = clock_ticks() + controller->command_timeout_ticks;
 		irq = spin_lock_irqsave(&controller->command_lock);
 	}
 
@@ -5527,7 +5530,7 @@ nvme_io_slot_wake(
  * the interrupt can wake it without command_lock.  The state is written
  * under command_lock and the wake follows under wait_lock, so a waiter that
  * saw ACTIVE under wait_lock and went to sleep is always woken.  An idle
- * thread (early discovery) polls as before and never sleeps on the slot.
+ * thread polls as before and never sleeps on the slot.
  */
 static int
 nvme_io_slot_wait(
