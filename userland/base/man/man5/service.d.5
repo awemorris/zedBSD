@@ -157,6 +157,8 @@ A program that is still running then is sent
 and
 .B SIGKILL
 five seconds later.
+One that has not exited five seconds after that is left behind: the system goes
+on with the other services, and the process may still be running.
 Any other value makes the definition invalid, and so does
 .B on
 for a
