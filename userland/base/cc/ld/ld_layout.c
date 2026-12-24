@@ -202,6 +202,12 @@ lk_layout(
 	int relro_present;
 	int status;
 
+	/* A linker script decides the whole layout itself. */
+	if (ctx->script != NULL) {
+		status = lk_script_layout(ctx);
+		return status;
+	}
+
 	/* The sections go in rank order, which is the order of the parts of the image. */
 	sort_outputs(ctx);
 
