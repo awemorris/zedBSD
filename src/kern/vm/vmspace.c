@@ -215,6 +215,7 @@ vmspace_create(
 	vm->address_limit = vmspace_address_cap();
 	vm->data_limit = vm->address_limit;
 	vm->stack_limit = vm->address_limit;
+	vm->lock_limit = UINT64_MAX;
 	(void)atomic_fetch_add_relaxed(&vmspace_live, 1U);
 
 	return vm;
@@ -321,6 +322,31 @@ vmspace_set_teardown_hook(
 	/* The caller's own reference keeps the space from being destroyed meanwhile. */
 	vm->teardown_hook = hook;
 	vm->teardown_argument = argument;
+}
+
+/*
+ * Sets the most bytes of the space that may be locked in memory.
+ */
+int
+vmspace_set_lock_limit(
+	struct vmspace *vm,
+	uint64_t limit)
+{
+	/* Refuses a missing space and the kernel's. */
+	if (vm == NULL || vm == &kernel_vmspace)
+		return EINVAL;
+
+	/* Publishes the limit under the locks that guard it. */
+	vm_metadata_enter();
+	rwlock_wlock(&vm->lock);
+
+	vm->lock_limit = limit;
+
+	rwlock_wunlock(&vm->lock);
+	vm_metadata_leave();
+
+	/* Succeeded: the limit holds for the next lock. */
+	return 0;
 }
 
 /*
@@ -562,6 +588,9 @@ vmspace_destroy(
 
 	/* A borrower ends its count before it drops its reference. */
 	HAL_ASSERT(atomic_load_acquire(&vm->borrowers) == 0U);
+
+	/* Gives back what is locked while the commit it is part of is still counted. */
+	vmspace_lock_destroy(vm);
 
 	/* Takes the regions off one at a time, freeing each outside the lock. */
 	(void)atomic_fetch_add_relaxed(&vmspace_destroy_active, 1U);

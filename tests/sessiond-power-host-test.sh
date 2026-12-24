@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds and runs, under ASan and UBSan and from the top of the tree:
-# tests/sessiond-power-host-test.c (sessiond's real power.c and power-rules.c
-# with init's socket and the signals mocked) and
+# tests/sessiond-power-host-test.c (sessiond's real power.c, power-rules.c and
+# service.c and the real account.c, with init's socket, the signals and the
+# group file mocked) and
 # tests/sessiond-power-client-host-test.c (the deadline of the real
 # zsv1-client.c against a server that never answers).
 #
@@ -13,9 +14,9 @@
 # objects also a file change or an ioctl) is absent from them.  It is never
 # run as root.
 #
-# SESSIOND_POWER_C, SESSIOND_POWER_RULES_C and ZSV1_CLIENT_C name other copies
-# of those sources and TEST_C another copy of the first test (the mutation
-# check uses them).  GATE_ONLY=1 stops after the check of the objects and links
+# SESSIOND_POWER_C, SESSIOND_POWER_RULES_C, SESSIOND_SERVICE_C, ACCOUNT_C and
+# ZSV1_CLIENT_C name other copies of those sources and TEST_C another copy of
+# the first test (the mutation check uses them).  GATE_ONLY=1 stops after the check of the objects and links
 # nothing.  Last line: PASS or FAIL.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -68,6 +69,19 @@ ${CC:-cc} $flags $defines -c "${TEST_C:-tests/sessiond-power-host-test.c}" -o "$
 	{ echo "FAIL (build)"; exit 1; }
 gate "$out/test.o" "$test_calls" || { echo "FAIL (gate: nothing was run)"; exit 1; }
 
+# The real account.c and service.c, what would act on the host renamed to mocks.
+${CC:-cc} $flags -Dgetgrnam=test_getgrnam -c "${ACCOUNT_C:-userland/base/common/account.c}" -o "$out/account.o" ||
+	{ echo "FAIL (build)"; exit 1; }
+${CC:-cc} $flags -Dfork=service_fork -Dexecv=service_execv -Dwaitpid=service_waitpid -Dwrite=service_write \
+	-Dsyslog=service_syslog -Dfopen=service_fopen -Dzsv1_client_call=service_call -include stdint.h \
+	-c "${SESSIOND_SERVICE_C:-userland/desktop/sessiond/service.c}" -o "$out/service.o" ||
+	{ echo "FAIL (build)"; exit 1; }
+${CC:-cc} $flags -c userland/desktop/sessiond/service-rules.c -o "$out/service-rules.o" ||
+	{ echo "FAIL (build)"; exit 1; }
+for object in "$out/account.o" "$out/service.o" "$out/service-rules.o"; do
+	gate "$object" "$host_calls" || { echo "FAIL (gate: nothing was run)"; exit 1; }
+done
+
 # The client test's object and the real client and protocol.
 ${CC:-cc} $flags -c tests/sessiond-power-client-host-test.c -o "$out/client-test.o" ||
 	{ echo "FAIL (build)"; exit 1; }
@@ -85,7 +99,8 @@ if [ "${GATE_ONLY:-0}" = 1 ]; then
 	exit 0
 fi
 
-${CC:-cc} $flags "$out/test.o" -o "$out/test" || { echo "FAIL (link)"; exit 1; }
+${CC:-cc} $flags "$out/test.o" "$out/account.o" "$out/service.o" "$out/service-rules.o" -lcrypt -o "$out/test" ||
+	{ echo "FAIL (link)"; exit 1; }
 ${CC:-cc} $flags $objects -o "$out/client-test" || { echo "FAIL (link)"; exit 1; }
 if ! timeout 60 "$out/test"; then
 	echo "FAIL"

@@ -33,6 +33,7 @@ if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     "$VM/vmspace-fault.c" "$VM/vmspace-fork.c" "$VM/vmspace-unmap.c" \
     "$VM/vmspace-metadata.c" "$VM/page-track.c" "$VM/private-page.c" \
     "$VM/reclaim.c" "$VM/vm-data-limit.c" \
+    "$VM/vmspace-lock.c" "$VM/vm-lock-table.c" "$VM/vmspace-copy.c" \
     -o "$WORK/test" >"$WORK/build.log" 2>&1; then
 	echo "BUILD FAILED (see $WORK/build.log)"
 	exit 1

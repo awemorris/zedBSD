@@ -36,6 +36,35 @@ extern "C" {
 struct truetype_face;
 
 /*
+ * The fonts of the characters a program's own fonts lack, one for a script
+ * or for a set of signs.  A program opens one only when a character needs it
+ * (truetype_script_of before its general fallbacks, truetype_script_last
+ * after all its fonts) and finds its file with truetype_script_font.  A font
+ * added here is added to TRUETYPE_SCRIPTS and to the library's list of
+ * names; the programs size their faces by TRUETYPE_SCRIPTS.
+ */
+enum truetype_script {
+	TRUETYPE_SCRIPT_NONE,
+	/* The scripts looked in before the general fallbacks. */
+	TRUETYPE_SCRIPT_ARABIC,
+	TRUETYPE_SCRIPT_HEBREW,
+	TRUETYPE_SCRIPT_THAI,
+	TRUETYPE_SCRIPT_HANGUL,
+	/* The signs and the other scripts looked in after every other font. */
+	TRUETYPE_SCRIPT_SYMBOLS2,
+	TRUETYPE_SCRIPT_SYMBOLS,
+	TRUETYPE_SCRIPT_MATH,
+	TRUETYPE_SCRIPT_LATIN,
+	TRUETYPE_SCRIPT_YI,
+	TRUETYPE_SCRIPT_KANNADA,
+	TRUETYPE_SCRIPT_CANADIAN,
+	TRUETYPE_SCRIPT_TIBETAN
+};
+
+/* How many scripts follow TRUETYPE_SCRIPT_NONE. */
+#define TRUETYPE_SCRIPTS 12
+
+/*
  * Where one glyph sits and how far the pen moves after it.
  *
  * left and top are the offset from the pen position to the top-left corner
@@ -281,6 +310,24 @@ int truetype_color_glyph(const struct truetype_face *face, unsigned glyph,
  */
 int truetype_cmap_lookup(const struct truetype_face *face, unsigned platform,
 			 unsigned encoding, uint32_t code, unsigned *glyph);
+
+/*
+ * The script of a code point whose font is looked in before the general
+ * fallbacks (Arabic, Hebrew, Thai, Hangul), or TRUETYPE_SCRIPT_NONE.
+ */
+enum truetype_script truetype_script_of(uint32_t code_point);
+
+/*
+ * The font of signs or of another script that has a code point, looked in
+ * after every other font, or TRUETYPE_SCRIPT_NONE when none of them has it.
+ */
+enum truetype_script truetype_script_last(uint32_t code_point);
+
+/*
+ * The file name of a script's font in the desktop's font directory, or NULL
+ * for TRUETYPE_SCRIPT_NONE.  A font that is not installed is left out.
+ */
+const char *truetype_script_font(enum truetype_script script);
 
 #ifdef __cplusplus
 }

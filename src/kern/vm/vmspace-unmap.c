@@ -423,115 +423,6 @@ vmspace_protect(
 }
 
 /*
- * Locks or unlocks a user virtual range in memory after validating and faulting
- * its pages in.
- */
-int
-vmspace_lock_range(
-	struct vmspace *vm,
-	uintptr_t start,
-	size_t size,
-	int lock)
-{
-	uintptr_t page_start;
-	uintptr_t page_end;
-	uintptr_t address;
-	struct vm_region *region;
-	struct vm_page *page;
-	uint32_t access;
-	int error;
-
-	if (vm == NULL || vm == &kernel_vmspace)
-		return EINVAL;
-	if (size == 0)
-		return 0;
-
-	/* Rounds the range out to whole pages and checks for wraparound. */
-	page_start = start & ~(uintptr_t)(PAGE_SIZE - 1U);
-	if (start > UINTPTR_MAX - size)
-		return ENOMEM;
-	page_end = start + size;
-	if (page_end > UINTPTR_MAX - (PAGE_SIZE - 1U))
-		return ENOMEM;
-	page_end = (page_end + PAGE_SIZE - 1U) & ~(uintptr_t)(PAGE_SIZE - 1U);
-	if (page_end <= page_start ||
-	    !vmspace_user_range_valid(page_start, page_end - page_start))
-		return ENOMEM;
-
-	/* Verifies that every page in the range is mapped and accessible. */
-	vm_metadata_enter();
-	rwlock_wlock(&vm->lock);
-
-	for (address = page_start; address < page_end; address += PAGE_SIZE) {
-		region = vmspace_find_region_locked(vm, address, 1);
-		if (region == NULL ||
-		    (region->flags & VM_REGION_GUARD) != 0 ||
-		    (region->prot & (HAL_SPACE_READ | HAL_SPACE_WRITE |
-		    HAL_SPACE_EXEC)) == 0) {
-			rwlock_wunlock(&vm->lock);
-			vm_metadata_leave();
-			return ENOMEM;
-		}
-	}
-
-	rwlock_wunlock(&vm->lock);
-	vm_metadata_leave();
-
-	/* Faults every page in when locking so the range is resident. */
-	if (lock) {
-		for (address = page_start; address < page_end;
-		     address += PAGE_SIZE) {
-			access = HAL_SPACE_READ;
-			vm_metadata_enter();
-			rwlock_wlock(&vm->lock);
-			region = vmspace_find_region_locked(vm, address, 1);
-			if (region != NULL) {
-				if ((region->prot & HAL_SPACE_READ) != 0)
-					access = HAL_SPACE_READ;
-				else if ((region->prot & HAL_SPACE_WRITE) != 0)
-					access = HAL_SPACE_WRITE;
-				else if ((region->prot & HAL_SPACE_EXEC) != 0)
-					access = HAL_SPACE_EXEC;
-				else
-					region = NULL;
-			}
-			rwlock_wunlock(&vm->lock);
-			vm_metadata_leave();
-
-			if (region == NULL)
-				return ENOMEM;
-			error = vmspace_fault(vm, address, access);
-			if (error != 0)
-				return ENOMEM;
-		}
-	}
-
-	/* Updates the page lock bit across the validated range. */
-	vm_metadata_enter();
-	rwlock_wlock(&vm->lock);
-
-	for (address = page_start; address < page_end; address += PAGE_SIZE) {
-		region = vmspace_find_region_locked(vm, address, 1);
-		if (region == NULL) {
-			rwlock_wunlock(&vm->lock);
-			vm_metadata_leave();
-			return ENOMEM;
-		}
-		page = vmspace_find_page(region, address);
-		if (page != NULL) {
-			if (lock)
-				page->flags |= VM_PAGE_LOCKED;
-			else
-				page->flags &= ~VM_PAGE_LOCKED;
-		}
-	}
-
-	rwlock_wunlock(&vm->lock);
-	vm_metadata_leave();
-	return 0;
-}
-
-/*
  * Reports per-page residency for a page-aligned chunk of a user address space.
  */
 int
@@ -768,6 +659,7 @@ vmspace_replace_prepared(
 	uintptr_t overlap_start;
 	uintptr_t overlap_end;
 	struct vm_region *spares[2];
+	struct vm_lock_range *lock_spare;
 	unsigned splits;
 	uint64_t mapped_bytes;
 	uint64_t removed_data;
@@ -777,6 +669,7 @@ vmspace_replace_prepared(
 	removed = 0;
 	removed_data = 0;
 	error = 0;
+	lock_spare = NULL;
 
 	/*
 	 * Two preallocated split records make the metadata commit
@@ -860,6 +753,11 @@ vmspace_replace_prepared(
 		goto out_locked;
 	}
 
+	/* Takes the record a locked range cut by the replacement would need. */
+	error = vmspace_lock_reserve_locked(vm, start, end, &lock_spare);
+	if (error != 0)
+		goto out_locked;
+
 	/* Splits the regions that straddle either end of the range with the preallocated records. */
 	spares[0] = split_first;
 	spares[1] = split_second;
@@ -895,6 +793,9 @@ vmspace_replace_prepared(
 		region = *link;
 	}
 
+	/* What was replaced is no longer locked. */
+	vmspace_lock_forget_locked(vm, start, end, &lock_spare);
+
 	vmspace_insert_region(vm, prepared);
 	vm->mapped_virtual_bytes += prepared->size;
 	vm->data_bytes += vm_region_data_charge(prepared->flags, prepared->commit_size);
@@ -910,6 +811,7 @@ out_locked:
 
 	kern_free(split_first);
 	kern_free(split_second);
+	kern_free(lock_spare);
 
 	/* Retires the replaced regions outside every lock. */
 	release_retired_regions(retired);
@@ -1408,6 +1310,7 @@ vmspace_brk_locked(
 	int allowed;
 	struct vm_page *next_page;
 	struct vm_page *page;
+	struct vm_lock_range *lock_spare;
 
 	region = NULL;
 
@@ -1484,6 +1387,13 @@ vmspace_brk_locked(
 	} else if (new_end < old_end) {
 		if (region == NULL || region->start + region->size != old_end)
 			return EINVAL;
+
+		/* Takes the record a locked range cut by the shrink would need. */
+		error = vmspace_lock_reserve_locked(vm, new_end, old_end,
+		    &lock_spare);
+		if (error != 0)
+			return error;
+
 		/* Frees the pages the break no longer covers, keeping each next page before its page goes. */
 		page = region->pages;
 		while (page != NULL) {
@@ -1494,6 +1404,10 @@ vmspace_brk_locked(
 			}
 			page = next_page;
 		}
+
+		/* What the break released is no longer locked; its locked pages are given back first. */
+		vmspace_lock_forget_locked(vm, new_end, old_end, &lock_spare);
+		kern_free(lock_spare);
 
 		/* Gives back the commitment and the address space the break released. */
 		difference = old_end - new_end;
@@ -1532,6 +1446,7 @@ vmspace_unmap_locked(
 	uintptr_t end;
 	int error;
 	unsigned splits;
+	struct vm_lock_range *lock_spare;
 
 	/* Rejects a kernel space, a missing output, or a malformed range. */
 	if (vm == NULL ||
@@ -1552,10 +1467,17 @@ vmspace_unmap_locked(
 			return EACCES;
 	}
 
-	/* Splits the regions that straddle either end of the range. */
-	error = split_range_ends(vm, start, end, NULL, &splits);
+	/* Takes the record a locked range cut by the unmap would need. */
+	error = vmspace_lock_reserve_locked(vm, start, end, &lock_spare);
 	if (error != 0)
 		return error;
+
+	/* Splits the regions that straddle either end of the range. */
+	error = split_range_ends(vm, start, end, NULL, &splits);
+	if (error != 0) {
+		kern_free(lock_spare);
+		return error;
+	}
 
 	/*
 	 * All validation, allocation, and splitting is complete.  From this
@@ -1583,6 +1505,10 @@ vmspace_unmap_locked(
 		*retired = region;
 		region = *link;
 	}
+
+	/* What was unmapped is no longer locked. */
+	vmspace_lock_forget_locked(vm, start, end, &lock_spare);
+	kern_free(lock_spare);
 
 	return 0;
 }

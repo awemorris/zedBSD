@@ -4840,6 +4840,10 @@ cluster_run(
 		cluster_settle_owed(cluster);
 		cluster_set_current(cluster, NULL, 0);
 
+		/* The C code that pinned slots has returned (a cluster without pages has no heap). */
+		if (cluster->heap != NULL)
+			vm_pin_round_end(cluster->heap->heap);
+
 		/* The cells of the pages that went. */
 		cluster_collect(cluster);
 

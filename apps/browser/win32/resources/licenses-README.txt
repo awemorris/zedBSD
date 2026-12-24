@@ -32,6 +32,19 @@ NotoColorEmoji-OFL.txt
     Noto Color Emoji (share/fonts/keiland-emoji.ttf): the SIL Open Font
     License 1.1.
 
+NotoSansHebrew-OFL.txt, NotoSansThai-OFL.txt, GothicA1-OFL.txt,
+NotoSansSymbols2-OFL.txt, NotoSansSymbols-OFL.txt, NotoSansMath-OFL.txt,
+NotoSans-OFL.txt, NotoSansYi-OFL.txt, NotoSansKannada-OFL.txt,
+NotoSansCanadianAboriginal-OFL.txt, NotoSerifTibetan-OFL.txt
+    The fonts of other scripts and of signs (share/fonts/keiland-hebrew.ttf,
+    keiland-thai.ttf, keiland-hangul.ttf, keiland-symbols2.ttf,
+    keiland-symbols.ttf, keiland-math.ttf, keiland-latin.ttf,
+    keiland-yi.ttf, keiland-kannada.ttf, keiland-canadian.ttf and
+    keiland-tibetan.ttf): Noto Sans Hebrew, Thai, Symbols 2, Symbols, Math,
+    Noto Sans, Yi, Kannada, Canadian Aboriginal and Noto Serif Tibetan of
+    the Noto Project Authors, and Gothic A1 of HanYang I&C: the SIL Open
+    Font License 1.1.
+
 WHATWG-entities.txt
     The table of HTML's named character references in the browser's
     engine, from the WHATWG HTML Living Standard.

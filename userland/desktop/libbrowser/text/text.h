@@ -35,7 +35,9 @@
  * The files of the default fonts are read once for the process and every
  * text system opens its faces on the same bytes (a web font's file stays
  * with the page that loads it).  The fallback face is opened when a
- * character first needs it.  The glyph cache is forgotten whole by
+ * character first needs it, and so is the face of a script (Arabic, Hebrew,
+ * Thai, Hangul) or of signs and other scripts (libtruetype's truetype_script_of and
+ * truetype_script_last).  The glyph cache is forgotten whole by
  * text_system_trim once it holds more than a limit.
  *
  * A text system is used by one thread at a time until it is shared
@@ -55,13 +57,21 @@
 #include "base/thread.h"
 #include "userland/desktop/paths.h"
 
-/* The faces a text system holds: sans, monospace, the fallback, the Japanese fallback, the colour emoji font, then the page's web fonts. */
+#include <truetype/truetype.h>
+
+/*
+ * The faces a text system holds: sans, monospace, the fallback, the Japanese
+ * fallback, the colour emoji font, the fonts of the other scripts and of signs
+ * (the face of a script is TEXT_FACE_SCRIPT + enum truetype_script - 1), then
+ * the page's web fonts.
+ */
 #define TEXT_FACE_SANS		0
 #define TEXT_FACE_MONO		1
 #define TEXT_FACE_FALLBACK	2
 #define TEXT_FACE_FALLBACK_JA	3
 #define TEXT_FACE_EMOJI		4
-#define TEXT_FACE_WEB		5
+#define TEXT_FACE_SCRIPT	5
+#define TEXT_FACE_WEB		(TEXT_FACE_SCRIPT + TRUETYPE_SCRIPTS)
 #define TEXT_WEB_FACES		256
 /* The most web faces the faces scripts made open (text_script_face): the rest are the style sheets'. */
 #define TEXT_SCRIPT_WEB_FACES	192
@@ -83,6 +93,9 @@
 #define TEXT_PATH_BOLD		TEXT_FACE_WEB
 #define TEXT_PATH_FALLBACK_MONO	(TEXT_FACE_WEB + 1)
 #define TEXT_PATHS		(TEXT_FACE_WEB + 2)
+
+_Static_assert(TEXT_FACES <= 512, "a face's number fits the 9 bits of a glyph's key");
+_Static_assert(TRUETYPE_SCRIPTS <= 32, "the scripts still to try fit the bits of one word");
 
 /*
  * The code points past Unicode's last from which text_glyph takes a glyph
@@ -151,7 +164,6 @@ _Static_assert(TEXT_GLYPH_PLAIN + TEXT_UPRIGHT_LIMIT <= 0x200000U, "every glyph'
 /* The most single substitution subtables of a face's vertical forms. */
 #define TEXT_VERTICAL_TABLES	8U
 
-struct truetype_face;
 struct truetype_glyph_outline;
 struct text_glyph_entry;
 
@@ -468,6 +480,8 @@ struct text_system {
 	char *fallback_path;
 	/* Whether the Japanese fallback (text_default_path) is still to be tried when a character first needs it. */
 	int fallback_ja_wanted;
+	/* The scripts whose font (text_default_path) is still to be tried when a character first needs it (bit enum truetype_script - 1). */
+	unsigned scripts_wanted;
 	/* Whether the colour emoji font (text_default_path) is still to be tried when a character first needs it. */
 	int emoji_wanted;
 	/* Whether a font text_select_font selects takes the Japanese fallback first (the user's language is Japanese). */

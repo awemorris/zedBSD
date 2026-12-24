@@ -94,9 +94,9 @@ MUTATIONS = [
      "if (page->private_page != NULL)",
      "an mprotect counts copy-on-write pages as written"),
     ("M14", UNMAP,
-     "\t\tif ((region->flags & VM_REGION_IMMUTABLE) != 0)\n\t\t\treturn EACCES;\n\t}\n\n\t/* Splits",
+     "\t\tif ((region->flags & VM_REGION_IMMUTABLE) != 0)\n\t\t\treturn EACCES;\n\t}\n\n\t/* Takes",
      "\t\tif ((region->flags & VM_REGION_IMMUTABLE) != 0)\n\t\t\treturn EACCES;\n"
-     "\t\tif (region->pages != NULL && region->pages->wire_count != 0)\n\t\t\treturn EBUSY;\n\t}\n\n\t/* Splits",
+     "\t\tif (region->pages != NULL && region->pages->wire_count != 0)\n\t\t\treturn EBUSY;\n\t}\n\n\t/* Takes",
      "munmap() refuses a wired page"),
     ("M15", UNMAP,
      "\t\tif (region->hold_count != 0) {\n\t\t\terror = EAGAIN;\n\t\t\tgoto out_locked;\n\t\t}\n",

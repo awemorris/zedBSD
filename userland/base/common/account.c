@@ -362,33 +362,62 @@ account_shadow_set(
 	return error;
 }
 
-/* Tells whether a user is in the wheel group: as its primary group, or named in it. */
+/*
+ * Tells whether a user is in the wheel group: as its primary group, or named
+ * in it.  A group file that cannot be read says no.
+ */
 int
 account_in_wheel(
 	const char *name,
 	gid_t primary)
 {
+	int in_wheel;
+
+	/* The answer of a read that failed is no. */
+	(void)account_wheel_read(name, primary, &in_wheel);
+	return in_wheel;
+}
+
+/*
+ * Reads whether a user is in the wheel group into *in_wheel.  Returns 0 when
+ * the group file was read (also when it has no wheel group, *in_wheel then
+ * 0), or the errno of the read, with *in_wheel 0.
+ */
+int
+account_wheel_read(
+	const char *name,
+	gid_t primary,
+	int *in_wheel)
+{
 	struct group *wheel;
 	unsigned index;
 	int same;
 
-	/* The wheel group. */
+	/* No, until the group says so. */
+	*in_wheel = 0;
+
+	/* The wheel group; errno, cleared first, tells a failed read from a group not there. */
+	errno = 0;
 	wheel = getgrnam("wheel");
 	if (wheel == NULL)
-		return 0;
+		return errno;
 
 	/* The user's primary group. */
-	if (wheel->gr_gid == primary)
-		return 1;
+	if (wheel->gr_gid == primary) {
+		*in_wheel = 1;
+		return 0;
+	}
 
 	/* Or a member by name. */
 	for (index = 0; wheel->gr_mem != NULL && wheel->gr_mem[index] != NULL; index++) {
 		same = strcmp(wheel->gr_mem[index], name);
-		if (same == 0)
-			return 1;
+		if (same == 0) {
+			*in_wheel = 1;
+			return 0;
+		}
 	}
 
-	/* Not in it. */
+	/* Succeeded: read, and the user is not in it. */
 	return 0;
 }
 

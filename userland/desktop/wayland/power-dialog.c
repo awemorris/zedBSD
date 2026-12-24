@@ -542,6 +542,7 @@ power_draw_button(
 	float alpha;
 	const char *text;
 	int32_t width;
+	unsigned kept;
 	int enabled;
 
 	/* A choice that may not be taken is faint. */
@@ -580,6 +581,11 @@ power_draw_button(
 		}
 	}
 
+	/* The white words on the red stay white in the dark appearance too, which turns a white over. */
+	kept = server->keep_colours;
+	if (choice == KWL_POWER_POWEROFF)
+		kept = kwl_accent_as_is(server);
+
 	/* The button. */
 	glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], POWER_BUTTON_RADIUS, fill);
 
@@ -587,6 +593,7 @@ power_draw_button(
 	text = power_words(choice);
 	width = glass_text_width(server, SIZE_SEARCH, text);
 	glass_draw_text(server, command, SIZE_SEARCH, rect[0] + (rect[2] - width) / 2, rect[1] + rect[3] / 2 + 7, text, rect[2] - 24, ink);
+	kwl_accent_done(server, kept);
 }
 
 /* Gives a choice's words in the session's language. */

@@ -147,6 +147,7 @@ int
 main(void)
 {
 	struct kl_text text;
+	unsigned face;
 	int error;
 
 	/* A font that does not exist: the open fails and nothing stays open. */
@@ -162,8 +163,9 @@ main(void)
 	/* No font was opened into the closed struct (the emoji font is tried only after the guard). */
 	CHECK(text.emoji_tried == 0);
 	CHECK(text.ja_tried == 0);
-	CHECK(text.faces[KL_TEXT_FACES - 1].face == NULL);
-	CHECK(text.faces[2].face == NULL);
+	CHECK(text.scripts_tried == 0U);
+	for (face = 0; face < KL_TEXT_FACES; face++)
+		CHECK(text.faces[face].face == NULL);
 	CHECK(text.cache == NULL);
 
 	/* Closing is harmless, twice and then used once more. */

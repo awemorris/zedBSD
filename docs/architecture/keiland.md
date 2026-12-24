@@ -524,6 +524,31 @@ user's program. Where the system has no keys to offer,
 `kl_security_key_capabilities` answers 0. The limits of this are in
 [Security](security.md#security-keys-for-applications).
 
+The dialog shows what to do largest, with a picture of the key and the hand
+where there is one. Who asks (the compositor's mark, the site, the origin, the
+application and any warning) comes before it: in a column on the left with the
+buttons under it on a wide screen, above it on a tall one. The shape follows the
+screen's aspect ratio: a square or wider screen has two columns, a taller one
+has one, and a screen keeps the shape it has until the other side is a tenth
+longer. A low screen packs the two columns closer. The card, the site and the
+buttons do not move while the dialog changes between the PIN, the touch, the
+insertion and the check. The mark, the site, the origin, the application and
+the warning are never left out; where the screen is too small, the key's model,
+the heading, the account's name, the top page and the line of explanation are.
+In two columns the site takes two lines, and the page two or (in a low card)
+three, before their left is cut, so that the end that names their owner stays.
+The site's second line starts after a '.' where that fills at least half of it.
+Where the left column would not keep the top page, the page and then the site
+give up their extra lines first. A request long enough to
+say that its time is nearly over keeps the line for it from the start, and an
+account or a button that moves for any reason while its state is on screen takes
+no press until it has been seen there for 500 ms. So does another list of
+accounts under the same state.
+When the screen's size, scale or turning changes, what is held is let go, the
+card is laid out again and no press is taken until the new places have been on
+screen for 500 ms; the keyboard, the typed PIN and the request go on.  The
+administrator permission dialog lets go of its buttons the same way.
+
 ### 2. On Keiland's compositor for Linux and FreeBSD
 
 The Linux and FreeBSD builds ([apps/keiland/linux](../../apps/keiland/linux/),
@@ -781,6 +806,13 @@ behaves like the desktop. sessiond starts it like this:
    again at the next request. It answers `ERROR busy` while it is stopping
    itself. A session's `POWER` request is answered the same way, or
    `FAIL wheel` for a user who is neither root nor in `wheel`.
+
+   Membership of `wheel` is read from the group file at each request. When the
+   disk that holds the file is gone (`ENXIO` or `EIO`), the answer read as the
+   session started is used, unless a read since then showed the user removed;
+   the compositor likewise keeps offering the power actions it last offered.
+   This is for `POWER` alone: `SERVICE`, the admin actions and `sudo` take a
+   file they cannot read as no.
 
    Anything else is answered `ERROR`, and a request that comes while another
    is answered (but `CANCEL`) is answered `ERROR busy`. The line after `AUTH`

@@ -23,11 +23,14 @@ extern "C" {
 struct truetype_face;
 
 /*
- * How many fonts the text draws from: the main one, a fallback, and the
- * colour emoji font (KL_TEXT_EMOJI, opened the first time a character neither
- * of the others has is drawn).
+ * How many fonts the text draws from: the main one, the Japanese fallback, a
+ * fallback, the colour emoji font (KL_TEXT_EMOJI, opened the first time a
+ * character neither of the others has is drawn), and since KL_VERSION 127 the
+ * fonts of other scripts and of signs (libtruetype's enum truetype_script,
+ * each opened the first time a character needs it).  It has room to spare,
+ * so that one more font does not change struct kl_text again.
  */
-#define KL_TEXT_FACES		4
+#define KL_TEXT_FACES		24
 #define KL_TEXT_EMOJI		"/usr/share/fonts/keiland-emoji.ttf"
 
 /*
@@ -63,13 +66,15 @@ struct kl_text_face {
  *
  * One lives for the whole program.  The cache is emptied when it fills up,
  * which only costs drawing the glyphs again.  emoji_tried says the emoji font
- * (faces[2]) was looked for.
+ * (faces[3]) was looked for, and scripts_tried which scripts' fonts were
+ * (bit enum truetype_script - 1).
  */
 struct kl_text {
 	struct kl_text_face faces[KL_TEXT_FACES];
 	int face_count;
 	int ja_tried;
 	int emoji_tried;
+	unsigned scripts_tried;
 	struct kl_glyph *cache;
 	unsigned cache_size;
 	unsigned cache_used;

@@ -22,6 +22,11 @@
  * is read against the last drawn frame, which is what the person saw.  A
  * PIN is sent once per confirming, never again by itself.
  *
+ * When the screen's size or turning changes, what is held is let go and the
+ * card is laid out again; no press is taken until the new places have been
+ * on screen for KEY_VIEW_ARM_MS, for a finger may be over something else
+ * than it meant.  The keyboard goes on, as its keys are not places.
+ *
  * A dialog that goes for a reason other than the person's while a PIN is
  * being typed keeps the rest of the typing and the presses from the window
  * below until the typing pauses (kwl_key_view_drain).
@@ -46,6 +51,10 @@
 
 /* How long a state is on screen before what accepts may act (ms). */
 #define KEY_VIEW_ARM_MS		500U
+
+/* The least a request's time for the card to say that it is nearly over, and how long before its end (ms). */
+#define KEY_VIEW_LATE_WHOLE_MS	60000U
+#define KEY_VIEW_LATE_LEFT_MS	(KWL_KEY_VIEW_LATE_SECONDS * 1000U)
 
 /* How long the typing has to pause before a PIN's field takes it, and how long a repeating key holds it back (ms). */
 #define KEY_VIEW_PAUSE_MS	500U
@@ -100,6 +109,10 @@ static int key_view_type(struct kwl_server *server, uint32_t key);
 static int key_view_after_key(struct kwl_server *server, uint32_t key, uint32_t state, int held);
 static int key_view_guarded(struct kwl_server *server, uint32_t state);
 static void key_view_names(struct kwl_server *server, const struct key_ask_request *request);
+static void key_view_relist(void);
+static void key_view_single_spaces(char *text);
+static size_t key_view_space(const char *text);
+static int key_view_moved(const struct kwl_key_ask_layout *layout);
 static void key_view_clean(char *out, size_t size, const char *text, size_t characters);
 
 /*
@@ -141,6 +154,10 @@ kwl_key_view_open(
 	key_view.hover = KEY_VIEW_NONE;
 	kwl_keypad_reset(&key_view.keypad, 0U);
 	key_view_names(server, request);
+
+	/* A request of a minute or more says once that half a minute is left. */
+	if (request->timeout_ms >= KEY_VIEW_LATE_WHOLE_MS)
+		key_view.late_ms = request->due_ms - KEY_VIEW_LATE_LEFT_MS;
 
 	/* No client has the keyboard or the pointer while it shows (seat.c), and the cursor is the compositor's arrow. */
 	kwl_seat_focus(server);
@@ -236,9 +253,17 @@ kwl_key_view_state(
 	int wrong,
 	unsigned accounts)
 {
+	unsigned before;
+	unsigned relisted;
+
 	/* Only a dialog that shows. */
 	if (!key_view.open)
 		return;
+
+	/* The list of accounts as it was, and whether a name of it changed. */
+	before = key_view.account_count;
+	relisted = key_view.relisted;
+	key_view.relisted = 0U;
 
 	/* The counts, of this state or the new one. */
 	if (accounts > KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX)
@@ -250,8 +275,28 @@ kwl_key_view_state(
 	key_view.wrong = wrong;
 	key_view.account_count = accounts;
 	server->dirty = 1;
-	if (state == key_view.state && notice == key_view.notice && state != KWL_KEY_STATE_PIN)
+
+	/* A key that was there is asked for again when it goes; one that is not registered asks for another. */
+	switch (state) {
+	case KWL_KEY_STATE_TOUCH:
+	case KWL_KEY_STATE_PIN:
+	case KWL_KEY_STATE_CHECKING:
+	case KWL_KEY_STATE_REPLUG:
+		key_view.had_key = 1U;
+		break;
+	case KWL_KEY_STATE_WRONG_KEY:
+		key_view.had_key = 0U;
+		break;
+	default:
+		break;
+	}
+
+	if (state == key_view.state && notice == key_view.notice && state != KWL_KEY_STATE_PIN) {
+		/* Another list of accounts under the same state: what was held chose on the old one. */
+		if (state == KWL_KEY_STATE_ACCOUNT && (relisted != 0U || accounts != before))
+			key_view_relist();
 		return;
+	}
 
 	/* A new screen (each asking for a PIN is one): nothing typed or held carries over, and it is not armed until it has been seen. */
 	kwl_key_secret_wipe();
@@ -287,19 +332,29 @@ kwl_key_view_account(
 	const struct kl_backend_security_key_account *account)
 {
 	struct kwl_key_view_account *slot;
+	struct kwl_key_view_account kept;
 	size_t length;
+	int name_differs;
+	int display_differs;
 
 	/* Within the list. */
 	if (index >= KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX)
 		return;
 
 	/* The names, made fit to be drawn; the key may have left them unended. */
-	slot = &key_view.accounts[index];
 	length = strnlen(account->name, sizeof(account->name));
-	(void)kwl_key_text_clean(slot->name, sizeof(slot->name), account->name, length, KWL_KEY_VIEW_NAME_CHARACTERS);
+	(void)kwl_key_text_clean(kept.name, sizeof(kept.name), account->name, length, KWL_KEY_VIEW_NAME_CHARACTERS);
 	length = strnlen(account->display_name, sizeof(account->display_name));
-	(void)kwl_key_text_clean(slot->display_name, sizeof(slot->display_name), account->display_name, length,
+	(void)kwl_key_text_clean(kept.display_name, sizeof(kept.display_name), account->display_name, length,
 	    KWL_KEY_VIEW_NAME_CHARACTERS);
+
+	/* Another name in the row makes another list. */
+	slot = &key_view.accounts[index];
+	name_differs = strcmp(slot->name, kept.name);
+	display_differs = strcmp(slot->display_name, kept.display_name);
+	if (name_differs != 0 || display_differs != 0)
+		key_view.relisted = 1U;
+	*slot = kept;
 }
 
 /*
@@ -350,25 +405,63 @@ kwl_key_view_first_ms(
 	return key_view.first_ms;
 }
 
-/* Gives when the dialog is to be drawn again because it becomes armed, or UINT64_MAX when it is not. */
+/*
+ * Gives when the dialog is to be drawn again, because it becomes armed or
+ * because its time is nearly over, or UINT64_MAX when it is not.
+ */
 uint64_t
 kwl_key_view_due_ms(
 	void)
 {
 	uint64_t until;
+	uint64_t late;
 
-	/* Nothing waits before the state was drawn, or once it was drawn armed. */
-	if (!key_view.open || key_view.state_ms == 0U || key_view.armed_drawn)
+	/* Nothing without a dialog. */
+	if (!key_view.open)
 		return UINT64_MAX;
 
-	/* While the PIN's field waits, the time it stops waiting. */
-	if (key_view.typing_ms != 0U) {
-		until = key_view.typing_ms + KEY_VIEW_PAUSE_MS;
-		return until;
-	}
+	/* The line saying that the time is nearly over, once. */
+	late = UINT64_MAX;
+	if (key_view.late_ms != 0U && !key_view.late_drawn)
+		late = key_view.late_ms;
 
-	/* Succeeded: the time it arms. */
-	return key_view.state_ms + KEY_VIEW_ARM_MS;
+	/* Nothing else waits before the state was drawn, or once it was drawn armed. */
+	if (key_view.state_ms == 0U || key_view.armed_drawn)
+		return late;
+
+	/* While the PIN's field waits, the time it stops waiting; else the time it arms. */
+	until = key_view.state_ms + KEY_VIEW_ARM_MS;
+	if (key_view.typing_ms != 0U)
+		until = key_view.typing_ms + KEY_VIEW_PAUSE_MS;
+
+	/* Succeeded: the sooner of the two. */
+	if (late < until)
+		return late;
+	return until;
+}
+
+/*
+ * Lets go of what is held and lays the card out again, for the screen's size
+ * or turning changes: the next frame draws the new places, and no press is
+ * taken until they have been seen for a moment.  The rest of the dialog, the
+ * PIN typed among it, stays.
+ */
+void
+kwl_key_view_refit(
+	void)
+{
+	/* Only a dialog that shows. */
+	if (!key_view.open)
+		return;
+
+	/* What a finger or the pointer is on may be somewhere else now. */
+	key_view.pressed = KEY_VIEW_NONE;
+	key_view.hover = KEY_VIEW_NONE;
+	key_view.laid_out = 0U;
+
+	/* The time the new places count from is the next frame's. */
+	key_view.refit = 1U;
+	key_view.settled_ms = 0U;
 }
 
 /* Gives the dialog's state to the drawing. */
@@ -449,14 +542,28 @@ kwl_key_view_armed(
 	return 1;
 }
 
-/* Takes the placement the drawing laid out, and lays the keypad's keys out in it. */
+/*
+ * Takes the placement the drawing laid out, and lays the keypad's keys out in
+ * it.  An account or a button that moves while its state is on screen is let
+ * go and seen again, as after a change of the screen.
+ */
 void
 kwl_key_view_place(
 	const struct kwl_key_ask_layout *layout)
 {
+	int moved;
+
+	/* What a press was on may be somewhere else now. */
+	moved = key_view_moved(layout);
+	if (moved)
+		kwl_key_view_refit();
+
 	/* The frame's placement, which the input is read against from now. */
 	key_view.layout = *layout;
 	key_view.laid_out = 1U;
+
+	/* The side is kept for the next change of the screen. */
+	key_view.side = layout->space.side;
 
 	/* The keypad, when the card has one. */
 	key_view.pad_count = 0U;
@@ -472,6 +579,16 @@ kwl_key_view_drawn(
 	uint64_t now)
 {
 	int armed;
+
+	/* The new places after a change of the screen count from here. */
+	if (key_view.refit) {
+		key_view.refit = 0U;
+		key_view.settled_ms = now;
+	}
+
+	/* The line saying that the time is nearly over is on screen. */
+	if (key_view.late_ms != 0U && now >= key_view.late_ms)
+		key_view.late_drawn = 1U;
 
 	/* Remembers when the dialog first showed. */
 	if (key_view.first_ms == 0U)
@@ -926,6 +1043,13 @@ key_view_press(
 	int guarded;
 	int armed;
 
+	/* No press is taken before the places of a changed screen have been seen: it may be meant for what was there. */
+	now = kwl_milliseconds();
+	if (key_view.refit)
+		return;
+	if (key_view.settled_ms != 0U && now < key_view.settled_ms + KEY_VIEW_ARM_MS)
+		return;
+
 	/* The keypad's key, lit while held; one tapped while the field waits is not the PIN's. */
 	if (item >= KEY_VIEW_KEYPAD) {
 		key_view.pin_input_ms = kwl_milliseconds();
@@ -952,7 +1076,6 @@ key_view_press(
 		return;
 
 	/* An unarmed item takes no press. */
-	now = kwl_milliseconds();
 	armed = kwl_key_view_armed(now);
 	if (item != KEY_VIEW_CANCEL && !armed)
 		return;
@@ -1237,6 +1360,7 @@ key_view_names(
 		named = kwl_home_app_named(server, program, name, sizeof(name));
 		if (named) {
 			key_view_clean(key_view.app, sizeof(key_view.app), name, strlen(name));
+			key_view_single_spaces(key_view.app);
 		} else {
 			key_view.app_is_path = 1U;
 			key_view_clean(key_view.app, sizeof(key_view.app), program, strlen(program));
@@ -1253,6 +1377,123 @@ key_view_names(
 	/* Says when the key's make and model are asked for. */
 	if (request->attestation != KL_SECURITY_KEY_WIRE_ATTESTATION_NONE)
 		key_view.model = 1U;
+}
+
+/* Lets go of what is held on the list of accounts, turns to its first page and waits for the new one to be seen. */
+static void
+key_view_relist(
+	void)
+{
+	/* A press on Cancel stays. */
+	if (key_view.pressed != KEY_VIEW_CANCEL)
+		key_view.pressed = KEY_VIEW_NONE;
+
+	/* Arms again from the next frame, as for a new state. */
+	key_view.hover = KEY_VIEW_NONE;
+	key_view.account_page = 0U;
+	key_view.focus = KEY_VIEW_CANCEL;
+	key_view.state_ms = 0U;
+	key_view.armed_drawn = 0U;
+}
+
+/*
+ * Leaves one space where a name has a run of any spaces, so that no part of it
+ * stands apart as if it were a line of its own.
+ */
+static void
+key_view_single_spaces(
+	char *text)
+{
+	size_t from;
+	size_t to;
+	size_t space;
+
+	/* Copies each byte, and a space for a run of spaces of any kind. */
+	to = 0U;
+	from = 0U;
+	while (text[from] != '\0') {
+		space = key_view_space(text + from);
+		if (space == 0U) {
+			text[to] = text[from];
+			to++;
+			from++;
+			continue;
+		}
+
+		/* One space, unless the last byte is one already. */
+		from += space;
+		if (to == 0U || text[to - 1U] != ' ') {
+			text[to] = ' ';
+			to++;
+		}
+	}
+
+	/* Ends the shorter name. */
+	text[to] = '\0';
+}
+
+/*
+ * Gives how many bytes the space at text takes, 0 when no space is there: the
+ * ASCII space, the no-break spaces U+00A0 and U+202F, the spaces U+2000 to
+ * U+200A, U+205F and the ideographic space U+3000.
+ */
+static size_t
+key_view_space(
+	const char *text)
+{
+	const unsigned char *at;
+
+	/* The one byte of ASCII, then those of two and three bytes. */
+	at = (const unsigned char *)text;
+	if (at[0] == ' ')
+		return 1U;
+	if (at[0] == 0xC2U && at[1] == 0xA0U)
+		return 2U;
+	if (at[0] == 0xE2U && at[1] == 0x80U && ((at[2] >= 0x80U && at[2] <= 0x8AU) || at[2] == 0xAFU))
+		return 3U;
+	if (at[0] == 0xE2U && at[1] == 0x81U && at[2] == 0x9FU)
+		return 3U;
+	if (at[0] == 0xE3U && at[1] == 0x80U && at[2] == 0x80U)
+		return 3U;
+
+	/* Succeeded: not a space. */
+	return 0U;
+}
+
+/* Tells whether an account or a button of the dialog, whose state is on screen, would be placed elsewhere. */
+static int
+key_view_moved(
+	const struct kwl_key_ask_layout *layout)
+{
+	const struct kwl_key_ask_layout *seen;
+	unsigned rows;
+	unsigned row;
+	int differs;
+
+	/* Nothing moves before the state is seen. */
+	if (!key_view.open || !key_view.laid_out || key_view.state_ms == 0U)
+		return 0;
+
+	/* The rows of accounts both have. */
+	seen = &key_view.layout;
+	rows = seen->accounts;
+	if (layout->accounts < rows)
+		rows = layout->accounts;
+	for (row = 0U; row < rows; row++) {
+		differs = memcmp(seen->account[row], layout->account[row], sizeof(layout->account[row]));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* The buttons, when there are as many as before. */
+	if (seen->buttons == layout->buttons) {
+		differs = memcmp(seen->button, layout->button, sizeof(layout->button));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* Succeeded: everything a press may be on is where it was. */
+	return 0;
 }
 
 /* Copies a text made fit to be drawn, of at most this many characters. */
