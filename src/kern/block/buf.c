@@ -88,8 +88,9 @@
  * flusher wakes every BUF_FLUSH_INTERVAL ticks and writes each buffer that
  * has been dirty for BUF_FLUSH_AGE ticks, oldest first, then flushes the
  * devices it wrote to (at most BUF_FLUSH_LEAVES of them, and at most
- * BUF_FLUSH_PASS_MAX buffers a pass).  A short-lived file is usually gone
- * before then.
+ * BUF_FLUSH_PASS_MAX buffers a pass).  A line whose last write failed waits
+ * until the others are written.  A short-lived file is usually gone before
+ * then.
  *
  * Dirty memory is bounded by a 1/BUF_DIRTY_SHARE part of the cache, so it
  * never fills a small cache, and by BUF_DIRTY_SMALL as well for a write to a
@@ -568,7 +569,7 @@ static void hash_remove_locked(struct buf *buffer);
 static struct buf * hash_find_locked(struct disk *disk, uint64_t block);
 static void stat_add(volatile uint64_t *counter, uint64_t value);
 static void flusher(void *argument);
-static struct buf *oldest_aged(uint64_t cutoff);
+static struct buf *oldest_aged(uint64_t cutoff, int failed);
 static int flush_aged(uint64_t cutoff);
 static int writes_delayed(const struct disk *disk, const struct io_context *context, int raw);
 static int write_range(struct disk *disk, uint64_t block, uint32_t count, const void *data, const struct io_context *context, int raw);
@@ -5856,25 +5857,29 @@ flusher(
 
 /*
  * Takes a reference to the oldest dirty buffer a journal does not pin,
- * when it has been dirty since the cutoff tick or earlier.
+ * when it has been dirty since the cutoff tick or earlier: of those whose
+ * last write failed when failed is nonzero, of the others when it is zero.
  */
 static struct buf *
 oldest_aged(
-	uint64_t cutoff)
+	uint64_t cutoff,
+	int failed)
 {
 	struct buf *candidate;
 	unsigned long irq;
 
 	/*
 	 * Walks the dirty list, which is in the order buffers became dirty,
-	 * past the old buffers a journal pins.
+	 * past the old buffers a journal pins and those of the other kind.
+	 * The failure flag is only a hint here.
 	 */
 	irq = spin_lock_irqsave(&dirty_index_lock);
 
 	candidate = dirty_head;
 	while (candidate != NULL &&
 	       candidate->b_dirty_tick <= cutoff &&
-	       candidate->b_journal_pin)
+	       (candidate->b_journal_pin ||
+		((candidate->b_flags & BUF_ERROR) != 0) != (failed != 0)))
 		candidate = candidate->b_dirty_next;
 
 	/* Holds a buffer old enough to write; a younger one is not taken. */
@@ -5895,8 +5900,9 @@ oldest_aged(
  * flushes the devices written to.
  *
  * The global dirty list is in the order buffers became dirty, so the pass
- * stops at the first younger one.  A failed write ends the pass: the
- * buffer stays dirty and is tried again at the next interval.
+ * stops at the first younger one.  A failed write ends the pass: the buffer
+ * stays dirty, and the later passes go past it.  A pass that has no other
+ * buffer left to write tries the failed ones again, oldest first.
  */
 static int
 flush_aged(
@@ -5910,6 +5916,7 @@ flush_aged(
 	unsigned written;
 	int error;
 	int known;
+	int failed;
 
 	/*
 	 * Writes the oldest dirty buffer while it is old enough.  A buffer
@@ -5917,9 +5924,18 @@ flush_aged(
 	 */
 	count = 0;
 	error = 0;
+	failed = 0;
 	for (written = 0; written < BUF_FLUSH_PASS_MAX; written++) {
-		/* Takes the oldest buffer; the pass ends when none is old enough. */
-		candidate = oldest_aged(cutoff);
+		/* Takes the oldest buffer that has not failed. */
+		candidate = oldest_aged(cutoff, failed);
+
+		/* With nothing else to write, takes the ones that failed. */
+		if (candidate == NULL && !failed) {
+			failed = 1;
+			candidate = oldest_aged(cutoff, failed);
+		}
+
+		/* The pass ends when none is old enough. */
 		if (candidate == NULL)
 			break;
 
