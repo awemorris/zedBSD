@@ -14,8 +14,13 @@
  * vertex shader stretches the square over the pixels the rectangle touches
  * and the fragment shader weighs each pixel by the CPU renderer's coverage
  * rule, so the blend (straight alpha, over the canvas color the pass clears
- * to) gives the CPU renderer's picture.  The instances are drawn in the
- * list's order in one call, and Vulkan blends them in that order.  The
+ * to) gives the CPU renderer's picture.  A staged instance is packed into
+ * the 30 floats the vertex shaders read (paint/instance.h), so that the
+ * shaders stay within the 32 words the Raspberry Pi's GPU passes.  A piece
+ * of a blurred shadow and a glyph that shows an image have shaders of their
+ * own, and a plain rectangle may take a short one.  The instances are drawn
+ * in the list's order, run by run of one pipeline, and Vulkan blends them
+ * in that order.  The
  * hole of a video layer is an instance too, drawn by a second pipeline
  * (the same with a blend that keeps the target by one minus the hole's
  * alpha), so the instances around it are drawn in calls of their own.  A
@@ -49,6 +54,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -88,19 +94,30 @@
 
 /*
  * The most changes of pipeline one run of commands makes between the draws of its ranges; past it the rest is drawn
- * by the long shader.  A driver may hold a bounded number of draws in one render (PowerVR 512) and go on in another
- * job past it, which stores and loads every tile.
+ * by the long shader, but for the blurred shadows and the glyphs that show an image, which keep their own.  A driver
+ * may hold a bounded number of draws in one render (PowerVR 512) and go on in another job past it, which stores and
+ * loads every tile.
  */
 #define GPU_SWITCHES_MAX	128U
 
 /*
- * How an instance of a range is drawn: by the long shader, by the short way without blending or with it, or not at
- * all (a measuring mode).
+ * How an instance of a range is drawn: by the long shader, by the short way without blending or with it, by the
+ * shader of a blurred shadow or of a glyph that shows an image, or not at all (a measuring mode).
  */
 #define GPU_WAY_LONG		0
 #define GPU_WAY_FLAT		1
 #define GPU_WAY_TINT		2
-#define GPU_WAY_SKIP		3
+#define GPU_WAY_SHADOW		3
+#define GPU_WAY_TILE		4
+#define GPU_WAY_SKIP		5
+
+/*
+ * How a pipeline of the items blends: premultiplied over the target, keeping it by one minus the source's alpha
+ * only (a video layer's hole clears), or not at all.
+ */
+#define GPU_BLEND_OVER		0
+#define GPU_BLEND_HOLE		1
+#define GPU_BLEND_NONE		2
 
 /* The smallest rounded rectangle, in pixels, split into pieces so that its middle takes the short way. */
 #define GPU_SPLIT_AREA_MIN	4096.0f
@@ -245,7 +262,8 @@ static int gpu_range_way(const struct paint_gpu *gpu, size_t index, int previous
 static int gpu_instance_plain(const struct gpu_instance *instance);
 static int gpu_stage_rounded(struct paint_gpu *gpu, const struct gpu_instance *whole, const struct paint_clip_round *round);
 static void gpu_box(float *box, float left, float top, float right, float bottom);
-static void gpu_flat_pipelines(struct paint_gpu *gpu, const VkGraphicsPipelineCreateInfo *pipeline, VkPipelineColorBlendAttachmentState *attachment, VkPipelineShaderStageCreateInfo *stages);
+static VkResult gpu_item_pipeline(struct paint_gpu *gpu, const uint32_t *vertex_code, size_t vertex_size, const uint32_t *fragment_code, size_t fragment_size, int blend, VkPipeline *pipeline);
+static VkPipeline gpu_way_pipeline(const struct paint_gpu *gpu, int way);
 static void gpu_level_chain(struct paint_gpu *gpu, struct gpu_level *level);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
@@ -1082,7 +1100,7 @@ paint_gpu_record(
 	wb_stats_add(WB_STAT_GPU_RECORD_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_GPU_FRAMES_COUNT, 1);
 	wb_stats_set(WB_STAT_GPU_ITEMS_COUNT, (int64_t)gpu->staged.count);
-	wb_stats_set(WB_STAT_GPU_VERTEX_BYTES, (int64_t)(gpu->staged.count * sizeof(struct gpu_instance)));
+	wb_stats_set(WB_STAT_GPU_VERTEX_BYTES, (int64_t)(gpu->staged.count * sizeof(struct gpu_item)));
 }
 
 /*
@@ -1253,6 +1271,10 @@ paint_gpu_close(
 			vkDestroyPipeline(gpu->device, gpu->flat_pipeline, NULL);
 		if (gpu->tint_pipeline != VK_NULL_HANDLE)
 			vkDestroyPipeline(gpu->device, gpu->tint_pipeline, NULL);
+		if (gpu->shadow_pipeline != VK_NULL_HANDLE)
+			vkDestroyPipeline(gpu->device, gpu->shadow_pipeline, NULL);
+		if (gpu->tile_pipeline != VK_NULL_HANDLE)
+			vkDestroyPipeline(gpu->device, gpu->tile_pipeline, NULL);
 		if (gpu->layout != VK_NULL_HANDLE)
 			vkDestroyPipelineLayout(gpu->device, gpu->layout, NULL);
 		if (gpu->descriptor_pool != VK_NULL_HANDLE)
@@ -1949,28 +1971,31 @@ gpu_atlas_grow(
 	return gpu_atlas(gpu, size / 2U);
 }
 
-/* Writes the staged items into the buffer, after the corners. */
+/* Packs the staged items into the buffer, after the corners. */
 static void
 gpu_vertices(
 	struct paint_gpu *gpu)
 {
 	const struct gpu_instance *items;
-	struct gpu_instance *buffer;
+	struct gpu_item *buffer;
 	size_t index;
 	size_t at;
 
 	items = gpu->staged.items;
-	buffer = (struct gpu_instance *)(void *)((unsigned char *)gpu->instance_map + GPU_CORNER_BYTES);
+	buffer = (struct gpu_item *)(void *)((unsigned char *)gpu->instance_map + GPU_CORNER_BYTES);
 
-	/* A frame drawn again writes only the instances it changed, when the buffer holds the others. */
+	/* A frame drawn again packs only the instances it changed, when the buffer holds the others. */
 	if (gpu->replayed && gpu->vertices_current) {
 		for (index = 0; index < gpu->replay_dirty.count; index++) {
 			at = *(const size_t *)wb_vector_at(&gpu->replay_dirty, index);
-			buffer[at] = items[at];
+			gpu_item_pack(&buffer[at], &items[at]);
 		}
 		return;
 	}
-	memcpy(buffer, items, gpu->staged.count * sizeof(*items));
+
+	/* Packs every one of them. */
+	for (at = 0; at < gpu->staged.count; at++)
+		gpu_item_pack(&buffer[at], &items[at]);
 }
 
 /* Makes the instance buffer for a number of instances, replacing the old one. */
@@ -1995,7 +2020,7 @@ gpu_instances(
 	/* The buffer. */
 	memset(&buffer, 0, sizeof(buffer));
 	buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-	buffer.size = (VkDeviceSize)(GPU_CORNER_BYTES + count * sizeof(struct gpu_instance));
+	buffer.size = (VkDeviceSize)(GPU_CORNER_BYTES + count * sizeof(struct gpu_item));
 	buffer.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 	buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	gpu->operation = "vkCreateBuffer";
@@ -2052,45 +2077,14 @@ gpu_instances_free(
 	gpu->instance_capacity = 0;
 }
 
-/* Makes the pipeline: a corner and its item per vertex, premultiplied blending. */
+/* Makes the pipelines of the items and their layout: the atlas's set and the target's size. */
 static VkResult
 gpu_pipeline(
 	struct paint_gpu *gpu)
 {
-	static const VkDynamicState dynamic[] = {
-		VK_DYNAMIC_STATE_VIEWPORT,
-		VK_DYNAMIC_STATE_SCISSOR
-	};
-	VkShaderModule vertex;
-	VkShaderModule fragment;
 	VkPushConstantRange push;
 	VkPipelineLayoutCreateInfo layout;
-	VkPipelineShaderStageCreateInfo stages[2];
-	VkVertexInputBindingDescription bindings[2];
-	VkVertexInputAttributeDescription attributes[10];
-	VkPipelineVertexInputStateCreateInfo input;
-	VkPipelineInputAssemblyStateCreateInfo assembly;
-	VkPipelineViewportStateCreateInfo viewport;
-	VkPipelineRasterizationStateCreateInfo raster;
-	VkPipelineMultisampleStateCreateInfo multisample;
-	VkPipelineColorBlendAttachmentState blend_attachment;
-	VkPipelineColorBlendStateCreateInfo blend;
-	VkPipelineDynamicStateCreateInfo dynamic_state;
-	VkGraphicsPipelineCreateInfo pipeline;
-	uint32_t index;
 	VkResult error;
-
-	/* The vertex shader module. */
-	error = paint_gpu_module(gpu, paint_display_vert, sizeof(paint_display_vert), &vertex);
-	if (error != VK_SUCCESS)
-		return error;
-
-	/* The fragment module; the vertex module goes when it cannot be made. */
-	error = paint_gpu_module(gpu, paint_display_frag, sizeof(paint_display_frag), &fragment);
-	if (error != VK_SUCCESS) {
-		vkDestroyShaderModule(gpu->device, vertex, NULL);
-		return error;
-	}
 
 	/* The layout: the atlas's set and the target's size. */
 	memset(&push, 0, sizeof(push));
@@ -2105,6 +2099,96 @@ gpu_pipeline(
 	layout.pPushConstantRanges = &push;
 	gpu->operation = "vkCreatePipelineLayout";
 	error = vkCreatePipelineLayout(gpu->device, &layout, NULL, &gpu->layout);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* The long shader, which draws most items. */
+	error = gpu_item_pipeline(gpu, paint_display_vert, sizeof(paint_display_vert), paint_display_frag, sizeof(paint_display_frag), GPU_BLEND_OVER, &gpu->pipeline);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* The holes of video layers are the same shaders that clear: the target is kept by one minus the hole's alpha. */
+	error = gpu_item_pipeline(gpu, paint_display_vert, sizeof(paint_display_vert), paint_display_frag, sizeof(paint_display_frag), GPU_BLEND_HOLE, &gpu->hole_pipeline);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* The blurred shadows' shader, without which they could not be drawn. */
+	error = gpu_item_pipeline(gpu, paint_display_vert, sizeof(paint_display_vert), paint_shadow_frag, sizeof(paint_shadow_frag), GPU_BLEND_OVER, &gpu->shadow_pipeline);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* The shader of the glyphs that show an image, without which they could not be drawn. */
+	error = gpu_item_pipeline(gpu, paint_display_vert, sizeof(paint_display_vert), paint_tile_frag, sizeof(paint_tile_frag), GPU_BLEND_OVER, &gpu->tile_pipeline);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/*
+	 * The short way of the plain rectangles, a shader that writes the item's color: without blending for the opaque
+	 * ones (the hidden surface removal of a tiling GPU can then use it), blended for the see-through ones.  One that
+	 * cannot be made is left out, and its items take the long shader.
+	 */
+	(void)gpu_item_pipeline(gpu, paint_plain_vert, sizeof(paint_plain_vert), paint_flat_frag, sizeof(paint_flat_frag), GPU_BLEND_NONE, &gpu->flat_pipeline);
+	(void)gpu_item_pipeline(gpu, paint_plain_vert, sizeof(paint_plain_vert), paint_flat_frag, sizeof(paint_flat_frag), GPU_BLEND_OVER, &gpu->tint_pipeline);
+
+	/* Succeeded: the pipelines. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Makes one pipeline of the items: a corner and its packed item per vertex, a vertex and a fragment shader, and a
+ * blend (GPU_BLEND_*).  Its modules are destroyed again; the pipeline is VK_NULL_HANDLE when it cannot be made.
+ */
+static VkResult
+gpu_item_pipeline(
+	struct paint_gpu *gpu,
+	const uint32_t *vertex_code,
+	size_t vertex_size,
+	const uint32_t *fragment_code,
+	size_t fragment_size,
+	int blend,
+	VkPipeline *pipeline)
+{
+	static const VkDynamicState dynamic[] = {
+		VK_DYNAMIC_STATE_VIEWPORT,
+		VK_DYNAMIC_STATE_SCISSOR
+	};
+	/* Where each field of a packed item is, locations 1 to 8 (location 0 is the corner). */
+	static const uint32_t offsets[] = {
+		offsetof(struct gpu_item, rect), offsetof(struct gpu_item, paint), offsetof(struct gpu_item, source),
+		offsetof(struct gpu_item, texels), offsetof(struct gpu_item, shape), offsetof(struct gpu_item, clip),
+		offsetof(struct gpu_item, radius_x), offsetof(struct gpu_item, radius_y)
+	};
+	VkShaderModule vertex;
+	VkShaderModule fragment;
+	VkPipelineShaderStageCreateInfo stages[2];
+	VkVertexInputBindingDescription bindings[2];
+	VkVertexInputAttributeDescription attributes[9];
+	VkPipelineVertexInputStateCreateInfo input;
+	VkPipelineInputAssemblyStateCreateInfo assembly;
+	VkPipelineViewportStateCreateInfo viewport;
+	VkPipelineRasterizationStateCreateInfo raster;
+	VkPipelineMultisampleStateCreateInfo multisample;
+	VkPipelineColorBlendAttachmentState attachment;
+	VkPipelineColorBlendStateCreateInfo blend_state;
+	VkPipelineDynamicStateCreateInfo dynamic_state;
+	VkGraphicsPipelineCreateInfo create;
+	uint32_t index;
+	VkResult error;
+
+	/* No pipeline until one is made. */
+	*pipeline = VK_NULL_HANDLE;
+
+	/* The vertex shader module. */
+	error = paint_gpu_module(gpu, vertex_code, vertex_size, &vertex);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* The fragment module; the vertex module goes when it cannot be made. */
+	error = paint_gpu_module(gpu, fragment_code, fragment_size, &fragment);
+	if (error != VK_SUCCESS) {
+		vkDestroyShaderModule(gpu->device, vertex, NULL);
+		return error;
+	}
 
 	/* The two stages. */
 	memset(stages, 0, sizeof(stages));
@@ -2117,34 +2201,38 @@ gpu_pipeline(
 	stages[1].module = fragment;
 	stages[1].pName = "main";
 
-	/* Two bindings: a vertex's corner (a vec4), and an instance's item (nine vec4). */
+	/* Two bindings: a vertex's corner (four floats, of which the shaders read two), and an instance's packed item. */
 	memset(bindings, 0, sizeof(bindings));
 	bindings[0].binding = 0U;
 	bindings[0].stride = 4U * (uint32_t)sizeof(float);
 	bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 	bindings[1].binding = 1U;
-	bindings[1].stride = (uint32_t)sizeof(struct gpu_instance);
+	bindings[1].stride = (uint32_t)sizeof(struct gpu_item);
 	bindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
 
-	/* The corner at location 0, and the item's rectangle, color, atlas place, image source, texels and rounded clip and rounded shape at 1 to 9. */
+	/*
+	 * The corner at location 0, and the item's fields at 1 to 8, each of four floats but paint's two.  Every
+	 * pipeline is given them all; a shader that reads fewer or narrower ones leaves the rest.
+	 */
 	memset(attributes, 0, sizeof(attributes));
 	attributes[0].location = 0U;
 	attributes[0].binding = 0U;
 	attributes[0].format = VK_FORMAT_R32G32B32A32_SFLOAT;
 	attributes[0].offset = 0U;
-	for (index = 1U; index < 10U; index++) {
+	for (index = 1U; index < 9U; index++) {
 		attributes[index].location = index;
 		attributes[index].binding = 1U;
 		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-		attributes[index].offset = (index - 1U) * 4U * (uint32_t)sizeof(float);
+		attributes[index].offset = offsets[index - 1U];
 	}
+	attributes[2].format = VK_FORMAT_R32G32_SFLOAT;
 
 	/* The input state: those bindings, drawn as a list of triangles. */
 	memset(&input, 0, sizeof(input));
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 	input.vertexBindingDescriptionCount = 2U;
 	input.pVertexBindingDescriptions = bindings;
-	input.vertexAttributeDescriptionCount = 10U;
+	input.vertexAttributeDescriptionCount = 9U;
 	input.pVertexAttributeDescriptions = attributes;
 	memset(&assembly, 0, sizeof(assembly));
 	assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -2166,107 +2254,61 @@ gpu_pipeline(
 	multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
 	/* The color leaves the shader premultiplied: over the target; the target stays opaque. */
-	memset(&blend_attachment, 0, sizeof(blend_attachment));
-	blend_attachment.blendEnable = VK_TRUE;
-	blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-	blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-	blend_attachment.colorBlendOp = VK_BLEND_OP_ADD;
-	blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-	blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-	blend_attachment.alphaBlendOp = VK_BLEND_OP_ADD;
-	blend_attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+	memset(&attachment, 0, sizeof(attachment));
+	attachment.blendEnable = VK_TRUE;
+	attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+	attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	attachment.colorBlendOp = VK_BLEND_OP_ADD;
+	attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	attachment.alphaBlendOp = VK_BLEND_OP_ADD;
+	attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
 	    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-	memset(&blend, 0, sizeof(blend));
-	blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-	blend.attachmentCount = 1U;
-	blend.pAttachments = &blend_attachment;
+
+	/* A hole keeps the target by one minus its alpha and adds nothing; an opaque rectangle replaces it. */
+	if (blend == GPU_BLEND_HOLE) {
+		attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+		attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+	} else if (blend == GPU_BLEND_NONE) {
+		attachment.blendEnable = VK_FALSE;
+	}
+	memset(&blend_state, 0, sizeof(blend_state));
+	blend_state.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+	blend_state.attachmentCount = 1U;
+	blend_state.pAttachments = &attachment;
 	memset(&dynamic_state, 0, sizeof(dynamic_state));
 	dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
 	dynamic_state.dynamicStateCount = 2U;
 	dynamic_state.pDynamicStates = dynamic;
 
-	/* The pipeline, when the layout was made. */
-	if (error == VK_SUCCESS) {
-		memset(&pipeline, 0, sizeof(pipeline));
-		pipeline.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-		pipeline.stageCount = 2U;
-		pipeline.pStages = stages;
-		pipeline.pVertexInputState = &input;
-		pipeline.pInputAssemblyState = &assembly;
-		pipeline.pViewportState = &viewport;
-		pipeline.pRasterizationState = &raster;
-		pipeline.pMultisampleState = &multisample;
-		pipeline.pColorBlendState = &blend;
-		pipeline.pDynamicState = &dynamic_state;
-		pipeline.layout = gpu->layout;
-		pipeline.renderPass = gpu->pass;
-		gpu->operation = "vkCreateGraphicsPipelines";
-		error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->pipeline);
-
-		/* The holes of video layers are the same pipeline that clears: the target is kept by one minus the hole's alpha. */
-		if (error == VK_SUCCESS) {
-			blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
-			blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-			error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->hole_pipeline);
-		}
-
-		/* The short way of the plain rectangles, when it can be made. */
-		if (error == VK_SUCCESS)
-			gpu_flat_pipelines(gpu, &pipeline, &blend_attachment, stages);
-	}
+	/* The pipeline. */
+	memset(&create, 0, sizeof(create));
+	create.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	create.stageCount = 2U;
+	create.pStages = stages;
+	create.pVertexInputState = &input;
+	create.pInputAssemblyState = &assembly;
+	create.pViewportState = &viewport;
+	create.pRasterizationState = &raster;
+	create.pMultisampleState = &multisample;
+	create.pColorBlendState = &blend_state;
+	create.pDynamicState = &dynamic_state;
+	create.layout = gpu->layout;
+	create.renderPass = gpu->pass;
+	gpu->operation = "vkCreateGraphicsPipelines";
+	error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &create, NULL, pipeline);
 
 	/* The modules are not needed once the pipeline is made. */
 	vkDestroyShaderModule(gpu->device, vertex, NULL);
 	vkDestroyShaderModule(gpu->device, fragment, NULL);
-	if (error != VK_SUCCESS)
+	if (error != VK_SUCCESS) {
+		*pipeline = VK_NULL_HANDLE;
 		return error;
+	}
 
-	/* The pipelines made are counted. */
-	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 2);
-	if (gpu->flat_pipeline != VK_NULL_HANDLE)
-		wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
-	if (gpu->tint_pipeline != VK_NULL_HANDLE)
-		wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
-
-	/* Succeeded: the pipeline. */
+	/* Succeeded: the pipeline, counted. */
+	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 	return VK_SUCCESS;
-}
-
-/*
- * Makes the pipelines of the short way from the display pipeline's description: the flat shader, without blending
- * for the opaque rectangles and with the display pipeline's blend for the see-through ones.  One that cannot be made
- * is left out, and its items take the long shader.
- */
-static void
-gpu_flat_pipelines(
-	struct paint_gpu *gpu,
-	const VkGraphicsPipelineCreateInfo *pipeline,
-	VkPipelineColorBlendAttachmentState *attachment,
-	VkPipelineShaderStageCreateInfo *stages)
-{
-	VkShaderModule flat;
-	VkResult error;
-
-	/* The flat shader's module. */
-	error = paint_gpu_module(gpu, paint_flat_frag, sizeof(paint_flat_frag), &flat);
-	if (error != VK_SUCCESS)
-		return;
-
-	/* The opaque rectangles' pipeline, which the hidden surface removal of a tiling GPU can then use. */
-	attachment->blendEnable = VK_FALSE;
-	stages[1].module = flat;
-	error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, pipeline, NULL, &gpu->flat_pipeline);
-	if (error != VK_SUCCESS)
-		gpu->flat_pipeline = VK_NULL_HANDLE;
-
-	/* The see-through ones', blended premultiplied over the target (the holes' pipeline changed the source factors). */
-	attachment->blendEnable = VK_TRUE;
-	attachment->srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-	attachment->srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-	error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, pipeline, NULL, &gpu->tint_pipeline);
-	if (error != VK_SUCCESS)
-		gpu->tint_pipeline = VK_NULL_HANDLE;
-	vkDestroyShaderModule(gpu->device, flat, NULL);
 }
 
 /* Makes a shader module from SPIR-V words. */
@@ -6329,11 +6371,7 @@ gpu_range_draw(
 		/* The run's pipeline, when the one bound is another. */
 		switched = 0;
 		if (way != bound) {
-			pipeline = gpu->pipeline;
-			if (way == GPU_WAY_FLAT)
-				pipeline = gpu->flat_pipeline;
-			if (way == GPU_WAY_TINT)
-				pipeline = gpu->tint_pipeline;
+			pipeline = gpu_way_pipeline(gpu, way);
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 			bound = way;
 			switched = 1;
@@ -6346,6 +6384,30 @@ gpu_range_draw(
 	/* What follows the range draws with the long shader. */
 	if (bound != GPU_WAY_LONG)
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+}
+
+/* Tells the pipeline a way of drawing an instance binds. */
+static VkPipeline
+gpu_way_pipeline(
+	const struct paint_gpu *gpu,
+	int way)
+{
+	/* The short way's pipelines and the shaders of their own; the long one for the rest. */
+	switch (way) {
+	case GPU_WAY_FLAT:
+		return gpu->flat_pipeline;
+	case GPU_WAY_TINT:
+		return gpu->tint_pipeline;
+	case GPU_WAY_SHADOW:
+		return gpu->shadow_pipeline;
+	case GPU_WAY_TILE:
+		return gpu->tile_pipeline;
+	default:
+		break;
+	}
+
+	/* The long shader's. */
+	return gpu->pipeline;
 }
 
 /*
@@ -6363,6 +6425,8 @@ gpu_range_way(
 	VkPipeline pipeline;
 	float area;
 	int skipped;
+	int blurred;
+	int tiled;
 	int plain;
 	int way;
 
@@ -6374,7 +6438,18 @@ gpu_range_way(
 			return GPU_WAY_SKIP;
 	}
 
-	/* Everything takes the long shader: the measuring mode, the check's second drawing, or too many changes of pipeline. */
+	/*
+	 * A blurred shadow and a glyph that shows an image have shaders of their own, which the long one does not stand
+	 * in for, whatever the mode or the count of changes.
+	 */
+	blurred = gpu_instance_blurred(instance);
+	if (blurred)
+		return GPU_WAY_SHADOW;
+	tiled = gpu_instance_tiled(instance);
+	if (tiled)
+		return GPU_WAY_TILE;
+
+	/* Everything else takes the long shader: the measuring mode, the check's second drawing, or too many changes. */
 	if (gpu->draw_mode == PAINT_DRAW_LONG || gpu->long_only)
 		return GPU_WAY_LONG;
 	if (switches >= GPU_SWITCHES_MAX)

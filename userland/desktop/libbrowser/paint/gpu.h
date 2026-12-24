@@ -126,6 +126,13 @@ struct paint_gpu {
 	 */
 	VkPipeline flat_pipeline;
 	VkPipeline tint_pipeline;
+	/*
+	 * The items the pipeline above does not draw, each with a shader of its own (the V3D's registers do not hold
+	 * them beside the rest): a piece of a blurred shadow, and a glyph that shows an image.  Both are made with the
+	 * pipeline above, and the renderer does not open without them.
+	 */
+	VkPipeline shadow_pipeline;
+	VkPipeline tile_pipeline;
 	VkDescriptorPool descriptor_pool;
 	VkDescriptorSet set;
 	VkSampler sampler;
@@ -231,7 +238,7 @@ struct paint_gpu {
 	/*
 	 * The measuring and checking modes the environment asks for (diagnose.h): the state of the counters and the check
 	 * (NULL when neither is on) and the way the frame is drawn (PAINT_DRAW_*).  long_only is set while the check
-	 * records its second drawing, which draws every item by the long shader.
+	 * records its second drawing, which takes no short way (the shadows' and the images' glyphs keep their shaders).
 	 */
 	struct paint_diagnose *diagnose;
 	int draw_mode;
