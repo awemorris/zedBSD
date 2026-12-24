@@ -12,6 +12,7 @@
 # names other regcomp and regexec sources (paths from the top of the tree) to
 # test with, and ED_SOURCE another main.c of ed.  A second ed, built with
 # tests/text-regex-tools-host-ed.c, gets signals and failures at chosen places.
+# tests/text-regex-tools-host-tty.py types at an ed on a pseudo terminal.
 # The cases that name /dev files are not run by root.  Each differing case is
 # printed; the last line is `text-regex-tools-host-test: PASS` or a failure.
 # Exits 2 if it cannot build.
@@ -45,8 +46,9 @@ done
 ED_SOURCE=${ED_SOURCE:-$ROOT/userland/base/ed/main.c}
 ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
 $CC -std=c11 $SAN $INCLUDES $RENAME "$ED_SOURCE" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed" -lm || exit 2
-# The ed whose fstat, ftruncate, fsync and ferror calls in main.c are the test's.
-STAND_IN="-Dfstat=ed_test_fstat -Dftruncate=ed_test_ftruncate -Dfsync=ed_test_fsync -Dferror=ed_test_ferror"
+# The ed whose calls in main.c are the test's (see text-regex-tools-host-ed.c).
+STAND_IN="-Dopen=ed_test_open -Dlseek=ed_test_lseek -Dfcntl=ed_test_fcntl -Dfstat=ed_test_fstat"
+STAND_IN="$STAND_IN -Dftruncate=ed_test_ftruncate -Dfsync=ed_test_fsync -Dclose=ed_test_close -Dferror=ed_test_ferror"
 $CC -std=c11 $SAN $INCLUDES $RENAME $STAND_IN -c "$ED_SOURCE" -o "$WORK/ed-main.o" || exit 2
 $CC -std=c11 $SAN -D_GNU_SOURCE -c "$ROOT/tests/text-regex-tools-host-ed.c" -o "$WORK/ed-stand-in.o" || exit 2
 $CC -std=c11 $SAN $INCLUDES $RENAME "$WORK/ed-main.o" "$WORK/ed-stand-in.o" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed-test" -lm || exit 2
@@ -281,7 +283,47 @@ ab
 ab
 漢é
 9' "$(printf '1p\nw /dev/stdout\nq\n' | run ed e1)"
+	# A name that gives a descriptor held already is written where that stands.
+	printf '1p\nw /dev/stdout\nq\n' | run_at alias INT e1 >out
+	check ed-write-held '9
+ab
+ab
+漢é
+9' "$(cat out)"
+	echo old >log
+	printf 'w /dev/stdout\nq\n' | run_at alias INT -s e1 >>log
+	check ed-write-appending 'old
+ab
+漢é' "$(cat log)"
 fi
+
+# A call that fails before or after the writing fails the write.  Only a failure
+# before anything in the file changed leaves the buffer as unchanged.
+for call in lseek fcntl ftruncate; do
+	echo old >f5
+	check ed-fail-$call '9
+?
+?
+2' "$(printf 'w f5\nq\n2=\nQ\n' | run_at fail-$call INT e1)"
+	check ed-fail-$call-file old "$(cat f5)"
+done
+echo old >f5
+check ed-fail-fstat '9
+?' "$(printf 'w f5\nq\n2=\nQ\n' | run_at fail-fstat INT e1)"
+check ed-fail-fstat-file old "$(cat f5)"
+echo old >f5
+check ed-fail-close '9
+?
+?
+2' "$(printf 'w f5\nq\n2=\nQ\n' | run_at fail-close INT e1)"
+check ed-fail-close-file "$(cat e1)" "$(cat f5)"
+
+# The end of a terminal's input ends a, i and c, and commands follow it.
+check ed-input-ended-terminal one "$(/usr/bin/python3 -I "$ROOT/tests/text-regex-tools-host-tty.py" "$BIN/ed")"
+
+# A script from a pipe that ends inside a command ends ed, with or without a newline.
+check ed-input-ended-pipe 0 "$(printf 'a\none\n' | run ed; echo $?)"
+check ed-input-ended-partial 0 "$(printf 'a\none' | run ed; echo $?)"
 
 # wq is refused, and makes no file named q.
 wq_dir=$(mktemp -d "$WORK/files/wq.XXXXXX")
@@ -309,21 +351,28 @@ seq 20000 >big
 timeout 20 head -c 1 p1 >head.out &
 check ed-write-fifo-closed '108894
 ?
-2' "$(printf 'w p1\n2p\nQ\n' | run_at pipe INT big)"
+2' "$(printf 'w p1\n2p\nQ\n' | run_at defaults INT big)"
 wait
 {
-	printf 'w w5\n1,$p\nQ\n' | run_at pipe INT -s big
+	printf 'w w5\n1,$p\nQ\n' | run_at defaults INT -s big
 	echo $? >pipe.status
 } | true
 check ed-write-pipe-restored 141 "$(cat pipe.status)"
 
-# SIGINT and SIGHUP before the old contents go end ed at once; after that they
-# wait until the file is whole.
-for signal in INT HUP; do
-	status=130
-	if [ $signal = HUP ]; then
-		status=129
-	fi
+# A write that passes the limit of the file size fails, and does not end ed.
+check ed-write-size-limit '108894
+?
+?
+2' "$( (ulimit -f 8; printf 'w big2\nq\n2=\nQ\n' | run_at defaults INT big) )"
+
+# SIGINT, SIGHUP and SIGTERM before the old contents go end ed at once; after
+# that they wait until the file is whole.
+for signal in INT HUP TERM; do
+	case $signal in
+	INT) status=130 ;;
+	HUP) status=129 ;;
+	TERM) status=143 ;;
+	esac
 	seq 100 >s1
 	got=$(printf 'w s1\nQ\n' | run_at fstat $signal e1; echo $?)
 	check ed-signal-before-$signal "9

@@ -362,15 +362,20 @@ execute_command(
 	/* Reports successful completion. */
 	return 0;
 	case 'c':
-		/* Handles a failed editor snapshot operation. */
+		/* Takes the old lines out, keeping them for u. */
 		if (editor_snapshot(editor) != 0 ||
 		    ed_buffer_delete(&editor->buffer, range.first,
-				     range.last) != 0 ||
-		    read_input_lines(editor, stream, range.first) != 0)
+				     range.last) != 0)
 
 			/* Reports operation failure. */
 			return -1;
+
+		/* The buffer has changed, also when the new lines cannot be read. */
 		editor->modified = 1;
+
+		/* Reads the new lines into their place. */
+		if (read_input_lines(editor, stream, range.first) != 0)
+			return -1;
 
 		/* Reports successful completion. */
 		return 0;
@@ -736,6 +741,10 @@ read_input_lines(
 		}
 	}
 	free(line);
+
+	/* Forgets that the input ended, so that commands follow ^D at a terminal. */
+	if (length == 0)
+		clearerr(stream);
 
 	/* Returns the computed result. */
 	return length < 0 ? -1 : 0;
@@ -1271,10 +1280,12 @@ global_command(
  * The file itself is opened and truncated, not replaced by a new one, so that
  * its owner, mode and links stay as they are and a device can be written.  A
  * file that cannot be opened is not touched; an error after that leaves it
- * short, so the buffer then counts as modified.
+ * short, so the buffer then counts as modified.  A name such as /dev/stdout,
+ * which gives a descriptor that is held already, is written where that stands.
  *
- * SIGINT and SIGHUP wait until a regular file is whole.  They do not wait for
- * another kind of file, whose writing may never end.
+ * SIGINT, SIGHUP and SIGTERM wait until a regular file is whole.  They do not
+ * wait for another kind of file, whose writing may never end.  A pipe without
+ * a reader and the limit of the file size are errors of the write.
  */
 static int
 write_file(
@@ -1286,6 +1297,7 @@ write_file(
 	struct stat information;
 	struct sigaction ignore;
 	struct sigaction previous_pipe;
+	struct sigaction previous_size;
 	sigset_t blocked;
 	sigset_t previous_mask;
 	int descriptor;
@@ -1293,6 +1305,9 @@ write_file(
 	int error;
 	int saved;
 	int closed;
+	int fresh;
+	int flags;
+	off_t offset;
 	size_t index;
 	size_t length;
 	size_t bytes;
@@ -1315,21 +1330,44 @@ write_file(
 	}
 	regular = S_ISREG(information.st_mode);
 
-	/* Holds SIGINT and SIGHUP back while a regular file is not whole. */
+	/*
+	 * Only a regular file that was opened afresh is emptied.  The open of a
+	 * name such as /dev/stdout or /dev/fd/N may give a descriptor that is held
+	 * already: its offset or append mode says where the text goes, and what
+	 * its file holds before that is to be kept.  When that cannot be asked,
+	 * nothing is written, and the file stays as it is.
+	 */
+	fresh = 0;
+	if (regular) {
+		offset = lseek(descriptor, 0, SEEK_CUR);
+		if (offset < 0) {
+			error = -1;
+		} else if (offset == 0) {
+			flags = fcntl(descriptor, F_GETFL);
+			if (flags < 0)
+				error = -1;
+			else if ((flags & O_APPEND) == 0)
+				fresh = 1;
+		}
+	}
+
+	/* Holds the signals that end ed back while a regular file is not whole. */
 	(void)sigemptyset(&blocked);
 	if (regular) {
 		(void)sigaddset(&blocked, SIGINT);
 		(void)sigaddset(&blocked, SIGHUP);
+		(void)sigaddset(&blocked, SIGTERM);
 	}
 	(void)sigprocmask(SIG_BLOCK, &blocked, &previous_mask);
 
-	/* Makes a pipe without a reader an error of the write, not the end of the editor. */
+	/* Makes a lost reader and a file size limit errors of the write, not the end of ed. */
 	memset(&ignore, 0, sizeof(ignore));
 	ignore.sa_handler = SIG_IGN;
 	(void)sigaction(SIGPIPE, &ignore, &previous_pipe);
+	(void)sigaction(SIGXFSZ, &ignore, &previous_size);
 
-	/* Takes the old contents out of a regular file. */
-	if (regular)
+	/* Takes the old contents out of the file. */
+	if (fresh)
 		error = ftruncate(descriptor, 0);
 
 	/* Writes each line and its newline, as long as nothing failed. */
@@ -1358,6 +1396,7 @@ write_file(
 	}
 
 	/* Gives the signals back; one that was held back arrives here. */
+	(void)sigaction(SIGXFSZ, &previous_size, NULL);
 	(void)sigaction(SIGPIPE, &previous_pipe, NULL);
 	(void)sigprocmask(SIG_SETMASK, &previous_mask, NULL);
 

@@ -50,19 +50,34 @@ mutate no-flush 's/(void)fflush(stdout);$/;/'
 # The old contents go at the open, before anything is held back.
 mutate open-truncates 's/O_WRONLY | O_CREAT, 0666/O_WRONLY | O_CREAT | O_TRUNC, 0666/'
 
-# SIGINT, or SIGHUP, does not wait for the file to be whole.
+# SIGINT, SIGHUP or SIGTERM does not wait for the file to be whole.
 mutate int-not-held 's/(void)sigaddset(&blocked, SIGINT);/;/'
 mutate hup-not-held 's/(void)sigaddset(&blocked, SIGHUP);/;/'
+mutate term-not-held 's/(void)sigaddset(&blocked, SIGTERM);/;/'
 
 # A device and a FIFO hold the signals back too.
-mutate device-held 's/if (regular) {$/if (1) {/'
+mutate device-held '/sigemptyset(&blocked);/,/sigprocmask(SIG_BLOCK/s/if (regular) {$/if (1) {/'
 
 # The signals stay held back after the write.
 mutate mask-kept 's/(void)sigprocmask(SIG_SETMASK, &previous_mask, NULL);/;/'
 
 # A pipe without a reader ends ed, and SIGPIPE stays ignored after a write.
-mutate pipe-kills 's/ignore.sa_handler = SIG_IGN;/ignore.sa_handler = SIG_DFL;/'
+mutate pipe-kills 's/(void)sigaction(SIGPIPE, &ignore, &previous_pipe);/(void)sigaction(SIGPIPE, NULL, \&previous_pipe);/'
 mutate pipe-kept-ignored 's/(void)sigaction(SIGPIPE, &previous_pipe, NULL);/;/'
+
+# The limit of the file size ends ed.
+mutate size-kills 's/(void)sigaction(SIGXFSZ, &ignore, &previous_size);/(void)sigaction(SIGXFSZ, NULL, \&previous_size);/'
+
+# A descriptor that is held already is emptied as one opened afresh, or an
+# appending one at its start is.
+mutate held-emptied 's/if (fresh)$/if (regular)/'
+mutate append-emptied 's/else if ((flags & O_APPEND) == 0)$/else/'
+
+# A failure of the close is not reported.
+mutate close-lost 's/if (closed != 0 && error == 0) {/if (0) {/'
+
+# The end of a terminal's input stays, and ed ends at the next command.
+mutate end-kept 's/clearerr(stream);$/;/'
 
 # wq writes to a file named q.
 mutate wq-writes "s/if (command == 'w' && \\*cursor == 'q') {/if (0) {/"
