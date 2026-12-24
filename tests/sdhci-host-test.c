@@ -1565,6 +1565,7 @@ test_check_gone(
 	error = drv_sdhci_check(0);
 	check(error == ENXIO && sdhci_units[0].failed != 0, "check: an empty slot is gone");
 	check(issued_count[13] == 3U && issued_count[0] == 1U, "check: an empty slot is initialized once");
+	check(locked_sleep_count > 2U, "check: the wait for an empty slot's power-up sleeps");
 
 	leave_card_working();
 }
@@ -1626,7 +1627,7 @@ test_reinitialize_errors(
 	refuse_remaining = 1U;
 	error = drv_sdhci_check(0);
 	check(error == 0 && issued_count[3] == 2U && sdhci_units[0].failed == 0, "errors: the check tries CMD3 again");
-	check(locked_sleep_count == 0, "errors: the check sleeps without the lock");
+	check(sleep_count - locked_sleep_count == 4U, "errors: the check waits between its questions and tries without the lock");
 	insert_card(1U, 3U);
 	host_time += 10000000U;
 	reset_log();

@@ -11,8 +11,8 @@
  *
  * It checks that only the card's own answer revokes a disk, that a disk in
  * use waits, that a new card is a new disk, that the empty slot is tried at
- * its interval without filling the log, and that the partition table of a new
- * disk is read once.
+ * its interval without filling the log, that the partition table of a new
+ * disk is read once, and that the watcher's thread sleeps until each look.
  *
  * The build copies the watcher with its include lines removed, and this file
  * includes that copy after the header and the kernel types and functions it
@@ -20,6 +20,7 @@
  */
 
 #include <errno.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -48,7 +49,7 @@ struct partition {
 	struct disk *p_parent;
 };
 
-/* The thread the watcher makes; the test never runs it. */
+/* The thread the watcher makes; the test runs its entry itself. */
 struct thread {
 	int started;
 };
@@ -68,6 +69,10 @@ static struct disk disks[DISK_MAX];
 static unsigned disk_count;
 static struct partition partition_record;
 static struct thread worker;
+static void (*worker_entry)(void *);
+static jmp_buf worker_left;
+static uint64_t worker_deadlines[4];
+static unsigned worker_sleeps;
 static uint64_t now_ticks;
 static int root_mounted;
 static int mounted_busy;
@@ -205,12 +210,12 @@ kthread_create(
 	int priority,
 	struct thread **result)
 {
-	(void)entry;
 	(void)argument;
 	(void)priority;
 	if (thread_fails)
 		return ENOMEM;
 	threads_made++;
+	worker_entry = entry;
 	*result = &worker;
 	return 0;
 }
@@ -226,7 +231,11 @@ static void
 kern_thread_sleep_until(
 	uint64_t deadline)
 {
-	(void)deadline;
+	/* The clock goes on to the deadline, and the endless loop is left after a few sleeps. */
+	worker_deadlines[worker_sleeps++] = deadline;
+	now_ticks = deadline;
+	if (worker_sleeps == 4U)
+		longjmp(worker_left, 1);
 }
 
 #include "mmc-slot-under-test.c"
@@ -387,9 +396,9 @@ test_card_goes(
 	check(units[0].attaches == 1U && disk_count == 2U, "goes: the new card is brought up");
 	check(mmc_slots[0].disk == &disks[1], "goes: the card is a new disk");
 	check(log_lines == 2U, "goes: the coming is logged once");
-	check(reloads == 0, "goes: the partitions are read on the next look");
+	check(reloads == 1U, "goes: the partitions of the new disk are read at once");
 	step_after(5000);
-	check(reloads == 1U, "goes: the partitions of the new disk are read");
+	check(reloads == 1U, "goes: and once only");
 }
 
 /* A disk in use waits, at five seconds at a time, and nothing is brought up meanwhile. */
@@ -608,10 +617,10 @@ test_partitions(
 	units[0].check_result = ENXIO;
 	step_after(5000);
 	units[0].check_result = 0;
+	partition_record.p_parent = &disks[1];
 	step_after(0);
-	partition_record.p_parent = mmc_slots[0].disk;
 	step_after(5000);
-	check(reloads == 0, "partitions: a published table is not read again");
+	check(mmc_slots[0].disk == &disks[1] && reloads == 0, "partitions: a published table is not read again");
 }
 
 /* The table and the thread. */
@@ -642,6 +651,32 @@ test_register(
 	check(mmc_slot_register(&config, disk) == ENOSPC, "register: a full table is refused");
 }
 
+/* The watcher's thread sleeps until each look is due, and looks again. */
+static void
+test_worker(
+	void)
+{
+	/* Before the root the loop looks once a second and asks nothing. */
+	reset();
+	units[0].line = 1;
+	register_slot(1);
+	root_mounted = 0;
+	worker_sleeps = 0;
+	if (setjmp(worker_left) == 0)
+		worker_entry(NULL);
+	check(worker_deadlines[0] == 2000U && worker_deadlines[3] == 5000U, "worker: a look a second before the root");
+	check(units[0].checks == 0, "worker: nothing is asked before the root");
+
+	/* A slot without a line is looked at every five seconds, and asked from the second look on. */
+	reset();
+	register_slot(0);
+	worker_sleeps = 0;
+	if (setjmp(worker_left) == 0)
+		worker_entry(NULL);
+	check(worker_deadlines[0] == 6000U && worker_deadlines[3] == 21000U, "worker: a look every five seconds without a line");
+	check(units[0].checks == 3U, "worker: the card is asked at each");
+}
+
 int
 main(
 	void)
@@ -657,6 +692,7 @@ main(
 	test_empty_slot();
 	test_partitions();
 	test_register();
+	test_worker();
 
 	if (failures != 0) {
 		printf("mmc-slot-host-test: %d failure(s)\n", failures);

@@ -371,8 +371,7 @@ struct sdhci_unit {
 
 	/*
 	 * Nonzero while a slot with a card just put in, or none, is looked at
-	 * again: nothing is written to the log and the waits sleep instead of
-	 * spinning.
+	 * again: nothing is written to the log.
 	 */
 	int quiet;
 
@@ -590,7 +589,8 @@ drv_sdhci_reattach(
  * initialized again, which only the same card passes.  Returns 0 when the
  * card is there, ENXIO when it is gone for good, after which every transfer
  * of the unit fails, or ENODEV for a unit that was never attached.  The
- * caller revokes the disk.  No lock is held while the check sleeps.
+ * caller revokes the disk.  No lock is held between its questions and tries;
+ * the waits of an initialization sleep under the unit's lock.
  */
 int
 drv_sdhci_check(
@@ -861,21 +861,21 @@ pause_microseconds(
 }
 
 /*
- * Waits a pause of the card's bring-up: spinning, as at boot, or sleeping
- * while a slot is looked at again.
+ * Waits a pause of the card's bring-up: spinning during the attach, or
+ * sleeping afterwards, when the card is looked at or initialized again.
  */
 static void
 pause_bring_up(
 	const struct sdhci_unit *unit,
 	unsigned microseconds)
 {
-	/* A look at the slot leaves the processor to others. */
-	if (unit->quiet) {
+	/* An attached unit is only driven by threads that may sleep, with the unit's mutex at most. */
+	if (unit->attached) {
 		kern_usleep_range(microseconds, microseconds);
 		return;
 	}
 
-	/* Boot spins. */
+	/* The attach spins. */
 	pause_microseconds(microseconds);
 }
 

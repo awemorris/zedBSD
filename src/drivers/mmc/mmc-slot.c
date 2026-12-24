@@ -190,6 +190,10 @@ step_slot(
 	/* A slot without a disk waits for a card. */
 	if (slot->disk == NULL) {
 		attach_card(slot, now);
+
+		/* A card just brought up has its partitions read before anyone takes it for an unpartitioned disk. */
+		if (slot->disk != NULL)
+			publish_partitions(slot);
 		interval = slot_interval(slot);
 		return interval;
 	}
