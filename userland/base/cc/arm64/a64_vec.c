@@ -25,10 +25,11 @@
  * or 2d, or with an element letter b, h, s or d and the index of a lane
  * (v2.s[1]), in either case; and a list of 1 to 4 registers of one
  * arrangement that follow one another, written with commas or as a range
- * ({ v0.4s, v1.4s } or { v0.4s-v3.4s }), v31 being followed by v0; a list
- * of element letters with the index of a lane ({ v0.s, v1.s }[1]); and
- * "msl #n" after the immediate of movi and mvni.  The address of a load or
- * store of structures is a memory operand, which a64_enc.c reads.
+ * ({ v0.4s, v1.4s } or { v0.4s-v3.4s }), v31 being followed by v0 and a
+ * range not ending where it begins; a list of element letters with the index
+ * of a lane ({ v0.s, v1.s }[1]); and "msl #n" after the immediate of movi and
+ * mvni.  The address of a load or store of structures is a memory operand,
+ * which a64_enc.c reads.
  */
 
 #include <string.h>
@@ -171,10 +172,11 @@ struct a64_vec_form {
  * of multiple and of single structures, and the scalar forms of them; the
  * floating-point forms of these.  A comparison with zero takes #0.0, and the
  * comparisons written the other way round (fcmle, fcmlt, facle and faclt of
- * two registers) are the aliases of fcmge, fcmgt, facge and facgt.  The compare instructions written with the second
- * source first (cmlt, cmlo, cmle and cmls of two registers) are the aliases
- * of cmgt, cmhi, cmge and cmhs, mov of a vector is orr of the source twice,
- * and sxtl and uxtl are sshll and ushll by 0.
+ * two registers) are the aliases of fcmge, fcmgt, facge and facgt.  The
+ * compare instructions written with the second source first (cmlt, cmlo, cmle
+ * and cmls of two registers) are the aliases of cmgt, cmhi, cmge and cmhs,
+ * mov of a vector is orr of the source twice, and sxtl and uxtl are sshll and
+ * ushll by 0.
  */
 static const struct a64_vec_form a64_vec_forms[] = {
 	/* integer three same */
@@ -1363,6 +1365,10 @@ a64_vec_parse_list(
 			return -1;
 		}
 		count = ((number + 32U - first) & 31U) + 1U;
+		if (count == 1) {
+			zc_error(as_diag(ctx), as_location(ctx), "the two ends of a range of registers must differ");
+			return -1;
+		}
 	} else {
 		for (;;) {
 			accepted = as_lex_accept(lex, ',');
