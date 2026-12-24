@@ -610,6 +610,11 @@ parse_atom(
 	if (p->extended != 0) {
 		/* Sorts out the operators of an extended expression. */
 		switch (byte) {
+		case '$':
+			/* The end of a line. */
+			p->at++;
+			status = make_node(p, ZED_RX_ASSERT, ZED_RX_AT_LINE_END, node);
+			return status;
 		case '(':
 			/* A group. */
 			p->at++;
@@ -618,7 +623,6 @@ parse_atom(
 		case '*':
 		case '+':
 		case '?':
-		case '{':
 			/* A repetition with nothing before it to repeat. */
 			return REG_BADRPT;
 		case '^':
@@ -626,11 +630,9 @@ parse_atom(
 			p->at++;
 			status = make_node(p, ZED_RX_ASSERT, ZED_RX_AT_LINE_START, node);
 			return status;
-		case '$':
-			/* The end of a line. */
-			p->at++;
-			status = make_node(p, ZED_RX_ASSERT, ZED_RX_AT_LINE_END, node);
-			return status;
+		case '{':
+			/* An interval with nothing before it to repeat. */
+			return REG_BADRPT;
 		default:
 			break;
 		}
@@ -664,7 +666,7 @@ parse_atom(
 		}
 
 		/* A repetition with nothing before it to repeat. */
-		if (next == '{' || next == '+' || next == '?')
+		if (next == '+' || next == '?' || next == '{')
 			return REG_BADRPT;
 	}
 
@@ -809,7 +811,6 @@ parse_escape(
 	struct parser *p,
 	struct zed_rx_node **node)
 {
-	zed_rx_code code;
 	unsigned group;
 	int status;
 	char byte;
@@ -834,74 +835,12 @@ parse_escape(
 		return status;
 	}
 
-	/* The control characters that have a letter; 0 stands for none. */
-	code = 0;
-
-	/* Picks the control character of the letter, if it has one. */
+	/*
+	 * The letters with a meaning of their own, in the order of their codes:
+	 * assertions, shorthands for classes, control characters and the
+	 * hexadecimal form.
+	 */
 	switch (byte) {
-	case 'a':
-		code = 0x07;
-		break;
-	case 'e':
-		code = 0x1b;
-		break;
-	case 'f':
-		code = '\f';
-		break;
-	case 'n':
-		code = '\n';
-		break;
-	case 'r':
-		code = '\r';
-		break;
-	case 't':
-		code = '\t';
-		break;
-	default:
-		break;
-	}
-
-	/* Passes over the letter and makes the character. */
-	if (code != 0) {
-		p->at++;
-		status = make_char(p, code, node);
-		return status;
-	}
-
-	/* Reads the shorthands for classes, the assertions and the hexadecimal form. */
-	switch (byte) {
-	case 'w':
-		p->at++;
-		status = make_class(p, "alnum", 1, 0, node);
-		return status;
-	case 'W':
-		p->at++;
-		status = make_class(p, "alnum", 1, 1, node);
-		return status;
-	case 's':
-		p->at++;
-		status = make_class(p, "space", 0, 0, node);
-		return status;
-	case 'S':
-		p->at++;
-		status = make_class(p, "space", 0, 1, node);
-		return status;
-	case 'd':
-		p->at++;
-		status = make_class(p, "digit", 0, 0, node);
-		return status;
-	case 'D':
-		p->at++;
-		status = make_class(p, "digit", 0, 1, node);
-		return status;
-	case 'b':
-		p->at++;
-		status = make_node(p, ZED_RX_ASSERT, ZED_RX_AT_WORD_EDGE, node);
-		return status;
-	case 'B':
-		p->at++;
-		status = make_node(p, ZED_RX_ASSERT, ZED_RX_AT_NOT_WORD_EDGE, node);
-		return status;
 	case '<':
 		p->at++;
 		status = make_node(p, ZED_RX_ASSERT, ZED_RX_AT_WORD_START, node);
@@ -909,6 +848,62 @@ parse_escape(
 	case '>':
 		p->at++;
 		status = make_node(p, ZED_RX_ASSERT, ZED_RX_AT_WORD_END, node);
+		return status;
+	case 'B':
+		p->at++;
+		status = make_node(p, ZED_RX_ASSERT, ZED_RX_AT_NOT_WORD_EDGE, node);
+		return status;
+	case 'D':
+		p->at++;
+		status = make_class(p, "digit", 0, 1, node);
+		return status;
+	case 'S':
+		p->at++;
+		status = make_class(p, "space", 0, 1, node);
+		return status;
+	case 'W':
+		p->at++;
+		status = make_class(p, "alnum", 1, 1, node);
+		return status;
+	case 'a':
+		p->at++;
+		status = make_char(p, 0x07, node);
+		return status;
+	case 'b':
+		p->at++;
+		status = make_node(p, ZED_RX_ASSERT, ZED_RX_AT_WORD_EDGE, node);
+		return status;
+	case 'd':
+		p->at++;
+		status = make_class(p, "digit", 0, 0, node);
+		return status;
+	case 'e':
+		p->at++;
+		status = make_char(p, 0x1b, node);
+		return status;
+	case 'f':
+		p->at++;
+		status = make_char(p, '\f', node);
+		return status;
+	case 'n':
+		p->at++;
+		status = make_char(p, '\n', node);
+		return status;
+	case 'r':
+		p->at++;
+		status = make_char(p, '\r', node);
+		return status;
+	case 's':
+		p->at++;
+		status = make_class(p, "space", 0, 0, node);
+		return status;
+	case 't':
+		p->at++;
+		status = make_char(p, '\t', node);
+		return status;
+	case 'w':
+		p->at++;
+		status = make_class(p, "alnum", 1, 0, node);
 		return status;
 	case 'x':
 		p->at++;
