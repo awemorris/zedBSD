@@ -565,8 +565,8 @@ input_focus_node(
 		}
 	}
 
-	/* The selection goes where the press landed, after the focus did (not on a control). */
-	error = page_editing_place(page, pointer->x, pointer->y, (const struct dom_element *)node);
+	/* The selection begins where the press landed, after the focus moved. */
+	error = page_selecting_press(page, pointer, (const struct dom_element *)node);
 	if (error != 0)
 		return error;
 

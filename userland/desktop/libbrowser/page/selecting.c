@@ -1,0 +1,547 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Selecting the page's text with the pointer: a press of the main button (or
+ * a tap) and the drag after it, in the document pressed.  This file decides
+ * what a press can select and finds the boundary points under the pointer in
+ * the layout; the selection itself, selectstart included, is the prelude's
+ * (selection-pointer.js).
+ *
+ * A press on a text field empties the document's selection; one on another
+ * control, an iframe, a link, an image or another draggable element (a link
+ * in an editing host excepted), in a shadow tree, or on text kept from being
+ * selected (user-select none, outside the editing hosts) leaves it.  A press
+ * inside the selection waits: the pointer moving from it begins a new one
+ * there, and a release empties the selection (or puts the caret there in an
+ * editing host).  A drag that began in an editing host stays in it; one that
+ * began outside stops before a host it reaches.  The pointer outside the view
+ * counts as at its edge.
+ */
+
+#include "page/page.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* How far the pointer may move, in pixels of the view, from a press inside the selection before a new selection begins. */
+#define SELECTING_SLOP	4
+
+/* What a press on a node may do with the selection: leave it, empty it (a text field), or select. */
+enum selecting_press {
+	SELECTING_LEAVE,
+	SELECTING_EMPTY,
+	SELECTING_START
+};
+
+static int selecting_press_on(struct page *page, struct dom_node *hit, enum selecting_press *what);
+static int selecting_in_document(const struct dom_node *node);
+static int selecting_none(struct page *page, struct dom_node *hit, int *none);
+static int selecting_begin(struct page *page, int how);
+static int selecting_extend(struct page *page, int x, int y);
+static int selecting_at(struct page *page, int x, int y, int how, int *answer);
+static int selecting_shown(struct page *page);
+static void selecting_clamp(const struct page *page, const struct page_pointer *pointer, int *x, int *y);
+
+/*
+ * Begins to select for the main button's press or a tap, after it moved the
+ * focus (the default action of a mousedown): selectstart, then the caret
+ * where it landed (focus is the element the press moved the focus to; a host
+ * whose focus the page's listeners took away gets no caret).  A press inside
+ * the host composed in ends the composition first.
+ */
+int
+page_selecting_press(
+	struct page *page,
+	const struct page_pointer *pointer,
+	const struct dom_element *focus)
+{
+	struct dom_node *hit;
+	struct dom_element *host;
+	struct dom_element *focused;
+	enum selecting_press what;
+	int offset_x;
+	int offset_y;
+	int found;
+	int error;
+
+	/* A drag whose release never came is over. */
+	page_selecting_forget(page);
+
+	/* A composition in the host pressed ends before the caret moves. */
+	error = page_editing_press_ends(page, pointer->x, pointer->y);
+	if (error != 0)
+		return error;
+
+	/* What the press is on, as the layout now has it (listeners may have changed the page): the root element where no box is. */
+	found = page_layout_current(page);
+	if (!found)
+		return 0;
+	hit = page_hit_node(page, pointer->x, pointer->y, &offset_x, &offset_y);
+	if (hit == NULL)
+		hit = page_input_element_at(page, pointer->x, pointer->y, 0);
+	if (hit == NULL)
+		return 0;
+
+	/* What it may do with the selection. */
+	error = selecting_press_on(page, hit, &what);
+	if (error != 0)
+		return error;
+	if (what == SELECTING_LEAVE)
+		return 0;
+	if (what == SELECTING_EMPTY) {
+		error = bind_selection_place(page_input_window(page, hit), NULL, 0);
+		return error;
+	}
+
+	/* The focus of the host pressed, which the page's listeners may have taken away. */
+	host = page_editing_host_of_node(hit);
+	focused = page_focused_element(page);
+	if (host != NULL && focused != focus)
+		return 0;
+
+	/* The press is kept for the drag and the release. */
+	page->selecting.node = hit;
+	page->selecting.press_client_x = pointer->client_x;
+	page->selecting.press_client_y = pointer->client_y;
+	page->selecting.press_x = pointer->x;
+	page->selecting.press_y = pointer->y;
+	page->selecting.last_x = pointer->x;
+	page->selecting.last_y = pointer->y;
+
+	/* The selection begins where the press landed, unless it landed inside it. */
+	error = selecting_begin(page, BIND_SELECT_START | BIND_SELECT_KEEP);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is carried out. */
+	return 0;
+}
+
+/*
+ * Extends the selection to where the pointer moved with the main button held
+ * (a canceled mousemove does not stop it); a move with the button let go ends
+ * the drag.
+ */
+int
+page_selecting_drag(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	int shown;
+	int moved_x;
+	int moved_y;
+	int x;
+	int y;
+	int error;
+
+	/* Only while a press drags. */
+	if (page->selecting.node == NULL)
+		return 0;
+	if ((pointer->buttons & 1U) == 0U) {
+		page_selecting_forget(page);
+		return 0;
+	}
+
+	/* The place, within the view; the same place as before changes nothing. */
+	selecting_clamp(page, pointer, &x, &y);
+	if (x == page->selecting.last_x && y == page->selecting.last_y)
+		return 0;
+	page->selecting.last_x = x;
+	page->selecting.last_y = y;
+
+	/* The node pressed must still be shown. */
+	shown = selecting_shown(page);
+	if (!shown) {
+		page_selecting_forget(page);
+		return 0;
+	}
+
+	/* A press inside the selection begins a new one once the pointer moves from it. */
+	if (page->selecting.pending) {
+		moved_x = abs(pointer->client_x - page->selecting.press_client_x);
+		moved_y = abs(pointer->client_y - page->selecting.press_client_y);
+		if (moved_x <= SELECTING_SLOP && moved_y <= SELECTING_SLOP)
+			return 0;
+		error = selecting_begin(page, BIND_SELECT_START);
+		if (error != 0)
+			return error;
+		if (page->selecting.node == NULL)
+			return 0;
+	}
+
+	/* The selection goes from where it began to here. */
+	error = selecting_extend(page, x, y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection follows the pointer. */
+	return 0;
+}
+
+/*
+ * Ends the drag at the release of the main button, after the click: the
+ * selection reaches the place of the release; a press inside the selection
+ * that never moved empties it, or puts the caret there in an editing host.
+ */
+int
+page_selecting_release(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	int answer;
+	int shown;
+	int x;
+	int y;
+	int error;
+
+	/* Only a press that drags has something to end. */
+	if (page->selecting.node == NULL)
+		return 0;
+	shown = selecting_shown(page);
+	if (!shown) {
+		page_selecting_forget(page);
+		return 0;
+	}
+
+	/* A press inside the selection that stayed, else the last step of the drag. */
+	error = 0;
+	if (page->selecting.pending) {
+		error = selecting_at(page, page->selecting.press_x, page->selecting.press_y, BIND_SELECT_DROP, &answer);
+	} else {
+		selecting_clamp(page, pointer, &x, &y);
+		if (x != page->selecting.last_x || y != page->selecting.last_y)
+			error = selecting_extend(page, x, y);
+	}
+	page_selecting_forget(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drag is over. */
+	return 0;
+}
+
+/* Ends the drag, keeping the selection as it is. */
+void
+page_selecting_forget(
+	struct page *page)
+{
+	/* Nothing is pressed. */
+	memset(&page->selecting, 0, sizeof(page->selecting));
+}
+
+/* Tells what a press on a node may do with the selection. */
+static int
+selecting_press_on(
+	struct page *page,
+	struct dom_node *hit,
+	enum selecting_press *what)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct vm_string *href;
+	int in_document;
+	int draggable;
+	int iframe;
+	int anchor;
+	int edited;
+	int link;
+	int kind;
+	int none;
+	int error;
+
+	/* A shadow tree is not selected in. */
+	*what = SELECTING_LEAVE;
+	in_document = selecting_in_document(hit);
+	if (!in_document)
+		return 0;
+
+	/* The node and what holds it: controls, iframes, and what a press would drag. */
+	for (walk = hit; walk != NULL; walk = dom_flat_parent(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+
+		/* A text field has its own selection; another control keeps the document's. */
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD || kind == DOM_CONTROL_TEXTAREA) {
+			*what = SELECTING_EMPTY;
+			return 0;
+		}
+		iframe = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME);
+		if (kind != DOM_CONTROL_NONE || iframe)
+			return 0;
+
+		/* A link is dragged, except one being edited. */
+		link = 0;
+		anchor = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_A);
+		if (anchor) {
+			href = dom_attribute_ascii(element, "href");
+			if (href != NULL)
+				link = 1;
+		}
+		edited = dom_element_edited(element);
+		if (link && !edited)
+			return 0;
+
+		/* So are images and draggable elements. */
+		draggable = bind_element_draggable(element);
+		if (draggable && !link)
+			return 0;
+	}
+
+	/* Text the page keeps from being selected. */
+	error = selecting_none(page, hit, &none);
+	if (error != 0)
+		return error;
+	if (none)
+		return 0;
+
+	/* Succeeded: the press selects. */
+	*what = SELECTING_START;
+	return 0;
+}
+
+/* Tells whether a node is in its document's tree, not in a shadow tree. */
+static int
+selecting_in_document(
+	const struct dom_node *node)
+{
+	const struct dom_node *walk;
+
+	/* The root of its tree. */
+	for (walk = node; walk->parent != NULL; walk = walk->parent)
+		continue;
+	if (walk->type != DOM_DOCUMENT)
+		return 0;
+
+	/* A node of the document's tree. */
+	return 1;
+}
+
+/* Tells whether a press on a node is on text kept from being selected: the computed user-select is none, and it is not edited. */
+static int
+selecting_none(
+	struct page *page,
+	struct dom_node *hit,
+	int *none)
+{
+	struct dom_element *host;
+	struct dom_node *walk;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	struct css_style *style;
+	layout_unit left;
+	layout_unit top;
+	int found;
+	int error;
+
+	/* What is edited is selected, whatever its property says. */
+	*none = 0;
+	host = page_editing_host_of_node(hit);
+	if (host != NULL)
+		return 0;
+
+	/* The value of its box, which text takes from its element. */
+	box = NULL;
+	found = page_frame_tree(page, hit->document, &tree, &left, &top);
+	if (found)
+		box = layout_box_of(tree, hit);
+	if (box != NULL) {
+		if (box->style->user_select == CSS_USER_SELECT_NONE)
+			*none = 1;
+		return 0;
+	}
+
+	/* Without a box (display: contents), its element's computed value. */
+	for (walk = hit; walk != NULL && walk->type != DOM_ELEMENT; walk = dom_flat_parent(walk))
+		continue;
+	if (walk == NULL)
+		return 0;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = page_computed_style(page, (struct dom_element *)walk, style);
+	if (error == 0 && style->user_select == CSS_USER_SELECT_NONE)
+		*none = 1;
+	free(style);
+	if (error != 0 && error != ENOENT)
+		return error;
+
+	/* Succeeded: the value is told. */
+	return 0;
+}
+
+/* Begins the selection at the press's place (BIND_SELECT_START, with BIND_SELECT_KEEP for a press), or waits when it is inside it. */
+static int
+selecting_begin(
+	struct page *page,
+	int how)
+{
+	int answer;
+	int error;
+
+	/* The caret there, after selectstart. */
+	error = selecting_at(page, page->selecting.press_x, page->selecting.press_y, how, &answer);
+	if (error != 0) {
+		page_selecting_forget(page);
+		return error;
+	}
+
+	/* A refused one, or one whose node the listeners took away, is no drag. */
+	if (answer == BIND_SELECT_REFUSED) {
+		page_selecting_forget(page);
+		return 0;
+	}
+	page->selecting.pending = 0;
+	if (answer == BIND_SELECT_KEPT)
+		page->selecting.pending = 1;
+
+	/* Succeeded: the drag may go on. */
+	return 0;
+}
+
+/* Extends the selection to a place of the document, unless the page put another selection since. */
+static int
+selecting_extend(
+	struct page *page,
+	int x,
+	int y)
+{
+	int answer;
+	int error;
+
+	/* From where it began to here. */
+	error = selecting_at(page, x, y, BIND_SELECT_EXTEND, &answer);
+	if (error != 0) {
+		page_selecting_forget(page);
+		return error;
+	}
+
+	/* A selection the page made ends the drag. */
+	if (answer == BIND_SELECT_REFUSED)
+		page_selecting_forget(page);
+
+	/* Succeeded: the selection is extended, or left. */
+	return 0;
+}
+
+/*
+ * Selects (BIND_SELECT_*) at a place of the document, in the pressed node's
+ * document: inside the host pressed when the press was in one.  *answer is
+ * what came of it, refused when there is no place there.
+ */
+static int
+selecting_at(
+	struct page *page,
+	int x,
+	int y,
+	int how,
+	int *answer)
+{
+	struct dom_node *pressed;
+	struct dom_node *node;
+	struct dom_element *host;
+	const struct dom_node *root;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
+	layout_unit point_x;
+	layout_unit point_y;
+	size_t offset;
+	int found;
+	int error;
+
+	/* The layout of the document pressed (an iframe's is placed on the page apart), as it is now. */
+	*answer = BIND_SELECT_REFUSED;
+	pressed = page->selecting.node;
+	found = page_layout_current(page);
+	if (!found)
+		return 0;
+	point_x = (layout_unit)x * LAYOUT_UNIT;
+	point_y = (layout_unit)y * LAYOUT_UNIT;
+	found = page_frame_tree_at(page, pressed->document, point_x, point_y, &tree, &left, &top);
+	if (!found)
+		return 0;
+
+	/* The boundary point nearest it, within the host pressed. */
+	host = page_editing_host_of_node(pressed);
+	root = NULL;
+	if (host != NULL)
+		root = &host->node;
+	node = NULL;
+	offset = 0;
+	found = layout_position_at(tree, root, point_x - left, point_y - top, &node, &offset);
+	if (!found && host != NULL) {
+		node = &host->node;
+		offset = 0;
+		found = 1;
+	}
+	if (!found || offset > 0xffffffffU)
+		return 0;
+
+	/* The prelude's selection does the rest. */
+	error = bind_selection_point(page_input_window(page, pressed), node, (uint32_t)offset, pressed, how, answer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is told. */
+	return 0;
+}
+
+/* Tells whether the node pressed is still in a document the page shows. */
+static int
+selecting_shown(
+	struct page *page)
+{
+	const struct dom_node *node;
+	int connected;
+	int shown;
+
+	/* In its document, which the page shows. */
+	node = page->selecting.node;
+	connected = dom_is_connected(node);
+	if (!connected)
+		return 0;
+	(void)page_frame_owner(page, node->document, &shown);
+	return shown;
+}
+
+/* Gives the pointer's place in the document, moved to the view's edge when the pointer is outside the view. */
+static void
+selecting_clamp(
+	const struct page *page,
+	const struct page_pointer *pointer,
+	int *x,
+	int *y)
+{
+	int client_x;
+	int client_y;
+	int width;
+	int height;
+
+	/* The view's size, in the pixels of the pointer. */
+	width = (int)layout_to_px(page->layout.viewport_width);
+	height = (int)layout_to_px(page->layout.viewport_height);
+
+	/* Within the view. */
+	client_x = pointer->client_x;
+	if (client_x >= width && width > 0)
+		client_x = width - 1;
+	if (client_x < 0)
+		client_x = 0;
+	client_y = pointer->client_y;
+	if (client_y >= height && height > 0)
+		client_y = height - 1;
+	if (client_y < 0)
+		client_y = 0;
+
+	/* In the document, scrolled as the pointer's place is. */
+	*x = pointer->x + (client_x - pointer->client_x);
+	*y = pointer->y + (client_y - pointer->client_y);
+}

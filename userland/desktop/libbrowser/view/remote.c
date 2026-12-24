@@ -5927,6 +5927,8 @@ remote_input(
 		canceled = 0;
 		pointer.contact = entry->contact;
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
+			if (pointer.button == BROWSER_BUTTON_PRIMARY)
+				page_selecting_forget(page);
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
 				(void)page_range_press(page, &pointer);
@@ -5945,6 +5947,8 @@ remote_input(
 			(void)page_range_release(page);
 		}
 		remote_click(remote, &pointer);
+		if (pointer.button == BROWSER_BUTTON_PRIMARY)
+			(void)page_selecting_release(page, &pointer);
 		return;
 	}
 
@@ -5966,6 +5970,7 @@ remote_input(
 		remote->press_button = -1;
 		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
 		(void)page_range_release(page);
+		page_selecting_forget(page);
 		return;
 	}
 
@@ -5977,6 +5982,7 @@ remote_input(
 			(void)page_list_box_drag(page, &pointer);
 			(void)page_range_drag(page, &pointer);
 		}
+		(void)page_selecting_drag(page, &pointer);
 		return;
 	}
 
@@ -5987,6 +5993,8 @@ remote_input(
 		remote->press_button = pointer.button;
 		remote->press_x = pointer.client_x;
 		remote->press_y = pointer.client_y;
+		if (pointer.button == BROWSER_BUTTON_PRIMARY)
+			page_selecting_forget(page);
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_range_press(page, &pointer);
 			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
@@ -6019,6 +6027,8 @@ remote_input(
 		remote_click_captured(remote, &pointer);
 	else if (clicked)
 		remote_click(remote, &pointer);
+	if (pointer.button == BROWSER_BUTTON_PRIMARY)
+		(void)page_selecting_release(page, &pointer);
 }
 
 /*
