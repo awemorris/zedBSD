@@ -590,6 +590,7 @@ struct text_cluster {
 /* Grapheme clusters (grapheme.c). */
 int text_cluster_add(struct text_cluster *cluster, uint32_t code_point);
 size_t text_cluster_end(const uint16_t *text, size_t length, size_t offset);
+size_t text_cluster_start(const uint16_t *text, size_t length, size_t offset);
 
 /*
  * One glyph of a walk over a text (text_shape_next): what text_glyph takes

@@ -8487,14 +8487,14 @@ list_text_run(
 	struct paint_item item;
 	struct paint_glyph *glyphs;
 	struct text_glyph glyph;
-	uint32_t code_point;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
 	layout_unit pen;
 	float larger;
 	float reach;
 	size_t count;
-	size_t used;
-	size_t position;
 	int colored;
+	int more;
 	int error;
 
 	/* Nothing to add after an error, or for no text. */
@@ -8508,16 +8508,16 @@ list_text_run(
 		return;
 	}
 
-	/* Sets each character's glyph at the pen, which moves by its advance. */
+	/* Sets each glyph at the pen, which moves by its advance (the characters a glyph covers draw none of their own). */
 	count = 0;
 	pen = 0;
-	position = 0;
 	reach = 0.0f;
 	colored = 0;
-	while (position < length) {
-		used = wb_utf16_decode(units + position, length - position, &code_point);
-		position += used;
-		error = text_glyph(walk->text, font, code_point, 0, &glyph);
+	text_shape_begin(&shape, walk->text, font, units, length, 0, length, 0);
+	for (more = text_shape_next(&shape, &shaped);
+	     more > 0;
+	     more = text_shape_next(&shape, &shaped)) {
+		error = text_glyph(walk->text, font, shaped.code_point, 0, &glyph);
 		if (error != 0) {
 			walk->error = error;
 			return;
@@ -8529,7 +8529,7 @@ list_text_run(
 			reach = larger;
 
 		/* Places it and moves the pen on. */
-		glyphs[count].code_point = code_point;
+		glyphs[count].code_point = shaped.code_point;
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;

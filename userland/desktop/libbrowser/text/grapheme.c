@@ -28,6 +28,9 @@
 #define CLUSTER_INCB	16U	/* A consonant, then only Extend and Linker characters. */
 #define CLUSTER_LINKED	32U	/* The consonant has been followed by a Linker. */
 
+/* The most units text_cluster_start goes back to find where a cluster surely starts. */
+#define CLUSTER_BACK_MAX	256U
+
 static unsigned grapheme_property(uint32_t c);
 
 /*
@@ -223,4 +226,49 @@ text_cluster_end(
 		end += used;
 	}
 	return end;
+}
+
+/*
+ * Finds where the cluster that holds the unit before a UTF-16 offset of a
+ * text starts.  The walk begins at a place before it where a cluster surely
+ * starts (a character below U+0300 that is no line feed, or 256 units back).
+ */
+size_t
+text_cluster_start(
+	const uint16_t *text,
+	size_t length,
+	size_t offset)
+{
+	size_t start;
+	size_t end;
+
+	/* The start of the text has no cluster before it. */
+	if (offset > length)
+		offset = length;
+	if (offset == 0)
+		return 0;
+
+	/* Back to where a cluster surely starts. */
+	start = offset - 1U;
+	while (start > 0 && offset - start < CLUSTER_BACK_MAX) {
+		if (text[start] < 0x300U && text[start] != 0x0aU)
+			break;
+		start--;
+	}
+
+	/* Not between the halves of a surrogate pair. */
+	if (start > 0 && text[start] >= 0xdc00U && text[start] <= 0xdfffU &&
+	    text[start - 1U] >= 0xd800U && text[start - 1U] <= 0xdbffU)
+		start--;
+
+	/* The clusters from there, up to the one that reaches the offset. */
+	while (start < offset) {
+		end = text_cluster_end(text, length, start);
+		if (end >= offset)
+			break;
+		start = end;
+	}
+
+	/* Succeeded: where that cluster starts. */
+	return start;
 }
