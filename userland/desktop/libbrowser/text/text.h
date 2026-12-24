@@ -206,13 +206,15 @@ struct text_bytes {
  * The measures an @font-face rule overrides in its face: the ascent, the
  * descent and the line gap as a share of the font size (below zero: the
  * face's own), and the share its glyphs are scaled by (size-adjust, 1.0 for
- * none).
+ * none); and the weight a variable font's face is set to.
  */
 struct text_adjust {
 	float ascent;
 	float descent;
 	float line_gap;
 	float size;
+	/* The value of the file's wght axis (0: none, the file's own shapes). */
+	float weight;
 };
 
 /*
@@ -308,10 +310,10 @@ struct text_family {
 };
 
 /*
- * The declared faces that share a family, weights and style: the composite
- * face a style selects.  Its members are listed from the last declared
- * back (the rule defined last is looked at first), and live counts the
- * members that have not failed.
+ * The declared faces that share a family, weights (a range, or auto) and
+ * style: the composite face a style selects.  Its members are listed from
+ * the last declared back (the rule defined last is looked at first), and
+ * live counts the members that have not failed.
  */
 struct text_composite {
 	/* The number of the document whose rule declared it. */
@@ -319,6 +321,8 @@ struct text_composite {
 	const void *family;
 	int weight_min;
 	int weight_max;
+	/* Whether the rules give no weight (font-weight: auto): a variable font takes the weight asked for. */
+	int weight_auto;
 	int italic;
 	int last;
 	int live;
@@ -329,12 +333,15 @@ struct text_composite {
  * (the first that has a character draws it; TEXT_CHAIN_DEFAULT where the
  * list names a generic family before a later family), and which of them
  * are drawn bold (bit n for the nth: a bold weight asked of a composite
- * lighter than bold).
+ * lighter than bold; a variable font set to a bold weight is not drawn bold
+ * again), and the weight a variable font of each is set to (0 in a generic
+ * family's place and past the count).
  */
 struct text_chain {
 	int count;
 	unsigned bold;
 	int composites[TEXT_CHAIN_MAX];
+	int weights[TEXT_CHAIN_MAX];
 };
 
 /*
@@ -495,6 +502,8 @@ struct text_system {
 	void *owner;
 	/* How many declared faces nothing has asked for yet (TEXT_DECLARED_UNLOADED). */
 	int unloaded;
+	/* How many composites take more than one weight (a range or auto): a variable font of theirs opens a face a weight. */
+	int varying;
 	/* The characters text_want_faces asked for, for want_seen_count chains and default faces, under the select_serial want_seen_serial. */
 	struct text_want_seen *want_seen[TEXT_WANT_SEEN];
 	int want_seen_count;
@@ -514,6 +523,7 @@ void text_select_font(const struct text_system *system, int monospace, float siz
 int text_declare_face(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
 int text_adjust_face(struct text_system *system, int entry, const struct text_adjust *adjust);
 void text_script_face(struct text_system *system, int entry);
+void text_auto_weight(struct text_system *system, int entry);
 int text_face_used(const struct text_system *system, int entry);
 void text_faces_declared(struct text_system *system);
 int text_load_face_bytes(struct text_system *system, int entry, struct text_bytes *bytes);
