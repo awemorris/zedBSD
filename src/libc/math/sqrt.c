@@ -28,10 +28,10 @@
 
 /*
  * Whether the processor's square root instruction is used: an amd64
- * compilation with SSE2, or an arm64 one with floating point (neither is
- * the case with -mgeneral-regs-only or -mno-sse2).
+ * compilation whose floating point is SSE2, or an arm64 one with floating
+ * point (neither is the case with -mgeneral-regs-only or -mno-sse2).
  */
-#if defined(__x86_64__) && defined(__SSE2__)
+#if defined(__x86_64__) && defined(__SSE2_MATH__)
 #define LIBM_SQRT_HARDWARE 1
 #elif defined(__aarch64__) && defined(__ARM_FP)
 #define LIBM_SQRT_HARDWARE 1

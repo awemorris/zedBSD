@@ -795,8 +795,10 @@ for the points that concern a user of the compiler.
   general-dynamic thread-local model, which is what `-fPIC` selects; compile
   such code without `-fPIC`, or link it dynamically.
 - The compiler translates C only. It has no vector types and no SIMD
-  intrinsics, no `_Imaginary` types, no bounds-checking functions of Annex K,
-  and makes no claim for Annex F.
+  intrinsics, so it defines neither `__SSE__`, `__SSE2__` nor `__ARM_NEON`
+  (on x86_64 it defines `__SSE_MATH__` and `__SSE2_MATH__`: its scalar
+  floating point is SSE's). It has no `_Imaginary` types, no bounds-checking
+  functions of Annex K, and makes no claim for Annex F.
 - `cc` must be told the target and sysroot when it makes code for a CPU other
   than the one it runs on, and a `cc` built for a CPU that has no back end
   cannot make code without `--target`.
