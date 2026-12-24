@@ -2720,6 +2720,7 @@ frame_load_activate(
 	struct page_document_choice choice;
 	const char *decided;
 	struct wb_buffer held;
+	const char *kept;
 	int differs;
 	int error;
 
@@ -3013,29 +3014,29 @@ frame_load_activate(
 				goto release_roots;
 		}
 
-		/* Installs the actual parsed graph, never an earlier blank substitute; a sandbox its headers set without allow-same-origin makes its origin opaque from the start, before the prelude runs. */
+		/*
+		 * Installs the actual parsed graph, never an earlier blank substitute; a sandbox its headers set without allow-same-origin makes its origin opaque from the start, before the prelude runs.
+		 * The policies a data:, blob: or navigated blank document takes from the one that started its load are its own from then, before it is parsed for scripts.
+		 */
 		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
-		    load->blocked || (policy & BIND_SANDBOX_ORIGIN) != 0, &window);
+		    load->blocked || (policy & BIND_SANDBOX_ORIGIN) != 0, load->inherited, &window);
 		if (error != 0)
 			goto release_roots;
-
-		/* The policies a data:, blob: or navigated blank document takes from the one that started its load, before it is parsed for scripts. */
-		if (load->inherited != NULL) {
-			error = bind_csp_take(window, load->inherited);
-			if (error != 0)
-				goto release_roots;
-		} else if (load->initiated) {
-			/* A navigated blank document is never left under none: the parent's stand in. */
-			error = bind_csp_inherit(window, parent, parent->csp_count);
-			if (error != 0)
-				goto release_roots;
-		}
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
 
 		/* The history entry the document took keeps whether a form's POST brought it. */
 		bind_session_set_posted(window, load->posted);
+
+		/* And the policies it took, for a traversal back to it (a blob: URL's are its maker's, not the history's). */
+		kept = load->inherited;
+		differs = strncmp(wb_buffer_string(&load->requested), "blob:", 5U);
+		if (differs == 0)
+			kept = NULL;
+		error = bind_session_set_policies(window, kept);
+		if (error != 0)
+			goto release_roots;
 
 		/* The Content-Security-Policies its headers carry, before its scripts run (a blank or srcdoc document has none of its own: it inherits its parent's). */
 		if (!load->blank && !load->srcdoc) {
