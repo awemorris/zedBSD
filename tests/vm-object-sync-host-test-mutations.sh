@@ -288,6 +288,12 @@ MUTATIONS = [
     ("S83", SYNC, "count = transfer_whole(io, buffer, length);",
      "count = file_io_transfer(io, (void *)buffer, length);",
      "a page of a run is not finished"),
+    ("S84", SYNC, "count = transfer_whole(&io, scratch, bytes);",
+     "count = file_io_transfer(&io, scratch, bytes);\n\t\tif (count >= 0 && count != (ssize_t)bytes)\n\t\t\tcount = -EIO;",
+     "a batch of a pass is not finished"),
+    ("S85", SYNC, "\t\t\tpartly = 1;\n",
+     "\t\t\tpartly = 0;\n",
+     "a batch taken in part is not narrowed"),
 ]
 
 bad = 0

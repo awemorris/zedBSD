@@ -103,7 +103,7 @@ static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, s
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
 static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, int flags, unsigned *busy);
 static int object_has_writeback_locked(struct vm_object *object);
-static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end, uint64_t last_end, int error);
+static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end, uint64_t last_end, int error, int partly);
 static unsigned batch_limit(const struct vm_object *object, const struct vm_object_page *page, unsigned most);
 static int drop_behind_wanted(void);
 static int run_barrier(struct vm_object *object, struct file *file);
@@ -2038,6 +2038,7 @@ write_dirty_pages(
 	int batch_open;
 	int page_io;
 	int stored;
+	int partly;
 	int first_error;
 	int error;
 
@@ -2079,6 +2080,7 @@ write_dirty_pages(
 	pages_written = 0;
 	batch_start = 0;
 	batch_open = 0;
+	partly = 0;
 	first_error = 0;
 	failing_ms = 0;
 	progress_started = clock_ticks();
@@ -2123,7 +2125,7 @@ write_dirty_pages(
 			    error != EACCES &&
 			    error != ETIMEDOUT &&
 			    error != ENXIO)
-				mark_write_failed(object, generation, batch_start, position, last_end, error);
+				mark_write_failed(object, generation, batch_start, position, last_end, error, partly);
 
 			/* A volume that stopped meanwhile (EROFS) outweighs what failed before. */
 			if (first_error == 0 || error == EROFS)
@@ -2191,6 +2193,7 @@ write_dirty_pages(
 		start = page->offset;
 		batch_start = (uint64_t)start;
 		batch_open = 1;
+		partly = 0;
 		dirty_generation = page->write_dirty_generation;
 		stored = 0;
 		if ((page->flags & VM_OBJECT_PAGE_STORED) != 0)
@@ -2283,12 +2286,19 @@ write_dirty_pages(
 			io.keep_times = 1;
 
 		io.context.content_generation = dirty_generation;
-		count = file_io_transfer(&io, scratch, bytes);
+		count = transfer_whole(&io, scratch, bytes);
+
+		/*
+		 * Notes a batch of which a part was taken, by the offset the
+		 * transaction stepped past it, before the transaction ends.
+		 */
+		if (count < 0 && io.offset != start)
+			partly = 1;
 
 		file_io_end(&io);
 
-		if (count != (ssize_t)bytes)
-			error = count < 0 ? (int)-count : EIO;
+		if (count < 0)
+			error = (int)-count;
 	}
 
 	/* Returns scratch before the caller performs its durability barrier. */
@@ -2537,9 +2547,15 @@ run_stored(
 /*
  * Notes that the write of the pages a pass took within [start, end)
  * failed; the pass counts it when it lets them go.  A failure of the bytes
- * themselves makes the next writes of those pages smaller.  Any other
- * failure lifts the limit from every page of the pass up to last_end, so
- * that a volume that fails for another reason is not tried page by page.
+ * themselves, or a batch of which only a part was taken (partly), makes the
+ * next writes of those pages smaller, so that the pages past the one that
+ * stopped it are written too.  Any other failure lifts the limit from every
+ * page of the pass up to last_end, so that a volume that fails for another
+ * reason is not tried page by page.
+ *
+ * Smaller writes change only the size of a batch: every failed pass still
+ * counts a failure against its batch's first page at least, and a page is
+ * given up at its last one, so a volume that keeps refusing comes to an end.
  */
 static void
 mark_write_failed(
@@ -2548,7 +2564,8 @@ mark_write_failed(
 	uint64_t start,
 	uint64_t end,
 	uint64_t last_end,
-	int error)
+	int error,
+	int partly)
 {
 	struct vm_object_page *page;
 	uint64_t walk_end;
@@ -2556,8 +2573,10 @@ mark_write_failed(
 	unsigned limit;
 	int narrow;
 
-	/* Only a failure of the bytes themselves makes the writes smaller. */
+	/* A failure of the bytes themselves, or a batch taken in part, makes the writes smaller. */
 	narrow = error == EIO || error == EFBIG;
+	if (partly)
+		narrow = 1;
 
 	/* Picks the next limit from the number of pages the failed batch had. */
 	limit = 1;
