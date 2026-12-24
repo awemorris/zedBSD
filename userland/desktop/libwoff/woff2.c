@@ -31,10 +31,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The signature at the start of a WOFF 2.0 file ("wOF2"). */
+/*
+ * The signature at the start of a WOFF 2.0 file ("wOF2").
+ *
+ * Value referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 3.2 "WOFF2 Header" (signature).
+ */
 #define WOFF2_SIGNATURE		0x774F4632U
 
-/* The flavors (the sfnt version of the font inside): TrueType outlines, Apple's TrueType, CFF outlines and a collection. */
+/*
+ * The flavors (the sfnt version of the font inside): TrueType outlines, Apple's
+ * TrueType, CFF outlines and a collection.
+ *
+ * Values referenced: OpenType specification 1.9.1, "OpenType font file" (Table
+ * Directory: sfntVersion 0x00010000 and 'OTTO', and the note on 'true'; TTC
+ * Header: 'ttcf').
+ */
 #define WOFF2_FLAVOR_TRUETYPE	0x00010000U
 #define WOFF2_FLAVOR_TRUE	0x74727565U
 #define WOFF2_FLAVOR_CFF	0x4F54544FU
@@ -49,13 +61,32 @@
 #define WOFF2_TAG_MAXP		0x6D617870U
 #define WOFF2_TAG_CFF		0x43464620U
 
-/* The directory entry number that says the tag follows as four bytes, and how many tags have a number. */
+/*
+ * The directory entry number that says the tag follows as four bytes, and how
+ * many tags have a number.
+ *
+ * Values referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 4.1 "Table directory format" (the Known Table Tags table).
+ */
 #define WOFF2_TAG_ESCAPE	63U
 #define WOFF2_KNOWN_TAG_COUNT	63
 
-/* The sizes of an sfnt's header and table record, and of the header of a transformed glyf table. */
+/*
+ * The sizes of an sfnt's header and table record.
+ *
+ * Values referenced: OpenType specification 1.9.1, "OpenType font file" (the
+ * fields of TableDirectory before its records, and of TableRecord).
+ */
 #define WOFF2_SFNT_HEADER	12U
 #define WOFF2_SFNT_RECORD	16U
+
+/*
+ * The size of the header of a transformed glyf table.
+ *
+ * Value referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 5.1 "Transformed glyf table format" (the fields before the first
+ * stream).
+ */
 #define WOFF2_GLYF_HEADER	36U
 
 /*
@@ -64,14 +95,32 @@
  */
 #define WOFF2_TABLE_COUNT_MAX	4095U
 
-/* The value the checksum of the whole sfnt adds up to, with head's checkSumAdjustment. */
+/*
+ * The value the checksum of the whole sfnt adds up to, with head's
+ * checksumAdjustment.
+ *
+ * Value referenced: OpenType specification 1.9.1, "head - Font header table"
+ * (checksumAdjustment).
+ */
 #define WOFF2_CHECKSUM_MAGIC	0xB1B0AFBAU
 
-/* The sizes of the head table that matter here: up to checkSumAdjustment, and up to indexToLocFormat. */
+/*
+ * The sizes of the head table that matter here: up to the end of
+ * checksumAdjustment, and up to the end of indexToLocFormat.
+ *
+ * Values referenced: OpenType specification 1.9.1, "head - Font header table"
+ * (the types of the fields).
+ */
 #define WOFF2_HEAD_ADJUSTMENT_END	12U
 #define WOFF2_HEAD_INDEX_FORMAT_END	52U
 
-/* The composite glyph flags that say how long a component is, and that more components and instructions follow. */
+/*
+ * The composite glyph flags that say how long a component is, and that more
+ * components and instructions follow.
+ *
+ * Values referenced: OpenType specification 1.9.1, "glyf - Glyf data table"
+ * (Component Glyph flags).
+ */
 #define WOFF2_COMPONENT_WORDS		0x0001U
 #define WOFF2_COMPONENT_SCALE		0x0008U
 #define WOFF2_COMPONENT_MORE		0x0020U
@@ -205,6 +254,9 @@ struct woff2_job {
 /*
  * The tags the directory names by number, in the order of the specification.
  * The table is constant; number 63 is not in it (the tag follows in the file).
+ *
+ * Values referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 4.1 "Table directory format" (the Known Table Tags table).
  */
 static const char woff2_known_tags[WOFF2_KNOWN_TAG_COUNT][5] = {
 	"cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post", "cvt ", "fpgm",
@@ -219,10 +271,13 @@ static const char woff2_known_tags[WOFF2_KNOWN_TAG_COUNT][5] = {
 /*
  * The format of every flag value, indexed by the value.
  *
- * It never changes.  The rows are the table of W3C Recommendation "WOFF File
- * Format 2.0", 08 August 2024, section 5.2 "Decoding of variable-length X and
- * Y coordinates": Byte Count, Y bits, Delta X, Delta Y, X sign and Y sign.
- * Byte Count is kept as printed there, so it also counts the flag byte.
+ * It never changes.  The columns are Byte Count, Y bits, Delta X, Delta Y, X
+ * sign and Y sign.  Byte Count is kept as the specification prints it, so it
+ * also counts the flag byte.
+ *
+ * Values referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 5.2 "Decoding of variable-length X and Y coordinates" (the table of
+ * the triplet encoding).
  */
 static const struct woff2_point_format woff2_point_formats[128] = {
 	{ 2,  8,    0,    0,  0, -1 },	/* 0 */
@@ -653,6 +708,9 @@ woff2_read32(
  * Reads a UIntBase128: 7 bits of the number in each byte, the highest group
  * first, every byte but the last with its top bit set.  The shortest form is the
  * only one allowed, and the number must fit 32 bits.
+ *
+ * Procedure referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 3.1 "Data types" (UIntBase128 Data Type).
  */
 static int
 woff2_read_base128(
@@ -699,6 +757,9 @@ woff2_read_base128(
  * Reads a 255UInt16: a byte below 253 is the number; 253 is followed by a
  * 16-bit number; 254 and 255 are followed by a byte that is added to 506 and
  * 253.
+ *
+ * Procedure referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 3.1 "Data types" (255UInt16 Data Type).
  */
 static int
 woff2_read_255(
@@ -1033,6 +1094,10 @@ woff2_read_directory(
  * Reads one directory entry: a flag byte (a tag number in its low 6 bits and a
  * transform in its high 2), the tag when the number says it is written out, the
  * length of the table, and the length of its transformed form when it has one.
+ *
+ * Values referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, sections 4.1, 5.1, 5.3 and 5.4 (the flag byte and the transformation
+ * versions).
  */
 static int
 woff2_read_table(
@@ -1477,6 +1542,9 @@ woff2_write_loca(
  * Rebuilds the hmtx table of the transformed form: the advances, then the left
  * side bearings that the flags did not say are the glyphs' lowest points.  The
  * lowest points come from the glyf rebuilding.
+ *
+ * Procedure referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 5.4 "Transformed hmtx table format".
  */
 static int
 woff2_rebuild_hmtx(
@@ -1573,6 +1641,9 @@ woff2_rebuild_hmtx(
  * it, and finds the bit arrays.  The header is the version (0), the options, the
  * number of glyphs, the format of the index the loca table will have and the
  * lengths of the seven streams.
+ *
+ * Procedure referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 5.1 "Transformed glyf table format".
  */
 static int
 woff2_open_glyf(
@@ -1675,6 +1746,9 @@ woff2_open_glyf(
  * Rebuilds the glyf table from its seven streams, a glyph after another, and
  * records where each glyph starts (for loca) and its lowest point on the x axis
  * (for hmtx).  Every glyph is padded to four bytes.
+ *
+ * Procedure referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 5.1 "Transformed glyf table format".
  */
 static int
 woff2_rebuild_glyf(
@@ -1773,6 +1847,9 @@ woff2_rebuild_glyf(
  * Rebuilds a glyph with contours: the points are read from the streams (a
  * triplet encoding with a flag byte), then written as TrueType does, with the
  * flags that repeat, and the coordinates as bytes where they are small.
+ *
+ * Procedure referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 5.1 "Transformed glyf table format".
  */
 static int
 woff2_rebuild_simple_glyph(
@@ -2000,6 +2077,9 @@ woff2_rebuild_simple_glyph(
  * Rebuilds a glyph that is made of other glyphs: its header (a box is
  * required), the components copied as they are, and the instructions when a
  * component says there are some.
+ *
+ * Procedure referenced: W3C Recommendation "WOFF File Format 2.0", 08 August
+ * 2024, section 5.1 "Transformed glyf table format".
  */
 static int
 woff2_rebuild_composite_glyph(
@@ -2180,6 +2260,9 @@ woff2_coordinate_size(
  * bits (a zero step is "same", a step of up to 255 is "short" with the "same" bit
  * giving its sign), and the overlap bit for the first point of a glyph that has
  * overlapping contours.
+ *
+ * Values referenced: OpenType specification 1.9.1, "glyf - Glyf data table"
+ * (Simple Glyph flags).
  */
 static unsigned char
 woff2_point_flag(
