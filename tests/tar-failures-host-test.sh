@@ -25,7 +25,7 @@ export TMPDIR
 
 $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" \
-    "$SOURCE"/*.c -o "$WORK/bin/pax" >"$WORK/build.log" 2>&1 || {
+    "$SOURCE"/*.c "$ROOT/userland/base/common/multibyte.c" -o "$WORK/bin/pax" >"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
 	exit 1
@@ -43,7 +43,7 @@ $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" \
     -Dfread=pax_test_fread -Dferror=pax_test_ferror -Dfflush=pax_test_fflush \
     -Dfchownat=pax_test_fchownat \
-    "$SOURCE"/*.c "$WORK/failing/stdio.o" -o "$WORK/failing/pax" >>"$WORK/build.log" 2>&1 || {
+    "$SOURCE"/*.c "$ROOT/userland/base/common/multibyte.c" "$WORK/failing/stdio.o" -o "$WORK/failing/pax" >>"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
 	exit 1

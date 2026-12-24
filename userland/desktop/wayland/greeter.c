@@ -409,6 +409,7 @@ static void greeter_read_users(void);
 static void greeter_add_user(const char *name, const char *gecos);
 static void greeter_layout(struct kwl_server *server, struct greeter_layout *layout);
 static enum greeter_hit greeter_hit(struct kwl_server *server, const struct greeter_layout *layout, unsigned *user);
+static int32_t greeter_card_width(struct kwl_server *server);
 static int32_t greeter_button_width(struct kwl_server *server);
 static int greeter_inside(const int32_t *rect, int32_t x, int32_t y);
 static int greeter_lit(struct kwl_server *server, const int32_t *rect);
@@ -1299,9 +1300,9 @@ greeter_layout(
 	 * shrinks, lock-clock.c).
 	 */
 	card_height = base_height - GREETER_LINK - GREETER_LINK_MARGIN + link_height + link_margin + keypad_height + message_height;
-	layout->card[2] = GREETER_CARD_WIDTH;
+	layout->card[2] = greeter_card_width(server);
 	layout->card[3] = card_height;
-	layout->card[0] = (width - GREETER_CARD_WIDTH) / 2;
+	layout->card[0] = (width - layout->card[2]) / 2;
 	layout->card[1] = height / 2 - base_height / 2 + height / 16;
 	if (layout->card[1] + card_height > height - GREETER_MARGIN)
 		layout->card[1] = height - GREETER_MARGIN - card_height;
@@ -1320,7 +1321,7 @@ greeter_layout(
 	y = layout->card[1] + 28;
 
 	/* The selected user's avatar, centred. */
-	layout->avatar[0] = x + (GREETER_CARD_WIDTH - GREETER_AVATAR) / 2;
+	layout->avatar[0] = x + (layout->card[2] - GREETER_AVATAR) / 2;
 	layout->avatar[1] = y;
 	layout->avatar[2] = GREETER_AVATAR;
 	layout->avatar[3] = GREETER_AVATAR;
@@ -1334,7 +1335,7 @@ greeter_layout(
 	for (index = 0U; index < GREETER_USERS; index++) {
 		layout->rows[index][0] = x + 24;
 		layout->rows[index][1] = y + (int32_t)index * GREETER_ROW;
-		layout->rows[index][2] = GREETER_CARD_WIDTH - 48;
+		layout->rows[index][2] = layout->card[2] - 48;
 		layout->rows[index][3] = GREETER_ROW - 4;
 	}
 
@@ -1344,7 +1345,7 @@ greeter_layout(
 	/* The password field, with Log In at its right. */
 	layout->field[0] = x + 24;
 	layout->field[1] = y;
-	layout->field[2] = GREETER_CARD_WIDTH - 48 - GREETER_FIELD - 8;
+	layout->field[2] = layout->card[2] - 48 - GREETER_FIELD - 8;
 	layout->field[3] = GREETER_FIELD;
 	layout->login[0] = layout->field[0] + layout->field[2] + 8;
 	layout->login[1] = y;
@@ -1357,7 +1358,7 @@ greeter_layout(
 	if (greeter_style == KL_BACKEND_STYLE_PIN)
 		greeter_keypad.digits_only = 1U;
 	if (wanted) {
-		layout->key_count = kwl_keypad_layout(&greeter_keypad, x + 24, y + GREETER_FIELD + 8, GREETER_CARD_WIDTH - 48, layout->keys,
+		layout->key_count = kwl_keypad_layout(&greeter_keypad, x + 24, y + GREETER_FIELD + 8, layout->card[2] - 48, layout->keys,
 		    KWL_KEYPAD_KEYS);
 	}
 
@@ -1365,7 +1366,7 @@ greeter_layout(
 	layout->message = y + keypad_height + GREETER_FIELD + 28;
 	layout->link[0] = x + 24;
 	layout->link[1] = y + keypad_height + message_height + GREETER_FIELD + 40;
-	layout->link[2] = GREETER_CARD_WIDTH - 48;
+	layout->link[2] = layout->card[2] - 48;
 	layout->link[3] = link_height;
 
 	/* The lock screen's styles in the link's line. */
@@ -1389,6 +1390,22 @@ greeter_layout(
 		layout->restart[0] = layout->poweroff[0] - 12 - button_width;
 		layout->restart[1] = layout->poweroff[1];
 	}
+}
+
+/* Gives the card's width: the usual one, or as much as a narrow output has room for. */
+static int32_t
+greeter_card_width(
+	struct kwl_server *server)
+{
+	int32_t room;
+
+	/* The output's width, with a little of it at each side. */
+	room = (int32_t)server->width - 2 * GREETER_LOW_MARGIN;
+	if (room < GREETER_CARD_WIDTH)
+		return room;
+
+	/* The usual one fits. */
+	return GREETER_CARD_WIDTH;
 }
 
 /* Gives the width of the two power buttons: the usual one, or the wide one on a low output and where either's word does not fit. */
@@ -1592,7 +1609,7 @@ greeter_draw_card(
 	/* The name under it, above the rows (which alone name the users where there is no avatar). */
 	baseline = layout->rows[0][1] - 16;
 	if (layout->avatar[2] != 0 || greeter_user_count <= 1U)
-		greeter_draw_centered(server, command, SIZE_SEARCH, middle, baseline, user->shown, GREETER_CARD_WIDTH - 32, ink);
+		greeter_draw_centered(server, command, SIZE_SEARCH, middle, baseline, user->shown, layout->card[2] - 32, ink);
 
 	/* The users' rows, the selected one lit, when there is more than one. */
 	for (index = 0U; greeter_user_count > 1U && index < greeter_user_count; index++) {
@@ -1618,11 +1635,11 @@ greeter_draw_card(
 	baseline = layout->message;
 	field = greeter_field_wanted();
 	if (greeter_starting) {
-		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Starting session..."), GREETER_CARD_WIDTH - 32, faint);
+		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Starting session..."), layout->card[2] - 32, faint);
 	} else if (greeter_waiting && field && greeter_touch) {
-		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Touch your security key."), GREETER_CARD_WIDTH - 32, ink);
+		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Touch your security key."), layout->card[2] - 32, ink);
 	} else if (greeter_waiting && field) {
-		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Checking..."), GREETER_CARD_WIDTH - 32, faint);
+		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Checking..."), layout->card[2] - 32, faint);
 	} else {
 		/* The message, on its lines. */
 		greeter_message_break(server, &lines);
@@ -1630,7 +1647,7 @@ greeter_draw_card(
 			memcpy(line, greeter_message + lines.start[index], lines.length[index]);
 			line[lines.length[index]] = '\0';
 			greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline + (int32_t)index * GREETER_MESSAGE_STEP, line,
-			    GREETER_CARD_WIDTH - 32, warning);
+			    layout->card[2] - 32, warning);
 		}
 	}
 
@@ -1653,7 +1670,7 @@ greeter_draw_card(
 	color = faint;
 	if (inside)
 		color = ink;
-	greeter_draw_centered(server, command, SIZE_BAR, middle, layout->link[1] + 20, link, GREETER_CARD_WIDTH - 32, color);
+	greeter_draw_centered(server, command, SIZE_BAR, middle, layout->link[1] + 20, link, layout->card[2] - 32, color);
 }
 
 /* Draws the password field (dots for the characters, or its hint) and the Log In button. */
@@ -1705,13 +1722,13 @@ greeter_draw_field(
 
 		/* One line in the middle, or two. */
 		if (second == NULL) {
-			greeter_draw_centered(server, command, SIZE_TITLE, middle, layout->field[1] + 28, first, GREETER_CARD_WIDTH - 32, ink);
+			greeter_draw_centered(server, command, SIZE_TITLE, middle, layout->field[1] + 28, first, layout->card[2] - 32, ink);
 			return;
 		}
 
 		/* Two: the touch, and the reader. */
-		greeter_draw_centered(server, command, SIZE_TITLE, middle, layout->field[1] + 18, first, GREETER_CARD_WIDTH - 32, ink);
-		greeter_draw_centered(server, command, SIZE_BAR, middle, layout->field[1] + 40, second, GREETER_CARD_WIDTH - 32, faint);
+		greeter_draw_centered(server, command, SIZE_TITLE, middle, layout->field[1] + 18, first, layout->card[2] - 32, ink);
+		greeter_draw_centered(server, command, SIZE_BAR, middle, layout->field[1] + 40, second, layout->card[2] - 32, faint);
 		return;
 	}
 
@@ -2336,12 +2353,12 @@ greeter_message_break(
 
 	/* The first text, on two lines at the most. */
 	(void)snprintf(happened, sizeof(happened), "%.*s", (int)(split - greeter_message), greeter_message);
-	lines->count = kwl_text_wrap(server, SIZE_TITLE, happened, GREETER_CARD_WIDTH - 32, 2U, lines->start, lines->length);
+	lines->count = kwl_text_wrap(server, SIZE_TITLE, happened, greeter_card_width(server) - 32, 2U, lines->start, lines->length);
 
 	/* The second wrapped below it, in the lines left. */
 	first = lines->count;
 	rest = (size_t)(split - greeter_message) + 1U;
-	lines->count += kwl_text_wrap(server, SIZE_TITLE, greeter_message + rest, GREETER_CARD_WIDTH - 32, GREETER_MESSAGE_LINES - first,
+	lines->count += kwl_text_wrap(server, SIZE_TITLE, greeter_message + rest, greeter_card_width(server) - 32, GREETER_MESSAGE_LINES - first,
 	    &lines->start[first], &lines->length[first]);
 
 	/* Its lines' places in the whole message. */
@@ -2386,7 +2403,7 @@ greeter_draw_power(
 	if (reboot == 0)
 		words = kl_tr("Restarting...");
 	middle = layout->card[0] + layout->card[2] / 2;
-	greeter_draw_centered(server, command, SIZE_SEARCH, middle, layout->card[1] + layout->card[3] * 2 / 5, words, GREETER_CARD_WIDTH - 32, ink);
+	greeter_draw_centered(server, command, SIZE_SEARCH, middle, layout->card[1] + layout->card[3] * 2 / 5, words, layout->card[2] - 32, ink);
 
 	/* The spinner under them: dots on a ring, the brightest turning with the time. */
 	cx = (float)middle;

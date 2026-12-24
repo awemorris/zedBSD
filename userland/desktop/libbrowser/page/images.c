@@ -3796,8 +3796,11 @@ images_svg_paint(
 		paint->stroke = style->stroke_color;
 		paint->fill_kind = style->fill_kind;
 		paint->stroke_kind = style->stroke_kind;
-		paint->css = element->node.document == page->document ? css : bind_style_context_current(element->node.document->view);
 		paint->style = style;
+
+		/* One that left its document (a frame held for a view transition shows it still) has no engine, which would keep the styles it is asked for past the elements. */
+		if (dom_is_connected(&element->node))
+			paint->css = element->node.document == page->document ? css : bind_style_context_current(element->node.document->view);
 	}
 }
 

@@ -200,7 +200,8 @@ mx_collect(
 				continue;
 			}
 
-			/* Ends the message. */
+			/* Ends the message, but not the questions and the commands that are read after it. */
+			clearerr(input);
 			what = LINE_SEND;
 			continue;
 		}
@@ -1110,8 +1111,10 @@ read_answer(
 	line = NULL;
 	capacity = 0;
 	got = getline(&line, &capacity, collect_input);
+
+	/* An end typed here ends the answer, with text before it or without, and not the message after it. */
+	clearerr(collect_input);
 	if (got < 0) {
-		clearerr(collect_input);
 		free(line);
 		return NULL;
 	}

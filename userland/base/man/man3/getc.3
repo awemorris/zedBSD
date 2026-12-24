@@ -27,6 +27,11 @@ converted to an
 .B getchar
 reads from the standard input stream.
 All of them are functions, not macros.
+Once the end-of-file indication of the stream is set they return
+.B EOF
+without reading, until the indication is cleared as
+.BR fread (3)
+describes.
 .PP
 .B getc_unlocked
 and
