@@ -43,6 +43,8 @@ canvas_mask_create(
 	mask->serial = portable_atomic_fetch_add(&canvas_mask_serial, 1U, PORTABLE_RELAXED);
 	mask->width = width;
 	mask->height = height;
+	mask->kept = 0;
+	mask->counted = 0U;
 	mask->alpha = (unsigned char *)(mask + 1);
 	wb_stats_memory_add(WB_MEMORY_IMAGE, (int64_t)bytes);
 
