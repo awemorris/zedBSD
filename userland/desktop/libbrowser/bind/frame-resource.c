@@ -484,6 +484,7 @@ bind_frame_install(
 		host.intersections = parent->host.intersections;
 		host.frames_note = parent->host.frames_note;
 		host.node_rects = parent->host.node_rects;
+		host.selection_changed = parent->host.selection_changed;
 		host.fonts_load = parent->host.fonts_load;
 		host.fonts_declare = parent->host.fonts_declare;
 		host.fonts_drop = parent->host.fonts_drop;

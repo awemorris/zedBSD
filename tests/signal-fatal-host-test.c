@@ -13,7 +13,9 @@
  * Other signals must not count.  It also checks signal_pending_unblocked(),
  * which tty_background() asks for a signal to deliver: handlers, masks,
  * ignored dispositions and the signals another thread's sigtimedwait()
- * claims.
+ * claims.  A signal it reports to the thread that asks about itself is noted
+ * on that thread (signal_interrupted); a question about another thread notes
+ * nothing.
  *
  * The kernel source src/kern/proc/signal.c is included into this file.  The
  * spin locks are replaced by ones that record which lock is held, and every
@@ -113,12 +115,18 @@ UNUSED_STUB(sched_interrupt);
 UNUSED_STUB(sched_preempt_point);
 UNUSED_STUB(sched_sleep_locked);
 UNUSED_STUB(sched_ticks);
-UNUSED_STUB(thread_current);
 UNUSED_STUB(thread_exit);
 
 static struct process process;
 static struct thread thread;
 static struct thread other;
+
+/* The thread that runs is the one the cases ask about. */
+struct thread *
+thread_current(void)
+{
+	return &thread;
+}
 
 /* Starts each case from a live process with nothing pending. */
 static void
@@ -252,6 +260,27 @@ main(void)
 	thread.signal_pending = SIGNAL_BIT(SIGKILL);
 	CHECK(signal_pending_unblocked(&thread) == 0);
 	CHECK(lock_takes == 0);
+
+	/* S17: nothing deliverable notes nothing. */
+	reset();
+	CHECK(signal_pending_unblocked(&thread) == 0);
+	CHECK(thread.signal_interrupted == 0);
+
+	/* S18: a question about another thread notes nothing on either. */
+	reset();
+	other.proc = &process;
+	process.signal_actions[SIGUSR1].handler = 0x1000U;
+	process.signal_pending = SIGNAL_BIT(SIGUSR1);
+	CHECK(signal_pending_unblocked(&other) == 1);
+	CHECK(thread.signal_interrupted == 0);
+	CHECK(other.signal_interrupted == 0);
+
+	/* S19: the thread that asks about itself is told of the signal. */
+	reset();
+	process.signal_actions[SIGUSR1].handler = 0x1000U;
+	process.signal_pending = SIGNAL_BIT(SIGUSR1);
+	CHECK(signal_pending_unblocked(&thread) == 1);
+	CHECK(thread.signal_interrupted == 1);
 
 	printf("signal-fatal-host-test: PASS\n");
 	return 0;

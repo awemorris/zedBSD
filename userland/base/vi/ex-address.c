@@ -25,7 +25,6 @@ static int search_lines(struct vi_editor *editor, const char *pattern, int backw
 static int translate(struct vi_editor *editor, const char *pattern, struct ex_string *out);
 static int copy_bracket(const char *pattern, size_t *index, struct ex_string *out);
 static int append_literal(struct ex_string *out, const char *text);
-static int is_word_byte(unsigned char byte);
 
 /*
  * Reads the addresses typed before a command's name and moves the text
@@ -235,14 +234,6 @@ ex_re_compile(
 		return -1;
 	}
 
-	/* An expression that starts with a word boundary needs the context check when matching later. */
-	regex->leading_word = 0;
-	if (translated.length >= 2 && translated.data[0] == '\\') {
-		if (translated.data[1] == '<' || translated.data[1] == 'b') {
-			regex->leading_word = 1;
-		}
-	}
-
 	/* Compiles it. */
 	flags = 0;
 	if (editor->options.ignorecase) {
@@ -274,9 +265,10 @@ ex_re_free(
 /*
  * Finds the first match of an expression in a line at or after an offset.
  *
- * The text must be ended by a NUL.  The match and up to group_count - 1
- * groups are given as offsets into the whole text, -1 for a group that
- * took no part.  Returns 0 for a match, or -1 when there is none.
+ * The text must be ended by a NUL, and group_count is at least 1.  The
+ * match and up to group_count - 1 groups are given as offsets into the
+ * whole text, -1 for a group that took no part.  Returns 0 for a match, or
+ * -1 when there is none.
  */
 int
 ex_re_match(
@@ -288,58 +280,38 @@ ex_re_match(
 	size_t group_count)
 {
 	regmatch_t found[EX_GROUP_LIMIT];
-	size_t position;
 	size_t index;
 	int flags;
 	int status;
-	int previous_is_word;
-	int current_is_word;
 
-	/* Looks at the text from the start offset on. */
-	position = start;
-	while (position <= length) {
-		/* The start of the text is the start of a line only when the search begins there. */
-		flags = 0;
-		if (position > 0) {
-			flags = REG_NOTBOL;
-		}
-
-		/* Matches the rest of the text. */
-		status = regexec(&regex->compiled, text + position, group_count, found, flags);
-		if (status != 0) {
-			return -1;
-		}
-
-		/*
-		 * A word-boundary assertion at the very start of the part looked at has
-		 * lost the character before it, so the real context decides.
-		 */
-		if (regex->leading_word && position > 0 && found[0].rm_so == 0) {
-			previous_is_word = is_word_byte((unsigned char)text[position - 1]);
-			current_is_word = is_word_byte((unsigned char)text[position]);
-			if (previous_is_word && current_is_word) {
-				/* Not a word start: looks again from the next byte. */
-				position++;
-				continue;
-			}
-		}
-
-		/* Gives the match as offsets into the whole text. */
-		for (index = 0; index < group_count; index++) {
-			match[index].rm_so = found[index].rm_so;
-			match[index].rm_eo = found[index].rm_eo;
-			if (found[index].rm_so >= 0) {
-				match[index].rm_so += (regoff_t)position;
-				match[index].rm_eo += (regoff_t)position;
-			}
-		}
-
-		/* Succeeded. */
-		return 0;
+	/* There is nothing to look at past the end of the text. */
+	if (start > length) {
+		return -1;
 	}
 
-	/* No match in what was left. */
-	return -1;
+	/*
+	 * Matches from the start offset on.  The start of the text is the start
+	 * of a line only when the search begins there, and the whole text is
+	 * given so that the word boundaries see the character before.
+	 */
+	flags = REG_STARTEND;
+	if (start > 0) {
+		flags |= REG_NOTBOL;
+	}
+	found[0].rm_so = (regoff_t)start;
+	found[0].rm_eo = (regoff_t)length;
+	status = regexec(&regex->compiled, text, group_count, found, flags);
+	if (status != 0) {
+		return -1;
+	}
+
+	/* Gives the match, as offsets into the whole text. */
+	for (index = 0; index < group_count; index++) {
+		match[index] = found[index];
+	}
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -903,33 +875,5 @@ append_literal(
 	}
 
 	/* Succeeded. */
-	return 0;
-}
-
-/* Tells whether a byte can be part of a word: a letter, a digit, an underscore or a byte of a multibyte character. */
-static int
-is_word_byte(
-	unsigned char byte)
-{
-	/* Letters, digits and the underscore. */
-	if (byte >= 'a' && byte <= 'z') {
-		return 1;
-	}
-	if (byte >= 'A' && byte <= 'Z') {
-		return 1;
-	}
-	if (byte >= '0' && byte <= '9') {
-		return 1;
-	}
-	if (byte == '_') {
-		return 1;
-	}
-
-	/* The bytes of a multibyte character are part of a word. */
-	if (byte >= 0x80) {
-		return 1;
-	}
-
-	/* Anything else separates words. */
 	return 0;
 }

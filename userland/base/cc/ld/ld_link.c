@@ -61,17 +61,21 @@ lk_options_init(
 
 	/* The files of names to export are read by the link. */
 	zc_vec_init(&options->export_dynamic_lists, sizeof(const char *));
+
+	/* The names the command line references as undefined. */
+	zc_vec_init(&options->undefined_names, sizeof(const char *));
 }
 
 /*
- * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files and the joined -rpath directories).
+ * Frees what lk_options_parse_word allocated for the options (the lists of --export-dynamic-symbol-list files and of -u names, and the joined -rpath directories).
  */
 void
 lk_options_free(
 	struct lk_options *options)
 {
-	/* The file names themselves belong to the command line. */
+	/* The file names and the -u names themselves belong to the command line. */
 	zc_vec_free(&options->export_dynamic_lists);
+	zc_vec_free(&options->undefined_names);
 
 	/* The joined directories are the options' own, so the pointer to them ends too. */
 	if (options->joined_runpath != NULL) {
@@ -399,6 +403,43 @@ lk_options_parse_word(
 	if (differs == 0) {
 		zc_error(diag, NULL, "option `%s' needs a value", word);
 		return -1;
+	}
+
+	/* The entry symbol, which an archive member may define. */
+	matched = parse_value_word(words, count, &position, "-entry", "-e", &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		options->entry = value;
+		options->entry_given = 1;
+		*index = position;
+		return 0;
+	}
+
+	/* A name referenced as if an input left it undefined. */
+	matched = parse_value_word(words, count, &position, "-undefined", "-u", &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched == 0 && word[0] == '-' && word[1] == 'u' && word[2] != '\0') {
+		/* The short name may have its symbol right behind it, unless the word is another long option. */
+		differs = strncmp(word, "-unique", 7);
+		if (differs != 0)
+			differs = strncmp(word, "-undefined-version", 18);
+		if (differs != 0)
+			differs = strncmp(word, "-unresolved-symbols", 19);
+		if (differs != 0 && strchr(word, '=') == NULL) {
+			value = word + 2;
+			position++;
+			matched = 1;
+		}
+	}
+
+	/* Keeps the name; the link references it. */
+	if (matched > 0) {
+		list_slot = zc_vec_push(&options->undefined_names);
+		*list_slot = value;
+		*index = position;
+		return 0;
 	}
 
 	/* Linker scripts are not made use of. */

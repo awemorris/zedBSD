@@ -19,8 +19,9 @@
  * /media with nosuid and noexec, FAT showing that user as the owner of its
  * files.  An eject unmounts it (a busy one is answered with the program
  * that uses it); a volume pulled out while mounted is unmounted by force
- * and its folder removed.  Each change goes to every client as VOLUME or
- * GONE lines and a DONE.
+ * and its folder removed, and one a program still uses is tried again until
+ * it is closed.  Each change goes to every client as VOLUME or GONE lines
+ * and a DONE.
  */
 
 #include "userland/base/volumed/volumed.h"
@@ -83,6 +84,8 @@ static void volumed_scan(void);
 static unsigned volumed_devices(struct volumed_device *devices, unsigned capacity);
 static int volumed_candidate(const struct volumed_device *devices, unsigned count, unsigned index, uint32_t boot_disk, struct volumed_volume *volume);
 static uint32_t volumed_boot_disk(const struct volumed_device *devices, unsigned count);
+static struct kern_mount_query *volumed_mounts(void);
+static int volumed_mounted(const char *path, const char *id);
 static uint32_t volumed_disk_of(const struct volumed_device *devices, unsigned count, unsigned index);
 static void volumed_merge(const struct volumed_volume *found, unsigned count);
 static void volumed_accept(int listener);
@@ -92,7 +95,10 @@ static void volumed_hello(struct volumed_client *client);
 static int volumed_mount(struct volumed_volume *volume, uid_t uid, gid_t gid);
 static int volumed_eject(struct volumed_volume *volume, char *user, size_t size);
 static void volumed_user(const char *path, char *user, size_t size);
-static void volumed_tidy(struct volumed_volume *volume);
+static int volumed_tidy(struct volumed_volume *volume);
+static int volumed_unmount(const char *path);
+static int volumed_release(const char *path);
+static void volumed_remove_folder(const char *path);
 static void volumed_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 static struct volumed_volume *volumed_find(const char *id);
 static uid_t volumed_seat(void);
@@ -123,6 +129,8 @@ main(
 	struct passwd *greeter;
 	uint64_t due;
 	uint64_t now;
+	uint64_t wake;
+	uint64_t lost;
 	unsigned count;
 	unsigned index;
 	int timeout;
@@ -183,13 +191,17 @@ main(
 			count++;
 		}
 
-		/* Waits for something, or for the scan that is due. */
+		/* Waits for something, or for the earlier of the scan that is due and the next try of a kept mount. */
+		wake = due;
+		lost = volumed_lost_due();
+		if (lost != 0U && (wake == 0U || lost < wake))
+			wake = lost;
 		timeout = -1;
-		if (due != 0U) {
+		if (wake != 0U) {
 			now = volumed_now_ms();
 			timeout = 0;
-			if (due > now)
-				timeout = (int)(due - now);
+			if (wake > now)
+				timeout = (int)(wake - now);
 		}
 
 		/* The wait. */
@@ -205,6 +217,9 @@ main(
 			due = 0U;
 			volumed_scan();
 		}
+
+		/* The mounts still in use are tried again when their time has come. */
+		volumed_lost_retry(now, volumed_release);
 
 		/* A new client, the events, then each client's lines. */
 		if ((descriptors[0].revents & POLLIN) != 0)
@@ -495,32 +510,12 @@ volumed_boot_disk(
 	uint32_t disk;
 	unsigned index;
 	unsigned device;
-	int descriptor;
-	int status;
 	int same;
 
-	/* Room for the whole table. */
-	query = calloc(1, sizeof(*query) + KERN_MOUNT_INFO_MAX * sizeof(query->entries[0]));
+	/* The kernel's mount table. */
+	query = volumed_mounts();
 	if (query == NULL)
 		return 0U;
-	query->version = KERN_MOUNT_INFO_VERSION;
-	query->struct_size = sizeof(*query);
-	query->capacity = KERN_MOUNT_INFO_MAX;
-
-	/* The kernel's mount table. */
-	descriptor = open("/dev/system", O_RDONLY | O_CLOEXEC);
-	if (descriptor < 0) {
-		free(query);
-		return 0U;
-	}
-
-	/* Read once; the descriptor goes at once. */
-	status = ioctl(descriptor, KERN_SYSTEM_GET_MOUNTS, query);
-	(void)close(descriptor);
-	if (status < 0) {
-		free(query);
-		return 0U;
-	}
 
 	/* The root's entry, mounted from a block device (its source is the device's name under /dev). */
 	disk = 0U;
@@ -549,6 +544,80 @@ volumed_boot_disk(
 	/* The table is no longer needed. */
 	free(query);
 	return disk;
+}
+
+/* Reads the kernel's mount table, which the caller frees; NULL when it cannot be read. */
+static struct kern_mount_query *
+volumed_mounts(
+	void)
+{
+	struct kern_mount_query *query;
+	int descriptor;
+	int status;
+
+	/* Room for the whole table. */
+	query = calloc(1, sizeof(*query) + KERN_MOUNT_INFO_MAX * sizeof(query->entries[0]));
+	if (query == NULL)
+		return NULL;
+	query->version = KERN_MOUNT_INFO_VERSION;
+	query->struct_size = sizeof(*query);
+	query->capacity = KERN_MOUNT_INFO_MAX;
+
+	/* The node the table is asked from. */
+	descriptor = open("/dev/system", O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0) {
+		free(query);
+		return NULL;
+	}
+
+	/* Read once; the descriptor goes at once. */
+	status = ioctl(descriptor, KERN_SYSTEM_GET_MOUNTS, query);
+	(void)close(descriptor);
+	if (status < 0) {
+		free(query);
+		return NULL;
+	}
+
+	/* Succeeded: the caller owns the table. */
+	return query;
+}
+
+/* Tells whether the volume of disk id is mounted at path; 0 also when the table cannot be read. */
+static int
+volumed_mounted(
+	const char *path,
+	const char *id)
+{
+	struct kern_mount_query *query;
+	const struct kern_mount_info *entry;
+	char source[KERN_MOUNT_INFO_PATH_MAX + 1U];
+	unsigned index;
+	int mounted;
+	int same;
+
+	/* The kernel's mount table. */
+	query = volumed_mounts();
+	if (query == NULL)
+		return 0;
+
+	/* An entry at the folder, mounted from the volume's disk. */
+	mounted = 0;
+	for (index = 0U; index < query->count; index++) {
+		entry = &query->entries[index];
+		same = strcmp(entry->target, path);
+		if (same != 0)
+			continue;
+		(void)snprintf(source, sizeof(source), "%.*s", (int)sizeof(entry->source), entry->source);
+		same = strcmp(source, id);
+		if (same == 0) {
+			mounted = 1;
+			break;
+		}
+	}
+
+	/* The table is no longer needed. */
+	free(query);
+	return mounted;
 }
 
 /*
@@ -593,6 +662,8 @@ volumed_merge(
 	struct volumed_volume *volume;
 	unsigned index;
 	unsigned changed;
+	unsigned forced;
+	int gone;
 	char line[VOLUMED_LINE_MAX];
 
 	/* Nothing seen yet. */
@@ -628,9 +699,20 @@ volumed_merge(
 			continue;
 		}
 
-		/* Tidied, told and taken off the list. */
-		volumed_log("VOLUMED REMOVE id=%s forced=%u\n", volume->id, volume->path[0] != '\0');
-		volumed_tidy(volume);
+		/* A mounted one goes by force; remembered here, for the tidy clears the path. */
+		forced = 0U;
+		if (volume->path[0] != '\0')
+			forced = 1U;
+
+		/* Tidied; one whose mount cannot be taken down yet stays for the next look. */
+		gone = volumed_tidy(volume);
+		if (gone == 0) {
+			index++;
+			continue;
+		}
+
+		/* Told and taken off the list. */
+		volumed_log("VOLUMED REMOVE id=%s forced=%u\n", volume->id, forced);
 		(void)snprintf(line, sizeof(line), "GONE id=%s", volume->id);
 		volumed_broadcast(line);
 		volumed_volume_count--;
@@ -811,6 +893,7 @@ volumed_mount(
 	char name[VOLUMED_LABEL_MAX];
 	char path[VOLUMED_PATH_MAX];
 	unsigned suffix;
+	int found;
 	int error;
 
 	/* Mounted already. */
@@ -823,8 +906,9 @@ volumed_mount(
 		return error;
 	(void)snprintf(path, sizeof(path), "%s/%s", VOLUMED_MEDIA, name);
 	for (suffix = 2U; suffix < 100U; suffix++) {
-		error = stat(path, &status);
-		if (error != 0)
+		/* Only nothing there is free: the mount of a lost medium may answer another error. */
+		found = stat(path, &status);
+		if (found != 0 && errno == ENOENT)
 			break;
 		(void)snprintf(path, sizeof(path), "%s/%s-%u", VOLUMED_MEDIA, name, suffix);
 	}
@@ -949,25 +1033,114 @@ volumed_user(
 		(void)snprintf(user, size, "pid%d", (int)usage.pid);
 }
 
-/* Unmounts a pulled-out volume by force and removes its folder. */
-static void
+/*
+ * Unmounts a pulled-out volume by force and removes its folder.  Returns 1
+ * when the volume may leave the list, or 0 when its mount is to be looked at
+ * again at the next scan.
+ */
+static int
 volumed_tidy(
 	struct volumed_volume *volume)
 {
-	int result;
+	enum volumed_tidy_step step;
+	int mounted;
+	int error;
+	int full;
 
 	/* Not mounted: nothing to tidy. */
 	if (volume->path[0] == '\0')
-		return;
+		return 1;
 
-	/* By force: the disk is gone.  A failure is told, for the folder then stays. */
-	result = unmount(volume->path, MNT_FORCE);
-	if (result != 0)
-		volumed_log("VOLUMED TIDY path=%s unmount=%d\n", volume->path, errno);
-	result = rmdir(volume->path);
-	if (result != 0)
-		volumed_log("VOLUMED TIDY path=%s rmdir=%d\n", volume->path, errno);
+	/* By force: the disk is gone. */
+	error = volumed_unmount(volume->path);
+
+	/* EINVAL also means that the kernel has not closed the medium yet; the mount table tells. */
+	mounted = 0;
+	if (error == EINVAL)
+		mounted = volumed_mounted(volume->path, volume->id);
+	step = volumed_tidy_decide(error, mounted);
+
+	/* The path is kept for the scan that the medium's own going brings. */
+	if (step == VOLUMED_TIDY_KEEP) {
+		volumed_log("VOLUMED TIDY id=%s path=%s still mounted, kept for the next scan unmount=%d\n", volume->id, volume->path, error);
+		return 0;
+	}
+
+	/* A failure is told, for the folder then stays. */
+	if (error != 0)
+		volumed_log("VOLUMED TIDY path=%s unmount=%d\n", volume->path, error);
+
+	/* A mount in use is tried again from the table; a full table forgets it, the folder with it. */
+	if (step == VOLUMED_TIDY_RETRY) {
+		full = volumed_lost_keep(volume->path, volumed_now_ms());
+		if (full != 0) {
+			volumed_log("VOLUMED TIDY path=%s given up error=%d\n", volume->path, full);
+		} else {
+			volumed_log("VOLUMED TIDY path=%s kept to be tried again\n", volume->path);
+		}
+	} else {
+		volumed_remove_folder(volume->path);
+	}
+
+	/* The volume no longer has a folder. */
 	volume->path[0] = '\0';
+
+	/* Succeeded: the volume may go. */
+	return 1;
+}
+
+/* Unmounts by force; returns 0 or the errno value. */
+static int
+volumed_unmount(
+	const char *path)
+{
+	int result;
+	int error;
+
+	/* The kernel refuses it for a medium that is still there. */
+	result = unmount(path, MNT_FORCE);
+	if (result != 0) {
+		error = errno;
+		return error;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Tries a kept mount again, removing its folder once nothing holds it; returns 0 or the errno value. */
+static int
+volumed_release(
+	const char *path)
+{
+	enum volumed_tidy_step step;
+	int error;
+
+	/* The forced unmount again. */
+	error = volumed_unmount(path);
+
+	/* A mount still in use stays in the table, without a line for each try. */
+	step = volumed_tidy_decide(error, 0);
+	if (step == VOLUMED_TIDY_DONE) {
+		volumed_log("VOLUMED TIDY path=%s released unmount=%d\n", path, error);
+		volumed_remove_folder(path);
+	}
+
+	/* The table decides from the answer. */
+	return error;
+}
+
+/* Removes the folder a volume was mounted on. */
+static void
+volumed_remove_folder(
+	const char *path)
+{
+	int result;
+
+	/* A folder that stays is told. */
+	result = rmdir(path);
+	if (result != 0)
+		volumed_log("VOLUMED TIDY path=%s rmdir=%d\n", path, errno);
 }
 
 /*

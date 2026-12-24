@@ -230,7 +230,7 @@ static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
-static int page_xhtml_inline_scripts(struct page *page);
+static int page_xhtml_scripts(struct page *page);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
@@ -536,6 +536,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
+	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
 
 	/* The elements the mouse's :hover was given to. */
@@ -6058,6 +6059,11 @@ page_paint_work(
 	if (error != 0)
 		return error;
 
+	/* The selection's highlight, or an editing host's caret. */
+	error = page_paint_editing(page, &page->paint, &page->layout, page->document);
+	if (error != 0)
+		return error;
+
 	/* The place of the scroller the person moved last, over everything. */
 	error = page_paint_scroll_shown(page, &page->paint, &page->layout, page->document);
 	if (error != 0)
@@ -8351,8 +8357,8 @@ page_load_xml(
 	if (error != 0)
 		return error;
 
-	/* Validated connected classic inline scripts run before document completion events. */
-	error = page_xhtml_inline_scripts(page);
+	/* Validated connected classic scripts run as an HTML parser would run them, before document completion events. */
+	error = page_xhtml_scripts(page);
 	if (error != 0)
 		return error;
 
@@ -8360,17 +8366,14 @@ page_load_xml(
 	if (page->window->detached)
 		return 0;
 
-	/* Document readiness follows the supported inline source, as in the child XML path. */
-	error = page_fire_load(page);
+	/* The document is parsed: the deferred and async scripts, the load events and the style sheets follow, as after an HTML parse. */
+	error = bind_window_update_ready_state(page->window, "interactive");
+	if (error == 0)
+		error = page_finish_html(page, 0);
 	if (error != 0)
 		return error;
 
-	/* Inline mutations determine the source order seen by the ordinary style gatherer. */
-	error = page_gather_styles(page);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the validated XML graph and supported inline lifecycle are installed. */
+	/* Succeeded: the validated XML graph and the script lifecycle are installed. */
 	return 0;
 }
 
@@ -8434,12 +8437,12 @@ page_svg_fallback(
 }
 
 /*
- * Runs the inline scripts and gives the window the pragmas of the meta elements, in the document's order as a parser
- * would: a policy governs the scripts after it.  Goes by a stable snapshot, so that self-removal, later removal and
- * collection cannot corrupt the traversal.
+ * Runs the classic scripts, inline and external, and gives the window the pragmas of the meta elements, in the
+ * document's order as a parser would: a policy governs the scripts after it.  Goes by a stable snapshot, so that
+ * self-removal, later removal and collection cannot corrupt the traversal.
  */
 static int
-page_xhtml_inline_scripts(
+page_xhtml_scripts(
 	struct page *page)
 {
 	struct wb_vector scripts;
@@ -8452,6 +8455,7 @@ page_xhtml_inline_scripts(
 	size_t total;
 	int eligible;
 	int meta;
+	int module;
 	int error;
 
 	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
@@ -8528,8 +8532,14 @@ page_xhtml_inline_scripts(
 				continue;
 			}
 
-			/* The shared inline backend excludes external/module/data source and accepts text or CDATA. */
-			error = bind_run_inline_script(window, (struct dom_element *)*entry);
+			/* A sandbox without allow-scripts runs and fetches none; a module is not run in an XML document. */
+			module = page_script_module((struct dom_element *)*entry);
+			if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0 || module)
+				continue;
+
+			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
+			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+			error = page_run_script_element(page, (struct dom_element *)*entry, 1U, 1U);
 			if (error != 0)
 				break;
 		}

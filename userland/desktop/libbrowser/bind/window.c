@@ -319,7 +319,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_canvas_pattern_interface,
 	&bind_mathml_element_interface,
 	&bind_html_all_collection_interface,
-	&bind_dom_rect_list_interface
+	&bind_dom_rect_list_interface,
+	&bind_path_2d_interface
 };
 
 static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, uint32_t line, uint32_t column);
@@ -4293,6 +4294,8 @@ window_trace(
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
 	vm_heap_visit(heap, &window->clipboard_hook);
+	vm_heap_visit(heap, &window->selection_range);
+	vm_heap_visit(heap, &window->selection_hook);
 	vm_heap_visit(heap, &window->window_wrapper);
 	vm_heap_visit(heap, &window->frame_proxy_maker);
 	vm_heap_visit(heap, &window->attribute_navigator);

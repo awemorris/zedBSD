@@ -53,7 +53,7 @@
         return 0;
       }
       if (what === 3) {
-        object = text === null ? mediaSrcObjects.get(element) : objectUrls.get(text);
+        object = text === null ? mediaSrcObjects.get(element) : objectUrls.get(objectUrlName(text));
         if (!object) return 0;
         return mediaObjectSelect ? mediaObjectSelect(element, object) : 2;
       }
