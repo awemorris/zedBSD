@@ -15,19 +15,6 @@
    "note": "The zlib license asks for no notice in binaries; the image carries the project's license (the zedbsd-license package) as the list's first entry."
   },
   {
-   "id": "llvm-runtime",
-   "name": "LLVM (code of clang's headers in compiled programs)",
-   "when": "always",
-   "license": "Apache-2.0 WITH LLVM-exception",
-   "upstream": "build/llvm (toolchain)",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/llvm/LICENSE.TXT"
-   ],
-   "paths": [],
-   "note": "The compiler runtime archive in the images is built from src/libc/rt, not from compiler-rt; libmedia on arm64 compiles clang's <arm_neon.h>. The text for that path is userland/base/licenses/llvm/LICENSE.TXT, a copy of the toolchain source's compiler-rt/LICENSE.TXT."
-  },
-  {
    "id": "musl-regex",
    "name": "libc regular expressions (musl libc, with TRE)",
    "when": "always",

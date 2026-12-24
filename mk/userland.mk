@@ -190,10 +190,6 @@ $(BUILD)/packages/libwoff/.stamp: $(BUILD)/packages/libbrotli/.stamp
 $(BUILD)/packages/libbrowser/.stamp: $(BUILD)/packages/libbrotli/.stamp $(BUILD)/packages/libwoff/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libgif/.stamp $(BUILD)/packages/libwebp/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/libGLX/.stamp: $(BUILD)/packages/libGL/.stamp $(BUILD)/packages/libegl/.stamp
 
-# The programs that compile libjpeg's sources into themselves need libjpeg,
-# so that its license notices come to the root with them.
-$(BUILD)/packages/pdfhelper/.stamp $(BUILD)/packages/preview/.stamp $(BUILD)/packages/camcheck/.stamp: $(BUILD)/packages/libjpeg/.stamp
-
 # Desktop app dependencies
 KEILAND_COMMON_DEPS := $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libtruetype/.stamp
 $(BUILD)/packages/settings/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/preview/.stamp
