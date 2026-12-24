@@ -421,4 +421,6 @@ confirmation.
 their authors' licences (SIL Open Font License 1.1, Apache License 2.0 and
 others), each in `share/licenses/`. The East Asian width table derives from
 the Unicode Character Database. The key derivation of an encrypted private key
-file follows OpenBSD's `bcrypt_pbkdf`, whose licence is there too.
+file follows OpenBSD's `bcrypt_pbkdf`, whose licence is there too, and the bold
+outlines of the text follow FreeType, whose licence (the FreeType Project
+License) and notice are there as well.

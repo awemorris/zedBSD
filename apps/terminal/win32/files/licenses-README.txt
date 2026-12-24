@@ -13,6 +13,9 @@ The derivation of the key of an encrypted private key file follows
 OpenBSD's bcrypt_pbkdf, Copyright (c) 2013 Ted Unangst
 (bcrypt_pbkdf-LICENSE.txt).
 
+The bold outlines of libtruetype follow FreeType 2.13.3, under the FreeType
+Project License (FreeType-FTL.txt, FreeType-NOTICE.txt).
+
 The fonts in share/fonts:
 
   keiland.ttf, keiland-bold.ttf, keiland-mono.ttf
