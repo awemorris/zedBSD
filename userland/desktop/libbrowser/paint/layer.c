@@ -881,8 +881,8 @@ layer_pipelines(
 	/* The composition's pipeline: no picture is drawn without it. */
 	error = layer_pipeline(gpu, layers, vertex, composite, 0, &layers->composite);
 
-	/* The blur's is made after, and without it a group that blurs is drawn apart: the pictures stay. */
-	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_blur_frag, sizeof(paint_blur_frag), &blur) == VK_SUCCESS) {
+	/* The blur's is made after, and without it (or when a test asks for none) a group that blurs is drawn apart: the pictures stay. */
+	if (error == VK_SUCCESS && gpu->draw_mode != PAINT_DRAW_NO_BLUR && paint_gpu_module(gpu, paint_blur_frag, sizeof(paint_blur_frag), &blur) == VK_SUCCESS) {
 		if (layer_pipeline(gpu, layers, vertex, blur, 0, &layers->blur) == VK_SUCCESS)
 			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 		else
