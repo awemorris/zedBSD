@@ -294,6 +294,8 @@ static const struct typing_case pointer_cases[] = {
 	{ "p == v", "int", 0, 0 },
 	{ "p == cp", "int", 0, 0 },
 	{ "p == c", "int", 0, 1 },
+	{ "fp == v", "int", 0, 1 },
+	{ "v != fp", "int", 0, 1 },
 	{ "p == 1", NULL, 1, 0 },
 	{ "p == 1.0", NULL, 1, 0 },
 	{ "p < q", "int", 0, 0 },
@@ -408,7 +410,8 @@ static const struct typing_case call_cases[] = {
 
 /*
  * Conditional expressions (6.3.15), with the declarations "int *p; const int
- * *cp; struct S { int a; } s, t; struct T { int b; } u; double d; char c;".
+ * *cp; struct S { int a; } s, t; struct T { int b; } u; double d; char c;
+ * void *v; const void *cv; int (*fn)(void);".
  */
 static const struct typing_case conditional_cases[] = {
 	{ "1 ? 1 : 2.0", "double", 0, 0 },
@@ -432,7 +435,14 @@ static const struct typing_case conditional_cases[] = {
 	{ "1 ? p : (char *)0", NULL, 1, 0 },
 	{ "1 ? s : u", NULL, 1, 0 },
 	{ "s ? 1 : 2", NULL, 1, 0 },
-	{ "1 ? s : 1", NULL, 1, 0 }
+	{ "1 ? s : 1", NULL, 1, 0 },
+	{ "c ? v : fn", "pointer to void", 0, 1 },
+	{ "c ? fn : v", "pointer to void", 0, 1 },
+	{ "c ? fn : cv", "pointer to const void", 0, 1 },
+	{ "c ? *fn : v", "pointer to void", 0, 1 },
+	{ "c ? fn : (void *)0", "pointer to function(void) returning int", 0, 0 },
+	{ "c ? 0 : fn", "pointer to function(void) returning int", 0, 0 },
+	{ "c ? p : fn", NULL, 1, 0 }
 };
 
 /*
@@ -1422,7 +1432,7 @@ test_sema_conditional(void)
 	const struct fe_expr *root;
 
 	/* The type of every case and the mistakes that are reported. */
-	check_typings("x86_64", "int *p; const int *cp; struct S { int a; } s, t; struct T { int b; } u; double d; char c;", conditional_cases, ZC_COUNTOF(conditional_cases));
+	check_typings("x86_64", "int *p; const int *cp; struct S { int a; } s, t; struct T { int b; } u; double d; char c; void *v; const void *cv; int (*fn)(void);", conditional_cases, ZC_COUNTOF(conditional_cases));
 
 	/* Each result is converted to the common type. */
 	root = open_expression(&unit, "x86_64", "int c; int i;", "c ? i : 2.0", FE_TEST_NO_CODEGEN);
@@ -1713,6 +1723,36 @@ test_sema_pointer_qualifier_conversions(void)
 	CHECK_U64(unit.diag.warning_count, 2);
 	CHECK_I64(fe_test_diag_contains(&unit, "incompatible pointer types"), 1);
 	fe_test_close(&unit);
+}
+
+/* Checks that -pedantic-errors makes errors of the pairs of pointers that a comparison and a conditional expression take with a warning. */
+static void
+test_sema_pointer_pair_errors(void)
+{
+	static const char *const cases[] = {
+		"int f(void *p, int (*q)(void)) { return p == q; }\n",
+		"int f(int *p, char *q) { return p != q; }\n",
+		"void *f(int c, void *p, int (*q)(void)) { return c ? p : q; }\n"
+	};
+	struct fe_test_unit unit;
+	size_t index;
+	int pedantic_errors;
+	int status;
+
+	/* Each unit is read twice, without and with -pedantic-errors. */
+	for (index = 0; index < ZC_COUNTOF(cases) * 2; index++) {
+		pedantic_errors = (int)(index % 2);
+		status = fe_test_open(&unit, "x86_64", cases[index / 2], FE_TEST_NO_CODEGEN);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		unit.options.pedantic_errors = pedantic_errors;
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.error_count, pedantic_errors);
+		CHECK_U64(unit.diag.warning_count, 1 - pedantic_errors);
+		fe_test_close(&unit);
+	}
 }
 
 /* Checks which expressions are null pointer constants (6.2.2.3). */
@@ -2281,6 +2321,7 @@ main(void)
 	test_sema_conditional();
 	test_sema_assign_rules();
 	test_sema_pointer_qualifier_conversions();
+	test_sema_pointer_pair_errors();
 	test_sema_null_pointer();
 	test_sema_implicit_decl();
 	test_sema_va();

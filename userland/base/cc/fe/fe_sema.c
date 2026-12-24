@@ -106,6 +106,7 @@ static int check_arguments(struct fe_ctx *ctx, struct fe_expr *call, const struc
 static struct fe_expr *default_argument(struct fe_ctx *ctx, struct fe_expr *argument);
 static struct fe_expr *assign_to_pointer(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *target, const char *context);
 static const struct fe_type *merged_pointer(struct fe_ctx *ctx, const struct fe_type *left, const struct fe_type *right);
+static const struct fe_type *void_and_function_pointer(struct fe_ctx *ctx, const struct zc_loc *loc, const struct fe_type *left, const struct fe_type *right);
 static struct fe_expr *pointer_operand(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *pointer);
 static struct fe_expr *sema_dereference(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_address_of(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -1740,6 +1741,43 @@ merged_pointer(
 	return NULL;
 }
 
+/*
+ * Returns the type a conditional expression has when one operand is a
+ * pointer to void and the other a pointer to a function, or NULL for any
+ * other pair of pointers.
+ *
+ * The pair breaks the constraint of C99 6.5.15 paragraph 3.  As an extension
+ * the pointer to the function converts to the pointer to void, with a
+ * warning, which -pedantic-errors turns into an error.
+ */
+static const struct fe_type *
+void_and_function_pointer(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const struct fe_type *left,
+	const struct fe_type *right)
+{
+	const struct fe_type *result;
+	const struct fe_type *function;
+
+	/* Finds which operand is which. */
+	if (left->base->kind == FE_TY_VOID && right->base->kind == FE_TY_FUNCTION) {
+		result = left;
+		function = right;
+	} else if (left->base->kind == FE_TY_FUNCTION && right->base->kind == FE_TY_VOID) {
+		result = right;
+		function = left;
+	} else {
+		return NULL;
+	}
+
+	/* The standard asks for a diagnostic. */
+	report_conversion(ctx, loc, ctx->options->pedantic_errors, "conversion of a pointer to a function to a pointer to void", "a conditional expression", function, result);
+
+	/* Succeeded: the pointer to void. */
+	return result->unqualified;
+}
+
 /* Converts an operand that meets a pointer, a pointer or a null pointer constant, to that pointer type. */
 static struct fe_expr *
 pointer_operand(
@@ -3150,9 +3188,9 @@ sema_equality(
 		if (compatible == 0)
 			type = merged_pointer(ctx, left->type, right->type);
 
-		/* Pointers to unrelated types are compared, with a warning, because existing code does. */
+		/* Pointers to unrelated types are compared, with a warning, because existing code does; -pedantic-errors makes it an error. */
 		if (compatible == 0 && type == NULL)
-			report_conversion(ctx, &expr->loc, 0, "comparison of distinct pointer types", "an equality comparison", right->type, left->type);
+			report_conversion(ctx, &expr->loc, ctx->options->pedantic_errors, "comparison of distinct pointer types", "an equality comparison", right->type, left->type);
 
 		expr->right = pointer_operand(ctx, right, left->type);
 		return expr;
@@ -3213,7 +3251,8 @@ sema_logical(
  * The two results have one type: the common type of two numbers, the same
  * structure or union, void, a pointer type that agrees (see merged_pointer),
  * or the pointer type of the one that is a pointer when the other is a null
- * pointer constant.  The result is not an lvalue.
+ * pointer constant.  A pointer to void with a pointer to a function is an
+ * extension (see void_and_function_pointer).  The result is not an lvalue.
  */
 static struct fe_expr *
 sema_conditional(
@@ -3317,6 +3356,10 @@ sema_conditional(
 		type = second->type;
 	else if (first->type->kind == FE_TY_POINTER && second->type->kind == FE_TY_POINTER)
 		type = merged_pointer(ctx, first->type, second->type);
+
+	/* A pointer to void and a pointer to a function are taken too, as an extension. */
+	if (type == NULL && first->type->kind == FE_TY_POINTER && second->type->kind == FE_TY_POINTER)
+		type = void_and_function_pointer(ctx, &expr->loc, first->type, second->type);
 
 	/* The two results do not agree. */
 	if (type == NULL) {

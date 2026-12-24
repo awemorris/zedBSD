@@ -3421,6 +3421,16 @@ Each converts to the other without a cast, as in
 and clang.
 .B \-pedantic
 reports every such conversion.
+The two may also be compared with
+.B ==
+and
+.BR != ,
+and be the two results of
+.BR ?: ,
+which is then a pointer to
+.BR void .
+ISO C forbids both, so each is warned about, and is an error under
+.BR \-pedantic\-errors .
 .TP
 .B "an enum type specifier"
 .RB \(lq "enum " "tag" " : " "type" \(rq
