@@ -171,8 +171,7 @@ struct h264sw_mb_job {
  * are kept under the threads' mutex, and job_head and job_count are not
  * used.
  * dsp: the table of sample operations the decoder was made with, NULL for
- * the fastest one there is.  Nothing reads it yet: there is only the C
- * code.
+ * the fastest one there is (h264sw_dsp_best).
  */
 struct h264sw_picture_ctx {
 	struct h264sw_frame *frame;
