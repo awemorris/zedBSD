@@ -91,7 +91,6 @@ layout_scroll_apply(
 		return 0;
 	wb_vector_init(&containers, sizeof(const struct layout_box *));
 	error = scroll_collect(tree, tree->root, &containers, 0);
-	tree->scrolled = error == 0 && containers.count != 0;
 	if (error != 0 || containers.count == 0) {
 		wb_vector_release(&containers);
 		return error;
@@ -618,12 +617,15 @@ scroll_shift(
 	if (self && box->kind != LAYOUT_INLINE && box->kind != LAYOUT_TEXT) {
 		box->x += dx;
 		box->y += dy;
-		box->static_x += dx;
-		box->static_y += dy;
-		box->cb_left += dx;
-		box->cb_right += dx;
-		box->cb_top += dy;
-		box->cb_bottom += dy;
+		/* Only the placing of a box out of the flow reads these; one in the flow keeps what a flex record compares. */
+		if (box->out_of_flow) {
+			box->static_x += dx;
+			box->static_y += dy;
+			box->cb_left += dx;
+			box->cb_right += dx;
+			box->cb_top += dy;
+			box->cb_bottom += dy;
+		}
 		box->abs_x += dx;
 		box->abs_y += dy;
 	}

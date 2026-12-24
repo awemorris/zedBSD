@@ -119,7 +119,9 @@ struct lk_options {
 	const char *soname;		/* SHARED only, or NULL (then no DT_SONAME) */
 	const char *runpath;		/* DT_RUNPATH, or NULL */
 	char *joined_runpath;		/* the string runpath points at when lk_options_parse_word made it of several directories, else NULL; freed by lk_options_free */
-	const char *entry;		/* default "_start"; NULL for a shared object without -e */
+	const char *entry;		/* default "_start"; a shared or a relocatable output looks for it only when entry_given is set */
+	int entry_given;		/* -e, --entry: entry was named on the command line */
+	struct zc_vec undefined_names;	/* const char *, each a -u name, referenced as an undefined symbol; freed by lk_options_free */
 	uint64_t stack_size;		/* PT_GNU_STACK p_memsz; default 0x100000 */
 	int strip;			/* -s: no .symtab / .strtab; in a relocatable output, no debugging sections and no local symbols it does not need */
 	int export_dynamic;		/* -E: every defined global of an executable goes into .dynsym */
@@ -142,8 +144,8 @@ struct lk_options {
 void lk_options_init(struct lk_options *options, const struct zc_target *target);
 
 /*
- * Frees what lk_options_parse_word allocated for the options: the list of --export-dynamic-symbol-list files and
- * the joined runpath, which runpath may point at.
+ * Frees what lk_options_parse_word allocated for the options: the list of --export-dynamic-symbol-list files, the
+ * list of -u names and the joined runpath, which runpath may point at.
  */
 void lk_options_free(struct lk_options *options);
 
@@ -166,10 +168,12 @@ void lk_options_free(struct lk_options *options);
  * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
  * number is accepted and changes nothing.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
- * -v is kept in verbose.  -z max-page-size=N is accepted when N is the
- * target's page size and an error otherwise.  -T is refused as unsupported;
- * other unknown words are "unknown linker option".  Returns 0, or -1 with
- * *index unchanged.
+ * -v is kept in verbose.  -e and --entry set entry and entry_given; -u and
+ * --undefined add a name to undefined_names (-uNAME too, except a word that
+ * holds '=' or begins with the name of another long option).  -z
+ * max-page-size=N is accepted when N is the target's page size and an error
+ * otherwise.  -T is refused as unsupported; other unknown words are "unknown
+ * linker option".  Returns 0, or -1 with *index unchanged.
  */
 int lk_options_parse_word(struct lk_options *options, struct zc_vec *inputs, char **words, size_t count, size_t *index, struct zc_diag *diag);
 

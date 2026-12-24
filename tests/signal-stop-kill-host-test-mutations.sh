@@ -111,10 +111,10 @@ mutate sq1 '	continue_sequence = process->continue_sequence;
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
-	/* Without a stop signal' '	spin_unlock_irqrestore(&process->lock, irq);
+	/* Completes a timer notification. */' '	spin_unlock_irqrestore(&process->lock, irq);
 	continue_sequence = process->continue_sequence;
 
-	/* Without a stop signal'
+	/* Completes a timer notification. */'
 # sq2: the same on the way to user mode.
 mutate sq2 '	continue_sequence = process->continue_sequence;
 
@@ -124,6 +124,55 @@ mutate sq2 '	continue_sequence = process->continue_sequence;
 	continue_sequence = process->continue_sequence;
 
 	signal_timer_complete_one(process, &selected_info);'
+
+# cl1: the signal is not moved to the thread.
+mutate cl1 '	signal_take_process_locked(process, signo, completed);
+	thread->signal_info[signo] = *completed;
+	thread->signal_info[signo].timer_generation = 0;
+	thread->signal_pending |= SIGNAL_BIT(signo);' '	(void)completed;'
+# cl2: a default action moves to the thread too.
+mutate cl2 '	if (process->signal_actions[signo].handler == (uintptr_t)SIG_DFL)
+		return 1;' '	if (0)
+		return 1;'
+# cl3: a retiring thread takes the signal with it.
+mutate cl3 '	if (thread->terminate_requested)
+		return 1;' '	if (0)
+		return 1;'
+# cl4: a signal the thread has already is taken from the process too.
+mutate cl4 '	/* The thread has one already, and one record holds it. */
+	if ((thread->signal_pending & SIGNAL_BIT(signo)) != 0)' '	/* The thread has one already, and one record holds it. */
+	if (0)'
+# cl5: the signal is taken before the stop.
+mutate cl5 '	if (signal_interrupting_locked(thread) != 0)
+		interrupt_pending = 1;' '	if (signal_interrupt_claim_locked(thread, &claimed_info) != 0)
+		interrupt_pending = 1;'
+# cl6: the signal is not looked at again after the stop.
+mutate cl6 '
+	claimed = signal_interrupt_claim_locked(thread, &claimed_info);
+' '
+	claimed = 1;
+'
+# cl7: a signal that came only during the stop interrupts the call.
+mutate cl7 '	if (interrupt_pending == 0)' '	if (0 && interrupt_pending == 0)'
+# cl8: the timer of a signal taken without a stop is not completed.
+mutate cl8 '		spin_unlock_irqrestore(&process->lock, irq);
+
+		signal_timer_complete_one(process, &claimed_info);' '		spin_unlock_irqrestore(&process->lock, irq);'
+# cl9: the timer of a signal taken after a stop is not completed.
+mutate cl9 '
+	signal_timer_complete_one(process, &claimed_info);
+' '
+'
+# cl10: the thread record keeps the timer notification completed already.
+mutate cl10 '	thread->signal_info[signo].timer_generation = 0;
+' ''
+# cl11: a call is not told that the signal it took is its own.
+mutate cl11 '		if (claimed != 0)
+			return SIGNAL_STOP_RETURN_INTERRUPT;' '		if (claimed != 0)
+			return SIGNAL_STOP_RETURN_NONE;'
+# cl12: a sigtimedwait() ended by another signal does not note it.
+mutate cl12 '			thread->signal_interrupted = 1;
+' ''
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

@@ -290,17 +290,6 @@ parse_arguments(
 			continue;
 		}
 
-		/* The entry symbol. */
-		if (strcmp(word, "-e") == 0) {
-			if ((int)position + 1 >= argc) {
-				zc_error(diag, NULL, "option -e needs a symbol name");
-				return 2;
-			}
-			options->entry = argv[position + 1];
-			position += 2;
-			continue;
-		}
-
 		/* No symbol table. */
 		if (strcmp(word, "-s") == 0) {
 			options->strip = 1;
@@ -515,7 +504,7 @@ static void
 usage(void)
 {
 	/* The command line form. */
-	fprintf(stderr, "usage: ld [-o file] [-static | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n");
+	fprintf(stderr, "usage: ld [-o file] [-static | -pie | -shared] [-e entry] [-u name]... [-L dir]... [-soname name | -h name]\n");
 	fprintf(stderr, "          [-R dir | -rpath dir]... [-s] [-E] [--dynamic-linker path] [-m emulation] [--target=cpu]\n");
 	fprintf(stderr, "          [-z keyword]... [--start-group] [--end-group] file... [-l name | -lname | -l:file]...\n");
 	fprintf(stderr, "          [-r] [--whole-archive] [--no-whole-archive] [-Map file] [--export-dynamic-symbol-list file]\n");

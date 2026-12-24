@@ -90,13 +90,22 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
 #define VM_OBJECT_SYNC_PROGRESS_MS	30000ULL
 #define VM_OBJECT_SYNC_PAGE_WAIT_MS	30000ULL
 
+/*
+ * How long the failed writes of one pass over a file may take together, in
+ * milliseconds, before the pass leaves the rest of the file for the next
+ * one: a sync that makes the file durable, and a pass without the barrier
+ * (the background writer, a journal's commit), which others wait behind.
+ */
+#define VM_OBJECT_SYNC_FAILING_MS	10000ULL
+#define VM_OBJECT_SYNC_FAILING_BRIEF_MS	1000ULL
+
 static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, size_t size, int flags, int detaching, int resize_owner, off_t resize_target, void *scratch, size_t capacity);
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
 static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, int flags, unsigned *busy);
 static int object_has_writeback_locked(struct vm_object *object);
 static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end);
 static int drop_behind_wanted(void);
-static int write_dirty_pages(struct vm_object *object, uint64_t generation, uint64_t first, uint64_t last_end, off_t logical_size, int inode_io_owned, void *reserved_scratch, size_t reserved_capacity);
+static int write_dirty_pages(struct vm_object *object, uint64_t generation, uint64_t first, uint64_t last_end, off_t logical_size, int inode_io_owned, uint64_t failing_limit_ms, void *reserved_scratch, size_t reserved_capacity, uint64_t *written_end);
 static int write_page_run(struct vm_object *object, struct vm_object_page *first, uint64_t generation, off_t logical_size, unsigned io_flags, struct vm_object_page **pages, uint64_t *position);
 static ssize_t write_through_file(void *argument, off_t offset, const void *buffer, size_t length);
 static int run_stored(struct vm_object *object, struct vm_object_page *const *pages, unsigned count);
@@ -1008,7 +1017,8 @@ vm_object_record_writeback_error_locked(
 	if (error == 0)
 		return;
 
-	if (object->writeback_error == 0)
+	/* Keeps the first failure, unless the volume stopped since. */
+	if (object->writeback_error == 0 || error == EROFS)
 		object->writeback_error = error;
 
 	/* Keeps failed dirty ownership observable after another descriptor retries it. */
@@ -1284,6 +1294,7 @@ vm_object_sync_range_buffer(
 	uint64_t scan_end;
 	uint64_t taken_low;
 	uint64_t taken_high;
+	uint64_t written_end;
 	uint32_t observed;
 	unsigned dropped;
 	int drop_behind;
@@ -1299,6 +1310,7 @@ vm_object_sync_range_buffer(
 
 	retired = NULL;
 	dropped = 0;
+	written_end = 0;
 	waiting = 0;
 	wait_started = 0;
 	waited_offset = 0;
@@ -1686,28 +1698,42 @@ vm_object_sync_range_buffer(
 						taken_high,
 						write_limit,
 						!resize_owner,
+						barrier ? VM_OBJECT_SYNC_FAILING_MS : VM_OBJECT_SYNC_FAILING_BRIEF_MS,
 						scratch,
-						capacity);
+						capacity,
+						&written_end);
 	}
 
 	/*
 	 * Notes an earlier failure the object is still carrying, and whether it
-	 * is all that is left: the bytes it was about were given up, and there
-	 * are no others to write.
+	 * is all that is left: the volume stopped, that was recorded, and there
+	 * are no bytes left to write.
 	 */
 	irq = spin_lock_irqsave(&object->lock);
 
 	retry_writeback = object->writeback_error != 0;
 	given_up = 0;
-	if (!selected_write && object->dirty_pages == NULL)
+	if (!selected_write &&
+	    object->dirty_pages == NULL &&
+	    object->writeback_error == EROFS)
 		given_up = 1;
 
 	spin_unlock_irqrestore(&object->lock, irq);
 
+	/* A resize that fails leaves the file as it was, with every page still to write. */
+	if (resize_owner)
+		written_end = 0;
+
 	/*
 	 * Resize writeback is immediately followed by its serialized
 	 * mutation; ordinary sync/final-put waits for the backend's
-	 * durability barrier.
+	 * durability barrier.  A pass that could not write some of its pages
+	 * goes without it: the barrier could make a journal settle the blocks
+	 * those pages were to fill, on the disk that just refused them.  The
+	 * pages it did write go clean, and the object carries the failure: the
+	 * next sync that returns 0 has waited for the barrier first, even with
+	 * nothing left to write.  Only a pass without a barrier that writes the
+	 * rest ends that, as it does for any page it writes by itself.
 	 */
 	if (barrier && !resize_owner && (selected_write || retry_writeback) && first_error == 0) {
 		if (object->write_file == NULL) {
@@ -1740,8 +1766,11 @@ vm_object_sync_range_buffer(
 		    given_up)
 			error = 0;
 
-		if (error != 0)
+		/* Bytes that may not be durable are written again. */
+		if (error != 0) {
 			first_error = error;
+			written_end = 0;
+		}
 	}
 
 	/*
@@ -1779,8 +1808,14 @@ vm_object_sync_range_buffer(
 		if (page->write_generation != sync_generation)
 			continue;
 
-		/* Clears the dirty record of a page nothing raced. */
-		if (first_error == 0 &&
+		/*
+		 * Clears the dirty record of a page that was written and that
+		 * nothing raced.  A failure of other pages does not keep it:
+		 * a disk that fails now and then would otherwise have the
+		 * whole file written over and over.
+		 */
+		if ((first_error == 0 || (uint64_t)page->offset < written_end) &&
+		    (page->flags & VM_OBJECT_PAGE_WRITE_FAILED) == 0 &&
 		    page->write_dirty_generation != 0 &&
 		    page->dirty_generation == page->write_dirty_generation) {
 			vm_object_clear_page_dirty_locked(page);
@@ -1938,6 +1973,12 @@ vm_object_sync_range_buffer(
 
 /*
  * Copies already revoked WRITEBACK pages into bounded immutable transfer runs.
+ *
+ * A batch that fails for its own bytes does not keep the ones behind it from
+ * the disk: the pass goes on until its failures have taken failing_limit_ms.
+ * It reports the first failure.  Every page of the pass before *written_end
+ * is on the volume or marked as failed; it is 0 after a failure that is not
+ * of the bytes alone, which leaves every page as it was.
  */
 static int
 write_dirty_pages(
@@ -1947,8 +1988,10 @@ write_dirty_pages(
 	uint64_t last_end,
 	off_t logical_size,
 	int inode_io_owned,
+	uint64_t failing_limit_ms,
 	void *reserved_scratch,
-	size_t reserved_capacity)
+	size_t reserved_capacity,
+	uint64_t *written_end)
 {
 	struct vm_object_page *page;
 	struct vm_object_page **run_pages;
@@ -1969,9 +2012,11 @@ write_dirty_pages(
 	uint64_t progress_now;
 	uint64_t pages_written;
 	uint64_t batch_start;
+	uint64_t failing_ms;
 	int batch_open;
 	int page_io;
 	int stored;
+	int first_error;
 	int error;
 
 	/*
@@ -2002,6 +2047,7 @@ write_dirty_pages(
 	if (capacity > KERN_IO_BATCH_MAX)
 		capacity = KERN_IO_BATCH_MAX;
 
+	*written_end = last_end;
 	position = first;
 	start = 0;
 	error = 0;
@@ -2011,7 +2057,10 @@ write_dirty_pages(
 	pages_written = 0;
 	batch_start = 0;
 	batch_open = 0;
+	first_error = 0;
+	failing_ms = 0;
 	progress_started = clock_ticks();
+	progress_now = progress_started;
 	slow_report_gate_start(&progress_gate, kern_ticks_to_ms(progress_started));
 
 	if (inode_io_owned)
@@ -2027,10 +2076,47 @@ write_dirty_pages(
 		 * how far the write-back has got once in a while, so that a
 		 * write-back that goes on can be told from one that is stuck.
 		 */
-		if (batch_open) {
+		if (batch_open && error == 0) {
 			pages_written += (position - batch_start) / PAGE_SIZE;
-			batch_open = 0;
+		} else if (batch_open) {
+			/*
+			 * Notes the pages of the batch that failed, for the count of
+			 * their failures; a failure that says nothing of the medium
+			 * (memory, a busy or interrupted wait, no writer) is not
+			 * counted, nor is a device that did not answer in time or was
+			 * recovering its queues: that passes, and the pages are
+			 * written again later.  A device that is gone for good has its
+			 * mount's dirty pages discarded by the media's revocation
+			 * instead.
+			 */
+			if (error != ENOMEM &&
+			    error != EBUSY &&
+			    error != EAGAIN &&
+			    error != EINTR &&
+			    error != EACCES &&
+			    error != ETIMEDOUT &&
+			    error != ENXIO)
+				mark_write_failed(object, generation, batch_start, position);
+
+			/* A volume that stopped meanwhile (EROFS) outweighs what failed before. */
+			if (first_error == 0 || error == EROFS)
+				first_error = error;
+
+			/* Stops at a failure that is not of these bytes alone. */
+			if (error != EIO && error != EFBIG) {
+				*written_end = 0;
+				break;
+			}
+
+			/* Leaves the rest for the next pass once the failures have taken long. */
+			failing_ms += kern_ticks_to_ms(slow_report_ticks(progress_now, clock_ticks()));
+			if (failing_ms >= failing_limit_ms) {
+				*written_end = position;
+				break;
+			}
+			error = 0;
 		}
+		batch_open = 0;
 		progress_now = clock_ticks();
 		if (slow_report_gate_admit(&progress_gate, kern_ticks_to_ms(progress_now), VM_OBJECT_SYNC_PROGRESS_MS)) {
 			kern_logf("vm: the write-back of inode %llu is at offset %llu after %llu ms, %llu pages written\n",
@@ -2087,8 +2173,6 @@ write_dirty_pages(
 		/* Writes a run of the page cache's own file straight from its pages. */
 		if (run_pages != NULL) {
 			error = write_page_run(object, page, generation, logical_size, io_flags, run_pages, &position);
-			if (error != 0)
-				break;
 			continue;
 		}
 
@@ -2098,8 +2182,6 @@ write_dirty_pages(
 		 */
 		if (scratch == NULL || capacity < PAGE_SIZE) {
 			error = vm_object_write_page_data(object, page, logical_size, inode_io_owned);
-			if (error != 0)
-				break;
 			continue;
 		}
 
@@ -2154,12 +2236,12 @@ write_dirty_pages(
 		 */
 		if (object->write_file == NULL) {
 			error = EACCES;
-			break;
+			continue;
 		}
 
 		error = file_io_begin(object->write_file, FILE_IO_PWRITE, start, io_flags, &io);
 		if (error != 0)
-			break;
+			continue;
 
 		/* Leaves the file's times to the write() that put the bytes in the cache. */
 		if (!stored)
@@ -2170,25 +2252,9 @@ write_dirty_pages(
 
 		file_io_end(&io);
 
-		if (count != (ssize_t)bytes) {
+		if (count != (ssize_t)bytes)
 			error = count < 0 ? (int)-count : EIO;
-			break;
-		}
 	}
-
-	/*
-	 * Notes the pages of the run that failed, for the count of their
-	 * failures; a failure that says nothing of the medium (memory, a busy
-	 * or interrupted wait, no writer) is not counted, nor is a device
-	 * that did not answer in time or was recovering its queues: that
-	 * passes, and the pages are written again later.  A device that is
-	 * gone for good has its mount's dirty pages discarded by the media's
-	 * revocation instead.
-	 */
-	if (error != 0 && error != ENOMEM && error != EBUSY && error != EAGAIN &&
-	    error != EINTR && error != EACCES && error != ETIMEDOUT && error != ENXIO &&
-	    position > (uint64_t)start)
-		mark_write_failed(object, generation, (uint64_t)start, position);
 
 	/* Returns scratch before the caller performs its durability barrier. */
 	if (scratch != NULL && scratch != reserved_scratch)
@@ -2196,8 +2262,8 @@ write_dirty_pages(
 	kern_free(run_pages);
 
 	/* Reports the failure. */
-	if (error != 0)
-		return error;
+	if (first_error != 0)
+		return first_error;
 
 	/* Succeeded. */
 	return 0;

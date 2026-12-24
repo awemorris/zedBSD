@@ -28,7 +28,7 @@ build_run() {
 		-I"$ROOT/include/libc" -I"$ROOT/src" \
 		"$ROOT/tests/signal-fatal-host-test.c" -o "$WORK/$1" \
 		>"$WORK/$1.log" 2>&1 || return 2
-	"$WORK/$1" >>"$WORK/$1.log" 2>&1
+	timeout 60 "$WORK/$1" >>"$WORK/$1.log" 2>&1
 }
 
 # mutate ID OLD NEW: replaces the first OLD (an exact string) with NEW in a
@@ -95,6 +95,15 @@ mutate m7 '		    (action->handler == (uintptr_t)SIG_DFL &&
 		return 1;' '		    0)
 			continue;
 		return 1;'
+
+# m8: a question about another thread notes the signal on this one.
+mutate m8 '	if (pending != 0 && thread == curthread)' '	if (pending != 0)'
+# m9: a question that finds nothing notes a signal all the same.
+mutate m9 '	if (pending != 0 && thread == curthread)' '	if (thread == curthread)'
+# m10: the thread that is told of a signal does not note it.
+mutate m10 '		curthread->signal_interrupted = 1;
+' '		curthread->signal_interrupted = 0;
+'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

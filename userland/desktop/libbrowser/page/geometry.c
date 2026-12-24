@@ -5310,7 +5310,7 @@ geometry_paint_background(
 	/* Its picture; one that is not decoded yet counts only while it is on its way. */
 	bitmap = index == 0 ? box->background : (box->background_layers != NULL ? box->background_layers[index] : NULL);
 	if (bitmap == NULL || bitmap->width <= 0 || bitmap->height <= 0) {
-		if (!page_image_url_pending(paint->page, layer.image))
+		if (!page_image_url_pending(paint->page, box->node->document, layer.image))
 			return;
 		bitmap = NULL;
 	}

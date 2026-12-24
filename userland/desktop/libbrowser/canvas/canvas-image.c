@@ -203,7 +203,7 @@ canvas_draw_image(
 
 	/* A transformed or clipped drawing: the destination is a shape, whose pixels find their colors by the inverse transform. */
 	if (general) {
-		error = vec_matrix_invert(&shade.inverse, &surface->state.matrix);
+		error = canvas_matrix_invert_single(&shade.inverse, &surface->state.matrix, 1.0);
 		if (error != 0)
 			return;
 		error = canvas_samples_prepare(surface, source, source_low_x, source_high_x, source_low_y, source_high_y, &samples, &copy);

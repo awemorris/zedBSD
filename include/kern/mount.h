@@ -339,6 +339,10 @@ mount_sync(
 int
 mount_sync_all(void);
 
+/* The last sync before the machine stops: a volume whose medium is gone does not count. */
+int
+mount_sync_final(void);
+
 int
 mount_disk_writable_busy(
 	struct disk *disk);
