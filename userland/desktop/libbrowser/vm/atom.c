@@ -19,6 +19,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -259,6 +260,19 @@ vm_heap_share_strings(
 
 	/* Read by every thread that makes a string, and written only while there is one. */
 	heap->strings_held = held;
+}
+
+/*
+ * Ends the program for a string made out of turn (heap_strings_check): the
+ * lists of the heap may be broken already, so going on could write anywhere.
+ */
+void
+vm_heap_strings_unheld(
+	const char *file,
+	int line)
+{
+	fprintf(stderr, "browser: a string that never moves was made without the lock while threads share the heap (%s:%d)\n", file, line);
+	abort();
 }
 
 /*
