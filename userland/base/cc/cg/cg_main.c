@@ -254,6 +254,7 @@ compile_function(
 	machine.is_global = (entry->linkage == IR_LINK_EXTERNAL);
 	machine.visibility = entry->visibility;
 	machine.section = entry->section;
+	machine.passes = entry->func->passes;
 	zc_buf_init(&text);
 
 	/* Code that keeps to the general registers has no floating-point value. */

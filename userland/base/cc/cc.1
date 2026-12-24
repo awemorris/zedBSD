@@ -1010,6 +1010,43 @@ A lone
 and an empty or unknown level are the same as
 .BR \-O1 .
 .TP
+\fB\-fzcc\-pass=\fIname\fR, \fB\-fno\-zcc\-pass=\fIname\fR, \fB\-fzcc\-opt\-range=\fIa\fB\-\fIb\fR, \fB\-fzcc\-opt\-list\fR
+For investigating the compiler; they may change or disappear.
+.B \-fzcc\-pass=
+and
+.B \-fno\-zcc\-pass=
+add one optimization pass to the set of the level and take one out of it,
+whatever the place of
+.B \-O
+on the command line; of the two words for one pass the last wins, and an
+unknown name is an error.
+The names are
+.BR short\-branch ,
+.BR push\-saves ,
+.BR size\-inline ,
+.BR no\-function\-align ,
+.BR slot\-share ,
+.BR const\-arith ,
+.BR copy\-target ,
+.BR wide\-copy ,
+.BR drop\-extend ,
+.BR place ,
+.B address
+and
+.BR fold\-load ;
+no level runs any of them yet, and none of them does anything.
+.B \-fzcc\-opt\-range=
+gives the set only to the functions numbered
+.I a
+to
+.IR b ,
+counted from 1 among the functions with a body, and compiles the others as
+.B \-O1
+does.
+A range whose first number is above its last gives no function the set.
+.B \-fzcc\-opt\-list
+writes the number and name of each such function to the standard error.
+.TP
 .B \-fno-inline
 Do not copy the body of one function into another.
 A function declared

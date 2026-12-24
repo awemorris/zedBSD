@@ -593,6 +593,12 @@ set_module_options(
 	module->openmp = openmp_in_effect(options);
 	module->no_inline = options->no_inline;
 
+	/* The passes of the level and of -fzcc-pass, and the functions they are limited to. */
+	module->passes = options->passes;
+	module->opt_first = options->opt_first;
+	module->opt_last = options->opt_last;
+	module->opt_list = options->opt_list;
+
 	/* Code for a shared object (asked for by an option or by the kind of link) cannot assume it is in the executable. */
 	module->may_be_shared = options->shared_code;
 	if (options->link_kind == CCD_LINK_SHARED)

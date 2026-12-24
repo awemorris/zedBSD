@@ -123,6 +123,10 @@ ir_module_init(
 	module->diag = diag;
 	module->features = target->default_features;
 
+	/* No pass is chosen yet, and the range that limits one covers every function. */
+	module->opt_first = 1;
+	module->opt_last = IR_NONE;
+
 	/* Prepares the arena, the symbol list and the name table. */
 	zc_arena_init(&module->arena, 65536);
 	zc_vec_init(&module->symbols, sizeof(struct ir_symbol *));

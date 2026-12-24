@@ -22,6 +22,7 @@
 #include "lib/zc_target.h"
 #include "lib/zc_elf.h"
 #include "cpp/pp.h"
+#include "ir/ir.h"
 #include "driver/ccd.h"
 
 /*
@@ -87,6 +88,7 @@ enum flag_action {
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
 	FLAG_SYNTAX_ONLY,
 	FLAG_NO_DEBUG,
+	FLAG_ZCC_OPT_LIST,
 	FLAG_ACCEPTED
 };
 
@@ -126,7 +128,10 @@ enum value_action {
 	VALUE_SYSROOT,
 	VALUE_TARGET,
 	VALUE_STANDARD,
-	VALUE_VISIBILITY
+	VALUE_VISIBILITY,
+	VALUE_ZCC_PASS,
+	VALUE_ZCC_NO_PASS,
+	VALUE_ZCC_OPT_RANGE
 };
 
 /*
@@ -364,7 +369,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-Wno-error=newline-eof", FLAG_NEWLINE_EOF_IS_NO_ERROR },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
 	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS },
-	{ "-fsyntax-only", FLAG_SYNTAX_ONLY }
+	{ "-fsyntax-only", FLAG_SYNTAX_ONLY },
+	{ "-fzcc-opt-list", FLAG_ZCC_OPT_LIST }
 };
 
 /*
@@ -401,7 +407,10 @@ static const struct value_entry value_table[] = {
 	{ "--target", FORM_NEXT, VALUE_TARGET },
 	{ "-target", FORM_NEXT, VALUE_TARGET },
 	{ "-std=", FORM_ATTACHED, VALUE_STANDARD },
-	{ "-fvisibility=", FORM_ATTACHED, VALUE_VISIBILITY }
+	{ "-fvisibility=", FORM_ATTACHED, VALUE_VISIBILITY },
+	{ "-fzcc-pass=", FORM_ATTACHED, VALUE_ZCC_PASS },
+	{ "-fno-zcc-pass=", FORM_ATTACHED, VALUE_ZCC_NO_PASS },
+	{ "-fzcc-opt-range=", FORM_ATTACHED, VALUE_ZCC_OPT_RANGE }
 };
 
 static int parse_word(struct ccd_options *options, struct parse_state *state, int argc, char **argv, int *index, struct zc_diag *diag);
@@ -446,6 +455,10 @@ static int charset_is_one_of(const char *word, const char *const *names, size_t 
 static int option_argument(int argc, char **argv, int *index, const char *option, const char **value, struct zc_diag *diag);
 static int parse_standard(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_optimize(struct ccd_options *options, const char *value, struct zc_diag *diag);
+static void set_optimize(struct ccd_options *options, int level, int size);
+static int parse_zcc_pass(const char *option, const char *name, uint32_t *wanted, uint32_t *unwanted, struct zc_diag *diag);
+static int parse_opt_range(struct ccd_options *options, const char *value, struct zc_diag *diag);
+static int read_function_number(const char **cursor, uint32_t *number);
 static int parse_language(struct ccd_options *options, const char *value, enum ccd_language *language, struct zc_diag *diag);
 static void split_list(struct ccd_options *options, const char *list, struct zc_vec *words);
 static void split_linker_words(struct ccd_options *options, const char *list);
@@ -473,6 +486,9 @@ ccd_options_init(
 	options->link_kind = CCD_LINK_DYNAMIC;
 	options->standard = PP_STD_C89;
 	options->optimize = 1;
+	options->optimize_level = 1;
+	options->opt_first = 1;
+	options->opt_last = IR_NONE;
 	options->allow_bool = 1;
 	options->warn_unknown_pragmas = -1;
 	options->trigraphs = -1;
@@ -617,6 +633,11 @@ ccd_parse_options(
 	options->lto_word = NULL;
 	if (state.meaning[MG_LTO] == 1)
 		options->lto_word = state.meaning_word[MG_LTO];
+
+	/* The passes of the level, then the -fzcc-pass words, which do not depend on where -O was given. */
+	options->passes = ir_passes_for(options->optimize_level, options->optimize_size);
+	options->passes |= options->passes_added;
+	options->passes &= ~options->passes_removed;
 
 	/* The kept words are judged. */
 	zc_vec_free(&state.abis);
@@ -931,22 +952,158 @@ parse_visibility(
 	return -1;
 }
 
-/* Reads the level of -O; every level above 0 is -O1. */
+/* Reads the level of -O; the last one wins. */
 static int
 parse_optimize(
 	struct ccd_options *options,
 	const char *value,
 	struct zc_diag *diag)
 {
+	int level;
+	int size;
+
 	ZC_UNUSED_PARAMETER(diag);
 
-	/* Only a bare 0 turns the optimizer off; the empty level, 1, 2, 3, s, z and any other are the one level there is. */
-	if (strcmp(value, "0") == 0)
-		options->optimize = 0;
-	else
-		options->optimize = 1;
+	/* The empty level, 1, g and any unknown word are -O1. */
+	level = 1;
+	size = 0;
+
+	/* 0 turns the optimizer off; 2, 3 and fast are -O2; s and z are -O2 for size. */
+	if (strcmp(value, "0") == 0) {
+		level = 0;
+	} else if (strcmp(value, "2") == 0) {
+		level = 2;
+	} else if (strcmp(value, "3") == 0) {
+		level = 2;
+	} else if (strcmp(value, "fast") == 0) {
+		level = 2;
+	} else if (strcmp(value, "s") == 0) {
+		level = 2;
+		size = 1;
+	} else if (strcmp(value, "z") == 0) {
+		level = 2;
+		size = 1;
+	}
+
+	set_optimize(options, level, size);
 
 	/* Succeeded: every level is understood. */
+	return 0;
+}
+
+/* Records the level of the last -O and whether it asked for size. */
+static void
+set_optimize(
+	struct ccd_options *options,
+	int level,
+	int size)
+{
+	/* Every level above 0 runs the -O1 passes. */
+	options->optimize = 0;
+	if (level > 0)
+		options->optimize = 1;
+
+	options->optimize_level = level;
+	options->optimize_size = size;
+}
+
+/*
+ * Reads the pass name of -fzcc-pass= or -fno-zcc-pass= and moves its bit to
+ * the set wanted and out of the set unwanted, so that the last word for a
+ * pass wins; 0, or -1 after a usage error.
+ */
+static int
+parse_zcc_pass(
+	const char *option,
+	const char *name,
+	uint32_t *wanted,
+	uint32_t *unwanted,
+	struct zc_diag *diag)
+{
+	uint32_t pass;
+
+	/* A name of no pass is an error, so that a misspelt one is not silently nothing. */
+	pass = ir_pass_by_name(name);
+	if (pass == 0) {
+		zc_error(diag, NULL, "unknown pass `%s' for %s", name, option);
+		return -1;
+	}
+
+	*wanted |= pass;
+	*unwanted &= ~pass;
+
+	/* Succeeded: the pass is recorded. */
+	return 0;
+}
+
+/* Reads the value of -fzcc-opt-range=, "A-B" in decimal; 0, or -1 after a usage error. */
+static int
+parse_opt_range(
+	struct ccd_options *options,
+	const char *value,
+	struct zc_diag *diag)
+{
+	const char *cursor;
+	uint32_t first;
+	uint32_t last;
+	int status;
+	int good;
+
+	/* Reads the first number, the dash and the last number, with nothing after it. */
+	cursor = value;
+	good = 0;
+	status = read_function_number(&cursor, &first);
+	if (status == 0 && *cursor == '-') {
+		cursor++;
+		status = read_function_number(&cursor, &last);
+		if (status == 0 && *cursor == '\0')
+			good = 1;
+	}
+
+	/* Any other text is not a range. */
+	if (good == 0) {
+		zc_error(diag, NULL, "bad range `%s' for -fzcc-opt-range= (it is A-B)", value);
+		return -1;
+	}
+
+	/* A first number above the last is an empty range, which the bisection uses. */
+	options->opt_first = first;
+	options->opt_last = last;
+
+	/* Succeeded: the range is recorded. */
+	return 0;
+}
+
+/* Reads decimal digits, at least one, into *number and moves *cursor past them; 0, or -1 without a digit or past 32 bits. */
+static int
+read_function_number(
+	const char **cursor,
+	uint32_t *number)
+{
+	const char *text;
+	unsigned long value;
+	unsigned long digit;
+
+	/* The number starts with a digit. */
+	text = *cursor;
+	if (*text < '0' || *text > '9')
+		return -1;
+
+	/* Gathers the digits, refusing a value that does not fit in 32 bits. */
+	value = 0;
+	while (*text >= '0' && *text <= '9') {
+		digit = (unsigned long)(*text - '0');
+		if (value > (0xffffffffUL - digit) / 10)
+			return -1;
+
+		value = value * 10 + digit;
+		text++;
+	}
+
+	*cursor = text;
+	*number = (uint32_t)value;
+
+	/* Succeeded: the number is read. */
 	return 0;
 }
 
@@ -1982,6 +2139,9 @@ apply_flag(
 	case FLAG_SYNTAX_ONLY:
 		state->syntax_only = 1;
 		break;
+	case FLAG_ZCC_OPT_LIST:
+		options->opt_list = 1;
+		break;
 	}
 
 	/* Succeeded: the option is applied. */
@@ -2102,6 +2262,15 @@ apply_value(
 	case VALUE_VISIBILITY:
 		status = parse_visibility(options, value, diag);
 		return status;
+	case VALUE_ZCC_PASS:
+		status = parse_zcc_pass("-fzcc-pass=", value, &options->passes_added, &options->passes_removed, diag);
+		return status;
+	case VALUE_ZCC_NO_PASS:
+		status = parse_zcc_pass("-fno-zcc-pass=", value, &options->passes_removed, &options->passes_added, diag);
+		return status;
+	case VALUE_ZCC_OPT_RANGE:
+		status = parse_opt_range(options, value, diag);
+		return status;
 	}
 
 	/* Succeeded: the argument is applied. */
@@ -2209,8 +2378,8 @@ parse_optimize_word(
 		}
 	}
 
-	/* A lone -O asks for the one level there is. */
-	options->optimize = 1;
+	/* A lone -O is -O1. */
+	set_optimize(options, 1, 0);
 
 	/* Succeeded: the level is set. */
 	return 0;

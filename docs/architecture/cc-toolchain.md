@@ -153,6 +153,17 @@ operation that would trap at run time. The register allocator runs at every
 level; with the optimizer on it also chooses registers so that more copies
 between registers become free.
 
+The command line distinguishes `-O2` (also `-O3` and `-Ofast`) and `-Os` (also
+`-Oz`) from `-O1`, so that passes can be switched on for them one by one. A
+level gives a set of passes (`ir_passes_for`), `-fzcc-pass` and
+`-fno-zcc-pass` add and remove single ones, and before optimizing, each
+function gets its own copy of the set, or none when `-fzcc-opt-range`
+excludes it. The inliner follows the caller's set and the back ends read the
+set of the function they compile. No pass has a level yet, so every level above
+`-O0` makes the same code. `userland/base/cc/tests/opt-bisect.sh` uses the range
+and the single passes to find the file, function and pass that changes a
+program's behaviour.
+
 ## Targets
 
 | Target | Calling convention and ELF ABI | `char` | `long double` | Code | CPU level options |
