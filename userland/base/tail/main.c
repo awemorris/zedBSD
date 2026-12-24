@@ -125,9 +125,11 @@ main(
 		if (options.headers == HEADERS_ALWAYS)
 			printf("==> standard input <==\n");
 		ok = tail_stream(&options, stdin, "standard input", 0);
+		status = 0;
 		if (!ok)
-			return 1;
-		return 0;
+			status = 1;
+		status = command_finish_output(status);
+		return status;
 	}
 
 	/* Nothing written yet; a header for each file when there are several. */
@@ -175,7 +177,10 @@ main(
 			fclose(stream);
 	}
 
-	/* Succeeded. */
+	/* Writes the lines out, reporting output that could not be written. */
+	status = command_finish_output(status);
+
+	/* Reports whether every file was read and written. */
 	return status;
 }
 
@@ -227,6 +232,7 @@ read_options(
 	const char *word;
 	int valid;
 	int code;
+	int status;
 
 	/* Ten lines unless the options say otherwise. */
 	options->count = 10;
@@ -296,7 +302,8 @@ read_options(
 			break;
 		case OPTION_VERSION:
 			printf("tail (" ZEDBSD_OS_NAME ") 1.0\n");
-			exit(0);
+			status = command_finish_output(0);
+			exit(status);
 		default:
 			usage();
 		}

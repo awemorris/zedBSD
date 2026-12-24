@@ -31,7 +31,7 @@ SAN="-g -O1"
 if [ "$SANITIZE" != 0 ]; then
 	SAN="$SAN -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 fi
-FLAGS="-std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -I$ROOT"
+FLAGS="-std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -I$ROOT -include $ROOT/tests/host-getprogname.h"
 RENAME="-Dfread=zed_fread -Dgetc=zed_getc -Dferror=zed_ferror"
 COMMON=$ROOT/userland/base/common
 

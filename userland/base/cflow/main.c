@@ -10,6 +10,7 @@
  */
 
 #include "userland/base/common/c_parser.h"
+#include "userland/base/common/command.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -163,6 +164,9 @@ main(
 		free(nodes[i_index_for3].edges);
 	}
 	free(nodes);
+
+	/* Writes the graph out, reporting output that could not be written. */
+	failed = command_finish_output(failed);
 
 	/* Returns the computed result. */
 	return failed;
