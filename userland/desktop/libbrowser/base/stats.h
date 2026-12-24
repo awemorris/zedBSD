@@ -59,6 +59,11 @@ enum wb_memory {
  * to js.jit.baseline.ns ones are the machine code's: the entries into it, the instructions it left to the interpreter's
  * step, the units compiled, those never taken and those put off, their bytecode words and machine code's bytes, the loops
  * told to go on in it, the frames that found it not yet sealed or entered at no instruction, and the compiles' time.
+ * The js.jit.ir.* ones are the intermediate code's (BROWSER_JIT_IR_ONLY only): the units given a flow and the graphs of
+ * their entries, the units the optimizing compiler does not take, no memory and what the checks found wrong, the
+ * graphs' nodes, phis and state entries, the values alive across a collection, the edges no walk went along (in all, the
+ * graphs with one, and the most of one graph), the dead registers written over and the loop heads reached with no set of
+ * theirs or in another frame, and the time.
  */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,
@@ -235,6 +240,21 @@ enum wb_stat {
 	WB_STAT_JS_JIT_CALL_FAR_COUNT,
 	WB_STAT_JS_JIT_RELAY_NEAR_COUNT,
 	WB_STAT_JS_JIT_RELAY_FAR_COUNT,
+	WB_STAT_JS_JIT_IR_UNIT_COUNT,
+	WB_STAT_JS_JIT_IR_GRAPH_COUNT,
+	WB_STAT_JS_JIT_IR_REFUSED_COUNT,
+	WB_STAT_JS_JIT_IR_FAIL_COUNT,
+	WB_STAT_JS_JIT_IR_VIOLATION_COUNT,
+	WB_STAT_JS_JIT_IR_NODE_COUNT,
+	WB_STAT_JS_JIT_IR_PHI_COUNT,
+	WB_STAT_JS_JIT_IR_ENTRY_COUNT,
+	WB_STAT_JS_JIT_IR_SPAN_COUNT,
+	WB_STAT_JS_JIT_IR_UNWALKED_COUNT,
+	WB_STAT_JS_JIT_IR_UNWALKED_GRAPH_COUNT,
+	WB_STAT_JS_JIT_IR_UNWALKED_MAX,
+	WB_STAT_JS_JIT_IR_POISON_COUNT,
+	WB_STAT_JS_JIT_IR_POISON_MISS_COUNT,
+	WB_STAT_JS_JIT_IR_NS,
 	WB_STAT_LAYOUT_BUILD_US,
 	WB_STAT_LAYOUT_PASS1_US,
 	WB_STAT_LAYOUT_ABSOLUTE_US,
