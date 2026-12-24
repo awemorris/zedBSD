@@ -232,9 +232,9 @@ struct fat_mount_state {
 	 * written; the next sync of the volume that otherwise succeeds tells
 	 * it and clears it, and an fsync leaves it (0 when there is nothing to
 	 * tell).  used_up is the errno of the volume's own sectors, or of the
-	 * flush, once they failed their last try (0 when none has); a sync that
-	 * ends with everything on the disk clears it, and one that ends with it
-	 * set stops the volume.  The mount lock protects both.
+	 * flush, once they failed their last try (0 when none has); a write-back
+	 * that puts everything on the disk clears it, and a sync of the volume
+	 * that ends with it set stops the volume.  The mount lock protects both.
 	 */
 	int content_error;
 	int used_up;
@@ -502,7 +502,7 @@ static int fat_sector_write(struct fat_mount_state *state, uint32_t lba,
 static int fat_engine_flush(struct fat_mount_state *filesystem);
 static int fat_engine_flush_as(struct fat_mount_state *filesystem, uint64_t owner);
 static int fat_disk_sync(struct fat_mount_state *state);
-static void fat_sync_judge(struct fat_mount_state *state, uint64_t started, int error);
+static void fat_sync_judge(struct fat_mount_state *state, uint64_t started);
 static void fat_stop_locked(struct fat_mount_state *state, const char *reason, int error);
 static void fat_stop_writing(struct mount *mountp, const char *reason, int error);
 static int fat_sectors_write(struct fat_mount_state *state, uint32_t lba, uint32_t count, const void *buffer, uint64_t owner);
@@ -1525,9 +1525,15 @@ fat_disk_sync(
 	if (state->content_error == 0)
 		state->content_error = tries.content_error;
 
-	/* Keeps the failure of the volume's own sectors that had their last try. */
+	/*
+	 * Keeps the failure of the volume's own sectors that had their last
+	 * try, until everything is on the disk: what reached it since is not a
+	 * reason to stop.
+	 */
 	if (tries.used_up != 0)
 		state->used_up = tries.used_up;
+	else if (error == 0 && !tries.unfinished)
+		state->used_up = 0;
 
 	/* Reports why the lines or the flush failed. */
 	if (error != 0)
@@ -1548,14 +1554,13 @@ fat_disk_sync(
  * A failed write of the cached sector keeps the sector dirty, so the sync
  * ends before the disk's lines are written and the cache never counts it; it
  * is counted here, one try a sync.  A volume whose writes all reached the
- * disk by the end of the sync is not stopped for a failure that passed
- * meanwhile.  The caller holds the mount's lock.
+ * disk since a failure used up its tries is not stopped for it, as that
+ * write-back forgot it.  The caller holds the mount's lock.
  */
 static void
 fat_sync_judge(
 	struct fat_mount_state *state,
-	uint64_t started,
-	int error)
+	uint64_t started)
 {
 	int counts;
 	int last;
@@ -1574,10 +1579,6 @@ fat_sync_judge(
 		if (last)
 			state->used_up = state->sector_write_error;
 	}
-
-	/* A sync that put everything on the disk leaves nothing to stop for. */
-	if (error == 0 && !state->sector_cache_dirty)
-		state->used_up = 0;
 
 	/* Stops the volume for a write that used up its tries. */
 	if (state->used_up != 0)
@@ -13032,7 +13033,7 @@ fat_sync_volume(
 		error = fat_disk_sync(state);
 
 	/* A write of the volume's own that failed its last try stops it. */
-	fat_sync_judge(state, started, error);
+	fat_sync_judge(state, started);
 
 	/* A disk that refuses writes stops the volume, as a failed rollback does. */
 	if (error == EROFS && !state->read_only) {

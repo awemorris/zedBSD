@@ -40,6 +40,8 @@
  *   fat-recover        a success between failures starts the count over
  *   fat-used-up        a write that used up its tries stops the volume only if
  *                      the next sync still cannot write
+ *   fat-healed         tries used up by fsyncs are forgotten once everything reached
+ *                      the disk
  *   fat-transient      errnos that pass by themselves stop nothing
  *   fat-stop-call      the file system's stop refuses the later writes
  *   fat-fsync-told     the next fsync of each open of a file tells a failed write of
@@ -82,6 +84,7 @@ static void scenario_fat_extend(void);
 static void scenario_fat_meta(void);
 static void scenario_fat_recover(void);
 static void scenario_fat_used_up(void);
+static void scenario_fat_healed(void);
 static void scenario_fat_transient(void);
 static void scenario_fat_stop_call(void);
 static void scenario_fat_fsync_told(void);
@@ -124,6 +127,7 @@ static const struct scenario scenarios[] = {
 	{ "fat-meta", scenario_fat_meta },
 	{ "fat-recover", scenario_fat_recover },
 	{ "fat-used-up", scenario_fat_used_up },
+	{ "fat-healed", scenario_fat_healed },
 	{ "fat-transient", scenario_fat_transient },
 	{ "fat-stop-call", scenario_fat_stop_call },
 	{ "fat-fsync-told", scenario_fat_fsync_told }
@@ -1035,6 +1039,50 @@ scenario_fat_used_up(void)
 	pass_time(5000);
 	ANSWER(mount_sync_all(), EIO);
 	CHECK(stops_said == 1);
+}
+
+/*
+ * Three fsyncs that fail use up the flush's tries without stopping anything:
+ * once an fsync and a change of the tables have put everything on the disk, a
+ * later failure of the next sync, of whatever kind, does not stop the volume.
+ */
+static void
+scenario_fat_healed(void)
+{
+	static const int last[2] = { ETIMEDOUT, EIO };
+	static const char *const names[2][2] = { { "one", "two" }, { "three", "four" } };
+	struct file *a;
+	unsigned n;
+	unsigned later;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	for (later = 0; later < 2; later++) {
+		flush_error = EIO;
+		for (n = 0; n < 3; n++) {
+			pass_time(5000);
+			ANSWER(file_fsync(a), EIO);
+		}
+
+		/* The disk is well again: everything reaches it. */
+		flush_error = 0;
+		pass_time(5000);
+		ANSWER(file_fsync(a), 0);
+		fat_make_directory(names[later][0]);
+
+		pass_time(5000);
+		flush_error = last[later];
+		ANSWER(mount_sync_all(), last[later]);
+		CHECK(stops_said == 0);
+		flush_error = 0;
+		pass_time(5000);
+		ANSWER(mount_sync_all(), 0);
+		fat_make_directory(names[later][1]);
+	}
+
+	fat_done(a);
 }
 
 /* A sector that times out is never counted against the volume. */
