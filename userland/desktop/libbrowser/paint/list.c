@@ -8802,7 +8802,12 @@ list_pdf(
 	if (document == NULL || document->pdf_paint == NULL || document->pdf_box == NULL || box->node != &document->pdf_box->node)
 		return;
 
-	/* The viewer's items, inside a clip of the content box. */
+	/*
+	 * The viewer's items, inside a clip of the content box.  The box stands on whole pixels, as the viewer
+	 * draws its pages: a box centred half a pixel over would otherwise cut a column of a page in part.
+	 */
+	x = list_snap_pixel(x + LAYOUT_UNIT / 2, 0);
+	y = list_snap_pixel(y + LAYOUT_UNIT / 2, 0);
 	clipped = list_clip_content(walk, box, x, y);
 	if (!clipped) {
 		area.x = x;

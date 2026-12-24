@@ -64,6 +64,9 @@
 /* The sixty-fourths of a pixel in a pixel (a layout_unit's). */
 #define VIEW_UNITS_PIXEL	64.0
 
+/* What a width in device pixels may be over a whole number and still be that number, as the tiles take it. */
+#define VIEW_WIDTH_SLACK	(1.0 / 256.0)
+
 /* The ground behind the pages, and the pages under their tiles. */
 #define VIEW_GROUND		0xff525659U
 #define VIEW_PAPER		0xffffffffU
@@ -809,13 +812,21 @@ view_write(
 	struct dom_element *box;
 	int64_t width;
 	int64_t height;
+	double device;
+	double whole;
 	int locked;
 
-	/* The box of the pages, in layout units before the styles' zoom. */
+	/*
+	 * The box of the pages, in layout units before the styles' zoom (which is the window's device scale).  Its
+	 * width is taken up to a whole number of device pixels, the width the widest page is drawn at, so that
+	 * the box's edges cut no column of a page in part.
+	 */
 	width = 0;
 	height = 0;
+	device = pdf->scale > 0.0 ? pdf->scale : 1.0;
 	if (pdf->opened) {
-		width = (int64_t)llround(pdf->pages.width * VIEW_UNITS_PIXEL);
+		whole = ceil(pdf->pages.width * device - VIEW_WIDTH_SLACK);
+		width = (int64_t)ceil(whole * VIEW_UNITS_PIXEL / device);
 		height = (int64_t)llround(wb_pdf_pages_height(&pdf->pages) * VIEW_UNITS_PIXEL);
 	}
 	box = document->pdf_box;
