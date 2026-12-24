@@ -20,8 +20,8 @@
  * or by a box of pixels, is drawn glyph by glyph from the masks kept for the
  * glyphs (canvas-glyph.c), each pen at a quarter of a pixel.  Any other, and
  * a text whose glyphs overlap, is drawn as one path of all its outlines.
- * Either way, a filled text through a transform that neither turns nor
- * slants it has its baseline on a whole pixel.
+ * Either way, a text filled or stroked through a transform that neither
+ * turns nor slants it has its baseline on a whole pixel.
  */
 
 #include "canvas/canvas.h"
@@ -564,10 +564,8 @@ canvas_draw_text(
 	if (squeeze != 1.0)
 		canvas_transform_multiply(surface, squeeze, 0.0, 0.0, 1.0, (x + shift) * (1.0 - squeeze), 0.0);
 
-	/* A filled text's baseline, which both ways of drawing it take; a stroked one stands where it is asked. */
-	baseline = y + offset;
-	if (!stroke)
-		baseline = canvas_text_baseline(&surface->state.matrix, baseline);
+	/* The baseline, which every way of drawing the text takes. */
+	baseline = canvas_text_baseline(&surface->state.matrix, y + offset);
 
 	/* Glyph by glyph from the kept masks when the text can be drawn so; else its outlines as one path. */
 	handled = 0;
@@ -582,8 +580,8 @@ canvas_draw_text(
 }
 
 /*
- * Gives the baseline, in the user's space, of a filled text through a
- * transform that neither turns nor slants it (flipped or not): the one that
+ * Gives the baseline, in the user's space, of a text through a transform
+ * that neither turns nor slants it (flipped or not): the one that
  * stands on a whole pixel of the canvas, half a pixel going down, so that
  * the same rows of the glyphs are sharp wherever the text is put.  Another
  * transform leaves the baseline as it is.
