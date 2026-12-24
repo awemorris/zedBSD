@@ -322,6 +322,40 @@ vm_jit_ir_unlink(
 	taken->next = VM_JIT_IR_NONE;
 }
 
+/* Moves a node to just before another node of the same block. */
+void
+vm_jit_ir_move_before(
+	struct vm_jit_ir *graph,
+	uint32_t node,
+	uint32_t before)
+{
+	struct vm_jit_ir_node *moved;
+	struct vm_jit_ir_node *target;
+	struct vm_jit_ir_block *owner;
+
+	/* Out of its place: its neighbours, or the block's ends, are joined. */
+	moved = &graph->nodes[node];
+	owner = &graph->blocks[moved->block];
+	if (moved->prev == VM_JIT_IR_NONE)
+		owner->first = moved->next;
+	else
+		graph->nodes[moved->prev].next = moved->next;
+	if (moved->next == VM_JIT_IR_NONE)
+		owner->last = moved->prev;
+	else
+		graph->nodes[moved->next].prev = moved->prev;
+
+	/* In again, before the target. */
+	target = &graph->nodes[before];
+	moved->prev = target->prev;
+	moved->next = before;
+	if (target->prev == VM_JIT_IR_NONE)
+		owner->first = node;
+	else
+		graph->nodes[target->prev].next = node;
+	target->prev = node;
+}
+
 /*
  * Fills every block's dominator and depth in the dominators' tree, by the
  * iteration of Cooper, Harvey and Kennedy.  The blocks' ids are an order in
