@@ -7,7 +7,7 @@
 
 /*
  * Runs the stop of the machine that init asks of /dev/system on the host, and
- * checks when the text console is shown again (BUG-5090).
+ * checks when the text console is shown again.
  *
  * The kernel source src/kern/dev/system-device.c is included into this file, so
  * system_stop() runs as it is built.  What it calls (the thermal claim, the
