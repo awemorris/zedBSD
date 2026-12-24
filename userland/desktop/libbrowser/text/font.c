@@ -18,9 +18,19 @@
  * opens its own faces on the same bytes.  The fallback font is opened by
  * the first character the page's fonts lack.  A text system's glyph cache
  * is forgotten whole by text_system_trim once it grows past a limit.
+ *
+ * A code point that is an emoji's picture by default (Emoji_Presentation)
+ * is drawn from the colour emoji font, after the page's own faces and before
+ * the default face, when that font has it; a pictograph no other face has is
+ * drawn from it too.  Its file is mapped rather than read, and is opened by
+ * the first character that needs it.  Its glyphs are PNG pictures, whose
+ * bitmaps hold premultiplied colour words.
  */
 
 #include "text/text.h"
+#include "text/emoji.h"
+#include "text/grapheme.h"
+#include "userland/desktop/picture/color-glyph.h"
 #include "base/os-system.h"
 #include "base/os-file.h"
 #include "base/stats.h"
@@ -80,6 +90,7 @@ static const char *const font_default_names[TEXT_PATHS] = {
 	"/fonts/keiland-mono.ttf",
 	"/fonts/keiland-fallback.ttf",
 	"/fonts/keiland-fallback-ja.ttf",
+	"/fonts/keiland-emoji.ttf",
 	"/fonts/keiland-bold.ttf",
 	"/fonts/keiland-fallback-mono.ttf"
 };
@@ -185,9 +196,13 @@ static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t 
 static int font_grow(struct text_system *system);
 static void font_entry_free(struct text_glyph_entry *entry);
 static void font_bytes_count(struct text_bytes *bytes);
-static unsigned font_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index, int *waiting, int *bold);
+static unsigned font_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int color, int *face_index, int *waiting, int *bold);
 static int font_measure(struct text_system *system, const struct text_font *font, uint32_t code_point, struct text_glyph_entry *entry);
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
+static int font_measure_color(struct text_system *system, const struct text_font *font, unsigned index, int face_index, int waiting, int bold, struct text_glyph_entry *entry);
+static int font_draw_color(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
+static void font_emoji_open(struct text_system *system);
+static unsigned font_emoji_index(struct text_system *system, uint32_t code_point);
 static int font_embolden(unsigned pixels, const struct text_glyph_entry *entry);
 static unsigned font_face_pixels(const struct text_system *system, int face, const struct text_font *font);
 static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
@@ -300,8 +315,9 @@ text_system_open_with(
 		}
 		memcpy(system->fallback_path, paths->fallback, length + 1U);
 
-		/* The Japanese fallback is the bundled one, opened the same way. */
+		/* The Japanese fallback and the colour emoji font are the bundled ones, opened the same way. */
 		system->fallback_ja_wanted = 1;
+		system->emoji_wanted = 1;
 	}
 
 	/* Succeeded: the fonts are open. */
@@ -1288,6 +1304,8 @@ font_want_point(
 {
 	const struct text_chain *chain;
 	unsigned index;
+	unsigned emoji;
+	int presentation;
 	int face_index;
 	int waiting;
 	int entry;
@@ -1296,11 +1314,19 @@ font_want_point(
 	if (font->composite <= 0 || font->composite - 1 >= system->chain_count || font_ignorable_is(code_point))
 		return;
 
+	/* The emoji font's glyph of an emoji's picture, which a generic family's place gives way to. */
+	emoji = 0;
+	presentation = text_emoji_presentation(code_point);
+	if (presentation)
+		emoji = font_emoji_index(system, code_point);
+
 	/* The composites in order, up to the one that has the character or whose member is awaited for it. */
 	chain = &system->chains[font->composite - 1];
 	waiting = 0;
 	for (entry = 0; entry < chain->count; entry++) {
 		if (chain->composites[entry] == TEXT_CHAIN_DEFAULT) {
+			if (emoji != 0U)
+				continue;
 			index = font_face_find(system, font->default_face, code_point, &face_index);
 			if (index != 0)
 				return;
@@ -2199,8 +2225,11 @@ font_glyph_outline(
 	int bold;
 	int error;
 
-	/* The face that has the glyph. */
-	index = font_find(system, font, code_point, face, &waiting, &bold);
+	/*
+	 * The face that has the glyph.  A colour font has no outlines, so a
+	 * caller of this takes the face the text had without the emoji font.
+	 */
+	index = font_find(system, font, code_point, 0, face, &waiting, &bold);
 	drawn = &system->faces[*face];
 
 	/* Bold from the face's bold companion when it has the glyph (a face that has none is not widened here). */
@@ -2264,7 +2293,9 @@ font_bytes_count(
  * there (0 when none has it): a member of the font's composite that covers
  * the code point and has the glyph (the one declared last first; in a
  * generic family's place of the chain, the default face the style chose),
- * else the font's own face (the default face the style chose when the
+ * else, for a code point that is an emoji's picture by default, the colour
+ * emoji face (only with color: a caller that draws outlines passes 0), else
+ * the font's own face (the default face the style chose when the
  * composite has the font's face), else (for Japanese text) the Japanese
  * fallback face, else the fallback face, else the monospaced face, else
  * (for other text) the Japanese fallback face, the last that may have it
@@ -2272,13 +2303,15 @@ font_bytes_count(
  * that is not open yet is made wanted, and the code point is drawn from the
  * next face until it is (*waiting is that member's number plus one, 0 when
  * none waits).  A default ignorable code point is the font's own space
- * (font_measure takes its width away).
+ * (font_measure takes its width away).  A pictograph no face has is taken
+ * from the colour emoji face last.
  */
 static unsigned
 font_find(
 	struct text_system *system,
 	const struct text_font *font,
 	uint32_t code_point,
+	int color,
 	int *face_index,
 	int *waiting,
 	int *bold)
@@ -2286,6 +2319,10 @@ font_find(
 	const struct text_chain *chain;
 	unsigned index;
 	unsigned form;
+	unsigned emoji;
+	int presentation;
+	int pictographic;
+	int chained;
 	int entry;
 
 	/* An upright glyph is the vertical form of the code point's glyph in the face that has it. */
@@ -2293,7 +2330,7 @@ font_find(
 	*waiting = 0;
 	*bold = font->bold;
 	if (TEXT_GLYPH_IS_UPRIGHT(code_point)) {
-		index = font_find(system, font, code_point - TEXT_GLYPH_UPRIGHT, face_index, waiting, bold);
+		index = font_find(system, font, code_point - TEXT_GLYPH_UPRIGHT, color, face_index, waiting, bold);
 		if (*face_index != TEXT_FACE_FALLBACK)
 			return text_vertical_index(system, *face_index, index);
 
@@ -2323,13 +2360,25 @@ font_find(
 		return truetype_glyph_index(system->faces[*face_index].face, 0x20U);
 	}
 
+	/* The emoji font's glyph of an emoji's picture: it comes after the page's faces and before the default face. */
+	emoji = 0;
+	if (color) {
+		presentation = text_emoji_presentation(code_point);
+		if (presentation)
+			emoji = font_emoji_index(system, code_point);
+	}
+
 	/* The members of the chain's composites cover the code points of their ranges, the first composite first. */
 	index = 0;
+	chained = 0;
 	if (font->composite > 0 && font->composite - 1 < system->chain_count) {
+		chained = 1;
 		chain = &system->chains[font->composite - 1];
 		for (entry = 0; entry < chain->count; entry++) {
 			/* A generic family's place: the default face alone (the fallback faces stay after the chain, so the families after it draw what it lacks). */
 			if (chain->composites[entry] == TEXT_CHAIN_DEFAULT) {
+				if (emoji != 0U)
+					continue;
 				index = font_face_find(system, font->default_face, code_point, face_index);
 				if (index != 0) {
 					*bold = font->bold;
@@ -2347,8 +2396,21 @@ font_find(
 			if (*waiting != 0)
 				break;
 		}
+	} else if (font->face >= TEXT_FACE_WEB) {
+		/* A run of a web font's glyphs (a drawing's) draws from it first, as the page chose it. */
+		index = font_face_find(system, font->face, code_point, face_index);
+		if (index != 0)
+			return index;
+	}
 
-		/* The members were looked at by their ranges (the first available face is among them): the default face the style chose is next. */
+	/* An emoji's picture comes from the emoji face. */
+	if (emoji != 0U) {
+		*face_index = TEXT_FACE_EMOJI;
+		return emoji;
+	}
+
+	/* The members were looked at by their ranges (the first available face is among them): the default face the style chose is next, else the font's own. */
+	if (chained) {
 		index = font_face_find(system, font->default_face, code_point, face_index);
 	} else {
 		index = font_face_find(system, font->face, code_point, face_index);
@@ -2387,6 +2449,16 @@ font_find(
 			index = truetype_glyph_index(system->faces[TEXT_FACE_FALLBACK_JA].face, code_point);
 			if (index != 0)
 				*face_index = TEXT_FACE_FALLBACK_JA;
+		}
+	}
+
+	/* A pictograph no face has, though its default is the text form, is the emoji face's when it has it. */
+	if (index == 0 && color) {
+		pictographic = text_grapheme_pictographic(code_point);
+		if (pictographic) {
+			index = font_emoji_index(system, code_point);
+			if (index != 0)
+				*face_index = TEXT_FACE_EMOJI;
 		}
 	}
 
@@ -2639,8 +2711,18 @@ font_measure(
 	int error;
 
 	/* The face that has the glyph, its index there, and whether it is drawn bold. */
-	index = font_find(system, font, code_point, &face_index, &waiting, &bold);
+	index = font_find(system, font, code_point, 1, &face_index, &waiting, &bold);
 	entry->glyph.bold = bold;
+
+	/* The emoji face's glyphs are pictures, which are measured apart (it has no outlines). */
+	if (face_index == TEXT_FACE_EMOJI) {
+		error = font_measure_color(system, font, index, face_index, waiting, bold, entry);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the entry is measured. */
+		return 0;
+	}
 
 	/*
 	 * A bold glyph its face's bold companion has (Mahora Bold)
@@ -2730,6 +2812,126 @@ font_measure(
 	return 0;
 }
 
+/*
+ * Measures a glyph of the colour emoji face: its box and place are its
+ * picture's at the drawn size, its advance the face's at the fractional size.
+ * An outlined run draws no picture, and a glyph that cannot be read takes its
+ * advance and no picture.
+ */
+static int
+font_measure_color(
+	struct text_system *system,
+	const struct text_font *font,
+	unsigned index,
+	int face_index,
+	int waiting,
+	int bold,
+	struct text_glyph_entry *entry)
+{
+	struct truetype_design_metrics design;
+	struct truetype_color_glyph found;
+	struct kl_color_image image;
+	struct text_face *face;
+	float size;
+	unsigned pixels;
+	int design_advance;
+	int broken;
+	int error;
+
+	/* The picture's box at the face's whole size. */
+	face = &system->faces[face_index];
+	pixels = font_face_pixels(system, face_index, font);
+	size = text_face_size(system, face_index, font);
+	error = kl_color_glyph_metrics(face->face, index, pixels, &image);
+	if (error == ENOMEM)
+		return error;
+	broken = 0;
+	if (error != 0) {
+		memset(&image, 0, sizeof(image));
+		broken = 1;
+	}
+
+	/* The advance at the fractional size, from the picture's strike; a glyph with no picture takes its design advance. */
+	entry->glyph.advance_units = 0;
+	error = ENOENT;
+	if (!broken)
+		error = truetype_color_glyph(face->face, index, &found);
+	if (error == 0 && found.ppem != 0U) {
+		entry->glyph.advance_units = (int32_t)((float)found.advance * size * 64.0f / (float)found.ppem + 0.5f);
+	} else {
+		error = truetype_design_metrics(face->face, &design);
+		if (error != 0)
+			return error;
+		error = truetype_glyph_design_advance(face->face, index, &design_advance);
+		if (error == ENOMEM)
+			return error;
+		if (error != 0)
+			design_advance = 0;
+		entry->glyph.advance_units = (int32_t)((float)design_advance * size * 64.0f / (float)design.units_per_em + 0.5f);
+	}
+
+	/* Records it; an outlined run paints no picture, so it has no box. */
+	entry->bold_face = 0;
+	entry->glyph.face = face_index;
+	entry->glyph.waiting = waiting;
+	entry->glyph.index = index;
+	entry->glyph.advance = (entry->glyph.advance_units + 32) / 64;
+	entry->glyph.bold = bold;
+	entry->glyph.width = image.width;
+	entry->glyph.height = image.height;
+	if (entry->stroke != 0U) {
+		entry->glyph.width = 0;
+		entry->glyph.height = 0;
+	}
+	entry->glyph.left = image.left;
+	entry->glyph.top = image.top;
+	entry->glyph.bitmap = NULL;
+	entry->glyph.colored = 1;
+
+	/* Succeeded: the entry is measured. */
+	return 0;
+}
+
+/* Decodes a measured colour glyph's picture at its box's size; one that cannot be decoded keeps its box with no picture. */
+static int
+font_draw_color(
+	struct text_system *system,
+	const struct text_font *font,
+	struct text_glyph_entry *entry)
+{
+	struct kl_color_image image;
+	struct text_face *face;
+	unsigned pixels;
+	size_t size;
+	int error;
+
+	/* The picture, decoded and scaled to the face's whole size. */
+	face = &system->faces[entry->glyph.face];
+	pixels = font_face_pixels(system, entry->glyph.face, font);
+	error = kl_color_glyph(face->face, entry->glyph.index, pixels, &image);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* A picture whose size is not the box's measured is not drawn. */
+	if (image.width != entry->glyph.width || image.height != entry->glyph.height) {
+		free(image.pixels);
+		return 0;
+	}
+
+	/* Publishes the words as the glyph's bitmap. */
+	size = (size_t)image.width * (size_t)image.height * 4U;
+	entry->pixels = (uint8_t *)(void *)image.pixels;
+	entry->pixel_bytes = size;
+	system->cache_bytes += size;
+	wb_stats_memory_add(WB_MEMORY_FONT, (int64_t)size);
+	entry->glyph.bitmap = entry->pixels;
+
+	/* Succeeded: the glyph has its picture. */
+	return 0;
+}
+
 /* Draws a measured glyph's coverage bitmap into the box its measure gave, emboldened when bold without a bold face. */
 static int
 font_draw(
@@ -2759,6 +2961,16 @@ font_draw(
 	height = entry->glyph.height;
 	if (width <= 0 || height <= 0)
 		return 0;
+
+	/* A colour glyph is a picture. */
+	if (entry->glyph.colored) {
+		error = font_draw_color(system, font, entry);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the glyph has its picture, or none that can be drawn. */
+		return 0;
+	}
 
 	/* Draws the outline inside the box, past the emboldening's and the drawn outline's margin on the left and the top. */
 	face_pixels = font_face_pixels(system, entry->glyph.face, font);
@@ -3244,6 +3456,47 @@ font_fallback_ja_open(
 	error = font_open_face(&system->faces[TEXT_FACE_FALLBACK_JA], path, 0);
 	if (error != 0)
 		portable_atomic_store(&system->faces[TEXT_FACE_FALLBACK_JA].open, 0, PORTABLE_RELEASE);
+}
+
+/*
+ * Opens the colour emoji font (the bundled file, mapped rather than read),
+ * once, when a character first needs it.  A file that does not open leaves
+ * the face absent.
+ */
+static void
+font_emoji_open(
+	struct text_system *system)
+{
+	const char *path;
+	int error;
+
+	/* Opened or tried already, or none to open. */
+	if (!system->emoji_wanted)
+		return;
+	system->emoji_wanted = 0;
+
+	/* The face is optional: a path that is empty or a file that does not open leaves it closed. */
+	path = text_default_path(TEXT_FACE_EMOJI);
+	if (path == NULL || path[0] == '\0')
+		return;
+	error = font_open_face(&system->faces[TEXT_FACE_EMOJI], path, 1);
+	if (error != 0)
+		portable_atomic_store(&system->faces[TEXT_FACE_EMOJI].open, 0, PORTABLE_RELEASE);
+}
+
+/* The colour emoji face's glyph of a code point (0 when it has none or does not open), opening the face the first time. */
+static unsigned
+font_emoji_index(
+	struct text_system *system,
+	uint32_t code_point)
+{
+	unsigned index;
+
+	font_emoji_open(system);
+	if (!system->faces[TEXT_FACE_EMOJI].open)
+		return 0;
+	index = truetype_glyph_index(system->faces[TEXT_FACE_EMOJI].face, code_point);
+	return index;
 }
 
 /* Forgets every cached glyph (their bitmaps are freed), the table with them, and takes a new generation. */

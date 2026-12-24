@@ -336,11 +336,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/font.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
+	$(LIBBROWSER_DIR)/text/emoji.c \
 	$(LIBBROWSER_DIR)/text/grapheme.c \
 	$(LIBBROWSER_DIR)/text/grapheme-table.c \
 	$(LIBBROWSER_DIR)/text/orientation.c \
 	$(LIBBROWSER_DIR)/text/orientation-table.c \
 	$(LIBBROWSER_DIR)/text/woff.c \
+	userland/desktop/picture/color-glyph.c \
 	$(LIBBROWSER_DIR)/layout/box.c \
 	$(LIBBROWSER_DIR)/layout/transition.c \
 	$(LIBBROWSER_DIR)/layout/ruby.c \

@@ -54,12 +54,13 @@
 #include "base/thread.h"
 #include "userland/desktop/paths.h"
 
-/* The faces a text system holds: sans, monospace, the fallback, the Japanese fallback, then the page's web fonts. */
+/* The faces a text system holds: sans, monospace, the fallback, the Japanese fallback, the colour emoji font, then the page's web fonts. */
 #define TEXT_FACE_SANS		0
 #define TEXT_FACE_MONO		1
 #define TEXT_FACE_FALLBACK	2
 #define TEXT_FACE_FALLBACK_JA	3
-#define TEXT_FACE_WEB		4
+#define TEXT_FACE_EMOJI		4
+#define TEXT_FACE_WEB		5
 #define TEXT_WEB_FACES		256
 /* The most web faces the faces scripts made open (text_script_face): the rest are the style sheets'. */
 #define TEXT_SCRIPT_WEB_FACES	192
@@ -433,6 +434,8 @@ struct text_system {
 	char *fallback_path;
 	/* Whether the Japanese fallback (text_default_path) is still to be tried when a character first needs it. */
 	int fallback_ja_wanted;
+	/* Whether the colour emoji font (text_default_path) is still to be tried when a character first needs it. */
+	int emoji_wanted;
 	/* Whether a font text_select_font selects takes the Japanese fallback first (the user's language is Japanese). */
 	int japanese;
 	/* Tells whether two family keys that differ name one family (NULL: only the same key does); the owner sets it once the system is open. */
