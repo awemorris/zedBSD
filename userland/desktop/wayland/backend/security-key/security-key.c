@@ -866,7 +866,7 @@ sk_secret_init(
 	operation->secret = memory;
 	operation->secret_size = size;
 
-	/* Kept out of swap; without that the operation still runs. */
+	/* Kept out of swap; without that the operation still runs: refusing would stop the sign-in, and the PIN is zeroed right after its use. */
 	result = mlock(memory, size);
 	if (result != 0)
 		printf("KL SECURITY-KEY the PIN's page is not locked errno=%d\n", errno);

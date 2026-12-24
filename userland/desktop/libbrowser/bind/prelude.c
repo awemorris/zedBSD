@@ -10426,6 +10426,12 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_compression_install(realm, natives);
 	if (status == 0)
+		status = bind_abort_install(realm, natives);
+	if (status == 0)
+		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "keepListeners", 1, prelude_keep_listeners, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "keepListeners", vm_value_cell(function), JS_BUILTIN_METHOD);

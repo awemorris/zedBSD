@@ -676,6 +676,11 @@ sk_pin_token(
 	    secret->token[key->index], &secret->token_size[key->index]);
 	sk_pin_used(key->operation);
 
+	/* A key silent to the PIN is said to have been on the next PIN screen. */
+	key->pin_silent = 0;
+	if (error == ETIMEDOUT)
+		key->pin_silent = 1;
+
 	/* A busy channel gave no answer: the person is asked for the PIN again. */
 	if (error == EBUSY) {
 		key->pin_unanswered = 1;
