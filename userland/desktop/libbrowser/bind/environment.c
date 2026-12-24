@@ -1514,9 +1514,19 @@ bind_scroll_to_fragment(
 	struct dom_node *target;
 	struct vm_cell *target_root;
 	struct bind_box box;
+	int placed;
 	int error;
 
 	*found = 0;
+
+	/* A document that shows a PDF reads its own fragment, as a place in the PDF. */
+	if (window->document->pdf_fragment != NULL) {
+		placed = window->document->pdf_fragment(window->document, wb_buffer_string(fragment), fragment->length);
+		if (placed) {
+			*found = 1;
+			return 0;
+		}
+	}
 
 	/* The element the fragment names, which becomes the document's target (none when it names nothing). */
 	error = environment_fragment_target(window, fragment, &target);

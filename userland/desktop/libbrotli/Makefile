@@ -8,8 +8,9 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 # libbrotli: zedBSD's Brotli decoder (RFC 7932) with the interface of the Brotli library's
 # <brotli/decode.h>.  Its reading of a complex prefix code follows the Brotli library (MIT License,
-# brotli-MIT).  dict.c is made from the RFC's text (tools/regenerate.sh); that data and the code adapted
-# from the RFC are under the Simplified BSD License (RFC7932-BSD-2-Clause).
+# brotli-MIT).  dictionary.c (the static dictionary and the word transformations) is made from the RFC's text
+# (tools/regenerate.sh) and is under the Simplified BSD License (RFC7932-BSD-2-Clause); brotli.c's short tables
+# of the format's codes give the values of sections 3.5, 5 and 6 of the RFC.
 LIBBROTLI_IMAGE_DATA := \
 	/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
 	/usr/share/licenses/libbrotli/brotli-MIT=userland/desktop/libbrotli/brotli-MIT
