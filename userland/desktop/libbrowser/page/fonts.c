@@ -689,24 +689,6 @@ page_text_system(
 	return &page->text;
 }
 
-/* How far a face's weights are from a weight, as the text system's font matching measures it. */
-static int
-fonts_weight_distance(
-	const struct page_font *font,
-	int weight)
-{
-	if (weight >= font->weight_min && weight <= font->weight_max)
-		return 0;
-	if (weight >= 600) {
-		if (font->weight_min > weight)
-			return font->weight_min - weight;
-		return 1000 + weight - font->weight_max;
-	}
-	if (font->weight_max < weight)
-		return weight - font->weight_max;
-	return 1000 + font->weight_min - weight;
-}
-
 /* Tells whether a face's unicode-range covers one of a text's code points (one without ranges covers all). */
 static int
 fonts_covers(
@@ -764,7 +746,7 @@ fonts_scan(
 			if (face->dropped || face->scope != document->font_scope || !fonts_family_units(face->family, font->family[index], font->family_length[index]))
 				continue;
 			if (best == NULL || (face->italic == font->italic && best->italic != font->italic) ||
-			    (face->italic == best->italic && fonts_weight_distance(face, font->weight) < fonts_weight_distance(best, font->weight)))
+			    (face->italic == best->italic && text_weight_distance(face->weight_min, face->weight_max, font->weight) < text_weight_distance(best->weight_min, best->weight_max, font->weight)))
 				best = face;
 		}
 		if (best == NULL)
