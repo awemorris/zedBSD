@@ -275,6 +275,8 @@
       enumerable: true, configurable: true
     });
   })();
+  // performance.onresourcetimingbufferfull (the browser drops the entries that find the buffer full and fires no event for it).
+  if (g.Performance) ownHandler(g.Performance.prototype, 'resourcetimingbufferfull');
   // ---- Screen and screen.orientation
   // What the viewport hook calls: the orientation object tells its listeners when the screen's shape has turned.
   var screenTurned = function () {};
