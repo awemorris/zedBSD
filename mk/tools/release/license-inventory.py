@@ -4,8 +4,8 @@
 
 For one or more image configurations (their union is the release), it asks make what the image holds -- the
 userland packages selected after dependencies, the kernel options, the license files each package puts under
-/usr/share/licenses/, the external packages' versions and the sources the kernel and the selected programs are built
-from -- and checks it against mk/tools/release/license-components.json:
+/usr/share/licenses/, the external packages' versions and the sources the kernel, the C library and the selected
+programs are built from -- and checks it against mk/tools/release/license-components.json:
 
   * every selected package is either the project's own (its sources say SPDX Zlib) or a listed component;
   * every non-Zlib SPDX line in the built sources lies under a component's paths;
@@ -61,6 +61,7 @@ zedbsd-license-platform:
 	@printf 'directory|%s\n' $(ALL_PROGRAM_DIRS)
 	@$(foreach v,$(filter CONFIG_DRIVER_%,$(.VARIABLES)),$(if $(filter y,$($(v))),printf 'driver|%s\n' '$(v)';))
 	@printf 'kernel|%s\n' $(sort $(filter src/%,$(KERN_SOURCES)))
+	@printf 'libc|%s\n' $(sort $(filter src/libc/%,$(LIBC_SOURCES) $(LIBM_SOURCES) $(COMPILER_RT_SOURCES) $(RT_INT_SOURCES) $(RT_FP_SOURCES) $(CRT0_SRC) $(CRT1_SRC) $(CRT0_ASM) $(CRT1_ASM)))
 	@printf 'submake|%s\n' '$(SUBMAKE_CONFIG)'
 """
 
@@ -83,6 +84,15 @@ def run_make(arguments, fragment, scratch, what):
 	if result.returncode != 0:
 		raise SystemExit("license-inventory: make failed for %s:\n%s" % (what, result.stderr[-2000:]))
 	return result.stdout.splitlines()
+
+
+def tree_path(path):
+	"""A source's path from the tree's root (a package may name it absolutely); one outside the tree is left as it is."""
+	if os.path.isabs(path):
+		relative = os.path.relpath(os.path.realpath(path), os.path.realpath(ROOT))
+		if relative.split(os.sep)[0] != os.pardir:
+			return relative
+	return path
 
 
 def needed_packages(build, selected, directories):
@@ -117,7 +127,8 @@ def make_dump(config, scratch, built=None):
 		["-C", ROOT, "-f", "mk/platform-%s/Makefile" % platform, "-f", "@FRAGMENT@", "PLATFORM=" + platform]
 		+ shlex.split(top.get("export", "")) + ["zedbsd-license-platform"],
 		("platform.mk", PLATFORM_DUMP), scratch, "%s (platform %s)" % (config, platform))
-	image = {"programs": {}, "drivers": set(), "versions": {}, "archives": {}, "licenses": {}, "sources": {}, "kernel": set()}
+	image = {"programs": {}, "drivers": set(), "versions": {}, "archives": {}, "licenses": {}, "sources": {}, "kernel": set(),
+		 "libc": set()}
 	packages = []
 	directories = []
 	submake = []
@@ -131,6 +142,8 @@ def make_dump(config, scratch, built=None):
 			image["drivers"].add(rest)
 		elif kind == "kernel" and rest:
 			image["kernel"].add(rest)
+		elif kind == "libc" and rest:
+			image["libc"].add(rest)
 		elif kind == "submake":
 			submake = shlex.split(rest)
 	if built:
@@ -146,7 +159,7 @@ def make_dump(config, scratch, built=None):
 				image["programs"][fields[1]] = name
 				found = True
 			elif fields[0] == "source":
-				image["sources"].setdefault(fields[1], set()).add(fields[2])
+				image["sources"].setdefault(fields[1], set()).add(tree_path(fields[2]))
 			elif fields[0] == "file" and fields[2].startswith("/usr/share/licenses/"):
 				image["licenses"][fields[2]] = fields[1]
 			elif fields[0] == "var":
@@ -168,7 +181,8 @@ def external_key(name):
 
 def merge(images):
 	"""The union of several images (the release is every configuration's packages)."""
-	union = {"programs": {}, "drivers": set(), "versions": {}, "archives": {}, "licenses": {}, "sources": {}, "kernel": set()}
+	union = {"programs": {}, "drivers": set(), "versions": {}, "archives": {}, "licenses": {}, "sources": {}, "kernel": set(),
+		 "libc": set()}
 	for image in images:
 		union["programs"].update(image["programs"])
 		union["drivers"] |= image["drivers"]
@@ -178,6 +192,7 @@ def merge(images):
 		for program, sources in image["sources"].items():
 			union["sources"].setdefault(program, set()).update(sources)
 		union["kernel"] |= image["kernel"]
+		union["libc"] |= image["libc"]
 	return union
 
 
@@ -206,7 +221,7 @@ def spdx_lines(path):
 
 def built_files(image):
 	"""The source files the image is built from, with the headers and includes beside them."""
-	files = set(image["kernel"])
+	files = image["kernel"] | image["libc"]
 	for sources in image["sources"].values():
 		files |= sources
 	folders = set(os.path.dirname(path) for path in files)
