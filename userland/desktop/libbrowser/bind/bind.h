@@ -1222,6 +1222,11 @@ void bind_csp_set_free(struct bind_csp_set *set);
 int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
 int bind_csp_check_script(struct bind_window *window, struct dom_element *element, const char *url, const uint16_t *text, size_t text_length, int redirected, int *allowed, int *trusted);
 int bind_csp_inherit(struct bind_window *to, const struct bind_window *from, size_t count);
+/* Whether a URL's document takes the policies of the document that started its load, having no response of its own. */
+int bind_csp_url_inherits(const char *url);
+/* A window's policies written for a navigation to carry, and a window put under the carried ones. */
+int bind_csp_carry(const struct bind_window *from, struct wb_buffer *out);
+int bind_csp_take(struct bind_window *to, const char *carried);
 int bind_csp_meta(struct bind_window *window, struct dom_element *meta);
 int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
