@@ -678,6 +678,8 @@ struct ir_module {
 	int fixed_address;		/* 1 when the position was stated to be fixed (-fno-pic or -fno-pie last), so a const object that holds pointers may be read-only data; 0 by default */
 	int function_sections;		/* -ffunction-sections: a function that names no section goes to one of its own name; 0 by default */
 	int data_sections;		/* -fdata-sections: an object that names no section goes to one of its own name (a string literal stays in the shared one); 0 by default */
+	int has_frame_limit;		/* -Wframe-larger-than= is in force; 0 by default */
+	uint64_t frame_limit;		/* the bytes a function's frame may reach without a warning, when has_frame_limit */
 	unsigned features;		/* ZC_FEAT_* in force; starts as the target's default_features */
 	int openmp;			/* the translation unit was compiled with -fopenmp: the outlining pass may run; 0 by default */
 	int omp_runtime_used;		/* 1 once an om_* builder emitted a call of the OpenMP runtime (__zomp_*); outlining then keeps a reference to the runtime's ABI mark; 0 by default */

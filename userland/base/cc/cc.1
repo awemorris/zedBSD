@@ -944,6 +944,28 @@ The last of the two options wins.
 .B \-Wno-unknown-pragmas
 Do not warn about unknown pragma lines.
 .TP
+.BI \-Wframe-larger-than= bytes
+Warn about each function whose stack frame is larger than
+.IR bytes ,
+a decimal number (0 is allowed).
+The frame is all that the function lowers the stack by, the saved registers
+and the frame pointer included and the return address not.
+The space of variable length arrays and of
+.B alloca
+is not counted.
+The number is that of this compiler's layout, so it can differ from the one
+another compiler reports for the same function.
+Any other value, and the option without one, is an error.
+.B \-Werror=frame-larger-than
+is accepted and does nothing:
+.B \-Werror
+makes the warning an error.
+.TP
+.B \-Wno-frame-larger-than
+Cancel an earlier
+.BR \-Wframe-larger-than= ;
+the last of the two wins.
+.TP
 .B \-fopenmp
 Accept the OpenMP option.
 The OpenMP directives are not translated, and the program is compiled as

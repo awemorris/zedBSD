@@ -801,6 +801,9 @@ p32_finish_frame(
 
 	/* Rewrites the accesses whose displacement an instruction cannot hold, the prologue and the epilogues included. */
 	p32_frame_fix_displacements(func);
+
+	/* The stack goes down by the whole frame, the saves in it. */
+	func->frame_size = frame.size;
 }
 
 /*

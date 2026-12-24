@@ -1204,6 +1204,52 @@ test_section_options(void)
 	}
 }
 
+/* Checks -Wframe-larger-than=: a decimal number of bytes, the last word wins against -Wno-frame-larger-than, anything else refused. */
+static void
+test_frame_limit_option(void)
+{
+	static const struct {
+		const char *line;
+		int given;
+		uint64_t limit;
+	} cases[] = {
+		{ "--sysroot=/s a.c", 0, 0 },
+		{ "--sysroot=/s -Wframe-larger-than=0 a.c", 1, 0 },
+		{ "--sysroot=/s -Wframe-larger-than=8192 a.c", 1, 8192 },
+		{ "--sysroot=/s -Wframe-larger-than=18446744073709551615 a.c", 1, ~(uint64_t)0 },
+		{ "--sysroot=/s -Wframe-larger-than=8 -Wframe-larger-than=16 a.c", 1, 16 },
+		{ "--sysroot=/s -Wframe-larger-than=8 -Wno-frame-larger-than a.c", 0, 0 },
+		{ "--sysroot=/s -Wno-frame-larger-than -Wframe-larger-than=8 a.c", 1, 8 }
+	};
+	static const char *const refused[] = {
+		"--sysroot=/s -Wframe-larger-than= a.c",
+		"--sysroot=/s -Wframe-larger-than=abc a.c",
+		"--sysroot=/s -Wframe-larger-than=0x10 a.c",
+		"--sysroot=/s -Wframe-larger-than=8k a.c",
+		"--sysroot=/s -Wframe-larger-than=-1 a.c",
+		"--sysroot=/s -Wframe-larger-than=18446744073709551616 a.c"
+	};
+	struct session session;
+	size_t index;
+	int status;
+
+	/* Each line is parsed and the limit is read. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, cases[index].line);
+		CHECK_I64(status, 0);
+		CHECK_I64(session.options.has_frame_limit, cases[index].given);
+		if (cases[index].given)
+			CHECK_U64(session.options.frame_limit, cases[index].limit);
+		session_stop(&session);
+	}
+
+	/* A value that is not a number of bytes is refused, and so is the option without one. */
+	for (index = 0; index < ZC_COUNTOF(refused); index++)
+		expect_usage_error(CCD_UTILITY_CC, refused[index], "bad value");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -Wframe-larger-than a.c", "needs a number");
+}
+
 /* Checks the command lines that are refused. */
 static void
 test_usage_errors(void)
@@ -5110,6 +5156,87 @@ test_section_options_end_to_end(void)
 	CHECK_I64(status, 0);
 }
 
+/* Checks that the size -Wframe-larger-than= reports is what the prologue lowers the stack by, on every target. */
+static void
+test_frame_limit_targets_end_to_end(void)
+{
+	static const struct {
+		const char *target;
+		const char *lowered;
+	} cases[] = {
+		{ "x86_64", "/^\\tsubq\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 8; exit }" },
+		{ "i386", "/^\\tsubl\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 4; exit }" },
+		{ "arm64", "/^\\tsub\\tsp, sp, #/ { sub(/.*#/, \"\"); print; exit }" },
+		{ "riscv64", "/^\\taddi\\tsp, sp, -/ { sub(/.*-/, \"\"); n += $0 } /^\\.L[0-9]*\\.1:/ { exit } END { print n }" },
+		{ "ppc32", "/^\\tstwu\\t%r1, -/ { sub(/.*-/, \"\"); sub(/\\(.*/, \"\"); print; exit }" },
+		{ "ppc64", "/^\\tstdu\\t%r1, -/ { sub(/.*-/, \"\"); sub(/\\(.*/, \"\"); print; exit }" },
+		{ "m68k", "/^\\tlink\\.w\\t%a6, #-/ { sub(/.*-/, \"\"); print $0 + 4; exit }" }
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_frame_limit_targets_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	write_file_in_run("fr.c", "void use(char *p);\nvoid f(int a, int b) { char buffer[200]; use(buffer); use(buffer + a + b); }\n");
+
+	/* The number in the warning is compared with the sum the prologue subtracts. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S -O2 --target %s --sysroot /s -nostdinc -Wframe-larger-than=0 -o fr.s fr.c 2> fr.err && awk '%s' fr.s > fr.lowered", run_directory, host_bin, cases[index].target, cases[index].lowered);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+		snprintf(command, sizeof(command), "cd '%s' && test -s fr.lowered && test \"$(sed -n 's/.*stack frame of \\([0-9]*\\) bytes.*/\\1/p' fr.err)\" = \"$(cat fr.lowered)\"", run_directory);
+		status = run_command(command);
+		if (status != 0)
+			printf("  %s: the warning and the prologue differ\n", cases[index].target);
+		CHECK_I64(status, 0);
+	}
+}
+
+/* Checks when -Wframe-larger-than= warns: only past the limit, for every function, never with -w or after -Wno-frame-larger-than, and as an error with -Werror. */
+static void
+test_frame_limit_warning_end_to_end(void)
+{
+	static const char *const steps[] = {
+		"\"$CC\" -c -o wa.o -Wframe-larger-than=$n wa.c 2> wa.err && test ! -s wa.err",
+		"\"$CC\" -c -o wa.o -Wframe-larger-than=$((n - 1)) wa.c 2> wa.err && test \"$(grep -c 'stack frame' wa.err)\" = 1 && grep -q 'warning: large:' wa.err",
+		"\"$CC\" -c -o wa.o -w -Wframe-larger-than=0 wa.c 2> wa.err && test ! -s wa.err",
+		"\"$CC\" -c -o wa.o -Wframe-larger-than=0 -Wno-frame-larger-than wa.c 2> wa.err && test ! -s wa.err",
+		"! \"$CC\" -c -o we.o -Werror -Wframe-larger-than=$((n - 1)) wa.c 2> wa.err && grep -q 'error:' wa.err && test ! -e we.o"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_frame_limit_warning_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	write_file_in_run("wa.c", "void use(char *p);\nvoid small(void) { char buffer[8]; use(buffer); }\nvoid large(void) { char buffer[200]; use(buffer); }\n");
+
+	/* A script stands for cc with the target's words, so that each step is short. */
+	snprintf(command, sizeof(command), "cd '%s' && printf '#!/bin/sh\\nexec %s/cc --target x86_64 --sysroot /s -nostdinc \"$@\"\\n' > wacc && chmod +x wacc", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* n is the size of the large frame, read from its warning; every step is judged against it. */
+	for (index = 0; index < ZC_COUNTOF(steps); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && CC=./wacc && n=$(\"$CC\" -S -o wa.s -Wframe-larger-than=0 wa.c 2>&1 | sed -n 's/.*large: the stack frame of \\([0-9]*\\) .*/\\1/p') && test -n \"$n\" && %s", run_directory, steps[index]);
+		status = run_command(command);
+		if (status != 0)
+			printf("  frame limit step %u failed with status %d\n", (unsigned)index, status);
+		CHECK_I64(status, 0);
+	}
+}
+
 /* Checks the cc program with -pthread, -pipe, -g variants, -include, -Wp, (no files of the target are needed: nothing is linked and no header of the system is read). */
 static void
 test_extra_options_end_to_end(void)
@@ -6219,6 +6346,7 @@ main(void)
 	test_meaning_options();
 	test_visibility_option();
 	test_section_options();
+	test_frame_limit_option();
 	test_optimization_levels();
 	test_zcc_options();
 	test_cpu_options();
@@ -6249,6 +6377,8 @@ main(void)
 	test_lowered_typedef_passing_end_to_end();
 	test_fixed_address_end_to_end();
 	test_section_options_end_to_end();
+	test_frame_limit_targets_end_to_end();
+	test_frame_limit_warning_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();

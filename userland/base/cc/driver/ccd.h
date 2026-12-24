@@ -152,6 +152,8 @@ struct ccd_options {
 	int no_inline;			/* -fno-inline last (not cancelled by a later -finline): no function body is copied into a caller; 0 by default */
 	int function_sections;		/* -ffunction-sections last (not cancelled by a later -fno-function-sections): each function has a section of its own; 0 by default */
 	int data_sections;		/* -fdata-sections last (not cancelled by a later -fno-data-sections): each object has a section of its own; 0 by default */
+	int has_frame_limit;		/* -Wframe-larger-than= last (not cancelled by a later -Wno-frame-larger-than); 0 by default */
+	uint64_t frame_limit;		/* its value in bytes, when has_frame_limit */
 	const char *lto_word;		/* the last -flto or -flto=, which the command cannot do and warns about; NULL when none was given or a later -fno-lto took it back */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */

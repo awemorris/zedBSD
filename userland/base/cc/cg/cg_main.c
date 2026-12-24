@@ -309,6 +309,12 @@ compile_function(
 			failed = 1;
 	}
 
+	/* Warns of a frame larger than -Wframe-larger-than= allows, before the function is written. */
+	if (!failed &&
+	    module->has_frame_limit &&
+	    machine.frame_size > module->frame_limit)
+		zc_warning(diag, func_loc(entry->func), "%s: the stack frame of %lu bytes is larger than the limit of %lu", entry->name, (unsigned long)machine.frame_size, (unsigned long)module->frame_limit);
+
 	/* Writes the function: its opening lines, its body and its size. */
 	if (!failed) {
 		cg_emit_function_begin(module, symbol, &text);

@@ -345,6 +345,9 @@ a64_finish_frame(
 	/* Adds the epilogues first, so that the prologue's insertion at the top of block 0 cannot move the returns it looks for. */
 	a64_insert_epilogues(func, saved, saved_count, frame_size, outgoing);
 	a64_insert_prologue(func, saved, saved_count, frame_size, outgoing);
+
+	/* The stack goes down by the whole frame, the frame record in it. */
+	func->frame_size = frame_size;
 }
 
 /*

@@ -182,6 +182,7 @@ struct cg_func {
 	int needs_frame_pointer;
 	unsigned target_flags;	/* bits the target's lowering sets for its frame layout (x86_64: X64_FUNC_MS_ABI) */
 	uint32_t passes;	/* IR_PASS_* of the IR function; the back end makes the -O1 code for a bit that is clear */
+	uint64_t frame_size;	/* bytes the function lowers the stack by, set by finish_frame: the saved registers and the frame pointer included, the return address not */
 	struct zc_arena *arena;
 };
 

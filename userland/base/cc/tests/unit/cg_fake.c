@@ -932,7 +932,7 @@ fake_finish_frame(
 	}
 
 	/* Lays the slots out from the frame register and rewrites the slot operands. */
-	cg_frame_assign(func, 0, &max_align);
+	func->frame_size = cg_frame_assign(func, 0, &max_align);
 	cg_frame_resolve_slots(func, FAKE_REG_FRAME, 0);
 }
 

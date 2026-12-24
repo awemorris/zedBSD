@@ -280,6 +280,9 @@ m68k_finish_frame(
 
 	/* Turns the slot operands into a6 offsets and points stack allocations above the arguments. */
 	m68k_resolve_slots(func, outgoing);
+
+	/* The stack goes down by the a6 that link saves and by what link reserves. */
+	func->frame_size = frame_size + 4;
 }
 
 /*

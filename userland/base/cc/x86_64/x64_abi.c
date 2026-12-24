@@ -574,6 +574,9 @@ x64_finish_frame(
 
 	/* Turns the slot operands into rbp offsets and points stack allocations above the arguments. */
 	x64_resolve_slots(func, outgoing);
+
+	/* The stack goes down by the pushed rbp and by the rest of the frame. */
+	func->frame_size = frame_size + 8;
 }
 
 /*
