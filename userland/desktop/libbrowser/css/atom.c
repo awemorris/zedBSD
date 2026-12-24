@@ -41,7 +41,8 @@ static int css_atom_held(void);
 
 /*
  * Counts one more shared engine, after making sure the lock can be taken.
- * The heap checks from now on that who makes a string in it holds the lock.
+ * The heap checks from now on that who makes an atom in it, or a string
+ * that is never moved, holds the lock; it does not look at other cells.
  */
 int
 css_atom_concurrent_begin(

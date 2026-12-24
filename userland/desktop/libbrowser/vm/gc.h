@@ -34,7 +34,8 @@
  *
  * A comment "gc-lint: RULE NAME reason" says why its line, or the line below
  * it, is right although what it does with NAME (the variable, or another name
- * that the checker's message gives) does not keep that rule.
+ * that the checker's message gives) does not keep that rule.  gc-lint is a
+ * checker of these rules that is kept outside this tree.
  *
  * vm/vm.h includes this file at its end; what is not here is in vm/heap-pin.c.
  */

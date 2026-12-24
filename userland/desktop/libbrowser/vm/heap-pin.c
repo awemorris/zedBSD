@@ -25,6 +25,7 @@
 
 #include "vm/internal.h"
 #include "base/os-system.h"
+#include "userland/desktop/portable.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -59,6 +60,13 @@ const vm_value vm_undefined_slot = VM_VALUE_UNDEFINED;
 
 /* The null value in a slot that is never written, for the same use. */
 const vm_value vm_null_slot = VM_VALUE_NULL;
+
+/*
+ * How often the end of a round dropped pins that were left
+ * (vm_pin_round_end), in the whole process: only the first time is reported.
+ * It is changed with atomic operations, for heaps may have their own threads.
+ */
+static unsigned pins_left_told;
 
 /*
  * Makes the tables of a new heap's pins.
@@ -234,13 +242,16 @@ vm_unpin_local(
  * would read.  While a script or a native function runs, the pins are of
  * functions that run too, and nothing is taken off.  In the test of moving
  * (VM_GC_MOVE=1) a pin that is left ends the program; otherwise it is
- * dropped, and the next round begins without it.  The collections of the
- * round it was left in have read it.
+ * dropped, which the process reports the first time, and the next round
+ * begins without it.  The collections of the round it was left in have read
+ * it.
  */
 void
 vm_pin_round_end(
 	struct vm_heap *heap)
 {
+	unsigned told;
+
 	/* The functions that pinned the slots are still running, or there are no pins. */
 	if (heap->script_depth != 0U || heap->native_depth != 0U || heap->head.pin_count == 0U)
 		return;
@@ -250,6 +261,11 @@ vm_pin_round_end(
 		fprintf(stderr, "browser: gc: %lu slots are pinned by functions that returned\n", (unsigned long)heap->head.pin_count);
 		abort();
 	}
+
+	/* Says so once: the function would leave its pins in every round. */
+	told = portable_atomic_fetch_add(&pins_left_told, 1U, PORTABLE_RELAXED);
+	if (told == 0U)
+		fprintf(stderr, "browser: gc: dropped %lu slots pinned by functions that returned\n", (unsigned long)heap->head.pin_count);
 
 	/* No running function has a pin. */
 	heap->head.pin_count = 0;

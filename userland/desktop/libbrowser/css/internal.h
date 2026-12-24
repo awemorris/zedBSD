@@ -1648,7 +1648,8 @@ int css_font_oblique_angle(const struct css_token *tokens, size_t count, size_t 
  * While the engine is shared, every thread that makes something in its heap holds the lock, the one that shared the
  * engine too: the heap has no lock of its own, and one thread that does not take its turn breaks the lists of all.  Only
  * atoms and the strings that are never moved are made then, by the calls below or between css_atom_enter and
- * css_atom_leave.  The heap ends the program at a string made without the lock.
+ * css_atom_leave.  The heap ends the program at an atom, or a string that is never moved, made without the lock; a cell
+ * that may be moved it does not look at, and none is made then.
  */
 struct vm_string *css_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *css_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);

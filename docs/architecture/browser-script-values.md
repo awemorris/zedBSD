@@ -31,9 +31,9 @@ After such a call:
   of a string). Take the pointer again: `vm_object_of(value)`.
 
 A `struct vm_string *` alone does not say that the string stays: some
-functions still give out strings that move. Only what `vm_string_fix` (or one
-of the `vm_string_fixed_` functions) returned may be kept as a pointer, by a
-structure that keeps the cell alive as well.
+functions still give out strings that move. Only an atom, or what
+`vm_string_fix` (or one of the `vm_string_fixed_` functions) returned, may be
+kept as a pointer, by a structure that keeps the cell alive as well.
 
 A variable that never holds a cell (a number, a boolean, `undefined`), or only
 one that does not move and is kept alive otherwise (an atom), needs no
@@ -157,6 +157,8 @@ The core functions take the values they read as `const vm_value *` and write
 their result through a `vm_value *`. Such an address is one of:
 
 - a registered variable, or an element of a registered local array;
+- a variable that holds nothing the collector moves, as above (a number, an
+  atom that is kept alive otherwise);
 - a field of a local structure, when the field is registered;
 - a slot the function was itself given, passed on as it is: `result`, or
   `args + n` when `n < count` (there is no slot past the last argument; pass
@@ -249,7 +251,7 @@ call that may collect. After copying many values, call `vm_write_range` once.
 
 A file that defines `VM_SLOT_API` before its first `#include` is written as
 this document says, and the older functions (`vm_get`, `vm_call`,
-`vm_object_create`, `vm_heap_add_root`, `vm_string_tenure` and the like) are not
-declared to it. A
-file without the definition still uses them. Follow the file you are in, do
-not mix the two within one, and define `VM_SLOT_API` in every new file.
+`vm_object_create`, `vm_heap_add_root`, `vm_string_tenure` and the like) are
+not declared to it. A file without the definition still uses them. Follow the
+file you are in, do not mix the two within one, and define `VM_SLOT_API` in
+every new file.
