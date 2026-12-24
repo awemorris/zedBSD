@@ -9,15 +9,37 @@
  * The pieces a drawing on a canvas is made of: rectangles of whole pixels
  * with a color, a coverage and, when the shape has edges inside them, a
  * mask that says how much of each pixel they cover (canvas-mask.c).  A
- * glyph of a text is such a rectangle with its own mask.  None of them
- * knows a GPU or the DOM.
+ * glyph of a text is such a rectangle with its own mask.
+ *
+ * A record (canvas-log.c) keeps the pieces drawn since the canvas was last
+ * cleared as runs of quads, numbered from the canvas's beginning.  A frame
+ * of it is a copy that no longer changes, which another thread may draw
+ * from, or make into pixels on the CPU.  None of them knows a GPU or the
+ * DOM.
  */
 
 #ifndef KEILAND_BROWSER_CANVAS_LOG_H
 #define KEILAND_BROWSER_CANVAS_LOG_H
 
+#include "base/base.h"
+#include "base/thread.h"
+#include "image/image.h"
+
 #include <stddef.h>
 #include <stdint.h>
+
+/*
+ * How much a record holds before the canvas gives it up and draws into pixels
+ * again: the masks of glyphs and of other shapes, the pictures (and the side
+ * of one), the least size of the whole record a small canvas may have, and
+ * the bytes a quad costs to send to a GPU.
+ */
+#define CANVAS_LOG_GLYPH_BYTES_MAX	((size_t)2U * 1024U * 1024U)
+#define CANVAS_LOG_TILE_BYTES_MAX	((size_t)1U * 1024U * 1024U)
+#define CANVAS_LOG_PICTURE_BYTES_MAX	((size_t)8U * 1024U * 1024U)
+#define CANVAS_LOG_PICTURE_SIDE_MAX	2048
+#define CANVAS_LOG_BYTES_MIN		((size_t)1U * 1024U * 1024U)
+#define CANVAS_LOG_INSTANCE_BYTES	48U
 
 /*
  * Where a drawing writes its pixels: the pixel (x, y) of the canvas, inside
@@ -38,7 +60,9 @@ struct canvas_output {
  * A mask: how much of each pixel a piece of a shape covers.  It never
  * changes after it is made, and refs is changed atomically: the records of
  * a drawing, the cache of the glyphs and the frames may hold it on their
- * own threads.
+ * own threads.  kept says the cache of the glyphs made it (others are drawn
+ * once), and counted is the count of the record that counted it last (the
+ * page's thread only).
  */
 struct canvas_mask {
 	unsigned refs;
@@ -46,6 +70,8 @@ struct canvas_mask {
 	uint64_t serial;
 	int width;
 	int height;
+	int kept;
+	uint64_t counted;
 	/* width by height alphas, row by row. */
 	unsigned char *alpha;
 };
@@ -73,6 +99,111 @@ struct canvas_quad {
 	int mask_x;
 	int mask_y;
 };
+
+/*
+ * Quads drawn one after the other in one way.  picture (one whose hold is
+ * not NULL) is what they show in place of their colors: the texel at the
+ * pixel less (picture_x, picture_y).
+ */
+struct canvas_run {
+	int kind;
+	size_t first;
+	size_t count;
+	/* Left, top, right, bottom of the pixels the quads touch. */
+	int bounds[4];
+	struct img_bitmap picture;
+	int picture_x;
+	int picture_y;
+};
+
+/*
+ * Runs that no longer change once the batch is closed, with their quads and
+ * masks; first is the number of the first run, and the runs after it are
+ * numbered one by one.  The record and the frames that hold the batch keep
+ * it (refs, changed atomically).  bytes is what the batch itself takes.
+ */
+struct canvas_batch {
+	unsigned refs;
+	uint64_t first;
+	struct wb_vector runs;
+	struct wb_vector quads;
+	struct wb_vector masks;
+	size_t bytes;
+};
+
+/*
+ * What the drawing side answers a record's canvas: refused is set
+ * (atomically) when a frame of it could not be drawn from its runs.  The
+ * record and its frames hold it (refs, changed atomically).
+ */
+struct canvas_answer {
+	unsigned refs;
+	unsigned refused;
+};
+
+/*
+ * What a canvas shows, for a committed frame: it never changes, but for the
+ * pixels made (raster, under lock) when first asked for.  The hold of the
+ * bitmaps that show it (image/image.h) keeps it.
+ */
+struct canvas_frame {
+	int width;
+	int height;
+	int opaque;
+	uint32_t ground;
+	/* The number after the last full clear, and the one after the last run. */
+	uint64_t cleared;
+	uint64_t end;
+	struct canvas_batch **batches;
+	size_t batch_count;
+	struct canvas_answer *answer;
+	struct wb_mutex lock;
+	struct img_bitmap raster;
+};
+
+/*
+ * The record of what was drawn on a canvas since it was last cleared: the
+ * closed batches, the one still open (NULL for none; the page's thread's
+ * alone), the numbers and the color a frame of it starts from, and what the
+ * limits count.  It keeps the bitmap it is of (the surface's) up to date.
+ */
+struct canvas_log {
+	struct img_bitmap *bitmap;
+	int opaque;
+	uint32_t ground;
+	uint64_t cleared;
+	uint64_t end;
+	/* The closed batches (struct canvas_batch pointers), oldest first. */
+	struct wb_vector batches;
+	struct canvas_batch *open;
+	/* Whether the bitmap's frame (drawn) shows everything recorded. */
+	int current;
+	struct canvas_answer *answer;
+	/* The number that marks the kept masks this record counted (canvas_mask's counted). */
+	uint64_t count_mark;
+	size_t bytes;
+	size_t fresh_bytes;
+	size_t glyph_bytes;
+	size_t tile_bytes;
+	size_t picture_bytes;
+	int oversized;
+};
+
+/* The record and its frames (canvas-log.c). */
+int canvas_log_create(struct canvas_log **log, struct img_bitmap *bitmap, int opaque, uint32_t ground, uint64_t after);
+void canvas_log_destroy(struct canvas_log *log);
+void canvas_log_clear(struct canvas_log *log, uint32_t ground);
+int canvas_log_quads(struct canvas_log *log, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
+int canvas_log_picture(struct canvas_log *log, const struct img_bitmap *picture, int x, int y);
+int canvas_log_present(struct canvas_log *log);
+int canvas_present(const struct img_bitmap *bitmap);
+int canvas_log_full(const struct canvas_log *log);
+int canvas_log_refused(const struct canvas_log *log);
+void canvas_log_paint(const struct canvas_log *log, struct canvas_output *out);
+int canvas_frame_pixels(const struct canvas_frame *frame, const struct img_bitmap **bitmap);
+const struct canvas_run *canvas_frame_run(const struct canvas_frame *frame, uint64_t number, const struct canvas_batch **batch);
+void canvas_frame_refuse(const struct canvas_frame *frame);
+int canvas_frame_refused(const struct canvas_frame *frame);
 
 /* The masks and the quads (canvas-mask.c). */
 struct canvas_mask *canvas_mask_create(int width, int height);
