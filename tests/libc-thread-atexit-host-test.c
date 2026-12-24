@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -38,9 +39,10 @@
 /* How many times the end of a thread looks at its keys, as in the library. */
 #define DESTRUCTOR_ITERATIONS	4U
 
-/* The system calls the included functions make, and what they ask of the second. */
+/* The system calls the included functions make, and what they ask of the cancellation. */
 #define KERN_SYS_thread_exit		1
 #define KERN_SYS_thread_cancel		2
+#define KERN_SYS_sigprocmask		3
 #define KERN_THREAD_CANCEL_CLEAR	2U
 
 /* The most holds one case takes. */
@@ -85,7 +87,7 @@ static void test_end(int status) __attribute__((__noreturn__));
 void __libc_run_exit_handlers(void);
 void __libc_run_quick_exit_handlers(void);
 void __pthread_run_thread_objects(void) __attribute__((weak));
-void __pthread_leave_program(void);
+static int leave_program(void);
 
 /* The host's C library has names of its own for these. */
 #define pthread_key_create		zed_key_create
@@ -98,6 +100,7 @@ void __pthread_leave_program(void);
 #define quick_exit			zed_quick_exit
 #define __cxa_thread_atexit_impl	zed_thread_atexit_impl
 #define __cxa_thread_atexit		zed_thread_atexit
+#define sigset_t			uint64_t
 
 int zed_key_create(pthread_key_t *key, void (*destructor)(void *));
 int zed_key_delete(pthread_key_t key);
@@ -144,7 +147,7 @@ static void static_process_fini(void);
 #define _exit(status)				test_end(status)
 #define _Exit(status)				test_end(status)
 #define __libc_heap_thread_exit()		test_heap_thread_exit()
-#define __syscall6(number, a, b, c, d, e, f)	test_syscall(number, a)
+#define __syscall6(number, a, b, c, d, e, f)	((void)(b), (void)(c), test_syscall(number, a))
 #define call(number, a, b, c, d, e, f)		test_cancel(number, b)
 #include SECTION_INC
 #undef malloc
@@ -153,6 +156,7 @@ static void static_process_fini(void);
 #undef _Exit
 #undef pthread_exit
 #undef exit
+#undef sigset_t
 
 /* What the running case has been asked to do, words separated by a space. */
 static char record[512];
@@ -308,6 +312,11 @@ test_syscall(
 	int number,
 	uintptr_t value)
 {
+	/* No case has a signal. */
+	if (number == KERN_SYS_sigprocmask)
+		return 0;
+
+	/* Ends the thread. */
 	check(number == KERN_SYS_thread_exit, "the call that ends a thread");
 	if (own_tcb == &main_tcb) {
 		note("left");
@@ -743,7 +752,7 @@ static void
 serve(
 	void)
 {
-	__pthread_leave_program();
+	check(leave_program() == 0, "another thread is left");
 	sem_post(&library_serves);
 	for (;;)
 		pause();
@@ -755,7 +764,8 @@ serve_after_main(
 	void)
 {
 	wait_main();
-	__pthread_leave_program();
+	if (leave_program())
+		zed_exit(0);
 	note("serves");
 }
 

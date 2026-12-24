@@ -379,9 +379,14 @@ itself, for the program and for every shared object:
 - The end of the program's last thread is an `exit(0)` that this thread calls
   after its own objects and keys are gone, whichever thread it is. The C library
   counts the threads of the program for this; the kernel ends a process whose
-  last thread goes without running anything of it. The library's own threads
-  (the one that joins detached threads and the one behind `SIGEV_THREAD`) take
-  themselves out of the count when they start, so they keep no process alive.
+  last thread goes without running anything of it. The library's thread that
+  joins detached threads takes itself out of the count when it starts, so it
+  keeps no process alive. The one behind `SIGEV_THREAD` stays in it: a program
+  that has asked for such notifications gets them after its own threads have
+  ended, and ends by `exit()` or a signal.
+- A thread blocks every signal before it leaves the count. A handler that ended
+  the thread again would otherwise take it out twice, and `exit(0)` would end
+  the process under a thread that still runs.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:

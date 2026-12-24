@@ -33,6 +33,7 @@
  * ELF C++ ABI's registration functions.
  */
 
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 
@@ -67,9 +68,9 @@
  * What some cases write, and the status of one.  The GNU C library leaves an
  * object made by the destructor of a key, and the main thread's objects when
  * that thread ends before others, and lets a cancellation end the thread inside
- * exit(), so a run on such a host wants less.  Nor does it leave its own
- * thread behind a timer out of the count, or go on when an atexit() function of
- * the last thread starts a thread or ends, so those cases are not run there.
+ * exit(), so a run on such a host wants less.  Nor does it go on
+ * when an atexit() function of the last thread starts a thread or ends, or count
+ * the one thread of a child of _Fork(), so those cases are not run there.
  */
 #if defined(__linux__)
 #define WANTED_ADD_IN_KEY	"kj"
@@ -820,17 +821,17 @@ case_last_cancelled(
 	pthread_exit(NULL);
 }
 
-/* The child of a fork() has one thread, whatever the parent had. */
+/* A child has one thread, whatever the parent had. */
 static int
-case_last_in_child(
-	void)
+last_in_child(
+	pid_t (*make_child)(void))
 {
 	pid_t child;
 	int status;
 
 	/* The parent has another thread, which the child does not have. */
 	(void)start(thread_waits);
-	child = fork();
+	child = make_child();
 	if (child < 0)
 		return 9;
 	if (child == 0) {
@@ -840,6 +841,18 @@ case_last_in_child(
 	}
 	(void)waitpid(child, &status, 0);
 	_exit(WIFEXITED(status) ? WEXITSTATUS(status) : 9);
+}
+
+/* The child of fork(). */
+static int
+case_last_in_child(
+	void)
+{
+	int status;
+
+	status = last_in_child(fork);
+
+	return status;
 }
 
 /* A detached thread is the last one like any other. */
@@ -883,7 +896,43 @@ case_last_race(
 	pthread_exit(NULL);
 }
 
-#if !defined(__linux__)
+/* The function a timer calls, long after the main thread has ended. */
+static void
+timer_function(
+	union sigval value)
+{
+	(void)value;
+	put("t");
+	exit(0);
+}
+
+/* A timer still calls its function when the threads of the program have ended. */
+static int
+case_last_timer(
+	void)
+{
+	struct sigevent event;
+	struct itimerspec length;
+	timer_t timer;
+	int error;
+
+	prepare_exit(at_exit);
+	memset(&event, 0, sizeof(event));
+	event.sigev_notify = SIGEV_THREAD;
+	event.sigev_notify_function = timer_function;
+	error = timer_create(CLOCK_MONOTONIC, &event, &timer);
+	if (error != 0)
+		put("[no timer]");
+
+	/* The time is up after the main thread has gone. */
+	memset(&length, 0, sizeof(length));
+	length.it_value.tv_nsec = 200000000L;
+	error = timer_settime(timer, 0, &length, NULL);
+	if (error != 0)
+		put("[not started]");
+	pthread_exit(NULL);
+}
+
 /* A thread that tells it has run. */
 static void *
 thread_writes(
@@ -891,6 +940,70 @@ thread_writes(
 {
 	put("3");
 	return argument;
+}
+
+/* Has the system refuse a number of threads for want of memory. */
+static void
+refuse_threads(
+	void)
+{
+	struct rlimit before;
+	struct rlimit small;
+	pthread_t thread;
+	int error;
+	int i;
+
+	/* The process has more memory than this already. */
+	(void)getrlimit(RLIMIT_AS, &before);
+	small = before;
+	small.rlim_cur = 1024U * 1024U;
+	error = setrlimit(RLIMIT_AS, &small);
+	if (error != 0)
+		put("[no limit]");
+	for (i = 0; i < 20; i++) {
+		error = pthread_create(&thread, NULL, thread_writes, NULL);
+		if (error != EAGAIN)
+			put("[not refused]");
+	}
+	(void)setrlimit(RLIMIT_AS, &before);
+	put("r");
+}
+
+/* Refused threads neither end the process under its main thread nor keep it from ending. */
+static int
+case_last_refused(
+	void)
+{
+	prepare_exit(at_exit);
+	add(destroy, "1");
+	refuse_threads();
+	run(thread_writes);
+	put("m");
+	pthread_exit(NULL);
+}
+
+/* Nor do they when another thread is the last one. */
+static int
+case_last_refused_thread(
+	void)
+{
+	prepare_exit(at_exit);
+	(void)start(thread_last);
+	refuse_threads();
+	pthread_exit(NULL);
+}
+
+#if !defined(__linux__)
+/* The child of _Fork(). */
+static int
+case_last_in_bare_child(
+	void)
+{
+	int status;
+
+	status = last_in_child(_Fork);
+
+	return status;
 }
 
 /* An atexit() function that runs a thread to its end. */
@@ -931,34 +1044,6 @@ case_last_leaves(
 	pthread_exit(NULL);
 }
 
-/* A function a timer would call. */
-static void
-timer_function(
-	union sigval value)
-{
-	(void)value;
-	put("[timer]");
-}
-
-/* A timer that calls a function has a thread of the C library, which is not the program's. */
-static int
-case_last_timer(
-	void)
-{
-	struct sigevent event;
-	timer_t timer;
-	int error;
-
-	prepare_exit(at_exit);
-	add(destroy, "1");
-	memset(&event, 0, sizeof(event));
-	event.sigev_notify = SIGEV_THREAD;
-	event.sigev_notify_function = timer_function;
-	error = timer_create(CLOCK_MONOTONIC, &event, &timer);
-	if (error != 0)
-		put("[no timer]");
-	pthread_exit(NULL);
-}
 #endif
 
 /* The cases, those of "last" marked by the last member. */
@@ -986,11 +1071,14 @@ static const struct exit_case cases[] = {
 	{ "last-detached", case_last_detached, WANTED_LAST_THREAD, 0, 1, 1 },
 	{ "last-cancelled", case_last_cancelled, "3afo", 0, 1, 1 },
 	{ "last-in-child", case_last_in_child, "1afo", 0, 1, 1 },
+	{ "last-refused", case_last_refused, "r3jm1afo", 0, 1, 1 },
+	{ "last-refused-thread", case_last_refused_thread, "r3afo", 0, 1, 1 },
+	{ "last-timer", case_last_timer, "tafo", 0, 1, 1 },
 	{ "last-race", case_last_race, "a", 0, RACE_ROUNDS, 1 },
 #if !defined(__linux__)
+	{ "last-in-bare-child", case_last_in_bare_child, "1afo", 0, 1, 1 },
 	{ "last-starts", case_last_starts, "13jafo", 0, 1, 1 },
 	{ "last-leaves", case_last_leaves, "eafo", 0, 1, 1 },
-	{ "last-timer", case_last_timer, "1afo", 0, 1, 1 },
 #endif
 };
 

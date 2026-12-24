@@ -13,18 +13,28 @@ Standard C Library (libc)
 .B mq_notify
 registers the calling process to be notified when a message arrives at the queue
 .IR mqdes .
-The notification is a signal sent with
-.BR sigqueue (2)
-to the registered process; the
+The
 .I sigev_notify
 member of
 .I notification
-must be
+says how:
+.TP
 .B SIGEV_SIGNAL
-(with a signal number from 1 to
-.BR SIGRTMAX )
-or
-.BR SIGEV_NONE .
+A signal, whose number is from 1 to
+.BR SIGRTMAX ,
+is sent with
+.BR sigqueue (2)
+to the registered process.
+.TP
+.B SIGEV_THREAD
+The library calls
+.I sigev_notify_function
+with
+.I sigev_value
+in a new detached thread.
+.TP
+.B SIGEV_NONE
+The process is registered and nothing is sent.
 .PP
 If
 .I notification
@@ -33,8 +43,8 @@ is NULL, the registration of the calling process is removed.
 A queue has at most one registration.
 It is used once: when a message is added to an empty queue by
 .BR mq_send (3),
-the signal is sent and the registration is removed.
-If the queue is not empty when the registration is made, the signal is sent at once and no registration is left.
+the notification is sent and the registration is removed.
+If the queue is not empty when the registration is made, the notification is sent at once and no registration is left.
 .SH RETURN VALUE
 The function returns 0 on success and \-1 on failure, in which case
 .I errno
@@ -45,20 +55,20 @@ is set.
 .I mqdes
 is not a valid descriptor.
 .TP
-.B ENOTSUP
-.I sigev_notify
-is neither
-.B SIGEV_SIGNAL
-nor
-.BR SIGEV_NONE ;
-in particular
+.B EAGAIN
+Every record the library keeps for a
 .B SIGEV_THREAD
-is not supported.
+registration is in use.
 .TP
 .B EINVAL
+.I sigev_notify
+is none of the values above;
 .B SIGEV_SIGNAL
 was requested with a signal number below 1 or above
-.BR SIGRTMAX .
+.BR SIGRTMAX ;
+or
+.B SIGEV_THREAD
+was requested without a function.
 .TP
 .B EBUSY
 Another process that still exists is already registered.
@@ -69,6 +79,12 @@ may also be returned.
 .SH STANDARDS
 POSIX.1-2008 (Message Passing option).
 .SH NOTES
+The first
+.B SIGEV_THREAD
+registration starts a worker thread in the library, which stays for the life of the process
+and keeps it alive when its own threads have all ended (see
+.BR timer_create (2)).
+.PP
 Registering while the queue is not empty sends the notification immediately.
 A thread blocked in
 .BR mq_receive (3)

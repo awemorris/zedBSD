@@ -157,7 +157,7 @@ static void ensure_main(void);
 static void registry_add(struct pthread_tcb *tcb);
 static void run_destructors(struct pthread_tcb *tcb);
 void __pthread_run_thread_objects(void);
-void __pthread_leave_program(void);
+static int leave_program(void);
 static void detached_enqueue(struct pthread_tcb *tcb);
 static struct pthread_tcb *registry_find(pthread_t tid);
 static struct pthread_tcb *registry_remove(pthread_t tid);
@@ -692,7 +692,8 @@ pthread_create(
 		/* Handles the owns stack condition. */
 		if (owns_stack)
 			(void)munmap(stack, mapping_size);
-		__pthread_leave_program();
+		if (leave_program())
+			exit(0);
 
 		/* Returns the computed result. */
 		return error;
@@ -722,6 +723,8 @@ pthread_exit(
 {
 	struct __pthread_cleanup *cleanup;
 	struct pthread_tcb *tcb;
+	sigset_t blocked;
+	sigset_t saved;
 
 	/* Continue while the operation condition remains true. */
 	tcb = self_tcb();
@@ -732,8 +735,19 @@ pthread_exit(
 	}
 	run_destructors(tcb);
 
-	/* The program's last thread ends the process here, as exit(0) does. */
-	__pthread_leave_program();
+	/*
+	 * Blocks every signal until the thread is gone.  A handler that called
+	 * pthread_exit() after the thread has left the count would leave it again
+	 * in the place of a thread that still runs.
+	 */
+	blocked = ~(sigset_t)0;
+	(void)__syscall6(KERN_SYS_sigprocmask, SIG_BLOCK, (uintptr_t)&blocked, (uintptr_t)&saved, 0, 0, 0);
+
+	/* The program's last thread ends the process instead, with its own signals again. */
+	if (leave_program()) {
+		(void)__syscall6(KERN_SYS_sigprocmask, SIG_SETMASK, (uintptr_t)&saved, 0, 0, 0, 0);
+		exit(0);
+	}
 
 	/* Gives the thread's cached small heap blocks back before it goes. */
 	__libc_heap_thread_exit();
@@ -753,13 +767,13 @@ pthread_exit(
  * Takes a thread out of the program's threads: the calling one as it ends or
  * begins to serve the library, or one that could not be created.
  *
- * Returns while the program has another thread, and ends the process with
- * exit(0) otherwise.  The last thread stays counted meanwhile: a thread that an
- * atexit() function starts is then not the last, and an atexit() function that
- * calls pthread_exit() comes back here and goes on with what is left.
+ * Reports 0 while the program has another thread.  Reports 1 for the last one,
+ * whose caller ends the process with exit(0).  That one stays counted: a thread
+ * that an atexit() function starts is then not the last, and an atexit()
+ * function that calls pthread_exit() goes on with what exit() has left.
  */
-void
-__pthread_leave_program(
+static int
+leave_program(
 	void)
 {
 	uint32_t count;
@@ -769,10 +783,13 @@ __pthread_leave_program(
 	count = __atomic_load_n(&__libc_program_threads, __ATOMIC_ACQUIRE);
 	do {
 		if (count == 1U)
-			exit(0);
+			return 1;
 		taken = __atomic_compare_exchange_n(&__libc_program_threads, &count, count - 1U, 0,
 						    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 	} while (!taken);
+
+	/* Another thread of the program is left. */
+	return 0;
 }
 
 /*
@@ -4224,7 +4241,8 @@ detached_reaper(
 	(void)argument;
 
 	/* The reaper does not keep a process alive whose program has ended. */
-	__pthread_leave_program();
+	if (leave_program())
+		exit(0);
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {

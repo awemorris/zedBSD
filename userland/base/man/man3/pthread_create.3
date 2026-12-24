@@ -69,9 +69,17 @@ the functions registered with
 .BR atexit (3)
 run, on the stack of that thread, and the output streams are flushed.
 The value of the thread is not the status of the process.
-A thread that the library runs for its own use, as it does for detached threads and for
+The thread with which the library joins detached threads does not keep the process alive.
+The one that serves
 .B SIGEV_THREAD
-notifications, does not keep the process alive.
+notifications does, so that they still arrive:
+once the program has asked for such a notification with
+.BR timer_create (2)
+or
+.BR mq_notify (3),
+the process ends by
+.BR exit (3)
+or a signal, and not when the last of the program's threads terminates.
 .PP
 .B pthread_join
 waits until the thread

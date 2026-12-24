@@ -133,7 +133,13 @@ above
 .BR SIGRTMAX ,
 and starts, when the first such timer is created, a worker thread that
 blocks all signals.
-The worker stays for the life of the process.
+The worker stays for the life of the process, also after the timer is deleted,
+and counts as one of its threads:
+a process whose own threads have all ended with
+.BR pthread_exit (3)
+goes on and is still notified, until something calls
+.BR exit (3)
+or a signal ends it.
 .PP
 .B timer_delete
 of a

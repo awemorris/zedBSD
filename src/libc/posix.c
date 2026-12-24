@@ -100,8 +100,8 @@ static unsigned secure_execution;
 
 /*
  * How many threads of the program have not ended, the main thread included and
- * the library's own ones not (pthread.c).  The last one stays counted while it
- * runs exit(), so the count never falls below one.
+ * the one that joins detached threads not (pthread.c).  The last one stays
+ * counted while it runs exit(), so the count never falls below one.
  */
 volatile uint32_t __libc_program_threads __attribute__((visibility("hidden"))) = 1U;
 extern void __pthread_cancel_point(void) __attribute__((weak));
