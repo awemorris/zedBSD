@@ -22,8 +22,35 @@
 #define BOOL_WINDOW_BITS	64U
 #define BOOL_SPLIT_SHIFT	56U
 
+/*
+ * For each range, how many doublings bring it to 128 or more: the number of
+ * zero bits above the highest set bit of an 8-bit value.  Read on every
+ * bool, so it is a table rather than a search.  Entry 0 is never read (a
+ * range is at least 1).
+ *
+ * Procedure referenced: RFC 6386 (November 2011) section 7 (the range is
+ * doubled until it is 128 or more).
+ */
+static const uint8_t bool_doublings[256] = {
+	0, 7, 6, 6, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 4, 4,
+	3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+	2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+	2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+};
+
 static void bool_refill(struct webpc_bool *decoder);
-static unsigned bool_normalise_count(uint32_t range);
 static void bool_update_ended(struct webpc_bool *decoder);
 
 /*
@@ -118,7 +145,7 @@ webpc_bool_read(
 	}
 
 	/* Brings the range back to 128..255, taking as many bits of the stream as it doubles. */
-	count = bool_normalise_count(range);
+	count = bool_doublings[range & 255U];
 	decoder->range = range << count;
 	decoder->window <<= count;
 	decoder->held -= count;
@@ -263,35 +290,4 @@ bool_refill(
 	/* Past the last byte the stream reads as zeros. */
 	if (decoder->next >= decoder->size)
 		decoder->held = BOOL_WINDOW_BITS;
-}
-
-/*
- * Gives how many doublings bring range (1..255) to 128 or more: the number
- * of zero bits above its highest set bit, found by halving the search.
- */
-static unsigned
-bool_normalise_count(
-	uint32_t range)
-{
-	unsigned count;
-
-	/* Four places at once, then two, then one. */
-	count = 0U;
-	if (range < 0x10U) {
-		range <<= 4;
-		count = 4U;
-	}
-
-	/* The highest bit is now 4 or more. */
-	if (range < 0x40U) {
-		range <<= 2;
-		count += 2U;
-	}
-
-	/* The highest bit is now 6 or 7. */
-	if (range < 0x80U)
-		count += 1U;
-
-	/* The doublings needed. */
-	return count;
 }
