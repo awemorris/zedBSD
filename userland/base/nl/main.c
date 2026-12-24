@@ -29,6 +29,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <locale.h>
 #include <regex.h>
 #include <stdio.h>
@@ -61,12 +62,14 @@ struct nl_type {
 /*
  * What one run of nl does, and where it is.
  *
- * One instance lives for the run.  number is the next line number; blanks
- * counts the empty lines in a row, for -l.
+ * One instance lives for the run.  delimiter holds the two characters that
+ * start a section, which take delimiter_length bytes.  number is the next line
+ * number; blanks counts the empty lines in a row, for -l.
  */
 struct nl_state {
 	struct nl_type types[NL_SECTIONS];
-	char delimiter[3];
+	char delimiter[2 * MB_LEN_MAX + 1];
+	size_t delimiter_length;
 	long increment;
 	long blank_group;
 	const char *format;
@@ -81,6 +84,7 @@ struct nl_state {
 
 static int read_options(int argc, char **argv, struct nl_state *state);
 static int read_type(const char *text, struct nl_type *type);
+static int read_delimiter(const char *text, struct nl_state *state);
 static int read_number(const char *text, long *value, int positive);
 static int number_stream(FILE *input, struct nl_state *state);
 static int delimiter_section(const struct nl_state *state, const char *line, size_t length);
@@ -158,7 +162,6 @@ read_options(
 	int option;
 	int status;
 	long width;
-	size_t length;
 	int ln;
 	int rn;
 	int rz;
@@ -169,6 +172,7 @@ read_options(
 	state->types[NL_BODY].kind = NL_TYPE_TEXT;
 	state->types[NL_FOOTER].kind = NL_TYPE_NONE;
 	strcpy(state->delimiter, "\\:");
+	state->delimiter_length = 2;
 	state->increment = 1;
 	state->blank_group = 1;
 	state->format = "rn";
@@ -195,17 +199,7 @@ read_options(
 			status = read_type(optarg, &state->types[NL_FOOTER]);
 			break;
 		case 'd':
-			/* One or two characters; one alone keeps : as the second. */
-			length = strlen(optarg);
-			if (length == 0 || length > 2) {
-				status = -1;
-				break;
-			}
-
-			/* Takes the characters given. */
-			state->delimiter[0] = optarg[0];
-			if (length == 2)
-				state->delimiter[1] = optarg[1];
+			status = read_delimiter(optarg, state);
 			break;
 		case 'i':
 			status = read_number(optarg, &state->increment, 0);
@@ -290,6 +284,39 @@ read_type(
 
 	/* Anything else is not a type. */
 	return -1;
+}
+
+/* Takes the delimiter: two characters of the locale, or one, which keeps : as the second. */
+static int
+read_delimiter(
+	const char *text,
+	struct nl_state *state)
+{
+	size_t length;
+	int count;
+	int size;
+
+	/* Measures one or two characters; a byte that begins none counts as one. */
+	length = 0;
+	for (count = 0; count < 2 && text[length] != '\0'; count++) {
+		size = mblen(text + length, MB_CUR_MAX);
+		if (size < 1)
+			size = 1;
+		length += (size_t)size;
+	}
+
+	/* Refuses an empty text and one with a third character. */
+	if (length == 0 || text[length] != '\0')
+		return -1;
+
+	/* Takes the characters given. */
+	strcpy(state->delimiter, text);
+	if (count == 1)
+		strcat(state->delimiter, ":");
+	state->delimiter_length = strlen(state->delimiter);
+
+	/* Succeeded: the delimiter. */
+	return 0;
 }
 
 /* Parses a decimal number, which must be positive when asked. */
@@ -392,15 +419,19 @@ delimiter_section(
 {
 	size_t count;
 	size_t index;
+	int compare;
 
 	/* The line must be whole delimiters, one to three of them. */
-	if (length == 0 || length % 2 != 0 || length > 6)
+	if (length == 0 || length % state->delimiter_length != 0)
 		return -1;
-	count = length / 2;
-	for (index = 0; index < length; index += 2) {
-		if (line[index] != state->delimiter[0])
-			return -1;
-		if (line[index + 1] != state->delimiter[1])
+	count = length / state->delimiter_length;
+	if (count > 3)
+		return -1;
+
+	/* Compares each of them. */
+	for (index = 0; index < length; index += state->delimiter_length) {
+		compare = memcmp(line + index, state->delimiter, state->delimiter_length);
+		if (compare != 0)
 			return -1;
 	}
 
