@@ -611,7 +611,8 @@ flex_table_definite_free(
  * Tells whether laying an item out at the height it was measured at (its container's main axis, the item's
  * height and minimum and maximum given as lengths and the container's main size not definite) comes out as the
  * measurement did.  That holds for an item that is a block, a row of one line, or a column of flex items that
- * already fill its height (no space to share), and has nothing below it that reads a height; it is found out once.
+ * already fill its height (no space to share), and has nothing below it that reads a height (a row further needs
+ * its line to have been as thick as the item's height, flex_memo_row_neutral); it is found out once.
  */
 static int
 flex_memo_neutral(
@@ -628,7 +629,7 @@ flex_memo_neutral(
 		return entry->neutral == 1;
 	entry->neutral = 2;
 
-	/* The item's own layout reads its height only for what a ratio and a containment make of it. */
+	/* The item's own layout reads its height for what a ratio and columns make of it. */
 	if (item->style->aspect_ratio > 0.0f || item->style->column_count != 0 || layout_multicol_wanted(item))
 		return 0;
 	for (child = item->first_child; child != NULL; child = child->next) {
@@ -683,7 +684,9 @@ flex_memo_neutral(
  * Tells whether a row item of one line comes out the same at the height it was measured at (see
  * flex_memo_neutral, which has found nothing below it reading a height): its line is as thick as that height
  * in both, so its items stretch alike.  A percentage limit of its own height, a percentage gap, a ratio of a
- * child, or a picture child not sized in pixels both ways (which the definite height would resize) refuses it.
+ * child, or a picture child not sized in pixels both ways (which the definite height would resize) refuses it,
+ * and so do size containment, which gives the item its height after its content is laid out in a line of the
+ * content's, and a fieldset's legend, which adds to it.
  */
 static int
 flex_memo_row_neutral(
@@ -695,6 +698,8 @@ flex_memo_row_neutral(
 	if (item->style->flex_direction != CSS_FLEX_ROW && item->style->flex_direction != CSS_FLEX_ROW_REVERSE)
 		return 0;
 	if (item->style->flex_wrap != CSS_FLEX_NOWRAP)
+		return 0;
+	if ((layout_containment(item) & 1U) != 0U || layout_rendered_legend(item) != NULL)
 		return 0;
 	if (!flex_memo_length_free(&item->style->min_height) || !flex_memo_length_free(&item->style->max_height))
 		return 0;
@@ -859,15 +864,26 @@ flex_pack_box(
 		copy.reuse_sealed = 0;
 		copy.reuse_escape = 0;
 		copy.reuse_oof = 0;
-		copy.reuse_skipped = 0;
 	}
+
+	/*
+	 * Whether a box's content was kept from the previous tree, and the tree that laid it out last, are how the layout
+	 * came by it, not what it made (the content itself is compared).
+	 */
+	copy.reuse_skipped = 0;
+	copy.replayed = 0;
+	copy.born = 0;
 
 	/* What its tries beside floats found is not of the layout it ended with; and the floats kept for another tree are those of the boxes below. */
 	copy.tall = NULL;
 	copy.kept_floats = NULL;
 
-	/* A run of text is placed by the fragments of its lines; the origin its own box keeps is moved along with what holds it and is read by nothing. */
-	if (box->kind == LAYOUT_TEXT) {
+	/*
+	 * A run of text and a forced break are placed by the fragments and the ends of the lines; the origin their own box
+	 * keeps is moved along with what holds it (a button's centring adds to a break's at each layout) and is read by
+	 * nothing.
+	 */
+	if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_LINE_BREAK) {
 		copy.x = 0;
 		copy.y = 0;
 	}
@@ -1110,6 +1126,7 @@ flex_item_layout(
 	int narrow;
 	int lead;
 	int kept;
+	int unseen;
 	int error;
 
 	/* The call is the lead one of a row item only for the item itself, not for the items below it. */
@@ -1238,11 +1255,18 @@ flex_item_layout(
 	if (error == 0 && tidy)
 		flex_item_tidy(child);
 
-	/* What was left out, laid out all the same, is what it was. */
+	/*
+	 * What was left out, laid out all the same, is what it was.  Not compared: the layout at the measured height of
+	 * a column's item of padding in percentages while a width is measured, which counts that padding of the
+	 * measurement's room into its height and reads it as nothing when laid out, so that the two differ in a height
+	 * no picture shows (a measurement reads only widths of it).
+	 */
 	if (same) {
 		memset(&after, 0, sizeof(after));
 		flex_pack_box(&after, child, child, 0, 0);
-		if (error == 0 && !before.failed && !after.failed &&
+		unseen = measured && tree->measuring != 0 && child->style->box_sizing == CSS_BOX_SIZING_BORDER &&
+		    (css_length_relative(&child->style->padding[CSS_TOP]) || css_length_relative(&child->style->padding[CSS_BOTTOM]));
+		if (error == 0 && !unseen && !before.failed && !after.failed &&
 		    (before.size != after.size || memcmp(before.data, after.data, before.size) != 0))
 			flex_pack_differ(&before, &after, measured);
 		flex_pack_free(&before);
