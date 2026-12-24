@@ -53,6 +53,8 @@ static void define_statement(struct lk_ctx *ctx, struct lk_statement *statement,
 static int is_referenced_by_script(const struct lk_script *script, const char *name);
 static int collect_inputs(struct lk_ctx *ctx, struct zc_vec *inputs);
 static int check_input(struct lk_ctx *ctx, const struct lk_input_section *input);
+static int check_kept(struct lk_ctx *ctx, const struct zc_vec *inputs);
+static void drop_discarded_members(struct lk_ctx *ctx);
 static int check_note(struct lk_ctx *ctx, const struct lk_input_section *input);
 static void match_inputs(struct lk_ctx *ctx, const struct zc_vec *inputs, unsigned char *taken);
 static void match_statement(struct lk_ctx *ctx, struct lk_statement *statement, int discard, const struct zc_vec *inputs, unsigned char *taken);
@@ -133,18 +135,35 @@ lk_script_assign_sections(
 	size_t index;
 	size_t position;
 	int status;
+	int failed;
 
 	/* The input sections the layout takes, in their order. */
+	failed = 0;
 	zc_vec_init(&inputs, sizeof(struct lk_input_section *));
 	status = collect_inputs(ctx, &inputs);
-	if (status != 0) {
-		zc_vec_free(&inputs);
-		return -1;
-	}
+	if (status != 0)
+		failed = 1;
 
 	/* Each goes to the first description that takes it. */
 	taken = zc_arena_alloc(&ctx->arena, inputs.count + 1, 1);
 	match_inputs(ctx, &inputs, taken);
+
+	/* What nothing reaches leaves the descriptions before the orphans are gathered; only now are the KEEP descriptions and /DISCARD/ known. */
+	if (ctx->options->gc_sections != 0) {
+		status = lk_gc_sections(ctx);
+		if (status != 0)
+			failed = 1;
+		drop_discarded_members(ctx);
+	}
+
+	/* What stays has to be something the layout can place. */
+	status = check_kept(ctx, &inputs);
+	if (status != 0)
+		failed = 1;
+	if (failed != 0) {
+		zc_vec_free(&inputs);
+		return -1;
+	}
 
 	/* The rest are orphans, gathered by name. */
 	zc_vec_init(&orphans, sizeof(struct lk_statement *));
@@ -152,6 +171,8 @@ lk_script_assign_sections(
 		if (taken[index] != 0)
 			continue;
 		input = *(struct lk_input_section **)zc_vec_at(&inputs, index);
+		if (input->discarded != 0)
+			continue;
 		append_orphan(ctx, input, &orphans);
 	}
 
@@ -308,7 +329,7 @@ is_referenced_by_script(
 	return 0;
 }
 
-/* Lists the input sections the layout takes: the objects' in link order, then the COMMON block and the global offset table.  0, or -1 after diagnostics. */
+/* Lists the input sections the layout takes: the objects' in link order, then the COMMON block and the global offset table.  0, or -1 after diagnostics (the list is made all the same). */
 static int
 collect_inputs(
 	struct lk_ctx *ctx,
@@ -320,6 +341,7 @@ collect_inputs(
 	struct lk_input_section **slot;
 	size_t file_index;
 	uint32_t index;
+	int taken;
 	int status;
 	int failed;
 
@@ -337,24 +359,13 @@ collect_inputs(
 				continue;
 
 			/* Leaves out what no layout takes. */
-			status = lk_input_is_placed(ctx, input);
-			if (status < 0) {
-				failed = 1;
-				continue;
-			}
-			if (status == 0) {
+			taken = lk_input_is_taken(input);
+			if (taken == 0) {
 				status = check_note(ctx, input);
 				if (status != 0)
 					failed = 1;
 				input->discarded = 1;
 				input->output = NULL;
-				continue;
-			}
-
-			/* Refuses what a script cannot place. */
-			status = check_input(ctx, input);
-			if (status != 0) {
-				failed = 1;
 				continue;
 			}
 
@@ -371,10 +382,6 @@ collect_inputs(
 		input->discarded = 1;
 		input->output = NULL;
 	} else {
-		status = check_input(ctx, input);
-		if (status != 0)
-			failed = 1;
-
 		/* It comes after every section of the objects. */
 		slot = zc_vec_push(inputs);
 		*slot = input;
@@ -384,12 +391,83 @@ collect_inputs(
 	slot = zc_vec_push(inputs);
 	*slot = ctx->script_got;
 
-	/* Reports that some section was refused. */
+	/* Reports that some note was refused. */
 	if (failed != 0)
 		return -1;
 
 	/* Succeeded: the sections are listed. */
 	return 0;
+}
+
+/* Refuses each listed section still in the output that the linker does not take or a script cannot place: 0, or -1 after diagnostics. */
+static int
+check_kept(
+	struct lk_ctx *ctx,
+	const struct zc_vec *inputs)
+{
+	const struct lk_input_section *input;
+	size_t index;
+	int status;
+	int failed;
+
+	/* In the order of the inputs, which is the order of the diagnostics. */
+	failed = 0;
+	for (index = 0; index < inputs->count; index++) {
+		input = *(struct lk_input_section **)zc_vec_at(inputs, index);
+		if (input->discarded != 0)
+			continue;
+		status = lk_input_check(ctx, input);
+		if (status == 0)
+			status = check_input(ctx, input);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Reports that some section was refused. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the layout can place every section. */
+	return 0;
+}
+
+/* Takes the sections --gc-sections discarded out of every input description, keeping the order of the others. */
+static void
+drop_discarded_members(
+	struct lk_ctx *ctx)
+{
+	struct lk_statement *statement;
+	struct lk_statement *inner;
+	struct lk_input_section **slot;
+	struct lk_input_section *input;
+	size_t index;
+	size_t other;
+	size_t member;
+	size_t kept;
+
+	/* Only the output section descriptions hold input descriptions. */
+	for (index = 0; index < ctx->script->statements.count; index++) {
+		statement = *(struct lk_statement **)zc_vec_at(&ctx->script->statements, index);
+		if (statement->kind != LK_STATEMENT_OUTPUT)
+			continue;
+		for (other = 0; other < statement->output->statements.count; other++) {
+			inner = *(struct lk_statement **)zc_vec_at(&statement->output->statements, other);
+			if (inner->kind != LK_STATEMENT_INPUT)
+				continue;
+
+			/* One pass moves the members that stay down over the others. */
+			kept = 0;
+			for (member = 0; member < inner->members.count; member++) {
+				input = *(struct lk_input_section **)zc_vec_at(&inner->members, member);
+				if (input->discarded != 0)
+					continue;
+				slot = zc_vec_at(&inner->members, kept);
+				*slot = input;
+				kept++;
+			}
+			zc_vec_truncate(&inner->members, kept);
+		}
+	}
 }
 
 /* A note section is not kept, so a description other than /DISCARD/ that takes one is refused: 0, or -1 after a diagnostic. */

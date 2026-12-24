@@ -462,6 +462,9 @@ assignments are made.
 The
 .B ASSERT
 commands are checked after the layout has settled, in the order of the script.
+.B KEEP
+matters only with
+.BR \-\-gc\-sections .
 .SS "Relocatable output"
 With
 .B \-r
@@ -849,6 +852,7 @@ The words
 .BR \-\-no\-fatal\-warnings ,
 .BR \-\-gc\-sections ,
 .BR \-\-no\-gc\-sections ,
+.BR \-\-print\-gc\-sections ,
 .BR \-\-build\-id=none ,
 .BR \-\-allow\-shlib\-undefined ,
 the switches listed with
@@ -1129,16 +1133,62 @@ System V one.
 .B \-\-gc\-sections
 .TQ
 .B \-\-no\-gc\-sections
-.TQ
+With
+.BR \-\-gc\-sections ,
+leave out of the output every input section that nothing reaches; the last of
+the two words decides.
+Without them every section is kept.
+The sections that stay are reached from the entry symbol (in a shared object
+only when
+.B \-e
+names it), the names of
+.BR \-u ,
+the names that the expressions of a linker script use, the input sections
+inside
+.B KEEP
+of a linker script, the tables
+.BR .preinit_array ,
+.B .init_array
+and
+.BR .fini_array ,
+the sections
+.BR .init ,
+.BR .fini ,
+.B .ctors
+and
+.BR .dtors ,
+the sections marked
+.BR SHF_GNU_RETAIN ,
+the common symbols and the global offset table, and the definitions the output
+exports (see
+.BR "Dynamic outputs" ).
+From a section that stays, its relocations reach the sections of their
+symbols; a reference to
+.BI __start_ name
+or
+.BI __stop_ name
+reaches every section
+.IR name ;
+and one member of a section group brings the others.
+Debugging information, notes and unwind tables reach nothing.
+A section that is left out is not checked, and a name that only such sections
+use needs no definition.
+A relocatable output
+.RB ( \-r )
+keeps every section.
+.TP
+.B \-\-print\-gc\-sections
+Write to the standard error a line
+.BI "removing unused section " file :( section )
+for each section that
+.B \-\-gc\-sections
+leaves out.
+.TP
 .B \-\-build\-id=none
 .TQ
 .B \-\-allow\-shlib\-undefined
-Accepted and ignored: sections that nothing refers to are kept, no build
-identifier is made, and the shared objects among the inputs may leave names to
-the loader.
-A reference from a section that another linker would leave out with
-.B \-\-gc\-sections
-therefore needs a definition too, and a missing one is an error.
+Accepted and ignored: no build identifier is made, and the shared objects
+among the inputs may leave names to the loader.
 .TP
 .B \-\-enable\-new\-dtags
 .TQ
@@ -1510,11 +1560,9 @@ A relocatable output keeps the attributes section
 .BR .gnu.attributes )
 of the first input only; it does not merge the attributes of the inputs.
 .IP \(bu 2
-Sections that are not used are not removed.
-.B \-\-gc\-sections
-and
+Identical sections are not merged:
 .B \-\-icf=
-do not change the output.
+does not change the output.
 .IP \(bu 2
 The unwind tables of the inputs are dropped, and so are notes.
 .IP \(bu 2

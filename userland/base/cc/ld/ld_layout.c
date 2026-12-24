@@ -100,6 +100,13 @@ lk_assign_sections(
 		return status;
 	}
 
+	/* What nothing reaches goes first, so that no check or output section below sees it. */
+	if (ctx->options->gc_sections != 0) {
+		status = lk_gc_sections(ctx);
+		if (status != 0)
+			return -1;
+	}
+
 	/* Looks at every section of every object in link order, which fixes the order of the members of each output section. */
 	failed = 0;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
@@ -384,14 +391,48 @@ lk_symbol_address(
 }
 
 /*
- * Tells whether an input section takes part in the output: 1, or 0 when it
- * is left out, or -1 after a diagnostic for a section the linker does not
- * take.
+ * Tells whether an input section is one a layout takes: 1, or 0 for one that
+ * is left out without a word.
  */
 int
-lk_input_is_placed(
+lk_input_is_taken(
+	const struct lk_input_section *input)
+{
+	const struct zc_obj_section *section;
+	int unwind;
+
+	/* A section that is not in memory at run time (comments, debugging information, tables of the object file) is left out. */
+	section = input->section;
+	if ((section->flags & ZC_SHF_ALLOC) == 0)
+		return 0;
+
+	/* A section the producer marks as excluded from the link is left out. */
+	if ((section->flags & LK_SHF_EXCLUDE) != 0)
+		return 0;
+
+	/* Notes, and the unwind tables, which the tools do not make use of, are left out. */
+	if (section->type == ZC_SHT_NOTE)
+		return 0;
+	if (section->type == ZC_SHT_X86_64_UNWIND)
+		return 0;
+	if (section->type == ZC_SHT_PROGBITS) {
+		unwind = strcmp(section->name, ".eh_frame");
+		if (unwind == 0)
+			return 0;
+	}
+
+	/* Succeeded: the layout takes the section. */
+	return 1;
+}
+
+/*
+ * Refuses a section the linker does not take, among those a layout takes: 0,
+ * or -1 after a diagnostic.
+ */
+int
+lk_input_check(
 	struct lk_ctx *ctx,
-	struct lk_input_section *input)
+	const struct lk_input_section *input)
 {
 	const struct zc_obj_section *section;
 	const char *section_name;
@@ -403,22 +444,6 @@ lk_input_is_placed(
 	section_name = section->name;
 	input_flags = section->flags;
 	input_type = section->type;
-
-	/* A section that is not in memory at run time (comments, debugging information, tables of the object file) is left out. */
-	if ((input_flags & ZC_SHF_ALLOC) == 0)
-		return 0;
-
-	/* A section the producer marks as excluded from the link is left out. */
-	if ((input_flags & LK_SHF_EXCLUDE) != 0)
-		return 0;
-
-	/* Notes, and the unwind tables, which the tools do not make use of, are left out. */
-	if (input_type == ZC_SHT_NOTE)
-		return 0;
-	if (input_type == ZC_SHT_X86_64_UNWIND)
-		return 0;
-	if (input_type == ZC_SHT_PROGBITS && strcmp(section_name, ".eh_frame") == 0)
-		return 0;
 
 	/* Only the kinds of section the loaders know how to place are accepted. */
 	if (input_type != ZC_SHT_PROGBITS &&
@@ -449,8 +474,8 @@ lk_input_is_placed(
 		return -1;
 	}
 
-	/* Succeeded: the section is part of the output. */
-	return 1;
+	/* Succeeded: the linker takes the section. */
+	return 0;
 }
 
 /*
@@ -538,14 +563,16 @@ classify_input(
 	const char *section_name;
 	uint64_t input_flags;
 	uint32_t input_type;
+	int taken;
 	int status;
 
-	/* Leaves out, or refuses, what no layout takes. */
-	status = lk_input_is_placed(ctx, input);
-	if (status < 0)
-		return -1;
-	if (status == 0)
+	/* Leaves out what no layout takes, and refuses what the linker does not. */
+	taken = lk_input_is_taken(input);
+	if (taken == 0)
 		return 0;
+	status = lk_input_check(ctx, input);
+	if (status != 0)
+		return -1;
 
 	/* Reads the section's own description. */
 	section = input->section;

@@ -29,6 +29,7 @@ static int parse_value_word(char **words, size_t count, size_t *index, const cha
 static int is_option_name(const char *word, const char *name);
 static int is_segment_address_word(const char *word);
 static int is_unused_switch(const char *word);
+static int parse_gc_word(struct lk_options *options, const char *word);
 static int parse_state_word(struct zc_vec *inputs, const char *word);
 static int parse_level_word(char **words, size_t count, size_t *index, struct zc_diag *diag);
 static int is_number(const char *text);
@@ -207,6 +208,13 @@ lk_options_parse_word(
 			return -1;
 		}
 		*index = position;
+		return 0;
+	}
+
+	/* Whether the sections nothing reaches are left out, and reported. */
+	matched = parse_gc_word(options, word);
+	if (matched != 0) {
+		*index = position + 1;
 		return 0;
 	}
 
@@ -827,7 +835,7 @@ is_unused_switch(
 	const char *word)
 {
 	static const char *const names[] = {
-		"gc-sections", "no-gc-sections", "build-id=none", "allow-shlib-undefined",
+		"build-id=none", "allow-shlib-undefined",
 		"enable-new-dtags", "sort-common", "eh-frame-hdr", "no-copy-dt-needed-entries",
 		"demangle", "no-keep-memory", "compress-debug-sections=none", "warn-common"
 	};
@@ -843,6 +851,33 @@ is_unused_switch(
 
 	/* The word is another option. */
 	return 0;
+}
+
+/* Reads --gc-sections, --no-gc-sections and --print-gc-sections, the last of the first two deciding: 1, or 0 when the word is another option. */
+static int
+parse_gc_word(
+	struct lk_options *options,
+	const char *word)
+{
+	int collect;
+	int keep;
+	int print;
+
+	/* The three words, after one dash or two. */
+	collect = is_option_name(word, "gc-sections");
+	keep = is_option_name(word, "no-gc-sections");
+	print = is_option_name(word, "print-gc-sections");
+	if (collect != 0)
+		options->gc_sections = 1;
+	else if (keep != 0)
+		options->gc_sections = 0;
+	else if (print != 0)
+		options->print_gc_sections = 1;
+	else
+		return 0;
+
+	/* Succeeded: the word is taken. */
+	return 1;
 }
 
 /* Reads --as-needed, --no-as-needed, -Bstatic, -Bdynamic, --push-state and --pop-state, each of which leaves a marker at its place among the inputs: 1, or 0 when the word is another option. */
