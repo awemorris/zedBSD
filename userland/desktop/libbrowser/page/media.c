@@ -2716,8 +2716,8 @@ media_size_follow(
  * not in its document's tree, or one that had no box (not displayed), is
  * not laid out: a layout that gives it a box makes the box anew, which
  * takes the picture the video has then.  One of a frame's document, whose
- * boxes this page's layout is not made of, lays out every box that shows
- * an image, as for one that arrived.
+ * boxes this page's layout is not made of, lays out its document again, as
+ * for a picture of it that arrived.
  */
 static void
 media_sized_layout(
