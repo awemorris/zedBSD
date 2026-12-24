@@ -325,7 +325,13 @@ struct vm_code {
 	struct vm_string *source;
 	uint32_t source_start;
 	uint32_t source_end;
-	/* The inline caches of the property, define and global variable instructions, made when the code first runs one (a table of cache_mask + 1 entries). */
+	/*
+	 * The inline caches of the property, define and global variable
+	 * instructions, made when the code first runs one: a table of
+	 * cache_mask + 1 entries, where vm_code_cache alone says which is an
+	 * instruction's.  It is never remade or moved while the unit lives, since
+	 * compiled code may keep an entry's address.
+	 */
 	struct vm_inline_cache *caches;
 	uint32_t cache_mask;
 	uint32_t cache_state;
@@ -335,6 +341,8 @@ struct vm_code {
 	uint32_t source_line;
 	uint32_t source_column;
 	uint32_t lazy_state;
+	/* The multiplier that places an instruction's offset in the caches, settled with their size when they are made. */
+	uint32_t cache_multiplier;
 	/* The code's state of the just-in-time compilers (malloc'd, freed with the cell; NULL for none). */
 	struct vm_jit_code *jit;
 };
