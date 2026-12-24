@@ -1010,10 +1010,12 @@ module_run_root(
 	struct page_module_ahead *ahead;
 	struct js_syntax_error syntax;
 	struct bind_window *window;
+	const char *event_type;
 	size_t index;
 	int saved;
 	int canceled;
 	int blank;
+	int own;
 	int status;
 
 	status = module_graph_ensure(m);
@@ -1052,26 +1054,35 @@ module_run_root(
 		ahead = module_ahead_find(m, url);
 		status = module_ahead_wait(m, &ahead, 1);
 	}
+
+	/* document.write is ignored in every module script, an inline one too, and in the microtasks it leaves; not in its load event. */
+	own = window == m->page->window;
+	if (own)
+		m->page->ignore_writes++;
+	window->ignore_writes++;
 	if (status == 0)
 		status = blank ? ENOENT : js_module_graph_run(m->graph, url, &syntax);
 	module_ahead_leave(m);
 	m->loading_trusted = saved;
-	if (status == ENOMEM) {
-		m->busy--;
-		return status;
-	}
-	if (status != 0 && !blank)
+	if (status != 0 && status != ENOMEM && !blank)
 		module_report(m, url, status, &syntax);
+	event_type = status == 0 || status == VM_THROWN ? "load" : "error";
 
-	/* A script with a src hears load when its graph fetched (even if it threw), else error. */
-	if (element != NULL) {
-		status = bind_fire_event(window, &element->node, status == 0 || status == VM_THROWN ? "load" : "error", 0, &canceled);
-		if (status == ENOMEM) {
-			m->busy--;
-			return status;
-		}
+	/* The microtasks run before the script's element hears of it. */
+	if (status != ENOMEM)
+		status = bind_checkpoint(window);
+	window->ignore_writes--;
+	if (own)
+		m->page->ignore_writes--;
+
+	/* A script with a src hears load when its graph fetched (even if it threw), else error; one that took its own frame away has no window to hear it. */
+	if (status == 0 && element != NULL && !window->detached) {
+		status = bind_fire_event(window, &element->node, event_type, 0, &canceled);
+		if (status != ENOMEM)
+			status = bind_checkpoint(window);
 	}
-	status = bind_checkpoint(window);
+
+	/* The graph may go with its frame from here on. */
 	m->busy--;
 	return status;
 }
