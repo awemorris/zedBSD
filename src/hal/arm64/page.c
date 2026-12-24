@@ -328,8 +328,6 @@ alloc_low_down(
 	/* Rounds the request as alloc_ram() does. */
 	need = (uint32_t)((size + ARM64_PAGE_SIZE - 1) / ARM64_PAGE_SIZE);
 	align_pages = (uint32_t)(alignment / ARM64_PAGE_SIZE);
-	if (need == 0)
-		return HAL_ERR_NOMEM;
 
 	/* Drops the remembered end to the highest free page, whatever the request's length. */
 	low_free_end = free_end(low_free_end);
@@ -633,6 +631,11 @@ hal_pmem_alloc(
 	if (alignment == 0)
 		alignment = ARM64_PAGE_SIZE;
 
+	/* Refuses a size or an alignment larger than RAM, whose page number may not fit the searches' 32 bits. */
+	if (req_size > (size_t)phys_pages * ARM64_PAGE_SIZE ||
+	    alignment > (size_t)phys_pages * ARM64_PAGE_SIZE)
+		return HAL_ERR_NOMEM;
+
 	/* Allocates with no reachability or boundary constraint. */
 	enabled = arm64_spin_lock(&pmem_lock);
 
@@ -685,6 +688,11 @@ hal_pmem_alloc_limited(
 	alignment = req_align;
 	if (alignment == 0)
 		alignment = ARM64_PAGE_SIZE;
+
+	/* Refuses a size or an alignment larger than RAM, whose page number may not fit the searches' 32 bits. */
+	if (req_size > (size_t)phys_pages * ARM64_PAGE_SIZE ||
+	    alignment > (size_t)phys_pages * ARM64_PAGE_SIZE)
+		return HAL_ERR_NOMEM;
 
 	/* Applies the caller's reachability and boundary constraints. */
 	enabled = arm64_spin_lock(&pmem_lock);
