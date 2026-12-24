@@ -373,7 +373,7 @@ compression_write(
 		compression_close(state);
 		wb_buffer_release(&out);
 		if (message[0] == '\0')
-			compression_fault(message, "The compressed data is damaged.");
+			compression_fault(message, "The data could not be compressed.");
 		status = vm_throw_type_error(realm, message);
 		return status;
 	}

@@ -2769,7 +2769,7 @@ regexp_initialize(
 		shown = "";
 		if (text.data != NULL)
 			shown = (const char *)text.data;
-		snprintf(description, sizeof(description), "Invalid flags supplied to RegExp constructor '%s'", shown);
+		snprintf(description, sizeof(description), "Unknown or repeated flag in '%.120s' for RegExp", shown);
 		wb_buffer_release(&text);
 		error = vm_throw_error(realm, VM_ERROR_SYNTAX, description);
 		return error;

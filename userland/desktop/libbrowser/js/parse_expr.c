@@ -2157,7 +2157,7 @@ expr_template(
 		if (token->kind != JS_TOKEN_TEMPLATE)
 			js_fail(parser, "a template part is expected");
 		if (token->invalid_cooked && !tagged)
-			js_fail(parser, token->invalid_escape != NULL ? token->invalid_escape : "Invalid escape sequence");
+			js_fail(parser, token->invalid_escape != NULL ? token->invalid_escape : "a template holds an escape that is not valid");
 		part = js_node_new(parser, JS_NODE_TEMPLATE_STRING);
 		part->text = token->text;
 		part->word = token->word;

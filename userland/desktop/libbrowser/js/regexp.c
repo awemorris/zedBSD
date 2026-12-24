@@ -1641,7 +1641,7 @@ regexp_parse_group(
 
 	/* Too deep a nesting is refused rather than run out of stack. */
 	if (parser->depth >= REGEXP_DEPTH_MAX)
-		return regexp_fail(parser, "the pattern is too long to compile");
+		return regexp_fail(parser, "the pattern is nested too deeply");
 
 	/* (?: does not capture, (?<name> captures with a name, (?ims-ims: changes flags, ( captures. */
 	parser->position++;
@@ -1698,8 +1698,12 @@ regexp_parse_group(
 					bit = JS_REGEXP_MULTILINE;
 				else if (unit == 's')
 					bit = JS_REGEXP_DOT_ALL;
-				if (bit == 0)
+				if (unit == '-')
+					return regexp_fail(parser, "a group's modifiers have more than one '-'");
+				if (bit == 0 && ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z')))
 					return regexp_fail(parser, "an unknown modifier letter in a group");
+				if (bit == 0)
+					return regexp_fail(parser, "'(?' is not followed by a known group form");
 				if (((added | removed) & bit) != 0)
 					return regexp_fail(parser, "repeated flag in modifiers");
 				if (minus)
@@ -1763,7 +1767,7 @@ regexp_parse_look(
 
 	/* Too deep a nesting is refused rather than run out of stack. */
 	if (parser->depth >= REGEXP_DEPTH_MAX)
-		return regexp_fail(parser, "the pattern is too long to compile");
+		return regexp_fail(parser, "the pattern is nested too deeply");
 
 	/* The body. */
 	parser->depth++;
@@ -1864,7 +1868,7 @@ regexp_parse_atom_escape(
 		unit = regexp_unit(parser, 1);
 		if (unit >= '0' && unit <= '9') {
 			if (parser->unicode)
-				return regexp_fail(parser, "the number after '\\' names no group");
+				return regexp_fail(parser, "a digit cannot follow '\\0'");
 			code_point = regexp_parse_legacy_octal(parser);
 			error = regexp_char_node(parser, code_point, result);
 			return error;
@@ -1907,7 +1911,7 @@ regexp_parse_atom_escape(
 
 		/* Otherwise an error under u, a legacy octal escape or the digit (8, 9) without it. */
 		if (parser->unicode)
-			return regexp_fail(parser, "this character cannot follow a '\\'");
+			return regexp_fail(parser, "the number after '\\' names no group");
 		parser->position = start;
 		unit = regexp_unit(parser, 0);
 		if (unit >= '8') {
@@ -2080,7 +2084,7 @@ regexp_parse_character_escape(
 
 		/* \c followed by anything else. */
 		if (parser->unicode)
-			return regexp_fail(parser, "\\u is not followed by a code point");
+			return regexp_fail(parser, "'\\c' is not followed by a letter");
 		*code_point = '\\';
 		return 0;
 	case 'x':
@@ -2094,7 +2098,7 @@ regexp_parse_character_escape(
 
 		/* \x without two digits. */
 		if (parser->unicode)
-			return regexp_fail(parser, "this character cannot follow a '\\'");
+			return regexp_fail(parser, "'\\x' is not followed by two hexadecimal digits");
 		*code_point = 'x';
 		return 0;
 	case 'u':
@@ -3365,7 +3369,7 @@ regexp_parse_class_strings(
 	parser->position += 2U;
 	unit = regexp_unit(parser, 0);
 	if (unit != '{')
-		return regexp_fail(parser, "this character cannot follow a '\\'");
+		return regexp_fail(parser, "'\\q' is not followed by '{'");
 	parser->position++;
 	fold = (parser->flags & JS_REGEXP_IGNORE_CASE) != 0;
 	points = &parser->string_points;
@@ -4002,7 +4006,7 @@ regexp_parse_class_sets(
 
 	/* Too deep a nesting is refused rather than run out of stack. */
 	if (parser->depth >= REGEXP_DEPTH_MAX)
-		return regexp_fail(parser, "the pattern is too long to compile");
+		return regexp_fail(parser, "the pattern is nested too deeply");
 
 	/* [^ negates the class. */
 	parser->position++;
@@ -4092,7 +4096,7 @@ regexp_parse_class_contents(
 		if (operator != REGEXP_SET_NONE) {
 			/* An operator needs a first operand (not a range) and the same operator throughout. */
 			if (count == 0)
-				return regexp_fail(parser, "misplaced operator in a class");
+				return regexp_fail(parser, "an operand is missing in a class");
 			if (mode == REGEXP_SET_NONE) {
 				if (count != 1U || first_range)
 					return regexp_fail(parser, "misplaced operator in a class");
@@ -4106,6 +4110,8 @@ regexp_parse_class_contents(
 			unit = regexp_unit(parser, 0);
 			if (operator == REGEXP_SET_INTERSECT && unit == '&')
 				return regexp_fail(parser, "misplaced operator in a class");
+			if (unit == ']')
+				return regexp_fail(parser, "an operand is missing in a class");
 
 			/* The right operand, which is no range. */
 			error = regexp_parse_class_operand(parser, operand, &single, &code_point);
@@ -5447,8 +5453,12 @@ regexp_class_has(
 	const struct regexp_class *class;
 	int has;
 
-	/* The class's sorted ranges. */
+	/* A class without ranges holds nothing; a program of such classes alone has no table to point into. */
 	class = &program->classes[class_index];
+	if (class->range_count == 0)
+		return 0;
+
+	/* The class's sorted ranges. */
 	has = regexp_ranges_has(&program->ranges[class->range_first], class->range_count, code_point);
 	return has;
 }
@@ -6195,7 +6205,11 @@ regexp_step_strings(
 	/* The set, and the ways it matches, collected from the shortest. */
 	program = matcher->program;
 	set = &program->string_sets[words[1]];
-	strings = &program->strings[set->string_first];
+
+	/* A set of the empty string alone has no strings, and the program may then have no table to point into. */
+	strings = NULL;
+	if (set->string_count != 0)
+		strings = &program->strings[set->string_first];
 	candidates = matcher->candidates;
 	backward = (words[0] & REGEXP_OP_BACKWARD) != 0;
 	fold = (words[0] & REGEXP_OP_FOLD) != 0;
