@@ -1576,7 +1576,7 @@ lexer_regexp(
 		/* The body must end on its line. */
 		ended = lexer_line_ends(lexer);
 		if (ended)
-			lexer_fail(lexer, "Invalid regular expression: missing /");
+			lexer_fail(lexer, "A RegExp literal must end with a / on its line");
 		unit = lexer->source[lexer->position];
 
 		/* An escape takes the next character, which must not end the line. */
@@ -1584,7 +1584,7 @@ lexer_regexp(
 			lexer->position++;
 			ended = lexer_line_ends(lexer);
 			if (ended)
-				lexer_fail(lexer, "Invalid regular expression: missing /");
+				lexer_fail(lexer, "A RegExp literal must end with a / on its line");
 			lexer->position++;
 			continue;
 		}
@@ -1618,7 +1618,7 @@ lexer_regexp(
 	/* An escape cannot spell a flag. */
 	unit = lexer_peek(lexer, 0);
 	if (unit == '\\')
-		lexer_fail(lexer, "Invalid regular expression flags");
+		lexer_fail(lexer, "Unknown or repeated flag after a RegExp literal");
 
 	/* The token. */
 	token->kind = JS_TOKEN_REGEXP;

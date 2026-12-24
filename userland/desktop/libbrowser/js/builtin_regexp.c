@@ -2722,7 +2722,7 @@ regexp_initialize(
 	struct wb_buffer text;
 	const char *message;
 	const char *shown;
-	char description[200];
+	char description[240];
 	unsigned flag_bits;
 	uint32_t hash;
 	uint32_t slot;
@@ -2796,7 +2796,7 @@ regexp_initialize(
 			shown = (const char *)text.data;
 		if (message == NULL)
 			message = "syntax error";
-		snprintf(description, sizeof(description), "Invalid regular expression: /%.120s/: %s", shown, message);
+		snprintf(description, sizeof(description), "The pattern /%.120s/ is not a valid RegExp: %s", shown, message);
 		wb_buffer_release(&text);
 		error = vm_throw_error(realm, VM_ERROR_SYNTAX, description);
 		return error;
