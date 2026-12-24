@@ -108,12 +108,14 @@ struct buf {
 	int b_failed_content;
 	uint64_t b_failed_at;
 	/*
-	 * Blocks of another claim were left out, and its owner may have written
-	 * them beneath the cache: until the line is clean only the blocks that
-	 * wait are written, and then the line is read again.  Under b_lock,
-	 * changed by the busy owner.
+	 * A mask of the blocks whose copy in the line may be older than the
+	 * disk's: another claim's owner may have written them beneath the
+	 * cache.  They are never blocks that wait to be written (b_metadata,
+	 * b_owned, b_unjournaled).  While it is not zero the whole line is not
+	 * written, only the blocks that wait, and a line made clean loses
+	 * BUF_VALID.  Under b_lock, changed by the busy owner.
 	 */
-	int b_skipped;
+	uint32_t b_skipped;
 };
 
 /* Zero-initialize before first use. Pins common cache lines, never their busy state. */

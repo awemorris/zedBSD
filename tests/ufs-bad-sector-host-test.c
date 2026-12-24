@@ -41,6 +41,12 @@
  *   claim-gone-vector the same on a disk that takes page lists
  *   claim-gone-error  the same after an error that ended the line's write
  *   claim-going       a claim that goes while the line is being written
+ *   claim-lose        the rest of a line stays usable after a loss by a claim
+ *   claim-lose-unread a claimed block that cannot be read is not answered stale
+ *   claim-rewritten   a block written again after its claim is the line's own
+ *   claim-cluster     a line that left a block out joins no run of lines
+ *   claim-pinned      a claim that passes while a journal holds the line
+ *   claim-run         only the claimed block of a run is left out
  *   lose-room         no block is given up without being told
  *   one-sync          the three steps of one sync count a failure once
  *   line-through      a write through answers for its own blocks
@@ -90,6 +96,7 @@ static void scenario_claim_gone_vector(void);
 static void scenario_claim_gone_error(void);
 static void scenario_claim_going(void);
 static void claim_gone(void);
+static void owner_writes(uint64_t block);
 static void scenario_lose_room(void);
 static void scenario_one_sync(void);
 static void scenario_line_through(void);
@@ -125,7 +132,19 @@ static unsigned note_lost(const struct disk_tries *tries, unsigned from, unsigne
 static struct disk_tries learnt;
 
 /* The scenarios by name. */
+static void scenario_claim_lose(void);
+static void scenario_claim_lose_unread(void);
+static void scenario_claim_rewritten(void);
+static void scenario_claim_cluster(void);
+static void scenario_claim_pinned(void);
+static void scenario_claim_run(void);
 static const struct scenario scenarios[] = {
+	{ "claim-lose", scenario_claim_lose },
+	{ "claim-lose-unread", scenario_claim_lose_unread },
+	{ "claim-rewritten", scenario_claim_rewritten },
+	{ "claim-cluster", scenario_claim_cluster },
+	{ "claim-pinned", scenario_claim_pinned },
+	{ "claim-run", scenario_claim_run },
 	{ "line-mixed", scenario_line_mixed },
 	{ "line-skip", scenario_line_skip },
 	{ "line-skip-vector", scenario_line_skip_vector },
@@ -681,7 +700,7 @@ claim_gone(void)
 
 	volume_disk->d_flags |= DISK_WRITE_CACHED;
 	for (waiting = 0; waiting < 2; waiting++) {
-		CHECK(image_byte(802) != 0x77);
+		kern_memset(image + 802 * TEST_SECTOR, 0, TEST_SECTOR);
 		if (waiting)
 			put_block(802, 0, 0x5a);
 		put_block(800, 0, (uint8_t)(11 + waiting));
@@ -709,8 +728,8 @@ claim_gone(void)
 		CHECK(disk_read(volume_disk, 802, 1, data) == 0 && data[0] == 0x77);
 
 		/* The line is an ordinary one again, written whole. */
-		put_block(802, 0, 0x33);
-		CHECK(disk_sync(volume_disk) == 0 && image_byte(802) == 0x33);
+		put_block(805, 0, 0x33);
+		CHECK(disk_sync(volume_disk) == 0 && image_byte(805) == 0x33);
 		CHECK(write_log[(write_requests - 1U) % TEST_WRITE_LOG] == TEST_LINE);
 	}
 }
@@ -1348,4 +1367,167 @@ scenario_meanwhile(void)
 		CHECK(image_byte(804) == 0x44);
 		CHECK(image_byte(1600) == 55);
 	}
+}
+
+/* The owner of a claim writes its block straight to the disk. */
+static void
+owner_writes(
+	uint64_t block)
+{
+	kern_memset(image + block * TEST_SECTOR, 0x77, TEST_SECTOR);
+}
+
+/* The rest of a line beside a claimed block stays readable and writable after a block is given up, and the claimed one is read anew. */
+static void
+scenario_claim_lose(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(801, 0, 12);
+	CHECK(one_sync() == 0);
+	put_block(800, 5, 11);
+	claimed_block = 805;
+	bad(800, 1);
+	bad_reads = 1;
+
+	/* The owner of the claim writes its block while the line keeps failing. */
+	for (n = 0; n < 3; n++) {
+		CHECK(one_sync() == 0 && learnt.content_error == EIO);
+
+		/* Writes it between the second sync and the last. */
+		if (n == 1)
+			owner_writes(805);
+	}
+
+	/* One block is given up; the rest of the line is still usable. */
+	CHECK(learnt.lost_count == 1);
+	claimed_block = UINT64_MAX;
+	CHECK(disk_read(volume_disk, 801, 1, data) == 0 && data[0] == 12);
+	CHECK(disk_read(volume_disk, 805, 1, data) == 0 && data[0] == 0x77);
+	CHECK(disk_write(volume_disk, 801, 1, data) == 0);
+	CHECK(one_sync() == 0 && image_byte(801) == 0x77 && image_byte(805) == 0x77);
+}
+
+/* A claimed block that cannot be read is not answered from the old copy. */
+static void
+scenario_claim_lose_unread(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(800, 5, 11);
+	claimed_block = 805;
+	bad(800, 1);
+	bad(805, 1);
+	bad_reads = 1;
+
+	/* Gives the bad block up after three syncs. */
+	for (n = 0; n < 3; n++)
+		CHECK(one_sync() == 0 && learnt.content_error == EIO);
+	CHECK(learnt.lost_count == 1);
+	claimed_block = UINT64_MAX;
+	CHECK(disk_read(volume_disk, 805, 1, data) == EIO);
+}
+
+/* A block written again once its claim is gone is the line's own: when it is given up the rest stays readable. */
+static void
+scenario_claim_rewritten(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(801, 0, 12);
+	CHECK(one_sync() == 0);
+	put_block(800, 0, 11);
+	claimed_block = 802;
+	bad(800, 1);
+	CHECK(disk_sync(volume_disk) == EIO);
+	claimed_block = UINT64_MAX;
+	bad(800, 0);
+	put_block(802, 5, 13);
+	bad(802, 1);
+	bad_reads = 1;
+
+	/* Gives the rewritten block up after three syncs. */
+	for (n = 0; n < 3; n++)
+		CHECK(one_sync() == 0 && learnt.content_error == EIO);
+	CHECK(learnt.lost_count == 1 && learnt.lost[0].block == 802);
+	CHECK(disk_read(volume_disk, 801, 1, data) == 0 && data[0] == 12);
+}
+
+/* A line marked by the pass of the unjournaled blocks joins no run of lines. */
+static void
+scenario_claim_cluster(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED | DISK_PAGE_VECTOR;
+	put_block(800, 0, 11);
+	put_block(802, 0, 0x5a);
+	put_block(808, 0, 31);
+	claimed_block = 802;
+	bad(800, 1);
+	CHECK(buf_write_unjournaled(volume_disk) == EIO);
+	owner_writes(802);
+	claimed_block = UINT64_MAX;
+	bad(800, 0);
+	put_block(809, 0, 32);
+	CHECK(disk_sync(volume_disk) == 0);
+	CHECK(image_byte(802) == 0x77);
+	CHECK(image_byte(800) == 11 && image_byte(808) == 31 && image_byte(809) == 32);
+}
+
+/* A claim that comes and goes while a journal holds the line is seen by the pass of the unjournaled blocks. */
+static void
+scenario_claim_pinned(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	unsigned waiting;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+
+	/* With and without a block that waits in the part that is claimed. */
+	for (waiting = 0; waiting < 2; waiting++) {
+		kern_memset(data, 61 + (int)waiting, sizeof(data));
+		put_block(803, 0, (uint8_t)(51 + waiting));
+
+		/* Leaves the claimed block waiting on the second round. */
+		if (waiting)
+			put_block(802, 0, 0x5a);
+		CHECK(buf_write_pinned(volume_disk, 804, 1, data, 7) == 0);
+		claimed_block = 802;
+		CHECK(buf_write_unjournaled(volume_disk) == 0);
+		CHECK(image_byte(803) == 51 + waiting && image_byte(804) != 61 + waiting);
+		owner_writes(802);
+		claimed_block = UINT64_MAX;
+		CHECK(buf_unpin(volume_disk, 804, 1, 7, NULL) == 0);
+		CHECK(disk_sync(volume_disk) == 0);
+		CHECK(image_byte(802) == 0x77 && image_byte(804) == 61 + waiting);
+	}
+
+	/* What the journal pinned in a claimed block is still written home. */
+	kern_memset(data, 71, sizeof(data));
+	put_block(803, 0, 53);
+	CHECK(buf_write_pinned(volume_disk, 802, 1, data, 8) == 0);
+	claimed_block = 802;
+	CHECK(buf_write_unjournaled(volume_disk) == 0);
+	claimed_block = UINT64_MAX;
+	CHECK(buf_unpin(volume_disk, 802, 1, 8, NULL) == 0);
+	CHECK(disk_sync(volume_disk) == 0 && image_byte(802) == 71);
+}
+
+/* Only the claimed block of a run is left out by the pass of the unjournaled blocks. */
+static void
+scenario_claim_run(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(801, 4, 0x59);
+	put_block(802, 5, 0x5a);
+	put_block(803, 6, 0x5b);
+	claimed_block = 802;
+	CHECK(buf_write_unjournaled(volume_disk) == 0);
+	CHECK(image_byte(801) == 0x59 && image_byte(803) == 0x5b);
+	CHECK(image_byte(802) != 0x5a && !claimed_written);
 }

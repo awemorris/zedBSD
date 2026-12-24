@@ -574,7 +574,7 @@ static int writes_delayed(const struct disk *disk, const struct io_context *cont
 static int write_range(struct disk *disk, uint64_t block, uint32_t count, const void *data, const struct io_context *context, int raw);
 static int writeback_line(struct buf *buffer, const struct io_context *context, int delayed);
 static int writeback_line_whole(struct buf *buffer, const struct io_context *drain, int delayed);
-static int writeback_line_runs(struct buf *buffer, const struct io_context *drain, const struct backing_claim *writer);
+static int writeback_line_runs(struct buf *buffer, const struct io_context *drain);
 static int write_lines(struct disk *disk, uint64_t block, uint32_t count, const void *data, uint64_t pin);
 static void flusher_hooks_init(void);
 static int reserve_bytes(size_t size, int metadata, int needed);
@@ -612,12 +612,14 @@ static void line_clean_locked(struct buf *buffer, unsigned flags);
 static struct buf *unjournaled_reference(struct disk *disk, uint64_t start, uint64_t end, uint64_t after);
 static int unjournaled_write_line(struct buf *buffer, uint64_t start, uint64_t end);
 static unsigned line_kind(const struct buf *buffer, uint32_t block);
+static void line_leave_claimed(struct buf *buffer, const struct backing_claim *writer);
 static int line_claimed(const struct buf *buffer, uint32_t block);
 static int line_write_run(struct buf *buffer, uint32_t first, uint32_t run);
 static int line_write_blocks(struct buf *buffer, uint32_t record, uint64_t until, uint32_t *bad);
 static int line_write_range(struct buf *buffer, uint64_t start, uint64_t end);
 static uint64_t failing_until(uint64_t failing, uint64_t began);
 static void line_lose(struct buf *buffer, struct disk_tries *tries, uint32_t lost, int error);
+static void line_read_left(struct buf *buffer, uint32_t left);
 static uint32_t line_range_bits(const struct buf *buffer, uint64_t start, uint64_t end);
 static int line_failed(struct buf *buffer, struct disk *leaf, struct disk_tries *tries, uint32_t failed, uint32_t own, uint64_t until);
 static struct buf *dirty_next(struct disk *leaf, uint64_t after, uint64_t end);
@@ -903,6 +905,7 @@ origin_note_locked(
 
 	/* The blocks hold the new bytes only, so they leave every record first. */
 	bits = buf_unjournaled_bits(offset, count);
+	buffer->b_skipped &= ~bits;
 	buffer->b_metadata &= ~bits;
 	for (slot = 0; slot < BUF_OWNERS; slot++)
 		buffer->b_owned[slot] &= ~bits;
@@ -968,7 +971,7 @@ line_clean_locked(
 		return;
 
 	/* The blocks of another claim that were left out are read from the disk again. */
-	if (buffer->b_skipped)
+	if (buffer->b_skipped != 0)
 		flags |= BUF_VALID;
 	buffer->b_skipped = 0;
 
@@ -5037,10 +5040,10 @@ unjournaled_reference(
  * its record changes meanwhile; no other block of the line is written, so
  * the blocks a journal pinned wait for its commit.  A run that crosses an
  * end of the range is cut to it, so that a narrow range (one file's
- * blocks, one sector of a journal) still has its own blocks written
- * (BUG-307); the rest of the run keeps its record for a later write.  A
- * run that touches another owner's claim (a swap file's, a loop image's)
- * is left for that owner, as writeback_line() leaves it.
+ * blocks, one sector of a journal) still has its own blocks written; the
+ * rest of the run keeps its record for a later write.  A block of another
+ * owner's claim (a swap file's, a loop image's) is left for that owner, as
+ * writeback_line() leaves it.
  */
 static int
 unjournaled_write_line(
@@ -5049,7 +5052,6 @@ unjournaled_write_line(
 	uint64_t end)
 {
 	struct backing_mutation_guard guard;
-	const struct backing_claim *foreign;
 	unsigned long irq;
 	uint64_t block;
 	uint64_t low;
@@ -5069,6 +5071,12 @@ unjournaled_write_line(
 	if ((buffer->b_flags & BUF_DIRTY) == 0U)
 		record = 0;
 	spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+	/* Leaves the blocks of other claims to their owners. */
+	if (record != 0) {
+		line_leave_claimed(buffer, NULL);
+		record = buffer->b_unjournaled;
+	}
 
 	/* Writes each run of unjournaled blocks. */
 	written = 0;
@@ -5096,19 +5104,9 @@ unjournaled_write_line(
 			continue;
 		}
 
-		/* Leaves a run of another owner's claim as it is. */
+		/* Writes the run's part in the range as the filesystem, beneath the cache. */
 		offset = (uint32_t)(low - buffer->b_block);
 		count = (uint32_t)(high - low);
-		foreign = NULL;
-		error = backing_claim_find_extent_owner(buffer->b_disk, low, count, NULL, &foreign);
-		if (error != 0)
-			foreign = NULL;
-		if (foreign != NULL) {
-			first += run;
-			continue;
-		}
-
-		/* Writes the run's part in the range as the filesystem, beneath the cache. */
 		error = backing_mutation_begin_disk_filesystem(buffer->b_disk, low, count, &guard);
 		if (error != 0)
 			return error;
@@ -5159,6 +5157,64 @@ line_kind(
 
 	/* Succeeded: the block waits for no write. */
 	return 0;
+}
+
+/*
+ * Leaves the blocks of claims other than the writer's to their owners.
+ *
+ * An owner writes its blocks beneath the cache, so the line's copy of them
+ * may be older than the disk's: they are noted (b_skipped), and wait for no
+ * write any more, whatever becomes of the claims.  When the claim seen on
+ * the line is gone before its blocks are found, every block that waits for
+ * no write may have been its.  What a journal pinned stays the journal's to
+ * write.  The caller is the line's busy owner.
+ */
+static void
+line_leave_claimed(
+	struct buf *buffer,
+	const struct backing_claim *writer)
+{
+	const struct backing_claim *owner;
+	unsigned long irq;
+	uint32_t claimed;
+	uint32_t block;
+	unsigned slot;
+	int error;
+
+	/* Most lines hold no other claim's block. */
+	error = backing_claim_find_extent_owner(buffer->b_disk, buffer->b_block, buffer->b_block_count, writer, &owner);
+	if (error != 0 || owner == NULL)
+		return;
+
+	/* Finds the claimed blocks. */
+	claimed = 0;
+	for (block = 0; block < buffer->b_block_count; block++) {
+		error = backing_claim_find_extent_owner(buffer->b_disk, buffer->b_block + block, 1, writer, &owner);
+		if (error == 0 && owner != NULL)
+			claimed |= buf_unjournaled_bits(block, 1);
+	}
+
+	irq = spin_lock_irqsave(&buffer->b_lock);
+
+	/* The claim seen is gone: every block that waits for no write may have been its. */
+	if (claimed == 0)
+		claimed = buf_unjournaled_bits(0, buffer->b_block_count) &
+		    ~(buffer->b_metadata | line_content(buffer) | buffer->b_unjournaled);
+
+	/* What a journal pinned is left to the journal to write. */
+	if (buffer->b_journal_pin != 0)
+		claimed &= buffer->b_unjournaled | ~buffer->b_metadata;
+
+	/* Notes the blocks left to their owners. */
+	buffer->b_skipped |= claimed;
+
+	/* They wait for no write any more. */
+	buffer->b_unjournaled &= ~claimed;
+	buffer->b_metadata &= ~claimed;
+	for (slot = 0; slot < BUF_OWNERS; slot++)
+		buffer->b_owned[slot] &= ~claimed;
+
+	spin_unlock_irqrestore(&buffer->b_lock, irq);
 }
 
 /* Tells whether a block of a line belongs to a claim, whose owner alone writes it. */
@@ -5233,6 +5289,7 @@ line_write_blocks(
 	uint64_t now;
 	unsigned long irq;
 	uint32_t written;
+	uint32_t skipped;
 	uint32_t bit;
 	uint32_t block;
 	uint32_t first;
@@ -5243,7 +5300,6 @@ line_write_blocks(
 	unsigned slot;
 	int claimed;
 	int next_claimed;
-	int skipped;
 	int failure;
 	int error;
 
@@ -5285,7 +5341,7 @@ line_write_blocks(
 		/* Another claim's blocks are its owner's to write. */
 		if (claimed) {
 			written |= buf_unjournaled_bits(first, run);
-			skipped = 1;
+			skipped |= buf_unjournaled_bits(first, run);
 			continue;
 		}
 
@@ -5339,8 +5395,7 @@ line_write_blocks(
 	/* Takes what was written out of the line's records. */
 	irq = spin_lock_irqsave(&buffer->b_lock);
 
-	if (skipped)
-		buffer->b_skipped = 1;
+	buffer->b_skipped |= skipped;
 	buffer->b_metadata &= ~written;
 	for (slot = 0; slot < BUF_OWNERS; slot++)
 		buffer->b_owned[slot] &= ~written;
@@ -5419,6 +5474,7 @@ line_lose(
 	struct disk_lost *entry;
 	unsigned long irq;
 	unsigned flags;
+	uint32_t left;
 	uint32_t record;
 	uint32_t noted;
 	uint32_t whole;
@@ -5427,6 +5483,7 @@ line_lose(
 	unsigned slot;
 
 	irq = spin_lock_irqsave(&buffer->b_lock);
+	left = buffer->b_skipped;
 
 	/* Notes each owner's runs of the lost blocks, as far as there is room. */
 	noted = 0;
@@ -5464,6 +5521,51 @@ line_lose(
 	if (noted == whole)
 		flags = BUF_VALID;
 	line_clean_locked(buffer, flags);
+
+	spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+	/* The blocks left to other claims are all that the line has to read again. */
+	line_read_left(buffer, left);
+}
+
+/*
+ * Makes a line that has just become clean valid again by reading only the
+ * blocks left to other claims, since the disk may not read its other blocks.
+ * A line whose blocks cannot be read stays to be read whole.  The caller is
+ * the line's busy owner.
+ */
+static void
+line_read_left(
+	struct buf *buffer,
+	uint32_t left)
+{
+	uint8_t *data;
+	unsigned long irq;
+	uint32_t first;
+	uint32_t run;
+	int error;
+
+	/* A line that still waits keeps its marks, and one without them needs nothing. */
+	if (left == 0 || (buffer->b_flags & BUF_DIRTY) != 0)
+		return;
+
+	/* Reads each run into its place. */
+	first = 0;
+	for (;;) {
+		run = buf_unjournaled_next_run(left, &first);
+		if (run == 0)
+			break;
+		data = (uint8_t *)buffer->b_data + (size_t)first * buffer->b_disk->d_block_size;
+		error = disk_read_direct(buffer->b_disk, buffer->b_block + first, run, data);
+		if (error != 0)
+			return;
+		first += run;
+	}
+
+	/* Every block of the line is known again. */
+	irq = spin_lock_irqsave(&buffer->b_lock);
+
+	buffer->b_flags |= BUF_VALID;
 
 	spin_unlock_irqrestore(&buffer->b_lock, irq);
 }
@@ -6030,7 +6132,6 @@ writeback_line(
 	uint64_t generation;
 	struct io_context drain;
 	const struct backing_claim *writer;
-	const struct backing_claim *foreign;
 	int error;
 	unsigned long irq;
 
@@ -6079,24 +6180,19 @@ writeback_line(
 	/*
 	 * A line wider than a FAT cluster can hold another owner's claimed
 	 * blocks (a swap file's, a loop image's) beside the ones that were
-	 * changed (BUG-073).  Those blocks are written only by their owner,
-	 * straight to the device, so the line's copy of them is not the one
-	 * to write: such a line is written in runs that leave them out, and
-	 * goes on being written so once the claim is gone, until it is clean.
+	 * changed.  Those blocks are written only by their owner, straight to
+	 * the device, so the line's copy of them is not the one to write: such
+	 * a line is written in runs that leave them out, and goes on being
+	 * written so once the claim is gone, until it is clean.
 	 */
-	foreign = NULL;
-	error = backing_claim_find_extent_owner(buffer->b_disk, buffer->b_block,
-						buffer->b_block_count, writer,
-						&foreign);
-	if (error != 0)
-		foreign = NULL;
+	line_leave_claimed(buffer, writer);
 
 	/* Writes the whole line, or only the blocks that wait and are its own to write. */
 	stat_add(&stat_write_bios, 1);
-	if (foreign == NULL && !buffer->b_skipped)
+	if (buffer->b_skipped == 0)
 		error = writeback_line_whole(buffer, &drain, delayed);
 	else
-		error = writeback_line_runs(buffer, &drain, writer);
+		error = writeback_line_runs(buffer, &drain);
 
 	/* Records the outcome; only an unmodified buffer becomes clean. */
 	irq = spin_lock_irqsave(&buffer->b_lock);
@@ -6118,7 +6214,7 @@ writeback_line(
 		 * The skipped blocks may have changed on the device under
 		 * their owner, so the next reader reads the line again.
 		 */
-		if (buffer->b_skipped)
+		if (buffer->b_skipped != 0)
 			buffer->b_flags &= ~BUF_VALID;
 		buffer->b_skipped = 0;
 	} else if (error != 0) {
@@ -6203,7 +6299,7 @@ cluster_line_locked(
 	    buffer->b_memory.size != KERN_PAGE_SIZE ||
 	    (buffer->b_flags & (BUF_DIRTY | BUF_VALID | BUF_ERROR)) != (BUF_DIRTY | BUF_VALID) ||
 	    buffer->b_journal_pin != 0 ||
-	    buffer->b_skipped ||
+	    buffer->b_skipped != 0 ||
 	    buffer->b_io_inflight)
 		return 0;
 
@@ -6883,14 +6979,11 @@ writeback_line_whole(
 }
 
 /*
- * Writes the blocks of a line that wait to be written, in runs, leaving out
- * the blocks of claims other than the writer's.
+ * Writes the blocks of a line that wait to be written, in runs.
  *
- * An owner writes its blocks beneath the cache, so the line's copy of them
- * may be older than the disk's.  The line is marked first (b_skipped), and
- * a block that waits for no write is not written either, since a claim that
- * has just gone may have held it: whatever becomes of this write and of the
- * claims, the line is written so until it is clean.
+ * The line holds blocks that were left to another claim's owner
+ * (line_leave_claimed()), which the disk may have in a newer form, so a
+ * block that waits for no write is not written either.
  *
  * Each run is written as the filesystem under a guard of its own, so the
  * claim registry still judges every block that is written: a run that
@@ -6899,47 +6992,20 @@ writeback_line_whole(
 static int
 writeback_line_runs(
 	struct buf *buffer,
-	const struct io_context *drain,
-	const struct backing_claim *writer)
+	const struct io_context *drain)
 {
 	struct backing_mutation_guard guard;
-	const struct backing_claim *owner;
 	const uint8_t *data;
-	unsigned long irq;
-	uint32_t mine;
-	uint32_t block;
+	uint32_t waiting;
 	uint32_t first;
 	uint32_t run;
-	unsigned slot;
 	int error;
 
-	/* Takes the blocks that wait, but for those of other claims, which are their owner's to write. */
-	mine = buffer->b_metadata | line_content(buffer) | buffer->b_unjournaled;
-	for (block = 0; block < buffer->b_block_count; block++) {
-		error = backing_claim_find_extent_owner(buffer->b_disk,
-							buffer->b_block + block,
-							1, writer, &owner);
-		if (error != 0)
-			return error;
-		if (owner != NULL)
-			mine &= ~buf_unjournaled_bits(block, 1);
-	}
-
-	/* Marks the line, and forgets what waited in the claimed blocks. */
-	irq = spin_lock_irqsave(&buffer->b_lock);
-
-	buffer->b_skipped = 1;
-	buffer->b_unjournaled &= mine;
-	buffer->b_metadata &= mine;
-	for (slot = 0; slot < BUF_OWNERS; slot++)
-		buffer->b_owned[slot] &= mine;
-
-	spin_unlock_irqrestore(&buffer->b_lock, irq);
-
 	/* Writes each run in turn. */
+	waiting = buffer->b_metadata | line_content(buffer) | buffer->b_unjournaled;
 	first = 0;
 	for (;;) {
-		run = buf_unjournaled_next_run(mine, &first);
+		run = buf_unjournaled_next_run(waiting, &first);
 		if (run == 0)
 			break;
 
@@ -6962,7 +7028,7 @@ writeback_line_runs(
 		first += run;
 	}
 
-	/* Succeeded: every block that is the line's to write was written. */
+	/* Succeeded: every block that waited was written. */
 	return 0;
 }
 
