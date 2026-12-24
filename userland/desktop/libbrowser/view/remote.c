@@ -5931,7 +5931,7 @@ remote_input(
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
 				(void)page_range_press(page, &pointer);
 				remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
-				(void)page_focus_at(page, pointer.x, pointer.y);
+				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
 			} else {
 				remote_focus_decline(remote, entry->serial);
@@ -5990,7 +5990,7 @@ remote_input(
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_range_press(page, &pointer);
 			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
-			(void)page_focus_at(page, pointer.x, pointer.y);
+			(void)page_focus_at(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
 		} else {
 			remote_focus_decline(remote, entry->serial);

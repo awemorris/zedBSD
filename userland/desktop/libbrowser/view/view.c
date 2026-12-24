@@ -2603,9 +2603,9 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		if (contact == 0U)
-			error = page_focus_pressed(view->page, pointer.x, pointer.y);
+			error = page_focus_pressed(view->page, &pointer);
 		else
-			error = page_focus_at(view->page, pointer.x, pointer.y);
+			error = page_focus_at(view->page, &pointer);
 
 		/* The keys go where the press left the focus, whatever a frame says of a press before. */
 		if (view->front != NULL)
