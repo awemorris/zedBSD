@@ -131,6 +131,7 @@ A null byte is appended.
 .TP
 .B n
 Stores the number of characters read so far.
+It reads nothing, so it works at the end of the input and after a failed read too.
 .PP
 .BR %ls ,
 .BR %lc ,
@@ -159,9 +160,19 @@ A conversion character that is not known ends the scan as a matching failure.
 .SH RETURN VALUE
 The number of items that were converted and assigned is returned.
 It is 0 when a matching failure happens before the first assignment, and the number assigned so far when it happens later.
-If the input ends or reading fails before the first assignment,
+If the input ends or reading fails before the first conversion is done,
 .B EOF
-is returned.
+is returned; after it, the number assigned so far.
+A suppressed item
+.RB ( %*d )
+is a conversion too, so that number can be 0;
+.B %n
+and
+.B %%
+are not.
+A format of nothing but white space returns 0 at the end of the input, and
+.B EOF
+when reading fails.
 .PP
 The end of the input ends a number or a string, which then counts.
 A read that fails does not: an item whose characters were being read, or whose end was not seen yet, is neither counted nor stored as a number, and an

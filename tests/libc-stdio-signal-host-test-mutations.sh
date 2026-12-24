@@ -65,13 +65,13 @@ mutate M9 WIDE_EXTRA_C wide-extra.c 's/ended = feof\(stream\);/ended = !ferror(s
 # M10: fgetwc calls a read that failed a bad sequence.
 mutate M10 WIDE_C wide.c 's/if \(initial == 0 && ended != 0\)/if (initial == 0)/'
 # M11: a formatted read calls a read that failed a bad sequence.
-mutate M11 SCAN_C scan.c 's/\tif \(source->failed != 0\)\n\t\terrno = source->error;\n//'
+mutate M11 SCAN_C scan.c 's/\t\terrno = source->error;\n//'
 # M12: a formatted read counts an item that was cut.
-mutate M12 SCAN_C scan.c 's/if \(source->failed != 0\) \{\n\t\tscan_sink_release/if (0) {\n\t\tscan_sink_release/'
+mutate M12 SCAN_C scan.c 's/if \(source->failed != 0 && spec->conversion != .n.\) \{/if (0) {/'
 # M13: it reads on after a read that failed.
 mutate M13 SCAN_C scan.c 's/if \(source->failed != 0\)\n\t\treturn EOF;/if (0)\n\t\treturn EOF;/'
-# M14: white space in the format goes over a read that failed.
-mutate M14 SCAN_C scan.c 's/if \(source->failed != 0\) \{\n\t\t\t\toutcome/if (0) {\n\t\t\t\toutcome/'
+# M14: a read that fails in the white space of a format is no failure at all.
+mutate M14 SCAN_C scan.c 's/(errno = source->error;\n)\t\toutcome = SCAN_INPUT_FAILURE;\n/$1/'
 # M15 and M16: a number that was cut is stored, though it is not counted.
 mutate M15 SCAN_C scan.c 's/target != NULL && source->failed == 0/target != NULL/'
 mutate M16 SCAN_C scan.c 's/if \(error == 0 && source->failed == 0\)/if (error == 0)/'
@@ -81,12 +81,23 @@ mutate M17 SCAN_C scan.c 's/ended = feof\(source->stream\);/ended = !ferror(sour
 mutate M18 SCAN_C scan.c 's/source->characters == 0 \|\| source->tail == 0/source->characters == 0/'
 mutate M19 SCAN_C scan.c 's/source->characters != 0 && source->tail != 0/source->characters != 0/'
 # M20: the buffer of an item that was cut is not freed, which the sanitizer sees.
-mutate M20 SCAN_C scan.c 's/(if \(source->failed != 0\) \{\n)\t\tscan_sink_release\(&sink\);\n/$1/' gcc-san
+mutate M20 SCAN_C scan.c 's/(spec->conversion != .n.\) \{\n)\t\tscan_sink_release\(&sink\);\n/$1/' gcc-san
 # M21: a byte given back inside a character is no longer still to come.
 mutate M21 SCAN_C scan.c 's/\} else \{\n\t\tsource->tail\+\+;\n\t\}/}/'
 # M22: a wide-character call waits for the rest of a character where every byte
 # is one.
 mutate M22 SCAN_C scan.c 's/source->characters != 0 && MB_CUR_MAX > 1/source->characters != 0/'
+# M23: only an item that was stored makes a later failure no EOF.
+mutate M23 SCAN_C scan.c 's/SCAN_INPUT_FAILURE && converted == 0/SCAN_INPUT_FAILURE && assigned == 0/'
+# M24: %n stores nothing more and fails after a read that failed.
+mutate M24 SCAN_C scan.c 's/ && spec->conversion != .n.\) \{/) {/'
+# M25 and M26: %n or %% is taken for a conversion.
+mutate M25 SCAN_C scan.c 's/if \(spec.conversion == .n. \|\| spec.conversion == .%.\)/if (spec.conversion == 37)/'
+mutate M26 SCAN_C scan.c 's/if \(spec.conversion == .n. \|\| spec.conversion == .%.\)/if (spec.conversion == 110)/'
+# M27: white space of the format stops at a read that failed.
+mutate M27 SCAN_C scan.c 's/(\(void\)scan_skip_space\(source\);\n)/$1\t\t\tif (source->failed != 0)\n\t\t\t\tbreak;\n/'
+# M28: a word that spells infinity waits for what follows it.
+mutate M28 SCAN_C scan.c 's/(last = scan_is_letter\(character, .y.\);\n)/$1\tif (matched == 7U && last != 0)\n\t\tscan_unget(source, scan_get(source));\n\tif (source->failed != 0)\n\t\treturn EINVAL;\n/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"

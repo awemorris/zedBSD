@@ -448,6 +448,7 @@ scan_format(
 	void *target;
 	int numbering;
 	int assigned;
+	int converted;
 	int space;
 
 	/*
@@ -466,8 +467,9 @@ scan_format(
 	/* Keeps the first argument, which a %n$ specification counts from. */
 	va_copy(start, ap);
 
-	/* Nothing assigned yet, and no read has failed. */
+	/* Nothing converted or assigned yet, and no read has failed. */
 	assigned = 0;
+	converted = 0;
 	outcome = SCAN_MATCHED;
 	source->tail = 0;
 	source->failed = 0;
@@ -475,17 +477,15 @@ scan_format(
 
 	/* Carries out the directives in order until one fails or the format ends. */
 	while (*format != '\0') {
-		/* A white-space directive skips any white space, new-lines included. */
+		/*
+		 * A white-space directive skips any white space, new-lines included.
+		 * It never fails: after a read that failed, as at the end of the input,
+		 * the next directive that wants a character does.
+		 */
 		space = scan_is_space((unsigned char)*format);
 		if (space) {
 			format = scan_skip_format_space(format);
 			(void)scan_skip_space(source);
-
-			/* The end of the input does not fail the directive, a failed read does. */
-			if (source->failed != 0) {
-				outcome = SCAN_INPUT_FAILURE;
-				break;
-			}
 			continue;
 		}
 
@@ -533,25 +533,35 @@ scan_format(
 		if (outcome != SCAN_MATCHED)
 			break;
 
-		/* An item stored counts; %n and %% are not items. */
-		if (target != NULL && spec.conversion != 'n')
+		/* %n and %% convert nothing from the input. */
+		if (spec.conversion == 'n' || spec.conversion == '%')
+			continue;
+
+		/* An item is converted even when it is suppressed, but only a stored one counts. */
+		converted = 1;
+		if (target != NULL)
 			assigned++;
 	}
 
 	/* The copy of the first argument is no longer needed. */
 	va_end(start);
 
-	/* A failed read is reported with its own error, whatever was called since. */
-	if (source->failed != 0)
+	/*
+	 * A failed read is reported with its own error, whatever was called since.
+	 * It is an input failure even when only white space of the format met it.
+	 */
+	if (source->failed != 0) {
 		errno = source->error;
+		outcome = SCAN_INPUT_FAILURE;
+	}
 
 	/*
-	 * An input failure before anything was assigned is reported as EOF.
-	 * No buffer allocated for an m item is alive then: an item that
-	 * succeeded counts as assigned, so EOF cannot follow it, and an item
-	 * that failed freed its own buffer.
+	 * An input failure before the first conversion was done is reported as
+	 * EOF.  No buffer allocated for an m item is alive then: an item that
+	 * succeeded was converted, so EOF cannot follow it, and an item that
+	 * failed freed its own buffer.
 	 */
-	if (outcome == SCAN_INPUT_FAILURE && assigned == 0)
+	if (outcome == SCAN_INPUT_FAILURE && converted == 0)
 		return EOF;
 
 	/* Succeeded or stopped at a mismatch: the items assigned. */
@@ -970,9 +980,10 @@ scan_convert(
 	/*
 	 * A read that failed inside the item, or before the character that shows
 	 * where it ends, leaves an item that may be cut short.  It is not one the
-	 * caller gets, nor is the buffer allocated for it.
+	 * caller gets, nor is the buffer allocated for it.  %n reads nothing, so an
+	 * earlier failure does not touch it.
 	 */
-	if (source->failed != 0) {
+	if (source->failed != 0 && spec->conversion != 'n') {
 		scan_sink_release(&sink);
 		outcome = SCAN_INPUT_FAILURE;
 	}
@@ -1745,17 +1756,24 @@ scan_float_infinity(
 	int character)
 {
 	size_t matched;
+	int last;
+	int error;
 
-	/* As much of infinity as the input spells. */
-	matched = scan_word(source, remaining, text, &character, "infinity");
+	/* As much of infinity as the input spells, up to its last letter. */
+	matched = scan_word(source, remaining, text, &character, "infinit");
 
-	/* The character after it stays unread. */
+	/* The last letter ends the infinity; nothing after it is read. */
+	last = scan_is_letter(character, 'y');
+	if (matched == 7U && last != 0) {
+		error = scan_text_add(text, character);
+		return error;
+	}
+
+	/* The character after a shorter word stays unread. */
 	scan_unget(source, character);
 
-	/* inf and infinity are infinities; a word cut between them is not. */
+	/* inf is an infinity; a word cut between it and infinity is not. */
 	if (matched == 3U)
-		return 0;
-	if (matched == 8U)
 		return 0;
 
 	/* Any other spelling does not match. */
