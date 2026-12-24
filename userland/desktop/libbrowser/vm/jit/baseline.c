@@ -313,10 +313,6 @@ vm_jit_run(
 		return 1;
 	}
 
-	/* A place the interpreter is to run on from. */
-	if ((entry & VM_JIT_PC_NO_ENTER) != 0U)
-		return 0;
-
 	/* The stress refuses one entry in N, so that the interpreter goes on from any head too. */
 	if (jit->config.stress_exit != 0U) {
 		jit->stress_count++;

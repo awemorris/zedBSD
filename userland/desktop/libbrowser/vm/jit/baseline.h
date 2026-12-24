@@ -52,7 +52,6 @@
 
 /* A pcmap entry at an instruction's head: the machine code's offset, shifted, and the marks. */
 #define VM_JIT_PC_STEP		0x1U	/* the template only leaves to the step: the step runs it without entering */
-#define VM_JIT_PC_NO_ENTER	0x2U	/* the interpreter is to run on from here */
 #define VM_JIT_PC_SHIFT		2U
 
 /*
@@ -208,8 +207,5 @@ int vm_jit_bl_control(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 /* The templates of numbers, comparisons and a value's truth (baseline-number.c). */
 int vm_jit_bl_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 void vm_jit_bl_truth(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label is_false);
-
-/* The end of ADD's template, for operands that are not both numbers (baseline-element.c). */
-void vm_jit_bl_add_other(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, vm_masm_label slow);
 
 #endif
