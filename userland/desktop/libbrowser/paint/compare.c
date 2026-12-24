@@ -87,6 +87,10 @@ paint_items_differ(
 		return "colored";
 	else if (first->masking != second->masking)
 		return "masking";
+	else if (first->mask_layer != second->mask_layer)
+		return "mask_layer";
+	else if (first->mask_luminance != second->mask_luminance)
+		return "mask_luminance";
 	else if (first->masked != second->masked)
 		return "masked";
 	else if (first->live != second->live)

@@ -2061,7 +2061,7 @@ int page_control_types(const struct dom_element *element);
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
 int page_image_current(void *context, struct dom_element *element, struct wb_buffer *location);
-const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
+const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer, float *density);
 /* The picture an <image> of an svg draws, as page_load_images fetched it (images.c); NULL while it has no pixels. */
 const struct img_bitmap *page_svg_image(struct page *page, const struct dom_element *element);
 /* Draws again the inline svgs that have a <text>: a web font's block period ended, and text drawn as nothing shows (page/images.c). */
@@ -2103,7 +2103,7 @@ int page_svg_cover(const struct dom_element *svg, const struct dom_element *fore
 /*
  * Where a <mask> element's drawing goes: the area it covers (x, y, width, height, from the border box's top left, in
  * layout pixels), the border box's size, the zoom (the mask's user units are CSS pixels), the element the box is of, and
- * how the coverage is read (0: as the mask's mask-type says).
+ * how the coverage is read (enum css_mask_mode; MATCH: as the mask's mask-type says).
  */
 struct page_svg_mask_place {
 	float x;

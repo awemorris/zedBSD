@@ -62,9 +62,8 @@ struct frame_load {
 	int referrer_policy;
 	/* A form's POST brought the response. */
 	int posted;
-	/* A data: or blob: document is under the first policies of its parent's (own: of the document it takes the place of), as many as that had when the load started. */
-	size_t policies;
-	int policies_own;
+	/* The policies a data: or blob: document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
+	char *inherited;
 };
 
 /*
@@ -161,7 +160,7 @@ static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
-static void frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
+static int frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
@@ -1246,6 +1245,7 @@ frame_load_release(
 	wb_buffer_release(&load->requested);
 	wb_buffer_release(&load->stopped);
 	free(load->rules);
+	free(load->inherited);
 	free(load->referrer);
 	free(load);
 
@@ -1696,7 +1696,6 @@ release_urls:
 	load->epoch = element->child_epoch;
 	load->blank = blank;
 	load->srcdoc = srcdoc;
-	frame_load_note_policies(load, wb_buffer_string(&location), initiator);
 	if (blank && initiator != NULL) {
 		load->initiator = *initiator;
 		load->initiated = 1;
@@ -1722,6 +1721,16 @@ release_urls:
 		frame_load_release(load);
 		return error;
 	}
+
+	/* The policies of a document that has no response to give it any, as they are when its load starts. */
+	error = frame_load_note_policies(load, wb_buffer_string(&location), initiator);
+	if (error != 0) {
+		wb_buffer_release(&location);
+		frame_load_release(load);
+		return error;
+	}
+
+	/* The response, or what stands for it. */
 	if (blank) {
 		load->ready = 1;
 	} else if (malformed || (!permitted && element->tag == DOM_TAG_OBJECT)) {
@@ -1873,12 +1882,13 @@ release_urls:
 }
 
 /*
- * Notes whose policies the document of a load is under.  A data: or blob: URL has no response to give any, so its
- * document takes those of the document that started the load: the parent for the element's attribute, and for a
- * script's navigation the parent or the frame's own document, whichever has the initiator's origin (the parent when
- * both do).  Any other initiator gives none.
+ * Notes the policies the document of a load takes from the one that started it.  A data: or blob: URL has no response
+ * to give any, so its document is under those of the document that started the load: the parent for the element's
+ * attribute, and for a script's navigation the ones the navigation carried.  One that carried none (a traversal of
+ * the history) takes the parent's, and those of the frame's own document too when that has the initiator's origin and
+ * the parent's is another: both are kept, so the document is never under less than either.  Returns 0, or ENOMEM.
  */
-static void
+static int
 frame_load_note_policies(
 	struct frame_load *load,
 	const char *location,
@@ -1886,31 +1896,58 @@ frame_load_note_policies(
 {
 	struct bind_window *parent;
 	struct bind_window *own;
+	struct wb_buffer carried;
+	const char *rules;
+	int inherits;
 	int same;
+	int error;
 
-	/* Any other document has a response, or takes its policies when it is made. */
+	/* Any other document has a response, or takes its policies when it is made (a blank or srcdoc one has no URL here). */
 	parent = load->element->node.document->view;
-	if (parent == NULL || (strncmp(location, "data:", 5U) != 0 && strncmp(location, "blob:", 5U) != 0))
-		return;
+	if (parent == NULL)
+		return 0;
+	inherits = bind_csp_url_inherits(location);
+	if (!inherits)
+		return 0;
+
+	/* What a script's navigation carried: the policies its document had when it asked. */
+	rules = load->element->child_rules;
+	if (initiator != NULL && rules != NULL && rules[0] == 'P') {
+		load->inherited = strdup(rules);
+		if (load->inherited == NULL)
+			return ENOMEM;
+		return 0;
+	}
 
 	/* The parent's, those it has now: one it gets later is not the frame's. */
-	same = 1;
-	if (initiator != NULL)
+	wb_buffer_init(&carried);
+	error = bind_csp_carry(parent, &carried);
+
+	/* A navigation of another origin than the parent's may be the frame's own document's. */
+	own = NULL;
+	if (error == 0 && initiator != NULL) {
 		same = bind_origin_same(initiator, bind_window_origin(parent));
-	if (same) {
-		load->policies = parent->csp_count;
-		return;
+		if (!same)
+			own = bind_frame_child(&load->element->node);
+	}
+	if (own != NULL) {
+		same = bind_origin_same(initiator, bind_window_origin(own));
+		if (same)
+			error = bind_csp_carry(own, &carried);
 	}
 
-	/* The frame's own document's, when that navigated it. */
-	own = bind_frame_child(&load->element->node);
-	if (own == NULL)
-		return;
-	same = bind_origin_same(initiator, bind_window_origin(own));
-	if (same) {
-		load->policies = own->csp_count;
-		load->policies_own = 1;
+	/* The load keeps a copy, as the documents may be gone when its response is shown. */
+	if (error == 0) {
+		load->inherited = strdup(wb_buffer_string(&carried));
+		if (load->inherited == NULL)
+			error = ENOMEM;
 	}
+	wb_buffer_release(&carried);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the load holds the policies of its document. */
+	return 0;
 }
 
 /*
@@ -2950,9 +2987,6 @@ frame_load_activate(
 			current = frame_load_current(load);
 			if (!current)
 				goto release_roots;
-
-			/* Its policies may be the next document's too, so it stays until they are copied. */
-			roots[1] = &realm->cell;
 		}
 
 		/* Installs the actual parsed graph, never an earlier blank substitute; a sandbox its headers set without allow-same-origin makes its origin opaque from the start, before the prelude runs. */
@@ -2961,13 +2995,12 @@ frame_load_activate(
 		if (error != 0)
 			goto release_roots;
 
-		/* The policies a data: or blob: document takes from the one that started its load (a refused one shows nothing they could stop). */
-		if (load->policies_own && leaving != NULL)
-			error = bind_csp_inherit(window, leaving, load->policies);
-		else
-			error = bind_csp_inherit(window, parent, load->policies);
-		if (error != 0)
-			goto release_roots;
+		/* The policies a data: or blob: document takes from the one that started its load, before it is parsed for scripts. */
+		if (load->inherited != NULL) {
+			error = bind_csp_take(window, load->inherited);
+			if (error != 0)
+				goto release_roots;
+		}
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
