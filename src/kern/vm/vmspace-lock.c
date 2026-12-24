@@ -459,8 +459,13 @@ lock_record_locked(
 		region = region->next;
 	}
 
-	/* The table holds only so many records. */
-	if (table->count + gathered.count > VM_LOCK_RANGES_MAX) {
+	/*
+	 * The table holds only so many records.  A range already recorded
+	 * adds none, so a table that unlocking a part took past the limit
+	 * does not refuse it.
+	 */
+	if (gathered.count != 0 &&
+	    table->count + gathered.count > VM_LOCK_RANGES_MAX) {
 		error = EAGAIN;
 		goto failed;
 	}

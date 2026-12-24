@@ -232,9 +232,13 @@ MUTATIONS = [
      "\t\t    gathered->bytes > gathered->byte_room)\n\t\t\treturn EAGAIN;\n",
      "the walk ends at once past the room"),
     ("U18", LOCK,
-     "if (table->count + gathered.count > VM_LOCK_RANGES_MAX) {",
-     "if (table->count > VM_LOCK_RANGES_MAX + 1U) {",
+     "table->count + gathered.count > VM_LOCK_RANGES_MAX) {",
+     "table->count > VM_LOCK_RANGES_MAX + 1U) {",
      "a range with records left unmade is taken"),
+    ("U19", LOCK,
+     "if (gathered.count != 0 &&\n\t    table->count",
+     "if (table->count",
+     "a table past the limit refuses what is already locked"),
 ]
 
 

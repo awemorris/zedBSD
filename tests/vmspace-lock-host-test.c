@@ -1333,14 +1333,20 @@ run_system_limit(
 	CHECK_BOOKS(4, 4);
 }
 
-/* A full table takes no new range, but a part of one can still be unlocked. */
+/*
+ * A full table takes no new range, but a part of one can still be unlocked,
+ * and what stays locked can be locked again.
+ */
 static void
 run_ranges_max(
 	void)
 {
 	struct vmspace *vm;
 	struct vm_lock_range *range;
+	struct vm_lock_range **ranges;
 	uintptr_t far;
+	uint64_t bytes;
+	size_t capacity;
 	unsigned n;
 
 	vm = setup(3);
@@ -1365,6 +1371,29 @@ run_ranges_max(
 	CHECK_BOOKS(3, 3);
 	CHECK(unlock_pages(vm, 1, 2) == 0);
 	CHECK(vm->lock_table.count == VM_LOCK_RANGES_MAX + 1U);
+	CHECK_BOOKS(2, 2);
+
+	/* Past the limit, what is already locked adds no record. */
+	ranges = vm->lock_table.ranges;
+	capacity = vm->lock_table.capacity;
+	bytes = vm->lock_table.bytes;
+	record_allocs = 0;
+	CHECK(lock_pages(vm, 0, 1) == 0);
+	CHECK(lock_as_user(vm, 2, 3) == 0);
+	CHECK(record_allocs == 0);
+
+	/* A page that is not locked still needs one, alone or with others. */
+	CHECK(lock_pages(vm, 1, 2) == EAGAIN);
+	CHECK(lock_as_user(vm, 0, 3) == EAGAIN);
+	CHECK(lock_pages(vm, 10, 11) == EAGAIN);
+
+	CHECK(vm->lock_table.count == VM_LOCK_RANGES_MAX + 1U);
+	CHECK(vm->lock_table.ranges == ranges);
+	CHECK(vm->lock_table.capacity == capacity);
+	CHECK(vm->lock_table.bytes == bytes);
+	EXPECT_RANGE(vm, 0, 0, 1);
+	EXPECT_RANGE(vm, 1, 2, 3);
+	CHECK(vm->lock_busy == 0);
 	CHECK_BOOKS(2, 2);
 	vmspace_put(vm);
 	CHECK_BOOKS(0, 0);
