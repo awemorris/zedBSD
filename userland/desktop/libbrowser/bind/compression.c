@@ -100,6 +100,7 @@ static int compression_inflate_feed(struct compression_stream *state, const unsi
 static int compression_inflate_body(struct compression_stream *state, const unsigned char **input, size_t *length, struct wb_buffer *out, char *message);
 static int compression_gzip_header(const unsigned char *bytes, size_t length, size_t *header_length, char *message);
 static void compression_fault(char *message, const char *sentence);
+static const char *compression_zlib_sentence(int result, const char *detail);
 static uint32_t compression_read32(const unsigned char *bytes);
 static void compression_write32(unsigned char *bytes, uint32_t value);
 
@@ -417,7 +418,7 @@ compression_flush(
 	if (!state->compress) {
 		if (state->phase != COMPRESSION_PHASE_DONE) {
 			compression_close(state);
-			status = vm_throw_type_error(realm, "Compressed input was truncated.");
+			status = vm_throw_type_error(realm, "The compressed data ends before it is complete.");
 			return status;
 		}
 		compression_close(state);
@@ -706,10 +707,7 @@ compression_inflate_body(
 
 		/* A fault in the data. */
 		if (result == Z_DATA_ERROR || result == Z_NEED_DICT || result == Z_STREAM_ERROR || result == Z_MEM_ERROR) {
-			if (state->stream.msg != NULL)
-				snprintf(message, COMPRESSION_MESSAGE_LENGTH, "The compressed data was not valid: %s.", state->stream.msg);
-			else
-				compression_fault(message, "The compressed data is damaged.");
+			compression_fault(message, compression_zlib_sentence(result, state->stream.msg));
 			return result == Z_MEM_ERROR ? ENOMEM : EINVAL;
 		}
 
@@ -831,6 +829,40 @@ compression_fault(
 	const char *sentence)
 {
 	snprintf(message, COMPRESSION_MESSAGE_LENGTH, "%s", sentence);
+}
+
+/* Tells what is wrong with data zlib refused, from zlib's result and the detail it names the fault with. */
+static const char *
+compression_zlib_sentence(
+	int result,
+	const char *detail)
+{
+	static const struct {
+		const char *detail;
+		const char *sentence;
+	} faults[] = {
+		{ "incorrect header check", "The header is not one of this format." },
+		{ "unknown compression method", "The header names a compression method that is not supported." },
+		{ "invalid window size", "The header names a window size that is not supported." },
+		{ "preset dictionary not supported", "The data needs a preset dictionary, which is not supported." },
+		{ "incorrect data check", "The checksum does not match the data." }
+	};
+	size_t index;
+	int differs;
+
+	/* A zlib that asks for the dictionary names no detail. */
+	if (result == Z_NEED_DICT)
+		return "The data needs a preset dictionary, which is not supported.";
+
+	/* The faults of the header and of the checksum, by zlib's name of them. */
+	for (index = 0; detail != NULL && index < sizeof(faults) / sizeof(faults[0]); index++) {
+		differs = strcmp(detail, faults[index].detail);
+		if (differs == 0)
+			return faults[index].sentence;
+	}
+
+	/* Every other fault is in the deflate data itself. */
+	return "The compressed data is damaged.";
 }
 
 /* Reads four bytes as a little endian number. */

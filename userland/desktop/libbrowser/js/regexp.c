@@ -1851,7 +1851,7 @@ regexp_parse_atom_escape(
 		parser->position++;
 		unit = regexp_unit(parser, 0);
 		if (unit != '<')
-			return regexp_fail(parser, "\\k needs a group name in <>");
+			return regexp_fail(parser, "'\\k' needs a group name in <>");
 		parser->position++;
 		error = regexp_parse_group_name(parser, &offset, &length);
 		if (error != 0)
@@ -2114,7 +2114,7 @@ regexp_parse_character_escape(
 
 		/* \u without its digits. */
 		if (parser->unicode)
-			return regexp_fail(parser, "\\u is not followed by a code point");
+			return regexp_fail(parser, "'\\u' is not followed by a code point");
 		*code_point = 'u';
 		return 0;
 	default:
@@ -2184,14 +2184,14 @@ regexp_parse_unicode_escape(
 
 			/* A code point past the last is an error. */
 			if (value > REGEXP_CODE_POINT_MAX)
-				return regexp_fail(parser, "\\u is not followed by a code point");
+				return regexp_fail(parser, "'\\u' is not followed by a code point");
 			digits++;
 			parser->position++;
 		}
 
 		/* The braces must hold digits and close. */
 		if (digits == 0 || unit != '}')
-			return regexp_fail(parser, "\\u is not followed by a code point");
+			return regexp_fail(parser, "'\\u' is not followed by a code point");
 		parser->position++;
 		*code_point = value;
 		*valid = 1;
@@ -2668,22 +2668,22 @@ regexp_parse_property(
 		negated = 1;
 	parser->position++;
 	if (regexp_unit(parser, 0) != '{')
-		return regexp_fail(parser, "\\p or \\P names no known property");
+		return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 	parser->position++;
 
 	/* A name (with digits, a lone value may have them; the name before an = may not). */
 	length = regexp_read_property_text(parser, 1, name);
 	if (length == 0)
-		return regexp_fail(parser, "\\p or \\P names no known property");
+		return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 
 	/* The name and a value, or a lone value. */
 	if (regexp_unit(parser, 0) == '=') {
 		parser->position++;
 		if (!regexp_property_char(name[0], 0) || strpbrk(name, "0123456789") != NULL)
-			return regexp_fail(parser, "\\p or \\P names no known property");
+			return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 		length = regexp_read_property_text(parser, 1, value);
 		if (length == 0)
-			return regexp_fail(parser, "\\p or \\P names no known property");
+			return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 		if (strcmp(name, "General_Category") == 0 || strcmp(name, "gc") == 0) {
 			kind = JS_PROPERTY_GENERAL_CATEGORY;
 		} else if (strcmp(name, "Script") == 0 || strcmp(name, "sc") == 0) {
@@ -2691,7 +2691,7 @@ regexp_parse_property(
 		} else if (strcmp(name, "Script_Extensions") == 0 || strcmp(name, "scx") == 0) {
 			kind = JS_PROPERTY_SCRIPT_EXTENSIONS;
 		} else {
-			return regexp_fail(parser, "\\p or \\P names no known property");
+			return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 		}
 
 		property = js_unicode_property(kind, value);
@@ -2708,7 +2708,7 @@ regexp_parse_property(
 
 				/* The }. */
 				if (regexp_unit(parser, 0) != '}')
-					return regexp_fail(parser, "\\p or \\P names no known property");
+					return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 				parser->position++;
 
 				/* Succeeded: the property of strings. */
@@ -2720,11 +2720,11 @@ regexp_parse_property(
 
 	/* A name the tables do not have. */
 	if (property == NULL)
-		return regexp_fail(parser, "\\p or \\P names no known property");
+		return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 
 	/* The }. */
 	if (regexp_unit(parser, 0) != '}')
-		return regexp_fail(parser, "\\p or \\P names no known property");
+		return regexp_fail(parser, "'\\p' or '\\P' names no known property");
 	parser->position++;
 
 	/* Succeeded: the property. */
@@ -4733,7 +4733,7 @@ regexp_resolve_names(
 
 		/* A reference to a name no group has, or to the one group of its name. */
 		if (found == 0)
-			return regexp_fail(parser, "\\k names a group that does not exist");
+			return regexp_fail(parser, "'\\k' names a group that does not exist");
 		if (found == 1) {
 			regexp_node(parser, (int32_t)index)->kind = REGEXP_NODE_BACKREF;
 			regexp_node(parser, (int32_t)index)->value = capture;

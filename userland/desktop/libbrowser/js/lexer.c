@@ -977,16 +977,16 @@ lexer_identifier(
 		second = lexer_peek(lexer, 1);
 		if (unit == '\\') {
 			if (second != 'u')
-				lexer_fail(lexer, "Invalid Unicode escape sequence");
+				lexer_fail(lexer, "a '\\' in a name must begin a '\\u' escape");
 			lexer->position += 2U;
 			code_point = lexer_unicode_escape(lexer, &valid);
 			if (!valid)
-				lexer_fail(lexer, "Invalid Unicode escape sequence");
+				lexer_fail(lexer, "'\\u' is not followed by a code point");
 			allowed = lexer_is_identifier_part(code_point);
 			if (first)
 				allowed = lexer_is_identifier_start(code_point);
 			if (!allowed)
-				lexer_fail(lexer, "Invalid Unicode escape sequence");
+				lexer_fail(lexer, "a '\\u' escape names a character that cannot be in a name");
 			token->escaped = 1;
 			lexer_append_code_point(lexer, units, code_point);
 			first = 0;
@@ -2129,14 +2129,14 @@ js_legacy_octal_message(
 	/* A number: 01 or 08. */
 	if (number) {
 		if (legacy_octal == JS_LEGACY_DECIMAL)
-			return "Decimals with leading zeros are not allowed in strict mode.";
-		return "Octal literals are not allowed in strict mode.";
+			return "strict code cannot hold a decimal number with a leading 0";
+		return "strict code cannot hold an octal number with a leading 0";
 	}
 
 	/* A string: \8 or \9, or an octal escape. */
 	if (legacy_octal == JS_LEGACY_DECIMAL)
-		return "\\8 and \\9 are not allowed in strict mode.";
-	return "Octal escape sequences are not allowed in strict mode.";
+		return "strict code cannot hold '\\8' or '\\9'";
+	return "strict code cannot hold an octal escape";
 }
 
 /* Fails the parse at the lexer's place. */

@@ -2203,7 +2203,7 @@ regexp_compile_method(
 	other = regexp_state_of(pattern);
 	if (other != NULL) {
 		if (flags != VM_VALUE_UNDEFINED) {
-			error = vm_throw_type_error(realm, "Cannot supply flags when constructing one RegExp from another");
+			error = vm_throw_type_error(realm, "RegExp.prototype.compile takes no flags when its pattern is a RegExp");
 			return error;
 		}
 
