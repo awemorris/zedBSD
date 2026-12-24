@@ -835,6 +835,7 @@ test_x64_distances(void)
 	static const unsigned char kept16[] = { 0x40, 0xf4 };
 	static const unsigned char other_section[] = { 0x90, 0xf4 };
 	static const unsigned char equated[] = { 0x90, 0x90, 0xf4 };
+	static const unsigned char common[] = { 0xf4 };
 	static const char *const refused[] = {
 		/* A jump that may be shortened, forward or conditional. */
 		".text\na:\njmp c\nc:\nb:\n.if b - a\n.endif\n",
@@ -867,6 +868,9 @@ test_x64_distances(void)
 
 	/* A name set to a fixed distance is that distance. */
 	expect_x64(".text\na:\nnop\nnop\nb:\n.set d, b - a\n.if d == 2\nhlt\n.endif\n", equated, 3, 3);
+
+	/* A local common symbol is a label of .bss after the alignment before it. */
+	expect_x64(".bss\n.balign 4\na:\n.local x\n.comm x, 4\n.text\n.if x - a == 0\nhlt\n.endif\n", common, 1, 1);
 
 	for (index = 0; index < ZC_COUNTOF(refused); index++) {
 		run_x64(&result, refused[index]);
