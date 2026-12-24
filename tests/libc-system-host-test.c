@@ -77,7 +77,6 @@ struct pthread_tcb {
 	struct pthread_tcb *next;
 	struct pthread_tcb *detached_next;
 	unsigned detached;
-	unsigned detached_queued;
 };
 static struct atfork_handler atfork_handlers[2];
 static unsigned atfork_count;
@@ -92,7 +91,6 @@ static volatile uint32_t detached_generation;
 static unsigned detached_reaper_started;
 static pthread_t detached_reaper_tid;
 static struct pthread_tcb *detached_head;
-static struct pthread_tcb *detached_tail;
 static struct pthread_tcb *tcb_list;
 extern void __stdio_fork_child(void) __attribute__((weak));
 
