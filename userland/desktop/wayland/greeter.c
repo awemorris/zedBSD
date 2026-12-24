@@ -16,7 +16,9 @@
  *   READY                   GO: the display may be taken (handoff.c)
  *   STYLES name             STYLES password[ pin]: how the user may log in now
  *   AUTH name style         then the secret's line: OK, the user is in; FAIL reason
- *   POWER poweroff|reboot   OK (sent by libkeiland-backend's power, ws131-p005)
+ *   POWER poweroff|reboot   OK (sent by libkeiland-backend's power, ws131-p005);
+ *                           a failure is said under the field, and the
+ *                           screen takes input again
  *
  * After OK the screen says "Starting session..." and takes no input until
  * sessiond closes the descriptor, once the session is ready to take the
@@ -152,6 +154,9 @@
 /* The longest wait for the "Shutting down..." picture before the power request goes (ws099-p009). */
 #define GREETER_POWER_MS	1000U
 
+/* How long a power request is asked again while the backend awaits another answer (EBUSY), from the press. */
+#define GREETER_POWER_BUSY_MS	5000U
+
 /* The dots of the power screen's spinner, and the time one turn takes. */
 #define GREETER_SPINNER_DOTS	8U
 #define GREETER_SPINNER_MS	1200U
@@ -278,7 +283,9 @@ static unsigned greeter_starting;
  * frame count and time when it was pressed.  The screen says "Shutting
  * down..." first, and the request goes to sessiond once that picture has
  * been shown (the frame count has moved on twice, or GREETER_POWER_MS has
- * passed), so the picture the display keeps at the end is that one.
+ * passed), so the picture the display keeps at the end is that one.  A
+ * request that cannot be asked, or that sessiond could not carry out, ends
+ * this state (greeter_power_failed): the screen takes input again.
  */
 static char greeter_powering[16];
 static unsigned greeter_power_sent;
@@ -384,6 +391,7 @@ static void greeter_type(struct kwl_server *server, uint32_t key);
 static void greeter_submit(struct kwl_server *server);
 static void greeter_power(struct kwl_server *server, const char *what);
 static void greeter_power_send(struct kwl_server *server);
+static void greeter_power_failed(struct kwl_server *server);
 static void greeter_draw_power(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
 static void greeter_answered(struct kwl_server *server, int error);
 static void greeter_unlock(struct kwl_server *server);
@@ -609,6 +617,27 @@ kwl_greeter_answer(
 		}
 
 		/* Not an answer: the attempt still waits. */
+		return;
+	}
+
+	/*
+	 * A power request's answer ends here: it is not a secret's, which
+	 * greeter_answered would say the login failed for.  Granted, the machine
+	 * is ending.  Otherwise the login screen takes input again and says so;
+	 * a locked session's lock screen (the request came from the session,
+	 * which locked meanwhile) keeps a notification.
+	 */
+	if (request == KL_BACKEND_SESSION_POWER) {
+		if (error == 0)
+			return;
+		printf("KWL GREETER power answer error=%d what=%s\n", error, greeter_powering);
+		if (greeter_powering[0] != '\0') {
+			greeter_power_failed(server);
+		} else {
+			kwl_power_failed_notify(server);
+		}
+
+		/* Said. */
 		return;
 	}
 
@@ -1005,6 +1034,7 @@ kwl_greeter_tick(
 	struct kwl_server *server)
 {
 	uint64_t now_ms;
+	uint64_t due_ms;
 	int64_t minute;
 	int shown;
 
@@ -1061,13 +1091,20 @@ kwl_greeter_tick(
 	/*
 	 * Shutting down: the spinner turns with the frames, and the request
 	 * goes once its picture is shown (two frames, or GREETER_POWER_MS,
-	 * whose end the timer wakes for).
+	 * whose end the timer wakes for).  One held back by another request is
+	 * asked again with the next passes, until GREETER_POWER_BUSY_MS.
 	 */
 	if (greeter_powering[0] != '\0') {
 		server->dirty = 1;
 		greeter_power_send(server);
-		if (!greeter_power_sent)
-			kwl_timer_wake_at(server, &greeter_power_timer, "greeter-power", greeter_power_ms + GREETER_POWER_MS);
+		if (greeter_powering[0] != '\0' && !greeter_power_sent) {
+			/* The next time that changes what is done: the picture's longest wait, then the giving up. */
+			now_ms = kwl_milliseconds();
+			due_ms = greeter_power_ms + GREETER_POWER_MS;
+			if (now_ms >= due_ms)
+				due_ms = greeter_power_ms + GREETER_POWER_BUSY_MS;
+			kwl_timer_wake_at(server, &greeter_power_timer, "greeter-power", due_ms);
+		}
 	}
 }
 
@@ -1998,7 +2035,10 @@ greeter_power(
 /*
  * Asks for the power action once the "Shutting down..." picture has been
  * shown (two frames on, or GREETER_POWER_MS).  The backend sends it to
- * sessiond (ws131-p005); sessiond's answer is read with the others.
+ * sessiond (ws131-p005); sessiond's answer is read with the others.  While
+ * the backend awaits another answer (a password's check) it is left unsent
+ * for the next pass, until GREETER_POWER_BUSY_MS; a request that cannot be
+ * sent ends the "Shutting down..." state.
  */
 static void
 greeter_power_send(
@@ -2024,12 +2064,39 @@ greeter_power_send(
 	if (reboot == 0)
 		action = KL_BACKEND_POWER_REBOOT;
 
-	/* The request, through the backend. */
-	greeter_power_sent = 1U;
+	/* The request, through the backend; one that must wait for another answer is asked again. */
 	error = kl_backend_power_action(server->backend, action);
+	if (error == EBUSY && elapsed < GREETER_POWER_BUSY_MS)
+		return;
+	greeter_power_sent = 1U;
 	if (error != 0)
 		printf("KWL GREETER send errno=%d\n", error);
 	printf("KWL GREETER power=%s frames=%llu ms=%llu\n", greeter_powering, (unsigned long long)(server->frame - greeter_power_frame), (unsigned long long)elapsed);
+
+	/* Not asked: the screen comes back and says so. */
+	if (error != 0)
+		greeter_power_failed(server);
+}
+
+/*
+ * Ends a power request that could not be asked or carried out: the card and
+ * the buttons come back and take input again, and the line under the field
+ * says what happened and what works.
+ */
+static void
+greeter_power_failed(
+	struct kwl_server *server)
+{
+	/* The log names the request before it is dropped. */
+	printf("KWL GREETER power failed what=%s\n", greeter_powering);
+
+	/* No request waits any more. */
+	greeter_powering[0] = '\0';
+	greeter_power_sent = 0U;
+
+	/* What happened, and what to do next. */
+	snprintf(greeter_message, sizeof(greeter_message), "%s", kl_tr("Could not turn off. Hold the power button."));
+	server->dirty = 1;
 }
 
 /* Draws the card of a machine that is ending: "Shutting down..." or "Restarting...", and a turning ring of dots. */

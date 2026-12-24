@@ -19,7 +19,9 @@
  * ends the session as App Home's Log Out did, Cancel closes it.  Esc, a
  * press outside the card and a swipe of two fingers down on the touch pad
  * cancel; Tab and the arrows move the keys' choice, Enter and Space take
- * it.  While it shows it takes every key, button and motion.
+ * it.  While it shows it takes every key, button and motion.  A Power Off
+ * or Restart that cannot be asked, or that sessiond does not carry out, is
+ * said as a notification (kwl_power_failed_notify).
  * Log: "KWL POWER dialog open source=S poweroff=0|1 restart=0|1" and
  * "KWL POWER choice=poweroff|restart|logout|cancel via=V error=E".
  */
@@ -317,6 +319,19 @@ kwl_power_dialog_tick(
 }
 
 /*
+ * Says that the machine could not be turned off or restarted, as a
+ * notification of the compositor's own (a locked screen shows nothing of
+ * it, and it stays in the notification log).
+ */
+void
+kwl_power_failed_notify(
+	struct kwl_server *server)
+{
+	/* What happened, and what works without the system: the button held. */
+	(void)kwl_notify_post_system(server, kl_tr("Power"), kl_tr("Could not turn off. Hold the power button."), 0U);
+}
+
+/*
  * Draws the dialog over everything but the cursor: the darkened desktop and
  * the card with its four buttons, fading in as it opens and out as it
  * closes.
@@ -454,6 +469,10 @@ power_choose(
 
 	/* The log says what was chosen and how it went. */
 	printf("KWL POWER choice=%s via=%s error=%d\n", kwl_power_choice_name(choice), via, error);
+
+	/* A request that could not even be sent is said at once (sessiond's answer to one sent comes by handoff.c). */
+	if (error != 0)
+		kwl_power_failed_notify(server);
 }
 
 /*

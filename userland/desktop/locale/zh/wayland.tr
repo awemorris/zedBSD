@@ -153,6 +153,10 @@ msg	A security key's PIN has at least four characters.	安全密钥 PIN 至少�
 msg	Shutting down...	正在关机...
 # userland/desktop/wayland/greeter.c:2070
 msg	Restarting...	正在重启...
+# userland/desktop/wayland/greeter.c:2098, userland/desktop/wayland/power-dialog.c:331
+msg	Could not turn off. Hold the power button.	无法关机。请长按电源键。
+# userland/desktop/wayland/power-dialog.c:331
+msg	Power	电源
 # userland/desktop/wayland/greeter.c:2172
 msg	Busy. Try again.	正忙，请重试。
 # userland/desktop/wayland/greeter.c:2174, userland/desktop/wayland/greeter.c:2218

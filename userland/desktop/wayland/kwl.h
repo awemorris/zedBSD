@@ -3096,6 +3096,7 @@ int kwl_power_dialog_key(struct kwl_server *server, uint32_t key, uint32_t state
 int kwl_power_dialog_motion(struct kwl_server *server);
 int kwl_power_dialog_swipe(struct kwl_server *server, int down);
 void kwl_power_dialog_tick(struct kwl_server *server);
+void kwl_power_failed_notify(struct kwl_server *server);
 void kwl_switch_tick(struct kwl_server *server);
 void kwl_glass_place(struct kwl_server *server, struct kwl_object *surface, int32_t width, int32_t height, int32_t step);
 void kwl_glass_space(struct kwl_server *server, int32_t *width, int32_t *height);
