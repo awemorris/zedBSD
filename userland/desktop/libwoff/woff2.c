@@ -156,6 +156,23 @@ struct woff2_point {
 };
 
 /*
+ * How one of the 128 flag values stores a step.
+ *
+ * The packed bytes, read as one big-endian number, hold the X field above the
+ * Y field and nothing else, so the width of the Y field alone parts them.  A
+ * step along an axis is sign * (field + add).  An axis the format leaves out
+ * has a sign of 0, which makes its step 0.
+ */
+struct woff2_point_format {
+	uint8_t triplet_bytes;
+	uint8_t y_bits;
+	uint16_t x_add;
+	uint16_t y_add;
+	int8_t x_sign;
+	int8_t y_sign;
+};
+
+/*
  * Everything one decoding holds.
  *
  * It lives on the stack of woff2_decode, and woff2_release gives back every
@@ -199,6 +216,145 @@ static const char woff2_known_tags[WOFF2_KNOWN_TAG_COUNT][5] = {
 	"Gloc", "Feat", "Sill"
 };
 
+/*
+ * The format of every flag value, indexed by the value.
+ *
+ * It never changes.  The rows are the table of W3C Recommendation "WOFF File
+ * Format 2.0", 08 August 2024, section 5.2 "Decoding of variable-length X and
+ * Y coordinates": Byte Count, Y bits, Delta X, Delta Y, X sign and Y sign.
+ * Byte Count is kept as printed there, so it also counts the flag byte.
+ */
+static const struct woff2_point_format woff2_point_formats[128] = {
+	{ 2,  8,    0,    0,  0, -1 },	/* 0 */
+	{ 2,  8,    0,    0,  0,  1 },	/* 1 */
+	{ 2,  8,    0,  256,  0, -1 },	/* 2 */
+	{ 2,  8,    0,  256,  0,  1 },	/* 3 */
+	{ 2,  8,    0,  512,  0, -1 },	/* 4 */
+	{ 2,  8,    0,  512,  0,  1 },	/* 5 */
+	{ 2,  8,    0,  768,  0, -1 },	/* 6 */
+	{ 2,  8,    0,  768,  0,  1 },	/* 7 */
+	{ 2,  8,    0, 1024,  0, -1 },	/* 8 */
+	{ 2,  8,    0, 1024,  0,  1 },	/* 9 */
+	{ 2,  0,    0,    0, -1,  0 },	/* 10 */
+	{ 2,  0,    0,    0,  1,  0 },	/* 11 */
+	{ 2,  0,  256,    0, -1,  0 },	/* 12 */
+	{ 2,  0,  256,    0,  1,  0 },	/* 13 */
+	{ 2,  0,  512,    0, -1,  0 },	/* 14 */
+	{ 2,  0,  512,    0,  1,  0 },	/* 15 */
+	{ 2,  0,  768,    0, -1,  0 },	/* 16 */
+	{ 2,  0,  768,    0,  1,  0 },	/* 17 */
+	{ 2,  0, 1024,    0, -1,  0 },	/* 18 */
+	{ 2,  0, 1024,    0,  1,  0 },	/* 19 */
+	{ 2,  4,    1,    1, -1, -1 },	/* 20 */
+	{ 2,  4,    1,    1,  1, -1 },	/* 21 */
+	{ 2,  4,    1,    1, -1,  1 },	/* 22 */
+	{ 2,  4,    1,    1,  1,  1 },	/* 23 */
+	{ 2,  4,    1,   17, -1, -1 },	/* 24 */
+	{ 2,  4,    1,   17,  1, -1 },	/* 25 */
+	{ 2,  4,    1,   17, -1,  1 },	/* 26 */
+	{ 2,  4,    1,   17,  1,  1 },	/* 27 */
+	{ 2,  4,    1,   33, -1, -1 },	/* 28 */
+	{ 2,  4,    1,   33,  1, -1 },	/* 29 */
+	{ 2,  4,    1,   33, -1,  1 },	/* 30 */
+	{ 2,  4,    1,   33,  1,  1 },	/* 31 */
+	{ 2,  4,    1,   49, -1, -1 },	/* 32 */
+	{ 2,  4,    1,   49,  1, -1 },	/* 33 */
+	{ 2,  4,    1,   49, -1,  1 },	/* 34 */
+	{ 2,  4,    1,   49,  1,  1 },	/* 35 */
+	{ 2,  4,   17,    1, -1, -1 },	/* 36 */
+	{ 2,  4,   17,    1,  1, -1 },	/* 37 */
+	{ 2,  4,   17,    1, -1,  1 },	/* 38 */
+	{ 2,  4,   17,    1,  1,  1 },	/* 39 */
+	{ 2,  4,   17,   17, -1, -1 },	/* 40 */
+	{ 2,  4,   17,   17,  1, -1 },	/* 41 */
+	{ 2,  4,   17,   17, -1,  1 },	/* 42 */
+	{ 2,  4,   17,   17,  1,  1 },	/* 43 */
+	{ 2,  4,   17,   33, -1, -1 },	/* 44 */
+	{ 2,  4,   17,   33,  1, -1 },	/* 45 */
+	{ 2,  4,   17,   33, -1,  1 },	/* 46 */
+	{ 2,  4,   17,   33,  1,  1 },	/* 47 */
+	{ 2,  4,   17,   49, -1, -1 },	/* 48 */
+	{ 2,  4,   17,   49,  1, -1 },	/* 49 */
+	{ 2,  4,   17,   49, -1,  1 },	/* 50 */
+	{ 2,  4,   17,   49,  1,  1 },	/* 51 */
+	{ 2,  4,   33,    1, -1, -1 },	/* 52 */
+	{ 2,  4,   33,    1,  1, -1 },	/* 53 */
+	{ 2,  4,   33,    1, -1,  1 },	/* 54 */
+	{ 2,  4,   33,    1,  1,  1 },	/* 55 */
+	{ 2,  4,   33,   17, -1, -1 },	/* 56 */
+	{ 2,  4,   33,   17,  1, -1 },	/* 57 */
+	{ 2,  4,   33,   17, -1,  1 },	/* 58 */
+	{ 2,  4,   33,   17,  1,  1 },	/* 59 */
+	{ 2,  4,   33,   33, -1, -1 },	/* 60 */
+	{ 2,  4,   33,   33,  1, -1 },	/* 61 */
+	{ 2,  4,   33,   33, -1,  1 },	/* 62 */
+	{ 2,  4,   33,   33,  1,  1 },	/* 63 */
+	{ 2,  4,   33,   49, -1, -1 },	/* 64 */
+	{ 2,  4,   33,   49,  1, -1 },	/* 65 */
+	{ 2,  4,   33,   49, -1,  1 },	/* 66 */
+	{ 2,  4,   33,   49,  1,  1 },	/* 67 */
+	{ 2,  4,   49,    1, -1, -1 },	/* 68 */
+	{ 2,  4,   49,    1,  1, -1 },	/* 69 */
+	{ 2,  4,   49,    1, -1,  1 },	/* 70 */
+	{ 2,  4,   49,    1,  1,  1 },	/* 71 */
+	{ 2,  4,   49,   17, -1, -1 },	/* 72 */
+	{ 2,  4,   49,   17,  1, -1 },	/* 73 */
+	{ 2,  4,   49,   17, -1,  1 },	/* 74 */
+	{ 2,  4,   49,   17,  1,  1 },	/* 75 */
+	{ 2,  4,   49,   33, -1, -1 },	/* 76 */
+	{ 2,  4,   49,   33,  1, -1 },	/* 77 */
+	{ 2,  4,   49,   33, -1,  1 },	/* 78 */
+	{ 2,  4,   49,   33,  1,  1 },	/* 79 */
+	{ 2,  4,   49,   49, -1, -1 },	/* 80 */
+	{ 2,  4,   49,   49,  1, -1 },	/* 81 */
+	{ 2,  4,   49,   49, -1,  1 },	/* 82 */
+	{ 2,  4,   49,   49,  1,  1 },	/* 83 */
+	{ 3,  8,    1,    1, -1, -1 },	/* 84 */
+	{ 3,  8,    1,    1,  1, -1 },	/* 85 */
+	{ 3,  8,    1,    1, -1,  1 },	/* 86 */
+	{ 3,  8,    1,    1,  1,  1 },	/* 87 */
+	{ 3,  8,    1,  257, -1, -1 },	/* 88 */
+	{ 3,  8,    1,  257,  1, -1 },	/* 89 */
+	{ 3,  8,    1,  257, -1,  1 },	/* 90 */
+	{ 3,  8,    1,  257,  1,  1 },	/* 91 */
+	{ 3,  8,    1,  513, -1, -1 },	/* 92 */
+	{ 3,  8,    1,  513,  1, -1 },	/* 93 */
+	{ 3,  8,    1,  513, -1,  1 },	/* 94 */
+	{ 3,  8,    1,  513,  1,  1 },	/* 95 */
+	{ 3,  8,  257,    1, -1, -1 },	/* 96 */
+	{ 3,  8,  257,    1,  1, -1 },	/* 97 */
+	{ 3,  8,  257,    1, -1,  1 },	/* 98 */
+	{ 3,  8,  257,    1,  1,  1 },	/* 99 */
+	{ 3,  8,  257,  257, -1, -1 },	/* 100 */
+	{ 3,  8,  257,  257,  1, -1 },	/* 101 */
+	{ 3,  8,  257,  257, -1,  1 },	/* 102 */
+	{ 3,  8,  257,  257,  1,  1 },	/* 103 */
+	{ 3,  8,  257,  513, -1, -1 },	/* 104 */
+	{ 3,  8,  257,  513,  1, -1 },	/* 105 */
+	{ 3,  8,  257,  513, -1,  1 },	/* 106 */
+	{ 3,  8,  257,  513,  1,  1 },	/* 107 */
+	{ 3,  8,  513,    1, -1, -1 },	/* 108 */
+	{ 3,  8,  513,    1,  1, -1 },	/* 109 */
+	{ 3,  8,  513,    1, -1,  1 },	/* 110 */
+	{ 3,  8,  513,    1,  1,  1 },	/* 111 */
+	{ 3,  8,  513,  257, -1, -1 },	/* 112 */
+	{ 3,  8,  513,  257,  1, -1 },	/* 113 */
+	{ 3,  8,  513,  257, -1,  1 },	/* 114 */
+	{ 3,  8,  513,  257,  1,  1 },	/* 115 */
+	{ 3,  8,  513,  513, -1, -1 },	/* 116 */
+	{ 3,  8,  513,  513,  1, -1 },	/* 117 */
+	{ 3,  8,  513,  513, -1,  1 },	/* 118 */
+	{ 3,  8,  513,  513,  1,  1 },	/* 119 */
+	{ 4, 12,    0,    0, -1, -1 },	/* 120 */
+	{ 4, 12,    0,    0,  1, -1 },	/* 121 */
+	{ 4, 12,    0,    0, -1,  1 },	/* 122 */
+	{ 4, 12,    0,    0,  1,  1 },	/* 123 */
+	{ 5, 16,    0,    0, -1, -1 },	/* 124 */
+	{ 5, 16,    0,    0,  1, -1 },	/* 125 */
+	{ 5, 16,    0,    0, -1,  1 },	/* 126 */
+	{ 5, 16,    0,    0,  1,  1 },	/* 127 */
+};
+
 static uint32_t woff2_get16(const unsigned char *bytes);
 static uint32_t woff2_get32(const unsigned char *bytes);
 static void woff2_put16(unsigned char *bytes, uint32_t value);
@@ -236,7 +392,6 @@ static int woff2_open_glyf(const unsigned char *data, size_t length, struct woff
 static int woff2_rebuild_simple_glyph(struct woff2_job *job, struct woff2_glyf_streams *streams, int has_box, int overlap, uint32_t contour_count, int16_t *x_min);
 static int woff2_rebuild_composite_glyph(struct woff2_job *job, struct woff2_glyf_streams *streams, int has_box, int16_t *x_min);
 static int woff2_read_point_deltas(struct woff2_reader *glyph_data, unsigned flag, int32_t *dx, int32_t *dy);
-static int32_t woff2_signed(unsigned flag, int32_t magnitude);
 static size_t woff2_coordinate_size(int32_t delta);
 static unsigned char woff2_point_flag(const struct woff2_point *point, int first_with_overlap);
 static size_t woff2_write_coordinate(unsigned char *out, int32_t delta);
@@ -1960,28 +2115,7 @@ woff2_rebuild_composite_glyph(
 	return 0;
 }
 
-/* Gives a magnitude the sign the lowest bit of a flag says: set is positive and clear is negative. */
-static int32_t
-woff2_signed(
-	unsigned flag,
-	int32_t magnitude)
-{
-	/* A set bit keeps the magnitude as it is. */
-	if ((flag & 1U) != 0U)
-		return magnitude;
-
-	/* A clear bit negates it. */
-	return -magnitude;
-}
-
-/*
- * Reads the step from one point of a glyph to the next from the glyph stream.
- * A flag (without its on-curve bit, which is the top bit) says how many bytes
- * the step takes and how they are split between the two coordinates: 1 byte
- * for flags below 84, 2 for those below 120, 3 for those below 124 and 4 for the
- * rest.  The flags below 20 have a zero step in one coordinate.  The low bit of
- * the flag is the sign of x, and the bit above it the sign of y.
- */
+/* Reads one point's step in the format its flag names; a failed read changes neither the reader nor the step. */
 static int
 woff2_read_point_deltas(
 	struct woff2_reader *glyph_data,
@@ -1989,48 +2123,38 @@ woff2_read_point_deltas(
 	int32_t *dx,
 	int32_t *dy)
 {
-	const unsigned char *b;
+	const struct woff2_point_format *format;
+	const unsigned char *bytes;
 	size_t count;
-	unsigned code;
+	size_t index;
+	uint32_t packed;
+	uint32_t x_field;
+	uint32_t y_field;
 	int error;
 
-	/* How many bytes the step takes. */
-	if (flag < 84U)
-		count = 1U;
-	else if (flag < 120U)
-		count = 2U;
-	else if (flag < 124U)
-		count = 3U;
-	else
-		count = 4U;
-	error = woff2_read_bytes(glyph_data, count, &b);
+	/* Finds the format; the bit above the low seven only says whether the point is on the curve. */
+	format = &woff2_point_formats[flag & 0x7FU];
+
+	/* Takes the coordinate bytes from the glyph stream; the flag byte the format counts came from its own stream. */
+	count = (size_t)format->triplet_bytes - 1U;
+	error = woff2_read_bytes(glyph_data, count, &bytes);
 	if (error != 0)
 		return error;
 
-	/* Works the step out from the flag and the bytes. */
-	if (flag < 10U) {
-		*dx = 0;
-		*dy = woff2_signed(flag, (int32_t)(((flag & 14U) << 7) + (unsigned)b[0]));
-	} else if (flag < 20U) {
-		*dx = woff2_signed(flag, (int32_t)((((flag - 10U) & 14U) << 7) + (unsigned)b[0]));
-		*dy = 0;
-	} else if (flag < 84U) {
-		code = flag - 20U;
-		*dx = woff2_signed(flag, (int32_t)(1U + (code & 0x30U) + ((unsigned)b[0] >> 4)));
-		*dy = woff2_signed(flag >> 1, (int32_t)(1U + ((code & 0x0CU) << 2) + ((unsigned)b[0] & 0x0FU)));
-	} else if (flag < 120U) {
-		code = flag - 84U;
-		*dx = woff2_signed(flag, (int32_t)(1U + ((code / 12U) << 8) + (unsigned)b[0]));
-		*dy = woff2_signed(flag >> 1, (int32_t)(1U + (((code % 12U) >> 2) << 8) + (unsigned)b[1]));
-	} else if (flag < 124U) {
-		*dx = woff2_signed(flag, (int32_t)(((unsigned)b[0] << 4) + ((unsigned)b[1] >> 4)));
-		*dy = woff2_signed(flag >> 1, (int32_t)((((unsigned)b[1] & 0x0FU) << 8) + (unsigned)b[2]));
-	} else {
-		*dx = woff2_signed(flag, (int32_t)(((unsigned)b[0] << 8) + (unsigned)b[1]));
-		*dy = woff2_signed(flag >> 1, (int32_t)(((unsigned)b[2] << 8) + (unsigned)b[3]));
-	}
+	/* Joins the one to four bytes into one number, the first byte highest. */
+	packed = 0;
+	for (index = 0; index < count; index++)
+		packed = (packed << 8) | bytes[index];
 
-	/* Succeeded: the step. */
+	/* Parts the number into the X field and the Y field below it. */
+	x_field = packed >> format->y_bits;
+	y_field = packed & (((uint32_t)1 << format->y_bits) - 1U);
+
+	/* Turns the fields into signed steps; a field and its increment together stay below 65536. */
+	*dx = format->x_sign * (int32_t)(x_field + format->x_add);
+	*dy = format->y_sign * (int32_t)(y_field + format->y_add);
+
+	/* Succeeded: *dx and *dy hold the step. */
 	return 0;
 }
 
