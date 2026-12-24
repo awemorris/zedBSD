@@ -37,9 +37,26 @@ a multiple of 512 bytes, and at most 2 GiB less 1 byte (a larger file fails
 with
 .BR EFBIG ).
 A file cannot be attached when it is already the backing of a loop disk or a
-swap file, when it is on an overlay file system, or, for a read-write
-attachment, when it was opened read-only or lies on a read-only mount.
+swap file, when it is on an overlay file system, when it was not opened for
+reading, or, for a read-write attachment, when it was opened read-only or lies
+on a read-only mount.
+A file opened in a mode that does not fit fails with
+.BR EBADF .
 Before the attachment the dirty cached data of the file is written out.
+.PP
+A detach first writes to the file what the buffer cache still holds for a
+read-write disk, and then flushes the file.
+When a write or the flush fails, the detach fails with the same error, such as
+.B ENOSPC
+or
+.BR EIO ;
+no data is thrown away to let the disk go.
+A disk that is open or mounted, or that is already being detached, fails with
+.BR EBUSY .
+After a failure the disk stays attached and in use as before, and the detach
+can be tried again.
+While a detach is under way, opening the disk fails with
+.BR ENXIO .
 .PP
 A loop disk is read-only when attached read-only; writes fail with
 .BR EROFS .
