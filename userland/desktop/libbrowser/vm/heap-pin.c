@@ -15,7 +15,8 @@
  * with the heap, so that it never moves, and its memory is committed as the
  * stack first gets that high.  An entry is the address of the first of
  * count slots, or, for an array that may grow and move, the address of the
- * record that says where the array and its count are (struct vm_pin_vector).
+ * record that says where the array and its count are (struct vm_pin_vector)
+ * or of the vector itself (struct wb_vector).
  *
  * A pin cannot fail: a caller has no way out that would not hold the value
  * unknown to the collector.  A table that cannot grow ends the program,
@@ -42,8 +43,9 @@
 /* The address space of a heap's table. */
 #define PINS_BYTES	(PINS_MAX * sizeof(struct vm_pin_entry) + PINS_GUARD)
 
-/* The count of an entry whose address is that of a struct vm_pin_vector. */
+/* The counts of the entries whose address is that of a struct vm_pin_vector, and of a struct wb_vector of values. */
 #define PINS_VECTOR	((size_t)-1)
+#define PINS_WB_VECTOR	((size_t)-2)
 
 /* One function that visits the slots of a structure (vm_root_add), called with its context at every collection. */
 struct pin_root {
@@ -57,9 +59,6 @@ const vm_value vm_undefined_slot = VM_VALUE_UNDEFINED;
 
 /* The null value in a slot that is never written, for the same use. */
 const vm_value vm_null_slot = VM_VALUE_NULL;
-
-static void pin_push(struct vm_heap *heap, void *address, size_t count);
-static void pin_grow(struct vm_heap *heap);
 
 /*
  * Makes the tables of a new heap's pins.
@@ -84,11 +83,11 @@ heap_pins_create(
 		return ENOMEM;
 
 	/* The first entries can be written from the start. */
-	heap->pins = memory;
+	heap->head.pins = memory;
 	error = wb_os_commit(memory, 0, PINS_FIRST * sizeof(struct vm_pin_entry));
 	if (error != 0)
 		return ENOMEM;
-	heap->pin_committed = PINS_FIRST;
+	heap->head.pin_committed = PINS_FIRST;
 
 	/* Succeeded: the table is empty and ready. */
 	return 0;
@@ -104,10 +103,10 @@ heap_pins_destroy(
 	/* The lists, and the table's address space with what was committed of it. */
 	wb_vector_release(&heap->pin_globals);
 	wb_vector_release(&heap->pin_roots);
-	wb_os_release(heap->pins, PINS_BYTES);
-	heap->pins = NULL;
-	heap->pin_count = 0;
-	heap->pin_committed = 0;
+	wb_os_release(heap->head.pins, PINS_BYTES);
+	heap->head.pins = NULL;
+	heap->head.pin_count = 0;
+	heap->head.pin_committed = 0;
 }
 
 /*
@@ -122,6 +121,7 @@ heap_pins_visit(
 	struct vm_heap *heap)
 {
 	const struct vm_pin_vector *vector;
+	const struct wb_vector *values;
 	struct vm_visitor visitor;
 	struct pin_root *roots;
 	vm_value **slots;
@@ -131,16 +131,19 @@ heap_pins_visit(
 	visitor.heap = heap;
 
 	/* The highest the stack of pins was at any collection. */
-	if (heap->pin_count > heap->pin_peak)
-		heap->pin_peak = heap->pin_count;
+	if (heap->head.pin_count > heap->pin_peak)
+		heap->pin_peak = heap->head.pin_count;
 
 	/* The pins of the running functions; a growing array is where its owner says it is now. */
-	for (index = 0; index < heap->pin_count; index++) {
-		if (heap->pins[index].count == PINS_VECTOR) {
-			vector = heap->pins[index].address;
+	for (index = 0; index < heap->head.pin_count; index++) {
+		if (heap->head.pins[index].count == PINS_VECTOR) {
+			vector = heap->head.pins[index].address;
 			vm_visit_values(&visitor, *vector->first, *vector->count);
+		} else if (heap->head.pins[index].count == PINS_WB_VECTOR) {
+			values = heap->head.pins[index].address;
+			vm_visit_values(&visitor, values->items, values->count);
 		} else {
-			vm_visit_values(&visitor, heap->pins[index].address, heap->pins[index].count);
+			vm_visit_values(&visitor, heap->head.pins[index].address, heap->head.pins[index].count);
 		}
 	}
 
@@ -153,60 +156,6 @@ heap_pins_visit(
 	roots = heap->pin_roots.items;
 	for (index = 0; index < heap->pin_roots.count; index++)
 		roots[index].visit(&visitor, roots[index].context);
-}
-
-/*
- * Reports the height of the stack of pins, for vm_pin_leave at the end of
- * the function that asks.
- */
-size_t
-vm_pin_enter(
-	const struct vm_heap *heap)
-{
-	/* The entries in use now, all of them callers'. */
-	return heap->pin_count;
-}
-
-/*
- * Takes off every pin made since vm_pin_enter reported mark.
- */
-void
-vm_pin_leave(
-	struct vm_heap *heap,
-	size_t mark)
-{
-	/* A stack lower than the mark lost pins of a caller, which holds values nobody visits. */
-	assert(mark <= heap->pin_count);
-
-	/* The entries above the mark are free again. */
-	heap->pin_count = mark;
-}
-
-/*
- * Pins a local variable that has no value yet: it is undefined afterwards.
- */
-void
-vm_pin_local(
-	struct vm_heap *heap,
-	vm_value *slot)
-{
-	/* The slot holds a value before the collector can look at it. */
-	*slot = VM_VALUE_UNDEFINED;
-	pin_push(heap, slot, 1U);
-}
-
-/*
- * Pins count values that follow one another, each of which holds a value
- * already (count may be 0).  They must not move while they are pinned.
- */
-void
-vm_pin_local_values(
-	struct vm_heap *heap,
-	vm_value *first,
-	size_t count)
-{
-	/* One entry stands for all of them. */
-	pin_push(heap, first, count);
 }
 
 /*
@@ -227,7 +176,26 @@ vm_pin_vector(
 	/* Where the array's address and its count are, read by each collection. */
 	pin->first = first;
 	pin->count = count;
-	pin_push(heap, pin, PINS_VECTOR);
+	vm_pin_push(heap, pin, PINS_VECTOR);
+}
+
+/*
+ * Pins the values of a vector, whose items are vm_values: each collection
+ * visits as many as it holds then.
+ *
+ * The vector's structure stays where it is while the pin is on; it may
+ * grow, shrink and be released (it is empty afterwards).
+ */
+void
+vm_pin_wb_vector(
+	struct vm_heap *heap,
+	const struct wb_vector *vector)
+{
+	/* The items are read as values. */
+	assert(vector->item_size == sizeof(vm_value));
+
+	/* Where the items' address and their count are, read by each collection. */
+	vm_pin_push(heap, (void *)(uintptr_t)vector, PINS_WB_VECTOR);
 }
 
 /*
@@ -247,14 +215,44 @@ vm_unpin_local(
 	size_t index;
 
 	/* Finds the variable's last pin among the function's own, near the top as a rule. */
-	index = heap->pin_count;
-	while (index > mark && heap->pins[index - 1U].address != (const void *)slot)
+	index = heap->head.pin_count;
+	while (index > mark && heap->head.pins[index - 1U].address != (const void *)slot)
 		index--;
 	assert(index > mark);
 
 	/* Closes the gap, with the entries above it in their order. */
-	memmove(&heap->pins[index - 1U], &heap->pins[index], (heap->pin_count - index) * sizeof(struct vm_pin_entry));
-	heap->pin_count--;
+	memmove(&heap->head.pins[index - 1U], &heap->head.pins[index], (heap->head.pin_count - index) * sizeof(struct vm_pin_entry));
+	heap->head.pin_count--;
+}
+
+/*
+ * Takes off the pins that functions which returned left on the stack, at the
+ * end of a round of the program's loop, where no C code that pins a slot is
+ * running.
+ *
+ * A pin left behind names a variable that is gone, which every collection
+ * would read.  While a script or a native function runs, the pins are of
+ * functions that run too, and nothing is taken off.  In the test of moving
+ * (VM_GC_MOVE=1) a pin that is left ends the program; otherwise it is
+ * dropped, and the next round begins without it.  The collections of the
+ * round it was left in have read it.
+ */
+void
+vm_pin_round_end(
+	struct vm_heap *heap)
+{
+	/* The functions that pinned the slots are still running, or there are no pins. */
+	if (heap->script_depth != 0U || heap->native_depth != 0U || heap->head.pin_count == 0U)
+		return;
+
+	/* The test ends at the first pin left. */
+	if (heap->move_stress) {
+		fprintf(stderr, "browser: gc: %lu slots are pinned by functions that returned\n", (unsigned long)heap->head.pin_count);
+		abort();
+	}
+
+	/* No running function has a pin. */
+	heap->head.pin_count = 0;
 }
 
 /*
@@ -389,43 +387,29 @@ vm_no_gc_end(
 	heap->no_gc--;
 }
 
-/* Puts an entry on the stack of pins, growing the table first when it is full. */
-static void
-pin_push(
-	struct vm_heap *heap,
-	void *address,
-	size_t count)
-{
-	/* A full table grows, or ends the program. */
-	if (heap->pin_count == heap->pin_committed)
-		pin_grow(heap);
-
-	/* The entry, which counts from here on. */
-	heap->pins[heap->pin_count].address = address;
-	heap->pins[heap->pin_count].count = count;
-	heap->pin_count++;
-}
-
-/* Commits as many entries again as are committed; without them the program ends. */
-static void
-pin_grow(
+/*
+ * Commits as many entries of the table of pins again as are committed, for
+ * vm_pin_push; without them the program ends.
+ */
+void
+vm_pin_grow(
 	struct vm_heap *heap)
 {
 	size_t offset;
 	int error;
 
 	/* The table was made for more pins than any stack of functions has. */
-	if (heap->pin_committed >= PINS_MAX) {
+	if (heap->head.pin_committed >= PINS_MAX) {
 		fprintf(stderr, "browser: too many values pinned by the running functions\n");
 		abort();
 	}
 
 	/* The entries after those committed. */
-	offset = heap->pin_committed * sizeof(struct vm_pin_entry);
-	error = wb_os_commit(heap->pins, offset, offset);
+	offset = heap->head.pin_committed * sizeof(struct vm_pin_entry);
+	error = wb_os_commit(heap->head.pins, offset, offset);
 	if (error != 0) {
 		fprintf(stderr, "browser: out of memory for the values pinned by the running functions\n");
 		abort();
 	}
-	heap->pin_committed *= 2U;
+	heap->head.pin_committed *= 2U;
 }

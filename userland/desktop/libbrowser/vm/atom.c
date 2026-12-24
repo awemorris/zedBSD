@@ -239,6 +239,25 @@ vm_atom_find_units(
 }
 
 /*
+ * Says that several threads, which take turns, make atoms and strings in
+ * the heap from now on: held tells whether the turn is the calling thread's.
+ * NULL says that it is over.  The heap's thread calls this while no other
+ * one uses the heap.
+ *
+ * Nothing here takes a lock.  A string made among the cells that stay where
+ * they are, or an atom, out of turn would break the heap's lists, so it ends
+ * the program at once instead (heap_strings_check).
+ */
+void
+vm_heap_share_strings(
+	struct vm_heap *heap,
+	int (*held)(void))
+{
+	/* Read by every thread that makes a string, and written only while there is one. */
+	heap->strings_held = held;
+}
+
+/*
  * Marks the atoms in count slots of the table from a slot on (fewer at its
  * end), for a collection, and reports the slot after them.
  */
@@ -395,6 +414,9 @@ atom_insert(
 	struct vm_atom_table *table;
 	size_t slot;
 	int error;
+
+	/* The table is the one thread's whose turn it is. */
+	heap_strings_check(heap);
 
 	/* Grows the table when adding would fill more than half of it. */
 	table = &heap->atoms;

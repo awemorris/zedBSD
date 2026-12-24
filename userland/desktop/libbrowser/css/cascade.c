@@ -4044,7 +4044,7 @@ css_engine_concurrent_begin(
 	}
 
 	/* The process's lock of the atoms. */
-	error = css_atom_concurrent_begin();
+	error = css_atom_concurrent_begin(engine->heap);
 	if (error != 0)
 		return ENOMEM;
 
@@ -4069,7 +4069,7 @@ css_engine_concurrent_end(
 	/* The lanes opened from now on take no lock; the lock itself stays for the next sharing. */
 	cascade_hints_give(engine);
 	engine->lanes_lock = NULL;
-	css_atom_concurrent_end();
+	css_atom_concurrent_end(engine->heap);
 
 	/* The texts the lanes parsed are parsed for the engine's tables, which nothing else uses now. */
 	cascade_hints_take(engine);
