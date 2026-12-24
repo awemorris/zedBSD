@@ -5786,29 +5786,6 @@ test_end_to_end(void)
 	CHECK_U64(messages.length, 0);
 	zc_buf_free(&messages);
 
-	/* An undeclared alloca is the builtin in the GNU dialect of C89 and a function that is called in ISO C89. */
-	write_file_in_run("al.c", "int g(void)\n{\n\tchar *p = alloca(16);\n\n\tp[0] = 1;\n\treturn p[0];\n}\n");
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-S -std=gnu89 -o al-gnu.s al.c");
-	status = run_command(command);
-	CHECK_I64(status, 0);
-	snprintf(path, sizeof(path), "%s/al-gnu.s", run_directory);
-	read_text(path, &messages);
-	CHECK(messages.length != 0);
-	CHECK(strstr((const char *)messages.data, "alloca") == NULL);
-	zc_buf_free(&messages);
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-S -std=c89 -o al-iso.s al.c");
-	status = run_command(command);
-	CHECK_I64(status, 0);
-	snprintf(path, sizeof(path), "%s/al-iso.s", run_directory);
-	read_text(path, &messages);
-	CHECK(strstr((const char *)messages.data, "alloca") != NULL);
-	zc_buf_free(&messages);
-
-	/* From C99 on the missing declaration is an error in the GNU dialect too. */
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-S -std=gnu99 -o al-99.s al.c");
-	status = run_command(command);
-	CHECK_I64(status, 1);
-
 	/* c89 warns about an extension without being asked; cc does not until -pedantic; -pedantic-errors fails. */
 	write_file_in_run("ll.c", "long long ll;\n");
 	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -o ll-cc.o ll.c");

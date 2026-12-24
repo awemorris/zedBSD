@@ -94,6 +94,44 @@ file_exists_in_run(
 	return 0;
 }
 
+/* Tells whether an object of the run's directory names a symbol, defined or not: 1 or 0, or -1 when it cannot be read. */
+static int
+object_has_symbol_in_run(
+	const char *name,
+	const char *symbol)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf bytes;
+	struct zc_obj obj;
+	struct zc_diag diag;
+	int status;
+	int found;
+
+	/* Reads the object. */
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	zc_buf_init(&bytes);
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, NULL);
+	status = zc_file_read(path, &bytes);
+	if (status == 0)
+		status = zc_elf_read(bytes.data, bytes.length, name, &zc_target_x86_64, &obj, &diag);
+
+	if (status != 0) {
+		zc_obj_free(&obj);
+		zc_buf_free(&bytes);
+		return -1;
+	}
+
+	/* Looks the name up in its symbol table. */
+	found = 0;
+	if (zc_obj_find_symbol(&obj, symbol) != ZC_OBJ_NONE)
+		found = 1;
+
+	zc_obj_free(&obj);
+	zc_buf_free(&bytes);
+	return found;
+}
+
 /* Runs a command with the shell; returns its exit status, or 128 and more for a signal. */
 static int
 run_command(
@@ -547,6 +585,18 @@ test_c99_program(void)
 	status = run_tool(host_bin, "cc", "-std=gnu89 -pedantic-errors --target x86_64 --sysroot /s -c q.c");
 	CHECK_I64(status, 1);
 	CHECK_I64(file_exists_in_run("q.o"), 0);
+
+	/* An undeclared alloca is the builtin in the GNU dialect of C89 alone, so the object asks for no function of that name; from C99 on the missing declaration is an error. */
+	write_file_in_run("al.c", "int g(void)\n{\n\tchar *p = alloca(16);\n\n\tp[0] = 1;\n\treturn p[0];\n}\n");
+	status = run_tool(host_bin, "cc", "-std=gnu89 --target x86_64 --sysroot /s -c -o al-gnu.o al.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(object_has_symbol_in_run("al-gnu.o", "g"), 1);
+	CHECK_I64(object_has_symbol_in_run("al-gnu.o", "alloca"), 0);
+	status = run_tool(host_bin, "cc", "-std=c89 --target x86_64 --sysroot /s -c -o al-iso.o al.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(object_has_symbol_in_run("al-iso.o", "alloca"), 1);
+	status = run_tool(host_bin, "cc", "-std=gnu99 --target x86_64 --sysroot /s -c -o al-99.o al.c");
+	CHECK_I64(status, 1);
 
 	/* C99 has the comment. */
 	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -c q.c");
