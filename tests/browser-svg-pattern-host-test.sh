@@ -199,9 +199,11 @@ PY
 	then echo "PASS $5"; else echo "FAIL $5"; status=1; fi
 }
 
-# Draws a page: $1 page, $2 render or render-gpu, $3 width, $4 height; 1 when it fails (a missing GPU is skipped).
+# Draws a page within $limit seconds: $1 page, $2 render or render-gpu, $3 width, $4 height; 1 when it fails (a
+# missing GPU is skipped).
+limit=20
 draw() {
-	timeout 20 "$browser" --$2 --output="$work/$1-$2.ppm" --width=$3 --height=$4 "$work/$1.html" > "$work/$1-$2.log" 2>&1
+	timeout $limit "$browser" --$2 --output="$work/$1-$2.ppm" --width=$3 --height=$4 "$work/$1.html" > "$work/$1-$2.log" 2>&1
 	result=$?
 	[ $result -eq 0 ] && return 0
 	if [ $2 = render-gpu ] && [ $result -ne 124 ]; then echo "SKIP $1 $2"; else echo "FAIL $1 $2 ($result)"; status=1; fi
@@ -233,8 +235,9 @@ PY
 	then echo "PASS text $mode"; else echo "FAIL text $mode"; status=1; fi
 done
 
-# The odd page ends, and what follows the patterns in it is drawn.
+# The odd page ends (its deep nest takes much longer under a sanitizer), and what follows the patterns in it is drawn.
 printf 'odd 375 375 0 0 255\n' > "$work/odd.txt"
+limit=90
 for mode in render render-gpu; do
 	draw odd $mode 400 400 && points "$work/odd-$mode.ppm" "$work/odd.txt" 400 400 "odd $mode"
 done

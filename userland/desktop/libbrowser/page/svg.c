@@ -138,6 +138,9 @@
 /* The most pixels of a side of a pattern's tile. */
 #define SVG_PATTERN_SIDE	4096
 
+/* The most tiles of patterns kept, to be painted from again. */
+#define SVG_TILES_KEPT		4
+
 /* The most elements a chain of href templates takes. */
 #define SVG_TEMPLATES_MAX	16
 
@@ -293,6 +296,32 @@ struct svg_tile {
 	float down;
 	int repeat_x;
 	int repeat_y;
+	/* The kept tile that holds the pixels (NULL: they are the holder's own). */
+	struct svg_kept_tile *kept;
+};
+
+/* What the pixels of a tile of one period follow from. */
+struct svg_tile_key {
+	const struct dom_element *pattern;
+	/* The period, the device pixels a step of its space takes, and the box's size where the content is in its units. */
+	float x;
+	float y;
+	float width;
+	float height;
+	float scale_x;
+	float scale_y;
+	float box_width;
+	float box_height;
+	/* The viewport the content's percentages are of. */
+	float view_width;
+	float view_height;
+};
+
+/* A tile of one period kept (no pixels: none), and how many paints look it up now (it is not replaced meanwhile). */
+struct svg_kept_tile {
+	struct svg_tile_key key;
+	struct svg_tile tile;
+	int painting;
 };
 
 /* A pattern as its tile is drawn: what is drawn and where its periods lie. */
@@ -360,6 +389,9 @@ struct svg_run {
 	/* The patterns being drawn: none is drawn inside itself. */
 	const struct dom_element *patterns[SVG_PATTERN_DEPTH];
 	int pattern_count;
+	/* The tiles kept, and the one replaced next. */
+	struct svg_kept_tile tiles[SVG_TILES_KEPT];
+	int tiles_next;
 	unsigned long visits;
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
@@ -661,6 +693,11 @@ static int svg_shape_device_bounds(const struct svg_shape *shape, int width, int
 static void svg_pattern_axis(float low, float high, float origin, float period, float scale, float *start, float *length, int *pixels, int *repeat);
 static int svg_pattern_periods(float origin, float period, float start, float length, int repeat, float origins[2]);
 static int svg_pattern_draw(struct svg_canvas *canvas, const struct svg_pattern *pattern, struct svg_tile *tile);
+static void svg_tile_key_of(struct svg_tile_key *key, const struct svg_pattern *pattern, float scale_x, float scale_y);
+static struct svg_kept_tile *svg_tile_find(struct svg_run *run, const struct svg_tile_key *key);
+static void svg_tile_keep(struct svg_run *run, const struct svg_tile_key *key, struct svg_tile *tile);
+static void svg_tile_release(struct svg_tile *tile);
+static void svg_tiles_free(struct svg_run *run);
 static int svg_tile_canvas(struct svg_canvas *canvas, struct svg_run *run, int width, int height);
 static void svg_pattern_copy(struct svg_canvas *whole, const struct svg_canvas *part, const struct svg_pattern *pattern, const struct svg_tile *tile, int column, int row);
 static void svg_tile_at(const struct svg_tile *tile, float x, float y, float out[4]);
@@ -1291,6 +1328,7 @@ svg_render(
 	error = root_opacity > 0.0f || hit != NULL ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
 	free(run.scratch);
 	run.scratch = NULL;
+	svg_tiles_free(&run);
 	while (run.spare_count > 0) {
 		run.spare_count--;
 		free(run.spare_pixels[run.spare_count]);
@@ -1939,8 +1977,7 @@ svg_paint_shape(
 		error = svg_fill_source(canvas, shape, color, alpha, style->rule, use);
 
 	/* The fill's tile is done with. */
-	free(tile.pixels);
-	memset(&tile, 0, sizeof(tile));
+	svg_tile_release(&tile);
 
 	/* Then stroked, over the fill. */
 	if (error == 0 && !style->stroke_none && style->stroke_width > 0.0f) {
@@ -1966,7 +2003,7 @@ svg_paint_shape(
 		}
 		if (alpha > 0.0f)
 			error = svg_stroke(canvas, element, shape, matrix, style, color, alpha, use);
-		free(tile.pixels);
+		svg_tile_release(&tile);
 	}
 
 	/* A hit test notes the shape that covers its point, or the outermost <use> it is drawn for. */
@@ -3025,9 +3062,11 @@ svg_gradient_resolve(
 	int radial;
 
 	/* The gradient the reference names, if it is one. */
-	if (named == NULL || svg_gradient_kind(named) < 0)
+	radial = -1;
+	if (named != NULL)
+		radial = svg_gradient_kind(named);
+	if (radial < 0)
 		return SVG_SERVER_INVALID;
-	radial = svg_gradient_kind(named);
 
 	/* The template chain: this gradient, then the one its href names, and so on. */
 	count = svg_template_chain(root, named, svg_is_gradient, chain);
@@ -3198,15 +3237,17 @@ svg_chain_says(
 	struct wb_buffer buffer;
 	const char *text;
 	size_t length;
+	int apart;
 	int says;
 
 	/* The attribute, compared with the value. */
 	wb_buffer_init(&buffer);
 	text = svg_chain_attribute(chain, count, -1, name, &buffer);
-	says = 0;
+	apart = 1;
 	length = strlen(value);
-	if (text != NULL && strncmp(text, value, length) == 0)
-		says = 1;
+	if (text != NULL)
+		apart = strncmp(text, value, length);
+	says = !apart;
 	wb_buffer_release(&buffer);
 	return says;
 }
@@ -3222,6 +3263,7 @@ svg_chain_transform(
 	struct wb_buffer buffer;
 	struct svg_matrix local;
 	const char *text;
+	int valid;
 
 	/* The identity first. */
 	transform->a = 1.0f;
@@ -3234,18 +3276,22 @@ svg_chain_transform(
 	/* The attribute's list, when it is valid. */
 	wb_buffer_init(&buffer);
 	text = svg_chain_attribute(chain, count, -1, name, &buffer);
-	if (text != NULL && svg_matrix_parse(text, &local))
+	valid = 0;
+	if (text != NULL)
+		valid = svg_matrix_parse(text, &local);
+	if (valid)
 		*transform = local;
 	wb_buffer_release(&buffer);
 }
 
 /*
  * Works out what a fill's or a stroke's url() paints: a pattern (its tile,
- * drawn here, and the inverse to its space) or a gradient (its geometry and
- * inverse), else one color, nothing or invalid.  margin is how far past the
- * shape's points a stroke reaches in device pixels (0 for a fill).  What is
- * looked up per pixel goes in source; the tile's pixels are the caller's to
- * free.  Returns 0, or ENOMEM.
+ * drawn here or kept from before, and the inverse to its space) or a
+ * gradient (its geometry and inverse), else one color, nothing or invalid.
+ * margin is how far past the shape's points a stroke reaches in device
+ * pixels (0 for a fill).  What is looked up per pixel goes in source; the
+ * tile is the caller's to release (svg_tile_release).  Returns 0, or
+ * ENOMEM.
  */
 static int
 svg_paint_server(
@@ -3324,6 +3370,8 @@ svg_pattern_resolve(
 	struct svg_matrix transform;
 	struct svg_matrix total;
 	struct svg_canvas counted;
+	struct svg_tile_key key;
+	struct svg_kept_tile *kept;
 	float device[4];
 	float range[4];
 	float corner_x;
@@ -3342,6 +3390,7 @@ svg_pattern_resolve(
 	int found;
 	int allowed;
 	int canvases;
+	int keep;
 	int error;
 	int corner;
 
@@ -3429,7 +3478,8 @@ svg_pattern_resolve(
 	svg_chain_transform(chain, count, "patternTransform", &transform);
 	svg_matrix_multiply(&total, matrix, &transform);
 	*server = SVG_SERVER_INVALID;
-	if (!svg_matrix_invert(&total, inverse))
+	found = svg_matrix_invert(&total, inverse);
+	if (!found)
 		return 0;
 
 	/* A recording takes no pixels looked up per pixel: it gives way to the CPU's drawing. */
@@ -3484,6 +3534,23 @@ svg_pattern_resolve(
 			tile->height = 1;
 	}
 
+	/*
+	 * A tile of one period drawn before for the same values is looked up again: only the tiles of patterns drawn by
+	 * the picture itself (not inside another pattern or a mask, whose content leaves what is being drawn out).
+	 */
+	keep = tile->repeat_x && tile->repeat_y && run->pattern_count == 0 && run->clip_count == 0 && run->cover == NULL;
+	if (keep) {
+		svg_tile_key_of(&key, &pattern, scale_x, scale_y);
+		kept = svg_tile_find(run, &key);
+		if (kept != NULL) {
+			*tile = kept->tile;
+			tile->kept = kept;
+			kept->painting++;
+			*server = SVG_SERVER_PATTERN;
+			return 0;
+		}
+	}
+
 	/* The periods the pixels lie over. */
 	pattern.columns = svg_pattern_periods(pattern.x, pattern.width, tile->x, tile->across, tile->repeat_x, pattern.origin_x);
 	pattern.rows = svg_pattern_periods(pattern.y, pattern.height, tile->y, tile->down, tile->repeat_y, pattern.origin_y);
@@ -3502,14 +3569,117 @@ svg_pattern_resolve(
 	if (!allowed)
 		return 0;
 
-	/* The tile, drawn. */
+	/* The tile, drawn, and kept when it may be painted from again. */
 	error = svg_pattern_draw(canvas, &pattern, tile);
 	if (error != 0)
 		return error;
+	if (keep)
+		svg_tile_keep(run, &key, tile);
 
 	/* Succeeded: the shape is painted from the tile. */
 	*server = SVG_SERVER_PATTERN;
 	return 0;
+}
+
+/* Takes what a tile of one period of a pattern follows from. */
+static void
+svg_tile_key_of(
+	struct svg_tile_key *key,
+	const struct svg_pattern *pattern,
+	float scale_x,
+	float scale_y)
+{
+	/* Every byte set, as the keys are compared whole. */
+	memset(key, 0, sizeof(*key));
+	key->pattern = pattern->named;
+	key->x = pattern->x;
+	key->y = pattern->y;
+	key->width = pattern->width;
+	key->height = pattern->height;
+	key->scale_x = scale_x;
+	key->scale_y = scale_y;
+	if (pattern->boxed && !pattern->viewed) {
+		key->box_width = pattern->bbox[2];
+		key->box_height = pattern->bbox[3];
+	}
+	key->view_width = svg_view_width;
+	key->view_height = svg_view_height;
+}
+
+/* Finds the kept tile of a key; NULL when none is. */
+static struct svg_kept_tile *
+svg_tile_find(
+	struct svg_run *run,
+	const struct svg_tile_key *key)
+{
+	struct svg_kept_tile *kept;
+	int index;
+	int apart;
+
+	/* Each one that holds pixels. */
+	for (index = 0; index < SVG_TILES_KEPT; index++) {
+		kept = &run->tiles[index];
+		if (kept->tile.pixels == NULL)
+			continue;
+		apart = memcmp(&kept->key, key, sizeof(*key));
+		if (!apart)
+			return kept;
+	}
+
+	/* None has the values. */
+	return NULL;
+}
+
+/* Keeps a tile just drawn in the place of the oldest one not being painted from; with none free it stays the holder's. */
+static void
+svg_tile_keep(
+	struct svg_run *run,
+	const struct svg_tile_key *key,
+	struct svg_tile *tile)
+{
+	struct svg_kept_tile *kept;
+	int index;
+	int at;
+
+	/* The next place in turn that no paint looks up now. */
+	for (index = 0; index < SVG_TILES_KEPT; index++) {
+		at = (run->tiles_next + index) % SVG_TILES_KEPT;
+		kept = &run->tiles[at];
+		if (kept->painting != 0)
+			continue;
+		free(kept->tile.pixels);
+		kept->key = *key;
+		kept->tile = *tile;
+		tile->kept = kept;
+		kept->painting = 1;
+		run->tiles_next = (at + 1) % SVG_TILES_KEPT;
+		return;
+	}
+}
+
+/* Lets a tile go after its paint: the pixels of a kept one stay, those of the holder's own are freed. */
+static void
+svg_tile_release(
+	struct svg_tile *tile)
+{
+	if (tile->kept != NULL)
+		tile->kept->painting--;
+	else
+		free(tile->pixels);
+	memset(tile, 0, sizeof(*tile));
+}
+
+/* Frees the tiles a picture's drawing kept. */
+static void
+svg_tiles_free(
+	struct svg_run *run)
+{
+	int index;
+
+	for (index = 0; index < SVG_TILES_KEPT; index++) {
+		free(run->tiles[index].tile.pixels);
+		run->tiles[index].tile.pixels = NULL;
+	}
 }
 
 /* Tells whether a pattern is display: none, by its own attributes or its computed style where the picture has an engine. */
@@ -8754,6 +8924,7 @@ page_svg_record(
 		error = svg_walk(&canvas, &svg->node, &frame.matrix, &style, 0);
 	free(run.scratch);
 	run.scratch = NULL;
+	svg_tiles_free(&run);
 
 	/* Whether it could be recorded: by the flags, not by what the walk returned. */
 	if (record.error || error == ENOMEM) {
@@ -8961,9 +9132,10 @@ page_svg_cover(
 		}
 	}
 
-	/* The canvases and the layers kept for the next one go. */
+	/* The canvases, the tiles and the layers kept for the next one go. */
 	free(run.scratch);
 	run.scratch = NULL;
+	svg_tiles_free(&run);
 	if (apart)
 		svg_cpu_drop(&shapes);
 	while (run.spare_count > 0) {
@@ -9118,11 +9290,12 @@ page_svg_mask(
 		}
 	}
 
-	/* The viewport, the canvas and the layers kept for the next one go. */
+	/* The viewport, the canvas, the tiles and the layers kept for the next one go. */
 	svg_view_width = saved_width;
 	svg_view_height = saved_height;
 	free(run.scratch);
 	run.scratch = NULL;
+	svg_tiles_free(&run);
 	while (run.spare_count > 0) {
 		run.spare_count--;
 		free(run.spare_pixels[run.spare_count]);
