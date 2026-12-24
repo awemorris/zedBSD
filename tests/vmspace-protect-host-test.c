@@ -33,6 +33,8 @@
  * unmap or a fixed mapping over a part: every page left must still be the one
  * the whole mapping shows at the same address.
  *
+ * The shared-sync case runs msync() over anonymous, file and private memory.
+ *
  * Each case runs in its own process, named by the argument, because a case
  * that fails may stop the kernel code under it.  A case that passes prints
  * "<name>: PASS".
@@ -63,6 +65,7 @@
 #include <kern/waitq.h>
 #include <kern/kcrt.h>
 #include <uapi/errno.h>
+#include <uapi/mman.h>
 
 int printf(const char *, ...);
 int strcmp(const char *, const char *);
@@ -203,6 +206,13 @@ static struct vm_object_page *object_pages[2][OBJECT_PAGES];
 /* Where a mapping of SHARED_PAGES pages is cut: its first page, one near each end, and its last. */
 static const size_t shared_cuts[] = { 0, 2, 5, 7 };
 
+/* How many times the file's object was synced, with what, and the error that reports. */
+static unsigned object_syncs;
+static off_t object_sync_offset;
+static size_t object_sync_size;
+static int object_sync_flags;
+static int object_sync_error;
+
 static struct fake_pte *pte_find(hal_space_t space, uintptr_t address);
 static struct fake_pte *pte_add(hal_space_t space, uintptr_t address);
 static void call_record(enum hal_call call, hal_space_t space, void *address, size_t size, uint32_t prot);
@@ -225,6 +235,7 @@ static void run_shared_split_unmap(void);
 static void run_shared_split_fixed(void);
 static void run_shared_split_file(void);
 static void run_shared_merge_offset(void);
+static void run_shared_sync(void);
 static void log_expect(unsigned index, enum hal_call call, hal_space_t space, uintptr_t address, size_t size, uint32_t prot);
 static void log_start(void);
 static void run_protection_without_store(void);
@@ -305,6 +316,7 @@ static const struct test_case cases[] = {
 	{ "shared-split-fixed", run_shared_split_fixed },
 	{ "shared-split-file", run_shared_split_file },
 	{ "shared-merge-offset", run_shared_merge_offset },
+	{ "shared-sync", run_shared_sync },
 };
 
 #ifndef VMSPACE_TEST_OWN_STUBS
@@ -1110,6 +1122,39 @@ vm_object_fault(
 	page->hold_count++;
 	*result = page;
 	return 0;
+}
+
+/*
+ * An invalidating sync drops the pages of the range, whatever the object is:
+ * what an anonymous object held is gone, and what the file's held is on disk.
+ */
+int
+vm_object_sync_range(
+	struct vm_object *object,
+	off_t offset,
+	size_t size,
+	int flags)
+{
+	struct vm_object_page *page;
+	size_t done;
+
+	/* Empties the pages of an anonymous object. */
+	if (object == &anonymous_object) {
+		for (done = 0; done < size && (flags & MS_INVALIDATE) != 0; done += PAGE_SIZE) {
+			page = object_page_at(object, offset + (off_t)done);
+			kern_memset(hal_pmem_to_kernel(page->pmem.paddr), 0, PAGE_SIZE);
+		}
+
+		return 0;
+	}
+
+	/* Notes the sync of the file's object. */
+	CHECK(object == &file_object);
+	object_syncs++;
+	object_sync_offset = offset;
+	object_sync_size = size;
+	object_sync_flags = flags;
+	return object_sync_error;
 }
 
 int
@@ -2607,6 +2652,61 @@ run_shared_merge_offset(
 	CHECK(region->size == PAGE_SIZE);
 	value = user_load(vm, BASE + PAGE_SIZE);
 	CHECK(value == 0x33);
+}
+
+/*
+ * An msync() over shared anonymous, shared file and private memory syncs the
+ * file's part alone: the others have nothing but memory to hold their bytes,
+ * and keep them.
+ */
+static void
+run_shared_sync(
+	void)
+{
+	static const int flags[] = { MS_SYNC, MS_ASYNC, MS_SYNC | MS_INVALIDATE, MS_ASYNC | MS_INVALIDATE };
+	struct vmspace *vm;
+	struct vm_region *region;
+	unsigned char value;
+	size_t index;
+	int error;
+
+	/* Maps two anonymous pages, two of the file's from its second on, and a private one. */
+	vm = space_new();
+	(void)map_shared(vm, BASE, 2, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	error = vmspace_map_file_shared(vm, BASE + 2 * PAGE_SIZE, 2 * PAGE_SIZE, HAL_SPACE_READ, &fake_file,
+	    (off_t)PAGE_SIZE, 2 * PAGE_SIZE, &region);
+	CHECK(error == 0);
+	(void)map_private(vm, BASE + 4 * PAGE_SIZE, 1, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	user_store(vm, BASE, 0x11);
+	user_store(vm, BASE + PAGE_SIZE, 0x22);
+	user_store(vm, BASE + 4 * PAGE_SIZE, 0x33);
+
+	/* Every form of the call reaches the file alone and keeps the memory. */
+	for (index = 0; index < sizeof(flags) / sizeof(flags[0]); index++) {
+		object_syncs = 0;
+		error = vmspace_sync(vm, BASE, 5 * PAGE_SIZE, flags[index]);
+		CHECK(error == 0);
+		CHECK(object_syncs == 1);
+		CHECK(object_sync_offset == (off_t)PAGE_SIZE);
+		CHECK(object_sync_size == 2 * PAGE_SIZE);
+		CHECK(object_sync_flags == flags[index]);
+		value = user_load(vm, BASE);
+		printf("flags %x: page 0 reads %x\n", (unsigned)flags[index], (unsigned)value);
+		fflush(NULL);
+		CHECK(value == 0x11);
+		value = user_load(vm, BASE + PAGE_SIZE);
+		CHECK(value == 0x22);
+		value = user_load(vm, BASE + 4 * PAGE_SIZE);
+		CHECK(value == 0x33);
+	}
+
+	/* The file's failure and a hole after the memory are still reported. */
+	object_sync_error = EIO;
+	error = vmspace_sync(vm, BASE, 5 * PAGE_SIZE, MS_SYNC);
+	CHECK(error == EIO);
+	object_sync_error = 0;
+	error = vmspace_sync(vm, BASE, 6 * PAGE_SIZE, MS_SYNC);
+	CHECK(error == ENOMEM);
 }
 
 /*

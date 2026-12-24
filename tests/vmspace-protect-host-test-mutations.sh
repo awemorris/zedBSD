@@ -30,6 +30,7 @@ work = sys.argv[2]
 VM = "src/kern/vm"
 FAULT = "vmspace-fault.c"
 UNMAP = "vmspace-unmap.c"
+MAP = "vmspace-map.c"
 FORK = "vmspace-fork.c"
 RECLAIM = "reclaim.c"
 
@@ -115,6 +116,14 @@ MUTATIONS = [
      "(a->file != NULL ||\n\t     a->object != NULL) &&",
      "a->file != NULL &&",
      "two places of a shared object that do not follow each other are joined"),
+    ("M19", MAP,
+     "region->backing == VM_BACKING_FILE &&\n\t\t    region->object != NULL &&",
+     "region->object != NULL &&",
+     "an msync() drops shared anonymous memory"),
+    ("M20", MAP,
+     "region->backing == VM_BACKING_FILE &&\n\t\t    region->object != NULL &&",
+     "region->backing == VM_BACKING_ANON &&\n\t\t    region->object != NULL &&",
+     "an msync() leaves the file out"),
 ]
 
 bad = 0
