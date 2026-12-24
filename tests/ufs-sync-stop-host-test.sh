@@ -4,9 +4,9 @@
 #   sh tests/ufs-sync-stop-host-test.sh [WORKDIR]
 #
 # Built with the sanitizers.  TREE (default: the top of this tree) names the
-# tree the kernel sources are read from, and UFS (default:
-# src/kern/fs/ufs.c of TREE) the file system to test.  mkfs is built for the
-# host and makes the volumes.  Every scenario runs even after one failed,
+# tree the kernel sources are read from, UFS (default: src/kern/fs/ufs.c of
+# TREE) the file system to test, and MOUNT (default: src/kern/vfs/mount.c of
+# TREE) the mount code.  mkfs is built for the host and makes the volumes.  Every scenario runs even after one failed,
 # each in a process of its own.
 #
 # Nothing is removed: without a WORKDIR a new directory is made under
@@ -16,6 +16,7 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 TREE=${TREE:-$ROOT}
 UFS=${UFS:-$TREE/src/kern/fs/ufs.c}
+MOUNT=${MOUNT:-$TREE/src/kern/vfs/mount.c}
 CC=${CC:-clang}
 mkdir -p "$ROOT/build/tmp"
 WORK=${1:-$(mktemp -d "$ROOT/build/tmp/ufs-sync-stop.XXXXXX")}
@@ -65,7 +66,7 @@ if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$TREE/include" -I"$TREE/include/libc" -I"$TREE/src" -I"$TREE/src/kern/fs" \
     "$UFS" "$TREE/src/kern/block/buf.c" "$TREE/src/kern/block/disk.c" \
-    "$TREE/src/kern/block/io.c" "$TREE/src/kern/vfs/mount.c" \
+    "$TREE/src/kern/block/io.c" "$MOUNT" \
     "$TREE/src/kern/vfs/inode.c" "$TREE/src/kern/vfs/file.c" \
     "$TREE/src/kern/vfs/namecache.c" "$TREE/src/kern/vfs/quota.c" \
     "$TREE/src/kern/shutdown.c" "$ROOT/tests/ufs-sync-stop-host-test.c" \

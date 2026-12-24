@@ -176,6 +176,16 @@ returns no status: when it is the one that was told, a later
 .B umount
 succeeds, and this message is what records the loss.
 .TP
+.BI "ufs: " disk ": a sync after the volume stopped taking writes could not write everything (error " e )
+What was left in memory could not be written.
+The loss was told when the volume stopped, so the sync reports success.
+The line is logged once for a mount.
+.TP
+.BI "ufs: " disk ": a sync of the read-only volume failed; the volume has nothing to write (error " e )
+The disk of a volume that is mounted read-only failed a sync.
+Nothing of the volume is lost, and the sync reports success.
+The line is logged once for a mount.
+.TP
 .BI "ufs: " disk ": the summary totals (...) differ from the cylinder groups' (...); the groups' are used"
 The totals in the superblock were wrong and were rebuilt.
 .TP
