@@ -400,6 +400,9 @@ applies to the one section pattern after it.
 The sections matched by
 .B /DISCARD/
 are left out of the output.
+A note section is not kept in the output, so a statement other than
+.B /DISCARD/
+that matches one is an error.
 The common symbols are one block named
 .BR COMMON ,
 and the global offset table is a section named
@@ -435,6 +438,13 @@ the first section needs
 a section without one stays in the segment of the section before it, the
 sections of a segment are in address order with one distance between address and
 load address, and a segment that was left cannot be used again.
+The memory of one segment, from its first section to its last, may not overlap
+that of another, nor may their loaded contents.
+The addresses of the output, from the lowest to the highest end, have to lie
+within 2 GiB of each other, and in an ELF32 output a value assigned to a name or
+to
+.B .
+has to fit in 32 bits (the upper bits of a negative one are all set).
 The ELF header and the program headers are not loaded.
 The gaps in an executable section are filled with the padding byte of the CPU
 (0xcc on x86_64), so a script does not reserve data there with

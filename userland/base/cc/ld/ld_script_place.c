@@ -91,6 +91,10 @@ static uint32_t segment_flags(const struct lk_output_section *section);
 static void check_extents(struct lk_script_state *state);
 static void check_overlaps(struct lk_script_state *state);
 static void check_overlap_pair(struct lk_script_state *state, const struct lk_statement *first, const struct lk_statement *second);
+static void check_segment_overlaps(struct lk_script_state *state);
+static void check_segment_pair(struct lk_script_state *state, const struct lk_statement *first, const struct lk_statement *second);
+static void check_symbol_widths(struct lk_script_state *state);
+static void check_width(struct lk_script_state *state, unsigned long line, const char *name, uint64_t value);
 static void assign_offsets(struct lk_script_state *state);
 static void finish_symbols(struct lk_script_state *state);
 static void set_entry(struct lk_ctx *ctx);
@@ -136,6 +140,7 @@ lk_script_layout(
 	/* One more walk over the settled values says what is wrong. */
 	state.report = 1;
 	run_pass(&state);
+	check_symbol_widths(&state);
 	if (state.failed != 0)
 		return -1;
 
@@ -149,6 +154,11 @@ lk_script_layout(
 
 	/* The places in the file. */
 	assign_offsets(&state);
+	if (state.failed != 0)
+		return -1;
+
+	/* No segment covers another, whose bytes the gaps of the one would overwrite. */
+	check_segment_overlaps(&state);
 	if (state.failed != 0)
 		return -1;
 
@@ -432,7 +442,7 @@ assign_value(
 		return;
 	evaluate(state, statement->value, &value);
 
-	/* A symbol keeps the value and its mark. */
+	/* A symbol keeps the value, its mark and where it got them. */
 	status = strcmp(statement->name, ".");
 	if (status != 0) {
 		symbol = lk_symbol_lookup(state->ctx, statement->name);
@@ -440,8 +450,12 @@ assign_value(
 			zc_internal_error(__FILE__, __LINE__, "a name the linker script assigns has no symbol");
 		symbol->address = value.number;
 		symbol->synthetic_section = value.section;
+		symbol->script_line = statement->line;
 		return;
 	}
+
+	/* The location counter is a value of the output too. */
+	check_width(state, statement->line, statement->name, value.number);
 
 	/* Outside a section the location counter goes wherever it is told. */
 	if (state->section == NULL) {
@@ -1228,6 +1242,129 @@ check_overlap_pair(
 		if (shown != 0)
 			zc_error(state->ctx->diag, &loc, "the sections `%s' and `%s' overlap in load address", a->name, b->name);
 	}
+}
+
+/* No two segments overlap either, for a segment spans the gaps between its sections and the loader fills them. */
+static void
+check_segment_overlaps(
+	struct lk_script_state *state)
+{
+	const struct lk_script *script;
+	struct lk_statement *statement;
+	struct lk_statement **entry;
+	struct zc_vec firsts;
+	unsigned char *seen;
+	size_t index;
+	size_t other;
+	int placed;
+
+	/* The first section of each segment in the script's order, which names it and gives its line. */
+	script = state->ctx->script;
+	zc_vec_init(&firsts, sizeof(struct lk_statement *));
+	seen = zc_arena_alloc(&state->ctx->arena, state->ctx->segments.count + 1U, 1);
+	for (index = 0; index < script->statements.count; index++) {
+		statement = statement_at(state, index);
+		placed = lk_script_is_section(statement);
+		if (placed == 0 || statement->output->section->size == 0)
+			continue;
+		if (seen[statement->output->segment_index] != 0)
+			continue;
+		seen[statement->output->segment_index] = 1;
+		entry = zc_vec_push(&firsts);
+		*entry = statement;
+	}
+
+	/* Each pair, the earlier one first. */
+	for (index = 1; index < firsts.count; index++) {
+		for (other = 0; other < index; other++) {
+			entry = zc_vec_at(&firsts, other);
+			statement = *(struct lk_statement **)zc_vec_at(&firsts, index);
+			check_segment_pair(state, *entry, statement);
+		}
+	}
+	zc_vec_free(&firsts);
+}
+
+/* Refuses two segments, named by their first sections, whose memory, or whose loaded contents, share a byte. */
+static void
+check_segment_pair(
+	struct lk_script_state *state,
+	const struct lk_statement *first,
+	const struct lk_statement *second)
+{
+	const struct lk_segment *a;
+	const struct lk_segment *b;
+	const char *first_name;
+	const char *second_name;
+	struct zc_loc loc;
+	int shown;
+
+	/* Where they run; a segment's ends are the ends of its sections, known to be in the address space. */
+	a = zc_vec_at(&state->ctx->segments, first->output->segment_index);
+	b = zc_vec_at(&state->ctx->segments, second->output->segment_index);
+	first_name = first->output->section->name;
+	second_name = second->output->section->name;
+	if (a->vaddr < b->vaddr + b->memory_size && b->vaddr < a->vaddr + a->memory_size) {
+		shown = report_at(state, second->line, &loc);
+		if (shown != 0)
+			zc_error(state->ctx->diag, &loc, "the segments of the sections `%s' and `%s' overlap in address", first_name, second_name);
+		return;
+	}
+
+	/* A segment with nothing in the file loads nothing. */
+	if (a->file_size == 0 || b->file_size == 0)
+		return;
+	if (a->paddr < b->paddr + b->file_size && b->paddr < a->paddr + a->file_size) {
+		shown = report_at(state, second->line, &loc);
+		if (shown != 0)
+			zc_error(state->ctx->diag, &loc, "the segments of the sections `%s' and `%s' overlap in load address", first_name, second_name);
+	}
+}
+
+/* An ELF32 output holds the value of every name the script assigns in 32 bits. */
+static void
+check_symbol_widths(
+	struct lk_script_state *state)
+{
+	const struct lk_script *script;
+	const struct lk_symbol *symbol;
+	const char *name;
+	size_t index;
+
+	/* The values the names settled on. */
+	script = state->ctx->script;
+	for (index = 0; index < script->assigned_names.count; index++) {
+		name = *(const char **)zc_vec_at(&script->assigned_names, index);
+		symbol = lk_symbol_lookup(state->ctx, name);
+		if (symbol == NULL || symbol->script_defined == 0)
+			continue;
+		check_width(state, symbol->script_line, name, symbol->address);
+	}
+}
+
+/* Refuses a value an ELF32 output would cut: one whose upper 32 bits are neither all clear nor, as of a negative number, all set. */
+static void
+check_width(
+	struct lk_script_state *state,
+	unsigned long line,
+	const char *name,
+	uint64_t value)
+{
+	struct zc_loc loc;
+	uint64_t upper;
+	int shown;
+
+	/* ELF64 holds any value. */
+	if (state->ctx->target->elf_class != ZC_ELFCLASS32)
+		return;
+	upper = value >> 32;
+	if (upper == 0 || upper == UINT32_MAX)
+		return;
+
+	/* The value does not fit. */
+	shown = report_at(state, line, &loc);
+	if (shown != 0)
+		zc_error(state->ctx->diag, &loc, "the value 0x%lx%08lx assigned to `%s' does not fit in 32 bits", (unsigned long)upper, (unsigned long)(value & UINT32_MAX), name);
 }
 
 /* Gives the segments their places and every section its offset in the file, in the order of the layout. */

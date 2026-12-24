@@ -33,6 +33,7 @@
 static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
 static int find_library(const struct zc_vec *library_dirs, int standard_directories, const char *name, int static_only, char **path);
 static int script_word(const char *word);
+static int takes_next_word(const char *word);
 static int is_nostdlib_word(const char *word);
 static int has_shared_operand(const struct zc_vec *inputs);
 static const struct zc_target *target_from_emulation(const char *emulation);
@@ -186,6 +187,7 @@ parse_arguments(
 	int script_form;
 	int script_named;
 	int nostdlib;
+	int takes;
 
 	/* The directories named with -L apply to every -l, wherever they stand, and the kind of output decides whether shared objects are looked for, so both are read first. */
 	static_link = 0;
@@ -205,6 +207,13 @@ parse_arguments(
 		differs = strcmp(word, "--library-path");
 		if (differs == 0)
 			word = "-L";
+
+		/* The word after an option that takes one is its value, whatever it looks like; -L and the script's are read below. */
+		takes = takes_next_word(word);
+		if (takes != 0) {
+			position++;
+			continue;
+		}
 
 		/* -nostdlib and a linker script change how every -l is looked for; the option reader checks their words in the second pass. */
 		nostdlib = is_nostdlib_word(word);
@@ -588,6 +597,31 @@ script_word(
 		differs = strncmp(word, "-T", 2);
 	if (differs == 0)
 		return 1;
+
+	/* Another word. */
+	return 0;
+}
+
+/* Tells whether a word takes the next word as its value: 1 or 0.  -L and the linker script's are told apart where they are read. */
+static int
+takes_next_word(
+	const char *word)
+{
+	static const char *const names[] = {
+		"-o", "-m", "-z", "-h", "-R", "-e", "-u", "-l", "-O", "--library",
+		"-dynamic-linker", "--dynamic-linker", "-soname", "--soname", "-rpath", "--rpath", "-rpath-link", "--rpath-link",
+		"-hash-style", "--hash-style", "-version-script", "--version-script",
+		"-export-dynamic-symbol-list", "--export-dynamic-symbol-list", "-Map", "--Map", "-entry", "--entry", "-undefined", "--undefined"
+	};
+	size_t index;
+	int differs;
+
+	/* Each option whose value the option reader takes from the next word. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		differs = strcmp(word, names[index]);
+		if (differs == 0)
+			return 1;
+	}
 
 	/* Another word. */
 	return 0;

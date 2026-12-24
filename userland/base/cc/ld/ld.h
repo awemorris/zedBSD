@@ -246,6 +246,7 @@ struct lk_symbol {
 	uint16_t version;			/* the index of the version the script gives a global, 0 for none */
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
 	int script_defined;			/* SYNTHETIC: assigned by the linker script */
+	unsigned long script_line;		/* the line of the script's assignment the layout last made to it */
 	int dropped_strongly;			/* a COMDAT group that was dropped had a non-weak definition */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
 	int wanted_by_shared;			/* some shared input has a non-weak reference to it that asks for no version and does not define it: an archive member may give it */

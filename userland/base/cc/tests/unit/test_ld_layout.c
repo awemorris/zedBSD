@@ -4969,6 +4969,23 @@ test_ld_program_arguments(void)
 	CHECK_U64(options.no_standard_directories, 1);
 	CHECK_U64(inputs.count, 1);
 	free_program_inputs(&inputs);
+
+	/* The value of an option is no option of its own, though it looks like -T, -static or -nostdlib. */
+	words[1] = "-o";
+	words[2] = "-Tfoo";
+	words[3] = "-soname";
+	words[4] = "-static";
+	words[5] = "-e";
+	words[6] = "-nostdlib";
+	words[7] = "a.o";
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(8, words, &options, &inputs, &directories, &diag), 0);
+	CHECK(options.script_file == NULL);
+	CHECK_U64(options.kind, LK_OUTPUT_PIE);
+	CHECK_U64(options.no_standard_directories, 0);
+	CHECK_U64(inputs.count, 1);
+	free_program_inputs(&inputs);
 	zc_vec_free(&directories);
 	test_default_directory = "/nonexistent-zcc-directory";
 

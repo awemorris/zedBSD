@@ -53,6 +53,7 @@ static void define_statement(struct lk_ctx *ctx, struct lk_statement *statement,
 static int is_referenced_by_script(const struct lk_script *script, const char *name);
 static int collect_inputs(struct lk_ctx *ctx, struct zc_vec *inputs);
 static int check_input(struct lk_ctx *ctx, const struct lk_input_section *input);
+static int check_note(struct lk_ctx *ctx, const struct lk_input_section *input);
 static void match_inputs(struct lk_ctx *ctx, const struct zc_vec *inputs, unsigned char *taken);
 static void match_statement(struct lk_ctx *ctx, struct lk_statement *statement, int discard, const struct zc_vec *inputs, unsigned char *taken);
 static int pattern_takes(const struct lk_ctx *ctx, const struct lk_statement *statement, const struct lk_input_section *input);
@@ -342,6 +343,9 @@ collect_inputs(
 				continue;
 			}
 			if (status == 0) {
+				status = check_note(ctx, input);
+				if (status != 0)
+					failed = 1;
 				input->discarded = 1;
 				input->output = NULL;
 				continue;
@@ -385,6 +389,49 @@ collect_inputs(
 		return -1;
 
 	/* Succeeded: the sections are listed. */
+	return 0;
+}
+
+/* A note section is not kept, so a description other than /DISCARD/ that takes one is refused: 0, or -1 after a diagnostic. */
+static int
+check_note(
+	struct lk_ctx *ctx,
+	const struct lk_input_section *input)
+{
+	const struct lk_statement *statement;
+	const struct lk_statement *inner;
+	struct zc_loc loc;
+	size_t index;
+	size_t other;
+	int status;
+
+	/* Only notes are refused; the other sections left out are dropped as without a script. */
+	if (input->section->type != ZC_SHT_NOTE)
+		return 0;
+
+	/* The first description that takes it, in the order of the script, says whether it was meant to stay. */
+	for (index = 0; index < ctx->script->statements.count; index++) {
+		statement = *(struct lk_statement **)zc_vec_at(&ctx->script->statements, index);
+		if (statement->kind != LK_STATEMENT_OUTPUT)
+			continue;
+		for (other = 0; other < statement->output->statements.count; other++) {
+			inner = *(struct lk_statement **)zc_vec_at(&statement->output->statements, other);
+			if (inner->kind != LK_STATEMENT_INPUT)
+				continue;
+			status = pattern_takes(ctx, inner, input);
+			if (status == 0)
+				continue;
+			if (statement->output->discard != 0)
+				return 0;
+			loc.file = ctx->script->path;
+			loc.line = inner->line;
+			loc.column = 0;
+			zc_error(ctx->diag, &loc, "%s(%s): a note section is not kept; the script may only discard it", input->file->name, input->section->name);
+			return -1;
+		}
+	}
+
+	/* No description takes it: it is left out. */
 	return 0;
 }
 

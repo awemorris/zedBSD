@@ -96,6 +96,11 @@ static void test_headers(void);
 static void test_segment_errors(void);
 static void test_location_errors(void);
 static void test_overlaps(void);
+static void test_segment_overlaps(void);
+static void test_segment_marks(void);
+static void test_settling_loads(void);
+static void test_widths(void);
+static void test_notes(void);
 static void test_limits(void);
 static void test_assertions(void);
 static void test_expressions(void);
@@ -136,6 +141,11 @@ main(
 	test_segment_errors();
 	test_location_errors();
 	test_overlaps();
+	test_segment_overlaps();
+	test_segment_marks();
+	test_settling_loads();
+	test_widths();
+	test_notes();
 	test_limits();
 	test_assertions();
 	test_expressions();
@@ -1132,10 +1142,214 @@ test_overlaps(
 	add_section(object, ".bss", ZC_SHT_NOBITS, DATA, 4, 8);
 	objects[0] = object;
 	refuse("SECTIONS { .a 0x1000 : { *(.data) } .b 0x1004 : AT(0x5000) { *(.d2) } .c 0x3000 : { *(.bss) } }", object,
-	       "the sections `.a' and `.b' overlap in address");
+	       "error: the sections `.a' and `.b' overlap in address");
 	refuse("SECTIONS { .a 0x1000 : AT(0x5000) { *(.data) } .b 0x2000 : AT(0x5004) { *(.d2) } }", object,
-	       "the sections `.a' and `.b' overlap in load address");
+	       "error: the sections `.a' and `.b' overlap in load address");
 	accept(&fixture, "SECTIONS { .a 0x1000 : AT(0x5000) { *(.data) *(.d2) } .b 0x2000 (NOLOAD) : AT(0x5004) { *(.bss) } }", objects, 1);
+	stop(&fixture);
+	free_objects(objects, 1);
+}
+
+/* No segment covers another, whose gaps the loader fills with zeros; a section ending where another starts does not cover it. */
+static void
+test_segment_overlaps(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	struct zc_obj *object;
+
+	/* Code, two sections of data and one of zeros. */
+	object = new_object(&zc_target_x86_64);
+	add_section(object, ".text", ZC_SHT_PROGBITS, CODE, 8, 8);
+	add_section(object, ".data", ZC_SHT_PROGBITS, DATA, 8, 8);
+	add_section(object, ".d2", ZC_SHT_PROGBITS, DATA, 8, 8);
+	add_section(object, ".bss", ZC_SHT_NOBITS, DATA, 8, 8);
+	objects[0] = object;
+
+	/* The segment of the data lies under the code and over it, so it covers the code. */
+	refuse("PHDRS { t PT_LOAD; d PT_LOAD; } SECTIONS { .text 0x200000 : { *(.text) } :t\n"
+	       ".data 0x100000 : { *(.data) } :d .d2 0x300000 : { *(.d2) *(.bss) } :d }", object,
+	       "the segments of the sections `.text' and `.data' overlap in address");
+
+	/* Without PHDRS, a lower section starts a segment that runs on past the code. */
+	refuse("SECTIONS { .text 0x800000 : { *(.text) } .lo 0x600000 : { *(.data) } .hi 0xa00000 : { *(.d2) } .b : { *(.bss) } }",
+	       object, "the segments of the sections `.text' and `.lo' overlap in address");
+
+	/* Apart in memory, but the file bytes of one segment are loaded over the other's. */
+	refuse("SECTIONS { .text 0x800000 : AT(0x100000) { *(.text) } .lo 0x400000 : AT(0x0c0000) { *(.data) }\n"
+	       ".b 0x500000 : { *(.bss) } .r 0x600000 : { *(.d2) } }", object,
+	       "the segments of the sections `.text' and `.lo' overlap in load address");
+
+	/* Zeros load nothing, so their segment may be loaded anywhere. */
+	accept(&fixture, "SECTIONS { .text 0x800000 : AT(0x100000) { *(.text) } .b 0x400000 : AT(0x100000) { *(.bss) } }", objects, 1);
+	stop(&fixture);
+
+	/* A section that ends where the one before it starts touches it, in memory and in the load. */
+	accept(&fixture, "SECTIONS { .a 0x2000 : { *(.data) } .b 0x1ff8 : { *(.d2) } /DISCARD/ : { *(.text) *(.bss) } }", objects, 1);
+	stop(&fixture);
+	accept(&fixture, "SECTIONS { .a 0x1000 : { *(.text) } .b 0x1008 : { *(.data) } }", objects, 1);
+	stop(&fixture);
+	free_objects(objects, 1);
+}
+
+/* The permissions FLAGS() gives, the :segment an empty section passes on, the alignment of a segment and where . points after an empty section. */
+static void
+test_segment_marks(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	struct zc_obj *object;
+	const struct lk_statement *statement;
+
+	/* Writable data, two pieces of it. */
+	object = new_object(&zc_target_x86_64);
+	add_section(object, ".data", ZC_SHT_PROGBITS, DATA, 8, 8);
+	add_section(object, ".d2", ZC_SHT_PROGBITS, DATA, 8, 8);
+	objects[0] = object;
+
+	/* FLAGS() replaces what the sections ask. */
+	accept(&fixture, "PHDRS { d PT_LOAD FLAGS(4); } SECTIONS { .a 0x1000 : { *(.data) *(.d2) } :d }", objects, 1);
+	CHECK_U64(((const struct lk_segment *)zc_vec_at(&fixture.ctx.segments, 0))->flags, ZC_PF_R);
+	stop(&fixture);
+
+	/* An empty section's :segment holds for the sections after it. */
+	accept(&fixture, "PHDRS { a PT_LOAD; d PT_LOAD; } SECTIONS { .x 0x1000 : { *(.data) } :a .e : { } :d .y : { *(.d2) } }",
+	       objects, 1);
+	statement = section_statement(&fixture, ".y");
+	CHECK_U64(statement->output->segment_index, 1);
+	stop(&fixture);
+
+	/* The segment is aligned to its most aligned section, past a page by ALIGN(), after the 120 bytes of headers. */
+	accept(&fixture, "SECTIONS { .a 0x10000 : ALIGN(0x2000) { *(.data) *(.d2) } }", objects, 1);
+	check_segment(&fixture, 0, ZC_PF_R | ZC_PF_W, 0x2000, 0x10000, 0x10000, 16, 16, 0x2000);
+	stop(&fixture);
+
+	/* . after an empty section belongs to it, and an empty section gives no mark. */
+	accept(&fixture, "SECTIONS { .a 0x1000 : { *(.data) *(.d2) } .e : { } s = .; }", objects, 1);
+	CHECK_U64(strcmp(mark_of(&fixture, "s"), "abs"), 0);
+	stop(&fixture);
+	free_objects(objects, 1);
+}
+
+/* Values that change only through load addresses, member offsets or alignments still settle. */
+static void
+test_settling_loads(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	struct zc_obj *object;
+	const struct lk_statement *statement;
+	uint32_t section;
+
+	/* Code and data of 8 bytes, the second named y. */
+	object = new_object(&zc_target_x86_64);
+	add_section(object, ".text", ZC_SHT_PROGBITS, CODE, 8, 8);
+	add_section(object, ".data", ZC_SHT_PROGBITS, DATA, 8, 8);
+	section = add_section(object, ".d2", ZC_SHT_PROGBITS, DATA, 8, 8);
+	add_global(object, "y", section, 0);
+	add_section(object, ".rodata", ZC_SHT_PROGBITS, READONLY, 8, 8);
+	add_section(object, ".bss", ZC_SHT_NOBITS, DATA, 8, 8);
+	objects[0] = object;
+
+	/* Each load address follows the next one's, so the last passes down one section a walk. */
+	accept(&fixture,
+	       "SECTIONS { . = 0x200000; .text : AT(LOADADDR(.data) + 0x1000) { *(.text) }\n"
+	       ".data : AT(LOADADDR(.r) + 0x1000) { *(.data) *(.d2) } .r : AT(LOADADDR(.bss) + 0x1000) { *(.rodata) }\n"
+	       ".bss : AT(0x700000) { *(.bss) } }", objects, 1);
+	statement = section_statement(&fixture, ".text");
+	CHECK_U64(statement->output->load_address, 0x703000);
+	stop(&fixture);
+
+	/* The offset of y in .a grows once n is known, though .a keeps its size. */
+	accept(&fixture,
+	       "SECTIONS { .b s + 0x2000 : { *(.data) } s = y - ADDR(.a);\n"
+	       ".a 0x1000 : { . += n; *(.d2) . += 0x100 - n; } /DISCARD/ : { *(.text) *(.rodata) *(.bss) } }\n"
+	       "n = 8;", objects, 1);
+	CHECK_U64(value_of(&fixture, "s"), 8);
+	statement = section_statement(&fixture, ".b");
+	CHECK_U64(statement->output->section->address, 0x2008);
+	stop(&fixture);
+
+	/* The alignment of .a grows once n is known, though nothing moves. */
+	accept(&fixture,
+	       "SECTIONS { .b 0x2000 + s * 0x100 : { *(.data) } s = ALIGNOF(.a) - 8;\n"
+	       ".a 0x1000 : ALIGN(n + 8) { *(.d2) } /DISCARD/ : { *(.text) *(.rodata) *(.bss) } }\n"
+	       "n = 8;", objects, 1);
+	CHECK_U64(value_of(&fixture, "s"), 8);
+	statement = section_statement(&fixture, ".b");
+	CHECK_U64(statement->output->section->address, 0x2800);
+	stop(&fixture);
+	free_objects(objects, 1);
+}
+
+/* An ELF32 output refuses a value its 32 bits would cut, and takes a negative one. */
+static void
+test_widths(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	char expected[512];
+	int status;
+
+	/* Data of 16 bytes. */
+	objects[0] = new_object(&zc_target_i386);
+	add_section(objects[0], ".d16", ZC_SHT_PROGBITS, DATA, 8, 16);
+
+	/* A name past 4 GiB, named with its line. */
+	start(&fixture, &zc_target_i386, "SECTIONS { . = 0x1000; .d : { *(.d16) } }\nbig = 0x100000010;");
+	status = run(&fixture, objects, 1, STAGE_LAYOUT);
+	CHECK_I64(status, -1);
+	sprintf(expected, "%s:2: error: the value 0x100000010 assigned to `big' does not fit in 32 bits", script_path);
+	CHECK_I64(said(&fixture, expected), 1);
+	stop(&fixture);
+
+	/* The location counter past it. */
+	start(&fixture, &zc_target_i386, "SECTIONS { . = 0x1000; .d : { *(.d16) } big = . + 0xffffffff; }");
+	status = run(&fixture, objects, 1, STAGE_LAYOUT);
+	CHECK_I64(status, -1);
+	CHECK_I64(said(&fixture, "the value 0x10000100f assigned to `big' does not fit in 32 bits"), 1);
+	stop(&fixture);
+	start(&fixture, &zc_target_i386, "SECTIONS { . = 0x100001000; . = 0x1000; .d : { *(.d16) } }");
+	status = run(&fixture, objects, 1, STAGE_LAYOUT);
+	CHECK_I64(status, -1);
+	CHECK_I64(said(&fixture, "the value 0x100001000 assigned to `.' does not fit in 32 bits"), 1);
+	stop(&fixture);
+
+	/* A negative value, and a value only on the way to the last one. */
+	start(&fixture, &zc_target_i386, "neg = 0 - 8; big = 0x100000000; big = 8; SECTIONS { . = 0x1000; .d : { *(.d16) } }");
+	status = run(&fixture, objects, 1, STAGE_LAYOUT);
+	CHECK_I64(status, 0);
+	CHECK_U64(value_of(&fixture, "neg"), UINT64_C(0xfffffffffffffff8));
+	CHECK_U64(value_of(&fixture, "big"), 8);
+	stop(&fixture);
+	free_objects(objects, 1);
+}
+
+/* A note section is not kept, so only /DISCARD/ may take one. */
+static void
+test_notes(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	struct zc_obj *object;
+
+	/* Data and a note. */
+	object = new_object(&zc_target_x86_64);
+	add_section(object, ".data", ZC_SHT_PROGBITS, DATA, 8, 8);
+	add_section(object, ".note.pvh", ZC_SHT_NOTE, READONLY, 4, 16);
+	objects[0] = object;
+	refuse("SECTIONS { .a 0x1000 : { *(.data) } .notes : { n0 = .; KEEP(*(.note.pvh)) n1 = .; } }", object,
+	       "a.o(.note.pvh): a note section is not kept; the script may only discard it");
+
+	/* The first description that takes it decides; one that no description takes is left out. */
+	accept(&fixture, "SECTIONS { .a 0x1000 : { *(.data) } /DISCARD/ : { *(.note*) } .n : { *(.note*) } }", objects, 1);
+	stop(&fixture);
+	accept(&fixture, "SECTIONS { .a 0x1000 : { *(.data) } }", objects, 1);
 	stop(&fixture);
 	free_objects(objects, 1);
 }
@@ -1162,6 +1376,14 @@ test_limits(
 
 	/* The two share a segment whose first file offset is 0x1000, so the file ends 0x1000 past the span of 0x7fffff10. */
 	refuse("SECTIONS { .a 0x10000000 : { *(.data) } .b 0x8fffff00 : { *(.d16) } }", object, "the output file is too large: 0x80000f10 bytes");
+
+	/* A load address whose end runs past the last one. */
+	refuse("SECTIONS { .a 0x1000 : AT(0xfffffffffffffff0) { *(.d16) } }", object,
+	       "the output section `.a' does not fit in the address space");
+
+	/* Sections at falling addresses still span from the lowest to the highest end. */
+	refuse("SECTIONS { .a 0x90001000 : { *(.data) } .b 0x1000 : { *(.d16) } }", object,
+	       "the output is too large: it spans 0x90000008 bytes");
 
 	/* An x86_64 script may place data above 2 GiB; its relocations are checked one by one. */
 	accept(&fixture, "SECTIONS { .a 0x80000000 : { *(.data) *(.d16) } }", objects, 1);
