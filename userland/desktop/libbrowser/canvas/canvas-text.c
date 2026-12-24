@@ -666,7 +666,7 @@ canvas_text_place(
 			length += wb_utf16_encode(code_points[index], units + length);
 
 		/* The walk makes no emoji sequences: the canvas draws each of their characters on its own. */
-		text_shape_begin(&walk, system, font, units, length, 0, length, 0U);
+		text_shape_begin(&walk, system, font, units, length, 0, length, TEXT_SHAPE_NO_EMOJI);
 	}
 
 	/* Each glyph, then its advance and the spacing after the characters it covers. */
