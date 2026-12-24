@@ -97,7 +97,8 @@
 
 /*
  * The most changes of pipeline one run of commands makes between the draws of its ranges; past it the rest is drawn
- * by the long shader, but for the blurred shadows and the glyphs that show an image, which keep their own.  A driver
+ * by the long shader, but for the blurred shadows and the glyphs that show an image, which keep their own, and the
+ * large images (GPU_SPLIT_AREA_MIN), which keep their short way and their pieces.  A driver
  * may hold a bounded number of draws in one render (PowerVR 512) and go on in another job past it, which stores and
  * loads every tile.
  */
@@ -128,7 +129,10 @@
 #define GPU_BLEND_HOLE		1
 #define GPU_BLEND_NONE		2
 
-/* The smallest rounded rectangle or image, in pixels, split so that its middle takes the short way. */
+/*
+ * The smallest rounded rectangle or image, in pixels, split so that its middle takes the short way; an image this
+ * large takes its short way, whole or in pieces, whatever the count of changes of pipeline (it gains the most).
+ */
 #define GPU_SPLIT_AREA_MIN	4096.0f
 
 /*
@@ -269,7 +273,7 @@ static int gpu_instance_plain(const struct gpu_instance *instance);
 static int gpu_stage_rounded(struct paint_gpu *gpu, const struct gpu_instance *whole, const struct paint_clip_round *round);
 static VkResult gpu_item_pipeline(struct paint_gpu *gpu, const uint32_t *vertex_code, size_t vertex_size, const uint32_t *fragment_code, size_t fragment_size, int blend, VkPipeline *pipeline);
 static VkPipeline gpu_way_pipeline(const struct paint_gpu *gpu, int way);
-static int gpu_image_splits(const struct paint_gpu *gpu, size_t index, unsigned switches, VkExtent2D extent, struct gpu_image_pieces *pieces);
+static int gpu_image_splits(const struct paint_gpu *gpu, size_t index, VkExtent2D extent, struct gpu_image_pieces *pieces);
 static void gpu_split_draw(struct paint_gpu *gpu, VkCommandBuffer commands, size_t index, const struct gpu_image_pieces *pieces, VkExtent2D extent);
 static void gpu_box_draw(struct paint_gpu *gpu, VkCommandBuffer commands, size_t index, const int32_t *box, int switched);
 static void gpu_level_chain(struct paint_gpu *gpu, struct gpu_level *level);
@@ -6314,7 +6318,7 @@ gpu_commands_run(
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &set, 0U, NULL);
 
 			/* The image (always one item) is split when it is a large one a rounded clip or an edge between pixels keeps from the short way, else takes it when it can. */
-			split = gpu_image_splits(gpu, command->first, switches, extent, &pieces);
+			split = gpu_image_splits(gpu, command->first, extent, &pieces);
 			if (split) {
 				gpu_split_draw(gpu, commands, command->first, &pieces, extent);
 				switches += 2U;
@@ -6343,15 +6347,14 @@ gpu_commands_run(
 /*
  * Tells whether an image's item, which only its rounded clip or an edge
  * between two pixels keeps from the short way, is drawn in pieces, and gives
- * them.  A large one is, when the pipelines may be changed and the target's
- * pixels are the item's (a picture drawn shrunk has others, which the scissor
- * is in).
+ * them.  A large one is, however many changes of pipeline were made, when the
+ * pipelines may be changed and the target's pixels are the item's (a picture
+ * drawn shrunk has others, which the scissor is in).
  */
 static int
 gpu_image_splits(
 	const struct paint_gpu *gpu,
 	size_t index,
-	unsigned switches,
 	VkExtent2D extent,
 	struct gpu_image_pieces *pieces)
 {
@@ -6371,7 +6374,7 @@ gpu_image_splits(
 		return 0;
 
 	/* The short way may be taken now. */
-	if (gpu->image_pipeline == VK_NULL_HANDLE || gpu->draw_mode == PAINT_DRAW_LONG || gpu->long_only || switches >= GPU_SWITCHES_MAX)
+	if (gpu->image_pipeline == VK_NULL_HANDLE || gpu->draw_mode == PAINT_DRAW_LONG || gpu->long_only)
 		return 0;
 	if (gpu->layers != NULL && gpu->layers->target_scale != 1U)
 		return 0;
@@ -6572,9 +6575,30 @@ gpu_range_way(
 	if (tiled)
 		return GPU_WAY_TILE;
 
-	/* Everything else takes the long shader: the measuring mode, the check's second drawing, or too many changes. */
+	/* Everything else takes the long shader in the measuring mode and the check's second drawing. */
 	if (gpu->draw_mode == PAINT_DRAW_LONG || gpu->long_only)
 		return GPU_WAY_LONG;
+
+	/*
+	 * An image with no rounded clip on whole pixels takes its short way as a rectangle does, by its size, and a
+	 * large one however many changes of pipeline were made.
+	 */
+	image = gpu_instance_image_plain(instance);
+	if (image) {
+		whole = gpu_rect_whole(instance->rect);
+		if (!whole || instance->clip[2] > instance->clip[0] || gpu->image_pipeline == VK_NULL_HANDLE)
+			return GPU_WAY_LONG;
+		area = (instance->rect[2] - instance->rect[0]) * (instance->rect[3] - instance->rect[1]);
+		if (area >= GPU_SPLIT_AREA_MIN)
+			return GPU_WAY_IMAGE;
+		if (switches < GPU_SWITCHES_MAX && (area >= GPU_FLAT_AREA_MIN || previous == GPU_WAY_IMAGE))
+			return GPU_WAY_IMAGE;
+
+		/* Succeeded: it stays with the long shader. */
+		return GPU_WAY_LONG;
+	}
+
+	/* The rest takes the long shader after too many changes. */
 	if (switches >= GPU_SWITCHES_MAX)
 		return GPU_WAY_LONG;
 
@@ -6614,18 +6638,7 @@ gpu_range_way(
 		return GPU_WAY_LONG;
 	}
 
-	/* An image with no rounded clip on whole pixels takes its short way as a rectangle does, by its size. */
-	image = gpu_instance_image_plain(instance);
-	if (!image || instance->clip[2] > instance->clip[0] || gpu->image_pipeline == VK_NULL_HANDLE)
-		return GPU_WAY_LONG;
-	whole = gpu_rect_whole(instance->rect);
-	if (!whole)
-		return GPU_WAY_LONG;
-	area = (instance->rect[2] - instance->rect[0]) * (instance->rect[3] - instance->rect[1]);
-	if (area >= GPU_FLAT_AREA_MIN || previous == GPU_WAY_IMAGE)
-		return GPU_WAY_IMAGE;
-
-	/* Succeeded: it stays with the long shader. */
+	/* Succeeded: the long shader draws the rest. */
 	return GPU_WAY_LONG;
 }
 
