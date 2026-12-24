@@ -258,6 +258,23 @@ bind_session_pending(
 	return pending;
 }
 
+/* Tells whether the navigation that waits in the frame is a step in its history. */
+int
+bind_session_traversing(
+	const struct dom_element *element)
+{
+	struct bind_session *session;
+	int traversing;
+
+	session = element->frame_session;
+	if (session == NULL)
+		return 0;
+	wb_mutex_lock(&session->lock);
+	traversing = session->pending == SESSION_TRAVERSE;
+	wb_mutex_unlock(&session->lock);
+	return traversing;
+}
+
 static char *
 session_strdup(
 	const char *text,

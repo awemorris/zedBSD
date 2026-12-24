@@ -391,7 +391,8 @@ bind_frame_retire(
  * The document's origin is decided first, from what it is made from, the
  * window that navigated the frame to a blank document (initiator, if any) and
  * whether it stands for a refused response (blocked), so its script never
- * runs under another origin.
+ * runs under another origin.  A blank document a window navigated to is given
+ * its policies by the caller.
  */
 int
 bind_frame_install(
@@ -593,7 +594,7 @@ bind_frame_install(
 		}
 
 		/* Such a document is under the policies its parent is under. */
-		if (error == 0)
+		if (error == 0 && initiator == NULL)
 			error = bind_csp_inherit(made, parent, parent->csp_count);
 	}
 
