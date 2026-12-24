@@ -716,6 +716,16 @@ method talks to the compositor's on-screen keyboard through Keiland's own
 extensions, so prediction and the keyboard work together. These extensions
 are internal, like the others.
 
+The two compositions are separate: the flick panel keeps its own reading in
+the compositor, and the input method composes what the hardware keyboard, the
+QWERTY panel and the handwriting panel type. An Enter ends whichever one is
+under way and does nothing else, whichever keyboard it is pressed on: a
+hardware Enter without modifiers confirms the flick panel's reading and does
+not reach the application, nor do its repeats and its release. Any other
+hardware key confirms the reading and then acts. While the input method
+composes, the flick panel's keys go through it like the others', so its Enter
+confirms and its delete key shortens the composition.
+
 ### Secret fields
 
 A password or PIN field keeps the text input enabled, so that it can still be

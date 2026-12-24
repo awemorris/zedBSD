@@ -64,7 +64,7 @@
  * answer fills the tab, which comes up by itself when a reading begins.
  * A word tapped is committed in place of the preedit and learned
  * (kwl_ime_learn); the space key converts (the next word each time, shown
- * as the preedit), enter commits what is shown, delete takes back the
+ * as the preedit), enter (the keyboard's too) commits it, delete takes back the
  * conversion or the last kana.  Any other character, key or tool, a key of
  * the keyboard, the focus moving, another face or the panel's closing
  * commits the reading first; a field that goes takes it with it.  While the
@@ -314,6 +314,9 @@ enum keyboard_tool_kind {
 /* The most floating windows the work area moves at once. */
 #define KEYBOARD_MOVES		32U
 
+/* The keypad's Enter (evdev). */
+#define KEYBOARD_KEY_KPENTER	96U
+
 /* The Shift bit of the depressed modifiers (server->modifiers). */
 #define KEYBOARD_SHIFT		1U
 
@@ -556,6 +559,9 @@ struct keyboard_state {
 	unsigned emoji_slot;
 	char reading[KEYBOARD_READING];
 	struct kwl_text_input *reading_input;
+
+	/* The Enters held down that committed a reading: bit 0 the main one, bit 1 the keypad's. */
+	unsigned entered;
 	uint32_t predict_serial;
 	char predictions[KEYBOARD_PREDICTIONS][KEYBOARD_PREDICTION_TEXT];
 	char prediction_readings[KEYBOARD_PREDICTIONS][KEYBOARD_PREDICTION_TEXT];
@@ -1397,16 +1403,47 @@ kwl_keyboard_client_told(
  * kwl_seat_key calls it first (ws102-p026): the input method's own
  * preedit, or the application's answer to the key, would otherwise come
  * before the reading or take its place.
+ *
+ * Returns 1 for a plain Enter, which does no more than that, and for its
+ * repeats and release: nothing else is to hear them.
  */
-void
+int
 kwl_keyboard_key_typed(
 	struct kwl_server *server,
+	uint32_t key,
 	uint32_t state)
 {
+	struct kwl_text_input *input;
+	unsigned enter;
+
+	/* The repeats and the release of an Enter that committed one follow its press. */
+	enter = 0;
+	if (key == KWL_FLICK_KEY_ENTER)
+		enter = 1U;
+	if (key == KEYBOARD_KEY_KPENTER)
+		enter = 2U;
+	if (state != 1U && (keyboard.entered & enter) != 0U) {
+		if (state == 0U)
+			keyboard.entered &= ~enter;
+		return 1;
+	}
+
 	/* A press, while a reading is typed. */
+	keyboard.entered &= ~enter;
 	if (state == 0U || keyboard.reading[0] == '\0')
-		return;
+		return 0;
+
+	/* Any key but a plain Enter in the reading's own field acts after it. */
+	input = kwl_text_input_current(server);
+	if (state != 1U || server->modifiers != 0U || input != keyboard.reading_input)
+		enter = 0;
 	keyboard_reading_commit(server, "key");
+	if (enter == 0U)
+		return 0;
+
+	/* Succeeded: the Enter is used up. */
+	keyboard.entered |= enter;
+	return 1;
 }
 
 /*
@@ -3128,8 +3165,9 @@ keyboard_key_pressed(
  * the keyboard goes.  The QWERTY panel's keys go through the input method
  * as the keyboard's do (BUG-231): while it serves the field and is not in
  * direct input, "a" becomes the preedit "あ" and Space converts.  The
- * flick panel's keys, which type their own kana, and a key the input
- * method does not take reach the focused application.
+ * flick panel's keys, which type their own kana, do so only while the input
+ * method composes (what another keyboard typed); otherwise they, and a key
+ * the input method does not take, reach the focused application.
  */
 static void
 keyboard_key_event(
@@ -3142,9 +3180,13 @@ keyboard_key_event(
 	int detailed;
 	int secret;
 	int logged;
+	unsigned composing;
 
-	/* The QWERTY panel's key: the input method's first (a release goes where its press went). */
-	if (keyboard.open == PANEL_QWERTY) {
+	/* The QWERTY panel's key, or one while text is composed: the input method's first (a release goes where its press went). */
+	composing = 0;
+	if (server->ime != NULL)
+		composing = server->ime->composing;
+	if (keyboard.open == PANEL_QWERTY || composing != 0U) {
 		taken = kwl_ime_key_early(server, time, code, state);
 		if (taken) {
 			keyboard_key_pressed(server, state);

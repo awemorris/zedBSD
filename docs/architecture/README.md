@@ -64,6 +64,9 @@ the target design; the implementation follows ([rules](../style.md)).
   How C code in the browser engine holds JavaScript values so that the garbage
   collector can find and move them: registering, result slots, arrays, field
   writes and the forms to avoid.
+- [The browser's JavaScript JIT](browser-jit.md): How a function of the browser
+  engine comes to run as machine code, the contract between that code and the
+  interpreter, the files, and the rules a change to the compiler must keep.
 
 ---
 
