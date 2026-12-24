@@ -114,15 +114,11 @@ toolchain:
 toolchain-zcc:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-platform-zcc $(EXPORT_LIST)
 
-# The bootloader is LLVM's also when the userland is zcc's, whose toolchain
-# target does not make LLVM, and so is the kernel unless its compiler is zcc.
-LOADER_LLVM :=
-KERNEL_LLVM :=
+# The bootloader and the kernel's linker are LLVM's also when the userland is
+# zcc's, whose toolchain target does not make LLVM.
+KERNEL_LOADER_LLVM :=
 ifeq ($(USERLAND_TOOLCHAIN),zcc)
-LOADER_LLVM := toolchain-llvm
-ifeq ($(KERNEL_TOOLCHAIN),llvm)
-KERNEL_LLVM := toolchain-llvm
-endif
+KERNEL_LOADER_LLVM := toolchain-llvm
 endif
 
 .PHONY: toolchain-llvm
@@ -132,7 +128,7 @@ toolchain-llvm:
 toolchain-cached:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-cached-platform $(EXPORT_LIST)
 
-bootloader: firmware $(LOADER_LLVM)
+bootloader: firmware $(KERNEL_LOADER_LLVM)
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile bootloader-platform $(EXPORT_LIST)
 
 firmware: toolchain
@@ -150,7 +146,7 @@ libc: toolchain
 sysroot: libc
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile sysroot-platform $(EXPORT_LIST)
 
-vmunix: sysroot $(KERNEL_LLVM)
+vmunix: sysroot $(KERNEL_LOADER_LLVM)
 	@mkdir -p $(BUILD)/gen $(BUILD)/sysroot/usr/include
 	@printf '#ifndef KERN_BUILD_ID_H\n#define KERN_BUILD_ID_H\n#define ZEDBSD_BUILD_ID "%s"\n#endif\n' "$(ZEDBSD_BUILD_ID)" > $(BUILD)/gen/kern-build-id.h.tmp
 	@if cmp -s $(BUILD)/gen/kern-build-id.h.tmp $(BUILD)/gen/kern-build-id.h 2>/dev/null; then \

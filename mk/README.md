@@ -85,7 +85,7 @@ command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make
 | `bootloader` | `firmware` | `bootloader-platform` |
 | `libc` | `toolchain` | `libc-platform` |
 | `sysroot` | `libc` | `sysroot-platform` |
-| `vmunix` | `sysroot` (and `toolchain-llvm` when `USERLAND_TOOLCHAIN=zcc` and `KERNEL_TOOLCHAIN=llvm`) | `vmunix-platform` |
+| `vmunix` | `sysroot` (and `toolchain-llvm` when `USERLAND_TOOLCHAIN=zcc`) | `vmunix-platform` |
 | `userland` | `sysroot` (and `toolchain-zcc` when `USERLAND_TOOLCHAIN=zcc`) | `programs` (`mk/userland.mk`) |
 | `rootfs` | `vmunix`, `userland` | `rootfs-platform` |
 | `disk` | `vmunix`, `rootfs`, `firmware`, `bootloader` | `image-platform` |
@@ -418,15 +418,14 @@ installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/
 `USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build libc, the sysroot and the
 userland programs. With `zcc`
 the top-level `Makefile` builds into `build/<platform>-zcc`, and `toolchain`, on which libc, the sysroot and the userland
-depend, builds zcc and does not ask for LLVM. The stages that need it, `bootloader` (and so `disk`) and `vmunix` with an
-LLVM kernel, depend on `toolchain-llvm`, which builds LLVM when `build/llvm` does not hold it (`make toolchain-cached`
-fetches it instead).
+depend, builds zcc and does not ask for LLVM. The stages that need it, `vmunix` and `bootloader` (and so `disk`), depend
+on `toolchain-llvm`, which builds LLVM when `build/llvm` does not hold it (`make toolchain-cached` fetches it instead).
 
 `KERNEL_TOOLCHAIN` (`llvm` by default, set in the top-level `Makefile`) chooses the compiler of the kernel, apart from
 `USERLAND_TOOLCHAIN` and in the same build directory: changing it compiles every kernel object again. The kernel is
-linked by `ld.lld` in either case, because zcc's linker reads no linker script, so `build/llvm` has to hold LLVM; with
-both variables set to `zcc`, `vmunix` alone does not ask for `toolchain-llvm`. A newer zcc alone does not compile the
-kernel again. So far zcc's kernel has been brought up on x86_64 only.
+linked by `ld.lld` in either case, because zcc's linker reads no linker script, so `vmunix` needs LLVM also when both
+variables are `zcc`. A newer zcc alone does not compile the kernel again. So far zcc's kernel has been brought up on
+x86_64 only.
 
 Only
 `platform-x86_64`, `platform-vf2`, `platform-rpi4` and `platform-rpi5` define `toolchain-platform-zcc` for now; on the other platforms
