@@ -33,9 +33,8 @@ int
 wb_os_child_program(
 	const char *path)
 {
-	UNUSED_PARAMETER(path);
-
-	/* None can be started here. */
+	/* None can be started here, whatever the path. */
+	(void)path;
 	return 0;
 }
 
