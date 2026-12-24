@@ -7,6 +7,38 @@ keiland-ime \- input method of the desktop
 \fBkeiland\-ime\fR is the input method that the compositor \fBwayland\fR starts; it is not run by a user. The compositor starts it on a socket pair named by the environment variable \fBWAYLAND_SOCKET\fR and starts it again if it ends. It binds the seat and the interfaces that only it is shown (the input method manager, the virtual keyboard manager, and the status of the compositor), makes its languages (direct input first, then Japanese, and the SKK method), and serves the keyboard until the connection ends or a signal tells it to stop. The languages save what they learned when no key has come for a while and when the program ends.
 .PP
 The choice of method is made on the Languages page of \fBsettings\fR.
+.SH JAPANESE INPUT
+Letters are typed in romaji and make hiragana. These keys apply to Japanese; the SKK method has its own.
+.PP
+The marks \fB\-\fR \fB,\fR \fB.\fR \fB[\fR \fB]\fR \fB/\fR type the Japanese long vowel mark, comma, full stop, corner brackets and middle dot. Every other ASCII mark, such as \fB?\fR and \fB!\fR, is typed in full width; digits stay in half width. The marks \fB:\fR \fB%\fR \fB/\fR \fB.\fR \fB,\fR typed right after a digit of the text being composed also stay in half width, as in 12:30, 50%, 12/25, 3.5 and 1,000. After a conversion the half\-width form of the marks is the last candidate. In a word begun with a capital letter, and in direct input, marks stay in half width.
+.PP
+These keys act while text is being composed or converted. While nothing is composed they go to the application.
+.TP
+Space
+Converts the text, then chooses the next candidate.
+.TP
+Enter
+Commits the text.
+.TP
+Escape
+Goes back from a conversion to the kana, and from the kana to nothing.
+.TP
+F6, Ctrl+U
+Writes the text, or the segment in focus of a conversion, in hiragana.
+.TP
+F7, Ctrl+I
+Writes it in katakana.
+.TP
+F8
+Writes it in half\-width katakana.
+.TP
+F9
+Writes the letters and marks typed, in full width.
+.TP
+F10
+Writes the letters and marks typed, in half width.
+.PP
+Any other key pressed with Ctrl commits the text and goes to the application.
 .SH ENVIRONMENT
 .TP
 WAYLAND_SOCKET

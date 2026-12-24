@@ -706,6 +706,34 @@ brotli_read_simple_code(
 }
 
 /*
+ * brotli_read_length_code() and brotli_read_complex_code() below follow
+ * ReadCodeLengthCodeLengths(), ProcessSingleCodeLength() and
+ * ProcessRepeatedCodeLength() of c/dec/decode.c of Brotli 1.1.0, changed for
+ * this decoder's reading of bits and its table of code lengths.  The notice
+ * of the original:
+ *
+ * Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+/*
  * Reads the code that the code lengths of a complex prefix code are written
  * in (RFC 3.5): the length of the code of each of the 18 symbols, in the
  * fixed order, with the first few left out.  Leaves the result in
@@ -1183,7 +1211,14 @@ brotli_read_context_map(
 	if (state->bits.overrun != 0)
 		return EINVAL;
 
-	/* Undoes the move-to-front transform: each value is a position in a list of the values last used. */
+	/*
+	 * Undoes the move-to-front transform: each value is a position in a list
+	 * of the values last used.
+	 *
+	 * This loop is adapted from the code in RFC 7932, section 7.3, Copyright
+	 * (c) 2016 IETF Trust and the persons identified as the document authors,
+	 * under the BSD 2-Clause license in RFC7932-BSD-2-Clause beside this file.
+	 */
 	if (flag != 0) {
 		for (index = 0; index < 256U; index++)
 			recent[index] = (unsigned char)index;

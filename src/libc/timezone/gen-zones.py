@@ -63,7 +63,13 @@ class ZoneError(Exception):
 
 
 def days_from_civil(year: int, month: int, day: int) -> int:
-	"""The number of days from 1970-01-01 to the given civil date."""
+	"""The number of days from 1970-01-01 to the given civil date.
+
+	Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+	Date Algorithms" (2021-09-01), days_from_civil,
+	https://howardhinnant.github.io/date_algorithms.html, donated to the
+	public domain by its author.
+	"""
 	year -= month <= 2
 	era = year // 400
 	yoe = year - era * 400
@@ -73,7 +79,13 @@ def days_from_civil(year: int, month: int, day: int) -> int:
 
 
 def civil_from_days(days: int) -> tuple[int, int, int]:
-	"""The civil date (year, month, day) of a day count from 1970-01-01."""
+	"""The civil date (year, month, day) of a day count from 1970-01-01.
+
+	Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+	Date Algorithms" (2021-09-01), civil_from_days,
+	https://howardhinnant.github.io/date_algorithms.html, donated to the
+	public domain by its author.
+	"""
 	days += 719468
 	era = days // 146097
 	doe = days - era * 146097
