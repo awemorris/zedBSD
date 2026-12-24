@@ -345,7 +345,8 @@ static const char *const stats_names[] = {
 	"pdf.tiles.applied.count",
 	"pdf.frame.max.bytes",
 	"pdf.work.max.us",
-	"pdf.client.max.us"
+	"pdf.client.max.us",
+	"media.elements"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

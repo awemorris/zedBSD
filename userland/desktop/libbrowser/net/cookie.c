@@ -1402,8 +1402,12 @@ cookie_date_month(
 
 /*
  * Reports the days from 1970-01-01 to a date of the proleptic Gregorian
- * calendar (the "days from civil" algorithm of Howard Hinnant's chrono
- * date algorithms, which he placed in the public domain).
+ * calendar.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
  */
 static int64_t
 cookie_days_from_civil(

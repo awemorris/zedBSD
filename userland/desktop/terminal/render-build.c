@@ -30,7 +30,9 @@ static void build_range_add(struct terminal_build *build, size_t first, size_t c
 static float *build_preedit(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, float *vertex, int first_row, int last_row);
 static float *build_search_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, const struct terminal_theme *theme, float *vertex);
 static uint32_t build_color(const struct terminal_theme *theme, uint32_t color);
+static uint32_t build_text_next(const char *text, size_t *at, unsigned *marks);
 static uint32_t build_utf8_next(const char *text, size_t *at);
+static unsigned build_slot(struct terminal_font *font, uint32_t codepoint, unsigned marks, unsigned cells);
 static float *build_quad(float *vertex, const struct terminal_font *font, float x, float y, float width, float height, unsigned slot, uint32_t foreground, uint32_t background);
 
 /*
@@ -90,7 +92,7 @@ terminal_build_frame(
 	struct terminal_font *font,
 	const struct terminal_window *window)
 {
-	static const struct terminal_cell empty = { ' ', TERMINAL_FOREGROUND, TERMINAL_BACKGROUND, 0 };
+	static const struct terminal_cell empty = { ' ', TERMINAL_FOREGROUND, TERMINAL_BACKGROUND, 0, 0 };
 	static unsigned char marks[TERMINAL_MAX_COLUMNS];
 	const struct terminal_theme *theme;
 	const struct terminal_cell *cell;
@@ -101,6 +103,7 @@ terminal_build_frame(
 	int current;
 	float *vertex;
 	float *start;
+	uint32_t codepoint;
 	uint32_t foreground;
 	uint32_t background;
 	unsigned long line;
@@ -257,12 +260,21 @@ terminal_build_frame(
 					wide = 1;
 			}
 
-			/* The glyph's slot: the blank for spaces and continuations, two slots for a wide character. */
+			/*
+			 * The glyph's slot: the blank for spaces and continuations, two
+			 * slots for a wide character.  A cell with combining characters,
+			 * a space's included, takes the slot that has them drawn over it.
+			 */
 			cells = 1U;
 			slot = blank;
 			if (wide) {
 				cells = 2U;
-				slot = terminal_font_wide_slot(font, cell->codepoint);
+				slot = build_slot(font, cell->codepoint, cell->marks, cells);
+			} else if (cell->continuation == 0 && cell->marks != 0U) {
+				codepoint = cell->codepoint;
+				if (codepoint == 0U)
+					codepoint = ' ';
+				slot = build_slot(font, codepoint, cell->marks, cells);
 			} else if (cell->continuation == 0 &&
 				   cell->codepoint != ' ' &&
 				   cell->codepoint != 0U) {
@@ -505,7 +517,8 @@ build_row_same(
 		if (was[column].codepoint != cells[column].codepoint ||
 		    was[column].foreground != cells[column].foreground ||
 		    was[column].background != cells[column].background ||
-		    was[column].continuation != cells[column].continuation)
+		    was[column].continuation != cells[column].continuation ||
+		    was[column].marks != cells[column].marks)
 			return 0;
 	}
 
@@ -574,6 +587,7 @@ build_preedit(
 	unsigned column;
 	unsigned cells;
 	unsigned slot;
+	unsigned marks;
 	int in_segment;
 	int wide;
 	float x;
@@ -607,7 +621,7 @@ build_preedit(
 		    at >= (size_t)window->preedit_begin &&
 		    at < (size_t)window->preedit_end)
 			in_segment = 1;
-		codepoint = build_utf8_next(window->preedit, &at);
+		codepoint = build_text_next(window->preedit, &at, &marks);
 
 		/* Its width in cells, as the grid would place it. */
 		cells = 1U;
@@ -624,12 +638,8 @@ build_preedit(
 		if (used + TERMINAL_QUAD_VERTICES > build->capacity)
 			break;
 
-		/* The glyph: two slots for a wide character. */
-		if (cells == 2U) {
-			slot = terminal_font_wide_slot(font, codepoint);
-		} else {
-			slot = terminal_font_slot(font, codepoint);
-		}
+		/* The glyph: two slots for a wide character, with its combining characters over it. */
+		slot = build_slot(font, codepoint, marks, cells);
 
 		/* The segment being converted in reverse, the rest on the selection's background. */
 		if (in_segment) {
@@ -676,6 +686,7 @@ build_search_bar(
 	unsigned column;
 	unsigned cells;
 	unsigned slot;
+	unsigned marks;
 	int wide;
 	float x;
 	float y;
@@ -709,12 +720,13 @@ build_search_bar(
 		foreground = theme->foreground;
 		background = theme->bar;
 		codepoint = ' ';
+		marks = 0U;
 		if (at == caret) {
 			background = theme->foreground;
 			at++;
 			caret = (size_t)-1;
 		} else if (at < sizeof(text) && text[at] != '\0') {
-			codepoint = build_utf8_next(text, &at);
+			codepoint = build_text_next(text, &at, &marks);
 		}
 
 		/* Its width in cells; a wide character that does not fit ends the row. */
@@ -725,12 +737,8 @@ build_search_bar(
 		if (column + cells > screen->columns)
 			break;
 
-		/* Its glyph. */
-		if (cells == 2U) {
-			slot = terminal_font_wide_slot(font, codepoint);
-		} else {
-			slot = terminal_font_slot(font, codepoint);
-		}
+		/* Its glyph, with its combining characters over it. */
+		slot = build_slot(font, codepoint, marks, cells);
 
 		/* The cell's quad, and the next cell. */
 		x = (float)(font->padding + column * font->cell_width);
@@ -762,6 +770,46 @@ build_color(
 
 	/* Any other colour. */
 	return color;
+}
+
+/*
+ * Reads one character of a text at *at with the combining characters that
+ * follow it, moves *at past them, and gives their list in *marks (marks.h).
+ * A text that starts with a combining character shows it over a space.
+ */
+static uint32_t
+build_text_next(
+	const char *text,
+	size_t *at,
+	unsigned *marks)
+{
+	uint32_t codepoint;
+	uint32_t mark;
+	size_t next;
+	int combining;
+
+	/* The character; a combining one goes over a space. */
+	*marks = 0U;
+	codepoint = build_utf8_next(text, at);
+	combining = terminal_width_combining(codepoint);
+	if (combining) {
+		*marks = terminal_marks_add(*marks, codepoint);
+		codepoint = ' ';
+	}
+
+	/* Every combining character after it joins it. */
+	while (text[*at] != '\0') {
+		next = *at;
+		mark = build_utf8_next(text, &next);
+		combining = terminal_width_combining(mark);
+		if (!combining)
+			break;
+		*marks = terminal_marks_add(*marks, mark);
+		*at = next;
+	}
+
+	/* Succeeded: the character, with its combining ones taken. */
+	return codepoint;
 }
 
 /*
@@ -814,6 +862,36 @@ build_utf8_next(
 	/* Succeeded: the character, and the bytes it took. */
 	*at += 1U + remaining;
 	return codepoint;
+}
+
+/*
+ * Returns the slot a character is shown in, one cell wide or two: with
+ * combining characters (the list marks), the slot that has them over it.
+ */
+static unsigned
+build_slot(
+	struct terminal_font *font,
+	uint32_t codepoint,
+	unsigned marks,
+	unsigned cells)
+{
+	unsigned slot;
+
+	/* A character with combining characters. */
+	if (marks != 0U) {
+		slot = terminal_font_cluster_slot(font, codepoint, marks, cells);
+		return slot;
+	}
+
+	/* A wide character in two slots side by side. */
+	if (cells == 2U) {
+		slot = terminal_font_wide_slot(font, codepoint);
+		return slot;
+	}
+
+	/* Succeeded: a plain character in one slot. */
+	slot = terminal_font_slot(font, codepoint);
+	return slot;
 }
 
 /*
