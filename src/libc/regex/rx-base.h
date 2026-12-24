@@ -18,7 +18,7 @@
 #include <stdint.h>
 
 /*
- * A character of a pattern or a subject: the value mbtowc gives, or
+ * A character of a pattern or a subject: the value mbrtowc gives, or
  * ZED_RX_CODE_BAD with the byte in the low 8 bits for a byte that does not
  * begin a character, or ZED_RX_CODE_NONE where there is no character (before
  * the start or after the end of a subject).
@@ -49,11 +49,12 @@ typedef uint32_t zed_rx_code;
 /* The most collating elements of several characters in one bracket expression. */
 #define ZED_RX_ELEMENTS_MAX 64U
 
-/* The deepest nesting of the search for back references; deeper is REG_ESPACE. */
-#define ZED_RX_SEARCH_DEPTH_MAX 512U
-
-/* The most steps of one search for back references; more is REG_ESPACE. */
-#define ZED_RX_SEARCH_STEPS_MAX 67108864UL
+/*
+ * The most bytes the search for back references keeps of the states it has
+ * been in, and of the sets of positions it has worked out.  Past it they are
+ * forgotten and the search goes on; the result is the same.
+ */
+#define ZED_RX_MEMO_BYTES_MAX 8388608UL
 
 /* A set of positions 0 .. count - 1. */
 struct zed_rx_bits {
@@ -128,10 +129,11 @@ int __zed_rx_is_word(zed_rx_code code);
 
 /*
  * Reads one character at bytes, of which available (at least 1) may be read,
- * with mbtowc.  Stores its code and returns its length in bytes: a NUL byte
- * is code 0 of length 1; a byte that does not begin a character within
- * available bytes is ZED_RX_CODE_BAD | byte of length 1, and the conversion
- * state of mbtowc is reset.  Never reads past available bytes.
+ * with mbrtowc and a conversion state of its own, so that threads do not
+ * share one.  Stores its code and returns its length in bytes: a byte below
+ * 0x80 is its own code of length 1 (a NUL byte is code 0); a byte that does
+ * not begin a character within available bytes is ZED_RX_CODE_BAD | byte of
+ * length 1.  Never reads past available bytes.
  */
 size_t __zed_rx_decode(const char *bytes, size_t available, zed_rx_code *code);
 

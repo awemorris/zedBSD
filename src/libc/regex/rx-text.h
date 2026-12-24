@@ -24,7 +24,7 @@ struct zed_rx_subject {
 	size_t start;
 	size_t end;
 
-	/* The character before start for the word assertions (design 3.2), or ZED_RX_CODE_NONE. */
+	/* The character before start for the word assertions, or ZED_RX_CODE_NONE. */
 	zed_rx_code before_start;
 
 	/* REG_NOTBOL, REG_NOTEOL, REG_NEWLINE given: 1 or 0. */
@@ -67,7 +67,7 @@ void __zed_rx_window_free(struct zed_rx_window *window);
 /*
  * Returns 1 if the assertion holds between previous and next (either may be
  * ZED_RX_CODE_NONE), where at_start and at_end tell whether the position is
- * the subject's start and end (design 5.6).  The caller passes
+ * the subject's start and end.  The caller passes
  * subject->before_start as previous at the subject's start.
  */
 int __zed_rx_assert_holds(int assertion, zed_rx_code previous, zed_rx_code next, int at_start, int at_end, const struct zed_rx_subject *subject);

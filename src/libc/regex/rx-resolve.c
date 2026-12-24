@@ -17,15 +17,13 @@
 int
 __zed_rx_context_init(struct zed_rx_context *context,
 		const struct zed_rx_compiled *compiled,
-		const struct zed_rx_subject *subject, const struct zed_rx_window *window,
-		unsigned long *steps)
+		const struct zed_rx_subject *subject, const struct zed_rx_window *window)
 {
 	/* The arguments are not used until the function is written. */
 	(void)context;
 	(void)compiled;
 	(void)subject;
 	(void)window;
-	(void)steps;
 
 	/* Reports that the work cannot be done, as the function is not written yet. */
 	return REG_ESPACE;
@@ -59,12 +57,13 @@ __zed_rx_context_unset(struct zed_rx_context *context, size_t low,
  */
 int
 __zed_rx_ends(struct zed_rx_context *context, const struct zed_rx_node *node,
-		size_t start, struct zed_rx_bits *ends)
+		size_t start, size_t high, struct zed_rx_bits *ends)
 {
 	/* The arguments are not used until the function is written. */
 	(void)context;
 	(void)node;
 	(void)start;
+	(void)high;
 	(void)ends;
 
 	/* Reports that the work cannot be done, as the function is not written yet. */
@@ -77,13 +76,14 @@ __zed_rx_ends(struct zed_rx_context *context, const struct zed_rx_node *node,
 int
 __zed_rx_starts(struct zed_rx_context *context,
 		const struct zed_rx_node *node, const struct zed_rx_bits *targets,
-		size_t low, struct zed_rx_bits *starts)
+		size_t low, size_t high, struct zed_rx_bits *starts)
 {
 	/* The arguments are not used until the function is written. */
 	(void)context;
 	(void)node;
 	(void)targets;
 	(void)low;
+	(void)high;
 	(void)starts;
 
 	/* Reports that the work cannot be done, as the function is not written yet. */
