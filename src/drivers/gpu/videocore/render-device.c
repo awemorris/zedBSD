@@ -259,10 +259,20 @@ render_open(
 		return ENOMEM;
 	}
 
+	/* The reserve for a command frame is taken now, while the open can still be refused. */
+	session->spare = kern_malloc(sizeof(*session->spare) + BCM2711_RENDER_SPARE_BYTES);
+	if (session->spare == NULL) {
+		kern_free(session);
+		bcm2711_render_worker_session_close(controller);
+		mutex_unlock(&controller->mutex);
+		return ENOMEM;
+	}
+
 	/* Every accepted open owns its complete typed namespace before any common client sees it. */
 	session->device = controller;
 	error = bcm2711_vulkan_session_open(session, &session->vulkan);
 	if (error != 0) {
+		kern_free(session->spare);
 		kern_free(session);
 		bcm2711_render_worker_session_close(controller);
 		mutex_unlock(&controller->mutex);
@@ -303,10 +313,15 @@ render_close(
 	    session->resources != NULL ||
 	    session->count != 0 ||
 	    session->pending != 0 ||
+	    session->spare_busy ||
 	    controller->sessions == 0)
 		__builtin_trap();
 	controller->sessions--;
 	bcm2711_render_worker_session_close(controller);
+
+	/* The drain disposed every frame, so the reserve is idle whether or not the descriptor is retained. */
+	kern_free(session->spare);
+	session->spare = NULL;
 
 	/* Pending Vulkan owners withdraw public identities but retain this exact renderer through uncertain DMA retirement. */
 	error = bcm2711_vulkan_session_close(&session->vulkan);
