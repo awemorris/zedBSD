@@ -958,11 +958,19 @@ images_walk(
 	if (depth > IMAGES_DEPTH)
 		return 0;
 
-	/* The node's own image, when it is an element. */
+	/* The node's own image, when it is an element, then its shadow tree (open or closed). */
 	if (node->type == DOM_ELEMENT) {
-		error = images_element(page, (const struct dom_element *)node, depth, known);
+		const struct dom_element *element;
+
+		element = (const struct dom_element *)node;
+		error = images_element(page, element, depth, known);
 		if (error != 0)
 			return error;
+		if (element->shadow_root != NULL) {
+			error = images_walk(page, element->shadow_root, depth + 1, known);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* The children, in document order. */
@@ -991,7 +999,7 @@ images_collect(
 	if (depth > IMAGES_DEPTH)
 		return 0;
 
-	/* The node, when it is one of those elements of HTML. */
+	/* The node, when it is one of those elements of HTML or SVG, then its shadow tree (open or closed). */
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
 		if ((element->ns == DOM_NS_HTML &&
@@ -999,6 +1007,11 @@ images_collect(
 		    (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE) ||
 		    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "use"))) {
 			error = wb_vector_push(&page->images_list, &element);
+			if (error != 0)
+				return error;
+		}
+		if (element->shadow_root != NULL) {
+			error = images_collect(page, element->shadow_root, depth + 1);
 			if (error != 0)
 				return error;
 		}
