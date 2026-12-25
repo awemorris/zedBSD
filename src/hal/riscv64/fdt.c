@@ -67,6 +67,14 @@
 #define FDT_DEFAULT_SIZE_CELLS		1U
 
 /*
+ * The most cells one address or one size may have.
+ *
+ * No bus has more than four.  A larger count is a damaged tree, and a
+ * length worked out from it would not fit in 32 bits.
+ */
+#define FDT_MAX_CELLS			4U
+
+/*
  * The properties of one open node that the reader may need when it ends.
  *
  * A property is kept as its value's place in the tree and its length; a
@@ -283,6 +291,7 @@ static const char isa_multi_letter_starts[] = "hsxz";
 static uint32_t read_be32(const uint8_t *bytes);
 static uint64_t read_be64(const uint8_t *bytes);
 static uint64_t read_cells(const uint8_t *bytes, uint32_t cells);
+static uint32_t cells_length(uint32_t address_cells, uint32_t size_cells);
 static void clear_info(struct riscv64_fdt_info *info);
 static void clear_node(struct fdt_node *node);
 static int string_is(const char *string, const char *wanted);
@@ -544,6 +553,23 @@ read_cells(
 
 	/* Succeeded: the number. */
 	return number;
+}
+
+/*
+ * Reports the bytes that an address and a size of these cells take
+ * together.  Zero means a count that no reg can be read with.
+ */
+static uint32_t
+cells_length(
+	uint32_t address_cells,
+	uint32_t size_cells)
+{
+	/* Refuses a count that only a damaged tree has. */
+	if (address_cells > FDT_MAX_CELLS || size_cells > FDT_MAX_CELLS)
+		return 0;
+
+	/* Succeeded: the length, which cannot overflow. */
+	return (address_cells + size_cells) * 4U;
 }
 
 /* Empties the record before a parse. */
@@ -1254,7 +1280,7 @@ read_first_reg(
 	uint32_t entry_length;
 
 	/* A node without a whole entry has no address. */
-	entry_length = (node->reg_address_cells + node->reg_size_cells) * 4U;
+	entry_length = cells_length(node->reg_address_cells, node->reg_size_cells);
 	if (node->reg == NULL ||
 	    entry_length == 0 ||
 	    node->reg_length < entry_length)
@@ -1283,7 +1309,7 @@ add_reg_ranges(
 	int error;
 
 	/* A node without whole entries adds nothing. */
-	entry_length = (node->reg_address_cells + node->reg_size_cells) * 4U;
+	entry_length = cells_length(node->reg_address_cells, node->reg_size_cells);
 	if (node->reg == NULL || entry_length == 0)
 		return RISCV64_FDT_OK;
 
@@ -1502,7 +1528,7 @@ keep_cpu(
 
 	/* A hart without a whole reg has no id and is not recorded. */
 	info = walk->info;
-	entry_length = node->reg_address_cells * 4U;
+	entry_length = cells_length(node->reg_address_cells, 0U);
 	if (node->reg == NULL ||
 	    entry_length == 0 ||
 	    node->reg_length < entry_length)
