@@ -1302,6 +1302,7 @@ static int cascade_hint_color(struct wb_units *units, const char *property, cons
 static int cascade_hint_url(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_size(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_origin(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_white(uint16_t unit);
 static int cascade_hint_bare_number(const struct vm_string *value, size_t start, size_t end);
@@ -9331,10 +9332,10 @@ cascade_presentational(
 	if (error == 0 && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
 		value = dom_attribute_ascii(element, "width");
 		if (value != NULL)
-			error = cascade_hint_svg_length(&units, "width", value);
+			error = cascade_hint_svg_size(&units, "width", value);
 		value = dom_attribute_ascii(element, "height");
 		if (error == 0 && value != NULL)
-			error = cascade_hint_svg_length(&units, "height", value);
+			error = cascade_hint_svg_size(&units, "height", value);
 	}
 
 	/* The transform attribute is one too, its own syntax written as the transform property's. */
@@ -10779,6 +10780,42 @@ cascade_svg_transform_has_units(
 
 	/* Succeeded: no unit. */
 	return 0;
+}
+
+/* Appends an svg element's width or height attribute: invalid or auto values fall back to 100%, while negative lengths/percentages are left to normal validation. */
+static int
+cascade_hint_svg_size(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	size_t first;
+	uint16_t unit;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	first = 0;
+	while (first < value->length) {
+		unit = vm_string_at(value, first);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		first++;
+	}
+
+	/* A negative length or percentage does not fall back to 100%. */
+	if (first + 1U < value->length && vm_string_at(value, first) == '-') {
+		unit = vm_string_at(value, first + 1U);
+		if ((unit >= '0' && unit <= '9') || unit == '.')
+			return cascade_hint_svg_length(units, property, value);
+	}
+
+	/* Emits the 100% fallback first; a valid non-auto SVG length overrides it. */
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":100%;");
+	if (error != 0 || cascade_hint_equal(value, "auto"))
+		return error;
+	return cascade_hint_svg_length(units, property, value);
 }
 
 /* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
