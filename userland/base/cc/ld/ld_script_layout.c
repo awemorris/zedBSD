@@ -268,6 +268,23 @@ lk_script_is_section(
 	return 1;
 }
 
+/*
+ * Tells whether an input description matches an input section, whether or
+ * not an earlier description took it: 1 or 0.
+ */
+int
+lk_script_matches(
+	const struct lk_ctx *ctx,
+	const struct lk_statement *statement,
+	const struct lk_input_section *input)
+{
+	int status;
+
+	/* The same test that gives the sections to the descriptions. */
+	status = pattern_takes(ctx, statement, input);
+	return status;
+}
+
 /* Makes the name of one assignment, on the pass of its kind: provide 0 takes the plain ones, 1 the PROVIDE ones. */
 static void
 define_statement(

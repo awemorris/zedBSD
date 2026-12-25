@@ -284,6 +284,8 @@ struct lk_input_section {
 	int discarded;				/* COMDAT loser, a discarded kind, or left out by --gc-sections */
 	int live;				/* --gc-sections: reached from a root; for a group section, its members have been */
 	struct lk_input_section *group_next;	/* --gc-sections: the next member of the same section group (the group section holds the first) */
+	struct lk_input_section *order_first;	/* --gc-sections: the first SHF_LINK_ORDER section that describes this one */
+	struct lk_input_section *order_next;	/* --gc-sections: the next SHF_LINK_ORDER section that describes the same one */
 	unsigned char *consumed;		/* one byte  relocation, ctx arena; NULL until the first lk_reloc_consume */
 };
 

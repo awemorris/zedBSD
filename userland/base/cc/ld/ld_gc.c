@@ -10,13 +10,15 @@
  * left out of it.
  *
  * The roots are the sections of the entry symbol, of the -u names and of the
- * names a linker script's expressions use, the sections KEEP holds, the
- * tables of start-up and termination functions, .init, .fini, .ctors and
- * .dtors, the sections marked SHF_GNU_RETAIN, the linker's own sections and
- * the definitions the output exports.  From a section that stays, its
- * relocations reach the sections of their symbols; a reference to
- * __start_X or __stop_X reaches every section named X; and one member of a
- * section group brings the whole group.  Sections the output never takes
+ * names a linker script's expressions use, the sections a KEEP description
+ * matches (whichever description takes them), the tables of start-up and
+ * termination functions, .init, .fini, .ctors and .dtors, the sections
+ * marked SHF_GNU_RETAIN, the linker's own sections and the definitions the
+ * output exports.  From a section that stays, its relocations reach the
+ * sections of their symbols; a reference to
+ * __start_X or __stop_X reaches every section named X; one member of a
+ * section group brings the whole group; and a section that stays brings the
+ * SHF_LINK_ORDER sections that describe it.  Sections the output never takes
  * (debugging information, notes, unwind tables) are neither followed nor
  * removed here.
  *
@@ -48,9 +50,10 @@ struct lk_gc {
 	struct zc_hash bounded;		/* section name -> non-NULL once every section of the name is reached */
 };
 
-static void link_groups(struct lk_ctx *ctx);
+static void link_companions(struct lk_ctx *ctx);
 static void mark_roots(struct lk_gc *gc);
 static void mark_script_roots(struct lk_gc *gc);
+static void mark_matched(struct lk_gc *gc, const struct lk_statement *statement);
 static void mark_kept_sections(struct lk_gc *gc);
 static int is_kept_section(const struct lk_input_section *input);
 static void mark_name(struct lk_gc *gc, const char *name);
@@ -73,7 +76,7 @@ lk_gc_sections(
 	struct lk_input_section *input;
 
 	/* Gathers the members of each section group, so that one member can bring the others. */
-	link_groups(ctx);
+	link_companions(ctx);
 
 	/* The roots, then everything their relocations reach, one section at a time. */
 	gc.ctx = ctx;
@@ -96,9 +99,9 @@ lk_gc_sections(
 	return 0;
 }
 
-/* Chains the members of each section group of each object behind the group's own section. */
+/* Chains the members of each section group behind the group's own section, and each SHF_LINK_ORDER section behind the one it describes. */
 static void
-link_groups(
+link_companions(
 	struct lk_ctx *ctx)
 {
 	struct lk_file *file;
@@ -106,6 +109,7 @@ link_groups(
 	struct lk_input_section *head;
 	uint32_t count;
 	uint32_t group;
+	uint32_t target;
 	uint32_t index;
 	size_t file_index;
 
@@ -116,15 +120,24 @@ link_groups(
 			continue;
 		count = (uint32_t)file->object->sections.count;
 
-		/* A member names its group section, which stands for the group. */
+		/* Each section joins the chain of what it names. */
 		for (index = 1; index < count; index++) {
 			input = &file->sections[index];
+
+			/* A member names its group section, which stands for the group. */
 			group = input->section->group;
-			if (group == ZC_OBJ_NONE || group >= count || group == index)
-				continue;
-			head = &file->sections[group];
-			input->group_next = head->group_next;
-			head->group_next = input;
+			if (group != ZC_OBJ_NONE && group < count && group != index) {
+				head = &file->sections[group];
+				input->group_next = head->group_next;
+				head->group_next = input;
+			}
+
+			/* A section in link order names the one it describes in sh_link. */
+			target = input->section->link;
+			if ((input->section->flags & ZC_SHF_LINK_ORDER) != 0 && target < count && target != index) {
+				input->order_next = file->sections[target].order_first;
+				file->sections[target].order_first = input;
+			}
 		}
 	}
 }
@@ -170,7 +183,7 @@ mark_roots(
 	mark_kept_sections(gc);
 }
 
-/* Marks the sections of the names the script's expressions use, and the sections the KEEP descriptions took. */
+/* Marks the sections of the names the script's expressions use, and the sections the KEEP descriptions match. */
 static void
 mark_script_roots(
 	struct lk_gc *gc)
@@ -178,11 +191,9 @@ mark_script_roots(
 	const struct lk_script *script;
 	const struct lk_statement *statement;
 	const struct lk_statement *inner;
-	struct lk_input_section *input;
 	const char *name;
 	size_t index;
 	size_t other;
-	size_t member;
 
 	/* Every name an expression uses, ASSERT and the assignments alike. */
 	script = gc->ctx->script;
@@ -191,7 +202,7 @@ mark_script_roots(
 		mark_name(gc, name);
 	}
 
-	/* Every member of a KEEP description; /DISCARD/ gives its sections no members. */
+	/* Every section a KEEP description matches, even one an earlier description took and placed. */
 	for (index = 0; index < script->statements.count; index++) {
 		statement = *(struct lk_statement **)zc_vec_at(&script->statements, index);
 		if (statement->kind != LK_STATEMENT_OUTPUT)
@@ -200,10 +211,33 @@ mark_script_roots(
 			inner = *(struct lk_statement **)zc_vec_at(&statement->output->statements, other);
 			if (inner->kind != LK_STATEMENT_INPUT || inner->keep == 0)
 				continue;
-			for (member = 0; member < inner->members.count; member++) {
-				input = *(struct lk_input_section **)zc_vec_at(&inner->members, member);
+			mark_matched(gc, inner);
+		}
+	}
+}
+
+/* Marks every section of the objects that an input description matches; /DISCARD/d ones stay out. */
+static void
+mark_matched(
+	struct lk_gc *gc,
+	const struct lk_statement *statement)
+{
+	struct lk_file *file;
+	struct lk_input_section *input;
+	size_t file_index;
+	uint32_t index;
+	int matched;
+
+	/* Looks at every section of every object. */
+	for (file_index = 0; file_index < gc->ctx->files.count; file_index++) {
+		file = *(struct lk_file **)zc_vec_at(&gc->ctx->files, file_index);
+		if (file->kind != LK_FILE_OBJECT)
+			continue;
+		for (index = 1; index < file->object->sections.count; index++) {
+			input = &file->sections[index];
+			matched = lk_script_matches(gc->ctx, statement, input);
+			if (matched != 0)
 				mark_section(gc, input);
-			}
 		}
 	}
 }
@@ -377,7 +411,7 @@ mark_section(
 	*slot = input;
 }
 
-/* Marks what a reached section brings with it: the other members of its group, and the targets of its relocations. */
+/* Marks what a reached section brings with it: its group, the sections that describe it, and the targets of its relocations. */
 static void
 follow_section(
 	struct lk_gc *gc,
@@ -403,6 +437,10 @@ follow_section(
 				mark_section(gc, member);
 		}
 	}
+
+	/* A table that describes the section stays with it, so the layout refuses it rather than lose it. */
+	for (member = input->order_first; member != NULL; member = member->order_next)
+		mark_section(gc, member);
 
 	/* Every symbol a relocation of the section names is reached. */
 	for (index = 0; index < input->section->relocs.count; index++) {

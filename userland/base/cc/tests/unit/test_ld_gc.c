@@ -53,6 +53,7 @@ static char script_path[256];
 static char output_path[256];
 static char shared_path[256];
 static char print_path[256];
+static char version_path[256];
 static const char *const default_names[OBJECT_MAX] = { "a.o", "b.o", "c.o", "d.o" };
 
 static void start(struct fixture *fixture, enum lk_output_kind kind, const char *script);
@@ -80,8 +81,13 @@ static void test_references(void);
 static void test_groups(void);
 static void test_bounds(void);
 static void test_exports(void);
+static void test_shared_wants(void);
+static void test_version_local(void);
+static void test_link_order(void);
+static void test_old_tables(void);
 static void test_script(void);
 static void test_script_checks(void);
+static void print_link(struct fixture *fixture, struct zc_obj **objects, size_t count, const char *library, char *printed, size_t size);
 static void link_printing(struct zc_obj **objects, int print, char *printed, size_t size);
 static void test_output(void);
 static void test_hidden_from_library(void);
@@ -101,6 +107,7 @@ main(
 	sprintf(output_path, "%s/zcc-ldgc-%lu.elf", directory, (unsigned long)getpid());
 	sprintf(shared_path, "%s/zcc-ldgc-%lu.so", directory, (unsigned long)getpid());
 	sprintf(print_path, "%s/zcc-ldgc-%lu.txt", directory, (unsigned long)getpid());
+	sprintf(version_path, "%s/zcc-ldgc-%lu.ver", directory, (unsigned long)getpid());
 
 	/* Each group of cases. */
 	test_unused_code();
@@ -109,6 +116,10 @@ main(
 	test_groups();
 	test_bounds();
 	test_exports();
+	test_shared_wants();
+	test_version_local();
+	test_link_order();
+	test_old_tables();
 	test_script();
 	test_script_checks();
 	test_output();
@@ -556,6 +567,8 @@ test_roots(
 	uint32_t constructor;
 	uint32_t init;
 	uint32_t fini;
+	uint32_t preinit_array;
+	uint32_t fini_array;
 	uint32_t retained;
 	uint32_t asked;
 	uint32_t main_entry;
@@ -570,6 +583,8 @@ test_roots(
 	add_address(objects[0], init_array, 0, "constructor");
 	init = add_section(objects[0], ".init", ZC_SHT_PROGBITS, CODE, 4, 4);
 	fini = add_section(objects[0], ".fini", ZC_SHT_PROGBITS, CODE, 4, 4);
+	preinit_array = add_section(objects[0], ".preinit_array", ZC_SHT_PREINIT_ARRAY, DATA, 8, 8);
+	fini_array = add_section(objects[0], ".fini_array", ZC_SHT_FINI_ARRAY, DATA, 8, 8);
 	retained = add_section(objects[0], ".data.retained", ZC_SHT_PROGBITS, DATA | RETAIN, 4, 4);
 	asked = add_code(objects[0], ".text.asked", "asked");
 	main_entry = add_code(objects[0], ".text.begin", "begin");
@@ -589,6 +604,8 @@ test_roots(
 	CHECK_I64(removed(&fixture, 1, init_array), 0);
 	CHECK_I64(removed(&fixture, 1, init), 0);
 	CHECK_I64(removed(&fixture, 1, fini), 0);
+	CHECK_I64(removed(&fixture, 1, preinit_array), 0);
+	CHECK_I64(removed(&fixture, 1, fini_array), 0);
 	CHECK_I64(removed(&fixture, 1, retained), 0);
 	CHECK_I64(removed(&fixture, 1, asked), 0);
 	CHECK_I64(removed(&fixture, 1, main_entry), 1);
@@ -823,9 +840,10 @@ test_script(
 		"ENTRY(_start)\n"
 		"SECTIONS {\n"
 		" .text 0x1000 : { *(.text.*) }\n"
-		" .first : { *(.taken) }\n"
+		" .first : { *(.taken) *(.loose) }\n"
 		" .kept : { KEEP(*(.taken)) KEEP(*(.kept)) }\n"
-		" /DISCARD/ : { KEEP(*(.thrown)) }\n"
+		" .tables : { __start_tables = .; *(tables) }\n"
+		" /DISCARD/ : { KEEP(*(.thrown)) *(.init_array) }\n"
 		"}\n"
 		"ASSERT(asserted != 0, \"m\")\n"
 		"alias = assigned;\n";
@@ -840,8 +858,12 @@ test_script(
 	uint32_t orphan;
 	uint32_t common;
 	uint32_t used;
+	uint32_t loose;
+	uint32_t tables;
+	uint32_t dropped;
+	uint32_t dropped_array;
 
-	/* One section for each way of being held, one the first description takes, and an orphan nothing uses. */
+	/* One section for each way of being held, ones plain descriptions take, and an orphan nothing uses. */
 	objects[0] = new_object();
 	entry = add_code(objects[0], ".text._start", "_start");
 	taken = add_section(objects[0], ".taken", ZC_SHT_PROGBITS, DATA, 4, 4);
@@ -853,6 +875,12 @@ test_script(
 	add_global(objects[0], "assigned", assigned, 0);
 	orphan = add_section(objects[0], ".gone", ZC_SHT_PROGBITS, DATA, 4, 4);
 	used = add_section(objects[0], ".data.tentative_user", ZC_SHT_PROGBITS, DATA, 8, 8);
+	loose = add_section(objects[0], ".loose", ZC_SHT_PROGBITS, DATA, 4, 4);
+	tables = add_section(objects[0], "tables", ZC_SHT_PROGBITS, DATA, 4, 4);
+	add_address(objects[0], entry, 8, "__start_tables");
+	dropped = add_code(objects[0], ".text.dropped", "dropped");
+	dropped_array = add_section(objects[0], ".init_array", ZC_SHT_INIT_ARRAY, DATA, 8, 8);
+	add_address(objects[0], dropped_array, 0, "dropped");
 	common = add_reference(objects[0], "tentative");
 	zc_obj_symbol_at(objects[0], common)->section = ZC_OBJ_COMMON;
 	zc_obj_symbol_at(objects[0], common)->size = 4;
@@ -861,8 +889,12 @@ test_script(
 	start(&fixture, LK_OUTPUT_EXEC, script);
 	CHECK_I64(run(&fixture, objects, 1), 0);
 	CHECK_I64(removed(&fixture, 1, entry), 0);
-	CHECK_I64(removed(&fixture, 1, taken), 1);
+	CHECK_I64(removed(&fixture, 1, taken), 0);
+	CHECK_I64(removed(&fixture, 1, loose), 1);
 	CHECK_I64(removed(&fixture, 1, kept), 0);
+	CHECK_I64(removed(&fixture, 1, tables), 1);
+	CHECK_I64(removed(&fixture, 1, dropped_array), 1);
+	CHECK_I64(removed(&fixture, 1, dropped), 1);
 	CHECK_I64(removed(&fixture, 1, thrown), 1);
 	CHECK_I64(removed(&fixture, 1, asserted), 0);
 	CHECK_I64(removed(&fixture, 1, assigned), 0);
@@ -871,7 +903,7 @@ test_script(
 	CHECK_I64(removed(&fixture, 0, 1), 0);
 	CHECK_I64(has_output(&fixture, ".gone"), 0);
 	CHECK_I64(has_output(&fixture, ".kept"), 1);
-	CHECK_U64(output_members(&fixture, ".first"), 0);
+	CHECK_U64(output_members(&fixture, ".first"), 1);
 	CHECK_U64(output_members(&fixture, ".kept"), 1);
 	stop(&fixture);
 	free_objects(objects, 1);
@@ -938,15 +970,153 @@ test_script_checks(
 	free_objects(objects, 1);
 }
 
-/* Links the object to the output, with or without --print-gc-sections, and gives what was written to stderr. */
+/* An executable keeps a function that only a shared object calls. */
 static void
-link_printing(
+test_shared_wants(
+	void)
+{
+	static char printed[4096];
+	struct fixture fixture;
+	struct zc_obj *library[1];
+	struct zc_obj *objects[1];
+	const char *found;
+	uint32_t caller;
+
+	/* The shared object calls wanted, which it does not define. */
+	library[0] = new_object();
+	caller = add_code(library[0], ".text.g", "g");
+	add_call(library[0], caller, 1, "wanted");
+	start(&fixture, LK_OUTPUT_SHARED, NULL);
+	fixture.options.output = shared_path;
+	CHECK_I64(link_all(&fixture, library, 1, NULL), 0);
+	stop(&fixture);
+	free_objects(library, 1);
+
+	/* Of the two functions nothing in the executable calls, only the one the shared object does not want goes. */
+	objects[0] = new_object();
+	add_code(objects[0], ".text._start", "_start");
+	add_code(objects[0], ".text.wanted", "wanted");
+	add_code(objects[0], ".text.unused", "unused");
+	start(&fixture, LK_OUTPUT_PIE, NULL);
+	fixture.options.print_gc_sections = 1;
+	print_link(&fixture, objects, 1, shared_path, printed, sizeof(printed));
+	stop(&fixture);
+	found = strstr(printed, "(.text.unused)");
+	CHECK(found != NULL);
+	found = strstr(printed, "(.text.wanted)");
+	CHECK(found == NULL);
+	free_objects(objects, 1);
+}
+
+/* A shared object does not keep what its version script makes local. */
+static void
+test_version_local(
+	void)
+{
+	static char printed[4096];
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	const char *found;
+	FILE *file;
+
+	/* Two public functions, one of which the script keeps in. */
+	file = fopen(version_path, "wb");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	fputs("{ global: api; local: *; };\n", file);
+	fclose(file);
+	objects[0] = new_object();
+	add_code(objects[0], ".text.api", "api");
+	add_code(objects[0], ".text.internal", "internal");
+	start(&fixture, LK_OUTPUT_SHARED, NULL);
+	fixture.options.version_script = version_path;
+	fixture.options.print_gc_sections = 1;
+	print_link(&fixture, objects, 1, NULL, printed, sizeof(printed));
+	stop(&fixture);
+	found = strstr(printed, "(.text.internal)");
+	CHECK(found != NULL);
+	found = strstr(printed, "(.text.api)");
+	CHECK(found == NULL);
+	free_objects(objects, 1);
+}
+
+/* A table in link order stays with the section it describes, so the layout refuses it rather than lose it. */
+static void
+test_link_order(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	uint32_t entry;
+	uint32_t called;
+	uint32_t dead;
+	uint32_t dead_table;
+	uint32_t first;
+	uint32_t second;
+
+	/* _start calls f; nothing reaches dead, and its table goes with it. */
+	objects[0] = new_object();
+	entry = add_code(objects[0], ".text._start", "_start");
+	called = add_code(objects[0], ".text.f", "f");
+	add_call(objects[0], entry, 1, "f");
+	dead = add_code(objects[0], ".text.dead", "dead");
+	dead_table = add_section(objects[0], "__table.dead", ZC_SHT_PROGBITS, DATA | ZC_SHF_LINK_ORDER, 8, 8);
+	zc_obj_section_at(objects[0], dead_table)->link = dead;
+	start(&fixture, LK_OUTPUT_EXEC, NULL);
+	CHECK_I64(run(&fixture, objects, 1), 0);
+	CHECK_I64(removed(&fixture, 1, dead), 1);
+	CHECK_I64(removed(&fixture, 1, dead_table), 1);
+	stop(&fixture);
+
+	/* The two tables of f are kept with it, and refused as without the option. */
+	first = add_section(objects[0], "__table.one", ZC_SHT_PROGBITS, DATA | ZC_SHF_LINK_ORDER, 8, 8);
+	zc_obj_section_at(objects[0], first)->link = called;
+	second = add_section(objects[0], "__table.two", ZC_SHT_PROGBITS, DATA | ZC_SHF_LINK_ORDER, 8, 8);
+	zc_obj_section_at(objects[0], second)->link = called;
+	start(&fixture, LK_OUTPUT_EXEC, NULL);
+	CHECK_I64(run(&fixture, objects, 1), -1);
+	CHECK_I64(said(&fixture, "error: a.o(__table.one): the section flags are not supported"), 1);
+	CHECK_I64(said(&fixture, "error: a.o(__table.two): the section flags are not supported"), 1);
+	stop(&fixture);
+	free_objects(objects, 1);
+}
+
+/* The old constructor and destructor tables stay, so the link says it does not take them. */
+static void
+test_old_tables(
+	void)
+{
+	static const char *const names[] = { ".ctors", ".dtors", ".ctors.100", ".dtors.100" };
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	char message[256];
+	size_t index;
+
+	/* Each table on its own, with nothing referring to it. */
+	for (index = 0; index < ZC_COUNTOF(names); index++) {
+		objects[0] = new_object();
+		add_code(objects[0], ".text._start", "_start");
+		add_section(objects[0], names[index], ZC_SHT_PROGBITS, DATA, 8, 8);
+		sprintf(message, "error: a.o(%s): constructor and destructor tables are not supported", names[index]);
+		start(&fixture, LK_OUTPUT_EXEC, NULL);
+		CHECK_I64(run(&fixture, objects, 1), -1);
+		CHECK_I64(said(&fixture, message), 1);
+		stop(&fixture);
+		free_objects(objects, 1);
+	}
+}
+
+/* Links the objects (and the shared object at library) to the output, and gives what was written to stderr. */
+static void
+print_link(
+	struct fixture *fixture,
 	struct zc_obj **objects,
-	int print,
+	size_t count,
+	const char *library,
 	char *printed,
 	size_t size)
 {
-	struct fixture fixture;
 	FILE *file;
 	size_t length;
 	int saved;
@@ -954,25 +1124,20 @@ link_printing(
 
 	/* stderr goes to a file for the while. */
 	printed[0] = '\0';
-	start(&fixture, LK_OUTPUT_EXEC, NULL);
-	fixture.options.print_gc_sections = print;
 	fflush(stderr);
 	saved = dup(2);
 	CHECK(saved >= 0);
 	file = fopen(print_path, "wb");
 	CHECK(file != NULL);
-	if (file == NULL) {
-		stop(&fixture);
+	if (file == NULL)
 		return;
-	}
 	dup2(fileno(file), 2);
-	status = link_all(&fixture, objects, 1, NULL);
+	status = link_all(fixture, objects, count, library);
 	fflush(stderr);
 	dup2(saved, 2);
 	close(saved);
 	fclose(file);
 	CHECK_I64(status, 0);
-	stop(&fixture);
 
 	/* What it wrote. */
 	file = fopen(print_path, "rb");
@@ -982,6 +1147,23 @@ link_printing(
 	length = fread(printed, 1, size - 1U, file);
 	printed[length] = '\0';
 	fclose(file);
+}
+
+/* Links the object to the output, with or without --print-gc-sections, and gives what was written to stderr. */
+static void
+link_printing(
+	struct zc_obj **objects,
+	int print,
+	char *printed,
+	size_t size)
+{
+	struct fixture fixture;
+
+	/* One link of its own. */
+	start(&fixture, LK_OUTPUT_EXEC, NULL);
+	fixture.options.print_gc_sections = print;
+	print_link(&fixture, objects, 1, NULL, printed, size);
+	stop(&fixture);
 }
 
 /* The written file holds nothing of a removed section, and --print-gc-sections names each one on stderr. */

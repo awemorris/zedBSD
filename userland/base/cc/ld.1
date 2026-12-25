@@ -1144,9 +1144,10 @@ only when
 names it), the names of
 .BR \-u ,
 the names that the expressions of a linker script use, the input sections
-inside
+that a
 .B KEEP
-of a linker script, the tables
+of a linker script matches (even one that an earlier description takes and
+places), the tables
 .BR .preinit_array ,
 .B .init_array
 and
@@ -1169,7 +1170,10 @@ or
 .BI __stop_ name
 reaches every section
 .IR name ;
-and one member of a section group brings the others.
+one member of a section group brings the others; and a section that stays
+brings the
+.B SHF_LINK_ORDER
+sections that describe it, which are then refused as without the option.
 Debugging information, notes and unwind tables reach nothing.
 A section that is left out is not checked, and a name that only such sections
 use needs no definition.
