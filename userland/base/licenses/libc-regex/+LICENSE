@@ -1,0 +1,9 @@
+# The regular expressions of the C library; both texts are in one file.
+name=libc regular expressions (TRE)
+license=BSD-2-Clause
+files=LICENSE
+
+name=libc regular expressions (musl)
+license=MIT
+www=https://musl.libc.org/
+files=LICENSE

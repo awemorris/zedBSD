@@ -103,6 +103,7 @@ override AMD_NAVI_FIRMWARE_DATA := \
 	$(AMD_NAVI_FIRMWARE_DIR)/navi10_vcn.bin=$(AMD_NAVI_FIRMWARE_CACHE_DIR)/navi10_vcn.bin \
 	$(AMD_NAVI_FIRMWARE_LICENSE_DIR)/LICENSE.amdgpu=$(AMD_NAVI_FIRMWARE_CACHE_DIR)/LICENSE.amdgpu \
 	$(AMD_NAVI_FIRMWARE_LICENSE_DIR)/WHENCE=$(AMD_NAVI_FIRMWARE_CACHE_DIR)/WHENCE \
+	$(AMD_NAVI_FIRMWARE_LICENSE_DIR)/+LICENSE=userland/base/licenses/amd-navi-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/amd-navi-firmware.manifest=$(AMD_NAVI_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

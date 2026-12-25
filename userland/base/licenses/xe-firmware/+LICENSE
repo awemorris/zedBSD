@@ -1,0 +1,14 @@
+# Firmware of linux-firmware, under two licenses of Intel.
+name=Intel xe graphics firmware (Lunar Lake GuC, HuC, GSC)
+version=20260410
+license=LicenseRef-Intel-xe-firmware
+www=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+files=LICENSE.xe
+extra=WHENCE
+
+name=Intel graphics firmware (Lunar Lake DMC, Meteor Lake, Arrow Lake)
+version=20260410
+license=LicenseRef-Intel-i915-firmware
+www=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+files=LICENSE.i915
+extra=WHENCE

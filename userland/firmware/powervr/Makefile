@@ -68,6 +68,7 @@ override POWERVR_FIRMWARE_DATA := \
 	/lib/firmware/powervr/rogue_36.50.54.182_v1.fw=$(POWERVR_FIRMWARE_CACHE_BLOB) \
 	/usr/share/licenses/powervr-firmware/LICENSE.powervr=$(POWERVR_FIRMWARE_CACHE_LICENSE) \
 	/usr/share/licenses/powervr-firmware/WHENCE=$(POWERVR_FIRMWARE_CACHE_WHENCE) \
+	/usr/share/licenses/powervr-firmware/+LICENSE=userland/base/licenses/powervr-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/powervr-firmware.manifest=$(POWERVR_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

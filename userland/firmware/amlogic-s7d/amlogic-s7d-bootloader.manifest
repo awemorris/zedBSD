@@ -25,7 +25,7 @@ mirror-path=amlogic-s7d/
 
 hardware=Hardkernel ODROID-C5 (Amlogic S905X5M, SoC family S7D; the area's BL30 names itself S7D-s905x5m-26052812)
 placement=from the SD card's sector 1, where Hardkernel's image has it; the MBR's boot code stays zero
-license=LicenseRef-amlogic-boot-stages (LICENSE.amlogic: redistribution and use only with Amlogic's prior written permission, which Hardkernel holds) for BL2 to BL32; GPL-2.0-or-later for U-Boot (the installed GPL-2; source: github.com/hardkernel/u-boot branch odroidc5-v2023.01 commit c99f3409d5cad031b365fd871e543f97af893f88, the notice)
+license=LicenseRef-amlogic-boot-stages (LICENSE.amlogic: redistribution and use only with Amlogic's prior written permission, which Hardkernel holds) for BL2 to BL32; GPL-2.0-only for U-Boot (the installed GPL-2; source: github.com/hardkernel/u-boot branch odroidc5-v2023.01 commit c99f3409d5cad031b365fd871e543f97af893f88, the notice)
 redistribution=only unmodified and only for use on the Hardkernel ODROID-C5, with LICENSE.amlogic and the notice (the user's decision on Hardkernel's permission from Amlogic)
 use=only on the Hardkernel ODROID-C5
 modification=none; the boot ROM accepts only stages signed for the S905X5M

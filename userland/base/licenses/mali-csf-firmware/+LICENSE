@@ -1,0 +1,7 @@
+# Firmware of linux-firmware.
+name=Arm Mali CSF GPU firmware (Mali-G310)
+version=20260410
+license=LicenseRef-arm-mali-csffw
+www=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+files=LICENCE.mali_csffw
+extra=WHENCE
