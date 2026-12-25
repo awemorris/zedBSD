@@ -1362,11 +1362,15 @@ expr_member_name(
 	member->column = object->column;
 	member->first = object;
 
-	/* The name: a word (reserved words included) or a private name. */
+	/* The name: a word (reserved words included) or a private name (not on super). */
 	token = &parser->lexer.token;
 	if (token->kind == JS_TOKEN_IDENTIFIER) {
 		name = js_node_new(parser, JS_NODE_IDENTIFIER);
 	} else if (token->kind == JS_TOKEN_PRIVATE_NAME) {
+		if (object->kind == JS_NODE_SUPER) {
+			js_fail(parser, "private names cannot be accessed on super");
+			return NULL;
+		}
 		name = js_node_new(parser, JS_NODE_PRIVATE_NAME);
 	} else {
 		js_fail_unexpected(parser);

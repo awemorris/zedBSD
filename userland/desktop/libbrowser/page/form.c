@@ -49,6 +49,7 @@
 #include "text/emoji.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -182,6 +183,10 @@ static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
 static int form_number(const struct dom_element *element);
 static void form_number_keep(const struct wb_units *value, size_t caret, struct wb_units *typed);
+static void form_number_step_place(double number, double base, double step, double *index, int *aligned);
+static int form_number_decimals(double number, int *decimals);
+static int form_number_step_value(const struct dom_element *element, const struct wb_units *value, int up, struct wb_units *out, int *moved);
+static int form_number_step(struct page *page, struct dom_element *element, int up);
 static int form_edit_of(const char *key, unsigned modifiers);
 static const char *form_removal(int edit);
 static int form_type(struct page *page, struct dom_element *element, const struct wb_units *text, int composing);
@@ -574,6 +579,12 @@ page_edit_key(
 	edit = FORM_EDIT_NONE;
 	if (!typing)
 		edit = form_edit_of(key, modifiers);
+	if (!typing && edit == FORM_EDIT_NONE && form_number(element) && key != NULL && (modifiers & BIND_MOD_META) == 0U) {
+		if (strcmp(key, "ArrowUp") == 0)
+			edit = FORM_EDIT_UP;
+		else if (strcmp(key, "ArrowDown") == 0)
+			edit = FORM_EDIT_DOWN;
+	}
 	if (!typing && edit == FORM_EDIT_NONE)
 		return 0;
 
@@ -1563,11 +1574,16 @@ form_edit_key(
 	int kind;
 	int error;
 
-	/* A number's arrows up and down keep their default action. */
+	/* A number's arrows up and down step its value unless an input method is composing. */
 	number = form_number(element);
 	if (number && (edit == FORM_EDIT_UP || edit == FORM_EDIT_DOWN)) {
-		*handled = 0;
-		return 0;
+		if (element->control != NULL && (element->control->preedit.length != 0 || element->control->composing)) {
+			*handled = 0;
+			return 0;
+		}
+		*handled = 1;
+		error = form_number_step(page, element, edit == FORM_EDIT_UP);
+		return error;
 	}
 
 	/* What an input method was composing goes into the value before the key's own edit. */
@@ -2307,6 +2323,311 @@ form_number_keep(
 
 	/* The text is what was kept. */
 	typed->length = kept;
+}
+
+/* Places a number on the steps counted from a base, matching decimal steps within a few units in the last place. */
+static void
+form_number_step_place(
+	double number,
+	double base,
+	double step,
+	double *index,
+	int *aligned)
+{
+	double difference;
+	double slack;
+
+	/* A binary fraction misses a decimal step by the rounding of its parts. */
+	difference = number - base;
+	*index = floor(difference / step + 0.5);
+	slack = 4.0 * DBL_EPSILON * fmax(fabs(number), fabs(base));
+	*aligned = fabs(difference - *index * step) <= slack;
+	if (!*aligned)
+		*index = floor(difference / step);
+}
+
+/* Counts the digits after the point of a number's shortest decimal text. */
+static int
+form_number_decimals(
+	double number,
+	int *decimals)
+{
+	struct wb_buffer text;
+	size_t index;
+	int after;
+	int exponent;
+	int negative;
+	int point;
+	int error;
+
+	/* The number as scripts write it. */
+	*decimals = 0;
+	wb_buffer_init(&text);
+	error = vm_number_to_text(number, 10, &text);
+	if (error != 0) {
+		wb_buffer_release(&text);
+		return error;
+	}
+
+	/* The digits after the point, then the exponent moves it. */
+	after = 0;
+	point = 0;
+	exponent = 0;
+	negative = 0;
+	for (index = 0; index < text.length && text.data[index] != 'e'; index++) {
+		if (text.data[index] == '.')
+			point = 1;
+		else if (point)
+			after++;
+	}
+	for (index++; index < text.length; index++) {
+		if (text.data[index] == '-')
+			negative = 1;
+		else if (text.data[index] >= '0' && text.data[index] <= '9')
+			exponent = exponent * 10 + (text.data[index] - '0');
+	}
+	wb_buffer_release(&text);
+	after += negative ? exponent : -exponent;
+
+	/* Succeeded: the count is read. */
+	*decimals = after > 0 ? after : 0;
+	return 0;
+}
+
+/* Computes the next value of a number input for an up or down arrow key; *moved says whether a new value was produced. */
+static int
+form_number_step_value(
+	const struct dom_element *element,
+	const struct wb_units *value,
+	int up,
+	struct wb_units *out,
+	int *moved)
+{
+	struct vm_string *step_text;
+	double step;
+	double base;
+	double low;
+	double high;
+	double smallest;
+	double largest;
+	double current;
+	double result;
+	double index;
+	double scale;
+	double scaled;
+	int any;
+	int has_low;
+	int has_high;
+	int had_number;
+	int aligned;
+	int decimals;
+	int base_decimals;
+	int finite;
+	int error;
+
+	/* The step size: step=any and invalid or missing steps move by 1. */
+	*moved = 0;
+	step = 1.0;
+	step_text = dom_attribute_ascii(element, "step");
+	any = step_text != NULL && form_equal_folded(step_text, "any");
+	if (!any) {
+		error = dom_input_attribute_number(element, DOM_INPUT_NUMBER, "step", &step);
+		if (error == ENOMEM)
+			return error;
+		if (error != 0 || step <= 0.0)
+			step = 1.0;
+	}
+
+	/* The step base is min, else the value attribute, else 0. */
+	base = 0.0;
+	low = 0.0;
+	error = dom_input_attribute_number(element, DOM_INPUT_NUMBER, "min", &low);
+	if (error == ENOMEM)
+		return error;
+	has_low = error == 0;
+	if (has_low) {
+		base = low;
+	} else {
+		error = dom_input_attribute_number(element, DOM_INPUT_NUMBER, "value", &base);
+		if (error == ENOMEM)
+			return error;
+		if (error != 0)
+			base = 0.0;
+	}
+
+	/* The upper bound, when present. */
+	high = 0.0;
+	error = dom_input_attribute_number(element, DOM_INPUT_NUMBER, "max", &high);
+	if (error == ENOMEM)
+		return error;
+	has_high = error == 0;
+
+	/* The first and last aligned steps within the bounds (step=any has no steps to align to). */
+	smallest = low;
+	if (has_low && !any) {
+		form_number_step_place(low, base, step, &index, &aligned);
+		if (!aligned)
+			index += 1.0;
+		smallest = base + index * step;
+	}
+	largest = high;
+	if (has_high && !any) {
+		form_number_step_place(high, base, step, &index, &aligned);
+		largest = base + index * step;
+	}
+
+	/* The value to start from: an empty or unreadable value starts at 0, or where one step reaches the nearest bound. */
+	current = 0.0;
+	had_number = 0;
+	if (value->length != 0) {
+		error = dom_input_number(DOM_INPUT_NUMBER, value->data, value->length, &current);
+		if (error == ENOMEM)
+			return error;
+		if (error == 0)
+			had_number = 1;
+		else
+			current = 0.0;
+	}
+	if (!had_number) {
+		if (has_low)
+			current = fmax(current, up ? low - step : low + step);
+		if (has_high)
+			current = fmin(current, up ? high - step : high + step);
+	}
+
+	/* Moves by one step, snapping an unaligned value first, then clamps to max and min. */
+	aligned = 1;
+	if (!any)
+		form_number_step_place(current, base, step, &index, &aligned);
+	if (aligned)
+		result = up ? current + step : current - step;
+	else if (up)
+		result = base + (index + 1.0) * step;
+	else
+		result = base + index * step;
+	if (has_high && result > high)
+		result = largest;
+	if (has_low && result < low)
+		result = smallest;
+
+	/* A value beyond the bound the key moves toward goes to the bound itself. */
+	if (up && has_low && current < low)
+		result = low;
+	if (!up && has_high && current > high)
+		result = high;
+
+	/* Rounds binary floating-point noise away from a stepped value (a bound is taken as it is written). */
+	if (result != current && result != low && result != high) {
+		error = form_number_decimals(step, &decimals);
+		if (error != 0)
+			return error;
+		error = form_number_decimals(any ? current : base, &base_decimals);
+		if (error != 0)
+			return error;
+		if (base_decimals > decimals)
+			decimals = base_decimals;
+		if (decimals <= 20) {
+			scale = pow(10.0, (double)decimals);
+			scaled = result * scale;
+			if (fabs(scaled) < 9e15)
+				result = floor(scaled + 0.5) / scale;
+		}
+	}
+
+	/* Rejects non-finite results, moves in the wrong direction, and unchanged numbers. */
+	finite = isfinite(result);
+	if (!finite)
+		return 0;
+	if ((up && result < current) || (!up && result > current))
+		return 0;
+	if (had_number && result == current)
+		return 0;
+
+	/* Formats the stepped number. */
+	error = dom_input_number_text(DOM_INPUT_NUMBER, result, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the new value. */
+	*moved = 1;
+	return 0;
+}
+
+/* Steps a number input's value for an up or down arrow key, firing beforeinput, input, and change. */
+static int
+form_number_step(
+	struct page *page,
+	struct dom_element *element,
+	int up)
+{
+	struct wb_units current;
+	struct wb_units next;
+	struct wb_units ignored;
+	int moved;
+	int same;
+	int canceled;
+	int connected;
+	int reachable;
+	int error;
+
+	/* Computes the stepped value from the current one. */
+	wb_units_init(&current);
+	wb_units_init(&next);
+	moved = 0;
+	error = dom_control_value(element, &current);
+	if (error == 0)
+		error = form_number_step_value(element, &current, up, &next, &moved);
+	same = 0;
+	if (error == 0 && moved && next.length == current.length)
+		same = next.length == 0 || memcmp(next.data, current.data, next.length * sizeof(uint16_t)) == 0;
+	wb_units_release(&current);
+	if (error != 0 || !moved || same) {
+		wb_units_release(&next);
+		return error;
+	}
+
+	/* Tells the page before changing the value; a canceled beforeinput leaves everything untouched. */
+	error = form_before(page, element, "insertText", NULL, 0, &canceled);
+	if (error != 0 || canceled) {
+		wb_units_release(&next);
+		return error;
+	}
+
+	/* A listener that disconnected the element stops the update before writing or firing input. */
+	connected = dom_is_connected(&element->node);
+	reachable = form_reachable(page, element);
+	if (!connected || !reachable) {
+		wb_units_release(&next);
+		return 0;
+	}
+
+	/* Writes the stepped value, collapses the caret at the end, and clears the pending edit so blur does not repeat change. */
+	error = dom_control_set_value(element, next.data, next.length);
+	wb_units_release(&next);
+	if (error != 0)
+		return error;
+	wb_units_init(&ignored);
+	(void)dom_control_take_edit(element, &ignored);
+	wb_units_release(&ignored);
+
+	/* Repaints the control and fires a plain input Event. */
+	page->focus_generation++;
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Fires change if the element is still connected in a shown document. */
+	connected = dom_is_connected(&element->node);
+	reachable = form_reachable(page, element);
+	if (connected && reachable) {
+		dom_control_set_user_validity(element, 1);
+		error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the number input stepped. */
+	return 0;
 }
 
 /* Finds how a DOM key name edits with the modifiers held (FORM_EDIT_NONE for a key that does not). */
