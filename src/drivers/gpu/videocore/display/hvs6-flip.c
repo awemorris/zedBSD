@@ -104,11 +104,11 @@ _Static_assert(BCM2712_HVS_CONSOLE_WORDS + BCM2711_FLIP_SLOTS * BCM2712_HVS_SLOT
 #define FLIP_BANDWIDTH_BUDGET 1500000000ULL
 
 /*
- * Whether the first overlay reports NV12 and its scaling.  Off until the
- * picture's colour and place on the screen have been confirmed; the commit
- * accepts an NV12 picture either way.
+ * Whether the first overlay reports NV12 and its scaling, so that a
+ * compositor shows a video on it; the commit accepts an NV12 picture either
+ * way.
  */
-#define FLIP_NV12_ADVERTISED 0
+#define FLIP_NV12_ADVERTISED 1
 
 /* How many times a record raises the clock again after a restore lowered it meanwhile. */
 #define FLIP_CLOCK_ATTEMPTS 3U
@@ -2702,6 +2702,8 @@ report_overlays(
 {
 	const struct bcm2712_display *hvs6;
 	uint32_t index;
+	uint32_t width;
+	uint32_t height;
 	bool fits;
 	bool able;
 
@@ -2720,9 +2722,18 @@ report_overlays(
 	able = false;
 	if (hvs6_version_words(hvs6->version) != NULL && hvs6->colour_bt709 && fits)
 		able = true;
-	kern_logf("hvs6: core clock %u Hz%s; NV12 %s on this output\n",
+
+	/* The largest source it could take: what a page leaves of the bandwidth. */
+	width = 0;
+	height = 0;
+	if (able)
+		(void)hvs6_nv12_largest(display->screen.width, display->screen.height, display->refresh_millihz,
+					FLIP_BANDWIDTH_BUDGET, &width, &height);
+	display->overlay_nv12_max_width = width;
+	display->overlay_nv12_max_height = height;
+	kern_logf("hvs6: core clock %u Hz%s; NV12 %s on this output, sources up to %ux%u\n",
 		  display->console_core_hz, hvs6->core_hz_assumed ? " (assumed)" : "",
-		  able ? "possible" : "not possible");
+		  able ? "possible" : "not possible", width, height);
 
 	/* The report, once it is turned on. */
 	if (FLIP_NV12_ADVERTISED != 0 && able) {

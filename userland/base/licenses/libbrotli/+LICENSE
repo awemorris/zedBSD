@@ -1,0 +1,5 @@
+# The dictionary and word transformations of the Brotli format.
+name=Brotli static dictionary (RFC 7932)
+license=BSD-2-Clause
+www=https://www.rfc-editor.org/rfc/rfc7932
+files=RFC7932-BSD-2-Clause

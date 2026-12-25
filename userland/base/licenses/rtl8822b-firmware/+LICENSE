@@ -1,0 +1,6 @@
+# Firmware of linux-firmware.
+name=Realtek RTL8822B Wi-Fi firmware
+version=30.20.0
+license=LicenseRef-rtlwifi-firmware
+www=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+files=LICENCE.rtlwifi_firmware.txt

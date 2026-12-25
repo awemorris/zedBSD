@@ -220,6 +220,8 @@ static inline uint32_t hvs6_nv12_conversion(uint32_t colour, bool full_range);
 static inline uint32_t hvs6_rgb_overlay_words(const struct hvs6_overlay *overlay, uint32_t memory, uint32_t *words);
 static inline const struct hvs6_version_words *hvs6_version_words(uint32_t version);
 static inline bool hvs6_nv12_fits(uint32_t width, uint32_t height, uint32_t refresh_millihz, uint64_t budget, uint32_t core_hz);
+static inline bool hvs6_nv12_read_fits(uint32_t width, uint32_t height, uint32_t src_width, uint32_t src_height, uint32_t refresh_millihz, uint64_t budget);
+static inline bool hvs6_nv12_largest(uint32_t width, uint32_t height, uint32_t refresh_millihz, uint64_t budget, uint32_t *src_width, uint32_t *src_height);
 static inline bool hvs6_nv12_load_fits(uint64_t unscaled_pixels, uint32_t dst_width, uint32_t dst_height, uint32_t refresh_millihz, uint32_t core_hz);
 static inline uint32_t hvs6_nv12_overlay_words(const struct hvs6_overlay *overlay, const struct hvs6_plane_places *places, uint32_t *words);
 static inline uint32_t hvs6_overlay_words(const struct hvs6_overlay *overlay, uint32_t index, const struct hvs6_plane_places *places, uint32_t *words);
@@ -267,16 +269,77 @@ hvs6_nv12_fits(
 	uint32_t core_hz)
 {
 	uint64_t pixels;
-	uint64_t bytes;
 
-	/* The page's four bytes a pixel and the picture's one and a half, its rows read three times. */
-	pixels = (uint64_t)width * height;
-	bytes = pixels * 4U + 1920ULL * 1080U * 3U / 2U * HVS6_NV12_ROWS;
-	if (bytes * refresh_millihz / 1000U > budget)
+	/* The bytes of the page and a 1920x1080 picture. */
+	if (!hvs6_nv12_read_fits(width, height, 1920U, 1080U, refresh_millihz, budget))
 		return false;
 
 	/* The page unscaled, the picture filling the output. */
+	pixels = (uint64_t)width * height;
 	return hvs6_nv12_load_fits(pixels, width, height, refresh_millihz, core_hz);
+}
+
+/*
+ * Tells whether the bytes read a second for an output's page and an NV12
+ * picture of a source size are within the budget: the page's four bytes a
+ * pixel and the picture's one and a half, its rows read HVS6_NV12_ROWS
+ * times for each output row.
+ */
+static inline bool
+hvs6_nv12_read_fits(
+	uint32_t width,
+	uint32_t height,
+	uint32_t src_width,
+	uint32_t src_height,
+	uint32_t refresh_millihz,
+	uint64_t budget)
+{
+	uint64_t bytes;
+
+	/* The page's bytes and the picture's. */
+	bytes = (uint64_t)width * height * 4U + (uint64_t)src_width * src_height * 3U / 2U * HVS6_NV12_ROWS;
+
+	/* Succeeded: whether that fits each second. */
+	return bytes * refresh_millihz / 1000U <= budget;
+}
+
+/*
+ * Names the largest NV12 source an output's overlay should offer: the
+ * largest of the common picture sizes that fits the budget with the page
+ * (hvs6_nv12_read_fits).  False, with a source of 0 by 0, when not even a
+ * 1920x1080 picture does.
+ */
+static inline bool
+hvs6_nv12_largest(
+	uint32_t width,
+	uint32_t height,
+	uint32_t refresh_millihz,
+	uint64_t budget,
+	uint32_t *src_width,
+	uint32_t *src_height)
+{
+	static const uint32_t sizes[][2] = {
+		{ 4096U, 2160U },
+		{ 3840U, 2160U },
+		{ 2560U, 1440U },
+		{ 1920U, 1080U }
+	};
+	uint32_t index;
+
+	/* The first of the sizes, the largest first, that fits. */
+	for (index = 0; index < sizeof(sizes) / sizeof(sizes[0]); index++) {
+		/* A size that fits is offered. */
+		if (hvs6_nv12_read_fits(width, height, sizes[index][0], sizes[index][1], refresh_millihz, budget)) {
+			*src_width = sizes[index][0];
+			*src_height = sizes[index][1];
+			return true;
+		}
+	}
+
+	/* None fits. */
+	*src_width = 0;
+	*src_height = 0;
+	return false;
 }
 
 /*

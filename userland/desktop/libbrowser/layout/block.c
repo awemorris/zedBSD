@@ -1173,8 +1173,12 @@ block_content(
 	box->clamp_line = 0;
 	box->clamped = 0;
 
-	/* A box with a line clamp counts the lines of its own formatting context (a box with columns does not clamp). */
+	/* The lines of a -webkit-box without a line clamp of its own are not counted by the clamp around it. */
 	outer = tree->clamp;
+	if (box->kind == LAYOUT_BLOCK && box->style->legacy_box == CSS_LEGACY_BOX_PLAIN)
+		tree->clamp = NULL;
+
+	/* A box with a line clamp counts the lines of its own formatting context (a box with columns does not clamp). */
 	if (box->kind == LAYOUT_BLOCK && box->style->legacy_box == CSS_LEGACY_BOX_CLAMPS) {
 		columned = layout_multicol_wanted(box);
 		if (!columned) {

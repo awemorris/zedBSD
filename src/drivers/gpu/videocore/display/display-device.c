@@ -1524,8 +1524,8 @@ output_overlay_info(
 	 * in the formats and with the scaling the backend's overlays have.  The
 	 * source is no wider than the backend reads (an unscaled one may be
 	 * wider on a backend that scales; the commit checks each case).  An
-	 * overlay that scales NV12 pictures takes one as large as it reads, even
-	 * beyond the output, and shrinks it.
+	 * overlay that scales NV12 pictures takes one as large as the backend
+	 * can read with the page, even beyond the output, and shrinks it.
 	 */
 	request->max_src_width = controller->native->screen.width;
 	if (request->max_src_width > controller->native->overlay_max_src_width)
@@ -1535,8 +1535,8 @@ output_overlay_info(
 	request->max_dst_height = controller->native->screen.height;
 	request->flags = controller->native->overlay_scaling[request->plane - 1U];
 	if ((request->flags & GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY) != 0U) {
-		request->max_src_width = controller->native->overlay_max_src_width;
-		request->max_src_height = controller->native->overlay_max_src_width;
+		request->max_src_width = controller->native->overlay_nv12_max_width;
+		request->max_src_height = controller->native->overlay_nv12_max_height;
 	}
 	request->formats = controller->native->overlay_formats[request->plane - 1U];
 

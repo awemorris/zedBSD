@@ -200,6 +200,7 @@ override INTEL_WIFI_FIRMWARE_DATA := \
 	/usr/share/licenses/intel-wifi-firmware/WHENCE-20261124=$(INTEL_WIFI_FIRMWARE_CACHE_T2_WHENCE) \
 	/usr/share/licenses/intel-wifi-firmware/LICENCE.iwlwifi_firmware=$(INTEL_WIFI_FIRMWARE_CACHE_LICENSE) \
 	/usr/share/licenses/intel-wifi-firmware/WHENCE=$(INTEL_WIFI_FIRMWARE_CACHE_WHENCE) \
+	/usr/share/licenses/intel-wifi-firmware/+LICENSE=userland/base/licenses/intel-wifi-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/intel-wifi-firmware.manifest=$(INTEL_WIFI_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
