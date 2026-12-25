@@ -977,11 +977,15 @@ grid_layout(
 	layout_profile_add(profile, LAYOUT_PROFILE_ROWS, began);
 
 	/* An item whose height is a percentage of rows that were not fixed contributes to the columns by that height: the columns are resolved once more with the rows the first pass gave. */
-	if (box->grid_row_hint == NULL && tree->measuring == 0 && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+	if (box->grid_row_hint == NULL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    (tree->measuring == 0 || box->style->height.unit == CSS_UNIT_PX ||
+	    (css_length_relative(&box->style->height) && tree->containing_height_definite))) {
 		size_t again;
 
 		for (again = 0; again < grid.item_count; again++) {
 			item = &grid.items[again];
+			if (tree->measuring != 0 && item->box->style->aspect_ratio <= 0.0f)
+				continue;
 			if (item->box->style->width.unit == CSS_UNIT_AUTO && !grid_fixed_rows_height(box, item, row_gap, &area_height) &&
 			    ((css_length_relative(&item->box->style->height) &&
 			    (item->box->replaced || item->box->style->aspect_ratio > 0.0f ||

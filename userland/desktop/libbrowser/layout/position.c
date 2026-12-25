@@ -226,6 +226,7 @@ static int position_row_item(struct layout_tree *tree, const struct layout_box *
 static int position_height_carried(const struct layout_box *child, layout_unit *width);
 static layout_unit position_sizing_height(const struct layout_box *box, layout_unit basis);
 static layout_unit position_content_height(const struct layout_box *box, layout_unit basis);
+static layout_unit position_ancestor_height(const struct layout_box *box);
 static layout_unit position_height(const struct css_length *length, layout_unit basis);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static void position_min_content_under(const struct layout_tree *tree, struct layout_box *box);
@@ -1625,6 +1626,39 @@ position_content_height(
 	return height;
 }
 
+/* Resolves a box's definite content height through any ancestor percentage heights, or -1 when indefinite. */
+static layout_unit
+position_ancestor_height(
+	const struct layout_box *box)
+{
+	layout_unit basis;
+	layout_unit height;
+
+	/* No ancestor or an indefinite height stops the chain. */
+	if (box == NULL)
+		return -1;
+	if (box->height_indefinite)
+		return -1;
+
+	/* A pixel height resolves without its parent. */
+	if (box->style->height.unit == CSS_UNIT_PX) {
+		height = position_content_height(box, -1);
+		return height;
+	}
+
+	/* A percentage height resolves only against a definite ancestor content height. */
+	if (css_length_relative(&box->style->height)) {
+		basis = position_ancestor_height(box->parent);
+		if (basis < 0)
+			return -1;
+		height = position_content_height(box, basis);
+		return height;
+	}
+
+	/* Any auto or intrinsic height is indefinite here. */
+	return -1;
+}
+
 /* Finds the definite height of the box that box-sizing names, held within its minimum and maximum, or -1; basis is its containing block's definite height, or -1. */
 static layout_unit
 position_sizing_height(
@@ -2533,7 +2567,7 @@ position_block_width(
 		carried = position_height_carried(child, &width);
 		if (!carried) {
 			width = position_measured_width(child, narrow, before, depth + 1);
-			width = position_carried_limits(child, position_fixed_frame(child), position_upright_frame(child, 1), child->parent != NULL ? position_content_height(child->parent, -1) : -1, width);
+			width = position_carried_limits(child, position_fixed_frame(child), position_upright_frame(child, 1), position_ancestor_height(child->parent), width);
 		}
 		width = position_limited_width(child, width);
 	}
@@ -2569,9 +2603,7 @@ position_height_carried(
 		return 0;
 
 	/* Its height. */
-	basis = -1;
-	if (child->parent != NULL)
-		basis = position_content_height(child->parent, -1);
+	basis = position_ancestor_height(child->parent);
 	height = position_sizing_height(child, basis);
 	if (height < 0)
 		return 0;
