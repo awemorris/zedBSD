@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks box-decoration-break: clone line wrapping: cloned opening edges count
-# toward line width while cloned closing edges do not force premature wraps,
+# toward line width while cloned closing edges do not force premature wraps
+# (they count where word-break: break-all cuts a word),
 # leaving box-decoration-break: slice unchanged.
 # Last line: browser-box-decoration-break-clone-wrap-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-box-decoration-break-clone-wrap-host-test.sh [WORK_DIR]
@@ -27,6 +28,7 @@ body{margin:0;font:16px/20px M}
 <div id="sl60" style="width:60px"><span class="sl">aa bb cc dd ee</span></div>
 <div id="mid" style="width:80px">x <span class="cl">aa bb cc</span> y</div>
 <div id="nest" style="width:80px"><span style="padding:0 6px;-webkit-box-decoration-break:clone;box-decoration-break:clone;border:1px solid"><span style="padding:0 6px;-webkit-box-decoration-break:clone;box-decoration-break:clone;border:1px solid">aa bb cc</span></span></div>
+<div id="ba" style="width:60px;word-break:break-all"><span id="sb" class="cl" style="border:0">bb cc</span></div>
 <div id="cd" style="width:60px"><span id="sd" class="sl">aa bb cc dd ee</span></div>
 <script>
 function h(id) { return Math.round(document.getElementById(id).getBoundingClientRect().height); }
@@ -39,6 +41,7 @@ document.fonts.load('16px M').then(function () {
 		console.log('CW sl60 ' + h('sl60'));
 		console.log('CW mid ' + h('mid'));
 		console.log('CW nest ' + h('nest'));
+		console.log('CW ba ' + h('ba') + ' ' + rects('sb'));
 		console.log('CW dyn_before ' + h('cd'));
 		document.getElementById('sd').className = 'cl';
 		console.log('CW dyn_after ' + h('cd'));
@@ -56,6 +59,7 @@ CW c40 100
 CW sl60 60
 CW mid 40
 CW nest 40
+CW ba 40 59,30
 CW dyn_before 60
 CW dyn_after 60
 EXPECTED

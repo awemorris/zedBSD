@@ -350,6 +350,7 @@ static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *b
 static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
 static layout_unit inline_control_baseline(const struct layout_box *box);
 static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline, int placed);
+static int inline_cell_unaligned(const struct layout_box *cell);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int placed);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
 static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
@@ -2080,7 +2081,7 @@ inline_last_baseline(
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow || (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK))
 				continue;
-			if (child->style->vertical_align != CSS_VALIGN_BASELINE)
+			if (inline_cell_unaligned(child))
 				continue;
 			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
 				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
@@ -3165,11 +3166,18 @@ inline_build_lines(
 			continue;
 		}
 
-		/* A line that starts inside boxes that repeat their borders and padding starts with their start sides; cloned closing edges do not count against the wrap width. */
+		/*
+		 * A line that starts inside boxes that repeat their borders and padding starts with their start sides; their end
+		 * sides count against the room only where a word is cut between any two letters.
+		 */
 		close = 0;
-		if (clones && !opened) {
-			x += inline_clone_width(pieces, start, 1);
-			opened = 1;
+		if (clones) {
+			if (!opened) {
+				x += inline_clone_width(pieces, start, 1);
+				opened = 1;
+			}
+			if (inline_breaks_all(tree, &pieces[index]))
+				close = inline_clone_width(pieces, index, 2);
 		}
 
 		/* A preserved tab reaches the next tab stop. */
@@ -3340,6 +3348,8 @@ inline_build_lines(
 		wraps = 0;
 		if (!box->vertical_inline && !box->ruby_spread && index > start && !pieces[index].hangs)
 			wraps = pieces[index].wrap_before;
+		if (wraps && clones && inline_breaks_all(tree, &pieces[index]))
+			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
 		if (wraps && !pieces[index].space && x + inline_run_hyphenated(tree, pieces, index, count, line_width - x - close) + close > line_width &&
 		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
 			before = cursor;
@@ -7690,7 +7700,20 @@ inline_child_top(
 	return placed ? layout_placed_top(child) : child->y;
 }
 
-/* A row of cells without lines: the baseline is the bottom of its first cell's padding box. */
+/*
+ * Tells whether a table cell stays out of its row's baseline: one aligned to
+ * the top, the middle or the bottom (any other vertical alignment is the
+ * baseline's in a cell, CSS 2.2 section 17.5.3).
+ */
+static int
+inline_cell_unaligned(
+	const struct layout_box *cell)
+{
+	return cell->style->vertical_align == CSS_VALIGN_TOP || cell->style->vertical_align == CSS_VALIGN_MIDDLE ||
+	    cell->style->vertical_align == CSS_VALIGN_BOTTOM;
+}
+
+/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box. */
 static int
 inline_row_synthesized(
 	const struct layout_box *row,
@@ -7776,7 +7799,7 @@ inline_first_baseline(
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow || (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK))
 				continue;
-			if (child->style->vertical_align != CSS_VALIGN_BASELINE)
+			if (inline_cell_unaligned(child))
 				continue;
 			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
 				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;

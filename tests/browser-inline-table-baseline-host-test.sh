@@ -24,6 +24,9 @@ body{margin:0;font:16px/20px M}
 <div id="dc"><span id="xc">x</span><table style="display:inline-table;border:5px solid;border-spacing:3px"><tr><td>X<tr><td>Y</table>y</div>
 <div id="dd">x<table style="display:inline-table"></table>y</div>
 <div id="de">x<table style="display:inline-table"><caption>c</caption><tr><td>X</table>y</div>
+<div id="dg"><span id="xg">x</span><table style="display:inline-table"><tr><td style="vertical-align:super">X<br>Y</table>y</div>
+<div id="dh"><span id="xh">x</span><table style="display:inline-table"><tr><td style="vertical-align:5px">X<br>Y</table>y</div>
+<div id="di"><span id="xi">x</span><table style="display:inline-table"><tr><td style="vertical-align:top">X<br>Y</table>y</div>
 <div id="df">x<table style="display:inline-table"><caption>c</caption><tr><td id="dyn_td">X</table>y</div>
 <script>
 function h(id) { return Math.round(document.getElementById(id).getBoundingClientRect().height); }
@@ -35,6 +38,9 @@ document.fonts.load('16px M').then(function () {
 		console.log('IT c ' + h('dc') + ' ' + y('dc','xc'));
 		console.log('IT d ' + h('dd'));
 		console.log('IT e ' + h('de'));
+		console.log('IT g ' + h('dg') + ' ' + y('dg','xg'));
+		console.log('IT h ' + h('dh') + ' ' + y('dh','xh'));
+		console.log('IT i ' + h('di') + ' ' + y('di','xi'));
 		console.log('IT dyn_before ' + h('df'));
 		document.getElementById('dyn_td').style.verticalAlign = 'baseline';
 		console.log('IT dyn_after ' + h('df'));
@@ -51,6 +57,9 @@ IT b 30
 IT c 63 14
 IT d 20
 IT e 48
+IT g 46 3
+IT h 46 3
+IT i 48 28
 IT dyn_before 48
 IT dyn_after 46
 EXPECTED
