@@ -145,6 +145,12 @@ layout_replaced_size(
 	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 
+	/* A standalone SVG document's root <svg> without an explicit width fills the viewport. */
+	if (!width_given && box->parent == NULL && replaced_is_svg(box) && containing_width < LAYOUT_MEASURE_ROOM) {
+		width = replaced_content_size(box, containing_width, CSS_LEFT, CSS_RIGHT);
+		width_given = 1;
+	}
+
 	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
 	height = 0;
 	height_given = 0;
@@ -157,6 +163,12 @@ layout_replaced_size(
 	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
 	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
+
+	/* A standalone SVG document's root <svg> without an explicit height fills the viewport. */
+	if (!height_given && box->parent == NULL && replaced_is_svg(box) && height_definite) {
+		height = replaced_content_size(box, containing_height, CSS_TOP, CSS_BOTTOM);
+		height_given = 1;
+	}
 
 	/*
 	 * An aspect-ratio replaces the image's own ratio (auto keeps the image's
