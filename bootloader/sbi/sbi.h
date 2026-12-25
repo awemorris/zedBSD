@@ -46,6 +46,13 @@
 #define SBI_FIRMWARE_BYTES		(SBI_DTB_ADDRESS - SBI_FIRMWARE_BASE)
 #define SBI_PMPADDR_FIRMWARE		((SBI_FIRMWARE_BASE >> 2) | ((SBI_FIRMWARE_BYTES >> 3) - 1))
 
+/*
+ * What the entry after it opens, in the same form: every address, or, on the
+ * Moonphaser SoC, the 64 GiB from zero that its physical addresses span.
+ */
+#define SBI_PMPADDR_EVERYTHING		0xffffffffffffffff
+#define SBI_PMPADDR_MP1			((0x1000000000 >> 3) - 1)
+
 /* The offsets trap.S reads in struct sbi_hart, and the size of struct sbi_frame. */
 #define SBI_HART_STACK_TOP		0
 #define SBI_HART_SCRATCH		8
