@@ -51,6 +51,7 @@ static layout_unit block_resolve(const struct css_length *length, layout_unit co
 static void block_width(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int unlimited, layout_unit least);
 static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
 static int block_layout_legend(struct layout_tree *tree, struct layout_box *box, struct layout_box *legend);
+static layout_unit block_legend_shift(const struct layout_box *box, const struct layout_box *legend);
 static void block_place_legend(struct layout_box *box, struct layout_box *legend);
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static void block_rises(struct layout_box *box, layout_unit top);
@@ -226,6 +227,8 @@ layout_block_beside(
 	struct css_style *style;
 	struct css_style *written;
 	struct layout_box *legend;
+	layout_unit legend_shift;
+	layout_unit legend_avail;
 	layout_unit ratio_height;
 	layout_unit ratio_least;
 	int ratio_floor;
@@ -478,10 +481,55 @@ layout_block_beside(
 
 	/* A fieldset's rendered legend is laid out apart, and is not there for the content. */
 	error = 0;
+	legend_shift = 0;
 	legend = layout_rendered_legend(box);
 	if (legend != NULL) {
 		error = block_layout_legend(tree, box, legend);
 		legend->out_of_flow = 1;
+	}
+
+	/* What the legend takes below the top border leaves less content height for the fieldset's inner box. */
+	if (error == 0 && legend != NULL) {
+		legend_shift = block_legend_shift(box, legend);
+		if (legend_shift > 0 && height_definite) {
+			legend_avail = specified_height - legend_shift;
+			if (legend_avail < 0)
+				legend_avail = 0;
+			if (tree->containing_height_definite)
+				tree->containing_height = legend_avail;
+			if (written == NULL) {
+				written = layout_style_w(tree, box);
+				if (written == NULL)
+					error = ENOMEM;
+			}
+			if (error == 0) {
+				written->height.unit = CSS_UNIT_PX;
+				written->height.value = layout_to_px(legend_avail + sizing);
+				written->height.offset = 0;
+			}
+		} else if (legend_shift > 0 && !height_definite &&
+		    (box->style->min_height.unit == CSS_UNIT_PX || box->style->max_height.unit == CSS_UNIT_PX)) {
+			if (written == NULL) {
+				written = layout_style_w(tree, box);
+				if (written == NULL)
+					error = ENOMEM;
+			}
+			if (error == 0) {
+				limits_written = 1;
+				if (written->min_height.unit == CSS_UNIT_PX) {
+					legend_avail = layout_from_px(written->min_height.value) - legend_shift;
+					if (legend_avail < sizing)
+						legend_avail = sizing;
+					written->min_height.value = layout_to_px(legend_avail);
+				}
+				if (written->max_height.unit == CSS_UNIT_PX) {
+					legend_avail = layout_from_px(written->max_height.value) - legend_shift;
+					if (legend_avail < sizing)
+						legend_avail = sizing;
+					written->max_height.value = layout_to_px(legend_avail);
+				}
+			}
+		}
 	}
 
 	/* The content; a formatting context of its own holds its floats too. */
@@ -640,6 +688,29 @@ block_layout_legend(
 	return 0;
 }
 
+/* Reports how far a fieldset's rendered legend extends below the fieldset's top border. */
+static layout_unit
+block_legend_shift(
+	const struct layout_box *box,
+	const struct layout_box *legend)
+{
+	layout_unit border;
+	layout_unit height;
+	layout_unit top;
+	layout_unit shift;
+
+	/* The legend is centered on a taller border, or starts at the top of a shorter one. */
+	border = box->border[CSS_TOP];
+	height = block_outer_height(legend);
+	top = border > height ? (border - height) / 2 : 0;
+	shift = top + height + legend->margin[CSS_BOTTOM] - border;
+	if (shift < 0)
+		shift = 0;
+
+	/* Succeeded: reports the vertical overhang into the fieldset's content area. */
+	return shift;
+}
+
 /*
  * Puts a fieldset's rendered legend on its top border: its border box is
  * centered on a border that is taller, and starts with one that is not.
@@ -664,7 +735,7 @@ block_place_legend(
 	legend->y = top - border - box->padding[CSS_TOP];
 
 	/* What the legend takes below the border moves the content down. */
-	shift = top + height + legend->margin[CSS_BOTTOM] - border;
+	shift = block_legend_shift(box, legend);
 	if (shift <= 0)
 		return;
 	for (child = box->first_child; child != NULL; child = child->next) {
