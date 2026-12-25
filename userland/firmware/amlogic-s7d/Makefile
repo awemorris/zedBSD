@@ -87,6 +87,7 @@ override AMLOGIC_S7D_BOOTLOADER_DATA := \
 	$(AMLOGIC_S7D_BOOTLOADER_LICENSE_DIR)/LICENSE.amlogic=$(AMLOGIC_S7D_BOOTLOADER_CACHE_DIR)/LICENSE.amlogic \
 	$(AMLOGIC_S7D_BOOTLOADER_LICENSE_DIR)/GPL-2=$(AMLOGIC_S7D_BOOTLOADER_CACHE_DIR)/GPL-2 \
 	$(AMLOGIC_S7D_BOOTLOADER_LICENSE_DIR)/amlogic-s7d-bootloader.notice=userland/firmware/amlogic-s7d/amlogic-s7d-bootloader.notice \
+	$(AMLOGIC_S7D_BOOTLOADER_LICENSE_DIR)/+LICENSE=userland/base/licenses/amlogic-s7d-bootloader/+LICENSE \
 	/usr/share/zedbsd/packages/amlogic-s7d-bootloader.manifest=$(AMLOGIC_S7D_BOOTLOADER_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk):

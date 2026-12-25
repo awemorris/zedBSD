@@ -86,6 +86,7 @@ override BCM43455_FIRMWARE_DATA := \
 	$(BCM43455_FIRMWARE_LICENSE_DIR)/LICENCE.cypress=$(BCM43455_FIRMWARE_CACHE_DIR)/LICENCE.cypress \
 	$(BCM43455_FIRMWARE_LICENSE_DIR)/GPL-2=$(BCM43455_FIRMWARE_CACHE_DIR)/GPL-2 \
 	$(BCM43455_FIRMWARE_LICENSE_DIR)/firmware-nonfree.copyright=$(BCM43455_FIRMWARE_CACHE_DIR)/copyright \
+	$(BCM43455_FIRMWARE_LICENSE_DIR)/+LICENSE=userland/base/licenses/bcm43455-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/bcm43455-firmware.manifest=$(BCM43455_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

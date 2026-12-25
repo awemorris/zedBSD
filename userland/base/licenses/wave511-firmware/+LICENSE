@@ -1,0 +1,6 @@
+# Firmware of StarFive's soft_3rdpart.
+name=Chips&Media Wave511 video decoder firmware
+version=0002d46a
+license=LicenseRef-chipsmedia-wave511
+www=https://github.com/starfive-tech/soft_3rdpart
+files=LICENSE.txt

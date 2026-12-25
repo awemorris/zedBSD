@@ -111,6 +111,7 @@ override MT792X_FIRMWARE_DATA := \
 	/lib/firmware/mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin=$(MT792X_FIRMWARE_CACHE_PATCH_7925) \
 	/lib/firmware/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin=$(MT792X_FIRMWARE_CACHE_RAM_7925) \
 	/usr/share/licenses/mt792x-firmware/LICENCE.mediatek=$(MT792X_FIRMWARE_CACHE_LICENSE) \
+	/usr/share/licenses/mt792x-firmware/+LICENSE=userland/base/licenses/mt792x-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/mt792x-firmware.manifest=$(MT792X_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).
