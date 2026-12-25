@@ -5822,6 +5822,7 @@ grid_single_row_height(
 	const struct grid_item *item,
 	layout_unit *height)
 {
+	const struct layout_box *child;
 	const struct css_track *track;
 	int based;
 	int parent_display;
@@ -5829,6 +5830,7 @@ grid_single_row_height(
 	layout_unit content;
 	layout_unit frame;
 	layout_unit limit;
+	layout_unit outer;
 
 	/* Only a single-row horizontal grid whose lone auto/fr row stretches to the container's definite height. */
 	if (tree == NULL || box == NULL || row_count != 1 || item->row != 0 || item->row_span != 1)
@@ -5883,6 +5885,21 @@ grid_single_row_height(
 	}
 	if (content < 0)
 		content = 0;
+
+	/*
+	 * An item whose height is a percentage makes the row as high as its
+	 * width asks for: when it asks for more than the row, or the grid is
+	 * wide enough for that, the row is only known once it is sized.
+	 */
+	child = item->box;
+	if (tree->measuring == 0 && css_length_relative(&child->style->height) &&
+	    child->style->aspect_ratio > 0.0f && !child->replaced) {
+		outer = layout_length_percent(content, &child->style->height) + child->margin[CSS_TOP] + child->margin[CSS_BOTTOM];
+		if (child->style->box_sizing != CSS_BOX_SIZING_BORDER)
+			outer += child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+		if (outer > content + LAYOUT_UNIT || (float)box->width / child->style->aspect_ratio > (float)content + (float)LAYOUT_UNIT)
+			return 0;
+	}
 
 	/* Succeeded: single row height is known in Pass 1. */
 	*height = content;
