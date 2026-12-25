@@ -132,7 +132,7 @@ noct_scmback_translate(
 	uint32_t func_count;
 	uint32_t i;
 	struct hir_block *hfunc;
-	int require_count;
+	uint32_t require_count;
 	int cmp;
 	bool ok;
 

@@ -112,6 +112,33 @@ riscv64_clock_interrupt(
 }
 
 /*
+ * Reports whether the calling hart's armed tick has come due.
+ *
+ * The caller has interrupts off.  A hart whose tick has not started has
+ * nothing due.
+ */
+bool
+riscv64_clock_due(
+	void)
+{
+	struct riscv64_percpu *cpu;
+	uint64_t now;
+
+	/* A zero deadline means the tick was never armed. */
+	cpu = riscv64_percpu_current();
+	if (cpu->timer_deadline == 0U)
+		return false;
+
+	/* Compares the counter with the deadline that was armed. */
+	now = riscv64_read_time();
+	if (now < cpu->timer_deadline)
+		return false;
+
+	/* Succeeded: the tick is due. */
+	return true;
+}
+
+/*
  * Waits a short while for the boot hart's first tick and reports whether it came.
  *
  * The tick is counted by the interrupt alone, so the answer is written from

@@ -675,6 +675,7 @@ dom_adopted_set(
 	struct dom_shadow_root *shadow;
 	struct dom_adopted *adopted;
 	const struct dom_adopted *before;
+	size_t index;
 
 	/* Only a document and a shadow root adopt sheets. */
 	shadow = dom_shadow_of(root);
@@ -687,6 +688,10 @@ dom_adopted_set(
 		return 0;
 	if (before != NULL && before->count == count && memcmp(before->elements, elements, count * sizeof(elements[0])) == 0)
 		return 0;
+
+	/* Every sheet adopted is remembered as such: its later edits reach trees that are not told apart (bind_style_sheet_note). */
+	for (index = 0; index < count; index++)
+		elements[index]->sheet_adopted = 1;
 
 	/* The new list. */
 	adopted = NULL;
@@ -705,8 +710,13 @@ dom_adopted_set(
 		((struct dom_document *)root)->adopted = adopted;
 	dom_node_barrier(root, adopted);
 
-	/* The styles are to be made with it: now, or when a tree outside the document goes in (change.c looks for it then). */
-	if (dom_is_connected(root))
+	/*
+	 * The styles are to be made with it.  A shadow root's set is told wherever its tree is (a tree outside the document is
+	 * stamped); the Document's own when the Document is told of changes.
+	 */
+	if (shadow != NULL)
+		dom_note_change(root, DOM_CHANGE_SHADOW_SHEETS, NULL, NULL);
+	else if (dom_is_connected(root))
 		dom_note_change(&root->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
 
 	/* Succeeded: the root has the sheets. */

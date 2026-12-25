@@ -1242,6 +1242,8 @@ void vm_heap_keep_code(struct vm_heap *heap, const void *key, struct vm_code *co
 struct vm_cell *vm_heap_find_cell(struct vm_heap *heap, uintptr_t word);
 void vm_heap_stats(const struct vm_heap *heap, struct vm_heap_stats *stats);
 int vm_heap_has_room(struct vm_heap *heap, size_t size, int collect);
+int vm_heap_free_later(struct vm_heap *heap, void *memory, size_t bytes);
+void vm_heap_external(struct vm_heap *heap, ptrdiff_t bytes);
 
 /* The write barrier's slow paths, the cells traced whole, and the check of the barrier (heap.c). */
 void vm_heap_barrier_card(struct vm_heap *heap, struct vm_cell *owner);
@@ -1572,7 +1574,7 @@ int vm_bigint_from_double(struct vm_heap *heap, double number, vm_value *result)
 int vm_bigint_from_int64(struct vm_heap *heap, int64_t value, vm_value *result);
 int vm_bigint_from_digits(struct vm_heap *heap, const char *digits, size_t length, int radix, int negative, vm_value *result);
 int vm_bigint_from_text(struct vm_heap *heap, const char *text, size_t length, vm_value *result);
-int vm_bigint_to_text(const struct vm_bigint *big, int radix, struct wb_buffer *out);
+int vm_bigint_to_text(struct vm_heap *heap, const struct vm_bigint *big, int radix, struct wb_buffer *out);
 double vm_bigint_to_double(const struct vm_bigint *big);
 int vm_bigint_is_zero(const struct vm_bigint *big);
 int vm_bigint_compare(const struct vm_bigint *a, const struct vm_bigint *b);

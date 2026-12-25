@@ -23,6 +23,7 @@ option(NOCT_ENABLE_JIT            "Enable JIT compilation"                OFF)
 option(NOCT_ENABLE_OPTIMIZER      "Enable optimizer"                      OFF)
 option(NOCT_ENABLE_MULTITHREAD    "Enable multithread support"            OFF)
 option(NOCT_ENABLE_ACCEL          "Enable accelerator support"            OFF)
+option(NOCT_ENABLE_GC_CHECK       "Check the heap at every GC"            OFF)
 
 # Program config options.
 option(NOCT_ENABLE_CLI            "Enable CLI"                            OFF)
@@ -496,6 +497,11 @@ if(NOCT_ENABLE_OPTIMIZER)
   list(APPEND NOCT_PRIVATE_CPPFLAGS NOCT_USE_OPTIMIZER)
 endif()
 
+# Heap check of the garbage collector.
+if(NOCT_ENABLE_GC_CHECK)
+  list(APPEND NOCT_PRIVATE_CPPFLAGS NOCT_USE_GC_CHECK)
+endif()
+
 # Keep accelerator attachment fields private to accelerator-aware targets.
 if(NOCT_ENABLE_ACCEL)
   list(APPEND NOCT_PRIVATE_CPPFLAGS NOCT_USE_ACCEL)
@@ -563,7 +569,9 @@ endif()
 
 # zedBSD
 if(NOCT_TARGET_ZEDBSD)
-  list(APPEND NOCT_PUBLIC_CPPFLAGS NOCT_GC_TENURE_SIZE=67108864 NOCT_FORCE_SOFT_FMAF)
+  # The system reserves memory when it is allocated, so the tenure region of
+  # 64 MiB is smaller than on the other systems with a lot of memory.
+  list(APPEND NOCT_PUBLIC_CPPFLAGS NOCT_GC_TENURE_SIZE=67108864)
   set(NOCT_ZEDBSD_COMPILE_OPTIONS
     -nostdinc
     -U__linux__

@@ -88,6 +88,8 @@ struct fork_group {
 	uint64_t memo_same;
 	uint64_t memo_measured;
 	uint64_t memo_stretch;
+	uint64_t memo_laid;
+	uint64_t hollows;
 	uint64_t reuse_grafts;
 	int touched_above;
 };
@@ -651,6 +653,8 @@ fork_task(
 	(void)portable_atomic_add_fetch(&group->memo_same, copy.memo_same - group->tree->memo_same, PORTABLE_RELAXED);
 	(void)portable_atomic_add_fetch(&group->memo_measured, copy.memo_measured - group->tree->memo_measured, PORTABLE_RELAXED);
 	(void)portable_atomic_add_fetch(&group->memo_stretch, copy.memo_stretch - group->tree->memo_stretch, PORTABLE_RELAXED);
+	(void)portable_atomic_add_fetch(&group->memo_laid, copy.memo_laid - group->tree->memo_laid, PORTABLE_RELAXED);
+	(void)portable_atomic_add_fetch(&group->hollows, copy.hollows - group->tree->hollows, PORTABLE_RELAXED);
 	(void)portable_atomic_add_fetch(&group->reuse_grafts, copy.reuse_grafts - group->tree->reuse_grafts, PORTABLE_RELAXED);
 	if (task.touched_above)
 		portable_atomic_store(&group->touched_above, 1, PORTABLE_RELAXED);
@@ -678,6 +682,8 @@ fork_join(
 	tree->memo_same += portable_atomic_load(&group->memo_same, PORTABLE_RELAXED);
 	tree->memo_measured += portable_atomic_load(&group->memo_measured, PORTABLE_RELAXED);
 	tree->memo_stretch += portable_atomic_load(&group->memo_stretch, PORTABLE_RELAXED);
+	tree->memo_laid += portable_atomic_load(&group->memo_laid, PORTABLE_RELAXED);
+	tree->hollows += portable_atomic_load(&group->hollows, PORTABLE_RELAXED);
 	tree->reuse_grafts += portable_atomic_load(&group->reuse_grafts, PORTABLE_RELAXED);
 
 	/* What the tasks stopped at their items: the container and what is above it, once. */
@@ -837,6 +843,8 @@ fork_tree_check(
 	have.memo_same = before->tree.memo_same;
 	have.memo_measured = before->tree.memo_measured;
 	have.memo_stretch = before->tree.memo_stretch;
+	have.memo_laid = before->tree.memo_laid;
+	have.hollows = before->tree.hollows;
 	have.reuse_grafts = before->tree.reuse_grafts;
 	a = (const unsigned char *)&before->tree;
 	b = (const unsigned char *)&have;
@@ -866,5 +874,5 @@ fork_memo_check(
 	if (!tree->memo_on || tree->reuse != NULL || tree->memo_live != 0U)
 		return;
 	for (box = container; box != NULL; box = box->parent)
-		assert(box->memo == NULL || !box->memo->valid);
+		assert(box->memo == NULL || !box->memo->current);
 }

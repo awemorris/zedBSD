@@ -38,6 +38,7 @@
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include <errno.h>
@@ -191,6 +192,7 @@ static int position_emit(const struct layout_box *root, int depth, struct wb_vec
 static int position_level(const struct layout_box *box, int *context);
 static int position_splits(const struct layout_box *box);
 static layout_unit position_measured_width(const struct layout_box *box, int narrow, const struct position_floats *before, int depth);
+static void position_check_kept_width(const struct layout_box *box, int narrow, layout_unit kept, const struct position_floats *before, int depth);
 static layout_unit position_columns_width(const struct layout_box *box, int depth);
 static layout_unit position_block_width(const struct layout_box *child, int narrow, const struct position_floats *before, int depth);
 static layout_unit position_limited_width(const struct layout_box *box, layout_unit width);
@@ -1695,6 +1697,7 @@ layout_narrowest(
 	int error;
 
 	/* A box measured before under the same sizes has its width already. */
+	box->min_content_asked = 1;
 	kept = position_min_content_kept(tree, box);
 	layout_trace_operation(tree, box, LAYOUT_TRACE_NARROWEST, 0, kept);
 	if (kept) {
@@ -2101,6 +2104,19 @@ position_length_same(
 }
 
 /*
+ * Measures the width a box laid out now holds its content at, as the measurement that made the layout reads it
+ * (narrow: laid out as narrow as it goes, not without a limit), for a flex container's record of the box.
+ */
+layout_unit
+layout_measured_width(
+	const struct layout_box *box,
+	int narrow)
+{
+	/* The walk of the content, with no floats before it. */
+	return position_measured_width(box, narrow, NULL, 0);
+}
+
+/*
  * Measures the width a laid out box's content needs: its longest line, or
  * its widest child's margin box, with the floats that stand beside them.
  * narrow tells that the box was laid out as narrow as it goes, not without
@@ -2124,13 +2140,24 @@ position_measured_width(
 	layout_unit floats_left;
 	layout_unit floats_right;
 	layout_unit spanning;
+	layout_unit kept;
 	int floats_only;
 	int own_context;
 	int columns;
+	int verifying;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
+
+	/* A box a flex container answered a size query of has not the content of its size: its record has the width. */
+	if (box->sized && box->memo != NULL && box->memo->applied != NULL && (box->memo->applied->inner_known & (1U << narrow)) != 0U) {
+		kept = box->memo->applied->inner_width[narrow];
+		verifying = layout_memo_verifying();
+		if (verifying)
+			position_check_kept_width(box, narrow, kept, before, depth);
+		return kept;
+	}
 
 	/* Size containment (or inline-size containment) gives the box the intrinsic width contain-intrinsic-width says, not its content's. */
 	columns = layout_multicol_wanted(box);
@@ -2281,6 +2308,33 @@ position_measured_width(
 
 	/* The widest block, or the most floats side by side. */
 	return widest;
+}
+
+/*
+ * When verifying, the box of an answered size query has been laid out all the
+ * same, so its content is there: walked, it has to be as wide as the width
+ * the answer keeps.  Stops if it is not.
+ */
+static void
+position_check_kept_width(
+	const struct layout_box *box,
+	int narrow,
+	layout_unit kept,
+	const struct position_floats *before,
+	int depth)
+{
+	struct layout_box copy;
+	layout_unit walked;
+
+	/* A copy not marked as answered is walked into its content, which it shares. */
+	copy = *box;
+	copy.sized = 0;
+	walked = position_measured_width(&copy, narrow, before, depth);
+	if (walked == kept)
+		return;
+	fprintf(stderr, "layout memo: the width an answer to a size query keeps differs from the content's (%d, walked %d, narrow %d, kind %d, %d by %d)\n",
+	    kept, walked, narrow, box->kind, box->width, box->height);
+	abort();
 }
 
 /*

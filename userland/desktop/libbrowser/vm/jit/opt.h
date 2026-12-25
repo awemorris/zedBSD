@@ -70,6 +70,9 @@ struct vm_masm_site;
 /* No slot, no exit. */
 #define VM_JIT_OPT_NONE		UINT32_MAX
 
+/* An exit record can be forced: vm_jit_opt_exit has the field forced. */
+#define VM_JIT_OPT_FORCIBLE	1
+
 /* Where a value is read from or written to. */
 enum vm_jit_opt_place_kind {
 	VM_JIT_OPT_PLACE_REGISTER,	/* where: a register of the frame */
@@ -158,7 +161,7 @@ struct vm_jit_opt_value {
 enum vm_jit_opt_why {
 	VM_JIT_OPT_WHY_OPERATION,	/* a typed operation that would not take its operands */
 	VM_JIT_OPT_WHY_LOOP,		/* a loop's head asked to end; not a failure of the code */
-	VM_JIT_OPT_WHY_STRESS		/* the tests' forced exit */
+	VM_JIT_OPT_WHY_STRESS		/* no record is made with it: a forced one keeps its reason */
 };
 
 /*
@@ -166,12 +169,17 @@ enum vm_jit_opt_why {
  * registers written before it does, those whose frame does not already hold
  * their value.  All the values are read before any is written, so a record
  * may exchange registers.
+ *
+ * A record marked forced is always taken: its node's conditional branch to it
+ * is an unconditional one.  The plan is made with none; whoever makes a
+ * version may mark any of them before it lowers the plan.
  */
 struct vm_jit_opt_exit {
 	uint32_t pc;
 	uint32_t first;		/* in the plan's values */
 	uint32_t count;
-	uint16_t why;		/* VM_JIT_OPT_WHY_* */
+	uint8_t why;		/* VM_JIT_OPT_WHY_* */
+	uint8_t forced;		/* 1 when the code always takes it */
 	uint16_t note;		/* VM_JIT_TYPED_NOTE_*: what the type feedback of pc gets */
 };
 
@@ -206,7 +214,9 @@ struct vm_jit_opt_plan {
 
 /*
  * Makes the plan of a specialized graph (opt-slots.c).  Returns 0, ENOMEM,
- * E2BIG when it needs more slots than VM_JIT_OPT_SLOTS_MAX (the entry is not
+ * ENOTSUP for a unit the optimizing compiler does not take (vm_jit_ir_refusal
+ * gives a reason, such as handlers, a generator or an async function), E2BIG
+ * when it needs more slots than VM_JIT_OPT_SLOTS_MAX (the entry is not
  * optimized), or EINVAL for a graph not specialized or one a boxed value has
  * no home in.  After a failure the plan holds nothing and needs no release.
  */
@@ -276,8 +286,9 @@ struct vm_jit_opt_code {
  * Writes the machine code of a version of code from the graph of one of its
  * entries and the graph's plan (opt-lower.c), reserving the heap's code
  * region if it has none yet.  Returns 0; ENOTSUP for a unit the compilers do
- * not take, compilers that are off, a machine no code is made for or an
- * instruction with no function; ENOMEM; E2BIG for code too large; or EINVAL
+ * not take (one vm_jit_ir_refusal gives a reason for among them), compilers
+ * that are off, a machine no code is made for or an instruction with no
+ * function; ENOMEM; E2BIG for code too large; or EINVAL
  * for a graph or a plan it cannot write.  After a failure made holds nothing.
  * It makes no cell and runs no script.
  */

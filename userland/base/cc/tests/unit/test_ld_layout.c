@@ -2283,12 +2283,23 @@ test_options_words(void)
 	CHECK_U64(index, 1);
 	CHECK_U64(options.symbolic, 1);
 
-	/* Words that are accepted and change nothing, with the value they may take. */
+	/* The collection of unused sections and its report; the last of the two words decides. */
+	CHECK_U64(options.gc_sections, 0);
+	CHECK_U64(options.print_gc_sections, 0);
 	words[0] = "--gc-sections";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	CHECK_U64(index, 1);
+	CHECK_U64(options.gc_sections, 1);
 	words[0] = "--no-gc-sections";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.gc_sections, 0);
+	words[0] = "--print-gc-sections";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	CHECK_U64(options.print_gc_sections, 1);
+	CHECK_U64(options.gc_sections, 0);
+
+	/* Words that are accepted and change nothing, with the value they may take. */
 	words[0] = "--build-id=none";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	words[0] = "--allow-shlib-undefined";
@@ -2479,8 +2490,10 @@ test_options_words(void)
 	options.symbolic_functions = 0;
 	words[0] = "-gc-sections";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.gc_sections, 1);
 	words[0] = "-no-gc-sections";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.gc_sections, 0);
 	words[0] = "-build-id=none";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	words[0] = "-allow-shlib-undefined";

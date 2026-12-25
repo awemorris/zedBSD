@@ -26,6 +26,15 @@
  *   line-mixed        content of two files and metadata share a line
  *   line-skip         two bad lines among forty
  *   line-skip-vector  the same on a disk that takes page lists
+ *   flush-failed      the flusher goes past a line that failed, and tries it again
+ *                     when its turn comes round
+ *   flush-many        fifty bad lines ahead of a good one
+ *   flush-slow        slow bad lines end a pass after the time for failures
+ *   flush-younger     of two lines that failed, the younger heals and is written
+ *   flush-skip-disk   a failure that says nothing of the bytes skips the disk
+ *   flush-other-disk  a disk past the time for failures does not hold another
+ *   flush-other-failed  another disk's failed line keeps its place then
+ *   spacing           a failure counts five seconds after the last counted one
  *   line-budget       slow bad metadata lines and a good one behind them
  *   edge-adjacent     the good blocks next to a bad one are written
  *   edge-untested     only the block a slow disk had time to test is given up
@@ -48,6 +57,11 @@
  *   claim-cluster     a line that left a block out joins no run of lines
  *   claim-pinned      a claim that passes while a journal holds the line
  *   claim-run         only the claimed block of a run is left out
+ *   claim-commit      a commit writes its zeroes on a volume with a claimed file
+ *   claim-truncate    a truncation into a block does the same
+ *   claim-cache       the page cache's writes reach such a volume, and the
+ *                     commit keeps their bytes
+ *   claim-cache-vector the same on a disk that takes page lists
  *   lose-room         no block is given up without being told
  *   one-sync          the three steps of one sync count a failure once
  *   line-through      a write through answers for its own blocks
@@ -79,12 +93,25 @@
  *   tail-log          a bad record of the tail journal is no file's loss
  *   snapshot-record   a bad record of a snapshot is no file's loss
  *   fsync-other       another file's fsync succeeds beside bad content
+ *   stop-metadata     metadata that fails three syncs apart stops the volume
+ *   stop-flush        a flush that fails three syncs apart stops the volume
+ *   stop-barrier      a barrier's failures count as a sync's do
+ *   stop-transient    errnos that pass by themselves stop nothing
+ *   stop-recovered    a success between the failures starts the count over
+ *   stop-call         the file system's stop refuses the later writes
+ *   stop-nomem        a commit short of memory leaves the rest written and counted
+ *   stop-refused      a disk that refuses the flush beside such a commit stops the volume
+ *   stop-slow         tries of a slow disk are spaced from the end of the last one
+ *
+ * The volume stops only for metadata and the flush: the scenarios with bad
+ * content above check that no line says that it stopped.
  *
  * Build and run it with tests/ufs-bad-sector-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
  */
 
 #include <uapi/snapshot.h>
+#include "kern/vm/object-internal.h"
 #include "volume-host-harness.inc"
 
 /* The first block of the lines most scenarios write. */
@@ -96,6 +123,14 @@
 static void scenario_line_mixed(void);
 static void scenario_line_skip(void);
 static void scenario_line_skip_vector(void);
+static void scenario_flush_failed(void);
+static void scenario_flush_many(void);
+static void scenario_flush_slow(void);
+static void scenario_flush_younger(void);
+static void scenario_flush_skip_disk(void);
+static void scenario_flush_other_disk(void);
+static void scenario_flush_other_failed(void);
+static void scenario_spacing(void);
 static void scenario_line_budget(void);
 static void scenario_edge_adjacent(void);
 static void scenario_edge_untested(void);
@@ -144,6 +179,19 @@ static void scenario_tail_clear(void);
 static void scenario_tail_log(void);
 static void scenario_snapshot_record(void);
 static void scenario_fsync_other(void);
+static void scenario_stop_metadata(void);
+static void scenario_stop_flush(void);
+static void scenario_stop_barrier(void);
+static void scenario_stop_transient(void);
+static void scenario_stop_recovered(void);
+static void scenario_stop_call(void);
+static void scenario_stop_nomem(void);
+static void scenario_stop_refused(void);
+static void scenario_stop_slow(void);
+static void short_of_memory(uint64_t journal);
+static void failing_syncs(void);
+static void stopped_ends(void);
+static int refused_directory(const char *name);
 static uint64_t find_magic(const char *magic);
 static uint64_t block_sector(struct inode *inode, unsigned bytes);
 static void lose_content(void);
@@ -181,6 +229,12 @@ static void scenario_claim_rewritten(void);
 static void scenario_claim_cluster(void);
 static void scenario_claim_pinned(void);
 static void scenario_claim_run(void);
+static void scenario_claim_commit(void);
+static void scenario_claim_truncate(void);
+static void claim_cache(int vector);
+static ssize_t no_fallback(void *argument, off_t offset, const void *data, size_t length);
+static void scenario_claim_cache(void);
+static void scenario_claim_cache_vector(void);
 static const struct scenario scenarios[] = {
 	{ "claim-lose", scenario_claim_lose },
 	{ "claim-lose-unread", scenario_claim_lose_unread },
@@ -188,9 +242,21 @@ static const struct scenario scenarios[] = {
 	{ "claim-cluster", scenario_claim_cluster },
 	{ "claim-pinned", scenario_claim_pinned },
 	{ "claim-run", scenario_claim_run },
+	{ "claim-commit", scenario_claim_commit },
+	{ "claim-truncate", scenario_claim_truncate },
+	{ "claim-cache", scenario_claim_cache },
+	{ "claim-cache-vector", scenario_claim_cache_vector },
 	{ "line-mixed", scenario_line_mixed },
 	{ "line-skip", scenario_line_skip },
 	{ "line-skip-vector", scenario_line_skip_vector },
+	{ "flush-failed", scenario_flush_failed },
+	{ "flush-many", scenario_flush_many },
+	{ "flush-slow", scenario_flush_slow },
+	{ "flush-younger", scenario_flush_younger },
+	{ "flush-skip-disk", scenario_flush_skip_disk },
+	{ "flush-other-disk", scenario_flush_other_disk },
+	{ "flush-other-failed", scenario_flush_other_failed },
+	{ "spacing", scenario_spacing },
 	{ "line-budget", scenario_line_budget },
 	{ "edge-adjacent", scenario_edge_adjacent },
 	{ "edge-untested", scenario_edge_untested },
@@ -236,7 +302,16 @@ static const struct scenario scenarios[] = {
 	{ "tail-clear", scenario_tail_clear },
 	{ "tail-log", scenario_tail_log },
 	{ "snapshot-record", scenario_snapshot_record },
-	{ "fsync-other", scenario_fsync_other }
+	{ "fsync-other", scenario_fsync_other },
+	{ "stop-metadata", scenario_stop_metadata },
+	{ "stop-flush", scenario_stop_flush },
+	{ "stop-barrier", scenario_stop_barrier },
+	{ "stop-transient", scenario_stop_transient },
+	{ "stop-recovered", scenario_stop_recovered },
+	{ "stop-call", scenario_stop_call },
+	{ "stop-nomem", scenario_stop_nomem },
+	{ "stop-refused", scenario_stop_refused },
+	{ "stop-slow", scenario_stop_slow }
 };
 
 /*
@@ -430,6 +505,278 @@ static void
 scenario_line_skip_vector(void)
 {
 	line_skip(1);
+}
+
+/*
+ * A line that cannot be written does not end a pass of the flusher: the lines
+ * behind it are written, and it waits at the end until it is old enough again.
+ */
+static void
+scenario_flush_failed(void)
+{
+	unsigned n;
+	unsigned before;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n < 4; n++)
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+	bad(TEST_LINE, 1);
+
+	/* One pass meets the bad line and goes on to the three others. */
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 4);
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE);
+	for (n = 1; n < 4; n++)
+		CHECK(image_byte(TEST_LINE + n * TEST_LINE_BLOCKS) == n + 1);
+
+	/* Old enough again, it is tried once a pass, and before a line dirtied later. */
+	put_block(TEST_LINE + 4 * TEST_LINE_BLOCKS, 0, 5);
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 2);
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE);
+	CHECK(image_byte(TEST_LINE + 4 * TEST_LINE_BLOCKS) == 5);
+
+	/* Healed, it is written, and nothing is left. */
+	bad(TEST_LINE, 0);
+	pass_time(5000);
+	flusher_pass();
+	CHECK(image_byte(TEST_LINE) == 1);
+	before = write_requests;
+	pass_time(5000);
+	flusher_pass();
+	CHECK(write_requests == before);
+}
+
+/* A good line behind fifty bad ones is written by the first pass. */
+static void
+scenario_flush_many(void)
+{
+	unsigned n;
+	unsigned before;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n <= 50; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+		if (n < 50)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 51);
+	CHECK(image_byte(TEST_LINE + 50 * TEST_LINE_BLOCKS) == 51);
+}
+
+/*
+ * Bad lines that take a second each end a pass after ten seconds of them; the
+ * line behind them is written by the third pass, not left for ever.
+ */
+static void
+scenario_flush_slow(void)
+{
+	unsigned n;
+	unsigned before;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n <= 20; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+		if (n < 20)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+	fail_cost = 1000;
+
+	/* The first ten, then the other ten: the good line stays ahead of the first ten. */
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 10);
+	before = write_requests;
+	pass_time(5000);
+	flusher_pass();
+	CHECK(write_requests == before + 10);
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE + 10 * TEST_LINE_BLOCKS);
+	CHECK(image_byte(TEST_LINE + 20 * TEST_LINE_BLOCKS) == 0);
+
+	before = write_requests;
+	pass_time(5000);
+	flusher_pass();
+	CHECK(write_log[before % TEST_WRITE_LOG] == TEST_LINE + 20 * TEST_LINE_BLOCKS);
+	CHECK(image_byte(TEST_LINE + 20 * TEST_LINE_BLOCKS) == 21);
+}
+
+/* Two lines fail; the younger heals, and the flusher writes it. */
+static void
+scenario_flush_younger(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(TEST_LINE, 0, 1);
+	put_block(TEST_LINE + TEST_LINE_BLOCKS, 0, 2);
+	bad(TEST_LINE, 1);
+	bad(TEST_LINE + TEST_LINE_BLOCKS, 1);
+
+	pass_time(5000);
+	flusher_pass();
+	bad(TEST_LINE + TEST_LINE_BLOCKS, 0);
+	pass_time(5000);
+	flusher_pass();
+	CHECK(image_byte(TEST_LINE + TEST_LINE_BLOCKS) == 2);
+	CHECK(image_byte(TEST_LINE) == 0);
+}
+
+/*
+ * A line that times out skips the rest of its disk for that pass, and then
+ * waits behind the others, so that they are written first.
+ */
+static void
+scenario_flush_skip_disk(void)
+{
+	unsigned n;
+	unsigned before;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n < 3; n++)
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+	bad_errno = ETIMEDOUT;
+	bad(TEST_LINE, 1);
+
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 1);
+
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 3);
+	CHECK(write_log[(before + 2) % TEST_WRITE_LOG] == TEST_LINE);
+	CHECK(image_byte(TEST_LINE + TEST_LINE_BLOCKS) == 2);
+	CHECK(image_byte(TEST_LINE + 2 * TEST_LINE_BLOCKS) == 3);
+}
+
+/*
+ * Bad lines that take a second each use the time for failures of a pass: the
+ * next failure leaves their disk, and the pass still writes the line of a
+ * second disk dirtied after them.
+ */
+static void
+scenario_flush_other_disk(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	struct disk *other;
+	uint64_t far;
+	unsigned n;
+	unsigned before;
+
+	/* A second disk, whose one line lands in the image past those of the first. */
+	other = disk_alloc();
+	CHECK(other != NULL);
+	kern_strcpy(other->d_name, "sdb");
+	other->d_block_size = TEST_SECTOR;
+	other->d_block_count = image_bytes / TEST_SECTOR;
+	other->d_max_transfer_blocks = 128;
+	other->d_ops = &image_ops;
+	CHECK(disk_create(other) == 0);
+	other->d_flags |= DISK_WRITE_CACHED;
+
+	/* Twenty bad lines and a good one on the first disk, then the other's. */
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n <= 20; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+		if (n < 20)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+	far = TEST_LINE + 40 * TEST_LINE_BLOCKS;
+	kern_memset(data, 77, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	CHECK(disk_write_context(other, far, 1, data, &context) == 0);
+	fail_cost = 1000;
+
+	/* Ten failures of the first disk and then the line of the second. */
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 11);
+	CHECK(image_byte(far) == 77);
+	CHECK(image_byte(TEST_LINE + 20 * TEST_LINE_BLOCKS) == 0);
+}
+
+/*
+ * The failed line of a disk that the pass did not leave keeps its place when
+ * the failed lines of the disk it left go behind: the next pass tries it
+ * first.
+ */
+static void
+scenario_flush_other_failed(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	struct disk *other;
+	uint64_t far;
+	unsigned n;
+	unsigned before;
+
+	other = disk_alloc();
+	CHECK(other != NULL);
+	kern_strcpy(other->d_name, "sdb");
+	other->d_block_size = TEST_SECTOR;
+	other->d_block_count = image_bytes / TEST_SECTOR;
+	other->d_max_transfer_blocks = 128;
+	other->d_ops = &image_ops;
+	CHECK(disk_create(other) == 0);
+	other->d_flags |= DISK_WRITE_CACHED;
+
+	/* The second disk's bad line first, then the first disk's lines. */
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	far = TEST_LINE + 40 * TEST_LINE_BLOCKS;
+	kern_memset(data, 77, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	CHECK(disk_write_context(other, far, 1, data, &context) == 0);
+	bad(far, 1);
+	for (n = 0; n <= 20; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+		if (n < 20)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+	fail_cost = 1000;
+
+	/* One failure of the second disk and nine of the first fill the time. */
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 10);
+
+	before = write_requests;
+	pass_time(5000);
+	flusher_pass();
+	CHECK(write_log[before % TEST_WRITE_LOG] == far);
+}
+
+/*
+ * A failure met by a sync that began less than five seconds after the last
+ * counted one is not counted; one that began five seconds after it is.
+ */
+static void
+scenario_spacing(void)
+{
+	unsigned failures;
+	uint64_t failed_at;
+
+	failures = 0;
+	failed_at = 0;
+	CHECK(disk_failure_next(&failures, &failed_at, clock_ticks()) == 0);
+	CHECK(failures == 1);
+	CHECK(disk_failure_next(&failures, &failed_at, failed_at + 4999U) == 0);
+	CHECK(failures == 1);
+	CHECK(disk_failure_next(&failures, &failed_at, failed_at + 5000U) == 0);
+	CHECK(failures == 2);
+	CHECK(disk_failure_next(&failures, &failed_at, failed_at + 5000U) == 1);
+	CHECK(failures == 0);
 }
 
 /* Failing lines take about ten seconds of a sync, and the one behind them is still written. */
@@ -1865,6 +2212,7 @@ scenario_tail_bad(void)
 	ANSWER(mount_sync_all(), 0);
 	ANSWER(fsync_inode(b), 0);
 	ANSWER(fsync_inode(a), EIO);
+	CHECK(stops_said == 0);
 	inode_release(a);
 	inode_release(b);
 	ANSWER(unmount("/vol", 0), 0);
@@ -2084,6 +2432,152 @@ block_sector(
 	return extent.sector;
 }
 
+/*
+ * On a volume with a claimed file elsewhere, as a swap file in use is, a
+ * commit writes zeroes over the blocks another file was given and never
+ * wrote.
+ */
+static void
+scenario_claim_commit(void)
+{
+	struct inode_data_extent extent;
+	struct inode *a;
+	unsigned n;
+
+	volume_mount(0);
+	a = small_file("a", 8192, 0x61);
+	ANSWER(mount_sync_all(), 0);
+	volume_claimed = 1;
+
+	/* The blocks hold a former owner's bytes when the file is given them. */
+	ANSWER(a->i_op->data_map(a, 8192, 16384, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	CHECK(extent.kind == INODE_DATA_NEW && extent.length == 16384);
+	kern_memset(image + extent.sector * TEST_SECTOR, 0xee, 16384);
+
+	/* The commit writes the zeroes, and the volume goes on. */
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	for (n = 0; n < 16384 / TEST_SECTOR; n++)
+		CHECK(image_byte(extent.sector + n) == 0);
+	make_directory(volume->m_root, "d", NULL);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	inode_release(a);
+}
+
+/*
+ * On a volume with a claimed file elsewhere, a truncation clears the rest of
+ * the block the new end is in.
+ */
+static void
+scenario_claim_truncate(void)
+{
+	uint64_t sector;
+	struct inode *a;
+
+	volume_mount(0);
+	a = small_file("a", 8192, 0x61);
+	ANSWER(mount_sync_all(), 0);
+	sector = block_sector(a, 8192);
+	volume_claimed = 1;
+
+	/* The bytes past the new end go, and those before it stay. */
+	ANSWER(a->i_op->truncate(a, 5000), 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(image[sector * TEST_SECTOR + 4999] == 0x61);
+	CHECK(image[sector * TEST_SECTOR + 5000] == 0);
+	CHECK(image[sector * TEST_SECTOR + 8191] == 0);
+	CHECK(stops_said == 0);
+	inode_release(a);
+}
+
+/* The read side of the page cache's own requests, which no scenario uses. */
+void
+vm_object_page_isync_drop(
+	struct vm_object_page *page)
+{
+	(void)page;
+}
+
+/* The way through the file's own write, which a run with its blocks does not take. */
+static ssize_t
+no_fallback(
+	void *argument,
+	off_t offset,
+	const void *data,
+	size_t length)
+{
+	(void)argument;
+	(void)offset;
+	(void)data;
+	(void)length;
+	return -EIO;
+}
+
+/*
+ * On a volume with a claimed file elsewhere, the page cache writes a page to
+ * the blocks the file was just given.  The commit after it writes zeroes over
+ * the blocks no page was written to, and leaves the page's bytes.
+ */
+static void
+claim_cache(
+	int vector)
+{
+	static uint8_t memory[KERN_PAGE_SIZE] __attribute__((aligned(KERN_PAGE_SIZE)));
+	static struct vm_object_page page;
+	struct vm_object_page *pages[1];
+	struct inode_data_extent extent;
+	struct inode *a;
+	unsigned n;
+
+	if (vector)
+		volume_disk->d_flags |= DISK_PAGE_VECTOR;
+	volume_mount(0);
+	a = small_file("a", 8192, 0x61);
+	ANSWER(mount_sync_all(), 0);
+	volume_claimed = 1;
+
+	/* The blocks hold a former owner's bytes when the file is given them. */
+	ANSWER(a->i_op->data_map(a, 8192, 16384, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	CHECK(extent.kind == INODE_DATA_NEW && extent.length == 16384);
+	kern_memset(image + extent.sector * TEST_SECTOR, 0xee, 16384);
+
+	/* The page's bytes are on the disk once it is written. */
+	page.pmem.paddr = (uintptr_t)memory;
+	kern_memset(memory, 0x77, sizeof(memory));
+	pages[0] = &page;
+	page_list_writes = 0;
+	ANSWER(vm_object_io_write_pages(a, 8192, pages, 1, sizeof(memory), NULL, no_fallback, NULL), 0);
+	if (vector)
+		CHECK(page_list_writes != 0);
+	else
+		CHECK(page_list_writes == 0);
+	for (n = 0; n < sizeof(memory) / TEST_SECTOR; n++)
+		CHECK(image_byte(extent.sector + n) == 0x77);
+
+	/* The commit keeps them, and zeroes what follows. */
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	for (n = 0; n < sizeof(memory) / TEST_SECTOR; n++)
+		CHECK(image_byte(extent.sector + n) == 0x77);
+	CHECK(image_byte(extent.sector + 8192 / TEST_SECTOR) == 0);
+	inode_release(a);
+}
+
+/* The page cache's write on a disk that takes one buffer a request. */
+static void
+scenario_claim_cache(void)
+{
+	claim_cache(0);
+}
+
+/* The same on a disk that takes page lists. */
+static void
+scenario_claim_cache_vector(void)
+{
+	claim_cache(1);
+}
+
 /* Fails three syncs of the volume over a bad sector of content, the third giving it up. */
 static void
 lose_content(void)
@@ -2204,7 +2698,8 @@ scenario_tail_log(void)
 
 /*
  * A bad sector of a snapshot's records is the volume's, not the file's whose
- * write was being copied: every sync fails while it cannot be written.
+ * write was being copied: every sync fails while it cannot be written, until
+ * the third try stops the volume.  A stopped volume's syncs succeed.
  */
 static void
 scenario_snapshot_record(void)
@@ -2225,9 +2720,14 @@ scenario_snapshot_record(void)
 	ANSWER(volume->m_type->snapshotctl(volume, &request), 0);
 	bad(record + 3, 1);
 	ANSWER(small_write(a, 3000, 2), EIO);
-	for (n = 0; n < 6; n++) {
+	for (n = 0; n < 3; n++) {
 		pass_time(5000);
 		ANSWER(mount_sync_all(), EIO);
+	}
+	CHECK(stops_said == 1);
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), 0);
 	}
 	inode_release(a);
 }
@@ -2269,4 +2769,261 @@ scenario_fsync_other(void)
 	ANSWER(mount_sync_all(), 0);
 	inode_release(d);
 	inode_release(a);
+}
+
+/* Makes a directory in the root and answers what it did. */
+static int
+refused_directory(
+	const char *name)
+{
+	struct inode_creation_request request;
+	struct componentname component;
+	struct inode *directory;
+	int error;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	CHECK(inode_creation_request_system(INODE_DIR, 0755, 0, 0, 0, &request) == 0);
+	error = inode_mkdir(volume->m_root, &component, &request, &directory);
+	if (error == 0)
+		inode_release(directory);
+	return error;
+}
+
+/*
+ * Syncs against a volume whose metadata or flush keeps failing.  The second
+ * sync comes at once, so it counts as the first one again; the fourth, the
+ * third counted, stops the volume.
+ */
+static void
+failing_syncs(void)
+{
+	ANSWER(mount_sync_all(), EIO);
+	ANSWER(mount_sync_all(), EIO);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 0);
+	make_directory(volume->m_root, "before", NULL);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
+}
+
+/* A stopped volume takes no change, its next syncs succeed, and it can be unmounted and shut down. */
+static void
+stopped_ends(void)
+{
+	ANSWER(refused_directory("after"), EROFS);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	ANSWER(system_shutdown_prepare(), 0);
+	CHECK(stops_said == 1);
+}
+
+/* A volume without a journal whose writes all fail. */
+static void
+scenario_stop_metadata(void)
+{
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "a", NULL);
+	write_error = EIO;
+	failing_syncs();
+	stopped_ends();
+}
+
+/* A volume without a journal whose flush fails; its writes land. */
+static void
+scenario_stop_flush(void)
+{
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "a", NULL);
+	flush_error = EIO;
+	failing_syncs();
+	stopped_ends();
+}
+
+/*
+ * A barrier counts as a sync does: after two failed syncs, the third failure
+ * is met by the barrier of a truncation, and stops the volume for it rather
+ * than for the rollback that follows.
+ */
+static void
+scenario_stop_barrier(void)
+{
+	struct inode *a;
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+	a = small_file("a", 3000, 1);
+	ANSWER(mount_sync_all(), 0);
+	flush_error = EIO;
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	CHECK(stops_said == 0);
+	pass_time(5000);
+	ANSWER(a->i_op->truncate(a, 0), EIO);
+	CHECK(stops_said == 1);
+	CHECK(kern_strcmp(stop_reason_said, "the same write kept failing") == 0);
+	ANSWER(refused_directory("after"), EROFS);
+	inode_release(a);
+}
+
+/* A flush that fails with an errno that says nothing of the bytes never stops the volume. */
+static void
+scenario_stop_transient(void)
+{
+	static const int errnos[3] = { ETIMEDOUT, EBUSY, ENOMEM };
+	unsigned each;
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	for (each = 0; each < 3; each++) {
+		make_directory(volume->m_root, each == 0 ? "a" : (each == 1 ? "b" : "c"), NULL);
+		flush_error = errnos[each];
+		for (n = 0; n < 4; n++) {
+			pass_time(5000);
+			ANSWER(mount_sync_all(), errnos[each]);
+		}
+		CHECK(stops_said == 0);
+		flush_error = 0;
+		pass_time(5000);
+		ANSWER(mount_sync_all(), 0);
+	}
+	make_directory(volume->m_root, "later", NULL);
+}
+
+/* Two failures, a success and two more failures are not three in a row; the third after the success is. */
+static void
+scenario_stop_recovered(void)
+{
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "a", NULL);
+	flush_error = EIO;
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	flush_error = 0;
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	flush_error = EIO;
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	CHECK(stops_said == 0);
+	make_directory(volume->m_root, "b", NULL);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
+}
+
+/* The file system's stop, which the shutdown uses, refuses the later writes and says why once. */
+static void
+scenario_stop_call(void)
+{
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(volume->m_type->stop != NULL);
+	volume->m_type->stop(volume, "a test", EIO);
+	volume->m_type->stop(volume, "a test", EIO);
+	CHECK(stops_said == 1);
+	ANSWER(refused_directory("after"), EROFS);
+}
+
+/* Lets the next write into the batched journal fail for want of memory, which fails its commit. */
+static void
+short_of_memory(
+	uint64_t journal)
+{
+	nomem_from = journal;
+	nomem_end = journal + 8192;
+	nomem_left = 1;
+}
+
+/*
+ * A commit that fails for want of memory is the sync's answer, though a later
+ * step fails too.  The lines the journal does not hold are written all the
+ * same, and the one that keeps failing is counted and stops the volume.
+ */
+static void
+scenario_stop_nomem(void)
+{
+	uint64_t journal;
+	uint64_t far;
+	unsigned n;
+
+	far = image_bytes / TEST_SECTOR - 64;
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	journal = find_magic("ZUJ3");
+	make_directory(volume->m_root, "a", NULL);
+	put_block(far, 0, 7);
+	put_block(far + 16, 0, 7);
+	bad(far + 16, 1);
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		short_of_memory(journal);
+		ANSWER(mount_sync_all(), ENOMEM);
+	}
+	CHECK(image_byte(far) == 7);
+	CHECK(stops_said == 0);
+	pass_time(5000);
+	short_of_memory(journal);
+	ANSWER(mount_sync_all(), ENOMEM);
+	CHECK(stops_said == 1);
+	CHECK(kern_strcmp(stop_reason_said, "the same write kept failing") == 0);
+}
+
+/* A write the disk refuses, beside a commit short of memory, stops the volume at once. */
+static void
+scenario_stop_refused(void)
+{
+	uint64_t far;
+
+	far = image_bytes / TEST_SECTOR - 64;
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	short_of_memory(find_magic("ZUJ3"));
+	make_directory(volume->m_root, "a", NULL);
+	put_block(far, 0, 7);
+	bad(far, 1);
+	bad_errno = EROFS;
+	ANSWER(mount_sync_all(), ENOMEM);
+	CHECK(stops_said == 1);
+	CHECK(kern_strcmp(stop_reason_said, "the disk refuses writes") == 0);
+}
+
+/*
+ * A disk that takes six seconds to fail a write: a sync that begins as the
+ * counted one ends is not another try, so syncs made one after another reach
+ * the third try with the fifth of them.
+ */
+static void
+scenario_stop_slow(void)
+{
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	put_block(TEST_LINE, 0, 7);
+	write_error = EIO;
+	fail_cost = kern_ms_to_ticks(6000);
+	for (n = 0; n < 4; n++)
+		ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 0);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
 }

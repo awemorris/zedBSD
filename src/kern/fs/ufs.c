@@ -1376,6 +1376,7 @@ static int ufs_buf_write_pinned(struct ufs_mount_state *ms, struct disk *disk, u
 static int ufs_buf_unpin(struct disk *disk, uint64_t sector, uint32_t count, uint64_t pin, unsigned *kept);
 static int ufs_buf_writeback_range(struct disk *disk, uint64_t sector, uint32_t count);
 static int ufs_buf_writeback_cached(struct disk *disk, uint64_t sector, uint32_t count);
+static int ufs_write_beneath(struct disk *disk, uint64_t sector, uint32_t count, void *data);
 static uint32_t ufs_buf_prefetch(struct disk *disk, uint64_t sector, uint32_t count);
 static int ufs_sync(struct mount *mountp);
 static int ufs_sync_volume(struct mount *mountp, int tell_content);
@@ -1836,6 +1837,7 @@ const struct filesystem_type ufs_filesystem_type = {
 	.identify = ufs_identify,
 	.mount = ufs_mount_impl,
 	.sync = ufs_sync,
+	.stop = stop_writing,
 	.statvfs = ufs_statvfs,
 	.quotactl = ufs_quotactl,
 	.snapshotctl = ufs_snapshotctl,
@@ -3927,6 +3929,39 @@ ufs_buf_writeback_cached(
 		return error;
 
 	/* Succeeded: the lines are on their way to the device. */
+	return 0;
+}
+
+/*
+ * Writes a run of sectors beneath the buffer cache as the filesystem.  The
+ * volume may hold a claimed file (a swap file, a loop image), and a write
+ * that is not marked as the filesystem's is then refused all over the volume.
+ */
+static int
+ufs_write_beneath(
+	struct disk *disk,
+	uint64_t sector,
+	uint32_t count,
+	void *data)
+{
+	struct backing_mutation_guard guard;
+	uint64_t block;
+	uint32_t blocks;
+	int error;
+
+	/* Admits the write as the filesystem's; the device's own guard takes that over. */
+	ufs_sector_blocks(disk, sector, count, &block, &blocks);
+	error = backing_mutation_begin_disk_filesystem(disk, block, blocks, &guard);
+	if (error != 0)
+		return error;
+	error = disk_sector_transfer(disk, sector, count, data, 1, 1, NULL);
+	backing_mutation_end(&guard);
+
+	/* Reports why the run could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the run is on the device. */
 	return 0;
 }
 
@@ -12234,8 +12269,8 @@ truncate_tail_direct(
 
 	/* Writes that page and the rest of the block back. */
 	io_stats_record(IO_UFS_CONTENT_WRITE, super->bsize - start);
-	error = disk_sector_transfer(mountp->m_disk, sector + start / UFS_SECTOR_SIZE,
-	    (super->bsize - start) / UFS_SECTOR_SIZE, block + start, 1, 1, NULL);
+	error = ufs_write_beneath(mountp->m_disk, sector + start / UFS_SECTOR_SIZE,
+	    (super->bsize - start) / UFS_SECTOR_SIZE, block + start);
 	if (error != 0)
 		return error;
 
@@ -22416,6 +22451,9 @@ ufs_sync(
  * Writes out and flushes the whole volume.  tell_content is 0 for one file's
  * sync, which answers for its own blocks itself: content of another file that
  * could not be written is that file's and the next volume sync's to tell.
+ *
+ * The volume's metadata and its flushes are counted as they fail; a write
+ * that fails three tries apart stops the volume.  Content never does.
  */
 static int
 ufs_sync_volume(
@@ -22426,6 +22464,8 @@ ufs_sync_volume(
 	struct disk_tries tries;
 	int stopped;
 	int writable;
+	int journal_error;
+	int written;
 	int error;
 
 	/* A call that names no mount has nothing to flush. */
@@ -22445,7 +22485,15 @@ ufs_sync_volume(
 	tries.started = clock_ticks();
 
 	/* Commits the running transaction, and again while a held home is owed. */
-	error = ufs_sync_journal(ms, mountp);
+	journal_error = ufs_sync_journal(ms, mountp);
+
+	/*
+	 * A commit that failed and left the volume writable does not keep the
+	 * rest of the volume off the disk, nor the failing writes of it from
+	 * being counted.
+	 */
+	written = 0;
+	writable = j3_writable(ms);
 
 	/*
 	 * Writes the dirty lines, then the content a journal's pin still holds
@@ -22460,21 +22508,27 @@ ufs_sync_volume(
 	 * These steps write on past a block that cannot be written; content
 	 * that fails for good is given up and noted in tries.
 	 */
-	if (error == 0)
-		error = buf_sync_counted(mountp->m_disk, &tries);
-	if (error == 0)
-		error = buf_write_unjournaled_counted(mountp->m_disk, &tries);
+	if (journal_error == 0 || writable) {
+		written = buf_sync_counted(mountp->m_disk, &tries);
+		if (written == 0)
+			written = buf_write_unjournaled_counted(mountp->m_disk, &tries);
 
-	/*
-	 * The mount is only durable once the device has it.  The writes and the
-	 * device's cache flush need no mount lock (ws073-p045, BUG-135: under a
-	 * slow flush the lock held every change of the volume for seconds).
-	 */
-	if (error == 0)
-		error = disk_sync_counted(mountp->m_disk, &tries);
+		/*
+		 * The mount is only durable once the device has it.  The writes
+		 * and the device's cache flush need no mount lock: a slow flush
+		 * under the lock held every change of the volume for seconds.
+		 */
+		if (written == 0)
+			written = disk_sync_counted(mountp->m_disk, &tries);
+	}
 
 	/* Tells the files, and the volume, of the content given up; no mount lock is held. */
 	content_lost(mountp, &tries);
+
+	/* The first failure of the sync is the one told. */
+	error = journal_error;
+	if (error == 0)
+		error = written;
 
 	/* Content that did not reach the disk fails a volume's sync, though the rest went. */
 	if (error == 0 && tell_content)
@@ -22485,13 +22539,22 @@ ufs_sync_volume(
 		error = EIO;
 
 	/*
+	 * Metadata, or the disk's flush, that failed its last try is not going
+	 * to be written: the volume stops rather than fail every later sync.
+	 * stop_writing() leaves a volume alone that had stopped already.
+	 */
+	if (tries.used_up != 0 && !stopped)
+		stop_writing(mountp, "the same write kept failing", tries.used_up);
+
+	/*
 	 * A disk that refuses writes takes none until it is mounted again: the
 	 * volume stops, or its syncs would fail for ever and it could never be
 	 * unmounted.
 	 */
-	if (error == EROFS && !stopped) {
-		stop_writing(mountp, "the disk refuses writes", error);
-		error = EIO;
+	if ((error == EROFS || written == EROFS) && !stopped) {
+		stop_writing(mountp, "the disk refuses writes", EROFS);
+		if (error == EROFS)
+			error = EIO;
 	}
 
 	/*
@@ -24312,6 +24375,13 @@ order_barrier(
 	/* Writes and flushes everything before the dependent write. */
 	error = disk_sync_counted(mountp->m_disk, &tries);
 
+	/*
+	 * A barrier is a sync too: metadata or a flush that fails its last try
+	 * in one stops the volume here, as the count of the line starts over.
+	 */
+	if (tries.used_up != 0)
+		stop_writing(mountp, "the same write kept failing", tries.used_up);
+
 	/* A barrier cut short has not made everything before it durable. */
 	if (error == 0 && tries.unfinished)
 		error = EIO;
@@ -25400,6 +25470,7 @@ j3_zero_batch_start(
 	uint64_t sector,
 	uint32_t count)
 {
+	struct backing_mutation_guard guard;
 	struct disk *disk;
 	uint64_t block;
 	uint32_t blocks;
@@ -25431,13 +25502,23 @@ j3_zero_batch_start(
 		if (batch->error != 0)
 			return batch->error;
 
-		/* A piece of whole disk blocks goes as a request of its own. */
+		/*
+		 * A piece of whole disk blocks goes as a request of its own,
+		 * started as the filesystem's write.  The transfer's guard takes
+		 * that over as it is made, and is held until the transfer is
+		 * finished, so this one ends once the piece is started.
+		 */
 		error = EINVAL;
 		if (per_block != 0 &&
 		    (sector + done) % per_block == 0 &&
 		    amount % per_block == 0) {
-			error = disk_transfer_data_start(&batch->transfer[batch->started], disk, BIO_WRITE,
-			    (sector + done) / per_block, amount / per_block, j3->ordered_zero, NULL, NULL);
+			error = backing_mutation_begin_disk_filesystem(disk, (sector + done) / per_block,
+			    amount / per_block, &guard);
+			if (error == 0) {
+				error = disk_transfer_data_start(&batch->transfer[batch->started], disk, BIO_WRITE,
+				    (sector + done) / per_block, amount / per_block, j3->ordered_zero, NULL, NULL);
+				backing_mutation_end(&guard);
+			}
 		}
 		if (error == 0) {
 			batch->started++;
@@ -25445,7 +25526,7 @@ j3_zero_batch_start(
 		}
 
 		/* Any other piece is written and waited for at once. */
-		error = disk_sector_transfer(disk, sector + done, amount, j3->ordered_zero, 1, 1, NULL);
+		error = ufs_write_beneath(disk, sector + done, amount, j3->ordered_zero);
 		if (error != 0)
 			return error;
 	}
@@ -25650,7 +25731,7 @@ j3_ordered_zero(
 		if (amount > J3_ORDERED_ZERO_BYTES / UFS_SECTOR_SIZE)
 			amount = J3_ORDERED_ZERO_BYTES / UFS_SECTOR_SIZE;
 		io_stats_record(IO_UFS_WRITE, (uint64_t)amount * UFS_SECTOR_SIZE);
-		error = disk_sector_transfer(mountp->m_disk, sector + done, amount, j3->ordered_zero, 1, 1, NULL);
+		error = ufs_write_beneath(mountp->m_disk, sector + done, amount, j3->ordered_zero);
 		if (error != 0)
 			return error;
 	}
@@ -26419,9 +26500,6 @@ j3_home_direct(
 	const struct ufs_j3_range *range,
 	uint64_t cursor)
 {
-	struct backing_mutation_guard guard;
-	uint64_t guard_block;
-	uint32_t guard_count;
 	uint32_t done;
 	uint32_t amount;
 	int error;
@@ -26438,15 +26516,8 @@ j3_home_direct(
 		if (error != 0)
 			return error;
 
-		/* Writes it home as the filesystem, beneath the cache, the way a delayed write-back does. */
-		ufs_sector_blocks(mountp->m_disk, range->lba + done, amount, &guard_block, &guard_count);
-		error = backing_mutation_begin_disk_filesystem(mountp->m_disk, guard_block, guard_count, &guard);
-		if (error != 0)
-			return error;
-		error = disk_sector_transfer(mountp->m_disk, range->lba + done, amount, j3->closed_staging, 1, 1, NULL);
-		backing_mutation_end(&guard);
-
-		/* Reports why the chunk could not be written. */
+		/* Writes it home beneath the cache, the way a delayed write-back does. */
+		error = ufs_write_beneath(mountp->m_disk, range->lba + done, amount, j3->closed_staging);
 		if (error != 0)
 			return error;
 	}
