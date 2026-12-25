@@ -1361,15 +1361,17 @@ table_wanted(
 }
 
 /*
- * Shares a room among the columns: a percentage column its share (at
- * least its narrowest) first; the rest among the others, all of them at
- * their widest and what is left to the columns without a width of their
- * own (to all when every column has one) in proportion to their widest
- * (equally when they want nothing) when it is enough; between their
- * narrowest and widest when it is not, the columns with a width of their
- * own first and then the rest, in proportion to the difference;
- * their narrowest when even that does not fit.  What no other column
- * takes goes to the percentage columns.
+ * Shares a room among the columns: a percentage column takes between its
+ * narrowest and its share of the room (total percentages capped at 100%
+ * left to right), shrunk proportionally to its growth above its narrowest
+ * so that all other columns' narrowest widths still fit; the rest goes to
+ * the other columns, all of them at their widest and what is left to the
+ * columns without a width of their own (to all when every column has one)
+ * in proportion to their widest (equally when they want nothing) when it
+ * is enough; between their narrowest and widest when it is not, the
+ * columns with a width of their own first and then the rest, in proportion
+ * to the difference; their narrowest when even that does not fit.  What no
+ * other column takes goes to the percentage columns.
  */
 static void
 table_columns(
@@ -1380,32 +1382,84 @@ table_columns(
 	layout_unit sum_most;
 	layout_unit sum_free;
 	layout_unit sum_shares;
+	layout_unit sum_pct_least;
+	layout_unit sum_delta;
+	layout_unit avail;
+	layout_unit delta;
+	layout_unit given;
+	layout_unit share;
 	layout_unit sum_from;
 	layout_unit sum_to;
 	layout_unit extra;
+	float remaining_percent;
+	float effective_percent;
+	int last_growing;
 	int fixed_grow;
 	int free_count;
 	int others;
 	int any_free;
 	int column;
 
-	/* The percentage columns first. */
-	sum_shares = 0;
+	/* Sums the other columns' narrowest widths and computes each percentage column's uncapped target. */
+	sum_least = 0;
+	sum_pct_least = 0;
+	sum_delta = 0;
+	remaining_percent = 1.0f;
+	last_growing = -1;
 	others = 0;
 	for (column = 0; column < state->columns; column++) {
 		if (state->percent[column] <= 0.0f) {
+			sum_least += state->least[column];
 			others++;
 			continue;
 		}
 
-		/* Its share, at least its narrowest. */
-		state->widths[column] = (layout_unit)((float)room * state->percent[column]);
+		/* Caps cumulative percentages at 100% from left to right. */
+		effective_percent = state->percent[column];
+		if (effective_percent > remaining_percent)
+			effective_percent = remaining_percent;
+		remaining_percent -= effective_percent;
+
+		/* Its target share, at least its narrowest. */
+		state->widths[column] = (layout_unit)((float)room * effective_percent);
 		if (state->widths[column] < state->least[column])
 			state->widths[column] = state->least[column];
-		sum_shares += state->widths[column];
+		sum_pct_least += state->least[column];
+		delta = state->widths[column] - state->least[column];
+		if (delta > 0) {
+			sum_delta += delta;
+			last_growing = column;
+		}
 	}
 
-	/* What the others share. */
+	/* Limits percentage-column growth above their narrowest widths to what the other columns' minimums leave. */
+	avail = room - sum_least - sum_pct_least;
+	if (avail < 0)
+		avail = 0;
+	if (sum_delta > avail && sum_delta > 0) {
+		given = 0;
+		for (column = 0; column < state->columns; column++) {
+			if (state->percent[column] <= 0.0f)
+				continue;
+			delta = state->widths[column] - state->least[column];
+			if (delta <= 0)
+				continue;
+			if (column == last_growing) {
+				share = avail - given;
+			} else {
+				share = (layout_unit)((float)avail * (float)delta / (float)sum_delta);
+			}
+			state->widths[column] = state->least[column] + share;
+			given += share;
+		}
+	}
+
+	/* Sums the final percentage-column widths and subtracts them from the room left for the other columns. */
+	sum_shares = 0;
+	for (column = 0; column < state->columns; column++) {
+		if (state->percent[column] > 0.0f)
+			sum_shares += state->widths[column];
+	}
 	room -= sum_shares;
 
 	/* Without other columns, the percentage columns take what is left in proportion to their widths. */
@@ -1420,14 +1474,12 @@ table_columns(
 	}
 
 	/* The sums of the other columns, and those that take the rest. */
-	sum_least = 0;
 	sum_most = 0;
 	sum_free = 0;
 	free_count = 0;
 	for (column = 0; column < state->columns; column++) {
 		if (state->percent[column] > 0.0f)
 			continue;
-		sum_least += state->least[column];
 		sum_most += state->most[column];
 		if (!state->fixed[column]) {
 			sum_free += state->most[column];
