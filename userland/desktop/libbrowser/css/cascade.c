@@ -5127,6 +5127,7 @@ css_style_paint_only(
 		mixed.transform_op_count = kept->transform_op_count;
 		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 		mixed.transform_origin_z = kept->transform_origin_z;
+		memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 		mixed.transform_set = kept->transform_set;
 		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 		mixed.translate_own_z = kept->translate_own_z;
@@ -7628,6 +7629,8 @@ css_initial_style(
 	style->transform_origin[0].value = 50.0f;
 	style->transform_origin[0].offset = 0;
 	style->transform_origin[1] = style->transform_origin[0];
+	style->perspective_origin[0] = style->transform_origin[0];
+	style->perspective_origin[1] = style->transform_origin[0];
 	style->aspect_ratio = 0.0f;
 	style->aspect_auto = 1;
 	style->object_fit = CSS_OBJECT_FIT_FILL;
@@ -22168,6 +22171,10 @@ cascade_apply(
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = cascade_length(engine, value, style->font_size);
 		break;
+	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
+	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
+		style->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X] = cascade_length(engine, value, style->font_size);
+		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_Z:
 		/* Only a length in pixels sets the depth. */
 		style->transform_origin_z = 0.0f;
@@ -23482,6 +23489,10 @@ cascade_inherit(
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = parent->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X];
+		break;
+	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
+	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
+		style->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X] = parent->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X];
 		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_Z:
 		style->transform_origin_z = parent->transform_origin_z;
@@ -31289,6 +31300,7 @@ cascade_style_passes_same(
 	mixed.transform_op_count = kept->transform_op_count;
 	memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 	mixed.transform_origin_z = kept->transform_origin_z;
+	memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 	mixed.transform_set = kept->transform_set;
 	memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 	mixed.translate_own_z = kept->translate_own_z;

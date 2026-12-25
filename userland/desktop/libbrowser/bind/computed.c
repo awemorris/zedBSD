@@ -194,6 +194,8 @@ enum computed_property {
 	COMPUTED_OUTLINE,
 	COMPUTED_PLACE_ITEMS,
 	COMPUTED_FONT,
+	COMPUTED_PERSPECTIVE_ORIGIN,
+	COMPUTED_GAP,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -787,6 +789,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "order", COMPUTED_ORDER },
 	{ "row-gap", COMPUTED_ROW_GAP },
 	{ "column-gap", COMPUTED_COLUMN_GAP },
+	{ "gap", COMPUTED_GAP },
 	{ "outline", COMPUTED_OUTLINE },
 	{ "outline-width", COMPUTED_OUTLINE_WIDTH },
 	{ "outline-style", COMPUTED_OUTLINE_STYLE },
@@ -796,6 +799,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
 	{ "transform-box", COMPUTED_TRANSFORM_BOX },
 	{ "perspective", COMPUTED_PERSPECTIVE },
+	{ "perspective-origin", COMPUTED_PERSPECTIVE_ORIGIN },
 	{ "offset-rotate", COMPUTED_OFFSET_ROTATE },
 	{ "offset-path", COMPUTED_OFFSET_PATH },
 	{ "offset-distance", COMPUTED_OFFSET_DISTANCE },
@@ -3068,6 +3072,7 @@ computed_layout_bound(
 	case COMPUTED_LEFT:
 	case COMPUTED_TRANSFORM:
 	case COMPUTED_TRANSFORM_ORIGIN:
+	case COMPUTED_PERSPECTIVE_ORIGIN:
 	case COMPUTED_GRID_TEMPLATE_COLUMNS:
 	case COMPUTED_GRID_TEMPLATE_ROWS:
 	case COMPUTED_GRID_TEMPLATE:
@@ -3664,6 +3669,28 @@ computed_write_used(
 		return computed_write_transform(style, box, found, out);
 	if (property == COMPUTED_TRANSFORM_ORIGIN)
 		return computed_write_origin(style, box, found, out);
+	if (property == COMPUTED_PERSPECTIVE_ORIGIN) {
+		const struct css_length *origin;
+		double size;
+		double val;
+		int axis;
+
+		if (!found || style->display == CSS_DISPLAY_NONE)
+			return computed_write_pair(style->perspective_origin, out);
+		error = 0;
+		for (axis = 0; error == 0 && axis < 2; axis++) {
+			origin = &style->perspective_origin[axis];
+			size = box->block ? (axis == 0 ? box->width : box->height) * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f) : 0.0;
+			val = origin->value;
+			if (origin->unit == CSS_UNIT_PERCENT)
+				val = origin->value * size / 100.0 + origin->offset;
+			if (axis != 0)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_pixels(val, out);
+		}
+		return error;
+	}
 
 	/* Every other property's computed value. */
 	error = computed_write_keyword(style, property, out);
@@ -5354,6 +5381,27 @@ computed_write_keyword(
 	case COMPUTED_COLUMN_GAP:
 		error = computed_length(&style->column_gap, out);
 		break;
+	case COMPUTED_GAP: {
+		struct wb_units row_part;
+		struct wb_units col_part;
+
+		wb_units_init(&row_part);
+		wb_units_init(&col_part);
+		error = computed_length(&style->row_gap, &row_part);
+		if (error == 0)
+			error = computed_length(&style->column_gap, &col_part);
+		if (error == 0)
+			error = wb_units_append(out, row_part.data, row_part.length);
+		if (error == 0 && (row_part.length != col_part.length ||
+		    (row_part.length != 0U && memcmp(row_part.data, col_part.data, row_part.length * sizeof(uint16_t)) != 0))) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = wb_units_append(out, col_part.data, col_part.length);
+		}
+		wb_units_release(&col_part);
+		wb_units_release(&row_part);
+		break;
+	}
 	case COMPUTED_OUTLINE:
 		error = computed_color(style->outline_color, out);
 		if (error == 0)

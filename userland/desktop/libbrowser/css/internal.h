@@ -625,6 +625,9 @@ enum css_property {
 	CSS_PROP_SCROLL_SNAP_STOP,
 	/* overlay: UA-controlled top-layer participation (none or auto). */
 	CSS_PROP_OVERLAY,
+	/* perspective-origin: horizontal and vertical 2D origin. */
+	CSS_PROP_PERSPECTIVE_ORIGIN_X,
+	CSS_PROP_PERSPECTIVE_ORIGIN_Y,
 	CSS_PROP_COUNT
 };
 

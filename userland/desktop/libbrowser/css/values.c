@@ -120,6 +120,7 @@ enum values_shorthand {
 	SHORT_TRANSFORM_ORIGIN,
 	SHORT_ASPECT_RATIO,
 	SHORT_OBJECT_POSITION,
+	SHORT_PERSPECTIVE_ORIGIN,
 	SHORT_BORDER_INLINE,
 	SHORT_BORDER_BLOCK,
 	SHORT_BORDER_INLINE_WIDTH,
@@ -279,6 +280,8 @@ static const struct values_name values_names[] = {
 	{ "tab-size", CSS_PROP_TAB_SIZE },
 	{ "perspective", CSS_PROP_PERSPECTIVE },
 	{ "-webkit-perspective", CSS_PROP_PERSPECTIVE },
+	{ "perspective-origin", SHORT_PERSPECTIVE_ORIGIN },
+	{ "-webkit-perspective-origin", SHORT_PERSPECTIVE_ORIGIN },
 	{ "white-space", CSS_PROP_WHITE_SPACE },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
@@ -1855,7 +1858,7 @@ static int values_border(struct css_parse *parse, int side, const struct css_tok
 static int values_border_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border_image_part(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static void values_integer(double number, struct css_value *value);
-static int values_border_image_component(int property, const struct css_token *token, struct css_value *value);
+static int values_border_image_component(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_border_image_uniform(struct css_parse *parse, int kind, int unit, float number, struct css_value *value);
 static size_t values_border_image_run(const struct css_token *tokens, const size_t *starts, const size_t *lengths, size_t components, size_t first, int property);
 static void values_add(struct css_declaration *out, size_t *made, int property, const struct css_value *value);
@@ -1908,7 +1911,7 @@ static int values_position_axis_edge(int property, const struct values_part *par
 static int values_position_parts(struct css_parse *parse, const struct values_part *parts, size_t count, int three, struct css_value *x, struct css_value *y);
 static int values_position_function(const struct css_token *token);
 static int values_position_one(struct css_parse *parse, const struct values_part *part, struct css_value *value);
-static int values_object_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_object_position(struct css_parse *parse, int first_property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_size_side(struct css_parse *parse, const struct values_part *part, struct css_value *value);
 static int values_size_parts(struct css_parse *parse, const struct values_part *parts, size_t count, struct css_value *width, struct css_value *height);
 static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -2621,7 +2624,9 @@ css_parse_property(
 	case SHORT_SCALE:
 		return values_scale(tokens, count, out, out_count);
 	case SHORT_OBJECT_POSITION:
-		return values_object_position(parse, tokens, count, out, out_count);
+		return values_object_position(parse, CSS_PROP_OBJECT_POSITION_X, tokens, count, out, out_count);
+	case SHORT_PERSPECTIVE_ORIGIN:
+		return values_object_position(parse, CSS_PROP_PERSPECTIVE_ORIGIN_X, tokens, count, out, out_count);
 	case SHORT_OFFSET_POSITION:
 		return values_offset_position(parse, tokens, count, CSS_PROP_OFFSET_POSITION_X, 1, out, out_count);
 	case SHORT_OFFSET_ANCHOR:
@@ -5616,6 +5621,32 @@ css_value_canonical(
 	    vm_string_equal_ascii(name, "transition-timing-function");
 	is_rotate = vm_string_equal_ascii(name, "rotate");
 	is_family = vm_string_equal_ascii(name, "font-family");
+	if (vm_string_equal_ascii(name, "perspective-origin") || vm_string_equal_ascii(name, "-webkit-perspective-origin")) {
+		size_t comps;
+		size_t p_starts[4];
+		size_t p_lengths[4];
+
+		wb_units_init(&units);
+		wb_arena_init(&arena, 0);
+		error = vm_string_append_units(value, &units);
+		if (error == 0)
+			error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+		if (error == 0) {
+			if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+				count--;
+			comps = values_components(tokens, count, p_starts, p_lengths, 4U);
+			if (comps == 1U) {
+				error = wb_units_append(out, units.data, units.length);
+				if (error == 0)
+					error = shape_put(out, " center");
+				if (error == 0)
+					*handled = 1;
+			}
+		}
+		wb_arena_release(&arena);
+		wb_units_release(&units);
+		return error;
+	}
 	if (!is_timing && !is_rotate && !is_family)
 		return 0;
 
@@ -8665,12 +8696,17 @@ values_single(
 	if (property == CSS_PROP_SHAPE_OUTSIDE)
 		return values_shape_outside(parse, tokens, count, value);
 
-	/* shape-margin: a length or percentage that is not negative. */
+	/* shape-margin: a length or percentage that is not negative (or a calc() of length/percentage). */
 	if (property == CSS_PROP_SHAPE_MARGIN) {
-		error = values_length(&tokens[0], 0, value);
-		if (error != 0 || value->number < 0)
-			return EINVAL;
-		return 0;
+		if (count == 1) {
+			error = values_length(&tokens[0], 0, value);
+			if (error != 0 || value->number < 0)
+				return EINVAL;
+			return 0;
+		}
+		if (tokens[0].type == CSS_TOKEN_FUNCTION)
+			return values_calc(parse, CSS_PROP_WIDTH, tokens, count, value);
+		return EINVAL;
 	}
 
 	/* shape-image-threshold: a number, held in range. */
@@ -10043,16 +10079,41 @@ values_border(
  */
 static int
 values_border_image_component(
+	struct css_parse *parse,
 	int property,
-	const struct css_token *token,
+	const struct css_token *tokens,
+	size_t count,
 	struct css_value *value)
 {
+	struct values_fixed fixed;
+	const struct css_token *token;
 	double number;
 	int unit;
 	int found;
 
 	/* None is negative, and a larger one than a page can lay out is that largest (an infinite one too). */
 	memset(value, 0, sizeof(*value));
+	if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		if (values_fixed_calc(tokens, count, &fixed) == 0 && fixed.type == VALUES_FIXED_NUMBER) {
+			number = fixed.value < 0.0 ? 0.0 : fixed.value;
+			if (!(number <= VALUES_BORDER_IMAGE_LARGEST))
+				number = VALUES_BORDER_IMAGE_LARGEST;
+			value->kind = CSS_VALUE_NUMBER;
+			value->number = (float)number;
+			return 0;
+		}
+		if (property != CSS_PROP_BORDER_IMAGE_SLICE && parse != NULL &&
+		    values_calc(parse, CSS_PROP_WIDTH, tokens, count, value) == 0) {
+			if (property == CSS_PROP_BORDER_IMAGE_OUTSET && value->unit == CSS_DUNIT_CALC &&
+			    values_calc_has_percent(value->calc))
+				return EINVAL;
+			return 0;
+		}
+		return EINVAL;
+	}
+	if (count != 1U)
+		return EINVAL;
+	token = &tokens[0];
 	number = token->number;
 	if (!(number <= VALUES_BORDER_IMAGE_LARGEST))
 		number = VALUES_BORDER_IMAGE_LARGEST;
@@ -10234,9 +10295,7 @@ values_border_image_part(
 	if (inset == NULL)
 		return ENOMEM;
 	for (index = first; index < last; index++) {
-		if (lengths[index] != 1)
-			return EINVAL;
-		error = values_border_image_component(property, &tokens[starts[index]], &inset->lengths[index - first]);
+		error = values_border_image_component(parse, property, tokens + starts[index], lengths[index], &inset->lengths[index - first]);
 		if (error != 0)
 			return error;
 	}
@@ -10936,6 +10995,10 @@ values_wide_keyword(
 	case SHORT_OBJECT_POSITION:
 		values_add(out, made, CSS_PROP_OBJECT_POSITION_X, value);
 		values_add(out, made, CSS_PROP_OBJECT_POSITION_Y, value);
+		return;
+	case SHORT_PERSPECTIVE_ORIGIN:
+		values_add(out, made, CSS_PROP_PERSPECTIVE_ORIGIN_X, value);
+		values_add(out, made, CSS_PROP_PERSPECTIVE_ORIGIN_Y, value);
 		return;
 	case SHORT_OFFSET_POSITION:
 		values_add(out, made, CSS_PROP_OFFSET_POSITION_X, value);
@@ -13273,6 +13336,7 @@ values_position_parts(
 static int
 values_object_position(
 	struct css_parse *parse,
+	int first_property,
 	const struct css_token *tokens,
 	size_t count,
 	struct css_declaration *out,
@@ -13295,8 +13359,8 @@ values_object_position(
 	error = values_position_parts(parse, parts, found, 0, &x, &y);
 	if (error != 0)
 		return error;
-	values_add(out, made, CSS_PROP_OBJECT_POSITION_X, &x);
-	values_add(out, made, CSS_PROP_OBJECT_POSITION_Y, &y);
+	values_add(out, made, first_property, &x);
+	values_add(out, made, first_property + 1, &y);
 
 	/* Succeeded: both axes declared. */
 	return 0;

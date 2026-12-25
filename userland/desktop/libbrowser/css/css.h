@@ -2058,6 +2058,8 @@ struct css_style {
 	/* transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
 	struct css_length transform_origin[2];
 	float transform_origin_z;
+	/* perspective-origin: x and y (default 50% 50%). */
+	struct css_length perspective_origin[2];
 
 	/* transform-box (enum css_transform_box); only an SVG element's transform reads it, as a box's reference box is its border box. */
 	int transform_box;
