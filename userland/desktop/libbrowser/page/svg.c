@@ -603,6 +603,7 @@ static float svg_length(const char *text, float font_size, int *valid);
 static int svg_unit_size(const char **cursor, float font_size, float *size);
 static float svg_root_font_size(const struct dom_element *svg, const struct page_svg_paint *paint);
 static int svg_is_space(char letter);
+static int svg_at_end(const char *cursor);
 static size_t svg_without_important(const char *text, size_t length);
 static int svg_parse_color(const char *text, uint32_t *color, int *none, int *current);
 static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
@@ -4620,6 +4621,19 @@ svg_is_space(
 	}
 }
 
+/* Tells whether only CSS white space remains before the end of the string. */
+static int
+svg_at_end(
+	const char *cursor)
+{
+	while (svg_is_space(*cursor))
+		cursor++;
+	if (*cursor == '\0')
+		return 1;
+
+	return 0;
+}
+
 /* The length of the value of a style attribute's declaration, without the spaces at its end and the !important (in any case) it may end with. */
 static size_t
 svg_without_important(
@@ -4834,6 +4848,7 @@ svg_style_apply(
 {
 	uint32_t color;
 	float number;
+	float size;
 	const char *cursor;
 	int current;
 	int none;
@@ -4853,17 +4868,21 @@ svg_style_apply(
 		}
 	} else if (strcmp(name, "fill-opacity") == 0 || strcmp(name, "opacity") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number)) {
-			if (*cursor == '%')
+		if (svg_lone_number(&cursor, &number)) {
+			if (*cursor == '%') {
 				number /= 100.0f;
-			if (number < 0.0f)
-				number = 0.0f;
-			if (number > 1.0f)
-				number = 1.0f;
-			if (name[0] == 'o')
-				style->opacity = number;
-			else
-				style->fill_opacity = number;
+				cursor++;
+			}
+			if (svg_at_end(cursor)) {
+				if (number < 0.0f)
+					number = 0.0f;
+				if (number > 1.0f)
+					number = 1.0f;
+				if (name[0] == 'o')
+					style->opacity = number;
+				else
+					style->fill_opacity = number;
+			}
 		}
 	} else if (strcmp(name, "stroke") == 0) {
 		if (strncmp(value, "url(", 4) == 0) {
@@ -4880,26 +4899,31 @@ svg_style_apply(
 		}
 	} else if (strcmp(name, "stroke-width") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number) && number >= 0.0f) {
+		if (svg_lone_number(&cursor, &number) && number >= 0.0f) {
 			/* A percentage is of the viewport's normalized diagonal. */
-			if (*cursor == '%')
-				number *= sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
-			else if (cursor[0] == 'e' && cursor[1] == 'm')
-				number *= style->font_size;
-			else if (cursor[0] == 'e' && cursor[1] == 'x')
-				number *= style->font_size * 0.5f;
-			style->stroke_width = number;
+			if (*cursor == '%') {
+				cursor++;
+				size = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
+			} else if (!svg_unit_size(&cursor, style->font_size, &size)) {
+				size = -1.0f;
+			}
+			if (size >= 0.0f && svg_at_end(cursor))
+				style->stroke_width = number * size;
 		}
 	} else if (strcmp(name, "stroke-opacity") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number)) {
-			if (*cursor == '%')
+		if (svg_lone_number(&cursor, &number)) {
+			if (*cursor == '%') {
 				number /= 100.0f;
-			if (number < 0.0f)
-				number = 0.0f;
-			if (number > 1.0f)
-				number = 1.0f;
-			style->stroke_opacity = number;
+				cursor++;
+			}
+			if (svg_at_end(cursor)) {
+				if (number < 0.0f)
+					number = 0.0f;
+				if (number > 1.0f)
+					number = 1.0f;
+				style->stroke_opacity = number;
+			}
 		}
 	} else if (strcmp(name, "stroke-linecap") == 0) {
 		if (strncmp(value, "round", 5) == 0)
@@ -4918,13 +4942,13 @@ svg_style_apply(
 			style->stroke_join = 2;
 	} else if (strcmp(name, "stroke-miterlimit") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number) && number >= 1.0f)
+		if (svg_lone_number(&cursor, &number) && number >= 0.0f && svg_at_end(cursor))
 			style->stroke_miterlimit = number;
 	} else if (strcmp(name, "stroke-dasharray") == 0) {
 		svg_dashes_parse(style, value);
 	} else if (strcmp(name, "stroke-dashoffset") == 0) {
 		cursor = value;
-		if (svg_dash_length(style, &cursor, &number))
+		if (svg_dash_length(style, &cursor, &number) && svg_at_end(cursor))
 			style->dash_offset = number;
 	} else if (strcmp(name, "color") == 0) {
 		if (svg_parse_color(value, &color, &none, &current) && !none && !current)
@@ -4941,26 +4965,29 @@ svg_style_apply(
 			style->clip_rule = SVG_NONZERO;
 	} else if (strcmp(name, "font-size") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number) && number >= 0.0f) {
-			if (*cursor == '%')
-				number = style->font_size * number / 100.0f;
-			else if (cursor[0] == 'e' && cursor[1] == 'm')
-				number *= style->font_size;
-			else if (cursor[0] == 'p' && cursor[1] == 't')
-				number *= 4.0f / 3.0f;
-			style->font_size = number;
+		if (svg_lone_number(&cursor, &number) && number >= 0.0f) {
+			if (*cursor == '%') {
+				cursor++;
+				size = style->font_size / 100.0f;
+			} else if (!svg_unit_size(&cursor, style->font_size, &size)) {
+				size = -1.0f;
+			}
+			if (size >= 0.0f && svg_at_end(cursor))
+				style->font_size = number * size;
 		}
 	} else if (strcmp(name, "font-weight") == 0) {
 		cursor = value;
-		if (strncmp(value, "bolder", 6) == 0)
+		while (svg_is_space(*cursor))
+			cursor++;
+		if (strncmp(cursor, "bolder", 6) == 0 && svg_at_end(cursor + 6))
 			style->font_weight = style->font_weight < 600 ? 700 : 900;
-		else if (strncmp(value, "bold", 4) == 0)
+		else if (strncmp(cursor, "bold", 4) == 0 && svg_at_end(cursor + 4))
 			style->font_weight = 700;
-		else if (strncmp(value, "normal", 6) == 0)
+		else if (strncmp(cursor, "normal", 6) == 0 && svg_at_end(cursor + 6))
 			style->font_weight = 400;
-		else if (strncmp(value, "lighter", 7) == 0)
+		else if (strncmp(cursor, "lighter", 7) == 0 && svg_at_end(cursor + 7))
 			style->font_weight = style->font_weight > 500 ? 400 : 100;
-		else if (svg_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f)
+		else if (svg_lone_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f && svg_at_end(cursor))
 			style->font_weight = (int)number;
 	} else if (strcmp(name, "font-family") == 0) {
 		svg_family_parse(value, &style->monospace);
@@ -5018,8 +5045,8 @@ svg_dash_length(
 	float size;
 	int parsed;
 
-	/* Reads the number. */
-	parsed = svg_number(cursor, &number);
+	/* Reads the number without accepting a leading comma. */
+	parsed = svg_lone_number(cursor, &number);
 	if (!parsed)
 		return 0;
 
@@ -5058,18 +5085,21 @@ svg_dashes_parse(
 
 	/* Takes the keywords of a solid stroke (the initial value is none). */
 	cursor = value;
-	svg_skip(&cursor);
-	differs = strncmp(cursor, "none", 4);
-	if (differs != 0)
-		differs = strncmp(cursor, "initial", 7);
+	while (svg_is_space(*cursor))
+		cursor++;
+	differs = 1;
+	if (strncmp(cursor, "none", 4) == 0 && svg_at_end(cursor + 4))
+		differs = 0;
+	else if (strncmp(cursor, "initial", 7) == 0 && svg_at_end(cursor + 7))
+		differs = 0;
 	if (differs == 0) {
 		style->dash_count = 0;
 		return;
 	}
 
-	/* Reads the lengths, up to the end or an !important. */
+	/* Reads the lengths, separated by white space or a single comma. */
 	count = 0;
-	while (*cursor != '\0' && *cursor != '!') {
+	while (*cursor != '\0') {
 		parsed = svg_dash_length(style, &cursor, &length);
 		if (!parsed)
 			return;
@@ -5084,7 +5114,17 @@ svg_dashes_parse(
 			count++;
 		}
 
-		svg_skip(&cursor);
+		while (svg_is_space(*cursor))
+			cursor++;
+		if (*cursor == '\0')
+			break;
+		if (*cursor == ',') {
+			cursor++;
+			while (svg_is_space(*cursor))
+				cursor++;
+			if (*cursor == '\0')
+				return;
+		}
 	}
 
 	/* Leaves the dashes there were for an empty list. */

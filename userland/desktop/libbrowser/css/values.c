@@ -7527,8 +7527,8 @@ values_single(
 			fixed.value = fixed.value < 1.0f ? 1.0f : fixed.value > 1000.0f ? 1000.0f : fixed.value;
 		if ((property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK) && fixed.value < 0.0f)
 			fixed.value = 0.0f;
-		if (property == CSS_PROP_STROKE_MITERLIMIT && fixed.value < 1.0f)
-			fixed.value = 1.0f;
+		if (property == CSS_PROP_STROKE_MITERLIMIT && fixed.value < 0.0f)
+			fixed.value = 0.0f;
 		number_token = tokens[0];
 		number_token.type = CSS_TOKEN_NUMBER;
 		number_token.number = fixed.value;
@@ -8933,9 +8933,9 @@ values_single(
 		return error;
 	}
 
-	/* stroke-miterlimit: a number of at least 1. */
+	/* stroke-miterlimit: a non-negative number. */
 	if (property == CSS_PROP_STROKE_MITERLIMIT) {
-		if (tokens[0].type != CSS_TOKEN_NUMBER || tokens[0].number < 1)
+		if (tokens[0].type != CSS_TOKEN_NUMBER || tokens[0].number < 0)
 			return EINVAL;
 		value->kind = CSS_VALUE_NUMBER;
 		value->number = (float)tokens[0].number;
