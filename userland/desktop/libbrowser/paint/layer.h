@@ -386,5 +386,6 @@ VkResult paint_gpu_module(struct paint_gpu *gpu, const uint32_t *code, size_t si
 void paint_gpu_dependencies(VkSubpassDependency *dependencies);
 VkResult paint_gpu_pass_make(struct paint_gpu *gpu, VkAttachmentLoadOp load, VkImageLayout initial, VkImageLayout final_layout, VkRenderPass *pass);
 size_t paint_gpu_commands_record(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
+void paint_gpu_scissor(const struct paint_gpu *gpu, VkCommandBuffer commands, const VkRect2D *scissor);
 
 #endif

@@ -1501,7 +1501,8 @@ void bind_window_set_response_status(struct bind_window *window, int status);
  * the location of the document that asked ("" for none, as for an opaque one: no Referer is sent from it) and the location
  * its permission to open local files is judged from (base; about:blank for none), that document's origin (as the program's storage names it),
  * the method ("POST" with a body and its content type, else NULL), the sandboxing flags the window is born in, whether
- * it has no opener, and the referrer policy (a NET_REFERRER_*) the request was made under.
+ * it has no opener, the referrer policy (a NET_REFERRER_*) the request was made under, whether window.open()'s features
+ * ask for a popup window, and the size of its page they ask for in CSS pixels (0 for none).
  */
 struct bind_open_request {
 	char *url;
@@ -1516,6 +1517,9 @@ struct bind_open_request {
 	unsigned sandbox;
 	int noopener;
 	int referrer_policy;
+	int popup;
+	unsigned width;
+	unsigned height;
 };
 int bind_take_open(struct bind_window *window, struct bind_open_request *request);
 /*

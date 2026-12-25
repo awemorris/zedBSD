@@ -1125,8 +1125,10 @@ paint_gpu_record(
 	canvas = paint_canvas_pixel(list->canvas_color);
 	gpu_record(gpu, commands, framebuffer, extent, canvas);
 
-	/* The check draws the frame again, into an image of its own, to be compared once it has finished. */
-	checked = paint_check_begin(gpu, commands, extent, &target, &check);
+	/* The check draws the frame again, into an image of its own, to be compared once it has finished (it compares whole images, so not a page below other rows). */
+	checked = 0;
+	if (gpu->origin_y == 0U)
+		checked = paint_check_begin(gpu, commands, extent, &target, &check);
 	if (checked) {
 		gpu_record(gpu, commands, check, extent, canvas);
 		paint_check_end(gpu, commands, extent, &target);
@@ -6681,6 +6683,23 @@ gpu_image_splits(
 }
 
 /*
+ * Sets the scissor of the pass being recorded to a rectangle counted from its drawing's top, below the rows above it
+ * (the page's passes have them, a picture's own do not).
+ */
+void
+paint_gpu_scissor(
+	const struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	const VkRect2D *scissor)
+{
+	VkRect2D placed;
+
+	placed = *scissor;
+	placed.offset.y += (int32_t)gpu->pass_origin_y;
+	vkCmdSetScissor(commands, 0U, 1U, &placed);
+}
+
+/*
  * Draws an image's item piece by piece (gpu_image_cut), the scissor set to
  * each: the whole pixels clear of the clip's corners by the short way, then
  * the rest by the long shader, which stays bound.  The item's texture's set is
@@ -6718,7 +6737,7 @@ gpu_split_draw(
 	scissor.offset.x = 0;
 	scissor.offset.y = 0;
 	scissor.extent = extent;
-	vkCmdSetScissor(commands, 0U, 1U, &scissor);
+	paint_gpu_scissor(gpu, commands, &scissor);
 }
 
 /* Draws an item within a box of whole pixels (left, top, right, bottom) of the target, with the pipeline bound. */
@@ -6736,7 +6755,7 @@ gpu_box_draw(
 	scissor.offset.y = box[1];
 	scissor.extent.width = (uint32_t)(box[2] - box[0]);
 	scissor.extent.height = (uint32_t)(box[3] - box[1]);
-	vkCmdSetScissor(commands, 0U, 1U, &scissor);
+	paint_gpu_scissor(gpu, commands, &scissor);
 	vkCmdDraw(commands, GPU_CORNERS, 1U, 0U, (uint32_t)index);
 	paint_diagnose_draw(gpu, switched);
 }
@@ -7022,6 +7041,9 @@ gpu_record(
 	barrier.subresourceRange.layerCount = 1U;
 	vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 
+	/* The pictures made before the page are drawn from their own top. */
+	gpu->pass_origin_y = 0U;
+
 	/* The same for the textures of large images, which the pictures of groups read too. */
 	texture_record(gpu, commands);
 
@@ -7042,8 +7064,10 @@ gpu_record(
 	clear.color.float32[2] = (float)(canvas & 0xffU) / 255.0f;
 	clear.color.float32[3] = 1.0f;
 
-	/* The whole target is the viewport. */
+	/* The page's rows of the target are the viewport (all of them but those above the page). */
+	gpu->pass_origin_y = gpu->origin_y;
 	memset(&viewport, 0, sizeof(viewport));
+	viewport.y = (float)gpu->origin_y;
 	viewport.width = (float)extent.width;
 	viewport.height = (float)extent.height;
 	viewport.maxDepth = 1.0f;
@@ -7073,12 +7097,15 @@ gpu_record(
 		else if (segment > 0)
 			pass.renderPass = segment == backdrops ? gpu->split_last : gpu->split_middle;
 		pass.framebuffer = framebuffer;
-		pass.renderArea.extent = extent;
+
+		/* The whole target, so that the rows above the page are cleared with the page's background too. */
+		pass.renderArea.extent.width = extent.width;
+		pass.renderArea.extent.height = extent.height + gpu->origin_y;
 		pass.clearValueCount = 1U;
 		pass.pClearValues = &clear;
 		vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
 		vkCmdSetViewport(commands, 0U, 1U, &viewport);
-		vkCmdSetScissor(commands, 0U, 1U, &scissor);
+		paint_gpu_scissor(gpu, commands, &scissor);
 
 		/* The filtered pixels are drawn over the page first, then the commands up to the next backdrop. */
 		if (segment > 0)

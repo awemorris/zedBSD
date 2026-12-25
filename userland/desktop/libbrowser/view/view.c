@@ -4820,7 +4820,7 @@ browser_view_draw(
 
 	/* The drawing, submitted and waited for. */
 	extent.width = target->width;
-	extent.height = target->height;
+	extent.height = target->height - target->offset_y;
 	view_gpu_glyphs(view, &view->page->text);
 	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
 	if (error != 0)
@@ -4896,7 +4896,7 @@ browser_view_record(
 
 	/* The frame's instances and atlas, written by the host now. */
 	extent.width = target->width;
-	extent.height = target->height;
+	extent.height = target->height - target->offset_y;
 	view_gpu_glyphs(view, &view->page->text);
 	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
 	if (error != 0)
@@ -5424,7 +5424,7 @@ view_render_gpu(
 
 	/* The frame's instances and atlas, written by the host now. */
 	extent.width = target->width;
-	extent.height = target->height;
+	extent.height = target->height - target->offset_y;
 	list = paint_drawing_list(scene, &drawing);
 	view_gpu_glyphs(view, &view->render_text);
 	error = view_turn_list(list, view->turn_degrees, &turned, &list);
@@ -6803,6 +6803,7 @@ browser_offscreen_target(
 	target->width = offscreen->offscreen.extent.width;
 	target->height = offscreen->offscreen.extent.height;
 	target->usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	target->offset_y = 0U;
 }
 
 /*
@@ -10554,7 +10555,7 @@ view_gpu_ready(
 	return 0;
 }
 
-/* Tells the renderer the image it draws into now, and whether a backdrop-filter can copy the page out of it (none is known before the first frame). */
+/* Tells the renderer the image it draws into now, the rows above the page in it, and whether a backdrop-filter can copy the page out of it (none is known before the first frame). */
 static void
 view_gpu_target(
 	struct browser_view *view,
@@ -10562,6 +10563,7 @@ view_gpu_target(
 {
 	view->gpu.target_image = target->image;
 	view->gpu.target_copy = (target->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U;
+	view->gpu.origin_y = target->offset_y;
 }
 
 /* Releases the renderer and the framebuffers on the caller's device, once the device has finished with them. */
@@ -10970,6 +10972,9 @@ view_script_open(
 	request.content_type = asked.content_type;
 	request.sandbox = asked.sandbox;
 	request.noopener = asked.noopener;
+	request.popup = asked.popup;
+	request.width = asked.width;
+	request.height = asked.height;
 	(void)view->callbacks.open_window(view->callbacks.context, view, &request);
 	wb_buffer_release(&referrer);
 	bind_open_request_release(&asked);
@@ -12270,6 +12275,10 @@ view_target(
 	error = view_dimensions(target->width, target->height);
 	if (error != 0)
 		return error;
+
+	/* The page needs a row of its own below the rows above it. */
+	if (target->offset_y >= target->height)
+		return EINVAL;
 
 	/* Succeeded: the target describes a complete attachment. */
 	return 0;

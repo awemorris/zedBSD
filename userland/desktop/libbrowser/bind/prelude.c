@@ -72,6 +72,28 @@ struct prelude_publish {
 	vm_value constructor_key;
 };
 
+/* The features of window.open() the popup check reads by name. */
+enum prelude_feature {
+	PRELUDE_FEATURE_POPUP,
+	PRELUDE_FEATURE_LOCATION,
+	PRELUDE_FEATURE_TOOLBAR,
+	PRELUDE_FEATURE_MENUBAR,
+	PRELUDE_FEATURE_RESIZABLE,
+	PRELUDE_FEATURE_SCROLLBARS,
+	PRELUDE_FEATURE_STATUS,
+	PRELUDE_FEATURE_COUNT
+};
+
+/* What a link's rel and a window.open() features string ask of a new window (prelude_open_tokens). */
+struct prelude_open_features {
+	int noopener;
+	int noreferrer;
+	int popup;
+	/* The size of its page, in CSS pixels; 0 where none is asked for. */
+	unsigned width;
+	unsigned height;
+};
+
 #include "bind/prelude-source.inc"
 #include "bind/prelude-net.inc"
 #include "bind/prelude-intl.inc"
@@ -93,6 +115,11 @@ struct prelude_publish {
 #define PRELUDE_EDITING_AROUND		6
 
 static int prelude_compile(struct bind_window *window, const struct prelude_piece *pieces, size_t count, vm_value *function);
+static long prelude_feature_number(const char *value, size_t length);
+static int prelude_feature_on(const char *value, size_t length);
+static unsigned prelude_feature_size(const char *value, size_t length);
+static int prelude_popup_requested(int named, const int *state);
+static void prelude_open_tokens(const char *rel, const char *features, struct prelude_open_features *asked);
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1060,6 +1087,9 @@ bind_window_request_open(
 	}
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
+	copy->popup = request->popup;
+	copy->width = request->width;
+	copy->height = request->height;
 	copy->referrer_policy = request->referrer_policy;
 	if (copy->url == NULL || copy->name == NULL || copy->source == NULL || copy->base == NULL || copy->opener_origin == NULL ||
 	    (request->method != NULL && (copy->method == NULL || copy->content_type == NULL)) ||
@@ -1222,30 +1252,116 @@ prelude_feature_separator(
 	return prelude_space(letter) || letter == '=' || letter == ',';
 }
 
+/* The whole number a feature's value starts with (HTML's rules for parsing integers; 0 for one that starts with none, at most 1000000). */
+static long
+prelude_feature_number(
+	const char *value,
+	size_t length)
+{
+	size_t index;
+	long number;
+	int negative;
+
+	index = 0;
+	negative = 0;
+	if (length != 0U && (value[0] == '-' || value[0] == '+')) {
+		negative = value[0] == '-';
+		index = 1;
+	}
+	number = 0;
+	for (; index < length && value[index] >= '0' && value[index] <= '9'; index++) {
+		number = number * 10L + (value[index] - '0');
+		if (number > 1000000L)
+			number = 1000000L;
+	}
+	return negative ? -number : number;
+}
+
+/* Tells whether a boolean feature's value is on: an empty one, "yes" and "true", or a number that is not 0. */
+static int
+prelude_feature_on(
+	const char *value,
+	size_t length)
+{
+	long number;
+
+	if (length == 0U || prelude_word_is(value, length, "yes") || prelude_word_is(value, length, "true"))
+		return 1;
+	number = prelude_feature_number(value, length);
+	return number != 0;
+}
+
+/* A size a feature asks for, in CSS pixels: 0 for one that asks for none. */
+static unsigned
+prelude_feature_size(
+	const char *value,
+	size_t length)
+{
+	long number;
+
+	number = prelude_feature_number(value, length);
+	return number > 0 ? (unsigned)number : 0U;
+}
+
 /*
- * Reads a link's rel (space separated link types) and a window.open() features string (tokenized as HTML does:
- * names and values divided by white space, "=" and ","; a name given again takes its last value; a boolean feature
- * is on for an empty value, "yes" and "true", or a number that is not 0) for noopener and noreferrer.  Either may
- * be NULL.
+ * HTML's "check if a popup window is requested" over what a features string names other than noopener and noreferrer
+ * (which are taken out first): none named asks for none; "popup" says; else a window that lacks any of the parts of
+ * a browser's usual window (location or toolbar, menubar, resizable, scrollbars, status) is a popup.  state is -1 for
+ * a feature not named, else 0 or 1.
+ */
+static int
+prelude_popup_requested(
+	int named,
+	const int *state)
+{
+	/* Nothing named asks for no popup. */
+	if (!named)
+		return 0;
+
+	/* "popup" says it outright. */
+	if (state[PRELUDE_FEATURE_POPUP] >= 0)
+		return state[PRELUDE_FEATURE_POPUP];
+
+	/* Each part of the usual window, absent unless named, but resizing, which a window has unless it says not. */
+	if (state[PRELUDE_FEATURE_LOCATION] != 1 && state[PRELUDE_FEATURE_TOOLBAR] != 1)
+		return 1;
+	if (state[PRELUDE_FEATURE_MENUBAR] != 1)
+		return 1;
+	if (state[PRELUDE_FEATURE_RESIZABLE] == 0)
+		return 1;
+	if (state[PRELUDE_FEATURE_SCROLLBARS] != 1)
+		return 1;
+	if (state[PRELUDE_FEATURE_STATUS] != 1)
+		return 1;
+	return 0;
+}
+
+/*
+ * Reads a link's rel (space separated link types) and a window.open() features string (tokenized as HTML does: a name
+ * is divided from its value by white space and "=", entries by "," and white space; names are of either case, "innerwidth"
+ * and "innerheight" being "width" and "height"; a name given again takes its last value) for noopener and noreferrer,
+ * and for what the features ask of the window.  Either may be NULL.
  */
 static void
 prelude_open_tokens(
 	const char *rel,
 	const char *features,
-	int *noopener,
-	int *noreferrer)
+	struct prelude_open_features *asked)
 {
+	static const char *const names[PRELUDE_FEATURE_COUNT] = { "popup", "location", "toolbar", "menubar", "resizable", "scrollbars", "status" };
+	int state[PRELUDE_FEATURE_COUNT];
 	const char *position;
 	const char *name;
 	const char *value;
-	const char *digit;
 	size_t length;
 	size_t value_length;
-	long number;
-	int on;
+	size_t index;
+	int named;
 
-	*noopener = 0;
-	*noreferrer = 0;
+	memset(asked, 0, sizeof(*asked));
+	for (index = 0; index < PRELUDE_FEATURE_COUNT; index++)
+		state[index] = -1;
+	named = 0;
 
 	/* The link types. */
 	position = rel;
@@ -1257,9 +1373,9 @@ prelude_open_tokens(
 			position++;
 		length = (size_t)(position - name);
 		if (prelude_word_is(name, length, "noopener"))
-			*noopener = 1;
+			asked->noopener = 1;
 		else if (prelude_word_is(name, length, "noreferrer"))
-			*noreferrer = 1;
+			asked->noreferrer = 1;
 	}
 
 	/* The features: each name with its value. */
@@ -1271,13 +1387,19 @@ prelude_open_tokens(
 		while (*position != '\0' && !prelude_feature_separator(*position))
 			position++;
 		length = (size_t)(position - name);
+
+		/* Up to the "=", stopping at a "," or at the next name. */
+		while (*position != '\0' && *position != '=') {
+			if (*position == ',' || !prelude_feature_separator(*position))
+				break;
+			position++;
+		}
+
+		/* The value, after the separators up to a ",". */
 		value = position;
 		value_length = 0;
-		while (prelude_space(*position))
-			position++;
-		if (*position == '=') {
-			position++;
-			while (*position != '\0' && prelude_feature_separator(*position))
+		if (*position != '\0' && prelude_feature_separator(*position)) {
+			while (*position != '\0' && *position != ',' && prelude_feature_separator(*position))
 				position++;
 			value = position;
 			while (*position != '\0' && !prelude_feature_separator(*position))
@@ -1287,24 +1409,27 @@ prelude_open_tokens(
 		if (length == 0U)
 			continue;
 
-		/* A boolean feature: an empty value, "yes" and "true" are on; else a number that is not 0 is. */
-		on = value_length == 0U || prelude_word_is(value, value_length, "yes") || prelude_word_is(value, value_length, "true");
-		if (!on) {
-			number = 0;
-			digit = value;
-			if (value_length != 0U && (*digit == '-' || *digit == '+'))
-				digit++;
-			for (; (size_t)(digit - value) < value_length && *digit >= '0' && *digit <= '9'; digit++) {
-				if (number < 1000000L)
-					number = number * 10L + (*digit - '0');
-			}
-			on = number != 0;
+		/* noopener and noreferrer are taken out; everything else counts for the popup check. */
+		if (prelude_word_is(name, length, "noopener")) {
+			asked->noopener = prelude_feature_on(value, value_length);
+			continue;
 		}
-		if (prelude_word_is(name, length, "noopener"))
-			*noopener = on;
-		else if (prelude_word_is(name, length, "noreferrer"))
-			*noreferrer = on;
+		if (prelude_word_is(name, length, "noreferrer")) {
+			asked->noreferrer = prelude_feature_on(value, value_length);
+			continue;
+		}
+		named = 1;
+		if (prelude_word_is(name, length, "width") || prelude_word_is(name, length, "innerwidth"))
+			asked->width = prelude_feature_size(value, value_length);
+		if (prelude_word_is(name, length, "height") || prelude_word_is(name, length, "innerheight"))
+			asked->height = prelude_feature_size(value, value_length);
+		for (index = 0; index < PRELUDE_FEATURE_COUNT; index++) {
+			if (prelude_word_is(name, length, names[index]))
+				state[index] = prelude_feature_on(value, value_length);
+		}
 	}
+
+	asked->popup = prelude_popup_requested(named, state);
 }
 
 /*
@@ -1343,6 +1468,7 @@ prelude_open_window(
 	int features_present;
 	int body_present;
 	int type_present;
+	struct prelude_open_features asked;
 	int noopener;
 	int noreferrer;
 	int blank;
@@ -1404,8 +1530,9 @@ prelude_open_window(
 
 	/* The name: none, or _blank (whatever its case), is a new window of no name; it is kept as it is. */
 	blank = !name_present || name.length == 0U || prelude_word_is(wb_buffer_string(&name), name.length, "_blank");
-	prelude_open_tokens(rel_present ? wb_buffer_string(&rel) : NULL, features_present ? wb_buffer_string(&features) : NULL, &noopener, &noreferrer);
-	noopener = noopener || noreferrer || blank;
+	prelude_open_tokens(rel_present ? wb_buffer_string(&rel) : NULL, features_present ? wb_buffer_string(&features) : NULL, &asked);
+	noreferrer = asked.noreferrer;
+	noopener = asked.noopener || noreferrer || blank;
 
 	/* A script's new window is handed back to it with an opener, which there is no way to give: only one with no opener opens. */
 	if (script && !noopener)
@@ -1437,6 +1564,13 @@ prelude_open_window(
 	request.url = (char *)wb_buffer_string(&location);
 	request.name = (char *)(blank ? "" : wb_buffer_string(&name));
 	request.noopener = noopener;
+
+	/* What the features ask of the window: a link or a form, which has none, asks for no popup. */
+	if (script) {
+		request.popup = asked.popup;
+		request.width = asked.width;
+		request.height = asked.height;
+	}
 	if (body_present) {
 		request.method = (char *)"POST";
 		request.content_type = (char *)wb_buffer_string(&content_type);
