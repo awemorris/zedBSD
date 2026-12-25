@@ -623,6 +623,8 @@ enum css_property {
 	CSS_PROP_SCROLL_SNAP_TYPE,
 	CSS_PROP_SCROLL_SNAP_ALIGN,
 	CSS_PROP_SCROLL_SNAP_STOP,
+	/* overlay: UA-controlled top-layer participation (none or auto). */
+	CSS_PROP_OVERLAY,
 	CSS_PROP_COUNT
 };
 

@@ -627,6 +627,7 @@ static const struct values_name values_names[] = {
 	{ "contain-intrinsic-inline-size", CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE },
 	{ "contain-intrinsic-block-size", CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE },
 	{ "overflow-clip-margin", CSS_PROP_OVERFLOW_CLIP_MARGIN },
+	{ "overlay", CSS_PROP_OVERLAY },
 	{ "x", CSS_PROP_SVG_X },
 	{ "y", CSS_PROP_SVG_Y },
 	{ "cx", CSS_PROP_SVG_CX },
@@ -1056,7 +1057,14 @@ static const struct values_keyword values_content_visibility[] = {
 static const struct values_keyword values_visibility[] = {
 	{ "visible", 0 },
 	{ "hidden", 1 },
-	{ "collapse", 1 },
+	{ "collapse", 2 },
+	{ NULL, 0 }
+};
+
+/* The keywords of overlay. */
+static const struct values_keyword values_overlay[] = {
+	{ "none", 0 },
+	{ "auto", 1 },
 	{ NULL, 0 }
 };
 
@@ -8395,13 +8403,13 @@ values_single(
 		return 0;
 	}
 
-	/* Its style is a border's except hidden, and auto a solid one. */
+	/* Its style is a border's except hidden, and auto carries its own keyword code (10). */
 	if (property == CSS_PROP_OUTLINE_STYLE) {
 		is_auto = css_ident_equal(&tokens[0], "auto");
 		if (count == 1 &&
 		    is_auto) {
 			value->kind = CSS_VALUE_KEYWORD;
-			value->keyword = CSS_BORDER_SOLID;
+			value->keyword = 10;
 			return 0;
 		}
 
@@ -8734,12 +8742,6 @@ values_single(
 			return EINVAL;
 		value->kind = CSS_VALUE_NUMBER;
 		value->number = fixed.type == VALUES_FIXED_PERCENT ? fixed.value / 100.0f : fixed.value;
-
-		/* The number, held in range as the one-token form is. */
-		if (value->number < 0)
-			value->number = 0;
-		if (value->number > 1)
-			value->number = 1;
 		return 0;
 	}
 
@@ -8787,6 +8789,9 @@ values_single(
 		break;
 	case CSS_PROP_VISIBILITY:
 		table = values_visibility;
+		break;
+	case CSS_PROP_OVERLAY:
+		table = values_overlay;
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:
@@ -9029,7 +9034,7 @@ values_single(
 		return error;
 	}
 
-	/* opacity (and the SVG fill, stroke, stop and flood opacities): a number or a percentage, held between 0 and 1. */
+	/* opacity (and the SVG fill, stroke, stop and flood opacities): a number or a percentage, clamped at computed time. */
 	if (property == CSS_PROP_OPACITY || property == CSS_PROP_FILL_OPACITY || property == CSS_PROP_STROKE_OPACITY ||
 	    property == CSS_PROP_STOP_OPACITY || property == CSS_PROP_FLOOD_OPACITY) {
 		value->kind = CSS_VALUE_NUMBER;
@@ -9040,12 +9045,6 @@ values_single(
 		} else {
 			return EINVAL;
 		}
-
-		/* The number, held in range. */
-		if (value->number < 0)
-			value->number = 0;
-		if (value->number > 1)
-			value->number = 1;
 		return 0;
 	}
 

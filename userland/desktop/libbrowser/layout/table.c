@@ -146,7 +146,8 @@ static layout_unit table_frame_down(const struct layout_box *box);
 int
 layout_table(
 	struct layout_tree *tree,
-	struct layout_box *box)
+	struct layout_box *box,
+	layout_unit containing_width)
 {
 	struct table_state state;
 	struct layout_box *child;
@@ -163,6 +164,7 @@ layout_table(
 	layout_unit rows_start;
 	layout_unit caption_least;
 	layout_unit frame;
+	layout_unit min_limit;
 	layout_unit least;
 	layout_unit total;
 	layout_unit sizing;
@@ -273,13 +275,30 @@ layout_table(
 		else
 			caption_least = 0;
 
-		/* An auto table is as wide as it wants (at most the room), and never narrower than its columns' least or its captions'. */
+		/* Resolves the table's min-width as a content width floor; percentages resolve to zero under an indefinite containing width. */
+		min_limit = 0;
+		if (box->style->min_width.unit == CSS_UNIT_PX) {
+			min_limit = layout_from_px(box->style->min_width.value);
+		} else if (css_length_relative(&box->style->min_width)) {
+			if (containing_width >= LAYOUT_MEASURE_ROOM)
+				min_limit = layout_length_percent(0, &box->style->min_width);
+			else
+				min_limit = layout_length_percent(containing_width, &box->style->min_width);
+		}
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && min_limit > 0)
+			min_limit -= frame;
+		if (min_limit < 0)
+			min_limit = 0;
+
+		/* An auto table is as wide as it wants (at most the room), and never narrower than its min-width, columns' least or captions'. */
 		box->grid_content = table_wanted(&state, spacing, sum_most);
 		if (box->grid_content < caption_least)
 			box->grid_content = caption_least;
 		used = box->width;
 		if (box->style->width.unit == CSS_UNIT_AUTO && used > box->grid_content)
 			used = box->grid_content;
+		if (used < min_limit)
+			used = min_limit;
 		if (used < sum_least)
 			used = sum_least;
 		if (box->style->width.unit == CSS_UNIT_AUTO && used < caption_least && caption_least <= box->width)
@@ -819,21 +838,26 @@ table_cell_widths(
 {
 	struct css_style *style;
 	struct css_length width;
+	struct css_length max_width;
 	layout_unit frame;
 	layout_unit content;
+	layout_unit limit;
 	int error;
 
-	/* The widest: its content without a limit (measured with an auto width, in the cell's own copy of the style). */
+	/* The widest: its content without width limits (measured with auto width and no max-width, in the cell's own copy of the style). */
 	style = layout_style_w(tree, cell);
 	if (style == NULL)
 		return ENOMEM;
 	*fixed = 0;
 	*percent = 0.0f;
 	width = style->width;
+	max_width = style->max_width;
 	style->width.unit = CSS_UNIT_AUTO;
+	style->max_width.unit = CSS_UNIT_NONE;
 	error = layout_max_content(tree, cell, &content);
 	if (error != 0) {
 		style->width = width;
+		style->max_width = max_width;
 		return error;
 	}
 
@@ -845,28 +869,48 @@ table_cell_widths(
 	/* The narrowest: its content laid out as narrow as it goes (kept in the cell, as nested tables measure it again while their ancestors are measured). */
 	error = layout_narrowest(tree, cell, &content);
 	style->width = width;
+	style->max_width = max_width;
 	if (error != 0)
 		return error;
 	*least = content + frame;
 
-	/* A minimum width in pixels raises the narrowest width (and the widest via the clamp below). */
+	/* A width of its own in pixels sets the column's preferred width without raising its minimum. */
+	if (width.unit == CSS_UNIT_PX) {
+		content = layout_from_px(width.value);
+		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
+			content += frame;
+		if (content < *least)
+			content = *least;
+		*most = content;
+		*fixed = 1;
+	}
+
+	/* A definite pixel max-width bounds both the narrowest and preferred widths, never below the cell's frame. */
+	if (max_width.unit == CSS_UNIT_PX) {
+		limit = layout_from_px(max_width.value);
+		if (limit < 0)
+			limit = 0;
+		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER) {
+			/* A limit near the largest length stays there instead of overflowing. */
+			if (limit > INT32_MAX - frame)
+				limit = INT32_MAX - frame;
+			limit += frame;
+		} else if (limit < frame) {
+			limit = frame;
+		}
+		if (*least > limit)
+			*least = limit;
+		if (*most > limit)
+			*most = limit;
+	}
+
+	/* A minimum width in pixels raises the narrowest width (beating max-width, and raising the widest via the clamp below). */
 	if (style->min_width.unit == CSS_UNIT_PX) {
 		content = layout_from_px(style->min_width.value);
 		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
 			content += frame;
 		if (content > *least)
 			*least = content;
-	}
-
-	/* A width of its own in pixels is both (at least the narrowest). */
-	if (width.unit == CSS_UNIT_PX) {
-		content = layout_from_px(width.value);
-		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
-			content += frame;
-		if (content > *least)
-			*least = content;
-		*most = *least;
-		*fixed = 1;
 	}
 
 	/* A percentage is a share of the table (at most all of it). */
@@ -1321,14 +1365,17 @@ table_wanted(
 }
 
 /*
- * Shares a room among the columns: a percentage column its share (at
- * least its narrowest) first; the rest among the others, all of them at
- * their widest and what is left to the columns without a width of their
- * own (to all when every column has one) in proportion to their widest
- * (equally when they want nothing) when it is enough; between their
- * narrowest and widest in proportion to the difference when it is not;
- * their narrowest when even that does not fit.  What no other column
- * takes goes to the percentage columns.
+ * Shares a room among the columns: a percentage column takes between its
+ * narrowest and its share of the room (total percentages capped at 100%
+ * left to right), shrunk proportionally to its growth above its narrowest
+ * so that all other columns' narrowest widths still fit; the rest goes to
+ * the other columns, all of them at their widest and what is left to the
+ * columns without a width of their own (to all when every column has one)
+ * in proportion to their widest (equally when they want nothing) when it
+ * is enough; between their narrowest and widest when it is not, the
+ * columns with a width of their own first and then the rest, in proportion
+ * to the difference; their narrowest when even that does not fit.  What no
+ * other column takes goes to the percentage columns.
  */
 static void
 table_columns(
@@ -1339,29 +1386,84 @@ table_columns(
 	layout_unit sum_most;
 	layout_unit sum_free;
 	layout_unit sum_shares;
+	layout_unit sum_pct_least;
+	layout_unit sum_delta;
+	layout_unit avail;
+	layout_unit delta;
+	layout_unit given;
+	layout_unit share;
+	layout_unit sum_from;
+	layout_unit sum_to;
 	layout_unit extra;
+	float remaining_percent;
+	float effective_percent;
+	int last_growing;
+	int fixed_grow;
 	int free_count;
 	int others;
 	int any_free;
 	int column;
 
-	/* The percentage columns first. */
-	sum_shares = 0;
+	/* Sums the other columns' narrowest widths and computes each percentage column's uncapped target. */
+	sum_least = 0;
+	sum_pct_least = 0;
+	sum_delta = 0;
+	remaining_percent = 1.0f;
+	last_growing = -1;
 	others = 0;
 	for (column = 0; column < state->columns; column++) {
 		if (state->percent[column] <= 0.0f) {
+			sum_least += state->least[column];
 			others++;
 			continue;
 		}
 
-		/* Its share, at least its narrowest. */
-		state->widths[column] = (layout_unit)((float)room * state->percent[column]);
+		/* Caps cumulative percentages at 100% from left to right. */
+		effective_percent = state->percent[column];
+		if (effective_percent > remaining_percent)
+			effective_percent = remaining_percent;
+		remaining_percent -= effective_percent;
+
+		/* Its target share, at least its narrowest. */
+		state->widths[column] = (layout_unit)((float)room * effective_percent);
 		if (state->widths[column] < state->least[column])
 			state->widths[column] = state->least[column];
-		sum_shares += state->widths[column];
+		sum_pct_least += state->least[column];
+		delta = state->widths[column] - state->least[column];
+		if (delta > 0) {
+			sum_delta += delta;
+			last_growing = column;
+		}
 	}
 
-	/* What the others share. */
+	/* Limits percentage-column growth above their narrowest widths to what the other columns' minimums leave. */
+	avail = room - sum_least - sum_pct_least;
+	if (avail < 0)
+		avail = 0;
+	if (sum_delta > avail && sum_delta > 0) {
+		given = 0;
+		for (column = 0; column < state->columns; column++) {
+			if (state->percent[column] <= 0.0f)
+				continue;
+			delta = state->widths[column] - state->least[column];
+			if (delta <= 0)
+				continue;
+			if (column == last_growing) {
+				share = avail - given;
+			} else {
+				share = (layout_unit)((float)avail * (float)delta / (float)sum_delta);
+			}
+			state->widths[column] = state->least[column] + share;
+			given += share;
+		}
+	}
+
+	/* Sums the final percentage-column widths and subtracts them from the room left for the other columns. */
+	sum_shares = 0;
+	for (column = 0; column < state->columns; column++) {
+		if (state->percent[column] > 0.0f)
+			sum_shares += state->widths[column];
+	}
 	room -= sum_shares;
 
 	/* Without other columns, the percentage columns take what is left in proportion to their widths. */
@@ -1376,14 +1478,12 @@ table_columns(
 	}
 
 	/* The sums of the other columns, and those that take the rest. */
-	sum_least = 0;
 	sum_most = 0;
 	sum_free = 0;
 	free_count = 0;
 	for (column = 0; column < state->columns; column++) {
 		if (state->percent[column] > 0.0f)
 			continue;
-		sum_least += state->least[column];
 		sum_most += state->most[column];
 		if (!state->fixed[column]) {
 			sum_free += state->most[column];
@@ -1418,18 +1518,37 @@ table_columns(
 		return;
 	}
 
-	/* Room between the least and the most: each column in proportion to its difference. */
+	/* Room between the least and the most: the columns with a width of their own grow to it first, the rest then. */
 	if (room > sum_least && sum_most > sum_least) {
+		sum_from = sum_least;
+		for (column = 0; column < state->columns; column++) {
+			if (state->percent[column] <= 0.0f && state->fixed[column])
+				sum_from += state->most[column] - state->least[column];
+		}
+
+		/* Which of the two groups grows, and the sums it grows between. */
+		fixed_grow = room < sum_from;
+		if (fixed_grow) {
+			sum_to = sum_from;
+			sum_from = sum_least;
+		} else {
+			sum_to = sum_most;
+		}
+
+		/* The growing group in proportion to the differences; the other at its least before its turn and at its most after it. */
 		for (column = 0; column < state->columns; column++) {
 			if (state->percent[column] > 0.0f)
 				continue;
-			state->widths[column] = state->least[column] +
-			    (layout_unit)((float)(room - sum_least) * (float)(state->most[column] - state->least[column]) / (float)(sum_most - sum_least));
+			state->widths[column] = state->fixed[column] && !fixed_grow ? state->most[column] : state->least[column];
+			if ((state->fixed[column] != 0) != fixed_grow || sum_to <= sum_from)
+				continue;
+			state->widths[column] += (layout_unit)((float)(room - sum_from) * (float)(state->most[column] - state->least[column]) / (float)(sum_to - sum_from));
 		}
 
 		/* The room is shared. */
 		return;
 	}
+
 
 	/* Not even that: each at its least. */
 	for (column = 0; column < state->columns; column++) {

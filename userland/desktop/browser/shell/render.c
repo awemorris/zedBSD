@@ -128,32 +128,51 @@ shell_render_init(
 }
 
 /*
- * The view's frame_wake, on the view's thread or the program's: the page
- * committed a new frame, or the program placed a scroll, which the drawing
- * thread draws.  It does not call into the view.
+ * Takes the tab whose view's frames are drawn from now on (NULL for none),
+ * on the window's thread: a frame_wake of any other tab is dropped.
+ */
+void
+shell_render_select(
+	struct shell_render *render,
+	const struct shell_tab *tab)
+{
+	/* Under the lock the views' wakes compare it with. */
+	kl_mutex_lock(&render->lock);
+
+	render->tab = tab;
+
+	kl_mutex_unlock(&render->lock);
+}
+
+/*
+ * A tab's view woke the drawing thread, on the view's thread or the
+ * program's: the page committed a new frame, or the program placed a scroll.
+ * The frame of the tab shown is drawn; another tab's is not.  It does not
+ * call into the view.
  */
 void
 shell_render_frame_wake(
-	void *context)
+	struct shell_render *render,
+	const struct shell_tab *tab)
 {
-	struct shell_render *render;
 	uint64_t now;
 
 	/* When the frame was committed, by the clock the present's wait is measured with. */
 	now = kl_clock_us();
 
 	/* The drawing thread's state. */
-	render = context;
 	kl_mutex_lock(&render->lock);
 
-	/* A frame to draw (there is one from now on). */
-	render->committed = 1;
-	render->has_commit = 1;
-	kl_cond_broadcast(&render->changed);
+	/* A frame to draw (there is one from now on), of the tab shown. */
+	if (render->tab == tab) {
+		render->committed = 1;
+		render->has_commit = 1;
+		kl_cond_broadcast(&render->changed);
 
-	/* The oldest frame that has not been presented is the one whose wait counts. */
-	if (render->wake_us == 0U)
-		render->wake_us = now;
+		/* The oldest frame that has not been presented is the one whose wait counts. */
+		if (render->wake_us == 0U)
+			render->wake_us = now;
+	}
 
 	kl_mutex_unlock(&render->lock);
 }

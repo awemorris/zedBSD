@@ -28,29 +28,115 @@
  */
 
 /*
- * The window is a libkeiland window that the Vulkan renderer draws into.
+ * The window is a libkeiland window that the Vulkan renderer draws into, and
+ * its input goes to the program's callbacks.
  *
- * Only the window and the frame loop are made so far: the window is opened,
- * each frame runs the program's update and render callbacks, and closing
- * the window ends the loop.  The keys, the pointer, touch, full screen,
- * video, the frame pacing and the save directory are not done yet, and the
- * functions for them say so by what they return.
+ * Coordinates: the program draws at its own screen size; the window shows it
+ * with its aspect ratio kept, and the pointer's places are turned back into
+ * the screen's.
+ *
+ * Pacing: while frames are shown and the window is visible, the present of
+ * the swapchain paces the loop, so it only takes the events that wait.  A
+ * frame that was not presented, a window whose frames the compositor takes
+ * slowly, or a screen faster than 60 Hz is paced by the clock at 1/60 s.
+ *
+ * Video is not played yet, and the files are read and written from the
+ * current directory.
  */
 
 #include <strato/strato.h>
 
 #include "vkrender.h"
+#include "klsound.h"
 #include "stdfile.h"
 
 #include <keiland/keiland.h>
 
+#include <errno.h>
+#include <locale.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-/* The longest wait for the window's events between two frames, in milliseconds. */
-#define KLMAIN_FRAME_MS		16
+/* A frame's time at 60 frames a second, in microseconds. */
+#define KLMAIN_FRAME_US		16667U
+
+/* A present or an acquire this long means the frames are not shown (100 ms). */
+#define KLMAIN_HIDDEN_US	100000U
+
+/* A present this quick means the frames are shown again (50 ms). */
+#define KLMAIN_VISIBLE_US	50000U
+
+/* A screen faster than this (66 Hz, in millihertz) is paced down to 60. */
+#define KLMAIN_FAST_MHZ		66000
+
+/* The scrolled distance of one notch of the wheel, in pixels at 100 %. */
+#define KLMAIN_WHEEL_STEP	60.0
+
+/*
+ * The touch's distances in pixels at 100 %: a move down shorter than
+ * SWIPE_STEP scrolls while the continuous swipe is on; a lift SWIPE_END
+ * below or above where the finger went down is a swipe; one within
+ * CLICK_SLOP of it is a tap.
+ */
+#define KLMAIN_SWIPE_STEP	30
+#define KLMAIN_SWIPE_END	50
+#define KLMAIN_CLICK_SLOP	10
+
+/* What the next frame's wait is reckoned from. */
+struct klmain_pace {
+	uint64_t due_us;	/* when the last frame was due to start */
+	bool hidden;		/* the compositor takes the frames slowly */
+};
+
+/* The scrolling of a touch pad not yet turned into notches. */
+struct klmain_wheel {
+	double rest;		/* pixels at 100 % */
+	int direction;		/* the sign of the last scroll, 0 before the first */
+};
+
+/* The fingers on the window, and the path of the first of them. */
+struct klmain_touch {
+	int fingers;		/* down now */
+	int most;		/* the most down at once */
+	int32_t first;		/* the finger followed */
+	bool first_down;
+	int start_x;
+	int start_y;
+	int last_x;
+	int last_y;
+};
+
+/* What a touch's event means to the program. */
+enum klmain_gesture_kind {
+	KLMAIN_GESTURE_NONE,
+	KLMAIN_GESTURE_PRESS,		/* the first finger went down */
+	KLMAIN_GESTURE_MOVE,
+	KLMAIN_GESTURE_WHEEL,		/* a short move down while the continuous swipe is on */
+	KLMAIN_GESTURE_SWIPE_DOWN,
+	KLMAIN_GESTURE_SWIPE_UP,
+	KLMAIN_GESTURE_CLICK_LEFT,	/* a tap of one finger */
+	KLMAIN_GESTURE_CLICK_RIGHT,	/* a tap of two fingers */
+	KLMAIN_GESTURE_CANCEL
+};
+
+/* A gesture: its kind, its place in the window's pixels and its wheel's distance. */
+struct klmain_gesture {
+	enum klmain_gesture_kind kind;
+	int x;
+	int y;
+	int wheel;
+};
+
+/* A language's code and the start of the locale names that stand for it. */
+struct klmain_language {
+	const char *locale;
+	const char *code;
+};
 
 /* The program's arguments, read by the program above. */
 int hal_argc;
@@ -74,10 +160,71 @@ static char *window_title;
 static int screen_width;
 static int screen_height;
 
+/* Where the screen is drawn in the window, and the screen's pixels for one of the window's. */
+static int viewport_x;
+static int viewport_y;
+static float mouse_scale = 1.0f;
+
+/* The pointer's last place on the screen, and the keys and buttons held. */
+static int mouse_x;
+static int mouse_y;
+static uint64_t held_keys[2];
+static unsigned held_buttons;
+
+/* The scrolling under way and this frame's notches (up is positive). */
+static struct klmain_wheel wheel;
+static int frame_wheel;
+
+/* The fingers, and whether a short swipe down scrolls. */
+static struct klmain_touch touch;
+static bool continuous_swipe;
+
+/* The user's language. */
+static const char *language = "en";
+
+/* The languages by the start of their locale's name, the longer names first. */
+static const struct klmain_language languages[] = {
+	{ "en_AU", "en-au" },
+	{ "en_GB", "en-gb" },
+	{ "en_NZ", "en-nz" },
+	{ "en_US", "en-us" },
+	{ "en", "en" },
+	{ "fr_CA", "fr-ca" },
+	{ "fr", "fr" },
+	{ "es_ES", "es" },
+	{ "es", "es-la" },
+	{ "zh_TW", "zh-tw" },
+	{ "zh_HK", "zh-tw" },
+	{ "zh", "zh-cn" },
+	{ "ja", "ja" },
+	{ "de", "de" },
+	{ "it", "it" },
+	{ "el", "el" },
+	{ "ru", "ru" },
+	{ "ko", "ko" }
+};
+
+static void prepare_arguments(int argc, char **argv);
+static void init_locale(void);
+static const char *language_of(const char *locale);
 static int open_window(const char *program);
 static int open_renderer(void);
+static void update_viewport(void);
 static void run_game_loop(void);
+static uint32_t pace_wait(struct klmain_pace *pace, const struct vkrender_frame *last, int32_t refresh, uint64_t now_us);
+static int wait_until(uint64_t due_us, bool *open);
 static bool take_events(void);
+static void give_wheel(void);
+static void take_key(const struct kl_window_event *event);
+static void take_button(const struct kl_window_event *event);
+static void take_touch(const struct kl_window_event *event);
+static void apply_gesture(const struct klmain_gesture *gesture);
+static void release_held(void);
+static void to_screen(double x, double y, int *screen_x, int *screen_y);
+static int wheel_steps(struct klmain_wheel *state, double dy, unsigned source, unsigned scale);
+static void wheel_reset(struct klmain_wheel *state);
+static void touch_step(struct klmain_touch *state, const struct kl_window_event *event, unsigned scale, bool continuous, struct klmain_gesture *gesture);
+static int get_keycode(uint32_t code);
 static int create_surface(void *context, VkInstance instance, VkSurfaceKHR *surface);
 static void log_line(const char *format, va_list arguments);
 
@@ -91,6 +238,7 @@ hal_main(
 	char *argv[])
 {
 	const char *program;
+	bool sound;
 	int error;
 
 	hal_argc = argc;
@@ -100,6 +248,11 @@ hal_main(
 	program = "strato";
 	if (argc > 0)
 		program = argv[0];
+
+	/* A game named on the command line is run from its directory. */
+	prepare_arguments(argc, argv);
+
+	init_locale();
 
 	/* The files the program reads. */
 	if (!init_file())
@@ -111,9 +264,15 @@ hal_main(
 		return 1;
 	}
 
+	/* The program runs without sound if there is none. */
+	sound = init_sound();
+	if (!sound)
+		hal_log_warn("Can't initialize sound.");
+
 	/* The window and the renderer that draws into it. */
 	error = open_window(program);
 	if (error != 0) {
+		cleanup_sound();
 		cleanup_file();
 		return 1;
 	}
@@ -122,6 +281,7 @@ hal_main(
 	if (error != 0) {
 		kl_window_close(window);
 		window = NULL;
+		cleanup_sound();
 		cleanup_file();
 		return 1;
 	}
@@ -135,10 +295,11 @@ hal_main(
 		error = 1;
 	}
 
-	/* Releases what was made, the renderer before its window. */
+	/* Releases what was made, in the reverse order. */
 	vulkan_cleanup();
 	kl_window_close(window);
 	window = NULL;
+	cleanup_sound();
 	cleanup_file();
 
 	/* Reports a program that did not start. */
@@ -562,13 +723,13 @@ hal_is_video_playing(void)
 }
 
 /*
- * Returns whether the full screen can be taken (not yet).
+ * Returns whether the full screen can be taken.
  */
 bool
 hal_is_full_screen_supported(void)
 {
-	/* Not yet. */
-	return false;
+	/* The compositor gives it. */
+	return true;
 }
 
 /*
@@ -577,16 +738,25 @@ hal_is_full_screen_supported(void)
 bool
 hal_is_full_screen_mode(void)
 {
-	/* The window is never made to fill it yet. */
-	return false;
+	int fullscreen;
+
+	if (window == NULL)
+		return false;
+
+	fullscreen = kl_window_fullscreen(window);
+
+	/* What the compositor last configured. */
+	return fullscreen != 0;
 }
 
 /*
- * Fills the screen with the window (not yet).
+ * Fills the screen with the window.
  */
 void
 hal_enter_full_screen_mode(void)
 {
+	if (window != NULL)
+		kl_window_set_fullscreen(window, 1);
 }
 
 /*
@@ -595,26 +765,132 @@ hal_enter_full_screen_mode(void)
 void
 hal_leave_full_screen_mode(void)
 {
+	if (window != NULL)
+		kl_window_set_fullscreen(window, 0);
 }
 
 /*
- * Returns the language of the user (the locale is not read yet).
+ * Returns the language of the user.
  */
 const char *
 hal_get_system_language(void)
 {
-	/* English until the locale is read. */
-	return "en";
+	/* The language of the locale read at start. */
+	return language;
 }
 
 /*
- * Turns the continuous swipe of touch on or off (touch is not read yet).
+ * Turns the scrolling by a short swipe down on or off.
  */
 void
 hal_set_continuous_swipe_enabled(
 	bool is_enabled)
 {
-	UNUSED_PARAMETER(is_enabled);
+	continuous_swipe = is_enabled;
+}
+
+/* Moves into the directory of a game named first among the arguments, and renames it to there. */
+static void
+prepare_arguments(
+	int argc,
+	char **argv)
+{
+	static char here[] = ".";
+	struct stat status;
+	char *path;
+	char *slash;
+	char *parent;
+	int index;
+	int result;
+
+	/* The first argument that is not an option. */
+	for (index = 1; index < argc; index++) {
+		if (argv[index][0] != '-')
+			break;
+	}
+
+	if (index >= argc)
+		return;
+
+	path = argv[index];
+	result = stat(path, &status);
+	if (result != 0)
+		return;
+
+	/* A directory is entered; the program then finds its default script there. */
+	if (S_ISDIR(status.st_mode)) {
+		result = chdir(path);
+		if (result != 0) {
+			hal_log_error("Can't enter %s.", path);
+			return;
+		}
+		argv[index] = here;
+		return;
+	}
+
+	/* A file's directory is entered and the file is named by its last name. */
+	slash = strrchr(path, '/');
+	if (slash == NULL)
+		return;
+
+	if (slash == path)
+		parent = strdup("/");
+	else
+		parent = strndup(path, (size_t)(slash - path));
+	if (parent == NULL) {
+		hal_log_out_of_memory();
+		return;
+	}
+
+	result = chdir(parent);
+	if (result != 0)
+		hal_log_error("Can't enter %s.", parent);
+	else
+		argv[index] = slash + 1;
+
+	free(parent);
+}
+
+/* Takes the language from the locale the user set. */
+static void
+init_locale(void)
+{
+	const char *locale;
+
+	/* The locale the library takes from the environment, or the variables themselves. */
+	locale = setlocale(LC_MESSAGES, "");
+	if (locale == NULL || locale[0] == '\0') {
+		locale = getenv("LC_ALL");
+		if (locale == NULL || locale[0] == '\0') {
+			locale = getenv("LC_MESSAGES");
+			if (locale == NULL || locale[0] == '\0')
+				locale = getenv("LANG");
+		}
+	}
+
+	language = language_of(locale);
+}
+
+/* Returns the code of the language a locale's name stands for; English for any other. */
+static const char *
+language_of(
+	const char *locale)
+{
+	size_t index;
+	int difference;
+
+	if (locale == NULL)
+		return "en";
+
+	/* The first entry the name starts with. */
+	for (index = 0; index < sizeof(languages) / sizeof(languages[0]); index++) {
+		difference = strncmp(locale, languages[index].locale, strlen(languages[index].locale));
+		if (difference == 0)
+			return languages[index].code;
+	}
+
+	/* Any other locale. */
+	return "en";
 }
 
 /* Opens the window at the program's size, named after the program. */
@@ -624,6 +900,7 @@ open_window(
 {
 	struct kl_window_options options;
 	const char *name;
+	int error;
 
 	/* The application's name is the program's file name. */
 	name = strrchr(program, '/');
@@ -643,6 +920,20 @@ open_window(
 		hal_log_error("Can't open a window.");
 		return -1;
 	}
+
+	/*
+	 * The game reads each key once, draws every part opaque, and needs only
+	 * the pointer's latest place.  Each of these may be refused without harm.
+	 */
+	(void)kl_window_set_repeat(window, 0);
+	(void)kl_window_set_content_type(window, KL_CONTENT_GAME);
+	(void)kl_window_set_opaque(window, 1);
+	(void)kl_window_set_pacing(window, KL_PACING_MOTION, 0U);
+
+	/* The window is drawn at the screen's own pixels where the compositor tells its scale. */
+	error = kl_window_follow_scale(window);
+	if (error != 0 && error != ENOTSUP)
+		hal_log_warn("Can't follow the screen's scale (%s).", strerror(error));
 
 	/* Succeeded: the window is open. */
 	return 0;
@@ -676,25 +967,82 @@ open_renderer(void)
 		return error;
 	}
 
+	update_viewport();
+
 	/* Succeeded: frames can be drawn. */
 	return 0;
+}
+
+/* Places the screen in the window with its aspect ratio kept. */
+static void
+update_viewport(void)
+{
+	uint32_t width;
+	uint32_t height;
+	float aspect;
+	float use_width;
+	float use_height;
+
+	kl_window_size(window, &width, &height);
+	(void)vulkan_resize((int)width, (int)height);
+
+	/* A window of no size shows nothing. */
+	if (width == 0U || height == 0U || screen_width <= 0 || screen_height <= 0)
+		return;
+
+	/* The screen's aspect ratio, filling the width first and the height if that does not fit. */
+	aspect = (float)screen_height / (float)screen_width;
+	use_width = (float)width;
+	use_height = use_width * aspect;
+	mouse_scale = (float)screen_width / (float)width;
+	if (use_height > (float)height) {
+		use_height = (float)height;
+		use_width = use_height / aspect;
+		mouse_scale = (float)screen_height / (float)height;
+	}
+
+	/* Centred. */
+	viewport_x = (int)((((float)width - use_width) / 2.0f) + 0.5f);
+	viewport_y = (int)((((float)height - use_height) / 2.0f) + 0.5f);
+	vulkan_set_viewport(viewport_x, viewport_y, (int)use_width, (int)use_height);
 }
 
 /* Runs frames until the program or the window ends them. */
 static void
 run_game_loop(void)
 {
+	struct klmain_pace pace;
+	struct vkrender_frame last;
+	int32_t width;
+	int32_t height;
+	int32_t refresh;
+	uint64_t now;
+	uint32_t wait;
+	bool open;
 	int error;
 
-	/* One frame a turn; the frames are not paced yet. */
+	memset(&pace, 0, sizeof(pace));
+	memset(&last, 0, sizeof(last));
+	last.outcome = VKRENDER_SHOWN;
+
+	/* One frame a turn, paced by the present or by the clock. */
 	for (;;) {
-		if (kl_window_dispatch(window, KLMAIN_FRAME_MS) != 0) {
+		refresh = 0;
+		error = kl_window_output_mode(window, &width, &height, &refresh);
+		if (error != 0)
+			refresh = 0;
+
+		now = kl_clock_us();
+		wait = pace_wait(&pace, &last, refresh, now);
+		error = wait_until(now + wait, &open);
+		if (error != 0) {
 			hal_log_error("The display connection ended.");
 			break;
 		}
-
-		if (!take_events())
+		if (!open)
 			break;
+
+		give_wheel();
 
 		/* The program's turn. */
 		if (!callback.on_update())
@@ -712,7 +1060,87 @@ run_game_loop(void)
 			hal_log_error("Can't draw (%s).", strerror(error));
 			break;
 		}
+
+		vulkan_frame_report(&last);
 	}
+}
+
+/*
+ * Returns how long to wait before the next frame starts, from what became of
+ * the last one, the screen's refresh (millihertz, 0 when unknown) and the
+ * time now.  0 lets the present of the next frame pace it.
+ */
+static uint32_t
+pace_wait(
+	struct klmain_pace *pace,
+	const struct vkrender_frame *last,
+	int32_t refresh,
+	uint64_t now_us)
+{
+	uint64_t due;
+	bool clocked;
+
+	/* A slow acquire or present: the window is not shown. */
+	if (last->timed_out || last->acquire_us > KLMAIN_HIDDEN_US || last->present_us > KLMAIN_HIDDEN_US)
+		pace->hidden = true;
+	else if (last->outcome == VKRENDER_SHOWN && last->present_us < KLMAIN_VISIBLE_US)
+		pace->hidden = false;
+
+	/* A frame that was not presented, a hidden window or a fast screen is timed by the clock. */
+	clocked = pace->hidden || last->outcome != VKRENDER_SHOWN || refresh > KLMAIN_FAST_MHZ;
+	if (!clocked) {
+		pace->due_us = now_us;
+		return 0U;
+	}
+
+	/* One frame's time after the last was due, or at once when already past it. */
+	due = pace->due_us + KLMAIN_FRAME_US;
+	if (due < now_us)
+		due = now_us;
+	pace->due_us = due;
+
+	/* What is left of the frame's time. */
+	return (uint32_t)(due - now_us);
+}
+
+/*
+ * Reads the window's events and hands them to the program until the time
+ * due.  libkeiland waits for nothing while an input is queued, so the events
+ * of every read are taken before the next one waits.  open is cleared when
+ * the window is closed, which also ends the wait.  Returns 0, or -1 when the
+ * connection ended.
+ */
+static int
+wait_until(
+	uint64_t due_us,
+	bool *open)
+{
+	uint64_t now;
+	int timeout;
+	int result;
+
+	/* At least one read of what waits, then the rest of the time. */
+	for (;;) {
+		now = kl_clock_us();
+		timeout = 0;
+		if (now < due_us)
+			timeout = (int)((due_us - now + 999U) / 1000U);
+
+		result = kl_window_dispatch(window, timeout);
+		if (result != 0)
+			return -1;
+
+		*open = take_events();
+		if (!*open)
+			break;
+
+		now = kl_clock_us();
+		if (now >= due_us)
+			break;
+	}
+
+	/* Succeeded: the time is reached, or the window is closed. */
+	return 0;
 }
 
 /* Takes the window's events; returns false when the window is closed. */
@@ -720,26 +1148,497 @@ static bool
 take_events(void)
 {
 	struct kl_window_event event;
-	uint32_t width;
-	uint32_t height;
+	unsigned scale;
 	bool open;
+	int taken;
+	int x;
+	int y;
 
-	/* Every event queued since the frame before. */
+	/* Every event queued, in the order it came. */
 	open = true;
-	while (kl_window_take(window, &event) != 0) {
-		if (event.kind == KL_WINDOW_CLOSE)
-			open = false;
+	for (;;) {
+		taken = kl_window_take(window, &event);
+		if (taken == 0)
+			break;
 
-		/* A new size is drawn at, filled by the screen. */
-		if (event.kind == KL_WINDOW_RESIZE) {
-			kl_window_size(window, &width, &height);
-			(void)vulkan_resize((int)width, (int)height);
-			vulkan_set_viewport(0, 0, (int)width, (int)height);
+		/* Each kind goes to what it means to the program. */
+		switch (event.kind) {
+		case KL_WINDOW_CLOSE:
+			open = false;
+			break;
+		case KL_WINDOW_RESIZE:
+		case KL_WINDOW_SCALE:
+			update_viewport();
+			break;
+		case KL_WINDOW_KEY:
+			take_key(&event);
+			break;
+		case KL_WINDOW_FOCUS:
+			/* The releases of what is held never come to a window that lost the focus. */
+			if (!event.pressed)
+				release_held();
+			break;
+		case KL_WINDOW_MOTION:
+			to_screen(event.x, event.y, &x, &y);
+			mouse_x = x;
+			mouse_y = y;
+			if (callback.on_mouse_move != NULL)
+				callback.on_mouse_move(x, y);
+			break;
+		case KL_WINDOW_LEAVE:
+			wheel_reset(&wheel);
+			break;
+		case KL_WINDOW_BUTTON:
+			take_button(&event);
+			break;
+		case KL_WINDOW_AXIS:
+			scale = kl_window_scale(window);
+			frame_wheel += wheel_steps(&wheel, event.dy, event.axis_source, scale);
+			break;
+		case KL_WINDOW_AXIS_STOP:
+			wheel_reset(&wheel);
+			break;
+		case KL_WINDOW_TOUCH_DOWN:
+		case KL_WINDOW_TOUCH_MOTION:
+		case KL_WINDOW_TOUCH_UP:
+		case KL_WINDOW_TOUCH_CANCEL:
+			take_touch(&event);
+			break;
+		default:
+			break;
 		}
 	}
 
 	/* Whether the window stays open. */
 	return open;
+}
+
+/* Tells the program the notches scrolled since the last frame, once, since it keeps only the last value. */
+static void
+give_wheel(void)
+{
+	if (frame_wheel != 0 && callback.on_mouse_wheel != NULL)
+		callback.on_mouse_wheel(frame_wheel, 0);
+	frame_wheel = 0;
+}
+
+/* Gives a key to the program; Alt+Enter turns the full screen on and off. */
+static void
+take_key(
+	const struct kl_window_event *event)
+{
+	bool full;
+	int key;
+
+	/* A key the program does not know is dropped. */
+	key = get_keycode(event->code);
+	if (key < 0 || event->repeated)
+		return;
+
+	if (event->pressed && key == HAL_KEY_RETURN && (event->modifiers & KL_MOD_ALT) != 0U) {
+		full = hal_is_full_screen_mode();
+		if (full)
+			hal_leave_full_screen_mode();
+		else
+			hal_enter_full_screen_mode();
+		return;
+	}
+
+	if (event->pressed) {
+		held_keys[key / 64] |= (uint64_t)1 << (key % 64);
+		if (callback.on_key_press != NULL)
+			callback.on_key_press(key);
+	} else {
+		/* A key never given as pressed, or released when the focus went, is not released. */
+		if ((held_keys[key / 64] & ((uint64_t)1 << (key % 64))) == 0U)
+			return;
+		held_keys[key / 64] &= ~((uint64_t)1 << (key % 64));
+		if (callback.on_key_release != NULL)
+			callback.on_key_release(key);
+	}
+}
+
+/* Gives the left or the right button to the program. */
+static void
+take_button(
+	const struct kl_window_event *event)
+{
+	int button;
+	int x;
+	int y;
+
+	if (event->code == KL_BUTTON_LEFT)
+		button = HAL_MOUSE_LEFT;
+	else if (event->code == KL_BUTTON_RIGHT)
+		button = HAL_MOUSE_RIGHT;
+	else
+		return;
+
+	to_screen(event->x, event->y, &x, &y);
+	mouse_x = x;
+	mouse_y = y;
+	if (event->pressed) {
+		held_buttons |= 1U << button;
+		if (callback.on_mouse_press != NULL)
+			callback.on_mouse_press(button, x, y);
+	} else {
+		/* A button already released when the focus went is not released again. */
+		if ((held_buttons & (1U << button)) == 0U)
+			return;
+		held_buttons &= ~(1U << button);
+		if (callback.on_mouse_release != NULL)
+			callback.on_mouse_release(button, x, y);
+	}
+}
+
+/* Turns a finger's event into what it means to the program. */
+static void
+take_touch(
+	const struct kl_window_event *event)
+{
+	struct klmain_gesture gesture;
+	unsigned scale;
+
+	scale = kl_window_scale(window);
+	touch_step(&touch, event, scale, continuous_swipe, &gesture);
+	apply_gesture(&gesture);
+}
+
+/* Calls the program's callbacks for a gesture. */
+static void
+apply_gesture(
+	const struct klmain_gesture *gesture)
+{
+	int button;
+	int x;
+	int y;
+
+	if (gesture->kind == KLMAIN_GESTURE_NONE)
+		return;
+
+	to_screen((double)gesture->x, (double)gesture->y, &x, &y);
+
+	/* A lift that is not a press or a move takes the press of the first finger back. */
+	switch (gesture->kind) {
+	case KLMAIN_GESTURE_PRESS:
+		if (callback.on_mouse_press != NULL)
+			callback.on_mouse_press(HAL_MOUSE_LEFT, x, y);
+		break;
+	case KLMAIN_GESTURE_MOVE:
+		if (callback.on_mouse_move != NULL)
+			callback.on_mouse_move(x, y);
+		break;
+	case KLMAIN_GESTURE_WHEEL:
+		frame_wheel += gesture->wheel;
+		break;
+	case KLMAIN_GESTURE_SWIPE_DOWN:
+		if (callback.on_touch_cancel != NULL)
+			callback.on_touch_cancel();
+		if (callback.on_swipe_down != NULL)
+			callback.on_swipe_down(0.0f, 0.0f);
+		break;
+	case KLMAIN_GESTURE_SWIPE_UP:
+		if (callback.on_touch_cancel != NULL)
+			callback.on_touch_cancel();
+		if (callback.on_swipe_up != NULL)
+			callback.on_swipe_up(0.0f, 0.0f);
+		break;
+	case KLMAIN_GESTURE_CLICK_LEFT:
+	case KLMAIN_GESTURE_CLICK_RIGHT:
+		button = HAL_MOUSE_LEFT;
+		if (gesture->kind == KLMAIN_GESTURE_CLICK_RIGHT)
+			button = HAL_MOUSE_RIGHT;
+		if (callback.on_touch_cancel != NULL)
+			callback.on_touch_cancel();
+		if (callback.on_mouse_press != NULL)
+			callback.on_mouse_press(button, x, y);
+		if (callback.on_mouse_release != NULL)
+			callback.on_mouse_release(button, x, y);
+		break;
+	case KLMAIN_GESTURE_CANCEL:
+		if (callback.on_touch_cancel != NULL)
+			callback.on_touch_cancel();
+		break;
+	default:
+		break;
+	}
+}
+
+/* Releases every key and button the program believes held, and drops the scrolling. */
+static void
+release_held(void)
+{
+	int key;
+	int button;
+
+	/* Each held key. */
+	for (key = 0; key < HAL_KEY_MAX; key++) {
+		if ((held_keys[key / 64] & ((uint64_t)1 << (key % 64))) == 0U)
+			continue;
+		if (callback.on_key_release != NULL)
+			callback.on_key_release(key);
+	}
+	memset(held_keys, 0, sizeof(held_keys));
+
+	/* Each held button, at the pointer's last place. */
+	for (button = HAL_MOUSE_LEFT; button <= HAL_MOUSE_RIGHT; button++) {
+		if ((held_buttons & (1U << button)) == 0U)
+			continue;
+		if (callback.on_mouse_release != NULL)
+			callback.on_mouse_release(button, mouse_x, mouse_y);
+	}
+	held_buttons = 0U;
+
+	wheel_reset(&wheel);
+}
+
+/* Turns a place in the window's pixels into a place of the screen. */
+static void
+to_screen(
+	double x,
+	double y,
+	int *screen_x,
+	int *screen_y)
+{
+	/* Rounded down, so that a place just left of or above the screen is negative. */
+	*screen_x = (int)floor((x - (double)viewport_x) * (double)mouse_scale);
+	*screen_y = (int)floor((y - (double)viewport_y) * (double)mouse_scale);
+}
+
+/*
+ * Returns the notches one scroll event gives (up is positive, as the program
+ * reads it): dy is the distance in the window's pixels (down is positive),
+ * source a KL_AXIS_SOURCE_*, scale the window's in 96ths.  A wheel's event is
+ * at least one notch; a touch pad's distances add up to notches.
+ */
+static int
+wheel_steps(
+	struct klmain_wheel *state,
+	double dy,
+	unsigned source,
+	unsigned scale)
+{
+	double distance;
+	int direction;
+	int notches;
+
+	/* A horizontal scroll comes as an event of its own with no distance down. */
+	if (dy == 0.0)
+		return 0;
+
+	if (scale == 0U)
+		scale = KL_SCALE_BASE;
+	distance = dy * (double)KL_SCALE_BASE / (double)scale;
+
+	/* A turn back starts a new count. */
+	direction = 1;
+	if (distance < 0.0)
+		direction = -1;
+	if (direction != state->direction)
+		state->rest = 0.0;
+	state->direction = direction;
+
+	if (source == KL_AXIS_SOURCE_WHEEL) {
+		notches = (int)(fabs(distance) / KLMAIN_WHEEL_STEP + 0.5);
+		if (notches < 1)
+			notches = 1;
+		return -direction * notches;
+	}
+
+	state->rest += distance;
+	notches = (int)(state->rest / KLMAIN_WHEEL_STEP);
+	state->rest -= (double)notches * KLMAIN_WHEEL_STEP;
+
+	/* Down is negative to the program. */
+	return -notches;
+}
+
+/* Forgets the part of a notch scrolled so far. */
+static void
+wheel_reset(
+	struct klmain_wheel *state)
+{
+	state->rest = 0.0;
+	state->direction = 0;
+}
+
+/*
+ * Follows the fingers: the first finger's presses and moves are the pointer's;
+ * once every finger is up, the path of the first and the most fingers down
+ * at once tell a swipe, a tap or nothing.
+ */
+static void
+touch_step(
+	struct klmain_touch *state,
+	const struct kl_window_event *event,
+	unsigned scale,
+	bool continuous,
+	struct klmain_gesture *gesture)
+{
+	int x;
+	int y;
+	int down;
+	int step;
+	int end;
+	int slop;
+	bool near;
+
+	memset(gesture, 0, sizeof(*gesture));
+	if (scale == 0U)
+		scale = KL_SCALE_BASE;
+	x = (int)event->x;
+	y = (int)event->y;
+
+	/* The fingers are counted on a press and a lift; the first one is followed. */
+	switch (event->kind) {
+	case KL_WINDOW_TOUCH_DOWN:
+		state->fingers++;
+		if (state->fingers > state->most)
+			state->most = state->fingers;
+		if (state->fingers != 1)
+			return;
+		state->most = 1;
+		state->first = event->id;
+		state->first_down = true;
+		state->start_x = x;
+		state->start_y = y;
+		state->last_x = x;
+		state->last_y = y;
+		gesture->kind = KLMAIN_GESTURE_PRESS;
+		break;
+	case KL_WINDOW_TOUCH_MOTION:
+		if (state->fingers == 0 || !state->first_down || event->id != state->first)
+			return;
+		down = y - state->last_y;
+		state->last_x = x;
+		state->last_y = y;
+		gesture->kind = KLMAIN_GESTURE_MOVE;
+		step = KLMAIN_SWIPE_STEP * (int)scale / (int)KL_SCALE_BASE;
+		if (continuous && down > 0 && down < step) {
+			gesture->kind = KLMAIN_GESTURE_WHEEL;
+			gesture->wheel = down;
+		}
+		break;
+	case KL_WINDOW_TOUCH_UP:
+		/* A lift has no place; the last one of the finger is used. */
+		if (state->fingers == 0)
+			return;
+		state->fingers--;
+		if (event->id == state->first)
+			state->first_down = false;
+		if (state->fingers != 0)
+			return;
+		down = state->last_y - state->start_y;
+		end = KLMAIN_SWIPE_END * (int)scale / (int)KL_SCALE_BASE;
+		slop = KLMAIN_CLICK_SLOP * (int)scale / (int)KL_SCALE_BASE;
+		near = abs(state->last_x - state->start_x) < slop && abs(down) < slop;
+		gesture->kind = KLMAIN_GESTURE_CANCEL;
+		if (down > end)
+			gesture->kind = KLMAIN_GESTURE_SWIPE_DOWN;
+		else if (down < -end)
+			gesture->kind = KLMAIN_GESTURE_SWIPE_UP;
+		else if (near && state->most == 1)
+			gesture->kind = KLMAIN_GESTURE_CLICK_LEFT;
+		else if (near && state->most == 2)
+			gesture->kind = KLMAIN_GESTURE_CLICK_RIGHT;
+		break;
+	case KL_WINDOW_TOUCH_CANCEL:
+		/* The compositor took the fingers back: one cancel for all of them. */
+		if (state->fingers == 0)
+			return;
+		state->fingers = 0;
+		state->first_down = false;
+		gesture->kind = KLMAIN_GESTURE_CANCEL;
+		break;
+	default:
+		return;
+	}
+
+	gesture->x = state->last_x;
+	gesture->y = state->last_y;
+}
+
+/* Returns the program's code of an evdev key code, or -1 for a key it does not know. */
+static int
+get_keycode(
+	uint32_t code)
+{
+	/* The numbers are the evdev codes of linux/input-event-codes.h. */
+	switch (code) {
+	case 1: return HAL_KEY_ESCAPE;
+	case 28: return HAL_KEY_RETURN;
+	case 96: return HAL_KEY_RETURN;
+	case 57: return HAL_KEY_SPACE;
+	case 15: return HAL_KEY_TAB;
+	case 14: return HAL_KEY_BACKSPACE;
+	case 111: return HAL_KEY_DELETE;
+	case 102: return HAL_KEY_HOME;
+	case 107: return HAL_KEY_END;
+	case 104: return HAL_KEY_PAGEUP;
+	case 109: return HAL_KEY_PAGEDOWN;
+	case 42: return HAL_KEY_SHIFT;
+	case 54: return HAL_KEY_SHIFT;
+	case 29: return HAL_KEY_CONTROL;
+	case 97: return HAL_KEY_CONTROL;
+	case 56: return HAL_KEY_ALT;
+	case 100: return HAL_KEY_ALT;
+	case 108: return HAL_KEY_DOWN;
+	case 103: return HAL_KEY_UP;
+	case 105: return HAL_KEY_LEFT;
+	case 106: return HAL_KEY_RIGHT;
+	case 30: return HAL_KEY_A;
+	case 48: return HAL_KEY_B;
+	case 46: return HAL_KEY_C;
+	case 32: return HAL_KEY_D;
+	case 18: return HAL_KEY_E;
+	case 33: return HAL_KEY_F;
+	case 34: return HAL_KEY_G;
+	case 35: return HAL_KEY_H;
+	case 23: return HAL_KEY_I;
+	case 36: return HAL_KEY_J;
+	case 37: return HAL_KEY_K;
+	case 38: return HAL_KEY_L;
+	case 50: return HAL_KEY_M;
+	case 49: return HAL_KEY_N;
+	case 24: return HAL_KEY_O;
+	case 25: return HAL_KEY_P;
+	case 16: return HAL_KEY_Q;
+	case 19: return HAL_KEY_R;
+	case 31: return HAL_KEY_S;
+	case 20: return HAL_KEY_T;
+	case 22: return HAL_KEY_U;
+	case 47: return HAL_KEY_V;
+	case 17: return HAL_KEY_W;
+	case 45: return HAL_KEY_X;
+	case 21: return HAL_KEY_Y;
+	case 44: return HAL_KEY_Z;
+	case 2: return HAL_KEY_1;
+	case 3: return HAL_KEY_2;
+	case 4: return HAL_KEY_3;
+	case 5: return HAL_KEY_4;
+	case 6: return HAL_KEY_5;
+	case 7: return HAL_KEY_6;
+	case 8: return HAL_KEY_7;
+	case 9: return HAL_KEY_8;
+	case 10: return HAL_KEY_9;
+	case 11: return HAL_KEY_0;
+	case 59: return HAL_KEY_F1;
+	case 60: return HAL_KEY_F2;
+	case 61: return HAL_KEY_F3;
+	case 62: return HAL_KEY_F4;
+	case 63: return HAL_KEY_F5;
+	case 64: return HAL_KEY_F6;
+	case 65: return HAL_KEY_F7;
+	case 66: return HAL_KEY_F8;
+	case 67: return HAL_KEY_F9;
+	case 68: return HAL_KEY_F10;
+	case 87: return HAL_KEY_F11;
+	case 88: return HAL_KEY_F12;
+	default: break;
+	}
+
+	/* Not a key of the program's. */
+	return -1;
 }
 
 /* Makes the window's Vulkan surface for the renderer. */

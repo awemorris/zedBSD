@@ -1,0 +1,600 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The cells of a heap whose collector moves them: what a cell begins with,
+ * what a type tells the collector, and what C code calls to make a cell, to
+ * keep it and to write in it.
+ *
+ * The engine does not use this heap yet: its own is that of vm/vm.h, and no
+ * list of the build has the files of this one, which are compiled and tested
+ * by themselves.  The two give the same names to different things, so no file
+ * includes both this header and vm/vm.h.
+ *
+ * A cell is made young, in the nursery.  A collection of the young cells
+ * copies the ones that are reached: among the young until they are old
+ * enough, and then to the tenured, which do not move again.  A large cell
+ * never moves.  A fixed cell (the C state behind an object, a symbol) is made
+ * where it stays, and C code may keep its address.
+ *
+ * A cell that is not young is not looked at by a collection of the young
+ * cells unless it is in the remember set.  Every store of a value in a cell
+ * therefore goes through vm_write or vm_write_range (or vm_native_write),
+ * which put it there.
+ *
+ * An object that needs more room is replaced by a larger one, and stays as a
+ * stale object that says which: a value in a slot may be that of a stale
+ * object, and vm_cell_newest reports the one in use.
+ */
+
+#ifndef KEILAND_BROWSER_VM_CELL_H
+#define KEILAND_BROWSER_VM_CELL_H
+
+#include "vm/value.h"
+#include "base/base.h"
+#include "userland/desktop/portable.h"
+
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* The heap, a walk of its collector over slots, and the C state behind an object. */
+struct vm_heap;
+struct vm_visitor;
+struct vm_native;
+struct vm_weak_table_type;
+
+/*
+ * The bits of a cell's gc word.
+ *
+ * COLOR and SCANNED are read against the heap's color, which says what they
+ * are in a cell that the last marking reached: a marking turns the meaning of
+ * the two around instead of clearing them in every cell.
+ */
+
+/* The cell is reached, when the bit is the heap's. */
+#define VM_GC_COLOR		0x01U
+
+/* The cell is in the remember set. */
+#define VM_GC_REMEMBERED	0x02U
+
+/* The cell was allocated by itself, for its size. */
+#define VM_GC_LARGE		0x04U
+
+/* The cell is never moved, and C code may keep its address. */
+#define VM_GC_FIXED		0x08U
+
+/* The cell is never freed, and refers only to cells that are not either. */
+#define VM_GC_PERMANENT		0x10U
+
+/* What the cell refers to has been marked, when the bit is the heap's. */
+#define VM_GC_SCANNED		0x20U
+
+/* The cell is a body in the list of the owned bodies whose object is young. */
+#define VM_GC_OWNED_LISTED	0x40U
+
+/* The cell is an object that a larger one replaced, which its newer refers to. */
+#define VM_GC_STALE		0x80U
+
+/* How many collections have copied the cell, up to the most the field holds. */
+#define VM_GC_AGE_SHIFT		8U
+#define VM_GC_AGE_MASK		0xFF00U
+
+/* Bits 16 to 31 are the type's own. */
+#define VM_GC_TYPE_SHIFT	16U
+
+/* Of an object: its native field is the body that belongs to it. */
+#define VM_GC_NATIVE		0x10000U
+
+/* The flags of a type: the cell begins with struct vm_object_head. */
+#define VM_CELL_OBJECT		0x1U
+
+/* The cell refers to nothing, and the type has no visit. */
+#define VM_CELL_LEAF		0x2U
+
+/* The cell is a body, and the type begins its struct vm_native_class. */
+#define VM_CELL_NATIVE		0x4U
+
+/* The flags of a class of bodies: the body dies with its object. */
+#define VM_NATIVE_OWNED		0x1U
+
+/* Every copy of the young cells visits the body, reached or not, for no store in it is told of; whether it lives is decided by the marking. */
+#define VM_NATIVE_ALWAYS	0x2U
+
+/* vm_root_add: the visitor has only fixed cells (vm_visit_fixed), which a collection of the young cells need not see. */
+#define VM_ROOT_FIXED_ONLY	0x1U
+
+/*
+ * The header at the start of every cell.
+ *
+ * A cell's own structure begins with it, so a pointer to the structure is a
+ * pointer to its cell.  A cell's address is a multiple of 8, and so is its
+ * size.  A place among the cells with no type is free.  While a collection
+ * copies, the type of a cell that was copied is its new address plus 1, and
+ * where the cell was tenured, size and gc are a link of the collector's: of a
+ * young cell the type is looked at before anything else is read.
+ */
+struct vm_cell {
+	const struct vm_cell_type *type;
+	/* In units of 8 bytes, the header included. */
+	uint32_t size;
+	/* The VM_GC_ bits. */
+	uint32_t gc;
+};
+
+/*
+ * The behavior every cell of one kind shares.  It lives as long as the
+ * program: cells point to it.
+ *
+ * visit hands every slot of a cell to the visitor; of a table with
+ * ephemerons, all but their keys and values.  It works on a cell that is all
+ * zero after the header.  visit_range visits the slots that begin in the
+ * bytes [from, to) of a cell; where it is NULL a large cell is always visited
+ * whole.
+ * visit_stale visits what a stale object still answers for besides its newer
+ * (a function's environment), or is NULL.  weak is NULL for a type without
+ * ephemerons.  None of the visits allocates in the heap, and none writes.
+ */
+struct vm_cell_type {
+	const char *name;
+	void (*visit)(struct vm_visitor *visitor, struct vm_cell *cell);
+	void (*visit_range)(struct vm_visitor *visitor, struct vm_cell *cell, size_t from, size_t to);
+	void (*visit_stale)(struct vm_visitor *visitor, struct vm_cell *cell);
+	const struct vm_weak_table_type *weak;
+	unsigned flags;
+};
+
+/*
+ * What an object begins with, as far as the collector reads it: the first
+ * fields of the engine's own structure of an object.
+ *
+ * link is newer when the object is stale (VM_GC_STALE), and body is native
+ * when the object has a body of its own (VM_GC_NATIVE).
+ */
+struct vm_object_head {
+	struct vm_cell cell;
+	const void *shape;
+	union {
+		vm_value prototype;
+		vm_value newer;
+	} link;
+	union {
+		vm_value internal;
+		struct vm_native *native;
+	} body;
+};
+
+/*
+ * What a cell with ephemerons begins with: next_weak links the tables a
+ * collection has reached, and means nothing at any other time.
+ */
+struct vm_weak_table {
+	struct vm_cell cell;
+	struct vm_cell *next_weak;
+};
+
+/*
+ * Where the ephemerons of a table are: count of them, stride values apart,
+ * each its key and then its value.
+ */
+struct vm_weak_span {
+	vm_value *first;
+	size_t stride;
+	size_t count;
+};
+
+/*
+ * What a type with ephemerons gives the collector besides its visit.
+ *
+ * span reports where the ephemerons are; one with an empty key is none.
+ * weed is called once in a collection that found keys dead, when their
+ * places, died of them, have VM_VALUE_EMPTY for the key and the value.
+ */
+struct vm_weak_table_type {
+	void (*span)(struct vm_cell *table, struct vm_weak_span *span);
+	void (*weed)(struct vm_cell *table, size_t died);
+};
+
+/*
+ * A weak reference of C code (vm_weak_add): value follows its cell as it
+ * moves, and is VM_VALUE_EMPTY once the cell died.  place is the heap's.
+ *
+ * One that was never added is all zero, which vm_weak_remove passes over.
+ * While it is added the heap has its address: it is neither moved nor freed
+ * before vm_weak_remove.
+ */
+struct vm_weak {
+	vm_value value;
+	size_t place;
+};
+
+/*
+ * A kind of body: the C state behind an object, a fixed cell.
+ *
+ * parent is the class whose bodies this one's begin with, or NULL.  finalize
+ * frees what a dead body owns outside the heap; it allocates nothing in the
+ * heap and reads the C fields of other bodies at most.  external reports how
+ * many bytes outside the heap a body keeps.  Either may be NULL, and both
+ * work on a body that is all zero after the header.  The flags of cell have
+ * VM_CELL_NATIVE; flags are the VM_NATIVE_ ones.
+ */
+struct vm_native_class {
+	struct vm_cell_type cell;
+	const struct vm_native_class *parent;
+	void (*finalize)(struct vm_heap *heap, struct vm_native *native);
+	size_t (*external)(const struct vm_native *native);
+	unsigned flags;
+};
+
+/*
+ * What a body begins with: the object that shows it to the scripts, which is
+ * VM_VALUE_EMPTY while there is none.  The type of cell is the class's.
+ */
+struct vm_native {
+	struct vm_cell cell;
+	vm_value object;
+};
+
+/*
+ * One pin of a running C function: count values from address on, or, with one
+ * of the last two counts there are, the address of what says where the values
+ * are.
+ */
+struct vm_pin_entry {
+	void *address;
+	size_t count;
+};
+
+/*
+ * A pinned array that grows: where its owner keeps the array's address and
+ * its count, read anew by each collection.  It is a local variable beside the
+ * array's own, and vm_pin_vector fills it.
+ */
+struct vm_pin_vector {
+	vm_value *const *first;
+	const size_t *count;
+};
+
+/* Visits every slot of a structure of C code (vm_visit_value and the others); it neither allocates in the heap nor writes. */
+typedef void (*vm_root_visit)(struct vm_visitor *visitor, void *context);
+
+/*
+ * The start of a heap, which the inline functions here read.
+ *
+ * pins is the stack of the slots the running C functions told the collector
+ * of: pin_count entries, with room for pin_committed.  A cell is young when
+ * its address less young_base is below young_size.  The next young cell is
+ * made at nursery_next, if it ends at nursery_end or before; the two are the
+ * same while every allocation is to take the long way.  color is the gc word
+ * a new cell begins with: the COLOR and SCANNED bits that say it needs no
+ * marking.
+ */
+struct vm_heap_head {
+	struct vm_pin_entry *pins;
+	size_t pin_count;
+	size_t pin_committed;
+	uint64_t young_base;
+	uint64_t young_size;
+	unsigned char *nursery_next;
+	unsigned char *nursery_end;
+	uint32_t color;
+};
+
+/* The engine's machine code and its own structures count on these places, where an address has 64 bits. */
+_Static_assert(sizeof(void *) != 8U || sizeof(struct vm_cell) == 16U, "the header of a cell is 16 bytes");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_cell, gc) == 12U, "the gc word ends the header");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_object_head, link) == 24U, "the link of an object follows its shape");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_object_head, body) == 32U, "the body of an object follows its link");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, young_base) == 24U, "where the young cells begin");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, young_size) == 32U, "how many bytes from there are young");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, nursery_next) == 40U, "the place of the next cell");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, nursery_end) == 48U, "the end of the places for cells");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, color) == 56U, "the gc word of a new cell");
+
+/* The two constants in slots that are never written, for a parameter that takes a slot's address. */
+extern const vm_value vm_undefined_slot;
+extern const vm_value vm_null_slot;
+
+/*
+ * Makes a cell of bytes bytes, the header included, with its type, its size
+ * and its gc word; what follows the header is indeterminate, and the caller
+ * writes all of it before anything that may collect.
+ *
+ * Returns NULL without memory.  Either may collect first; the second keeps
+ * the count values from first on through that, for a caller that has not
+ * pinned them.
+ */
+void *vm_cell_new(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes);
+void *vm_cell_new_keeping(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes, vm_value *first, size_t count);
+
+/* Makes a fixed cell, all zero after the header, or reports NULL.  It never collects. */
+void *vm_cell_new_fixed(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes);
+
+/*
+ * Visits one slot, count slots that follow one another, or a fixed cell by
+ * its address.  A slot without a cell and NULL are passed over.  They are
+ * called only by the visit of a type and by a vm_root_visit.
+ */
+void vm_visit_value(struct vm_visitor *visitor, vm_value *slot);
+void vm_visit_values(struct vm_visitor *visitor, vm_value *first, size_t count);
+void vm_visit_fixed(struct vm_visitor *visitor, void *cell);
+
+/*
+ * Records that owner, a cell that is not young, may refer to a young one from
+ * slot, or from anywhere when slot is NULL.  It cannot fail.
+ */
+void vm_heap_remember(struct vm_heap *heap, struct vm_cell *owner, const vm_value *slot);
+
+/* Follows a value weakly: fills weak and returns 0, or ENOMEM.  Taking off one that was never added does nothing. */
+int vm_weak_add(struct vm_heap *heap, struct vm_weak *weak, vm_value value);
+void vm_weak_remove(struct vm_heap *heap, struct vm_weak *weak);
+
+/* Makes a body of bytes bytes without an object, all zero after the header, or reports NULL.  It never collects. */
+struct vm_native *vm_native_new(struct vm_heap *heap, const struct vm_native_class *class, size_t bytes);
+
+/*
+ * Ties a body to the object that shows it: one made just before, or the one
+ * that replaces the body's.  It never collects and cannot fail; for an owned
+ * body vm_native_room made its place before the object was made.
+ */
+void vm_native_tie(struct vm_heap *heap, struct vm_native *native, struct vm_cell *object);
+
+/* Makes room for one more owned body of a young object: 0, or ENOMEM. */
+int vm_native_room(struct vm_heap *heap);
+
+/* Reports the body of an object's value when it is of a class, or of one that begins with it; otherwise NULL. */
+struct vm_native *vm_native_of(vm_value value, const struct vm_native_class *class);
+
+/* Stores a value in a slot of a body, and tells the collector of it. */
+void vm_native_write(struct vm_heap *heap, struct vm_native *native, vm_value *slot, vm_value value);
+
+/* Pins a parameter that was passed by value, which holds its value already; parameter is its address. */
+#define vm_pin_argument(heap, parameter)	vm_pin_local_values((heap), (parameter), 1U)
+
+/* The pins of the running C functions, a stack: these, and the inline ones below. */
+void vm_pin_vector(struct vm_heap *heap, struct vm_pin_vector *pin, vm_value *const *first, const size_t *count);
+void vm_pin_wb_vector(struct vm_heap *heap, const struct wb_vector *vector);
+void vm_unpin_local(struct vm_heap *heap, size_t mark, const vm_value *slot);
+void vm_pin_grow(struct vm_heap *heap);
+
+/* The slots that outlive a call: 0, or ENOMEM. */
+int vm_pin_global(struct vm_heap *heap, vm_value *slot);
+void vm_unpin_global(struct vm_heap *heap, const vm_value *slot);
+int vm_root_add(struct vm_heap *heap, vm_root_visit visit, void *context, unsigned flags);
+void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
+
+/* A stretch of code that must not collect, for it holds the address of a cell that may move. */
+void vm_no_gc_begin(struct vm_heap *heap);
+void vm_no_gc_end(struct vm_heap *heap);
+
+/*
+ * Reports the height of the stack of pins, for vm_pin_leave at the end of
+ * the function that asks.
+ */
+static __inline size_t
+vm_pin_enter(
+	const struct vm_heap *heap)
+{
+	const struct vm_heap_head *head;
+
+	/* The entries in use now, all of them callers'. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	return head->pin_count;
+}
+
+/* Takes off every pin made since vm_pin_enter reported mark. */
+static __inline void
+vm_pin_leave(
+	struct vm_heap *heap,
+	size_t mark)
+{
+	struct vm_heap_head *head;
+
+	/* A stack lower than the mark lost pins of a caller, which holds values nobody visits. */
+	head = (struct vm_heap_head *)(void *)heap;
+	assert(mark <= head->pin_count);
+
+	/* The entries above the mark are free again. */
+	head->pin_count = mark;
+}
+
+/* Puts an entry on the stack of pins, for the functions that pin something. */
+static __inline void
+vm_pin_push(
+	struct vm_heap *heap,
+	void *address,
+	size_t count)
+{
+	struct vm_heap_head *head;
+	struct vm_pin_entry *entry;
+
+	/* A full table grows, or ends the program. */
+	head = (struct vm_heap_head *)(void *)heap;
+	if (head->pin_count == head->pin_committed)
+		vm_pin_grow(heap);
+
+	/* The entry, which counts from here on. */
+	entry = &head->pins[head->pin_count];
+	entry->address = address;
+	entry->count = count;
+	head->pin_count++;
+}
+
+/* Pins a local variable that has no value yet: it is undefined afterwards. */
+static __inline void
+vm_pin_local(
+	struct vm_heap *heap,
+	vm_value *slot)
+{
+	/* The slot holds a value before the collector can look at it. */
+	*slot = VM_VALUE_UNDEFINED;
+	vm_pin_push(heap, slot, 1U);
+}
+
+/*
+ * Pins count values that follow one another, each of which holds a value
+ * already (count may be 0).  They must not move while they are pinned.
+ */
+static __inline void
+vm_pin_local_values(
+	struct vm_heap *heap,
+	vm_value *first,
+	size_t count)
+{
+	/* One entry stands for all of them. */
+	vm_pin_push(heap, first, count);
+}
+
+/*
+ * Keeps a cell that is never moved alive in a pinned variable, until another
+ * value is stored there.  fixed is the address the cell begins at, never one
+ * inside it; NULL keeps nothing.
+ */
+static __inline void
+vm_keep(
+	vm_value *root,
+	const void *fixed)
+{
+	/* No cell: the variable has the empty value, which the collector passes over. */
+	if (fixed == NULL) {
+		*root = VM_VALUE_EMPTY;
+		return;
+	}
+
+	/* The cell as a value. */
+	*root = vm_value_cell(fixed);
+}
+
+/*
+ * Tells whether a value may be a young cell: every young cell is, and of the
+ * values that are no cell only one that is made later (VM_VALUE_LAZY_TAG),
+ * where addresses are as small as its number.  A store may take that one for
+ * a cell, but what reads the cell asks vm_value_is_cell as well.
+ */
+static __inline int
+vm_value_is_young(
+	const struct vm_heap *heap,
+	vm_value value)
+{
+	const struct vm_heap_head *head;
+
+	/* The young cells are one range of addresses, which no number and no small constant is in. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	if (value - head->young_base < head->young_size)
+		return 1;
+
+	/* A cell elsewhere, or no cell. */
+	return 0;
+}
+
+/* Tells whether a cell is young. */
+static __inline int
+vm_cell_is_young(
+	const struct vm_heap *heap,
+	const void *cell)
+{
+	int young;
+
+	/* Its address is its value. */
+	young = vm_value_is_young(heap, vm_value_cell(cell));
+	return young;
+}
+
+/*
+ * Stores a value in a slot of a cell, owner, and tells the collector of it.
+ * The slot is in the cell or in memory the cell owns.
+ */
+static PORTABLE_ALWAYS_INLINE void
+vm_write(
+	struct vm_heap *heap,
+	void *owner,
+	vm_value *slot,
+	vm_value value)
+{
+	struct vm_cell *cell;
+	int young;
+
+	/* The store comes first: a cell in the remember set has the value in its slot. */
+	*slot = value;
+
+	/* Only a young cell has to be found by a collection of the young. */
+	young = vm_value_is_young(heap, value);
+	if (!young)
+		return;
+
+	/* A young owner is visited by that collection anyway. */
+	young = vm_cell_is_young(heap, owner);
+	if (young)
+		return;
+
+	/* An owner in the set needs no more, but a large one marks the part the slot is in. */
+	cell = (struct vm_cell *)owner;
+	if ((cell->gc & (VM_GC_REMEMBERED | VM_GC_LARGE)) == VM_GC_REMEMBERED)
+		return;
+
+	/* The owner joins the set. */
+	vm_heap_remember(heap, cell, slot);
+}
+
+/* Tells the collector that count slots of a cell, owner, from first on were just written (copied or moved). */
+static __inline void
+vm_write_range(
+	struct vm_heap *heap,
+	void *owner,
+	const vm_value *first,
+	size_t count)
+{
+	struct vm_cell *cell;
+	size_t index;
+	int young;
+
+	/* A young owner is visited whole by a collection of the young. */
+	young = vm_cell_is_young(heap, owner);
+	if (young)
+		return;
+
+	/* Every part of a large owner that has a young cell is told of; one slot does for another owner. */
+	cell = (struct vm_cell *)owner;
+	for (index = 0; index < count; index++) {
+		if ((cell->gc & (VM_GC_REMEMBERED | VM_GC_LARGE)) == VM_GC_REMEMBERED)
+			return;
+
+		/* A slot without a young cell asks for nothing. */
+		young = vm_value_is_young(heap, first[index]);
+		if (young)
+			vm_heap_remember(heap, cell, &first[index]);
+	}
+}
+
+/*
+ * Reports the value of the object in use for a value that may be a stale
+ * object's; any other value is reported as it is.
+ */
+static __inline vm_value
+vm_cell_newest(
+	vm_value value)
+{
+	const struct vm_cell *cell;
+	int is_cell;
+
+	/* A number or a constant is not replaced. */
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell)
+		return value;
+
+	/* Follows the objects that were replaced to the one that was not. */
+	cell = vm_value_as_cell(value);
+	while ((cell->gc & VM_GC_STALE) != 0U) {
+		value = ((const struct vm_object_head *)(const void *)cell)->link.newer;
+		cell = vm_value_as_cell(value);
+	}
+
+	/* The cell of value has not been replaced. */
+	return value;
+}
+
+#endif
