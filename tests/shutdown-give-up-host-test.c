@@ -63,6 +63,20 @@
  *   nomem-keeps-eio     an error that passes does not hide a failure nobody was
  *                       told of
  *   nomem-keeps-eio-backend  the same where the file system's barrier alone ran
+ *   healthy-first       a healthy volume waits for one file of each failing one
+ *   known-last          volumes with a failure on record are written after the others
+ *   rest-next-time      the files behind the first failed one wait for the next try
+ *   retried-kept        requests that pass when written again are not charged
+ *   retried-beside-broken  the same beside one file that fails
+ *   passing-then-broken a passing error on the first file hides no broken one
+ *   passing-kept        a passing error gives nothing up
+ *   private-writer      a private volume that no bind shows is written
+ *   given-up-skipped    a volume given up is left alone by later tries
+ *   stopped-barrier-slow  no barrier of a stopped volume's file is waited for
+ *   failing-in-turn     two volumes that fail in turn still end the shutdown
+ *   late-single-failure a long gap before one more failure gives nothing up
+ *   told-once           one volume given up, one healthy: one line in the log
+ *   stop-waits          what the stop of one volume waits for is not the next one's
  *
  * Build and run it with tests/shutdown-give-up-host-test.sh.
  */
@@ -142,6 +156,9 @@ enum test_disk { TEST_ROOT, TEST_ONE, TEST_TWO, TEST_PART1, TEST_PART2, TEST_DIS
 struct page_state {
 	int dirty;
 	int bad;
+	int once;		/* the bad page takes a write after it failed once */
+	int retried;		/* a write fails and passes when written again */
+	unsigned passing;	/* how many writes still fail for want of memory */
 	unsigned failures;
 	struct writeback_budget *budget;
 };
@@ -168,6 +185,10 @@ struct volume {
 	unsigned stops;
 	unsigned tried;
 	unsigned syncs;
+	uint64_t barrier_ms;	/* how long a file's barrier takes on a stopped volume */
+	unsigned barriers;	/* and how many of those there were */
+	uint64_t written_at;	/* when the first page reached the medium */
+	uint64_t stop_ms;	/* how long a request fails while the volume is stopped */
 };
 
 #ifdef GIVE_UP_REAL_OBJECTS
@@ -209,6 +230,9 @@ static unsigned unflushed_logged;
 static int boundary_error;
 static uint64_t now_ms = 1000;
 static uint64_t first_prepare_ms;
+
+/* The time the preparations of shut_down() took, without the waits between them. */
+static uint64_t preparing_ms;
 static char path_buffer[KERN_PATH_BUFFER_BYTES];
 
 /* The threads: the test's own prepares, a writer's runs only while the other waits. */
@@ -238,6 +262,7 @@ static void heal(enum test_disk disk);
 static void redirty(enum test_disk disk, unsigned index);
 static unsigned dirty(enum test_disk disk);
 static unsigned shut_down(uint64_t slept);
+static void two_broken_before_healthy(void);
 static unsigned number_of(const struct mount *mountp);
 static int page_write(struct mount *mountp, unsigned index);
 static void shut_down_meanwhile(void);
@@ -252,7 +277,7 @@ static int test_file_fsync(struct file *file);
 static struct file_page *file_of_page(const struct vm_object *object);
 #else
 static void clean(struct mount *mountp, struct page_state *page, int lost);
-static int pass(struct mount *mountp);
+static int pass(struct mount *mountp, int barrier);
 #endif
 
 static const struct filesystem_type volume_type = {
@@ -291,10 +316,11 @@ slow_failure(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 30000;
 
-	CHECK(shut_down(0) == 1);
+	/* The first preparation ends at the first file, the second tries them all. */
+	CHECK(shut_down(0) == 2);
 
 	/* Given up within the limit, with every page dropped and counted. */
-	CHECK(now_ms - first_prepare_ms <= 330000);
+	CHECK(now_ms - first_prepare_ms <= 90000);
 	CHECK(volumes[TEST_ONE].stops == 1 && told == 1 && dirty(TEST_ONE) == 0);
 	CHECK(DROPPED(TEST_ONE) == 40);
 }
@@ -308,9 +334,9 @@ slow_failure_plain(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 30000;
 
-	CHECK(shut_down(0) == 1);
+	CHECK(shut_down(0) == 2);
 
-	CHECK(now_ms - first_prepare_ms <= 330000);
+	CHECK(now_ms - first_prepare_ms <= 90000);
 	CHECK(volumes[TEST_ONE].stops == 1 && told == 1);
 	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 40);
 }
@@ -346,10 +372,10 @@ quick_failure(void)
 	store(TEST_ONE, 3, 3);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 
-	/* 12 gaps of 5 s and 4 of 60 s make the 300 s. */
+	/* 12 gaps of 5 s make the 60 s. */
 	tries = shut_down(0);
 
-	CHECK(tries == 17);
+	CHECK(tries == 13);
 	CHECK(volumes[TEST_ONE].stops == 1 && told == 1);
 }
 
@@ -361,7 +387,7 @@ quick_flush(void)
 	store(TEST_ONE, 3, 0);
 	volumes[TEST_ONE].flush_error = ETIMEDOUT;
 
-	CHECK(shut_down(0) == 17);
+	CHECK(shut_down(0) == 13);
 
 	CHECK(dirty(TEST_ONE) == 0);
 }
@@ -379,8 +405,8 @@ progress(void)
 
 	tries = shut_down(0);
 
-	/* 40 tries write the 40 pages; 5 gaps of 60 s after the last of them end it. */
-	CHECK(tries == 45);
+	/* The first try ends at the bad page, 40 more write the 40 others, and 6 gaps of 10 s end it. */
+	CHECK(tries == 47);
 	CHECK(volumes[TEST_ONE].stops == 1);
 }
 
@@ -448,7 +474,7 @@ no_stop(void)
 	store(TEST_ONE, 3, 3);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 
-	CHECK(shut_down(0) == 17);
+	CHECK(shut_down(0) == 13);
 
 	/* The pages stay, and the VM counts them as what is left. */
 	CHECK(dirty(TEST_ONE) == 3 && told == 1);
@@ -467,9 +493,9 @@ no_stop_slow(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 30000;
 
-	CHECK(shut_down(0) == 1);
+	CHECK(shut_down(0) == 2);
 
-	CHECK(now_ms - first_prepare_ms <= 330000);
+	CHECK(now_ms - first_prepare_ms <= 90000);
 	CHECK(FAILING(TEST_ROOT) + FAILING(TEST_TWO) + FAILING(TEST_PART1) == 0);
 	CHECK(dirty(TEST_ONE) == 40 && told == 1);
 }
@@ -485,7 +511,7 @@ late_reads(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].stopped_ms = 10000;
 
-	CHECK(shut_down(0) == 17);
+	CHECK(shut_down(0) == 13);
 
 	CHECK(FAILING(TEST_ROOT) + FAILING(TEST_TWO) + FAILING(TEST_PART1) == 0);
 	/* What the volume was given up with stays. */
@@ -504,10 +530,11 @@ other_thread(void)
 
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
 
-	CHECK(FAILING(TEST_ONE) == 2000);
+	/* The one file the first preparation tried. */
+	CHECK(FAILING(TEST_ONE) == 1000);
 }
 
-/* The machine slept 10 minutes between the tries: a gap counts a minute at most. */
+/* The machine slept 10 minutes between the tries: a gap counts 10 seconds at most. */
 static void
 long_gaps(void)
 {
@@ -515,7 +542,7 @@ long_gaps(void)
 	store(TEST_ONE, 1, 1);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 
-	CHECK(shut_down(600000) == 6);
+	CHECK(shut_down(600000) == 7);
 }
 
 /* The writer is in a pass over files that each fail after 30 seconds when the shutdown comes. */
@@ -580,7 +607,8 @@ slow_recovery(void)
 
 	CHECK(shut_down(0) == 1);
 
-	CHECK(now_ms - first_prepare_ms == 326000);
+	/* One request longer than the limit gives the volume up. */
+	CHECK(now_ms - first_prepare_ms == 163000);
 	CHECK(dirty(TEST_TWO) == 0 && told == 1);
 }
 
@@ -592,9 +620,9 @@ slow_recovery_flush(void)
 	volumes[TEST_ONE].flush_error = ETIMEDOUT;
 	volumes[TEST_ONE].flush_ms = 163000;
 
-	CHECK(shut_down(0) == 2);
+	CHECK(shut_down(0) == 1);
 
-	CHECK(now_ms - first_prepare_ms == 163000 + 5000 + 163000);
+	CHECK(now_ms - first_prepare_ms == 163000);
 	CHECK(told == 1);
 }
 
@@ -756,10 +784,11 @@ short_recovered(void)
 static void
 short_after_long(void)
 {
+	limit_ms = 300000;
 	add(TEST_ONE, "one", 1);
 	store(TEST_ONE, 5, 5);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
-	volumes[TEST_ONE].page_ms = 20000;
+	volumes[TEST_ONE].page_ms = 70000;
 
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
 	CHECK(FAILING(TEST_ONE) >= 60000 && !GAVE_UP(TEST_ONE));
@@ -778,8 +807,9 @@ short_after_long(void)
 }
 
 /*
- * Flushes that fail and are made good within their sync spend the whole limit.
- * The next preparation, in which nothing of that volume fails, keeps it.
+ * Flushes that fail and are made good within their sync take longer than the
+ * whole limit, and are not charged.  The next preparation, in which nothing of
+ * that volume fails, keeps it.
  */
 static void
 recovered_kept(void)
@@ -794,7 +824,7 @@ recovered_kept(void)
 	volumes[TEST_ONE].flush_recovers = 1;
 
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
-	CHECK(FAILING(TEST_ONE) >= SHUTDOWN_LIMIT_MS && !GAVE_UP(TEST_ONE));
+	CHECK(FAILING(TEST_ONE) == 0 && !GAVE_UP(TEST_ONE));
 
 	/* The volume is well again, with a page to write; the other still fails. */
 	volumes[TEST_ONE].flush_error = 0;
@@ -808,8 +838,8 @@ recovered_kept(void)
 }
 
 /*
- * 16 tries that write nothing leave 240 s of waiting.  Then the disk writes
- * all but the last 3 files, which fail after 30 s each: the waiting is over,
+ * 10 tries that write nothing leave 45 s of waiting.  Then the disk writes
+ * all but the last 3 files, which fail after 15 s each: the waiting is over,
  * and the volume is not given up for it, nor charged the gap before this try.
  */
 static void
@@ -821,16 +851,16 @@ writing_again_kept(void)
 	store(TEST_ONE, 100, 100);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 
-	for (index = 1; index <= 16; index++) {
+	for (index = 1; index <= 10; index++) {
 		CHECK(system_shutdown_prepare() == ETIMEDOUT);
-		now_ms += index <= 12 ? 5000 : 60000;
+		now_ms += 5000;
 	}
 	CHECK(!GAVE_UP(TEST_ONE));
 
 	heal(TEST_ONE);
 	for (index = 97; index < 100; index++)
 		volumes[TEST_ONE].page[index].bad = 1;
-	volumes[TEST_ONE].page_ms = 30000;
+	volumes[TEST_ONE].page_ms = 15000;
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
 
 	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0);
@@ -853,7 +883,9 @@ finish_again(void)
 	/* Before anything began. */
 	writeback_shutdown_finish(0);
 
-	/* The first volume is given up, and the second still fails. */
+	/* The first volume is given up at the second preparation, and the second still fails. */
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	now_ms += 5000;
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
 	CHECK(GAVE_UP(TEST_ONE) && !GAVE_UP(TEST_TWO));
 	writeback_shutdown_finish(0);
@@ -924,6 +956,267 @@ nomem_keeps_eio_backend(void)
 	keeps_eio(1);
 }
 
+/* Two failing volumes of 40 files, mounted before a healthy one. */
+static void
+two_broken_before_healthy(void)
+{
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+	add(TEST_PART1, "part", 0);
+	store(TEST_ONE, 40, 40);
+	store(TEST_TWO, 40, 40);
+	store(TEST_PART1, 5, 0);
+	volumes[TEST_ONE].page_error = volumes[TEST_TWO].page_error = EIO;
+	volumes[TEST_ONE].page_ms = volumes[TEST_TWO].page_ms = 6000;
+}
+
+/* The healthy volume, last in the order of the mounts, waits for one file of each failing one. */
+static void
+healthy_first(void)
+{
+	two_broken_before_healthy();
+	first_prepare_ms = now_ms;
+
+	CHECK(system_shutdown_prepare() == EIO);
+
+	CHECK(volumes[TEST_PART1].written_at - first_prepare_ms == 12000);
+	CHECK(dirty(TEST_PART1) == 0 && told == 0);
+}
+
+/* The same with a failure already on the record of the two: nothing is waited for. */
+static void
+known_last(void)
+{
+	two_broken_before_healthy();
+	io_error_record(&roots[TEST_ONE].i_mount->m_write_error, EIO);
+	io_error_record(&roots[TEST_TWO].i_mount->m_write_error, EIO);
+	first_prepare_ms = now_ms;
+
+	CHECK(system_shutdown_prepare() == EIO);
+
+	CHECK(volumes[TEST_PART1].written_at == first_prepare_ms);
+	CHECK(dirty(TEST_PART1) == 0);
+}
+
+/* The first file fails once: the 5 behind it wait, and the next try writes them all. */
+static void
+rest_next_time(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 6, 1);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page[0].once = 1;
+
+	CHECK(system_shutdown_prepare() == EIO);
+	CHECK(volumes[TEST_ONE].tried == 1 && dirty(TEST_ONE) == 6);
+
+	now_ms += 5000;
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* 80 files and the flush fail 6 s each and pass when written again: nothing is charged. */
+static void
+retried_kept(void)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 80, 0);
+	for (index = 0; index < 80; index++)
+		volumes[TEST_ONE].page[index].retried = 1;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].flush_error = EIO;
+	volumes[TEST_ONE].flush_ms = 6000;
+	volumes[TEST_ONE].flush_recovers = 1;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0);
+	CHECK(volumes[TEST_ONE].stops == 0 && told == 0);
+	CHECK(FAILING(TEST_ONE) == 0);
+}
+
+/* 20 files that pass when written again, then one that fails: only that one is charged. */
+static void
+retried_beside_broken(void)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 21, 0);
+	for (index = 0; index < 20; index++)
+		volumes[TEST_ONE].page[index].retried = 1;
+	volumes[TEST_ONE].page[20].bad = 1;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+
+	CHECK(system_shutdown_prepare() == EIO);
+
+	CHECK(FAILING(TEST_ONE) == 6000);
+	CHECK(dirty(TEST_ONE) == 1 && DROPPED(TEST_ONE) == 0);
+}
+
+/* The first file is always short of memory; the 40 behind it fail after 6 s each. */
+static void
+passing_then_broken(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 41, 41);
+	volumes[TEST_ONE].page[0].bad = 0;
+	volumes[TEST_ONE].page[0].passing = 1000;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].stop_ms = 10000;
+
+	CHECK(shut_down(0) == 2);
+
+	/* What the stop waited for is not charged to a volume given up. */
+	CHECK(GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 1 && told == 1);
+	CHECK(FAILING(TEST_ONE) >= 60000 && FAILING(TEST_ONE) <= 66000);
+	CHECK(dirty(TEST_ONE) == 0);
+}
+
+/* Two tries are short of memory for the first file, and the third writes it. */
+static void
+passing_kept(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 3, 0);
+	volumes[TEST_ONE].page[0].passing = 2;
+
+	CHECK(system_shutdown_prepare() == ENOMEM);
+	now_ms += 5000;
+	CHECK(system_shutdown_prepare() == ENOMEM);
+	now_ms += 5000;
+	CHECK(system_shutdown_prepare() == 0);
+
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* A volume mounted private, which no bind shows, has a writer and dirty pages. */
+static void
+private_writer(void)
+{
+	struct mount *private;
+
+	with_writer = 1;
+	CHECK(mount_private("volume", &disks[TEST_PART2], 0, NULL, &private) == 0);
+	store(TEST_PART2, 5, 0);
+
+	CHECK(system_shutdown_prepare() == 0);
+
+	CHECK(dirty(TEST_PART2) == 0 && volumes[TEST_PART2].syncs != 0);
+}
+
+/* A volume given up, whose pages stay, is not written again while another refuses the tries. */
+static void
+given_up_skipped(void)
+{
+	without_stop = 1;
+	add(TEST_ONE, "one", 0);
+	without_stop = 0;
+	add(TEST_TWO, "two", 0);
+	store(TEST_ONE, 40, 40);
+	store(TEST_TWO, 1, 0);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_TWO].flush_error = EIO;
+
+	CHECK(shut_down(0) == 13);
+
+	/* One file in the first try, 9 in the second, which gave the volume up. */
+	CHECK(volumes[TEST_ONE].tried == 10);
+	CHECK(GAVE_UP(TEST_ONE) && told == 2);
+}
+
+/* 40 files fail after 6 s each, and a barrier of the stopped volume would take 16 s. */
+static void
+stopped_barrier_slow(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 40, 40);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].barrier_ms = 16000;
+
+	CHECK(shut_down(0) == 2);
+
+	CHECK(GAVE_UP(TEST_ONE) && volumes[TEST_ONE].barriers == 0);
+	CHECK(preparing_ms <= 72000);
+}
+
+/* Two volumes fail at once, each at every other try. */
+static void
+failing_in_turn(void)
+{
+	unsigned tries;
+
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+
+	for (tries = 1; tries <= TRIES; tries++) {
+		volumes[TEST_ONE].flush_error = tries % 2 == 1 ? EIO : 0;
+		volumes[TEST_TWO].flush_error = tries % 2 == 0 ? EIO : 0;
+		if (system_shutdown_prepare() == 0)
+			break;
+		now_ms += tries <= 12 ? 5000 : 60000;
+	}
+	printf("the shutdown took %u tries\n", tries);
+
+	CHECK(tries <= 26);
+}
+
+/* One try fails, and an hour later one more: the gap counts 10 seconds at most. */
+static void
+late_single_failure(void)
+{
+	add(TEST_ONE, "one", 0);
+	volumes[TEST_ONE].flush_error = EIO;
+
+	CHECK(system_shutdown_prepare() == EIO);
+	now_ms += 3600000;
+	CHECK(system_shutdown_prepare() == EIO);
+	CHECK(!GAVE_UP(TEST_ONE) && told == 0);
+
+	now_ms += 5000;
+	volumes[TEST_ONE].flush_error = 0;
+	CHECK(system_shutdown_prepare() == 0);
+}
+
+/* One volume is given up and the other healthy: the shutdown passes and says so once. */
+static void
+told_once(void)
+{
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+	store(TEST_ONE, 1, 1);
+	store(TEST_TWO, 5, 0);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 90000;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(GAVE_UP(TEST_ONE) && !GAVE_UP(TEST_TWO) && told == 1);
+	CHECK(dirty(TEST_TWO) == 0);
+}
+
+/* The stop of the volume given up waits for a request that fails, before the next volume. */
+static void
+stop_waits(void)
+{
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	volumes[TEST_ONE].stop_ms = 10000;
+	volumes[TEST_TWO].flush_error = ETIMEDOUT;
+
+	CHECK(shut_down(0) == 13);
+
+	CHECK(GAVE_UP(TEST_ONE) && FAILING(TEST_TWO) == 0);
+}
+
 /* A scenario by name, and whether it runs over the kernel's page write-back too. */
 struct scenario {
 	const char *name;
@@ -966,7 +1259,21 @@ static const struct scenario scenarios[] = {
 	{ "finish-again", finish_again, 1 },
 	{ "unflushed-lines", unflushed_lines, 1 },
 	{ "nomem-keeps-eio", nomem_keeps_eio, 1 },
-	{ "nomem-keeps-eio-backend", nomem_keeps_eio_backend, 1 }
+	{ "nomem-keeps-eio-backend", nomem_keeps_eio_backend, 1 },
+	{ "healthy-first", healthy_first, 1 },
+	{ "known-last", known_last, 1 },
+	{ "rest-next-time", rest_next_time, 1 },
+	{ "retried-kept", retried_kept, 1 },
+	{ "retried-beside-broken", retried_beside_broken, 1 },
+	{ "passing-then-broken", passing_then_broken, 1 },
+	{ "passing-kept", passing_kept, 1 },
+	{ "private-writer", private_writer, 1 },
+	{ "given-up-skipped", given_up_skipped, 1 },
+	{ "stopped-barrier-slow", stopped_barrier_slow, 1 },
+	{ "failing-in-turn", failing_in_turn, 1 },
+	{ "late-single-failure", late_single_failure, 1 },
+	{ "told-once", told_once, 1 },
+	{ "stop-waits", stop_waits, 1 }
 };
 
 #include "disk-media-status.inc"
@@ -1178,11 +1485,17 @@ static unsigned
 shut_down(
 	uint64_t slept)
 {
+	uint64_t before;
 	unsigned tries;
+	int error;
 
 	first_prepare_ms = now_ms;
+	preparing_ms = 0;
 	for (tries = 1; tries <= TRIES; tries++) {
-		if (system_shutdown_prepare() == 0)
+		before = now_ms;
+		error = system_shutdown_prepare();
+		preparing_ms += now_ms - before;
+		if (error == 0)
 			break;
 		if (slept != 0)
 			now_ms += slept;
@@ -1233,11 +1546,25 @@ page_write(
 		return EROFS;
 	}
 
+	/* A want of memory asks the disk nothing. */
+	if (page->passing != 0) {
+		page->passing--;
+		return ENOMEM;
+	}
+
 	/* A good page is written, and the disk layer reports that too. */
 	if (!page->bad) {
+		/* One that passes when written again fails a request first. */
+		if (page->retried) {
+			started = now_ms;
+			now_ms += volume->page_ms;
+			shutdown_limit_request(started, volume->page_error);
+		}
 		started = now_ms;
 		now_ms += volume->good_ms;
 		shutdown_limit_request(started, 0);
+		if (volume->written_at == 0)
+			volume->written_at = now_ms;
 		return 0;
 	}
 
@@ -1266,6 +1593,10 @@ page_write(
 	/* The medium goes with the failure. */
 	if (volume->revoke)
 		disks[number_of(mountp)].d_parent->d_media_revoked = 1;
+
+	/* A page that heals takes the next write. */
+	if (page->once)
+		page->bad = 0;
 	return volume->page_error;
 }
 
@@ -1286,10 +1617,11 @@ clean(
 		(void)atomic_u64_fetch_add_relaxed(&mountp->m_pages_dropped, 1);
 }
 
-/* A pass over the files, asking between them what the kernel's pass asks. */
+/* A pass over the files, asking after each what the kernel's pass asks; with barriers or without. */
 static int
 pass(
-	struct mount *mountp)
+	struct mount *mountp,
+	int barrier)
 {
 	struct volume *volume;
 	struct page_state *page;
@@ -1298,6 +1630,7 @@ pass(
 	int stopped;
 	int error;
 	int first_error;
+	int over;
 
 	volume = &volumes[number_of(mountp)];
 	first_error = 0;
@@ -1308,8 +1641,6 @@ pass(
 			continue;
 		if (writeback_pass_ends())
 			return EAGAIN;
-		if (shutdown_limit_over(mountp) && without_stop)
-			return ETIMEDOUT;
 
 		/* A pass writes only so many good pages where the scenario says so. */
 		if (!page->bad && !volume->stopped &&
@@ -1321,19 +1652,29 @@ pass(
 		if (error == 0) {
 			good++;
 			clean(mountp, page, 0);
-			continue;
+		} else {
+			/* A stopped volume's page goes, and so does one that failed three times. */
+			if (stopped && error == EROFS)
+				clean(mountp, page, 1);
+			if (error == EIO && ++page->failures == 3)
+				clean(mountp, page, 1);
+			if (first_error == 0)
+				first_error = error;
 		}
 
-		/* A stopped volume's page goes, and so does one that failed three times. */
-		if (stopped && error == EROFS)
-			clean(mountp, page, 1);
-		if (error == EIO && ++page->failures == 3)
-			clean(mountp, page, 1);
-		if (first_error == 0)
-			first_error = error;
+		/* The barrier of a file on a stopped volume takes its time. */
+		if (barrier && stopped && volume->barrier_ms != 0) {
+			volume->barriers++;
+			now_ms += volume->barrier_ms;
+		}
+
+		/* The shutdown may end the pass here. */
+		over = shutdown_limit_file(mountp, error);
+		if (over)
+			return first_error;
 
 		/* The requests of a parallel write end together. */
-		if (volume->parallel != 0)
+		if (error != 0 && volume->parallel != 0)
 			return error;
 	}
 	return first_error;
@@ -1347,7 +1688,7 @@ vm_object_sync_mount_buffer(
 {
 	(void)scratch;
 	(void)capacity;
-	return pass(mountp);
+	return pass(mountp, 1);
 }
 
 int
@@ -1358,7 +1699,7 @@ vm_object_writeback_mount(
 {
 	(void)scratch;
 	(void)capacity;
-	return pass(mountp);
+	return pass(mountp, 0);
 }
 
 uint64_t
@@ -1389,8 +1730,13 @@ test_file_fsync(
 
 	state = (struct file_page *)((char *)file - __builtin_offsetof(struct file_page, file));
 	disk = number_of(state->inode.i_mount);
-	if (volumes[disk].stopped)
+	if (volumes[disk].stopped) {
+		if (volumes[disk].barrier_ms != 0) {
+			volumes[disk].barriers++;
+			now_ms += volumes[disk].barrier_ms;
+		}
 		return EROFS;
+	}
 	return 0;
 }
 
@@ -1584,10 +1930,21 @@ volume_stop(
 	const char *reason,
 	int error)
 {
+	struct volume *volume;
+	uint64_t started;
+
 	(void)reason;
 	(void)error;
-	volumes[number_of(mountp)].stops++;
-	volumes[number_of(mountp)].stopped = 1;
+	volume = &volumes[number_of(mountp)];
+	volume->stops++;
+	volume->stopped = 1;
+
+	/* The stop waits for a request that fails, as a journal that is written out does. */
+	if (volume->stop_ms != 0) {
+		started = now_ms;
+		now_ms += volume->stop_ms;
+		shutdown_limit_request(started, EIO);
+	}
 }
 
 static int
@@ -1960,6 +2317,11 @@ mutex_trylock(
 		control_held = mutex;
 	return 1;
 }
+
+/* What a mount of a private volume pulls in with it, which no scenario calls. */
+int cwdinfo_init(struct cwdinfo *context, const struct path *root) { (void)context; (void)root; CHECK(0); return 0; }
+void cwdinfo_destroy(struct cwdinfo *context) { (void)context; CHECK(0); }
+int namei_path_at(struct cwdinfo *context, const char *path, struct path *result) { (void)context; (void)path; (void)result; CHECK(0); return 0; }
 
 /* The small services of the kernel, which do nothing here. */
 void disk_ref(struct disk *disk) { if (disk != NULL) refcount_get(&disk->d_refs); }

@@ -3132,9 +3132,8 @@ scenario_stop_slow(void)
 }
 
 /*
- * A flush that times out for ever: the shutdown's 17th preparation, with the
- * tries 5 s apart for 12 and a minute apart after that, passes without the
- * volume, which has been stopped.
+ * A flush that times out for ever: the shutdown's 13th preparation, with the
+ * tries 5 s apart, passes without the volume, which has been stopped.
  */
 static void
 scenario_line_shutdown_limit(void)
@@ -3150,13 +3149,10 @@ scenario_line_shutdown_limit(void)
 	for (tries = 1; tries < 40; tries++) {
 		if (system_shutdown_prepare() == 0)
 			break;
-		if (tries <= 12)
-			pass_time(kern_ms_to_ticks(5000));
-		else
-			pass_time(kern_ms_to_ticks(60000));
+		pass_time(kern_ms_to_ticks(5000));
 	}
 	printf("%u preparations\n", tries);
-	CHECK(tries == 17);
+	CHECK(tries == 13);
 	CHECK(fsync_inode(volume->m_root) == EROFS);
 }
 
@@ -3183,7 +3179,7 @@ scenario_line_shutdown_bio(void)
 	ANSWER(bio_submit(volume_disk, &bad), 0);
 	pass_time(10000);
 	ANSWER(bio_wait(&bad), ETIMEDOUT);
-	CHECK(shutdown_limit_over(volume) == 0);
+	CHECK(shutdown_limit_file(volume, ETIMEDOUT) == 1);
 	CHECK(volume->m_shutdown.failing >= 10000 && volume->m_shutdown.failing < 10100);
 
 	/* A success submitted with a failure and waited for first covers the time they shared. */
@@ -3199,7 +3195,7 @@ scenario_line_shutdown_bio(void)
 	pass_time(5000);
 	ANSWER(bio_wait(&good), 0);
 	ANSWER(bio_wait(&bad), ETIMEDOUT);
-	CHECK(shutdown_limit_over(volume) == 0);
+	CHECK(shutdown_limit_file(volume, ETIMEDOUT) == 1);
 	CHECK(volume->m_shutdown.failing - before < 100);
 	shutdown_limit_end();
 }

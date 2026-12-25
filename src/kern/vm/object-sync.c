@@ -107,7 +107,7 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
  * symbol first.
  */
 extern int writeback_pass_ends(void) __attribute__((weak));
-extern int shutdown_limit_over(struct mount *) __attribute__((weak));
+extern int shutdown_limit_file(struct mount *, int) __attribute__((weak));
 
 static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, size_t size, int flags, int detaching, int resize_owner, off_t resize_target, void *scratch, size_t capacity);
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
@@ -1021,18 +1021,6 @@ sync_mount_pass(
 			return EAGAIN;
 		}
 
-		/*
-		 * A volume a shutdown gave up and cannot stop keeps its pages;
-		 * one that can stop refuses them, and they are dropped below.
-		 */
-		over = 0;
-		if (shutdown_limit_over != NULL)
-			over = shutdown_limit_over(mount);
-		if (over && mount->m_type->stop == NULL) {
-			inode_release(inode);
-			return ETIMEDOUT;
-		}
-
 		started = clock_ticks();
 		error = sync_inode_flags(inode, scratch, capacity, flags);
 
@@ -1065,6 +1053,13 @@ sync_mount_pass(
 		inode_release(inode);
 		if (error != 0 && first_error == 0)
 			first_error = error;
+
+		/* A shutdown ends the pass of a volume new to failing, or one it gives up. */
+		over = 0;
+		if (shutdown_limit_file != NULL)
+			over = shutdown_limit_file(mount, error);
+		if (over)
+			return first_error;
 	}
 
 	/* Reports the first failure. */

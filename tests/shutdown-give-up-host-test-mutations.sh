@@ -115,12 +115,9 @@ run_test base || {
 	exit 1
 }
 
-# The writeback's drain does not ask the limit.
-mutate begin-no-settle "$WRITEBACK" 's/error = shutdown_limit_settle\(policies\[index\]\.mount, error\);\n//' \
-    pass:slow-failure pass:quick-failure pass:quick-flush pass:no-stop pass:no-stop-slow pass:long-gaps pass:slow-recovery
 # A failure before the last sync skips it.
 mutate no-final-after-failure "$SHUTDOWN" 's/if \(mount_sync_final != NULL\) \{/if (first_error == 0 && mount_sync_final != NULL) {/' \
-    pass:others-written pass:unmount-stuck pass:readers-stuck
+    pass:unmount-stuck pass:readers-stuck
 # A volume that wrote no more counts as one that did.
 mutate progress-or-equal "$LIMIT" 's/left < limit->least/left <= limit->least/' \
     pass:quick-failure pass:quick-flush pass:progress pass:no-stop pass:late-reads pass:long-gaps
@@ -129,7 +126,7 @@ mutate progress-ignored "$LIMIT" 's/limit->failed == 0 \|\| left < limit->least/
     pass:progress
 # A gap counts however long it is.
 mutate no-gap-cap "$LIMIT" 's/round_gap = gap_limit;/round_gap += 0;/' \
-    pass:long-gaps
+    pass:long-gaps pass:late-single-failure
 # The time between the tries counts for nothing.
 mutate no-gap "$LIMIT" 's/limit->waiting \+= round_gap;/limit->waiting += 0;/' \
     pass:quick-failure pass:quick-flush pass:progress pass:no-stop pass:late-reads pass:long-gaps
@@ -145,7 +142,7 @@ mutate any-thread "$LIMIT" 's/if \(thread != current\)/if (thread != current && 
     pass:other-thread
 # What failed before a volume's turn is charged to it.
 mutate pending-kept "$LIMIT" 's/(limit = &mount->m_shutdown;\n)\tpending = 0;\n/$1/' \
-    pass:late-reads
+    pass:stop-waits objects:stop-waits
 # A writer with the pages of a volume given up is disposed of.
 mutate not-stranded "$WRITEBACK" 's/ && !worker->gave_up\)/)/' \
     pass:no-stop pass:no-stop-slow
@@ -160,13 +157,13 @@ mutate no-recount "$LIMIT" 's/if \(limit->counted_for != round_limit && /if (lim
     pass:short-after-long
 # The limit given is not the one used.
 mutate argument-ignored "$LIMIT" 's/round_limit = limit_ms;/round_limit = limit_ms * 0 + SHUTDOWN_LIMIT_MS;/' \
-    pass:short-slow-recovery
+    pass:short-after-long
 # The kernel's pass does not leave the rest to whoever waits for it.
 mutate objects-no-pass-ends "$OBJECTS" 's/if \(ends\) \{/if (ends \&\& mount == NULL) {/' \
     objects:pass-cut
-# The kernel's pass goes on past a volume given up that cannot be stopped.
-mutate objects-no-over "$OBJECTS" 's/if \(over && mount->m_type->stop == NULL\)/if (over \&\& mount == NULL)/' \
-    objects:no-stop-slow
+# The kernel's pass goes on where the shutdown ends it.
+mutate objects-pass-goes-on "$OBJECTS" 's/if \(over\)\n\t\t\treturn first_error;/if (over \&\& mount == NULL)\n\t\t\treturn first_error;/' \
+    objects:no-stop-slow objects:healthy-first
 # The pages the kernel's write-back gives up are not counted.
 mutate objects-no-dropped "$OBJECTS" 's/\(void\)atomic_u64_fetch_add_relaxed\(&object->inode->i_mount->m_pages_dropped, dropped\);/(void)atomic_u64_fetch_add_relaxed(&object->inode->i_mount->m_pages_dropped, 0);/' \
     objects:slow-failure objects:slow-failure-plain
@@ -187,9 +184,9 @@ mutate finish-waits "$WRITEBACK" 's/\tif \(atomic_load_acquire\(&policy_shutdown
 mutate begin-keeps-policy "$WRITEBACK" 's/(if \(workers\[index\]\.unmount != NULL\) \{\n)\t\t\tmutex_unlock\(&policy_control\);\n(\t\t\treturn EBUSY;\n\t\t\}\n\t\}\n\n\tatomic_store_release\(&policy_shutdown, 1\))/$1$2/' \
     pass:unmount-in-sync objects:unmount-in-sync
 
-# A volume is judged between two files although nothing failed since the last look.
-mutate judged-without-failure "$LIMIT" 's/if \(!limit->gave_up && pending == 0\)/if (!limit->gave_up \&\& pending == 0 \&\& limit == NULL)/' \
-    pass:recovered-kept objects:recovered-kept
+# A volume is judged after a file that did not fail.
+mutate judged-without-failure "$LIMIT" 's/if \(error == 0 \|\| limit->gave_up\)/if ((error == 0 \&\& limit == NULL) \|\| limit->gave_up)/' \
+    pass:retried-kept objects:retried-kept
 # What is left is not counted again before the volume is given up.
 mutate give-up-without-count "$LIMIT" 's/advanced = note_progress\(mount, limit\);\n\tif \(advanced &&/advanced = 0;\n\tif (advanced \&\&/' \
     pass:writing-again-kept objects:writing-again-kept
@@ -201,11 +198,48 @@ mutate success-not-accounted "$LIMIT" 's/\t(\/\* Success or not[^\n]*\n)\tcounte
     pass:parallel-success objects:parallel-success
 # The time of a volume given up is still counted.
 mutate counted-after-give-up "$LIMIT" 's/(\tif \(limit->gave_up\) \{\n)\t\tpending = 0;\n/$1\t\tlimit->failing += pending;\n\t\tpending = 0;\n/' \
-    pass:late-reads objects:late-reads
+    pass:passing-then-broken objects:passing-then-broken
 # The disk layer reports no request.
 mutate_disk bio-not-reported 's/shutdown_limit_request\(bio->b_submitted, error\);\n/;\n/'
 # The disk layer reports only the failed ones.
 mutate_disk bio-success-not-reported 's/if \(shutdown_limit_request != NULL\)/if (error != 0 \&\& shutdown_limit_request != NULL)/'
+
+# The volumes are written in the order they are mounted, whatever failed before.
+mutate unsorted "$MOUNT" 's/mount_order_by_failure\(snapshot, count\);/mount_order_by_failure(snapshot, 0);/' \
+    pass:known-last objects:known-last
+# A volume that failed is written again in the same preparation.
+mutate asked-again "$MOUNT" 's/(\t\tmount_release\(snapshot\[index\]\);\n\t\}\n\n\t\/\* Reports the first error)/\t\t{\n\t\t\tstatic unsigned char again[MOUNT_MAX];\n\n\t\t\tif (final \&\& !again[index] \&\& mount_failed_before(snapshot[index])) {\n\t\t\t\tagain[index] = 1;\n\t\t\t\tindex--;\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t}\n$1/' \
+    pass:rest-next-time objects:rest-next-time
+# A volume new to failing tries every file at once.
+mutate first-failure-goes-on "$LIMIT" 's/if \(!failed\)\n\t\treturn 1;/if (!failed)\n\t\treturn 0;/' \
+    pass:healthy-first objects:healthy-first
+# A volume that failed before ends its pass at its first failed file too.
+mutate second-failure-ends "$LIMIT" 's/(the pass goes on to the next file\. \*\/\n)\treturn 0;/$1\treturn 1;/' \
+    pass:passing-then-broken objects:passing-then-broken
+# The first preparation takes every volume for one that failed at the last.
+mutate never-failed-counts "$LIMIT" 's/if \(limit->failed == 0\)\n\t\treturn 0;/if (limit->failed == 0 \&\& limit == NULL)\n\t\treturn 0;/' \
+    pass:healthy-first objects:healthy-first
+# The time of a file that was written is charged with the next failure.
+mutate file-success-counted "$LIMIT" 's/(if \(error == 0 \|\| limit->gave_up\) \{\n)\t\tpending = 0;/$1\t\tif (limit->gave_up)\n\t\t\tpending = 0;/' \
+    pass:retried-beside-broken objects:retried-beside-broken
+# The time of a volume's sync that succeeded is charged.
+mutate sync-success-counted "$LIMIT" 's/(if \(error == 0 && !limit->gave_up\) \{\n)\t\tpending = 0;/$1\t\tlimit->failing += pending;\n\t\tpending = 0;/' \
+    pass:retried-kept pass:recovered-kept objects:retried-kept objects:recovered-kept
+# A private volume that no bind shows is not written.
+mutate private-left "$MOUNT" 's/if \(!private\)\n\t\t\t\tcontinue;/if (private >= 0)\n\t\t\t\tcontinue;/' \
+    pass:private-writer objects:private-writer
+# A volume given up is written again.
+mutate given-up-again "$MOUNT" 's/if \(gave_up\) \{\n\t\t\tmount_release/if (gave_up \&\& !final) {\n\t\t\tmount_release/' \
+    pass:given-up-skipped objects:given-up-skipped
+# The pages of a volume given up go with a barrier for each file.
+mutate leave-with-barrier "$MOUNT" 's/\(void\)vm_object_writeback_mount\(mountp, NULL, 0\);/(void)vm_object_sync_mount_buffer(mountp, NULL, 0);/' \
+    pass:stopped-barrier-slow
+# A success between two failures forgets the waiting.
+mutate waiting-reset "$LIMIT" 's/(\t\tlimit->failed = round_number;\n\t\}\n)/\t\tif (limit->failed != 0 \&\& limit->failed + 1U != round_number)\n\t\t\tlimit->waiting = 0;\n$1/' \
+    pass:failing-in-turn objects:failing-in-turn
+# The pass goes on past the file that gave the volume up.
+mutate give-up-goes-on "$LIMIT" 's/if \(over\)\n\t\treturn 1;/if (over)\n\t\treturn 0;/' \
+    pass:stopped-barrier-slow
 
 # A sync of the mount out of memory takes the place of a failure nobody was
 # told of.

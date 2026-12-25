@@ -8,12 +8,16 @@
 /*
  * The time a shutdown spends on a volume whose writes fail.
  *
- * Only the thread that prepares the shutdown is measured.  A volume is
- * charged the time its failing requests took, and the time that passed
- * between two preparations it failed in without writing anything more.
- * Past the preparation's limit the volume is stopped, and the shutdown goes
- * on without it.  A request is never cut short, so a volume whose requests
- * never complete still holds the shutdown.
+ * Only the thread that prepares the shutdown is measured.  A preparation
+ * syncs every volume once, those with no record of a failure first; a volume
+ * that fails for the first time leaves its other files to the next one.  A
+ * volume is charged the time the failing requests of a file, or of the file
+ * system's sync, took where it ended in an error, and the time that passed
+ * between two preparations it failed in without writing anything more; what
+ * passed when written again is not charged.  Past the preparation's limit the
+ * volume is stopped, and the shutdown goes on without it.  A request is never
+ * cut short, so a volume whose requests never complete still holds the
+ * shutdown.
  *
  * What a caller of the preparation may rely on:
  *
@@ -23,8 +27,8 @@
  *   - the thread that called it is the one measured, whether it serves a
  *     user's process or is a kernel thread;
  *   - a volume given up has its later writes refused at once where its file
- *     system can stop it, and its pages are dropped; where it cannot, the
- *     pass over its files ends with ETIMEDOUT and the next volume is written;
+ *     system can stop it, and its pages are dropped; where it cannot, it
+ *     keeps them.  Later preparations leave it alone;
  *   - shutdown_limit_begin() and shutdown_limit_end() may be paired any
  *     number of times, with limits that differ.
  */
@@ -37,10 +41,10 @@
 struct mount;
 
 /* How long a volume may hold a shutdown with failures, in milliseconds. */
-#define SHUTDOWN_LIMIT_MS	300000ULL
+#define SHUTDOWN_LIMIT_MS	60000ULL
 
 /* The most one gap between two preparations counts, in milliseconds. */
-#define SHUTDOWN_LIMIT_GAP_MS	60000ULL
+#define SHUTDOWN_LIMIT_GAP_MS	10000ULL
 
 /*
  * What a volume was charged, over every preparation that saw it.
@@ -83,8 +87,11 @@ void shutdown_limit_request(uint64_t submitted, int error);
 /* Begins one volume's part of a preparation. */
 void shutdown_limit_volume(struct mount *mount);
 
-/* Tells whether a volume has had its time, and stops it once it has. */
-int shutdown_limit_over(struct mount *mount);
+/* Takes a file's sync result and tells whether the pass over its volume ends there. */
+int shutdown_limit_file(struct mount *mount, int error);
+
+/* Tells whether a volume failed at the last preparation. */
+int shutdown_limit_failed(const struct mount *mount);
 
 /* Takes a volume's sync result and reports what of it still holds the shutdown. */
 int shutdown_limit_settle(struct mount *mount, int error);

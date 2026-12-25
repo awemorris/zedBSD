@@ -95,7 +95,7 @@ system_shutdown_prepare(
 	/* Ends the writeback; from here on the volumes are on disk. */
 	if (writeback_shutdown_finish != NULL)
 		writeback_shutdown_finish(1);
-	kern_logf("shutdown: the volumes are synced; flushing the disks\n");
+	kern_logf("shutdown: the volumes are written or given up; flushing the disks\n");
 
 	/*
 	 * Flushes every disk's write cache before the network stops (BUG-305).
@@ -104,7 +104,7 @@ system_shutdown_prepare(
 	 * disks would otherwise depend on the network stopping in time.
 	 */
 	shutdown_disks_flush();
-	kern_logf("shutdown: the disks are flushed; stopping the network\n");
+	kern_logf("shutdown: the disks were told to flush; stopping the network\n");
 
 	/*
 	 * Stops the platform's device threads first, so none publishes a
@@ -189,7 +189,7 @@ shutdown_volumes(
 		}
 	}
 
-	/* Closes the writeback and drains it. */
+	/* Closes the writeback; the volumes are written below. */
 	if (first_error == 0 && writeback_shutdown_begin != NULL) {
 		first_error = writeback_shutdown_begin();
 		if (first_error != 0) {

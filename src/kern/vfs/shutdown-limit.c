@@ -11,20 +11,26 @@
  * A preparation runs on one thread at a time: shutdown_limit_begin() records
  * it, and every function here does nothing for any other thread.  So what is
  * measured needs no lock.  The disk layer reports each request it waited for,
- * the writeback and the mount layer report each volume before and after its
- * sync, and the page write-back asks between two files whether the volume has
- * had its time.
+ * the mount layer reports each volume before and after its sync, and the page
+ * write-back reports the result of each file.
  *
- * A volume is charged for what failed: the time its failing requests took,
- * and the time between two preparations it failed in without leaving fewer
- * pages to write.  A volume that is still being written, however slowly, is
- * charged nothing for the wait between tries.  Every error counts, a passing
- * one such as EBUSY or ENOMEM too.
+ * One preparation syncs every volume once, those with no record of a failure
+ * first.  A volume that fails for the first time ends the pass over its files
+ * at the first one that fails, and the rest waits for the next preparation;
+ * one that failed at the last preparation too tries every file.  A volume
+ * given up is left alone from then on.
  *
- * A volume is judged after its sync, and between two files when something
- * failed since it was last looked at.  Before it is given up, what it has
- * left to write is counted again, so that a volume that writes again is not
- * given up for the waits before it did.
+ * A volume is charged for what failed: the time the failing requests of a
+ * file, or of the file system's sync, took where it ended in an error, and
+ * the time between two preparations it failed in without leaving fewer pages
+ * to write.  A request that passed when written again is charged nothing, and
+ * neither is a volume that is still being written, however slowly, for the
+ * wait between tries.  Every error counts, a passing one such as EBUSY or
+ * ENOMEM too.
+ *
+ * A volume is judged after its sync, and after each file that failed.  Before
+ * it is given up, what it has left to write is counted again, so that a
+ * volume that writes again is not given up for the waits before it did.
  *
  * Only the dirty pages of files, with those given up, tell that a volume
  * writes on.  The lines of the buffer cache (metadata, the small ends of
@@ -196,17 +202,23 @@ shutdown_limit_volume(
 }
 
 /*
- * Tells whether a volume has had its time, and stops it once it has.
+ * Takes the result of one file's sync, and tells whether the pass over the
+ * volume's files ends here.
  *
- * The caller holds none of the file system's locks, as the stop may take
- * them.  Reports 0 outside a preparation.
+ * A volume that fails for the first time ends its pass, so that its other
+ * files are tried at the next preparation, after the volumes that take their
+ * data; one that failed at the last preparation too goes on to every file.
+ * The caller holds none of the file system's locks, as the stop may take them.
+ * Reports 0 outside a preparation.
  */
 int
-shutdown_limit_over(
-	struct mount *mount)
+shutdown_limit_file(
+	struct mount *mount,
+	int error)
 {
 	struct shutdown_limit *limit;
 	int measured;
+	int failed;
 	int over;
 
 	/* Nothing but a shutdown gives a volume up. */
@@ -216,14 +228,51 @@ shutdown_limit_over(
 	if (!measured)
 		return 0;
 
-	/* A volume in which nothing failed since the last look is being written: it is judged after its sync. */
+	/* A file that was written, or one of a volume given up, is charged nothing. */
 	limit = &mount->m_shutdown;
-	if (!limit->gave_up && pending == 0)
+	if (error == 0 || limit->gave_up) {
+		pending = 0;
 		return 0;
+	}
 
 	/* Charges what failed, and gives the volume up once it has had its time. */
 	over = judge(mount);
-	return over;
+	if (over)
+		return 1;
+
+	/* A volume new to failing leaves its other files to the next preparation. */
+	failed = shutdown_limit_failed(mount);
+	if (!failed)
+		return 1;
+
+	/* Succeeded: the pass goes on to the next file. */
+	return 0;
+}
+
+/*
+ * Tells whether a volume failed at the last preparation.
+ */
+int
+shutdown_limit_failed(
+	const struct mount *mount)
+{
+	const struct shutdown_limit *limit;
+
+	/* No volume, no failure. */
+	if (mount == NULL)
+		return 0;
+
+	/* 0 says it never failed, though 0 and one more make the first number. */
+	limit = &mount->m_shutdown;
+	if (limit->failed == 0)
+		return 0;
+
+	/* It failed, but not at the preparation before this one. */
+	if (limit->failed + 1U != round_number)
+		return 0;
+
+	/* Succeeded: it failed at the last preparation. */
+	return 1;
 }
 
 /*
@@ -254,21 +303,15 @@ shutdown_limit_settle(
 	if (error != 0 && !limit->gave_up) {
 		/* A volume that wrote more than before is still being written, and waits for nothing. */
 		advanced = note_progress(mount, limit);
-		if (!advanced) {
-			if (limit->failed + 1U == round_number) {
-				/* It failed at the last try and wrote nothing since. */
-				limit->waiting += round_gap;
-			} else if (limit->failed != round_number) {
-				/* A preparation passed in between without failing. */
-				limit->waiting = 0;
-			}
+		if (!advanced && limit->failed != 0) {
+			/* It failed before and wrote nothing since. */
+			limit->waiting += round_gap;
 		}
 		limit->failed = round_number;
 	}
 
-	/* A volume that was written holds nothing: its time is counted, and it is not given up for it. */
+	/* A volume that was written holds nothing, and what passed when written again is not counted. */
 	if (error == 0 && !limit->gave_up) {
-		limit->failing += pending;
 		pending = 0;
 		return 0;
 	}

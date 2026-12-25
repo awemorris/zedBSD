@@ -317,11 +317,15 @@ the same way, calls `sync()` and asks `/dev/system` for the final action
 kernel cannot cut the power, init halts instead. If the kernel refuses the
 action because the volumes cannot be written, init retries (every 5 seconds,
 then every 60 seconds, with a warning) and does not halt or reset while the
-kernel refuses. The kernel gives up on a volume once the time spent on its
+kernel refuses. The kernel writes the volumes with no record of a failure
+before the others, and leaves the rest of a volume that fails for the first
+time to the next try. It gives up on a volume once the time spent on its
 failing writes, and the waits between tries in which nothing more of it was
-written, reach five minutes, counted for each volume by itself: it then gives
+written, reach one minute, counted for each volume by itself: it then gives
 up what it still held for that volume, names the volume in its log and goes
-on. A volume that is written without failures, however slowly, is waited for.
+on. A volume that is written without failures, however slowly, is waited for,
+and so is one whose writes pass when they are tried again, whose time is not
+counted.
 A shutdown preparation that fails, or a power cut that the platform cannot
 make, also shows the text console again, even after a quiet boot
 (`kmsg=quiet`), so that init's warning and the kernel's line can be read once
