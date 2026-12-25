@@ -6667,6 +6667,9 @@ cascade_compute(
 		style->font_italic = parent->font_italic;
 		style->font_style = parent->font_style;
 		style->font_oblique = parent->font_oblique;
+		style->font_variant_caps = parent->font_variant_caps;
+		style->font_stretch = parent->font_stretch;
+		style->font_non_shorthand = parent->font_non_shorthand;
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
@@ -7612,6 +7615,7 @@ css_initial_style(
 	style->animation_more = NULL;
 	style->background_density = 1.0f;
 	style->background_repeat = CSS_REPEAT_BOTH;
+	style->font_stretch = 100.0f;
 	style->background_attachment = CSS_BACKGROUND_SCROLL;
 	style->translate_own[0].unit = CSS_UNIT_PX;
 	style->translate_own[1].unit = CSS_UNIT_PX;
@@ -21660,6 +21664,7 @@ cascade_apply(
 		    property == CSS_PROP_FONT_WEIGHT ||
 		    property == CSS_PROP_FONT_STYLE ||
 		    property == CSS_PROP_FONT_FAMILY ||
+		    (property >= CSS_PROP_FONT_VARIANT_CAPS && property <= CSS_PROP_FONT_LANGUAGE_OVERRIDE) ||
 		    property == CSS_PROP_LINE_HEIGHT ||
 		    property == CSS_PROP_TEXT_ALIGN ||
 		    property == CSS_PROP_TEXT_INDENT ||
@@ -22042,6 +22047,33 @@ cascade_apply(
 	case CSS_PROP_FONT_STYLE:
 		cascade_font_style(style, value);
 		break;
+	case CSS_PROP_FONT_VARIANT_CAPS:
+		style->font_variant_caps = (uint8_t)value->keyword;
+		break;
+	case CSS_PROP_FONT_STRETCH:
+		style->font_stretch = value->number;
+		break;
+	case CSS_PROP_FONT_KERNING:
+	case CSS_PROP_FONT_VARIANT_LIGATURES:
+	case CSS_PROP_FONT_VARIANT_NUMERIC:
+	case CSS_PROP_FONT_VARIANT_EAST_ASIAN:
+	case CSS_PROP_FONT_VARIANT_ALTERNATES:
+	case CSS_PROP_FONT_VARIANT_POSITION:
+	case CSS_PROP_FONT_VARIANT_EMOJI:
+	case CSS_PROP_FONT_OPTICAL_SIZING:
+	case CSS_PROP_FONT_VARIATION_SETTINGS:
+	case CSS_PROP_FONT_FEATURE_SETTINGS:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_FONT_LANGUAGE_OVERRIDE: {
+		uint16_t bit;
+
+		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
+		if (value->keyword != 0)
+			style->font_non_shorthand |= bit;
+		else
+			style->font_non_shorthand &= (uint16_t)~bit;
+		break;
+	}
 	case CSS_PROP_FONT_FAMILY:
 		cascade_families(style, value);
 		break;
@@ -23417,6 +23449,30 @@ cascade_inherit(
 		style->font_style = parent->font_style;
 		style->font_oblique = parent->font_oblique;
 		break;
+	case CSS_PROP_FONT_VARIANT_CAPS:
+		style->font_variant_caps = parent->font_variant_caps;
+		break;
+	case CSS_PROP_FONT_STRETCH:
+		style->font_stretch = parent->font_stretch;
+		break;
+	case CSS_PROP_FONT_KERNING:
+	case CSS_PROP_FONT_VARIANT_LIGATURES:
+	case CSS_PROP_FONT_VARIANT_NUMERIC:
+	case CSS_PROP_FONT_VARIANT_EAST_ASIAN:
+	case CSS_PROP_FONT_VARIANT_ALTERNATES:
+	case CSS_PROP_FONT_VARIANT_POSITION:
+	case CSS_PROP_FONT_VARIANT_EMOJI:
+	case CSS_PROP_FONT_OPTICAL_SIZING:
+	case CSS_PROP_FONT_VARIATION_SETTINGS:
+	case CSS_PROP_FONT_FEATURE_SETTINGS:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_FONT_LANGUAGE_OVERRIDE: {
+		uint16_t bit;
+
+		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
+		style->font_non_shorthand = (uint16_t)((style->font_non_shorthand & ~bit) | (parent->font_non_shorthand & bit));
+		break;
+	}
 	case CSS_PROP_FONT_FAMILY:
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));

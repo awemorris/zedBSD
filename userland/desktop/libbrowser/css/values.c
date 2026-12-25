@@ -79,6 +79,7 @@ enum values_shorthand {
 	SHORT_BACKGROUND_POSITION,
 	SHORT_BACKGROUND_SIZE,
 	SHORT_FONT,
+	SHORT_FONT_VARIANT,
 	SHORT_TEXT_DECORATION,
 	SHORT_TEXT_EMPHASIS,
 	SHORT_LIST_STYLE,
@@ -584,6 +585,22 @@ static const struct values_name values_names[] = {
 	{ "-webkit-mask-composite", SHORT_WEBKIT_MASK_COMPOSITE },
 	{ "mask-mode", CSS_PROP_MASK_MODE },
 	{ "font", SHORT_FONT },
+	{ "font-variant", SHORT_FONT_VARIANT },
+	{ "font-variant-caps", CSS_PROP_FONT_VARIANT_CAPS },
+	{ "font-stretch", CSS_PROP_FONT_STRETCH },
+	{ "font-width", CSS_PROP_FONT_STRETCH },
+	{ "font-kerning", CSS_PROP_FONT_KERNING },
+	{ "font-variant-ligatures", CSS_PROP_FONT_VARIANT_LIGATURES },
+	{ "font-variant-numeric", CSS_PROP_FONT_VARIANT_NUMERIC },
+	{ "font-variant-east-asian", CSS_PROP_FONT_VARIANT_EAST_ASIAN },
+	{ "font-variant-alternates", CSS_PROP_FONT_VARIANT_ALTERNATES },
+	{ "font-variant-position", CSS_PROP_FONT_VARIANT_POSITION },
+	{ "font-variant-emoji", CSS_PROP_FONT_VARIANT_EMOJI },
+	{ "font-optical-sizing", CSS_PROP_FONT_OPTICAL_SIZING },
+	{ "font-variation-settings", CSS_PROP_FONT_VARIATION_SETTINGS },
+	{ "font-feature-settings", CSS_PROP_FONT_FEATURE_SETTINGS },
+	{ "font-size-adjust", CSS_PROP_FONT_SIZE_ADJUST },
+	{ "font-language-override", CSS_PROP_FONT_LANGUAGE_OVERRIDE },
 	{ "text-decoration", SHORT_TEXT_DECORATION },
 	{ "list-style", SHORT_LIST_STYLE },
 
@@ -1646,16 +1663,16 @@ static const struct values_keyword values_relative_size[] = {
 	{ NULL, 0 }
 };
 
-/* The widths of a face the font shorthand names (each face has one width, so they choose nothing). */
+/* The widths of a face the font shorthand names, stored as tenths of a percent. */
 static const struct values_keyword values_font_stretch[] = {
-	{ "ultra-condensed", 0 },
-	{ "extra-condensed", 0 },
-	{ "condensed", 0 },
-	{ "semi-condensed", 0 },
-	{ "semi-expanded", 0 },
-	{ "expanded", 0 },
-	{ "extra-expanded", 0 },
-	{ "ultra-expanded", 0 },
+	{ "ultra-condensed", 500 },
+	{ "extra-condensed", 625 },
+	{ "condensed", 750 },
+	{ "semi-condensed", 875 },
+	{ "semi-expanded", 1125 },
+	{ "expanded", 1250 },
+	{ "extra-expanded", 1500 },
+	{ "ultra-expanded", 2000 },
 	{ NULL, 0 }
 };
 
@@ -2544,6 +2561,68 @@ css_parse_property(
 		return EINVAL;
 	case SHORT_FONT:
 		return css_parse_font(parse, tokens, count, out, out_count);
+	case SHORT_FONT_VARIANT: {
+		struct css_value reset;
+		struct css_value fv;
+		size_t fi;
+		size_t fwords;
+		const struct css_token *ftok;
+		int fprop;
+
+		memset(&reset, 0, sizeof(reset));
+		reset.kind = CSS_VALUE_KEYWORD;
+		reset.keyword = 0;
+		fwords = 0;
+		ftok = NULL;
+		for (fi = 0; fi < count; fi++) {
+			if (tokens[fi].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			fwords++;
+			if (ftok == NULL)
+				ftok = &tokens[fi];
+		}
+		if (fwords == 0 || ftok == NULL)
+			return EINVAL;
+		if (fwords == 1U && ftok->type == CSS_TOKEN_IDENT && css_ident_equal(ftok, "normal")) {
+			values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &reset);
+			for (fprop = CSS_PROP_FONT_VARIANT_LIGATURES; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
+				values_add(out, out_count, fprop, &reset);
+			return 0;
+		}
+		if (fwords == 1U && ftok->type == CSS_TOKEN_IDENT && css_ident_equal(ftok, "none")) {
+			fv = reset;
+			fv.keyword = 1;
+			values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &reset);
+			values_add(out, out_count, CSS_PROP_FONT_VARIANT_LIGATURES, &fv);
+			for (fprop = CSS_PROP_FONT_VARIANT_NUMERIC; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
+				values_add(out, out_count, fprop, &reset);
+			return 0;
+		}
+		if (fwords == 1U && ftok->type == CSS_TOKEN_IDENT && css_ident_equal(ftok, "small-caps")) {
+			fv = reset;
+			fv.keyword = 1;
+			values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &fv);
+			for (fprop = CSS_PROP_FONT_VARIANT_LIGATURES; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
+				values_add(out, out_count, fprop, &reset);
+			return 0;
+		}
+		/* Any other valid font-variant keyword(s) set a non-shorthand variant so computed font is empty. */
+		for (fi = 0; fi < count; fi++) {
+			if (tokens[fi].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (tokens[fi].type != CSS_TOKEN_IDENT && tokens[fi].type != CSS_TOKEN_FUNCTION)
+				return EINVAL;
+			if (tokens[fi].type == CSS_TOKEN_IDENT &&
+			    (css_ident_equal(&tokens[fi], "normal") || css_ident_equal(&tokens[fi], "none")))
+				return EINVAL;
+		}
+		fv = reset;
+		fv.keyword = 2;
+		values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &fv);
+		for (fprop = CSS_PROP_FONT_VARIANT_LIGATURES; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
+			values_add(out, out_count, fprop, &reset);
+		return 0;
+	}
 	case SHORT_MARGIN_INLINE:
 		return values_pair(parse, CSS_PROP_MARGIN_INLINE_START, CSS_PROP_MARGIN_INLINE_END, tokens, count, out, out_count);
 	case SHORT_MARGIN_BLOCK:
@@ -2755,6 +2834,19 @@ values_system_font(
 	value.family_face = CSS_FAMILY_SANS_SERIF;
 	values_add(out, out_count, CSS_PROP_FONT_FAMILY, &value);
 
+	/* Reset variant, stretch, and non-shorthand font longhands. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = 0;
+	values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &value);
+	value.kind = CSS_VALUE_NUMBER;
+	value.number = 100.0f;
+	values_add(out, out_count, CSS_PROP_FONT_STRETCH, &value);
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = 0;
+	for (int fprop = CSS_PROP_FONT_KERNING; fprop <= CSS_PROP_FONT_LANGUAGE_OVERRIDE; fprop++)
+		values_add(out, out_count, fprop, &value);
+
 	/* Succeeded: the longhands are declared. */
 	return 0;
 }
@@ -2834,7 +2926,7 @@ css_parse_font(
 			continue;
 		}
 
-		/* The variant and the stretch, which are not drawn, are read past. */
+		/* The variant and the stretch, which are not drawn, are recorded for computed font. */
 		if (!varied && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "small-caps")) {
 			varied = 1;
 			index = values_skip_space(tokens, count, index + 1U);
@@ -2842,7 +2934,7 @@ css_parse_font(
 		}
 		found = values_keyword(values_font_stretch, &tokens[index], &keyword);
 		if (found && !stretched) {
-			stretched = 1;
+			stretched = keyword;
 			index = values_skip_space(tokens, count, index + 1U);
 			continue;
 		}
@@ -2853,7 +2945,7 @@ css_parse_font(
 	if (index >= count)
 		return EINVAL;
 
-	/* The style and the weight no word gives are normal. */
+	/* The style, weight, variant-caps, stretch, and non-shorthand resets. */
 	memset(&value, 0, sizeof(value));
 	value.kind = CSS_VALUE_KEYWORD;
 	if (!styled) {
@@ -2864,6 +2956,17 @@ css_parse_font(
 		value.keyword = 400;
 		values_add(out, out_count, CSS_PROP_FONT_WEIGHT, &value);
 	}
+	value.keyword = varied ? 1 : 0;
+	values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &value);
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_NUMBER;
+	value.number = stretched != 0 ? (float)stretched / 10.0f : 100.0f;
+	values_add(out, out_count, CSS_PROP_FONT_STRETCH, &value);
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = 0;
+	for (words = CSS_PROP_FONT_KERNING; words <= CSS_PROP_FONT_LANGUAGE_OVERRIDE; words++)
+		values_add(out, out_count, words, &value);
 
 	/*
 	 * The size, and an optional line height after a slash (with space around it or not).  Either is one token or a
@@ -5935,29 +6038,51 @@ css_value_canonical(
 			double x;
 			double y;
 			double z;
+			int neg;
 
 			x = tokens[parts[0]].number;
 			y = tokens[parts[1]].number;
 			z = tokens[parts[2]].number;
-			if (x == 1.0 && y == 0.0 && z == 0.0) {
+			neg = 0;
+			if (x != 0.0 && y == 0.0 && z == 0.0) {
+				neg = x < 0.0;
 				error = shape_put(out, "x ");
-			} else if (x == 0.0 && y == 1.0 && z == 0.0) {
+			} else if (x == 0.0 && y != 0.0 && z == 0.0) {
+				neg = y < 0.0;
 				error = shape_put(out, "y ");
-			} else if (x == 0.0 && y == 0.0 && z == 1.0) {
+			} else if (x == 0.0 && y == 0.0 && z != 0.0) {
+				neg = z < 0.0;
 				error = 0;
 			} else {
 				goto done;
 			}
-			if (error == 0)
-				error = wb_units_append(out, units.data + tokens[parts[3]].source_start,
-				    tokens[parts[3]].source_end - tokens[parts[3]].source_start);
+			if (error == 0) {
+				const struct css_token *ang = &tokens[parts[3]];
+
+				if (!neg) {
+					error = wb_units_append(out, units.data + ang->source_start,
+					    ang->source_end - ang->source_start);
+				} else if (ang->type == CSS_TOKEN_DIMENSION) {
+					char nbuf[64];
+					double v = -ang->number;
+
+					if (v == 0.0)
+						v = 0.0;
+					snprintf(nbuf, sizeof(nbuf), "%g", v);
+					error = shape_put(out, nbuf);
+					if (error == 0)
+						error = wb_units_append(out, ang->text, ang->length);
+				} else {
+					goto done;
+				}
+			}
 			if (error == 0)
 				*handled = 1;
 		}
 		goto done;
 	}
 
-	/* font-family: quote multi-word unquoted names, unescape single idents, preserve quoted strings. */
+	/* font-family: quote multi-word or unparseable-ident names, escape control chars in strings, unescape valid single idents. */
 	if (is_family) {
 		int families;
 
@@ -5980,13 +6105,23 @@ css_value_canonical(
 			if (tokens[index].type == CSS_TOKEN_STRING) {
 				error = shape_put(out, "\"");
 				for (at = 0; error == 0 && at < tokens[index].length; at++) {
+					char esc[16];
 					uint16_t u;
 
 					u = tokens[index].text[at];
-					if (u == '"' || u == '\\')
+					if (u == 0U) {
+						uint16_t rep = 0xfffdU;
+						error = wb_units_append(out, &rep, 1U);
+					} else if (u <= 0x1fU || u == 0x7fU) {
+						snprintf(esc, sizeof(esc), "\\%x ", (unsigned)u);
+						error = shape_put(out, esc);
+					} else if (u == '"' || u == '\\') {
 						error = shape_put(out, "\\");
-					if (error == 0)
+						if (error == 0)
+							error = wb_units_append(out, &u, 1U);
+					} else {
 						error = wb_units_append(out, &u, 1U);
+					}
 				}
 				if (error == 0)
 					error = shape_put(out, "\"");
@@ -6008,6 +6143,7 @@ css_value_canonical(
 				}
 				if (idents == 1U) {
 					const char *gen;
+					int plain_ident;
 
 					gen = NULL;
 					for (at = 0; at < sizeof(generics) / sizeof(generics[0]); at++) {
@@ -6016,19 +6152,83 @@ css_value_canonical(
 							break;
 						}
 					}
-					if (gen != NULL)
+					plain_ident = tokens[first].length > 0U;
+					if (plain_ident) {
+						uint16_t u0 = tokens[first].text[0];
+
+						if (u0 >= '0' && u0 <= '9')
+							plain_ident = 0;
+						else if (u0 == '-') {
+							if (tokens[first].length == 1U)
+								plain_ident = 0;
+							else {
+								uint16_t u1 = tokens[first].text[1];
+								if (u1 == '-' || (u1 >= '0' && u1 <= '9'))
+									plain_ident = 0;
+							}
+						}
+						for (at = 0; plain_ident && at < tokens[first].length; at++) {
+							uint16_t u = tokens[first].text[at];
+
+							if (!((u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') ||
+							      (u >= '0' && u <= '9') || u == '-' || u == '_' || u >= 0x80U))
+								plain_ident = 0;
+						}
+					}
+					if (gen != NULL) {
 						error = shape_put(out, gen);
-					else
+					} else if (plain_ident) {
 						error = wb_units_append(out, tokens[first].text, tokens[first].length);
+					} else {
+						error = shape_put(out, "\"");
+						for (at = 0; error == 0 && at < tokens[first].length; at++) {
+							char esc[16];
+							uint16_t u = tokens[first].text[at];
+
+							if (u == 0U) {
+								uint16_t rep = 0xfffdU;
+								error = wb_units_append(out, &rep, 1U);
+							} else if (u <= 0x1fU || u == 0x7fU) {
+								snprintf(esc, sizeof(esc), "\\%x ", (unsigned)u);
+								error = shape_put(out, esc);
+							} else if (u == '"' || u == '\\') {
+								error = shape_put(out, "\\");
+								if (error == 0)
+									error = wb_units_append(out, &u, 1U);
+							} else {
+								error = wb_units_append(out, &u, 1U);
+							}
+						}
+						if (error == 0)
+							error = shape_put(out, "\"");
+					}
 				} else {
 					error = shape_put(out, "\"");
 					for (at = first; error == 0 && at < end; at++) {
+						size_t ci;
+
 						if (tokens[at].type != CSS_TOKEN_IDENT)
 							continue;
 						if (at > first)
 							error = shape_put(out, " ");
-						if (error == 0)
-							error = wb_units_append(out, tokens[at].text, tokens[at].length);
+						for (ci = 0; error == 0 && ci < tokens[at].length; ci++) {
+							char esc[16];
+							uint16_t u = tokens[at].text[ci];
+
+							if (u == 0U) {
+								uint16_t rep = 0xfffdU;
+								error = wb_units_append(out, &rep, 1U);
+							} else if (u <= 0x1fU || u == 0x7fU) {
+								snprintf(esc, sizeof(esc), "\\%x ", (unsigned)u);
+								error = shape_put(out, esc);
+							} else if (u == '"' || u == '\\') {
+								error = shape_put(out, "\\");
+								if (error == 0)
+									error = wb_units_append(out, &u, 1U);
+							} else {
+								error = wb_units_append(out, &u, 1U);
+							}
+						}
 					}
 					if (error == 0)
 						error = shape_put(out, "\"");
@@ -8914,6 +9114,244 @@ values_single(
 		return 0;
 	}
 
+	/* Font sub-properties tracked for computed font shorthand serialization. */
+	if (property >= CSS_PROP_FONT_VARIANT_CAPS && property <= CSS_PROP_FONT_LANGUAGE_OVERRIDE) {
+		if (property == CSS_PROP_FONT_VARIANT_CAPS) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			value->kind = CSS_VALUE_KEYWORD;
+			if (css_ident_equal(&tokens[0], "normal"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "small-caps"))
+				value->keyword = 1;
+			else if (css_ident_equal(&tokens[0], "all-small-caps") ||
+			    css_ident_equal(&tokens[0], "petite-caps") ||
+			    css_ident_equal(&tokens[0], "all-petite-caps") ||
+			    css_ident_equal(&tokens[0], "unicase") ||
+			    css_ident_equal(&tokens[0], "titling-caps"))
+				value->keyword = 2;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_STRETCH) {
+			value->kind = CSS_VALUE_NUMBER;
+			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT) {
+				if (css_ident_equal(&tokens[0], "normal")) {
+					value->number = 100.0f;
+					return 0;
+				}
+				if (values_keyword(values_font_stretch, &tokens[0], &keyword)) {
+					value->number = (float)keyword / 10.0f;
+					return 0;
+				}
+				return EINVAL;
+			}
+			if (count == 1U && tokens[0].type == CSS_TOKEN_PERCENTAGE && tokens[0].number >= 0.0) {
+				value->number = (float)tokens[0].number;
+				return 0;
+			}
+			if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION) {
+				struct values_fixed fixed;
+
+				if (values_fixed_calc(tokens, count, &fixed) == 0 && fixed.type == VALUES_FIXED_PERCENT) {
+					value->number = (float)(fixed.value < 0.0 ? 0.0 : fixed.value);
+					return 0;
+				}
+			}
+			return EINVAL;
+		}
+		value->kind = CSS_VALUE_KEYWORD;
+		if (property == CSS_PROP_FONT_KERNING) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (css_ident_equal(&tokens[0], "auto"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "normal") || css_ident_equal(&tokens[0], "none"))
+				value->keyword = 1;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_VARIANT_POSITION) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (css_ident_equal(&tokens[0], "normal"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "sub") || css_ident_equal(&tokens[0], "super"))
+				value->keyword = 1;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_VARIANT_EMOJI) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (css_ident_equal(&tokens[0], "normal"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "text") || css_ident_equal(&tokens[0], "emoji") ||
+			    css_ident_equal(&tokens[0], "unicode"))
+				value->keyword = 1;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_OPTICAL_SIZING) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (css_ident_equal(&tokens[0], "auto"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "none"))
+				value->keyword = 1;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_LANGUAGE_OVERRIDE) {
+			if (count != 1U)
+				return EINVAL;
+			if (tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
+				value->keyword = 0;
+				return 0;
+			}
+			if (tokens[0].type == CSS_TOKEN_STRING) {
+				value->keyword = 1;
+				return 0;
+			}
+			return EINVAL;
+		}
+		if (property == CSS_PROP_FONT_SIZE_ADJUST) {
+			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+				value->keyword = 0;
+				return 0;
+			}
+			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "from-font")) {
+				value->keyword = 1;
+				return 0;
+			}
+			if (count == 1U && tokens[0].type == CSS_TOKEN_NUMBER && tokens[0].number >= 0.0) {
+				value->keyword = 1;
+				return 0;
+			}
+			if (count >= 2U && tokens[0].type == CSS_TOKEN_IDENT &&
+			    (css_ident_equal(&tokens[0], "ex-height") || css_ident_equal(&tokens[0], "cap-height") ||
+			     css_ident_equal(&tokens[0], "ch-width") || css_ident_equal(&tokens[0], "ic-width") ||
+			     css_ident_equal(&tokens[0], "ic-height"))) {
+				size_t at = values_skip_space(tokens, count, 1U);
+				if (at + 1U == count &&
+				    ((tokens[at].type == CSS_TOKEN_NUMBER && tokens[at].number >= 0.0) ||
+				     (tokens[at].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[at], "from-font")))) {
+					value->keyword = 1;
+					return 0;
+				}
+			}
+			return EINVAL;
+		}
+		if (property == CSS_PROP_FONT_VARIATION_SETTINGS || property == CSS_PROP_FONT_FEATURE_SETTINGS) {
+			size_t at;
+			int entries;
+
+			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
+				value->keyword = 0;
+				return 0;
+			}
+			at = 0;
+			entries = 0;
+			while (at < count) {
+				at = values_skip_space(tokens, count, at);
+				if (at >= count || tokens[at].type != CSS_TOKEN_STRING || tokens[at].length != 4U)
+					return EINVAL;
+				at = values_skip_space(tokens, count, at + 1U);
+				if (property == CSS_PROP_FONT_VARIATION_SETTINGS) {
+					if (at >= count || tokens[at].type != CSS_TOKEN_NUMBER)
+						return EINVAL;
+					at = values_skip_space(tokens, count, at + 1U);
+				} else if (at < count && tokens[at].type != CSS_TOKEN_COMMA) {
+					if (tokens[at].type == CSS_TOKEN_NUMBER) {
+						if (!tokens[at].integer || tokens[at].number < 0.0)
+							return EINVAL;
+					} else if (tokens[at].type == CSS_TOKEN_IDENT) {
+						if (!css_ident_equal(&tokens[at], "on") && !css_ident_equal(&tokens[at], "off"))
+							return EINVAL;
+					} else {
+						return EINVAL;
+					}
+					at = values_skip_space(tokens, count, at + 1U);
+				}
+				entries++;
+				if (at < count) {
+					if (tokens[at].type != CSS_TOKEN_COMMA)
+						return EINVAL;
+					at++;
+					if (at >= count)
+						return EINVAL;
+				}
+			}
+			if (entries == 0)
+				return EINVAL;
+			value->keyword = 1;
+			return 0;
+		}
+		/* font-variant-ligatures, -numeric, -east-asian, -alternates. */
+		if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
+			value->keyword = 0;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_VARIANT_LIGATURES && count == 1U &&
+		    tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+			value->keyword = 1;
+			return 0;
+		}
+		for (word = 0; word < count; word++) {
+			if (tokens[word].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (property == CSS_PROP_FONT_VARIANT_ALTERNATES && tokens[word].type == CSS_TOKEN_FUNCTION) {
+				size_t flen = values_function_length(&tokens[word], count - word);
+				word += flen - 1U;
+				continue;
+			}
+			if (tokens[word].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (property == CSS_PROP_FONT_VARIANT_LIGATURES) {
+				if (!css_ident_equal(&tokens[word], "common-ligatures") &&
+				    !css_ident_equal(&tokens[word], "no-common-ligatures") &&
+				    !css_ident_equal(&tokens[word], "discretionary-ligatures") &&
+				    !css_ident_equal(&tokens[word], "no-discretionary-ligatures") &&
+				    !css_ident_equal(&tokens[word], "historical-ligatures") &&
+				    !css_ident_equal(&tokens[word], "no-historical-ligatures") &&
+				    !css_ident_equal(&tokens[word], "contextual") &&
+				    !css_ident_equal(&tokens[word], "no-contextual"))
+					return EINVAL;
+			} else if (property == CSS_PROP_FONT_VARIANT_NUMERIC) {
+				if (!css_ident_equal(&tokens[word], "lining-nums") &&
+				    !css_ident_equal(&tokens[word], "oldstyle-nums") &&
+				    !css_ident_equal(&tokens[word], "proportional-nums") &&
+				    !css_ident_equal(&tokens[word], "tabular-nums") &&
+				    !css_ident_equal(&tokens[word], "diagonal-fractions") &&
+				    !css_ident_equal(&tokens[word], "stacked-fractions") &&
+				    !css_ident_equal(&tokens[word], "ordinal") &&
+				    !css_ident_equal(&tokens[word], "slashed-zero"))
+					return EINVAL;
+			} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+				if (!css_ident_equal(&tokens[word], "jis78") &&
+				    !css_ident_equal(&tokens[word], "jis83") &&
+				    !css_ident_equal(&tokens[word], "jis90") &&
+				    !css_ident_equal(&tokens[word], "jis04") &&
+				    !css_ident_equal(&tokens[word], "simplified") &&
+				    !css_ident_equal(&tokens[word], "traditional") &&
+				    !css_ident_equal(&tokens[word], "full-width") &&
+				    !css_ident_equal(&tokens[word], "proportional-width") &&
+				    !css_ident_equal(&tokens[word], "ruby"))
+					return EINVAL;
+			} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
+				if (!css_ident_equal(&tokens[word], "historical-forms"))
+					return EINVAL;
+			}
+		}
+		value->keyword = 1;
+		return 0;
+	}
+
 	/* clip-path takes a shape. */
 	if (property == CSS_PROP_CLIP_PATH) {
 		/* Parse the selected component with its established native grammar. */
@@ -11033,6 +11471,13 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_FONT_SIZE, value);
 		values_add(out, made, CSS_PROP_LINE_HEIGHT, value);
 		values_add(out, made, CSS_PROP_FONT_FAMILY, value);
+		for (first = CSS_PROP_FONT_VARIANT_CAPS; first <= CSS_PROP_FONT_LANGUAGE_OVERRIDE; first++)
+			values_add(out, made, first, value);
+		return;
+	case SHORT_FONT_VARIANT:
+		values_add(out, made, CSS_PROP_FONT_VARIANT_CAPS, value);
+		for (first = CSS_PROP_FONT_VARIANT_LIGATURES; first <= CSS_PROP_FONT_VARIANT_EMOJI; first++)
+			values_add(out, made, first, value);
 		return;
 	case SHORT_LIST_STYLE:
 		values_add(out, made, CSS_PROP_LIST_STYLE_POSITION, value);

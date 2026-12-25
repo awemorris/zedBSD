@@ -2200,6 +2200,10 @@ struct css_style {
 	/* The form of font-style (css_font_style), and for an oblique angle the angle in degrees (not zero). */
 	int font_style;
 	float font_oblique;
+	/* font-variant-caps (0 normal, 1 small-caps, 2 other non-normal), font-stretch (percentage, initial 100), and non-shorthand font-* mask. */
+	uint8_t font_variant_caps;
+	float font_stretch;
+	uint16_t font_non_shorthand;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;

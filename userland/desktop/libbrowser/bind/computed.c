@@ -4933,8 +4933,33 @@ computed_write_keyword(
 		}
 
 		break;
-	case COMPUTED_FONT:
+	case COMPUTED_FONT: {
+		const char *stretch_name;
+
 		error = 0;
+		if (style->font_non_shorthand != 0 || style->font_variant_caps > 1)
+			break;
+		stretch_name = NULL;
+		if (style->font_stretch == 50.0f)
+			stretch_name = "ultra-condensed ";
+		else if (style->font_stretch == 62.5f)
+			stretch_name = "extra-condensed ";
+		else if (style->font_stretch == 75.0f)
+			stretch_name = "condensed ";
+		else if (style->font_stretch == 87.5f)
+			stretch_name = "semi-condensed ";
+		else if (style->font_stretch == 100.0f)
+			stretch_name = "";
+		else if (style->font_stretch == 112.5f)
+			stretch_name = "semi-expanded ";
+		else if (style->font_stretch == 125.0f)
+			stretch_name = "expanded ";
+		else if (style->font_stretch == 150.0f)
+			stretch_name = "extra-expanded ";
+		else if (style->font_stretch == 200.0f)
+			stretch_name = "ultra-expanded ";
+		else
+			break;
 		if (style->font_style == CSS_FONT_STYLE_ITALIC)
 			error = computed_ascii("italic ", out);
 		else if (style->font_style == CSS_FONT_STYLE_OBLIQUE)
@@ -4946,11 +4971,15 @@ computed_write_keyword(
 			if (error == 0)
 				error = computed_ascii("deg ", out);
 		}
+		if (error == 0 && style->font_variant_caps == 1)
+			error = computed_ascii("small-caps ", out);
 		if (error == 0 && style->font_weight != 400) {
 			error = computed_number(style->font_weight, out);
 			if (error == 0)
 				error = computed_ascii(" ", out);
 		}
+		if (error == 0 && stretch_name[0] != '\0')
+			error = computed_ascii(stretch_name, out);
 		if (error == 0)
 			error = computed_pixels(style->font_size, out);
 		if (error == 0 && style->line_height.unit != CSS_UNIT_NORMAL && style->line_height.unit != CSS_UNIT_AUTO) {
@@ -4967,6 +4996,7 @@ computed_write_keyword(
 		if (error == 0)
 			error = computed_write_font_family(style, out);
 		break;
+	}
 	case COMPUTED_FONT_SIZE:
 		error = computed_pixels(style->font_size, out);
 		break;
@@ -7446,32 +7476,61 @@ computed_gradient_stop(
 	return error;
 }
 
-/* Writes a string in double quotes. */
+/* Writes a string in double quotes with CSSOM escaping for quotes, backslashes, and control characters. */
 static int
 computed_write_url_quoted(
 	const struct vm_string *text,
 	struct wb_units *out)
 {
+	char esc[16];
+	size_t index;
+	uint16_t unit;
 	int error;
 
 	/* The quotes around the string. */
 	error = computed_ascii("\"", out);
-	if (error != 0)
-		return error;
-	error = vm_string_append_units(text, out);
-	if (error != 0)
-		return error;
-	error = computed_ascii("\"", out);
+	for (index = 0; error == 0 && index < text->length; index++) {
+		unit = vm_string_at(text, index);
+		if (unit == 0U) {
+			uint16_t rep = 0xfffdU;
+			error = wb_units_append(out, &rep, 1U);
+		} else if (unit <= 0x1fU || unit == 0x7fU) {
+			snprintf(esc, sizeof(esc), "\\%x ", (unsigned)unit);
+			error = computed_ascii(esc, out);
+		} else if (unit == '"' || unit == '\\') {
+			error = computed_ascii("\\", out);
+			if (error == 0)
+				error = wb_units_append(out, &unit, 1U);
+		} else {
+			error = wb_units_append(out, &unit, 1U);
+		}
+	}
+	if (error == 0)
+		error = computed_ascii("\"", out);
 	return error;
 }
 
-/* Tells whether a font family's name is written in quotes: it has a character other than a letter, a digit or a hyphen. */
+/* Tells whether a font family's name cannot be written as an unquoted CSS identifier. */
 static int
 computed_needs_quotes(
 	const struct vm_string *family)
 {
 	size_t index;
 	uint16_t unit;
+	uint16_t first;
+
+	if (family->length == 0U)
+		return 1;
+	first = vm_string_at(family, 0);
+	if (first >= '0' && first <= '9')
+		return 1;
+	if (first == '-') {
+		if (family->length == 1U)
+			return 1;
+		unit = vm_string_at(family, 1);
+		if (unit == '-' || (unit >= '0' && unit <= '9'))
+			return 1;
+	}
 
 	/* Each character. */
 	for (index = 0; index < family->length; index++) {
@@ -7482,12 +7541,12 @@ computed_needs_quotes(
 			continue;
 		if (unit >= '0' && unit <= '9')
 			continue;
-		if (unit == '-')
+		if (unit == '-' || unit == '_' || unit >= 0x80U)
 			continue;
 		return 1;
 	}
 
-	/* Every character is plain. */
+	/* Every character is plain and forms a valid CSS identifier. */
 	return 0;
 }
 

@@ -1205,8 +1205,15 @@ css_whole_join(
 	base = out->length;
 	if (whole->wide)
 		return wb_units_append(out, whole->parts[0].data, whole->parts[0].length);
-	if (whole->kind == CSS_WHOLE_FONT)
+	if (whole->kind == CSS_WHOLE_FONT) {
+		for (part = WHOLE_FONT_SAID; part < whole->count; part++) {
+			if (!whole_is(&whole->parts[part], whole_font_absent[part])) {
+				*known = 0;
+				return 0;
+			}
+		}
 		return whole_join_font(whole, out);
+	}
 
 	/* The layers of each (a value of one layer is that layer). */
 	for (part = 0; part < CSS_WHOLE_MAX; part++)
