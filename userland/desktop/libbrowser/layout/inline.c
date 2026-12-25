@@ -3165,14 +3165,11 @@ inline_build_lines(
 			continue;
 		}
 
-		/* A line that starts inside boxes that repeat their borders and padding starts with their start sides. */
+		/* A line that starts inside boxes that repeat their borders and padding starts with their start sides; cloned closing edges do not count against the wrap width. */
 		close = 0;
-		if (clones) {
-			if (!opened) {
-				x += inline_clone_width(pieces, start, 1);
-				opened = 1;
-			}
-			close = inline_clone_width(pieces, index, 2);
+		if (clones && !opened) {
+			x += inline_clone_width(pieces, start, 1);
+			opened = 1;
 		}
 
 		/* A preserved tab reaches the next tab stop. */
@@ -3343,8 +3340,6 @@ inline_build_lines(
 		wraps = 0;
 		if (!box->vertical_inline && !box->ruby_spread && index > start && !pieces[index].hangs)
 			wraps = pieces[index].wrap_before;
-		if (wraps && !pieces[index].space && clones)
-			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
 		if (wraps && !pieces[index].space && x + inline_run_hyphenated(tree, pieces, index, count, line_width - x - close) + close > line_width &&
 		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
 			before = cursor;
