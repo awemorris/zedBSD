@@ -157,6 +157,7 @@ static int base_plan(const struct base_job *jobs, int packages);
 static void base_tarball_path(const char *name, const char *suffix, char *path, size_t size);
 static int base_prepare(int root_fd, const struct release_config *config, struct base_job *jobs, struct base_stage *stage, int *downloaded);
 static void base_release(int root_fd, struct base_job *jobs, struct base_stage *stage, int downloaded);
+static int base_write_out(int root_fd);
 static int base_place_rootfs(int root_fd, const struct base_job *job, const struct base_stage *stage);
 static int base_place_kernel(int root_fd, const struct base_job *job);
 static int base_replace_file(int directory_fd, const char *name, const char *temporary, int root_fd, const char *stage_rel, const uint8_t digest[32]);
@@ -1951,6 +1952,41 @@ base_release(
 }
 
 /*
+ * Writes out what a step changed.  The root file system answers for itself,
+ * and a failure of it fails the step: its names may be the old ones after the
+ * next start.  A failure of another file system, which may have nothing to do
+ * with the upgrade, is only told.  Returns 0 or an errno value.
+ */
+static int
+base_write_out(
+	int root_fd)
+{
+	int error;
+	int status;
+
+	/* Every file system; this sync() leaves its error in errno. */
+	errno = 0;
+	sync();
+	error = errno;
+	if (error != 0) {
+		fprintf(stderr, "sysinst: a file system could not be written out: %s\n", strerror(error));
+		syslog(LOG_WARNING, "sysinst: a file system could not be written out: %s", strerror(error));
+	}
+
+	/* The root file system, for its own answer. */
+	status = fsync(root_fd);
+	if (status != 0) {
+		error = errno;
+		fprintf(stderr, "sysinst: the root file system could not be written out: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: the root file system could not be written out: %s", strerror(error));
+		return error;
+	}
+
+	/* Succeeded: the step is on the disk. */
+	return 0;
+}
+
+/*
  * Puts the staged units in their places and records the release the root file
  * system is of.  The kernel keeps its own record before that, so that it stays
  * known as the release it came from.  Reports its step.  Returns 0 or 1.
@@ -1985,7 +2021,11 @@ base_place_rootfs(
 	/* The switch is done: its journal and the stage are not needed. */
 	(void)unlinkat(root_fd, BASE_JOURNAL_REL, 0);
 	base_clear_stage_tree(root_fd);
-	sync();
+
+	/* Everything is written out before the upgrade is told to have worked. */
+	error = base_write_out(root_fd);
+	if (error != 0)
+		return 1;
 
 	/* Succeeded: the root file system is upgraded. */
 	return 0;
@@ -2058,7 +2098,11 @@ base_place_kernel(
 		if (error != 0)
 			syslog(LOG_WARNING, "sysinst: the unstarted kernel cannot be marked: %s", strerror(error));
 	}
-	sync();
+
+	/* The kernel and its records are written out. */
+	error = base_write_out(root_fd);
+	if (error != 0)
+		return 1;
 
 	/* Succeeded: the kernel is upgraded. */
 	return 0;
@@ -2137,8 +2181,9 @@ base_replace_file(
 		return error;
 	}
 
-	/* The rename is flushed when the file system can; the caller's sync() is what the result rests on. */
-	(void)fsync(directory_fd);
+	/* The rename is written out; a file system that has no flush of a directory leaves it to the caller's. */
+	if (fsync(directory_fd) != 0 && errno != EINVAL && errno != EOPNOTSUPP)
+		return errno;
 
 	/* Succeeded: the file is replaced. */
 	return 0;
@@ -2404,6 +2449,7 @@ base_place_loader(
 	int staged_loader;
 	int staged_logo;
 	int failed;
+	int error;
 
 	/* What the stage holds. */
 	staged_loader = (faccessat(root_fd, BASE_STAGE_LOADER_REL, F_OK, 0) == 0);
@@ -2421,7 +2467,11 @@ base_place_loader(
 		failed = 1;
 	(void)unlinkat(root_fd, BASE_STAGE_LOADER_REL, 0);
 	(void)unlinkat(root_fd, BASE_STAGE_LOGO_REL, 0);
-	sync();
+
+	/* What was put in place is written out. */
+	error = base_write_out(root_fd);
+	if (error != 0)
+		failed = 1;
 
 	/* A failure is told where the packages' failures are. */
 	if (failed) {
