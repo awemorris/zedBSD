@@ -2990,21 +2990,34 @@ geometry_offset(
 	if (parent != NULL) {
 		body = dom_element_is(&parent->node, DOM_NS_HTML, DOM_TAG_BODY);
 		if (body) {
-			status = geometry_position(window, parent, &position, NULL, NULL);
+			int ignored;
+
+			status = geometry_position(window, parent, &ignored, &position, NULL);
 			if (status != 0)
 				return status;
 		}
 	}
-	if (parent != NULL && (!body || position != CSS_POSITION_STATIC)) {
+	if (parent != NULL && !body) {
 		geometry_box(window, parent, &parent_box);
 		if (top) {
 			value -= parent_box.offset.y - parent_box.moved_y + parent_box.border_top;
 		} else {
 			value -= parent_box.offset.x - parent_box.moved_x + parent_box.border_left;
 		}
+	} else if (parent != NULL && body && position != CSS_POSITION_STATIC) {
+		/* A positioned body offsetParent measures from body's border box (without subtracting body's border). */
+		geometry_box(window, parent, &parent_box);
+		if (top)
+			value -= parent_box.offset.y - parent_box.moved_y;
+		else
+			value -= parent_box.offset.x - parent_box.moved_x;
 	} else if (parent != NULL && body) {
-		/* A static body offsetParent measures from the document element's border box. */
+		/* A static body offsetParent measures from the document element's border box, unless an absolute child bypasses both body and html. */
 		struct dom_node *walk;
+		int el_pos;
+		int el_declared;
+		int root_pos;
+		int subtract_root;
 
 		root = NULL;
 		for (walk = element->node.document->node.first_child; walk != NULL; walk = walk->next) {
@@ -3013,7 +3026,21 @@ geometry_offset(
 				break;
 			}
 		}
-		if (root != NULL && geometry_box(window, root, &parent_box)) {
+		subtract_root = 1;
+		status = geometry_position(window, element, &el_pos, &el_declared, NULL);
+		if (status != 0)
+			return status;
+		if (el_declared == CSS_POSITION_ABSOLUTE) {
+			root_pos = CSS_POSITION_STATIC;
+			if (root != NULL) {
+				status = geometry_position(window, root, &root_pos, NULL, NULL);
+				if (status != 0)
+					return status;
+			}
+			if (root_pos == CSS_POSITION_STATIC)
+				subtract_root = 0;
+		}
+		if (subtract_root && root != NULL && geometry_box(window, root, &parent_box)) {
 			if (top)
 				value -= parent_box.offset.y - parent_box.moved_y;
 			else
