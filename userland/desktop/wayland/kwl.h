@@ -2594,14 +2594,18 @@ struct kwl_server {
 	 * atomically); the rest is memory-short.c's, on the main thread:
 	 * short_taken the count it has looked at, short_secret the part counted
 	 * while a secret was typed (left out of what the log says) and
-	 * short_next the number the next line waits for.  retry_timer wakes the
-	 * loop when a connection held back is tried again (main.c).
+	 * short_next the number the next line waits for, and short_was_secret
+	 * whether a secret was typed at its last look.  retry_timer wakes the
+	 * loop when a connection or the listener held back is tried again, and
+	 * accept_retry_ms is when the listener is waited on again (main.c).
 	 */
 	uint32_t short_count[KWL_SHORT_KINDS];
 	uint32_t short_taken[KWL_SHORT_KINDS];
 	uint32_t short_secret[KWL_SHORT_KINDS];
 	uint32_t short_next[KWL_SHORT_KINDS];
+	unsigned short_was_secret;
 	struct kwl_timer retry_timer;
+	uint64_t accept_retry_ms;
 
 	/*
 	 * The timer of the pings (toplevel.c): armed while a ping waits for its

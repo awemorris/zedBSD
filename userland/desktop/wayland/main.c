@@ -73,6 +73,14 @@ static volatile sig_atomic_t signal_wake = -1;
 static volatile sig_atomic_t child_signal = 1;
 
 /*
+ * The entries the wait set holds from the loop's start, and the most looked
+ * at by one call when the wait itself finds no memory (the kernel allocates
+ * nothing for a set of this size or less).
+ */
+#define KWL_POLL_FIRST	128U
+#define KWL_POLL_PART	32U
+
+/*
  * The event loop's wait set: the descriptors polled and, beside each, the
  * client it belongs to.  Grown as the live set does and kept for the
  * compositor's life, so that a pass allocates nothing; poll_capacity is the
@@ -92,6 +100,7 @@ static pthread_mutex_t first_failure_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int poll_set_room(size_t count);
 static void memory_rest(void);
+static int poll_in_parts(struct pollfd *descriptors, size_t count);
 static void stop_service(int signal_number);
 static void child_ended(int signal_number);
 static void signal_wake_loop(void);
@@ -1343,11 +1352,11 @@ accept_client(
 		    errno == EINTR)
 			return 0;
 
-		/* No memory for the connection now: it waits in the listener's queue while the loop rests. */
+		/* No memory for the connection now: it waits in the listener's queue, which is not waited on for a while. */
 		error = errno;
 		if (error == ENOMEM || error == ENOBUFS) {
 			server->short_count[KWL_SHORT_ACCEPT]++;
-			memory_rest();
+			server->accept_retry_ms = kwl_milliseconds() + KWL_RETRY_MS;
 			return 0;
 		}
 
@@ -1432,6 +1441,37 @@ memory_rest(
 	(void)nanosleep(&rest, NULL);
 }
 
+/*
+ * Looks at the wait set a part at a time, without waiting, when the wait on
+ * all of it finds no memory; returns how many entries have something.
+ */
+static int
+poll_in_parts(
+	struct pollfd *descriptors,
+	size_t count)
+{
+	size_t first;
+	size_t part;
+	int ready;
+	int total;
+
+	/* Each part's entries are told in place. */
+	total = 0;
+	for (first = 0U; first < count; first += part) {
+		part = count - first;
+		if (part > KWL_POLL_PART)
+			part = KWL_POLL_PART;
+
+		/* A part that fails even so tells nothing, and the next pass looks again. */
+		ready = poll(descriptors + first, part, 0);
+		if (ready > 0)
+			total += ready;
+	}
+
+	/* Succeeded: the entries ready. */
+	return total;
+}
+
 /* Services independent client streams and schedules bounded fullscreen presentations. */
 static int
 event_loop(
@@ -1476,8 +1516,14 @@ event_loop(
 	if (server->timeout_ms != UINT64_MAX && server->timeout_ms <= UINT64_MAX - started)
 		kwl_timer_set(server, &server->timeout_timer, started + server->timeout_ms);
 
+	/* The wait set's first room, so that an ordinary pass never grows it (without memory now, the passes grow it). */
+	(void)poll_set_room(KWL_POLL_FIRST);
+
 	/* Each pass rebuilds the descriptor generation snapshot after prior cleanup. */
 	while (!stop_requested && !server->failed) {
+		/* The watched descriptors the last pass's work left: a pass given up goes back to them. */
+		watched_before = server->watched_count;
+
 		/* A line to the session manager put off for want of memory is sent again on the hand-over's timer, which its tick arms (handoff.c). */
 		deferred = kl_backend_session_deferred(server->backend);
 		if (deferred != server->short_count[KWL_SHORT_SESSION]) {
@@ -1563,7 +1609,6 @@ event_loop(
 		remote = server->rdp_fd;
 		if (!server->headless)
 			remote = kwl_netdisp_rdp_fd(server);
-		watched_before = server->watched_count;
 		kwl_watch(server, remote, POLLIN);
 
 		/* Counts the OS entries after the input and fence descriptors, then the watched ones. */
@@ -1588,12 +1633,16 @@ event_loop(
 		memset(descriptors, 0, count * sizeof(*descriptors));
 		memset(clients, 0, count * sizeof(*clients));
 
-		/* The listener first. */
+		/* The listener first; it is not waited on for a while after an accept found no memory. */
+		retry_at = UINT64_MAX;
 		descriptors[0].fd = server->listener;
 		descriptors[0].events = POLLIN;
+		if (server->accept_retry_ms > now) {
+			descriptors[0].events = 0;
+			retry_at = server->accept_retry_ms;
+		}
 
 		/* Each client's connection after the listener. */
-		retry_at = UINT64_MAX;
 		index = 1;
 		for (client = server->clients; client != NULL; client = client->next) {
 			/* Retain the snapshot identity while suppressing new input on fatal connections. */
@@ -1621,7 +1670,7 @@ event_loop(
 			index++;
 		}
 
-		/* The earliest held connection's time wakes the loop. */
+		/* The earliest time of a held connection or listener wakes the loop. */
 		if (retry_at != UINT64_MAX)
 			kwl_timer_wake_at(server, &server->retry_timer, "retry", retry_at);
 
@@ -1677,12 +1726,15 @@ event_loop(
 		mark = kwl_cycles();
 		ready = poll(descriptors, count, timeout);
 
-		/* No memory for the wait itself: the loop rests and tries again. */
-		if (ready < 0 && errno == ENOMEM) {
-			server->watched_count = watched_before;
+		/*
+		 * No memory for the wait itself, which may last: the loop rests,
+		 * looks at the set in parts and goes on with the pass, so that the
+		 * timers, the input and the session manager are still served.
+		 */
+		if (ready < 0 && (errno == ENOMEM || errno == ENOBUFS)) {
 			server->short_count[KWL_SHORT_POLL]++;
 			memory_rest();
-			continue;
+			ready = poll_in_parts(descriptors, count);
 		}
 
 		/* The wait's part, and the pass's work from now on. */

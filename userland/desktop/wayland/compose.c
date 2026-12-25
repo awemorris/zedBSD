@@ -7676,6 +7676,7 @@ compose_op_wait(
 	struct kwl_compose *compose;
 	VkFence fence;
 	VkResult result;
+	VkResult status;
 
 	/* The slot's fence. */
 	compose = context;
@@ -7690,6 +7691,12 @@ compose_op_wait(
 	 * the slot's next submission.
 	 */
 	result = vkResetFences(compose->device, 1U, &fence);
+	if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+		/* A lost device can answer the reset so: the fence's status tells it apart. */
+		status = vkGetFenceStatus(compose->device, fence);
+		if (status == VK_ERROR_DEVICE_LOST)
+			return status;
+	}
 	if (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
 		compose->slots[slot % KWL_FRAME_SLOTS].fence_stale = 1U;
 		if (compose->resets_short != NULL)

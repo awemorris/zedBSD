@@ -266,16 +266,17 @@ main(void)
 	check(strstr(test_fatal_line, "operation=reset") != NULL, "the failure names the reset");
 	check(test_server.short_count[KWL_SHORT_RESET] == before + 1U, "only the wait's refusal counted");
 
-	/* A lost device reports a refused reset too: its fences show it, and the GPU is let go of. */
-	case_start(1000U, VK_ERROR_OUT_OF_DEVICE_MEMORY, 0U, VK_ERROR_DEVICE_LOST);
+	/* A lost device can answer the reset so too: the fence's status tells it at once, and the GPU is let go of. */
+	before = test_server.short_count[KWL_SHORT_RESET];
+	case_start(1U, VK_ERROR_OUT_OF_DEVICE_MEMORY, 0U, VK_ERROR_DEVICE_LOST);
 	test_compose.slots[0].fence = (VkFence)1;
 	picture(render);
-	picture(render);
 	check(test_server.failed == 0 && test_fatals == 0U && test_server.gpu_state == KWL_GPU_LOST_PENDING, "a lost GPU is let go of");
+	check(test_server.short_count[KWL_SHORT_RESET] == before && test_compose.slots[0].fence_stale == 0U, "a lost GPU is no shortage");
 
 	/* The number said at the end is what was counted. */
 	kwl_memory_short_total(&test_server);
-	check(test_server.short_taken[KWL_SHORT_RESET] == 8U, "eight refusals in all");
+	check(test_server.short_taken[KWL_SHORT_RESET] == 7U, "seven refusals in all");
 
 	kwl_render_stop(render);
 	printf("memory reset host test: %u checks, %u failures\n", test_checks, test_failures);

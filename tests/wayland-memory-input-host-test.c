@@ -28,8 +28,9 @@
 #include <time.h>
 #include <unistd.h>
 
-/* How many reads the device still refuses, and the reads made. */
+/* How many reads the device still refuses, with what, and the reads made. */
 static unsigned test_refusals;
+static int test_errno;
 static unsigned test_reads;
 
 /* The checks done and failed. */
@@ -64,7 +65,7 @@ test_read(
 	test_reads++;
 	if (test_refusals != 0U) {
 		test_refusals--;
-		errno = ENOMEM;
+		errno = test_errno;
 		return -1;
 	}
 	got = read(descriptor, events, capacity * sizeof(*events));
@@ -86,8 +87,10 @@ check(
 	}
 }
 
-int
-main(void)
+/* A device whose reads are refused with one of the errnos is rested and kept. */
+static void
+case_rest(
+	int refusal)
 {
 	static struct kwl_cursor_box box;
 	static struct kwl_input_thread input;
@@ -105,6 +108,10 @@ main(void)
 	int wakes[2];
 
 	/* The thread's state, without the thread: the steps are taken here. */
+	memset(&box, 0, sizeof(box));
+	memset(&input, 0, sizeof(input));
+	test_errno = refusal;
+	test_reads = 0U;
 	memset(&settings, 0, sizeof(settings));
 	check(kwl_cursor_box_init(&box, 10, 10, 640U, 480U) == 0, "cursor box");
 	check(pipe(wakes) == 0 && pipe(pipes) == 0, "pipes");
@@ -149,6 +156,13 @@ main(void)
 	check(counted == 3U, "three refusals counted");
 	check(test_reads == 5U, "one read a rest, then the events and the end of them");
 	check(input.readers[0].active == 1U, "the device is kept");
+}
+
+int
+main(void)
+{
+	case_rest(ENOMEM);
+	case_rest(ENOBUFS);
 
 	printf("memory input host test: %u checks, %u failures\n", test_checks, test_failures);
 	return test_failures != 0U;

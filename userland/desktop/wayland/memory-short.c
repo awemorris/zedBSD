@@ -11,8 +11,8 @@
  * then each time its number has doubled, and all of them once more when the
  * compositor ends; nothing is said while none happened.  The lines carry no
  * time, and follow the rule of a secret's typing (input-secret.c): none is
- * written while one is typed, and what was counted meanwhile is left out of
- * the numbers.
+ * written while one is typed, and what was counted meanwhile, up to the
+ * first look after it, is left out of the numbers.
  */
 
 #include "kwl.h"
@@ -48,7 +48,13 @@ kwl_memory_short_report(
 	uint32_t said;
 	unsigned kind;
 	unsigned any;
+	unsigned held;
 	int secret;
+
+	/* Whether a secret is typed now, and was at the last look: kept each pass, for what is counted between two. */
+	secret = kwl_input_secret(server);
+	held = server->short_was_secret;
+	server->short_was_secret = (unsigned)secret;
 
 	/* Whether anything was ever counted. */
 	any = 0U;
@@ -62,9 +68,12 @@ kwl_memory_short_report(
 	if (!any)
 		return;
 
-	/* What was counted while a secret is typed is set apart, and nothing is said until it is over. */
-	secret = kwl_input_secret(server);
-	memory_short_take(server, secret);
+	/*
+	 * What was counted while a secret is typed is set apart, with what was
+	 * counted since a look that saw one (part of it was still typed then),
+	 * and nothing is said until it is over.
+	 */
+	memory_short_take(server, secret || held);
 	if (secret)
 		return;
 
@@ -99,7 +108,7 @@ kwl_memory_short_total(
 	 * gone by now.
 	 */
 	secret = 0;
-	if (server->greeter || server->locked)
+	if (server->greeter || server->locked || server->short_was_secret)
 		secret = 1;
 	memory_short_take(server, secret);
 

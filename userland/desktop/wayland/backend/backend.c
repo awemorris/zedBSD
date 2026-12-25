@@ -91,8 +91,8 @@ kl_backend_close(
 	kl_backend_notify_close(backend);
 	kl_backend_events_close(backend);
 
-	/* A line kept unsent may hold a secret. */
-	memset(backend->session_unsent, 0, sizeof(backend->session_unsent));
+	/* A line kept unsent may hold a secret; a plain clearing before free may be left out by the compiler. */
+	explicit_bzero(backend->session_unsent, sizeof(backend->session_unsent));
 	free(backend);
 
 	/* The compositor's threads are no longer lent. */

@@ -878,7 +878,7 @@ input_source_fill(
 		 * No memory for the read now: the events stay in the device, which
 		 * rests a little so that its readiness does not spin the thread.
 		 */
-		if (error == ENOMEM) {
+		if (error == ENOMEM || error == ENOBUFS) {
 			reader->rest_us = kwl_microseconds() + (uint64_t)KWL_RETRY_MS * 1000U;
 			if (input->short_count != NULL)
 				(void)portable_atomic_fetch_add(input->short_count, 1U, PORTABLE_RELAXED);

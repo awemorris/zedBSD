@@ -9,9 +9,10 @@
  * The host check of the event loop when memory is refused (main.c, wire.c,
  * memory-short.c): a client's send or receive is kept and tried again, its
  * bytes in order and its descriptor with them, and the client is let go
- * only at the queue's limit; the loop's own wait and the set it waits on
- * are tried again; a new connection that cannot be had is turned away
- * alone.  Each way round is counted as often as it was taken, said at
+ * only at the queue's limit; a wait on the whole set that stays refused
+ * still serves the timers, the clients and the threads' results; the set
+ * it waits on is tried again; an accept refused holds the listener for a
+ * while, and a connection that cannot be had is turned away alone.  Each way round is counted as often as it was taken, said at
  * thinned numbers, kept out of the log while a secret is typed, and totalled
  * at the end; a failed run says its first failure again.
  *
@@ -48,8 +49,21 @@ static unsigned test_realloc_refusals;
 static unsigned test_client_refusals;
 static unsigned test_accept_refusals;
 
-/* The errno a refused send gives. */
+/* The errno a refused send gives, and a refused wait. */
 static int test_send_errno;
+static int test_poll_errno;
+
+/* Whether every wait on more than 32 entries is refused, as one the kernel must allocate for. */
+static unsigned test_poll_stuck;
+
+/* What the parts of a pass saw: the seat's ticks, the threads' results taken after a wake, the most watched at a tick. */
+static unsigned test_seat_ticks;
+static unsigned test_woken_drains;
+static int test_watch_descriptor = -1;
+static unsigned test_watched_max;
+
+/* The waits that had the listener held back. */
+static unsigned test_listener_held;
 
 /* The turns of the loop taken, when the case is done, and the waits on a held connection that were wrong. */
 static unsigned test_turns;
@@ -98,7 +112,13 @@ int kl_backend_wakes(const struct kl_backend *backend) { (void)backend; return 1
 uint32_t kl_backend_session_deferred(const struct kl_backend *backend) { (void)backend; return test_deferred; }
 void kwl_handoff_tick(struct kwl_server *server) { (void)server; test_handoffs++; }
 void kwl_window_bounds_refresh(struct kwl_server *server) { (void)server; }
-void kwl_settings_tick(struct kwl_server *server) { (void)server; }
+void
+kwl_settings_tick(struct kwl_server *server)
+{
+	if (server->watched_count > test_watched_max)
+		test_watched_max = server->watched_count;
+	kwl_watch(server, test_watch_descriptor, POLLIN);
+}
 void kwl_system_tick(struct kwl_server *server) { (void)server; }
 void kwl_ime_tick(struct kwl_server *server, uint64_t now) { (void)server; (void)now; }
 int kwl_netdisp_rdp_fd(const struct kwl_server *server) { (void)server; return -1; }
@@ -119,8 +139,8 @@ void kwl_glass_glyphs_poll(struct kwl_server *server) { (void)server; }
 void kwl_glass_blur_take(struct kwl_server *server) { (void)server; }
 void kwl_keyboard_hand_take(struct kwl_server *server) { (void)server; }
 void kwl_output_hotplug_take(struct kwl_server *server) { (void)server; }
-void kwl_input_drain(struct kwl_server *server) { (void)server; }
-void kwl_backend_seat_tick(struct kwl_server *server) { (void)server; }
+void kwl_input_drain(struct kwl_server *server) { if (server->woken != 0U) test_woken_drains++; }
+void kwl_backend_seat_tick(struct kwl_server *server) { (void)server; test_seat_ticks++; }
 void kwl_clipboard_poll(struct kwl_server *server) { (void)server; }
 void kwl_data_tick(struct kwl_server *server) { (void)server; }
 void kwl_shot_tick(struct kwl_server *server) { (void)server; }
@@ -233,10 +253,26 @@ __wrap_poll(
 	test_turns++;
 	if (test_turns >= TEST_TURNS)
 		stop_requested = 1;
-	if (test_poll_refusals != 0U) {
+	/* A look at a part of the set does not wait, and is never refused. */
+	if (timeout != 0 && test_poll_refusals != 0U) {
 		test_poll_refusals--;
-		errno = ENOMEM;
+		errno = test_poll_errno;
 		return -1;
+	}
+	if (test_poll_stuck && count > 32U) {
+		errno = test_poll_errno;
+		return -1;
+	}
+
+	/* A listener held back has no events asked for. */
+	if (test_server.listener >= 0 && test_server.accept_retry_ms > kwl_milliseconds()) {
+		for (index = 0; index < count; index++) {
+			if (descriptors[index].fd != test_server.listener)
+				continue;
+			test_listener_held++;
+			if (descriptors[index].events != 0)
+				test_held_wrong++;
+		}
 	}
 
 	/* A client held back has no events asked for. */
@@ -254,7 +290,6 @@ __wrap_poll(
 
 	if (test_done != NULL && test_done())
 		stop_requested = 1;
-	(void)timeout;
 	return __real_poll(descriptors, count, 2);
 }
 
@@ -402,6 +437,22 @@ a_few_turns(
 	void)
 {
 	return test_turns > 8U;
+}
+
+/* Done when a connection was taken. */
+static int
+client_had(
+	void)
+{
+	return test_server.clients != NULL;
+}
+
+/* Never done: the case ends by its own bound. */
+static int
+never_done(
+	void)
+{
+	return 0;
 }
 
 /* Reads what the peer holds, with a descriptor if one came; returns the bytes. */
@@ -562,20 +613,32 @@ case_loop(
 	int listener;
 	int connection;
 	uint32_t word;
+	int watched[2];
 	int peer;
 
 	/* The wait refused three times. */
 	test_poll_refusals = 3U;
+	test_poll_errno = ENOMEM;
 	loop_run(a_few_turns);
 	check(test_server.failed == 0 && test_server.short_count[KWL_SHORT_POLL] == 3U, "the wait refused: three counted");
+	check(poll_capacity >= 128U, "the wait set's first room is taken at the start");
 
-	/* The set cannot grow twice (a set of more connections than it holds). */
+	/* The set cannot grow twice (a set of more connections than it holds); what a tick watches does not pile up. */
 	(void)client_make(&peer);
-	for (word = 0U; word < 40U; word++)
+	for (word = 0U; word < 200U; word++)
 		(void)client_make(&connection);
+	check(pipe(watched) == 0, "watched pipe");
+	test_watch_descriptor = watched[0];
+	test_watched_max = 0U;
+	test_server.watched_count = 0U;
 	test_realloc_refusals = 2U;
 	loop_run(a_few_turns);
 	check(test_server.failed == 0 && test_server.short_count[KWL_SHORT_POLL] == 5U, "the set refused: two more counted");
+	check(test_watched_max <= 1U, "the watched set does not pile up over passes given up");
+	test_watch_descriptor = -1;
+	test_server.watched_count = 0U;
+	close(watched[0]);
+	close(watched[1]);
 	while (test_server.clients != NULL)
 		kwl_client_destroy(test_server.clients);
 	close(peer);
@@ -599,11 +662,14 @@ case_loop(
 	check(read(connection, &word, sizeof(word)) == 0, "no storage: the peer sees it closed");
 	close(connection);
 
-	/* An accept without memory is tried again and then succeeds. */
+	/* An accept without memory is tried again after a while, the listener not waited on meanwhile. */
 	connection = socket(AF_UNIX, SOCK_STREAM, 0);
 	check(connect(connection, (struct sockaddr *)&address, length) == 0, "connect");
 	test_accept_refusals = 2U;
-	loop_run(a_few_turns);
+	test_listener_held = 0U;
+	test_held_wrong = 0U;
+	loop_run(client_had);
+	check(test_listener_held > 0U && test_held_wrong == 0U, "accept refused: the listener is held back");
 	check(test_server.failed == 0 && test_server.clients != NULL, "accept refused: the connection is had later");
 	check(test_server.short_count[KWL_SHORT_ACCEPT] == 3U, "accept refused: two more counted");
 	while (test_server.clients != NULL)
@@ -625,6 +691,52 @@ case_session(
 	check(log_holds("KWL MEMORY short step=session count=2\n"), "session: said");
 }
 
+/*
+ * A wait that stays refused: the loop goes on in parts, so that a timer
+ * fires, a client far down the set is read, a thread's wake is seen and the
+ * seat is looked after.
+ */
+static void
+case_stuck(
+	int refusal)
+{
+	struct kwl_client *first;
+	unsigned long before;
+	uint32_t word;
+	int connection;
+	int peer;
+	unsigned index;
+
+	/* The first client made is the last in the set, beyond its first part. */
+	first = client_make(&peer);
+	for (index = 0U; index < 40U; index++)
+		(void)client_make(&connection);
+	word = 0x0badcafeU;
+	check(write(peer, &word, sizeof(word)) == 4, "stuck: request written");
+	check(write(test_server.wake[1], "w", 1U) == 1, "stuck: a thread's wake");
+
+	test_poll_stuck = 1U;
+	test_poll_errno = refusal;
+	test_seat_ticks = 0U;
+	test_woken_drains = 0U;
+	before = test_server.short_count[KWL_SHORT_POLL];
+	test_server.timeout_ms = 150U;
+	test_server.time_up = 0U;
+	loop_run(never_done);
+	check(test_server.failed == 0 && test_server.time_up != 0U, "stuck: the timers still fire");
+	check(first->input_size == 4U, "stuck: a client is still read");
+	check(test_woken_drains > 0U, "stuck: the threads' results are still taken");
+	check(test_seat_ticks > 3U, "stuck: the passes go on");
+	check(test_server.short_count[KWL_SHORT_POLL] - before >= 3U, "stuck: counted");
+
+	test_poll_stuck = 0U;
+	test_server.timeout_ms = UINT64_MAX;
+	test_server.time_up = 0U;
+	while (test_server.clients != NULL)
+		kwl_client_destroy(test_server.clients);
+	close(peer);
+}
+
 /* The lines: thinned, without a secret's part, totalled. */
 static void
 case_lines(
@@ -644,10 +756,17 @@ case_lines(
 	/* What happens while locked is neither said nor counted in the numbers. */
 	sent = test_server.short_count[KWL_SHORT_SEND];
 	test_server.locked = 1U;
+	kwl_memory_short_report(&test_server);
 	test_server.short_count[KWL_SHORT_SEND] += 100U;
 	kwl_memory_short_report(&test_server);
 	check(!log_holds("step=send count=104\n"), "nothing said under a secret");
+
+	/* What is counted between the last look under a secret and the first after it is left out too. */
+	kwl_memory_short_report(&test_server);
+	test_server.short_count[KWL_SHORT_SEND] += 50U;
 	test_server.locked = 0U;
+	kwl_memory_short_report(&test_server);
+	check(!log_holds("step=send count=54\n"), "the secret's last part is left out");
 	test_server.short_count[KWL_SHORT_SEND] += 4U;
 	kwl_memory_short_report(&test_server);
 	check(log_holds("KWL MEMORY short step=send count=8\n"), "the secret's part is left out");
@@ -657,7 +776,15 @@ case_lines(
 	kwl_memory_short_total(&test_server);
 	check(log_holds("KWL MEMORY total reset=0 send=8 "), "the total leaves the secret out");
 	check(log_holds(" input=0 session=2\n"), "the total holds the session's lines");
-	check(sent + 104U == test_server.short_count[KWL_SHORT_SEND], "the counter itself counts everything");
+	check(sent + 154U == test_server.short_count[KWL_SHORT_SEND], "the counter itself counts everything");
+
+	/* The same for what the total says. */
+	test_server.locked = 1U;
+	kwl_memory_short_report(&test_server);
+	test_server.locked = 0U;
+	test_server.short_count[KWL_SHORT_RESET] += 5U;
+	kwl_memory_short_total(&test_server);
+	check(!log_holds("total reset=5 "), "the total leaves out what follows a secret before the next look");
 }
 
 /* A failed run says its first failure again after its line. */
@@ -693,10 +820,13 @@ main(void)
 	test_server.wake[0] = wakes[0];
 	test_server.wake[1] = wakes[1];
 	check(kwl_timers_init(&test_server.timers) == 0, "timers");
+	kwl_timer_init(&test_server.timeout_timer, "timeout", timeout_fired);
 
 	case_send();
 	case_receive();
 	case_loop();
+	case_stuck(ENOMEM);
+	case_stuck(ENOBUFS);
 	case_session();
 	case_limit();
 	case_lines();
