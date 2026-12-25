@@ -70,6 +70,7 @@ override MALI_CSF_FIRMWARE_DATA := \
 	$(MALI_CSF_FIRMWARE_DIR)/arch10.12/mali_csffw.bin=$(MALI_CSF_FIRMWARE_CACHE_DIR)/mali_csffw.bin \
 	$(MALI_CSF_FIRMWARE_LICENSE_DIR)/LICENCE.mali_csffw=$(MALI_CSF_FIRMWARE_CACHE_DIR)/LICENCE.mali_csffw \
 	$(MALI_CSF_FIRMWARE_LICENSE_DIR)/WHENCE=$(MALI_CSF_FIRMWARE_CACHE_DIR)/WHENCE \
+	$(MALI_CSF_FIRMWARE_LICENSE_DIR)/+LICENSE=userland/base/licenses/mali-csf-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/mali-csf-firmware.manifest=$(MALI_CSF_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

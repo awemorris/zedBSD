@@ -91,6 +91,7 @@ override INTELBT_FIRMWARE_DATA := \
 	$(INTELBT_FIRMWARE_DIR)/ibt-1040-1050.ddc=$(INTELBT_FIRMWARE_CACHE_DIR)/ibt-1040-0041.ddc \
 	$(INTELBT_FIRMWARE_LICENSE_DIR)/LICENCE.ibt_firmware=$(INTELBT_FIRMWARE_CACHE_DIR)/LICENCE.ibt_firmware \
 	$(INTELBT_FIRMWARE_LICENSE_DIR)/WHENCE=$(INTELBT_FIRMWARE_CACHE_DIR)/WHENCE \
+	$(INTELBT_FIRMWARE_LICENSE_DIR)/+LICENSE=userland/base/licenses/intelbt-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/intelbt-firmware.manifest=$(INTELBT_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

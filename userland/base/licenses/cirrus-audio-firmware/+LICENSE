@@ -1,0 +1,7 @@
+# Firmware of linux-firmware.
+name=Cirrus Logic audio firmware (CS42L43, CS35L56)
+version=20261124
+license=LicenseRef-LICENSE.cirrus
+www=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+files=LICENSE.cirrus
+extra=WHENCE

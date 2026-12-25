@@ -38,4 +38,5 @@ noto-color-emoji:
 $(eval $(call USERLAND_PACKAGE,noto-color-emoji,Colour emoji font,*,n,package,,y,\
 	desktop,desktop/fonts/noto-color-emoji,,0644,custom,\
 	/usr/share/fonts/keiland-emoji.ttf=$(NOTO_COLOR_EMOJI_FONT) \
-	/usr/share/licenses/noto-color-emoji/OFL-1.1.txt=$(NOTO_COLOR_EMOJI_LICENSE)))
+	/usr/share/licenses/noto-color-emoji/OFL-1.1.txt=$(NOTO_COLOR_EMOJI_LICENSE) \
+	/usr/share/licenses/noto-color-emoji/+LICENSE=userland/base/licenses/noto-color-emoji/+LICENSE))

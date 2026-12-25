@@ -1,0 +1,7 @@
+# Firmware of Imagination's linux-firmware.
+name=Imagination PowerVR GPU firmware (BXE-4-32)
+version=1.1.OS@6976702
+license=LicenseRef-powervr-firmware
+www=https://gitlab.freedesktop.org/imagination/linux-firmware
+files=LICENSE.powervr
+extra=WHENCE

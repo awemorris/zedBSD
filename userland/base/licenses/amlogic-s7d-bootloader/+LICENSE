@@ -1,0 +1,11 @@
+# The bootloader of the ODROID-C5, which the image holds outside the file system.
+name=Amlogic S905X5M boot stages (ODROID-C5)
+version=odroidc5-20260610
+license=LicenseRef-amlogic-boot-stages
+files=LICENSE.amlogic amlogic-s7d-bootloader.notice
+
+name=U-Boot of Hardkernel (ODROID-C5)
+version=odroidc5-20260610
+license=GPL-2.0-only
+www=https://github.com/hardkernel/u-boot
+files=GPL-2 amlogic-s7d-bootloader.notice

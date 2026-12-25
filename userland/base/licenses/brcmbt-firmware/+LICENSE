@@ -1,0 +1,6 @@
+# Bluetooth firmware of the Raspberry Pi 4.
+name=Broadcom BCM4345C0 Bluetooth firmware
+version=1.2-9+rpt4
+license=LicenseRef-cypress-eula
+www=https://github.com/RPi-Distro/bluez-firmware
+files=LICENCE.cypress bluez-firmware.copyright

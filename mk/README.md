@@ -452,6 +452,7 @@ parentheses.
 | `make-rpi4-hdd-image.py`, `make-rpi4-ufs-root-hdd-image.py` | The MBR/FAT32 SD image for Raspberry Pi 4 and 5, and adding the UFS root and swap to it |
 | `make-mac68k-image.py`, `make-macppc32-image.py` | Apple partition map disks (mac68k, macppc32, macppc64) |
 | `rootfs-packages.py` | Copies the files that the records of the packages list into the root tree |
+| `rootfs-licenses.py` | Checks that each directory of licenses of the root tree has an index that names its files (licenses(5)) |
 | `sysroot-headers.c` | A C program that takes the headers the tree no longer has out of the sysroot |
 | `make-rootfs.py`, `zedimage-host.c`, `zedimage.py`, `ufs_format.py` | Build a UFS image from the root tree. `zedimage-host.c` is the C program that writes the image, `zedimage.py` is a helper that calls it, and `ufs_format.py` is a Python UFS writer |
 | `make-swapfile.py`, `make-data-image.py`, `overlay_journal_format.py` | The swap file, the data image that an overlay writes to, and the initial form of its journal |
