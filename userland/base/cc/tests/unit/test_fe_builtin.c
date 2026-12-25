@@ -50,6 +50,9 @@ static const char *expr_type_text(const struct fe_expr *expr);
 static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
 static const struct fe_symbol *symbol_of(struct fe_test_unit *unit, const char *name);
 static const struct ir_symbol *find_object(const struct fe_test_unit *unit, const char *name);
+static unsigned long count_persistent(const struct fe_test_unit *unit);
+static void check_persistent(const char *source, const char *name, const char *section);
+static void check_persistent_refused(const char *source, unsigned long errors, unsigned long warnings, const char *text);
 static void check_record(const char *target, const char *source, const char *tag, uint64_t size, unsigned align);
 static const struct fe_expr *open_expression(struct fe_test_unit *unit, const char *target, const char *declarations, const char *expression, unsigned flags);
 static void check_expression_type(const char *target, const char *declarations, const char *expression, const char *expected);
@@ -2211,6 +2214,85 @@ check_function_marks(
 	fe_test_close(&unit);
 }
 
+/*
+ * Checks which declarations persistent places in .persistent, and that persistent and retain take no argument.
+ *
+ * Expectations: the GNU C documentation of the variable attribute persistent
+ * (an initialized object of static storage that is not const), and the
+ * diagnostics of GCC: a warning where the attribute does nothing, an error for
+ * arguments, and the section attribute written first winning over it and it
+ * over the section attribute written later.
+ */
+static void
+test_persistent_retain(void)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *object;
+	int status;
+
+	/* An initialized object that may change goes to .persistent, a zero initializer included. */
+	check_persistent("__attribute__((persistent)) int a = 1;\n", "a", ".persistent");
+	check_persistent("__attribute__((persistent)) int z = 0;\n", "z", ".persistent");
+	check_persistent("__attribute__((persistent)) static char s[4] = \"ab\";\nchar *use(void) { return s; }\n", "s", ".persistent");
+	check_persistent("__attribute__((persistent)) const int *p = 0;\n", "p", ".persistent");
+	check_persistent("__attribute__((persistent())) int e = 1;\n", "e", ".persistent");
+	check_persistent("extern int x;\n__attribute__((persistent)) int x = 1;\nint x;\n", "x", ".persistent");
+
+	/* A static object of a block too. */
+	status = open_unit(&unit, "x86_64", "int f(void) { __attribute__((persistent)) static int n = 3; return n++; }\n", 0);
+	if (status == 0) {
+		CHECK_I64(fe_test_compile(&unit), 0);
+		CHECK_U64(unit.diag.warning_count, 0);
+		CHECK_U64(count_persistent(&unit), 1);
+		fe_test_close(&unit);
+	}
+
+	/* A declaration that gives no value does not mark the object, so a later definition without the attribute is ordinary. */
+	check_persistent_refused("__attribute__((persistent)) extern int b;\nint b = 1;\n", 0, 1, "'persistent' attribute is ignored on 'b', which has no initializer");
+
+	/* What persistent does nothing on is told by name. */
+	check_persistent_refused("__attribute__((persistent)) int u;\n", 0, 1, "'persistent' attribute is ignored on 'u', which has no initializer");
+	check_persistent_refused("__attribute__((persistent)) const int c = 2;\n", 0, 1, "'persistent' attribute is ignored on 'c', which is const");
+	check_persistent_refused("__attribute__((persistent)) const int ca[2] = { 1, 2 };\n", 0, 1, "'persistent' attribute is ignored on 'ca', which is const");
+	check_persistent_refused("__attribute__((persistent)) __thread int t = 1;\n", 0, 1, "'persistent' attribute is ignored on 't', which is thread-local");
+	check_persistent_refused("__attribute__((persistent)) void g(void) { }\n", 0, 1, "'persistent' attribute is ignored on 'g'");
+	check_persistent_refused("__attribute__((persistent)) static int h(void) { return 0; }\nint use(void) { return h(); }\n", 0, 1, "'persistent' attribute is ignored on 'h'");
+	check_persistent_refused("int f(void) { __attribute__((persistent)) int l = 4; return l; }\n", 0, 1, "'persistent' attribute is ignored on 'l'");
+	check_persistent_refused("typedef __attribute__((persistent)) int T;\nT v = 1;\n", 0, 1, "'persistent' attribute is ignored on 'T'");
+	check_persistent_refused("struct s { __attribute__((persistent)) int m; } v = { 1 };\n", 0, 1, "'persistent' attribute is ignored on 'm'");
+	check_persistent_refused("int f(__attribute__((persistent)) int q) { return q; }\n", 0, 1, "'persistent' attribute is ignored on 'q'");
+
+	/* Neither takes an argument. */
+	check_persistent_refused("__attribute__((persistent(1))) int a = 1;\n", 1, 0, "the 'persistent' attribute takes no argument");
+	check_persistent_refused("__attribute__((persistent(1, 2))) int a = 1;\n", 1, 0, "the 'persistent' attribute takes no argument");
+	check_persistent_refused("__attribute__((retain(1))) int a = 1;\n", 1, 0, "the 'retain' attribute takes no argument");
+	check_persistent("__attribute__((retain())) int r = 1;\n", "r", NULL);
+
+	/* Between persistent and section the one written first wins, in one declaration and across two. */
+	check_persistent_refused("__attribute__((section(\"mine\"), persistent)) int a = 1;\n", 0, 1, "'persistent' attribute is ignored on 'a': it conflicts with 'section'");
+	check_persistent_refused("__attribute__((section(\"mine\"))) __attribute__((persistent)) int a = 1;\n", 0, 1, "it conflicts with 'section'");
+	check_persistent_refused("__attribute__((section(\"mine\"))) extern int a;\n__attribute__((persistent)) int a = 1;\n", 0, 1, "'persistent' attribute is ignored on 'a': it conflicts with 'section'");
+
+	status = open_unit(&unit, "x86_64", "__attribute__((persistent, section(\"mine\"))) int b = 1;\n__attribute__((persistent)) int c = 1;\n__attribute__((section(\"other\"))) extern int c;\n", 0);
+	if (status == 0) {
+		CHECK_I64(fe_test_compile(&unit), 0);
+		CHECK_U64(unit.diag.warning_count, 2);
+		CHECK_I64(fe_test_diag_contains(&unit, "'section' attribute is ignored on 'b': it conflicts with 'persistent'"), 1);
+		CHECK_I64(fe_test_diag_contains(&unit, "'section' attribute is ignored on 'c': it conflicts with 'persistent'"), 1);
+		object = find_object(&unit, "b");
+		CHECK(object != NULL && object->section != NULL);
+		if (object != NULL && object->section != NULL)
+			CHECK_STR(object->section, ".persistent");
+
+		object = find_object(&unit, "c");
+		CHECK(object != NULL && object->section != NULL);
+		if (object != NULL && object->section != NULL)
+			CHECK_STR(object->section, ".persistent");
+
+		fe_test_close(&unit);
+	}
+}
+
 /* Checks that the inlining attributes and the setjmp mark reach the function of the IR. */
 static void
 test_inline_attributes(void)
@@ -3246,6 +3328,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_builtin_attributes();
+	test_persistent_retain();
 	test_inline_attributes();
 	test_builtin_functions();
 	test_builtin_offsetof();
@@ -3453,6 +3536,95 @@ symbol_of(
 
 	/* Succeeded: the symbol, or none. */
 	return symbol;
+}
+
+/* Returns how many symbols of the module are placed in .persistent. */
+static unsigned long
+count_persistent(
+	const struct fe_test_unit *unit)
+{
+	const struct ir_symbol *symbol;
+	unsigned long found;
+	uint32_t count;
+	uint32_t index;
+	int different;
+
+	/* Looks at every symbol, whatever name a block's static object was given. */
+	found = 0;
+	count = ir_symbol_count(&unit->module);
+	for (index = 0; index < count; index++) {
+		symbol = ir_symbol_at(&unit->module, index);
+		if (symbol->section == NULL)
+			continue;
+
+		different = strcmp(symbol->section, ".persistent");
+		if (different == 0)
+			found++;
+	}
+
+	/* Succeeded: the count. */
+	return found;
+}
+
+/* Compiles source without a diagnostic and checks the section of the object name, NULL meaning none was named. */
+static void
+check_persistent(
+	const char *source,
+	const char *name,
+	const char *section)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *object;
+	int status;
+
+	status = open_unit(&unit, "x86_64", source, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.warning_count, 0);
+	object = find_object(&unit, name);
+	CHECK(object != NULL);
+	if (object != NULL) {
+		if (section == NULL) {
+			CHECK(object->section == NULL);
+		} else {
+			CHECK(object->section != NULL);
+			if (object->section != NULL)
+				CHECK_STR(object->section, section);
+		}
+	}
+
+	fe_test_close(&unit);
+}
+
+/* Compiles source and checks the counts, the text of the diagnostic, and that nothing is placed in .persistent. */
+static void
+check_persistent_refused(
+	const char *source,
+	unsigned long errors,
+	unsigned long warnings,
+	const char *text)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	int status;
+
+	status = open_unit(&unit, "x86_64", source, 0);
+	if (status != 0)
+		return;
+
+	fe_test_compile(&unit);
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings)
+		printf("  source: %s", source);
+
+	CHECK_U64(found, errors);
+	CHECK_U64(unit.diag.warning_count, warnings);
+	CHECK_I64(fe_test_diag_contains(&unit, text), 1);
+	CHECK_U64(count_persistent(&unit), 0);
+	fe_test_close(&unit);
 }
 
 /* Returns the module symbol of the name, or NULL. */

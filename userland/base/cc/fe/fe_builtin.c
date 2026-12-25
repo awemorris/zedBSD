@@ -730,6 +730,7 @@ static int parse_one_attribute(struct fe_ctx *ctx, struct fe_attrs *attrs);
 static int attribute_int_argument(struct fe_ctx *ctx, const char *name, uint64_t *value);
 static int attribute_string_argument(struct fe_ctx *ctx, const char *name, const char **value);
 static void skip_attribute_arguments(struct fe_ctx *ctx);
+static int attribute_no_arguments(struct fe_ctx *ctx, const struct zc_loc *loc, const char *shown);
 static void skip_balanced(struct fe_ctx *ctx, unsigned depth);
 static int is_punct_next(struct fe_ctx *ctx, enum fe_punct punct);
 static void apply_aligned(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
@@ -1021,6 +1022,10 @@ fe_builtin_apply_symbol_attrs(
 	if (attrs->weak != 0)
 		symbol->attrs.weak = 1;
 
+	/* An object persistent placed keeps its section against a later section attribute. */
+	if (attrs->persistent != 0)
+		symbol->attrs.persistent = 1;
+
 	/* The visibility goes into the symbol's st_other; the first one named is kept. */
 	if (attrs->has_visibility != 0 && symbol->attrs.has_visibility == 0) {
 		symbol->attrs.has_visibility = 1;
@@ -1087,7 +1092,7 @@ fe_builtin_apply_symbol_attrs(
 }
 
 /*
- * Judges section, weak, alias, packed, constructor, destructor and
+ * Judges section, persistent, weak, alias, packed, constructor, destructor and
  * returns_twice by what they were written on: one the place does not take
  * is reported and taken out of attrs.
  *
@@ -1116,6 +1121,15 @@ fe_builtin_check_place(
 			zc_error(ctx->diag, loc, "the 'section' attribute cannot be applied to '%s'", name);
 
 		attrs->section = NULL;
+	}
+
+	/* persistent places only an object of static storage, so anything else is left where it would be. */
+	if (attrs->persistent != 0 &&
+	    place != FE_PLACE_EXTERNAL_OBJECT &&
+	    place != FE_PLACE_INTERNAL_OBJECT &&
+	    place != FE_PLACE_STATIC_LOCAL) {
+		report_ignored_place(ctx, loc, "persistent", name, from_system);
+		attrs->persistent = 0;
 	}
 
 	/* A weak symbol has to have external linkage. */
@@ -1166,6 +1180,78 @@ fe_builtin_check_place(
 			attrs->returns_twice = 0;
 		}
 	}
+}
+
+/*
+ * Decides what persistent asks of one declaration of an object of static
+ * storage, after fe_builtin_check_place: placing it in .persistent, or nothing
+ * with a warning.
+ *
+ * Values referenced: the GNU C documentation of the variable attribute
+ * persistent (only an initialized object that is not const is placed in
+ * .persistent, which the startup code neither clears nor initializes again
+ * after a reset) and the diagnostics of GCC.
+ */
+void
+fe_builtin_resolve_persistent(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	struct fe_attrs *attrs,
+	const struct fe_attrs *earlier,
+	int has_initializer,
+	int is_const,
+	int is_thread_local,
+	const char *name,
+	int from_system)
+{
+	const char *reason;
+	int section_first;
+
+	/* Only a stored value that may change is worth keeping over a reset. */
+	reason = NULL;
+	if (attrs->persistent != 0) {
+		if (has_initializer == 0)
+			reason = "has no initializer";
+		else if (is_const != 0)
+			reason = "is const";
+		else if (is_thread_local != 0)
+			reason = "is thread-local";
+	}
+
+	if (reason != NULL) {
+		if (from_system == 0)
+			zc_warning(ctx->diag, loc, "'persistent' attribute is ignored on '%s', which %s", name, reason);
+
+		attrs->persistent = 0;
+	}
+
+	/* A section written first, here or on an earlier declaration, wins over persistent. */
+	section_first = 0;
+	if (attrs->persistent_after_section != 0)
+		section_first = 1;
+	else if (earlier != NULL && earlier->persistent == 0 && earlier->section != NULL)
+		section_first = 1;
+
+	if (attrs->persistent != 0 && section_first != 0) {
+		if (from_system == 0)
+			zc_warning(ctx->diag, loc, "'persistent' attribute is ignored on '%s': it conflicts with 'section'", name);
+
+		attrs->persistent = 0;
+	}
+
+	/* A section written after persistent, here or on a later declaration, is the one ignored. */
+	if (attrs->section != NULL &&
+	    (attrs->persistent != 0 ||
+	     (earlier != NULL && earlier->persistent != 0))) {
+		if (from_system == 0)
+			zc_warning(ctx->diag, loc, "'section' attribute is ignored on '%s': it conflicts with 'persistent'", name);
+
+		attrs->section = NULL;
+	}
+
+	/* The object is placed where it is neither cleared nor initialized again. */
+	if (attrs->persistent != 0)
+		attrs->section = pp_intern(ctx->pp, ".persistent", 11);
 }
 
 /*
@@ -2278,6 +2364,7 @@ fe_builtin_parse_named_attribute(
 	size_t index;
 	int different;
 	int noop;
+	int bare;
 
 	loc = *loc_in;
 	name = attribute_base_name(ctx, spelling, length);
@@ -2348,14 +2435,24 @@ fe_builtin_parse_named_attribute(
 		break;
 
 	case ATTRIBUTE_PERSISTENT:
-		attrs->section = pp_intern(ctx->pp, ".persistent", 11);
-		skip_attribute_arguments(ctx);
+		bare = attribute_no_arguments(ctx, &loc, shown);
+		if (bare == 0)
+			return 0;
+
+		/* The declaration decides later whether it has an effect; only the order against section is known here. */
+		attrs->persistent = 1;
+		if (attrs->section != NULL)
+			attrs->persistent_after_section = 1;
+
 		break;
 
 	case ATTRIBUTE_RETAIN:
+		bare = attribute_no_arguments(ctx, &loc, shown);
+		if (bare == 0)
+			return 0;
+
 		attrs->retain = 1;
 		attrs->used = 1;
-		skip_attribute_arguments(ctx);
 		break;
 
 	case ATTRIBUTE_ALIAS:
@@ -3419,6 +3516,39 @@ skip_attribute_arguments(
 	/* Takes the opening parenthesis and the text up to its partner. */
 	fe_advance(&ctx->lexer);
 	skip_balanced(ctx, 1);
+}
+
+/*
+ * Reads the empty parentheses an attribute without arguments may have: 1, or
+ * 0 after an error for arguments, which are read past.
+ */
+static int
+attribute_no_arguments(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *shown)
+{
+	int has_parentheses;
+	int closed;
+
+	/* The name alone is the usual form. */
+	has_parentheses = is_punct_next(ctx, FE_P_LPAREN);
+	if (has_parentheses == 0)
+		return 1;
+
+	/* "()" says the same. */
+	fe_advance(&ctx->lexer);
+	closed = is_punct_next(ctx, FE_P_RPAREN);
+	if (closed != 0) {
+		fe_advance(&ctx->lexer);
+		return 1;
+	}
+
+	zc_error(ctx->diag, loc, "the '%s' attribute takes no argument", shown);
+	skip_balanced(ctx, 1);
+
+	/* Refused: the attribute has no effect. */
+	return 0;
 }
 
 /*

@@ -1066,6 +1066,8 @@ struct fe_attrs {
 	const char *alias;		/* interned; the target of alias("..."), or NULL */
 	int used;
 	int retain;			/* __attribute__((retain)): marks the section with SHF_GNU_RETAIN */
+	int persistent;			/* __attribute__((persistent)): as written, until the declaration decides whether it places the object in .persistent; 0 once it does not */
+	int persistent_after_section;	/* a section attribute was written before persistent, so the section wins */
 	int noreturn;			/* __attribute__((noreturn)), [[noreturn]] or [[_Noreturn]] */
 	int deprecated;			/* [[deprecated]] (C23 6.7.13.5): a use of the name warns */
 	const char *deprecated_message;	/* the string of [[deprecated("...")]], interned without quotes; NULL without one */
@@ -2085,6 +2087,17 @@ void fe_builtin_apply_symbol_attrs(struct fe_ctx *ctx, struct fe_symbol *symbol,
  * system header quiet.
  */
 void fe_builtin_check_place(struct fe_ctx *ctx, const struct zc_loc *loc, struct fe_attrs *attrs, enum fe_entity_place place, const char *name, int from_system);
+
+/*
+ * Decides what persistent asks of one declaration of an object of static
+ * storage, after fe_builtin_check_place: placing it in .persistent, or nothing
+ * with a warning.
+ *
+ * earlier holds the attributes of the name's earlier declarations, or NULL.
+ * A section attribute and persistent exclude each other; the one written
+ * first wins.
+ */
+void fe_builtin_resolve_persistent(struct fe_ctx *ctx, const struct zc_loc *loc, struct fe_attrs *attrs, const struct fe_attrs *earlier, int has_initializer, int is_const, int is_thread_local, const char *name, int from_system);
 
 /*
  * FE_BUILTIN_NONE for an ordinary name.

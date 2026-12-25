@@ -5172,6 +5172,7 @@ declare(
 	unsigned requested;
 	int is_function;
 	int is_const;
+	const struct fe_attrs *earlier;
 	int is_main;
 	int is_vm;
 	int is_thread_local;
@@ -5405,6 +5406,17 @@ declare(
 	fe_builtin_check_place(ctx, &loc, &symbol->attrs, place, name, from_system);
 	if (kind != FE_SYM_FUNCTION)
 		clear_function_attrs(&symbol->attrs);
+
+	/* persistent depends on what this declaration stores and on the sections the earlier ones named. */
+	earlier = NULL;
+	if (linkage != FE_LINK_NONE) {
+		entity = fe_scope_entity(ctx, name);
+		if (entity != NULL)
+			earlier = &entity->attrs;
+	}
+
+	is_const = object_is_const(type);
+	fe_builtin_resolve_persistent(ctx, &loc, &symbol->attrs, earlier, has_initializer, is_const, is_thread_local, name, from_system);
 
 	/* One declaration gives one visibility. */
 	if (symbol->attrs.visibility_conflict != 0)
@@ -7987,8 +7999,8 @@ attrs_present(
 	if (attrs->has_visibility != 0 || attrs->section != NULL)
 		return 1;
 
-	/* used, retain, or noreturn was asked for. */
-	if (attrs->used != 0 || attrs->retain != 0 || attrs->noreturn != 0)
+	/* used, retain, persistent or noreturn was asked for. */
+	if (attrs->used != 0 || attrs->retain != 0 || attrs->persistent != 0 || attrs->noreturn != 0)
 		return 1;
 
 	/* No attribute. */
@@ -8024,6 +8036,13 @@ fe_decl_merge_attrs(
 			into->visibility_conflict = 1;
 
 		into->has_visibility = 1;
+	}
+
+	/* persistent keeps whether a section was written before it, which decides between them. */
+	if (from->persistent != 0 && into->persistent == 0) {
+		into->persistent = 1;
+		if (into->section != NULL || from->persistent_after_section != 0)
+			into->persistent_after_section = 1;
 	}
 
 	/* The later section replaces the earlier. */
