@@ -19,6 +19,7 @@ struct js_module_graph_entry {
 	char *url;
 	/* Whether the module is a JSON module (its URL fetched as JSON and exported as default). */
 	int json;
+	/* NULL in the list only for a JSON text that was refused (load_state is -1). */
 	struct js_module *module;
 	struct js_module_graph_entry **dependencies;
 	size_t dependency_count;
