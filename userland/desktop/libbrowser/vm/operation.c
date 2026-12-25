@@ -60,6 +60,7 @@ static int operation_string_bigint(struct vm_realm *realm, vm_value string, vm_v
 static int operation_mix_error(struct vm_realm *realm);
 static int operation_compare_bigint(struct vm_realm *realm, vm_value left, vm_value right, int *order);
 static int operation_object_primitive(struct vm_realm *realm, vm_value value, int hint, vm_value *result);
+static int operation_ordinary_primitive(struct vm_realm *realm, const vm_value *value, int hint, vm_value *result);
 static int operation_exotic_primitive(struct vm_realm *realm, const vm_value *value, const vm_value *exotic, int hint, vm_value *result);
 static int operation_call_method(struct vm_realm *realm, const vm_value *object, const char *name, int *done, vm_value *result);
 static int operation_loose_step(struct vm_realm *realm, vm_value *left, vm_value *right, int *done, int *equal);
@@ -68,6 +69,7 @@ static int operation_numbers(struct vm_realm *realm, vm_value left, vm_value rig
 static int operation_join(struct vm_realm *realm, vm_value left, vm_value right, vm_value *result);
 static int operation_make_string(struct vm_realm *realm, const char *text, size_t length, struct vm_string **string);
 static int operation_number_string(struct vm_realm *realm, double number, struct vm_string **string);
+static int operation_plain_number(vm_value value, double *number);
 static double operation_parse_number(const struct vm_text *string);
 static double operation_parse_radix(const char *text, unsigned radix);
 static int operation_is_decimal(const char *text);
@@ -365,34 +367,16 @@ vm_ordinary_to_primitive(
 	int hint,
 	vm_value *result)
 {
-	const char *first;
-	const char *second;
 	size_t mark;
-	int done;
 	int status;
 
-	/* A string hint tries toString first; the others valueOf. */
-	first = "valueOf";
-	second = "toString";
-	if (hint == VM_HINT_STRING) {
-		first = "toString";
-		second = "valueOf";
-	}
-
-	/* The first method, when it is callable and gives a primitive; then the second. */
+	/* The object is asked twice, so it is in a slot between. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &value);
-	status = operation_call_method(realm, &value, first, &done, result);
-	if (status == 0 && !done)
-		status = operation_call_method(realm, &value, second, &done, result);
+	status = operation_ordinary_primitive(realm, &value, hint, result);
 	vm_pin_leave(realm->heap, mark);
-	if (status != 0)
-		return status;
-	if (done)
-		return 0;
 
-	/* Neither gave a primitive. */
-	status = vm_throw_type_error(realm, "Cannot convert object to primitive value");
+	/* Reports the conversion. */
 	return status;
 }
 
@@ -405,39 +389,17 @@ vm_to_number(
 	vm_value value,
 	double *number)
 {
-	struct vm_cell *cell;
+	struct vm_bigint *big;
 	vm_value primitive;
 	size_t mark;
-	int is_number;
-	int is_cell;
+	int is_plain;
 	int is_object;
 	int status;
 
-	/* A number is itself. */
-	is_number = vm_value_is_number(value);
-	if (is_number) {
-		*number = vm_value_as_number(value);
+	/* A number, a constant and a string need no call. */
+	is_plain = operation_plain_number(value, number);
+	if (is_plain)
 		return 0;
-	}
-
-	/* true is one. */
-	if (value == VM_VALUE_TRUE) {
-		*number = 1.0;
-		return 0;
-	}
-
-	/* false and null are zero. */
-	if (value == VM_VALUE_FALSE || value == VM_VALUE_NULL) {
-		*number = 0.0;
-		return 0;
-	}
-
-	/* undefined (and any other constant) is NaN. */
-	is_cell = vm_value_is_cell(value);
-	if (!is_cell) {
-		*number = NAN;
-		return 0;
-	}
 
 	/* An object through its primitive. */
 	is_object = vm_value_is_object(value);
@@ -451,15 +413,9 @@ vm_to_number(
 		return status;
 	}
 
-	/* A string is read as a numeral. */
-	cell = vm_value_as_cell(value);
-	if (cell->type == &vm_string_type) {
-		*number = operation_parse_number(vm_text_of(value));
-		return 0;
-	}
-
 	/* A BigInt cannot become a number implicitly. */
-	if (cell->type == &vm_bigint_type) {
+	big = vm_value_as_bigint(value);
+	if (big != NULL) {
 		status = vm_throw_type_error(realm, "Cannot convert a BigInt value to a number");
 		return status;
 	}
@@ -827,6 +783,18 @@ vm_loose_equals(
 		/* The same on the right. */
 		if (right_type == OPERATION_BOOLEAN) {
 			right = vm_value_int32(right == VM_VALUE_TRUE);
+			continue;
+		}
+
+		/* A string beside a number becomes a number (either side). */
+		if (left_type == OPERATION_STRING && right_type == OPERATION_NUMBER) {
+			left = vm_value_number(operation_parse_number(vm_text_of(left)));
+			continue;
+		}
+
+		/* The same on the right. */
+		if (left_type == OPERATION_NUMBER && right_type == OPERATION_STRING) {
+			right = vm_value_number(operation_parse_number(vm_text_of(right)));
 			continue;
 		}
 
@@ -1863,7 +1831,7 @@ operation_object_primitive(
 	if (exotic != VM_VALUE_UNDEFINED) {
 		status = operation_exotic_primitive(realm, &value, &exotic, hint, result);
 	} else {
-		status = vm_ordinary_to_primitive(realm, value, hint, result);
+		status = operation_ordinary_primitive(realm, &value, hint, result);
 	}
 
 cleanup:
@@ -1875,8 +1843,8 @@ cleanup:
 
 /*
  * Converts one of two values of different types towards the other, for ==:
- * the two are in the caller's slots, and neither is undefined, null or a
- * boolean.  done tells that equal has the answer; the caller compares the
+ * the two are in the caller's slots, neither is undefined, null or a boolean,
+ * and they are not a string and a number.  done tells that equal has the answer; the caller compares the
  * two again otherwise.
  */
 static int
@@ -1887,32 +1855,15 @@ operation_loose_step(
 	int *done,
 	int *equal)
 {
-	double number;
 	int left_type;
 	int right_type;
 	int order;
 	int status;
 
-	/* A string beside a number becomes a number. */
+	/* A BigInt beside a number compares by value. */
 	*done = 0;
 	left_type = operation_type(*left);
 	right_type = operation_type(*right);
-	if (left_type == OPERATION_STRING && right_type == OPERATION_NUMBER) {
-		status = vm_to_number(realm, *left, &number);
-		if (status == 0)
-			*left = vm_value_number(number);
-		return status;
-	}
-
-	/* The same on the right. */
-	if (left_type == OPERATION_NUMBER && right_type == OPERATION_STRING) {
-		status = vm_to_number(realm, *right, &number);
-		if (status == 0)
-			*right = vm_value_number(number);
-		return status;
-	}
-
-	/* A BigInt beside a number compares by value. */
 	if (left_type == OPERATION_BIGINT && right_type == OPERATION_NUMBER) {
 		status = vm_bigint_compare_double(realm->heap, vm_value_as_bigint(*left), vm_value_as_number(*right), &order);
 		if (status == 0)
@@ -1920,6 +1871,8 @@ operation_loose_step(
 		*done = 1;
 		return status;
 	}
+
+	/* The same on the right. */
 	if (left_type == OPERATION_NUMBER && right_type == OPERATION_BIGINT) {
 		status = vm_bigint_compare_double(realm->heap, vm_value_as_bigint(*right), vm_value_as_number(*left), &order);
 		if (status == 0)
@@ -1934,6 +1887,8 @@ operation_loose_step(
 		*done = *left == VM_VALUE_UNDEFINED;
 		return status;
 	}
+
+	/* The same on the right. */
 	if (left_type == OPERATION_BIGINT && right_type == OPERATION_STRING) {
 		status = operation_string_bigint(realm, *right, right);
 		*done = *right == VM_VALUE_UNDEFINED;
@@ -2037,18 +1992,18 @@ operation_numbers(
 	double *left_number,
 	double *right_number)
 {
-	size_t mark;
+	int is_plain;
 	int status;
 
-	/* The right one waits in a slot: the TypeError of a left one that is none may collect. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_argument(realm->heap, &right);
-	status = vm_to_number(realm, left, left_number);
-	if (status == 0)
-		status = vm_to_number(realm, right, right_number);
-	vm_pin_leave(realm->heap, mark);
+	/* A left one that is no number is the TypeError. */
+	is_plain = operation_plain_number(left, left_number);
+	if (!is_plain) {
+		status = vm_to_number(realm, left, left_number);
+		return status;
+	}
 
-	/* Reports the reading. */
+	/* The right one, or its TypeError. */
+	status = vm_to_number(realm, right, right_number);
 	return status;
 }
 
@@ -2102,6 +2057,46 @@ operation_make_string(
 	vm_pin_leave(realm->heap, mark);
 
 	/* Reports the making. */
+	return status;
+}
+
+/* Converts an object, in the caller's slot, to a primitive through its valueOf and toString methods, in the order the hint says. */
+static int
+operation_ordinary_primitive(
+	struct vm_realm *realm,
+	const vm_value *value,
+	int hint,
+	vm_value *result)
+{
+	const char *first;
+	const char *second;
+	int done;
+	int status;
+
+	/* A string hint tries toString first; the others valueOf. */
+	first = "valueOf";
+	second = "toString";
+	if (hint == VM_HINT_STRING) {
+		first = "toString";
+		second = "valueOf";
+	}
+
+	/* The first method, when it is callable and gives a primitive. */
+	status = operation_call_method(realm, value, first, &done, result);
+	if (status != 0)
+		return status;
+	if (done)
+		return 0;
+
+	/* Then the second. */
+	status = operation_call_method(realm, value, second, &done, result);
+	if (status != 0)
+		return status;
+	if (done)
+		return 0;
+
+	/* Neither gave a primitive. */
+	status = vm_throw_type_error(realm, "Cannot convert object to primitive value");
 	return status;
 }
 
@@ -2261,6 +2256,57 @@ operation_number_string(
 		return error;
 
 	/* Succeeded: the numeral. */
+	return 0;
+}
+
+/*
+ * Reads as a number what becomes one without a call and without an error: a
+ * number, a constant (undefined is NaN) or a string.  Returns 1 with the
+ * number, or 0 for an object, a BigInt or a symbol.  It never collects.
+ */
+static int
+operation_plain_number(
+	vm_value value,
+	double *number)
+{
+	int is_number;
+	int is_cell;
+	int is_string;
+
+	/* A number is itself. */
+	is_number = vm_value_is_number(value);
+	if (is_number) {
+		*number = vm_value_as_number(value);
+		return 1;
+	}
+
+	/* true is one. */
+	if (value == VM_VALUE_TRUE) {
+		*number = 1.0;
+		return 1;
+	}
+
+	/* false and null are zero. */
+	if (value == VM_VALUE_FALSE || value == VM_VALUE_NULL) {
+		*number = 0.0;
+		return 1;
+	}
+
+	/* undefined (and any other constant) is NaN. */
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell) {
+		*number = NAN;
+		return 1;
+	}
+
+	/* A string is read as a numeral. */
+	is_string = vm_value_is_string(value);
+	if (is_string) {
+		*number = operation_parse_number(vm_text_of(value));
+		return 1;
+	}
+
+	/* Anything else takes a call, or is an error. */
 	return 0;
 }
 
