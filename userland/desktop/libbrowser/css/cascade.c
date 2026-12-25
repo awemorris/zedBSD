@@ -1500,7 +1500,7 @@ static int cascade_paint_color(struct css_engine *engine, struct dom_element *el
 static int cascade_is_link(const struct css_engine *engine, const struct dom_element *element);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
-static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
+static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
 static int cascade_type_folds(const struct dom_element *element);
 static int cascade_names_exact(const struct dom_element *element);
@@ -1535,7 +1535,7 @@ static unsigned cascade_name_finish(struct css_engine *engine, struct dom_elemen
 static int cascade_attribute_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static int cascade_state_scope(struct css_engine *engine, struct dom_element *element, unsigned features, unsigned *scope);
 static int cascade_pseudos_scope(struct css_engine *engine, struct dom_element *element, uint64_t pseudos, unsigned features, unsigned *scope);
-static int cascade_attribute_value_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
+static int cascade_attribute_value_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_attribute_reaches(const struct dom_element *element, const struct vm_string *attribute);
 static uint64_t cascade_attribute_pseudos(const struct vm_string *attribute);
 static int cascade_folded_atom(struct css_engine *engine, const struct vm_string *string, struct vm_string **atom);
@@ -5127,6 +5127,7 @@ css_style_paint_only(
 		mixed.transform_op_count = kept->transform_op_count;
 		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 		mixed.transform_origin_z = kept->transform_origin_z;
+		memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 		mixed.transform_set = kept->transform_set;
 		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 		mixed.translate_own_z = kept->translate_own_z;
@@ -6666,6 +6667,9 @@ cascade_compute(
 		style->font_italic = parent->font_italic;
 		style->font_style = parent->font_style;
 		style->font_oblique = parent->font_oblique;
+		style->font_variant_caps = parent->font_variant_caps;
+		style->font_stretch = parent->font_stretch;
+		style->font_non_shorthand = parent->font_non_shorthand;
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
@@ -7611,6 +7615,7 @@ css_initial_style(
 	style->animation_more = NULL;
 	style->background_density = 1.0f;
 	style->background_repeat = CSS_REPEAT_BOTH;
+	style->font_stretch = 100.0f;
 	style->background_attachment = CSS_BACKGROUND_SCROLL;
 	style->translate_own[0].unit = CSS_UNIT_PX;
 	style->translate_own[1].unit = CSS_UNIT_PX;
@@ -7628,6 +7633,8 @@ css_initial_style(
 	style->transform_origin[0].value = 50.0f;
 	style->transform_origin[0].offset = 0;
 	style->transform_origin[1] = style->transform_origin[0];
+	style->perspective_origin[0] = style->transform_origin[0];
+	style->perspective_origin[1] = style->transform_origin[0];
 	style->aspect_ratio = 0.0f;
 	style->aspect_auto = 1;
 	style->object_fit = CSS_OBJECT_FIT_FILL;
@@ -15713,7 +15720,7 @@ cascade_simple_matches(
 		insensitive = simple->case_insensitive;
 		if (!simple->case_sensitive && html_type)
 			insensitive = 1;
-		return cascade_attribute_matches(attribute->value, simple, insensitive, html_type);
+		return cascade_attribute_matches(attribute->value, simple, insensitive);
 	case CSS_SIMPLE_PSEUDO_CLASS:
 		matches = cascade_pseudo_class(engine, element, simple);
 		return matches;
@@ -16744,8 +16751,7 @@ static int
 cascade_attribute_matches(
 	const struct vm_string *value,
 	const struct css_simple *simple,
-	int insensitive,
-	int html_type)
+	int insensitive)
 {
 	const struct vm_string *wanted;
 	size_t start;
@@ -16753,8 +16759,6 @@ cascade_attribute_matches(
 	size_t length;
 	uint16_t a;
 	uint16_t b;
-
-	(void)html_type;
 
 	/* Existence alone. */
 	if (simple->match == CSS_MATCH_EXISTS)
@@ -19387,7 +19391,7 @@ cascade_has_lead_may_match(
 			if (simple->kind != CSS_SIMPLE_ATTRIBUTE || simple->match != CSS_MATCH_EQUAL || simple->any_namespace)
 				continue;
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->name);
-			if (attribute != NULL && !cascade_attribute_matches(attribute->value, simple, 1, 0))
+			if (attribute != NULL && !cascade_attribute_matches(attribute->value, simple, 1))
 				matches = 0;
 		}
 		if (matches)
@@ -20913,7 +20917,7 @@ cascade_attribute_folded(
 			continue;
 
 		/* A foreign element's values keep their case unless the i flag says otherwise. */
-		if (cascade_attribute_matches(attribute->value, simple, simple->case_insensitive, 0))
+		if (cascade_attribute_matches(attribute->value, simple, simple->case_insensitive))
 			return 1;
 	}
 
@@ -20954,7 +20958,7 @@ cascade_attribute_any(
 		insensitive = simple->case_insensitive;
 		if (!simple->case_sensitive && html_type)
 			insensitive = 1;
-		if (cascade_attribute_matches(attribute->value, simple, insensitive, html_type))
+		if (cascade_attribute_matches(attribute->value, simple, insensitive))
 			return 1;
 	}
 
@@ -21660,6 +21664,7 @@ cascade_apply(
 		    property == CSS_PROP_FONT_WEIGHT ||
 		    property == CSS_PROP_FONT_STYLE ||
 		    property == CSS_PROP_FONT_FAMILY ||
+		    (property >= CSS_PROP_FONT_VARIANT_CAPS && property <= CSS_PROP_FONT_LANGUAGE_OVERRIDE) ||
 		    property == CSS_PROP_LINE_HEIGHT ||
 		    property == CSS_PROP_TEXT_ALIGN ||
 		    property == CSS_PROP_TEXT_INDENT ||
@@ -22042,6 +22047,33 @@ cascade_apply(
 	case CSS_PROP_FONT_STYLE:
 		cascade_font_style(style, value);
 		break;
+	case CSS_PROP_FONT_VARIANT_CAPS:
+		style->font_variant_caps = (uint8_t)value->keyword;
+		break;
+	case CSS_PROP_FONT_STRETCH:
+		style->font_stretch = value->number;
+		break;
+	case CSS_PROP_FONT_KERNING:
+	case CSS_PROP_FONT_VARIANT_LIGATURES:
+	case CSS_PROP_FONT_VARIANT_NUMERIC:
+	case CSS_PROP_FONT_VARIANT_EAST_ASIAN:
+	case CSS_PROP_FONT_VARIANT_ALTERNATES:
+	case CSS_PROP_FONT_VARIANT_POSITION:
+	case CSS_PROP_FONT_VARIANT_EMOJI:
+	case CSS_PROP_FONT_OPTICAL_SIZING:
+	case CSS_PROP_FONT_VARIATION_SETTINGS:
+	case CSS_PROP_FONT_FEATURE_SETTINGS:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_FONT_LANGUAGE_OVERRIDE: {
+		uint16_t bit;
+
+		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
+		if (value->keyword != 0)
+			style->font_non_shorthand |= bit;
+		else
+			style->font_non_shorthand &= (uint16_t)~bit;
+		break;
+	}
 	case CSS_PROP_FONT_FAMILY:
 		cascade_families(style, value);
 		break;
@@ -22167,6 +22199,10 @@ cascade_apply(
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
+	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
+		style->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X] = cascade_length(engine, value, style->font_size);
 		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_Z:
 		/* Only a length in pixels sets the depth. */
@@ -22691,7 +22727,7 @@ cascade_apply(
 			style->shape_outside = cascade_shape(engine, value->shape, style->font_size);
 		break;
 	case CSS_PROP_SHAPE_MARGIN:
-		style->shape_margin = cascade_length(engine, value, style->font_size);
+		style->shape_margin = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_SCROLL_MARGIN_TOP:
 	case CSS_PROP_SCROLL_MARGIN_RIGHT:
@@ -23336,6 +23372,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
 		style->background_repeat = parent->background_repeat;
+		style->background_repeat_axes = parent->background_repeat_axes;
 		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
@@ -23368,6 +23405,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_MASK_REPEAT:
 		style->mask_repeat = parent->mask_repeat;
+		style->mask_repeat_axes = parent->mask_repeat_axes;
 		cascade_mask_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_MASK_POSITION_X:
@@ -23411,6 +23449,30 @@ cascade_inherit(
 		style->font_style = parent->font_style;
 		style->font_oblique = parent->font_oblique;
 		break;
+	case CSS_PROP_FONT_VARIANT_CAPS:
+		style->font_variant_caps = parent->font_variant_caps;
+		break;
+	case CSS_PROP_FONT_STRETCH:
+		style->font_stretch = parent->font_stretch;
+		break;
+	case CSS_PROP_FONT_KERNING:
+	case CSS_PROP_FONT_VARIANT_LIGATURES:
+	case CSS_PROP_FONT_VARIANT_NUMERIC:
+	case CSS_PROP_FONT_VARIANT_EAST_ASIAN:
+	case CSS_PROP_FONT_VARIANT_ALTERNATES:
+	case CSS_PROP_FONT_VARIANT_POSITION:
+	case CSS_PROP_FONT_VARIANT_EMOJI:
+	case CSS_PROP_FONT_OPTICAL_SIZING:
+	case CSS_PROP_FONT_VARIATION_SETTINGS:
+	case CSS_PROP_FONT_FEATURE_SETTINGS:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_FONT_LANGUAGE_OVERRIDE: {
+		uint16_t bit;
+
+		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
+		style->font_non_shorthand = (uint16_t)((style->font_non_shorthand & ~bit) | (parent->font_non_shorthand & bit));
+		break;
+	}
 	case CSS_PROP_FONT_FAMILY:
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
@@ -23482,6 +23544,10 @@ cascade_inherit(
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = parent->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X];
+		break;
+	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
+	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
+		style->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X] = parent->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X];
 		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_Z:
 		style->transform_origin_z = parent->transform_origin_z;
@@ -26501,6 +26567,7 @@ cascade_animation_background_keep(
 	style->background_density = more->density[0];
 	style->background_gradient = more->gradient[0];
 	style->background_repeat = more->repeat[0];
+	style->background_repeat_axes = more->repeat_axes[0];
 	style->background_clip = more->clip[0];
 	style->background_attachment = more->attachment[0];
 	style->background_position[0] = more->position[0][0];
@@ -28037,7 +28104,10 @@ cascade_background_item(
 			style->background_gradient = cascade_gradient(engine, value->gradient, style->font_size);
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
-		style->background_repeat = value->keyword;
+		style->background_repeat_axes = value->keyword;
+		style->background_repeat = (CSS_REPEAT_AXES_X(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT) ?
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		style->background_clip = value->keyword;
@@ -28117,6 +28187,7 @@ cascade_background_fields(
 	more->density[0] = style->background_density;
 	more->gradient[0] = style->background_gradient;
 	more->repeat[0] = style->background_repeat;
+	more->repeat_axes[0] = style->background_repeat_axes;
 	more->clip[0] = style->background_clip;
 	more->attachment[0] = style->background_attachment;
 	more->position[0][0] = style->background_position[0];
@@ -28147,6 +28218,7 @@ cascade_background_copy(
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
 		to->repeat[to_slot] = from->repeat[from_slot];
+		to->repeat_axes[to_slot] = from->repeat_axes[from_slot];
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		to->clip[to_slot] = from->clip[from_slot];
@@ -28350,7 +28422,10 @@ cascade_mask_item(
 			style->mask_gradient = cascade_gradient(engine, value->gradient, style->font_size);
 		break;
 	case CSS_PROP_MASK_REPEAT:
-		style->mask_repeat = value->keyword;
+		style->mask_repeat_axes = value->keyword;
+		style->mask_repeat = (CSS_REPEAT_AXES_X(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT) ?
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
 		break;
 	case CSS_PROP_MASK_POSITION_X:
 	case CSS_PROP_MASK_POSITION_Y:
@@ -28493,6 +28568,7 @@ cascade_mask_fields(
 	more->density[0] = style->mask_density;
 	more->gradient[0] = style->mask_gradient;
 	more->repeat[0] = style->mask_repeat;
+	more->repeat_axes[0] = style->mask_repeat_axes;
 	more->position[0][0] = style->mask_position[0];
 	more->position[1][0] = style->mask_position[1];
 	more->size_keyword[0] = style->mask_size_keyword;
@@ -28581,6 +28657,7 @@ cascade_mask_copy(
 		break;
 	case CSS_PROP_MASK_REPEAT:
 		to->repeat[to_slot] = from->repeat[from_slot];
+		to->repeat_axes[to_slot] = from->repeat_axes[from_slot];
 		break;
 	case CSS_PROP_MASK_POSITION_X:
 		to->position[0][to_slot] = from->position[0][from_slot];
@@ -29048,6 +29125,7 @@ css_background_layer(
 		layer->density = style->background_density;
 		layer->gradient = style->background_gradient;
 		layer->repeat = style->background_repeat;
+		layer->repeat_axes = style->background_repeat_axes;
 		layer->clip = style->background_clip;
 		layer->attachment = style->background_attachment;
 		layer->position[0] = style->background_position[0];
@@ -29066,6 +29144,7 @@ css_background_layer(
 
 	/* The other lists, each cycled over its own length. */
 	layer->repeat = more->repeat[index % more->count[CSS_BG_LIST_REPEAT]];
+	layer->repeat_axes = more->repeat_axes[index % more->count[CSS_BG_LIST_REPEAT]];
 	layer->clip = more->clip[index % more->count[CSS_BG_LIST_CLIP]];
 	layer->attachment = more->attachment[index % more->count[CSS_BG_LIST_ATTACHMENT]];
 	layer->position[0] = more->position[0][index % more->count[CSS_BG_LIST_POSITION_X]];
@@ -29108,6 +29187,7 @@ css_mask_layer(
 		layer->base.density = style->mask_density;
 		layer->base.gradient = style->mask_gradient;
 		layer->base.repeat = style->mask_repeat;
+		layer->base.repeat_axes = style->mask_repeat_axes;
 		layer->base.position[0] = style->mask_position[0];
 		layer->base.position[1] = style->mask_position[1];
 		layer->base.size_keyword = style->mask_size_keyword;
@@ -29124,6 +29204,7 @@ css_mask_layer(
 
 	/* The other lists, each cycled over its own length. */
 	layer->base.repeat = more->repeat[index % more->count[CSS_MASK_LIST_REPEAT]];
+	layer->base.repeat_axes = more->repeat_axes[index % more->count[CSS_MASK_LIST_REPEAT]];
 	layer->base.position[0] = more->position[0][index % more->count[CSS_MASK_LIST_POSITION_X]];
 	layer->base.position[1] = more->position[1][index % more->count[CSS_MASK_LIST_POSITION_Y]];
 	slot = index % more->count[CSS_MASK_LIST_SIZE_WIDTH];
@@ -29280,7 +29361,7 @@ cascade_border_image(
 				image.width[side].offset = 0.0f;
 				image.width[side].unit = CSS_UNIT_NUMBER;
 			} else {
-				image.width[side] = cascade_length(engine, side_value, style->font_size);
+				image.width[side] = cascade_nonnegative(cascade_length(engine, side_value, style->font_size));
 			}
 		}
 		break;
@@ -29295,7 +29376,7 @@ cascade_border_image(
 				image.outset[side].offset = 0.0f;
 				image.outset[side].unit = CSS_UNIT_NUMBER;
 			} else {
-				image.outset[side] = cascade_length(engine, side_value, style->font_size);
+				image.outset[side] = cascade_nonnegative(cascade_length(engine, side_value, style->font_size));
 			}
 		}
 		break;
@@ -30310,12 +30391,12 @@ cascade_filters(
 			length = cascade_length_unheld(engine, &declared->shadow.lengths[1], style->font_size);
 			built[index].dy = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			length = cascade_length_unheld(engine, &declared->shadow.lengths[2], style->font_size);
-			built[index].blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].blur = length.unit == CSS_UNIT_PX && length.value > 0.0f ? length.value : 0.0f;
 			built[index].color = declared->shadow.color;
 		}
 		if (declared->kind == CSS_FILTER_BLUR) {
 			length = cascade_length(engine, &declared->amount, style->font_size);
-			built[index].amount = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].amount = length.unit == CSS_UNIT_PX && length.value > 0.0f ? length.value : 0.0f;
 		}
 		made++;
 	}
@@ -31263,6 +31344,8 @@ cascade_style_passes_same(
 	mixed.background_density = kept->background_density;
 	mixed.background_gradient = kept->background_gradient;
 	mixed.background_repeat = kept->background_repeat;
+	mixed.background_repeat_axes = kept->background_repeat_axes;
+	mixed.mask_repeat_axes = kept->mask_repeat_axes;
 	memcpy(mixed.background_position, kept->background_position, sizeof(mixed.background_position));
 	mixed.background_size_keyword = kept->background_size_keyword;
 	memcpy(mixed.background_size, kept->background_size, sizeof(mixed.background_size));
@@ -31289,6 +31372,7 @@ cascade_style_passes_same(
 	mixed.transform_op_count = kept->transform_op_count;
 	memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 	mixed.transform_origin_z = kept->transform_origin_z;
+	memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 	mixed.transform_set = kept->transform_set;
 	memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 	mixed.translate_own_z = kept->translate_own_z;
@@ -31667,12 +31751,12 @@ cascade_name_scope(
 			for (sense = 0; sense < 2; sense++) {
 				/* Its answer before (none: the attribute was not there). */
 				before = 0;
-				if (old_value != dom_attribute_absent && cascade_attribute_matches(old_value, test->simple, sense, 0))
+				if (old_value != dom_attribute_absent && cascade_attribute_matches(old_value, test->simple, sense))
 					before = 1;
 
 				/* Its answer after (none: the attribute is not there). */
 				now = 0;
-				if (record != NULL && cascade_attribute_matches(record->value, test->simple, sense, 0))
+				if (record != NULL && cascade_attribute_matches(record->value, test->simple, sense))
 					now = 1;
 
 				/* An answer that changed counts at its position. */
@@ -31791,7 +31875,6 @@ cascade_attribute_scope(
 	size_t index;
 	int deep;
 	int sense;
-	int html_type;
 	int changed;
 
 	/* What reaches other elements than by their selectors. */
@@ -31849,10 +31932,9 @@ cascade_attribute_scope(
 		for (at = 0; bucket != NULL && at < bucket->count; at++) {
 			test = &entry->sheet->positions.tests[bucket->start + at];
 			changed = old_value == NULL;
-			for (sense = 0; !changed && sense < 4; sense++) {
-				html_type = sense >> 1;
-				if (cascade_attribute_value_matches(old_value, test->simple, sense & 1, html_type) !=
-				    cascade_attribute_value_matches(now_value, test->simple, sense & 1, html_type))
+			for (sense = 0; !changed && sense < 2; sense++) {
+				if (cascade_attribute_value_matches(old_value, test->simple, sense) !=
+				    cascade_attribute_value_matches(now_value, test->simple, sense))
 					changed = 1;
 			}
 			if (changed)
@@ -32109,12 +32191,11 @@ static int
 cascade_attribute_value_matches(
 	const struct vm_string *value,
 	const struct css_simple *simple,
-	int insensitive,
-	int html_type)
+	int insensitive)
 {
 	if (value == NULL || value == dom_attribute_absent)
 		return 0;
-	return cascade_attribute_matches(value, simple, insensitive, html_type);
+	return cascade_attribute_matches(value, simple, insensitive);
 }
 
 /*
