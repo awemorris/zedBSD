@@ -122,6 +122,13 @@ ifeq ($(USERLAND_TOOLCHAIN),zcc)
 KERNEL_LOADER_LLVM := toolchain-llvm
 endif
 
+# A userland of zcc asks for toolchain-zcc by itself as well as through
+# toolchain, which builds zcc then: the two makes write the same files, so one
+# waits for the other.
+ifeq ($(USERLAND_TOOLCHAIN),zcc)
+toolchain: toolchain-zcc
+endif
+
 .PHONY: toolchain-llvm
 toolchain-llvm:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-llvm $(EXPORT_LIST)

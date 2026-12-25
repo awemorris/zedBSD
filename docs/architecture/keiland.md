@@ -298,6 +298,13 @@ callback asks (`BROWSER_CLIPBOARD_READ`, `WRITE`, `CANCEL`) and
 [browser.h](../../include/libc/browser/browser.h). Without the callback the
 keys of the clipboard do nothing and scripts are refused.
 
+The Browser App's callback is
+[shell/clipboard.c](../../userland/desktop/browser/shell/clipboard.c). It
+answers a write from inside the callback with what `kl_window_copy_items`
+returns, and answers a read when the paste's `KL_WINDOW_PASTE` input comes.
+A read the view cancels, and every read of a window that closes, lets its
+paste go without an answer.
+
 - **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
@@ -312,6 +319,13 @@ keys of the clipboard do nothing and scripts are refused.
 - **A script writes** (`writeText`, `execCommand("copy")` and `"cut"`) only
   with the person's activation and the focus, and not from a frame of another
   origin's agent or a sandboxed opaque one.
+- **The title bar's field keeps the window's menu.** While a field of the
+  window's title bar is edited (the location), a Cut, Copy or Paste of the
+  window's menu (or of its shortcut) is not sent to the window: its program
+  would give it to the page, whose script could read what was meant for the
+  field. The compositor does this
+  ([menu-shell.c](../../userland/desktop/wayland/menu-shell.c)), and
+  libkeiland on Windows. Nothing happens in the field itself.
 - **Only the document with the focus** hears of a copy, a cut or a paste; its
   parents and its other frames learn nothing, not even that there was one. A
   paste whose document lost the focus before the answer is dropped.

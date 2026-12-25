@@ -19,8 +19,11 @@
 
 #include "sbi.h"
 
-/* The most bytes one console write hands over, so that the hart does not stay away from its requests for long. */
-#define CALL_CONSOLE_BYTES		256U
+/*
+ * The most bytes one console write hands over, so that the hart does not stay
+ * away from its requests and interrupts for long: about 3 ms at 115200 baud.
+ */
+#define CALL_CONSOLE_BYTES		32U
 
 /*
  * What one extension's function reports.
@@ -349,8 +352,11 @@ call_reset(
 		return result;
 	}
 
-	/* The machine goes down here. */
-	sbi_reset(type);
+	/* The machine goes down here, unless a hart the reset needs has stopped. */
+	result.error = sbi_reset(type);
+
+	/* Succeeded: the failure is the answer. */
+	return result;
 }
 
 /* The debug console extension. */
@@ -365,10 +371,22 @@ call_console(
 	uint64_t high;
 	uint64_t index;
 	int usable;
+	int dropped;
 
 	/* The answer of a function the extension lacks. */
 	result.error = SBI_ERR_NOT_SUPPORTED;
 	result.value = 0;
+	if (function > SBI_DBCN_WRITE_BYTE)
+		return result;
+
+	/* A console given up fails the call rather than pretend to have written. */
+	dropped = sbi_uart_dropped();
+	if (dropped) {
+		result.error = SBI_ERR_FAILED;
+
+		/* Nothing is written. */
+		return result;
+	}
 
 	/* A single byte needs no address. */
 	if (function == SBI_DBCN_WRITE_BYTE) {
@@ -378,10 +396,6 @@ call_console(
 		/* The byte is written. */
 		return result;
 	}
-
-	/* Only write and read take a buffer. */
-	if (function != SBI_DBCN_WRITE && function != SBI_DBCN_READ)
-		return result;
 
 	/* The buffer is a physical range of the supervisor's own, the high half of its address zero. */
 	bytes = frame->x[SBI_REG_A0];

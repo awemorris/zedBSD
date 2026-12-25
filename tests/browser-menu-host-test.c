@@ -490,3 +490,16 @@ shell_video_caps(
 {
 	(void)video;
 }
+
+void
+shell_clipboard_paste(
+	struct shell_clipboard *clipboard,
+	struct kl_window *window,
+	int32_t number,
+	int code)
+{
+	(void)clipboard;
+	(void)window;
+	(void)number;
+	(void)code;
+}

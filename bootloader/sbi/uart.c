@@ -42,6 +42,15 @@ static uint32_t uart_width;
 /* The counter ticks one byte may wait; 0 until the clock is known. */
 static uint64_t uart_wait_ticks;
 
+/*
+ * Nonzero once a second trap came on the way of saying why a hart failed: the
+ * console is taken to be what trapped, and no hart uses it again.  That hart
+ * writes the word once.  It is read at the start of each string and of each
+ * console call, not at each byte, so a hart already past the reading can
+ * still trap once on the console.  It lives in .bss, which a restart clears.
+ */
+static uint32_t uart_given_up;
+
 static uint32_t uart_read(uint32_t number);
 static void uart_write(uint32_t number, uint32_t byte);
 static int uart_wait_empty(void);
@@ -92,12 +101,48 @@ sbi_uart_putc(
 }
 
 /*
+ * Gives the console up for every hart.
+ *
+ * A hart calls it on the way to stop after a second trap, so it is one store
+ * and takes no lock.
+ */
+void
+sbi_uart_drop(
+	void)
+{
+	__atomic_store_n(&uart_given_up, 1U, __ATOMIC_RELEASE);
+}
+
+/*
+ * Tells whether the console was given up.
+ */
+int
+sbi_uart_dropped(
+	void)
+{
+	uint32_t given_up;
+
+	/* Reads the word the failing hart writes. */
+	given_up = __atomic_load_n(&uart_given_up, __ATOMIC_ACQUIRE);
+
+	/* Succeeded: whether it is set. */
+	return given_up != 0;
+}
+
+/*
  * Sends a string, ending each line with a carriage return and a line feed.
  */
 void
 sbi_uart_puts(
 	const char *text)
 {
+	int dropped;
+
+	/* A console given up is not touched. */
+	dropped = sbi_uart_dropped();
+	if (dropped)
+		return;
+
 	/* Sends the bytes in order, adding the return before each feed. */
 	for (; *text != '\0'; text++) {
 		/* A terminal needs the return as well as the feed. */
@@ -118,6 +163,12 @@ sbi_uart_puthex(
 {
 	int shift;
 	unsigned digit;
+	int dropped;
+
+	/* A console given up is not touched. */
+	dropped = sbi_uart_dropped();
+	if (dropped)
+		return;
 
 	/* Writes the digits from the most significant. */
 	for (shift = 60; shift >= 0; shift -= 4) {
@@ -175,6 +226,7 @@ uart_wait_empty(
 {
 	uint64_t deadline;
 	uint64_t now;
+	uint64_t last;
 	uint32_t spins;
 	uint32_t status;
 
@@ -191,9 +243,10 @@ uart_wait_empty(
 		return 0;
 	}
 
-	/* With one, polls until the byte's time is up. */
-	now = sbi_timer_now();
-	deadline = now + uart_wait_ticks;
+	/* With one, polls until the byte's time is up, or the counter stays where it is. */
+	last = sbi_timer_now();
+	deadline = last + uart_wait_ticks;
+	spins = 0;
 	for (;;) {
 		status = uart_read(UART_REGISTER_LSR);
 		if ((status & UART_LSR_THRE) != 0)
@@ -202,6 +255,18 @@ uart_wait_empty(
 		/* Gives up when the time is up. */
 		now = sbi_timer_now();
 		if (now >= deadline)
+			return 0;
+
+		/* A clock that moves is waited for. */
+		if (now != last) {
+			last = now;
+			spins = 0;
+			continue;
+		}
+
+		/* One that has stopped is not: the count stands in for it. */
+		spins++;
+		if (spins >= UART_WAIT_SPINS)
 			return 0;
 	}
 

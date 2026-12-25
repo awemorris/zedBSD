@@ -34,6 +34,9 @@
 /* The code of the event a security key's operation posts to the application (KL_APP_POST): it may have ended. */
 #define SHELL_POST_KEY		3U
 
+/* How many reads of the clipboard a window has under way at once: a view asks for one at a time, and one it gives up is let go before the next. */
+#define SHELL_CLIPBOARD_READS	4U
+
 /* How many requests for a security key a window has at once: as many as libkeiland takes. */
 #define SHELL_KEYS_MAX		KL_SECURITY_KEY_OPERATIONS_MAX
 
@@ -135,6 +138,7 @@ struct shell_menu;
 struct shell_render;
 struct shell_latency;
 struct shell_video;
+struct shell_clipboard;
 
 /* How many layers one frame of the page tells of (the view keeps this many). */
 #define SHELL_VIDEO_LAYERS	8U
@@ -206,6 +210,9 @@ struct shell_window {
 
 	/* The video under the window, whose caps the compositor's news changes (NULL when there is none). */
 	struct shell_video *video;
+
+	/* The view's reads of the clipboard, which the window's pastes that end answer (NULL before the window is up and as it closes). */
+	struct shell_clipboard *clipboard;
 
 	/* The inputs waiting, a ring: the oldest's slot and how many. */
 	struct shell_event events[SHELL_WINDOW_EVENTS];
@@ -761,6 +768,25 @@ struct shell_keys {
 };
 
 /*
+ * One read of the clipboard under way (clipboard.c): the view that asked,
+ * its request's number, and libkeiland's paste that carries it out.
+ */
+struct shell_clipboard_read {
+	int used;
+	uint64_t id;
+	int32_t number;
+	struct browser_view *view;
+};
+
+/*
+ * A window's reads of the clipboard that wait for their pastes; one lives
+ * until its paste ends, the view gives it up or the window closes.
+ */
+struct shell_clipboard {
+	struct shell_clipboard_read reads[SHELL_CLIPBOARD_READS];
+};
+
+/*
  * What an application's dispatch heard besides its windows' input: the
  * desktop's appearance changed, and the desktop's language changed (and the
  * one it changed to).
@@ -824,6 +850,11 @@ void shell_keys_start(struct shell_keys *keys, struct kl_window *window, struct 
 void shell_keys_round(struct shell_keys *keys);
 void shell_keys_close(struct shell_keys *keys);
 enum browser_authenticator_status shell_keys_status(unsigned error);
+
+/* The view's clipboard requests (clipboard.c). */
+int shell_clipboard_ask(struct shell_clipboard *clipboard, struct kl_window *window, struct browser_view *view, const struct browser_clipboard_request *request);
+void shell_clipboard_paste(struct shell_clipboard *clipboard, struct kl_window *window, int32_t number, int code);
+void shell_clipboard_close(struct shell_clipboard *clipboard, struct kl_window *window);
 
 /* The CPU presenter (present-cpu.c). */
 int shell_cpu_open(struct shell_cpu *cpu, struct shell_window *window);

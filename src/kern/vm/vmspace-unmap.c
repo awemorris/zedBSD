@@ -44,6 +44,7 @@ static int split_region_at(struct vmspace *vm, uintptr_t address, struct vm_regi
 static void release_retired_regions(struct vm_region *retired);
 static int vmspace_set_brk_start_locked(struct vmspace *vm, uintptr_t start, uint64_t static_data_bytes);
 static int vmspace_brk_locked(struct vmspace *vm, uintptr_t requested, uintptr_t *result);
+static void brk_free_pages(struct vmspace *vm, struct vm_region *region, uintptr_t start, uintptr_t end);
 static int vmspace_unmap_locked(struct vmspace *vm, uintptr_t start, size_t size, struct vm_region **retired);
 static int vmspace_can_merge_regions(const struct vm_region *a, const struct vm_region *b);
 static void vmspace_coalesce_around_locked(struct vmspace *vm, uintptr_t start, uintptr_t end);
@@ -1313,8 +1314,6 @@ vmspace_brk_locked(
 	size_t difference;
 	int error;
 	int allowed;
-	struct vm_page *next_page;
-	struct vm_page *page;
 	struct vm_lock_range *lock_spare;
 
 	region = NULL;
@@ -1399,16 +1398,8 @@ vmspace_brk_locked(
 		if (error != 0)
 			return error;
 
-		/* Frees the pages the break no longer covers, keeping each next page before its page goes. */
-		page = region->pages;
-		while (page != NULL) {
-			next_page = page->next;
-			if (page->address >= new_end) {
-				vmspace_region_page_unlink(region, page);
-				free_vm_page(vm, page, 1);
-			}
-			page = next_page;
-		}
+		/* Frees the pages the break no longer covers. */
+		brk_free_pages(vm, region, new_end, old_end);
 
 		/* What the break released is no longer locked; its locked pages are given back first. */
 		vmspace_lock_forget_locked(vm, new_end, old_end, &lock_spare);
@@ -1436,6 +1427,56 @@ vmspace_brk_locked(
 	*result = requested;
 
 	return 0;
+}
+
+/*
+ * Frees the pages of the break region that lie in [start, end), the tail a
+ * shrinking break releases.
+ *
+ * An allocator gives small tails of a large heap back often, so the cost
+ * follows the tail and not the heap: when the tail holds fewer page
+ * addresses than the region holds pages, each address is looked up in the
+ * index; otherwise the list is walked once.  The caller holds the VM locks.
+ */
+static void
+brk_free_pages(
+	struct vmspace *vm,
+	struct vm_region *region,
+	uintptr_t start,
+	uintptr_t end)
+{
+	struct vm_page *page;
+	struct vm_page *next;
+	uintptr_t address;
+	size_t span;
+
+	/* Looks each address of a short tail up in the index. */
+	span = (end - start) / PAGE_SIZE;
+	if (region->page_index != NULL && span < region->page_count) {
+		for (address = start; address < end; address += PAGE_SIZE) {
+			/* Frees what is at the address, asking again until nothing is left there. */
+			page = vmspace_find_page(region, address);
+			while (page != NULL) {
+				vmspace_region_page_unlink(region, page);
+				free_vm_page(vm, page, 1);
+				page = vmspace_find_page(region, address);
+			}
+		}
+
+		/* Succeeded: the index holds every page, so the tail is empty. */
+		return;
+	}
+
+	/* Otherwise walks the list once, keeping each next page before its page goes. */
+	page = region->pages;
+	while (page != NULL) {
+		next = page->next;
+		if (page->address >= start) {
+			vmspace_region_page_unlink(region, page);
+			free_vm_page(vm, page, 1);
+		}
+		page = next;
+	}
 }
 
 /* Detaches and unlinks the regions of a range; the caller holds the VM locks. */

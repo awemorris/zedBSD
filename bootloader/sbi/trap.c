@@ -290,7 +290,7 @@ redirect_to_supervisor(
 	SBI_CSR_WRITE(SBI_CSR_MEPC, vector & ~(uint64_t)3U);
 }
 
-/* Reads 4 or 8 aligned bytes of the machine's memory, for the page walk. */
+/* Reads 4 or 8 aligned bytes of the supervisor's memory, for the page walk. */
 static int
 read_ram(
 	void *context,
@@ -298,17 +298,18 @@ read_ram(
 	unsigned width,
 	uint64_t *number)
 {
-	const struct sbi_machine *machine;
-	uint64_t offset;
+	int usable;
 
-	/* The access must be aligned and not start below the memory. */
-	machine = context;
-	if ((address & (width - 1U)) != 0 || address < machine->memory_base)
+	/* The walk reads the machine the firmware knows, which needs no context. */
+	(void)context;
+
+	/* The access must be aligned. */
+	if ((address & (width - 1U)) != 0)
 		return 0;
 
-	/* Nor may it end beyond the memory. */
-	offset = address - machine->memory_base;
-	if (offset >= machine->memory_size || width > machine->memory_size - offset)
+	/* The supervisor names the tables, so only memory it may use is read. */
+	usable = sbi_supervisor_range(address, width);
+	if (!usable)
 		return 0;
 
 	/* Reads the width asked. */
