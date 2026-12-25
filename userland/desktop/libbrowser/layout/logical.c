@@ -315,8 +315,8 @@ layout_logical(
 	}
 
 	/* An orthogonal root's margins do not collapse with its parent's. */
-	box->collapsed_top = box->margin[CSS_TOP];
-	box->collapsed_bottom = box->margin[CSS_BOTTOM];
+	box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
+	box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);
 
 	/* Succeeded: the box is laid out. */
 	return 0;
