@@ -1867,6 +1867,7 @@ static int values_aspect_ratio(const struct css_token *tokens, size_t count, str
 static int values_translate(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_rotate(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_offset_rotate(const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_offset_position_like(const struct css_token *tokens, size_t span);
 static int values_offset_position(struct css_parse *parse, const struct css_token *tokens, size_t count, int first_property, int normal, struct css_declaration *out, size_t *made);
 static int values_offset_path(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_offset(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -5353,7 +5354,7 @@ shape_write_inset(
 	return error;
 }
 
-/* Writes polygon() from the tokens of its arguments: the fill rule (nonzero, the default, left out), then the points. */
+/* Writes polygon() from the tokens of its arguments: the fill rule (nonzero, the default, left out), optional round <length> (0px left out), then the points. */
 static int
 shape_write_polygon(
 	struct wb_units *out,
@@ -5364,37 +5365,88 @@ shape_write_polygon(
 	int *known)
 {
 	struct shape_item pair[2];
+	struct shape_item round_item;
 	size_t index;
 	size_t used;
 	size_t items;
+	size_t probe;
 	int points;
 	int evenodd;
+	int has_rule;
+	int has_round;
+	int round_nonzero;
 	int error;
 
 	error = shape_put(out, "polygon(");
 	if (error != 0)
 		return error;
 
-	/* A fill rule is an identifier followed by a comma. */
+	/* Optional header before the first comma: [ <fill-rule> || round <length> ]. */
 	index = begin;
 	while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
-	if (index < end && tokens[index].type == CSS_TOKEN_IDENT) {
-		evenodd = css_ident_equal(&tokens[index], "evenodd");
-		if (!evenodd && !css_ident_equal(&tokens[index], "nonzero")) {
-			*known = 0;
-			return 0;
+	evenodd = 0;
+	has_rule = 0;
+	has_round = 0;
+	round_nonzero = 0;
+	memset(&round_item, 0, sizeof(round_item));
+	probe = index;
+	while (probe < end && tokens[probe].type != CSS_TOKEN_COMMA) {
+		if (tokens[probe].type == CSS_TOKEN_WHITESPACE) {
+			probe++;
+			continue;
 		}
-		index++;
-		while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
-			index++;
-		if (index >= end || tokens[index].type != CSS_TOKEN_COMMA) {
+		if (tokens[probe].type == CSS_TOKEN_IDENT &&
+		    (css_ident_equal(&tokens[probe], "evenodd") || css_ident_equal(&tokens[probe], "nonzero"))) {
+			if (has_rule) {
+				*known = 0;
+				return 0;
+			}
+			evenodd = css_ident_equal(&tokens[probe], "evenodd");
+			has_rule = 1;
+			probe++;
+			continue;
+		}
+		if (tokens[probe].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[probe], "round")) {
+			if (has_round) {
+				*known = 0;
+				return 0;
+			}
+			probe++;
+			while (probe < end && tokens[probe].type == CSS_TOKEN_WHITESPACE)
+				probe++;
+			if (probe >= end || !shape_read_item(units, tokens, end, probe, &round_item, &used) ||
+			    round_item.kind != SHAPE_VALUE) {
+				*known = 0;
+				return 0;
+			}
+			has_round = 1;
+			round_nonzero = strcmp(round_item.text, "0px") != 0 && strcmp(round_item.text, "0") != 0;
+			probe += used;
+			continue;
+		}
+		break;
+	}
+	if (has_rule || has_round) {
+		while (probe < end && tokens[probe].type == CSS_TOKEN_WHITESPACE)
+			probe++;
+		if (probe >= end || tokens[probe].type != CSS_TOKEN_COMMA) {
 			*known = 0;
 			return 0;
 		}
 		if (evenodd)
-			error = shape_put(out, "evenodd, ");
-		index++;
+			error = shape_put(out, "evenodd");
+		if (error == 0 && has_round && round_nonzero) {
+			if (evenodd)
+				error = shape_put(out, " ");
+			if (error == 0)
+				error = shape_put(out, "round ");
+			if (error == 0)
+				error = shape_put(out, round_item.text);
+		}
+		if (error == 0 && (evenodd || (has_round && round_nonzero)))
+			error = shape_put(out, ", ");
+		index = probe + 1U;
 	}
 
 	/* Each point is two values, the points are separated by commas. */
@@ -19088,19 +19140,54 @@ values_shape_basic(
 		return 0;
 	}
 
-	/* polygon(): an optional fill rule, then comma-separated pairs of lengths. */
+	/* polygon(): optional [ <fill-rule> || round <length> ] and comma, then comma-separated pairs of lengths. */
 	if (css_ident_equal(&tokens[0], "polygon")) {
+		int has_rule;
+		int has_round;
+
 		shape->kind = CSS_SHAPE_POLYGON;
 		index = 0;
 		point = 0;
+		has_rule = 0;
+		has_round = 0;
 
-		/* The fill rule and its comma. */
+		/* Optional fill-rule and/or round <length> before the first comma. */
 		while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
-		if (index < arg_count && args[index].type == CSS_TOKEN_IDENT &&
-		    (css_ident_equal(&args[index], "nonzero") || css_ident_equal(&args[index], "evenodd"))) {
-			shape->evenodd = css_ident_equal(&args[index], "evenodd");
-			index++;
+		while (index < arg_count && args[index].type != CSS_TOKEN_COMMA) {
+			if (args[index].type == CSS_TOKEN_WHITESPACE) {
+				index++;
+				continue;
+			}
+			if (args[index].type == CSS_TOKEN_IDENT &&
+			    (css_ident_equal(&args[index], "nonzero") || css_ident_equal(&args[index], "evenodd"))) {
+				if (has_rule)
+					return EINVAL;
+				shape->evenodd = css_ident_equal(&args[index], "evenodd");
+				has_rule = 1;
+				index++;
+				continue;
+			}
+			if (args[index].type == CSS_TOKEN_IDENT && css_ident_equal(&args[index], "round")) {
+				if (has_round)
+					return EINVAL;
+				index++;
+				while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
+					index++;
+				if (index >= arg_count || args[index].type == CSS_TOKEN_COMMA)
+					return EINVAL;
+				span = values_function_length(&args[index], arg_count - index);
+				error = values_shape_length(parse, &args[index], span, 0, &shape->round[0][0]);
+				if (error != 0)
+					return error;
+				shape->rounded = 1;
+				has_round = 1;
+				index += span;
+				continue;
+			}
+			break;
+		}
+		if (has_rule || has_round) {
 			while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
 				index++;
 			if (index >= arg_count || args[index].type != CSS_TOKEN_COMMA)
@@ -23130,11 +23217,13 @@ values_offset_ray(
 	size_t number;
 	size_t rest;
 	size_t places_found;
+	size_t pos_end;
 	float degrees;
 	int kind;
 	int have_angle;
 	int have_size;
 	int have_contain;
+	int have_at;
 	int error;
 
 	if (count < 2U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
@@ -23143,15 +23232,22 @@ values_offset_ray(
 	have_angle = 0;
 	have_size = 0;
 	have_contain = 0;
+	have_at = 0;
 	path->kind = CSS_OFFSET_RAY;
 	path->size = CSS_RAY_CLOSEST_SIDE;
 	for (index = 0; index < found; index++) {
 		if (items[index]->type == CSS_TOKEN_IDENT) {
 			if (css_ident_equal(items[index], "at")) {
-				/* The position takes the rest of the arguments. */
-				if (index + 1U >= found)
+				/* The position takes 1 to 4 position-like components. */
+				if (have_at || index + 1U >= found)
 					return EINVAL;
-				rest = (size_t)((tokens + count - 1U) - items[index + 1U]);
+				pos_end = index + 1U;
+				while (pos_end < found && pos_end - (index + 1U) < 4U &&
+				       values_offset_position_like(items[pos_end], spans[pos_end]))
+					pos_end++;
+				if (pos_end == index + 1U)
+					return EINVAL;
+				rest = (size_t)((items[pos_end - 1U] + spans[pos_end - 1U]) - items[index + 1U]);
 				error = values_position_split(items[index + 1U], rest, places, &places_found);
 				if (error != 0)
 					return error;
@@ -23160,8 +23256,10 @@ values_offset_ray(
 				error = values_position_parts(parse, places, places_found, 0, &path->at[0], &path->at[1]);
 				if (error != 0)
 					return error;
+				have_at = 1;
 				path->at_given = 1;
-				break;
+				index = pos_end - 1U;
+				continue;
 			}
 			if (css_ident_equal(items[index], "contain")) {
 				if (have_contain)

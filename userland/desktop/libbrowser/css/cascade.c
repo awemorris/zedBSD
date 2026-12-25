@@ -28014,7 +28014,12 @@ cascade_shape(
 			cascade_shape_edges(declared->edges, made->inset);
 	}
 
-	/* The polygon's vertices, kept apart from the shape (a shape that cannot keep them is none). */
+	/* The polygon's optional corner rounding and vertices, kept apart from the shape (a shape that cannot keep them is none). */
+	if (declared->kind == CSS_SHAPE_POLYGON && declared->rounded) {
+		made->round[0][0] = cascade_length(engine, &declared->round[0][0], font_size);
+		if (made->round[0][0].unit == CSS_UNIT_PX && made->round[0][0].value <= 0.0f && made->round[0][0].offset == 0.0f)
+			made->rounded = 0;
+	}
 	if (declared->point_count != 0) {
 		points = calloc(declared->point_count, sizeof(*points));
 		if (points == NULL)

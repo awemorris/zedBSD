@@ -4593,8 +4593,8 @@ style_canonical_offset(
 	int status;
 
 	*out = value;
-	if ((!vm_string_equal_ascii(name, "offset-path") && !vm_string_equal_ascii(name, "offset-position") &&
-	    !vm_string_equal_ascii(name, "offset-anchor") && !vm_string_equal_ascii(name, "object-position") &&
+	if ((!vm_string_equal_ascii(name, "offset-path") && !vm_string_equal_ascii(name, "offset-rotate") &&
+	    !vm_string_equal_ascii(name, "offset-position") && !vm_string_equal_ascii(name, "offset-anchor") && !vm_string_equal_ascii(name, "object-position") &&
 	    !vm_string_equal_ascii(name, "transform-origin") && !vm_string_equal_ascii(name, "-webkit-transform-origin") &&
 	    !vm_string_equal_ascii(name, "background-position") && !vm_string_equal_ascii(name, "mask-position") &&
 	    !vm_string_equal_ascii(name, "-webkit-mask-position")) ||
@@ -6884,6 +6884,7 @@ style_join_offset(
 	static const uint16_t normal_units[6] = { 'n', 'o', 'r', 'm', 'a', 'l' };
 	static const struct style_view normal_view = { normal_units, 6U };
 	int distance_initial;
+	int rotate_initial;
 	int status;
 
 	status = 0;
@@ -6892,13 +6893,16 @@ style_join_offset(
 	else if (!style_view_is_exactly(&part[0], "normal"))
 		*omitted = 1;
 	distance_initial = style_view_is(&part[2], "0px") || style_view_is(&part[2], "0");
-	if (status == 0 && (!style_view_is(&part[1], "none") || !distance_initial || !style_view_is(&part[3], "auto"))) {
+	rotate_initial = style_view_is(&part[3], "auto") || style_view_is(&part[3], "auto 0deg") ||
+	    style_view_is(&part[3], "auto 0rad") || style_view_is(&part[3], "auto 0grad") ||
+	    style_view_is(&part[3], "auto 0turn");
+	if (status == 0 && (!style_view_is(&part[1], "none") || !distance_initial || !rotate_initial)) {
 		status = style_append_part(out, base, &part[1]);
 		if (status == 0 && !distance_initial)
 			status = style_append_part(out, base, &part[2]);
 		else if (!style_view_is_exactly(&part[2], "0px"))
 			*omitted = 1;
-		if (status == 0 && !style_view_is(&part[3], "auto"))
+		if (status == 0 && !rotate_initial)
 			status = style_append_part(out, base, &part[3]);
 		else if (!style_view_is_exactly(&part[3], "auto"))
 			*omitted = 1;

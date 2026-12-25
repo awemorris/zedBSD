@@ -6596,10 +6596,32 @@ computed_shape_polygon(
 		return error;
 	}
 
-	/* Each vertex. */
-	error = computed_ascii(shape->evenodd ? "polygon(evenodd, " : "polygon(", out);
+	/* Each vertex, preceded by fill-rule and/or non-zero round <length>. */
+	error = computed_ascii("polygon(", out);
 	if (error != 0)
 		return error;
+	if (shape->evenodd) {
+		error = computed_ascii("evenodd", out);
+		if (error != 0)
+			return error;
+	}
+	if (shape->rounded) {
+		if (shape->evenodd) {
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_ascii("round ", out);
+		if (error == 0)
+			error = computed_length(&shape->round[0][0], out);
+		if (error != 0)
+			return error;
+	}
+	if (shape->evenodd || shape->rounded) {
+		error = computed_ascii(", ", out);
+		if (error != 0)
+			return error;
+	}
 	for (index = 0; index < shape->point_count; index++) {
 		if (index > 0) {
 			error = computed_ascii(", ", out);
