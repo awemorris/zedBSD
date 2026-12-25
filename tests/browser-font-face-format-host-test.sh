@@ -40,6 +40,8 @@ var cases = [
   ['format("svg")', ''],
   ['format(woff2-variations)', ''],
   ['tech(variations)', 'url("x?kit=1") tech(variations)'],
+  ['tech(incremental)', ''],
+  ['tech(color-SVG)', ''],
   ['format(embedded-opentype)', '']
 ];
 var bad = [];

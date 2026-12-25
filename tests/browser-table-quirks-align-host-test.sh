@@ -175,6 +175,34 @@ print(('PASS ' if ok else 'FAIL ') + f'dyn_color: p={p_c} td={td_c}')
 sys.exit(0 if ok else 1)
 PY
 
+# 8. A quirks-mode table takes the body's color, not its parent's, and an author's color wins.
+cat > "$work/body_color.html" <<'HTML'
+<html><style>body{color:rgb(1,2,3)}</style><body><div style="color:lime"><table><tr><td id=a>a</table><table style="color:blue"><tr><td id=b>a</table></div>
+<script>console.log('CHK', getComputedStyle(a).color, getComputedStyle(b).color);</script>
+HTML
+run_js_check body_color "CHK rgb(1, 2, 3) rgb(0, 0, 255)"
+
+# 9. The room the alignment leaves is no part of a width that shrinks to the content, nor of the computed margin.
+cat > "$work/shrink.html" <<'HTML'
+<!DOCTYPE html><style>td{padding:0}table{border-spacing:0}</style><body style="margin:0;width:400px">
+<table width=400><tr><td id=c><center><div id=i style="width:10px;height:10px"></div></center><td id=l>some long title</table>
+<div id=f style="float:left"><center><div style="width:30px;margin:0 5px">a</div></center></div>
+<div style="display:flex"><div id=x align=right><div style="width:20px">a</div></div></div>
+<center><div id=m style="width:100px">a</div></center>
+<script>
+const W = (e) => Math.round(e.getBoundingClientRect().width);
+console.log('CHK', W(c) < W(l), W(f), W(x), getComputedStyle(m).marginLeft, Math.round(m.getBoundingClientRect().left));
+</script>
+HTML
+run_js_check shrink "CHK true 40 20 0px 150"
+
+# 10. The align of an element that is neither a div nor a part of a table aligns only its text.
+cat > "$work/plain.html" <<'HTML'
+<!DOCTYPE html><body><p id=p align=center>a</p><h1 id=h align=middle>a</h1><section id=s align=right>a</section><table><caption id=c align=right>a</caption></table>
+<script>console.log('CHK', ...[p, h, s, c].map((e) => getComputedStyle(e).textAlign));</script>
+HTML
+run_js_check plain "CHK center center right -webkit-center"
+
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"
 	exit 0

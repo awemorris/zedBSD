@@ -1192,6 +1192,7 @@ layout_auto_margins(
 	layout_unit room;
 	int left_auto;
 	int right_auto;
+	int aligned;
 	int across;
 	int rtl;
 
@@ -1210,6 +1211,22 @@ layout_auto_margins(
 		right_auto = 0;
 	}
 
+	/* A -webkit- alignment on the parent aligns the boxes of its flow (not a flex or grid container's items). */
+	aligned = 0;
+	if (box->parent != NULL && box->parent->style->text_align_webkit &&
+	    box->parent->style->display != CSS_DISPLAY_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_GRID &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID &&
+	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow)
+		aligned = 1;
+
+	/* What such an alignment gave its margins before (a table's are shared again when its width changes) is not theirs. */
+	if (aligned && box->style->margin[CSS_LEFT].unit == CSS_UNIT_PX)
+		box->margin[CSS_LEFT] = layout_from_px(box->style->margin[CSS_LEFT].value);
+	if (aligned && box->style->margin[CSS_RIGHT].unit == CSS_UNIT_PX)
+		box->margin[CSS_RIGHT] = layout_from_px(box->style->margin[CSS_RIGHT].value);
+
 	/* The room the sized box and its other margin leave, which the auto margins share: none when it is wider. */
 	if (left_auto)
 		box->margin[CSS_LEFT] = 0;
@@ -1227,16 +1244,8 @@ layout_auto_margins(
 		right_auto = 0;
 	}
 
-	/*
-	 * A -webkit- alignment on the parent aligns non-flex, non-grid flow
-	 * children that do not set auto margins of their own.
-	 */
-	if (box->parent != NULL && box->parent->style->text_align_webkit &&
-	    box->parent->style->display != CSS_DISPLAY_FLEX &&
-	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
-	    box->parent->style->display != CSS_DISPLAY_GRID &&
-	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID &&
-	    !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow) {
+	/* A -webkit- alignment on the parent places a box that has no auto margin of its own. */
+	if (aligned && !left_auto && !right_auto) {
 		if (box->parent->style->text_align == CSS_TEXT_ALIGN_CENTER) {
 			box->margin[CSS_LEFT] += room / 2;
 			box->margin[CSS_RIGHT] += room - room / 2;
