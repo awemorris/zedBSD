@@ -3495,9 +3495,14 @@ media_picture_let_go(
 	if (taken > 0 && frame != NULL)
 		media_frame_free(&frame);
 
-	/* The next one's time, at the rate played, when it is sooner than the pace the sound is looked after at. */
-	if (next < 0.0)
+	/* The ring gave its last picture: the engine fills it at once, so it is looked at again soon. */
+	if (next < 0.0) {
+		if (taken > 0)
+			media->let_go_wait = MEDIA_LET_GO_LEAST_MS;
 		return;
+	}
+
+	/* The next one's time, at the rate played, when it is sooner than the pace the sound is looked after at. */
 	if (media->engine_rate > 0.0)
 		next /= media->engine_rate;
 	next = ceil(next * 1000.0);

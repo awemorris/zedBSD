@@ -6713,7 +6713,7 @@ page_page_transition(
  * its scripts' timers run less often and no animation frame runs until it is
  * seen again.  The same value again does nothing.  Returns 0, or the first
  * error of firing the events (every window of the page has the new state
- * then, too, and every document was told).
+ * then, too; the listeners left when a script was stopped do not run).
  */
 int
 page_set_visible(
