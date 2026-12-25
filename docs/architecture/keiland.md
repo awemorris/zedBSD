@@ -671,8 +671,10 @@ release, whose marks are drawn that way.
 It applies to the browser's page text, its canvas and SVG text (libbrowser
 `text/shape.c`), where a caret, a selection and a line break still move by
 grapheme cluster, and to the text of libkeiland (`ui/text.c`): widths, drawing
-and cutting (`kl_text_break`, which finds where a line ends, still measures the
-characters one by one). The terminal, the text editor and the compositor's
+and cutting. Where libkeiland and Settings wrap lines themselves
+(`kl_text_break`, the text area and the licenses page) no line breaks between a
+character and the Devanagari or Bengali signs after it
+(`truetype_indic_signs`). The terminal, the text editor and the compositor's
 titlebar draw the characters in the order written.
 
 Arabic text is drawn with Noto Sans Arabic (`keiland-arabic.ttf`), and in the

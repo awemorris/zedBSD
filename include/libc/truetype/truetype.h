@@ -345,6 +345,16 @@ const char *truetype_script_font(enum truetype_script script);
  */
 unsigned truetype_indic_order(const uint32_t *code_points, unsigned count, uint32_t *order, unsigned *covered);
 
+/* The most signs truetype_indic_signs passes over. */
+#define TRUETYPE_INDIC_SIGNS	8U
+
+/*
+ * Finds where the Devanagari and Bengali signs that start at offset of a UTF-8
+ * text of length bytes end (offset when none does).  A line is not broken
+ * between a character and the signs after it (indic.c).
+ */
+size_t truetype_indic_signs(const char *text, size_t length, size_t offset);
+
 /*
  * One axis of a variable font (the fvar table): its tag, the four letters
  * in one 32-bit number with the first letter highest ('wght' is
