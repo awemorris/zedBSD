@@ -1,0 +1,64 @@
+#!/bin/sh
+# Checks cyclic percentage heights and max-height percentages on items in auto
+# grid rows: track sizing treats percentage heights in auto rows as auto, then
+# resolves them once against the resulting row height.
+# Last line: browser-grid-auto-row-percent-height-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-grid-auto-row-percent-height-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+work=${1:-$root/build/tmp/browser-grid-auto-row-percent-height}
+[ -x "$browser" ] || { echo "browser-grid-auto-row-percent-height-host-test: FAIL (build)"; exit 1; }
+mkdir -p "$work" || exit 1
+
+cat > "$work/page.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><title>grid-auto-row-pct</title>
+<style>
+@font-face{font-family:M;src:url(/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf)}
+body{margin:0;font:16px/20px M}
+</style>
+<div id="g1" style="display:grid;grid-template-rows:auto;width:100px"><div id="i1" style="height:50%">a<br>b</div></div>
+<div id="g2" style="display:grid;grid-template-rows:auto auto;width:100px;height:100px"><div id="i2a" style="height:50%">a<br>b</div><div id="i2b">c</div></div>
+<div id="g3" style="display:grid;grid-template-rows:auto;width:100px"><div id="i3" style="max-height:50%;height:60px">a<br>b</div></div>
+<div id="g4" style="display:grid;grid-template-rows:auto auto;width:100px;height:100px"><div id="i4a" style="max-height:50%;height:60px">a<br>b</div><div id="i4b">c</div></div>
+<div id="g5" style="display:grid;grid-template-rows:auto auto;width:100px;height:100px"><div id="i5a" style="height:100%">a<br>b</div><div id="i5b">c</div></div>
+<div id="g6" style="display:grid;grid-template-rows:80px;width:100px"><div id="i6" style="height:50%">a<br>b</div></div>
+<div id="gd" style="display:grid;grid-template-rows:auto;width:100px"><div id="id1" style="height:50%">a<br>b</div></div>
+<script>
+function h(id) { return Math.round(document.getElementById(id).getBoundingClientRect().height * 10) / 10; }
+document.fonts.load('16px M').then(function () {
+	setTimeout(function () {
+		console.log('ROW g1 ' + h('g1') + ' ' + h('i1'));
+		console.log('ROW g2 ' + h('g2') + ' ' + h('i2a') + ' ' + h('i2b'));
+		console.log('ROW g3 ' + h('g3') + ' ' + h('i3'));
+		console.log('ROW g4 ' + h('g4') + ' ' + h('i4a') + ' ' + h('i4b'));
+		console.log('ROW g5 ' + h('g5') + ' ' + h('i5a') + ' ' + h('i5b'));
+		console.log('ROW g6 ' + h('g6') + ' ' + h('i6'));
+		console.log('ROW gd_before ' + h('gd') + ' ' + h('id1'));
+		document.getElementById('id1').style.height = '25%';
+		console.log('ROW gd_after ' + h('gd') + ' ' + h('id1'));
+	}, 100);
+});
+</script>
+PAGE
+
+timeout 60 "$browser" --run --settle-ms=500 --width=400 --height=800 "$work/page.html" > "$work/out" 2>&1
+grep -o 'ROW .*' "$work/out" > "$work/actual"
+cat > "$work/expected" <<'EXPECTED'
+ROW g1 40 20
+ROW g2 100 30 40
+ROW g3 60 30
+ROW g4 100 35 30
+ROW g5 100 60 40
+ROW g6 80 40
+ROW gd_before 40 20
+ROW gd_after 40 10
+EXPECTED
+if diff -u "$work/expected" "$work/actual"; then
+	echo "browser-grid-auto-row-percent-height-host-test: PASS"
+	exit 0
+fi
+echo "browser-grid-auto-row-percent-height-host-test: FAIL"
+exit 1

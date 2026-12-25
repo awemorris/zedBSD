@@ -977,7 +977,9 @@ grid_layout(
 		for (again = 0; again < grid.item_count; again++) {
 			item = &grid.items[again];
 			if (item->box->style->width.unit == CSS_UNIT_AUTO && !grid_fixed_rows_height(box, item, row_gap, &area_height) &&
-			    (css_length_relative(&item->box->style->height) ||
+			    ((css_length_relative(&item->box->style->height) &&
+			    (item->box->replaced || item->box->style->aspect_ratio > 0.0f ||
+			    item->box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || grid_percent_below(item->box, 0))) ||
 			    (item->box->style->height.unit == CSS_UNIT_AUTO && grid_percent_below(item->box, 0)) ||
 			    grid_ratio_outgrows(box, &grid, item, column_gap, row_gap)))
 				break;
@@ -4764,7 +4766,8 @@ grid_relay_item(
 			content -= frame;
 	} else if (item->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
 		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
-	} else if (item->style->height.unit == CSS_UNIT_AUTO && !item->replaced && item->style->aspect_ratio <= 0.0f &&
+	} else if ((item->style->height.unit == CSS_UNIT_AUTO || item->style->height.unit == CSS_UNIT_PX) &&
+	    !item->replaced && item->style->aspect_ratio <= 0.0f &&
 	    (css_length_relative(&item->style->min_height) || css_length_relative(&item->style->max_height))) {
 		/* The content's height, once a limit that is a percentage of the area changes it. */
 		content = grid_clamp_height(item, item->height, height, frame);
@@ -4827,9 +4830,10 @@ grid_relay_item(
 	if (own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		justify = CSS_ALIGN_START;
 	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO && ratio_width > 0 &&
-	    ratio_height > 0 && align == CSS_ALIGN_STRETCH && justify != CSS_ALIGN_STRETCH &&
-	    own->height.unit == CSS_UNIT_AUTO) {
-		/* A stretched replaced item keeps its aspect ratio in the other axis. */
+	    ratio_height > 0 &&
+	    ((align == CSS_ALIGN_STRETCH && justify != CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) ||
+	    css_length_relative(&saved.height))) {
+		/* A stretched or percentage-height replaced item keeps its aspect ratio in the other axis. */
 		own->width.value = layout_to_px(
 		    (layout_unit)((float)content * (float)ratio_width / (float)ratio_height));
 	}
@@ -5383,7 +5387,7 @@ grid_fixed_area_height(
 		track = grid_row_track(box->style, row);
 		if (track->kind != CSS_TRACK_LENGTH || track->size.unit != CSS_UNIT_PX ||
 		    track->minimum_rule != CSS_TRACK_MINIMUM_NONE)
-			return grid_hint_rows_height(box, item, gap, height);
+			return 0;
 		*height += layout_from_px(track->size.value);
 	}
 
@@ -5567,7 +5571,7 @@ grid_ratio_outgrows(
 	return width > area;
 }
 
-/* Tells whether a box has a descendant (a few levels down) whose height is a percentage. */
+/* Tells whether a box has a descendant (a few levels down) whose inline size depends on a percentage height. */
 static int
 grid_percent_below(
 	const struct layout_box *box,
@@ -5580,7 +5584,11 @@ grid_percent_below(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow)
 			continue;
-		if (css_length_relative(&child->style->height) || grid_percent_below(child, depth + 1))
+		if (css_length_relative(&child->style->height) &&
+		    (child->replaced || child->style->aspect_ratio > 0.0f ||
+		    child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB))
+			return 1;
+		if (grid_percent_below(child, depth + 1))
 			return 1;
 	}
 	return 0;
