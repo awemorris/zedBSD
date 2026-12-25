@@ -835,10 +835,10 @@ expr_yield(
 		}
 	}
 
-	/* Nor before in and of (a for head's yield). */
+	/* Nor before in and of (a for head's yield); a line break ends yield even before *. */
 	if (parser->lexer.token.keyword == JS_W_IN || parser->lexer.token.keyword == JS_W_OF)
 		ends = 1;
-	if (ends && parser->lexer.token.punctuator != JS_P_STAR)
+	if (ends)
 		return node;
 
 	/* yield* delegates. */
