@@ -29,7 +29,7 @@ typedef struct {
 	void *__compiled;
 
 	/* Room kept for later use; the size of the type is part of the ABI. */
-	void *__reserved[6];
+	void *__room[6];
 } regex_t;
 
 typedef struct {
