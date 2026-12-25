@@ -5,6 +5,9 @@
 #
 #   sh tests/boot-fat32-host-test.sh [OUTDIR]
 #
+# The riscv64 build is made with the gcc cross compiler, and also with the
+# tree's clang and zcc (CLANG and ZCC name them; by default build/llvm and
+# build/zcc).  Without either of those two it runs the rest and exits 77.
 # The FAT32 images are made with mtools (mformat, mmd, mcopy); without them,
 # or without the riscv64 cross compiler, it says so and exits 77.  Nothing is
 # removed: without an OUTDIR a new directory is made under build/tmp each
@@ -15,6 +18,8 @@
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 RISCV=${RISCV:-riscv64-linux-gnu-}
+CLANG=${CLANG:-$ROOT/build/llvm/bin/clang}
+ZCC=${ZCC:-$ROOT/build/zcc/bin/cc}
 
 for tool in mformat mmd mcopy gcc clang "${RISCV}gcc" "${RISCV}ld" "${RISCV}nm" "${RISCV}size"; do
     command -v "$tool" >/dev/null 2>&1 || { echo "skip: $tool is not on this host"; exit 77; }
@@ -71,13 +76,43 @@ for cc in gcc clang; do
 done
 
 # The reader and the name search link into one object that needs nothing else.
-echo "== riscv64 =="
 RVFLAGS="-march=rv64ima_zicsr_zifencei -mabi=lp64 -ffreestanding -Os -Wall -Wextra -Werror -I$ROOT"
-${RISCV}gcc $RVFLAGS -c "$ROOT/bootloader/common/fat32-read.c" -o "$WORK/fat32-read.o" || fail "riscv64 build"
-${RISCV}gcc $RVFLAGS -c "$ROOT/bootloader/bios/fat-directory.c" -o "$WORK/fat-directory.o" || fail "riscv64 build"
-${RISCV}ld -r "$WORK/fat32-read.o" "$WORK/fat-directory.o" -o "$WORK/fat32.o" || fail "riscv64 link"
-undefined=$(${RISCV}nm -u "$WORK/fat32.o") || fail "nm"
-[ -z "$undefined" ] || fail "undefined symbols: $undefined"
-${RISCV}size "$WORK/fat32-read.o" "$WORK/fat-directory.o" "$WORK/fat32.o" || fail "size"
+
+# Builds the reader and the name search with one compiler: NAME COMPILER...
+riscv_build() {
+    name=$1
+    shift
+    echo "== riscv64 $name =="
+    out="$WORK/riscv64-$name"
+    mkdir -p "$out"
+    "$@" $RVFLAGS -c "$ROOT/bootloader/common/fat32-read.c" -o "$out/fat32-read.o" || fail "riscv64 build ($name)"
+    "$@" $RVFLAGS -c "$ROOT/bootloader/bios/fat-directory.c" -o "$out/fat-directory.o" || fail "riscv64 build ($name)"
+    ${RISCV}ld -r "$out/fat32-read.o" "$out/fat-directory.o" -o "$out/fat32.o" || fail "riscv64 link ($name)"
+    undefined=$(${RISCV}nm -u "$out/fat32.o") || fail "nm ($name)"
+    [ -z "$undefined" ] || fail "undefined symbols ($name): $undefined"
+    ${RISCV}size "$out/fat32-read.o" "$out/fat-directory.o" "$out/fat32.o" || fail "size ($name)"
+}
+
+riscv_build gcc ${RISCV}gcc
+
+# The loaders are built without position independence and reach anywhere.
+RVFLAGS="$RVFLAGS -mcmodel=medany -fno-pic"
+missing=""
+if [ -x "$CLANG" ]; then
+    riscv_build clang "$CLANG" --target=riscv64-unknown-elf
+else
+    missing="$missing clang ($CLANG)"
+fi
+if [ -x "$ZCC" ]; then
+    # zcc carries no headers of its own; the tree's are those of its sysroot.
+    riscv_build zcc "$ZCC" --target=riscv64-unknown-zedbsd -nostdinc -isystem "$ROOT/include/libc"
+else
+    missing="$missing zcc ($ZCC)"
+fi
+
+if [ -n "$missing" ]; then
+    echo "skip: riscv64 builds not made:$missing"
+    exit 77
+fi
 
 echo PASS

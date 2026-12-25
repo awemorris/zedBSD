@@ -63,6 +63,9 @@ enum zbl_fat32_result {
  * time, and returns 0 on success.  The reader only gives it addresses inside
  * the partition and buffers aligned to 4 bytes.
  *
+ * serial_marked is 1 when the boot sector carries the mark that says the
+ * serial is one; without it the volume has no serial to name it by.
+ *
  * The two sectors at the end cache the last FAT sector and the last other
  * sector read; a sector number of 0 means the cache holds nothing, since
  * sector 0 is the boot sector and is never cached.
@@ -77,6 +80,7 @@ struct zbl_fat32_volume {
 	uint32_t clusters;
 	uint32_t root_cluster;
 	uint32_t serial;
+	uint32_t serial_marked;
 	uint32_t fat_cached;
 	uint32_t spare_cached;
 	uint32_t fat_words[ZBL_FAT32_SECTOR_WORDS];
@@ -98,6 +102,7 @@ struct zbl_fat32_file {
 };
 
 enum zbl_fat32_result zbl_mbr_find_fat32(const uint8_t sector[512], uint32_t *first, uint32_t *blocks);
+/* first and blocks are the ones zbl_mbr_find_fat32() reports, so their sum fits 32 bits. */
 enum zbl_fat32_result zbl_fat32_open(struct zbl_fat32_volume *volume, int (*read)(void *context, uint64_t lba, uint32_t blocks, void *buffer), void *context, uint32_t first, uint32_t blocks);
 enum zbl_fat32_result zbl_fat32_uuid(const struct zbl_fat32_volume *volume, char text[ZBL_FAT32_UUID_SIZE]);
 enum zbl_fat32_result zbl_fat32_lookup(struct zbl_fat32_volume *volume, const char *path, struct zbl_fat32_file *file);

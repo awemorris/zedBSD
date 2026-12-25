@@ -21,7 +21,12 @@
 /* The boot sector's signature, which also ends an MBR. */
 #define FAT32_SIGNATURE_OFFSET 510U
 
-/* The MBR partition table: where it starts and the shape of one entry. */
+/*
+ * The MBR partition table: where it starts and the shape of one entry.
+ *
+ * Values referenced: the classic PC master boot record layout (partition
+ * table and FAT32 partition types 0x0b and 0x0c).
+ */
 #define MBR_TABLE_OFFSET 446U
 #define MBR_ENTRY_SIZE 16U
 #define MBR_ENTRY_COUNT 4U
@@ -33,7 +38,12 @@
 #define MBR_TYPE_FAT32 0x0bU
 #define MBR_TYPE_FAT32_LBA 0x0cU
 
-/* The boot sector's fields the reader uses, by their byte offsets. */
+/*
+ * The boot sector's fields the reader uses, by their byte offsets.
+ *
+ * Values referenced: Microsoft FAT32 File System Specification 1.03 (the
+ * boot sector and BIOS parameter block, and the extended boot signature).
+ */
 #define BPB_BYTES_PER_SECTOR 11U
 #define BPB_SECTORS_PER_CLUSTER 13U
 #define BPB_RESERVED_SECTORS 14U
@@ -46,13 +56,27 @@
 #define BPB_EXTENDED_FLAGS 40U
 #define BPB_VERSION 42U
 #define BPB_ROOT_CLUSTER 44U
+#define BPB_BOOT_SIGNATURE 66U
 #define BPB_SERIAL 67U
 
-/* The extended flags: mirroring is off, and which FAT is then in use. */
+/* The mark that says the boot sector carries a serial. */
+#define BPB_BOOT_SIGNATURE_SERIAL 0x29U
+
+/*
+ * The extended flags: mirroring is off, and which FAT is then in use.
+ *
+ * Values referenced: Microsoft FAT32 File System Specification 1.03
+ * (BPB_ExtFlags).
+ */
 #define BPB_FLAG_ONE_FAT 0x0080U
 #define BPB_FLAG_ACTIVE_FAT 0x000fU
 
-/* A cluster chain: the first cluster number and the sizes of FAT32. */
+/*
+ * A cluster chain: the first cluster number and the sizes of FAT32.
+ *
+ * Values referenced: Microsoft FAT32 File System Specification 1.03 (the
+ * FAT type determination and the FAT data structure).
+ */
 #define FAT32_FIRST_CLUSTER 2U
 #define FAT32_CLUSTERS_MIN 65525U
 #define FAT32_CLUSTERS_MAX 0x0ffffff5U
@@ -68,7 +92,12 @@
 /* The longest directory a lookup reads through: 2 MiB, or 65536 entries. */
 #define FAT32_DIRECTORY_SECTORS 4096U
 
-/* The fields of a directory entry. */
+/*
+ * The fields of a directory entry.
+ *
+ * Values referenced: Microsoft FAT32 File System Specification 1.03 (the
+ * directory entry structure).
+ */
 #define DIR_ATTRIBUTE 11U
 #define DIR_CLUSTER_HIGH 20U
 #define DIR_CLUSTER_LOW 26U
@@ -201,6 +230,9 @@ zbl_fat32_open(
 
 /*
  * Writes a volume's serial in the form XXXX-XXXX.
+ *
+ * A volume whose boot sector does not mark its serial has none, as the
+ * kernel also takes it, so nothing could find the volume by the text.
  */
 enum zbl_fat32_result
 zbl_fat32_uuid(
@@ -215,6 +247,10 @@ zbl_fat32_uuid(
 	/* Refuses a call without its objects. */
 	if (volume == 0 || text == 0)
 		return ZBL_FAT32_INVALID_ARGUMENT;
+
+	/* Refuses a boot sector that does not say the number is a serial. */
+	if (volume->serial_marked == 0U)
+		return ZBL_FAT32_BAD_BPB;
 
 	/* Renders the serial one digit at a time, high one first, skipping the dash's place. */
 	for (nibble = 0U; nibble < 8U; nibble++) {
@@ -250,6 +286,7 @@ zbl_fat32_lookup(
 	struct fat32_entry entry;
 	enum zbl_fat32_result result;
 	uint32_t directory;
+	uint32_t needed;
 	size_t position;
 	size_t start;
 	int valid;
@@ -305,6 +342,16 @@ zbl_fat32_lookup(
 
 	/* An empty file holds no cluster, so one that names a cluster is damaged. */
 	if (entry.size == 0U && entry.cluster != 0U)
+		return ZBL_FAT32_BAD_CHAIN;
+
+	/*
+	 * Refuses, before any of the chain is walked, a size that needs more
+	 * clusters than the volume has.
+	 */
+	needed = 0U;
+	if (entry.size != 0U)
+		needed = (entry.size - 1U) / (volume->sectors_per_cluster * ZBL_FAT32_SECTOR_SIZE) + 1U;
+	if (needed > volume->clusters)
 		return ZBL_FAT32_BAD_CHAIN;
 
 	/* Starts the file at the head of its chain. */
@@ -668,6 +715,9 @@ check_boot_sector(
 	volume->sectors_per_cluster = spc;
 	volume->root_cluster = root;
 	volume->serial = get32(sector + BPB_SERIAL);
+	volume->serial_marked = 0U;
+	if (sector[BPB_BOOT_SIGNATURE] == BPB_BOOT_SIGNATURE_SERIAL)
+		volume->serial_marked = 1U;
 
 	/* Succeeded: the volume has a usable FAT32 shape. */
 	return ZBL_FAT32_OK;

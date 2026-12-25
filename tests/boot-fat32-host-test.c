@@ -56,6 +56,10 @@
 /* The files that, with "." and "..", fill one directory sector. */
 #define FULL_FILES 14U
 
+/* The reads of several files in turn, and how often a read fails in them. */
+#define TURN_READS 3000U
+#define FAIL_ONE_IN 40U
+
 /* The random reads per image, and the rounds of random damage. */
 #define RANDOM_READS 2000U
 #define DAMAGE_ROUNDS 20000U
@@ -92,6 +96,8 @@ struct disk {
 	unsigned long max_blocks;
 	unsigned long fat_calls;
 	long fail_after;
+	uint32_t fail_one_in;
+	unsigned long injected;
 	size_t undo_count;
 	size_t undo_offset[UNDO_MAX];
 	uint8_t undo_byte[UNDO_MAX];
@@ -144,6 +150,8 @@ static void check_random_reads(struct zbl_fat32_volume *volume, const char *dire
 static void check_runs(struct disk *disk, struct zbl_fat32_volume *volume, const char *directory);
 static void check_paths(struct disk *disk, struct zbl_fat32_volume *volume);
 static void check_ranges(struct disk *disk, struct zbl_fat32_volume *volume);
+static void check_interleaved(struct disk *disk, struct zbl_fat32_volume *volume, const char *directory, uint32_t spc);
+static void check_read_again(struct disk *disk, struct zbl_fat32_volume *volume, const char *directory);
 static void check_image(const char *directory, uint32_t spc, uint32_t total);
 static void relocate(struct disk *disk, const char *short_name);
 static void check_fragments(const char *directory, uint32_t spc, uint32_t total);
@@ -340,6 +348,8 @@ disk_read(
 	struct disk *disk = context;
 	uint64_t end;
 	uint64_t relative;
+	uint32_t draw;
+	uint32_t fail;
 
 	disk->calls++;
 	if (blocks > disk->max_blocks)
@@ -366,11 +376,25 @@ disk_read(
 		disk->data_run_blocks += blocks;
 	}
 
-	/* Fails on request. */
+	/*
+	 * Fails on request, or at random; a failing read leaves wrong bytes in
+	 * part of the buffer, as a disk that stops halfway does.
+	 */
+	fail = 0U;
 	if (disk->fail_after == 0)
-		return 1;
+		fail = 1U;
 	if (disk->fail_after > 0)
 		disk->fail_after--;
+	if (disk->fail_one_in != 0U) {
+		draw = random_below(disk->fail_one_in);
+		if (draw == 0U)
+			fail = 1U;
+	}
+	if (fail != 0U) {
+		memset(buffer, 0xee, (size_t)blocks * 256U);
+		disk->injected++;
+		return 1;
+	}
 
 	memcpy(buffer, disk->map + lba * 512U, (size_t)blocks * 512U);
 	return 0;
@@ -1088,6 +1112,148 @@ check_ranges(
 	case_end();
 }
 
+/*
+ * Reads three files in turn through the one volume, whose cached sectors they
+ * share, with reads that now and then fail.
+ */
+static void
+check_interleaved(
+	struct disk *disk,
+	struct zbl_fat32_volume *volume,
+	const char *directory,
+	uint32_t spc)
+{
+	static const char *const paths[3] = { "big.bin", "three.bin", "dir/sub/deep.bin" };
+	struct zbl_fat32_file files[3];
+	enum zbl_fat32_result result;
+	char three[64];
+	const char *contents[3];
+	uint8_t *wanted[3];
+	uint8_t *buffer;
+	uint32_t sizes[3];
+	uint32_t offset;
+	uint32_t bytes;
+	uint32_t shift;
+	uint32_t round;
+	uint32_t which;
+	unsigned long before;
+	unsigned long succeeded;
+	unsigned long failed;
+	unsigned i;
+	int differs;
+
+	/* Finds the files and reads the bytes they must give. */
+	case_begin("files in turn");
+	snprintf(three, sizeof(three), "three-%u.bin", (unsigned)spc);
+	contents[0] = "big.bin";
+	contents[1] = three;
+	contents[2] = "deep.bin";
+	for (i = 0; i < 3U; i++) {
+		wanted[i] = file_load(directory, contents[i], &sizes[i]);
+		result = zbl_fat32_lookup(volume, paths[i], &files[i]);
+		expect_result(paths[i], result, ZBL_FAT32_OK);
+	}
+
+	/* Reads ranges of one file or another, forward and back. */
+	succeeded = 0;
+	failed = 0;
+	for (round = 0; round < TURN_READS; round++) {
+		which = random_below(3U);
+		offset = random_below(sizes[which]);
+		if ((round & 2U) == 0U)
+			offset &= ~511U;
+		bytes = random_below(sizes[which] - offset + 1U);
+		if ((round & 1U) != 0U)
+			bytes %= 9000U;
+		shift = random_below(4U);
+
+		/* Every third read runs on a disk that fails now and then. */
+		disk->fail_one_in = 0U;
+		if (round % 3U == 0U)
+			disk->fail_one_in = FAIL_ONE_IN;
+
+		before = disk->injected;
+		buffer = malloc((size_t)bytes + 4U);
+		result = zbl_fat32_read(volume, &files[which], offset, buffer + shift, bytes);
+		disk->fail_one_in = 0U;
+
+		/* A read fails only when the disk failed, and is right otherwise. */
+		if (disk->injected != before) {
+			expect_result("a read on a failing disk", result, ZBL_FAT32_IO);
+			failed++;
+		} else {
+			differs = 1;
+			if (result == ZBL_FAT32_OK)
+				differs = memcmp(buffer + shift, wanted[which] + offset, bytes);
+			expect(differs == 0, "a read between reads of other files");
+			succeeded++;
+		}
+
+		free(buffer);
+		alarm(CASE_SECONDS);
+	}
+
+	expect(succeeded != 0 && failed != 0, "both outcomes are reached");
+	for (i = 0; i < 3U; i++)
+		free(wanted[i]);
+	case_end();
+}
+
+/*
+ * Fails each read of a range in turn and reads the same file again, which
+ * must give the right bytes whatever the failure left behind.
+ */
+static void
+check_read_again(
+	struct disk *disk,
+	struct zbl_fat32_volume *volume,
+	const char *directory)
+{
+	struct zbl_fat32_file file;
+	enum zbl_fat32_result result;
+	uint8_t *wanted;
+	uint8_t *buffer;
+	uint32_t size;
+	uint32_t offset;
+	uint32_t bytes;
+	long after;
+	int differs;
+	int ended;
+
+	/* A range from inside a sector to near the end, so every kind of read is in it. */
+	case_begin("read again");
+	wanted = file_load(directory, "big.bin", &size);
+	offset = 700U;
+	bytes = 2U * 1024U * 1024U;
+	buffer = malloc(bytes);
+
+	ended = 0;
+	for (after = 0; after < 400 && !ended; after++) {
+		result = zbl_fat32_lookup(volume, "big.bin", &file);
+		expect_result("big.bin", result, ZBL_FAT32_OK);
+
+		disk->fail_after = after;
+		result = zbl_fat32_read(volume, &file, offset, buffer, bytes);
+		disk->fail_after = -1;
+		if (result == ZBL_FAT32_OK) {
+			ended = 1;
+			break;
+		}
+
+		expect_result("a failing read of a range", result, ZBL_FAT32_IO);
+		result = zbl_fat32_read(volume, &file, offset, buffer, bytes);
+		expect_result("the same range again", result, ZBL_FAT32_OK);
+		differs = memcmp(buffer, wanted + offset, bytes);
+		expect(differs == 0, "the bytes after a failure");
+		alarm(CASE_SECONDS);
+	}
+
+	expect(ended, "the reads stop failing when enough of them work");
+	free(buffer);
+	free(wanted);
+	case_end();
+}
+
 /* Reads a correct image with one cluster size. */
 static void
 check_image(
@@ -1155,6 +1321,8 @@ check_image(
 	check_paths(&disk, &volume);
 	check_ranges(&disk, &volume);
 	check_runs(&disk, &volume, directory);
+	check_interleaved(&disk, &volume, directory, spc);
+	check_read_again(&disk, &volume, directory);
 	check_random_reads(&volume, directory, "big.bin", "big.bin", RANDOM_READS);
 	snprintf(content, sizeof(content), "three-%u.bin", (unsigned)spc);
 	check_random_reads(&volume, directory, "three.bin", content, RANDOM_READS);
@@ -1285,6 +1453,8 @@ check_fragments(
 	check_file(&volume, directory, "three.bin", content);
 	check_random_reads(&volume, directory, "big.bin", "big.bin", RANDOM_READS);
 	check_random_reads(&volume, directory, "three.bin", content, RANDOM_READS);
+	check_interleaved(&disk, &volume, directory, spc);
+	check_read_again(&disk, &volume, directory);
 	disk_close(&disk);
 }
 
@@ -1418,6 +1588,7 @@ check_boot_sector_damage(
 	uint32_t data_start = disk->data_start;
 	uint32_t clusters = disk->clusters;
 	uint32_t i;
+	char uuid[ZBL_FAT32_UUID_SIZE];
 	static const uint32_t bad_sector_sizes[] = { 0U, 511U, 513U, 1024U, 4096U };
 	static const uint32_t bad_clusters_sizes[] = { 0U, 3U, 5U, 6U, 7U, 9U, 63U, 65U, 129U, 192U, 255U };
 
@@ -1497,6 +1668,22 @@ check_boot_sector_damage(
 	expect_open(disk, "active FAT 15", ZBL_FAT32_BAD_BPB);
 	patch16(disk, boot_at(40), 0x0001U);
 	expect_open(disk, "mirroring on ignores the number", ZBL_FAT32_OK);
+
+	/* A serial that the boot sector does not mark is not one. */
+	for (i = 0; i < 2U; i++) {
+		patch8(disk, boot_at(66), i == 0U ? 0U : 0x28U);
+		case_begin("an unmarked serial");
+		result = open_disk(disk, &volume);
+		expect_result("open without the mark", result, ZBL_FAT32_OK);
+		memset(uuid, 'x', sizeof(uuid));
+		result = zbl_fat32_uuid(&volume, uuid);
+		expect_result("the serial without the mark", result, ZBL_FAT32_BAD_BPB);
+		expect(uuid[0] == 'x', "nothing is written without a serial");
+		result = read_whole(&volume, "three.bin");
+		expect_result("files are read without a serial", result, ZBL_FAT32_OK);
+		case_end();
+		restore(disk);
+	}
 
 	/* The partition must hold the volume. */
 	case_begin("partition too small");
@@ -1656,6 +1843,33 @@ check_chain_damage(
 		case_end();
 		restore(disk);
 	}
+
+	/* A size that needs more clusters than the volume has is refused at once. */
+	at = (size_t)(entry - disk->map);
+	patch32(disk, at + 28U, disk->clusters * 512U + 1U);
+	case_begin("a size beyond the volume");
+	result = open_disk(disk, &volume);
+	result = zbl_fat32_lookup(&volume, "three.bin", &file);
+	expect_result("a size beyond the volume", result, ZBL_FAT32_BAD_CHAIN);
+	case_end();
+	restore(disk);
+
+	/* The largest size the volume could hold is looked up, and fails at its chain. */
+	patch32(disk, at + 28U, disk->clusters * 512U);
+	case_begin("a size as large as the volume");
+	result = open_disk(disk, &volume);
+	result = zbl_fat32_lookup(&volume, "three.bin", &file);
+	expect_result("a size as large as the volume", result, ZBL_FAT32_OK);
+	case_end();
+	restore(disk);
+
+	patch32(disk, at + 28U, 0xffffffffU);
+	case_begin("the largest size there is");
+	result = open_disk(disk, &volume);
+	result = zbl_fat32_lookup(&volume, "three.bin", &file);
+	expect_result("the largest size there is", result, ZBL_FAT32_BAD_CHAIN);
+	case_end();
+	restore(disk);
 
 	/* An empty file names no cluster. */
 	entry = directory_entry(disk, disk->root_cluster, "EMPTY   BIN");
