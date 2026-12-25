@@ -41,6 +41,8 @@
   var ECMA_SET_HAS = UNCURRY(Set.prototype.has);
   var ECMA_SET_DELETE = UNCURRY(Set.prototype.delete);
   var ECMA_SET_FOR_EACH = UNCURRY(Set.prototype.forEach);
+  var ECMA_SET_VALUES = UNCURRY(Set.prototype.values);
+  var ECMA_SET_ITER_NEXT = UNCURRY(Object.getPrototypeOf(new Set().values()).next);
   var ECMA_SET_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
   var ECMA_MATH_TRUNC = Math.trunc;
   var ECMA_MATH_ABS = Math.abs;
@@ -483,4 +485,204 @@
         return ecmaScaledBigIntToNumber(total);
       }
     }.sumPrecise);
+  }
+
+  function ecmaGetSetRecord(obj) {
+    if (!ecmaIsObject(obj)) throw new ECMA_TYPE_ERROR('Set operation argument must be an object');
+    var rawSize = obj.size;
+    var numSize = +rawSize;
+    if (ECMA_NUMBER_IS_NAN(numSize)) throw new ECMA_TYPE_ERROR('Set record size is NaN');
+    var intSize = (numSize === Infinity || numSize === -Infinity) ? numSize : (numSize === 0 ? 0 : ECMA_MATH_TRUNC(numSize));
+    if (intSize < 0) throw new ECMA_RANGE_ERROR('Set record size must be non-negative');
+    var has = obj.has;
+    if (typeof has !== 'function') throw new ECMA_TYPE_ERROR('Set record has is not callable');
+    var keys = obj.keys;
+    if (typeof keys !== 'function') throw new ECMA_TYPE_ERROR('Set record keys is not callable');
+    return { __proto__: null, setObject: obj, size: intSize, has: has, keys: keys };
+  }
+
+  function ecmaGetKeysIterator(setRecord) {
+    var iterator = ECMA_FUNCTION_CALL(setRecord.keys, setRecord.setObject);
+    if (!ecmaIsObject(iterator)) throw new ECMA_TYPE_ERROR('Set keys iterator is not an object');
+    var nextMethod = iterator.next;
+    return { __proto__: null, iterator: iterator, nextMethod: nextMethod };
+  }
+
+  function ecmaCloneSet(setObj) {
+    var out = new ECMA_SET();
+    ECMA_SET_FOR_EACH(setObj, function (v) {
+      ECMA_SET_ADD(out, v);
+    });
+    return out;
+  }
+
+  // 24.2.4.19 Set.prototype.union ( other )
+  if (!ECMA_SET_PROTO.union) {
+    hidden(ECMA_SET_PROTO, 'union', {
+      union(other) {
+        ECMA_SET_SIZE(this);
+        var otherRec = ecmaGetSetRecord(other);
+        var keysIter = ecmaGetKeysIterator(otherRec);
+        var result = ecmaCloneSet(this);
+        for (;;) {
+          var step = ecmaIteratorStep(keysIter);
+          if (step.done) return result;
+          var e = step.value;
+          if (e === 0) e = 0;
+          ECMA_SET_ADD(result, e);
+        }
+      }
+    }.union);
+  }
+
+  // 24.2.4.9 Set.prototype.intersection ( other )
+  if (!ECMA_SET_PROTO.intersection) {
+    hidden(ECMA_SET_PROTO, 'intersection', {
+      intersection(other) {
+        var thisSize = ECMA_SET_SIZE(this);
+        var otherRec = ecmaGetSetRecord(other);
+        var result = new ECMA_SET();
+        if (thisSize <= otherRec.size) {
+          var iter = ECMA_SET_VALUES(this);
+          for (;;) {
+            var step = ECMA_SET_ITER_NEXT(iter);
+            if (step.done) return result;
+            var e = step.value;
+            var inOther = ECMA_BOOLEAN(ECMA_FUNCTION_CALL(otherRec.has, otherRec.setObject, e));
+            if (inOther && ECMA_SET_HAS(this, e)) ECMA_SET_ADD(result, e);
+          }
+        }
+        var keysIter = ecmaGetKeysIterator(otherRec);
+        for (;;) {
+          var kstep = ecmaIteratorStep(keysIter);
+          if (kstep.done) return result;
+          var ke = kstep.value;
+          if (ke === 0) ke = 0;
+          if (ECMA_SET_HAS(this, ke)) ECMA_SET_ADD(result, ke);
+        }
+      }
+    }.intersection);
+  }
+
+  // 24.2.4.5 Set.prototype.difference ( other )
+  if (!ECMA_SET_PROTO.difference) {
+    hidden(ECMA_SET_PROTO, 'difference', {
+      difference(other) {
+        var thisSize = ECMA_SET_SIZE(this);
+        var otherRec = ecmaGetSetRecord(other);
+        var result = ecmaCloneSet(this);
+        if (thisSize <= otherRec.size) {
+          var iter = ECMA_SET_VALUES(result);
+          for (;;) {
+            var step = ECMA_SET_ITER_NEXT(iter);
+            if (step.done) return result;
+            var e = step.value;
+            var inOther = ECMA_BOOLEAN(ECMA_FUNCTION_CALL(otherRec.has, otherRec.setObject, e));
+            if (inOther) ECMA_SET_DELETE(result, e);
+          }
+        }
+        var keysIter = ecmaGetKeysIterator(otherRec);
+        for (;;) {
+          var kstep = ecmaIteratorStep(keysIter);
+          if (kstep.done) return result;
+          var ke = kstep.value;
+          if (ke === 0) ke = 0;
+          ECMA_SET_DELETE(result, ke);
+        }
+      }
+    }.difference);
+  }
+
+  // 24.2.4.17 Set.prototype.symmetricDifference ( other )
+  if (!ECMA_SET_PROTO.symmetricDifference) {
+    hidden(ECMA_SET_PROTO, 'symmetricDifference', {
+      symmetricDifference(other) {
+        ECMA_SET_SIZE(this);
+        var otherRec = ecmaGetSetRecord(other);
+        var keysIter = ecmaGetKeysIterator(otherRec);
+        var result = ecmaCloneSet(this);
+        for (;;) {
+          var step = ecmaIteratorStep(keysIter);
+          if (step.done) return result;
+          var e = step.value;
+          if (e === 0) e = 0;
+          var inResult = ECMA_SET_HAS(result, e);
+          if (ECMA_SET_HAS(this, e)) {
+            if (inResult) ECMA_SET_DELETE(result, e);
+          } else if (!inResult) {
+            ECMA_SET_ADD(result, e);
+          }
+        }
+      }
+    }.symmetricDifference);
+  }
+
+  // 24.2.4.11 Set.prototype.isSubsetOf ( other )
+  if (!ECMA_SET_PROTO.isSubsetOf) {
+    hidden(ECMA_SET_PROTO, 'isSubsetOf', {
+      isSubsetOf(other) {
+        var thisSize = ECMA_SET_SIZE(this);
+        var otherRec = ecmaGetSetRecord(other);
+        if (thisSize > otherRec.size) return false;
+        var iter = ECMA_SET_VALUES(this);
+        for (;;) {
+          var step = ECMA_SET_ITER_NEXT(iter);
+          if (step.done) return true;
+          var e = step.value;
+          var inOther = ECMA_BOOLEAN(ECMA_FUNCTION_CALL(otherRec.has, otherRec.setObject, e));
+          if (!inOther) return false;
+        }
+      }
+    }.isSubsetOf);
+  }
+
+  // 24.2.4.12 Set.prototype.isSupersetOf ( other )
+  if (!ECMA_SET_PROTO.isSupersetOf) {
+    hidden(ECMA_SET_PROTO, 'isSupersetOf', {
+      isSupersetOf(other) {
+        var thisSize = ECMA_SET_SIZE(this);
+        var otherRec = ecmaGetSetRecord(other);
+        if (thisSize < otherRec.size) return false;
+        var keysIter = ecmaGetKeysIterator(otherRec);
+        for (;;) {
+          var step = ecmaIteratorStep(keysIter);
+          if (step.done) return true;
+          var e = step.value;
+          if (!ECMA_SET_HAS(this, e)) {
+            ecmaIteratorClose(keysIter.iterator, false);
+            return false;
+          }
+        }
+      }
+    }.isSupersetOf);
+  }
+
+  // 24.2.4.10 Set.prototype.isDisjointFrom ( other )
+  if (!ECMA_SET_PROTO.isDisjointFrom) {
+    hidden(ECMA_SET_PROTO, 'isDisjointFrom', {
+      isDisjointFrom(other) {
+        var thisSize = ECMA_SET_SIZE(this);
+        var otherRec = ecmaGetSetRecord(other);
+        if (thisSize <= otherRec.size) {
+          var iter = ECMA_SET_VALUES(this);
+          for (;;) {
+            var step = ECMA_SET_ITER_NEXT(iter);
+            if (step.done) return true;
+            var e = step.value;
+            var inOther = ECMA_BOOLEAN(ECMA_FUNCTION_CALL(otherRec.has, otherRec.setObject, e));
+            if (inOther) return false;
+          }
+        }
+        var keysIter = ecmaGetKeysIterator(otherRec);
+        for (;;) {
+          var kstep = ecmaIteratorStep(keysIter);
+          if (kstep.done) return true;
+          var ke = kstep.value;
+          if (ECMA_SET_HAS(this, ke)) {
+            ecmaIteratorClose(keysIter.iterator, false);
+            return false;
+          }
+        }
+      }
+    }.isDisjointFrom);
   }
