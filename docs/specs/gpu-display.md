@@ -455,19 +455,18 @@ full-range or BT.2020 picture is `ENOSPC`, as is every picture on an HVS whose
 colour-conversion tables could not be loaded, and so is a commit whose planes with
 the picture pass the output's bandwidth budget or the HVS's clock (counted from
 the shown sizes). A refused picture is composed by the
-program (the compositor falls back to drawing the video). The first overlay does
-not report NV12 yet (its colour and place on the screen are being confirmed);
-when it does, it will report `GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY` with its
-scaling, and only where a page and a 1920x1080 picture fit the output's bandwidth
-and the HVS's clock. Plane 1 then takes an NV12 source up to the largest of 4096x2160,
-3840x2160, 2560x1440 and 1920x1080 that the budget allows with a page, even
-larger than the output (2560x1440 on a 1920x1080 60 Hz output); an RGB picture
-on it is no larger than the output or that size. The
-bandwidth test reads the picture's rows three times an output row, and has been
-measured only at 1920x1080 60 Hz. The HVS of the early Pi 5 boards (C0) is driven by its own
-plane words and colour-conversion tables; it has not been verified on real
-hardware. On such a board, the compositor's `--no-overlay` keeps every video
-composed (added to its line in `/etc/keiland/session`).
+program (the compositor falls back to drawing the video). The first overlay
+reports NV12 and `GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY` with its scaling where a
+page and a 1920x1080 picture fit the output's bandwidth and the HVS's clock.
+Plane 1 then takes an NV12 source up to the largest of 4096x2160, 3840x2160,
+2560x1440 and 1920x1080 that the budget allows with a page, even larger than
+the output (2560x1440 on a 1920x1080 60 Hz output); an RGB picture on it is no
+larger than the output or that size. The bandwidth test reads the picture's rows
+three times an output row, and has been measured only at 1920x1080 60 Hz. The
+HVS of the early Pi 5 boards (C0) is driven by its own plane words and
+colour-conversion tables; it has not been verified on real hardware. Where a
+video is shown wrong on such a board, the compositor's `--no-overlay` keeps every
+video composed (added to its line in `/etc/keiland/session`).
 
 **i915.** The resident output of a display 13 (Alder Lake-P) node has one overlay
 plane (`plane_count` 2, `GPU_DISPLAY_HAS_OVERLAYS`) unless the kernel is built with

@@ -104,11 +104,11 @@ _Static_assert(BCM2712_HVS_CONSOLE_WORDS + BCM2711_FLIP_SLOTS * BCM2712_HVS_SLOT
 #define FLIP_BANDWIDTH_BUDGET 1500000000ULL
 
 /*
- * Whether the first overlay reports NV12 and its scaling.  Off until the
- * picture's colour and place on the screen have been confirmed; the commit
- * accepts an NV12 picture either way.
+ * Whether the first overlay reports NV12 and its scaling, so that a
+ * compositor shows a video on it; the commit accepts an NV12 picture either
+ * way.
  */
-#define FLIP_NV12_ADVERTISED 0
+#define FLIP_NV12_ADVERTISED 1
 
 /* How many times a record raises the clock again after a restore lowered it meanwhile. */
 #define FLIP_CLOCK_ATTEMPTS 3U
