@@ -1574,10 +1574,10 @@ Copyright (C) 2026 Awe Morris
 
 The full license is available at [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
----
-
 The two songs of the sample game (`game/sound/bgm/`) are not under the zlib
 license. See [`game/sound/bgm/LICENSE.txt`](game/sound/bgm/LICENSE.txt).
+
+---
 
 ## Support & Contact
 
