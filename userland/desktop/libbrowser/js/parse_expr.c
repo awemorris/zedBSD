@@ -1722,8 +1722,13 @@ expr_word(
 					next = item->next;
 					item->next = NULL;
 					if (item->kind == JS_NODE_SPREAD) {
+						if (next != NULL || (item->flags & JS_FLAG_DEFAULT) != 0U)
+							js_fail_at(parser, item->line, item->column, "a rest parameter must be last");
+						item->flags &= ~JS_FLAG_DEFAULT;
 						item->kind = JS_NODE_REST;
 						item->first = js_to_pattern(parser, item->first, 1);
+						if (item->first->kind == JS_NODE_ASSIGNMENT_PATTERN)
+							js_fail_at(parser, item->line, item->column, "a rest parameter cannot have a default");
 					} else {
 						item = js_to_pattern(parser, item, 1);
 					}
@@ -1801,9 +1806,11 @@ expr_arguments(
 		/* The argument joins the list. */
 		js_append(&first, &last, argument);
 
-		/* A comma, or the end. */
+		/* A comma, or the end (a comma after a spread forbids a rest parameter if this becomes an async arrow's head). */
 		if (parser->lexer.token.punctuator != JS_P_COMMA)
 			break;
+		if (argument->kind == JS_NODE_SPREAD)
+			argument->flags |= JS_FLAG_DEFAULT;
 		js_next(parser);
 	}
 
