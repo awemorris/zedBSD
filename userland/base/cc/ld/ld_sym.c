@@ -92,14 +92,14 @@ static int needed_shared_defines(const struct lk_ctx *ctx, const struct lk_symbo
 static int is_loader_name(const char *name);
 static void report_undefined(struct lk_ctx *ctx, const struct lk_symbol *symbol);
 static int check_entry(struct lk_ctx *ctx);
-static void define_synthetic(struct lk_ctx *ctx, const char *name);
+static void define_synthetic(struct lk_ctx *ctx, const char *name, const struct zc_hash *alloc_sections);
 static void define_script_got_symbol(struct lk_ctx *ctx);
+static void index_alloc_sections(const struct lk_ctx *ctx, struct zc_hash *alloc_sections);
 static int is_c_identifier(const char *name);
 static struct lk_symbol *symbol_new(struct lk_ctx *ctx, const char *name);
 static unsigned visibility_rank(unsigned visibility);
 static void take_definition(struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
 static void take_common(struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
-static int section_exists(const struct lk_ctx *ctx, const char *name);
 static int member_is_needed(const struct lk_ctx *ctx, const struct lk_archive *archive, size_t member);
 static void mark_dynamic_needs(struct lk_ctx *ctx);
 static int export_list_matches(const struct lk_ctx *ctx, const char *name);
@@ -312,8 +312,10 @@ lk_symbols_finish(
 	struct lk_ctx *ctx)
 {
 	struct lk_symbol *symbol;
+	struct zc_hash alloc_sections;
 	unsigned long errors_before;
 	size_t index;
+	int alloc_indexed;
 	int status;
 
 	/* The names a linker script assigns are made first, so that an assigned name takes no place among the common symbols. */
@@ -330,21 +332,28 @@ lk_symbols_finish(
 	/* Defines the linker's own symbols that an input refers to and none defines; a linker script names them itself, and only the global offset table is still the linker's. */
 	if (ctx->script == NULL) {
 		for (index = 0; index < ZC_COUNTOF(lk_synthetic_names); index++)
-			define_synthetic(ctx, lk_synthetic_names[index]);
+			define_synthetic(ctx, lk_synthetic_names[index], NULL);
 	} else {
 		define_script_got_symbol(ctx);
 	}
 
-	/* The names "__start_X" and "__stop_X" depend on the sections the inputs bring. */
+	/* The names "__start_X" and "__stop_X" depend on the sections the inputs bring; index them once if needed. */
+	alloc_indexed = 0;
+	zc_hash_init(&alloc_sections);
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
 		if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
 			continue;
-		if (strncmp(symbol->name, LK_START_PREFIX, strlen(LK_START_PREFIX)) == 0)
-			define_synthetic(ctx, symbol->name);
-		else if (strncmp(symbol->name, LK_STOP_PREFIX, strlen(LK_STOP_PREFIX)) == 0)
-			define_synthetic(ctx, symbol->name);
+		if (strncmp(symbol->name, LK_START_PREFIX, strlen(LK_START_PREFIX)) == 0 ||
+		    strncmp(symbol->name, LK_STOP_PREFIX, strlen(LK_STOP_PREFIX)) == 0) {
+			if (alloc_indexed == 0) {
+				index_alloc_sections(ctx, &alloc_sections);
+				alloc_indexed = 1;
+			}
+			define_synthetic(ctx, symbol->name, &alloc_sections);
+		}
 	}
+	zc_hash_free(&alloc_sections);
 
 	/* An executable needs its entry point. */
 	status = check_entry(ctx);
@@ -1750,10 +1759,12 @@ check_entry(
 static void
 define_synthetic(
 	struct lk_ctx *ctx,
-	const char *name)
+	const char *name,
+	const struct zc_hash *alloc_sections)
 {
 	struct lk_symbol *symbol;
 	const char *section_name;
+	void *present;
 
 	/* Only a name that no object defines; the output's own value replaces a shared object's, as each output has its own. */
 	symbol = lk_symbol_lookup(ctx, name);
@@ -1779,7 +1790,10 @@ define_synthetic(
 	if (section_name != NULL) {
 		if (is_c_identifier(section_name) == 0)
 			return;
-		if (section_exists(ctx, section_name) == 0)
+		present = NULL;
+		if (alloc_sections != NULL)
+			present = zc_hash_get(alloc_sections, section_name, strlen(section_name));
+		if (present == NULL)
 			return;
 	}
 
@@ -1828,18 +1842,18 @@ define_script_got_symbol(
 	ctx->got_referenced = 1;
 }
 
-/* Tells whether some kept input section is allocated and named name: 1 or 0. */
-static int
-section_exists(
+/* Records every kept allocated input section name in alloc_sections for O(1) lookup. */
+static void
+index_alloc_sections(
 	const struct lk_ctx *ctx,
-	const char *name)
+	struct zc_hash *alloc_sections)
 {
 	const struct lk_file *file;
 	const struct zc_obj_section *section;
 	size_t file_index;
-	size_t index;
+	uint32_t index;
 
-	/* Looks through the objects' sections. */
+	/* Looks through the objects' sections once. */
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
 		if (file->kind != LK_FILE_OBJECT)
@@ -1850,13 +1864,9 @@ section_exists(
 				continue;
 			if ((section->flags & ZC_SHF_ALLOC) == 0)
 				continue;
-			if (strcmp(section->name, name) == 0)
-				return 1;
+			zc_hash_put(alloc_sections, section->name, strlen(section->name), (void *)section);
 		}
 	}
-
-	/* No input has such a section. */
-	return 0;
 }
 
 /* Tells whether loading an archive member would define a name that is undefined and strongly referenced, or wanted by a shared input: 1 or 0. */

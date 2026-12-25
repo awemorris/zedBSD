@@ -48,6 +48,8 @@ struct lk_gc {
 	struct lk_ctx *ctx;
 	struct zc_vec queue;		/* struct lk_input_section * */
 	struct zc_hash bounded;		/* section name -> non-NULL once every section of the name is reached */
+	struct zc_hash sections_by_name;	/* section name -> head of name_next chain of lk_input_section * */
+	int sections_indexed;		/* 1 once sections_by_name has been populated */
 };
 
 static void link_companions(struct lk_ctx *ctx);
@@ -60,6 +62,7 @@ static int is_array_section_name(const char *name);
 static void mark_name(struct lk_gc *gc, const char *name);
 static void mark_symbol(struct lk_gc *gc, const struct lk_symbol *symbol);
 static void mark_bounded(struct lk_gc *gc, const char *name);
+static void index_sections_by_name(struct lk_gc *gc);
 static void mark_section(struct lk_gc *gc, struct lk_input_section *input);
 static void follow_section(struct lk_gc *gc, struct lk_input_section *input);
 static void remove_unreached(struct lk_ctx *ctx);
@@ -83,6 +86,8 @@ lk_gc_sections(
 	gc.ctx = ctx;
 	zc_vec_init(&gc.queue, sizeof(struct lk_input_section *));
 	zc_hash_init(&gc.bounded);
+	zc_hash_init(&gc.sections_by_name);
+	gc.sections_indexed = 0;
 	mark_roots(&gc);
 	while (gc.queue.count != 0) {
 		slot = zc_vec_at(&gc.queue, gc.queue.count - 1);
@@ -90,6 +95,7 @@ lk_gc_sections(
 		zc_vec_truncate(&gc.queue, gc.queue.count - 1);
 		follow_section(&gc, input);
 	}
+	zc_hash_free(&gc.sections_by_name);
 	zc_hash_free(&gc.bounded);
 	zc_vec_free(&gc.queue);
 
@@ -393,12 +399,9 @@ mark_bounded(
 	struct lk_gc *gc,
 	const char *name)
 {
-	struct lk_file *file;
+	struct lk_input_section *input;
 	size_t length;
-	size_t file_index;
-	uint32_t index;
 	void *seen;
-	int status;
 
 	/* A name reached before has all its sections marked. */
 	length = strlen(name);
@@ -407,17 +410,46 @@ mark_bounded(
 		return;
 	zc_hash_put(&gc->bounded, name, length, gc);
 
-	/* Looks through every object for the sections of the name. */
+	/* Builds the section-name index once on the first bounded lookup. */
+	if (gc->sections_indexed == 0)
+		index_sections_by_name(gc);
+
+	/* Marks every input section chained under this name. */
+	input = zc_hash_get(&gc->sections_by_name, name, length);
+	while (input != NULL) {
+		mark_section(gc, input);
+		input = input->name_next;
+	}
+}
+
+/* Indexes all object input sections by name into gc->sections_by_name for O(1) bounded lookups. */
+static void
+index_sections_by_name(
+	struct lk_gc *gc)
+{
+	struct lk_file *file;
+	struct lk_input_section *input;
+	struct lk_input_section *head;
+	const char *name;
+	size_t file_index;
+	size_t length;
+	uint32_t index;
+
+	/* Chains every section of every object file under its section name. */
 	for (file_index = 0; file_index < gc->ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&gc->ctx->files, file_index);
 		if (file->kind != LK_FILE_OBJECT)
 			continue;
 		for (index = 1; index < file->object->sections.count; index++) {
-			status = strcmp(file->sections[index].section->name, name);
-			if (status == 0)
-				mark_section(gc, &file->sections[index]);
+			input = &file->sections[index];
+			name = input->section->name;
+			length = strlen(name);
+			head = zc_hash_get(&gc->sections_by_name, name, length);
+			input->name_next = head;
+			zc_hash_put(&gc->sections_by_name, name, length, input);
 		}
 	}
+	gc->sections_indexed = 1;
 }
 
 /* Marks a section as reached and queues it, unless it is already, or the output does not take it. */

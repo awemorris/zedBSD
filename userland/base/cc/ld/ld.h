@@ -288,6 +288,7 @@ struct lk_input_section {
 	struct lk_input_section *group_next;	/* --gc-sections: the next member of the same section group (the group section holds the first) */
 	struct lk_input_section *order_first;	/* --gc-sections: the first SHF_LINK_ORDER section that describes this one */
 	struct lk_input_section *order_next;	/* --gc-sections: the next SHF_LINK_ORDER section that describes the same one */
+	struct lk_input_section *name_next;	/* --gc-sections: the next input section with the same name */
 	unsigned char *consumed;		/* one byte  relocation, ctx arena; NULL until the first lk_reloc_consume */
 };
 
