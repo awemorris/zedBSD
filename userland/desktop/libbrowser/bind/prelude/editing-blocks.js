@@ -392,7 +392,14 @@
       // The ends' texts lose what is in the range, then the nodes go.
       if (isText(from) && t[1] < length(from)) write(from, t[1], length(from) - t[1], '');
       if (isText(to) && t[3] > 0) write(to, 0, t[3], '');
-      for (i = 0; i < nodes.length; i++) if (within(host, nodes[i])) pull(nodes[i]);
+      for (i = 0; i < nodes.length; i++) {
+        if (!within(host, nodes[i])) continue;
+        if (isElement(nodes[i]) && CELLS[style(nodes[i]).display] === 1) {
+          while (FIRST(nodes[i])) pull(FIRST(nodes[i]));
+        } else {
+          pull(nodes[i]);
+        }
+      }
       if (isText(to)) return [to, 0];
       if (mark && PARENT(mark) === to) return [to, index(mark)];
       for (c = FIRST(to), k = 0; c; c = NEXT(c)) k++;
