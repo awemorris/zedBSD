@@ -51,6 +51,8 @@
  *   readonly-log     the log of a read-only mount whose disk refuses a flush
  *   stop-said        a volume that stops says so in the log, once
  *   stop-gone        a volume whose medium is gone says so as well, once
+ *   discarded        the page cache's maps of a stopped volume whose journal
+ *                    was discarded
  *
  * Build and run it with tests/ufs-sync-stop-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -90,6 +92,7 @@ static void scenario_in_log(void);
 static void scenario_readonly_log(void);
 static void scenario_stop_said(void);
 static void scenario_stop_gone(void);
+static void scenario_discarded(void);
 static void other_sync(void);
 static void readonly_later(int flags);
 static void writes_refused(int flags);
@@ -134,7 +137,8 @@ static const struct scenario scenarios[] = {
 	{ "in-log", scenario_in_log },
 	{ "readonly-log", scenario_readonly_log },
 	{ "stop-said", scenario_stop_said },
-	{ "stop-gone", scenario_stop_gone }
+	{ "stop-gone", scenario_stop_gone },
+	{ "discarded", scenario_discarded }
 };
 
 /*
@@ -550,6 +554,41 @@ scenario_stop_gone(void)
 	hook(hook_argument);
 	ANSWER(mount_sync_all(), EIO);
 	CHECK(stops_said == 1U);
+}
+
+/*
+ * A volume that stopped and whose journal was discarded: the page cache may
+ * not read the maps of its files any more (EIO), and may neither write to it
+ * nor allocate on it, which a volume that takes no write says first (EROFS).
+ */
+static void
+scenario_discarded(void)
+{
+	struct inode_data_extent extent;
+	struct inode *file;
+
+	volume_mount(0);
+	CHECK(make_file("file", &file) == 0);
+	ANSWER(mount_sync_all(), 0);
+
+	/* The disk refuses the writes of a new directory, and the volume stops. */
+	make_directory("lost");
+	write_error = EROFS;
+	ANSWER(mount_sync_all(), EIO);
+	disk_works();
+	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_READ, NULL, &extent), 0);
+	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_WRITEBACK, NULL, &extent), EROFS);
+	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_ALLOCATE, NULL, &extent), EROFS);
+
+	/* A kind of mapping nothing knows is refused as ever. */
+	ANSWER(file->i_op->data_map(file, 0, 8192, 3U, NULL, &extent), EOPNOTSUPP);
+
+	/* The stop's transactions are discarded, as the first step of an unmount does. */
+	ANSWER(volume->m_type->prepare_unmount(volume), 0);
+	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_READ, NULL, &extent), EIO);
+	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_WRITEBACK, NULL, &extent), EROFS);
+	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_ALLOCATE, NULL, &extent), EROFS);
+	inode_release(file);
 }
 
 /* Loses a directory to the flusher's commit, then syncs while the other sync is under way. */
