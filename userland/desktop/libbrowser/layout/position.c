@@ -3151,6 +3151,7 @@ position_top_static(
 	box->static_x_align_from_right = 0;
 	box->static_y_area_height = 0;
 	box->static_y_align = CSS_ALIGN_AUTO;
+	box->static_line_height = 0;
 	box->static_unsafe = 0;
 	box->static_x_safe = 0;
 	box->static_y_safe = 0;
@@ -4237,13 +4238,18 @@ position_self_aligned(
 	    alignment != CSS_ALIGN_ANCHOR_CENTER;
 }
 
-/* Tells whether an auto-inset box uses a block container's static-position rectangle for self-alignment. */
+/*
+ * Classifies an auto-inset box's static-position rectangle for self-alignment:
+ * 0 for excluded, 1 for a block container's rectangle, 2 for an inline flow's rectangle.
+ */
 static int
 position_static_self_block(
 	const struct layout_box *box,
 	const struct css_style *own)
 {
 	const struct layout_box *parent;
+	const struct layout_box *block;
+	int in_inline;
 
 	/* Top-layer boxes, originally inline-level boxes and those at the start of lines do not use a block static-position rectangle. */
 	if (layout_in_top_layer(box) || box->static_before_lines)
@@ -4253,25 +4259,33 @@ position_static_self_block(
 	    own->display == CSS_DISPLAY_INLINE_FLEX)
 		return 0;
 
-	/* Boxes inside inline flow, vertical writing modes, or flex/grid containers are excluded. */
+	/* Walks past inline wrappers to inspect the enclosing formatting context container. */
+	in_inline = 0;
 	parent = box->parent;
-	if (parent != NULL) {
-		if (parent->kind == LAYOUT_INLINE)
-			return 0;
-		if (parent->children_inline && parent->line_count > 0)
-			return 0;
-		if (parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-			return 0;
-		if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
-		    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID)
-			return 0;
+	block = parent;
+	while (block != NULL && block->kind == LAYOUT_INLINE) {
+		in_inline = 1;
+		block = block->parent;
 	}
+	if (block != NULL) {
+		if (block->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			return 0;
+		if (block->style->display == CSS_DISPLAY_FLEX || block->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    block->style->display == CSS_DISPLAY_GRID || block->style->display == CSS_DISPLAY_INLINE_GRID)
+			return 0;
+		if (block->children_inline && block->line_count > 0)
+			in_inline = 1;
+	}
+
+	/* Reports whether the box aligns in an inline or block static-position rectangle. */
+	if (in_inline)
+		return 2;
 
 	/* Succeeded: horizontal block static-position rectangle. */
 	return 1;
 }
 
-/* Aligns an auto-inset box horizontally within its block parent's static-position rectangle. */
+/* Aligns an auto-inset box horizontally within its static-position rectangle. */
 static int
 position_static_self_x(
 	const struct layout_box *box,
@@ -4284,15 +4298,17 @@ position_static_self_x(
 	layout_unit static_width;
 	layout_unit static_left;
 	layout_unit free_width;
+	int kind;
 	int align;
 	int parent_rtl;
 	int self_rtl;
 	int safe;
 
-	/* Only horizontal block static positions, not inline-level boxes, inline flow, top-layer, or flex/grid children. */
+	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
 	if (!position_self_aligned(own->justify_self))
 		return 0;
-	if (!position_static_self_block(box, own))
+	kind = position_static_self_block(box, own);
+	if (kind == 0)
 		return 0;
 	parent = box->parent;
 
@@ -4304,9 +4320,14 @@ position_static_self_x(
 	else
 		align = position_physical(own->justify_self, parent_rtl);
 
-	/* The block static-position rectangle is as wide as the parent block's content box. */
-	static_width = parent != NULL ? parent->width : area_width;
-	static_left = box->static_x - (box->static_x_from_right ? static_width : 0);
+	/* Uses a zero-width static-position rectangle in inline flow, or the parent block's content width in block flow. */
+	if (kind == 2) {
+		static_width = 0;
+		static_left = box->static_x;
+	} else {
+		static_width = parent != NULL ? parent->width : area_width;
+		static_left = box->static_x - (box->static_x_from_right ? static_width : 0);
+	}
 	free_width = static_width - box->margin[CSS_LEFT] - (box->width + frame) - box->margin[CSS_RIGHT];
 	safe = (own->flex_keywords & 0x1000u) != 0;
 
@@ -4337,26 +4358,30 @@ position_static_self_x(
 	return 0;
 }
 
-/* Aligns an auto-inset box vertically within its zero-height block static-position rectangle. */
+/* Aligns an auto-inset box vertically within its static-position rectangle. */
 static int
 position_static_self_y(
 	const struct layout_box *box,
 	const struct css_style *own,
 	layout_unit *y)
 {
+	layout_unit static_height;
 	layout_unit outer_height;
 	layout_unit free_height;
+	int kind;
 	int safe;
 
-	/* Only horizontal block static positions, not inline-level boxes, inline flow, top-layer, or flex/grid children. */
+	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
 	if (!position_self_aligned(own->align_self))
 		return 0;
-	if (!position_static_self_block(box, own))
+	kind = position_static_self_block(box, own);
+	if (kind == 0)
 		return 0;
 
-	/* The block static-position rectangle has height zero at static_y. */
+	/* Uses the line box height in inline flow, or zero height at static_y in block flow. */
+	static_height = kind == 2 ? box->static_line_height : 0;
 	outer_height = position_outer_height(box);
-	free_height = -box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
+	free_height = static_height - box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
 	safe = (own->flex_keywords & 128u) != 0;
 
 	/* Places the box centered on, above, or below the static position. */
@@ -4370,7 +4395,7 @@ position_static_self_y(
 		if (free_height < 0 && safe)
 			*y = box->static_y + box->margin[CSS_TOP];
 		else
-			*y = box->static_y - box->margin[CSS_BOTTOM] - outer_height;
+			*y = box->static_y + static_height - box->margin[CSS_BOTTOM] - outer_height;
 		return 1;
 	}
 	if (own->align_self == CSS_ALIGN_START || own->align_self == CSS_ALIGN_SELF_START || own->align_self == CSS_ALIGN_FLEX_START) {
