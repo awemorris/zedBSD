@@ -1140,6 +1140,7 @@ zc_elf_rel_field_size(
 	case ZC_R_386_32:
 	case ZC_R_386_PC32:
 	case ZC_R_386_GOT32:
+	case ZC_R_386_GOT32X:
 	case ZC_R_386_PLT32:
 	case ZC_R_386_GLOB_DAT:
 	case ZC_R_386_JUMP_SLOT:

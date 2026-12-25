@@ -1377,6 +1377,7 @@ test_rel_field(void)
 	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_32), 4);
 	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_PC32), 4);
 	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_GOT32), 4);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_GOT32X), 4);
 	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_PLT32), 4);
 	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_GOTOFF), 4);
 	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_GOTPC), 4);

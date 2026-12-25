@@ -486,6 +486,7 @@
 #define ZC_R_386_TLS_DESC_CALL	40
 #define ZC_R_386_TLS_DESC	41
 #define ZC_R_386_IRELATIVE	42
+#define ZC_R_386_GOT32X	43
 
 /*
  * PowerPC (32-bit) relocation types.
