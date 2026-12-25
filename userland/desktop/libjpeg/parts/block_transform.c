@@ -101,7 +101,7 @@ struct block_extent {
 static void dequantize_block(const int16_t *coefficient, const uint16_t *quantizer, int32_t *product);
 static int scan_block(const int16_t *coefficient, const uint16_t *quantizer, int16_t *product, struct block_extent *extent);
 static int64_t floor_shift_wide(int64_t value, int count);
-static uint8_t limit_sample(int64_t level);
+static uint8_t sample_within_range(int64_t level);
 static void transform_wide(const int32_t *product, const int32_t (*basis)[BLOCK_SIDE], int size, int extra_shift, uint8_t *sample, ptrdiff_t stride);
 static inline int32_t column_bias(int extra);
 static inline int16_t finish_column(int32_t lifted, int extra);
@@ -227,7 +227,7 @@ zjpeg_block_to_reduced_samples(
 	case 1:
 		/* One sample is the block's average, which the DC coefficient alone holds. */
 		level = floor_shift_wide((int64_t)coefficient[0] * quantizer[0] + 4, 3);
-		sample[0] = limit_sample(level);
+		sample[0] = sample_within_range(level);
 		break;
 	default:
 		/* Another size is a mistake of the caller, and nothing is written. */
@@ -389,7 +389,7 @@ floor_shift_wide(
 
 /* Turns a signed result of the transform into a sample. */
 static uint8_t
-limit_sample(
+sample_within_range(
 	int64_t level)
 {
 	int64_t shifted;
@@ -459,7 +459,7 @@ transform_wide(
 			for (u = 0; u < BLOCK_SIDE; u++)
 				sum += basis[x][u] * pass[y][u];
 			level = floor_shift_wide(sum + half, ROW_SHIFT + extra_shift);
-			row[x] = limit_sample(level);
+			row[x] = sample_within_range(level);
 		}
 	}
 }

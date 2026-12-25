@@ -74,7 +74,7 @@ static void jpeg_compat_parse_app14(j_decompress_ptr cinfo, const unsigned char 
  * nothing more).
  */
 int
-jpeg_compat_read_byte(
+jpeg_compat_fetch_source_byte(
 	j_decompress_ptr cinfo)
 {
 	struct jpeg_source_mgr *source;
@@ -121,7 +121,7 @@ jpeg_save_markers(
  * entropy decoder met, if any).  Returns JPEG_SOS or JPEG_EOI.
  */
 int
-jpeg_compat_read_markers(
+jpeg_compat_process_segments(
 	j_decompress_ptr cinfo,
 	int in_image)
 {
@@ -135,8 +135,8 @@ jpeg_compat_read_markers(
 	/* The file starts with SOI. */
 	master = cinfo->master;
 	if (!in_image) {
-		first = jpeg_compat_read_byte(cinfo);
-		second = jpeg_compat_read_byte(cinfo);
+		first = jpeg_compat_fetch_source_byte(cinfo);
+		second = jpeg_compat_fetch_source_byte(cinfo);
 		if (first != 0xFF || second != JPEG_SOI)
 			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_NOT_JPEG, first, second);
 		master->has_read_end = FALSE;
@@ -147,7 +147,7 @@ jpeg_compat_read_markers(
 		marker = master->marker;
 		master->marker = 0;
 		if (marker == 0)
-			marker = jpeg_compat_next_marker(cinfo);
+			marker = jpeg_compat_advance_to_marker(cinfo);
 
 		/* A marker that stands alone or only has to be passed over. */
 		kind = zjpeg_marker_classify(marker);
@@ -209,7 +209,7 @@ jpeg_compat_read_markers(
 
 /* Finds the next marker, skipping (and reporting) any bytes before it and the 0xFF fill. */
 int
-jpeg_compat_next_marker(
+jpeg_compat_advance_to_marker(
 	j_decompress_ptr cinfo)
 {
 	struct zjpeg_marker_search search;
@@ -447,8 +447,8 @@ jpeg_compat_read_word(
 	unsigned low;
 
 	/* The high byte, then the low one. */
-	high = (unsigned)jpeg_compat_read_byte(cinfo);
-	low = (unsigned)jpeg_compat_read_byte(cinfo);
+	high = (unsigned)jpeg_compat_fetch_source_byte(cinfo);
+	low = (unsigned)jpeg_compat_fetch_source_byte(cinfo);
 	return (high << 8) | low;
 }
 
@@ -495,7 +495,7 @@ jpeg_compat_skip_segment(
 {
 	/* One byte at a time (the segments skipped are short). */
 	while (length > 0) {
-		jpeg_compat_read_byte(cinfo);
+		jpeg_compat_fetch_source_byte(cinfo);
 		length--;
 	}
 }
@@ -519,10 +519,10 @@ jpeg_compat_read_frame(
 
 	/* The frame's header. */
 	length = jpeg_compat_segment_length(cinfo);
-	cinfo->data_precision = jpeg_compat_read_byte(cinfo);
+	cinfo->data_precision = jpeg_compat_fetch_source_byte(cinfo);
 	cinfo->image_height = jpeg_compat_read_word(cinfo);
 	cinfo->image_width = jpeg_compat_read_word(cinfo);
-	cinfo->num_components = jpeg_compat_read_byte(cinfo);
+	cinfo->num_components = jpeg_compat_fetch_source_byte(cinfo);
 
 	/* 8-bit samples, a size given in the frame, and 1, 3 or 4 components. */
 	if (cinfo->data_precision != 8)
@@ -541,11 +541,11 @@ jpeg_compat_read_frame(
 		component = &master->components[index];
 		memset(component, 0, sizeof(*component));
 		component->component_index = index;
-		component->component_id = jpeg_compat_read_byte(cinfo);
-		sampling = jpeg_compat_read_byte(cinfo);
+		component->component_id = jpeg_compat_fetch_source_byte(cinfo);
+		sampling = jpeg_compat_fetch_source_byte(cinfo);
 		component->h_samp_factor = sampling >> 4;
 		component->v_samp_factor = sampling & 15;
-		component->quant_tbl_no = jpeg_compat_read_byte(cinfo);
+		component->quant_tbl_no = jpeg_compat_fetch_source_byte(cinfo);
 		if (component->h_samp_factor < 1 || component->h_samp_factor > 4 ||
 		    component->v_samp_factor < 1 || component->v_samp_factor > 4)
 			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SAMPLING);
@@ -585,7 +585,7 @@ jpeg_compat_read_scan(
 	/* The number of components (1 to 4, among the frame's). */
 	master = cinfo->master;
 	length = jpeg_compat_segment_length(cinfo);
-	count = jpeg_compat_read_byte(cinfo);
+	count = jpeg_compat_fetch_source_byte(cinfo);
 	if (count < 1 || count > MAX_COMPS_IN_SCAN || count > cinfo->num_components)
 		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_COMPONENTS, count, cinfo->num_components);
 	if (length != 4U + 2U * (unsigned)count)
@@ -594,8 +594,8 @@ jpeg_compat_read_scan(
 	/* Each component's identity and its DC and AC tables. */
 	blocks = 0;
 	for (index = 0; index < count; index++) {
-		identity = jpeg_compat_read_byte(cinfo);
-		tables = jpeg_compat_read_byte(cinfo);
+		identity = jpeg_compat_fetch_source_byte(cinfo);
+		tables = jpeg_compat_fetch_source_byte(cinfo);
 		jpeg_compat_bind_scan_component(cinfo, index, identity);
 		component = &master->components[master->scan_components[index]];
 		component->dc_tbl_no = tables >> 4;
@@ -609,9 +609,9 @@ jpeg_compat_read_scan(
 
 	/* The spectral selection and the successive approximation (high bits, low bits). */
 	master->scan_count = count;
-	master->spectral_start = jpeg_compat_read_byte(cinfo);
-	master->spectral_end = jpeg_compat_read_byte(cinfo);
-	approximation = jpeg_compat_read_byte(cinfo);
+	master->spectral_start = jpeg_compat_fetch_source_byte(cinfo);
+	master->spectral_end = jpeg_compat_fetch_source_byte(cinfo);
+	approximation = jpeg_compat_fetch_source_byte(cinfo);
 	master->approximation = approximation;
 
 	/* A sequential scan is the whole block, once; other values are reported and ignored. */
@@ -852,7 +852,7 @@ jpeg_compat_read_dqt(
 	/* Each table of the segment. */
 	length = jpeg_compat_segment_length(cinfo);
 	while (length > 0) {
-		value = jpeg_compat_read_byte(cinfo);
+		value = jpeg_compat_fetch_source_byte(cinfo);
 		precision = value >> 4;
 		number = value & 15;
 		needed = 1U + DCTSIZE2;
@@ -871,7 +871,7 @@ jpeg_compat_read_dqt(
 			if (precision != 0) {
 				value = (int)jpeg_compat_read_word(cinfo);
 			} else {
-				value = jpeg_compat_read_byte(cinfo);
+				value = jpeg_compat_fetch_source_byte(cinfo);
 			}
 
 			/* Stored at its natural position. */
@@ -903,7 +903,7 @@ jpeg_compat_read_dht(
 	length = jpeg_compat_segment_length(cinfo);
 	while (length > 0) {
 		/* Its class (DC or AC) and number. */
-		value = jpeg_compat_read_byte(cinfo);
+		value = jpeg_compat_fetch_source_byte(cinfo);
 		number = value & 15;
 		if ((value >> 4) > 1)
 			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_HUFFMAN_INDEX, value, 0);
@@ -919,7 +919,7 @@ jpeg_compat_read_dht(
 		table->bits[0] = 0;
 		total = 0;
 		for (index = 1; index <= 16; index++) {
-			table->bits[index] = (UINT8)jpeg_compat_read_byte(cinfo);
+			table->bits[index] = (UINT8)jpeg_compat_fetch_source_byte(cinfo);
 			total += table->bits[index];
 		}
 
@@ -930,7 +930,7 @@ jpeg_compat_read_dht(
 			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SEGMENT_LENGTH);
 		memset(table->huffval, 0, sizeof(table->huffval));
 		for (index = 0; index < (int)total; index++)
-			table->huffval[index] = (UINT8)jpeg_compat_read_byte(cinfo);
+			table->huffval[index] = (UINT8)jpeg_compat_fetch_source_byte(cinfo);
 
 		/* The table is known. */
 		table->sent_table = TRUE;
@@ -967,8 +967,8 @@ jpeg_compat_read_dac(
 
 	/* Each pair: a table that exists, and bounds in order. */
 	while (length > 0) {
-		table = jpeg_compat_read_byte(cinfo);
-		value = jpeg_compat_read_byte(cinfo);
+		table = jpeg_compat_fetch_source_byte(cinfo);
+		value = jpeg_compat_fetch_source_byte(cinfo);
 		if (table > 0x1F || (table < 0x10 && (value & 15) > (value >> 4)))
 			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SEGMENT_LENGTH);
 		length -= 2U;
@@ -1077,7 +1077,7 @@ jpeg_compat_save_segment(
 
 	/* Reads the whole content, giving the start to the caller and the kept part to the entry. */
 	for (position = 0; position < length; position++) {
-		byte = jpeg_compat_read_byte(cinfo);
+		byte = jpeg_compat_fetch_source_byte(cinfo);
 		if (position < head_size)
 			head[position] = (unsigned char)byte;
 
@@ -1093,10 +1093,10 @@ jpeg_compat_save_segment(
 	if (cinfo->marker_list == NULL) {
 		cinfo->marker_list = entry;
 	} else {
-		master->marker_list_tail->next = entry;
+		master->newest_saved_marker->next = entry;
 	}
 
-	master->marker_list_tail = entry;
+	master->newest_saved_marker = entry;
 }
 
 /* Tells which kind of kept marker a code is (APP0 to APP15 are 0 to 15, COM 16), or -1. */

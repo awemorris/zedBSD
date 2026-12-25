@@ -9,15 +9,16 @@
  * Decoding one scan: its Huffman tables are built (parts/code_table.c), its
  * MCUs are read (parts/entropy_scan.c for sequential blocks and for the DC of
  * a progressive image, parts/band_scan.c for a band of AC coefficients), and
- * the restart intervals are crossed (ITU-T T.81 (09/92) B.2.1 and B.2.4.4).
+ * the restart intervals are crossed.
  * A sequential block is turned into samples at once
  * (parts/block_transform.c).  A progressive scan only adds to the
  * coefficients kept for each block, and jpeg_compat_finish_progressive turns
  * them into samples after the last scan.
  *
  * Damaged data does not stop the decoding.  Once the data of an interval has
- * run out, its remaining MCUs get no values (a sequential block is then
- * uniform gray), and a code that no table has is reported and read as 0.
+ * run out, its remaining MCUs get no values (every coefficient of such a
+ * sequential block is zero, so each of its samples is the middle value of
+ * the sample range), and a code that no table has is reported and read as 0.
  */
 
 #include "internal.h"
@@ -26,7 +27,7 @@
 #include <string.h>
 
 static void jpeg_compat_scan_tables(j_decompress_ptr cinfo);
-static const struct zjpeg_code_table *jpeg_compat_code_table(j_decompress_ptr cinfo, int is_ac, int number, unsigned *built);
+static const struct zjpeg_code_table *jpeg_compat_code_table(j_decompress_ptr cinfo, int for_ac_coefficients, int number, unsigned *built);
 static void jpeg_compat_start_entropy(j_decompress_ptr cinfo);
 static void jpeg_compat_start_band(j_decompress_ptr cinfo);
 static void jpeg_compat_give_input(j_decompress_ptr cinfo);
@@ -46,7 +47,8 @@ static void jpeg_compat_before_mcu(j_decompress_ptr cinfo, JDIMENSION mcu);
 /*
  * Decodes the scan whose header was just read: its MCUs (one block of
  * its component when it has one, else each component's blocks in turn),
- * with the restart markers between intervals.
+ * with the restart markers between intervals (ITU-T T.81 (09/92) B.2.1 and
+ * B.2.4.4).
  */
 void
 jpeg_compat_decode_scan(
@@ -97,8 +99,8 @@ jpeg_compat_decode_scan(
 		}
 	} else {
 		/* Several: each MCU holds each component's h by v blocks. */
-		for (row = 0; row < master->mcus_down; row++) {
-			for (column = 0; column < master->mcus_across; column++) {
+		for (row = 0; row < master->rows_of_mcus; row++) {
+			for (column = 0; column < master->columns_of_mcus; column++) {
 				jpeg_compat_before_mcu(cinfo, done);
 				skip = master->entropy.exhausted;
 				for (slot = 0; slot < master->scan_count; slot++) {
@@ -148,8 +150,8 @@ jpeg_compat_finish_progressive(
 	master = cinfo->master;
 	for (index = 0; index < cinfo->num_components; index++) {
 		plane = &master->planes[index];
-		across = (JDIMENSION)plane->blocks_across;
-		down = (JDIMENSION)plane->blocks_down;
+		across = (JDIMENSION)plane->columns_of_blocks;
+		down = (JDIMENSION)plane->rows_of_blocks;
 
 		/* A component without one keeps its plane at the centre sample. */
 		quantization = jpeg_compat_component_quantizer(cinfo, index);
@@ -212,7 +214,7 @@ jpeg_compat_scan_tables(
 }
 
 /*
- * Builds the decoding table of the DC (is_ac 0) or AC table with a number,
+ * Builds the decoding table of the DC (for_ac_coefficients 0) or AC table with a number,
  * unless this scan has built it already (built holds a bit for each).  A
  * sequential file may leave tables 0 and 1 out, and the typical tables of
  * ITU-T T.81 (09/92) K.3 then stand for them; a progressive scan needs
@@ -221,7 +223,7 @@ jpeg_compat_scan_tables(
 static const struct zjpeg_code_table *
 jpeg_compat_code_table(
 	j_decompress_ptr cinfo,
-	int is_ac,
+	int for_ac_coefficients,
 	int number,
 	unsigned *built)
 {
@@ -242,14 +244,14 @@ jpeg_compat_code_table(
 		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_HUFFMAN_INDEX, number, 0);
 
 	/* Already built for this scan. */
-	codes = master->codes[is_ac][number];
-	flag = 1U << (is_ac * NUM_HUFF_TBLS + number);
+	codes = master->codes[for_ac_coefficients][number];
+	flag = 1U << (for_ac_coefficients * NUM_HUFF_TBLS + number);
 	if ((*built & flag) != 0)
 		return codes;
 
 	/* The counts and symbols the file gave, or else the typical ones. */
 	given = &master->dc_tables[number];
-	if (is_ac)
+	if (for_ac_coefficients)
 		given = &master->ac_tables[number];
 	if (given->sent_table) {
 		counts = &given->bits[1];
@@ -257,7 +259,7 @@ jpeg_compat_code_table(
 	} else {
 		status = -1;
 		if (!cinfo->progressive_mode)
-			status = zjpeg_code_table_typical(is_ac, number, typical_counts, typical_symbols);
+			status = zjpeg_code_table_typical(for_ac_coefficients, number, typical_counts, typical_symbols);
 		if (status != 0)
 			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_HUFFMAN_MISSING, number, 0);
 		counts = typical_counts;
@@ -267,12 +269,12 @@ jpeg_compat_code_table(
 	/* The storage, kept for the object's later scans and images. */
 	if (codes == NULL) {
 		codes = jpeg_compat_alloc(cinfo, JPOOL_PERMANENT, sizeof(*codes));
-		master->codes[is_ac][number] = codes;
+		master->codes[for_ac_coefficients][number] = codes;
 	}
 
 	/* The table, whose DC symbols are the sizes of a difference. */
 	highest = 15;
-	if (is_ac)
+	if (for_ac_coefficients)
 		highest = 255;
 	status = zjpeg_code_table_build(codes, counts, symbols, highest);
 	if (status != 0)
@@ -411,7 +413,7 @@ jpeg_compat_decode_block(
 	int low;
 	int damaged;
 
-	/* A sequential block becomes samples at once; without data its coefficients are all zero, which is uniform gray. */
+	/* A sequential block becomes samples at once; without data all its coefficients are zero, so every sample is mid-range. */
 	master = cinfo->master;
 	if (!cinfo->progressive_mode) {
 		if (skip) {
@@ -489,11 +491,11 @@ jpeg_compat_coefficients(
 
 	/* A block outside the plane (a corrupt frame) has none. */
 	plane = &cinfo->master->planes[index];
-	if ((size_t)row >= plane->blocks_down || (size_t)column >= plane->blocks_across)
+	if ((size_t)row >= plane->rows_of_blocks || (size_t)column >= plane->columns_of_blocks)
 		return NULL;
 
 	/* Succeeded: the block's 64 coefficients, blocks row by row. */
-	return plane->coefficients + ((size_t)row * plane->blocks_across + column) * DCTSIZE2;
+	return plane->coefficients + ((size_t)row * plane->columns_of_blocks + column) * DCTSIZE2;
 }
 
 /* Puts a block's samples (its inverse DCT) at a block position of its component's plane. */
@@ -513,7 +515,7 @@ jpeg_compat_store_block(
 	master = cinfo->master;
 	component = &master->components[index];
 	plane = &master->planes[index];
-	if ((size_t)row >= plane->blocks_down || (size_t)column >= plane->blocks_across)
+	if ((size_t)row >= plane->rows_of_blocks || (size_t)column >= plane->columns_of_blocks)
 		return;
 
 	/* The inverse DCT into the plane. */
@@ -622,7 +624,8 @@ jpeg_compat_component_quantizer(
  * as many MCUs as restart_interval said when the scan header was read, except the
  * last, which has the rest.  A restart marker stands between two intervals.  So
  * there is none before the first MCU, none after the last one even if the last
- * interval is full, and none at all if restart_interval is 0.
+ * interval is full, and none at all if restart_interval is 0, which is also
+ * its value when no DRI segment (B.2.4.4) has set it.
  *
  * The first marker of every scan has number 0, each following one is one higher,
  * and 0 comes again after 7.
@@ -696,7 +699,7 @@ jpeg_compat_cross_interval(
 
 	/* The reader has not met the marker yet: what is left of the data is passed over. */
 	if (marker == 0)
-		marker = jpeg_compat_next_marker(cinfo);
+		marker = jpeg_compat_advance_to_marker(cinfo);
 
 	/* The marker that is due is used up; for any other one the source decides. */
 	left = 0;

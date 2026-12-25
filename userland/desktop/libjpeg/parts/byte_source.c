@@ -131,14 +131,14 @@ zjpeg_byte_source_memory(
  * Finds a way on when another marker stands where a restart marker is due.
  *
  * Markers that are older than the one due are dropped one after another.  The
- * search ends at the latest at the end of the input, which next_marker reports
- * as an end-of-image marker, and that marker is kept.
+ * search ends at the latest at the end of the input, which find_following
+ * reports as an end-of-image marker, and that marker is kept.
  */
 int
 zjpeg_byte_source_resync(
 	int marker,
 	int expected,
-	int (*next_marker)(void *owner),
+	int (*find_following)(void *owner),
 	void *owner)
 {
 	enum zjpeg_restart_action action;
@@ -146,7 +146,7 @@ zjpeg_byte_source_resync(
 	/* The recovery of the interface's jpeg_resync_to_restart: drops markers until one is to be used or kept. */
 	action = zjpeg_restart_decide(marker, expected);
 	while (action == ZJPEG_RESTART_DISCARD) {
-		marker = (*next_marker)(owner);
+		marker = (*find_following)(owner);
 		action = zjpeg_restart_decide(marker, expected);
 	}
 

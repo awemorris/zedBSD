@@ -188,7 +188,7 @@ zjpeg_code_table_build(
  */
 int
 zjpeg_code_table_typical(
-	int is_ac,
+	int for_ac_coefficients,
 	int index,
 	uint8_t *counts,
 	uint8_t *symbols)
@@ -206,7 +206,7 @@ zjpeg_code_table_typical(
 		return -1;
 
 	/* Chooses the symbols of the wanted class. */
-	if (is_ac != 0) {
+	if (for_ac_coefficients != 0) {
 		kind = 1;
 		source = typical_ac_symbols[index];
 		source_count = TYPICAL_AC_SYMBOLS;

@@ -22,7 +22,7 @@
 #include <string.h>
 
 static void decompress_refuse_caller(j_decompress_ptr cinfo, size_t structsize, int code, int wanted, int given);
-static void decompress_defaults(j_decompress_ptr cinfo);
+static void decompress_preset_output(j_decompress_ptr cinfo);
 static void decompress_output_defaults(j_decompress_ptr cinfo);
 static int decompress_block_samples(j_decompress_ptr cinfo);
 static boolean decompress_image_complete(j_decompress_ptr cinfo);
@@ -97,7 +97,7 @@ jpeg_CreateDecompress(
 	 * Makes the memory manager and the decoder's state, all zero.  If that
 	 * fails the object still has no memory and an unusable state.
 	 */
-	jpeg_compat_memory_init((j_common_ptr)cinfo);
+	jpeg_compat_build_object_state((j_common_ptr)cinfo);
 
 	/* From here on a header can be read. */
 	cinfo->global_state = JPEG_STATE_CREATED;
@@ -149,7 +149,7 @@ jpeg_read_header(
 	master = cinfo->master;
 	master->frame_seen = 0;
 	cinfo->marker_list = NULL;
-	master->marker_list_tail = NULL;
+	master->newest_saved_marker = NULL;
 	master->marker = 0;
 	master->eof_warned = 0;
 	cinfo->input_scan_number = 0;
@@ -161,7 +161,7 @@ jpeg_read_header(
 	cinfo->src->init_source(cinfo);
 
 	/* The markers up to SOS or EOI. */
-	marker = jpeg_compat_read_markers(cinfo, 0);
+	marker = jpeg_compat_process_segments(cinfo, 0);
 	if (marker == JPEG_EOI) {
 		if (require_image)
 			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_NO_SCAN);
@@ -171,7 +171,7 @@ jpeg_read_header(
 
 	/* The image's geometry and the output's defaults. */
 	decompress_geometry(cinfo);
-	decompress_defaults(cinfo);
+	decompress_preset_output(cinfo);
 	decompress_state(cinfo, JPEG_STATE_HEADER_READ);
 	jpeg_calc_output_dimensions(cinfo);
 
@@ -225,7 +225,7 @@ jpeg_start_decompress(
 		complete = decompress_image_complete(cinfo);
 		if (complete)
 			break;
-		marker = jpeg_compat_read_markers(cinfo, 1);
+		marker = jpeg_compat_process_segments(cinfo, 1);
 		if (marker == JPEG_EOI)
 			break;
 	}
@@ -316,7 +316,7 @@ decompress_refuse_caller(
 
 /* Sets the colour spaces of the file and the output, then the other parameters a program may change before the image is started. */
 static void
-decompress_defaults(
+decompress_preset_output(
 	j_decompress_ptr cinfo)
 {
 	/* The colour space of the file, and the output's: gray for gray, CMYK for four components, else RGB. */
@@ -446,9 +446,9 @@ decompress_geometry(
 	}
 
 	/* The MCUs across and down. */
-	master->mcus_across = (cinfo->image_width + max_h * DCTSIZE - 1U) / (max_h * DCTSIZE);
-	master->mcus_down = (cinfo->image_height + max_v * DCTSIZE - 1U) / (max_v * DCTSIZE);
-	cinfo->total_iMCU_rows = master->mcus_down;
+	master->columns_of_mcus = (cinfo->image_width + max_h * DCTSIZE - 1U) / (max_h * DCTSIZE);
+	master->rows_of_mcus = (cinfo->image_height + max_v * DCTSIZE - 1U) / (max_v * DCTSIZE);
+	cinfo->total_iMCU_rows = master->rows_of_mcus;
 	cinfo->min_DCT_scaled_size = DCTSIZE;
 
 	/* Each component: its size in samples and blocks. */
@@ -595,10 +595,10 @@ decompress_start_image(
 
 		/* Its blocks and size, and a start without a prediction, samples or coefficients. */
 		plane->block_size = component->DCT_scaled_size;
-		plane->blocks_across = (size_t)master->mcus_across * (size_t)h;
-		plane->blocks_down = (size_t)master->mcus_down * (size_t)v;
-		plane->stride = plane->blocks_across * (size_t)plane->block_size;
-		plane->rows = plane->blocks_down * (size_t)plane->block_size;
+		plane->columns_of_blocks = (size_t)master->columns_of_mcus * (size_t)h;
+		plane->rows_of_blocks = (size_t)master->rows_of_mcus * (size_t)v;
+		plane->stride = plane->columns_of_blocks * (size_t)plane->block_size;
+		plane->rows = plane->rows_of_blocks * (size_t)plane->block_size;
 		plane->prediction = 0;
 		plane->decoded = 0;
 		plane->coefficients = NULL;
@@ -606,7 +606,7 @@ decompress_start_image(
 		/* Its bytes: the samples, and a progressive image's coefficients of every block at full size. */
 		size = (uint64_t)plane->stride * plane->rows;
 		if (cinfo->progressive_mode)
-			size += (uint64_t)plane->blocks_across * plane->blocks_down * DCTSIZE2 * sizeof(JCOEF);
+			size += (uint64_t)plane->columns_of_blocks * plane->rows_of_blocks * DCTSIZE2 * sizeof(JCOEF);
 		total += size;
 		if (total > JPEG_SAMPLES_MAX)
 			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_NO_MEMORY);
@@ -621,7 +621,7 @@ decompress_start_image(
 
 		/* A progressive image keeps every coefficient of the plane's blocks, starting at zero. */
 		if (cinfo->progressive_mode) {
-			size = (uint64_t)plane->blocks_across * plane->blocks_down * DCTSIZE2 * sizeof(JCOEF);
+			size = (uint64_t)plane->columns_of_blocks * plane->rows_of_blocks * DCTSIZE2 * sizeof(JCOEF);
 			plane->coefficients = jpeg_compat_alloc(cinfo, JPOOL_IMAGE, (size_t)size);
 			memset(plane->coefficients, 0, (size_t)size);
 		}

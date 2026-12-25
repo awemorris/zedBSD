@@ -54,13 +54,13 @@ struct zjpeg_byte_source *zjpeg_byte_source_memory(j_decompress_ptr cinfo, struc
  * Finds a way on when another marker stands where a restart marker is due.
  *
  * `marker` is the one that was found, `expected` the number of the restart
- * marker that is due, 0..7.  `next_marker` finds the marker after the present
+ * marker that is due, 0..7.  `find_following` finds the marker after the present
  * one and returns it, 1..254; at the end of the input that is an end-of-image
  * marker.
  *
  * Returns 0 when decoding goes on right behind the last marker found.  Returns
  * that marker when it is kept and the interval has no data.
  */
-int zjpeg_byte_source_resync(int marker, int expected, int (*next_marker)(void *owner), void *owner);
+int zjpeg_byte_source_resync(int marker, int expected, int (*find_following)(void *owner), void *owner);
 
 #endif

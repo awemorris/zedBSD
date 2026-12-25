@@ -104,14 +104,14 @@ int zjpeg_code_table_build(struct zjpeg_code_table *table, const uint8_t *counts
  * Gives one of the typical codes of ITU-T T.81 (09/92) K.3, which stand in for a
  * table that a file does not define.
  *
- * `is_ac` is zero for the code of the DC differences and nonzero for the AC
- * code; `index` is 0 for luminance and 1 for chrominance.  `counts` receives
- * ZJPEG_CODE_LENGTHS numbers and `symbols` ZJPEG_CODE_SYMBOLS symbols, in the
- * form zjpeg_code_table_build() takes; the symbols after the last code word are
- * zero.
+ * `for_ac_coefficients` is zero for the code of the DC differences and nonzero
+ * for the AC code; `index` is 0 for luminance and 1 for chrominance.
+ * `counts` receives ZJPEG_CODE_LENGTHS numbers and `symbols`
+ * ZJPEG_CODE_SYMBOLS symbols, in the form zjpeg_code_table_build() takes; the
+ * symbols after the last code word are zero.
  *
  * Returns 0, or -1 without writing anything when there is no such code.
  */
-int zjpeg_code_table_typical(int is_ac, int index, uint8_t *counts, uint8_t *symbols);
+int zjpeg_code_table_typical(int for_ac_coefficients, int index, uint8_t *counts, uint8_t *symbols);
 
 #endif

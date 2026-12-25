@@ -29,8 +29,8 @@ struct jpeg_compat_memory {
 };
 
 static void *jpeg_compat_alloc_small(j_common_ptr cinfo, int pool, size_t byte_count);
-static JSAMPARRAY jpeg_compat_alloc_sarray(j_common_ptr cinfo, int pool, JDIMENSION row_width, JDIMENSION row_count);
-static JBLOCKARRAY jpeg_compat_alloc_barray(j_common_ptr cinfo, int pool, JDIMENSION blocks_per_row, JDIMENSION row_count);
+static JSAMPARRAY jpeg_compat_alloc_sarray(j_common_ptr cinfo, int pool, JDIMENSION row_width, JDIMENSION height_in_rows);
+static JBLOCKARRAY jpeg_compat_alloc_barray(j_common_ptr cinfo, int pool, JDIMENSION span_in_blocks, JDIMENSION height_in_rows);
 static void jpeg_compat_free_pool(j_common_ptr cinfo, int pool);
 static void jpeg_compat_self_destruct(j_common_ptr cinfo);
 static struct jpeg_decomp_master *jpeg_compat_master(j_common_ptr cinfo);
@@ -40,7 +40,7 @@ static struct jpeg_decomp_master *jpeg_compat_master(j_common_ptr cinfo);
  * for a decompression object, cinfo->master).  Fails through error_exit.
  */
 void
-jpeg_compat_memory_init(
+jpeg_compat_build_object_state(
 	j_common_ptr cinfo)
 {
 	struct jpeg_compat_memory *memory;
@@ -154,7 +154,7 @@ jpeg_abort(
 		decompress = (j_decompress_ptr)cinfo;
 		decompress->marker_list = NULL;
 		master = decompress->master;
-		master->marker_list_tail = NULL;
+		master->newest_saved_marker = NULL;
 		for (index = 0; index < JPEG_COMPONENTS_MAX; index++) {
 			master->planes[index].samples = NULL;
 			master->planes[index].coefficients = NULL;
@@ -202,20 +202,20 @@ jpeg_compat_alloc_sarray(
 	j_common_ptr cinfo,
 	int pool,
 	JDIMENSION row_width,
-	JDIMENSION row_count)
+	JDIMENSION height_in_rows)
 {
 	JSAMPARRAY rows;
 	JSAMPLE *samples;
 	JDIMENSION row;
 
 	/* The pointers and the samples. */
-	if (row_count != 0 && row_width > SIZE_MAX / row_count)
+	if (height_in_rows != 0 && row_width > SIZE_MAX / height_in_rows)
 		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
-	rows = jpeg_compat_alloc_small(cinfo, pool, (size_t)row_count * sizeof(JSAMPROW));
-	samples = jpeg_compat_alloc_small(cinfo, pool, (size_t)row_width * row_count);
+	rows = jpeg_compat_alloc_small(cinfo, pool, (size_t)height_in_rows * sizeof(JSAMPROW));
+	samples = jpeg_compat_alloc_small(cinfo, pool, (size_t)row_width * height_in_rows);
 
 	/* Each pointer to its row. */
-	for (row = 0; row < row_count; row++)
+	for (row = 0; row < height_in_rows; row++)
 		rows[row] = samples + (size_t)row * row_width;
 
 	/* Succeeded: the rows. */
@@ -227,22 +227,22 @@ static JBLOCKARRAY
 jpeg_compat_alloc_barray(
 	j_common_ptr cinfo,
 	int pool,
-	JDIMENSION blocks_per_row,
-	JDIMENSION row_count)
+	JDIMENSION span_in_blocks,
+	JDIMENSION height_in_rows)
 {
 	JBLOCKARRAY rows;
 	JBLOCKROW blocks;
 	JDIMENSION row;
 
 	/* The pointers and the blocks. */
-	if (row_count != 0 && blocks_per_row > SIZE_MAX / sizeof(JBLOCK) / row_count)
+	if (height_in_rows != 0 && span_in_blocks > SIZE_MAX / sizeof(JBLOCK) / height_in_rows)
 		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
-	rows = jpeg_compat_alloc_small(cinfo, pool, (size_t)row_count * sizeof(JBLOCKROW));
-	blocks = jpeg_compat_alloc_small(cinfo, pool, (size_t)blocks_per_row * row_count * sizeof(JBLOCK));
+	rows = jpeg_compat_alloc_small(cinfo, pool, (size_t)height_in_rows * sizeof(JBLOCKROW));
+	blocks = jpeg_compat_alloc_small(cinfo, pool, (size_t)span_in_blocks * height_in_rows * sizeof(JBLOCK));
 
 	/* Each pointer to its row. */
-	for (row = 0; row < row_count; row++)
-		rows[row] = blocks + (size_t)row * blocks_per_row;
+	for (row = 0; row < height_in_rows; row++)
+		rows[row] = blocks + (size_t)row * span_in_blocks;
 
 	/* Succeeded: the rows. */
 	return rows;

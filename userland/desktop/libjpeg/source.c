@@ -84,6 +84,6 @@ jpeg_compat_resync_marker(
 	int marker;
 
 	/* The next marker of the source. */
-	marker = jpeg_compat_next_marker(owner);
+	marker = jpeg_compat_advance_to_marker(owner);
 	return marker;
 }

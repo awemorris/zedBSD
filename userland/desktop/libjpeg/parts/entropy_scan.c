@@ -34,7 +34,7 @@
 /* The byte that starts a marker, and is followed by 00 when it is data. */
 #define MARKER_PREFIX 0xff
 
-/* What take_input_byte() gives when the input has no byte left. */
+/* What draw_data_byte() gives when the input has no byte left. */
 #define NO_BYTE (-1)
 
 /*
@@ -59,7 +59,7 @@ static inline uint64_t load_group(const uint8_t *bytes);
 static inline int group_has_prefix(uint64_t group);
 static inline void refill(struct zjpeg_entropy_reader *reader);
 static void refill_bytewise(struct zjpeg_entropy_reader *reader);
-static int take_input_byte(struct zjpeg_entropy_reader *reader);
+static int draw_data_byte(struct zjpeg_entropy_reader *reader);
 static void pad_with_zeros(struct zjpeg_entropy_reader *reader);
 static inline void skip_bits(struct zjpeg_entropy_reader *reader, int count);
 static inline uint32_t take_bits(struct zjpeg_entropy_reader *reader, int count);
@@ -437,7 +437,7 @@ refill_bytewise(
 		}
 
 		/* Takes the next byte; without one the data ends here. */
-		byte = take_input_byte(reader);
+		byte = draw_data_byte(reader);
 		if (byte == NO_BYTE) {
 			reader->ended = 1;
 			continue;
@@ -447,7 +447,7 @@ refill_bytewise(
 		if (byte == MARKER_PREFIX) {
 			/* Passes the rest of the run. */
 			do {
-				byte = take_input_byte(reader);
+				byte = draw_data_byte(reader);
 			} while (byte == MARKER_PREFIX);
 
 			/* The input ran out inside the run, which is not data. */
@@ -475,7 +475,7 @@ refill_bytewise(
 
 /* Takes one byte off the input, asking the owner for more when none is at hand. */
 static int
-take_input_byte(
+draw_data_byte(
 	struct zjpeg_entropy_reader *reader)
 {
 	int given;

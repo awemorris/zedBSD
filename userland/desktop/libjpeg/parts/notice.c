@@ -33,7 +33,7 @@ const char *const zjpeg_notice_text[ZJPEG_NOTICE_COUNT] = {
 	[ZJPEG_NOTICE_API_ORDER] = "jpeg: this call is not allowed in state %d",
 
 	/* The conditions of the surroundings, which carry no number. */
-	[ZJPEG_NOTICE_NO_MEMORY] = "jpeg: could not allocate memory",
+	[ZJPEG_NOTICE_NO_MEMORY] = "jpeg: the system has no memory left for this image",
 	[ZJPEG_NOTICE_NO_INPUT] = "jpeg: the input is empty",
 
 	/* The two bytes the input starts with. */
@@ -58,7 +58,7 @@ const char *const zjpeg_notice_text[ZJPEG_NOTICE_COUNT] = {
 
 	/* The shape and the order of the segments; the number is a marker. */
 	[ZJPEG_NOTICE_SEGMENT_LENGTH] = "jpeg: segment length does not match its contents",
-	[ZJPEG_NOTICE_UNKNOWN_MARKER] = "jpeg: unexpected marker %02x",
+	[ZJPEG_NOTICE_UNKNOWN_MARKER] = "jpeg: marker code %02x cannot be handled at this point",
 	[ZJPEG_NOTICE_SCAN_BEFORE_FRAME] = "jpeg: scan header before the frame header",
 	[ZJPEG_NOTICE_NO_SCAN] = "jpeg: end of image reached without any scan",
 
@@ -70,10 +70,10 @@ const char *const zjpeg_notice_text[ZJPEG_NOTICE_COUNT] = {
 
 	/* The number of a quantization or Huffman table. */
 	[ZJPEG_NOTICE_QUANT_INDEX] = "jpeg: quantization table number %d is out of range",
-	[ZJPEG_NOTICE_QUANT_MISSING] = "jpeg: quantization table %d was never defined",
+	[ZJPEG_NOTICE_QUANT_MISSING] = "jpeg: the file uses quantization table %d without giving it",
 	[ZJPEG_NOTICE_HUFFMAN_INDEX] = "jpeg: Huffman table number %d is out of range",
 	[ZJPEG_NOTICE_HUFFMAN_TABLE] = "jpeg: Huffman table lengths are inconsistent",
-	[ZJPEG_NOTICE_HUFFMAN_MISSING] = "jpeg: Huffman table %d was never defined",
+	[ZJPEG_NOTICE_HUFFMAN_MISSING] = "jpeg: the file uses Huffman table %d without giving it",
 
 	/* What the decoder cannot do. */
 	[ZJPEG_NOTICE_MCU_TOO_BIG] = "jpeg: too many blocks in one MCU",
@@ -106,7 +106,7 @@ const char *const zjpeg_notice_text[ZJPEG_NOTICE_COUNT] = {
 	[ZJPEG_NOTICE_SCAN_HISTORY] = "jpeg: scan does not follow the earlier scans of component %d, coefficient %d",
 
 	/* The transform number of the Adobe segment. */
-	[ZJPEG_NOTICE_ADOBE_TRANSFORM] = "jpeg: unknown Adobe color transform %d"
+	[ZJPEG_NOTICE_ADOBE_TRANSFORM] = "jpeg: the Adobe segment asks for color transform %d, which has no meaning here"
 };
 
 /*

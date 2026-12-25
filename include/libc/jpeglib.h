@@ -249,8 +249,8 @@ struct jpeg_source_mgr {
 struct jpeg_memory_mgr {
 	void *(*alloc_small)(j_common_ptr cinfo, int pool, size_t byte_count);
 	void *(*alloc_large)(j_common_ptr cinfo, int pool, size_t byte_count);
-	JSAMPARRAY (*alloc_sarray)(j_common_ptr cinfo, int pool, JDIMENSION row_width, JDIMENSION row_count);
-	JBLOCKARRAY (*alloc_barray)(j_common_ptr cinfo, int pool, JDIMENSION blocks_per_row, JDIMENSION row_count);
+	JSAMPARRAY (*alloc_sarray)(j_common_ptr cinfo, int pool, JDIMENSION row_width, JDIMENSION height_in_rows);
+	JBLOCKARRAY (*alloc_barray)(j_common_ptr cinfo, int pool, JDIMENSION span_in_blocks, JDIMENSION height_in_rows);
 	void (*free_pool)(j_common_ptr cinfo, int pool);
 	void (*self_destruct)(j_common_ptr cinfo);
 	long max_memory_to_use;

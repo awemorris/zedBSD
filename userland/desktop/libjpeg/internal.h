@@ -80,7 +80,7 @@ enum color_conversion {
  * padded to whole MCUs), its rows, and the DC prediction of the scan.
  * Each block of the component is block_size by block_size samples of
  * the plane (8, or 4, 2 or 1 when the output is scaled down: the
- * component's DCT_scaled_size), blocks_across by blocks_down blocks.
+ * component's DCT_scaled_size), columns_of_blocks by rows_of_blocks blocks.
  * A progressive image also keeps the coefficients of each block of the
  * plane (64 a block, block rows one after another).
  */
@@ -89,8 +89,8 @@ struct jpeg_plane {
 	size_t stride;
 	size_t rows;
 	int block_size;
-	size_t blocks_across;
-	size_t blocks_down;
+	size_t columns_of_blocks;
+	size_t rows_of_blocks;
 	int prediction;
 	int decoded;
 	JCOEF *coefficients;
@@ -138,8 +138,8 @@ struct jpeg_decomp_master {
 	int frame_seen;
 	jpeg_component_info components[JPEG_COMPONENTS_MAX];
 	struct jpeg_plane planes[JPEG_COMPONENTS_MAX];
-	JDIMENSION mcus_across;
-	JDIMENSION mcus_down;
+	JDIMENSION columns_of_mcus;
+	JDIMENSION rows_of_mcus;
 
 	/* The scan: its components (indexes into components) and spectral selection. */
 	int scan_count;
@@ -177,7 +177,7 @@ struct jpeg_decomp_master {
 	 * The end of marker_list, where the next saved marker is linked.  It has a
 	 * meaning only while the list is not empty.
 	 */
-	jpeg_saved_marker_ptr marker_list_tail;
+	jpeg_saved_marker_ptr newest_saved_marker;
 
 	/*
 	 * For each component of the frame, the quantization table it keeps, taken at
@@ -215,13 +215,13 @@ void jpeg_compat_fail_number(j_common_ptr cinfo, int code, int first, int second
 void jpeg_compat_warn(j_common_ptr cinfo, int code);
 
 /* Memory (memory.c). */
-void jpeg_compat_memory_init(j_common_ptr cinfo);
+void jpeg_compat_build_object_state(j_common_ptr cinfo);
 void *jpeg_compat_alloc(j_decompress_ptr cinfo, int pool, size_t size);
 
 /* The markers and the bytes of the source (marker.c). */
-int jpeg_compat_read_byte(j_decompress_ptr cinfo);
-int jpeg_compat_read_markers(j_decompress_ptr cinfo, int in_image);
-int jpeg_compat_next_marker(j_decompress_ptr cinfo);
+int jpeg_compat_fetch_source_byte(j_decompress_ptr cinfo);
+int jpeg_compat_process_segments(j_decompress_ptr cinfo, int in_image);
+int jpeg_compat_advance_to_marker(j_decompress_ptr cinfo);
 void jpeg_compat_skip_to_eoi(j_decompress_ptr cinfo);
 
 /* Entropy decoding (huffman.c). */
