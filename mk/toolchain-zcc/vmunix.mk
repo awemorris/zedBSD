@@ -8,8 +8,9 @@
 #
 # With KERNEL_TOOLCHAIN=zcc, the kernel is compiled by zedBSD's own cc, and
 # its symbol and image tools are used.  It is still linked by LLVM's lld:
-# the linker of zcc reads no linker script.  The platform's Makefile reads
-# this file after its vmunix.mk, which defines the objects named here.
+# the linker of zcc reads linker scripts too (ld(1)), but these make files do
+# not link the kernel with it yet.  The platform's Makefile reads this file
+# after its vmunix.mk, which defines the objects named here.
 #
 
 # The top-level Makefile passes this only when it is not the default.
