@@ -29,6 +29,7 @@
  */
 
 #include "vm/jit/baseline.h"
+#include "vm/jit/opt.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 #include "base/base.h"
@@ -73,7 +74,8 @@ static struct jit_observe_dump jit_observe_dump;
 
 static int jit_observe_begin(const char *directory);
 static void jit_observe_end(void);
-static int jit_observe_code(const char *directory, const struct vm_code *code, const struct vm_jit_baseline *baseline);
+static void jit_observe_dump_code(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
+static int jit_observe_code(const char *directory, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
 static size_t jit_observe_size(const struct vm_jit_baseline *baseline);
 static int jit_observe_bytes(uint32_t number, const struct vm_jit_baseline *baseline);
 static int jit_observe_text(uint32_t number, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
@@ -93,24 +95,34 @@ vm_jit_observe_placed(
 	const struct vm_code *code,
 	const struct vm_jit_baseline *baseline)
 {
-	char *directory;
-	int error;
+	char name[VM_JIT_OBSERVE_NAME_MAX];
 
-	/* No directory to dump into. */
-	directory = heap->jit.config.dump;
-	if (directory[0] == '\0')
-		return;
+	vm_jit_observe_name(code, name);
+	jit_observe_dump_code(heap, code, baseline, name);
+}
 
-	/* The files, one heap's at a time. */
-	error = wb_static_mutex_lock(&jit_observe_lock);
-	if (error == 0) {
-		error = jit_observe_code(directory, code, baseline);
-		wb_static_mutex_unlock(&jit_observe_lock);
-	}
+/*
+ * Writes a version's code when a dump is asked for, as a unit's baseline code
+ * is, with no lines of its instructions and its instruction's offset after
+ * its name.
+ */
+void
+vm_jit_observe_opt_placed(
+	struct vm_heap *heap,
+	const struct vm_code *code,
+	const struct vm_jit_opt *version)
+{
+	struct vm_jit_baseline view;
+	char unit[VM_JIT_OBSERVE_NAME_MAX];
+	char name[VM_JIT_OBSERVE_NAME_MAX + 24U];
 
-	/* A dump that ended is not looked at again. */
-	if (error != 0)
-		directory[0] = '\0';
+	memset(&view, 0, sizeof(view));
+	view.code = version->code;
+	view.size = version->size;
+	view.unwind = version->unwind;
+	vm_jit_observe_name(code, unit);
+	(void)snprintf(name, sizeof(name), "%s#opt@%" PRIu32, unit, version->pc);
+	jit_observe_dump_code(heap, code, &view, name);
 }
 
 /*
@@ -240,14 +252,42 @@ jit_observe_end(void)
 	jit_observe_dump.state = JIT_OBSERVE_ENDED;
 }
 
+/* Writes one code to the dump of a heap that asks for one, one heap's at a time. */
+static void
+jit_observe_dump_code(
+	struct vm_heap *heap,
+	const struct vm_code *code,
+	const struct vm_jit_baseline *baseline,
+	const char *name)
+{
+	char *directory;
+	int error;
+
+	/* No directory to dump into. */
+	directory = heap->jit.config.dump;
+	if (directory[0] == '\0')
+		return;
+
+	/* The files. */
+	error = wb_static_mutex_lock(&jit_observe_lock);
+	if (error == 0) {
+		error = jit_observe_code(directory, code, baseline, name);
+		wb_static_mutex_unlock(&jit_observe_lock);
+	}
+
+	/* A dump that ended is not looked at again. */
+	if (error != 0)
+		directory[0] = '\0';
+}
+
 /* Writes one code to the process's dump, begun in directory if it is not yet: 0, or -1 when the heap's dump is over. */
 static int
 jit_observe_code(
 	const char *directory,
 	const struct vm_code *code,
-	const struct vm_jit_baseline *baseline)
+	const struct vm_jit_baseline *baseline,
+	const char *name)
 {
-	char name[VM_JIT_OBSERVE_NAME_MAX];
 	struct jit_observe_dump *dump;
 	uint32_t number;
 	int error;
@@ -273,7 +313,6 @@ jit_observe_code(
 	/* The files, one after the other. */
 	number = dump->next;
 	dump->next++;
-	vm_jit_observe_name(code, name);
 	error = jit_observe_bytes(number, baseline);
 	if (error == 0)
 		error = jit_observe_text(number, code, baseline, name);

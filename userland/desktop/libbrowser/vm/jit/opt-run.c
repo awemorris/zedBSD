@@ -72,6 +72,29 @@ static void opt_run_budget(const struct vm_jit_heap *jit, struct vm_code *code, 
 static void opt_run_abandon(struct vm_jit_heap *jit, struct vm_jit_code *state, const struct vm_jit_opt *version);
 static void opt_run_note_exit(struct vm_jit_counts *counts, int outcome, int stress);
 
+#if VM_MASM_ARCH != VM_MASM_ARCH_NONE
+
+static void opt_run_make(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, const struct vm_jit_opt_rules *rules,
+			 struct vm_jit_opt_entry *row, unsigned why);
+static int opt_run_build(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, const struct vm_jit_opt_entry *row,
+			 unsigned why, struct vm_jit_opt **made);
+static int opt_run_lower(struct vm_heap *heap, struct vm_code *code, const struct vm_jit_opt_entry *row, struct vm_jit_opt_code *lowered,
+			 uint8_t *stress);
+static int opt_run_graph(struct vm_jit_heap *jit, struct vm_jit_flow *flow, const struct vm_jit_opt_entry *row, struct vm_jit_ir *graph);
+static int opt_run_install(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, struct vm_jit_opt_code *lowered,
+			   uint32_t pc, unsigned why, struct vm_jit_opt **made);
+static int opt_run_failed(const struct vm_jit_heap *jit, int error);
+static int opt_run_check_flow(struct vm_jit_heap *jit, const struct vm_jit_flow *flow);
+static int opt_run_check_entry(struct vm_jit_heap *jit, struct vm_jit_flow *flow, uint32_t pc, uint32_t kind);
+static int opt_run_check_graph(struct vm_jit_heap *jit, const struct vm_jit_ir *graph);
+static void opt_run_violated(struct vm_jit_heap *jit, const struct vm_jit_ir_report *report, uint32_t pc);
+static void opt_run_stress(const struct vm_jit_config *config, const struct vm_jit_ir *graph, struct vm_jit_opt_plan *plan,
+			   const struct vm_jit_opt_entry *row, uint8_t *stress);
+static uint32_t opt_run_mix(uint32_t seed, uint32_t pc, uint32_t op, uint32_t builds);
+static void opt_run_seal(struct vm_heap *heap, struct vm_jit_versions *versions, uint32_t pc);
+
+#endif
+
 /* Takes from a heap's configuration the numbers the states go by. */
 void
 vm_jit_opt_rules_make(
@@ -402,6 +425,65 @@ vm_jit_opt_left(
 	opt_run_budget(jit, run->code, state);
 }
 
+#if VM_MASM_ARCH != VM_MASM_ARCH_NONE
+
+/*
+ * Takes a hot of a unit whose baseline code may run, at the instruction pc
+ * (why: VM_JIT_HOT_*): the unit's first gives it a budget alone, a later one
+ * counts its row and makes the version due.  It sets the unit's budget; it
+ * makes no cell and runs no script.
+ */
+void
+vm_jit_opt_hot(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	struct vm_jit_code *state,
+	unsigned why,
+	uint32_t pc)
+{
+	struct vm_jit_opt_rules rules;
+	struct vm_jit_versions *versions;
+	struct vm_jit_opt_entry *row;
+	struct vm_jit_heap *jit;
+
+	/* The first hot after the baseline code could run counts nothing. */
+	jit = &heap->jit;
+	if ((state->flags & VM_JIT_OPT_ARMED) == 0U) {
+		state->flags |= VM_JIT_OPT_ARMED;
+		opt_run_budget(jit, code, state);
+		return;
+	}
+
+	/* A unit nothing is made of any more. */
+	if (jit->mode != VM_JIT_MODE_OPT || (state->flags & VM_JIT_OPT_DISABLED) != 0U) {
+		code->jit_budget = INT32_MAX;
+		return;
+	}
+
+	/* The rows, made at the second hot; without memory for them the unit is looked at again later. */
+	vm_jit_opt_rules_make(&rules, jit);
+	versions = state->versions;
+	if (versions == NULL) {
+		versions = calloc(1, sizeof(*versions));
+		if (versions == NULL) {
+			opt_run_budget(jit, code, state);
+			return;
+		}
+		versions->given = vm_jit_opt_budget(&rules, NULL, state->flags, jit->mode);
+		state->versions = versions;
+	}
+
+	/* The row's count, its version when due, and the seal a loop's head waits for. */
+	row = vm_jit_opt_count(&rules, versions, pc, why);
+	if (row != NULL)
+		opt_run_make(heap, code, state, &rules, row, why);
+	else if (why == VM_JIT_HOT_LOOP)
+		opt_run_seal(heap, versions, pc);
+	opt_run_budget(jit, code, state);
+}
+
+#endif
+
 /* Frees a list of versions. */
 static void
 opt_run_give_back(
@@ -500,3 +582,484 @@ opt_run_note_exit(
 	}
 	counts->dirty = 1;
 }
+
+#if VM_MASM_ARCH != VM_MASM_ARCH_NONE
+
+/* Makes a row's version and takes what came of it. */
+static void
+opt_run_make(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	struct vm_jit_code *state,
+	const struct vm_jit_opt_rules *rules,
+	struct vm_jit_opt_entry *row,
+	unsigned why)
+{
+	struct vm_jit_opt *version;
+	struct vm_jit_counts *counts;
+	int how;
+
+	version = NULL;
+	how = opt_run_build(heap, code, state, row, why, &version);
+	vm_jit_opt_built(rules, row, &state->flags, how, version);
+
+	counts = &heap->jit.counts;
+	counts->dirty = 1;
+	switch (how) {
+	case VM_JIT_OPT_BUILT:
+		if (version->stress != 0U)
+			counts->opt_version_stress++;
+		else
+			counts->opt_version++;
+		break;
+	case VM_JIT_OPT_BUILT_UNIT:
+		counts->opt_refuse_unit++;
+		break;
+	case VM_JIT_OPT_BUILT_SIZE:
+		counts->opt_refuse_size++;
+		break;
+	case VM_JIT_OPT_BUILT_BUG:
+		counts->opt_refuse_bug++;
+		break;
+	case VM_JIT_OPT_BUILT_SHORT:
+		counts->opt_retry++;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Makes and places the version of a row's instruction: VM_JIT_OPT_BUILT with
+ * *made set, or how the making ended.
+ */
+static int
+opt_run_build(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	struct vm_jit_code *state,
+	const struct vm_jit_opt_entry *row,
+	unsigned why,
+	struct vm_jit_opt **made)
+{
+	struct vm_jit_opt_code lowered;
+	struct vm_jit_heap *jit;
+	uint32_t refusal;
+	uint8_t stress;
+	int may;
+	int how;
+
+	/* A region that takes no code now is not compiled for. */
+	jit = &heap->jit;
+	may = vm_jit_may_place(heap);
+	if (!may) {
+		if (jit->mode == VM_JIT_MODE_OFF)
+			return VM_JIT_OPT_BUILT_OFF;
+		return VM_JIT_OPT_BUILT_SHORT;
+	}
+
+	/* A unit the optimizing compiler takes at no instruction. */
+	refusal = vm_jit_ir_refusal(code, jit->config.opt_max_words);
+	if (refusal != 0U)
+		return VM_JIT_OPT_BUILT_UNIT;
+
+	/* The machine code, then its place in the region. */
+	memset(&lowered, 0, sizeof(lowered));
+	stress = 0;
+	how = opt_run_lower(heap, code, row, &lowered, &stress);
+	if (how != VM_JIT_OPT_BUILT)
+		return how;
+	lowered.version->stress = stress;
+	how = opt_run_install(heap, code, state, &lowered, row->pc, why, made);
+	vm_jit_opt_code_release(&lowered);
+	return how;
+}
+
+/*
+ * Lowers the specialized graph of a row's instruction into lowered, with the
+ * stress's forced exits when the stress is on: VM_JIT_OPT_BUILT, or how the
+ * making ended.
+ */
+static int
+opt_run_lower(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	const struct vm_jit_opt_entry *row,
+	struct vm_jit_opt_code *lowered,
+	uint8_t *stress)
+{
+	struct vm_jit_flow flow;
+	struct vm_jit_ir graph;
+	struct vm_jit_opt_plan plan;
+	struct vm_jit_heap *jit;
+	int sound;
+	int how;
+	int error;
+
+	/* The blocks and the registers alive between them. */
+	jit = &heap->jit;
+	error = vm_jit_flow_make(&flow, code);
+	if (error != 0)
+		return opt_run_failed(jit, error);
+
+	/* The specialized graph, checked when asked. */
+	sound = opt_run_check_flow(jit, &flow);
+	if (!sound) {
+		vm_jit_flow_release(&flow);
+		return VM_JIT_OPT_BUILT_BUG;
+	}
+	how = opt_run_graph(jit, &flow, row, &graph);
+	if (how != VM_JIT_OPT_BUILT) {
+		vm_jit_flow_release(&flow);
+		return how;
+	}
+
+	/* The plan; ENOTSUP here is a unit the refusal above should have taken, and counted as a fault. */
+	error = vm_jit_opt_plan_make(&plan, &graph);
+	if (error != 0) {
+		vm_jit_ir_release(&graph);
+		vm_jit_flow_release(&flow);
+		return opt_run_failed(jit, error);
+	}
+
+	/* The exits the stress forces, then the machine code. */
+	opt_run_stress(&jit->config, &graph, &plan, row, stress);
+	error = vm_jit_opt_lower(heap, code, &graph, &plan, lowered);
+	vm_jit_opt_plan_release(&plan);
+	vm_jit_ir_release(&graph);
+	vm_jit_flow_release(&flow);
+	if (error != 0)
+		return opt_run_failed(jit, error);
+
+	/* Succeeded: the code waits for its place. */
+	return VM_JIT_OPT_BUILT;
+}
+
+/*
+ * Builds the graph of a row's instruction, specialized by the assumption of
+ * the configuration: a call's at the first instruction, else a loop's.  With
+ * the checks on, the graph as the builder makes it without types is checked
+ * and walked first, then the specialized one is checked.  VM_JIT_OPT_BUILT
+ * with graph to release, or how the making ended.
+ */
+static int
+opt_run_graph(
+	struct vm_jit_heap *jit,
+	struct vm_jit_flow *flow,
+	const struct vm_jit_opt_entry *row,
+	struct vm_jit_ir *graph)
+{
+	struct vm_jit_ir_types types;
+	uint32_t kind;
+	int sound;
+	int error;
+
+	/* Where the version is entered. */
+	kind = VM_JIT_IR_ENTRY_LOOP;
+	if (row->pc == 0U)
+		kind = VM_JIT_IR_ENTRY_CALL;
+
+	/* The graph without types, which the walk goes along. */
+	sound = opt_run_check_entry(jit, flow, row->pc, kind);
+	if (!sound)
+		return VM_JIT_OPT_BUILT_BUG;
+
+	/* The specialized one.  The record of the types is read by a later step; here only the assumption is. */
+	types.seen = NULL;
+	types.assume = jit->config.opt_assume;
+	error = vm_jit_ir_build(graph, flow, row->pc, kind, &types);
+	if (error != 0)
+		return opt_run_failed(jit, error);
+	sound = opt_run_check_graph(jit, graph);
+	if (!sound) {
+		vm_jit_ir_release(graph);
+		return VM_JIT_OPT_BUILT_BUG;
+	}
+
+	/* Succeeded: the graph is made. */
+	return VM_JIT_OPT_BUILT;
+}
+
+/*
+ * Places lowered code in the region and makes it the unit's version of pc:
+ * VM_JIT_OPT_BUILT with *made set, or how the making ended.  lowered keeps
+ * what the version does not take, for the caller to release.
+ */
+static int
+opt_run_install(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	struct vm_jit_code *state,
+	struct vm_jit_opt_code *lowered,
+	uint32_t pc,
+	unsigned why,
+	struct vm_jit_opt **made)
+{
+	struct vm_jit_calls calls;
+	struct vm_jit_heap *jit;
+	struct vm_jit_opt *version;
+	uint64_t addresses[VM_JIT_C_COUNT];
+	uint32_t number;
+	void *place;
+	int error;
+
+	/* The functions the code calls, as the baseline compiler's are given. */
+	jit = &heap->jit;
+	for (number = 0; number < VM_JIT_C_COUNT; number++)
+		addresses[number] = vm_jit_bl_callee(number);
+	calls.sites = lowered->sites;
+	calls.site_count = lowered->site_count;
+	calls.addresses = addresses;
+	calls.address_count = VM_JIT_C_COUNT;
+	calls.far_call = 0;
+	if (jit->config.call_far != 0U)
+		calls.far_call = 1;
+
+	/* Its place, with the calls linked to it and its unwind data told to the system. */
+	error = vm_jit_place(heap, lowered->bytes, lowered->size, OPT_RUN_ALIGN, &calls, lowered->unwind, &place);
+	if (error != 0)
+		return opt_run_failed(jit, error);
+
+	/* What runs the code, which the version keeps with what its exits read. */
+	version = lowered->version;
+	lowered->version = NULL;
+	version->code = place;
+	version->size = lowered->size;
+	version->entry = lowered->entry;
+	version->unwind = lowered->unwind;
+	version->function = wb_os_code_entry(place);
+	version->consts = lowered->consts;
+	lowered->consts = NULL;
+	version->pc = pc;
+	version->next = state->versions->all;
+	state->versions->all = version;
+	state->code_bytes += version->size;
+
+	/* Its seal: of the whole region for a loop's head, which waits for it. */
+	(void)vm_jit_seal(heap, why == VM_JIT_HOT_LOOP);
+
+	/* What the tools see of it, and the calls placed. */
+	vm_jit_observe_opt_placed(heap, code, version);
+	jit->counts.call_near += calls.site_count;
+	jit->counts.call_far += lowered->far_calls;
+
+	/* Succeeded: the version is placed. */
+	*made = version;
+	return VM_JIT_OPT_BUILT;
+}
+
+/* Says how a making ended that a function failed with an error. */
+static int
+opt_run_failed(
+	const struct vm_jit_heap *jit,
+	int error)
+{
+	/* The region failed for good and the compilers are off. */
+	if (jit->mode == VM_JIT_MODE_OFF)
+		return VM_JIT_OPT_BUILT_OFF;
+
+	switch (error) {
+	case ENOMEM:
+	case ENOSPC:
+	case EAGAIN:
+		return VM_JIT_OPT_BUILT_SHORT;
+	case E2BIG:
+	case EFBIG:
+		return VM_JIT_OPT_BUILT_SIZE;
+	default:
+		return VM_JIT_OPT_BUILT_BUG;
+	}
+}
+
+/*
+ * Checks a flow when the configuration asks.  Returns 0 when something is
+ * wrong, else 1: a check without memory is counted and goes on.
+ */
+static int
+opt_run_check_flow(
+	struct vm_jit_heap *jit,
+	const struct vm_jit_flow *flow)
+{
+	struct vm_jit_ir_report report;
+	int error;
+
+	if (jit->config.verify_ir == 0U)
+		return 1;
+
+	memset(&report, 0, sizeof(report));
+	error = vm_jit_flow_verify(flow, &report);
+	if (error != 0) {
+		jit->counts.ir_fail++;
+		return 1;
+	}
+	if (report.total == 0U)
+		return 1;
+
+	opt_run_violated(jit, &report, VM_JIT_IR_NONE);
+	return 0;
+}
+
+/*
+ * Checks and walks the graph the builder makes of an instruction without
+ * types when the configuration asks, and throws it away.  Returns 0 when
+ * something is wrong, else 1: a graph it cannot make is left to the
+ * specialized build, and a check without memory is counted and goes on.
+ */
+static int
+opt_run_check_entry(
+	struct vm_jit_heap *jit,
+	struct vm_jit_flow *flow,
+	uint32_t pc,
+	uint32_t kind)
+{
+	struct vm_jit_ir graph;
+	struct vm_jit_ir_report report;
+	struct vm_jit_counts *counts;
+	int error;
+
+	if (jit->config.verify_ir == 0U)
+		return 1;
+	error = vm_jit_ir_build(&graph, flow, pc, kind, NULL);
+	if (error != 0)
+		return 1;
+
+	/* The structure, then the walk, which needs it whole. */
+	counts = &jit->counts;
+	memset(&report, 0, sizeof(report));
+	error = vm_jit_ir_verify(&graph, &report);
+	if (error == 0 && report.total == 0U)
+		error = vm_jit_ir_walk(&graph, &report);
+	vm_jit_ir_release(&graph);
+	if (error != 0) {
+		counts->ir_fail++;
+		return 1;
+	}
+
+	/* The edges the walk did not go along, and the graph with the most. */
+	if (report.unwalked != 0U) {
+		counts->ir_unwalked += report.unwalked;
+		counts->ir_unwalked_graph++;
+		if (report.unwalked > counts->ir_unwalked_max)
+			counts->ir_unwalked_max = report.unwalked;
+	}
+
+	if (report.total == 0U)
+		return 1;
+	opt_run_violated(jit, &report, pc);
+	return 0;
+}
+
+/* Checks a specialized graph when the configuration asks: 0 when it is wrong, else 1. */
+static int
+opt_run_check_graph(
+	struct vm_jit_heap *jit,
+	const struct vm_jit_ir *graph)
+{
+	struct vm_jit_ir_report report;
+	int error;
+
+	if (jit->config.verify_ir == 0U)
+		return 1;
+
+	memset(&report, 0, sizeof(report));
+	error = vm_jit_ir_verify(graph, &report);
+	if (error != 0) {
+		jit->counts.ir_fail++;
+		return 1;
+	}
+	if (report.total == 0U)
+		return 1;
+
+	opt_run_violated(jit, &report, graph->entry_pc);
+	return 0;
+}
+
+/* Counts what the checks found wrong and says the first of it. */
+static void
+opt_run_violated(
+	struct vm_jit_heap *jit,
+	const struct vm_jit_ir_report *report,
+	uint32_t pc)
+{
+	jit->counts.ir_violation += report->total;
+	jit->counts.dirty = 1;
+	(void)fprintf(stderr, "js: jit: wrong graph of entry %u: rule %u at block %u node %u pc %u\n", (unsigned)pc,
+		      (unsigned)report->rule, (unsigned)report->block, (unsigned)report->node, (unsigned)report->pc);
+}
+
+/*
+ * Marks one in BROWSER_JIT_STRESS_EXIT's N of a plan's exits of operations as
+ * forced, chosen by the seed, the exit's instruction, the node's op and the
+ * number of the row's version; none after VM_JIT_OPT_STRESS_BUILDS_MAX of
+ * them, so that some versions run without the stress.
+ */
+static void
+opt_run_stress(
+	const struct vm_jit_config *config,
+	const struct vm_jit_ir *graph,
+	struct vm_jit_opt_plan *plan,
+	const struct vm_jit_opt_entry *row,
+	uint8_t *stress)
+{
+	struct vm_jit_opt_exit *record;
+	uint32_t builds;
+	uint32_t node;
+	uint32_t exit;
+	uint32_t mixed;
+
+	if (config->stress_exit == 0U || row->stress_builds >= VM_JIT_OPT_STRESS_BUILDS_MAX)
+		return;
+
+	builds = (uint32_t)row->rebuilds + (uint32_t)row->stress_builds;
+	for (node = 0; node < plan->node_count; node++) {
+		exit = plan->nodes[node].exit;
+		if (exit == VM_JIT_OPT_NONE)
+			continue;
+		record = wb_vector_at(&plan->exits, exit);
+		if (record->why != VM_JIT_OPT_WHY_OPERATION)
+			continue;
+		mixed = opt_run_mix(config->stress_seed, record->pc, graph->nodes[node].op, builds);
+		if (mixed % config->stress_exit != 0U)
+			continue;
+		record->forced = 1;
+		record->why = VM_JIT_OPT_WHY_STRESS;
+		*stress = 1;
+	}
+}
+
+/* Mixes what picks the stress's nodes. */
+static uint32_t
+opt_run_mix(
+	uint32_t seed,
+	uint32_t pc,
+	uint32_t op,
+	uint32_t builds)
+{
+	uint32_t mixed;
+
+	mixed = seed * OPT_RUN_MIX + pc;
+	mixed ^= mixed >> OPT_RUN_SHIFT;
+	mixed = mixed * OPT_RUN_MIX + op;
+	mixed ^= mixed >> OPT_RUN_SHIFT;
+	return mixed * OPT_RUN_MIX + builds;
+}
+
+/* Has the region sealed whole when a loop's head waits for the seal of its row's version. */
+static void
+opt_run_seal(
+	struct vm_heap *heap,
+	struct vm_jit_versions *versions,
+	uint32_t pc)
+{
+	struct vm_jit_opt_entry *row;
+	int sealed;
+
+	row = vm_jit_opt_find(versions, pc);
+	if (row == NULL || row->state != VM_JIT_OPT_READY || row->version->sealed != 0U)
+		return;
+	sealed = vm_jit_region_sealed(&heap->jit.region, row->version->code, row->version->size);
+	if (!sealed)
+		(void)vm_jit_seal(heap, 1);
+}
+
+#endif

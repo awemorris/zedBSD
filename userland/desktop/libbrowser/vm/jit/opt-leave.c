@@ -63,6 +63,9 @@ vm_jit_leave(
 	/* The interpreter does the instruction. */
 	run->pc = record->pc;
 
+	/* What the exit does to the version and its unit (opt-run.c). */
+	vm_jit_opt_left(run, version, exit);
+
 	/* Succeeded: the frame is restored. */
 	return INTERPRETER_STEP;
 }

@@ -22,7 +22,9 @@
  *
  * vm_jit_run is the dispatcher: the interpreter's loop asks it at a frame
  * whose unit has a state of the compilers.  It enters the machine code at
- * run->pc when the unit has some of the region's generation that is sealed.
+ * run->pc when the unit has some of the region's generation that is sealed:
+ * a version of the optimizing compiler made for that instruction first
+ * (opt-run.c), else the baseline code.
  *
  * A call, a construction, a return and a loop's head that moved the run to
  * another frame or place report INTERPRETER_AGAIN.  The machine code then
@@ -72,6 +74,14 @@
  * What a frame's pc has for the dispatcher.  Nothing is counted or changed
  * when it is asked: who asks counts what it does with the answer.
  */
+/* The machine code the dispatcher enters at the frame's pc: a version's, or the unit's baseline code. */
+struct jit_bl_target {
+	const void *code;			/* where to go on */
+	const uint64_t *consts;			/* its constant table */
+	vm_jit_entry enter;			/* the entry that goes there */
+	struct vm_jit_opt *version;		/* the version entered, or NULL for the baseline code */
+};
+
 enum jit_bl_at {
 	JIT_BL_AT_NOTHING,	/* no machine code of this generation: the interpreter's */
 	JIT_BL_AT_DROPPED,	/* it went with a flush */
@@ -132,8 +142,9 @@ static int jit_bl_install(struct vm_heap *heap, struct vm_code *code, struct vm_
 static void jit_bl_unplaced(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry, int error);
 static int32_t jit_bl_shortage(struct vm_jit_code *state, int32_t retry);
 static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state);
-static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why);
-static enum jit_bl_at jit_bl_at(const struct interpreter *run, const void **target);
+static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why, uint32_t pc);
+static enum jit_bl_at jit_bl_at(const struct interpreter *run, struct jit_bl_target *target);
+static void jit_bl_entered(struct interpreter *run, struct vm_jit_heap *jit, const struct jit_bl_target *target);
 static const void *VM_JIT_ABI jit_bl_enter(struct interpreter *run, uint64_t *out);
 
 /*
@@ -256,12 +267,8 @@ vm_jit_baseline_hot(
 	int installed;
 	int result;
 
-	UNUSED_PARAMETER(pc);
-
-	/* One more unit whose budget ran out. */
 	heap = realm->heap;
 	jit = &heap->jit;
-	jit->counts.hot++;
 	jit->counts.dirty = 1;
 
 	/* The budget of a unit to be tried later: a new unit's, but at least one call's (an eager heap's new unit has 0). */
@@ -271,6 +278,12 @@ vm_jit_baseline_hot(
 
 	/* The unit's state. */
 	state = vm_jit_code_get(heap, code);
+
+	/* One more unit whose budget ran out; one with rows of versions is counted apart, for it comes often. */
+	if (state != NULL && state->versions != NULL && state->versions->count != 0U)
+		jit->counts.opt_looks++;
+	else
+		jit->counts.hot++;
 	if (state == NULL) {
 		code->jit_budget = retry;
 		return VM_JIT_HOT_GO_ON;
@@ -284,7 +297,7 @@ vm_jit_baseline_hot(
 
 	/* A unit installed before, whose seal its caller may have waited for. */
 	if (state->tier >= VM_JIT_TIER_BASELINE && state->generation == jit->region.generation) {
-		result = jit_bl_installed(heap, code, state, why);
+		result = jit_bl_installed(heap, code, state, why, pc);
 		return result;
 	}
 
@@ -295,7 +308,7 @@ vm_jit_baseline_hot(
 
 	/* Its seal: of the whole region for a loop, which waits for it. */
 	(void)vm_jit_seal(heap, why == VM_JIT_HOT_LOOP);
-	result = jit_bl_installed(heap, code, state, why);
+	result = jit_bl_installed(heap, code, state, why, pc);
 	return result;
 }
 
@@ -323,15 +336,14 @@ vm_jit_run(
 {
 	struct vm_heap *heap;
 	struct vm_jit_heap *jit;
-	struct vm_jit_baseline *baseline;
-	const void *target;
+	struct jit_bl_target target;
 	enum jit_bl_at answer;
 	int reported;
 
 	/* What the frame's pc has; nothing is counted yet. */
 	heap = run->realm->heap;
 	jit = &heap->jit;
-	target = NULL;
+	memset(&target, 0, sizeof(target));
 	answer = jit_bl_at(run, &target);
 
 	/* What each answer makes of it. */
@@ -373,16 +385,9 @@ vm_jit_run(
 		break;
 	}
 
-	/* The stress counts every entry it lets through. */
-	if (jit->config.stress_exit != 0U)
-		jit->stress_count++;
-
 	/* The machine code, from the instruction on. */
-	baseline = run->code->jit->baseline;
-	baseline->sealed = 1;
-	jit->counts.enter++;
-	jit->counts.dirty = 1;
-	reported = baseline->entry(run, &run->realm->stack[run->base + FRAME_HEADER], baseline->consts, target);
+	jit_bl_entered(run, jit, &target);
+	reported = target.enter(run, &run->realm->stack[run->base + FRAME_HEADER], target.consts, target.code);
 	if (reported == INTERPRETER_STEP) {
 		/* The instruction left to the step records its operands, which the step is about to work on. */
 		if (jit->mode == VM_JIT_MODE_OPT)
@@ -701,11 +706,12 @@ vm_jit_bl_is_cell(
 static enum jit_bl_at
 jit_bl_at(
 	const struct interpreter *run,
-	const void **target)
+	struct jit_bl_target *target)
 {
 	const struct vm_jit_heap *jit;
 	const struct vm_jit_code *state;
 	const struct vm_jit_baseline *baseline;
+	struct vm_jit_opt *version;
 	uint32_t entry;
 	int sealed;
 
@@ -723,32 +729,68 @@ jit_bl_at(
 	if (state->tier == VM_JIT_TIER_NONE || state->generation != jit->region.generation)
 		return JIT_BL_AT_NOTHING;
 
-	/* The place to enter at: a pc that is no instruction's head has none. */
+	/* A version of the optimizing compiler at this pc goes first; else the place in the baseline code, which a pc that is no instruction's head has not. */
+	version = NULL;
+	if (state->versions != NULL)
+		version = vm_jit_opt_entered(&jit->region, state->versions, run->pc);
 	baseline = state->baseline;
 	entry = 0;
-	if (run->pc < baseline->word_count)
-		entry = baseline->pcmap[run->pc];
-	if (entry == 0U)
-		return JIT_BL_AT_NO_HEAD;
+	if (version == NULL) {
+		if (run->pc < baseline->word_count)
+			entry = baseline->pcmap[run->pc];
+		if (entry == 0U)
+			return JIT_BL_AT_NO_HEAD;
 
-	/* Code not yet sealed cannot run. */
-	if (baseline->sealed == 0U) {
-		sealed = vm_jit_region_sealed(&jit->region, baseline->code, baseline->size);
-		if (!sealed)
-			return JIT_BL_AT_UNSEALED;
+		/* Code not yet sealed cannot run. */
+		if (baseline->sealed == 0U) {
+			sealed = vm_jit_region_sealed(&jit->region, baseline->code, baseline->size);
+			if (!sealed)
+				return JIT_BL_AT_UNSEALED;
+		}
+
+		/* An instruction the code only leaves to the step. */
+		if ((entry & VM_JIT_PC_STEP) != 0U)
+			return JIT_BL_AT_STEP;
 	}
-
-	/* An instruction the code only leaves to the step. */
-	if ((entry & VM_JIT_PC_STEP) != 0U)
-		return JIT_BL_AT_STEP;
 
 	/* The stress refuses one entry in N, so that the interpreter goes on from any head too. */
 	if (jit->config.stress_exit != 0U && (jit->stress_count + 1U) % jit->config.stress_exit == 0U)
 		return JIT_BL_AT_REFUSED;
 
 	/* The machine code of the instruction. */
-	*target = baseline->code + (entry >> VM_JIT_PC_SHIFT);
+	target->version = version;
+	if (version != NULL) {
+		target->code = version->code + version->entry;
+		target->consts = version->consts;
+		target->enter = (vm_jit_entry)version->function;
+	} else {
+		target->code = baseline->code + (entry >> VM_JIT_PC_SHIFT);
+		target->consts = baseline->consts;
+		target->enter = baseline->entry;
+	}
 	return JIT_BL_AT_CODE;
+}
+
+/* Counts an entry into the machine code jit_bl_at gave, and notes the code sealed. */
+static void
+jit_bl_entered(
+	struct interpreter *run,
+	struct vm_jit_heap *jit,
+	const struct jit_bl_target *target)
+{
+	/* The stress counts every entry it lets through. */
+	if (jit->config.stress_exit != 0U)
+		jit->stress_count++;
+
+	/* Sealed code stays so for its generation. */
+	if (target->version != NULL) {
+		target->version->sealed = 1;
+		jit->counts.opt_enter++;
+	} else {
+		run->code->jit->baseline->sealed = 1;
+	}
+	jit->counts.enter++;
+	jit->counts.dirty = 1;
 }
 
 /*
@@ -767,29 +809,23 @@ jit_bl_enter(
 	uint64_t *out)
 {
 	struct vm_jit_heap *jit;
-	struct vm_jit_baseline *baseline;
-	const void *target;
+	struct jit_bl_target target;
 	enum jit_bl_at answer;
 
 	/* Only machine code is gone on in. */
-	target = NULL;
+	memset(&target, 0, sizeof(target));
 	answer = jit_bl_at(run, &target);
 	if (answer != JIT_BL_AT_CODE)
 		return NULL;
 
 	/* The counts of an entry, as the dispatcher makes them. */
 	jit = &run->realm->heap->jit;
-	if (jit->config.stress_exit != 0U)
-		jit->stress_count++;
-	baseline = run->code->jit->baseline;
-	baseline->sealed = 1;
-	jit->counts.enter++;
-	jit->counts.dirty = 1;
+	jit_bl_entered(run, jit, &target);
 
-	/* What the unit's code holds in its registers. */
+	/* What the code holds in its registers. */
 	out[0] = (uint64_t)(uintptr_t)&run->realm->stack[run->base + FRAME_HEADER];
-	out[1] = (uint64_t)(uintptr_t)baseline->consts;
-	return target;
+	out[1] = (uint64_t)(uintptr_t)target.consts;
+	return target.code;
 }
 
 /* Tells whether the compiler never takes a unit: 0 when it may, or the error of the refusal. */
@@ -1898,7 +1934,8 @@ jit_bl_refuse(
  * vm_jit_baseline_hot returns.
  *
  * Code not yet sealed is looked at again after one call's budget.  Sealed
- * code is not looked at again, and a loop goes on in it whether the code is
+ * code is not looked at again in mode 1; in mode 2 the unit's versions count
+ * on from here (vm_jit_opt_hot).  A loop goes on in the code whether it is
  * new or was sealed while the interpreter ran the loop.
  */
 static int
@@ -1906,11 +1943,13 @@ jit_bl_installed(
 	struct vm_heap *heap,
 	struct vm_code *code,
 	struct vm_jit_code *state,
-	unsigned why)
+	unsigned why,
+	uint32_t pc)
 {
 	const struct vm_jit_baseline *baseline;
 	struct vm_jit_heap *jit;
 	int sealed;
+	int rows;
 
 	/* Whether the code may run; a loop that waits for it has the whole region sealed. */
 	jit = &heap->jit;
@@ -1927,14 +1966,20 @@ jit_bl_installed(
 		return VM_JIT_HOT_GO_ON;
 	}
 
-	/* The unit is as high as it goes. */
-	code->jit_budget = INT32_MAX;
+	/* In mode 2 the unit's versions go on from here; in mode 1 the unit is as high as it goes. */
+	rows = state->versions != NULL && state->versions->count != 0U;
+	if (jit->mode == VM_JIT_MODE_OPT)
+		vm_jit_opt_hot(heap, code, state, why, pc);
+	else
+		code->jit_budget = INT32_MAX;
 	if (why != VM_JIT_HOT_LOOP)
 		return VM_JIT_HOT_GO_ON;
 
 	/* The loop's head goes on in the machine code. */
-	jit->counts.osr++;
-	jit->counts.dirty = 1;
+	if (!rows) {
+		jit->counts.osr++;
+		jit->counts.dirty = 1;
+	}
 	return VM_JIT_HOT_REDISPATCH;
 }
 
