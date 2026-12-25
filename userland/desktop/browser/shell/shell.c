@@ -62,6 +62,10 @@
 /* How long a frame the window cannot take yet waits before it is shown again, in milliseconds. */
 #define SHELL_RETRY_MS		8
 
+/* The first and the longest wait before a window that had no memory for its GPU objects tries again, in milliseconds. */
+#define SHELL_GPU_RETRY_MIN_MS	100U
+#define SHELL_GPU_RETRY_MAX_MS	400U
+
 /* How long the compositor has to make the window fullscreen, or to leave it, before the page is told it did not, in milliseconds. */
 #define SHELL_FULLSCREEN_WAIT_MS	2000U
 
@@ -2256,6 +2260,7 @@ shell_surface_open(
 {
 	VkResult result;
 	unsigned present;
+	unsigned wait;
 	int error;
 	int status;
 
@@ -2284,6 +2289,16 @@ shell_surface_open(
 	/* The Vulkan presenter in the window. */
 	if (!options->no_gpu) {
 		result = shell_present_open(&state->present, &state->window, state->view, !options->no_video_layer);
+
+		/* Out of memory, which may pass: what was made goes, and it is opened again after a wait, twice as long each time. */
+		for (wait = SHELL_GPU_RETRY_MIN_MS; wait <= SHELL_GPU_RETRY_MAX_MS; wait *= 2U) {
+			if (!shell_present_memory_error(result))
+				break;
+			fprintf(stderr, "browser: no memory to draw with the GPU: %s failed (%d): tried again in %u ms\n", state->present.operation, (int)result, wait);
+			shell_present_close(&state->present, state->view);
+			kl_thread_sleep(wait);
+			result = shell_present_open(&state->present, &state->window, state->view, !options->no_video_layer);
+		}
 		if (result == VK_SUCCESS) {
 			state->width = state->present.extent.width;
 			state->height = state->present.extent.height;

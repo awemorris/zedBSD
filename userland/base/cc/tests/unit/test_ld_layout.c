@@ -2283,12 +2283,23 @@ test_options_words(void)
 	CHECK_U64(index, 1);
 	CHECK_U64(options.symbolic, 1);
 
-	/* Words that are accepted and change nothing, with the value they may take. */
+	/* The collection of unused sections and its report; the last of the two words decides. */
+	CHECK_U64(options.gc_sections, 0);
+	CHECK_U64(options.print_gc_sections, 0);
 	words[0] = "--gc-sections";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	CHECK_U64(index, 1);
+	CHECK_U64(options.gc_sections, 1);
 	words[0] = "--no-gc-sections";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.gc_sections, 0);
+	words[0] = "--print-gc-sections";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	CHECK_U64(options.print_gc_sections, 1);
+	CHECK_U64(options.gc_sections, 0);
+
+	/* Words that are accepted and change nothing, with the value they may take. */
 	words[0] = "--build-id=none";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	words[0] = "--allow-shlib-undefined";
@@ -2359,9 +2370,12 @@ test_options_words(void)
 	CHECK_U64(marker->group_start, 0);
 	CHECK_U64(marker->group_end, 1);
 
-	/* A linker script is refused, and the index stays. */
+	/* A linker script is kept, and a second one is refused with the index left. */
 	words[0] = "-T";
 	words[1] = "x.ld";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	CHECK_STR(options.script_file, "x.ld");
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), -1);
 	CHECK_U64(index, 0);
 	CHECK_U64(diag.error_count, 1);
@@ -2476,8 +2490,10 @@ test_options_words(void)
 	options.symbolic_functions = 0;
 	words[0] = "-gc-sections";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.gc_sections, 1);
 	words[0] = "-no-gc-sections";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.gc_sections, 0);
 	words[0] = "-build-id=none";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	words[0] = "-allow-shlib-undefined";
@@ -2696,7 +2712,7 @@ test_options_words(void)
 	rewind(log);
 	status = (int)fread(text, 1, sizeof(text) - 1U, log);
 	text[status] = '\0';
-	CHECK(contains(text, "ld: error: the linker option `-T' is not supported"));
+	CHECK(contains(text, "ld: error: more than one linker script"));
 	CHECK(contains(text, "--version-script given twice"));
 	CHECK(contains(text, "unknown linker option `--icf=some'"));
 	CHECK(contains(text, "unknown linker option `--frobnicate'"));
@@ -2817,12 +2833,20 @@ test_ld_program_usage(void)
 	CHECK_I64(run_ld("-static"), 2);
 	CHECK_I64(run_ld("-o /dev/null"), 2);
 
-	/* An unknown target or emulation, a linker script, an option missing its value, and an unknown option are usage errors. */
+	/* An unknown target or emulation, an option missing its value, and an unknown option are usage errors. */
 	CHECK_I64(run_ld("--target=bogus a.o"), 2);
 	CHECK_I64(run_ld("-m bogus a.o"), 2);
-	CHECK_I64(run_ld("-T x.ld a.o"), 2);
 	CHECK_I64(run_ld("a.o -o"), 2);
 	CHECK_I64(run_ld("--frobnicate a.o"), 2);
+
+	/* A linker script that cannot be read fails the link. */
+	CHECK_I64(run_ld_text("-T /nonexistent-zcc-directory/x.ld a.o", text, sizeof(text)), 1);
+	CHECK(contains(text, "/nonexistent-zcc-directory/x.ld: cannot read"));
+	CHECK_I64(run_ld_text("-pie -T /nonexistent-zcc-directory/x.ld a.o", text, sizeof(text)), 1);
+	CHECK(contains(text, "a linker script makes a static executable only"));
+	CHECK(contains(text, "          [-T script] [-nostdlib]\n") == 0);
+	CHECK_I64(run_ld_text("", text, sizeof(text)), 2);
+	CHECK(contains(text, "          [-T script] [-nostdlib]\n"));
 
 	/*
 	 * A library that is not found makes the run fail (status 1) before the link
@@ -4531,31 +4555,31 @@ test_ld_program_arguments(void)
 	*slot = second;
 
 	/* A dynamic search takes the shared object before the archive of a directory; a static one only the archive; the first directory wins. */
-	CHECK_I64(find_library(&directories, "foo", 0, &path), 0);
+	CHECK_I64(find_library(&directories, 1, "foo", 0, &path), 0);
 	CHECK_STR(path, file_a);
 	free(path);
-	CHECK_I64(find_library(&directories, "foo", 1, &path), 0);
+	CHECK_I64(find_library(&directories, 1, "foo", 1, &path), 0);
 	CHECK_STR(path, file_b);
 	free(path);
-	CHECK_I64(find_library(&directories, "x", 0, &path), 0);
+	CHECK_I64(find_library(&directories, 1, "x", 0, &path), 0);
 	CHECK_STR(path, file_c);
 	free(path);
-	CHECK_I64(find_library(&directories, "baz", 0, &path), 0);
+	CHECK_I64(find_library(&directories, 1, "baz", 0, &path), 0);
 	CHECK_STR(path, file_f);
 	free(path);
-	CHECK_I64(find_library(&directories, "x", 1, &path), 0);
+	CHECK_I64(find_library(&directories, 1, "x", 1, &path), 0);
 	CHECK_STR(path, file_c);
 	free(path);
 
 	/* A name that starts with a colon is a file name as it is; one that is nowhere is not found. */
-	CHECK_I64(find_library(&directories, ":special.o", 0, &path), 0);
+	CHECK_I64(find_library(&directories, 1, ":special.o", 0, &path), 0);
 	CHECK_STR(path, file_d);
 	free(path);
-	CHECK_I64(find_library(&directories, ":libbaz.a", 1, &path), 0);
+	CHECK_I64(find_library(&directories, 1, ":libbaz.a", 1, &path), 0);
 	CHECK_STR(path, file_f);
 	free(path);
-	CHECK_I64(find_library(&directories, "nosuchlibrary", 0, &path), -1);
-	CHECK_I64(find_library(&directories, ":nosuchfile", 0, &path), -1);
+	CHECK_I64(find_library(&directories, 1, "nosuchlibrary", 0, &path), -1);
+	CHECK_I64(find_library(&directories, 1, ":nosuchfile", 0, &path), -1);
 
 	/* Words: a static link with objects, a library found in a directory named after it, and an output name. */
 	log = tmpfile();
@@ -4719,7 +4743,7 @@ test_ld_program_arguments(void)
 	sprintf(file_c, "%s/libbaz.a", second);
 	CHECK_STR(input->path, file_c);
 	free_program_inputs(&inputs);
-	CHECK_I64(find_library(&directories, ":libbaz.a", 0, &path), 0);
+	CHECK_I64(find_library(&directories, 1, ":libbaz.a", 0, &path), 0);
 	CHECK_STR(path, file_c);
 	free(path);
 	test_default_directory = "/nonexistent-zcc-directory";
@@ -4819,8 +4843,9 @@ test_ld_program_arguments(void)
 	words[1] = "-l";
 	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	words[1] = "-T";
-	words[2] = "script.ld";
-	CHECK_I64(parse_arguments(3, words, &options, &inputs, &directories, &diag), 2);
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "--script";
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	words[1] = "-L";
 	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	words[1] = "-m";
@@ -4841,7 +4866,8 @@ test_ld_program_arguments(void)
 	CHECK(contains(text, "option `-e' needs a value"));
 	CHECK(contains(text, "option `-u' needs a value"));
 	CHECK(contains(text, "option -l needs a library name"));
-	CHECK(contains(text, "the linker option `-T' is not supported"));
+	CHECK(contains(text, "option `-T' needs a value"));
+	CHECK(contains(text, "option `--script' needs a value"));
 	CHECK(contains(text, "option -L needs a value"));
 	CHECK(contains(text, "option -m needs a value"));
 	CHECK(contains(text, "option --library needs a value"));
@@ -4849,6 +4875,132 @@ test_ld_program_arguments(void)
 	CHECK(contains(text, "unknown linker option `--library-paths=x'"));
 	zc_vec_free(&inputs);
 	zc_vec_free(&directories);
+
+	/* -T in each of its forms keeps the script, and makes a static executable when no word names the kind, so archives are taken. */
+	for (count = 0; count < 4; count++) {
+		zc_vec_init(&directories, sizeof(const char *));
+		words[1] = "-L";
+		words[2] = first;
+		words[3] = "-lfoo";
+		status = 4;
+		if (count == 0) {
+			words[status] = "-T";
+			status++;
+			words[status] = "F.ld";
+		} else if (count == 1) {
+			words[status] = "-TF.ld";
+		} else if (count == 2) {
+			words[status] = "--script=F.ld";
+		} else {
+			words[status] = "--script";
+			status++;
+			words[status] = "F.ld";
+		}
+		status++;
+		zc_vec_init(&inputs, sizeof(struct lk_input));
+		lk_options_init(&options, &zc_target_x86_64);
+		CHECK_I64(parse_arguments(status, words, &options, &inputs, &directories, &diag), 0);
+		CHECK_U64(options.kind, LK_OUTPUT_EXEC);
+		CHECK_STR(options.script_file, "F.ld");
+		CHECK_U64(inputs.count, 1);
+		if (inputs.count == 1) {
+			input = zc_vec_at(&inputs, 0);
+			sprintf(file_c, "%s/libfoo.a", first);
+			CHECK_STR(input->path, file_c);
+		}
+		free_program_inputs(&inputs);
+		zc_vec_free(&directories);
+	}
+
+	/* A kind word stays: the link then refuses the script. */
+	zc_vec_init(&directories, sizeof(const char *));
+	words[1] = "-T";
+	words[2] = "-pie";
+	words[3] = "-pie";
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(4, words, &options, &inputs, &directories, &diag), 0);
+	CHECK_U64(options.kind, LK_OUTPUT_PIE);
+	CHECK_STR(options.script_file, "-pie");
+	zc_vec_free(&inputs);
+	zc_vec_free(&directories);
+
+	/* A second script and the words that set one section's address are usage errors. */
+	zc_vec_init(&directories, sizeof(const char *));
+	words[1] = "-TF.ld";
+	words[2] = "-TG.ld";
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(3, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "-Ttext=0";
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "-Tdata";
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "-Tbss";
+	words[2] = "5";
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(3, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "-Ttext-segment=0";
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	zc_vec_free(&inputs);
+	zc_vec_free(&directories);
+	fflush(log);
+	rewind(log);
+	count = fread(text, 1, sizeof(text) - 1U, log);
+	text[count] = '\0';
+	CHECK(contains(text, "more than one linker script"));
+	CHECK(contains(text, "the linker option `-Ttext=0' is not supported; set the address in a linker script"));
+	CHECK(contains(text, "the linker option `-Tdata' is not supported; set the address in a linker script"));
+	CHECK(contains(text, "the linker option `-Tbss' is not supported; set the address in a linker script"));
+	CHECK(contains(text, "the linker option `-Ttext-segment=0' is not supported; set the address in a linker script"));
+
+	/* -nostdlib keeps the default directory out, before or after the -l; -L is still searched. */
+	test_default_directory = second;
+	zc_vec_init(&directories, sizeof(const char *));
+	words[1] = "-lbaz";
+	words[2] = "-nostdlib";
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(3, words, &options, &inputs, &directories, &diag), 1);
+	free_program_inputs(&inputs);
+	words[1] = "--nostdlib";
+	words[2] = "-lbaz";
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(3, words, &options, &inputs, &directories, &diag), 1);
+	free_program_inputs(&inputs);
+	words[1] = "-nostdlib";
+	words[2] = "-L";
+	words[3] = second;
+	words[4] = "-lbaz";
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(5, words, &options, &inputs, &directories, &diag), 0);
+	CHECK_U64(options.no_standard_directories, 1);
+	CHECK_U64(inputs.count, 1);
+	free_program_inputs(&inputs);
+
+	/* The value of an option is no option of its own, though it looks like -T, -static or -nostdlib. */
+	words[1] = "-o";
+	words[2] = "-Tfoo";
+	words[3] = "-soname";
+	words[4] = "-static";
+	words[5] = "-e";
+	words[6] = "-nostdlib";
+	words[7] = "a.o";
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(8, words, &options, &inputs, &directories, &diag), 0);
+	CHECK(options.script_file == NULL);
+	CHECK_U64(options.kind, LK_OUTPUT_PIE);
+	CHECK_U64(options.no_standard_directories, 0);
+	CHECK_U64(inputs.count, 1);
+	free_program_inputs(&inputs);
+	zc_vec_free(&directories);
+	test_default_directory = "/nonexistent-zcc-directory";
 
 	/* The files the test made. */
 	remove(file_b);

@@ -46,12 +46,6 @@
 /* Where the 64-bit PowerPC TOC base (.TOC.) lies in .got: [ELFV2] 3.3 puts it 0x8000 bytes in, so signed 16-bit offsets reach 32 KiB each way. */
 #define LK_TOC_BASE_OFFSET	0x8000U
 
-/* The most one output section or the whole image may span: the limit of a 32-bit PC-relative field. */
-#define LK_EXTENT_MAX		0x7fffffffU
-
-/* The highest address a 32-bit output may reach: every address must fit the 32-bit fields of an ELF32 file. */
-#define LK_ADDRESS32_MAX	0xffffffffU
-
 /* The highest address an x86_64 static executable may reach: its 32-bit absolute relocations are sign-extended. */
 #define LK_X86_64_STATIC_LIMIT	0x80000000U
 
@@ -64,7 +58,6 @@ static unsigned count_program_headers(const struct lk_ctx *ctx);
 static uint64_t align_up(uint64_t value, uint64_t align);
 static uint64_t place_part(struct lk_ctx *ctx, enum lk_section_rank first, enum lk_section_rank last, uint64_t address);
 static void add_segment(struct lk_ctx *ctx, uint32_t type, uint32_t flags, uint64_t vaddr, uint64_t file_size, uint64_t memory_size, uint64_t align);
-static void assign_symbol_addresses(struct lk_ctx *ctx);
 static int check_image_limits(struct lk_ctx *ctx);
 static unsigned word_size(const struct lk_ctx *ctx);
 static int is_identifier(const char *name);
@@ -79,7 +72,6 @@ static void data_start_place(const struct lk_ctx *ctx, struct lk_output_section 
 static void etext_place(const struct lk_ctx *ctx, struct lk_output_section **section, uint64_t *value);
 static void edata_place(const struct lk_ctx *ctx, struct lk_output_section **section, uint64_t *value);
 static void end_place(const struct lk_ctx *ctx, struct lk_output_section **section, uint64_t *value);
-static uint64_t compute_symbol_address(const struct lk_symbol *symbol);
 
 /*
  * Puts every input section into an output section, or discards it.
@@ -106,6 +98,13 @@ lk_assign_sections(
 	if (ctx->script != NULL) {
 		status = lk_script_assign_sections(ctx);
 		return status;
+	}
+
+	/* What nothing reaches goes first, so that no check or output section below sees it. */
+	if (ctx->options->gc_sections != 0) {
+		status = lk_gc_sections(ctx);
+		if (status != 0)
+			return -1;
 	}
 
 	/* Looks at every section of every object in link order, which fixes the order of the members of each output section. */
@@ -210,6 +209,12 @@ lk_layout(
 	int relro_present;
 	int status;
 
+	/* A linker script decides the whole layout itself. */
+	if (ctx->script != NULL) {
+		status = lk_script_layout(ctx);
+		return status;
+	}
+
 	/* The sections go in rank order, which is the order of the parts of the image. */
 	sort_outputs(ctx);
 
@@ -280,7 +285,7 @@ lk_layout(
 		zc_internal_error(__FILE__, __LINE__, "the number of program headers differs from the count made first");
 
 	/* Gives the linker's own symbols their places, then every symbol its address. */
-	assign_symbol_addresses(ctx);
+	lk_assign_symbol_addresses(ctx);
 
 	/* The program starts at the entry symbol; a shared object without one starts nowhere. */
 	ctx->entry = 0;
@@ -313,6 +318,7 @@ lk_output_section_get(
 {
 	struct lk_output_section *output;
 	struct lk_output_section **slot;
+	size_t length;
 
 	/* A section made earlier under the name is the one; the later inputs only add to what it asks for. */
 	output = find_output(ctx, name);
@@ -335,8 +341,10 @@ lk_output_section_get(
 	zc_vec_init(&output->members, sizeof(struct lk_input_section *));
 	zc_buf_init(&output->contents);
 
-	/* Adds it to the link's sections, in the order they were made. */
+	/* Adds it to the link's sections, in the order they were made, and to the table by its name. */
 	slot = zc_vec_push(&ctx->outputs);
+	length = strlen(output->name);
+	zc_hash_put(&ctx->output_names, output->name, length, output);
 	*slot = output;
 
 	/* Remembers the sections that the other parts of the linker look for by role. */
@@ -386,14 +394,48 @@ lk_symbol_address(
 }
 
 /*
- * Tells whether an input section takes part in the output: 1, or 0 when it
- * is left out, or -1 after a diagnostic for a section the linker does not
- * take.
+ * Tells whether an input section is one a layout takes: 1, or 0 for one that
+ * is left out without a word.
  */
 int
-lk_input_is_placed(
+lk_input_is_taken(
+	const struct lk_input_section *input)
+{
+	const struct zc_obj_section *section;
+	int unwind;
+
+	/* A section that is not in memory at run time (comments, debugging information, tables of the object file) is left out. */
+	section = input->section;
+	if ((section->flags & ZC_SHF_ALLOC) == 0)
+		return 0;
+
+	/* A section the producer marks as excluded from the link is left out. */
+	if ((section->flags & LK_SHF_EXCLUDE) != 0)
+		return 0;
+
+	/* Notes, and the unwind tables, which the tools do not make use of, are left out. */
+	if (section->type == ZC_SHT_NOTE)
+		return 0;
+	if (section->type == ZC_SHT_X86_64_UNWIND)
+		return 0;
+	if (section->type == ZC_SHT_PROGBITS) {
+		unwind = strcmp(section->name, ".eh_frame");
+		if (unwind == 0)
+			return 0;
+	}
+
+	/* Succeeded: the layout takes the section. */
+	return 1;
+}
+
+/*
+ * Refuses a section the linker does not take, among those a layout takes: 0,
+ * or -1 after a diagnostic.
+ */
+int
+lk_input_check(
 	struct lk_ctx *ctx,
-	struct lk_input_section *input)
+	const struct lk_input_section *input)
 {
 	const struct zc_obj_section *section;
 	const char *section_name;
@@ -405,22 +447,6 @@ lk_input_is_placed(
 	section_name = section->name;
 	input_flags = section->flags;
 	input_type = section->type;
-
-	/* A section that is not in memory at run time (comments, debugging information, tables of the object file) is left out. */
-	if ((input_flags & ZC_SHF_ALLOC) == 0)
-		return 0;
-
-	/* A section the producer marks as excluded from the link is left out. */
-	if ((input_flags & LK_SHF_EXCLUDE) != 0)
-		return 0;
-
-	/* Notes, and the unwind tables, which the tools do not make use of, are left out. */
-	if (input_type == ZC_SHT_NOTE)
-		return 0;
-	if (input_type == ZC_SHT_X86_64_UNWIND)
-		return 0;
-	if (input_type == ZC_SHT_PROGBITS && strcmp(section_name, ".eh_frame") == 0)
-		return 0;
 
 	/* Only the kinds of section the loaders know how to place are accepted. */
 	if (input_type != ZC_SHT_PROGBITS &&
@@ -451,8 +477,77 @@ lk_input_is_placed(
 		return -1;
 	}
 
-	/* Succeeded: the section is part of the output. */
-	return 1;
+	/* Succeeded: the linker takes the section. */
+	return 0;
+}
+
+/*
+ * Sets every symbol's final address: the linker's own symbols first, then all
+ * of them.  A symbol the linker script assigns already has its place.
+ */
+void
+lk_assign_symbol_addresses(
+	struct lk_ctx *ctx)
+{
+	struct lk_symbol *symbol;
+	struct lk_file *file;
+	size_t index;
+	size_t file_index;
+	uint32_t symbol_index;
+
+	/* Gives each symbol the linker defines its place, which needs the finished layout. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->state == LK_SYM_SYNTHETIC && symbol->script_defined == 0)
+			place_synthetic(ctx, symbol);
+	}
+
+	/* The global symbols' addresses. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		symbol->address = lk_symbol_compute_address(symbol);
+	}
+
+	/* Each object's local symbols, which the name table does not hold. */
+	for (file_index = 0; file_index < ctx->files.count; file_index++) {
+		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
+		if (file->kind != LK_FILE_OBJECT)
+			continue;
+		for (symbol_index = 1; symbol_index < file->object->symbols.count; symbol_index++) {
+			symbol = file->symbols[symbol_index];
+			if (symbol == NULL || symbol->is_local == 0)
+				continue;
+			symbol->address = lk_symbol_compute_address(symbol);
+		}
+	}
+}
+
+/*
+ * Computes a symbol's address from where it is defined: its section's place,
+ * or the output section it is relative to; 0 when it has none.
+ */
+uint64_t
+lk_symbol_compute_address(
+	const struct lk_symbol *symbol)
+{
+	/* A symbol defined in an input section lies at its place in the output section. */
+	if (symbol->state == LK_SYM_DEFINED) {
+		if (symbol->section == NULL)
+			return symbol->value;
+		if (symbol->section->output == NULL)
+			return 0;
+		return symbol->section->output->address + symbol->section->offset + symbol->value;
+	}
+
+	/* A symbol the linker defines is relative to an output section, or absolute. */
+	if (symbol->state == LK_SYM_SYNTHETIC) {
+		if (symbol->synthetic_section == NULL)
+			return symbol->value;
+		return symbol->synthetic_section->address + symbol->value;
+	}
+
+	/* Shared and undefined symbols have no address in this output. */
+	return 0;
 }
 
 /*
@@ -471,14 +566,16 @@ classify_input(
 	const char *section_name;
 	uint64_t input_flags;
 	uint32_t input_type;
+	int taken;
 	int status;
 
-	/* Leaves out, or refuses, what no layout takes. */
-	status = lk_input_is_placed(ctx, input);
-	if (status < 0)
-		return -1;
-	if (status == 0)
+	/* Leaves out what no layout takes, and refuses what the linker does not. */
+	taken = lk_input_is_taken(input);
+	if (taken == 0)
 		return 0;
+	status = lk_input_check(ctx, input);
+	if (status != 0)
+		return -1;
 
 	/* Reads the section's own description. */
 	section = input->section;
@@ -864,44 +961,6 @@ add_segment(
 	segment->align = align;
 }
 
-/* Sets every symbol's final address: the linker's own symbols first, then all of them. */
-static void
-assign_symbol_addresses(
-	struct lk_ctx *ctx)
-{
-	struct lk_symbol *symbol;
-	struct lk_file *file;
-	size_t index;
-	size_t file_index;
-	uint32_t symbol_index;
-
-	/* Gives each symbol the linker defines its place, which needs the finished layout. */
-	for (index = 0; index < ctx->globals.count; index++) {
-		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
-		if (symbol->state == LK_SYM_SYNTHETIC)
-			place_synthetic(ctx, symbol);
-	}
-
-	/* The global symbols' addresses. */
-	for (index = 0; index < ctx->globals.count; index++) {
-		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
-		symbol->address = compute_symbol_address(symbol);
-	}
-
-	/* Each object's local symbols, which the name table does not hold. */
-	for (file_index = 0; file_index < ctx->files.count; file_index++) {
-		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
-		if (file->kind != LK_FILE_OBJECT)
-			continue;
-		for (symbol_index = 1; symbol_index < file->object->symbols.count; symbol_index++) {
-			symbol = file->symbols[symbol_index];
-			if (symbol == NULL || symbol->is_local == 0)
-				continue;
-			symbol->address = compute_symbol_address(symbol);
-		}
-	}
-}
-
 /* The end address fits; an x86_64 static executable stays below 2 GiB, where its 32-bit absolute relocations reach. */
 static int
 check_image_limits(
@@ -1001,17 +1060,14 @@ find_output(
 	const char *name)
 {
 	struct lk_output_section *output;
-	size_t index;
+	size_t length;
 
-	/* Looks through the sections made so far. */
-	for (index = 0; index < ctx->outputs.count; index++) {
-		output = *(struct lk_output_section **)zc_vec_at(&ctx->outputs, index);
-		if (strcmp(output->name, name) == 0)
-			return output;
-	}
+	/* The table holds every section by its name. */
+	length = strlen(name);
+	output = zc_hash_get(&ctx->output_names, name, length);
 
-	/* No section has the name. */
-	return NULL;
+	/* The section, or NULL when none has the name. */
+	return output;
 }
 
 /* Returns the first output section of a rank, or NULL. */
@@ -1354,29 +1410,4 @@ end_place(
 
 	/* No writable section: the end of the contents is the end. */
 	edata_place(ctx, section, value);
-}
-
-/* Returns the address a symbol has after layout. */
-static uint64_t
-compute_symbol_address(
-	const struct lk_symbol *symbol)
-{
-	/* A symbol defined in an input section lies at its place in the output section. */
-	if (symbol->state == LK_SYM_DEFINED) {
-		if (symbol->section == NULL)
-			return symbol->value;
-		if (symbol->section->output == NULL)
-			return 0;
-		return symbol->section->output->address + symbol->section->offset + symbol->value;
-	}
-
-	/* A symbol the linker defines is relative to an output section, or absolute. */
-	if (symbol->state == LK_SYM_SYNTHETIC) {
-		if (symbol->synthetic_section == NULL)
-			return symbol->value;
-		return symbol->synthetic_section->address + symbol->value;
-	}
-
-	/* Shared and undefined symbols have no address in this output. */
-	return 0;
 }

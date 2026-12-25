@@ -14,21 +14,19 @@
 #include "h264sw-dsp-neon.h"
 #include "h264sw-deblock.h"
 #include "h264sw-interp.h"
+#include "h264sw-transform.h"
 
 #include <stddef.h>
 
-/*
- * The table of the C code.  The entries without an implementation are NULL
- * (h264sw-dsp.h).  It is constant and shared by every decoder.
- */
+/* The table of the C code.  It is constant and shared by every decoder. */
 static const struct h264sw_dsp dsp_c = {
 	h264sw_interp_luma_inside_c,	/* luma_inside */
 	h264sw_interp_chroma_inside_c,	/* chroma_inside */
 	h264sw_weight_average_c,	/* average */
 	h264sw_weight_single_c,		/* single */
 	h264sw_weight_bipred_c,		/* bipred */
-	NULL,				/* residual4x4 */
-	NULL,				/* residual8x8 */
+	h264sw_residual4x4_c,		/* residual4x4 */
+	h264sw_residual8x8_c,		/* residual8x8 */
 	h264sw_deblock_luma_across_c,	/* luma_edge_across */
 	h264sw_deblock_luma_down_c,	/* luma_edge_down */
 	h264sw_deblock_chroma_across_c,	/* chroma_edge_across */
@@ -37,9 +35,8 @@ static const struct h264sw_dsp dsp_c = {
 
 #ifdef H264SW_DSP_NEON
 /*
- * The table of the AArch64 NEON code (h264sw-dsp-neon.h).  The entries
- * NEON does not have are NULL, as in the C table.  It is constant and
- * shared by every decoder.
+ * The table of the AArch64 NEON code (h264sw-dsp-neon.h).  It is constant
+ * and shared by every decoder.
  */
 static const struct h264sw_dsp dsp_neon = {
 	h264sw_neon_luma_inside,	/* luma_inside */
@@ -47,8 +44,8 @@ static const struct h264sw_dsp dsp_neon = {
 	h264sw_neon_average,		/* average */
 	h264sw_neon_single,		/* single */
 	h264sw_neon_bipred,		/* bipred */
-	NULL,				/* residual4x4 */
-	NULL,				/* residual8x8 */
+	h264sw_neon_residual4x4,	/* residual4x4 */
+	h264sw_neon_residual8x8,	/* residual8x8 */
 	h264sw_neon_luma_edge_across,	/* luma_edge_across */
 	h264sw_neon_luma_edge_down,	/* luma_edge_down */
 	h264sw_neon_chroma_edge_across,	/* chroma_edge_across */

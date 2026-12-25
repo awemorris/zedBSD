@@ -33,6 +33,14 @@ Before that line.
 The previous \fIarg\fR \fInum\fR more times; a line number repeats at multiples of itself.
 .SH NOTES
 A regular expression is searched from the line after the one the last piece ended before, or from the first line at the start. What is left after the last \fIarg\fR is the last piece. The size of each piece is written unless \fB\-s\fR is given. On an error the rest of the input is written as a piece, the pieces are removed unless \fB\-k\fR is given, and \fBcsplit\fR fails.
+.SH ENVIRONMENT
+.TP
+.BR LANG ", " LC_ALL ", " LC_CTYPE
+The locale, which decides what a character is; in the C locale it is one
+byte.
+A byte that begins no character matches nothing in a regular expression.
+A regular expression with such a byte is invalid; to match bytes, set
+\fBLC_ALL\fR to \fBC\fR.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

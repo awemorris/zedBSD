@@ -197,6 +197,7 @@ enum bind_interface_index {
 	BIND_PATH_2D,
 	BIND_OFFSCREEN_CANVAS,
 	BIND_OFFSCREEN_CANVAS_RENDERING_CONTEXT_2D,
+	BIND_IMAGE_BITMAP,
 	BIND_INTERFACES
 };
 
@@ -278,6 +279,19 @@ struct bind_timer {
 
 /* Window-owned C style storage and parser/request state use private definitions. */
 struct bind_style_context;
+
+/*
+ * The sheet of a <style> element (or an adopted one) of a child Document, parsed once and shared by the window's cascades: the
+ * text it was parsed from and its hash, and the base URL its url() values were resolved against (NULL without one).  The table
+ * of them holds one holder of each sheet and frees the text and the base.
+ */
+struct bind_shared_sheet {
+	uint32_t hash;
+	uint16_t *text;
+	size_t length;
+	char *base;
+	struct css_sheet *sheet;
+};
 
 struct html_parser;
 
@@ -395,6 +409,8 @@ struct bind_window {
 	struct css_engine *query_css;
 	/* The sheets made for the custom properties a script registered (struct css_sheet *, owned), in the order they were registered. */
 	struct wb_vector registered_sheets;
+	/* The sheets parsed for the child Document's cascades, by their text and base URL (struct bind_shared_sheet). */
+	struct wb_vector shared_sheets;
 	/* The answers the style engine gave for declarations of inline style (style.c owns it), or NULL until the first. */
 	struct style_memo *style_memo;
 	/* A script-created parser is traced and destroyed only through its Window owner. */
@@ -766,6 +782,13 @@ struct bind_window {
 	struct vm_cell *remote_lookup;
 	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
 	struct vm_cell *port_hooks;
+	/*
+	 * Workers (worker.c): the prelude's object of the worker realm's hooks (NULL until it sets it), whether the window
+	 * is a worker's global, and whether its close() was called, after which no task of it runs.
+	 */
+	struct vm_cell *worker_hooks;
+	int worker;
+	int scope_closed;
 	/* The numbers of the ends the writes that run in this window carried, in order (each write takes its own off the end). */
 	struct wb_vector port_carried;
 	int remote_framed;
@@ -864,6 +887,18 @@ struct bind_abort {
 	struct wb_vector sources;
 	/* The states of the signals that follow this one (struct vm_cell *, weak). */
 	struct wb_vector dependents;
+};
+
+/*
+ * The cell of an ImageBitmap (image-bitmap.c): the picture it holds, which
+ * close() releases, and whether it may be read.
+ */
+struct bind_image_bitmap {
+	struct vm_cell cell;
+	struct img_bitmap bitmap;
+	int origin_clean;
+	/* Set once the picture was released (close, or a transfer). */
+	int detached;
 };
 
 /*
@@ -1162,6 +1197,7 @@ extern const struct bind_interface bind_canvas_pattern_interface;
 extern const struct bind_interface bind_path_2d_interface;
 extern const struct bind_interface bind_offscreen_canvas_interface;
 extern const struct bind_interface bind_offscreen_canvas_rendering_context_2d_interface;
+extern const struct bind_interface bind_image_bitmap_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;
@@ -1321,6 +1357,7 @@ int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_t
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
+int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_export(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1924,6 +1961,11 @@ int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_object_url_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the canvas natives (canvasReset, canvasRead, ...) to the object the prelude is given (canvas.c). */
 int bind_canvas_natives(struct vm_realm *realm, struct vm_object *natives);
+struct bind_image_bitmap *bind_image_bitmap_of(vm_value value);
+int bind_image_bitmap_make(struct vm_realm *realm, struct img_bitmap *taken, int origin_clean, vm_value *result);
+int bind_image_bitmap_clone(struct vm_realm *realm, const struct bind_image_bitmap *image, vm_value *result);
+void bind_image_bitmap_detach(struct bind_image_bitmap *image);
+int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardCommand, clipboardSelected) to the object the prelude is given (clipboard.c). */

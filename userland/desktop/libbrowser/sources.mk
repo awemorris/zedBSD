@@ -203,11 +203,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/svg-viewport.c \
 	$(LIBBROWSER_DIR)/bind/style-context.c \
 	$(LIBBROWSER_DIR)/bind/style-sheet.c \
+	$(LIBBROWSER_DIR)/bind/style-trees.c \
 	$(LIBBROWSER_DIR)/bind/cssom.c \
 	$(LIBBROWSER_DIR)/bind/environment.c \
 	$(LIBBROWSER_DIR)/bind/mutation.c \
 	$(LIBBROWSER_DIR)/bind/prelude.c \
 	$(LIBBROWSER_DIR)/bind/port.c \
+	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
 	$(LIBBROWSER_DIR)/bind/style.c \
@@ -218,6 +220,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/shadow.c \
 	$(LIBBROWSER_DIR)/bind/media.c \
 	$(LIBBROWSER_DIR)/bind/object-url.c \
+	$(LIBBROWSER_DIR)/bind/image-bitmap.c \
 	$(LIBBROWSER_DIR)/bind/offscreen.c \
 	$(LIBBROWSER_DIR)/bind/mse.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \
@@ -321,6 +324,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/frames.c \
 	$(LIBBROWSER_DIR)/view/remote.c \
 	$(LIBBROWSER_DIR)/view/ports.c \
+	$(LIBBROWSER_DIR)/view/worker.c \
 	$(LIBBROWSER_DIR)/view/front.c \
 	$(LIBBROWSER_DIR)/view/authenticate.c \
 	$(LIBBROWSER_DIR)/view/clipboard.c \
@@ -417,6 +421,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/layer.c \
 	$(LIBBROWSER_DIR)/paint/texture.c \
 	$(LIBBROWSER_DIR)/paint/canvas-gpu.c \
+	$(LIBBROWSER_DIR)/paint/video-gpu.c \
 	$(LIBBROWSER_DIR)/paint/diagnose.c \
 	$(LIBBROWSER_DIR)/paint/damage.c \
 	$(LIBBROWSER_DIR)/paint/vulkan.c

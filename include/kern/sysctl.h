@@ -114,6 +114,21 @@ void
 kern_gpu_stages_set(
 	kern_gpu_stages_read_t read);
 
+/*
+ * Writes the text of hw.gpu.v3d.pool into text (capacity bytes) and returns
+ * its length without a NUL.
+ */
+typedef size_t (*kern_gpu_pool_read_t)(char *text, size_t capacity);
+
+/*
+ * Installs the function behind hw.gpu.v3d.pool; called once, when the
+ * driver starts its engine, which may be while user space already runs.
+ * The function must depend only on what it publishes itself.
+ */
+void
+kern_gpu_pool_set(
+	kern_gpu_pool_read_t read);
+
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* The sysctl tree's own calls and limit, which only the kernel uses. */
 
@@ -122,6 +137,9 @@ sysctl_init(void);
 
 /* The most bytes of hw.gpu.powervr.stages, its NUL included. */
 #define KERN_GPU_STAGES_MAX	256U
+
+/* The most bytes of hw.gpu.v3d.pool, its NUL included. */
+#define KERN_GPU_POOL_MAX	128U
 
 int
 kern_sysctl(

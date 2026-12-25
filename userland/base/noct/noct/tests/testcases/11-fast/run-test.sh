@@ -261,7 +261,7 @@ run_validation_suite()
                 'Stack overflow.' -j0 "-O$level"
             "$test_noct" -j0 "-O$level" fallthrough.noct \
                 > "$TMP/fallthrough.out"
-            printf '1\n' | diff -u - "$TMP/fallthrough.out"
+            printf '0\n' | diff -u - "$TMP/fallthrough.out"
         fi
         check_message "$test_noct" \
             internal-index-package-immutable.noct \

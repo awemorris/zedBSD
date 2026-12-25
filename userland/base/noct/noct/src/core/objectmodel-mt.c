@@ -233,19 +233,21 @@
  * 
  *       - `newer` is null while the generation is current.
  *       - When the generation is superseded, the writer installs the successor
- *         generation into `newer` with a release store. This write happens
- *         exactly once per generation and only ever transitions
- *         null -> successor.
+ *         generation into `newer` with a release store. A mutator writes
+ *         the field once per generation, and only null -> successor.
+ *       - While all threads are stopped, the GC writes the new address of
+ *         the successor, or the address of a later one, into `newer`.
  *       - A reader resolves the current generation by loading `newer` with
  *         acquire ordering and following it when it is non-null.
  * 
- *     Because `newer` transitions only once, a reader never observes a
- *     partially constructed successor: it sees either null (and reads the
- *     current generation) or a fully published successor. If several
- *     expansions occur within a single safepoint interval, `newer` forms a
- *     short chain that a reader follows to its tail; the chain length is
- *     bounded by the number of expansions between two safepoints and collapses
- *     when GC reclaims the old generations at the safepoint.
+ *     Because a mutator publishes `newer` only once, a reader never observes
+ *     a partially constructed successor: it sees either null (and reads the
+ *     current generation) or a fully published successor. Several expansions
+ *     form a chain that a reader follows to its tail. An old generation in
+ *     the tenure region stays there until the old collection, because the
+ *     young collection does not look for the tenure slots that refer to it.
+ *     Until then, every young collection makes its `newer` refer to the
+ *     newest generation, so its chain has one step after a collection.
  * 
  *   This structural separation guarantees:
  * 
@@ -470,13 +472,14 @@
  *   It integrates seamlessly with a generational young copy GC.
  * 
  *   When a dictionary or array is expanded, its old structural generation is
- *   left completely intact for readers. Because its lifetime is guaranteed
- *   to be bounded by the very next safepoint boundary, the old storage naturally
- *   acts as an ephemeral young object.
+ *   left completely intact for readers. No reader holds it across the next
+ *   safepoint boundary, so the GC may drop it at any collection.
  * 
- *   Once the VM strikes a safepoint to execute a young collection, the
- *   scavenging phase can instantly reclaim the stale generation without any
- *   extra overhead or manual reference counting.
+ *   When the old storage is young, the scavenging phase of the next young
+ *   collection reclaims it without any extra overhead or manual reference
+ *   counting. When it is in the tenure region, the old collection reclaims
+ *   it. Until then the slots of other tenure objects may refer to it, and
+ *   its `newer` link is a reference that the remember set tracks.
  * 
  *   By unifying structural copy-publish with the GC architecture, Noct avoids
  *   the classic memory fragmentation and tracking overhead that plagues
@@ -570,7 +573,7 @@
  *   shared expansions, the runtime preserves a single, unified structural
  *   invariant.
  * 
- *   The old storage lifetime is bounded by the next safepoint. This keeps the
+ *   No reader holds the old storage across the next safepoint. This keeps the
  *   rule identical to shared expansion and avoids a separate reclamation
  *   protocol.
  * 
@@ -1311,13 +1314,15 @@ check_if_nested_gc(
  *
  *  Newer forwarding invariant:
  *
- *   - newer is written exactly once.
+ *   - A mutator writes newer exactly once, from null to the successor.
+ *   - The GC may rewrite newer to a later generation while all threads are
+ *     stopped.
  *   - newer is published with release ordering after the new storage has been
  *     fully initialized.
  *   - Readers follow newer with acquire ordering before starting a read.
  *   - Old storage remains valid until a safepoint boundary.
  *   - GC may reclaim old storage only after no pre-boundary reader can still
- *     hold it.
+ *     hold it. Old storage in the tenure region stays until the old GC.
  */
 
 /* Resolves the latest structural generation of an array. */
@@ -1570,13 +1575,21 @@ retry:
  *     current storage that receives the newer publication.
  */
 
-/* Expands an array by copy-publishing a new structural generation. */
+/*
+ * Expands an array by copy-publishing a new structural generation.
+ *
+ * It does not wait for another thread.  When one is in the way, it succeeds
+ * with is_expanded set to false, and the caller starts over.  A resize also
+ * stores the new capacity as the size.
+ */
 static INLINE bool
 expand_array(
 	struct rt_env *env,
 	struct rt_value *arr_val,
 	struct rt_array *arr,
-	size_t size)
+	size_t size,
+	bool is_resize,
+	bool *is_expanded)
 {
 	struct rt_array *new_arr;
 	struct rt_array *newer;
@@ -1585,6 +1598,7 @@ expand_array(
 	bool locked;
 
 	locked = false;
+	*is_expanded = false;
 
 	/* Promotes foreign thread-local arrays before attempting expansion. */
 	if (!arr->shared && env != arr->creator) {
@@ -1633,6 +1647,10 @@ expand_array(
 		rt_gc_array_write_barrier(env, new_arr, i, &new_arr->table[i]);
 	}
 
+	/* Counts the empty elements, too, before others see the array. */
+	if (is_resize)
+		new_arr->size = size;
+
 	/* Preserves ownership state on the successor generation. */
 	new_arr->shared = arr->shared;
 	new_arr->creator = arr->creator;
@@ -1644,6 +1662,13 @@ expand_array(
 	/* Publishes the new generation via release store on newer. */
 	atomic_store_release_ptr((void **)&arr->newer, new_arr);
 
+	/*
+	 * Records an old generation in tenure, whose link the GC updates.
+	 * There must be no safepoint between the publication and this call,
+	 * or a young collection misses the new generation.
+	 */
+	rt_gc_newer_write_barrier(env, &arr->head);
+
 	/* Releases the old generation lock before the new generation lock. */
 	if (locked) {
 		sub_array_write_unlock(env, arr);
@@ -1651,6 +1676,7 @@ expand_array(
 	}
 
 	/* Succeeded: caller must restart from the newest generation. */
+	*is_expanded = true;
 	return true;
 }
 
@@ -1750,6 +1776,13 @@ expand_dict(
 	atomic_store_release_ptr((void **)&dict->newer, new_dict);
 	dict->native_pointer = NULL;
 	dict->native_finalizer = NULL;
+
+	/*
+	 * Records an old generation in tenure, whose link the GC updates.
+	 * There must be no safepoint between the publication and this call,
+	 * or a young collection misses the new generation.
+	 */
+	rt_gc_newer_write_barrier(env, &dict->head);
 
 	/* Releases the old generation lock before the new generation lock. */
 	if (locked) {
@@ -1868,6 +1901,7 @@ om_write_array(
 	struct rt_array *arr;
 	struct rt_array *newer;
 	size_t new_size;
+	bool is_expanded;
 	bool ok;
 
 retry:
@@ -1880,7 +1914,7 @@ retry:
 		while (index > new_size * 2)
 			new_size *= 2;
 
-		ok = expand_array(env, arr_val, arr, new_size);
+		ok = expand_array(env, arr_val, arr, new_size, false, &is_expanded);
 		if (!ok)
 			return false;
 
@@ -1943,17 +1977,20 @@ om_resize_array(
 	size_t req_size)
 {
 	struct rt_array *arr;
+	bool is_expanded;
 	bool ok;
 
-	/* Resolves the current array generation and copy-publishes the new size. */
-	arr = start_array_read(env, arr_val);
-	ok = expand_array(env, arr_val, arr, req_size);
-	if (!ok)
-		return false;
-
-	/* Updates the logical length on the newly published generation. */
-	arr = follow_array_pointer(env, arr_val);
-	arr->size = req_size;
+	/*
+	 * Copy-publishes a generation of the new size.  Starts over when
+	 * another thread got in the way, because the size of a generation
+	 * must not exceed its capacity.
+	 */
+	do {
+		arr = start_array_read(env, arr_val);
+		ok = expand_array(env, arr_val, arr, req_size, true, &is_expanded);
+		if (!ok)
+			return false;
+	} while (!is_expanded);
 
 	/* Succeeded: the array was resized. */
 	return true;
@@ -1971,6 +2008,7 @@ om_copy_array(
 	struct rt_array *d;
 	struct rt_array *s;
 	size_t size;
+	size_t copy_size;
 	size_t i;
 
 	/* Samples the source capacity. */
@@ -2002,8 +2040,16 @@ retry:
 	if (s->alloc_size != size)
 		goto retry;
 
-	/* Copies the source elements. */
-	for (i = 0; i < size; i++) {
+	/*
+	 * Copies the elements in use.  The size is read once, because another
+	 * thread may append to a shared source meanwhile.  It is also limited
+	 * to the capacity of the copy, so that no size can overrun it.
+	 */
+	copy_size = s->size;
+	if (copy_size > size)
+		copy_size = size;
+
+	for (i = 0; i < copy_size; i++) {
 		d->table[i] = s->table[i];
 		d->size++;
 		rt_gc_array_write_barrier(env, d, i, &d->table[i]);
@@ -2886,6 +2932,67 @@ retry:
 
 	/* Succeeded: the merged dictionary is stored in dst. */
 	return true;
+}
+
+/*
+ * ===========================================================================
+ *  Identity
+ * ===========================================================================
+ */
+
+/*
+ * Checks whether two values of a reference type refer to the same object.
+ *
+ * An array or dictionary that has grown is a chain of generations, and two
+ * references to it may hold the addresses of different ones.  A chain never
+ * branches, so both refer to the same object exactly when the newest
+ * generation of one is reached from the other.
+ *
+ * The two newest generations are not compared, because another thread may
+ * expand the object between the two walks.  The walk from b still passes the
+ * generation that was the newest one of a.  There must be no safepoint in
+ * between, or a collection moves the generations.
+ *
+ * This needs b not to refer to a generation newer than the end of the first
+ * walk.  It holds because a slot gets the address of a newer generation only
+ * from the GC, while all threads are stopped.
+ */
+bool
+om_is_same_object(
+	struct rt_env *env,
+	struct rt_value *a,
+	struct rt_value *b)
+{
+	struct rt_array *arr_end;
+	struct rt_array *arr;
+	struct rt_dict *dict_end;
+	struct rt_dict *dict;
+
+	/* Compares the types first, and then the addresses themselves. */
+	if (a->type != b->type)
+		return false;
+	if (a->val.obj == b->val.obj)
+		return true;
+
+	/* Looks for the newest generation of a container in the other chain. */
+	if (a->type == NOCT_VALUE_ARRAY) {
+		arr_end = follow_array_pointer(env, a);
+		arr = atomic_load_acquire_ptr((void **)&b->val.arr);
+		while (arr != NULL && arr != arr_end)
+			arr = atomic_load_acquire_ptr((void **)&arr->newer);
+
+		return arr != NULL;
+	} else if (a->type == NOCT_VALUE_DICT) {
+		dict_end = follow_dict_pointer(env, a);
+		dict = atomic_load_acquire_ptr((void **)&b->val.dict);
+		while (dict != NULL && dict != dict_end)
+			dict = atomic_load_acquire_ptr((void **)&dict->newer);
+
+		return dict != NULL;
+	}
+
+	/* Reports that other objects have a single address. */
+	return false;
 }
 
 /*

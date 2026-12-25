@@ -43,6 +43,15 @@ struct atfork_handler {
 	void (*child)(void);
 };
 
+/*
+ * The source of the tickets of the private conditions, one for the whole
+ * process.  The number is alone on its cache line, as every signal of a
+ * private condition takes from it.
+ */
+struct cond_tickets {
+	_Alignas(64) volatile uint32_t last;
+};
+
 struct pthread_tcb {
 	pthread_t tid;
 	void *stack;
@@ -68,8 +77,14 @@ struct pthread_tcb {
 	 * block from being freed meanwhile.
 	 */
 	char name[THREAD_NAME_MAX];
+	/*
+	 * Who frees the thread: its joiner, or the reaper once detached is set.
+	 * Only the call that sets detached queues the thread, and from then on the
+	 * block is the reaper's.  The thread itself sets ended as the last thing
+	 * it does here, and the reaper takes only threads that have.
+	 */
 	unsigned detached;
-	unsigned detached_queued;
+	unsigned ended;
 	unsigned owns_stack;
 	struct pthread_tcb *next;
 	struct pthread_tcb *detached_next;
@@ -104,6 +119,13 @@ static volatile uint32_t threads_created;
 static volatile uint32_t cancel_requested;
 static void (*key_destructor[KEY_MAX])(void *);
 
+/*
+ * The last ticket handed to a private condition of the process.  It only
+ * advances, by atomic increments, from the start of the process to its end; a
+ * child of fork goes on from its parent's number.
+ */
+static struct cond_tickets cond_tickets;
+
 static volatile uint32_t key_lock;
 static volatile uint32_t registry_lock;
 static volatile uint32_t heap_lock;
@@ -111,7 +133,6 @@ static volatile uint32_t environment_lock;
 static volatile uint32_t detached_lock;
 static volatile uint32_t detached_generation;
 static struct pthread_tcb *detached_head;
-static struct pthread_tcb *detached_tail;
 static pthread_t detached_reaper_tid;
 static unsigned detached_reaper_started;
 static volatile uint32_t atfork_lock;
@@ -131,6 +152,7 @@ static volatile uint32_t system_lock;
 void (*__libc_system_fork_child)(void);
 
 extern void __stdio_fork_child(void) __attribute__((weak));
+extern volatile uint32_t __libc_program_threads __attribute__((visibility("hidden")));
 
 #if defined(KERN_DYNAMIC_LIBC)
 #define RTLD_CALL(name) (__rtld_exports.name)
@@ -153,9 +175,10 @@ static void usync_wake_word(volatile uint32_t *a, unsigned n);
 static void usync_wake_word_flags(volatile uint32_t *address, unsigned count, int pshared);
 static struct pthread_tcb *self_tcb(void);
 static void ensure_main(void);
-static void registry_add(struct pthread_tcb *tcb);
+static void registry_add_locked(struct pthread_tcb *tcb);
 static void run_destructors(struct pthread_tcb *tcb);
 void __pthread_run_thread_objects(void);
+static int leave_program(void);
 static void detached_enqueue(struct pthread_tcb *tcb);
 static struct pthread_tcb *registry_find(pthread_t tid);
 static struct pthread_tcb *registry_remove(pthread_t tid);
@@ -164,8 +187,18 @@ static int ensure_detached_reaper(void);
 static int usync_wait_word_absolute(volatile uint32_t *address, uint32_t value, const struct timespec *absolute, int pshared, int cancelable, clockid_t clock);
 static int cond_wait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *absolute, clockid_t clock);
 static int mutex_is_robust(const pthread_mutex_t *m);
+static uint32_t cond_ticket(void);
 
-/* The top bit of a condition's sequence: a thread may be waiting on it. */
+/*
+ * The top bit of a condition's sequence: a thread may be waiting on it.
+ *
+ * While the mark is clear nobody waits.  While it is set, the low 31 bits
+ * change at every signal.  A private condition holds a ticket there, new among
+ * all the conditions of the process, so that a waiter which remembers one
+ * cannot match the next condition at the same address.  A shared condition
+ * counts signals and broadcasts instead: a ticket of one process could match
+ * one of another.
+ */
 #define COND_WAITERS 0x80000000U
 
 /*
@@ -181,11 +214,24 @@ static void lock_spin(volatile uint32_t *word);
 
 /* The top bit of a read-write lock's sequence: a thread may be waiting. */
 #define RWLOCK_WAITERS 0x80000000U
+
+/*
+ * The parts of a barrier's pshared word: the attribute it was made with, the
+ * mark of a destroy that waits, and above them the number of threads inside
+ * pthread_barrier_wait, one BARRIER_INSIDE for each.  A destroy returns only
+ * once that number is zero, so the memory is alive for as long as a thread
+ * counts itself inside.
+ */
+#define BARRIER_SHARED 1U
+#define BARRIER_DESTROYING 2U
+#define BARRIER_INSIDE 4U
+
 static int cancel_pending(void);
 static void rwlock_guard_lock(pthread_rwlock_t *lock);
 static void rwlock_guard_unlock(pthread_rwlock_t *lock);
-static void barrier_guard_lock(pthread_barrier_t *barrier);
-static void barrier_guard_unlock(pthread_barrier_t *barrier);
+static void barrier_guard_lock(pthread_barrier_t *barrier, int pshared);
+static void barrier_guard_unlock(pthread_barrier_t *barrier, int pshared);
+static void barrier_leave(pthread_barrier_t *barrier, int pshared);
 static int c11_result(int error);
 static void *detached_reaper(void *argument);
 static void thread_trampoline(void);
@@ -564,12 +610,22 @@ pthread_create(
 	size_t guard = attributes != NULL ? attributes->guardsize : 4096U;
 	size_t mapping_size;
 	int owns_stack;
+	int detached;
 	int error;
 
 	/* Handles the result availability. */
 	if (result == NULL || start == NULL || size < PTHREAD_STACK_MIN)
 		return EINVAL;
 	ensure_main();
+
+	/* A detached thread needs the reaper, without which it is not created. */
+	detached = 0;
+	if (attributes != NULL && attributes->detachstate == PTHREAD_CREATE_DETACHED) {
+		detached = 1;
+		error = ensure_detached_reaper();
+		if (error != 0)
+			return error;
+	}
 
 	/* Handles the attributes availability. */
 	if (attributes != NULL && attributes->stackset) {
@@ -624,6 +680,7 @@ pthread_create(
 	if (attributes != NULL)
 		tcb->schedparam = attributes->schedparam;
 	tcb->owns_stack = (unsigned)owns_stack;
+	tcb->detached = (unsigned)detached;
 	tcb->start = start;
 	tcb->argument = argument;
 
@@ -667,20 +724,36 @@ pthread_create(
 
 	/* From here on the calling thread is no longer the only one. */
 	__atomic_store_n(&threads_created, 1U, __ATOMIC_SEQ_CST);
+	(void)__atomic_add_fetch(&__libc_program_threads, 1U, __ATOMIC_ACQ_REL);
 
-	/* Starts the trampoline with its architecture's ordinary function-entry stack. */
+	/*
+	 * Starts the trampoline with its architecture's ordinary function-entry
+	 * stack.  The lock keeps the thread, which may run at once, and everyone
+	 * it tells its number from looking for it before it is registered.  A
+	 * joinable thread may be detached and freed as soon as the lock is given
+	 * back.
+	 */
+	word_lock(&registry_lock);
+
 	error =
 	    (int)call(KERN_SYS_thread_create, (uintptr_t)thread_trampoline,
 		      initial_stack, 0,
 		      (uintptr_t)tcb->runtime_tcb, 0, (uintptr_t)&tcb->tid);
+	if (error < 0) {
+		error = errno;
+	} else {
+		registry_add_locked(tcb);
+		*result = tcb->tid;
+	}
+
+	word_unlock(&registry_lock);
 
 	/*
 	 * Undoes the creation the kernel refused.  A kernel out of memory
 	 * for the thread is the lack of resources that pthread_create()
 	 * reports as EAGAIN.
 	 */
-	if (error < 0) {
-		error = errno;
+	if (error != 0) {
 		if (error == ENOMEM)
 			error = EAGAIN;
 		RTLD_CALL(thread_free)(tcb->runtime_tcb);
@@ -689,21 +762,16 @@ pthread_create(
 		/* Handles the owns stack condition. */
 		if (owns_stack)
 			(void)munmap(stack, mapping_size);
+		if (leave_program())
+			exit(0);
 
 		/* Returns the computed result. */
 		return error;
 	}
-	registry_add(tcb);
-	*result = tcb->tid;
-	/* Handles the attributes availability. */
-	if (attributes != NULL &&
-	    attributes->detachstate == PTHREAD_CREATE_DETACHED) {
-		error = pthread_detach(tcb->tid);
 
-		/* Handles an operation failure. */
-		if (error != 0)
-			return error;
-	}
+	/* A thread created detached is the creator's until it is queued here. */
+	if (detached)
+		detached_enqueue(tcb);
 
 	/* Reports successful completion. */
 	return 0;
@@ -718,6 +786,8 @@ pthread_exit(
 {
 	struct __pthread_cleanup *cleanup;
 	struct pthread_tcb *tcb;
+	sigset_t blocked;
+	sigset_t saved;
 
 	/* Continue while the operation condition remains true. */
 	tcb = self_tcb();
@@ -728,18 +798,72 @@ pthread_exit(
 	}
 	run_destructors(tcb);
 
+	/*
+	 * Blocks every signal until the thread is gone.  A handler that called
+	 * pthread_exit() after the thread has left the count would leave it again
+	 * in the place of a thread that still runs.
+	 */
+	blocked = ~(sigset_t)0;
+	(void)__syscall6(KERN_SYS_sigprocmask, SIG_BLOCK, (uintptr_t)&blocked, (uintptr_t)&saved, 0, 0, 0);
+
+	/* The program's last thread ends the process instead, with its own signals again. */
+	if (leave_program()) {
+		(void)__syscall6(KERN_SYS_sigprocmask, SIG_SETMASK, (uintptr_t)&saved, 0, 0, 0, 0);
+		exit(0);
+	}
+
 	/* Gives the thread's cached small heap blocks back before it goes. */
 	__libc_heap_thread_exit();
 
-	/* Handles the tcb availability. */
-	if (tcb != NULL && tcb->detached)
-		detached_enqueue(tcb);
+	/*
+	 * Tells the reaper that a detached thread is about to end.  A detach that
+	 * is not seen here queues the thread after ended is set, and wakes the
+	 * reaper itself.  The block stays until the kernel has ended the thread.
+	 */
+	if (tcb != NULL) {
+		__atomic_store_n(&tcb->ended, 1U, __ATOMIC_SEQ_CST);
+		if (__atomic_load_n(&tcb->detached, __ATOMIC_SEQ_CST) != 0U) {
+			__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
+			usync_wake_word(&detached_generation, 1);
+		}
+	}
+
+	/* Ends the thread. */
 	(void)__syscall6(KERN_SYS_thread_exit, (uintptr_t)value, 0, 0, 0, 0,
 			 0);
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;)
 		;
+}
+
+/*
+ * Takes a thread out of the program's threads: the calling one as it ends or
+ * begins to serve the library, or one that could not be created.
+ *
+ * Reports 0 while the program has another thread.  Reports 1 for the last one,
+ * whose caller ends the process with exit(0).  That one stays counted: a thread
+ * that an atexit() function starts is then not the last, and an atexit()
+ * function that calls pthread_exit() goes on with what exit() has left.
+ */
+static int
+leave_program(
+	void)
+{
+	uint32_t count;
+	int taken;
+
+	/* Tries again when another thread has changed the count meanwhile. */
+	count = __atomic_load_n(&__libc_program_threads, __ATOMIC_ACQUIRE);
+	do {
+		if (count == 1U)
+			return 1;
+		taken = __atomic_compare_exchange_n(&__libc_program_threads, &count, count - 1U, 0,
+						    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	} while (!taken);
+
+	/* Another thread of the program is left. */
+	return 0;
 }
 
 /*
@@ -833,12 +957,13 @@ pthread_detach(
 		/* Returns the computed result. */
 		return EINVAL;
 	}
-	tcb->detached = 1;
+	__atomic_store_n(&tcb->detached, 1U, __ATOMIC_SEQ_CST);
 	word_unlock(&registry_lock);
 
 	/*
- * The reaper may wait before the target reaches thread_exit().  Queuing
-	 * here also covers the race where the target is already a zombie. */
+	 * Queues the thread, whether it still runs or has ended: the reaper frees
+	 * the control block after its end, and nothing may touch it from here on.
+	 */
 	detached_enqueue(tcb);
 
 	/* Reports successful completion. */
@@ -955,7 +1080,7 @@ __pthread_fork_child(
 	key_lock = 0;
 	detached_lock = 0;
 	detached_generation = 0;
-	detached_head = detached_tail = NULL;
+	detached_head = NULL;
 	detached_reaper_started = 0;
 	detached_reaper_tid = 0;
 
@@ -965,7 +1090,6 @@ __pthread_fork_child(
 		self->tid = (pthread_t)call(KERN_SYS_thread_self, 0, 0, 0, 0, 0, 0);
 		self->next = NULL;
 		self->detached_next = NULL;
-		self->detached_queued = 0;
 		self->detached = 0;
 		tcb_list = self;
 	} else {
@@ -1925,6 +2049,7 @@ int
 pthread_mutex_unlock(
 	pthread_mutex_t *m)
 {
+	int pshared;
 	int robust;
 
 	/* Unlocks a robust mutex apart from the other types. */
@@ -1942,9 +2067,13 @@ pthread_mutex_unlock(
 	m->owner = 0;
 	m->count = 0;
 
-	/* Frees the mutex, waking one sleeper only when one may wait. */
+	/*
+	 * Frees the mutex, waking one sleeper only when one may wait.  Another
+	 * thread may destroy it at once, so only its address is used after that.
+	 */
+	pshared = (int)m->pshared;
 	if (__atomic_exchange_n(&m->locked, 0, __ATOMIC_RELEASE) == 2)
-		usync_wake_word_flags(&m->locked, 1, m->pshared);
+		usync_wake_word_flags(&m->locked, 1, pshared);
 
 	/* Reports successful completion. */
 	return 0;
@@ -2131,23 +2260,40 @@ pthread_cond_signal(
 	pthread_cond_t *c)
 {
 	uint32_t old;
+	uint32_t advanced;
+	int exchanged;
+	int pshared;
 
 	/* Handles the c availability. */
 	if (c == NULL)
 		return EINVAL;
 
-	/* Advances the count, keeping the waiters mark for the rest. */
+	/* Reads what the wake needs before the store that lets a waiter go. */
+	pshared = (int)c->pshared;
+
+	/* Moves the sequence, keeping the waiters mark for the other sleepers. */
 	old = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
-	while (!__atomic_compare_exchange_n(&c->sequence, &old,
-	    (old & COND_WAITERS) | ((old + 1U) & ~COND_WAITERS), 0,
-	    __ATOMIC_RELEASE, __ATOMIC_RELAXED))
-		;
+	for (;;) {
+		/* Succeeded: without the mark nobody waits, and nothing is woken. */
+		if ((old & COND_WAITERS) == 0)
+			return 0;
 
-	/* Wakes one sleeper only when one may wait. */
-	if ((old & COND_WAITERS) != 0)
-		usync_wake_word_flags(&c->sequence, 1, c->pshared);
+		/* A shared condition counts on; a private one takes a ticket. */
+		if (pshared != 0)
+			advanced = COND_WAITERS | ((old + 1U) & ~COND_WAITERS);
+		else
+			advanced = cond_ticket();
 
-	/* Reports successful completion. */
+		/* Publishes the new value, or reads the word again after another change. */
+		exchanged = __atomic_compare_exchange_n(&c->sequence, &old, advanced, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+		if (exchanged)
+			break;
+	}
+
+	/* Wakes one sleeper. */
+	usync_wake_word_flags(&c->sequence, 1, pshared);
+
+	/* Succeeded: a waiter was let go. */
 	return 0;
 }
 
@@ -2159,22 +2305,40 @@ pthread_cond_broadcast(
 	pthread_cond_t *c)
 {
 	uint32_t old;
+	uint32_t advanced;
+	int exchanged;
+	int pshared;
 
 	/* Handles the c availability. */
 	if (c == NULL)
 		return EINVAL;
 
-	/* Advances the count and clears the waiters mark: all will wake. */
+	/* Reads what the wake needs before the store that lets a waiter go. */
+	pshared = (int)c->pshared;
+
+	/* Clears the waiters mark and moves the sequence: all will wake. */
 	old = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
-	while (!__atomic_compare_exchange_n(&c->sequence, &old,
-	    (old + 1U) & ~COND_WAITERS, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
-		;
+	for (;;) {
+		/* Succeeded: without the mark nobody waits, and nothing is woken. */
+		if ((old & COND_WAITERS) == 0)
+			return 0;
 
-	/* Wakes every sleeper only when one may wait. */
-	if ((old & COND_WAITERS) != 0)
-		usync_wake_word_flags(&c->sequence, UINT32_MAX, c->pshared);
+		/* A shared condition counts on; a private one's next waiter takes a ticket. */
+		if (pshared != 0)
+			advanced = (old + 1U) & ~COND_WAITERS;
+		else
+			advanced = 0U;
 
-	/* Reports successful completion. */
+		/* Publishes the new value, or reads the word again after another change. */
+		exchanged = __atomic_compare_exchange_n(&c->sequence, &old, advanced, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+		if (exchanged)
+			break;
+	}
+
+	/* Wakes every sleeper. */
+	usync_wake_word_flags(&c->sequence, UINT32_MAX, pshared);
+
+	/* Succeeded: every waiter was let go. */
 	return 0;
 }
 
@@ -2477,6 +2641,7 @@ pthread_rwlock_unlock(
 	pthread_rwlock_t *lock)
 {
 	uint32_t old;
+	int pshared;
 	int error;
 
 	error = 0;
@@ -2485,6 +2650,7 @@ pthread_rwlock_unlock(
 	if (lock == NULL)
 		return EINVAL;
 	rwlock_guard_lock(lock);
+	pshared = (int)lock->pshared;
 
 	/* Handles the lock condition. */
 	if (lock->writer != 0)
@@ -2505,11 +2671,9 @@ pthread_rwlock_unlock(
 	}
 	rwlock_guard_unlock(lock);
 
-	/* Wakes the sleepers only when one may wait. */
-	if (error == 0 && (old & RWLOCK_WAITERS) != 0) {
-		usync_wake_word_flags(&lock->sequence, UINT32_MAX,
-				      lock->pshared);
-	}
+	/* Wakes the sleepers when one may wait; the lock itself may be gone. */
+	if (error == 0 && (old & RWLOCK_WAITERS) != 0)
+		usync_wake_word_flags(&lock->sequence, UINT32_MAX, pshared);
 
 	/* Returns the computed result. */
 	return error;
@@ -2579,23 +2743,56 @@ pthread_barrier_init(
 	barrier->pshared =
 	    attr != NULL ? attr->pshared : PTHREAD_PROCESS_PRIVATE;
 
+	/* Only the sharing flag is kept: the bits above count the threads inside. */
+	barrier->pshared &= BARRIER_SHARED;
+
 	/* Reports successful completion. */
 	return 0;
 }
 
 /*
  * Implements the pthread barrier destroy operation.
+ *
+ * A barrier with a trip under way is busy.  Otherwise the threads of the last
+ * trip may still be on their way out, so this call waits until the last of
+ * them has left the memory.  It is not a cancellation point.
  */
 int
 pthread_barrier_destroy(
 	pthread_barrier_t *barrier)
 {
+	uint32_t word;
+	unsigned count;
+	int error;
+
 	/* Handles the barrier availability. */
 	if (barrier == NULL)
 		return EINVAL;
 
-	/* Returns the computed result. */
-	return barrier->guard != 0 || barrier->count != 0 ? EBUSY : 0;
+	/* Refuses a barrier that threads wait in, before it is marked. */
+	count = __atomic_load_n(&barrier->count, __ATOMIC_ACQUIRE);
+	if (count != 0)
+		return EBUSY;
+
+	/* Asks the last thread out to wake this one. */
+	(void)__atomic_fetch_or(&barrier->pshared, BARRIER_DESTROYING, __ATOMIC_ACQ_REL);
+
+	/* Waits until no thread counts itself inside. */
+	for (;;) {
+		word = __atomic_load_n(&barrier->pshared, __ATOMIC_ACQUIRE);
+		if (word < BARRIER_INSIDE)
+			break;
+
+		/* Sleeps until the word changes; a failed sleep only gives up the processor. */
+		error = usync_wait_word_flags(&barrier->pshared, word, NULL, (int)(word & BARRIER_SHARED));
+		if (error != 0 &&
+		    error != EAGAIN &&
+		    error != EINTR)
+			(void)sched_yield();
+	}
+
+	/* Succeeded: the memory may be released or used again. */
+	return 0;
 }
 
 /*
@@ -2606,54 +2803,83 @@ pthread_barrier_wait(
 	pthread_barrier_t *barrier)
 {
 	uint32_t generation;
+	unsigned entered;
+	int pshared;
 	int error;
 
 	/* Handles the barrier availability. */
 	if (barrier == NULL || barrier->trip == 0)
 		return EINVAL;
-	barrier_guard_lock(barrier);
+
+	/*
+	 * Counts this thread in, which a destroy waits for.  The sharing flag does
+	 * not change while a thread is inside, so it is taken from the same look.
+	 */
+	entered = __atomic_fetch_add(&barrier->pshared, BARRIER_INSIDE, __ATOMIC_ACQUIRE);
+	pshared = (int)(entered & BARRIER_SHARED);
+
+	/* Takes a place in the current trip. */
+	barrier_guard_lock(barrier, pshared);
+
 	generation = barrier->sequence;
 	barrier->count++;
 
-	/* Handles the barrier condition. */
+	/* The last thread completes the trip and wakes the others. */
 	if (barrier->count == barrier->trip) {
 		barrier->count = 0;
 		(void)__atomic_add_fetch(&barrier->sequence, 1,
 					 __ATOMIC_RELEASE);
-		barrier_guard_unlock(barrier);
+		barrier_guard_unlock(barrier, pshared);
 		usync_wake_word_flags(&barrier->sequence, UINT32_MAX,
-				      barrier->pshared);
+				      pshared);
+		barrier_leave(barrier, pshared);
 
-		/* Returns the computed result. */
+		/* Succeeded: this thread is the one told apart from the others. */
 		return PTHREAD_BARRIER_SERIAL_THREAD;
 	}
-	barrier_guard_unlock(barrier);
 
-	/* Continue until the operation reaches a terminal state. */
+	barrier_guard_unlock(barrier, pshared);
+
+	/* Sleeps until the trip this thread joined completes. */
 	for (;;) {
-		/* Handles a failed atomic load n operation. */
+		/* A moved sequence is a completed trip. */
 		if (__atomic_load_n(&barrier->sequence, __ATOMIC_ACQUIRE) !=
-		    generation)
+		    generation) {
+			barrier_leave(barrier, pshared);
 
-			/* Reports successful completion. */
+			/* Succeeded: the trip is complete. */
 			return 0;
+		}
+
 		error = usync_wait_word_flags(&barrier->sequence, generation,
-					      NULL, barrier->pshared);
+					      NULL, pshared);
 
 		/*
- * usync buckets deliberately wake colliding addresses.  A zero
+		 * usync buckets deliberately wake colliding addresses.  A zero
 		 * return is therefore only a hint; the generation is the
-		 * barrier predicate. */
+		 * barrier predicate.
+		 */
 		if (error == 0 || error == EAGAIN || error == EINTR)
 			continue;
-		barrier_guard_lock(barrier);
 
-		/* Handles the barrier condition. */
-		if (barrier->sequence == generation && barrier->count != 0)
-			barrier->count--;
-		barrier_guard_unlock(barrier);
+		/* Takes the place back, unless the trip has completed meanwhile. */
+		barrier_guard_lock(barrier, pshared);
 
-		/* Returns the computed result. */
+		/* A completed trip has given the others their results: report it too. */
+		if (barrier->sequence != generation) {
+			barrier_guard_unlock(barrier, pshared);
+			barrier_leave(barrier, pshared);
+
+			/* Succeeded: the trip is complete. */
+			return 0;
+		}
+
+		barrier->count--;
+
+		barrier_guard_unlock(barrier, pshared);
+		barrier_leave(barrier, pshared);
+
+		/* Reports why the thread could not wait. */
 		return error;
 	}
 }
@@ -3688,8 +3914,9 @@ usync_wake_word_flags(
 	unsigned count,
 	int pshared)
 {
-	(void)call(KERN_SYS_usync, (uintptr_t)address, KERN_USYNC_WAKE, 0,
-		   0, count, pshared ? 0 : KERN_USYNC_PRIVATE);
+	/* The word may be gone by now: that is no error, and errno stays. */
+	(void)__syscall6(KERN_SYS_usync, (uintptr_t)address, KERN_USYNC_WAKE, 0,
+			 0, count, pshared ? 0 : KERN_USYNC_PRIVATE);
 }
 
 /* Supports the self tcb operation. */
@@ -3734,15 +3961,13 @@ ensure_main(
 	__atomic_store_n(&main_attached, 1U, __ATOMIC_RELEASE);
 }
 
-/* Supports the registry add operation. */
+/* Adds a thread to the registry, whose lock the caller holds. */
 static void
-registry_add(
+registry_add_locked(
 	struct pthread_tcb *tcb)
 {
-	word_lock(&registry_lock);
 	tcb->next = tcb_list;
 	tcb_list = tcb;
-	word_unlock(&registry_lock);
 }
 
 /* Supports the run destructors operation. */
@@ -3794,20 +4019,9 @@ detached_enqueue(
 	struct pthread_tcb *tcb)
 {
 	word_lock(&detached_lock);
-
-	/* Handles the tcb condition. */
-	if (!tcb->detached_queued) {
-		tcb->detached_queued = 1;
-		tcb->detached_next = NULL;
-
-		/* Handles the detached tail availability. */
-		if (detached_tail != NULL)
-			detached_tail->detached_next = tcb;
-		else
-			detached_head = tcb;
-		detached_tail = tcb;
-		__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
-	}
+	tcb->detached_next = detached_head;
+	detached_head = tcb;
+	__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
 	word_unlock(&detached_lock);
 	usync_wake_word(&detached_generation, 1);
 }
@@ -3957,6 +4171,20 @@ usync_wait_word_absolute(
 	return function_result;
 }
 
+/* Takes the next ticket for the sequence of a private condition, with the waiters mark. */
+static uint32_t
+cond_ticket(
+	void)
+{
+	uint32_t last;
+
+	/* Advances the counter; only the number matters, so no order is asked. */
+	last = __atomic_add_fetch(&cond_tickets.last, 1U, __ATOMIC_RELAXED);
+
+	/* The low bits name this ticket; the top bit is the waiters mark. */
+	return COND_WAITERS | (last & ~COND_WAITERS);
+}
+
 /* Supports the cond wait operation. */
 static int
 cond_wait(
@@ -3967,6 +4195,10 @@ cond_wait(
 {
 	int lock_error;
 	uint32_t sequence;
+	uint32_t marked;
+	int exchanged;
+	int pshared;
+	int pending;
 	int error;
 
 	/* Handles the c availability. */
@@ -3974,9 +4206,29 @@ cond_wait(
 		return EINVAL;
 	pthread_testcancel();
 
-	/* Marks the condition as waited on, so that a signal wakes the kernel. */
-	sequence = __atomic_or_fetch(&c->sequence, COND_WAITERS,
-				     __ATOMIC_ACQ_REL);
+	/*
+	 * Marks the condition as waited on, so that a signal wakes the kernel,
+	 * and remembers the marked value.  A mark that is there stays: this
+	 * waiter writes nothing.  Once the mutex is free, a broadcast may wake
+	 * this thread and the condition be destroyed, so only its address is
+	 * used after that.
+	 */
+	pshared = (int)c->pshared;
+	sequence = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
+	while ((sequence & COND_WAITERS) == 0) {
+		/* A shared condition keeps its count; a private one takes a ticket. */
+		if (pshared != 0)
+			marked = sequence | COND_WAITERS;
+		else
+			marked = cond_ticket();
+
+		/* Publishes the mark, or reads the word again after another change. */
+		exchanged = __atomic_compare_exchange_n(&c->sequence, &sequence, marked, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+		if (exchanged)
+			sequence = marked;
+	}
+
+	/* Frees the mutex; a signal from now on finds the mark. */
 	error = pthread_mutex_unlock(m);
 
 	/* Handles an operation failure. */
@@ -3985,26 +4237,19 @@ cond_wait(
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
-		/* Handles a failed atomic load n operation. */
-		if (__atomic_load_n(&c->sequence, __ATOMIC_ACQUIRE) !=
-		    sequence) {
-			error = 0;
-			break;
-		}
-
 		/* Handles the absolute availability. */
 		if (absolute != NULL) {
 			error = usync_wait_word_absolute(
-			    &c->sequence, sequence, absolute, c->pshared,
+			    &c->sequence, sequence, absolute, pshared,
 			    __pthread_cancel_enabled(), clock);
 		} else {
 			error = usync_wait_word_flags_cancelable(
-			    &c->sequence, sequence, NULL, c->pshared,
+			    &c->sequence, sequence, NULL, pshared,
 			    __pthread_cancel_enabled(), 0);
 		}
 
-		/* Handles an operation failure. */
-		if (error == 0 || error == EAGAIN) {
+		/* A sequence that has moved, or whose memory is gone, is a wake. */
+		if (error == 0 || error == EAGAIN || error == EFAULT) {
 			error = 0;
 			break;
 		}
@@ -4031,9 +4276,23 @@ cond_wait(
 
 	lock_error = pthread_mutex_lock(m);
 
-	/* Handles an operation failure. */
+	/* Looks for a cancel request once the mutex is held. */
+	pending = 0;
 	if (lock_error == 0)
+		pending = cancel_pending();
+
+	/*
+	 * A cancelled waiter hands the wake on before it ends: POSIX forbids it
+	 * to consume a signal while others wait on the condition, and whether a
+	 * signal woke this thread cannot be told.  Only the address is used, and
+	 * a wake too many only makes a waiter look at its predicate again.  A
+	 * request that comes after the look is acted on at the next cancellation
+	 * point.
+	 */
+	if (pending) {
+		usync_wake_word_flags(&c->sequence, 1, pshared);
 		pthread_testcancel();
+	}
 
 	/* Returns the computed result. */
 	return error != 0 ? error : lock_error;
@@ -4068,9 +4327,15 @@ cancel_pending(
 	void)
 {
 	intptr_t pending;
+	int enabled;
 
-	/* Handles a failed pthread cancel enabled operation. */
-	if (!__pthread_cancel_enabled())
+	/* Handles a process in which nothing was ever cancelled. */
+	if (__atomic_load_n(&cancel_requested, __ATOMIC_ACQUIRE) == 0)
+		return 0;
+
+	/* A thread that has disabled cancellation acts on no request. */
+	enabled = __pthread_cancel_enabled();
+	if (!enabled)
 		return 0;
 	pending = call(KERN_SYS_thread_cancel, 0, KERN_THREAD_CANCEL_TEST,
 		       0, 0, 0, 0);
@@ -4112,15 +4377,19 @@ static void
 rwlock_guard_unlock(
 	pthread_rwlock_t *lock)
 {
+	int pshared;
+
 	/* Frees the guard, waking one sleeper only when one may wait. */
+	pshared = (int)lock->pshared;
 	if (__atomic_exchange_n(&lock->guard, 0, __ATOMIC_RELEASE) == 2)
-		usync_wake_word_flags(&lock->guard, 1, lock->pshared);
+		usync_wake_word_flags(&lock->guard, 1, pshared);
 }
 
 /* Supports the barrier guard lock operation. */
 static void
 barrier_guard_lock(
-	pthread_barrier_t *barrier)
+	pthread_barrier_t *barrier,
+	int pshared)
 {
 	uint32_t expected;
 
@@ -4141,18 +4410,35 @@ barrier_guard_lock(
 		return;
 	while (__atomic_exchange_n(&barrier->guard, 2, __ATOMIC_ACQUIRE) != 0) {
 		(void)usync_wait_word_flags(&barrier->guard, 2, NULL,
-					    barrier->pshared);
+					    pshared);
 	}
 }
 
 /* Supports the barrier guard unlock operation. */
 static void
 barrier_guard_unlock(
-	pthread_barrier_t *barrier)
+	pthread_barrier_t *barrier,
+	int pshared)
 {
 	/* Frees the guard, waking one sleeper only when one may wait. */
 	if (__atomic_exchange_n(&barrier->guard, 0, __ATOMIC_RELEASE) == 2)
-		usync_wake_word_flags(&barrier->guard, 1, barrier->pshared);
+		usync_wake_word_flags(&barrier->guard, 1, pshared);
+}
+
+/* Counts the calling thread out of a barrier: its last access of the memory. */
+static void
+barrier_leave(
+	pthread_barrier_t *barrier,
+	int pshared)
+{
+	unsigned old;
+
+	/* Counts this thread out.  From here on only the address is used. */
+	old = __atomic_fetch_sub(&barrier->pshared, BARRIER_INSIDE, __ATOMIC_RELEASE);
+
+	/* Wakes a destroy that waits, when this was the last thread inside. */
+	if (old / BARRIER_INSIDE == 1U && (old & BARRIER_DESTROYING) != 0U)
+		usync_wake_word_flags(&barrier->pshared, UINT32_MAX, pshared);
 }
 
 /* Supports the c11 result operation. */
@@ -4185,27 +4471,34 @@ static void *
 detached_reaper(
 	void *argument)
 {
+	struct pthread_tcb **link;
 	struct pthread_tcb *tcb;
 	uint32_t generation;
 
 	(void)argument;
 
+	/* The reaper does not keep a process alive whose program has ended. */
+	if (leave_program())
+		exit(0);
+
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
+		/*
+		 * Takes a thread that has ended, past those that still run.  The
+		 * generation is read first: a thread that ends after it was looked
+		 * at changes it, and the wait below returns at once.
+		 */
 		word_lock(&detached_lock);
-		tcb = detached_head;
 
-		/* Handles the tcb availability. */
-		if (tcb != NULL) {
-			detached_head = tcb->detached_next;
-
-			/* Handles the detached head availability. */
-			if (detached_head == NULL)
-				detached_tail = NULL;
-			tcb->detached_next = NULL;
-		}
 		generation =
 		    __atomic_load_n(&detached_generation, __ATOMIC_ACQUIRE);
+		link = &detached_head;
+		while (*link != NULL && __atomic_load_n(&(*link)->ended, __ATOMIC_SEQ_CST) == 0U)
+			link = &(*link)->detached_next;
+		tcb = *link;
+		if (tcb != NULL)
+			*link = tcb->detached_next;
+
 		word_unlock(&detached_lock);
 
 		/* Handles the tcb availability. */

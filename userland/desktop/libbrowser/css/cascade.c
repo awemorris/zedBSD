@@ -200,16 +200,11 @@ struct cascade_name_walk {
 #define RANK_USER_AGENT_IMPORTANT	3
 
 /*
- * One sheet of an engine, in cascade order: the sheet, and the same sheet
- * again in owned when the engine parsed it itself (the user agent's, and
- * text added with css_engine_add_sheet) and frees it; a sheet lent by the
- * page (css_engine_add_parsed) has owned NULL and outlives the engine.
- * media are the lists the sheet applies under (its <link>'s and its
- * @import rules'), all of which must hold.
+ * One sheet of an engine, in cascade order.  The engine holds the sheet (struct cascade_held), so it lives at least as long as
+ * the engine.  media are the lists the sheet applies under (its <link>'s and its @import rules'), all of which must hold.
  */
 struct cascade_sheet {
 	const struct css_sheet *sheet;
-	struct css_sheet *owned;
 	const struct css_media *media[CSS_MEDIA_CHAIN_MAX];
 	size_t media_count;
 	/* The element whose sheet it is (a <style>; NULL for none), whose parent an implicit @scope's root is. */
@@ -218,6 +213,41 @@ struct cascade_sheet {
 	struct dom_node *scope;
 	/* The number from 1 of its layers' entry (struct cascade_layered); 0 for a sheet whose rules are in no layer. */
 	size_t layered;
+};
+
+/*
+ * A sheet the engine holds: one that was added to it at least once, held once whatever the count of its places, and let go only
+ * when the engine goes.  uses is how many places of the engine's list are the sheet now.  A free place of the table has no sheet.
+ */
+struct cascade_held {
+	struct css_sheet *sheet;
+	size_t uses;
+	/* The bytes counted against the engine while no place of its list is the sheet (css_engine_arena_bytes). */
+	uint64_t idle_bytes;
+};
+
+/*
+ * The media list made for one text of a media attribute, so that the same text gets the same list and the engine's arena does
+ * not grow each time a sheet with it comes back.  The text and the list are in the engine's arena.
+ */
+struct cascade_media_text {
+	uint32_t hash;
+	const uint16_t *units;
+	size_t length;
+	const struct css_media *media;
+};
+
+/*
+ * The sheets of one tree (a shadow root, or NULL for the document's) in the engine's tree_sheets: count numbers from start,
+ * ascending, filled of them while the table is made.  A place of the table with no count is free.
+ */
+struct cascade_tree {
+	const struct dom_node *scope;
+	size_t start;
+	size_t count;
+	size_t filled;
+	/* Set while css_engine_remove_scopes takes the tree's sheets out. */
+	int removing;
 };
 
 /*
@@ -580,6 +610,8 @@ struct cascade_work {
 	int scope_any;
 	/* The place of the tree of the sheet being matched among those that reach the element (cascade_match.context). */
 	uint32_t sheet_context;
+	/* The place of the sheet being matched among those of its tree (0 for a sheet of no tree), which css_style.pseudo_rules tells the order by. */
+	uint32_t sheet_ordinal;
 	/* The top of the copy being styled (css_engine_compute_copy): the selectors see no parent and no sibling of it (NULL: none). */
 	const struct dom_element *copy_root;
 	/*
@@ -689,6 +721,28 @@ struct css_engine {
 	css_element_url_resolver element_url_resolve;
 	void *element_url_context;
 	struct wb_vector sheets;
+	/* The sheets the engine holds, a table of open addressing by their addresses (held_capacity places, a power of two; held_count taken). */
+	struct cascade_held *held;
+	size_t held_capacity;
+	size_t held_count;
+	/* The bytes of the sheets held that no place of the list is, which the engine keeps all the same. */
+	uint64_t held_idle_bytes;
+	/* The media lists made for the texts of media attributes (struct cascade_media_text). */
+	struct wb_vector media_texts;
+	/*
+	 * The sheets by the tree their selectors stay in, made when first asked after the sheets or their scopes change
+	 * (trees_valid): trees is a table of open addressing (trees_capacity places) over the author's sheets' scopes, and
+	 * tree_sheets holds the numbers of the sheets of no tree (the loose_count first ones) and then of each tree's.  distinct
+	 * lists a sheet's number for each pair of a sheet and whether its selectors reach the shadow trees, which the loops
+	 * that only read what a sheet says go over.  A lane only reads them.
+	 */
+	struct cascade_tree *trees;
+	size_t trees_capacity;
+	size_t *tree_sheets;
+	size_t loose_count;
+	size_t *distinct;
+	size_t distinct_count;
+	int trees_valid;
 	struct vm_string *atom_id;
 	struct vm_string *atom_class;
 	struct vm_string *atom_style;
@@ -905,6 +959,8 @@ struct css_engine {
 	 */
 	struct wb_mutex *lanes_lock;
 	struct wb_mutex *lanes_mutex;
+	/* How many lanes are open on the engine: none may while its list of sheets is changed. */
+	unsigned lanes_open;
 	/* How many styles had been dropped or invalidated (stat_dropped) when css_engine_drops_since last set the mark. */
 	uint64_t drops_mark;
 	/*
@@ -1164,6 +1220,7 @@ static const struct cascade_svg_geometry cascade_svg_geometries[] = {
 };
 
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
+static int cascade_collect_entry(struct css_engine *engine, struct dom_element *element, size_t number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
 static int cascade_svg_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
@@ -1238,6 +1295,18 @@ static const struct css_custom *cascade_custom_lookup(const struct css_custom *l
 static const struct css_custom *cascade_custom_first(struct css_engine *engine, const struct css_custom *list, const struct vm_string *atom);
 static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
 static int cascade_registry_add(struct css_engine *engine);
+static size_t cascade_pointer_place(uintptr_t value, size_t capacity);
+static int cascade_trees_make(struct css_engine *engine);
+static size_t cascade_table_capacity(size_t count);
+static int cascade_trees_group(const struct css_engine *engine, struct cascade_tree **trees, size_t *capacity, size_t **numbers, size_t *loose);
+static int cascade_distinct_make(const struct css_engine *engine, size_t **distinct, size_t *distinct_count);
+static const struct cascade_tree *cascade_trees_find(const struct css_engine *engine, const struct dom_node *scope);
+static size_t cascade_distinct(const struct css_engine *engine, const size_t **numbers);
+static int cascade_held_reserve(struct css_engine *engine);
+static void cascade_held_take(struct css_engine *engine, struct css_sheet *sheet);
+static void cascade_held_drop(struct css_engine *engine, const struct css_sheet *sheet);
+static void cascade_numbers_move(struct css_engine *engine, size_t from, size_t to);
+static size_t cascade_held_place(const struct cascade_held *held, size_t capacity, const struct css_sheet *sheet);
 static int cascade_registry_base(struct css_engine *engine, const struct css_custom **base);
 static void cascade_custom_unset(struct css_engine *engine, const struct css_property_rule *rule, const struct css_custom *inherited, struct css_custom *node);
 static const struct css_property_rule *cascade_registration_find(const struct css_engine *engine, const struct vm_string *name);
@@ -1728,6 +1797,7 @@ css_engine_create(
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
 	wb_vector_init(&created->sheets, sizeof(struct cascade_sheet));
+	wb_vector_init(&created->media_texts, sizeof(struct cascade_media_text));
 	wb_vector_init(&created->registry, sizeof(struct cascade_registration));
 	wb_vector_init(&created->layered, sizeof(struct cascade_layered));
 	wb_vector_init(&created->layer_runs, sizeof(struct cascade_layer_run));
@@ -1787,20 +1857,18 @@ void
 css_engine_destroy(
 	struct css_engine *engine)
 {
-	struct cascade_sheet *sheets;
 	size_t index;
 
 	/* A NULL engine is nothing to destroy. */
 	if (engine == NULL)
 		return;
 
-	/* Frees every sheet the engine parsed itself (the lent ones are their lender's). */
-	sheets = engine->sheets.items;
-	for (index = 0; index < engine->sheets.count; index++)
-		css_sheet_destroy(sheets[index].owned);
-
 	/* Frees the lists, the buffers and the engine. */
 	wb_vector_release(&engine->sheets);
+	wb_vector_release(&engine->media_texts);
+	free(engine->trees);
+	free(engine->tree_sheets);
+	free(engine->distinct);
 	wb_vector_release(&engine->registry);
 	wb_vector_release(&engine->layered);
 	wb_vector_release(&engine->layer_runs);
@@ -1840,7 +1908,493 @@ css_engine_destroy(
 	}
 	wb_arena_release(&engine->home->arena);
 	css_calc_kept_release(&engine->home->calc_holder);
+
+	/* Lets the sheets go last, after the styles and the tables that point into them. */
+	for (index = 0; index < engine->held_capacity; index++)
+		css_sheet_destroy(engine->held[index].sheet);
+	free(engine->held);
 	free(engine);
+}
+
+/* The first place to probe for an address in a table of open addressing of a power of two places. */
+static size_t
+cascade_pointer_place(
+	uintptr_t value,
+	size_t capacity)
+{
+	/* The high half of a product with the golden ratio spreads the address over the places. */
+	return (size_t)(((uint64_t)value * 11400714819323198485ULL) >> 32) & (capacity - 1U);
+}
+
+/* Makes the table of the sheets by tree and the list of the distinct ones, unless they stand.  Returns 0 or ENOMEM. */
+static int
+cascade_trees_make(
+	struct css_engine *engine)
+{
+	struct cascade_tree *trees;
+	size_t *numbers;
+	size_t *distinct;
+	size_t distinct_count;
+	size_t capacity;
+	size_t loose;
+	int error;
+
+	/* They stand. */
+	if (engine->trees_valid)
+		return 0;
+
+	/* The sheets by their trees; neither this nor the list takes the place of the old until both are made. */
+	error = cascade_trees_group(engine, &trees, &capacity, &numbers, &loose);
+	if (error != 0)
+		return error;
+
+	/* The distinct ones. */
+	error = cascade_distinct_make(engine, &distinct, &distinct_count);
+	if (error != 0) {
+		free(trees);
+		free(numbers);
+		return error;
+	}
+
+	/* They take the place of the ones made before. */
+	free(engine->trees);
+	free(engine->tree_sheets);
+	free(engine->distinct);
+	engine->trees = trees;
+	engine->trees_capacity = capacity;
+	engine->tree_sheets = numbers;
+	engine->loose_count = loose;
+	engine->distinct = distinct;
+	engine->distinct_count = distinct_count;
+	engine->trees_valid = 1;
+
+	/* Succeeded: the tables stand until the sheets change. */
+	return 0;
+}
+
+/* The size of a table of open addressing that holds as many things as there are sheets with room to spare. */
+static size_t
+cascade_table_capacity(
+	size_t count)
+{
+	size_t capacity;
+
+	/* A power of two, more than twice as large. */
+	capacity = 16U;
+	while (capacity < (count + 1U) * 2U)
+		capacity *= 2U;
+
+	/* Succeeded: the size. */
+	return capacity;
+}
+
+/*
+ * Makes the table of the author's sheets' trees and the numbers of the sheets of no tree and of each tree, ascending
+ * (*trees of *capacity places, *numbers with the *loose of no tree first).  Returns 0 or ENOMEM.
+ */
+static int
+cascade_trees_group(
+	const struct css_engine *engine,
+	struct cascade_tree **trees,
+	size_t *capacity,
+	size_t **numbers,
+	size_t *loose)
+{
+	const struct cascade_sheet *sheets;
+	struct cascade_tree *made;
+	size_t *list;
+	size_t size;
+	size_t count;
+	size_t unscoped;
+	size_t next;
+	size_t index;
+	size_t place;
+
+	/* A table with room to spare: there are at most as many trees as sheets. */
+	count = engine->sheets.count;
+	size = cascade_table_capacity(count);
+	made = calloc(size, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* One number for each sheet. */
+	list = malloc((count + 1U) * sizeof(*list));
+	if (list == NULL) {
+		free(made);
+		return ENOMEM;
+	}
+
+	/* How many sheets each tree has, and how many are of no tree (the user agent's). */
+	sheets = engine->sheets.items;
+	unscoped = 0;
+	for (index = 0; index < count; index++) {
+		if (sheets[index].sheet->origin != CSS_ORIGIN_AUTHOR) {
+			unscoped++;
+			continue;
+		}
+
+		/* The tree's place in the table, or a free one. */
+		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
+		while (made[place].count != 0 && made[place].scope != sheets[index].scope)
+			place = (place + 1U) & (size - 1U);
+
+		/* One sheet more of the tree. */
+		made[place].scope = sheets[index].scope;
+		made[place].count++;
+	}
+
+	/* Each tree's numbers come after those of no tree. */
+	next = unscoped;
+	for (place = 0; place < size; place++) {
+		made[place].start = next;
+		next += made[place].count;
+	}
+
+	/* The numbers, ascending in each list. */
+	unscoped = 0;
+	for (index = 0; index < count; index++) {
+		if (sheets[index].sheet->origin != CSS_ORIGIN_AUTHOR) {
+			list[unscoped] = index;
+			unscoped++;
+			continue;
+		}
+
+		/* The tree's place, made in the first pass. */
+		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
+		while (made[place].scope != sheets[index].scope || made[place].count == 0)
+			place = (place + 1U) & (size - 1U);
+
+		/* The number goes at the end of the tree's list. */
+		list[made[place].start + made[place].filled] = index;
+		made[place].filled++;
+	}
+
+	/* Succeeded: the table and the numbers are the caller's. */
+	*trees = made;
+	*capacity = size;
+	*numbers = list;
+	*loose = unscoped;
+	return 0;
+}
+
+/*
+ * Lists a sheet's number once for each pair of a sheet and whether its selectors reach the shadow trees: the selectors of an
+ * author's sheet of the document's tree stay out of them on a page that has them (cascade_name_scope).  Returns 0 or ENOMEM.
+ */
+static int
+cascade_distinct_make(
+	const struct css_engine *engine,
+	size_t **distinct,
+	size_t *distinct_count)
+{
+	const struct cascade_sheet *sheets;
+	uintptr_t *pairs;
+	uintptr_t pair;
+	size_t *list;
+	size_t listed;
+	size_t capacity;
+	size_t count;
+	size_t index;
+	size_t place;
+	int deep;
+
+	/* A table of the pairs met, with room to spare. */
+	count = engine->sheets.count;
+	capacity = cascade_table_capacity(count);
+	pairs = calloc(capacity, sizeof(*pairs));
+	if (pairs == NULL)
+		return ENOMEM;
+
+	/* At most one number for each sheet. */
+	list = malloc((count + 1U) * sizeof(*list));
+	if (list == NULL) {
+		free(pairs);
+		return ENOMEM;
+	}
+
+	/* A sheet's address has no low bit, so the reach takes it. */
+	sheets = engine->sheets.items;
+	listed = 0;
+	for (index = 0; index < count; index++) {
+		deep = 1;
+		if (engine->shadow_scopes && sheets[index].sheet->origin == CSS_ORIGIN_AUTHOR && sheets[index].scope == NULL)
+			deep = 0;
+		pair = (uintptr_t)sheets[index].sheet | (uintptr_t)deep;
+		place = cascade_pointer_place(pair, capacity);
+		while (pairs[place] != 0 && pairs[place] != pair)
+			place = (place + 1U) & (capacity - 1U);
+		if (pairs[place] == pair)
+			continue;
+		pairs[place] = pair;
+		list[listed] = index;
+		listed++;
+	}
+	free(pairs);
+
+	/* Succeeded: the list is the caller's. */
+	*distinct = list;
+	*distinct_count = listed;
+	return 0;
+}
+
+/* The sheets of a tree in the table (which stands), or NULL for a tree with none. */
+static const struct cascade_tree *
+cascade_trees_find(
+	const struct css_engine *engine,
+	const struct dom_node *scope)
+{
+	size_t place;
+
+	/* Probes until the tree or a free place. */
+	place = cascade_pointer_place((uintptr_t)scope, engine->trees_capacity);
+	while (engine->trees[place].count != 0) {
+		if (engine->trees[place].scope == scope)
+			return &engine->trees[place];
+		place = (place + 1U) & (engine->trees_capacity - 1U);
+	}
+
+	/* Succeeded: the tree has no sheet. */
+	return NULL;
+}
+
+/*
+ * How many sheets a loop that only reads what sheets say goes through, and their numbers: each distinct pair of sheet and
+ * reach once, or (*numbers NULL) every sheet by its own number while the tables are not made.
+ */
+static size_t
+cascade_distinct(
+	const struct css_engine *engine,
+	const size_t **numbers)
+{
+	/* The distinct ones, when the tables stand. */
+	if (engine->trees_valid) {
+		*numbers = engine->distinct;
+		return engine->distinct_count;
+	}
+
+	/* No list: the caller goes by the sheets' own numbers. */
+	*numbers = NULL;
+
+	/* Succeeded: every sheet. */
+	return engine->sheets.count;
+}
+
+/* The place of a sheet in a table of held ones, or the free place to put it in (the table has a free place). */
+static size_t
+cascade_held_place(
+	const struct cascade_held *held,
+	size_t capacity,
+	const struct css_sheet *sheet)
+{
+	size_t place;
+
+	/* Probes from the hash of the address until the sheet or a free place. */
+	place = cascade_pointer_place((uintptr_t)sheet, capacity);
+	while (held[place].sheet != NULL && held[place].sheet != sheet)
+		place = (place + 1U) & (capacity - 1U);
+
+	/* Succeeded: the sheet's place, or where it goes. */
+	return place;
+}
+
+/* Makes room in the table of held sheets for one more, keeping it at most half full. */
+static int
+cascade_held_reserve(
+	struct css_engine *engine)
+{
+	struct cascade_held *grown;
+	size_t capacity;
+	size_t index;
+	size_t place;
+
+	/* The table has room. */
+	if ((engine->held_count + 1U) * 2U <= engine->held_capacity)
+		return 0;
+
+	/* A table twice as large (a power of two), whose size in bytes stays in range. */
+	capacity = engine->held_capacity == 0 ? 16U : engine->held_capacity * 2U;
+	if (capacity > SIZE_MAX / sizeof(*grown))
+		return ENOMEM;
+	grown = calloc(capacity, sizeof(*grown));
+	if (grown == NULL)
+		return ENOMEM;
+
+	/* Moves every held sheet to its place in the new one. */
+	for (index = 0; index < engine->held_capacity; index++) {
+		if (engine->held[index].sheet == NULL)
+			continue;
+		place = cascade_held_place(grown, capacity, engine->held[index].sheet);
+		grown[place] = engine->held[index];
+	}
+
+	/* The new one takes the old one's place. */
+	free(engine->held);
+	engine->held = grown;
+	engine->held_capacity = capacity;
+
+	/* Succeeded: one more sheet has its place. */
+	return 0;
+}
+
+/* Counts a place of the engine's list that is a sheet, holding the sheet the first time (cascade_held_reserve made the room). */
+static void
+cascade_held_take(
+	struct css_engine *engine,
+	struct css_sheet *sheet)
+{
+	size_t place;
+
+	/* A sheet not seen before is held for as long as the engine lasts. */
+	place = cascade_held_place(engine->held, engine->held_capacity, sheet);
+	if (engine->held[place].sheet == NULL) {
+		engine->held[place].sheet = css_sheet_hold(sheet);
+		engine->held_count++;
+	}
+
+	/* One taken out of the list and put back is counted by its places again. */
+	engine->held_idle_bytes -= engine->held[place].idle_bytes;
+	engine->held[place].idle_bytes = 0U;
+	engine->held[place].uses++;
+}
+
+/* Counts a place of the engine's list that is a sheet no longer; the engine holds the sheet all the same. */
+static void
+cascade_held_drop(
+	struct css_engine *engine,
+	const struct css_sheet *sheet)
+{
+	size_t place;
+
+	/* Every sheet of the list is in the table. */
+	place = cascade_held_place(engine->held, engine->held_capacity, sheet);
+	engine->held[place].uses--;
+	if (engine->held[place].uses != 0)
+		return;
+
+	/* Kept for nothing now: it counts against the engine's size. */
+	engine->held[place].idle_bytes = wb_arena_bytes(&sheet->arena);
+	engine->held_idle_bytes += engine->held[place].idle_bytes;
+}
+
+/* Moves the numbers of the sheet at one place that the engine's records name to another, as the list is closed up. */
+static void
+cascade_numbers_move(
+	struct css_engine *engine,
+	size_t from,
+	size_t to)
+{
+	struct cascade_registration *registrations;
+	struct cascade_layered *layered;
+	size_t index;
+
+	/* The @property rules name their sheet's place. */
+	registrations = engine->registry.items;
+	for (index = 0; index < engine->registry.count; index++) {
+		/* One of the moved sheet's. */
+		if (registrations[index].sheet == from)
+			registrations[index].sheet = to;
+	}
+
+	/* A sheet with layers names the first place added since it. */
+	layered = engine->layered.items;
+	for (index = 0; index < engine->layered.count; index++) {
+		/* One at the moved place. */
+		if (layered[index].place == from)
+			layered[index].place = to;
+	}
+}
+
+/*
+ * Takes the sheets of shadow trees out of an engine, which holds them until it goes; the others keep their order.  Returns 0,
+ * EBUSY while a lane is open or the engine is shared, or ENOMEM, with the engine as it was.
+ */
+int
+css_engine_remove_scopes(
+	struct css_engine *engine,
+	const struct dom_node *const *scopes,
+	size_t count)
+{
+	const struct cascade_tree *tree;
+	struct cascade_sheet *sheets;
+	size_t total;
+	size_t kept;
+	size_t index;
+	int removed;
+	int error;
+
+	/* The lanes read the list. */
+	if (engine->lanes_open != 0U)
+		return EBUSY;
+
+	/* So does a shared engine. */
+	if (engine->lanes_lock != NULL)
+		return EBUSY;
+
+	/* No tree to take out. */
+	if (count == 0)
+		return 0;
+
+	/* The table of the sheets by tree; the only step that may run out of memory, before anything changes. */
+	error = cascade_trees_make(engine);
+	if (error != 0)
+		return error;
+
+	/* Marks the trees whose sheets go (the document's own never do). */
+	for (index = 0; index < count; index++) {
+		/* The document's own sheets stay. */
+		if (scopes[index] == NULL)
+			continue;
+
+		/* A tree with no sheets has nothing to take out. */
+		tree = cascade_trees_find(engine, scopes[index]);
+		if (tree != NULL)
+			engine->trees[tree - engine->trees].removing = 1;
+	}
+
+	/* Closes the list up, moving the numbers the engine keeps as the sheets move. */
+	sheets = engine->sheets.items;
+	total = engine->sheets.count;
+	kept = 0;
+	for (index = 0; index < total; index++) {
+		/* The numbers of the sheet follow it to its new place. */
+		if (kept != index)
+			cascade_numbers_move(engine, index, kept);
+
+		/* A tree's sheet goes; the others close up. */
+		removed = 0;
+		if (sheets[index].scope != NULL) {
+			/* Whether its tree was marked. */
+			tree = cascade_trees_find(engine, sheets[index].scope);
+			if (tree != NULL && tree->removing)
+				removed = 1;
+		}
+
+		/* A removed sheet is let go and leaves no place. */
+		if (removed) {
+			cascade_held_drop(engine, sheets[index].sheet);
+			continue;
+		}
+
+		/* A sheet kept takes the next place. */
+		sheets[kept] = sheets[index];
+		kept++;
+	}
+
+	/* A place past the last sheet. */
+	if (kept != total)
+		cascade_numbers_move(engine, total, kept);
+
+	/* The list is as long as what was kept. */
+	engine->sheets.count = kept;
+
+	/* What was made of the list is made again, and no style is shared with one made of it. */
+	engine->features_valid = 0;
+	engine->share_names_valid = 0;
+	engine->trees_valid = 0;
+	engine->share_epoch++;
+
+	/* Succeeded: the trees' sheets take no part in the cascade. */
+	return 0;
 }
 
 /* Notes the @property rules of the sheet the engine added last; on an error none of them is noted. */
@@ -1939,7 +2493,6 @@ css_engine_add_sheet_origin(
 	size_t length,
 	int origin)
 {
-	struct cascade_sheet entry;
 	struct css_sheet *sheet;
 	int error;
 
@@ -1953,46 +2506,25 @@ css_engine_add_sheet_origin(
 		return error;
 	}
 
-	/* Appends it, owned by the engine, under no media list. */
-	memset(&entry, 0, sizeof(entry));
-	entry.sheet = sheet;
-	entry.owned = sheet;
-	error = cascade_layers_take(engine, sheet, NULL, 0, &entry.layered);
-	if (error != 0) {
-		css_engine_layers_drop(engine, entry.layered);
-		css_sheet_destroy(sheet);
+	/* Appends it under no media list; the engine holds it from here, so this holder goes either way. */
+	error = css_engine_add_layered(engine, sheet, NULL, 0, 0);
+	css_sheet_destroy(sheet);
+	if (error != 0)
 		return error;
-	}
-	engine->features_valid = 0;
-	engine->share_names_valid = 0;
-	engine->share_epoch++;
-	error = wb_vector_push(&engine->sheets, &entry);
-	if (error != 0) {
-		css_engine_layers_drop(engine, entry.layered);
-		css_sheet_destroy(sheet);
-		return error;
-	}
-	error = cascade_registry_add(engine);
-	if (error != 0) {
-		wb_vector_pop(&engine->sheets);
-		css_engine_layers_drop(engine, entry.layered);
-		css_sheet_destroy(sheet);
-		return error;
-	}
 
 	/* Succeeded: the sheet is the engine's last. */
 	return 0;
 }
 
 /*
- * Adds an author sheet the caller parsed (and keeps) after the ones added
- * before it, applying under every one of media_count media lists (NULL
- * ones hold); the engine only borrows the sheet and the lists.
+ * Adds an author sheet the caller parsed after the ones added before it,
+ * applying under every one of media_count media lists (NULL ones hold);
+ * the engine holds the sheet until it goes and only borrows the lists.
  */
 int
 css_engine_add_parsed(
 	struct css_engine *engine,
-	const struct css_sheet *sheet,
+	struct css_sheet *sheet,
 	const struct css_media *const *media,
 	size_t media_count)
 {
@@ -2007,7 +2539,7 @@ css_engine_add_parsed(
 int
 css_engine_add_layered(
 	struct css_engine *engine,
-	const struct css_sheet *sheet,
+	struct css_sheet *sheet,
 	const struct css_media *const *media,
 	size_t media_count,
 	size_t number)
@@ -2016,10 +2548,9 @@ css_engine_add_layered(
 	size_t index;
 	int error;
 
-	/* The lent sheet and every applicable media list. */
+	/* The sheet and every applicable media list. */
 	memset(&entry, 0, sizeof(entry));
 	entry.sheet = sheet;
-	entry.owned = NULL;
 	for (index = 0; index < media_count; index++) {
 		if (media[index] == NULL)
 			continue;
@@ -2029,22 +2560,33 @@ css_engine_add_layered(
 		entry.media_count++;
 	}
 
+	/* Room to hold the sheet is made first, so that nothing is left to fail once it is in the list. */
+	error = cascade_held_reserve(engine);
+
 	/* The layers it names that are not noted yet. */
 	entry.layered = number;
-	error = cascade_layers_take(engine, sheet, entry.media, entry.media_count, &entry.layered);
+	if (error == 0)
+		error = cascade_layers_take(engine, sheet, entry.media, entry.media_count, &entry.layered);
 
 	/* Appends it. */
 	if (error == 0) {
 		engine->features_valid = 0;
 		engine->share_names_valid = 0;
+		engine->trees_valid = 0;
 		engine->share_epoch++;
 		error = wb_vector_push(&engine->sheets, &entry);
 	}
+
+	/* Its @property rules; a sheet they could not be noted of leaves the list again. */
 	if (error == 0) {
 		error = cascade_registry_add(engine);
 		if (error != 0)
 			wb_vector_pop(&engine->sheets);
 	}
+
+	/* The engine counts the place, and holds the sheet the first time. */
+	if (error == 0)
+		cascade_held_take(engine, sheet);
 
 	/* A sheet not taken may be freed: what was noted here is forgotten (the caller forgets what it noted). */
 	if (error != 0) {
@@ -2060,8 +2602,8 @@ css_engine_add_layered(
 /*
  * Adds an author sheet the caller parsed after the ones added before it,
  * applying under every one of media_count media lists (NULL ones hold);
- * the engine takes the sheet and frees it with itself, and only borrows
- * the lists.  A sheet it did not take (an error) stays the caller's.
+ * the engine takes the caller's holder of the sheet and only borrows the
+ * lists.  A sheet it did not take (an error) stays the caller's.
  */
 int
 css_engine_add_owned(
@@ -2071,17 +2613,15 @@ css_engine_add_owned(
 	size_t media_count,
 	size_t number)
 {
-	struct cascade_sheet *sheets;
 	int error;
 
-	/* Appends it as a lent sheet. */
+	/* Appends it, which holds it for the engine. */
 	error = css_engine_add_layered(engine, sheet, media, media_count, number);
 	if (error != 0)
 		return error;
 
-	/* The engine frees it from here. */
-	sheets = engine->sheets.items;
-	sheets[engine->sheets.count - 1U].owned = sheet;
+	/* The caller's holder goes: the engine's keeps the sheet. */
+	css_sheet_destroy(sheet);
 
 	/* Succeeded: the sheet is the engine's. */
 	return 0;
@@ -2240,6 +2780,7 @@ css_engine_set_owner(
 	sheets = engine->sheets.items;
 	sheets[engine->sheets.count - 1U].owner = owner;
 	sheets[engine->sheets.count - 1U].scope = owner != NULL ? cascade_tree_scope(owner) : NULL;
+	engine->trees_valid = 0;
 	engine->share_epoch++;
 }
 
@@ -2276,13 +2817,16 @@ css_engine_names_attribute(
 {
 	const struct cascade_sheet *entry;
 	const struct css_token *token;
-	size_t sheet;
+	const size_t *numbers;
+	size_t count;
+	size_t at;
 	size_t index;
 	int same;
 
 	/* Each identifier of each sheet. */
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
-		entry = wb_vector_at(&engine->sheets, sheet);
+	count = cascade_distinct(engine, &numbers);
+	for (at = 0; at < count; at++) {
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[at] : at);
 		for (index = 0; index < entry->sheet->data_name_count; index++) {
 			token = &entry->sheet->data_names[index];
 			same = cascade_name_same(token, name);
@@ -2334,13 +2878,16 @@ css_engine_names_generated_attribute(
 {
 	const struct cascade_sheet *entry;
 	const struct css_token *token;
-	size_t sheet;
+	const size_t *numbers;
+	size_t count;
+	size_t at;
 	size_t index;
 	int same;
 
 	/* Each identifier of each sheet. */
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
-		entry = wb_vector_at(&engine->sheets, sheet);
+	count = cascade_distinct(engine, &numbers);
+	for (at = 0; at < count; at++) {
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[at] : at);
 		if (name == NULL && entry->sheet->attr_name_count != 0)
 			return 1;
 		for (index = 0; name != NULL && index < entry->sheet->attr_name_count; index++) {
@@ -2389,6 +2936,7 @@ css_engine_set_owner_from(
 		sheets[index].owner = owner;
 		sheets[index].scope = owner != NULL ? cascade_tree_scope(owner) : NULL;
 	}
+	engine->trees_valid = 0;
 	engine->share_epoch++;
 }
 
@@ -2404,6 +2952,7 @@ css_engine_set_scope(
 		return;
 	sheets = engine->sheets.items;
 	sheets[engine->sheets.count - 1U].scope = scope;
+	engine->trees_valid = 0;
 	engine->share_epoch++;
 }
 
@@ -2412,13 +2961,17 @@ void
 css_engine_set_shadow_scopes(
 	struct css_engine *engine)
 {
+	/* Called at each restyle of a page with shadow trees: only the first changes how far the sheets reach. */
+	if (!engine->shadow_scopes)
+		engine->trees_valid = 0;
 	engine->shadow_scopes = 1;
 	engine->share_epoch++;
 }
 
 /*
  * Reads a media query list (a <link>'s media attribute) into the engine's
- * arena, for css_engine_add_parsed.
+ * arena, for css_engine_add_parsed.  An empty text is no list (NULL, which
+ * holds), and the same text is the same list.
  */
 int
 css_engine_parse_media(
@@ -2427,22 +2980,65 @@ css_engine_parse_media(
 	size_t length,
 	const struct css_media **media)
 {
+	const struct cascade_media_text *texts;
+	struct cascade_media_text made;
 	struct css_token *tokens;
 	struct css_media *parsed;
+	uint16_t *copy;
+	size_t before;
 	size_t count;
+	size_t index;
+	uint32_t hash;
+	int differs;
 	int error;
 
+	/* No text imposes no condition. */
+	if (length == 0) {
+		*media = NULL;
+		return 0;
+	}
+
+	/* The list made for the same text before. */
+	hash = wb_hash_units(units, length);
+	texts = engine->media_texts.items;
+	for (index = 0; index < engine->media_texts.count; index++) {
+		if (texts[index].hash != hash || texts[index].length != length)
+			continue;
+		differs = memcmp(texts[index].units, units, length * sizeof(*units));
+		if (differs != 0)
+			continue;
+		*media = texts[index].media;
+		return 0;
+	}
+
 	/* The attribute's tokens (without the end-of-file token). */
+	before = wb_arena_bytes(&engine->home->arena);
 	error = css_tokenize(&engine->home->arena, units, length, &tokens, &count);
 	if (error != 0)
 		return error;
 	if (count > 0)
 		count--;
 
-	/* The list. */
+	/* The list, and a copy of the text to find it by. */
 	error = css_media_parse(&engine->home->arena, tokens, count, NULL, CSS_MEDIA_FEATURES_PAGE, &parsed);
 	if (error != 0)
 		return error;
+	copy = wb_arena_alloc(&engine->home->arena, length * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, units, length * sizeof(*copy));
+
+	/* What the arena grew by is kept until the engine goes, and counted with the other values so. */
+	engine->home->stat_arena += wb_arena_bytes(&engine->home->arena) - before;
+
+	/* Notes it under its text. */
+	made.hash = hash;
+	made.units = copy;
+	made.length = length;
+	made.media = parsed;
+	error = wb_vector_push(&engine->media_texts, &made);
+	if (error != 0)
+		return ENOMEM;
 
 	/* Succeeded: the list lives as long as the engine. */
 	*media = parsed;
@@ -2959,7 +3555,7 @@ uint64_t
 css_engine_arena_bytes(
 	const struct css_engine *engine)
 {
-	return engine->home->stat_arena + engine->home->kept_capacity * sizeof(*engine->home->kept_table) + engine->home->custom_capacity * sizeof(*engine->home->custom_slots) +
+	return engine->home->stat_arena + engine->home->held_idle_bytes + engine->home->kept_capacity * sizeof(*engine->home->kept_table) + engine->home->custom_capacity * sizeof(*engine->home->custom_slots) +
 	    wb_arena_bytes(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL].arena) + wb_arena_bytes(&engine->home->hints[CASCADE_HINT_STYLE].arena) +
 	    (engine->home->hints[CASCADE_HINT_PRESENTATIONAL].capacity + engine->home->hints[CASCADE_HINT_STYLE].capacity) * sizeof(struct cascade_hint);
 }
@@ -3963,8 +4559,11 @@ css_lane_open(
 	struct css_lane *opened;
 	int error;
 
-	/* The order of the layers, which the lanes only read. */
+	/* The order of the layers and the sheets by tree, which the lanes only read. */
 	error = cascade_layers_order(engine);
+	if (error != 0)
+		return error;
+	error = cascade_trees_make(engine);
 	if (error != 0)
 		return error;
 
@@ -3980,6 +4579,9 @@ css_lane_open(
 	/* The lane's own state, which tells the cascade it runs on a lane. */
 	cascade_work_init(&opened->view.work);
 	opened->view.work.ahead = 1;
+
+	/* The engine counts it: its list of sheets stays as it is while a lane reads it (the copies have the count from before). */
+	engine->lanes_open++;
 
 	/* Succeeded: the lane is open. */
 	*lane = opened;
@@ -4020,6 +4622,7 @@ css_lane_close(
 	/* The texts the lane parsed go to the engine, then the lane's state is freed; the shared part is the engine's and is not freed. */
 	cascade_hints_give(&lane->view);
 	cascade_work_release(&lane->view.work);
+	lane->view.home->lanes_open--;
 	free(lane);
 
 	/* Reports whether the lane left the shared part as it found it. */
@@ -6033,8 +6636,10 @@ cascade_compute(
 	engine->work.pseudo_wanted = pseudo;
 	engine->work.pseudo_seen = 0;
 	engine->work.pseudo_rules_seen = 0U;
-	/* The order of the layers comes first: the matching rules are weighed by it. */
+	/* The order of the layers comes first: the matching rules are weighed by it.  The sheets by tree tell which are tried. */
 	error = cascade_layers_order(engine);
+	if (error == 0)
+		error = cascade_trees_make(engine);
 	if (error == 0)
 		error = cascade_collect(engine, element, &list, &scratch);
 	if (engine->work.times != NULL) {
@@ -7461,25 +8066,26 @@ cascade_collect(
 	struct wb_vector *matches,
 	struct wb_arena *scratch)
 {
-	const struct cascade_sheet *sheets;
 	const struct css_declaration *parsed;
-	const int *ranks;
+	const struct cascade_tree *listed;
 	struct css_declaration *declarations;
 	struct dom_attribute *attribute;
 	struct vm_string *inline_source;
 	struct vm_string *id;
 	struct vm_string *type;
 	struct wb_units units;
+	const size_t *numbers;
 	size_t declaration_count;
-	size_t sheet;
+	size_t count;
 	size_t index;
+	size_t at;
 	const struct dom_node *trees[CASCADE_SHEET_TREES];
 	const struct dom_node *scope;
 	size_t tree_count;
 	size_t tree;
-	struct css_media_env env;
+	uint32_t context;
 	uint64_t mark;
-	int holds;
+	int ordered;
 	int error;
 
 	/* The user agent's rule for an svg, and HTML's presentational hints, which precede the author's sheets at specificity zero. */
@@ -7503,40 +8109,47 @@ cascade_collect(
 	/* Outside @scope, :scope is the root element (a query's scoping element does not reach the cascade). */
 	engine->work.scope_root = NULL;
 
-	/* The rules of every sheet whose media hold and whose selectors match, in the order of the sheets. */
-	sheets = engine->sheets.items;
-	tree_count = engine->shadow_scopes ? cascade_sheet_trees(element, trees) : 0;
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
-		engine->work.sheet_context = 1U;
-
-		/* An author's sheet of a tree whose selectors cannot reach the element has none to try (a page has as many as its shadow trees). */
-		if (engine->shadow_scopes && sheets[sheet].sheet->origin == CSS_ORIGIN_AUTHOR) {
-			for (tree = 0; tree < tree_count && trees[tree] != sheets[sheet].scope; tree++)
-				;
-			if (tree == tree_count)
-				continue;
-			engine->work.sheet_context = (uint32_t)tree + 1U;
+	/*
+	 * The rules of every sheet whose media hold and whose selectors match, a run of sheets at a time: every sheet in the order
+	 * they were added, or on a page with shadow trees first the sheets of no tree, then those of each tree whose selectors can
+	 * reach the element, innermost first (a page has as many sheets as its shadow trees).
+	 */
+	tree_count = 0;
+	tree = 0;
+	numbers = NULL;
+	count = engine->sheets.count;
+	if (engine->shadow_scopes) {
+		tree_count = cascade_sheet_trees(element, trees);
+		numbers = engine->tree_sheets;
+		count = engine->loose_count;
+	}
+	context = 1U;
+	ordered = 0;
+	for (;;) {
+		/* The sheets of the run, each told its place when it is a tree's. */
+		for (at = 0; at < count; at++) {
+			engine->work.sheet_context = context;
+			engine->work.sheet_ordinal = ordered ? (uint32_t)at : 0U;
+			error = cascade_collect_entry(engine, element, numbers != NULL ? numbers[at] : at, id, type, matches);
+			if (error != 0)
+				return error;
 		}
 
-		/* Its media lists. */
-		holds = 1;
-		cascade_media_env(engine, &env);
-		for (index = 0; index < sheets[sheet].media_count && holds; index++)
-			holds = css_media_matches(sheets[sheet].media[index], &env);
-		if (!holds)
-			continue;
-
-		/* The user agent's sheet is the HTML Standard's, whose rules are in the HTML namespace: an SVG or MathML element is not styled by it. */
-		if (sheets[sheet].sheet->origin == CSS_ORIGIN_USER_AGENT && element->ns != DOM_NS_HTML)
-			continue;
-
-		/* The sheet's matching rules. */
-		cascade_sheet_enter(engine, &sheets[sheet]);
-		ranks = cascade_layer_ranks(engine, &sheets[sheet]);
-		error = cascade_collect_sheet(engine, element, sheets[sheet].sheet, ranks, (uint64_t)sheet, id, type, matches);
-		cascade_sheet_leave(engine);
-		if (error != 0)
-			return error;
+		/* The next tree with sheets; a tree that reaches the element twice is weighed where it comes first. */
+		listed = NULL;
+		while (listed == NULL && tree < tree_count) {
+			for (index = 0; index < tree && trees[index] != trees[tree]; index++)
+				;
+			if (index == tree)
+				listed = cascade_trees_find(engine, trees[tree]);
+			tree++;
+		}
+		if (listed == NULL)
+			break;
+		numbers = engine->tree_sheets + listed->start;
+		count = listed->count;
+		context = (uint32_t)tree;
+		ordered = 1;
 	}
 
 	/* The style attribute, more specific than any selector (the element's own, not its pseudo-elements'). */
@@ -7590,6 +8203,48 @@ cascade_collect(
 		return error;
 
 	/* Succeeded: every applying declaration is gathered. */
+	return 0;
+}
+
+/* Gathers the declarations of one of the engine's sheets that apply to an element, if its media hold. */
+static int
+cascade_collect_entry(
+	struct css_engine *engine,
+	struct dom_element *element,
+	size_t number,
+	struct vm_string *id,
+	struct vm_string *type,
+	struct wb_vector *matches)
+{
+	const struct cascade_sheet *entry;
+	const int *ranks;
+	struct css_media_env env;
+	size_t index;
+	int holds;
+	int error;
+
+	/* Its media lists. */
+	entry = (const struct cascade_sheet *)engine->sheets.items + number;
+	holds = 1;
+	cascade_media_env(engine, &env);
+	for (index = 0; index < entry->media_count && holds; index++)
+		holds = css_media_matches(entry->media[index], &env);
+	if (!holds)
+		return 0;
+
+	/* The user agent's sheet is the HTML Standard's, whose rules are in the HTML namespace: an SVG or MathML element is not styled by it. */
+	if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* The sheet's matching rules. */
+	cascade_sheet_enter(engine, entry);
+	ranks = cascade_layer_ranks(engine, entry);
+	error = cascade_collect_sheet(engine, element, entry->sheet, ranks, (uint64_t)number, id, type, matches);
+	cascade_sheet_leave(engine);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sheet's applying declarations are gathered. */
 	return 0;
 }
 
@@ -13359,6 +14014,7 @@ cascade_candidate_matches(
 	struct dom_element *element,
 	const struct css_selector *selector)
 {
+	uint32_t rule_sum;
 	int pseudo;
 	int matches;
 	int kind;
@@ -13395,8 +14051,17 @@ cascade_candidate_matches(
 	if (matches) {
 		engine->work.pseudo_seen |= 1 << pseudo;
 
-		/* Which selector it is, added up so that the order they are met in does not matter. */
-		engine->work.pseudo_rules_seen += (uint32_t)(((uintptr_t)selector >> 3) * 2654435761UL);
+		/* Which selector it is, added up so that the order the selectors are met in does not matter. */
+		rule_sum = (uint32_t)(((uintptr_t)selector >> 3) * 2654435761UL);
+
+		/*
+		 * On a page with shadow trees the sum also tells the sheet's place in its tree and the tree's: a change of the order
+		 * of two sheets changes what the pseudo-elements look like, though the set of their rules stays.  An odd factor
+		 * keeps the sum of one rule nonzero.
+		 */
+		if (engine->shadow_scopes)
+			rule_sum *= 2U * (engine->work.sheet_ordinal + (engine->work.sheet_context << 16)) + 1U;
+		engine->work.pseudo_rules_seen += rule_sum;
 	}
 
 	/* Its declarations are not the element's. */
@@ -15459,8 +16124,10 @@ cascade_features(
 	struct css_engine *engine)
 {
 	const struct cascade_sheet *entry;
+	const size_t *numbers;
 	unsigned features;
 	unsigned part;
+	size_t count;
 	size_t sheet;
 	size_t total;
 	size_t at;
@@ -15484,16 +16151,20 @@ cascade_features(
 	engine->nth_user_states = 0U;
 	total = 0;
 
+	/* The sheets looked at, each pair of sheet and reach once (every sheet when there is no room for the tables). */
+	(void)cascade_trees_make(engine);
+	count = cascade_distinct(engine, &numbers);
+
 	/* Counts the :has() the sheets have. */
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
-		entry = wb_vector_at(&engine->sheets, sheet);
+	for (sheet = 0; sheet < count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 		total += entry->sheet->has_entry_count;
 	}
 
 	/* What each sheet looks at. */
 	features = 0U;
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
-		entry = wb_vector_at(&engine->sheets, sheet);
+	for (sheet = 0; sheet < count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 		part = entry->sheet->features;
 
 		/* The user agent's own counting is told apart (it is of the children of a details element only). */
@@ -15516,8 +16187,8 @@ cascade_features(
 			features |= CASCADE_FEATURE_HAS_NESTED;
 		} else {
 			/* Lists the :has() of each sheet. */
-			for (sheet = 0; sheet < engine->sheets.count; sheet++) {
-				entry = wb_vector_at(&engine->sheets, sheet);
+			for (sheet = 0; sheet < count; sheet++) {
+				entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 
 				/* Lists the :has() of one sheet. */
 				for (at = 0; at < entry->sheet->has_entry_count; at++)
@@ -17939,6 +18610,8 @@ cascade_share_names_build(
 	const struct cascade_sheet *entry;
 	const struct css_name_positions *positions;
 	const struct vm_string *name;
+	const size_t *numbers;
+	size_t count;
 	size_t sheet;
 	size_t at;
 	size_t total;
@@ -17956,10 +18629,12 @@ cascade_share_names_build(
 	if (engine->share_memo != NULL)
 		memset(engine->share_memo, 0, (size_t)CASCADE_SHARE_MEMO * sizeof(*engine->share_memo));
 
-	/* Counts what the sheets read. */
+	/* Counts what the sheets read, each pair of sheet and reach once (every sheet when there is no room for the tables). */
+	(void)cascade_trees_make(engine);
+	count = cascade_distinct(engine, &numbers);
 	total = 0;
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
-		entry = wb_vector_at(&engine->sheets, sheet);
+	for (sheet = 0; sheet < count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 		positions = &entry->sheet->positions;
 		if (!positions->valid) {
 			engine->share_names_all = 1;
@@ -17992,8 +18667,8 @@ cascade_share_names_build(
 	engine->share_name_capacity = capacity;
 
 	/* The names of the attribute selectors on other attributes, each once. */
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
-		entry = wb_vector_at(&engine->sheets, sheet);
+	for (sheet = 0; sheet < count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 		positions = &entry->sheet->positions;
 		for (at = positions->other_start; at < positions->state_start; at++) {
 			name = positions->tests[at].simple->name;
@@ -18760,7 +19435,7 @@ cascade_share_change_reaches(
 {
 	/* What the selectors read of an element and what is around it, not of its attributes, is not in a key. */
 	if (kind != DOM_CHANGE_ATTRIBUTE)
-		return kind == DOM_CHANGE_SHADOW || kind == DOM_CHANGE_DOCUMENT || kind == DOM_CHANGE_SHEETS;
+		return kind == DOM_CHANGE_SHADOW || kind == DOM_CHANGE_DOCUMENT || kind == DOM_CHANGE_SHEETS || kind == DOM_CHANGE_SHADOW_SHEETS;
 
 	/* An attribute not told, or of an element that is not an HTML one (its attributes may have a namespace the name does not tell). */
 	if (attribute == NULL || element->ns != DOM_NS_HTML)
@@ -29368,6 +30043,8 @@ cascade_name_scope(
 	size_t old_count;
 	size_t new_count;
 	size_t changed_count;
+	const size_t *numbers;
+	size_t count;
 	size_t sheet;
 	size_t at;
 	size_t word;
@@ -29429,9 +30106,11 @@ cascade_name_scope(
 	below.deep_count = 0;
 	after.count = 0;
 	after.deep_count = 0;
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+	(void)cascade_trees_make(engine);
+	count = cascade_distinct(engine, &numbers);
+	for (sheet = 0; sheet < count; sheet++) {
 		/* A sheet without its tables of positions cannot tell. */
-		entry = wb_vector_at(&engine->sheets, sheet);
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 		if (!entry->sheet->positions.valid)
 			return 1;
 
@@ -29577,6 +30256,8 @@ cascade_attribute_scope(
 	struct vm_string *name;
 	uint64_t pseudos;
 	unsigned bits;
+	const size_t *numbers;
+	size_t count;
 	size_t sheet;
 	size_t at;
 	size_t index;
@@ -29618,9 +30299,11 @@ cascade_attribute_scope(
 	below.deep_count = 0;
 	after.count = 0;
 	after.deep_count = 0;
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+	(void)cascade_trees_make(engine);
+	count = cascade_distinct(engine, &numbers);
+	for (sheet = 0; sheet < count; sheet++) {
 		/* A sheet without its tables of positions cannot tell. */
-		entry = wb_vector_at(&engine->sheets, sheet);
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 		if (!entry->sheet->positions.valid)
 			return 1;
 
@@ -29714,6 +30397,8 @@ cascade_pseudos_scope(
 	struct cascade_name_subjects below;
 	struct cascade_name_subjects after;
 	unsigned bits;
+	const size_t *numbers;
+	size_t count;
 	size_t sheet;
 	size_t at;
 	int deep;
@@ -29724,9 +30409,11 @@ cascade_pseudos_scope(
 	below.deep_count = 0;
 	after.count = 0;
 	after.deep_count = 0;
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+	(void)cascade_trees_make(engine);
+	count = cascade_distinct(engine, &numbers);
+	for (sheet = 0; sheet < count; sheet++) {
 		/* A sheet without its tables of positions cannot tell. */
-		entry = wb_vector_at(&engine->sheets, sheet);
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 		if (!entry->sheet->positions.valid)
 			return 1;
 
@@ -29773,6 +30460,8 @@ cascade_user_scope(
 	unsigned bits;
 	unsigned scope;
 	size_t class_count;
+	const size_t *numbers;
+	size_t count;
 	size_t sheet;
 	size_t at;
 	int all;
@@ -29799,9 +30488,11 @@ cascade_user_scope(
 	below.deep_count = 0;
 	after.count = 0;
 	after.deep_count = 0;
-	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+	(void)cascade_trees_make(engine);
+	count = cascade_distinct(engine, &numbers);
+	for (sheet = 0; sheet < count; sheet++) {
 		/* A sheet without its tables of positions cannot tell. */
-		entry = wb_vector_at(&engine->sheets, sheet);
+		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 		positions = &entry->sheet->positions;
 		if (!positions->valid)
 			return CSS_RESTYLE_ALL;

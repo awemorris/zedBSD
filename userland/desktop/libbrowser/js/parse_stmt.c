@@ -839,7 +839,7 @@ stmt_with(
 
 	/* Not in strict code. */
 	if (parser->context.strict)
-		js_fail(parser, "Strict mode code may not include a with statement");
+		js_fail(parser, "strict code cannot hold a with statement");
 
 	/* The object and the body. */
 	node = js_node_new(parser, JS_NODE_WITH);

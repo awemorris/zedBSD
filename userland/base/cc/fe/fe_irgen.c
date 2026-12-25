@@ -97,6 +97,7 @@ static struct ir_operand scale_index(struct fe_irgen *gen, struct ir_operand ind
 static struct ir_operand read_lvalue(struct fe_irgen *gen, const struct fe_value *lvalue);
 static struct ir_operand write_lvalue(struct fe_irgen *gen, const struct fe_value *lvalue, struct ir_operand operand);
 static uint32_t local_slot(struct fe_irgen *gen, struct fe_symbol *symbol);
+static uint32_t open_scope(struct fe_irgen *gen);
 static uint32_t temporary_slot(struct fe_irgen *gen, uint64_t size, unsigned align);
 static void copy_aggregate(struct fe_irgen *gen, struct ir_operand destination, struct ir_operand source, uint64_t size, unsigned align, int is_volatile);
 static int gen_ident(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
@@ -125,6 +126,9 @@ static void unit_store(struct fe_irgen *gen, const struct fe_value *field, struc
 static ir_vreg bitfield_read(struct fe_irgen *gen, const struct fe_value *field);
 static ir_vreg bitfield_write(struct fe_irgen *gen, const struct fe_value *field, struct ir_operand value);
 static int gen_expression_statement(struct fe_irgen *gen, const struct fe_expr *expr);
+static int gen_full_expression(struct fe_irgen *gen, const struct fe_expr *expr);
+static int is_copied_type(const struct fe_type *type);
+static int gen_operand_value(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_asm(struct fe_irgen *gen, const struct fe_asm *inline_asm);
 static int gen_function_entry(struct fe_irgen *gen);
 static void gen_function_exit(struct fe_irgen *gen);
@@ -276,6 +280,10 @@ fe_irgen_symbol(
 	if (entity->attrs.has_visibility != 0)
 		target->visibility = entity->attrs.visibility;
 
+	/* A function keeps the largest alignment its declarations ask for; an object has the one its definition gave it. */
+	if (entity->kind == FE_SYM_FUNCTION && entity->attrs.aligned > target->align)
+		target->align = entity->attrs.aligned;
+
 	/* Succeeded: the number of the module symbol. */
 	return number;
 }
@@ -334,8 +342,8 @@ fe_irgen_string(
  * image.  The alignment is the type's preferred one (on i386, 8 for double,
  * long long and their arrays and complex types, as GCC places them), raised
  * by an alignment attribute and, on x86_64, to 16 for an array of 16 bytes or
- * more, as the psABI asks of an array variable.  The object is read only when its type is const and no
- * pointer in it needs a relocation.  Returns 0, or -1 after a diagnostic.
+ * more, as the psABI asks of an array variable.  The object is read only when its type is const; emission
+ * chooses the section of a const object that holds pointers.  Returns 0, or -1 after a diagnostic.
  */
 int
 fe_irgen_object(
@@ -402,10 +410,14 @@ fe_irgen_object(
 			return -1;
 	}
 
-	/* A const object with no pointer to relocate lives in read-only data. */
+	/*
+	 * A const object lives in read-only data.  When it holds pointers to
+	 * relocate, the section that emission chooses lets the dynamic linker
+	 * write them first.
+	 */
 	is_const = is_const_object(type);
 	is_read_only = 0;
-	if (data->relocs.count == 0 && is_const != 0)
+	if (is_const != 0)
 		is_read_only = 1;
 
 	target->read_only = is_read_only;
@@ -694,7 +706,7 @@ irgen_expr_nested(
 		/* The left value is only evaluated, and read when it is a volatile or atomic object; the right one is the value of the pair, read as a value, which is an atomic read for an atomic object. */
 		status = gen_expression_statement(gen, expr->left);
 		if (status == 0)
-			status = fe_irgen_rvalue(gen, expr->right, value);
+			status = gen_operand_value(gen, expr->right, value);
 
 		break;
 
@@ -984,7 +996,7 @@ irgen_stmt_nested(
 
 	case FE_S_EXPR:
 		if (stmt->expr != NULL)
-			status = gen_expression_statement(gen, stmt->expr);
+			status = gen_full_expression(gen, stmt->expr);
 
 		break;
 
@@ -2353,6 +2365,10 @@ local_slot(
 	number = ir_slot_new(gen->func, size, align, symbol->name);
 	symbol->slot = number + 1;
 
+	/* The object lives as long as its block, and its bytes may serve other blocks after that. */
+	slot = ir_slot_at(gen->func, number);
+	slot->scope = gen->block_scope;
+
 	/* A scalar whose address is never taken may live in a register; a volatile or atomic object and the others stay in memory. */
 	is_scalar = fe_type_is_scalar(type);
 	is_volatile = type_is_volatile(type);
@@ -2361,26 +2377,44 @@ local_slot(
 	    is_volatile == 0 &&
 	    atomic_type == NULL &&
 	    symbol->address_taken == 0 &&
-	    gen->function->calls_returns_twice == 0) {
-		slot = ir_slot_at(gen->func, number);
+	    gen->function->calls_returns_twice == 0)
 		slot->address_taken = 0;
-	}
 
 	/* Succeeded: the slot of the object. */
 	return number;
 }
 
-/* Returns a slot for a temporary of size bytes that lives to the end of the function. */
+/* Returns a new scope inside the current one, or the current one when the function shares no slots. */
+static uint32_t
+open_scope(
+	struct fe_irgen *gen)
+{
+	uint32_t scope;
+
+	/* A function that may return twice keeps every object in bytes of its own, so it makes no scopes (C11 7.13.2.1). */
+	if (gen->function->calls_returns_twice != 0)
+		return gen->builder.scope;
+
+	scope = ir_scope_new(gen->func, gen->builder.scope);
+
+	/* Succeeded: the new scope. */
+	return scope;
+}
+
+/* Returns a slot for a temporary of size bytes that lives as long as the current scope. */
 static uint32_t
 temporary_slot(
 	struct fe_irgen *gen,
 	uint64_t size,
 	unsigned align)
 {
+	struct ir_slot *slot;
 	uint32_t number;
 
 	/* The slot starts address taken, which is right for a temporary that is copied through its address. */
 	number = ir_slot_new(gen->func, size, frame_slot_align(gen, align), NULL);
+	slot = ir_slot_at(gen->func, number);
+	slot->scope = gen->builder.scope;
 
 	/* Succeeded: the slot. */
 	return number;
@@ -3138,7 +3172,7 @@ gen_conditional(
 
 	/* The first result. */
 	start_block(gen, first_block);
-	status = fe_irgen_rvalue(gen, expr->right, &arm);
+	status = gen_operand_value(gen, expr->right, &arm);
 	if (status != 0)
 		return -1;
 
@@ -3160,7 +3194,7 @@ gen_conditional(
 
 	/* The second result. */
 	start_block(gen, second_block);
-	status = fe_irgen_rvalue(gen, expr->third, &arm);
+	status = gen_operand_value(gen, expr->third, &arm);
 	if (status != 0)
 		return -1;
 
@@ -3212,6 +3246,7 @@ gen_assign(
 	enum ir_type ir_type;
 	uint64_t size;
 	unsigned align;
+	int is_volatile;
 	int status;
 
 	/* The object assigned to is found first, then the value is computed. */
@@ -3241,13 +3276,17 @@ gen_assign(
 		return 0;
 	}
 
-	/* An aggregate is copied byte for byte. */
+	/* An aggregate is copied byte for byte; the copy is an access to a volatile object on either side. */
 	if (left.kind == FE_VALUE_ADDRESS && left.type == IR_BLK) {
 		destination = address_operand(gen, &left);
 		source = address_operand(gen, &right);
 		size = fe_type_size(gen->ctx, expr->type, &expr->loc);
 		align = fe_type_align(gen->ctx, expr->type);
-		copy_aggregate(gen, destination, source, size, copy_align(align, left.align, right.align), left.is_volatile);
+		is_volatile = left.is_volatile;
+		if (right.is_volatile != 0)
+			is_volatile = 1;
+
+		copy_aggregate(gen, destination, source, size, copy_align(align, left.align, right.align), is_volatile);
 		set_address(value, destination, IR_BLK, 0, copy_align(align, left.align, 0), 0);
 		return 0;
 	}
@@ -4033,13 +4072,85 @@ bitfield_write(
 	return held.u.vreg;
 }
 
+/* Tells whether a value of the type is carried by the address of its storage and copied as a whole: a structure or union of known size, or a complex number; 1 or 0. */
+static int
+is_copied_type(
+	const struct fe_type *type)
+{
+	int is_complex;
+
+	/* A structure or union of an incomplete type has no size to copy. */
+	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) {
+		if (type->record->complete != 0)
+			return 1;
+
+		return 0;
+	}
+
+	/* Of the other types only the complex ones are. */
+	is_complex = fe_type_is_complex(type);
+	return is_complex;
+}
+
+/*
+ * Generates an operand whose value is the value of a larger expression: a
+ * result of ?: or the right operand of the comma operator.
+ *
+ * An aggregate is carried by the address of its storage, and the code that
+ * uses the value no longer knows that the storage is volatile.  A volatile
+ * structure, union or complex number is therefore copied to a temporary here,
+ * which is the one access the program asked for (C90 6.5.3) even when the
+ * value is not used.
+ */
+static int
+gen_operand_value(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct ir_operand copy;
+	struct ir_operand source;
+	uint64_t size;
+	unsigned align;
+	uint32_t slot;
+	int is_copied;
+	int is_volatile;
+	int status;
+
+	/* Generates the value; an atomic object is read by an atomic load. */
+	status = fe_irgen_rvalue(gen, expr, value);
+	if (status != 0)
+		return -1;
+
+	/* A scalar was read, and a structure of an incomplete type has no size to read. */
+	is_copied = is_copied_type(expr->type);
+	if (expr->is_lvalue == 0 || is_copied == 0)
+		return 0;
+
+	/* An atomic object was read too. */
+	is_volatile = lvalue_is_volatile(expr);
+	if (is_volatile == 0 || lvalue_atomic_type(expr) != NULL)
+		return 0;
+
+	/* Copies the volatile object; the copy is the value. */
+	size = fe_type_size(gen->ctx, expr->type, &expr->loc);
+	align = fe_type_align(gen->ctx, expr->type);
+	slot = temporary_slot(gen, size, align);
+	copy = emit_slot_address(gen, slot);
+	source = address_operand(gen, value);
+	copy_aggregate(gen, copy, source, size, copy_align(align, value->align, 0), 1);
+	set_address(value, copy, IR_BLK, 0, align, 0);
+
+	/* Succeeded: the address of the copy. */
+	return 0;
+}
+
 /*
  * Generates an expression statement: the value is thrown away.
  *
- * A volatile scalar object named alone is still read once, because reading
- * it is an access the program asked for (C90 6.5.3); an atomic one is read
- * by an atomic load, and a volatile structure or union is copied to a
- * temporary.
+ * A volatile object named alone is still read once, because reading it is an
+ * access the program asked for (C90 6.5.3); an atomic scalar is read by an
+ * atomic load.
  */
 static int
 gen_expression_statement(
@@ -4047,46 +4158,23 @@ gen_expression_statement(
 	const struct fe_expr *expr)
 {
 	struct fe_value value;
-	struct ir_operand copy;
-	struct ir_operand source;
-	uint64_t size;
-	unsigned align;
-	uint32_t slot;
-	int is_volatile;
+	int is_read;
 	int is_scalar;
+	int is_copied;
 	int status;
 
-	/* An lvalue of a volatile structure or union is copied to a temporary for the access; one of an incomplete type has no size to read. */
-	if (expr->is_lvalue != 0 &&
-	    (expr->type->kind == FE_TY_STRUCT || expr->type->kind == FE_TY_UNION) &&
-	    expr->type->record->complete != 0) {
-		is_volatile = lvalue_is_volatile(expr);
-		if (is_volatile != 0) {
-			status = fe_irgen_expr(gen, expr, &value);
-			if (status != 0)
-				return -1;
-
-			size = fe_type_size(gen->ctx, expr->type, &expr->loc);
-			align = fe_type_align(gen->ctx, expr->type);
-			slot = temporary_slot(gen, size, align);
-			copy = emit_slot_address(gen, slot);
-			source = address_operand(gen, &value);
-			copy_aggregate(gen, copy, source, size, copy_align(align, value.align, 0), 1);
-			return 0;
-		}
-	}
-
-	/* An lvalue of a volatile or an atomic scalar is loaded for the access. */
-	is_volatile = 0;
+	/* An lvalue of a volatile object, or of an atomic scalar, is read for the access. */
+	is_read = 0;
 	is_scalar = fe_type_is_scalar(expr->type);
-	if (expr->is_lvalue != 0 && is_scalar != 0) {
-		is_volatile = lvalue_is_volatile(expr);
-		if (is_volatile == 0 && lvalue_atomic_type(expr) != NULL)
-			is_volatile = 1;
+	is_copied = is_copied_type(expr->type);
+	if (expr->is_lvalue != 0 && (is_scalar != 0 || is_copied != 0)) {
+		is_read = lvalue_is_volatile(expr);
+		if (is_scalar != 0 && lvalue_atomic_type(expr) != NULL)
+			is_read = 1;
 	}
 
-	if (is_volatile != 0)
-		status = fe_irgen_rvalue(gen, expr, &value);
+	if (is_read != 0)
+		status = gen_operand_value(gen, expr, &value);
 	else
 		status = fe_irgen_expr(gen, expr, &value);
 
@@ -4508,6 +4596,22 @@ gen_function_exit(
 	ir_emit_ret(&gen->builder, ir_opd_imm(0));
 }
 
+/* Evaluates a full expression for its effects; its temporaries end with it (C11 6.2.4p8). */
+static int
+gen_full_expression(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr)
+{
+	uint32_t outer_scope;
+	int status;
+
+	outer_scope = gen->builder.scope;
+	gen->builder.scope = open_scope(gen);
+	status = gen_expression_statement(gen, expr);
+	gen->builder.scope = outer_scope;
+	return status;
+}
+
 /* Generates the items of a compound statement in order. */
 static int
 gen_compound(
@@ -4515,6 +4619,8 @@ gen_compound(
 	const struct fe_stmt *stmt)
 {
 	ir_vreg saved_stack;
+	uint32_t outer_scope;
+	uint32_t outer_block_scope;
 	unsigned index;
 	unsigned base;
 	int status;
@@ -4522,6 +4628,12 @@ gen_compound(
 
 	/* The arrays declared from here on end with the block. */
 	base = (unsigned)gen->vla_saves.count;
+
+	/* The block is a scope: its objects and temporaries end with it (C11 6.2.4p6). */
+	outer_scope = gen->builder.scope;
+	outer_block_scope = gen->block_scope;
+	gen->builder.scope = open_scope(gen);
+	gen->block_scope = gen->builder.scope;
 
 	/* Each declaration and statement of the block, in order. */
 	failed = 0;
@@ -4539,6 +4651,10 @@ gen_compound(
 		gen_vla_scope_exit(gen, saved_stack);
 		zc_vec_truncate(&gen->vla_saves, base);
 	}
+
+	/* The code after the block belongs to the enclosing one again. */
+	gen->builder.scope = outer_scope;
+	gen->block_scope = outer_block_scope;
 
 	if (failed != 0)
 		return -1;
@@ -4573,6 +4689,8 @@ gen_statement_expression(
 	unsigned count;
 	unsigned index;
 	unsigned base;
+	uint32_t outer_scope;
+	uint32_t outer_block_scope;
 	uint32_t slot;
 	int status;
 	int failed;
@@ -4582,6 +4700,12 @@ gen_statement_expression(
 
 	/* The arrays declared from here on end with the block. */
 	base = (unsigned)gen->vla_saves.count;
+
+	/* The block of the statement expression is a scope, as any block is. */
+	outer_scope = gen->builder.scope;
+	outer_block_scope = gen->block_scope;
+	gen->builder.scope = open_scope(gen);
+	gen->block_scope = gen->builder.scope;
 
 	/* The items before the value run as statements; the value is the item the typing chose. */
 	count = body->item_count;
@@ -4609,8 +4733,15 @@ gen_statement_expression(
 		status = fe_irgen_rvalue(gen, expr->left, value);
 		if (status != 0)
 			failed = 1;
+	}
 
-		if (status == 0 && value->kind == FE_VALUE_ADDRESS && value->type == IR_BLK) {
+	/* The block ends here, so what follows is made in the enclosing scope and can not take the bytes of the block's objects. */
+	gen->builder.scope = outer_scope;
+	gen->block_scope = outer_block_scope;
+
+	/* An aggregate value is copied into a temporary of the enclosing scope. */
+	if (failed == 0 && expr->left != NULL) {
+		if (value->kind == FE_VALUE_ADDRESS && value->type == IR_BLK) {
 			size = fe_type_size(gen->ctx, expr->type, &expr->loc);
 			align = fe_type_align(gen->ctx, expr->type);
 			slot = temporary_slot(gen, size, align);
@@ -4649,6 +4780,7 @@ gen_local_declaration(
 {
 	struct fe_symbol *symbol;
 	struct fe_value discarded;
+	uint32_t outer_scope;
 	int is_variable_array;
 	int is_variable;
 	int is_zeroed;
@@ -4714,7 +4846,11 @@ gen_local_declaration(
 	if (decl->init == NULL)
 		return 0;
 
+	/* The temporaries of the initializer end with it; a compound literal in it keeps the block's scope (C11 6.2.4p8, 6.5.2.5p5). */
+	outer_scope = gen->builder.scope;
+	gen->builder.scope = open_scope(gen);
 	status = gen_initialization(gen, symbol, decl->init);
+	gen->builder.scope = outer_scope;
 	if (status != 0)
 		return -1;
 
@@ -4794,7 +4930,7 @@ gen_initialization(
 			text = address_operand(gen, &source);
 			item_align = fe_type_align(gen->ctx, item->type);
 			item_align = copy_align(item_align, reduce_align(align, (int64_t)item->offset), source.align);
-			copy_aggregate(gen, destination, text, size, item_align, 0);
+			copy_aggregate(gen, destination, text, size, item_align, source.is_volatile);
 			continue;
 		}
 
@@ -5104,7 +5240,7 @@ gen_for(
 
 	/* Runs the first clause once, for its effects. */
 	if (stmt->expr != NULL) {
-		status = gen_expression_statement(gen, stmt->expr);
+		status = gen_full_expression(gen, stmt->expr);
 		if (status != 0)
 			return -1;
 	}
@@ -5149,7 +5285,7 @@ gen_for(
 	/* Runs the third clause after each pass and goes back to the head. */
 	if (step_block != NULL) {
 		start_block(gen, step_block);
-		status = gen_expression_statement(gen, stmt->step);
+		status = gen_full_expression(gen, stmt->step);
 		if (status != 0)
 			return -1;
 
@@ -5862,6 +5998,9 @@ gen_vla_declaration(
 	/* The address is kept in a slot of the object so that every use reads the one allocated by the latest declaration. */
 	slot = temporary_slot(gen, ir_type_size(address_ir_type(gen)), ir_type_size(address_ir_type(gen)));
 	symbol->slot = slot + 1;
+
+	/* The array's address is read wherever its name is used, so the slot that keeps it shares its bytes with none. */
+	ir_slot_at(gen->func, slot)->scope = 0;
 	address = emit_slot_address(gen, slot);
 	set_address(&holder, address, address_ir_type(gen), 0, ir_type_size(address_ir_type(gen)), 0);
 	emit_store(gen, &holder, address_ir_type(gen), ir_opd_vreg(storage));
@@ -7766,35 +7905,54 @@ gen_for_decl(
 {
 	struct fe_stmt loop;
 	ir_vreg saved_stack;
+	uint32_t outer_scope;
+	uint32_t outer_block_scope;
 	unsigned index;
 	unsigned base;
 	int status;
+	int failed;
 
 	/* The arrays the declaration makes end with the statement. */
 	base = (unsigned)gen->vla_saves.count;
 
+	/* The statement is a scope of its own, which holds the declaration and the loop (C99 6.8.5p5). */
+	outer_scope = gen->builder.scope;
+	outer_block_scope = gen->block_scope;
+	gen->builder.scope = open_scope(gen);
+	gen->block_scope = gen->builder.scope;
+
 	/* Each declared object is initialized in order. */
+	failed = 0;
 	for (index = 0;
-	     index < stmt->init_decl->decl_count;
+	     index < stmt->init_decl->decl_count && failed == 0;
 	     index++) {
 		status = gen_local_declaration(gen, &stmt->init_decl->decls[index]);
 		if (status != 0)
-			return -1;
+			failed = 1;
 	}
 
 	/* The rest is the ordinary loop, over a copy that has no declaration left. */
-	loop = *stmt;
-	loop.init_decl = NULL;
-	status = gen_for(gen, &loop);
-	if (status != 0)
-		return -1;
+	if (failed == 0) {
+		loop = *stmt;
+		loop.init_decl = NULL;
+		status = gen_for(gen, &loop);
+		if (status != 0)
+			failed = 1;
+	}
 
 	/* The end of the statement gives back the stack of an array the declaration made (C99 6.8.5p5). */
-	if (gen->vla_saves.count > base) {
+	if (failed == 0 && gen->vla_saves.count > base) {
 		saved_stack = *(ir_vreg *)zc_vec_at(&gen->vla_saves, base);
 		gen_vla_scope_exit(gen, saved_stack);
 		zc_vec_truncate(&gen->vla_saves, base);
 	}
+
+	/* The code after the statement belongs to the enclosing scope again. */
+	gen->builder.scope = outer_scope;
+	gen->block_scope = outer_block_scope;
+
+	if (failed != 0)
+		return -1;
 
 	/* Succeeded: the for statement is generated. */
 	return 0;

@@ -79,13 +79,14 @@ static int warn_no_lto(const struct ccd_options *options, struct zc_diag *diag);
 static int report_unused_operand(const struct ccd_operand *operand, const char *reason, struct zc_diag *diag);
 static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
-static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, struct zc_diag *diag);
+static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, int *near_branches, struct zc_diag *diag);
 static void front_end_options(const struct ccd_options *options, struct fe_options *fe);
 static void set_module_options(const struct ccd_options *options, struct ir_module *module);
 static int openmp_in_effect(const struct ccd_options *options);
 static int module_has_omp(const struct ir_module *module);
+static int module_shortens_branches(const struct ir_module *module);
 static int add_openmp_library(const struct ccd_options *options, struct link_command *link, struct zc_diag *diag);
-static int assemble_text(const struct ccd_options *options, const char *name, const struct zc_buf *assembly, struct zc_obj *obj, struct zc_diag *diag);
+static int assemble_text(const struct ccd_options *options, const char *name, const struct zc_buf *assembly, int near_branches, struct zc_obj *obj, struct zc_diag *diag);
 static int write_object(const struct zc_obj *obj, const char *path, struct zc_diag *diag);
 static void make_dependencies(const struct ccd_options *options, struct pp_state *pp, const char *source, const char *object_path, struct zc_buf *text);
 static int write_dependencies(const struct ccd_options *options, struct pp_state *pp, const char *source, const char *object_path, struct zc_diag *diag);
@@ -503,7 +504,13 @@ open_preprocessor(
 		define->undefine = 0;
 		define->text = "__STRICT_ANSI__=1";
 	}
+
+	/* Without a sysroot there is no standard directory: the headers of the system that runs cc are not the target's. */
 	pp_options->standard_dir = paths->include_dir;
+	if (options->sysroot == NULL)
+		pp_options->standard_dir = NULL;
+
+	/* What the options leave out of it, and the kind of the source. */
 	pp_options->no_standard_includes = options->no_standard_includes;
 	pp_options->no_library_includes = options->no_library_includes;
 	pp_options->assembler = 0;
@@ -590,8 +597,15 @@ set_module_options(
 	/* The features start as the target's defaults; the options' are those with the -m words applied. */
 	module->features = options->features;
 	module->pic = options->pic;
+	module->fixed_address = options->fixed_address;
+
 	module->openmp = openmp_in_effect(options);
 	module->no_inline = options->no_inline;
+	module->function_sections = options->function_sections;
+	module->data_sections = options->data_sections;
+	module->has_frame_limit = options->has_frame_limit;
+	module->frame_limit = options->frame_limit;
+	module->frame_limit_is_error = options->frame_limit_is_error;
 
 	/* The passes of the level and of -fzcc-pass, and the functions they are limited to. */
 	module->passes = options->passes;
@@ -662,26 +676,33 @@ front_end_options(
 	fe->pedantic_errors = options->pedantic_errors;
 	fe->allow_bool = options->allow_bool;
 	fe->warn_all = options->warn_all;
+	fe->gnu_dialect = (options->strict_ansi == 0);
 	fe->openmp = openmp_in_effect(options);
 	fe->freestanding = options->freestanding;
 	fe->default_visibility = options->default_visibility;
 }
 
-/* Fe + opt + lower + cg. */
+/*
+ * Fe + opt + lower + cg.  *near_branches is set when the text has to be
+ * assembled with every branch in its near form.
+ */
 static int
 compile_to_assembly(
 	const struct ccd_options *options,
 	struct pp_state *pp,
 	const char *path,
 	struct zc_buf *assembly,
+	int *near_branches,
 	struct zc_diag *diag)
 {
 	struct fe_options fe;
 	struct ir_module module;
 	unsigned long errors_before;
+	int shortens;
 	int status;
 
 	/* The front end follows the options' language and extension diagnostics. */
+	*near_branches = 0;
 	verbose_line(options, "cc1 %s", path);
 	errors_before = diag->error_count;
 	front_end_options(options, &fe);
@@ -733,10 +754,56 @@ compile_to_assembly(
 		return -1;
 	}
 
+	/* The x86_64 assembler shortens the branches of this text only when the short-branch pass is on for it. */
+	shortens = module_shortens_branches(&module);
+	if (options->target->arch == ZC_ARCH_X86_64 && shortens == 0)
+		*near_branches = 1;
+
 	/* The module's locations point into the preprocessor, which the caller closes after this. */
 	ir_module_free(&module);
 
 	/* Succeeded: assembly holds the text. */
+	return 0;
+}
+
+/*
+ * Tells whether the short-branch pass is on for the module: for some function
+ * with a body, or, in a module without one, in the set of the module.  A range
+ * of -fzcc-opt-range that holds no function thus leaves the text as -O1 does.
+ */
+static int
+module_shortens_branches(
+	const struct ir_module *module)
+{
+	const struct ir_symbol *symbol;
+	uint32_t symbol_count;
+	uint32_t symbol_number;
+	int has_body;
+
+	/* Looks for a function whose set has the pass. */
+	has_body = 0;
+	symbol_count = ir_symbol_count(module);
+	for (symbol_number = 0;
+	     symbol_number < symbol_count;
+	     symbol_number++) {
+		symbol = ir_symbol_at(module, symbol_number);
+		if (symbol->func == NULL)
+			continue;
+
+		has_body = 1;
+		if ((symbol->func->passes & IR_PASS_SHORT_BRANCH) != 0)
+			return 1;
+	}
+
+	/* A module with functions none of which has the pass keeps the near branches. */
+	if (has_body != 0)
+		return 0;
+
+	/* Without a function, only the module's set speaks. */
+	if ((module->passes & IR_PASS_SHORT_BRANCH) != 0)
+		return 1;
+
+	/* Succeeded: the pass is off. */
 	return 0;
 }
 
@@ -746,6 +813,7 @@ assemble_text(
 	const struct ccd_options *options,
 	const char *name,
 	const struct zc_buf *assembly,
+	int near_branches,
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
@@ -753,6 +821,7 @@ assemble_text(
 	const char *text;
 	int warnings_suppressed;
 	int warnings_are_errors;
+	unsigned text_flags;
 	int status;
 
 	/* An empty text has no bytes to point at. */
@@ -773,9 +842,16 @@ assemble_text(
 	/* The e_flags of the object name the floating-point ABI the features ask for. */
 	target = zc_target_for_features(options->target, options->features);
 
+	/* What the compiler asks of its text: near branches when the pass that shortens them is off, and no compressed instruction when the architecture has none. */
+	text_flags = 0U;
+	if (near_branches != 0)
+		text_flags |= AS_TEXT_NEAR_BRANCHES;
+	if ((options->features & ZC_FEAT_RISCV_NO_C) != 0)
+		text_flags |= AS_TEXT_NO_COMPRESSED;
+
 	/* Assembles it for the target, with .incbin searching the -I directories; the object is freed again when the assembler reported errors. */
 	zc_obj_init(obj, target);
-	status = as_assemble_with_paths(name, text, assembly->length, target, (const char *const *)options->include_dirs.items, options->include_dirs.count, obj, diag);
+	status = as_assemble_compiled(name, text, assembly->length, target, (const char *const *)options->include_dirs.items, options->include_dirs.count, text_flags, obj, diag);
 
 	/* The compiler's own warnings of the next operand are not the assembler's. */
 	diag->warnings_suppressed = warnings_suppressed;
@@ -1437,6 +1513,7 @@ process_c_operand(
 	char *object_path;
 	char *output;
 	unsigned long errors_before;
+	int near_branches;
 	int status;
 	int dependencies_status;
 
@@ -1454,7 +1531,7 @@ process_c_operand(
 
 	/* Compiles it to assembly text.  An error the preprocessor reported while it opened the source fails it as well, though the text could be read to its end. */
 	zc_buf_init(&assembly);
-	status = compile_to_assembly(options, pp, operand->text, &assembly, diag);
+	status = compile_to_assembly(options, pp, operand->text, &assembly, &near_branches, diag);
 	if (diag->error_count != errors_before)
 		status = -1;
 
@@ -1490,7 +1567,7 @@ process_c_operand(
 
 	/* Assembles the text into an object. */
 	obj = zc_xmalloc(sizeof(*obj));
-	status = assemble_text(options, operand->text, &assembly, obj, diag);
+	status = assemble_text(options, operand->text, &assembly, near_branches, obj, diag);
 	zc_buf_free(&assembly);
 	if (status != 0) {
 		free(obj);
@@ -1574,7 +1651,7 @@ process_assembly_operand(
 
 	/* Assembles it. */
 	obj = zc_xmalloc(sizeof(*obj));
-	status = assemble_text(options, operand->text, &text, obj, diag);
+	status = assemble_text(options, operand->text, &text, 0, obj, diag);
 	zc_buf_free(&text);
 	if (status != 0) {
 		free(obj);

@@ -2271,8 +2271,9 @@ struct css_style {
 	int pseudo_elements;
 	/*
 	 * For an element: a sum that tells which rules for its pseudo-elements match it (it differs
-	 * when the set differs), so a change of that set shows in a comparison of two styles; 0 for a
-	 * pseudo-element's own style.
+	 * when the set differs, and on a page with shadow trees when the order of their sheets in a
+	 * tree, or their trees, differ), so a change of that shows in a comparison of two styles; 0
+	 * for a pseudo-element's own style.
 	 */
 	uint32_t pseudo_rules;
 
@@ -2416,9 +2417,29 @@ int css_rule_model_delete(struct css_rule_model *model, size_t index);
 unsigned css_rule_model_closing(const struct css_rule_model *model, uint32_t id);
 int css_rule_model_replace(struct css_rule_model *model, const uint16_t *units, size_t length, size_t index);
 
+/*
+ * What of a sheet reaches past its tree, so that an engine cannot take the sheet in or out alone (css_sheet_wide): the
+ * @keyframes, @font-face, @property, @layer, @position-try and @import rules and the counters and quotes; and, set by a
+ * gatherer for a tree, a <link> element in it.
+ */
+#define CSS_SHEET_WIDE_KEYFRAMES	0x01U
+#define CSS_SHEET_WIDE_FONT_FACE	0x02U
+#define CSS_SHEET_WIDE_PROPERTY		0x04U
+#define CSS_SHEET_WIDE_LAYER		0x08U
+#define CSS_SHEET_WIDE_POSITION_TRY	0x10U
+#define CSS_SHEET_WIDE_IMPORT		0x20U
+#define CSS_SHEET_WIDE_COUNTERS		0x40U
+#define CSS_SHEET_WIDE_LINK		0x80U
+
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
+/* One more holder of a sheet; css_sheet_destroy lets one go, and the last one frees it. */
 void css_sheet_destroy(struct css_sheet *sheet);
+struct css_sheet *css_sheet_hold(struct css_sheet *sheet);
+/* How many holders a sheet has. */
+unsigned css_sheet_holds(const struct css_sheet *sheet);
+/* What of a sheet reaches past its tree (CSS_SHEET_WIDE_*; 0: nothing). */
+unsigned css_sheet_wide(const struct css_sheet *sheet);
 int css_sheet_create_property(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *name, size_t name_length, const uint16_t *syntax, size_t syntax_length, int inherits, const uint16_t *initial, size_t initial_length);
 size_t css_sheet_import_count(const struct css_sheet *sheet);
 size_t css_sheet_font_face_count(const struct css_sheet *sheet);
@@ -2531,7 +2552,11 @@ void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);
 int css_engine_orders_content(const struct css_engine *engine);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
-int css_engine_add_parsed(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
+/*
+ * An engine holds each sheet added to it (css_engine_add_parsed, css_engine_add_layered) until it goes, so its adder may let its
+ * own holder go at any time; css_engine_add_owned takes the caller's holder.  The media lists stay the adder's.
+ */
+int css_engine_add_parsed(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
 int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
 
 /*
@@ -2543,7 +2568,7 @@ int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, con
  */
 int css_engine_layers_begin(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t within, size_t import, size_t *number);
 int css_engine_layers_import(struct css_engine *engine, size_t number, size_t import);
-int css_engine_add_layered(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
+int css_engine_add_layered(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
 void css_engine_layers_drop(struct css_engine *engine, size_t number);
 void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 
@@ -2572,6 +2597,11 @@ int css_animation_is_off(void);
 /* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend).  Reports what it was, to be put back. */
 int css_compute_forbid(int forbid);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
+/*
+ * Takes the sheets of shadow trees out of an engine (it holds them until it goes), the others keeping their order.  0, or
+ * EBUSY while a lane is open or the engine is shared, or ENOMEM, with the engine as it was.
+ */
+int css_engine_remove_scopes(struct css_engine *engine, const struct dom_node *const *scopes, size_t count);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
 int css_engine_media_holds(const struct css_engine *engine, const struct css_media *media);

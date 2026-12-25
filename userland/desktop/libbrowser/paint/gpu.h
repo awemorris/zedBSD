@@ -79,6 +79,7 @@ struct paint_gpu_group;
 struct paint_gpu_layers;
 struct paint_gpu_textures;
 struct paint_canvases;
+struct paint_videos;
 struct paint_diagnose;
 struct gpu_instance;
 
@@ -126,6 +127,20 @@ struct paint_gpu {
 	 */
 	VkPipeline flat_pipeline;
 	VkPipeline tint_pipeline;
+	/*
+	 * The short ways of the glyphs (upright, in their own color, with no rounded clip) and the images (with their own
+	 * colors, on whole pixels; a large one that a rounded clip cuts, between its corners), which draw the same
+	 * pixels as the pipeline above; either is none when it could not be made.
+	 */
+	VkPipeline glyph_pipeline;
+	VkPipeline image_pipeline;
+	/*
+	 * The items the pipeline above does not draw, each with a shader of its own (the V3D's registers do not hold
+	 * them beside the rest): a piece of a blurred shadow, and a glyph that shows an image.  Both are made with the
+	 * pipeline above, and the renderer does not open without them.
+	 */
+	VkPipeline shadow_pipeline;
+	VkPipeline tile_pipeline;
 	VkDescriptorPool descriptor_pool;
 	VkDescriptorSet set;
 	VkSampler sampler;
@@ -189,6 +204,8 @@ struct paint_gpu {
 	struct paint_gpu_textures *textures;
 	/* The pictures of canvases drawn from their records (canvas-gpu.h); NULL until the first is met. */
 	struct paint_canvases *canvases;
+	/* The textures of videos drawn from their planes (video-gpu.h); NULL until the first is met. */
+	struct paint_videos *videos;
 	/* The number of the frame being staged, which the pictures' least-recently-used order counts in. */
 	uint64_t frame;
 	/* How many times the atlas was made or started over: the places of glyphs and images hold only while it stays. */
@@ -231,7 +248,7 @@ struct paint_gpu {
 	/*
 	 * The measuring and checking modes the environment asks for (diagnose.h): the state of the counters and the check
 	 * (NULL when neither is on) and the way the frame is drawn (PAINT_DRAW_*).  long_only is set while the check
-	 * records its second drawing, which draws every item by the long shader.
+	 * records its second drawing, which takes no short way (the shadows' and the images' glyphs keep their shaders).
 	 */
 	struct paint_diagnose *diagnose;
 	int draw_mode;

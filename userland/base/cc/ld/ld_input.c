@@ -100,6 +100,7 @@ lk_ctx_init(
 	zc_vec_init(&ctx->globals, sizeof(struct lk_symbol *));
 	zc_hash_init(&ctx->comdat);
 	zc_vec_init(&ctx->outputs, sizeof(struct lk_output_section *));
+	zc_hash_init(&ctx->output_names);
 	zc_vec_init(&ctx->segments, sizeof(struct lk_segment));
 	zc_vec_init(&ctx->got, sizeof(struct lk_got_entry));
 	zc_vec_init(&ctx->plt, sizeof(struct lk_plt_entry));
@@ -203,6 +204,7 @@ lk_ctx_free(
 	zc_vec_free(&ctx->globals);
 	zc_hash_free(&ctx->comdat);
 	zc_vec_free(&ctx->outputs);
+	zc_hash_free(&ctx->output_names);
 	zc_vec_free(&ctx->segments);
 	zc_vec_free(&ctx->got);
 	zc_vec_free(&ctx->plt);

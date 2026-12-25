@@ -34,8 +34,9 @@
  *
  * With threads (struct h264sw_picture_ctx's threads, made by
  * h264sw_recon_threads_start), the thread that parses (the caller) only
- * prepares the work and hands it over in groups; the other threads
- * reconstruct the samples and deblock the rows.  A macroblock's samples
+ * prepares the work and hands it over a row at a time (and when the ring
+ * is full, and at the end of the picture); the other threads reconstruct
+ * the samples and deblock the rows.  A macroblock's samples
  * wait only for those of the neighbours its intra prediction reads (the
  * H264SW_JOB_* bits of its work), so macroblocks of several rows are
  * reconstructed at once.  The rows are deblocked one at a time, in order,
@@ -129,7 +130,9 @@ int h264sw_recon_mb(struct h264sw_slice_ctx *ctx);
  * Everything h264sw_recon_mb does but writing the samples: the motion
  * (and ctx->decoded_4x4), intra4x4_mode and nonzero of the entry, the
  * checks of the frame and of the references, and the concealment count
- * (at most 1 added to ctx->concealed for the macroblock).  job is the
+ * (at most 1 added to ctx->concealed for the macroblock).  The motion is
+ * final then, and is copied into the frame's motion at the macroblock's
+ * address, for the direct prediction of later pictures.  job is the
  * record the macroblock was parsed into: it already holds the levels,
  * the bits of the blocks that have them and the I_PCM samples, and
  * receives the intra modes and the neighbours an intra prediction may

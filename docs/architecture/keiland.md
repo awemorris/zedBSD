@@ -706,13 +706,126 @@ side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
 
+## libbrowser: drawing the page on the GPU
+
+The renderer (`userland/desktop/libbrowser/paint/vulkan.c`) draws the page's
+list as instances, one for each item or piece of an item. It stages them as
+`struct gpu_instance` and writes each to the buffer the vertex shaders read as
+`struct gpu_item`, 30 floats packed by `gpu_item_pack` (`paint/instance.h`).
+The shaders' sources are in `paint/shaders/`; `regenerate.py` there compiles
+them into the checked-in `paint/shaders.h`.
+
+### The limit of 32 words
+
+The Raspberry Pi's GPU (VideoCore VI in the Pi 4, VII in the Pi 5) passes at
+most 32 words into a vertex shader and into a fragment shader, and its
+compiler refuses a shader that takes or gives more. Every shader of the
+renderer stays within that, counting each component of each variable. A
+shader that needs one more value is split into two that each take what they
+read, not given a longer list; a packed field may carry two meanings only
+where the kinds of instance that use them never meet.
+
+### The ways of drawing an instance
+
+Each instance is drawn by one of these:
+
+- the long shader (`display`), which draws every plain kind and takes what no
+  other way does;
+- the blurred shadow's (`shadow`) and the glyph that shows an image's
+  (`tile`), which the long shader does not stand in for;
+- the short ways, which read less for each pixel: a plain rectangle, without
+  blending or with it (`flat`), a run of at least four glyphs (`glyph`) and an
+  image with no rounded clip on whole pixels (`image`).
+
+The renderer is not made without the pipelines of `display`, `shadow` and
+`tile`. A short way whose pipeline cannot be made is not taken, and its
+instances go to the long shader.
+
+A large rounded rectangle (4096 pixels or more) on whole pixels is staged in
+seven pieces, so that its middle and straight edges take the short way and
+only the corners take the rounded one. An image that large that a rounded clip
+cuts, or whose rectangle ends between two pixels, is drawn piece by piece
+under a scissor: the whole pixels clear of the corners by the short way, and
+the corners and the strips one pixel wide along the fractional edges by the
+long shader, which covers a pixel only in part.
+
+One run of commands changes the pipeline at most 128 times, because a driver
+may hold a bounded number of draws in one render (PowerVR 512) and go on in
+another, which stores and loads every tile. Past that the rest is drawn by
+the long shader, except for the blurred shadows, the glyphs that show an
+image, and the images of 65536 pixels (256 by 256) or more, which keep their
+ways and pieces whatever the count. Few of those are seen at once; a smaller
+image takes the short way or pieces only under the limit, so that a page of
+many small ones does not make many times the draws.
+
+### Groups
+
+A group that filters, turns, blends or isolates what it holds is drawn into a
+picture of its own and composed (`paint/layer.c`). The Raspberry Pi cannot do
+the parts below. For each, the CPU renderer draws the group of the page (the
+outermost one around it) and the result is shown as an image, so only speed is
+lost:
+
+- `blur` and a `drop-shadow` with a blur of more than 0: the blur's shader is
+  refused (both GPUs), and a group that holds such a group, at any depth, is
+  drawn by the CPU;
+- `mix-blend-mode` other than `normal` and `plus-lighter`: the blend's shader
+  is refused (both GPUs);
+- `backdrop-filter` on the Pi 4: the shader that reads the page under it is
+  refused there; the Pi 5 draws it on the GPU. On the Pi 4 a backdrop filter
+  that is in no group has only its own rectangle drawn by the CPU.
+
+### Checking the shaders and the drawing
+
+`BROWSER_GPU_DRAW=long` draws everything with the long shader, and
+`BROWSER_GPU_CHECK=1` draws each frame both ways and counts the pixels that
+differ. Three host tests cover the shaders:
+
+    sh tests/browser-shader-words-host-test.sh
+    sh tests/v3d-paint-shader-host-test.sh
+    sh tests/browser-paint-pack-host-test.sh
+
+The first counts the words of every shader in the generated headers and needs
+no compiler. The second compiles them with the Raspberry Pi's shader compiler
+(the one in `src/drivers/gpu/videocore/compiler`) for both GPUs and expects
+only the refusals above. The third draws the items by the short ways, the
+pieces and the composition on the host's Vulkan (lavapipe) and compares the
+pixels with those of the reference shaders it keeps.
+
+## libbrowser: dedicated workers
+
+A dedicated worker (`userland/desktop/libbrowser/view/worker.c`) is a thread
+with a heap, a page with an empty document (its global) and a loader client of
+its own. It and its owner (a window of the page's thread, of an iframe's thread
+or of another worker) talk over a hidden pair of message ports of the view's
+registry (`view/ports.c`); the owner's end stays with the `Worker` object, the
+other is at home in the worker's window. Workers are made only by a view of its
+own threads, and the `Worker` interface is shown only with `BROWSER_WORKER=1`.
+
+Two locks guard them: the frames' registry lock (the list, each worker's state,
+the registry) and each worker's own (its inbox and what other threads ask of
+it), taken in that order, then the loader's. A worker ends from outside
+(`terminate`, its owner's window going, its end of the pair being cut, the view
+ending) by being marked and interrupted, never waited for: it begins no task
+after the mark, its client waits for no request, and its thread destroys its
+page, tells its owner by a note after every message it sent, sends on what
+waited in its inbox, destroys its heap and is joined later by the page's
+thread. Its `close()` ends it the same way once the task is done.
+
+A view has at most 64 workers at once. A worker's heap has a limit of its own
+(512 MiB). `BROWSER_WORKER_LOG=1` says on standard error when each worker
+starts and ends.
+
 ## Terminal: the grid of characters
 
 The terminal keeps a grid of cells, one character with its colours in each; a
-wide character takes two. A combining character takes no cell: it is kept with
-the cell before the cursor (the cursor's own while a wrap is pending in the
-last column), and is dropped at the start of a row. A cell holds at most four,
-as one number that names their list in a table of the process
+wide character takes two. The widths are those of the C library's `wcwidth`,
+from the tables of `src/libc/columns.h` (generated from the Unicode Character
+Database, shared with the line editor), so that the grid and the programs
+agree. A combining character (any character of no width) takes no cell: it is
+kept with the cell before the cursor (the cursor's own while a wrap is pending
+in the last column), and is dropped at the start of a row. A cell holds at most
+four, as one number that names their list in a table of the process
 (`userland/desktop/terminal/marks.c`), so a cell stays 16 bytes. The table
 grows as lists arrive, up to 65535 of them; entries are not reclaimed, and a
 full table (or no memory to grow it) drops further new lists. Copying gives

@@ -21,6 +21,7 @@
 #define PAGE_MOVED_MAX		64U
 
 #include "bind/bind.h"
+#include "bind/style-trees.h"
 #include "css/css.h"
 #include "dom/dom.h"
 #include "html/html.h"
@@ -29,6 +30,15 @@
 #include "net/net.h"
 #include "paint/paint.h"
 #include "text/text.h"
+
+/*
+ * Whether a PDF a page is served or given is shown in the viewer (1), or is
+ * a file the browser cannot show (0).  The build sets it; a page or a user
+ * cannot.
+ */
+#ifndef WB_PDF_ENTRY
+#define WB_PDF_ENTRY	0
+#endif
 
 /*
  * A box of the page's layout that changed since the page's list was made:
@@ -42,6 +52,9 @@ struct page_paint_moved {
 
 /* The deepest chain of iframes the page goes through. */
 #define PAGE_FRAME_DEPTH	16
+
+/* The most bytes of live cells the heap of a worker may hold. */
+#define PAGE_WORKER_HEAP_LIMIT	((size_t)512U * 1024U * 1024U)
 
 /*
  * Where a page's console lines go: a function of the embedder's with its
@@ -966,6 +979,9 @@ struct page {
 	/* How many times the sheets were gathered, and the count the layout was made with (a gathering outside a layout makes it stale). */
 	uint32_t gathered;
 	uint32_t laid_out_gathered;
+	/* The shadow trees whose sheets page->css has, and whether it is not known to have just those (it is then made again for a change of them). */
+	struct bind_style_trees style_trees;
+	int style_trees_stale;
 	/* What the cache of style and layout did for this page (page_cache_report). */
 	struct page_cache_counts cache;
 	/*
@@ -1077,6 +1093,10 @@ struct page {
 	uint32_t laid_out_fonts;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
+	/* A script asked for a document's set of faces (from then on a face's fetch that begins is noted for it). */
+	int fonts_watched;
+	/* A face's fetch began since the sets were last told (the next turn tells them). */
+	int fonts_start_due;
 	uint32_t styling;
 	page_console console;
 	void *console_context;
@@ -1345,6 +1365,7 @@ int page_parallel_deep(void);
 void page_cache_report(struct page *page);
 void page_cache_fold(struct page *page);
 int page_heap_create(struct page_heap **shared, const void *stack_base);
+int page_heap_create_limited(struct page_heap **shared, const void *stack_base, size_t limit, int small);
 void page_heap_destroy(struct page_heap *shared);
 int page_create(struct page **page, const void *stack_base);
 int page_create_in(struct page **page, const void *stack_base, struct page_heap *shared);
@@ -1356,6 +1377,11 @@ int page_load_html(struct page *page, const unsigned char *bytes, size_t length)
  * the caller releases what is left of it.  Returns 0, ENOMEM or EINVAL.
  */
 int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
+/*
+ * Whether a PDF is shown in the viewer here: the build lets it in
+ * (WB_PDF_ENTRY) and a helper can be started.  Found out once.
+ */
+int page_pdf_available(void);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
 void page_pdf_process(struct page *page);
 /*
@@ -1366,6 +1392,8 @@ void page_pdf_frame(struct page *page);
 /* Ends the helpers of a page put away, and lets its documents be read again as it is shown again. */
 void page_pdf_suspend(struct page *page);
 void page_pdf_resume(struct page *page);
+/* Whether a PDF of a page put away lost its bytes, so that the page is loaded again instead. */
+int page_pdf_lost(const struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
 /* Tells whether the path of an about: URL is about:blank's. */
@@ -1537,7 +1565,8 @@ struct page_prefetched *page_preload_take(struct page *page, const char *locatio
 
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
-int page_sheets_add(struct page *page);
+int page_sheets_add(struct page *page, struct bind_style_trees *trees);
+void page_sheets_sync(struct page *page, const char **why);
 int page_word_in(const struct vm_string *list, const char *word);
 /* Resolves the urls of a sheet a script made for an element against the base of the element's epoch. */
 int page_sheets_resolve_for_element(struct page *page, const struct dom_element *element, struct css_sheet *sheet);
@@ -1580,6 +1609,8 @@ void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
 int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+int page_fonts_watch(void *context, struct dom_document *document);
+int page_fonts_announce(struct page *page);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
 struct text_system *page_text_system(void *context);
@@ -1798,6 +1829,7 @@ struct browser_instance *page_instance(struct page *page);
 struct net_cookie_jar *page_cookies(struct page *page);
 int page_note_location(struct page *page, const char *location);
 int page_load_bytes(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length);
+int page_load_worker(struct page *page, const char *url, const struct bind_origin *origin, int insecure);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
 int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
@@ -2426,6 +2458,8 @@ struct page_document_choice {
 	enum dom_document_content content;
 	/* Whether it is shown as a document, rather than a file to save. */
 	int shown;
+	/* Whether it is a PDF the viewer shows (page_pdf_available), where shown is 0. */
+	int pdf;
 	/* The type decided, lowercase, with no parameter, cut when it is longer. */
 	char type[PAGE_DOCUMENT_TYPE_MAX];
 	/* The declared value it was read from, for its charset (in the caller's bytes; NULL when there is none). */

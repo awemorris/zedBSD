@@ -14,9 +14,10 @@
  * plane names its own unified-pixel-memory handle, the list pointers are
  * the shown channel's LPTRS and DL, the console list is the driver's copy of
  * the firmware's, and the compositor's clock is left as the firmware
- * set it.  The first overlay may also show an NV12 picture at its own size,
- * and an overlay may lie below the primary (hvs6-planes.h encodes the
- * planes and stacks them).  Scaled overlays are refused for now.
+ * set it.  The first overlay may also show an NV12 picture, at its own size
+ * or scaled to its destination, and an overlay may lie below the primary
+ * (hvs6-planes.h encodes the planes and stacks them).  A scaled RGB32
+ * overlay is refused.
  *
  * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_regs.h lines
  * 1350-1407 (the HVS6 plane words) and vc4_plane.c lines 1187-1201,
@@ -61,7 +62,7 @@
  * terminator: the most words a list takes, which one slot holds.
  */
 #define FLIP_CONSOLE_MAX_WORDS 64U
-#define FLIP_LIST_MAX_WORDS (FLIP_CONSOLE_MAX_WORDS + FLIP_PLANE_WORDS + HVS6_NV12_WORDS + FLIP_PLANE_WORDS + FLIP_PLANE_WORDS + 1U)
+#define FLIP_LIST_MAX_WORDS (FLIP_CONSOLE_MAX_WORDS + FLIP_PLANE_WORDS + HVS6_OVERLAY_MAX_WORDS + FLIP_PLANE_WORDS + FLIP_PLANE_WORDS + 1U)
 _Static_assert(FLIP_LIST_MAX_WORDS <= BCM2712_HVS_SLOT_WORDS, "the largest list fits a slot");
 _Static_assert(BCM2711_FLIP_OVERLAYS == HVS6_OVERLAYS, "the planes' encoder stacks every overlay");
 
@@ -70,6 +71,10 @@ _Static_assert(BCM2712_HVS_CONSOLE_WORDS + BCM2711_FLIP_SLOTS * BCM2712_HVS_SLOT
 
 /* The smallest NV12 source a plane shows, on each axis. */
 #define FLIP_NV12_MIN 16U
+
+/* The smallest destination of a scaled picture, and the most it may shrink by, on each axis. */
+#define FLIP_SCALED_MIN 16U
+#define FLIP_SHRINK_MAX 16U
 
 /* The widest row a plane's unified pixel memory holds, in bytes. */
 #define FLIP_PITCH_MAX 16384U
@@ -220,10 +225,11 @@ bcm2711_display_flip_attach(
 	display->flip.core_hz = display->console_core_hz;
 
 	/*
-	 * What the overlays show: RGB32 at its own size (scaling is refused for
-	 * now), below the primary as well as above.  The first overlay also
-	 * shows NV12 at its own size, which is not reported until it scales
-	 * too: a compositor would offer it every video, and most need scaling.
+	 * What the overlays show: RGB32 at its own size (a scaled one is
+	 * refused), below the primary as well as above.  The first overlay can
+	 * also show NV12 scaled to its destination, which is not reported yet:
+	 * a compositor would offer it every video, and whether the HVS keeps up
+	 * with a scaled one has not been measured.
 	 */
 	display->overlay_formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	display->overlay_scaling = 0;
@@ -2462,10 +2468,20 @@ check_overlay(
 	if (overlay->dst_x > 4095U || overlay->dst_y > 4095U)
 		return ENOSPC;
 
-	/* Scaling needs the line buffer and the scaler's words, which the HVS6 lists do not have yet. */
+	/* Of the scaled planes, the HVS6 lists encode only an NV12 picture's. */
 	scaled = overlay_scaled(overlay);
-	if (scaled)
+	if (scaled && frame->format != BCM2711_FLIP_FORMAT_NV12)
 		return ENOSPC;
+
+	/* A scaled destination is not too small, nor shrunk further than the trapezoid goes. */
+	if (scaled) {
+		if (overlay->dst_width < FLIP_SCALED_MIN || overlay->dst_height < FLIP_SCALED_MIN)
+			return ENOSPC;
+		if (overlay->src_width > FLIP_SHRINK_MAX * overlay->dst_width)
+			return ENOSPC;
+		if (overlay->src_height > FLIP_SHRINK_MAX * overlay->dst_height)
+			return ENOSPC;
+	}
 
 	/* Succeeded: the overlay can be encoded into any later list. */
 	return 0;
@@ -2646,9 +2662,10 @@ log_picture_list(
 	count = hvs6_overlay_words(&view, 0, &places, words);
 
 	/* The picture, then its words, four to a line. */
-	kern_logf("hvs6: nv12 plane %ux%u pitch %u cbcr +%u colour %u full %u below %u at %u,%u words %u\n",
+	kern_logf("hvs6: nv12 plane %ux%u pitch %u cbcr +%u colour %u full %u below %u at %u,%u size %ux%u words %u\n",
 		  view.src_width, view.src_height, view.pitch, view.chroma_offset, view.colour,
-		  view.full_range ? 1U : 0U, view.below ? 1U : 0U, view.dst_x, view.dst_y, count);
+		  view.full_range ? 1U : 0U, view.below ? 1U : 0U, view.dst_x, view.dst_y,
+		  view.dst_width, view.dst_height, count);
 	for (index = 0; index < count; index += 4U) {
 		/* Four words, or the last ones. */
 		kern_logf("hvs6: nv12 word %2u: %08x %08x %08x %08x\n", index,

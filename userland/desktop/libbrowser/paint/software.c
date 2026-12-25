@@ -2357,6 +2357,7 @@ software_group(
 	int error;
 
 	group = wb_vector_at(&list->items, start);
+	known = NULL;
 
 	/* The drawing an earlier pass made. */
 	if (memo != NULL) {
@@ -3572,6 +3573,11 @@ software_image(
 			return;
 		image = &shown;
 	}
+
+	/* No row of a smooth picture is found yet. */
+	row0 = NULL;
+	row1 = NULL;
+
 	fade = item->color >> 24;
 
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */

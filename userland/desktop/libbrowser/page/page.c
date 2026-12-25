@@ -17,13 +17,16 @@
 #include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "base/thread.h"
 #include "base/watch.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
+#include "pdf/pdf-client.h"
 #include "pdf/pdf-view.h"
+#include "vm/jit/jit.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
 
@@ -46,6 +49,9 @@
 
 /* The most bytes of live cells a page's heap may hold. */
 #define PAGE_HEAP_LIMIT		((size_t)1024U * 1024U * 1024U)
+
+/* The most bytes of compiled code a worker's heap may hold where the code memory is small (arm64). */
+#define PAGE_WORKER_JIT_CODE	((size_t)4U * 1024U * 1024U)
 
 /* The physical memory above which a page's heap takes the larger young pool. */
 #define PAGE_YOUNG_LARGE_MEMORY	((uint64_t)2U * 1024U * 1024U * 1024U)
@@ -70,6 +76,10 @@ static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
 
 /* The number of the last display list any page painted (page->paint_generation), changed atomically: pages of several views paint on their own threads. */
 static uint64_t page_paint_next;
+
+/* Whether a PDF's reader can be started here (page_pdf_available), found once. */
+static struct wb_once page_pdf_once = WB_ONCE_INIT;
+static int page_pdf_found;
 
 /*
  * A work lent to the style thread with its arguments and what it gives
@@ -185,7 +195,8 @@ struct page_sticky_args {
 };
 
 static void page_choose_young(struct vm_heap *heap);
-static int page_make_heap(struct vm_heap **heap, const void *stack_base);
+static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t limit, int small);
+static void page_small_code(struct vm_heap *heap);
 static void page_heap_pressure(void *context);
 static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
 static void page_trace(struct vm_heap *heap, void *context);
@@ -194,7 +205,9 @@ static void page_leave_heap(struct page *page);
 static void page_pdf_wake(void *context);
 static int page_pdf_seen(void *context, const struct dom_element *frame);
 static void page_pdf_timed(uint64_t began);
-static int page_gather_styles(struct page *page);
+static void page_pdf_look(void *argument);
+static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
+static int page_gather_styles(struct page *page, const char *why);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
 static void page_viewport_engine(struct page *page);
@@ -225,7 +238,7 @@ static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_control_validity(void *context, struct dom_element *element);
-static int page_styles_reusable(const struct page *page);
+static const char *page_styles_refusal(const struct page *page);
 static void page_styles_settle(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
@@ -350,6 +363,22 @@ page_heap_create(
 	struct page_heap **shared,
 	const void *stack_base)
 {
+	/* A page's limit, and the young space the machine's memory chooses. */
+	return page_heap_create_limited(shared, stack_base, PAGE_HEAP_LIMIT, 0);
+}
+
+/*
+ * Makes a heap as page_heap_create does with a limit of its own; small asks
+ * for the small young space, and little code memory where code memory is
+ * scarce, for a heap that is one of many (a worker's).
+ */
+int
+page_heap_create_limited(
+	struct page_heap **shared,
+	const void *stack_base,
+	size_t limit,
+	int small)
+{
 	struct page_heap *made;
 	int error;
 
@@ -358,7 +387,7 @@ page_heap_create(
 	if (made == NULL)
 		return ENOMEM;
 	wb_vector_init(&made->pages, sizeof(struct page *));
-	error = page_make_heap(&made->heap, stack_base);
+	error = page_make_heap(&made->heap, stack_base, limit, small);
 	if (error != 0) {
 		free(made);
 		return error;
@@ -402,22 +431,62 @@ page_heap_pressure(
 		page_frames_make_room(*(struct page **)wb_vector_at(&shared->pages, index));
 }
 
-/* Makes a heap with a page's limit and young space, whose C stack ends at stack_base. */
+/*
+ * Makes a heap with a limit, whose C stack ends at stack_base; small asks for
+ * the small young space and code memory, else the young space the machine's
+ * memory chooses.
+ */
 static int
 page_make_heap(
 	struct vm_heap **heap,
-	const void *stack_base)
+	const void *stack_base,
+	size_t limit,
+	int small)
 {
 	int error;
 
-	error = vm_heap_create(heap, PAGE_HEAP_LIMIT);
+	/* The heap and its limit. */
+	error = vm_heap_create(heap, limit);
 	if (error != 0)
 		return error;
-	page_choose_young(*heap);
+
+	/* The young space. */
+	if (small) {
+		vm_heap_set_young(*heap, VM_YOUNG_EDEN_SMALL, VM_YOUNG_SURVIVOR_SMALL);
+		page_small_code(*heap);
+	} else {
+		page_choose_young(*heap);
+	}
 	vm_heap_set_stack_base(*heap, stack_base);
 
 	/* Succeeded: the heap is empty. */
 	return 0;
+}
+
+/*
+ * Gives a new heap, before any code is made in it, little code memory where
+ * the code memory of the whole process is scarce (arm64, whose code region
+ * is shared by the heaps).  On the other machines the heap keeps the
+ * process's configuration.
+ */
+static void
+page_small_code(
+	struct vm_heap *heap)
+{
+#if defined(__aarch64__)
+	struct vm_jit_config config;
+
+	/* The process's configuration, with a smaller region. */
+	config = *vm_jit_config_process();
+	if (config.code_max > PAGE_WORKER_JIT_CODE)
+		config.code_max = PAGE_WORKER_JIT_CODE;
+	vm_jit_heap_set_config(heap, &config);
+
+	/* The region's addresses now, near the engine's code (a failure leaves the heap without compiled code). */
+	(void)vm_jit_prepare(heap);
+#else
+	UNUSED_PARAMETER(heap);
+#endif
 }
 
 /*
@@ -465,7 +534,7 @@ page_create_in(
 	if (shared != NULL)
 		created->heap = shared->heap;
 	else
-		error = page_make_heap(&created->heap, stack_base);
+		error = page_make_heap(&created->heap, stack_base, PAGE_HEAP_LIMIT, 0);
 	if (error != 0) {
 		free(created);
 		return error;
@@ -876,6 +945,24 @@ page_load_pdf(
 }
 
 /*
+ * Reports whether a PDF is shown in the viewer here.
+ */
+int
+page_pdf_available(
+	void)
+{
+	/* A build that does not let it in shows none. */
+	if (WB_PDF_ENTRY == 0)
+		return 0;
+
+	/* What the system has is looked at once. */
+	wb_once_run(&page_pdf_once, page_pdf_look, NULL);
+
+	/* Reports what was found. */
+	return page_pdf_found;
+}
+
+/*
  * Takes what the readers of the page's PDF documents answered.
  */
 void
@@ -950,6 +1037,22 @@ page_pdf_resume(
 	pdf_view_resume(page->pdfs);
 }
 
+/*
+ * Reports whether a PDF of the page lost its bytes.
+ */
+int
+page_pdf_lost(
+	const struct page *page)
+{
+	int lost;
+
+	/* Any viewer of the page or of its frames. */
+	lost = pdf_view_lost(page->pdfs);
+
+	/* Reports it. */
+	return lost;
+}
+
 /* Notes how long a run of the PDF viewers' work on the page's thread took. */
 static void
 page_pdf_timed(
@@ -971,6 +1074,62 @@ page_pdf_seen(
 	/* What the top viewport shows of it. */
 	page_frame_seen(context, frame, edges, &any);
 	return any;
+}
+
+/* Finds out whether a PDF's reader can be started here (wb_once_run's call). */
+static void
+page_pdf_look(
+	void *argument)
+{
+	UNUSED_PARAMETER(argument);
+
+	/* The system and the helper's program. */
+	page_pdf_found = wb_pdf_client_available();
+}
+
+/*
+ * Tells whether a local file is a PDF for the viewer: its name (a file: URL's before its query and fragment, when url
+ * is set) ends with .pdf in any case, and its first bytes are a PDF's.  Its type alone is read from its name.
+ */
+static int
+page_local_pdf(
+	const char *name,
+	int url,
+	const unsigned char *bytes,
+	size_t length)
+{
+	static const char suffix[] = ".pdf";
+	size_t end;
+	size_t index;
+	char character;
+	int differs;
+
+	/* Its first bytes. */
+	if (length < 5)
+		return 0;
+	differs = memcmp(bytes, "%PDF-", 5);
+	if (differs != 0)
+		return 0;
+
+	/* Where its name ends. */
+	if (url)
+		end = strcspn(name, "?#");
+	else
+		end = strlen(name);
+	if (end < sizeof(suffix) - 1)
+		return 0;
+
+	/* Its extension. */
+	for (index = 0; index < sizeof(suffix) - 1; index++) {
+		character = name[end - (sizeof(suffix) - 1) + index];
+		if (character >= 'A' && character <= 'Z')
+			character = (char)(character - 'A' + 'a');
+		if (character != suffix[index])
+			return 0;
+	}
+
+	/* Succeeded: both say it is a PDF. */
+	return 1;
 }
 
 /* A reader's answer waits: the page's embedder is rung (called from the reader's thread). */
@@ -1469,7 +1628,7 @@ page_finish_html(
 
 	/* An aborted parse has no end: no deferred script, no event, no load of what the document refers to. */
 	if (error == 0 && page->parse_aborted)
-		return page_gather_styles(page);
+		return page_gather_styles(page, "load");
 	if (error == 0 && !page->end_dropped)
 		error = page_deferred_run(page, page->window);
 	if (error == 0 && !page->end_dropped)
@@ -1484,7 +1643,7 @@ page_finish_html(
 		return error;
 
 	/* The style sheets of the document as the scripts left it. */
-	error = page_gather_styles(page);
+	error = page_gather_styles(page, "load");
 	if (error != 0)
 		return error;
 
@@ -1596,6 +1755,45 @@ page_load_bytes(
 }
 
 /*
+ * Loads the empty document a worker's global stands on, at the URL of its
+ * script with the origin its owner gave it (which a location alone would
+ * not give: a data: script has an opaque one), in an insecure context when
+ * the owner was in one.
+ */
+int
+page_load_worker(
+	struct page *page,
+	const char *url,
+	const struct bind_origin *origin,
+	int insecure)
+{
+	int error;
+
+	/* The location. */
+	free(page->base);
+	page->base = strdup(url);
+	if (page->base == NULL)
+		return ENOMEM;
+
+	/* The origin and the secure context, before any script of the page. */
+	page->origin = *origin;
+	bind_window_set_origin(page->window, origin);
+	if (insecure) {
+		error = bind_window_set_insecure(page->window);
+		if (error != 0)
+			return error;
+	}
+
+	/* An empty document: a worker has none its script could see. */
+	error = page_load_document(page, (const unsigned char *)"", 0, "text/html", 9);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the worker's global is ready for its script. */
+	return 0;
+}
+
+/*
  * Starts loading a document from its bytes as page_load_bytes does, up to
  * where an HTML document would wait for its style sheets: *finish says
  * that page_load_finish is left to do (when page_sheets_blocking says none
@@ -1658,6 +1856,7 @@ page_load_file(
 	struct net_timing timing;
 	struct page_document_choice choice;
 	const char *mime;
+	char *location;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -1696,10 +1895,20 @@ page_load_file(
 	/* What the file is as a document. */
 	mime = page_file_mime(path);
 	page_file_choose(mime, buffer.data, buffer.length, &choice);
+	if (choice.pdf)
+		choice.pdf = page_local_pdf(path, 0, buffer.data, buffer.length);
 	page_navigation_timing(page->window, page->base, 200, choice.type, strlen(choice.type), buffer.length, &timing, page->navigation_type);
 
-	/* Loads its bytes. */
-	error = page_load_chosen(page, buffer.data, buffer.length, &choice);
+	/* Loads its bytes: a PDF's viewer takes them (and sets the page's location anew, from a copy of it). */
+	if (choice.pdf) {
+		location = strdup(page->base);
+		error = ENOMEM;
+		if (location != NULL)
+			error = page_load_pdf(page, &buffer, location);
+		free(location);
+	} else {
+		error = page_load_chosen(page, buffer.data, buffer.length, &choice);
+	}
 	wb_buffer_release(&buffer);
 	if (error != 0)
 		return error;
@@ -1723,10 +1932,14 @@ page_load_location(
 	struct net_response response;
 	struct net_timing timing;
 	struct wb_buffer where;
+	struct wb_buffer body;
 	struct page_document_choice choice;
 	int local;
 	int blank;
 	int differs;
+	int file;
+	int nosniff;
+	int attachment;
 	int error;
 
 	/* An absolute path of the system's is a file's (a drive's path, C:\x, would parse as a URL). */
@@ -1785,22 +1998,47 @@ page_load_location(
 	page->no_store = response.no_store;
 	if (error == 0)
 		page_sandbox_add(page, page_policy_sandbox((const char *)response.headers.data, response.headers.length));
-	if (error == 0)
+
+	/*
+	 * What the document is, decided before the response's policies, which are not a PDF viewer's.  A file: URL with
+	 * a query or a fragment comes this way: its file is read by the rules of a path's.
+	 */
+	memset(&choice, 0, sizeof(choice));
+	file = 0;
+	if (error == 0) {
+		differs = strncmp(wb_buffer_string(&response.url), "file:", 5);
+		if (differs == 0)
+			file = 1;
+	}
+	if (error == 0 && file) {
+		page_file_choose(wb_buffer_string(&response.content_type), response.body.data, response.body.length, &choice);
+		if (choice.pdf)
+			choice.pdf = page_local_pdf(wb_buffer_string(&response.url), 1, response.body.data, response.body.length);
+	} else if (error == 0) {
+		nosniff = page_policy_nosniff((const char *)response.headers.data, response.headers.length);
+		page_document_choose(wb_buffer_string(&response.content_type), response.content_type.length, nosniff, response.body.data,
+		    response.body.length, &choice);
+		attachment = page_policy_attachment((const char *)response.headers.data, response.headers.length);
+		if (attachment)
+			choice.pdf = 0;
+	}
+	if (error == 0 && !choice.pdf)
 		error = page_policy_install(page->window, response.status, (const char *)response.headers.data, response.headers.length, page->base);
 	if (error == 0) {
 		page_navigation_timing(page->window, page->base, response.status, wb_buffer_string(&response.content_type), response.content_type.length,
 		    response.body.length, &timing, page->navigation_type);
 	}
-	if (error == 0) {
-		/* A file: URL with a query or a fragment comes this way: its file is read by the rules of a path's. */
-		differs = strncmp(wb_buffer_string(&response.url), "file:", 5);
-		if (differs == 0) {
-			page_file_choose(wb_buffer_string(&response.content_type), response.body.data, response.body.length, &choice);
-			error = page_load_chosen(page, response.body.data, response.body.length, &choice);
-		} else {
-			error = page_load_document(page, response.body.data, response.body.length,
-			    wb_buffer_string(&response.content_type), response.content_type.length);
-		}
+	if (error == 0 && choice.pdf) {
+		/* The viewer takes the body over without a copy. */
+		body = response.body;
+		wb_buffer_init(&response.body);
+		error = page_load_pdf(page, &body, wb_buffer_string(&where));
+		wb_buffer_release(&body);
+	} else if (error == 0 && file) {
+		error = page_load_chosen(page, response.body.data, response.body.length, &choice);
+	} else if (error == 0) {
+		error = page_load_document(page, response.body.data, response.body.length,
+		    wb_buffer_string(&response.content_type), response.content_type.length);
 	}
 	net_response_release(&response);
 	wb_buffer_release(&where);
@@ -2223,7 +2461,7 @@ page_load_resources(
 	int error;
 
 	/* The sheets the document links, and the images it shows. */
-	error = page_gather_styles(page);
+	error = page_gather_styles(page, "load");
 	if (error != 0)
 		return error;
 	error = page_load_images(page);
@@ -3779,6 +4017,7 @@ page_engine_fresh(
 	struct css_engine **made)
 {
 	struct css_engine *saved;
+	struct bind_style_trees trees;
 	int error;
 
 	/* The sheets are added to page->css, so it stands in the new engine for the time they are. */
@@ -3797,7 +4036,11 @@ page_engine_fresh(
 		css_engine_set_container_lookup(page->css, page_container_size, page);
 		css_engine_set_element_url_resolver(page->css, page_style_url, page);
 		css_engine_set_motions(page->css, page->motions);
-		error = page_sheets_add(page);
+
+		/* Its shadow trees are noted apart: the page's table says what page->css has, which a verification must not set right. */
+		memset(&trees, 0, sizeof(trees));
+		error = page_sheets_add(page, &trees);
+		bind_style_trees_release(&trees);
 	}
 	*made = page->css;
 	page->css = saved;
@@ -4088,6 +4331,9 @@ page_layout_verify(
 		page_images_engine_moved(page, page->css, fresh);
 		css_engine_destroy(page->css);
 		page->css = fresh;
+
+		/* The table of shadow trees was the old engine's. */
+		page->style_trees_stale = 1;
 
 		/* It tells of the styles that change from now on, as the engine it takes the place of did (the layout is marked by them). */
 		css_engine_set_restyling(page->css, page_style_restyling, page);
@@ -7636,6 +7882,8 @@ int
 page_update_styles(
 	struct page *page)
 {
+	const char *why;
+	int synced;
 	int pending;
 	int error;
 
@@ -7656,7 +7904,7 @@ page_update_styles(
 	if (page->css != NULL && !page_sheets_pending(page) &&
 	    (css_engine_calc_crowded(page->css) || css_motions_calc_crowded(page->motions))) {
 		css_motions_rehold(page->motions);
-		return page_gather_styles(page);
+		return page_gather_styles(page, "calc");
 	}
 
 	/* Styles that are up to date stay. */
@@ -7675,51 +7923,78 @@ page_update_styles(
 	    page->styled_visits == page->visits_generation && pending)
 		return 0;
 
-	/* The styles the engine kept, less what the changes since reach (the cache of style and layout). */
-	if (page_styles_reusable(page)) {
-		/*
-		 * A shadow tree that came after the engine was made: the document's sheets are kept to the document's tree from now
-		 * on, as for an engine made with it (the elements put in the tree since are computed again; none was in it before).
-		 */
-		if (page->document->shadow_attached)
-			css_engine_set_shadow_scopes(page->css);
-		css_engine_take_changes(page->css, page->document);
-		page->styled_generation = page_generation(page);
-		return 0;
+	/* The shadow trees whose sets of sheets changed: theirs alone are taken out of the engine and put in anew. */
+	synced = 0;
+	why = page_styles_refusal(page);
+	if (why == NULL && page->document->change_shadow_sheets != 0U) {
+		page_sheets_sync(page, &why);
+		synced = why == NULL;
 	}
 
 	/* A new engine with the sheets as they are now. */
-	error = page_gather_styles(page);
-	if (error != 0)
+	if (why != NULL) {
+		error = page_gather_styles(page, why);
 		return error;
+	}
 
-	/* Succeeded: the styles match the document. */
-	return 0;
+	/*
+	 * The styles the engine kept, less what the changes since reach (the cache of style and layout).  A shadow tree that came
+	 * after the engine was made: the document's sheets are kept to the document's tree from now on, as for an engine made
+	 * with it (the elements put in the tree since are computed again; none was in it before).
+	 */
+	if (page->document->shadow_attached)
+		css_engine_set_shadow_scopes(page->css);
+
+	/* The kept styles the changes reach go. */
+	css_engine_take_changes(page->css, page->document);
+	page->styled_generation = page_generation(page);
+	if (!synced)
+		return 0;
+
+	/* The states of the user's doings the new sheets name. */
+	page->document->user_states = css_engine_user_states(page->css);
+
+	/* The new style elements tell their scripts, once everything is brought up (a handler may change the document). */
+	error = page_sheets_fire_links(page);
+	return error;
 }
 
 /*
- * Tells whether the engine's kept styles can be used after the changes since
- * they were made, the ones the changes reach dropped (the cache is on, no
- * sheet may have changed, and the engine has not kept too much).
+ * Tells why the engine's kept styles cannot be used after the changes since
+ * they were made, the ones the changes reach dropped (NULL when they can: the
+ * cache is on, no sheet of the document may have changed, and the engine has
+ * not kept too much).
  */
-static int
-page_styles_reusable(
+static const char *
+page_styles_refusal(
 	const struct page *page)
 {
 	/* Only with the cache on, and an engine that was made for this document's sheets. */
-	if (page_cache_mode() == PAGE_CACHE_OFF || page->css == NULL)
-		return 0;
-	if (page->styled_visits != page->visits_generation || page->styled_sheets != page->sheets_generation)
-		return 0;
+	if (page_cache_mode() == PAGE_CACHE_OFF)
+		return "off";
 
-	/* The changes since: no sheet may be new or gone (one that asks for every style retires them). */
-	if (dom_change_needs_sheets(page->document))
-		return 0;
+	/* No engine yet. */
+	if (page->css == NULL)
+		return "new";
+
+	/* Other links are visited. */
+	if (page->styled_visits != page->visits_generation)
+		return "visits";
+
+	/* A fetched sheet arrived. */
+	if (page->styled_sheets != page->sheets_generation)
+		return "late";
+
+	/* The changes since: no sheet of the document may be new or gone (one that asks for every style retires them). */
+	if (dom_change_needs_every_sheet(page->document))
+		return "sheets";
 
 	/* An engine that kept a lot is made again (the values the engine keeps stay until it goes). */
 	if (css_engine_arena_bytes(page->css) > PAGE_STYLE_ARENA_MAX || css_engine_kept_styles(page->css) > PAGE_STYLE_KEPT_MAX)
-		return 0;
-	return 1;
+		return "size";
+
+	/* Succeeded: they can be. */
+	return NULL;
 }
 
 /* A layout was made of the engine's styles: what they changed from goes. */
@@ -9517,11 +9792,24 @@ page_load_chosen(
 
 static int
 page_gather_styles(
-	struct page *page)
+	struct page *page,
+	const char *why)
 {
 	struct css_ahead_memo memo;
+	uint64_t arena;
+	uint64_t kept;
+	int64_t started;
 	int carried;
 	int error;
+
+	/* What the engine that goes had grown to, for the line that tells why it goes. */
+	started = wb_stats_now_us();
+	arena = 0;
+	kept = 0;
+	if (page->css != NULL && wb_watch_on()) {
+		arena = css_engine_arena_bytes(page->css);
+		kept = css_engine_kept_styles(page->css);
+	}
 
 	/*
 	 * What the layout learned of the time of this document's styles goes on to the new engine while its CSS may be the
@@ -9575,10 +9863,21 @@ page_gather_styles(
 	}
 	css_engine_set_motions(page->css, page->motions);
 
-	/* The document's sheets, parsed once and lent to the engine. */
-	error = page_sheets_add(page);
+	/* The document's sheets, parsed once and lent to the engine, their shadow trees noted anew. */
+	bind_style_trees_release(&page->style_trees);
+	page->style_trees_stale = 1;
+	error = page_sheets_add(page, &page->style_trees);
 	if (error != 0)
 		return error;
+
+	/* The table says what the engine has. */
+	page->style_trees_stale = 0;
+
+	/* Counts the engine, and tells why it was made. */
+	wb_stats_add(WB_STAT_STYLE_PAGE_ENGINES_COUNT, 1);
+	if (wb_watch_on())
+		wb_watch_line("page engine at=%lld took=%lld why=%s arena=%llu kept=%llu", (long long)started, (long long)(wb_stats_now_us() - started), why,
+		    (unsigned long long)arena, (unsigned long long)kept);
 
 	/* Succeeded: the sheets match the document of this generation (a layout made before them is stale). */
 	page->gathered++;

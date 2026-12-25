@@ -28,6 +28,7 @@
 #define FE_TEST_NO_BOOL		8U	/* allow_bool = 0 */
 #define FE_TEST_WALL		16U	/* -Wall */
 #define FE_TEST_FREESTANDING	32U	/* -ffreestanding */
+#define FE_TEST_GNU		64U	/* the GNU dialect, as -std=gnu89 */
 
 /*
  * One translation unit opened from a string, for tests.

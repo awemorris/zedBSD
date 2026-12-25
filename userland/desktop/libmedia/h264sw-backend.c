@@ -14,6 +14,7 @@
 #include "h264sw-gpu.h"
 #include "h264sw-nal.h"
 #include "picture.h"
+#include "picture-neon.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -146,9 +147,9 @@ const struct media_decoder_ops media_h264sw_ops = {
  * Opens a decoder for a track: the bitstream conversion, the decoder and
  * the parameter sets of the track's private data.
  *
- * The decoder decodes each picture with as many threads as processors
- * online (at most H264SW_RECON_THREADS_MAX), the others made through
- * threads when given.  Answers MEDIA_PROBLEM_FORMAT for another codec
+ * The decoder decodes each picture with the number of threads it picks
+ * from the processors online (h264sw_decoder_create), the others made
+ * through threads when given.  Answers MEDIA_PROBLEM_FORMAT for another codec
  * and MEDIA_PROBLEM_PROFILE when a parameter set is outside the
  * decoder's range.
  */
@@ -882,7 +883,15 @@ h264sw_backend_copy(
 		cb = frame->plane[1] + (size_t)(frame->crop_y / 2U + y) * frame->stride[1] + frame->crop_x / 2U;
 		cr = frame->plane[2] + (size_t)(frame->crop_y / 2U + y) * frame->stride[2] + frame->crop_x / 2U;
 		target = picture->chroma + (size_t)y * picture->pitch;
-		for (x = 0U; x < chroma_width; x++) {
+
+		/* The pairs NEON interleaves first, where the build has it. */
+		x = 0U;
+#ifdef MEDIA_PICTURE_NEON
+		x = media_picture_neon_interleave_row(cb, cr, chroma_width, target);
+#endif
+
+		/* Interleaves the remaining samples. */
+		for (; x < chroma_width; x++) {
 			target[2U * x] = cb[x];
 			target[2U * x + 1U] = cr[x];
 		}

@@ -16,7 +16,7 @@
  * one cell from the answer.
  */
 
-#include "vm/vm.h"
+#include "vm/internal.h"
 
 #include <errno.h>
 #include <math.h>
@@ -25,6 +25,9 @@
 
 /* The largest shift or exponent, in bits, that is computed. */
 #define BIGINT_BITS_MAX	(1UL << 24)
+
+/* The limbs of inner work a long loop does between two looks for a request to stop. */
+#define BIGINT_POLL_LIMBS	65536U
 
 /* A magnitude and its sign while an operation works on it. */
 struct bn {
@@ -37,6 +40,19 @@ struct bn {
 const struct vm_cell_type vm_bigint_type = {
 	"bigint", NULL, NULL, VM_CELL_SIZED
 };
+
+/*
+ * Reports how many turns a long loop takes between two looks for a request
+ * to stop, when one turn works on at most limbs limbs.  The loop counts its
+ * turns, so that a short one pays next to nothing for the looks.
+ */
+static __inline size_t
+bn_poll_turns(
+	size_t limbs)
+{
+	/* About BIGINT_POLL_LIMBS of work, and never less than one turn. */
+	return BIGINT_POLL_LIMBS / (limbs + 1U) + 1U;
+}
 
 /* Allocates the limbs of an operation (at least one limb is allocated). */
 static int
@@ -254,30 +270,63 @@ mag_bit(
 	return (int)((a[bit / 32U] >> (bit % 32U)) & 1U);
 }
 
-/* Makes the magnitude of a * b. */
-static int
-bn_mul(
+/* Adds the rows first to end - 1 of a times b into out. */
+static void
+bn_mul_rows(
 	const struct bn *a,
 	const struct bn *b,
-	struct bn *out)
+	uint32_t *out,
+	size_t first,
+	size_t end)
 {
 	uint64_t carry;
 	uint64_t cur;
 	size_t i;
 	size_t j;
+
+	for (i = first; i < end; i++) {
+		carry = 0;
+		for (j = 0; j < b->n; j++) {
+			cur = (uint64_t)a->d[i] * b->d[j] + out[i + j] + carry;
+			out[i + j] = (uint32_t)cur;
+			carry = cur >> 32;
+		}
+		out[i + b->n] = (uint32_t)carry;
+	}
+}
+
+/* Makes the magnitude of a * b (0, ENOMEM or VM_TERMINATED). */
+static int
+bn_mul(
+	struct vm_heap *heap,
+	const struct bn *a,
+	const struct bn *b,
+	struct bn *out)
+{
+	size_t turns;
+	size_t last;
+	size_t i;
 	int error;
 
 	error = bn_alloc(out, a->n + b->n);
 	if (error != 0)
 		return error;
-	for (i = 0; i < a->n; i++) {
-		carry = 0;
-		for (j = 0; j < b->n; j++) {
-			cur = (uint64_t)a->d[i] * b->d[j] + out->d[i + j] + carry;
-			out->d[i + j] = (uint32_t)cur;
-			carry = cur >> 32;
+	/* The rows of a, in runs between two looks for a request to stop. */
+	turns = bn_poll_turns(b->n);
+	for (i = 0; ; i = last) {
+		last = a->n;
+		if (a->n - i > turns)
+			last = i + turns;
+		bn_mul_rows(a, b, out->d, i, last);
+		if (last == a->n)
+			break;
+
+		/* Now and then, a look for a request to stop. */
+		error = vm_termination_poll(heap);
+		if (error != 0) {
+			free(out->d);
+			return error;
 		}
-		out->d[i + b->n] = (uint32_t)carry;
 	}
 	out->neg = a->neg != b->neg;
 	bn_trim(out);
@@ -324,6 +373,7 @@ bn_add(
 /* Divides magnitudes by shift and subtract: quotient and remainder (either may be NULL). */
 static int
 bn_divmod(
+	struct vm_heap *heap,
 	const struct bn *a,
 	const struct bn *b,
 	struct bn *quotient,
@@ -332,8 +382,12 @@ bn_divmod(
 	struct bn q;
 	struct bn r;
 	size_t bits;
+	size_t turns;
+	size_t left;
 	size_t i;
 	size_t j;
+	unsigned bit;
+	uint32_t word;
 	uint32_t carry;
 	uint32_t next;
 	int error;
@@ -354,22 +408,43 @@ bn_divmod(
 		r.d[0] = mag_divmod_small(q.d, a->n, b->d[0]);
 		r.n = 1;
 	} else {
+		/* Bit by bit from the top, a limb of the dividend at a time (the rest has at most b->n + 1 limbs). */
 		bits = mag_bits(a->d, a->n);
-		for (i = bits; i > 0; i--) {
-			/* rest = rest * 2 + the next bit. */
-			carry = (uint32_t)mag_bit(a->d, a->n, i - 1);
-			for (j = 0; j < r.n; j++) {
-				next = r.d[j] >> 31;
-				r.d[j] = (r.d[j] << 1) | carry;
-				carry = next;
+		turns = bn_poll_turns(32U * (b->n + 1U));
+		left = turns;
+		for (i = (bits + 31U) / 32U; i > 0; i--) {
+			word = a->d[i - 1];
+			bit = 32U;
+			if (i * 32U > bits)
+				bit = (unsigned)(bits - (i - 1U) * 32U);
+			for (; bit > 0; bit--) {
+				/* rest = rest * 2 + the next bit. */
+				carry = (word >> (bit - 1U)) & 1U;
+				for (j = 0; j < r.n; j++) {
+					next = r.d[j] >> 31;
+					r.d[j] = (r.d[j] << 1) | carry;
+					carry = next;
+				}
+				if (carry != 0U)
+					r.d[r.n++] = carry;
+				if (mag_cmp(r.d, r.n, b->d, b->n) >= 0) {
+					mag_sub(r.d, r.n, b->d, b->n, r.d);
+					while (r.n > 0 && r.d[r.n - 1] == 0U)
+						r.n--;
+					q.d[i - 1] |= 1U << (bit - 1U);
+				}
 			}
-			if (carry != 0U)
-				r.d[r.n++] = carry;
-			if (mag_cmp(r.d, r.n, b->d, b->n) >= 0) {
-				mag_sub(r.d, r.n, b->d, b->n, r.d);
-				while (r.n > 0 && r.d[r.n - 1] == 0U)
-					r.n--;
-				q.d[(i - 1) / 32U] |= 1U << ((i - 1) % 32U);
+
+			/* Now and then, a look for a request to stop. */
+			left--;
+			if (left != 0)
+				continue;
+			left = turns;
+			error = vm_termination_poll(heap);
+			if (error != 0) {
+				free(q.d);
+				free(r.d);
+				return error;
 			}
 		}
 	}
@@ -522,6 +597,7 @@ bn_from_int64(
 /* Makes base ^ exponent by repeated squaring. */
 static int
 bn_pow(
+	struct vm_heap *heap,
 	const struct bn *a,
 	uint32_t exponent,
 	struct bn *out)
@@ -545,7 +621,7 @@ bn_pow(
 	base.neg = a->neg;
 	while (exponent != 0U) {
 		if ((exponent & 1U) != 0U) {
-			error = bn_mul(&result, &base, &tmp);
+			error = bn_mul(heap, &result, &base, &tmp);
 			if (error != 0)
 				break;
 			free(result.d);
@@ -553,7 +629,7 @@ bn_pow(
 		}
 		exponent >>= 1;
 		if (exponent != 0U) {
-			error = bn_mul(&base, &base, &tmp);
+			error = bn_mul(heap, &base, &base, &tmp);
 			if (error != 0)
 				break;
 			free(base.d);
@@ -632,6 +708,8 @@ vm_bigint_from_digits(
 	vm_value *result)
 {
 	struct bn x;
+	size_t turns;
+	size_t end;
 	size_t i;
 	size_t per;
 	int digit;
@@ -645,20 +723,35 @@ vm_bigint_from_digits(
 	if (error != 0)
 		return error;
 	x.n = 0;
-	for (i = 0; i < length; i++) {
-		c = digits[i];
-		digit = -1;
-		if (c >= '0' && c <= '9')
-			digit = c - '0';
-		else if (c >= 'a' && c <= 'z')
-			digit = c - 'a' + 10;
-		else if (c >= 'A' && c <= 'Z')
-			digit = c - 'A' + 10;
-		if (digit < 0 || digit >= radix) {
-			free(x.d);
-			return EINVAL;
+	turns = bn_poll_turns(per);
+	i = 0;
+	while (i < length) {
+		/* The digits up to the next look for a request to stop. */
+		end = length;
+		if (length - i > turns)
+			end = i + turns;
+		for (; i < end; i++) {
+			c = digits[i];
+			digit = -1;
+			if (c >= '0' && c <= '9')
+				digit = c - '0';
+			else if (c >= 'a' && c <= 'z')
+				digit = c - 'a' + 10;
+			else if (c >= 'A' && c <= 'Z')
+				digit = c - 'A' + 10;
+			if (digit < 0 || digit >= radix) {
+				free(x.d);
+				return EINVAL;
+			}
+			mag_muladd_small(x.d, &x.n, (uint32_t)radix, (uint32_t)digit);
 		}
-		mag_muladd_small(x.d, &x.n, (uint32_t)radix, (uint32_t)digit);
+		if (i == length)
+			break;
+		error = vm_termination_poll(heap);
+		if (error != 0) {
+			free(x.d);
+			return error;
+		}
 	}
 	x.neg = negative;
 	return bn_finish(heap, &x, result);
@@ -705,9 +798,10 @@ vm_bigint_from_text(
 	return vm_bigint_from_digits(heap, text, length, radix, negative, result);
 }
 
-/* Appends a BigInt's digits in a radix (2 to 36). */
+/* Appends a BigInt's digits in a radix (2 to 36): 0, ENOMEM or VM_TERMINATED. */
 int
 vm_bigint_to_text(
+	struct vm_heap *heap,
 	const struct vm_bigint *big,
 	int radix,
 	struct wb_buffer *out)
@@ -717,6 +811,8 @@ vm_bigint_to_text(
 	char *text;
 	size_t size;
 	size_t used;
+	size_t turns;
+	size_t left;
 	size_t i;
 	uint32_t digit;
 	int error;
@@ -733,11 +829,25 @@ vm_bigint_to_text(
 		return ENOMEM;
 	}
 	used = 0;
+	turns = bn_poll_turns(x.n);
+	left = turns;
 	while (x.n > 0) {
 		digit = mag_divmod_small(x.d, x.n, (uint32_t)radix);
 		text[used++] = digits[digit];
 		while (x.n > 0 && x.d[x.n - 1] == 0U)
 			x.n--;
+
+		/* Now and then, a look for a request to stop. */
+		left--;
+		if (left != 0)
+			continue;
+		left = turns;
+		error = vm_termination_poll(heap);
+		if (error != 0) {
+			free(x.d);
+			free(text);
+			return error;
+		}
 	}
 	free(x.d);
 	error = 0;
@@ -943,7 +1053,7 @@ vm_bigint_binary(
 		error = bn_add(&a, &b, 1, &out);
 		break;
 	case VM_NUMERIC_MUL:
-		error = bn_mul(&a, &b, &out);
+		error = bn_mul(realm->heap, &a, &b, &out);
 		break;
 	case VM_NUMERIC_DIV:
 	case VM_NUMERIC_MOD:
@@ -953,9 +1063,9 @@ vm_bigint_binary(
 			return vm_throw_range_error(realm, "Division by zero");
 		}
 		if (operator == VM_NUMERIC_DIV)
-			error = bn_divmod(&a, &b, &out, NULL);
+			error = bn_divmod(realm->heap, &a, &b, &out, NULL);
 		else
-			error = bn_divmod(&a, &b, NULL, &out);
+			error = bn_divmod(realm->heap, &a, &b, NULL, &out);
 		if (error == 0) {
 			if (operator == VM_NUMERIC_DIV)
 				out.neg = a.neg != b.neg && out.n != 0;
@@ -988,7 +1098,7 @@ vm_bigint_binary(
 			free(b.d);
 			return vm_throw_range_error(realm, "Maximum BigInt size exceeded");
 		}
-		error = bn_pow(&a, b.d[0], &out);
+		error = bn_pow(realm->heap, &a, b.d[0], &out);
 		break;
 	case VM_NUMERIC_SHL:
 		error = bigint_shift(realm, &a, &b, 1, result);
@@ -1003,7 +1113,7 @@ vm_bigint_binary(
 	case VM_NUMERIC_SHR:
 		free(a.d);
 		free(b.d);
-		return vm_throw_type_error(realm, "BigInts have no unsigned right shift, use >> instead");
+		return vm_throw_type_error(realm, "'>>>' is not defined for a BigInt: '>>' shifts it to the right");
 	case VM_NUMERIC_AND:
 	case VM_NUMERIC_OR:
 	case VM_NUMERIC_XOR:
@@ -1138,7 +1248,7 @@ vm_bigint_as_n(
 	if (bits == 0)
 		return vm_bigint_from_int64(realm->heap, 0, result);
 	if (bits > BIGINT_BITS_MAX)
-		return vm_throw_range_error(realm, "Invalid value: not (convertible to) a safe integer");
+		return vm_throw_range_error(realm, "A BigInt cannot hold as many bits as were asked for");
 	error = bn_load(&a, big);
 	if (error != 0)
 		return error;

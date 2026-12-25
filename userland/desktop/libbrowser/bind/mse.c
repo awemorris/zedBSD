@@ -763,6 +763,6 @@ mse_native_full(
 	/* The exception, which names the method that refused. */
 	*result = VM_VALUE_UNDEFINED;
 	status = bind_throw_dom(realm, "QuotaExceededError",
-	    "Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource has reached the limit of SourceBuffer objects it can handle.");
+	    "Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource cannot hold another SourceBuffer.");
 	return status;
 }

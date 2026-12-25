@@ -96,7 +96,9 @@ static int as_write_data_constant(struct as_ctx *ctx, const struct as_pending_fi
 static void as_relocate_symbol(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, const struct as_symbol *symbol, int64_t addend);
 static void as_emit_relocation(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, uint32_t symbol, int64_t addend);
 static int as_symbol_is_local_definition(const struct as_symbol *symbol);
+static void as_relax_link(struct as_ctx *ctx);
 static int as_relax_fits(struct as_ctx *ctx, const struct as_relax_seen *seen);
+static int64_t as_relax_stretch(const struct as_ctx *ctx, const struct as_relax_seen *seen, int64_t target);
 static int as_symbol_needs_name(const struct as_ctx *ctx, const struct as_symbol *symbol);
 static int as_symbol_in_section_with(const struct as_ctx *ctx, const struct as_symbol *symbol, uint64_t flag);
 
@@ -188,6 +190,7 @@ as_symbol_define_here(
 	entry->defined = 1;
 	entry->section = ctx->current;
 	entry->value = as_offset(ctx);
+	entry->varying_before = as_varying_count(ctx, ctx->current);
 	entry->defined_at = ctx->loc;
 
 	/* Succeeded: the symbol is a label here. */
@@ -238,6 +241,7 @@ as_symbol_assign(
 		entry->equated = 0;
 		entry->value = (uint64_t)expr->value;
 		entry->layout_constant = expr->layout_constant;
+		entry->layout_varies = expr->layout_varies;
 		return 0;
 	}
 
@@ -246,6 +250,7 @@ as_symbol_assign(
 	entry->equ_expr = *expr;
 	entry->value = 0;
 	entry->layout_constant = 0;
+	entry->layout_varies = 0;
 
 	/* Succeeded: the symbol is set. */
 	return 0;
@@ -320,11 +325,12 @@ as_relax_check(
 {
 	struct as_relax_state *state;
 	struct as_relax_item_state *item;
-	const struct as_relax_seen *seen;
+	struct as_relax_seen *seen;
 	size_t count;
 	size_t limit;
 	size_t index;
 	int pass_failed;
+	int grew;
 	int fits;
 
 	state = ctx->relax;
@@ -349,20 +355,82 @@ as_relax_check(
 	if (limit > state->items.count)
 		limit = state->items.count;
 
-	/* Makes long every short item that does not reach in this pass's layout; an item once long stays long. */
+	/* Each question learns its neighbours of the same section, whose bytes lie between a branch and its target. */
+	as_relax_link(ctx);
+
+	/*
+	 * Makes long every short item that does not reach in this pass's layout,
+	 * grown by the branches made long so far; an item once long stays long.
+	 * A branch made long can push another one out of reach, so the sweep
+	 * repeats until none grows.  Alignment padding is taken as the pass laid
+	 * it out; the growth may shorten it or lengthen it, so an item may be
+	 * found short here that no longer reaches, which the next pass finds in
+	 * its own layout.
+	 */
+	do {
+		grew = 0;
+		for (index = 0;
+		     index < limit;
+		     index++) {
+			item = zc_vec_at(&state->items, index);
+			if (item->long_form)
+				continue;
+			seen = zc_vec_at(&ctx->relax_seen, index);
+			fits = as_relax_fits(ctx, seen);
+			if (fits)
+				continue;
+
+			item->long_form = 1;
+			state->changed = 1;
+
+			/* The bytes it gains move the branches and targets after it, which another sweep looks at. */
+			if (seen->request.long_length > seen->request.short_length) {
+				seen->growth = seen->request.long_length - seen->request.short_length;
+				grew = 1;
+			}
+		}
+	} while (grew != 0);
+}
+
+/* Links every question of the pass with the one before and after it in its section, and forgets the growth. */
+static void
+as_relax_link(
+	struct as_ctx *ctx)
+{
+	struct as_relax_seen *seen;
+	struct as_relax_seen *earlier;
+	size_t *latest;
+	size_t sections;
+	size_t index;
+
+	/* Finds how many sections the questions span. */
+	sections = 0;
 	for (index = 0;
-	     index < limit;
+	     index < ctx->relax_seen.count;
 	     index++) {
-		item = zc_vec_at(&state->items, index);
-		if (item->long_form)
-			continue;
 		seen = zc_vec_at(&ctx->relax_seen, index);
-		fits = as_relax_fits(ctx, seen);
-		if (fits)
-			continue;
-		item->long_form = 1;
-		state->changed = 1;
+		if ((size_t)seen->section >= sections)
+			sections = (size_t)seen->section + 1;
 	}
+
+	/* latest[s] is 1 + the index of the last question of section s so far; a section's questions come in the order of their places. */
+	latest = zc_xcalloc(sections + 1, sizeof(*latest));
+	for (index = 0;
+	     index < ctx->relax_seen.count;
+	     index++) {
+		seen = zc_vec_at(&ctx->relax_seen, index);
+		seen->growth = 0;
+		seen->next = 0;
+		seen->previous = latest[seen->section];
+		if (seen->previous != 0) {
+			earlier = zc_vec_at(&ctx->relax_seen, seen->previous - 1);
+			earlier->next = index + 1;
+		}
+
+		latest[seen->section] = index + 1;
+	}
+
+	free(latest);
 }
 
 /* Tells whether the short form of one relax item reaches in the layout of the pass that is ending. */
@@ -413,8 +481,65 @@ as_relax_fits(
 	if (delta < -128 || delta > 127)
 		return 0;
 
+	/* The branches made long in this check between the two move them apart. */
+	if (target > (int64_t)seen->start)
+		delta += as_relax_stretch(ctx, seen, target);
+	else
+		delta -= as_relax_stretch(ctx, seen, target);
+
+	if (delta < -128 || delta > 127)
+		return 0;
+
 	/* Succeeded: the short form reaches. */
 	return 1;
+}
+
+/*
+ * Returns the bytes that the questions made long in this check add between a
+ * branch and its target: those after the branch and before a target ahead of
+ * it, or those from a target behind it up to the branch.
+ */
+static int64_t
+as_relax_stretch(
+	const struct as_ctx *ctx,
+	const struct as_relax_seen *seen,
+	int64_t target)
+{
+	const struct as_relax_seen *other;
+	int64_t stretch;
+	size_t link;
+
+	stretch = 0;
+
+	/* Forward: an instruction that begins at the target does not move it away. */
+	if (target > (int64_t)seen->start) {
+		link = seen->next;
+		while (link != 0) {
+			other = zc_vec_at(&ctx->relax_seen, link - 1);
+			if ((int64_t)other->start >= target)
+				break;
+
+			stretch += other->growth;
+			link = other->next;
+		}
+
+		/* Succeeded: the growth in front of the target. */
+		return stretch;
+	}
+
+	/* Backward: an instruction that begins at the target lies after the label. */
+	link = seen->previous;
+	while (link != 0) {
+		other = zc_vec_at(&ctx->relax_seen, link - 1);
+		if ((int64_t)other->start < target)
+			break;
+
+		stretch += other->growth;
+		link = other->previous;
+	}
+
+	/* Succeeded: the growth between the target and the branch. */
+	return stretch;
 }
 
 /* Returns the symbol with the given id (from 1). */
@@ -444,6 +569,7 @@ as_expr_constant(
 	out->is_constant = 1;
 	out->modifier = 0;
 	out->layout_constant = 0;
+	out->layout_varies = 0;
 }
 
 /* Reports an expression that is not "symbol plus constant" or "symbol minus symbol". */
@@ -709,6 +835,7 @@ as_parse_unary_depth(
 
 	/* A value worked out from a distance between labels is still one. */
 	out->layout_constant = operand.layout_constant;
+	out->layout_varies = operand.layout_varies;
 
 	/* Succeeded: the value of the operator applied. */
 	return 0;
@@ -816,6 +943,7 @@ as_parse_name(
 	    !symbol->equated) {
 		as_expr_constant(out, (int64_t)symbol->value);
 		out->layout_constant = symbol->layout_constant;
+		out->layout_varies = symbol->layout_varies;
 		return 0;
 	}
 
@@ -1101,6 +1229,8 @@ as_combine(
 		/* The result depends on the layout when either operand does. */
 		if (left->layout_constant || right->layout_constant)
 			out->layout_constant = 1;
+		if (left->layout_varies || right->layout_varies)
+			out->layout_varies = 1;
 		return 0;
 	}
 
@@ -1150,6 +1280,7 @@ as_combine(
 	result.is_constant = 0;
 	result.modifier = 0;
 	result.layout_constant = 0;
+	result.layout_varies = 0;
 	if (left->symbol == right->symbol) {
 		result.symbol = 0;
 		result.minus_symbol = 0;
@@ -1195,6 +1326,15 @@ as_fold_layout_difference(
 	result->value = (int64_t)((uint64_t)left->value - (uint64_t)right->value + plus->value - minus->value);
 	result->is_constant = 1;
 	result->layout_constant = 1;
+
+	/*
+	 * On x86_64, labels with no item of varying length between them are the
+	 * same distance apart in every pass; i386 code keeps the strict rule,
+	 * which its encoder's choices of length rest on.
+	 */
+	result->layout_varies = 1;
+	if (ctx->target->arch == ZC_ARCH_X86_64 && plus->varying_before == minus->varying_before)
+		result->layout_varies = 0;
 }
 
 /* Evaluates an expression at the end of the source: equated symbols replaced, constants folded, same-section differences folded. */
@@ -1471,6 +1611,8 @@ as_emit_symbols(
 	struct as_ctx *ctx)
 {
 	struct as_symbol *symbol;
+	const struct as_code_map *map;
+	const char *map_name;
 	size_t index;
 	uint32_t section_count;
 	uint32_t symbol_index;
@@ -1491,6 +1633,17 @@ as_emit_symbols(
 			continue;
 		symbol_index = zc_obj_add_symbol(ctx->obj, "", ZC_STB_LOCAL, ZC_STT_SECTION, (uint32_t)index, 0, 0);
 		ctx->section_symbols[index] = symbol_index;
+	}
+
+	/* Writes the mapping symbols of the code sections, in the order their regions were written. */
+	for (index = 0;
+	     index < ctx->code_maps.count;
+	     index++) {
+		map = zc_vec_at(&ctx->code_maps, index);
+		map_name = "$d";
+		if (map->is_code != 0)
+			map_name = "$x";
+		zc_obj_add_symbol(ctx->obj, map_name, ZC_STB_LOCAL, ZC_STT_NOTYPE, map->section, map->offset, 0);
 	}
 
 	/* Writes the local symbols, and the temporary ones a relocation needs by name. */

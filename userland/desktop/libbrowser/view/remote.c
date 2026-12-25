@@ -62,6 +62,7 @@
 #include "view/authenticate.h"
 #include "view/frames.h"
 #include "view/ports.h"
+#include "view/worker.h"
 #include "view/front.h"
 #include "view/stats.h"
 #include "page/page.h"
@@ -502,6 +503,8 @@ struct view_remotes {
 	struct wb_vector up;
 	uint64_t next_number;
 	struct view_ports *ports;
+	/* The dedicated workers (worker.c), whose numbers are the frames' too. */
+	struct view_workers *workers;
 	/* The frames' places are being worked out (view_remotes_seen does not run again inside). */
 	int seeing;
 	/* How many frames the view's drawing presented (the frames' animation frames wait for them). */
@@ -573,6 +576,7 @@ static void child_port_forget(void *context, struct bind_window *window);
 static int child_name(void *context, const char *utf8, size_t length);
 static int remote_route_view(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static int remote_route_frame(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
+static void remote_route_cut(void *context, uint64_t id);
 static void remote_forget_page(struct view_remote *remote);
 static void remote_deliver_port(struct view_remotes *remotes, void *runner, struct remote_up *up);
 static void remote_round_port(struct view_remote *remote, struct remote_entry *entry);
@@ -733,7 +737,8 @@ static const struct bind_remote_calls remote_child_calls = {
 /* Where the messages of the message ports that cross agents go once their end is at home (ports.h). */
 static const struct view_ports_route remote_port_route = {
 	remote_route_view,
-	remote_route_frame
+	remote_route_frame,
+	remote_route_cut
 };
 
 /* Makes the frames of other agents of a view's frames (none yet). */
@@ -767,6 +772,13 @@ view_remotes_create(
 		free(made);
 		return error;
 	}
+	error = view_workers_create(frames, &made->lock, made->ports, &made->next_number, &made->workers);
+	if (error != 0) {
+		view_ports_destroy(made->ports);
+		wb_mutex_destroy(&made->lock);
+		free(made);
+		return error;
+	}
 
 	/* Succeeded: no frame yet. */
 	*remotes = made;
@@ -781,6 +793,16 @@ view_remotes_set_view(
 {
 	/* The view whose loader, fonts and drawing the frames use. */
 	remotes->view = view;
+	view_workers_set_view(remotes->workers, view);
+}
+
+/* Gives the view's workers. */
+struct view_workers *
+view_remotes_workers(
+	struct view_remotes *remotes)
+{
+	/* Made with the registry. */
+	return remotes->workers;
 }
 
 /* Ends whatever frame is left and lets the record go (the view's agent held). */
@@ -795,8 +817,9 @@ view_remotes_destroy(
 	if (remotes == NULL)
 		return;
 
-	/* A frame still live (none should be) ends. */
+	/* A frame still live (none should be) ends, and then the workers. */
 	view_remotes_close_all(remotes);
+	view_workers_destroy(remotes->workers);
 
 	/* The requests nobody answered (their windows went, which ended them). */
 	while (remotes->authentications != NULL) {
@@ -2685,9 +2708,13 @@ view_remotes_working(
 		wb_mutex_unlock(&cluster->lock);
 	}
 
+	/* And each worker. */
+	if (!working)
+		working = view_workers_working(remotes->workers, by_ns);
+
 	wb_mutex_unlock(&remotes->lock);
 
-	/* Whether a frame has work left by then. */
+	/* Whether a frame or a worker has work left by then. */
 	return working;
 }
 
@@ -3802,6 +3829,19 @@ remote_route_view(
 	return 0;
 }
 
+/* An end whose queue was full is cut: a worker's end ends the worker (the frames' lock held). */
+static void
+remote_route_cut(
+	void *context,
+	uint64_t id)
+{
+	struct view_remotes *remotes;
+
+	/* A port of a page's is only cut. */
+	remotes = context;
+	view_workers_cut(remotes->workers, id);
+}
+
 /* A message for a message port's end at home in a frame of another agent goes in the frame's inbox (the frames' lock held). */
 static int
 remote_route_frame(
@@ -3817,11 +3857,13 @@ remote_route_frame(
 	struct remote_entry entry;
 	int status;
 
-	/* A frame that ended takes nothing. */
+	/* A number of no frame is a worker's; one that ended takes nothing. */
 	remotes = context;
 	remote = remote_find(remotes, frame);
-	if (remote == NULL)
-		return ENOENT;
+	if (remote == NULL) {
+		status = view_workers_port(remotes->workers, frame, id, seq, tape, bounded);
+		return status;
+	}
 
 	/* The entry: its tape and the end. */
 	memset(&entry, 0, sizeof(entry));
@@ -5786,6 +5828,11 @@ remote_show(
 	if (remote->tally != NULL)
 		page_set_frame_tally(made, remote->tally);
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
+	error = bind_window_set_worker(made->window, &view_worker_window_calls, remotes->workers);
+	if (error != 0) {
+		cluster_drop_page(cluster, made);
+		return;
+	}
 	error = bind_window_set_embedder_origins(made->window, (const char *)made->embedder_origins.data, made->embedder_origins.length);
 	if (error != 0) {
 		cluster_drop_page(cluster, made);

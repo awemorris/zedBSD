@@ -2199,10 +2199,10 @@ expr_delete(
 	/* A property. */
 	place = expr_unwrap(operand);
 	if (place->kind == JS_NODE_OPTIONAL_CHAIN && place->first->kind == JS_NODE_MEMBER && place->first->second->kind == JS_NODE_PRIVATE_NAME)
-		js_compile_fail(fc->compiler, place->first, "Private fields can not be deleted");
+		js_compile_fail(fc->compiler, place->first, "delete cannot remove a private field");
 	if (place->kind == JS_NODE_MEMBER) {
 		if (place->second->kind == JS_NODE_PRIVATE_NAME)
-			js_compile_fail(fc->compiler, place, "Private fields can not be deleted");
+			js_compile_fail(fc->compiler, place, "delete cannot remove a private field");
 		if ((place->flags & JS_FLAG_OPTIONAL) != 0U)
 			expr_unsupported(fc, place);
 		if (place->first->kind == JS_NODE_SUPER) {
@@ -2211,7 +2211,7 @@ expr_delete(
 			key = js_temp(fc);
 			base = js_temp(fc);
 			expr_member_parts(fc, place, object, key, base);
-			js_emit_throw_error(fc, VM_ERROR_REFERENCE, "Unsupported reference to 'super'");
+			js_emit_throw_error(fc, VM_ERROR_REFERENCE, "delete cannot remove a property reached through 'super'");
 			fc->temp_top = mark;
 			return;
 		}
@@ -3766,6 +3766,11 @@ expr_bigint(
 		digits[count++] = (char)node->text[index];
 	}
 	error = vm_bigint_from_digits(fc->compiler->realm->heap, digits, count, radix, 0, &value);
+	if (error == VM_TERMINATED) {
+		/* The task was asked to end: the compile stops with that, not as out of memory. */
+		fc->compiler->status = VM_TERMINATED;
+		longjmp(fc->compiler->failure, 1);
+	}
 	if (error != 0)
 		js_compile_out_of_memory(fc->compiler);
 	js_load_value(fc, target, value);

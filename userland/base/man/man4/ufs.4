@@ -79,6 +79,16 @@ a bad sector.
 When data of a file that is already on the volume cannot be written there, only
 that file loses it.
 .PP
+A write of the volume's metadata, or a flush of the disk's cache, that keeps
+failing also stops the volume.
+When the same one fails three times, each try five seconds or more after the
+one before it, every later write fails with
+.B EROFS
+until the volume is mounted again.
+A success starts the count over.
+A failure for want of memory or time, or because the medium is gone, does not
+count, and neither does a failed write of a file's data.
+.PP
 On a volume without a journal, because of
 .B nojournal
 or because it is too small to have one, a new file may show, after a crash or a

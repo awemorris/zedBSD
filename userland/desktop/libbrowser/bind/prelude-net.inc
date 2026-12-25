@@ -304,6 +304,8 @@ static const char prelude_net_source_1[] =
 	"  // ---- Blob and File\n"
 	"  // A Blob holds bytes, which nothing writes to after it is made.\n"
 	"  function copyBytes(view) { var out = new Uint8Array(view.length); out.set(view); return out; }\n"
+	"  // createImageBitmap (image-bitmap.js) reads a Blob's bytes through this: null for a value that is no Blob.\n"
+	"  native.shared.blobBytes = function (p) { return p instanceof Blob ? p._bytes : null; };\n"
 	"  function partBytes(p) {\n"
 	"    if (p instanceof Blob) return p._bytes;\n"
 	"    if (p instanceof ArrayBuffer) return new Uint8Array(p);\n"
@@ -523,10 +525,10 @@ static const char prelude_net_source_1[] =
 	"      if (controlsOf(form) === null) throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.\");\n"
 	"      if (submitter === undefined) submitter = null;\n"
 	"      if (submitter !== null) {\n"
-	"        if (typeof submitter !== 'object' || NODE_TYPE(submitter) !== 1 || !isHTML(submitter))\n"
-	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.\");\n"
-	"        if (!isSubmitButton(submitter))\n";
+	"        if (typeof submitter !== 'object' || NODE_TYPE(submitter) !== 1 || !isHTML(submitter))\n";
 static const char prelude_net_source_2[] =
+	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.\");\n"
+	"        if (!isSubmitButton(submitter))\n"
 	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': The specified element is not a submit button.\");\n"
 	"        if ((isHTML(submitter, 'button') ? BUTTON_FORM(submitter) : INPUT_FORM(submitter)) !== form)\n"
 	"          throw new SAFE_DOM_EXCEPTION(\"Failed to construct 'FormData': The specified element is not owned by this form element.\", 'NotFoundError');\n"
@@ -817,14 +819,14 @@ static const char prelude_net_source_2[] =
 	"      // The status is an unsigned short too, and only a redirect's is allowed; the URL is parsed before the status is judged.\n"
 	"      status = status === undefined ? 302 : status & 0xffff;\n"
 	"      href = absoluteURL(url, apiBase());\n"
-	"      if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError(\"Failed to execute 'redirect' on 'Response': Invalid status code\");\n"
+	"      if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError(\"Failed to execute 'redirect' on 'Response': Invalid status code\");\n";
+static const char prelude_net_source_3[] =
 	"      r = new Response(null, { __proto__: null, status: status });\n"
 	"      r._headers.set('location', href);\n"
 	"      r._headers._guard = 'immutable';\n"
 	"      return r;\n"
 	"    }\n"
-	"  }\n";
-static const char prelude_net_source_3[] =
+	"  }\n"
 	"  bodyMixin(Response);\n"
 	"  tag(Response, 'Response');\n"
 	"  def(g, 'Response', Response);\n"
@@ -949,7 +951,7 @@ static const char prelude_net_source_3[] =
 	"      function release() { keptGoing -= kept; kept = 0; }\n"
 	"      try { request = new Request(input, init); } catch (e) { reject(e); return; }\n"
 	"      signal = request._signal;\n"
-	"      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };\n"
+	"      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('the signal was aborted and gave no reason', 'AbortError'); };\n"
 	"      if (signal && signal.aborted) { reject(abortReason()); return; }\n"
 	"      headers = new Headers(request._headers);\n"
 	"      body = request._body;\n"
@@ -1070,11 +1072,11 @@ static const char prelude_net_source_3[] =
 	"      if (arguments.length < 1) throw new TypeError(WHERE + '1 argument required, but only 0 present.');\n"
 	"      url = SAFE_STRING(url);\n"
 	"      if (ReadableStreamClass && data instanceof ReadableStreamClass) throw new TypeError(WHERE + 'A beacon cannot have a ReadableStream body.');\n"
-	"      body = extractBody(data);\n"
+	"      body = extractBody(data);\n";
+static const char prelude_net_source_4[] =
 	"      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }\n"
 	"      if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');\n"
-	"      length = body.src === null ? 0 : sentLength(body.src);\n";
-static const char prelude_net_source_4[] =
+	"      length = body.src === null ? 0 : sentLength(body.src);\n"
 	"      if (keptGoing + length > KEEPALIVE_LIMIT) return false;\n"
 	"      // A type a form could not send asks the other origin's leave first.\n"
 	"      if (body.type) {\n"
@@ -1246,7 +1248,7 @@ static const char prelude_net_source_4[] =
 	"    set timeout(v) { this._timeout = Number(v) || 0; }\n"
 	"    get responseType() { return this._responseType; }\n"
 	"    set responseType(v) {\n"
-	"      if (this._state >= 3) throw new DOMException(\"Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.\", 'InvalidStateError');\n"
+	"      if (this._state >= 3) throw new DOMException(\"Failed to set the 'responseType' property on 'XMLHttpRequest': responseType is fixed once the request is LOADING or DONE.\", 'InvalidStateError');\n"
 	"      this._responseType = String(v);\n"
 	"    }\n"
 	"    // The response as text, read from the bytes the first time it is asked for.\n"
@@ -1287,7 +1289,7 @@ static const char prelude_net_source_4[] =
 	"    _clear() { this._body = null; this._textCache = null; this._textEncoding = 0; this._responseCache = null; this._headed = false; this._chunks = null; }\n"
 	"    get responseText() {\n"
 	"      if (this._responseType !== '' && this._responseType !== 'text')\n"
-	"        throw new DOMException(\"Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '\" + this._responseType + \"').\", 'InvalidStateError');\n"
+	"        throw new DOMException(\"Failed to read the 'responseText' property from 'XMLHttpRequest': responseText can be read only when 'responseType' is '' or 'text', and it is '\" + this._responseType + \"'.\", 'InvalidStateError');\n"
 	"      return this._state === 4 || this._state === 3 ? this._textOf() : '';\n"
 	"    }\n"
 	"    get response() {\n"
@@ -1324,7 +1326,7 @@ static const char prelude_net_source_4[] =
 	"    }\n"
 	"    get responseXML() {\n"
 	"      if (this._responseType !== '' && this._responseType !== 'document')\n"
-	"        throw new DOMException(\"Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document' (was '\" + this._responseType + \"').\", 'InvalidStateError');\n"
+	"        throw new DOMException(\"Failed to read the 'responseXML' property from 'XMLHttpRequest': responseXML can be read only when 'responseType' is '' or 'document', and it is '\" + this._responseType + \"'.\", 'InvalidStateError');\n"
 	"      if (this._state !== 4) return null;\n"
 	"      return this._documentOf();\n"
 	"    }\n"
@@ -1349,7 +1351,7 @@ static const char prelude_net_source_4[] =
 	"      this._headers.append(n, v);\n"
 	"    }\n"
 	"    overrideMimeType(mime) {\n"
-	"      if (this._state >= 3) throw new DOMException(\"Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.\", 'InvalidStateError');\n"
+	"      if (this._state >= 3) throw new DOMException(\"Failed to execute 'overrideMimeType' on 'XMLHttpRequest': The MIME type cannot be changed once the request is LOADING or DONE.\", 'InvalidStateError');\n"
 	"      this._mime = String(mime);\n"
 	"    }\n"
 	"    getResponseHeader(name) { return this._state >= 2 ? this._responseHeaders.get(name) : null; }\n"
@@ -1361,7 +1363,8 @@ static const char prelude_net_source_4[] =
 	"    }\n"
 	"    // The body was sent (the head of the response came): the upload object tells of its end once (Chromium tells of no end\n"
 	"    // for an empty body).\n"
-	"    _uploadEnd() {\n"
+	"    _uploadEnd() {\n";
+static const char prelude_net_source_5[] =
 	"      var n = this._uploadLength;\n"
 	"      if (n < 0) return;\n"
 	"      this._uploadLength = -1;\n"
@@ -1369,8 +1372,7 @@ static const char prelude_net_source_4[] =
 	"      fireUpload(this, 'progress', n, n);\n"
 	"      fireUpload(this, 'load', n, n);\n"
 	"      fireUpload(this, 'loadend', n, n);\n"
-	"    }\n";
-static const char prelude_net_source_5[] =
+	"    }\n"
 	"    // More of the body went: the upload object tells of it at most every 50 milliseconds, and of its end once all went.\n"
 	"    _onSent(sent, total) {\n"
 	"      var now;\n"

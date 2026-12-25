@@ -423,6 +423,10 @@ as_read_constant(
 		return -1;
 	}
 
+	/* A size that a varying distance gives makes the item that takes it vary too. */
+	if (expr.layout_varies)
+		as_note_varying(ctx);
+
 	/* Succeeded: the constant. */
 	*value = expr.value;
 	return 0;
@@ -1021,8 +1025,13 @@ as_pad(
 	uint64_t padding;
 	uint64_t remainder;
 	int status;
+	int is_code;
 
 	section = zc_obj_section_at(ctx->obj, ctx->current);
+
+	/* The padding depends on how long what comes before it is. */
+	if (alignment > 1)
+		as_note_varying(ctx);
 
 	/* The section as a whole must be at least as aligned as the padding. */
 	if (section->align < alignment)
@@ -1041,6 +1050,7 @@ as_pad(
 
 	/* Chooses the filling: the given byte, no-ops in code, or zeros. */
 	buffer = zc_xmalloc((size_t)padding);
+	is_code = 0;
 	if (has_fill) {
 		memset(buffer, (int)(fill & 0xff), (size_t)padding);
 	} else if ((section->flags & ZC_SHF_EXECINSTR) != 0) {
@@ -1054,12 +1064,15 @@ as_pad(
 			free(buffer);
 			return -1;
 		}
+		is_code = 1;
 	} else {
 		memset(buffer, 0, (size_t)padding);
 	}
 
-	/* Appends the padding to the section. */
+	/* Appends the padding to the section; no-op padding is instructions, any other is data. */
+	ctx->writing_code = is_code;
 	as_emit_bytes(ctx, buffer, (size_t)padding);
+	ctx->writing_code = 0;
 	free(buffer);
 
 	/* Succeeded: the offset is aligned. */
@@ -1547,6 +1560,9 @@ as_dir_org(
 	int status;
 
 	ZC_UNUSED_PARAMETER(entry);
+
+	/* The gap depends on how long what comes before it is. */
+	as_note_varying(ctx);
 
 	/* The new offset counts from the start of the section, and may be a distance between labels. */
 	status = as_read_constant(ctx, lex, &target);
@@ -2065,6 +2081,7 @@ as_dir_comm(
 	symbol->defined = 1;
 	symbol->section = bss_index;
 	symbol->value = bss->size;
+	symbol->varying_before = as_varying_count(ctx, bss_index);
 	symbol->size = (uint64_t)size;
 	symbol->defined_at = ctx->loc;
 	bss->size += (uint64_t)size;

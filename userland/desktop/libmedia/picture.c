@@ -9,6 +9,7 @@
 #include "picture.h"
 #include "media-decoder.h"
 #include "media-os.h"
+#include "picture-neon.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,17 +41,28 @@ struct picture_scaler {
 /* Integer colour contributions, constructed once and immutable for all simultaneous video decoders. */
 static int32_t picture_colours[3][2][5][256];
 
+#ifdef MEDIA_PICTURE_NEON
+/* The same contributions as factors for the NEON conversion, constructed with the tables. */
+static struct media_picture_factors picture_factors[3][2];
+#endif
+
 /* Publishes mathematical colour coefficients before any picture is scaled. */
 static struct media_os_once picture_once = MEDIA_OS_ONCE_INIT;
 
 static void picture_initialize(void);
+#ifdef MEDIA_PICTURE_NEON
+static void picture_factor(struct media_picture_factors *factors, unsigned index, double coefficient);
+#endif
 static void picture_release(struct media_picture *picture);
 static void gpu_slots_release(struct media_gpu_slots *slots, unsigned slot);
 static void picture_pool_destroy(struct media_picture_pool *pool);
+static void picture_convert_row(const struct media_picture *picture, uint32_t y, uint32_t *pixels);
+static void picture_blend_row(const uint32_t *top_row, const uint32_t *bottom_row, const unsigned *indices, const unsigned *fractions, unsigned fraction, uint32_t width, uint32_t *pixels);
 static uint32_t picture_pixel(const struct media_picture *picture, uint32_t x, uint32_t y);
 static unsigned picture_clamp(int32_t value);
 static uint32_t picture_blend(uint32_t a, uint32_t b, unsigned fraction);
 static int picture_scaler_prepare(struct picture_scaler *scaler, uint32_t source_width, int width);
+static const uint32_t *picture_scaler_row(struct picture_scaler *scaler, const struct media_picture *picture, uint32_t y, uint32_t converted[2]);
 
 /*
  * Create a pool whose visible dimensions and even NV12 pitch are fixed for its lifetime.
@@ -556,12 +568,12 @@ media_picture_scale(
 	struct picture_scaler *scaler;
 	uint32_t y0;
 	uint32_t y1;
-	uint32_t x;
+	uint32_t converted[2];
+	const uint32_t *top_row;
+	const uint32_t *bottom_row;
 	unsigned fraction;
 	int y;
 	double coordinate;
-	uint32_t top;
-	uint32_t bottom;
 	int error;
 
 	/* Validate destination shape before allocating a scaler or addressing source rows. */
@@ -589,35 +601,9 @@ media_picture_scale(
 
 	/* Equal-size pictures use the exact nearest chroma conversion without interpolation storage. */
 	if ((uint32_t)width == picture->width && (uint32_t)height == picture->height) {
-		int32_t(*table)[256];
-		uint32_t pair_end;
-
-		table = picture_colours[picture->colour][picture->full_range != 0 ? 1 : 0];
-		pair_end = picture->width & ~1U;
+		/* Converts each row straight into the caller's row. */
 		for (y = 0; y < height; y++) {
-			const uint8_t *luma_row = picture->luma + (size_t)y * picture->pitch;
-			const uint8_t *chroma_row = picture->chroma + (size_t)((uint32_t)y / 2U) * picture->pitch;
-
-			for (x = 0U; x < pair_end; x += 2U) {
-				unsigned u = chroma_row[x];
-				unsigned v = chroma_row[x + 1U];
-				int32_t cr_r = table[1][v];
-				int32_t c_g = table[2][u] + table[3][v];
-				int32_t cb_b = table[4][u];
-				int32_t l0 = table[0][luma_row[x]];
-				int32_t l1 = table[0][luma_row[x + 1U]];
-
-				pixels[x] = 0xff000000U |
-				    (picture_clamp(l0 + cr_r) << 16U) |
-				    (picture_clamp(l0 + c_g) << 8U) |
-				    picture_clamp(l0 + cb_b);
-				pixels[x + 1U] = 0xff000000U |
-				    (picture_clamp(l1 + cr_r) << 16U) |
-				    (picture_clamp(l1 + c_g) << 8U) |
-				    picture_clamp(l1 + cb_b);
-			}
-			if (pair_end < picture->width)
-				pixels[pair_end] = picture_pixel(picture, pair_end, (uint32_t)y);
+			picture_convert_row(picture, (uint32_t)y, pixels);
 			pixels = (uint32_t *)((uint8_t *)pixels + stride);
 		}
 
@@ -639,6 +625,10 @@ media_picture_scale(
 	if (error != 0)
 		return error;
 
+	/* The row each cache slot holds, of this picture; no row has the number of the height, so both are empty. */
+	converted[0] = picture->height;
+	converted[1] = picture->height;
+
 	/* Centered bilinear mapping clamps the image's edges instead of accessing padding. */
 	for (y = 0; y < height; y++) {
 		coordinate = ((double)y + 0.5) * picture->height / height - 0.5;
@@ -652,18 +642,18 @@ media_picture_scale(
 			y1 = y0;
 		fraction = (unsigned)((coordinate - y0) * 65536.0 + 0.5);
 
-		/* Convert source rows once for all horizontal interpolation in this destination row. */
-		for (x = 0U; x < picture->width; x++) {
-			scaler->rows[x] = picture_pixel(picture, x, y0);
-			scaler->rows[picture->width + x] = picture_pixel(picture, x, y1);
-		}
+		/* Convert the two source rows, unless the destination rows before already did. */
+		top_row = picture_scaler_row(scaler, picture, y0, converted);
+		bottom_row = picture_scaler_row(scaler, picture, y1, converted);
 
 		/* Interpolate already converted colour with bounded integer weights. */
-		for (x = 0U; x < (uint32_t)width; x++) {
-			top = picture_blend(scaler->rows[scaler->indices[x * 2U]], scaler->rows[scaler->indices[x * 2U + 1U]], scaler->fractions[x]);
-			bottom = picture_blend(scaler->rows[picture->width + scaler->indices[x * 2U]], scaler->rows[picture->width + scaler->indices[x * 2U + 1U]], scaler->fractions[x]);
-			pixels[x] = picture_blend(top, bottom, fraction);
-		}
+		picture_blend_row(top_row,
+				  bottom_row,
+				  scaler->indices,
+				  scaler->fractions,
+				  fraction,
+				  (uint32_t)width,
+				  pixels);
 
 		/* Advance the destination using its caller-supplied byte stride. */
 		pixels = (uint32_t *)((uint8_t *)pixels + stride);
@@ -735,6 +725,16 @@ picture_initialize(
 				offset = 0.0;
 			}
 
+#ifdef MEDIA_PICTURE_NEON
+			/* The factors of this matrix and range, which give exactly the entries below. */
+			picture_factors[colour][full].luma_offset = (int32_t)offset;
+			picture_factor(&picture_factors[colour][full], 0U, yscale * 65536.0);
+			picture_factor(&picture_factors[colour][full], 1U, 2.0 * (1.0 - kr) * cscale * 65536.0);
+			picture_factor(&picture_factors[colour][full], 2U, 2.0 * kb * (1.0 - kb) / kg * cscale * 65536.0);
+			picture_factor(&picture_factors[colour][full], 3U, 2.0 * kr * (1.0 - kr) / kg * cscale * 65536.0);
+			picture_factor(&picture_factors[colour][full], 4U, 2.0 * (1.0 - kb) * cscale * 65536.0);
+#endif
+
 			/* Signed chroma contributions fit comfortably in 32-bit fixed-point arithmetic. */
 			for (value = 0U; value < 256U; value++) {
 				chroma = ((double)value - 128.0) * cscale * 65536.0;
@@ -750,6 +750,34 @@ picture_initialize(
 	/* Finish publishing all immutable colour contribution tables. */
 	return;
 }
+
+#ifdef MEDIA_PICTURE_NEON
+/*
+ * Sets one factor of the NEON conversion from a coefficient in 16.16 units:
+ * the coefficient times 65536, rounded up, split into its whole and fraction
+ * parts.  Rounding up makes the truncated products equal the table entries
+ * for every sample.
+ */
+static void
+picture_factor(
+	struct media_picture_factors *factors,
+	unsigned index,
+	double coefficient)
+{
+	double scaled;
+	uint64_t factor;
+
+	/* The factor in units of 2 to the minus 16 of a 16.16 unit, rounded up. */
+	scaled = coefficient * 65536.0;
+	factor = (uint64_t)scaled;
+	if ((double)factor < scaled)
+		factor++;
+
+	/* Its whole and fraction parts. */
+	factors->whole[index] = (int32_t)(factor >> 16);
+	factors->fraction[index] = (int32_t)(factor & 0xffffU);
+}
+#endif
 
 /* Release an individual CPU allocation; callers maintain the corresponding pool's live accounting. */
 static void
@@ -788,6 +816,96 @@ picture_pool_destroy(
 	media_os_mutex_destroy(&pool->lock);
 	free(pool);
 	return;
+}
+
+/* Converts one row of the picture at its own width into opaque canvas pixels, each chroma pair shared by two of them. */
+static void
+picture_convert_row(
+	const struct media_picture *picture,
+	uint32_t y,
+	uint32_t *pixels)
+{
+	int32_t(*table)[256];
+	const uint8_t *luma_row;
+	const uint8_t *chroma_row;
+	uint32_t pair_end;
+	uint32_t x;
+	unsigned full;
+	unsigned u;
+	unsigned v;
+	int32_t red_part;
+	int32_t green_part;
+	int32_t blue_part;
+	int32_t luma_left;
+	int32_t luma_right;
+
+	/* The row's samples and the tables of its colour space and range. */
+	full = 0U;
+	if (picture->full_range != 0)
+		full = 1U;
+	table = picture_colours[picture->colour][full];
+	luma_row = picture->luma + (size_t)y * picture->pitch;
+	chroma_row = picture->chroma + (size_t)(y / 2U) * picture->pitch;
+
+	/* The pixels NEON converts first, where the build has it. */
+	x = 0U;
+#ifdef MEDIA_PICTURE_NEON
+	x = media_picture_neon_convert_row(&picture_factors[picture->colour][full], luma_row, chroma_row, picture->width, pixels);
+#endif
+
+	/* Converts the rest two pixels at a time, which share one chroma pair. */
+	pair_end = picture->width & ~1U;
+	for (; x < pair_end; x += 2U) {
+		u = chroma_row[x];
+		v = chroma_row[x + 1U];
+		red_part = table[1][v];
+		green_part = table[2][u] + table[3][v];
+		blue_part = table[4][u];
+		luma_left = table[0][luma_row[x]];
+		luma_right = table[0][luma_row[x + 1U]];
+
+		pixels[x] = 0xff000000U |
+		    (picture_clamp(luma_left + red_part) << 16U) |
+		    (picture_clamp(luma_left + green_part) << 8U) |
+		    picture_clamp(luma_left + blue_part);
+		pixels[x + 1U] = 0xff000000U |
+		    (picture_clamp(luma_right + red_part) << 16U) |
+		    (picture_clamp(luma_right + green_part) << 8U) |
+		    picture_clamp(luma_right + blue_part);
+	}
+
+	/* The last pixel of an odd width has a chroma pair to itself. */
+	if (pair_end < picture->width)
+		pixels[pair_end] = picture_pixel(picture, pair_end, y);
+}
+
+/* Interpolates two converted rows horizontally at the mapped positions, then vertically by one fraction. */
+static void
+picture_blend_row(
+	const uint32_t *top_row,
+	const uint32_t *bottom_row,
+	const unsigned *indices,
+	const unsigned *fractions,
+	unsigned fraction,
+	uint32_t width,
+	uint32_t *pixels)
+{
+	uint32_t top;
+	uint32_t bottom;
+	uint32_t x;
+
+	/* The pixels NEON makes first, where the build has it. */
+	x = 0U;
+#ifdef MEDIA_PICTURE_NEON
+	x = media_picture_neon_blend_row(top_row, bottom_row, indices, fractions, fraction, width, pixels);
+#endif
+
+	/* Makes each remaining destination pixel from its two source columns in both rows. */
+	for (; x < width; x++) {
+		top = picture_blend(top_row[indices[x * 2U]], top_row[indices[x * 2U + 1U]], fractions[x]);
+		bottom = picture_blend(bottom_row[indices[x * 2U]], bottom_row[indices[x * 2U + 1U]], fractions[x]);
+		pixels[x] = picture_blend(top, bottom, fraction);
+	}
 }
 
 /* Convert one visible NV12 sample, using its interleaved 4:2:0 chroma pair. */
@@ -917,4 +1035,34 @@ picture_scaler_prepare(
 	scaler->source_width = source_width;
 	scaler->width = width;
 	return 0;
+}
+
+/*
+ * Gives one source row converted to canvas pixels, from the cache slot of its
+ * parity; converted names the row each slot holds.  Two neighbouring rows are
+ * therefore held at once, and the lower of them stays for the next
+ * destination rows.
+ */
+static const uint32_t *
+picture_scaler_row(
+	struct picture_scaler *scaler,
+	const struct media_picture *picture,
+	uint32_t y,
+	uint32_t converted[2])
+{
+	uint32_t *row;
+	unsigned slot;
+
+	/* The slot and its storage. */
+	slot = y & 1U;
+	row = scaler->rows + (size_t)slot * picture->width;
+
+	/* Converts the row unless the slot already holds it. */
+	if (converted[slot] != y) {
+		picture_convert_row(picture, y, row);
+		converted[slot] = y;
+	}
+
+	/* Succeeded: the converted row. */
+	return row;
 }

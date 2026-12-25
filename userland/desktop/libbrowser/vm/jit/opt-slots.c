@@ -30,6 +30,7 @@
 #include "vm/vm.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -92,7 +93,9 @@ static int opt_same_place(const struct vm_jit_opt_place *one, const struct vm_ji
  * Makes the plan of a specialized graph: the typed values' slots, and each
  * node's operands, writes and exit record and each edge's copies.  plan is
  * empty or not yet initialized.  Returns 0, ENOMEM, E2BIG past
- * VM_JIT_OPT_SLOTS_MAX slots, or EINVAL for a graph made without types or
+ * VM_JIT_OPT_SLOTS_MAX slots, ENOTSUP for a unit the optimizing compiler
+ * does not take (vm_jit_ir_refusal gives a reason: handlers, a generator or
+ * an async function among them), or EINVAL for a graph made without types or
  * one in which a boxed value has no home.  On a failure the plan is left
  * empty.
  */
@@ -110,6 +113,10 @@ vm_jit_opt_plan_make(
 	/* Only a graph made with types keeps the states the writes need. */
 	if (graph->specialized == 0U)
 		return EINVAL;
+
+	/* A unit the optimizing compiler does not take, such as one with handlers, has no plan. */
+	if (vm_jit_ir_refusal(graph->flow->code, UINT32_MAX) != 0U)
+		return ENOTSUP;
 
 	/* Made with tables of its own, which go when it is made. */
 	memset(&making, 0, sizeof(making));
@@ -1400,7 +1407,7 @@ opt_exit(
 	memset(&record, 0, sizeof(record));
 	record.pc = state->pc;
 	record.first = (uint32_t)making->plan->values.count;
-	record.why = (uint16_t)why;
+	record.why = (uint8_t)why;
 	record.note = VM_JIT_TYPED_NOTE_NONE;
 	typed = vm_jit_typed_op(made->op);
 	if (typed != NULL)

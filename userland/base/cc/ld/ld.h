@@ -139,6 +139,7 @@ struct lk_options {
 	const char *script_file;	/* a linker script that lays a static executable out, or NULL */
 	int no_standard_directories;	/* -nostdlib: libraries are looked for in the -L directories only */
 	int gc_sections;		/* --gc-sections: input sections nothing reaches are left out */
+	int print_gc_sections;		/* --print-gc-sections: each section --gc-sections leaves out is written to stderr */
 };
 
 
@@ -170,14 +171,18 @@ void lk_options_free(struct lk_options *options);
  * --no-export-dynamic clears export_dynamic; switches that would not change
  * the output are accepted, and so is --hash-style with sysv, gnu or both.
  * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
- * number is accepted and changes nothing.  --export-dynamic-symbol-list
+ * number is accepted and changes nothing.  --gc-sections and
+ * --no-gc-sections set gc_sections (the last one wins), and
+ * --print-gc-sections sets print_gc_sections.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
  * -v is kept in verbose.  -e and --entry set entry and entry_given; -u and
  * --undefined add a name to undefined_names (-uNAME too, except a word that
  * holds '=' or begins with the name of another long option).  -z
  * max-page-size=N is accepted when N is the target's page size and an error
- * otherwise.  -T is refused as unsupported; other unknown words are "unknown
- * linker option".  Returns 0, or -1 with *index unchanged.
+ * otherwise.  -T FILE, -TFILE and --script FILE are kept in script_file (a
+ * second one is an error), and the words such as -Ttext that set one section's
+ * address are refused; -nostdlib sets no_standard_directories.  Other unknown
+ * words are "unknown linker option".  Returns 0, or -1 with *index unchanged.
  */
 int lk_options_parse_word(struct lk_options *options, struct zc_vec *inputs, char **words, size_t count, size_t *index, struct zc_diag *diag);
 
@@ -199,6 +204,12 @@ int lk_link(const struct lk_options *options, const struct lk_input *inputs, siz
 /* The prefixes of the names that mark the two ends of a section whose name is a C identifier. */
 #define LK_START_PREFIX		"__start_"
 #define LK_STOP_PREFIX		"__stop_"
+
+/* The most one output section or the whole image may span: the limit of a 32-bit PC-relative field. */
+#define LK_EXTENT_MAX		0x7fffffffU
+
+/* The highest address a 32-bit output may reach: every address must fit the 32-bit fields of an ELF32 file. */
+#define LK_ADDRESS32_MAX	0xffffffffU
 
 /*
  * What a symbol table entry stands for after resolution.
@@ -238,6 +249,7 @@ struct lk_symbol {
 	uint16_t version;			/* the index of the version the script gives a global, 0 for none */
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
 	int script_defined;			/* SYNTHETIC: assigned by the linker script */
+	unsigned long script_line;		/* the line of the script's assignment the layout last made to it */
 	int dropped_strongly;			/* a COMDAT group that was dropped had a non-weak definition */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
 	int wanted_by_shared;			/* some shared input has a non-weak reference to it that asks for no version and does not define it: an archive member may give it */
@@ -269,7 +281,11 @@ struct lk_input_section {
 	struct zc_obj_section *section;
 	struct lk_output_section *output;	/* NULL when discarded or not allocated */
 	uint64_t offset;			/* within output */
-	int discarded;				/* COMDAT loser, or a discarded kind */
+	int discarded;				/* COMDAT loser, a discarded kind, or left out by --gc-sections */
+	int live;				/* --gc-sections: reached from a root; for a group section, its members have been */
+	struct lk_input_section *group_next;	/* --gc-sections: the next member of the same section group (the group section holds the first) */
+	struct lk_input_section *order_first;	/* --gc-sections: the first SHF_LINK_ORDER section that describes this one */
+	struct lk_input_section *order_next;	/* --gc-sections: the next SHF_LINK_ORDER section that describes the same one */
 	unsigned char *consumed;		/* one byte  relocation, ctx arena; NULL until the first lk_reloc_consume */
 };
 
@@ -418,6 +434,7 @@ struct lk_ctx {
 	struct zc_hash comdat;			/* group signature -> struct lk_file * that kept it */
 	struct zc_obj common_object;		/* synthetic file "<common>" holding one NOBITS .bss for COMMON symbols */
 	struct zc_vec outputs;			/* struct lk_output_section *, layout order after lk_layout */
+	struct zc_hash output_names;		/* name -> struct lk_output_section *, the same sections */
 	struct zc_vec segments;			/* struct lk_segment */
 	struct zc_vec got;			/* struct lk_got_entry */
 	struct zc_vec plt;			/* struct lk_plt_entry */
@@ -849,11 +866,30 @@ void lk_symbol_reference(struct lk_ctx *ctx, const char *name);
 void lk_symbol_set_script(struct lk_ctx *ctx, const char *name, int hidden);
 
 /*
- * Tells whether an input section takes part in the output: 1, or 0 when it
- * is left out, or -1 after a diagnostic for a section the linker does not
- * take.
+ * Tells whether an input section is one a layout takes: 1, or 0 for one that
+ * is left out without a word (not allocated, excluded, a note or unwind
+ * tables).
  */
-int lk_input_is_placed(struct lk_ctx *ctx, struct lk_input_section *input);
+int lk_input_is_taken(const struct lk_input_section *input);
+
+/*
+ * Refuses a section the linker does not take, among those a layout takes:
+ * 0, or -1 after a diagnostic.
+ */
+int lk_input_check(struct lk_ctx *ctx, const struct lk_input_section *input);
+
+/*
+ * Discards every input section of the output that nothing reaches from the
+ * roots (--gc-sections), after the symbols are resolved and, with a linker
+ * script, after its input descriptions have taken their sections.  Returns 0.
+ */
+int lk_gc_sections(struct lk_ctx *ctx);
+
+/*
+ * Tells whether a definition goes into the output's dynamic symbol table: 1
+ * or 0.
+ */
+int lk_symbol_is_exported(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
 
 /*
  * Puts every input section into an output section, or discards it.
@@ -878,6 +914,20 @@ struct lk_output_section *lk_output_section_get(struct lk_ctx *ctx, const char *
  * undefined symbols.
  */
 uint64_t lk_symbol_address(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
+
+/*
+ * Computes a symbol's address from where it is defined: a section's place
+ * in its output section, the output section a linker's own symbol is
+ * relative to, or the absolute value; 0 for shared and undefined symbols.
+ */
+uint64_t lk_symbol_compute_address(const struct lk_symbol *symbol);
+
+/*
+ * Sets every symbol's final address after the layout: the linker's own
+ * symbols are placed first, then every symbol's address is computed.  The
+ * symbols a linker script assigns keep the place the layout gave them.
+ */
+void lk_assign_symbol_addresses(struct lk_ctx *ctx);
 
 /*
  * Passes every live relocation to the target's scan, counting each

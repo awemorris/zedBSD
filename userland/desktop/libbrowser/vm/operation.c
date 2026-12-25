@@ -2359,7 +2359,7 @@ operation_bigint_string(
 	int error;
 
 	wb_buffer_init(&text);
-	error = vm_bigint_to_text(big, 10, &text);
+	error = vm_bigint_to_text(realm->heap, big, 10, &text);
 	if (error != 0) {
 		wb_buffer_release(&text);
 		return error;
@@ -2402,7 +2402,7 @@ static int
 operation_mix_error(
 	struct vm_realm *realm)
 {
-	return vm_throw_type_error(realm, "Cannot mix BigInt and other types, use explicit conversions");
+	return vm_throw_type_error(realm, "A BigInt cannot be used together with another type here: convert one of them first");
 }
 
 /* Orders two primitives when either is a BigInt: -1, 0, 1, or 2 when unordered. */

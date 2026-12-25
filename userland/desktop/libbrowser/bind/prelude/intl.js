@@ -100,7 +100,7 @@
         for (k = 0; k < length; k++) {
           if (!(k in object)) continue;
           value = object[k];
-          if (typeof value !== 'string' && (typeof value !== 'object' || value === null)) throw new TypeError('Language ID should be string or object.');
+          if (typeof value !== 'string' && (typeof value !== 'object' || value === null)) throw new TypeError('A locale is given as a string or an object, and another value was given.');
           tag = canonicalizeTag(value);
           if (out.indexOf(tag) < 0) out.push(tag);
         }
@@ -151,7 +151,7 @@
         if (value === undefined) return fallback;
         if (type === 'boolean') value = !!value;
         else if (type === 'string') value = String(value);
-        if (values && values.indexOf(value) < 0) throw new RangeError('Value ' + value + ' out of range for ' + who + ' options property ' + property);
+        if (values && values.indexOf(value) < 0) throw new RangeError(value + ' is out of range for the ' + property + ' option of ' + who);
         return value;
       }
       function getNumberOption(options, property, minimum, maximum, fallback) {
@@ -214,6 +214,9 @@
       }
 
       // ---- The fields of a time in a zone, from the days since 1970-01-01 (the proleptic Gregorian calendar, by the days of an era of 400 years)
+      // Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" (2021-09-01), civil_from_days,
+      // https://howardhinnant.github.io/date_algorithms.html, donated to the public domain by its author.
+      // Unlike the source, it computes in JavaScript numbers (doubles) and floors each division.
       function dateFields(t, offset) {
         var ms = t + offset * 60000, days = MATH_FLOOR(ms / 86400000), rest = ms - days * 86400000;
         var z = days + 719468, era = MATH_FLOOR(z / 146097), doe = z - era * 146097;
@@ -605,9 +608,9 @@
         // The fields asked for, with the defaults of the method; a style takes no field.
         if (dateStyle !== undefined || timeStyle !== undefined) {
           if (weekday !== undefined || era !== undefined || year !== undefined || month !== undefined || day !== undefined || dayPeriod !== undefined ||
-              hour !== undefined || minute !== undefined || second !== undefined || fraction !== undefined || zoneName !== undefined) throw new TypeError('Invalid option : option');
-          if (required === 'date' && timeStyle !== undefined) throw new TypeError('Invalid option : timeStyle');
-          if (required === 'time' && dateStyle !== undefined) throw new TypeError('Invalid option : dateStyle');
+              hour !== undefined || minute !== undefined || second !== undefined || fraction !== undefined || zoneName !== undefined) throw new TypeError('dateStyle and timeStyle choose the fields, so no date or time field can be given beside them');
+          if (required === 'date' && timeStyle !== undefined) throw new TypeError('only a date is written here, so timeStyle cannot be given');
+          if (required === 'time' && dateStyle !== undefined) throw new TypeError('only a time is written here, so dateStyle cannot be given');
         } else {
           needDefaults = true;
           if ((required === 'date' || required === 'any') && (weekday !== undefined || year !== undefined || month !== undefined || day !== undefined)) needDefaults = false;
@@ -876,7 +879,7 @@
           type = hasSd ? 'significant' : 'fraction';
         }
         if (increment !== 1) {
-          if (type !== 'fraction') throw new TypeError('RoundingType is not fractionDigits');
+          if (type !== 'fraction') throw new TypeError('roundingIncrement works only when the rounding is by fraction digits');
           if (mxfd !== mnfd) throw new RangeError('maximumFractionDigits value is out of range.');
         }
         state.mnid = mnid;
@@ -908,13 +911,13 @@
         if (!plural) {
           style = getOption(options, 'style', 'string', ['decimal', 'percent', 'currency', 'unit'], 'decimal', who);
           currency = getOption(options, 'currency', 'string', undefined, undefined, who);
-          if (currency !== undefined && !/^[A-Za-z]{3}$/.test(currency)) throw new RangeError('Invalid currency code : ' + currency);
-          if (style === 'currency' && currency === undefined) throw new TypeError('Currency code is required with currency style.');
+          if (currency !== undefined && !/^[A-Za-z]{3}$/.test(currency)) throw new RangeError('\'' + currency + '\' is not a currency code of three letters');
+          if (style === 'currency' && currency === undefined) throw new TypeError('The currency style needs the currency option.');
           currencyDisplay = getOption(options, 'currencyDisplay', 'string', ['code', 'symbol', 'narrowSymbol', 'name'], 'symbol', who);
           currencySign = getOption(options, 'currencySign', 'string', ['standard', 'accounting'], 'standard', who);
           unit = getOption(options, 'unit', 'string', undefined, undefined, who);
-          if (unit !== undefined && !/^[a-z]+(-per-[a-z]+)?$/.test(unit)) throw new RangeError('Invalid unit argument for Intl.NumberFormat() \'' + unit + '\'');
-          if (style === 'unit' && unit === undefined) throw new TypeError("Invalid unit argument for Intl.NumberFormat() ''");
+          if (unit !== undefined && !/^[a-z]+(-per-[a-z]+)?$/.test(unit)) throw new RangeError('\'' + unit + '\' is not a unit Intl.NumberFormat knows');
+          if (style === 'unit' && unit === undefined) throw new TypeError('The unit style needs the unit option.');
           unitDisplay = getOption(options, 'unitDisplay', 'string', ['short', 'narrow', 'long'], 'short', who);
         }
         notation = getOption(options, 'notation', 'string', NOTATIONS, 'standard', who);
@@ -933,7 +936,7 @@
           else {
             useGrouping = String(grouping);
             if (useGrouping === 'true' || useGrouping === 'false') useGrouping = notation === 'compact' ? 'min2' : 'auto';
-            else if (useGrouping !== 'min2' && useGrouping !== 'auto' && useGrouping !== 'always') throw new RangeError('Value ' + useGrouping + ' out of range for ' + who + ' options property useGrouping');
+            else if (useGrouping !== 'min2' && useGrouping !== 'auto' && useGrouping !== 'always') throw new RangeError(useGrouping + ' is out of range for the useGrouping option of ' + who);
           }
           signDisplay = getOption(options, 'signDisplay', 'string', ['auto', 'never', 'always', 'exceptZero', 'negative'], 'auto', who);
         }
@@ -1280,12 +1283,12 @@
       }
       hidden(Number.prototype, 'toLocaleString', function toLocaleString() {
         var value;
-        try { value = NUMBER_VALUE_OF(this); } catch (e) { throw new TypeError("Number.prototype.toLocaleString requires that 'this' be a Number"); }
+        try { value = NUMBER_VALUE_OF(this); } catch (e) { throw new TypeError("Number.prototype.toLocaleString works only on a number, and 'this' is not one"); }
         return numberToLocale(value, arguments[0], arguments[1]);
       });
       hidden(BigInt.prototype, 'toLocaleString', function toLocaleString() {
         var value;
-        try { value = BIGINT_VALUE_OF(this); } catch (e) { throw new TypeError("BigInt.prototype.toLocaleString requires that 'this' be a BigInt"); }
+        try { value = BIGINT_VALUE_OF(this); } catch (e) { throw new TypeError("BigInt.prototype.toLocaleString works only on a BigInt, and 'this' is not one"); }
         return numberToLocale(value, arguments[0], arguments[1]);
       });
 
@@ -1389,8 +1392,8 @@
       // The parts of a time relative to now: a word when numeric is auto and one stands for the number, else the number in the pattern of its unit.
       function relativeParts(state, value, unit, who) {
         var v = +value, hundredths, u = String(unit), singular = u.charAt(u.length - 1) === 's' ? u.slice(0, u.length - 1) : u, entry, key, negative, numeric = {}, nparts, pattern, pieces, parts = [], i, j;
-        if (v !== v || v === Infinity || v === -Infinity) throw new RangeError('Value need to be finite number for ' + who + '()');
-        if (RTF_UNITS.indexOf(singular) < 0) throw new RangeError('Invalid unit argument for ' + who + "() '" + u + "'");
+        if (v !== v || v === Infinity || v === -Infinity) throw new RangeError(who + '() takes a finite number');
+        if (RTF_UNITS.indexOf(singular) < 0) throw new RangeError(who + "() has no unit '" + u + "'");
         entry = state.data.relative[singular][state.style];
         negative = v < 0 || (v === 0 && 1 / v < 0);
         if (state.numeric === 'auto') {
@@ -1464,7 +1467,7 @@
             return zones.sort();
           case 'unit': return [];
         }
-        throw new RangeError('Invalid key : ' + key);
+        throw new RangeError('\'' + key + '\' is not a key Intl.supportedValuesOf knows');
       });
       OBJECT_DEFINE_PROPERTY(Intl_, Symbol.toStringTag, { value: 'Intl', configurable: true });
       hidden(g, 'Intl', Intl_);

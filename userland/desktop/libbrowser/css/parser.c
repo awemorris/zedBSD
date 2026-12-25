@@ -451,6 +451,7 @@ parser_sheet_front(
 
 	/* Tokenizes the text, the texts of the tokens into the sheet's arena. */
 	memset(sheet, 0, sizeof(*sheet));
+	sheet->holds = 1;
 	wb_arena_init(&sheet->arena, 0);
 	sheet->origin = origin;
 	error = css_tokenize_loose(&sheet->arena, units, length, stop, stop_context, tokens, count);
@@ -761,7 +762,7 @@ css_prepared_destroy(
 }
 
 /*
- * Frees a sheet made by css_sheet_create.
+ * Lets one holder of a sheet made by css_sheet_create go, and frees the sheet with the last one.
  */
 void
 css_sheet_destroy(
@@ -771,9 +772,82 @@ css_sheet_destroy(
 	if (sheet == NULL)
 		return;
 
+	/* Another holder keeps it. */
+	sheet->holds--;
+	if (sheet->holds != 0U)
+		return;
+
 	/* Its arena, then the sheet. */
 	css_sheet_release(sheet);
 	free(sheet);
+}
+
+/*
+ * Adds a holder of a sheet, who lets it go with css_sheet_destroy.
+ */
+struct css_sheet *
+css_sheet_hold(
+	struct css_sheet *sheet)
+{
+	/* The count is only touched by the thread of the heap. */
+	sheet->holds++;
+
+	/* Succeeded: the sheet stays until the new holder lets go. */
+	return sheet;
+}
+
+/*
+ * Tells how many holders a sheet has.
+ */
+unsigned
+css_sheet_holds(
+	const struct css_sheet *sheet)
+{
+	/* Succeeded: one of them may be the caller's own. */
+	return sheet->holds;
+}
+
+/*
+ * Tells what of a sheet reaches past the tree it is of: rules the engine finds by name or order across all of its sheets,
+ * sheets it imports, and counters and quotes, whose boxes are numbered through the whole document.
+ */
+unsigned
+css_sheet_wide(
+	const struct css_sheet *sheet)
+{
+	unsigned wide;
+
+	/* Each kind of thing that reaches the whole engine. */
+	wide = 0U;
+	if (sheet->keyframe_count != 0)
+		wide |= CSS_SHEET_WIDE_KEYFRAMES;
+
+	/* The next kind of thing. */
+	if (sheet->font_face_count != 0)
+		wide |= CSS_SHEET_WIDE_FONT_FACE;
+
+	/* The next kind of thing. */
+	if (sheet->property_count != 0)
+		wide |= CSS_SHEET_WIDE_PROPERTY;
+
+	/* The next kind of thing. */
+	if (sheet->layer_count != 0)
+		wide |= CSS_SHEET_WIDE_LAYER;
+
+	/* The next kind of thing. */
+	if (sheet->try_rule_count != 0)
+		wide |= CSS_SHEET_WIDE_POSITION_TRY;
+
+	/* The next kind of thing. */
+	if (sheet->import_count != 0)
+		wide |= CSS_SHEET_WIDE_IMPORT;
+
+	/* The next kind of thing. */
+	if (sheet->orders_content != 0)
+		wide |= CSS_SHEET_WIDE_COUNTERS;
+
+	/* Succeeded: what reaches past the tree, or nothing. */
+	return wide;
 }
 
 /*

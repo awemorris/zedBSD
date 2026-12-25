@@ -16,9 +16,11 @@
  * as_relax_item: the core assembles the text in several passes until the
  * choices stop changing, starting with every instruction short and only
  * ever making one longer; the pass that changes nothing is kept as the
- * object unless it has something to say.  The other CPUs assemble in one pass: x86_64
- * branches and calls are always rel32, and the other CPUs have fixed-size
- * instructions.
+ * object unless it has something to say.  x86_64 asks for it for jmp and the
+ * conditional jumps of its 64-bit code, and i386 for those and for some
+ * immediates.  The other CPUs, whose instructions have a fixed size, assemble
+ * in one pass, as x86_64 does for a compiler text that keeps the near
+ * branches.
  * The part after "Internal to the assembler" is shared by the as_*.c files
  * and the CPU encoders.
  */
@@ -45,6 +47,7 @@ struct as_expr {
 	int is_constant;		/* no symbols remain */
 	unsigned modifier;		/* target modifier such as @PLT, @GOTPCREL, :lo12:, %pcrel_hi; 0 none */
 	int layout_constant;		/* is_constant, and the value is a distance between two labels of one section, worked out when the expression was read: it depends on how long the instructions before it were made */
+	int layout_varies;		/* layout_constant, and something whose length the layout decides may lie between the labels, so the value may change from one pass to the next */
 };
 
 /*
@@ -121,6 +124,7 @@ struct as_relax_request {
 	unsigned kind;			/* AS_RELAX_BRANCH8 or AS_RELAX_IMM8 */
 	struct as_expr expr;		/* the target of the branch, or the immediate */
 	unsigned short_length;		/* the length of the short form of the instruction (AS_RELAX_BRANCH8) */
+	unsigned long_length;		/* the length of the long form, or 0: the check of a pass then does not count the bytes a branch made long puts between another branch and its target */
 };
 
 /*
@@ -155,6 +159,22 @@ int as_assemble(const char *source_name, const char *text, size_t length, const 
  * current directory.  The directories are borrowed for the call.
  */
 int as_assemble_with_paths(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
+
+/*
+ * What the compiler asks of the assembly of its text (text_flags of
+ * as_assemble_compiled).  All zero is the default, which the as program uses.
+ */
+#define AS_TEXT_NEAR_BRANCHES	1U	/* one pass, every branch near, as for a CPU without may_relax */
+#define AS_TEXT_NO_COMPRESSED	2U	/* riscv64: the architecture has no compressed instruction: the text may not turn them on, and code is aligned to 4 */
+
+/*
+ * Assembles like as_assemble_with_paths the text the compiler wrote.  With
+ * AS_TEXT_NEAR_BRANCHES the text is assembled in one pass, so that every
+ * branch takes its near form; the compiler asks for it on x86_64 when the
+ * pass that shortens the branches is off.  With AS_TEXT_NO_COMPRESSED the
+ * riscv64 text may not use compressed instructions.
+ */
+int as_assemble_compiled(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, unsigned text_flags, struct zc_obj *obj, struct zc_diag *diag);
 
 /*
  * The switches of the assembler: the options that name no file and no
@@ -282,6 +302,11 @@ const struct zc_loc *as_location(const struct as_ctx *ctx);
 const struct zc_target *as_target(const struct as_ctx *ctx);
 
 /*
+ * Returns the AS_TEXT_* flags of the assembly.
+ */
+unsigned as_text_flags(const struct as_ctx *ctx);
+
+/*
  * 0, or -1 after a diagnostic.
  */
 int as_parse_expr(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
@@ -332,6 +357,19 @@ uint32_t as_symbol_lookup(struct as_ctx *ctx, const char *name, size_t length);
  * Defines at the current location; -1 when already defined.
  */
 int as_symbol_define_here(struct as_ctx *ctx, uint32_t symbol);
+
+/*
+ * Notes an item of the current section whose length the layout may decide: a
+ * relax item, an alignment, .org, and an instruction or a space directive
+ * whose size comes from a distance that varies.  Two labels of a section
+ * with none of them between are a fixed distance apart.
+ */
+void as_note_varying(struct as_ctx *ctx);
+
+/*
+ * Returns how many items of varying length section has had so far.
+ */
+size_t as_varying_count(const struct as_ctx *ctx, uint32_t section);
 
 /*
  * Gives the symbol the value of .set, .equ or =; -1 when it cannot be set.
@@ -413,6 +451,8 @@ struct as_symbol {
 	struct zc_loc defined_at;
 	unsigned char other;		/* st_other bits above the visibility, set by a target directive; 0 otherwise */
 	int layout_constant;		/* an absolute symbol set to a distance between two labels (as_expr.layout_constant) */
+	int layout_varies;		/* that distance may change between passes (as_expr.layout_varies) */
+	size_t varying_before;		/* a label: how many items of varying length its section had before it */
 };
 
 /*
@@ -463,6 +503,9 @@ struct as_relax_seen {
 	uint32_t section;
 	uint64_t start;			/* the section offset the instruction begins at */
 	struct zc_loc loc;
+	unsigned growth;		/* the bytes the check of this pass found the instruction gains when made long; 0 otherwise */
+	size_t previous;		/* 1 + the index of the question before this one in the same section, or 0; set by the check */
+	size_t next;			/* 1 + the index of the question after this one in the same section, or 0; set by the check */
 };
 
 /*
@@ -476,6 +519,17 @@ struct as_literal {
 	uint32_t symbol;		/* the label that names the word, defined when it is written */
 	struct zc_loc loc;		/* the instruction that asked for it, for the messages */
 	int emitted;			/* 1 once the word is in the section */
+};
+
+/*
+ * A place where an executable section changes between instructions and data,
+ * written to the object as a mapping symbol ($x or $d); it lives for one
+ * assembly.
+ */
+struct as_code_map {
+	uint32_t section;		/* zc_obj section */
+	uint64_t offset;		/* the offset the instructions or the data begin at */
+	int is_code;			/* 1 for instructions ($x), 0 for data ($d) */
 };
 
 #define AS_SECTION_STACK_MAX 16
@@ -512,6 +566,7 @@ struct as_ctx {
 	struct as_relax_state *relax;	/* the choices of the passes, or NULL when the CPU assembles in one pass */
 	size_t relax_cursor;		/* the number of relax items asked for so far in this pass */
 	struct zc_vec relax_seen;	/* struct as_relax_seen, in the order asked */
+	struct zc_vec varying;		/* size_t per zc_obj section: the items of varying length written to it so far */
 	unsigned long errors_before;	/* the diagnostic's error count when this pass began */
 	int relax_error_seen;		/* 1 once an item was asked for after the first error of this pass */
 	size_t relax_error_cursor;	/* the number of items asked for before that error: the items from here on may be numbered wrongly in this pass */
@@ -525,6 +580,10 @@ struct as_ctx {
 	struct zc_vec conds;		/* struct as_cond (as_macro.c): the open .if, innermost last */
 	int print_seen;			/* 1 once a muted trial pass met .print, which only the real pass writes */
 	struct zc_vec literals;		/* struct as_literal, in the order asked: the pool words of the whole assembly */
+	unsigned text_flags;		/* AS_TEXT_* */
+	int writing_code;		/* 1 while the bytes written are instructions: an instruction or no-op padding */
+	struct zc_vec code_maps;	/* struct as_code_map, in the order written (riscv64 only) */
+	struct zc_vec code_map_state;	/* int per zc_obj section: 0 nothing written yet, 1 instructions last, 2 data last */
 };
 
 /*
@@ -580,7 +639,8 @@ int as_cond_skip(struct as_ctx *ctx, const char *text, size_t length);
 /*
  * Ends a trial pass of a CPU with may_relax: asks every relax item asked for
  * in the pass whether its short form reaches in the layout the pass made,
- * and makes the ones that do not long (state.changed tells that some did).
+ * grown by the branches that are made long, and makes the ones that do not
+ * long (state.changed tells that some did).
  */
 void as_relax_check(struct as_ctx *ctx);
 

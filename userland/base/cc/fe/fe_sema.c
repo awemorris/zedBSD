@@ -101,10 +101,12 @@ static void report_conversion(struct fe_ctx *ctx, const struct zc_loc *loc, int 
 static void report_pointer_order(struct fe_ctx *ctx, const struct zc_loc *loc, const struct fe_type *left, const struct fe_type *right);
 static struct fe_symbol *declare_implicit(struct fe_ctx *ctx, const struct fe_expr *expr);
 static struct fe_expr *sema_builtin_call(struct fe_ctx *ctx, struct fe_expr *expr, enum fe_builtin builtin);
+static int is_builtin_alloca(const struct fe_ctx *ctx, const char *name);
 static int check_arguments(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *function_type);
 static struct fe_expr *default_argument(struct fe_ctx *ctx, struct fe_expr *argument);
 static struct fe_expr *assign_to_pointer(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *target, const char *context);
 static const struct fe_type *merged_pointer(struct fe_ctx *ctx, const struct fe_type *left, const struct fe_type *right);
+static const struct fe_type *void_and_function_pointer(struct fe_ctx *ctx, const struct zc_loc *loc, const char *context, const struct fe_type *left, const struct fe_type *right);
 static struct fe_expr *pointer_operand(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *pointer);
 static struct fe_expr *sema_dereference(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_address_of(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -1442,6 +1444,32 @@ sema_builtin_call(
 }
 
 /*
+ * Tells whether a call of name, which is not declared, means the builtin alloca: 1 or 0.
+ *
+ * The GNU dialect of C89 has it, in a hosted program.  ISO C leaves the name
+ * to the program, and from C99 on the missing declaration is an error.
+ */
+static int
+is_builtin_alloca(
+	const struct fe_ctx *ctx,
+	const char *name)
+{
+	int different;
+
+	/* Only the one name is meant. */
+	different = strcmp(name, "alloca");
+	if (different != 0)
+		return 0;
+
+	/* The dialect and the environment decide. */
+	if (ctx->options->standard != FE_STD_C89 || ctx->options->gnu_dialect == 0 || ctx->options->freestanding != 0)
+		return 0;
+
+	/* Reports the builtin. */
+	return 1;
+}
+
+/*
  * Converts the arguments of a call and checks their number (C90 6.3.2.2).
  *
  * A function with a prototype takes each argument as an assignment to the
@@ -1711,6 +1739,46 @@ merged_pointer(
 
 	/* The pointers do not agree. */
 	return NULL;
+}
+
+/*
+ * Returns the type in which a conditional expression or an equality
+ * comparison takes a pointer to void and a pointer to a function, or NULL for
+ * any other pair of pointers.
+ *
+ * The pair breaks the constraints of C99 6.5.15 paragraph 3 and 6.5.9
+ * paragraph 2.  As an extension the pointer to the function converts to the
+ * pointer to void; -pedantic reports it, as it does for an assignment, and
+ * -pedantic-errors makes it an error.
+ */
+static const struct fe_type *
+void_and_function_pointer(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *context,
+	const struct fe_type *left,
+	const struct fe_type *right)
+{
+	const struct fe_type *result;
+	const struct fe_type *function;
+
+	/* Finds which operand is which. */
+	if (left->base->kind == FE_TY_VOID && right->base->kind == FE_TY_FUNCTION) {
+		result = left;
+		function = right;
+	} else if (left->base->kind == FE_TY_FUNCTION && right->base->kind == FE_TY_VOID) {
+		result = right;
+		function = left;
+	} else {
+		return NULL;
+	}
+
+	/* Only the pedantic modes ask for the diagnostic of the standard. */
+	if (ctx->options->pedantic != 0 || ctx->options->pedantic_errors != 0)
+		report_conversion(ctx, loc, ctx->options->pedantic_errors, "conversion of a pointer to a function to a pointer to void", context, function, result);
+
+	/* Succeeded: the pointer to void. */
+	return result->unqualified;
 }
 
 /* Converts an operand that meets a pointer, a pointer or a null pointer constant, to that pointer type. */
@@ -1996,6 +2064,7 @@ sema_call(
 	int is_gnu_atomic_name;
 	int is_unreachable_name;
 	int is_sync_name;
+	int is_alloca_name;
 	int is_twice;
 	int status;
 
@@ -2010,6 +2079,20 @@ sema_call(
 		is_gnu_atomic_name = strncmp(callee->name, "__atomic_", 9);
 		is_unreachable_name = strcmp(callee->name, "__zcc_unreachable");
 		is_sync_name = strncmp(callee->name, "__sync_", 7);
+
+		/* The GNU dialect knows alloca without a declaration, which -Wall still misses. */
+		is_alloca_name = 0;
+		if (symbol == NULL)
+			is_alloca_name = is_builtin_alloca(ctx, callee->name);
+
+		if (is_alloca_name != 0) {
+			if (ctx->options->warn_all != 0)
+				zc_warning(ctx->diag, &callee->loc, "implicit declaration of function '%s'", callee->name);
+
+			callee->name = "__builtin_alloca";
+			node = sema_builtin_call(ctx, expr, FE_BUILTIN_ALLOCA);
+			return node;
+		}
 
 		/* An undeclared __sync_ operation is a builtin; any other __sync_ name is an ordinary function of the runtime. */
 		if (symbol == NULL && is_sync_name == 0) {
@@ -3108,9 +3191,13 @@ sema_equality(
 		if (compatible == 0)
 			type = merged_pointer(ctx, left->type, right->type);
 
-		/* Pointers to unrelated types are compared, with a warning, because existing code does. */
+		/* A pointer to void and a pointer to a function are compared too, as an extension. */
 		if (compatible == 0 && type == NULL)
-			report_conversion(ctx, &expr->loc, 0, "comparison of distinct pointer types", "an equality comparison", right->type, left->type);
+			type = void_and_function_pointer(ctx, &expr->loc, "an equality comparison", left->type, right->type);
+
+		/* Pointers to unrelated types are compared, with a warning, because existing code does; -pedantic-errors makes it an error. */
+		if (compatible == 0 && type == NULL)
+			report_conversion(ctx, &expr->loc, ctx->options->pedantic_errors, "comparison of distinct pointer types", "an equality comparison", right->type, left->type);
 
 		expr->right = pointer_operand(ctx, right, left->type);
 		return expr;
@@ -3171,7 +3258,8 @@ sema_logical(
  * The two results have one type: the common type of two numbers, the same
  * structure or union, void, a pointer type that agrees (see merged_pointer),
  * or the pointer type of the one that is a pointer when the other is a null
- * pointer constant.  The result is not an lvalue.
+ * pointer constant.  A pointer to void with a pointer to a function is an
+ * extension (see void_and_function_pointer).  The result is not an lvalue.
  */
 static struct fe_expr *
 sema_conditional(
@@ -3275,6 +3363,10 @@ sema_conditional(
 		type = second->type;
 	else if (first->type->kind == FE_TY_POINTER && second->type->kind == FE_TY_POINTER)
 		type = merged_pointer(ctx, first->type, second->type);
+
+	/* A pointer to void and a pointer to a function are taken too, as an extension. */
+	if (type == NULL && first->type->kind == FE_TY_POINTER && second->type->kind == FE_TY_POINTER)
+		type = void_and_function_pointer(ctx, &expr->loc, "a conditional expression", first->type, second->type);
 
 	/* The two results do not agree. */
 	if (type == NULL) {

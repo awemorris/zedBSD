@@ -420,6 +420,44 @@ lk_symbols_check_undefined(
 }
 
 /*
+ * Tells whether a definition goes into the output's dynamic symbol table: 1
+ * or 0.
+ */
+int
+lk_symbol_is_exported(
+	const struct lk_ctx *ctx,
+	const struct lk_symbol *symbol)
+{
+	int listed;
+
+	/* A static executable has no dynamic symbol table. */
+	if (ctx->options->kind == LK_OUTPUT_EXEC)
+		return 0;
+
+	/* Only a definition other modules can see. */
+	if (symbol->state != LK_SYM_DEFINED && symbol->state != LK_SYM_COMMON)
+		return 0;
+	if (symbol->visibility != ZC_STV_DEFAULT && symbol->visibility != ZC_STV_PROTECTED)
+		return 0;
+
+	/* A name the version script made local is not exported. */
+	if (symbol->version_local != 0)
+		return 0;
+
+	/* A shared object exports all of them. */
+	if (ctx->options->kind == LK_OUTPUT_SHARED)
+		return 1;
+
+	/* An executable exports all of them under -E, the names a shared object also has (it finds the executable's definition first) and the names the export lists have. */
+	if (ctx->options->export_dynamic != 0)
+		return 1;
+	if (symbol->referenced_by_shared != 0)
+		return 1;
+	listed = export_list_matches(ctx, symbol->name);
+	return listed;
+}
+
+/*
  * Returns the global symbol named name, or NULL.
  */
 struct lk_symbol *
@@ -1375,6 +1413,7 @@ mark_dynamic_needs(
 	struct lk_symbol *symbol;
 	size_t index;
 	int dynamic;
+	int exported;
 
 	/* A static executable has no dynamic symbol table. */
 	if (ctx->options->kind == LK_OUTPUT_EXEC)
@@ -1396,27 +1435,8 @@ mark_dynamic_needs(
 		}
 
 		/* An export: only a definition other modules can see. */
-		if (symbol->state != LK_SYM_DEFINED && symbol->state != LK_SYM_COMMON)
-			continue;
-		if (symbol->visibility != ZC_STV_DEFAULT && symbol->visibility != ZC_STV_PROTECTED)
-			continue;
-
-		/* A name the version script made local is not exported. */
-		if (symbol->version_local != 0)
-			continue;
-
-		/* A shared object exports all of them. */
-		if (ctx->options->kind == LK_OUTPUT_SHARED) {
-			symbol->needs |= LK_NEED_DYNSYM;
-			continue;
-		}
-
-		/* An executable exports all of them under -E, the names the export lists have, and otherwise the names a shared object also has (it finds the executable's definition first). */
-		if (ctx->options->export_dynamic != 0)
-			symbol->needs |= LK_NEED_DYNSYM;
-		else if (symbol->referenced_by_shared != 0)
-			symbol->needs |= LK_NEED_DYNSYM;
-		else if (export_list_matches(ctx, symbol->name) != 0)
+		exported = lk_symbol_is_exported(ctx, symbol);
+		if (exported != 0)
 			symbol->needs |= LK_NEED_DYNSYM;
 	}
 }

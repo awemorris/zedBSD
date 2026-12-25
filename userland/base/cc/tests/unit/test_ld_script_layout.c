@@ -83,6 +83,7 @@ static void test_first_match(void);
 static void test_file_patterns(void);
 static void test_linker_file(void);
 static void test_orphans(void);
+static void test_orphans_of_one_name(void);
 static void test_orphan_kinds(void);
 static void test_output_flags(void);
 static void test_group(void);
@@ -124,6 +125,7 @@ main(
 	test_file_patterns();
 	test_linker_file();
 	test_orphans();
+	test_orphans_of_one_name();
 	test_orphan_kinds();
 	test_output_flags();
 	test_group();
@@ -957,6 +959,33 @@ test_orphans(
 	free_objects(objects, 1);
 }
 
+/* Two orphan input sections of one name join one output section. */
+static void
+test_orphans_of_one_name(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[2];
+	char text[256];
+	int status;
+
+	/* Each of the two objects has its own .tx. */
+	objects[0] = new_object(&zc_target_x86_64);
+	add_code(objects[0], ".text");
+	add_code(objects[0], ".tx");
+	objects[1] = new_object(&zc_target_x86_64);
+	add_code(objects[1], ".tx");
+	start(&fixture, "SECTIONS { .text : { *(.text) } }\n");
+	status = run(&fixture, objects, NULL, 2, STAGE_ASSIGN);
+	CHECK_I64(status, 0);
+	statements_text(&fixture, text);
+	CHECK_STR(text, ".text,.tx,.got");
+	members_text(&fixture, ".tx", text);
+	CHECK_STR(text, "a.o(.tx),b.o(.tx)");
+	stop(&fixture);
+	free_objects(objects, 2);
+}
+
 /* An orphan follows the nearest kind the script has, and a section without members is of no kind. */
 static void
 test_orphan_kinds(
@@ -1787,7 +1816,8 @@ test_refused_sections(
 		"a.o(.tdata): a thread-local section cannot be placed by a linker script",
 		"a.o(.init_array): a table of start-up or termination functions cannot be placed by a linker script",
 		"a.o(.big): alignment 0x2000 is larger than the page size 0x1000",
-		"<common>(.bss): alignment 0x2000 is larger than the page size 0x1000"
+		"<common>(.bss): alignment 0x2000 is larger than the page size 0x1000",
+		"a.o(.ro): a zero-filled section that is not writable is not supported"
 	};
 	struct fixture fixture;
 	struct zc_obj *objects[1];
@@ -1795,7 +1825,7 @@ test_refused_sections(
 	int status;
 
 	/* One refused section in each object. */
-	for (index = 0; index < 4; index++) {
+	for (index = 0; index < 5; index++) {
 		objects[0] = new_object(&zc_target_x86_64);
 		if (index == 0)
 			add_section(objects[0], ".tdata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 4, 4, 1);
@@ -1805,6 +1835,8 @@ test_refused_sections(
 			add_section(objects[0], ".big", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 0x2000, 4, 1);
 		if (index == 3)
 			add_common(objects[0], "c", 0x2000, 4);
+		if (index == 4)
+			add_section(objects[0], ".ro", ZC_SHT_NOBITS, ZC_SHF_ALLOC, 4, 4, 1);
 		start(&fixture, script);
 		status = run(&fixture, objects, NULL, 1, STAGE_ASSIGN);
 		CHECK_I64(status, -1);

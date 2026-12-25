@@ -2032,6 +2032,7 @@ page_start_scripts(
 	host.fonts_declare = page_fonts_declare;
 	host.fonts_drop = page_fonts_drop;
 	host.fonts_state = page_fonts_state;
+	host.fonts_watch = page_fonts_watch;
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.animation_catch_up = page_animation_catch_up;
@@ -6815,6 +6816,11 @@ page_set_time(
 	error = page_sheets_fire_links(page);
 	if (error != 0)
 		return error;
+
+	/* The sets of the documents whose fonts began to be fetched are told before ready, so loading and loadingdone come first. */
+	error = page_fonts_announce(page);
+	if (error != 0)
+		return error;
 	if (page->fonts_ready_due) {
 		page->fonts_ready_due = 0;
 		error = bind_document_fonts_settle(page->document);
@@ -6900,7 +6906,7 @@ page_next_timer(
 	}
 
 	/* What a layout left for page_set_time is due at once. */
-	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due || page->fonts_held) {
+	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due || page->fonts_held || page->fonts_start_due) {
 		if (!found || *due > page->now)
 			*due = page->now;
 		found = 1;

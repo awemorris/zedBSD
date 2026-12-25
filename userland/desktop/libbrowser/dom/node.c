@@ -1699,6 +1699,7 @@ node_trace(
 		VM_HEAP_VISIT_FIELD(heap, node->document->adopted);
 		VM_HEAP_VISIT_FIELD(heap, node->document->font_set);
 		vm_heap_visit(heap, &node->document->font_ready);
+		vm_heap_visit(heap, &node->document->font_started);
 	}
 
 	/* Connected relatives retain the live tree around a saved node. */
@@ -2011,6 +2012,7 @@ dom_shadow_attach(
 	root->host = host;
 	root->closed = closed;
 	root->delegates_focus = delegates_focus;
+	root->sheets_stamp = dom_sheets_stamp_new();
 	host->shadow_root = &root->node;
 	dom_node_barrier(&host->node, root);
 	host->node.document->shadow_attached = 1;

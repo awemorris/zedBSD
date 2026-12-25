@@ -156,11 +156,19 @@ An empty name is an error.
 .BI \-O " optlevel"
 Choose the optimization.
 The level may be attached (\fB\-O2\fR).
-There is one level of optimization and it is on by default:
+Optimization is on by default, at
+.BR \-O1 ,
+which a lone
+.B \-O
+also selects;
 .B \-O0
-turns it off, and every other level, and a lone
-.BR \-O ,
-is that one level.
+turns it off, and
+.B \-O2
+and
+.B \-Os
+add the passes that
+.BR cc (1)
+describes.
 .TP
 .BI \-o " outfile"
 Name the output: the program or shared object of a link, or the one file of

@@ -112,6 +112,24 @@ wb_os_child_available(
 }
 
 /*
+ * Reports whether there is a program at path that may be run.
+ */
+int
+wb_os_child_program(
+	const char *path)
+{
+	int denied;
+
+	/* Its file has to be there, and to be executable. */
+	denied = access(path, X_OK);
+	if (denied != 0)
+		return 0;
+
+	/* Succeeded: it can be run. */
+	return 1;
+}
+
+/*
  * Creates a file with no name to share with a child.
  */
 int

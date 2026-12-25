@@ -274,6 +274,15 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
  * 0 to take the request back.  ENODEV on a board without it.
  */
 #define HW_TRYBOOT	12
+/*
+ * hw.gpu.v3d.pool (string, read only): the low RAM the Raspberry Pi's GPU
+ * driver sets aside for its buffers, as "pool_kib=N used_kib=N peak_kib=N
+ * longest_kib=N": the pool's size, what is taken now, the most ever taken
+ * and the longest free run, in KiB.  All 0 when the driver could not set a
+ * pool aside.  ENOENT without the driver, or before it has started its
+ * engine.
+ */
+#define HW_GPU_V3D_POOL	13
 
 /*
  * net.tcpstats: each TCP socket's state and what it has done since it was

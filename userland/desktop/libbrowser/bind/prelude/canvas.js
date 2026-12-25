@@ -122,6 +122,8 @@
       return new Uint8ClampedArray(bytes);
     }
     function imageOf(value) { return imageState.get(value); }
+    // createImageBitmap (image-bitmap.js) reads an ImageData's pixels through this.
+    native.shared.imageDataOf = imageOf;
     class ImageData {
       constructor(first, second, ...rest) {
         var third = rest[0], fourth = rest[1];
@@ -202,7 +204,7 @@
         settingsSpace(settings, O, m);
         if (sw === 0 || sh === 0) throw canvasDOM("Failed to execute 'getImageData' on '" + O + "': The source width or height is 0.", 'IndexSizeError');
         // A canvas something of another origin was drawn on may not be read (asked after the arguments were converted, as converting one may draw).
-        if ((native.canvasAttributes(this) & 4) !== 0) throw canvasDOM("Failed to execute 'getImageData' on '" + O + "': The canvas has been tainted by cross-origin data.", 'SecurityError');
+        if ((native.canvasAttributes(this) & 4) !== 0) throw canvasDOM("Failed to execute 'getImageData' on '" + O + "': The canvas is tainted: it holds pixels of another origin, which cannot be read back.", 'SecurityError');
         if (sw < 0) { sx += sw; sw = -sw; }
         if (sh < 0) { sy += sh; sh = -sh; }
         data = pixelArray(sw, sh, O, m);
@@ -371,7 +373,7 @@
             else { rx = Number(item); ry = rx; }
             r.push([rx, ry]);
           }
-          if (r.length < 1 || r.length > 4) throw new RangeError("Failed to execute 'roundRect' on '" + owner + "': " + r.length + ' radii provided. Between one and four radii are necessary.');
+          if (r.length < 1 || r.length > 4) throw new RangeError("Failed to execute 'roundRect' on '" + owner + "': " + r.length + ' radii were given, and one to four are taken.');
           if (v === null) return;
           for (i = 0; i < r.length; i++) {
             if (!isFinite(r[i][0]) || !isFinite(r[i][1])) return;

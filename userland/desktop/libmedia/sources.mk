@@ -4,6 +4,7 @@
 LIBMEDIA_OS_SOURCES := userland/desktop/libmedia/media-os-posix.c
 LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c userland/desktop/libmedia/decoder.c \
 	userland/desktop/libmedia/bitstream.c userland/desktop/libmedia/picture.c \
+	userland/desktop/libmedia/picture-neon.c \
 	userland/desktop/libmedia/h264.c userland/desktop/libmedia/h264-dpb.c \
 	userland/desktop/libmedia/vkvideo.c userland/desktop/libmedia/vkvideo-runtime.c \
 	userland/desktop/libmedia/encoder.c \
@@ -35,6 +36,7 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/h264sw-interp.c userland/desktop/libmedia/h264sw-weight.c \
 	userland/desktop/libmedia/h264sw-dsp.c \
 	userland/desktop/libmedia/h264sw-dsp-neon-inter.c \
+	userland/desktop/libmedia/h264sw-dsp-neon-residual.c \
 	userland/desktop/libmedia/h264sw-dsp-neon-deblock.c \
 	userland/desktop/libmedia/h264sw-recon.c userland/desktop/libmedia/h264sw-recon-prepare.c \
 	userland/desktop/libmedia/h264sw-recon-samples.c userland/desktop/libmedia/h264sw-deblock.c \

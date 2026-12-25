@@ -136,6 +136,17 @@ riscv64_clear_sie(
 }
 
 /*
+ * Sets pending bits of the supervisor interrupt pending register.
+ */
+static __inline void
+riscv64_set_sip(
+	uint64_t bits)
+{
+	/* Only the software interrupt is writable from supervisor mode. */
+	__asm__ volatile("csrs sip, %0" : : "r"(bits) : "memory");
+}
+
+/*
  * Clears pending bits of the supervisor interrupt pending register.
  */
 static __inline void
@@ -215,6 +226,23 @@ riscv64_wfi(
 {
 	/* Returns when such an interrupt is pending, taken or not. */
 	__asm__ volatile("wfi" : : : "memory");
+}
+
+/*
+ * Takes an interrupt that is already pending, and leaves interrupts off.
+ *
+ * The architecture has a pending interrupt taken immediately after the
+ * write that enables it, but some harts act on a written status register
+ * only two instructions later, so two nops stand between the enable and
+ * the disable for them.  One asm statement keeps the compiler from
+ * putting anything between them or dropping the nops.
+ */
+static __inline void
+riscv64_take_pending(
+	void)
+{
+	/* Opens the interrupt window, then closes it again. */
+	__asm__ volatile("csrsi sstatus, 2\n\tnop\n\tnop\n\tcsrci sstatus, 2" : : : "memory");
 }
 
 /*

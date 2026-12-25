@@ -229,6 +229,9 @@ i386_finish_frame(
 
 	/* Turns the slot operands into ebp offsets and points stack allocations above the arguments. */
 	i386_resolve_slots(func, outgoing);
+
+	/* The stack goes down by the pushed ebp and by the rest of the frame. */
+	func->frame_size = frame_size + 4;
 }
 
 /*

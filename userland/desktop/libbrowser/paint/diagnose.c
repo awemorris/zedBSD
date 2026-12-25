@@ -427,7 +427,7 @@ paint_check_begin(
 	gpu->target_image = diagnose->image;
 	*framebuffer = diagnose->framebuffer;
 
-	/* The second drawing takes every item by the long shader, which the first is compared with. */
+	/* The second drawing takes no short way: every item that has one takes the long shader, which the first is compared with. */
 	gpu->long_only = 1;
 
 	/* Succeeded: the frame is recorded again into *framebuffer. */
@@ -482,8 +482,8 @@ static int
 diagnose_draw_mode(
 	void)
 {
-	static const char *const names[] = { "none", "rects", "long", "nobackdrop" };
-	static const int modes[] = { PAINT_DRAW_NONE, PAINT_DRAW_RECTS, PAINT_DRAW_LONG, PAINT_DRAW_NO_BACKDROP };
+	static const char *const names[] = { "none", "rects", "long", "nobackdrop", "videorgb" };
+	static const int modes[] = { PAINT_DRAW_NONE, PAINT_DRAW_RECTS, PAINT_DRAW_LONG, PAINT_DRAW_NO_BACKDROP, PAINT_DRAW_VIDEO_RGB };
 	const char *asked;
 	size_t index;
 	int differs;
@@ -501,7 +501,7 @@ diagnose_draw_mode(
 	}
 
 	/* An unknown name draws the whole frame, and says so. */
-	fprintf(stderr, "browser: BROWSER_GPU_DRAW=%s is not known (none, rects, long, nobackdrop)\n", asked);
+	fprintf(stderr, "browser: BROWSER_GPU_DRAW=%s is not known (none, rects, long, nobackdrop, videorgb)\n", asked);
 	return PAINT_DRAW_ALL;
 }
 

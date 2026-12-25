@@ -245,8 +245,14 @@ adopt_tree(
 		/* An Attr a script saw for an attribute belongs to the element's Document. */
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
-			if (element->shadow_root != NULL)
+
+			/* A shadow tree goes with its host. */
+			if (element->shadow_root != NULL) {
 				target->shadow_attached = 1;
+
+				/* Its sheets' url() values are of the new Document from now on: the engines that kept them take them anew. */
+				((struct dom_shadow_root *)element->shadow_root)->sheets_stamp = dom_sheets_stamp_new();
+			}
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
 				target->svg_foreign_seen = 1;
 			for (index = 0; index < element->attribute_count; index++) {
