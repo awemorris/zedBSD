@@ -44,7 +44,7 @@ struct vm_jit_bl;
 
 /* What the exit of an operation that left adds to the type feedback of its instruction. */
 #define VM_JIT_TYPED_NOTE_NONE		0U
-#define VM_JIT_TYPED_NOTE_RESULT_DOUBLE	1U	/* the answer was a number that no int32 holds */
+#define VM_JIT_TYPED_NOTE_RESULT_DOUBLE	1U	/* the operands were int32s and the answer was a number that no int32 holds */
 
 /* A typed operation: gives its result's 64 bits, or says that the operands are not its to take (nothing is written then).  An operation of one operand takes 0 as right. */
 typedef int (VM_JIT_ABI *vm_jit_typed_function)(uint64_t left, uint64_t right, uint64_t *result);

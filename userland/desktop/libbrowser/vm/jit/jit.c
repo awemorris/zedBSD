@@ -683,6 +683,8 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_BUG_COUNT, counts->opt_refuse_bug);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_EXITS_COUNT, counts->opt_refuse_exits);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_RETRY_COUNT, counts->opt_retry);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_EXIT_STALE_COUNT, counts->opt_stale);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_FAULT_BYTES_COUNT, counts->opt_fault_bytes);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_BYTES, counts->opt_bytes);
 
 	/* The most of one graph is a largest value, not a sum. */

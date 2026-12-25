@@ -255,6 +255,8 @@ struct vm_jit_counts {
 	uint64_t opt_refuse_bug;	/* and whose compile failed as it is not to */
 	uint64_t opt_refuse_exits;	/* instructions whose versions exited too often */
 	uint64_t opt_retry;		/* compiles put off: no memory, a full or a blocked region */
+	uint64_t opt_stale;		/* BROWSER_JIT_VERIFY_IR: exits of operations that added nothing to the record */
+	uint64_t opt_fault_bytes;	/* versions given up whose bytes their unit did not count */
 	uint64_t opt_bytes;		/* machine code of versions placed */
 };
 

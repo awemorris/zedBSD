@@ -115,7 +115,7 @@ point has one version.
 | `BROWSER_JIT_CALL_FAR=1` | Emit the far form of calls of C functions. |
 | `BROWSER_JIT_IR_ONLY=1` | Build the intermediate code of hot units; make no machine code. |
 | `BROWSER_JIT_IR_ONLY=2` | Make no machine code; at each loop head, overwrite the registers the liveness analysis calls dead with a poison value. |
-| `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1` or in mode 2, check every flow and graph built. |
+| `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1` or in mode 2, check every flow and graph built; in mode 2, also count an exit of an operation that added nothing to the type record. |
 | `BROWSER_JIT_DUMP=dir` | Write the machine code of each unit, with a text listing and a `perf` map, into `dir`; with `BROWSER_JIT_IR_ONLY=1`, the intermediate code as text. |
 | `BROWSER_JIT_MEASURE=1` | Only count what the compilers would be offered; compile nothing. |
 | `BROWSER_JIT_STEP_HIST=1` | Count, per opcode, the exits to the interpreter and the calls of instruction functions; printed to standard error when the heap is released. |
@@ -518,7 +518,12 @@ ever set. So an operation that exits without being forced adds to the record a
 kind the version's copy lacked, and the version made again differs: one
 instruction goes from int32 operations to double operations to the generic form
 and stops there, which bounds how often a version can be made and given up for
-it (the limits of rebuilds and of exits stay as they are).
+it. An entry point also has a limit of its own on rebuilds, for a version has
+many instructions and they may widen at different times; once it is spent, one
+more version is made without types (see [The optimizing
+compiler](#the-optimizing-compiler)). With `BROWSER_JIT_VERIFY_IR=1`, an exit of
+an operation that added nothing to the record is counted
+(`js.jit.opt.exit.stale.count`).
 
 With a record, `ir-type.c` turns an arithmetic, bit, comparison or equality
 instruction on numbers alone, and `!` of its results, into **typed
@@ -574,7 +579,9 @@ int32 holds, the exit also writes that into the type feedback (not an exit the
 stress or a test forced); the operands the dispatcher records before the step.
 After `BROWSER_JIT_DEOPT_MAX` such exits a
 version is given up, and the entry point counts again, twice as long each
-time; after the third rebuild it gets no more. A unit the compiler does not
+time; after the third rebuild it gets one more version made without types,
+which no operation leaves (and after that one, were it ever given up, no
+other). A unit the compiler does not
 take (handlers, a generator, too long) is never looked at again, an entry
 whose graph is too large is refused, and a shortage of memory only makes the
 row wait longer.
@@ -583,6 +590,11 @@ row wait longer.
 further out may still be in it (a getter can run the same function again). Its
 code and tables stay until the code region drops its contents (a flush) or the
 unit dies.
+
+**Budgets.** A unit with a sealed version at a loop head has a budget of 1, so
+that a run of the loop in the baseline code moves into it at its next head. A
+unit whose sealed versions are all calls' keeps a row's budget: the dispatcher
+enters those itself and no hot is needed.
 
 **Progress.** Every budget a unit with versions is given is at least 1. An exit
 leaves the interpreter at the instruction; a loop head with a budget of 1 runs

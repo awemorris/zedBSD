@@ -72,7 +72,7 @@ static const struct vm_jit_typed typed_ops[] = {
 	{ "check_number", 1, { VM_JIT_REPR_BOXED, VM_JIT_REPR_NONE }, VM_JIT_REPR_DOUBLE, 1, VM_JIT_TYPED_NOTE_NONE, typed_check_number, NULL },
 	{ "check_bool", 1, { VM_JIT_REPR_BOXED, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOOL, 1, VM_JIT_TYPED_NOTE_NONE, typed_check_bool, NULL },
 	{ "int32_to_double", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_int32_to_double, NULL },
-	{ "double_to_int32", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_double_to_int32, NULL },
+	{ "double_to_int32", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_NONE, typed_double_to_int32, NULL },
 	{ "wrap_int32", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_wrap_int32, NULL },
 	{ "add_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_add_int32, NULL },
 	{ "sub_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_sub_int32, NULL },

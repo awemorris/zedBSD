@@ -197,7 +197,8 @@ struct vm_jit_opt_exit {
 	uint32_t count;
 	uint8_t why;		/* VM_JIT_OPT_WHY_* */
 	uint8_t forced;		/* 1 when the code always takes it */
-	uint16_t note;		/* VM_JIT_TYPED_NOTE_*: what the type feedback of pc gets */
+	uint8_t note;		/* VM_JIT_TYPED_NOTE_*: what the type feedback of pc gets */
+	uint8_t seen;		/* BROWSER_JIT_VERIFY_IR: what the record of pc had when the version was made */
 };
 
 /*
@@ -300,6 +301,7 @@ struct vm_jit_opt_entry {
 	uint8_t rebuilds;		/* times it was made again for its exits */
 	uint8_t stress_builds;		/* and for the stress */
 	uint8_t shortages;		/* compiles in a row that found no memory or no place */
+	uint8_t plain;			/* its versions are made without types, the rebuilds being spent */
 	int64_t left;			/* VM_JIT_OPT_COUNTING: what is still to be counted before its compile */
 	struct vm_jit_opt *version;	/* VM_JIT_OPT_READY: the one that is entered */
 };
@@ -341,7 +343,7 @@ enum vm_jit_opt_outcome {
 	VM_JIT_OPT_EXIT_OLD,		/* a version its row no longer enters: the statistics alone */
 	VM_JIT_OPT_EXIT_COUNTED,	/* counted in the version */
 	VM_JIT_OPT_EXIT_REBUILD,	/* the version is given up and its instruction counted again */
-	VM_JIT_OPT_EXIT_REFUSED		/* the version is given up and no other is made */
+	VM_JIT_OPT_EXIT_REFUSED		/* the version without types is given up too and no other is made */
 };
 
 /*
