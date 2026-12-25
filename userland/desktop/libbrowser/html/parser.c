@@ -31,6 +31,7 @@ static int parser_text_kind(uint16_t unit);
 static int parser_scope_boundary(const struct dom_element *element, int scope);
 static int parser_is_implied(const struct dom_element *element, int thorough);
 static struct dom_node *parser_insertion_parent(struct html_parser *p, struct dom_element *override, struct dom_node **before);
+static void parser_insert_before(struct dom_node *parent, struct dom_node *node, struct dom_node *before);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
 static int parser_script_connected(struct html_parser *p, struct dom_element *script);
 static void parser_set_open(struct html_parser *p, size_t index, struct dom_element *element);
@@ -1597,7 +1598,7 @@ tb_insert_node(
 	parent = parser_insertion_parent(p, override, &before);
 	if (parent == NULL)
 		return;
-	dom_insert_before(parent, node, before);
+	parser_insert_before(parent, node, before);
 }
 
 /*
@@ -1644,7 +1645,7 @@ tb_insert_characters(
 	}
 
 	/* Puts the new text node at the place. */
-	dom_insert_before(parent, node, before);
+	parser_insert_before(parent, node, before);
 }
 
 /*
@@ -1668,7 +1669,7 @@ tb_insert_comment(
 
 	/* Puts it where it goes. */
 	if (parent != NULL) {
-		dom_append_child(parent, comment);
+		parser_insert_before(parent, comment, NULL);
 	} else {
 		tb_insert_node(p, comment, NULL);
 	}
@@ -2130,11 +2131,13 @@ tb_adoption_agency(
 				bookmark = list_index + 1U;
 
 			/* The last node moves into the node. */
-			dom_append_child(&node->node, &last_node->node);
+			parser_insert_before(&node->node, &last_node->node, NULL);
 			last_node = node;
 		}
 
-		/* The last node goes where the common ancestor takes children. */
+		/* Detaches the last node from its parent before inserting it into the common ancestor. */
+		if (last_node->node.parent != NULL)
+			dom_remove(&last_node->node);
 		tb_insert_node(p, &last_node->node, common_ancestor);
 
 		/* A new formatting element takes the furthest block's children and goes into it. */
@@ -2143,11 +2146,11 @@ tb_adoption_agency(
 			return 0;
 		while (furthest_block->node.first_child != NULL) {
 			child = furthest_block->node.first_child;
-			dom_append_child(&clone->node, child);
+			parser_insert_before(&clone->node, child, NULL);
 		}
 
 		/* The new element becomes the furthest block's only child. */
-		dom_append_child(&furthest_block->node, &clone->node);
+		parser_insert_before(&furthest_block->node, &clone->node, NULL);
 
 		/* The new element replaces the formatting element in the list, at the bookmark. */
 		tb_formatting_index(p, formatting_element, &list_index);
@@ -2973,4 +2976,30 @@ parser_script_connected(
 			return 0;
 		node = &shadow->host->node;
 	}
+}
+
+/* Inserts a node under parent before a sibling, refusing to create an ancestor cycle. */
+static void
+parser_insert_before(
+	struct dom_node *parent,
+	struct dom_node *node,
+	struct dom_node *before)
+{
+	const struct dom_node *ancestor;
+
+	/* Refuses self-insertion immediately. */
+	if (parent == node)
+		return;
+
+	/* A newly created childless node cannot be an ancestor of another node. */
+	if (node->first_child != NULL) {
+		/* Walks parent's ancestors to refuse inserting an inclusive ancestor of parent. */
+		for (ancestor = parent; ancestor != NULL; ancestor = ancestor->parent) {
+			if (ancestor == node)
+				return;
+		}
+	}
+
+	/* Inserts the node into parent. */
+	dom_insert_before(parent, node, before);
 }
