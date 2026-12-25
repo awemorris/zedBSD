@@ -157,6 +157,9 @@ static void check_random_damage(struct disk *disk);
 static void check_damaged(const char *directory);
 static void check_names(void);
 
+/*
+ * Generates the files of the images, or reads the images and checks the reader.
+ */
 int
 main(
 	int argc,
