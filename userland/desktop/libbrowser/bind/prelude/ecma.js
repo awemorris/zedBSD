@@ -97,3 +97,66 @@
   if (!ECMA_STRING_PROTO.strike) hidden(ECMA_STRING_PROTO, 'strike', { strike() { return ecmaCreateHTML(this, 'strike', '', ''); } }.strike);
   if (!ECMA_STRING_PROTO.sub) hidden(ECMA_STRING_PROTO, 'sub', { sub() { return ecmaCreateHTML(this, 'sub', '', ''); } }.sub);
   if (!ECMA_STRING_PROTO.sup) hidden(ECMA_STRING_PROTO, 'sup', { sup() { return ecmaCreateHTML(this, 'sup', '', ''); } }.sup);
+
+  function ecmaIsObject(v) {
+    return v !== null && (typeof v === 'object' || typeof v === 'function');
+  }
+
+  function ecmaCreateDataProperty(obj, key, value) {
+    ECMA_DEFINE(obj, key, { __proto__: null, value: value, writable: true, enumerable: true, configurable: true });
+  }
+
+  function ecmaGetIterator(iterable) {
+    var method = iterable[ECMA_SYMBOL_ITERATOR];
+    if (typeof method !== 'function') throw new ECMA_TYPE_ERROR('Value is not iterable');
+    var iterator = ECMA_FUNCTION_CALL(method, iterable);
+    if (!ecmaIsObject(iterator)) throw new ECMA_TYPE_ERROR('Iterator is not an object');
+    var nextMethod = iterator.next;
+    return { __proto__: null, iterator: iterator, nextMethod: nextMethod };
+  }
+
+  function ecmaIteratorStep(record) {
+    var result = ECMA_FUNCTION_CALL(record.nextMethod, record.iterator);
+    if (!ecmaIsObject(result)) throw new ECMA_TYPE_ERROR('Iterator result is not an object');
+    return result;
+  }
+
+  function ecmaIteratorClose(iterator, isAbrupt) {
+    if (isAbrupt) {
+      try {
+        var ret = iterator.return;
+        if (ret !== undefined && ret !== null) ECMA_FUNCTION_CALL(ret, iterator);
+      } catch (e) {}
+      return;
+    }
+    var retNormal = iterator.return;
+    if (retNormal === undefined || retNormal === null) return;
+    if (typeof retNormal !== 'function') throw new ECMA_TYPE_ERROR('Iterator return is not callable');
+    var res = ECMA_FUNCTION_CALL(retNormal, iterator);
+    if (!ecmaIsObject(res)) throw new ECMA_TYPE_ERROR('Iterator result is not an object');
+  }
+
+  // 20.1.2.7 Object.fromEntries ( iterable )
+  if (!ECMA_OBJECT.fromEntries) {
+    hidden(ECMA_OBJECT, 'fromEntries', {
+      fromEntries(iterable) {
+        ecmaRequireObjectCoercible(iterable);
+        var obj = {};
+        var record = ecmaGetIterator(iterable);
+        for (;;) {
+          var step = ecmaIteratorStep(record);
+          if (step.done) return obj;
+          var item = step.value;
+          try {
+            if (!ecmaIsObject(item)) throw new ECMA_TYPE_ERROR('Iterator value is not an entry object');
+            var k = item[0];
+            var v = item[1];
+            ecmaCreateDataProperty(obj, k, v);
+          } catch (err) {
+            ecmaIteratorClose(record.iterator, true);
+            throw err;
+          }
+        }
+      }
+    }.fromEntries);
+  }
