@@ -28,6 +28,8 @@ include mk/platform-mp1/sysroot.mk
 include mk/toolchain-zcc/sysroot.mk
 include mk/platform-mp1/vmunix.mk
 include mk/toolchain-zcc/vmunix.mk
+include mk/platform-mp1/firmware.mk
+include mk/platform-mp1/bootloader.mk
 include mk/platform-mp1/programs.mk
 include mk/platform-mp1/rootfs.mk
 
