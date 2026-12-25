@@ -1371,9 +1371,10 @@ base_unpacked_entry(
  * over the ones the system runs with.  One sync() writes them together, which
  * takes less time than one after the other.  It speaks of every file system,
  * though, and tells a failure to one caller only, so each file is then asked
- * for its own answer.  On a volume with a journal the answer is certain, as a
- * write that is lost stops the volume; without one, a file whose inode has left
- * the cache in between answers 0.  Returns 0 or an errno value.
+ * for its own answer.  A volume with a journal stops when neither the data nor
+ * zeroes can be written in its place, and every file says so then; otherwise a
+ * file whose inode has left the cache in between answers 0, and the warning of
+ * the sync() is all that tells of it.  Returns 0 or an errno value.
  */
 static int
 base_flush_staged(
@@ -1384,8 +1385,14 @@ base_flush_staged(
 	size_t index;
 	int error;
 
-	/* Everything together. */
+	/* Everything together; the failure may be another file system's, so it is told and the files decide. */
+	errno = 0;
 	sync();
+	error = errno;
+	if (error != 0) {
+		fprintf(stderr, "sysinst: a file system could not be written out: %s\n", strerror(error));
+		syslog(LOG_WARNING, "sysinst: a file system could not be written out: %s", strerror(error));
+	}
 
 	/* Each file that is to be moved into the system; a link has no content. */
 	for (index = 0; index < stage->count; index++) {
