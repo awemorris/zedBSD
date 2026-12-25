@@ -37,6 +37,13 @@
 #define KWL_COMPOSE_DISPLAYS	8U
 /* The room of a display's name (VkDisplayPropertiesKHR's displayName, cut). */
 #define KWL_COMPOSE_NAME	64U
+
+/*
+ * The frames of an opening that must be shown before the next frame's
+ * present proves it: a driver that only schedules a flip says at the next
+ * commit that the flip did not latch, so one shown is not enough.
+ */
+#define KWL_PROVING_FRAMES	2U
 #define KWL_SWAPCHAIN_MAX	8U
 #define KWL_FRAME_WINDOWS	64U
 
@@ -1016,20 +1023,33 @@ struct kwl_compose {
 	 */
 	uint32_t move_failed;
 	/*
-	 * A move not proven yet (BUG-266): switch_proving is 1 from a move
-	 * until its first frame is presented; switch_failed is 1 when the
-	 * display refused that frame, until the output goes back to
-	 * switch_from, the display it left (named switch_from_name).
+	 * A move not proven yet: switch_proving is 1 from a move until the
+	 * opening is proven (proving_frames below), and 2 once it was opened
+	 * again for an OUT_OF_DATE meanwhile; switch_failed is 1 when the
+	 * display refused it, until the output goes back to switch_from, the
+	 * display it left (named switch_from_name).
 	 */
 	unsigned switch_proving;
 	/*
 	 * The trial of a display's resolution (output-resolution.c):
 	 * its states, the display it is on, and resolution_proving, 1 from an
-	 * opening at a new mode until its first frame is presented or refused.
+	 * opening at a new mode until it is proven or refused.
 	 */
 	struct kwl_resolution_trial resolution;
 	VkDisplayKHR resolution_display;
 	unsigned resolution_proving;
+	/*
+	 * After the output opens, proving_frames of its frames are still to be
+	 * shown, each given after the one before was told shown
+	 * (proving_number: the newest drawing given by then), so that a
+	 * display that refuses them is found out.  For an opening being proven
+	 * (a move's or a trial's) the next frame's present then says whether
+	 * the display took them.  given_number is the number of the newest
+	 * drawing given.
+	 */
+	unsigned proving_frames;
+	uint64_t proving_number;
+	uint64_t given_number;
 	unsigned switch_failed;
 	VkDisplayKHR switch_from;
 	char switch_from_name[KWL_COMPOSE_NAME];
@@ -1373,6 +1393,7 @@ VkResult kwl_compose_nv12_set_get(struct kwl_compose *compose, VkDescriptorSet *
 void kwl_compose_nv12_set_put(struct kwl_compose *compose, VkDescriptorSet set);
 int kwl_output_switch(struct kwl_server *server, VkDisplayKHR target);
 int kwl_output_move(struct kwl_server *server, const VkDisplayKHR *candidates, const unsigned char *clear_kept, unsigned count, kwl_display_fn *then, void *context);
+void kwl_output_lost(struct kwl_server *server);
 int kwl_output_reopen_mode(struct kwl_server *server, uint32_t width, uint32_t height, uint32_t refresh, kwl_display_fn *then, void *context);
 VkRenderPass kwl_compose_target_pass(const struct kwl_compose *compose, unsigned slot, unsigned load);
 VkResult kwl_compose_display_read(struct kwl_server *server, VkDisplayKHR display, uint32_t *width, uint32_t *height, uint32_t *refresh, char *name, size_t size);
