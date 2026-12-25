@@ -627,9 +627,35 @@ int text_cluster_add(struct text_cluster *cluster, uint32_t code_point);
 size_t text_cluster_end(const uint16_t *text, size_t length, size_t offset);
 size_t text_cluster_start(const uint16_t *text, size_t length, size_t offset);
 
+/* The forms of an Arabic letter (arabic-table.c): 0 where it has none. */
+struct text_arabic_letter {
+	uint16_t letter;
+	uint16_t isolated;
+	uint16_t final;
+	uint16_t initial;
+	uint16_t medial;
+};
+
+/* The ligature of lam and an alef. */
+struct text_arabic_lam_alef {
+	uint16_t alef;
+	uint16_t isolated;
+	uint16_t final;
+};
+
+/* The alefs lam makes a ligature with. */
+#define TEXT_ARABIC_LAM_ALEFS	4
+
+extern const struct text_arabic_letter text_arabic_letters[];
+extern const size_t text_arabic_letter_count;
+extern const struct text_arabic_lam_alef text_arabic_lam_alefs[TEXT_ARABIC_LAM_ALEFS];
+
+/* The forms of Arabic letters (arabic.c). */
+int text_arabic_form(const uint16_t *text, size_t length, size_t offset, size_t end, int ligate, uint32_t *form, size_t *units);
+
 /*
  * One glyph of a walk over a text (text_shape_next): what text_glyph takes
- * for it (a character's code point or a ligature's glyph), the first
+ * for it (a character's code point, an Arabic letter's form or a ligature's glyph), the first
  * character it draws, where in the text it starts and how many units it
  * covers, and whether a grapheme cluster starts with it.  Where a vowel sign
  * is drawn before its consonant (truetype_indic_order), a glyph stands at the
@@ -669,6 +695,8 @@ struct text_shape_walk {
 	struct text_system *system;
 	const struct text_font *font;
 	const uint16_t *text;
+	/* The units of the text, which an Arabic letter's joining looks through. */
+	size_t length;
 	/* Where the next glyph starts and where the range ends, in units of the text. */
 	size_t position;
 	size_t end;

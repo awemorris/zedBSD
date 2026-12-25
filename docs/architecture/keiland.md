@@ -653,7 +653,7 @@ environment variable `LIBVULKAN_COMPAT_WSI` can force the choice: `shm` or
 compositor builds for Linux and FreeBSD, where the compositor offers
 `zwp_linux_dmabuf_v1` and a hardware GPU keeps to the DMA-BUF path.
 
-## Text of Indic scripts
+## Text of Indic and Arabic scripts
 
 Devanagari and Bengali text is drawn with the desktop's Noto Sans Devanagari
 and Noto Sans Bengali (`keiland-devanagari.ttf`, `keiland-bengali.ttf`, looked
@@ -666,14 +666,34 @@ before the consonant before it (and its nukta), so a conjunct keeps its virama
 (hasanta, halant) visible and drawn as separate letters. There is no reph, no
 half form, no ya-phala or ra-phala and no dotted circle. A mark stands where its
 glyph's own outline puts it (GPOS is not read), so the Bengali font stays a 2.x
-release, whose marks are drawn that way.
+release, whose marks are drawn that way. Under `<bdo dir=rtl>` a syllable's
+glyphs are turned with the other characters, so a sign drawn before its
+consonant shows after it.
 
 It applies to the browser's page text, its canvas and SVG text (libbrowser
 `text/shape.c`), where a caret, a selection and a line break still move by
 grapheme cluster, and to the text of libkeiland (`ui/text.c`): widths, drawing
-and cutting (`kl_text_break`, which finds where a line ends, still measures the
-characters one by one). The terminal, the text editor and the compositor's
-titlebar draw the characters in the order written.
+and cutting. Where libkeiland and Settings cut or wrap a string themselves
+(`kl_text_fit`, `kl_text_break`, the text area and the licenses page) no cut and
+no line break comes between a character and the Devanagari or Bengali signs
+after it (`truetype_indic_signs`). The terminal, the text editor and the
+compositor's titlebar draw the characters in the order written.
+
+Arabic text is drawn with Noto Sans Arabic (`keiland-arabic.ttf`), and in the
+browser each letter of U+0621 to U+06D3 takes the glyph of its isolated, final,
+initial or medial presentation form, chosen by its neighbours, with lam and a
+following alef as one ligature (libbrowser `text/arabic.c`, whose table is made
+from the Unicode Character Database by `tools/gen-unicode-arabic.py`). A vowel
+mark stands at its letter's left edge. A web font without a form leaves the
+letter to the bundled font. A word cut between two lines (`overflow-wrap`,
+`word-break`) keeps the forms its letters have in the whole word. The limits:
+where there is no bidirectional order (libkeiland's text, the terminal, the text
+editor, the titlebar, a canvas, SVG `<text>` and a `<select>`'s rows) the
+letters run left to right, and libkeiland draws no forms; letters split between
+two elements are not joined to each other; the joining passes over the marks of
+U+0610 to U+06ED only, so a mark of U+08D3 to U+08FF, a left-to-right or
+right-to-left mark or a soft hyphen between two letters parts them; mark
+positions are approximate (GPOS is not read); there is no Nastaliq face.
 
 ## libbrowser: ruby in the line layout
 

@@ -132,6 +132,55 @@ walk(
 	return used;
 }
 
+/* A UTF-8 text, where its signs are asked for from, and where they end. */
+struct signs_case {
+	const char *text;
+	size_t offset;
+	size_t end;
+};
+
+/* The signs after a character: the ones a line keeps with it. */
+static const struct signs_case signs_cases[] = {
+	{ "\xe0\xa6\x95\xe0\xa6\xbe\xe0\xa6\x95", 3, 6 },			/* U+09BE after U+0995, not the next U+0995 */
+	{ "\xe0\xa6\x95\xe0\xa6\x95", 3, 3 },					/* a consonant is no sign */
+	{ "\xe0\xa4\x95\xe0\xa4\xbc\xe0\xa4\xbf\xe0\xa4\x82", 3, 12 },		/* nukta, vowel sign, anusvara */
+	{ "\xe0\xa6\x95\xe0\xa7\x8d\xe0\xa6\xb7", 3, 6 },			/* the virama, not the consonant after it */
+	{ "\xe0\xa4\x95\xe0\xa4\xbd", 3, 3 },					/* U+093D is a letter */
+	{ "a b", 1, 1 },
+	{ "\xe0\xa6\x95\xe0\xa6", 3, 3 },						/* cut off at the end */
+	{ "\xe0\xa6\x95", 3, 3 },
+	{ "\xe0\xa4\x95"								/* ten signs: eight are passed over */
+	  "\xe0\xa4\xbf\xe0\xa4\xbf\xe0\xa4\xbf\xe0\xa4\xbf\xe0\xa4\xbf"
+	  "\xe0\xa4\xbf\xe0\xa4\xbf\xe0\xa4\xbf\xe0\xa4\xbf\xe0\xa4\xbf", 3, 27 }
+};
+
+/* Checks truetype_indic_signs over a copy without a NUL, of exactly the text's bytes. */
+static int
+check_signs(void)
+{
+	char *text;
+	size_t index;
+	size_t length;
+	size_t end;
+	int failures;
+
+	failures = 0;
+	for (index = 0; index < sizeof(signs_cases) / sizeof(signs_cases[0]); index++) {
+		length = strlen(signs_cases[index].text);
+		text = malloc(length);
+		if (text == NULL)
+			return 1;
+		memcpy(text, signs_cases[index].text, length);
+		end = truetype_indic_signs(text, length, signs_cases[index].offset);
+		if (end != signs_cases[index].end) {
+			printf("FAIL signs %zu: %zu, expected %zu\n", index, end, signs_cases[index].end);
+			failures++;
+		}
+		free(text);
+	}
+	return failures;
+}
+
 int
 main(void)
 {
@@ -143,7 +192,7 @@ main(void)
 	size_t used;
 	int failures;
 
-	failures = 0;
+	failures = check_signs();
 	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
 		length = length_of(cases[index].text, TEXT_LENGTH);
 		wanted = length_of(cases[index].order, ORDER_LENGTH);

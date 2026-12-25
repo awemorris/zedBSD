@@ -592,6 +592,14 @@ struct layout_box {
 	/* Whether a child in the flow keeps the box's top and bottom margins apart (a child whose margins do not collapse through it). */
 	unsigned char margins_apart;
 
+	/*
+	 * A line clamp: the line, from 1, after which a block of lines was cut (0: none), whether the box's content was cut
+	 * inside it, and whether the box is a child that comes after the cut.
+	 */
+	int clamp_line;
+	unsigned char clamped;
+	unsigned char clamp_after;
+
 	/* The lines of a block with inline children. */
 	struct layout_line *lines;
 	size_t line_count;
@@ -1136,6 +1144,25 @@ struct layout_scroll_clamp {
 	double y;
 };
 
+/*
+ * The lines a box with -webkit-line-clamp has left to count, in the blocks of
+ * its own formatting context (layout_tree.clamp).  It lives on the stack of
+ * the layout of that box's content.
+ */
+struct layout_clamp {
+	/* The box with the clamp. */
+	const struct layout_box *root;
+	/* The lines left to count; 0 when the last one was met. */
+	int left;
+	/* Whether the content was cut there: something in the flow follows that line. */
+	int cut;
+	/* What the last line was made with: the width of its content, the room's start and width, and whether it is its block's first. */
+	layout_unit content;
+	layout_unit line_left;
+	layout_unit line_width;
+	int first_line;
+};
+
 struct layout_tree {
 	/* Gives the painted document an <iframe> shows in a viewport of a size (a reference the caller releases; NULL for none), for the painting. */
 	layout_frame_paint frame_paint;
@@ -1222,6 +1249,8 @@ struct layout_tree {
 	int logical_mode;
 	/* The view transition being shown or measured (not owned), and whether this build is the measuring one. */
 	const struct layout_transition *transition;
+	/* The line clamp the blocks being laid out count their lines for (NULL: none); a new formatting context has none. */
+	struct layout_clamp *clamp;
 	/* The elements whose scroll was held at an end as their content was moved (scroll.c). */
 	struct layout_scroll_clamp *scroll_clamps;
 	size_t scroll_clamp_count;
@@ -1317,6 +1346,8 @@ struct layout_context {
 	struct wb_vector *floats;
 	layout_unit origin_x;
 	layout_unit origin_y;
+	/* The line clamp of the context outside, which the new one does not count. */
+	struct layout_clamp *clamp;
 };
 
 /* The layout (box.c, block.c, inline.c, float.c, position.c, replaced.c, dump.c, hit.c). */
@@ -1983,6 +2014,9 @@ int layout_text_transform(struct layout_tree *tree, struct layout_box *root);
 size_t layout_text_source(const struct layout_box *box, size_t unit, int after);
 size_t layout_text_unit(const struct layout_box *box, size_t source);
 size_t layout_text_nearest(const struct layout_box *box, size_t unit);
+
+/* The walk over a fragment's glyphs as the lines measured them; returns the unit its offsets are counted from (caret.c). */
+size_t layout_fragment_shape(struct text_shape_walk *walk, struct text_system *system, const struct layout_fragment *fragment);
 
 /*
  * The text a form control shows of its value or label, which its text-transform made: map, when a character

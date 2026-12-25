@@ -6,7 +6,8 @@
  */
 
 /*
- * The order in which Devanagari and Bengali draw vowel signs.
+ * The order in which Devanagari and Bengali draw vowel signs, and the signs of
+ * the two that stay with the character before them on a line.
  *
  * Some vowel signs are written after their consonant in a text and drawn
  * before it, and two Bengali ones are drawn on both sides of it.  This file
@@ -59,6 +60,24 @@ static const struct indic_range indic_consonants[] = {
 	{ 0x09f0U, 0x09f1U }
 };
 
+/* The signs of the two scripts drawn with the character before them (general category M), sorted. */
+static const struct indic_range indic_signs[] = {
+	{ 0x0900U, 0x0903U },
+	{ 0x093aU, 0x093cU },
+	{ 0x093eU, 0x094fU },
+	{ 0x0951U, 0x0957U },
+	{ 0x0962U, 0x0963U },
+	{ 0x0981U, 0x0983U },
+	{ 0x09bcU, 0x09bcU },
+	{ 0x09beU, 0x09c4U },
+	{ 0x09c7U, 0x09c8U },
+	{ 0x09cbU, 0x09cdU },
+	{ 0x09d7U, 0x09d7U },
+	{ 0x09e2U, 0x09e3U },
+	{ 0x09feU, 0x09feU }
+};
+
+static int indic_sign(uint32_t code_point);
 static int indic_consonant(uint32_t code_point);
 static int indic_vowel(uint32_t code_point, uint32_t *before, uint32_t *after);
 
@@ -135,6 +154,63 @@ truetype_indic_order(
 
 	/* Succeeded: the syllable is in the order it is drawn. */
 	return length;
+}
+
+/*
+ * Finds where the signs of the two scripts that start at offset of a UTF-8
+ * text of length bytes end (offset when none does), passing over no more than
+ * TRUETYPE_INDIC_SIGNS.  A line is not broken before them: they are drawn
+ * with the character before.
+ */
+size_t
+truetype_indic_signs(
+	const char *text,
+	size_t length,
+	size_t offset)
+{
+	const unsigned char *bytes;
+	uint32_t code_point;
+	unsigned count;
+	int sign;
+
+	/* Every sign of the two scripts is three bytes: E0, A4 to A7, and a continuation byte. */
+	bytes = (const unsigned char *)text;
+	for (count = 0; count < TRUETYPE_INDIC_SIGNS; count++) {
+		if (offset >= length || length - offset < 3U)
+			break;
+		if (bytes[offset] != 0xe0U)
+			break;
+		if (bytes[offset + 1U] < 0xa4U || bytes[offset + 1U] > 0xa7U)
+			break;
+		if ((bytes[offset + 2U] & 0xc0U) != 0x80U)
+			break;
+		code_point = (uint32_t)(bytes[offset + 1U] & 0x3fU) << 6;
+		code_point |= bytes[offset + 2U] & 0x3fU;
+		sign = indic_sign(code_point);
+		if (!sign)
+			break;
+		offset += 3U;
+	}
+	return offset;
+}
+
+/* Reports whether a code point is a sign of the two scripts that stays with the character before it. */
+static int
+indic_sign(
+	uint32_t code_point)
+{
+	size_t index;
+
+	/* The ranges are few, so they are looked through one by one. */
+	for (index = 0; index < sizeof(indic_signs) / sizeof(indic_signs[0]); index++) {
+		if (code_point < indic_signs[index].first)
+			break;
+		if (code_point <= indic_signs[index].last)
+			return 1;
+	}
+
+	/* No sign. */
+	return 0;
 }
 
 /* Reports whether a code point is a consonant of the two scripts. */

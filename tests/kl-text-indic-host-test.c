@@ -139,6 +139,46 @@ check_order(
 	kl_canvas_release(&canvas);
 }
 
+/* A cut string ends between syllables, never between a consonant and a sign after it. */
+static void
+check_fit(
+	struct kl_text *text)
+{
+	static const char kaa[] = BENGALI_KA BENGALI_AA BENGALI_KA BENGALI_AA BENGALI_KA BENGALI_AA BENGALI_KA BENGALI_AA;
+	char out[64];
+	size_t length;
+	int ellipsis;
+	int room;
+
+	/* Room for the first syllable, the ellipsis and the second consonant: the second goes whole. */
+	ellipsis = width_of(text, "\xe2\x80\xa6");
+	room = width_of(text, BENGALI_KA BENGALI_AA) + ellipsis + width_of(text, BENGALI_KA);
+	CHECK(width_of(text, kaa) > room);
+	length = kl_text_fit(text, kaa, SIZE, 0, room, out, sizeof(out));
+	CHECK(length == 9U);
+	CHECK(memcmp(out, kaa, 6U) == 0);
+}
+
+/* A line breaks between syllables, never between a consonant and its signs. */
+static void
+check_break(
+	struct kl_text *text)
+{
+	static const char kaa[] = BENGALI_KA BENGALI_AA BENGALI_KA BENGALI_AA BENGALI_KA BENGALI_AA;
+	static const char ki[] = DEVANAGARI_KI DEVANAGARI_KI;
+	int room;
+
+	/* Room for the first syllable and the consonant of the second: the second moves whole to the next line. */
+	room = width_of(text, BENGALI_KA BENGALI_AA) + width_of(text, BENGALI_KA);
+	CHECK(kl_text_break(text, kaa, SIZE, 0, room) == 6U);
+	room = width_of(text, DEVANAGARI_KI) + width_of(text, "\xe0\xa4\x95");
+	CHECK(kl_text_break(text, ki, SIZE, 0, room) == 6U);
+
+	/* A width too small for the first syllable gives it whole. */
+	CHECK(kl_text_break(text, kaa, SIZE, 0, 1) == 6U);
+	CHECK(kl_text_break(text, "abc", SIZE, 0, 1) == 1U);
+}
+
 /* A character that ends where the buffer ends is read. */
 static void
 check_whole(void)
@@ -240,6 +280,8 @@ main(void)
 	}
 
 	check_order(&text);
+	check_fit(&text);
+	check_break(&text);
 	check_whole();
 	check_cut(&text);
 	kl_text_close(&text);

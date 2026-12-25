@@ -80,6 +80,7 @@
     "userland/desktop/libbrowser/base/encoding-table.c",
     "userland/desktop/libbrowser/html/entities-table.c",
     "userland/desktop/libbrowser/js/unicode-props",
+    "userland/desktop/libbrowser/text/arabic-table.c",
     "userland/desktop/libbrowser/text/grapheme-table.c",
     "userland/desktop/libbrowser/text/orientation-table.c"
    ],
@@ -113,6 +114,7 @@
     "/usr/share/licenses/keiland-fonts/JetBrainsMono-OFL.txt",
     "/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt",
     "/usr/share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansArabic-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansHebrew-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansThai-OFL.txt",
     "/usr/share/licenses/keiland-fonts/GothicA1-OFL.txt",

@@ -2021,6 +2021,9 @@ page_start_scripts(
 	host.image_current = page_image_current;
 	host.canvas_changed = page_canvas_changed;
 	host.canvas_spares = page->canvas_spares;
+	host.canvas_reclaim = &page->canvas_reclaim;
+	if (page->shared != NULL)
+		host.canvas_reclaim = &page->shared->canvas_reclaim;
 	host.element_bitmap = page_element_bitmap;
 	host.text_system = page_text_system;
 	host.vt_pseudo_style = page_vt_pseudo_style;

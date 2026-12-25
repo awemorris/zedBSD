@@ -773,6 +773,19 @@ struct bind_worker_calls {
 	int (*url_get)(void *context, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
 };
 
+/*
+ * What a heap remembers of collecting it for memory of pixels (canvas.c's
+ * bind_reclaim), one for all the windows in the heap: after a collection that
+ * did not bring enough back, no other is run for the pixels until a while has
+ * passed.
+ */
+struct bind_canvas_reclaim {
+	struct vm_heap *heap;
+	/* The monotonic time before which no collection is run (0: none waits), and how long the last one took, in nanoseconds. */
+	uint64_t rest_until_ns;
+	uint64_t took_ns;
+};
+
 struct bind_host {
 	void *context;
 	/* The origin the window's document runs with from the moment its script can first run (NULL: one no one shares until told); read only while the window is made. */
@@ -948,6 +961,8 @@ struct bind_host {
 	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
 	/* The list a canvas is put on while it keeps a spare picture, which the page sweeps (NULL: none). */
 	struct canvas_spares *canvas_spares;
+	/* The record of the collections the window's heap runs for the pictures' memory (NULL: none are run). */
+	struct bind_canvas_reclaim *canvas_reclaim;
 	/*
 	 * The picture an element gives a canvas to draw (an <img>): its decoded bitmap, or NULL when it has none to draw now
 	 * (not loaded yet, or no source).  *flags is set to BIND_PICTURE_BROKEN for an image that failed to load, and
