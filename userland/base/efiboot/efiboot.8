@@ -4,7 +4,7 @@ efiboot \- list and edit the UEFI boot entries
 .SH SYNOPSIS
 \fBefiboot\fR \fBlist\fR
 .br
-\fBefiboot\fR \fBcreate\fR [\fB\-l\fR \fIlabel\fR] [\fB\-n\fR] \fIdisk\fR \fIpartition\fR \fIloader\fR
+\fBefiboot\fR \fBcreate\fR [\fB\-l\fR \fIlabel\fR] [\fB\-n\fR] [\fB\-p\fR] \fIdisk\fR \fIpartition\fR \fIloader\fR
 .br
 \fBefiboot\fR \fBdelete\fR \fIXXXX\fR
 .br
@@ -22,8 +22,8 @@ Read and write the firmware's boot variables through \fB/dev/system\fR: the entr
 \fBlist\fR
 List the entries and the boot order.
 .TP
-\fBcreate\fR [\fB\-l\fR \fIlabel\fR] [\fB\-n\fR] \fIdisk\fR \fIpartition\fR \fIloader\fR
-Add an entry for \fIloader\fR on \fIpartition\fR of \fIdisk\fR; \fIpartition\fR is the number of the partition in the GPT, counted from one. \fB\-l\fR gives the label, and \fB\-n\fR also makes the new entry the one booted next.
+\fBcreate\fR [\fB\-l\fR \fIlabel\fR] [\fB\-n\fR] [\fB\-p\fR] \fIdisk\fR \fIpartition\fR \fIloader\fR
+Add an entry for \fIloader\fR on \fIpartition\fR of \fIdisk\fR; \fIpartition\fR is the number of the partition in the GPT, counted from one. \fB\-l\fR gives the label, and \fB\-n\fR also makes the new entry the one booted next. An entry with the same device path is used again instead of making a second one. Without \fB\-p\fR a new entry goes to the end of the boot order and one already in it stays where it is. \fB\-p\fR puts the entry first in the boot order, moving it there if it is further down; the other entries keep their order. If the order cannot be written, or the firmware does not keep the entry first, \fBefiboot\fR exits nonzero and the entry it made stays.
 .TP
 \fBdelete\fR \fIXXXX\fR
 Delete the entry with this four\-digit hexadecimal number.

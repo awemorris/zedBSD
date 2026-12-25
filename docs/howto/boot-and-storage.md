@@ -294,13 +294,16 @@ downloads, the screens and the helper `installer-helper` exactly.
    more and starts writing.
 11. **Progress**: do not turn the PC off or restart it. **Cancel** stops at the
     end of the current step (or between files while unpacking).
-12. **Finished**: it says how to start the installed system. Restart, remove
-    the USB drive, and choose the installed disk in the firmware's boot menu.
-    When the disk already had `\EFI\BOOT\BOOTX64.EFI`, it was kept and the
-    loader is `\EFI\ZEDBSD\BOOTX64.EFI`: choose that in the boot menu. The
-    installer adds a `zedBSD` boot entry at the end of the boot order, so the
-    firmware's default does not change; the firmware's settings can move it
-    first. Until the USB drive is removed the firmware may start from it again.
+12. **Finished**: it says how to start the installed system. Remove the USB
+    drive and restart. The installer adds a `zedBSD` boot entry first in the
+    boot order, so the restart starts zedBSD; the entries of other systems stay
+    and can be chosen in the firmware's boot menu, and the firmware's settings
+    or `efiboot order` can restore the order. When the disk already had
+    `\EFI\BOOT\BOOTX64.EFI`, it was kept and the loader is
+    `\EFI\ZEDBSD\BOOTX64.EFI`, which the entry points at. If the entry could
+    not be added, or something else starts, choose the installed disk (or that
+    loader) in the firmware's boot menu. Until the USB drive is removed the
+    firmware may start from it again.
 
 The installed system starts from its own disk alone. It logs in to the desktop
 automatically when that was chosen, and otherwise shows `login:`; log in with

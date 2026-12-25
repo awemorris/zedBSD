@@ -3447,20 +3447,22 @@ session_install_release_esp(
 
 /*
  * Makes the firmware's boot entry, named after the system, for the loader
- * on the ESP, at the end of the boot order (efiboot uses an entry with
- * the same device path again).  Says "STATE boot-entry XXXX" with its
- * number, or "STATE boot-entry none" when the firmware's variables could
- * not be written: a BIOS boot, or a firmware that refused.  Then the last
- * page says to choose the disk in the firmware's boot menu.  With the
- * entry made, the entries of the same name whose partition no disk has
- * any more (left by earlier installations) are deleted; a failure there
- * leaves them and does not touch the installation.
+ * on the ESP, at the front of the boot order, before the entries of other
+ * systems, which stay (efiboot uses an entry with the same device path
+ * again).  Says "STATE boot-entry XXXX" with its number, or "STATE
+ * boot-entry none" when the firmware's variables could not be written: a
+ * BIOS boot, a firmware that refused, or an order that could not be
+ * written.  Then the last page says to choose the disk in the firmware's
+ * boot menu.  With the entry made, the entries of the same name whose
+ * partition no disk has any more (left by earlier installations) are
+ * deleted; a failure there leaves them and does not touch the
+ * installation.
  */
 static void
 session_install_boot_entry(
 	struct session_installation *installation)
 {
-	char *argument[8];
+	char *argument[9];
 	char disk[SESSION_PATH_MAX];
 	char slot[16];
 	char loader[SESSION_PATH_MAX + 1U];
@@ -3471,18 +3473,19 @@ session_install_boot_entry(
 	int status;
 	int error;
 
-	/* The command line: efiboot create, the label, the disk, the ESP's slot and the loader's path. */
+	/* The command line: efiboot create, first in the order, the label, the disk, the ESP's slot and the loader's path. */
 	snprintf(disk, sizeof(disk), "/dev/%s", installation->request->disk.name);
 	snprintf(slot, sizeof(slot), "%u", installation->esp_slot);
 	snprintf(loader, sizeof(loader), "/%s", installation->loader_place);
 	argument[0] = SESSION_EFIBOOT;
 	argument[1] = "create";
-	argument[2] = "-l";
-	argument[3] = ZEDBSD_OS_NAME;
-	argument[4] = disk;
-	argument[5] = slot;
-	argument[6] = loader;
-	argument[7] = NULL;
+	argument[2] = "-p";
+	argument[3] = "-l";
+	argument[4] = ZEDBSD_OS_NAME;
+	argument[5] = disk;
+	argument[6] = slot;
+	argument[7] = loader;
+	argument[8] = NULL;
 
 	/* Runs it, keeping the line that names the entry. */
 	number[0] = '\0';
