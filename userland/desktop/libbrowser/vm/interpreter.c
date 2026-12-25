@@ -149,8 +149,8 @@ static PORTABLE_NOINLINE int interpreter_call_native(struct interpreter *run, st
 static PORTABLE_ALWAYS_INLINE int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static PORTABLE_NOINLINE int interpreter_construct_apart(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_not_constructor(struct vm_realm *realm, const struct vm_code *code, const uint32_t *words);
-static int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
-static int interpreter_for_of_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
+static PORTABLE_NOINLINE int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
+static PORTABLE_NOINLINE int interpreter_for_of_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_return(struct interpreter *run, vm_value value);
 static PORTABLE_NOINLINE int interpreter_loop_head(struct interpreter *run);
 static int interpreter_throw(struct interpreter *run, vm_value value);
@@ -3881,7 +3881,7 @@ interpreter_construct_apart(
 }
 
 /* Moves a for-in loop to its next key (0), or says to take its jump when the loop is over (INTERPRETER_JUMP). */
-static int
+static PORTABLE_NOINLINE int
 interpreter_for_in_next(
 	struct interpreter *run,
 	const uint32_t *words,
@@ -3906,7 +3906,7 @@ interpreter_for_in_next(
 }
 
 /* Moves a for-of loop to its iteration's next value (0), or says to take its jump when it has ended (INTERPRETER_JUMP). */
-static int
+static PORTABLE_NOINLINE int
 interpreter_for_of_next(
 	struct interpreter *run,
 	const uint32_t *words,
