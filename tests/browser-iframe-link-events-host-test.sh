@@ -72,7 +72,36 @@ window.onload = async function() {
   lf2.remove();
   await new Promise(function(r) { setTimeout(r, 250); });
 
-  console.log('RES ok=' + ok + ' miss=' + miss + ' order=' + order.join(',') + ' pcount=' + (window.PCOUNT || 0));
+  var nonCss = await new Promise(function(r) {
+    var l = ld.createElement('link');
+    l.rel = 'icon'; l.href = '/ok.css';
+    l.onload = function() { r('load'); };
+    l.onerror = function() { r('error'); };
+    ld.head.append(l);
+    setTimeout(function() { r('none'); }, 200);
+  });
+
+  var disconn = await new Promise(function(r) {
+    var l = ld.createElement('link');
+    l.rel = 'stylesheet'; l.href = '/ok.css';
+    l.onload = function() { r('load'); };
+    l.onerror = function() { r('error'); };
+    setTimeout(function() { r('none'); }, 200);
+  });
+
+  var mutated = await new Promise(function(r) {
+    var l = ld.createElement('link');
+    l.rel = 'alternate'; l.href = '/mut.css';
+    l.onload = function() { r('load'); };
+    l.onerror = function() { r('error'); };
+    ld.head.append(l);
+    setTimeout(function() { l.rel = 'stylesheet'; }, 50);
+    setTimeout(function() { r('none'); }, 1000);
+  });
+
+  console.log('RES ok=' + ok + ' miss=' + miss + ' order=' + order.join(',') +
+    ' nonCss=' + nonCss + ' disconn=' + disconn + ' mutated=' + mutated +
+    ' pcount=' + (window.PCOUNT || 0));
 };
 </script>'''
 
@@ -83,7 +112,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             code, ct, body = 200, 'text/html', HTML
         elif p == '/frame.html':
             code, ct, body = 200, 'text/html', b'<!DOCTYPE html><head></head><body></body>'
-        elif p in ('/parent.css', '/ok.css', '/fast.css'):
+        elif p in ('/parent.css', '/ok.css', '/fast.css', '/mut.css'):
             code, ct, body = 200, 'text/css', b'body{color:green}'
         elif p == '/slow.css':
             time.sleep(0.15)
@@ -109,7 +138,7 @@ r = subprocess.run(
     capture_output=True, text=True, errors='replace', timeout=30
 )
 out = r.stdout + r.stderr
-want = 'RES ok=load miss=error order=fast,slow pcount=1'
+want = 'RES ok=load miss=error order=fast,slow nonCss=none disconn=none mutated=load pcount=1'
 if r.returncode != 0 or want not in out:
     print('WANT: ' + want)
     print(out)
