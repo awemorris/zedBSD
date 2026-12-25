@@ -446,10 +446,10 @@ check_drivers(
 	check_device(&fdt, "lumiere,mp1-sdio", 0x10020000ULL, 0x10000ULL, 2U, 1);
 	check_device(&fdt, "lumiere,mp1-gmac", 0x10040000ULL, 0x10000ULL, 3U, 1);
 
-	/* The SD port is used at up to 25 MHz. */
+	/* The SD port is used at up to 17 MHz. */
 	node = find_node(&fdt, "lumiere,mp1-sdio");
 	error = drv_fdt_property(&fdt, node, "max-frequency", &value, &length);
-	check(error == 0 && length == 4U && drv_fdt_cells_value(value, 0U, 1U) == 25000000U, "the SD port's frequency");
+	check(error == 0 && length == 4U && drv_fdt_cells_value(value, 0U, 1U) == 17000000U, "the SD port's frequency");
 
 	/* The PCI Express root port. */
 	check_pcie(&fdt);

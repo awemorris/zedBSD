@@ -342,7 +342,7 @@ run_command(
 		}
 		if (model.wide != 0 && (model.ctrl & 0x02U) == 0U)
 			model.protocol_errors++;
-		if (model.periph_hz / (2U * (model.clkdiv + 1U)) > 25000000U)
+		if (model.periph_hz / (2U * (model.clkdiv + 1U)) > 17000000U)
 			model.protocol_errors++;
 		block = model.arg;
 		if (model.high_capacity == 0)
@@ -407,7 +407,7 @@ test_cards(void)
 	expect(error == MP1_SD_OK, "init of a high-capacity card");
 	expect(card.block_addressed == 1U && card.rca == CARD_RCA, "its addressing and RCA");
 	expect(card.control == 0x03U && model.ctrl == 0x03U, "four bits wide with the clock on");
-	expect(model.clkdiv == 1U && card.clock_hz == 25000000U, "25 MHz from 100 MHz");
+	expect(model.clkdiv == 2U && card.clock_hz == 16666666U, "16.7 MHz from 100 MHz");
 	expect(model.identify_divider == 124U, "400 kHz from 100 MHz");
 	expect(model.init_clocks == 1U, "one bring-up");
 	expect(read_matches(&card, 5, 3), "blocks 5 to 7");
@@ -484,14 +484,14 @@ test_clocks(void)
 {
 	/* The periph rate reported, the divider and the card clock it gives. */
 	static const uint32_t cases[][3] = {
-		{ 100000000U, 1U, 25000000U },
-		{ 125000000U, 2U, 20833333U },
+		{ 100000000U, 2U, 16666666U },
+		{ 125000000U, 3U, 15625000U },
 		{ 10000000U, 0U, 5000000U },
-		{ 1000000000U, 19U, 25000000U },
-		{ 0U, 3U, 25000000U },
-		{ 9999999U, 3U, 25000000U },
-		{ 1000000001U, 3U, 25000000U },
-		{ 2000000000U, 3U, 25000000U }
+		{ 1000000000U, 29U, 16666666U },
+		{ 0U, 5U, 16666666U },
+		{ 9999999U, 5U, 16666666U },
+		{ 1000000001U, 5U, 16666666U },
+		{ 2000000000U, 5U, 16666666U }
 	};
 	/* The CPU rate reported and the ticks of one second it gives. */
 	static const uint32_t rates[][2] = {
@@ -518,7 +518,7 @@ test_clocks(void)
 	reset_model();
 	model.periph_hz = 125000000U;
 	error = mp1_sd_init(&card);
-	expect(error == MP1_SD_OK && model.identify_divider == 156U && model.clkdiv == 2U, "a 125 MHz peripheral clock");
+	expect(error == MP1_SD_OK && model.identify_divider == 156U && model.clkdiv == 3U, "a 125 MHz peripheral clock");
 
 	for (index = 0; index < sizeof(rates) / sizeof(rates[0]); index++) {
 		reset_model();

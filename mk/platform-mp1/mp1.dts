@@ -194,8 +194,8 @@
 			interrupts = <2>;
 			lumiere,sysregs = <&sysregs 1>;
 			bus-width = <4>;
-			/* This SoC's SD port is used at up to 25 MHz. */
-			max-frequency = <25000000>;
+			/* The limit leaves time for the card's answer to come back over the board. */
+			max-frequency = <17000000>;
 			no-1-8-v;
 			status = "okay";
 		};
