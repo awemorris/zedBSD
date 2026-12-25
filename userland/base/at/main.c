@@ -32,6 +32,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <locale.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -152,6 +153,9 @@ main(
 	int status;
 	int allowed;
 	int error;
+
+	/* Uses the locale from the environment for job time formatting. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Gives up the program's own rights until the spool is worked on. */
 	caller_uid = getuid();

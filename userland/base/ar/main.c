@@ -15,6 +15,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +55,9 @@ main(
 	struct zc_args args;
 	char message[1024];
 	int status;
+
+	/* Uses the locale from the environment for archive timestamp formatting. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The @file arguments are read before anything is made of the words. */
 	status = zc_args_expand(&args, argc, argv, message, sizeof(message));
