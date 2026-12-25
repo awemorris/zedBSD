@@ -98,7 +98,7 @@ system_shutdown_prepare(
 	kern_logf("shutdown: the volumes are written or given up; flushing the disks\n");
 
 	/*
-	 * Flushes every disk's write cache before the network stops (BUG-305).
+	 * Flushes every disk's write cache before the network stops.
 	 * A network that does not stop leaves PCI and USB to the reset, and with
 	 * them the drivers' own shutdown flush, so raw writes and unmounted
 	 * disks would otherwise depend on the network stopping in time.

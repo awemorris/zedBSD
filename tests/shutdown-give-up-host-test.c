@@ -46,14 +46,16 @@
  *   long-gaps           10 minutes between the tries
  *   pass-cut            the writer is in a pass when the shutdown comes
  *   revoked-late        a request takes 163 s, then the disk is gone
- *   slow-recovery       every request takes 163 s, and the disk comes back
+ *   slow-recovery       every request takes 163 s: one longer than the limit
+ *                       gives the volume up, although the disk comes back
  *   slow-recovery-flush the same with the flush
  *   unmount-stuck       an unmount that never ends
  *   unmount-in-sync     an unmount that writes its volume when the shutdown comes
  *   readers-stuck       the speculative readers cannot be stopped
  *   sync-only           sync(2) gives nothing up
  *   short-revoked-late  revoked-late with a limit of 60 s
- *   short-slow-recovery slow-recovery with a limit of 60 s
+ *   short-slow-recovery slow-recovery with a limit of 60 s: given up the same,
+ *                       although the disk comes back
  *   short-recovered     a long request that ends in success, limit 60 s
  *   short-after-long    a long limit leaves nothing to a short one
  *   short-after-long-stuck  and nothing to one that writes nothing at all
@@ -67,7 +69,8 @@
  *   healthy-first       a healthy volume waits for one file of each failing one
  *   known-last          volumes with a failure on record are written after the others
  *   rest-next-time      the files behind the first failed one wait for the next try
- *   retried-kept        requests that pass when written again are not charged
+ *   retried-kept        requests that pass when written again in the same sync
+ *                       are not charged
  *   retried-beside-broken  the same beside one file that fails
  *   passing-then-broken a passing error on the first file hides no broken one
  *   passing-kept        a passing error gives nothing up
@@ -650,7 +653,10 @@ revoked_late(void)
 	CHECK(dirty(TEST_TWO) == 0 && gone_logged == 2 && told == 0);
 }
 
-/* Every request fails after 163 seconds and the disk comes back each time. */
+/*
+ * Every request fails after 163 seconds and the disk comes back each time: one
+ * request longer than the limit gives the volume up, although it comes back.
+ */
 static void
 slow_recovery(void)
 {
@@ -668,7 +674,7 @@ slow_recovery(void)
 	CHECK(dirty(TEST_TWO) == 0 && told == 1);
 }
 
-/* The same with one failure a try: the flush. */
+/* The same with one failure a try, the flush: given up although the disk comes back. */
 static void
 slow_recovery_flush(void)
 {
@@ -803,7 +809,10 @@ short_revoked_late(void)
 	CHECK(dirty(TEST_TWO) == 0 && gone_logged == 1 && told == 0);
 }
 
-/* A shorter limit: the first request that fails takes more than it, and the volume is given up there. */
+/*
+ * A shorter limit: the first request that fails takes more than it, and the
+ * volume is given up there, although the disk comes back.
+ */
 static void
 short_slow_recovery(void)
 {
@@ -1094,7 +1103,7 @@ rest_next_time(void)
 	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
 }
 
-/* 80 files and the flush fail 6 s each and pass when written again: nothing is charged. */
+/* 80 files and the flush fail 6 s each and pass when written again in the same sync: nothing is charged. */
 static void
 retried_kept(void)
 {
@@ -1117,7 +1126,7 @@ retried_kept(void)
 	CHECK(FAILING(TEST_ONE) == 0);
 }
 
-/* 20 files that pass when written again, then one that fails: only that one is charged. */
+/* 20 files that pass when written again in the same sync, then one that fails: only that one is charged. */
 static void
 retried_beside_broken(void)
 {
