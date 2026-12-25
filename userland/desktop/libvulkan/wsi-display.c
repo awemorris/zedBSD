@@ -1765,7 +1765,6 @@ display_present_image_sync(
 	const struct gpu_image_descriptor *descriptor;
 	VkResult error;
 	int status;
-	int native_error;
 
 	/* Only the enumerated FIFO mode may reach this native display adapter. */
 	if (mode != VK_PRESENT_MODE_FIFO_KHR)
@@ -1849,13 +1848,9 @@ display_present_image_sync(
 
 	/* A failed native selection keeps the previous front allocation retained. */
 	if (status != 0) {
-		/* A record the output cannot make for now is reported as the output being in use. */
-		native_error = errno;
-		if (native_error == EAGAIN)
-			native_error = EBUSY;
-		error = display_error(native_error);
+		error = display_error(errno);
 		if (error == VK_ERROR_DEVICE_LOST)
-			vulkan_lost_detail(image->connection->device, "display-present", native_error);
+			vulkan_lost_detail(image->connection->device, "display-present", errno);
 		pthread_mutex_unlock(&display_mutex);
 		return error;
 	}
@@ -2252,8 +2247,6 @@ display_present_native(
 	status = ioctl(lease->plane->connection->fd, GPU_DISPLAY_PRESENT, &request);
 	if (status != 0) {
 		native_error = errno;
-		if (native_error == EAGAIN)
-			native_error = EBUSY;
 		pthread_mutex_unlock(&display_mutex);
 		error = display_error(native_error);
 		return error;
@@ -3526,10 +3519,6 @@ display_primary_commit(
 				break;
 			display_commit_busy_wait(plane);
 		}
-
-		/* An output still busy after that is reported as in use. */
-		if (status != 0 && native_error == EAGAIN)
-			native_error = EBUSY;
 	}
 
 	/* A refused commit leaves the output as it was and drops every taken change. */
