@@ -151,6 +151,41 @@ expect("removed, hidden and disabled elements, and a listener that moves the foc
     "k body:W p:W q:W k:FVW", "removed ", "later ", "k2 body:W r:W k2:FVW", "hidden ", "i body:W s:W i:FVW",
     "disabled ", "blur body:W", "moved body:W v:W c:FVW"])
 
+# E2: what matches(), closest() and querySelector() answer right after the focus left an element or moved, before any
+# rendering: the states they read are the ones of the focus as it is then.
+ASKED = ('function M(e){return (e.matches(":focus")?"F":"")+(e.matches(":focus-visible")?"V":"")'
+         '+(e.matches(":focus-within")?"W":"")}'
+         'function Q(){var e=document.querySelector(":focus-within");return (e?e.id:"-")+"/"'
+         '+document.querySelectorAll(":focus-within").length}')
+got = run("asked", '',
+    '<div id=o><button id=a>a</button></div><div id=o2><button id=a2>b</button></div>'
+    '<div id=o3><button id=a3>c</button></div><div id=p><div id=q><button id=a4>d</button></div></div><div id=p2></div>'
+    '<div id=o5><button id=a5>e</button></div><div id=o6><button id=a6>f</button></div>',
+    ASKED +
+    '$("a").focus();say("held "+M($("o"))+" "+Q());'
+    '$("a").remove();say("removed "+M($("o"))+" "+Q()+" "+(!!$("o").closest(":focus-within")));'
+    '$("a5").focus();$("a5").remove();say("has "+$("o5").matches(":has(:focus)")+" "+$("o5").matches(":not(:focus-within)"));'
+    '$("a2").addEventListener("focus",function(){this.remove();say("listener "+M($("o2"))+" "+Q())});$("a2").focus();'
+    '$("a3").focus();$("o3").innerHTML="";say("inner "+M($("o3"))+" "+Q());'
+    '$("a4").focus();$("p2").appendChild($("q"));say("moved "+M($("p")));'
+    '$("a6").focus();$("a6").addEventListener("blur",function(){this.remove();say("blur "+M($("o6"))+" "+Q())});'
+    '$("a6").blur();say("after "+M($("o6"))+" "+Q());')
+expect("matches() and querySelector() right after the focused element left", got,
+       ["held W html/4", "removed  -/0 false", "has false true", "listener  -/0", "inner  -/0", "moved ", "blur  -/0",
+        "after  -/0"])
+
+got = run("asked-frame", '',
+    '<iframe id=fr srcdoc="<body id=ib><button id=x>x</button>"></iframe>'
+    '<iframe id=fr2 srcdoc="<body id=ib2><button id=y>y</button>"></iframe>',
+    'window.onload=function(){var d=$("fr").contentDocument,x=d.getElementById("x"),d2=$("fr2").contentDocument,'
+    'y=d2.getElementById("y");'
+    'x.focus();d.open();d.write("<body><p>z</p>");d.close();'
+    'say("open "+x.matches(":focus")+" "+d.querySelectorAll(":focus-within").length);'
+    'y.focus();document.body.appendChild(y);'
+    'say("adopt "+d2.querySelectorAll(":focus-within").length+" "+y.matches(":focus")+" "+d2.body.matches(":focus-within"))}')
+expect("matches() and querySelector() after an iframe's document is opened or its element is taken out", got,
+       ["open false 0", "adopt 0 false false"])
+
 # F: the focus in an iframe of the same origin changes its document only.
 got = run("frame", '',
     '<button id=a>a</button><iframe id=fr srcdoc="<style>' + STATES + '</style><body id=ib><button id=x>x</button>">'
@@ -234,6 +269,19 @@ expect("a label the mouse pressed focuses without a ring", ring("label", '', cli
 expect("label.click() focuses as a script does", ring("labelclick", '$("lb").click();say(now())'), ["ck FVW"])
 expect("a script's focus() of a text field shows none after focusVisible false",
        ring("field", '$("tx").focus({focusVisible:false});say(now());', keys=["a"]), ["tx FW", "key tx FW"])
+
+# A key with Control, Alt or Meta, or one of those keys itself, is a shortcut: it shows no ring and leaves the focus's
+# way of coming as it was.  Shift alone is a key like any other.
+for name, keys, letters in (("control", ("Control", "ctrl+c"), ["FW", "FW"]), ("alt", ("Alt", "alt+x"), ["FW", "FW"]),
+                            ("meta", ("Meta", "meta+x"), ["FW", "FW"]), ("shift", ("Shift", "shift+A"), ["FVW", "FVW"])):
+    expect("the keys of %s after a press" % name, ring("chord-" + name, '', click=place("bt"), keys=keys),
+           ["mouse bt FW"] + ["key bt " + letter for letter in letters])
+CHORD = ('document.addEventListener("keyup",function(e){if(e.key.length===1)setTimeout(function(){'
+         '$("b2").focus();say("script "+now())},0)});')
+for name, key, wanted in (("Control+C", "ctrl+c", "b2 FW"), ("a plain key", "c", "b2 FVW")):
+    got = ring("chord-script-" + name.replace(" ", "-").replace("+", "-"), CHORD, click=place("bt"), keys=[key])
+    expect("after a press and %s, a script's focus()" % name,
+           [line for line in got if line.startswith("script ")], ["script " + wanted])
 
 # K: a script's focus() after a press that leaves nothing focused goes by how the last element got the focus.  The
 # press is on the plain block (315 down); b2 is focused by the script after it.

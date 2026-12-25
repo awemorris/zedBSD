@@ -280,6 +280,30 @@ css_index_user_state(
 }
 
 /*
+ * Tells the states of the user's doings (DOM_USER_*) a script's selector
+ * list asks, in the arguments of its pseudo-classes too.
+ */
+unsigned
+css_query_user_states(
+	const struct css_query *query)
+{
+	unsigned states;
+	unsigned in_has;
+	unsigned in_nth;
+	size_t index;
+
+	/* Each selector of the list (where the states are named does not matter here). */
+	states = 0U;
+	in_has = 0U;
+	in_nth = 0U;
+	for (index = 0; index < query->count; index++)
+		states |= index_user_names(&query->selectors[index], 0, &in_has, &in_nth);
+
+	/* Succeeded: the states the list asks. */
+	return states;
+}
+
+/*
  * Finds the ids, classes and types a selector asks of the element's
  * ancestors: those of each compound joined to the compound on its right by
  * a descendant or child combinator, nearest first, up to

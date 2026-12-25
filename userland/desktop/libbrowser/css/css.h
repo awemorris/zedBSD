@@ -2483,6 +2483,8 @@ void css_prepared_destroy(struct css_prepared *prepared);
 /* The selector lists of scripts (parser.c, cascade.c). */
 int css_query_parse(struct vm_heap *heap, const uint16_t *units, size_t length, struct css_query **query);
 void css_query_destroy(struct css_query *query);
+/* The states of the user's doings (DOM_USER_*) a list asks (index.c). */
+unsigned css_query_user_states(const struct css_query *query);
 
 /* The inline style of scripts (parser.c, values.c). */
 int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid);
