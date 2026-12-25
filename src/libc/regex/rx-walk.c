@@ -74,8 +74,13 @@ static void apply_ops(const struct zed_rx_walk *walk, const struct zed_rx_walk_e
  * The edges and operations are counted in a first pass and written in a second
  * one, so that the table holds no spare room.
  *
- * Procedure referenced: XBD 9.4.6 (a subexpression within a repetition refers
- * to its last iteration; an iteration clears the groups within it).
+ * The marked instructions passed between two places become the operations of
+ * the edge, and are applied when that edge is the way chosen.  A new
+ * iteration first clears the groups within it, so that what is left at the end
+ * is of the last iteration.
+ *
+ * Procedure referenced: POSIX.1-2024 XBD 9.3.6 and XSH regcomp (a subexpression
+ * that took part in a match several times is reported for its last one).
  */
 int
 __zed_rx_walk_make(

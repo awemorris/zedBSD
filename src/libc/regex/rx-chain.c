@@ -265,8 +265,9 @@ add_node(
 		return fits;
 	case ZED_RX_CAT:
 		/*
-		 * The children one after another.  A concatenation inside another
-		 * holds no group of its own, so its items may stand flat.
+		 * The children one after another.  The groups of a concatenation
+		 * inside another are items like any other, and copies of a group
+		 * are refused above, so its items may stand flat.
 		 */
 		for (i = 0; i < node->child_count; i++) {
 			fits = add_node(chain, pool, node->child[i], depth + 1);

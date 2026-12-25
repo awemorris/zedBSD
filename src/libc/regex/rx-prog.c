@@ -438,7 +438,11 @@ compile_group(struct zed_rx_pool *pool, struct zed_rx_node *node, int backward,
 	return REG_OK;
 }
 
-/* Puts a marked JUMP before the instruction *entry and makes it the entry. */
+/*
+ * Puts a marked JUMP before the instruction *entry and makes it the entry.  The
+ * mark says what passing the instruction does to the groups; it is kept in the
+ * program so that a table made of the program need not look at the tree.
+ */
 static int
 mark_before(struct zed_rx_pool *pool, int mark, uint32_t arg, uint32_t other,
 		size_t *entry)
