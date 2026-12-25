@@ -50,9 +50,10 @@ extern void (*pc98_long_job_hook)(void);
 
 /*
  * Scanline max.  The 3D functions draw no line below it.  The PC-98 and PC/AT
- * screens are 640x400 and 640x480, so 1024 lines cover them; 4320 covers 4K.
+ * screens are 640x400 and 640x480, so 1024 lines cover them, and the classic
+ * Mac keeps that size too; 4320 covers 4K.
  */
-#if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT)
+#if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT) || defined(HAL_TARGET_MACOS7)
 #define SC_LINES	(1024)
 #else
 #define SC_LINES	(4320)
