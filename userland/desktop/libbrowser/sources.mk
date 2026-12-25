@@ -355,6 +355,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/ligature.c \
 	$(LIBBROWSER_DIR)/text/emoji.c \
 	$(LIBBROWSER_DIR)/text/shape.c \
+	$(LIBBROWSER_DIR)/text/arabic.c \
+	$(LIBBROWSER_DIR)/text/arabic-table.c \
 	$(LIBBROWSER_DIR)/text/grapheme.c \
 	$(LIBBROWSER_DIR)/text/grapheme-table.c \
 	$(LIBBROWSER_DIR)/text/orientation.c \

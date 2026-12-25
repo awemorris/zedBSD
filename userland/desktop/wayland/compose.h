@@ -951,6 +951,13 @@ struct kwl_compose {
 	unsigned bounding;
 	unsigned bounded;
 	float bounds[4];
+	/*
+	 * A 1x1 image a set given back is pointed at (compose.c), so that a
+	 * spare set keeps no picture alive; only its image, memory and view
+	 * are used.  Made with the device's objects and destroyed after the
+	 * descriptor pool; without it the sets are kept as they were.
+	 */
+	struct kwl_import blank;
 	/* Descriptor sets images gave back, for the next images (kwl_compose_set_get). */
 	VkDescriptorSet spare_sets[KWL_DESCRIPTOR_MAX];
 	unsigned spare_count;

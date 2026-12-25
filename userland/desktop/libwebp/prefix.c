@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The entries of a first-level table at its widest: 1 << WEBPC_PREFIX_ROOT_BITS. */
+/* The most entries of a first-level table: 1 << WEBPC_PREFIX_FIRST_LEVEL_LIMIT. */
 #define PREFIX_ROOT_ENTRIES_MAX		256U
 
 /* The fewest entries a pool grows to when it first allocates. */
@@ -82,7 +82,7 @@ webpc_prefix_build(
 	unsigned present;
 	unsigned single_symbol;
 	unsigned longest;
-	unsigned root_bits;
+	unsigned first_level_width;
 	unsigned root_size;
 	unsigned length;
 	unsigned symbol;
@@ -91,7 +91,7 @@ webpc_prefix_build(
 	unsigned index;
 	unsigned step;
 	unsigned span;
-	unsigned sub_bits;
+	unsigned second_level_width;
 	size_t total;
 	size_t base;
 	int error;
@@ -139,7 +139,7 @@ webpc_prefix_build(
 	 */
 	if (present == 1U) {
 		code->offset = 0;
-		code->root_bits = 0;
+		code->first_level_width = 0;
 		code->single = single_symbol;
 		return 0;
 	}
@@ -194,10 +194,10 @@ webpc_prefix_build(
 	}
 
 	/* The first level indexes the bits of the longest code, up to the root width. */
-	root_bits = longest;
-	if (root_bits > WEBPC_PREFIX_ROOT_BITS)
-		root_bits = WEBPC_PREFIX_ROOT_BITS;
-	root_size = 1U << root_bits;
+	first_level_width = longest;
+	if (first_level_width > WEBPC_PREFIX_FIRST_LEVEL_LIMIT)
+		first_level_width = WEBPC_PREFIX_FIRST_LEVEL_LIMIT;
+	root_size = 1U << first_level_width;
 
 	/*
 	 * Finds, for each first-level entry, the longest code under it: the
@@ -208,7 +208,7 @@ webpc_prefix_build(
 		length = lengths[symbol];
 
 		/* A code that fits the first level has no second-level table. */
-		if (length <= root_bits)
+		if (length <= first_level_width)
 			continue;
 
 		/* Notes the code's length under its first-level entry when it is the longest there. */
@@ -231,7 +231,7 @@ webpc_prefix_build(
 
 		/* Places the entry's second-level table at the end of the table so far. */
 		sub_offset[index] = (unsigned)total;
-		total += (size_t)1 << (deepest[index] - root_bits);
+		total += (size_t)1 << (deepest[index] - first_level_width);
 	}
 
 	/* Makes room in the pool, or refuses a table past the pool's limit. */
@@ -253,7 +253,7 @@ webpc_prefix_build(
 		/* The first-level entry becomes a link to its second-level table. */
 		table[index].kind = 1;
 		table[index].value = (uint16_t)sub_offset[index];
-		table[index].bits = (uint8_t)(deepest[index] - root_bits);
+		table[index].bits = (uint8_t)(deepest[index] - first_level_width);
 	}
 
 	/* Writes each symbol into every entry its code selects. */
@@ -265,7 +265,7 @@ webpc_prefix_build(
 			continue;
 
 		/* A short code takes every first-level entry that starts with its bits. */
-		if (length <= root_bits) {
+		if (length <= first_level_width) {
 			step = 1U << length;
 			for (index = reversed[symbol]; index < root_size; index += step) {
 				entry = &table[index];
@@ -282,20 +282,20 @@ webpc_prefix_build(
 		 * start with the bits after the first level.
 		 */
 		index = reversed[symbol] & (root_size - 1U);
-		sub_bits = (unsigned)deepest[index] - root_bits;
-		span = (unsigned)1 << (length - root_bits);
-		for (sub_index = reversed[symbol] >> root_bits; sub_index < (1U << sub_bits); sub_index += span) {
+		second_level_width = (unsigned)deepest[index] - first_level_width;
+		span = (unsigned)1 << (length - first_level_width);
+		for (sub_index = reversed[symbol] >> first_level_width; sub_index < (1U << second_level_width); sub_index += span) {
 			entry = &table[sub_offset[index] + sub_index];
 			entry->kind = 0;
 			entry->value = (uint16_t)symbol;
-			entry->bits = (uint8_t)(length - root_bits);
+			entry->bits = (uint8_t)(length - first_level_width);
 		}
 	}
 
 	/* Publishes the table: the pool now holds it, and the code points at it. */
 	pool->count = base + total;
 	code->offset = base;
-	code->root_bits = root_bits;
+	code->first_level_width = first_level_width;
 	code->single = 0;
 
 	/* Succeeded: the code is built. */
@@ -317,12 +317,12 @@ webpc_prefix_read(
 	uint32_t bits;
 
 	/* A code of one symbol reads no bits, so its symbol is the answer. */
-	if (code->root_bits == 0U)
+	if (code->first_level_width == 0U)
 		return code->single;
 
 	/* Looks the next bits up in the first level. */
 	table = pool->entries + code->offset;
-	bits = webpc_lbits_peek(reader, code->root_bits);
+	bits = webpc_lbits_peek(reader, code->first_level_width);
 	entry = &table[bits];
 
 	/* A symbol in the first level uses as many bits as its code is long. */
@@ -334,7 +334,7 @@ webpc_prefix_read(
 	}
 
 	/* A link: the first level's bits are used, and the next bits choose within the second level. */
-	webpc_lbits_skip(reader, code->root_bits);
+	webpc_lbits_skip(reader, code->first_level_width);
 	table = table + entry->value;
 	bits = webpc_lbits_peek(reader, entry->bits);
 	entry = &table[bits];

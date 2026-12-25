@@ -88,21 +88,24 @@ ROOTFS_DYNAMIC_FILES := \
 	--mode /lib/libutil.so=0755
 
 # The licenses of what every image holds without any package choosing it: the
-# project's own, the C library's regular expressions (TRE and musl), and the
-# Unicode data in the kernel's FAT file system.  A package installs the
-# licenses of what it brings itself.
+# project's own, and the Unicode data in the kernel's FAT file system, each
+# directory with its index (+LICENSE, licenses(5)).  A package installs the
+# licenses and the indexes of what it brings itself.
 ROOTFS_LICENSE_INPUTS := \
 	LICENSE \
-	src/libc/regex/LICENSE \
-	userland/base/licenses/browser/Unicode-License-V3
+	userland/base/licenses/browser/Unicode-License-V3 \
+	userland/base/licenses/zedbsd/+LICENSE \
+	userland/base/licenses/unicode/+LICENSE
 
 ROOTFS_LICENSE_FILES := \
 	--file /usr/share/licenses/zedbsd/LICENSE=LICENSE \
-	--file /usr/share/licenses/libc-regex/LICENSE=src/libc/regex/LICENSE \
 	--file /usr/share/licenses/unicode/Unicode-License-V3=userland/base/licenses/browser/Unicode-License-V3 \
+	--file /usr/share/licenses/zedbsd/+LICENSE=userland/base/licenses/zedbsd/+LICENSE \
+	--file /usr/share/licenses/unicode/+LICENSE=userland/base/licenses/unicode/+LICENSE \
 	--mode /usr/share/licenses/zedbsd/LICENSE=0644 \
-	--mode /usr/share/licenses/libc-regex/LICENSE=0644 \
-	--mode /usr/share/licenses/unicode/Unicode-License-V3=0644
+	--mode /usr/share/licenses/unicode/Unicode-License-V3=0644 \
+	--mode /usr/share/licenses/zedbsd/+LICENSE=0644 \
+	--mode /usr/share/licenses/unicode/+LICENSE=0644
 
 ROOTFS_PACKAGE_LINKS ?= \
 	/usr/bin/env=/bin/env \
@@ -166,7 +169,7 @@ $(call ROOTFS_TREE_RULE_AT,$(1),$(2),$(3),$(or $(4),$(BUILD)/rootfs))
 endef
 
 define ROOTFS_TREE_RULE_AT
-$(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk mk/tools/rootfs-packages.py \
+$(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk mk/tools/rootfs-packages.py mk/tools/rootfs-licenses.py \
 	$(PACKAGE_INPUTS) $(PROGRAM_STAMPS) $(ROOTFS_PACKAGE_RECORDS) $(ROOTFS_DEVELOPMENT_INPUTS) $(ROOTFS_EXTRA_INPUTS)
 	@rm -rf $(4)
 	@umask 022; mkdir -p $(4) $(addprefix $(4)/,\
@@ -235,6 +238,9 @@ $(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk mk/tools/rootfs-packages.p
 			mkdir -p "$$$${destination%/*}"; ln -sfn "$$$$target" "$$$$destination"; \
 		done
 	@$$(call ROOTFS_INSTALL_DEVELOPMENT,$(4))
+# The whole root is there now, whichever list or package a file came from:
+# each directory of licenses has an index (+LICENSE) that names its files.
+	@$$(PYTHON) -I mk/tools/rootfs-licenses.py --root $(4)
 	@umask 022; touch $$@
 endef
 

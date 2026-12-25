@@ -5381,7 +5381,7 @@ geometry_textarea_size(
 		end = row.end;
 		while (row.soft && end > row.start && text_is_space(shown.text.data[end - 1U]))
 			end--;
-		error = layout_units_width(tree->text, &lines.font, shown.text.data + row.start, end - row.start, &width);
+		error = layout_units_place(tree->text, &lines.font, shown.text.data, shown.text.length, row.start, row.end, end, &width);
 		if (error != 0)
 			break;
 		if (width > widest)

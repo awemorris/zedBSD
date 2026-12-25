@@ -252,7 +252,7 @@ paint_damage_job_hash(
 
 	/* A picture that is not kept cannot be named. */
 	picture = wb_vector_at(&gpu->layers->table, job->layer);
-	if (picture->temp || picture->key == 0U)
+	if (picture->temp || picture->key == 0U || picture->discard)
 		return 0;
 
 	/* A picture and a backdrop's picture compose the same way, so a backdrop that is kept now is not told from one that was not. */

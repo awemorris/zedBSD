@@ -1,0 +1,6 @@
+# The GNU Unifont, under the OFL of its two licenses.
+name=GNU Unifont
+version=15.0.06
+license=OFL-1.1
+www=https://unifoundry.com/unifont/
+files=OFL-1.1.txt

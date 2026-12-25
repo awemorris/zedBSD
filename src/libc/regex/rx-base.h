@@ -18,7 +18,7 @@
 #include <stdint.h>
 
 /*
- * A character of a pattern or a subject: the value mbtowc gives, or
+ * A character of a pattern or a subject: the value mbrtowc gives, or
  * ZED_RX_CODE_BAD with the byte in the low 8 bits for a byte that does not
  * begin a character, or ZED_RX_CODE_NONE where there is no character (before
  * the start or after the end of a subject).
@@ -46,14 +46,43 @@ typedef uint32_t zed_rx_code;
 /* The longest name of a character class in [:name:] (the POSIX minimum of CHARCLASS_NAME_MAX). */
 #define ZED_RX_CLASS_NAME_MAX 14U
 
-/* The most collating elements of several characters in one bracket expression. */
+/* How many entries longer than one character a [...] can list; one more is REG_ESPACE. */
 #define ZED_RX_ELEMENTS_MAX 64U
 
-/* The deepest nesting of the search for back references; deeper is REG_ESPACE. */
-#define ZED_RX_SEARCH_DEPTH_MAX 512U
+/*
+ * The most bytes the search for back references keeps of the sets of
+ * positions it has worked out.  Past it the older sets are forgotten and
+ * worked out again when asked for; the result is the same.  The states it has
+ * been in are not under this limit.  A test may give another value on the
+ * command line.
+ */
+#ifndef ZED_RX_MEMO_BYTES_MAX
+#define ZED_RX_MEMO_BYTES_MAX 8388608UL
+#endif
 
-/* The most steps of one search for back references; more is REG_ESPACE. */
-#define ZED_RX_SEARCH_STEPS_MAX 67108864UL
+/*
+ * A search whose answer may depend on text far away looks at a short part of
+ * it first: how many characters that part has, how many times longer the next
+ * one is, and the longest part that is tried for an expression without back
+ * references, which has a quicker way for the whole text.
+ */
+#ifndef ZED_RX_PART_FIRST
+#define ZED_RX_PART_FIRST 64
+#endif
+#ifndef ZED_RX_PART_GROWTH
+#define ZED_RX_PART_GROWTH 4
+#endif
+#ifndef ZED_RX_PART_MAX
+#define ZED_RX_PART_MAX 1024
+#endif
+
+/* The steps and the characters swept, for each character of a part, after which the search of the part is given up. */
+#ifndef ZED_RX_PART_STEPS
+#define ZED_RX_PART_STEPS 32
+#endif
+#ifndef ZED_RX_PART_SWEPT
+#define ZED_RX_PART_SWEPT 256
+#endif
 
 /* A set of positions 0 .. count - 1. */
 struct zed_rx_bits {
@@ -128,10 +157,11 @@ int __zed_rx_is_word(zed_rx_code code);
 
 /*
  * Reads one character at bytes, of which available (at least 1) may be read,
- * with mbtowc.  Stores its code and returns its length in bytes: a NUL byte
- * is code 0 of length 1; a byte that does not begin a character within
- * available bytes is ZED_RX_CODE_BAD | byte of length 1, and the conversion
- * state of mbtowc is reset.  Never reads past available bytes.
+ * with mbrtowc and a conversion state of its own, so that threads do not
+ * share one.  Stores its code and returns its length in bytes: a byte below
+ * 0x80 is its own code of length 1 (a NUL byte is code 0); a byte that does
+ * not begin a character within available bytes is ZED_RX_CODE_BAD | byte of
+ * length 1.  Never reads past available bytes.
  */
 size_t __zed_rx_decode(const char *bytes, size_t available, zed_rx_code *code);
 

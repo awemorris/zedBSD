@@ -158,6 +158,10 @@ An item whose file cannot be opened, or is not an ordinary file, is kept,
 and the file is shown as unreadable.
 A symbolic link is not followed.
 .IP \(bu 3
+An item whose license text is an empty file is kept.
+An index written for the system names no empty file in
+.BR files .
+.IP \(bu 3
 A sub directory of a license directory is not looked into; it is shown as
 unreadable.
 .IP \(bu 3
@@ -194,12 +198,12 @@ The index of one component:
 .PP
 .RS
 .EX
-name=JPEG decoding parts (from libjpeg\-turbo)
-version=3.1.0
-license=IJG
-www=https://libjpeg\-turbo.org/
-note=This software is based in part on the work of the Independent JPEG Group.
-files=README.ijg LICENSE.md NOTICE
+name=Noto Color Emoji
+version=2.047
+license=OFL\-1.1
+www=https://github.com/googlefonts/noto\-emoji
+note=The color emoji font of the desktop.
+files=OFL\-1.1.txt
 .EE
 .RE
 .PP
@@ -208,13 +212,13 @@ The index of a directory with two components:
 .RS
 .EX
 # Two components that share one text.
-name=libc regular expressions (TRE)
-license=BSD\-2\-Clause
-files=LICENSE
+name=FFmpeg libavutil
+license=LGPL\-2.1\-or\-later
+files=COPYING.LGPLv2.1
 
-name=libc regular expressions (musl)
-license=MIT
-files=LICENSE
+name=FFmpeg libswresample
+license=LGPL\-2.1\-or\-later
+files=COPYING.LGPLv2.1
 .EE
 .RE
 .SH SEE ALSO

@@ -381,7 +381,9 @@ layout_block_beside(
 		error = block_content(tree, box);
 	if (legend != NULL)
 		legend->out_of_flow = 0;
-	if (error == 0 && own_context) {
+
+	/* A box its line clamp cut does not grow to hold the floats in it. */
+	if (error == 0 && own_context && !box->clamped) {
 		height = layout_floats_bottom(tree);
 		if (height > box->height)
 			box->height = height;
@@ -1157,12 +1159,35 @@ block_content(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
+	struct layout_clamp clamp;
+	struct layout_clamp *outer;
+	int columned;
 	int error;
 
 	/* The margins the content may collapse with. */
 	box->collapsed_top = box->margin[CSS_TOP];
 	box->collapsed_bottom = box->margin[CSS_BOTTOM];
 	box->margins_apart = 0;
+
+	/* What a line clamp cut before is shown again unless this layout cuts it. */
+	box->clamp_line = 0;
+	box->clamped = 0;
+
+	/* The lines of a -webkit-box without a line clamp of its own are not counted by the clamp around it. */
+	outer = tree->clamp;
+	if (box->kind == LAYOUT_BLOCK && box->style->legacy_box == CSS_LEGACY_BOX_PLAIN)
+		tree->clamp = NULL;
+
+	/* A box with a line clamp counts the lines of its own formatting context (a box with columns does not clamp). */
+	if (box->kind == LAYOUT_BLOCK && box->style->legacy_box == CSS_LEGACY_BOX_CLAMPS) {
+		columned = layout_multicol_wanted(box);
+		if (!columned) {
+			memset(&clamp, 0, sizeof(clamp));
+			clamp.root = box;
+			clamp.left = box->style->line_clamp;
+			tree->clamp = &clamp;
+		}
+	}
 
 	/* The flex items, the grid items, the lines, or the children. */
 	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) {
@@ -1178,6 +1203,9 @@ block_content(
 	} else {
 		error = block_children(tree, box);
 	}
+
+	/* The clamp around this box is the one again, whatever became of the content. */
+	tree->clamp = outer;
 
 	/* Propagates a content that could not be laid out. */
 	if (error != 0)
@@ -1789,7 +1817,11 @@ block_children(
 	int collapse_bottom;
 	int first;
 	layout_unit collapsed_y;
+	layout_unit clamped;
 	int empty;
+	int counting;
+	int reached;
+	int here;
 	int error;
 
 	/*
@@ -1813,6 +1845,11 @@ block_children(
 	first = 1;
 	origin_x = tree->origin_x;
 	origin_y = tree->origin_y;
+	counting = 0;
+	if (tree->clamp != NULL && !tree->clamp->cut)
+		counting = 1;
+	reached = 0;
+	clamped = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		/* A box out of the flow takes no room; its static position is where the next block would start. */
 		if (child->out_of_flow) {
@@ -1853,6 +1890,9 @@ block_children(
 				return error;
 			continue;
 		}
+
+		/* A child after the line a clamp cut at is not where the box's last baseline is. */
+		child->clamp_after = (unsigned char)reached;
 
 		/* The child's border box starts about here (before its margin collapses with its first child's). */
 		estimate = cursor + block_collapse(pending, block_resolve(&child->style->margin[CSS_TOP], box->width));
@@ -1896,6 +1936,13 @@ block_children(
 		    child->padding[CSS_TOP] == 0 && child->padding[CSS_BOTTOM] == 0)
 			empty = 1;
 
+		/* The child a line clamp cut in ends the box's content, however short it is. */
+		here = 0;
+		if (counting && !reached && tree->clamp->cut) {
+			here = 1;
+			empty = 0;
+		}
+
 		/* An empty block that clears floats is pushed below them, and its margins no longer collapse through (a clearfix). */
 		collapsed_y = cursor + block_collapse(pending, child_top);
 		block_rises(box, collapsed_y);
@@ -1932,12 +1979,26 @@ block_children(
 				box->collapsed_top = block_collapse(box->margin[CSS_TOP], pending);
 		}
 
+		/* The box's content ends at the end of the child a clamp cut in; what comes after stacks under it and is not counted. */
+		if (here) {
+			reached = 1;
+			clamped = child->y + block_outer_height(child);
+		}
+
 		/* The children after this one are not the first to meet the box's top margin. */
 		first = 0;
 
 		/* The cursor moves past the child's border box; its bottom margin is carried to the next. */
 		cursor = child->y + block_outer_height(child);
 		pending = child_bottom;
+	}
+
+	/* A box a line clamp cut ends at that line, and its bottom margin does not meet its children's. */
+	if (reached) {
+		box->height = clamped;
+		box->clamped = 1;
+		box->margins_apart = 1;
+		return 0;
 	}
 
 	/* The last margin joins the box's own bottom margin, or stays inside the box unless it is the top one's (below). */

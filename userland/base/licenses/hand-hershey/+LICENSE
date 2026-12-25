@@ -1,0 +1,6 @@
+# The handwriting templates made from the Hershey fonts.
+name=Hershey fonts
+version=1986
+license=LicenseRef-Hershey-fonts
+www=https://ftp.isc.org/pub/usenet/comp.sources.unix/volume4/hershey/
+files=NOTICE

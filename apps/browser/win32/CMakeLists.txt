@@ -510,6 +510,7 @@ set(MIKUSCAPE_SHARE
 	"fonts/keiland-fallback.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf"
 	"fonts/keiland-fallback-ja.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf"
 	"fonts/keiland-emoji.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf"
+	"fonts/keiland-arabic.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-arabic/NotoSansArabic-Regular.ttf"
 	"fonts/keiland-hebrew.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf"
 	"fonts/keiland-thai.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf"
 	"fonts/keiland-hangul.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf"
@@ -518,6 +519,8 @@ set(MIKUSCAPE_SHARE
 	"fonts/keiland-math.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf"
 	"fonts/keiland-latin.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf"
 	"fonts/keiland-yi.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-yi/NotoSansYi-Regular.ttf"
+	"fonts/keiland-devanagari.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf"
+	"fonts/keiland-bengali.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-bengali/NotoSansBengali-Regular.ttf"
 	"fonts/keiland-kannada.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-kannada/NotoSansKannada-Regular.ttf"
 	"fonts/keiland-canadian.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf"
 	"fonts/keiland-tibetan.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"
@@ -532,6 +535,7 @@ set(MIKUSCAPE_SHARE
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
 	"licenses/VL-Gothic-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/vl-gothic/LICENSE.txt"
 	"licenses/NotoColorEmoji-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-color-emoji/LICENSE.txt"
+	"licenses/NotoSansArabic-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-arabic/LICENSE.txt"
 	"licenses/NotoSansHebrew-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-hebrew/LICENSE.txt"
 	"licenses/NotoSansThai-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-thai/LICENSE.txt"
 	"licenses/GothicA1-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/gothic-a1/LICENSE.txt"
@@ -540,6 +544,8 @@ set(MIKUSCAPE_SHARE
 	"licenses/NotoSansMath-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-math/LICENSE.txt"
 	"licenses/NotoSans-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans/LICENSE.txt"
 	"licenses/NotoSansYi-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-yi/LICENSE.txt"
+	"licenses/NotoSansDevanagari-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-devanagari/LICENSE.txt"
+	"licenses/NotoSansBengali-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-bengali/LICENSE.txt"
 	"licenses/NotoSansKannada-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-kannada/LICENSE.txt"
 	"licenses/NotoSansCanadianAboriginal-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-canadian-aboriginal/LICENSE.txt"
 	"licenses/NotoSerifTibetan-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt"
@@ -548,11 +554,7 @@ set(MIKUSCAPE_SHARE
 	"licenses/Unicode-License-V3.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt"
 	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0"
-	"licenses/RFC7932-BSD-2-Clause.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/RFC7932-BSD-2-Clause"
-	"licenses/libjpeg-README.ijg.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/README.ijg"
-	"licenses/libjpeg-LICENSE.md.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/LICENSE.md"
-	"licenses/libwebp-COPYING.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-COPYING"
-	"licenses/libwebp-PATENTS.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-PATENTS")
+	"licenses/RFC7932-BSD-2-Clause.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/RFC7932-BSD-2-Clause")
 set(MIKUSCAPE_STAGE ${MIKUSCAPE_BIN}/stage)
 set(MIKUSCAPE_STAGE_OUTPUTS)
 # On ARM64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it

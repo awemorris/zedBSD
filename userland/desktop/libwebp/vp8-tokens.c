@@ -41,10 +41,9 @@ static void tokens_code_block(struct webpc_bool *tokens, const struct webpc_vp8_
  * Reads a macroblock's tokens from its token partition (RFC 6386 13, 13.2,
  * 13.3, 20.16) and dequantizes them with dequant (14.1).
  *
- * Procedure referenced: RFC 6386 (November 2011) section 20.16
- * (decode_mb_tokens: the order of the blocks, the first position and the
- * type of each, and the context handed on); section 13.3's pseudocode is
- * not followed where it differs.
+ * Procedure referenced: RFC 6386 (November 2011) section 20.16 (the order of
+ * the blocks, the first position and the type of each, and the context
+ * handed on); section 13.3's pseudocode is not followed where it differs.
  */
 void
 webpc_vp8_read_residue(
@@ -88,9 +87,9 @@ webpc_vp8_read_residue(
 
 /*
  * Sets the contexts of a macroblock whose mb_skip_coeff is 1 (no tokens
- * read; RFC 6386 20.16 reset_mb_context): the Y, U and V entries of left and
- * above become 0, and the Y2 entries too unless has_y2 is 0 (a B_PRED
- * macroblock leaves the Y2 contexts as they were).
+ * read; RFC 6386 20.16): the Y, U and V entries of left and above become 0,
+ * and the Y2 entries too unless has_y2 is 0 (a B_PRED macroblock leaves the
+ * Y2 contexts as they were).
  */
 void
 webpc_vp8_skip_residue(
@@ -116,8 +115,8 @@ webpc_vp8_skip_residue(
 /*
  * Gives the indexes of the left and above context entries a block uses.
  *
- * Values referenced: RFC 6386 (November 2011) section 20.16
- * (left_context_index and above_context_index, for the 25 blocks).
+ * Values referenced: RFC 6386 (November 2011) section 20.16 (the context
+ * entries of the 25 blocks).
  */
 static void
 tokens_context_indexes(
@@ -181,8 +180,8 @@ tokens_read_extra(
 }
 
 /*
- * Multiplies a coefficient by its factor and wraps it to the 16 bits the
- * reference decoder stores (RFC 6386 14.1).
+ * Multiplies a coefficient by its factor and wraps it to the 16 bits a
+ * coefficient is held in (RFC 6386 14.1).
  */
 static int16_t
 tokens_dequantize(
@@ -211,8 +210,8 @@ tokens_dequantize(
  * than an immediate EOB was read.
  *
  * Procedure referenced: RFC 6386 (November 2011) sections 13.2, 13.3 and
- * 20.16 (decode_mb_tokens: the band of the position, the context of the
- * previous value, no EOB branch after a zero, no EOB after position 15).
+ * 20.16 (the band of the position, the context of the previous value, no EOB
+ * branch after a zero, no EOB after position 15).
  */
 static unsigned
 tokens_read_block(

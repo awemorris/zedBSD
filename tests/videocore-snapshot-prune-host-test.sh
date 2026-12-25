@@ -1,0 +1,26 @@
+#!/bin/sh
+# Builds and runs tests/videocore-snapshot-prune-host-test.c, the host test of the
+# VideoCore driver dropping the texture copy of a run that is let go.
+#
+#   sh tests/videocore-snapshot-prune-host-test.sh [WORKDIR]
+#
+# Nothing is removed: the program stays in WORKDIR (default build/tmp).
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/videocore-snapshot-prune}
+CC=${CC:-clang}
+mkdir -p "$WORK"
+
+# The test includes the driver's sources and runs under the sanitizers.
+if ! "$CC" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$ROOT" -I"$ROOT/include" -I"$ROOT/src" \
+    "$ROOT/tests/videocore-snapshot-prune-host-test.c" -o "$WORK/test"; then
+	echo "the test DID NOT BUILD"
+	exit 1
+fi
+
+# Reports the test's own verdict.
+timeout 300 "$WORK/test"

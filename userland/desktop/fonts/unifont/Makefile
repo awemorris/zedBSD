@@ -31,4 +31,5 @@ unifont:
 $(eval $(call USERLAND_PACKAGE,unifont,GNU Unifont core font,*,n,package,,y,\
 	desktop,desktop/fonts/unifont,,0644,custom,\
 	/usr/share/fonts/unifont.ttf=$(UNIFONT_FONT) \
-	/usr/share/licenses/unifont/OFL-1.1.txt=$(UNIFONT_LICENSE)))
+	/usr/share/licenses/unifont/OFL-1.1.txt=$(UNIFONT_LICENSE) \
+	/usr/share/licenses/unifont/+LICENSE=userland/base/licenses/unifont/+LICENSE))

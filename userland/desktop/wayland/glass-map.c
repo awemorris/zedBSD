@@ -32,6 +32,10 @@
  * blurred wallpaper itself, read by the same variant with its own linear
  * sampling, and needs no map.
  *
+ * When a map cannot be made (the memory ran out), no map is used any more:
+ * everything is drawn as before.  The maps already made stay until no
+ * frame in flight may read them, as the frame being written may name them.
+ *
  * A whole-output picture (App Home's stage: its glass and its light) is
  * drawn the same way by the function its user gives, the frame after the
  * first that asked; the frames then draw it as one opaque image.
@@ -266,11 +270,17 @@ kwl_glass_maps_inband(
 	struct kwl_compose *compose;
 	struct kwl_glass_maps *maps;
 
-	/* Not possible on this device. */
+	/*
+	 * Not possible on this device: what was made before the failure goes,
+	 * once no frame in flight may read it (this frame names none of it).
+	 */
 	compose = server->compose;
 	maps = &compose->glass_maps;
-	if (maps->failed)
+	if (maps->failed) {
+		if (maps->pass != VK_NULL_HANDLE && compose->in_flight == 0U)
+			kwl_glass_maps_destroy(compose);
 		return;
+	}
 
 	/* Nothing to draw from before the glass look opens. */
 	blurred = glass_blurred(server);
@@ -675,8 +685,14 @@ maps_draw_wanted(
 			map->image_height = height;
 			result = map_image_create(compose, map);
 			if (result != VK_SUCCESS) {
+				/*
+				 * Only what was made of this one goes, which no list names:
+				 * the frame being written or one in flight may draw or read
+				 * the others, which go before a later frame
+				 * (kwl_glass_maps_inband).
+				 */
 				printf("KWL GLASS map failed result=%d\n", (int)result);
-				kwl_glass_maps_destroy(compose);
+				map_image_destroy(compose, map);
 				compose->glass_maps.failed = 1U;
 				return;
 			}
@@ -931,7 +947,12 @@ map_image_destroy(
 		vkDestroyImage(compose->device, map->image, NULL);
 	if (map->memory != VK_NULL_HANDLE)
 		vkFreeMemory(compose->device, map->memory, NULL);
-	if (map->set != VK_NULL_HANDLE)
+
+	/*
+	 * A set given back is written at once: one a frame in flight may still
+	 * read is not given back, and goes with the pool at the end.
+	 */
+	if (map->set != VK_NULL_HANDLE && compose->in_flight == 0U)
 		kwl_compose_set_put(compose, map->set);
 
 	/* No image. */

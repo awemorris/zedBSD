@@ -585,8 +585,8 @@ struct shell_stats {
  * of sight: the allowance stays, as it would only be asked for again); sync that the video still
  * waits for the window's commit; await is the fence (of the presenter's two)
  * whose signal says that commit was sent (-1 for none); used says a place
- * was made since the video was made; shown and place are what was placed last; identity and area those of the picture and the
- * hole then; seen_us when a layer was last shown (the allowance is taken
+ * was made since the video was made; shown and place are what was placed last; identity and area those of the last picture and of
+ * the hole it was placed in; seen_us when a layer was last shown (the allowance is taken
  * back after a while without one); told how many errors were said.
  */
 struct shell_video {

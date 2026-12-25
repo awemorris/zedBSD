@@ -27,6 +27,17 @@ enum zed_rx_op {
 	ZED_RX_OP_MATCH      /* the end */
 };
 
+/*
+ * What a JUMP of the forward program marks, for the table of rx-walk.h; the
+ * meaning of the program is not changed by it.
+ */
+enum zed_rx_mark {
+	ZED_RX_MARK_NONE,
+	ZED_RX_MARK_OPEN,     /* group arg begins */
+	ZED_RX_MARK_CLOSE,    /* group arg ends */
+	ZED_RX_MARK_UNSET     /* a repetition begins: groups arg .. other - 1 are cleared */
+};
+
 struct zed_rx_inst {
 	/* zed_rx_op */
 	unsigned char op;
@@ -34,13 +45,19 @@ struct zed_rx_inst {
 	/* CHAR: 1 to compare ignoring case. */
 	unsigned char icase;
 
+	/* JUMP of the forward program: zed_rx_mark, what it does to the groups. */
+	unsigned char mark;
+
 	/* CHAR: code; ANY: 1 for no newline; SET: set number; ASSERT: zed_rx_assert. */
 	uint32_t arg;
 
 	/* The next instruction, an index into the pool (not for MATCH). */
 	uint32_t next;
 
-	/* SPLIT: the other next instruction. */
+	/*
+	 * SPLIT: the other next instruction.  A character instruction of the
+	 * forward program: its place number, which the table of rx-scan.h gives.
+	 */
 	uint32_t other;
 };
 
@@ -78,7 +95,7 @@ void __zed_rx_pool_init(struct zed_rx_pool *pool);
  * a CAT in the opposite order), with relaxed every BACKREF as any string
  * (ANY_ALL repeated); a BACKREF without relaxed is a caller error.  Every
  * node's part ends in a JUMP, and the node's entry and exit for this direction
- * are stored in the node (design 6.2).  The program accepts exactly the
+ * are stored in the node.  The program accepts exactly the
  * strings the root matches (reversed when backward), with the assertions in
  * place; from a node's entry to its exit it accepts exactly what the node
  * matches.  Stores the program's number.  Returns REG_OK, or REG_ESPACE when

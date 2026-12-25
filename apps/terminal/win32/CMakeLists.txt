@@ -289,12 +289,23 @@ else()
 	target_link_options(mikuterm PRIVATE -static -municode -Wl,--dependent-load-flag=0x800)
 endif()
 
-# TRE regular expressions for vi, with the Windows UTF-8 mbtowc shim.
+# Regular expressions for vi, with the Windows UTF-8 mbrtowc shim.
 set(MIKUTERM_VI_TRE_SOURCES
-	${MIKUTERM_ROOT}/src/libc/regex/regcomp.c
-	${MIKUTERM_ROOT}/src/libc/regex/regerror.c
-	${MIKUTERM_ROOT}/src/libc/regex/regexec.c
-	${MIKUTERM_ROOT}/src/libc/regex/tre-mem.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-api.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-base.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-chain.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-error.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-memo.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-nfa.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-parse.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-prog.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-resolve.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-scan.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-search.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-set.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-text.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-tree.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-walk.c
 	${MIKUTERM_DIR}/vi-tre-win32.c)
 add_library(vi_tre STATIC ${MIKUTERM_VI_TRE_SOURCES})
 target_include_directories(vi_tre PRIVATE ${MIKUTERM_ROOT} ${MIKUTERM_VI_INCLUDE} ${MIKUTERM_DIR})
@@ -358,6 +369,7 @@ set(MIKUTERM_SHARE
 	"fonts/keiland-mono.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/Mahora-Mono.ttf"
 	"fonts/keiland-fallback-mono.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"
 	"fonts/keiland-fallback.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf"
+	"fonts/keiland-arabic.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-arabic/NotoSansArabic-Regular.ttf"
 	"fonts/keiland-hebrew.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf"
 	"fonts/keiland-thai.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf"
 	"fonts/keiland-hangul.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf"
@@ -366,6 +378,8 @@ set(MIKUTERM_SHARE
 	"fonts/keiland-math.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf"
 	"fonts/keiland-latin.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf"
 	"fonts/keiland-yi.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-yi/NotoSansYi-Regular.ttf"
+	"fonts/keiland-devanagari.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf"
+	"fonts/keiland-bengali.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-bengali/NotoSansBengali-Regular.ttf"
 	"fonts/keiland-kannada.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-kannada/NotoSansKannada-Regular.ttf"
 	"fonts/keiland-canadian.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf"
 	"fonts/keiland-tibetan.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"
@@ -374,6 +388,7 @@ set(MIKUTERM_SHARE
 	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
 	"licenses/JetBrainsMono-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/jetbrains-mono/LICENSE.txt"
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
+	"licenses/NotoSansArabic-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-arabic/LICENSE.txt"
 	"licenses/NotoSansHebrew-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-hebrew/LICENSE.txt"
 	"licenses/NotoSansThai-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-thai/LICENSE.txt"
 	"licenses/GothicA1-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/gothic-a1/LICENSE.txt"
@@ -382,13 +397,14 @@ set(MIKUTERM_SHARE
 	"licenses/NotoSansMath-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-math/LICENSE.txt"
 	"licenses/NotoSans-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans/LICENSE.txt"
 	"licenses/NotoSansYi-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-yi/LICENSE.txt"
+	"licenses/NotoSansDevanagari-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-devanagari/LICENSE.txt"
+	"licenses/NotoSansBengali-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-bengali/LICENSE.txt"
 	"licenses/NotoSansKannada-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-kannada/LICENSE.txt"
 	"licenses/NotoSansCanadianAboriginal-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-canadian-aboriginal/LICENSE.txt"
 	"licenses/NotoSerifTibetan-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt"
 	"licenses/NotoColorEmoji-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/LICENSE.txt"
 	"licenses/Unifont-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/LICENSE.txt"
-	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
-	"licenses/TRE-LICENSE.txt=${MIKUTERM_ROOT}/src/libc/regex/LICENSE")
+	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3")
 
 # On arm64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
 # (MSVC's cl.exe does not compile that code).
