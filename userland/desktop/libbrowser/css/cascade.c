@@ -1180,6 +1180,31 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 	{ NULL, NULL }
 };
 
+/* A <ul>'s legacy type attribute. */
+static const struct cascade_hint_keyword cascade_ul_type[] = {
+	{ "disc", "list-style-type:disc;" },
+	{ "circle", "list-style-type:circle;" },
+	{ "square", "list-style-type:square;" },
+	{ "none", "list-style-type:none;" },
+	{ NULL, NULL }
+};
+
+/* An <ol>'s legacy type attribute (only decimal is supported here). */
+static const struct cascade_hint_keyword cascade_ol_type[] = {
+	{ "1", "list-style-type:decimal;" },
+	{ NULL, NULL }
+};
+
+/* An <li>'s legacy type attribute. */
+static const struct cascade_hint_keyword cascade_li_type[] = {
+	{ "1", "list-style-type:decimal;" },
+	{ "disc", "list-style-type:disc;" },
+	{ "circle", "list-style-type:circle;" },
+	{ "square", "list-style-type:square;" },
+	{ "none", "list-style-type:none;" },
+	{ NULL, NULL }
+};
+
 /* How the bare numbers of an SVG presentation attribute are read: as the CSS parser reads them, as one length in pixels, or as transform-origin's lengths in pixels. */
 #define CASCADE_SVG_VALUE	0
 #define CASCADE_SVG_LENGTH	1
@@ -1230,6 +1255,9 @@ static int cascade_svg_default(struct css_engine *engine, const struct dom_eleme
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_pixel_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_font_size(struct wb_units *units, const struct vm_string *value);
+static const struct dom_element *cascade_cell_table(const struct dom_element *element);
 static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
 static int cascade_svg_transform_has_units(const char *text);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -8736,6 +8764,7 @@ cascade_presentational(
 	struct wb_arena *scratch)
 {
 	const struct vm_string *value;
+	const struct dom_element *owner_table;
 	struct wb_units units;
 	int table;
 	int cell;
@@ -8798,6 +8827,16 @@ cascade_presentational(
 			error = cascade_hint_length(&units, "border-spacing", value);
 	}
 
+	/* cellpadding on a table sets the padding of its own cells, not those of nested tables. */
+	if (error == 0 && cell) {
+		owner_table = cascade_cell_table(element);
+		if (owner_table != NULL) {
+			value = dom_attribute_ascii(owner_table, "cellpadding");
+			if (value != NULL)
+				error = cascade_hint_pixel_length(&units, "padding", value);
+		}
+	}
+
 	/* border is the width of the table's border: a pixel when it gives no number. */
 	if (error == 0 && table) {
 		value = dom_attribute_ascii(element, "border");
@@ -8827,6 +8866,25 @@ cascade_presentational(
 	value = cascade_html_attribute(element, "color");
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
+
+	/* Legacy font size and face map to font-size and font-family. */
+	value = cascade_html_attribute(element, "size");
+	if (error == 0 && font && value != NULL)
+		error = cascade_hint_font_size(&units, value);
+	value = cascade_html_attribute(element, "face");
+	if (error == 0 && font && value != NULL)
+		error = cascade_hint_value(&units, "font-family", value);
+
+	/* Legacy list type attributes map to list-style-type. */
+	value = cascade_html_attribute(element, "type");
+	if (error == 0 && value != NULL) {
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_UL))
+			error = cascade_hint_keywords(&units, value, cascade_ul_type);
+		else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OL))
+			error = cascade_hint_keywords(&units, value, cascade_ol_type);
+		else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI))
+			error = cascade_hint_keywords(&units, value, cascade_li_type);
+	}
 
 	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor, stop and overflow attributes are presentation attributes: declarations of specificity zero (found in one pass over its attributes, made in the table's order). */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
@@ -9336,6 +9394,166 @@ cascade_hint_length(
 		error = cascade_hint_ascii(units, "px;");
 
 	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/* Finds the HTML table that directly owns a td or th cell, or NULL if none. */
+static const struct dom_element *
+cascade_cell_table(
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+
+	/* A cell belongs to a table through its parent row and an optional row group. */
+	parent = element->node.parent;
+	if (parent == NULL || !dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TR))
+		return NULL;
+	parent = parent->parent;
+	if (parent != NULL &&
+	    (dom_element_is(parent, DOM_NS_HTML, DOM_TAG_THEAD) ||
+	     dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TBODY) ||
+	     dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TFOOT)))
+		parent = parent->parent;
+	if (parent == NULL || !dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TABLE))
+		return NULL;
+
+	/* Returns the owning table element. */
+	return (const struct dom_element *)parent;
+}
+
+/* Appends an HTML pixel-length attribute such as cellpadding; unparseable values map to 0px and trailing percent signs are ignored. */
+static int
+cascade_hint_pixel_length(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		index++;
+	}
+
+	/* Collects the leading decimal digits. */
+	first = index;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		index++;
+	}
+	last = index;
+
+	/* Accepts an optional fractional part when digits follow the decimal point. */
+	if (last > first && index < value->length && vm_string_at(value, index) == '.') {
+		index++;
+		while (index < value->length) {
+			unit = vm_string_at(value, index);
+			if (unit < '0' || unit > '9')
+				break;
+			index++;
+		}
+		if (index > last + 1U)
+			last = index;
+	}
+
+	/* Writes the declaration in pixels, using 0px when no leading digits were present. */
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	if (error == 0 && last == first) {
+		error = cascade_hint_ascii(units, "0px;");
+		return error;
+	}
+	for (index = first; index < last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
+
+	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/* Appends a font-size keyword declaration parsed from a legacy <font size> attribute. */
+static int
+cascade_hint_font_size(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	static const char *const sizes[7] = {
+		"font-size:x-small;",
+		"font-size:small;",
+		"font-size:medium;",
+		"font-size:large;",
+		"font-size:x-large;",
+		"font-size:xx-large;",
+		"font-size:xxx-large;"
+	};
+	size_t index;
+	uint16_t unit;
+	int mode;
+	int number;
+	int digits;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		index++;
+	}
+	if (index == value->length)
+		return 0;
+
+	/* Reads an optional relative sign. */
+	mode = 0;
+	unit = vm_string_at(value, index);
+	if (unit == '+') {
+		mode = 1;
+		index++;
+	} else if (unit == '-') {
+		mode = -1;
+		index++;
+	}
+
+	/* Reads the leading decimal digits; missing digits produce no hint. */
+	number = 0;
+	digits = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (number < 100)
+			number = number * 10 + (int)(unit - '0');
+		index++;
+	}
+	if (!digits)
+		return 0;
+
+	/* Applies relative offsets to the base size 3 and clamps to the 1..7 scale. */
+	if (mode > 0)
+		number = 3 + number;
+	else if (mode < 0)
+		number = 3 - number;
+	if (number < 1)
+		number = 1;
+	if (number > 7)
+		number = 7;
+
+	/* Writes the mapped CSS absolute font-size keyword. */
+	error = cascade_hint_ascii(units, sizes[number - 1]);
 	return error;
 }
 
@@ -18971,7 +19189,7 @@ cascade_share_hint_named(
 	const struct dom_element *element,
 	const struct dom_attribute *attribute)
 {
-	static const char *const names[] = { "width", "height", "border", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const names[] = { "width", "height", "border", "cellspacing", "cellpadding", "align", "valign", "bgcolor", "color", "clear", "nowrap", "size", "face", "type" };
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 
