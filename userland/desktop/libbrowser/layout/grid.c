@@ -4713,7 +4713,7 @@ grid_size_rows(
 			total = maximum;
 		if (minimum >= 0 && total < minimum)
 			total = minimum;
-		if (css_length_relative(&box->style->row_gap) && grid->row_count > 1) {
+		if (gap_percent) {
 			gap = layout_length_percent(total, &box->style->row_gap);
 			if (gap < 0)
 				gap = 0;
@@ -5411,8 +5411,12 @@ grid_fixed_area_height(
 	for (row = item->row; row < item->row + item->row_span; row++) {
 		track = grid_row_track(box->style, row);
 		if (track->kind != CSS_TRACK_LENGTH || track->size.unit != CSS_UNIT_PX ||
-		    track->minimum_rule != CSS_TRACK_MINIMUM_NONE)
+		    track->minimum_rule != CSS_TRACK_MINIMUM_NONE) {
+			/* An auto row's percentages are auto while it is sized; only an item of the other writing mode is measured against a first pass's rows. */
+			if (item->box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+				return grid_hint_rows_height(box, item, gap, height);
 			return 0;
+		}
 		*height += layout_from_px(track->size.value);
 	}
 
