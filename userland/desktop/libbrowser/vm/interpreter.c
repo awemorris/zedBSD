@@ -1985,6 +1985,7 @@ interpreter_quick(
 	struct vm_string *string;
 	struct vm_function *function;
 	struct vm_env *env;
+	vm_value *slots;
 	const vm_value *constants;
 	vm_value value;
 	vm_value key;
@@ -2018,11 +2019,12 @@ interpreter_quick(
 		if (env == NULL)
 			return INTERPRETER_SLOW;
 
-		/* The read, or the write with the collector's barrier. */
+		/* The read, or the write with the collector's barrier (no value is read before a call, which would leave it in the loop's frame). */
+		slots = vm_env_slots(env);
 		if (opcode == VM_OP_GET_ENV) {
-			registers[op[1]] = vm_env_slots(env)[index];
+			registers[op[1]] = slots[index];
 		} else {
-			vm_env_slots(env)[index] = registers[op[4]];
+			slots[index] = registers[op[4]];
 			vm_heap_barrier_value(realm->heap, &env->cell, registers[op[4]]);
 		}
 		return 0;
@@ -2036,19 +2038,19 @@ interpreter_quick(
 			string = interpreter_string(value);
 			if (string != NULL) {
 				registers[op[1]] = vm_value_int32((int32_t)string->length);
+				interpreter_empty_slot(&value);
 				return 0;
 			}
 		}
 
 		/* The read through the instruction's cache, which may call a getter. */
 		status = vm_get_cached(realm, run->code, run->pc, value, key, &value);
-		if (status != 0)
-			return status;
+		if (status == 0)
+			registers[op[1]] = value;
 
-		/* The value read. */
-		registers[op[1]] = value;
+		/* The value read is in its register, or the read failed. */
 		interpreter_empty_slot(&value);
-		return 0;
+		return status;
 	case VM_OP_PUT_PROP:
 		/* The write through the instruction's cache, which may call a setter. */
 		constants = run->code->constants;
@@ -2059,13 +2061,12 @@ interpreter_quick(
 		/* The global's read through the instruction's cache. */
 		constants = run->code->constants;
 		status = vm_get_global_cached(realm, run->code, run->pc, constants[op[2]], 0, &value);
-		if (status != 0)
-			return status;
+		if (status == 0)
+			registers[op[1]] = value;
 
-		/* The value read. */
-		registers[op[1]] = value;
+		/* The value read is in its register, or the read failed. */
 		interpreter_empty_slot(&value);
-		return 0;
+		return status;
 	case VM_OP_PUT_GLOBAL:
 		/* The global's write through the instruction's cache (strict code may not make one). */
 		constants = run->code->constants;
