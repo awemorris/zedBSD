@@ -643,6 +643,8 @@ stmt_for(
 				js_fail(parser, "for (async of ...) is not allowed");
 			if (starts_let)
 				js_fail(parser, "for (let of ...) is not allowed");
+			if (init->kind == JS_NODE_ASSIGN)
+				js_fail_at(parser, init->line, init->column, "invalid left-hand side in for-of");
 			parser->no_in = 2;
 			init = js_to_pattern(parser, init, 0);
 			parser->no_in = no_in;
@@ -673,6 +675,8 @@ stmt_for(
 			    (parser->context.strict || init->op != JS_P_VAR || init->first->first->kind != JS_NODE_IDENTIFIER))
 				js_fail(parser, "for-in declaration cannot have an initializer");
 		} else {
+			if (init->kind == JS_NODE_ASSIGN)
+				js_fail_at(parser, init->line, init->column, "invalid left-hand side in for-in");
 			parser->no_in = 2;
 			init = js_to_pattern(parser, init, 0);
 			parser->no_in = no_in;
