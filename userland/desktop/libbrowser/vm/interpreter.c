@@ -22,6 +22,14 @@
  * entered again (vm_interpret), with its own entry frame, up to
  * INTERPRETER_DEPTH_MAX times.
  *
+ * The collector keeps whatever a word of the C stack points at, and the
+ * loop's own C frame lives as long as the script it runs.  So a C variable
+ * that a function writes a value into is not left in that frame: what calls
+ * or constructs from C is a function of its own (PORTABLE_NOINLINE), whose
+ * frame ends with the instruction, and a slot that stays in the loop is
+ * emptied after its use (interpreter_empty_slot).  A value left there would
+ * keep a dropped object, once for each entry from C, until the script ends.
+ *
  * A thrown exception (VM_THROWN) unwinds through the frames of the run:
  * the first handler whose range holds the throwing instruction (for a
  * caller, its call instruction) takes it; a run whose entry frame has no
@@ -53,6 +61,9 @@
 
 /* The words of a call or construct instruction (the opcode and five operands). */
 #define INTERPRETER_CALL_WORDS	6U
+
+/* The words of the C stack that are cleared of what ended functions left there (interpreter_clear_stack). */
+#define INTERPRETER_CLEAR_WORDS	1024U
 
 /* The most frames of a call stack that one error keeps, whatever Error.stackTraceLimit says. */
 #define INTERPRETER_STACK_MAX	100U
@@ -133,8 +144,9 @@ static int interpreter_scope(struct interpreter *run, const uint32_t *words, vm_
 static int interpreter_env(vm_value value, uint32_t hops, uint32_t slot, vm_value **place, struct vm_env **owner);
 static int interpreter_step_wasm(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_call(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
-static int interpreter_call_native(struct interpreter *run, struct vm_function *function, const uint32_t *words, vm_value *registers);
-static PORTABLE_ALWAYS_INLINE int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
+static PORTABLE_NOINLINE int interpreter_call_apart(struct interpreter *run, const uint32_t *words, vm_value *registers);
+static PORTABLE_NOINLINE int interpreter_call_native(struct interpreter *run, struct vm_function *function, const uint32_t *words, vm_value *registers);
+static PORTABLE_NOINLINE int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_not_constructor(struct vm_realm *realm, const struct vm_code *code, const uint32_t *words);
 static int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_for_of_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
@@ -201,6 +213,9 @@ static void interpreter_stack_trace_trace(struct vm_heap *heap, struct vm_cell *
 static int interpreter_walk(struct vm_realm *realm, vm_value skip, uint32_t limit, struct vm_stack_trace *trace, uint32_t *count);
 struct interpreter_walker;
 static void interpreter_walk_frame(struct interpreter_walker *walker, struct vm_function *function, vm_value receiver, uint32_t pc, uint32_t flags);
+static __inline void interpreter_empty_slot(vm_value *slot);
+static __inline void interpreter_settle_stack(struct vm_heap *heap);
+static PORTABLE_NOINLINE void interpreter_clear_stack(struct vm_heap *heap);
 static int interpreter_is_strict(const struct interpreter *run);
 static int interpreter_direct_eval(struct interpreter *run, const uint32_t *words, vm_value *registers, struct vm_function *function, vm_value *result);
 static int interpreter_nullish_element(struct vm_realm *realm, vm_value base, vm_value key, int write);
@@ -2031,6 +2046,7 @@ interpreter_quick(
 
 		/* The value read. */
 		registers[op[1]] = value;
+		interpreter_empty_slot(&value);
 		return 0;
 	case VM_OP_PUT_PROP:
 		/* The write through the instruction's cache, which may call a setter. */
@@ -2047,6 +2063,7 @@ interpreter_quick(
 
 		/* The value read. */
 		registers[op[1]] = value;
+		interpreter_empty_slot(&value);
 		return 0;
 	case VM_OP_PUT_GLOBAL:
 		/* The global's write through the instruction's cache (strict code may not make one). */
@@ -3544,7 +3561,6 @@ interpreter_call(
 	struct vm_function *function;
 	struct vm_cell *cell;
 	vm_value callee;
-	vm_value value;
 	uint32_t base;
 	int callable;
 	int suspendable;
@@ -3561,13 +3577,8 @@ interpreter_call(
 	/* An exotic callable must reach generic dispatch before any optimized vm_function access. */
 	cell = vm_value_as_cell(callee);
 	if (cell->type != &vm_function_type) {
-		status = vm_call(run->realm, callee, registers[words[3]], &registers[words[4]], words[5], &value);
-		if (status != 0)
-			return status;
-		registers[words[1]] = value;
-
-		/* Succeeded: the exotic result is published before the caller resumes. */
-		return 0;
+		status = interpreter_call_apart(run, words, registers);
+		return status;
 	}
 
 	/* A class's constructor runs only with new. */
@@ -3578,33 +3589,17 @@ interpreter_call(
 		return status;
 	}
 
-	/* A foreign function enters its own realm and transports any thrown value. */
+	/* A function of another realm. */
 	if (function->realm != run->realm) {
-		status = vm_call(
-		    run->realm,
-		    callee,
-		    registers[words[3]],
-		    &registers[words[4]],
-		    words[5],
-		    &value);
-		if (status != 0)
-			return status;
-
-		/* Continues the caller after the foreign stack has unwound. */
-		registers[words[1]] = value;
-		return 0;
+		status = interpreter_call_apart(run, words, registers);
+		return status;
 	}
 
 	/* A generator or an async function runs from C, which keeps its frame apart when it suspends. */
 	suspendable = vm_code_is_suspendable(function);
 	if (suspendable) {
-		status = vm_generator_call(function->realm, function, registers[words[3]], &registers[words[4]], words[5], &value);
-		if (status != 0)
-			return status;
-
-		/* The generator or the promise is in the register and the caller goes on. */
-		registers[words[1]] = value;
-		return 0;
+		status = interpreter_call_apart(run, words, registers);
+		return status;
 	}
 
 	/* A bytecode function: its frame, whose caller goes on after the call. */
@@ -3633,8 +3628,50 @@ interpreter_call(
 	return status;
 }
 
+/*
+ * Calls, for a call instruction, a callable that no frame of the running
+ * realm is pushed for: an exotic one, a function of another realm (whose
+ * thrown value is carried over), or a generator or an async function.  The
+ * result, a generator or a promise for the last two, goes to the register.
+ */
+static PORTABLE_NOINLINE int
+interpreter_call_apart(
+	struct interpreter *run,
+	const uint32_t *words,
+	vm_value *registers)
+{
+	struct vm_function *function;
+	struct vm_cell *cell;
+	vm_value callee;
+	vm_value value;
+	int status;
+
+	/* Nothing the functions before it left on the C stack shows through its frames. */
+	interpreter_settle_stack(run->realm->heap);
+
+	/* A function of this realm is a suspendable one here; the others go through the generic call. */
+	callee = registers[words[2]];
+	cell = vm_value_as_cell(callee);
+	function = NULL;
+	if (cell->type == &vm_function_type)
+		function = (struct vm_function *)cell;
+	if (function != NULL && function->realm == run->realm)
+		status = vm_generator_call(function->realm, function, registers[words[3]], &registers[words[4]], words[5], &value);
+	else
+		status = vm_call(run->realm, callee, registers[words[3]], &registers[words[4]], words[5], &value);
+
+	/* What it left on the C stack holds no object. */
+	interpreter_settle_stack(run->realm->heap);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the result is in the register and the caller goes on. */
+	registers[words[1]] = value;
+	return 0;
+}
+
 /* Calls a native function of this realm for a call instruction and puts its result in the instruction's register. */
-static int
+static PORTABLE_NOINLINE int
 interpreter_call_native(
 	struct interpreter *run,
 	struct vm_function *function,
@@ -3644,6 +3681,9 @@ interpreter_call_native(
 	vm_value value;
 	int status;
 
+	/* Nothing the functions before it left on the C stack shows through its frames. */
+	interpreter_settle_stack(run->realm->heap);
+
 	/* The native's call: the frame's registers keep its callee, receiver and arguments. */
 	status = vm_call_native_frame(
 	    run->realm,
@@ -3652,6 +3692,9 @@ interpreter_call_native(
 	    &registers[words[4]],
 	    words[5],
 	    &value);
+
+	/* What it left on the C stack holds no object. */
+	interpreter_settle_stack(run->realm->heap);
 	if (status != 0)
 		return status;
 
@@ -3724,7 +3767,7 @@ interpreter_not_constructor(
  * returns it unless it returns an object, which INTERPRETER_AGAIN says; a
  * native one runs now, which 0 says, with run->pc left at the instruction.
  */
-static PORTABLE_ALWAYS_INLINE int
+static PORTABLE_NOINLINE int
 interpreter_construct(
 	struct interpreter *run,
 	const uint32_t *words,
@@ -3752,6 +3795,7 @@ interpreter_construct(
 	/* An exotic callable must reach generic dispatch before any optimized vm_function access. */
 	cell = vm_value_as_cell(callee);
 	if (cell->type != &vm_function_type) {
+		interpreter_settle_stack(run->realm->heap);
 		status = vm_construct(run->realm, callee, &registers[words[4]], words[5], registers[words[3]], &value);
 		if (status != 0)
 			return status;
@@ -3764,6 +3808,7 @@ interpreter_construct(
 	/* Constructs in a foreign realm without putting its code on our stack. */
 	function = (struct vm_function *)vm_value_as_cell(callee);
 	if (function->realm != run->realm) {
+		interpreter_settle_stack(run->realm->heap);
 		status = vm_construct(
 		    run->realm,
 		    callee,
@@ -3809,6 +3854,9 @@ interpreter_construct(
 		return INTERPRETER_AGAIN;
 	}
 
+	/* Nothing the functions before it left on the C stack shows through its frames. */
+	interpreter_settle_stack(run->realm->heap);
+
 	/* A native constructor of this realm: the frame's registers keep it, new.target and the arguments. */
 	status = vm_construct_native_frame(
 	    run->realm,
@@ -3817,6 +3865,9 @@ interpreter_construct(
 	    words[5],
 	    registers[words[3]],
 	    &value);
+
+	/* What it left on the C stack holds no object. */
+	interpreter_settle_stack(run->realm->heap);
 	if (status != 0)
 		return status;
 
@@ -4621,6 +4672,52 @@ interpreter_function(
 {
 	/* The header's function slot holds its cell. */
 	return (struct vm_function *)vm_value_as_cell(realm->stack[base + FRAME_FUNCTION]);
+}
+
+/*
+ * Empties a value slot of the loop's C frame once its value is in a register
+ * of the script's.  The write is volatile: the slot is not read again, and a
+ * plain write would be dropped.
+ */
+static __inline void
+interpreter_empty_slot(
+	vm_value *slot)
+{
+	*(volatile vm_value *)slot = VM_VALUE_UNDEFINED;
+}
+
+/*
+ * Clears the unused C stack before and after a call out of the loop, while
+ * a collection or a large owner is recent (vm_heap.stack_stale).
+ */
+static __inline void
+interpreter_settle_stack(
+	struct vm_heap *heap)
+{
+	/* Most calls find nothing to clear. */
+	if (heap->stack_stale != 0U)
+		interpreter_clear_stack(heap);
+}
+
+/*
+ * Clears the part of the C stack below the caller's frame that the functions
+ * it called have used.  The functions called next do not write every word of
+ * their frames, and the collector would take what the last ones left there
+ * for values in use.  The writes are volatile, for nothing reads them.
+ */
+static PORTABLE_NOINLINE void
+interpreter_clear_stack(
+	struct vm_heap *heap)
+{
+	volatile uintptr_t below[INTERPRETER_CLEAR_WORDS];
+	size_t index;
+
+	/* The words of this function's own frame, which are those of the frames that ended. */
+	for (index = 0; index < INTERPRETER_CLEAR_WORDS; index++)
+		below[index] = 0;
+
+	/* One clearing less until the next collection, or the next large owner. */
+	heap->stack_stale--;
 }
 
 /* Tells whether the running code is strict mode code. */

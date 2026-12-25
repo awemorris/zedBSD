@@ -631,6 +631,14 @@ vm_heap_stack_base(
 #define HEAP_STACK_RESERVE_32	(64U * 1024U)
 
 /*
+ * The memory outside the heap that one cell takes from which on the C stack
+ * is cleared of what may still point at it, and how many calls clear it: the
+ * calls that follow use the new object, and leave it there again.
+ */
+#define HEAP_STALE_BYTES	(256U * 1024U)
+#define HEAP_STALE_CALLS	16U
+
+/*
  * Tells whether the C stack has room for one more nested native step.
  *
  * Returns 0 when it has (or when no stack base is known), and VM_THROWN
@@ -1016,6 +1024,7 @@ heap_collect_end(
 	heap_collect_at(heap, due);
 	heap->allocated_since = 0;
 	heap->external_since = 0;
+	heap->stack_stale = HEAP_STALE_CALLS;
 	heap->collections++;
 	heap_young_start(heap);
 
@@ -1853,6 +1862,9 @@ vm_heap_external(
 
 	/* More bytes, which bring the next collection nearer. */
 	if (bytes >= 0) {
+		/* What the functions that made such an owner leave on the C stack is worth clearing. */
+		if ((size_t)bytes >= HEAP_STALE_BYTES)
+			heap->stack_stale = HEAP_STALE_CALLS;
 		heap->external_bytes += (size_t)bytes;
 		heap->external_since += (size_t)bytes;
 		heap->allocated_since += (size_t)bytes;
