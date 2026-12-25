@@ -172,6 +172,7 @@ static const char prelude_source_0[] =
 	"  // (bind/abort.c), so a signal of another window works here and a page cannot forge one.\n"
 	"  var SIGNAL_INIT = native.signalInit, SIGNAL_ABORTED = native.signalAborted, SIGNAL_REASON = native.signalReason, IS_SIGNAL = native.isSignal,\n"
 	"      SIGNAL_ABORT = native.signalAbort, SIGNAL_DETACH = native.signalDetach, SIGNAL_FOLLOW = native.signalFollow, SIGNAL_FIRE = native.fire;\n"
+	"  native.shared.isSignal = IS_SIGNAL;\n"
 	"  // Aborts a signal and the signals that follow it: all are marked aborted first; then, for each in turn, the listeners added with it\n"
 	"  // are taken away before its abort event is fired.\n"
 	"  function abort(signal, reason) {\n"
@@ -219,9 +220,9 @@ static const char prelude_source_0[] =
 	"    get signal() { return this._s; }\n"
 	"    abort(reason = undefined) { abort(this._s, reason); }\n"
 	"  }\n"
-	"  tag(AbortController, 'AbortController');\n"
-	"  def(g, 'AbortSignal', AbortSignal);\n";
+	"  tag(AbortController, 'AbortController');\n";
 static const char prelude_source_1[] =
+	"  def(g, 'AbortSignal', AbortSignal);\n"
 	"  def(g, 'AbortController', AbortController);\n"
 	"\n"
 	"  // ---- URLSearchParams and URL\n"
@@ -2663,7 +2664,7 @@ static const char prelude_source_9[] =
 	"        if (!(init.destination instanceof NavigationDestination)) {\n"
 	"          throw new TypeError(\"Failed to construct 'NavigateEvent': required member destination is not a NavigationDestination.\");\n"
 	"        }\n"
-	"        if (!(init.signal instanceof AbortSignal)) throw new TypeError(\"Failed to construct 'NavigateEvent': required member signal is not an AbortSignal.\");\n"
+	"        if (!IS_SIGNAL(init.signal)) throw new TypeError(\"Failed to construct 'NavigateEvent': required member signal is not an AbortSignal.\");\n"
 	"        super(type, init);\n"
 	"        this.#i = {\n"
 	"          navigationType: init.navigationType === undefined ? 'push' : enumValue(init.navigationType, TYPES, 'NavigationType'),\n"
@@ -2805,9 +2806,9 @@ static const char prelude_source_9[] =
 	"      box = native.nodeRect(target);\n"
 	"      entry.atTarget = !!box && Math.abs(box[1]) < 1;\n"
 	"    }\n"
-	"    function restoreScroll(entry) {\n";
+	"    function restoreScroll(entry) {\n"
+	"      if (entry.atTarget && native.scrollToFragment(frag(entry.url))) return;\n";
 static const char prelude_source_10[] =
-	"      if (entry.atTarget && native.scrollToFragment(frag(entry.url))) return;\n"
 	"      if (entry.scroll) g.scrollTo(entry.scroll[0], entry.scroll[1]);\n"
 	"    }\n"
 	"    function scrollToFragment(url, toTop) {\n"
@@ -3076,10 +3077,10 @@ static const char prelude_source_10[] =
 	"        return;\n"
 	"      }\n"
 	"      if (ongoingEvent) abortOngoing();\n"
-	"      if (o.type === 'traverse') {\n";
-static const char prelude_source_11[] =
+	"      if (o.type === 'traverse') {\n"
 	"        t = MAP_GET(upcomingTraverse, o.entry.key) || null;\n"
-	"        if (t) MAP_DELETE(upcomingTraverse, o.entry.key);\n"
+	"        if (t) MAP_DELETE(upcomingTraverse, o.entry.key);\n";
+static const char prelude_source_11[] =
 	"      } else {\n"
 	"        t = upcomingTracker;\n"
 	"        upcomingTracker = null;\n"
@@ -3373,9 +3374,9 @@ static const char prelude_source_11[] =
 	"      var frame = native.frameElement();\n"
 	"      if (!frame || !native.fullyActive()) return true;\n"
 	"      native.handoverClear();\n"
-	"      pendingJoint = null;\n";
+	"      pendingJoint = null;\n"
+	"      fireNavigate({ type: 'push', url: url, navState: null, sameDocument: false, attribute: true });\n";
 static const char prelude_source_12[] =
-	"      fireNavigate({ type: 'push', url: url, navState: null, sameDocument: false, attribute: true });\n"
 	"      return native.handoverPending() || initialBlank();\n"
 	"    }\n"
 	"    class Navigation extends EventTarget {\n"
@@ -3634,13 +3635,13 @@ static const char prelude_source_12[] =
 	"    });\n"
 	"    // History's steps over this window's session history.  A History object keeps its window's steps, so that a method of another\n"
 	"    // window's realm (the same class in form) called on it works on its document, as the standard's \"this's associated Document\" says.\n"
-	"    function notActive(what) {\n";
-static const char prelude_source_13[] =
+	"    function notActive(what) {\n"
 	"      return domError('SecurityError', what + \": This History belongs to a document that is not fully active\");\n"
 	"    }\n"
 	"    var historySteps = {\n"
 	"      length: function () {\n"
-	"        var n;\n"
+	"        var n;\n";
+static const char prelude_source_13[] =
 	"        if (!native.fullyActive()) throw notActive(\"Failed to read the 'length' property from 'History'\");\n"
 	"        // A frame is told the count by its top-level window's own record (no getter of a page is called).\n"
 	"        if (framed) {\n"
@@ -3896,11 +3897,11 @@ static const char prelude_source_13[] =
 	"        var w, u, out = { navigated: false };\n"
 	"        // The window itself: a navigation of this one (none with no URL).\n"
 	"        if (typeof name === 'string' && /^\\s*_self\\s*$/i.test(name)) {\n"
-	"          u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);\n";
-static const char prelude_source_14[] =
+	"          u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);\n"
 	"          if (u !== null) navigateTo(u, { history: 'auto', navState: null });\n"
 	"          return g;\n"
-	"        }\n"
+	"        }\n";
+static const char prelude_source_14[] =
 	"        // The top-level window or the parent: navigated as a link a script clicks that names it is (the sandbox's checks with no user\n"
 	"        // activation); null when it is not navigated, and the window with no URL.\n"
 	"        if (typeof name === 'string' && /^\\s*_(top|parent)\\s*$/i.test(name)) {\n"
@@ -4187,9 +4188,9 @@ static const char prelude_source_14[] =
 	"    var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);\n"
 	"    // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.\n"
 	"    var running = new SAFE_MAP(), runningCount = 0, waits = 0;\n"
-	"    function fire(element, type, property, seconds) {\n";
+	"    function fire(element, type, property, seconds) {\n"
+	"      native.animationCatchUp();\n";
 static const char prelude_source_15[] =
-	"      native.animationCatchUp();\n"
 	"      native.fire(element, new SAFE_TRANSITION_EVENT(type, { __proto__: null, bubbles: true, propertyName: property, elapsedTime: seconds }), type);\n"
 	"    }\n"
 	"    function setLive() { native.setTransitionLive(runningCount > 0); }\n"
@@ -16291,7 +16292,7 @@ static const char prelude_source_56[] =
 	"      o.cancel = !!options.preventCancel;\n"
 	"      o.close = !!options.preventClose;\n"
 	"      o.signal = options.signal;\n"
-	"      if (o.signal !== undefined && !(o.signal instanceof AbortSignal)) throw new TypeError(\"Failed to execute '\" + who + \"' on 'ReadableStream': Failed to read the 'signal' property from 'StreamPipeOptions': Failed to convert value to 'AbortSignal'.\");\n"
+	"      if (o.signal !== undefined && !IS_SIGNAL(o.signal)) throw new TypeError(\"Failed to execute '\" + who + \"' on 'ReadableStream': Failed to read the 'signal' property from 'StreamPipeOptions': Failed to convert value to 'AbortSignal'.\");\n"
 	"      return o;\n"
 	"    }\n"
 	"    function rsPipe(source, dest, o) {\n"

@@ -248,7 +248,7 @@
         if (!(init.destination instanceof NavigationDestination)) {
           throw new TypeError("Failed to construct 'NavigateEvent': required member destination is not a NavigationDestination.");
         }
-        if (!(init.signal instanceof AbortSignal)) throw new TypeError("Failed to construct 'NavigateEvent': required member signal is not an AbortSignal.");
+        if (!IS_SIGNAL(init.signal)) throw new TypeError("Failed to construct 'NavigateEvent': required member signal is not an AbortSignal.");
         super(type, init);
         this.#i = {
           navigationType: init.navigationType === undefined ? 'push' : enumValue(init.navigationType, TYPES, 'NavigationType'),

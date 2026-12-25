@@ -22,6 +22,7 @@ static const char prelude_net_source_0[] =
 	"  var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;\n"
 	"  // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).\n"
 	"  var def = native.shared.def;\n"
+	"  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController;\n"
 	"  function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }\n"
 	"  function lower(s) { return String(s).toLowerCase(); }\n"
@@ -240,10 +241,10 @@ static const char prelude_net_source_0[] =
 	"  }\n"
 	"  class Headers {\n"
 	"    constructor(init = undefined) {\n"
-	"      hidden(this, '_list', []);\n"
-	"      hidden(this, '_index', new Map());\n"
-	"      hidden(this, '_guard', 'none');\n";
+	"      hidden(this, '_list', []);\n";
 static const char prelude_net_source_1[] =
+	"      hidden(this, '_index', new Map());\n"
+	"      hidden(this, '_guard', 'none');\n"
 	"      fillHeaders(this, init);\n"
 	"    }\n"
 	"    append(name, value) {\n"
@@ -525,10 +526,10 @@ static const char prelude_net_source_1[] =
 	"  // What the submission of the page's window uses (the object only the two preludes see): the entry list of a form, and a FormData\n"
 	"  // over a list for the navigate event of a POST.\n"
 	"  native.shared.entryList = entryList;\n"
-	"  native.shared.formData = formDataOf;\n"
-	"  // The multipart body of a submission's entries as bytes (encode makes the text bytes), and its Content-Type.\n"
-	"  native.shared.multipartBody = function (list, encode) {\n";
+	"  native.shared.formData = formDataOf;\n";
 static const char prelude_net_source_2[] =
+	"  // The multipart body of a submission's entries as bytes (encode makes the text bytes), and its Content-Type.\n"
+	"  native.shared.multipartBody = function (list, encode) {\n"
 	"    var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
 	"    return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };\n"
 	"  };\n"
@@ -819,11 +820,11 @@ static const char prelude_net_source_2[] =
 	"        branches = STREAMS.tee(this._stream);\n"
 	"        this._stream = branches[0];\n"
 	"        r._stream = branches[1];\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_net_source_3[] =
 	"      if (this._live) attachLive(r, this._live);\n"
 	"      return r;\n"
-	"    }\n";
-static const char prelude_net_source_3[] =
+	"    }\n"
 	"    static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }\n"
 	"    static json(data, init = undefined) {\n"
 	"      var r = new Response(JSON.stringify(data), init);\n"
@@ -912,7 +913,9 @@ static const char prelude_net_source_3[] =
 	"      if (init.referrerPolicy !== undefined && REFERRER_POLICIES.indexOf(String(init.referrerPolicy)) < 0)\n"
 	"        throw new TypeError(\"Failed to construct 'Request': The provided value '\" + init.referrerPolicy + \"' is not a valid enum value of type ReferrerPolicy.\");\n"
 	"      hidden(this, '_referrerPolicy', init.referrerPolicy !== undefined ? String(init.referrerPolicy) : (src ? src._referrerPolicy : ''));\n"
-	"      hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new g.AbortController().signal));\n"
+	"      if (init.signal !== undefined && init.signal !== null && !IS_SIGNAL(init.signal))\n"
+	"        throw new TypeError(\"Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.\");\n"
+	"      hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new SAFE_ABORT_CONTROLLER().signal));\n"
 	"      hidden(this, '_keepalive', init.keepalive !== undefined ? !!init.keepalive : (src ? src._keepalive : false));\n"
 	"      // A request that may outlive its page has its whole body at once.\n"
 	"      if (this._keepalive && ReadableStreamClass && init.body instanceof ReadableStreamClass)\n"
@@ -1066,7 +1069,8 @@ static const char prelude_net_source_3[] =
 	"          // The response is out, its body still coming: the body fails with the reason.\n"
 	"          if (headed) {\n"
 	"            response._aborted = true;\n"
-	"            response._abortReason = reason;\n"
+	"            response._abortReason = reason;\n";
+static const char prelude_net_source_4[] =
 	"            if (live) liveFail(live, reason);\n"
 	"            return;\n"
 	"          }\n"
@@ -1076,8 +1080,7 @@ static const char prelude_net_source_3[] =
 	"      }\n"
 	"    });\n"
 	"  });\n"
-	"  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their\n";
-static const char prelude_net_source_4[] =
+	"  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their\n"
 	"  // way count toward the limit of the requests kept alive, as one of them; a beacon past it is not taken (false).\n"
 	"  if (g.Navigator) (function () {\n"
 	"    var WHERE = \"Failed to execute 'sendBeacon' on 'Navigator': \";\n"
@@ -1357,13 +1360,13 @@ static const char prelude_net_source_4[] =
 	"      this._headers = new Headers();\n"
 	"      this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false; this._uploadLength = -1;\n"
 	"      // An object that is OPENED already (a request under way or not) stays so without an event.\n"
-	"      if (this._state !== 1) setState(this, 1);\n"
+	"      if (this._state !== 1) setState(this, 1);\n";
+static const char prelude_net_source_5[] =
 	"    }\n"
 	"    setRequestHeader(name, value) {\n"
 	"      if (this._state !== 1 || this._sent) throw new DOMException(\"Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.\", 'InvalidStateError');\n"
 	"      var n = normName(name), v = normValue(value);\n"
-	"      if (forbiddenHeader(n, v)) return;\n";
-static const char prelude_net_source_5[] =
+	"      if (forbiddenHeader(n, v)) return;\n"
 	"      this._headers.append(n, v);\n"
 	"    }\n"
 	"    overrideMimeType(mime) {\n"
