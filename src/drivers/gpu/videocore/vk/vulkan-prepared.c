@@ -28,6 +28,8 @@ struct bcm2711_vulkan_prepared_chunk {
 	struct bcm2711_vulkan_prepared_event events[PREPARED_EVENT_CHUNK];
 };
 
+_Static_assert(sizeof(struct bcm2711_vulkan_prepared_chunk) <= 64U * 1024U, "an event chunk is a run that fragmented memory still has");
+
 static int prepare_event(void *payload, const struct bcm2711_vulkan_draw_state *state, const struct bcm2711_vulkan_record *record);
 static int build_prepared(struct bcm2711_vulkan_prepared *prepared);
 static int snapshot_descriptors(struct bcm2711_vulkan_prepared_event *event, const struct bcm2711_vulkan_draw_state *state);

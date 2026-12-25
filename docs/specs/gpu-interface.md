@@ -494,7 +494,7 @@ privilege; a write to a read-only variable fails with `EPERM`.
 | `hw.gpu.start` | `uint64_t` | Read: devices a driver holds back for a start root asks for. Write 1 (superuser only) starts them. |
 | `hw.gputelemetry` | header plus entries, read-only | Per-GPU work counters. |
 | `hw.gpu.powervr.stages` | string, at most 256 bytes, read-only | How far the PowerVR driver has come since boot; `ENOENT` without the driver. |
-| `hw.gpu.v3d.pool` | string, at most 128 bytes, read-only | The Raspberry Pi GPU driver's buffer pool: size, taken now, most ever taken and longest free run, in KiB; `ENOENT` without the driver. |
+| `hw.gpu.v3d.pool` | string, at most 128 bytes, read-only | The Raspberry Pi GPU driver's buffer pool: size, taken now, most ever taken and longest free run, in KiB; `ENOENT` without the driver or before it has started its engine. |
 
 `hw.gpu.attaching` is how the graphical login decides how long to wait for the
 display: while it is nonzero `sessiond` keeps looking for `/dev/gpu0` (for at

@@ -45,7 +45,7 @@ those files disagree, the files are right.
 | `hw.usb.trace` | `{CTL_HW, HW_USB_TRACE}` = `{1, 10}` | uint64 | Read; write by the superuser | 0 | The `HW_USB_TRACE_*` bits; bit 1 describes mass storage commands | Which USB transfers the drivers describe in the kernel log. | `sysctl(7)` |
 | `hw.gpu.powervr.stages` | `{CTL_HW, HW_GPU_STAGES}` = `{1, 11}` | string (at most 256 bytes) | Read-only | — | — | How far the PowerVR driver has come since boot, as `stage=state` words; `ENOENT` without the driver. | `sysctl(7)` |
 | `hw.tryboot` | `{CTL_HW, HW_TRYBOOT}` = `{1, 12}` | uint64 | Read; write by the superuser | 0 | 0, 1 | Whether the next reset boots the board's trial configuration once; `ENODEV` on a board without one. | `sysctl(7)` |
-| `hw.gpu.v3d.pool` | `{CTL_HW, HW_GPU_V3D_POOL}` = `{1, 13}` | string (at most 128 bytes) | Read-only | — | — | The Raspberry Pi GPU driver's buffer pool, as `pool_kib=`, `used_kib=`, `peak_kib=` and `longest_kib=` words; `ENOENT` without the driver. | `sysctl(7)` |
+| `hw.gpu.v3d.pool` | `{CTL_HW, HW_GPU_V3D_POOL}` = `{1, 13}` | string (at most 128 bytes) | Read-only | — | — | The Raspberry Pi GPU driver's buffer pool, as `pool_kib=`, `used_kib=`, `peak_kib=` and `longest_kib=` words; `ENOENT` without the driver or before it has started its engine. | `sysctl(7)` |
 
 ## kern
 
