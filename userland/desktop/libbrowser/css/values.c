@@ -1930,6 +1930,8 @@ static int values_calc_sum(struct wb_arena *arena, const struct css_token *token
 static int values_calc_product(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_value(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static void values_calc_scale(struct css_calc_sum *sum, float factor);
+static int values_calc_sum_has_length(const struct css_calc_sum *sum);
+static int values_calc_sum_only_px(const struct css_calc_sum *sum);
 static float values_calc_times(float field, float factor, int *held);
 static int values_calc_add(struct wb_arena *arena, struct css_calc_sum *sum, const struct css_calc_sum *other, float sign);
 static int values_calc_has_percent(const struct css_calc *calc);
@@ -7629,14 +7631,17 @@ values_single(
 
 	/* zoom: normal, a number or a percentage that is not negative (zero means normal). */
 	if (property == CSS_PROP_ZOOM) {
-		/* A calculation of numbers, or of percentages. */
+		/* A calculation of numbers, percentages, or a length-over-length ratio. */
 		if (count > 1 && tokens[0].type == CSS_TOKEN_FUNCTION) {
 			error = values_calc(parse, property, tokens, count, value);
 			if (error != 0)
 				return error;
 			if (value->kind != CSS_VALUE_NUMBER) {
-				if (value->kind != CSS_VALUE_LENGTH || value->unit != CSS_DUNIT_CALC || value->calc->count != 1 ||
-				    value->calc->sums[0].px != 0.0f || !value->calc->sums[0].has_percent)
+				if (value->kind != CSS_VALUE_LENGTH || value->unit != CSS_DUNIT_CALC || value->calc->count != 1)
+					return EINVAL;
+				if (value->calc->sums[0].is_ratio)
+					return 0;
+				if (!value->calc->sums[0].has_percent || values_calc_sum_has_length(&value->calc->sums[0]))
 					return EINVAL;
 				value->number = value->calc->sums[0].percent / 100.0f;
 				value->kind = CSS_VALUE_NUMBER;
@@ -7647,9 +7652,7 @@ values_single(
 				else if (isinf(value->number))
 					value->number = value->number < 0 ? -FLT_MAX : FLT_MAX;
 			}
-			if (value->number < 0)
-				return EINVAL;
-			if (value->number == 0.0f)
+			if (value->number <= 0.0f)
 				value->number = 1.0f;
 			return 0;
 		}
@@ -13653,6 +13656,10 @@ values_calc(
 		return 0;
 	}
 
+	/* A length-over-length ratio is a number, not a length. */
+	if (calc.count == 1 && calc.sums[0].is_ratio && property != CSS_PROP_ZOOM)
+		return EINVAL;
+
 	/* The calculation is kept in the arena. */
 	kept = wb_arena_alloc(parse->arena, sizeof(*kept));
 	if (kept == NULL)
@@ -13812,6 +13819,10 @@ values_calc_sum(
 			continue;
 		}
 
+		/* A ratio is a number and cannot be added to a length. */
+		if (term->sum.is_ratio != right.sum.is_ratio)
+			return EINVAL;
+
 		/* Two lengths, each of which may hold a min(), max() or clamp(). */
 		error = values_calc_add(arena, &term->sum, &right.sum, sign);
 		if (error != 0)
@@ -13858,10 +13869,25 @@ values_calc_product(
 		if (error != 0)
 			return error;
 
-		/* Division is by a number; by zero it multiplies by an infinity of the zero's sign (zero by zero is NaN). */
+		/* Division is by a number, or a length divided by a pure px length to form a unitless ratio. */
 		if (divide) {
-			if (!right.is_number)
-				return EINVAL;
+			if (!right.is_number) {
+				if (term->is_number || term->sum.has_percent || term->sum.is_ratio ||
+				    right.sum.has_percent || right.sum.is_ratio || !values_calc_sum_only_px(&right.sum))
+					return EINVAL;
+				if (right.sum.px != 0.0f)
+					factor = 1.0f / right.sum.px;
+				else
+					factor = signbit(right.sum.px) != 0 ? -INFINITY : INFINITY;
+				if (values_calc_sum_only_px(&term->sum)) {
+					term->is_number = 1;
+					term->number = right.sum.px != 0.0f ? term->sum.px / right.sum.px : term->sum.px * factor;
+				} else {
+					values_calc_scale(&term->sum, factor);
+					term->sum.is_ratio = 1;
+				}
+				continue;
+			}
 			if (right.number != 0)
 				factor = 1.0f / right.number;
 			else
@@ -14129,6 +14155,32 @@ css_calc_unit(
 
 	/* Succeeded: the length is in the sum. */
 	return 0;
+}
+
+/* Tells whether a calc sum contains any length term or nested calc. */
+static int
+values_calc_sum_has_length(
+	const struct css_calc_sum *sum)
+{
+	if (sum->px != 0.0f || sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
+	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
+	    sum->vmin != 0.0f || sum->vmax != 0.0f || sum->cqw != 0.0f || sum->cqh != 0.0f ||
+	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
+		return 1;
+	return 0;
+}
+
+/* Tells whether a calc sum has only a px component and no relative lengths or nested calc. */
+static int
+values_calc_sum_only_px(
+	const struct css_calc_sum *sum)
+{
+	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
+	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
+	    sum->vmin != 0.0f || sum->vmax != 0.0f || sum->cqw != 0.0f || sum->cqh != 0.0f ||
+	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
+		return 0;
+	return 1;
 }
 
 /*

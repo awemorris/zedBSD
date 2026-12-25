@@ -708,6 +708,8 @@ struct css_calc_sum {
 	float percent;
 	/* A direct percentage keeps its type even after its coefficient becomes zero. */
 	int has_percent;
+	/* Non-zero when a length sum was divided by a px length to form a unitless ratio. */
+	int is_ratio;
 	float em;
 	float ex;
 	float rem;

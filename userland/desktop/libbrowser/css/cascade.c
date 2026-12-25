@@ -6529,6 +6529,9 @@ cascade_compute(
 	float root_zoom;
 	float root_line;
 	float root_line_had;
+	struct css_length zoom_ratio;
+	float basis_zoom;
+	float zoom_factor;
 	uint64_t mark;
 	uint64_t now;
 	size_t index;
@@ -6716,9 +6719,21 @@ cascade_compute(
 	/* The zoom: the winning declaration's factor, and the product with the ancestors'. */
 	engine->work.zoom_rel = 1.0f;
 	for (index = 0; index < list.count; index++) {
-		if (matches[index].declaration->property == CSS_PROP_ZOOM &&
-		    matches[index].declaration->value.kind != CSS_VALUE_INHERIT && matches[index].declaration->value.number > 0.0f)
+		if (matches[index].declaration->property != CSS_PROP_ZOOM ||
+		    matches[index].declaration->value.kind == CSS_VALUE_INHERIT)
+			continue;
+		if (matches[index].declaration->value.kind == CSS_VALUE_LENGTH &&
+		    matches[index].declaration->value.unit == CSS_DUNIT_CALC &&
+		    matches[index].declaration->value.calc != NULL) {
+			basis_zoom = parent != NULL ? parent->zoom_eff : engine->base_zoom;
+			engine->work.zoom_eff = basis_zoom;
+			zoom_ratio = cascade_calc_top(engine, matches[index].declaration->value.calc, style->font_size, 0.0f);
+			zoom_factor = basis_zoom != 0.0f ? zoom_ratio.value / basis_zoom : zoom_ratio.value;
+			if (!isnan(zoom_factor) && zoom_factor > 0.0f)
+				engine->work.zoom_rel = zoom_factor;
+		} else if (matches[index].declaration->value.number > 0.0f) {
 			engine->work.zoom_rel = matches[index].declaration->value.number;
+		}
 	}
 	engine->work.zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->work.zoom_rel;
 	style->zoom_eff = engine->work.zoom_eff;
@@ -20817,7 +20832,7 @@ cascade_apply(
 		style->view_transition_class = value->keyword == 2 ? value->ident : NULL;
 		break;
 	case CSS_PROP_ZOOM:
-		style->zoom = value->number;
+		style->zoom = value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_CALC ? engine->work.zoom_rel : value->number;
 		break;
 	case CSS_PROP_ANIMATION_NAME:
 	case CSS_PROP_ANIMATION_DURATION:
