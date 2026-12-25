@@ -1354,9 +1354,41 @@
     }
     getResponseHeader(name) { return this._state >= 2 ? this._responseHeaders.get(name) : null; }
     getAllResponseHeaders() {
-      var out = '';
+      var list, n, copy, keys, i, j, p, k, key, name, ch, r, out = '';
+      var upper = {
+        __proto__: null,
+        a: 'A', b: 'B', c: 'C', d: 'D', e: 'E', f: 'F', g: 'G', h: 'H', i: 'I',
+        j: 'J', k: 'K', l: 'L', m: 'M', n: 'N', o: 'O', p: 'P', q: 'Q', r: 'R',
+        s: 'S', t: 'T', u: 'U', v: 'V', w: 'W', x: 'X', y: 'Y', z: 'Z'
+      };
       if (this._state < 2) return '';
-      this._responseHeaders._list.forEach(function (p) { out += p[0] + ': ' + p[1] + '\r\n'; });
+      list = this._responseHeaders._list;
+      n = list.length;
+      copy = OBJECT_CREATE(null);
+      keys = OBJECT_CREATE(null);
+      // Copies the header list and computes legacy-uppercased ASCII keys without mutating _list or calling prototype methods.
+      for (i = 0; i < n; i++) {
+        p = list[i];
+        name = p[0];
+        r = '';
+        for (k = 0; k < name.length; k++) {
+          ch = name[k];
+          r += ch >= 'a' && ch <= 'z' ? upper[ch] : ch;
+        }
+        copy[i] = p;
+        keys[i] = r;
+      }
+      for (i = 1; i < n; i++) {
+        p = copy[i];
+        key = keys[i];
+        for (j = i - 1; j >= 0 && keys[j] > key; j--) {
+          copy[j + 1] = copy[j];
+          keys[j + 1] = keys[j];
+        }
+        copy[j + 1] = p;
+        keys[j + 1] = key;
+      }
+      for (i = 0; i < n; i++) out += copy[i][0] + ': ' + copy[i][1] + '\r\n';
       return out;
     }
     // The body was sent (the head of the response came): the upload object tells of its end once (Chromium tells of no end
