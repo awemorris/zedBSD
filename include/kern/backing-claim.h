@@ -48,6 +48,10 @@ struct backing_range {
  * has ended the reservation, and it must not be given to a second begin
  * before that.  A begin that fails leaves the record inactive, and ending an
  * inactive record does nothing.
+ *
+ * active says whether the other fields are in use.  It is read without the
+ * registry's lock, so it is written and read atomically, after the other
+ * fields when they are cleared, and it stays the record's last field.
  */
 struct backing_mutation_guard {
 	struct backing_mutation_guard *next;

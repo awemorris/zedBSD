@@ -31,7 +31,11 @@
 #include <kern/lock.h>
 #include <kern/mount.h>
 
+#include <hal/hal.h>
+
 #include <uapi/errno.h>
+
+#include <stddef.h>
 
 #define BACKING_CLAIM_MAX 16U
 
@@ -100,6 +104,7 @@ static int key_equal(const struct backing_object_key *left, const struct backing
 static struct backing_range key_volume(const struct backing_object_key *key);
 static int claim_insert(struct backing_claim *claim);
 static int mutation_reserve(const struct backing_object_key *key, const struct backing_range *range, const struct backing_range *filesystem_volume, const struct backing_claim *owner, int filesystem, struct backing_mutation_guard *guard);
+static void mutation_clear(struct backing_mutation_guard *guard);
 
 /*
  * Compares an inode against a retained claim's canonical backing identity.
@@ -715,7 +720,7 @@ backing_mutation_begin_inode_claimed(
 		return EINVAL;
 
 	/* Leaves the guard inactive if the reservation is refused. */
-	guard->active = 0;
+	atomic_raw_store_release(&guard->active, 0U);
 
 	/* Resolves the canonical identity of the backing file. */
 	error = inode_key(inode, &key);
@@ -726,7 +731,7 @@ backing_mutation_begin_inode_claimed(
 	 * claim.
 	 */
 	if (error == EOPNOTSUPP || error == EINVAL) {
-		kern_memset(guard, 0, sizeof(*guard));
+		mutation_clear(guard);
 		return 0;
 	}
 
@@ -765,7 +770,7 @@ backing_mutation_begin_disk(
 		return EINVAL;
 
 	/* Leaves the guard inactive if the reservation is refused. */
-	guard->active = 0;
+	atomic_raw_store_release(&guard->active, 0U);
 
 	/* Canonicalizes the range. */
 	error = canonical_range(disk, block, count, &range);
@@ -800,7 +805,7 @@ backing_mutation_begin_retired_disk(
 		return EINVAL;
 
 	/* Leaves the guard inactive if the reservation is refused. */
-	guard->active = 0;
+	atomic_raw_store_release(&guard->active, 0U);
 
 	/* Only a whole device whose media is gone may be reserved this way. */
 	if (disk == NULL || disk->d_parent != NULL || disk->d_block_count == 0 ||
@@ -836,7 +841,7 @@ backing_mutation_begin_disk_filesystem(
 		return EINVAL;
 
 	/* Leaves the guard inactive if the reservation is refused. */
-	guard->active = 0;
+	atomic_raw_store_release(&guard->active, 0U);
 
 	/* Canonicalizes the range. */
 	error = canonical_range(disk, block, count, &range);
@@ -862,9 +867,11 @@ backing_mutation_begin_disk_filesystem(
 /*
  * Releases a mutation reservation.
  *
- * The record is taken out of the list and cleared.  Whether it is active is
- * judged under the lock, so that ending a reservation a second time, or
- * ending one that a refused or unneeded begin left inactive, does nothing.
+ * The record is taken out of the list and cleared.  Ending a reservation a
+ * second time, or ending one that a refused or unneeded begin left inactive,
+ * does nothing.  A record whose neighbors no longer lead to it stops the
+ * system: taking it out would cut other reservations off the list, and the
+ * writes they stand for would no longer keep a claim away.
  */
 void
 backing_mutation_end(
@@ -876,10 +883,29 @@ backing_mutation_end(
 	if (guard == NULL)
 		return;
 
+	/*
+	 * A record that holds no reservation is left without taking the lock,
+	 * which every read of a file would otherwise do.  This look outside the
+	 * lock only sees that the caller reserved nothing; which of two ends
+	 * that meet takes the record out is decided under the lock.
+	 */
+	if (atomic_raw_load_acquire(&guard->active) == 0U)
+		return;
+
 	irq = spin_lock_irqsave(&claim_lock);
 
-	/* Takes an active record out of the list. */
-	if (guard->active) {
+	/* Looks again, and takes a record that is still active out of the list. */
+	if (atomic_raw_load_acquire(&guard->active) != 0U) {
+		/* The neighbor before it, or the head, must lead to it. */
+		if (guard->previous != NULL && guard->previous->next != guard)
+			HAL_FATAL("backing mutation list: broken link before a record");
+		if (guard->previous == NULL && mutation_list != guard)
+			HAL_FATAL("backing mutation list: the head is not the first record");
+
+		/* The neighbor after it must lead back to it. */
+		if (guard->next != NULL && guard->next->previous != guard)
+			HAL_FATAL("backing mutation list: broken link after a record");
+
 		/* Joins the neighbor before it, or the head, to the one after it. */
 		if (guard->previous != NULL)
 			guard->previous->next = guard->next;
@@ -891,7 +917,7 @@ backing_mutation_end(
 			guard->next->previous = guard->previous;
 
 		/* The record is its owner's alone again. */
-		kern_memset(guard, 0, sizeof(*guard));
+		mutation_clear(guard);
 	}
 
 	spin_unlock_irqrestore(&claim_lock, irq);
@@ -1436,7 +1462,7 @@ mutation_reserve(
 	if (guard == NULL)
 		return EINVAL;
 
-	kern_memset(guard, 0, sizeof(*guard));
+	mutation_clear(guard);
 
 	irq = spin_lock_irqsave(&claim_lock);
 
@@ -1653,7 +1679,7 @@ mutation_reserve(
 	if (mutation_list != NULL)
 		mutation_list->previous = guard;
 	mutation_list = guard;
-	guard->active = 1;
+	atomic_raw_store_release(&guard->active, 1U);
 
 out:
 
@@ -1665,4 +1691,21 @@ out:
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Clears a record that is not in the list and leaves it inactive.
+ *
+ * The other fields are cleared first and active is written last, with release
+ * order: whoever reads it as zero finds nothing still being written here.
+ */
+static void
+mutation_clear(
+	struct backing_mutation_guard *guard)
+{
+	/* Clears everything that lies before active. */
+	kern_memset(guard, 0, offsetof(struct backing_mutation_guard, active));
+
+	/* Says that the record holds nothing. */
+	atomic_raw_store_release(&guard->active, 0U);
 }

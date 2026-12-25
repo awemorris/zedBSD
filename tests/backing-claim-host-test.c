@@ -23,8 +23,12 @@
  *   twice      ending a reservation again, or while it is being ended,
  *              leaves the others alone
  *   refused    a refused or unneeded begin leaves a record that may be ended
+ *   stale      a begin leaves nothing of what its record held before
  *   threads    many threads reserve and end at once, and two threads end the
- *              same records
+ *              same records, one of which then writes to them
+ *   copied     ending a copy of the newest record stops the system
+ *   older      ending a copy of an older record does
+ *   broken     so does ending a record its follower does not lead back to
  *
  * Without an argument the names are listed.  Build and run it with
  * tests/backing-claim-host-test.sh.  The last line of a scenario that passes
@@ -49,6 +53,9 @@ void free(void *);
 void *memset(void *, int, size_t);
 int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
 int pthread_join(unsigned long, void **);
+void exit(int);
+
+void hal_fatal(const char *file, int line, const char *message);
 
 /* Checks one condition, and names it where it fails. */
 #define CHECK(condition)						\
@@ -122,6 +129,9 @@ static __thread int lock_depth;
 /* Called once, before the next acquisition of the lock. */
 static void (*before_lock)(void);
 
+/* The scenario that expects the system to stop, or NULL. */
+static const char *stopping;
+
 static int test_identity(struct inode *inode, struct disk **disk, uint64_t *object);
 static void setup(void);
 
@@ -154,6 +164,18 @@ void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled)
 	CHECK(lock_depth == 1);
 	lock_depth--;
 	atomic_store_release(&lock->held, 0);
+}
+
+/* The stop of the system, which ends a scenario that expects it. */
+void hal_fatal(const char *file, int line, const char *message)
+{
+	if (stopping != NULL) {
+		printf("%s: PASS\n", stopping);
+		exit(0);
+	}
+	printf("FAIL the system stopped at %s:%d: %s\n", file, line, message);
+	fflush(NULL);
+	abort();
 }
 
 void *kern_calloc(size_t count, size_t size) { return calloc(count, size); }
@@ -343,6 +365,13 @@ static void scenario_conflicts(void)
 	backing_mutation_end(&held);
 	ANSWER(backing_claim_finalize(claim, &extent, 1), 0);
 
+	/* Finalization passes over the reservation of another file. */
+	backing_claim_release(claim);
+	ANSWER(backing_claim_prepare_inode(&files_a[0], BACKING_CLAIM_SWAP, &claim), 0);
+	ANSWER(backing_mutation_begin_inode(&files_a[1], &held), 0);
+	ANSWER(backing_claim_finalize(claim, &extent, 1), 0);
+	backing_mutation_end(&held);
+
 	/* The published extents. */
 	ANSWER(backing_mutation_begin_disk_filesystem(&part_a, 200, 1, &held), EBUSY);
 	ANSWER(backing_mutation_begin_disk_filesystem(&part_a, 208, 1, &held), 0);
@@ -519,7 +548,7 @@ static void scenario_twice(void)
 			backing_mutation_end(&guards[index]);
 		ANSWER(claim_answer(&disk_a, 0, BLOCKS), 0);
 
-		/* The other end arrives between the call and the lock. */
+		/* The other end arrives between the first look and the lock. */
 		for (index = 0; index < 3; index++)
 			ANSWER(backing_mutation_begin_disk(&disk_a, index * 8, 8, NULL, &guards[index]), 0);
 		contested = &guards[victim];
@@ -531,6 +560,13 @@ static void scenario_twice(void)
 		for (index = 0; index < 3; index++)
 			backing_mutation_end(&guards[index]);
 		ANSWER(claim_answer(&disk_a, 0, BLOCKS), 0);
+
+		/* Ending a record that holds nothing takes no lock. */
+		contested = &guards[victim];
+		before_lock = end_contested;
+		backing_mutation_end(&guards[victim]);
+		CHECK(before_lock == end_contested);
+		before_lock = NULL;
 	}
 	backing_mutation_end(NULL);
 }
@@ -641,16 +677,53 @@ static void *worker(void *argument)
 	return NULL;
 }
 
+/* A record that was full of something else, then filled by each kind of begin. */
+static void scenario_stale(void)
+{
+	struct backing_mutation_guard guard;
+
+	/* A raw write inside the volume of a file. */
+	memset(&guard, 0xa5, sizeof(guard));
+	ANSWER(backing_mutation_begin_disk(&part_a, 10, 1, NULL, &guard), 0);
+	ANSWER(file_claim_answer(&files_a[0]), EBUSY);
+	backing_mutation_end(&guard);
+	ANSWER(file_claim_answer(&files_a[0]), 0);
+
+	/* A filesystem write inside it. */
+	memset(&guard, 0xa5, sizeof(guard));
+	ANSWER(backing_mutation_begin_disk_filesystem(&part_a, 10, 1, &guard), 0);
+	ANSWER(file_claim_answer(&files_a[0]), EBUSY);
+	backing_mutation_end(&guard);
+	ANSWER(file_claim_answer(&files_a[0]), 0);
+
+	/* A write of the file itself. */
+	memset(&guard, 0xa5, sizeof(guard));
+	ANSWER(backing_mutation_begin_inode(&files_a[0], &guard), 0);
+	ANSWER(file_claim_answer(&files_a[0]), EBUSY);
+	ANSWER(file_claim_answer(&files_a[1]), 0);
+	backing_mutation_end(&guard);
+	ANSWER(file_claim_answer(&files_a[0]), 0);
+}
+
 static struct backing_mutation_guard shared[SHARED_RECORDS];
 
-/* Ends every shared record; another thread does the same. */
+/*
+ * Ends every shared record; another thread does the same.  The one that is
+ * given a non-null argument writes to each record as soon as its end has come
+ * back, as an owner that uses the memory again does.
+ */
 static void *ender(void *argument)
 {
 	unsigned index;
 
-	(void)argument;
-	for (index = 0; index < SHARED_RECORDS; index++)
+	for (index = 0; index < SHARED_RECORDS; index++) {
 		backing_mutation_end(&shared[index]);
+		if (argument == NULL)
+			continue;
+		shared[index].next = NULL;
+		shared[index].previous = NULL;
+		shared[index].generation = 0;
+	}
 	return NULL;
 }
 
@@ -671,11 +744,53 @@ static void scenario_threads(void)
 		for (index = 0; index < SHARED_RECORDS; index++)
 			ANSWER(backing_mutation_begin_disk(&disk_a, index, 1, NULL, &shared[index]), 0);
 		for (index = 0; index < 2; index++)
-			CHECK(pthread_create(&enders[index], NULL, ender, NULL) == 0);
+			CHECK(pthread_create(&enders[index], NULL, ender, index == 0 ? shared : NULL) == 0);
 		for (index = 0; index < 2; index++)
 			CHECK(pthread_join(enders[index], NULL) == 0);
 		ANSWER(claim_answer(&disk_a, 0, BLOCKS), 0);
 	}
+}
+
+/* A copy of the only live record is not what the head leads to. */
+static void scenario_copied(void)
+{
+	struct backing_mutation_guard first;
+	struct backing_mutation_guard copy;
+
+	ANSWER(backing_mutation_begin_disk(&disk_a, 0, 8, NULL, &first), 0);
+	copy = first;
+	stopping = "copied";
+	backing_mutation_end(&copy);
+	CHECK(!"a copy of the newest record was taken out of the list");
+}
+
+/* Nor is a copy of an older one what the record before it leads to. */
+static void scenario_older(void)
+{
+	struct backing_mutation_guard first;
+	struct backing_mutation_guard second;
+	struct backing_mutation_guard copy;
+
+	ANSWER(backing_mutation_begin_disk(&disk_a, 0, 8, NULL, &first), 0);
+	ANSWER(backing_mutation_begin_disk(&disk_a, 8, 8, NULL, &second), 0);
+	copy = first;
+	stopping = "older";
+	backing_mutation_end(&copy);
+	CHECK(!"a copy of an older record was taken out of the list");
+}
+
+/* A follower that no longer leads back to a record. */
+static void scenario_broken(void)
+{
+	struct backing_mutation_guard first;
+	struct backing_mutation_guard second;
+
+	ANSWER(backing_mutation_begin_disk(&disk_a, 0, 8, NULL, &first), 0);
+	ANSWER(backing_mutation_begin_disk(&disk_a, 8, 8, NULL, &second), 0);
+	first.previous = NULL;
+	stopping = "broken";
+	backing_mutation_end(&second);
+	CHECK(!"a record with a broken neighbor was taken out of the list");
 }
 
 static const struct scenario scenarios[] = {
@@ -685,7 +800,11 @@ static const struct scenario scenarios[] = {
 	{ "remove", scenario_remove },
 	{ "twice", scenario_twice },
 	{ "refused", scenario_refused },
+	{ "stale", scenario_stale },
 	{ "threads", scenario_threads },
+	{ "copied", scenario_copied },
+	{ "older", scenario_older },
+	{ "broken", scenario_broken },
 };
 
 int strcmp(const char *, const char *);
