@@ -782,6 +782,8 @@ render_gpu(
 			render_requeue(render, round->serial);
 			return 0;
 		}
+
+		/* A failed frame is drawn again. */
 		if (error != 0) {
 			render_requeue(render, round->serial);
 			*retry = 1;
@@ -1201,6 +1203,8 @@ render_picture_take(
 	/* The same picture as before. */
 	if (!*changed)
 		return;
+
+	/* Taken. */
 	*changed = 0;
 
 	/* Its memory and its words; memory that ran out leaves no picture. */
@@ -1209,6 +1213,8 @@ render_picture_take(
 		mine->width = 0U;
 		return;
 	}
+
+	/* Its pixels, where it has any. */
 	if (mine->width != 0U)
 		memcpy(mine->pixels, theirs->pixels, (size_t)mine->width * (size_t)mine->height * sizeof(uint32_t));
 }
@@ -1238,6 +1244,8 @@ render_picture_give(
 	if (error == 0) {
 		if (width != 0U)
 			memcpy(picture->pixels, pixels, (size_t)width * (size_t)height * sizeof(uint32_t));
+
+		/* The drawing thread has a new picture. */
 		*changed = 1;
 		kl_cond_broadcast(&render->changed);
 	}

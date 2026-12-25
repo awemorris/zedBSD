@@ -430,6 +430,8 @@ shell_present_frame(
 	target.offset_y = 0U;
 	if (strip != NULL && strip->width != 0U && present->copy && strip->height < present->extent.height)
 		target.offset_y = strip->height;
+
+	/* The images are drawn into, and copied into where the row is. */
 	target.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 	if (present->copy)
 		target.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1085,6 +1087,8 @@ present_pictures(
 		row_place.width = (int)strip->width;
 		if (row_place.width > (int)present->extent.width)
 			row_place.width = (int)present->extent.width;
+
+		/* Its rows, no more than the window's. */
 		row_place.height = (int)strip->height;
 		if (row_place.height > (int)present->extent.height)
 			row_place.height = (int)present->extent.height;
@@ -1094,10 +1098,16 @@ present_pictures(
 	memset(&place, 0, sizeof(place));
 	if (overlay != NULL && overlay->width != 0U)
 		shell_render_place_overlay(overlay, present->extent.width, present->extent.height, &place);
+
+	/* A place without room is none. */
 	if (place.width <= 0 || place.height <= 0)
 		place.width = 0;
+
+	/* The row's likewise. */
 	if (row_place.width <= 0 || row_place.height <= 0)
 		row_place.width = 0;
+
+	/* Nothing to copy. */
 	if (row_place.width == 0 && place.width == 0)
 		return VK_SUCCESS;
 
@@ -1107,6 +1117,8 @@ present_pictures(
 		if (error != VK_SUCCESS)
 			return error;
 	}
+
+	/* The card's. */
 	if (place.width != 0) {
 		error = present_copy_fill(present, &present->card, overlay, &place);
 		if (error != VK_SUCCESS)
@@ -1132,6 +1144,8 @@ present_pictures(
 	/* The row, then the card over it (which may cover a part of it: one copy after the other). */
 	if (row_place.width != 0)
 		present_copy_record(present, &present->row, &row_place, image);
+
+	/* The row's write ends before the card's begins. */
 	if (row_place.width != 0 && place.width != 0) {
 		memset(&between, 0, sizeof(between));
 		between.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -1140,6 +1154,8 @@ present_pictures(
 		vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &between,
 		    0U, NULL, 0U, NULL);
 	}
+
+	/* The card over the row. */
 	if (place.width != 0)
 		present_copy_record(present, &present->card, &place, image);
 
@@ -1240,6 +1256,8 @@ present_copy_fit(
 	/* Room enough already. */
 	if (copy->buffer != VK_NULL_HANDLE && copy->size >= size)
 		return VK_SUCCESS;
+
+	/* A smaller one goes first. */
 	present_copy_free(present, copy);
 
 	/* The buffer the copies read. */
@@ -1298,8 +1316,12 @@ present_copy_free(
 	/* The buffer and its memory, where made (unmapped with it). */
 	if (copy->buffer != VK_NULL_HANDLE)
 		vkDestroyBuffer(present->device, copy->buffer, NULL);
+
+	/* The memory, where allocated. */
 	if (copy->memory != VK_NULL_HANDLE)
 		vkFreeMemory(present->device, copy->memory, NULL);
+
+	/* Nothing is held now. */
 	copy->buffer = VK_NULL_HANDLE;
 	copy->memory = VK_NULL_HANDLE;
 	copy->mapped = NULL;

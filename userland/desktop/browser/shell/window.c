@@ -260,6 +260,8 @@ shell_window_drop_text(
 		to = (window->event_first + kept) % SHELL_WINDOW_EVENTS;
 		if (to != from)
 			window->events[to] = *event;
+
+		/* Kept. */
 		kept++;
 	}
 

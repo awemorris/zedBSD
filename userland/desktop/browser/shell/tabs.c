@@ -126,6 +126,8 @@ shell_tabs_set(
 	/* At most the tabs a window holds, the front one among them. */
 	if (count > SHELL_TABS_MAX)
 		count = SHELL_TABS_MAX;
+
+	/* The front one among them. */
 	if (count != 0U && front >= count)
 		front = count - 1U;
 
@@ -138,6 +140,8 @@ shell_tabs_set(
 		row->pressed.part = SHELL_TABS_NONE;
 		row->hover.part = SHELL_TABS_NONE;
 	}
+
+	/* The row is laid out and drawn anew. */
 	row->count = count;
 	row->front = front;
 	row->changed = 1;
@@ -162,6 +166,8 @@ shell_tabs_label(
 	tabs_cut(name);
 	if (strcmp(row->labels[index], name) == 0)
 		return;
+
+	/* The new name, drawn at the next drawing. */
 	(void)snprintf(row->labels[index], sizeof(row->labels[index]), "%s", name);
 	row->changed = 1;
 }
@@ -215,16 +221,22 @@ shell_tabs_hit(
 	/* The tab under the point, in the scrolled row. */
 	if (row->each <= 0)
 		return;
+
+	/* Which tab's share it is in, if any has it. */
 	place = across + row->offset;
 	index = place / row->each;
 	if (index < 0 || (unsigned)index >= row->count)
 		return;
+
+	/* On that tab. */
 	hit->part = SHELL_TABS_TAB;
 	hit->index = (unsigned)index;
 
 	/* Its close mark at its right end, where one shows. */
 	if (place - index * row->each < row->each - TABS_TARGET)
 		return;
+
+	/* The front tab's, or the one under the pointer. */
 	if ((unsigned)index == row->front || pointed)
 		hit->part = SHELL_TABS_CLOSE;
 }
@@ -242,6 +254,8 @@ shell_tabs_motion(
 	shell_tabs_hit(row, x, y, 1, &hit);
 	if (hit.part == row->hover.part && hit.index == row->hover.index)
 		return;
+
+	/* Lit at the next drawing. */
 	row->hover = hit;
 	row->changed = 1;
 }
@@ -254,6 +268,8 @@ shell_tabs_leave(
 	/* Nothing was under it. */
 	if (row->hover.part == SHELL_TABS_NONE)
 		return;
+
+	/* The light goes out at the next drawing. */
 	row->hover.part = SHELL_TABS_NONE;
 	row->hover.index = 0U;
 	row->changed = 1;
@@ -311,6 +327,8 @@ shell_tabs_button(
 	row->pressed.part = SHELL_TABS_NONE;
 	if (held.part == SHELL_TABS_NONE || row->pressed_button != button)
 		return SHELL_TABS_ACTION_NONE;
+
+	/* A release elsewhere does nothing. */
 	if (hit.part != held.part || hit.index != held.index)
 		return SHELL_TABS_ACTION_NONE;
 
@@ -320,6 +338,8 @@ shell_tabs_button(
 		*index = 0U;
 		if (button != SHELL_BUTTON_LEFT)
 			return SHELL_TABS_ACTION_NONE;
+
+		/* Succeeded: a new tab. */
 		return SHELL_TABS_ACTION_NEW;
 	}
 
@@ -397,6 +417,8 @@ shell_tabs_draw(
 			fflush(stdout);
 			return NULL;
 		}
+
+		/* The larger picture is the row's now. */
 		row->pixels = grown;
 		row->pixel_count = count;
 	}
@@ -408,6 +430,8 @@ shell_tabs_draw(
 		fflush(stdout);
 		return NULL;
 	}
+
+	/* Drawn in units at the window's scale, in the desktop's colours. */
 	kl_canvas_set_scale(&canvas, row->scale);
 	theme = kl_theme_default();
 
@@ -433,6 +457,8 @@ shell_tabs_draw(
 	kl_canvas_clip_push(&canvas, &area);
 	for (index = 0U; index < row->count; index++)
 		tabs_draw_tab(row, &canvas, index);
+
+	/* The whole row again. */
 	kl_canvas_clip_pop(&canvas);
 
 	/* The "+". */
@@ -472,6 +498,8 @@ shell_tabs_name(
 	host = NULL;
 	if (url != NULL)
 		host = strstr(url, "://");
+
+	/* The label's bytes, from none. */
 	length = 0U;
 	if (host != NULL) {
 		host += 3;
@@ -482,6 +510,8 @@ shell_tabs_name(
 			host = at + 1;
 		}
 	}
+
+	/* The host, when the location has one. */
 	if (length != 0U) {
 		(void)snprintf(out, size, "%.*s", (int)length, host);
 		tabs_cut(out);
@@ -492,6 +522,8 @@ shell_tabs_name(
 	words = kl_tr("New Tab");
 	if (words == NULL)
 		words = "New Tab";
+
+	/* Succeeded: the words, cut to what the row keeps. */
 	(void)snprintf(out, size, "%s", words);
 	tabs_cut(out);
 }
@@ -515,8 +547,12 @@ tabs_place(
 	row->each = TABS_MAX_WIDTH;
 	if (row->count != 0U)
 		row->each = row->plus / (int)row->count;
+
+	/* No wider than a tab is ever drawn. */
 	if (row->each > TABS_MAX_WIDTH)
 		row->each = TABS_MAX_WIDTH;
+
+	/* Not below the width a name can be read in (the row is scrolled then). */
 	if (row->each < TABS_MIN_WIDTH)
 		row->each = TABS_MIN_WIDTH;
 
@@ -530,12 +566,18 @@ tabs_place(
 	/* The scroll kept as it was, within its range, then moved until the front tab shows (its left end first). */
 	if (row->offset > total - row->plus)
 		row->offset = total - row->plus;
+
+	/* Never before the first tab. */
 	if (row->offset < 0)
 		row->offset = 0;
+
+	/* The front tab's place in the row. */
 	left = row->each * (int)row->front;
 	right = left + row->each;
 	if (right > row->offset + row->plus)
 		row->offset = right - row->plus;
+
+	/* Its left end, when the row is narrower than it. */
 	if (left < row->offset)
 		row->offset = left;
 }
@@ -564,6 +606,8 @@ tabs_draw_tab(
 	left = row->each * (int)index - row->offset;
 	if (left + row->each <= 0 || left >= row->plus)
 		return;
+
+	/* What lights it. */
 	theme = kl_theme_default();
 	front = index == row->front;
 	hovered = row->hover.part != SHELL_TABS_NONE && row->hover.part != SHELL_TABS_NEW && row->hover.index == index;
@@ -586,6 +630,8 @@ tabs_draw_tab(
 		color = theme->text_secondary;
 		if (front)
 			color = theme->accent_text;
+
+		/* The label's place in the tab, across and down. */
 		kl_text_metrics(row->text, TABS_TEXT_PX, &line);
 		width = kl_text_width(row->text, label, strlen(label), TABS_TEXT_PX, 0);
 		room = row->each - TABS_TEXT_LEFT - TABS_TARGET;
@@ -594,6 +640,8 @@ tabs_draw_tab(
 			text = left + (row->each - width) / 2;
 			room = width;
 		}
+
+		/* The label, cut to its room. */
 		drawn = kl_text_draw_fit(row->text, canvas, text, (SHELL_TABS_HEIGHT - line.height) / 2 + line.ascent, label,
 		    TABS_TEXT_PX, 0, room, color);
 
@@ -610,11 +658,15 @@ tabs_draw_tab(
 	/* The close mark, on the front tab and the one under the pointer, lit while the pointer is on it. */
 	if (!front && !hovered)
 		return;
+
+	/* Its ground, lit under the pointer. */
 	if (hovered && row->hover.part == SHELL_TABS_CLOSE) {
 		kl_canvas_round(canvas, (float)(left + row->each - TABS_TARGET + TABS_GROUND_INSET),
 		    (float)TABS_GROUND_INSET, (float)(TABS_TARGET - 2 * TABS_GROUND_INSET),
 		    (float)(SHELL_TABS_HEIGHT - 2 * TABS_GROUND_INSET), (float)(TABS_TARGET / 2 - TABS_GROUND_INSET), theme->hover);
 	}
+
+	/* The mark itself. */
 	kl_icon_draw(canvas, KL_ICON_CLOSE, (float)(left + row->each - TABS_TARGET + (TABS_TARGET - TABS_ICON) / 2),
 	    (float)(SHELL_TABS_HEIGHT - TABS_ICON) / 2.0f, (float)TABS_ICON, theme->text_secondary);
 }
@@ -634,6 +686,8 @@ tabs_draw_plus(
 		    (float)(TABS_TARGET - 2 * TABS_GROUND_INSET), (float)(SHELL_TABS_HEIGHT - 2 * TABS_GROUND_INSET),
 		    TABS_GROUND_RADIUS, theme->hover);
 	}
+
+	/* The mark itself. */
 	kl_icon_draw(canvas, KL_ICON_PLUS, (float)(row->plus + (TABS_TARGET - TABS_ICON) / 2),
 	    (float)(SHELL_TABS_HEIGHT - TABS_ICON) / 2.0f, (float)TABS_ICON, theme->text_secondary);
 }
@@ -662,6 +716,8 @@ tabs_cut(
 	length = strlen(text);
 	if (length == 0U)
 		return;
+
+	/* Back over the continuation bytes. */
 	start = length - 1U;
 	while (start > 0U && ((unsigned char)text[start] & 0xc0U) == 0x80U)
 		start--;
@@ -671,9 +727,9 @@ tabs_cut(
 	need = 1U;
 	if ((lead & 0xe0U) == 0xc0U)
 		need = 2U;
-	if ((lead & 0xf0U) == 0xe0U)
+	else if ((lead & 0xf0U) == 0xe0U)
 		need = 3U;
-	if ((lead & 0xf8U) == 0xf0U)
+	else if ((lead & 0xf8U) == 0xf0U)
 		need = 4U;
 
 	/* A character missing bytes is taken off whole. */

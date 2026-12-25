@@ -241,6 +241,8 @@ shell_video_gpu_layers(
 	/* The page's places, in the window below the rows above the page. */
 	for (index = 0; index < count; index++)
 		layers[index].y += video->top;
+
+	/* Placed; whether any place moved. */
 	changed = video_place(video, layers, count);
 
 	/* A new place is shown by the commit the fence reports, not by one that was reported before it. */

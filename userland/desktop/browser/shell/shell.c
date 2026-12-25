@@ -661,6 +661,8 @@ shell_window_create(
 	text = NULL;
 	if (state->prompt.text_open)
 		text = &state->prompt.text;
+
+	/* Empty until a second tab comes. */
 	shell_tabs_init(&state->row, text);
 
 	/* The line the tests wait for, and the titlebar's state (the page's own once one is shown; the view tells of a later one). */
@@ -793,6 +795,8 @@ shell_tab_create(
 			view_options.session_origin = open->opener_origin;
 		}
 	}
+
+	/* The view, hidden from the network until it is loaded. */
 	error = browser_view_create(&view_options, &tab->view);
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot start the network: %s\n", wb_os_error_text(error));
@@ -804,6 +808,8 @@ shell_tab_create(
 	/* The window's list, after its older tabs. */
 	for (link = &state->tabs; *link != NULL; link = &(*link)->next)
 		;
+
+	/* Linked last. */
 	*link = tab;
 	state->tab_count++;
 	*made = tab;
@@ -839,8 +845,12 @@ shell_tab_destroy(
 	/* The window no longer shows it, and its list forgets it. */
 	if (state->switch_next == tab)
 		state->switch_next = NULL;
+
+	/* A front tab destroyed with its window shows nothing. */
 	if (state->tab == tab)
 		shell_tab_select(state, NULL);
+
+	/* Unlinked from the list. */
 	for (link = &state->tabs; *link != NULL; link = &(*link)->next) {
 		if (*link == tab) {
 			*link = tab->next;
@@ -917,6 +927,8 @@ shell_tab_load(
 	} else {
 		error = browser_view_load(tab->view, tab->start);
 	}
+
+	/* Succeeded: the page is asked for. */
 	if (error == 0)
 		return 0;
 
@@ -954,11 +966,15 @@ shell_tab_open(
 	error = shell_tab_create(state, open, &tab);
 	if (error != 0)
 		return error;
+
+	/* Hidden before it lays out. */
 	browser_view_set_visible(tab->view, 0);
 
 	/* Moved from the list's end to the right of the tab in front. */
 	for (link = &state->tabs; *link != tab; link = &(*link)->next)
 		;
+
+	/* Linked after the front tab. */
 	*link = tab->next;
 	tab->next = state->tab->next;
 	state->tab->next = tab;
@@ -990,6 +1006,8 @@ shell_tab_new(
 	error = shell_tab_open(state, NULL);
 	if (error == ENOSPC)
 		return;
+
+	/* Another failure is said and the window stays as it is. */
 	if (error != 0) {
 		printf("ZBROWSER ERROR tab-new error=%s\n", wb_os_error_text(error));
 		fflush(stdout);
@@ -1083,6 +1101,8 @@ shell_tab_switch(
 		shell_tab_enter(state, tab);
 		tab = state->switch_next;
 	}
+
+	/* Succeeded: no switch is under way. */
 	state->switching = 0;
 	state->switch_next = NULL;
 }
@@ -1127,6 +1147,8 @@ shell_tab_leave(
 	browser_view_video_allow(view, 0);
 	if (!state->use_cpu)
 		shell_present_detach(&state->present, view);
+
+	/* The keyboard goes, and no more frames come. */
 	(void)browser_view_focus(view, 0);
 	browser_view_set_visible(view, 0);
 }
@@ -1159,6 +1181,8 @@ shell_tab_enter(
 		state->window.closed = 1;
 		return;
 	}
+
+	/* The screen, the colors and the full screen. */
 	browser_view_set_screen(view, (unsigned)state->window.screen_width, (unsigned)state->window.screen_height);
 	(void)shell_view_scheme(view);
 	browser_view_set_fullscreen(view, state->fullscreen_told);
@@ -1175,6 +1199,8 @@ shell_tab_enter(
 				state->window.closed = 1;
 				return;
 			}
+
+			/* The view draws on the CPU from here. */
 			fell = 1;
 		}
 	}
@@ -1191,6 +1217,8 @@ shell_tab_enter(
 		state->window.closed = 1;
 		return;
 	}
+
+	/* A window that fell to the CPU on the way is placed again. */
 	if (fell) {
 		/* The CPU's window may be of another size: the page, the row and the question placed in it. */
 		status = shell_resize_view(state);
@@ -1198,6 +1226,8 @@ shell_tab_enter(
 			state->window.closed = 1;
 			return;
 		}
+
+		/* The question placed in it too. */
 		shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, state->window.scale, shell_clock());
 	}
 
@@ -1211,6 +1241,8 @@ shell_tab_enter(
 		shell_show_state(state);
 		return;
 	}
+
+	/* A page not committed yet shows the program's name. */
 	shell_window_title(&state->window, SHELL_PRODUCT_NAME);
 	shell_show_titlebar(state);
 }
@@ -1230,6 +1262,8 @@ shell_tab_end_fullscreen(
 		state->fullscreen_deadline = shell_clock() + SHELL_FULLSCREEN_WAIT_MS;
 		told = BROWSER_FULLSCREEN_NONE;
 	}
+
+	/* Succeeded: nothing is asked of the window for this page any more. */
 	state->fullscreen_asked = 0;
 	shell_fullscreen_tell(state, told);
 }
@@ -1252,21 +1286,29 @@ shell_page_release(
 		shell_key_names(state->held_keys[index], state->window.modifiers, "", &names);
 		(void)browser_view_key(view, names.key, names.code, names.text, 0, 0, modifiers);
 	}
+
+	/* None is held any more. */
 	state->held_count = 0U;
 
 	/* The buttons held, let go at the pointer, which then leaves. */
 	for (button = 0; button < SHELL_DOM_BUTTONS; button++) {
 		if ((state->held_buttons & (1U << button)) == 0U)
 			continue;
+
+		/* Let go at the pointer's place in the page. */
 		(void)browser_view_pointer_button(view, (float)state->window.pointer_x, (float)(state->window.pointer_y - (int)state->top),
 		    button, 0, modifiers);
 	}
+
+	/* None is held any more, and the pointer leaves. */
 	state->held_buttons = 0U;
 	(void)browser_view_pointer_leave(view);
 
 	/* The text an input method composes, dropped. */
 	if (state->composing)
 		(void)browser_view_compose(view, "", -1, -1);
+
+	/* Succeeded: nothing is composed. */
 	state->composing = 0;
 }
 
@@ -1324,6 +1366,8 @@ shell_tab_index(
 	for (each = state->tabs; each != NULL; each = each->next) {
 		if (each == tab)
 			return index;
+
+		/* The next place. */
 		index++;
 	}
 
@@ -1343,6 +1387,8 @@ shell_tab_at(
 	for (tab = state->tabs; tab != NULL; tab = tab->next) {
 		if (index == 0U)
 			return tab;
+
+		/* One place nearer. */
 		index--;
 	}
 
@@ -1399,6 +1445,8 @@ shell_content_top(
 	/* One tab needs no row, and a fullscreen window shows the page alone. */
 	if (state->tab_count < 2U || state->row.text == NULL)
 		return 0U;
+
+	/* A fullscreen window, the page's or the user's. */
 	fullscreen = kl_window_fullscreen(state->window.kui);
 	if (fullscreen)
 		return 0U;
@@ -1407,6 +1455,8 @@ shell_content_top(
 	if (!state->use_cpu && !state->row_copy) {
 		if (!state->row_said)
 			fprintf(stderr, "browser: the row of tabs is not drawn: the swapchain takes no copies (the tabs switch by the keys)\n");
+
+		/* Said. */
 		state->row_said = 1;
 		return 0U;
 	}
@@ -1415,6 +1465,8 @@ shell_content_top(
 	top = shell_tabs_height(state->window.scale);
 	if (top >= height)
 		return 0U;
+
+	/* Succeeded: the rows the row takes. */
 	return top;
 }
 
@@ -1450,6 +1502,8 @@ shell_row_draw(
 	if (state->top == 0U) {
 		if (state->row_sent)
 			shell_render_strip(&state->render, NULL, 0U, 0U);
+
+		/* Nothing is shown now. */
 		state->row_sent = 0;
 		return;
 	}
@@ -1458,9 +1512,13 @@ shell_row_draw(
 	shell_tabs_resize(&state->row, state->width, state->window.scale);
 	if (!state->row_sent)
 		shell_tabs_redraw(&state->row);
+
+	/* Unchanged, or no memory for it: the drawing thread keeps what it has. */
 	pixels = shell_tabs_draw(&state->row);
 	if (pixels == NULL)
 		return;
+
+	/* The new picture, told to the drawing thread. */
 	shell_render_strip(&state->render, pixels, state->row.width, state->row.height);
 	state->row_sent = 1;
 }
@@ -1491,6 +1549,8 @@ shell_row_button(
 	number = shell_key_button(event->button);
 	if (number < 0 || number >= 32)
 		return 0;
+
+	/* Its bit among the buttons held on the row. */
 	bit = 1U << number;
 
 	/* A press there, unless a button is held on the page; a release of such a press. */
@@ -1498,16 +1558,22 @@ shell_row_button(
 		on = shell_row_at(state, event->y);
 		if (!on || state->held_buttons != 0U)
 			return 0;
+
+		/* Held on the row. */
 		state->row_buttons |= bit;
 	} else {
 		if ((state->row_buttons & bit) == 0U)
 			return 0;
+
+		/* Let go. */
 		state->row_buttons &= ~bit;
 	}
 
 	/* What the row makes of it. */
 	action = shell_tabs_button(&state->row, event->x, event->y, event->button, event->pressed, 1, &index);
 	shell_row_act(state, action, index);
+
+	/* Succeeded: the row took it. */
 	return 1;
 }
 
@@ -1528,6 +1594,8 @@ shell_row_motion(
 	if (!on) {
 		if (state->pointer_on_row)
 			shell_tabs_leave(&state->row);
+
+		/* The move is the page's. */
 		state->pointer_on_row = 0;
 		return 0;
 	}
@@ -1537,6 +1605,8 @@ shell_row_motion(
 		state->pointer_on_row = 1;
 		(void)browser_view_pointer_leave(state->tab->view);
 	}
+
+	/* The row lights what is under the pointer. */
 	shell_tabs_motion(&state->row, event->x, event->y);
 	return 1;
 }
@@ -1582,6 +1652,8 @@ shell_row_finger(
 		on = shell_row_at(state, (int)input->y);
 		if (!on || state->row_finger_count == SHELL_TOUCH_FINGERS)
 			return 0;
+
+		/* Kept as the row's. */
 		state->row_fingers[state->row_finger_count] = input->id;
 		state->row_finger_count++;
 		if (state->row_finger_count == 1U) {
@@ -1589,6 +1661,8 @@ shell_row_finger(
 			state->row_finger_y = (int)input->y;
 			(void)shell_tabs_button(&state->row, state->row_finger_x, state->row_finger_y, SHELL_BUTTON_LEFT, 1, 0, &pressed_index);
 		}
+
+		/* Succeeded: the finger is the row's. */
 		return 1;
 	}
 
@@ -1602,12 +1676,16 @@ shell_row_finger(
 			state->row_finger_x = (int)input->x;
 			state->row_finger_y = (int)input->y;
 		}
+
+		/* Succeeded: the move is the row's. */
 		return 1;
 	}
 
 	/* Its lift: the press's end, where it was last. */
 	if (place == 0U)
 		*action = shell_tabs_button(&state->row, state->row_finger_x, state->row_finger_y, SHELL_BUTTON_LEFT, 0, 0, index);
+
+	/* The finger is gone from the row's. */
 	state->row_finger_count--;
 	state->row_fingers[place] = state->row_fingers[state->row_finger_count];
 	return 1;
@@ -1628,9 +1706,11 @@ shell_row_act(
 		return;
 	}
 
-	/* The tab it names (none when the row names a tab that went). */
+	/* Nothing asked. */
 	if (action == SHELL_TABS_ACTION_NONE)
 		return;
+
+	/* The tab it names (none when the row names a tab that went). */
 	tab = shell_tab_at(state, index);
 	if (tab == NULL)
 		return;
@@ -1750,6 +1830,8 @@ shell_loop(
 				shell_prompt_language(&state->prompt, &state->render);
 				for (tab = state->tabs; tab != NULL; tab = tab->next)
 					shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
+
+				/* The row with the words of the new language. */
 				shell_row_sync(state);
 				shell_tabs_redraw(&state->row);
 				shell_row_draw(state);
@@ -1891,6 +1973,8 @@ shell_window_after(
 	/* What the views published since: their state and their callbacks (which change no list of tabs); then how far the front load has come, in the location's box. */
 	for (tab = state->tabs; tab != NULL; tab = tab->next)
 		browser_view_process(tab->view);
+
+	/* The row as the tabs now stand. */
 	shell_row_sync(state);
 	shell_row_update(state);
 	shell_titlebar_progress(&state->titlebar, browser_view_load_progress(state->tab->view));
@@ -2083,6 +2167,8 @@ shell_autopilot_picture(
 	error = ENOMEM;
 	if (pixels != NULL)
 		error = browser_view_render_pixels(state->tab->view, pixels, state->width, height, (size_t)state->width * sizeof(uint32_t));
+
+	/* The picture or the failure is told. */
 	shell_autopilot_shot(program->autopilot, pixels, state->width, height, "page", error);
 	free(pixels);
 }
@@ -2373,6 +2459,8 @@ shell_color_scheme(
 	dark = shell_view_scheme(state->tab->view);
 	if (state->id != 0U)
 		return;
+
+	/* The first window says it. */
 	printf("ZBROWSER SCHEME dark=%d\n", dark);
 	fflush(stdout);
 }
@@ -2394,6 +2482,8 @@ shell_view_scheme(
 		scheme = BROWSER_COLOR_SCHEME_DARK;
 		dark = 1;
 	}
+
+	/* Given to the view. */
 	browser_view_set_color_scheme(view, scheme);
 
 	/* Succeeded: the scheme given. */
@@ -2594,6 +2684,8 @@ shell_input(
 		taken = shell_row_button(state, event);
 		if (!taken)
 			shell_button(state, &page);
+
+		/* Handled. */
 		break;
 	case SHELL_EVENT_MOTION:
 		/* Over the row, the row's; the page's pointer has left. */
@@ -2626,6 +2718,8 @@ shell_input(
 		taken = shell_row_at(state, event->y);
 		if (!taken)
 			error = shell_wheel(state, &page, modifiers);
+
+		/* Handled. */
 		break;
 	case SHELL_EVENT_KEY:
 		shell_key(state, event);
@@ -2723,10 +2817,14 @@ shell_key(
 		if (state->held_keys[index] == event->key)
 			break;
 	}
+
+	/* A key newly pressed is remembered. */
 	if (event->pressed && index == state->held_count && state->held_count < SHELL_HELD_KEYS) {
 		state->held_keys[state->held_count] = event->key;
 		state->held_count++;
 	}
+
+	/* And forgotten as it is let go. */
 	if (!event->pressed && index < state->held_count) {
 		state->held_count--;
 		state->held_keys[index] = state->held_keys[state->held_count];
@@ -2753,6 +2851,8 @@ shell_text(
 	/* Whether text is composed from now on, which a switch of tabs drops. */
 	if (event->type == SHELL_EVENT_TEXT_PREEDIT)
 		state->composing = event->text[0] != '\0';
+
+	/* A commit ends the composition. */
 	if (event->type == SHELL_EVENT_TEXT_COMMIT)
 		state->composing = 0;
 
@@ -2890,11 +2990,17 @@ shell_shortcut(
 	if (event->key == SHELL_KEY_T) {
 		if (event->pressed && !event->repeat)
 			shell_tab_new(state);
+
+		/* Succeeded: the key is the shell's. */
 		return 1;
 	}
+
+	/* The front tab closed. */
 	if (event->key == SHELL_KEY_W) {
 		if (event->pressed && !event->repeat)
 			shell_tab_close(state, state->tab);
+
+		/* Succeeded: the key is the shell's. */
 		return 1;
 	}
 
@@ -2903,8 +3009,12 @@ shell_shortcut(
 		step = 1;
 		if ((event->modifiers & SHELL_MOD_SHIFT) != 0U)
 			step = -1;
+
+		/* One step for one press. */
 		if (event->pressed && !event->repeat)
 			shell_tab_cycle(state, step);
+
+		/* Succeeded: the key is the shell's. */
 		return 1;
 	}
 
@@ -2956,6 +3066,8 @@ shell_fullscreen(
 	if (!front) {
 		if (on)
 			return EPERM;
+
+		/* Succeeded: nothing to end on a tab behind. */
 		return 0;
 	}
 
@@ -3927,6 +4039,8 @@ shell_load(
 	} else {
 		shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
 	}
+
+	/* The front tab's title is the window's. */
 	if (shell->ready && front)
 		shell_show_titlebar(shell);
 }
@@ -4063,6 +4177,8 @@ shell_field(
 	front = shell_tab_shown(tab);
 	if (!front || !state->program->mail.asked)
 		return;
+
+	/* The code field's state is shown. */
 	shell_mail_field(&state->program->mail, view, &state->titlebar, error);
 	shell_show_state(state);
 }
@@ -4220,6 +4336,7 @@ shell_touch_round(
 		if (taken)
 			continue;
 
+		/* A touch pad's scrolling over a page that does not scroll is the wheel's. */
 		if (input->type == SHELL_TOUCH_PAD && largest_y <= 0.0) {
 			error = browser_view_wheel(state->tab->view, (float)state->window.pointer_x, (float)(state->window.pointer_y - (int)state->top),
 			    input->x, input->y, modifiers);
@@ -4234,6 +4351,8 @@ shell_touch_round(
 		local = *input;
 		if (local.type == SHELL_TOUCH_DOWN || local.type == SHELL_TOUCH_MOTION || local.type == SHELL_TOUCH_UP)
 			local.y -= (float)state->top;
+
+		/* Given in the page's place. */
 		shell_touch_event(&state->touch, &local);
 	}
 

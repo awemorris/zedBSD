@@ -171,6 +171,8 @@ shell_clipboard_drop(
 	     index++) {
 		if (!clipboard->reads[index].used || clipboard->reads[index].view != view)
 			continue;
+
+		/* The read is ended. */
 		kl_window_paste_end(window, clipboard->reads[index].number);
 		clipboard->reads[index].used = 0;
 	}
