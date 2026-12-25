@@ -52,7 +52,7 @@
  * last one must have been over before the next sync's failure counts.
  */
 #define DISK_FAILURES_MAX	3U
-#define DISK_FAILURE_SPACING_MS	1000U
+#define DISK_FAILURE_SPACING_MS	5000U
 
 /* The most disks (a device and its partitions) whose going one removal posts (disk_media_gone). */
 #define DISK_GONE_POST_MAX	32U
@@ -2594,7 +2594,7 @@ disk_failure_counts(
  * Counts one more failure of a thing, and tells whether it used up its tries.
  *
  * A failure is not counted when the sync that met it began before the last
- * counted one had been over for a second, so that a burst of syncs is one
+ * counted one had been over for five seconds, so that a burst of syncs is one
  * try.  Returns 1 at the last try and starts the count over, 0 otherwise.
  */
 int

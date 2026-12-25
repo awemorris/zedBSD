@@ -232,11 +232,25 @@ struct fat_mount_state {
 	 * written; the next sync of the volume that otherwise succeeds tells
 	 * it and clears it, and an fsync leaves it (0 when there is nothing to
 	 * tell).  used_up is the errno of the volume's own sectors, or of the
-	 * flush, once they failed their last try (0 when none has).  The mount
-	 * lock protects both.
+	 * flush, once they failed their last try (0 when none has); a write-back
+	 * that puts everything on the disk clears it, and a sync of the volume
+	 * that ends with it set stops the volume.  The mount lock protects both.
 	 */
 	int content_error;
 	int used_up;
+
+	/*
+	 * The cached sector's own failing writes, which never reach the disk's
+	 * lines while the sector stays dirty.  sector_write_error is the errno
+	 * of its last failed write in the sync under way (0 when it has not
+	 * failed); stuck_lba, stuck_failures and stuck_failed_at count the
+	 * syncs that failed to write that one sector, until it is written.  The
+	 * mount lock protects them.
+	 */
+	int sector_write_error;
+	uint32_t stuck_lba;
+	unsigned stuck_failures;
+	uint64_t stuck_failed_at;
 };
 
 /*
@@ -466,6 +480,8 @@ static int fat_create_unlocked(struct inode *directory,
 static FAT_MUTATION void fat_release_orphan(struct inode *inode);
 /* The VM is optional in some kernels; without it no cache holds an inode. */
 extern int vm_object_cache_discard_inode(struct inode *inode) __attribute__((weak));
+/* A kernel without the error record keeps none for a failed write. */
+extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 static FAT_MUTATION int fat_mkdir_unlocked(struct inode *directory,
 	const struct componentname *name,
 	const struct inode_creation_request *request, struct inode **result);
@@ -486,6 +502,9 @@ static int fat_sector_write(struct fat_mount_state *state, uint32_t lba,
 static int fat_engine_flush(struct fat_mount_state *filesystem);
 static int fat_engine_flush_as(struct fat_mount_state *filesystem, uint64_t owner);
 static int fat_disk_sync(struct fat_mount_state *state);
+static void fat_sync_judge(struct fat_mount_state *state, uint64_t started);
+static void fat_stop_locked(struct fat_mount_state *state, const char *reason, int error);
+static void fat_stop_writing(struct mount *mountp, const char *reason, int error);
 static int fat_sectors_write(struct fat_mount_state *state, uint32_t lba, uint32_t count, const void *buffer, uint64_t owner);
 static int fat_engine_forget_range(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count);
 static int fat_engine_write_run(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count, const uint8_t *input);
@@ -676,6 +695,7 @@ static FAT_MUTATION int fat_setattr_unlocked(struct inode *inode,
 	const struct stat *status, unsigned mask);
 static void fat_sync_inode_state(struct inode *inode,
 	const struct fat_file_state *file);
+static void fat_record_refused(struct file *file, int error);
 static ssize_t fat_pwrite_file_unlocked(struct file *file, const void *buffer,
 	size_t length, off_t offset);
 static int fat_readdir_unlocked(struct file *file, struct dirent *entry,
@@ -950,6 +970,7 @@ const struct filesystem_type fat_filesystem_type = {
 	.identify = fat_identify,
 	.mount = fat_mount_impl,
 	.sync = fat_sync_mount,
+	.stop = fat_stop_writing,
 	.statvfs = fat_statvfs,
 	.prepare_unmount_revoked = fat_prepare_unmount_revoked,
 	.commit_unmount_revoked = fat_commit_unmount_revoked,
@@ -1429,6 +1450,12 @@ fat_engine_flush_as(
 	/* Writes the one cached sector back where it came from. */
 	result = fat_sector_write(filesystem, filesystem->sector_cache_lba,
 				  filesystem->sector_cache, owner);
+
+	/* The sync under way judges a failure; a write that landed ends the count of this sector. */
+	filesystem->sector_write_error = result;
+	if (result == 0 && filesystem->stuck_lba == filesystem->sector_cache_lba)
+		filesystem->stuck_failures = 0;
+
 	if (result == 0) {
 		filesystem->sector_cache_dirty = 0;
 
@@ -1456,6 +1483,7 @@ fat_engine_invalidate(
 
 	filesystem->sector_cache_valid = 0;
 	filesystem->sector_cache_dirty = 0;
+	filesystem->sector_write_error = 0;
 	kern_memset(filesystem->clean_sectors, 0, sizeof(filesystem->clean_sectors));
 	fat_chain_invalidate(filesystem);
 }
@@ -1498,9 +1526,15 @@ fat_disk_sync(
 	if (state->content_error == 0)
 		state->content_error = tries.content_error;
 
-	/* Keeps the failure of the volume's own sectors that had their last try. */
+	/*
+	 * Keeps the failure of the volume's own sectors that had their last
+	 * try, until everything is on the disk: what reached it since is not a
+	 * reason to stop.
+	 */
 	if (tries.used_up != 0)
 		state->used_up = tries.used_up;
+	else if (error == 0 && !tries.unfinished)
+		state->used_up = 0;
 
 	/* Reports why the lines or the flush failed. */
 	if (error != 0)
@@ -1512,6 +1546,87 @@ fat_disk_sync(
 
 	/* Succeeded: all but the content already noted is on the disk. */
 	return 0;
+}
+
+/*
+ * Judges, at the end of a sync, the volume's own writes that keep failing,
+ * and stops the volume once one of them used up its tries.
+ *
+ * A failed write of the cached sector keeps the sector dirty, so the sync
+ * ends before the disk's lines are written and the cache never counts it; it
+ * is counted here, one try a sync.  A volume whose writes all reached the
+ * disk since a failure used up its tries is not stopped for it, as that
+ * write-back forgot it.  The caller holds the mount's lock.
+ */
+static void
+fat_sync_judge(
+	struct fat_mount_state *state,
+	uint64_t started)
+{
+	int counts;
+	int last;
+
+	/* Counts the cached sector whose write failed in this sync and still waits. */
+	counts = 0;
+	if (state->sector_write_error != 0 && state->sector_cache_dirty)
+		counts = disk_failure_counts(state->disk, state->sector_write_error);
+	if (counts) {
+		/* Another sector than the last one starts its own count. */
+		if (state->stuck_lba != state->sector_cache_lba)
+			state->stuck_failures = 0;
+		state->stuck_lba = state->sector_cache_lba;
+
+		last = disk_failure_next(&state->stuck_failures, &state->stuck_failed_at, started);
+		if (last)
+			state->used_up = state->sector_write_error;
+	}
+
+	/* Stops the volume for a write that used up its tries. */
+	if (state->used_up != 0)
+		fat_stop_locked(state, "the same write kept failing", state->used_up);
+}
+
+/*
+ * Refuses every later write to the volume, until it is mounted again, and
+ * says why the first time.  The caller holds the mount's lock.
+ */
+static void
+fat_stop_locked(
+	struct fat_mount_state *state,
+	const char *reason,
+	int error)
+{
+	/* A volume already refusing writes has been reported. */
+	if (state->read_only)
+		return;
+
+	kern_logf("fat: %s: the volume refuses writes until it is mounted again: %s (error %d)\n",
+		  state->disk->d_name,
+		  reason,
+		  error);
+	state->read_only = 1;
+}
+
+/* Stops the volume for a caller that holds none of its locks. */
+static void
+fat_stop_writing(
+	struct mount *mountp,
+	const char *reason,
+	int error)
+{
+	struct fat_mount_state *state;
+
+	/* A mount this driver did not make has no state. */
+	state = fat_mount_state(mountp);
+	if (state == NULL)
+		return;
+
+	/* Stops it under the mount's lock. */
+	mutex_lock(&state->lock);
+
+	fat_stop_locked(state, reason, error);
+
+	mutex_unlock(&state->lock);
 }
 
 /*
@@ -10905,6 +11020,23 @@ fat_read_file(
 	return count;
 }
 
+/*
+ * A write that failed with EIO or EFBIG on its way to the volume is not only
+ * the writer's: the cache may show bytes that are not on the disk, so the
+ * file's next fsync, through any open of it, is told once.  The failure need
+ * not be of the file's own bytes: a failure of the allocation table or of a
+ * flush that kept them from being written is recorded too.  A request refused
+ * for its range, before the volume was touched, leaves nothing to tell.
+ */
+static void
+fat_record_refused(
+	struct file *file,
+	int error)
+{
+	if ((error == EIO || error == EFBIG) && io_error_record != NULL)
+		io_error_record(&file->f_inode->i_write_error, error);
+}
+
 /* Writes at a position, with the mount lock held. */
 static ssize_t
 fat_pwrite_file_unlocked(
@@ -10942,6 +11074,8 @@ fat_pwrite_file_unlocked(
 	if (state->loop_map != NULL && file->f_backing_claim != NULL) {
 		transferred = fat_loop_transfer(file, state, (void *)buffer,
 						length, offset, 1);
+		if (transferred < 0)
+			fat_record_refused(file, (int)-transferred);
 
 		/* Reports how much of the run was moved. */
 		return transferred;
@@ -10949,8 +11083,12 @@ fat_pwrite_file_unlocked(
 
 	/* Writes the run through the file's cluster chain. */
 	result = fat_raw_write(state, (uint64_t)offset, buffer, count);
-	if (result != 0)
+	if (result != 0) {
+		fat_record_refused(file, result);
+
+		/* Failed. */
 		return -result;
+	}
 
 	fat_sync_inode_state(file->f_inode, state);
 
@@ -11338,7 +11476,9 @@ fat_fsync(
 
 	/*
 	 * What was written is made durable.  A file's bytes that could not be
-	 * written were told to their writer, so this does not tell them again.
+	 * written were told to their writer and recorded on the file, from
+	 * which the generic fsync tells each open of it once, so this does not
+	 * tell them.
 	 */
 	if (error == 0)
 		error = fat_disk_sync(mount_state);
@@ -12837,6 +12977,7 @@ fat_sync_volume(
 	unsigned long irq;
 	struct fat_mount_state *state = fat_mount_state(mountp);
 	unsigned i;
+	uint64_t started;
 	uint8_t dirty;
 	int due;
 	int error;
@@ -12846,6 +12987,10 @@ fat_sync_volume(
 		return EINVAL;
 
 	mutex_lock(&state->lock);
+
+	/* Notes when this sync began and forgets the failures of the cached sector before it. */
+	started = clock_ticks();
+	state->sector_write_error = 0;
 
 	/* A stopped volume has nothing left to write. */
 	fat_give_up(state);
@@ -12902,6 +13047,9 @@ fat_sync_volume(
 		error = fat_engine_flush(state);
 	if (error == 0)
 		error = fat_disk_sync(state);
+
+	/* A write of the volume's own that failed its last try stops it. */
+	fat_sync_judge(state, started);
 
 	/* A disk that refuses writes stops the volume, as a failed rollback does. */
 	if (error == EROFS && !state->read_only) {
