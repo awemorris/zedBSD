@@ -2064,11 +2064,11 @@ struct layout_range {
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
-int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
-int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
+int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
+int layout_control_text_line(const struct layout_tree *tree, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
 int layout_range_reversed(const struct css_style *style);
 void layout_range_place(const struct layout_box *box, double ratio, struct layout_range *range);
-int layout_control_list_row(struct text_system *text, const struct css_style *style, layout_unit *row);
+int layout_control_list_row(const struct layout_tree *tree, const struct css_style *style, layout_unit *row);
 int layout_list_rows_build(struct layout_tree *tree, struct css_engine *css, struct dom_element *select, const struct css_style *style, struct layout_box *box);
 const struct layout_list_row *layout_list_row_find(const struct layout_list_rows *rows, const struct dom_node *node);
 const struct layout_list_row *layout_list_row_match(const struct layout_list_rows *rows, const struct dom_node *node, size_t *cursor);
@@ -2160,7 +2160,7 @@ struct layout_text_line {
 	size_t end;
 	int soft;
 };
-void layout_text_lines_begin(struct layout_text_lines *lines, struct text_system *text, const struct css_style *style, layout_unit room, const uint16_t *units, size_t length);
+void layout_text_lines_begin(struct layout_text_lines *lines, const struct layout_tree *tree, const struct css_style *style, layout_unit room, const uint16_t *units, size_t length);
 int layout_text_lines_next(struct layout_text_lines *lines, struct layout_text_line *line, int *found);
 
 #endif

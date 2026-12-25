@@ -5356,7 +5356,7 @@ geometry_textarea_size(
 		room = control->content_width;
 
 	/* The text it shows of its value (a measure that fails leaves the padding box). */
-	error = layout_control_line(tree->text, first->style, &line, &ascent);
+	error = layout_control_line(tree, first->style, &line, &ascent);
 	if (error != 0)
 		return;
 	wb_units_init(&value);
@@ -5373,7 +5373,7 @@ geometry_textarea_size(
 	/* Its lines, the widest and how many. */
 	height = 0;
 	widest = 0;
-	layout_text_lines_begin(&lines, tree->text, first->style, room, shown.text.data, shown.text.length);
+	layout_text_lines_begin(&lines, tree, first->style, room, shown.text.data, shown.text.length);
 	for (;;) {
 		error = layout_text_lines_next(&lines, &row, &found);
 		if (error != 0 || !found)
