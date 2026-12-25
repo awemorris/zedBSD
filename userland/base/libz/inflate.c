@@ -502,6 +502,13 @@ inflateReset(
  * Z_BUF_ERROR when the room or the input ends too early, Z_DATA_ERROR for a
  * broken stream, Z_MEM_ERROR or Z_STREAM_ERROR.  Lengths beyond what a uInt
  * holds are given to inflate() in pieces.
+ *
+ * The caller's lengths are uLong and what a stream has left is uInt, so the
+ * input and the room for output are each cut into pieces, and only the side
+ * that has used its piece up is given the next one.  inflate() is called as
+ * long as it returns Z_OK, and the total written is reported.
+ *
+ * Procedure referenced: zlib 1.3.1, uncompr.c (uncompress2)
  */
 int
 uncompress(

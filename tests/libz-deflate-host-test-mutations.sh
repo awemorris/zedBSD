@@ -59,7 +59,7 @@ mutate "no Adler-32 update" 'state->check = adler32(state->check, state->window 
 mutate "flush_done kept" 'state->flush_done = 0;' ''
 
 # A block does not end at the bytes it covers.
-mutate "no byte limit of a block" 'else if (position - state->block_start >= DEFLATE_BLOCK_BYTES)
+mutate "no byte limit of a block" 'else if (position - state->unwritten_from >= DEFLATE_BLOCK_BYTES)
 			full = 1;' ''
 
 # The last block is not marked as the last one when it comes with a full block.

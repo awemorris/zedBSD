@@ -46,7 +46,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The window, the longest and shortest match, and the hash's size. */
+/*
+ * The window, the longest and shortest match, and the hash's size.  The hash
+ * has 15 bits so that there are as many chain heads as the window has
+ * positions.
+ */
 #define DEFLATE_WINDOW		32768U
 #define DEFLATE_MATCH_MAX	258U
 #define DEFLATE_MATCH_MIN	3U
@@ -150,8 +154,8 @@ struct deflate_bits {
 
 /*
  * The state of one stream.  window holds the input from the position the
- * hash chains and block_start are counted from; fill bytes of it are in
- * use, the symbols are made up to position, and block_start is where the
+ * hash chains and unwritten_from are counted from; fill bytes of it are in
+ * use, the symbols are made up to position, and unwritten_from is where the
  * block being made begins.  count symbols of the block are in symbols.  The
  * output waits in bits.data, of which pending_given bytes have been handed
  * out.  check is the Adler-32 of the input taken, flush_done the flush
@@ -159,7 +163,7 @@ struct deflate_bits {
  * none).  room_filled tells that the last call returned Z_OK with no room
  * left, so the caller may ask once more whether output is left.
  */
-struct deflate_state {
+struct deflate_compressor {
 	int wrapped;
 	int level;
 	int status;
@@ -172,7 +176,7 @@ struct deflate_state {
 	unsigned char *window;
 	size_t fill;
 	size_t position;
-	size_t block_start;
+	size_t unwritten_from;
 	size_t count;
 	uint32_t *head;
 	uint32_t *previous;
@@ -273,19 +277,19 @@ static const struct deflate_code deflate_fixed_distances = {
 };
 
 static int deflate_setup(z_streamp strm, int level, int windowBits);
-static void deflate_release(struct deflate_state *state);
-static void deflate_header(struct deflate_state *state);
+static void deflate_release(struct deflate_compressor *state);
+static void deflate_header(struct deflate_compressor *state);
 static unsigned deflate_hash(const unsigned char *bytes);
-static void deflate_give(z_streamp strm, struct deflate_state *state);
-static void deflate_take(z_streamp strm, struct deflate_state *state);
-static int deflate_work(z_streamp strm, struct deflate_state *state, int flush);
-static int deflate_run(struct deflate_state *state, int drain, int last_ok, int *emitted);
-static int deflate_run_stored(struct deflate_state *state, int last_ok, int *emitted);
-static int deflate_emit(struct deflate_state *state, int last);
-static int deflate_flush(struct deflate_state *state, int flush);
-static int deflate_slide(struct deflate_state *state);
+static void deflate_give(z_streamp strm, struct deflate_compressor *state);
+static void deflate_take(z_streamp strm, struct deflate_compressor *state);
+static int deflate_work(z_streamp strm, struct deflate_compressor *state, int flush);
+static int deflate_run(struct deflate_compressor *state, int drain, int last_ok, int *emitted);
+static int deflate_run_stored(struct deflate_compressor *state, int last_ok, int *emitted);
+static int deflate_emit(struct deflate_compressor *state, int last);
+static int deflate_flush(struct deflate_compressor *state, int flush);
+static int deflate_slide(struct deflate_compressor *state);
 static int deflate_block(struct deflate_bits *bits, const unsigned char *data, size_t start, size_t end, const struct deflate_symbol *symbols, size_t count, int last);
-static void deflate_stored(struct deflate_bits *bits, const unsigned char *data, size_t start, size_t end, int last);
+static void deflate_put_verbatim(struct deflate_bits *bits, const unsigned char *data, size_t start, size_t end, int last);
 static size_t deflate_symbols_cost(const struct deflate_symbol *symbols, size_t count, const struct deflate_code *literals, const struct deflate_code *distances);
 static void deflate_write_symbols(struct deflate_bits *bits, const struct deflate_symbol *symbols, size_t count, const struct deflate_code *literals, const struct deflate_code *distances);
 static void deflate_lengths(const unsigned long *frequencies, unsigned count, unsigned limit, unsigned char *lengths);
@@ -366,7 +370,7 @@ deflate(
 	z_streamp strm,
 	int flush)
 {
-	struct deflate_state *state;
+	struct deflate_compressor *state;
 	int was_filled;
 	int error;
 
@@ -383,7 +387,7 @@ deflate(
 		return Z_STREAM_ERROR;
 
 	/* The stream that deflateInit2_ set up. */
-	state = (struct deflate_state *)strm->state;
+	state = (struct deflate_compressor *)strm->state;
 
 	/*
 	 * Partial, block and trees flushes are written as a sync flush; the four
@@ -424,6 +428,8 @@ deflate(
 	 * again is its way to learn that nothing waits: that one call succeeds
 	 * and writes nothing.  The record is for this call alone, so it is read
 	 * and cleared here.
+	 *
+	 * Procedure referenced: zlib 1.3.1, zlib.h (the description of deflate)
 	 */
 	was_filled = state->room_filled;
 	state->room_filled = 0;
@@ -466,12 +472,12 @@ int
 deflateEnd(
 	z_streamp strm)
 {
-	struct deflate_state *state;
+	struct deflate_compressor *state;
 
 	/* A stream that was set up. */
 	if (strm == NULL || strm->state == NULL)
 		return Z_STREAM_ERROR;
-	state = (struct deflate_state *)strm->state;
+	state = (struct deflate_compressor *)strm->state;
 
 	/* The memory of the stream, then the state. */
 	deflate_release(state);
@@ -519,6 +525,14 @@ compress(
  * Compresses a buffer into another with a zlib wrapper.  destLen is the
  * room and becomes the length written.  Returns Z_OK, Z_BUF_ERROR when the
  * room is too small, Z_MEM_ERROR, or Z_STREAM_ERROR for a bad level.
+ *
+ * The caller's lengths are uLong and what a stream has left is uInt, so the
+ * input and the room for output are each cut into pieces, and only the side
+ * that has used its piece up is given the next one.  The end of the stream is
+ * asked for from the time the last piece of input is handed over.  deflate()
+ * is called as long as it returns Z_OK, and the total written is reported.
+ *
+ * Procedure referenced: zlib 1.3.1, compress.c (compress2)
  */
 int
 compress2(
@@ -601,7 +615,7 @@ deflate_setup(
 	int level,
 	int windowBits)
 {
-	struct deflate_state *state;
+	struct deflate_compressor *state;
 
 	/* The wrapper asked for. */
 	if (!((windowBits >= 8 && windowBits <= 15) || (windowBits >= -15 && windowBits <= -8)))
@@ -652,7 +666,7 @@ deflate_setup(
 /* Frees the memory of a stream, not the state. */
 static void
 deflate_release(
-	struct deflate_state *state)
+	struct deflate_compressor *state)
 {
 	/* Each piece (a piece that was not allocated is null). */
 	free(state->window);
@@ -665,14 +679,18 @@ deflate_release(
 /* Puts the two bytes of the zlib wrapper at the start of the output (RFC 1950, 2.2). */
 static void
 deflate_header(
-	struct deflate_state *state)
+	struct deflate_compressor *state)
 {
 	unsigned level_code;
 	unsigned pair;
 
 	/*
-	 * FLEVEL, a hint of how hard the data was compressed.
-	 * Value(s) referenced: zlib 1.3.1 (the FLEVEL each level is written with)
+	 * FLEVEL, a hint of how hard the data was compressed: 0 for the fastest
+	 * algorithm, 1 for a fast one, 2 for the default one and 3 for the one
+	 * with the most compression (RFC 1950, 2.2).
+	 *
+	 * Which level is written as which of these values:
+	 * Value(s) referenced: zlib 1.3.1, deflate.c (deflate)
 	 */
 	level_code = 3U;
 	if (state->level <= 1)
@@ -720,7 +738,7 @@ deflate_hash(
 static void
 deflate_give(
 	z_streamp strm,
-	struct deflate_state *state)
+	struct deflate_compressor *state)
 {
 	size_t left;
 	size_t count;
@@ -749,7 +767,7 @@ deflate_give(
 static void
 deflate_take(
 	z_streamp strm,
-	struct deflate_state *state)
+	struct deflate_compressor *state)
 {
 	size_t room;
 	size_t count;
@@ -789,7 +807,7 @@ deflate_take(
 static int
 deflate_work(
 	z_streamp strm,
-	struct deflate_state *state,
+	struct deflate_compressor *state,
 	int flush)
 {
 	size_t ahead;
@@ -875,7 +893,7 @@ deflate_work(
  */
 static int
 deflate_run(
-	struct deflate_state *state,
+	struct deflate_compressor *state,
 	int drain,
 	int last_ok,
 	int *emitted)
@@ -918,7 +936,12 @@ deflate_run(
 		if (!drain && length - position < DEFLATE_LOOKAHEAD)
 			break;
 
-		/* The longest match at this position (and, lazily, at the next one). */
+		/*
+		 * The longest match at this position (and, lazily, at the next one),
+		 * found along the chains of the positions that hash alike.
+		 *
+		 * Procedure referenced: RFC 1951, section 4
+		 */
 		best_length = 0;
 		best_distance = 0;
 		next_length = 0;
@@ -986,7 +1009,7 @@ deflate_run(
 		full = 0;
 		if (count == DEFLATE_BLOCK_SYMBOLS)
 			full = 1;
-		else if (position - state->block_start >= DEFLATE_BLOCK_BYTES)
+		else if (position - state->unwritten_from >= DEFLATE_BLOCK_BYTES)
 			full = 1;
 
 		/* The full block is written; at the end of a stream that is finished it is the last. */
@@ -1015,7 +1038,7 @@ deflate_run(
  */
 static int
 deflate_run_stored(
-	struct deflate_state *state,
+	struct deflate_compressor *state,
 	int last_ok,
 	int *emitted)
 {
@@ -1029,7 +1052,7 @@ deflate_run_stored(
 	*emitted = 0;
 	while (state->position < state->fill) {
 		/* As much as the block has room for. */
-		room = DEFLATE_STORED_MAX - (state->position - state->block_start);
+		room = DEFLATE_STORED_MAX - (state->position - state->unwritten_from);
 		available = state->fill - state->position;
 		taken = available;
 		if (taken > room)
@@ -1037,7 +1060,7 @@ deflate_run_stored(
 		state->position += taken;
 
 		/* A block that is full is written; at the end of a stream that is finished it is the last. */
-		if (state->position - state->block_start == DEFLATE_STORED_MAX) {
+		if (state->position - state->unwritten_from == DEFLATE_STORED_MAX) {
 			last = 0;
 			if (last_ok && state->position == state->fill)
 				last = 1;
@@ -1052,22 +1075,22 @@ deflate_run_stored(
 }
 
 /*
- * Writes the block from block_start to the position (stored at level 0, else
+ * Writes the block from unwritten_from to the position (stored at level 0, else
  * with the symbols made); the last one also ends the stream: the bits
  * waiting are padded to a byte and a zlib stream gets its Adler-32.  Returns
  * Z_OK, or Z_STREAM_ERROR when the output did not fit (it always does).
  */
 static int
 deflate_emit(
-	struct deflate_state *state,
+	struct deflate_compressor *state,
 	int last)
 {
 	/* The block. */
 	if (state->level == 0)
-		deflate_stored(&state->bits, state->window, state->block_start, state->position, last);
+		deflate_put_verbatim(&state->bits, state->window, state->unwritten_from, state->position, last);
 	else
-		(void)deflate_block(&state->bits, state->window, state->block_start, state->position, state->symbols, state->count, last);
-	state->block_start = state->position;
+		(void)deflate_block(&state->bits, state->window, state->unwritten_from, state->position, state->symbols, state->count, last);
+	state->unwritten_from = state->position;
 	state->count = 0;
 
 	/* The end of the stream: the last byte padded, then the wrapper's Adler-32, highest byte first (RFC 1950, 2.2). */
@@ -1099,7 +1122,7 @@ deflate_emit(
  */
 static int
 deflate_flush(
-	struct deflate_state *state,
+	struct deflate_compressor *state,
 	int flush)
 {
 	int error;
@@ -1109,14 +1132,14 @@ deflate_flush(
 		return deflate_emit(state, 1);
 
 	/* The block so far. */
-	if (state->position > state->block_start) {
+	if (state->position > state->unwritten_from) {
 		error = deflate_emit(state, 0);
 		if (error != Z_OK)
 			return error;
 	}
 
 	/* The marker: an empty stored block, which ends on a byte boundary. */
-	deflate_stored(&state->bits, state->window, state->position, state->position, 0);
+	deflate_put_verbatim(&state->bits, state->window, state->position, state->position, 0);
 
 	/* A full flush forgets the window. */
 	if (flush == Z_FULL_FLUSH)
@@ -1140,14 +1163,14 @@ deflate_flush(
  */
 static int
 deflate_slide(
-	struct deflate_state *state)
+	struct deflate_compressor *state)
 {
 	size_t kept;
 	size_t shift;
 	unsigned at;
 
 	/* The first byte still needed: the block's, or the start of the 32 KB behind the position. */
-	kept = state->block_start;
+	kept = state->unwritten_from;
 	if (state->position < DEFLATE_WINDOW)
 		kept = 0;
 	else if (state->position - DEFLATE_WINDOW < kept)
@@ -1162,7 +1185,7 @@ deflate_slide(
 	memmove(state->window, state->window + shift, state->fill - shift);
 	state->fill -= shift;
 	state->position -= shift;
-	state->block_start -= shift;
+	state->unwritten_from -= shift;
 
 	/* The chains: a position that was dropped is none. */
 	for (at = 0; at < DEFLATE_HASH_SIZE; at++) {
@@ -1190,6 +1213,8 @@ deflate_slide(
  * Writes one block of symbols the shortest way: stored (the bytes it
  * covers), with the fixed codes, or with dynamic codes (and their
  * description).  The output must fit in what is left of bits' buffer.  Returns 0.
+ *
+ * Procedure referenced: RFC 1951, 3.2.3 and 3.2.7
  */
 static int
 deflate_block(
@@ -1239,7 +1264,12 @@ deflate_block(
 	/* The end of the block, once. */
 	frequencies[256]++;
 
-	/* The dynamic codes (at least two distance codes, so that a reader takes a block of literals alone). */
+	/*
+	 * The dynamic codes.  The format allows a single distance code (RFC 1951,
+	 * 3.2.7); at least two are made here all the same, for the reader's
+	 * convenience: the distance code is then a complete one even for a block
+	 * of literals alone.
+	 */
 	memset(&literals, 0, sizeof(literals));
 	memset(&distances, 0, sizeof(distances));
 	deflate_lengths(frequencies, DEFLATE_LITERALS, DEFLATE_CODE_MAX, literals.lengths);
@@ -1321,7 +1351,7 @@ deflate_block(
 
 	/* Stored, when it is the shortest (and there are bytes to store). */
 	if (end > start && stored_cost <= fixed_cost && stored_cost <= dynamic_cost) {
-		deflate_stored(bits, data, start, end, last);
+		deflate_put_verbatim(bits, data, start, end, last);
 		return 0;
 	}
 
@@ -1364,9 +1394,14 @@ deflate_block(
 	return 0;
 }
 
-/* Writes bytes as stored blocks (of at most 65535 bytes each), the last one marked when asked. */
+/*
+ * Writes bytes as stored blocks (of at most 65535 bytes each), the last one
+ * marked when asked.
+ *
+ * Procedure referenced: RFC 1951, 3.2.4
+ */
 static void
-deflate_stored(
+deflate_put_verbatim(
 	struct deflate_bits *bits,
 	const unsigned char *data,
 	size_t start,
@@ -1468,10 +1503,10 @@ deflate_write_symbols(
  * Huffman code, built by joining the two lightest nodes again and again (D. A.
  * Huffman, "A Method for the Construction of Minimum-Redundancy Codes",
  * Proceedings of the IRE, vol. 40, no. 9, 1952).  No length passes limit: the
- * frequencies are halved and the code built again until the longest fits,
- * which is a simple approximation of this file's, not part of that method.  A
- * symbol that never comes has none; an alphabet with one symbol gives it
- * length 1.
+ * frequencies are halved and the code built again until the longest fits.
+ * That halving is a simple approximation and is not part of the paper's
+ * method.  A symbol that never comes has none; an alphabet with one symbol
+ * gives it length 1.
  */
 static void
 deflate_lengths(
