@@ -1804,7 +1804,7 @@ static int
 media_font_unit(
 	const struct css_token *token)
 {
-	static const char *const units[] = {"em", "rem", "ex", "ch", "rch", "cap", "ic", "lh", "rlh"};
+	static const char *const units[] = {"em", "rem", "ex", "ch", "rex", "rch", "cap", "rcap", "ic", "lh", "rlh"};
 	size_t index;
 	int same;
 
@@ -2387,15 +2387,19 @@ media_length_unit(
 		return 0;
 	}
 	if (css_ident_equal(token, "ex") || css_ident_equal(token, "ch")) {
-		*value = number * em * 0.5f;
+		*value = number * em * CSS_FONT_EX_RATIO;
 		return 0;
 	}
-	if (css_ident_equal(token, "rch")) {
-		*value = number * rem * 0.5f;
+	if (css_ident_equal(token, "rex") || css_ident_equal(token, "rch")) {
+		*value = number * rem * CSS_FONT_EX_RATIO;
 		return 0;
 	}
 	if (css_ident_equal(token, "cap")) {
-		*value = number * em * 0.66f;
+		*value = number * em * CSS_FONT_CAP_RATIO;
+		return 0;
+	}
+	if (css_ident_equal(token, "rcap")) {
+		*value = number * rem * CSS_FONT_CAP_RATIO;
 		return 0;
 	}
 	if (css_ident_equal(token, "ic")) {

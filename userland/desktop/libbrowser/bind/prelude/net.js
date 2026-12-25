@@ -13,6 +13,8 @@
 // cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
 // decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped),
+// headerLine(name, value) makes one line of a request's headers and throws a TypeError for a name or a value that would
+// make more than one,
 // decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML
 // declaration, when the label names none) as [text, encodingNumber], and
 // parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).
@@ -24,9 +26,10 @@
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
   var def = native.shared.def;
+  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController;
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }
-  function lower(s) { return String(s).toLowerCase(); }
+  function lower(s) { return STRING_LOWER(SAFE_STRING(s)); }
   // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
   function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
   // The URL class and its getters as they are before a page's scripts run (a page may replace the global and the members of its prototype):
@@ -44,6 +47,23 @@
   var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
   var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
       EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
+  // The built-ins a request is checked with, taken before any script of the page runs.  String's replace and split look
+  // RegExp's members up as the page has them even when taken here, so the checks go through a string by its indexes.
+  var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, SAFE_DOM_EXCEPTION = g.DOMException, REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);
+  var STRING_LOWER = UNCURRY(String.prototype.toLowerCase), STRING_UPPER = UNCURRY(String.prototype.toUpperCase),
+      STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf),
+      STRING_CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt);
+  function REGEXP_TEST(re, s) { return REGEXP_EXEC(re, s) !== null; }
+  // Whether v is one of the strings of a list of this file's own.
+  function oneOf(list, v) { var i; for (i = 0; i < list.length; i++) if (list[i] === v) return true; return false; }
+  // Whether a UTF-16 unit is HTTP whitespace (tab, LF, CR or space), and a string less that whitespace at its ends.
+  function isHTTPSpace(c) { return c === 9 || c === 10 || c === 13 || c === 32; }
+  function trimHTTP(s) {
+    var from = 0, to = s.length;
+    while (from < to && isHTTPSpace(STRING_CHAR_CODE_AT(s, from))) from++;
+    while (to > from && isHTTPSpace(STRING_CHAR_CODE_AT(s, to - 1))) to--;
+    return STRING_SLICE(s, from, to);
+  }
   // The event handlers (onload and the like) of XMLHttpRequest and FileReader, by object and type: each is { f: the function,
   // t: native.incumbent() of the script that set it, l: the listener that calls f with that script's realm as the incumbent (HTML's
   // callback context) }. The listener is added where the handler was first set, so it runs in its place among the other listeners;
@@ -176,13 +196,20 @@
 
   // ---- Headers
   function normName(name) {
-    name = String(name);
-    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) throw new TypeError("Failed to execute on 'Headers': Invalid name");
+    name = SAFE_STRING(name);
+    if (!REGEXP_TEST(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, name)) throw new SAFE_TYPE_ERROR("Failed to execute on 'Headers': Invalid name");
     return lower(name);
   }
   function normValue(value) {
-    value = String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
-    if (/[\0\r\n]/.test(value)) throw new TypeError("Failed to execute on 'Headers': Invalid value");
+    value = trimHTTP(SAFE_STRING(value));
+    if (REGEXP_TEST(/[\0\r\n]/, value)) throw new SAFE_TYPE_ERROR("Failed to execute on 'Headers': Invalid value");
+    return value;
+  }
+  // A header's value a page gives is bytes (WebIDL's ByteString): a character above U+00FF is none, and a TypeError.  What
+  // comes from the network is not held to this (its text is kept as it was read), so normValue does not look.
+  function byteString(value) {
+    value = SAFE_STRING(value);
+    if (REGEXP_TEST(/[^\x00-\xff]/, value)) throw new SAFE_TYPE_ERROR('String contains non ISO-8859-1 code point.');
     return value;
   }
   // A forbidden request-header (Fetch) is never sent for a script: the headers of a Request ignore it.
@@ -190,19 +217,26 @@
     'content-length', 'cookie', 'cookie2', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te', 'trailer',
     'transfer-encoding', 'upgrade', 'via'];
   function forbiddenHeader(n, v) {
-    if (FORBIDDEN.indexOf(n) >= 0 || n.indexOf('proxy-') === 0 || n.indexOf('sec-') === 0) return true;
-    if (n === 'x-http-method' || n === 'x-http-method-override' || n === 'x-method-override')
-      return String(v).split(',').some(function (m) { return /^(connect|trace|track)$/i.test(m.replace(/^[\t ]+|[\t ]+$/g, '')); });
-    return false;
+    var rest, at;
+    if (oneOf(FORBIDDEN, n) || STRING_SLICE(n, 0, 6) === 'proxy-' || STRING_SLICE(n, 0, 4) === 'sec-') return true;
+    if (n !== 'x-http-method' && n !== 'x-http-method-override' && n !== 'x-method-override') return false;
+    // Each of the methods the value names, separated by commas.
+    rest = SAFE_STRING(v);
+    for (;;) {
+      at = STRING_INDEX_OF(rest, ',');
+      if (REGEXP_TEST(/^(connect|trace|track)$/i, trimHTTP(at < 0 ? rest : STRING_SLICE(rest, 0, at)))) return true;
+      if (at < 0) return false;
+      rest = STRING_SLICE(rest, at + 1);
+    }
   }
   function fillHeaders(self, init) {
     if (init === undefined || init === null) return;
     if (init instanceof Headers) {
-      // A guarded object takes the entries through append, which drops the forbidden ones and (here) any a Headers object
+      // A guarded object takes the entries as append does, which drops the forbidden ones and (here) any a Headers object
       // would refuse; an unguarded one copies them as they are.
       init._list.forEach(function (p) {
         if (self._guard === 'none') { headersPush(self, p[0], p[1]); return; }
-        try { self.append(p[0], p[1]); } catch (e) { /* an entry the Headers object refuses is dropped */ }
+        try { headersAppend(self, normName(p[0]), normValue(p[1])); } catch (e) { /* an entry the Headers object refuses is dropped */ }
       });
       return;
     }
@@ -219,11 +253,16 @@
   // The headers a no-cors request may carry (the no-CORS-safelisted request-headers of Fetch): these names, with a
   // CORS-safelisted value (at most 128 bytes, none of the unsafe bytes, a Content-Type of a form or plain text).
   var NO_CORS_NAMES = ['accept', 'accept-language', 'content-language', 'content-type'];
+  var NO_CORS_TYPES = ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'];
   function noCorsSafelisted(n, v) {
-    if (NO_CORS_NAMES.indexOf(n) < 0 || v.length > 128) return false;
-    if (n === 'accept-language' || n === 'content-language') return /^[0-9A-Za-z *,\-.;=]*$/.test(v);
-    if (/[\x00-\x08\x0a-\x1f"():<>?@\[\\\]{}\x7f]/.test(v)) return false;
-    return n === 'accept' || ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].indexOf(lower(v.split(';')[0].replace(/^[\t ]+|[\t ]+$/g, ''))) >= 0;
+    var at;
+    if (!oneOf(NO_CORS_NAMES, n) || v.length > 128) return false;
+    if (n === 'accept-language' || n === 'content-language') return REGEXP_TEST(/^[0-9A-Za-z *,\-.;=]*$/, v);
+    if (REGEXP_TEST(/[\x00-\x08\x0a-\x1f"():<>?@\[\\\]{}\x7f]/, v)) return false;
+    if (n === 'accept') return true;
+    // A Content-Type is judged by its essence, before any parameter.
+    at = STRING_INDEX_OF(v, ';');
+    return oneOf(NO_CORS_TYPES, lower(trimHTTP(at < 0 ? v : STRING_SLICE(v, 0, at))));
   }
   function requestHeaders(init, guard) { var h = new Headers(); h._guard = guard || 'request'; fillHeaders(h, init); return h; }
   function responseHeaders(init) { var h = new Headers(); h._guard = 'response'; fillHeaders(h, init); return h; }
@@ -231,7 +270,7 @@
   var FORBIDDEN_RESPONSE = ['set-cookie', 'set-cookie2'];
   function headersWrite(self, op, n) {
     if (self._guard === 'immutable') throw new TypeError("Failed to execute '" + op + "' on 'Headers': Headers are immutable");
-    return !(self._guard === 'response' && FORBIDDEN_RESPONSE.indexOf(n) >= 0);
+    return !(self._guard === 'response' && oneOf(FORBIDDEN_RESPONSE, n));
   }
   // A Headers object keeps its entries in order (_list) and, by name, the first entry of each (_index), so that a lookup
   // or a combining append does not walk the list.
@@ -239,6 +278,16 @@
     var p = [n, v];
     self._list.push(p);
     if (!self._index.has(n)) self._index.set(n, p);
+  }
+  // What append does once the name and the value are converted; the headers that come from the network are taken here too.
+  function headersAppend(self, n, v) {
+    var p;
+    if (!headersWrite(self, 'append', n)) return;
+    if (self._guard === 'request' && forbiddenHeader(n, v)) return;
+    p = self._index.get(n);
+    if (self._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
+    if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
+    headersPush(self, n, v);
   }
   class Headers {
     constructor(init = undefined) {
@@ -248,13 +297,8 @@
       fillHeaders(this, init);
     }
     append(name, value) {
-      var n = normName(name), v = normValue(value), p;
-      if (!headersWrite(this, 'append', n)) return;
-      if (this._guard === 'request' && forbiddenHeader(n, v)) return;
-      p = this._index.get(n);
-      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
-      if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
-      headersPush(this, n, v);
+      var n = normName(name), v = normValue(byteString(value));
+      headersAppend(this, n, v);
     }
     delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; if (this._guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
     get(name) {
@@ -267,7 +311,7 @@
     getSetCookie() { return this._list.filter(function (p) { return p[0] === 'set-cookie'; }).map(function (p) { return p[1]; }); }
     has(name) { return this.get(name) !== null; }
     set(name, value) {
-      var n = normName(name), v = normValue(value), i, p = [n, v], found = false, out = [];
+      var n = normName(name), v = normValue(byteString(value)), i, p = [n, v], found = false, out = [];
       if (!headersWrite(this, 'set', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
       if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
@@ -288,8 +332,9 @@
   def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);
   tag(Headers, 'Headers');
   function headerLines(headers) {
-    var out = '';
-    headers._list.forEach(function (p) { out += p[0] + ': ' + p[1] + '\r\n'; });
+    var list = headers._list, out = '', i, p;
+    // Each line is made by the native, which refuses one that would read as two once they are joined.
+    for (i = 0; i < list.length; i++) { p = list[i]; out += native.headerLine(p[0], p[1]); }
     return out;
   }
   function parseHeaderLines(text) {
@@ -297,7 +342,7 @@
     String(text || '').split('\n').forEach(function (line) {
       var i = line.indexOf(':');
       if (i <= 0) return;
-      try { h.append(line.slice(0, i), line.slice(i + 1)); } catch (e) { /* a header the Headers object refuses is dropped */ }
+      try { headersAppend(h, normName(line.slice(0, i)), normValue(line.slice(i + 1))); } catch (e) { /* a header the Headers object refuses is dropped */ }
     });
     return h;
   }
@@ -315,8 +360,8 @@
   }
   function blobType(t) {
     // A type with a character outside U+0020 to U+007E is dropped (File API, the Blob constructor).
-    t = t === undefined ? '' : String(t);
-    return /^[\x20-\x7e]*$/.test(t) ? lower(t) : '';
+    t = t === undefined ? '' : SAFE_STRING(t);
+    return REGEXP_TEST(/^[\x20-\x7e]*$/, t) ? lower(t) : '';
   }
   class Blob {
     constructor(parts = undefined, options) {
@@ -382,14 +427,14 @@
     var d = C ? Object.getOwnPropertyDescriptor(C.prototype, name) : undefined;
     return d && typeof d.value === 'function' ? UNCURRY(d.value) : function () { return null; };
   }
-  var STRING_LOWER = UNCURRY(String.prototype.toLowerCase), SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError;
-  var SAFE_DOM_EXCEPTION = g.DOMException, SAFE_UINT8_ARRAY = Uint8Array, DATE_NOW = Date.now, OBJECT_CREATE = Object.create;
+  var SAFE_UINT8_ARRAY = Uint8Array, DATE_NOW = Date.now, OBJECT_CREATE = Object.create;
   var WEAK_SET_HAS, WEAK_SET_ADD, SAFE_WEAK_SET = WeakSet;
   WEAK_SET_HAS = UNCURRY(WeakSet.prototype.has);
   WEAK_SET_ADD = UNCURRY(WeakSet.prototype.add);
   var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');
   var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');
   var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');
+  var ELEMENT_MATCHES = methodOf(g.Element, 'matches');
   var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');
   var NODE_TYPE = getterOf(g.Node, 'nodeType');
   var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');
@@ -410,6 +455,14 @@
   }
   function isHTML(el, name) { return NAMESPACE_URI(el) === HTML_NS && (name === undefined || LOCAL_NAME(el) === name); }
   function typeOf(el) { var t = GET_ATTRIBUTE(el, 'type'); return t === null ? '' : lowerOf(t); }
+  // Auto-directionality form-associated elements that may append a dirname entry.
+  function isAutoDirControl(local, type) {
+    if (local === 'textarea') return true;
+    if (local !== 'input') return false;
+    return type !== 'date' && type !== 'month' && type !== 'week' && type !== 'time' &&
+      type !== 'datetime-local' && type !== 'number' && type !== 'range' && type !== 'color' &&
+      type !== 'checkbox' && type !== 'radio' && type !== 'file' && type !== 'image';
+  }
   // A submit button: a button whose type is not button or reset (a missing or unknown type submits), or an input of type submit or image.
   function isSubmitButton(el) {
     var type = typeOf(el);
@@ -462,7 +515,7 @@
   // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off
   // whatever happens there (a script the browser stops runs no finally clause).
   function entryList(form, submitter, charset) {
-    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, fd;
+    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd;
     if (native.entryListBusy(form)) return null;
     controls = controlsOf(form) || [];
     // An image button is not among the listed controls: its entries go before the first control that follows it.
@@ -501,6 +554,12 @@
       } else {
         value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));
         add(list, name, SAFE_STRING(value));
+      }
+      if (isAutoDirControl(local, type)) {
+        dirname = GET_ATTRIBUTE(el, 'dirname');
+        if (dirname !== null && dirname !== '') {
+          add(list, dirname, ELEMENT_MATCHES(el, ':dir(rtl)') ? 'rtl' : 'ltr');
+        }
       }
     }
     if (image !== null) imageEntries(list, image);
@@ -832,7 +891,7 @@
   def(g, 'Headers', Headers);
 
   // ---- Request
-  var METHODS = { DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
+  var METHODS = { __proto__: null, DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
   var CREDENTIALS = ['omit', 'same-origin', 'include'];
   var MODES = ['same-origin', 'no-cors', 'cors', 'navigate'];
   var REDIRECTS = ['follow', 'error', 'manual'];
@@ -843,7 +902,7 @@
     'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
   function requestReferrer(value) {
     var u;
-    value = String(value);
+    value = SAFE_STRING(value);
     if (value === '') return '';
     u = absoluteURL(value, apiBase());
     if (u === 'about:client' || !native.ownsURL(u)) return 'about:client';
@@ -851,33 +910,62 @@
   }
   class Request {
     constructor(input, init = undefined) {
-      var src = input instanceof Request ? input : null, b, method, headers, mode, cache;
+      var src = input instanceof Request ? input : null, b, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;
+      var givenBody, givenCache, givenCredentials, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,
+          givenReferrerPolicy, givenSignal;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
       hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
-      method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');
-      if (METHODS[method.toUpperCase()]) method = method.toUpperCase();
-      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
-      if (/^(connect|trace|track)$/i.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' HTTP method is unsupported.");
-      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))
-        throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
-      mode = init.mode !== undefined ? String(init.mode) : (src ? (src._mode === 'navigate' ? 'same-origin' : src._mode) : 'cors');
+      // The members are read once each, in the order a dictionary is converted (that of their names), and a string is made of
+      // one as it is read: a page's getter or toString cannot give the checks one value and the request another.
+      givenBody = init.body;
+      givenCache = init.cache;
+      if (givenCache !== undefined) givenCache = SAFE_STRING(givenCache);
+      givenCredentials = init.credentials;
+      if (givenCredentials !== undefined) givenCredentials = SAFE_STRING(givenCredentials);
+      givenHeaders = init.headers;
+      givenKeepalive = init.keepalive;
+      givenMethod = init.method;
+      if (givenMethod !== undefined) givenMethod = SAFE_STRING(givenMethod);
+      givenMode = init.mode;
+      if (givenMode !== undefined) givenMode = SAFE_STRING(givenMode);
+      givenRedirect = init.redirect;
+      if (givenRedirect !== undefined) givenRedirect = SAFE_STRING(givenRedirect);
+      givenReferrer = init.referrer;
+      if (givenReferrer !== undefined) givenReferrer = SAFE_STRING(givenReferrer);
+      givenReferrerPolicy = init.referrerPolicy;
+      if (givenReferrerPolicy !== undefined) givenReferrerPolicy = SAFE_STRING(givenReferrerPolicy);
+      givenSignal = init.signal;
+      method = givenMethod !== undefined ? givenMethod : (src ? SAFE_STRING(src._method) : 'GET');
+      if (METHODS[STRING_UPPER(method)]) method = STRING_UPPER(method);
+      if (!REGEXP_TEST(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, method)) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
+      if (REGEXP_TEST(/^(connect|trace|track)$/i, method)) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': '" + method + "' HTTP method is unsupported.");
+      if (givenMode !== undefined && (!oneOf(MODES, givenMode) || givenMode === 'navigate'))
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + givenMode + "'.");
+      if (givenMode !== undefined) {
+        mode = givenMode;
+      } else if (src) {
+        mode = SAFE_STRING(src._mode);
+        if (mode === 'navigate') mode = 'same-origin';
+      } else {
+        mode = 'cors';
+      }
       // A no-cors request has only a safelisted method and the no-CORS-safelisted headers.
       if (mode === 'no-cors' && method !== 'GET' && method !== 'HEAD' && method !== 'POST')
-        throw new TypeError("Failed to construct 'Request': '" + method + "' is unsupported in no-cors mode.");
-      headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': '" + method + "' is unsupported in no-cors mode.");
+      headers = requestHeaders(givenHeaders !== undefined ? givenHeaders : (src ? src._headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');
       hidden(this, '_method', method);
       hidden(this, '_headers', headers);
-      b = init.body !== undefined ? extractBody(init.body) : (src ? { src: src._body, type: null } : { src: null, type: null });
-      if (b.src !== null && (method === 'GET' || method === 'HEAD')) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
+      b = givenBody !== undefined ? extractBody(givenBody) : (src ? { src: src._body, type: null } : { src: null, type: null });
+      if (b.src !== null && (method === 'GET' || method === 'HEAD')) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
-      if (init.credentials !== undefined && CREDENTIALS.indexOf(String(init.credentials)) < 0)
-        throw new TypeError("Failed to construct 'Request': The provided value '" + init.credentials + "' is not a valid enum value of type RequestCredentials.");
-      if (init.cache !== undefined && CACHES.indexOf(String(init.cache)) < 0)
-        throw new TypeError("Failed to construct 'Request': The provided value '" + init.cache + "' is not a valid enum value of type RequestCache.");
-      cache = init.cache !== undefined ? String(init.cache) : (src ? src._cache : 'default');
+      if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenCredentials + "' is not a valid enum value of type RequestCredentials.");
+      if (givenCache !== undefined && !oneOf(CACHES, givenCache))
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenCache + "' is not a valid enum value of type RequestCache.");
+      cache = givenCache !== undefined ? givenCache : (src ? SAFE_STRING(src._cache) : 'default');
       if (cache === 'only-if-cached' && mode !== 'same-origin')
-        throw new TypeError("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
       hidden(this, '_stream', null);
@@ -885,22 +973,28 @@
       hidden(this, '_cloned', false);
       hidden(this, '_aborted', false);
       hidden(this, '_abortReason', undefined);
-      if (src && b.src !== null && init.body === undefined) src._cloned = this._cloned = true;
-      hidden(this, '_credentials', init.credentials !== undefined ? String(init.credentials) : (src ? src._credentials : 'same-origin'));
+      if (src && b.src !== null && givenBody === undefined) src._cloned = this._cloned = true;
+      credentials = givenCredentials !== undefined ? givenCredentials : (src ? SAFE_STRING(src._credentials) : 'same-origin');
+      hidden(this, '_credentials', credentials);
       hidden(this, '_mode', mode);
       hidden(this, '_cache', cache);
-      if (init.redirect !== undefined && REDIRECTS.indexOf(String(init.redirect)) < 0)
-        throw new TypeError("Failed to construct 'Request': The provided value '" + init.redirect + "' is not a valid enum value of type RequestRedirect.");
-      hidden(this, '_redirect', init.redirect !== undefined ? String(init.redirect) : (src ? src._redirect : 'follow'));
-      hidden(this, '_referrer', init.referrer !== undefined ? requestReferrer(init.referrer) : (src ? src._referrer : 'about:client'));
-      if (init.referrerPolicy !== undefined && REFERRER_POLICIES.indexOf(String(init.referrerPolicy)) < 0)
-        throw new TypeError("Failed to construct 'Request': The provided value '" + init.referrerPolicy + "' is not a valid enum value of type ReferrerPolicy.");
-      hidden(this, '_referrerPolicy', init.referrerPolicy !== undefined ? String(init.referrerPolicy) : (src ? src._referrerPolicy : ''));
-      hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new g.AbortController().signal));
-      hidden(this, '_keepalive', init.keepalive !== undefined ? !!init.keepalive : (src ? src._keepalive : false));
+      if (givenRedirect !== undefined && !oneOf(REDIRECTS, givenRedirect))
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenRedirect + "' is not a valid enum value of type RequestRedirect.");
+      redirect = givenRedirect !== undefined ? givenRedirect : (src ? SAFE_STRING(src._redirect) : 'follow');
+      hidden(this, '_redirect', redirect);
+      referrer = givenReferrer !== undefined ? requestReferrer(givenReferrer) : (src ? SAFE_STRING(src._referrer) : 'about:client');
+      hidden(this, '_referrer', referrer);
+      if (givenReferrerPolicy !== undefined && !oneOf(REFERRER_POLICIES, givenReferrerPolicy))
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenReferrerPolicy + "' is not a valid enum value of type ReferrerPolicy.");
+      referrerPolicy = givenReferrerPolicy !== undefined ? givenReferrerPolicy : (src ? SAFE_STRING(src._referrerPolicy) : '');
+      hidden(this, '_referrerPolicy', referrerPolicy);
+      if (givenSignal !== undefined && givenSignal !== null && !IS_SIGNAL(givenSignal))
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.");
+      hidden(this, '_signal', givenSignal !== undefined && givenSignal !== null ? givenSignal : (src ? src._signal : new SAFE_ABORT_CONTROLLER().signal));
+      hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));
       // A request that may outlive its page has its whole body at once.
-      if (this._keepalive && ReadableStreamClass && init.body instanceof ReadableStreamClass)
-        throw new TypeError("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
+      if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
     }
     get url() { return this._url; }
     get method() { return this._method; }
@@ -954,7 +1048,7 @@
       if (signal && signal.aborted) { reject(abortReason()); return; }
       headers = new Headers(request._headers);
       body = request._body;
-      if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();
+      if (REGEXP_TEST(/^(data|blob|file):/i, request._url)) headers = new Headers();
       // A request kept alive whose body does not fit under the limit with the others fails.
       if (request._keepalive && isWebURL(request._url)) {
         kept = body === null ? 0 : sentLength(body);
@@ -1329,10 +1423,10 @@
       return this._documentOf();
     }
     open(method, url, async = undefined, user, password) {
-      var m = String(method);
-      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(m)) throw new DOMException("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' is not a valid HTTP method.", 'SyntaxError');
-      if (/^(connect|trace|track)$/i.test(m)) throw new DOMException("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' HTTP method is unsupported.", 'SecurityError');
-      if (METHODS[m.toUpperCase()]) m = m.toUpperCase();
+      var m = SAFE_STRING(method);
+      if (!REGEXP_TEST(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, m)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' is not a valid HTTP method.", 'SyntaxError');
+      if (REGEXP_TEST(/^(connect|trace|track)$/i, m)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' HTTP method is unsupported.", 'SecurityError');
+      if (METHODS[STRING_UPPER(m)]) m = STRING_UPPER(m);
       this._abortQuiet();
       this._method = m;
       this._url = absoluteURL(SAFE_STRING(url), apiBase());
@@ -1344,7 +1438,7 @@
     }
     setRequestHeader(name, value) {
       if (this._state !== 1 || this._sent) throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
-      var n = normName(name), v = normValue(value);
+      var n = normName(name), v = normValue(byteString(value));
       if (forbiddenHeader(n, v)) return;
       this._headers.append(n, v);
     }
@@ -1520,14 +1614,16 @@
       fire(this, 'loadend', length, this._contentLength);
     }
     send(body = undefined) {
-      var self = this, b, headers, got, id;
+      var self = this, b, headers, lines, got, id;
       if (this._state !== 1 || this._sent) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
       if (this._method === 'GET' || this._method === 'HEAD') body = null;
       b = extractBody(body);
       headers = new Headers(this._headers);
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
-      if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();
+      if (REGEXP_TEST(/^(data|blob|file):/i, this._url)) headers = new Headers();
+      // The lines are made before the request counts as sent: a line the native refuses is thrown out of send().
+      lines = headerLines(headers);
       this._sent = true;
       // An asynchronous request with a body tells of its upload.  A handler may end the request, or open and send another.
       this._uploadLength = this._async && b.src !== null ? sentLength(b.src) : -1;
@@ -1545,7 +1641,7 @@
       if (!this._async) {
         // A web resource is requested with its method, headers and body, and its status and headers are reported.
         if (native.syncSend && isWebURL(this._url, g.location.href)) {
-          got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
+          got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);
           return;
@@ -1567,7 +1663,7 @@
           fire(self, 'loadend');
         }, this._timeout);
       }
-      id = this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {
+      id = this._id = startRequest(this._method, this._url, lines, b.src, function (error, status, finalUrl, lines, buffer) {
         self._finish(error, status, finalUrl, lines, buffer);
       }, this._withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, undefined, function (kind, a, b, c) {
         // A script that ended or began another request in a handler hears no more of this one.

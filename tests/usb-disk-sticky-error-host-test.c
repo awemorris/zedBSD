@@ -17,6 +17,13 @@
  * The driver says once in the log why the disk refuses, unless the medium is
  * gone, which takes nothing anyway.
  *
+ * A write the device refused for its own blocks (a current MEDIUM ERROR) puts
+ * nothing else in doubt: it answers EIO and the disk goes on.
+ *
+ * A device tells that a write it had taken was lost with the sense of a later
+ * command, whatever that is (a deferred error).  The disk refuses writes from
+ * then on, so that the next flush does not succeed.
+ *
  * The driver is built as it is, included below: src/drivers/usb/usb-storage.c
  * (Bulk-Only Transport), or src/drivers/usb/usb-uas-disk.c when
  * TEST_DRIVER_UAS is defined.  The device is a SCSI target in this file,
@@ -32,7 +39,19 @@
  *   new-medium       the medium is replaced after a flush timed out
  *   refusal          the error a disk refuses with, for each error it kept
  *   gone-flush       a flush is told that the medium is not there
+ *   bad-sector       writes meet a bad sector, and others go on
+ *   bad-sector-flush a flush meets a bad sector
+ *   lost-write       a command of each kind brings a deferred error
+ *   nothing-lost     a read and a poll bring an error that loses no write
+ *   lost-attention   a poll brings a deferred UNIT ATTENTION
+ *   lost-before      the probe of a new medium brings a deferred error
+ *   lost-recovery    (UAS) the probe after a reset brings a deferred error
+ *   uncertain-write  (UAS) a write fails with a sense or a status that leaves
+ *                    more than its own blocks in doubt
+ *   attention-write  (UAS) a write is told that the device was reset
  *   lost-transport   (UAS) the transport cannot be brought back for a write
+ *   time-limits      (UAS) the limit each command is given
+ *   named-block      (UAS) a refused write names a block in the sense
  *
  * Build and run it with tests/usb-disk-sticky-error-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -46,6 +65,8 @@
 #include <stdio.h>
 
 void abort(void);
+void *malloc(size_t);
+void free(void *);
 int strcmp(const char *, const char *);
 char *strstr(const char *, const char *);
 
@@ -107,8 +128,32 @@ struct scenario {
 };
 
 /*
+ * How a command ends that the target answers but does not carry out: the SCSI
+ * status, and the sense with it (response code 0: a sense that says nothing).
+ * The information field names block, and says whether it is valid; a block of
+ * 0 that is not valid leaves the field out.
+ */
+struct refusal {
+	uint8_t status;
+	uint8_t response;
+	uint8_t key;
+	uint8_t asc;
+	uint8_t ascq;
+	int block_valid;
+	uint64_t block;
+};
+
+/* How the descriptor format places the information descriptor. */
+enum sense_shape {
+	SENSE_PLAIN,
+	SENSE_AFTER_OTHER,
+	SENSE_CUT
+};
+
+/*
  * The SCSI target behind the transport: whether its medium can be removed,
- * the failure armed for one opcode, whether the medium was replaced and not
+ * the failure armed for one opcode (of the transport, or with refuse set an
+ * answer of the target), whether the medium was replaced and not
  * told yet, whether it left, and how many writes and flushes reached it.
  */
 struct target {
@@ -116,6 +161,8 @@ struct target {
 	unsigned fail_opcode;
 	unsigned fail_count;
 	int fail_error;
+	int refuse;
+	struct refusal refusal;
 	int changed;
 	int absent;
 	unsigned writes;
@@ -128,6 +175,10 @@ static struct uas_disk device_state;
 
 /* What bringing the transport back answers (0: it works). */
 static int recover_error;
+
+/* The limit, in milliseconds, the first and the last command of each opcode was given. */
+static unsigned first_limit[256];
+static unsigned last_limit[256];
 #else
 /* The stage of a Bulk-Only command the next bulk transfer carries. */
 enum bot_stage {
@@ -162,13 +213,22 @@ static char in_handle;
 static char out_handle;
 #endif
 
+/* The blocks of the next read or write, and where the descriptors of a sense stand. */
+static uint32_t request_blocks = 1U;
+static enum sense_shape sense_shape;
+
 /* The target, and the sense a refused command left for REQUEST SENSE. */
 static struct target target;
 static int sense_pending;
 static int sense_absent;
+static int sense_refusal;
 
-/* How often the driver said in the log that a disk refuses writes. */
+/* How often the driver said in the log that a disk refuses writes, and that a write met a bad medium. */
 static unsigned refusals_said;
+
+/* How often the driver took back that the earlier writes are on the medium. */
+static unsigned proofs_forgotten;
+static unsigned bad_writes_said;
 
 /* The disks published one after the other, and how many there were. */
 static struct disk disks[4];
@@ -183,33 +243,64 @@ static char device_handle;
 
 static void scenario_timed_out_flush(void);
 static void scenario_timed_out_write(void);
+#ifdef TEST_DRIVER_BOT
+static void scenario_saved_write(void);
+#endif
 static void scenario_timed_out_read(void);
 static void scenario_other_error(void);
 static void scenario_new_medium(void);
 static void scenario_refusal(void);
 static void scenario_gone_flush(void);
+static void scenario_bad_sector(void);
+static void scenario_bad_sector_flush(void);
+static void scenario_lost_write(void);
+static void scenario_nothing_lost(void);
+static void scenario_lost_attention(void);
+static void scenario_lost_before(void);
 #ifdef TEST_DRIVER_UAS
+static void scenario_lost_recovery(void);
+static void scenario_uncertain_write(void);
+static void scenario_attention_write(void);
 static void scenario_lost_transport(void);
+static void scenario_time_limits(void);
+static void scenario_named_block(void);
+static void name_block(uint8_t response, int block_valid, uint64_t block, int refused);
 #endif
 static void setup(void);
 static int control_step(void);
 static void arm(unsigned opcode, int error);
+static void arm_refusal(unsigned opcode, const struct refusal *refusal);
 static int request(enum bio_op op);
+static int bring(unsigned opcode, const struct refusal *refusal);
 static void expect_refused(int error);
 static int target_run(const uint8_t *cdb, uint8_t *buffer, size_t length, size_t *moved, int *check);
-static void target_sense(uint8_t *sense);
+static size_t target_sense(uint8_t *sense);
 
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
 	{ "timed-out-flush", scenario_timed_out_flush, 0 },
 	{ "timed-out-write", scenario_timed_out_write, 0 },
+#ifdef TEST_DRIVER_BOT
+	{ "saved-write", scenario_saved_write, 0 },
+#endif
 	{ "timed-out-read", scenario_timed_out_read, 0 },
 	{ "other-error", scenario_other_error, 0 },
 	{ "new-medium", scenario_new_medium, 1 },
 	{ "refusal", scenario_refusal, 0 },
 	{ "gone-flush", scenario_gone_flush, 0 },
+	{ "bad-sector", scenario_bad_sector, 0 },
+	{ "bad-sector-flush", scenario_bad_sector_flush, 0 },
+	{ "lost-write", scenario_lost_write, 0 },
+	{ "nothing-lost", scenario_nothing_lost, 0 },
+	{ "lost-attention", scenario_lost_attention, 0 },
+	{ "lost-before", scenario_lost_before, 1 },
 #ifdef TEST_DRIVER_UAS
+	{ "lost-recovery", scenario_lost_recovery, 0 },
+	{ "uncertain-write", scenario_uncertain_write, 0 },
+	{ "attention-write", scenario_attention_write, 0 },
 	{ "lost-transport", scenario_lost_transport, 0 },
+	{ "time-limits", scenario_time_limits, 0 },
+	{ "named-block", scenario_named_block, 0 },
 #endif
 };
 
@@ -262,7 +353,7 @@ scenario_timed_out_flush(void)
 	CHECK(refusals_said == 1U);
 }
 
-/* A write that timed out answers so; the driver that remembers it refuses later ones as EROFS. */
+/* A write that timed out answers so, and the driver, which cannot tell what of it was taken, refuses later ones as EROFS. */
 static void
 scenario_timed_out_write(void)
 {
@@ -273,19 +364,34 @@ scenario_timed_out_write(void)
 	error = request(BIO_WRITE);
 	CHECK(error == ETIMEDOUT);
 
-#ifdef TEST_DRIVER_UAS
-	/* The UAS driver cannot tell what of the write reached the medium. */
+	/* What comes after is refused, and the log says so once. */
 	expect_refused(EROFS);
 	CHECK(refusals_said == 1U);
-#else
-	/* The Bulk-Only driver leaves a failed write to its writer and goes on. */
+}
+
+#ifdef TEST_DRIVER_BOT
+/* A write that the second try after the reset saved is proven, and nothing is refused. */
+static void
+scenario_saved_write(void)
+{
+	int error;
+
+	/* Only the first try times out. */
+	arm(TEST_OPCODE_WRITE, ETIMEDOUT);
+	target.fail_count = 1U;
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	CHECK(target.fail_count == 0);
+
+	/* Later writes and flushes go on. */
+	CHECK(device_state.flush_error == 0);
 	error = request(BIO_WRITE);
 	CHECK(error == 0);
 	error = request(BIO_FLUSH);
 	CHECK(error == 0);
 	CHECK(refusals_said == 0U);
-#endif
 }
+#endif
 
 /* A read that timed out leaves writes and flushes alone. */
 static void
@@ -389,7 +495,289 @@ scenario_gone_flush(void)
 	CHECK(refusals_said == 0U);
 }
 
+/* Writes that meet a bad sector answer EIO each, and the writes and flushes between them go on. */
+static void
+scenario_bad_sector(void)
+{
+	static const struct refusal bad[] = {
+		{ 2U, 0x70U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		{ 2U, 0x72U, 0x03U, 0x0cU, 0x02U, 0, 0 },
+		{ 2U, 0x70U, 0x03U, 0x03U, 0x00U, 0, 0 },
+	};
+	size_t index;
+	unsigned writes;
+	unsigned flushes;
+	int error;
+
+	for (index = 0; index < sizeof(bad) / sizeof(bad[0]); index++) {
+		/* The write that meets the bad sector reports it, as an error of its bytes. */
+		arm_refusal(TEST_OPCODE_WRITE, &bad[index]);
+		error = request(BIO_WRITE);
+		CHECK(error == EIO);
+		CHECK(target.fail_count == 0);
+
+		/* The next write and flush reach the device and succeed. */
+		writes = target.writes;
+		flushes = target.flushes;
+		error = request(BIO_WRITE);
+		CHECK(error == 0);
+		error = request(BIO_FLUSH);
+		CHECK(error == 0);
+		CHECK(target.writes == writes + 1U);
+		CHECK(target.flushes == flushes + 1U);
+	}
+
+	/* Nothing is remembered, and nothing is said of a disk that refuses. */
+	CHECK(device_state.flush_error == 0);
+	CHECK(refusals_said == 0U);
+
 #ifdef TEST_DRIVER_UAS
+	/* The log names each write that failed. */
+	CHECK(bad_writes_said == 3U);
+#endif
+}
+
+/* A flush that meets a bad sector lost a write that had succeeded, so the disk refuses. */
+static void
+scenario_bad_sector_flush(void)
+{
+	static const struct refusal bad = { 2U, 0x70U, 0x03U, 0x0cU, 0x00U, 0, 0 };
+	int error;
+
+	/* The flush reports its own error. */
+	arm_refusal(TARGET_SYNC, &bad);
+	error = request(BIO_FLUSH);
+	CHECK(error == EIO);
+
+	/* What comes after is refused, and the log says so once. */
+	expect_refused(EROFS);
+	CHECK(refusals_said == 1U);
+}
+
+/* A deferred error makes the disk refuse, whatever command brings it. */
+static void
+scenario_lost_write(void)
+{
+	static const unsigned opcodes[] = {
+		TEST_OPCODE_READ, TARGET_READY, TEST_OPCODE_WRITE, TARGET_SYNC,
+	};
+	static const struct refusal lost[] = {
+		/* MEDIUM ERROR in both formats, HARDWARE ERROR, and a key that says nothing. */
+		{ 2U, 0x71U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		{ 2U, 0x73U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		{ 2U, 0x71U, 0x04U, 0x44U, 0x00U, 0, 0 },
+		{ 2U, 0x71U, 0x00U, 0x00U, 0x00U, 0, 0 },
+	};
+	size_t opcode;
+	size_t index;
+	int error;
+
+	for (opcode = 0; opcode < sizeof(opcodes) / sizeof(opcodes[0]); opcode++) {
+		for (index = 0; index < sizeof(lost) / sizeof(lost[0]); index++) {
+			/* Starts as a disk published anew. */
+			device_state.flush_error = 0;
+			refusals_said = 0;
+			proofs_forgotten = 0;
+
+			/* The command that brings the error was not carried out. */
+			error = bring(opcodes[opcode], &lost[index]);
+			CHECK(error == EIO);
+
+			/* A sync with nothing new to write has to ask the disk again. */
+			CHECK(proofs_forgotten == 1U);
+
+			/* No flush succeeds any more, and the log says so once. */
+			error = request(BIO_FLUSH);
+			CHECK(error == EROFS);
+			expect_refused(EROFS);
+			CHECK(refusals_said == 1U);
+		}
+	}
+
+	/* The disk stays, and none is taken for a bad sector. */
+	CHECK(device_state.disk->d_media_revoked == 0);
+	CHECK(bad_writes_said == 0U);
+}
+
+/* An error of the command itself, or a write that was saved after all, leaves writes alone. */
+static void
+scenario_nothing_lost(void)
+{
+	static const unsigned opcodes[] = { TEST_OPCODE_READ, TARGET_READY };
+	static const struct refusal kept[] = {
+		/* Current errors in both formats. */
+		{ 2U, 0x70U, 0x03U, 0x11U, 0x00U, 0, 0 },
+		{ 2U, 0x72U, 0x03U, 0x11U, 0x00U, 0, 0 },
+		/* Deferred, RECOVERED ERROR. */
+		{ 2U, 0x71U, 0x01U, 0x0cU, 0x01U, 0, 0 },
+		{ 2U, 0x73U, 0x01U, 0x0cU, 0x01U, 0, 0 },
+	};
+	size_t opcode;
+	size_t index;
+	int error;
+
+	for (opcode = 0; opcode < sizeof(opcodes) / sizeof(opcodes[0]); opcode++) {
+		for (index = 0; index < sizeof(kept) / sizeof(kept[0]); index++) {
+			/* The command fails alone. */
+			error = bring(opcodes[opcode], &kept[index]);
+			CHECK(error == EIO);
+			CHECK(device_state.flush_error == 0);
+			CHECK(proofs_forgotten == 0U);
+
+			/* Writes and flushes go on. */
+			error = request(BIO_WRITE);
+			CHECK(error == 0);
+			error = request(BIO_FLUSH);
+			CHECK(error == 0);
+		}
+	}
+
+	CHECK(refusals_said == 0U);
+}
+
+/* A deferred UNIT ATTENTION closes the disk, which says enough. */
+static void
+scenario_lost_attention(void)
+{
+	static const struct refusal attention = { 2U, 0x71U, 0x06U, 0x29U, 0x00U, 0, 0 };
+	int error;
+
+	error = bring(TARGET_READY, &attention);
+	CHECK(error == EIO);
+	CHECK(device_state.disk->d_media_revoked != 0);
+	CHECK(refusals_said == 0U);
+
+	/* No flush succeeds. */
+	error = request(BIO_FLUSH);
+	CHECK(error != 0);
+}
+
+/* What the probe is told before the disk is published is not of the disk's writes. */
+static void
+scenario_lost_before(void)
+{
+	static const struct refusal lost = { 2U, 0x71U, 0x03U, 0x0cU, 0x00U, 0, 0 };
+	struct disk *old;
+	unsigned step;
+	int error;
+
+	/* The new medium's probe meets the error at a command it can do without. */
+	old = device_state.disk;
+	target.changed = 1;
+	arm_refusal(TARGET_MODE_SENSE, &lost);
+	for (step = 0; step < 4U && device_state.disk == old; step++)
+		(void)control_step();
+	CHECK(target.fail_count == 0);
+	CHECK(device_state.disk != NULL);
+	CHECK(device_state.disk != old);
+
+	/* The new disk takes writes and flushes. */
+	CHECK(device_state.flush_error == 0);
+	CHECK(refusals_said == 0U);
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	error = request(BIO_FLUSH);
+	CHECK(error == 0);
+}
+
+#ifdef TEST_DRIVER_UAS
+/* A flush whose transport is brought back by a reset does not succeed when the probe tells of a lost write. */
+static void
+scenario_lost_recovery(void)
+{
+	static const struct refusal lost = { 2U, 0x71U, 0x03U, 0x0cU, 0x00U, 0, 0 };
+	int error;
+
+	/* A read that timed out stops a SuperSpeed transport. */
+	device_state.transport.super_speed = 1;
+	arm(TEST_OPCODE_READ, ETIMEDOUT);
+	error = request(BIO_READ);
+	CHECK(error == ETIMEDOUT);
+	device_state.transport.failed_tag = 1U;
+
+	/* The flush resets the device, whose probe is told of the write. */
+	arm_refusal(TARGET_MODE_SENSE, &lost);
+	error = request(BIO_FLUSH);
+	CHECK(target.fail_count == 0);
+	CHECK(error == EROFS);
+
+	/* The transport works again, and the disk refuses writes only. */
+	expect_refused(EROFS);
+	CHECK(refusals_said == 1U);
+}
+
+/* A write whose failure may be of more than its own blocks makes the disk refuse. */
+static void
+scenario_uncertain_write(void)
+{
+	static const struct refusal uncertain[] = {
+		/* Deferred errors: a write that had succeeded is lost. */
+		{ 2U, 0x71U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		{ 2U, 0x73U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		/* HARDWARE ERROR, ILLEGAL REQUEST, DATA PROTECT and ABORTED COMMAND. */
+		{ 2U, 0x70U, 0x04U, 0x44U, 0x00U, 0, 0 },
+		{ 2U, 0x70U, 0x05U, 0x24U, 0x00U, 0, 0 },
+		{ 2U, 0x70U, 0x07U, 0x27U, 0x00U, 0, 0 },
+		{ 2U, 0x72U, 0x0bU, 0x47U, 0x00U, 0, 0 },
+		/* A sense that says nothing. */
+		{ 2U, 0x00U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		/* BUSY: only CHECK CONDITION has a sense. */
+		{ 8U, 0x70U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+	};
+	struct drv_usb_scsi_sense sense;
+	size_t index;
+	int alone;
+	int error;
+
+	for (index = 0; index < sizeof(uncertain) / sizeof(uncertain[0]); index++) {
+		/* Starts as a disk published anew. */
+		device_state.flush_error = 0;
+		refusals_said = 0;
+
+		/* By its sense alone the failure is not one of its own blocks. */
+		kern_memset(&sense, 0, sizeof(sense));
+		if (uncertain[index].status == 2U && uncertain[index].response != 0) {
+			sense.valid = 1;
+			sense.response_code = uncertain[index].response;
+			sense.key = uncertain[index].key;
+		}
+		alone = uas_write_failed_alone(&sense);
+		CHECK(alone == 0);
+
+		/* The write reports its failure. */
+		arm_refusal(TEST_OPCODE_WRITE, &uncertain[index]);
+		error = request(BIO_WRITE);
+		CHECK(error == EIO);
+
+		/* What comes after is refused, and the log says so once. */
+		expect_refused(EROFS);
+		CHECK(refusals_said == 1U);
+	}
+
+	/* None of them is taken for a bad sector. */
+	CHECK(bad_writes_said == 0U);
+}
+
+/* A write that is told of a reset keeps its failure, and the disk is retired. */
+static void
+scenario_attention_write(void)
+{
+	static const struct refusal reset = { 2U, 0x70U, 0x06U, 0x29U, 0x00U, 0, 0 };
+	int error;
+
+	/* The write reports its failure, which closes the disk. */
+	arm_refusal(TEST_OPCODE_WRITE, &reset);
+	error = request(BIO_WRITE);
+	CHECK(error == EIO);
+	CHECK(device_state.disk->d_media_revoked != 0);
+
+	/* The failure is kept all the same, and nothing is served any more. */
+	CHECK(device_state.flush_error != 0);
+	error = request(BIO_WRITE);
+	CHECK(error == ENXIO);
+	CHECK(refusals_said == 0U);
+}
+
 /*
  * A transport that cannot be brought back for a write: that write answers why,
  * and no later write or flush is taken, also once the transport works again.
@@ -422,6 +810,132 @@ scenario_lost_transport(void)
 
 	/* The log says so once. */
 	CHECK(refusals_said == 1U);
+}
+
+/* The limit each command of the UAS disk is given. */
+static void
+scenario_time_limits(void)
+{
+	int error;
+
+	/* The probe asked for the cache flush before the disk was published. */
+	CHECK(first_limit[TARGET_SYNC] == 5000U);
+
+	/* The reads, writes and flushes of the published disk. */
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	error = request(BIO_FLUSH);
+	CHECK(error == 0);
+	error = request(BIO_READ);
+	CHECK(error == 0);
+	CHECK(last_limit[TARGET_WRITE16] == 30000U);
+	CHECK(last_limit[TARGET_READ16] == 30000U);
+	CHECK(last_limit[TARGET_SYNC] == 60000U);
+
+	/* The control worker's poll of the published disk is no media access. */
+	error = control_step();
+	CHECK(error == 0);
+	CHECK(last_limit[TARGET_READY] == 5000U);
+}
+
+/*
+ * A write of the blocks 8 to 15 that meets a bad medium fails alone when the
+ * sense names one of them or none, and keeps the disk from writing when it
+ * names another.
+ */
+static void
+scenario_named_block(void)
+{
+	static const uint8_t formats[] = { 0x70U, 0x72U };
+	struct drv_usb_uas_result *result;
+	uint64_t block;
+	size_t index;
+	size_t offset;
+	int named;
+
+	request_blocks = 8U;
+
+	for (index = 0; index < sizeof(formats) / sizeof(formats[0]); index++) {
+		/* The first and the last block of the write are its own. */
+		name_block(formats[index], 1, 8U, 0);
+		name_block(formats[index], 1, 15U, 0);
+
+		/* The block before, the one after, a far one and the first of the disk are not. */
+		name_block(formats[index], 1, 7U, 1);
+		name_block(formats[index], 1, 16U, 1);
+		name_block(formats[index], 1, 4000U, 1);
+		name_block(formats[index], 1, 0U, 1);
+
+		/* A field that is not said to be valid names nothing. */
+		name_block(formats[index], 0, 4000U, 0);
+	}
+
+	/* The descriptor format holds 64 bits. */
+	name_block(0x72U, 1, ((uint64_t)1 << 32) + 8U, 1);
+
+	/* The information descriptor may follow another one. */
+	sense_shape = SENSE_AFTER_OTHER;
+	name_block(0x72U, 1, 4000U, 1);
+
+	/* A descriptor that the sense cuts short names nothing. */
+	sense_shape = SENSE_CUT;
+	name_block(0x72U, 1, 4000U, 0);
+	sense_shape = SENSE_PLAIN;
+
+	/* Descriptors that run to the end of the buffer are not read past it. */
+	result = malloc(sizeof(*result));
+	CHECK(result != NULL);
+	kern_memset(result, 0, sizeof(*result));
+	result->sense_length = sizeof(result->sense);
+	result->sense[0] = 0x72U;
+	result->sense[7] = 255U;
+	for (offset = 8; offset < 248U; offset += 12U) {
+		result->sense[offset] = 0x01U;
+		result->sense[offset + 1U] = 0x0aU;
+	}
+	result->sense[offset] = 0x00U;
+	result->sense[offset + 1U] = 0x0aU;
+	result->sense[offset + 2U] = 0x80U;
+	named = uas_sense_block(result, &block);
+	CHECK(named == 0);
+	free(result);
+}
+
+/* Refuses one write with a sense that names a block, and checks whether the disk goes on. */
+static void
+name_block(
+	uint8_t response,
+	int block_valid,
+	uint64_t block,
+	int refused)
+{
+	struct refusal bad = { 2U, 0x70U, 0x03U, 0x0cU, 0x00U, 0, 0 };
+	int error;
+
+	bad.response = response;
+	bad.block_valid = block_valid;
+	bad.block = block;
+
+	/* Starts as a disk published anew. */
+	device_state.flush_error = 0;
+	refusals_said = 0;
+
+	/* The write reports its failure either way. */
+	arm_refusal(TEST_OPCODE_WRITE, &bad);
+	error = request(BIO_WRITE);
+	CHECK(error == EIO);
+
+	/* What comes after depends on whose block it was. */
+	if (refused) {
+		expect_refused(EROFS);
+		CHECK(refusals_said == 1U);
+	} else {
+		error = request(BIO_WRITE);
+		CHECK(error == 0);
+		error = request(BIO_FLUSH);
+		CHECK(error == 0);
+		CHECK(refusals_said == 0U);
+	}
 }
 #endif
 
@@ -482,6 +996,19 @@ arm(
 	target.fail_opcode = opcode;
 	target.fail_count = TEST_ATTEMPTS;
 	target.fail_error = error;
+	target.refuse = 0;
+}
+
+/* Makes the target refuse the next command of one kind, which no driver sends again by itself. */
+static void
+arm_refusal(
+	unsigned opcode,
+	const struct refusal *refusal)
+{
+	target.fail_opcode = opcode;
+	target.fail_count = 1U;
+	target.refuse = 1;
+	target.refusal = *refusal;
 }
 
 /* Sends one request of one block to the disk and reports its answer. */
@@ -489,7 +1016,7 @@ static int
 request(
 	enum bio_op op)
 {
-	static uint8_t block[TEST_BLOCK_SIZE];
+	static uint8_t block[TEST_BLOCK_SIZE * 8U];
 	struct bio bio;
 	int error;
 
@@ -499,7 +1026,7 @@ request(
 	bio.b_disk = device_state.disk;
 	if (op != BIO_FLUSH) {
 		bio.b_mapped_block = 8U;
-		bio.b_block_count = 1U;
+		bio.b_block_count = request_blocks;
 		bio.b_data = block;
 	}
 
@@ -511,6 +1038,31 @@ request(
 
 	/* Reports the answer the request got. */
 	return request_error;
+}
+
+/* Has one command bring a refusal of the target, and reports what the driver answers to it. */
+static int
+bring(
+	unsigned opcode,
+	const struct refusal *refusal)
+{
+	int error;
+
+	arm_refusal(opcode, refusal);
+
+	/* The control worker polls; the others are requests. */
+	if (opcode == TARGET_READY)
+		error = control_step();
+	else if (opcode == TARGET_SYNC)
+		error = request(BIO_FLUSH);
+	else if (opcode == TEST_OPCODE_WRITE)
+		error = request(BIO_WRITE);
+	else
+		error = request(BIO_READ);
+
+	/* The command met the refusal. */
+	CHECK(target.fail_count == 0);
+	return error;
 }
 
 /* Checks that writes and flushes are refused with one error without reaching the target, and reads go on. */
@@ -547,7 +1099,7 @@ expect_refused(
  * Runs one SCSI command on the target.
  *
  * Reports the transport's error, 0 when the target answered; *check is then
- * whether the answer is CHECK CONDITION, and *moved the bytes of data.
+ * the SCSI status (0: GOOD, 2: CHECK CONDITION), and *moved the bytes of data.
  */
 static int
 target_run(
@@ -569,21 +1121,28 @@ target_run(
 	/* The failure armed for this command. */
 	if (target.fail_count != 0 && cdb[0] == target.fail_opcode) {
 		target.fail_count--;
-		return target.fail_error;
+		if (!target.refuse)
+			return target.fail_error;
+
+		/* The target takes the data and answers that it did not carry the command out. */
+		sense_refusal = 1;
+		*moved = length;
+		*check = target.refusal.status;
+		return 0;
 	}
 
 	/* A replaced medium is told once, by the first command after it that asks. */
 	if (target.changed && cdb[0] == TARGET_READY) {
 		target.changed = 0;
 		sense_pending = 1;
-		*check = 1;
+		*check = 2;
 		return 0;
 	}
 
 	/* A medium that left is told by the sense of the flush that meets it. */
 	if (target.absent && cdb[0] == TARGET_SYNC) {
 		sense_absent = 1;
-		*check = 1;
+		*check = 2;
 		return 0;
 	}
 
@@ -594,8 +1153,7 @@ target_run(
 		break;
 	case TARGET_SENSE:
 		CHECK(length >= 18U);
-		target_sense(buffer);
-		*moved = 18U;
+		*moved = target_sense(buffer);
 		break;
 	case TARGET_INQUIRY:
 		/* A disk, whose medium can be removed or not. */
@@ -641,14 +1199,78 @@ target_run(
 	return 0;
 }
 
-/* Writes the sense of the last refusal: the medium may have changed, or left, or nothing. */
-static void
+/*
+ * Writes the sense of the last refusal: what was armed, or the medium may have
+ * changed, or left, or nothing.  Returns its length, 18 bytes unless the
+ * descriptor format holds an information descriptor.
+ */
+static size_t
 target_sense(
 	uint8_t *sense)
 {
+	size_t length;
+	size_t offset;
+	unsigned i;
+	int has_block;
+
+	length = 18U;
 	kern_memset(sense, 0, 18U);
 	sense[0] = 0x70U;
 	sense[7] = 10U;
+
+	/* The sense that was armed, in the descriptor or in the fixed format. */
+	if (sense_refusal) {
+		sense[0] = target.refusal.response;
+		has_block = target.refusal.block_valid || target.refusal.block != 0;
+		if (target.refusal.response >= 0x72U) {
+			sense[1] = target.refusal.key;
+			sense[2] = target.refusal.asc;
+			sense[3] = target.refusal.ascq;
+			sense[7] = 0;
+
+			/* The information descriptor, perhaps after one of another type. */
+			if (has_block) {
+				offset = 8U;
+				if (sense_shape == SENSE_AFTER_OTHER)
+					offset += 12U;
+
+				kern_memset(sense, 0, offset + 12U);
+				sense[0] = target.refusal.response;
+				sense[1] = target.refusal.key;
+				sense[2] = target.refusal.asc;
+				sense[3] = target.refusal.ascq;
+				sense[7] = (uint8_t)(offset + 4U);
+				if (sense_shape == SENSE_AFTER_OTHER) {
+					sense[8] = 0x01U;
+					sense[9] = 0x0aU;
+				}
+
+				sense[offset] = 0x00U;
+				sense[offset + 1U] = 0x0aU;
+				if (target.refusal.block_valid)
+					sense[offset + 2U] = 0x80U;
+				for (i = 0; i < 8U; i++)
+					sense[offset + 4U + i] = (uint8_t)(target.refusal.block >> ((7U - i) * 8U));
+
+				length = offset + 12U;
+				if (sense_shape == SENSE_CUT)
+					length = offset + 8U;
+			}
+		} else {
+			sense[2] = target.refusal.key;
+			sense[12] = target.refusal.asc;
+			sense[13] = target.refusal.ascq;
+
+			/* The information field of the fixed format, four bytes from byte 3. */
+			if (has_block) {
+				if (target.refusal.block_valid)
+					sense[0] |= 0x80U;
+				for (i = 0; i < 4U; i++)
+					sense[3U + i] = (uint8_t)(target.refusal.block >> ((3U - i) * 8U));
+			}
+		}
+		sense_refusal = 0;
+	}
 
 	/* UNIT ATTENTION, not ready to ready change. */
 	if (sense_pending) {
@@ -663,6 +1285,9 @@ target_sense(
 		sense[12] = 0x3aU;
 		sense_absent = 0;
 	}
+
+	/* Reports how much of the sense there is. */
+	return length;
 }
 
 /*
@@ -751,7 +1376,8 @@ void
 disk_persistence_forget(
 	struct disk *disk)
 {
-	(void)disk;
+	if (disk != NULL)
+		proofs_forgotten++;
 }
 
 void
@@ -811,6 +1437,10 @@ kern_logf(
 	/* Counts the line that says why a disk takes no more writes. */
 	if (strstr(format, "the disk refuses writes until") != NULL)
 		refusals_said++;
+
+	/* Counts the line that names a write the medium did not take. */
+	if (strstr(format, "the medium did not take a write") != NULL)
+		bad_writes_said++;
 }
 
 enum drv_usb_device_state
@@ -839,6 +1469,7 @@ drv_usb_uas_transport_execute(
 	unsigned timeout_ms,
 	struct drv_usb_uas_result *result)
 {
+	unsigned opcode;
 	int check;
 	int error;
 
@@ -848,6 +1479,12 @@ drv_usb_uas_transport_execute(
 	CHECK(timeout_ms != 0);
 	kern_memset(result, 0, sizeof(*result));
 
+	/* Keeps the limit the command was given. */
+	opcode = ((const uint8_t *)cdb)[0];
+	if (first_limit[opcode] == 0)
+		first_limit[opcode] = timeout_ms;
+	last_limit[opcode] = timeout_ms;
+
 	/* Runs the command; a failed transfer stops the transport. */
 	error = target_run(cdb, buffer, length, &result->transferred, &check);
 	if (error != 0) {
@@ -856,10 +1493,9 @@ drv_usb_uas_transport_execute(
 	}
 
 	/* A refused command brings its sense with it. */
-	if (check) {
-		result->status = 2;
-		result->sense_length = 18U;
-		target_sense(result->sense);
+	if (check != 0) {
+		result->status = (uint8_t)check;
+		result->sense_length = target_sense(result->sense);
 	}
 
 	/* Succeeded: the command has a status. */

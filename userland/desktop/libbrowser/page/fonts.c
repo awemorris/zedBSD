@@ -1765,7 +1765,7 @@ fonts_start(
 		error = page_fetch(page_cookies(page), page->base, location, &bytes, NULL);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0 && remote && font->scope == page->document->font_scope)
-			page_resource_timing_sync(page, "css", location, location, 200, NULL, 0, NULL, 0, bytes.length, begun, 0);
+			page_resource_timing_sync(page, "css", location, location, 0, 200, NULL, 0, NULL, 0, bytes.length, begun, 0);
 		if (error == 0) {
 			fonts_read(font, (const unsigned char *)bytes.data, bytes.length);
 		} else {
@@ -1945,7 +1945,7 @@ fonts_arrived(
 	error = net_request_error(request);
 	response = net_request_response(request);
 	if (font->scope == font->page->document->font_scope)
-		page_resource_timing_request(font->page, "css", font->sources[font->source], request, 0);
+		page_resource_timing_request(font->page, "css", font->sources[font->source], 0, request, 0);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 	font->keep_ms = 0U;

@@ -57,13 +57,14 @@ page_fetch_now(
 	struct wb_buffer *content_type,
 	int *status)
 {
-	return page_window_fetch_now(page, NULL, href, kind, NULL, bytes, final_url, content_type, status);
+	return page_window_fetch_now(page, NULL, href, kind, NULL, bytes, final_url, content_type, status, NULL);
 }
 
 /*
  * The same for the document of window (NULL: the page's own), which makes the request.  rules (NULL or empty: none)
  * are what each redirect of an http or https fetch is asked of; a refused one is EPERM, and final_url gets the URL
- * it was going to.
+ * it was going to.  origin_changes (NULL for none) receives the redirects of an http or https response that changed
+ * origin, 0 for any other and on failure.
  */
 int
 page_window_fetch_now(
@@ -75,7 +76,8 @@ page_window_fetch_now(
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url,
 	struct wb_buffer *content_type,
-	int *status)
+	int *status,
+	int *origin_changes)
 {
 	struct net_response response;
 	struct net_send send;
@@ -88,6 +90,8 @@ page_window_fetch_now(
 	/* A page with no base resolves nothing. */
 	if (status != NULL)
 		*status = 0;
+	if (origin_changes != NULL)
+		*origin_changes = 0;
 	if (page->base == NULL)
 		return EINVAL;
 
@@ -124,6 +128,8 @@ page_window_fetch_now(
 				}
 				if (error == 0 && status != NULL)
 					*status = response.status;
+				if (error == 0 && origin_changes != NULL)
+					*origin_changes = response.origin_changes;
 				if (error == 0)
 					error = network_script_nosniff(page, window, kind, &response);
 				net_response_release(&response);
@@ -178,6 +184,8 @@ page_window_fetch_now(
 	}
 	if (error == 0 && status != NULL)
 		*status = response.status;
+	if (error == 0 && origin_changes != NULL)
+		*origin_changes = response.origin_changes;
 	if (error == 0)
 		error = network_script_nosniff(page, window, kind, &response);
 
@@ -1103,6 +1111,7 @@ page_resource_timing(
 	const char *initiator,
 	const char *location,
 	const char *final_url,
+	int origin_changes,
 	int status,
 	const char *headers,
 	size_t headers_length,
@@ -1124,8 +1133,10 @@ page_resource_timing(
 	resource.initiator = initiator;
 	resource.render_blocking = blocking;
 
-	/* The page's own origin sees all; another's only what its response lets it. */
-	resource.timing_allowed = page_url_own_origin(page, location);
+	/* The page's own origin sees all; another's, and a fetch that went by way of another, only what its response lets it. */
+	resource.timing_allowed = 0;
+	if (origin_changes == 0)
+		resource.timing_allowed = page_url_own_origin(page, location);
 	if (resource.timing_allowed && final_url != NULL && final_url[0] != '\0')
 		resource.timing_allowed = page_url_own_origin(page, final_url);
 	if (!resource.timing_allowed)
@@ -1193,11 +1204,13 @@ page_resource_timing_request(
 	struct page *page,
 	const char *initiator,
 	const char *location,
+	int crossed,
 	struct net_request *request,
 	int blocking)
 {
 	const struct net_response *response;
 	struct net_timing timing;
+	int origin_changes;
 
 	/* Only a response is recorded. */
 	if (request == NULL || net_request_error(request) != 0)
@@ -1206,7 +1219,12 @@ page_resource_timing_request(
 	if (response == NULL)
 		return;
 	net_request_timing(request, &timing);
-	page_resource_timing(page, initiator, location, wb_buffer_string(&response->url), response->status,
+
+	/* A fetch made hop by hop has left its origin before this request (crossed), which the response does not count. */
+	origin_changes = response->origin_changes;
+	if (crossed)
+		origin_changes++;
+	page_resource_timing(page, initiator, location, wb_buffer_string(&response->url), origin_changes, response->status,
 	    (const char *)response->headers.data, response->headers.length,
 	    (const char *)response->content_type.data, response->content_type.length,
 	    response->body.length, &timing, blocking);
@@ -1222,6 +1240,7 @@ page_resource_timing_sync(
 	const char *initiator,
 	const char *location,
 	const char *final_url,
+	int origin_changes,
 	int status,
 	const char *headers,
 	size_t headers_length,
@@ -1238,7 +1257,7 @@ page_resource_timing_sync(
 	timing.begun_us = begun_us;
 	timing.finished_us = wb_stats_now_us();
 	timing.protocol = 1;
-	page_resource_timing(page, initiator, location, final_url, status, headers, headers_length, mime, mime_length, body_length, &timing, blocking);
+	page_resource_timing(page, initiator, location, final_url, origin_changes, status, headers, headers_length, mime, mime_length, body_length, &timing, blocking);
 }
 
 /*

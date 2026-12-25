@@ -78,6 +78,7 @@ struct list_state {
 
 static int control_dir_auto(const struct dom_element *element);
 static int control_run_order(const void *left, const void *right);
+static int control_run_x(const struct layout_units_line *line, const struct layout_units_run *run, size_t place, layout_unit *x);
 static long control_number(const struct dom_element *element, const char *name, long fallback);
 static int control_line(const struct layout_tree *tree, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
@@ -1291,7 +1292,7 @@ layout_units_line_begin(
 	for (index = 0; index < count; index++) {
 		line->runs[index].start = runs[index].start;
 		line->runs[index].end = runs[index].end;
-		line->runs[index].turned = runs[index].level & 1;
+		line->runs[index].level = runs[index].level;
 	}
 	free(runs);
 
@@ -1358,6 +1359,193 @@ layout_units_line_end(
 		free(line->runs);
 	line->runs = &line->one;
 	line->count = 0;
+}
+
+/*
+ * Tells how far from a line's left a caret at a place of it stands: at the end of the character before it or the start
+ * of the one after it, whichever's run has the lower level (the one before at equal levels).  Before the line's start
+ * and past its end stands the control's own direction.
+ */
+int
+layout_units_line_x(
+	const struct layout_units_line *line,
+	size_t place,
+	layout_unit *x)
+{
+	const struct layout_units_run *before;
+	const struct layout_units_run *after;
+	const struct layout_units_run *run;
+	size_t index;
+	int before_level;
+	int after_level;
+	int error;
+
+	/* A place outside the line stands at its end. */
+	if (place < line->start)
+		place = line->start;
+	if (place > line->end)
+		place = line->end;
+
+	/* The runs of the characters before and after the place. */
+	before = NULL;
+	after = NULL;
+	for (index = 0; index < line->count; index++) {
+		run = &line->runs[index];
+		if (run->start < place && place <= run->end)
+			before = run;
+		if (run->start <= place && place < run->end)
+			after = run;
+	}
+
+	/* Outside the line, the level is that of the control's direction. */
+	before_level = line->rtl != 0;
+	if (before != NULL)
+		before_level = before->level;
+	after_level = line->rtl != 0;
+	if (after != NULL)
+		after_level = after->level;
+
+	/* The side of the lower level; outside, the side of the line where its direction starts or ends. */
+	if (before_level <= after_level) {
+		run = before;
+		*x = 0;
+		if (line->rtl)
+			*x = line->width;
+	} else {
+		run = after;
+		*x = line->width;
+		if (line->rtl)
+			*x = 0;
+	}
+	if (run == NULL)
+		return 0;
+
+	/* The place in that run. */
+	error = control_run_x(line, run, place, x);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caret's place is measured. */
+	return 0;
+}
+
+/*
+ * Tells the left and right, from a line's left, of what a run of it shows of the places from from to to; they are
+ * equal when the run has none of them.
+ */
+int
+layout_units_run_span(
+	const struct layout_units_line *line,
+	size_t run,
+	size_t from,
+	size_t to,
+	layout_unit *left,
+	layout_unit *right)
+{
+	const struct layout_units_run *span;
+	struct layout_units_walk walk;
+	layout_unit begin;
+	layout_unit finish;
+	int error;
+
+	/* The part of the run in the range. */
+	span = &line->runs[run];
+	*left = 0;
+	*right = 0;
+	if (from < span->start)
+		from = span->start;
+	if (to > span->end)
+		to = span->end;
+	if (from >= to)
+		return 0;
+
+	/* Where the part starts and ends from the run's start. */
+	layout_units_begin(&walk, line->text, line->font, line->units, line->length, span->start, span->end);
+	error = layout_units_to(&walk, from, &begin);
+	if (error != 0)
+		return error;
+	error = layout_units_to(&walk, to, &finish);
+	if (error != 0)
+		return error;
+
+	/* A run at an odd level runs from its right. */
+	if (span->level & 1) {
+		*left = span->x + span->width - finish;
+		*right = span->x + span->width - begin;
+	} else {
+		*left = span->x + begin;
+		*right = span->x + finish;
+	}
+
+	/* Succeeded: the part is measured. */
+	return 0;
+}
+
+/* Finds the run of a line that x, from the line's left, is on; the end run when it is past the line. */
+size_t
+layout_units_line_run(
+	const struct layout_units_line *line,
+	layout_unit x)
+{
+	size_t index;
+
+	/* The first run that reaches past x. */
+	for (index = 0; index + 1U < line->count; index++) {
+		if (x < line->runs[index].x + line->runs[index].width)
+			break;
+	}
+	return index;
+}
+
+/*
+ * Tells the place a run's left edge (or its right one) stands for: that of the side of the lower level, the run or what
+ * is beside it (outside the line, the control's direction), so that a caret drawn there is at that edge.
+ */
+size_t
+layout_units_line_edge(
+	const struct layout_units_line *line,
+	size_t run,
+	int right)
+{
+	const struct layout_units_run *own;
+	const struct layout_units_run *beside;
+	size_t place;
+	size_t other;
+	int turned;
+	int level;
+	int base;
+
+	/* The run's place at that edge: its end at the right of a run from the left, its start at the right of a turned one. */
+	own = &line->runs[run];
+	turned = own->level & 1;
+	place = own->start;
+	if (turned != (right != 0))
+		place = own->end;
+
+	/* What is beside it there, and its place at the edge they share. */
+	beside = NULL;
+	if (right && run + 1U < line->count)
+		beside = &line->runs[run + 1U];
+	if (!right && run > 0)
+		beside = &line->runs[run - 1U];
+	if (beside != NULL) {
+		level = beside->level;
+		turned = beside->level & 1;
+		other = beside->start;
+		if (turned != (right == 0))
+			other = beside->end;
+	} else {
+		base = line->rtl != 0;
+		level = base;
+		other = line->start;
+		if (base != (right != 0))
+			other = line->end;
+	}
+
+	/* The lower level's place; the run's at equal levels. */
+	if (level < own->level)
+		return other;
+	return place;
 }
 
 /*
@@ -1448,6 +1636,32 @@ layout_control_lead(
 	return indent;
 }
 
+/*
+ * Tells how far from the left of a textarea's content box (room wide) the line of one of its rows starts, by
+ * text-align and the row's direction; the white space that ends a wrapped row (soft) hangs past it.  A row too wide
+ * for a textarea that does not wrap starts at the left, from where it scrolls.
+ */
+layout_unit
+layout_control_row_lead(
+	const struct css_style *style,
+	const struct layout_units_line *line,
+	layout_unit room,
+	int soft,
+	int wraps)
+{
+	layout_unit hang;
+
+	/* Scrolling cannot reach left of the box. */
+	if (!wraps && line->width > room)
+		return 0;
+
+	/* Placed as a field's line is, with no indent. */
+	hang = 0;
+	if (soft)
+		hang = line->hang;
+	return layout_control_lead(style, line->rtl, room, 0, line->width, hang);
+}
+
 /* The room of a pixel length; a percentage or an unset length is 0 (a row's frame does not follow its select's width). */
 static layout_unit
 list_length(
@@ -1527,6 +1741,31 @@ control_run_order(
 		return -1;
 	if (first->start > second->start)
 		return 1;
+	return 0;
+}
+
+/* Tells how far from its line's left a place of a run stands. */
+static int
+control_run_x(
+	const struct layout_units_line *line,
+	const struct layout_units_run *run,
+	size_t place,
+	layout_unit *x)
+{
+	layout_unit reached;
+	int error;
+
+	/* How far the place is from the run's start. */
+	error = layout_units_place(line->text, line->font, line->units, line->length, run->start, run->end, place, &reached);
+	if (error != 0)
+		return error;
+
+	/* A run at an odd level runs from its right. */
+	*x = run->x + reached;
+	if (run->level & 1)
+		*x = run->x + run->width - reached;
+
+	/* Succeeded: the place is measured. */
 	return 0;
 }
 

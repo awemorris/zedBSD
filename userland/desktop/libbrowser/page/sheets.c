@@ -99,6 +99,9 @@ struct page_sheet {
 	 * (NULL: none): each document that links it decides by its own origin whether it may read the rules.
 	 */
 	char *final_url;
+
+	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
+	int origin_changes;
 	char *headers;
 	size_t headers_length;
 	/* The referrer policy of its request (a NET_REFERRER_*; 0: the document's): the link's referrerpolicy that first named it. */
@@ -208,7 +211,7 @@ static int sheets_css_mime(const struct wb_buffer *content_type);
 static void sheets_fetch_imports(struct page *page, struct page_sheet *entry);
 static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
-static void sheets_origin(struct page_sheet *entry, const char *final_url, const char *headers, size_t length);
+static void sheets_origin(struct page_sheet *entry, const char *final_url, int origin_changes, const char *headers, size_t length);
 static int sheets_edited_entry(struct page *page, struct wb_units *units, const char *base, struct page_sheet **found);
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 
@@ -1477,20 +1480,20 @@ sheets_external(
 		error = sheets_request(page, entry);
 		if (error != 0)
 			entry->failed = 1;
-	} else if (remote && with != NULL) {
-		/* A CORS one of a page without a loader is read at once; its response says whether the asking origin may have it. */
+	} else if (remote) {
+		/* A web one of a page without a loader is read at once; its response says where it came from and whether the asking origin may have it. */
 		net_response_init(&response);
 		begun = wb_stats_now_us();
 		net_http_set_kind(NET_FETCH_STYLE);
 		error = net_http_fetch_send(page_cookies(page), entry->location, with, &response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0 && (entry->window == NULL || entry->window == page->window))
-			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&response.url), response.status,
+			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&response.url), response.origin_changes, response.status,
 			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
 			    response.content_type.length, response.body.length, begun, entry->blocking);
 		if (error == 0)
 			sheets_origin(entry, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
-			    (const char *)response.headers.data, response.headers.length);
+			    response.origin_changes, (const char *)response.headers.data, response.headers.length);
 		if (error == 0 && (response.status < 200 || response.status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -1519,9 +1522,9 @@ sheets_external(
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, &final_url);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0 && (entry->window == NULL || entry->window == page->window))
-			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 200,
+			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 0, 200,
 			    NULL, 0, NULL, 0, bytes.length, begun, entry->blocking);
-		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, NULL, 0);
+		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, 0, NULL, 0);
 		wb_buffer_release(&final_url);
 		if (error == 0)
 			error = sheets_parse(page, entry, bytes.data, bytes.length);
@@ -1896,11 +1899,11 @@ sheets_arrived(
 
 	/* The page's own document sees the fetch in its resource timeline (a frame's sheet is its frame's). */
 	if (entry->top || entry->preload)
-		page_resource_timing_request(entry->page, entry->initiator, entry->location, request, entry->blocking);
+		page_resource_timing_request(entry->page, entry->initiator, entry->location, 0, request, entry->blocking);
 
 	/* Where it came from is kept before its rules can be seen. */
 	sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-	    (const char *)response->headers.data, response->headers.length);
+	    response->origin_changes, (const char *)response->headers.data, response->headers.length);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 	if (error == 0)
@@ -2001,7 +2004,7 @@ sheets_take_ahead(
 
 	/* Where it came from, and its response's headers. */
 	sheets_origin(entry, ahead->final_url != NULL ? ahead->final_url : entry->location,
-	    (const char *)ahead->headers.data, ahead->headers.length);
+	    ahead->origin_changes, (const char *)ahead->headers.data, ahead->headers.length);
 
 	/* How the fetch ended. */
 	error = ahead->error;
@@ -2784,7 +2787,7 @@ sheets_cors_check(
 	struct wb_buffer message;
 
 	/* A no-cors sheet, or one of the asking origin, needs no leave. */
-	if (entry->mode == PAGE_CORS_NONE || (entry->final_url != NULL && bind_origin_owns_url(&entry->origin, entry->final_url)))
+	if (entry->mode == PAGE_CORS_NONE || (entry->final_url != NULL && bind_origin_owns_response(&entry->origin, entry->final_url, entry->origin_changes)))
 		return 0;
 	if (page_cors_allows_origin(entry->origin.text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS))
 		return 0;
@@ -2810,6 +2813,7 @@ static void
 sheets_origin(
 	struct page_sheet *entry,
 	const char *final_url,
+	int origin_changes,
 	const char *headers,
 	size_t length)
 {
@@ -2819,8 +2823,9 @@ sheets_origin(
 	entry->headers = NULL;
 	entry->headers_length = 0;
 
-	/* The place, and the headers. */
+	/* The place, the way there, and the headers. */
 	entry->final_url = strdup(final_url);
+	entry->origin_changes = origin_changes;
 	if (headers != NULL && length != 0) {
 		entry->headers = malloc(length);
 		if (entry->headers != NULL) {
@@ -3097,7 +3102,7 @@ page_sheets_link_state(
 	state->bytes = entry->bytes;
 	state->length = entry->bytes_length;
 	origin = element->node.document->view != NULL ? bind_window_origin(element->node.document->view) : NULL;
-	state->clean = origin != NULL && entry->final_url != NULL && bind_origin_owns_url(origin, entry->final_url);
+	state->clean = origin != NULL && entry->final_url != NULL && bind_origin_owns_response(origin, entry->final_url, entry->origin_changes);
 
 	/* Only a link with a crossorigin attribute is a CORS fetch; its mode says which answer lets it read. */
 	if (!state->clean && origin != NULL && entry->mode != PAGE_CORS_NONE)

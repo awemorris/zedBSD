@@ -659,6 +659,7 @@ page_trace(
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
+	page_trace_slot(heap, (struct vm_cell **)&page->focus_coming);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
@@ -673,9 +674,11 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
 
-	/* The elements the mouse's :hover was given to. */
-	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
+	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
 		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
+		page_trace_slot(heap, (struct vm_cell **)&page->focus_within.items[chain]);
+	}
 
 	/* Each pointer's elements. */
 	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
@@ -4702,7 +4705,7 @@ page_animations_name(
 	sent = 0;
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animation);
-		if (animation.name == NULL || animation.duration <= 0.0f || !css_engine_has_keyframes(page->css, animation.name))
+		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(page->css, animation.name))
 			continue;
 		bind_animation_sync(page->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
 		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations);
@@ -7891,8 +7894,9 @@ page_update_styles(
 	int pending;
 	int error;
 
-	/* What left the page loses the states of the user's doings before anything reads them. */
+	/* What left the page loses the states of the user's doings before anything reads them, and the focus's follow what moved. */
 	page_user_sweep(page);
+	page_focus_settle(page);
 
 	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
 	error = page_base_note(page);
@@ -9235,10 +9239,6 @@ page_transitions_drop_tree(
 			element->animation_left = 1U;
 			element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 
-			/* An element that leaves the document leaves the top layer, with no event. */
-			element->popover_open = 0;
-			element->dialog_modal = 0;
-			element->fullscreen = 0;
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U);
 		}

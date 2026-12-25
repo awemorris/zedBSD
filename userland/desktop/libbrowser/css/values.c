@@ -1581,6 +1581,10 @@ static const struct values_keyword values_units[] = {
 	{ "rem", CSS_DUNIT_REM },
 	{ "ex", CSS_DUNIT_EX },
 	{ "ch", CSS_DUNIT_EX },
+	{ "rex", CSS_DUNIT_REX },
+	{ "rch", CSS_DUNIT_REX },
+	{ "cap", CSS_DUNIT_CAP },
+	{ "rcap", CSS_DUNIT_RCAP },
 	/* The advance of an ideograph is taken as an em, as when a font does not have one. */
 	{ "ic", CSS_DUNIT_EM },
 	{ "ric", CSS_DUNIT_REM },
@@ -2911,7 +2915,7 @@ values_hex_color(
 		*color = 0xff000000U | value;
 		return 0;
 	case 8:
-		*color = (value << 24) | (value >> 8);
+		*color = css_color_avoid_sentinel((value << 24) | (value >> 8));
 		return 0;
 	default:
 		return EINVAL;
@@ -10074,10 +10078,10 @@ values_rgb_function(
 		channels[3] = 0;
 	if (channels[3] > 1)
 		channels[3] = 1;
-	*color = (uint32_t)(channels[3] * 255.0 + 0.5) << 24 |
+	*color = css_color_avoid_sentinel((uint32_t)(channels[3] * 255.0 + 0.5) << 24 |
 	    (uint32_t)(channels[0] + 0.5) << 16 |
 	    (uint32_t)(channels[1] + 0.5) << 8 |
-	    (uint32_t)(channels[2] + 0.5);
+	    (uint32_t)(channels[2] + 0.5));
 
 	/* Succeeded: the color is packed. */
 	return 0;
@@ -10236,10 +10240,10 @@ values_hsl_function(
 		red = chroma;
 		blue = secondary;
 	}
-	*color = (uint32_t)(alpha * 255.0 + 0.5) << 24 |
+	*color = css_color_avoid_sentinel((uint32_t)(alpha * 255.0 + 0.5) << 24 |
 	    (uint32_t)((red + offset) * 255.0 + 0.5) << 16 |
 	    (uint32_t)((green + offset) * 255.0 + 0.5) << 8 |
-	    (uint32_t)((blue + offset) * 255.0 + 0.5);
+	    (uint32_t)((blue + offset) * 255.0 + 0.5));
 	return 0;
 }
 
@@ -11236,10 +11240,6 @@ values_time_token(
 	}
 	if (token->type == CSS_TOKEN_DIMENSION && css_units_equal_ascii(token->text, token->length, "ms")) {
 		*seconds = (float)(token->number / 1000.0);
-		return 1;
-	}
-	if (token->type == CSS_TOKEN_NUMBER && token->number == 0) {
-		*seconds = 0.0f;
 		return 1;
 	}
 	return 0;
@@ -14093,6 +14093,15 @@ css_calc_unit(
 		break;
 	case CSS_DUNIT_EX:
 		sum->ex += number;
+		break;
+	case CSS_DUNIT_REX:
+		sum->rem += number * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_CAP:
+		sum->em += number * CSS_FONT_CAP_RATIO;
+		break;
+	case CSS_DUNIT_RCAP:
+		sum->rem += number * CSS_FONT_CAP_RATIO;
 		break;
 	case CSS_DUNIT_REM:
 		sum->rem += number;
@@ -22299,7 +22308,16 @@ values_computed_unit(
 		*px = number * metrics->font_size;
 		return 1;
 	case CSS_DUNIT_EX:
-		*px = number * metrics->font_size * 0.5;
+		*px = number * metrics->font_size * (double)CSS_FONT_EX_RATIO;
+		return 1;
+	case CSS_DUNIT_REX:
+		*px = number * metrics->root_font_size * (double)CSS_FONT_EX_RATIO;
+		return 1;
+	case CSS_DUNIT_CAP:
+		*px = number * metrics->font_size * (double)CSS_FONT_CAP_RATIO;
+		return 1;
+	case CSS_DUNIT_RCAP:
+		*px = number * metrics->root_font_size * (double)CSS_FONT_CAP_RATIO;
 		return 1;
 	case CSS_DUNIT_REM:
 		*px = number * metrics->root_font_size;
@@ -22351,7 +22369,8 @@ values_computed_sum(
 			return 0;
 		small = fmin(metrics->viewport_width, metrics->viewport_height);
 		large = fmax(metrics->viewport_width, metrics->viewport_height);
-		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * 0.5 + (double)sum->rem * metrics->root_font_size +
+		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * (double)CSS_FONT_EX_RATIO +
+		    (double)sum->rem * metrics->root_font_size +
 		    (double)sum->vw * metrics->viewport_width / 100.0 + (double)sum->vh * metrics->viewport_height / 100.0 +
 		    (double)sum->vmin * small / 100.0 + (double)sum->vmax * large / 100.0;
 	}

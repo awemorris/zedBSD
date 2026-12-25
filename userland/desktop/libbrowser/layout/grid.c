@@ -3829,8 +3829,8 @@ grid_column_item_contribution(
 		} else if (item->style->min_width.unit == CSS_UNIT_MAX_CONTENT || item->style->min_width.unit == CSS_UNIT_FIT_CONTENT) {
 			kind = GRID_CONTRIBUTION_MAX_CONTENT;
 		} else if (!automatic || item->style->min_width.unit != CSS_UNIT_AUTO || layout_item_scrolls(item, 1)) {
-			/* No automatic minimum: a scroll container, or an item that does not span an auto minimum. */
-			*outer = 0;
+			/* No automatic minimum: a scroll container keeps its frame and margins, and an item without an auto minimum contributes 0. */
+			*outer = layout_item_scrolls(item, 1) ? frame + margins : 0;
 			return 0;
 		} else {
 			/* The automatic minimum is the content's min-content width, or the width the ratio gives. */

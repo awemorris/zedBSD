@@ -1311,21 +1311,18 @@ layout_fixed_to_viewport(
 }
 
 /*
- * Tells whether a box out of the flow placed in the initial containing block is wholly before the side a horizontal
- * document scrolls from: nothing scrolls to it, so it makes the document no taller.
+ * Tells whether a box out of the flow is wholly before the side a horizontal
+ * document scrolls from: nothing scrolls to it, so it makes the document no
+ * taller unless a descendant or transform brings it back into view.
  */
 int
 layout_before_scroll_start(
 	const struct layout_tree *tree,
 	const struct layout_box *box)
 {
-	const struct layout_box *containing;
 	layout_unit reach;
 
-	/* One in another box counts with what else that box holds, and a vertical document's sides are left as they are. */
-	containing = layout_containing_box(box);
-	if (containing != NULL)
-		return 0;
+	/* A vertical document's sides are left as they are. */
 	if (tree->root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
@@ -6507,6 +6504,16 @@ box_fix_children(
 	box->first_child = NULL;
 	box->last_child = NULL;
 	anonymous = NULL;
+
+	/* An inside list marker is an inline box before the list item's first child. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM && box->style->list_style_inside &&
+	    box->style->list_style != CSS_LIST_NONE) {
+		anonymous = box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style, box_writable(&style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
+		if (anonymous == NULL)
+			return ENOMEM;
+		anonymous->children_inline = 1;
+		box_append(box, anonymous);
+	}
 	seen_block = 0;
 	lead_text = 0;
 
@@ -6807,10 +6814,14 @@ box_table_fix(
 	int display;
 	int error;
 
+	/* An inline parent wraps its runs of table parts in anonymous inline-tables. */
+	if (box->kind == LAYOUT_INLINE) {
+		error = box_wrap_tables(tree, box);
+		return error;
+	}
+
 	/* What the box is. */
 	display = box->style->display;
-	if (box->kind == LAYOUT_INLINE)
-		return 0;
 
 	/* A table's, a row group's or a row's children. */
 	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_TABLE_ROW_GROUP ||
@@ -6954,8 +6965,11 @@ box_wrap_tables(
 {
 	struct layout_box *child;
 	struct layout_box *next;
+	struct layout_box *scan;
 	struct layout_box *table;
+	int table_display;
 	int part;
+	int more_part;
 	int any;
 	int whitespace;
 	int error;
@@ -6972,6 +6986,11 @@ box_wrap_tables(
 	if (!any)
 		return 0;
 
+	/* An inline parent wraps runs in an anonymous inline-table; a block parent wraps them in a block table. */
+	table_display = CSS_DISPLAY_TABLE;
+	if (box->kind == LAYOUT_INLINE)
+		table_display = CSS_DISPLAY_INLINE_TABLE;
+
 	/* Takes the children off, and puts the runs of parts into tables. */
 	child = box->first_child;
 	box->first_child = NULL;
@@ -6983,12 +7002,27 @@ box_wrap_tables(
 		part = box_is_table_part(child);
 		whitespace = box_is_whitespace(child);
 
-		/* A part starts or continues a table; whitespace inside a run stays with it. */
-		if (part || (whitespace && table != NULL)) {
+		/* Whitespace between two table parts stays in the run; what follows the last one does too in an inline parent, and stays outside in a block. */
+		more_part = 0;
+		if (!part && whitespace && table != NULL && box->kind == LAYOUT_INLINE) {
+			more_part = 1;
+		} else if (!part && whitespace && table != NULL) {
+			for (scan = next; scan != NULL; scan = scan->next) {
+				if (!box_is_whitespace(scan)) {
+					more_part = box_is_table_part(scan);
+					break;
+				}
+			}
+		}
+
+		/* A part starts or continues a table, and so does the whitespace that stays in the run. */
+		if (part || more_part) {
 			if (table == NULL) {
-				table = box_anonymous_of(tree, box, CSS_DISPLAY_TABLE);
+				table = box_anonymous_of(tree, box, table_display);
 				if (table == NULL)
 					return ENOMEM;
+				if (table_display == CSS_DISPLAY_INLINE_TABLE)
+					table->atomic = 1;
 				box_append(box, table);
 			}
 
@@ -7006,7 +7040,7 @@ box_wrap_tables(
 
 	/* The anonymous tables need their own fix-ups. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->node != NULL || child->style->display != CSS_DISPLAY_TABLE)
+		if (child->node != NULL || child->style->display != table_display)
 			continue;
 		error = box_fix_children(tree, child);
 		if (error != 0)

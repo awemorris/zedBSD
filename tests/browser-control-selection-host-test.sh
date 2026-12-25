@@ -131,19 +131,19 @@ check(len(highlights) == 2 and near(highlights[0][0], start[0]) and near(highlig
       and highlights[0][0] + highlights[0][2] <= 200.1 and box(highlights[1], 0.0, finish[0], finish[1]),
       "a wrapped selection is highlighted on both lines (%s)" % show(highlights))
 
-# 6. Arabic letters, placed by their drawn forms.
+# 6. Arabic letters, placed by their drawn forms (they run from the right, the field from the left).
 BEH, INITIAL, MEDIAL, FINAL = "\u0628", "\ufe91", "\ufe92", "\ufe90"
 forms = field(INITIAL + MEDIAL * 6 + FINAL)
 two, five = caret(forms, 2), caret(forms, 5)
 highlights = painted(field(BEH * 8), selecting(2, 5))[0]
-check(len(highlights) == 1 and box(highlights[0], two[0], five[0], two[1]),
+check(len(highlights) == 1 and box(highlights[0], five[0], two[0], two[1]),
       "Arabic letters are highlighted where they are drawn (%s)" % show(highlights))
 narrow = 'style="width:100px;height:200px"'
 forms = area(INITIAL + MEDIAL * 8 + FINAL, narrow)
-five, six, nine = caret(forms, 5), caret(forms, 6), caret(forms, 9)
+five, six, nine, ten = caret(forms, 5), caret(forms, 6), caret(forms, 9), caret(forms, 10)
 highlights = painted(area(BEH * 10, narrow), selecting(5, 9))[0]
-check(len(highlights) == 2 and box(highlights[0], five[0], five[0] + 2 * (six[0] - five[0]), five[1])
-      and box(highlights[1], 0.0, nine[0], nine[1]),
+check(len(highlights) == 2 and box(highlights[0], five[0] - 2 * (five[0] - six[0]), five[0], five[1])
+      and box(highlights[1], nine[0], ten[0], nine[1]),
       "Arabic letters on two lines are highlighted where they are drawn (%s)" % show(highlights))
 
 # 7. A password, a read-only field, and a long one in padding.

@@ -7741,6 +7741,14 @@ ufs_data_map(
 	if (ms == NULL || !ms->page_io)
 		return EOPNOTSUPP;
 
+	/*
+	 * A volume that takes no write refuses the page cache's write-backs and
+	 * allocations too, and says so before it says its maps are refused.
+	 */
+	if (!ms->writable &&
+	    (how == INODE_DATA_ALLOCATE || how == INODE_DATA_WRITEBACK))
+		return EROFS;
+
 	/* A volume whose journal was discarded after a stop maps nothing (j3_discard). */
 	if (ms->j3.read_poisoned)
 		return EIO;
@@ -7755,12 +7763,9 @@ ufs_data_map(
 		return 0;
 	}
 
+	/* Refuses a kind of mapping nothing here knows. */
 	if (how != INODE_DATA_READ && how != INODE_DATA_WRITEBACK)
 		return EOPNOTSUPP;
-
-	/* Refuses to write back to a volume that takes no write. */
-	if (how == INODE_DATA_WRITEBACK && !ms->writable)
-		return EROFS;
 
 	/* Rejects a run that is not a regular file's, or not on a sector, or past the end. */
 	if (extent == NULL || inode->i_type != INODE_REG || offset < 0 ||
