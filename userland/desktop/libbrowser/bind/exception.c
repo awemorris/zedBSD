@@ -42,6 +42,8 @@ struct exception_state {
 	struct vm_cell cell;
 	struct vm_string *name;
 	struct vm_string *message;
+	vm_value stack_error;
+	vm_value stack_override;
 	int code;
 	int is_quota;
 	int has_quota;
@@ -81,6 +83,9 @@ static int exception_construct(struct vm_realm *realm, vm_value this_value, cons
 static int exception_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int exception_message_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int exception_code_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int exception_stack_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int exception_stack_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int exception_define_stack(struct vm_realm *realm, struct vm_object *object, struct vm_string *message);
 
 /* The state of a DOMException, which marks its strings. */
 static const struct vm_cell_type exception_state_type = { "dom-exception", exception_trace, NULL, VM_CELL_FIXED };
@@ -436,12 +441,16 @@ exception_trace(
 {
 	struct exception_state *state;
 
-	/* The two strings. */
+	/* The two strings and any captured stack state. */
 	state = (struct exception_state *)cell;
 	if (state->name != NULL)
 		vm_heap_mark(heap, &state->name->cell);
 	if (state->message != NULL)
 		vm_heap_mark(heap, &state->message->cell);
+	if (vm_value_is_cell(state->stack_error))
+		vm_heap_mark(heap, vm_value_as_cell(state->stack_error));
+	if (vm_value_is_cell(state->stack_override))
+		vm_heap_mark(heap, vm_value_as_cell(state->stack_override));
 }
 
 /* Marks a DOMError's name and message. */
@@ -491,13 +500,202 @@ exception_create_named(
 	status = exception_create(window, prototype, name, message, value);
 	if (status != 0)
 		return status;
+	made = (struct vm_object *)vm_value_as_cell(*value);
 	if (quota) {
-		made = (struct vm_object *)vm_value_as_cell(*value);
 		state = (struct exception_state *)vm_value_as_cell(made->internal);
 		state->is_quota = 1;
 	}
 
+	/* Engine-thrown DOMExceptions receive an own non-enumerable stack property. */
+	status = exception_define_stack(window->realm, made, message);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the exception is made. */
+	return 0;
+}
+
+/* Attaches a lazily formatted own stack accessor backed by a VM Error to an engine-created DOMException. */
+static int
+exception_define_stack(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	struct vm_string *message)
+{
+	struct exception_state *state;
+	struct vm_function *getter;
+	struct vm_function *setter;
+	struct vm_accessor *accessor;
+	struct vm_cell *roots[4];
+	vm_value err;
+	vm_value kept;
+	vm_value acc_value;
+	vm_key key;
+	unsigned registered;
+	unsigned slot;
+	int status;
+
+	/* Without Error there is no stack property to define. */
+	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
+		return 0;
+
+	/* Roots the exception and message across Error and accessor allocations. */
+	roots[0] = &object->cell;
+	roots[1] = &message->cell;
+	roots[2] = NULL;
+	roots[3] = NULL;
+	registered = 0;
+	status = 0;
+	for (slot = 0; slot < 4U; slot++) {
+		status = vm_heap_add_root(realm->heap, &roots[slot]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+	if (status != 0)
+		goto cleanup;
+
+	/* Captures the call stack lazily through a plain VM Error. */
+	err = VM_VALUE_UNDEFINED;
+	status = vm_error_create_string(realm, VM_ERROR_PLAIN, vm_value_cell((struct vm_string *)roots[1]), &err);
+	if (status != 0)
+		goto cleanup;
+	if (vm_value_is_cell(err))
+		roots[2] = vm_value_as_cell(err);
+	object = (struct vm_object *)roots[0];
+	state = (struct exception_state *)vm_value_as_cell(object->internal);
+	state->stack_error = err;
+	if (vm_value_is_cell(err))
+		vm_heap_barrier(realm->heap, &state->cell, vm_value_as_cell(err));
+
+	/* Defines the own non-enumerable configurable stack accessor. */
+	status = js_builtin_function(realm, "", 0, exception_stack_get, NULL, &getter);
+	if (status != 0)
+		goto cleanup;
+	roots[2] = &getter->object.cell;
+	status = js_builtin_function(realm, "", 1, exception_stack_set, NULL, &setter);
+	if (status != 0)
+		goto cleanup;
+	roots[3] = &setter->object.cell;
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(roots[2]), vm_value_cell(roots[3]));
+	if (accessor == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[2] = &accessor->cell;
+	key = vm_key_from_ascii(realm->heap, "stack");
+	if (key == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	kept = vm_value_cell(roots[0]);
+	acc_value = vm_value_cell(roots[2]);
+	status = vm_property_put_own(realm->heap, &kept, key, &acc_value, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+
+cleanup:
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return status;
+}
+
+/* Formats and caches the captured call stack for an engine-created DOMException. */
+static int
+exception_stack_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct exception_state *state;
+	struct vm_cell *roots[2];
+	vm_value err;
+	vm_value name_val;
+	vm_key key;
+	unsigned registered;
+	unsigned slot;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	*result = VM_VALUE_UNDEFINED;
+	state = exception_state_of(this_value);
+	if (state == NULL)
+		return 0;
+	if (state->stack_override != VM_VALUE_EMPTY) {
+		*result = state->stack_override;
+		return 0;
+	}
+	if (!vm_value_is_object(state->stack_error))
+		return 0;
+
+	/* Roots state and its backing Error across property operations. */
+	roots[0] = &state->cell;
+	roots[1] = vm_value_as_cell(state->stack_error);
+	registered = 0;
+	status = 0;
+	for (slot = 0; slot < 2U; slot++) {
+		status = vm_heap_add_root(realm->heap, &roots[slot]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+	if (status != 0)
+		goto cleanup;
+
+	/* Sets the backing Error's name so the formatted header starts with "<name>: <message>". */
+	key = vm_key_from_ascii(realm->heap, "name");
+	if (key == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	state = (struct exception_state *)roots[0];
+	err = vm_value_cell(roots[1]);
+	name_val = vm_value_cell(state->name);
+	status = vm_property_put_own(realm->heap, &err, key, &name_val, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+
+	/* Reads the formatted stack string from the backing Error. */
+	status = vm_call(realm, vm_value_cell(realm->intrinsics[VM_INTRINSIC_ERROR_STACK_GETTER]), err, NULL, 0, result);
+	if (status != 0)
+		goto cleanup;
+	state = (struct exception_state *)roots[0];
+	state->stack_override = *result;
+	if (vm_value_is_cell(*result))
+		vm_heap_barrier(realm->heap, &state->cell, vm_value_as_cell(*result));
+
+cleanup:
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return status;
+}
+
+/* Replaces the own stack property value on an engine-created DOMException. */
+static int
+exception_stack_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct exception_state *state;
+	vm_value assigned;
+
+	*result = VM_VALUE_UNDEFINED;
+	state = exception_state_of(this_value);
+	if (state == NULL)
+		return 0;
+	assigned = js_argument(args, count, 0);
+	state->stack_override = assigned;
+	if (vm_value_is_cell(assigned))
+		vm_heap_barrier(realm->heap, &state->cell, vm_value_as_cell(assigned));
 	return 0;
 }
 
@@ -519,6 +717,8 @@ exception_create(
 		return ENOMEM;
 	state->name = name;
 	state->message = message;
+	state->stack_error = VM_VALUE_EMPTY;
+	state->stack_override = VM_VALUE_EMPTY;
 	state->code = exception_code_of(name);
 	state->is_quota = 0;
 	state->has_quota = 0;
