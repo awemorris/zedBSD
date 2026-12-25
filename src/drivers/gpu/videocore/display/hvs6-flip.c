@@ -119,6 +119,7 @@ static const struct hvs6_version_words *version_words(const struct bcm2711_displ
 static bool console_hidden(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static uint32_t required_clock(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static uint64_t read_bandwidth(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
+static bool picture_load_fits(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static int view_changes_locked(struct bcm2711_display *display, struct bcm2711_flip_change *changes, uint32_t count, struct bcm2711_flip_primary *primary, struct bcm2711_flip_overlay *overlays, uint32_t *retired);
 static int check_overlay(const struct bcm2711_display *display, const struct bcm2711_flip_overlay *overlay, uint32_t index);
 static int check_picture(const struct bcm2711_display *display, const struct bcm2711_flip_overlay *overlay, uint32_t index);
@@ -680,6 +681,8 @@ bcm2711_display_flip_commit(
 		/* The HVS cannot read more than its budget, nor the clock run faster than its ceiling. */
 		bandwidth = read_bandwidth(display, &primary, overlays);
 		if (bandwidth > FLIP_BANDWIDTH_BUDGET)
+			return ENOSPC;
+		if (!picture_load_fits(display, &primary, overlays))
 			return ENOSPC;
 		required = required_clock(display, &primary, overlays);
 		if (required > display->max_core_hz)
@@ -1658,6 +1661,49 @@ read_bandwidth(
 
 	/* Succeeded: those bytes at the mode's refresh rate. */
 	return bytes * display->refresh_millihz / 1000U;
+}
+
+/*
+ * Tells whether the HVS's clock keeps up with a state that shows an NV12
+ * picture on the first overlay; a state without one always does.  The
+ * primary, the console when it shows through and the other overlays are
+ * unscaled.
+ */
+static bool
+picture_load_fits(
+	const struct bcm2711_display *display,
+	const struct bcm2711_flip_primary *primary,
+	const struct bcm2711_flip_overlay *overlays)
+{
+	const struct bcm2711_flip_overlay *picture;
+	uint64_t pixels;
+	uint32_t index;
+	bool hidden;
+	bool fits;
+
+	/* Only a shown picture is counted. */
+	picture = &overlays[0];
+	if (!picture->shown || picture->frame.format != BCM2711_FLIP_FORMAT_NV12)
+		return true;
+
+	/* The unscaled planes' output pixels. */
+	pixels = 0;
+	if (primary->shown)
+		pixels = (uint64_t)primary->frame.width * primary->frame.height;
+	hidden = console_hidden(display, primary, overlays);
+	if (!hidden)
+		pixels += (uint64_t)display->screen.width * display->screen.height;
+	for (index = 1; index < BCM2711_FLIP_OVERLAYS; index++) {
+		/* A hidden overlay is not read. */
+		if (overlays[index].shown)
+			pixels += (uint64_t)overlays[index].dst_width * overlays[index].dst_height;
+	}
+
+	/* Succeeded: whether those and the picture fit the clock. */
+	fits = hvs6_nv12_load_fits(pixels, picture->src_width, picture->src_height,
+				   picture->dst_width, picture->dst_height,
+				   display->refresh_millihz, display->console_core_hz);
+	return fits;
 }
 
 /*

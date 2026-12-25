@@ -449,7 +449,9 @@ rows as the image descriptor lays it out (the CbCr rows' offset, colour space an
 range in `layout_parameter`), with rows of at most 8160 bytes, a multiple of 4;
 its source rectangle has an even place and size. A scaled destination is at least
 4 pixels on each axis and shrunk at most 16 times. BT.601 is shown as BT.709; a
-full-range or BT.2020 picture is `ENOSPC`. A refused picture is composed by the
+full-range or BT.2020 picture is `ENOSPC`, and so is a commit whose planes with
+the picture pass the output's bandwidth budget or the HVS's clock (counted from
+the shown sizes). A refused picture is composed by the
 program (the compositor falls back to drawing the video). The first overlay does
 not report NV12 yet (its colour and place on the screen are being confirmed);
 when it does, it will report `GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY` with its
