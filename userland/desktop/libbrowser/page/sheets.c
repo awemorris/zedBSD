@@ -208,11 +208,15 @@ static int sheets_take_ahead(struct page *page, struct page_sheet *entry, const 
 static int sheets_resolve_sheet(struct page *page, struct page_sheet *entry);
 static int sheets_parse_prepared(struct page *page, struct page_sheet *entry, struct page_sheet_job *job);
 static int sheets_css_mime(const struct wb_buffer *content_type);
+static int sheets_css_mime_headers(const char *headers, size_t headers_length, const struct wb_buffer *content_type);
 static void sheets_fetch_imports(struct page *page, struct page_sheet *entry);
 static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
 static void sheets_origin(struct page_sheet *entry, const char *final_url, int origin_changes, const char *headers, size_t length);
 static int sheets_edited_entry(struct page *page, struct wb_units *units, const char *base, struct page_sheet **found);
+static int sheets_link_location(const struct dom_element *element, const char *base, struct wb_buffer *location);
+static int sheets_collect_frame_links(struct page *page);
+static int sheets_frame_links_scan(struct page *page, struct dom_document *document);
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 
 /*
@@ -227,6 +231,8 @@ page_sheets_init(
 	wb_vector_init(&page->link_events, sizeof(struct page_link_event));
 	page->sheets_generation = 0;
 	page->frame_sheets_generation = 0;
+	page->frame_links_stamp = 0;
+	page->frame_links_scanned = 0;
 	page->sheet_numbers = 0;
 	page->styled_sheets = 0;
 	page->styling = 0;
@@ -377,7 +383,7 @@ page_sheets_pending(
 	/* Any entry with a request under way. */
 	for (index = 0; index < page->sheets.count; index++) {
 		entry = *(struct page_sheet *const *)wb_vector_at(&page->sheets, index);
-		if ((entry->request != NULL || entry->deferred || entry->waiting_on != NULL) && entry->top)
+		if ((entry->request != NULL || entry->deferred || entry->waiting_on != NULL) && (entry->top || entry->frame))
 			return 1;
 	}
 
@@ -1922,7 +1928,7 @@ sheets_arrived(
 	if (error == 0 && !nosniff && entry->page->document->content == DOM_CONTENT_HTML &&
 	    entry->page->document->quirks != DOM_QUIRKS &&
 	    response->content_type.length != 0 &&
-	    !sheets_css_mime(&response->content_type))
+	    !sheets_css_mime_headers((const char *)response->headers.data, response->headers.length, &response->content_type))
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_parse(entry->page, entry, response->body.data, response->body.length);
@@ -1934,8 +1940,10 @@ sheets_arrived(
 		sheets_fetch_imports(entry->page, entry);
 
 	/* The page is styled and laid out again with it; a sheet a frame uses lays out the frames again. */
-	if (entry->frame)
+	if (entry->frame) {
 		entry->page->frame_sheets_generation++;
+		(void)sheets_collect_frame_links(entry->page);
+	}
 	if (entry->top || entry->preload)
 		entry->page->sheets_generation++;
 }
@@ -1978,8 +1986,10 @@ page_sheets_preload_end(
 		entry->failed = 1;
 
 	/* The page is styled again with it. */
-	if (entry->frame)
+	if (entry->frame) {
 		page->frame_sheets_generation++;
+		(void)sheets_collect_frame_links(page);
+	}
 	if (entry->top || entry->preload)
 		page->sheets_generation++;
 }
@@ -2024,7 +2034,8 @@ sheets_take_ahead(
 	/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
 	nosniff = page_policy_nosniff((const char *)ahead->headers.data, ahead->headers.length);
 	if (error == 0 && !nosniff && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
-	    ahead->mime.length != 0 && !sheets_css_mime(&ahead->mime))
+	    ahead->mime.length != 0 &&
+	    !sheets_css_mime_headers((const char *)ahead->headers.data, ahead->headers.length, &ahead->mime))
 		error = EINVAL;
 	if (error != 0)
 		return error;
@@ -2184,41 +2195,200 @@ page_sheet_job_drop(
 		wb_job_drop(&job->job);
 }
 
-/* Checks the MIME essence of an HTTP stylesheet response. */
+/* Tells whether a byte is an HTTP token code point (Fetch / RFC 9110). */
+static int
+sheets_http_token_byte(
+	unsigned char byte)
+{
+	if ((byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z'))
+		return 1;
+	switch (byte) {
+	case '!': case '#': case '$': case '%': case '&': case '\'':
+	case '*': case '+': case '-': case '.': case '^': case '_':
+	case '`': case '|': case '~':
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether a byte is HTTP whitespace. */
+static int
+sheets_http_space(
+	unsigned char byte)
+{
+	return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n';
+}
+
+/* Compares a byte slice case-insensitively with a lowercase ASCII string. */
+static int
+sheets_ascii_equal_lower(
+	const unsigned char *bytes,
+	size_t length,
+	const char *lower)
+{
+	size_t index;
+	unsigned char byte;
+
+	for (index = 0; index < length; index++) {
+		if (lower[index] == '\0')
+			return 0;
+		byte = bytes[index];
+		if (byte >= 'A' && byte <= 'Z')
+			byte = (unsigned char)(byte + ('a' - 'A'));
+		if (byte != (unsigned char)lower[index])
+			return 0;
+	}
+	return lower[length] == '\0';
+}
+
+/* Parses one candidate MIME type value; returns 1 if valid and not wildcard, setting *is_css. */
+static int
+sheets_mime_parse_one(
+	const unsigned char *bytes,
+	size_t start,
+	size_t end,
+	int *is_css)
+{
+	size_t slash;
+	size_t sub_end;
+	size_t index;
+
+	while (start < end && sheets_http_space(bytes[start]))
+		start++;
+	while (end > start && sheets_http_space(bytes[end - 1]))
+		end--;
+	if (start == end)
+		return 0;
+
+	/* Type before '/'. */
+	slash = start;
+	while (slash < end && bytes[slash] != '/') {
+		if (!sheets_http_token_byte(bytes[slash]))
+			return 0;
+		slash++;
+	}
+	if (slash == start || slash >= end)
+		return 0;
+
+	/* Subtype after '/', up to ';' or end, without trailing HTTP whitespace. */
+	sub_end = slash + 1;
+	while (sub_end < end && bytes[sub_end] != ';')
+		sub_end++;
+	while (sub_end > slash + 1 && sheets_http_space(bytes[sub_end - 1]))
+		sub_end--;
+	if (sub_end == slash + 1)
+		return 0;
+	for (index = slash + 1; index < sub_end; index++) {
+		if (!sheets_http_token_byte(bytes[index]))
+			return 0;
+	}
+
+	/* Ignore the wildcard essence. */
+	if (slash - start == 1 && bytes[start] == '*' &&
+	    sub_end - (slash + 1) == 1 && bytes[slash + 1] == '*')
+		return 0;
+
+	*is_css = sheets_ascii_equal_lower(bytes + start, slash - start, "text") &&
+	    sheets_ascii_equal_lower(bytes + slash + 1, sub_end - (slash + 1), "css");
+	return 1;
+}
+
+/* Scans one Content-Type header value, splitting on commas outside double quotes. */
+static void
+sheets_mime_scan_value(
+	const unsigned char *bytes,
+	size_t length,
+	int *has_mime,
+	int *last_is_css)
+{
+	size_t start;
+	size_t index;
+	int quoted;
+	int escaped;
+	int is_css;
+
+	start = 0;
+	quoted = 0;
+	escaped = 0;
+	for (index = 0; index <= length; index++) {
+		if (index < length) {
+			if (escaped) {
+				escaped = 0;
+				continue;
+			}
+			if (quoted && bytes[index] == '\\') {
+				escaped = 1;
+				continue;
+			}
+			if (bytes[index] == '"') {
+				quoted = !quoted;
+				continue;
+			}
+			if (quoted || bytes[index] != ',')
+				continue;
+		}
+		if (sheets_mime_parse_one(bytes, start, index, &is_css)) {
+			*has_mime = 1;
+			*last_is_css = is_css;
+		}
+		start = index + 1;
+	}
+}
+
+/* Checks the extracted MIME essence of an HTTP stylesheet Content-Type value. */
 static int
 sheets_css_mime(
 	const struct wb_buffer *content_type)
 {
-	static const char css_mime[] = "text/css";
-	const unsigned char *bytes;
-	size_t start;
-	size_t end;
-	size_t index;
-	unsigned char byte;
+	int has_mime;
+	int last_is_css;
 
-	bytes = content_type->data;
-	start = 0;
-	end = content_type->length;
-	while (start < end && (bytes[start] == ' ' || bytes[start] == '\t'))
-		start++;
-	for (index = start; index < end; index++) {
-		if (bytes[index] == ';') {
-			end = index;
-			break;
+	has_mime = 0;
+	last_is_css = 0;
+	sheets_mime_scan_value(content_type->data, content_type->length, &has_mime, &last_is_css);
+	return has_mime && last_is_css;
+}
+
+/* Extracts the MIME type across all Content-Type header lines (Fetch extract a MIME type). */
+static int
+sheets_css_mime_headers(
+	const char *headers,
+	size_t headers_length,
+	const struct wb_buffer *content_type)
+{
+	const unsigned char *bytes;
+	size_t line_start;
+	size_t line_end;
+	size_t colon;
+	int seen_header;
+	int has_mime;
+	int last_is_css;
+
+	if (headers == NULL || headers_length == 0)
+		return sheets_css_mime(content_type);
+	bytes = (const unsigned char *)headers;
+	seen_header = 0;
+	has_mime = 0;
+	last_is_css = 0;
+	line_start = 0;
+	while (line_start < headers_length) {
+		line_end = line_start;
+		while (line_end < headers_length && bytes[line_end] != '\n')
+			line_end++;
+		colon = line_start;
+		while (colon < line_end && bytes[colon] != ':')
+			colon++;
+		if (colon < line_end &&
+		    sheets_ascii_equal_lower(bytes + line_start, colon - line_start, "content-type")) {
+			seen_header = 1;
+			sheets_mime_scan_value(bytes + colon + 1, line_end - (colon + 1), &has_mime, &last_is_css);
 		}
+		line_start = line_end < headers_length ? line_end + 1 : headers_length;
 	}
-	while (end > start && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t'))
-		end--;
-	if (end - start != sizeof(css_mime) - 1)
-		return 0;
-	for (index = 0; index < sizeof(css_mime) - 1; index++) {
-		byte = bytes[start + index];
-		if (byte >= 'A' && byte <= 'Z')
-			byte += 'a' - 'A';
-		if (byte != css_mime[index])
-			return 0;
-	}
-	return 1;
+	if (!seen_header)
+		return sheets_css_mime(content_type);
+	return has_mime && last_is_css;
 }
 
 /*
@@ -2316,6 +2486,111 @@ sheets_free(
  * A layout or a script of the page that styled them in (a geometry or style
  * query) runs no handler: the events wait for page_set_time.
  */
+/* Scans a frame's document for stylesheet links whose sheets have not yet fired load/error, starting fetches and queuing settled ones. */
+static int
+sheets_frame_links_scan(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct net_url url;
+	struct wb_buffer base;
+	struct wb_buffer location;
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct page_sheet *entry;
+	const struct bind_origin *origin;
+	struct page_link_event event;
+	int cors;
+	int error;
+
+	if (document == NULL)
+		return 0;
+	wb_buffer_init(&base);
+	error = bind_reflection_base(document, &url);
+	if (error == 0) {
+		error = net_url_serialize(&url, 1, &base);
+		net_url_release(&url);
+	}
+	if (error != 0) {
+		wb_buffer_release(&base);
+		return error == ENOMEM ? error : 0;
+	}
+	walk = bind_following(&document->node, &document->node);
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			element = (struct dom_element *)walk;
+			if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_LINK) &&
+			    (element->node.flags & DOM_NODE_LINK_LOADED) == 0U) {
+				wb_buffer_init(&location);
+				entry = NULL;
+				error = sheets_link_location(element, wb_buffer_string(&base), &location);
+				if (error == 0) {
+					cors = sheets_link_mode(page, element, &origin);
+					error = sheets_external(page, wb_buffer_string(&location), cors, origin,
+					    bind_element_referrer_policy(element), sheets_element_window(page, element),
+					    "link", 0, &entry);
+					if (error == 0 && entry != NULL) {
+						entry->frame = 1;
+						if (entry->sheet != NULL || entry->failed) {
+							event.element = element;
+							event.failed = entry->failed;
+							element->node.flags |= DOM_NODE_LINK_LOADED;
+							error = wb_vector_push(&page->link_events, &event);
+						}
+					}
+				}
+				wb_buffer_release(&location);
+				if (error == ENOMEM) {
+					wb_buffer_release(&base);
+					return error;
+				}
+			}
+		}
+		walk = bind_following(walk, &document->node);
+	}
+	wb_buffer_release(&base);
+	return 0;
+}
+
+/* Scans live same-agent iframe windows for pending stylesheet links when an iframe exists and its document or sheet state changed. */
+static int
+sheets_collect_frame_links(
+	struct page *page)
+{
+	struct bind_window *window;
+	uint64_t stamp;
+	size_t count;
+	int error;
+
+	count = 0;
+	stamp = ((uint64_t)page->frame_sheets_generation << 32) ^ (uint64_t)page->sheets_generation;
+	for (window = page->windows; window != NULL; window = window->list_next) {
+		if (window == page->window || window->frame == NULL || window->detached || window->document == NULL)
+			continue;
+		count++;
+		stamp = stamp * 1315423911ULL + (uintptr_t)window;
+		stamp = stamp * 1315423911ULL + (uintptr_t)window->document;
+		stamp = stamp * 1315423911ULL + (uint64_t)window->document->generation;
+	}
+	if (count == 0) {
+		page->frame_links_scanned = 0;
+		return 0;
+	}
+	stamp = stamp * 1315423911ULL + (uint64_t)count;
+	if (page->frame_links_scanned && page->frame_links_stamp == stamp)
+		return 0;
+	for (window = page->windows; window != NULL; window = window->list_next) {
+		if (window == page->window || window->frame == NULL || window->detached || window->document == NULL)
+			continue;
+		error = sheets_frame_links_scan(page, window->document);
+		if (error != 0)
+			return error;
+	}
+	page->frame_links_stamp = stamp;
+	page->frame_links_scanned = 1;
+	return 0;
+}
+
 int
 page_sheets_fire_links(
 	struct page *page)
@@ -2326,11 +2601,18 @@ page_sheets_fire_links(
 	int canceled;
 	int error;
 
-	/* None waits, or this is not the time for a handler. */
+	/* This is not the time for a handler. */
+	if (page->laying_out || vm_script_depth(page->heap) != 0)
+		return 0;
+
+	/* Picks up stylesheet links inserted into live same-agent iframes. */
+	error = sheets_collect_frame_links(page);
+	if (error != 0)
+		return error;
+
+	/* None waits. */
 	count = page->link_events.count;
 	if (count == 0)
-		return 0;
-	if (page->laying_out || vm_script_depth(page->heap) != 0)
 		return 0;
 
 	/*
@@ -2340,13 +2622,27 @@ page_sheets_fire_links(
 	 */
 	error = 0;
 	while (count > 0 && page->link_events.count > 0 && error == 0) {
+		struct bind_window *target_window;
+
 		events = page->link_events.items;
 		event = events[0];
 		page->link_events.count--;
 		memmove(events, events + 1, page->link_events.count * sizeof(*events));
 		count--;
-		error = bind_fire_event(page->window, &event.element->node, event.failed ? "error" : "load", 0, &canceled);
+		target_window = event.element->node.document != NULL && event.element->node.document->view != NULL
+		    ? event.element->node.document->view : page->window;
+		if (target_window == NULL || target_window->detached)
+			continue;
+		error = bind_fire_event(target_window, &event.element->node, event.failed ? "error" : "load", 0, &canceled);
+		if (error == 0)
+			error = bind_checkpoint(target_window);
+		if (error == 0 && target_window != page->window && page->window != NULL)
+			error = bind_checkpoint(page->window);
 	}
+
+	/* A handler (or its microtasks) may have inserted new stylesheet links into an iframe. */
+	if (error == 0)
+		error = sheets_collect_frame_links(page);
 	return error;
 }
 
@@ -2432,6 +2728,18 @@ page_sheets_link(
 	if (error != 0)
 		return error;
 	css_engine_set_owner_from(engine, first, element);
+
+	/* A link whose sheet is in (or failed) has its load or error event queued, once. */
+	if ((element->node.flags & DOM_NODE_LINK_LOADED) == 0U && (entry->sheet != NULL || entry->failed)) {
+		struct page_link_event event;
+
+		event.element = element;
+		event.failed = entry->failed;
+		element->node.flags |= DOM_NODE_LINK_LOADED;
+		error = wb_vector_push(&page->link_events, &event);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the link's sheet is in the engine, or on its way. */
 	return 0;
