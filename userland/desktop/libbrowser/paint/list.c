@@ -510,6 +510,8 @@ static const struct layout_box *list_block_turn(const struct list_walk *walk, co
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
 static int list_fit_prefix(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit room, int least, size_t *units, layout_unit *width);
 static void list_line_ellipsis(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, layout_unit left, layout_unit top);
+static layout_unit list_ellipsis_from_right(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, layout_unit left, layout_unit top);
+static void list_ellipsis_mark(struct list_walk *walk, const struct layout_box *box, const struct layout_line *line, layout_unit x, layout_unit baseline);
 static void list_inline_decoration(struct list_walk *walk, const struct layout_box *block, size_t line_index, size_t item, layout_unit left,
     layout_unit baseline, int outline);
 static layout_unit list_inline_span(const struct layout_decoration *decoration);
@@ -569,10 +571,11 @@ static void list_select(struct list_walk *walk, const struct layout_box *box, st
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
 static int list_composing(const struct layout_box *box, const struct dom_control *control);
 static int list_insert_preedit(const struct dom_control *control, struct wb_units *value);
-static void list_preedit_underline(struct list_walk *walk, const struct text_font *font, const struct dom_control *control, const struct layout_shown *shown, size_t line, layout_unit text_x, layout_unit baseline, uint32_t color);
-static int list_shown_x(struct list_walk *walk, const struct text_font *font, const struct layout_shown *shown, size_t line, size_t source, layout_unit *x);
+static void list_preedit_underline(struct list_walk *walk, const struct text_font *font, const struct dom_control *control, const struct layout_shown *shown, size_t line, size_t line_end, layout_unit text_x, layout_unit baseline, uint32_t color);
+static int list_shown_x(struct list_walk *walk, const struct text_font *font, const struct layout_shown *shown, size_t line, size_t line_end, size_t source, layout_unit *x);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
-static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
+static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, size_t start, size_t end, layout_unit x, layout_unit baseline, int turned);
+static void list_units_line(struct list_walk *walk, const struct layout_units_line *line, uint32_t color, layout_unit x, layout_unit baseline);
 static float list_magnify(const struct layout_box *box);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
@@ -4943,7 +4946,6 @@ list_line_ellipsis(
 {
 	const struct layout_fragment *fragment;
 	struct layout_fragment cut;
-	struct layout_fragment mark;
 	layout_unit limit;
 	layout_unit end;
 	layout_unit width;
@@ -4952,6 +4954,15 @@ list_line_ellipsis(
 	int any;
 	int crossed;
 	int error;
+
+	/* A line that ends at its left is painted from its right, the ellipsis left of what is painted. */
+	if (line->ellipsis == LAYOUT_ELLIPSIS_LEFT) {
+		end = list_ellipsis_from_right(walk, box, layer, depth, line, left, top) - line->ellipsis_width;
+		if (walk->error != 0)
+			return;
+		list_ellipsis_mark(walk, box, line, left + line->left + end, top + line->y + line->baseline);
+		return;
+	}
 
 	/* The ellipsis stands where the content ends, and the content stops where it would no longer leave room for it. */
 	limit = line->ellipsis_edge - line->ellipsis_width;
@@ -5014,7 +5025,119 @@ list_line_ellipsis(
 		}
 	}
 
-	/* The ellipsis, in the block's font and colour, and with its underline and shadow. */
+	/* The ellipsis, after what is painted. */
+	list_ellipsis_mark(walk, box, line, left + line->left + end, top + line->y + line->baseline);
+}
+
+/*
+ * Adds the text of a right-to-left line that ends with an ellipsis at its
+ * left: the pieces from the right that stay clear of the room for it, and
+ * the front (the right side) of the right-to-left text that is cut by it.
+ * Left-to-right text or an inline block that is cut is painted, whole, only
+ * when nothing else is.  Returns where what is painted starts, in the line's
+ * coordinates.
+ */
+static layout_unit
+list_ellipsis_from_right(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_box *layer,
+	int depth,
+	const struct layout_line *line,
+	layout_unit left,
+	layout_unit top)
+{
+	const struct layout_fragment *fragment;
+	struct layout_fragment cut;
+	layout_unit limit;
+	layout_unit start;
+	layout_unit width;
+	size_t item;
+	size_t units;
+	int any;
+	int crossed;
+	int error;
+
+	/* The content stops where it would no longer leave room for the ellipsis at its left. */
+	limit = line->ellipsis_edge + line->ellipsis_width;
+
+	/* With nothing painted the ellipsis stands at the right end of the content. */
+	start = 0;
+	for (item = line->fragment_count; item > 0; item--) {
+		fragment = &line->fragments[item - 1U];
+		if (box->marker_length != 0 && fragment->text == box->marker)
+			continue;
+		start = fragment->x + fragment->width;
+		break;
+	}
+	any = 0;
+	crossed = 0;
+
+	/* The fragments from the right: the ones that fit, the one that is cut, and none after it. */
+	for (item = line->fragment_count; item > 0; item--) {
+		fragment = &line->fragments[item - 1U];
+		if (list_vt_inline_left_out(walk, fragment->box, box))
+			continue;
+
+		/* A list item's marker hangs outside the line's content. */
+		if (box->marker_length != 0 && fragment->text == box->marker) {
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
+			continue;
+		}
+		if (crossed)
+			continue;
+
+		/* What starts after the room for the ellipsis is painted whole. */
+		if (fragment->x >= limit) {
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
+			start = fragment->x;
+			if (!fragment->edge)
+				any = 1;
+			continue;
+		}
+
+		/* The first that does not: right-to-left text keeps its front part, at its right. */
+		crossed = 1;
+		if (!fragment->box->atomic && fragment->box->kind == LAYOUT_TEXT && fragment->edge == 0 && (fragment->level & 1) != 0) {
+			error = list_fit_prefix(walk, fragment, fragment->x + fragment->width - limit, !any, &units, &width);
+			if (error != 0) {
+				walk->error = error;
+				break;
+			}
+			if (units != 0) {
+				cut = *fragment;
+				cut.x = fragment->x + fragment->width - width;
+				cut.length = units;
+				cut.width = width;
+				cut.hyphen = 0;
+				list_line_fragment(walk, box, layer, depth, line, &cut, left, top);
+				start = cut.x;
+				any = 1;
+			}
+		} else if (fragment->edge == 0 && !any) {
+			/* Anything else that starts the line is kept whole (the block's clip cuts it). */
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
+			start = fragment->x;
+			any = 1;
+		}
+	}
+
+	/* Succeeded: the ellipsis goes left of this. */
+	return start;
+}
+
+/* Adds the ellipsis of a line, in the block's font and colour, and with its underline and shadow. */
+static void
+list_ellipsis_mark(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_line *line,
+	layout_unit x,
+	layout_unit baseline)
+{
+	struct layout_fragment mark;
+
+	/* The ellipsis is a fragment of its own. */
 	memset(&mark, 0, sizeof(mark));
 	mark.box = (struct layout_box *)box;
 	mark.text = list_ellipsis;
@@ -5023,7 +5146,7 @@ list_line_ellipsis(
 	mark.color = line->ellipsis_color;
 	mark.underline = box->style->underline & CSS_DECORATION_UNDERLINE;
 	mark.width = line->ellipsis_width;
-	list_fragment(walk, &mark, left + line->left + end, top + line->y + line->baseline, 0);
+	list_fragment(walk, &mark, x, baseline, 0);
 }
 
 /*
@@ -5083,7 +5206,7 @@ list_lines(
 		line = &box->lines[index];
 
 		/* A horizontal line that ends with an ellipsis is painted whole with the block, the positioned inline boxes on it too. */
-		whole = line->ellipsis == LAYOUT_ELLIPSIS_RIGHT && !box->vertical_inline;
+		whole = line->ellipsis != 0 && !box->vertical_inline;
 		if (whole && list_block_turn(walk, box) != NULL)
 			continue;
 
@@ -5126,7 +5249,7 @@ list_lines(
 	/* The inline boxes' outlines go over all the lines' text: one closed outline around each line's span of a box. */
 	for (index = from; index < to; index++) {
 		line = &box->lines[index];
-		whole = line->ellipsis == LAYOUT_ELLIPSIS_RIGHT && !box->vertical_inline;
+		whole = line->ellipsis != 0 && !box->vertical_inline;
 		if (whole && list_block_turn(walk, box) != NULL)
 			continue;
 		for (item = 0; item < line->decoration_count; item++) {
@@ -8233,8 +8356,10 @@ list_part_end(
 /*
  * Draws a control's text in its content box and records where it went: a
  * field's value (bullets for a password, the placeholder in gray when it
- * is empty) scrolled to keep the caret in view and clipped to the content
- * box, a button's label centered, a textarea's lines from the top.
+ * is empty) placed by its direction and text-align, scrolled to keep the
+ * caret in view and clipped to the content box, a button's label centered,
+ * a textarea's lines from the top.  A placeholder and a button's label are
+ * drawn in the order the bidirectional algorithm shows them.
  */
 static void
 list_control_text(
@@ -8246,6 +8371,8 @@ list_control_text(
 	struct list_area content;
 	struct text_font font;
 	struct layout_shown shown;
+	struct layout_units_line ordered;
+	struct wb_units value;
 	layout_unit line;
 	layout_unit ascent;
 	layout_unit width;
@@ -8253,9 +8380,18 @@ list_control_text(
 	layout_unit indent;
 	layout_unit left;
 	layout_unit top;
+	layout_unit lead;
+	layout_unit caret_lead;
+	layout_unit room;
+	layout_unit least;
+	layout_unit bound;
+	layout_unit most;
+	layout_unit caret_x;
 	uint32_t color;
 	int editable;
 	int composing;
+	int empty;
+	int rtl;
 	int error;
 
 	/* Only an element's control has text. */
@@ -8322,17 +8458,47 @@ list_control_text(
 	/* The line is centered in the content box's height. */
 	top = content.y + (content.height - line) / 2;
 
-	/* A button's label is placed by text-align (centered by the user agent's sheet). */
+	/* A button's label is placed by text-align (centered by the user agent's sheet), its runs in the order they show. */
 	if (!editable) {
-		left = content.x + indent;
-		if (box->style->text_align == CSS_TEXT_ALIGN_CENTER)
-			left = content.x + indent + (content.width - indent - width) / 2;
-		if (box->style->text_align == CSS_TEXT_ALIGN_RIGHT)
-			left = content.x + content.width - width;
-		list_text_run(walk, &font, color, shown.text.data, shown.text.length, left, top + ascent);
+		rtl = layout_control_rtl(element, box->style, shown.text.data, shown.text.length, 0);
+		error = layout_units_line_begin(&ordered, walk->text, &font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
+		if (error != 0) {
+			layout_shown_release(&shown);
+			walk->error = error;
+			return;
+		}
+
+		/* A label that runs from the right, or starts or ends a line, is placed as a line is; a centered one stays centered. */
+		if (rtl || box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_END) {
+			left = content.x + layout_control_lead(box->style, rtl, content.width, indent, width, 0);
+		} else {
+			left = content.x + indent;
+			if (box->style->text_align == CSS_TEXT_ALIGN_CENTER)
+				left = content.x + indent + (content.width - indent - width) / 2;
+			if (box->style->text_align == CSS_TEXT_ALIGN_RIGHT)
+				left = content.x + content.width - width;
+		}
+		list_units_line(walk, &ordered, color, left, top + ascent);
+		layout_units_line_end(&ordered);
 		layout_shown_release(&shown);
 		return;
 	}
+
+	/* The direction follows the value, with what is composed: an empty field (which may show its placeholder) has none of its own. */
+	composing = list_composing(box, control);
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error == 0 && composing)
+		error = list_insert_preedit(control, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		layout_shown_release(&shown);
+		walk->error = error;
+		return;
+	}
+	rtl = layout_control_rtl(element, box->style, value.data, value.length, 0);
+	empty = value.length == 0;
+	wb_units_release(&value);
 
 	/* The caret's place in the text (at the start while the placeholder shows). */
 	error = list_caret_offset(walk, &font, box, element, control, &shown, &caret);
@@ -8342,34 +8508,67 @@ list_control_text(
 		return;
 	}
 
+	/* The line's place in the box.  An empty field's caret stands where a line of no width would, not by its placeholder. */
+	lead = layout_control_lead(box->style, rtl, content.width, indent, width, 0);
+	caret_lead = lead;
+	if (empty)
+		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0);
+
+	/* A line that starts at the left of its box keeps a pixel past it for the caret; an aligned or right-to-left one ends at the box. */
+	room = 0;
+	if (!rtl && lead == indent)
+		room = LAYOUT_UNIT;
+
+	/* A negative indent is never scrolled into view: a line that runs from the right takes its scroll's range without it. */
+	bound = lead;
+	if (rtl && indent < 0)
+		bound = layout_control_lead(box->style, rtl, content.width, 0, width, 0);
+
 	/* The scroll keeps the caret inside the content box, and no more of the box empty than it must. */
-	if (indent + caret - control->scroll_x > content.width - LAYOUT_UNIT)
-		control->scroll_x = indent + caret - content.width + LAYOUT_UNIT;
-	if (indent + caret < control->scroll_x)
-		control->scroll_x = indent + caret;
-	if (control->scroll_x < 0)
-		control->scroll_x = 0;
-	if (control->scroll_x > 0 && indent + width - control->scroll_x < content.width - LAYOUT_UNIT) {
-		control->scroll_x = indent + width - content.width + LAYOUT_UNIT;
-		if (control->scroll_x < 0)
-			control->scroll_x = 0;
-	}
+	if (caret_lead + caret - control->scroll_x > content.width - room)
+		control->scroll_x = caret_lead + caret - content.width + room;
+	if (caret_lead + caret < control->scroll_x)
+		control->scroll_x = caret_lead + caret;
+	least = 0;
+	if (rtl && bound < 0)
+		least = bound;
+	most = bound + width + room - content.width;
+	if (most < 0)
+		most = 0;
+	if (control->scroll_x < least)
+		control->scroll_x = least;
+	if (control->scroll_x > most)
+		control->scroll_x = most;
 
 	/* The text, scrolled and clipped to the content box, with what an input method composes underlined. */
+	left = content.x + lead - control->scroll_x;
 	list_clip_rect(walk, &content);
-	list_text_run(walk, &font, color, shown.text.data, shown.text.length, content.x + indent - control->scroll_x, top + ascent);
-	composing = list_composing(box, control);
+	if (empty) {
+		error = layout_units_line_begin(&ordered, walk->text, &font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
+		if (error != 0) {
+			walk->error = error;
+		} else {
+			list_units_line(walk, &ordered, color, left, top + ascent);
+			layout_units_line_end(&ordered);
+		}
+	} else {
+		list_text_run(walk, &font, color, shown.text.data, shown.text.length, 0, shown.text.length, left, top + ascent, 0);
+	}
 	if (composing)
-		list_preedit_underline(walk, &font, control, &shown, 0, content.x + indent - control->scroll_x, top + ascent, color);
+		list_preedit_underline(walk, &font, control, &shown, 0, shown.text.length, left, top + ascent, color);
 	list_unclip(walk);
 	layout_shown_release(&shown);
+
+	/* The caret is kept a pixel inside the box's right edge, so that it shows at the right. */
+	caret_x = content.x + caret_lead + caret - control->scroll_x;
+	if (caret_x > content.x + content.width - LAYOUT_UNIT)
+		caret_x = content.x + content.width - LAYOUT_UNIT;
 
 	/*
 	 * What the page needs of this drawing: drawn says the rest is current,
 	 * and the caret stands at its offset, as tall as the font's glyphs.
 	 */
-	list_control_record(walk, box, control, &content, &font, content.x + indent,
-	    content.x + indent + caret - control->scroll_x, top, ascent);
+	list_control_record(walk, box, control, &content, &font, content.x + lead, caret_x, top, ascent);
 }
 
 /*
@@ -8471,7 +8670,7 @@ list_caret_offset(
 	source = control->caret;
 	if (composing)
 		source += control->preedit_cursor;
-	return list_shown_x(walk, font, shown, 0, source, offset);
+	return list_shown_x(walk, font, shown, 0, shown->text.length, source, offset);
 }
 
 /*
@@ -8572,7 +8771,7 @@ list_textarea(
 		/* The caret is on this line when it falls within it (at a wrap, on the line after). */
 		on = caret >= row.start && (caret < row.end || (caret == row.end && !row.soft));
 		if (on) {
-			error = layout_units_width(walk->text, font, shown.text.data + row.start, caret - row.start, &caret_x);
+			error = layout_units_place(walk->text, font, shown.text.data, shown.text.length, row.start, row.end, caret, &caret_x);
 			if (error != 0)
 				walk->error = error;
 			caret_x += content->x - shift_x;
@@ -8580,9 +8779,9 @@ list_textarea(
 		}
 
 		/* The line's text, with the composed text underlined when it is on it. */
-		list_text_run(walk, font, box->style->color, shown.text.data + row.start, row.end - row.start, content->x - shift_x, y + ascent);
+		list_text_run(walk, font, box->style->color, shown.text.data, shown.text.length, row.start, row.end, content->x - shift_x, y + ascent, 0);
 		if (composing && on)
-			list_preedit_underline(walk, font, control, &shown, row.start, content->x - shift_x, y + ascent, box->style->color);
+			list_preedit_underline(walk, font, control, &shown, row.start, row.end, content->x - shift_x, y + ascent, box->style->color);
 
 		/* The next line below it. */
 		y += line;
@@ -8615,6 +8814,7 @@ list_select(
 	struct dom_element *option;
 	struct wb_units label;
 	struct layout_shown shown;
+	struct layout_units_line ordered;
 	struct list_area inner;
 	layout_unit room;
 	layout_unit top;
@@ -8624,6 +8824,7 @@ list_select(
 	layout_unit arrow_y;
 	layout_unit row;
 	int step;
+	int rtl;
 	int error;
 
 	/* A select of more than one row is a list box. */
@@ -8664,7 +8865,14 @@ list_select(
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
-	list_text_run(walk, font, box->style->color, shown.text.data, shown.text.length, inner.x, top + ascent);
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
+	error = layout_units_line_begin(&ordered, walk->text, font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
+	if (error != 0) {
+		walk->error = error;
+	} else {
+		list_units_line(walk, &ordered, box->style->color, inner.x, top + ascent);
+		layout_units_line_end(&ordered);
+	}
 	list_unclip(walk);
 	layout_shown_release(&shown);
 
@@ -8705,6 +8913,7 @@ list_list_box(
 	struct dom_element *option;
 	struct wb_units label;
 	struct layout_shown shown;
+	struct layout_units_line ordered;
 	struct list_area inner;
 	struct text_font used;
 	struct text_metrics metrics;
@@ -8716,6 +8925,7 @@ list_list_box(
 	size_t cursor;
 	int disabled;
 	int nested;
+	int rtl;
 	int error;
 
 	/* The rows' colors are those of the box's color scheme. */
@@ -8731,6 +8941,7 @@ list_list_box(
 	wb_units_init(&label);
 	layout_shown_init(&shown);
 	disabled = dom_element_disabled(element);
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	cursor = 0;
 	error = 0;
 	for (row = dom_select_row_next(&element->node, NULL, &nested); row != NULL && error == 0;
@@ -8768,9 +8979,13 @@ list_list_box(
 		if (error == 0)
 			error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
 		if (error == 0)
-			list_text_run(walk, &used, color, shown.text.data, shown.text.length, inner.x + entry->x + entry->text_x,
+			error = layout_units_line_begin(&ordered, walk->text, &used, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
+		if (error == 0) {
+			list_units_line(walk, &ordered, color, inner.x + entry->x + entry->text_x,
 			    top + entry->text_y + layout_leading_above(entry->line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
 			    (layout_unit)metrics.ascent * LAYOUT_UNIT);
+			layout_units_line_end(&ordered);
+		}
 	}
 	layout_shown_release(&shown);
 	wb_units_release(&label);
@@ -8869,7 +9084,7 @@ list_insert_preedit(
 
 /*
  * Underlines a control's composed text, which stands in the text shown at the caret, a pixel below the
- * baseline in the text's color; line is where in the text the line it is on starts, drawn from text_x.
+ * baseline in the text's color; the line it is on runs from line to line_end in the text, drawn from text_x.
  */
 static void
 list_preedit_underline(
@@ -8878,6 +9093,7 @@ list_preedit_underline(
 	const struct dom_control *control,
 	const struct layout_shown *shown,
 	size_t line,
+	size_t line_end,
 	layout_unit text_x,
 	layout_unit baseline,
 	uint32_t color)
@@ -8889,11 +9105,11 @@ list_preedit_underline(
 	int error;
 
 	/* Where the composed text starts and ends, and its cursor. */
-	error = list_shown_x(walk, font, shown, line, control->caret, &start);
+	error = list_shown_x(walk, font, shown, line, line_end, control->caret, &start);
 	if (error == 0)
-		error = list_shown_x(walk, font, shown, line, control->caret + control->preedit.length, &end);
+		error = list_shown_x(walk, font, shown, line, line_end, control->caret + control->preedit.length, &end);
 	if (error == 0)
-		error = list_shown_x(walk, font, shown, line, control->caret + control->preedit_cursor, &cursor);
+		error = list_shown_x(walk, font, shown, line, line_end, control->caret + control->preedit_cursor, &cursor);
 	if (error != 0) {
 		walk->error = error;
 		return;
@@ -8905,7 +9121,7 @@ list_preedit_underline(
 	/* The chosen part (an input method's clause), under a line three times as thick. */
 	if (control->preedit_begin >= control->preedit_cursor)
 		return;
-	error = list_shown_x(walk, font, shown, line, control->caret + control->preedit_begin, &begin);
+	error = list_shown_x(walk, font, shown, line, line_end, control->caret + control->preedit_begin, &begin);
 	if (error != 0) {
 		walk->error = error;
 		return;
@@ -8915,22 +9131,32 @@ list_preedit_underline(
 	list_rect(walk, text_x + begin, baseline + LAYOUT_UNIT, cursor - begin, 3 * LAYOUT_UNIT, color);
 }
 
-/* Measures how far from the start of a line of the text a control shows a place in its run is drawn. */
+/* Measures how far from the start of a line (line to line_end) of the text a control shows a place in its run is drawn. */
 static int
 list_shown_x(
 	struct list_walk *walk,
 	const struct text_font *font,
 	const struct layout_shown *shown,
 	size_t line,
+	size_t line_end,
 	size_t source,
 	layout_unit *x)
 {
 	size_t unit;
+	int error;
 
+	/* The place in the text shown, which a place before the line brings to its start. */
 	unit = layout_shown_unit(shown, source);
 	if (unit < line)
 		unit = line;
-	return layout_units_width(walk->text, font, shown->text.data + line, unit - line, x);
+
+	/* Measured in the whole text, so that the letters around it join as they are drawn. */
+	error = layout_units_place(walk->text, font, shown->text.data, shown->text.length, line, line_end, unit, x);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is measured. */
+	return 0;
 }
 
 /* Picks the font a style draws text with (as the layout picks it). */
@@ -8950,7 +9176,11 @@ list_style_font(
 	layout_font_language(style, font);
 }
 
-/* Adds a run of UTF-16 text as a text item from a pen position on a baseline. */
+/*
+ * Adds the units from start to end of a UTF-16 text (length of them) as a text item from a pen position on a
+ * baseline; the units outside the range are looked at for the joining of the letters at its ends.  A turned run
+ * runs from the right: its characters show in the opposite order, a bracket as its mirror image.
+ */
 static void
 list_text_run(
 	struct list_walk *walk,
@@ -8958,14 +9188,18 @@ list_text_run(
 	uint32_t color,
 	const uint16_t *units,
 	size_t length,
+	size_t start,
+	size_t end,
 	layout_unit x,
-	layout_unit baseline)
+	layout_unit baseline,
+	int turned)
 {
 	struct paint_item item;
 	struct paint_glyph *glyphs;
 	struct text_glyph glyph;
 	struct text_shape_walk shape;
 	struct text_shaped shaped;
+	layout_unit *ends;
 	layout_unit pen;
 	float larger;
 	float reach;
@@ -8975,14 +9209,24 @@ list_text_run(
 	int error;
 
 	/* Nothing to add after an error, or for no text. */
-	if (walk->error != 0 || length == 0)
+	if (walk->error != 0 || end <= start)
 		return;
 
 	/* The glyphs the walk can give. */
-	glyphs = wb_arena_alloc(&walk->list->arena, text_shape_room(units, length) * sizeof(struct paint_glyph));
+	glyphs = wb_arena_alloc(&walk->list->arena, text_shape_room(units + start, end - start) * sizeof(struct paint_glyph));
 	if (glyphs == NULL) {
 		walk->error = ENOMEM;
 		return;
+	}
+
+	/* A turned run keeps where each glyph ends too. */
+	ends = NULL;
+	if (turned) {
+		ends = wb_arena_alloc(&walk->list->arena, text_shape_room(units + start, end - start) * sizeof(layout_unit));
+		if (ends == NULL) {
+			walk->error = ENOMEM;
+			return;
+		}
 	}
 
 	/* Sets each glyph at the pen, which moves by its advance (the characters a glyph covers draw none of their own). */
@@ -8990,7 +9234,7 @@ list_text_run(
 	pen = 0;
 	reach = 0.0f;
 	colored = 0;
-	text_shape_begin(&shape, walk->text, font, units, length, 0, length, 0);
+	text_shape_begin(&shape, walk->text, font, units, length, start, end, 0);
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
@@ -9010,9 +9254,15 @@ list_text_run(
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
+		if (ends != NULL)
+			ends[count - 1U] = pen;
 		if (glyph.colored)
 			colored = 1;
 	}
+
+	/* A turned run shows its characters from the right. */
+	if (ends != NULL)
+		list_glyphs_turn(glyphs, ends, count, pen);
 
 	/* The text item. */
 	memset(&item, 0, sizeof(item));
@@ -9029,6 +9279,25 @@ list_text_run(
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/* Adds the runs of a control's line, which starts at x on a baseline, each where it shows. */
+static void
+list_units_line(
+	struct list_walk *walk,
+	const struct layout_units_line *line,
+	uint32_t color,
+	layout_unit x,
+	layout_unit baseline)
+{
+	const struct layout_units_run *run;
+	size_t index;
+
+	/* Each run, from the left. */
+	for (index = 0; index < line->count; index++) {
+		run = &line->runs[index];
+		list_text_run(walk, line->font, color, line->units, line->length, run->start, run->end, x + run->x, baseline, run->turned);
+	}
 }
 
 /*
@@ -13746,6 +14015,12 @@ list_region_cut_line(
 		;
 	if (block == NULL)
 		return NULL;
+
+	/* A line clamp's last line is cut whatever its block's text-overflow says. */
+	if (block->clamp_line != 0)
+		return block;
+
+	/* Otherwise the block whose text-overflow it takes says. */
 	owner = block;
 	if (block->kind == LAYOUT_ANONYMOUS_BLOCK && block->parent != NULL &&
 	    block->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS)

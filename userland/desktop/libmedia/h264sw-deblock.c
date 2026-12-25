@@ -324,6 +324,13 @@ h264sw_deblock_bs(
 		}
 	}
 
+	/*
+	 * A neighbour that no slice decoded (slice -1) has no motion to
+	 * read: the edge counts as one that is not there.
+	 */
+	if (p_mb->slice < 0)
+		return;
+
 	/* Reads whether either side is intra. */
 	p_intra = is_intra(p_mb);
 	q_intra = is_intra(q_mb);
@@ -648,7 +655,7 @@ is_intra(
 		return 1;
 
 	/* The parser sets the intra flag of the motion for every intra macroblock. */
-	if (mb->motion.intra != 0U)
+	if (mb->motion->intra != 0U)
 		return 1;
 
 	/* Succeeded: the macroblock is predicted from other pictures. */
@@ -981,12 +988,12 @@ segment_strength(
 		return 2;
 
 	/* Two blocks with the same motion are one partition: bS 0 without gathering the motion. */
-	vectors_equal = same_motion(&p_mb->motion, p_blk, &q_mb->motion, q_blk);
+	vectors_equal = same_motion(p_mb->motion, p_blk, q_mb->motion, q_blk);
 	if (vectors_equal != 0)
 		return 0;
 
 	/* Different reference pictures, a different number of vectors, or vectors that differ enough give bS 1; the rest 0. */
-	differs = motion_differs(&p_mb->motion, p_blk, &q_mb->motion, q_blk);
+	differs = motion_differs(p_mb->motion, p_blk, q_mb->motion, q_blk);
 	if (differs != 0)
 		return 1;
 
@@ -2037,7 +2044,7 @@ macroblock_strengths(
 
 	/* An inter macroblock with one motion and no coefficient has bS 0 on every internal edge. */
 	if (q_intra == 0 && q_mb->nonzero == 0U) {
-		uniform = motion_is_uniform(&q_mb->motion);
+		uniform = motion_is_uniform(q_mb->motion);
 		if (uniform != 0)
 			return;
 	}

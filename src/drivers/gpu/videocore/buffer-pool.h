@@ -29,4 +29,7 @@ int bcm2711_buffer_pool_take(size_t bytes, size_t alignment, uint64_t limit, str
 int bcm2711_buffer_pool_give(struct kern_pmem *run);
 void bcm2711_buffer_pool_state(struct bcm2711_buffer_pool_state *state);
 
+/* Records the bytes the renderer's texture snapshots hold, which hw.gpu.v3d.pool reports beside the pool. */
+void bcm2711_buffer_pool_snapshots(uint64_t bytes);
+
 #endif

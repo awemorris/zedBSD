@@ -49,9 +49,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The highlight of selected text (0xAARRGGBB, drawn over it). */
-#define EDITING_SELECTION_COLOR	0x59338fffU
-
 /*
  * The most text nodes one paint highlights: in the page's layout, and in a
  * frame's, where each node is looked for in the whole tree.  In the page's,
@@ -95,7 +92,6 @@ static int editing_type(struct page *page, struct dom_element *host, int edit, c
 static int editing_move_of(const char *key);
 static const char *editing_input_type(int edit, int composing);
 static int editing_inside(const struct dom_node *host, const struct dom_node *node);
-static int editing_shown(const struct layout_box *box);
 static int editing_selected(struct page *page, struct dom_element *host, struct wb_units *text);
 static struct dom_node *editing_after(struct dom_node *node);
 static struct dom_node *editing_next(struct dom_node *node);
@@ -707,6 +703,30 @@ page_selection_changed(
 	page->focus_generation++;
 }
 
+/*
+ * Tells whether what a box holds is seen: it is visible, and neither it nor a
+ * box around it has no opacity.
+ */
+int
+page_box_seen(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+
+	/* Hidden text is not seen (visibility is inherited, so the box's own tells). */
+	if (box->style->visibility != 0)
+		return 0;
+
+	/* Nor what is inside a box of no opacity (one in the top layer has none above it, as the painting has). */
+	for (up = box; up != NULL; up = layout_above(up)) {
+		if (up->style->opacity <= EDITING_OPACITY_NONE)
+			return 0;
+	}
+
+	/* Seen. */
+	return 1;
+}
+
 /* Tells whether the input method's text still goes to a host after the page's listeners ran: it is shown, editable and has the focus. */
 static int
 editing_takes(
@@ -761,27 +781,6 @@ editing_inside(
 
 	/* Outside the host. */
 	return 0;
-}
-
-/* Tells whether what a box holds is seen: it is visible, and neither it nor a box around it has no opacity. */
-static int
-editing_shown(
-	const struct layout_box *box)
-{
-	const struct layout_box *up;
-
-	/* Hidden text is not seen (visibility is inherited, so the box's own tells). */
-	if (box->style->visibility != 0)
-		return 0;
-
-	/* Nor what is inside a box of no opacity (one in the top layer has none above it, as the painting has). */
-	for (up = box; up != NULL; up = layout_above(up)) {
-		if (up->style->opacity <= EDITING_OPACITY_NONE)
-			return 0;
-	}
-
-	/* Seen. */
-	return 1;
 }
 
 /* Appends the text selected within a host to text (nothing for a caret, or for a selection that leaves the host). */
@@ -962,7 +961,7 @@ editing_paint_caret(
 		box = find.lookup(find.context, &host->node);
 	if (box == NULL)
 		return 0;
-	found = editing_shown(box);
+	found = page_box_seen(box);
 	if (!found)
 		return 0;
 
@@ -1088,7 +1087,7 @@ editing_paint_text(
 	box = find.lookup(find.context, node);
 	if (box == NULL)
 		return 0;
-	seen = editing_shown(box);
+	seen = page_box_seen(box);
 	if (!seen)
 		return 0;
 
@@ -1125,7 +1124,7 @@ editing_paint_text(
 			if (underline)
 				error = paint_add_rect(list, rects[index].x, rects[index].y + rects[index].height - LAYOUT_UNIT, rects[index].width, LAYOUT_UNIT, box->style->color);
 			else
-				error = paint_add_rect(list, rects[index].x, rects[index].y, rects[index].width, rects[index].height, EDITING_SELECTION_COLOR);
+				error = paint_add_rect(list, rects[index].x, rects[index].y, rects[index].width, rects[index].height, PAGE_SELECTION_COLOR);
 		}
 		pin = layout_pin_of(tree, box);
 		paint_pin_items(list, first, pin);

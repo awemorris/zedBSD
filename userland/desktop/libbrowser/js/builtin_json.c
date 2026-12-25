@@ -648,7 +648,7 @@ json_fail_token(
 	if (status == 0) {
 		status = vm_units_string(parser->realm, out.data, out.length, &message);
 		if (status == 0)
-			status = vm_throw_error_string(parser->realm, VM_ERROR_SYNTAX, message);
+			status = vm_throw_error_string(parser->realm, VM_ERROR_SYNTAX, vm_value_cell(message));
 	}
 	wb_units_release(&out);
 	return status;

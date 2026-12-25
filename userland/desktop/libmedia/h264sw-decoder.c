@@ -50,7 +50,7 @@
 /* The sample value of a macroblock that nothing better can fill (the middle of the 8-bit range). */
 #define DECODER_GREY 128
 
-/* The macroblock rows of work the ring of a picture holds beyond one per thread: the row being parsed, and more for the stages behind it. */
+/* The macroblock rows of work the ring of a picture decoded on several threads holds beyond one per thread: the row being parsed, and more for the stages behind it. */
 #define DECODER_JOB_ROWS_SPARE 2U
 
 /* Static function declarations. */
@@ -1158,8 +1158,8 @@ decoder_finish_picture(
  * Each is copied from the same place of RefPicList0[ 0 ] of the last
  * slice when it had one, else of the frame output last, else made grey,
  * and its entry is set as an intra macroblock of the last slice, which
- * the deblocking filter then treats like any other.  Its motion goes
- * into the frame as that of a decoded one does (h264sw_recon_prepare).
+ * the deblocking filter then treats like any other.  Its motion is
+ * written in the frame as that of a decoded one is.
  */
 static void
 decoder_conceal(
@@ -1212,11 +1212,11 @@ decoder_conceal(
 		decoder_conceal_samples(picture->frame, x, y, source);
 
 		/* Records the macroblock as intra, with the last macroblock's QPY for the deblocking filter. */
+		entry->motion = &picture->frame->motion[addr];
 		h264sw_mb_reset(entry, last_slice);
 		entry->kind = H264SW_MB_I_16X16;
 		entry->qp = (uint8_t)slice->qp;
-		entry->motion.intra = 1U;
-		picture->frame->motion[addr] = entry->motion;
+		entry->motion->intra = 1U;
 
 		/* Counts the macroblock as concealed. */
 		picture->frame->concealed++;
@@ -1339,15 +1339,21 @@ decoder_retime(
 /*
  * Counts the entries of the ring of macroblock work for the active SPS.
  *
- * One row per thread is being reconstructed or deblocked while the
- * parsing goes on, and DECODER_JOB_ROWS_SPARE rows more keep the parsing
- * from waiting on the slowest of them.
+ * The caller alone needs one entry: it reconstructs each macroblock as it
+ * prepares it, so one record is used over and over and stays in the
+ * cache.  With threads, one row per thread is being reconstructed or
+ * deblocked while the parsing goes on, and DECODER_JOB_ROWS_SPARE rows
+ * more keep the parsing from waiting on the slowest of them.
  */
 static unsigned
 decoder_job_count(
 	const struct h264sw_decoder *decoder)
 {
 	unsigned rows;
+
+	/* The caller alone reuses one entry. */
+	if (decoder->threads == NULL)
+		return 1U;
 
 	/* The rows: one per thread and the spare ones. */
 	rows = h264sw_recon_threads_count(decoder->threads) + DECODER_JOB_ROWS_SPARE;

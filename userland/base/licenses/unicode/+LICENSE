@@ -1,0 +1,5 @@
+# The Unicode data in the kernel's FAT file system, the C library and the terminal.
+name=Unicode data
+license=Unicode-3.0
+www=https://www.unicode.org/
+files=Unicode-License-V3

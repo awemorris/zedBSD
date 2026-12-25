@@ -1,0 +1,5 @@
+# zedBSD's own programs and libraries, whichever packages an image has.
+name=zedBSD
+license=Zlib
+www=https://github.com/awemorris/zedBSD
+files=LICENSE

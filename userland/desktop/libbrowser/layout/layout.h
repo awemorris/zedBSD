@@ -592,6 +592,14 @@ struct layout_box {
 	/* Whether a child in the flow keeps the box's top and bottom margins apart (a child whose margins do not collapse through it). */
 	unsigned char margins_apart;
 
+	/*
+	 * A line clamp: the line, from 1, after which a block of lines was cut (0: none), whether the box's content was cut
+	 * inside it, and whether the box is a child that comes after the cut.
+	 */
+	int clamp_line;
+	unsigned char clamped;
+	unsigned char clamp_after;
+
 	/* The lines of a block with inline children. */
 	struct layout_line *lines;
 	size_t line_count;
@@ -1136,6 +1144,25 @@ struct layout_scroll_clamp {
 	double y;
 };
 
+/*
+ * The lines a box with -webkit-line-clamp has left to count, in the blocks of
+ * its own formatting context (layout_tree.clamp).  It lives on the stack of
+ * the layout of that box's content.
+ */
+struct layout_clamp {
+	/* The box with the clamp. */
+	const struct layout_box *root;
+	/* The lines left to count; 0 when the last one was met. */
+	int left;
+	/* Whether the content was cut there: something in the flow follows that line. */
+	int cut;
+	/* What the last line was made with: the width of its content, the room's start and width, and whether it is its block's first. */
+	layout_unit content;
+	layout_unit line_left;
+	layout_unit line_width;
+	int first_line;
+};
+
 struct layout_tree {
 	/* Gives the painted document an <iframe> shows in a viewport of a size (a reference the caller releases; NULL for none), for the painting. */
 	layout_frame_paint frame_paint;
@@ -1222,6 +1249,8 @@ struct layout_tree {
 	int logical_mode;
 	/* The view transition being shown or measured (not owned), and whether this build is the measuring one. */
 	const struct layout_transition *transition;
+	/* The line clamp the blocks being laid out count their lines for (NULL: none); a new formatting context has none. */
+	struct layout_clamp *clamp;
 	/* The elements whose scroll was held at an end as their content was moved (scroll.c). */
 	struct layout_scroll_clamp *scroll_clamps;
 	size_t scroll_clamp_count;
@@ -1317,6 +1346,8 @@ struct layout_context {
 	struct wb_vector *floats;
 	layout_unit origin_x;
 	layout_unit origin_y;
+	/* The line clamp of the context outside, which the new one does not count. */
+	struct layout_clamp *clamp;
 };
 
 /* The layout (box.c, block.c, inline.c, float.c, position.c, replaced.c, dump.c, hit.c). */
@@ -2044,6 +2075,66 @@ const struct layout_list_row *layout_list_row_match(const struct layout_list_row
 void layout_list_row_font(struct text_system *text, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct text_font *font);
 void layout_control_select_inset(const struct css_style *style, layout_unit *start, layout_unit *end);
 int layout_units_width(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, layout_unit *width);
+
+/*
+ * A walk over a line of the text a control shows, which gives how far from the line's start its places are drawn
+ * (layout_units_begin): it is the caller's, on its stack.  The last glyph read is held until a place passes it.
+ */
+struct layout_units_walk {
+	struct text_shape_walk shape;
+	/* Where the glyphs passed end. */
+	layout_unit pen;
+	/* The glyph held, with those drawn for the same characters: its first unit, its units and its advance. */
+	int held;
+	size_t offset;
+	size_t units;
+	layout_unit advance;
+};
+void layout_units_begin(struct layout_units_walk *walk, struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, size_t start, size_t end);
+int layout_units_to(struct layout_units_walk *walk, size_t place, layout_unit *x);
+int layout_units_place(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, size_t start, size_t end, size_t place, layout_unit *x);
+
+/*
+ * A run of a control's line set at one level (odd: right to left), in the order the runs show from the left
+ * (inline.c).
+ */
+struct layout_bidi_run {
+	size_t start;
+	size_t end;
+	unsigned char level;
+};
+int layout_bidi_runs(const uint16_t *units, size_t length, size_t start, size_t end, int rtl, struct layout_bidi_run **runs, size_t *count);
+
+/*
+ * A line of the text a control shows, its runs in the order they show from the left, each with where it starts from the
+ * line's left and how wide it is (control.c).  hang is the width of the white space that ends the line.  A line of one
+ * run keeps it in one, so a line is not to be copied.
+ */
+struct layout_units_run {
+	size_t start;
+	size_t end;
+	int turned;
+	layout_unit x;
+	layout_unit width;
+};
+struct layout_units_line {
+	struct text_system *text;
+	const struct text_font *font;
+	const uint16_t *units;
+	size_t length;
+	size_t start;
+	size_t end;
+	int rtl;
+	struct layout_units_run one;
+	struct layout_units_run *runs;
+	size_t count;
+	layout_unit width;
+	layout_unit hang;
+};
+int layout_units_line_begin(struct layout_units_line *line, struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, size_t start, size_t end, int rtl);
+void layout_units_line_end(struct layout_units_line *line);
+int layout_control_rtl(const struct dom_element *element, const struct css_style *style, const uint16_t *units, size_t length, size_t start);
+layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang);
 
 /*
  * A walk over the lines a textarea sets its text in: a line ends at a line

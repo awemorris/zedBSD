@@ -374,7 +374,10 @@ static void inline_resolve(const struct layout_line *line, unsigned char *kind, 
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, int isolates, unsigned char *before, unsigned char *after);
 static int inline_holds_right(const struct layout_box *block);
-static int inline_cut_class(const struct layout_box *box, size_t offset, size_t used, uint32_t code_point, int before);
+static int inline_cut_class(const uint16_t *text, size_t length, size_t offset, size_t used, uint32_t code_point, int before);
+static int inline_class_step(const uint16_t *text, size_t length, size_t offset, size_t used, uint32_t code_point, int before, int *after_arabic);
+static size_t inline_bidi_cut(const uint16_t *units, size_t length, size_t start, size_t end, int after_arabic, struct layout_fragment *fragments);
+static void inline_bidi_push(struct layout_bidi_run *runs, size_t *count, size_t start, size_t end, unsigned char level);
 static int inline_bracket(const uint16_t *text, size_t length);
 static int inline_bracket_match(uint16_t open, uint16_t close);
 static void inline_reorder_pairs(const struct layout_line *line, size_t count, unsigned char *kind, int before, int base, const unsigned char *idepth, int d, size_t from, size_t to);
@@ -430,6 +433,10 @@ static layout_unit inline_tab_width(struct layout_tree *tree, const struct layou
 static int inline_wraps(const struct layout_box *box);
 static int inline_breaks_anywhere(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_mark_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit x, layout_unit line_left, layout_unit line_width);
+static int inline_set_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit line_left, layout_unit line_width);
+static int inline_clamp(struct layout_tree *tree, struct layout_box *box);
+static int inline_clamp_follows(const struct layout_box *box, const struct layout_box *root);
+static int inline_clamp_mark(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, const struct layout_clamp *clamp);
 static int inline_split_point(struct layout_tree *tree, const struct inline_piece *piece, layout_unit room, int least, size_t *units, layout_unit *width);
 static void inline_line_height(const struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
 static layout_unit inline_tab_interval(const struct css_style *style, layout_unit space);
@@ -579,6 +586,151 @@ layout_inline(
 	}
 
 	/* Succeeded: the block has its lines and its height. */
+	return 0;
+}
+
+/*
+ * Puts the line from start to end of a control's text (length of it, its paragraphs ended by line feeds) in the order
+ * the bidirectional algorithm shows it, with the block's own rules: the runs of one level each, from the left, in
+ * *runs (malloc'd, the caller frees it).  rtl is the control's direction.  The white space that ends the line stands
+ * at that direction's level (rule L1).  A left-to-right line without right-to-left text keeps its order: *count is 0.
+ */
+int
+layout_bidi_runs(
+	const uint16_t *units,
+	size_t length,
+	size_t start,
+	size_t end,
+	int rtl,
+	struct layout_bidi_run **runs,
+	size_t *count)
+{
+	struct layout_fragment *fragments;
+	struct layout_bidi_run *made;
+	struct inline_bidi_context bidi;
+	struct layout_line line;
+	unsigned char *context;
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	size_t solid;
+	size_t pieces;
+	size_t made_count;
+	size_t index;
+	size_t from;
+	int holds;
+	int space;
+	int class;
+	int base;
+	int before;
+	int after;
+	int after_arabic;
+
+	*runs = NULL;
+	*count = 0;
+	if (end <= start)
+		return 0;
+
+	/* A left-to-right line with no right-to-left text shows as it stands. */
+	if (!rtl) {
+		holds = 0;
+		for (offset = start; offset < end && !holds; offset += used) {
+			used = 1;
+			if (units[offset] < 0x0590U)
+				continue;
+			used = wb_utf16_decode(units + offset, end - offset, &code_point);
+			class = inline_bidi_class(code_point);
+			if (class == INLINE_BIDI_RIGHT || class == INLINE_BIDI_ARABIC)
+				holds = 1;
+		}
+		if (!holds)
+			return 0;
+	}
+
+	/* The white space that ends the line is set aside. */
+	solid = end;
+	while (solid > start) {
+		space = text_is_space(units[solid - 1U]);
+		if (!space)
+			break;
+		solid--;
+	}
+
+	/* What comes before the line in its paragraph: the last strong class, the control's direction when there is none. */
+	base = INLINE_BIDI_LEFT;
+	if (rtl)
+		base = INLINE_BIDI_RIGHT;
+	before = base;
+	after_arabic = 0;
+	offset = start;
+	while (offset > 0 && units[offset - 1U] != 0x0aU) {
+		/* Steps back one code point. */
+		offset--;
+		if (offset > 0 && (units[offset] & 0xfc00U) == 0xdc00U && (units[offset - 1U] & 0xfc00U) == 0xd800U)
+			offset--;
+		(void)wb_utf16_decode(units + offset, length - offset, &code_point);
+		class = inline_bidi_class(code_point);
+		if (class == INLINE_BIDI_LEFT) {
+			before = class;
+			break;
+		}
+		if (class == INLINE_BIDI_RIGHT) {
+			before = class;
+			after_arabic = inline_arabic_letter(code_point);
+			break;
+		}
+	}
+
+	/* What comes after it in its paragraph: the first class that is not neutral. */
+	after = INLINE_BIDI_NEUTRAL;
+	for (offset = end; offset < length && units[offset] != 0x0aU; offset += used) {
+		used = wb_utf16_decode(units + offset, length - offset, &code_point);
+		class = inline_bidi_class(code_point);
+		if (class != INLINE_BIDI_NEUTRAL) {
+			after = class;
+			break;
+		}
+	}
+
+	/* The pieces of the line, each with its one class, and the context of the line beside them. */
+	pieces = inline_bidi_cut(units, length, start, solid, after_arabic, NULL);
+	fragments = calloc(pieces + 1U, sizeof(*fragments) + 2U);
+	made = malloc((pieces + 1U) * sizeof(*made));
+	if (fragments == NULL || made == NULL) {
+		free(fragments);
+		free(made);
+		return ENOMEM;
+	}
+	(void)inline_bidi_cut(units, length, start, solid, after_arabic, fragments);
+	context = (unsigned char *)(fragments + pieces + 1U);
+	context[0] = (unsigned char)before;
+	context[pieces + 1U + pieces] = (unsigned char)after;
+
+	/* Orders them as a line of a block is ordered (without the room to do it, they keep their order). */
+	memset(&line, 0, sizeof(line));
+	line.fragments = fragments;
+	line.fragment_count = pieces;
+	memset(&bidi, 0, sizeof(bidi));
+	bidi.before = context;
+	bidi.after = context + pieces + 1U;
+	bidi.base = base;
+	inline_reorder(&line, pieces, &bidi, 0, pieces);
+
+	/* The runs from the left: the white space set aside is at the left of a right-to-left line, at the right of another. */
+	made_count = 0;
+	if (rtl && solid < end)
+		inline_bidi_push(made, &made_count, solid, end, 1);
+	for (index = 0; index < pieces; index++) {
+		from = (size_t)(fragments[index].text - units);
+		inline_bidi_push(made, &made_count, from, from + fragments[index].length, fragments[index].level);
+	}
+	if (!rtl && solid < end)
+		inline_bidi_push(made, &made_count, solid, end, 0);
+	free(fragments);
+
+	/* Succeeded: the runs are the caller's. */
+	*runs = made;
+	*count = made_count;
 	return 0;
 }
 
@@ -1672,19 +1824,8 @@ inline_cut_text(
 
 		/* Where lines are reordered, a change of class inside the word ends it, and a paired bracket is a word of its own. */
 		if (cutter->bidi) {
-			class = inline_cut_class(box, offset, used, code_point, cutter->word != NULL ? cutter->word_class : INLINE_BIDI_NEUTRAL);
-
-			/*
-			 * After an Arabic letter a European digit is an Arabic number (rule W2): only a common separator between
-			 * two digits joins them, not a plus or minus sign (W4), nor a currency or percent sign (W5).
-			 */
-			if (cutter->after_arabic && class == INLINE_BIDI_NUMBER && inline_bidi_class(code_point) == INLINE_BIDI_NEUTRAL &&
-			    code_point != ',' && code_point != '.' && code_point != ':' && code_point != '/' && code_point != 0x060CU)
-				class = INLINE_BIDI_NEUTRAL;
-			if (class == INLINE_BIDI_LEFT)
-				cutter->after_arabic = 0;
-			else if (class == INLINE_BIDI_RIGHT)
-				cutter->after_arabic = inline_arabic_letter(code_point);
+			class = inline_class_step(box->text, box->text_length, offset, used, code_point,
+			    cutter->word != NULL ? cutter->word_class : INLINE_BIDI_NEUTRAL, &cutter->after_arabic);
 			if (cutter->word != NULL && !continues && !inside && (class != cutter->word_class || class == INLINE_CUT_BRACKET))
 				inline_flush_word(cutter);
 			if (!continues)
@@ -1946,11 +2087,13 @@ inline_last_baseline(
 		return inline_row_synthesized(box, baseline, placed);
 	}
 
-	/* A block of lines: its last line's baseline (a box with columns: the lowest one, which ends a column). */
+	/* A block of lines: its last line's baseline, or that of the line a clamp cut at (a box with columns: the lowest one, which ends a column). */
 	if (box->children_inline) {
 		if (box->line_count == 0)
 			return 0;
 		line = &box->lines[box->line_count - 1U];
+		if (box->clamp_line != 0)
+			line = &box->lines[box->clamp_line - 1];
 		*baseline = line->y + line->baseline;
 		if (layout_multicol_wanted(box)) {
 			size_t at;
@@ -1966,7 +2109,7 @@ inline_last_baseline(
 	/* A block of blocks: the last child in the flow that has a baseline, below where that child's content starts. */
 	any = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE || child->clamp_after)
 			continue;
 		if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK)
 			continue;
@@ -3296,6 +3439,11 @@ inline_build_lines(
 		box->height += box->lines[box->line_count - 1U].ruby_under - box->padding[CSS_BOTTOM];
 	}
 
+	/* A line clamp around the block counts these lines, and may end the block's content at one of them. */
+	error = inline_clamp(tree, box);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the lines are stored. */
 	return 0;
 }
@@ -3908,6 +4056,14 @@ inline_finish_pieces(
 		return error;
 	}
 
+	/* The last line a line clamp counts here keeps what it was made with, for its ellipsis (a line made again writes over it). */
+	if (tree->clamp != NULL && tree->clamp->left > 0 && lines->count + 1U == (size_t)tree->clamp->left) {
+		tree->clamp->content = x;
+		tree->clamp->line_left = line_left;
+		tree->clamp->line_width = line_width;
+		tree->clamp->first_line = first_line;
+	}
+
 	/* Stacks the line under the ones before, clear of the ruby annotations between them. */
 	line.height = above + below;
 	line.baseline = above;
@@ -4459,8 +4615,6 @@ inline_mark_ellipsis(
 	layout_unit line_width)
 {
 	const struct layout_box *owner;
-	const struct css_style *style;
-	struct text_glyph glyph;
 	int error;
 
 	/* The block whose text-overflow and overflow say whether the line ends with an ellipsis. */
@@ -4478,6 +4632,25 @@ inline_mark_ellipsis(
 	if (box->style->direction != CSS_DIRECTION_LTR || x <= line_width)
 		return 0;
 
+	/* The ellipsis, at the end edge. */
+	error = inline_set_ellipsis(tree, box, line, first_line, line_left, line_width);
+	return error;
+}
+
+/* Writes the ellipsis of a line that ends with one: its font, width, colour and the edge the content stops at. */
+static int
+inline_set_ellipsis(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_line *line,
+	int first_line,
+	layout_unit line_left,
+	layout_unit line_width)
+{
+	const struct css_style *style;
+	struct text_glyph glyph;
+	int error;
+
 	/* The ellipsis is drawn in the block's own font and colour (the first line's are the ::first-line's). */
 	style = first_line && box->first_line_style != NULL ? box->first_line_style : box->style;
 	layout_font_of(tree, style, &line->ellipsis_font);
@@ -4487,9 +4660,147 @@ inline_mark_ellipsis(
 	line->ellipsis_width = (layout_unit)glyph.advance_units;
 	line->ellipsis_color = style->paint_color;
 
+	/* A right-to-left line ends at its left, where the room's left side is. */
+	if (box->style->direction == CSS_DIRECTION_RTL) {
+		line->ellipsis_edge = line_left - line->left;
+		line->ellipsis = LAYOUT_ELLIPSIS_LEFT;
+		return 0;
+	}
+
 	/* An overflowing left-to-right line starts at the line's left, so its end edge is the room's right side. */
 	line->ellipsis_edge = line_left + line_width - line->left;
 	line->ellipsis = LAYOUT_ELLIPSIS_RIGHT;
+	return 0;
+}
+
+/*
+ * Counts a block's lines for the line clamp around it, and ends the block's content at the clamp's last line when
+ * something in the flow follows that line: the lines are all made, and painting shows them as before.
+ */
+static int
+inline_clamp(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct layout_clamp *clamp;
+	struct layout_line *line;
+	size_t count;
+	size_t last;
+	int follows;
+	int error;
+
+	/* Nothing to count without a clamp around the block, or with its last line met. */
+	clamp = tree->clamp;
+	if (clamp == NULL || clamp->left <= 0)
+		return 0;
+
+	/* A vertical text-only mapping is not counted: its height is the advance along its lines, not across them. */
+	if (box->vertical_inline)
+		return 0;
+
+	/* A single line with no piece and no forced break is no line. */
+	count = box->line_count;
+	if (count == 1U && box->lines[0].fragment_count == 0 && box->lines[0].break_box == NULL)
+		count = 0;
+
+	/* Lines short of the last one are counted. */
+	if (count < (size_t)clamp->left) {
+		clamp->left -= (int)count;
+		return 0;
+	}
+
+	/* The last line is here; the content is cut at it only when more lines or a box in the flow follow. */
+	last = (size_t)clamp->left;
+	clamp->left = 0;
+	follows = 1;
+	if (count == last)
+		follows = inline_clamp_follows(box, clamp->root);
+	if (!follows)
+		return 0;
+
+	/* The block ends under that line (with what an annotation under it needs). */
+	clamp->cut = 1;
+	box->clamp_line = (int)last;
+	box->clamped = 1;
+	line = &box->lines[last - 1U];
+	box->height = line->y + line->height;
+	if (line->ruby_under > box->padding[CSS_BOTTOM])
+		box->height += line->ruby_under - box->padding[CSS_BOTTOM];
+
+	/* The line ends with the ellipsis. */
+	error = inline_clamp_mark(tree, box, line, clamp);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the block is cut. */
+	return 0;
+}
+
+/* Tells whether a box in the flow comes after a block, up to the block with the line clamp. */
+static int
+inline_clamp_follows(
+	const struct layout_box *box,
+	const struct layout_box *root)
+{
+	const struct layout_box *node;
+	const struct layout_box *next;
+
+	/* The boxes after each one from the block to the clamp's child. */
+	for (node = box; node != NULL && node != root; node = node->parent) {
+		for (next = node->next; next != NULL; next = next->next) {
+			if (!next->out_of_flow && next->floating == CSS_FLOAT_NONE)
+				return 1;
+		}
+	}
+
+	/* Succeeded: nothing follows. */
+	return 0;
+}
+
+/* Puts the ellipsis on the line a clamp cuts at: right after its content when it fits there, else at the end edge. */
+static int
+inline_clamp_mark(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_line *line,
+	const struct layout_clamp *clamp)
+{
+	layout_unit start;
+	size_t index;
+	int error;
+
+	/* Only a horizontal line takes it. */
+	if (box->physical_style != NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* The ellipsis, at the end edge. */
+	error = inline_set_ellipsis(tree, box, line, clamp->first_line, clamp->line_left, clamp->line_width);
+	if (error != 0)
+		return error;
+
+	/* A line without room for it after its content stops its content where the ellipsis begins. */
+	if (clamp->content + line->ellipsis_width > clamp->line_width)
+		return 0;
+
+	/* A left-to-right line with room keeps all of its content: the edge is then past it. */
+	if (line->ellipsis == LAYOUT_ELLIPSIS_RIGHT) {
+		if (clamp->content + line->ellipsis_width > line->ellipsis_edge)
+			line->ellipsis_edge = clamp->content + line->ellipsis_width;
+		return 0;
+	}
+
+	/* A right-to-left one does too: the edge is left of its leftmost piece (a list marker is no content). */
+	start = 0;
+	for (index = 0; index < line->fragment_count; index++) {
+		if (box->marker_length != 0 && line->fragments[index].text == box->marker)
+			continue;
+		start = line->fragments[index].x;
+		break;
+	}
+	if (start - line->ellipsis_width < line->ellipsis_edge)
+		line->ellipsis_edge = start - line->ellipsis_width;
+
+	/* Succeeded: the line is marked. */
 	return 0;
 }
 
@@ -4803,14 +5114,15 @@ inline_holds_right(
 }
 
 /*
- * The class a character of a text box cuts a word at where lines are reordered: its own, but a paired bracket's
+ * The class a character of a text cuts a word at where lines are reordered: its own, but a paired bracket's
  * own, a separator between two digits (rule W4; between two Arabic digits only a common one, not a plus or minus)
  * the digits', or a currency or percent sign beside a European digit (W5) a digit's.  before is the class of the
  * character before it in the word.
  */
 static int
 inline_cut_class(
-	const struct layout_box *box,
+	const uint16_t *text,
+	size_t length,
 	size_t offset,
 	size_t used,
 	uint32_t code_point,
@@ -4836,8 +5148,8 @@ inline_cut_class(
 	if (terminator && before == INLINE_BIDI_NUMBER)
 		return INLINE_BIDI_NUMBER;
 	next = 0;
-	if (offset + used < box->text_length)
-		wb_utf16_decode(box->text + offset + used, box->text_length - offset - used, &next);
+	if (offset + used < length)
+		wb_utf16_decode(text + offset + used, length - offset - used, &next);
 	if (separator && code_point != '+' && code_point != '-' && before == INLINE_BIDI_ARABIC &&
 	    inline_bidi_class(next) == INLINE_BIDI_ARABIC)
 		return INLINE_BIDI_ARABIC;
@@ -4846,6 +5158,143 @@ inline_cut_class(
 	if (terminator || before == INLINE_BIDI_NUMBER)
 		return INLINE_BIDI_NUMBER;
 	return class;
+}
+
+/*
+ * The class a character cuts a word at where lines are reordered (inline_cut_class), read with rule W2.  before is
+ * the class of the word so far; *after_arabic is whether the last strong character is an Arabic letter, which this
+ * one updates when it is strong.
+ */
+static int
+inline_class_step(
+	const uint16_t *text,
+	size_t length,
+	size_t offset,
+	size_t used,
+	uint32_t code_point,
+	int before,
+	int *after_arabic)
+{
+	int class;
+
+	class = inline_cut_class(text, length, offset, used, code_point, before);
+
+	/*
+	 * After an Arabic letter a European digit is an Arabic number (rule W2): only a common separator between
+	 * two digits joins them, not a plus or minus sign (W4), nor a currency or percent sign (W5).
+	 */
+	if (*after_arabic && class == INLINE_BIDI_NUMBER && inline_bidi_class(code_point) == INLINE_BIDI_NEUTRAL &&
+	    code_point != ',' && code_point != '.' && code_point != ':' && code_point != '/' && code_point != 0x060CU)
+		class = INLINE_BIDI_NEUTRAL;
+
+	/* A strong character decides how the digits after it are read. */
+	if (class == INLINE_BIDI_LEFT)
+		*after_arabic = 0;
+	else if (class == INLINE_BIDI_RIGHT)
+		*after_arabic = inline_arabic_letter(code_point);
+	return class;
+}
+
+/*
+ * Cuts the units from start to end of a text where their class changes, a paired bracket a piece of its own and never
+ * inside a grapheme cluster (as a block's words are cut), and returns how many pieces there are.  Their text and length
+ * are written in fragments, unless it is NULL.  after_arabic is whether the last strong character before start is an
+ * Arabic letter.
+ */
+static size_t
+inline_bidi_cut(
+	const uint16_t *units,
+	size_t length,
+	size_t start,
+	size_t end,
+	int after_arabic,
+	struct layout_fragment *fragments)
+{
+	struct text_cluster cluster;
+	uint32_t code_point;
+	uint32_t previous;
+	size_t offset;
+	size_t used;
+	size_t from;
+	size_t count;
+	int joins;
+	int space;
+	int class;
+	int piece_class;
+
+	memset(&cluster, 0, sizeof(cluster));
+	previous = 0;
+	piece_class = INLINE_BIDI_NEUTRAL;
+	from = start;
+	count = 0;
+
+	/* Walks the code points, ending a piece before the one that changes the class. */
+	for (offset = start; offset < end; offset += used) {
+		used = wb_utf16_decode(units + offset, end - offset, &code_point);
+		joins = text_cluster_add(&cluster, code_point);
+		space = text_is_space(previous);
+		previous = code_point;
+		class = inline_class_step(units, length, offset, used, code_point, piece_class, &after_arabic);
+
+		/* A character that continues its cluster stays in the piece and does not change its class. */
+		if (joins && !space)
+			continue;
+
+		/* A change of class ends the piece before the character, and a paired bracket is a piece of its own. */
+		if (offset > start && (class != piece_class || class == INLINE_CUT_BRACKET)) {
+			if (fragments != NULL) {
+				fragments[count].text = units + from;
+				fragments[count].length = offset - from;
+			}
+			count++;
+			from = offset;
+		}
+		piece_class = class;
+	}
+
+	/* The last piece runs to the end. */
+	if (end > start) {
+		if (fragments != NULL) {
+			fragments[count].text = units + from;
+			fragments[count].length = end - from;
+		}
+		count++;
+	}
+	return count;
+}
+
+/*
+ * Adds a run to the runs of a control's line, which stand in the order they show from the left; one at the level of the
+ * run before it that goes on from it (for a right-to-left level, the one before it in the text) is joined to it.
+ */
+static void
+inline_bidi_push(
+	struct layout_bidi_run *runs,
+	size_t *count,
+	size_t start,
+	size_t end,
+	unsigned char level)
+{
+	struct layout_bidi_run *last;
+
+	/* Joins it to the run before it when the two show as one. */
+	if (*count > 0) {
+		last = &runs[*count - 1U];
+		if (last->level == level && (level & 1) == 0 && last->end == start) {
+			last->end = end;
+			return;
+		}
+		if (last->level == level && (level & 1) != 0 && end == last->start) {
+			last->start = start;
+			return;
+		}
+	}
+
+	/* Else it is a run of its own. */
+	runs[*count].start = start;
+	runs[*count].end = end;
+	runs[*count].level = level;
+	(*count)++;
 }
 
 /* Whether a closing bracket closes an opening one. */

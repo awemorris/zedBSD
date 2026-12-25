@@ -511,18 +511,18 @@ mvpred_neighbour_take(
 	neighbour->available = 1;
 
 	/* Leaves -1 and 0 for an intra macroblock. */
-	if (found->motion.intra != 0U)
+	if (found->motion->intra != 0U)
 		return;
 
 	/* Leaves -1 and 0 for a partition that does not use the list (predFlagLX 0). */
-	ref_idx = found->motion.ref_idx[list][blk / 4U];
+	ref_idx = found->motion->ref_idx[list][blk / 4U];
 	if (ref_idx < 0)
 		return;
 
 	/* Takes the reference index of the 8x8 quadrant and the vector of the 4x4 block. */
 	neighbour->ref_idx = ref_idx;
-	neighbour->mv[0] = found->motion.mv[list][blk][0];
-	neighbour->mv[1] = found->motion.mv[list][blk][1];
+	neighbour->mv[0] = found->motion->mv[list][blk][0];
+	neighbour->mv[1] = found->motion->mv[list][blk][1];
 }
 
 /*

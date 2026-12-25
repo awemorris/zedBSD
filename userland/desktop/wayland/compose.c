@@ -79,6 +79,8 @@ static VkResult compose_pipeline(struct kwl_compose *compose, enum kwl_draw draw
 static VkResult compose_panel_pipeline(struct kwl_compose *compose);
 static void compose_pipelines_destroy(struct kwl_compose *compose);
 static VkResult compose_corners(struct kwl_compose *compose);
+static void compose_blank(struct kwl_compose *compose);
+static void compose_set_blank(struct kwl_compose *compose, VkDescriptorSet set, uint32_t bindings);
 static VkResult compose_targets(struct kwl_compose *compose);
 static void compose_targets_destroy(struct kwl_compose *compose);
 static void compose_turn_open(struct kwl_server *server);
@@ -1425,6 +1427,11 @@ kwl_compose_close(
 		vkDestroyDescriptorSetLayout(compose->device, compose->set_layout, NULL);
 		vkDestroySampler(compose->device, compose->sampler, NULL);
 		vkDestroyDescriptorPool(compose->device, compose->descriptors, NULL);
+
+		/* The blank image, which the sets given back named. */
+		vkDestroyImageView(compose->device, compose->blank.view, NULL);
+		vkDestroyImage(compose->device, compose->blank.image, NULL);
+		vkFreeMemory(compose->device, compose->blank.memory, NULL);
 		vkDestroySemaphore(compose->device, compose->acquired, NULL);
 		for (index = 0U; index < KWL_FRAME_SLOTS; index++)
 			vkDestroyFence(compose->device, compose->slots[index].fence, NULL);
@@ -2747,7 +2754,110 @@ compose_objects(
 
 	/* The quad's corners. */
 	result = compose_corners(compose);
-	return result;
+	if (result != VK_SUCCESS)
+		return result;
+
+	/* The image the sets given back are pointed at (without it they are kept as they were). */
+	compose_blank(compose);
+
+	/* Succeeded. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Makes the 1x1 image a set given back is pointed at.  A driver keeps a
+ * view, its image and its memory alive while a set names the view, so a
+ * spare set that still named a closed window's picture would keep it.  The
+ * image is never drawn (a spare set is not bound); it goes to its layout in
+ * the first frame, with the images imported before it.  A failure leaves
+ * the view unmade and the sets given back as they are.
+ */
+static void
+compose_blank(
+	struct kwl_compose *compose)
+{
+	VkPhysicalDeviceMemoryProperties memory;
+	VkMemoryRequirements requirements;
+	VkImageCreateInfo image;
+	VkMemoryAllocateInfo allocate;
+	VkImageViewCreateInfo view;
+	uint32_t index;
+	VkResult result;
+
+	/* The image, sampled alone. */
+	memset(&image, 0, sizeof(image));
+	image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	image.imageType = VK_IMAGE_TYPE_2D;
+	image.format = VK_FORMAT_B8G8R8A8_UNORM;
+	image.extent.width = 1U;
+	image.extent.height = 1U;
+	image.extent.depth = 1U;
+	image.mipLevels = 1U;
+	image.arrayLayers = 1U;
+	image.samples = VK_SAMPLE_COUNT_1_BIT;
+	image.tiling = VK_IMAGE_TILING_OPTIMAL;
+	image.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+	image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	result = vkCreateImage(compose->device, &image, NULL, &compose->blank.image);
+	if (result != VK_SUCCESS) {
+		compose->blank.image = VK_NULL_HANDLE;
+		printf("KWL VULKAN_ERROR operation=blank result=%d\n", (int)result);
+		return;
+	}
+
+	/* Device-local memory when the image takes it, else any type it takes. */
+	vkGetImageMemoryRequirements(compose->device, compose->blank.image, &requirements);
+	vkGetPhysicalDeviceMemoryProperties(compose->physical, &memory);
+	for (index = 0U; index < memory.memoryTypeCount; index++) {
+		if ((requirements.memoryTypeBits & (1U << index)) != 0U &&
+		    (memory.memoryTypes[index].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0U)
+			break;
+	}
+	if (index == memory.memoryTypeCount) {
+		for (index = 0U; index < memory.memoryTypeCount; index++) {
+			if ((requirements.memoryTypeBits & (1U << index)) != 0U)
+				break;
+		}
+	}
+
+	/* No type the image takes. */
+	if (index == memory.memoryTypeCount)
+		return;
+
+	/* The memory, bound. */
+	memset(&allocate, 0, sizeof(allocate));
+	allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	allocate.allocationSize = requirements.size;
+	allocate.memoryTypeIndex = index;
+	result = vkAllocateMemory(compose->device, &allocate, NULL, &compose->blank.memory);
+	if (result == VK_SUCCESS)
+		result = vkBindImageMemory(compose->device, compose->blank.image, compose->blank.memory, 0U);
+	if (result != VK_SUCCESS) {
+		printf("KWL VULKAN_ERROR operation=blank result=%d\n", (int)result);
+		return;
+	}
+
+	/* The view the sets name. */
+	memset(&view, 0, sizeof(view));
+	view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	view.image = compose->blank.image;
+	view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	view.format = VK_FORMAT_B8G8R8A8_UNORM;
+	view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	view.subresourceRange.levelCount = 1U;
+	view.subresourceRange.layerCount = 1U;
+	result = vkCreateImageView(compose->device, &view, NULL, &compose->blank.view);
+	if (result != VK_SUCCESS) {
+		compose->blank.view = VK_NULL_HANDLE;
+		printf("KWL VULKAN_ERROR operation=blank result=%d\n", (int)result);
+		return;
+	}
+
+	/* Its move to the general layout, in the first frame. */
+	compose->layouts[compose->layout_count] = &compose->blank;
+	compose->layout_count++;
+	compose->blank.layout_pending = 1U;
 }
 
 /* Creates the vertex buffer of a quad's two triangles, written once by the CPU. */
@@ -3896,19 +4006,27 @@ kwl_compose_set_get(
 /*
  * Takes back a descriptor set an image no longer uses, for the next image:
  * sets are not freed one by one (the native i915 executor has no
- * vkFreeDescriptorSets); the pool frees them all at the end.
+ * vkFreeDescriptorSets); the pool frees them all at the end.  The set is
+ * written at once, so no drawing still to complete may read it.
  */
 void
 kwl_compose_set_put(
 	struct kwl_compose *compose,
 	VkDescriptorSet set)
 {
+	/* Nothing to keep. */
+	if (set == VK_NULL_HANDLE)
+		return;
+
 	/* A set given back may come back with another image: it is no longer known as bound. */
-	if (set != VK_NULL_HANDLE && set == compose->bound_set)
+	if (set == compose->bound_set)
 		kwl_compose_bind_forget(compose);
 
-	/* Nothing to keep, or no room (the pool frees it at the end). */
-	if (set == VK_NULL_HANDLE || compose->spare_count == KWL_DESCRIPTOR_MAX)
+	/* The picture it named is let go of, kept or not. */
+	compose_set_blank(compose, set, 1U);
+
+	/* No room (the pool frees it at the end). */
+	if (compose->spare_count == KWL_DESCRIPTOR_MAX)
 		return;
 
 	/* Kept for the next image. */
@@ -3950,14 +4068,58 @@ kwl_compose_nv12_set_put(
 	struct kwl_compose *compose,
 	VkDescriptorSet set)
 {
-	if (set != VK_NULL_HANDLE && set == compose->bound_set)
-		kwl_compose_bind_forget(compose);
-
-	if (set == VK_NULL_HANDLE || compose->nv12_spare_count == KWL_NV12_DESCRIPTOR_MAX)
+	/* Nothing to keep. */
+	if (set == VK_NULL_HANDLE)
 		return;
 
+	/* A set given back may come back with another image: it is no longer known as bound. */
+	if (set == compose->bound_set)
+		kwl_compose_bind_forget(compose);
+
+	/* Both planes it named are let go of, kept or not. */
+	compose_set_blank(compose, set, 2U);
+
+	/* No room (the pool frees it at the end). */
+	if (compose->nv12_spare_count == KWL_NV12_DESCRIPTOR_MAX)
+		return;
+
+	/* Kept for the next image. */
 	compose->nv12_spare_sets[compose->nv12_spare_count] = set;
 	compose->nv12_spare_count++;
+}
+
+/* Points the first bindings of a set given back at the blank image, when it was made. */
+static void
+compose_set_blank(
+	struct kwl_compose *compose,
+	VkDescriptorSet set,
+	uint32_t bindings)
+{
+	VkDescriptorImageInfo image_info;
+	VkWriteDescriptorSet writes[2];
+	uint32_t index;
+
+	/* Without the image the set keeps what it named. */
+	if (compose->blank.view == VK_NULL_HANDLE)
+		return;
+
+	/* The blank image with the nearest sampler, the same for each binding. */
+	memset(&image_info, 0, sizeof(image_info));
+	image_info.sampler = compose->sampler;
+	image_info.imageView = compose->blank.view;
+	image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+	/* One write for each binding (an NV12 set has two). */
+	memset(writes, 0, sizeof(writes));
+	for (index = 0U; index < bindings; index++) {
+		writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[index].dstSet = set;
+		writes[index].dstBinding = index;
+		writes[index].descriptorCount = 1U;
+		writes[index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[index].pImageInfo = &image_info;
+	}
+	vkUpdateDescriptorSets(compose->device, bindings, writes, 0U, NULL);
 }
 
 /*

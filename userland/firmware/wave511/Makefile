@@ -64,6 +64,7 @@ override WAVE511_FIRMWARE_LICENSE_DIR := /usr/share/licenses/wave511-firmware
 override WAVE511_FIRMWARE_DATA := \
 	$(WAVE511_FIRMWARE_DIR)/chagall.bin=$(WAVE511_FIRMWARE_CACHE_DIR)/chagall.bin \
 	$(WAVE511_FIRMWARE_LICENSE_DIR)/LICENSE.txt=$(WAVE511_FIRMWARE_CACHE_DIR)/LICENSE.txt \
+	$(WAVE511_FIRMWARE_LICENSE_DIR)/+LICENSE=userland/base/licenses/wave511-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/wave511-firmware.manifest=$(WAVE511_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

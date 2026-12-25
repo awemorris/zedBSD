@@ -289,12 +289,23 @@ else()
 	target_link_options(mikuterm PRIVATE -static -municode -Wl,--dependent-load-flag=0x800)
 endif()
 
-# TRE regular expressions for vi, with the Windows UTF-8 mbtowc shim.
+# Regular expressions for vi, with the Windows UTF-8 mbrtowc shim.
 set(MIKUTERM_VI_TRE_SOURCES
-	${MIKUTERM_ROOT}/src/libc/regex/regcomp.c
-	${MIKUTERM_ROOT}/src/libc/regex/regerror.c
-	${MIKUTERM_ROOT}/src/libc/regex/regexec.c
-	${MIKUTERM_ROOT}/src/libc/regex/tre-mem.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-api.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-base.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-chain.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-error.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-memo.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-nfa.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-parse.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-prog.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-resolve.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-scan.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-search.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-set.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-text.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-tree.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-walk.c
 	${MIKUTERM_DIR}/vi-tre-win32.c)
 add_library(vi_tre STATIC ${MIKUTERM_VI_TRE_SOURCES})
 target_include_directories(vi_tre PRIVATE ${MIKUTERM_ROOT} ${MIKUTERM_VI_INCLUDE} ${MIKUTERM_DIR})
@@ -393,8 +404,7 @@ set(MIKUTERM_SHARE
 	"licenses/NotoSerifTibetan-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt"
 	"licenses/NotoColorEmoji-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/LICENSE.txt"
 	"licenses/Unifont-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/LICENSE.txt"
-	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
-	"licenses/TRE-LICENSE.txt=${MIKUTERM_ROOT}/src/libc/regex/LICENSE")
+	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3")
 
 # On arm64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
 # (MSVC's cl.exe does not compile that code).

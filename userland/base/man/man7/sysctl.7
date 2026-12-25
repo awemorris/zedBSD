@@ -749,10 +749,13 @@ takes a buffer once the machine's allocator has no contiguous run left:
 .BI used_kib= N
 (taken now),
 .BI peak_kib= N
-(the most ever taken) and
+(the most ever taken),
 .BI longest_kib= N
-(the longest free run), in KiB.
-All are 0 when the driver could not set a pool aside.
+(the longest free run) and
+.BI snapshot_kib= N
+(the converted texture copies the renderer keeps, whether they came from the
+pool or not), in KiB.
+The first four are 0 when the driver could not set a pool aside.
 The call fails with
 .B ENOENT
 in a kernel without the driver, or before the driver has started its engine.

@@ -16,6 +16,7 @@
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
+#include "drivers/gpu/videocore/native-storage.h"
 #include "drivers/gpu/videocore/render-device.h"
 #include "drivers/gpu/videocore/render-worker.h"
 #include "drivers/gpu/videocore/vk/vulkan-native-job.h"
@@ -2029,7 +2030,10 @@ bcm2711_render_window_open(
 	return;
 }
 
-/* Closes the window: takes the controller mutex again and unmaps the views released inside it. */
+/*
+ * Closes the window: takes the controller mutex again, unmaps the views
+ * released inside it and drops the copies made of the runs they alone held.
+ */
 int
 bcm2711_render_window_close(
 	struct bcm2711_render_device *controller)
@@ -2052,6 +2056,11 @@ bcm2711_render_window_close(
 
 	/* The views whose last reference ended inside the window. */
 	error = bcm2711_v3d_memory_release_delayed(&controller->space);
+	if (error != 0)
+		return error;
+
+	/* The copies made of a run nothing else holds now go with it. */
+	error = bcm2711_native_snapshot_prune(&controller->space);
 	if (error != 0)
 		return error;
 

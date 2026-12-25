@@ -119,6 +119,7 @@ override NVIDIA_GSP_FIRMWARE_DATA := \
 	$(NVIDIA_GSP_FIRMWARE_DIR)/ad102/gsp/booter_unload-570.144.bin=$(NVIDIA_GSP_FIRMWARE_CACHE_DIR)/ad102-booter_unload-570.144.bin \
 	$(NVIDIA_GSP_FIRMWARE_LICENSE_DIR)/LICENCE.nvidia=$(NVIDIA_GSP_FIRMWARE_CACHE_DIR)/LICENCE.nvidia \
 	$(NVIDIA_GSP_FIRMWARE_LICENSE_DIR)/WHENCE=$(NVIDIA_GSP_FIRMWARE_CACHE_DIR)/WHENCE \
+	$(NVIDIA_GSP_FIRMWARE_LICENSE_DIR)/+LICENSE=userland/base/licenses/nvidia-gsp-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/nvidia-gsp-firmware.manifest=$(NVIDIA_GSP_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

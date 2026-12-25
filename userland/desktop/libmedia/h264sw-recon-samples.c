@@ -600,6 +600,7 @@ recon_samples_block(
 	unsigned y,
 	unsigned size)
 {
+	const struct h264sw_motion *motion;
 	const struct h264sw_frame *frame;
 	const struct h264sw_frame *ref;
 	const struct h264sw_weight_factors *factors;
@@ -623,8 +624,9 @@ recon_samples_block(
 	int plane_x;
 	int plane_y;
 
-	/* Takes the frame, the block's quadrant and first 4x4 block, and the chroma block size. */
+	/* Takes the frame, the macroblock's motion, the block's quadrant and first 4x4 block, and the chroma block size. */
 	frame = picture->frame;
+	motion = mb->motion;
 	quadrant = 2U * (y / 8U) + x / 8U;
 	blk = h264sw_blk4x4_at(x, y);
 	chroma_size = size / 2U;
@@ -659,8 +661,8 @@ recon_samples_block(
 			continue;
 
 		/* Splits the luma vector into its whole-sample part and its quarter-sample fraction, rounding down (8-223 to 8-226). */
-		mv_x = mb->motion.mv[list][blk][0];
-		mv_y = mb->motion.mv[list][blk][1];
+		mv_x = motion->mv[list][blk][0];
+		mv_y = motion->mv[list][blk][1];
 		whole_x = recon_floor_div(mv_x, 4);
 		whole_y = recon_floor_div(mv_y, 4);
 		plane_x = (int)(16U * job->x + x) + whole_x;

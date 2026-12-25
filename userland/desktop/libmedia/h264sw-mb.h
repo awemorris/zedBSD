@@ -100,7 +100,13 @@ struct h264sw_sub_mb_type {
  * entry whose slice is -1 has no other field that may be read.  The
  * entry is reset with h264sw_mb_reset and the slice's number when its
  * macroblock is decoded or concealed; it is read until the picture is
- * deblocked and its motion copied into its frame.
+ * deblocked.
+ *
+ * motion is not held in the entry: it points at the macroblock's record
+ * in the motion of the frame being decoded, set when the macroblock is
+ * decoded or concealed, before the reset.  The pointer of an entry whose
+ * slice is -1 may name anything, a freed frame of an earlier sequence
+ * among them: neither it nor the record is read.
  *
  * slice: the number, within the picture, of the slice the macroblock
  *   belongs to (0, 1, ... in decoding order), or -1 while the macroblock
@@ -145,8 +151,9 @@ struct h264sw_sub_mb_type {
  *   horizontal, 1 vertical], capped at 255, for the CABAC context of mvd
  *   (9.3.3.1.1.7); 0 where no mvd was sent (skip, direct, intra).
  * motion: the motion vectors, reference indices, reference frames and
- *   intra flag (h264sw-frame.h), copied into the frame for the direct
- *   prediction of later pictures.
+ *   intra flag (h264sw-frame.h) of the macroblock, in the motion of the
+ *   frame being decoded (at its address), which the direct prediction of
+ *   later pictures reads.
  */
 struct h264sw_mb {
 	int32_t slice;
@@ -161,7 +168,7 @@ struct h264sw_mb {
 	uint32_t coded_flags;
 	uint16_t nonzero;
 	uint8_t mvd[2][16][2];
-	struct h264sw_motion motion;
+	struct h264sw_motion *motion;
 };
 
 /*
@@ -193,9 +200,11 @@ extern const uint8_t h264sw_blk4x4_y[16];
  * that the rules of its comment give a macroblock that has written
  * nothing yet: kind 0, cbp 0, transform_8x8 0, qp 0, chroma_pred_mode
  * 0, direct 0, intra4x4_mode all 2, total_coeff all 0, coded_flags 0,
- * nonzero 0, mvd all 0, and motion with mv all 0, ref_idx all -1,
- * ref_id all 0 and intra 0.  (Zeroing the whole entry is not the same:
- * intra4x4_mode 0 and ref_idx 0 would mean Vertical and a used list.)
+ * nonzero 0, mvd all 0, and the record motion points at with mv all 0,
+ * ref_idx all -1, ref_id all 0 and intra 0.  The caller sets motion
+ * before the call; the pointer itself is kept.  (Zeroing the entry is
+ * not the same: intra4x4_mode 0 and ref_idx 0 would mean Vertical and a
+ * used list.)
  */
 void h264sw_mb_reset(struct h264sw_mb *mb, int32_t slice);
 
