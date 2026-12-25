@@ -53,6 +53,7 @@ static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, VM_CELL
 
 static int node_is_style_element(const struct dom_node *node);
 static void node_style_reset(struct dom_node *node);
+static void node_style_text_changed(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root);
 static void node_note_text(struct dom_node *node, size_t old_length);
 static struct dom_node *node_alloc(struct dom_document *document, const struct vm_cell_type *type, size_t size, int node_type);
@@ -754,9 +755,8 @@ dom_text_append(
 	/* Appending preserves equal endpoints while shifting only points beyond the replaced interval. */
 	dom_data_notify(node->document, node, previous_length, 0, length);
 
-	/* Text changes retire the current source association and invalidate document layout. */
-	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-		node_style_reset(node->parent);
+	/* CharacterData changes retire a parent style element's sheet and invalidate layout. */
+	node_style_text_changed(node);
 	node_note_text(node, previous_length);
 
 	/* Succeeded: the node holds the characters. */
@@ -1346,9 +1346,8 @@ dom_text_set(
 	dom_data_notify(node->document, node, 0, previous_length, length);
 	wb_units_release(&previous);
 
-	/* Text changes retire the current source association and invalidate document layout. */
-	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-		node_style_reset(node->parent);
+	/* CharacterData changes retire a parent style element's sheet and invalidate layout. */
+	node_style_text_changed(node);
 	node_note_text(node, previous_length);
 
 	/* Succeeded: the node holds the new text. */
@@ -1382,9 +1381,8 @@ dom_text_truncate(
 	text->data.length = length;
 	dom_data_notify(node->document, node, length, previous_length - length, 0);
 
-	/* Text data replacement runs the actual parent's style child-change lifecycle. */
-	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-		node_style_reset(node->parent);
+	/* CharacterData replacement runs the actual parent's style child-change lifecycle. */
+	node_style_text_changed(node);
 	node_note_text(node, previous_length);
 
 	/* Succeeded: the original buffer retains its prefix and all live offsets are repaired. */
@@ -1477,9 +1475,8 @@ dom_text_replace(
 		text->data.length = total;
 		dom_data_notify(node->document, node, offset, count, 0);
 
-		/* Text data replacement runs the actual parent's style child-change lifecycle. */
-		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-			node_style_reset(node->parent);
+		/* CharacterData replacement runs the actual parent's style child-change lifecycle. */
+		node_style_text_changed(node);
 		node_note_text(node, retained + count);
 
 		/* Succeeded: prefix and shifted suffix remain in the original owned buffer. */
@@ -1520,9 +1517,8 @@ dom_text_replace(
 	dom_data_notify(node->document, node, offset, count, length);
 	wb_units_release(&previous);
 
-	/* Text data replacement runs the actual parent's style child-change lifecycle. */
-	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-		node_style_reset(node->parent);
+	/* CharacterData replacement runs the actual parent's style child-change lifecycle. */
+	node_style_text_changed(node);
 	node_note_text(node, retained + count);
 
 	/* Succeeded: the new owned buffer contains prefix, replacement and retained suffix. */
@@ -1661,6 +1657,18 @@ node_style_reset(
 
 	/* Succeeded: any current inline source can be rebuilt without affecting saved old handles. */
 	return;
+}
+
+/* Retires a parent style element's inline sheet when any direct CharacterData child changes. */
+static void
+node_style_text_changed(
+	struct dom_node *node)
+{
+	if (!node_is_style_element(node->parent))
+		return;
+	node_style_reset(node->parent);
+	if (node->type == DOM_COMMENT)
+		dom_note_change(node->parent, DOM_CHANGE_CHILDREN, node, NULL);
 }
 
 /* Retires style identities across a changed connected subtree without allocation or recursion. */
