@@ -2949,20 +2949,27 @@ geometry_offset(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct dom_element *parent;
+	struct dom_element *root;
 	struct bind_box parent_box;
 	struct bind_box box;
 	double scroll_x;
 	double scroll_y;
 	double value;
 	int body;
+	int position;
 	int found;
 	int status;
 
-	/* The element and its box; without one it is 0. */
+	/* The element and its box; without one or for the HTML body element it is 0. */
 	window = bind_window_of(realm);
 	status = geometry_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
+	body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
+	if (body) {
+		*result = vm_value_int32(0);
+		return 0;
+	}
 	found = geometry_box(window, element, &box);
 	if (!found) {
 		*result = vm_value_int32(0);
@@ -2979,14 +2986,65 @@ geometry_offset(
 	if (top)
 		value = box.offset.y - box.moved_y;
 	body = 0;
-	if (parent != NULL)
+	position = CSS_POSITION_STATIC;
+	if (parent != NULL) {
 		body = dom_element_is(&parent->node, DOM_NS_HTML, DOM_TAG_BODY);
+		if (body) {
+			int ignored;
+
+			status = geometry_position(window, parent, &ignored, &position, NULL);
+			if (status != 0)
+				return status;
+		}
+	}
 	if (parent != NULL && !body) {
 		geometry_box(window, parent, &parent_box);
 		if (top) {
 			value -= parent_box.offset.y - parent_box.moved_y + parent_box.border_top;
 		} else {
 			value -= parent_box.offset.x - parent_box.moved_x + parent_box.border_left;
+		}
+	} else if (parent != NULL && body && position != CSS_POSITION_STATIC) {
+		/* A positioned body offsetParent measures from body's border box (without subtracting body's border). */
+		geometry_box(window, parent, &parent_box);
+		if (top)
+			value -= parent_box.offset.y - parent_box.moved_y;
+		else
+			value -= parent_box.offset.x - parent_box.moved_x;
+	} else if (parent != NULL && body) {
+		/* A static body offsetParent measures from the document element's border box, unless an absolute child bypasses both body and html. */
+		struct dom_node *walk;
+		int el_pos;
+		int el_declared;
+		int root_pos;
+		int subtract_root;
+
+		root = NULL;
+		for (walk = element->node.document->node.first_child; walk != NULL; walk = walk->next) {
+			if (walk->type == DOM_ELEMENT) {
+				root = (struct dom_element *)walk;
+				break;
+			}
+		}
+		subtract_root = 1;
+		status = geometry_position(window, element, &el_pos, &el_declared, NULL);
+		if (status != 0)
+			return status;
+		if (el_declared == CSS_POSITION_ABSOLUTE) {
+			root_pos = CSS_POSITION_STATIC;
+			if (root != NULL) {
+				status = geometry_position(window, root, &root_pos, NULL, NULL);
+				if (status != 0)
+					return status;
+			}
+			if (root_pos == CSS_POSITION_STATIC)
+				subtract_root = 0;
+		}
+		if (subtract_root && root != NULL && geometry_box(window, root, &parent_box)) {
+			if (top)
+				value -= parent_box.offset.y - parent_box.moved_y;
+			else
+				value -= parent_box.offset.x - parent_box.moved_x;
 		}
 	}
 

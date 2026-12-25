@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 static int element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
@@ -2105,6 +2106,10 @@ element_get_attribute(
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'getAttribute' on 'Element': 1 argument required, but only 0 present.");
+		return status;
+	}
 	status = element_attribute_name(realm, element, js_argument(args, count, 0), &name);
 	if (status != 0)
 		return status;
@@ -2176,9 +2181,22 @@ element_attribute_put(
 		goto cleanup;
 	value = vm_value_cell(text);
 
-	/* An empty name is not a name. */
-	if (atom->length == 0) {
-		status = bind_throw_dom(realm, "InvalidCharacterError", "The attribute name is not a valid name.");
+	/* Rejects invalid attribute local names per the DOM standard. */
+	if (!bind_attribute_local_name_valid(atom)) {
+		struct wb_buffer message;
+
+		wb_buffer_init(&message);
+		status = wb_buffer_append_string(&message,
+		    "Failed to execute 'setAttribute' on 'Element': '");
+		if (status == 0)
+			status = vm_string_to_utf8(atom, &message);
+		if (status == 0)
+			status = wb_buffer_append_string(&message,
+			    "' is not a valid attribute name.");
+		if (status == 0)
+			status = bind_throw_dom(realm, "InvalidCharacterError",
+			    wb_buffer_string(&message));
+		wb_buffer_release(&message);
 		goto cleanup;
 	}
 
@@ -2269,6 +2287,10 @@ element_has_attribute(
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'hasAttribute' on 'Element': 1 argument required, but only 0 present.");
+		return status;
+	}
 	status = element_attribute_name(realm, element, js_argument(args, count, 0), &name);
 	if (status != 0)
 		return status;
@@ -2707,9 +2729,9 @@ element_attribute_name(
 	int lower;
 	int status;
 
-	/* HTML elements' attribute names are in lower case. */
+	/* Only HTML elements in HTML documents fold attribute names to lower case. */
 	lower = 0;
-	if (element->ns == DOM_NS_HTML)
+	if (element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML)
 		lower = 1;
 
 	/* The atom. */

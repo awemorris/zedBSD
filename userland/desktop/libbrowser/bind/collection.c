@@ -67,6 +67,9 @@ struct collection_state {
 	struct vm_string *name;
 	/* The folded name (a vm_string, getElementsByTagName), the class atoms (an array, getElementsByClassName) or the members of a static list (struct collection_nodes). */
 	struct vm_cell *filter;
+	/* Per-name cached RadioNodeList wrappers owned by a form's controls collection (collected with the form). */
+	struct vm_object *radio_cache;
+	struct vm_object *radio_images_cache;
 	/* A position remembered while what the members follow in the root's Document has not changed (collection_cached kinds). */
 	struct dom_document *cache_document;
 	struct dom_node *cache_node;
@@ -347,6 +350,7 @@ const struct bind_interface bind_html_map_element_interface = {
 };
 
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
+static int collection_radio_cached(struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
 static int collection_this_document(struct vm_realm *realm, vm_value receiver, struct dom_document **document);
 static int collection_document_list(struct vm_realm *realm, struct dom_document *document, struct vm_object **cache, enum collection_kind kind, vm_value *result);
 static int collection_labels(struct vm_realm *realm, vm_value receiver, int tag, vm_value *result);
@@ -1350,6 +1354,10 @@ collection_trace(
 
 	/* The name filter and the remembered position are traced so a stale cache never aliases a reused address. */
 	vm_heap_visit(heap, &state->filter);
+	if (state->radio_cache != NULL)
+		vm_heap_mark(heap, &state->radio_cache->cell);
+	if (state->radio_images_cache != NULL)
+		vm_heap_mark(heap, &state->radio_images_cache->cell);
 	if (state->cache_document != NULL)
 		vm_heap_mark(heap, &state->cache_document->node.cell);
 	if (state->cache_node != NULL)
@@ -3113,7 +3121,101 @@ collection_name_matches(
 	return 1;
 }
 
-/* Resolves a controls name to null, one member, or a new live duplicate list. */
+/* Returns the cached RadioNodeList for a form and name, creating and storing it on the form's controls collection if absent. */
+static int
+collection_radio_cached(
+	struct dom_node *root,
+	enum collection_kind kind,
+	struct vm_string *name,
+	struct vm_object **out)
+{
+	struct dom_element *form;
+	struct vm_heap *heap;
+	struct vm_object *controls;
+	struct collection_state *controls_state;
+	struct vm_object *cache;
+	struct vm_object *wrapper;
+	struct vm_cell *roots[4];
+	vm_value found;
+	unsigned registered;
+	unsigned slot;
+	int status;
+
+	/* Only form elements cache per-name RadioNodeLists. */
+	if (root->type != DOM_ELEMENT)
+		return collection_create(NULL, root, kind, name, out);
+	form = (struct dom_element *)root;
+	heap = root->document->heap;
+	roots[0] = &root->cell;
+	roots[1] = &name->cell;
+	roots[2] = NULL;
+	roots[3] = NULL;
+	registered = 0;
+	status = 0;
+	for (slot = 0; slot < 4U; slot++) {
+		status = vm_heap_add_root(heap, &roots[slot]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* Ensures the form owns its controls collection so the cache dies with the form. */
+	if (form->controls_collection == NULL) {
+		status = collection_create(NULL, root, COLLECTION_CONTROLS, NULL, &controls);
+		if (status != 0)
+			goto cleanup;
+		form->controls_collection = controls;
+		dom_node_barrier(root, controls);
+	}
+	controls = form->controls_collection;
+	roots[2] = &controls->cell;
+	controls_state = (struct collection_state *)vm_value_as_cell(controls->internal);
+
+	/* Selects or creates the null-prototype map for controls or images. */
+	cache = kind == COLLECTION_RADIO_IMAGES ? controls_state->radio_images_cache : controls_state->radio_cache;
+	if (cache == NULL) {
+		cache = vm_object_create(heap, NULL);
+		if (cache == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		if (kind == COLLECTION_RADIO_IMAGES)
+			controls_state->radio_images_cache = cache;
+		else
+			controls_state->radio_cache = cache;
+		vm_heap_barrier(heap, &controls_state->cell, &cache->cell);
+	}
+	roots[3] = &cache->cell;
+
+	/* Returns the existing cached RadioNodeList when present. */
+	found = VM_VALUE_UNDEFINED;
+	status = vm_object_get(cache, vm_value_cell(roots[1]), &found);
+	if (status != 0)
+		goto cleanup;
+	if (vm_value_is_object(found)) {
+		*out = (struct vm_object *)vm_value_as_cell(found);
+		goto cleanup;
+	}
+
+	/* Creates and caches a new live RadioNodeList for this form and name. */
+	status = collection_create(NULL, (struct dom_node *)roots[0], kind, (struct vm_string *)roots[1], &wrapper);
+	if (status != 0)
+		goto cleanup;
+	cache = (struct vm_object *)roots[3];
+	status = vm_object_define(heap, cache, vm_value_cell(roots[1]), vm_value_cell(wrapper), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+	*out = wrapper;
+
+cleanup:
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	return status;
+}
+
+/* Resolves a controls name to null, one member, or a live duplicate list. */
 static int
 collection_named_value(
 	struct collection_state *state,
@@ -3135,8 +3237,8 @@ collection_named_value(
 			matches = collection_name_matches(node, name);
 		if (matches) {
 			if (first != NULL) {
-				/* The list captures the name, retaining no snapshot of its current members. */
-				status = collection_create(NULL, state->root, COLLECTION_RADIO, name, &wrapper);
+				/* The cached list captures the name, retaining no snapshot of its current members. */
+				status = collection_radio_cached(state->root, COLLECTION_RADIO, name, &wrapper);
 				if (status != 0)
 					return status;
 				*result = vm_value_cell(wrapper);
@@ -4493,9 +4595,9 @@ form_named(
 		first = firsts[1];
 	}
 
-	/* More than one: a live list of them. */
+	/* More than one: a cached live list of them. */
 	if (count > 1) {
-		status = collection_create(NULL, &form->node, kind, name, &wrapper);
+		status = collection_radio_cached(&form->node, kind, name, &wrapper);
 		if (status != 0)
 			return -status;
 		*result = vm_value_cell(wrapper);

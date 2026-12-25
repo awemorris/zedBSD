@@ -32,6 +32,7 @@ static int implementation_document(struct vm_realm *realm, vm_value this_value, 
 static int implementation_html_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int implementation_xml_error(struct vm_heap *heap, struct xml_document *partial, const struct xml_error *failure, enum dom_document_content content, struct dom_document **document);
 static int implementation_settle(struct dom_node *root, int connected, int depth);
 
 /* Implementation cells trace their associated graph until the last wrapper is dropped. */
@@ -411,6 +412,12 @@ implementation_document(
 	/* Empty names leave the Document empty without running namespace extraction. */
 	element = NULL;
 	if (qualified->length != 0) {
+		struct vm_string *prefix;
+		struct vm_string *local;
+
+		status = bind_validate_and_extract(realm, uri, qualified, 3, &prefix, &local);
+		if (status != 0)
+			goto cleanup;
 		status = bind_create_element_ns(realm, document, uri, qualified, &element);
 		if (status != 0)
 			goto cleanup;
@@ -951,16 +958,21 @@ implementation_parse(
 			goto cleanup;
 		model = NULL;
 		memset(&failure, 0, sizeof(failure));
-		status = xml_document_parse_flags(&model, utf8.data, utf8.length, XML_PARSE_DECODED, &failure);
+		status = xml_document_parse_flags(&model, utf8.data, utf8.length,
+		    mime == NULL ? (XML_PARSE_DECODED | XML_PARSE_PARTIAL) : XML_PARSE_DECODED, &failure);
 		if (status == 0) {
 			status = xml_document_project(owner->heap, model, content, &document);
 			xml_document_destroy(model);
 		} else if (status != ENOMEM && mime != NULL) {
+			xml_document_destroy(model);
 			*result = VM_VALUE_NULL;
 			status = 0;
 			goto cleanup;
 		} else if (status != ENOMEM) {
-			status = xml_document_error(owner->heap, &failure, IMPLEMENTATION_PARSER_ERROR_URI, content, &document);
+			status = implementation_xml_error(owner->heap, model, &failure, content, &document);
+			xml_document_destroy(model);
+		} else {
+			xml_document_destroy(model);
 		}
 		if (status != 0)
 			goto cleanup;
@@ -1012,6 +1024,147 @@ cleanup:
 	}
 	wb_units_release(&units);
 	wb_buffer_release(&utf8);
+	return status;
+}
+
+/*
+ * Builds a DOMParser XML error document from the parser's partial model and a
+ * parsererror element placed where browsers report it.
+ */
+static int
+implementation_xml_error(
+	struct vm_heap *heap,
+	struct xml_document *partial,
+	const struct xml_error *failure,
+	enum dom_document_content content,
+	struct dom_document **document)
+{
+	struct dom_document *err_doc;
+	struct dom_document *recovered;
+	struct dom_element *root;
+	struct dom_element *html_el;
+	struct dom_element *head_el;
+	struct dom_element *body_el;
+	struct dom_node *err_node;
+	struct dom_node *walk;
+	struct vm_string *tag_name;
+	struct vm_cell *roots[3];
+	size_t i;
+	int status;
+	unsigned registered;
+
+	/* Roots temporary documents before projecting and assembling the error document. */
+	*document = NULL;
+	roots[0] = NULL;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	registered = 0;
+	status = 0;
+	for (i = 0; i < 3U; i++) {
+		status = vm_heap_add_root(heap, &roots[i]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	err_doc = NULL;
+	recovered = NULL;
+	if (status == 0)
+		status = xml_document_error(heap, failure, IMPLEMENTATION_PARSER_ERROR_URI, content, &err_doc);
+	if (status == 0) {
+		roots[0] = &err_doc->node.cell;
+		if (partial != NULL && partial->node.first_child != NULL) {
+			status = xml_document_project(heap, partial, content, &recovered);
+			if (status == 0)
+				roots[1] = &recovered->node.cell;
+		}
+	}
+	if (status != 0)
+		goto cleanup;
+
+	/* Finds the recovered root element, if any. */
+	root = NULL;
+	if (recovered != NULL) {
+		for (walk = recovered->node.first_child; walk != NULL; walk = walk->next) {
+			if (walk->type == DOM_ELEMENT) {
+				root = (struct dom_element *)walk;
+				break;
+			}
+		}
+	}
+
+	err_node = err_doc->node.first_child;
+	if (err_node != NULL) {
+		dom_remove(err_node);
+		roots[2] = &err_node->cell;
+	}
+
+	/* Non-SVG recovered roots keep their tree with parsererror as the root's first child. */
+	if (root != NULL && root->ns != DOM_NS_SVG) {
+		if (err_node != NULL) {
+			status = dom_adopt(recovered, err_node);
+			if (status != 0)
+				goto cleanup;
+			dom_insert_before(&root->node, err_node, root->node.first_child);
+		}
+		*document = recovered;
+		goto cleanup;
+	}
+
+	/* Missing roots and SVG roots are wrapped in an XHTML document containing parsererror. */
+	tag_name = vm_atom_from_ascii(heap, "html");
+	if (tag_name == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	html_el = dom_element_create(err_doc, DOM_NS_HTML, tag_name, NULL);
+	if (html_el == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	dom_append_child(&err_doc->node, &html_el->node);
+
+	if (root != NULL) {
+		tag_name = vm_atom_from_ascii(heap, "head");
+		if (tag_name == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		head_el = dom_element_create(err_doc, DOM_NS_HTML, tag_name, NULL);
+		if (head_el == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		dom_append_child(&html_el->node, &head_el->node);
+	}
+
+	tag_name = vm_atom_from_ascii(heap, "body");
+	if (tag_name == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	body_el = dom_element_create(err_doc, DOM_NS_HTML, tag_name, NULL);
+	if (body_el == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	dom_append_child(&html_el->node, &body_el->node);
+	if (err_node != NULL)
+		dom_append_child(&body_el->node, err_node);
+	if (root != NULL) {
+		dom_remove(&root->node);
+		status = dom_adopt(err_doc, &root->node);
+		if (status != 0)
+			goto cleanup;
+		dom_append_child(&body_el->node, &root->node);
+	}
+	*document = err_doc;
+
+cleanup:
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
 	return status;
 }
 
