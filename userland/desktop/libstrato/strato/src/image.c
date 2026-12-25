@@ -49,8 +49,8 @@ extern void (*pc98_long_job_hook)(void);
 #define ALIGN_BYTES	(64)
 
 /*
- * Scanline max.  The 3D functions draw no line below it, so it covers a 4K
- * screen except on the DOS targets, which never have more than 1024 lines.
+ * Scanline max.  The 3D functions draw no line below it.  The PC-98 and PC/AT
+ * screens are 640x400 and 640x480, so 1024 lines cover them; 4320 covers 4K.
  */
 #if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT)
 #define SC_LINES	(1024)
@@ -333,17 +333,6 @@ hal_fill_image_alpha(
 /*
  * Drawing
  */
-
-/*
- * Whether a 3D coordinate can be rasterized.  A NaN fails both comparisons,
- * and a huge value would make the edge loops run for seconds.
- */
-static INLINE bool
-is_usable_coordinate(
-	float value)
-{
-	return value >= -100000.0f && value <= 100000.0f;
-}
 
 #if !defined(HAL_USE_SSE_DISPATCH)
 

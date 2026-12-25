@@ -38,6 +38,11 @@
  * slot is blended alike, so the loops never have to ask and stay free of
  * branches on it.
  *
+ * The includer provides check_draw_image(), alphatable, SC_LINES, the scanline
+ * buffers scbuf1 and scbuf2, and scanline_conversion() and
+ * scanline_conversion_2(), whose "lines" is how many lines from the top to
+ * fill, at most SC_LINES.
+ *
  * The source and destination of a call must be different images (the pointers
  * are RESTRICT, and only an assert looks).
  *
@@ -75,36 +80,6 @@ void scanline_conversion_2(float x1, float y1, float tx1, float ty1,
                            float x3, float y3, float tx3, float ty3,
                            float x4, float y4, float tx4, float ty4,
                            int lines);
-
-/* Put an alpha or a threshold into a byte. */
-static INLINE int
-clamp_byte(
-        int value)
-{
-        if (value < 0)
-                return 0;
-        if (value > 255)
-                return 255;
-        return value;
-}
-
-/* The 3D functions draw nothing for coordinates they cannot rasterize. */
-static INLINE bool
-is_usable_quad(
-        float x1,
-        float y1,
-        float x2,
-        float y2,
-        float x3,
-        float y3,
-        float x4,
-        float y4)
-{
-        return is_usable_coordinate(x1) && is_usable_coordinate(y1) &&
-               is_usable_coordinate(x2) && is_usable_coordinate(y2) &&
-               is_usable_coordinate(x3) && is_usable_coordinate(y3) &&
-               is_usable_coordinate(x4) && is_usable_coordinate(y4);
-}
 
 void
 DRAW_IMAGE_COPY(
@@ -158,7 +133,10 @@ DRAW_IMAGE_ALPHA(
         uint32_t src_pix, dst_pix;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -225,7 +203,10 @@ DRAW_IMAGE_ALPHA(
         uint32_t src_pix, dst_pix;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -290,7 +271,10 @@ DRAW_IMAGE_GLYPH(
         uint32_t src_pix, dst_pix, alpha_i;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -361,7 +345,10 @@ DRAW_IMAGE_GLYPH(
         uint32_t src_pix, dst_pix, dst_a_i, alpha_i;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -428,7 +415,10 @@ DRAW_IMAGE_EMOJI(
         uint32_t src_pix, dst_pix, dst_a_i, alpha_i;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -491,7 +481,10 @@ DRAW_IMAGE_ADD(
         uint32_t add_r, add_g, add_b;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -566,7 +559,10 @@ DRAW_IMAGE_SUB(
         uint32_t add_r, add_g, add_b;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -638,7 +634,10 @@ DRAW_IMAGE_DIM(
         uint32_t src_pix, dst_pix;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -719,7 +718,10 @@ DRAW_IMAGE_RULE(
         if (rh < h)
                 h = rh;
 
-        threshold = clamp_byte(threshold);
+        if (threshold < 0)
+                threshold = 0;
+        if (threshold > 255)
+                threshold = 255;
 
         /* Draw. */
         dst_ptr = dst_image->pixels;
@@ -775,7 +777,10 @@ DRAW_IMAGE_MELT(
         if (rh < h)
                 h = rh;
 
-        threshold = clamp_byte(threshold);
+        if (threshold < 0)
+                threshold = 0;
+        if (threshold > 255)
+                threshold = 255;
 
         /* Draw. */
         dst_ptr = dst_image->pixels;
@@ -855,9 +860,16 @@ DRAW_IMAGE_3D_ALPHA(
         src_pixel = src_image->pixels;
         dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
 
-        if (!is_usable_quad(x1, y1, x2, y2, x3, y3, x4, y4))
+        /* Draw nothing for coordinates that cannot be rasterized; a NaN fails every comparison. */
+        if (!(x1 >= -100000.0f && x1 <= 100000.0f && y1 >= -100000.0f && y1 <= 100000.0f &&
+              x2 >= -100000.0f && x2 <= 100000.0f && y2 >= -100000.0f && y2 <= 100000.0f &&
+              x3 >= -100000.0f && x3 <= 100000.0f && y3 >= -100000.0f && y3 <= 100000.0f &&
+              x4 >= -100000.0f && x4 <= 100000.0f && y4 >= -100000.0f && y4 <= 100000.0f))
                 return;
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (alpha == 0)
                 return;
         a = (float)alpha / 255.0f;
@@ -988,9 +1000,16 @@ DRAW_IMAGE_3D_ADD(
         src_pixel = src_image->pixels;
         dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
 
-        if (!is_usable_quad(x1, y1, x2, y2, x3, y3, x4, y4))
+        /* Draw nothing for coordinates that cannot be rasterized; a NaN fails every comparison. */
+        if (!(x1 >= -100000.0f && x1 <= 100000.0f && y1 >= -100000.0f && y1 <= 100000.0f &&
+              x2 >= -100000.0f && x2 <= 100000.0f && y2 >= -100000.0f && y2 <= 100000.0f &&
+              x3 >= -100000.0f && x3 <= 100000.0f && y3 >= -100000.0f && y3 <= 100000.0f &&
+              x4 >= -100000.0f && x4 <= 100000.0f && y4 >= -100000.0f && y4 <= 100000.0f))
                 return;
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (alpha == 0)
                 return;
         a = (float)alpha / 255.0f;
@@ -1133,9 +1152,16 @@ DRAW_IMAGE_3D_SUB(
         src_pixel = src_image->pixels;
         dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
 
-        if (!is_usable_quad(x1, y1, x2, y2, x3, y3, x4, y4))
+        /* Draw nothing for coordinates that cannot be rasterized; a NaN fails every comparison. */
+        if (!(x1 >= -100000.0f && x1 <= 100000.0f && y1 >= -100000.0f && y1 <= 100000.0f &&
+              x2 >= -100000.0f && x2 <= 100000.0f && y2 >= -100000.0f && y2 <= 100000.0f &&
+              x3 >= -100000.0f && x3 <= 100000.0f && y3 >= -100000.0f && y3 <= 100000.0f &&
+              x4 >= -100000.0f && x4 <= 100000.0f && y4 >= -100000.0f && y4 <= 100000.0f))
                 return;
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (alpha == 0)
                 return;
         a = (float)alpha / 255.0f;
@@ -1276,9 +1302,16 @@ DRAW_IMAGE_3D_DIM(
         src_pixel = src_image->pixels;
         dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
 
-        if (!is_usable_quad(x1, y1, x2, y2, x3, y3, x4, y4))
+        /* Draw nothing for coordinates that cannot be rasterized; a NaN fails every comparison. */
+        if (!(x1 >= -100000.0f && x1 <= 100000.0f && y1 >= -100000.0f && y1 <= 100000.0f &&
+              x2 >= -100000.0f && x2 <= 100000.0f && y2 >= -100000.0f && y2 <= 100000.0f &&
+              x3 >= -100000.0f && x3 <= 100000.0f && y3 >= -100000.0f && y3 <= 100000.0f &&
+              x4 >= -100000.0f && x4 <= 100000.0f && y4 >= -100000.0f && y4 <= 100000.0f))
                 return;
-        alpha = clamp_byte(alpha);
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
         if (alpha == 0)
                 return;
         a = (float)alpha / 255.0f;
@@ -1391,7 +1424,11 @@ DRAW_IMAGE_CROSS(
         int x, y;
         float alpha_f;
 
-        alpha_f = (float)clamp_byte(alpha) / 255.0f;
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
+        alpha_f = (float)alpha / 255.0f;
 
         for(y = 0; y < dst_image->height; y++) {
                 int src1_y, src2_y;
@@ -1480,8 +1517,15 @@ DRAW_IMAGE_3D_CROSS(
         uint32_t *dst_pixel, *src1_pixel, *src2_pixel;
         float alpha_f;
 
-        if (!is_usable_quad(src1_x1, src1_y1, src1_x2, src1_y2, src1_x3, src1_y3, src1_x4, src1_y4) ||
-            !is_usable_quad(src2_x1, src2_y1, src2_x2, src2_y2, src2_x3, src2_y3, src2_x4, src2_y4))
+        /* Draw nothing for coordinates that cannot be rasterized; a NaN fails every comparison. */
+        if (!(src1_x1 >= -100000.0f && src1_x1 <= 100000.0f && src1_y1 >= -100000.0f && src1_y1 <= 100000.0f &&
+              src1_x2 >= -100000.0f && src1_x2 <= 100000.0f && src1_y2 >= -100000.0f && src1_y2 <= 100000.0f &&
+              src1_x3 >= -100000.0f && src1_x3 <= 100000.0f && src1_y3 >= -100000.0f && src1_y3 <= 100000.0f &&
+              src1_x4 >= -100000.0f && src1_x4 <= 100000.0f && src1_y4 >= -100000.0f && src1_y4 <= 100000.0f &&
+              src2_x1 >= -100000.0f && src2_x1 <= 100000.0f && src2_y1 >= -100000.0f && src2_y1 <= 100000.0f &&
+              src2_x2 >= -100000.0f && src2_x2 <= 100000.0f && src2_y2 >= -100000.0f && src2_y2 <= 100000.0f &&
+              src2_x3 >= -100000.0f && src2_x3 <= 100000.0f && src2_y3 >= -100000.0f && src2_y3 <= 100000.0f &&
+              src2_x4 >= -100000.0f && src2_x4 <= 100000.0f && src2_y4 >= -100000.0f && src2_y4 <= 100000.0f))
                 return;
         dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
 
@@ -1528,7 +1572,11 @@ DRAW_IMAGE_3D_CROSS(
         src1_pixel = src1_image->pixels;
         src2_pixel = src2_image->pixels;
         
-        alpha_f = (float)clamp_byte(alpha) / 255.0f;
+        if (alpha < 0)
+                alpha = 0;
+        if (alpha > 255)
+                alpha = 255;
+        alpha_f = (float)alpha / 255.0f;
 
         for (y = 0; y < dst_y_max; y++) {
                 int min_x1 = scbuf1[y].sc_min_x,  max_x1 = scbuf1[y].sc_max_x;
