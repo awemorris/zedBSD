@@ -828,6 +828,7 @@ allocate_resource(
 	bool mappable;
 	bool shareable;
 	bool ready;
+	bool drained;
 	int error;
 
 	/* A complete allocation never exceeds the public resource extent or count. */
@@ -844,10 +845,19 @@ allocate_resource(
 	}
 
 	/* Acquires one source reference before creating the session's independent native view. */
-	if (request->blob_id != 0)
-		error = bcm2711_vulkan_memory_blob(session->vulkan, request, placement, &buffer);
-	else
-		error = bcm2711_blob_allocate(request, placement, &buffer);
+	for (drained = false;; drained = true) {
+		if (request->blob_id != 0)
+			error = bcm2711_vulkan_memory_blob(session->vulkan, request, placement, &buffer);
+		else
+			error = bcm2711_blob_allocate(request, placement, &buffer);
+		if (error != ENOMEM || drained || controller->space.snapshot_bytes + controller->space.cache_bytes == 0)
+			break;
+
+		/* Without a run for it, the idle snapshots and views give theirs back, and it is asked for once more. */
+		error = bcm2711_native_storage_drain(&controller->space);
+		if (error != 0)
+			break;
+	}
 	if (error != 0) {
 		/* A lazy Vulkan backing map can fail after native translation publication became uncertain. */
 		ready = render_ready(controller);

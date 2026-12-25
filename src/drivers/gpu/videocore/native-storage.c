@@ -137,6 +137,13 @@ bcm2711_native_storage_create_as(
 
 	/* Cached private storage has no exported user alias and is explicitly cleaned before device reads. */
 	error = bcm2711_buffer_create(bytes, limit, 4096U, &buffer);
+
+	/* Without a run for it, the idle snapshots and views give theirs back, and it is asked for once more. */
+	if (error == ENOMEM && space->snapshot_bytes + space->cache_bytes != 0) {
+		error = bcm2711_native_storage_drain(space);
+		if (error == 0)
+			error = bcm2711_buffer_create(bytes, limit, 4096U, &buffer);
+	}
 	if (error != 0) {
 		kern_free(created);
 		return error;
@@ -341,18 +348,29 @@ bcm2711_native_storage_release(
 }
 
 /*
- * Unmaps every cached idle upload view.
+ * Unmaps every cached idle upload view and every unused snapshot.
  *
  * Recovery calls this after the native reset and before reclaiming
- * translations, so no cached reference keeps a VA reservation alive.
+ * translations, so no cached reference keeps a VA reservation alive.  An
+ * allocation that found no run calls it to have their RAM back, which is free
+ * on return: a caller's open batch is ended here and begun again (no job runs
+ * inside one).  On an error it may stay closed, and the caller's end fails.
  */
 int
 bcm2711_native_storage_drain(
 	struct bcm2711_v3d_space *space)
 {
 	struct bcm2711_v3d_view *view;
+	bool resume;
+	int batch;
 	int first;
 	int error;
+
+	/* Gathers the withdrawals in one batch; an engine that admits none leaves each release to itself. */
+	resume = space->deferred;
+	batch = 0;
+	if (!resume)
+		batch = bcm2711_v3d_memory_begin(space);
 
 	/* Unused snapshots go first, so their pixels join the idle views released below. */
 	first = snapshot_evict(space, 0, true);
@@ -374,6 +392,15 @@ bcm2711_native_storage_drain(
 
 		/* The cache's reference was the last, so this unmaps and frees the view. */
 		error = bcm2711_v3d_memory_release(space, view);
+		if (first == 0 && error != 0)
+			first = error;
+	}
+
+	/* One flush precedes the return of every run, then a caller's batch goes on. */
+	if (batch == 0) {
+		error = bcm2711_v3d_memory_end(space);
+		if (error == 0 && resume)
+			error = bcm2711_v3d_memory_begin(space);
 		if (first == 0 && error != 0)
 			first = error;
 	}
