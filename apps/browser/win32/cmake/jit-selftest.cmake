@@ -14,8 +14,9 @@
 # Each check runs one script of TESTS and passes when the program ends with 0 and writes exactly
 # the lines the check names to its standard output, or, for a check with more environments, when
 # every run ends with 0 and writes the same after the line of the mode in effect.  One check runs a
-# program of its own in the place of a script.  EXPECT_JIT says whether the program is to have the
-# compilers.  The last line written is
+# program of its own in the place of a script, and what that writes to its standard error, which tells
+# what it saw and is not judged, is shown when it passes too.  EXPECT_JIT says whether the program is
+# to have the compilers.  The last line written is
 #
 #   jit-selftest: <the number of checks> checks passed (jit expected: <yes or no>)
 #
@@ -66,8 +67,8 @@ set(CHECK_masm_SCRIPT browser-jit-selftest-masm.js)
 set(CHECK_masm_ENVIRONMENT)
 set(CHECK_masm_OUTPUT "masm ok\n")
 
-# The system's walks of the stack and an exception through the frames of a script's machine code; the
-# program turns the compilers on itself.
+# A walk of the stack by the system's tables and an exception through the frames of a script's machine
+# code; the program turns the compilers on itself.
 set(CHECK_unwind_PROGRAM "${UNWIND_TEST}")
 set(CHECK_unwind_ENVIRONMENT)
 set(CHECK_unwind_OUTPUT "unwind-test: 2 cases passed\n")
@@ -185,6 +186,8 @@ foreach(name IN LISTS CHECKS)
 		# What it wrote.
 		message(FATAL_ERROR "jit-selftest: ${name}: the output is not the expected one\n"
 			"expected:\n${CHECK_${name}_OUTPUT}\nstandard output:\n${output}\nstandard error:\n${errors}")
+	elseif(DEFINED CHECK_${name}_PROGRAM)
+		message(NOTICE "jit-selftest: ${name}: ended with 0 and wrote:\n${output}${errors}")
 	endif()
 	math(EXPR passed "${passed} + 1")
 endforeach()

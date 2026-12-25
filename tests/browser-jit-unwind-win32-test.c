@@ -16,12 +16,12 @@
  * called by machine code, so that two native frames of machine code lie below
  * it.  From there
  *
- *   walk        the system's own capture of the stack and a walk frame by
- *               frame go through both frames, find an entry in the system's
- *               tables for every frame, and come to main's frame with the
- *               stack pointer main has; the step out of a frame of machine
- *               code gives the registers and the return address that are in
- *               its slots;
+ *   walk        a walk frame by frame (RtlLookupFunctionEntry and
+ *               RtlVirtualUnwind) goes through both frames, finds an entry in
+ *               the system's tables for every frame, and comes to main's
+ *               frame with the stack pointer main has; the step out of a frame
+ *               of machine code gives the registers and the return address
+ *               that are in its slots;
  *   exception   a structured exception goes past them to the handler below
  *               the engine, whose function has its values as they were, and
  *               to no other handler.
@@ -31,6 +31,12 @@
  * it may come back to a true return address on its way, for a function without
  * an entry is taken for one that moved no register, and still reach the
  * handler.
+ *
+ * The system's own capture of the stack, RtlCaptureStackBackTrace, is shown and
+ * not judged.  Its documentation does not say that it reads the tables a
+ * program adds (that of RtlAddGrowableFunctionTable speaks of stack backtraces
+ * and does not name it), and on Windows it does not give both frames of machine
+ * code where the walk goes through them; under Wine it gives them.
  *
  * The script passes about a number whose bits are an address inside another
  * function's __try: a walk that took a word of a frame for a return address
@@ -45,7 +51,9 @@
  *
  *   unwind-test: <the number of cases> cases passed
  *
- * when none failed; it ends with 1 otherwise.
+ * when none failed; it ends with 1 otherwise.  What was seen, passed or not, is
+ * written to the standard error: the frames of each capture and of each walk,
+ * and what the exception did.
  */
 
 #include "vm/jit/jit.h"
@@ -134,6 +142,7 @@ static void unwind_walk(const struct vm_jit_region *region);
 static int unwind_restored(const CONTEXT *context, uint64_t stack);
 static uint64_t unwind_function_begin(uint64_t address);
 static int unwind_in_region(const struct vm_jit_region *region, uint64_t address);
+static void unwind_print_frame(const struct vm_jit_region *region, uint64_t address);
 static void unwind_case_walk(const struct vm_jit_config *config);
 static void unwind_case_exception(const struct vm_jit_config *config);
 static int unwind_filter(unsigned long code);
@@ -197,6 +206,7 @@ main(void)
 
 	/* The bytes as written, without CR before each LF. */
 	(void)_setmode(_fileno(stdout), _O_BINARY);
+	(void)_setmode(_fileno(stderr), _O_BINARY);
 
 	/* The compilers on, each function compiled at its first call and its code run at once, before the configuration is read. */
 	(void)_putenv_s("BROWSER_JIT", "1");
@@ -392,46 +402,23 @@ unwind_native(
 	return 0;
 }
 
-/* The system's capture of the stack goes through the machine code's frames and comes to main's. */
+/* Shows the system's capture of the stack: how far it comes is the system's own affair, and nothing is judged by it. */
 static void
 unwind_capture(
 	const struct vm_jit_region *region)
 {
 	void *frames[UNWIND_FRAMES_MAX];
-	uint64_t address;
-	uint64_t begin;
-	unsigned machine;
-	unsigned missing;
 	unsigned count;
 	unsigned index;
-	int inside;
-	int reached;
 
 	/* The return addresses, the nearest first. */
 	count = RtlCaptureStackBackTrace(0, UNWIND_FRAMES_MAX, frames, NULL);
 
-	/*
-	 * Those in the region, and main's after all of them.  A word that is no
-	 * return address would be passed as a function that moved no register,
-	 * and the capture could come back to a true one: each has an entry.
-	 */
-	machine = 0;
-	missing = 0;
-	reached = 0;
-	for (index = 0; index < count && !reached; index++) {
-		address = (uint64_t)(uintptr_t)frames[index];
-		inside = unwind_in_region(region, address);
-		if (inside)
-			machine++;
-		begin = unwind_function_begin(address);
-		if (begin == 0U)
-			missing++;
-		if (machine == UNWIND_MACHINE_FRAMES && begin == unwind_main_begin)
-			reached = 1;
-	}
-	unwind_check(machine == UNWIND_MACHINE_FRAMES, "capture: the machine code's two frames");
-	unwind_check(missing == 0U, "capture: each frame has an entry");
-	unwind_check(reached, "capture: main's frame");
+	/* All of them: the last is where the capture ended. */
+	fprintf(stderr, "seen: capture %u: %u frames:", unwind_called, count);
+	for (index = 0; index < count; index++)
+		unwind_print_frame(region, (uint64_t)(uintptr_t)frames[index]);
+	fprintf(stderr, "\n");
 }
 
 /* A walk by the system's tables goes through the machine code's frames as they are, every frame having an entry, and comes to main's with its stack pointer. */
@@ -457,7 +444,9 @@ unwind_walk(
 	machine = 0;
 	missing = 0;
 	wrong = 0;
+	fprintf(stderr, "seen: walk %u:", unwind_called);
 	for (step = 0; step < UNWIND_STEPS_MAX && context.Rip != 0U && context.Rsp < unwind_main_stack; step++) {
+		unwind_print_frame(region, context.Rip);
 		image = 0;
 		function = RtlLookupFunctionEntry(context.Rip, &image, NULL);
 
@@ -481,6 +470,10 @@ unwind_walk(
 				wrong++;
 		}
 	}
+
+	/* Where it ended, and what the checks are made of. */
+	unwind_print_frame(region, context.Rip);
+	fprintf(stderr, "\nseen: walk %u: %u steps, %u out of machine code of which %u wrong, %u without an entry\n", unwind_called, step, machine, wrong, missing);
 	unwind_check(machine == UNWIND_MACHINE_FRAMES, "walk: the machine code's two frames");
 	unwind_check(missing == 0U, "walk: each frame has an entry");
 	unwind_check(wrong == 0U, "walk: the machine code's caller as it was");
@@ -542,6 +535,54 @@ unwind_in_region(
 	return address - base < region->used;
 }
 
+/* Writes what an address on the stack belongs to: the machine code, main, or a module of the process, with the distance from its beginning. */
+static void
+unwind_print_frame(
+	const struct vm_jit_region *region,
+	uint64_t address)
+{
+	char path[MAX_PATH];
+	const char *name;
+	HMODULE module;
+	uint64_t begin;
+	DWORD length;
+	BOOL found;
+	int inside;
+
+	/* The region of the machine code, which is in no module. */
+	inside = unwind_in_region(region, address);
+	if (inside) {
+		fprintf(stderr, " machine-code+0x%llx", (unsigned long long)(address - (uint64_t)(uintptr_t)region->base));
+		return;
+	}
+
+	/* The function main. */
+	begin = unwind_function_begin(address);
+	if (begin == unwind_main_begin) {
+		fprintf(stderr, " main+0x%llx", (unsigned long long)(address - begin));
+		return;
+	}
+
+	/* The module, or none. */
+	module = NULL;
+	found = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)(uintptr_t)address, &module);
+	if (!found || module == NULL) {
+		fprintf(stderr, " unknown:0x%llx", (unsigned long long)address);
+		return;
+	}
+
+	/* Its file's name without the directory. */
+	length = GetModuleFileNameA(module, path, MAX_PATH);
+	if (length == 0 || length >= MAX_PATH)
+		path[0] = '\0';
+	name = strrchr(path, '\\');
+	if (name == NULL)
+		name = path;
+	else
+		name++;
+	fprintf(stderr, " %s+0x%llx", name, (unsigned long long)(address - (uint64_t)(uintptr_t)module));
+}
+
 /* The stack is walked from inside the machine code, and the script goes on after it. */
 static void
 unwind_case_walk(
@@ -595,6 +636,7 @@ unwind_case_exception(
 		} __except (unwind_filter(GetExceptionCode())) {
 			caught = 1;
 		}
+		fprintf(stderr, "seen: exception: raised %u, filter %u, handler %d, returned %d, planted filter %u\n", unwind_called, unwind_filtered, caught, returned, unwind_planted_filtered);
 		unwind_check(caught == 1 && returned == 0, "the handler ran");
 		unwind_check(unwind_filtered == 1U, "its filter ran once");
 		unwind_check(unwind_called == 1U, "the native function raised it");
