@@ -125,6 +125,9 @@ struct output_turn {
 	int32_t *seen;
 };
 
+/* Wakes the loop when a lost output's wait before opening again is over. */
+static struct kwl_timer output_reopen_timer;
+
 static VkResult output_list_apply(struct kwl_server *server, const struct kwl_display_list *list);
 static void output_list_later(struct kwl_server *server, unsigned look);
 static void output_listed(struct kwl_server *server, int error, void *context);
@@ -374,6 +377,7 @@ kwl_output_follow(
 	struct kwl_server *server)
 {
 	struct kwl_compose *compose;
+	uint64_t now;
 	unsigned look;
 	int held;
 	int lost;
@@ -409,8 +413,18 @@ kwl_output_follow(
 		return;
 	}
 
-	/* The display under the output is gone: the output moves, while the passes go on. */
+	/*
+	 * The display under the output is gone: the output moves, while the
+	 * passes go on -- after the wait when it refused frame after frame
+	 * (output-fault.h), the follow kept owed until then.
+	 */
 	if (compose->output_lost == 1U) {
+		now = kwl_milliseconds();
+		if (now < compose->fault.reopen_at_ms) {
+			compose->follow_pending = 1U;
+			kwl_timer_wake_at(server, &output_reopen_timer, "output-reopen", compose->fault.reopen_at_ms);
+			return;
+		}
 		output_recover(server);
 		return;
 	}

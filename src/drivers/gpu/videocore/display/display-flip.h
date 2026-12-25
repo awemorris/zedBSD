@@ -278,7 +278,10 @@ int bcm2711_display_flip_wait(struct bcm2711_display *display, const struct bcm2
  * (the state's number when nothing was recorded) and the adopted number,
  * without waiting.  On success the state takes the reference of every
  * recorded change's hold; ENOSPC when the planes would exceed the output's
- * bandwidth or the overlays' limits, and then nothing changed.
+ * bandwidth or the overlays' limits, EAGAIN when the record could not be
+ * made for now (every place for replaced images is taken, or other records
+ * kept coming; asked again a refresh later it may go), and then nothing
+ * changed.
  */
 int bcm2711_display_flip_commit(struct bcm2711_display *display, const struct bcm2711_flip_owner *owner, struct bcm2711_flip_change *changes, uint32_t count, uint64_t *serial, uint64_t *adopted);
 

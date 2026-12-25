@@ -91,7 +91,7 @@ static void check_guards(void);
 static uint32_t space_of(const unsigned char *lengths, unsigned int count);
 static void build_reference(const unsigned char *lengths, unsigned int count);
 static void build_checked(const unsigned char *lengths, unsigned int count, int allow_unused, int expected);
-static void check_lookup(uint32_t held, unsigned int held_count, unsigned int value);
+static void check_lookup(uint32_t reservoir, unsigned int reservoir_fill, unsigned int value);
 static void check_value(unsigned int value);
 static void check_full(void);
 static void check_sampled(void);
@@ -382,8 +382,8 @@ build_checked(
 /* Compares one lookup with the reference answer for the 15-bit value. */
 static void
 check_lookup(
-	uint32_t held,
-	unsigned int held_count,
+	uint32_t reservoir,
+	unsigned int reservoir_fill,
 	unsigned int value)
 {
 	enum inflate_huffman_result expected;
@@ -394,25 +394,25 @@ check_lookup(
 
 	/* A code is found exactly when all of its bits are held. */
 	length = reference.length[value];
-	if (length != 0 && length <= held_count)
+	if (length != 0 && length <= reservoir_fill)
 		expected = INFLATE_HUFFMAN_FOUND;
-	else if (held_count < 15)
+	else if (reservoir_fill < 15)
 		expected = INFLATE_HUFFMAN_SHORT;
 	else
 		expected = INFLATE_HUFFMAN_NO_CODE;
 
 	symbol = UNWRITTEN;
 	code_length = UNWRITTEN;
-	result = inflate_huffman_find(&guarded.table, held, held_count, &symbol, &code_length);
-	expect(result == expected, "result of find", value, held_count);
+	result = inflate_huffman_find(&guarded.table, reservoir, reservoir_fill, &symbol, &code_length);
+	expect(result == expected, "result of find", value, reservoir_fill);
 
 	/* The outputs are written only for a found symbol. */
 	if (expected == INFLATE_HUFFMAN_FOUND) {
-		expect(symbol == reference.symbol[value], "symbol", value, held_count);
-		expect(code_length == length, "code length", value, held_count);
+		expect(symbol == reference.symbol[value], "symbol", value, reservoir_fill);
+		expect(code_length == length, "code length", value, reservoir_fill);
 	} else {
-		expect(symbol == UNWRITTEN, "symbol written", value, held_count);
-		expect(code_length == UNWRITTEN, "code length written", value, held_count);
+		expect(symbol == UNWRITTEN, "symbol written", value, reservoir_fill);
+		expect(code_length == UNWRITTEN, "code length written", value, reservoir_fill);
 	}
 }
 
@@ -430,18 +430,18 @@ check_value(
 	uint32_t stream;
 	uint32_t mask;
 	uint32_t noise;
-	unsigned int held_count;
+	unsigned int reservoir_fill;
 	unsigned int index;
 
 	stream = reverse_bits(value, 15);
 
 	/* The bits above the held ones are zeros, ones and then noise. */
-	for (held_count = 0; held_count <= 15; held_count++) {
-		mask = ((uint32_t)1 << held_count) - 1;
+	for (reservoir_fill = 0; reservoir_fill <= 15; reservoir_fill++) {
+		mask = ((uint32_t)1 << reservoir_fill) - 1;
 		noise = random_word();
-		check_lookup(stream & mask, held_count, value);
-		check_lookup((stream & mask) | ~mask, held_count, value);
-		check_lookup((stream & mask) | (noise & ~mask), held_count, value);
+		check_lookup(stream & mask, reservoir_fill, value);
+		check_lookup((stream & mask) | ~mask, reservoir_fill, value);
+		check_lookup((stream & mask) | (noise & ~mask), reservoir_fill, value);
 	}
 
 	/* More than 15 held bits add arbitrary bits after the value. */
@@ -507,30 +507,30 @@ check_never_found(
 	enum inflate_huffman_result result;
 	unsigned int symbol;
 	unsigned int code_length;
-	unsigned int held_count;
+	unsigned int reservoir_fill;
 	unsigned int index;
-	uint32_t held;
+	uint32_t reservoir;
 
 	/* Tries all zeros, all ones and arbitrary bits with every count. */
 	for (index = 0; index < 8; index++) {
 		/* Chooses the held bits of this round. */
-		held = random_word();
+		reservoir = random_word();
 		if (index == 0)
-			held = 0;
+			reservoir = 0;
 		if (index == 1)
-			held = 0xffffffffu;
+			reservoir = 0xffffffffu;
 
 		/* Looks up with every number of held bits. */
-		for (held_count = 0; held_count <= 32; held_count++) {
+		for (reservoir_fill = 0; reservoir_fill <= 32; reservoir_fill++) {
 			expected = INFLATE_HUFFMAN_NO_CODE;
-			if (held_count < 15)
+			if (reservoir_fill < 15)
 				expected = INFLATE_HUFFMAN_SHORT;
 
 			symbol = UNWRITTEN;
 			code_length = UNWRITTEN;
-			result = inflate_huffman_find(&guarded.table, held, held_count, &symbol, &code_length);
-			expect(result == expected, "find on an empty table", held, held_count);
-			expect(symbol == UNWRITTEN && code_length == UNWRITTEN, "output of an empty table", held, held_count);
+			result = inflate_huffman_find(&guarded.table, reservoir, reservoir_fill, &symbol, &code_length);
+			expect(result == expected, "find on an empty table", reservoir, reservoir_fill);
+			expect(symbol == UNWRITTEN && code_length == UNWRITTEN, "output of an empty table", reservoir, reservoir_fill);
 		}
 	}
 }
@@ -571,14 +571,14 @@ shuffle(
 {
 	unsigned int index;
 	unsigned int other;
-	unsigned char held;
+	unsigned char swapped;
 
 	/* Swaps each place with one at or below it. */
 	for (index = count; index > 1; index--) {
 		other = random_below(index);
-		held = lengths[index - 1];
+		swapped = lengths[index - 1];
 		lengths[index - 1] = lengths[other];
-		lengths[other] = held;
+		lengths[other] = swapped;
 	}
 }
 
@@ -679,17 +679,17 @@ check_printed_codes(
 	unsigned int found;
 	unsigned int code_length;
 	unsigned int length;
-	uint32_t held;
+	uint32_t reservoir;
 
 	/* Gives find exactly the bits of each code, first bit first. */
 	for (symbol = 0; symbol < count; symbol++) {
 		length = lengths[symbol];
 		expect(reference.code[symbol] == codes[symbol], "reference code", symbol, reference.code[symbol]);
 
-		held = reverse_bits(codes[symbol], length);
+		reservoir = reverse_bits(codes[symbol], length);
 		found = UNWRITTEN;
 		code_length = UNWRITTEN;
-		result = inflate_huffman_find(&guarded.table, held, length, &found, &code_length);
+		result = inflate_huffman_find(&guarded.table, reservoir, length, &found, &code_length);
 		expect(result == INFLATE_HUFFMAN_FOUND, "printed code found", symbol, result);
 		expect(found == symbol, "printed code symbol", symbol, found);
 		expect(code_length == length, "printed code length", symbol, code_length);
@@ -1058,16 +1058,16 @@ check_bit_by_bit(
 	unsigned int length;
 	unsigned int bit_index;
 	unsigned int bit;
-	unsigned int held_count;
+	unsigned int reservoir_fill;
 	unsigned int found;
 	unsigned int code_length;
-	uint32_t held;
+	uint32_t reservoir;
 
 	build_checked(lengths, count, 1, 0);
 
 	/* Sends 4000 symbols through one holding word. */
-	held = 0;
-	held_count = 0;
+	reservoir = 0;
+	reservoir_fill = 0;
 	for (number = 0; number < 4000; number++) {
 		/* Picks a symbol that has a code. */
 		do {
@@ -1079,12 +1079,12 @@ check_bit_by_bit(
 		/* A code enters the stream from its most significant bit. */
 		for (bit_index = 0; bit_index < length; bit_index++) {
 			bit = reference.code[symbol] >> (length - 1 - bit_index) & 1;
-			held |= (uint32_t)bit << held_count;
-			held_count++;
+			reservoir |= (uint32_t)bit << reservoir_fill;
+			reservoir_fill++;
 
 			found = UNWRITTEN;
 			code_length = UNWRITTEN;
-			result = inflate_huffman_find(&guarded.table, held, held_count, &found, &code_length);
+			result = inflate_huffman_find(&guarded.table, reservoir, reservoir_fill, &found, &code_length);
 
 			if (bit_index + 1 < length) {
 				expect(result == INFLATE_HUFFMAN_SHORT, "short before the last bit", symbol, bit_index);
@@ -1097,9 +1097,9 @@ check_bit_by_bit(
 		}
 
 		/* Consumes the code. */
-		held >>= length;
-		held_count -= length;
-		expect(held == 0 && held_count == 0, "nothing left over", held, held_count);
+		reservoir >>= length;
+		reservoir_fill -= length;
+		expect(reservoir == 0 && reservoir_fill == 0, "nothing left over", reservoir, reservoir_fill);
 	}
 }
 

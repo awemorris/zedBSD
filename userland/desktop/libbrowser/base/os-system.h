@@ -192,6 +192,48 @@ int wb_os_code_decommit(void *start, size_t size);
 wb_os_function wb_os_code_entry(void *address);
 
 /*
+ * The table that tells the system how to unwind the functions of a block of
+ * code memory: where each begins and ends and where its unwind data is, in the
+ * block after its code.  Windows walks a stack through a function, and
+ * delivers an exception past it, by such a table; the other systems need none.
+ *
+ * A table belongs to one block and is used by one thread at a time.  An entry
+ * is added once the function is written and before it runs.  Each function
+ * takes at least 64 bytes of the block with its unwind data.
+ */
+struct wb_os_code_unwind;
+
+/*
+ * Makes the table of the block at base, a reservation of size bytes.
+ *
+ * Returns 0 with the table in *table, or with NULL there where the system
+ * needs none (the other functions take the NULL and do nothing); ENOTSUP when
+ * the system cannot take one (no code may run from the block); ENOMEM; or
+ * EINVAL (no block, a size of 0 or past 32 bits, table NULL).
+ */
+int wb_os_code_unwind_open(void *base, size_t size, struct wb_os_code_unwind **table);
+
+/*
+ * Adds a function's entry: the offsets from the block's base where it begins
+ * and ends and where its unwind data is.
+ *
+ * begin: not below the last entry's end.
+ * info:  a multiple of 4.
+ * Returns 0; ENOMEM (nothing added); EINVAL (offsets out of order, out of the
+ * block or not aligned); or ENOTSUP (the table is closed to adds).
+ */
+int wb_os_code_unwind_add(struct wb_os_code_unwind *table, size_t begin, size_t end, size_t info);
+
+/*
+ * Forgets every entry: the block's code is gone.  A failure leaves the table
+ * closed to adds.
+ */
+void wb_os_code_unwind_reset(struct wb_os_code_unwind *table);
+
+/* Gives the table back; before the block is released. */
+void wb_os_code_unwind_close(struct wb_os_code_unwind *table);
+
+/*
  * Fills bytes with random bytes from the system's cryptographically secure
  * generator (for crypto.getRandomValues and randomUUID).
  *

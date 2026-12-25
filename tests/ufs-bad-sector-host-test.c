@@ -102,6 +102,8 @@
  *   stop-nomem        a commit short of memory leaves the rest written and counted
  *   stop-refused      a disk that refuses the flush beside such a commit stops the volume
  *   stop-slow         tries of a slow disk are spaced from the end of the last one
+ *   line-shutdown-limit  a shutdown gives up a volume whose flush times out for ever
+ *   line-shutdown-bio  a shutdown is charged the time of failures, not of successes beside them
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -188,6 +190,8 @@ static void scenario_stop_call(void);
 static void scenario_stop_nomem(void);
 static void scenario_stop_refused(void);
 static void scenario_stop_slow(void);
+static void scenario_line_shutdown_limit(void);
+static void scenario_line_shutdown_bio(void);
 static void short_of_memory(uint64_t journal);
 static void failing_syncs(void);
 static void stopped_ends(void);
@@ -311,7 +315,9 @@ static const struct scenario scenarios[] = {
 	{ "stop-call", scenario_stop_call },
 	{ "stop-nomem", scenario_stop_nomem },
 	{ "stop-refused", scenario_stop_refused },
-	{ "stop-slow", scenario_stop_slow }
+	{ "stop-slow", scenario_stop_slow },
+	{ "line-shutdown-limit", scenario_line_shutdown_limit },
+	{ "line-shutdown-bio", scenario_line_shutdown_bio }
 };
 
 /*
@@ -3026,4 +3032,77 @@ scenario_stop_slow(void)
 	CHECK(stops_said == 0);
 	ANSWER(mount_sync_all(), EIO);
 	CHECK(stops_said == 1);
+}
+
+/*
+ * A flush that times out for ever: the shutdown's 17th preparation, with the
+ * tries 5 s apart for 12 and a minute apart after that, passes without the
+ * volume, which has been stopped.
+ */
+static void
+scenario_line_shutdown_limit(void)
+{
+	unsigned tries;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "a", NULL);
+	flush_error = ETIMEDOUT;
+
+	/* Plays init, one preparation after another. */
+	for (tries = 1; tries < 40; tries++) {
+		if (system_shutdown_prepare() == 0)
+			break;
+		if (tries <= 12)
+			pass_time(kern_ms_to_ticks(5000));
+		else
+			pass_time(kern_ms_to_ticks(60000));
+	}
+	printf("%u preparations\n", tries);
+	CHECK(tries == 17);
+	CHECK(fsync_inode(volume->m_root) == EROFS);
+}
+
+/*
+ * A request waited for reports to the shutdown's limit whether it succeeds or
+ * not: a failure's time counts from where the last success was waited for.
+ */
+static void
+scenario_line_shutdown_bio(void)
+{
+	struct bio good;
+	struct bio bad;
+	uint64_t before;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(volume);
+
+	/* A flush that fails after 10 s is the volume's time. */
+	flush_error = ETIMEDOUT;
+	kern_memset(&bad, 0, sizeof(bad));
+	bad.b_op = BIO_FLUSH;
+	ANSWER(bio_submit(volume_disk, &bad), 0);
+	pass_time(10000);
+	ANSWER(bio_wait(&bad), ETIMEDOUT);
+	CHECK(shutdown_limit_over(volume) == 0);
+	CHECK(volume->m_shutdown.failing >= 10000 && volume->m_shutdown.failing < 10100);
+
+	/* A success submitted with a failure and waited for first covers the time they shared. */
+	before = volume->m_shutdown.failing;
+	flush_error = 0;
+	kern_memset(&good, 0, sizeof(good));
+	good.b_op = BIO_FLUSH;
+	ANSWER(bio_submit(volume_disk, &good), 0);
+	flush_error = ETIMEDOUT;
+	kern_memset(&bad, 0, sizeof(bad));
+	bad.b_op = BIO_FLUSH;
+	ANSWER(bio_submit(volume_disk, &bad), 0);
+	pass_time(5000);
+	ANSWER(bio_wait(&good), 0);
+	ANSWER(bio_wait(&bad), ETIMEDOUT);
+	CHECK(shutdown_limit_over(volume) == 0);
+	CHECK(volume->m_shutdown.failing - before < 100);
+	shutdown_limit_end();
 }

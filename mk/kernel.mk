@@ -65,6 +65,7 @@ KERN_SOURCES := \
 	src/kern/vfs/path-buffer.c \
 	src/kern/vfs/namecache.c \
 	src/kern/vfs/mount.c \
+	src/kern/vfs/shutdown-limit.c \
 	src/kern/block/backing-claim.c \
 	src/kern/vfs/filedesc.c \
 	src/kern/vfs/acl.c \

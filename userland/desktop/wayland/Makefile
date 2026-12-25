@@ -62,6 +62,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/sleep-rules.c \
 	userland/desktop/wayland/sleep.c \
 	userland/desktop/wayland/output-switch.c \
+	userland/desktop/wayland/output-fault.c \
 	userland/desktop/wayland/heads.c \
 	userland/desktop/wayland/plane.c \
 	userland/desktop/wayland/surface-outputs.c \

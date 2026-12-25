@@ -16,6 +16,7 @@
 #include "kern/atomic.h"
 #include <kern/io-epoch.h>
 #include <kern/io-error.h>
+#include <kern/shutdown-limit.h>
 #include <uapi/mountinfo.h>
 #include <uapi/unmount.h>
 #include "kern/backing-claim.h"
@@ -219,6 +220,15 @@ struct mount {
 	 */
 	struct inode *m_resident;
 	unsigned m_resident_count;
+
+	/*
+	 * The dirty pages of its files the page write-back gave up since the
+	 * mount, added atomically, which a shutdown's log tells.
+	 */
+	volatile uint64_t m_pages_dropped;
+
+	/* What a shutdown charged the volume for failing writes; the preparing thread's alone. */
+	struct shutdown_limit m_shutdown;
 };
 
 /*
