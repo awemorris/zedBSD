@@ -124,6 +124,8 @@
  *
  * The sign-in codes of mail (mail.c, WS169 p005).
  *
+ * The view's reads of the clipboard that wait for the system (clipboard.c).
+ *
  * The page's full screen: fullscreen_told is the window's state the view was
  * told last; fullscreen_asked and fullscreen_leaving say the window was
  * asked to enter or to leave and has not yet, until fullscreen_deadline
@@ -199,6 +201,7 @@ struct shell_state {
 	double touch_held;	/* the view's browser_view_scroll_held the fingers' scroll was last moved for */
 	unsigned long page_number;
 	struct shell_keys keys;
+	struct shell_clipboard clipboard;
 	struct shell_prompt prompt;
 	int drag_armed;
 	int drag_press_x;
@@ -351,6 +354,7 @@ static void shell_wake(void *context);
 static void shell_script_error(void *context, struct browser_view *view, int error);
 static void shell_field(void *context, struct browser_view *view, int error, const float *caret);
 static void shell_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
+static int shell_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void shell_touch_round(struct shell_state *state);
 static int shell_wheel(struct shell_state *state, const struct shell_event *event, uint32_t modifiers);
 static void shell_wheel_hand(struct shell_state *state);
@@ -524,6 +528,7 @@ shell_window_create(
 	callbacks.field = shell_field;
 	callbacks.open_window = shell_open_window;
 	callbacks.fullscreen = shell_fullscreen;
+	callbacks.clipboard = shell_clipboard;
 	callbacks.context = state;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
@@ -2412,6 +2417,7 @@ shell_surface_open(
 		shell_present_close(&state->present, state->view);
 		shell_menu_close(&state->menu);
 		shell_titlebar_close(&state->titlebar);
+		shell_clipboard_close(&state->clipboard, state->window.kui);
 		shell_window_drop(&state->window);
 		status = shell_window_up(state, options, KL_PRESENT_SHM);
 		if (status != 0)
@@ -2455,6 +2461,9 @@ shell_window_up(
 		fprintf(stderr, "browser: cannot open a window: %s\n", wb_os_error_text(errno));
 		return 1;
 	}
+
+	/* The pastes of the window answer the view's reads of the clipboard. */
+	state->window.clipboard = &state->clipboard;
 
 	/* The compositor's titlebar with the browser's controls (a compositor without it leaves the plain titlebar). */
 	error = shell_titlebar_open(&state->titlebar, &state->window);
@@ -2617,6 +2626,10 @@ static void
 shell_release(
 	struct shell_state *state)
 {
+	/* The reads of the clipboard, whose pastes are let go while the window is there; the view hears no more of them. */
+	state->window.clipboard = NULL;
+	shell_clipboard_close(&state->clipboard, state->window.kui);
+
 	/* The drawing thread, stopped before what it draws with goes, and the question it drew the card of. */
 	shell_render_stop(&state->render, shell_pump, state->program);
 	state->window.render = NULL;
@@ -2913,6 +2926,26 @@ shell_authenticate(
 	/* The request, or the end of one. */
 	state = context;
 	shell_keys_start(&state->keys, state->window.kui, view, request);
+}
+
+/* The view's callback: the page writes the clipboard or a paste reads it, over the window the page is in. */
+static int
+shell_clipboard(
+	void *context,
+	struct browser_view *view,
+	const struct browser_clipboard_request *request)
+{
+	struct shell_state *state;
+	int error;
+
+	/* The request, or the end of one. */
+	state = context;
+	error = shell_clipboard_ask(&state->clipboard, state->window.kui, view, request);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is answered, or will be. */
+	return 0;
 }
 
 /* Reports a string the view published, or "" before it published one. */
