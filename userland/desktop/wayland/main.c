@@ -32,6 +32,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <fcntl.h>
 #include <time.h>
@@ -71,6 +72,35 @@ static volatile sig_atomic_t signal_wake = -1;
  */
 static volatile sig_atomic_t child_signal = 1;
 
+/*
+ * The entries the wait set holds from the loop's start, and the most looked
+ * at by one call when the wait itself finds no memory (the kernel allocates
+ * nothing for a set of this size or less).
+ */
+#define KWL_POLL_FIRST	128U
+#define KWL_POLL_PART	32U
+
+/*
+ * The event loop's wait set: the descriptors polled and, beside each, the
+ * client it belongs to.  Grown as the live set does and kept for the
+ * compositor's life, so that a pass allocates nothing; poll_capacity is the
+ * number of entries both hold.  Only the event loop uses them.
+ */
+static struct pollfd *poll_descriptors;
+static struct kwl_client **poll_clients;
+static size_t poll_capacity;
+
+/*
+ * The first line kwl_fatal said, empty until then, said again after the
+ * last line of a failed run.  Any thread may be the one to fail, so
+ * first_failure_lock guards it.
+ */
+static char first_failure[256];
+static pthread_mutex_t first_failure_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int poll_set_room(size_t count);
+static void memory_rest(void);
+static int poll_in_parts(struct pollfd *descriptors, size_t count);
 static void stop_service(int signal_number);
 static void child_ended(int signal_number);
 static void signal_wake_loop(void);
@@ -87,7 +117,7 @@ static void unlink_socket(struct kwl_server *server);
 static int accept_client(struct kwl_server *server);
 static void kwl_perf_report(struct kwl_server *server, uint64_t now);
 static void perf_forget(struct kwl_server *server, uint64_t now);
-static void exit_report(const struct kwl_server *server, int error, int cleanup_failed);
+static void exit_report(struct kwl_server *server, int error, int cleanup_failed);
 static void perf_secret_note(struct kwl_server *server);
 static void perf_walk_report(const struct kwl_perf *perf, double per_ms);
 static void perf_walk_class(const struct kwl_perf *perf, double per_ms, const char *name, uint32_t lowest, uint32_t highest, unsigned quiet, unsigned replay);
@@ -316,7 +346,7 @@ main(
 	 */
 	error = kwl_wake_open(&server);
 	if (error != 0)
-		printf("KWL FAILED site=wake errno=%d\n", error);
+		kwl_fatal("KWL FAILED site=wake errno=%d", error);
 	signal_wake = server.wake[1];
 
 	/*
@@ -388,7 +418,7 @@ main(
 	if (error == 0) {
 		error = kwl_threads_prepare(&server);
 		if (error != 0)
-			printf("KWL FAILED site=threads errno=%d\n", error);
+			kwl_fatal("KWL FAILED site=threads errno=%d", error);
 	}
 
 	/* The device I/O thread, which opens and closes the input devices away from the event loop (io.c). */
@@ -430,7 +460,7 @@ main(
 	if (error == 0) {
 		error = kwl_input_threads_start(&server);
 		if (error != 0)
-			printf("KWL FAILED site=input-thread errno=%d\n", error);
+			kwl_fatal("KWL FAILED site=input-thread errno=%d", error);
 		else if (!server.headless && !server.greeter)
 			kwl_netdisp_start(&server);
 	}
@@ -506,6 +536,10 @@ main(
 		error = event_loop(&server);
 	}
 
+	/* The lines to the session manager put off for want of memory, counted to the last (the backend closes below). */
+	if (server.backend != NULL)
+		server.short_count[KWL_SHORT_SESSION] = kl_backend_session_deferred(server.backend);
+
 	/* The timer thread ends before the other threads (no timer fires after the event loop). */
 	kwl_timers_stop(&server.timers);
 
@@ -570,6 +604,14 @@ kwl_fatal(
 	va_start(arguments, format);
 	(void)vsnprintf(line, sizeof(line), format, arguments);
 	va_end(arguments);
+
+	/* The first failure is kept for the end of a failed run (exit_report). */
+	pthread_mutex_lock(&first_failure_lock);
+
+	if (first_failure[0] == '\0')
+		memcpy(first_failure, line, sizeof(first_failure));
+
+	pthread_mutex_unlock(&first_failure_lock);
 
 	/* The session's output. */
 	printf("%s\n", line);
@@ -1310,18 +1352,25 @@ accept_client(
 		    errno == EINTR)
 			return 0;
 
-		/* Per-process descriptor exhaustion is explicit and terminates this finite run. */
+		/* No memory for the connection now: it waits in the listener's queue, which is not waited on for a while. */
 		error = errno;
+		if (error == ENOMEM || error == ENOBUFS) {
+			server->short_count[KWL_SHORT_ACCEPT]++;
+			server->accept_retry_ms = kwl_milliseconds() + KWL_RETRY_MS;
+			return 0;
+		}
+
+		/* Per-process descriptor exhaustion is explicit and terminates this finite run. */
 		kwl_fatal("KWL FAILED site=accept errno=%d", error);
 		return error;
 	}
 
-	/* Client state owns every subsequently received byte, fd and object. */
+	/* Client state owns every subsequently received byte, fd and object; without it this connection alone is turned away. */
 	client = calloc(1, sizeof(*client));
 	if (client == NULL) {
 		close(descriptor);
-		kwl_fatal("KWL FAILED site=accept-client errno=%d", ENOMEM);
-		return ENOMEM;
+		server->short_count[KWL_SHORT_ACCEPT]++;
+		return 0;
 	}
 
 	/* The service-local client serial distinguishes descriptor-number reuse in logs. */
@@ -1335,8 +1384,8 @@ accept_client(
 	display = kwl_create(client, 1, KWL_DISPLAY, 1);
 	if (display == NULL) {
 		kwl_client_destroy(client);
-		kwl_fatal("KWL FAILED site=accept-display errno=%d", ENOMEM);
-		return ENOMEM;
+		server->short_count[KWL_SHORT_ACCEPT]++;
+		return 0;
 	}
 
 	/* READY already guarantees that this independent namespace can import images. */
@@ -1344,6 +1393,83 @@ accept_client(
 
 	/* Succeeded: the display object owns the connection's first live identity. */
 	return 0;
+}
+
+/* Makes the event loop's wait set hold count entries, keeping what it has when it cannot. */
+static int
+poll_set_room(
+	size_t count)
+{
+	struct pollfd *descriptors;
+	struct kwl_client **clients;
+	size_t capacity;
+
+	/* Already large enough. */
+	if (count <= poll_capacity)
+		return 0;
+
+	/* A little over, so that a few more connections do not grow it each time. */
+	capacity = count + 32U;
+
+	/* The descriptors first; they stay large even when the pointers cannot follow. */
+	descriptors = realloc(poll_descriptors, capacity * sizeof(*descriptors));
+	if (descriptors == NULL)
+		return ENOMEM;
+	poll_descriptors = descriptors;
+
+	/* The pointers beside them. */
+	clients = realloc(poll_clients, capacity * sizeof(*clients));
+	if (clients == NULL)
+		return ENOMEM;
+	poll_clients = clients;
+
+	/* Succeeded: both hold capacity entries. */
+	poll_capacity = capacity;
+	return 0;
+}
+
+/* Waits a moment after a refusal for want of memory, so that the pass that tries again does not spin. */
+static void
+memory_rest(
+	void)
+{
+	struct timespec rest;
+
+	/* A short sleep, which a signal may cut short. */
+	rest.tv_sec = 0;
+	rest.tv_nsec = (long)KWL_REST_MS * 1000000L;
+	(void)nanosleep(&rest, NULL);
+}
+
+/*
+ * Looks at the wait set a part at a time, without waiting, when the wait on
+ * all of it finds no memory; returns how many entries have something.
+ */
+static int
+poll_in_parts(
+	struct pollfd *descriptors,
+	size_t count)
+{
+	size_t first;
+	size_t part;
+	int ready;
+	int total;
+
+	/* Each part's entries are told in place. */
+	total = 0;
+	for (first = 0U; first < count; first += part) {
+		part = count - first;
+		if (part > KWL_POLL_PART)
+			part = KWL_POLL_PART;
+
+		/* A part that fails even so tells nothing, and the next pass looks again. */
+		ready = poll(descriptors + first, part, 0);
+		if (ready > 0)
+			total += ready;
+	}
+
+	/* Succeeded: the entries ready. */
+	return total;
 }
 
 /* Services independent client streams and schedules bounded fullscreen presentations. */
@@ -1364,7 +1490,11 @@ event_loop(
 	size_t first_os;
 	size_t os_count;
 	size_t first_watched;
+	unsigned watched_before;
+	uint64_t retry_at;
+	uint32_t deferred;
 	unsigned fence;
+	int room;
 	int retire_ready;
 	uint64_t mark;
 	uint64_t part;
@@ -1386,8 +1516,24 @@ event_loop(
 	if (server->timeout_ms != UINT64_MAX && server->timeout_ms <= UINT64_MAX - started)
 		kwl_timer_set(server, &server->timeout_timer, started + server->timeout_ms);
 
+	/* The wait set's first room, so that an ordinary pass never grows it (without memory now, the passes grow it). */
+	(void)poll_set_room(KWL_POLL_FIRST);
+
 	/* Each pass rebuilds the descriptor generation snapshot after prior cleanup. */
 	while (!stop_requested && !server->failed) {
+		/* The watched descriptors the last pass's work left: a pass given up goes back to them. */
+		watched_before = server->watched_count;
+
+		/* A line to the session manager put off for want of memory is sent again on the hand-over's timer, which its tick arms (handoff.c). */
+		deferred = kl_backend_session_deferred(server->backend);
+		if (deferred != server->short_count[KWL_SHORT_SESSION]) {
+			server->short_count[KWL_SHORT_SESSION] = deferred;
+			kwl_handoff_tick(server);
+		}
+
+		/* What was put off for want of memory is said (memory-short.c). */
+		kwl_memory_short_report(server);
+
 		/* A lost GPU is let go of before anything else uses it, so that the kernel can reset it (gpu-lost.c). */
 		if (server->gpu_state == KWL_GPU_LOST_PENDING)
 			kwl_gpu_release(server);
@@ -1426,7 +1572,7 @@ event_loop(
 		kwl_ime_tick(server, now);
 		server->perf.tick_cycles += kwl_cycles() - part;
 
-		/* Allocate exactly enough poll storage for the presently live client and device set. */
+		/* Count exactly the poll entries the presently live client and device set needs. */
 		count = 1;
 		for (client = server->clients; client != NULL; client = client->next)
 			count++;
@@ -1472,24 +1618,29 @@ event_loop(
 		first_watched = count;
 		count += server->watched_count;
 
-		/* Allocation failure leaves all live clients owned by service cleanup. */
-		descriptors = calloc(count, sizeof(*descriptors));
-		if (descriptors == NULL) {
-			kwl_fatal("KWL FAILED site=poll-set count=%zu errno=%d", count, ENOMEM);
-			return ENOMEM;
+		/* The loop's wait set, grown to the live set; without memory for it the loop rests and tries again. */
+		room = poll_set_room(count);
+		if (room != 0) {
+			server->watched_count = watched_before;
+			server->short_count[KWL_SHORT_POLL]++;
+			memory_rest();
+			continue;
 		}
 
 		/* The parallel pointer array resolves readiness to this snapshot's generation. */
-		clients = calloc(count, sizeof(*clients));
-		if (clients == NULL) {
-			free(descriptors);
-			kwl_fatal("KWL FAILED site=poll-set count=%zu errno=%d", count, ENOMEM);
-			return ENOMEM;
-		}
+		descriptors = poll_descriptors;
+		clients = poll_clients;
+		memset(descriptors, 0, count * sizeof(*descriptors));
+		memset(clients, 0, count * sizeof(*clients));
 
-		/* The listener first. */
+		/* The listener first; it is not waited on for a while after an accept found no memory. */
+		retry_at = UINT64_MAX;
 		descriptors[0].fd = server->listener;
 		descriptors[0].events = POLLIN;
+		if (server->accept_retry_ms > now) {
+			descriptors[0].events = 0;
+			retry_at = server->accept_retry_ms;
+		}
 
 		/* Each client's connection after the listener. */
 		index = 1;
@@ -1504,9 +1655,24 @@ event_loop(
 			if (client->output_head != NULL)
 				descriptors[index].events |= POLLOUT;
 
+			/*
+			 * A connection whose send or receive found no memory is not
+			 * waited on until its time, so that its readiness does not
+			 * spin the loop.
+			 */
+			if (client->retry_ms > now) {
+				descriptors[index].events = 0;
+				if (client->retry_ms < retry_at)
+					retry_at = client->retry_ms;
+			}
+
 			/* Each slot and pointer now describe one live connection generation. */
 			index++;
 		}
+
+		/* The earliest time of a held connection or listener wakes the loop. */
+		if (retry_at != UINT64_MAX)
+			kwl_timer_wake_at(server, &server->retry_timer, "retry", retry_at);
 
 		/* The threads' wake pipe. */
 		descriptors[wake_slot].fd = server->wake[0];
@@ -1559,6 +1725,19 @@ event_loop(
 		/* Poll sees sockets only; typed image fds are consumed immediately during import. */
 		mark = kwl_cycles();
 		ready = poll(descriptors, count, timeout);
+
+		/*
+		 * No memory for the wait itself, which may last: the loop rests,
+		 * looks at the set in parts and goes on with the pass, so that the
+		 * timers, the input and the session manager are still served.
+		 */
+		if (ready < 0 && (errno == ENOMEM || errno == ENOBUFS)) {
+			server->short_count[KWL_SHORT_POLL]++;
+			memory_rest();
+			ready = poll_in_parts(descriptors, count);
+		}
+
+		/* The wait's part, and the pass's work from now on. */
 		server->perf.poll_cycles += kwl_cycles() - mark;
 		mark = kwl_cycles();
 
@@ -1573,8 +1752,6 @@ event_loop(
 			server->perf.timeouts++;
 		if (ready < 0) {
 			error = errno;
-			free(clients);
-			free(descriptors);
 
 			/* A signal wakeup returns to the loop's ordinary shutdown and deadline checks. */
 			if (error == EINTR)
@@ -1722,7 +1899,7 @@ event_loop(
 
 			/* Withdrawal releases unread rights and scanout ownership before fd reuse (a log line a test reads). */
 			if (remove) {
-				printf("KWL CLIENT gone client=%llu reason=%s\n", (unsigned long long)client->number, why);
+				printf("KWL CLIENT gone client=%llu reason=%s errno=%d\n", (unsigned long long)client->number, why, client->io_errno);
 				kwl_client_destroy(client);
 			}
 		}
@@ -1739,9 +1916,7 @@ event_loop(
 		/* A test image's screen capture takes its requests (shot.c). */
 		kwl_shot_tick(server);
 
-		/* The snapshot contains no ownership references beyond this iteration. */
-		free(clients);
-		free(descriptors);
+		/* A failed listener or connection ends the loop; the snapshot holds no ownership beyond this iteration. */
 		if (error != 0)
 			return error;
 
@@ -2268,17 +2443,33 @@ timer_wakes(
  */
 static void
 exit_report(
-	const struct kwl_server *server,
+	struct kwl_server *server,
 	int error,
 	int cleanup_failed)
 {
+	char first[sizeof(first_failure)];
 	uint64_t frames;
 
 	/* The frames said leave out those given while a secret was typed. */
 	frames = kwl_log_count(server->frame, server->secret_frames);
 
+	/* What was put off for want of memory over the whole run. */
+	kwl_memory_short_total(server);
+
+	/* A failed run's line, then the first failure again, which the next session does not truncate. */
 	if (error != 0 || cleanup_failed) {
+		/* Taken before the run's line joins the log, which would otherwise be the first failure. */
+		pthread_mutex_lock(&first_failure_lock);
+
+		memcpy(first, first_failure, sizeof(first));
+
+		pthread_mutex_unlock(&first_failure_lock);
+
 		kwl_fatal("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu", (unsigned long long)frames, error, cleanup_failed, (long)getpid(), (unsigned long long)server->input_events, (unsigned long long)server->seat_events, (unsigned long long)kwl_milliseconds());
+
+		/* The first failure said, if anything failed before this line. */
+		if (first[0] != '\0')
+			kwl_fatal("KWL EXIT first=\"%.230s\"", first);
 		return;
 	}
 

@@ -57,6 +57,7 @@ $(info   x86_64 (architecture: x86_64,  board: pcat))
 $(info   rpi5   (architecture: arm64,   board: rpi5))
 $(info   rpi4   (architecture: arm64,   board: rpi4))
 $(info   vf2    (architecture: riscv64, board: vf2))
+$(info   mp1    (architecture: riscv64, board: mp1))
 $(info   i386   (architecture: i386,    board: pcat))
 $(info   pc9821 (architecture: i386,    board: pc98))
 $(info   pc9801ns (architecture: i386,    board: pc98))
@@ -119,6 +120,13 @@ toolchain-zcc:
 KERNEL_LOADER_LLVM :=
 ifeq ($(USERLAND_TOOLCHAIN),zcc)
 KERNEL_LOADER_LLVM := toolchain-llvm
+endif
+
+# A userland of zcc asks for toolchain-zcc by itself as well as through
+# toolchain, which builds zcc then: the two makes write the same files, so one
+# waits for the other.
+ifeq ($(USERLAND_TOOLCHAIN),zcc)
+toolchain: toolchain-zcc
 endif
 
 .PHONY: toolchain-llvm

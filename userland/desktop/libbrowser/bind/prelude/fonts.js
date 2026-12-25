@@ -378,114 +378,188 @@
     }
     tag(FontFaceSetLoadEvent, 'FontFaceSetLoadEvent');
     def(g, 'FontFaceSetLoadEvent', FontFaceSetLoadEvent);
+    var FONT_SET_STATE = new SAFE_WEAK_MAP();
+    function fontSetState(value) {
+      return value !== null && (typeof value === 'object' || typeof value === 'function') ? WEAK_MAP_GET(FONT_SET_STATE, value) || null : null;
+    }
+    function fontSetNeed(length, op) {
+      if (length < 1)
+        throw contextTypeError("Failed to execute '" + op + "' on 'FontFaceSet': ", '1 argument required, but only 0 present.');
+    }
+    function fontSetFace(face, op) {
+      var s = faceState(face);
+      if (s === null) throw contextTypeError("Failed to execute '" + op + "' on 'FontFaceSet': ", "parameter 1 is not of type 'FontFace'.");
+      return s;
+    }
+    function fontSetRemove(st, face) {
+      var record = WEAK_MAP_GET(st.records, face), s = faceState(face), left = [], i;
+      if (record.id !== 0) fontsDrop(st.doc, record.id);
+      for (i = 0; i < s.sets.length; i++) if (s.sets[i] !== record) left[left.length] = s.sets[i];
+      s.sets = left;
+      WEAK_MAP_DELETE(st.records, face);
+      SET_DELETE(st.members, face);
+      if (s.pending) st.end();
+    }
+    function fontSetHandler(type) {
+      OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, 'on' + type, {
+        __proto__: null,
+        get: function () {
+          var st = fontSetState(this), all, h;
+          if (st === null) throw illegal();
+          all = WEAK_MAP_GET(OWN_HANDLERS, this);
+          h = all && all[type];
+          return h ? h.f : null;
+        },
+        set: function (v) {
+          var self = this, st = fontSetState(this), all, h;
+          if (st === null) throw illegal();
+          all = WEAK_MAP_GET(OWN_HANDLERS, this);
+          h = all && all[type];
+          if (typeof v !== 'function' && (typeof v !== 'object' || v === null)) v = null;
+          if (v === null) {
+            if (h) { EVENT_TARGET_REMOVE(this, type, h.l); all[type] = null; }
+            return;
+          }
+          if (h) { h.f = v; h.t = native.incumbent(); return; }
+          h = { f: v, t: native.incumbent(), l: null };
+          h.l = function (e) {
+            if (typeof h.f !== 'function') return;
+            if (native.callAs(h.t, h.f, self, e) === false) e.preventDefault();
+          };
+          EVENT_TARGET_ADD(this, type, h.l);
+          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }
+          all[type] = h;
+        },
+        configurable: true, enumerable: true
+      });
+    }
     class FontFaceSet extends EventTarget {
       constructor() { throw illegalConstructor('FontFaceSet', new.target); }
     }
-    ownHandler(FontFaceSet.prototype, 'loading');
-    ownHandler(FontFaceSet.prototype, 'loadingdone');
-    ownHandler(FontFaceSet.prototype, 'loadingerror');
+    fontSetHandler('loading');
+    fontSetHandler('loadingdone');
+    fontSetHandler('loadingerror');
+    OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, 'ready', {
+      __proto__: null,
+      get: function () {
+        var st = fontSetState(this);
+        if (st === null) throw illegal();
+        return st.getReady();
+      },
+      enumerable: true, configurable: true
+    });
+    OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, 'status', {
+      __proto__: null,
+      get: function () {
+        var st = fontSetState(this);
+        if (st === null) throw illegal();
+        return st.getStatus();
+      },
+      enumerable: true, configurable: true
+    });
+    OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, 'size', {
+      __proto__: null,
+      get: function () {
+        var st = fontSetState(this);
+        if (st === null) throw illegal();
+        return SET_SIZE(st.members);
+      },
+      enumerable: true, configurable: true
+    });
+    def(FontFaceSet.prototype, 'add', function add(face) {
+      var st = fontSetState(this), s, record;
+      if (st === null) throw illegal();
+      fontSetNeed(arguments.length, 'add');
+      s = fontSetFace(face, 'add');
+      if (SET_HAS(st.members, face)) return this;
+      // A face that failed has no source to declare; it is still a member.  One loaded or failed already is no news of the set's.
+      record = { __proto__: null, doc: st.doc, id: 0, begin: st.begin, end: st.end, told: s.status !== 'unloaded' && !s.pending };
+      if (s.status !== 'error') record.id = fontsDeclare(st.doc, cssText(s, s.family, s.values.display), false);
+      WEAK_MAP_SET(st.records, face, record);
+      s.sets[s.sets.length] = record;
+      SET_ADD(st.members, face);
+      if (s.pending) st.begin();
+      follow(s);
+      return this;
+    });
+    def(FontFaceSet.prototype, 'delete', { delete(face) {
+      var st = fontSetState(this);
+      if (st === null) throw illegal();
+      fontSetNeed(arguments.length, 'delete');
+      fontSetFace(face, 'delete');
+      if (!SET_HAS(st.members, face)) return false;
+      fontSetRemove(st, face);
+      return true;
+    } }['delete']);
+    def(FontFaceSet.prototype, 'clear', function clear() {
+      var st = fontSetState(this), faces, i;
+      if (st === null) throw illegal();
+      faces = setValues(st.members);
+      for (i = 0; i < faces.length; i++) fontSetRemove(st, faces[i]);
+    });
+    def(FontFaceSet.prototype, 'has', function has(face) {
+      var st = fontSetState(this);
+      if (st === null) throw illegal();
+      fontSetNeed(arguments.length, 'has');
+      fontSetFace(face, 'has');
+      return SET_HAS(st.members, face);
+    });
+    def(FontFaceSet.prototype, 'forEach', function forEach(callback) {
+      var st = fontSetState(this), faces, i;
+      if (st === null) throw illegal();
+      if (typeof callback !== 'function')
+        throw contextTypeError("Failed to execute 'forEach' on 'FontFaceSet': ", 'parameter 1 is not of type \'Function\'.');
+      faces = setValues(st.members);
+      for (i = 0; i < faces.length; i++) REFLECT_APPLY(callback, arguments[1], [faces[i], faces[i], this]);
+    });
+    var fontSetValues = function values() {
+      var st = fontSetState(this);
+      if (st === null) throw illegal();
+      return SET_VALUES(st.members);
+    };
+    def(FontFaceSet.prototype, 'values', fontSetValues);
+    def(FontFaceSet.prototype, 'keys', function keys() {
+      var st = fontSetState(this);
+      if (st === null) throw illegal();
+      return SET_VALUES(st.members);
+    });
+    def(FontFaceSet.prototype, 'entries', function entries() {
+      var st = fontSetState(this);
+      if (st === null) throw illegal();
+      return SET_ENTRIES(st.members);
+    });
+    OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, Symbol.iterator, { __proto__: null, value: fontSetValues, writable: true, configurable: true, enumerable: false });
+    def(FontFaceSet.prototype, 'load', function load(font, text) {
+      var st = fontSetState(this);
+      if (st === null) return PROMISE_REJECT(contextTypeError("Failed to execute 'load' on 'FontFaceSet': ", 'Illegal invocation'));
+      if (arguments.length < 1) return PROMISE_REJECT(new TypeError("Failed to execute 'load' on 'FontFaceSet': 1 argument required, but only 0 present."));
+      return st.load(font, text);
+    });
+    def(FontFaceSet.prototype, 'check', function check(font, text) {
+      var st = fontSetState(this);
+      if (st === null) throw illegal();
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'check' on 'FontFaceSet': 1 argument required, but only 0 present.");
+      return st.check(font, text);
+    });
     tag(FontFaceSet, 'FontFaceSet');
     def(g, 'FontFaceSet', FontFaceSet);
-    // The members of a set that hold its faces (the ones scripts added), declared in the set's document while they are in it;
-    // begin and end count one of them on its way in the set.  Returns what a set's events ask of them.
-    function faceMembers(set, doc, begin, end) {
-      var members = new SAFE_SET(), records = new SAFE_WEAK_MAP();
-      function need(length, op) {
-        if (length < 1)
-          throw contextTypeError("Failed to execute '" + op + "' on 'FontFaceSet': ", '1 argument required, but only 0 present.');
-      }
-      function state(face, op) {
-        var s = faceState(face);
-        if (s === null) throw contextTypeError("Failed to execute '" + op + "' on 'FontFaceSet': ", "parameter 1 is not of type 'FontFace'.");
-        return s;
-      }
-      function remove(face) {
-        var record = WEAK_MAP_GET(records, face), s = faceState(face), left = [], i;
-        if (record.id !== 0) fontsDrop(doc, record.id);
-        for (i = 0; i < s.sets.length; i++) if (s.sets[i] !== record) left[left.length] = s.sets[i];
-        s.sets = left;
-        WEAK_MAP_DELETE(records, face);
-        SET_DELETE(members, face);
-        if (s.pending) end();
-      }
-      def(set, 'add', function add(face) {
-        var s, record;
-        need(arguments.length, 'add');
-        s = state(face, 'add');
-        if (SET_HAS(members, face)) return set;
-        // A face that failed has no source to declare; it is still a member.  One loaded or failed already is no news of the set's.
-        record = { __proto__: null, doc: doc, id: 0, begin: begin, end: end, told: s.status !== 'unloaded' && !s.pending };
-        if (s.status !== 'error') record.id = fontsDeclare(doc, cssText(s, s.family, s.values.display), false);
-        WEAK_MAP_SET(records, face, record);
-        s.sets[s.sets.length] = record;
-        SET_ADD(members, face);
-        if (s.pending) begin();
-        follow(s);
-        return set;
-      });
-      def(set, 'delete', { delete(face) {
-        need(arguments.length, 'delete');
-        state(face, 'delete');
-        if (!SET_HAS(members, face)) return false;
-        remove(face);
-        return true;
-      } }['delete']);
-      def(set, 'clear', function clear() {
-        var faces = setValues(members), i;
-        for (i = 0; i < faces.length; i++) remove(faces[i]);
-      });
-      def(set, 'has', function has(face) {
-        need(arguments.length, 'has');
-        state(face, 'has');
-        return SET_HAS(members, face);
-      });
-      OBJECT_DEFINE_PROPERTY(set, 'size', { __proto__: null, get: function () { return SET_SIZE(members); }, enumerable: true, configurable: true });
-      def(set, 'forEach', function forEach(callback) {
-        var faces, i;
-        if (typeof callback !== 'function')
-          throw contextTypeError("Failed to execute 'forEach' on 'FontFaceSet': ", 'parameter 1 is not of type \'Function\'.');
-        faces = setValues(members);
-        for (i = 0; i < faces.length; i++) REFLECT_APPLY(callback, arguments[1], [faces[i], faces[i], set]);
-      });
-      var values = function values() { return SET_VALUES(members); };
-      def(set, 'values', values);
-      def(set, 'keys', function keys() { return SET_VALUES(members); });
-      def(set, 'entries', function entries() { return SET_ENTRIES(members); });
-      OBJECT_DEFINE_PROPERTY(set, Symbol.iterator, { __proto__: null, value: values, writable: true, configurable: true, enumerable: false });
-      return {
-        __proto__: null,
-        // A face the page's use fetched is loaded too, so that its status says so when an event tells of it.
-        refresh: function () {
-          var faces = setValues(members), i;
-          for (i = 0; i < faces.length; i++) refresh(faceState(faces[i]));
-        },
-        // Puts the faces that came or failed since they were last told of into the two lists.
-        tell: function (arrived, failed) {
-          var faces = setValues(members), i, s, record;
-          for (i = 0; i < faces.length; i++) {
-            s = faceState(faces[i]);
-            record = WEAK_MAP_GET(records, faces[i]);
-            if (record.told || (s.status !== 'loaded' && s.status !== 'error')) continue;
-            record.told = true;
-            append(s.status === 'loaded' ? arrived : failed, faces[i]);
-          }
-        }
-      };
-    }
     OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'fonts', {
       get: function () {
         var doc = this, set = REFLECT_APPLY(desc.get, this, []);
-        if (set && typeof set.load !== 'function') {
+        if (set && fontSetState(set) === null) {
+          var nativeReady = set.ready;
+          delete set.ready;
           OBJECT_SET_PROTOTYPE_OF(set, FontFaceSet.prototype);
           // The set's loading state: the load() calls and faces not settled yet, whether a font came since ready was last released
           // (the loading event was queued, and loadingdone is owed), and the ready promise the set shows. The first ready is
           // released when the page is done (the native ready) and its load() calls and faces are settled; once it is, a load() that
           // fetches a face (or a face of the set that is loaded), or a face the layout asks for when ready is read, makes the set
           // loading again, with a new ready released when the last of them settles. The status is "loading" while a font comes.
-          var waiting = [], pending = 0, announced = false, holding = false, failures = 0, ready, release = null, faces;
+          var members = new SAFE_SET(), records = new SAFE_WEAK_MAP();
+          var waiting = [], pending = 0, announced = false, holding = false, failures = 0, ready, release = null;
           ready = new SAFE_PROMISE(function (resolve) {
             release = resolve;
-            PROMISE_THEN(set.ready, function () {
+            PROMISE_THEN(nativeReady, function () {
               // The load() calls whose faces are in by then settle first, as a face's fetch ends before the set is done loading.
               var list = waiting, i;
               waiting = null;
@@ -527,11 +601,18 @@
           // The set is loaded: loadingdone (and loadingerror when a face of the set or of a sheet failed), then ready.  A load() a
           // listener starts makes the set loading again, with a ready of its own.
           var done = function () {
-            var r, count, sheetFailed, arrived = [], failed = [];
+            var r, count, sheetFailed, arrived = [], failed = [], facesList, i, s, record;
             if (pending !== 0 || release === null) return;
-            faces.refresh();
+            facesList = setValues(members);
+            for (i = 0; i < facesList.length; i++) refresh(faceState(facesList[i]));
             if (pending !== 0) return;
-            faces.tell(arrived, failed);
+            for (i = 0; i < facesList.length; i++) {
+              s = faceState(facesList[i]);
+              record = WEAK_MAP_GET(records, facesList[i]);
+              if (record.told || (s.status !== 'loaded' && s.status !== 'error')) continue;
+              record.told = true;
+              append(s.status === 'loaded' ? arrived : failed, facesList[i]);
+            }
             // The faces of sheets are not listed: the event of their failure carries none.
             count = fontsWatch(doc);
             sheetFailed = count > failures;
@@ -559,7 +640,6 @@
             // The set is loaded once the last one settles (its own reactions run first).
             if (pending === 0 && waiting === null) loaded();
           };
-          faces = faceMembers(set, doc, begin, end);
           // Whether a face a layout of the document asked for (the set's loading, announced), or a sheet that may name one, is
           // on its way.
           var coming = function () {
@@ -603,8 +683,6 @@
             if (!waiting) keep();
           };
           var renew = function () { if (release === null && waiting === null) hold(); };
-          OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, get: function () { renew(); return ready; }, enumerable: true, configurable: true });
-          OBJECT_DEFINE_PROPERTY(set, 'status', { __proto__: null, get: function () { return announced || fontsState(doc, 0) === 1 ? 'loading' : 'loaded'; }, enumerable: false, configurable: true });
           // Whether a load() call is settled now (its faces in, or one failed); false while one is still on its way.
           var settle = function (w) {
             var now, error, failed = false;
@@ -615,34 +693,40 @@
             end();
             return true;
           };
-          def(set, 'load', function load(font, text) {
-            var f, t, state;
-            if (arguments.length < 1) return PROMISE_REJECT(new TypeError("Failed to execute 'load' on 'FontFaceSet': 1 argument required, but only 0 present."));
-            try {
-              f = String(font);
-              t = text === undefined ? ' ' : String(text);
-              state = fontsLoad(doc, f, t, 1);
-            } catch (e) {
-              return PROMISE_REJECT(e);
+          WEAK_MAP_SET(FONT_SET_STATE, set, {
+            __proto__: null,
+            doc: doc,
+            members: members,
+            records: records,
+            begin: begin,
+            end: end,
+            getReady: function () { renew(); return ready; },
+            getStatus: function () { return announced || fontsState(doc, 0) === 1 ? 'loading' : 'loaded'; },
+            load: function (font, text) {
+              var f, t, state;
+              try {
+                f = String(font);
+                t = text === undefined ? ' ' : String(text);
+                state = fontsLoad(doc, f, t, 1);
+              } catch (e) {
+                return PROMISE_REJECT(e);
+              }
+              // 1: a face is on its way; 3: one failed (fetched, read or opened).
+              if (state < 0) return PROMISE_REJECT(notFont(f));
+              if (state === 3) return PROMISE_REJECT(netError());
+              if (state !== 1) return PROMISE_RESOLVE([]);
+              return new SAFE_PROMISE(function (resolve, reject) {
+                var w = { f: f, t: t, resolve: resolve, reject: reject, done: false };
+                if (waiting) waiting[waiting.length] = w;
+                begin();
+                watch(function () { return w.done || settle(w); });
+              });
+            },
+            check: function (font, text) {
+              var f = String(font), state = fontsLoad(doc, f, text === undefined ? ' ' : String(text), 0);
+              if (state < 0) throw notFont(f);
+              return state === 0;
             }
-            // 1: a face is on its way; 3: one failed (fetched, read or opened).
-            if (state < 0) return PROMISE_REJECT(notFont(f));
-            if (state === 3) return PROMISE_REJECT(netError());
-            if (state !== 1) return PROMISE_RESOLVE([]);
-            return new SAFE_PROMISE(function (resolve, reject) {
-              var w = { f: f, t: t, resolve: resolve, reject: reject, done: false };
-              if (waiting) waiting[waiting.length] = w;
-              begin();
-              watch(function () { return w.done || settle(w); });
-            });
-          });
-          def(set, 'check', function check(font, text) {
-            var f, state;
-            if (arguments.length < 1) throw new TypeError("Failed to execute 'check' on 'FontFaceSet': 1 argument required, but only 0 present.");
-            f = String(font);
-            state = fontsLoad(doc, f, text === undefined ? ' ' : String(text), 0);
-            if (state < 0) throw notFont(f);
-            return state === 0;
           });
           // Faces whose fetch begins from now are told of (started), and faces that failed before are not told of again; one
           // already on its way makes the set loading now.

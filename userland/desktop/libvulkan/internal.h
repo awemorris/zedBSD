@@ -543,6 +543,16 @@ struct vulkan_image {
 #define VULKAN_EXTERNAL_MEMORY_BLOBFD 0x200U
 #define VULKAN_EXTERNAL_MEMORY_OPAQUE 0x1U
 
+/*
+ * A memory type that is not coherent is offered to the application only where
+ * this library can write the CPU's caches back to RAM for
+ * vkFlushMappedMemoryRanges: arm64 zedBSD, which lets a program clean by
+ * address.
+ */
+#if defined(__aarch64__) && defined(__ZEDBSD__)
+#define VULKAN_NONCOHERENT_FLUSH 1
+#endif
+
 /* Private WSI creation chain following the pinned Vulkan declaration layout. */
 struct vulkan_external_image_info {
 	VkStructureType sType;

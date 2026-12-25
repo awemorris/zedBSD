@@ -18,7 +18,7 @@ BUILD ?= $(REPO_ROOT)/build/$(PLATFORM)
 ARCH ?= $(strip \
 	$(if $(filter i386 pc9821 pc9801ns,$(PLATFORM)),i386,\
 	$(if $(filter arm64 rpi4 rpi5,$(PLATFORM)),arm64,\
-	$(if $(filter riscv64 vf2,$(PLATFORM)),riscv64,\
+	$(if $(filter riscv64 vf2 mp1,$(PLATFORM)),riscv64,\
 	$(if $(filter ppc32 macppc32,$(PLATFORM)),ppc32,\
 	x86_64)))))
 
@@ -181,7 +181,7 @@ $(NOCT_BIN): $(NOCT_ARTIFACT)
 	cp -f $< $@
 	chmod 0755 $@
 
-$(NOCT_MAN): $(PATCH_STAMP)
+$(NOCT_MAN): $(NOCT_SRC)/resources/man/noct.1.man $(PATCH_STAMP)
 	@mkdir -p $(dir $@)
 	cp -f $(NOCT_SRC)/resources/man/noct.1.man $@
 	chmod 0644 $@

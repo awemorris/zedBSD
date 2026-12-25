@@ -8872,7 +8872,7 @@ view_prefetch_record(
 	initiator = "link";
 	if (script->late != PAGE_SCAN_PRELOAD && script->kind == NET_FETCH_SCRIPT)
 		initiator = "script";
-	page_resource_timing(page, initiator, script->location, script->final_url, script->status, (const char *)script->headers.data,
+	page_resource_timing(page, initiator, script->location, script->final_url, script->origin_changes, script->status, (const char *)script->headers.data,
 	    script->headers.length, (const char *)script->mime.data, script->mime.length, script->bytes.length, &script->timing, script->late == 0);
 }
 
@@ -10765,7 +10765,8 @@ view_selecting_release(
 	int error;
 
 	/* Only the main button's release of a press that drags. */
-	if (pressed || button != BROWSER_BUTTON_PRIMARY || view->page == NULL || view->page->selecting.node == NULL)
+	if (pressed || button != BROWSER_BUTTON_PRIMARY || view->page == NULL ||
+	    (view->page->selecting.node == NULL && view->page->text_drag.element == NULL))
 		return 0;
 
 	/* The selection where the release is, in the boxes the click left. */

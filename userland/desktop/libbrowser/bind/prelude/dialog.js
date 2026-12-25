@@ -6,7 +6,8 @@
   // A dialog shown moves the focus into it (the page picks the element: native.focus with 4, the dialog's).
   if (typeof g.HTMLDialogElement === 'function') (function () {
     var P = g.HTMLDialogElement.prototype, ELEMENT_MATCHES = UNCURRY(g.Element.prototype.matches);
-    function isOpen(d) { return d.hasAttribute('open'); }
+    var ELEMENT_HAS_ATTRIBUTE = UNCURRY(g.Element.prototype.hasAttribute), ELEMENT_REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);
+    function isOpen(d) { return ELEMENT_HAS_ATTRIBUTE(d, 'open'); }
     function modal(d) { return ELEMENT_MATCHES(d, ':modal'); }
     OBJECT_DEFINE_PROPERTY(P, 'open', {
       get: function () { return isOpen(this); },
@@ -39,12 +40,14 @@
       closePopovers(this);
       native.focus(this, 4);
     });
-    def(P, 'close', function close(returnValue = undefined) {
+    var closeDialog = function close(returnValue = undefined) {
       var d = this;
       if (!isOpen(d)) return;
       if (returnValue !== undefined) hidden(d, '__zedReturn', String(returnValue));
-      d.removeAttribute('open');
+      ELEMENT_REMOVE_ATTRIBUTE(d, 'open');
       if (modal(d)) native.setPopover(d, false);
-      QUEUE_MICROTASK(function () { EVENT_TARGET_DISPATCH(d, new SAFE_EVENT('close')); });
-    });
+      SET_TIMEOUT(function () { EVENT_TARGET_DISPATCH(d, new SAFE_EVENT('close')); }, 0);
+    };
+    def(P, 'close', closeDialog);
+    SUBMIT_DIALOG_CLOSE = UNCURRY(closeDialog);
   })();

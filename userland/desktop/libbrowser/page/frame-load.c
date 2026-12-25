@@ -3669,6 +3669,8 @@ page_frame_script_run(
 	int status;
 	int allowed;
 	int trusted;
+	int origin_changes;
+	int disclosure;
 	int remote;
 	int refused;
 	int judged;
@@ -3702,12 +3704,14 @@ page_frame_script_run(
 			error = bind_csp_script_rules(window, script, &rules);
 	}
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	origin_changes = 0;
 	if (error == 0 && remote && page_cors_mode(script) != PAGE_CORS_NONE)
 		error = page_script_fetch_cors_now(page, window, script, page_cors_mode(script), wb_buffer_string(&location), &bytes, &final, &content_type, &status);
 	else if (error == 0 && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0)
 		error = page_script_fetch_blob(page, window, wb_buffer_string(&location), &bytes, &final, &content_type, &status);
 	else if (error == 0)
-		error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status);
+		error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status,
+		    &origin_changes);
 
 	/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
 	if ((error == 0 || error == EPERM || error == EACCES) &&
@@ -3731,9 +3735,11 @@ page_frame_script_run(
 		error = 0;
 	}
 
-	/* It runs as the script of the URL it came from. */
-	if (error == 0 && !*failed)
-		error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final), trusted);
+	/* It runs as the script of the URL it came from, its errors told as the way there allows. */
+	if (error == 0 && !*failed) {
+		disclosure = page_script_disclosure(page_cors_mode(script), wb_buffer_string(&location), origin_changes);
+		error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final), trusted, disclosure);
+	}
 	net_url_release(&base);
 	net_url_release(&parsed);
 	wb_buffer_release(&raw);
@@ -3803,9 +3809,14 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A source that names nothing is not the document's own text: the script does not run. */
+	/* A source that names nothing does not run; queues an element task to fire error. */
 	if (source != NULL && frame_load_blank(source)) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		if (window->host.context != NULL) {
+			error = page_script_prepare_external(window->host.context, window, script, source, 0);
+			if (error == ENOMEM)
+				return error;
+		}
 		return 0;
 	}
 

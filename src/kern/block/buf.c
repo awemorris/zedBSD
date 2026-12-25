@@ -33,6 +33,12 @@
  * error that says nothing of the bytes, after trying first the line of
  * metadata the last one failed at.  A sync of a partition judges only its
  * own blocks of a line it shares with its neighbour.
+ *
+ * A volume that will write nothing later has its own two steps: its dirty
+ * lines are written one at a time, going past the ones that fail, until the
+ * failures have taken their time or the disk refuses every write
+ * (buf_write_left()), and what is still dirty is then given up
+ * (buf_discard_dirty()).
  */
 
 #include "kern/backing-claim.h"
@@ -132,6 +138,12 @@
  * looks at the ones after them.
  */
 #define BUF_EVICT_SCAN		256U
+
+/*
+ * The lines that fail with nothing written before the last writes of a volume
+ * ask the disk whether it takes reads at all.
+ */
+#define LAST_WRITE_PROBE_LINES	8U
 
 /* The number of functions the flusher can call each interval. */
 #define BUF_FLUSHER_HOOKS	8U
@@ -233,6 +245,20 @@ struct buf_pass {
 	uint64_t end;
 	int first_error;
 	int alone;
+};
+
+/* The state of the last writes of a volume that goes away. */
+struct last_writes {
+	struct disk *disk;
+	/* The ticks the failed requests took, and how many they may take. */
+	uint64_t failing;
+	uint64_t limit;
+	unsigned failed;
+	/* The lines that failed since the start, and whether any write succeeded. */
+	unsigned failed_lines;
+	int written;
+	/* Why nothing more is begun: 0, BUF_LEFT_TIME or BUF_LEFT_GONE. */
+	int ended;
 };
 
 /*
@@ -603,6 +629,7 @@ static void finish_unread_line(struct buf *buffer);
 static void release_run(struct buf **lines, unsigned count, unsigned busy);
 static void finish_run_line(struct buf *buffer, uint64_t generation, int write, int error);
 static int disk_cache_range(struct disk *disk, struct disk **leaf_out, uint64_t *start_out, uint64_t *end_out);
+static int disk_left_range(struct disk *disk, struct disk **leaf_out, uint64_t *start_out, uint64_t *end_out);
 static int evict_one(struct disk *disk, uint64_t start, uint64_t end, int range, unsigned flags, size_t *freed);
 static int evict_take_locked(struct buf *buffer, unsigned flags, int range);
 static int writeback_one_reclaimable(void);
@@ -619,14 +646,22 @@ static unsigned line_kind(const struct buf *buffer, uint32_t block);
 static void line_leave_claimed(struct buf *buffer, const struct backing_claim *writer);
 static int line_claimed(const struct buf *buffer, uint32_t block);
 static int line_write_run(struct buf *buffer, uint32_t first, uint32_t run);
-static int line_write_blocks(struct buf *buffer, uint32_t record, uint64_t until, uint32_t *bad);
+static int line_write_blocks(struct buf *buffer, uint32_t record, uint64_t until, uint32_t *bad, struct last_writes *last);
 static int line_write_range(struct buf *buffer, uint64_t start, uint64_t end);
 static uint64_t failing_until(uint64_t failing, uint64_t began);
 static void line_lose(struct buf *buffer, struct disk_tries *tries, uint32_t lost, int error);
 static void line_read_left(struct buf *buffer, uint32_t left);
 static uint32_t line_range_bits(const struct buf *buffer, uint64_t start, uint64_t end);
 static int line_failed(struct buf *buffer, struct disk *leaf, struct disk_tries *tries, uint32_t failed, uint32_t own, uint64_t until);
-static struct buf *dirty_next(struct disk *leaf, uint64_t after, uint64_t end);
+static struct buf *dirty_next(struct disk *leaf, uint64_t after, uint64_t end, int pinned);
+static void last_failed(struct last_writes *last, uint64_t began, int error);
+static void last_probe(struct last_writes *last);
+static int busy_try(struct buf *buffer);
+static uint32_t line_left(const struct buf *buffer, uint64_t start, uint64_t end);
+static int line_write_left(struct buf *buffer, uint64_t start, uint64_t end, struct last_writes *last, int retry);
+static void write_left_pass(struct disk *leaf, uint64_t start, uint64_t end, int failed, int leap, struct last_writes *last);
+static void line_discard(struct buf *buffer, uint64_t start, uint64_t end, int readable, struct buf_left *left);
+static uint64_t blocks_in(uint32_t bits);
 static int pass_line(struct buf_pass *pass, struct buf *buffer);
 static void dirty_clear(struct buf *buffer);
 static void dirty_requeue(struct buf *buffer);
@@ -1596,7 +1631,7 @@ buf_sync_counted(
 	error = 0;
 	met = 0;
 	if (suspect != 0 && first) {
-		buffer = dirty_next(pass.leaf, suspect - 1U, suspect);
+		buffer = dirty_next(pass.leaf, suspect - 1U, suspect, 0);
 		if (buffer != NULL) {
 			met = 1;
 			spent = *pass.failing;
@@ -1615,7 +1650,7 @@ buf_sync_counted(
 	cut = 0;
 	while (error == 0) {
 		/* Takes the next line, going around to the disk's beginning once. */
-		buffer = dirty_next(pass.leaf, after, limit);
+		buffer = dirty_next(pass.leaf, after, limit, 0);
 		if (buffer == NULL) {
 			if (round != 0 || from == start)
 				break;
@@ -1647,9 +1682,9 @@ buf_sync_counted(
 	/* A pass cut with lines left that it did not try says so. */
 	unfinished = 0;
 	if (cut) {
-		buffer = dirty_next(pass.leaf, after, limit);
+		buffer = dirty_next(pass.leaf, after, limit, 0);
 		if (buffer == NULL && round == 0 && from != start)
-			buffer = dirty_next(pass.leaf, start, from);
+			buffer = dirty_next(pass.leaf, start, from, 0);
 		if (buffer != NULL) {
 			drop_caller_reference(buffer);
 			unfinished = 1;
@@ -1860,6 +1895,198 @@ buf_invalidate_disk(
 		if (error != 0)
 			return error;
 	}
+}
+
+/*
+ * Writes a disk's dirty lines one at a time, for a volume that will write
+ * nothing later, and reports what it could not try.
+ */
+void
+buf_write_left(
+	struct disk *disk,
+	uint64_t limit_ms,
+	struct buf_left *left)
+{
+	struct last_writes last;
+	struct disk *leaf;
+	struct buf *buffer;
+	uint64_t start;
+	uint64_t end;
+	uint64_t head;
+	uint64_t after;
+	uint32_t record;
+	unsigned long irq;
+	unsigned flags;
+	int failed;
+	int leap;
+	int round;
+	int error;
+
+	/* Starts with nothing failed. */
+	kern_memset(left, 0, sizeof(*left));
+	kern_memset(&last, 0, sizeof(last));
+	last.disk = disk;
+	last.limit = kern_ms_to_ticks(limit_ms);
+
+	/*
+	 * A disk that takes no I/O any more, its medium lost or not live, gets
+	 * no request; what waits on it is only counted.
+	 */
+	error = disk_cache_range(disk, &leaf, &start, &end);
+	if (error != 0) {
+		last.ended = BUF_LEFT_GONE;
+		error = disk_left_range(disk, &leaf, &start, &end);
+		if (error != 0) {
+			left->ended = BUF_LEFT_GONE;
+			return;
+		}
+	}
+
+	/* A disk may begin inside a line, which is found by its own first block. */
+	head = start;
+	if (leaf->d_block_size < KERN_PAGE_SIZE)
+		head -= head % (KERN_PAGE_SIZE / leaf->d_block_size);
+
+	/* Forgets the marks of an earlier try. */
+	after = head;
+	for (;;) {
+		buffer = dirty_next(leaf, after, end, 1);
+		if (buffer == NULL)
+			break;
+		after = buffer->b_block + buffer->b_block_count;
+
+		irq = spin_lock_irqsave(&buffer->b_lock);
+
+		buffer->b_flags &= ~BUF_TRIED;
+
+		spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+		drop_caller_reference(buffer);
+	}
+
+	/* Goes over the lines that had not failed, then over those that had, jumping first and then all. */
+	for (round = 0; round < 4; round++) {
+		if (last.ended != 0)
+			break;
+		failed = 0;
+		if (round >= 2)
+			failed = 1;
+		leap = 0;
+		if (round % 2 == 0)
+			leap = 1;
+		write_left_pass(leaf, start, end, failed, leap, &last);
+	}
+
+	/* Counts the blocks that wait in lines never tried, when the writes ended early. */
+	after = head;
+	while (last.ended != 0) {
+		buffer = dirty_next(leaf, after, end, 1);
+		if (buffer == NULL)
+			break;
+		after = buffer->b_block + buffer->b_block_count;
+
+		irq = spin_lock_irqsave(&buffer->b_lock);
+
+		flags = buffer->b_flags;
+		record = line_left(buffer, start, end);
+
+		spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+		if ((flags & BUF_TRIED) == 0)
+			left->untried += blocks_in(record) * leaf->d_block_size;
+		drop_caller_reference(buffer);
+	}
+
+	/* Makes what was written durable, unless the disk was given up. */
+	if (last.written && last.ended == 0)
+		left->flush_error = bio_flush(leaf);
+
+	left->ended = last.ended;
+	left->failed = last.failed;
+}
+
+/*
+ * Gives up what a disk's dirty lines still have to write, and adds up in left
+ * what that was.
+ */
+int
+buf_discard_dirty(
+	struct disk *disk,
+	struct buf_left *left)
+{
+	struct disk *leaf;
+	struct disk *io_leaf;
+	struct buf *buffer;
+	uint64_t start;
+	uint64_t end;
+	uint64_t head;
+	uint64_t after;
+	uint64_t io_start;
+	uint64_t io_end;
+	unsigned long irq;
+	int taken;
+	int waiting;
+	int readable;
+	int error;
+
+	/* The record of the writes stays; only what is given up is counted afresh. */
+	left->content = 0;
+	left->metadata = 0;
+	left->journal = 0;
+
+	/* Resolves the disk's block range on its leaf, whether it takes I/O or not. */
+	error = disk_left_range(disk, &leaf, &start, &end);
+	if (error != 0)
+		return error;
+
+	/* A disk may begin inside a line, which is found by its own first block. */
+	head = start;
+	if (leaf->d_block_size < KERN_PAGE_SIZE)
+		head -= head % (KERN_PAGE_SIZE / leaf->d_block_size);
+
+	/* First the lines nobody holds, then the others, waiting for their writes. */
+	for (waiting = 0; waiting < 2; waiting++) {
+		after = head;
+		for (;;) {
+			buffer = dirty_next(leaf, after, end, 1);
+			if (buffer == NULL)
+				break;
+			after = buffer->b_block + buffer->b_block_count;
+
+			taken = busy_try(buffer);
+			if (!taken && !waiting) {
+				drop_caller_reference(buffer);
+				continue;
+			}
+			if (!taken) {
+				error = busy_acquire(buffer);
+				if (error != 0) {
+					drop_caller_reference(buffer);
+					return error;
+				}
+			}
+
+			/* Nothing is read of a disk that takes no I/O any more. */
+			readable = 0;
+			if (disk_cache_range(disk, &io_leaf, &io_start, &io_end) == 0)
+				readable = 1;
+			line_discard(buffer, start, end, readable, left);
+			buf_release(buffer);
+		}
+	}
+
+	/* The volume that comes next starts with nothing failed on this disk. */
+	irq = spin_lock_irqsave(&dirty_index_lock);
+
+	disk->d_sync_suspect = 0;
+	disk->d_sync_resume = 0;
+
+	spin_unlock_irqrestore(&dirty_index_lock, irq);
+
+	disk_failures_forget(disk);
+
+	/* Succeeded: nothing of the disk's waits to be written. */
+	return 0;
 }
 
 /*
@@ -4471,6 +4698,49 @@ disk_cache_range(
 	return 0;
 }
 
+/*
+ * Finds where the lines of a disk lie on its leaf, whatever the state of the
+ * disk and of its medium: the lines of a disk that takes no I/O any more
+ * stay in the cache until they are given up.  The parents are followed
+ * without their state, which holds only while a holder of the disk, as a
+ * mount's open, keeps them.
+ */
+static int
+disk_left_range(
+	struct disk *disk,
+	struct disk **leaf_out,
+	uint64_t *start_out,
+	uint64_t *end_out)
+{
+	struct disk *leaf;
+	uint64_t start;
+
+	/* Rejects a missing disk. */
+	if (disk == NULL)
+		return EINVAL;
+
+	/* Adds each level's offset. */
+	leaf = disk;
+	start = 0;
+	while (leaf->d_parent != NULL) {
+		if (start > UINT64_MAX - leaf->d_parent_offset)
+			return EOVERFLOW;
+		start += leaf->d_parent_offset;
+		leaf = leaf->d_parent;
+	}
+
+	/* The whole range has to lie on the leaf. */
+	if (start > leaf->d_block_count ||
+	    disk->d_block_count > leaf->d_block_count - start)
+		return EOVERFLOW;
+	*leaf_out = leaf;
+	*start_out = start;
+	*end_out = start + disk->d_block_count;
+
+	/* Reports the resolved range. */
+	return 0;
+}
+
 /* Evicts the least recently used evictable buffer, optionally within a range. */
 static int
 evict_one(
@@ -5377,15 +5647,21 @@ line_write_run(
  * one of its blocks tested.  Returns 0 when every named block was written,
  * else the first failure; a failure that says nothing of the bytes ends
  * the writing and is returned.
+ *
+ * With last, the last writes of a volume that goes away, until is not looked
+ * at: every request is timed there, and none is begun once last says that
+ * the writes ended, the first block of a failed run too.
  */
 static int
 line_write_blocks(
 	struct buf *buffer,
 	uint32_t record,
 	uint64_t until,
-	uint32_t *bad)
+	uint32_t *bad,
+	struct last_writes *last)
 {
 	uint64_t now;
+	uint64_t began;
 	unsigned long irq;
 	uint32_t written;
 	uint32_t skipped;
@@ -5406,6 +5682,7 @@ line_write_blocks(
 	written = 0;
 	skipped = 0;
 	failure = 0;
+	began = 0;
 
 	/* Writes each run of the record's blocks in turn. */
 	for (first = 0; first < buffer->b_block_count; first += run) {
@@ -5415,7 +5692,10 @@ line_write_blocks(
 			continue;
 
 		/* After a failure, nothing new is begun past the line's time. */
-		if (failure != 0) {
+		if (last != NULL) {
+			if (last->ended != 0)
+				break;
+		} else if (failure != 0) {
 			now = clock_ticks();
 			if (now >= until)
 				break;
@@ -5445,11 +5725,17 @@ line_write_blocks(
 		}
 
 		/* Writes the run at once. */
+		if (last != NULL)
+			began = clock_ticks();
 		error = line_write_run(buffer, first, run);
 		if (error == 0) {
 			written |= buf_unjournaled_bits(first, run);
+			if (last != NULL)
+				last->written = 1;
 			continue;
 		}
+		if (last != NULL)
+			last_failed(last, began, error);
 		if (failure == 0)
 			failure = error;
 
@@ -5465,18 +5751,27 @@ line_write_blocks(
 			continue;
 		}
 
-		/* Writes a failed run a block at a time, the first of them whatever the time. */
+		/* Writes a failed run a block at a time, the first of them whatever the time unless last ended. */
 		for (block = first; block < next; block++) {
-			if (block != first) {
+			if (last != NULL) {
+				if (last->ended != 0)
+					break;
+			} else if (block != first) {
 				now = clock_ticks();
 				if (now >= until)
 					break;
 			}
+			if (last != NULL)
+				began = clock_ticks();
 			error = line_write_run(buffer, block, 1);
 			if (error == 0) {
 				written |= buf_unjournaled_bits(block, 1);
+				if (last != NULL)
+					last->written = 1;
 				continue;
 			}
+			if (last != NULL)
+				last_failed(last, began, error);
 			if (error != EIO && error != EFBIG)
 				break;
 			*bad |= buf_unjournaled_bits(block, 1);
@@ -5533,7 +5828,7 @@ line_write_range(
 	/* Writes them, with the time a line may fail in. */
 	now = clock_ticks();
 	until = failing_until(0, now);
-	error = line_write_blocks(buffer, record, until, &bad);
+	error = line_write_blocks(buffer, record, until, &bad, NULL);
 	if (error != 0)
 		return error;
 
@@ -5669,6 +5964,436 @@ line_read_left(
 	spin_unlock_irqrestore(&buffer->b_lock, irq);
 }
 
+/*
+ * Adds a failed request of the last writes: its time, and whether it ends
+ * them, as the disk refuses every write or the failures used up their time.
+ */
+static void
+last_failed(
+	struct last_writes *last,
+	uint64_t began,
+	int error)
+{
+	uint64_t now;
+	int status;
+
+	/* Charges the time the request took. */
+	now = clock_ticks();
+	last->failing += now - began;
+	last->failed++;
+
+	/* A disk that refuses the write, or is gone, takes nothing more. */
+	status = disk_media_status(last->disk);
+	if (error == ENXIO ||
+	    error == EROFS ||
+	    error == EOPNOTSUPP ||
+	    status != 0) {
+		last->ended = BUF_LEFT_GONE;
+		return;
+	}
+
+	/* The failures have had their time. */
+	if (last->failing >= last->limit)
+		last->ended = BUF_LEFT_TIME;
+}
+
+/*
+ * Reads the volume's first block once, after many lines failed with nothing
+ * written: a disk that cannot read it either takes nothing more.
+ */
+static void
+last_probe(
+	struct last_writes *last)
+{
+	uint64_t began;
+	void *data;
+	int error;
+
+	/* Without memory for the block the question is left out. */
+	data = kern_malloc(last->disk->d_block_size);
+	if (data == NULL)
+		return;
+
+	/* Asks the disk, and counts a failed answer as a failed request. */
+	began = clock_ticks();
+	error = disk_read_direct(last->disk, 0, 1, data);
+	kern_free(data);
+	if (error == 0)
+		return;
+	last_failed(last, began, error);
+	last->ended = BUF_LEFT_GONE;
+}
+
+/* Takes a buffer's busy flag if nobody holds it, without waiting; reports whether it did. */
+static int
+busy_try(
+	struct buf *buffer)
+{
+	unsigned long irq;
+	int taken;
+
+	/* Takes the flag when it is free. */
+	taken = 0;
+	irq = spin_lock_irqsave(&buffer->b_lock);
+
+	if (!buffer->b_busy) {
+		buffer->b_busy = 1;
+		taken = 1;
+	}
+
+	spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+	/* Reports whether the line is the caller's now. */
+	return taken;
+}
+
+/*
+ * Reports the blocks of a range in a line that still wait to be written and
+ * may be: all that wait, or, in a line a journal pins, only those that
+ * ordinary writes left.  The caller holds b_lock.
+ */
+static uint32_t
+line_left(
+	const struct buf *buffer,
+	uint64_t start,
+	uint64_t end)
+{
+	uint32_t waiting;
+	uint32_t bits;
+
+	/* A clean line, or one that holds nothing valid, has nothing to write. */
+	if ((buffer->b_flags & (BUF_DIRTY | BUF_VALID)) != (BUF_DIRTY | BUF_VALID))
+		return 0;
+
+	/* Takes what waits, leaving the journal's own blocks of a pinned line. */
+	waiting = buffer->b_unjournaled;
+	if (buffer->b_journal_pin == 0)
+		waiting = buffer->b_metadata | line_content(buffer) | buffer->b_unjournaled;
+
+	/* Succeeded: the range's part of it. */
+	bits = line_range_bits(buffer, start, end);
+	return waiting & bits;
+}
+
+/*
+ * Writes what a line of a range has left as part of the last writes.  A line
+ * that fails is marked as tried, unless it failed for want of memory and may
+ * be tried once more.  The caller is the line's busy owner.
+ */
+static int
+line_write_left(
+	struct buf *buffer,
+	uint64_t start,
+	uint64_t end,
+	struct last_writes *last,
+	int retry)
+{
+	unsigned long irq;
+	uint32_t record;
+	uint32_t bad;
+	int error;
+
+	/* Takes the blocks that wait and may be written. */
+	irq = spin_lock_irqsave(&buffer->b_lock);
+
+	record = line_left(buffer, start, end);
+
+	spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+	if (record == 0)
+		return 0;
+
+	/* Writes them, timing every request. */
+	error = line_write_blocks(buffer, record, 0, &bad, last);
+	if (error == 0)
+		return 0;
+
+	/* Marks the line as failed, and as tried unless memory was short and it may go again. */
+	irq = spin_lock_irqsave(&buffer->b_lock);
+
+	buffer->b_flags |= BUF_ERROR;
+	if (error != ENOMEM || !retry)
+		buffer->b_flags |= BUF_TRIED;
+
+	spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+	/* Reports why the line was not written. */
+	return error;
+}
+
+/*
+ * One round of the last writes over the lines of a disk from start to end in
+ * the order of their blocks: the lines that failed before (failed set) or
+ * the others.  With leap, a line that fails is followed by a jump over 1, 3,
+ * 7 and more lines, since bad blocks lie together and a slow one would use
+ * up the time before the good ones behind them are reached; the last line
+ * jumped over is tried when the round ends.
+ */
+static void
+write_left_pass(
+	struct disk *leaf,
+	uint64_t start,
+	uint64_t end,
+	int failed,
+	int leap,
+	struct last_writes *last)
+{
+	struct buf *buffer;
+	uint64_t after;
+	uint64_t limit;
+	uint64_t passed;
+	uint64_t began;
+	uint64_t skip;
+	uint64_t stride;
+	uint32_t record;
+	unsigned flags;
+	unsigned long irq;
+	int has_failed;
+	int waited;
+	int taken;
+	int error;
+
+	/* Begins at the head of the first line, which a disk may start inside. */
+	after = start;
+	if (leaf->d_block_size < KERN_PAGE_SIZE)
+		after -= after % (KERN_PAGE_SIZE / leaf->d_block_size);
+	limit = end;
+	skip = 0;
+	stride = 0;
+	passed = 0;
+
+	/* Takes the lines in block order, jumping over some after a failure. */
+	for (;;) {
+		/* At the end, goes back for the last line jumped over. */
+		buffer = dirty_next(leaf, after, limit, 1);
+		if (buffer == NULL) {
+			if (passed == 0 || last->ended != 0)
+				break;
+			after = passed - 1U;
+			limit = passed;
+			passed = 0;
+			skip = 0;
+			continue;
+		}
+		after = buffer->b_block + buffer->b_block_count;
+
+		/* Leaves out a line already tried, of the other kind, or with nothing to write. */
+		irq = spin_lock_irqsave(&buffer->b_lock);
+
+		flags = buffer->b_flags;
+		record = line_left(buffer, start, end);
+
+		spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+		has_failed = 0;
+		if ((flags & BUF_ERROR) != 0)
+			has_failed = 1;
+		if ((flags & BUF_TRIED) != 0 || has_failed != failed || record == 0) {
+			drop_caller_reference(buffer);
+			continue;
+		}
+
+		/* Jumps over the lines behind a failure. */
+		if (leap && skip > 0) {
+			skip--;
+			passed = buffer->b_block + 1U;
+			drop_caller_reference(buffer);
+			continue;
+		}
+
+		/* Nothing more is begun once the writes ended. */
+		if (last->ended != 0) {
+			drop_caller_reference(buffer);
+			break;
+		}
+
+		/* Takes the line, waiting for another holder's write. */
+		waited = 0;
+		began = 0;
+		taken = busy_try(buffer);
+		if (!taken) {
+			began = clock_ticks();
+			error = busy_acquire(buffer);
+			if (error != 0) {
+				drop_caller_reference(buffer);
+				continue;
+			}
+			waited = 1;
+		}
+
+		/* A write waited for that left the line failed counts with the failures. */
+		if (waited) {
+			irq = spin_lock_irqsave(&buffer->b_lock);
+
+			flags = buffer->b_flags;
+			record = line_left(buffer, start, end);
+
+			spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+			if (record != 0 && (flags & BUF_ERROR) != 0) {
+				last_failed(last, began, EIO);
+				if (last->ended != 0) {
+					buf_release(buffer);
+					break;
+				}
+			}
+		}
+
+		/* Writes the line and lets it go. */
+		error = line_write_left(buffer, start, end, last, !failed);
+		buf_release(buffer);
+
+		/* A failure widens the jump, a success ends it. */
+		if (error == 0)
+			stride = 0;
+		else
+			stride = stride * 2U + 1U;
+		skip = stride;
+		passed = 0;
+
+		/* Many lines failing with nothing written ask the disk whether it is there. */
+		if (error != 0 && error != ENOMEM && error != EBUSY && !last->written) {
+			last->failed_lines++;
+			if (last->failed_lines == LAST_WRITE_PROBE_LINES && last->ended == 0)
+				last_probe(last);
+		}
+	}
+}
+
+/*
+ * Gives up what a line of a range still has to write, and reads it from the
+ * disk again when the line stays dirty for its neighbour's blocks, the disk
+ * is readable (takes I/O) and has not failed.  The caller is the line's busy
+ * owner.
+ */
+static void
+line_discard(
+	struct buf *buffer,
+	uint64_t start,
+	uint64_t end,
+	int readable,
+	struct buf_left *left)
+{
+	uint8_t *data;
+	unsigned long irq;
+	uint32_t own;
+	uint32_t journal;
+	uint32_t content;
+	uint32_t metadata;
+	uint32_t lost;
+	uint32_t first;
+	uint32_t run;
+	unsigned slot;
+	int dirty;
+	int error;
+
+	irq = spin_lock_irqsave(&buffer->b_lock);
+
+	/* A line written meanwhile has nothing to give up. */
+	if ((buffer->b_flags & BUF_DIRTY) == 0) {
+		spin_unlock_irqrestore(&buffer->b_lock, irq);
+		return;
+	}
+
+	/* Sorts the range's waiting blocks by what they are. */
+	own = line_range_bits(buffer, start, end);
+	journal = 0;
+	if (buffer->b_journal_pin != 0)
+		journal = buffer->b_metadata & ~buffer->b_unjournaled & own;
+	content = line_content(buffer) & own;
+	metadata = buffer->b_metadata & own & ~journal;
+	lost = (buffer->b_metadata | line_content(buffer) | buffer->b_unjournaled) & own;
+
+	/* Takes them out of the line's records, with the failures counted for them. */
+	buffer->b_metadata &= ~own;
+	for (slot = 0; slot < BUF_OWNERS; slot++)
+		buffer->b_owned[slot] &= ~own;
+	buffer->b_unjournaled &= ~own;
+	if (lost != 0) {
+		buffer->b_failures[0] = 0;
+		buffer->b_failures[1] = 0;
+	}
+
+	/*
+	 * A journal's pin that only the range's blocks held goes with them.  It
+	 * stays while another journaled block remains, even a neighbour's
+	 * committed one under the range's own pin, which then waits until the
+	 * neighbour commits the line again, as the pin does not say whose it is.
+	 */
+	if ((buffer->b_metadata & ~buffer->b_unjournaled) == 0)
+		buffer->b_journal_pin = 0;
+
+	/* The blocks are read from the disk before anyone believes them again. */
+	buffer->b_skipped |= lost;
+	buffer->b_flags &= ~BUF_TRIED;
+	line_clean_locked(buffer, BUF_VALID);
+	dirty = 0;
+	if ((buffer->b_flags & BUF_DIRTY) != 0)
+		dirty = 1;
+
+	spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+	/*
+	 * A line that stays for its neighbour reads the given-up blocks again,
+	 * unless the disk takes no I/O, or failed a write or a flush: it is not
+	 * waited for twice.
+	 */
+	first = 0;
+	while (dirty &&
+	       readable &&
+	       left->ended == 0 &&
+	       left->failed == 0 &&
+	       left->flush_error == 0) {
+		run = buf_unjournaled_next_run(lost, &first);
+		if (run == 0)
+			break;
+		data = (uint8_t *)buffer->b_data + (size_t)first * buffer->b_disk->d_block_size;
+		error = disk_read_direct(buffer->b_disk, buffer->b_block + first, run, data);
+		if (error != 0) {
+			left->ended = BUF_LEFT_TIME;
+			break;
+		}
+
+		/* The run reads as the disk has it. */
+		irq = spin_lock_irqsave(&buffer->b_lock);
+
+		buffer->b_skipped &= ~buf_unjournaled_bits(first, run);
+
+		spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+		first += run;
+	}
+
+	/* Adds up what was given up. */
+	left->content += blocks_in(content) * buffer->b_disk->d_block_size;
+	left->metadata += blocks_in(metadata) * buffer->b_disk->d_block_size;
+	left->journal += blocks_in(journal) * buffer->b_disk->d_block_size;
+}
+
+/* Reports how many blocks a line's bits name. */
+static uint64_t
+blocks_in(
+	uint32_t bits)
+{
+	uint64_t count;
+	uint32_t first;
+	uint32_t run;
+
+	/* Adds up the runs. */
+	count = 0;
+	first = 0;
+	for (;;) {
+		run = buf_unjournaled_next_run(bits, &first);
+		if (run == 0)
+			break;
+		count += run;
+		first += run;
+	}
+
+	/* Succeeded: the number of blocks. */
+	return count;
+}
+
 /* Reports the bits of a line's blocks that lie from start to end on the leaf. */
 static uint32_t
 line_range_bits(
@@ -5731,7 +6456,7 @@ line_failed(
 	error = 0;
 	metadata = buffer->b_metadata & failed;
 	if (metadata != 0)
-		error = line_write_blocks(buffer, metadata, until, &bad);
+		error = line_write_blocks(buffer, metadata, until, &bad, NULL);
 	if (error != 0 && error != EIO && error != EFBIG)
 		return error;
 	if (error != 0)
@@ -5746,7 +6471,7 @@ line_failed(
 		content = line_content(buffer) & failed;
 		bad = 0;
 		if (content != 0)
-			error = line_write_blocks(buffer, content, until, &bad);
+			error = line_write_blocks(buffer, content, until, &bad, NULL);
 		if (error != 0 && error != EIO && error != EFBIG)
 			return error;
 
@@ -5806,17 +6531,21 @@ line_failed(
 	return 0;
 }
 
-/* Takes the dirty line of a disk at or after a block and before end that no journal pins, referenced. */
+/*
+ * Takes the dirty line of a disk at or after a block and before end,
+ * referenced; a line a journal pins is taken only when pinned is set.
+ */
 static struct buf *
 dirty_next(
 	struct disk *leaf,
 	uint64_t after,
-	uint64_t end)
+	uint64_t end,
+	int pinned)
 {
 	struct buf *buffer;
 	unsigned long irq;
 
-	/* Steps over the pinned lines in block order. */
+	/* Steps over the pinned lines in block order, unless they are asked for. */
 	irq = spin_lock_irqsave(&dirty_index_lock);
 
 	for (;;) {
@@ -5825,7 +6554,7 @@ dirty_next(
 			buffer = NULL;
 			break;
 		}
-		if (buffer->b_journal_pin == 0) {
+		if (buffer->b_journal_pin == 0 || pinned) {
 			refcount_get(&buffer->b_refs);
 			break;
 		}

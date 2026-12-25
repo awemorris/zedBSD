@@ -36,6 +36,9 @@
 #define QUEUE_PREPARED_BYTES BCM2711_RENDER_SUBMISSION_BYTES
 #define QUEUE_STAGE_MASK (VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
 
+/* The least time between two lines about submissions refused for memory, in milliseconds. */
+#define QUEUE_SHORTAGE_MS 1000U
+
 /* One action represents an ordered binary wait, complete pending primary or binary signal inside a controller-serialized submission. */
 enum queue_action_kind {
 	QUEUE_WAIT,
@@ -78,8 +81,14 @@ struct queue_owner {
 	uint32_t sync_count;
 };
 
-/* The complete command-arena submission owns all fallible preparations before any pixel, layout, fence or semaphore changes. */
+/*
+ * The complete command-arena submission owns all fallible preparations before
+ * any pixel, layout, fence or semaphore changes.  limit names the bound of
+ * one submission that a refusal with ENOMEM met, or is NULL when the kernel
+ * had no memory.
+ */
 struct queue_submission {
+	const char *limit;
 	struct queue_owner owner;
 	struct bcm2711_vulkan_object *device;
 	struct queue_batch batches[QUEUE_BATCHES];
@@ -105,6 +114,11 @@ struct queue_execution {
 #endif
 };
 
+/* When the last line about a shortage was written (0 before the first) and the refusals since; the controller mutex guards both. */
+static uint64_t shortage_last;
+static uint32_t shortage_quiet;
+
+static void report_shortage(struct bcm2711_vulkan_session *session, const struct queue_submission *submission, const char *reason);
 static int check_admission(struct bcm2711_vulkan_session *session);
 static int decode_submission(struct bcm2711_vulkan_session *session, struct i915_wire_reader *reader, struct queue_submission *submission);
 static int decode_batch(struct bcm2711_vulkan_session *session, struct i915_wire_reader *reader, struct queue_batch *batch);
@@ -144,6 +158,7 @@ bcm2711_vulkan_queue_dispatch(
 {
 	struct queue_submission *submission;
 	struct queue_execution *execution;
+	const char *shortage;
 	int error;
 	int released;
 
@@ -174,20 +189,31 @@ bcm2711_vulkan_queue_dispatch(
 	if (error == 0)
 		error = prepare_submission(session, submission);
 
+	/* Notes which step a refusal for memory comes from, for the line that tells of it. */
+	shortage = submission->limit;
+	if (shortage == NULL)
+		shortage = "no kernel memory to prepare it";
+
 	/* A stream past the hard limits is refused; the execution's heap copy is the last fallible step before publication. */
 	execution = NULL;
-	if (error == 0)
+	if (error == 0) {
 		error = bcm2711_render_execution_admit(session->render, submission->bytes);
+		if (error != 0)
+			shortage = "the session has too much unfinished work";
+	}
 	if (error == 0) {
 		execution = create_execution(session, submission);
-		if (execution == NULL)
+		if (execution == NULL) {
+			shortage = "no kernel memory to queue it";
 			error = ENOMEM;
+		}
 	}
 	if (error != 0) {
 		released = release_owner(session, &submission->owner);
 		if (released != 0)
 			return released;
 		if (error == ENOMEM) {
+			report_shortage(session, submission, shortage);
 			drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY);
 			return 0;
 		}
@@ -205,6 +231,40 @@ bcm2711_vulkan_queue_dispatch(
 
 	/* Succeeded: the execution owns every prepared job and retained payload until it ends. */
 	return 0;
+}
+
+/*
+ * Logs a submission refused for memory, at most one line a second.
+ *
+ * The client is told of a shortage whether the kernel had no memory or the
+ * submission met a limit of the driver, so the line says which it was.
+ */
+static void
+report_shortage(
+	struct bcm2711_vulkan_session *session,
+	const struct queue_submission *submission,
+	const char *reason)
+{
+	const struct bcm2711_render_session *render;
+	uint64_t now;
+
+	/* A refusal within a second of the last line is only counted. */
+	now = clock_ticks();
+	if (shortage_last != 0 && now - shortage_last < kern_ms_to_ticks(QUEUE_SHORTAGE_MS)) {
+		shortage_quiet++;
+		return;
+	}
+
+	/* The line, with the unfinished work the limits are held against; the executor may lower it meanwhile. */
+	render = session->render;
+	kern_logf("v3d: submit refused for memory: %s (it has %u KiB; unfinished %llu submissions, %llu KiB; %u more refusals since the last such line)\n",
+		  reason,
+		  (unsigned)(submission->bytes / 1024U),
+		  (unsigned long long)(render->submitted - render->executed),
+		  (unsigned long long)(render->execution_bytes / 1024U),
+		  (unsigned)shortage_quiet);
+	shortage_last = now;
+	shortage_quiet = 0;
 }
 
 /* Samples IRQ-published native fault and stop state before any queue can publish a new fence or binary operation. */
@@ -463,8 +523,10 @@ prepare_sync(
 	int error;
 
 	/* Finite action count includes waits, primaries and signals together rather than bounding each vector independently. */
-	if (submission->owner.action_count == QUEUE_ACTIONS)
+	if (submission->owner.action_count == QUEUE_ACTIONS) {
+		submission->limit = "it has too many commands and semaphores";
 		return ENOMEM;
+	}
 	object = bcm2711_vulkan_object_find(session, I915_VK_OBJ_SEMAPHORE, identity);
 	if (object == NULL || object->payload == NULL)
 		return EINVAL;
@@ -549,8 +611,10 @@ prepare_command(
 	int error;
 
 	/* The exact native primary belongs to the sole graphics family through its actual same-device pool. */
-	if (submission->owner.action_count == QUEUE_ACTIONS)
+	if (submission->owner.action_count == QUEUE_ACTIONS) {
+		submission->limit = "it has too many commands and semaphores";
 		return ENOMEM;
+	}
 	object = bcm2711_vulkan_object_find(session, I915_VK_OBJ_COMMAND_BUFFER, identity);
 	if (object == NULL || object->payload == NULL)
 		return EINVAL;
@@ -566,8 +630,10 @@ prepare_command(
 	if (error != 0)
 		return error;
 	submission->owner.action_count++;
-	if (action->job->prepared->bytes > QUEUE_PREPARED_BYTES - submission->bytes)
+	if (action->job->prepared->bytes > QUEUE_PREPARED_BYTES - submission->bytes) {
+		submission->limit = "its prepared commands are too large";
 		return ENOMEM;
+	}
 	submission->bytes += action->job->prepared->bytes;
 
 	/* Succeeded: one complete pending CPU graph remains independently owned without a native allocation or launch. */

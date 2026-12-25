@@ -32,6 +32,13 @@
 #define SHELL_APPLICATION_ID	"browser"
 #endif
 
+/* What the program's menu and About card call it: the system's Browser on zedBSD, and Mikuscape, the program's own name, elsewhere. */
+#ifdef __ZEDBSD__
+#define SHELL_MENU_NAME		"Browser"
+#else
+#define SHELL_MENU_NAME		SHELL_PRODUCT_NAME
+#endif
+
 /* Marks a parameter a function has to take but does not use (the engine's base.h has the same). */
 #ifndef UNUSED_PARAMETER
 #define UNUSED_PARAMETER(name)	((void)(name))

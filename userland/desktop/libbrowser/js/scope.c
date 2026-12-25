@@ -907,6 +907,7 @@ scope_annex_b(
 	const struct js_node *clause;
 	const struct js_node *parameter;
 	const struct js_node *body;
+	int is_arguments;
 
 	/* Strict code and modules keep the function in its block. */
 	if (info->strict)
@@ -942,8 +943,19 @@ scope_annex_b(
 		}
 	}
 
-	/* No clash: the var. */
+	/* No clash: the function writes to its enclosing var when evaluated. */
 	node->flags |= JS_FLAG_ANNEX_B_VAR;
+
+	/*
+	 * Function code (Annex B.3.2.1) skips creating the undefined var
+	 * binding for arguments while still assigning the function when the
+	 * declaration runs; global and eval code keep the var.
+	 */
+	is_arguments = js_text_is(node->text, node->text_length, "arguments");
+	if (!info->program && is_arguments)
+		return;
+
+	/* Declares the var binding initialized to undefined at entry. */
 	scope_declare_var(compiler, info, node, node->text, node->text_length);
 }
 

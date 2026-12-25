@@ -4354,6 +4354,7 @@ compile_annex_b_var(
 	uint32_t object;
 	uint32_t hops;
 	uint32_t key;
+	int is_arguments;
 
 	/* The function the block's binding holds. */
 	mark = fc->temp_top;
@@ -4362,6 +4363,19 @@ compile_annex_b_var(
 
 	/* Outside eval code the var is found by name, past the block's own binding. */
 	if (fc->info->eval != JS_EVAL_FUNCTION) {
+		/*
+		 * Function code skips declaring a var for arguments, so only write
+		 * when the function itself has an arguments binding; otherwise do
+		 * not leak the store to an enclosing function or the global object.
+		 */
+		is_arguments = js_text_is(node->text, node->text_length, "arguments");
+		if (!fc->info->program && is_arguments) {
+			binding = js_scope_find(fc->info->scope, node->text, node->text_length);
+			if (binding == NULL) {
+				fc->temp_top = mark;
+				return;
+			}
+		}
 		js_store_binding_var(fc, node, node->text, node->text_length, value);
 		fc->temp_top = mark;
 		return;

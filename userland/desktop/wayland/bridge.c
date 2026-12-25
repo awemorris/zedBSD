@@ -456,7 +456,7 @@ kwl_bridge_tick(
 	if (failed != 0U && !bridge->failure_logged) {
 		bridge->failure_logged = 1;
 		printf("KWL BRIDGE failed site=%s result=%d\n", bridge->fail_site, bridge->fail_result);
-		printf("KWL FAILED site=bridge errno=%d\n", EIO);
+		kwl_fatal("KWL FAILED site=bridge errno=%d", EIO);
 		server->failed = 1;
 	}
 

@@ -1069,6 +1069,8 @@ flex_memo_out_take(
 	out->grid_content = child->grid_content;
 	out->control_baseline = child->control_baseline;
 	out->has_baseline = child->has_baseline;
+	out->table_caption_top = child->table_caption_top;
+	out->table_caption_bottom = child->table_caption_bottom;
 	/* The narrowest width of the content only where this layout measured it: one that does not leaves the box's. */
 	out->min_content = child->min_content;
 	out->min_content_known = child->min_content_asked && child->min_content_known;
@@ -1098,6 +1100,8 @@ flex_memo_out_apply(
 	child->grid_content = out->grid_content;
 	child->control_baseline = out->control_baseline;
 	child->has_baseline = out->has_baseline;
+	child->table_caption_top = out->table_caption_top;
+	child->table_caption_bottom = out->table_caption_bottom;
 
 	/* The narrowest width the entry's layout measured; an entry that has none leaves what the box keeps. */
 	if (!out->min_content_known)
@@ -1455,9 +1459,11 @@ flex_memo_answer_check(
 	b = &made->out;
 	if (a->width == b->width && a->height == b->height && memcmp(a->margin, b->margin, sizeof(a->margin)) == 0 &&
 	    memcmp(a->border, b->border, sizeof(a->border)) == 0 && memcmp(a->padding, b->padding, sizeof(a->padding)) == 0 &&
-	    a->collapsed_top == b->collapsed_top && a->collapsed_bottom == b->collapsed_bottom && a->baselines == b->baselines &&
+	    a->collapsed_top.pos == b->collapsed_top.pos && a->collapsed_top.neg == b->collapsed_top.neg &&
+	    a->collapsed_bottom.pos == b->collapsed_bottom.pos && a->collapsed_bottom.neg == b->collapsed_bottom.neg && a->baselines == b->baselines &&
 	    a->first_baseline == b->first_baseline && a->last_baseline == b->last_baseline && a->grid_content == b->grid_content &&
 	    a->control_baseline == b->control_baseline && a->has_baseline == b->has_baseline &&
+	    a->table_caption_top == b->table_caption_top && a->table_caption_bottom == b->table_caption_bottom &&
 	    (!a->min_content_known || (b->min_content_known && a->min_content == b->min_content && (!table || a->min_content_box == b->min_content_box))))
 		return;
 	fprintf(stderr, "layout memo: an answer to a size query differs (%d by %d, base %d %d %u, narrowest %d %d %d; made %d by %d, base %d %d %u, narrowest %d %d %d)\n",

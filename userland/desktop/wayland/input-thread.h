@@ -233,6 +233,8 @@ struct kwl_input_reader {
 	uint64_t frame_time_us;
 	uint64_t read_ms;
 	uint64_t read_us;
+	/* Not polled before this time (kwl_microseconds), after a read found no memory. */
+	uint64_t rest_us;
 	struct kwl_pointer_accel accel;
 	struct kwl_touchpad pad;
 };
@@ -256,7 +258,9 @@ typedef ssize_t kwl_input_read_fn(int descriptor, struct input_event *events, si
  * polls the read end of the wake pipe it gave (wake_main is its write
  * end).  The readers, the settings' copy, the touch pads' speed fractions,
  * the reader function and when the pass's poll began and returned (for the
- * box's lag, ws213-p004) are the input thread's own.
+ * box's lag, ws213-p004) are the input thread's own.  short_count, set
+ * before the thread starts (NULL: not counted), is raised atomically each
+ * time a read finds no memory.
  */
 struct kwl_input_thread {
 	struct kwl_cursor_box *box;
@@ -281,6 +285,7 @@ struct kwl_input_thread {
 	int64_t remainder_x;
 	int64_t remainder_y;
 	kwl_input_read_fn *read;
+	uint32_t *short_count;
 	uint64_t poll_entered_us;
 	uint64_t poll_returned_us;
 	uint64_t next_sequence;

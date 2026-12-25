@@ -349,13 +349,15 @@ struct vm_heap {
 	 * The byte counts that decide when to collect, and the limit on live
 	 * bytes: an allocation looks at the collector once threshold bytes were
 	 * allocated since the last collection, and a collection is due at
-	 * collect_at (the same count, unless work comes before it).
+	 * collect_at (the same count, unless work comes before it), which is
+	 * never fewer than least_bytes but in the tests of the collector.
 	 */
 	size_t live_bytes;
 	size_t live_cells;
 	size_t allocated_since;
 	size_t threshold;
 	size_t collect_at;
+	size_t least_bytes;
 	size_t limit;
 
 	/*

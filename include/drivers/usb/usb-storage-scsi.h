@@ -334,6 +334,31 @@ drv_usb_scsi_record_flush_result(enum drv_usb_scsi_flush_policy policy,
 		*sticky_error = error;
 }
 
+/*
+ * Keeps EIO when a sense tells that a write the device had taken was lost.
+ *
+ * That is a deferred error (71h, 73h), which any later command may bring.  A
+ * RECOVERED ERROR is none: the write was saved after all.  Returns 1 when the
+ * error was kept now, and 0 when nothing was lost or an error was kept before.
+ */
+static inline int
+drv_usb_scsi_record_lost_write(
+	const struct drv_usb_scsi_sense *sense,
+	int *sticky_error)
+{
+	/* A current error is of the command that brought it. */
+	if (sense->response_code != 0x71U && sense->response_code != 0x73U)
+		return 0;
+
+	/* Nothing was lost, or the disk refuses writes already. */
+	if (sense->key == 0x01U || *sticky_error != 0)
+		return 0;
+
+	/* No later flush can make up for the write. */
+	*sticky_error = EIO;
+	return 1;
+}
+
 static inline int
 drv_usb_scsi_write10_set_fua(void *cdb, size_t length)
 {

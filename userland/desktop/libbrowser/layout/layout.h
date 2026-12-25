@@ -255,6 +255,15 @@ struct layout_line_store {
 #define LAYOUT_WRITABLE_YES	1	/* found to be written when it was made, or marked so before the layout */
 #define LAYOUT_WRITABLE_LATE	2	/* not found, and written by the layout (counted once) */
 
+/*
+ * A collapsed vertical margin kept as its largest positive and most negative
+ * contributions (pos >= 0, neg <= 0), so further collapsing stays exact.
+ */
+struct layout_margin_collapse {
+	layout_unit pos;
+	layout_unit neg;
+};
+
 /* What a layout of an item made of the item's own box, for another tree to put back without laying it out. */
 struct layout_memo_out {
 	layout_unit width;
@@ -262,8 +271,8 @@ struct layout_memo_out {
 	layout_unit margin[4];
 	layout_unit border[4];
 	layout_unit padding[4];
-	layout_unit collapsed_top;
-	layout_unit collapsed_bottom;
+	struct layout_margin_collapse collapsed_top;
+	struct layout_margin_collapse collapsed_bottom;
 	/* The item's first and last baselines below its content box's top, and which of them there are (layout_inner_baselines). */
 	layout_unit first_baseline;
 	layout_unit last_baseline;
@@ -272,6 +281,9 @@ struct layout_memo_out {
 	layout_unit grid_content;
 	layout_unit control_baseline;
 	int has_baseline;
+	/* The heights of a table's captions above and below its rows. */
+	layout_unit table_caption_top;
+	layout_unit table_caption_bottom;
 	/*
 	 * The narrowest width of the content and what it was measured under (layout_box.min_content and after): a layout
 	 * that shrinks the box to fit measures it, and the width an aspect-ratio carries over is floored by it.
@@ -586,8 +598,8 @@ struct layout_box {
 	layout_unit padding[4];
 
 	/* The margins after collapsing with the first and last children. */
-	layout_unit collapsed_top;
-	layout_unit collapsed_bottom;
+	struct layout_margin_collapse collapsed_top;
+	struct layout_margin_collapse collapsed_bottom;
 
 	/* Whether a child in the flow keeps the box's top and bottom margins apart (a child whose margins do not collapse through it). */
 	unsigned char margins_apart;
@@ -663,6 +675,8 @@ struct layout_box {
 	/* The list marker of a list item ("•" or "1."), empty when none. */
 	uint16_t marker[8];
 	size_t marker_length;
+	/* The ::marker pseudo-element style of a list item when specified, or NULL to use the list item's own style. */
+	const struct css_style *marker_style;
 	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
 	int list_end;
 
@@ -850,6 +864,9 @@ struct layout_box {
 	const struct css_style *split_style;
 	/* A flex container gave a table its whole height (captions included), not its grid box's (set while it is laid out). */
 	int table_wrapper_height;
+	/* Total outer height of top and bottom captions placed outside a table's grid box (0 when none). */
+	layout_unit table_caption_top;
+	layout_unit table_caption_bottom;
 	/* A table's column elements (NULL: none). */
 	struct layout_table_columns *table_columns;
 	/* A list box's rows (NULL: the box is not a list box). */
@@ -1816,6 +1833,13 @@ struct layout_box *layout_rendered_legend(const struct layout_box *box);
 /* Tells whether a box starts a block formatting context of its own (block.c). */
 int layout_owns_context(const struct layout_box *box);
 
+/* Collapsed vertical margin helpers and empty-block pass-through check (block.c). */
+struct layout_margin_collapse layout_margin_from(layout_unit margin);
+struct layout_margin_collapse layout_margin_zero(void);
+struct layout_margin_collapse layout_margin_combine(struct layout_margin_collapse first, struct layout_margin_collapse second);
+layout_unit layout_margin_value(struct layout_margin_collapse margin);
+int layout_margins_collapse_through(const struct layout_box *box);
+
 layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);
 layout_unit layout_word_spacing(const struct css_style *style);
@@ -1957,6 +1981,7 @@ int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit
 int layout_table(struct layout_tree *tree, struct layout_box *box);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
+int layout_table_span(const struct dom_element *element, const char *name);
 int layout_item_scrolls(const struct layout_box *child, int horizontal);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 int layout_flex_item_width(struct layout_tree *tree, const struct layout_box *box, struct layout_box *child, int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *), layout_unit *width);
@@ -2064,11 +2089,11 @@ struct layout_range {
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
-int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
-int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
+int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
+int layout_control_text_line(const struct layout_tree *tree, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
 int layout_range_reversed(const struct css_style *style);
 void layout_range_place(const struct layout_box *box, double ratio, struct layout_range *range);
-int layout_control_list_row(struct text_system *text, const struct css_style *style, layout_unit *row);
+int layout_control_list_row(const struct layout_tree *tree, const struct css_style *style, layout_unit *row);
 int layout_list_rows_build(struct layout_tree *tree, struct css_engine *css, struct dom_element *select, const struct css_style *style, struct layout_box *box);
 const struct layout_list_row *layout_list_row_find(const struct layout_list_rows *rows, const struct dom_node *node);
 const struct layout_list_row *layout_list_row_match(const struct layout_list_rows *rows, const struct dom_node *node, size_t *cursor);
@@ -2113,7 +2138,7 @@ int layout_bidi_runs(const uint16_t *units, size_t length, size_t start, size_t 
 struct layout_units_run {
 	size_t start;
 	size_t end;
-	int turned;
+	unsigned char level;
 	layout_unit x;
 	layout_unit width;
 };
@@ -2133,8 +2158,13 @@ struct layout_units_line {
 };
 int layout_units_line_begin(struct layout_units_line *line, struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, size_t start, size_t end, int rtl);
 void layout_units_line_end(struct layout_units_line *line);
+int layout_units_line_x(const struct layout_units_line *line, size_t place, layout_unit *x);
+int layout_units_run_span(const struct layout_units_line *line, size_t run, size_t from, size_t to, layout_unit *left, layout_unit *right);
+size_t layout_units_line_run(const struct layout_units_line *line, layout_unit x);
+size_t layout_units_line_edge(const struct layout_units_line *line, size_t run, int right);
 int layout_control_rtl(const struct dom_element *element, const struct css_style *style, const uint16_t *units, size_t length, size_t start);
 layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang);
+layout_unit layout_control_row_lead(const struct css_style *style, const struct layout_units_line *line, layout_unit room, int soft, int wraps);
 
 /*
  * A walk over the lines a textarea sets its text in: a line ends at a line
@@ -2160,7 +2190,7 @@ struct layout_text_line {
 	size_t end;
 	int soft;
 };
-void layout_text_lines_begin(struct layout_text_lines *lines, struct text_system *text, const struct css_style *style, layout_unit room, const uint16_t *units, size_t length);
+void layout_text_lines_begin(struct layout_text_lines *lines, const struct layout_tree *tree, const struct css_style *style, layout_unit room, const uint16_t *units, size_t length);
 int layout_text_lines_next(struct layout_text_lines *lines, struct layout_text_line *line, int *found);
 
 #endif

@@ -649,7 +649,7 @@ prepare_texture(
 	return 0;
 }
 
-/* Stages one actual coherent source and encodes copied sampling choices without borrowing a public descriptor object. */
+/* Stages one actual source and encodes copied sampling choices without borrowing a public descriptor object. */
 static int
 prepare_texture_image(
 	struct bcm2711_vulkan_native_draw *draw,
@@ -689,7 +689,7 @@ prepare_texture_image(
 	if (layers > 1U)
 		span += (uint64_t)(layers - 1U) * texture_source->layer_stride;
 
-	/* Complete coherent logical raster storage is read only at execution, after previous GPU writes become visible. */
+	/* The complete logical raster storage is read only at execution: after previous GPU writes become visible, or the client's flush of a cached picture. */
 	image = texture_source->image;
 	error = bcm2711_vulkan_resource_backing(image, texture_source->offset, span, &source_view, &address, &cpu);
 	if (error != 0)
@@ -782,7 +782,7 @@ prepare_texture_image(
 		/*
 		 * The texture formatting unit converts at GPU speed when the pass
 		 * runs (each layer by the same jobs, moved); the CPU reads the
-		 * uncached raster of each layer only when it cannot.
+		 * raster of each layer, through its alias, only when it cannot.
 		 */
 		error = ENOTSUP;
 		if (draw->space->native->hardware.tfu_uif_ready)

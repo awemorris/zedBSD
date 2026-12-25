@@ -411,6 +411,7 @@ click_label(
 	const struct click_place *place)
 {
 	struct dom_element *control;
+	int how;
 	int status;
 
 	/* The control, held while the focus's listeners and the click's run. */
@@ -421,10 +422,15 @@ click_label(
 	if (status != 0)
 		return status;
 
+	/* A click of the user (a press of the mouse) focuses the control as the mouse does; label.click() as a script's focus(). */
+	how = BIND_FOCUS_SCRIPT;
+	if (place != NULL && place->trusted)
+		how = BIND_FOCUS_MOUSE;
+
 	/* The focus, which the page keeps (nothing for a control that cannot take it), then the click. */
 	status = 0;
 	if (window->host.focus != NULL && control->node.document == window->document)
-		status = window->host.focus(window->host.context, control, BIND_FOCUS_SCRIPT);
+		status = window->host.focus(window->host.context, control, how);
 	if (status == 0)
 		status = click_element(window, control, place);
 	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&control);

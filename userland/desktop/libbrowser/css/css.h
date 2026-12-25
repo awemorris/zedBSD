@@ -695,7 +695,10 @@ enum css_text_align {
 	CSS_TEXT_ALIGN_RIGHT,
 	CSS_TEXT_ALIGN_CENTER,
 	CSS_TEXT_ALIGN_JUSTIFY,
-	CSS_TEXT_ALIGN_END
+	CSS_TEXT_ALIGN_END,
+	CSS_TEXT_ALIGN_WEBKIT_LEFT,
+	CSS_TEXT_ALIGN_WEBKIT_RIGHT,
+	CSS_TEXT_ALIGN_WEBKIT_CENTER
 };
 
 /* The predefined cursor selected by computed style; images are not stored here. */
@@ -1928,6 +1931,9 @@ struct css_style {
 	float stroke_opacity;
 	struct css_length stroke_width;
 	float stroke_miterlimit;
+	struct css_length stroke_dashoffset;
+	const struct css_length *stroke_dashes;
+	unsigned stroke_dash_count;
 	int stroke_linecap;
 	int stroke_linejoin;
 	int fill_rule;
@@ -2180,6 +2186,8 @@ struct css_style {
 	/* The text. */
 	struct css_length line_height;
 	int text_align;
+	/* Whether text-align was a -webkit- alignment keyword (blocks align too, and tables do not inherit it). */
+	int text_align_webkit;
 	struct css_length text_indent;
 	/* The spacing added after each grapheme cluster (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length letter_spacing;
@@ -2483,6 +2491,8 @@ void css_prepared_destroy(struct css_prepared *prepared);
 /* The selector lists of scripts (parser.c, cascade.c). */
 int css_query_parse(struct vm_heap *heap, const uint16_t *units, size_t length, struct css_query **query);
 void css_query_destroy(struct css_query *query);
+/* The states of the user's doings (DOM_USER_*) a list asks (index.c). */
+unsigned css_query_user_states(const struct css_query *query);
 
 /* The inline style of scripts (parser.c, values.c). */
 int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid);

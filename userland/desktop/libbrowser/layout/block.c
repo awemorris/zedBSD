@@ -54,7 +54,6 @@ static int block_layout_legend(struct layout_tree *tree, struct layout_box *box,
 static void block_place_legend(struct layout_box *box, struct layout_box *legend);
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static void block_rises(struct layout_box *box, layout_unit top);
-static layout_unit block_collapse(layout_unit first, layout_unit second);
 static layout_unit block_outer_height(const struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
@@ -92,6 +91,111 @@ layout_block(
 	/* No float is beside the box: it has the whole width. */
 	error = layout_block_beside(tree, box, containing_width, containing_width);
 	return error;
+}
+
+/*
+ * Turns a single resolved vertical margin into a collapsed-margin pair
+ * holding its positive and negative parts separately.
+ */
+struct layout_margin_collapse
+layout_margin_from(
+	layout_unit margin)
+{
+	struct layout_margin_collapse collapsed;
+
+	/* Splits the margin into its positive or negative component. */
+	collapsed.pos = 0;
+	collapsed.neg = 0;
+	if (margin > 0)
+		collapsed.pos = margin;
+	if (margin < 0)
+		collapsed.neg = margin;
+
+	/* Returns the initialized positive/negative pair. */
+	return collapsed;
+}
+
+/*
+ * Builds an empty collapsed-margin pair with zero positive and negative
+ * contributions.
+ */
+struct layout_margin_collapse
+layout_margin_zero(void)
+{
+	struct layout_margin_collapse collapsed;
+
+	/* Zeroes both components. */
+	collapsed.pos = 0;
+	collapsed.neg = 0;
+
+	/* Returns the zero pair. */
+	return collapsed;
+}
+
+/*
+ * Combines two collapsed-margin pairs by taking the largest positive
+ * margin and the most negative margin from each.
+ */
+struct layout_margin_collapse
+layout_margin_combine(
+	struct layout_margin_collapse first,
+	struct layout_margin_collapse second)
+{
+	struct layout_margin_collapse collapsed;
+
+	/* Keeps the larger positive contribution. */
+	collapsed.pos = first.pos;
+	if (second.pos > collapsed.pos)
+		collapsed.pos = second.pos;
+
+	/* Keeps the more negative contribution. */
+	collapsed.neg = first.neg;
+	if (second.neg < collapsed.neg)
+		collapsed.neg = second.neg;
+
+	/* Returns the combined positive/negative pair. */
+	return collapsed;
+}
+
+/*
+ * Resolves a collapsed-margin pair to its single net offset: the largest
+ * positive margin plus the most negative margin.
+ */
+layout_unit
+layout_margin_value(
+	struct layout_margin_collapse margin)
+{
+	/* Sums the positive and negative contributions. */
+	return margin.pos + margin.neg;
+}
+
+/*
+ * Tells whether a box's own top and bottom margins collapse through it:
+ * it must not start a formatting context, hold in-flow content or line
+ * boxes, or have non-zero height, vertical padding, or vertical border.
+ */
+int
+layout_margins_collapse_through(
+	const struct layout_box *box)
+{
+	int owns;
+
+	/* A formatting context root keeps its margins apart. */
+	owns = layout_owns_context(box);
+	if (owns)
+		return 0;
+
+	/* A child that separates margins, any line box, or any height stops pass-through. */
+	if (box->margins_apart || box->line_count != 0 || box->height != 0)
+		return 0;
+
+	/* Vertical borders or paddings separate the top and bottom margins. */
+	if (box->border[CSS_TOP] != 0 || box->border[CSS_BOTTOM] != 0 ||
+	    box->padding[CSS_TOP] != 0 || box->padding[CSS_BOTTOM] != 0)
+		return 0;
+
+	/* Reports that the box's margins collapse through it. */
+	return 1;
 }
 
 /*
@@ -221,8 +325,8 @@ layout_block_beside(
 	if (box->replaced) {
 		layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
 		layout_auto_margins(box, room);
-		box->collapsed_top = box->margin[CSS_TOP];
-		box->collapsed_bottom = box->margin[CSS_BOTTOM];
+		box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
+		box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);
 
 		/* Recorded too: a later tree may take the box (and the picture it shows) while nothing changed under its element, and size it again. */
 		layout_reuse_record(tree, box, containing_width, room, layout_owns_context(box), floats_before);
@@ -1088,6 +1192,7 @@ layout_auto_margins(
 	layout_unit room;
 	int left_auto;
 	int right_auto;
+	int aligned;
 	int across;
 	int rtl;
 
@@ -1106,6 +1211,22 @@ layout_auto_margins(
 		right_auto = 0;
 	}
 
+	/* A -webkit- alignment on the parent aligns the boxes of its flow (not a flex or grid container's items). */
+	aligned = 0;
+	if (box->parent != NULL && box->parent->style->text_align_webkit &&
+	    box->parent->style->display != CSS_DISPLAY_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_GRID &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID &&
+	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow)
+		aligned = 1;
+
+	/* What such an alignment gave its margins before (a table's are shared again when its width changes) is not theirs. */
+	if (aligned && box->style->margin[CSS_LEFT].unit == CSS_UNIT_PX)
+		box->margin[CSS_LEFT] = layout_from_px(box->style->margin[CSS_LEFT].value);
+	if (aligned && box->style->margin[CSS_RIGHT].unit == CSS_UNIT_PX)
+		box->margin[CSS_RIGHT] = layout_from_px(box->style->margin[CSS_RIGHT].value);
+
 	/* The room the sized box and its other margin leave, which the auto margins share: none when it is wider. */
 	if (left_auto)
 		box->margin[CSS_LEFT] = 0;
@@ -1121,6 +1242,17 @@ layout_auto_margins(
 		room = 0;
 		left_auto = 0;
 		right_auto = 0;
+	}
+
+	/* A -webkit- alignment on the parent places a box that has no auto margin of its own. */
+	if (aligned && !left_auto && !right_auto) {
+		if (box->parent->style->text_align == CSS_TEXT_ALIGN_CENTER) {
+			box->margin[CSS_LEFT] += room / 2;
+			box->margin[CSS_RIGHT] += room - room / 2;
+		} else if (box->parent->style->text_align == CSS_TEXT_ALIGN_RIGHT) {
+			box->margin[CSS_LEFT] += room;
+		}
+		return;
 	}
 
 	/*
@@ -1165,8 +1297,8 @@ block_content(
 	int error;
 
 	/* The margins the content may collapse with. */
-	box->collapsed_top = box->margin[CSS_TOP];
-	box->collapsed_bottom = box->margin[CSS_BOTTOM];
+	box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
+	box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);
 	box->margins_apart = 0;
 
 	/* What a line clamp cut before is shown again unless this layout cuts it. */
@@ -1804,9 +1936,12 @@ block_children(
 {
 	struct layout_box *child;
 	layout_unit cursor;
-	layout_unit pending;
-	layout_unit child_top;
-	layout_unit child_bottom;
+	struct layout_margin_collapse pending;
+	struct layout_margin_collapse child_top;
+	struct layout_margin_collapse child_bottom;
+	struct layout_margin_collapse combined;
+	struct layout_margin_collapse own_top;
+	layout_unit resolved_top;
 	layout_unit origin_x;
 	layout_unit origin_y;
 	layout_unit estimate;
@@ -1841,7 +1976,7 @@ block_children(
 
 	/* Stacks the children, carrying the margin that has not been placed yet. */
 	cursor = 0;
-	pending = 0;
+	pending = layout_margin_zero();
 	first = 1;
 	origin_x = tree->origin_x;
 	origin_y = tree->origin_y;
@@ -1854,7 +1989,7 @@ block_children(
 		/* A box out of the flow takes no room; its static position is where the next block would start. */
 		if (child->out_of_flow) {
 			child->static_x = 0;
-			child->static_y = cursor + pending;
+			child->static_y = cursor + layout_margin_value(pending);
 			child->static_x_from_right = 0;
 			if (box->style->direction == CSS_DIRECTION_RTL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 				/* In a right to left block the box would have started at the right edge. */
@@ -1875,7 +2010,7 @@ block_children(
 
 		/* A float shrinks to fit and goes to its side, no higher than where the next block would start (margins that are the box's own put it no lower). */
 		if (child->floating != CSS_FLOAT_NONE) {
-			estimate = cursor + pending;
+			estimate = cursor + layout_margin_value(pending);
 			if (first && collapse_top)
 				estimate = cursor;
 			block_rises(box, estimate);
@@ -1895,7 +2030,9 @@ block_children(
 		child->clamp_after = (unsigned char)reached;
 
 		/* The child's border box starts about here (before its margin collapses with its first child's). */
-		estimate = cursor + block_collapse(pending, block_resolve(&child->style->margin[CSS_TOP], box->width));
+		resolved_top = block_resolve(&child->style->margin[CSS_TOP], box->width);
+		combined = layout_margin_combine(pending, layout_margin_from(resolved_top));
+		estimate = cursor + layout_margin_value(combined);
 		if (first && collapse_top)
 			estimate = 0;
 		block_rises(box, estimate);
@@ -1928,13 +2065,9 @@ block_children(
 
 		/*
 		 * An empty block's margins collapse through it into the margin carried on; the root of a formatting context
-		 * keeps its margins apart, as one with content does, and so does a block with such a child.
+		 * keeps its margins apart, as one with content or a line box does, and so does a block with such a child.
 		 */
-		empty = 0;
-		if (!own_context && !child->margins_apart && child->height == 0 &&
-		    child->border[CSS_TOP] == 0 && child->border[CSS_BOTTOM] == 0 &&
-		    child->padding[CSS_TOP] == 0 && child->padding[CSS_BOTTOM] == 0)
-			empty = 1;
+		empty = layout_margins_collapse_through(child);
 
 		/* The child a line clamp cut in ends the box's content, however short it is. */
 		here = 0;
@@ -1944,7 +2077,8 @@ block_children(
 		}
 
 		/* An empty block that clears floats is pushed below them, and its margins no longer collapse through (a clearfix). */
-		collapsed_y = cursor + block_collapse(pending, child_top);
+		combined = layout_margin_combine(pending, child_top);
+		collapsed_y = cursor + layout_margin_value(combined);
 		block_rises(box, collapsed_y);
 		if (empty && collapsed_y < clearance)
 			empty = 0;
@@ -1956,27 +2090,29 @@ block_children(
 			if (first && collapse_top) {
 				child->y = 0;
 			} else {
-				child->y = cursor + block_collapse(pending, child_top);
+				child->y = collapsed_y;
 			}
 
 			/* All of its margins join the margin carried on. */
-			pending = block_collapse(pending, block_collapse(child_top, child_bottom));
+			pending = layout_margin_combine(combined, child_bottom);
 			continue;
 		}
 
 		/* The first child's top margin joins the box's own when they meet; otherwise it joins the carried one. */
 		if (first && collapse_top) {
-			box->collapsed_top = block_collapse(box->collapsed_top, block_collapse(pending, child_top));
+			box->collapsed_top = layout_margin_combine(box->collapsed_top, combined);
 			child->y = 0;
 		} else {
-			child->y = cursor + block_collapse(pending, child_top);
+			child->y = collapsed_y;
 		}
 
 		/* A child that clears floats starts below them (its margin is then not the box's, but those of the empty blocks before it still are). */
 		if (child->y < clearance) {
 			child->y = clearance;
-			if (first && collapse_top)
-				box->collapsed_top = block_collapse(box->margin[CSS_TOP], pending);
+			if (first && collapse_top) {
+				own_top = layout_margin_from(box->margin[CSS_TOP]);
+				box->collapsed_top = layout_margin_combine(own_top, pending);
+			}
 		}
 
 		/* The box's content ends at the end of the child a clamp cut in; what comes after stacks under it and is not counted. */
@@ -2003,17 +2139,17 @@ block_children(
 
 	/* The last margin joins the box's own bottom margin, or stays inside the box unless it is the top one's (below). */
 	if (collapse_bottom) {
-		box->collapsed_bottom = block_collapse(box->collapsed_bottom, pending);
+		box->collapsed_bottom = layout_margin_combine(box->collapsed_bottom, pending);
 		box->height = cursor;
 	} else if (first && collapse_top) {
 		box->height = cursor;
 	} else {
-		box->height = cursor + pending;
+		box->height = cursor + layout_margin_value(pending);
 	}
 
 	/* The margins of a box's children that were all empty are its own top margin's. */
 	if (first && collapse_top)
-		box->collapsed_top = block_collapse(box->collapsed_top, pending);
+		box->collapsed_top = layout_margin_combine(box->collapsed_top, pending);
 	box->margins_apart = (unsigned char)!first;
 
 	/* Succeeded: the children are placed. */
@@ -2031,33 +2167,6 @@ block_rises(
 	rise = -(box->border[CSS_TOP] + box->padding[CSS_TOP] + top);
 	if (rise > box->rise)
 		box->rise = rise;
-}
-
-/* Collapses two margins: the largest positive plus the most negative. */
-static layout_unit
-block_collapse(
-	layout_unit first,
-	layout_unit second)
-{
-	layout_unit positive;
-	layout_unit negative;
-
-	/* The largest of the positive ones. */
-	positive = 0;
-	if (first > positive)
-		positive = first;
-	if (second > positive)
-		positive = second;
-
-	/* The most negative of the negative ones. */
-	negative = 0;
-	if (first < negative)
-		negative = first;
-	if (second < negative)
-		negative = second;
-
-	/* Their sum is the collapsed margin. */
-	return positive + negative;
 }
 
 /* Reports a box's border-box height. */

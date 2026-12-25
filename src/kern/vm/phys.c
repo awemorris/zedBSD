@@ -18,7 +18,10 @@
 
 #include "kern/vm-phys.h"
 #include "kern/atomic.h"
+#include "kern/clock.h"
 #include "kern/irq.h"
+#include "kern/kcrt.h"
+#include "kern/klog.h"
 #include "kern/thread.h"
 #include "kern/vm-commit.h"
 #include "vm-commit-logic.h"
@@ -26,6 +29,21 @@
 #include <uapi/errno.h>
 #include <stddef.h>
 #include <stdint.h>
+
+/*
+ * How long after a line about a refused kernel allocation the next one may
+ * be written, in milliseconds: the first gap, the second, and every later
+ * one.  A line that comes PHYS_REFUSAL_QUIET_MS or more after the one before
+ * starts again at the first gap.  A machine that stays short of memory would
+ * otherwise push its own boot messages out of the log.
+ */
+#define PHYS_REFUSAL_GAP_FIRST_MS	1000ULL
+#define PHYS_REFUSAL_GAP_SECOND_MS	10000ULL
+#define PHYS_REFUSAL_GAP_LATER_MS	60000ULL
+#define PHYS_REFUSAL_QUIET_MS		120000ULL
+
+/* The most bytes of a line about a refused kernel allocation, its NUL included. */
+#define PHYS_REFUSAL_LINE_BYTES		160U
 
 /*
  * The reserve the kernel has always kept, in pages, once it has been
@@ -53,6 +71,16 @@ static struct vm_phys_book phys_book;
 static uint64_t phys_freed_pages;
 static atomic_uint_t phys_lock;
 
+/*
+ * When a refused kernel allocation was last logged, how long after it the
+ * next line may come (0 until the first line), and how many have been
+ * refused since then without a line of their own.
+ * Guarded by phys_lock; they are kept for the life of the kernel.
+ */
+static uint64_t phys_refusal_log_ms;
+static uint64_t phys_refusal_gap_ms;
+static unsigned phys_refusal_unlogged;
+
 /* Takes the lock with interrupts off; reports whether they were on. */
 static bool phys_lock_enter(void);
 
@@ -67,6 +95,9 @@ static void phys_note_shortage(enum vm_phys_floor floor, size_t pages, uint64_t 
 
 /* Names the architecture the kernel is built for, as the table arithmetic knows it. */
 static enum vm_pt_arch phys_arch(void);
+
+/* Logs a refused kernel allocation, less often while the refusals go on. */
+static void phys_report_refusal(int floor_refused, size_t pages);
 
 /*
  * Reports the reserve of free pages a user frame may not take.
@@ -279,13 +310,19 @@ vm_phys_kernel_take(
 
 	/* Counts the pages, which the limits may refuse. */
 	error = vm_commit_pin(VM_COMMIT_PIN_KERNEL, pages);
-	if (error != 0)
+	if (error != 0) {
+		/* The books' limits refused: say so, or nothing tells which refusal a caller saw. */
+		phys_report_refusal(0, pages);
 		return ENOMEM;
+	}
 
 	/* Claims them against the kernel floor, and takes the count back when it is refused. */
 	error = vm_phys_take(pages, VM_PHYS_FLOOR_KERNEL);
 	if (error != 0) {
 		vm_commit_unpin(VM_COMMIT_PIN_KERNEL, pages);
+
+		/* The free memory is below the kernel's floor: say so, after the count is taken back. */
+		phys_report_refusal(1, pages);
 		return ENOMEM;
 	}
 
@@ -436,6 +473,94 @@ phys_note_shortage(
 	thread->vm_last_shortage.floor = floor;
 	thread->vm_last_shortage.pages = pages;
 	thread->vm_last_shortage.freed_mark = freed_mark;
+}
+
+/*
+ * Logs a refused kernel allocation, less often while the refusals go on.
+ *
+ * A kernel allocation is refused with interrupts off and in an interrupt, so
+ * the line goes to the kernel's log only (dmesg) and not to the consoles:
+ * waiting for a serial line would stop the caller for milliseconds.  A line
+ * the log cannot take within its bound is dropped.  The caller must not hold
+ * the lock of the free memory, that of the books or those of the HAL's
+ * memory statistics, which are taken here one at a time.
+ */
+static void
+phys_report_refusal(
+	int floor_refused,
+	size_t pages)
+{
+	struct vm_commit_stats stats;
+	struct hal_memstat memory;
+	char line[PHYS_REFUSAL_LINE_BYTES];
+	const char *reason;
+	uint64_t now;
+	uint64_t since;
+	uint64_t pinned_room;
+	uint64_t available;
+	unsigned unlogged;
+	bool enabled;
+	int length;
+	int log;
+
+	/* Decides whether this refusal gets a line, and counts it when it does not. */
+	enabled = phys_lock_enter();
+	now = kern_ticks_to_ms(clock_ticks());
+	since = now - phys_refusal_log_ms;
+	log = 1;
+	if (since < phys_refusal_gap_ms)
+		log = 0;
+	unlogged = 0;
+	if (log) {
+		unlogged = phys_refusal_unlogged;
+		phys_refusal_unlogged = 0;
+		phys_refusal_log_ms = now;
+
+		/* Sets the gap to the next line, longer while the refusals go on. */
+		if (phys_refusal_gap_ms == 0 || since >= PHYS_REFUSAL_QUIET_MS)
+			phys_refusal_gap_ms = PHYS_REFUSAL_GAP_FIRST_MS;
+		else if (phys_refusal_gap_ms == PHYS_REFUSAL_GAP_FIRST_MS)
+			phys_refusal_gap_ms = PHYS_REFUSAL_GAP_SECOND_MS;
+		else
+			phys_refusal_gap_ms = PHYS_REFUSAL_GAP_LATER_MS;
+	} else {
+		phys_refusal_unlogged++;
+	}
+	phys_lock_leave(enabled);
+	if (!log)
+		return;
+
+	/* Reads the books and the free memory for the line. */
+	vm_commit_get_stats(&stats);
+	hal_get_memstat(&memory);
+
+	/* Names the refusal: the floor, or the limit of the books that the pages pass. */
+	pinned_room = vm_commit_available_pages(stats.pinned_limit_pages,
+	    stats.root_reserve_p_pages, 0, stats.pinned_used_pages);
+	if (floor_refused) {
+		reason = "floor";
+	} else if ((uint64_t)pages > pinned_room) {
+		reason = "commit P";
+	} else {
+		reason = "commit T";
+	}
+
+	/* Says what was refused, what the books still give an ordinary user, and the free memory. */
+	available = vm_commit_available_pages(stats.limit_pages,
+	    stats.root_reserve_t_pages + stats.kernel_share_pages,
+	    stats.used_pages - stats.lock_anon_pages,
+	    stats.pinned_used_pages);
+	length = kern_snprintf(line, sizeof(line),
+	    "kern: kernel memory refused (%s): %u pages; available=%llu free=%llu KiB (%u more)\n",
+	    reason,
+	    (unsigned)pages,
+	    (unsigned long long)(available * VM_COMMIT_PAGE_SIZE / 1024U),
+	    (unsigned long long)(memory.physical_free / 1024U),
+	    unlogged);
+
+	/* Records it in the log without waiting; the longest line fits the buffer. */
+	if (length > 0 && (size_t)length < sizeof(line))
+		(void)kern_log_write_unblocked(line, (size_t)length);
 }
 
 /*

@@ -30,6 +30,15 @@
 #define UAS_CONTROL_POLL_MS 1000U
 #define UAS_CONTROL_STOP_MS 20000U
 
+/*
+ * How long a command may take.  Those of a disk that is being attached, and
+ * all that are no media access, get the short limit; the reads, writes and
+ * cache flushes of a published disk get what a Bulk-Only disk gets.
+ */
+#define UAS_COMMAND_TIMEOUT_MS 5000U
+#define UAS_RW_TIMEOUT_MS 30000U
+#define UAS_FLUSH_TIMEOUT_MS 60000U
+
 /* A completed probe description, separate from the published disk state. */
 struct uas_media {
 	uint8_t inquiry[36];
@@ -72,6 +81,8 @@ static int uas_detach(struct drv_usb_interface *, unsigned);
 static int uas_quiesce(struct drv_usb_interface *);
 static int uas_submit(struct disk *, struct bio *);
 static void uas_log_refusal(const struct disk *, int);
+static int uas_write_failed_alone(const struct drv_usb_scsi_sense *);
+static int uas_sense_block(const struct drv_usb_uas_result *, uint64_t *);
 static int uas_ioctl(struct disk *, unsigned long, void *);
 static int uas_probe(struct uas_disk *, struct uas_media *, int);
 static int uas_reset_recover(struct uas_disk *);
@@ -82,6 +93,7 @@ static int uas_media_transport_recover(struct uas_disk *);
 static void uas_control_worker(void *);
 static int uas_control_stop(struct uas_disk *);
 static uint32_t uas_be32(const uint8_t *);
+static unsigned uas_command_timeout(const struct uas_disk *, const void *);
 
 /* Static class matching excludes BOT. Attach checks speed before allocating. */
 static const struct drv_usb_id uas_ids[] = {
@@ -112,6 +124,41 @@ uas_be32(
 	    ((uint32_t)p[2] << 8) | p[3];
 }
 
+/*
+ * Says how long one command may take.  The probe after a reset of a published
+ * disk sends its SYNCHRONIZE CACHE with the limit of a flush, as the cache of
+ * the device may still hold writes.
+ */
+static unsigned
+uas_command_timeout(
+	const struct uas_disk *owner,
+	const void *cdb)
+{
+	const uint8_t *opcode;
+
+	/*
+	 * An attach holds the gate of the USB topology, where a removal is not
+	 * seen, so everything before the disk is published stays short.
+	 */
+	if (owner->disk == NULL)
+		return UAS_COMMAND_TIMEOUT_MS;
+
+	/* Gives the media access and the flush their own limits. */
+	opcode = cdb;
+	switch (opcode[0]) {
+	case 0x35:
+		return UAS_FLUSH_TIMEOUT_MS;
+	case 0x88:
+	case 0x8a:
+		return UAS_RW_TIMEOUT_MS;
+	default:
+		break;
+	}
+
+	/* Every other command keeps the short limit. */
+	return UAS_COMMAND_TIMEOUT_MS;
+}
+
 static int
 uas_command(
 	struct uas_disk *owner,
@@ -126,7 +173,9 @@ uas_command(
 	struct drv_usb_scsi_sense decoded;
 	enum drv_usb_scsi_recovery action;
 	int owned_reset;
+	int lost;
 	int error;
+	unsigned timeout;
 
 	kern_memset(&decoded, 0, sizeof(decoded));
 	if (sense != NULL)
@@ -136,8 +185,9 @@ uas_command(
 		if (error != 0)
 			return error;
 	}
+	timeout = uas_command_timeout(owner, cdb);
 	error = drv_usb_uas_transport_execute(&owner->transport, 0, cdb,
-	    cdb_length, direction, buffer, length, 5000, result);
+	    cdb_length, direction, buffer, length, timeout, result);
 	if (error != 0) {
 		/* A reset cannot prove that a removable LUN still contains this medium. */
 		if (owner->removable && owner->transport.stopped) {
@@ -161,6 +211,19 @@ uas_command(
 	    ((const uint8_t *)cdb)[0] == 0 && action == DRV_USB_SCSI_RECOVERY_RESET;
 	if (owner->disk != NULL && action != DRV_USB_SCSI_RECOVERY_NONE && !owned_reset)
 		disk_media_gone(owner->disk);
+
+	/* Any command may tell that a write to the published medium was lost. */
+	if (owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE) {
+		lost = drv_usb_scsi_record_lost_write(&decoded, &owner->flush_error);
+		if (lost) {
+			kern_logf("usb-uas: %s: the device lost a write it had taken (sense=%02x/%02x/%02x): the disk refuses writes until its medium is published again\n",
+				  owner->disk->d_name, decoded.key, decoded.asc, decoded.ascq);
+
+			/* The last flush no longer stands for what was written before it. */
+			disk_persistence_forget(owner->disk);
+		}
+	}
+
 	return EIO;
 }
 
@@ -314,6 +377,114 @@ uas_log_refusal(
 		  error);
 }
 
+/*
+ * Tells whether a failed write puts only its own blocks in doubt.
+ *
+ * A current MEDIUM ERROR does: the device ended this command because of the
+ * medium under it, and still answers for every other write it took.  The
+ * writer has the error, so the disk goes on.  Nothing else is as clear:
+ *
+ *  - no sense: the transport failed, or the device did not say why;
+ *  - a deferred error (71h, 73h): a write that had already succeeded is lost;
+ *  - any other key: the device may have lost its cache (HARDWARE ERROR,
+ *    ABORTED COMMAND, UNIT ATTENTION), or may take no write at all (DATA
+ *    PROTECT, ILLEGAL REQUEST).
+ *
+ * The caller also checks a block the sense names; see uas_sense_block().
+ */
+static int
+uas_write_failed_alone(
+	const struct drv_usb_scsi_sense *sense)
+{
+	/* The device did not say why. */
+	if (!sense->valid)
+		return 0;
+
+	/* What it says is of an earlier command. */
+	if (sense->response_code != 0x70U && sense->response_code != 0x72U)
+		return 0;
+
+	/* It is no MEDIUM ERROR. */
+	if (sense->key != 0x03U)
+		return 0;
+
+	/* Only the blocks of this write are in doubt. */
+	return 1;
+}
+
+/*
+ * Reads the block the information field of a sense names.  Returns 1 and sets
+ * the block when the sense is one this driver reads, says that the field is
+ * valid and holds all of it; 0 otherwise.
+ */
+static int
+uas_sense_block(
+	const struct drv_usb_uas_result *result,
+	uint64_t *block)
+{
+	const uint8_t *sense;
+	size_t length;
+	size_t end;
+	size_t offset;
+	size_t size;
+	unsigned response;
+
+	sense = result->sense;
+	length = result->sense_length;
+
+	/* A sense without a byte names nothing. */
+	if (length == 0)
+		return 0;
+
+	/* The fixed format keeps a 32-bit block at byte 3, with a valid bit. */
+	response = sense[0] & 0x7fU;
+	if (response == 0x70U) {
+		if (length < 7)
+			return 0;
+		if ((sense[0] & 0x80U) == 0)
+			return 0;
+		*block = uas_be32(sense + 3);
+
+		/* Succeeded: the sense names a block. */
+		return 1;
+	}
+
+	/* The descriptor format keeps the block in a descriptor of type 00h. */
+	if (response != 0x72U || length < 8)
+		return 0;
+
+	/* The descriptors end at the length the sense gives, or where it was cut. */
+	end = 8U + sense[7];
+	if (end > length)
+		end = length;
+
+	/* Finds the first information descriptor; each is 2 bytes and its length. */
+	for (offset = 8;
+	     offset + 2U <= end;
+	     offset += size) {
+		size = 2U + sense[offset + 1U];
+		if (size > end - offset)
+			return 0;
+		if (sense[offset] == 0x00U)
+			break;
+	}
+
+	/* None was found. */
+	if (offset + 2U > end)
+		return 0;
+
+	/* The descriptor must be long enough to hold the block, and say it is valid. */
+	if (sense[offset + 1U] < 0x0aU)
+		return 0;
+	if ((sense[offset + 2U] & 0x80U) == 0)
+		return 0;
+	*block = ((uint64_t)uas_be32(sense + offset + 4U) << 32) |
+	    uas_be32(sense + offset + 8U);
+
+	/* Succeeded: the sense names a block. */
+	return 1;
+}
+
 static int
 uas_submit(struct disk *disk, struct bio *bio)
 {
@@ -325,6 +496,10 @@ uas_submit(struct disk *disk, struct bio *bio)
 	uint32_t count;
 	size_t expected;
 	unsigned i;
+	uint64_t block;
+	int alone;
+	int named;
+	int kept;
 	int error;
 
 	owner = disk->d_data;
@@ -339,7 +514,8 @@ uas_submit(struct disk *disk, struct bio *bio)
 
 	/*
 	 * A disk that could not prove a write or a flush takes none from then
-	 * on, whatever state its transport is in now.
+	 * on, whatever state its transport is in now.  A bad sector is not such
+	 * a failure; see uas_write_failed_alone().
 	 */
 	if (owner->flush_error != 0 &&
 	    (bio->b_op == BIO_WRITE || bio->b_op == BIO_FLUSH)) {
@@ -360,6 +536,12 @@ uas_submit(struct disk *disk, struct bio *bio)
 			}
 			goto done;
 		}
+
+		/* The probe after the reset may have told of a lost write. */
+		if (owner->flush_error != 0 && bio->b_op != BIO_READ) {
+			error = drv_usb_scsi_refused_error(owner->flush_error);
+			goto done;
+		}
 	}
 	if (bio->b_op == BIO_FLUSH) {
 		error = 0;
@@ -367,10 +549,11 @@ uas_submit(struct disk *disk, struct bio *bio)
 			cdb[0] = 0x35;
 			error = uas_command(owner, cdb, 10, NULL, 0,
 			    DRV_USB_UAS_NO_DATA, &result, &sense);
+			kept = owner->flush_error;
 			drv_usb_scsi_record_flush_result(owner->policy, error, &owner->flush_error);
 
 			/* Says once why the disk takes no more writes. */
-			if (owner->flush_error != 0)
+			if (kept == 0 && owner->flush_error != 0)
 				uas_log_refusal(disk, error);
 		} else if (!drv_usb_scsi_flush_policy_allows_write(owner->policy)) {
 			error = EOPNOTSUPP;
@@ -406,10 +589,35 @@ uas_submit(struct disk *disk, struct bio *bio)
 	    bio->b_op == BIO_READ ? DRV_USB_UAS_READ : DRV_USB_UAS_WRITE, &result, &sense);
 	if (error == 0 && result.transferred != expected)
 		error = EIO;
-	/* A later successful abort or flush cannot certify an uncertain write. */
+
+	/*
+	 * A later successful abort or flush cannot certify an uncertain write.
+	 * One that failed for its own blocks only is left to its writer.
+	 */
 	if (error != 0 && bio->b_op == BIO_WRITE && owner->flush_error == 0) {
-		owner->flush_error = error;
-		uas_log_refusal(disk, error);
+		alone = uas_write_failed_alone(&sense);
+
+		/* A block named outside the write tells of another one. */
+		if (alone) {
+			named = uas_sense_block(&result, &block);
+			if (named &&
+			    (block < lba ||
+			     block - lba >= count))
+				alone = 0;
+		}
+
+		if (alone) {
+			kern_logf("usb-uas: %s: the medium did not take a write (lba=%llu blocks=%u sense=%02x/%02x/%02x)\n",
+				  disk->d_name,
+				  (unsigned long long)lba,
+				  (unsigned)count,
+				  sense.key,
+				  sense.asc,
+				  sense.ascq);
+		} else {
+			owner->flush_error = error;
+			uas_log_refusal(disk, error);
+		}
 	}
 
 done:

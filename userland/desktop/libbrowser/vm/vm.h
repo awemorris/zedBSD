@@ -1265,6 +1265,15 @@ void vm_heap_pretenure_begin(struct vm_heap *heap);
 void vm_heap_pretenure_end(struct vm_heap *heap);
 
 /*
+ * The least number of bytes a heap allocates between two collections, which
+ * vm_heap_create chooses by the machine's memory: with a larger one more
+ * garbage waits, and the cells of a small heap are traced less often.
+ */
+#define VM_HEAP_LEAST_SMALL		((size_t)8U * 1024U * 1024U)
+#define VM_HEAP_LEAST_LARGE		((size_t)16U * 1024U * 1024U)
+void vm_heap_set_least(struct vm_heap *heap, size_t bytes);
+
+/*
  * The young cells (heap.c), which a heap makes only when the environment asks
  * for them (VM_GC_YOUNG=eden,survivor; without it every cell is old and none
  * of these functions has an effect): the pool's size in blocks for Eden and

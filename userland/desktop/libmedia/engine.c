@@ -60,8 +60,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How many decoded pictures wait at most. */
-#define ENGINE_PICTURES		4U
+/*
+ * How many decoded pictures wait at most (engine_ring_limit): up to
+ * ENGINE_PICTURES carry a decoder on the CPU over a second of pictures that
+ * each take about their own length to decode.
+ */
+#define ENGINE_PICTURES		10U
+#define ENGINE_PICTURES_FEWEST	4U
 
 /* The longest a full ring of sound or pictures is waited on before looking at the requests again (ms). */
 #define ENGINE_WAIT_MS		10
@@ -85,15 +90,20 @@
 /*
  * The decoder's deblocking filter follows how the decoding keeps up (a
  * decoder that decodes on the CPU; another has no choice): a picture
- * decoded after its time is late.  Late pictures for ENGINE_LATE_SECONDS
- * in a row take the filter one step cheaper (exact, fast, off); no late
- * picture for the calm time takes it one step back.  The calm time starts
+ * decoded after its time, or nearly so (came_late), is late.  The time
+ * late is added up, a picture counting for ENGINE_LATE_STEP at most, and
+ * half of the time in time is taken off it: a decoder late for more than a
+ * third of the time comes to ENGINE_LATE_SECONDS even if it catches up now
+ * and then, and a passing hold-up does not.  That takes the filter one
+ * step cheaper (exact, fast, off); no late picture for the calm time
+ * takes it one step back.  The calm time starts
  * at ENGINE_CALM_SECONDS and doubles, up to ENGINE_CALM_MAX_SECONDS, each
  * time the pictures fall late again within ENGINE_RELAPSE_SECONDS of a
  * step back, so that a file the decoder only just keeps up with does not
  * swing.  The times are the engine's clock (seconds).
  */
 #define ENGINE_LATE_SECONDS	1.0
+#define ENGINE_LATE_STEP	0.25
 #define ENGINE_CALM_SECONDS	10.0
 #define ENGINE_CALM_MAX_SECONDS	160.0
 #define ENGINE_RELAPSE_SECONDS	30.0
@@ -189,8 +199,8 @@ struct engine_queued {
  * converted and its place (the first sound's time after a flush, whether
  * the decoder trimmed a seek, whether the sound decoder was drained), the
  * end of the last picture, and the deblocking filter's following: deblock
- * is the filter chosen (MEDIA_DEBLOCK_*), late_since the clock's time when
- * the pictures began to come late (negative while they come in time),
+ * is the filter chosen (MEDIA_DEBLOCK_*), late_time the time late added up
+ * (seconds), judged_at the clock's time at the last picture judged,
  * calm_since when they began to come in time (negative while late),
  * calm_needed the calm time a step back takes now, stepped_back when the
  * last step back was (negative before any), and deblock_fixed 1 once the
@@ -291,7 +301,8 @@ struct media_engine {
 	unsigned deblock;
 	int came_late;
 	int unseen_told;
-	double late_since;
+	double late_time;
+	double judged_at;
 	double calm_since;
 	double calm_needed;
 	double stepped_back;
@@ -474,7 +485,8 @@ static void engine_video_reset(struct media_engine *engine);
 static int engine_queue_full(const struct media_engine *engine);
 static void engine_wait_room(struct media_engine *engine);
 static void engine_idle(struct media_engine *engine, unsigned milliseconds);
-static void engine_deblock_follow(struct media_engine *engine, double time, double clock, int playing);
+static unsigned engine_ring_limit(const struct media_engine *engine);
+static void engine_deblock_follow(struct media_engine *engine, double clock, int playing);
 static void engine_deblock_choose(struct media_engine *engine, unsigned deblock, double clock);
 static int64_t engine_frame_us(const struct media_engine *engine);
 static int engine_sound(struct media_engine *engine, int64_t time_us);
@@ -1591,7 +1603,6 @@ engine_create(
 		made->gpu_wanted = 1;
 	}
 	made->rate = 1.0;
-	made->late_since = -1.0;
 	made->calm_since = -1.0;
 	made->calm_needed = ENGINE_CALM_SECONDS;
 	made->stepped_back = -1.0;
@@ -1688,7 +1699,7 @@ engine_open_track(
 		gpu = engine->gpu_wanted;
 		options.flags = MEDIA_DECODER_GPU_HOLD;
 		if (gpu)
-			options.gpu_hold = MEDIA_GPU_HOLD;
+			options.gpu_hold = MEDIA_GPU_HOLD + ENGINE_PICTURES - ENGINE_PICTURES_FEWEST;
 	}
 	media_os_mutex_unlock(&engine->lock);
 
@@ -1982,6 +1993,7 @@ engine_feed_video_wanted(
 	struct media_engine *engine)
 {
 	unsigned count;
+	unsigned limit;
 
 	/* No video, or all of it read, or its decoder being replaced. */
 	if (!engine->has_video || engine->video_ended || engine->switching)
@@ -1998,8 +2010,9 @@ engine_feed_video_wanted(
 	/* The ring's room. */
 	media_os_mutex_lock(&engine->lock);
 	count = engine->picture_count;
+	limit = engine_ring_limit(engine);
 	media_os_mutex_unlock(&engine->lock);
-	if (count >= ENGINE_PICTURES)
+	if (count >= limit)
 		return 0;
 
 	/* Room. */
@@ -3197,8 +3210,8 @@ engine_picture_put(
 	media_os_mutex_unlock(&engine->lock);
 
 	/* The filter follows whether the picture came in time. */
-	engine_deblock_follow(engine, time, clock, playing);
 	engine->came_late = playing && time < clock + ENGINE_LATE_NEAR;
+	engine_deblock_follow(engine, clock, playing);
 
 	/* A late one the CPU decoded is shown whenever none waits, unless it is too late. */
 	quiet_ms = ENGINE_LATE_SHOW_MS;
@@ -3308,6 +3321,7 @@ engine_place(
 	struct media_engine *engine)
 {
 	unsigned slot;
+	unsigned limit;
 
 	/* Nothing held back. */
 	if (engine->held == NULL)
@@ -3321,7 +3335,8 @@ engine_place(
 	}
 
 	/* The ring is still full: the picture stays held back. */
-	if (engine->picture_count >= ENGINE_PICTURES) {
+	limit = engine_ring_limit(engine);
+	if (engine->picture_count >= limit) {
 		media_os_mutex_unlock(&engine->lock);
 		return ENGINE_FULL;
 	}
@@ -3871,11 +3886,32 @@ static void
 engine_wait_room(
 	struct media_engine *engine)
 {
+	unsigned limit;
+
 	/* Woken by a picture taken or a request, or after the wait; a decoder with no slot to decode into is looked at again after it. */
 	media_os_mutex_lock(&engine->lock);
-	if ((engine->picture_count >= ENGINE_PICTURES || engine->room_wait) && !engine->quit && !engine->seek_wanted)
+	limit = engine_ring_limit(engine);
+	if ((engine->picture_count >= limit || engine->room_wait) && !engine->quit && !engine->seek_wanted)
 		media_os_cond_wait_for(&engine->ready, &engine->lock, ENGINE_WAIT_MS);
 	media_os_mutex_unlock(&engine->lock);
+}
+
+/*
+ * Tells how many pictures the ring takes now (the lock held): the fewest,
+ * and one more for each picture the decoder keeps on the GPU for the engine
+ * beyond MEDIA_GPU_HOLD.  A decoder short of memory or of images keeps no
+ * more than that, nor does one whose pictures are in the CPU's memory.
+ */
+static unsigned
+engine_ring_limit(
+	const struct media_engine *engine)
+{
+	/* No more kept than usual. */
+	if (engine->gpu_hold <= MEDIA_GPU_HOLD)
+		return ENGINE_PICTURES_FEWEST;
+
+	/* As many more as the decoder keeps (it was asked for no more than the ring has). */
+	return ENGINE_PICTURES_FEWEST + engine->gpu_hold - MEDIA_GPU_HOLD;
 }
 
 /* Waits a number of milliseconds at most, unless a seek or the end is asked for (a picture taken wakes it too). */
@@ -3892,18 +3928,19 @@ engine_idle(
 }
 
 /*
- * Follows how the decoding keeps up, from a picture decoded for a time
- * (seconds) while the clock stood at clock, and makes the deblocking
+ * Follows how the decoding keeps up, from a picture decoded while the
+ * clock stood at clock (late or not: came_late), and makes the deblocking
  * filter cheaper or exact again by the rule above.  Nothing is judged
  * while the engine stands still.
  */
 static void
 engine_deblock_follow(
 	struct media_engine *engine,
-	double time,
 	double clock,
 	int playing)
 {
+	double passed;
+
 	/* A decoder without the choice is left alone. */
 	if (engine->deblock_fixed)
 		return;
@@ -3912,9 +3949,19 @@ engine_deblock_follow(
 	if (!playing)
 		return;
 
-	/* In time: the calm time runs. */
-	if (time >= clock) {
-		engine->late_since = -1.0;
+	/* The time since the last picture judged, as much of it as one may count for. */
+	passed = clock - engine->judged_at;
+	if (passed < 0.0)
+		passed = 0.0;
+	if (passed > ENGINE_LATE_STEP)
+		passed = ENGINE_LATE_STEP;
+	engine->judged_at = clock;
+
+	/* In time: half of it is taken off the time late, and the calm time runs. */
+	if (!engine->came_late) {
+		engine->late_time -= passed / 2.0;
+		if (engine->late_time < 0.0)
+			engine->late_time = 0.0;
 		if (engine->calm_since < 0.0)
 			engine->calm_since = clock;
 
@@ -3933,13 +3980,12 @@ engine_deblock_follow(
 		return;
 	}
 
-	/* Late: the late time runs. */
+	/* Late: the time late grows. */
 	engine->calm_since = -1.0;
-	if (engine->late_since < 0.0)
-		engine->late_since = clock;
+	engine->late_time += passed;
 
 	/* Not late for long enough yet. */
-	if (clock - engine->late_since < ENGINE_LATE_SECONDS)
+	if (engine->late_time < ENGINE_LATE_SECONDS)
 		return;
 
 	/* Late for long enough: falling late soon after a step back makes the next step back wait longer. */
@@ -3955,7 +4001,7 @@ engine_deblock_follow(
 	/* One step cheaper, unless the filter is already off; the late time starts again. */
 	if (engine->deblock != MEDIA_DEBLOCK_OFF)
 		engine_deblock_choose(engine, engine->deblock + 1U, clock);
-	engine->late_since = clock;
+	engine->late_time = 0.0;
 }
 
 /*
@@ -4233,7 +4279,8 @@ engine_seek(
 	engine->skip_before = start;
 	engine->seek_keeping = engine->has_video;
 	engine->last_picture_end = 0.0;
-	engine->late_since = -1.0;
+	engine->late_time = 0.0;
+	engine->judged_at = start;
 	engine->calm_since = -1.0;
 	engine->came_late = 0;
 
