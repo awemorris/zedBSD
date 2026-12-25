@@ -569,6 +569,10 @@ bind_frame_install(
 		host.remote = parent->host.remote;
 		host.remote_context = parent->host.remote_context;
 
+		/* Its workers are started as the parent's are; where they cannot be, it has no Worker. */
+		host.worker = parent->host.worker;
+		host.worker_context = parent->host.worker_context;
+
 		/* Its origin is the window's before any script of it runs. */
 		host.origin = &origin;
 
@@ -577,6 +581,10 @@ bind_frame_install(
 		error = bind_window_create(realm, document, &host, &made);
 		vm_heap_pretenure_end(heap);
 	}
+
+	/* A frame whose window can start no worker has no Worker. */
+	if (error == 0 && made->host.worker == NULL)
+		error = bind_window_set_worker(made, NULL, NULL);
 
 	/*
 	 * Blank and srcdoc contexts copy the parent's document base URL as it is now (one kept at the insertion: as it

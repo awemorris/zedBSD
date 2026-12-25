@@ -218,10 +218,10 @@ function documentError(name, operation, rest) {
   return name + ": Failed to execute '" + operation + "' on 'Document': " + rest;
 }
 same('cdata in html', function () { return document.createCDATASection('a'); },
-  documentError('NotSupportedError', 'createCDATASection', 'This operation is not supported for HTML documents.'));
+  documentError('NotSupportedError', 'createCDATASection', 'An HTML document has no CDATA sections.'));
 same('cdata in xml', function () { return made(x.createCDATASection('a')); }, ['[object CDATASection]', 1, '#cdata-section']);
 same('cdata with its end', function () { return x.createCDATASection('a]]>'); },
-  documentError('InvalidCharacterError', 'createCDATASection', "String cannot contain ']]>' since that is the end delimiter of a CData section."));
+  documentError('InvalidCharacterError', 'createCDATASection', "']]>' ends a CDATA section, so the data of one cannot hold it."));
 same('cdata without argument', function () { return x.createCDATASection(); },
   documentError('TypeError', 'createCDATASection', '1 argument required, but only 0 present.'));
 same('instruction', function () { return made(document.createProcessingInstruction('a', 'b')); }, ['[object ProcessingInstruction]', 1, 'a']);

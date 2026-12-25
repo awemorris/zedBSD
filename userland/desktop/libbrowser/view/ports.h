@@ -40,11 +40,13 @@ struct view_ports;
  * the queue's, or why not (the tape stays the caller's, and the end is
  * closed: a message that is lost would leave a gap in the numbers).  When
  * bounded, each reports ENOBUFS for a full queue or inbox and leaves the tape
- * the caller's and the end as it was.
+ * the caller's and the end as it was.  cut (NULL: none) is told of an end
+ * that was cut, once, after view_ports_send is done with the registry.
  */
 struct view_ports_route {
 	int (*to_view)(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 	int (*to_frame)(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
+	void (*cut)(void *context, uint64_t id);
 };
 
 /* Makes a registry and lets it go (what is left in it goes). */
@@ -66,6 +68,13 @@ int view_ports_open(struct view_ports *ports, uint64_t reserve, uint64_t *first,
  * and what is sent to it after are dropped, and no number is taken.
  */
 int view_ports_send(struct view_ports *ports, uint64_t from, struct bind_tape *tape);
+
+/*
+ * Sends the last message of an end to the other end of its pair, as
+ * view_ports_send does, but past the bound of its queue and past a cut: it
+ * tells that the sender is gone, so it is never the one that is dropped.
+ */
+void view_ports_send_last(struct view_ports *ports, uint64_t from, struct bind_tape *tape);
 
 /*
  * Sends a message again to an end under the number it has (it was waiting at

@@ -208,6 +208,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/mutation.c \
 	$(LIBBROWSER_DIR)/bind/prelude.c \
 	$(LIBBROWSER_DIR)/bind/port.c \
+	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
 	$(LIBBROWSER_DIR)/bind/style.c \
@@ -322,6 +323,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/frames.c \
 	$(LIBBROWSER_DIR)/view/remote.c \
 	$(LIBBROWSER_DIR)/view/ports.c \
+	$(LIBBROWSER_DIR)/view/worker.c \
 	$(LIBBROWSER_DIR)/view/front.c \
 	$(LIBBROWSER_DIR)/view/authenticate.c \
 	$(LIBBROWSER_DIR)/view/clipboard.c \
@@ -418,6 +420,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/layer.c \
 	$(LIBBROWSER_DIR)/paint/texture.c \
 	$(LIBBROWSER_DIR)/paint/canvas-gpu.c \
+	$(LIBBROWSER_DIR)/paint/video-gpu.c \
 	$(LIBBROWSER_DIR)/paint/diagnose.c \
 	$(LIBBROWSER_DIR)/paint/damage.c \
 	$(LIBBROWSER_DIR)/paint/vulkan.c

@@ -950,7 +950,7 @@
       function release() { keptGoing -= kept; kept = 0; }
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
       signal = request._signal;
-      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };
+      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('the signal was aborted and gave no reason', 'AbortError'); };
       if (signal && signal.aborted) { reject(abortReason()); return; }
       headers = new Headers(request._headers);
       body = request._body;
@@ -1246,7 +1246,7 @@
     set timeout(v) { this._timeout = Number(v) || 0; }
     get responseType() { return this._responseType; }
     set responseType(v) {
-      if (this._state >= 3) throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.", 'InvalidStateError');
+      if (this._state >= 3) throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': responseType is fixed once the request is LOADING or DONE.", 'InvalidStateError');
       this._responseType = String(v);
     }
     // The response as text, read from the bytes the first time it is asked for.
@@ -1287,7 +1287,7 @@
     _clear() { this._body = null; this._textCache = null; this._textEncoding = 0; this._responseCache = null; this._headed = false; this._chunks = null; }
     get responseText() {
       if (this._responseType !== '' && this._responseType !== 'text')
-        throw new DOMException("Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '" + this._responseType + "').", 'InvalidStateError');
+        throw new DOMException("Failed to read the 'responseText' property from 'XMLHttpRequest': responseText can be read only when 'responseType' is '' or 'text', and it is '" + this._responseType + "'.", 'InvalidStateError');
       return this._state === 4 || this._state === 3 ? this._textOf() : '';
     }
     get response() {
@@ -1324,7 +1324,7 @@
     }
     get responseXML() {
       if (this._responseType !== '' && this._responseType !== 'document')
-        throw new DOMException("Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document' (was '" + this._responseType + "').", 'InvalidStateError');
+        throw new DOMException("Failed to read the 'responseXML' property from 'XMLHttpRequest': responseXML can be read only when 'responseType' is '' or 'document', and it is '" + this._responseType + "'.", 'InvalidStateError');
       if (this._state !== 4) return null;
       return this._documentOf();
     }
@@ -1349,7 +1349,7 @@
       this._headers.append(n, v);
     }
     overrideMimeType(mime) {
-      if (this._state >= 3) throw new DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.", 'InvalidStateError');
+      if (this._state >= 3) throw new DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': The MIME type cannot be changed once the request is LOADING or DONE.", 'InvalidStateError');
       this._mime = String(mime);
     }
     getResponseHeader(name) { return this._state >= 2 ? this._responseHeaders.get(name) : null; }

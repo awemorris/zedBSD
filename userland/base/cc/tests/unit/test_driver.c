@@ -1038,12 +1038,15 @@ test_zcc_options(void)
 		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
 		/* A pass of the level is taken out, wherever the option is. */
 		{ "-O1 a.c", 0 },
-		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH },
-		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES },
-		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", 0 },
-		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
-		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
+		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH | IR_PASS_SLOT_SHARE },
+		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", IR_PASS_SLOT_SHARE },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share a.c", 0 },
+		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
+		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE },
 		{ "-O0 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
+		{ "-fno-zcc-pass=slot-share -O2 a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
+		{ "-Os -fno-zcc-pass=slot-share a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
 		{ "-fzcc-pass=place -fzcc-pass=address a.c", IR_PASS_PLACE | IR_PASS_ADDRESS },
 		{ "-fzcc-pass=place -fno-zcc-pass=place a.c", 0 },
 		{ "-fno-zcc-pass=place -fzcc-pass=place a.c", IR_PASS_PLACE },
@@ -5082,8 +5085,8 @@ test_branch_forms_end_to_end(void)
 		"-c -o text.o bf.s",
 		"-c -O1 -o jump.o bj.S",
 		"-c -O2 -o two.o bf.c",
-		"-c -O1 -fzcc-pass=short-branch -fzcc-pass=push-saves -o on.o bf.c",
-		"-c -O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -o off.o bf.c"
+		"-c -O1 -fzcc-pass=short-branch -fzcc-pass=push-saves -fzcc-pass=slot-share -o on.o bf.c",
+		"-c -O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share -o off.o bf.c"
 	};
 	char command[PATH_MAX_TEST];
 	const char *host_bin;
@@ -5117,7 +5120,7 @@ test_branch_forms_end_to_end(void)
 	status = run_command(command);
 	CHECK_I64(status, 0);
 
-	/* -O2 is -O1 with its two passes, and taking them out gives -O1 again. */
+	/* -O2 is -O1 with its three passes, and taking them out gives -O1 again. */
 	snprintf(command, sizeof(command), "cmp -s '%s/two.o' '%s/on.o'", run_directory, run_directory);
 	status = run_command(command);
 	CHECK_I64(status, 0);
@@ -5360,6 +5363,70 @@ test_function_alignment_end_to_end(void)
 
 		for (level = 0; level < ZC_COUNTOF(levels); level++) {
 			snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -c %s -o ao.o ao.c 2> ao.err; test $? -ne 0 && grep -q 'bytes of code padding' ao.err", run_directory, host_bin, targets[index].target, levels[level]);
+			status = run_command(command);
+			CHECK_I64(status, 0);
+		}
+	}
+}
+
+/*
+ * Checks the aligned attribute of functions: the largest of all the
+ * declarations of a name, never below what the level gives, on every target.
+ */
+static void
+test_aligned_functions_end_to_end(void)
+{
+	static const char source[] =
+		"__attribute__((aligned(64))) void f1(void) {}\n"
+		"void f2(void) __attribute__((aligned(32)));\n"
+		"void f2(void) {}\n"
+		"__attribute__((aligned(8))) void f3(void) {}\n"
+		"__attribute__((aligned(4))) void f4(void);\n"
+		"__attribute__((aligned(128))) void f4(void) {}\n"
+		"void f5(void) {}\n"
+		"void f5(void) __attribute__((aligned(256)));\n"
+		"static inline __attribute__((aligned(64))) int f6(void) { return 1; }\n"
+		"int (*keep)(void) = f6;\n"
+		"__attribute__((aligned)) void f7(void) {}\n"
+		"void f8(void) {}\n";
+	/* f3 asks for less than 16 bytes, f7 for the largest alignment of the target, f8 for nothing. */
+	static const struct {
+		const char *target;
+		const char *size;	/* at -Os, the other levels aligning each to 16 bytes at least */
+	} targets[] = {
+		{ "x86_64", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8  " },
+		{ "i386", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8  " },
+		{ "arm64", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8 2 " },
+		{ "riscv64", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8 1 " },
+		{ "ppc32", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8 2 " },
+		{ "ppc64", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8 2 " },
+		{ "m68k", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 1 f8 1 " }
+	};
+	static const char *const levels[] = { "-O0", "-O1", "-O2", "-Os" };
+	static const char usual[] = "f1 6 f2 5 f3 4 f4 7 f5 8 f6 6 f7 4 f8 4 ";
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	const char *wanted;
+	size_t index;
+	size_t level;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_aligned_functions_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("af.c", source);
+	for (index = 0; index < ZC_COUNTOF(targets); index++) {
+		for (level = 0; level < ZC_COUNTOF(levels); level++) {
+			wanted = usual;
+			if (strcmp(levels[level], "-Os") == 0)
+				wanted = targets[index].size;
+
+			/* The power of two each function's .p2align gives, as "name power", and the object is made. */
+			snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -S %s -o af.s af.c && '%s/cc' --target %s --sysroot /s -nostdinc -c %s -o af.o af.c && test \"$(awk '/^\\t\\.p2align/{p=$2; next} /^f[0-9]:$/{sub(/:/, \"\"); print $1 \" \" p} /:$/{p=\"\"}' af.s | sort | tr '\\n' ' ')\" = '%s'", run_directory, host_bin, targets[index].target, levels[level], host_bin, targets[index].target, levels[level], wanted);
 			status = run_command(command);
 			CHECK_I64(status, 0);
 		}
@@ -5697,7 +5764,7 @@ test_frame_limit_targets_end_to_end(void)
 		const char *target;
 		const char *lowered;
 	} cases[] = {
-		{ "x86_64", "/^\\tsubq\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 8; exit }" },
+		{ "x86_64", "/^\\tpushq\\t%/ { n += 8 } /^\\tsubq\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + n; exit }" },
 		{ "i386", "/^\\tsubl\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 4; exit }" },
 		{ "arm64", "/^\\tsub\\tsp, sp, #/ { sub(/.*#/, \"\"); print; exit } /^\\tmovz\\tx15, #/ { sub(/.*#/, \"\"); v = $0 } /^\\tsub\\tsp, sp, x15/ { print v; exit }" },
 		{ "riscv64", "/^\\taddi\\tsp, sp, -/ { sub(/.*-/, \"\"); n += $0 } /^\\tlui\\tt4, / { u = $NF } /^\\taddiw\\tt4, t4, / { l = $NF } /^\\tsub\\tsp, sp, t4/ { n += u * 4096 + l } /^\\.L[0-9]*\\.1:/ { exit } END { print n }" },
@@ -6920,6 +6987,7 @@ main(void)
 	test_push_saves_end_to_end();
 	test_size_passes_end_to_end();
 	test_function_alignment_end_to_end();
+	test_aligned_functions_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
 	test_fixed_address_end_to_end();
 	test_fixed_address_link_end_to_end();

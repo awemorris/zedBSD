@@ -1048,7 +1048,8 @@ turns it off.
 .B \-O3
 and
 .BR \-Ofast )
-adds a few passes, and
+adds a few passes, among them one that shares the stack frame between the
+local objects of blocks that are not inside each other, and
 .B \-Os
 (also
 .BR \-Oz )
@@ -1085,10 +1086,13 @@ and
 .B \-O2
 runs
 .B short\-branch
-(the short forms of x86_64 jumps to a label)
-and
+(the short forms of x86_64 jumps to a label),
 .B push\-saves
-(x86_64 saves of the preserved registers by push and pop);
+(x86_64 saves of the preserved registers by push and pop)
+and
+.B slot\-share
+(the local objects and temporaries of scopes that are not inside each other
+share their part of the stack frame);
 .B \-Os
 also runs
 .B size\-inline
@@ -1104,6 +1108,9 @@ to
 counted from 1 among the functions with a body, and compiles the others as
 .B \-O1
 does.
+.B short\-branch
+acts on a whole file, which the range does not confine: the jumps of all of
+its functions are shortened when one function has the pass.
 A range whose first number is above its last gives no function the set.
 .B \-fzcc\-opt\-list
 writes the number and name of each such function to the standard error.
@@ -2642,6 +2649,12 @@ on a
 which sets the alignment of the type it names, lower or higher than the
 natural one, as GCC and clang do (the size stays, so an array of elements
 whose size is not a multiple of that alignment is an error).
+On a function,
+.B aligned
+gives the least alignment of its code, the largest of all its declarations;
+a smaller one than the level gives has no effect, and at
+.B \-Os
+it is kept while the functions are otherwise not aligned.
 An object whose alignment is less than its size (a member of a packed
 structure, an object of a type that such a
 .B typedef

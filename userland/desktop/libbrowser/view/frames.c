@@ -36,6 +36,7 @@
 
 #include "view/frames.h"
 #include "view/remote.h"
+#include "view/worker.h"
 #include "page/page.h"
 #include "bind/internal.h"
 #include "base/base.h"
@@ -316,6 +317,9 @@ view_frames_deliver(
 {
 	/* The page's own thread's entries. */
 	view_remotes_deliver(frames->remotes, NULL);
+
+	/* The workers whose threads are over are reaped here, on the page's thread. */
+	view_workers_round(view_remotes_workers(frames->remotes));
 }
 
 /* The page's own thread takes the agent (and empties the dead frames it can). */

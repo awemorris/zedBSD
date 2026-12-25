@@ -310,6 +310,7 @@ main(
 	se_network_close(&main_app);
 	se_bluetooth_close(&main_app);
 	se_storage_close(&main_app);
+	se_licenses_close(&main_app);
 	se_updates_close(&main_app);
 	se_languages_close(&main_app);
 	se_timezone_close(&main_app);
@@ -568,6 +569,7 @@ main_loop(
 		se_network_poll(&main_app, now);
 		se_look_poll(&main_app, now);
 		se_storage_poll(&main_app, now);
+		se_licenses_poll(&main_app);
 		se_sharing_poll(&main_app);
 		se_remote_desktop_poll(&main_app);
 		se_printers_poll(&main_app);
@@ -842,6 +844,7 @@ main_timeout(
 	int sound;
 	int look;
 	int storage;
+	int licenses;
 	int machine;
 	int bluetooth;
 	int dialog;
@@ -897,6 +900,10 @@ main_timeout(
 	/* While a folder or the Trash is counted or emptied (ws089-p023). */
 	storage = se_storage_wait(&main_app);
 	limit = main_shorter(limit, storage);
+
+	/* While the licenses are being read. */
+	licenses = se_licenses_wait(&main_app);
+	limit = main_shorter(limit, licenses);
 
 	/* While a reading of the computer is due or waited for (ws188-p002). */
 	machine = se_machine_wait(&main_app);

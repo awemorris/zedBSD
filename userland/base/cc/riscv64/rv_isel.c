@@ -819,6 +819,9 @@ rv_map_registers(
 	     slot_number++) {
 		ir_slot = ir_slot_at(func, slot_number);
 		cg_slot_new(isel->out, ir_slot->size, ir_slot->align);
+
+		/* The object's scope decides which other slots may share its bytes. */
+		cg_slot_at(isel->out, slot_number)->scope = ir_slot->scope;
 	}
 
 	/* The registers fill a by-value aggregate parameter's slot eight bytes at a time, so the slot must be a multiple of eight. */

@@ -12,9 +12,11 @@
  *
  * Constant time.  Keys, the Poly1305 accumulator and the plaintext are
  * secret.  ChaCha20 is additions, XORs and rotations of 32-bit words.
- * Poly1305 is computed in radix 2^26 limbs with 64-bit products (no
- * 128-bit type, so it works on 32-bit machines), and its final reduction
- * and the comparison of tags use masks, never branches.
+ * For Poly1305 the accumulator is five 32-bit digits; each block is added,
+ * multiplied by the clamped r into eight digits with 64-bit column sums,
+ * and folded at 2^130 by adding five times the high part; the final
+ * reduction subtracts p through a mask.  No branch and no address depends
+ * on a secret.
  */
 
 #ifndef LIBCRYPTO_CRYC_CHACHA_H
@@ -37,19 +39,25 @@
 /*
  * A Poly1305 computation in progress (2.5).
  *
- * r is the clamped r (2.5, "clamp(r)") in five 26-bit limbs, s the other
- * half of the one-time key as four little-endian words, accumulator the
- * accumulator a in five 26-bit limbs (each limb may exceed 2^26 between
- * reductions, as the implementation's carries allow).  buffer holds used
- * bytes (0 to 15) of a block not yet absorbed.  Secret; wiped by
- * cryc_poly1305_final.
+ * The accumulator is kept in 32-bit digits, the clamped r and s as 32-bit
+ * words, and the bytes of an incomplete block wait in held until 16 have
+ * arrived or the tag is asked for.  Secret; wiped by cryc_poly1305_final.
  */
 struct cryc_poly1305 {
-	uint32_t r[5];
-	uint32_t s[4];
-	uint32_t accumulator[5];
-	uint8_t buffer[16];
-	size_t used;
+	/* The accumulator h, 32-bit digits, low first; h is below 2^131. */
+	uint32_t total[5];
+
+	/* The clamped r, 32-bit words, low first, each below 2^28. */
+	uint32_t multiplier[4];
+
+	/* s, 32-bit words, low first. */
+	uint32_t pad[4];
+
+	/* The bytes of an incomplete block. */
+	uint8_t held[16];
+
+	/* How many bytes of held are filled, 0 to 15. */
+	unsigned int held_size;
 };
 
 /*

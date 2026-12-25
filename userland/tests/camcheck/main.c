@@ -941,15 +941,22 @@ camcheck_jpeg_decode(
 		return EINVAL;
 	}
 
-	/* The header, RGB asked for. */
+	/* The header. */
 	jpeg_create_decompress(&info);
 	jpeg_mem_src(&info, complete, (unsigned long)length);
 	(void)jpeg_read_header(&info, TRUE);
+
+	/* Refuses a size other than the frame's, before anything is decoded. */
+	if (info.image_width != width || info.image_height != height) {
+		jpeg_destroy_decompress(&info);
+		free(complete);
+		return EINVAL;
+	}
+
+	/* The decoding, RGB asked for, at the header's size. */
 	info.out_color_space = JCS_RGB;
 	(void)jpeg_start_decompress(&info);
-	if (info.output_width != width ||
-	    info.output_height != height ||
-	    info.output_components != 3) {
+	if (info.output_components != 3) {
 		jpeg_destroy_decompress(&info);
 		free(complete);
 		return EINVAL;

@@ -379,7 +379,6 @@ set(MIKUTERM_SHARE
 	"fonts/keiland-tibetan.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"
 	"licenses/README.txt=${MIKUTERM_DIR}/files/licenses-README.txt"
 	"licenses/zedBSD-LICENSE.txt=${MIKUTERM_ROOT}/LICENSE"
-	"licenses/BearSSL-LICENSE.txt=${MIKUTERM_ROOT}/userland/base/libcrypto/BearSSL-LICENSE"
 	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
 	"licenses/JetBrainsMono-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/jetbrains-mono/LICENSE.txt"
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
@@ -462,6 +461,12 @@ foreach(pair IN LISTS MIKUTERM_SHARE MIKUTERM_FOLDER_FILES)
 		VERBATIM)
 	list(APPEND MIKUTERM_DIST_OUTPUTS ${MIKUTERM_DIST}/${name})
 endforeach()
+# What an earlier build of the directory left in share\licenses and the list no longer has.
+file(GLOB MIKUTERM_OLD_LICENSES ${MIKUTERM_DIST}/share/licenses/*)
+list(REMOVE_ITEM MIKUTERM_OLD_LICENSES ${MIKUTERM_DIST_OUTPUTS})
+if(MIKUTERM_OLD_LICENSES)
+	file(REMOVE ${MIKUTERM_OLD_LICENSES})
+endif()
 add_custom_command(OUTPUT ${MIKUTERM_DIST}/share/fonts/keiland-emoji.ttf
 	COMMAND ${CMAKE_COMMAND} -E copy ${MIKUTERM_NOTO_FILE} ${MIKUTERM_DIST}/share/fonts/keiland-emoji.ttf
 	DEPENDS ${MIKUTERM_NOTO_FILE}

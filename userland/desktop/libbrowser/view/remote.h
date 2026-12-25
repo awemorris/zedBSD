@@ -37,6 +37,7 @@
 #include <stdint.h>
 
 struct view_remotes;
+struct view_workers;
 struct view_frames;
 struct page;
 struct page_heap;
@@ -179,6 +180,9 @@ int view_remotes_stop(struct view_remotes *remotes, uint32_t task);
 
 /* Whether a frame has work left by a time on the monotonic clock, for a settle (the view's agent held); a frame found so wakes the page's own thread after its round. */
 int view_remotes_working(struct view_remotes *remotes, uint64_t by_ns);
+
+/* The workers of the view (worker.h), which its frames' registry carries the messages of. */
+struct view_workers *view_remotes_workers(struct view_remotes *remotes);
 
 /* Counts a present of the view's drawing (its thread): the frames whose animation frames wait for one wake. */
 void view_remotes_presented(struct view_remotes *remotes);

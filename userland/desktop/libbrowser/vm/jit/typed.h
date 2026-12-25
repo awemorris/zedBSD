@@ -30,6 +30,7 @@
 #ifndef KEILAND_BROWSER_VM_JIT_TYPED_H
 #define KEILAND_BROWSER_VM_JIT_TYPED_H
 
+#include "vm/jit/abi.h"
 #include "vm/jit/ir.h"
 #include "vm/jit/masm.h"
 
@@ -46,7 +47,7 @@ struct vm_jit_bl;
 #define VM_JIT_TYPED_NOTE_RESULT_DOUBLE	1U	/* the answer was a number that no int32 holds */
 
 /* A typed operation: gives its result's 64 bits, or says that the operands are not its to take (nothing is written then).  An operation of one operand takes 0 as right. */
-typedef int (*vm_jit_typed_function)(uint64_t left, uint64_t right, uint64_t *result);
+typedef int (VM_JIT_ABI *vm_jit_typed_function)(uint64_t left, uint64_t right, uint64_t *result);
 
 /* The same as machine code: the registers of the operands and of the result, and the label taken when it leaves. */
 typedef void (*vm_jit_typed_direct)(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);

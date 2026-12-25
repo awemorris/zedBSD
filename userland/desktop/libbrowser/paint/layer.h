@@ -106,12 +106,15 @@
 #define GPU_COMMAND_BACKDROP	3
 #define GPU_COMMAND_IMAGE	4
 #define GPU_COMMAND_BLEND	5
+#define GPU_COMMAND_VIDEO	6
 
 /*
  * One command: a range is count instances from the instance first; a hole is
  * the one instance first; a composition or a backdrop is the job first; an
  * image's is count instances from the instance first, drawn through the set of
- * the texture of that index (texture.h).
+ * the texture of that index (texture.h).  A video's is one instance first, not
+ * drawn: the quad of the number texture (video-gpu.h) is drawn in its place
+ * from the planes of the video's picture.
  */
 struct paint_gpu_command {
 	int kind;
@@ -358,6 +361,7 @@ void layer_pool_close(struct paint_gpu *gpu);
 int layer_take(struct paint_gpu *gpu, uint64_t key, uint32_t width, uint32_t height, int text, size_t *index, int *cached);
 int layer_take_temp(struct paint_gpu *gpu, uint32_t width, uint32_t height, size_t *index);
 void layer_give_back(struct paint_gpu *gpu, size_t index);
+int layer_filters_ready(const struct paint_gpu *gpu, const struct css_filter *filters, int count);
 int layer_filters(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, int turned);
 void layer_frame_begin(struct paint_gpu *gpu);
 void layer_frame_end(struct paint_gpu *gpu);

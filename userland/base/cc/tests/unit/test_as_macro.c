@@ -625,11 +625,11 @@ test_passes(void)
 	expect_text(&result, numbered, sizeof(numbered));
 	run_free(&result);
 
-	/* A count that is a distance between two labels is refused where the layout is chosen later. */
+	/* A count that is a distance over a branch the layout may lengthen is refused. */
 	run_with(&result,
 		 &as_toy_relax_ops,
 		 "a:\n"
-		 "t.nop\n"
+		 "t.br b\n"
 		 "b:\n"
 		 ".rept b - a\n"
 		 ".byte 5\n"
@@ -870,13 +870,19 @@ test_conditional_passes(void)
 	expect_text(&result, settled, sizeof(settled));
 	run_free(&result);
 
-	/* A distance between two labels is refused where the layout is chosen later, and taken where it is final. */
+	/* A distance over a branch the layout may lengthen is refused; one over fixed instructions, and any where the layout is final, is taken. */
 	run_with(&result,
 		 &as_toy_relax_ops,
-		 "a:\nt.nop\nb:\n.if b - a\n.byte 1\n.endif\n");
+		 "a:\nt.br b\nb:\n.if b - a\n.byte 1\n.endif\n");
 	CHECK_I64(result.status, -1);
 	said = run_said(&result, "known before the layout");
 	CHECK_I64(said, 1);
+	run_free(&result);
+	run_with(&result,
+		 &as_toy_relax_ops,
+		 "a:\nt.nop\nb:\n.if b - a\n.byte 1\n.endif\n");
+	CHECK_I64(result.status, 0);
+	expect_text(&result, distance, sizeof(distance));
 	run_free(&result);
 	expect_bytes("a:\nt.nop\nb:\n.if b - a\n.byte 1\n.endif\n", distance, sizeof(distance));
 }

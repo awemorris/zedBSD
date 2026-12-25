@@ -268,13 +268,15 @@ MIKUSCAPE_LICENSES = \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	RFC7932-BSD-2-Clause.txt=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
-	BearSSL-LICENSE.txt=userland/base/libcrypto/BearSSL-LICENSE \
 	$(if $(filter aarch64,$(WIN32_ARCH)),arm_neon-LICENSE.txt=userland/desktop/libmedia/arm_neon-LICENSE) \
 	libjpeg-README.ijg.txt=userland/desktop/libjpeg/README.ijg \
 	libjpeg-LICENSE.md.txt=userland/desktop/libjpeg/LICENSE.md \
 	libwebp-COPYING.txt=userland/desktop/libwebp/libwebp-COPYING \
 	libwebp-PATENTS.txt=userland/desktop/libwebp/libwebp-PATENTS
 MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
+
+# What an earlier build of the directory left in share/licenses that the list no longer has (dist removes it).
+MIKUSCAPE_LICENSE_STRAYS = $(filter-out $(MIKUSCAPE_LICENSE_COPIES),$(wildcard $(MIKUSCAPE_WIN32_DIST)/share/licenses/*))
 
 MIKUSCAPE_ZIP := $(MIKUSCAPE_WIN32_BUILD)/Mikuscape-$(MIKUSCAPE_VERSION)-$(WIN32_NAME).zip
 
@@ -345,6 +347,7 @@ all: layers libbrowser-core libraries vulkan $(MIKUSCAPE_WIN32_OBJ)/toolchain.tx
 program: $(MIKUSCAPE_PROGRAM) $(MIKUSCAPE_DEBUG)
 dist: $(MIKUSCAPE_WIN32_DIST)/Mikuscape.exe $(MIKUSCAPE_SHARE_COPIES) $(MIKUSCAPE_LICENSE_COPIES) \
 	$(MIKUSCAPE_WIN32_DIST)/share/certs/ca-certificates.pem
+	$(if $(MIKUSCAPE_LICENSE_STRAYS),rm -f $(MIKUSCAPE_LICENSE_STRAYS))
 zip: $(MIKUSCAPE_ZIP)
 icon: $(MIKUSCAPE_ICON)
 

@@ -19,6 +19,9 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/machine.c \
 	userland/desktop/settings/page-home.c \
 	userland/desktop/settings/page-about.c \
+	userland/desktop/settings/page-licenses.c \
+	userland/desktop/settings/licenses-load.c \
+	userland/desktop/settings/licenses.c \
 	userland/desktop/settings/welcome.c \
 	userland/desktop/settings/media.c \
 	userland/desktop/settings/page-users.c \

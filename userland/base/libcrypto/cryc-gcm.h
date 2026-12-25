@@ -13,10 +13,18 @@
  * state are secret.  The GHASH multiplication (6.3, Algorithm 1) is done
  * without a table indexed by H or by the data and without a branch on
  * them: on a machine whose integer multiplication takes the same time for
- * every operand (x86-64, arm64, riscv64) as a carry-less product made from
- * integer multiplications of numbers with holes in them, and on any other
- * machine as the bit-by-bit loop of Algorithm 1, with each "if x_i = 1" and
- * "if LSB1(V) = 1" turned into a mask.  Both give the product of Algorithm 1.
+ * every operand (x86-64, arm64, riscv64) a block is read as a big-endian
+ * 128-bit integer, whose carry-less product with H read the same way holds
+ * the coefficients of the product in reverse order; the low 126 bits of H
+ * are cut into six 21-bit pieces and the data into pieces of 43, 43 and 42
+ * bits, each split into the three classes of its bit positions modulo 3;
+ * the integer product of two classes keeps every column count below 8, so
+ * its parity bits are the carry-less product, and the 18 piece products,
+ * with the two top bits of H as masks, are combined with exclusive ors and
+ * reduced by the polynomial of 6.3.  On any other machine it is the
+ * bit-by-bit loop of Algorithm 1, with each "if x_i = 1" and
+ * "if LSB1(V) = 1" turned into a mask.  Both give the product of
+ * Algorithm 1.
  * A key whose AES is in the form of the AES instructions (cryc-aes.h) also
  * does GHASH with the carry-less multiplication instruction (PCLMULQDQ),
  * which takes the same time for every operand.  Tags are compared with
