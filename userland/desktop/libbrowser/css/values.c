@@ -8683,6 +8683,24 @@ values_single(
 			return 0;
 		}
 
+		/* justify-items accepts legacy paired with left, right, or center in either order. */
+		if (property == CSS_PROP_JUSTIFY_ITEMS &&
+		    (css_ident_equal(parts[0], "legacy") || css_ident_equal(parts[1], "legacy"))) {
+			const struct css_token *other;
+
+			other = css_ident_equal(parts[0], "legacy") ? parts[1] : parts[0];
+			value->kind = CSS_VALUE_KEYWORD;
+			if (css_ident_equal(other, "left"))
+				value->keyword = CSS_ALIGN_LEFT | 0x8000;
+			else if (css_ident_equal(other, "right"))
+				value->keyword = CSS_ALIGN_RIGHT | 0x8000;
+			else if (css_ident_equal(other, "center"))
+				value->keyword = CSS_ALIGN_CENTER | 0x8000;
+			else
+				return EINVAL;
+			return 0;
+		}
+
 		/* Only safe or unsafe can prefix the remaining single-position parser. */
 		is_safe = css_ident_equal(parts[0], "safe");
 		if (!is_safe) {
@@ -8946,8 +8964,15 @@ values_single(
 	case CSS_PROP_FLEX_WRAP:
 		table = values_flex_wrap;
 		break;
-	case CSS_PROP_JUSTIFY_CONTENT:
 	case CSS_PROP_JUSTIFY_ITEMS:
+		if (css_ident_equal(&tokens[0], "legacy")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_ALIGN_NORMAL | 0x8000;
+			return 0;
+		}
+		table = values_align;
+		break;
+	case CSS_PROP_JUSTIFY_CONTENT:
 	case CSS_PROP_ALIGN_ITEMS:
 	case CSS_PROP_ALIGN_CONTENT:
 	case CSS_PROP_ALIGN_SELF:
@@ -16503,11 +16528,17 @@ values_place_value(
 {
 	const struct css_token *token;
 
-	/* A prefix word takes the word after it. */
+	/* A prefix word takes the word after it; legacy pairs with a side only in the justify (second) slot. */
 	token = &tokens[starts[first]];
 	if (first + 1U < components && token->type == CSS_TOKEN_IDENT &&
 	    (css_ident_equal(token, "first") || css_ident_equal(token, "last") ||
-	    css_ident_equal(token, "safe") || css_ident_equal(token, "unsafe")))
+	    css_ident_equal(token, "safe") || css_ident_equal(token, "unsafe") ||
+	    (first > 0U && css_ident_equal(token, "legacy"))))
+		return first + 2U;
+	if (first > 0U && first + 1U < components && tokens[starts[first + 1U]].type == CSS_TOKEN_IDENT &&
+	    css_ident_equal(&tokens[starts[first + 1U]], "legacy") &&
+	    token->type == CSS_TOKEN_IDENT &&
+	    (css_ident_equal(token, "left") || css_ident_equal(token, "right") || css_ident_equal(token, "center")))
 		return first + 2U;
 
 	/* One word. */

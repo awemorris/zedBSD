@@ -6720,6 +6720,10 @@ cascade_compute(
 		style->visibility_collapse = parent->visibility_collapse;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
+		if ((parent->flex_keywords & 0x4000000u) != 0U) {
+			style->justify_items = parent->justify_items;
+			style->flex_keywords |= 0x4000000u;
+		}
 		style->quotes = parent->quotes;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
 		style->text_underline_offset = parent->text_underline_offset;
@@ -22447,7 +22451,21 @@ cascade_apply(
 		cascade_align(style, 1u, &style->justify_content, value->keyword);
 		break;
 	case CSS_PROP_JUSTIFY_ITEMS:
-		cascade_align(style, 0x200u, &style->justify_items, value->keyword);
+		if (value->keyword == (CSS_ALIGN_NORMAL | 0x8000)) {
+			style->flex_keywords &= ~0x6002200u;
+			if (parent != NULL && (parent->flex_keywords & 0x4000000u) != 0U) {
+				style->justify_items = parent->justify_items;
+				style->flex_keywords |= 0x4000000u;
+			} else {
+				style->justify_items = CSS_ALIGN_NORMAL;
+			}
+		} else if ((value->keyword & 0x8000) != 0) {
+			style->justify_items = value->keyword & ~0x8000;
+			style->flex_keywords = (style->flex_keywords & ~0x6002200u) | 0x4000000u;
+		} else {
+			style->flex_keywords &= ~0x4000000u;
+			cascade_align(style, 0x200u, &style->justify_items, value->keyword);
+		}
 		break;
 	case CSS_PROP_ALIGN_ITEMS:
 		cascade_align(style, 4u, &style->align_items, value->keyword);
@@ -22952,7 +22970,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_JUSTIFY_ITEMS:
 		style->justify_items = parent->justify_items;
-		style->flex_keywords = (style->flex_keywords & ~0x2002200u) | (parent->flex_keywords & 0x2002200u);
+		style->flex_keywords = (style->flex_keywords & ~0x6002200u) | (parent->flex_keywords & 0x6002200u);
 		break;
 	case CSS_PROP_ALIGN_ITEMS:
 		style->align_items = parent->align_items;

@@ -192,6 +192,7 @@ enum computed_property {
 	COMPUTED_ISOLATION,
 	COMPUTED_OVERLAY,
 	COMPUTED_OUTLINE,
+	COMPUTED_PLACE_ITEMS,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -776,6 +777,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "flex-basis", COMPUTED_FLEX_BASIS },
 	{ "justify-content", COMPUTED_JUSTIFY_CONTENT },
 	{ "justify-items", COMPUTED_JUSTIFY_ITEMS },
+	{ "place-items", COMPUTED_PLACE_ITEMS },
 	{ "align-items", COMPUTED_ALIGN_ITEMS },
 	{ "align-self", COMPUTED_ALIGN_SELF },
 	{ "justify-self", COMPUTED_JUSTIFY_SELF },
@@ -5254,8 +5256,38 @@ computed_write_keyword(
 		error = computed_align(style->justify_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->justify_content, style->flex_keywords, 1u, out);
 		break;
 	case COMPUTED_JUSTIFY_ITEMS:
-		error = computed_align(style->justify_items, style->flex_keywords, 0x200u, out);
+		error = 0;
+		if ((style->flex_keywords & 0x4000000u) != 0U)
+			error = computed_ascii("legacy ", out);
+		if (error == 0)
+			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, out);
 		break;
+	case COMPUTED_PLACE_ITEMS: {
+		struct wb_units align_part;
+		struct wb_units justify_part;
+
+		wb_units_init(&align_part);
+		wb_units_init(&justify_part);
+		if (style->last_baselines & 4u)
+			error = computed_ascii("last baseline", &align_part);
+		else
+			error = computed_align(style->align_items, style->flex_keywords, 4u, &align_part);
+		if (error == 0 && (style->flex_keywords & 0x4000000u) != 0U)
+			error = computed_ascii("legacy ", &justify_part);
+		if (error == 0)
+			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, &justify_part);
+		if (error == 0)
+			error = wb_units_append(out, align_part.data, align_part.length);
+		if (error == 0 && (align_part.length != justify_part.length ||
+		    (align_part.length != 0U && memcmp(align_part.data, justify_part.data, align_part.length * sizeof(uint16_t)) != 0))) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = wb_units_append(out, justify_part.data, justify_part.length);
+		}
+		wb_units_release(&justify_part);
+		wb_units_release(&align_part);
+		break;
+	}
 	case COMPUTED_ALIGN_ITEMS:
 		if (style->last_baselines & 4u)
 			error = computed_ascii("last baseline", out);
