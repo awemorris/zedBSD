@@ -1718,6 +1718,7 @@ media_fetch_start(
 	struct wb_buffer final;
 	struct page *page;
 	int remote;
+	int own;
 	int error;
 
 	/* The location kept. */
@@ -1726,8 +1727,13 @@ media_fetch_start(
 	if (media->location == NULL)
 		return ENOMEM;
 
-	/* A local file by its path. */
+	/* A local file by its path, which only a document of the file profile reads: any other's source fails, whether or not the file exists. */
 	if (wb_os_path_is_absolute(media->location)) {
+		own = bind_origin_owns_url(media_document_origin(media), media->location);
+		if (!own) {
+			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+			return 0;
+		}
 		media->local = 1;
 		media_start(media, NULL, 0U);
 		return 0;
