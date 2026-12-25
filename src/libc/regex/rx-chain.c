@@ -514,6 +514,7 @@ step_reference(
 
 	/* Ignoring case, the characters are compared one by one. */
 	if (state->icase != 0) {
+		/* One character of the group against one of the subject. */
 		while (from < to) {
 			result = spend(state, 1);
 			if (result == CHAIN_LONG)
@@ -664,6 +665,7 @@ record_match(
 	if (state->found != 0) {
 		better = end > state->best_end;
 		if (end == state->best_end) {
+			/* The first item that ends elsewhere decides. */
 			for (i = 0; i < state->chain->count; i++) {
 				if (key[i] == state->best_key[i])
 					continue;
@@ -683,7 +685,7 @@ record_match(
 	memcpy(state->best_end_of, state->group_end, sizeof state->group_end);
 }
 
-/* Counts steps: LONG when this start, or all of them, have taken too many. */
+/* Counts steps: returns CHAIN_LONG when this start, or all of them, have taken too many, else 0. */
 static int
 spend(
 	struct chain_state *state,
@@ -695,5 +697,5 @@ spend(
 		return CHAIN_LONG;
 
 	/* Succeeded: there is room for more. */
-	return CHAIN_NONE;
+	return 0;
 }

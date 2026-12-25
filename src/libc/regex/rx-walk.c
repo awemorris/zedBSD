@@ -346,6 +346,7 @@ walk_add(
 		edge->to = to;
 		edge->op_first = (uint32_t)builder->ops;
 		edge->op_count = (uint32_t)depth;
+		/* One operation for each marked instruction of the path, in order. */
 		for (i = 0; i < depth; i++) {
 			mark = &builder->pool->inst[builder->path[i]];
 			op = &builder->op[builder->ops + i];
@@ -379,6 +380,7 @@ make_sets(
 
 	/* Every place puts itself in the sets of the characters it takes and of where it leads. */
 	for (place = 0; place < (uint32_t)walk->count; place++) {
+		/* The characters below 128 it takes. */
 		for (c = 0; c < 128; c++) {
 			if (((scan->place[place].ascii[c >> 5] >> (c & 31U)) & 1U) != 0)
 				walk->takes[c].word[place >> 5] |= (uint32_t)1U << (place & 31U);
@@ -427,6 +429,7 @@ find_alive(
 	candidates = walk->last;
 	memset(&previous, 0, sizeof previous);
 	for (position = end; position > start; position -= width) {
+		/* Reads the character that ends at the position. */
 		width = __zed_rx_decode_before(subject->bytes, start, position, &code);
 
 		/* Keeps the candidates that take the character. */
@@ -434,6 +437,7 @@ find_alive(
 			live.word[0] = candidates.word[0] & walk->takes[code].word[0];
 			live.word[1] = candidates.word[1] & walk->takes[code].word[1];
 		} else {
+			/* A character above 127 is asked of each candidate's instruction. */
 			memset(&live, 0, sizeof live);
 			for (place = 0; place < (uint32_t)walk->count; place++) {
 				if (has_place(&candidates, place) == 0)
@@ -453,6 +457,8 @@ find_alive(
 			continue;
 		previous = live;
 		memset(&candidates, 0, sizeof candidates);
+
+		/* Joins what leads to each live place. */
 		for (place = 0; place < (uint32_t)walk->count; place++) {
 			if (has_place(&live, place) == 0)
 				continue;
