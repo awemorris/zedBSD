@@ -1797,13 +1797,17 @@ module_refused(
 	const char *url,
 	const char *origin)
 {
+	struct bind_window *window;
 	struct wb_buffer message;
 
-	wb_buffer_init(&message);
-	if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
-	    url, origin) == 0)
-		bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&message));
-	wb_buffer_release(&message);
+	window = modules_window(m);
+	if (window != NULL) {
+		wb_buffer_init(&message);
+		if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
+		    url, origin) == 0)
+			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+		wb_buffer_release(&message);
+	}
 	return EACCES;
 }
 
@@ -2058,6 +2062,11 @@ module_report(
 
 	window = modules_window(m);
 	realm = modules_realm(m);
+	if (window == NULL) {
+		if (status == VM_THROWN && realm != NULL)
+			realm->exception = VM_VALUE_UNDEFINED;
+		return;
+	}
 	if (status == VM_THROWN) {
 		bind_report_exception_at(window, realm->exception, 1U, 1U);
 		realm->exception = VM_VALUE_UNDEFINED;
