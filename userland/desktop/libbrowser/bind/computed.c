@@ -7922,6 +7922,8 @@ computed_align(
 	int error;
 
 	error = 0;
+	if (value == CSS_ALIGN_ANCHOR_CENTER)
+		return computed_ascii("anchor-center", out);
 	if ((flags & (bit << 4)) != 0U)
 		error = computed_ascii("safe ", out);
 	else if ((flags & (bit << 16)) != 0U)
@@ -7936,8 +7938,6 @@ computed_align(
 		error = computed_ascii((flags & bit) != 0U ? "flex-end" : "end", out);
 		return error;
 	}
-	if (value == CSS_ALIGN_ANCHOR_CENTER)
-		return computed_ascii("anchor-center", out);
 	error = computed_name(computed_justifies, 14, value, out);
 	return error;
 }

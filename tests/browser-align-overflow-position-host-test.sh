@@ -10,7 +10,8 @@ set -u
 cd "$(dirname -- "$0")/.."
 root=$(pwd)
 browser=${BROWSER:-$root/build/browser-linux/bin/browser}
-work=${1:-$root/build/tmp/browser-align-overflow-position}
+mkdir -p "$root/build/tmp" || exit 1
+work=${1:-$(mktemp -d "$root/build/tmp/browser-align-overflow-position.XXXXXX")}
 name=browser-align-overflow-position-host-test
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
@@ -34,13 +35,20 @@ check('align-self', 'center');
 check('justify-self', 'unsafe end');
 check('justify-self', 'unsafe left');
 check('justify-self', 'safe right');
+check('justify-self', 'unsafe anchor-center');
+check('justify-self', 'safe anchor-center');
+check('align-self', 'unsafe anchor-center');
+check('align-self', 'safe anchor-center');
 check('align-items', 'unsafe center');
 check('align-items', 'unsafe flex-end');
 check('justify-items', 'unsafe center');
+check('justify-items', 'unsafe anchor-center');
 check('align-content', 'unsafe center');
 check('align-content', 'unsafe space-between');
+check('align-content', 'unsafe anchor-center');
 check('justify-content', 'unsafe center');
 check('justify-content', 'unsafe left');
+check('justify-content', 'unsafe anchor-center');
 </script>
 </body>
 HTML
@@ -92,13 +100,20 @@ want = [
 	'CHK justify-self unsafe end [unsafe end] [unsafe end] true',
 	'CHK justify-self unsafe left [unsafe left] [unsafe left] true',
 	'CHK justify-self safe right [safe right] [safe right] true',
+	'CHK justify-self unsafe anchor-center [unsafe anchor-center] [anchor-center] true',
+	'CHK justify-self safe anchor-center [safe anchor-center] [anchor-center] true',
+	'CHK align-self unsafe anchor-center [unsafe anchor-center] [anchor-center] true',
+	'CHK align-self safe anchor-center [safe anchor-center] [anchor-center] true',
 	'CHK align-items unsafe center [unsafe center] [unsafe center] true',
 	'CHK align-items unsafe flex-end [unsafe flex-end] [unsafe flex-end] true',
 	'CHK justify-items unsafe center [unsafe center] [unsafe center] true',
+	'CHK justify-items unsafe anchor-center [] [normal] false',
 	'CHK align-content unsafe center [unsafe center] [unsafe center] true',
 	'CHK align-content unsafe space-between [] [normal] false',
+	'CHK align-content unsafe anchor-center [] [normal] false',
 	'CHK justify-content unsafe center [unsafe center] [unsafe center] true',
 	'CHK justify-content unsafe left [unsafe left] [unsafe left] true',
+	'CHK justify-content unsafe anchor-center [] [normal] false',
 ]
 dyn = lines(sys.argv[2], 'DYN ')
 want_dyn = ['DYN safe center unsafe left']

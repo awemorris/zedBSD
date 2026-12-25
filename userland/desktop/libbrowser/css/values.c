@@ -9759,7 +9759,7 @@ values_single(
 		    value->keyword != CSS_ALIGN_CENTER && value->keyword != CSS_ALIGN_FLEX_START &&
 		    value->keyword != CSS_ALIGN_FLEX_END && value->keyword != CSS_ALIGN_SELF_START &&
 		    value->keyword != CSS_ALIGN_SELF_END && value->keyword != CSS_ALIGN_LEFT &&
-		    value->keyword != CSS_ALIGN_RIGHT)
+		    value->keyword != CSS_ALIGN_RIGHT && value->keyword != CSS_ALIGN_ANCHOR_CENTER)
 			return EINVAL;
 		is_safe = css_ident_equal(parts[0], "safe");
 		if (is_safe)
