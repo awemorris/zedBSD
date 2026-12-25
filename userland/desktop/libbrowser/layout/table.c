@@ -118,6 +118,7 @@ static int table_span(const struct layout_box *cell, const char *name);
 static int table_measure(struct layout_tree *tree, struct layout_box *box, struct table_state *state);
 static int table_cell_widths(struct layout_tree *tree, struct layout_box *cell, layout_unit containing, layout_unit *least, layout_unit *most, int *fixed, float *percent);
 static layout_unit table_wanted(const struct table_state *state, layout_unit spacing, layout_unit sum_most);
+static int table_compare_spans(const void *left, const void *right);
 static void table_spread_percent(struct table_state *state, int first, int span, float percent);
 static void table_spread_min(struct table_state *state, int first, int span, layout_unit wanted);
 static void table_spread_max(struct table_state *state, int first, int span, layout_unit wanted);
@@ -703,12 +704,10 @@ table_measure(
 	struct table_state *state)
 {
 	struct table_cell *cell;
-	struct table_cell *other;
-	size_t *spans;
+	struct table_cell **spans;
 	size_t span_count;
 	size_t index;
 	size_t pos;
-	size_t key;
 	layout_unit narrow;
 	layout_unit wide;
 	float percent;
@@ -756,7 +755,7 @@ table_measure(
 	if (span_count == 0U)
 		return 0;
 
-	/* Collects the indices of all spanning cells so they can be ordered by span length. */
+	/* Collects the spanning cells so they can be ordered by span length. */
 	spans = malloc(span_count * sizeof(*spans));
 	if (spans == NULL)
 		return ENOMEM;
@@ -766,28 +765,16 @@ table_measure(
 		cell = wb_vector_at(&state->cells, index);
 		if (cell->span == 1 || cell->column + cell->span > state->columns)
 			continue;
-		spans[pos] = index;
+		spans[pos] = cell;
 		pos++;
 	}
 
-	/* Sorts spanning cells by ascending span length, preserving document order within each span. */
-	for (index = 1U; index < span_count; index++) {
-		key = spans[index];
-		cell = wb_vector_at(&state->cells, key);
-		pos = index;
-		while (pos > 0U) {
-			other = wb_vector_at(&state->cells, spans[pos - 1U]);
-			if (other->span <= cell->span)
-				break;
-			spans[pos] = spans[pos - 1U];
-			pos--;
-		}
-		spans[pos] = key;
-	}
+	/* The shorter spans first, those of one length in the document's order. */
+	qsort(spans, span_count, sizeof(*spans), table_compare_spans);
 
 	/* Distributes each spanning cell's percentage, min-content and max-content widths across its columns. */
 	for (index = 0; index < span_count; index++) {
-		cell = wb_vector_at(&state->cells, spans[index]);
+		cell = spans[index];
 		error = table_cell_widths(tree, cell->box, box->width, &narrow, &wide, &fixed, &percent);
 		if (error != 0) {
 			free(spans);
@@ -895,6 +882,25 @@ table_cell_widths(
 
 	/* Succeeded: the widths are measured. */
 	return 0;
+}
+
+/* Orders two spanning cells (pointers into the table's cells) by their spans, then as they are in the document. */
+static int
+table_compare_spans(
+	const void *left,
+	const void *right)
+{
+	const struct table_cell *first;
+	const struct table_cell *second;
+
+	/* The spans, then the places in the vector. */
+	first = *(struct table_cell *const *)left;
+	second = *(struct table_cell *const *)right;
+	if (first->span != second->span)
+		return first->span < second->span ? -1 : 1;
+	if (first == second)
+		return 0;
+	return first < second ? -1 : 1;
 }
 
 /*

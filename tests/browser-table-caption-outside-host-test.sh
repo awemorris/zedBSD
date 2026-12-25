@@ -172,6 +172,29 @@ else:
 sys.exit(0 if ok else 1)
 PY
 
+# What overflow cuts of a table: hidden and clip do (at the rounded corners too), auto and scroll do not.
+cat > "$work/overflow.html" <<'HTML'
+<!DOCTYPE html><style>body{margin:0}table{width:200px;height:40px;border-spacing:0;margin:0 0 10px 0}td{padding:0;background:rgb(0,255,0)}b{position:relative;left:150px;display:block;width:100px;height:10px;background:rgb(0,0,255)}caption{height:20px;background:rgb(255,0,0)}</style>
+<table style="overflow:hidden;border-radius:20px"><td><b></b></table>
+<table style="overflow:clip"><td><b></b></table>
+<table style="overflow:auto"><td><b></b></table>
+<table style="overflow:scroll"><td><b></b></table>
+<table style="overflow:hidden;border-radius:20px"><caption></caption><td><b></b></table>
+HTML
+timeout 60 "$browser" --render --output="$work/overflow.ppm" --width=300 --height=300 --settle-ms=300 "$work/overflow.html" > "$work/overflow.out" 2>&1
+/usr/bin/python3 -I - "$work/overflow.ppm" <<'PY' || { echo "$name: FAIL"; exit 1; }
+import sys
+pixels = open(sys.argv[1], 'rb').read()[-300 * 300 * 3:]
+def at(x, y):
+    return pixels[(y * 300 + x) * 3:(y * 300 + x) * 3 + 3].hex()
+got = [at(1, 1), at(100, 20), at(225, 20), at(225, 70), at(225, 120), at(225, 170), at(1, 201), at(100, 205), at(225, 240)]
+want = ['ffffff', '00ff00', 'ffffff', 'ffffff', '0000ff', '0000ff', 'ffffff', 'ff0000', 'ffffff']
+if got != want:
+    print("FAIL table-overflow: got", got, "want", want)
+    sys.exit(1)
+print("PASS table-overflow")
+PY
+
 timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=200 "$work/dynamic.html" > "$work/dynamic.out" 2>&1
 grep -E '^(PASS|FAIL|DONE) ' "$work/dynamic.out"
 if ! grep -q '^DONE PASS$' "$work/dynamic.out"; then

@@ -281,6 +281,9 @@ struct layout_memo_out {
 	layout_unit grid_content;
 	layout_unit control_baseline;
 	int has_baseline;
+	/* The heights of a table's captions above and below its rows. */
+	layout_unit table_caption_top;
+	layout_unit table_caption_bottom;
 	/*
 	 * The narrowest width of the content and what it was measured under (layout_box.min_content and after): a layout
 	 * that shrinks the box to fit measures it, and the width an aspect-ratio carries over is floored by it.
