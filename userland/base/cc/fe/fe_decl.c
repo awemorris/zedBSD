@@ -7987,8 +7987,8 @@ attrs_present(
 	if (attrs->has_visibility != 0 || attrs->section != NULL)
 		return 1;
 
-	/* used or noreturn was asked for. */
-	if (attrs->used != 0 || attrs->noreturn != 0)
+	/* used, retain, or noreturn was asked for. */
+	if (attrs->used != 0 || attrs->retain != 0 || attrs->noreturn != 0)
 		return 1;
 
 	/* No attribute. */
@@ -8034,9 +8034,12 @@ fe_decl_merge_attrs(
 	if (from->alias != NULL)
 		into->alias = from->alias;
 
-	/* A used symbol stays used. */
+	/* A used or retained symbol stays so. */
 	if (from->used != 0)
 		into->used = 1;
+
+	if (from->retain != 0)
+		into->retain = 1;
 
 	/* A function that may not be inlined, or has to be, stays so. */
 	if (from->noinline != 0)

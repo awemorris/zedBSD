@@ -392,6 +392,8 @@ test_builtin_attributes(void)
 	                   "int mp __attribute__((visibility(\"protected\"))) = 3;\n"
 	                   "int mi __attribute__((visibility(\"internal\"))) = 4;\n"
 	                   "int ms __attribute__((section(\".foo\"))) = 5;\n"
+	                   "int mpers __attribute__((persistent)) = 0;\n"
+	                   "int mret __attribute__((retain)) = 10;\n"
 	                   "int mu __attribute__((used)) = 6;\n"
 	                   "int ma __attribute__((aligned(32))) = 7;\n"
 	                   "int mm __attribute__((weak, used, section(\".bar\"), aligned(64), visibility(\"hidden\"))) = 8;\n"
@@ -434,6 +436,22 @@ test_builtin_attributes(void)
 		CHECK(object->section != NULL);
 		if (object->section != NULL)
 			CHECK_STR(object->section, ".foo");
+	}
+
+	object = find_object(&unit, "mpers");
+	CHECK(object != NULL);
+	if (object != NULL) {
+		CHECK(object->section != NULL);
+		if (object->section != NULL)
+			CHECK_STR(object->section, ".persistent");
+		CHECK_I64(object->retain, 0);
+	}
+
+	object = find_object(&unit, "mret");
+	CHECK(object != NULL);
+	if (object != NULL) {
+		CHECK_I64(object->retain, 1);
+		CHECK_I64(object->keep, 1);
 	}
 
 	object = find_object(&unit, "mu");
@@ -2735,7 +2753,7 @@ test_has_attribute_list(void)
 	supported = 0;
 	CHECK(fe_builtin_attribute_name(0, &supported) != NULL);
 
-	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 46 names. */
+	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 48 names. */
 	known = 0;
 	for (index = 0; ; index++) {
 		name = fe_builtin_attribute_name(index, &supported);
@@ -2746,7 +2764,7 @@ test_has_attribute_list(void)
 		known += supported;
 	}
 
-	CHECK_I64(known, 46);
+	CHECK_I64(known, 48);
 
 	/* The spelling with underscores, and the names that are no attribute. */
 	CHECK_I64(pp_gnu_attribute_value("__packed__"), 1);

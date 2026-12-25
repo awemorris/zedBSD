@@ -2514,7 +2514,7 @@ as_parse_section_flags(
 			break;
 
 		case 'R':
-			/* Accepted and dropped. */
+			result |= ZC_SHF_GNU_RETAIN;
 			break;
 
 		default:

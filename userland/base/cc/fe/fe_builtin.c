@@ -102,6 +102,8 @@ enum attribute_kind {
 	ATTRIBUTE_ASSUME,
 	ATTRIBUTE_TARGET,
 	ATTRIBUTE_RETURNS_TWICE,
+	ATTRIBUTE_PERSISTENT,
+	ATTRIBUTE_RETAIN,
 	ATTRIBUTE_IGNORED
 };
 
@@ -126,6 +128,8 @@ static const struct attribute_entry attribute_table[] = {
 	{ "weak", ATTRIBUTE_WEAK },
 	{ "visibility", ATTRIBUTE_VISIBILITY },
 	{ "section", ATTRIBUTE_SECTION },
+	{ "persistent", ATTRIBUTE_PERSISTENT },
+	{ "retain", ATTRIBUTE_RETAIN },
 	{ "used", ATTRIBUTE_USED },
 	{ "noreturn", ATTRIBUTE_NORETURN },
 	{ "format", ATTRIBUTE_IGNORED },
@@ -1031,9 +1035,12 @@ fe_builtin_apply_symbol_attrs(
 	if (attrs->alias != NULL)
 		symbol->attrs.alias = attrs->alias;
 
-	/* A used symbol is kept even when nothing refers to it. */
+	/* A used or retained symbol is kept even when nothing refers to it. */
 	if (attrs->used != 0)
 		symbol->attrs.used = 1;
+
+	if (attrs->retain != 0)
+		symbol->attrs.retain = 1;
 
 	/* The inlining attributes of a function stay with the symbol, so a definition keeps what its earlier declaration said. */
 	if (attrs->noinline != 0)
@@ -1994,6 +2001,127 @@ attribute_base_name(
 }
 
 /*
+ * Checks whether an unsupported attribute has a harmless no-op argument.
+ *
+ * Returns 1 when the argument is a harmless no-op (and its parentheses were
+ * consumed), -1 when parentheses were consumed but the argument is not a
+ * no-op, and 0 when no parentheses were consumed.
+ */
+int
+fe_builtin_attribute_is_harmless_noop(
+	struct fe_ctx *ctx,
+	const char *name)
+{
+	struct fe_expr *expr;
+	struct fe_const constant;
+	const struct fe_token *token;
+	const char *base;
+	const char *text;
+	size_t text_len;
+	int is_pfe;
+	int is_as;
+	int is_strub;
+	int is_sso;
+	int is_tv;
+	int status;
+	int matched;
+
+	base = attribute_base_name(ctx, name, strlen(name));
+	is_pfe = (strcmp(base, "patchable_function_entry") == 0);
+	is_as = (strcmp(base, "address_space") == 0);
+	is_strub = (strcmp(base, "strub") == 0);
+	is_sso = (strcmp(base, "scalar_storage_order") == 0);
+	is_tv = (strcmp(base, "target_version") == 0);
+	if (is_pfe == 0 && is_as == 0 && is_strub == 0 && is_sso == 0 && is_tv == 0)
+		return 0;
+
+	/* Without an argument list there is no harmless value to inspect. */
+	if (is_punct_next(ctx, FE_P_LPAREN) == 0)
+		return 0;
+
+	fe_advance(&ctx->lexer);
+
+	/* Integer-argument no-ops: patchable_function_entry(0[, 0]) and address_space(0). */
+	if (is_pfe != 0 || is_as != 0) {
+		expr = fe_parse_assignment(ctx);
+		matched = 0;
+		if (ctx->options->syntax_only != 0) {
+			if (expr->kind == FE_E_INT && expr->int_value == 0)
+				matched = 1;
+		} else {
+			expr = fe_sema_full_expr(ctx, expr);
+			status = fe_const_eval(ctx, expr, FE_CONST_INTEGRAL, &constant);
+			if (status == 1 && constant.kind == FE_CONST_INT &&
+			    constant.bits == 0 && constant.bits_high == 0)
+				matched = 1;
+		}
+
+		if (matched != 0) {
+			if (is_punct_next(ctx, FE_P_RPAREN) != 0) {
+				fe_advance(&ctx->lexer);
+				return 1;
+			}
+
+			if (is_pfe != 0 && is_punct_next(ctx, FE_P_COMMA) != 0) {
+				fe_advance(&ctx->lexer);
+				expr = fe_parse_assignment(ctx);
+				matched = 0;
+				if (ctx->options->syntax_only != 0) {
+					if (expr->kind == FE_E_INT && expr->int_value == 0)
+						matched = 1;
+				} else {
+					expr = fe_sema_full_expr(ctx, expr);
+					status = fe_const_eval(ctx, expr, FE_CONST_INTEGRAL, &constant);
+					if (status == 1 && constant.kind == FE_CONST_INT &&
+					    constant.bits == 0 && constant.bits_high == 0)
+						matched = 1;
+				}
+
+				if (matched != 0 && is_punct_next(ctx, FE_P_RPAREN) != 0) {
+					fe_advance(&ctx->lexer);
+					return 1;
+				}
+			}
+		}
+
+		skip_balanced(ctx, 1);
+		return -1;
+	}
+
+	/* String-argument no-ops: strub, scalar_storage_order, and target_version. */
+	token = fe_peek(&ctx->lexer, 0);
+	matched = 0;
+	if (token->kind == FE_T_STRING && token->element_size == 1 && token->element_count > 0) {
+		text = (const char *)token->bytes;
+		text_len = token->element_count - 1;
+		if (is_strub != 0) {
+			if ((text_len == 8 && memcmp(text, "disabled", 8) == 0) ||
+			    (text_len == 8 && memcmp(text, "callable", 8) == 0))
+				matched = 1;
+		} else if (is_tv != 0) {
+			if (text_len == 7 && memcmp(text, "default", 7) == 0)
+				matched = 1;
+		} else if (is_sso != 0) {
+			if (ctx->target->big_endian == 0 && text_len == 13 && memcmp(text, "little-endian", 13) == 0)
+				matched = 1;
+			else if (ctx->target->big_endian != 0 && text_len == 10 && memcmp(text, "big-endian", 10) == 0)
+				matched = 1;
+		}
+	}
+
+	if (matched != 0) {
+		fe_advance(&ctx->lexer);
+		if (is_punct_next(ctx, FE_P_RPAREN) != 0) {
+			fe_advance(&ctx->lexer);
+			return 1;
+		}
+	}
+
+	skip_balanced(ctx, 1);
+	return -1;
+}
+
+/*
  * Finds an attribute the compiler does not carry out by its name without
  * underscores and the way it is spelled (SPELLED_*); NULL when it is not one.
  */
@@ -2149,6 +2277,7 @@ fe_builtin_parse_named_attribute(
 	size_t count;
 	size_t index;
 	int different;
+	int noop;
 
 	loc = *loc_in;
 	name = attribute_base_name(ctx, spelling, length);
@@ -2174,15 +2303,23 @@ fe_builtin_parse_named_attribute(
 		if (unsupported == NULL) {
 			/* Nothing is known to depend on it. */
 			zc_warning(ctx->diag, &loc, "unknown attribute '%s' ignored", shown);
+			skip_attribute_arguments(ctx);
 		} else if ((unsupported->targets & (1U << ctx->target->arch)) == 0) {
 			/* It belongs to another processor and changes nothing here. */
 			zc_warning(ctx->diag, &loc, "'%s' attribute is ignored on this target", shown);
+			skip_attribute_arguments(ctx);
 		} else {
+			/* Harmless no-op arguments of selected attributes are silently accepted. */
+			noop = fe_builtin_attribute_is_harmless_noop(ctx, name);
+			if (noop == 1)
+				return 0;
+
 			/* The program would not mean what it says without it. */
 			zc_error(ctx->diag, &loc, "attribute '%s' is not supported", shown);
+			if (noop == 0)
+				skip_attribute_arguments(ctx);
 		}
 
-		skip_attribute_arguments(ctx);
 		return 0;
 	}
 
@@ -2208,6 +2345,17 @@ fe_builtin_parse_named_attribute(
 
 	case ATTRIBUTE_SECTION:
 		apply_section(ctx, &loc, name, attrs);
+		break;
+
+	case ATTRIBUTE_PERSISTENT:
+		attrs->section = pp_intern(ctx->pp, ".persistent", 11);
+		skip_attribute_arguments(ctx);
+		break;
+
+	case ATTRIBUTE_RETAIN:
+		attrs->retain = 1;
+		attrs->used = 1;
+		skip_attribute_arguments(ctx);
 		break;
 
 	case ATTRIBUTE_ALIAS:

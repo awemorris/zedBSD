@@ -460,6 +460,7 @@ parse_one_attribute(
 	int has_colons;
 	int has_clause;
 	int is_unsupported;
+	int noop;
 	int status;
 
 	/* An attribute token is an identifier; a keyword that has the form of one counts as one (C23 6.7.13.2p3). */
@@ -553,8 +554,15 @@ parse_one_attribute(
 	if (prefix != NULL) {
 		attr->kind = FE_ATTR_PREFIXED;
 		is_unsupported = fe_builtin_prefixed_attribute_unsupported(ctx, prefix, gnu_name);
-		if (is_unsupported != 0)
+		if (is_unsupported != 0) {
+			noop = fe_builtin_attribute_is_harmless_noop(ctx, gnu_name);
+			if (noop == 1)
+				return 0;
+
 			zc_error(ctx->diag, &loc, "attribute '%s' is not supported", name);
+			if (noop != 0)
+				return 0;
+		}
 
 		if (has_clause != 0) {
 			status = skip_balanced_tokens(ctx);

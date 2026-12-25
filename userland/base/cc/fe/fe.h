@@ -1064,6 +1064,7 @@ struct fe_attrs {
 	const char *section;		/* interned, or NULL */
 	const char *alias;		/* interned; the target of alias("..."), or NULL */
 	int used;
+	int retain;			/* __attribute__((retain)): marks the section with SHF_GNU_RETAIN */
 	int noreturn;			/* __attribute__((noreturn)), [[noreturn]] or [[_Noreturn]] */
 	int deprecated;			/* [[deprecated]] (C23 6.7.13.5): a use of the name warns */
 	const char *deprecated_message;	/* the string of [[deprecated("...")]], interned without quotes; NULL without one */
@@ -2119,6 +2120,13 @@ const char *fe_builtin_attribute_name(size_t index, int *supported);
  * out, so it has to be an error: 1 or 0.
  */
 int fe_builtin_prefixed_attribute_unsupported(struct fe_ctx *ctx, const char *prefix, const char *name);
+
+/*
+ * Checks whether an unsupported attribute's argument clause is a harmless no-op.
+ * Returns 1 when accepted (clause consumed), -1 when not harmless (clause consumed),
+ * or 0 when no clause was consumed.
+ */
+int fe_builtin_attribute_is_harmless_noop(struct fe_ctx *ctx, const char *name);
 
 /*
  * Types a FE_E_BUILTIN_CALL.

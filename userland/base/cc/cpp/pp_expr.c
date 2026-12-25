@@ -166,6 +166,8 @@ static const char *const gnu_attributes[] = {
 	"weak",
 	"visibility",
 	"section",
+	"persistent",
+	"retain",
 	"used",
 	"noreturn",
 	"format",
