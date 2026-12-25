@@ -6487,11 +6487,13 @@ box_fix_children(
 	int seen_block;
 	int lead_text;
 	struct layout_box *scan;
+	struct layout_box *waiting;
 
 	/* Looks at the kinds of children (those out of the flow and floats count as neither). */
 	has_block = 0;
 	has_inline = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
+		child->static_before_lines = 0;
 		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
 		inline_level = box_is_inline_level(child);
@@ -6577,6 +6579,7 @@ box_fix_children(
 	}
 	seen_block = 0;
 	lead_text = 0;
+	waiting = NULL;
 
 	/* The text of a cut box before its first block continues its parent's line, so the whitespace in it is kept. */
 	if (split) {
@@ -6600,6 +6603,8 @@ box_fix_children(
 				box_append(anonymous, child);
 			} else {
 				box_append(box, child);
+				if (waiting == NULL)
+					waiting = child;
 			}
 
 			/* On to the next child. */
@@ -6610,6 +6615,7 @@ box_fix_children(
 		/* A block ends the anonymous block before it. */
 		if (!inline_level) {
 			anonymous = NULL;
+			waiting = NULL;
 			seen_block = 1;
 			box_append(box, child);
 			child = next;
@@ -6629,6 +6635,10 @@ box_fix_children(
 			if (anonymous == NULL)
 				return ENOMEM;
 			anonymous->children_inline = 1;
+
+			/* The boxes out of the flow since the last block stand where its lines start. */
+			for (; waiting != NULL; waiting = waiting->next)
+				waiting->static_before_lines = 1;
 			box_append(box, anonymous);
 		}
 
