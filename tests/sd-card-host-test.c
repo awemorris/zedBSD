@@ -121,6 +121,7 @@ struct model {
 	uint32_t echo_flip;
 	int no_app_bit;
 	uint32_t swap_csd_size;
+	uint32_t swap_csd_bit;
 
 	/* One command answered with a fault, or with an error bit, so many times. */
 	uint32_t fault_index;
@@ -744,6 +745,8 @@ host_reset(
 	}
 	if (card.swap_csd_size != 0 && card.resets > 1U)
 		set_bits(card.csd, 48U, 22U, card.swap_csd_size);
+	if (card.swap_csd_bit != 0 && card.resets > 1U)
+		set_bits(card.csd, card.swap_csd_bit, 1U, 1U);
 	card.powered_left = card.powered_polls;
 	return 0;
 }
@@ -1618,7 +1621,7 @@ scenario_check(
 	      card.log[2].index == 13U && card.log[3].index == 12U,
 	      "it was asked three times and then recovered");
 	check(long_sleeps >= 2U, "the check paused between its questions");
-	check(card.resets == 2U, "a reset was tried");
+	check(card.resets == 4U, "three resets were tried");
 
 	clear_history();
 	error = drv_sd_card_check(0);
@@ -1846,6 +1849,67 @@ scenario_changed_csd(
 	error = submit(disk, BIO_WRITE, 2, 1, data);
 	check(error != 0 && gone_calls == 1U, "the same identity with another CSD is another card");
 	check(forgot_calls == 0 && untouched(2U), "nothing is written to it");
+}
+
+static void
+scenario_changed_csd_low_word(
+	void)
+{
+	static uint8_t data[512];
+	struct disk *disk;
+	int error;
+
+	disk = attached_card(1);
+	card.hung = 1;
+	card.swap_csd_bit = 31U;
+	error = submit(disk, BIO_WRITE, 2, 1, data);
+	check(error != 0 && gone_calls == 1U && untouched(2U), "a fixed bit in the lowest word makes another card too");
+}
+
+/* A card that sets a write protect bit of its CSD, whose CRC changes with it, while its disk is in use. */
+static void
+scenario_protects_itself(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct disk *disk;
+	int error;
+
+	disk = attached_card(1);
+	card.hung = 1;
+	card.swap_csd_bit = 13U;
+	check(read_matches(disk, 2, 1) && gone_calls == 0, "a card that protected itself is still the same card");
+	clear_history();
+	error = submit(disk, BIO_WRITE, 2, 4, data);
+	check(error == EROFS && gone_calls == 0, "a write to it is EROFS");
+	check(count_sent(25, 0) == 0U && count_sent(24, 0) == 0U && untouched(2U), "and is not sent");
+	check(read_matches(disk, 3, 1), "it is still read");
+
+	/* The write that met the change is refused as well. */
+	insert_card(1);
+	error = attach(1, 25000000ULL, &disk);
+	check(error == 0, "another card attaches");
+	if (error != 0)
+		return;
+	clear_history();
+	card.hung = 1;
+	card.swap_csd_bit = 12U;
+	error = submit(disk, BIO_WRITE, 5, 1, data);
+	check(error == EROFS && gone_calls == 0 && untouched(5U), "the write in progress is EROFS too");
+}
+
+/* A version 1 card that misses the first CMD55 of a recovery looks like an empty slot. */
+static void
+scenario_missed_first_question(
+	void)
+{
+	struct disk *disk;
+
+	disk = attached_card(0);
+	card.hung = 1;
+	inject(55U, 0, DRV_SD_FAULT_NO_RESPONSE, 1);
+	check(read_matches(disk, 2, 1) && gone_calls == 0, "one lost CMD55 response during a recovery does not lose the card");
+	check(card.resets == 3U, "the identification was done again");
 }
 
 static void
@@ -2386,6 +2450,9 @@ static const struct {
 	{ "capacity-bit-once", scenario_capacity_bit_once },
 	{ "capacity-bit-lasting", scenario_capacity_bit_lasting },
 	{ "changed-csd", scenario_changed_csd },
+	{ "changed-csd-low-word", scenario_changed_csd_low_word },
+	{ "protects-itself", scenario_protects_itself },
+	{ "missed-first-question", scenario_missed_first_question },
 	{ "identify-retry", scenario_identify_retry },
 	{ "identify-gives-up", scenario_identify_gives_up },
 	{ "long-programming", scenario_long_programming },

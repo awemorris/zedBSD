@@ -131,8 +131,7 @@ mutate capacity-bit-unchecked '	if (unit->card.high_capacity && unit->card.csd_v
 mutate capacity-bit-on-version-1 'if (!unit->card.high_capacity && unit->card.csd_version == 2U)' 'if (!unit->card.high_capacity && unit->card.csd_version == 9U)'
 mutate identify-once 'SD_INITIALIZE_TRIES		3U' 'SD_INITIALIZE_TRIES		1U'
 mutate identify-no-pause '			kern_usleep_range(SD_INITIALIZE_PAUSE_US, SD_INITIALIZE_PAUSE_US);' '			(void)0;'
-mutate identify-empty-slot-again '		if (error == ENODEV)
-			break;' ''
+mutate identify-empty-slot-again 'if (error == ENODEV && unit->disk == NULL)' 'if (error == ENODEV && 0)'
 mutate select-errors-unchecked 'DRV_SD_RESPONSE_BUSY);
 	error = send_command(unit, &command);
 	if (error != 0)
@@ -207,7 +206,12 @@ mutate lost-card-not-failed '		if (recovered != 0) {
 			break;'
 mutate persistence-not-forgotten '	disk_persistence_forget(unit->disk);' ''
 mutate identity-unchecked 'differs = kern_memcmp(before.cid, unit->card.cid, sizeof(before.cid));' 'differs = 0;'
-mutate changed-csd-accepted 'differs = kern_memcmp(before.csd, unit->card.csd, sizeof(before.csd));' 'differs = 0;'
+mutate changed-csd-accepted 'differs = kern_memcmp(&before.csd[1], &unit->card.csd[1], sizeof(before.csd) - sizeof(before.csd[0]));' 'differs = 0;'
+mutate changed-csd-low-word-accepted '#define SD_CSD_WORD0_FIXED		0xffff0000U' '#define SD_CSD_WORD0_FIXED		0U'
+mutate own-protection-is-another-card '#define SD_CSD_WORD0_FIXED		0xffff0000U' '#define SD_CSD_WORD0_FIXED		0xffffff00U'
+mutate own-protection-ignored '	if (write && unit->write_protected)
+		return EROFS;' ''
+mutate missed-question-is-an-empty-slot 'if (error == ENODEV && unit->disk == NULL)' 'if (error == ENODEV)'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

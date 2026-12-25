@@ -127,8 +127,9 @@
  * 859883f17cb8e20088fece5398547e4264ad30b3 (SD_CSD_*, SD_CID_*, SCR_*);
  * its MMC_RSP_BITS() counts from a response without the CRC byte, so its
  * positions are 8 below these.  The temporary and permanent write protect
- * bits (13:12) are from the CSD register table of the SD Physical Layer
- * Simplified Specification.
+ * bits (13:12), and which bits can be programmed after the card is made
+ * (15:10, and the CRC with them), are from the CSD register table of the SD
+ * Physical Layer Simplified Specification.
  */
 #define SD_CSD_VERSION_BIT		126U
 #define SD_CSD_CCC_BIT			84U
@@ -141,6 +142,7 @@
 #define SD_CSD_V2_SIZE_WIDTH		22U
 #define SD_CSD_WRITE_PROTECT_BIT	12U
 #define SD_CSD_WRITE_PROTECT_WIDTH	2U
+#define SD_CSD_WORD0_FIXED		0xffff0000U
 #define SD_CID_MANUFACTURER_BIT		120U
 #define SD_CID_OEM_BIT			104U
 #define SD_CID_PRODUCT_BIT		64U
@@ -744,8 +746,8 @@ initialize_card(
 
 /*
  * Initializes the card, again from the reset when it fails, a few times: one
- * lost response or bad CRC must not cost the card.  An empty slot is not tried
- * again.
+ * lost response or bad CRC must not cost the card.  A slot that looks empty is
+ * tried again only when a published card was in it.
  */
 static int
 initialize_card_tries(
@@ -767,7 +769,7 @@ initialize_card_tries(
 		/* A card that came up ends the tries, and so does a slot without one. */
 		if (error == 0)
 			break;
-		if (error == ENODEV)
+		if (error == ENODEV && unit->disk == NULL)
 			break;
 	}
 
@@ -1640,6 +1642,10 @@ transfer_run(
 	if (address > 0xffffffffULL)
 		return EINVAL;
 
+	/* A card that protected itself while its disk was in use takes no more writes. */
+	if (write && unit->write_protected)
+		return EROFS;
+
 	/* Picks the single-block or multiple-block command of the direction. */
 	if (write) {
 		index = SD_WRITE_SINGLE;
@@ -2004,10 +2010,16 @@ reinitialize_card(
 		return error;
 	}
 
-	/* Another card in the slot, or one that now describes itself otherwise, must not be written to as the old one. */
+	/*
+	 * Another card in the slot, or one that now describes itself otherwise,
+	 * must not be written to as the old one.  The bits a card may program
+	 * into its CSD later, the write protection among them, do not count.
+	 */
 	differs = kern_memcmp(before.cid, unit->card.cid, sizeof(before.cid));
 	if (differs == 0)
-		differs = kern_memcmp(before.csd, unit->card.csd, sizeof(before.csd));
+		differs = kern_memcmp(&before.csd[1], &unit->card.csd[1], sizeof(before.csd) - sizeof(before.csd[0]));
+	if (((before.csd[0] ^ unit->card.csd[0]) & SD_CSD_WORD0_FIXED) != 0)
+		differs = 1;
 	if (before.high_capacity != unit->card.high_capacity)
 		differs = 1;
 	if (differs != 0) {
