@@ -269,7 +269,7 @@ vm_is_extensible(
 {
 	int status;
 
-	/* The shared function keeps the object as long as it needs it, and counts the depth of native operations. */
+	/* The object is not read after what may collect, so it needs no slot; the shared function counts the depth of native operations. */
 	status = access_extensibility(realm, object, 0, extensible);
 	if (status != 0)
 		return status;
@@ -1471,9 +1471,10 @@ vm_in(
 		return status;
 	}
 
-	/* The object is read again after the key's conversion, which can run script. */
+	/* The object is read again after the key's conversion, which can run script and give a symbol that nothing else has. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &object);
+	vm_pin_local(realm->heap, &property_key);
 	status = vm_to_key(realm, key, &property_key);
 	if (status != 0)
 		goto cleanup;
@@ -1483,7 +1484,7 @@ vm_in(
 	*result = vm_value_boolean(found);
 
 cleanup:
-	/* The object is the caller's alone again. */
+	/* The object and the key are the caller's alone again. */
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
