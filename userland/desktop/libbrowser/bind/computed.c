@@ -6374,8 +6374,18 @@ computed_shape_polygon(
 	unsigned index;
 	int error;
 
+	/* path() keeps its SVG path string for serialization while using polygon bounds for layout/paint. */
+	if (shape->path_data != NULL) {
+		error = computed_ascii(shape->evenodd ? "path(evenodd, \"" : "path(\"", out);
+		if (error == 0)
+			error = css_offset_path_data_write(shape->path_data, 1, out);
+		if (error == 0)
+			error = computed_ascii("\")", out);
+		return error;
+	}
+
 	/* Each vertex. */
-	error = computed_ascii("polygon(", out);
+	error = computed_ascii(shape->evenodd ? "polygon(evenodd, " : "polygon(", out);
 	if (error != 0)
 		return error;
 	for (index = 0; index < shape->point_count; index++) {

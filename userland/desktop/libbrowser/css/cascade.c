@@ -27952,9 +27952,16 @@ cascade_shape(
 			return NULL;
 	}
 
+	/* The fill rule (polygon, path and shape) and any path() data string. */
+	made->evenodd = declared->evenodd;
+	if (declared->path_data != NULL) {
+		made->path_data = cascade_keep(engine, declared->path_data, strlen(declared->path_data) + 1U);
+		if (made->path_data == NULL)
+			return NULL;
+	}
+
 	/* The path of shape(): its start and its commands, kept apart from the shape (a shape that cannot keep them is none). */
 	if (declared->kind == CSS_SHAPE_PATH) {
-		made->evenodd = declared->evenodd;
 		made->from[0] = cascade_length(engine, &declared->from[0], font_size);
 		made->from[1] = cascade_length(engine, &declared->from[1], font_size);
 		made->command_count = declared->command_count;

@@ -1234,6 +1234,8 @@ struct css_shape {
 	const struct css_gradient *gradient;
 	/* shape(): the fill rule, the starting point (x then y) and the commands (command_count of them), kept as the engine keeps the shape. */
 	int evenodd;
+	/* path(): raw ASCII SVG path data string kept in the engine arena (NULL for non-path shapes). */
+	const char *path_data;
 	struct css_length from[2];
 	const struct css_shape_command *commands;
 	unsigned command_count;

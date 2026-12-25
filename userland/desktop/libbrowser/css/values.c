@@ -5577,6 +5577,78 @@ css_offset_shape_canonical(
 }
 
 /* The canonical form of a shape: the value's characters are those of value, or source when value is NULL. */
+/* Writes path(): optional evenodd fill rule and normalized SVG path data string. */
+static int
+shape_write_path(
+	struct wb_units *out,
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t begin,
+	size_t end,
+	int *known)
+{
+	char *text;
+	size_t index;
+	size_t at;
+	int evenodd;
+	int error;
+
+	index = begin;
+	evenodd = 0;
+	while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	if (index < end && tokens[index].type == CSS_TOKEN_IDENT) {
+		evenodd = css_ident_equal(&tokens[index], "evenodd");
+		if (!evenodd && !css_ident_equal(&tokens[index], "nonzero")) {
+			*known = 0;
+			return 0;
+		}
+		index++;
+		while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= end || tokens[index].type != CSS_TOKEN_COMMA) {
+			*known = 0;
+			return 0;
+		}
+		index++;
+		while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+	}
+	if (index >= end || tokens[index].type != CSS_TOKEN_STRING) {
+		*known = 0;
+		return 0;
+	}
+	at = index + 1U;
+	while (at < end && tokens[at].type == CSS_TOKEN_WHITESPACE)
+		at++;
+	if (at != end) {
+		*known = 0;
+		return 0;
+	}
+	text = wb_arena_alloc(arena, tokens[index].length + 1U);
+	if (text == NULL)
+		return ENOMEM;
+	for (at = 0; at < tokens[index].length; at++) {
+		if (tokens[index].text[at] == 0 || tokens[index].text[at] >= 0x80U) {
+			*known = 0;
+			return 0;
+		}
+		text[at] = (char)tokens[index].text[at];
+	}
+	text[at] = '\0';
+	error = shape_put(out, evenodd ? "path(evenodd, \"" : "path(\"");
+	if (error == 0) {
+		error = css_offset_path_data_write(text, 0, out);
+		if (error == EINVAL) {
+			*known = 0;
+			return 0;
+		}
+	}
+	if (error == 0)
+		error = shape_put(out, "\")");
+	return error;
+}
+
 static int
 shape_canonical(
 	const char *fallback,
@@ -5664,6 +5736,8 @@ shape_canonical(
 		inner = index + 1U;
 		if (css_ident_equal(&tokens[index], "polygon")) {
 			error = shape_write_polygon(&shape, units.data, tokens, inner, index + used - 1U, &known);
+		} else if (css_ident_equal(&tokens[index], "path")) {
+			error = shape_write_path(&shape, &arena, tokens, inner, index + used - 1U, &known);
 		} else if (css_ident_equal(&tokens[index], "shape")) {
 			error = shape_write_function(&shape, units.data, tokens, inner, index + used - 1U, &known);
 		} else if (css_ident_equal(&tokens[index], "circle") || css_ident_equal(&tokens[index], "ellipse") ||
@@ -17483,6 +17557,8 @@ values_clip_path_data(
 	if (shape->points == NULL)
 		return ENOMEM;
 	shape->kind = CSS_SHAPE_POLYGON;
+	shape->evenodd = found == 3U && css_ident_equal(items[0], "evenodd");
+	shape->path_data = text;
 	shape->point_count = 4;
 	for (index = 0; index < 4U; index++) {
 		shape->points[index][0].kind = CSS_VALUE_LENGTH;
@@ -17855,6 +17931,7 @@ values_shape_basic(
 			index++;
 		if (index < arg_count && args[index].type == CSS_TOKEN_IDENT &&
 		    (css_ident_equal(&args[index], "nonzero") || css_ident_equal(&args[index], "evenodd"))) {
+			shape->evenodd = css_ident_equal(&args[index], "evenodd");
 			index++;
 			while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
 				index++;
