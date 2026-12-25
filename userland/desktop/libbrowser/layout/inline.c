@@ -4615,6 +4615,7 @@ inline_mark_ellipsis(
 	layout_unit line_width)
 {
 	const struct layout_box *owner;
+	unsigned clip_axes;
 	int error;
 
 	/* The block whose text-overflow and overflow say whether the line ends with an ellipsis. */
@@ -4624,8 +4625,11 @@ inline_mark_ellipsis(
 	    box->parent->style->display != CSS_DISPLAY_GRID && box->parent->style->display != CSS_DISPLAY_INLINE_GRID)
 		owner = box->parent;
 
+	/* Finds which axes the owning block clips, including paint containment. */
+	clip_axes = layout_clip_axes(owner);
+
 	/* Nothing to mark unless the line overflows a clipping block that asks for it, in a left-to-right horizontal line. */
-	if (owner->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS || !layout_clips(owner))
+	if (owner->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS || (clip_axes & LAYOUT_CLIP_X) == 0U)
 		return 0;
 	if (box->vertical_inline || box->physical_style != NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
