@@ -1148,6 +1148,14 @@ static const struct cascade_hint_keyword cascade_table_align[] = {
 	{ NULL, NULL }
 };
 
+static const struct cascade_hint_keyword cascade_hr_align[] = {
+	{ "left", "margin-left:0;margin-right:auto;" },
+	{ "right", "margin-left:auto;margin-right:0;" },
+	{ "center", "margin-left:auto;margin-right:auto;" },
+	{ "middle", "margin-left:auto;margin-right:auto;" },
+	{ NULL, NULL }
+};
+
 static const struct cascade_hint_keyword cascade_text_align[] = {
 	{ "left", "text-align:-webkit-left;" },
 	{ "right", "text-align:-webkit-right;" },
@@ -1277,6 +1285,7 @@ static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_pixel_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_font_size(struct wb_units *units, const struct vm_string *value);
+static int cascade_hint_hr_size(struct wb_units *units, const struct vm_string *value);
 static const struct dom_element *cascade_cell_table(const struct dom_element *element);
 static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
 static int cascade_svg_transform_has_units(const char *text);
@@ -9017,6 +9026,7 @@ cascade_presentational(
 	const struct dom_element *doc_body;
 	struct wb_units units;
 	int body;
+	int hr;
 	int table;
 	int cell;
 	int row;
@@ -9031,6 +9041,7 @@ cascade_presentational(
 
 	/* Classifies the elements that accept each old HTML attribute. */
 	body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
+	hr = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_HR);
 	table = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE);
 	cell = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TD) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TH);
@@ -9047,10 +9058,10 @@ cascade_presentational(
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT);
 
-	/* Width applies to tables, cells and embedded content. */
+	/* Width applies to tables, cells, thematic breaks and embedded content. */
 	wb_units_init(&units);
 	error = 0;
-	if (table || cell || dimension) {
+	if (table || cell || dimension || hr) {
 		value = dom_attribute_ascii(element, "width");
 		if (value != NULL)
 			error = cascade_hint_length(&units, "width", value);
@@ -9090,12 +9101,31 @@ cascade_presentational(
 		}
 	}
 
-	/* A table's align moves the table; the other old align attributes align text. */
+	/* A table's align moves the table, an hr's aligns its margins, and other align attributes align text. */
 	value = cascade_html_attribute(element, "align");
 	if (error == 0 && table && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_table_align);
+	else if (error == 0 && hr && value != NULL)
+		error = cascade_hint_keywords(&units, value, cascade_hr_align);
 	else if (error == 0 && value != NULL)
 		error = cascade_hint_align(&units, element, value, cell || row || row_group);
+
+	/* Thematic break size, noshade, and color attributes map to border, height, and background-color. */
+	if (error == 0 && hr) {
+		value = dom_attribute_ascii(element, "size");
+		if (value != NULL)
+			error = cascade_hint_hr_size(&units, value);
+		if (error == 0 && dom_attribute_ascii(element, "noshade") != NULL)
+			error = cascade_hint_ascii(&units, "border-style:solid;border-color:gray;background-color:gray;");
+		value = dom_attribute_ascii(element, "color");
+		if (error == 0 && value != NULL) {
+			error = cascade_hint_ascii(&units, "border-style:solid;");
+			if (error == 0)
+				error = cascade_hint_color(&units, "border-color", value);
+			if (error == 0)
+				error = cascade_hint_color(&units, "background-color", value);
+		}
+	}
 
 	/* Table groups, rows and cells accept their legacy vertical alignment. */
 	value = cascade_html_attribute(element, "valign");
@@ -9870,6 +9900,62 @@ cascade_hint_font_size(
 
 	/* Writes the mapped CSS absolute font-size keyword. */
 	error = cascade_hint_ascii(units, sizes[number - 1]);
+	return error;
+}
+
+/* Appends a height or border-bottom-width declaration parsed from an <hr size> attribute. */
+static int
+cascade_hint_hr_size(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	char declaration[32];
+	size_t index;
+	uint16_t unit;
+	int negative;
+	int digits;
+	int number;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length && cascade_hint_white(vm_string_at(value, index)))
+		index++;
+
+	/* Reads an optional sign. */
+	negative = 0;
+	if (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit == '-') {
+			negative = 1;
+			index++;
+		} else if (unit == '+') {
+			index++;
+		}
+	}
+
+	/* Reads leading decimal digits as an integer thickness in pixels. */
+	digits = 0;
+	number = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (number < 1000000)
+			number = number * 10 + (int)(unit - '0');
+		index++;
+	}
+
+	/* Missing, negative, zero, or 1px sizes collapse the bottom border to leave a 1px rule. */
+	if (!digits || negative || number <= 1) {
+		error = cascade_hint_ascii(units, "border-bottom-width:0px;");
+		return error;
+	}
+
+	/* Larger sizes set content height to size minus the two 1px vertical borders. */
+	snprintf(declaration, sizeof(declaration), "height:%dpx;", number - 2);
+	error = cascade_hint_ascii(units, declaration);
 	return error;
 }
 
@@ -19719,7 +19805,7 @@ cascade_share_hint_named(
 {
 	static const char *const names[] = {
 		"width", "height", "border", "cellspacing", "cellpadding", "align", "valign",
-		"bgcolor", "color", "clear", "nowrap", "size", "face", "type",
+		"bgcolor", "color", "clear", "nowrap", "size", "face", "type", "noshade",
 		"text", "background", "link", "vlink", "alink",
 		"topmargin", "leftmargin", "marginwidth", "marginheight"
 	};
