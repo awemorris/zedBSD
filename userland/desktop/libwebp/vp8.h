@@ -43,14 +43,14 @@ struct webpc_vp8_picture {
  *
  * The frame tag and header are read (webpc_vp8_read_tag,
  * webpc_vp8_read_header).  Then, for each macroblock in raster order: its
- * header from the first partition (webpc_vp8_read_modes); its residue
- * from token partition mb_y % partition_count (webpc_vp8_read_residue, or
- * webpc_vp8_skip_residue when skip is set, which codes nothing); for a
- * macroblock with Y2, the WHT into the Y blocks' DC (webpc_vp8_iwht); the
- * prediction of 16x16 luma or of each 4x4 subblock in raster order, each
- * followed by its inverse DCT (webpc_vp8_predict_block,
- * webpc_vp8_predict_subblock, webpc_vp8_idct_add), and of each chroma
- * plane with its four blocks.  The edges come from the unfiltered
+ * header from the first partition (webpc_vp8_read_modes); its residue from
+ * token partition grid_row % partition_count (webpc_vp8_read_residue, or
+ * webpc_vp8_skip_residue when lacks_coefficients is set, which codes
+ * nothing); for a macroblock with Y2, the WHT into the Y blocks' DC
+ * (webpc_vp8_iwht); the prediction of 16x16 luma or of each 4x4 subblock in
+ * raster order, each followed by its inverse DCT (webpc_vp8_predict_block,
+ * webpc_vp8_predict_subblock, webpc_vp8_reconstruct_block), and of each
+ * chroma plane with its four blocks.  The edges come from the unfiltered
  * reconstruction (RFC 6386 12, 15.1) with the out-of-frame values of
  * vp8-predict.h; contexts start as the frame's edges give them.  A block
  * whose 16 coefficients are all 0 (after the WHT has put the DC of a
@@ -58,7 +58,7 @@ struct webpc_vp8_picture {
  * residue's coded bits are not that test.
  *
  * After every macroblock is reconstructed, the loop filter runs over all
- * of them in raster order (webpc_vp8_filter_params,
+ * of them in raster order (webpc_vp8_derive_thresholds,
  * webpc_vp8_filter_macroblock), unless bypass_filtering is 1 or the
  * header's loop_filter_level is 0 (then nothing is filtered, whatever the
  * segments say; RFC 6386 15).

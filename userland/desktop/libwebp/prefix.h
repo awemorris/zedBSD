@@ -22,7 +22,7 @@
 #define WEBPC_PREFIX_LENGTH_MAX		15U
 
 /* The most bits the first-level table of a code is indexed by. */
-#define WEBPC_PREFIX_ROOT_BITS		8U
+#define WEBPC_PREFIX_FIRST_LEVEL_LIMIT		8U
 
 /*
  * The largest alphabet: the green alphabet with the largest colour cache,
@@ -63,15 +63,15 @@ struct webpc_prefix_pool {
 };
 
 /*
- * One built code.  A code of one symbol reads no bits: root_bits is 0 and
- * single is the symbol (offset unused).  Otherwise root_bits is 1 to
- * WEBPC_PREFIX_ROOT_BITS and offset is the index in the pool of its
- * first-level table of 1 << root_bits entries, followed by its
- * second-level tables.  The code does not own its table; the pool does.
+ * One built code.  A code of one symbol reads no bits: first_level_width is
+ * 0 and single is the symbol (offset unused).  Otherwise first_level_width
+ * is 1 to WEBPC_PREFIX_FIRST_LEVEL_LIMIT and offset is the index in the pool
+ * of its first-level table of 1 << first_level_width entries, followed by
+ * its second-level tables.  The code does not own its table; the pool does.
  */
 struct webpc_prefix_code {
 	size_t offset;
-	unsigned root_bits;
+	unsigned first_level_width;
 	unsigned single;
 };
 
@@ -87,11 +87,11 @@ void webpc_prefix_pool_release(struct webpc_prefix_pool *pool);
  * symbol absent from the code) and appends its tables to pool.
  *
  * The codes are assigned as RFC 1951 3.2.2 assigns them (the format
- * names the code canonical and libwebp's encoder writes it so; RFC 9649
- * does not spell the assignment out): shorter codes before longer ones,
- * and within a length in the order of the symbols.  The first bit of a
- * code read from the stream (webpc_lbits_read(reader, 1)) is its most
- * significant bit.
+ * names the code canonical; RFC 9649 does not spell the assignment out,
+ * and the files in use are written with this one): shorter codes before
+ * longer ones, and within a length in the order of the symbols.  The first
+ * bit of a code read from the stream (webpc_lbits_read(reader, 1)) is its
+ * most significant bit.
  *
  * The code must be complete (the sum of 2^-length over the present
  * symbols is exactly 1), or have exactly one present symbol, of any length

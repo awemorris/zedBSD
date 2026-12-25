@@ -20,39 +20,40 @@
  * reads or writes the fields; the others use the calls.
  *
  *   data, size  The partition.
- *   next        The index of the next byte not yet taken into value.
- *   value       The bits taken; the 8 bits compared with the split are
- *               the top of the window as RFC 6386 7.3 keeps it.
+ *   next        The index of the next byte not yet loaded into window.
+ *   window      The part of the stream loaded and not yet shifted out,
+ *               left aligned: bits 63..56 are the 8 bits compared with the
+ *               split.  Every bit below the held ones is 0.
+ *   held        How many bits of window, from the top, are loaded; past
+ *               the end of the data all 64 count, as the zeros there do.
  *   range       The range, 128..255 between calls.
- *   bit_count   The shifts since the last byte was taken (7.3).
  *   shifts      The normalising shifts made since the start (for ended).
  *   ended       Set, and kept, as webpc_bool_ended says.
  *
- * The implementation may keep more bits in value than 7.3 does, as long
- * as every result and ended are as described.
+ * Procedure referenced: RFC 6386 (November 2011) section 7.
  */
 struct webpc_bool {
 	const uint8_t *data;
 	size_t size;
 	size_t next;
-	uint32_t value;
+	uint64_t window;
+	unsigned held;
 	uint32_t range;
-	int bit_count;
 	uint64_t shifts;
 	int ended;
 };
 
 /*
  * Starts a decoder at the first byte of data (size bytes, NULL only when
- * size is 0), as RFC 6386 7.3's init_bool_decoder: range 255, the first
- * two bytes in value (a byte past the end is 0).
+ * size is 0), as RFC 6386 7.3 starts one: range 255, the window holding
+ * the first bytes (a byte past the end is 0).
  */
 void webpc_bool_init(struct webpc_bool *decoder, const uint8_t *data, size_t size);
 
 /*
  * Decodes one bool whose probability of being 0 is prob / 256 (prob
- * 0..255) as RFC 6386 7.3's read_bool: split = 1 + (((range - 1) * prob)
- * >> 8); then the comparison, the new range and value, and the
+ * 0..255) as RFC 6386 7.3 does: split = 1 + (((range - 1) * prob)
+ * >> 8); then the comparison, the new range and window, and the
  * normalisation, bytes past the end of the data shifting in as 0.
  * Returns 0 or 1.
  */
@@ -72,7 +73,7 @@ uint32_t webpc_bool_literal(struct webpc_bool *decoder, unsigned bits);
 int32_t webpc_bool_signed(struct webpc_bool *decoder, unsigned bits);
 
 /*
- * Decodes a tree-coded value (RFC 6386 8.1, treed_read) starting at node
+ * Decodes a tree-coded value (RFC 6386 8.1) starting at node
  * start (an even index; 0 for the whole tree): at node i, a bool with
  * probability probs[i >> 1] chooses tree[i] or tree[i + 1]; a positive
  * entry is the next node, an entry of 0 or less is the leaf -entry, the
@@ -88,8 +89,7 @@ int webpc_bool_tree(struct webpc_bool *decoder, const int8_t *tree, const uint8_
  * literal) is decoded while the 8 bits of the window compared with the
  * split reach past the last byte, that is, when the decoding starts with
  * shifts + 8 > 8 * size.  A valid partition never does this (its encoder writes
- * enough bytes); libwebp's decoder fails such a frame, and the lossy
- * decoder here fails it with ENOBUFS.
+ * enough bytes); the lossy decoder fails such a frame with ENOBUFS.
  */
 int webpc_bool_ended(const struct webpc_bool *decoder);
 

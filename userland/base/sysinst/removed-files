@@ -1,6 +1,7 @@
 # Generated from the install records of the clang, libcxx and emacs packages, as the x86_64, aarch64 and riscv64 builds made them
 # before those packages left the base system.
 # The libjpeg license files are as the releases that had them installed them.
+# The libwebp license files are as the releases that had them installed them.
 # Files that an earlier release put in the root and the release no longer has.
 # Each line is a path, a space and the SHA-256 of one stock version of the
 # file, so `sysinst prune-moved` removes only a file that is still the one that
@@ -6491,3 +6492,6 @@
 /usr/share/licenses/libjpeg/LICENSE.md 96f5b328adbb78eeaaec6980d73fd558cb1e4d62560ed615646bc3cf5e532430
 /usr/share/licenses/libjpeg/NOTICE 52c3572440e8f0ae30930fda2ffb63f1e5060843cd16e8c8203edbf4bdffddbe
 /usr/share/licenses/libjpeg/README.ijg 75815e3bf6484201a3c3d17a1bbf10f2e8e3237f84df10a2357ea896db2a81d6
+/usr/share/licenses/libwebp dir
+/usr/share/licenses/libwebp/libwebp-COPYING 5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf
+/usr/share/licenses/libwebp/libwebp-PATENTS cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c
