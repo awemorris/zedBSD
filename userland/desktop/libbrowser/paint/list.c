@@ -566,6 +566,7 @@ static void list_control_text(struct list_walk *walk, const struct layout_box *b
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color);
 static int list_caret_offset(struct list_walk *walk, const struct text_font *font, const struct layout_box *box, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
+static int list_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
 static void list_list_box(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font);
 static void list_select(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
@@ -8674,10 +8675,10 @@ list_caret_offset(
 }
 
 /*
- * Draws a textarea's value line by line from its content box's top, moved
- * up and to the left by how far it is scrolled, clipped to the content box,
- * and records its caret; its lines wrap at the content box's width when its
- * white-space lets them.
+ * Draws a textarea's value (or its placeholder in gray while it is empty)
+ * line by line from its content box's top, moved up and to the left by how
+ * far it is scrolled, clipped to the content box, and records its caret; its
+ * lines wrap at the content box's width when its white-space lets them.
  */
 static void
 list_textarea(
@@ -8700,6 +8701,7 @@ list_textarea(
 	layout_unit shift_y;
 	layout_unit y;
 	size_t caret;
+	uint32_t color;
 	int composing;
 	int found;
 	int on;
@@ -8735,6 +8737,18 @@ list_textarea(
 			return;
 		}
 		caret += control->preedit_cursor;
+	}
+
+	/* An empty textarea shows its placeholder in gray, the caret staying at the start. */
+	color = box->style->color;
+	if (value.length == 0) {
+		color = LIST_PLACEHOLDER_COLOR;
+		error = list_textarea_placeholder(element, &value);
+		if (error != 0) {
+			wb_units_release(&value);
+			walk->error = error;
+			return;
+		}
 	}
 
 	/* The text as its text-transform makes it, and the caret's place in it. */
@@ -8779,7 +8793,7 @@ list_textarea(
 		}
 
 		/* The line's text, with the composed text underlined when it is on it. */
-		list_text_run(walk, font, box->style->color, shown.text.data, shown.text.length, row.start, row.end, content->x - shift_x, y + ascent, 0);
+		list_text_run(walk, font, color, shown.text.data, shown.text.length, row.start, row.end, content->x - shift_x, y + ascent, 0);
 		if (composing && on)
 			list_preedit_underline(walk, font, control, &shown, row.start, row.end, content->x - shift_x, y + ascent, box->style->color);
 
@@ -8793,6 +8807,44 @@ list_textarea(
 
 	/* What the page needs for the caret. */
 	list_control_record(walk, box, control, content, font, content->x, caret_x, caret_top, ascent);
+}
+
+/*
+ * Appends a textarea's placeholder, if it has one, to the text it shows.
+ * A carriage return, alone or before a line feed, is one line feed.
+ */
+static int
+list_textarea_placeholder(
+	struct dom_element *element,
+	struct wb_units *shown)
+{
+	struct vm_string *placeholder;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Nothing to show without the attribute. */
+	placeholder = dom_attribute_ascii(element, "placeholder");
+	if (placeholder == NULL)
+		return 0;
+
+	/* Each unit, but a line feed whose carriage return has already ended the line. */
+	error = 0;
+	for (index = 0; index < placeholder->length && error == 0; index++) {
+		unit = vm_string_at(placeholder, index);
+		if (unit == 0x0aU && index > 0 && vm_string_at(placeholder, index - 1U) == 0x0dU)
+			continue;
+
+		/* A carriage return ends a line as a line feed does. */
+		if (unit == 0x0dU)
+			unit = 0x0aU;
+
+		/* The unit joins the text. */
+		error = wb_units_append(shown, &unit, 1);
+	}
+
+	/* Reports whether the whole placeholder is written. */
+	return error;
 }
 
 /*
