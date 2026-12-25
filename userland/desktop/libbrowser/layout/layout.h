@@ -272,6 +272,19 @@ struct layout_memo_out {
 	layout_unit grid_content;
 	layout_unit control_baseline;
 	int has_baseline;
+	/*
+	 * The narrowest width of the content and what it was measured under (layout_box.min_content and after): a layout
+	 * that shrinks the box to fit measures it, and the width an aspect-ratio carries over is floored by it.
+	 */
+	layout_unit min_content;
+	int min_content_known;
+	struct css_length min_content_sizes[5];
+	int min_content_sizing;
+	float min_content_ratio;
+	layout_unit min_content_containing;
+	int min_content_definite;
+	int min_content_indefinite;
+	layout_unit min_content_box;
 	/* Whether the layout was recorded for a later tree (layout_reuse_record), so that a later tree may put it back. */
 	int recorded;
 };
@@ -316,6 +329,8 @@ struct layout_memo_entry {
 	 */
 	layout_unit inner_width[2];
 	unsigned inner_known;
+	/* Set while the layout just made waits for the caller to give the item its own style back before its width is measured (flex_memo_keep_inner). */
+	int inner_pending;
 	/* Whether a size query below was answered while the layout was made: the sizes are right, but the content is not placed as a full layout places it. */
 	int hollow;
 };
@@ -784,6 +799,8 @@ struct layout_box {
 	int min_content_indefinite;
 	/* The box's own width as that measurement left it (a table's is at least its columns' least). */
 	layout_unit min_content_box;
+	/* Set when the width is measured or taken; a flex container's record of an item clears it before a layout of the item, to tell whether that layout measures it. */
+	unsigned char min_content_asked;
 
 	/* A box of the view transition tree (transition.c): in the tree; the old or new image of a name. */
 	int vt_tree;
@@ -1864,6 +1881,8 @@ int layout_reuse_replayable(const struct layout_tree *tree, const struct layout_
 unsigned layout_inner_baselines(const struct layout_box *box, layout_unit *first, layout_unit *last);
 layout_unit layout_measured_width(const struct layout_box *box, int narrow);
 void layout_flex_memo_check(const struct layout_box *box);
+/* Whether the layouts left out of a flex container are made all the same and compared (BROWSER_LAYOUT_MEMO_VERIFY). */
+int layout_memo_verifying(void);
 void layout_multicol_uncut(struct layout_box *box, int depth);
 int layout_multicol_wanted(const struct layout_box *box);
 void layout_multicol_geometry(const struct layout_box *box, layout_unit width, int *count, layout_unit *column, layout_unit *gap);
@@ -1892,6 +1911,8 @@ int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_last_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_flex(struct layout_tree *tree, struct layout_box *box);
 int layout_grid(struct layout_tree *tree, struct layout_box *box);
+/* Finds the height a grid's percentage height limits are of (its parent's height as written, or the containing height): 0 when there is none. */
+int layout_grid_parent_height(const struct layout_tree *tree, const struct layout_box *box, layout_unit *basis);
 /* Resolves the lines of a grid container's children.  Returns 0 or ENOMEM. */
 int layout_grid_names(struct layout_tree *tree, struct layout_box *box);
 int layout_physical_mode(const struct layout_box *box);

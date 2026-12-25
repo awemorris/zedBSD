@@ -28,6 +28,7 @@
 #include "layout/profile.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -160,11 +161,12 @@ static struct layout_memo_entry *flex_memo_find(const struct layout_memo *record
 static void flex_memo_use(struct layout_memo *record, struct layout_memo_entry *entry);
 static struct layout_memo_entry *flex_memo_entry_for(struct layout_tree *tree, struct layout_memo *record, uint64_t key);
 static struct layout_memo_entry *flex_memo_answer(const struct layout_tree *tree, const struct layout_memo *record, uint64_t key);
-static void flex_memo_answer_check(const struct layout_memo_entry *expected, const struct layout_memo_entry *made);
+static void flex_memo_answer_check(const struct layout_memo_entry *expected, const struct layout_memo_entry *made, int table);
+static void flex_memo_keep_inner(const struct layout_tree *tree, struct layout_box *child);
+static void flex_pack_unseen(struct flex_pack *before, struct flex_pack *after);
 static void flex_pack_add(struct flex_pack *pack, const void *data, size_t size);
 static void flex_pack_box(struct flex_pack *pack, const struct layout_box *box, const struct layout_box *top, int depth);
 static void flex_pack_free(struct flex_pack *pack);
-static int flex_memo_verifying(void);
 static void flex_memo_check_box(const struct layout_box *box, int depth);
 static void flex_pack_differ(const struct flex_pack *before, const struct flex_pack *after, int kind);
 static int flex_item_tidy(struct layout_box *child);
@@ -336,6 +338,7 @@ flex_memo_state(
 
 	/* The widths kept of its content are a cache under its own key, whose places change with its use. */
 	memset(copy.max_content, 0, sizeof(copy.max_content));
+	copy.min_content_asked = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	copy.trace = 0;
@@ -376,6 +379,8 @@ flex_memo_context(
 	int narrow;
 	int narrowest_width;
 	int free_widths;
+	layout_unit limit_basis;
+	int limit_found;
 
 	/* An indefinite containing height is never read, so its stale value must not split the records. */
 	definite = heightless ? 0 : tree->containing_height_definite;
@@ -397,6 +402,18 @@ flex_memo_context(
 	context = flex_hash(context, &child->grid_orthogonal, sizeof(child->grid_orthogonal));
 	context = flex_hash(context, &child->grid_room, sizeof(child->grid_room));
 	context = flex_hash(context, &child->max_width_hidden, sizeof(child->max_width_hidden));
+
+	/*
+	 * A grid's percentage limits of its height are of its parent's height as written, which a container may have
+	 * overridden for this layout and which the containing height above does not say.
+	 */
+	if ((child->style->display == CSS_DISPLAY_GRID || child->style->display == CSS_DISPLAY_INLINE_GRID) &&
+	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height))) {
+		limit_basis = 0;
+		limit_found = layout_grid_parent_height(tree, child, &limit_basis);
+		context = flex_hash(context, &limit_found, sizeof(limit_found));
+		context = flex_hash(context, &limit_basis, sizeof(limit_basis));
+	}
 	free_widths = tree->max_content_level != 0 && tree->measuring == tree->max_content_level;
 	return flex_hash(context, &free_widths, sizeof(free_widths));
 }
@@ -900,6 +917,7 @@ flex_pack_box(
 	copy.min_content_definite = 0;
 	copy.min_content_indefinite = 0;
 	copy.min_content_box = 0;
+	copy.min_content_asked = 0;
 
 	/*
 	 * A grid's used tracks are kept in memory each final layout takes anew, so their values are compared, not where
@@ -958,14 +976,6 @@ flex_memo_verifying_read(
 	flex_verifying = value != NULL && strcmp(value, "1") == 0;
 }
 
-/* Tells whether the layouts of items are made all the same and compared with what they were left out for (BROWSER_LAYOUT_MEMO_VERIFY is 1). */
-static int
-flex_memo_verifying(void)
-{
-	wb_once_run(&flex_verifying_once, flex_memo_verifying_read, NULL);
-	return flex_verifying;
-}
-
 /* Stops if a box at or below one of a finished layout answers size queries only (its content is not of the layout). */
 static void
 flex_memo_check_box(
@@ -987,6 +997,17 @@ flex_memo_check_box(
 }
 
 /*
+ * Tells whether the layouts of items are made all the same and compared with
+ * what they were left out for (BROWSER_LAYOUT_MEMO_VERIFY is 1).
+ */
+int
+layout_memo_verifying(void)
+{
+	wb_once_run(&flex_verifying_once, flex_memo_verifying_read, NULL);
+	return flex_verifying;
+}
+
+/*
  * When verifying (BROWSER_LAYOUT_MEMO_VERIFY is 1), stops if a box of a finished layout was left with what a
  * size query was answered with: what it shows would be another layout's.
  */
@@ -996,7 +1017,7 @@ layout_flex_memo_check(
 {
 	int verifying;
 
-	verifying = flex_memo_verifying();
+	verifying = layout_memo_verifying();
 	if (verifying && box != NULL)
 		flex_memo_check_box(box, 0);
 }
@@ -1048,6 +1069,16 @@ flex_memo_out_take(
 	out->grid_content = child->grid_content;
 	out->control_baseline = child->control_baseline;
 	out->has_baseline = child->has_baseline;
+	/* The narrowest width of the content only where this layout measured it: one that does not leaves the box's. */
+	out->min_content = child->min_content;
+	out->min_content_known = child->min_content_asked && child->min_content_known;
+	memcpy(out->min_content_sizes, child->min_content_sizes, sizeof(out->min_content_sizes));
+	out->min_content_sizing = child->min_content_sizing;
+	out->min_content_ratio = child->min_content_ratio;
+	out->min_content_containing = child->min_content_containing;
+	out->min_content_definite = child->min_content_definite;
+	out->min_content_indefinite = child->min_content_indefinite;
+	out->min_content_box = child->min_content_box;
 	out->recorded = tree->cached && child->reuse_recorded;
 }
 
@@ -1067,6 +1098,19 @@ flex_memo_out_apply(
 	child->grid_content = out->grid_content;
 	child->control_baseline = out->control_baseline;
 	child->has_baseline = out->has_baseline;
+
+	/* The narrowest width the entry's layout measured; an entry that has none leaves what the box keeps. */
+	if (!out->min_content_known)
+		return;
+	child->min_content = out->min_content;
+	child->min_content_known = 1;
+	memcpy(child->min_content_sizes, out->min_content_sizes, sizeof(out->min_content_sizes));
+	child->min_content_sizing = out->min_content_sizing;
+	child->min_content_ratio = out->min_content_ratio;
+	child->min_content_containing = out->min_content_containing;
+	child->min_content_definite = out->min_content_definite;
+	child->min_content_indefinite = out->min_content_indefinite;
+	child->min_content_box = out->min_content_box;
 }
 
 /* Makes the margins across of an item that are auto come out as zero, and tells whether it changed one. */
@@ -1124,7 +1168,6 @@ flex_item_layout(
 	int measured;
 	int same;
 	int was_current;
-	int narrow;
 	int lead;
 	int kept;
 	int unseen;
@@ -1164,7 +1207,7 @@ flex_item_layout(
 		 * or in the lead one before it) is put back as that layout left it, when what it is given and the item are what
 		 * they were.  What is below it is the earlier tree's, moved to where the item is by the final pass.
 		 */
-		if (was_current && !tree->replay_off && !flex_memo_verifying() && layout_reuse_replayable(tree, child)) {
+		if (was_current && !tree->replay_off && !layout_memo_verifying() && layout_reuse_replayable(tree, child)) {
 			entry = NULL;
 			if (record->last->key == key)
 				entry = record->last;
@@ -1192,9 +1235,10 @@ flex_item_layout(
 
 		/*
 		 * The layout the content is of: its box is put back as it left it (an answer to a size query may have
-		 * changed it), and it stands when the box is then as it was.  A hollow one stands only for sizes.
+		 * changed it), and it stands when the box is then as it was.  A hollow one stands only for sizes, and
+		 * not while the boxes are fragmented into columns, which reads where the content stands.
 		 */
-		if (was_current && record->epoch == tree->memo_epoch && (sizing || !record->last->hollow)) {
+		if (was_current && record->epoch == tree->memo_epoch && (!record->last->hollow || (sizing && tree->in_columns == 0))) {
 			entry = record->last;
 			if (entry->key == key || (final != NULL && entry->measured && entry->context == context)) {
 				flex_memo_out_apply(child, &entry->out);
@@ -1217,7 +1261,7 @@ flex_item_layout(
 			child->hollow = entry->hollow;
 			if (entry->hollow)
 				tree->hollows++;
-			if (!flex_memo_verifying()) {
+			if (!layout_memo_verifying()) {
 				if (measured) {
 					tree->memo_measured++;
 					kept = FLEX_KEPT_MEASURED;
@@ -1235,7 +1279,7 @@ flex_item_layout(
 		entry = !same && sizing ? flex_memo_answer(tree, record, key) : NULL;
 		if (entry != NULL) {
 			flex_memo_use(record, entry);
-			if (!flex_memo_verifying()) {
+			if (!layout_memo_verifying()) {
 				flex_memo_out_apply(child, &entry->out);
 				record->applied = entry;
 				child->sized = 1;
@@ -1250,6 +1294,7 @@ flex_item_layout(
 	}
 
 	/* The layout (counted unless it is one made to check what would be left out). */
+	child->min_content_asked = 0;
 	if (!same && !answered)
 		tree->memo_laid++;
 	error = shrink ? layout_shrink_to_fit(tree, child, room) : layout_block(tree, child, room);
@@ -1260,14 +1305,16 @@ flex_item_layout(
 	 * What was left out, laid out all the same, is what it was.  Not compared: the layout at the measured height of
 	 * a column's item of padding in percentages while a width is measured, which counts that padding of the
 	 * measurement's room into its height and reads it as nothing when laid out, so that the two differ in a height
-	 * no picture shows (a measurement reads only widths of it).
+	 * no picture shows (a measurement reads only widths of it).  Its widths, margins and baselines are compared.
 	 */
 	if (same) {
 		memset(&after, 0, sizeof(after));
 		flex_pack_box(&after, child, child, 0);
 		unseen = measured && tree->measuring != 0 && child->style->box_sizing == CSS_BOX_SIZING_BORDER &&
 		    (css_length_relative(&child->style->padding[CSS_TOP]) || css_length_relative(&child->style->padding[CSS_BOTTOM]));
-		if (error == 0 && !unseen && !before.failed && !after.failed &&
+		if (unseen)
+			flex_pack_unseen(&before, &after);
+		if (error == 0 && !before.failed && !after.failed &&
 		    (before.size != after.size || memcmp(before.data, after.data, before.size) != 0))
 			flex_pack_differ(&before, &after, measured);
 		flex_pack_free(&before);
@@ -1318,13 +1365,13 @@ flex_item_layout(
 	entry->hollow = hollow;
 	flex_memo_out_take(tree, child, &entry->out);
 
-	/* The width of its content, where this layout measures it: an answer from the entry cannot walk it later. */
+	/*
+	 * The width of its content is measured where this layout measures one, once the caller has given the item its
+	 * own style back (flex_memo_keep_inner), as the walk of the container reads it: an answer from the entry
+	 * cannot walk the content later.
+	 */
 	entry->inner_known = 0U;
-	if (layout_measures_widths(tree)) {
-		narrow = tree->narrowest_level != 0 && tree->measuring == tree->narrowest_level;
-		entry->inner_width[narrow] = layout_measured_width(child, narrow);
-		entry->inner_known = 1U << narrow;
-	}
+	entry->inner_pending = layout_measures_widths(tree);
 
 	/* Left to its content in height, the layout may stand in for the one at that height. */
 	entry->measured = child->style->height.unit == CSS_UNIT_AUTO && child->style->min_height.unit == CSS_UNIT_AUTO &&
@@ -1342,9 +1389,16 @@ flex_item_layout(
 		record->lead = entry;
 	record->current = 1;
 
-	/* An answer checked is as the layout just made; the box is left as the answer would leave it. */
+	/*
+	 * An answer checked is as the layout just made; the box is left as the answer would leave it, with the widths the
+	 * answer's entry had, which the walk of the box compares with its content.
+	 */
 	if (answered) {
-		flex_memo_answer_check(&expected, entry);
+		flex_memo_answer_check(&expected, entry,
+		    child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE);
+		memcpy(entry->inner_width, expected.inner_width, sizeof(entry->inner_width));
+		entry->inner_known = expected.inner_known;
+		entry->inner_pending = 0;
 		child->sized = 1;
 		tree->hollows++;
 		tree->memo_same++;
@@ -1386,31 +1440,88 @@ flex_memo_answer(
 static void
 flex_memo_answer_check(
 	const struct layout_memo_entry *expected,
-	const struct layout_memo_entry *made)
+	const struct layout_memo_entry *made,
+	int table)
 {
 	const struct layout_memo_out *a;
 	const struct layout_memo_out *b;
-	unsigned widths;
-	int narrow;
 
-	/* What a caller reads of the box (whether it was recorded for a later tree is not). */
+	/*
+	 * What a caller reads of the box (whether it was recorded for a later tree is not).  The narrowest width of the
+	 * content, where the answer has one, would be put over the box's; an answer without one leaves the box's.  The
+	 * width the box had in that measurement is read of a table alone.
+	 */
 	a = &expected->out;
 	b = &made->out;
-	widths = expected->inner_known & made->inner_known;
-	for (narrow = 0; narrow < 2; narrow++) {
-		if ((widths & (1U << narrow)) != 0U && expected->inner_width[narrow] != made->inner_width[narrow])
-			break;
-	}
-	if (narrow == 2 && a->width == b->width && a->height == b->height && memcmp(a->margin, b->margin, sizeof(a->margin)) == 0 &&
+	if (a->width == b->width && a->height == b->height && memcmp(a->margin, b->margin, sizeof(a->margin)) == 0 &&
 	    memcmp(a->border, b->border, sizeof(a->border)) == 0 && memcmp(a->padding, b->padding, sizeof(a->padding)) == 0 &&
 	    a->collapsed_top == b->collapsed_top && a->collapsed_bottom == b->collapsed_bottom && a->baselines == b->baselines &&
 	    a->first_baseline == b->first_baseline && a->last_baseline == b->last_baseline && a->grid_content == b->grid_content &&
-	    a->control_baseline == b->control_baseline && a->has_baseline == b->has_baseline)
+	    a->control_baseline == b->control_baseline && a->has_baseline == b->has_baseline &&
+	    (!a->min_content_known || (b->min_content_known && a->min_content == b->min_content && (!table || a->min_content_box == b->min_content_box))))
 		return;
-	fprintf(stderr, "layout memo: an answer to a size query differs (%d by %d, base %d %d %u, width %d %d; made %d by %d, base %d %d %u, width %d %d)\n",
-	    a->width, a->height, a->first_baseline, a->last_baseline, a->baselines, expected->inner_width[0], expected->inner_width[1],
-	    b->width, b->height, b->first_baseline, b->last_baseline, b->baselines, made->inner_width[0], made->inner_width[1]);
+	fprintf(stderr, "layout memo: an answer to a size query differs (%d by %d, base %d %d %u, narrowest %d %d %d; made %d by %d, base %d %d %u, narrowest %d %d %d)\n",
+	    a->width, a->height, a->first_baseline, a->last_baseline, a->baselines, a->min_content_known, a->min_content, a->min_content_box,
+	    b->width, b->height, b->first_baseline, b->last_baseline, b->baselines, b->min_content_known, b->min_content, b->min_content_box);
 	abort();
+}
+
+/*
+ * Measures the width of an item's content that the layout just made of it
+ * holds, where that layout was the one that measures it (inner_pending).  A
+ * container calls this once it has given the item its own style back: the
+ * widths of what an aspect-ratio or a percentage takes from the item's height
+ * are read as the walk of the container reads them.
+ */
+static void
+flex_memo_keep_inner(
+	const struct layout_tree *tree,
+	struct layout_box *child)
+{
+	struct layout_memo_entry *entry;
+	int narrow;
+
+	/* The entry of the layout just made, if it waits for its width. */
+	if (child->memo == NULL || !child->memo->current || child->memo->last == NULL)
+		return;
+	entry = child->memo->last;
+	if (!entry->inner_pending)
+		return;
+
+	/* The width as narrow as the content goes, or without a limit, whichever this measurement reads. */
+	narrow = tree->narrowest_level != 0 && tree->measuring == tree->narrowest_level;
+	entry->inner_width[narrow] = layout_measured_width(child, narrow);
+	entry->inner_known = 1U << narrow;
+	entry->inner_pending = 0;
+}
+
+/*
+ * Masks in two packs the height of the top box and how far down each box
+ * below it stands: the layout at a measured height may differ in these where
+ * no picture shows it (the height, and the places a column shares out in it).
+ */
+static void
+flex_pack_unseen(
+	struct flex_pack *before,
+	struct flex_pack *after)
+{
+	struct flex_pack *packs[2];
+	size_t index;
+	size_t at;
+	int side;
+
+	/* The same boxes in both, or the comparison fails as it is. */
+	if (before->failed || after->failed || before->count != after->count)
+		return;
+	packs[0] = before;
+	packs[1] = after;
+	for (side = 0; side < 2; side++) {
+		for (index = 0; index < packs[side]->count; index++) {
+			/* The top box's height (it is the first one packed), and the y of the others. */
+			at = index == 0 ? offsetof(struct layout_box, height) : offsetof(struct layout_box, y);
+			memset(packs[side]->data + packs[side]->starts[index] + at, 0, sizeof(layout_unit));
+		}
+	}
 }
 
 /* Finds the entry of a key in an item's record (NULL for none). */
@@ -2759,6 +2870,7 @@ flex_base_size(
 		own->min_height = saved_min_height;
 		if (error != 0)
 			return error;
+		flex_memo_keep_inner(tree, child);
 
 		/* Uses the natural block height as the column content size. */
 		item->base = child->height;
@@ -4310,7 +4422,7 @@ flex_content_height(
 	/* The same item measured again in this layout at the same width, with the same things given. */
 	usable = flex_memo_usable(tree, child);
 	if (usable && child->content_serial == tree->serial && child->content_epoch == tree->memo_epoch && child->content_container == box->width &&
-	    child->content_stretch == (unsigned char)stretch && child->content_key == key && !flex_memo_verifying()) {
+	    child->content_stretch == (unsigned char)stretch && child->content_key == key && !layout_memo_verifying()) {
 		*height = child->content_height;
 		layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, box->width, FLEX_KEPT_HEIGHT);
 		return 0;
@@ -4334,6 +4446,8 @@ flex_content_height(
 	own->height = saved_height;
 	own->min_height = saved_minimum;
 	own->max_height = saved_maximum;
+	if (error == 0)
+		flex_memo_keep_inner(tree, child);
 	if (error == 0 && usable) {
 		if (child->content_serial == tree->serial && child->content_epoch == tree->memo_epoch && child->content_container == box->width &&
 		    child->content_stretch == (unsigned char)stretch && child->content_key == key &&
@@ -4511,6 +4625,7 @@ flex_lay_item(
 	/* Reports an item that could not be laid out. */
 	if (error != 0)
 		return error;
+	flex_memo_keep_inner(tree, child);
 
 	/* Succeeded: the item is laid out at its size. */
 	return 0;
@@ -4777,6 +4892,7 @@ flex_relay_column_item(
 	memcpy(own->margin, saved.margin, sizeof(saved.margin));
 	if (error != 0)
 		return error;
+	flex_memo_keep_inner(tree, child);
 
 	/* Succeeded: the item is as wide as its line. */
 	return 0;
@@ -4961,17 +5077,17 @@ flex_relay_cross_item(
 	 * width it is given, which is otherwise not the width it came out as).  When verifying it is laid out all
 	 * the same and compared.
 	 */
-	same = stretched && child->style->aspect_ratio <= 0.0f &&
+	same = stretched && (layout_containment(child) & 1U) == 0U && child->style->aspect_ratio <= 0.0f &&
 	    (child->style->min_height.unit == CSS_UNIT_AUTO || child->style->min_height.unit == CSS_UNIT_PX) &&
 	    (child->style->max_height.unit == CSS_UNIT_NONE || child->style->max_height.unit == CSS_UNIT_PX) &&
 	    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->current &&
 	    child->memo->epoch == tree->memo_epoch && child->memo->last->state == flex_memo_state(child) &&
-	    (tree->sizing != 0 || tree->measuring != 0 || (!child->sized && !child->hollow)) &&
+	    (((tree->sizing != 0 || tree->measuring != 0) && tree->in_columns == 0) || (!child->sized && !child->hollow)) &&
 	    (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE ?
 	    child->width == item->size && flex_table_definite_free(child, 0) : flex_definite_free(child, 0, 0));
 	memset(&before, 0, sizeof(before));
 	if (same) {
-		if (!flex_memo_verifying()) {
+		if (!layout_memo_verifying()) {
 			tree->memo_stretch++;
 			layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, item->size, FLEX_KEPT_STRETCH);
 			return 0;
@@ -5039,6 +5155,7 @@ flex_relay_cross_item(
 	}
 	if (error != 0)
 		return error;
+	flex_memo_keep_inner(tree, child);
 
 	/* Succeeded: the item uses the cross size, or needs none. */
 	return 0;
