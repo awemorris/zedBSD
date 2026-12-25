@@ -407,6 +407,9 @@ vm_object_has_dirty_pages_locked(
 	return owner->dirty_pages != NULL;
 }
 
+/* The syncs of the inode that came to their end. */
+static unsigned settles;
+
 /* Ends a sync of the inode, as far as this file looks at it. */
 void
 vm_object_sync_inode_end(
@@ -414,6 +417,7 @@ vm_object_sync_inode_end(
 	int error)
 {
 	(void)error;
+	settles++;
 	vm_object_operation_end(owner);
 	CHECK(!refcount_put(&owner->refs));
 }
@@ -611,6 +615,7 @@ lay_out(
 	during_barrier = NULL;
 	during_sleep = NULL;
 	sleeps = 0;
+	settles = 0;
 
 	/* The object, published and unmapped. */
 	kern_memset(&object, 0, sizeof(object));
@@ -1387,6 +1392,32 @@ test_settle_background(void)
 	CHECK(barriers == 1);
 	CHECK(msync_page() == 0);
 	CHECK(barriers == 1);
+}
+
+/*
+ * A retained object with nothing dirty, no failure and no writer handle: the
+ * retained flag alone brings a background pass to it, so that the end of its
+ * sync looks at it again.  Without the flag the pass leaves it.
+ */
+static void
+test_retained_visited(void)
+{
+	unsigned index;
+
+	setup(0);
+	locks_held++;
+	for (index = 0; index < TEST_PAGES; index++)
+		vm_object_clear_page_dirty_locked(&pages[index]);
+	locks_held--;
+	object.write_file = NULL;
+	CHECK(write_behind() == 0);
+	CHECK(settles == 0);
+
+	object.flags |= VM_OBJECT_RETAINED_WRITEBACK;
+	CHECK(write_behind() == 0);
+	CHECK(settles == 1);
+	CHECK(writes == 0);
+	CHECK(object.writeback_error == 0);
 }
 
 /* The barrier runs with the file's I/O lock free, so that a journal can write the file's other pages first. */
@@ -2294,6 +2325,7 @@ main(void)
 
 	/* What an msync() waits for when another pass wrote the bytes. */
 	test_settle_background();
+	test_retained_visited();
 	test_settle_unlocked();
 	test_settle_after_failure();
 	test_settle_meanwhile();

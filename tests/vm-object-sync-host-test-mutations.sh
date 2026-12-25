@@ -300,6 +300,9 @@ MUTATIONS = [
     ("S87", SYNC, "!(partly && (error == ENOSPC || error == EDQUOT))",
      "!partly",
      "a pass goes on past a batch with no mark of a failure, and cleans it"),
+    ("S88", SYNC, " &&\n\t\t\t\t    (object->flags & VM_OBJECT_RETAINED_WRITEBACK) == 0)",
+     ")",
+     "a background pass leaves a retained object with nothing dirty"),
 ]
 
 bad = 0
