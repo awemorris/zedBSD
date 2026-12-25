@@ -209,6 +209,9 @@ struct bcm2711_display {
 	uint32_t overlay_formats[BCM2711_FLIP_OVERLAYS];
 	uint32_t overlay_scaling[BCM2711_FLIP_OVERLAYS];
 	uint32_t overlay_max_src_width;
+	/* The largest NV12 source of an overlay that scales NV12 pictures only, which the page and it can be read for. */
+	uint32_t overlay_nv12_max_width;
+	uint32_t overlay_nv12_max_height;
 	bool overlay_below;
 
 	/* The initial scanout captures the provider ceiling and the sole output bandwidth requirement. */
