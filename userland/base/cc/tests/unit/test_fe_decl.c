@@ -2202,6 +2202,40 @@ test_decl_auto_type(void)
 	CHECK_U64(warnings, 0);
 	CHECK_U64(errors, 0);
 
+	/* A long long integer constant in a system header is silent under C89 -pedantic, while user code still diagnoses it. */
+	diagnostics_of("# 1 \"sys.h\" 3\nlong q = 4LL;\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C89,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("long q = 4LL;\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C89,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK(warnings > 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("long q = 4LL;\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C99,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("long q = 4L;\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C89,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
 	/* Requires an initializer, a single plain declarator, and no self-reference. */
 	CHECK(errors_of("int f(void) { __auto_type x; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("int f(void) { __auto_type x = 1, y = 2; return x; }\n", FE_TEST_NO_CODEGEN) > 0);

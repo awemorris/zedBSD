@@ -942,6 +942,7 @@ parse_primary(
 		expr->int_value = token->int_value;
 		expr->int_type = token->int_type;
 		expr->int_bit_width = token->bit_width;
+		expr->from_system_header = token->from_system_header;
 		fe_advance(&ctx->lexer);
 		return expr;
 
