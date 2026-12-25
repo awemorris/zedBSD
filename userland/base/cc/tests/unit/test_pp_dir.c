@@ -1425,10 +1425,10 @@ test_line_directive(void)
 	CHECK_U64(result.tokens[0].line, 10);
 	CHECK_U64(result.tokens[1].line, 12);
 
-	/* The number must be positive; a malformed directive changes nothing. */
+	/* Out-of-range #line numbers are silent without -pedantic, warned with -pedantic, and errors with -pedantic-errors. */
 	run_default("#line 0\nx\n", &result);
-	expect_text(&result, "x", 1, 0);
-	CHECK_U64(result.tokens[0].line, 2);
+	expect_text(&result, "x", 0, 0);
+	CHECK_U64(result.tokens[0].line, 0);
 	run_default("#line\nx\n", &result);
 	expect_text(&result, "x", 1, 0);
 	run_default("#line abc\nx\n", &result);
@@ -1440,9 +1440,9 @@ test_line_directive(void)
 	run_default("#line -5\nx\n", &result);
 	expect_text(&result, "x", 1, 0);
 	run_default("#line 99999999999\nx\n", &result);
-	expect_text(&result, "x", 1, 0);
+	expect_text(&result, "x", 0, 0);
 
-	/* A number past C90's 32767 is fine, and is warned about under -pedantic. */
+	/* A number past C90's 32767 is fine without -pedantic, warned with -pedantic, and an error with -pedantic-errors. */
 	run_default("#line 40000\nx\n", &result);
 	expect_text(&result, "x", 0, 0);
 	CHECK_U64(result.tokens[0].line, 40000);
@@ -1450,6 +1450,17 @@ test_line_directive(void)
 	config.pedantic = 1;
 	run_text(&config, &result);
 	expect_text(&result, "x", 0, 1);
+	run_config_init(&config, "#line 40000\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 1, 0);
+	run_config_init(&config, "#line 10\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 0);
+	CHECK_U64(result.tokens[0].line, 10);
 
 	/* Text after the name is a warning. */
 	run_default("#line 5 \"a.c\" extra\nx\n", &result);
@@ -1463,7 +1474,14 @@ test_line_directive(void)
 	CHECK(strstr(result.messages, "t.c:1:9: error: \"abc\" after #line is not a positive integer") != NULL);
 	run_default("  #  line 5x\nx\n", &result);
 	CHECK(strstr(result.messages, "t.c:1:11: error: \"5x\" after #line is not a positive integer") != NULL);
-	run_default("#line  0\nx\n", &result);
+	run_config_init(&config, "#line  0\nx\n");
+	config.pedantic = 1;
+	run_text(&config, &result);
+	CHECK(strstr(result.messages, "t.c:1:8: warning: line number out of range") != NULL);
+	run_config_init(&config, "#line  0\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
 	CHECK(strstr(result.messages, "t.c:1:8: error: line number out of range") != NULL);
 	run_default("#line 5  foo\nx\n", &result);
 	CHECK(strstr(result.messages, "t.c:1:10: error: invalid file name \"foo\" in #line") != NULL);
@@ -1584,6 +1602,21 @@ test_line_directive(void)
 	CHECK_U64(result.tokens[0].line, 2);
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
 	CHECK_STR(result.tokens[1].file, "t.c");
+
+	/* Mismatched line-marker warnings are capped so broken input cannot flood diagnostics. */
+	run_default(
+		"# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n"
+		"# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n"
+		"# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n"
+		"x\n",
+		&result);
+	expect_text(&result, "x", 0, 10);
+
+	/* Macro redefinition is silenced in a system header, while user code still warns. */
+	run_default("# 1 \"sys.h\" 3\n#define M 1\n#define M 2\nM\n", &result);
+	expect_text(&result, "2", 0, 0);
+	run_default("#define M 1\n#define M 2\nM\n", &result);
+	expect_text(&result, "2", 0, 1);
 	run_default("# 1 \"h.h\" 1\n# 1 \"i.h\" 1\na\n# 6 \"t.c\" 2\nb\n# 7 \"h.h\" 2\nc\n# 8 \"t.c\" 2\nd\n# 9 \"t.c\" 2\ne\n", &result);
 	expect_text(&result, "a b c d e", 0, 2);
 	CHECK_STR(result.tokens[1].file, "i.h");

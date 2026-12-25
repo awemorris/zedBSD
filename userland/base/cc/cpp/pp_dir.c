@@ -2199,17 +2199,28 @@ directive_line(
 			zc_error(pp->diag, &tokens[0].loc, "\"%s\" after #line is not a positive integer", spelling);
 	}
 
-	/* The number must be positive and fit what a later reader keeps. */
+	/* Out-of-range line numbers are only diagnosed under -pedantic (warning, or error with -pedantic-errors). */
 	number = 0;
 	if (valid != 0) {
 		status = zc_int_parse(tokens[0].spelling, tokens[0].length, 10, &number);
 		if (status != 0 || number > 2147483647UL || (number == 0 && from_marker == 0)) {
-			zc_error(pp->diag, &tokens[0].loc, "line number out of range");
-			valid = 0;
+			if (pp->options->pedantic != 0 && source->system == 0) {
+				if (pp->options->pedantic_errors != 0)
+					zc_error(pp->diag, &tokens[0].loc, "line number out of range");
+				else
+					zc_warning(pp->diag, &tokens[0].loc, "line number out of range");
+			}
+
+			if (status != 0 || number > 2147483647UL)
+				number = 2147483647UL;
 		} else if (number > 32767UL &&
 		           pp->options->pedantic != 0 &&
-		           pp->options->standard == PP_STD_C89) {
-			zc_warning(pp->diag, &tokens[0].loc, "line number out of range for C90");
+		           pp->options->standard == PP_STD_C89 &&
+		           source->system == 0) {
+			if (pp->options->pedantic_errors != 0)
+				zc_error(pp->diag, &tokens[0].loc, "line number out of range for C90");
+			else
+				zc_warning(pp->diag, &tokens[0].loc, "line number out of range for C90");
 		}
 	}
 
@@ -2356,8 +2367,10 @@ leave_marker_file(
 
 	/* A marker that does not nest says nothing that can be relied on; a system header's is not the program's to mend. */
 	if (nested == 0) {
-		if (source->system == 0)
+		if (source->system == 0 && pp->marker_warnings < 10) {
 			zc_warning(pp->diag, loc, "file \"%s\" linemarker ignored due to incorrect nesting", name);
+			pp->marker_warnings++;
+		}
 		return -1;
 	}
 
@@ -3211,7 +3224,10 @@ pop_source(
 	struct pp_state *pp)
 {
 	struct pp_source *source;
+	struct pp_file_change *change;
+	const char *const *includer_slot;
 	const char **slot;
+	size_t marker_index;
 	int dropped;
 
 	source = pp->source;
@@ -3226,8 +3242,21 @@ pop_source(
 		zc_hash_put(&pp->guard_macros, source->path, strlen(source->path), slot);
 	}
 
-	/* Returns to the file that included it, which ends the search for the '(' of a macro named in the file left; leaving a file whose text is dropped is no change of the output's file. */
+	/* Unwinds any unclosed flag-1 line markers opened inside this file before leaving it. */
 	dropped = source->drop_text;
+	if (pp->keep_file_changes != 0 && dropped == 0 && source->marker_includers.count > 0) {
+		for (marker_index = source->marker_includers.count; marker_index > 0; marker_index--) {
+			includer_slot = zc_vec_at(&source->marker_includers, marker_index - 1);
+			change = zc_vec_push(&pp->file_changes);
+			change->file = *includer_slot;
+			change->line = 1;
+			change->depth = source->depth;
+			change->entered = 0;
+			change->system = source->system;
+		}
+	}
+
+	/* Returns to the file that included it, which ends the search for the '(' of a macro named in the file left; leaving a file whose text is dropped is no change of the output's file. */
 	pp->source = source->parent;
 	pp_source_free(source);
 	pp->lookahead_breaks++;

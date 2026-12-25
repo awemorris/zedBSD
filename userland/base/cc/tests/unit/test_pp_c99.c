@@ -1507,10 +1507,14 @@ test_line_limit(void)
 	run_text(&config, &result);
 	expect_text(&result, "x", 0, 0);
 
-	/* One more is an error. */
+	/* One more is a warning under -pedantic and an error under -pedantic-errors. */
 	config.source = "#line 2147483648\nx";
 	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
 	CHECK_U64(result.errors, 1);
+	config.pedantic_errors = 0;
 
 	/* C90 allows only 32767, and says so under -pedantic. */
 	config.standard = PP_STD_C89;

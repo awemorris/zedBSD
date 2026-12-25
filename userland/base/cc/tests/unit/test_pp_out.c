@@ -846,11 +846,11 @@ test_blank_lines(void)
 	case_init(&test, "#define f(a) [a]\nf(1\n) x\ny\n");
 	expect_output(&test, "# 2 \"main.c\"\n[1]\nx\ny\n");
 
-	/* A macro that expands to nothing at the start of a line: the token after it is not joined to the line before. */
+	/* A macro that expands to nothing at the start of a line: the token after it is not joined to the line before, and keeps its column. */
 	case_init(&test, "a\nE b\n");
 	test.options = empty_define;
 	test.option_count = 1;
-	expect_output(&test, "# 1 \"main.c\"\na\nb\n");
+	expect_output(&test, "# 1 \"main.c\"\na\n  b\n");
 
 	/* A C line continued by a backslash: the token on the continued line moves to its own line, numbered right. */
 	case_init(&test, "int a \\\n= 1;\nint b;\n");
@@ -876,7 +876,7 @@ test_blank_lines(void)
 	test.options = empty_define;
 	test.option_count = 1;
 	test.line_markers = 0;
-	expect_output(&test, "a\nb\nc\n");
+	expect_output(&test, "a\n  b\n    c\n");
 
 	/* In assembler text a macro that expands to nothing at the start of a line leaves the next token on that line, not the one before. */
 	case_init(&test, "nop\nE mov\n");
@@ -1004,10 +1004,10 @@ test_separator(void)
 	test.line_markers = 0;
 	expect_output(&test, "\"say \\\"hi\"\n");
 
-	/* Each run of white space becomes one space, and a line's indentation is dropped. */
+	/* Each run of white space becomes one space, while a line's leading indentation is preserved. */
 	case_init(&test, "   a   +   b  /* c */  d\n");
 	test.line_markers = 0;
-	expect_output(&test, "a + b d\n");
+	expect_output(&test, "   a + b d\n");
 }
 
 /*

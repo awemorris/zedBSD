@@ -1059,18 +1059,20 @@ define_from_line(
 			return -1;
 	}
 
-	/* A name already defined may be defined again only the same way (C90 6.8.3). */
+	/* A name already defined may be defined again only the same way (C90 6.8.3); system headers are not diagnosed. */
 	existing = pp_macro_find(pp, macro->name);
 	if (existing != NULL) {
 		same = same_definition(existing, macro);
 		if (same != 0)
 			return 0;
 
-		if (pp->options->pedantic_errors != 0)
-			zc_error(pp->diag, loc, "\"%s\" redefined", macro->name);
-		else
-			zc_warning(pp->diag, loc, "\"%s\" redefined", macro->name);
-		zc_note(pp->diag, &existing->loc, "the previous definition of \"%s\" is here", macro->name);
+		if (pp->source == NULL || pp->source->system == 0) {
+			if (pp->options->pedantic_errors != 0)
+				zc_error(pp->diag, loc, "\"%s\" redefined", macro->name);
+			else
+				zc_warning(pp->diag, loc, "\"%s\" redefined", macro->name);
+			zc_note(pp->diag, &existing->loc, "the previous definition of \"%s\" is here", macro->name);
+		}
 	}
 
 	/* Enters the macro in the table, replacing an older definition. */
