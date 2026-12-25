@@ -43,9 +43,10 @@
  * window has the name of, a _blank one, window.open without an opener) is
  * one more tab of the page's window, shown in front, or one more window of
  * the list when window.open asks for a popup, at the size it asks for; a
- * later start's URL is one more tab of the window it is handed to.  A window
- * holds its pages in tabs (struct shell_tab), each with its view, and shows
- * one of them; the view's callbacks are told the tab they come from.  Only the
+ * later start's URL is one more tab of the window it is handed to, or one
+ * more window when that one holds its most tabs.  A window holds its pages
+ * in tabs (struct shell_tab), each with its view, and shows one of them; the
+ * view's callbacks are told the tab they come from.  Only the
  * tab in front is visible, has the GPU, the video, the fingers, the text
  * input and the titlebar; the others run their pages and commit no frame.
  * With two tabs or more a row of tabs (tabs.c) is shown above the page.
@@ -330,7 +331,8 @@ struct shell_state {
  * they closed meanwhile) and, for the sessionStorage copied, that tab again
  * in source (NULL too when the page asked without an opener).  popup asks for
  * a window of its own, of width by height CSS pixels (0: not named).  A
- * typed one (a later start's URL) is a location loaded as a tab's first page.
+ * typed one (a later start's URL) is a location loaded as a tab's first page;
+ * refused is the tabs of a window that had no place for it (0: none).
  */
 struct shell_open {
 	struct shell_open *next;
@@ -351,6 +353,7 @@ struct shell_open {
 	unsigned width;
 	unsigned height;
 	int typed;
+	unsigned refused;
 };
 
 /*
@@ -466,6 +469,8 @@ static void shell_autopilot_picture(struct shell_program *program, struct shell_
 static void shell_timeout_min(int *timeout, int due);
 static void shell_pump(void *context);
 static void shell_open_free(struct shell_open *open);
+static void shell_open_keep(struct shell_program *program, struct shell_open *open);
+static void shell_open_overflow(struct shell_state *state, const char *location);
 static char *shell_open_string(const char *string, int *failed);
 static void shell_open_pending(struct shell_program *program);
 static void shell_open_carry(struct shell_program *program, const struct shell_open *open);
@@ -2468,6 +2473,56 @@ shell_open_string(
 	return copy;
 }
 
+/* Keeps a request after the older ones, for the loop to carry out. */
+static void
+shell_open_keep(
+	struct shell_program *program,
+	struct shell_open *open)
+{
+	/* The first of the list, or after its last. */
+	if (program->opens_last == NULL) {
+		program->opens = open;
+	} else {
+		program->opens_last->next = open;
+	}
+
+	/* The next one goes after it. */
+	program->opens_last = open;
+}
+
+/*
+ * Keeps a handed URL a full window had no place for as a request for a window
+ * of its own, which the loop makes once it is not walking its windows.
+ * Without memory for it the URL is refused.
+ */
+static void
+shell_open_overflow(
+	struct shell_state *state,
+	const char *location)
+{
+	struct shell_open *open;
+	int failed;
+
+	/* The request, with its own copy of the location. */
+	failed = 0;
+	open = calloc(1U, sizeof(*open));
+	if (open != NULL)
+		open->url = shell_open_string(location, &failed);
+
+	/* Refused where it cannot be kept. */
+	if (open == NULL || open->url == NULL) {
+		free(open);
+		printf("ZBROWSER TAB refused count=%u\n", state->tab_count);
+		fflush(stdout);
+		return;
+	}
+
+	/* A typed location, in a window of its own. */
+	open->typed = 1;
+	open->refused = state->tab_count;
+	shell_open_keep(state->program, open);
+}
+
 /* Carries out the requests pages made to open pages since the last round, oldest first. */
 static void
 shell_open_pending(
@@ -2492,8 +2547,10 @@ shell_open_pending(
 
 /*
  * Carries out one request: a tab of the window that asked, right of the tab
- * that asked, or a window of its own for a popup, or when that window is
- * gone.  A window of its most tabs refuses it.
+ * that asked, or a window of its own for a popup, when that window is gone,
+ * or for a handed URL a full window had no place for.  A window of its most
+ * tabs refuses a page's request; a handed URL is refused only when its own
+ * window cannot be made either.
  */
 static void
 shell_open_carry(
@@ -2526,10 +2583,18 @@ shell_open_carry(
 
 	/* A window of its own. */
 	error = shell_window_create(program, open, &made);
-	if (error != 0) {
-		printf("ZBROWSER WINDOW error id=%u error=%d\n", program->next_id - 1U, error);
-		fflush(stdout);
-	}
+	if (error == 0)
+		return;
+
+	/* The window could not be made. */
+	printf("ZBROWSER WINDOW error id=%u error=%d\n", program->next_id - 1U, error);
+
+	/* A handed URL that has no window either is refused. */
+	if (open->refused != 0U)
+		printf("ZBROWSER TAB refused count=%u\n", open->refused);
+
+	/* Said before the next request. */
+	fflush(stdout);
 }
 
 /*
@@ -2690,13 +2755,8 @@ shell_open_window(
 	free(name.bytes);
 	free(referrer.bytes);
 
-	/* Kept after the older requests. */
-	if (program->opens_last == NULL) {
-		program->opens = open;
-	} else {
-		program->opens_last->next = open;
-	}
-	program->opens_last = open;
+	/* Carried out by the loop. */
+	shell_open_keep(program, open);
 	return 0;
 }
 
@@ -3775,7 +3835,7 @@ shell_typed_location(
 	return 0;
 }
 
-/* Opens what a later start handed over in a new tab of the window, as if typed; a window of its most tabs takes none. */
+/* Opens what a later start handed over in a new tab of the window, as if typed, or in a window of its own when that window holds its most tabs. */
 static void
 shell_open_handed(
 	struct shell_state *state,
@@ -3796,8 +3856,7 @@ shell_open_handed(
 	open.typed = 1;
 	error = shell_tab_open(state, &open, NULL);
 	if (error == ENOSPC) {
-		printf("ZBROWSER TAB refused count=%u\n", state->tab_count);
-		fflush(stdout);
+		shell_open_overflow(state, location);
 		return;
 	}
 

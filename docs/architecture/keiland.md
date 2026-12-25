@@ -894,7 +894,9 @@ A page asks to open another through the view's `open_window` callback, which
 only queues a copy of the request; the main loop carries it out after the
 views have run: a tab of the window that asked, or, for `window.open` asking for
 a popup (or when that window is gone), a window of its own at the size asked
-(at least 200x150, at most the screen).
+(at least 200x150, at most the screen).  A URL handed over by a later start
+of the program opens in a new tab of the window it is handed to, or in a window
+of its own when that window holds its 32 tabs.
 
 ## libbrowser: dedicated workers
 
