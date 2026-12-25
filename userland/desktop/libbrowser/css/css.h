@@ -1815,6 +1815,8 @@ struct css_style {
 	int overflow_x;
 	int overflow_y;
 	int visibility;
+	/* Nonzero when visibility was specified as collapse (visibility stays 1 for hidden-equivalent layout/paint). */
+	int visibility_collapse;
 	/* overlay: 1 (auto) while the element is in the top layer (an open popover, a modal dialog) or a transition keeps it there, else 0 (none). */
 	int overlay;
 	struct css_length width;

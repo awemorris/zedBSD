@@ -1057,7 +1057,7 @@ static const struct values_keyword values_content_visibility[] = {
 static const struct values_keyword values_visibility[] = {
 	{ "visible", 0 },
 	{ "hidden", 1 },
-	{ "collapse", 1 },
+	{ "collapse", 2 },
 	{ NULL, 0 }
 };
 

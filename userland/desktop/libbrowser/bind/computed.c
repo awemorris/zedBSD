@@ -914,7 +914,7 @@ static const char *const computed_positions[] = { "static", "relative", "absolut
 static const char *const computed_floats[] = { "none", "left", "right", "both" };
 
 /* The names of visibility. */
-static const char *const computed_visibilities[] = { "visible", "hidden" };
+static const char *const computed_visibilities[] = { "visible", "hidden", "collapse" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
 static const char *const computed_pointer_events[] = { "auto", "none" };
@@ -4088,6 +4088,7 @@ computed_hash_fields(
 			break;
 		case COMPUTED_VISIBILITY:
 			value = computed_hash_bytes(value, &style->visibility, sizeof(style->visibility));
+			value = computed_hash_bytes(value, &style->visibility_collapse, sizeof(style->visibility_collapse));
 			break;
 		case COMPUTED_BOX_SHADOW:
 			value = computed_hash_shadows(value, style->shadows, style->shadow_count, style->current_shadows);
@@ -4482,7 +4483,7 @@ computed_write_keyword(
 		error = computed_name(computed_floats, 4, style->clear, out);
 		break;
 	case COMPUTED_VISIBILITY:
-		error = computed_name(computed_visibilities, 2, style->visibility, out);
+		error = computed_name(computed_visibilities, 3, style->visibility_collapse != 0 ? 2 : style->visibility, out);
 		break;
 	case COMPUTED_OVERFLOW:
 		error = computed_write_overflow(style, out);

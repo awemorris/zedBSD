@@ -5539,10 +5539,12 @@ cascade_img_shown(
 {
 	struct css_style shown;
 
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->shadow_root != NULL || kept->visibility == style->visibility)
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->shadow_root != NULL ||
+	    (kept->visibility == style->visibility && kept->visibility_collapse == style->visibility_collapse))
 		return 0;
 	memcpy(&shown, style, sizeof(shown));
 	shown.visibility = kept->visibility;
+	shown.visibility_collapse = kept->visibility_collapse;
 	return css_style_paint_only(kept, &shown, root, pseudo_takes);
 }
 
@@ -6714,6 +6716,7 @@ cascade_compute(
 		style->orphans_target = parent->orphans_target;
 		style->widows_target = parent->widows_target;
 		style->visibility = parent->visibility;
+		style->visibility_collapse = parent->visibility_collapse;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
 		style->quotes = parent->quotes;
@@ -21885,7 +21888,8 @@ cascade_apply(
 		style->overflow_y = value->keyword;
 		break;
 	case CSS_PROP_VISIBILITY:
-		style->visibility = value->keyword;
+		style->visibility = value->keyword != 0;
+		style->visibility_collapse = value->keyword == 2;
 		break;
 	case CSS_PROP_WIDTH:
 		style->width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
@@ -22907,6 +22911,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_VISIBILITY:
 		style->visibility = parent->visibility;
+		style->visibility_collapse = parent->visibility_collapse;
 		break;
 	case CSS_PROP_BOX_SIZING:
 		style->box_sizing = parent->box_sizing;
@@ -26040,6 +26045,7 @@ cascade_animation_mix(
 		if (from->visibility != 0 && to->visibility != 0)
 			return 0;
 		style->visibility = share <= 0.0f ? from->visibility : share >= 1.0f ? to->visibility : 0;
+		style->visibility_collapse = share <= 0.0f ? from->visibility_collapse : share >= 1.0f ? to->visibility_collapse : 0;
 		return 1;
 	case CSS_PROP_COLOR:
 		style->color = cascade_color_mix(from->color, to->color, share);
