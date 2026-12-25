@@ -11,8 +11,8 @@
 #       [-DRUNNER=<a command that runs the program, such as wine>] -P jit-selftest.cmake
 #
 # Each check runs one script of TESTS and passes when the program ends with 0 and writes exactly
-# the lines the check names to its standard output, or, for a check with a second environment, when
-# both runs end with 0 and write the same after the line of the mode in effect.  EXPECT_JIT says
+# the lines the check names to its standard output, or, for a check with more environments, when
+# every run ends with 0 and writes the same after the line of the mode in effect.  EXPECT_JIT says
 # whether the program is to have the compilers.  The last line written is
 #
 #   jit-selftest: <the number of checks> checks passed (jit expected: <yes or no>)
@@ -28,11 +28,12 @@ cmake_minimum_required(VERSION 3.21)
 #   CHECK_NAME_SCRIPT       the script, a file of TESTS
 #   CHECK_NAME_ENVIRONMENT  the variables of the environment it runs with, a list of NAME=value
 #   CHECK_NAME_OUTPUT       what the program is to write, to the byte
-# and one that compares two runs has in the place of the output
-#   CHECK_NAME_WITHOUT      the variables of the second run, which is to have no compiler on
-#   CHECK_NAME_RAN          what the first run writes to its standard error when machine code ran, a
+# and one that compares three runs has in the place of the output
+#   CHECK_NAME_COUNTED      the variables of the second run, which counts what its machine code does
+#   CHECK_NAME_RAN          what the second run writes to its standard error when machine code ran, a
 #                           regular expression: a function that could not be compiled is interpreted,
 #                           and the outputs are the same then too
+#   CHECK_NAME_WITHOUT      the variables of the third run, which is to have no compiler on
 #
 # CHECKS are those of every build, and CHECKS_WITH_JIT those of one that is to have the compilers.
 #
@@ -46,11 +47,15 @@ set(CHECK_region_OUTPUT "region ok\ncommit ok\n")
 
 # A script's own code in machine code, compiled at each function's first call, and in the interpreter.
 set(CHECK_same_SCRIPT browser-jit-same.js)
+set(CHECK_same_ENVIRONMENT BROWSER_JIT=1 BROWSER_JIT_EAGER=1)
 # With BROWSER_JIT_STEP_HIST=1 the machine code counts the C functions it calls for the instructions, and
 # the program ends with a line for each instruction: "jit-inside <the heap> <the instruction> <the count>".
-set(CHECK_same_ENVIRONMENT BROWSER_JIT=1 BROWSER_JIT_EAGER=1 BROWSER_JIT_STEP_HIST=1)
+# The counting is machine code of its own, which writes the place in the script before each call and so
+# hides a write the code itself lacks: only a run without it checks the code that is used.  The
+# instruction asked for is one that only the script's outermost code, its largest, has in machine code.
+set(CHECK_same_COUNTED ${CHECK_same_ENVIRONMENT} BROWSER_JIT_STEP_HIST=1)
+set(CHECK_same_RAN "jit-inside [0-9]+ construct [1-9]")
 set(CHECK_same_WITHOUT BROWSER_JIT=0)
-set(CHECK_same_RAN "jit-inside [0-9]+ [a-z0-9_]+ [1-9]")
 
 # The machine code of each of the macro assembler's operations, run and compared with C.
 set(CHECK_masm_SCRIPT browser-jit-selftest-masm.js)
@@ -128,13 +133,23 @@ set(passed 0)
 foreach(name IN LISTS CHECKS)
 	run_script(${name} ${CHECK_${name}_ENVIRONMENT})
 	if(DEFINED CHECK_${name}_WITHOUT)
-		# The same script without the compilers writes the same, but for the mode.
+		# What the compilers' code writes, after the mode.
 		take_mode(${name} "${mode_with}" "${output}")
 		set(with "${rest}")
+
+		# The same with the counting, which shows that machine code ran.
+		run_script(${name} ${CHECK_${name}_COUNTED})
+		take_mode(${name} "${mode_with}" "${output}")
+		if(NOT with STREQUAL rest)
+			message(FATAL_ERROR "jit-selftest: ${name}: the counting changes the output\n"
+				"without the counting:\n${with}\nwith it:\n${rest}")
+		endif()
 		if(EXPECT_JIT AND NOT errors MATCHES "${CHECK_${name}_RAN}")
 			message(FATAL_ERROR "jit-selftest: ${name}: no machine code ran\n"
 				"expected on standard error: ${CHECK_${name}_RAN}\nstandard error:\n${errors}")
 		endif()
+
+		# The same script without the compilers writes the same, but for the mode.
 		run_script(${name} ${CHECK_${name}_WITHOUT})
 		take_mode(${name} "${mode_without}" "${output}")
 		if(NOT with STREQUAL rest)
