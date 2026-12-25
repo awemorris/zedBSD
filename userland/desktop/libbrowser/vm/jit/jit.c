@@ -155,11 +155,11 @@ void
 vm_jit_config_default(
 	struct vm_jit_config *config)
 {
-	/* Nothing on, no directory to dump into. */
+	/* No switch on, no directory to dump into. */
 	memset(config, 0, sizeof(*config));
 
 	/* When the compilers look at a unit. */
-	config->mode = VM_JIT_MODE_OFF;
+	config->mode = VM_JIT_MODE_DEFAULT;
 	config->baseline_calls = JIT_DEFAULT_BASELINE;
 	config->opt_calls = JIT_DEFAULT_OPT;
 	config->loop_weight = JIT_DEFAULT_LOOP_WEIGHT;

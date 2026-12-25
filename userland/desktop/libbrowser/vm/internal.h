@@ -951,6 +951,9 @@ int vm_call_native_frame(struct vm_realm *realm, struct vm_function *function, v
 /* Constructs with an ordinary native of the calling frame's realm, new.target and arguments in the frame's registers (function.c). */
 int vm_construct_native_frame(struct vm_realm *realm, struct vm_function *function, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);
 
+/* Visits what the natives that run in a realm keep (function.c). */
+void vm_natives_trace(struct vm_heap *heap, struct vm_realm *realm);
+
 /* Generators (generator.c). */
 extern const struct vm_cell_type vm_generator_type;
 int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
