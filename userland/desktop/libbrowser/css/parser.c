@@ -5336,23 +5336,38 @@ parser_atom(
 {
 	struct vm_string *atom;
 	uint16_t folded[256];
+	uint16_t *buffer;
+	uint16_t *dynamic;
 	size_t index;
 
-	/* Long names and names kept as they are are interned directly. */
-	if (!lower || token->length > 256U) {
+	/* Names kept as they are need no case folding. */
+	if (!lower) {
 		atom = css_atom_from_units(heap, token->text, token->length);
 		return atom;
 	}
 
-	/* Folds ASCII upper case and interns the folded name. */
-	for (index = 0; index < token->length; index++) {
-		folded[index] = token->text[index];
-		if (folded[index] >= 'A' && folded[index] <= 'Z')
-			folded[index] = (uint16_t)(folded[index] + 0x20U);
+	/* Uses the small stack buffer for ordinary names and allocates for longer ones. */
+	dynamic = NULL;
+	buffer = folded;
+	if (token->length > 256U) {
+		if (token->length > SIZE_MAX / sizeof(*dynamic))
+			return NULL;
+		dynamic = malloc(token->length * sizeof(*dynamic));
+		if (dynamic == NULL)
+			return NULL;
+		buffer = dynamic;
 	}
 
-	/* Interns the folded name. */
-	atom = css_atom_from_units(heap, folded, token->length);
+	/* Folds ASCII upper case and interns the folded name. */
+	for (index = 0; index < token->length; index++) {
+		buffer[index] = token->text[index];
+		if (buffer[index] >= 'A' && buffer[index] <= 'Z')
+			buffer[index] = (uint16_t)(buffer[index] + 0x20U);
+	}
+
+	/* Interns the folded name and releases any temporary buffer. */
+	atom = css_atom_from_units(heap, buffer, token->length);
+	free(dynamic);
 
 	/* Reports the atom (NULL when memory ran out). */
 	return atom;
