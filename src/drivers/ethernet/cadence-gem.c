@@ -125,16 +125,15 @@
 #define GEM_MAX_PRIQ			16U
 
 /*
- * The user I/O register with its RGMII bit, and the interrupts of a
- * receive and of a transmit descriptor read while still used.
+ * The user I/O register with its RGMII bit, and the interrupt of a
+ * receive descriptor read while still used.
  *
  * Values referenced: Linux v6.12 drivers/net/ethernet/cadence/macb.h
- * (GEM_USRIO, GEM_RGMII_OFFSET, MACB_RXUBR_OFFSET, MACB_TXUBR_OFFSET).
+ * (GEM_USRIO, GEM_RGMII_OFFSET, MACB_RXUBR_OFFSET).
  */
 #define GEM_USRIO			0x000cU
 #define GEM_USRIO_RGMII			(1U << 0)
 #define GEM_IXR_RXUBR			(1U << 2)
-#define GEM_IXR_TXUBR			(1U << 3)
 
 /* The first GEM version with the configuration registers CFG6 to CFG10. */
 #define GEM_VERSION_WITH_CFG		0x7U
@@ -202,7 +201,7 @@
 #define GEM_LINK_MS			250U
 
 /* The interrupts the driver serves apart from the receive ones. */
-#define GEM_OTHER_INTERRUPTS		(GEM_IXR_HRESP | GEM_IXR_RXOVR | GEM_IXR_TXDONE | GEM_IXR_TXUBR)
+#define GEM_OTHER_INTERRUPTS		(GEM_IXR_HRESP | GEM_IXR_RXOVR | GEM_IXR_TXDONE)
 
 /*
  * One controller.
@@ -1456,15 +1455,12 @@ reclaim_transmitted(
  * Takes back the sent slots and starts the transmitter again when frames
  * are left.
  *
- * The controller stops at the first descriptor it finds used, and a start
- * written while it is still finishing the frame before has no effect.  A
- * frame queued in that moment would wait in the ring until the next one is
- * sent.  A start written while it is sending does no harm.  The caller
- * holds the lock.
- *
- * Procedure referenced: Linux v6.12
- * drivers/net/ethernet/cadence/macb_main.c (macb_interrupt(): the TXUBR
- * case; macb_tx_restart(): the start written again when frames are left).
+ * The controller stops when it reaches a descriptor it does not own yet,
+ * and a start written while it is finishing the frame before has no
+ * effect.  A frame queued in that moment would wait in the ring until the
+ * next one is sent.  The start is therefore written again when a frame is
+ * done and at each service pass; written while the controller sends, it
+ * does nothing.  The caller holds the lock.
  */
 static void
 restart_transmitter(
@@ -1473,6 +1469,10 @@ restart_transmitter(
 	/* The slots still in flight. */
 	reclaim_transmitted(gem);
 	if (gem->tx_consumer == gem->tx_producer)
+		return;
+
+	/* A transmitter turned off by a close or a DMA error stays off. */
+	if ((gem->netctl & GEM_NETCTL_TXEN) == 0)
 		return;
 
 	/* The start again, for a controller that stopped before it saw them. */
@@ -1784,13 +1784,11 @@ gem_interrupt(
 		schedule = 1;
 	}
 
-	/* Starts the transmitter again when it stopped before it saw the last frames. */
-	if (gem->opened != 0 && (pending & GEM_IXR_TXUBR) != 0)
+	/* Sends on when the controller stopped before the last frames; the worker looks once more. */
+	if (gem->opened != 0 && (pending & GEM_IXR_TXDONE) != 0) {
 		restart_transmitter(gem);
-
-	/* Has the worker take back sent slots. */
-	if (gem->opened != 0 && (pending & GEM_IXR_TXDONE) != 0)
 		schedule = 1;
+	}
 
 	/* Counts a frame lost to a full ring. */
 	if ((pending & GEM_IXR_RXOVR) != 0 && gem->net != NULL)
