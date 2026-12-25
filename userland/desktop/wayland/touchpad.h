@@ -51,7 +51,8 @@ enum kwl_touchpad_action_kind {
  * D1).  Two fingers from the top edge down (TOP2, ws142-p009: Wiseview,
  * the 2026-10-13 user's instruction; over a fullscreen window either edge's
  * docks it, BUG-228).  An edge's gesture needs one of the two fingers in its band
- * (ws181-p008).  SWIPE2 is no gesture of its own: its end says that a touch of
+ * (ws181-p008), or, beside the left, the right and the top edges, both of
+ * them in a wider one.  SWIPE2 is no gesture of its own: its end says that a touch of
  * two fingers that scrolled has lifted, so that one swipe can be one step
  * of Wiseview or the switcher (ws142-p009, BUG-215 and BUG-216).  DOWN2,
  * two fingers moving down anywhere but from the top edge, is made only

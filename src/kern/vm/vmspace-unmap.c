@@ -32,6 +32,13 @@
 #include "kern/clock.h"
 #include "vmspace-internal.h"
 
+/*
+ * Maximum number of pages passed to a single hal_space_unmap() call when
+ * shrinking the program break.  HAL implementations hold interrupts off
+ * while walking the range, so large shrinks are cut into bounded batches.
+ */
+#define BRK_UNMAP_BATCH_PAGES 512U
+
 static void free_vm_page(struct vmspace *vm, struct vm_page *page, int unmap);
 static void detach_vm_page_for_unmap(struct vmspace *vm, struct vm_page *page);
 static int object_mapping_may_store(const struct vm_page *page);
@@ -1311,12 +1318,12 @@ vmspace_brk_locked(
 	uintptr_t old_end;
 	uintptr_t new_end;
 	uint64_t mapped_bytes;
+	uint64_t sequence;
 	size_t difference;
 	int error;
 	int allowed;
+	int wait;
 	struct vm_lock_range *lock_spare;
-
-	region = NULL;
 
 	/* Requires a user space that has a program break. */
 	if (vm == NULL ||
@@ -1325,19 +1332,56 @@ vmspace_brk_locked(
 	    vm->brk_start == 0)
 		return EINVAL;
 
-	/* Waits for the faults in flight before changing the layout. */
-	vmspace_wait_faults_locked(vm);
+	/* A query returns the current break without waiting on faults. */
 	if (requested == 0) {
 		*result = vm->brk_current;
 		return 0;
 	}
 
-	/* The request must stay within the break area and the data limit. */
-	if (requested < vm->brk_start || requested >= vm_layout.brk_limit)
-		return ENOMEM;
+	/*
+	 * Samples the break state.  A shrink waits for the faults in flight in
+	 * the break region.  A shrink or a growth also waits for a fork that is
+	 * copying the space: a change of the layout between two of its batches
+	 * makes the fork start over, and an allocator that keeps moving the
+	 * break would keep it from ever ending.  Waiting drops both VM locks, so
+	 * every bound, endpoint, and region pointer is re-read at the top of the
+	 * loop.
+	 */
+	for (;;) {
+		if (vm->brk_start == 0)
+			return EINVAL;
 
-	old_end = (vm->brk_current + PAGE_SIZE - 1U) & ~(uintptr_t)(PAGE_SIZE - 1U);
-	new_end = (requested + PAGE_SIZE - 1U) & ~(uintptr_t)(PAGE_SIZE - 1U);
+		if (requested < vm->brk_start || requested >= vm_layout.brk_limit)
+			return ENOMEM;
+
+		old_end = (vm->brk_current + PAGE_SIZE - 1U) & ~(uintptr_t)(PAGE_SIZE - 1U);
+		new_end = (requested + PAGE_SIZE - 1U) & ~(uintptr_t)(PAGE_SIZE - 1U);
+
+		region = NULL;
+		link = vmspace_region_link(vm, vm->brk_start);
+		if (*link != NULL &&
+		    (*link)->start == vm->brk_start &&
+		    ((*link)->flags & VM_REGION_BRK) != 0)
+			region = *link;
+
+		wait = 0;
+		if (new_end != old_end && vm->forking)
+			wait = 1;
+		if (new_end < old_end && region != NULL && region->hold_count != 0)
+			wait = 1;
+
+		if (wait) {
+			sequence = waitq_sequence(&vm->fault_waitq);
+			rwlock_wunlock(&vm->lock);
+			vm_metadata_leave();
+			vmspace_wait_fault_event(vm, sequence);
+			vm_metadata_enter();
+			rwlock_wlock(&vm->lock);
+			continue;
+		}
+
+		break;
+	}
 
 	/*
 	 * Growth is private memory the process commits, bounded with the rest
@@ -1351,13 +1395,6 @@ vmspace_brk_locked(
 		if (!allowed)
 			return ENOMEM;
 	}
-
-	/* Finds the break region, if one has been created: it starts at the break's start. */
-	link = vmspace_region_link(vm, vm->brk_start);
-	if (*link != NULL &&
-	    (*link)->start == vm->brk_start &&
-	    ((*link)->flags & VM_REGION_BRK) != 0)
-		region = *link;
 
 	/* Growth extends or creates the break region; shrinking frees pages. */
 	if (new_end > old_end) {
@@ -1426,6 +1463,7 @@ vmspace_brk_locked(
 	vm->brk_current = requested;
 	*result = requested;
 
+	/* Succeeded: the program break has been updated. */
 	return 0;
 }
 
@@ -1433,8 +1471,12 @@ vmspace_brk_locked(
  * Frees the pages of the break region that lie in [start, end), the tail a
  * shrinking break releases.
  *
- * An allocator gives small tails of a large heap back often, so the cost
- * follows the tail and not the heap: when the tail holds fewer page
+ * Hardware translations for [start, end) are removed first in bounded batches
+ * of BRK_UNMAP_BATCH_PAGES so HAL interrupt-off intervals stay short and no
+ * physical frame is returned while a stale translation can still reach it.
+ *
+ * An allocator gives small tails of a large heap back often, so the metadata
+ * walk follows the tail and not the heap: when the tail holds fewer page
  * addresses than the region holds pages, each address is looked up in the
  * index; otherwise the list is walked once.  The caller holds the VM locks.
  */
@@ -1448,7 +1490,26 @@ brk_free_pages(
 	struct vm_page *page;
 	struct vm_page *next;
 	uintptr_t address;
+	size_t batch_bytes;
+	size_t chunk;
 	size_t span;
+	int unmapped;
+
+	/* Skips both hardware unmap and metadata walk when the region has no pages. */
+	if (region->page_count == 0)
+		return;
+
+	/* Removes hardware translations in bounded batches before freeing any frame. */
+	batch_bytes = (size_t)BRK_UNMAP_BATCH_PAGES * PAGE_SIZE;
+	for (address = start; address < end; address += chunk) {
+		chunk = (size_t)(end - address);
+		if (chunk > batch_bytes)
+			chunk = batch_bytes;
+
+		unmapped = hal_space_unmap(vm->space, (void *)address, chunk);
+		if (unmapped != HAL_OK)
+			HAL_FATAL("brk space unmap failed");
+	}
 
 	/* Looks each address of a short tail up in the index. */
 	span = (end - start) / PAGE_SIZE;
@@ -1458,7 +1519,7 @@ brk_free_pages(
 			page = vmspace_find_page(region, address);
 			while (page != NULL) {
 				vmspace_region_page_unlink(region, page);
-				free_vm_page(vm, page, 1);
+				free_vm_page(vm, page, 0);
 				page = vmspace_find_page(region, address);
 			}
 		}
@@ -1473,7 +1534,7 @@ brk_free_pages(
 		next = page->next;
 		if (page->address >= start) {
 			vmspace_region_page_unlink(region, page);
-			free_vm_page(vm, page, 1);
+			free_vm_page(vm, page, 0);
 		}
 		page = next;
 	}

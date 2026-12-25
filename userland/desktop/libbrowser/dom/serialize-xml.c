@@ -1013,10 +1013,12 @@ xml_element_space(
 	const struct dom_element *element,
 	struct xml_space *space)
 {
-	/* An element made by the built-in parsers keeps only the class. */
+	/* An element made by the built-in parsers keeps only the class; a foreign class without a URI is no namespace. */
 	if (element->namespace_uri == NULL) {
 		space->ns = element->ns;
 		space->uri = NULL;
+		if (space->ns == DOM_NS_OTHER)
+			space->ns = DOM_NS_NONE;
 		return;
 	}
 
@@ -1030,10 +1032,12 @@ xml_attribute_space(
 	const struct dom_attribute *attribute,
 	struct xml_space *space)
 {
-	/* A built-in attribute keeps only the class. */
+	/* A built-in attribute keeps only the class; a foreign class without a URI is no namespace. */
 	if (attribute->namespace_uri == NULL) {
 		space->ns = attribute->ns;
 		space->uri = NULL;
+		if (space->ns == DOM_NS_OTHER)
+			space->ns = DOM_NS_NONE;
 		return;
 	}
 
@@ -1074,6 +1078,13 @@ xml_space_equal(
 	/* Only the foreign class needs the URIs compared. */
 	if (left->ns != DOM_NS_OTHER)
 		return 1;
+
+	/* Guards against a missing URI on either side. */
+	if (left->uri == NULL || right->uri == NULL) {
+		if (left->uri == right->uri)
+			return 1;
+		return 0;
+	}
 
 	/* Compares the exact URIs. */
 	same = vm_string_equal(left->uri, right->uri);

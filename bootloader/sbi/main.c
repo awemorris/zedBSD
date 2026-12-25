@@ -33,8 +33,8 @@ extern char __stacks_start[];
 struct sbi_machine sbi_machine;
 
 static void zero_bss(void);
-static void prepare_hart(uint64_t hart);
-static void protect_firmware(void);
+static int prepare_hart(uint64_t hart);
+static int protect_firmware(void);
 static void open_cache_operations(void);
 static int mailbox_usable(uint64_t address);
 static void collect_harts(uint64_t boot);
@@ -54,6 +54,7 @@ sbi_boot(
 	uint32_t index;
 	int read;
 	int status;
+	int closed;
 
 	/* Clears .bss, which everything after this writes to. */
 	zero_bss();
@@ -100,7 +101,7 @@ sbi_boot(
 	}
 
 	/* This hart is ready before any other is. */
-	prepare_hart(hart);
+	closed = prepare_hart(hart);
 	record = sbi_hart_record(hart);
 	record->state = SBI_HSM_STOPPED;
 	record->flags = SBI_HART_ARRIVED;
@@ -109,6 +110,10 @@ sbi_boot(
 	sbi_uart_puts("SBI: zedBSD firmware, boot hart ");
 	sbi_uart_puthex(hart);
 	sbi_uart_puts("\n");
+
+	/* Says so where the supervisor can write to the firmware. */
+	if (!closed)
+		sbi_uart_puts("SBI: no usable PMP, the firmware's memory is open to the supervisor\n");
 
 	/* Lets the waiting harts in, then gathers them. */
 	__atomic_store_n(&sbi_boot_ready, 1U, __ATOMIC_RELEASE);
@@ -129,8 +134,8 @@ sbi_secondary(
 	uint32_t expected;
 	int arrived;
 
-	/* Readies this hart and tells the boot hart it has arrived. */
-	prepare_hart(hart);
+	/* Readies this hart and tells the boot hart, which alone reports the PMP, that it has arrived. */
+	(void)prepare_hart(hart);
 	record = sbi_hart_record(hart);
 	__atomic_fetch_or(&record->flags, SBI_HART_ARRIVED, __ATOMIC_ACQ_REL);
 
@@ -247,17 +252,20 @@ zero_bss(
 /*
  * Readies the calling hart's machine state: its trap vector, what the
  * supervisor may access, the delegations and its own interrupt devices.
+ * Returns 1 when the firmware's memory is closed to the supervisor, else 0.
  *
  * Procedure referenced: Privileged Architecture 1.12, sections 3.1.8 (trap
- * delegation) and 3.1.11 (mcounteren).
+ * delegation), 3.1.11 (mcounteren) and 3.7.2 (the SFENCE.VMA after the PMP
+ * registers are written).
  */
-static void
+static int
 prepare_hart(
 	uint64_t hart)
 {
 	struct sbi_hart *record;
 	uint64_t number;
 	int present;
+	int closed;
 
 	/* A trap from here on is the firmware's own: mscratch zero and the firmware's vector. */
 	record = sbi_hart_record(hart);
@@ -265,9 +273,14 @@ prepare_hart(
 	SBI_CSR_WRITE(SBI_CSR_MTVEC, (uintptr_t)sbi_trap_entry);
 
 	/* The firmware's memory closed and the rest open to the supervisor and user, where there is PMP. */
+	closed = 0;
 	present = sbi_csr_try_write_pmpaddr0(SBI_PMPADDR_FIRMWARE);
-	if (present)
-		protect_firmware();
+	if (present) {
+		closed = protect_firmware();
+
+		/* Forgets the translations checked against the entries as they were. */
+		__asm__ volatile("sfence.vma" : : : "memory");
+	}
 
 	/* The cache-block operations run below machine mode, where the hart has the register. */
 	open_cache_operations();
@@ -310,37 +323,50 @@ prepare_hart(
 	/* Quiet interrupt devices, and only then the software interrupt let in. */
 	sbi_hart_init(hart, (uintptr_t)__stacks_start + (hart + 1U) * SBI_HART_STACK_SIZE);
 	SBI_CSR_WRITE(SBI_CSR_MIE, SBI_MIP_MSIP);
+
+	/* Succeeded: whether the firmware's memory is closed. */
+	return closed;
 }
 
 /*
  * Sets the pair of PMP entries that close the firmware's memory, pmpaddr0
  * already naming it.  A hart without a second entry that holds gets the one
  * entry that opens all memory, as the supervisor could reach none otherwise.
+ * Returns 1 when the firmware's memory is closed, else 0.
  *
  * Procedure referenced: Privileged Architecture 1.12, section 3.7 (physical
  * memory protection; an entry the hart lacks reads as zero).
  */
-static void
+static int
 protect_firmware(
 	void)
 {
 	uint64_t address;
 	uint64_t config;
+	uint64_t open;
 	int second;
 
+	/* The Moonphaser SoC opens the range of its physical addresses alone. */
+	open = SBI_PMPADDR_EVERYTHING;
+	if (sbi_machine.sysregs_base != 0)
+		open = SBI_PMPADDR_MP1;
+
 	/* Writes both entries and keeps them if they read back as written. */
-	second = sbi_csr_try_write_pmpaddr1(~(uint64_t)0);
+	second = sbi_csr_try_write_pmpaddr1(open);
 	if (second) {
 		sbi_csr_try_write_pmpcfg0(SBI_PMPCFG_CLOSED_THEN_ALL);
 		SBI_CSR_READ(SBI_CSR_PMPADDR0, address);
 		SBI_CSR_READ(SBI_CSR_PMPCFG0, config);
 		if (address == SBI_PMPADDR_FIRMWARE && (config & SBI_PMPCFG_PAIR_MASK) == SBI_PMPCFG_CLOSED_THEN_ALL)
-			return;
+			return 1;
 	}
 
 	/* With one entry the firmware stays open: that entry gives all memory. */
-	sbi_csr_try_write_pmpaddr0(~(uint64_t)0);
+	sbi_csr_try_write_pmpaddr0(SBI_PMPADDR_EVERYTHING);
 	sbi_csr_try_write_pmpcfg0(SBI_PMPCFG_ALL);
+
+	/* The firmware's memory is open. */
+	return 0;
 }
 
 /*

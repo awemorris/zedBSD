@@ -68,6 +68,9 @@
  * finalizes tells whether a cell of the block may have a type with a
  * finalizer (always for an old block), and dirty_next chains the old blocks
  * with a dirty card (those whose clean byte is 0).
+ *
+ * lost tells, during a collection, that a cell of the block was marked while
+ * the mark stack had no room for it; lost_next chains those blocks.
  */
 #define VM_BLOCK_SWEPT		0U
 #define VM_BLOCK_UNSWEPT	1U
@@ -94,6 +97,7 @@ struct vm_block {
 	/* The cards of the write barrier (VM_HEAP_CARD_*: dirty 0, clean 0xFF), and 1 when every card is clean. */
 	uint8_t cards[VM_HEAP_CARDS];
 	uint8_t clean;
+	uint8_t lost;
 	struct vm_block *next;
 	uint32_t cell_size;
 	uint32_t cell_count;
@@ -111,6 +115,7 @@ struct vm_block {
 	uint8_t *pinned;
 	struct vm_block *unswept_next;
 	struct vm_block *dirty_next;
+	struct vm_block *lost_next;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
 };
@@ -206,7 +211,8 @@ vm_block_card_cells(
  *
  * The header comes first and the cell follows at an aligned offset; the
  * large cells are kept sorted by address so a stack word can be looked up.
- * The ones with a dirty card are chained by dirty_next.
+ * The ones with a dirty card are chained by dirty_next, and the ones marked
+ * while the mark stack had no room for them by lost_next.
  */
 struct vm_large {
 	size_t size;
@@ -214,6 +220,7 @@ struct vm_large {
 	uint8_t card;
 	uint8_t reserved[3];
 	struct vm_large *dirty_next;
+	struct vm_large *lost_next;
 };
 
 /*
@@ -369,6 +376,13 @@ struct vm_heap {
 	size_t external_bytes;
 	size_t external_since;
 
+	/*
+	 * After how many more calls from C the interpreter clears the part of
+	 * the C stack that is not in use (HEAP_STALE_CALLS after a collection
+	 * and when a cell takes much memory outside the heap, then down to 0).
+	 */
+	unsigned stack_stale;
+
 	/* The bottom of the C stack the collector scans up to. */
 	const void *stack_base;
 
@@ -386,13 +400,27 @@ struct vm_heap {
 	/* The cells traced whole by every collection of the young cells, whose writes need no barrier (vm_heap_scan_always). */
 	struct wb_vector always;
 
-	/* The cells marked and not yet traced: the stack's items, how many there are and how many it has room for. */
+	/*
+	 * The cells marked and not yet traced: the stack's items, how many there
+	 * are and how many it has room for; whether the running collection was
+	 * refused memory for more, and the blocks and the large cells with a cell
+	 * that was marked without room and is still to be traced (heap_drain).
+	 */
 	struct vm_cell **mark_items;
 	size_t mark_count;
 	size_t mark_capacity;
+	int mark_full;
+	struct vm_block *lost_blocks;
+	struct vm_large *lost_large;
 
-	/* The cells with weak references the running collection reached (struct vm_weak_entry). */
+	/*
+	 * The cells with weak references the running collection reached (struct
+	 * vm_weak_entry), whether it was refused memory for them, and what a walk
+	 * over the marked cells has them do then (HEAP_WEAK_*, vm/heap.c).
+	 */
 	struct wb_vector weak;
+	int weak_lost;
+	int weak_walk;
 
 	/*
 	 * The index of the ephemerons whose keys are not marked yet, built only
