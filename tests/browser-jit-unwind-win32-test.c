@@ -17,9 +17,11 @@
  * it.  From there
  *
  *   walk        the system's own capture of the stack and a walk frame by
- *               frame go through both frames, each with an entry in the
- *               system's tables, and come to main's frame with the stack
- *               pointer main has;
+ *               frame go through both frames, find an entry in the system's
+ *               tables for every frame, and come to main's frame with the
+ *               stack pointer main has; the step out of a frame of machine
+ *               code gives the registers and the return address that are in
+ *               its slots;
  *   exception   a structured exception goes past them to the handler below
  *               the engine, whose function has its values as they were, and
  *               to no other handler.
@@ -69,6 +71,19 @@
 /* The native frames of machine code below the native function: the script's, and that of the function forEach calls. */
 #define UNWIND_MACHINE_FRAMES	2U
 
+/*
+ * A frame of the machine code while it calls, in words from the stack pointer:
+ * the 48 bytes below the saved registers, then those in the opposite order of
+ * their pushes, the return address and the caller's own stack.
+ */
+#define UNWIND_SLOT_R14		6U
+#define UNWIND_SLOT_R13		7U
+#define UNWIND_SLOT_R12		8U
+#define UNWIND_SLOT_RBX		9U
+#define UNWIND_SLOT_RBP		10U
+#define UNWIND_SLOT_RETURN	11U
+#define UNWIND_SLOT_CALLER	12U
+
 /* The exception of the tests, a code of an application's own. */
 #define UNWIND_EXCEPTION	0xe0525754UL
 
@@ -109,6 +124,7 @@ static int unwind_engine_run(struct unwind_engine *engine);
 static int unwind_native(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void unwind_capture(const struct vm_jit_region *region);
 static void unwind_walk(const struct vm_jit_region *region);
+static int unwind_restored(const CONTEXT *context, uint64_t stack);
 static uint64_t unwind_function_begin(uint64_t address);
 static int unwind_in_region(const struct vm_jit_region *region, uint64_t address);
 static void unwind_case_walk(const struct vm_jit_config *config);
@@ -376,7 +392,9 @@ unwind_capture(
 {
 	void *frames[UNWIND_FRAMES_MAX];
 	uint64_t address;
+	uint64_t begin;
 	unsigned machine;
+	unsigned missing;
 	unsigned count;
 	unsigned index;
 	int inside;
@@ -385,22 +403,31 @@ unwind_capture(
 	/* The return addresses, the nearest first. */
 	count = RtlCaptureStackBackTrace(0, UNWIND_FRAMES_MAX, frames, NULL);
 
-	/* Those in the region, and main's after all of them. */
+	/*
+	 * Those in the region, and main's after all of them.  A word that is no
+	 * return address would be passed as a function that moved no register,
+	 * and the capture could come back to a true one: each has an entry.
+	 */
 	machine = 0;
+	missing = 0;
 	reached = 0;
-	for (index = 0; index < count; index++) {
+	for (index = 0; index < count && !reached; index++) {
 		address = (uint64_t)(uintptr_t)frames[index];
 		inside = unwind_in_region(region, address);
 		if (inside)
 			machine++;
-		if (machine == UNWIND_MACHINE_FRAMES && unwind_function_begin(address) == unwind_main_begin)
+		begin = unwind_function_begin(address);
+		if (begin == 0U)
+			missing++;
+		if (machine == UNWIND_MACHINE_FRAMES && begin == unwind_main_begin)
 			reached = 1;
 	}
 	unwind_check(machine == UNWIND_MACHINE_FRAMES, "capture: the machine code's two frames");
+	unwind_check(missing == 0U, "capture: each frame has an entry");
 	unwind_check(reached, "capture: main's frame");
 }
 
-/* A walk by the system's tables goes through the machine code's frames, each with an entry, and comes to main's with its stack pointer. */
+/* A walk by the system's tables goes through the machine code's frames as they are, every frame having an entry, and comes to main's with its stack pointer. */
 static void
 unwind_walk(
 	const struct vm_jit_region *region)
@@ -409,42 +436,72 @@ unwind_walk(
 	CONTEXT context;
 	DWORD64 image;
 	DWORD64 establisher;
+	DWORD64 stack;
 	void *data;
 	unsigned machine;
 	unsigned missing;
+	unsigned wrong;
 	unsigned step;
 	int inside;
+	int restored;
 
 	/* From here, each step to the caller, until the stack pointer is main's or past it. */
 	RtlCaptureContext(&context);
 	machine = 0;
 	missing = 0;
+	wrong = 0;
 	for (step = 0; step < UNWIND_STEPS_MAX && context.Rip != 0U && context.Rsp < unwind_main_stack; step++) {
 		image = 0;
 		function = RtlLookupFunctionEntry(context.Rip, &image, NULL);
 
-		/* A frame of the machine code. */
+		/* Each function here has called another, so one with no entry says that the walk is lost. */
 		inside = unwind_in_region(region, context.Rip);
-		if (inside) {
+		if (inside)
 			machine++;
-			if (function == NULL)
-				missing++;
+		if (function == NULL) {
+			missing++;
+			break;
 		}
 
-		/* A function with no entry has moved no register: its return address is on the top. */
-		if (function == NULL) {
-			context.Rip = *(const DWORD64 *)(uintptr_t)context.Rsp;
-			context.Rsp += 8U;
-			continue;
-		}
+		/* The step, which for a frame of the machine code is held against the frame's slots. */
+		stack = context.Rsp;
 		data = NULL;
 		establisher = 0;
 		(void)RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, context.Rip, function, &context, &data, &establisher, NULL);
+		if (inside) {
+			restored = unwind_restored(&context, stack);
+			if (!restored)
+				wrong++;
+		}
 	}
 	unwind_check(machine == UNWIND_MACHINE_FRAMES, "walk: the machine code's two frames");
-	unwind_check(missing == 0U, "walk: each has an entry");
+	unwind_check(missing == 0U, "walk: each frame has an entry");
+	unwind_check(wrong == 0U, "walk: the machine code's caller as it was");
 	unwind_check(context.Rsp == unwind_main_stack, "walk: main's stack pointer");
 	unwind_check(unwind_function_begin(context.Rip) == unwind_main_begin, "walk: main's frame");
+}
+
+/* Tells whether the state after the step out of a frame of the machine code, whose stack pointer was stack, is what the frame's slots hold. */
+static int
+unwind_restored(
+	const CONTEXT *context,
+	uint64_t stack)
+{
+	const uint64_t *slots;
+
+	/* The return address and the stack above it. */
+	slots = (const uint64_t *)(uintptr_t)stack;
+	if (context->Rip != slots[UNWIND_SLOT_RETURN])
+		return 0;
+	if (context->Rsp != stack + UNWIND_SLOT_CALLER * sizeof(slots[0]))
+		return 0;
+
+	/* The caller's registers. */
+	if (context->Rbp != slots[UNWIND_SLOT_RBP] || context->Rbx != slots[UNWIND_SLOT_RBX])
+		return 0;
+	if (context->R12 != slots[UNWIND_SLOT_R12] || context->R13 != slots[UNWIND_SLOT_R13])
+		return 0;
+	return context->R14 == slots[UNWIND_SLOT_R14];
 }
 
 /* Gives where the function an address is in begins, or 0 when the system's tables have none. */
