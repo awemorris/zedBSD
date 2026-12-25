@@ -34,8 +34,8 @@ static const char *const projection_uris[] = {
 };
 
 static int projection_tree(struct xml_projection *projection, const struct xml_document *model);
-static int projection_node(struct xml_projection *projection, const struct xml_node *source, struct dom_node **created);
-static int projection_element(struct xml_projection *projection, const struct xml_node *source, struct dom_node **created);
+static int projection_node(struct xml_projection *projection, struct dom_document *owner, const struct xml_node *source, struct dom_node **created);
+static int projection_element(struct xml_projection *projection, struct dom_document *owner, const struct xml_node *source, struct dom_node **created);
 static int projection_attributes(struct xml_projection *projection, struct dom_element *element, const struct xml_attribute *source);
 static int projection_string(struct xml_projection *projection, struct xml_units input, int atom, int optional, unsigned slot, struct vm_string **created);
 static int projection_namespace(const struct vm_string *uri);
@@ -125,6 +125,8 @@ projection_tree(
 	const struct xml_node *source;
 	struct dom_node *parent;
 	struct dom_node *node;
+	struct dom_element *element;
+	struct dom_element *host;
 	unsigned index;
 	int error;
 
@@ -137,7 +139,7 @@ projection_tree(
 			projection->roots[index] = NULL;
 
 		/* Create one complete unlinked native record before adding it to the protected owner graph. */
-		error = projection_node(projection, source, &node);
+		error = projection_node(projection, parent->document, source, &node);
 		if (error != 0)
 			return error;
 
@@ -145,17 +147,27 @@ projection_tree(
 		projection->roots[1] = &node->cell;
 		dom_append_child(parent, node);
 
-		/* Actual child edges descend into the complete newly linked native parent. */
+		/* Actual child edges descend into the complete newly linked native parent (or an HTML template's content fragment). */
 		if (source->first_child != NULL) {
 			source = source->first_child;
 			parent = node;
+			if (node->type == DOM_ELEMENT) {
+				element = (struct dom_element *)node;
+				if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEMPLATE && element->content != NULL)
+					parent = element->content;
+			}
 			continue;
 		}
 
 		/* Completed last-child branches ascend until the next actual sibling or Document boundary. */
 		while (source->next == NULL && source->parent != &model->node) {
 			source = source->parent;
-			parent = parent->parent;
+			host = dom_fragment_host(parent);
+			if (host != NULL) {
+				parent = host->node.parent;
+			} else {
+				parent = parent->parent;
+			}
 		}
 
 		/* The next actual sibling shares this same retained native parent. */
@@ -170,6 +182,7 @@ projection_tree(
 static int
 projection_node(
 	struct xml_projection *projection,
+	struct dom_document *owner,
 	const struct xml_node *source,
 	struct dom_node **created)
 {
@@ -180,7 +193,7 @@ projection_node(
 	/* Element names and attributes have separate checked temporary string ownership. */
 	*created = NULL;
 	if (source->type == XML_ELEMENT) {
-		error = projection_element(projection, source, created);
+		error = projection_element(projection, owner, source, created);
 		return error;
 	}
 
@@ -189,15 +202,15 @@ projection_node(
 	switch (source->type) {
 	case XML_TEXT:
 		/* Copy normalized model text into the native Document's own character storage. */
-		node = dom_text_create(projection->document, source->value.data, source->value.length);
+		node = dom_text_create(owner, source->value.data, source->value.length);
 		break;
 	case XML_COMMENT:
 		/* Preserve comments as native records without borrowing their parser arena. */
-		node = dom_comment_create(projection->document, source->value.data, source->value.length);
+		node = dom_comment_create(owner, source->value.data, source->value.length);
 		break;
 	case XML_CDATA:
 		/* The CDATA factory validates this strict character kind before creating native storage. */
-		error = dom_cdata_create(projection->document, source->value.data, source->value.length, &node);
+		error = dom_cdata_create(owner, source->value.data, source->value.length, &node);
 		if (error != 0)
 			return error;
 		break;
@@ -208,7 +221,7 @@ projection_node(
 			return error;
 
 		/* Copy the instruction body while its independently allocated target is rooted. */
-		error = dom_pi_create(projection->document, target, source->value.data, source->value.length, &node);
+		error = dom_pi_create(owner, target, source->value.data, source->value.length, &node);
 		if (error != 0)
 			return error;
 		break;
@@ -231,6 +244,7 @@ projection_node(
 static int
 projection_element(
 	struct xml_projection *projection,
+	struct dom_document *owner,
 	const struct xml_node *source,
 	struct dom_node **created)
 {
@@ -256,7 +270,7 @@ projection_element(
 
 	/* Allocate the native element only after all of its expanded-name strings are rooted. */
 	ns = projection_namespace(uri);
-	element = dom_element_create(projection->document, ns, local, prefix);
+	element = dom_element_create(owner, ns, local, prefix);
 	if (element == NULL)
 		return ENOMEM;
 
@@ -268,6 +282,13 @@ projection_element(
 	error = projection_attributes(projection, element, source->attributes);
 	if (error != 0)
 		return error;
+
+	/* An HTML template element owns an inert DocumentFragment for its parsed children. */
+	if (ns == DOM_NS_HTML && element->tag == DOM_TAG_TEMPLATE) {
+		element->content = dom_template_content_create(element);
+		if (element->content == NULL)
+			return ENOMEM;
+	}
 
 	/* Expose the native element only after its full attribute list has been copied. */
 	*created = &element->node;
