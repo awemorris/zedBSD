@@ -212,8 +212,9 @@ static int open_renderer(void);
 static void update_viewport(void);
 static void run_game_loop(void);
 static uint32_t pace_wait(struct klmain_pace *pace, const struct vkrender_frame *last, int32_t refresh, uint64_t now_us);
-static int wait_until(uint64_t due_us);
+static int wait_until(uint64_t due_us, bool *open);
 static bool take_events(void);
+static void give_wheel(void);
 static void take_key(const struct kl_window_event *event);
 static void take_button(const struct kl_window_event *event);
 static void take_touch(const struct kl_window_event *event);
@@ -1033,15 +1034,15 @@ run_game_loop(void)
 
 		now = kl_clock_us();
 		wait = pace_wait(&pace, &last, refresh, now);
-		error = wait_until(now + wait);
+		error = wait_until(now + wait, &open);
 		if (error != 0) {
 			hal_log_error("The display connection ended.");
 			break;
 		}
-
-		open = take_events();
 		if (!open)
 			break;
+
+		give_wheel();
 
 		/* The program's turn. */
 		if (!callback.on_update())
@@ -1103,13 +1104,16 @@ pace_wait(
 }
 
 /*
- * Reads the window's events until the time due.  An input ends a wait early,
- * so it is waited again until the time is reached.  Returns 0, or -1 when the
+ * Reads the window's events and hands them to the program until the time
+ * due.  libkeiland waits for nothing while an input is queued, so the events
+ * of every read are taken before the next one waits.  open is cleared when
+ * the window is closed, which also ends the wait.  Returns 0, or -1 when the
  * connection ended.
  */
 static int
 wait_until(
-	uint64_t due_us)
+	uint64_t due_us,
+	bool *open)
 {
 	uint64_t now;
 	int timeout;
@@ -1126,12 +1130,16 @@ wait_until(
 		if (result != 0)
 			return -1;
 
+		*open = take_events();
+		if (!*open)
+			break;
+
 		now = kl_clock_us();
 		if (now >= due_us)
 			break;
 	}
 
-	/* Succeeded: the time is reached. */
+	/* Succeeded: the time is reached, or the window is closed. */
 	return 0;
 }
 
@@ -1146,7 +1154,7 @@ take_events(void)
 	int x;
 	int y;
 
-	/* Every event queued since the frame before. */
+	/* Every event queued, in the order it came. */
 	open = true;
 	for (;;) {
 		taken = kl_window_take(window, &event);
@@ -1201,13 +1209,17 @@ take_events(void)
 		}
 	}
 
-	/* The wheel is told once a frame, since the program keeps only the last value. */
+	/* Whether the window stays open. */
+	return open;
+}
+
+/* Tells the program the notches scrolled since the last frame, once, since it keeps only the last value. */
+static void
+give_wheel(void)
+{
 	if (frame_wheel != 0 && callback.on_mouse_wheel != NULL)
 		callback.on_mouse_wheel(frame_wheel, 0);
 	frame_wheel = 0;
-
-	/* Whether the window stays open. */
-	return open;
 }
 
 /* Gives a key to the program; Alt+Enter turns the full screen on and off. */
@@ -1237,6 +1249,9 @@ take_key(
 		if (callback.on_key_press != NULL)
 			callback.on_key_press(key);
 	} else {
+		/* A key never given as pressed, or released when the focus went, is not released. */
+		if ((held_keys[key / 64] & ((uint64_t)1 << (key % 64))) == 0U)
+			return;
 		held_keys[key / 64] &= ~((uint64_t)1 << (key % 64));
 		if (callback.on_key_release != NULL)
 			callback.on_key_release(key);
@@ -1385,8 +1400,9 @@ to_screen(
 	int *screen_x,
 	int *screen_y)
 {
-	*screen_x = (int)((x - (double)viewport_x) * (double)mouse_scale);
-	*screen_y = (int)((y - (double)viewport_y) * (double)mouse_scale);
+	/* Rounded down, so that a place just left of or above the screen is negative. */
+	*screen_x = (int)floor((x - (double)viewport_x) * (double)mouse_scale);
+	*screen_y = (int)floor((y - (double)viewport_y) * (double)mouse_scale);
 }
 
 /*

@@ -39,7 +39,10 @@
  * A wave ends when it gives no more samples; the track is finished once the
  * stream has consumed every frame written.  A stream that is lost goes on as
  * a silent sink, so the wave playing still ends, and the next play opens the
- * stream anew.
+ * stream anew.  A stream that takes no frames for a second (its output is
+ * gone and the service holds it) is decoded past by the clock instead, so
+ * that a wave still ends in its time and a looping one keeps its place; when
+ * the stream takes frames again, the writing goes on.
  */
 
 #include <strato/strato.h>
@@ -69,6 +72,15 @@
 /* The longest the thread sleeps while a track is playing (20 ms). */
 #define KLSOUND_TICK_NS		20000000L
 
+/* A period's time, in microseconds. */
+#define KLSOUND_PERIOD_US	((uint64_t)KLSOUND_PERIOD_FRAMES * 1000000U / KLSOUND_RATE)
+
+/* A started stream that holds frames and takes none for this long has stalled. */
+#define KLSOUND_STALL_US	1000000U
+
+/* The most the decoding of a stalled stream's wave lags behind the clock. */
+#define KLSOUND_LAG_US		1000000U
+
 /* How long after a failed open another one may be tried, in microseconds. */
 #define KLSOUND_REOPEN_US	5000000U
 
@@ -97,12 +109,17 @@ struct klsound_track {
 	unsigned seen;			/* the generation the thread works on */
 	enum klsound_phase phase;
 	uint64_t final;			/* the position the wave ends at, when ending */
+	uint64_t consumed_seen;		/* consumed, as of moved_us */
+	uint64_t moved_us;		/* when consumed last advanced, or nothing was left to take */
+	uint64_t held_us;		/* stalled: the time the frames left in the stream last */
+	uint64_t skip_us;		/* stalled: the time the wave is decoded up to */
 	uint64_t reopen_at;		/* no open before this time (kl_clock_us) */
 	unsigned retries;		/* controls that answered EAGAIN in a row */
 	bool wanted;			/* the generation has a wave to play */
 	bool started;
 	bool ending;			/* the wave gave its last samples */
 	bool broken;			/* to be closed before the next wave */
+	bool stalled;			/* the stream takes no frames */
 };
 
 static struct klsound_track klsound_tracks[HAL_SOUND_TRACKS];
@@ -121,12 +138,16 @@ static void klsound_change(int stream, struct hal_wave *wave, bool finished);
 static void klsound_signal(bool quit);
 static void *klsound_run(void *argument);
 static void klsound_sleep(bool playing);
+static bool klsound_quitting(void);
 static bool klsound_step(struct klsound_track *track);
 static void klsound_take(struct klsound_track *track);
 static void klsound_reset(struct klsound_track *track);
 static void klsound_open(struct klsound_track *track);
 static void klsound_play(struct klsound_track *track);
+static void klsound_measure(struct klsound_track *track, uint64_t now);
 static void klsound_fill(struct klsound_track *track);
+static void klsound_skip(struct klsound_track *track, uint64_t now);
+static void klsound_finish(struct klsound_track *track);
 static void klsound_start(struct klsound_track *track);
 static void klsound_stop_stream(struct klsound_track *track);
 static void klsound_drop(struct klsound_track *track);
@@ -253,7 +274,8 @@ hal_set_sound_volume(
 	if (stream < 0 || stream >= HAL_SOUND_TRACKS)
 		return false;
 
-	if (vol < 0.0f)
+	/* Anything not above 0, including what is not a number, is silence. */
+	if (!(vol > 0.0f))
 		vol = 0.0f;
 	if (vol > 1.0f)
 		vol = 1.0f;
@@ -347,21 +369,24 @@ klsound_run(
 
 	/* A turn for every track, then a sleep until the next is due. */
 	for (;;) {
+		/* A slow service does not keep the program waiting for the other tracks. */
 		playing = false;
 		for (track = 0; track < HAL_SOUND_TRACKS; track++) {
+			quit = klsound_quitting();
+			if (quit)
+				break;
 			busy = klsound_step(&klsound_tracks[track]);
 			if (busy)
 				playing = true;
 		}
 
+		quit = klsound_quitting();
+		if (quit)
+			break;
+
 		klsound_sleep(playing);
 
-		pthread_mutex_lock(&klsound_wake_lock);
-
-		quit = klsound_quit;
-
-		pthread_mutex_unlock(&klsound_wake_lock);
-
+		quit = klsound_quitting();
 		if (quit)
 			break;
 	}
@@ -402,18 +427,40 @@ klsound_sleep(
 	pthread_mutex_unlock(&klsound_wake_lock);
 }
 
+/* Returns whether the thread is told to end. */
+static bool
+klsound_quitting(void)
+{
+	bool quit;
+
+	pthread_mutex_lock(&klsound_wake_lock);
+
+	quit = klsound_quit;
+
+	pthread_mutex_unlock(&klsound_wake_lock);
+
+	/* Set once and never cleared while the thread runs. */
+	return quit;
+}
+
 /* Gives one track its turn; returns whether it needs another soon. */
 static bool
 klsound_step(
 	struct klsound_track *track)
 {
+	bool quit;
+
 	klsound_take(track);
 
 	if (track->phase == KLSOUND_RESET)
 		klsound_reset(track);
-	if (track->phase == KLSOUND_OPEN)
+
+	/* Each control may wait for the desktop, so an end is looked for between them. */
+	quit = klsound_quitting();
+	if (track->phase == KLSOUND_OPEN && !quit)
 		klsound_open(track);
-	if (track->phase == KLSOUND_PLAY)
+	quit = klsound_quitting();
+	if (track->phase == KLSOUND_PLAY && !quit)
 		klsound_play(track);
 
 	/* A track with nothing left to do sleeps until the next change. */
@@ -464,12 +511,16 @@ static void
 klsound_reset(
 	struct klsound_track *track)
 {
+	bool quit;
 	int error;
 
 	/* A stop that answers EAGAIN is tried again at the next turn. */
 	if (!track->broken && track->started) {
 		klsound_stop_stream(track);
 		if (track->started && !track->broken)
+			return;
+		quit = klsound_quitting();
+		if (quit)
 			return;
 	}
 
@@ -543,14 +594,25 @@ klsound_play(
 {
 	uint64_t written;
 	uint64_t consumed;
+	uint64_t now;
+	bool quit;
 
-	if (!track->ending)
-		klsound_fill(track);
+	now = kl_clock_us();
+	klsound_measure(track, now);
+
+	/* A stalled stream is not written; the wave is decoded past instead. */
+	if (!track->ending) {
+		if (track->stalled)
+			klsound_skip(track, now);
+		else
+			klsound_fill(track);
+	}
 
 	/* The first frames are written before the stream is started. */
 	written = kl_audio_stream_written(track->stream);
 	consumed = kl_audio_stream_consumed(track->stream);
-	if (!track->started && written != consumed) {
+	quit = klsound_quitting();
+	if (!track->started && written != consumed && !quit) {
 		klsound_start(track);
 		if (track->phase != KLSOUND_PLAY)
 			return;
@@ -559,15 +621,46 @@ klsound_play(
 	if (!track->ending)
 		return;
 
-	/* The end is heard once every frame written has been consumed. */
+	/*
+	 * The end is heard once every frame written has been consumed, or, on a
+	 * stalled stream, once the frames it held would have been heard.
+	 */
 	consumed = kl_audio_stream_consumed(track->stream);
-	if (consumed < track->final)
+	if (consumed < track->final) {
+		if (!track->stalled || now - track->moved_us < track->held_us)
+			return;
+	}
+
+	klsound_finish(track);
+}
+
+/* Notes when the stream last took frames; one that holds frames and takes none has stalled. */
+static void
+klsound_measure(
+	struct klsound_track *track,
+	uint64_t now)
+{
+	uint64_t written;
+	uint64_t consumed;
+
+	written = kl_audio_stream_written(track->stream);
+	consumed = kl_audio_stream_consumed(track->stream);
+
+	/* A stream not started, one with nothing left to take, and one that took frames are not stalled. */
+	if (!track->started || written == consumed || consumed != track->consumed_seen) {
+		track->consumed_seen = consumed;
+		track->moved_us = now;
+		track->stalled = false;
+		return;
+	}
+
+	if (track->stalled || now - track->moved_us < KLSOUND_STALL_US)
 		return;
 
-	klsound_drop(track);
-	if (track->started)
-		klsound_stop_stream(track);
-	track->started = false;
+	/* The wave is decoded by the clock from where the frames held would have ended. */
+	track->held_us = (written - consumed) * 1000000U / KLSOUND_RATE;
+	track->skip_us = track->moved_us + track->held_us;
+	track->stalled = true;
 }
 
 /* Decodes periods of the wave into the stream while it has room for them. */
@@ -627,6 +720,49 @@ klsound_fill(
 	}
 }
 
+/* Decodes and drops the periods of the wave that the clock has passed while the stream is stalled. */
+static void
+klsound_skip(
+	struct klsound_track *track,
+	uint64_t now)
+{
+	uint32_t frames[KLSOUND_PERIOD_FRAMES];
+	bool eos;
+	int count;
+	int skip;
+
+	/* A thread held up does not owe more than the longest lag. */
+	if (now > track->skip_us + KLSOUND_LAG_US)
+		track->skip_us = now - KLSOUND_LAG_US;
+
+	/* At most a few periods, so that the other tracks get their turns. */
+	for (skip = 0; skip < KLSOUND_FILLS; skip++) {
+		if (track->skip_us + KLSOUND_PERIOD_US > now)
+			break;
+
+		/* Under the lock like every decoding, so that a stop waits for it. */
+		pthread_mutex_lock(&track->lock);
+
+		if (track->generation != track->seen) {
+			pthread_mutex_unlock(&track->lock);
+			return;
+		}
+		count = hal_get_wave_samples(track->wave, frames, (int)KLSOUND_PERIOD_FRAMES);
+		eos = hal_is_wave_eos(track->wave);
+
+		pthread_mutex_unlock(&track->lock);
+
+		track->skip_us += KLSOUND_PERIOD_US;
+
+		/* A wave that gives nothing more, or says it ended, ends here. */
+		if (count <= 0 || eos) {
+			track->ending = true;
+			track->final = kl_audio_stream_written(track->stream);
+			return;
+		}
+	}
+}
+
 /* Starts the stream that holds the first frames of a wave. */
 static void
 klsound_start(
@@ -673,6 +809,24 @@ klsound_stop_stream(
 		track->broken = true;
 	track->started = false;
 	track->retries = 0;
+}
+
+/*
+ * Lets go of a wave that played to its end.  A working stream is stopped and
+ * flushed like one whose wave is replaced, so that a stop that answers EAGAIN
+ * is tried again; a broken one is closed at the next wave.
+ */
+static void
+klsound_finish(
+	struct klsound_track *track)
+{
+	klsound_drop(track);
+	if (track->broken)
+		return;
+
+	track->wanted = false;
+	track->retries = 0;
+	track->phase = KLSOUND_RESET;
 }
 
 /* Finishes the generation the thread works on: its wave is let go. */
