@@ -19,18 +19,19 @@
 #include "vp8-header.h"
 
 /*
- * One macroblock's header.  segment 0..3 (0 when the map is not updated);
- * skip mb_skip_coeff (0 when the header has no skip flag); ymode
- * WEBPC_VP8_DC_PRED..B_PRED; bmodes the 16 subblock modes in raster order
- * (for a macroblock that is not B_PRED, the mode its ymode implies, 11.3);
- * uvmode WEBPC_VP8_DC_PRED..TM_PRED.
+ * One macroblock's header.  region_index 0..3 (0 when the map is not
+ * updated); lacks_coefficients mb_skip_coeff (0 when the header has no skip
+ * flag); brightness_predictor WEBPC_VP8_DC_PRED..B_PRED; bmodes the 16
+ * subblock modes in raster order (for a macroblock that is not B_PRED, the
+ * mode its brightness_predictor implies, 11.3); colour_predictor
+ * WEBPC_VP8_DC_PRED..TM_PRED.
  */
 struct webpc_vp8_modes {
-	unsigned segment;
-	int skip;
-	unsigned ymode;
+	unsigned region_index;
+	int lacks_coefficients;
+	unsigned brightness_predictor;
 	uint8_t bmodes[16];
-	unsigned uvmode;
+	unsigned colour_predictor;
 };
 
 /*
@@ -38,8 +39,8 @@ struct webpc_vp8_modes {
  * for a key frame, 10, 11.1 to 11.5):
  *
  *   - segment_id with the segment id tree and the header's
- *     id_probabilities when segmentation's update_map is set;
- *   - mb_skip_coeff with skip_prob when skip_enabled;
+ *     id_probabilities when segmentation's sends_region_index is set;
+ *   - mb_skip_coeff with coefficient_chance when sends_absence_flag;
  *   - the luma mode with the key frame luma mode tree and probabilities;
  *   - for B_PRED, the 16 subblock modes in raster order, each with
  *     the subblock mode tree and probabilities [A][L], A the mode of the

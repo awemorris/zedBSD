@@ -38,6 +38,6 @@ void webpc_vp8_iwht(const int16_t input[16], int16_t dc[16]);
  * coefficients, so no product of the second pass leaves int32_t.  Every
  * ">>" of a signed value is webpc_asr.
  */
-void webpc_vp8_idct_add(const int16_t input[16], uint8_t *dst, ptrdiff_t stride);
+void webpc_vp8_reconstruct_block(const int16_t input[16], uint8_t *dst, ptrdiff_t stride);
 
 #endif

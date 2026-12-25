@@ -28,7 +28,7 @@
 #define CODES_NUM_LENGTHS_MIN		4U
 
 /* The length a repeat of code 16 uses when no non-zero length has been read yet. */
-#define CODES_REPEAT_DEFAULT_LENGTH	8U
+#define CODES_ASSUMED_PREVIOUS_DEPTH	8U
 
 /* The code length symbols that repeat a length (RFC 9649 3.7.2.1.2). */
 #define CODES_REPEAT_PREVIOUS		16U
@@ -48,14 +48,14 @@ static const uint8_t codes_length_code_order[WEBPC_VP8L_CODE_LENGTH_CODES] = {
 static int codes_read_unchecked(struct webpc_lbits *reader, struct webpc_prefix_pool *pool, unsigned alphabet_size, struct webpc_prefix_code *code);
 static int codes_read_simple(struct webpc_lbits *reader, struct webpc_prefix_pool *pool, unsigned alphabet_size, struct webpc_prefix_code *code);
 static int codes_read_normal(struct webpc_lbits *reader, struct webpc_prefix_pool *pool, unsigned alphabet_size, struct webpc_prefix_code *code);
-static int codes_read_lengths(struct webpc_lbits *reader, const struct webpc_prefix_pool *pool, const struct webpc_prefix_code *length_code, unsigned alphabet_size, unsigned max_symbol, uint8_t *lengths);
+static int codes_expand_depths(struct webpc_lbits *reader, const struct webpc_prefix_pool *pool, const struct webpc_prefix_code *length_code, unsigned alphabet_size, unsigned max_symbol, uint8_t *lengths);
 
 /*
  * Reads one prefix code (RFC 9649 3.7.2.1) for an alphabet of alphabet_size
  * symbols (1..WEBPC_PREFIX_ALPHABET_MAX) and builds it into pool.
  */
 int
-webpc_vp8l_read_code(
+webpc_vp8l_load_symbol_table(
 	struct webpc_lbits *reader,
 	struct webpc_prefix_pool *pool,
 	unsigned alphabet_size,
@@ -96,15 +96,15 @@ webpc_vp8l_read_code(
 
 /*
  * Reads the five codes of one group (RFC 9649 3.7.2.2.2, 3.8.3) for a colour
- * cache of cache_bits bits (0 for none, else 1..11): the green code's
- * alphabet is 256 + 24 + (1 << cache_bits) (256 + 24 without a cache), red,
- * blue and alpha 256, distance 40.
+ * cache of colour_memory_exponent bits (0 for none, else 1..11): the green
+ * code's alphabet is 256 + 24 + (1 << colour_memory_exponent) (256 + 24
+ * without a cache), red, blue and alpha 256, distance 40.
  */
 int
 webpc_vp8l_read_group(
 	struct webpc_lbits *reader,
 	struct webpc_prefix_pool *pool,
-	unsigned cache_bits,
+	unsigned colour_memory_exponent,
 	struct webpc_vp8l_group *group)
 {
 	unsigned alphabet_sizes[WEBPC_VP8L_GROUP_CODES];
@@ -113,7 +113,7 @@ webpc_vp8l_read_group(
 	int error;
 
 	/* Refuses a colour cache wider than the format allows. */
-	if (cache_bits > WEBPC_VP8L_CACHE_BITS_MAX)
+	if (colour_memory_exponent > WEBPC_VP8L_COLOUR_MEMORY_EXPONENT_LIMIT)
 		return EINVAL;
 
 	/*
@@ -122,8 +122,8 @@ webpc_vp8l_read_group(
 	 * values of a channel; distance has the distance prefixes.
 	 */
 	alphabet_sizes[WEBPC_VP8L_CODE_GREEN] = WEBPC_VP8L_LITERALS + WEBPC_VP8L_LENGTH_CODES;
-	if (cache_bits != 0U)
-		alphabet_sizes[WEBPC_VP8L_CODE_GREEN] += 1U << cache_bits;
+	if (colour_memory_exponent != 0U)
+		alphabet_sizes[WEBPC_VP8L_CODE_GREEN] += 1U << colour_memory_exponent;
 	alphabet_sizes[WEBPC_VP8L_CODE_RED] = WEBPC_VP8L_LITERALS;
 	alphabet_sizes[WEBPC_VP8L_CODE_BLUE] = WEBPC_VP8L_LITERALS;
 	alphabet_sizes[WEBPC_VP8L_CODE_ALPHA] = WEBPC_VP8L_LITERALS;
@@ -134,7 +134,7 @@ webpc_vp8l_read_group(
 
 	/* Reads the five codes in their order in the stream. */
 	for (index = 0; index < WEBPC_VP8L_GROUP_CODES; index++) {
-		error = webpc_vp8l_read_code(reader, pool, alphabet_sizes[index], &group->codes[index]);
+		error = webpc_vp8l_load_symbol_table(reader, pool, alphabet_sizes[index], &group->codes[index]);
 		if (error != 0) {
 			/* The codes already built are given back too. */
 			pool->count = saved_count;
@@ -296,7 +296,7 @@ codes_read_normal(
 
 	/* Reads the lengths of the code's symbols. */
 	memset(lengths, 0, alphabet_size);
-	error = codes_read_lengths(reader, pool, &length_code, alphabet_size, max_symbol, lengths);
+	error = codes_expand_depths(reader, pool, &length_code, alphabet_size, max_symbol, lengths);
 	pool->count = saved_count;
 	if (error != 0)
 		return error;
@@ -321,7 +321,7 @@ codes_read_normal(
  * repeats before any non-zero length).
  */
 static int
-codes_read_lengths(
+codes_expand_depths(
 	struct webpc_lbits *reader,
 	const struct webpc_prefix_pool *pool,
 	const struct webpc_prefix_code *length_code,
@@ -338,7 +338,7 @@ codes_read_lengths(
 	uint32_t extra;
 
 	/* Code 16 repeats 8 until a non-zero length is read. */
-	previous = CODES_REPEAT_DEFAULT_LENGTH;
+	previous = CODES_ASSUMED_PREVIOUS_DEPTH;
 	filled = 0U;
 
 	/* One symbol of the code length code a turn. */

@@ -23,16 +23,16 @@
 #define WEBPC_VP8_TAG_SIZE		10U
 
 /* The most token partitions (RFC 6386 9.5). */
-#define WEBPC_VP8_PARTITIONS_MAX	8U
+#define WEBPC_VP8_TOKEN_STREAMS_LIMIT	8U
 
 /* The segments (RFC 6386 9.3). */
 #define WEBPC_VP8_SEGMENTS		4U
 
 /*
  * The segmentation (RFC 6386 9.3, 19.2 update_segmentation).  enabled,
- * update_map and features_sent are the flags as read (the latter two 0 when
- * not enabled); absolute is segment_feature_mode (1 absolute values, 0
- * deltas); quantizer and filter_level the per-segment values (0 when not
+ * sends_region_index and features_sent are the flags as read (the latter two
+ * 0 when not enabled); absolute is segment_feature_mode (1 absolute values,
+ * 0 deltas); quantizer and filter_level the per-segment values (0 when not
  * sent); id_probabilities the segment id probabilities (255 when not sent).
  *
  * A key frame starts with absolute 0 (deltas) and every value 0 (RFC 6386
@@ -41,7 +41,7 @@
  */
 struct webpc_vp8_segmentation {
 	int enabled;
-	int update_map;
+	int sends_region_index;
 	int features_sent;
 	int absolute;
 	int32_t quantizer[WEBPC_VP8_SEGMENTS];
@@ -50,17 +50,18 @@ struct webpc_vp8_segmentation {
 };
 
 /*
- * The loop filter controls (RFC 6386 9.4, 19.2): simple is filter_type
- * (1 the simple filter, 0 the normal one), level loop_filter_level
- * (0..63), sharpness sharpness_level (0..7), deltas_enabled
- * loop_filter_adj_enable, reference_adjustment and mode_adjustment the four deltas each
- * (0 when never sent; the values a key frame sends replace them).
+ * The loop filter controls (RFC 6386 9.4, 19.2): uses_lightweight_kernel is
+ * filter_type (1 the simple filter, 0 the normal one), base_strength
+ * loop_filter_level (0..63), detail_preservation sharpness_level (0..7),
+ * adjusts_by_block_kind loop_filter_adj_enable, reference_adjustment and
+ * mode_adjustment the four deltas each (0 when never sent; the values a key
+ * frame sends replace them).
  */
-struct webpc_vp8_filter_header {
-	int simple;
-	int level;
-	int sharpness;
-	int deltas_enabled;
+struct webpc_vp8_smoothing {
+	int uses_lightweight_kernel;
+	int base_strength;
+	int detail_preservation;
+	int adjusts_by_block_kind;
 	int32_t reference_adjustment[4];
 	int32_t mode_adjustment[4];
 };
@@ -96,13 +97,15 @@ struct webpc_vp8_dequant {
  *                     As above.
  *   partition_count   1, 2, 4 or 8; partitions and partition_sizes the
  *                     token partitions (9.5).
- *   base_q, *_offset      y_ac_qi and the five deltas (9.6, 0 when not sent).
+ *   primary_step_index, *_offset
+ *                     y_ac_qi and the five deltas (9.6, 0 when not sent).
  *   dequant           The factors of each segment (all four filled; the
  *                     same when segmentation is off).
  *   coeff_probs       The token probabilities after the updates (9.9,
  *                     13.4).
- *   skip_enabled      mb_no_coeff_skip; skip_prob prob_skip_false (0 when
- *                     not enabled).
+ *   sends_absence_flag
+ *                     mb_no_coeff_skip; coefficient_chance prob_skip_false (0
+ *                     when not enabled).
  */
 struct webpc_vp8_header {
 	unsigned width;
@@ -114,11 +117,11 @@ struct webpc_vp8_header {
 	int color_space;
 	int clamping_type;
 	struct webpc_vp8_segmentation segmentation;
-	struct webpc_vp8_filter_header filter;
+	struct webpc_vp8_smoothing filter;
 	unsigned partition_count;
-	const uint8_t *partitions[WEBPC_VP8_PARTITIONS_MAX];
-	size_t partition_sizes[WEBPC_VP8_PARTITIONS_MAX];
-	int32_t base_q;
+	const uint8_t *partitions[WEBPC_VP8_TOKEN_STREAMS_LIMIT];
+	size_t partition_sizes[WEBPC_VP8_TOKEN_STREAMS_LIMIT];
+	int32_t primary_step_index;
 	int32_t luma_dc_offset;
 	int32_t second_order_dc_offset;
 	int32_t second_order_ac_offset;
@@ -126,8 +129,8 @@ struct webpc_vp8_header {
 	int32_t chroma_ac_offset;
 	struct webpc_vp8_dequant dequant[WEBPC_VP8_SEGMENTS];
 	uint8_t coeff_probs[WEBPC_VP8_COEFF_TYPES][WEBPC_VP8_COEFF_BANDS][WEBPC_VP8_COEFF_CONTEXTS][WEBPC_VP8_COEFF_NODES];
-	int skip_enabled;
-	unsigned skip_prob;
+	int sends_absence_flag;
+	unsigned coefficient_chance;
 };
 
 /*
@@ -157,8 +160,8 @@ int webpc_vp8_read_tag(const uint8_t *data, size_t size, struct webpc_vp8_header
  * the last partition takes the rest and must not be empty (ENOBUFS).
  *
  * The dequantization factors (14.1, 20.4) are built with
- * webpc_vp8_dequant_build for each segment, from base_q, or from the
- * segment's quantizer (absolute) or base_q plus it (delta).
+ * webpc_vp8_dequant_build for each segment, from primary_step_index, or from
+ * the segment's quantizer (absolute) or primary_step_index plus it (delta).
  *
  * Returns 0; ENOBUFS as above or when first runs past its end
  * (webpc_bool_ended) by the end of the header.  On failure header is

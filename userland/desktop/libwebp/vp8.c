@@ -37,7 +37,7 @@
  * subblock edges are filtered (B_PRED, or any block coded).
  */
 struct vp8_mb_filter {
-	uint8_t segment;
+	uint8_t region_index;
 	uint8_t b_pred;
 	uint8_t inner;
 };
@@ -52,7 +52,7 @@ struct vp8_mb_filter {
 struct vp8_frame {
 	struct webpc_vp8_header header;
 	struct webpc_bool first;
-	struct webpc_bool tokens[WEBPC_VP8_PARTITIONS_MAX];
+	struct webpc_bool tokens[WEBPC_VP8_TOKEN_STREAMS_LIMIT];
 	struct webpc_vp8_picture *picture;
 	uint8_t *above_bmodes;
 	uint8_t *above_contexts;
@@ -64,9 +64,9 @@ struct vp8_frame {
 static int vp8_allocate(struct vp8_frame *frame);
 static void vp8_release_contexts(struct vp8_frame *frame);
 static int vp8_decode_rows(struct vp8_frame *frame);
-static void vp8_macroblock(struct vp8_frame *frame, unsigned mb_x, unsigned mb_y, const struct webpc_vp8_modes *modes, struct webpc_vp8_residue *residue);
+static void vp8_macroblock(struct vp8_frame *frame, unsigned grid_column, unsigned grid_row, const struct webpc_vp8_modes *modes, struct webpc_vp8_residue *residue);
 static void vp8_edges(const uint8_t *plane, ptrdiff_t stride, unsigned size, unsigned x, unsigned y, struct webpc_vp8_edges *edges);
-static void vp8_above_right(const struct vp8_frame *frame, unsigned mb_x, unsigned mb_y, uint8_t right[4]);
+static void vp8_above_right(const struct vp8_frame *frame, unsigned grid_column, unsigned grid_row, uint8_t right[4]);
 static void vp8_luma_subblocks(const struct webpc_vp8_modes *modes, const struct webpc_vp8_edges *edges, const uint8_t right[4], const struct webpc_vp8_residue *residue, uint8_t *dst, ptrdiff_t stride);
 static void vp8_add_residue(const int16_t coeffs[16], uint8_t *dst, ptrdiff_t stride);
 static void vp8_filter_frame(struct vp8_frame *frame);
@@ -126,7 +126,7 @@ webpc_vp8_decode(
 	 * or the frame's level is 0 (then nothing is filtered, whatever the
 	 * segments say; RFC 6386 15).
 	 */
-	if (bypass_filtering == 0 && frame.header.filter.level != 0)
+	if (bypass_filtering == 0 && frame.header.filter.base_strength != 0)
 		vp8_filter_frame(&frame);
 
 	/* Frees the contexts, which are done with. */
@@ -229,8 +229,8 @@ vp8_decode_rows(
 	struct webpc_bool *tokens;
 	struct vp8_mb_filter *filter;
 	uint8_t *above_contexts;
-	unsigned mb_x;
-	unsigned mb_y;
+	unsigned grid_column;
+	unsigned grid_row;
 	unsigned mb_width;
 	int has_y2;
 	int ended;
@@ -238,38 +238,38 @@ vp8_decode_rows(
 	/* The frame's width in macroblocks. */
 	mb_width = frame->picture->mb_width;
 
-	/* Each row of macroblocks, its tokens from partition mb_y % partition_count (RFC 6386 9.5). */
-	for (mb_y = 0; mb_y < frame->picture->mb_height; mb_y++) {
-		tokens = &frame->tokens[mb_y % frame->header.partition_count];
+	/* Each row of macroblocks, its tokens from one partition in turn (RFC 6386 9.5). */
+	for (grid_row = 0; grid_row < frame->picture->mb_height; grid_row++) {
+		tokens = &frame->tokens[grid_row % frame->header.partition_count];
 
 		/* A row starts with left contexts as left of the frame. */
 		memset(frame->left_bmodes, (int)WEBPC_VP8_B_DC_PRED, sizeof(frame->left_bmodes));
 		memset(frame->left_contexts, 0, sizeof(frame->left_contexts));
 
 		/* Each macroblock: header, residue, reconstruction. */
-		for (mb_x = 0; mb_x < mb_width; mb_x++) {
+		for (grid_column = 0; grid_column < mb_width; grid_column++) {
 			webpc_vp8_read_modes(
 				&frame->first,
 				&frame->header,
-				&frame->above_bmodes[(size_t)mb_x * 4U],
+				&frame->above_bmodes[(size_t)grid_column * 4U],
 				frame->left_bmodes,
 				&modes);
 
 			/* A B_PRED macroblock has no Y2 block. */
 			has_y2 = 1;
-			if (modes.ymode == WEBPC_VP8_B_PRED)
+			if (modes.brightness_predictor == WEBPC_VP8_B_PRED)
 				has_y2 = 0;
-			above_contexts = &frame->above_contexts[(size_t)mb_x * WEBPC_VP8_CONTEXTS];
+			above_contexts = &frame->above_contexts[(size_t)grid_column * WEBPC_VP8_CONTEXTS];
 
 			/* A skipped macroblock codes nothing; its contexts are reset as RFC 6386 20.16 does. */
-			if (modes.skip) {
+			if (modes.lacks_coefficients) {
 				memset(&residue, 0, sizeof(residue));
 				webpc_vp8_skip_residue(has_y2, frame->left_contexts, above_contexts);
 			} else {
 				webpc_vp8_read_residue(
 					tokens,
 					&frame->header,
-					&frame->header.dequant[modes.segment],
+					&frame->header.dequant[modes.region_index],
 					has_y2,
 					frame->left_contexts,
 					above_contexts,
@@ -282,9 +282,9 @@ vp8_decode_rows(
 				return ENOBUFS;
 
 			/* The pixels, and what the loop filter will need. */
-			vp8_macroblock(frame, mb_x, mb_y, &modes, &residue);
-			filter = &frame->filters[(size_t)mb_y * mb_width + mb_x];
-			filter->segment = (uint8_t)modes.segment;
+			vp8_macroblock(frame, grid_column, grid_row, &modes, &residue);
+			filter = &frame->filters[(size_t)grid_row * mb_width + grid_column];
+			filter->region_index = (uint8_t)modes.region_index;
 			filter->b_pred = 1;
 			if (has_y2)
 				filter->b_pred = 0;
@@ -311,8 +311,8 @@ vp8_decode_rows(
 static void
 vp8_macroblock(
 	struct vp8_frame *frame,
-	unsigned mb_x,
-	unsigned mb_y,
+	unsigned grid_column,
+	unsigned grid_row,
 	const struct webpc_vp8_modes *modes,
 	struct webpc_vp8_residue *residue)
 {
@@ -327,12 +327,12 @@ vp8_macroblock(
 
 	/* The macroblock's place in each plane. */
 	picture = frame->picture;
-	y = picture->y + (ptrdiff_t)mb_y * 16 * picture->y_stride + (ptrdiff_t)mb_x * 16;
-	u = picture->u + (ptrdiff_t)mb_y * 8 * picture->uv_stride + (ptrdiff_t)mb_x * 8;
-	v = picture->v + (ptrdiff_t)mb_y * 8 * picture->uv_stride + (ptrdiff_t)mb_x * 8;
+	y = picture->y + (ptrdiff_t)grid_row * 16 * picture->y_stride + (ptrdiff_t)grid_column * 16;
+	u = picture->u + (ptrdiff_t)grid_row * 8 * picture->uv_stride + (ptrdiff_t)grid_column * 8;
+	v = picture->v + (ptrdiff_t)grid_row * 8 * picture->uv_stride + (ptrdiff_t)grid_column * 8;
 
 	/* A macroblock with Y2 gets the DC of its Y blocks from the WHT (RFC 6386 14.3). */
-	if (modes->ymode != WEBPC_VP8_B_PRED) {
+	if (modes->brightness_predictor != WEBPC_VP8_B_PRED) {
 		webpc_vp8_iwht(residue->coeffs[WEBPC_VP8_BLOCK_Y2], dc);
 
 		/* Each Y block's DC is the matching output of the transform. */
@@ -341,9 +341,9 @@ vp8_macroblock(
 	}
 
 	/* Luma: one 16x16 prediction and its 16 residue blocks, or 16 subblocks each predicted then summed. */
-	vp8_edges(picture->y, picture->y_stride, 16U, mb_x * 16U, mb_y * 16U, &edges);
-	if (modes->ymode != WEBPC_VP8_B_PRED) {
-		webpc_vp8_predict_block(modes->ymode, 16U, &edges, y, picture->y_stride);
+	vp8_edges(picture->y, picture->y_stride, 16U, grid_column * 16U, grid_row * 16U, &edges);
+	if (modes->brightness_predictor != WEBPC_VP8_B_PRED) {
+		webpc_vp8_predict_block(modes->brightness_predictor, 16U, &edges, y, picture->y_stride);
 		for (block = 0; block < 16U; block++) {
 			vp8_add_residue(
 				residue->coeffs[WEBPC_VP8_BLOCK_Y + block],
@@ -351,15 +351,15 @@ vp8_macroblock(
 				picture->y_stride);
 		}
 	} else {
-		vp8_above_right(frame, mb_x, mb_y, right);
+		vp8_above_right(frame, grid_column, grid_row, right);
 		vp8_luma_subblocks(modes, &edges, right, residue, y, picture->y_stride);
 	}
 
 	/* Chroma: U and V alike, each one 8x8 prediction and four residue blocks. */
-	vp8_edges(picture->u, picture->uv_stride, 8U, mb_x * 8U, mb_y * 8U, &edges);
-	webpc_vp8_predict_block(modes->uvmode, 8U, &edges, u, picture->uv_stride);
-	vp8_edges(picture->v, picture->uv_stride, 8U, mb_x * 8U, mb_y * 8U, &edges);
-	webpc_vp8_predict_block(modes->uvmode, 8U, &edges, v, picture->uv_stride);
+	vp8_edges(picture->u, picture->uv_stride, 8U, grid_column * 8U, grid_row * 8U, &edges);
+	webpc_vp8_predict_block(modes->colour_predictor, 8U, &edges, u, picture->uv_stride);
+	vp8_edges(picture->v, picture->uv_stride, 8U, grid_column * 8U, grid_row * 8U, &edges);
+	webpc_vp8_predict_block(modes->colour_predictor, 8U, &edges, v, picture->uv_stride);
 	for (block = 0; block < 4U; block++) {
 		vp8_add_residue(
 			residue->coeffs[WEBPC_VP8_BLOCK_U + block],
@@ -430,8 +430,8 @@ vp8_edges(
 static void
 vp8_above_right(
 	const struct vp8_frame *frame,
-	unsigned mb_x,
-	unsigned mb_y,
+	unsigned grid_column,
+	unsigned grid_row,
 	uint8_t right[4])
 {
 	const struct webpc_vp8_picture *picture;
@@ -441,16 +441,16 @@ vp8_above_right(
 	picture = frame->picture;
 
 	/* Above the frame. */
-	if (mb_y == 0U) {
+	if (grid_row == 0U) {
 		memset(right, (int)VP8_ABOVE_OUTSIDE, 4U);
 		return;
 	}
 
 	/* The row above, from this macroblock's first column. */
-	row = picture->y + (ptrdiff_t)(mb_y * 16U - 1U) * picture->y_stride + (ptrdiff_t)mb_x * 16;
+	row = picture->y + (ptrdiff_t)(grid_row * 16U - 1U) * picture->y_stride + (ptrdiff_t)grid_column * 16;
 
 	/* The rightmost macroblock repeats the last pixel above it; the others take the next macroblock's. */
-	if (mb_x + 1U >= picture->mb_width)
+	if (grid_column + 1U >= picture->mb_width)
 		memset(right, row[15], 4U);
 	else
 		memcpy(right, row + 16, 4U);
@@ -552,7 +552,7 @@ vp8_add_residue(
 		return;
 
 	/* The inverse DCT, summed with the prediction. */
-	webpc_vp8_idct_add(coeffs, dst, stride);
+	webpc_vp8_reconstruct_block(coeffs, dst, stride);
 }
 
 /* Runs the loop filter over every macroblock in raster order (RFC 6386 15.1). */
@@ -560,37 +560,37 @@ static void
 vp8_filter_frame(
 	struct vp8_frame *frame)
 {
-	struct webpc_vp8_filter_params params;
+	struct webpc_vp8_thresholds params;
 	const struct vp8_mb_filter *filter;
 	struct webpc_vp8_picture *picture;
-	unsigned mb_x;
-	unsigned mb_y;
+	unsigned grid_column;
+	unsigned grid_row;
 
 	/* The picture whose planes are filtered. */
 	picture = frame->picture;
 
 	/* Each macroblock with its own controls. */
-	for (mb_y = 0; mb_y < picture->mb_height; mb_y++) {
-		for (mb_x = 0; mb_x < picture->mb_width; mb_x++) {
+	for (grid_row = 0; grid_row < picture->mb_height; grid_row++) {
+		for (grid_column = 0; grid_column < picture->mb_width; grid_column++) {
 			/* The strengths this macroblock is filtered with. */
-			filter = &frame->filters[(size_t)mb_y * picture->mb_width + mb_x];
-			webpc_vp8_filter_params(
+			filter = &frame->filters[(size_t)grid_row * picture->mb_width + grid_column];
+			webpc_vp8_derive_thresholds(
 				&frame->header,
-				filter->segment,
+				filter->region_index,
 				filter->b_pred,
 				&params);
 
 			/* Filters the macroblock's edges in the three planes. */
 			webpc_vp8_filter_macroblock(
-				picture->y + (ptrdiff_t)mb_y * 16 * picture->y_stride + (ptrdiff_t)mb_x * 16,
-				picture->u + (ptrdiff_t)mb_y * 8 * picture->uv_stride + (ptrdiff_t)mb_x * 8,
-				picture->v + (ptrdiff_t)mb_y * 8 * picture->uv_stride + (ptrdiff_t)mb_x * 8,
+				picture->y + (ptrdiff_t)grid_row * 16 * picture->y_stride + (ptrdiff_t)grid_column * 16,
+				picture->u + (ptrdiff_t)grid_row * 8 * picture->uv_stride + (ptrdiff_t)grid_column * 8,
+				picture->v + (ptrdiff_t)grid_row * 8 * picture->uv_stride + (ptrdiff_t)grid_column * 8,
 				picture->y_stride,
 				picture->uv_stride,
-				mb_x,
-				mb_y,
+				grid_column,
+				grid_row,
 				&params,
-				frame->header.filter.simple,
+				frame->header.filter.uses_lightweight_kernel,
 				filter->inner);
 		}
 	}

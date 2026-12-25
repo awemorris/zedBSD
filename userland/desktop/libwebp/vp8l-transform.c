@@ -34,7 +34,7 @@ static unsigned predictor_mode(const uint32_t *modes, unsigned modes_width, unsi
 static uint32_t predict_pixel(unsigned mode, uint32_t left, uint32_t top, uint32_t top_right, uint32_t top_left);
 
 /* The pixel whose channels are the sums, modulo 256, of the channels of two pixels. */
-static uint32_t add_pixels(uint32_t first, uint32_t second);
+static uint32_t sum_channels_wrapping(uint32_t first, uint32_t second);
 
 /* The pixel whose channels are the floors of the means of the channels of two pixels. */
 static uint32_t average2(uint32_t first, uint32_t second);
@@ -114,13 +114,13 @@ webpc_vp8l_inverse_predictor(
 	/*
 	 * The left-topmost pixel is predicted opaque black, whatever the mode.
 	 */
-	pixels[0] = add_pixels(pixels[0], PREDICTION_BLACK);
+	pixels[0] = sum_channels_wrapping(pixels[0], PREDICTION_BLACK);
 
 	/* The rest of the top row is predicted from the pixel on its left, whatever the mode. */
 	for (x = 1U;
 	     x < width;
 	     x++)
-		pixels[x] = add_pixels(pixels[x], pixels[x - 1U]);
+		pixels[x] = sum_channels_wrapping(pixels[x], pixels[x - 1U]);
 
 	/* Restores the other rows from the top, each pixel from pixels already restored. */
 	for (y = 1U;
@@ -130,7 +130,7 @@ webpc_vp8l_inverse_predictor(
 		above = row - width;
 
 		/* The leftmost pixel of a row is predicted from the pixel above it, whatever the mode. */
-		row[0] = add_pixels(row[0], above[0]);
+		row[0] = sum_channels_wrapping(row[0], above[0]);
 
 		/* The rest of the row, each pixel predicted by the mode of its block. */
 		for (x = 1U;
@@ -152,7 +152,7 @@ webpc_vp8l_inverse_predictor(
 
 			/* Adds the residual to the prediction. */
 			predicted = predict_pixel(mode, left, top, top_right, top_left);
-			row[x] = add_pixels(row[x], predicted);
+			row[x] = sum_channels_wrapping(row[x], predicted);
 		}
 	}
 }
@@ -422,7 +422,7 @@ predict_pixel(
  * Adds two pixels channel by channel modulo 256.
  */
 static uint32_t
-add_pixels(
+sum_channels_wrapping(
 	uint32_t first,
 	uint32_t second)
 {

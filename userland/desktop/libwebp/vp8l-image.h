@@ -24,7 +24,7 @@
 #define WEBPC_VP8L_NEAR_CODES		120U
 
 /* The longest backward reference (RFC 9649 3.6.2.2: 4096 pixels). */
-#define WEBPC_VP8L_LENGTH_MAX		4096U
+#define WEBPC_VP8L_LONGEST_COPY		4096U
 
 /* The multiplier of the colour cache's hash (RFC 9649 3.6.2.3). */
 #define WEBPC_VP8L_CACHE_MULTIPLIER	0x1e35a7bdU
@@ -36,8 +36,8 @@
  * 23..16, green 15..8, blue 7..0, rows top to bottom; the caller's
  * buffer), as RFC 9649 3.8.3 lays it out:
  *
- *   - color-cache-info: 1 bit, then when set 4 bits of cache_bits, which
- *     must be 1..11 (else EINVAL);
+ *   - color-cache-info: 1 bit, then when set 4 bits of
+ *     colour_memory_exponent, which must be 1..11 (else EINVAL);
  *   - meta-prefix, only when argb_role is 1 (the main ARGB image, RFC
  *     9649 3.7.2.2): 1 bit; when set, prefix_bits = 2 + (3 bits) and an
  *     entropy image of width / (1 << prefix_bits) by
@@ -90,10 +90,10 @@ uint32_t webpc_vp8l_lz77_value(struct webpc_lbits *reader, unsigned prefix_code)
 size_t webpc_vp8l_plane_distance(uint32_t distance_code, unsigned width);
 
 /*
- * Gives the colour cache index of argb for a cache of cache_bits bits
- * (1..11): (0x1e35a7bd * argb) >> (32 - cache_bits), the product taken
- * modulo 2^32 (RFC 9649 3.6.2.3).
+ * Gives the colour cache index of argb for a cache of colour_memory_exponent
+ * bits (1..11): (0x1e35a7bd * argb) >> (32 - colour_memory_exponent), the
+ * product taken modulo 2^32 (RFC 9649 3.6.2.3).
  */
-unsigned webpc_vp8l_cache_index(uint32_t argb, unsigned cache_bits);
+unsigned webpc_vp8l_cache_index(uint32_t argb, unsigned colour_memory_exponent);
 
 #endif

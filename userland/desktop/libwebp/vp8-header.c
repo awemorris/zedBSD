@@ -40,7 +40,7 @@
 static int32_t header_table_index(int32_t q);
 static int32_t header_read_optional_signed(struct webpc_bool *first, unsigned bits);
 static void header_read_segmentation(struct webpc_bool *first, struct webpc_vp8_segmentation *segmentation);
-static void header_read_filter(struct webpc_bool *first, struct webpc_vp8_filter_header *filter);
+static void header_read_filter(struct webpc_bool *first, struct webpc_vp8_smoothing *filter);
 static void header_read_quant(struct webpc_bool *first, struct webpc_vp8_header *header);
 static void header_read_coeff_probs(struct webpc_bool *first, struct webpc_vp8_header *header);
 static int header_read_partitions(struct webpc_vp8_header *header, const uint8_t *rest, size_t rest_size);
@@ -179,11 +179,11 @@ webpc_vp8_read_header(
 
 	/* Reads mb_no_coeff_skip and, when it is set, prob_skip_false. */
 	literal = webpc_bool_literal(first, 1U);
-	header->skip_enabled = (int)literal;
-	header->skip_prob = 0U;
-	if (header->skip_enabled != 0) {
+	header->sends_absence_flag = (int)literal;
+	header->coefficient_chance = 0U;
+	if (header->sends_absence_flag != 0) {
 		literal = webpc_bool_literal(first, 8U);
-		header->skip_prob = (unsigned)literal;
+		header->coefficient_chance = (unsigned)literal;
 	}
 
 	/* A header that read past the first partition's end was cut short. */
@@ -329,7 +329,7 @@ header_read_segmentation(
 
 	/* Reads whether the segment map and the segment values are updated. */
 	literal = webpc_bool_literal(first, 1U);
-	segmentation->update_map = (int)literal;
+	segmentation->sends_region_index = (int)literal;
 	literal = webpc_bool_literal(first, 1U);
 	segmentation->features_sent = (int)literal;
 
@@ -348,7 +348,7 @@ header_read_segmentation(
 	}
 
 	/* Reads the probabilities of the segment id tree: a flag and 8 bits each, 255 when unsent. */
-	if (segmentation->update_map != 0) {
+	if (segmentation->sends_region_index != 0) {
 		for (index = 0U; index < 3U; index++) {
 			literal = webpc_bool_literal(first, 1U);
 
@@ -368,7 +368,7 @@ header_read_segmentation(
 static void
 header_read_filter(
 	struct webpc_bool *first,
-	struct webpc_vp8_filter_header *filter)
+	struct webpc_vp8_smoothing *filter)
 {
 	uint32_t literal;
 	unsigned index;
@@ -378,16 +378,16 @@ header_read_filter(
 
 	/* Reads the filter type, level and sharpness. */
 	literal = webpc_bool_literal(first, 1U);
-	filter->simple = (int)literal;
+	filter->uses_lightweight_kernel = (int)literal;
 	literal = webpc_bool_literal(first, 6U);
-	filter->level = (int)literal;
+	filter->base_strength = (int)literal;
 	literal = webpc_bool_literal(first, 3U);
-	filter->sharpness = (int)literal;
+	filter->detail_preservation = (int)literal;
 
 	/* Reads loop_filter_adj_enable; the deltas only follow when it is set. */
 	literal = webpc_bool_literal(first, 1U);
-	filter->deltas_enabled = (int)literal;
-	if (filter->deltas_enabled == 0)
+	filter->adjusts_by_block_kind = (int)literal;
+	if (filter->adjusts_by_block_kind == 0)
 		return;
 
 	/* Reads mode_ref_lf_delta_update; the values only follow when it is set. */
@@ -412,7 +412,7 @@ header_read_quant(
 
 	/* Reads the base index, which is also the Y AC index. */
 	literal = webpc_bool_literal(first, 7U);
-	header->base_q = (int32_t)literal;
+	header->primary_step_index = (int32_t)literal;
 
 	/* Reads the deltas in the order of the format: 4 bits and a sign each, 0 when absent. */
 	header->luma_dc_offset = header_read_optional_signed(first, 4U);
@@ -478,7 +478,7 @@ header_read_partitions(
 	const uint8_t *rest,
 	size_t rest_size)
 {
-	size_t bounds[WEBPC_VP8_PARTITIONS_MAX + 1U];
+	size_t bounds[WEBPC_VP8_TOKEN_STREAMS_LIMIT + 1U];
 	size_t table_size;
 	size_t length;
 	size_t left;
@@ -517,10 +517,10 @@ header_read_partitions(
 }
 
 /*
- * Builds the dequantization factors of the four segments: from base_q when
- * segmentation is off, otherwise from each segment's quantizer, as it is
- * (absolute) or added to base_q (delta); the index is not clamped here
- * (RFC 6386 20.4).
+ * Builds the dequantization factors of the four segments: from
+ * primary_step_index when segmentation is off, otherwise from each segment's
+ * quantizer, as it is (absolute) or added to primary_step_index (delta); the
+ * index is not clamped here (RFC 6386 20.4).
  */
 static void
 header_build_dequant(
@@ -531,13 +531,13 @@ header_build_dequant(
 
 	/* Builds the factors of each segment. */
 	for (index = 0U; index < WEBPC_VP8_SEGMENTS; index++) {
-		q = header->base_q;
+		q = header->primary_step_index;
 		if (header->segmentation.enabled != 0) {
 			/* The segment's quantizer replaces the base index or is added to it. */
 			if (header->segmentation.absolute != 0)
 				q = header->segmentation.quantizer[index];
 			else
-				q = header->base_q + header->segmentation.quantizer[index];
+				q = header->primary_step_index + header->segmentation.quantizer[index];
 		}
 
 		/* Builds this segment's factors. */

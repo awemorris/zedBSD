@@ -78,7 +78,7 @@ webpc_vp8_iwht(
  * inverse DCT) and 14.5 (the summation of predictor and residue).
  */
 void
-webpc_vp8_idct_add(
+webpc_vp8_reconstruct_block(
 	const int16_t input[16],
 	uint8_t *dst,
 	ptrdiff_t stride)

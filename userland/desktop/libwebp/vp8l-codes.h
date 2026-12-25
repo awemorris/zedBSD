@@ -24,7 +24,7 @@
 #define WEBPC_VP8L_DISTANCE_CODES	40U
 
 /* The largest colour cache, in bits of index (RFC 9649 3.6.2.3: 1 to 11). */
-#define WEBPC_VP8L_CACHE_BITS_MAX	11U
+#define WEBPC_VP8L_COLOUR_MEMORY_EXPONENT_LIMIT	11U
 
 /* The symbols of the code length code (RFC 9649 3.7.2.1.2). */
 #define WEBPC_VP8L_CODE_LENGTH_CODES	19U
@@ -83,18 +83,18 @@ struct webpc_vp8l_group {
  * Returns 0 and fills code; on failure code is unspecified and pool is as
  * it was.
  */
-int webpc_vp8l_read_code(struct webpc_lbits *reader, struct webpc_prefix_pool *pool, unsigned alphabet_size,
+int webpc_vp8l_load_symbol_table(struct webpc_lbits *reader, struct webpc_prefix_pool *pool, unsigned alphabet_size,
 	struct webpc_prefix_code *code);
 
 /*
- * Reads the five codes of one group (RFC 9649 3.7.2.2.2, 3.8.3) for a
- * colour cache of cache_bits bits (0 for none, else 1..11): the green
- * code's alphabet is 256 + 24 + (1 << cache_bits) (256 + 24 without a
- * cache), red, blue and alpha 256, distance 40.  Errors as
- * webpc_vp8l_read_code; on failure group is unspecified and pool is as it
- * was before the call.
+ * Reads the five codes of one group (RFC 9649 3.7.2.2.2, 3.8.3) for a colour
+ * cache of colour_memory_exponent bits (0 for none, else 1..11): the green
+ * code's alphabet is 256 + 24 + (1 << colour_memory_exponent) (256 + 24
+ * without a cache), red, blue and alpha 256, distance 40.  Errors as
+ * webpc_vp8l_load_symbol_table; on failure group is unspecified and pool is
+ * as it was before the call.
  */
-int webpc_vp8l_read_group(struct webpc_lbits *reader, struct webpc_prefix_pool *pool, unsigned cache_bits,
+int webpc_vp8l_read_group(struct webpc_lbits *reader, struct webpc_prefix_pool *pool, unsigned colour_memory_exponent,
 	struct webpc_vp8l_group *group);
 
 #endif

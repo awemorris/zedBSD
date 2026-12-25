@@ -25,10 +25,7 @@
 #define VP8X_PAYLOAD_SIZE		10U
 
 /* The bytes a lossy frame's header takes: the tag, the start code and the size (RFC 6386 9.1). */
-#define VP8_HEADER_SIZE			10U
-
-/* The bytes a lossless stream's header takes: the signature and the 32 bits after it (RFC 9649 3.4). */
-#define VP8L_HEADER_SIZE		5U
+#define LOSSY_PREAMBLE_BYTES			10U
 
 /* The signature byte that starts a lossless stream (RFC 9649 3.4). */
 #define VP8L_SIGNATURE			0x2fU
@@ -715,11 +712,11 @@ riff_decide_image(
 	/* The chunk's FourCC (or the first byte) gives the format. */
 	lossless = 0;
 	out->format = WEBPC_FORMAT_LOSSY;
-	needed = VP8_HEADER_SIZE;
+	needed = LOSSY_PREAMBLE_BYTES;
 	if (facts->image_kind == RIFF_CHUNK_VP8L) {
 		lossless = 1;
 		out->format = WEBPC_FORMAT_LOSSLESS;
-		needed = VP8L_HEADER_SIZE;
+		needed = WEBPC_LOSSLESS_PREAMBLE_BYTES;
 	}
 
 	/*

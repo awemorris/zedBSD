@@ -82,6 +82,12 @@
 #define WEBPC_RIFF_SIZE_MAX		0xfffffff6U
 
 /*
+ * The bytes a lossless stream's header takes: the signature and the 32 bits
+ * after it (RFC 9649 3.4).
+ */
+#define WEBPC_LOSSLESS_PREAMBLE_BYTES	5U
+
+/*
  * The most prefix-code table entries one lossless image (with its
  * subresolution images) may build, 64 MiB of tables.  A file can ask for
  * 65536 groups of five codes from a few hundred kilobytes; the limit keeps
