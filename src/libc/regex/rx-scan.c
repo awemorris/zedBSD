@@ -278,7 +278,7 @@ __zed_rx_scan_run(
 	void *block;
 	size_t places;
 	int may_begin;
-	int stays;
+	int done;
 
 	/* Keeps the lists on the stack unless the table has many places. */
 	places = scan->count;
@@ -348,8 +348,8 @@ __zed_rx_scan_run(
 
 		/* A match settles the answer once nothing alive could better it. */
 		if (state.found != 0) {
-			stays = scan_done(&state);
-			if (stays != 0)
+			done = scan_done(&state);
+			if (done != 0)
 				break;
 		}
 
@@ -487,6 +487,7 @@ make_characters(
 		/* A character compared without case is looked up in the folds of the 128 characters, made once. */
 		if (inst->op == ZED_RX_OP_CHAR && inst->icase != 0) {
 			if (folded == 0) {
+				/* Folds each character once. */
 				for (c = 0; c < 128U; c++) {
 					lower[c] = __zed_rx_fold_lower((zed_rx_code)c);
 					upper[c] = __zed_rx_fold_upper((zed_rx_code)c);
@@ -772,6 +773,7 @@ walk_push(
 		return;
 	}
 
+	/* Keeps the state to be followed. */
 	builder->stack[builder->depth].inst = inst;
 	builder->stack[builder->depth].needs = needs;
 	builder->depth++;
@@ -809,6 +811,7 @@ walk_add_edge(
 		builder->edge_room = room;
 	}
 
+	/* Appends the edge. */
 	builder->edge[builder->edge_count].to = to;
 	builder->edge[builder->edge_count].needs = needs;
 	builder->edge_count++;
@@ -854,6 +857,7 @@ make_summaries(
 			continue;
 		}
 
+		/* A match can begin with what the place takes. */
 		place = &scan->place[edge->to];
 		for (word = 0; word < 4; word++)
 			scan->first[word] |= place->ascii[word];
@@ -899,6 +903,7 @@ make_covers(
 		if (inner->covered_by != ZED_RX_SCAN_MATCH || inner->count > COVER_EDGE_MAX)
 			continue;
 
+		/* Looks for a place after it that does all it does. */
 		for (k = 0; k < inner->count; k++) {
 			to = scan->edge[inner->first + k].to;
 			if (to == ZED_RX_SCAN_MATCH || to == from)
@@ -939,6 +944,7 @@ edges_include(
 	small = &scan->place[inner];
 	for (i = 0; i < small->count; i++) {
 		wanted = &scan->edge[small->first + i];
+		/* The same target under the same assertions. */
 		found = 0;
 		for (k = 0; k < large->count; k++) {
 			held = &scan->edge[large->first + k];
@@ -979,6 +985,7 @@ make_stays(
 		place = &scan->place[i];
 		self = 0;
 		conditional_end = 0;
+		/* Finds whether it keeps a thread and how it matches. */
 		for (k = 0; k < place->count; k++) {
 			edge = &scan->edge[place->first + k];
 
@@ -1007,6 +1014,10 @@ make_stays(
 		if (scan->always != 0 && place->matches == 0)
 			continue;
 
+		/* A start with very many ways is not looked through for each place; no place has a run. */
+		if (scan->entry_count > ZED_RX_SCAN_STAY_ENTRIES_MAX)
+			continue;
+
 		/* Starts from the characters the place takes, and drops those another way takes. */
 		memcpy(place->stay, place->ascii, sizeof place->stay);
 		for (k = 0; k < place->count; k++) {
@@ -1016,12 +1027,16 @@ make_stays(
 			if (to != ZED_RX_SCAN_MATCH && to != i && never == 0)
 				stay_without(place->stay, scan->place[to].ascii);
 		}
+
+		/* Drops those a new thread takes, until none is left. */
 		for (k = 0; k < scan->entry_count; k++) {
 			edge = &scan->edge[scan->entry_first + k];
 			to = edge->to;
 			never = never_passes(edge->needs, newline);
 			if (to != ZED_RX_SCAN_MATCH && to != i && never == 0 && scan->place[to].covered_by != i)
 				stay_without(place->stay, scan->place[to].ascii);
+			if ((place->stay[0] | place->stay[1] | place->stay[2] | place->stay[3]) == 0)
+				break;
 		}
 	}
 }
@@ -1096,6 +1111,7 @@ scan_read(
 		return;
 	}
 
+	/* Any other byte begins a character to be decoded, or is a byte that begins none. */
 	state->size = __zed_rx_decode(subject->bytes + state->position, subject->end - state->position, &state->code);
 }
 
