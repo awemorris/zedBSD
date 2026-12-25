@@ -879,9 +879,6 @@ static const struct computed_entry computed_entries[] = {
 	{ NULL, 0 }
 };
 
-/* The names of background-repeat, by enum css_background_repeat. */
-static const char *const computed_repeats[] = { "repeat", "repeat-x", "repeat-y", "no-repeat" };
-
 /* The names of background-attachment, by enum css_background_attachment. */
 static const char *const computed_attachments[] = { "scroll", "fixed" };
 
@@ -6177,12 +6174,12 @@ computed_background_entry(
 		int across;
 		int down;
 
-		if (layer->repeat < 4)
-			return computed_name(computed_repeats, 4, layer->repeat, out);
-		across = (layer->repeat - 4) / 4;
-		down = (layer->repeat - 4) % 4;
-		if (across < 0 || across >= 4 || down < 0 || down >= 4)
-			return computed_ascii("repeat", out);
+		across = CSS_REPEAT_AXES_X(layer->repeat_axes);
+		down = CSS_REPEAT_AXES_Y(layer->repeat_axes);
+		if (across == CSS_REPEAT_AXIS_REPEAT && down == CSS_REPEAT_AXIS_NO_REPEAT)
+			return computed_ascii("repeat-x", out);
+		if (across == CSS_REPEAT_AXIS_NO_REPEAT && down == CSS_REPEAT_AXIS_REPEAT)
+			return computed_ascii("repeat-y", out);
 		if (across == down)
 			return computed_ascii(repeat_axes[across], out);
 		error = computed_ascii(repeat_axes[across], out);
@@ -6270,7 +6267,7 @@ computed_mask_list(
 						error = computed_mask_entry(&layer, COMPUTED_MASK_SIZE, out);
 				}
 			}
-			if (error == 0 && layer.base.repeat != CSS_REPEAT_BOTH) {
+			if (error == 0 && layer.base.repeat_axes != CSS_REPEAT_AXES(CSS_REPEAT_AXIS_REPEAT, CSS_REPEAT_AXIS_REPEAT)) {
 				error = computed_ascii(" ", out);
 				if (error == 0)
 					error = computed_mask_entry(&layer, COMPUTED_MASK_REPEAT, out);

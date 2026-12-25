@@ -901,6 +901,18 @@ enum css_background_repeat {
 	CSS_REPEAT_NONE
 };
 
+/* Single-axis written repeat keywords (packed into repeat_axes without altering paint's css_background_repeat). */
+enum css_repeat_axis {
+	CSS_REPEAT_AXIS_REPEAT = 0,
+	CSS_REPEAT_AXIS_SPACE = 1,
+	CSS_REPEAT_AXIS_ROUND = 2,
+	CSS_REPEAT_AXIS_NO_REPEAT = 3
+};
+
+#define CSS_REPEAT_AXES(across, down)	(((across) << 2) | (down))
+#define CSS_REPEAT_AXES_X(code)		(((code) >> 2) & 3)
+#define CSS_REPEAT_AXES_Y(code)		((code) & 3)
+
 /* The values of background-attachment that affect painting. */
 enum css_background_attachment {
 	CSS_BACKGROUND_SCROLL,
@@ -1563,6 +1575,7 @@ struct css_background_more {
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
+	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
 	int attachment[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
@@ -1579,6 +1592,7 @@ struct css_background_layer {
 	float density;
 	const struct css_gradient *gradient;
 	int repeat;
+	int repeat_axes;
 	int clip;
 	int attachment;
 	struct css_length position[2];
@@ -1644,6 +1658,7 @@ struct css_mask_more {
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
+	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
 	int size_keyword[CSS_BACKGROUND_LAYERS];
 	struct css_length size[2][CSS_BACKGROUND_LAYERS];
@@ -2046,6 +2061,7 @@ struct css_style {
 	/* The background image when it is a gradient (in the engine's arena; NULL for none). */
 	const struct css_gradient *background_gradient;
 	int background_repeat;
+	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
 	int background_clip;
 	int background_attachment;
@@ -2157,6 +2173,7 @@ struct css_style {
 	float mask_density;
 	const struct css_gradient *mask_gradient;
 	int mask_repeat;
+	int mask_repeat_axes;
 	struct css_length mask_position[2];
 	int mask_size_keyword;
 	struct css_length mask_size[2];

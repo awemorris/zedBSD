@@ -1454,14 +1454,14 @@ static const struct values_keyword values_wide[] = {
 	{ NULL, 0 }
 };
 
-/* The values of background-repeat's keywords (space and round are drawn as repeat). */
+/* The values of background-repeat's keywords, packed as CSS_REPEAT_AXES(across, down). */
 static const struct values_keyword values_repeat[] = {
-	{ "repeat", CSS_REPEAT_BOTH },
-	{ "repeat-x", CSS_REPEAT_X },
-	{ "repeat-y", CSS_REPEAT_Y },
-	{ "no-repeat", CSS_REPEAT_NONE },
-	{ "space", 9 },
-	{ "round", 14 },
+	{ "repeat", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_REPEAT, CSS_REPEAT_AXIS_REPEAT) },
+	{ "repeat-x", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_REPEAT, CSS_REPEAT_AXIS_NO_REPEAT) },
+	{ "repeat-y", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_NO_REPEAT, CSS_REPEAT_AXIS_REPEAT) },
+	{ "no-repeat", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_NO_REPEAT, CSS_REPEAT_AXIS_NO_REPEAT) },
+	{ "space", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_SPACE, CSS_REPEAT_AXIS_SPACE) },
+	{ "round", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_ROUND, CSS_REPEAT_AXIS_ROUND) },
 	{ NULL, 0 }
 };
 
@@ -13065,7 +13065,7 @@ values_repeat_parts(
 	/* The initial value. */
 	memset(value, 0, sizeof(*value));
 	value->kind = CSS_VALUE_KEYWORD;
-	value->keyword = CSS_REPEAT_BOTH;
+	value->keyword = CSS_REPEAT_AXES(CSS_REPEAT_AXIS_REPEAT, CSS_REPEAT_AXIS_REPEAT);
 	if (count == 0)
 		return 0;
 
@@ -13080,26 +13080,14 @@ values_repeat_parts(
 	found = values_keyword(values_repeat, parts[1], &second);
 	if (!found)
 		return EINVAL;
-	if (value->keyword == CSS_REPEAT_X || value->keyword == CSS_REPEAT_Y)
+	if (CSS_REPEAT_AXES_X(value->keyword) != CSS_REPEAT_AXES_Y(value->keyword))
 		return EINVAL;
-	if (second == CSS_REPEAT_X || second == CSS_REPEAT_Y)
+	if (CSS_REPEAT_AXES_X(second) != CSS_REPEAT_AXES_Y(second))
 		return EINVAL;
 
-	/* Map each single-axis keyword to 0=repeat, 1=space, 2=round, 3=no-repeat. */
-	across = value->keyword == CSS_REPEAT_BOTH ? 0 : value->keyword == 9 ? 1 : value->keyword == 14 ? 2 : 3;
-	down = second == CSS_REPEAT_BOTH ? 0 : second == 9 ? 1 : second == 14 ? 2 : 3;
-
-	/* Standard 4 repeat modes stay 0..3; any space/round pair is encoded as 4 + across*4 + down. */
-	if (across == 0 && down == 0)
-		value->keyword = CSS_REPEAT_BOTH;
-	else if (across == 0 && down == 3)
-		value->keyword = CSS_REPEAT_X;
-	else if (across == 3 && down == 0)
-		value->keyword = CSS_REPEAT_Y;
-	else if (across == 3 && down == 3)
-		value->keyword = CSS_REPEAT_NONE;
-	else
-		value->keyword = 4 + across * 4 + down;
+	across = CSS_REPEAT_AXES_X(value->keyword);
+	down = CSS_REPEAT_AXES_X(second);
+	value->keyword = CSS_REPEAT_AXES(across, down);
 
 	/* Succeeded: the repeat. */
 	return 0;

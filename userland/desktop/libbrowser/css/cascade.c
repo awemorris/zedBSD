@@ -23340,6 +23340,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
 		style->background_repeat = parent->background_repeat;
+		style->background_repeat_axes = parent->background_repeat_axes;
 		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
@@ -23372,6 +23373,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_MASK_REPEAT:
 		style->mask_repeat = parent->mask_repeat;
+		style->mask_repeat_axes = parent->mask_repeat_axes;
 		cascade_mask_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_MASK_POSITION_X:
@@ -26509,6 +26511,7 @@ cascade_animation_background_keep(
 	style->background_density = more->density[0];
 	style->background_gradient = more->gradient[0];
 	style->background_repeat = more->repeat[0];
+	style->background_repeat_axes = more->repeat_axes[0];
 	style->background_clip = more->clip[0];
 	style->background_attachment = more->attachment[0];
 	style->background_position[0] = more->position[0][0];
@@ -28045,7 +28048,10 @@ cascade_background_item(
 			style->background_gradient = cascade_gradient(engine, value->gradient, style->font_size);
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
-		style->background_repeat = value->keyword;
+		style->background_repeat_axes = value->keyword;
+		style->background_repeat = (CSS_REPEAT_AXES_X(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT) ?
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		style->background_clip = value->keyword;
@@ -28125,6 +28131,7 @@ cascade_background_fields(
 	more->density[0] = style->background_density;
 	more->gradient[0] = style->background_gradient;
 	more->repeat[0] = style->background_repeat;
+	more->repeat_axes[0] = style->background_repeat_axes;
 	more->clip[0] = style->background_clip;
 	more->attachment[0] = style->background_attachment;
 	more->position[0][0] = style->background_position[0];
@@ -28155,6 +28162,7 @@ cascade_background_copy(
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
 		to->repeat[to_slot] = from->repeat[from_slot];
+		to->repeat_axes[to_slot] = from->repeat_axes[from_slot];
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		to->clip[to_slot] = from->clip[from_slot];
@@ -28358,7 +28366,10 @@ cascade_mask_item(
 			style->mask_gradient = cascade_gradient(engine, value->gradient, style->font_size);
 		break;
 	case CSS_PROP_MASK_REPEAT:
-		style->mask_repeat = value->keyword;
+		style->mask_repeat_axes = value->keyword;
+		style->mask_repeat = (CSS_REPEAT_AXES_X(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT) ?
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
 		break;
 	case CSS_PROP_MASK_POSITION_X:
 	case CSS_PROP_MASK_POSITION_Y:
@@ -28501,6 +28512,7 @@ cascade_mask_fields(
 	more->density[0] = style->mask_density;
 	more->gradient[0] = style->mask_gradient;
 	more->repeat[0] = style->mask_repeat;
+	more->repeat_axes[0] = style->mask_repeat_axes;
 	more->position[0][0] = style->mask_position[0];
 	more->position[1][0] = style->mask_position[1];
 	more->size_keyword[0] = style->mask_size_keyword;
@@ -28589,6 +28601,7 @@ cascade_mask_copy(
 		break;
 	case CSS_PROP_MASK_REPEAT:
 		to->repeat[to_slot] = from->repeat[from_slot];
+		to->repeat_axes[to_slot] = from->repeat_axes[from_slot];
 		break;
 	case CSS_PROP_MASK_POSITION_X:
 		to->position[0][to_slot] = from->position[0][from_slot];
@@ -29056,6 +29069,7 @@ css_background_layer(
 		layer->density = style->background_density;
 		layer->gradient = style->background_gradient;
 		layer->repeat = style->background_repeat;
+		layer->repeat_axes = style->background_repeat_axes;
 		layer->clip = style->background_clip;
 		layer->attachment = style->background_attachment;
 		layer->position[0] = style->background_position[0];
@@ -29074,6 +29088,7 @@ css_background_layer(
 
 	/* The other lists, each cycled over its own length. */
 	layer->repeat = more->repeat[index % more->count[CSS_BG_LIST_REPEAT]];
+	layer->repeat_axes = more->repeat_axes[index % more->count[CSS_BG_LIST_REPEAT]];
 	layer->clip = more->clip[index % more->count[CSS_BG_LIST_CLIP]];
 	layer->attachment = more->attachment[index % more->count[CSS_BG_LIST_ATTACHMENT]];
 	layer->position[0] = more->position[0][index % more->count[CSS_BG_LIST_POSITION_X]];
@@ -29116,6 +29131,7 @@ css_mask_layer(
 		layer->base.density = style->mask_density;
 		layer->base.gradient = style->mask_gradient;
 		layer->base.repeat = style->mask_repeat;
+		layer->base.repeat_axes = style->mask_repeat_axes;
 		layer->base.position[0] = style->mask_position[0];
 		layer->base.position[1] = style->mask_position[1];
 		layer->base.size_keyword = style->mask_size_keyword;
@@ -29132,6 +29148,7 @@ css_mask_layer(
 
 	/* The other lists, each cycled over its own length. */
 	layer->base.repeat = more->repeat[index % more->count[CSS_MASK_LIST_REPEAT]];
+	layer->base.repeat_axes = more->repeat_axes[index % more->count[CSS_MASK_LIST_REPEAT]];
 	layer->base.position[0] = more->position[0][index % more->count[CSS_MASK_LIST_POSITION_X]];
 	layer->base.position[1] = more->position[1][index % more->count[CSS_MASK_LIST_POSITION_Y]];
 	slot = index % more->count[CSS_MASK_LIST_SIZE_WIDTH];
@@ -31271,6 +31288,8 @@ cascade_style_passes_same(
 	mixed.background_density = kept->background_density;
 	mixed.background_gradient = kept->background_gradient;
 	mixed.background_repeat = kept->background_repeat;
+	mixed.background_repeat_axes = kept->background_repeat_axes;
+	mixed.mask_repeat_axes = kept->mask_repeat_axes;
 	memcpy(mixed.background_position, kept->background_position, sizeof(mixed.background_position));
 	mixed.background_size_keyword = kept->background_size_keyword;
 	memcpy(mixed.background_size, kept->background_size, sizeof(mixed.background_size));
