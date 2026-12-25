@@ -99,8 +99,8 @@ struct h264sw_sub_mb_type {
  * set, to -1, and the other fields keep what an earlier picture left: an
  * entry whose slice is -1 has no other field that may be read.  The
  * entry is reset with h264sw_mb_reset and the slice's number when its
- * macroblock is decoded or concealed; it is read until the picture is
- * deblocked and its motion copied into its frame.
+ * macroblock is decoded or concealed, and then its motion is copied into
+ * the frame; the entry is read until the picture is deblocked.
  *
  * slice: the number, within the picture, of the slice the macroblock
  *   belongs to (0, 1, ... in decoding order), or -1 while the macroblock

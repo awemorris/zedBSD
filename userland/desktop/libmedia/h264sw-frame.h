@@ -170,9 +170,9 @@ int h264sw_frame_pool_create(unsigned width_mbs, unsigned height_mbs, unsigned c
  * Reuses a free frame or allocates one (planes and motion in one
  * allocation each is acceptable).  The samples and the motion of a reused
  * frame are left as they were (the decoder writes every macroblock or
- * conceals it, and copies the motion of every macroblock at the end of
- * the picture); a new frame's memory is cleared, its motion all intra
- * with ref_idx -1.  The per-picture fields are cleared and id is set from
+ * conceals it, and copies each macroblock's motion into the frame as it
+ * does); a new frame's memory is cleared, its motion all intra with
+ * ref_idx -1.  The per-picture fields are cleared and id is set from
  * next_id.  Returns NULL when allocated has reached limit or the
  * allocation fails (the decoder reports ENOMEM for both).
  */
