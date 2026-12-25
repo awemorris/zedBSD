@@ -4226,6 +4226,261 @@ test_rv_every_mnemonic_has_vector(void)
 }
 
 /*
+ * One mapping symbol a source must give: the section, the offset and the name.
+ */
+struct rv_mapping {
+	const char *section;
+	uint64_t offset;
+	const char *name;
+};
+
+/*
+ * One source and the mapping symbols of its object, in the order written, ended by a NULL section.
+ */
+struct rv_mapping_case {
+	const char *source;
+	struct rv_mapping mappings[8];
+};
+
+/*
+ * Assembles a text for a target as the compiler's own assembly does, with the AS_TEXT_* flags: 0, or -1.
+ */
+static int
+assemble_flagged(
+	const char *text,
+	const struct zc_target *target,
+	unsigned flags,
+	struct zc_obj *obj,
+	struct zc_diag *diag)
+{
+	int status;
+
+	/* Starts a fresh diagnostic sink and an empty object for the text. */
+	open_diagnostic_stream();
+	zc_diag_init(diag, "test_rv_enc", diagnostic_stream);
+	zc_obj_init(obj, target);
+
+	/* Assembles the text. */
+	status = as_assemble_compiled("test.s", text, strlen(text), target, NULL, 0, flags, obj, diag);
+
+	/* Reports whether the assembly succeeded. */
+	return status;
+}
+
+/*
+ * Checks that the symbols of the object that begin with $ are exactly the ones listed, local, without a type or size.
+ */
+static void
+check_mappings(
+	const char *what,
+	const struct zc_obj *obj,
+	const struct rv_mapping *mappings)
+{
+	const struct zc_obj_symbol *symbol;
+	const struct zc_obj_section *section;
+	size_t index;
+	unsigned found;
+
+	/* The mapping symbols of the object, in order, against the list. */
+	found = 0;
+	for (index = 1;
+	     index < obj->symbols.count;
+	     index++) {
+		symbol = zc_obj_symbol_at(obj, (uint32_t)index);
+		if (symbol->name[0] != '$')
+			continue;
+		check_count++;
+		if (found >= 8 || mappings[found].section == NULL) {
+			sprintf(check_message, "[%.100s] has an extra mapping symbol %s", what, symbol->name);
+			check_fail(__FILE__, __LINE__, check_message);
+			return;
+		}
+		section = zc_obj_section_at(obj, symbol->section);
+		CHECK_STR(section->name, mappings[found].section);
+		CHECK_U64(symbol->value, mappings[found].offset);
+		CHECK_STR(symbol->name, mappings[found].name);
+		CHECK_U64(symbol->binding, ZC_STB_LOCAL);
+		CHECK_U64(symbol->type, ZC_STT_NOTYPE);
+		CHECK_U64(symbol->size, 0);
+		found++;
+	}
+
+	/* Every one of the list was there. */
+	check_count++;
+	if (found < 8 && mappings[found].section != NULL) {
+		sprintf(check_message, "[%.100s] lacks the mapping symbol %s", what, mappings[found].name);
+		check_fail(__FILE__, __LINE__, check_message);
+	}
+}
+
+/*
+ * Checks the mapping symbols: $x where instructions begin, $d where data begins, per executable section.
+ *
+ * Values referenced: [RVPSABI] "Mapping Symbol"; every instruction is four bytes, an alignment in code is filled with nop words.
+ */
+static void
+test_rv_mapping_symbols(void)
+{
+	static const struct rv_mapping_case cases[] = {
+		/* Instructions alone: one mark at the start. */
+		{ "\tnop\n\tnop\n", { { ".text", 0, "$x" }, { NULL, 0, NULL } } },
+		/* A data word between instructions. */
+		{ "\tnop\n\t.word 5\n\tnop\n", { { ".text", 0, "$x" }, { ".text", 4, "$d" }, { ".text", 8, "$x" }, { NULL, 0, NULL } } },
+		/* The nop padding of an alignment is instructions. */
+		{ "\tnop\n\t.p2align 3\n\tnop\n", { { ".text", 0, "$x" }, { NULL, 0, NULL } } },
+		/* Padding with a given value is data. */
+		{ "\tnop\n\t.p2align 3, 0\n\tnop\n", { { ".text", 0, "$x" }, { ".text", 4, "$d" }, { ".text", 8, "$x" }, { NULL, 0, NULL } } },
+		/* Zeros, halves and strings in code are data. */
+		{ "\t.zero 4\n\tnop\n\t.half 1\n\t.half 1\n\tnop\n\t.ascii \"abcd\"\n", { { ".text", 0, "$d" }, { ".text", 4, "$x" }, { ".text", 8, "$d" }, { ".text", 12, "$x" }, { ".text", 16, "$d" }, { NULL, 0, NULL } } },
+		/* Two sections taken in turn each keep their own state. */
+		{ "\t.text\n\tnop\n\t.section .text.b,\"ax\"\n\tnop\n\t.word 1\n\t.text\n\t.word 2\n\t.section .text.b,\"ax\"\n\t.word 3\n\tnop\n",
+		  { { ".text", 0, "$x" }, { ".text.b", 0, "$x" }, { ".text.b", 4, "$d" }, { ".text", 4, "$d" }, { ".text.b", 12, "$x" }, { NULL, 0, NULL } } },
+		/* Data sections and empty code sections have none. */
+		{ "\t.data\n\t.word 1\n\t.section .text.e,\"ax\"\n\t.data\n\t.word 2\n", { { NULL, 0, NULL } } }
+	};
+	static const struct rv_mapping none[] = { { NULL, 0, NULL } };
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *relocation;
+	const struct zc_obj_symbol *symbol;
+	size_t index;
+	size_t first_global;
+	uint32_t number;
+	unsigned which;
+	int status;
+
+	/* Each source gives exactly its mapping symbols. */
+	for (which = 0;
+	     which < sizeof(cases) / sizeof(cases[0]);
+	     which++) {
+		status = assemble_text(cases[which].source, &obj, &diag);
+		CHECK_I64(status, 0);
+		if (status == 0)
+			check_mappings(cases[which].source, &obj, cases[which].mappings);
+		zc_obj_free(&obj);
+	}
+
+	/* The other targets' objects have none. */
+	status = assemble_flagged("\tnop\n\t.long 1\n", &zc_target_x86_64, 0U, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0)
+		check_mappings("x86_64", &obj, none);
+	zc_obj_free(&obj);
+	status = assemble_flagged("\tnop\n\t.word 1\n", &zc_target_arm64, 0U, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0)
+		check_mappings("arm64", &obj, none);
+	zc_obj_free(&obj);
+
+	/* The locals stay before the globals, and the relocations still name their symbols. */
+	status = assemble_text("\t.globl f\nf:\n\tnop\n\tcall g\n\t.data\n\t.quad f\n", &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		first_global = obj.symbols.count;
+		for (index = 1;
+		     index < obj.symbols.count;
+		     index++) {
+			symbol = zc_obj_symbol_at(&obj, (uint32_t)index);
+			if (symbol->binding != ZC_STB_LOCAL && first_global == obj.symbols.count)
+				first_global = index;
+			if (index >= first_global)
+				CHECK(symbol->binding != ZC_STB_LOCAL);
+		}
+		section = text_section(&obj);
+		CHECK_U64(section->relocs.count, 1);
+		relocation = zc_vec_at(&section->relocs, 0);
+		symbol = zc_obj_symbol_at(&obj, relocation->symbol);
+		CHECK_STR(symbol->name, "g");
+		number = zc_obj_find_section(&obj, ".data");
+		section = zc_obj_section_at(&obj, number);
+		CHECK_U64(section->relocs.count, 1);
+		relocation = zc_vec_at(&section->relocs, 0);
+		symbol = zc_obj_symbol_at(&obj, relocation->symbol);
+		CHECK_STR(symbol->name, "f");
+	}
+	zc_obj_free(&obj);
+}
+
+/*
+ * Checks the code alignment and the .option words when the architecture has no compressed instructions.
+ */
+static void
+test_rv_no_compressed(void)
+{
+	static const char *const accepted[] = {
+		"\t.option norvc\n\tnop\n", "\t.option push\n\t.option pop\n\tnop\n", "\t.option relax\n\tnop\n", "\t.option arch, -c\n\tnop\n",
+		"\t.option arch, +f, +d\n\tnop\n", "\t.option arch, rv64g\n\tnop\n", "\t.option arch, rv64imafd_zicsr_zifencei\n\tnop\n",
+		"\t.option arch, rv64i2p0_m2p0_a2p0_f2p0_d2p0\n\tnop\n", "\t.option arch, +zicsr\n\tnop\n"
+	};
+	static const char *const refused[] = {
+		"\t.option rvc\n\tnop\n", "\t.option arch, +c\n\tnop\n", "\t.option arch, +zca\n\tnop\n", "\t.option arch, rv64gc\n\tnop\n",
+		"\t.option arch, +f, +c\n\tnop\n", "\t.option arch, +c2p0\n\tnop\n", "\t.option arch, +zce\n\tnop\n",
+		"\t.option arch, rv64i2p0_m2p0_c2p0\n\tnop\n", "\t.option arch, rv64g_zcb\n\tnop\n"
+	};
+	static const char *const sources = "\tnop\n\t.section .text.c,\"ax\"\n\tnop\n";
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	unsigned index;
+	unsigned flags;
+	uint64_t alignment;
+	uint32_t number;
+	int status;
+
+	/* The words that keep compressed instructions out are taken. */
+	for (index = 0;
+	     index < sizeof(accepted) / sizeof(accepted[0]);
+	     index++) {
+		status = assemble_flagged(accepted[index], &zc_target_riscv64, AS_TEXT_NO_COMPRESSED, &obj, &diag);
+		check_count++;
+		if (status != 0 || diag.error_count != 0) {
+			sprintf(check_message, "[%.100s] was refused", accepted[index]);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		zc_obj_free(&obj);
+	}
+
+	/* The words that turn them on are refused, and only when the architecture has none. */
+	for (index = 0;
+	     index < sizeof(refused) / sizeof(refused[0]);
+	     index++) {
+		status = assemble_flagged(refused[index], &zc_target_riscv64, AS_TEXT_NO_COMPRESSED, &obj, &diag);
+		check_count++;
+		if (status == 0 || diag.error_count != 1) {
+			sprintf(check_message, "[%.100s] was accepted", refused[index]);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		zc_obj_free(&obj);
+		status = assemble_flagged(refused[index], &zc_target_riscv64, 0U, &obj, &diag);
+		CHECK_I64(status, 0);
+		zc_obj_free(&obj);
+	}
+
+	/* The code sections are aligned to four bytes without compressed instructions, to two with them. */
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		flags = 0U;
+		alignment = 2;
+		if (index != 0) {
+			flags = AS_TEXT_NO_COMPRESSED;
+			alignment = 4;
+		}
+		status = assemble_flagged(sources, &zc_target_riscv64, flags, &obj, &diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			section = text_section(&obj);
+			CHECK_U64(section->align, alignment);
+			number = zc_obj_find_section(&obj, ".text.c");
+			section = zc_obj_section_at(&obj, number);
+			CHECK_U64(section->align, alignment);
+		}
+		zc_obj_free(&obj);
+	}
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -4250,6 +4505,8 @@ main(void)
 	test_rv_dec_known_words();
 	test_rv_apply_fixup_forms();
 	test_rv_every_mnemonic_has_vector();
+	test_rv_mapping_symbols();
+	test_rv_no_compressed();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_rv_enc");

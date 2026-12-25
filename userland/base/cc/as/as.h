@@ -161,12 +161,20 @@ int as_assemble(const char *source_name, const char *text, size_t length, const 
 int as_assemble_with_paths(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
 
 /*
- * Assembles like as_assemble_with_paths the text the compiler wrote.  With
- * near_branches set the text is assembled in one pass, so that every branch
- * takes its near form, as for a CPU without may_relax; the compiler asks for
- * it on x86_64 when the pass that shortens the branches is off.
+ * What the compiler asks of the assembly of its text (text_flags of
+ * as_assemble_compiled).  All zero is the default, which the as program uses.
  */
-int as_assemble_compiled(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, int near_branches, struct zc_obj *obj, struct zc_diag *diag);
+#define AS_TEXT_NEAR_BRANCHES	1U	/* one pass, every branch near, as for a CPU without may_relax */
+#define AS_TEXT_NO_COMPRESSED	2U	/* riscv64: the architecture has no compressed instruction: the text may not turn them on, and code is aligned to 4 */
+
+/*
+ * Assembles like as_assemble_with_paths the text the compiler wrote.  With
+ * AS_TEXT_NEAR_BRANCHES the text is assembled in one pass, so that every
+ * branch takes its near form; the compiler asks for it on x86_64 when the
+ * pass that shortens the branches is off.  With AS_TEXT_NO_COMPRESSED the
+ * riscv64 text may not use compressed instructions.
+ */
+int as_assemble_compiled(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, unsigned text_flags, struct zc_obj *obj, struct zc_diag *diag);
 
 /*
  * The switches of the assembler: the options that name no file and no
@@ -292,6 +300,11 @@ const struct zc_loc *as_location(const struct as_ctx *ctx);
  * Returns the target being assembled for.
  */
 const struct zc_target *as_target(const struct as_ctx *ctx);
+
+/*
+ * Returns the AS_TEXT_* flags of the assembly.
+ */
+unsigned as_text_flags(const struct as_ctx *ctx);
 
 /*
  * 0, or -1 after a diagnostic.
@@ -508,6 +521,17 @@ struct as_literal {
 	int emitted;			/* 1 once the word is in the section */
 };
 
+/*
+ * A place where an executable section changes between instructions and data,
+ * written to the object as a mapping symbol ($x or $d); it lives for one
+ * assembly.
+ */
+struct as_code_map {
+	uint32_t section;		/* zc_obj section */
+	uint64_t offset;		/* the offset the instructions or the data begin at */
+	int is_code;			/* 1 for instructions ($x), 0 for data ($d) */
+};
+
 #define AS_SECTION_STACK_MAX 16
 
 /* Integer state slots a target may keep across statements (riscv64: .option push depth, label counters). */
@@ -556,6 +580,10 @@ struct as_ctx {
 	struct zc_vec conds;		/* struct as_cond (as_macro.c): the open .if, innermost last */
 	int print_seen;			/* 1 once a muted trial pass met .print, which only the real pass writes */
 	struct zc_vec literals;		/* struct as_literal, in the order asked: the pool words of the whole assembly */
+	unsigned text_flags;		/* AS_TEXT_* */
+	int writing_code;		/* 1 while the bytes written are instructions: an instruction or no-op padding */
+	struct zc_vec code_maps;	/* struct as_code_map, in the order written (riscv64 only) */
+	struct zc_vec code_map_state;	/* int per zc_obj section: 0 nothing written yet, 1 instructions last, 2 data last */
 };
 
 /*
