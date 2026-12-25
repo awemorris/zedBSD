@@ -104,7 +104,7 @@ NOCT_CLI_OBJS := $(patsubst %.c,$(O)/cli/%.o,$(NOCT_CLI_SRCS))
 
 # The suites check runs: those that need neither CMake nor a GPU nor the network.
 SUITES ?= syntax cli typing typedop abce packed-loop cse simd fast class scoping \
-	require bytecode-require thread process parallel-analysis
+	require bytecode-require thread process parallel-analysis gc
 
 all: $(O)/noct
 
