@@ -36,15 +36,12 @@
 /* The scheme put before the location's text when it is a file's path (a URL keeps its own). */
 #define TITLEBAR_FILE_SCHEME	"file://"
 
-/* The actions of the controls: this base and the control's ID. */
-#define TITLEBAR_ACTION		0x100U
-
 /* The controls, in their order: ID, role, priority, group, label and action. */
 static const struct kl_control_entry titlebar_controls[] = {
-	{ SHELL_CONTROL_BACK, KL_CONTROL_BACK, KL_PRIORITY_PRIMARY, 0U, "Back", TITLEBAR_ACTION + SHELL_CONTROL_BACK },
-	{ SHELL_CONTROL_FORWARD, KL_CONTROL_FORWARD, KL_PRIORITY_PRIMARY, 0U, "Forward", TITLEBAR_ACTION + SHELL_CONTROL_FORWARD },
-	{ SHELL_CONTROL_RELOAD, KL_CONTROL_RELOAD, KL_PRIORITY_NORMAL, 0U, "Reload", TITLEBAR_ACTION + SHELL_CONTROL_RELOAD },
-	{ SHELL_CONTROL_LOCATION, KL_CONTROL_BREADCRUMB, KL_PRIORITY_NORMAL, 0U, "Location", TITLEBAR_ACTION + SHELL_CONTROL_LOCATION }
+	{ SHELL_CONTROL_BACK, KL_CONTROL_BACK, KL_PRIORITY_PRIMARY, 0U, "Back", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_BACK },
+	{ SHELL_CONTROL_FORWARD, KL_CONTROL_FORWARD, KL_PRIORITY_PRIMARY, 0U, "Forward", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_FORWARD },
+	{ SHELL_CONTROL_RELOAD, KL_CONTROL_RELOAD, KL_PRIORITY_NORMAL, 0U, "Reload", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_RELOAD },
+	{ SHELL_CONTROL_LOCATION, KL_CONTROL_BREADCRUMB, KL_PRIORITY_NORMAL, 0U, "Location", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_LOCATION }
 };
 
 /* The control of a sign-in code offered, put before the others while it is (its label is the code's). */
@@ -198,7 +195,7 @@ shell_titlebar_offer_code(
 		entries[count].role = KL_CONTROL_GENERIC;
 		entries[count].priority = KL_PRIORITY_PRIMARY;
 		entries[count].label = label;
-		entries[count].action = TITLEBAR_ACTION + SHELL_CONTROL_CODE;
+		entries[count].action = SHELL_TITLEBAR_ACTION + SHELL_CONTROL_CODE;
 		count++;
 	}
 
@@ -253,9 +250,9 @@ shell_titlebar_post(
 {
 	/* A control chosen: its ID from its action. */
 	if (event->kind == KL_WINDOW_ACTION) {
-		if (event->code <= TITLEBAR_ACTION)
+		if (event->code <= SHELL_TITLEBAR_ACTION)
 			return;
-		titlebar_queue(titlebar, SHELL_TITLEBAR_ACTIVATED, event->code - TITLEBAR_ACTION, (uint32_t)event->begin, "");
+		titlebar_queue(titlebar, SHELL_TITLEBAR_ACTIVATED, event->code - SHELL_TITLEBAR_ACTION, (uint32_t)event->begin, "");
 		return;
 	}
 
@@ -382,9 +379,9 @@ titlebar_state(
 	forward = KL_ACTION_DISABLED;
 	if (can_forward)
 		forward = 0U;
-	error = kl_window_set_action_state(titlebar->kui, TITLEBAR_ACTION + SHELL_CONTROL_BACK, back);
+	error = kl_window_set_action_state(titlebar->kui, SHELL_TITLEBAR_ACTION + SHELL_CONTROL_BACK, back);
 	if (error == 0)
-		error = kl_window_set_action_state(titlebar->kui, TITLEBAR_ACTION + SHELL_CONTROL_FORWARD, forward);
+		error = kl_window_set_action_state(titlebar->kui, SHELL_TITLEBAR_ACTION + SHELL_CONTROL_FORWARD, forward);
 
 	/* The location's parts and its URL. */
 	if (error == 0)

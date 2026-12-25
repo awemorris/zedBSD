@@ -25,6 +25,12 @@
  * The words are English keys of libkeiland's translations (domain
  * "browser"), read in the desktop's language; where the translations are
  * not there (Windows) the English shows.
+ *
+ * The same card is the About card of the menu's Help (shell_prompt_about):
+ * the lines about the program (about.c), in English as the menu is, with
+ * one button, OK, which Enter and Esc choose too.  It takes the input as the
+ * question does.  The question comes first: the About card does not open
+ * while it shows, and gives its place to it when a page stops responding.
  */
 
 #include "shell/internal.h"
@@ -96,6 +102,7 @@ static void prompt_answer(struct shell_prompt *prompt, struct browser_view *view
 static void prompt_compose(struct shell_prompt *prompt);
 static void prompt_layout(struct shell_prompt *prompt);
 static enum prompt_choice prompt_draw(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
+static void prompt_about_line(const struct shell_prompt *prompt);
 static void prompt_name(struct browser_view *view, char *name, size_t size);
 static const char *prompt_tr(enum prompt_text text);
 static void prompt_fill(char *out, size_t size, const char *pattern, const char *first, const char *second);
@@ -215,11 +222,12 @@ shell_prompt_round(
 	busy = browser_view_script_busy(view, &task, &milliseconds);
 	waiting = browser_view_input_waiting(view, &waited);
 	change = shell_unresponsive_step(&prompt->rule, busy, task, milliseconds, waiting, &timeout);
-	if (change == SHELL_UNRESPONSIVE_HIDE)
+	if (change == SHELL_UNRESPONSIVE_HIDE && !prompt->about)
 		prompt_hide(prompt, render, "ended");
-	if (change == SHELL_UNRESPONSIVE_HIDE_INPUT)
+	if (change == SHELL_UNRESPONSIVE_HIDE_INPUT && !prompt->about)
 		prompt_hide(prompt, render, "input-answered");
 	if (change == SHELL_UNRESPONSIVE_SHOW) {
+		/* The question takes the place of the card that shows: an older task's, or the About card. */
 		if (prompt->shown)
 			prompt_hide(prompt, render, "ended");
 		prompt->task = task;
@@ -240,11 +248,12 @@ shell_prompt_round(
 }
 
 /*
- * Takes an input of the window while the question shows: the pointer over
- * the card to its buttons (over the rest of the content it is dropped),
- * and Enter and Esc to Wait.  Returns 1 when the input was the question's
- * (taken or dropped), 0 when the window goes on with it (a key the
- * shell's shortcuts may take, the focus, a later start's location).
+ * Takes an input of the window while the question (or the About card)
+ * shows: the pointer over the card to its buttons (over the rest of the
+ * content it is dropped), and Enter and Esc to Wait (the About card's OK).
+ * Returns 1 when the input was the card's (taken or dropped), 0 when the
+ * window goes on with it (a key the shell's shortcuts may take, the focus,
+ * a later start's location).
  */
 int
 shell_prompt_input(
@@ -318,6 +327,35 @@ shell_prompt_input(
 }
 
 /*
+ * Shows the About card in the window: what the program is, its version, the
+ * commit it was built from and, where the system says, the system.  Nothing
+ * happens while a card shows (the question comes first) or without a font.
+ */
+void
+shell_prompt_about(
+	struct shell_prompt *prompt,
+	struct shell_render *render,
+	uint64_t now_ms)
+{
+	/* A card that cannot be drawn is never shown, and one card shows at a time. */
+	if (prompt->ui == NULL || prompt->shown)
+		return;
+
+	/* The lines about the program, the name as the title, and the one button. */
+	prompt->about = 1;
+	prompt->about_count = shell_about_lines(prompt->about_lines);
+	(void)snprintf(prompt->title, sizeof(prompt->title), "%s", prompt->about_lines[0]);
+	(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", "OK");
+	prompt_layout(prompt);
+
+	/* The card, drawn with nothing under the pointer yet, and shown. */
+	(void)kl_ui_pointer_leave(prompt->ui);
+	prompt->shown = 1;
+	(void)prompt_draw(prompt, render, now_ms);
+	prompt_about_line(prompt);
+}
+
+/*
  * Places the card in the window's new size (pixels) at the window's scale
  * (96ths; the card is laid out in units, drawn at the scale), and draws it
  * again while it shows.
@@ -368,8 +406,8 @@ shell_prompt_language(
 	struct shell_prompt *prompt,
 	struct shell_render *render)
 {
-	/* A card that shows, in the new words. */
-	if (render == NULL || !prompt->shown)
+	/* A question that shows, in the new words (the About card's words do not change). */
+	if (render == NULL || !prompt->shown || prompt->about)
 		return;
 	prompt_compose(prompt);
 	prompt_layout(prompt);
@@ -444,6 +482,14 @@ prompt_hide(
 	prompt->moving = 0;
 	shell_render_overlay(render, NULL, 0U, 0U);
 
+	/* The About card's line. */
+	if (prompt->about) {
+		prompt->about = 0;
+		printf("ZBROWSER ABOUT hidden reason=%s\n", reason);
+		fflush(stdout);
+		return;
+	}
+
 	/* The line. */
 	printf("ZBROWSER PROMPT hidden task=%u reason=%s\n", (unsigned)prompt->task, reason);
 	fflush(stdout);
@@ -461,6 +507,12 @@ prompt_answer(
 	uint32_t task;
 	int busy;
 	int error;
+
+	/* The About card's button only takes it away: no task and no rule are about it. */
+	if (prompt->about) {
+		prompt_hide(prompt, render, "answered");
+		return;
+	}
 
 	/* How long the task has run now (another task, or none: the rule starts again at the next look). */
 	busy = browser_view_script_busy(view, &task, &milliseconds);
@@ -531,9 +583,9 @@ prompt_layout(
 	if (width < PROMPT_WIDTH_MIN)
 		width = PROMPT_WIDTH_MIN;
 
-	/* How many lines the explanation takes at that width. */
+	/* How many lines the explanation takes at that width; the About card's lines under its title are one each. */
 	done = 0U;
-	for (lines = 0; prompt->body[done] != '\0' && lines < PROMPT_LINES; lines++) {
+	for (lines = 0; !prompt->about && prompt->body[done] != '\0' && lines < PROMPT_LINES; lines++) {
 		length = kl_text_break(&prompt->text, prompt->body + done, PROMPT_BODY_PX, 0, width - 2 * PROMPT_PAD);
 		if (length == 0U)
 			break;
@@ -541,6 +593,8 @@ prompt_layout(
 		while (prompt->body[done] == ' ')
 			done++;
 	}
+	if (prompt->about)
+		lines = (int)prompt->about_count - 1;
 	prompt->lines = lines;
 
 	/* The height: the title, the lines and the buttons, padded. */
@@ -560,7 +614,7 @@ prompt_layout(
 	if (prompt->y < 0)
 		prompt->y = 0;
 
-	/* The buttons from the right: Wait, the main one, then Stop script. */
+	/* The buttons from the right: Wait (the About card's OK), the main one, then Stop script. */
 	memset(&style, 0, sizeof(style));
 	style.text = &prompt->text;
 	style.theme = theme;
@@ -645,10 +699,16 @@ prompt_draw(
 	(void)kl_text_draw_fit(&prompt->text, &canvas, PROMPT_PAD, PROMPT_PAD + title.ascent, prompt->title, PROMPT_TITLE_PX, 1,
 	    prompt->width - 2 * PROMPT_PAD, theme->text);
 
-	/* The explanation, broken into its lines under the title. */
+	/* The explanation, broken into its lines under the title; the About card's lines are cut where they are too long. */
 	done = 0U;
 	top = PROMPT_PAD + title.height + PROMPT_GAP;
 	for (line = 0; line < prompt->lines; line++) {
+		if (prompt->about) {
+			baseline = top + line * PROMPT_BODY_LINE + (PROMPT_BODY_LINE - body.height) / 2 + body.ascent;
+			(void)kl_text_draw_fit(&prompt->text, &canvas, PROMPT_PAD, baseline, prompt->about_lines[line + 1], PROMPT_BODY_PX, 0,
+			    prompt->width - 2 * PROMPT_PAD, theme->text_secondary);
+			continue;
+		}
 		length = kl_text_break(&prompt->text, prompt->body + done, PROMPT_BODY_PX, 0, prompt->width - 2 * PROMPT_PAD);
 		if (length == 0U)
 			break;
@@ -663,7 +723,9 @@ prompt_draw(
 	/* The buttons, which tell what the input since the last drawing clicked. */
 	choice = PROMPT_NONE;
 	kl_ui_begin(prompt->ui, now_ms * 1000U);
-	clicked = kl_button(prompt->ui, &style, PROMPT_ID_STOP, &prompt->stop, prompt->stop_label, 0U);
+	clicked = 0;
+	if (!prompt->about)
+		clicked = kl_button(prompt->ui, &style, PROMPT_ID_STOP, &prompt->stop, prompt->stop_label, 0U);
 	if (clicked)
 		choice = PROMPT_STOP;
 	clicked = kl_button(prompt->ui, &style, PROMPT_ID_WAIT, &prompt->wait, prompt->wait_label, KL_BUTTON_PRIMARY);
@@ -677,6 +739,20 @@ prompt_draw(
 
 	/* Succeeded: what was clicked, if anything. */
 	return choice;
+}
+
+/* Writes the line the tests read of the About card: the card and its button in the window, in its pixels. */
+static void
+prompt_about_line(
+	const struct shell_prompt *prompt)
+{
+	struct kl_rect ok;
+
+	/* The card and OK, in the window's pixels. */
+	prompt_pixel_rect(prompt, &prompt->wait, &ok);
+	printf("ZBROWSER ABOUT shown x=%d y=%d width=%d height=%d ok=%d,%d,%d,%d\n", prompt->x, prompt->y, prompt->pixel_width, prompt->pixel_height,
+	    prompt->x + ok.x, prompt->y + ok.y, ok.width, ok.height);
+	fflush(stdout);
 }
 
 /* Writes the page's name for the explanation: its title, else its location's host, else its location (empty: none). */

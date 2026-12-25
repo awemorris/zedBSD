@@ -1,0 +1,194 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The window's menu (kl_window_set_menu): the compositor's System Menu on
+ * zedBSD, the button at the title bar's left on Windows.  It offers what the
+ * browser does: File (Close, Quit), Edit (Copy, Paste), View (Reload, Full
+ * Screen), Go (Back, Forward) and Help (About).
+ *
+ * Only Close and Quit carry a shortcut (Ctrl+W and Ctrl+Q, which the shell
+ * takes from the page anyway): a shortcut of a menu is taken by the
+ * compositor, or by Windows' window, before the page, so a page that carries
+ * out its own Ctrl+C, Ctrl+V or Ctrl+R keeps them.
+ *
+ * Back, Forward and Reload are the titlebar's own actions, so that their
+ * greyed state is shared with its controls (titlebar.c tells it, and
+ * window.c gives their choices to the titlebar).  The other items' actions
+ * (SHELL_MENU_ACTION and after) are queued here for the main loop, which
+ * carries them out on the view shown then; nothing here keeps a view.
+ *
+ * A compositor without the System Menu leaves the window without a menu.
+ */
+
+#include "shell/internal.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+/* The submenus. */
+#define MENU_FILE		1U
+#define MENU_EDIT		2U
+#define MENU_VIEW		3U
+#define MENU_GO			4U
+#define MENU_HELP		5U
+
+/* The items. */
+#define MENU_CLOSE		10U
+#define MENU_QUIT		11U
+#define MENU_COPY		20U
+#define MENU_PASTE		21U
+#define MENU_RELOAD		30U
+#define MENU_FULLSCREEN		31U
+#define MENU_BACK		40U
+#define MENU_FORWARD		41U
+#define MENU_ABOUT		50U
+
+/* The menu's table: the titlebar's actions for Back, Forward and Reload, and the menu's own for the rest. */
+static const struct kl_menu_entry menu_items[] = {
+	{ MENU_FILE, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_CLOSE, MENU_FILE, KL_MENU_ITEM_NORMAL, "Close", SHELL_MENU_ACTION + SHELL_MENU_CLOSE, KL_MENU_ROLE_CLOSE, KL_MENU_CTRL, 'w' },
+	{ MENU_QUIT, MENU_FILE, KL_MENU_ITEM_NORMAL, "Quit " SHELL_MENU_NAME, SHELL_MENU_ACTION + SHELL_MENU_QUIT, KL_MENU_ROLE_QUIT, KL_MENU_CTRL, 'q' },
+	{ MENU_EDIT, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Edit", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_COPY, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Copy", SHELL_MENU_ACTION + SHELL_MENU_COPY, KL_MENU_ROLE_COPY, 0U, 0U },
+	{ MENU_PASTE, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Paste", SHELL_MENU_ACTION + SHELL_MENU_PASTE, KL_MENU_ROLE_PASTE, 0U, 0U },
+	{ MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_RELOAD, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Reload", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_RELOAD, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_FULLSCREEN, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Full Screen", SHELL_MENU_ACTION + SHELL_MENU_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, 0U },
+	{ MENU_GO, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Go", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_BACK, MENU_GO, KL_MENU_ITEM_NORMAL, "Back", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_BACK, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_FORWARD, MENU_GO, KL_MENU_ITEM_NORMAL, "Forward", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_FORWARD, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_HELP, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Help", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ABOUT, MENU_HELP, KL_MENU_ITEM_NORMAL, "About " SHELL_MENU_NAME, SHELL_MENU_ACTION + SHELL_MENU_ABOUT, KL_MENU_ROLE_ABOUT, 0U, 0U }
+};
+
+/*
+ * Gives the window its menu, showing whether it is fullscreen; the window
+ * gives the menu what is chosen in it.
+ *
+ * Returns 0, or an errno value (ENOTSUP for a compositor without the System
+ * Menu), after which the window has no menu.
+ */
+int
+shell_menu_open(
+	struct shell_menu *menu,
+	struct shell_window *window,
+	int fullscreen)
+{
+	int error;
+
+	/* Nothing yet, and nothing told. */
+	memset(menu, 0, sizeof(*menu));
+
+	/* The menu, as a table. */
+	error = kl_window_set_menu(window->kui, menu_items, sizeof(menu_items) / sizeof(menu_items[0]));
+	if (error != 0)
+		return error;
+
+	/* The window's choices come here from now on, and the state it shows is told. */
+	menu->kui = window->kui;
+	window->menu = menu;
+	shell_menu_refresh(menu, fullscreen);
+
+	/* Succeeded: the menu is the compositor's to show. */
+	return 0;
+}
+
+/*
+ * Tells the menu whether the window is fullscreen (the Full Screen item's
+ * check), when that differs from what was told last.
+ */
+void
+shell_menu_refresh(
+	struct shell_menu *menu,
+	int fullscreen)
+{
+	unsigned state;
+	int checked;
+	int error;
+
+	/* Without a menu nothing is told. */
+	if (menu->kui == NULL)
+		return;
+
+	/* The same state as told before is not told again. */
+	checked = 0;
+	if (fullscreen)
+		checked = 1;
+	if (menu->sent && checked == menu->fullscreen)
+		return;
+
+	/* The item's check. */
+	state = 0U;
+	if (checked)
+		state = KL_ACTION_CHECKED;
+	error = kl_window_set_action_state(menu->kui, SHELL_MENU_ACTION + SHELL_MENU_FULLSCREEN, state);
+	if (error != 0 && error != ENOTSUP) {
+		printf("ZBROWSER ERROR menu-state error=%d\n", error);
+		fflush(stdout);
+	}
+
+	/* Told. */
+	menu->sent = 1;
+	menu->fullscreen = checked;
+}
+
+/*
+ * Queues what was chosen in the menu (an action of SHELL_MENU_ACTION and
+ * after) for the main loop; a full queue drops it.
+ */
+void
+shell_menu_post(
+	struct shell_menu *menu,
+	const struct kl_window_event *event)
+{
+	/* Only the menu's own actions, and only while there is room. */
+	if (event->code <= SHELL_MENU_ACTION)
+		return;
+	if (menu->event_count == SHELL_MENU_EVENTS)
+		return;
+
+	/* The item, at the end of the queue. */
+	menu->events[menu->event_count] = event->code - SHELL_MENU_ACTION;
+	menu->event_count++;
+}
+
+/*
+ * Takes the oldest choice of the menu not yet carried out (a SHELL_MENU_*);
+ * returns 1, or 0 when none waits.
+ */
+int
+shell_menu_take(
+	struct shell_menu *menu,
+	uint32_t *item)
+{
+	/* Nothing waits. */
+	if (menu->event_count == 0U)
+		return 0;
+
+	/* The oldest leaves the queue. */
+	*item = menu->events[0];
+	menu->event_count--;
+	memmove(menu->events, menu->events + 1, menu->event_count * sizeof(menu->events[0]));
+
+	/* Succeeded: a choice to carry out. */
+	return 1;
+}
+
+/*
+ * Takes the menu away (before the window goes).
+ */
+void
+shell_menu_close(
+	struct shell_menu *menu)
+{
+	/* The window's menu, where there is one, and nothing is left. */
+	if (menu->kui != NULL)
+		(void)kl_window_set_menu(menu->kui, NULL, 0U);
+	memset(menu, 0, sizeof(*menu));
+}
