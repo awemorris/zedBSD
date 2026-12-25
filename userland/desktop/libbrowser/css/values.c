@@ -4130,204 +4130,6 @@ filter_append(
 	return 0;
 }
 
-/* Whether a filter argument token is a length or a number (not a color). */
-static int
-filter_number_like(
-	const char *text,
-	size_t length)
-{
-	char first;
-
-	if (length == 0)
-		return 0;
-	first = text[0];
-	return (first >= '0' && first <= '9') || first == '.' || first == '+' || first == '-';
-}
-
-/*
- * Writes a filter list in the canonical form the specified value serializes to: a bare zero gets its unit (blur's
- * length, hue-rotate's angle, a drop-shadow's lengths), a drop-shadow's color comes first (a hex color as rgb() or
- * rgba()), and the amount of grayscale(), invert(), opacity() and sepia() is limited to one (100%).  The other functions
- * and anything that is not a function are kept as written.
- */
-int
-css_filter_canonical(
-	const struct vm_string *name,
-	const struct vm_string *value,
-	struct wb_units *out,
-	int *handled)
-{
-	char text[2048];
-	char piece[256];
-	struct wb_units units;
-	size_t length;
-	size_t index;
-	size_t start;
-	size_t end;
-	size_t inner;
-	size_t depth;
-	size_t at;
-	size_t token_start;
-	size_t used;
-	size_t colors;
-	char color[128];
-	char lengths[128];
-	uint16_t hex[8];
-	uint32_t rgba;
-	int first;
-	int error;
-	double amount;
-	char *stop;
-
-	*handled = 0;
-	if (!vm_string_equal_ascii(name, "backdrop-filter") && !vm_string_equal_ascii(name, "-webkit-backdrop-filter") &&
-	    !vm_string_equal_ascii(name, "filter") && !vm_string_equal_ascii(name, "-webkit-filter"))
-		return 0;
-
-	/* The value as ASCII. */
-	wb_units_init(&units);
-	error = vm_string_append_units(value, &units);
-	if (error != 0) {
-		wb_units_release(&units);
-		return error;
-	}
-	if (units.length == 0 || units.length >= sizeof(text)) {
-		wb_units_release(&units);
-		return 0;
-	}
-	for (index = 0; index < units.length; index++) {
-		if (units.data[index] >= 0x80U) {
-			wb_units_release(&units);
-			return 0;
-		}
-		text[index] = (char)units.data[index];
-	}
-	length = units.length;
-	text[length] = '\0';
-	wb_units_release(&units);
-
-	/* Each function, or other piece, in order. */
-	first = 1;
-	index = 0;
-	error = 0;
-	while (index < length && error == 0) {
-		while (index < length && (text[index] == ' ' || text[index] == '\t' || text[index] == '\n'))
-			index++;
-		if (index >= length)
-			break;
-		start = index;
-		depth = 0;
-		inner = 0;
-		while (index < length && (depth > 0 || (text[index] != ' ' && text[index] != '\t' && text[index] != '\n'))) {
-			if (text[index] == '(') {
-				if (depth == 0)
-					inner = index;
-				depth++;
-			} else if (text[index] == ')' && depth > 0) {
-				depth--;
-			}
-			index++;
-		}
-		end = index;
-		if (!first)
-			error = filter_append(out, " ", 1U);
-		first = 0;
-
-		/* A piece that is not a function with an argument list. */
-		if (error != 0)
-			break;
-		if (inner == 0 || text[end - 1U] != ')' || end - start >= sizeof(piece)) {
-			error = filter_append(out, text + start, end - start);
-			continue;
-		}
-
-		/* The function's name and its argument text. */
-		memcpy(piece, text + inner + 1U, end - 1U - (inner + 1U));
-		piece[end - 1U - (inner + 1U)] = '\0';
-		at = 0;
-		while (piece[at] == ' ')
-			at++;
-		used = strlen(piece);
-		while (used > at && piece[used - 1U] == ' ')
-			used--;
-		piece[used] = '\0';
-		error = filter_append(out, text + start, inner - start + 1U);
-		if (error != 0)
-			break;
-		if (inner - start == 4U && strncmp(text + start, "blur", 4) == 0 && strcmp(piece + at, "0") == 0) {
-			error = filter_append(out, "0px", 3U);
-		} else if (inner - start == 10U && strncmp(text + start, "hue-rotate", 10) == 0 && strcmp(piece + at, "0") == 0) {
-			error = filter_append(out, "0deg", 4U);
-		} else if ((inner - start == 9U && strncmp(text + start, "grayscale", 9) == 0) ||
-		    (inner - start == 6U && strncmp(text + start, "invert", 6) == 0) ||
-		    (inner - start == 7U && strncmp(text + start, "opacity", 7) == 0) ||
-		    (inner - start == 5U && strncmp(text + start, "sepia", 5) == 0)) {
-			amount = strtod(piece + at, &stop);
-			if (stop != piece + at && strcmp(stop, "%") == 0 && amount > 100.0)
-				error = filter_append(out, "100%", 4U);
-			else if (stop != piece + at && *stop == '\0' && amount > 1.0)
-				error = filter_append(out, "1", 1U);
-			else
-				error = filter_append(out, piece + at, strlen(piece + at));
-		} else if (inner - start == 11U && strncmp(text + start, "drop-shadow", 11) == 0) {
-			/* The color first, then the lengths (a bare zero with its unit). */
-			color[0] = '\0';
-			lengths[0] = '\0';
-			colors = 0;
-			token_start = at;
-			depth = 0;
-			for (used = at; ; used++) {
-				if (piece[used] == '(')
-					depth++;
-				else if (piece[used] == ')' && depth > 0)
-					depth--;
-				if (piece[used] != '\0' && (depth > 0 || piece[used] != ' '))
-					continue;
-				if (used > token_start) {
-					if (filter_number_like(piece + token_start, used - token_start)) {
-						if (strlen(lengths) + used - token_start + 5U < sizeof(lengths)) {
-							if (lengths[0] != '\0')
-								strcat(lengths, " ");
-							if (used - token_start == 1U && piece[token_start] == '0')
-								strcat(lengths, "0px");
-							else
-								strncat(lengths, piece + token_start, used - token_start);
-						}
-					} else if (colors == 0 && used - token_start < sizeof(color)) {
-						memcpy(color, piece + token_start, used - token_start);
-						color[used - token_start] = '\0';
-						colors = 1;
-					}
-				}
-				if (piece[used] == '\0')
-					break;
-				token_start = used + 1U;
-			}
-			if (colors != 0 && color[0] == '#' && strlen(color) <= sizeof(hex) / sizeof(hex[0]) + 1U) {
-				/* A hex color as rgb() or rgba(). */
-				for (used = 1; color[used] != '\0'; used++)
-					hex[used - 1U] = (uint16_t)(unsigned char)color[used];
-				if (values_hex_color(hex, used - 1U, &rgba) == 0)
-					values_color_text(rgba, color, sizeof(color));
-			}
-			if (colors != 0) {
-				error = filter_append(out, color, strlen(color));
-				if (error == 0 && lengths[0] != '\0')
-					error = filter_append(out, " ", 1U);
-			}
-			if (error == 0)
-				error = filter_append(out, lengths, strlen(lengths));
-		} else {
-			error = filter_append(out, piece + at, strlen(piece + at));
-		}
-		if (error == 0)
-			error = filter_append(out, ")", 1U);
-	}
-	if (error == 0)
-		*handled = 1;
-	return error;
-}
-
 /* Appends the source text of tokens (from the first's start to the last's end) to a unit buffer. */
 static int
 shadow_append_source(
@@ -4374,6 +4176,189 @@ shadow_append_dimension(
 			unit = (uint16_t)(unit - 'A' + 'a');
 		error = wb_units_append(out, &unit, 1U);
 	}
+	return error;
+}
+
+/*
+ * Writes a filter list in the canonical form the specified value serializes to: a bare zero gets its unit (blur's
+ * length, hue-rotate's angle, a drop-shadow's lengths), a drop-shadow's color comes first (a hex color as rgb() or
+ * rgba(), an identifier unescaped), and the amount of grayscale(), invert(), opacity() and sepia() is limited to one
+ * (100%).  The other functions and anything that is not a function are kept as written.
+ */
+int
+css_filter_canonical(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_arena arena;
+	struct wb_units units;
+	struct wb_units lengths;
+	struct css_token *tokens;
+	const struct css_token *token;
+	const struct css_token *arg;
+	const struct css_token *color_first;
+	const struct css_token *color_last;
+	char color_text[64];
+	uint32_t rgba;
+	size_t count;
+	size_t index;
+	size_t used;
+	size_t arg_start;
+	size_t arg_end;
+	size_t arg_index;
+	size_t sub_used;
+	int colors;
+	int is_length;
+	int first;
+	int error;
+
+	*handled = 0;
+	if (!vm_string_equal_ascii(name, "backdrop-filter") && !vm_string_equal_ascii(name, "-webkit-backdrop-filter") &&
+	    !vm_string_equal_ascii(name, "filter") && !vm_string_equal_ascii(name, "-webkit-filter"))
+		return 0;
+
+	/* Tokenizes the filter value with the CSS tokenizer so escapes and functions are handled uniformly. */
+	wb_units_init(&units);
+	wb_units_init(&lengths);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+	if (count == 0U)
+		goto done;
+
+	/* Canonicalizes each filter function or standalone token in order. */
+	first = 1;
+	index = 0;
+	while (index < count && error == 0) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (!first)
+			error = filter_append(out, " ", 1U);
+		first = 0;
+		if (error != 0)
+			break;
+		token = &tokens[index];
+		if (token->type != CSS_TOKEN_FUNCTION) {
+			error = shadow_append_source(out, units.data, token, token);
+			index++;
+			continue;
+		}
+		used = values_function_length(token, count - index);
+		if (used < 2U || tokens[index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN) {
+			error = shadow_append_source(out, units.data, token, &tokens[count - 1U]);
+			break;
+		}
+
+		/* Trims whitespace around the function's argument tokens. */
+		arg_start = index + 1U;
+		arg_end = index + used - 1U;
+		while (arg_start < arg_end && tokens[arg_start].type == CSS_TOKEN_WHITESPACE)
+			arg_start++;
+		while (arg_end > arg_start && tokens[arg_end - 1U].type == CSS_TOKEN_WHITESPACE)
+			arg_end--;
+
+		/* Writes the function name and opening parenthesis. */
+		error = wb_units_append(out, token->text, token->length);
+		if (error == 0)
+			error = filter_append(out, "(", 1U);
+		if (error != 0)
+			break;
+
+		/* Formats the arguments according to the filter function. */
+		if (css_ident_equal(token, "blur") && arg_end == arg_start + 1U &&
+		    tokens[arg_start].type == CSS_TOKEN_NUMBER && tokens[arg_start].number == 0.0) {
+			error = filter_append(out, "0px", 3U);
+		} else if (css_ident_equal(token, "hue-rotate") && arg_end == arg_start + 1U &&
+		    tokens[arg_start].type == CSS_TOKEN_NUMBER && tokens[arg_start].number == 0.0) {
+			error = filter_append(out, "0deg", 4U);
+		} else if (css_ident_equal(token, "grayscale") || css_ident_equal(token, "invert") ||
+		    css_ident_equal(token, "opacity") || css_ident_equal(token, "sepia")) {
+			if (arg_end == arg_start + 1U && tokens[arg_start].type == CSS_TOKEN_PERCENTAGE &&
+			    tokens[arg_start].number > 100.0)
+				error = filter_append(out, "100%", 4U);
+			else if (arg_end == arg_start + 1U && tokens[arg_start].type == CSS_TOKEN_NUMBER &&
+			    tokens[arg_start].number > 1.0)
+				error = filter_append(out, "1", 1U);
+			else if (arg_start < arg_end)
+				error = shadow_append_source(out, units.data, &tokens[arg_start], &tokens[arg_end - 1U]);
+		} else if (css_ident_equal(token, "drop-shadow")) {
+			/* Reorders drop-shadow arguments with the color first and lengths after. */
+			lengths.length = 0;
+			colors = 0;
+			color_first = NULL;
+			color_last = NULL;
+			for (arg_index = arg_start; arg_index < arg_end && error == 0; ) {
+				arg = &tokens[arg_index];
+				if (arg->type == CSS_TOKEN_WHITESPACE) {
+					arg_index++;
+					continue;
+				}
+				sub_used = 1U;
+				is_length = 0;
+				if ((arg->type == CSS_TOKEN_NUMBER && arg->number == 0.0) ||
+				    arg->type == CSS_TOKEN_DIMENSION) {
+					is_length = 1;
+				} else if (arg->type == CSS_TOKEN_FUNCTION) {
+					sub_used = values_function_length(arg, arg_end - arg_index);
+					if (sub_used == 0U)
+						sub_used = arg_end - arg_index;
+					is_length = css_ident_equal(arg, "calc") || css_ident_equal(arg, "min") ||
+					    css_ident_equal(arg, "max") || css_ident_equal(arg, "clamp");
+				}
+				if (is_length) {
+					if (lengths.length != 0U)
+						error = filter_append(&lengths, " ", 1U);
+					if (error == 0 && arg->type == CSS_TOKEN_NUMBER)
+						error = filter_append(&lengths, "0px", 3U);
+					else if (error == 0 && arg->type == CSS_TOKEN_DIMENSION)
+						error = shadow_append_dimension(&lengths, arg);
+					else if (error == 0)
+						error = shadow_append_source(&lengths, units.data, arg, arg + sub_used - 1U);
+				} else if (colors == 0) {
+					color_first = arg;
+					color_last = arg + sub_used - 1U;
+					colors = 1;
+				}
+				arg_index += sub_used;
+			}
+			if (error == 0 && colors != 0) {
+				if (color_first == color_last && color_first->type == CSS_TOKEN_HASH &&
+				    css_parse_color(color_first, 1U, &rgba) == 0) {
+					values_color_text(rgba, color_text, sizeof(color_text));
+					error = filter_append(out, color_text, strlen(color_text));
+				} else if (color_first == color_last && color_first->type == CSS_TOKEN_IDENT) {
+					error = wb_units_append(out, color_first->text, color_first->length);
+				} else {
+					error = shadow_append_source(out, units.data, color_first, color_last);
+				}
+				if (error == 0 && lengths.length != 0U)
+					error = filter_append(out, " ", 1U);
+			}
+			if (error == 0 && lengths.length != 0U)
+				error = wb_units_append(out, lengths.data, lengths.length);
+		} else if (arg_start < arg_end) {
+			error = shadow_append_source(out, units.data, &tokens[arg_start], &tokens[arg_end - 1U]);
+		}
+		if (error == 0)
+			error = filter_append(out, ")", 1U);
+		index += used;
+	}
+	if (error == 0)
+		*handled = 1;
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&lengths);
+	wb_units_release(&units);
 	return error;
 }
 
