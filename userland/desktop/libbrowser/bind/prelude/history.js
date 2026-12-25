@@ -1544,6 +1544,14 @@
       native.animationCatchUp();
       native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }), type);
     }
+    // The frame that sends an animation's end also shows its element without it before the next task runs, so what a later task changes
+    // starts its transitions from the value under the animation; a timer sends it here, in no frame, so an element with a transition is
+    // laid out in a task of its own right after the event (a change its listeners made is in that layout, and starts none).
+    var COMPUTED_STYLE = g.getComputedStyle, STYLE_VALUE = UNCURRY(g.CSSStyleDeclaration.prototype.getPropertyValue);
+    function settle(element) {
+      var duration = STYLE_VALUE(COMPUTED_STYLE(element), 'transition-duration');
+      if (duration !== '' && duration !== '0s') native.nodeRect(element);
+    }
     // Stops an animation that has not ended, in its delay too: its timers go, and it is cancelled at the time it has run (the event comes
     // after the layout, as the others do).
     function stop(element, state) {
@@ -1610,6 +1618,8 @@
         state.end = SET_TIMEOUT(function () {
           state.ended = true;
           CLEAR_TIMEOUT(state.iteration);
+          // Asked for before the event, so that it comes before any task its listeners ask for.
+          SET_TIMEOUT(function () { settle(element); }, 0);
           fire(element, 'animationend', state.name, span(state) / 1000);
         }, wait > 0 ? wait : 0);
       }
