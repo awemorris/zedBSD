@@ -165,7 +165,8 @@ struct shell_state;
  * text_secret says the field asked for then was a password's.
  *
  * label is the name the row of tabs shows for the page, and marks the
- * marks of its navigation the counters wrote (stats.c).
+ * marks of its navigation the counters wrote (stats.c).  close_asked says
+ * the tab is to be closed once no switch of tabs is under way.
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -187,6 +188,7 @@ struct shell_tab {
 	int text_secret;
 	char label[SHELL_TABS_LABEL_MAX];
 	struct shell_marks marks;
+	int close_asked;
 };
 
 /*
@@ -232,7 +234,8 @@ struct shell_tab {
  * The row of tabs (tabs.c), shown while the window has two tabs or more.
  *
  * Switching tabs: switching says a switch is under way, and switch_next is
- * the tab asked for while it was.
+ * the tab asked for while it was (a close asked for meanwhile is marked on
+ * its tab, close_asked).
  *
  * What is held on the page shown, which a switch lets go of: focused says
  * the window has the keyboard, held_keys (held_count of them) are the keys
@@ -286,7 +289,6 @@ struct shell_state {
 	struct shell_tab_row row;
 	int switching;
 	struct shell_tab *switch_next;
-	struct shell_tab *close_next;
 	int focused;
 	uint32_t held_keys[SHELL_HELD_KEYS];
 	unsigned held_count;
@@ -861,10 +863,6 @@ shell_tab_destroy(
 	if (state->switch_next == tab)
 		state->switch_next = NULL;
 
-	/* Nor does a close of it wait any more. */
-	if (state->close_next == tab)
-		state->close_next = NULL;
-
 	/* A front tab destroyed with its window shows nothing. */
 	if (state->tab == tab)
 		shell_tab_select(state, NULL);
@@ -1065,8 +1063,9 @@ shell_tab_cycle(
 
 /*
  * Closes a tab: the last one closes the window.  The front one gives its
- * place to the tab on its right, else on its left, before it goes; what the
- * window holds for its view goes with it.
+ * place to the tab on its right, else on its left, and is closed at the
+ * switch's end; what the window holds for a view goes with it.  One asked
+ * for while the tabs switch is marked, and closed at the switch's end.
  */
 static void
 shell_tab_close(
@@ -1084,18 +1083,22 @@ shell_tab_close(
 
 	/* One asked for while the tabs switch waits for the switch's end. */
 	if (state->switching) {
-		state->close_next = tab;
+		tab->close_asked = 1;
 		return;
 	}
 
-	/* The front tab's neighbor is shown before it goes (the window always shows a tab). */
+	/* The front tab's neighbor is shown before it goes (the window always shows a tab): the switch's end closes it. */
 	if (tab == state->tab) {
 		index = shell_tab_index(state, tab);
 		index = shell_tabs_after_close(state->tab_count, index);
 		neighbor = shell_tab_at(state, index);
-		shell_tab_switch(state, neighbor);
-		if (state->tab == tab || state->window.closed)
+		if (neighbor == NULL)
 			return;
+
+		/* Marked before the switch, which keeps the tab from being asked for again. */
+		tab->close_asked = 1;
+		shell_tab_switch(state, neighbor);
+		return;
 	}
 
 	/* What the window holds for its view: security keys asked for, pastes under way. */
@@ -1112,8 +1115,10 @@ shell_tab_close(
 
 /*
  * Brings a tab of the window to the front.  The drawing's stop takes the
- * window's events meanwhile; a switch asked for during one is carried out
- * after it.
+ * window's events meanwhile; a switch or a close asked for during one is
+ * carried out after it.  A tab to be closed is not switched to by one asked
+ * for meanwhile, so that closes within closes nest no deeper than the tabs'
+ * count.
  */
 static void
 shell_tab_switch(
@@ -1122,9 +1127,12 @@ shell_tab_switch(
 {
 	struct shell_tab *closing;
 
-	/* One asked for while another runs waits for its end. */
+	/* One asked for while another runs waits for its end (a tab to be closed stays behind). */
 	if (state->switching) {
-		state->switch_next = tab;
+		if (!tab->close_asked)
+			state->switch_next = tab;
+
+		/* The running switch goes on to it. */
 		return;
 	}
 
@@ -1141,11 +1149,21 @@ shell_tab_switch(
 	state->switching = 0;
 	state->switch_next = NULL;
 
-	/* A close asked for meanwhile, now that no tab is leaving or entering. */
-	closing = state->close_next;
-	state->close_next = NULL;
-	if (closing != NULL && !state->window.closed)
+	/* The closes asked for meanwhile, now that no tab is leaving or entering.  Each is looked for anew: a close changes the list. */
+	while (!state->window.closed) {
+		for (closing = state->tabs; closing != NULL; closing = closing->next) {
+			if (closing->close_asked)
+				break;
+		}
+
+		/* None is left. */
+		if (closing == NULL)
+			break;
+
+		/* Its mark is taken before its close, which may mark it again to switch away from it first. */
+		closing->close_asked = 0;
 		shell_tab_close(state, closing);
+	}
 }
 
 /*
