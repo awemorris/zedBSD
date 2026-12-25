@@ -785,7 +785,7 @@ root_visit_pins(
 	}
 }
 
-/* Visits the bodies that every collection visits, reached or not. */
+/* Visits the bodies that every copy visits, reached or not. */
 static void
 root_visit_always(
 	struct vm_visitor *visitor)

@@ -378,10 +378,15 @@ struct heap_space {
 	 * help (HEAP_SHORT_), and the bytes made or asked for since: until
 	 * they are a fair part of the heap it is not done again for these.
 	 * Who learns that there is memory again (hooks.pressure) sets the
-	 * first to 0, as each other collection does that may have made some.
+	 * first to 0; a collection does so only when it made a fair part of
+	 * the heap free, and clears the bit of the small cells alone when it
+	 * emptied the nursery.
 	 */
 	unsigned short_of;
 	uint64_t short_since;
+	/* When the last collection of the old cells ended, and how long it took, in nanoseconds: large cells may ask for another by them. */
+	uint64_t old_ended;
+	uint64_t old_took;
 	/* The requests for memory so far, of which modes.fail names one. */
 	uint64_t allocations;
 };
@@ -416,7 +421,7 @@ void *heap_tenure_take(struct heap_space *space, size_t bytes, unsigned flags);
 void heap_piece_give(struct heap_space *space, unsigned char *first, size_t bytes);
 void heap_pieces_reset(struct heap_space *space);
 int heap_spare_fill(struct heap_space *space, int *stay);
-void heap_spare_release(struct heap_space *space);
+int heap_spare_give(struct heap_space *space);
 void heap_chunks_trim(struct heap_space *space);
 void *heap_large_take(struct heap_space *space, size_t bytes);
 void heap_large_give(struct heap_space *space, struct heap_large *large);
@@ -450,7 +455,8 @@ void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_ce
  * goes through vm_visit_value.
  *
  * It begins with heap_spare_fill, and with stay it puts every cell in the
- * other half, whatever its age; it takes no chunk of its own at the end.
+ * other half, whatever its age, as long as the cell fits there, and tenures
+ * the others; it takes no chunk of its own at the end.
  *
  * Once it is sure to begin, and before it visits anything, it takes
  * remember_all into a variable of its own and clears it: a cell that is

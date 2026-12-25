@@ -29,12 +29,16 @@
  * large_bytes is, so of each chunk it opened before the last one less than
  * large_bytes is left.  All it may tenure is what is in the nursery and in
  * the half in use then, and less when a marking has just told how much of
- * that is reached.  What fits the other half as a whole needs no chunk at
- * all, for the cells may stay young once more.
+ * that is reached.
+ *
+ * Where the system has no more chunks a copy may still begin, for the cells
+ * may stay young once more: it fills the other half first and tenures only
+ * what does not fit.  By then less than large_bytes of the half is left, so
+ * that all but large_bytes of it takes the place of chunks.
  *
  * Spare chunks are memory all the same: where there is no other, a cell is
- * made in one, or they go back to the system for a large cell
- * (vm/heap-space.c).
+ * made in one, or some go back to the system for a cell that is not made in a
+ * chunk (vm/heap-space.c, vm/heap-fixed.c).
  */
 
 #include "vm/heap-space.h"
@@ -173,8 +177,10 @@ heap_region_destroy(
 
 	/* The chunks, in use and spare, and with them the pieces in them. */
 	region_chunks_release(space->chunks);
+	region_chunks_release(space->spare);
 	space->chunks = NULL;
-	heap_spare_release(space);
+	space->spare = NULL;
+	space->spare_count = 0;
 	space->tenure_used = 0;
 	heap_pieces_reset(space);
 
@@ -238,7 +244,7 @@ heap_tenure_take(
 			space->spare = chunk->next;
 			space->spare_count--;
 		} else {
-			/* The spare chunks are a copy's alone, so that one can always begin. */
+			/* The spare chunks are left to the copies as long as the caller has another place to look for. */
 			chunk = region_chunk_new(space);
 			if (chunk == NULL)
 				return NULL;
@@ -326,9 +332,9 @@ heap_pieces_reset(
  * The number follows from the bytes of the young cells: all of them, or those
  * a marking has just found reached (young_live), which is used once and then
  * forgotten.  Returns 0, or ENOMEM: then the copy must not begin, and what was
- * taken stays for the next try.  *stay says that a chunk was refused, but that
- * all of the young cells fit the other half: the copy puts them all there,
- * and tenures none.
+ * taken stays for the next try.  *stay says that a chunk was refused, and that
+ * the other half and the chunks there are will do: the copy puts every cell in
+ * the half, whatever its age, and tenures only those that do not fit.
  */
 int
 heap_spare_fill(
@@ -338,6 +344,7 @@ heap_spare_fill(
 	struct heap_chunk *chunk;
 	size_t young;
 	size_t room;
+	size_t most;
 
 	/* What may be young and reached: the cells in the nursery and in the half in use. */
 	*stay = 0;
@@ -359,14 +366,18 @@ heap_spare_fill(
 	while (space->spare_count < space->spare_wanted) {
 		chunk = region_chunk_new(space);
 		if (chunk == NULL) {
-			/* The cells need none when all of them stay young. */
-			if (young <= space->config.graduate_bytes) {
-				*stay = 1;
-				return 0;
-			}
+			/* What surely has a place in the half and in the chunks there are: a cell that does not fit the half leaves less than large_bytes of it. */
+			most = space->config.graduate_bytes - space->config.large_bytes + space->spare_count * room;
+			if (most < space->config.graduate_bytes)
+				most = space->config.graduate_bytes;
 
-			/* They may not all fit. */
-			return ENOMEM;
+			/* There may be more. */
+			if (young > most)
+				return ENOMEM;
+
+			/* The copy begins, and fills the half first. */
+			*stay = 1;
+			return 0;
 		}
 
 		/* The spare ones are linked by next alone. */
@@ -380,17 +391,29 @@ heap_spare_fill(
 }
 
 /*
- * Gives the spare chunks back to the system, for memory that is needed more.
- * The next copy asks for its own again.
+ * Gives one spare chunk back to the system, for memory that is needed more;
+ * the next copy asks for one again.
+ *
+ * Returns 1, or 0 when there is none.
  */
-void
-heap_spare_release(
+int
+heap_spare_give(
 	struct heap_space *space)
 {
-	/* No cell is in them. */
-	region_chunks_release(space->spare);
-	space->spare = NULL;
-	space->spare_count = 0;
+	struct heap_chunk *chunk;
+
+	/* The heap keeps none. */
+	chunk = space->spare;
+	if (chunk == NULL)
+		return 0;
+
+	/* It leaves the list, and no cell is in it. */
+	space->spare = chunk->next;
+	space->spare_count--;
+	wb_os_release(chunk, chunk->bytes);
+
+	/* The system has it. */
+	return 1;
 }
 
 /*
