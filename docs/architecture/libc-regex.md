@@ -35,13 +35,18 @@ The dependencies run one way, from the top of the table to the bottom.
 | `rx-prog.c` | The programs (state machines) made from the tree, forward and backward |
 | `rx-text.c` | The subject, the window of characters, the assertions |
 | `rx-nfa.c` | Running the states over the subject: the search for the leftmost match and the sweep of a part of it |
+| `rx-scan.c` | The table of the places where a character is taken, and the scan that uses it |
 | `rx-resolve.c` | The positions of the subexpressions inside a match |
+| `rx-walk.c` | The positions of the subexpressions where there is only one way to divide a match |
 | `rx-memo.c` | What the back-reference search remembers |
 | `rx-search.c` | The search for expressions with back-references |
+| `rx-chain.c` | The matcher of an expression with back-references that is one straight line |
 | `rx-api.c` | `regcomp`, `regexec`, `regfree` |
 | `rx-error.c` | `regerror` |
 
-`rx-compiled.h` holds the structure of a compiled expression.
+The interface of a part is in the header of the same name, `rx-scan.h`,
+`rx-walk.h` and `rx-chain.h` among them. `rx-compiled.h` holds the structure of
+a compiled expression.
 
 ## How a match is found
 
@@ -50,31 +55,61 @@ copies of its operand, and makes two programs from the tree: one that runs
 forward and one that runs backward. A node of the tree has an entry and an
 exit in each program, so any part of the expression can be run on its own.
 
-`regexec` then works in up to three steps.
+From the forward program `regcomp` also makes a table of the places where a
+character is taken, each with the places, or the end of the expression, that
+can come next. For an expression with few places and subexpressions it makes a
+second table, of what each of those steps does to the subexpressions, and for
+an expression with back-references that is one straight line it lays that line
+out. `regexec` only reads what was made.
 
-1. **Scan.** The states of the whole expression are run over the subject at
-   once, to find the leftmost start and the longest end that begins there. The
-   time is the length of the subject times the size of the program. This is all
-   an expression needs when only the whole match, or only whether there is one,
-   was asked for.
-2. **Window.** The characters of the match are written into an array.
-3. **Resolver.** When positions of subexpressions are wanted, or the
-   expression has a minimal repetition, the parts of the match are decided from
-   left to right. A part is given the ends from which the rest of the
-   expression can still reach the end of the match, found as sets of positions
-   by running the part forward and the rest backward, so no choice is ever
-   taken back.
+`regexec` then works in up to four steps.
+
+1. **Scan.** Only the places that took the last character are carried over the
+   subject, so that no instruction that takes none is followed. Positions where
+   no match can begin, and runs of characters that leave the one thread where it
+   is, are passed over. An expression too large for the table is run as the
+   program's states instead. The scan finds the leftmost start and an end: the
+   longest that begins there, or, where every minimal repetition is of single
+   characters, the shortest. The time is at most the length of the subject times
+   the size of the program. This is all an expression needs when only the whole
+   match, or only whether there is one, was asked for.
+2. **Walk.** When positions of subexpressions are wanted and the end of the
+   match is known, a small expression is first divided by one pass backward over
+   the match, which finds the places the end can still be reached from, and one
+   pass forward, which writes the subexpressions. Wherever two ways are left it
+   gives up, so it never chooses between them.
+3. **Window.** The characters of the match are written into an array.
+4. **Resolver.** The parts of the match are decided from left to right. A part
+   is given the ends from which the rest of the expression can still reach the
+   end of the match, found as sets of positions by running the part forward and
+   the rest backward, so no choice is ever taken back.
+
+A minimal repetition of more than single characters leaves the end of the match
+open after the scan. The search described below is then run on a short part of
+the subject, and on longer ones while the text past the part matters; a match
+that is not settled that way is found in a window up to the end of the subject,
+and the resolver divides it.
 
 An expression with a back-reference takes another path. The programs treat a
-back-reference as any string, which gives sets of positions that are too large
-but never too small. A **search** then walks the same choices in the same order
-as the resolver, and asks, before it takes one, whether it can be carried to
-the end. It does not use the C stack; what it has to come back to is on the
-heap, and it remembers the states it has tried (where it stands, what it still
-has to do and the positions of the groups that a back-reference reads), so that
-none is tried twice. That set of states has no limit of its own; when memory
-runs out `regexec` returns `REG_ESPACE`. A cache of sets of positions is kept
-within 8 MiB and can be dropped without changing any answer.
+back-reference as any string, so the scan gives the first position where a match
+could begin. A straight line (characters, repetitions of one character,
+anchors, subexpressions and back-references one after another, with no
+alternation, no minimal repetition and no repeated subexpression) is then
+matched from one start after another, going back only over the lengths of its
+repetitions. The steps of one start, and of all of them for the text passed, are
+bounded; a start that would take more is left, with the rest of the subject, to
+the **search**.
+
+The search walks the same choices in the same order as the resolver, and asks,
+before it takes one, whether it can be carried to the end; the sets of positions
+that the programs give for this are too large but never too small. It does not
+use the C stack; what it has to come back to is on the heap, and it remembers
+the states it has tried (where it stands, what it still has to do and the
+positions of the groups that a back-reference reads), so that none is tried
+twice. It too begins with short parts of the subject. That set of states has no
+limit of its own; when memory runs out `regexec` returns `REG_ESPACE`. A cache
+of sets of positions is kept within 8 MiB and can be dropped without changing
+any answer.
 
 ## What is matched
 
@@ -123,6 +158,17 @@ point. Character classes are those of `wctype`.
 | Instructions of the programs | 1048576 | `REG_ESPACE` |
 | Collating elements of one bracket expression | 64 | `REG_ESPACE` |
 | Length of a character class name | 14 bytes | `REG_ECTYPE` |
+
+The faster ways have bounds of their own, past which the slower way is taken
+and nothing fails.
+
+| Faster way | Bound |
+| --- | --- |
+| Table of the scan | 4096 places, and a number of ways and of work that grows with the program |
+| Walk | 64 places, 15 subexpressions, 1024 steps and 4096 marks in its table |
+| Straight line with back-references | 32 items, 9 subexpressions, a tree 8 deep |
+| One start of a straight line | 4096 steps |
+| All its starts together | 16384 steps and 128 for each byte passed |
 
 The deepest expression these limits allow uses a few hundred kilobytes of the
 C stack in `regcomp` and `regexec`; a thread with a very small stack cannot use

@@ -165,9 +165,15 @@ Without a back-reference, the whole match is found by running all the states
 of the expression over the string at once, and the subexpressions are then
 worked out inside the match, so the time grows polynomially with the length
 of the string.
-With a back-reference, or a minimal repetition of more than single characters,
-the ways of the expression are searched and the places already tried are
-remembered.
+With a minimal repetition of more than single characters, the ways of the
+expression are searched and the places already tried are remembered.
+An expression with a back-reference whose characters, repetitions of single
+characters, anchors, subexpressions and back-references stand one after
+another, with no alternation, no minimal repetition and no repeated
+subexpression, is first matched by trying the lengths of its repetitions in
+turn, within a bounded number of steps.
+Other expressions with a back-reference, and those that would pass the bound,
+are searched in the same way as above.
 A match that is settled within a short part of the string takes time that
 follows that part, not the rest of the string, so finding one match after
 another in a long line takes time that grows with the length of the line.
