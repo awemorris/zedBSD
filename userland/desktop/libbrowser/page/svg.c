@@ -615,7 +615,9 @@ static int svg_word_is(const uint16_t *units, size_t length, const char *word);
 static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static int svg_transform_of(const struct dom_element *element, const struct css_style *computed, float font_size, struct svg_matrix *local);
-static int svg_reference_box(const struct dom_element *element, float font_size, float box[4]);
+static void svg_bounds_union(float bounds[4], int *has, const float rect[4]);
+static int svg_reference_box(struct svg_run *run, const struct dom_element *element, float font_size, float box[4]);
+static int svg_reference_box_walk(struct svg_run *run, const struct dom_element *element, const struct svg_matrix *matrix, float font_size, float bounds[4], int *has, int depth);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_clip_geometry_element(const struct dom_element *element);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
@@ -1323,7 +1325,39 @@ svg_render(
 	/* The children, in document order; the root's opacity (an image's) fades the whole picture at the end (a hit test's is not faded). */
 	root_opacity = style.opacity;
 	style.opacity = 1.0f;
-	error = root_opacity > 0.0f || hit != NULL ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
+	if (root_opacity > 0.0f || hit != NULL) {
+		const struct dom_element *root_clip;
+
+		root_clip = NULL;
+		if (hit == NULL && svg->node.document != NULL && svg->node.parent == &svg->node.document->node)
+			root_clip = svg_effect_of(&run, svg, style.css, "clip-path", "clipPath");
+		if (root_clip != NULL && svg_layers_allowed(&canvas, 2)) {
+			struct svg_canvas root_layer;
+			struct svg_canvas root_mask;
+
+			error = canvas.sink->apart(&root_layer, &canvas);
+			if (error == 0) {
+				error = canvas.sink->apart(&root_mask, &canvas);
+				if (error != 0)
+					canvas.sink->drop(&root_layer);
+			}
+			if (error == 0) {
+				error = svg_walk(&root_layer, &svg->node, &matrix, &style, 0);
+				if (error == 0)
+					error = svg_clip_content(&root_mask, root_clip, svg, &matrix, style.font_size, 0);
+				if (error == 0)
+					error = canvas.sink->join(&canvas, &root_layer, &root_mask, 1.0f);
+				canvas.sink->drop(&root_layer);
+				canvas.sink->drop(&root_mask);
+			}
+		} else if (root_clip != NULL) {
+			error = 0;
+		} else {
+			error = svg_walk(&canvas, &svg->node, &matrix, &style, 0);
+		}
+	} else {
+		error = 0;
+	}
 	free(run.scratch);
 	run.scratch = NULL;
 	svg_tiles_free(&run);
@@ -1612,7 +1646,7 @@ svg_walk(
 		if (mask != NULL) {
 			boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
 			if (boxed) {
-				boxed = svg_reference_box(element, style.font_size, box);
+				boxed = svg_reference_box(canvas->run, element, style.font_size, box);
 				if (!boxed)
 					mask = NULL;
 			}
@@ -5496,7 +5530,7 @@ svg_transform_of(
 	box[3] = svg_view_height;
 	boxed = 1;
 	if (computed != NULL && computed->transform_box != CSS_TRANSFORM_BOX_VIEW)
-		boxed = svg_reference_box(element, font_size, box);
+		boxed = svg_reference_box(NULL, element, font_size, box);
 
 	/* A drawing without the page's style reads the attribute, and so does an element with no bounding box here (a group, a text, a use). */
 	if (computed == NULL || !boxed) {
@@ -5526,18 +5560,117 @@ svg_transform_of(
  * Finds the bounding box (x, y, width, height) of a shape in its user space.  Tells whether the element has an outline of
  * its own; a group, a text or a use has none here.
  */
+/* Extends a [min_x, min_y, max_x, max_y] accumulator with a rectangle. */
+static void
+svg_bounds_union(
+	float bounds[4],
+	int *has,
+	const float rect[4])
+{
+	float x1;
+	float y1;
+
+	x1 = rect[0] + rect[2];
+	y1 = rect[1] + rect[3];
+	if (!*has) {
+		bounds[0] = rect[0];
+		bounds[1] = rect[1];
+		bounds[2] = x1;
+		bounds[3] = y1;
+		*has = 1;
+		return;
+	}
+	if (rect[0] < bounds[0])
+		bounds[0] = rect[0];
+	if (rect[1] < bounds[1])
+		bounds[1] = rect[1];
+	if (x1 > bounds[2])
+		bounds[2] = x1;
+	if (y1 > bounds[3])
+		bounds[3] = y1;
+}
+
+/* Recursively accumulates the object bounding box of an element and its children. */
 static int
-svg_reference_box(
+svg_reference_box_walk(
+	struct svg_run *run,
 	const struct dom_element *element,
+	const struct svg_matrix *matrix,
 	float font_size,
-	float box[4])
+	float bounds[4],
+	int *has,
+	int depth)
 {
 	struct svg_shape shape;
 	struct svg_matrix identity;
+	struct svg_matrix local;
+	struct svg_matrix child_matrix;
+	struct svg_matrix shift;
+	const struct dom_node *child;
+	const struct dom_element *sub;
+	const struct dom_element *target;
+	const struct css_style *computed;
+	const struct css_style *kept;
+	struct css_style *copy;
+	float box[4];
+	float x;
+	float y;
 	int error;
-	int found;
 
-	/* The outline in user units. */
+	if (depth > SVG_DEPTH)
+		return 0;
+
+	/* Container elements: union of rendered children's bounding boxes. */
+	if (svg_name_is(element, "g") || svg_name_is(element, "a") ||
+	    svg_name_is(element, "switch") || svg_name_is(element, "svg")) {
+		for (child = element->node.first_child; child != NULL; child = child->next) {
+			if (child->type != DOM_ELEMENT)
+				continue;
+			sub = (const struct dom_element *)child;
+			if (sub->ns != DOM_NS_SVG || svg_never_drawn(sub))
+				continue;
+			copy = NULL;
+			kept = NULL;
+			computed = run != NULL ? svg_css_of(run, sub, NULL, &copy, &kept) : NULL;
+			if (computed != NULL && computed->display == CSS_DISPLAY_NONE) {
+				free(copy);
+				continue;
+			}
+			child_matrix = *matrix;
+			if (svg_transform_of(sub, computed, font_size, &local))
+				svg_matrix_multiply(&child_matrix, matrix, &local);
+			free(copy);
+			error = svg_reference_box_walk(run, sub, &child_matrix, font_size, bounds, has, depth + 1);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+
+	/* <use>: bounding box of its referenced target, shifted by x and y. */
+	if (svg_name_is(element, "use") && run != NULL) {
+		target = svg_use_target(run, element, depth);
+		if (target == NULL || svg_use_circular(run, element, target))
+			return 0;
+		x = svg_parse_attribute_number(element, "x", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "y", font_size, 0.0f);
+		shift.a = 1.0f;
+		shift.b = 0.0f;
+		shift.c = 0.0f;
+		shift.d = 1.0f;
+		shift.e = x;
+		shift.f = y;
+		svg_matrix_multiply(&child_matrix, matrix, &shift);
+		copy = NULL;
+		kept = NULL;
+		computed = svg_css_of(run, target, NULL, &copy, &kept);
+		if (svg_transform_of(target, computed, font_size, &local))
+			svg_matrix_multiply(&child_matrix, &child_matrix, &local);
+		free(copy);
+		return svg_reference_box_walk(run, target, &child_matrix, font_size, bounds, has, depth + 1);
+	}
+
+	/* Basic shape or path outline in the accumulated coordinate space. */
 	identity.a = 1.0f;
 	identity.b = 0.0f;
 	identity.c = 0.0f;
@@ -5545,18 +5678,51 @@ svg_reference_box(
 	identity.e = 0.0f;
 	identity.f = 0.0f;
 	memset(&shape, 0, sizeof(shape));
-	error = svg_outline_of(element, &identity, font_size, &shape);
-
-	/* The box its points cover. */
-	found = 0;
+	error = svg_outline_of(element, matrix, font_size, &shape);
 	if (error == 0 && shape.count > 0U) {
 		svg_shape_user_bbox(&shape, &identity, box);
-		found = 1;
+		svg_bounds_union(bounds, has, box);
 	}
 	free(shape.points);
+	return error;
+}
 
-	/* Reports whether there is a box. */
-	return found;
+/*
+ * Finds the object bounding box of an element in its own user space:
+ * shapes and paths by outline, containers (<g>, <a>, <switch>, <svg>) and
+ * <use> by the union of their rendered children's boxes.
+ */
+static int
+svg_reference_box(
+	struct svg_run *run,
+	const struct dom_element *element,
+	float font_size,
+	float box[4])
+{
+	struct svg_matrix identity;
+	float bounds[4];
+	int has;
+	int error;
+
+	identity.a = 1.0f;
+	identity.b = 0.0f;
+	identity.c = 0.0f;
+	identity.d = 1.0f;
+	identity.e = 0.0f;
+	identity.f = 0.0f;
+	has = 0;
+	bounds[0] = 0.0f;
+	bounds[1] = 0.0f;
+	bounds[2] = 0.0f;
+	bounds[3] = 0.0f;
+	error = svg_reference_box_walk(run, element, &identity, font_size, bounds, &has, 0);
+	if (error != 0 || !has)
+		return 0;
+	box[0] = bounds[0];
+	box[1] = bounds[1];
+	box[2] = bounds[2] - bounds[0];
+	box[3] = bounds[3] - bounds[1];
+	return 1;
 }
 
 /* Adds a point to a shape, transformed into device space; flags are SVG_POINT_BEGIN and SVG_POINT_SMOOTH. */
@@ -9090,8 +9256,35 @@ page_svg_record(
 	root_opacity = style.opacity;
 	style.opacity = 1.0f;
 	error = 0;
-	if (!svg_draws_nothing(svg) && root_opacity > 0.0f)
-		error = svg_walk(&canvas, &svg->node, &frame.matrix, &style, 0);
+	if (!svg_draws_nothing(svg) && root_opacity > 0.0f) {
+		const struct dom_element *root_clip;
+
+		root_clip = NULL;
+		if (svg->node.document != NULL && svg->node.parent == &svg->node.document->node)
+			root_clip = svg_effect_of(&run, svg, style.css, "clip-path", "clipPath");
+		if (root_clip != NULL && svg_layers_allowed(&canvas, 2)) {
+			struct svg_canvas root_layer;
+			struct svg_canvas root_mask;
+
+			error = canvas.sink->apart(&root_layer, &canvas);
+			if (error == 0) {
+				error = canvas.sink->apart(&root_mask, &canvas);
+				if (error != 0)
+					canvas.sink->drop(&root_layer);
+			}
+			if (error == 0) {
+				error = svg_walk(&root_layer, &svg->node, &frame.matrix, &style, 0);
+				if (error == 0)
+					error = svg_clip_content(&root_mask, root_clip, svg, &frame.matrix, style.font_size, 0);
+				if (error == 0)
+					error = canvas.sink->join(&canvas, &root_layer, &root_mask, 1.0f);
+				canvas.sink->drop(&root_layer);
+				canvas.sink->drop(&root_mask);
+			}
+		} else if (root_clip == NULL) {
+			error = svg_walk(&canvas, &svg->node, &frame.matrix, &style, 0);
+		}
+	}
 	free(run.scratch);
 	run.scratch = NULL;
 	svg_tiles_free(&run);
@@ -9689,7 +9882,7 @@ svg_clip_content(
 	/* objectBoundingBox clips everything out when the target has no non-empty box. */
 	clip_boxed = 0;
 	if (svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(element, font_size, box);
+		boxed = svg_reference_box(canvas->run, element, font_size, box);
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
 			return 0;
 		clip_boxed = 1;
@@ -9800,7 +9993,7 @@ svg_draw_clipped(
 	 */
 	masks = svg_name_is(clip, "mask");
 	if (!masks && svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(element, style->font_size, box);
+		boxed = svg_reference_box(canvas->run, element, style->font_size, box);
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
 			return 0;
 	}
@@ -9844,7 +10037,7 @@ svg_draw_clipped(
 			covered = region;
 		boxed = svg_mask_boxed(clip, "maskContentUnits", 0);
 		if (boxed)
-			boxed = svg_reference_box(element, style->font_size, box);
+			boxed = svg_reference_box(canvas->run, element, style->font_size, box);
 		if (boxed) {
 			unit.a = box[2];
 			unit.b = 0.0f;
@@ -10018,7 +10211,7 @@ svg_mask_region(
 	memset(box, 0, sizeof(box));
 	boxed = svg_mask_boxed(mask, "maskUnits", 1);
 	if (boxed) {
-		found = svg_reference_box(element, font_size, box);
+		found = svg_reference_box(NULL, element, font_size, box);
 		if (!found)
 			return 0;
 	}
