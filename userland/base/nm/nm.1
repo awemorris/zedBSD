@@ -4,7 +4,7 @@ nm \- write the symbol table of object files
 .SH SYNOPSIS
 \fBnm\fR [\fB\-ADgnoPpSUruv\fR] [\fB\-t\fR \fIradix\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Write the symbols of each \fIfile\fR, an ELF object file, an executable, a shared object or an archive of objects (every member is written). With no \fIfile\fR, \fBa.out\fR is read. A symbol with no name is skipped.
+Write the symbols of each \fIfile\fR, an ELF object file, an executable, a shared object or an archive of objects (every member is written). With no \fIfile\fR, \fBa.out\fR is read. A symbol with no name is skipped, and so are the local mapping symbols (\fB$x\fR, \fB$d\fR) of arm64 and riscv64 objects, which mark code and data.
 .PP
 In the default form each line has the value (in 8 hexadecimal digits for a 32\-bit file and 16 for a 64\-bit one; blank for an undefined symbol), the size (only with \fB\-S\fR; blank for an undefined symbol), a one\-letter type and the name. When more than one file is named, and \fB\-A\fR, \fB\-o\fR and \fB\-P\fR are not given, each file (or archive member, as \fBarchive(member)\fR) is introduced by a line of its name and a colon.
 .SH OPTIONS

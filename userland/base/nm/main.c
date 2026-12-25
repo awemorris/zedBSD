@@ -23,6 +23,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* The e_machine values whose objects mark code and data with mapping symbols. */
+#define NM_EM_AARCH64 183U
+#define NM_EM_RISCV 243U
+
 struct options {
 	int prefix;
 	int external;
@@ -45,6 +49,8 @@ static int process_file(const char *path, int multiple);
 static int display_object(const void *data, size_t size, const char *file, const char *member, int multiple);
 static void print_value(uint64_t value, unsigned bits);
 static int compare_name(const void *left, const void *right);
+static unsigned object_machine(const unsigned char *data, size_t size);
+static int is_mapping_symbol(const struct elf_symbol_record *symbol, unsigned machine);
 
 /*
  * Runs the nm command.
@@ -296,6 +302,8 @@ display_object(
 	const struct elf_symbol_record *symbol;
 	size_t i_index_for;
 	struct elf_symbol_table table;
+	unsigned machine;
+	int mapping;
 	int result;
 
 	result = 0;
@@ -309,6 +317,9 @@ display_object(
 		/* Reports operation failure. */
 		return 1;
 	}
+
+	/* The CPU of the object, which decides whether it has mapping symbols. */
+	machine = object_machine(data, size);
 
 	/* Checks the selected options. */
 	if (!options.no_sort && table.count > 1) {
@@ -331,6 +342,11 @@ display_object(
 		    (options.external && symbol->binding == 0) ||
 		    (options.undefined && symbol->section != 0) ||
 		    (options.defined && symbol->section == 0))
+			continue;
+
+		/* The marks of code and data are for the tools that read the code, not names. */
+		mapping = is_mapping_symbol(symbol, machine);
+		if (mapping != 0)
 			continue;
 
 		/* Checks the selected options. */
@@ -418,4 +434,62 @@ compare_name(
 
 	/* Returns the computed result. */
 	return options.reverse ? -result : result;
+}
+
+/* Returns the e_machine of an ELF file, 0 when it is too short to have one. */
+static unsigned
+object_machine(
+	const unsigned char *data,
+	size_t size)
+{
+	/* The field follows the type, at offset 18. */
+	if (size < 20)
+		return 0;
+
+	/* The byte order is the file's (EI_DATA 1 is little-endian). */
+	if (data[5] == 1)
+		return (unsigned)data[18] | ((unsigned)data[19] << 8);
+
+	/* Succeeded: most significant byte first. */
+	return ((unsigned)data[18] << 8) | (unsigned)data[19];
+}
+
+/*
+ * Tells whether a symbol is a mapping symbol of arm64 or riscv64, which nm
+ * does not list, as GNU nm does not: 1 or 0.
+ *
+ * Values referenced: the ELF psABI for the Arm 64-bit architecture and the
+ * RISC-V ELF psABI, "Mapping Symbol": a local $x or $d, alone or followed by
+ * "." and more; riscv64 also has $x followed by an ISA string.
+ */
+static int
+is_mapping_symbol(
+	const struct elf_symbol_record *symbol,
+	unsigned machine)
+{
+	const char *name;
+	int different;
+
+	/* Only the local symbols of these two CPUs. */
+	if (machine != NM_EM_AARCH64 && machine != NM_EM_RISCV)
+		return 0;
+	if (symbol->binding != 0)
+		return 0;
+
+	/* The name starts with $x or $d. */
+	name = symbol->name;
+	if (name[0] != '$' || (name[1] != 'x' && name[1] != 'd'))
+		return 0;
+
+	/* Alone, or with a suffix after a dot. */
+	if (name[2] == '\0' || name[2] == '.')
+		return 1;
+
+	/* The riscv64 form that names the ISA of the code after it. */
+	different = strncmp(name, "$xrv", 4);
+	if (different == 0 && machine == NM_EM_RISCV)
+		return 1;
+
+	/* Another name. */
+	return 0;
 }

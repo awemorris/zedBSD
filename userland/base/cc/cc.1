@@ -1714,6 +1714,19 @@ ones alone under
 .BR \-mabi=lp64 ;
 otherwise it is an error, as is any other base.
 The code that is made is the same whatever the level.
+An ISA string without the
+.B c
+extension (and without an extension whose name begins with
+.BR zc )
+says that the CPU does not run compressed instructions: none is used, the
+sections that hold code are aligned to 4 bytes, and
+.B .option rvc
+(or an
+.B .option arch
+item that adds them) in assembly text is an error.
+The last
+.B \-march=
+decides.
 .TP
 .BI \-mcpu= cpu
 Choose the CPU the code is made for.
@@ -1738,11 +1751,20 @@ For riscv64 the value is one of
 .BR generic-rv64 ,
 .BR sifive-u54 ,
 .BR sifive-u74 ,
-.B sifive-p550
+.BR sifive-p550 ,
+.B spacemit-x60
 and
-.BR spacemit-x60 .
+.BR sukuna .
 Any other value is an error.
 The code that is made is the same whatever the CPU.
+.B sukuna
+does not run compressed instructions: without
+.B \-march=
+the code is made as for an architecture without the
+.B c
+extension, and a
+.B \-march=
+that has it is an error.
 .TP
 .BI \-mtune= cpu
 Accepted with any value, and has no effect.
