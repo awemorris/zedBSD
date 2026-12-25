@@ -159,6 +159,7 @@ bcm2711_display_flip_attach(
 	struct bcm2711_display *display)
 {
 	unsigned long enabled;
+	uint32_t index;
 	int error;
 
 	/* Refuses attachment until the initial scanout's actual IRQ/list completion was verified. */
