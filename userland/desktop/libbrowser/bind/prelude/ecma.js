@@ -251,3 +251,69 @@
       }
     }.try);
   }
+
+  var ECMA_HEX = '0123456789abcdef';
+  function ecmaHex2(n) {
+    return ECMA_HEX[(n >> 4) & 15] + ECMA_HEX[n & 15];
+  }
+  function ecmaHex4(n) {
+    return ECMA_HEX[(n >> 12) & 15] + ECMA_HEX[(n >> 8) & 15] + ECMA_HEX[(n >> 4) & 15] + ECMA_HEX[n & 15];
+  }
+
+  function ecmaIsRegExpEscapeHex(c) {
+    if (c === 0x20 || c === 0xA0 || c === 0x1680 || c === 0x2028 || c === 0x2029 || c === 0x202F || c === 0x205F || c === 0x3000 || c === 0xFEFF)
+      return true;
+    if (c >= 0x2000 && c <= 0x200A) return true;
+    if (c >= 0xD800 && c <= 0xDFFF) return true;
+    // , - = < > # & ! % : ; @ ~ ' ` "
+    if (c === 0x2C || c === 0x2D || c === 0x3D || c === 0x3C || c === 0x3E || c === 0x23 || c === 0x26 || c === 0x21 ||
+        c === 0x25 || c === 0x3A || c === 0x3B || c === 0x40 || c === 0x7E || c === 0x27 || c === 0x60 || c === 0x22)
+      return true;
+    return false;
+  }
+
+  // 22.2.5.1 RegExp.escape ( S )
+  if (!ECMA_REGEXP.escape) {
+    hidden(ECMA_REGEXP, 'escape', {
+      escape(S) {
+        if (typeof S !== 'string') throw new ECMA_TYPE_ERROR('RegExp.escape requires a string');
+        var len = S.length;
+        var out = '';
+        var i = 0;
+        while (i < len) {
+          var c = ECMA_STRING_CHAR_CODE_AT(S, i);
+          if (c >= 0xD800 && c <= 0xDBFF && i + 1 < len) {
+            var next = ECMA_STRING_CHAR_CODE_AT(S, i + 1);
+            if (next >= 0xDC00 && next <= 0xDFFF) {
+              out += ECMA_STRING_FROM_CHAR_CODE(c, next);
+              i += 2;
+              continue;
+            }
+          }
+          if (i === 0 && ((c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A))) {
+            out += '\\x' + ecmaHex2(c);
+          } else if (c === 0x5E || c === 0x24 || c === 0x5C || c === 0x2E || c === 0x2A || c === 0x2B || c === 0x3F ||
+                     c === 0x28 || c === 0x29 || c === 0x5B || c === 0x5D || c === 0x7B || c === 0x7D || c === 0x7C || c === 0x2F) {
+            out += '\\' + ECMA_STRING_FROM_CHAR_CODE(c);
+          } else if (c === 0x09) {
+            out += '\\t';
+          } else if (c === 0x0A) {
+            out += '\\n';
+          } else if (c === 0x0B) {
+            out += '\\v';
+          } else if (c === 0x0C) {
+            out += '\\f';
+          } else if (c === 0x0D) {
+            out += '\\r';
+          } else if (ecmaIsRegExpEscapeHex(c)) {
+            if (c <= 0xFF) out += '\\x' + ecmaHex2(c);
+            else out += '\\u' + ecmaHex4(c);
+          } else {
+            out += ECMA_STRING_FROM_CHAR_CODE(c);
+          }
+          i += 1;
+        }
+        return out;
+      }
+    }.escape);
+  }
