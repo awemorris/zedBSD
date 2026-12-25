@@ -698,6 +698,22 @@ scroll_lines_overflow(
 	origin_y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 	for (index = 0; index < box->line_count; index++) {
 		line = &box->lines[index];
+
+		/* An empty line box (such as a preserved newline or <br>) still occupies its line height in the scrolling area. */
+		if (line->height > 0) {
+			if (box->vertical_inline) {
+				x0 = origin_x + line->y;
+				y0 = origin_y + line->left;
+				x1 = x0 + line->height;
+				y1 = y0;
+			} else {
+				x0 = origin_x + line->left;
+				y0 = origin_y + line->y;
+				x1 = x0;
+				y1 = y0 + line->height;
+			}
+			scroll_widen(x0, y0, x1, y1, left, top, right, bottom);
+		}
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
 			if (fragment->width <= 0)
