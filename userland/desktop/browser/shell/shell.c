@@ -39,11 +39,13 @@
  * fullscreen (or refused after a while), and Esc leaves it, as F11 and the
  * compositor's other ways out do; the page is told of each.
  * The program has one thread and one application, and any number of windows
- * in one loop: the window a page asks for (a link or a form with a target no
+ * in one loop.  What a page asks to open (a link or a form with a target no
  * window has the name of, a _blank one, window.open without an opener) is
- * one more window of the list, with a view of its own.  A window holds its
- * pages in tabs (struct shell_tab), each with its view, and shows one of
- * them; the view's callbacks are told the tab they come from.  Only the
+ * one more tab of the page's window, shown in front, or one more window of
+ * the list when window.open asks for a popup, at the size it asks for; a
+ * later start's URL is one more tab of the window it is handed to.  A window
+ * holds its pages in tabs (struct shell_tab), each with its view, and shows
+ * one of them; the view's callbacks are told the tab they come from.  Only the
  * tab in front is visible, has the GPU, the video, the fingers, the text
  * input and the titlebar; the others run their pages and commit no frame.
  * With two tabs or more a row of tabs (tabs.c) is shown above the page.
@@ -76,6 +78,14 @@
 /* The first and the longest wait before a window that had no memory for its GPU objects tries again, in milliseconds. */
 #define SHELL_GPU_RETRY_MIN_MS	100U
 #define SHELL_GPU_RETRY_MAX_MS	400U
+
+/*
+ * The smallest popup window a page may ask for, and the largest one where
+ * the screen's size is not known, in the window's units.
+ */
+#define SHELL_POPUP_MIN_WIDTH	200U
+#define SHELL_POPUP_MIN_HEIGHT	150U
+#define SHELL_POPUP_MAX		4096U
 
 /* What shell_held_forget forgets of what is kept as held: the keys, the page's buttons, the row's, and the fingers. */
 #define SHELL_FORGET_KEYS		0x01U
@@ -243,6 +253,9 @@ struct shell_tab {
  * (bit N for the DOM's button N), and composing says an input method
  * composes text in it.
  *
+ * open_width and open_height are the size a popup window was asked for at
+ * (0: the options' size), in the window's units.
+ *
  * stats is the diagnostic lines of the counters (stats.c; the first window's
  * only), with when the next is due (stats_due, -1: none).  id is the number
  * the window was made with (0 for the first), next the window made after
@@ -307,15 +320,22 @@ struct shell_state {
 	int32_t finger_ids[SHELL_TOUCH_FINGERS];
 	uint32_t finger_tops[SHELL_TOUCH_FINGERS];
 	unsigned finger_count;
+	uint32_t open_width;
+	uint32_t open_height;
 };
 
 /*
- * A window a page asked for that has not been made yet: the request as the
- * view gave it, copied, and the tab that asked (NULL when the page asked for
- * one without an opener, or that tab closed meanwhile).
+ * A page asked to be opened that has not been made yet: the request as the
+ * view gave it, copied, with the window and the tab that asked (NULL when
+ * they closed meanwhile) and, for the sessionStorage copied, that tab again
+ * in source (NULL too when the page asked without an opener).  popup asks for
+ * a window of its own, of width by height CSS pixels (0: not named).  A
+ * typed one (a later start's URL) is a location loaded as a tab's first page.
  */
 struct shell_open {
 	struct shell_open *next;
+	struct shell_state *from_window;
+	struct shell_tab *from;
 	struct shell_tab *source;
 	char *url;
 	char *name;
@@ -327,6 +347,10 @@ struct shell_open {
 	size_t body_length;
 	unsigned sandbox;
 	int noopener;
+	int popup;
+	unsigned width;
+	unsigned height;
+	int typed;
 };
 
 /*
@@ -404,7 +428,7 @@ static void shell_tab_destroy(struct shell_tab *tab);
 static void shell_tab_select(struct shell_state *state, struct shell_tab *tab);
 static int shell_tab_shown(const struct shell_tab *tab);
 static int shell_tab_load(struct shell_tab *tab, const struct shell_open *open);
-static int shell_tab_open(struct shell_state *state, const struct shell_open *open);
+static int shell_tab_open(struct shell_state *state, const struct shell_open *open, struct shell_tab *after);
 static void shell_tab_new(struct shell_state *state);
 static void shell_tab_cycle(struct shell_state *state, int step);
 static void shell_tab_close(struct shell_state *state, struct shell_tab *tab);
@@ -444,6 +468,11 @@ static void shell_pump(void *context);
 static void shell_open_free(struct shell_open *open);
 static char *shell_open_string(const char *string, int *failed);
 static void shell_open_pending(struct shell_program *program);
+static void shell_open_carry(struct shell_program *program, const struct shell_open *open);
+static void shell_popup_size(const struct shell_open *open, const struct shell_options *options, uint32_t *width, uint32_t *height);
+static uint32_t shell_popup_side(unsigned asked, uint32_t usual, uint32_t least, uint32_t most);
+static int shell_typed_location(struct shell_state *state, const char *typed, char *location, size_t size);
+static void shell_open_handed(struct shell_state *state, const char *typed);
 static int shell_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int shell_fullscreen(void *context, struct browser_view *view, int on);
 static void shell_fullscreen_leave(struct shell_state *state);
@@ -612,6 +641,10 @@ shell_window_create(
 	program->next_id++;
 	state->stats_due = -1;
 	state->touch_due = -1;
+
+	/* A popup window is as large as its page asked, within bounds. */
+	if (open != NULL && open->popup)
+		shell_popup_size(open, options, &state->open_width, &state->open_height);
 
 	/* The drawing thread's lock, which the view's frame_wake takes. */
 	error = shell_render_init(&state->render);
@@ -786,8 +819,8 @@ shell_tab_create(
 	view_options.fonts = options->fonts;
 	view_options.callbacks = &callbacks;
 	view_options.stack_base = PORTABLE_FRAME_ADDRESS();
-	view_options.width = options->width;
-	view_options.height = options->height;
+	view_options.width = state->open_width != 0U ? state->open_width : options->width;
+	view_options.height = state->open_height != 0U ? state->open_height : options->height;
 
 	/*
 	 * Every http and https page is fetched without blocking, the start page
@@ -853,10 +886,14 @@ shell_tab_destroy(
 	state = tab->window;
 	browser_view_destroy(tab->view);
 
-	/* A request that waits to open a window from this tab takes nothing from it (its sessionStorage is not copied). */
+	/* A request that waits from this tab takes nothing from it (its sessionStorage is not copied) and opens without it. */
 	for (open = state->program->opens; open != NULL; open = open->next) {
 		if (open->source == tab)
 			open->source = NULL;
+
+		/* Its tab goes to the right of the one in front instead. */
+		if (open->from == tab)
+			open->from = NULL;
 	}
 
 	/* The window no longer shows it, and its list forgets it. */
@@ -914,8 +951,9 @@ shell_tab_shown(
 
 /*
  * Asks for the page a tab opens on: the request's, as the view gave it, or
- * (open NULL) the tab's start page.  One that cannot be opened leaves a page
- * that says why.  Returns 0, or an error after saying why.
+ * (open NULL, or a typed one, whose location is the tab's start) the tab's
+ * start page.  One that cannot be opened leaves a page that says why.
+ * Returns 0, or an error after saying why.
  */
 static int
 shell_tab_load(
@@ -927,8 +965,8 @@ shell_tab_load(
 	const char *start_said;
 	int error;
 
-	/* The request's page, as the view gave it, or the start page. */
-	if (open != NULL) {
+	/* The request's page, as the view gave it, or the start page (a typed location is one). */
+	if (open != NULL && !open->typed) {
 		memset(&request, 0, sizeof(request));
 		request.url = open->url;
 		request.name = open->name;
@@ -962,16 +1000,19 @@ shell_tab_load(
 }
 
 /*
- * Opens a tab to the right of the one in front and shows it: on a page's
- * request, or (open NULL) on the start page.  Returns 0, ENOSPC when the
- * window holds its most tabs already, or an error after saying why.
+ * Opens a tab to the right of after (NULL: of the one in front) and shows
+ * it: on a page's request or a typed location, or (open NULL) on the start
+ * page.  Returns 0, ENOSPC when the window holds its most tabs already, or
+ * an error after saying why.
  */
 static int
 shell_tab_open(
 	struct shell_state *state,
-	const struct shell_open *open)
+	const struct shell_open *open,
+	struct shell_tab *after)
 {
 	struct shell_tab *tab;
+	struct shell_tab *left;
 	struct shell_tab **link;
 	int error;
 
@@ -987,14 +1028,19 @@ shell_tab_open(
 	/* Hidden before it lays out. */
 	browser_view_set_visible(tab->view, 0);
 
-	/* Moved from the list's end to the right of the tab in front. */
+	/* Moved from the list's end to the right of the tab that asked, or of the one in front. */
+	left = state->tab;
+	if (after != NULL)
+		left = after;
+
+	/* Where the new one is linked now. */
 	for (link = &state->tabs; *link != tab; link = &(*link)->next)
 		;
 
-	/* Linked after the front tab. */
+	/* Linked after it. */
 	*link = tab->next;
-	tab->next = state->tab->next;
-	state->tab->next = tab;
+	tab->next = left->next;
+	left->next = tab;
 
 	/* Laid out at the window's size below the row before its page is asked for. */
 	(void)browser_view_resize_scaled(tab->view, state->width, state->height - shell_content_top(state, state->height),
@@ -1024,7 +1070,7 @@ shell_tab_new(
 	int error;
 
 	/* A window holding its most tabs stays as it is. */
-	error = shell_tab_open(state, NULL);
+	error = shell_tab_open(state, NULL, NULL);
 	if (error == ENOSPC)
 		return;
 
@@ -1181,6 +1227,9 @@ shell_tab_leave(
 	view = state->tab->view;
 	if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE || state->fullscreen_asked)
 		shell_tab_end_fullscreen(state);
+
+	/* A security key this page asked for is given up: the system's question is over a page no longer shown. */
+	shell_keys_abort(&state->keys, view);
 
 	/* What is about this page: its question, a press that may drag its picture, its held keys, buttons, composed text and fingers, and the field a mail code was asked for. */
 	shell_prompt_switch(&state->prompt, &state->render);
@@ -2419,14 +2468,12 @@ shell_open_string(
 	return copy;
 }
 
-/* Carries out the requests for windows that pages made since the last round, oldest first. */
+/* Carries out the requests pages made to open pages since the last round, oldest first. */
 static void
 shell_open_pending(
 	struct shell_program *program)
 {
 	struct shell_open *open;
-	struct shell_state *made;
-	int error;
 
 	while (program->opens != NULL) {
 		open = program->opens;
@@ -2435,15 +2482,112 @@ shell_open_pending(
 			program->opens_last = NULL;
 
 		/* A program that is ending opens nothing. */
-		if (!program->quitting) {
-			error = shell_window_create(program, open, &made);
-			if (error != 0) {
-				printf("ZBROWSER WINDOW error id=%u error=%d\n", program->next_id - 1U, error);
-				fflush(stdout);
-			}
-		}
+		if (!program->quitting)
+			shell_open_carry(program, open);
+
+		/* The request is done with. */
 		shell_open_free(open);
 	}
+}
+
+/*
+ * Carries out one request: a tab of the window that asked, right of the tab
+ * that asked, or a window of its own for a popup, or when that window is
+ * gone.  A window of its most tabs refuses it.
+ */
+static void
+shell_open_carry(
+	struct shell_program *program,
+	const struct shell_open *open)
+{
+	struct shell_state *from;
+	struct shell_state *made;
+	int error;
+
+	/* A tab of the window that asked. */
+	from = open->from_window;
+	if (!open->popup && from != NULL && !from->window.closed) {
+		error = shell_tab_open(from, open, open->from);
+		if (error == ENOSPC) {
+			printf("ZBROWSER TAB refused count=%u\n", from->tab_count);
+			fflush(stdout);
+			return;
+		}
+
+		/* Another failure is said. */
+		if (error != 0) {
+			printf("ZBROWSER ERROR tab-open error=%s\n", wb_os_error_text(error));
+			fflush(stdout);
+		}
+
+		/* Carried out (or said why not). */
+		return;
+	}
+
+	/* A window of its own. */
+	error = shell_window_create(program, open, &made);
+	if (error != 0) {
+		printf("ZBROWSER WINDOW error id=%u error=%d\n", program->next_id - 1U, error);
+		fflush(stdout);
+	}
+}
+
+/*
+ * Gives the size a popup window a page asked for opens at, in the window's
+ * units: the request's, or the options' where it names none, no smaller than
+ * the least popup and no larger than the screen of the window that asked
+ * (SHELL_POPUP_MAX where it is not known).
+ */
+static void
+shell_popup_size(
+	const struct shell_open *open,
+	const struct shell_options *options,
+	uint32_t *width,
+	uint32_t *height)
+{
+	const struct shell_state *from;
+	uint32_t most_width;
+	uint32_t most_height;
+
+	/* The screen's size, as the window that asked was last told it. */
+	most_width = SHELL_POPUP_MAX;
+	most_height = SHELL_POPUP_MAX;
+	from = open->from_window;
+	if (from != NULL && from->window.screen_width > 0 && from->window.screen_height > 0) {
+		most_width = (uint32_t)from->window.screen_width;
+		most_height = (uint32_t)from->window.screen_height;
+	}
+
+	/* Each side within its bounds. */
+	*width = shell_popup_side(open->width, options->width, SHELL_POPUP_MIN_WIDTH, most_width);
+	*height = shell_popup_side(open->height, options->height, SHELL_POPUP_MIN_HEIGHT, most_height);
+}
+
+/* Gives one side of a popup window: the one asked for (usual for none), no larger than most and no smaller than least. */
+static uint32_t
+shell_popup_side(
+	unsigned asked,
+	uint32_t usual,
+	uint32_t least,
+	uint32_t most)
+{
+	uint32_t side;
+
+	/* The one asked for, or the usual one. */
+	side = usual;
+	if (asked != 0U)
+		side = asked;
+
+	/* Within the screen, and the least even on a screen smaller than it. */
+	if (side > most)
+		side = most;
+
+	/* The least last, which wins. */
+	if (side < least)
+		side = least;
+
+	/* Succeeded: the side. */
+	return side;
 }
 
 /*
@@ -2508,7 +2652,12 @@ shell_open_window(
 		return ENOMEM;
 	}
 
-	/* The tab that asked, unless the page asked for one without an opener. */
+	/* Who asked, and the window it asks for; the tab again for its sessionStorage, unless without an opener. */
+	open->from_window = state;
+	open->from = tab;
+	open->popup = request->popup;
+	open->width = request->width;
+	open->height = request->height;
 	if (!request->noopener)
 		open->source = tab;
 
@@ -2930,12 +3079,12 @@ shell_input(
 		error = shell_text(state, event);
 		break;
 	case SHELL_EVENT_OPEN:
-		/* A later start's first URL opens here, as if typed (the window has one page); the list is freed. */
+		/* A later start's first URL opens in a new tab here, as if typed; the list is freed. */
 		if (event->data != NULL && event->data[0] != '\0') {
 			said = shell_log_text(room, event->data);
 			printf("ZBROWSER OPEN handed=%s\n", said);
 			fflush(stdout);
-			shell_follow_typed(state, event->data);
+			shell_open_handed(state, event->data);
 		}
 		free(event->data);
 		break;
@@ -3579,24 +3728,84 @@ shell_follow_typed(
 	const char *typed)
 {
 	char location[SHELL_LOCATION_OUT_MAX];
+	int error;
+
+	/* What was typed, as an absolute location. */
+	error = shell_typed_location(state, typed, location, sizeof(location));
+	if (error != 0)
+		return;
+
+	/* Opened as a new step of the page shown. */
+	shell_follow(state, location);
+}
+
+/*
+ * Resolves typed words into an absolute location (shell_location_typed, with
+ * the front tab's search) and writes the line the tests read.  Returns 0, or
+ * an error after saying why.
+ */
+static int
+shell_typed_location(
+	struct shell_state *state,
+	const char *typed,
+	char *location,
+	size_t size)
+{
 	enum shell_typed_kind kind;
 	int error;
 	char url_room[SHELL_LOG_URL_ROOM];
 	char room[SHELL_LOG_TEXT_ROOM];
 	const char *said;
 
-	/* What was typed, as an absolute location. */
-	error = shell_location_typed(typed, state->tab->search, location, sizeof(location), &kind);
+	/* The location meant. */
+	error = shell_location_typed(typed, state->tab->search, location, size, &kind);
 	if (error != 0) {
 		said = shell_log_text(room, typed);
 		printf("ZBROWSER ERROR location typed=%s error=%s\n", said, wb_os_error_text(error));
 		fflush(stdout);
-		return;
+		return error;
 	}
+
+	/* What it was taken for. */
 	said = shell_log_url(url_room, location);
 	printf("ZBROWSER location typed=%s url=%s\n", shell_location_kind_name(kind), said);
 	fflush(stdout);
-	shell_follow(state, location);
+
+	/* Succeeded: the location. */
+	return 0;
+}
+
+/* Opens what a later start handed over in a new tab of the window, as if typed; a window of its most tabs takes none. */
+static void
+shell_open_handed(
+	struct shell_state *state,
+	const char *typed)
+{
+	struct shell_open open;
+	char location[SHELL_LOCATION_OUT_MAX];
+	int error;
+
+	/* The location meant. */
+	error = shell_typed_location(state, typed, location, sizeof(location));
+	if (error != 0)
+		return;
+
+	/* A new tab whose first page it is. */
+	memset(&open, 0, sizeof(open));
+	open.url = location;
+	open.typed = 1;
+	error = shell_tab_open(state, &open, NULL);
+	if (error == ENOSPC) {
+		printf("ZBROWSER TAB refused count=%u\n", state->tab_count);
+		fflush(stdout);
+		return;
+	}
+
+	/* Another failure is said. */
+	if (error != 0) {
+		printf("ZBROWSER ERROR tab-open error=%s\n", wb_os_error_text(error));
+		fflush(stdout);
+	}
 }
 
 /*
@@ -3876,7 +4085,7 @@ shell_surface_fallback(
 	shell_titlebar_close(&state->titlebar);
 
 	/* The pages' requests that wait on this window are answered, as cancelled, and what was held on it is forgotten. */
-	shell_keys_abort(&state->keys);
+	shell_keys_abort(&state->keys, NULL);
 	shell_clipboard_fail(&state->clipboard, state->window.kui);
 	shell_held_forget(state, SHELL_FORGET_ALL);
 	shell_window_drop(&state->window);
@@ -3920,6 +4129,8 @@ shell_window_up(
 	unsigned present)
 {
 	const char *title;
+	uint32_t width;
+	uint32_t height;
 	int fullscreen;
 	int status;
 	int error;
@@ -3929,8 +4140,12 @@ shell_window_up(
 	if (title[0] == '\0')
 		title = SHELL_PRODUCT_NAME;
 
+	/* The size the options give, or the one a popup window was asked for at. */
+	width = state->open_width != 0U ? state->open_width : options->width;
+	height = state->open_height != 0U ? state->open_height : options->height;
+
 	/* The window, with the title. */
-	status = shell_window_open(&state->window, state->program->app, options->width, options->height, title, present);
+	status = shell_window_open(&state->window, state->program->app, width, height, title, present);
 	if (status != 0) {
 		fprintf(stderr, "browser: cannot open a window: %s\n", wb_os_error_text(errno));
 		return 1;
@@ -4111,6 +4326,14 @@ static void
 shell_release(
 	struct shell_state *state)
 {
+	struct shell_open *open;
+
+	/* A request that waits from this window opens in a window of its own. */
+	for (open = state->program->opens; open != NULL; open = open->next) {
+		if (open->from_window == state)
+			open->from_window = NULL;
+	}
+
 	/* The reads of the clipboard, whose pastes are let go while the window is there; the view hears no more of them. */
 	state->window.clipboard = NULL;
 	shell_clipboard_close(&state->clipboard, state->window.kui);
@@ -4430,11 +4653,19 @@ shell_authenticate(
 {
 	struct shell_tab *tab;
 	struct shell_state *state;
+	struct kl_window *window;
+	int front;
 
-	/* The request, or the end of one. */
+	/* The request, or the end of one; a page not shown asks over no window, which refuses it. */
 	tab = context;
 	state = tab->window;
-	shell_keys_start(&state->keys, state->window.kui, view, request);
+	front = shell_tab_shown(tab);
+	window = NULL;
+	if (front)
+		window = state->window.kui;
+
+	/* Started, or refused without a window. */
+	shell_keys_start(&state->keys, window, view, request);
 }
 
 /* The view's callback: the page writes the clipboard or a paste reads it, over the window the page is in. */

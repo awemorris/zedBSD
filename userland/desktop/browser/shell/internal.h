@@ -940,7 +940,7 @@ void shell_keys_open(struct shell_keys *keys, struct kl_app *app);
 void shell_keys_start(struct shell_keys *keys, struct kl_window *window, struct browser_view *view, const struct browser_authenticator_request *request);
 void shell_keys_round(struct shell_keys *keys);
 void shell_keys_close(struct shell_keys *keys);
-void shell_keys_abort(struct shell_keys *keys);
+void shell_keys_abort(struct shell_keys *keys, const struct browser_view *view);
 void shell_keys_drop(struct shell_keys *keys, const struct browser_view *view);
 enum browser_authenticator_status shell_keys_status(unsigned error);
 

@@ -16,7 +16,7 @@
  *   settle MS | move T | down T [button] | up T [button] | click T | dblclick T | rclick T
  *   drag T1 T2 | wheel T DX DY | key NAME [shift] [ctrl] [alt] [meta] | type TEXT | tab [shift] | escape
  *   leave | shot NAME | load URL | wait-load MS | mark NAME | stats | interactive T MS | pad DY | quit
- *   ime-preedit [TEXT] | ime-commit TEXT | ime-state
+ *   ime-preedit [TEXT] | ime-commit TEXT | ime-state | open URL
  *   window N | close | wait-window N MS
  *   wait-quiet MS LIMIT [#id] | wait-play LIMIT
  *   touch-down ID T | touch-move ID T | touch-up ID | touch-cancel
@@ -42,6 +42,8 @@
  * queues the screen's; the text composed has its cursor at its end, and no
  * text ends the composing.  "ime-state" writes "ZBROWSER AUTOPILOT ime target=N
  * caret=X,Y,W,H", what takes an input method's text now and where its caret is.
+ * "open URL" queues the URL in the window's input as a later start of the
+ * program hands it over (SHELL_EVENT_OPEN).
  *
  * Each command is written as "ZBROWSER AUTOPILOT >> <line>" before it runs.
  * A command that waits (settle, wait-load, interactive) does not hold the
@@ -239,6 +241,7 @@ static void autopilot_command(struct shell_autopilot *autopilot, struct shell_wi
 static void autopilot_touch(struct shell_autopilot *autopilot, struct shell_window *window, char **words, unsigned count);
 static void autopilot_touch_push(struct shell_window *window, unsigned type, int32_t id, float x, float y);
 static void autopilot_escape(struct shell_window *window);
+static void autopilot_open(struct shell_autopilot *autopilot, struct shell_window *window, const char *url);
 static void autopilot_ime_text(struct shell_autopilot *autopilot, struct shell_window *window, int type, const char *text);
 static void autopilot_ime_state(struct browser_view *view);
 static void autopilot_pointer(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, char **words, unsigned count);
@@ -925,6 +928,14 @@ autopilot_command(
 		return;
 	}
 
+	/* Hands the window a URL as a later start of the program does, which the loop takes before the next command. */
+	differs = strcmp(words[0], "open");
+	if (differs == 0 && count == 2U) {
+		autopilot->turn++;
+		autopilot_open(autopilot, window, words[1]);
+		return;
+	}
+
 	/* Writes what takes an input method's text and where its caret is. */
 	differs = strcmp(words[0], "ime-state");
 	if (differs == 0 && count == 1U) {
@@ -1205,6 +1216,42 @@ autopilot_ime_text(
 		event->begin = (int32_t)length;
 		event->end = (int32_t)length;
 	}
+
+	/* The loop takes it before the next command. */
+	autopilot->retarget = 1;
+}
+
+/*
+ * Queues a URL in the window's queue of inputs, as a later start of the
+ * program's list is queued (the window frees it; a full queue drops it).
+ */
+static void
+autopilot_open(
+	struct shell_autopilot *autopilot,
+	struct shell_window *window,
+	const char *url)
+{
+	struct shell_event *event;
+	char *data;
+	unsigned slot;
+
+	/* A full queue drops the input. */
+	if (window->event_count == SHELL_WINDOW_EVENTS)
+		return;
+
+	/* The list of one URL, which the one who takes the event frees. */
+	data = strdup(url);
+	if (data == NULL)
+		return;
+
+	/* The input, after the ones before it. */
+	slot = (window->event_first + window->event_count) % SHELL_WINDOW_EVENTS;
+	window->event_count++;
+	event = &window->events[slot];
+	memset(event, 0, sizeof(*event));
+	event->type = SHELL_EVENT_OPEN;
+	event->modifiers = window->modifiers;
+	event->data = data;
 
 	/* The loop takes it before the next command. */
 	autopilot->retarget = 1;

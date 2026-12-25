@@ -204,22 +204,29 @@ shell_keys_close(
 }
 
 /*
- * Stops every operation that is left and answers its page that it was not
- * allowed (cancelled): the window it was asked over goes, and another takes
- * its place.
+ * Answers each operation that runs for a view (NULL: every view) as not
+ * allowed: its window is about to go, or its page is no longer shown.
  */
 void
 shell_keys_abort(
-	struct shell_keys *keys)
+	struct shell_keys *keys,
+	const struct browser_view *view)
 {
 	size_t index;
 
-	/* Each operation that runs. */
+	/* Each operation that runs for it. */
 	for (index = 0U;
 	     index < SHELL_KEYS_MAX;
 	     index++) {
-		if (keys->requests[index].used)
-			shell_keys_answer(&keys->requests[index], KL_SECURITY_KEY_ERROR_NOT_ALLOWED);
+		if (!keys->requests[index].used)
+			continue;
+
+		/* Another view's stays. */
+		if (view != NULL && keys->requests[index].view != view)
+			continue;
+
+		/* Its page is told it was not allowed. */
+		shell_keys_answer(&keys->requests[index], KL_SECURITY_KEY_ERROR_NOT_ALLOWED);
 	}
 }
 
