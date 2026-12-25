@@ -3684,6 +3684,13 @@ test_header_end_to_end(void)
 	CHECK_I64(status, 0);
 	snprintf(path, sizeof(path), "%s/a.out", run_directory);
 	CHECK_I64(file_exists(path), 0);
+
+	/* A header's macro writes an attribute with a prefix, and the macro reads the same in every edition before C23. */
+	write_file_in_run("attr.h", "#define USED [[gnu::used]]\n");
+	write_file_in_run("attr.c", "#include \"attr.h\"\nUSED static int x;\n");
+	snprintf(command, sizeof(command), "cd '%s' && for s in c89 c99 c11 gnu17; do '%s/cc' -std=$s -Werror -c attr.c -o attr.o --sysroot /s -nostdinc 2> attr.err || exit 1; done", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
 }
 
 /* Runs a tool with words in the run's directory "extra", without a sysroot, and keeps its output in out.txt and err.txt there: the exit status. */

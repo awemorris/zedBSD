@@ -925,7 +925,6 @@ static int
 accept_scope(
 	struct fe_ctx *ctx)
 {
-	const struct fe_token *first_tok;
 	const struct fe_token *second_tok;
 	int first;
 	int second;
@@ -946,10 +945,9 @@ accept_scope(
 	if (first == 0 || second == 0)
 		return 0;
 
-	first_tok = fe_peek(&ctx->lexer, 0);
+	/* Where the colons stand says nothing for a macro, so the space before the second one decides. */
 	second_tok = fe_peek(&ctx->lexer, 1);
-	if (second_tok->loc.line != first_tok->loc.line ||
-	    second_tok->loc.column != first_tok->loc.column + 1)
+	if (second_tok->preceded_by_space != 0)
 		return 0;
 
 	fe_advance(&ctx->lexer);

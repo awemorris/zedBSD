@@ -325,6 +325,7 @@ struct fe_token {
 	size_t element_count;		/* FE_T_STRING: elements including the terminating zero */
 	unsigned element_size;		/* FE_T_STRING: 1, or the wchar_t size */
 	int from_system_header;		/* the pp token carried PP_TOKEN_SYSTEM_HEADER */
+	int preceded_by_space;		/* white space, a comment or the start of a line came before the pp token (PP_TOKEN_LEADING_SPACE or PP_TOKEN_LINE_START) */
 	struct fe_pragma *pragmas;	/* the pragma lines met just before this token, in source order; NULL for none */
 };
 
