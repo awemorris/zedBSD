@@ -23,8 +23,8 @@
 #define UART_LSR		(MP1_UART_BASE + 0x14UL)
 #define UART_LSR_THRE		0x20U
 
-/* How long one character waits for room before it is dropped. */
-#define UART_ROOM_TICKS		(2ULL * MP1_TICKS_PER_MILLISECOND)
+/* How long one character waits for room, in milliseconds, before it is dropped. */
+#define UART_ROOM_MS		2U
 
 /* The digits of a number in base 16. */
 static const char uart_digits[] = "0123456789abcdef";
@@ -44,7 +44,7 @@ mp1_uart_putc(
 	uint32_t status;
 
 	/* Waits for room in the transmitter, but not for long. */
-	deadline = mp1_time() + UART_ROOM_TICKS;
+	deadline = mp1_time() + mp1_ticks(UART_ROOM_MS);
 	for (;;) {
 		status = mp1_read32(UART_LSR);
 		if ((status & UART_LSR_THRE) != 0U)

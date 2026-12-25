@@ -37,13 +37,16 @@ Memory
 Stages
 ------
 
-Stage 1 initializes the SD card from the start, then reads stage 2: the
-header first, whose checksum is verified before anything in it is used, then
-the rest, whose CRC-32 is verified.  If the slot at block 32 is bad, the copy
-at block 1024 is tried.  It enters stage 2 with the address of a record in
-`a0`: the magic "MPH1", a version, the size, whether the card is addressed by
-block, the card's relative address, and which copy was used.  Stage 2 goes on
-with the card without initializing it again.
+Stage 1 initializes the SD card from the start (trying up to three times),
+then reads stage 2: the header first, whose checksum is verified before
+anything in it is used, then the rest, whose CRC-32 is verified.  If the slot
+at block 32 is bad, the copy at block 1024 is tried.  It enters stage 2 with
+the address of a record in `a0`: the magic "MPH1", a version, the size, whether
+the card is addressed by block, the card's relative address, and which copy was
+used.  Stage 2 goes on with the card without initializing it again.
+
+The time limits and the card clock follow the CPU and peripheral clock rates
+that the system registers report.
 
 When a stage cannot go on, it writes one line `loader: what: how` to the
 serial console, shows a code on the LEDs and waits.  It does not restart the
@@ -74,9 +77,10 @@ with the usual tools.
     mp1-stage.py check card.img
 
 `install` needs an image with an MBR whose first partition starts at block
-2048 or later, and changes only the first 28 bytes of block 0.  `check` verifies
-what the ROM and stage 1 verify, on both copies of stage 2, and prints the
-state of each; it fails only when the ROM or stage 1 would stop.
+2048 or later, and changes only the first 28 bytes of block 0.  If it is
+interrupted, run it again.  `check` verifies the ROM's header, that stage 1 is
+there (by its first instruction) and both copies of stage 2 as stage 1 does,
+and prints the state of each copy; it fails when the ROM or stage 1 would stop.
 
 Building and testing
 --------------------
@@ -84,5 +88,6 @@ Building and testing
     /usr/bin/python3 tests/mp1-stage-host-test.py
 
 builds stage 1 and the probe with clang and with zcc (`make toolchain-zcc`),
-checks the results and tests the tool.  The loader is not yet built by the
+checks the results, runs the SD card code against a model of the controller and
+a card, and tests the tool.  The loader is not yet built by the
 make files of the tree.

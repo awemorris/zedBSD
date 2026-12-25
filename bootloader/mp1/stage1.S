@@ -17,14 +17,15 @@
 	.globl	_start
 	.balign	4
 _start:
-	/* No interrupt is ever taken. */
+	/*
+	 * No interrupt is ever taken.  tools/mp1-stage.py knows stage 1 by this
+	 * first instruction; change the two together.
+	 */
 	csrw	0x304, zero		/* mie */
 	csrci	0x300, 8		/* mstatus.MIE */
 
-	/* Sets the stack and the place an exception goes. */
+	/* Sets the stack. */
 	lla	sp, __stack_top
-	lla	t0, trap_entry
-	csrw	0x305, t0		/* mtvec */
 
 	/* Clears bss, which holds no data from the card. */
 	lla	t0, __bss_start
@@ -36,6 +37,13 @@ clear_bss:
 	j	clear_bss
 
 enter_main:
+	/*
+	 * Sets the place an exception goes, only now that the flag it reads in bss
+	 * is clear; until here the handler of the stage before is in place.
+	 */
+	lla	t0, trap_entry
+	csrw	0x305, t0		/* mtvec */
+
 	call	mp1_stage1_main
 halt:
 	wfi

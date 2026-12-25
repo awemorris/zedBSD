@@ -13,8 +13,13 @@
 
 #include "mp1.h"
 
-/* Set while a stop or an exception is being reported; it is never cleared. */
-static uint32_t stop_reporting;
+/*
+ * Set while a stop or an exception is being reported, and never cleared.  It is
+ * volatile because the trap entry reads it at any instruction.
+ */
+static volatile uint32_t stop_reporting;
+
+static void stop_show(uint32_t led);
 
 /*
  * Waits for ever without touching any device.
@@ -34,9 +39,8 @@ void
 mp1_halt(
 	uint32_t led)
 {
-	/* Takes the LEDs from the hardware and shows the code. */
-	mp1_write32(MP1_SYSREGS_LED, MP1_LED_SOFTWARE | led);
-
+	/* Shows the code and stays. */
+	stop_show(led);
 	mp1_wait();
 }
 
@@ -52,6 +56,9 @@ mp1_stop(
 	/* An exception while this line goes out must not report on top of it. */
 	stop_reporting = 1;
 
+	/* The code goes out first, in case the console is what fails. */
+	stop_show(led);
+
 	/* Writes the line. */
 	mp1_uart_puts("loader: ");
 	mp1_uart_puts(what);
@@ -59,7 +66,7 @@ mp1_stop(
 	mp1_uart_puts(how);
 	mp1_uart_puts("\n");
 
-	mp1_halt(led);
+	mp1_wait();
 }
 
 /*
@@ -76,6 +83,9 @@ mp1_trap(
 		mp1_wait();
 	stop_reporting = 1;
 
+	/* The code goes out first, in case the console is what fails. */
+	stop_show(MP1_LED_EXCEPTION);
+
 	/* Writes the cause, the instruction and the address. */
 	mp1_uart_puts("loader: exception: cause ");
 	mp1_uart_put_hex(cause, 16);
@@ -85,5 +95,14 @@ mp1_trap(
 	mp1_uart_put_hex(value, 16);
 	mp1_uart_puts("\n");
 
-	mp1_halt(MP1_LED_EXCEPTION);
+	mp1_wait();
+}
+
+/* Takes the LEDs from the hardware and shows a code. */
+static void
+stop_show(
+	uint32_t led)
+{
+	/* The pattern and the bit that gives software the LEDs, in one write. */
+	mp1_write32(MP1_SYSREGS_LED, MP1_LED_SOFTWARE | led);
 }

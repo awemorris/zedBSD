@@ -68,11 +68,9 @@
 #define SD_IRQ_ALL		0x7U
 
 /*
- * The clock dividers of a 100 MHz source (rate = source / (2 * (div + 1)))
- * and the rates they give.
+ * The fastest card clocks the loader uses.  The controller divides the
+ * peripheral clock: rate = source / (2 * (divider + 1)).
  */
-#define SD_DIV_IDENTIFY		124U
-#define SD_DIV_TRANSFER		1U
 #define SD_HZ_IDENTIFY		400000U
 #define SD_HZ_TRANSFER		25000000U
 
@@ -83,19 +81,24 @@
 #define SD_LIMIT_SHORT		1024U
 #define SD_LIMIT_MAX		0x00FFFFFFU
 
-/* The software time limits, each longer than the hardware's. */
-#define SD_IDLE_TICKS		(10ULL * MP1_TICKS_PER_MILLISECOND)
-#define SD_RESPONSE_TICKS	(100ULL * MP1_TICKS_PER_MILLISECOND)
-#define SD_DATA_TICKS		(2000ULL * MP1_TICKS_PER_MILLISECOND)
-#define SD_POWER_UP_TICKS	(1000ULL * MP1_TICKS_PER_MILLISECOND)
-#define SD_RECOVER_TICKS	(1000ULL * MP1_TICKS_PER_MILLISECOND)
+/* The software time limits in milliseconds, each longer than the hardware's. */
+#define SD_IDLE_MS		10U
+#define SD_RESPONSE_MS		100U
+#define SD_DATA_MS		2000U
+#define SD_POWER_UP_MS		1000U
+#define SD_RECOVER_MS		1000U
 
-/* How many times one block is read before the read fails. */
+/* How many times the card is initialized, and one block read, before failing. */
+#define SD_INIT_ATTEMPTS	3U
 #define SD_READ_ATTEMPTS	3U
 
 /*
  * The card's status in an R1 response: the bits that fail a command, the bit
  * that says the next command is an application one, and the state field.
+ *
+ * ILLEGAL_COMMAND and COM_CRC_ERROR (bits 22 and 23) are left out on purpose:
+ * they report the command before this one, and a version 1 card shows one after
+ * CMD8, as any card does after a CMD12 it did not need.
  *
  * Values referenced: SD Physical Layer Simplified Specification (the card
  * status table).
@@ -119,6 +122,8 @@
 #define SD_OCR_POWERED_UP	0x80000000U
 #define SD_BUS_WIDTH_FOUR	2U
 
+static int sd_bring_up(struct mp1_sd_card *card);
+static void sd_set_clock(struct mp1_sd_card *card, uint32_t limit_hz);
 static void sd_delay(uint64_t ticks);
 static int sd_wait_idle(void);
 static void sd_stop_engine(const struct mp1_sd_card *card);
@@ -136,84 +141,28 @@ static void sd_recover(const struct mp1_sd_card *card);
 /*
  * Initializes the card from a controller in any state.
  *
- * The card is left selected, four bits wide, at 25 MHz.
- *
- * Procedure referenced: Lumiere GPU b74b1723 fw/bootrom-moonphaser/bootrom.c
- * (sd_init), and SD Physical Layer Simplified Specification (the card
- * identification and data transfer modes).
+ * The card is left selected, four bits wide, at no more than 25 MHz.  A lost
+ * or damaged response is not fatal: the whole sequence starts over, from the
+ * reset of the controller, up to three times.
  */
 int
 mp1_sd_init(
 	struct mp1_sd_card *card)
 {
-	uint32_t response;
-	int version2;
+	uint32_t attempt;
 	int error;
 
-	/* Starts the controller over, so that nothing the ROM left matters. */
-	error = sd_reset_controller(card);
-	if (error != MP1_SD_OK)
-		return error;
+	/* Repeats the whole sequence until it works. */
+	error = MP1_SD_OK;
+	for (attempt = 0; attempt < SD_INIT_ATTEMPTS; attempt++) {
+		error = sd_bring_up(card);
+		if (error == MP1_SD_OK)
+			break;
+	}
 
-	/* Puts the card in the idle state. */
-	error = sd_command(card, 0U, 0U, NULL);
+	/* The failure of the last attempt is the one reported. */
 	if (error != MP1_SD_OK)
 		return error;
-
-	/* Asks for the interface condition; a version 1 card does not answer. */
-	response = 0;
-	version2 = 1;
-	error = sd_command(card, 8U | SD_CMD_SHORT | SD_CMD_CHECK_CRC, SD_CMD8_PATTERN, &response);
-	if (error == MP1_SD_NO_RESPONSE)
-		version2 = 0;
-	else if (error != MP1_SD_OK)
-		return error;
-	else if ((response & 0xFFFU) != SD_CMD8_PATTERN)
-		return MP1_SD_UNUSABLE_CARD;
-
-	/* Waits until the card has powered up and says how it is addressed. */
-	error = sd_power_up(card, version2);
-	if (error != MP1_SD_OK)
-		return error;
-
-	/* Moves the card to the identification state, and asks for its address. */
-	error = sd_command(card, 2U | SD_CMD_LONG | SD_CMD_CHECK_CRC, 0U, NULL);
-	if (error != MP1_SD_OK)
-		return error;
-	error = sd_command(card, 3U | SD_CMD_SHORT | SD_CMD_CHECK_CRC, 0U, &response);
-	if (error != MP1_SD_OK)
-		return error;
-	card->rca = response >> 16;
-	if (card->rca == 0U)
-		return MP1_SD_UNUSABLE_CARD;
-
-	/* Selects the card; it may hold the data line while it gets ready. */
-	error = sd_checked_command(card, 7U | SD_CMD_SHORT | SD_CMD_CHECK_CRC | SD_CMD_CHECK_BUSY, card->rca << 16);
-	if (error != MP1_SD_OK)
-		return error;
-
-	/* Fixes the block length a byte-addressed card reads. */
-	error = sd_checked_command(card, 16U | SD_CMD_SHORT | SD_CMD_CHECK_CRC, MP1_BLOCK_BYTES);
-	if (error != MP1_SD_OK)
-		return error;
-
-	/* Switches the card to four data lines. */
-	error = sd_announce_application(card);
-	if (error != MP1_SD_OK)
-		return error;
-	error = sd_checked_command(card, 6U | SD_CMD_SHORT | SD_CMD_CHECK_CRC, SD_BUS_WIDTH_FOUR);
-	if (error != MP1_SD_OK)
-		return error;
-
-	/* Switches the controller to the same, and to the transfer clock. */
-	error = sd_wait_idle();
-	if (error != MP1_SD_OK)
-		return error;
-	card->control = SD_CTRL_CLK_EN | SD_CTRL_BUS4;
-	mp1_write32(SD_CTRL, card->control);
-	mp1_write32(SD_CLKDIV, SD_DIV_TRANSFER);
-	card->clock_hz = SD_HZ_TRANSFER;
-	sd_delay(MP1_TICKS_PER_MILLISECOND / 100U);
 
 	/* Succeeded: the card takes reads. */
 	return MP1_SD_OK;
@@ -232,7 +181,7 @@ mp1_sd_resume(
 	card->block_addressed = block_addressed;
 	card->rca = rca;
 	card->control = SD_CTRL_CLK_EN | SD_CTRL_BUS4;
-	card->clock_hz = SD_HZ_TRANSFER;
+	sd_set_clock(card, SD_HZ_TRANSFER);
 }
 
 /*
@@ -337,6 +286,112 @@ mp1_sd_result_name(
 	return "unknown error";
 }
 
+/*
+ * Brings the card from any state to four bits wide at the transfer clock.
+ *
+ * Procedure referenced: Lumiere GPU b74b1723 fw/bootrom-moonphaser/bootrom.c
+ * (sd_init), and SD Physical Layer Simplified Specification (the card
+ * identification and data transfer modes).
+ */
+static int
+sd_bring_up(
+	struct mp1_sd_card *card)
+{
+	uint32_t response;
+	int version2;
+	int error;
+
+	/* Starts the controller over, so that nothing the ROM left matters. */
+	error = sd_reset_controller(card);
+	if (error != MP1_SD_OK)
+		return error;
+
+	/* Puts the card in the idle state. */
+	error = sd_command(card, 0U, 0U, NULL);
+	if (error != MP1_SD_OK)
+		return error;
+
+	/* Asks for the interface condition; a version 1 card does not answer. */
+	response = 0;
+	version2 = 1;
+	error = sd_command(card, 8U | SD_CMD_SHORT | SD_CMD_CHECK_CRC, SD_CMD8_PATTERN, &response);
+	if (error == MP1_SD_NO_RESPONSE)
+		version2 = 0;
+	else if (error != MP1_SD_OK)
+		return error;
+	else if ((response & 0xFFFU) != SD_CMD8_PATTERN)
+		return MP1_SD_UNUSABLE_CARD;
+
+	/* Waits until the card has powered up and says how it is addressed. */
+	error = sd_power_up(card, version2);
+	if (error != MP1_SD_OK)
+		return error;
+
+	/* Moves the card to the identification state, and asks for its address. */
+	error = sd_command(card, 2U | SD_CMD_LONG | SD_CMD_CHECK_CRC, 0U, NULL);
+	if (error != MP1_SD_OK)
+		return error;
+	error = sd_command(card, 3U | SD_CMD_SHORT | SD_CMD_CHECK_CRC, 0U, &response);
+	if (error != MP1_SD_OK)
+		return error;
+	card->rca = response >> 16;
+	if (card->rca == 0U)
+		return MP1_SD_UNUSABLE_CARD;
+
+	/* Selects the card; it may hold the data line while it gets ready. */
+	error = sd_checked_command(card, 7U | SD_CMD_SHORT | SD_CMD_CHECK_CRC | SD_CMD_CHECK_BUSY, card->rca << 16);
+	if (error != MP1_SD_OK)
+		return error;
+
+	/* Fixes the block length a byte-addressed card reads. */
+	error = sd_checked_command(card, 16U | SD_CMD_SHORT | SD_CMD_CHECK_CRC, MP1_BLOCK_BYTES);
+	if (error != MP1_SD_OK)
+		return error;
+
+	/* Switches the card to four data lines. */
+	error = sd_announce_application(card);
+	if (error != MP1_SD_OK)
+		return error;
+	error = sd_checked_command(card, 6U | SD_CMD_SHORT | SD_CMD_CHECK_CRC, SD_BUS_WIDTH_FOUR);
+	if (error != MP1_SD_OK)
+		return error;
+
+	/* Switches the controller to the same, and to the transfer clock. */
+	error = sd_wait_idle();
+	if (error != MP1_SD_OK)
+		return error;
+	card->control = SD_CTRL_CLK_EN | SD_CTRL_BUS4;
+	mp1_write32(SD_CTRL, card->control);
+	sd_set_clock(card, SD_HZ_TRANSFER);
+
+	/* Succeeded: the card takes reads. */
+	return MP1_SD_OK;
+}
+
+/*
+ * Sets the card clock to the fastest one not above limit_hz, and waits for it
+ * to take effect.  The controller must be idle.
+ */
+static void
+sd_set_clock(
+	struct mp1_sd_card *card,
+	uint32_t limit_hz)
+{
+	uint32_t source_hz;
+	uint32_t divider;
+
+	/* The peripheral clock the controller divides. */
+	source_hz = mp1_clock_hz(MP1_SYSREGS_PERIPH_HZ, MP1_PERIPH_HZ_ASSUMED);
+
+	/* Rounds the divider up, so that the card is never faster than asked. */
+	divider = (source_hz + 2U * limit_hz - 1U) / (2U * limit_hz) - 1U;
+	mp1_write32(SD_CLKDIV, divider);
+	card->clock_hz = source_hz / (2U * (divider + 1U));
+
+	/* Lets the new clock run for 10 microseconds. */
+	sd_delay(mp1_ticks(1U) / 100U);
+}
+
 /* Waits for a number of time counter ticks. */
 static void
 sd_delay(
@@ -361,7 +416,7 @@ sd_wait_idle(void)
 	uint32_t status;
 
 	/* Polls until no engine is busy. */
-	deadline = mp1_time() + SD_IDLE_TICKS;
+	deadline = mp1_time() + mp1_ticks(SD_IDLE_MS);
 	for (;;) {
 		status = mp1_read32(SD_STATUS);
 		if ((status & (SD_STATUS_CMD_BUSY | SD_STATUS_DAT_BUSY | SD_STATUS_INIT_BUSY)) == 0U)
@@ -422,12 +477,12 @@ sd_issue(
 
 	/* A command with data or busy waits longer, in card clocks and in time. */
 	limit = SD_LIMIT_SHORT;
-	wait_ticks = SD_RESPONSE_TICKS;
+	wait_ticks = mp1_ticks(SD_RESPONSE_MS);
 	if ((command & (SD_CMD_DATA | SD_CMD_CHECK_BUSY)) != 0U) {
 		limit = card->clock_hz;
 		if (limit > SD_LIMIT_MAX)
 			limit = SD_LIMIT_MAX;
-		wait_ticks = SD_DATA_TICKS;
+		wait_ticks = mp1_ticks(SD_DATA_MS);
 	}
 
 	/* Clears the old events, so that the new ones are this command's. */
@@ -459,14 +514,9 @@ sd_issue(
 	}
 
 	/* Takes the faults of the response and of the busy that follows it. */
-	if ((status & SD_STATUS_BUSY_DROP) != 0U)
-		return MP1_SD_HOST_ERROR;
-	if ((status & SD_STATUS_CMD_TIMEOUT) != 0U)
-		return MP1_SD_NO_RESPONSE;
-	if ((status & SD_STATUS_CMD_CRC) != 0U)
-		return MP1_SD_RESPONSE_CRC;
-	if ((status & SD_STATUS_DAT_TIMEOUT) != 0U)
-		return MP1_SD_DATA_TIMEOUT;
+	error = sd_fault(status);
+	if (error != MP1_SD_OK)
+		return error;
 
 	/* Hands back the response of a command that asked for one. */
 	if (response != NULL)
@@ -554,7 +604,7 @@ sd_reset_controller(
 	card->block_addressed = 0;
 	card->rca = 0;
 	card->control = 0;
-	card->clock_hz = SD_HZ_IDENTIFY;
+	card->clock_hz = 0;
 
 	/* Empties the controller. */
 	mp1_write32(SD_CTRL, SD_CTRL_SW_RESET);
@@ -565,10 +615,10 @@ sd_reset_controller(
 	mp1_write32(SD_IRQ_STAT, SD_IRQ_ALL);
 
 	/* Runs the clock at the identification rate, one data line. */
-	mp1_write32(SD_CLKDIV, SD_DIV_IDENTIFY);
+	sd_set_clock(card, SD_HZ_IDENTIFY);
 	card->control = SD_CTRL_CLK_EN;
 	mp1_write32(SD_CTRL, card->control);
-	sd_delay(MP1_TICKS_PER_MILLISECOND);
+	sd_delay(mp1_ticks(1U));
 
 	/* Sends the 80 clocks a card needs after power up. */
 	mp1_write32(SD_CTRL, card->control | SD_CTRL_INIT_CLKS);
@@ -598,7 +648,7 @@ sd_power_up(
 		argument |= SD_OCR_HIGH_CAPACITY;
 
 	/* Asks until the card says it is done, for at most a second. */
-	deadline = mp1_time() + SD_POWER_UP_TICKS;
+	deadline = mp1_time() + mp1_ticks(SD_POWER_UP_MS);
 	for (;;) {
 		/* A card that does not answer at all is not there. */
 		error = sd_announce_application(card);
@@ -618,7 +668,7 @@ sd_power_up(
 		if (now >= deadline)
 			return MP1_SD_NOT_READY;
 
-		sd_delay(10U * MP1_TICKS_PER_MILLISECOND);
+		sd_delay(mp1_ticks(10U));
 	}
 
 	/* Only a version 2 card can be addressed by block. */
@@ -663,12 +713,14 @@ sd_drain(
 	uint64_t deadline;
 	uint64_t progress;
 	uint64_t now;
+	uint64_t limit_ticks;
 	uint32_t status;
 	uint32_t count;
 	uint32_t taken;
 	int error;
 
 	/* Takes what the FIFO holds until the whole block is in. */
+	limit_ticks = mp1_ticks(SD_DATA_MS);
 	taken = 0;
 	progress = mp1_time();
 	while (taken < MP1_BLOCK_BYTES / 4U) {
@@ -681,7 +733,7 @@ sd_drain(
 		count = status >> SD_STATUS_RX_SHIFT;
 		if (count == 0U) {
 			now = mp1_time();
-			if (now - progress >= SD_DATA_TICKS)
+			if (now - progress >= limit_ticks)
 				return MP1_SD_DATA_TIMEOUT;
 			continue;
 		}
@@ -698,7 +750,7 @@ sd_drain(
 	}
 
 	/* The last checks are made after the data engine has stopped. */
-	deadline = mp1_time() + SD_DATA_TICKS;
+	deadline = mp1_time() + limit_ticks;
 	for (;;) {
 		status = mp1_read32(SD_STATUS);
 		if ((status & (SD_STATUS_CMD_BUSY | SD_STATUS_DAT_BUSY)) == 0U)
@@ -775,7 +827,7 @@ sd_recover(
 	(void)sd_command(card, 12U | SD_CMD_SHORT | SD_CMD_CHECK_CRC | SD_CMD_CHECK_BUSY, 0U, NULL);
 
 	/* Waits until the card takes data again, for at most a second. */
-	deadline = mp1_time() + SD_RECOVER_TICKS;
+	deadline = mp1_time() + mp1_ticks(SD_RECOVER_MS);
 	for (;;) {
 		response = 0;
 		error = sd_command(card, 13U | SD_CMD_SHORT | SD_CMD_CHECK_CRC, card->rca << 16, &response);
@@ -788,6 +840,6 @@ sd_recover(
 		if (now >= deadline)
 			break;
 
-		sd_delay(MP1_TICKS_PER_MILLISECOND);
+		sd_delay(mp1_ticks(1U));
 	}
 }

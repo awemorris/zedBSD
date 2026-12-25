@@ -40,9 +40,11 @@ ROM_DDR_BASE = 0x80000000
 ROM_DDR_END = 0xC0000000
 ROM_MAX_SECTORS = (ROM_DDR_END - ROM_DDR_BASE) // BLOCK
 
-# Stage 1 is blocks 1 to 31.
+# Stage 1 is blocks 1 to 31.  Its first instruction, "csrw mie, zero", tells it
+# from an ELF file or other data.
 STAGE1_LBA = 1
 STAGE1_MAX = 31 * BLOCK
+STAGE1_FIRST_WORD = struct.pack("<I", 0x30401073)
 
 # Stage 2 and its copy.
 STAGE2_LBA = 32
@@ -133,8 +135,17 @@ def stage2_problem(data):
     return None
 
 
+def stage1_problem(data):
+    """Returns why data cannot be stage 1, or None."""
+    if data[:4] != STAGE1_FIRST_WORD:
+        return "does not start with stage 1's first instruction"
+    return None
+
+
 def seal(source, target):
     """Writes target: source with its header filled in."""
+    if os.path.exists(target) and os.path.samefile(source, target):
+        raise ToolError("%s: the output is the input" % target)
     data = read_input(source, STAGE2_MAX, "stage 2 image")
     if len(data) <= STAGE2_HEADER:
         raise ToolError("%s: stage 2 image is only %d bytes" % (source, len(data)))
@@ -174,6 +185,9 @@ def install(stage1_path, stage2_path, image):
     stage1 = read_input(stage1_path, STAGE1_MAX, "stage 1 image")
     if not stage1:
         raise ToolError("%s: stage 1 image is empty" % stage1_path)
+    problem = stage1_problem(stage1)
+    if problem is not None:
+        raise ToolError("%s: %s" % (stage1_path, problem))
     stage2 = read_input(stage2_path, STAGE2_MAX, "stage 2 image")
     problem = stage2_problem(stage2)
     if problem is not None:
@@ -185,9 +199,15 @@ def install(stage1_path, stage2_path, image):
             raise ToolError("%s: the image is smaller than %d blocks" % (image, PARTITION_LBA))
         check_partitions(os.pread(descriptor, BLOCK, 0), image)
 
-        # Everything has been checked; write the copy, stage 2, stage 1, then block 0.
+        # The slot that holds a good stage 2 is written last, so that one good
+        # copy is there all along: normally the copy, then stage 2.
+        order = (STAGE2_COPY_LBA, STAGE2_LBA)
+        if stage2_problem(os.pread(descriptor, STAGE2_MAX, STAGE2_LBA * BLOCK)) is not None:
+            order = (STAGE2_LBA, STAGE2_COPY_LBA)
+
+        # Everything has been checked; write both stage 2, stage 1, then block 0.
         stage2_blocks = stage2 + bytes(-len(stage2) % BLOCK)
-        for lba in (STAGE2_COPY_LBA, STAGE2_LBA):
+        for lba in order:
             write_at(descriptor, lba * BLOCK, stage2_blocks)
             os.fsync(descriptor)
         write_at(descriptor, STAGE1_LBA * BLOCK, stage1 + bytes(STAGE1_MAX - len(stage1)))
@@ -239,6 +259,10 @@ def check(image):
             stream.seek(0, os.SEEK_END)
             if stream.tell() < STAGE1_SECTORS * BLOCK:
                 raise ToolError("%s: ROM: the image ends inside stage 1" % image)
+            stream.seek(STAGE1_LBA * BLOCK)
+            problem = stage1_problem(stream.read(4))
+            if problem is not None:
+                raise ToolError("%s: stage 1 %s" % (image, problem))
 
             problems = []
             for lba in (STAGE2_LBA, STAGE2_COPY_LBA):

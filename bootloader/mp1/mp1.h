@@ -25,19 +25,32 @@
  * Values referenced: Lumiere GPU b74b1723 fw/bootrom-moonphaser/bootrom.c
  * (UART0_BASE, SYSREGS_BASE, SDIO_BASE),
  * rtl/soc/mp1/sysregs/mp_sysregs.v (the register map) and
- * rtl/soc/mp1/mpu/mpu-asic/interrupt/sukuna_clint.v (the mtime offset).
+ * rtl/soc/mp1/mpu/mpu-ultrascale+/interrupt/sukuna_clint.v (the mtime offset,
+ * and that mtime counts the CPU clock).
  */
 #define MP1_UART_BASE			0x10000000UL
 #define MP1_SYSREGS_LED			0x1001000CUL
+#define MP1_SYSREGS_CPU_HZ		0x10010018UL
+#define MP1_SYSREGS_PERIPH_HZ		0x1001001CUL
 #define MP1_SDIO_BASE			0x10020000UL
 #define MP1_CLINT_MTIME			0x0200BFF8UL
 
 /* The LED register takes the pattern from software while this bit is set. */
 #define MP1_LED_SOFTWARE		0x100U
 
-/* The rate of the CLINT's mtime counter. */
-#define MP1_TICKS_PER_SECOND		200000000ULL
-#define MP1_TICKS_PER_MILLISECOND	(MP1_TICKS_PER_SECOND / 1000ULL)
+/*
+ * The SysRegs report the clock rates.  A report outside this range is not
+ * believed, and a rate above the current one is assumed instead: the time
+ * limits then come out longer and the card clock slower, never the other way.
+ *
+ * Values referenced: Lumiere GPU b74b1723
+ * boards/soc-mp1-xcku5p/lib/moonphaser_clk.v (CPU_DIVIDE and PER_DIVIDE, the
+ * current 200 MHz and 100 MHz).
+ */
+#define MP1_CLOCK_HZ_MIN		10000000U
+#define MP1_CLOCK_HZ_MAX		2000000000U
+#define MP1_CPU_HZ_ASSUMED		400000000U
+#define MP1_PERIPH_HZ_ASSUMED		200000000U
 
 /*
  * The card layout in 512-byte blocks: stage 2 at 32, its copy at 1024, each
@@ -130,6 +143,8 @@ enum mp1_sd_result {
 	MP1_SD_NOT_READY
 };
 
+/* The device accesses. */
+
 /* Reads one 32-bit device register. */
 static __inline uint32_t
 mp1_read32(
@@ -155,6 +170,39 @@ mp1_time(void)
 {
 	/* The counter is 64 bits wide and never wraps in a boot. */
 	return *(volatile uint64_t *)MP1_CLINT_MTIME;
+}
+
+/* The clocks of the SoC. */
+
+/* Reads a clock rate from the SysRegs, or the assumed rate if it is not one. */
+static __inline uint32_t
+mp1_clock_hz(
+	uintptr_t address,
+	uint32_t assumed)
+{
+	uint32_t hz;
+
+	/* A rate that no clock of the SoC can have is replaced. */
+	hz = mp1_read32(address);
+	if (hz < MP1_CLOCK_HZ_MIN || hz > MP1_CLOCK_HZ_MAX)
+		return assumed;
+
+	/* The rate the hardware reports. */
+	return hz;
+}
+
+/* Converts milliseconds to ticks of mtime, which counts the CPU clock. */
+static __inline uint64_t
+mp1_ticks(
+	uint32_t milliseconds)
+{
+	uint32_t hz;
+
+	/* The counter runs at the reported CPU rate. */
+	hz = mp1_clock_hz(MP1_SYSREGS_CPU_HZ, MP1_CPU_HZ_ASSUMED);
+
+	/* Whole ticks per millisecond are exact enough for a time limit. */
+	return (uint64_t)milliseconds * (hz / 1000U);
 }
 
 /* The serial console (uart.c). */
