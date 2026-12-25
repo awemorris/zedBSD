@@ -149,6 +149,8 @@ enum motion_field_kind {
 	MOTION_FIELD_CLIP,
 	MOTION_FIELD_COLUMN_WIDTH,
 	MOTION_FIELD_RADIUS,
+	MOTION_FIELD_LAYER_POS,
+	MOTION_FIELD_ORIGIN,
 	MOTION_FIELD_VISIBILITY,
 	MOTION_FIELD_KEYWORD,
 	MOTION_FIELD_DISPLAY
@@ -222,6 +224,13 @@ static const struct motion_field motion_fields[] = {
 	{ "border-top-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_TOP_RIGHT },
 	{ "border-bottom-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_RIGHT },
 	{ "border-bottom-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_LEFT },
+	{ "-webkit-mask-position-x", "mask mask-position -webkit-mask -webkit-mask-position mask-position-x", MOTION_FIELD_LAYER_POS, 0 },
+	{ "-webkit-mask-position-y", "mask mask-position -webkit-mask -webkit-mask-position mask-position-y", MOTION_FIELD_LAYER_POS, 1 },
+	{ "background-position-x", "background background-position", MOTION_FIELD_LAYER_POS, 2 },
+	{ "background-position-y", "background background-position", MOTION_FIELD_LAYER_POS, 3 },
+	{ "object-position", "", MOTION_FIELD_ORIGIN, 0 },
+	{ "transform-origin", "", MOTION_FIELD_ORIGIN, 1 },
+	{ "perspective-origin", "", MOTION_FIELD_ORIGIN, 2 },
 	{ "float", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, float_side) },
 	{ "clear", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, clear) },
 	{ "position", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, position) },
@@ -320,6 +329,7 @@ motion_field_edges(
 	case MOTION_FIELD_CLIP:
 		return 4;
 	case MOTION_FIELD_RADIUS:
+	case MOTION_FIELD_ORIGIN:
 		return 2;
 	default:
 		return 0;
@@ -1153,6 +1163,34 @@ motion_get(
 				value->edges[0] = style->radius[field->side][0];
 				value->edges[1] = style->radius[field->side][1];
 				break;
+			case MOTION_FIELD_LAYER_POS:
+				/* Multi-layer masks and backgrounds keep their lists in *_more and do not transition here. */
+				if (field->side < 2) {
+					if (style->mask_more != NULL)
+						value->keyword = 1;
+					else
+						value->length = style->mask_position[field->side];
+				} else {
+					if (style->background_more != NULL)
+						value->keyword = 1;
+					else
+						value->length = style->background_position[field->side - 2];
+				}
+				break;
+			case MOTION_FIELD_ORIGIN:
+				/* Two-axis position/origin, plus the z offset for transform-origin. */
+				if (field->side == 0) {
+					value->edges[0] = style->object_position[0];
+					value->edges[1] = style->object_position[1];
+				} else if (field->side == 1) {
+					value->edges[0] = style->transform_origin[0];
+					value->edges[1] = style->transform_origin[1];
+					value->number = style->transform_origin_z;
+				} else {
+					value->edges[0] = style->perspective_origin[0];
+					value->edges[1] = style->perspective_origin[1];
+				}
+				break;
 			case MOTION_FIELD_KEYWORD:
 			case MOTION_FIELD_VISIBILITY:
 				/*
@@ -1463,6 +1501,27 @@ motion_put(
 				style->radius[field->side][0] = value->edges[0];
 				style->radius[field->side][1] = value->edges[1];
 				break;
+			case MOTION_FIELD_LAYER_POS:
+				if (value->keyword != 0)
+					break;
+				if (field->side < 2)
+					style->mask_position[field->side] = value->length;
+				else
+					style->background_position[field->side - 2] = value->length;
+				break;
+			case MOTION_FIELD_ORIGIN:
+				if (field->side == 0) {
+					style->object_position[0] = value->edges[0];
+					style->object_position[1] = value->edges[1];
+				} else if (field->side == 1) {
+					style->transform_origin[0] = value->edges[0];
+					style->transform_origin[1] = value->edges[1];
+					style->transform_origin_z = value->number;
+				} else {
+					style->perspective_origin[0] = value->edges[0];
+					style->perspective_origin[1] = value->edges[1];
+				}
+				break;
 			case MOTION_FIELD_KEYWORD:
 			case MOTION_FIELD_VISIBILITY:
 				side = (int)value->whole;
@@ -1570,12 +1629,21 @@ motion_equal(
 		if (motion_field_edges(channel) > 0) {
 			if (a->keyword != b->keyword)
 				return 0;
+			if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN && a->number != b->number)
+				return 0;
 			for (index = 0; !a->keyword && index < motion_field_edges(channel); index++) {
 				if (a->edges[index].unit != b->edges[index].unit || a->edges[index].value != b->edges[index].value ||
 				    a->edges[index].offset != b->edges[index].offset)
 					return 0;
 			}
 			return 1;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
+			if (a->keyword != b->keyword)
+				return 0;
+			if (a->keyword != 0)
+				return 1;
+			return a->length.unit == b->length.unit && a->length.value == b->length.value && a->length.offset == b->length.offset;
 		}
 		if (channel >= MOTION_FIELD_FIRST)
 			return a->number == b->number && a->whole == b->whole && a->keyword == b->keyword;
@@ -1670,6 +1738,14 @@ motion_interpolable(
 		/* A corner's radii move only between pixels and percentages. */
 		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_RADIUS && index < 2; index++) {
 			if (!motion_track_length(&a->edges[index]) || !motion_track_length(&b->edges[index]))
+				return 0;
+		}
+		/* A single-layer mask or background position axis moves between mixable lengths. */
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS)
+			return motion_mixable_length(&a->length) && motion_mixable_length(&b->length);
+		/* Origins and object-position move when both axes are mixable lengths. */
+		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_ORIGIN && index < 2; index++) {
+			if (!motion_mixable_length(&a->edges[index]) || !motion_mixable_length(&b->edges[index]))
 				return 0;
 		}
 		return 1;
@@ -2381,6 +2457,16 @@ motion_mix(
 				    (out->edges[index].unit == CSS_UNIT_PX || out->edges[index].offset == 0.0f))
 					out->edges[index].value = 0.0f;
 			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
+			out->length = motion_mix_length(&a->length, &b->length, t, holder);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN) {
+			for (index = 0; index < 2; index++)
+				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
+			out->number = motion_lerp(a->number, b->number, t);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -3428,6 +3514,16 @@ motion_scale(
 		if (motion_field_edges(channel) > 0) {
 			for (index = 0; !value->keyword && index < motion_field_edges(channel); index++)
 				motion_scale_length(&value->edges[index], ratio, near != NULL && !near->keyword ? &near->edges[index] : NULL, holder);
+			if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN) {
+				value->number *= ratio;
+				if (near != NULL)
+					motion_snap(&value->number, near->number);
+			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
+			if (!value->keyword)
+				motion_scale_length(&value->length, ratio, near != NULL && !near->keyword ? &near->length : NULL, holder);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
