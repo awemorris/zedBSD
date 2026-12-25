@@ -42,7 +42,9 @@ var other = D.createElement('div'); other.appendChild(D.createElementNS('u:1', '
 B('namespaces', other);
 var sibling = H('<p>first</p><p>second</p>');
 B('root with a sibling', sibling.firstChild);
-B('empty', D.createElement('div'));
+T('empty inner', function () { return '[' + D.createElement('div').innerHTML + ']'; });
+T('empty outer', function () { return D.createElement('div').outerHTML; });
+T('empty xml', function () { return X.serializeToString(D.createElement('div')); });
 T('fragment xml', function () { var f = D.createDocumentFragment(); f.append('a', D.createElement('p'), 'b'); return X.serializeToString(f); });
 </script></body>
 PAGE
@@ -100,7 +102,7 @@ cat > "$work/expected" <<'EXPECTED'
 @@ root with a sibling inner = first
 @@ root with a sibling outer = <p>first</p>
 @@ root with a sibling xml = <p xmlns="http://www.w3.org/1999/xhtml">first</p>
-@@ empty inner = 
+@@ empty inner = []
 @@ empty outer = <div></div>
 @@ empty xml = <div xmlns="http://www.w3.org/1999/xhtml"></div>
 @@ fragment xml = a<p xmlns="http://www.w3.org/1999/xhtml"></p>b
