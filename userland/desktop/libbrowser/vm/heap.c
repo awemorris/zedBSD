@@ -1931,8 +1931,9 @@ heap_later_free(
  * for a heap whose garbage is to stay smaller than the machine's memory asks
  * for (one of many).
  *
- * A larger number counts from the next collection on; a smaller one counts
- * at once.
+ * It is for a new heap.  In one that is in use a larger number counts from
+ * the next collection on, and a smaller one brings that collection nearer by
+ * what the heap holds now, its garbage as well.
  */
 void
 vm_heap_set_least(
