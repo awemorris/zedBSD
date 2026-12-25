@@ -32,7 +32,7 @@
  * of the SD controller in it; a clear bit holds the block in reset.
  *
  * Values referenced: Lumiere GPU repository,
- * boards/moonphaser-xcku5p/README.md (the SysRegs reset control register).
+ * boards/soc-mp1-xcku5p/README.md (the SysRegs reset control register).
  */
 #define RESET_CONTROL_OFFSET		0x14U
 #define RESET_CONTROL_SDIO		0x2U
@@ -44,11 +44,19 @@
 #define RESET_WAIT_DIVISOR		10U
 
 /*
+ * How long a failed hart 0 is given to come to its wait for the reset: 100
+ * pauses of a millisecond.
+ */
+#define RESET_FAILED_PAUSES		100U
+#define RESET_FAILED_PAUSE_US		1000U
+
+/*
  * Nonzero once a hart has taken charge of a reset: later callers only wait to
  * be told.  It lives in .bss, which a restart clears.
  */
 static uint32_t reset_claimed;
 
+static int first_hart_reachable(void);
 static uint32_t arrived_harts(void);
 static void wait_for_departures(void);
 
@@ -74,9 +82,11 @@ sbi_reset_supported(
 }
 
 /*
- * Carries out a supported reset type and does not return.
+ * Carries out a supported reset type and does not return.  Where the reboot
+ * needs a hart 0 that has stopped for good, it says so and returns the
+ * failure to report, with the machine as it was.
  */
-void
+long
 sbi_reset(
 	uint32_t type)
 {
@@ -85,6 +95,7 @@ sbi_reset(
 	uint32_t expected;
 	uint32_t set;
 	int claimed;
+	int reachable;
 
 	/* The finisher takes the whole machine. */
 	if (sbi_machine.test_base != 0) {
@@ -99,6 +110,15 @@ sbi_reset(
 		/* Waits for the machine to go. */
 		for (;;)
 			__asm__ volatile("wfi" : : : "memory");
+	}
+
+	/* Hart 0 alone takes the boot ROM through the reboot. */
+	reachable = first_hart_reachable();
+	if (!reachable) {
+		sbi_uart_puts("SBI: reset: hart 0 has stopped for good; no reboot\n");
+
+		/* No hart was asked to leave. */
+		return SBI_ERR_FAILED;
 	}
 
 	/* One hart takes charge; any other waits for its turn to leave. */
@@ -170,6 +190,44 @@ sbi_reset_depart(
 
 	/* The boot ROM loads the image again. */
 	sbi_jump(sbi_machine.reset_vector);
+}
+
+/*
+ * Tells whether hart 0 can still take a reset request: a hart 0 that failed
+ * must come to its wait for the reset within a while, or it has stopped for
+ * good on the way of saying why.
+ */
+static int
+first_hart_reachable(
+	void)
+{
+	const struct sbi_hart *record;
+	uint32_t flags;
+	uint32_t pause;
+
+	/* A hart 0 that has not failed answers. */
+	record = sbi_hart_record(0);
+	flags = __atomic_load_n(&record->flags, __ATOMIC_ACQUIRE);
+	if ((flags & SBI_HART_FAILED) == 0)
+		return 1;
+
+	/* A failed one may still be saying why. */
+	for (pause = 0; pause < RESET_FAILED_PAUSES; pause++) {
+		/* Looks whether it has come to its wait. */
+		flags = __atomic_load_n(&record->flags, __ATOMIC_ACQUIRE);
+		if ((flags & SBI_HART_WAITS_RESET) != 0)
+			break;
+
+		/* Lets it go on for a while. */
+		sbi_timer_wait_us(RESET_FAILED_PAUSE_US);
+	}
+
+	/* It never came: it stopped on the way. */
+	if (pause == RESET_FAILED_PAUSES)
+		return 0;
+
+	/* Succeeded: it waits for the request. */
+	return 1;
 }
 
 /* Gives the harts running the firmware, a bit each. */
