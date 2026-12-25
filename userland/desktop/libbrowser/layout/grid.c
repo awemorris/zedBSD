@@ -4606,6 +4606,7 @@ grid_size_rows(
 	layout_unit group_floor;
 	size_t index;
 	int percentages;
+	int gap_percent;
 	int again;
 	int row;
 	int error;
@@ -4657,7 +4658,11 @@ grid_size_rows(
 		items[index].span = list.entries[index].span;
 	}
 
-	/* The sizing; a percentage row of an indefinite height is sized once as auto and again against the height that gave. */
+	/* A percentage row gap with a minimum height and stretched auto rows needs a second pass once the height is known. */
+	gap_percent = css_length_relative(&box->style->row_gap) && grid->row_count > 1 &&
+	    minimum >= 0 && grid_content_stretches(box->style->align_content);
+
+	/* The sizing; a percentage row or gap of an indefinite height is sized once as auto and again against the height that gave. */
 	again = 0;
 	for (;;) {
 		for (row = 0; row < grid->row_count; row++) {
@@ -4681,7 +4686,7 @@ grid_size_rows(
 		input.contribution = grid_row_answer;
 		input.context = &context;
 		error = grid_track_size(&input, grid->rows);
-		if (error != 0 || again || available >= 0 || !percentages)
+		if (error != 0 || again || available >= 0 || (!percentages && !gap_percent))
 			break;
 
 		/* The height the rows gave, within the container's limits, is what the percentages are of. */
@@ -4696,8 +4701,14 @@ grid_size_rows(
 			total = maximum;
 		if (minimum >= 0 && total < minimum)
 			total = minimum;
+		if (css_length_relative(&box->style->row_gap) && grid->row_count > 1) {
+			gap = layout_length_percent(total, &box->style->row_gap);
+			if (gap < 0)
+				gap = 0;
+		}
 		available = total;
-		grid->intrinsic_height = total;
+		if (percentages)
+			grid->intrinsic_height = total;
 		again = 1;
 	}
 	free(list.entries);
