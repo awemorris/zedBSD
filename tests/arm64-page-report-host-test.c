@@ -456,6 +456,17 @@ check_figures(
 	end = model_end_for(max_paddr);
 	count_model(end, &free_pages, &longest);
 
+	/*
+	 * A request longer than all of RAM need not reach the search.  When the
+	 * whole of RAM is one free run, the limit is drawn one page in, so that
+	 * the request made is one the search itself refuses.
+	 */
+	if (longest == model_pages) {
+		max_paddr = (uint64_t)(model_pages - 1U) * PAGE_BYTES - 1U;
+		end = model_end_for(max_paddr);
+		count_model(end, &free_pages, &longest);
+	}
+
 	/* A run one page longer than the longest cannot be placed. */
 	need = (uint32_t)longest + 1U;
 

@@ -318,6 +318,11 @@ The HAL manages page tables and hardware address translations:
     CPUs start. An allocation before the switch that does not lie inside the
     boot map stops the kernel with `HAL_FATAL` instead of a silent translation
     fault before the exception vectors exist.
+  - The VideoCore GPU driver sets one run of the first GiB aside once its
+    engine is up (128, 256 or 384 MiB by the machine's RAM, smaller when no
+    run that long is free; `buffer-pool.c`). It asks the allocator first and
+    takes a buffer from the run only when that has none, so that a long-running
+    desktop can still place large buffers. `hw.gpu.v3d.pool` reports the run.
 
 ### 2.6 Tasks and Context Switching (`hal_task_*`)
 

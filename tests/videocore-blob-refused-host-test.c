@@ -16,8 +16,8 @@
  *
  * It checks:
  *   - a refused allocation and a refused import each name their step, the
- *     size rounded to pages, the flags, the resource count and the Vulkan
- *     memory held;
+ *     size rounded to pages, the flags, the resource count, the Vulkan
+ *     memory held and the buffer pool's figures;
  *   - errors other than "no memory" and "no space", and success, log
  *     nothing;
  *   - a second refusal within five seconds logs nothing and the next line
@@ -109,6 +109,17 @@ bcm2711_blob_allocate(
 
 	*buffer = (struct bcm2711_buffer *)&device;
 	return 0;
+}
+
+/* The buffer pool's figures: 256 MiB, 64 MiB of it taken, 96 MiB at most, 128 MiB in one run. */
+void
+bcm2711_buffer_pool_state(
+	struct bcm2711_buffer_pool_state *state)
+{
+	state->bytes = 256ULL * 1024ULL * 1024ULL;
+	state->used = 64ULL * 1024ULL * 1024ULL;
+	state->peak = 96ULL * 1024ULL * 1024ULL;
+	state->longest = 128ULL * 1024ULL * 1024ULL;
 }
 
 /* No request here names a Vulkan allocation. */
@@ -392,7 +403,7 @@ expect_line(
 
 	/* 270 MiB held is 276480 KiB. */
 	snprintf(wanted, sizeof(wanted),
-	    "v3d: blob refused at %s (%d): kib=7140 flags=5 resources=%u/128 memory_kib=276480 (%u more not shown)\n",
+	    "v3d: blob refused at %s (%d): kib=7140 flags=5 resources=%u/128 memory_kib=276480 pool_kib=262144 used_kib=65536 peak_kib=98304 longest_kib=131072 (%u more not shown)\n",
 	    stage, error, resources, hidden);
 	if (line_count != 1U)
 		FAIL("%u lines, wanted one: %s", line_count, wanted);
