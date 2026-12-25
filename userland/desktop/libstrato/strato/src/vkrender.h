@@ -58,6 +58,21 @@ struct vkrender_host {
 	int (*create_surface)(void *context, VkInstance instance, VkSurfaceKHR *surface);
 };
 
+/* What became of a frame. */
+#define VKRENDER_SHOWN		0U	/* presented */
+#define VKRENDER_SKIPPED	1U	/* the same as the frame shown, so not presented again */
+#define VKRENDER_DROPPED	2U	/* not presented: no size, an out of date swapchain or no image in time */
+
+/*
+ * What vulkan_end() did with a frame.
+ */
+struct vkrender_frame {
+	unsigned outcome;	/* VKRENDER_* */
+	bool timed_out;		/* no image was given in time */
+	uint32_t acquire_us;	/* how long the image was waited for */
+	uint32_t present_us;	/* how long the present took */
+};
+
 /*
  * Makes the Vulkan objects.  screen_w and screen_h are the size the program
  * draws at, pixel_w and pixel_h the size of the surface.  Returns 0 or an
@@ -79,6 +94,9 @@ int vulkan_begin(void);
 
 /* Draws and shows the frame.  Returns 0, or an errno value when nothing can be drawn any more. */
 int vulkan_end(void);
+
+/* Tells what became of the frame the last vulkan_end() ended, for the pacing of the next. */
+void vulkan_frame_report(struct vkrender_frame *report);
 
 /* Reads the off-screen image back (ENOTSUP for a surface). */
 int vulkan_read_pixels(uint32_t *rgba);
