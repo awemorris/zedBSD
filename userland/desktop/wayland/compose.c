@@ -6843,12 +6843,12 @@ compose_shown(
 	told = *link;
 
 	/*
-	 * A frame of an opening not proven yet shown, given after the one
-	 * before was: one fewer to come, and another is drawn (an idle
-	 * desktop would otherwise never ask the display again).
+	 * A frame of an output just opened shown, given after the one before
+	 * was: one fewer to come, and another is drawn.  An idle desktop would
+	 * otherwise never ask the display again, and would miss that it refused
+	 * the frame, whether the opening is being proven or not.
 	 */
 	if (message->shown_key == KWL_RENDER_SHOWN_OUTPUT &&
-	    (compose->switch_proving != 0U || compose->resolution_proving != 0U) &&
 	    compose->proving_frames > 0U &&
 	    message->number > compose->proving_number) {
 		compose->proving_frames--;
@@ -7150,7 +7150,6 @@ compose_opening_refused(
 	enum kwl_output_next next)
 {
 	struct kwl_compose *compose;
-	int busy;
 
 	/* Only a failure of the display: it cannot be shown, or the device was lost over it. */
 	if (next != KWL_OUTPUT_REOPEN && result != VK_ERROR_DEVICE_LOST)
@@ -7172,10 +7171,10 @@ compose_opening_refused(
 		/*
 		 * The next mode's opening takes the failure's place.  When the
 		 * old mode could not be shown either the trial is over and
-		 * nothing opens: the failure is then handled as any other.
+		 * nothing of its own opens: the failure is then handled as any
+		 * other, a change of the display running or not.
 		 */
-		busy = kwl_display_busy(server);
-		if (busy || compose->resolution.state != KWL_RESOLUTION_IDLE)
+		if (compose->resolution.state != KWL_RESOLUTION_IDLE)
 			return 1;
 	}
 
