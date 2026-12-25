@@ -1340,6 +1340,8 @@ static int text_current(struct dom_element *element, size_t *length, struct text
 static int text_apply(struct bind_window *window, struct dom_element *element, size_t start, size_t end, int backward, const struct text_range *before);
 static int text_unsupported(struct vm_realm *realm, int textarea, struct dom_element *element, const char *member, int setter);
 static int text_select_task(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int text_change_task(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int text_queue(struct bind_window *window, struct dom_element *element, vm_native body, const char *name);
 static int text_set_range_text(struct vm_realm *realm, struct dom_element *element, int textarea, const vm_value *args, unsigned count);
 static int text_select(struct vm_realm *realm, struct dom_element *element, int textarea);
 
@@ -1491,6 +1493,37 @@ bind_text_selection(
 	return 0;
 }
 
+/*
+ * Tells a text control, after the task, that the user's selection in it
+ * changed: select (BIND_TEXT_TELL_SELECT, asked for when something is
+ * selected) and then selectionchange (BIND_TEXT_TELL_CHANGED).
+ */
+int
+bind_text_selection_tell(
+	struct bind_window *window,
+	struct dom_element *element,
+	unsigned what)
+{
+	int status;
+
+	/* select first. */
+	if ((what & BIND_TEXT_TELL_SELECT) != 0U) {
+		status = text_queue(window, element, text_select_task, "select event task");
+		if (status != 0)
+			return status;
+	}
+
+	/* selectionchange after it. */
+	if ((what & BIND_TEXT_TELL_CHANGED) != 0U) {
+		status = text_queue(window, element, text_change_task, "selectionchange event task");
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the tasks are queued. */
+	return 0;
+}
+
 /* Takes the receiver when it is an actual HTML input (or textarea, when textarea is set), else throws. */
 static int
 text_this(
@@ -1612,11 +1645,8 @@ text_apply(
 	const struct text_range *before)
 {
 	struct dom_control *control;
-	struct vm_function *function;
-	struct vm_cell *roots[2];
 	struct text_range now;
 	size_t length;
-	unsigned registered;
 	int status;
 
 	/* Within the value. */
@@ -1640,6 +1670,28 @@ text_apply(
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 
 	/* select, once for each change, after the task. */
+	status = text_queue(window, element, text_select_task, "select event task");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the control keeps the selection. */
+	return 0;
+}
+
+/* Queues a task that runs body with the control, which the task keeps alive. */
+static int
+text_queue(
+	struct bind_window *window,
+	struct dom_element *element,
+	vm_native body,
+	const char *name)
+{
+	struct vm_function *function;
+	struct vm_cell *roots[2];
+	unsigned registered;
+	int status;
+
+	/* The control is kept while the task's function is made. */
 	roots[0] = &element->node.cell;
 	roots[1] = NULL;
 	registered = 0U;
@@ -1647,7 +1699,9 @@ text_apply(
 	if (status != 0)
 		return status;
 	registered++;
-	status = js_builtin_function(window->realm, "select event task", 0, text_select_task, NULL, &function);
+
+	/* The function holds the control, and the timer holds the function. */
+	status = js_builtin_function(window->realm, name, 0, body, NULL, &function);
 	if (status != 0)
 		goto cleanup;
 	roots[1] = &function->object.cell;
@@ -1687,6 +1741,39 @@ text_select_task(
 	element = (struct dom_element *)vm_value_as_cell(callee->data);
 	canceled = 0;
 	return bind_fire_event(bind_window_of(realm), &element->node, "select", BIND_EVENT_BUBBLES, &canceled);
+}
+
+/* Fires selectionchange at the control the task was queued for (it bubbles, and cannot be canceled). */
+static int
+text_change_task(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_function *callee;
+	struct dom_element *element;
+	int canceled;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The control the task was made for. */
+	*result = VM_VALUE_UNDEFINED;
+	callee = js_builtin_callee(realm);
+	element = (struct dom_element *)vm_value_as_cell(callee->data);
+	canceled = 0;
+
+	/* The event. */
+	status = bind_fire_event(bind_window_of(realm), &element->node, "selectionchange", BIND_EVENT_BUBBLES, &canceled);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the control heard of the change. */
+	return 0;
 }
 
 /* Throws InvalidStateError for an input whose type has no selection. */

@@ -103,7 +103,7 @@ static int input_focus_window(struct page *page, struct dom_document *document);
 static int input_shown(struct page *page, const struct dom_node *node);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
 static int input_set_focus_in(struct page *page, struct dom_document *document, struct dom_element *element, int visible);
-static int input_set_focus_as(struct page *page, struct dom_document *document, struct dom_element *element, int visible, int quiet);
+static int input_set_focus_as(struct page *page, struct dom_document *document, struct dom_element *element, int visible, int quiet, int tabbed);
 static int input_shows_remote(const struct dom_element *element);
 static int input_window_focus_event(struct page *page, struct dom_document *document, const char *type);
 static int input_focus_dropped(struct page *page);
@@ -637,6 +637,7 @@ page_focus_move(
 	size_t count;
 	size_t index;
 	size_t place;
+	int remote;
 	int error;
 
 	/* The room for the order's elements. */
@@ -696,16 +697,13 @@ page_focus_move(
 	} else if (chosen->document != NULL) {
 		error = input_set_focus_in(page, chosen->document, NULL, 1);
 	} else {
-		error = input_set_focus(page, chosen->element, 1);
-		if (error == 0 && input_shows_remote(chosen->element) && input_focused(page) == chosen->element)
+		/* A frame of another agent gets it quietly, and without a ring (input_set_focus_in). */
+		remote = input_shows_remote(chosen->element);
+		error = input_set_focus_as(page, chosen->element->node.document, chosen->element, !remote, remote, 1);
+		if (error == 0 && remote && input_focused(page) == chosen->element)
 			page->focus_enter = backward ? -1 : 1;
 	}
 	free(stops);
-	if (error != 0)
-		return error;
-
-	/* A text control reached with Tab takes typing after its text. */
-	error = page_caret_to_end(page);
 	if (error != 0)
 		return error;
 
@@ -1588,7 +1586,7 @@ page_focus_host(
 
 	/* An iframe that shows a frame of another agent takes the focus with its own events, and the frame has the keys. */
 	if (input_shows_remote(element)) {
-		error = input_set_focus_as(page, element->node.document, element, 0, 0);
+		error = input_set_focus_as(page, element->node.document, element, 0, 0, 0);
 		if (error == 0 && !keep && input_focused(page) == element)
 			input_reveal(page);
 		return error;
@@ -3373,8 +3371,8 @@ input_set_focus_in(
 {
 	/* The frame's focus is not the iframe's own. */
 	if (input_shows_remote(element))
-		return input_set_focus_as(page, document, element, 0, 1);
-	return input_set_focus_as(page, document, element, visible, 0);
+		return input_set_focus_as(page, document, element, 0, 1, 0);
+	return input_set_focus_as(page, document, element, visible, 0, 0);
 }
 
 /* Tells whether an element (NULL: none) is an iframe that shows a frame of another agent. */
@@ -3390,6 +3388,8 @@ input_shows_remote(
  * of another agent has the focus, which hears neither that it got it nor,
  * later, that it lost it.  The window of a document whose iframe's frame has
  * the focus has lost it, and gets it back when the focus leaves the iframe.
+ * tabbed: Tab reached the new element, whose text is selected before it
+ * hears of the focus (page_text_enter), so what its listeners do stays.
  */
 static int
 input_set_focus_as(
@@ -3397,7 +3397,8 @@ input_set_focus_as(
 	struct dom_document *document,
 	struct dom_element *element,
 	int visible,
-	int quiet)
+	int quiet,
+	int tabbed)
 {
 	struct dom_document *old_document;
 	struct dom_element *old;
@@ -3553,6 +3554,13 @@ input_set_focus_as(
 	page->focus_visible = visible;
 	page->focus_quiet = quiet;
 	page->focus_generation++;
+
+	/* A text field reached with Tab has its text selected; a textarea keeps its own selection.  No listener runs here. */
+	if (tabbed) {
+		error = page_text_enter(page);
+		if (error != 0)
+			return error;
+	}
 
 	/* The new one: focus, then focusin. */
 	if (page->window_focused && !quiet) {
