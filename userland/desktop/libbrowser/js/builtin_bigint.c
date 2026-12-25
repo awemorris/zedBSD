@@ -272,7 +272,7 @@ bigint_text(
 
 	/* The digits. */
 	wb_buffer_init(&text);
-	status = vm_bigint_to_text(vm_bigint_of(value), (int)radix, &text);
+	status = vm_bigint_to_text(realm->heap, vm_bigint_of(value), (int)radix, &text);
 	if (status != 0) {
 		wb_buffer_release(&text);
 		return status;
