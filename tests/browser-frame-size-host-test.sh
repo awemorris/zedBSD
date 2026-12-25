@@ -49,6 +49,7 @@ setTimeout(function () { console.log('LAST ' + innerWidth + 'x' + innerHeight); 
 PAGE
 
 # The server, on a port of the system's choice.
+: > "$work/port"
 /usr/bin/python3 -I - "$work/pages" > "$work/port" 2> "$work/server.log" <<'PY' &
 import functools, http.server, sys
 

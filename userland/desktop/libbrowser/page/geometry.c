@@ -2360,17 +2360,37 @@ page_scroll_limits(
 	double *high_y)
 {
 	struct bind_box extent;
+	double origin_x;
+	double origin_y;
+	double far_x;
+	double far_y;
+	double reach_y;
 
 	*low_x = 0.0;
 	*high_x = 0.0;
 	*low_y = 0.0;
 	*high_y = layout_to_px(tree->document_height) - height;
 	memset(&extent, 0, sizeof(extent));
+
+	/* Accounts for the root's own margin and border offset in the viewport when measuring scrollable overflow. */
 	if (tree->root != NULL) {
 		geometry_scroll_size(tree->root, &extent);
-		*high_x = extent.scroll_width - width;
-		if (extent.scroll_flip_y || extent.scroll_height - height > *high_y)
-			*high_y = extent.scroll_height - height;
+		origin_x = layout_to_px(tree->root->x + tree->root->border[CSS_LEFT]);
+		origin_y = layout_to_px(tree->root->y + tree->root->border[CSS_TOP]);
+		if (extent.scroll_flip_x) {
+			far_x = origin_x + layout_to_px(tree->root->padding[CSS_LEFT] + tree->root->width + tree->root->padding[CSS_RIGHT]);
+			*high_x = extent.scroll_width - far_x;
+		} else {
+			*high_x = origin_x + extent.scroll_width - width;
+		}
+		if (extent.scroll_flip_y) {
+			far_y = origin_y + layout_to_px(tree->root->padding[CSS_TOP] + tree->root->height + tree->root->padding[CSS_BOTTOM]);
+			*high_y = extent.scroll_height - far_y;
+		} else {
+			reach_y = origin_y + extent.scroll_height - height;
+			if (reach_y > *high_y)
+				*high_y = reach_y;
+		}
 	}
 	if (extent.scroll_flip_x) {
 		*low_x = -*high_x;

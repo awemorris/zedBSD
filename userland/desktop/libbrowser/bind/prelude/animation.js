@@ -1576,5 +1576,6 @@
           set: function (target, key, value) { return REFLECT_SET(target, key, value, target); }
         });
       });
+      GET_COMPUTED_STYLE = g.getComputedStyle;
     }
   })();

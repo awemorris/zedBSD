@@ -861,6 +861,8 @@ struct bind_listener {
 	/* The option passive: 0 for false, 1 for true (a passive listener's preventDefault does nothing); a call that gave none has the DOM's default (bind_default_passive). */
 	int passive;
 	uint32_t generation;
+	/* Monotonic sequence assigned when this listener was added to its list. */
+	uint64_t sequence;
 	struct vm_realm *incumbent;
 	/* The signal of the option signal, whose abort takes the listener away (NULL for none). */
 	struct bind_abort *signal;
@@ -917,6 +919,8 @@ struct bind_listeners {
 	struct bind_listener *items;
 	size_t count;
 	size_t capacity;
+	/* Next monotonic sequence stamped on a listener added to this list. */
+	uint64_t next_sequence;
 };
 
 /* How many values of the members of the surface table's interfaces an event holds (surface-event.c); EVENT_SLOTS of gen-surface.py. */
