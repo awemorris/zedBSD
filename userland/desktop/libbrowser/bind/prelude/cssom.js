@@ -26,8 +26,15 @@
     var CSS_DECL_PROTO = g.CSSStyleDeclaration ? g.CSSStyleDeclaration.prototype : null;
     var NATIVE_DECL_SET_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.setProperty === 'function' ? UNCURRY(CSS_DECL_PROTO.setProperty) : null;
     var NATIVE_DECL_GET_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.getPropertyValue === 'function' ? UNCURRY(CSS_DECL_PROTO.getPropertyValue) : null;
+    var NATIVE_DECL_REMOVE_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.removeProperty === 'function' ? UNCURRY(CSS_DECL_PROTO.removeProperty) : null;
+    var NATIVE_DECL_GET_PRIO = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.getPropertyPriority === 'function' ? UNCURRY(CSS_DECL_PROTO.getPropertyPriority) : null;
+    var NATIVE_DECL_ITEM = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.item === 'function' ? UNCURRY(CSS_DECL_PROTO.item) : null;
     var NATIVE_DECL_CSSTEXT_DESC = CSS_DECL_PROTO ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CSS_DECL_PROTO, 'cssText') : null;
+    var NATIVE_DECL_CSSTEXT_GET = NATIVE_DECL_CSSTEXT_DESC && NATIVE_DECL_CSSTEXT_DESC.get ? UNCURRY(NATIVE_DECL_CSSTEXT_DESC.get) : null;
     var NATIVE_DECL_CSSTEXT_SET = NATIVE_DECL_CSSTEXT_DESC && NATIVE_DECL_CSSTEXT_DESC.set ? UNCURRY(NATIVE_DECL_CSSTEXT_DESC.set) : null;
+    var NATIVE_DECL_LENGTH_DESC = CSS_DECL_PROTO ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CSS_DECL_PROTO, 'length') : null;
+    var NATIVE_DECL_LENGTH_GET = NATIVE_DECL_LENGTH_DESC && NATIVE_DECL_LENGTH_DESC.get ? UNCURRY(NATIVE_DECL_LENGTH_DESC.get) : null;
+    var PAGE_ONLY_DESCS = { __proto__: null, size: 1, marks: 1, bleed: 1, 'page-orientation': 1 };
     var DOC_CREATE_ELEMENT = g.Document && typeof g.Document.prototype.createElement === 'function' ? UNCURRY(g.Document.prototype.createElement) : null;
     var EL_STYLE_DESC = g.HTMLElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLElement.prototype, 'style') : null;
     var EL_STYLE_GET = EL_STYLE_DESC && EL_STYLE_DESC.get ? UNCURRY(EL_STYLE_DESC.get) : null;
@@ -605,56 +612,61 @@
       st.cssText = '';
       return fallback;
     }
+    var TRY_PROPS_MAP = { __proto__: null };
+    for (var tpi = 0; tpi < TRY_PROPS.length; tpi++) TRY_PROPS_MAP[TRY_PROPS[tpi]] = 1;
+    function newStyleDecl() {
+      var el = DOC_CREATE_ELEMENT ? DOC_CREATE_ELEMENT(document, 'div') : document.createElement('div');
+      return EL_STYLE_GET ? EL_STYLE_GET(el) : el.style;
+    }
     class CSSPositionTryDescriptors {
-      constructor(k = undefined, rule) { throwIllegal(k); hidden(this, '_rule', rule); hidden(this, '_list', []); }
-      get length() { return this._list.length; }
-      item(i) { var d = this._list[i >>> 0]; return d ? d[0] : ''; }
+      constructor(k = undefined, rule) {
+        throwIllegal(k);
+        hidden(this, '_rule', rule);
+        hidden(this, '_st', newStyleDecl());
+      }
+      get length() { return NATIVE_DECL_LENGTH_GET ? NATIVE_DECL_LENGTH_GET(this._st) : this._st.length; }
+      item(i) { return NATIVE_DECL_ITEM ? NATIVE_DECL_ITEM(this._st, i >>> 0) : this._st.item(i >>> 0); }
       getPropertyValue(name) {
-        name = String(name).toLowerCase();
-        for (var i = 0; i < this._list.length; i++) if (this._list[i][0] === name) return this._list[i][1];
-        return '';
+        name = STR_LOWER(SAFE_STRING(name));
+        if (!TRY_PROPS_MAP[name]) return '';
+        return NATIVE_DECL_GET_PROP ? NATIVE_DECL_GET_PROP(this._st, name) : this._st.getPropertyValue(name);
       }
       getPropertyPriority() { return ''; }
       setProperty(name, value) {
-        name = String(name).toLowerCase();
-        if (TRY_PROPS.indexOf(name) < 0) return;
-        value = trim(String(value));
+        name = STR_LOWER(SAFE_STRING(name));
+        if (!TRY_PROPS_MAP[name]) return;
+        value = trim(SAFE_STRING(value === undefined ? '' : value));
         if (value === '') { this.removeProperty(name); return; }
-        var v = validValue(name, value);
-        if (v === '') return;
-        for (var i = 0; i < this._list.length; i++) if (this._list[i][0] === name) { this._list[i][1] = v; this._rule._commit(); return; }
-        this._list.push([name, v]);
+        if (NATIVE_DECL_SET_PROP) NATIVE_DECL_SET_PROP(this._st, name, value);
+        else this._st.setProperty(name, value);
         this._rule._commit();
       }
       removeProperty(name) {
-        name = String(name).toLowerCase();
-        for (var i = 0; i < this._list.length; i++) {
-          if (this._list[i][0] === name) {
-            var old = this._list[i][1];
-            this._list.splice(i, 1);
-            this._rule._commit();
-            return old;
-          }
-        }
-        return '';
+        var old;
+        name = STR_LOWER(SAFE_STRING(name));
+        if (!TRY_PROPS_MAP[name]) return '';
+        old = NATIVE_DECL_REMOVE_PROP ? NATIVE_DECL_REMOVE_PROP(this._st, name) : this._st.removeProperty(name);
+        this._rule._commit();
+        return old;
       }
-      get cssText() { return this._list.map(function (d) { return d[0] + ': ' + d[1] + ';'; }).join(' '); }
+      get cssText() { return NATIVE_DECL_CSSTEXT_GET ? NATIVE_DECL_CSSTEXT_GET(this._st) : this._st.cssText; }
       set cssText(text) {
-        this._list.length = 0;
-        this._fill(String(text));
+        if (NATIVE_DECL_CSSTEXT_SET) NATIVE_DECL_CSSTEXT_SET(this._st, '');
+        else this._st.cssText = '';
+        this._fill(SAFE_STRING(text));
         this._rule._commit();
       }
       _fill(text) {
-        var self = this;
-        rawDecls(text).forEach(function (d) {
-          if (TRY_PROPS.indexOf(d[0]) < 0 || d[2]) return;
-          var v = validValue(d[0], d[1]);
-          if (v === '') return;
-          for (var i = 0; i < self._list.length; i++) if (self._list[i][0] === d[0]) { self._list[i][1] = v; return; }
-          self._list.push([d[0], v]);
-        });
+        var decls = rawDecls(text), i, d;
+        for (i = 0; i < decls.length; i++) {
+          d = decls[i];
+          if (!TRY_PROPS_MAP[d[0]] || d[2]) continue;
+          if (NATIVE_DECL_SET_PROP) NATIVE_DECL_SET_PROP(this._st, d[0], d[1]);
+          else this._st.setProperty(d[0], d[1]);
+        }
       }
     }
+    if (CSS_DECL_PROTO) OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors.prototype, CSS_DECL_PROTO);
     tag(CSSPositionTryDescriptors, 'CSSPositionTryDescriptors');
     // The camel-cased names of TRY_PROPS, in the same order.
     var TRY_CAMEL = ['margin', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'marginBlock', 'marginBlockStart', 'marginBlockEnd', 'marginInline',
@@ -792,8 +804,171 @@
       return true;
     }
 
+    // Page declarations: standard CSS properties backed by a native CSSStyleDeclaration (for shorthand expansion/serialization)
+    // plus @page-only descriptors (size, marks, bleed, page-orientation) kept in a side list.
+    function pageInit(rule) {
+      var st, extra, i, d, j, found;
+      if (rule._pageSt) return;
+      st = newStyleDecl();
+      extra = [];
+      for (i = 0; i < rule._rawList.length; i++) {
+        d = rule._rawList[i];
+        if (PAGE_ONLY_DESCS[d[0]]) {
+          found = false;
+          for (j = 0; j < extra.length; j++) {
+            if (extra[j][0] === d[0]) { extra[j] = [d[0], d[1], d[2]]; found = true; break; }
+          }
+          if (!found) ARR_PUSH(extra, [d[0], d[1], d[2]]);
+        } else if (NATIVE_DECL_SET_PROP) {
+          NATIVE_DECL_SET_PROP(st, d[0], d[1], d[2] ? 'important' : '');
+        } else {
+          st.setProperty(d[0], d[1], d[2] ? 'important' : '');
+        }
+      }
+      hidden(rule, '_pageSt', st);
+      hidden(rule, '_pageExtra', extra);
+    }
+    function pageCssText(rule) {
+      var a, b;
+      pageInit(rule);
+      a = NATIVE_DECL_CSSTEXT_GET ? NATIVE_DECL_CSSTEXT_GET(rule._pageSt) : rule._pageSt.cssText;
+      b = rawText(rule._pageExtra);
+      if (a && b) return a + ' ' + b;
+      return a || b;
+    }
+    function pageDescsOf(rule) {
+      if (!rule._descObj) {
+        pageInit(rule);
+        var st = rule._pageSt;
+        var extra = rule._pageExtra;
+        var obj = OBJECT_CREATE(CSS_DECL_PROTO || Object.prototype);
+        function stLen() { return NATIVE_DECL_LENGTH_GET ? NATIVE_DECL_LENGTH_GET(st) : st.length; }
+        function getPropertyValue(n) {
+          var v, i;
+          n = STR_LOWER(SAFE_STRING(n));
+          if (!PAGE_ONLY_DESCS[n]) {
+            v = NATIVE_DECL_GET_PROP ? NATIVE_DECL_GET_PROP(st, n) : st.getPropertyValue(n);
+            if (v !== '') return v;
+          }
+          for (i = 0; i < extra.length; i++) if (extra[i][0] === n) return extra[i][1];
+          return '';
+        }
+        function getPropertyPriority(n) {
+          var p, i;
+          n = STR_LOWER(SAFE_STRING(n));
+          if (!PAGE_ONLY_DESCS[n]) {
+            p = NATIVE_DECL_GET_PRIO ? NATIVE_DECL_GET_PRIO(st, n) : st.getPropertyPriority(n);
+            if (p !== '') return p;
+          }
+          for (i = 0; i < extra.length; i++) if (extra[i][0] === n) return extra[i][2] ? 'important' : '';
+          return '';
+        }
+        function item(n) {
+          var idx = n >>> 0, sl = stLen();
+          if (idx < sl) return NATIVE_DECL_ITEM ? NATIVE_DECL_ITEM(st, idx) : st.item(idx);
+          idx -= sl;
+          return idx < extra.length ? extra[idx][0] : '';
+        }
+        function removeProperty(n) {
+          var old, i;
+          n = STR_LOWER(SAFE_STRING(n));
+          if (!PAGE_ONLY_DESCS[n]) {
+            old = NATIVE_DECL_REMOVE_PROP ? NATIVE_DECL_REMOVE_PROP(st, n) : st.removeProperty(n);
+            if (old !== '') { rule._commit(); return old; }
+          }
+          for (i = 0; i < extra.length; i++) {
+            if (extra[i][0] === n) {
+              old = extra[i][1];
+              ARR_SPLICE(extra, i, 1);
+              rule._commit();
+              return old;
+            }
+          }
+          return '';
+        }
+        function setProperty(n, val, priority) {
+          var v, imp, i;
+          n = STR_LOWER(SAFE_STRING(n));
+          v = trim(SAFE_STRING(val === undefined ? '' : val));
+          imp = priority !== undefined && STR_LOWER(SAFE_STRING(priority)) === 'important';
+          if (v === '') { removeProperty(n); return; }
+          if (PAGE_ONLY_DESCS[n]) {
+            for (i = 0; i < extra.length; i++) {
+              if (extra[i][0] === n) { extra[i][1] = v; extra[i][2] = imp; rule._commit(); return; }
+            }
+            ARR_PUSH(extra, [n, v, imp]);
+            rule._commit();
+            return;
+          }
+          if (NATIVE_DECL_SET_PROP) NATIVE_DECL_SET_PROP(st, n, v, imp ? 'important' : '');
+          else st.setProperty(n, v, imp ? 'important' : '');
+          rule._commit();
+        }
+        function setCssText(val) {
+          var decls = rawDecls(SAFE_STRING(val)), i, j, d, found;
+          if (NATIVE_DECL_CSSTEXT_SET) NATIVE_DECL_CSSTEXT_SET(st, '');
+          else st.cssText = '';
+          extra.length = 0;
+          for (i = 0; i < decls.length; i++) {
+            d = decls[i];
+            if (PAGE_ONLY_DESCS[d[0]]) {
+              found = false;
+              for (j = 0; j < extra.length; j++) {
+                if (extra[j][0] === d[0]) { extra[j] = d; found = true; break; }
+              }
+              if (!found) ARR_PUSH(extra, d);
+            } else if (NATIVE_DECL_SET_PROP) {
+              NATIVE_DECL_SET_PROP(st, d[0], d[1], d[2] ? 'important' : '');
+            } else {
+              st.setProperty(d[0], d[1], d[2] ? 'important' : '');
+            }
+          }
+          rule._commit();
+        }
+        hidden(rule, '_descObj', new SAFE_PROXY(obj, {
+          __proto__: null,
+          get: function (t, k, r) {
+            var idx, sl;
+            if (k === 'length') return stLen() + extra.length;
+            if (k === 'cssText') return pageCssText(rule);
+            if (k === 'parentRule') return rule;
+            if (k === 'getPropertyValue') return getPropertyValue;
+            if (k === 'getPropertyPriority') return getPropertyPriority;
+            if (k === 'setProperty') return setProperty;
+            if (k === 'removeProperty') return removeProperty;
+            if (k === 'item') return item;
+            if (typeof k === 'string') {
+              if (isIndexKey(k)) {
+                idx = k >>> 0;
+                sl = stLen();
+                if (idx < sl) return NATIVE_DECL_ITEM ? NATIVE_DECL_ITEM(st, idx) : st.item(idx);
+                idx -= sl;
+                return idx < extra.length ? extra[idx][0] : undefined;
+              }
+              if (k === '__proto__' || OBJECT_PASSTHROUGH[k]) return REFLECT_GET(t, k, r);
+              return getPropertyValue(camelToKebab(k));
+            }
+            return REFLECT_GET(t, k, r);
+          },
+          set: function (t, k, v) {
+            if (k === 'cssText') { setCssText(v); return true; }
+            if (typeof k === 'string' && k !== 'length' && k !== 'parentRule' &&
+                k !== 'getPropertyValue' && k !== 'getPropertyPriority' &&
+                k !== 'setProperty' && k !== 'removeProperty' && k !== 'item' &&
+                !isIndexKey(k) && k !== '__proto__' && !OBJECT_PASSTHROUGH[k]) {
+              setProperty(camelToKebab(k), v, '');
+              return true;
+            }
+            return true;
+          }
+        }));
+      }
+      return rule._descObj;
+    }
+
     // Descriptor blocks as written (font-face, property, counter-style, page).
     function descsOf(rule) {
+      if (rule._kind === 'page') return pageDescsOf(rule);
       if (!rule._descObj) {
         var list = rule._rawList;
         var isFontFace = rule._kind === 'font-face';
@@ -1054,7 +1229,10 @@
           return rule._prelude + ' { ' + (parts.length ? parts.join(' ') + ' ' : '') + '}';
         case 'keyframe': return rule._prelude + ' { ' + (declsText(rule) !== '' ? declsText(rule) + ' ' : '') + '}';
         case 'position-try': return '@position-try ' + rule._prelude + ' { ' + (rule._tryDecls.cssText !== '' ? rule._tryDecls.cssText + ' ' : '') + '}';
-        case 'font-face': case 'property': case 'counter-style': case 'page':
+        case 'page':
+          inner = pageCssText(rule);
+          return '@page' + (rule._prelude ? ' ' + rule._prelude : '') + ' { ' + (inner !== '' ? inner + ' ' : '') + '}';
+        case 'font-face': case 'property': case 'counter-style':
           return '@' + kind + (rule._prelude ? ' ' + rule._prelude : '') + ' { ' + (rule._rawList.length ? rawText(rule._rawList) + ' ' : '') + '}';
         case 'layer':
           if (rule._children === undefined) return '@layer ' + rule._prelude.split(',').map(trim).join(', ') + ';';
