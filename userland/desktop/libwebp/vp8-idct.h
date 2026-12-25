@@ -28,7 +28,7 @@
 void webpc_vp8_iwht(const int16_t input[16], int16_t dc[16]);
 
 /*
- * Inverts the DCT of one 4x4 block (RFC 6386 14.4, short_idct4x4llm_c)
+ * Inverts the DCT of one 4x4 block (RFC 6386 14.4)
  * and adds it to the prediction at dst (RFC 6386 14.5), stride bytes from
  * one row to the next, each sum clamped to 0..255.  input is the 16
  * dequantized coefficients in raster order.  The two passes are 14.4's
