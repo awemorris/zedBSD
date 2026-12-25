@@ -4595,6 +4595,7 @@ enum {
 	SHAPE_AT,
 	SHAPE_ROUND,
 	SHAPE_SLASH,
+	SHAPE_AUTO,
 	SHAPE_WORD
 };
 
@@ -4717,6 +4718,8 @@ shape_read_item(
 			item->kind = SHAPE_AT;
 		else if (strcmp(item->text, "round") == 0)
 			item->kind = SHAPE_ROUND;
+		else if (strcmp(item->text, "auto") == 0)
+			item->kind = SHAPE_AUTO;
 		else
 			return 0;
 		return 1;
@@ -4984,6 +4987,7 @@ shape_write_radial(
 static int
 shape_write_inset(
 	struct wb_units *out,
+	int mode,
 	const struct shape_item *items,
 	size_t count,
 	int *known)
@@ -5007,20 +5011,30 @@ shape_write_inset(
 			break;
 		}
 	}
-	if (round < 1U || round > 4U) {
+	if (mode == 0 ? (round < 1U || round > 4U) : (round != 4U)) {
 		*known = 0;
 		return 0;
 	}
 	for (index = 0; index < round; index++) {
-		if (items[index].kind != SHAPE_VALUE) {
+		if (items[index].kind != SHAPE_VALUE && (mode != 2 || items[index].kind != SHAPE_AUTO)) {
 			*known = 0;
 			return 0;
 		}
 	}
-	shape_expand(items, round, offsets);
-	error = shape_put(out, "inset(");
-	if (error == 0)
-		error = shape_write_sides(out, offsets);
+	error = shape_put(out, mode == 1 ? "xywh(" : mode == 2 ? "rect(" : "inset(");
+	if (error == 0) {
+		if (mode == 0) {
+			shape_expand(items, round, offsets);
+			error = shape_write_sides(out, offsets);
+		} else {
+			for (index = 0; error == 0 && index < 4U; index++) {
+				if (index > 0U)
+					error = shape_put(out, " ");
+				if (error == 0)
+					error = shape_put(out, items[index].text);
+			}
+		}
+	}
 	if (error != 0 || round == count) {
 		if (error == 0)
 			error = shape_put(out, ")");
@@ -5741,14 +5755,22 @@ shape_canonical(
 		} else if (css_ident_equal(&tokens[index], "shape")) {
 			error = shape_write_function(&shape, units.data, tokens, inner, index + used - 1U, &known);
 		} else if (css_ident_equal(&tokens[index], "circle") || css_ident_equal(&tokens[index], "ellipse") ||
-		    css_ident_equal(&tokens[index], "inset")) {
-			if (!shape_collect(units.data, tokens, inner, index + used - 1U,
-			    css_ident_equal(&tokens[index], "inset"), items, &number)) {
+		    css_ident_equal(&tokens[index], "inset") || css_ident_equal(&tokens[index], "xywh") ||
+		    css_ident_equal(&tokens[index], "rect")) {
+			int is_box_fn;
+
+			is_box_fn = css_ident_equal(&tokens[index], "inset") || css_ident_equal(&tokens[index], "xywh") ||
+			    css_ident_equal(&tokens[index], "rect");
+			if (!shape_collect(units.data, tokens, inner, index + used - 1U, is_box_fn, items, &number)) {
 				known = 0;
 				break;
 			}
 			if (css_ident_equal(&tokens[index], "inset"))
-				error = shape_write_inset(&shape, items, number, &known);
+				error = shape_write_inset(&shape, 0, items, number, &known);
+			else if (css_ident_equal(&tokens[index], "xywh"))
+				error = shape_write_inset(&shape, 1, items, number, &known);
+			else if (css_ident_equal(&tokens[index], "rect"))
+				error = shape_write_inset(&shape, 2, items, number, &known);
 			else
 				error = shape_write_radial(&shape, css_ident_equal(&tokens[index], "ellipse"), items, number,
 				    &known);
