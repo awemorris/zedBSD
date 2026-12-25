@@ -386,7 +386,7 @@ static int script_preflight_now(struct page *page, const struct script_access *a
 static void script_preflight_send(struct page *page, const struct script_access *access, const char *lines, struct net_send *send);
 static int script_cors_send(struct page *page, struct bind_window *window, int cors, const char *location, struct wb_buffer *origin, struct wb_buffer *header, struct net_send *send);
 static int script_request_origin(struct page *page, struct bind_window *window, struct wb_buffer *origin);
-static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, const char *headers, size_t length);
+static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, const char *headers, size_t length);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
 static void script_hop_release(struct script_hop *hop);
@@ -3240,22 +3240,38 @@ page_script_cors_fill(
 	return 0;
 }
 
-/* Judges the response of a CORS classic script: 0 when its origin owns the URL or the response lets the origin read it, else EACCES with the reason on the console. */
+/*
+ * Judges the response of a CORS classic script: 0 when its origin owns it (the URL, reached by no redirect that
+ * changed origin) or the response lets the origin read it, else EACCES with the reason on the console.
+ */
 static int
 script_cors_check(
 	struct page *page,
 	int cors,
 	const char *origin,
 	const char *url,
+	int origin_changes,
 	const char *headers,
 	size_t length)
 {
 	struct wb_buffer line;
+	int allowed;
+	int own;
 	int error;
 
 	if (origin == NULL)
 		return EACCES;
-	if (page_origin_owns(origin, url) || page_cors_allows_origin(origin, headers, length, cors == PAGE_CORS_CREDENTIALS))
+
+	/* The origin's own: one that once left for another origin is not. */
+	own = 0;
+	if (origin_changes == 0)
+		own = page_origin_owns(origin, url);
+	if (own)
+		return 0;
+
+	/* Another's, which the response lets the origin read. */
+	allowed = page_cors_allows_origin(origin, headers, length, cors == PAGE_CORS_CREDENTIALS);
+	if (allowed)
 		return 0;
 	wb_buffer_init(&line);
 	error = wb_buffer_printf(&line, "Access to script at '%s' from origin '%s' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.", url, origin);
@@ -3333,7 +3349,8 @@ page_script_fetch_cors_now(
 	/* Only an ok response is judged. */
 	*status = error == 0 ? response.status : 0;
 	if (error == 0 && response.status >= 200 && response.status <= 299)
-		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location, (const char *)response.headers.data, response.headers.length);
+		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location,
+		    response.origin_changes, (const char *)response.headers.data, response.headers.length);
 
 	/* An ok response that forbids sniffing runs only as a JavaScript one. */
 	if (error == 0 && response.status >= 200 && response.status <= 299) {
@@ -5289,7 +5306,7 @@ script_take_ahead(
 		entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
 	} else if (entry->cors != PAGE_CORS_NONE &&
 	    script_cors_check(entry->page, entry->cors, ahead->cors_origin, ahead->final_url != NULL ? ahead->final_url : entry->location,
-	    (const char *)ahead->headers.data, ahead->headers.length) != 0) {
+	    ahead->origin_changes, (const char *)ahead->headers.data, ahead->headers.length) != 0) {
 		entry->failed = 1;
 		entry->fail_error = EACCES;
 	} else if (page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, ahead->final_url != NULL ? ahead->final_url : entry->location,
@@ -6157,7 +6174,8 @@ script_arrived(
 
 	/* A crossorigin script is read only when its response lets its origin read it. */
 	if (error == 0 && entry->cors != PAGE_CORS_NONE)
-		error = script_cors_check(entry->page, entry->cors, entry->cors_origin, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location, (const char *)response->headers.data, response->headers.length);
+		error = script_cors_check(entry->page, entry->cors, entry->cors_origin, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+		    response->origin_changes, (const char *)response->headers.data, response->headers.length);
 
 	/* A response that forbids sniffing its type runs only as a JavaScript one. */
 	if (error == 0) {
@@ -7915,7 +7933,7 @@ script_fetch_file(
 			error = wb_buffer_append_string(final_url, entry->final_url);
 		if (error == 0 && entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
 			error = script_cors_check(page, cors, entry->cors_origin, entry->final_url != NULL ? entry->final_url : wb_buffer_string(&location),
-			    (const char *)entry->headers.data, entry->headers.length);
+			    entry->origin_changes, (const char *)entry->headers.data, entry->headers.length);
 		wb_buffer_release(&location);
 		if (error != 0)
 			return error;

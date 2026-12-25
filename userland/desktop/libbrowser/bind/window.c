@@ -4457,6 +4457,29 @@ bind_origin_owns_url(
 }
 
 /*
+ * Tells whether a response is of an origin's own: the URL it ended at after
+ * its redirects is the origin's, and no redirect on the way changed origin
+ * (origin_changes, net_response's count).  The response of a request that
+ * once left for another origin is another origin's, even when it came back.
+ */
+int
+bind_origin_owns_response(
+	const struct bind_origin *origin,
+	const char *url,
+	int origin_changes)
+{
+	int own;
+
+	/* A request that went by way of another origin stays another's. */
+	if (origin_changes != 0)
+		return 0;
+
+	/* Its own when the URL it ended at is. */
+	own = bind_origin_owns_url(origin, url);
+	return own;
+}
+
+/*
  * The origin of a window's document.
  */
 const struct bind_origin *

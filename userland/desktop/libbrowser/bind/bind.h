@@ -1249,6 +1249,8 @@ int bind_origin_of_url(const struct net_url *url, struct bind_origin *origin);
 int bind_origin_same(const struct bind_origin *a, const struct bind_origin *b);
 /* Tells whether a URL (an absolute path, or any URL) is of an origin's own: a data: or blob: URL, a local file of the file profile, or a web URL of the tuple. */
 int bind_origin_owns_url(const struct bind_origin *origin, const char *url);
+/* Tells whether a response is of an origin's own: its URL is, and no redirect on the way changed origin (origin_changes, net_response's count). */
+int bind_origin_owns_response(const struct bind_origin *origin, const char *url, int origin_changes);
 /* The origin of a window's document. */
 const struct bind_origin *bind_window_origin(const struct bind_window *window);
 /* Gives a window's document its origin (before its first script runs). */

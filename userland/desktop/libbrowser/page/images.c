@@ -189,6 +189,8 @@ struct page_image {
 	 * to read it (Access-Control-Allow-Origin) without and with credentials.
 	 */
 	char *final_url;
+	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
+	int origin_changes;
 	struct bind_origin requester;
 	int cors_anonymous;
 	int cors_credentials;
@@ -398,7 +400,7 @@ static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
     struct bind_window *asker, uint64_t governed, const char *initiator, struct page_image **loaded);
-static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
+static void images_origin_record(struct page_image *image, const char *final_url, int origin_changes, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static void images_svg_paint(struct page *page, const struct dom_element *element, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
@@ -2769,7 +2771,7 @@ images_fetch_as(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(image, image->location, NULL, 0);
+			images_origin_record(image, image->location, 0, NULL, 0);
 		wb_buffer_release(&bytes);
 		if (error != 0)
 			image->failed = 1;
@@ -2814,7 +2816,8 @@ images_fetch_as(
 		if (error == 0)
 			error = images_decode(page, image, response.body.data, response.body.length);
 		if (error == 0)
-			images_origin_record(image, response.url.length != 0 ? wb_buffer_string(&response.url) : image->location, (const char *)response.headers.data, response.headers.length);
+			images_origin_record(image, response.url.length != 0 ? wb_buffer_string(&response.url) : image->location, response.origin_changes,
+			    (const char *)response.headers.data, response.headers.length);
 		net_response_release(&response);
 		if (error != 0)
 			image->failed = 1;
@@ -2831,7 +2834,7 @@ images_fetch_as(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(image, final.length != 0 ? wb_buffer_string(&final) : image->location, NULL, 0);
+			images_origin_record(image, final.length != 0 ? wb_buffer_string(&final) : image->location, 0, NULL, 0);
 		wb_buffer_release(&bytes);
 		wb_buffer_release(&final);
 		if (error != 0)
@@ -2931,7 +2934,7 @@ images_svg_usable(
 {
 	if (image == NULL || image->svg_root == NULL || image->svg_origin != 0 || image->final_url == NULL)
 		return;
-	image->svg_origin = bind_origin_owns_url(&page->origin, image->final_url) ? 1 : -1;
+	image->svg_origin = bind_origin_owns_response(&page->origin, image->final_url, image->origin_changes) ? 1 : -1;
 	if (image->svg_origin == 1)
 		page->document->svg_reference_generation++;
 }
@@ -3841,7 +3844,8 @@ images_arrived(
 	 */
 	if (error == 0 && response->body.length != 0) {
 		/* A picture its response does not let the requester read fails now, as its fetch did, and is not decoded. */
-		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
+		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, response->origin_changes,
+		    (const char *)response->headers.data, response->headers.length);
 		images_cors_check(image->page, image);
 		if (image->failed) {
 			images_note_settled(image->page, 0);
@@ -3881,7 +3885,8 @@ images_arrived(
 	if (error == 0)
 		error = images_decode(image->page, image, response->body.data, response->body.length);
 	if (error == 0)
-		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
+		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, response->origin_changes,
+		    (const char *)response->headers.data, response->headers.length);
 	if (error != 0)
 		image->failed = 1;
 	else
@@ -5703,6 +5708,7 @@ static void
 images_origin_record(
 	struct page_image *image,
 	const char *final_url,
+	int origin_changes,
 	const char *headers,
 	size_t headers_length)
 {
@@ -5712,6 +5718,7 @@ images_origin_record(
 	/* Nothing is known until it is told. */
 	free(image->final_url);
 	image->final_url = strdup(final_url);
+	image->origin_changes = origin_changes;
 	image->cors_anonymous = 0;
 	image->cors_credentials = 0;
 
@@ -5844,7 +5851,7 @@ images_clean(
 	const struct bind_origin *origin)
 {
 	/* The document's own picture. */
-	if (image->final_url != NULL && bind_origin_owns_url(origin, image->final_url))
+	if (image->final_url != NULL && bind_origin_owns_response(origin, image->final_url, image->origin_changes))
 		return 1;
 
 	/* Another's, read by the mode it was fetched with: credentials need a server that allows them. */
