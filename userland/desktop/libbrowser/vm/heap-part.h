@@ -41,7 +41,7 @@ PORTABLE_NOINLINE void heap_scan_stack(struct vm_heap *heap);
 void heap_mark_cell(struct vm_heap *heap, struct vm_cell *cell, unsigned reach);
 
 /* What follows the marks: the cells waiting to be traced, the weak cells, and the index of the ephemerons that wait for their keys. */
-int heap_mark_grow(struct vm_heap *heap);
+int heap_mark_grow(struct vm_heap *heap, struct vm_cell *cell);
 void heap_drain(struct vm_heap *heap);
 void heap_settle_weak(struct vm_heap *heap);
 size_t heap_ephemeron_bucket(const struct vm_heap *heap, const struct vm_cell *key);
@@ -224,7 +224,7 @@ heap_large_of(
 	return large;
 }
 
-/* Queues a cell that was just marked for tracing (heap_drain finds one the stack has no room for by its mark). */
+/* Queues a cell that was just marked for tracing (heap_mark_grow keeps one the stack has no room for). */
 static __inline void
 heap_queue_cell(
 	struct vm_heap *heap,
@@ -238,7 +238,7 @@ heap_queue_cell(
 
 	/* Makes room for the cell when the stack is full. */
 	if (heap->mark_count == heap->mark_capacity) {
-		grown = heap_mark_grow(heap);
+		grown = heap_mark_grow(heap, cell);
 		if (!grown)
 			return;
 	}
