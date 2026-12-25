@@ -146,7 +146,8 @@ static int interpreter_step_wasm(struct interpreter *run, const uint32_t *words,
 static PORTABLE_ALWAYS_INLINE int interpreter_call(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static PORTABLE_NOINLINE int interpreter_call_apart(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_NOINLINE int interpreter_call_native(struct interpreter *run, struct vm_function *function, const uint32_t *words, vm_value *registers);
-static PORTABLE_NOINLINE int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
+static PORTABLE_ALWAYS_INLINE int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
+static PORTABLE_NOINLINE int interpreter_construct_apart(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_not_constructor(struct vm_realm *realm, const struct vm_code *code, const uint32_t *words);
 static int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_for_of_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
@@ -3767,7 +3768,7 @@ interpreter_not_constructor(
  * returns it unless it returns an object, which INTERPRETER_AGAIN says; a
  * native one runs now, which 0 says, with run->pc left at the instruction.
  */
-static PORTABLE_NOINLINE int
+static PORTABLE_ALWAYS_INLINE int
 interpreter_construct(
 	struct interpreter *run,
 	const uint32_t *words,
@@ -3778,7 +3779,6 @@ interpreter_construct(
 	struct vm_cell *cell;
 	vm_value callee;
 	vm_value this_value;
-	vm_value value;
 	uint32_t base;
 	int constructor;
 	int status;
@@ -3792,79 +3792,83 @@ interpreter_construct(
 		return status;
 	}
 
-	/* An exotic callable must reach generic dispatch before any optimized vm_function access. */
+	/* An exotic callable, a constructor of another realm and a native one run now, in C. */
 	cell = vm_value_as_cell(callee);
 	if (cell->type != &vm_function_type) {
-		interpreter_settle_stack(run->realm->heap);
-		status = vm_construct(run->realm, callee, &registers[words[4]], words[5], registers[words[3]], &value);
-		if (status != 0)
-			return status;
-		registers[words[1]] = value;
-
-		/* Succeeded: the exotic result is published before the caller resumes. */
-		return 0;
+		status = interpreter_construct_apart(run, words, registers);
+		return status;
 	}
 
-	/* Constructs in a foreign realm without putting its code on our stack. */
-	function = (struct vm_function *)vm_value_as_cell(callee);
-	if (function->realm != run->realm) {
-		interpreter_settle_stack(run->realm->heap);
-		status = vm_construct(
-		    run->realm,
-		    callee,
-		    &registers[words[4]],
-		    words[5],
-		    registers[words[3]],
-		    &value);
-		if (status != 0)
-			return status;
-
-		/* Continues the caller with the foreign constructor's object. */
-		registers[words[1]] = value;
-		return 0;
+	/* The same for a function no frame is pushed for. */
+	function = (struct vm_function *)cell;
+	if (function->realm != run->realm || function->code == NULL) {
+		status = interpreter_construct_apart(run, words, registers);
+		return status;
 	}
 
 	/* A bytecode constructor: the new object (none for a derived class's), then its frame, marked as a construction. */
-	if (function->code != NULL) {
-		this_value = VM_VALUE_EMPTY;
-		if ((function->code->flags & VM_CODE_DERIVED) == 0U) {
-			status = vm_construct_this(run->realm, registers[words[3]], &this_value);
-			if (status != 0)
-				return status;
-		}
-
-		/* The frame, with new.target. */
-		status = interpreter_push(
-		    run->realm,
-		    function,
-		    this_value,
-		    &registers[words[4]],
-		    words[5],
-		    run->base + 1U,
-		    next,
-		    words[1] | FRAME_CONSTRUCT,
-		    registers[words[3]],
-		    &base);
+	this_value = VM_VALUE_EMPTY;
+	if ((function->code->flags & VM_CODE_DERIVED) == 0U) {
+		status = vm_construct_this(run->realm, registers[words[3]], &this_value);
 		if (status != 0)
 			return status;
-		run->realm->stack[base + FRAME_NEW_TARGET] = registers[words[3]];
-		run->base = base;
-		run->code = function->code;
-		run->pc = 0;
-		return INTERPRETER_AGAIN;
 	}
+
+	/* The frame, with new.target. */
+	status = interpreter_push(
+	    run->realm,
+	    function,
+	    this_value,
+	    &registers[words[4]],
+	    words[5],
+	    run->base + 1U,
+	    next,
+	    words[1] | FRAME_CONSTRUCT,
+	    registers[words[3]],
+	    &base);
+	interpreter_empty_slot(&this_value);
+	if (status != 0)
+		return status;
+
+	/* The constructor's code goes on. */
+	run->realm->stack[base + FRAME_NEW_TARGET] = registers[words[3]];
+	run->base = base;
+	run->code = function->code;
+	run->pc = 0;
+	return INTERPRETER_AGAIN;
+}
+
+/*
+ * Constructs, for a construct instruction, with a constructor that no frame
+ * of the running realm is pushed for: an exotic one, one of another realm
+ * (whose thrown value is carried over), or a native one.  The object goes to
+ * the register.
+ */
+static PORTABLE_NOINLINE int
+interpreter_construct_apart(
+	struct interpreter *run,
+	const uint32_t *words,
+	vm_value *registers)
+{
+	struct vm_function *function;
+	struct vm_cell *cell;
+	vm_value callee;
+	vm_value value;
+	int status;
 
 	/* Nothing the functions before it left on the C stack shows through its frames. */
 	interpreter_settle_stack(run->realm->heap);
 
-	/* A native constructor of this realm: the frame's registers keep it, new.target and the arguments. */
-	status = vm_construct_native_frame(
-	    run->realm,
-	    function,
-	    &registers[words[4]],
-	    words[5],
-	    registers[words[3]],
-	    &value);
+	/* A function of this realm is a native one here; the others go through the generic construction. */
+	callee = registers[words[2]];
+	cell = vm_value_as_cell(callee);
+	function = NULL;
+	if (cell->type == &vm_function_type)
+		function = (struct vm_function *)cell;
+	if (function != NULL && function->realm == run->realm)
+		status = vm_construct_native_frame(run->realm, function, &registers[words[4]], words[5], registers[words[3]], &value);
+	else
+		status = vm_construct(run->realm, callee, &registers[words[4]], words[5], registers[words[3]], &value);
 
 	/* What it left on the C stack holds no object. */
 	interpreter_settle_stack(run->realm->heap);
