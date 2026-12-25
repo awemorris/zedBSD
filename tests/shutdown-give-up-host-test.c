@@ -49,6 +49,7 @@
  *   slow-recovery       every request takes 163 s, and the disk comes back
  *   slow-recovery-flush the same with the flush
  *   unmount-stuck       an unmount that never ends
+ *   unmount-in-sync     an unmount that writes its volume when the shutdown comes
  *   readers-stuck       the speculative readers cannot be stopped
  *   sync-only           sync(2) gives nothing up
  *   short-revoked-late  revoked-late with a limit of 60 s
@@ -157,6 +158,7 @@ struct volume {
 	int flush_recovers;	/* the failed flush is made good within the same sync */
 	int revoke;		/* the medium goes with the first failure */
 	int lines_error;	/* what writing the disk's dirty lines back answers */
+	void (*meanwhile)(void);	/* what happens while the volume is flushed, once */
 	int stopped;
 	unsigned stops;
 	unsigned tried;
@@ -194,6 +196,8 @@ static unsigned flushed[TEST_DISKS];
 static unsigned open_files;
 static int with_writer;
 static int without_stop;
+static int watch_control;
+static struct mutex *control_held;
 static unsigned gone_logged;
 static unsigned told;
 static unsigned unflushed_logged;
@@ -231,6 +235,7 @@ static unsigned dirty(enum test_disk disk);
 static unsigned shut_down(uint64_t slept);
 static unsigned number_of(const struct mount *mountp);
 static int page_write(struct mount *mountp, unsigned index);
+static void shut_down_meanwhile(void);
 static int volume_mount(struct mount *mountp);
 static int volume_sync(struct mount *mountp);
 static void volume_stop(struct mount *mountp, const char *reason, int error);
@@ -607,6 +612,54 @@ unmount_stuck(void)
 	CHECK(system_shutdown_prepare() == 0);
 }
 
+/*
+ * An unmount that writes its volume holds the policy: the shutdown does not wait for it and writes the others.
+ * Only the mutex of the policy is watched, not the locks of the file system that the unmount holds.
+ */
+static void
+unmount_in_sync(void)
+{
+	struct writeback_unmount token;
+
+	add(TEST_ONE, "one", 1);
+	add(TEST_TWO, "two", 0);
+	add(TEST_PART1, "part", 1);
+	store(TEST_ROOT, 5, 0);
+	store(TEST_TWO, 5, 0);
+	store(TEST_PART1, 5, 0);
+
+	/* The shutdown comes while the unmount flushes; a wait for the policy fails the scenario. */
+	volumes[TEST_ONE].meanwhile = shut_down_meanwhile;
+	kern_memset(&token, 0, sizeof(token));
+	watch_control = 1;
+	CHECK(writeback_unmount_begin(roots[TEST_ONE].i_mount, &token) == 0);
+	CHECK(volumes[TEST_ONE].meanwhile == NULL);
+
+	/* The unmount has let go of the policy, and once it ends the shutdown passes. */
+	CHECK(control_held == NULL);
+
+	/* A shutdown refused because of the token leaves the policy free too. */
+	CHECK(system_shutdown_prepare() == EBUSY);
+	CHECK(control_held == NULL);
+
+	writeback_unmount_finish(&token, 0);
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(control_held == NULL);
+}
+
+/* A preparation that another thread makes while the first one is in a flush. */
+static void
+shut_down_meanwhile(void)
+{
+	CHECK(control_held != NULL);
+	CHECK(system_shutdown_prepare() == EBUSY);
+
+	/* Every volume is written although the unmount goes on. */
+	CHECK(dirty(TEST_ROOT) == 0);
+	CHECK(dirty(TEST_TWO) == 0);
+	CHECK(dirty(TEST_PART1) == 0);
+}
+
 /* The speculative readers cannot be stopped at first. */
 static void
 readers_stuck(void)
@@ -851,6 +904,7 @@ static const struct scenario scenarios[] = {
 	{ "slow-recovery", slow_recovery, 1 },
 	{ "slow-recovery-flush", slow_recovery_flush, 1 },
 	{ "unmount-stuck", unmount_stuck, 1 },
+	{ "unmount-in-sync", unmount_in_sync, 1 },
 	{ "readers-stuck", readers_stuck, 1 },
 	{ "sync-only", sync_only, 1 },
 	{ "short-revoked-late", short_revoked_late, 1 },
@@ -1440,6 +1494,7 @@ volume_sync(
 	struct mount *mountp)
 {
 	struct volume *volume;
+	void (*meanwhile)(void);
 	uint64_t started;
 	int error;
 
@@ -1449,6 +1504,12 @@ volume_sync(
 		return error;
 	if (volume->stopped)
 		return EROFS;
+
+	/* Another thread's work comes while the flush is under way. */
+	meanwhile = volume->meanwhile;
+	volume->meanwhile = NULL;
+	if (meanwhile != NULL)
+		meanwhile();
 
 	if (volume->flush_error != 0) {
 		started = now_ms;
@@ -1810,6 +1871,42 @@ cache_memory_get_stats(
 	stats->target_bytes = 256U * 1024U * 1024U;
 }
 
+/*
+ * No lock is waited for here.  Once a scenario watches the writeback's policy,
+ * the first mutex taken is that one, and a second owner would wait for ever.
+ */
+void
+mutex_lock(
+	struct mutex *mutex)
+{
+	if (!watch_control)
+		return;
+	CHECK(mutex != control_held);
+	if (control_held == NULL)
+		control_held = mutex;
+}
+
+void
+mutex_unlock(
+	struct mutex *mutex)
+{
+	if (mutex == control_held)
+		control_held = NULL;
+}
+
+int
+mutex_trylock(
+	struct mutex *mutex)
+{
+	if (!watch_control)
+		return 1;
+	if (mutex == control_held)
+		return 0;
+	if (control_held == NULL)
+		control_held = mutex;
+	return 1;
+}
+
 /* The small services of the kernel, which do nothing here. */
 void disk_ref(struct disk *disk) { if (disk != NULL) refcount_get(&disk->d_refs); }
 void disk_release(struct disk *disk) { if (disk != NULL) (void)refcount_put_not_last(&disk->d_refs); }
@@ -1844,9 +1941,6 @@ unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (void)lock; (void)enabled; }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
 int mutex_owned(struct mutex *mutex) { (void)mutex; return 0; }
-void mutex_lock(struct mutex *mutex) { (void)mutex; }
-int mutex_trylock(struct mutex *mutex) { (void)mutex; return 1; }
-void mutex_unlock(struct mutex *mutex) { (void)mutex; }
 void waitq_init(struct wait_queue *queue, const char *name) { (void)queue; (void)name; }
 uint64_t waitq_sequence(const struct wait_queue *queue) { (void)queue; return 0; }
 void waitq_wake_all(struct wait_queue *queue) { (void)queue; }

@@ -231,8 +231,8 @@ struct parser_pseudo_name {
 };
 
 /*
- * The pseudo-classes this pass reads: the ones it evaluates, then the state pseudo-classes (:hover, :focus and the
- * like) and the others it never matches, since it draws a page at rest.  Any other name makes the selector invalid.
+ * The pseudo-classes this pass reads: the ones it evaluates (the states the page gives elements, :hover and the
+ * focus's, among them) and the others it never matches.  Any other name makes the selector invalid.
  */
 static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "root", CSS_PSEUDO_ROOT },
@@ -271,8 +271,8 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "user-invalid", CSS_PSEUDO_USER_INVALID },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
-	{ "hover", CSS_PSEUDO_HOVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_NEVER },
-	{ "focus-visible", CSS_PSEUDO_NEVER }, { "focus-within", CSS_PSEUDO_NEVER },
+	{ "hover", CSS_PSEUDO_HOVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_FOCUS },
+	{ "focus-visible", CSS_PSEUDO_FOCUS_VISIBLE }, { "focus-within", CSS_PSEUDO_FOCUS_WITHIN },
 	{ "autofill", CSS_PSEUDO_NEVER }, { "-webkit-autofill", CSS_PSEUDO_NEVER },
 	{ "fullscreen", CSS_PSEUDO_FULLSCREEN }, { "-webkit-full-screen", CSS_PSEUDO_FULLSCREEN },
 	{ "-webkit-full-screen-ancestor", CSS_PSEUDO_NEVER }, { "-webkit-full-page-media", CSS_PSEUDO_NEVER },
@@ -3994,6 +3994,13 @@ parser_pseudo(
 		/* The user agent's own pseudo-class is unknown anywhere else. */
 		if (simple->pseudo == CSS_PSEUDO_NATIVE_LOOK && !parser_user_agent)
 			return EINVAL;
+
+		/* What a pseudo-element draws has no focus of its own, so the focus of the element it is in does not reach it. */
+		if (parser_after != 0 &&
+		    (simple->pseudo == CSS_PSEUDO_FOCUS ||
+		     simple->pseudo == CSS_PSEUDO_FOCUS_VISIBLE ||
+		     simple->pseudo == CSS_PSEUDO_FOCUS_WITHIN))
+			simple->pseudo = CSS_PSEUDO_NEVER;
 
 		/* A pseudo-class counts as a class. */
 		*specificity += 1U << 8;

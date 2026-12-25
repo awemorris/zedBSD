@@ -145,7 +145,7 @@ const struct bind_interface bind_dom_string_map_interface = {
 };
 
 static int query_parse(struct vm_realm *realm, vm_value argument, const char *method, struct css_query **query);
-static int query_engine(struct bind_window *window, struct css_engine **engine);
+static int query_engine(struct bind_window *window, const struct css_query *query, struct css_engine **engine);
 static int query_root(struct vm_realm *realm, vm_value this_value, struct dom_node **root);
 static int query_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int query_find(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int all, vm_value *result);
@@ -278,7 +278,7 @@ bind_matches(
 		return status;
 
 	/* The engine to match with. */
-	status = query_engine(window, &engine);
+	status = query_engine(window, query, &engine);
 	if (status != 0) {
 		css_query_destroy(query);
 		return status;
@@ -334,7 +334,7 @@ bind_closest(
 		return status;
 
 	/* The engine to match with. */
-	status = query_engine(window, &engine);
+	status = query_engine(window, query, &engine);
 	if (status != 0) {
 		css_query_destroy(query);
 		return status;
@@ -627,7 +627,7 @@ query_find(
 		return status;
 
 	/* The engine to match with. */
-	status = query_engine(window, &engine);
+	status = query_engine(window, query, &engine);
 	if (status != 0) {
 		css_query_destroy(query);
 		return status;
@@ -754,14 +754,22 @@ query_parse(
 
 /*
  * Finds the style engine a script's selectors are matched with, readied
- * for a new query; NULL when the host has none.
+ * for a new query; NULL when the host has none.  A list that asks what
+ * the user is doing has those states brought up to date first.
  */
 static int
 query_engine(
 	struct bind_window *window,
+	const struct css_query *query,
 	struct css_engine **engine)
 {
+	unsigned states;
 	int error;
+
+	/* The states of the elements may be older than the tree: nothing has drawn it since what moved or left it. */
+	states = css_query_user_states(query);
+	if (states != 0U && window->host.user_states_settle != NULL)
+		window->host.user_states_settle(window->host.context);
 
 	/* Initial children use their own selector engine when no page host was installed. */
 	*engine = NULL;

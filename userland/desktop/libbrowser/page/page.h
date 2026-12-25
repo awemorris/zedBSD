@@ -350,8 +350,11 @@ struct page_cache_counts {
  * is called before the focus moves to something in the page, for the frame to
  * take the focus from the other frames.
  * focus_visible says the
- * keyboard moved it there, so its ring is drawn while window_focused says
- * the view has the focus of its program.  focus_generation counts the
+ * focused element shows the focus (:focus-visible), so its ring is drawn while
+ * window_focused says the view has the focus of its program: a control that
+ * takes text or a select always does, one the keyboard reached too, one the
+ * mouse pressed does not, and one a script focused does unless the mouse was
+ * the last to move the focus.  focus_generation counts the
  * changes of the three, and painted_focus is its value when the display
  * list was made, so a change paints the page again without a new layout.
  *
@@ -1145,6 +1148,13 @@ struct page {
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	/* The elements around the mouse's place, which :hover matches. */
 	struct page_user_chain hover;
+	/* The elements around the focused one, itself first, which :focus-within matches (the states of the focus are given to them). */
+	struct page_user_chain focus_within;
+	/* The element the focus is on its way to while the one before hears that it lost it (a root of the heap; NULL: none). */
+	struct dom_element *focus_coming;
+	/* The focus_generation, and the generation of the focused element's document, focus_within was made of. */
+	uint32_t focus_told;
+	uint32_t focus_told_tree;
 	/*
 	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
 	 * the selection differs from the press's), the option a shift press, a shift key or the drag extends from, and the
@@ -1175,6 +1185,12 @@ struct page {
 	/* Whether a box of the page's layout, or of an iframe's it shows, has a touch-action other than auto or is a slider's (set when the layouts are built). */
 	int touch_actions_used;
 	int focus_visible;
+	/* Whether a script's focus() shows no ring: a press of the mouse that moves the focus sets it from focus_by_mouse, a key that is no shortcut clears it. */
+	int focus_from_mouse;
+	/* Whether an element last got the focus from the mouse (a press or a label's click) rather than from Tab; 0 before either. */
+	int focus_by_mouse;
+	/* Whether the focused element got the focus with focus({focusVisible: false}), so that a key does not show its ring. */
+	int focus_ring_off;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
 	int space_armed;
 	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
@@ -1663,6 +1679,13 @@ void page_pointer_put_away(struct page *page);
 void page_hover_set(struct page *page, struct dom_node *target);
 /* Drops the elements the page no longer shows from its chains, and their states. */
 void page_user_sweep(struct page *page);
+/*
+ * Gives the states of the focus to the elements around the focused one (NULL: none), and takes them from the ones that had them:
+ * :focus-within to all of them, :focus to it and the hosts of the shadow trees it is in (whole; not when it only stands for a part
+ * of it), and :focus-visible to it (visible).  While none is focused, the elements around both the one before and the one the
+ * focus goes to (coming, NULL: none) keep :focus-within.
+ */
+void page_focus_set(struct page *page, struct dom_element *focused, int whole, int visible, struct dom_element *coming);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 int page_touch_actions_find(const struct layout_tree *tree);
@@ -1711,6 +1734,8 @@ int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+/* Before the styles are looked at: the states of the focus follow what left the page or moved in it since they were given. */
+void page_focus_settle(struct page *page);
 int page_focus_frame(struct page *page, struct dom_element *element);
 int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);
@@ -1898,6 +1923,7 @@ void page_set_scroll(struct page *page, double x, double y, int user);
 
 /* The geometry and the selectors of scripts (geometry.c). */
 struct css_engine *page_selector_engine(void *context);
+void page_user_states_settle(void *context);
 int page_grid_tracks(void *context, struct dom_node *node, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_node_scroll_box(void *context, struct dom_node *node, struct bind_box *box);

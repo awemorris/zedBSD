@@ -83,9 +83,12 @@
  *
  * --key=K[,K...] (--run) presses and lets go of each key in turn at the
  * focused element (after the --click), the page settling after each: a
- * name of main_key_names, Space, or one printable character, after any of
+ * name of main_key_names (a modifier key named there comes without its bit, as the
+ * seat tells the modifiers after the key), Space, or one printable character, after any of
  * shift+, ctrl+, alt+ and meta+, and hold+ for a key held down, which repeats
- * MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.
+ * MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.  A word press@X:Y
+ * in the list presses and lets go of the mouse's button at that place of the
+ * view instead, so that presses and keys can follow one another.
  */
 
 #include "browser-main.h"
@@ -201,7 +204,7 @@ struct main_options {
 /* The keys --key knows by name, whose DOM key and code are the name and which type nothing. */
 static const char *const main_key_names[] = {
 	"Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft",
-	"ArrowRight", "Home", "End", "PageUp", "PageDown", NULL
+	"ArrowRight", "Home", "End", "PageUp", "PageDown", "Control", "Alt", "Meta", "Shift", NULL
 };
 
 /*
@@ -651,6 +654,9 @@ main_keys(
 	char key[16];
 	char code[16];
 	const char *text;
+	char *end;
+	double x;
+	double y;
 	size_t length;
 	uint32_t modifiers;
 	unsigned index;
@@ -678,6 +684,31 @@ main_keys(
 			modifiers |= bits[index];
 			list += length;
 			index = 0U;
+		}
+
+		/* A press of the mouse at a place of the view among the keys, let go at once, then the page settles. */
+		differs = strncmp(list, "press@", 6U);
+		if (differs == 0 && !held) {
+			length = strcspn(list, ",");
+			x = strtod(list + 6, &end);
+			y = -1.0;
+			if (end != list + 6 && *end == ':' && end[1] != ',' && end[1] != '\0')
+				y = strtod(end + 1, &end);
+			if (end != list + length || !(x >= 0.0 && x <= 65536.0 && y >= 0.0 && y <= 65536.0)) {
+				fprintf(stderr, "browser: %.*s is not a press\n", (int)length, list);
+				return EINVAL;
+			}
+			if (page != NULL) {
+				(void)browser_view_pointer_move(page->view, (float)x, (float)y, modifiers);
+				(void)browser_view_pointer_button(page->view, (float)x, (float)y, BROWSER_BUTTON_PRIMARY, 1, modifiers);
+				(void)browser_view_pointer_button(page->view, (float)x, (float)y, BROWSER_BUTTON_PRIMARY, 0, modifiers);
+				if (main_settle(page, 0U) != 0)
+					return 1;
+			}
+			if (list[length] == '\0')
+				return 0;
+			list += length + 1U;
+			continue;
 		}
 
 		/* The key, up to the next comma. */

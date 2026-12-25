@@ -288,6 +288,7 @@ projection_element(
 		element->content = dom_template_content_create(element);
 		if (element->content == NULL)
 			return ENOMEM;
+		dom_node_barrier(&element->node, element->content);
 	}
 
 	/* Expose the native element only after its full attribute list has been copied. */

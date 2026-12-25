@@ -659,6 +659,7 @@ page_trace(
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
+	page_trace_slot(heap, (struct vm_cell **)&page->focus_coming);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
@@ -673,9 +674,11 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
 
-	/* The elements the mouse's :hover was given to. */
-	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
+	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
 		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
+		page_trace_slot(heap, (struct vm_cell **)&page->focus_within.items[chain]);
+	}
 
 	/* Each pointer's elements. */
 	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
@@ -7891,8 +7894,9 @@ page_update_styles(
 	int pending;
 	int error;
 
-	/* What left the page loses the states of the user's doings before anything reads them. */
+	/* What left the page loses the states of the user's doings before anything reads them, and the focus's follow what moved. */
 	page_user_sweep(page);
+	page_focus_settle(page);
 
 	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
 	error = page_base_note(page);
