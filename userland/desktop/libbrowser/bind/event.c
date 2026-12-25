@@ -5608,16 +5608,36 @@ event_invoke(
 			handler = 1;
 
 		/* A listener removed by an earlier one does not run; a once listener is removed before it runs. */
-		status = bind_listeners_of(window, current, 0, &listeners);
-		if (status != 0)
-			goto cleanup;
-		present = bind_listeners_find(listeners, event->type, callback, capture, handler, &found);
-		if (!present)
-			continue;
+		if (handler) {
+			/* An event handler invokes the current value in its slot, compiling an updated attribute if needed. */
+			status = bind_handler_prepare(window, current, event->type);
+			if (status != 0)
+				goto cleanup;
+			status = bind_listeners_of(window, current, 0, &listeners);
+			if (status != 0)
+				goto cleanup;
+			present = bind_listeners_find_handler(listeners, event->type, &found);
+			if (!present)
+				continue;
 
-		/* A listener removed and added again during this invocation does not run in it. */
-		if (listeners->items[found].sequence >= cutoff)
-			continue;
+			/* A handler cleared and re-added during this invocation does not run in it. */
+			if (listeners->items[found].sequence >= cutoff)
+				continue;
+			callback = listeners->items[found].callback;
+			if (callback == VM_VALUE_NULL)
+				continue;
+		} else {
+			status = bind_listeners_of(window, current, 0, &listeners);
+			if (status != 0)
+				goto cleanup;
+			present = bind_listeners_find(listeners, event->type, callback, capture, handler, &found);
+			if (!present)
+				continue;
+
+			/* A listener removed and added again during this invocation does not run in it. */
+			if (listeners->items[found].sequence >= cutoff)
+				continue;
+		}
 		incumbent = listeners->items[found].incumbent;
 		passive = listeners->items[found].passive == 1;
 		if (listeners->items[found].once)
