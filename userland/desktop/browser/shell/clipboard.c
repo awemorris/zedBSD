@@ -197,7 +197,7 @@ shell_clipboard_read(
 	struct browser_view *view,
 	const struct browser_clipboard_request *request)
 {
-	struct shell_clipboard_read *read;
+	struct shell_clipboard_read *slot;
 	size_t index;
 	int32_t number;
 	int error;
@@ -215,16 +215,16 @@ shell_clipboard_read(
 		return ENOTSUP;
 
 	/* A free place for the read. */
-	read = NULL;
+	slot = NULL;
 	for (index = 0U;
 	     index < SHELL_CLIPBOARD_READS;
 	     index++) {
 		if (!clipboard->reads[index].used) {
-			read = &clipboard->reads[index];
+			slot = &clipboard->reads[index];
 			break;
 		}
 	}
-	if (read == NULL)
+	if (slot == NULL)
 		return ENOMEM;
 
 	/* The paste, of at most the longest text the engine takes; libkeiland reads it in the window's dispatches. */
@@ -233,10 +233,10 @@ shell_clipboard_read(
 		return error;
 
 	/* Succeeded: the read waits for its paste. */
-	read->used = 1;
-	read->id = request->id;
-	read->number = number;
-	read->view = view;
+	slot->used = 1;
+	slot->id = request->id;
+	slot->number = number;
+	slot->view = view;
 	return 0;
 }
 
