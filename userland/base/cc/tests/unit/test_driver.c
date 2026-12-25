@@ -598,6 +598,34 @@ test_parse_operand_order(void)
 	CHECK_I64(session_operand(&session, 5)->kind, CCD_OPERAND_FILE);
 	session_stop(&session);
 
+	/* -u NAME, -uNAME, and -e NAME are passed to the linker in command-line order; -undef stays a preprocessor flag. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-undef a.c -u foo -ubar -e start -Wl,-u,baz b.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.no_system_predefines, 1);
+	CHECK_U64(session.options.operands.count, 10);
+	CHECK_STR(session_operand(&session, 0)->text, "a.c");
+	CHECK_I64(session_operand(&session, 0)->kind, CCD_OPERAND_FILE);
+	CHECK_STR(session_operand(&session, 1)->text, "-u");
+	CHECK_I64(session_operand(&session, 1)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 2)->text, "foo");
+	CHECK_I64(session_operand(&session, 2)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 3)->text, "-u");
+	CHECK_I64(session_operand(&session, 3)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 4)->text, "bar");
+	CHECK_I64(session_operand(&session, 4)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 5)->text, "-e");
+	CHECK_I64(session_operand(&session, 5)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 6)->text, "start");
+	CHECK_I64(session_operand(&session, 6)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 7)->text, "-u");
+	CHECK_I64(session_operand(&session, 7)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 8)->text, "baz");
+	CHECK_I64(session_operand(&session, 8)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 9)->text, "b.c");
+	CHECK_I64(session_operand(&session, 9)->kind, CCD_OPERAND_FILE);
+	session_stop(&session);
+
 	/* The linker's -l is a library too, with its name attached or in the next word, and its -static is -Bstatic; the driver's kind of link stays. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "a.c -Wl,-static,-l:q.a -Xlinker -l -Wl,r -Wl,--static -Xlinker -ls");
@@ -1289,6 +1317,8 @@ test_usage_errors(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -I", "needs an argument");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -l", "needs an argument");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -Xlinker", "needs an argument");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -u", "needs an argument");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -e", "needs an argument");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c --target", "needs an argument");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -B", "needs an argument");
 

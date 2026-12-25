@@ -132,6 +132,8 @@ enum value_action {
 	VALUE_ASSEMBLER_LIST,
 	VALUE_LINKER_WORD,
 	VALUE_LINKER_LIST,
+	VALUE_LINKER_UNDEF,
+	VALUE_LINKER_ENTRY,
 	VALUE_SYSROOT,
 	VALUE_TARGET,
 	VALUE_STANDARD,
@@ -429,6 +431,8 @@ static const struct value_entry value_table[] = {
 	{ "-Wa,", FORM_ATTACHED, VALUE_ASSEMBLER_LIST },
 	{ "-Xlinker", FORM_NEXT, VALUE_LINKER_WORD },
 	{ "-Wl,", FORM_ATTACHED, VALUE_LINKER_LIST },
+	{ "-u", FORM_EITHER, VALUE_LINKER_UNDEF },
+	{ "-e", FORM_NEXT, VALUE_LINKER_ENTRY },
 	{ "-Wp,", FORM_ATTACHED, VALUE_PREPROCESSOR_LIST },
 	{ "--sysroot=", FORM_ATTACHED, VALUE_SYSROOT },
 	{ "--sysroot", FORM_NEXT, VALUE_SYSROOT },
@@ -2356,6 +2360,14 @@ apply_value(
 		break;
 	case VALUE_LINKER_LIST:
 		split_linker_words(options, value);
+		break;
+	case VALUE_LINKER_UNDEF:
+		add_linker_word(options, "-u");
+		add_linker_word(options, value);
+		break;
+	case VALUE_LINKER_ENTRY:
+		add_linker_word(options, "-e");
+		add_linker_word(options, value);
 		break;
 	case VALUE_SYSROOT:
 		options->sysroot = value;

@@ -1558,6 +1558,23 @@ writes the version line of the linker before the link.
 Pass the next word to the linker, like a word of
 .BR \-Wl, .
 The argument is always the next word.
+.TP
+.BI \-u " symbol"
+.TQ
+.BI \-u symbol
+Pass
+.B \-u
+.I symbol
+to the linker in command-line order, entering
+.I symbol
+as an undefined symbol.
+.TP
+.BI \-e " entry"
+Pass
+.B \-e
+.I entry
+to the linker in command-line order, setting the entry point to
+.IR entry .
 .SS Target
 .TP
 .BI \-\-target= name
