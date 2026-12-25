@@ -1574,7 +1574,10 @@
       MAP_DELETE(state.own.states, state.key);
       state.own.count--;
       if (state.own.count === 0 && MAP_GET(active, element) === state.own) MAP_DELETE(active, element);
-      if (!state.ended) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+      if (!state.ended) {
+        if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
+        SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+      }
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.
     function now() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }
@@ -1631,6 +1634,7 @@
           CLEAR_TIMEOUT(state.iteration);
           // Asked for before the event, so that it comes before any task its listeners ask for.
           SET_TIMEOUT(function () { settle(element); }, 0);
+          if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 0, state.name);
           fire(element, 'animationend', state.name, span(state) / 1000);
         }, wait > 0 ? wait : 0);
       }
@@ -1703,7 +1707,7 @@
       else pumping = false;
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
-      var state, holder, key, n, paused = op >= 8;
+      var state, holder, key, n, flag, paused = op >= 8;
       if (paused) op -= 8;
       // The times come from single floats: they are taken to the microsecond, as the page wrote them.
       delay = FLOOR(delay * 1000 + 0.5) / 1000;
@@ -1743,7 +1747,9 @@
           // Paused, its time is held; running again, it goes on from there.  A new delay, duration or count is taken from the time it has
           // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.
           if (state.paused !== paused || state.delay !== delay || state.duration !== duration || state.iterations !== iterations) {
+            flag = undefined;
             if (state.paused !== paused) {
+              flag = paused;
               if (paused) state.held = now() - state.origin;
               else { state.origin = now() - state.held; state.held = -1; }
               state.paused = paused;
@@ -1753,6 +1759,7 @@
             state.iterations = iterations;
             if (state.ended && elapsed(state) < delay + span(state)) { state.ended = false; state.started = false; state.again = true; }
             arm(element, state);
+            if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'sync', flag, state.name);
           }
           return;
         }
@@ -1812,6 +1819,7 @@
       CLEAR_TIMEOUT(state.end);
       state.run = state.start = state.end = state.wait = 0;
       remove(element, number);
+      if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
       SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
     }
     // It runs at once.  Begun in a frame's rendering update, its start and end are timed from that frame's time, which its style starts
@@ -1852,6 +1860,7 @@
       state.end = SET_PAGE_TIMEOUT(function () {
         state.end = -1;
         remove(element, number);
+        if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 1, name);
         fire(element, 'transitionend', name, duration / 1000);
       }, delay + duration - past > 0 ? delay + duration - past : 0);
     }

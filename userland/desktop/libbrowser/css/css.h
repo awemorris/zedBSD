@@ -2947,6 +2947,30 @@ int css_motions_animation_names(struct css_motions *motions, struct dom_element 
 int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_animation *animation, float *progress);
 /* The time an element's animation (the index of its name) has run by the clock, in seconds; 0 when the element has no clock there. */
 int css_motions_animation_elapsed(const struct css_motions *motions, const struct dom_element *element, int index, double *elapsed);
+/* One CSS animation or transition the table runs now, as getAnimations() lists it (times in seconds; duration may be 0, count infinity). */
+struct css_motion_listed {
+	const struct dom_element *element;
+	int pseudo;
+	int transition;
+	int index;
+	const char *property;
+	const uint16_t *name;
+	size_t name_length;
+	const char *timing;
+	uint32_t serial;
+	double start;
+	double held;
+	double delay;
+	double duration;
+	double elapsed;
+	int paused;
+	int finished;
+	int pending;
+};
+/* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order. */
+int css_motions_list(const struct css_motions *motions, const struct dom_node *root, struct wb_vector *out);
+/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. */
+int css_motions_animation_control(struct css_motions *motions, uint32_t serial, int operation, double time, double *elapsed);
 /* How many properties the page's script moves have their changes kept by the motions (numbered by the caller, from 0). */
 #define CSS_MOTION_SCRIPTS 8
 /* Notes a change of the cascade's value of such a property: the value before it (units, copied) and how long its transition lasts from its start (delay and duration, in seconds). */
