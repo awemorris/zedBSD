@@ -123,6 +123,7 @@ static int form_list_box_key(struct page *page, struct dom_element *select, cons
 static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
 static int form_number(const struct dom_element *element);
+static int form_number_step(struct page *page, struct dom_element *element, int up);
 static void form_number_keep(const struct wb_units *value, size_t caret, struct wb_units *typed);
 static int form_edit_of(const char *key, unsigned modifiers);
 static const char *form_removal(int edit);
@@ -438,6 +439,9 @@ page_edit_key(
 	int *handled)
 {
 	struct dom_element *element;
+	int is_number;
+	int is_up;
+	int is_down;
 	int typing;
 	int edit;
 	int error;
@@ -458,6 +462,31 @@ page_edit_key(
 	typing = text != NULL && text[0] != '\0';
 	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
 		typing = 0;
+
+	/* ArrowUp and ArrowDown step a focused number input by one allowed step. */
+	is_number = form_number(element);
+	is_up = 0;
+	is_down = 0;
+	if (key != NULL) {
+		is_up = strcmp(key, "ArrowUp") == 0;
+		is_down = strcmp(key, "ArrowDown") == 0;
+	}
+	if (!typing &&
+	    is_number &&
+	    (modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META | BIND_MOD_SHIFT)) == 0U &&
+	    (is_up || is_down)) {
+		*handled = 1;
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+		if (error != 0)
+			return error;
+		error = form_number_step(page, element, is_up);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the number input handled the arrow key. */
+		return 0;
+	}
 
 	/* The editing keys, some of them commands. */
 	edit = FORM_EDIT_NONE;
@@ -1416,6 +1445,89 @@ form_edit_key(
 		return error;
 
 	/* Succeeded: the key was the control's. */
+	return 0;
+}
+
+/* Steps a focused number input up or down by one allowed step and fires input then change when its value changes. */
+static int
+form_number_step(
+	struct page *page,
+	struct dom_element *element,
+	int up)
+{
+	struct dom_element *editable;
+	struct wb_units current;
+	struct wb_units next;
+	int is_number;
+	int outcome;
+	int differs;
+	int same;
+	int canceled;
+	int connected;
+	int error;
+
+	/* Finishes any active composition before reading and stepping the value. */
+	error = form_compose_finish(page, element);
+	if (error != 0)
+		return error;
+	editable = form_editable(page);
+	if (editable != element)
+		return 0;
+	is_number = form_number(element);
+	if (!is_number)
+		return 0;
+
+	/* Reads the current sanitized value, matching stepUp and stepDown. */
+	wb_units_init(&current);
+	wb_units_init(&next);
+	outcome = DOM_STEP_NOTHING;
+	error = dom_control_value(element, &current);
+	if (error == 0 && element->control != NULL && element->control->dirty)
+		dom_input_number_typed(&current);
+	if (error == 0)
+		error = dom_input_sanitize(element, &current);
+
+	/* Computes the stepped value using the shared step algorithm. */
+	if (error == 0)
+		error = dom_input_step(element, &current, 1, up, &next, &outcome);
+
+	/* Checks whether the stepped value differs from the current one. */
+	same = 1;
+	if (error == 0 && outcome == DOM_STEP_VALUE) {
+		same = 0;
+		if (next.length == current.length) {
+			differs = 0;
+			if (next.length != 0)
+				differs = memcmp(next.data, current.data, next.length * sizeof(uint16_t));
+			if (differs == 0)
+				same = 1;
+		}
+	}
+
+	/* Stores the new value only when it actually changed. */
+	if (error == 0 && !same)
+		error = dom_control_set_value(element, next.data, next.length);
+	wb_units_release(&current);
+	wb_units_release(&next);
+	if (error != 0)
+		return error;
+	if (same)
+		return 0;
+
+	/* Repaints the control and fires input followed by change. */
+	page->focus_generation++;
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
+	if (error != 0)
+		return error;
+	connected = dom_is_connected(&element->node);
+	is_number = form_number(element);
+	if (connected && is_number) {
+		error = page_edit_commit(page, element);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the number input stepped and notified listeners. */
 	return 0;
 }
 

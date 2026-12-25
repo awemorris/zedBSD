@@ -2911,7 +2911,7 @@ values_hex_color(
 		*color = 0xff000000U | value;
 		return 0;
 	case 8:
-		*color = (value << 24) | (value >> 8);
+		*color = css_color_avoid_sentinel((value << 24) | (value >> 8));
 		return 0;
 	default:
 		return EINVAL;
@@ -10074,10 +10074,10 @@ values_rgb_function(
 		channels[3] = 0;
 	if (channels[3] > 1)
 		channels[3] = 1;
-	*color = (uint32_t)(channels[3] * 255.0 + 0.5) << 24 |
+	*color = css_color_avoid_sentinel((uint32_t)(channels[3] * 255.0 + 0.5) << 24 |
 	    (uint32_t)(channels[0] + 0.5) << 16 |
 	    (uint32_t)(channels[1] + 0.5) << 8 |
-	    (uint32_t)(channels[2] + 0.5);
+	    (uint32_t)(channels[2] + 0.5));
 
 	/* Succeeded: the color is packed. */
 	return 0;
@@ -10236,10 +10236,10 @@ values_hsl_function(
 		red = chroma;
 		blue = secondary;
 	}
-	*color = (uint32_t)(alpha * 255.0 + 0.5) << 24 |
+	*color = css_color_avoid_sentinel((uint32_t)(alpha * 255.0 + 0.5) << 24 |
 	    (uint32_t)((red + offset) * 255.0 + 0.5) << 16 |
 	    (uint32_t)((green + offset) * 255.0 + 0.5) << 8 |
-	    (uint32_t)((blue + offset) * 255.0 + 0.5);
+	    (uint32_t)((blue + offset) * 255.0 + 0.5));
 	return 0;
 }
 

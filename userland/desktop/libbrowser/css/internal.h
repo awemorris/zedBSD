@@ -1660,6 +1660,19 @@ struct css_color {
 uint32_t css_color_pack(const struct css_color *color);
 void css_color_unpack(uint32_t packed, struct css_color *color);
 
+/* Avoids turning a non-keyword transparent color into the currentcolor sentinel. */
+static inline uint32_t
+css_color_avoid_sentinel(
+	uint32_t color)
+{
+	/* Clears the low bit when a packed transparent color matches currentcolor. */
+	if (color == CSS_CURRENT_COLOR)
+		return 0;
+
+	/* Keeps any other packed color unchanged. */
+	return color;
+}
+
 int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);

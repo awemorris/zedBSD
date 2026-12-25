@@ -434,6 +434,11 @@ css_color_pack(
 			value = 1.0;
 		packed |= (uint32_t)(value * 255.0 + 0.5) << (index < 3 ? 16 - 8 * index : 24);
 	}
+
+	/* Avoids colliding with the currentcolor sentinel on a non-keyword transparent color. */
+	packed = css_color_avoid_sentinel(packed);
+
+	/* Reports the packed color. */
 	return packed;
 }
 

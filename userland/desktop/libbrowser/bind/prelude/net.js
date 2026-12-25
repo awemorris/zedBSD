@@ -24,6 +24,7 @@
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
   var def = native.shared.def;
+  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController;
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }
   function lower(s) { return String(s).toLowerCase(); }
@@ -390,6 +391,7 @@
   var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');
   var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');
   var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');
+  var ELEMENT_MATCHES = methodOf(g.Element, 'matches');
   var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');
   var NODE_TYPE = getterOf(g.Node, 'nodeType');
   var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');
@@ -410,6 +412,14 @@
   }
   function isHTML(el, name) { return NAMESPACE_URI(el) === HTML_NS && (name === undefined || LOCAL_NAME(el) === name); }
   function typeOf(el) { var t = GET_ATTRIBUTE(el, 'type'); return t === null ? '' : lowerOf(t); }
+  // Auto-directionality form-associated elements that may append a dirname entry.
+  function isAutoDirControl(local, type) {
+    if (local === 'textarea') return true;
+    if (local !== 'input') return false;
+    return type !== 'date' && type !== 'month' && type !== 'week' && type !== 'time' &&
+      type !== 'datetime-local' && type !== 'number' && type !== 'range' && type !== 'color' &&
+      type !== 'checkbox' && type !== 'radio' && type !== 'file' && type !== 'image';
+  }
   // A submit button: a button whose type is not button or reset (a missing or unknown type submits), or an input of type submit or image.
   function isSubmitButton(el) {
     var type = typeOf(el);
@@ -462,7 +472,7 @@
   // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off
   // whatever happens there (a script the browser stops runs no finally clause).
   function entryList(form, submitter, charset) {
-    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, fd;
+    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd;
     if (native.entryListBusy(form)) return null;
     controls = controlsOf(form) || [];
     // An image button is not among the listed controls: its entries go before the first control that follows it.
@@ -501,6 +511,12 @@
       } else {
         value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));
         add(list, name, SAFE_STRING(value));
+      }
+      if (isAutoDirControl(local, type)) {
+        dirname = GET_ATTRIBUTE(el, 'dirname');
+        if (dirname !== null && dirname !== '') {
+          add(list, dirname, ELEMENT_MATCHES(el, ':dir(rtl)') ? 'rtl' : 'ltr');
+        }
       }
     }
     if (image !== null) imageEntries(list, image);
@@ -896,7 +912,9 @@
       if (init.referrerPolicy !== undefined && REFERRER_POLICIES.indexOf(String(init.referrerPolicy)) < 0)
         throw new TypeError("Failed to construct 'Request': The provided value '" + init.referrerPolicy + "' is not a valid enum value of type ReferrerPolicy.");
       hidden(this, '_referrerPolicy', init.referrerPolicy !== undefined ? String(init.referrerPolicy) : (src ? src._referrerPolicy : ''));
-      hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new g.AbortController().signal));
+      if (init.signal !== undefined && init.signal !== null && !IS_SIGNAL(init.signal))
+        throw new TypeError("Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.");
+      hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new SAFE_ABORT_CONTROLLER().signal));
       hidden(this, '_keepalive', init.keepalive !== undefined ? !!init.keepalive : (src ? src._keepalive : false));
       // A request that may outlive its page has its whole body at once.
       if (this._keepalive && ReadableStreamClass && init.body instanceof ReadableStreamClass)
