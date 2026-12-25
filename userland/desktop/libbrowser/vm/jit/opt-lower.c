@@ -397,6 +397,9 @@ opt_lower_emit(
 	opt_lower_stubs(lower);
 	opt_lower_exits(lower);
 
+	/* What the system unwinds the version's frame by. */
+	bl->unwind = vm_masm_unwind(m);
+
 	/* The branches to their labels. */
 	error = vm_masm_finish(m);
 	if (error != 0)
@@ -1128,11 +1131,12 @@ opt_lower_take(
 {
 	struct vm_masm *m;
 
-	/* The code and its entry. */
+	/* The code, its entry and its unwind data. */
 	m = &lower->bl.masm;
 	made->bytes = m->bytes;
 	made->size = m->size;
 	made->entry = lower->entry;
+	made->unwind = lower->bl.unwind;
 	m->bytes = NULL;
 
 	/* The constant table. */

@@ -8,12 +8,14 @@
 # console program of its own).  The build's target jit-selftest runs it; by hand it is
 #
 #   cmake -DPROGRAM=<script-core> -DTESTS=<the tree's tests directory> -DEXPECT_JIT=<ON or OFF>
+#       [-DUNWIND_TEST=<jit-unwind-test, required with EXPECT_JIT=ON>]
 #       [-DRUNNER=<a command that runs the program, such as wine>] -P jit-selftest.cmake
 #
 # Each check runs one script of TESTS and passes when the program ends with 0 and writes exactly
 # the lines the check names to its standard output, or, for a check with more environments, when
-# every run ends with 0 and writes the same after the line of the mode in effect.  EXPECT_JIT says
-# whether the program is to have the compilers.  The last line written is
+# every run ends with 0 and writes the same after the line of the mode in effect.  One check runs a
+# program of its own in the place of a script.  EXPECT_JIT says whether the program is to have the
+# compilers.  The last line written is
 #
 #   jit-selftest: <the number of checks> checks passed (jit expected: <yes or no>)
 #
@@ -28,6 +30,8 @@ cmake_minimum_required(VERSION 3.21)
 #   CHECK_NAME_SCRIPT       the script, a file of TESTS
 #   CHECK_NAME_ENVIRONMENT  the variables of the environment it runs with, a list of NAME=value
 #   CHECK_NAME_OUTPUT       what the program is to write, to the byte
+# one that is a program of its own has in the place of the script
+#   CHECK_NAME_PROGRAM      the program, which is given no argument
 # and one that compares three runs has in the place of the output
 #   CHECK_NAME_COUNTED      the variables of the second run, which counts what its machine code does
 #   CHECK_NAME_RAN          what the second run writes to its standard error when machine code ran, a
@@ -38,7 +42,7 @@ cmake_minimum_required(VERSION 3.21)
 # CHECKS are those of every build, and CHECKS_WITH_JIT those of one that is to have the compilers.
 #
 set(CHECKS region same)
-set(CHECKS_WITH_JIT masm)
+set(CHECKS_WITH_JIT masm unwind)
 
 # The code memory: code put, sealed, run, flushed and put again, and the commit charge a flush gives back.
 set(CHECK_region_SCRIPT browser-jit-selftest-region.js)
@@ -62,6 +66,12 @@ set(CHECK_masm_SCRIPT browser-jit-selftest-masm.js)
 set(CHECK_masm_ENVIRONMENT)
 set(CHECK_masm_OUTPUT "masm ok\n")
 
+# The system's walks of the stack and an exception through the frames of a script's machine code; the
+# program turns the compilers on itself.
+set(CHECK_unwind_PROGRAM "${UNWIND_TEST}")
+set(CHECK_unwind_ENVIRONMENT)
+set(CHECK_unwind_OUTPUT "unwind-test: 2 cases passed\n")
+
 # The seconds one check may take.
 set(CHECK_TIMEOUT 300)
 
@@ -73,6 +83,16 @@ foreach(argument PROGRAM TESTS EXPECT_JIT)
 endforeach()
 if(NOT EXISTS "${PROGRAM}")
 	message(FATAL_ERROR "jit-selftest: there is no program ${PROGRAM}")
+endif()
+
+# So is the test of the unwinding for a program that is to have the compilers.
+if(EXPECT_JIT)
+	if(NOT DEFINED UNWIND_TEST OR "${UNWIND_TEST}" STREQUAL "")
+		message(FATAL_ERROR "jit-selftest: UNWIND_TEST is not given")
+	endif()
+	if(NOT EXISTS "${UNWIND_TEST}")
+		message(FATAL_ERROR "jit-selftest: there is no program ${UNWIND_TEST}")
+	endif()
 endif()
 
 # The mode the environment that asks for the compilers is to give, as the first line of a comparison.
@@ -96,12 +116,17 @@ if(count EQUAL 0)
 	message(FATAL_ERROR "jit-selftest: there is no check to run")
 endif()
 
-# Runs a check's script with the variables given after the name, and sets output and errors to what it
-# wrote; a program that does not end with 0 ends the run.
+# Runs a check's script, or its own program, with the variables given after the name, and sets output and
+# errors to what it wrote; a program that does not end with 0 ends the run.
 function(run_script name)
+	if(DEFINED CHECK_${name}_PROGRAM)
+		set(command ${CHECK_${name}_PROGRAM})
+	else()
+		set(command ${PROGRAM} ${TESTS}/${CHECK_${name}_SCRIPT})
+	endif()
 	execute_process(
 		COMMAND ${CMAKE_COMMAND} -E env ${ARGN}
-			${RUNNER} ${PROGRAM} ${TESTS}/${CHECK_${name}_SCRIPT}
+			${RUNNER} ${command}
 		RESULT_VARIABLE result
 		OUTPUT_VARIABLE output
 		ERROR_VARIABLE errors
