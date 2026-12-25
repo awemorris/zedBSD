@@ -18,7 +18,7 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 WORK=${1:-$ROOT/build/tmp/libc-regex}
 CC=${CC:-cc}
-REGEX_SOURCES=${REGEX_SOURCES:-src/libc/regex/rx-base.c src/libc/regex/rx-set.c src/libc/regex/rx-tree.c src/libc/regex/rx-parse.c src/libc/regex/rx-prog.c src/libc/regex/rx-text.c src/libc/regex/rx-nfa.c src/libc/regex/rx-resolve.c src/libc/regex/rx-memo.c src/libc/regex/rx-search.c src/libc/regex/rx-api.c src/libc/regex/rx-error.c}
+REGEX_SOURCES=${REGEX_SOURCES:-src/libc/regex/rx-base.c src/libc/regex/rx-set.c src/libc/regex/rx-tree.c src/libc/regex/rx-parse.c src/libc/regex/rx-prog.c src/libc/regex/rx-text.c src/libc/regex/rx-nfa.c src/libc/regex/rx-scan.c src/libc/regex/rx-resolve.c src/libc/regex/rx-walk.c src/libc/regex/rx-memo.c src/libc/regex/rx-search.c src/libc/regex/rx-chain.c src/libc/regex/rx-api.c src/libc/regex/rx-error.c}
 mkdir -p "$WORK" || exit 2
 
 SAN="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"

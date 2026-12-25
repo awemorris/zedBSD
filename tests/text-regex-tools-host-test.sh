@@ -33,7 +33,7 @@ if [ "$SANITIZE" != 0 ]; then
 fi
 INCLUDES="-D_GNU_SOURCE -I$WORK/inc -I$ROOT -I$ROOT/include -idirafter $ROOT/include/libc -include $ROOT/tests/host-getprogname.h"
 RENAME="-Dmbrtowc=zed_mbrtowc -Dmbtowc=zed_mbtowc"
-REGEX_SOURCES=${REGEX_SOURCES:-src/libc/regex/rx-base.c src/libc/regex/rx-set.c src/libc/regex/rx-tree.c src/libc/regex/rx-parse.c src/libc/regex/rx-prog.c src/libc/regex/rx-text.c src/libc/regex/rx-nfa.c src/libc/regex/rx-resolve.c src/libc/regex/rx-memo.c src/libc/regex/rx-search.c src/libc/regex/rx-api.c src/libc/regex/rx-error.c}
+REGEX_SOURCES=${REGEX_SOURCES:-src/libc/regex/rx-base.c src/libc/regex/rx-set.c src/libc/regex/rx-tree.c src/libc/regex/rx-parse.c src/libc/regex/rx-prog.c src/libc/regex/rx-text.c src/libc/regex/rx-nfa.c src/libc/regex/rx-scan.c src/libc/regex/rx-resolve.c src/libc/regex/rx-walk.c src/libc/regex/rx-memo.c src/libc/regex/rx-search.c src/libc/regex/rx-chain.c src/libc/regex/rx-api.c src/libc/regex/rx-error.c}
 REGEX=
 for source in $REGEX_SOURCES; do
 	REGEX="$REGEX $ROOT/$source"

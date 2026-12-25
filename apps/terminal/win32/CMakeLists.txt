@@ -293,16 +293,19 @@ endif()
 set(MIKUTERM_VI_TRE_SOURCES
 	${MIKUTERM_ROOT}/src/libc/regex/rx-api.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-base.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-chain.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-error.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-memo.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-nfa.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-parse.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-prog.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-resolve.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-scan.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-search.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-set.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-text.c
 	${MIKUTERM_ROOT}/src/libc/regex/rx-tree.c
+	${MIKUTERM_ROOT}/src/libc/regex/rx-walk.c
 	${MIKUTERM_DIR}/vi-tre-win32.c)
 add_library(vi_tre STATIC ${MIKUTERM_VI_TRE_SOURCES})
 target_include_directories(vi_tre PRIVATE ${MIKUTERM_ROOT} ${MIKUTERM_VI_INCLUDE} ${MIKUTERM_DIR})

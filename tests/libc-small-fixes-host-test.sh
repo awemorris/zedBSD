@@ -75,7 +75,7 @@ TMPDIR=${TMPDIR:-$WORK} ASAN_OPTIONS=detect_leaks=1 "$WORK/test" || bad=1
 # regfree: the regular expression sources over the zedBSD headers, the host's C library below.
 RENAME="-Dregcomp=zed_regcomp -Dregfree=zed_regfree -Dregexec=zed_regexec -Dregerror=zed_regerror"
 REGEX_OBJECTS=
-for source in rx-base rx-set rx-tree rx-parse rx-prog rx-text rx-nfa rx-resolve rx-memo rx-search rx-api rx-error; do
+for source in rx-base rx-set rx-tree rx-parse rx-prog rx-text rx-nfa rx-scan rx-resolve rx-walk rx-memo rx-search rx-chain rx-api rx-error; do
 	cc $ZFLAGS $RENAME -Wno-unused-function -c "$SRC/regex/$source.c" -o "$WORK/$source.o" || exit 2
 	REGEX_OBJECTS="$REGEX_OBJECTS $WORK/$source.o"
 done

@@ -103,9 +103,12 @@ LIBC_SOURCES := \
 	src/libc/regex/rx-prog.c \
 	src/libc/regex/rx-text.c \
 	src/libc/regex/rx-nfa.c \
+	src/libc/regex/rx-scan.c \
 	src/libc/regex/rx-resolve.c \
+	src/libc/regex/rx-walk.c \
 	src/libc/regex/rx-memo.c \
 	src/libc/regex/rx-search.c \
+	src/libc/regex/rx-chain.c \
 	src/libc/regex/rx-api.c \
 	src/libc/regex/rx-error.c \
 	src/libc/locale-ctype.c \
