@@ -47,6 +47,9 @@
  *   fat-fsync-told     the next fsync of each open of a file tells a failed write of
  *                      it, once
  *   fat-too-long       a write past what FAT records is refused and told to no fsync
+ *   fat-stopped-fsync  on a stopped volume of a broken disk, an fsync tells the loss
+ *                      once and then answers EROFS without asking the disk; a
+ *                      volume mounted read-only answers 0
  *
  * The volume stops only for its own sectors and the flush: the scenarios with
  * bad bytes of files check that no line says that it stopped.
@@ -90,6 +93,9 @@ static void scenario_fat_transient(void);
 static void scenario_fat_stop_call(void);
 static void scenario_fat_fsync_told(void);
 static void scenario_fat_too_long(void);
+static void scenario_fat_stopped_fsync(void);
+static void fsync_stopped_files(void);
+static void volume_mount_flags(int flags);
 static uint64_t entry_sector(void);
 static void stopped_ends(void);
 void __wrap_kern_logf(const char *format, ...);
@@ -113,6 +119,17 @@ static unsigned given_up_said;
 static unsigned given_up_count;
 static uint64_t given_up_block;
 
+/* How fat_open() opens a file: a read-only volume takes no writable open. */
+static int open_mode = O_RDWR;
+
+/* The files of fat-stopped-fsync, open on the stopped volume. */
+#define TEST_STOPPED_FILES	5U
+
+static struct file *stopped_files[TEST_STOPPED_FILES];
+
+/* Whether the pass over the pages fsynced those files. */
+static unsigned stopped_fsyncs_run;
+
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
 	{ "fat-data", scenario_fat_data },
@@ -133,7 +150,8 @@ static const struct scenario scenarios[] = {
 	{ "fat-transient", scenario_fat_transient },
 	{ "fat-stop-call", scenario_fat_stop_call },
 	{ "fat-fsync-told", scenario_fat_fsync_told },
-	{ "fat-too-long", scenario_fat_too_long }
+	{ "fat-too-long", scenario_fat_too_long },
+	{ "fat-stopped-fsync", scenario_fat_stopped_fsync }
 };
 
 /*
@@ -197,6 +215,14 @@ __wrap_kern_logf(
 static void
 volume_mount(void)
 {
+	volume_mount_flags(0);
+}
+
+/* Mounts the volume, at /vol, with the flags of the mount. */
+static void
+volume_mount_flags(
+	int flags)
+{
 	struct fat_mount_args args;
 	struct path directory;
 
@@ -204,7 +230,7 @@ volume_mount(void)
 	args.fspec = "sda";
 	path_set(&directory, mount_root_get_ref(), &root_inode);
 	mount_release(directory.p_mount);
-	ANSWER(mount_at("fat", &directory, "vol", 0, &args, &volume), 0);
+	ANSWER(mount_at("fat", &directory, "vol", flags, &args, &volume), 0);
 	path_release(&directory);
 }
 
@@ -237,7 +263,7 @@ fat_open(
 	file->f_inode = inode;
 	file->f_vm_inode = inode;
 	file->f_ops = inode->i_fop;
-	atomic_raw_store_release((unsigned *)&file->f_flags, O_RDWR);
+	atomic_raw_store_release((unsigned *)&file->f_flags, (unsigned)open_mode);
 	CHECK(file->f_ops->open(file) == 0);
 	return file;
 }
@@ -1196,4 +1222,104 @@ scenario_fat_too_long(void)
 
 	fat_done(other);
 	fat_done(a);
+}
+
+/*
+ * Runs the barriers the write-back pass runs on the files of a sync: each
+ * answers EROFS, and none asks the disk or takes any time.
+ */
+static void
+fsync_stopped_files(
+	void)
+{
+	uint64_t before;
+	unsigned requests;
+	unsigned flushed;
+	unsigned n;
+
+	before = ticks;
+	requests = write_requests;
+	flushed = flushes;
+	for (n = 0; n < TEST_STOPPED_FILES; n++)
+		ANSWER(stopped_files[n]->f_ops->fsync(stopped_files[n]), EROFS);
+	CHECK(write_requests == requests);
+	CHECK(flushes == flushed);
+	CHECK(ticks == before);
+	stopped_fsyncs_run++;
+}
+
+/*
+ * A volume that stopped on a broken disk: each open is told of the loss once,
+ * then EROFS, without a request to the disk, so that the files of a sync(2)
+ * add nothing to the one sync of the volume.  A volume mounted read-only
+ * answers 0.
+ */
+static void
+scenario_fat_stopped_fsync(void)
+{
+	static const char *const names[TEST_STOPPED_FILES] = {
+		"f0.dat", "f1.dat", "f2.dat", "f3.dat", "f4.dat"
+	};
+	struct file *file;
+	uint64_t before;
+	unsigned requests;
+	unsigned n;
+
+	/* A volume mounted read-only has nothing to give up. */
+	volume_mount();
+	file = fat_open("r.dat", 1);
+	CHECK(fat_put(file, 100, 0xa1) == 0);
+	fat_done(file);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(buf_invalidate_disk(volume_disk, 0) == 0);
+	volume_mount_flags(MOUNT_READ_ONLY);
+	open_mode = O_RDONLY;
+	file = fat_open("r.dat", 0);
+	ANSWER(file->f_ops->fsync(file), 0);
+	fat_done(file);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(buf_invalidate_disk(volume_disk, 0) == 0);
+
+	/* Files that owe their records, on a disk that then takes nothing. */
+	open_mode = O_RDWR;
+	volume_mount();
+	for (n = 0; n < TEST_STOPPED_FILES; n++) {
+		stopped_files[n] = fat_open(names[n], 1);
+		CHECK(fat_put(stopped_files[n], 100, 0xa1) == 0);
+	}
+	ANSWER(mount_sync_all(), 0);
+	for (n = 0; n < TEST_STOPPED_FILES; n++)
+		CHECK(fat_put(stopped_files[n], 3000, 0xa2) == 0);
+	write_error = EIO;
+	flush_error = EIO;
+	fail_cost = 6000;
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	volume->m_type->stop(volume, "a test", EIO);
+	CHECK(stops_said == 1);
+
+	/* Each open is told of the loss once, and asks the disk nothing. */
+	before = ticks;
+	requests = write_requests;
+	for (n = 0; n < TEST_STOPPED_FILES; n++) {
+		ANSWER(stopped_files[n]->f_ops->fsync(stopped_files[n]), EIO);
+		ANSWER(stopped_files[n]->f_ops->fsync(stopped_files[n]), EROFS);
+	}
+	CHECK(write_requests == requests);
+	CHECK(ticks == before);
+
+	/* The files of a sync(2) add nothing to the sync of the volume, which asks the disk itself. */
+	in_pages = fsync_stopped_files;
+	pass_time(5000);
+	requests = write_requests + flushes;
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stopped_fsyncs_run == 1);
+	CHECK(write_requests + flushes > requests);
+
+	write_error = 0;
+	flush_error = 0;
+	fail_cost = 0;
+	for (n = 0; n < TEST_STOPPED_FILES; n++)
+		fat_done(stopped_files[n]);
 }
