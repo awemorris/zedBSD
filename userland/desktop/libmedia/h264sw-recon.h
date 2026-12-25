@@ -8,16 +8,18 @@
 /*
  * The reconstruction of one macroblock in the software H.264 decoder:
  * from its parsed syntax (ctx->syntax, and the levels in its work,
- * ctx->job) to its samples in the current
- * frame (before deblocking) and its motion and modes in its struct
- * h264sw_mb entry.  It brings together the intra prediction
- * (h264sw-intra.h), the motion vectors (h264sw-mvpred.h,
- * h264sw-direct.h), the inter prediction (8.4.2: h264sw-interp.h and
- * h264sw-weight.h) and the residual (8.5: h264sw-transform.h).
+ * ctx->job) to its samples in the current frame (before deblocking), its
+ * motion in that frame's motion and its modes in its struct h264sw_mb
+ * entry (whose motion points at the motion record).  It brings together
+ * the intra prediction (h264sw-intra.h), the motion vectors
+ * (h264sw-mvpred.h, h264sw-direct.h), the inter prediction (8.4.2:
+ * h264sw-interp.h and h264sw-weight.h) and the residual (8.5:
+ * h264sw-transform.h).
  *
  * The work is split in two steps.  The preparation runs with the slice
- * context: it derives the motion and the modes into the struct h264sw_mb
- * entry, checks everything the samples depend on, counts the
+ * context: it derives the motion (into the frame, through the entry's
+ * motion) and the modes into the struct h264sw_mb entry, checks
+ * everything the samples depend on, counts the
  * concealment, and records the macroblock's work (struct h264sw_mb_job,
  * h264sw-context.h).  The reconstruction of the samples reads only that
  * record, the entry and the picture, and cannot fail.
@@ -82,7 +84,7 @@ struct media_threads;
  * block reads it as a neighbour; I_8X8 likewise per 8x8 block (8.5.3);
  * I_16X16 predicts the whole block, then the DC (8.5.10) and the AC
  * blocks (8.5.2).  The chroma (8.3.4, 8.5.4) is predicted with
- * intra_chroma_pred_mode and its DC and AC added.  motion.intra is 1,
+ * intra_chroma_pred_mode and its DC and AC added.  motion->intra is 1,
  * ref_idx -1, mv 0.
  *
  * Inter: the motion first, partition by partition in mbPartIdx and
@@ -131,15 +133,16 @@ int h264sw_recon_mb(struct h264sw_slice_ctx *ctx);
  * (and ctx->decoded_4x4), intra4x4_mode and nonzero of the entry, the
  * checks of the frame and of the references, and the concealment count
  * (at most 1 added to ctx->concealed for the macroblock).  The motion is
- * final then, and is copied into the frame's motion at the macroblock's
- * address, for the direct prediction of later pictures.  job is the
- * record the macroblock was parsed into: it already holds the levels,
- * the bits of the blocks that have them and the I_PCM samples, and
- * receives the intra modes and the neighbours an intra prediction may
- * read (h264sw_intra_neighbours), and for each 8x8 quadrant of an inter
- * macroblock the frame of each list it uses and the weight factors
- * (h264sw_weights_of).  Returns 0, or the error of h264sw_recon_mb (then
- * job is not complete, and the samples are not to be reconstructed).
+ * final then, in the frame's motion at the macroblock's address (where
+ * the entry's motion points), for the direct prediction of later
+ * pictures.  job is the record the macroblock was parsed into: it already
+ * holds the levels, the bits of the blocks that have them and the I_PCM
+ * samples, and receives the intra modes and the neighbours an intra
+ * prediction may read (h264sw_intra_neighbours), and for each 8x8
+ * quadrant of an inter macroblock the frame of each list it uses and the
+ * weight factors (h264sw_weights_of).  Returns 0, or the error of
+ * h264sw_recon_mb (then job is not complete, and the samples are not to
+ * be reconstructed).
  */
 int h264sw_recon_prepare(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
 
@@ -147,11 +150,11 @@ int h264sw_recon_prepare(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job
  * Reconstructs the samples of a prepared macroblock: the second step of h264sw_recon_mb.
  *
  * Writes the macroblock's luma and chroma samples into picture->frame
- * at its place, from job, from its struct h264sw_mb entry (the motion
- * vectors of an inter macroblock) and from the picture (the frame, the
- * scaling functions and the chroma offsets); reads the samples of the
- * neighbours an intra macroblock predicts from.  Nothing fails: job was
- * checked when it was prepared.
+ * at its place, from job, from its struct h264sw_mb entry and the motion
+ * it points at (the vectors of an inter macroblock) and from the picture
+ * (the frame, the scaling functions and the chroma offsets); reads the
+ * samples of the neighbours an intra macroblock predicts from.  Nothing
+ * fails: job was checked when it was prepared.
  */
 void h264sw_recon_samples(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
 

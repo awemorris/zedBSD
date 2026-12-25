@@ -62,7 +62,7 @@
  *     h264sw_poc_finish and its order counts (changed by an operation 5)
  *     copied into frame->poc, top_poc and bottom_poc, then
  *     h264sw_dpb_remove and h264sw_dpb_store (which may output frames).
- *     The motion is in the frame already: each macroblock's is copied
+ *     The motion is in the frame already: each macroblock's is written
  *     there as it is decoded or concealed.
  *
  * Data partitioning (types 2 to 4) is refused with ENOTSUP.

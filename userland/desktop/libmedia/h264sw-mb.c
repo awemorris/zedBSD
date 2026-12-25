@@ -261,7 +261,8 @@ static __inline unsigned mb_wrap(int value, unsigned size);
  *
  * Every field takes the value that a macroblock which has written nothing
  * yet has: the Intra prediction modes are DC (2), not Vertical (0), and
- * no reference index is in use (-1), not index 0.
+ * no reference index is in use (-1), not index 0.  The motion record the
+ * entry points at is reset the same way.
  */
 void
 h264sw_mb_reset(
@@ -306,21 +307,21 @@ h264sw_mb_reset(
 	/* Clears the motion vectors of every 4x4 block of both lists. */
 	for (list = 0; list < 2U; list++) {
 		for (blk = 0; blk < 16U; blk++) {
-			mb->motion.mv[list][blk][0] = 0;
-			mb->motion.mv[list][blk][1] = 0;
+			mb->motion->mv[list][blk][0] = 0;
+			mb->motion->mv[list][blk][1] = 0;
 		}
 	}
 
 	/* Marks every 8x8 quadrant of both lists as using no reference. */
 	for (list = 0; list < 2U; list++) {
 		for (i = 0; i < 4U; i++) {
-			mb->motion.ref_idx[list][i] = -1;
-			mb->motion.ref_id[list][i] = 0;
+			mb->motion->ref_idx[list][i] = -1;
+			mb->motion->ref_id[list][i] = 0;
 		}
 	}
 
 	/* Records that the macroblock is not intra coded until its type says so. */
-	mb->motion.intra = 0;
+	mb->motion->intra = 0;
 }
 
 /*

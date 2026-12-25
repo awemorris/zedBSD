@@ -1158,8 +1158,8 @@ decoder_finish_picture(
  * Each is copied from the same place of RefPicList0[ 0 ] of the last
  * slice when it had one, else of the frame output last, else made grey,
  * and its entry is set as an intra macroblock of the last slice, which
- * the deblocking filter then treats like any other.  Its motion goes
- * into the frame as that of a decoded one does (h264sw_recon_prepare).
+ * the deblocking filter then treats like any other.  Its motion is
+ * written in the frame as that of a decoded one is.
  */
 static void
 decoder_conceal(
@@ -1212,11 +1212,11 @@ decoder_conceal(
 		decoder_conceal_samples(picture->frame, x, y, source);
 
 		/* Records the macroblock as intra, with the last macroblock's QPY for the deblocking filter. */
+		entry->motion = &picture->frame->motion[addr];
 		h264sw_mb_reset(entry, last_slice);
 		entry->kind = H264SW_MB_I_16X16;
 		entry->qp = (uint8_t)slice->qp;
-		entry->motion.intra = 1U;
-		picture->frame->motion[addr] = entry->motion;
+		entry->motion->intra = 1U;
 
 		/* Counts the macroblock as concealed. */
 		picture->frame->concealed++;
