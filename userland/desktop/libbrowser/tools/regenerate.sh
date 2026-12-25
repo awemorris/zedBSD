@@ -9,6 +9,7 @@
 #   base/unicode-case-table.c    the Unicode Character Database 16.0.0's case mappings (Unicode License V3)
 #   js/unicode-props-table.c     the Unicode Character Database 17.0.0's properties of \p{...} (Unicode License V3)
 #   text/grapheme-table.c        the Unicode Character Database 17.0.0's grapheme cluster breaks (Unicode License V3)
+#   text/arabic-table.c          the Unicode Character Database 16.0.0's forms of Arabic letters (Unicode License V3)
 #   text/orientation-table.c     the Unicode Character Database's Vertical_Orientation (Unicode License V3; read from /usr/share/unicode, not fetched)
 #   ../website/psl-table.c       Mozilla's Public Suffix List, at a pinned revision of its repository (MPL-2.0)
 #
@@ -98,8 +99,9 @@ fetch $psl/LICENSE \
 	"$lists/ScriptExtensions-17.0.0.txt" "$lists/PropertyValueAliases-17.0.0.txt" \
 	"$lists/emoji-sequences-17.0.0.txt" "$lists/emoji-zwj-sequences-17.0.0.txt" \
 	"$src/js/unicode-props-table.c" "$src/js/unicode-props.h"
+"$python" "$src/tools/gen-unicode-arabic.py" "$lists/UnicodeData-16.0.0.txt" "$src/text/arabic-table.c"
 "$python" "$src/tools/gen-unicode-grapheme.py" "$lists/GraphemeBreakProperty-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" \
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$src/text/grapheme-table.c"
 "$python" "$src/tools/gen-unicode-orientation.py" "$orientation" "$src/text/orientation-table.c"
 "$python" "$src/../website/gen-psl.py" "$lists/public_suffix_list.dat" "$src/../website/psl-table.c"
-echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c and $src/../website/psl-table.c"
+echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c, $src/text/arabic-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c and $src/../website/psl-table.c"

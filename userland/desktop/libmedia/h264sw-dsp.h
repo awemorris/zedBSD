@@ -13,11 +13,12 @@
  *
  * The decoder chooses a table once and keeps it in the picture, so there
  * is no global state.  The callers of the table's entries are the C code
- * around them (h264sw-interp.c, h264sw-weight.c, h264sw-deblock.c): it
- * clamps the reference positions outside the picture, checks the ranges of
- * the factors, handles a destination that is also a source and derives the
- * edges of the deblocking filter, and hands an entry only what the
- * contract below allows.
+ * around them (h264sw-interp.c, h264sw-weight.c, h264sw-recon-samples.c,
+ * h264sw-deblock.c): it clamps the reference positions outside the
+ * picture, checks the ranges of the factors and of the scaling values,
+ * handles a destination that is also a source and derives the edges of the
+ * deblocking filter, and hands an entry only what the contract below
+ * allows.
  *
  * The contract of every entry:
  *
@@ -47,9 +48,6 @@
  *     luma_edge_down, p1 to q1 of both planes for the chroma entries.  An
  *     entry reads no other sample, and changes p2 to q2 of a luma edge and
  *     p0 and q0 of a chroma edge only.
- *
- * residual4x4 and residual8x8 are NULL in every table so far: no code uses
- * them yet.
  */
 
 #ifndef LIBMEDIA_H264SW_DSP_H

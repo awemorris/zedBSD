@@ -316,6 +316,11 @@ struct bio {
 	/* When the request was submitted, in nanoseconds, for its disk's hw.diskstats times (ws134-p006). */
 	uint64_t b_submitted_ns;
 	/*
+	 * When the request was submitted, in ticks, kept for every disk, for
+	 * the time a shutdown is charged for a request that failed.
+	 */
+	uint64_t b_submitted;
+	/*
 	 * The data as physical pages instead of b_data: the address of
 	 * each KERN_PAGE_SIZE page in transfer order, b_page_count of them,
 	 * together exactly b_block_count blocks.  Only for a disk whose leaf

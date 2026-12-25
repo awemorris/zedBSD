@@ -433,6 +433,8 @@ static const struct values_name values_names[] = {
 	{ "page-break-after", CSS_PROP_BREAK_AFTER },
 	{ "page-break-inside", CSS_PROP_BREAK_INSIDE },
 	{ "text-overflow", CSS_PROP_TEXT_OVERFLOW },
+	{ "-webkit-line-clamp", CSS_PROP_LINE_CLAMP },
+	{ "-webkit-box-orient", CSS_PROP_BOX_ORIENT },
 	{ "appearance", CSS_PROP_APPEARANCE },
 	{ "-webkit-appearance", CSS_PROP_APPEARANCE },
 	{ "word-break", CSS_PROP_WORD_BREAK },
@@ -771,8 +773,8 @@ static const struct values_keyword values_display[] = {
 	{ "inline-flex", CSS_DISPLAY_INLINE_FLEX },
 	{ "-webkit-flex", CSS_DISPLAY_FLEX },
 	{ "-webkit-inline-flex", CSS_DISPLAY_INLINE_FLEX },
-	{ "-webkit-box", CSS_DISPLAY_BLOCK },
-	{ "-webkit-inline-box", CSS_DISPLAY_INLINE_BLOCK },
+	{ "-webkit-box", CSS_DISPLAY_BLOCK | CSS_DISPLAY_LEGACY_BOX },
+	{ "-webkit-inline-box", CSS_DISPLAY_INLINE_BLOCK | CSS_DISPLAY_LEGACY_BOX },
 	{ "grid", CSS_DISPLAY_GRID },
 	{ "inline-grid", CSS_DISPLAY_INLINE_GRID },
 	{ "flow", CSS_DISPLAY_BLOCK },
@@ -1281,6 +1283,15 @@ static const struct values_keyword values_text_transform[] = {
 static const struct values_keyword values_text_overflow[] = {
 	{ "clip", CSS_TEXT_OVERFLOW_CLIP },
 	{ "ellipsis", CSS_TEXT_OVERFLOW_ELLIPSIS },
+	{ NULL, 0 }
+};
+
+/* The keywords of -webkit-box-orient: a horizontal or vertical stack, or the axis of the writing. */
+static const struct values_keyword values_box_orient[] = {
+	{ "horizontal", CSS_BOX_ORIENT_HORIZONTAL },
+	{ "vertical", CSS_BOX_ORIENT_VERTICAL },
+	{ "inline-axis", CSS_BOX_ORIENT_HORIZONTAL },
+	{ "block-axis", CSS_BOX_ORIENT_VERTICAL },
 	{ NULL, 0 }
 };
 
@@ -7503,7 +7514,7 @@ values_single(
 	if ((property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
 	     property == CSS_PROP_FONT_WEIGHT || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
 	     property == CSS_PROP_STROKE_MITERLIMIT || property == CSS_PROP_SHAPE_IMAGE_THRESHOLD ||
-	     property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) &&
+	     property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS || property == CSS_PROP_LINE_CLAMP) &&
 	    count > 1 && tokens[0].type == CSS_TOKEN_FUNCTION) {
 		if (values_fixed_calc(tokens, count, &fixed) != 0)
 			return EINVAL;
@@ -7512,9 +7523,10 @@ values_single(
 		else if (fixed.type != VALUES_FIXED_NUMBER)
 			return EINVAL;
 		if (property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
-		    property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS)
+		    property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS || property == CSS_PROP_LINE_CLAMP)
 			fixed.value = floor(fixed.value + 0.5);
-		if ((property == CSS_PROP_COLUMN_COUNT || property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) && fixed.value < 1.0f)
+		if ((property == CSS_PROP_COLUMN_COUNT || property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS ||
+		     property == CSS_PROP_LINE_CLAMP) && fixed.value < 1.0f)
 			fixed.value = 1.0f;
 		if (property == CSS_PROP_COLUMN_COUNT && fixed.value > 65535.0f)
 			fixed.value = 65535.0f;
@@ -8815,6 +8827,9 @@ values_single(
 	case CSS_PROP_TEXT_OVERFLOW:
 		table = values_text_overflow;
 		break;
+	case CSS_PROP_BOX_ORIENT:
+		table = values_box_orient;
+		break;
 	case CSS_PROP_APPEARANCE:
 		table = values_appearance;
 		break;
@@ -9061,6 +9076,23 @@ values_single(
 			return EINVAL;
 		value->kind = CSS_VALUE_NUMBER;
 		value->number = tokens[0].number > 32767 ? 32767.0f : (float)tokens[0].number;
+		return 0;
+	}
+
+	/* -webkit-line-clamp: none (0) or a positive integer, held at the most other browsers keep (2147483647). */
+	if (property == CSS_PROP_LINE_CLAMP) {
+		if (css_ident_equal(&tokens[0], "none")) {
+			value->kind = CSS_VALUE_NUMBER;
+			value->number = 0;
+			return 0;
+		}
+		if (tokens[0].type != CSS_TOKEN_NUMBER || !tokens[0].integer || tokens[0].number < 1)
+			return EINVAL;
+		value->kind = CSS_VALUE_NUMBER;
+		if (tokens[0].number > 2147483647)
+			value->number = 2147483647.0f;
+		else
+			value->number = (float)tokens[0].number;
 		return 0;
 	}
 

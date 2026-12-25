@@ -33,7 +33,8 @@ if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$WORK" -I"$TREE/include" -I"$TREE/include/libc" -I"$TREE/src" \
-    "$TREE/src/kern/shutdown.c" "$TREE/src/kern/vfs/mount.c" \
+    "$TREE/src/kern/shutdown.c" "$TREE/src/kern/vfs/shutdown-limit.c" \
+    "$TREE/src/kern/vfs/mount.c" \
     "$TREE/src/kern/block/writeback.c" "$TREE/src/kern/block/io.c" \
     "$ROOT/tests/shutdown-lost-media-host-test.c" \
     -o "$WORK/test" >"$WORK/build.log" 2>&1; then

@@ -199,7 +199,7 @@ pairs it with. A function without a floating instruction is not touched.
 | --- | --- | --- | --- | --- | --- |
 | x86_64 | System V AMD64 psABI | signed | x87 80-bit extended, 16 bytes | AT&T syntax; SSE for `float` and `double`; position independent | `-march=` and `-mcpu=` accepted, no effect |
 | arm64 | AAPCS64 and ELF for the Arm 64-bit Architecture | unsigned | binary128, through run-time functions | fixed 4-byte instructions; position independent | `-march=` names `armv8-a` to `armv9.5-a`; `-mcpu=` names a core; the code is the same whatever the value |
-| riscv64 | RISC-V ELF psABI, `lp64d`; `lp64` (soft float) for code without floating point | unsigned | binary128, through run-time functions | no compressed instructions; position independent | `-march=` is an ISA string that must include `m` and `a`, and `f` and `d` except under `-mabi=lp64`; the code is the same whatever the value |
+| riscv64 | RISC-V ELF psABI, `lp64d`; `lp64` (soft float) for code without floating point | unsigned | binary128, through run-time functions | no compressed instructions; position independent | `-march=` is an ISA string that must include `m` and `a`, and `f` and `d` except under `-mabi=lp64`; `-mcpu=` names a core; the instructions are the same whatever the value (see "Compressed instructions on riscv64" below) |
 
 All three are LP64 and little endian, with 4096-byte pages, a 16-byte
 maximum fundamental alignment and a first address of `0x400000` for a static
@@ -220,6 +220,22 @@ big endian where the CPU is (ppc32, ppc64, m68k). Their default link is
 static; m68k has no dynamic link. On i386 a caller keeps `esp` only a multiple
 of 4 at a call, as the system's clang and the program start-up do, so a local
 or an `alloca` block that wants a stronger alignment rounds its address up.
+
+**Compressed instructions on riscv64.** The compiler and the assembler emit
+none, whatever the architecture. The options can also say that the CPU does
+not run them: the last `-march=` does with an ISA string that has neither `c`
+nor an extension whose name begins with `zc`, and without `-march=` the last
+`-mcpu=sukuna` does (with a `-march=` that has `c`, `sukuna` is an error).
+Then the sections that hold code are aligned to 4 bytes (to 2 otherwise), and
+assembly text may not bring the instructions in: `.option rvc` and an
+`.option arch` item that adds them are errors, as is an instruction that data
+leaves off a multiple of four. These rules hold for one run: assembly text
+written with `-S` is assembled under the options of the later run. Every
+riscv64 object marks in its executable sections where instructions and data
+begin, with the mapping symbols `$x` and `$d` of the RISC-V ELF psABI, which
+`nm` does not list. The test tool `tests/rvcscan.c` reads them to look for
+compressed instructions in objects, archives and linked files; it does not
+look into the bytes written as data.
 
 Selecting the target: `--target=` names it by the part before the first
 hyphen, and without it the target is the CPU the tools themselves run on. A
@@ -317,6 +333,15 @@ addresses and load addresses, the program headers, the script's symbols and its
 `ASSERT`s (`ld_script_place.c`). It defines no symbol of its own but
 `_GLOBAL_OFFSET_TABLE_` and `__start_`/`__stop_` there. The other script it
 reads is a version script (`--version-script`), described next.
+
+**Unused sections.** With `--gc-sections` the linker leaves out every input
+section that nothing reaches from the roots (the entry, `-u`, the exported
+definitions, the start-up and termination tables, `SHF_GNU_RETAIN`, and with a
+script `KEEP` and the names its expressions use), following relocations,
+section groups and `__start_`/`__stop_` references (`ld_gc.c`). It runs before
+the sections are placed; with a script, after the input descriptions have taken
+their sections, so that `KEEP` and `/DISCARD/` apply. Without the option the
+output is the same as before.
 
 **Symbol versions.** A version script says, with lists of names and shell
 patterns after `global:` and `local:`, which defined names a shared object
@@ -863,8 +888,9 @@ for the points that concern a user of the compiler.
   `-fno-lto` is accepted silently.
 - The words that begin with `-f` or `-W` and are not options of `cc` are
   accepted without being checked, so that a misspelled one is not reported.
-- `-march=`, `-mcpu=` and `-mtune=` do not change the code of the 64-bit
-  targets: the code is generated for the base of each architecture. `-m32`
+- `-march=`, `-mcpu=` and `-mtune=` do not change the instructions of the
+  64-bit targets: the code is generated for the base of each architecture (on
+  riscv64 they can ask for code sections aligned to 4 bytes, see "Targets"). `-m32`
   and `-msoft-float` are not supported for them. On riscv64 `-mabi=lp64`
   selects the soft-float ABI, under which a function that needs a
   floating-point value is an error, as under `-mgeneral-regs-only` (work on
@@ -877,8 +903,8 @@ for the points that concern a user of the compiler.
   have the same one.
 - The linker reads only part of the linker script language: no `MEMORY`,
   `INCLUDE`, `SORT`, data statements, fill expressions or segments other than
-  `PT_LOAD`, and a script lays out a static executable only. It has no garbage
-  collection of sections and no `DT_GNU_HASH`. Options that ask for what the
+  `PT_LOAD`, and a script lays out a static executable only. It has no
+  `DT_GNU_HASH`. Options that ask for what the
   output always does are accepted and ignored.
 - m68k has no dynamic link, and i386, ppc32 and ppc64 link statically unless
   `-pie` or `-shared` is given.

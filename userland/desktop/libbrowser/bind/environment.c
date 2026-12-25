@@ -2010,10 +2010,9 @@ environment_clone_detach(
 	unsigned count,
 	vm_value *result)
 {
-	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
-	js_typed_detach(js_argument(args, count, 0));
+	js_typed_detach(realm->heap, js_argument(args, count, 0));
 	return 0;
 }
 
@@ -2129,7 +2128,6 @@ environment_clone_transfer_detach(
 	struct canvas_offscreen *offscreen;
 	vm_value value;
 
-	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 
 	/* The one it is. */
@@ -2137,7 +2135,7 @@ environment_clone_transfer_detach(
 	value = js_argument(args, count, 0);
 	image = bind_image_bitmap_of(value);
 	if (image != NULL)
-		bind_image_bitmap_detach(image);
+		bind_image_bitmap_detach(realm->heap, image);
 	offscreen = bind_canvas_offscreen_of(value);
 	if (offscreen != NULL)
 		bind_canvas_offscreen_detach(offscreen);

@@ -29,7 +29,7 @@
 #define WEBPC_VP8X_ALPHA		0x10U
 #define WEBPC_VP8X_ICC			0x20U
 
-/* The largest chunk payload size accepted (libwebp's limit: 2^32 - 10). */
+/* The largest chunk payload size accepted (RFC 9649 2.4: the largest File Size). */
 #define WEBPC_CHUNK_SIZE_MAX		0xfffffff6U
 
 /*
@@ -46,7 +46,9 @@
  *   has_alpha      1 or 0: the VP8X Alpha flag of an extended file; then,
  *                  once a lossless bitstream's header is read, its
  *                  alpha_is_used bit instead (RFC 9649 3.4); then 1 as
- *                  well when an ALPH chunk was found.
+ *                  well when a whole ALPH chunk was found, with its
+ *                  padding byte (one the data cuts short leaves the value
+ *                  as it is).
  *   has_animation  The VP8X Animation flag (0 without VP8X).
  *   extended       1 when the file has a VP8X chunk.
  *   bitstream      The VP8 frame (from its frame tag, RFC 6386 9.1) or the
@@ -82,61 +84,56 @@ struct webpc_container {
  * Parses a file's container (data, size bytes; data may be NULL only when
  * size is 0).
  *
- * Procedure referenced: libwebp 1.5.0 (BSD-3-Clause) src/dec/webp_dec.c,
- * ParseHeadersInternal and the parsers it calls: the order of the checks
- * below and the failure each gives are those libwebp reports for the same
- * bytes (the statuses of a compatible interface), within RFC 9649
- * section 2's rules.  complete is 1 when data is the whole file (decoding), 0 when
- * it may be its first bytes only (reading the features).
+ * The chunks are walked in order from the start, as far as the data and
+ * File Size allow; the chunks met and the reason the walk ended then decide
+ * the result.  complete is 1 when data is the whole file (decoding), 0 when
+ * it may be its first bytes only (reading the features).  EINVAL: the file
+ * breaks the format, whatever may follow.  ENOBUFS: the data ends too soon.
  *
- * The steps, each failing as said (EINVAL: the file breaks the format;
- * ENOBUFS: the data ends too soon):
- *
- *   1. Fewer than 12 bytes: ENOBUFS, whatever they are.
- *   2. RIFF header (RFC 9649 2.4) when the data starts with "RIFF": "WEBP"
- *      must follow File Size (EINVAL); File Size at least 12 and at most
- *      WEBPC_CHUNK_SIZE_MAX (EINVAL); with complete 1, File Size + 8 at
- *      most size (ENOBUFS).  Bytes after File Size + 8 are never used.
- *      Without "RIFF" the data is parsed from its first byte (step 3 on).
- *   3. VP8X (2.7): fewer than 8 bytes left is ENOBUFS.  When the next tag
- *      is "VP8X": its size must be exactly 10 (EINVAL), the 18 bytes must
- *      be there (ENOBUFS), canvas width times height must be below 2^32
- *      (EINVAL), and the file must have a RIFF header (EINVAL).  The flags
- *      give has_alpha and has_animation, the canvas width and height.  An
- *      animation ends the parse here: it returns 0 with format UNDEFINED
- *      (the decoding layer refuses it).
- *   4. Fewer than 4 bytes left: ENOBUFS.
- *   5. With RIFF and VP8X, the chunks before the bitstream (2.7, 2.3): for
- *      each, fewer than 8 bytes left is ENOBUFS; a size above
- *      WEBPC_CHUNK_SIZE_MAX is EINVAL; the running total of the chunks
- *      (starting at 22 for "WEBP" and the VP8X chunk, each chunk adding 8
- *      plus its size rounded up to even) above File Size is EINVAL; a
- *      "VP8 " or "VP8L" tag ends the loop; otherwise the whole padded
- *      chunk must be there (ENOBUFS), an "ALPH" chunk is kept, and any
- *      chunk is skipped.
- *   6. The bitstream chunk: fewer than 8 bytes left is ENOBUFS.  A "VP8 "
- *      or "VP8L" chunk: its size above File Size - 12 (with RIFF) is
- *      EINVAL; with complete 1, above what is left after its header is
- *      ENOBUFS.  Any other bytes are a bare bitstream: lossless when there
- *      are at least 5 bytes, the first is 0x2f and the top 3 bits of the
- *      fifth are 0, else lossy, its size the rest of the data.  format is
- *      set.
- *   7. The bitstream's header.  Lossy: fewer than 10 bytes there (the
- *      bytes the data holds, available_size, not the declared size) is
- *      ENOBUFS; then (each EINVAL) the start code 9d 01 2a at byte 3, a
- *      key frame (bit 0 of the tag 0), version (bits 1..3) at most 3,
- *      show_frame (bit 4) set, the first partition's size (bits 5..23)
- *      below bitstream_size, width and height (the low 14 bits of the
- *      16-bit values at bytes 6 and 8) not 0.  Lossless: fewer than 5 bytes
- *      there (available_size) is ENOBUFS; signature 0x2f and version_number 0 (EINVAL);
- *      width, height and has_alpha from it.
- *   8. With VP8X, the bitstream's size must equal the canvas (EINVAL).
- *
- * With complete 0, an ENOBUFS met after a VP8X chunk was read in step 3 is
- * not a failure: the parse returns 0 with the canvas size, the flags, the
- * format if step 6 set it, has_alpha including an ALPH chunk found so far,
- * and bitstream NULL (the features of a file still arriving, as libwebp
- * reports them).
+ * - Fewer than 12 bytes are ENOBUFS, whatever they are.
+ * - Data without "RIFF" at its start is one bitstream: behind the 8 bytes of
+ *   its "VP8 " or "VP8L" chunk header, whose size field gives its length, or
+ *   bare, its length then being size.
+ * - In a RIFF file without a VP8X chunk the first chunk is "VP8 " or "VP8L";
+ *   anything else there is EINVAL.  After a VP8X chunk, unknown chunks before
+ *   the bitstream are passed over.
+ * - Bytes after File Size + 8 are never used.  A chunk of an odd size is
+ *   followed by one byte of padding.
+ * - An extended file's canvas and flags come from its VP8X chunk; for an
+ *   animation the parse succeeds with format UNDEFINED.  The image of a
+ *   still extended file has the size of the canvas.
+ * - A payload size above WEBPC_CHUNK_SIZE_MAX, chunks that do not fit in
+ *   File Size, a File Size without room for a chunk, and a canvas of 2^32
+ *   pixels or more are EINVAL.
+ * - A VP8X chunk without a RIFF header is ENOBUFS while its size field says
+ *   10 and fewer than its 18 bytes are there; else it is EINVAL.
+ * - A bitstream chunk whose size is too small for its frame header (10 bytes
+ *   lossy, 5 lossless) is EINVAL in an extended file.  Elsewhere (a RIFF file
+ *   without VP8X, or a chunk without a RIFF header) the header is looked for
+ *   in the bytes behind the chunk header, whatever the size says, but not
+ *   past File Size + 8.  With too few of them the file is ENOBUFS for
+ *   complete 0 and EINVAL for complete 1.  With enough, a lossy chunk is
+ *   EINVAL; a right lossless header describes the image (complete 0
+ *   succeeds), and complete 1 is ENOBUFS while the data is shorter than File
+ *   Size + 8, EINVAL else.
+ * - In an extended file a chunk of an odd size, passed over or the bitstream,
+ *   needs its padding byte inside File Size, or the file is EINVAL.  Only
+ *   File Size is judged: a padding byte the data does not hold yet never
+ *   makes the file EINVAL, so a file arriving in parts is not broken at one
+ *   length only.  A file without a VP8X chunk may leave that byte out.
+ * - A frame header the decoder cannot show (not a key frame, not shown, a
+ *   version above 3, a size of 0, a first partition size not below the
+ *   frame's length) and a lossless header with another version are EINVAL.
+ *   Whether the first partition fits behind the frame's header is left to the
+ *   decoder.
+ * - With complete 0, a whole VP8X chunk and not yet the bitstream's first
+ *   bytes is a success, whether it is the data or File Size that ends there:
+ *   the canvas, the flags, what else is known, bitstream NULL.  With complete
+ *   1 the same file is ENOBUFS, in both cases.
+ * - With complete 1, data shorter than the bitstream chunk, or than File
+ *   Size + 8, is ENOBUFS even when the bitstream itself is whole; so is an
+ *   animation whose data is shorter than File Size + 8.
+ * - Which failure a file with two faults gets is free.
  *
  * Returns 0 and fills out (cleared first); on failure out is unspecified.
  */

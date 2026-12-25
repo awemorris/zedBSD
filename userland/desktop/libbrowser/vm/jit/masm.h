@@ -44,12 +44,16 @@
 
 /*
  * The machine and ABI this build writes for, decided here only.  A tool that
- * writes another machine's code gives the value from outside.
+ * writes another machine's code gives the value from outside.  (The compilers
+ * of Windows's arm64 code that mixes with x64 code name x86_64 too, and none
+ * of its machine code is written.)
  */
 #ifndef VM_MASM_ARCH
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_WIN32) && \
     (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)))
 #define VM_MASM_ARCH	VM_MASM_ARCH_X86_64_SYSV
+#elif (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC) && defined(_WIN32)
+#define VM_MASM_ARCH	VM_MASM_ARCH_X86_64_WIN64
 #elif defined(__aarch64__) && defined(__ZEDBSD__)
 #define VM_MASM_ARCH	VM_MASM_ARCH_ARM64
 #elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64 && \
@@ -112,6 +116,15 @@
 #define VM_MASM_SITE_BYTES	5U
 #else
 #define VM_MASM_SITE_BYTES	4U
+#endif
+
+/*
+ * Windows unwinds a stack through a unit by data that describes its entry
+ * (vm_masm_unwind), and these are its bytes; the other systems need none.
+ */
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+#define VM_MASM_UNWIND		1
+#define VM_MASM_UNWIND_BYTES	20U
 #endif
 
 /* A label that is not one (vm_masm_label_new failed). */
@@ -292,6 +305,16 @@ uint32_t vm_masm_island_reach(void);
 /* The entry and the exit of a unit's code. */
 void vm_masm_prologue(struct vm_masm *m);
 void vm_masm_epilogue(struct vm_masm *m, vm_masm_label exit);
+
+/*
+ * Writes, after the last of a unit's code, what the system needs to give back
+ * the unit's frame when it unwinds a stack, and gives its offset, which is
+ * where the code ends.  Every writer of a unit, whose entry is at offset 0,
+ * calls it after the exit and before the finish, and hands the offset to what
+ * places the unit (vm_jit_place).  Where the system needs nothing
+ * (VM_MASM_UNWIND not defined) it writes nothing and gives 0.
+ */
+uint32_t vm_masm_unwind(struct vm_masm *m);
 
 /* Moves of 64 bits. */
 void vm_masm_mov(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg src);

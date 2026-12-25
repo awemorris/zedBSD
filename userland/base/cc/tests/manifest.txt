@@ -106,6 +106,7 @@ ld/ld_relocatable.c
 ld/ld_script.c
 ld/ld_script_layout.c
 ld/ld_script_place.c
+ld/ld_gc.c
 ld/ld_script.h
 ld/ld_sym.c
 ld/ld_tls.c
@@ -427,6 +428,7 @@ tests/run-host.sh
 tests/run-omp.sh
 tests/run-prog.sh
 tests/run-uefi-sweep.sh
+tests/rvcscan.c
 tests/rvdec.c
 tests/rvdec.h
 tests/selfhost-sources.txt
@@ -545,6 +547,7 @@ tests/unit/test_ir_wide.c
 tests/unit/test_ld_a64.c
 tests/unit/test_ld_dyn.c
 tests/unit/test_ld_dyn_wide.c
+tests/unit/test_ld_gc.c
 tests/unit/test_ld_i386.c
 tests/unit/test_ld_i386_dyn.c
 tests/unit/test_ld_layout.c
@@ -612,6 +615,7 @@ tests/unit/test_rv_enc.c
 tests/unit/test_rv_fp.c
 tests/unit/test_rv_frame.c
 tests/unit/test_rv_isel.c
+tests/unit/test_rvcscan.c
 tests/unit/test_urun_printf.c
 tests/unit/test_urun_sys.c
 tests/unit/test_x64_abi.c

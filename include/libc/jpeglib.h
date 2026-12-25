@@ -6,7 +6,7 @@
  */
 
 /*
- * libjpeg: zedBSD's implementation of the IJG libjpeg decompression
+ * libjpeg: zedBSD's implementation of the libjpeg decompression
  * interface for its base programs.  This header declares the interface:
  * the names and values are libjpeg's (libjpeg-turbo's for the JCS_EXT_*
  * colour spaces), and JPEG_LIB_VERSION is 62 like libjpeg-turbo's default
@@ -142,7 +142,7 @@ typedef enum {
 #define JMSG_LENGTH_MAX			200
 #define JMSG_STR_PARM_MAX		80
 
-/* A quantization table in zigzag order, and a Huffman table as the file gives it. */
+/* A quantization table in natural order (row v, column u at 8 * v + u), and a Huffman table as the file gives it. */
 typedef struct {
 	UINT16 quantval[DCTSIZE2];
 	boolean sent_table;
@@ -174,7 +174,7 @@ typedef struct {
 	JQUANT_TBL *quant_table;
 } jpeg_component_info;
 
-/* A saved marker (jpeg_save_markers): its code, its whole length, and the bytes kept of it. */
+/* A saved marker (jpeg_save_markers): its code, the length of its content (without the two length bytes), and the bytes kept of it. */
 typedef struct jpeg_marker_struct *jpeg_saved_marker_ptr;
 struct jpeg_marker_struct {
 	jpeg_saved_marker_ptr next;
@@ -227,7 +227,9 @@ struct jpeg_progress_mgr {
 /*
  * The data source: the bytes in hand, and how to get more.  A program
  * may supply its own (fill_input_buffer returning FALSE, suspension, is
- * treated as the end of the data).
+ * treated as the end of the data).  A source that passes its calls on to
+ * the library's own one (jpeg_stdio_src, jpeg_mem_src) sets cinfo->src
+ * back to that one while it calls its functions.
  */
 struct jpeg_source_mgr {
 	const JOCTET *next_input_byte;
@@ -235,7 +237,7 @@ struct jpeg_source_mgr {
 	void (*init_source)(j_decompress_ptr cinfo);
 	boolean (*fill_input_buffer)(j_decompress_ptr cinfo);
 	void (*skip_input_data)(j_decompress_ptr cinfo, long num_bytes);
-	boolean (*resync_to_restart)(j_decompress_ptr cinfo, int desired);
+	boolean (*resync_to_restart)(j_decompress_ptr cinfo, int expected_number);
 	void (*term_source)(j_decompress_ptr cinfo);
 };
 
@@ -245,28 +247,27 @@ struct jpeg_source_mgr {
  * An allocation that fails is an error.
  */
 struct jpeg_memory_mgr {
-	void *(*alloc_small)(j_common_ptr cinfo, int pool_id, size_t sizeofobject);
-	void *(*alloc_large)(j_common_ptr cinfo, int pool_id, size_t sizeofobject);
-	JSAMPARRAY (*alloc_sarray)(j_common_ptr cinfo, int pool_id, JDIMENSION samplesperrow, JDIMENSION numrows);
-	JBLOCKARRAY (*alloc_barray)(j_common_ptr cinfo, int pool_id, JDIMENSION blocksperrow, JDIMENSION numrows);
-	void (*free_pool)(j_common_ptr cinfo, int pool_id);
+	void *(*alloc_small)(j_common_ptr cinfo, int pool, size_t byte_count);
+	void *(*alloc_large)(j_common_ptr cinfo, int pool, size_t byte_count);
+	JSAMPARRAY (*alloc_sarray)(j_common_ptr cinfo, int pool, JDIMENSION row_width, JDIMENSION height_in_rows);
+	JBLOCKARRAY (*alloc_barray)(j_common_ptr cinfo, int pool, JDIMENSION span_in_blocks, JDIMENSION height_in_rows);
+	void (*free_pool)(j_common_ptr cinfo, int pool);
 	void (*self_destruct)(j_common_ptr cinfo);
 	long max_memory_to_use;
 	long max_alloc_chunk;
 };
 
-/* The fields every libjpeg object starts with. */
-#define jpeg_common_fields \
-	struct jpeg_error_mgr *err; \
-	struct jpeg_memory_mgr *mem; \
-	struct jpeg_progress_mgr *progress; \
-	void *client_data; \
-	boolean is_decompressor; \
-	int global_state
-
-/* The part of a compression or decompression object both share. */
+/*
+ * The part of a compression or decompression object both share: every
+ * libjpeg object starts with these fields.
+ */
 struct jpeg_common_struct {
-	jpeg_common_fields;
+	struct jpeg_error_mgr *err;
+	struct jpeg_memory_mgr *mem;
+	struct jpeg_progress_mgr *progress;
+	void *client_data;
+	boolean is_decompressor;
+	int global_state;
 };
 
 /* The decoder's own state (private to the library). */
@@ -276,10 +277,18 @@ struct jpeg_decomp_master;
  * A decompression object.  jpeg_read_header fills the image's
  * description and the defaults of the output; the program may change the
  * output parameters before jpeg_start_decompress, which fills the output's
- * size.
+ * size.  Colours are not reduced: dither_mode, two_pass_quantize and
+ * desired_number_of_colors are not used, and jpeg_read_header leaves them as
+ * they are (0 in a new object).
  */
 struct jpeg_decompress_struct {
-	jpeg_common_fields;
+	/* The fields of struct jpeg_common_struct. */
+	struct jpeg_error_mgr *err;
+	struct jpeg_memory_mgr *mem;
+	struct jpeg_progress_mgr *progress;
+	void *client_data;
+	boolean is_decompressor;
+	int global_state;
 
 	/* The source of the data. */
 	struct jpeg_source_mgr *src;
@@ -375,8 +384,8 @@ void jpeg_destroy(j_common_ptr cinfo);
 void jpeg_abort(j_common_ptr cinfo);
 
 /* The standard sources: a stdio stream, or bytes in memory. */
-void jpeg_stdio_src(j_decompress_ptr cinfo, FILE *infile);
-void jpeg_mem_src(j_decompress_ptr cinfo, const unsigned char *inbuffer, unsigned long insize);
+void jpeg_stdio_src(j_decompress_ptr cinfo, FILE *stream);
+void jpeg_mem_src(j_decompress_ptr cinfo, const unsigned char *data, unsigned long data_length);
 
 /* Decompression. */
 int jpeg_read_header(j_decompress_ptr cinfo, boolean require_image);
@@ -389,7 +398,7 @@ boolean jpeg_finish_decompress(j_decompress_ptr cinfo);
 void jpeg_save_markers(j_decompress_ptr cinfo, int marker_code, unsigned int length_limit);
 
 /* The default recovery after a missing restart marker (for a program's own source). */
-boolean jpeg_resync_to_restart(j_decompress_ptr cinfo, int desired);
+boolean jpeg_resync_to_restart(j_decompress_ptr cinfo, int expected_number);
 
 #ifdef __cplusplus
 }

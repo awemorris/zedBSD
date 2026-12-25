@@ -208,6 +208,10 @@ its owner. Copy the field into a registered variable first.
 A result nobody reads is still written, so `ignored` is registered too. The
 result may share a variable with an input, but not with an element of `args`.
 
+What a native puts in its own `result` is kept for as long as it runs, by the
+call that runs it: a native may make an object there, unregistered, and go on.
+After a failure the slot holds nothing.
+
 ### Keys
 
 A `vm_key` is an atom, a symbol, or an array index as a number. The functions

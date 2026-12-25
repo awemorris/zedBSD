@@ -35,6 +35,12 @@
  * keeps, and the bits of its modes (check_lost).  Whether RET is another
  * name of a temporary is found by running a function first.
  *
+ * In the Microsoft x64 calling convention a called function may write the 32
+ * bytes above its return address, its home space, which the caller is to
+ * have left for it.  A compiled function seldom does, so there the code calls
+ * each C function through a stub (check_write_home) that fills them first:
+ * code that keeps something of its own there loses it.
+ *
  * The locals of the native frame are tested with the scratch slots: a take, a
  * C function given their addresses, one given a local's address beside
  * registers' values, the loads and the drop, at counts and slots around the
@@ -70,6 +76,8 @@
 /* Whether the code the macro assembler writes runs on the machine this build is for. */
 #if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV && defined(__x86_64__) && !defined(_WIN32)
 #define MASM_CHECK_NATIVE	1
+#elif VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64 && (defined(__x86_64__) || defined(_M_X64))
+#define MASM_CHECK_NATIVE	1	/* on any system: the convention is the compiler's to follow (VM_JIT_ABI) */
 #elif VM_MASM_ARCH == VM_MASM_ARCH_ARM64 && defined(__aarch64__)
 #define MASM_CHECK_NATIVE	1
 #elif VM_MASM_ARCH == VM_MASM_ARCH_RISCV64 && defined(__riscv) && __riscv_xlen == 64
@@ -188,6 +196,12 @@
 #if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
 #define CHECK_KEPT		6U
 #define CHECK_MODES		3U
+#elif VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+#define CHECK_KEPT		28U	/* 8 general registers, and xmm6 to xmm15 of 2 words each */
+#define CHECK_MODES		3U
+#define CHECK_KEPT_GENERAL	8U	/* the words of the general registers, which come first */
+#define CHECK_KEPT_XMM		6U	/* the first of the xmm registers among them */
+#define CHECK_XMM_COUNT		10U
 #elif VM_MASM_ARCH == VM_MASM_ARCH_ARM64
 #define CHECK_KEPT		19U	/* x19 to x29 and d8 to d15 */
 #define CHECK_MODES		1U
@@ -204,6 +218,12 @@
 #define CHECK_KEPT_MODES_SEEN	(CHECK_KEPT_MODES + CHECK_MODES)
 #define CHECK_KEPT_WORDS	(CHECK_KEPT_MODES_SEEN + CHECK_MODES)
 #define CHECK_KEPT_MARK		UINT64_C(0x6b65707400000001)
+
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+/* The words of the home space a caller leaves a called function, and what the stubs fill them with. */
+#define CHECK_HOME_WORDS	4U
+#define CHECK_HOME_MARK		UINT64_C(0x686f6d65686f6d65)
+#endif
 
 /*
  * The case's number in the detail when a register or a mode was not given
@@ -331,7 +351,7 @@ struct masm_check_case {
 /* The state of a test: its region, the functions that wait, and the memory and the model of the one that runs. */
 struct masm_check {
 	struct vm_jit_region region;
-	struct vm_jit_region guard_region;	/* the guard's, which no flush empties */
+	struct vm_jit_region guard_region;	/* the guard's and the stubs', which no flush empties */
 	void *guard;				/* the guard's code */
 	uint64_t kept[CHECK_KEPT_WORDS];	/* the guard's words */
 	struct masm_check_case cases[CHECK_CASES];
@@ -661,8 +681,24 @@ static const uint64_t check_double_edges[] = {
  */
 static struct masm_check_seen check_seen;
 
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+/*
+ * The stub before each C function the code calls, by the function's number,
+ * or 0 until it is put.  It is of the test that runs, one at a time as above.
+ */
+static uint64_t check_homes[CHECK_CALLEES];
+#endif
+
 static int check_put_guard(struct masm_check *check);
 static void check_write_guard(struct vm_masm *m, uint64_t *words);
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+static void check_write_words(struct vm_masm *m, const uint64_t *words);
+static void check_write_kept(struct vm_masm *m, int load, unsigned first);
+static void check_write_stack(struct vm_masm *m, int load, unsigned word);
+static void check_write_modes(struct vm_masm *m, unsigned first);
+static int check_put_homes(struct masm_check *check);
+static void check_write_home(struct vm_masm *m, uint64_t function);
+#endif
 #if VM_MASM_ARCH == VM_MASM_ARCH_ARM64
 static void check_write_address(struct vm_masm *m, const uint64_t *words);
 static void check_write_kept(struct vm_masm *m, int load, unsigned first);
@@ -697,7 +733,7 @@ static void check_case_init(struct masm_check_case *c, enum masm_check_op op, ui
 static int check_add(struct masm_check *check, struct masm_check_case *c);
 static int check_put(struct masm_check *check, struct masm_check_case *c);
 static int check_put_inner(struct masm_check *check);
-static int check_place(struct masm_check *check, struct vm_jit_region *region, struct vm_masm *m, void **place);
+static int check_place(struct masm_check *check, struct vm_jit_region *region, struct vm_masm *m, int unit, void **place);
 static void check_callees(const struct masm_check *check, uint64_t *addresses);
 static uint64_t check_address(uint32_t number);
 static void check_reach(struct vm_masm *m, const struct vm_jit_region *region);
@@ -897,7 +933,11 @@ vm_masm_check(
 
 #if MASM_CHECK_NATIVE
 
-/* Puts the guard in its region and seals it: 0, or 1 with the detail set. */
+/*
+ * Puts the guard in its region, and the stubs of the C functions where the
+ * calling convention has a home space, and seals them: 0, or 1 with the
+ * detail set.
+ */
 static int
 check_put_guard(
 	struct masm_check *check)
@@ -910,10 +950,14 @@ check_put_guard(
 	for (i = 0; i < CHECK_KEPT; i++)
 		check->kept[CHECK_KEPT_MARKS + i] = CHECK_KEPT_MARK + i;
 
-	/* The code, put and sealed alone. */
+	/* The code, put and sealed with nothing under test beside it. */
 	vm_masm_init(&m, CHECK_UNIT_MAX);
 	check_write_guard(&m, check->kept);
-	error = check_place(check, &check->guard_region, &m, &check->guard);
+	error = check_place(check, &check->guard_region, &m, 0, &check->guard);
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+	if (error == 0)
+		error = check_put_homes(check);
+#endif
 	if (error == 0)
 		error = vm_jit_region_seal(&check->guard_region, 1, CHECK_NOW);
 	if (error != 0)
@@ -1047,6 +1091,274 @@ check_write_guard(
 	vm_masm_put32(m, 8U * (CHECK_KEPT_MODES + 2U));
 	vm_masm_emit_bytes(m, flags_load, sizeof(flags_load));
 	vm_masm_emit_bytes(m, leave, sizeof(leave));
+}
+
+#elif VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+
+/*
+ * Writes the guard for x86_64 and the Microsoft x64 calling convention.
+ *
+ * It is entered as a C function of a unit's four arguments and, fifth, the
+ * unit's code.  Its words are found by their address in the code, so that
+ * they are found after the unit's code whatever that did to the registers.
+ */
+static void
+check_write_guard(
+	struct vm_masm *m,
+	uint64_t *words)
+{
+	/*
+	 * The code to call, from above the caller's return address and home space,
+	 * to rax, which no argument is in: mov rax, [rsp + 40].  The call, with rsp
+	 * on 16 bytes and a home space for the code below the guard's own frame:
+	 * sub rsp, 40; call rax; add rsp, 40.  Then the caller's flags again and
+	 * the return: push [r11 + disp32]; popfq; ret.
+	 * Values referenced: Microsoft, x64 calling convention (the first four
+	 * integer arguments in rcx, rdx, r8, r9; 32 bytes above the return address
+	 * are the called function's, and a fifth argument is above them; the stack
+	 * aligned to 16 at a call).  Intel 64 and IA-32 Architectures Software
+	 * Developer's Manual (325462-093US), Volume 2 (MOV, REX.W 8B /r; SUB and
+	 * ADD, REX.W 83 /5 ib and /0 ib; CALL FF /2; LDMXCSR 0F AE /2; FLDCW D9 /5;
+	 * PUSH FF /6; POPFQ 9D; RET C3).
+	 */
+	static const unsigned char code_load[] = { 0x48U, 0x8bU, 0x44U, 0x24U, 0x28U };
+	static const unsigned char call[] = { 0x48U, 0x83U, 0xecU, 0x28U, 0xffU, 0xd0U, 0x48U, 0x83U, 0xc4U, 0x28U };
+	static const unsigned char control_load[] = { 0x41U, 0x0fU, 0xaeU, 0x93U };
+	static const unsigned char word_load[] = { 0x41U, 0xd9U, 0xabU };
+	static const unsigned char flags_push[] = { 0x41U, 0xffU, 0xb3U };
+	static const unsigned char leave[] = { 0x9dU, 0xc3U };
+
+	/* The code, and the caller's registers, stack pointer and modes. */
+	vm_masm_emit_bytes(m, code_load, sizeof(code_load));
+	check_write_words(m, words);
+	check_write_kept(m, 0, 0);
+	check_write_stack(m, 0, CHECK_KEPT);
+	check_write_modes(m, CHECK_KEPT_MODES);
+
+	/* The marks, but for the stack pointer, and the unit's code. */
+	check_write_kept(m, 1, CHECK_KEPT_MARKS);
+	vm_masm_emit_bytes(m, call, sizeof(call));
+
+	/* What the registers hold, and the modes the code left. */
+	check_write_words(m, words);
+	check_write_kept(m, 0, CHECK_KEPT_SEEN);
+	check_write_stack(m, 0, CHECK_KEPT_SEEN + CHECK_KEPT);
+	check_write_modes(m, CHECK_KEPT_MODES_SEEN);
+
+	/* The caller's again; the unit's status is in eax still. */
+	check_write_kept(m, 1, 0);
+	check_write_stack(m, 1, CHECK_KEPT);
+
+	/* The caller's modes, on its own stack. */
+	vm_masm_emit_bytes(m, control_load, sizeof(control_load));
+	vm_masm_put32(m, 8U * CHECK_KEPT_MODES);
+	vm_masm_emit_bytes(m, word_load, sizeof(word_load));
+	vm_masm_put32(m, 8U * (CHECK_KEPT_MODES + 1U));
+	vm_masm_emit_bytes(m, flags_push, sizeof(flags_push));
+	vm_masm_put32(m, 8U * (CHECK_KEPT_MODES + 2U));
+	vm_masm_emit_bytes(m, leave, sizeof(leave));
+}
+
+/* Writes the guard's words' address into r11, which belongs to no caller and holds no argument. */
+static void
+check_write_words(
+	struct vm_masm *m,
+	const uint64_t *words)
+{
+	/*
+	 * mov r11, imm64.
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, REX.W B8+rd io).
+	 */
+	vm_masm_put8(m, 0x49U);
+	vm_masm_put8(m, 0xbbU);
+	vm_masm_put64(m, (uint64_t)(uintptr_t)words);
+}
+
+/*
+ * Writes the store (load 0) or the load of every register the guard keeps but
+ * the stack pointer, at the words from first, with their address in r11.
+ */
+static void
+check_write_kept(
+	struct vm_masm *m,
+	int load,
+	unsigned first)
+{
+	/*
+	 * mov [r11 + disp32], r and mov r, [r11 + disp32], for rbx, rbp, rsi, rdi
+	 * and r12 to r15: the REX prefix and the ModRM byte of each.
+	 * Values referenced: Microsoft, x64 calling convention and x64 ABI
+	 * conventions (rbx, rbp, rdi, rsi, rsp, r12 to r15 and xmm6 to xmm15, all
+	 * 128 bits, nonvolatile).  Intel 64 and IA-32 Architectures Software
+	 * Developer's Manual (325462-093US), Volume 2 (MOV, REX.W 89 /r and
+	 * REX.W 8B /r).
+	 */
+	static const unsigned char forms[CHECK_KEPT_GENERAL][2] = {
+		{ 0x49U, 0x9bU },
+		{ 0x49U, 0xabU },
+		{ 0x49U, 0xb3U },
+		{ 0x49U, 0xbbU },
+		{ 0x4dU, 0xa3U },
+		{ 0x4dU, 0xabU },
+		{ 0x4dU, 0xb3U },
+		{ 0x4dU, 0xbbU }
+	};
+	unsigned opcode;
+	unsigned reg;
+	unsigned i;
+
+	/* The general registers, one word each. */
+	opcode = 0x89U;
+	if (load != 0)
+		opcode = 0x8bU;
+	for (i = 0; i < CHECK_KEPT_GENERAL; i++) {
+		vm_masm_put8(m, forms[i][0]);
+		vm_masm_put8(m, opcode);
+		vm_masm_put8(m, forms[i][1]);
+		vm_masm_put32(m, 8U * (first + i));
+	}
+
+	/*
+	 * The xmm registers, two words each, whatever their alignment.
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOVUPS, 0F 11 /r to memory and 0F 10 /r
+	 * from it; REX.B for the base r11, REX.R for xmm8 to xmm15).
+	 */
+	opcode = 0x11U;
+	if (load != 0)
+		opcode = 0x10U;
+	for (i = 0; i < CHECK_XMM_COUNT; i++) {
+		reg = CHECK_KEPT_XMM + i;
+		vm_masm_put8(m, 0x41U | ((reg >> 3) << 2));
+		vm_masm_put8(m, 0x0fU);
+		vm_masm_put8(m, opcode);
+		vm_masm_put8(m, 0x83U | ((reg & 7U) << 3));
+		vm_masm_put32(m, 8U * (first + CHECK_KEPT_GENERAL + 2U * i));
+	}
+}
+
+/* Writes the store (load 0) or the load of the stack pointer at one of the guard's words, with their address in r11. */
+static void
+check_write_stack(
+	struct vm_masm *m,
+	int load,
+	unsigned word)
+{
+	unsigned opcode;
+
+	/*
+	 * mov [r11 + disp32], rsp and mov rsp, [r11 + disp32].
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, REX.W 89 /r and REX.W 8B /r).
+	 */
+	opcode = 0x89U;
+	if (load != 0)
+		opcode = 0x8bU;
+	vm_masm_put8(m, 0x49U);
+	vm_masm_put8(m, opcode);
+	vm_masm_put8(m, 0xa3U);
+	vm_masm_put32(m, 8U * word);
+}
+
+/* Writes the store of the modes at the guard's words from first, with their address in r11. */
+static void
+check_write_modes(
+	struct vm_masm *m,
+	unsigned first)
+{
+	/*
+	 * The modes at [r11 + disp32]: the control and status of the doubles' unit,
+	 * the control word of the x87 unit, and the flags, which go through the
+	 * stack.
+	 * Values referenced: Microsoft, x64 ABI conventions (the control bits of
+	 * MXCSR and the x87 control word nonvolatile; the direction flag clear at a
+	 * function's entry and return).  Intel 64 and IA-32 Architectures Software
+	 * Developer's Manual (325462-093US), Volume 2 (STMXCSR 0F AE /3, FNSTCW
+	 * D9 /7, PUSHFQ 9C, POP 8F /0).
+	 */
+	static const unsigned char control_store[] = { 0x41U, 0x0fU, 0xaeU, 0x9bU };
+	static const unsigned char word_store[] = { 0x41U, 0xd9U, 0xbbU };
+	static const unsigned char flags_store[] = { 0x9cU, 0x41U, 0x8fU, 0x83U };
+
+	/* Each into its word. */
+	vm_masm_emit_bytes(m, control_store, sizeof(control_store));
+	vm_masm_put32(m, 8U * first);
+	vm_masm_emit_bytes(m, word_store, sizeof(word_store));
+	vm_masm_put32(m, 8U * (first + 1U));
+	vm_masm_emit_bytes(m, flags_store, sizeof(flags_store));
+	vm_masm_put32(m, 8U * (first + 2U));
+}
+
+/*
+ * Puts a stub before each C function the code calls into the guard's region,
+ * where no flush empties it, for check_address to give: 0, or an errno value.
+ */
+static int
+check_put_homes(
+	struct masm_check *check)
+{
+	uint64_t functions[CHECK_CALLEES];
+	struct vm_masm m;
+	void *stub;
+	uint32_t number;
+	int error;
+
+	/* The functions' own addresses, with no stub of an earlier test known. */
+	memset(check_homes, 0, sizeof(check_homes));
+	for (number = 0; number < CHECK_CALLEES; number++)
+		functions[number] = check_address(number);
+
+	/* A stub for each; the numbers of none and of machine code have no function. */
+	for (number = 0; number < CHECK_CALLEES; number++) {
+		if (functions[number] == 0U)
+			continue;
+		vm_masm_init(&m, CHECK_UNIT_MAX);
+		check_write_home(&m, functions[number]);
+		error = check_place(check, &check->guard_region, &m, 0, &stub);
+		if (error != 0)
+			return error;
+		check_homes[number] = (uint64_t)(uintptr_t)stub;
+	}
+
+	/* Succeeded: the stubs wait for the region's seal. */
+	return 0;
+}
+
+/*
+ * Writes a stub that fills the home space its caller left it and goes on in a
+ * C function, whose return address and arguments it leaves as they are.
+ */
+static void
+check_write_home(
+	struct vm_masm *m,
+	uint64_t function)
+{
+	/*
+	 * mov rax, imm64 (the value follows); mov [rsp + disp8], rax (the
+	 * displacement follows); jmp rax.  rax holds no argument.
+	 * Values referenced: Microsoft, x64 calling convention (the 32 bytes above
+	 * the return address are the called function's to write).  Intel 64 and
+	 * IA-32 Architectures Software Developer's Manual (325462-093US), Volume 2
+	 * (MOV, REX.W B8+rd io and REX.W 89 /r; JMP FF /4).
+	 */
+	static const unsigned char value[] = { 0x48U, 0xb8U };
+	static const unsigned char store[] = { 0x48U, 0x89U, 0x44U, 0x24U };
+	static const unsigned char jump[] = { 0xffU, 0xe0U };
+	unsigned i;
+
+	/* The home space, above the return address. */
+	vm_masm_emit_bytes(m, value, sizeof(value));
+	vm_masm_put64(m, CHECK_HOME_MARK);
+	for (i = 0; i < CHECK_HOME_WORDS; i++) {
+		vm_masm_emit_bytes(m, store, sizeof(store));
+		vm_masm_put8(m, 8U * (1U + i));
+	}
+
+	/* The function. */
+	vm_masm_emit_bytes(m, value, sizeof(value));
+	vm_masm_put64(m, function);
+	vm_masm_emit_bytes(m, jump, sizeof(jump));
 }
 
 #elif VM_MASM_ARCH == VM_MASM_ARCH_ARM64
@@ -1452,7 +1764,7 @@ check_enter_unit(
 		vm_masm_store64(&m, VM_MASM_CONSTS, VM_MASM_REGS, 8);
 		vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS);
 		vm_masm_epilogue(&m, exit);
-		error = check_place(check, &check->region, &m, &unit);
+		error = check_place(check, &check->region, &m, 1, &unit);
 		if (error != 0)
 			return check_fail_error(check, error);
 
@@ -1487,7 +1799,7 @@ check_enter_unit(
 		vm_masm_enter_unit(&m);
 		vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS_WRONG);
 		vm_masm_epilogue(&m, exit);
-		error = check_place(check, &check->region, &m, &c.place);
+		error = check_place(check, &check->region, &m, 1, &c.place);
 		if (error == 0)
 			error = vm_jit_region_seal(&check->region, 1, CHECK_NOW);
 		if (error != 0)
@@ -2585,7 +2897,7 @@ check_put(
 	vm_masm_epilogue(&m, exit);
 
 	/* The code in the region. */
-	error = check_place(check, &check->region, &m, &c->place);
+	error = check_place(check, &check->region, &m, 1, &c->place);
 	if (error != 0)
 		return error;
 
@@ -2626,7 +2938,7 @@ check_put_inner(
 	vm_masm_epilogue(&m, exit);
 
 	/* The code in the region. */
-	error = check_place(check, &check->region, &m, &check->inner);
+	error = check_place(check, &check->region, &m, 1, &check->inner);
 	if (error != 0)
 		return error;
 
@@ -2636,13 +2948,16 @@ check_put_inner(
 
 /*
  * Finishes a function's code, puts it in a region, links its calls and gives
- * the assembler back: 0, or an errno value.
+ * the assembler back: 0, or an errno value.  A unit, whose code is of the
+ * assembler's entry and exit, is made known to the system's unwinder; the
+ * guard and the stubs are not, for nothing unwinds a stack through them.
  */
 static int
 check_place(
 	struct masm_check *check,
 	struct vm_jit_region *region,
 	struct vm_masm *m,
+	int unit,
 	void **place)
 {
 	uint64_t addresses[CHECK_CALLEES];
@@ -2650,8 +2965,15 @@ check_place(
 	void *relay;
 	uint64_t at;
 	size_t relay_size;
+	size_t size;
+	uint32_t unwind;
 	int use_far;
 	int error;
+
+	/* What the system unwinds a unit's frame by, as every compiler writes it. */
+	unwind = VM_JIT_UNWIND_LEAF;
+	if (unit != 0)
+		unwind = vm_masm_unwind(m);
 
 	/* The labels. */
 	error = vm_masm_finish(m);
@@ -2691,7 +3013,12 @@ check_place(
 	}
 
 	/* The code is the region's now, or nowhere. */
+	size = m->size;
 	vm_masm_release(m);
+
+	/* The unit's entry in the region's table. */
+	if (error == 0)
+		error = vm_jit_region_unwind(region, *place, size, unwind);
 
 	/* Tells why the code is not there. */
 	if (error != 0)
@@ -2721,7 +3048,10 @@ check_callees(
 		addresses[CHECK_INNER] = (uint64_t)(uintptr_t)wb_os_code_entry(check->inner);
 }
 
-/* Gives the address of a C function the code calls by its number, or 0 for a number with none. */
+/*
+ * Gives the address the code calls for a C function's number, or 0 for a
+ * number with none: the function's own, or its stub's once that is put.
+ */
 static uint64_t
 check_address(
 	uint32_t number)
@@ -2753,6 +3083,10 @@ check_address(
 
 	/* What the call goes to: the one place a function's address becomes a number. */
 	address = (uint64_t)(uintptr_t)function.any;
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+	if (check_homes[number] != 0U)
+		address = check_homes[number];
+#endif
 	return address;
 }
 
@@ -3448,7 +3782,7 @@ static unsigned
 check_lost(
 	const struct masm_check *check)
 {
-#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV || VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
 	/*
 	 * The bits of each mode that a function leaves as they are.
 	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's

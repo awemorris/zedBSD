@@ -430,6 +430,10 @@ static layout_unit inline_tab_width(struct layout_tree *tree, const struct layou
 static int inline_wraps(const struct layout_box *box);
 static int inline_breaks_anywhere(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_mark_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit x, layout_unit line_left, layout_unit line_width);
+static int inline_set_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit line_left, layout_unit line_width);
+static int inline_clamp(struct layout_tree *tree, struct layout_box *box);
+static int inline_clamp_follows(const struct layout_box *box, const struct layout_box *root);
+static int inline_clamp_mark(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, const struct layout_clamp *clamp);
 static int inline_split_point(struct layout_tree *tree, const struct inline_piece *piece, layout_unit room, int least, size_t *units, layout_unit *width);
 static void inline_line_height(const struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
 static layout_unit inline_tab_interval(const struct css_style *style, layout_unit space);
@@ -1721,6 +1725,13 @@ inline_cut_text(
 				more = text_shape_next(&shape, &shaped);
 			cutter->word_width += inline_advance(cutter, shaped.code_point);
 			ligature_end = offset + shaped.units;
+
+			/* The glyphs drawn for the same characters (a sign after its consonant) widen the word too. */
+			while (more > 0 && shaped.tail) {
+				more = text_shape_next(&shape, &shaped);
+				if (more > 0)
+					cutter->word_width += inline_advance(cutter, shaped.code_point);
+			}
 		}
 
 		/* The letter-spacing follows each cluster (a ligature is one), counted from the word's start. */
@@ -1898,12 +1909,12 @@ inline_last_baseline(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
-	/* An item a flex container put back from a layout of an earlier tree has the baseline that layout left (its content is not where this layout puts it yet). */
-	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->applied != NULL &&
-	    (box->memo->applied->baselines & 4U) != 0U) {
-		if ((box->memo->applied->baselines & 2U) == 0U)
+	/* An item a flex container put back from a layout of an earlier tree, or answered a size query of from its record, has the baseline kept with the answer (its content is not where this layout would put it). */
+	if ((box->sized || (box->replayed && box->reuse_skipped)) && box->memo != NULL && box->memo->applied != NULL &&
+	    (box->memo->applied->out.baselines & 4U) != 0U) {
+		if ((box->memo->applied->out.baselines & 2U) == 0U)
 			return 0;
-		*baseline = box->memo->applied->last_baseline;
+		*baseline = box->memo->applied->out.last_baseline;
 		return 1;
 	}
 
@@ -1939,11 +1950,13 @@ inline_last_baseline(
 		return inline_row_synthesized(box, baseline, placed);
 	}
 
-	/* A block of lines: its last line's baseline (a box with columns: the lowest one, which ends a column). */
+	/* A block of lines: its last line's baseline, or that of the line a clamp cut at (a box with columns: the lowest one, which ends a column). */
 	if (box->children_inline) {
 		if (box->line_count == 0)
 			return 0;
 		line = &box->lines[box->line_count - 1U];
+		if (box->clamp_line != 0)
+			line = &box->lines[box->clamp_line - 1];
 		*baseline = line->y + line->baseline;
 		if (layout_multicol_wanted(box)) {
 			size_t at;
@@ -1959,7 +1972,7 @@ inline_last_baseline(
 	/* A block of blocks: the last child in the flow that has a baseline, below where that child's content starts. */
 	any = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE || child->clamp_after)
 			continue;
 		if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK)
 			continue;
@@ -2718,6 +2731,7 @@ inline_split_point(
 	int letters;
 	int joined;
 	int covered;
+	int tail;
 	int more;
 	int error;
 
@@ -2754,10 +2768,12 @@ inline_split_point(
 		for (;;) {
 			/* The glyph that starts here, when one does: a character a ligature covers takes no room. */
 			covered = 1;
+			tail = 0;
 			if (more > 0 && shaped.offset == base + end) {
 				covered = 0;
 				code_point = shaped.code_point;
 				ligature_end = end + shaped.units;
+				tail = shaped.tail;
 				more = text_shape_next(&shape, &shaped);
 			}
 			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
@@ -2771,6 +2787,16 @@ inline_split_point(
 				if (error != 0)
 					return error;
 				advance = inline_tab_interval(piece->box->style, (layout_unit)glyph.advance_units);
+			}
+
+			/* The glyphs drawn for the same characters (a sign after its consonant) take their room with it. */
+			while (more > 0 && tail) {
+				error = text_glyph(tree->text, &piece->font, shaped.code_point, 0, &glyph);
+				if (error != 0)
+					return error;
+				advance += (layout_unit)glyph.advance_units;
+				tail = shaped.tail;
+				more = text_shape_next(&shape, &shaped);
 			}
 			cluster += advance;
 			if (layout_word_separator(code_point))
@@ -3275,6 +3301,11 @@ inline_build_lines(
 		/* An annotation under the last line is inside the block. */
 		box->height += box->lines[box->line_count - 1U].ruby_under - box->padding[CSS_BOTTOM];
 	}
+
+	/* A line clamp around the block counts these lines, and may end the block's content at one of them. */
+	error = inline_clamp(tree, box);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the lines are stored. */
 	return 0;
@@ -3888,6 +3919,14 @@ inline_finish_pieces(
 		return error;
 	}
 
+	/* The last line a line clamp counts here keeps what it was made with, for its ellipsis (a line made again writes over it). */
+	if (tree->clamp != NULL && tree->clamp->left > 0 && lines->count + 1U == (size_t)tree->clamp->left) {
+		tree->clamp->content = x;
+		tree->clamp->line_left = line_left;
+		tree->clamp->line_width = line_width;
+		tree->clamp->first_line = first_line;
+	}
+
 	/* Stacks the line under the ones before, clear of the ruby annotations between them. */
 	line.height = above + below;
 	line.baseline = above;
@@ -4439,8 +4478,6 @@ inline_mark_ellipsis(
 	layout_unit line_width)
 {
 	const struct layout_box *owner;
-	const struct css_style *style;
-	struct text_glyph glyph;
 	int error;
 
 	/* The block whose text-overflow and overflow say whether the line ends with an ellipsis. */
@@ -4458,6 +4495,25 @@ inline_mark_ellipsis(
 	if (box->style->direction != CSS_DIRECTION_LTR || x <= line_width)
 		return 0;
 
+	/* The ellipsis, at the end edge. */
+	error = inline_set_ellipsis(tree, box, line, first_line, line_left, line_width);
+	return error;
+}
+
+/* Writes the ellipsis of a line that ends with one: its font, width, colour and the edge the content stops at. */
+static int
+inline_set_ellipsis(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_line *line,
+	int first_line,
+	layout_unit line_left,
+	layout_unit line_width)
+{
+	const struct css_style *style;
+	struct text_glyph glyph;
+	int error;
+
 	/* The ellipsis is drawn in the block's own font and colour (the first line's are the ::first-line's). */
 	style = first_line && box->first_line_style != NULL ? box->first_line_style : box->style;
 	layout_font_of(tree, style, &line->ellipsis_font);
@@ -4467,9 +4523,147 @@ inline_mark_ellipsis(
 	line->ellipsis_width = (layout_unit)glyph.advance_units;
 	line->ellipsis_color = style->paint_color;
 
+	/* A right-to-left line ends at its left, where the room's left side is. */
+	if (box->style->direction == CSS_DIRECTION_RTL) {
+		line->ellipsis_edge = line_left - line->left;
+		line->ellipsis = LAYOUT_ELLIPSIS_LEFT;
+		return 0;
+	}
+
 	/* An overflowing left-to-right line starts at the line's left, so its end edge is the room's right side. */
 	line->ellipsis_edge = line_left + line_width - line->left;
 	line->ellipsis = LAYOUT_ELLIPSIS_RIGHT;
+	return 0;
+}
+
+/*
+ * Counts a block's lines for the line clamp around it, and ends the block's content at the clamp's last line when
+ * something in the flow follows that line: the lines are all made, and painting shows them as before.
+ */
+static int
+inline_clamp(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct layout_clamp *clamp;
+	struct layout_line *line;
+	size_t count;
+	size_t last;
+	int follows;
+	int error;
+
+	/* Nothing to count without a clamp around the block, or with its last line met. */
+	clamp = tree->clamp;
+	if (clamp == NULL || clamp->left <= 0)
+		return 0;
+
+	/* A vertical text-only mapping is not counted: its height is the advance along its lines, not across them. */
+	if (box->vertical_inline)
+		return 0;
+
+	/* A single line with no piece and no forced break is no line. */
+	count = box->line_count;
+	if (count == 1U && box->lines[0].fragment_count == 0 && box->lines[0].break_box == NULL)
+		count = 0;
+
+	/* Lines short of the last one are counted. */
+	if (count < (size_t)clamp->left) {
+		clamp->left -= (int)count;
+		return 0;
+	}
+
+	/* The last line is here; the content is cut at it only when more lines or a box in the flow follow. */
+	last = (size_t)clamp->left;
+	clamp->left = 0;
+	follows = 1;
+	if (count == last)
+		follows = inline_clamp_follows(box, clamp->root);
+	if (!follows)
+		return 0;
+
+	/* The block ends under that line (with what an annotation under it needs). */
+	clamp->cut = 1;
+	box->clamp_line = (int)last;
+	box->clamped = 1;
+	line = &box->lines[last - 1U];
+	box->height = line->y + line->height;
+	if (line->ruby_under > box->padding[CSS_BOTTOM])
+		box->height += line->ruby_under - box->padding[CSS_BOTTOM];
+
+	/* The line ends with the ellipsis. */
+	error = inline_clamp_mark(tree, box, line, clamp);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the block is cut. */
+	return 0;
+}
+
+/* Tells whether a box in the flow comes after a block, up to the block with the line clamp. */
+static int
+inline_clamp_follows(
+	const struct layout_box *box,
+	const struct layout_box *root)
+{
+	const struct layout_box *node;
+	const struct layout_box *next;
+
+	/* The boxes after each one from the block to the clamp's child. */
+	for (node = box; node != NULL && node != root; node = node->parent) {
+		for (next = node->next; next != NULL; next = next->next) {
+			if (!next->out_of_flow && next->floating == CSS_FLOAT_NONE)
+				return 1;
+		}
+	}
+
+	/* Succeeded: nothing follows. */
+	return 0;
+}
+
+/* Puts the ellipsis on the line a clamp cuts at: right after its content when it fits there, else at the end edge. */
+static int
+inline_clamp_mark(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_line *line,
+	const struct layout_clamp *clamp)
+{
+	layout_unit start;
+	size_t index;
+	int error;
+
+	/* Only a horizontal line takes it. */
+	if (box->physical_style != NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* The ellipsis, at the end edge. */
+	error = inline_set_ellipsis(tree, box, line, clamp->first_line, clamp->line_left, clamp->line_width);
+	if (error != 0)
+		return error;
+
+	/* A line without room for it after its content stops its content where the ellipsis begins. */
+	if (clamp->content + line->ellipsis_width > clamp->line_width)
+		return 0;
+
+	/* A left-to-right line with room keeps all of its content: the edge is then past it. */
+	if (line->ellipsis == LAYOUT_ELLIPSIS_RIGHT) {
+		if (clamp->content + line->ellipsis_width > line->ellipsis_edge)
+			line->ellipsis_edge = clamp->content + line->ellipsis_width;
+		return 0;
+	}
+
+	/* A right-to-left one does too: the edge is left of its leftmost piece (a list marker is no content). */
+	start = 0;
+	for (index = 0; index < line->fragment_count; index++) {
+		if (box->marker_length != 0 && line->fragments[index].text == box->marker)
+			continue;
+		start = line->fragments[index].x;
+		break;
+	}
+	if (start - line->ellipsis_width < line->ellipsis_edge)
+		line->ellipsis_edge = start - line->ellipsis_width;
+
+	/* Succeeded: the line is marked. */
 	return 0;
 }
 
@@ -7249,12 +7443,12 @@ inline_first_baseline(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
-	/* An item a flex container put back from a layout of an earlier tree has the baseline that layout left (its content is not where this layout puts it yet). */
-	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->applied != NULL &&
-	    (box->memo->applied->baselines & 4U) != 0U) {
-		if ((box->memo->applied->baselines & 1U) == 0U)
+	/* An item a flex container put back from a layout of an earlier tree, or answered a size query of from its record, has the baseline kept with the answer (its content is not where this layout would put it). */
+	if ((box->sized || (box->replayed && box->reuse_skipped)) && box->memo != NULL && box->memo->applied != NULL &&
+	    (box->memo->applied->out.baselines & 4U) != 0U) {
+		if ((box->memo->applied->out.baselines & 1U) == 0U)
 			return 0;
-		*baseline = box->memo->applied->first_baseline;
+		*baseline = box->memo->applied->out.first_baseline;
 		return 1;
 	}
 

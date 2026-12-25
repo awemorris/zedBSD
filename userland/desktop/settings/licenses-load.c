@@ -1297,6 +1297,12 @@ load_directory_names(
 	root->group->more += names.more;
 	partial = names.partial;
 
+	/* A directory known to hold nothing has nothing to show, and no row. */
+	if (names.count == 0 && names.more == 0 && !partial) {
+		load_names_free(&names);
+		return 0;
+	}
+
 	/* What each is, and the index's bytes when it is a plain file. */
 	descriptor = dirfd(directory);
 	entries = calloc(names.count + 1U, sizeof(*entries));

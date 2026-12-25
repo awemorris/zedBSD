@@ -2359,7 +2359,7 @@ operation_bigint_string(
 	int error;
 
 	wb_buffer_init(&text);
-	error = vm_bigint_to_text(big, 10, &text);
+	error = vm_bigint_to_text(realm->heap, big, 10, &text);
 	if (error != 0) {
 		wb_buffer_release(&text);
 		return error;

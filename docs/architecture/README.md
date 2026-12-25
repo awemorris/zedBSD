@@ -70,6 +70,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [The browser's JavaScript JIT](browser-jit.md): How a function of the browser
   engine comes to run as machine code, the contract between that code and the
   interpreter, the files, and the rules a change to the compiler must keep.
+- [The browser's style engine and shadow trees](browser-style.md): When a kept
+  style engine is brought up to a document's changes and when it is made again,
+  and the rules a change to it must keep.
 
 ---
 

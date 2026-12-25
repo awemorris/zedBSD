@@ -808,6 +808,49 @@ css_sheet_holds(
 }
 
 /*
+ * Tells what of a sheet reaches past the tree it is of: rules the engine finds by name or order across all of its sheets,
+ * sheets it imports, and counters and quotes, whose boxes are numbered through the whole document.
+ */
+unsigned
+css_sheet_wide(
+	const struct css_sheet *sheet)
+{
+	unsigned wide;
+
+	/* Each kind of thing that reaches the whole engine. */
+	wide = 0U;
+	if (sheet->keyframe_count != 0)
+		wide |= CSS_SHEET_WIDE_KEYFRAMES;
+
+	/* The next kind of thing. */
+	if (sheet->font_face_count != 0)
+		wide |= CSS_SHEET_WIDE_FONT_FACE;
+
+	/* The next kind of thing. */
+	if (sheet->property_count != 0)
+		wide |= CSS_SHEET_WIDE_PROPERTY;
+
+	/* The next kind of thing. */
+	if (sheet->layer_count != 0)
+		wide |= CSS_SHEET_WIDE_LAYER;
+
+	/* The next kind of thing. */
+	if (sheet->try_rule_count != 0)
+		wide |= CSS_SHEET_WIDE_POSITION_TRY;
+
+	/* The next kind of thing. */
+	if (sheet->import_count != 0)
+		wide |= CSS_SHEET_WIDE_IMPORT;
+
+	/* The next kind of thing. */
+	if (sheet->orders_content != 0)
+		wide |= CSS_SHEET_WIDE_COUNTERS;
+
+	/* Succeeded: what reaches past the tree, or nothing. */
+	return wide;
+}
+
+/*
  * Parses a selector list a script gave (querySelector, matches and
  * closest).  Returns 0 with a list the caller frees with
  * css_query_destroy, EINVAL when the text is not a selector list (the

@@ -129,7 +129,6 @@ static void grid_row_baselines(const struct layout_box *box, const struct grid_s
 static void grid_subgrid_baselines(const struct layout_box *sub, int first, int row, layout_unit *first_above, layout_unit *first_below, layout_unit *last_above, layout_unit *last_below);
 static int grid_subgrid_baseline_preset(struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid, struct layout_box *sub, int first);
 static int grid_fixed_column_baseline(const struct layout_box *box, const struct grid_item *item, layout_unit *right_extent);
-static int grid_parent_height(const struct layout_tree *tree, const struct layout_box *box, layout_unit *basis);
 static int grid_column_baseline(const struct layout_box *box, const struct grid_item *item, layout_unit *before, layout_unit *after, int *flush_right);
 static void grid_column_baselines(const struct layout_box *box, const struct grid_state *grid, int column, layout_unit *left_before, layout_unit *left_after, layout_unit *right_before, layout_unit *right_after);
 static layout_unit grid_track_length(const struct css_length *length, layout_unit whole, int measuring);
@@ -397,12 +396,12 @@ grid_height_limits(
 	*maximum = -1;
 	if (box->style->max_height.unit == CSS_UNIT_PX)
 		*maximum = layout_from_px(box->style->max_height.value);
-	else if (css_length_relative(&box->style->max_height) && grid_parent_height(tree, box, &basis))
+	else if (css_length_relative(&box->style->max_height) && layout_grid_parent_height(tree, box, &basis))
 		*maximum = grid_percent_limit(basis, &box->style->max_height);
 	*minimum = -1;
 	if (box->style->min_height.unit == CSS_UNIT_PX)
 		*minimum = layout_from_px(box->style->min_height.value);
-	else if (css_length_relative(&box->style->min_height) && grid_parent_height(tree, box, &basis))
+	else if (css_length_relative(&box->style->min_height) && layout_grid_parent_height(tree, box, &basis))
 		*minimum = grid_percent_limit(basis, &box->style->min_height);
 }
 
@@ -443,36 +442,6 @@ grid_percent_limit(
 	if (size < 0)
 		size = 0;
 	return size;
-}
-
-/* Finds the height a percentage height of a grid is of: its parent's, when that is a length (the tree's when the parent's is not one). */
-static int
-grid_parent_height(
-	const struct layout_tree *tree,
-	const struct layout_box *box,
-	layout_unit *basis)
-{
-	const struct layout_box *parent;
-	layout_unit frame;
-
-	/* A parent with a height in pixels. */
-	parent = box->parent;
-	if (parent != NULL && parent->style->height.unit == CSS_UNIT_PX) {
-		frame = 0;
-		if (parent->style->box_sizing == CSS_BOX_SIZING_BORDER)
-			frame = parent->border[CSS_TOP] + parent->padding[CSS_TOP] + parent->padding[CSS_BOTTOM] + parent->border[CSS_BOTTOM];
-		*basis = layout_from_px(parent->style->height.value) - frame;
-		if (*basis < 0)
-			*basis = 0;
-		return 1;
-	}
-
-	/* Otherwise what the tree knows. */
-	if (tree->containing_height_definite) {
-		*basis = tree->containing_height;
-		return 1;
-	}
-	return 0;
 }
 
 /* Marks the tracks of an auto-fit repeat that hold no item (the others keep their sizes). */
@@ -625,6 +594,42 @@ grid_in_flow_align(int align)
 	if (align == CSS_ALIGN_ANCHOR_CENTER)
 		return CSS_ALIGN_CENTER;
 	return align;
+}
+
+/*
+ * Finds the height a percentage height of a grid is of: its parent's, when
+ * that is a length (the tree's when the parent's is not one).  Returns 0 when
+ * there is none.  The parent's height is read from its style, which a flex
+ * container overrides while it lays the parent out, so its record of the grid
+ * keys on this.
+ */
+int
+layout_grid_parent_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	layout_unit *basis)
+{
+	const struct layout_box *parent;
+	layout_unit frame;
+
+	/* A parent with a height in pixels. */
+	parent = box->parent;
+	if (parent != NULL && parent->style->height.unit == CSS_UNIT_PX) {
+		frame = 0;
+		if (parent->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			frame = parent->border[CSS_TOP] + parent->padding[CSS_TOP] + parent->padding[CSS_BOTTOM] + parent->border[CSS_BOTTOM];
+		*basis = layout_from_px(parent->style->height.value) - frame;
+		if (*basis < 0)
+			*basis = 0;
+		return 1;
+	}
+
+	/* Otherwise what the tree knows. */
+	if (tree->containing_height_definite) {
+		*basis = tree->containing_height;
+		return 1;
+	}
+	return 0;
 }
 
 /*
@@ -4535,12 +4540,12 @@ grid_row_space(
 	*maximum = -1;
 	if (box->style->max_height.unit == CSS_UNIT_PX)
 		*maximum = layout_from_px(box->style->max_height.value) - frame;
-	else if (css_length_relative(&box->style->max_height) && grid_parent_height(tree, box, &basis))
+	else if (css_length_relative(&box->style->max_height) && layout_grid_parent_height(tree, box, &basis))
 		*maximum = grid_percent_limit(basis, &box->style->max_height) - frame;
 	*minimum = -1;
 	if (box->style->min_height.unit == CSS_UNIT_PX)
 		*minimum = layout_from_px(box->style->min_height.value) - frame;
-	else if (css_length_relative(&box->style->min_height) && grid_parent_height(tree, box, &basis))
+	else if (css_length_relative(&box->style->min_height) && layout_grid_parent_height(tree, box, &basis))
 		*minimum = grid_percent_limit(basis, &box->style->min_height) - frame;
 	if (*maximum >= 0 && *maximum < *minimum)
 		*maximum = *minimum;

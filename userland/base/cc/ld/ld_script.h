@@ -256,6 +256,13 @@ int lk_script_settle_got(struct lk_ctx *ctx);
 int lk_script_is_section(const struct lk_statement *statement);
 
 /*
+ * Tells whether an input description matches an input section, whether or
+ * not an earlier description took it: 1 or 0.  lk_script_assign_sections has
+ * begun.
+ */
+int lk_script_matches(const struct lk_ctx *ctx, const struct lk_statement *statement, const struct lk_input_section *input);
+
+/*
  * Lays the output out as the script says: the addresses and load addresses of
  * the output sections, the program headers, the file offsets, every symbol's
  * address and the entry, checking the ASSERTs and the limits of the output.

@@ -142,6 +142,7 @@ size_t kern_page_size(int level);
  * leaves the accounting alone.
  */
 int kern_pmem_free_uncharged(struct kern_pmem *run);
+#endif
 
 /*
  * Report physical memory accounting.
@@ -167,6 +168,5 @@ struct kern_memstat {
 };
 
 void kern_memstat(struct kern_memstat *statistics);
-#endif
 
 #endif

@@ -99,6 +99,9 @@ ssize_t read(int, void *, size_t);
 /* The room before the image, for the sectors of "sda" before its partition. */
 #define TEST_LEAD		4096U
 
+/* The most guards the file system holds at a time. */
+#define TEST_CLAIM_MARKS	16U
+
 /* One name a scenario is asked for by, and the function that runs it. */
 struct scenario {
 	const char *name;
@@ -143,6 +146,7 @@ static int sync_in_log;
  * the error the last of these named.
  */
 static unsigned stops_said;
+static const char *stop_reason_said;
 static unsigned stopped_syncs_said;
 static unsigned readonly_syncs_said;
 static int readonly_error_said;
@@ -154,6 +158,11 @@ static void *hook_argument;
 /* The last thread that was made, run when its end is waited for. */
 static void (*thread_entry)(void *);
 static void *thread_argument;
+
+/* The flusher's thread, and where one pass of it is left from. */
+static void (*flusher_entry)(void *);
+static void *flusher_leave[5];
+static unsigned flusher_sleeps;
 static const struct wait_queue *worker_end;
 
 /* The mount of the volume. */
@@ -179,6 +188,14 @@ static int bad_errno = EIO;
 static int bad_reads;
 static uint64_t fail_cost;
 
+/*
+ * How many more writes that reach the range of blocks from nomem_from up to
+ * nomem_end fail for want of memory.
+ */
+static uint64_t nomem_from;
+static uint64_t nomem_end;
+static unsigned nomem_left;
+
 /* How many writes there were, and the first block of each of the last ones. */
 static unsigned write_requests;
 static uint64_t write_log[TEST_WRITE_LOG];
@@ -192,6 +209,21 @@ static int claimed_written;
 
 /* How many more questions find that claim before it goes (0: it stays). */
 static unsigned claim_answers;
+
+/*
+ * Whether a file of the volume is claimed, as a swap file is: a write that
+ * overlaps no range the file system holds a guard on is then refused.
+ */
+static int volume_claimed;
+
+/* The ranges of the file system's guards, and how many there are. */
+struct claim_mark {
+	const struct backing_mutation_guard *guard;
+	uint64_t start;
+	uint64_t end;
+};
+static struct claim_mark claim_marks[TEST_CLAIM_MARKS];
+static unsigned claim_mark_count;
 
 /*
  * Where volume_disk begins on the disk "sda", when it is a partition
@@ -454,6 +486,11 @@ image_submit(
 		error = write_error;
 		if (error == 0 && touches_bad(bio))
 			error = bad_errno;
+		if (nomem_left != 0 && bio->b_mapped_block - partition_shift >= nomem_from &&
+		    bio->b_mapped_block - partition_shift < nomem_end) {
+			nomem_left--;
+			error = ENOMEM;
+		}
 		if (error != 0)
 			ticks += fail_cost;
 	} else if (bad_reads && touches_bad(bio)) {
@@ -712,6 +749,10 @@ kern_logf(
 	if (strstr(format, "the volume refuses writes until") == NULL)
 		return;
 	stops_said++;
+	__builtin_va_start(arguments, format);
+	(void)__builtin_va_arg(arguments, const char *);
+	stop_reason_said = __builtin_va_arg(arguments, const char *);
+	__builtin_va_end(arguments);
 
 	/* Runs the sync a scenario wants while the stop is being said, once. */
 	if (!sync_in_log)
@@ -741,13 +782,78 @@ clock_realtime(
 	*nanoseconds = 0;
 }
 
+/* Admits a write that is not marked as the file system's, unless the volume is claimed and no guard of the file system overlaps it. */
+int
+backing_mutation_begin_disk(
+	struct disk *disk,
+	uint64_t block,
+	uint64_t count,
+	const struct backing_claim *claim,
+	struct backing_mutation_guard *guard)
+{
+	unsigned index;
+
+	/* The owner of the claim, and a volume with no claim, are not refused. */
+	(void)disk;
+	(void)guard;
+	if (!volume_claimed || claim != NULL)
+		return 0;
+
+	/* A write inside the file system's own takes its guard over. */
+	for (index = 0; index < claim_mark_count; index++) {
+		if (claim_marks[index].start < block + count && block < claim_marks[index].end)
+			return 0;
+	}
+
+	/* Anything else is refused all over the volume. */
+	return EBUSY;
+}
+
+/* Admits a write of the file system's, away from the claimed block. */
+int
+backing_mutation_begin_disk_filesystem(
+	struct disk *disk,
+	uint64_t block,
+	uint64_t count,
+	struct backing_mutation_guard *guard)
+{
+	/* The claimed block is its owner's to write. */
+	(void)disk;
+	if (claimed_block >= block && claimed_block - block < count)
+		return EBUSY;
+
+	/* Notes the range until the guard ends. */
+	CHECK(claim_mark_count < TEST_CLAIM_MARKS);
+	claim_marks[claim_mark_count].guard = guard;
+	claim_marks[claim_mark_count].start = block;
+	claim_marks[claim_mark_count].end = block + count;
+	claim_mark_count++;
+
+	/* Succeeded: the write is admitted. */
+	return 0;
+}
+
+/* Ends a guard; only the file system's are noted. */
+void
+backing_mutation_end(
+	struct backing_mutation_guard *guard)
+{
+	unsigned index;
+
+	/* Takes the guard's range out, the last one filling its place. */
+	for (index = 0; index < claim_mark_count; index++) {
+		if (claim_marks[index].guard != guard)
+			continue;
+		claim_mark_count--;
+		claim_marks[index] = claim_marks[claim_mark_count];
+		return;
+	}
+}
+
 /* The small services of the kernel, which do nothing here. */
 const struct file_ops fifo_file_ops;
 int backing_claim_check_mount(struct disk *disk, unsigned flags) { (void)disk; (void)flags; return 0; }
 int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { (void)disk; (void)self; *owner = claimed_block >= block && claimed_block - block < count ? (const struct backing_claim *)&claimed_block : NULL; if (*owner != NULL && claim_answers != 0 && --claim_answers == 0) claimed_block = UINT64_MAX; return 0; }
-int backing_mutation_begin_disk(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *claim, struct backing_mutation_guard *guard) { (void)disk; (void)block; (void)count; (void)claim; (void)guard; return 0; }
-int backing_mutation_begin_disk_filesystem(struct disk *disk, uint64_t block, uint64_t count, struct backing_mutation_guard *guard) { (void)disk; (void)guard; return claimed_block >= block && claimed_block - block < count ? EBUSY : 0; }
-void backing_mutation_end(struct backing_mutation_guard *guard) { (void)guard; }
 int cache_memory_reserve(enum cache_memory_kind kind, size_t bytes, int optional) { (void)kind; (void)bytes; (void)optional; return 0; }
 void cache_memory_commit(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
 void cache_memory_cancel(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
@@ -768,7 +874,34 @@ uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
 uint64_t kern_ticks_to_ms(uint64_t count) { return count; }
 uint64_t kern_ticks_to_us(uint64_t count) { return count * 1000U; }
 uint64_t kern_ticks_to_ns(uint64_t count) { return count * 1000000U; }
-void sched_sleep(uint64_t deadline) { ticks = deadline; }
+
+/* Sleeps by moving the clock; the sleep that ends a pass of the flusher leaves it. */
+void
+sched_sleep(
+	uint64_t deadline)
+{
+	ticks = deadline;
+	if (flusher_sleeps != 0 && --flusher_sleeps == 0)
+		__builtin_longjmp(flusher_leave, 1);
+}
+
+/*
+ * Runs one pass of the flusher, which the harness never runs beside itself.
+ * The first call makes it: nothing that starts it may have run before.
+ */
+static __attribute__((unused)) void
+flusher_pass(void)
+{
+	if (flusher_entry == NULL) {
+		CHECK(buf_flusher_start() == 0);
+		flusher_entry = thread_entry;
+	}
+
+	/* The pass runs between its first sleep and its second. */
+	flusher_sleeps = 2;
+	if (__builtin_setjmp(flusher_leave) == 0)
+		flusher_entry(NULL);
+}
 struct thread *thread_current(void) { return &test_thread; }
 void thread_start(struct thread *thread) { (void)thread; }
 void spin_init(struct spinlock *lock, enum lock_rank rank, const char *name) { (void)lock; (void)rank; (void)name; }

@@ -17,6 +17,17 @@
  * the whole sequence when the font has it, else one for each part of it that
  * the font has.  No ligature of the page's font is looked for inside it.
  *
+ * An Arabic letter is drawn by the glyph of the form its neighbours give it
+ * (text_arabic_form), where a font has that form; the letters outside the
+ * range are looked at for the joining.
+ *
+ * A Devanagari or Bengali syllable whose vowel sign is drawn before its
+ * consonant gives its glyphs in the order they are drawn
+ * (truetype_indic_order).  Each still stands at the place of one of the
+ * syllable's characters, so a caret and a line break move as before; a part
+ * of a sign drawn after the consonant covers no units, and follows a glyph
+ * whose tail is set.
+ *
  * What a glyph takes of the room is the caller's: the letter-spacing, the
  * word-spacing and the width of a preserved tab differ from one of them to
  * another.
@@ -28,6 +39,9 @@
 
 #include <string.h>
 
+static void shape_order_begin(struct text_shape_walk *walk, uint32_t code_point);
+static void shape_order_glyph(struct text_shape_walk *walk, struct text_shaped *shaped);
+static int shape_arabic(struct text_shape_walk *walk, struct text_shaped *shaped, uint32_t code_point);
 static int shape_emoji_begin(struct text_shape_walk *walk, struct text_shaped *shaped, uint32_t code_point, size_t used);
 static void shape_emoji_glyph(struct text_shape_walk *walk, struct text_shaped *shaped, size_t used);
 
@@ -35,9 +49,9 @@ static void shape_emoji_glyph(struct text_shape_walk *walk, struct text_shaped *
  * Starts a walk over the units from start to end of a text (UTF-16 units,
  * length of them) drawn with a font: no ligature reaches past end.  The text,
  * the font and the text system are kept by their pointers and must outlive
- * the walk.  joins says what outside the range joins to its letters; no
- * script whose letters join is shaped, so the units past end are not looked
- * at, and of joins only TEXT_SHAPE_NO_EMOJI and TEXT_SHAPE_NO_LIGATURES are.
+ * the walk.  An Arabic letter's joining looks at the units past end, to
+ * length, and before start; of joins only TEXT_SHAPE_NO_EMOJI and
+ * TEXT_SHAPE_NO_LIGATURES are used.
  */
 void
 text_shape_begin(
@@ -50,13 +64,12 @@ text_shape_begin(
 	size_t end,
 	unsigned joins)
 {
-	(void)length;
-
 	/* Stands before the range's first character, with no cluster begun. */
 	memset(walk, 0, sizeof(*walk));
 	walk->system = system;
 	walk->font = font;
 	walk->text = text;
+	walk->length = length;
 	walk->position = start;
 	walk->end = end;
 	if ((joins & TEXT_SHAPE_NO_EMOJI) != 0U)
@@ -70,8 +83,9 @@ text_shape_begin(
  * character it draws, the units it covers from where (the ones after its
  * first character draw no glyph of their own) and whether a grapheme cluster
  * starts with it (counted from the walk's first character).  A preserved tab
- * is given as the character it is.  Reports 1 with a glyph, 0 at the end of
- * the range.
+ * is given as the character it is.  A glyph that covers no units is at the
+ * offset of the glyph before it, which has tail set, and starts no cluster.
+ * Reports 1 with a glyph, 0 at the end of the range.
  */
 int
 text_shape_next(
@@ -89,6 +103,17 @@ text_shape_next(
 	int joins;
 	int found;
 	int plain;
+	int ordered;
+
+	/* What is left of a reordered syllable, after its characters, comes first: it covers no units. */
+	shaped->tail = 0;
+	if (walk->order_at < walk->order_count && walk->order_at >= walk->order_covered) {
+		shaped->offset = walk->position - 1U;
+		shaped->units = 0;
+		shaped->starts = 0;
+		shape_order_glyph(walk, shaped);
+		return 1;
+	}
 
 	/* Past the range there is no glyph. */
 	if (walk->position >= walk->end)
@@ -107,6 +132,12 @@ text_shape_next(
 	if (!joins)
 		shaped->starts = 1;
 
+	/* A syllable whose vowel sign is drawn first starts here, or goes on. */
+	shape_order_begin(walk, code_point);
+	ordered = 0;
+	if (walk->order_count != 0U)
+		ordered = 1;
+
 	/*
 	 * An emoji sequence starts only where one of a few units follows the
 	 * character (a joiner, a variation selector, or the first half of a skin
@@ -114,16 +145,22 @@ text_shape_next(
 	 * that other text pays no more than a comparison or a few.
 	 */
 	plain = 0;
-	if (!walk->no_emoji && walk->position >= walk->emoji_end && walk->position + used < walk->end) {
+	if (!ordered && !walk->no_emoji && walk->position >= walk->emoji_end && walk->position + used < walk->end) {
 		next = walk->text[walk->position + used];
 		if (next >= 0x200dU && (next == 0x200dU || next == 0xfe0fU || next == 0xfe0eU || next == 0xd83cU || next == 0xdb40U))
 			plain = shape_emoji_begin(walk, shaped, code_point, used);
 	}
 
-	/* Inside a sequence its pictures are drawn; else a ligature from the character is one glyph for it and the ones it covers. */
-	if (walk->position < walk->emoji_end) {
+	/*
+	 * In a reordered syllable the glyph is the next one in the order drawn; inside an emoji sequence its pictures are
+	 * drawn; an Arabic letter takes its form; else a ligature from the character is one glyph for it and the ones it
+	 * covers.
+	 */
+	if (ordered) {
+		shape_order_glyph(walk, shaped);
+	} else if (walk->position < walk->emoji_end) {
 		shape_emoji_glyph(walk, shaped, used);
-	} else if (!plain && !walk->no_ligatures) {
+	} else if (!plain && !shape_arabic(walk, shaped, code_point) && !walk->no_ligatures) {
 		found = text_ligature(walk->system, walk->font, walk->text, walk->end, walk->position, &ligature, &ligature_units);
 		if (found) {
 			shaped->code_point = ligature;
@@ -141,6 +178,132 @@ text_shape_next(
 	walk->position += shaped->units;
 
 	/* Succeeded: the glyph is given. */
+	return 1;
+}
+
+/*
+ * Counts the glyphs a walk over length units of a text can give at most: one
+ * for each unit, and one more for each Bengali vowel sign drawn on both sides
+ * of its consonant, which is drawn as two.
+ */
+size_t
+text_shape_room(
+	const uint16_t *text,
+	size_t length)
+{
+	size_t room;
+	size_t index;
+
+	/* A sign on both sides adds one, up to a count no array can reach. */
+	room = length;
+	for (index = 0; index < length; index++) {
+		if (room >= SIZE_MAX / 2U)
+			break;
+		if (text[index] == 0x09cbU || text[index] == 0x09ccU)
+			room++;
+	}
+	return room;
+}
+
+/*
+ * Starts a reordered syllable at the walk's place, whose character is
+ * code_point, when a vowel sign drawn before its consonant follows it in the
+ * range.  Nothing is done inside a syllable already started.
+ */
+static void
+shape_order_begin(
+	struct text_shape_walk *walk,
+	uint32_t code_point)
+{
+	uint32_t code_points[TRUETYPE_INDIC_READ];
+	unsigned count;
+	unsigned length;
+	size_t at;
+
+	/* A syllable is given to its end first, and only characters of the two scripts start one. */
+	if (walk->order_count != 0U)
+		return;
+	if (code_point < 0x0915U)
+		return;
+	if (code_point > 0x09f1U)
+		return;
+
+	/* The character and the ones after it in the range, as many as the order looks at. */
+	at = walk->position;
+	for (count = 0; count < TRUETYPE_INDIC_READ; count++) {
+		if (at >= walk->end)
+			break;
+		at += wb_utf16_decode(walk->text + at, walk->end - at, &code_points[count]);
+	}
+
+	/* The order drawn, when a sign there goes first. */
+	length = truetype_indic_order(code_points, count, walk->order, &walk->order_covered);
+	walk->order_count = length;
+	walk->order_at = 0;
+}
+
+/*
+ * Gives the next glyph of the reordered syllable the walk is in, and notes in
+ * shaped->tail whether the one after it covers no units; the syllable ends
+ * with its last glyph.
+ */
+static void
+shape_order_glyph(
+	struct text_shape_walk *walk,
+	struct text_shaped *shaped)
+{
+	/* The next character in the order drawn. */
+	shaped->code_point = walk->order[walk->order_at];
+	shaped->character = shaped->code_point;
+	walk->order_at++;
+
+	/* One after the syllable's last character belongs to this glyph. */
+	if (walk->order_at < walk->order_count && walk->order_at >= walk->order_covered)
+		shaped->tail = 1;
+
+	/* The syllable is over with its last glyph. */
+	if (walk->order_at == walk->order_count) {
+		walk->order_count = 0;
+		walk->order_at = 0;
+	}
+}
+
+/*
+ * Gives an Arabic letter at the walk's place the form its neighbours give it,
+ * when a font has the form (a lam and alef one form, unless ligatures are not
+ * formed).  Reports 1 when the glyph is the form, 0 when it is left as it is.
+ */
+static int
+shape_arabic(
+	struct text_shape_walk *walk,
+	struct text_shaped *shaped,
+	uint32_t code_point)
+{
+	struct text_glyph glyph;
+	uint32_t form;
+	size_t units;
+	int ligate;
+	int found;
+	int error;
+
+	/* Only the letters of the Arabic block have forms. */
+	if (code_point < 0x0621U || code_point > 0x06d3U)
+		return 0;
+
+	/* The form its neighbours give it. */
+	ligate = !walk->no_ligatures;
+	found = text_arabic_form(walk->text, walk->length, walk->position, walk->end, ligate, &form, &units);
+	if (!found)
+		return 0;
+
+	/* A font without the form leaves the letter as it is. */
+	error = text_glyph(walk->system, walk->font, form, 0, &glyph);
+	if (error != 0 || glyph.index == 0U)
+		return 0;
+
+	/* The form draws the letter (and the alef with a lam). */
+	shaped->code_point = form;
+	shaped->units = units;
 	return 1;
 }
 

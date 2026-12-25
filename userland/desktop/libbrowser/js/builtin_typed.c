@@ -54,12 +54,16 @@ static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 
 /* The most bytes a buffer holds. */
 #define TYPED_BYTES_MAX	(1UL << 30)
 
+/* The least bytes a detached buffer gives up at once (js_typed_detach); fewer go with its cell. */
+#define TYPED_LATER_MIN	(64U * 1024U)
+
 /* A byte buffer: the bytes follow in their own allocation. */
 struct typed_buffer {
 	struct vm_cell cell;
 	size_t length;
 	/* The most bytes a resizable buffer may grow to (its length for a fixed-length one); data holds this many. */
 	size_t max_length;
+	/* The bytes, freed with the cell; or typed_no_bytes, once a detached buffer gave them up. */
 	unsigned char *data;
 	/* Transferred to another agent: it has no bytes; its views reach none either (their length reads as 0). */
 	int detached;
@@ -81,6 +85,14 @@ struct typed_view {
 
 /* A view made over a resizable buffer without a length: its length follows the buffer's. */
 #define TYPED_VIEW_TRACKING	1U
+
+/*
+ * Where the data of a detached buffer that gave its bytes up points.
+ *
+ * It stands for no bytes: the views still add their offsets to it, but their
+ * length is 0, so nothing is read or written there.  All threads share it.
+ */
+static unsigned char typed_no_bytes[1];
 
 static void typed_view_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void typed_buffer_finalize(struct vm_heap *heap, struct vm_cell *cell);
@@ -281,14 +293,22 @@ typed_view_trace(
 	vm_heap_visit_value(heap, &((struct typed_view *)cell)->buffer_object);
 }
 
-/* Frees a buffer's bytes. */
+/* Frees a buffer's bytes, unless it gave them up when it was detached. */
 static void
 typed_buffer_finalize(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
-	UNUSED_PARAMETER(heap);
-	free(((struct typed_buffer *)cell)->data);
+	struct typed_buffer *buffer;
+
+	/* A buffer that gave its bytes up, or got none when it was made, has none. */
+	buffer = (struct typed_buffer *)cell;
+	if (buffer->data == NULL || buffer->data == typed_no_bytes)
+		return;
+
+	/* The bytes, which the heap was told of when they were made. */
+	free(buffer->data);
+	vm_heap_external(heap, -(ptrdiff_t)buffer->max_length);
 }
 
 /* The number a binary16 value (IEEE 754 half precision) stands for. */
@@ -540,6 +560,20 @@ typed_view_length(
 	return view->length;
 }
 
+/* The address of the first byte a view reaches; for one that reaches none its buffer's, which may be too short for the offset. */
+static unsigned char *
+typed_view_bytes(
+	const struct typed_view *view)
+{
+	uint32_t length;
+
+	/* The offset is inside the bytes only when the view reaches some. */
+	length = typed_view_length(view);
+	if (length == 0U)
+		return view->buffer->data;
+	return view->buffer->data + view->offset;
+}
+
 /* Reports the view an object holds when it is a typed array. */
 static struct typed_view *
 typed_view_of(
@@ -570,19 +604,44 @@ typed_buffer_of(
 	return (struct typed_buffer *)vm_value_as_cell(object->internal);
 }
 
-/* Detaches an ArrayBuffer transferred with a message (nothing for another value): its byteLength is 0 from now on. */
+/*
+ * Detaches an ArrayBuffer transferred with a message (nothing for another
+ * value, or for one that is detached): its byteLength is 0 from now on.
+ *
+ * The views read their reach through typed_view_length, so they reach
+ * nothing from now on.  The bytes are freed at the end of the round and not
+ * here, for a native function that took their address before it ran the
+ * script that detaches may still use it.  Few bytes, and what the heap
+ * cannot take, stay until the buffer's cell goes: a script that detaches
+ * many small buffers in one round has them freed by its collections.
+ */
 void
 js_typed_detach(
+	struct vm_heap *heap,
 	vm_value value)
 {
 	struct typed_buffer *buffer;
+	int error;
 
-	/* The length only: views read their reach through typed_view_length, so they reach nothing from now on; the bytes stay until the buffer goes. */
+	/* Only a buffer that has its bytes loses them. */
 	buffer = typed_buffer_of(value);
-	if (buffer == NULL)
+	if (buffer == NULL || buffer->detached)
 		return;
+
+	/* No view reaches a byte from now on. */
 	buffer->length = 0;
 	buffer->detached = 1;
+
+	/* Few bytes go with the cell. */
+	if (buffer->max_length < TYPED_LATER_MIN)
+		return;
+
+	/* Gives the bytes up to be freed at the end of the round; those that cannot wait there go with the cell. */
+	error = vm_heap_free_later(heap, buffer->data, buffer->max_length);
+	if (error != 0)
+		return;
+	buffer->data = typed_no_bytes;
+	vm_heap_external(heap, -(ptrdiff_t)buffer->max_length);
 }
 
 /* Tells whether a typed array has a detached buffer. */
@@ -770,7 +829,7 @@ js_typed_float_values(
 	/* The elements the view reaches now, none once it is detached. */
 	count = typed_view_length(view);
 	*length = count;
-	bytes = view->buffer->data + view->offset;
+	bytes = typed_view_bytes(view);
 	for (index = 0; index < count && index < limit; index++)
 		values[index] = typed_load_float(bytes + index * typed_sizes[type], (int)type);
 
@@ -791,7 +850,7 @@ js_typed_bytes(
 
 	view = typed_view_of(value);
 	if (view != NULL) {
-		*bytes = view->buffer->data + view->offset;
+		*bytes = typed_view_bytes(view);
 		*length = (size_t)typed_view_length(view) * typed_sizes[view->type];
 		return 1;
 	}
@@ -805,7 +864,7 @@ js_typed_bytes(
 		object = (struct vm_object *)vm_value_as_cell(value);
 		if (object->kind == VM_KIND_DATA_VIEW) {
 			view = (struct typed_view *)vm_value_as_cell(object->internal);
-			*bytes = view->buffer->data + view->offset;
+			*bytes = typed_view_bytes(view);
 			*length = typed_view_length(view);
 			return 1;
 		}
@@ -993,8 +1052,17 @@ typed_alloc_buffer(
 	buffer->detached = 0;
 	buffer->resizable = resizable;
 	buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
+
+	/* No memory: dead buffers may hold enough of it, so it collects and tries once more (the stack keeps the new buffer, as when its object is made below). */
+	if (buffer->data == NULL) {
+		vm_heap_collect(realm->heap);
+		buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
+	}
 	if (buffer->data == NULL)
 		return ENOMEM;
+
+	/* The bytes count for the next collection: the cells alone say little of what a page's buffers take. */
+	vm_heap_external(realm->heap, (ptrdiff_t)max_length);
 	if (prototype == NULL)
 		prototype = realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE];
 	object = vm_object_create(realm->heap, prototype);
@@ -2767,7 +2835,7 @@ buffer_copy_and_detach(struct vm_realm *realm, vm_value this_value, const vm_val
 	copied = copy->length < buffer->length ? copy->length : buffer->length;
 	if (copied != 0U)
 		memcpy(copy->data, buffer->data, copied);
-	js_typed_detach(this_value);
+	js_typed_detach(realm->heap, this_value);
 	return 0;
 }
 
@@ -3178,6 +3246,30 @@ atomics_index(
 	return 0;
 }
 
+/* RevalidateAtomicAccess: the element is still there after the conversions, which may have run script that detached or shrank the buffer. */
+static int
+atomics_revalidate(
+	struct vm_realm *realm,
+	const struct typed_view *view,
+	uint32_t index)
+{
+	uint32_t length;
+	int outside;
+
+	/* The buffer was detached, or ends before the view does. */
+	outside = typed_view_out_of_bounds(view);
+	if (outside)
+		return vm_throw_type_error(realm, "Cannot perform Atomics operation on a detached ArrayBuffer");
+
+	/* A view that follows its buffer's length may end before the element now. */
+	length = typed_view_length(view);
+	if (index >= length)
+		return vm_throw_range_error(realm, "Invalid atomic access index");
+
+	/* Succeeded: the element's bytes may be read and written until script runs again. */
+	return 0;
+}
+
 /* The bytes of an element as an unsigned integer of the element's size. */
 static uint64_t
 atomics_raw(
@@ -3255,10 +3347,9 @@ atomics_access(
 				return status;
 		}
 	}
-	if (typed_view_out_of_bounds(view))
-		return vm_throw_type_error(realm, "Cannot perform Atomics operation on a detached ArrayBuffer");
-	if (index >= typed_view_length(view))
-		return vm_throw_range_error(realm, "Invalid atomic access index");
+	status = atomics_revalidate(realm, view, index);
+	if (status != 0)
+		return status;
 
 	/* Atomics.store gives back the converted value itself. */
 	if (operation == ATOMICS_STORE) {
@@ -3344,6 +3435,13 @@ atomics_load(
 	status = atomics_index(realm, view, js_argument(args, count, 1), &index);
 	if (status != 0)
 		return status;
+
+	/* The index's conversion may have run script that detached or shrank the buffer. */
+	status = atomics_revalidate(realm, view, index);
+	if (status != 0)
+		return status;
+
+	/* The element's value (a BigInt's is a new cell). */
 	return typed_load(realm->heap, view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type], (int)view->type, result);
 }
 

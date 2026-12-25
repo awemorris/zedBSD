@@ -510,6 +510,26 @@ enum css_display {
 #define CSS_DISPLAY_RUBY 0x200
 #define CSS_DISPLAY_RUBY_TEXT 0x400
 
+/*
+ * The flag a parsed display value carries with block or inline-block when it
+ * is -webkit-box or -webkit-inline-box; the cascade gives the rest as the
+ * display and sets the style's legacy_box.
+ */
+#define CSS_DISPLAY_LEGACY_BOX 0x800
+
+/* What a style's legacy_box says: whether the display was -webkit-box, and whether its -webkit-line-clamp applies. */
+enum css_legacy_box {
+	CSS_LEGACY_BOX_NONE,
+	CSS_LEGACY_BOX_PLAIN,
+	CSS_LEGACY_BOX_CLAMPS
+};
+
+/* The computed keywords of -webkit-box-orient (inline-axis is horizontal, block-axis is vertical). */
+enum css_box_orient {
+	CSS_BOX_ORIENT_HORIZONTAL,
+	CSS_BOX_ORIENT_VERTICAL
+};
+
 /* What a style's ruby says of its box. */
 enum css_ruby {
 	CSS_RUBY_NONE,
@@ -1782,6 +1802,8 @@ struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
 	int display_root;
+	/* Whether the display is -webkit-box, and whether its -webkit-line-clamp applies (enum css_legacy_box). */
+	int legacy_box;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
 	int ruby;
 	int position;
@@ -2221,6 +2243,9 @@ struct css_style {
 	int white_space;
 	int text_transform;
 	int text_overflow;
+	/* -webkit-box-orient (enum css_box_orient) and -webkit-line-clamp (the most lines shown; 0 is none). */
+	int box_orient;
+	int line_clamp;
 	int appearance;
 	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
 	int native_look;
@@ -2417,12 +2442,29 @@ int css_rule_model_delete(struct css_rule_model *model, size_t index);
 unsigned css_rule_model_closing(const struct css_rule_model *model, uint32_t id);
 int css_rule_model_replace(struct css_rule_model *model, const uint16_t *units, size_t length, size_t index);
 
+/*
+ * What of a sheet reaches past its tree, so that an engine cannot take the sheet in or out alone (css_sheet_wide): the
+ * @keyframes, @font-face, @property, @layer, @position-try and @import rules and the counters and quotes; and, set by a
+ * gatherer for a tree, a <link> element in it.
+ */
+#define CSS_SHEET_WIDE_KEYFRAMES	0x01U
+#define CSS_SHEET_WIDE_FONT_FACE	0x02U
+#define CSS_SHEET_WIDE_PROPERTY		0x04U
+#define CSS_SHEET_WIDE_LAYER		0x08U
+#define CSS_SHEET_WIDE_POSITION_TRY	0x10U
+#define CSS_SHEET_WIDE_IMPORT		0x20U
+#define CSS_SHEET_WIDE_COUNTERS		0x40U
+#define CSS_SHEET_WIDE_LINK		0x80U
+
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
 /* One more holder of a sheet; css_sheet_destroy lets one go, and the last one frees it. */
 void css_sheet_destroy(struct css_sheet *sheet);
 struct css_sheet *css_sheet_hold(struct css_sheet *sheet);
+/* How many holders a sheet has. */
 unsigned css_sheet_holds(const struct css_sheet *sheet);
+/* What of a sheet reaches past its tree (CSS_SHEET_WIDE_*; 0: nothing). */
+unsigned css_sheet_wide(const struct css_sheet *sheet);
 int css_sheet_create_property(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *name, size_t name_length, const uint16_t *syntax, size_t syntax_length, int inherits, const uint16_t *initial, size_t initial_length);
 size_t css_sheet_import_count(const struct css_sheet *sheet);
 size_t css_sheet_font_face_count(const struct css_sheet *sheet);
@@ -2580,6 +2622,11 @@ int css_animation_is_off(void);
 /* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend).  Reports what it was, to be put back. */
 int css_compute_forbid(int forbid);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
+/*
+ * Takes the sheets of shadow trees out of an engine (it holds them until it goes), the others keeping their order.  0, or
+ * EBUSY while a lane is open or the engine is shared, or ENOMEM, with the engine as it was.
+ */
+int css_engine_remove_scopes(struct css_engine *engine, const struct dom_node *const *scopes, size_t count);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
 int css_engine_media_holds(const struct css_engine *engine, const struct css_media *media);

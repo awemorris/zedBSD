@@ -17,7 +17,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     $d/libtruetype/face.c $d/libtruetype/cmap.c $d/libtruetype/outline.c \
     $d/libtruetype/render.c $d/libtruetype/glyph.c $d/libtruetype/design.c \
     $d/libtruetype/contour.c $d/libtruetype/color.c $d/libtruetype/companion.c $d/libtruetype/cff.c $d/libtruetype/variation.c \
-    $d/libtruetype/script.c \
+    $d/libtruetype/script.c $d/libtruetype/indic.c \
     tests/kl-text-closed-host-test.c -lm -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
 timeout 60 "$out/test"

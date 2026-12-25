@@ -65,6 +65,7 @@ KERN_SOURCES := \
 	src/kern/vfs/path-buffer.c \
 	src/kern/vfs/namecache.c \
 	src/kern/vfs/mount.c \
+	src/kern/vfs/shutdown-limit.c \
 	src/kern/block/backing-claim.c \
 	src/kern/vfs/filedesc.c \
 	src/kern/vfs/acl.c \
@@ -1015,6 +1016,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/videocore/firmware.c \
 	src/drivers/gpu/videocore/compiler/qpu.c \
 	src/drivers/gpu/videocore/buffer.c \
+	src/drivers/gpu/videocore/buffer-pool.c \
 	src/drivers/gpu/videocore/share.c \
 	src/drivers/gpu/videocore/render-device.c \
 	src/drivers/gpu/videocore/render-runtime.c \
@@ -1100,6 +1102,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/videocore/fdt-util.c \
 	src/drivers/gpu/videocore/mmu.c \
 	src/drivers/gpu/videocore/buffer.c \
+	src/drivers/gpu/videocore/buffer-pool.c \
 	src/drivers/gpu/videocore/attach71.c \
 	src/drivers/gpu/videocore/share.c \
 	src/drivers/gpu/videocore/render-device.c \

@@ -51,10 +51,21 @@ otherwise.
 
 There is no build option. The target decides, at compile time, whether there
 is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
-zedBSD and on Linux (not Android), arm64 on zedBSD and riscv64 on zedBSD.
-Every other target, Windows included, runs the interpreter whatever the
-variables say. `vm_jit_supported()` also asks the operating system layer
-whether it can give executable memory.
+zedBSD, on Linux (not Android) and on Windows, arm64 on zedBSD and riscv64 on
+zedBSD. Every other target runs the interpreter whatever the variables say.
+`vm_jit_supported()` also asks the operating system layer whether it can give
+executable memory.
+
+On Windows each unit's frame is registered with the system's unwinder (see
+[Code memory](#code-memory)), but this has only been checked under a compatible
+implementation of the system, not yet on Windows itself. If a registration
+there were wrong, a structured exception that has to pass script code could not
+be relied on: the system would read words of those frames as return addresses,
+and it might run a handler that has nothing to do with the exception, return to
+a damaged caller, or end the process. A script chooses some of those words, so
+a page could influence which handler runs. Until this paragraph is gone, set
+`BROWSER_JIT` on Windows only to test the compiler, and only with pages you
+trust.
 
 The variables are read once per process, and each heap copies the result
 when it is made. A value that cannot be read is ignored, and a number out of
@@ -92,7 +103,7 @@ runs now (`BROWSER_JIT_OPT` only moves a point the measurement reports).
 | `BROWSER_JIT_MEASURE=1` | Only count what the compilers would be offered; compile nothing. |
 | `BROWSER_JIT_STEP_HIST=1` | Count, per opcode, the exits to the interpreter and the calls of instruction functions; printed to standard error when the heap is released. |
 | `BROWSER_JIT_TIME=1` | Time the compilations. |
-| `BROWSER_JIT_REGION_FAIL` | Make a code memory operation fail, for tests. |
+| `BROWSER_JIT_REGION_FAIL` | Make a code memory operation fail, for tests (`VM_JIT_FAIL_*` in `jit.h`). The values 6 to 8 are failures of the system's unwind table and do nothing in a build without one (`VM_MASM_UNWIND` not defined). |
 
 The counters of the compilers appear among the engine's statistics under
 names that begin with `js.jit.`.
@@ -192,9 +203,9 @@ one writes for two calling conventions, which share the fixed registers
 | `T0` (`RET`), `T1`, `T2` | `rax`, `rcx`, `rdx` | the same |
 | `T3`, `T4`, `T5` | `rsi`, `rdi`, `r8` | `r8`, `r9`, `r10` |
 | `F0` to `F3` | `xmm0` to `xmm3` | the same |
-| The assembler's own | `r9`, `r10`, `r11`, `xmm15` | `r11`, `xmm5` |
+| The assembler's own | `r10`, `r11`, `xmm15` | `r11`, `xmm5` |
 | Arguments of a call | `rdi`, `rsi`, `rdx`, `rcx` | `rcx`, `rdx`, `r8`, `r9` |
-| Never touched | `r15` | `rsi`, `rdi`, `r15`, `xmm6` to `xmm15` |
+| Never touched | `r9`, `r15` | `rsi`, `rdi`, `r15`, `xmm6` to `xmm15` |
 
 The native frame, from the stack pointer upwards, holds two scratch slots of
 8 bytes and then the locals a unit has taken. In the Microsoft convention the
@@ -215,10 +226,18 @@ the Microsoft convention two rules:
 - The entry sets `rbp` after its pushes and after the `sub` that takes the
   frame (the System V entry does it right after the push of `rbp`). `rbp` then
   gives the whole frame back wherever the locals have moved `rsp` to.
-- The body of a unit holds no `jmp` with a 32-bit displacement that leaves the
-  unit, and no `jmp` to a register with a REX.W prefix: the unwinder reads
-  both as the end of an exit. Code leaves a unit by a call, or by `jmp rax`
-  without that prefix.
+- A unit holds no `jmp` with a 32-bit displacement that leaves the unit, none
+  that goes back to the unit's first byte, and no `jmp` to a register with a
+  REX.W prefix: the unwinder reads all three as the end of an exit. Code leaves
+  a unit by a call, or by `jmp rax` without that prefix. A unit that broke this
+  would be unwound as if its frame were gone already, whatever is registered
+  for it.
+
+The data that describes the entry (`vm_masm_unwind`) is the same 20 bytes for
+every unit. It has to be: machine code goes on from one unit into another
+within the frame the first one built, and the unwinder reads the data of the
+unit it finds the code in. An entry that pushes another register therefore
+changes for all units at once, with the data.
 
 ### The dispatcher
 
@@ -392,6 +411,44 @@ running (the outermost exit of the interpreter, or idle time), because a
 frame further down the C stack may be inside the code. So a unit's code stays
 in place while any script runs, even after the unit is collected.
 
+On Windows the system unwinds a stack by tables: to deliver a structured
+exception, and to show a stack in a debugger or a crash report. A region has
+one such table, for all of its address range, and it follows the code:
+
+- Whatever writes a unit calls `vm_masm_unwind` after the exit. It puts the
+  data that describes the unit's frame after the code, in the same pages, and
+  its offset goes to `vm_jit_place` with the code. An offset of 0 means that
+  the writer forgot, and nothing is placed. Code that neither moves the stack
+  pointer nor calls (a relay of calls, the self-test's constants) passes
+  `VM_JIT_UNWIND_LEAF` and needs no entry.
+- The unit's entry is added after its calls are linked and before the code is
+  sealed, so no code runs without one. If there is no memory for the entry, the
+  unit is not used and the region waits as for any shortage.
+- A flush drops the pages and then all entries; releasing the region gives the
+  table back before the address range.
+- A system that cannot take a table, or not take it again after a flush, has
+  the compiler turned off for the heap.
+
+Code that wants the whole stack walks it with `RtlLookupFunctionEntry` and
+`RtlVirtualUnwind`, as the delivery of an exception does.
+`RtlCaptureStackBackTrace` gives the frames of the machine code under Wine but
+not all of them on Windows, though the walk goes through them there. Its
+documentation does not say that it reads the tables a program adds; that of
+the tables says that they serve stack backtraces, and does not name it. Nothing
+here depends on it.
+
+The operating system calls are `wb_os_code_unwind_*`; elsewhere they do nothing
+and `vm_masm_unwind` writes nothing.
+
+The table brings an exception to the right handler and gives that handler's
+function its registers back. It does not repair the engine: `run->pc`, the
+nesting depth and the collector's pins are left as they were in the middle of
+the script. So **nothing may leave the machine code's frames but a return**:
+
+- C code called from machine code never uses `longjmp` over its frames.
+- A heap whose machine code an exception has passed runs no more script. The
+  embedder destroys it.
+
 A failure that will not go away (no permission for executable memory) turns
 the compiler off for the heap and advances the generation. A passing shortage
 of memory only blocks the region for a time.
@@ -557,4 +614,12 @@ Combine them with the collector's stress variables (`VM_GC_MOVE`,
 `VM_GC_VERIFY` and their relatives) when a change touches values or objects.
 A change to an architecture file also needs the assembler's self-test, which
 the JavaScript test tool (`js/tool.c`) reaches through its `jitselftest()`
-function.
+function (`tests/browser-jit-selftest-masm.js`). It runs every operation and
+compares it with C, and enters the code through a guard that puts marks in the
+registers a C function gives back, so it sees a register or a mode that the
+code changes even when the C compiler keeps nothing there. In the Microsoft
+convention the C functions it calls are entered through a stub that fills the
+shadow space, so it sees code that leaves none. The engine's own tests see
+neither. The test counts its calls, and the count is the same on every
+machine. An x86_64 machine runs it for both conventions, whatever its system:
+`-DVM_MASM_ARCH=2` builds the engine for the Microsoft one.

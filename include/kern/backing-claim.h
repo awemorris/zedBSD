@@ -22,10 +22,50 @@ struct backing_claim_extent {
 	uint64_t block_count;
 };
 
-/* Caller-owned token.  Its fields are private to backing-claim.c. */
+/* The stable identity of a backing file: its volume and its object number. */
+struct backing_object_key {
+	struct disk *leaf;
+	uint64_t volume_first;
+	uint64_t volume_last;
+	uint64_t object;
+};
+
+/* A half-open range of blocks on one leaf device. */
+struct backing_range {
+	struct disk *leaf;
+	uint64_t first;
+	uint64_t last;
+};
+
+/*
+ * A caller-owned record of one reserved mutation.  Its fields are private to
+ * backing-claim.c.
+ *
+ * The record is itself the registry's entry: while a reservation is active,
+ * the record is linked into a list that every CPU walks.  It must not be
+ * moved, copied, zeroed or freed (nor must the object that holds it, such as
+ * a mount, a transfer or a file transaction) until backing_mutation_end()
+ * has ended the reservation, and it must not be given to a second begin
+ * before that.  A begin that fails leaves the record inactive, and ending an
+ * inactive record does nothing.
+ *
+ * active says whether the other fields are in use.  It is read without the
+ * registry's lock, so it is written and read atomically, after the other
+ * fields when they are cleared, and it stays the record's last field.
+ */
 struct backing_mutation_guard {
-	unsigned slot;
+	struct backing_mutation_guard *next;
+	struct backing_mutation_guard *previous;
+	struct backing_object_key key;
+	struct backing_range range;
+	struct backing_range filesystem_volume;
+	const struct backing_claim *owner;
+	const void *execution;
 	uint64_t generation;
+	unsigned key_valid;
+	unsigned range_valid;
+	unsigned filesystem_volume_valid;
+	unsigned filesystem;
 	unsigned active;
 };
 
