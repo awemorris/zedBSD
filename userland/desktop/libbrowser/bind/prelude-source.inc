@@ -441,62 +441,62 @@ static const char prelude_source_1[] =
 	"  def(g, 'URL', URL);\n"
 	"\n"
 	"  // ---- ECMAScript standard library additions\n"
-	"  var ECMA_DEFINE = Object.defineProperty;\n"
-	"  var ECMA_CREATE = Object.create;\n"
-	"  var ECMA_OBJECT = Object;\n"
-	"  var ECMA_ARRAY = Array;\n"
-	"  var ECMA_STRING = String;\n"
-	"  var ECMA_NUMBER = Number;\n"
-	"  var ECMA_BOOLEAN = Boolean;\n"
-	"  var ECMA_SYMBOL = Symbol;\n"
-	"  var ECMA_SYMBOL_ITERATOR = Symbol.iterator;\n"
-	"  var ECMA_SYMBOL_KEY_FOR = Symbol.keyFor;\n"
-	"  var ECMA_TYPE_ERROR = TypeError;\n"
-	"  var ECMA_RANGE_ERROR = RangeError;\n"
-	"  var ECMA_STRING_PROTO = String.prototype;\n"
-	"  var ECMA_STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);\n"
-	"  var ECMA_STRING_SLICE = UNCURRY(String.prototype.slice);\n"
-	"  var ECMA_STRING_CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt);\n"
-	"  var ECMA_STRING_FROM_CHAR_CODE = String.fromCharCode;\n"
-	"  var ECMA_ARRAY_PUSH = UNCURRY(Array.prototype.push);\n"
-	"  var ECMA_FUNCTION_CALL = UNCURRY(Function.prototype.call);\n"
-	"  var ECMA_FUNCTION_APPLY = UNCURRY(Function.prototype.apply);\n"
-	"  var ECMA_MAP = Map;\n"
-	"  var ECMA_MAP_PROTO = Map.prototype;\n"
-	"  var ECMA_MAP_GET = UNCURRY(Map.prototype.get);\n"
-	"  var ECMA_MAP_SET = UNCURRY(Map.prototype.set);\n"
-	"  var ECMA_MAP_HAS = UNCURRY(Map.prototype.has);\n"
-	"  var ECMA_MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);\n"
-	"  var ECMA_REFLECT_OWN_KEYS = Reflect.ownKeys;\n"
-	"  var ECMA_WEAK_MAP = WeakMap;\n"
-	"  var ECMA_WEAK_MAP_PROTO = WeakMap.prototype;\n"
-	"  var ECMA_WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get);\n"
-	"  var ECMA_WEAK_MAP_SET = UNCURRY(WeakMap.prototype.set);\n"
-	"  var ECMA_WEAK_MAP_HAS = UNCURRY(WeakMap.prototype.has);\n"
-	"  var ECMA_SET = Set;\n"
-	"  var ECMA_SET_PROTO = Set.prototype;\n"
-	"  var ECMA_SET_ADD = UNCURRY(Set.prototype.add);\n"
-	"  var ECMA_SET_HAS = UNCURRY(Set.prototype.has);\n"
-	"  var ECMA_SET_DELETE = UNCURRY(Set.prototype.delete);\n"
-	"  var ECMA_SET_FOR_EACH = UNCURRY(Set.prototype.forEach);\n"
-	"  var ECMA_SET_VALUES = UNCURRY(Set.prototype.values);\n"
-	"  var ECMA_SET_ITER_NEXT = UNCURRY(Object.getPrototypeOf(new Set().values()).next);\n"
-	"  var ECMA_SET_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);\n"
-	"  var ECMA_MATH_TRUNC = Math.trunc;\n"
-	"  var ECMA_MATH_ABS = Math.abs;\n"
-	"  var ECMA_MATH_POW = Math.pow;\n"
-	"  var ECMA_NUMBER_IS_NAN = Number.isNaN;\n"
-	"  var ECMA_NUMBER_IS_FINITE = Number.isFinite;\n"
-	"  var ECMA_NUMBER_IS_INTEGER = Number.isInteger;\n"
-	"  var ECMA_PROMISE = Promise;\n"
-	"  var ECMA_PROMISE_RESOLVE = UNCURRY(Promise.resolve);\n"
-	"  var ECMA_PROMISE_REJECT = UNCURRY(Promise.reject);\n"
-	"  var ECMA_REGEXP = RegExp;\n"
-	"  var ECMA_MATH = Math;\n"
-	"  var ECMA_BIGINT = BigInt;\n"
-	"  var ECMA_BIGINT_TO_STRING = UNCURRY(BigInt.prototype.toString);\n"
-	"  var ECMA_F64 = new Float64Array(1);\n"
-	"  var ECMA_U32 = new Uint32Array(ECMA_F64.buffer);\n"
+	"  var ECMA_OBJECT = g.Object;\n"
+	"  var ECMA_DEFINE = ECMA_OBJECT.defineProperty;\n"
+	"  var ECMA_CREATE = ECMA_OBJECT.create;\n"
+	"  var ECMA_ARRAY = g.Array;\n"
+	"  var ECMA_STRING = g.String;\n"
+	"  var ECMA_NUMBER = g.Number;\n"
+	"  var ECMA_BOOLEAN = g.Boolean;\n"
+	"  var ECMA_SYMBOL = g.Symbol;\n"
+	"  var ECMA_SYMBOL_ITERATOR = ECMA_SYMBOL.iterator;\n"
+	"  var ECMA_SYMBOL_KEY_FOR = ECMA_SYMBOL.keyFor;\n"
+	"  var ECMA_TYPE_ERROR = g.TypeError;\n"
+	"  var ECMA_RANGE_ERROR = g.RangeError;\n"
+	"  var ECMA_STRING_PROTO = ECMA_STRING.prototype;\n"
+	"  var ECMA_STRING_INDEX_OF = UNCURRY(ECMA_STRING_PROTO.indexOf);\n"
+	"  var ECMA_STRING_SLICE = UNCURRY(ECMA_STRING_PROTO.slice);\n"
+	"  var ECMA_STRING_CHAR_CODE_AT = UNCURRY(ECMA_STRING_PROTO.charCodeAt);\n"
+	"  var ECMA_STRING_FROM_CHAR_CODE = ECMA_STRING.fromCharCode;\n"
+	"  var ECMA_ARRAY_PUSH = UNCURRY(ECMA_ARRAY.prototype.push);\n"
+	"  var ECMA_FUNCTION_CALL = UNCURRY(g.Function.prototype.call);\n"
+	"  var ECMA_FUNCTION_APPLY = UNCURRY(g.Function.prototype.apply);\n"
+	"  var ECMA_MAP = g.Map;\n"
+	"  var ECMA_MAP_PROTO = ECMA_MAP.prototype;\n"
+	"  var ECMA_MAP_GET = UNCURRY(ECMA_MAP_PROTO.get);\n"
+	"  var ECMA_MAP_SET = UNCURRY(ECMA_MAP_PROTO.set);\n"
+	"  var ECMA_MAP_HAS = UNCURRY(ECMA_MAP_PROTO.has);\n"
+	"  var ECMA_MAP_FOR_EACH = UNCURRY(ECMA_MAP_PROTO.forEach);\n"
+	"  var ECMA_REFLECT_OWN_KEYS = g.Reflect.ownKeys;\n"
+	"  var ECMA_WEAK_MAP = g.WeakMap;\n"
+	"  var ECMA_WEAK_MAP_PROTO = ECMA_WEAK_MAP.prototype;\n"
+	"  var ECMA_WEAK_MAP_GET = UNCURRY(ECMA_WEAK_MAP_PROTO.get);\n"
+	"  var ECMA_WEAK_MAP_SET = UNCURRY(ECMA_WEAK_MAP_PROTO.set);\n"
+	"  var ECMA_WEAK_MAP_HAS = UNCURRY(ECMA_WEAK_MAP_PROTO.has);\n"
+	"  var ECMA_SET = g.Set;\n"
+	"  var ECMA_SET_PROTO = ECMA_SET.prototype;\n"
+	"  var ECMA_SET_ADD = UNCURRY(ECMA_SET_PROTO.add);\n"
+	"  var ECMA_SET_HAS = UNCURRY(ECMA_SET_PROTO.has);\n"
+	"  var ECMA_SET_DELETE = UNCURRY(ECMA_SET_PROTO.delete);\n"
+	"  var ECMA_SET_FOR_EACH = UNCURRY(ECMA_SET_PROTO.forEach);\n"
+	"  var ECMA_SET_VALUES = UNCURRY(ECMA_SET_PROTO.values);\n"
+	"  var ECMA_SET_ITER_NEXT = UNCURRY(ECMA_OBJECT.getPrototypeOf(new ECMA_SET().values()).next);\n"
+	"  var ECMA_SET_SIZE = UNCURRY(ECMA_OBJECT.getOwnPropertyDescriptor(ECMA_SET_PROTO, 'size').get);\n"
+	"  var ECMA_MATH = g.Math;\n"
+	"  var ECMA_MATH_TRUNC = ECMA_MATH.trunc;\n"
+	"  var ECMA_MATH_ABS = ECMA_MATH.abs;\n"
+	"  var ECMA_MATH_POW = ECMA_MATH.pow;\n"
+	"  var ECMA_NUMBER_IS_NAN = ECMA_NUMBER.isNaN;\n"
+	"  var ECMA_NUMBER_IS_FINITE = ECMA_NUMBER.isFinite;\n"
+	"  var ECMA_NUMBER_IS_INTEGER = ECMA_NUMBER.isInteger;\n"
+	"  var ECMA_PROMISE = g.Promise;\n"
+	"  var ECMA_PROMISE_RESOLVE = UNCURRY(ECMA_PROMISE.resolve);\n"
+	"  var ECMA_PROMISE_REJECT = UNCURRY(ECMA_PROMISE.reject);\n"
+	"  var ECMA_REGEXP = g.RegExp;\n"
+	"  var ECMA_BIGINT = g.BigInt;\n"
+	"  var ECMA_BIGINT_TO_STRING = UNCURRY(ECMA_BIGINT.prototype.toString);\n"
+	"  var ECMA_F64 = new g.Float64Array(1);\n"
+	"  var ECMA_U32 = new g.Uint32Array(ECMA_F64.buffer);\n"
 	"  ECMA_F64[0] = 1.0;\n"
 	"  var ECMA_HI = ECMA_U32[1] === 0x3FF00000 ? 1 : 0;\n"
 	"  var ECMA_LO = 1 - ECMA_HI;\n"
@@ -545,9 +545,9 @@ static const char prelude_source_1[] =
 	"  if (!ECMA_STRING_PROTO.fontsize) hidden(ECMA_STRING_PROTO, 'fontsize', { fontsize(size) { return ecmaCreateHTML(this, 'font', 'size', size); } }.fontsize);\n"
 	"  if (!ECMA_STRING_PROTO.italics) hidden(ECMA_STRING_PROTO, 'italics', { italics() { return ecmaCreateHTML(this, 'i', '', ''); } }.italics);\n"
 	"  if (!ECMA_STRING_PROTO.link) hidden(ECMA_STRING_PROTO, 'link', { link(url) { return ecmaCreateHTML(this, 'a', 'href', url); } }.link);\n"
-	"  if (!ECMA_STRING_PROTO.small) hidden(ECMA_STRING_PROTO, 'small', { small() { return ecmaCreateHTML(this, 'small', '', ''); } }.small);\n"
-	"  if (!ECMA_STRING_PROTO.strike) hidden(ECMA_STRING_PROTO, 'strike', { strike() { return ecmaCreateHTML(this, 'strike', '', ''); } }.strike);\n";
+	"  if (!ECMA_STRING_PROTO.small) hidden(ECMA_STRING_PROTO, 'small', { small() { return ecmaCreateHTML(this, 'small', '', ''); } }.small);\n";
 static const char prelude_source_2[] =
+	"  if (!ECMA_STRING_PROTO.strike) hidden(ECMA_STRING_PROTO, 'strike', { strike() { return ecmaCreateHTML(this, 'strike', '', ''); } }.strike);\n"
 	"  if (!ECMA_STRING_PROTO.sub) hidden(ECMA_STRING_PROTO, 'sub', { sub() { return ecmaCreateHTML(this, 'sub', '', ''); } }.sub);\n"
 	"  if (!ECMA_STRING_PROTO.sup) hidden(ECMA_STRING_PROTO, 'sup', { sup() { return ecmaCreateHTML(this, 'sup', '', ''); } }.sup);\n"
 	"\n"
@@ -983,11 +983,11 @@ static const char prelude_source_2[] =
 	"        var result = new ECMA_SET();\n"
 	"        if (thisSize <= otherRec.size) {\n"
 	"          var iter = ECMA_SET_VALUES(this);\n"
-	"          for (;;) {\n"
+	"          for (;;) {\n";
+static const char prelude_source_3[] =
 	"            var step = ECMA_SET_ITER_NEXT(iter);\n"
 	"            if (step.done) return result;\n"
-	"            var e = step.value;\n";
-static const char prelude_source_3[] =
+	"            var e = step.value;\n"
 	"            var inOther = ECMA_BOOLEAN(ECMA_FUNCTION_CALL(otherRec.has, otherRec.setObject, e));\n"
 	"            if (inOther && ECMA_SET_HAS(this, e)) ECMA_SET_ADD(result, e);\n"
 	"          }\n"
@@ -1340,12 +1340,12 @@ static const char prelude_source_3[] =
 	"        var id, lower, m, hours, minutes, local;\n"
 	"        if (timeZone === undefined) {\n"
 	"          id = localZone();\n"
-	"          if (UTC_NAMES.indexOf(' ' + id.toLowerCase() + ' ') >= 0) return { kind: 'utc', id: 'UTC', offset: 0 };\n"
+	"          if (UTC_NAMES.indexOf(' ' + id.toLowerCase() + ' ') >= 0) return { kind: 'utc', id: 'UTC', offset: 0 };\n";
+static const char prelude_source_4[] =
 	"          return { kind: 'local', id: id, offset: 0 };\n"
 	"        }\n"
 	"        id = String(timeZone);\n"
-	"        lower = id.toLowerCase();\n";
-static const char prelude_source_4[] =
+	"        lower = id.toLowerCase();\n"
 	"        if (lower.indexOf(' ') < 0 && UTC_NAMES.indexOf(' ' + lower + ' ') >= 0) return { kind: 'utc', id: 'UTC', offset: 0 };\n"
 	"        m = /^([+-])([0-9]{2})(?::?([0-9]{2}))?$/.exec(id);\n"
 	"        if (m) {\n"
@@ -1643,11 +1643,11 @@ static const char prelude_source_4[] =
 	"      }\n"
 	"      function fieldText(data, f, zone, c, n) {\n"
 	"        var d = data.dates, hour = f.hour, year;\n"
-	"        switch (c) {\n"
+	"        switch (c) {\n";
+static const char prelude_source_5[] =
 	"          case 'G': return (n === 4 ? d.eras.long : n === 5 ? d.eras.narrow : d.eras.short)[f.year > 0 ? 1 : 0];\n"
 	"          case 'y':\n"
-	"            year = f.year > 0 ? f.year : 1 - f.year;\n";
-static const char prelude_source_5[] =
+	"            year = f.year > 0 ? f.year : 1 - f.year;\n"
 	"            return n === 2 ? pad(year % 100, 2) : pad(year, n);\n"
 	"          case 'M': case 'L': return n <= 2 ? pad(f.month, n) : (n === 3 ? d.months.short : n === 4 ? d.months.long : d.months.narrow)[f.month - 1];\n"
 	"          case 'E': case 'e': case 'c': return (n === 4 ? d.weekdays.long : n === 5 ? d.weekdays.narrow : d.weekdays.short)[f.weekday];\n"
@@ -1886,9 +1886,9 @@ static const char prelude_source_5[] =
 	"      function dateToLocale(date, locales, options, required, defaults) {\n"
 	"        var t = DATE_VALUE(date), state;\n"
 	"        if (t !== t) return 'Invalid Date';\n"
-	"        if (locales === undefined && options === undefined) {\n"
-	"          // The format of the default locale and time zone is made once for each method.\n";
+	"        if (locales === undefined && options === undefined) {\n";
 static const char prelude_source_6[] =
+	"          // The format of the default locale and time zone is made once for each method.\n"
 	"          if (DEFAULT_DATE_STATES[required] === undefined) DEFAULT_DATE_STATES[required] = createState(undefined, undefined, required, defaults);\n"
 	"          state = DEFAULT_DATE_STATES[required];\n"
 	"        } else {\n"
@@ -2150,10 +2150,10 @@ static const char prelude_source_6[] =
 	"      // The compact forms of the display asked for (a currency written as a symbol or a code has the short ones only).\n"
 	"      function compactList(state) {\n"
 	"        return state.compactDisplay === 'long' && !(state.style === 'currency' && state.currencyDisplay !== 'name') ? state.data.numbers.compactLong : state.data.numbers.compactShort;\n"
-	"      }\n"
-	"      function exponentFor(state, mag) {\n"
-	"        var list, i, exponent = 0;\n";
+	"      }\n";
 static const char prelude_source_7[] =
+	"      function exponentFor(state, mag) {\n"
+	"        var list, i, exponent = 0;\n"
 	"        if (state.notation === 'scientific') return mag;\n"
 	"        if (state.notation === 'engineering') return mag - (((mag % 3) + 3) % 3);\n"
 	"        if (state.notation === 'compact') {\n"
@@ -2429,9 +2429,9 @@ static const char prelude_source_7[] =
 	"      var defaultNumberState;\n"
 	"      var NUMBER_VALUE_OF = UNCURRY(Number.prototype.valueOf), BIGINT_VALUE_OF = UNCURRY(BigInt.prototype.valueOf);\n"
 	"      function numberToLocale(value, locales, options) {\n"
-	"        var state;\n"
-	"        if (locales === undefined && options === undefined) {\n";
+	"        var state;\n";
 static const char prelude_source_8[] =
+	"        if (locales === undefined && options === undefined) {\n"
 	"          if (defaultNumberState === undefined) defaultNumberState = createNumberState(undefined, undefined, NUMBER_WHO, false);\n"
 	"          state = defaultNumberState;\n"
 	"        } else {\n"
@@ -2711,9 +2711,9 @@ static const char prelude_source_8[] =
 	"    }\n"
 	"    if (!written) dropItem(item);\n"
 	"  }\n"
-	"  // The port's other end went to another agent: this port is the end the embedder keeps under that number, at home here.\n"
-	"  function portGoRemote(port, id) {\n";
+	"  // The port's other end went to another agent: this port is the end the embedder keeps under that number, at home here.\n";
 static const char prelude_source_9[] =
+	"  function portGoRemote(port, id) {\n"
 	"    var s = stateOf(port), next, queue = s.queue, i;\n"
 	"    s.id = id; s.peer = null;\n"
 	"    MAP_SET(remotePorts, id, port);\n"
@@ -3002,9 +3002,9 @@ static const char prelude_source_9[] =
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to construct 'MediaQueryListEvent': 1 argument required, but only 0 present.\");\n"
 	"      super(type, init);\n"
 	"      WEAK_MAP_SET(mqlState, this, { media: init && init.media !== undefined ? String(init.media) : '', matches: !!(init && init.matches) });\n"
-	"    }\n"
-	"    get media() { return WEAK_MAP_GET(mqlState, this).media; }\n";
+	"    }\n";
 static const char prelude_source_10[] =
+	"    get media() { return WEAK_MAP_GET(mqlState, this).media; }\n"
 	"    get matches() { return WEAK_MAP_GET(mqlState, this).matches; }\n"
 	"  }\n"
 	"  tag(MediaQueryListEvent, 'MediaQueryListEvent');\n"
@@ -3295,9 +3295,9 @@ static const char prelude_source_10[] =
 	"    }\n"
 	"\n"
 	"    class NavigationDestination {\n"
-	"      constructor(key = undefined, d) {\n"
-	"        if (key !== KEY) throw new TypeError('Illegal constructor');\n";
+	"      constructor(key = undefined, d) {\n";
 static const char prelude_source_11[] =
+	"        if (key !== KEY) throw new TypeError('Illegal constructor');\n"
 	"        hidden(this, '_d', d);\n"
 	"      }\n"
 	"      get url() { return this._d.url; }\n"
@@ -3598,9 +3598,9 @@ static const char prelude_source_11[] =
 	"      disposed = putEntry(entry, handling);\n"
 	"      nhe(entry);\n"
 	"      classicState = null;\n"
-	"      native.setURL(url);\n"
-	"      entriesChanged(from, handling, disposed);\n";
+	"      native.setURL(url);\n";
 static const char prelude_source_12[] =
+	"      entriesChanged(from, handling, disposed);\n"
 	"      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');\n"
 	"      scrollToFragment(url, false);\n"
 	"      if (frag(oldURL) !== frag(url)) queueHashChange(oldURL, url);\n"
@@ -3872,9 +3872,9 @@ static const char prelude_source_12[] =
 	"      return out + STRING_SLICE(s, from);\n"
 	"    }\n"
 	"    function runJavascriptURL(url) {\n"
-	"      var source = percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1));\n"
-	"      // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).\n";
+	"      var source = percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1));\n";
 static const char prelude_source_13[] =
+	"      // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).\n"
 	"      if (!native.javascriptURLAllowed('javascript:' + source)) return;\n"
 	"      SET_TIMEOUT(function () { native.javascriptURLRun(source); }, 0);\n"
 	"    }\n"
@@ -4144,9 +4144,9 @@ static const char prelude_source_13[] =
 	"        state = entries[current].navState;\n"
 	"        if (options.state !== undefined) {\n"
 	"          try { state = serialize(options.state); } catch (e) { return earlyError(e); }\n"
-	"        }\n"
-	"        if (!active()) return earlyError(domError('InvalidStateError', \"Failed to execute 'reload' on 'Navigation': The document is not fully active.\"));\n";
+	"        }\n";
 static const char prelude_source_14[] =
+	"        if (!active()) return earlyError(domError('InvalidStateError', \"Failed to execute 'reload' on 'Navigation': The document is not fully active.\"));\n"
 	"        t = makeTracker(options.info, state, null);\n"
 	"        upcomingTracker = t;\n"
 	"        navigateTo(docURL(), { history: 'reload', navState: state });\n"
@@ -4428,12 +4428,12 @@ static const char prelude_source_14[] =
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
 	"    }\n"
-	"    function invalid(u) { return domError('SyntaxError', \"'\" + u + \"' is not a valid URL.\"); }\n"
+	"    function invalid(u) { return domError('SyntaxError', \"'\" + u + \"' is not a valid URL.\"); }\n";
+static const char prelude_source_15[] =
 	"    locationSetter('href', setHref);\n"
 	"    locationSetter('hash', function (v) {\n"
 	"      var u, now = docURL();\n"
-	"      if (v.charAt(0) === '#') v = v.slice(1);\n";
-static const char prelude_source_15[] =
+	"      if (v.charAt(0) === '#') v = v.slice(1);\n"
 	"      u = resolveURL(noFrag(now) + '#' + v);\n"
 	"      if (u === null || frag(u) === frag(now)) return;\n"
 	"      locationNavigate(u, 'auto', \"Failed to set the 'hash' property on 'Location'\");\n"
@@ -4671,12 +4671,12 @@ static const char prelude_source_15[] =
 	"    function stop(element, state) {\n"
 	"      var seconds = elapsed(state) / 1000;\n"
 	"      state.wait = 0;\n"
-	"      CLEAR_TIMEOUT(state.start);\n"
+	"      CLEAR_TIMEOUT(state.start);\n";
+static const char prelude_source_16[] =
 	"      CLEAR_TIMEOUT(state.end);\n"
 	"      CLEAR_TIMEOUT(state.iteration);\n"
 	"      MAP_DELETE(state.own.states, state.key);\n"
-	"      state.own.count--;\n";
-static const char prelude_source_16[] =
+	"      state.own.count--;\n"
 	"      if (state.own.count === 0 && MAP_GET(active, element) === state.own) MAP_DELETE(active, element);\n"
 	"      if (!state.ended) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);\n"
 	"    }\n"
@@ -4971,10 +4971,10 @@ static const char prelude_source_16[] =
 	"      // The end of a layout: the transitions whose property the layout did not give are gone (taken first, in a list of their own, then stopped).\n"
 	"      first = null;\n"
 	"      last = null;\n"
-	"      MAP_FOR_EACH(running, function (properties, element) {\n"
-	"        MAP_FOR_EACH(properties, function (state, number) {\n"
-	"          if (native.transitionSeen(element, number)) return;\n";
+	"      MAP_FOR_EACH(running, function (properties, element) {\n";
 static const char prelude_source_17[] =
+	"        MAP_FOR_EACH(properties, function (state, number) {\n"
+	"          if (native.transitionSeen(element, number)) return;\n"
 	"          // One whose end has come (within a millisecond: its timer is of the script's clock, the layout's of the frames') ends by\n"
 	"          // its timer: a display that went to none at the end of its transition is no cancellation.\n"
 	"          if (state.end !== -1 && state.wait === 0 && PERFORMANCE_NOW && PERFORMANCE_NOW() + 1 >= state.due) return;\n"
@@ -5215,10 +5215,10 @@ static const char prelude_source_17[] =
 	"        function encode(s) { return native.formBytes(form, s); }\n"
 	"        // text/plain's names, values and file names have CR LF line ends.\n"
 	"        function lines(s) { return SUBMIT_REPLACE(s, /\\r\\n|\\r|\\n/g, '\\r\\n'); }\n"
-	"        if (enctype === 'multipart/form-data') return shared.multipartBody(list, encode);\n"
-	"        if (enctype === 'text/plain') {\n"
-	"          text = '';\n";
+	"        if (enctype === 'multipart/form-data') return shared.multipartBody(list, encode);\n";
 static const char prelude_source_18[] =
+	"        if (enctype === 'text/plain') {\n"
+	"          text = '';\n"
 	"          for (i = 0; i < list.length; i++) { e = list[i]; text += lines(e[0]) + '=' + lines(typeof e[1] === 'string' ? e[1] : e[1].name) + '\\r\\n'; }\n"
 	"          return { body: encode(text), type: 'text/plain' };\n"
 	"        }\n"
@@ -5496,9 +5496,9 @@ static const char prelude_source_18[] =
 	"          return (i >= 0 ? i < s.length : named(k) >= 0) || REFLECT_HAS(t, k);\n"
 	"        },\n"
 	"        getOwnPropertyDescriptor: function (t, k) {\n"
-	"          var i = index(k);\n"
-	"          if (i >= 0 && i < s.length) return { __proto__: null, value: s.item(i), writable: false, enumerable: true, configurable: true };\n";
+	"          var i = index(k);\n";
 static const char prelude_source_19[] =
+	"          if (i >= 0 && i < s.length) return { __proto__: null, value: s.item(i), writable: false, enumerable: true, configurable: true };\n"
 	"          if (i < 0 && (i = named(k)) >= 0) return { __proto__: null, value: s.item(i), writable: false, enumerable: false, configurable: true };\n"
 	"          return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k);\n"
 	"        },\n"
@@ -5743,9 +5743,9 @@ static const char prelude_source_19[] =
 	"          }\n"
 	"          name = permissionDesc === undefined || permissionDesc === null ? undefined : permissionDesc.name;\n"
 	"          if (name === undefined) throw contextTypeError(FAILED + READ_NAME, 'Required member is undefined.');\n"
-	"          name = `${name}`;\n"
-	"          answer = ANSWERS[name];\n";
+	"          name = `${name}`;\n";
 static const char prelude_source_20[] =
+	"          answer = ANSWERS[name];\n"
 	"          if (answer === undefined) throw contextTypeError(FAILED + READ_NAME, \"The provided value '\" + name + \"' is not a valid enum value of type PermissionName.\");\n"
 	"          if (typeof answer === 'string') throw contextTypeError(FAILED, answer);\n"
 	"          if (name === 'push' && !permissionDesc.userVisibleOnly) throw new SAFE_DOM_EXCEPTION(FAILED + 'The push permission is supported only with userVisibleOnly: true.', 'NotSupportedError');\n"
@@ -6017,9 +6017,9 @@ static const char prelude_source_20[] =
 	"    var XLINK = 'http://www.w3.org/1999/xlink', SVG = 'http://www.w3.org/2000/svg', TOKEN = {};\n"
 	"    var GET_NS = UNCURRY(g.Element.prototype.getAttributeNS), SET_NS = UNCURRY(g.Element.prototype.setAttributeNS);\n"
 	"    var NAMESPACE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'namespaceURI').get);\n"
-	"    var OWNER = new SAFE_WEAK_MAP(), CLASSES = new SAFE_WEAK_MAP(), HREFS = new SAFE_WEAK_MAP();\n"
-	"    function SVGAnimatedString() {\n";
+	"    var OWNER = new SAFE_WEAK_MAP(), CLASSES = new SAFE_WEAK_MAP(), HREFS = new SAFE_WEAK_MAP();\n";
 static const char prelude_source_21[] =
+	"    function SVGAnimatedString() {\n"
 	"      if (arguments[0] !== TOKEN) throw new TypeError('Illegal constructor');\n"
 	"      WEAK_MAP_SET(OWNER, this, [arguments[1], arguments[2]]);\n"
 	"    }\n"
