@@ -95,10 +95,12 @@ count, and neither does a failed write of a file's data.
 A block of a file that cannot be written is tried three times and then given up.
 For a block that the buffer cache holds, tries less than five seconds apart count
 as one.
-Each user of the file gets the error once, from the next
-.BR fsync (2),
-and the kernel log names the place.
-The volume goes on.
+.BR fsync (2)
+fails while the block is being tried; once it is given up, each open of the
+file, a later one too, is told of the error once, by its next
+.BR fsync (2).
+The kernel log names the file or the place.
+Except in the cases above, the volume goes on.
 .PP
 On a volume without a journal, because of
 .B nojournal

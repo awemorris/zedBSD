@@ -1099,8 +1099,8 @@ vm_object_record_writeback_error_locked(
 	if (error == 0)
 		return;
 
-	/* Keeps the first failure, unless the volume stopped since. */
-	if (object->writeback_error == 0 || error == EROFS)
+	/* Keeps the first failure. */
+	if (object->writeback_error == 0)
 		object->writeback_error = error;
 
 	/* Keeps failed dirty ownership observable after another descriptor retries it. */
