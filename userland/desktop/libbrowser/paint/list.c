@@ -13717,6 +13717,12 @@ list_region_cut_line(
 		;
 	if (block == NULL)
 		return NULL;
+
+	/* A line clamp's last line is cut whatever its block's text-overflow says. */
+	if (block->clamp_line != 0)
+		return block;
+
+	/* Otherwise the block whose text-overflow it takes says. */
 	owner = block;
 	if (block->kind == LAYOUT_ANONYMOUS_BLOCK && block->parent != NULL &&
 	    block->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS)
