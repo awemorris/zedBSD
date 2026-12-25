@@ -19,6 +19,7 @@
 #define POOL_PROGRAM_ROOM_FIRST 2U
 
 static int pool_emit(struct zed_rx_pool *pool, enum zed_rx_op op, uint32_t arg, size_t *index);
+static int mark_before(struct zed_rx_pool *pool, int mark, uint32_t arg, uint32_t other, size_t *entry);
 static int pool_grow_inst(struct zed_rx_pool *pool);
 static int pool_reserve_program(struct zed_rx_pool *pool);
 static int compile_node(struct zed_rx_pool *pool, struct zed_rx_node *node, int backward, int relaxed, size_t *entry, size_t *leave);
@@ -158,6 +159,7 @@ pool_emit(struct zed_rx_pool *pool, enum zed_rx_op op, uint32_t arg,
 	inst = &pool->inst[pool->count];
 	inst->op = (unsigned char)op;
 	inst->icase = 0;
+	inst->mark = ZED_RX_MARK_NONE;
 	inst->arg = arg;
 	inst->next = 0;
 	inst->other = 0;
@@ -284,6 +286,13 @@ compile_node(struct zed_rx_pool *pool, struct zed_rx_node *node, int backward,
 	}
 	if (status != REG_OK)
 		return status;
+
+	/* A repetition that holds groups clears them as it begins, in the forward program. */
+	if (backward == 0 && (node->flags & ZED_RX_NODE_ITERATION) != 0 && node->group_low < node->group_high) {
+		status = mark_before(pool, ZED_RX_MARK_UNSET, (uint32_t)node->group_low, (uint32_t)node->group_high, entry);
+		if (status != REG_OK)
+			return status;
+	}
 
 	/* Records where the node's part of this program begins and ends. */
 	if (backward != 0) {
@@ -416,7 +425,43 @@ compile_group(struct zed_rx_pool *pool, struct zed_rx_node *node, int backward,
 		return status;
 	pool->inst[child_leave].next = (uint32_t)*leave;
 
-	/* Succeeded: the part begins where the child's does. */
+	/* The forward program writes where the group begins and ends. */
+	if (backward == 0) {
+		pool->inst[*leave].mark = ZED_RX_MARK_CLOSE;
+		pool->inst[*leave].arg = (uint32_t)node->value;
+		status = mark_before(pool, ZED_RX_MARK_OPEN, (uint32_t)node->value, 0, entry);
+		if (status != REG_OK)
+			return status;
+	}
+
+	/* Succeeded: the part begins at the group's start. */
+	return REG_OK;
+}
+
+/*
+ * Puts a marked JUMP before the instruction *entry and makes it the entry.  The
+ * mark says what passing the instruction does to the groups; it is kept in the
+ * program so that a table made of the program need not look at the tree.
+ */
+static int
+mark_before(struct zed_rx_pool *pool, int mark, uint32_t arg, uint32_t other,
+		size_t *entry)
+{
+	size_t jump;
+	int status;
+
+	/* Makes the JUMP that carries the mark. */
+	status = pool_emit(pool, ZED_RX_OP_JUMP, arg, &jump);
+	if (status != REG_OK)
+		return status;
+
+	/* Writes the mark and leads the JUMP to the old entry. */
+	pool->inst[jump].mark = (unsigned char)mark;
+	pool->inst[jump].other = other;
+	pool->inst[jump].next = (uint32_t)*entry;
+	*entry = jump;
+
+	/* Succeeded: the part begins at the mark. */
 	return REG_OK;
 }
 

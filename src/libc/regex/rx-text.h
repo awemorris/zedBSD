@@ -65,6 +65,14 @@ int __zed_rx_window_load(struct zed_rx_window *window, const struct zed_rx_subje
 void __zed_rx_window_free(struct zed_rx_window *window);
 
 /*
+ * Reads the character that ends just before position (position > floor, floor a
+ * character start), without reading anything before floor: a character of two
+ * bytes or more that ends exactly at position, or else the last byte alone.
+ * Stores its code and returns its length in bytes.
+ */
+size_t __zed_rx_decode_before(const char *bytes, size_t floor, size_t position, zed_rx_code *code);
+
+/*
  * Returns 1 if the assertion holds between previous and next (either may be
  * ZED_RX_CODE_NONE), where at_start and at_end tell whether the position is
  * the subject's start and end.  The caller passes

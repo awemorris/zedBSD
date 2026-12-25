@@ -35,6 +35,12 @@ enum zed_rx_find {
 int __zed_rx_leftmost(const struct zed_rx_pool *pool, size_t number, const struct zed_rx_set *sets, const struct zed_rx_subject *subject, size_t from, enum zed_rx_find find, size_t *start, size_t *end, zed_rx_code *before);
 
 /*
+ * Returns 1 if an instruction that takes a character (CHAR, ANY, ANY_ALL or
+ * SET) takes this one.  sets is the tree's set table.
+ */
+int __zed_rx_inst_takes(const struct zed_rx_inst *inst, const struct zed_rx_set *sets, zed_rx_code code);
+
+/*
  * The tables a sweep works with.  They grow to the size of the pool at the
  * first sweep and are kept for the next, so that a short sweep costs nothing
  * that depends on the size of the pool.

@@ -13,7 +13,10 @@
 #define SRC_LIBC_REGEX_RX_COMPILED_H
 
 #include "src/libc/regex/rx-prog.h"
+#include "src/libc/regex/rx-chain.h"
+#include "src/libc/regex/rx-scan.h"
 #include "src/libc/regex/rx-text.h"
+#include "src/libc/regex/rx-walk.h"
 
 #include <regex.h>
 
@@ -23,6 +26,15 @@ struct zed_rx_compiled {
 
 	/* The programs ZED_RX_FORWARD (also the scan program) and ZED_RX_BACKWARD. */
 	struct zed_rx_pool pool;
+
+	/* The table the scan of the forward program uses; empty when it has none. */
+	struct zed_rx_scan scan;
+
+	/* The table that divides a match into its groups; empty when it has none. */
+	struct zed_rx_walk walk;
+
+	/* The line of an expression with back references; empty when it is not one. */
+	struct zed_rx_chain chain;
 
 	/* The cflags of regcomp. */
 	int cflags;

@@ -90,7 +90,6 @@ struct scan_match {
 static void turn_next(uint32_t *turn, uint32_t *taken, size_t room);
 static void push_once(struct closure *closure, uint32_t at, size_t *depth);
 static int close_over(const struct zed_rx_pool *pool, uint32_t from, uint32_t target, const struct position_context *context, const struct zed_rx_subject *subject, struct closure *closure);
-static int inst_takes(const struct zed_rx_inst *inst, const struct zed_rx_set *sets, zed_rx_code code);
 static int scan_tables_init(struct scan_tables *tables, size_t count);
 static void scan_add(const struct zed_rx_pool *pool, struct scan_tables *tables, struct scan_list *list, uint32_t from, size_t start, zed_rx_code before, size_t position, const struct position_context *context, const struct zed_rx_subject *subject, struct scan_match *match);
 static void window_context(const struct zed_rx_window *window, const struct zed_rx_subject *subject, size_t position, struct position_context *context);
@@ -233,7 +232,7 @@ __zed_rx_leftmost(const struct zed_rx_pool *pool, size_t number,
 
 			/* A thread whose instruction refuses the character ends here. */
 			inst = &pool->inst[tables.now.inst[i]];
-			takes = inst_takes(inst, sets, previous);
+			takes = __zed_rx_inst_takes(inst, sets, previous);
 			if (takes == 0)
 				continue;
 
@@ -429,7 +428,7 @@ __zed_rx_sweep(const struct zed_rx_pool *pool, size_t number, size_t entry,
 		     i++) {
 			/* A thread whose instruction refuses the character ends here. */
 			inst = &pool->inst[current[i]];
-			takes = inst_takes(inst, sets, code);
+			takes = __zed_rx_inst_takes(inst, sets, code);
 			if (takes == 0)
 				continue;
 
@@ -445,6 +444,62 @@ __zed_rx_sweep(const struct zed_rx_pool *pool, size_t number, size_t entry,
 
 	/* Succeeded: the accepted positions are set. */
 	return REG_OK;
+}
+
+/*
+ * Tells whether an instruction that takes a character takes this one.
+ */
+int
+__zed_rx_inst_takes(
+	const struct zed_rx_inst *inst,
+	const struct zed_rx_set *sets,
+	zed_rx_code code)
+{
+	int answer;
+
+	/* Each kind of instruction decides for itself which characters it takes. */
+	switch (inst->op) {
+	case ZED_RX_OP_CHAR:
+		/* A byte that begins no character equals nothing. */
+		if (code > ZED_RX_CHAR_MAX)
+			return 0;
+
+		/* The same character is taken at once, without folding. */
+		if (code == (zed_rx_code)inst->arg)
+			return 1;
+
+		/* Another character is taken only when case is ignored and the two differ in case alone. */
+		if (inst->icase == 0)
+			return 0;
+
+		/* Compares the two ignoring case. */
+		answer = __zed_rx_same(code, (zed_rx_code)inst->arg, 1);
+		return answer;
+	case ZED_RX_OP_ANY:
+		/* Any character, but not a byte that begins none. */
+		if (code > ZED_RX_CHAR_MAX)
+			return 0;
+
+		/* With REG_NEWLINE a newline is not any character. */
+		if (inst->arg == 1 && code == (zed_rx_code)'\n')
+			return 0;
+
+		/* Any other character is taken. */
+		return 1;
+	case ZED_RX_OP_ANY_ALL:
+		/* Everything, bytes that begin no character included. */
+		return 1;
+	case ZED_RX_OP_SET:
+		/* The set answers for its own characters. */
+		answer = __zed_rx_set_has(&sets[inst->arg], code);
+		return answer;
+	default:
+		/* The other instructions take no character and are never asked. */
+		break;
+	}
+
+	/* An instruction that takes no character takes none. */
+	return 0;
 }
 
 /* Moves to the next turn, clearing the marks only when the numbers come round. */
@@ -536,58 +591,6 @@ close_over(const struct zed_rx_pool *pool, uint32_t from, uint32_t target,
 
 	/* Succeeded: reports whether the thread arrived. */
 	return reached;
-}
-
-/* Tells whether an instruction that takes a character takes this one. */
-static int
-inst_takes(const struct zed_rx_inst *inst, const struct zed_rx_set *sets,
-		zed_rx_code code)
-{
-	int answer;
-
-	/* Each kind of instruction decides for itself which characters it takes. */
-	switch (inst->op) {
-	case ZED_RX_OP_CHAR:
-		/* A byte that begins no character equals nothing. */
-		if (code > ZED_RX_CHAR_MAX)
-			return 0;
-
-		/* The same character is taken at once, without folding. */
-		if (code == (zed_rx_code)inst->arg)
-			return 1;
-
-		/* Another character is taken only when case is ignored and the two differ in case alone. */
-		if (inst->icase == 0)
-			return 0;
-
-		/* Compares the two ignoring case. */
-		answer = __zed_rx_same(code, (zed_rx_code)inst->arg, 1);
-		return answer;
-	case ZED_RX_OP_ANY:
-		/* Any character, but not a byte that begins none. */
-		if (code > ZED_RX_CHAR_MAX)
-			return 0;
-
-		/* With REG_NEWLINE a newline is not any character. */
-		if (inst->arg == 1 && code == (zed_rx_code)'\n')
-			return 0;
-
-		/* Any other character is taken. */
-		return 1;
-	case ZED_RX_OP_ANY_ALL:
-		/* Everything, bytes that begin no character included. */
-		return 1;
-	case ZED_RX_OP_SET:
-		/* The set answers for its own characters. */
-		answer = __zed_rx_set_has(&sets[inst->arg], code);
-		return answer;
-	default:
-		/* The other instructions take no character and are never asked. */
-		break;
-	}
-
-	/* An instruction that takes no character takes none. */
-	return 0;
 }
 
 /* Allocates the tables of a scan of a pool of count instructions, with every mark clear. */
