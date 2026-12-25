@@ -51,6 +51,7 @@ $(MP1_IMAGE_CONFIG): FORCE_BOOT_FILES
 $(BUILD)/zedbsd.cfg: FORCE_BOOT_FILES
 	@mkdir -p $(dir $@)
 	$(foreach word,$(MP1_BOOTARGS),$(if $(filter =% %=,$(word))$(if $(findstring =,$(word)),,y),$(error mp1: MP1_BOOTARGS: $(word) is not name=value)))
+	$(foreach word,$(MP1_BOOTARGS),$(if $(findstring ',$(word)),$(error mp1: MP1_BOOTARGS: $(word) has a quote)))
 	@printf '%s\n' 'kernel=vmunix' $(foreach word,$(MP1_BOOTARGS),'$(word)') > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 

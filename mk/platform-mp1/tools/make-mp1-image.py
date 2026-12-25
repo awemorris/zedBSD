@@ -29,8 +29,8 @@ The card, in 512-byte blocks:
   partition 2       the UFS root
   partition 3       the swap, if there is one
 
-Errors are one line on the standard error and exit status 1, and the output
-is left as it was.
+Errors are one line on the standard error and exit status 1, the output is
+left as it was and no half-written file stays.
 """
 
 from __future__ import annotations
@@ -59,8 +59,22 @@ DTB_MAX = 520192
 RAMDISK_MAX = 922746880
 CONFIG_MAX = 4096
 
+# The stage 2 loader has a 64 byte header and at most this much in all.
+STAGE2_HEADER_BYTES = 64
+STAGE2_MAX = 507904
+
+# What the loader takes in zedbsd.cfg (bootloader/uefi/zedbsd-config.h) and
+# the most text the kernel's command line holds (include/kern/boot.h).
+CONFIG_LINE_MAX = 511
+CONFIG_LINES_MAX = 64
+CONFIG_PATH_MAX = 255
+PARAMETERS_MAX = 3071
+
 # The kernel is a little-endian ELF64 file for RISC-V.
 ELF_RISCV = 243
+
+# A device tree starts with this mark.
+DTB_MAGIC = b"\xd0\x0d\xfe\xed"
 
 # The card's layout.  Partition 1 starts where the loader's part ends.
 PARTITION_LBA = 2048
@@ -308,24 +322,27 @@ def make_ramdisk(args: argparse.Namespace) -> None:
     entries_crc = zlib.crc32(bytes(entries))
 
     partial = replace_output(args.output)
-    with partial.open("wb") as image:
-        image.truncate(total * SECTOR)
+    try:
+        with partial.open("wb") as image:
+            image.truncate(total * SECTOR)
 
-        # The protective MBR.
-        mbr = bytearray(SECTOR)
-        mbr[0x1BE:0x1CE] = struct.pack("<B3sB3sII", 0, b"\x00\x02\x00", 0xEE,
-                                       b"\xff\xff\xff", 1, total - 1)
-        mbr[510:512] = b"\x55\xaa"
-        image.write(mbr)
+            # The protective MBR.
+            mbr = bytearray(SECTOR)
+            mbr[0x1BE:0x1CE] = struct.pack("<B3sB3sII", 0, b"\x00\x02\x00", 0xEE,
+                                           b"\xff\xff\xff", 1, total - 1)
+            mbr[510:512] = b"\x55\xaa"
+            image.write(mbr)
 
-        # The primary table, the root, and the backup table at the end.
-        image.write(gpt_header(1, backup_header, first_usable, last_usable, 2, entries_crc))
-        image.write(entries)
-        copy_into(image, args.root, first * SECTOR)
-        image.seek(backup_entries * SECTOR)
-        image.write(entries)
-        image.write(gpt_header(backup_header, 1, first_usable, last_usable, backup_entries, entries_crc))
-    os.replace(partial, args.output)
+            # The primary table, the root, and the backup table at the end.
+            image.write(gpt_header(1, backup_header, first_usable, last_usable, 2, entries_crc))
+            image.write(entries)
+            copy_into(image, args.root, first * SECTOR)
+            image.seek(backup_entries * SECTOR)
+            image.write(entries)
+            image.write(gpt_header(backup_header, 1, first_usable, last_usable, backup_entries, entries_crc))
+        os.replace(partial, args.output)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 # disk and check: the card.
@@ -343,21 +360,88 @@ def check_kernel(path: Path) -> int:
     return size
 
 
+def config_path_ok(path: bytes) -> bool:
+    """Reports whether the loader takes path as a file of the boot partition."""
+    path = path.removeprefix(b"/")
+    if not path or len(path) > CONFIG_PATH_MAX:
+        return False
+    return all(part not in (b"", b".", b"..") for part in path.split(b"/"))
+
+
 def check_config(path: Path) -> int:
-    """Returns the configuration's size, refusing a line that is not name=value."""
+    """Returns the configuration's size, refusing what the loader would stop at.
+
+    The rules are those of bootloader/uefi/zedbsd-config.c.  The kernel must
+    also be the one this tool writes, vmunix.
+    """
     size = input_size(path, "the configuration", CONFIG_MAX)
-    for number, line in enumerate(path.read_bytes().split(b"\n"), 1):
-        line = line.removesuffix(b"\r")
+    content = path.read_bytes()
+    lines = content.split(b"\n")
+    if content.endswith(b"\n"):
+        lines.pop()
+    if len(lines) > CONFIG_LINES_MAX:
+        raise ToolError("%s: more than %d lines" % (path, CONFIG_LINES_MAX))
+
+    kernels = []
+    parameters = []
+    boot0 = False
+    for number, line in enumerate(lines, 1):
+        # A CR is dropped only where a newline follows it.
+        if number < len(lines) or content.endswith(b"\n"):
+            line = line.removesuffix(b"\r")
+        if len(line) > CONFIG_LINE_MAX:
+            raise ToolError("%s: line %d is longer than %d bytes" % (path, number, CONFIG_LINE_MAX))
+        if any(not 0x21 <= byte <= 0x7E or byte in b"\"'#;\\" for byte in line):
+            raise ToolError("%s: line %d has a blank, a quote, #, ;, \\, a CR or a byte outside ASCII"
+                            % (path, number))
         if not line:
             continue
         name, equal, value = line.partition(b"=")
         if not (name and equal and value):
             raise ToolError("%s: line %d is not name=value" % (path, number))
+        if name == b"kernel":
+            kernels.append(value)
+            continue
+        boot0 = boot0 or name == b"boot0"
+
+        # A relative overlay or swap file is put on the boot volume, boot0:.
+        swap = name in (b"swap0", b"swap1", b"swap2", b"swap3")
+        if ((swap or name in (b"overlay-root", b"overlay-data"))
+                and not value.startswith((b"boot0:", b"boot1:", b"boot2:", b"boot3:"))
+                and not (swap and value.startswith((b"/dev/", b"UUID=", b"LABEL=", b"PARTUUID=",
+                                                    b"PARTLABEL=")))):
+            if not config_path_ok(value):
+                raise ToolError("%s: line %d does not name a file of the boot partition" % (path, number))
+            line = name + b"=boot0:" + value
+        parameters.append(line)
+
+    if len(kernels) != 1:
+        raise ToolError("%s: %d kernel= lines, the loader takes one" % (path, len(kernels)))
+    if kernels[0].removeprefix(b"/").lower() != b"vmunix":
+        raise ToolError("%s: kernel= must be vmunix, the kernel on the boot partition" % path)
+
+    # The loader puts boot0= for the card's volume first when no line gives it.
+    if not boot0:
+        serial = int(FAT_SERIAL, 16)
+        parameters.insert(0, b"boot0=UUID=%04X-%04X" % (serial >> 16, serial & 0xFFFF))
+    length = len(b" ".join(parameters))
+    if length > PARAMETERS_MAX:
+        raise ToolError("%s: the command line is %d bytes, at most %d" % (path, length, PARAMETERS_MAX))
     return size
 
 
-def fat_clusters(mib: int) -> int:
-    """Returns the data clusters mformat makes of a volume of this size."""
+def check_device_tree(path: Path) -> int:
+    """Returns the device tree's size, refusing a file that is none."""
+    size = input_size(path, "the device tree", DTB_MAX)
+    with path.open("rb") as stream:
+        if stream.read(len(DTB_MAGIC)) != DTB_MAGIC:
+            raise ToolError("%s: not a device tree" % path)
+    return size
+
+
+def fat_layout(mib: int) -> tuple[int, int]:
+    """Returns the data clusters and the sectors of one FAT that mformat makes
+    of a volume of this size."""
     total = mib * SECTORS_PER_MIB
 
     # The FATs grow until they hold an entry for every cluster left over.
@@ -365,7 +449,7 @@ def fat_clusters(mib: int) -> int:
     while True:
         clusters = (total - FAT_RESERVED - 2 * fat_sectors) // FAT_SECTORS_PER_CLUSTER
         if (clusters + 2) * 4 <= fat_sectors * SECTOR:
-            return clusters
+            return clusters, fat_sectors
         fat_sectors += 1
 
 
@@ -373,12 +457,12 @@ def check_fit(mib: int, sizes: list[int]) -> None:
     """Refuses a boot partition that cannot hold the files."""
     # Each file in whole clusters, and the one cluster of the root directory.
     needed = sum((size + FAT_CLUSTER - 1) // FAT_CLUSTER for size in sizes) + 1
-    if needed <= fat_clusters(mib):
+    if needed <= fat_layout(mib)[0]:
         return
 
     # The smallest partition that holds them, for the message.
     fitting = max(needed * FAT_CLUSTER // MIB, mib)
-    while fat_clusters(fitting) < needed:
+    while fat_layout(fitting)[0] < needed:
         fitting += 1
     raise ToolError("the boot partition is %d MiB, but its files need %d MiB; set MP1_BOOT_MIB" % (mib, fitting))
 
@@ -394,8 +478,13 @@ def boot_files(args: argparse.Namespace) -> list[tuple[str, Path]]:
 
 def plan(args: argparse.Namespace) -> dict:
     """Checks the inputs and returns where each partition goes."""
+    if "@@" in str(args.output):
+        raise ToolError("%s: mtools cannot take a name with @@ in it" % args.output)
+    input_size(args.stage1, "stage 1", STAGE1_BYTES)
+    if input_size(args.stage2, "stage 2", STAGE2_MAX) <= STAGE2_HEADER_BYTES:
+        raise ToolError("%s: stage 2 has nothing behind its %d byte header" % (args.stage2, STAGE2_HEADER_BYTES))
     sizes = [input_size(args.sbi, "the SBI firmware", SBI_MAX),
-             input_size(args.dtb, "the device tree", DTB_MAX),
+             check_device_tree(args.dtb),
              check_kernel(args.kernel),
              check_config(args.config)]
     if args.ramdisk is not None:
@@ -463,7 +552,15 @@ def make_disk(args: argparse.Namespace) -> None:
     layout = plan(args)
     environment = tools_environment()
     partial = replace_output(args.output)
+    try:
+        write_card(args, layout, environment, partial)
+        os.replace(partial, args.output)
+    finally:
+        partial.unlink(missing_ok=True)
 
+
+def write_card(args: argparse.Namespace, layout: dict, environment: dict, partial: Path) -> None:
+    """Writes the card into the new file partial."""
     with partial.open("wb") as image:
         image.truncate(layout["sectors"] * SECTOR)
         image.write(mbr_block(layout))
@@ -487,7 +584,6 @@ def make_disk(args: argparse.Namespace) -> None:
     run_command(stage + ["install", "--stage1", str(args.stage1), "--stage2", str(args.stage2), str(partial)],
                 "mp1-stage.py install", environment)
     run_command(stage + ["check", str(partial)], "mp1-stage.py check", environment)
-    os.replace(partial, args.output)
 
 
 def differ_at(image, offset: int, source: Path, length: int) -> int | None:
@@ -550,6 +646,69 @@ def check_file(image: Path, name: str, source: Path, environment: dict) -> None:
     print("ok %s" % name)
 
 
+def check_boot_sector(image, sectors: int) -> None:
+    """Compares each field of the boot partition's boot sector that the loader
+    reads (bootloader/common/fat32-read.c)."""
+    image.seek(PARTITION_LBA * SECTOR)
+    sector = image.read(SECTOR)
+    fields = [("signature", 510, b"\x55\xaa"),
+              ("sector size", 11, struct.pack("<H", SECTOR)),
+              ("cluster size", 13, bytes([FAT_SECTORS_PER_CLUSTER])),
+              ("reserved sectors", 14, struct.pack("<H", FAT_RESERVED)),
+              ("number of FATs", 16, b"\x02"),
+              ("FAT16 root entries", 17, bytes(2)),
+              ("FAT16 size", 19, bytes(2)),
+              ("FAT16 FAT size", 22, bytes(2)),
+              ("hidden sectors", 28, struct.pack("<I", PARTITION_LBA)),
+              ("size", 32, struct.pack("<I", sectors)),
+              ("FAT size", 36, struct.pack("<I", fat_layout(sectors // SECTORS_PER_MIB)[1])),
+              ("FAT flags", 40, bytes(2)),
+              ("version", 42, bytes(2)),
+              ("root directory", 44, struct.pack("<I", 2)),
+              ("serial's mark", 66, b"\x29"),
+              ("serial", 67, struct.pack("<I", int(FAT_SERIAL, 16)))]
+    for what, offset, expected in fields:
+        if sector[offset:offset + len(expected)] != expected:
+            raise ToolError("the boot partition's boot sector has a wrong %s" % what)
+    print("ok boot sector")
+
+
+def check_entries(image, sectors: int, files: dict) -> None:
+    """Checks each file's size in the directory, and that its cluster chain
+    ends where the size does, as the loader expects."""
+    clusters, fat_sectors = fat_layout(sectors // SECTORS_PER_MIB)
+    fat_offset = (PARTITION_LBA + FAT_RESERVED) * SECTOR
+    image.seek(fat_offset)
+    fat = image.read(fat_sectors * SECTOR)
+
+    # The root directory is cluster 2, the first of the data area; these few
+    # names fit in it.
+    image.seek(fat_offset + 2 * fat_sectors * SECTOR)
+    directory = image.read(FAT_CLUSTER)
+    entries = {}
+    for at in range(0, FAT_CLUSTER, 32):
+        entry = directory[at:at + 32]
+        if not entry[11] & 0x18:
+            entries[entry[:11]] = entry
+
+    for name, source in files.items():
+        base, _, extension = name.upper().partition(".")
+        entry = entries.get((base.ljust(8) + extension.ljust(3)).encode("ascii"))
+        if entry is None:
+            raise ToolError("%s has no entry in the boot partition's directory" % name)
+        size = struct.unpack_from("<I", entry, 28)[0]
+        if size != os.stat(source).st_size:
+            raise ToolError("%s is %d bytes in the directory, not %d" % (name, size, os.stat(source).st_size))
+        cluster = struct.unpack_from("<H", entry, 20)[0] << 16 | struct.unpack_from("<H", entry, 26)[0]
+        for _ in range((size + FAT_CLUSTER - 1) // FAT_CLUSTER):
+            if not 2 <= cluster < clusters + 2:
+                raise ToolError("%s has a bad cluster chain" % name)
+            cluster = struct.unpack_from("<I", fat, 4 * cluster)[0] & 0x0FFFFFFF
+        if cluster < 0x0FFFFFF8:
+            raise ToolError("%s has a cluster chain that goes past its size" % name)
+    print("ok directory")
+
+
 def check_disk(args: argparse.Namespace) -> None:
     """Reads the image in the order the machine starts from it."""
     layout = plan(args)
@@ -578,10 +737,13 @@ def check_disk(args: argparse.Namespace) -> None:
         check_region(image, "stage 2", STAGE2_LBA * SECTOR, args.stage2, stage2_blocks)
         check_region(image, "stage 2 copy", STAGE2_COPY_LBA * SECTOR, args.stage2, stage2_blocks)
 
+        files = dict(boot_files(args))
+        check_boot_sector(image, layout["partitions"][0][2])
+        check_entries(image, layout["partitions"][0][2], files)
+
     # The files the loader reads, in its order.
     sys.stdout.flush()
     order = ["zedbsd.cfg", "mp1.dtb", "sbi.bin", "vmunix", "ramdisk.img"]
-    files = dict(boot_files(args))
     for name in order:
         if name in files:
             check_file(args.output, name, files[name], environment)

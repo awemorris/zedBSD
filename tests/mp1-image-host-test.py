@@ -419,7 +419,7 @@ def test_limits(work, inputs, ramdisk):
 
     # The limits themselves are allowed.
     exact = {"sbi": write(files / "sbi-exact.bin", bytes(1048576)),
-             "dtb": write(files / "exact.dtb", bytes(520192))}
+             "dtb": write(files / "exact.dtb", b"\xd0\x0d\xfe\xed" + bytes(520192 - 4))}
     expect_status(tool("disk", *card_arguments(inputs, ramdisk, True, **exact), files / "exact.img"), 0,
                   "disk at the limits")
 
@@ -449,6 +449,153 @@ def test_fit(work, inputs):
     expect_status(tool("disk", *card_arguments(inputs, ramdisk, True, 142), files / "142.img"), 0, "disk with 142 MiB")
 
 
+CONFIG_PROGRAM = r"""
+#include <stdio.h>
+
+#include "bootloader/uefi/zedbsd-config.h"
+
+int main(int argc, char **argv)
+{
+	static struct zbl_uefi_kern_config config;
+	static unsigned char data[8192];
+	enum zbl_uefi_kern_config_result result;
+	unsigned line;
+	size_t size;
+	FILE *file;
+
+	if (argc != 2)
+		return 2;
+	file = fopen(argv[1], "rb");
+	if (file == NULL)
+		return 1;
+	size = fread(data, 1U, sizeof(data), file);
+	fclose(file);
+	result = zbl_uefi_kern_config_parse(&config, data, size, "4D50-3146", 10U, &line);
+	printf("%s\n%s\n%u\n", zbl_uefi_kern_config_result_name(result), config.kernel_path,
+	       (unsigned)config.parameter_record.length);
+	return 0;
+}
+"""
+
+
+def config_cases():
+    """Returns (name, contents, what the loader's parser says, whether the
+    image tool takes it)."""
+    kernel = b"kernel=vmunix\n"
+    long_line = b"a=" + b"b" * 509 + b"\n"
+    cases = [
+        ("one line", kernel, "ok", True),
+        ("CR LF and a slash", b"kernel=/vmunix\r\n\r\ncpus=1\r\n", "ok", True),
+        ("capitals", b"kernel=VMUNIX", "ok", True),
+        ("64 lines", kernel + b"\n" * 63, "ok", True),
+        ("65 lines", kernel + b"\n" * 64, "too-many-lines", False),
+        ("a line of 511", kernel + long_line, "ok", True),
+        ("a line of 512", kernel + b"a=" + b"b" * 510 + b"\n", "line-too-long", False),
+        ("raw swaps and boot0:", kernel + b"swap0=PARTUUID=4d503153-03\nswap1=/dev/sd0c\n"
+         b"overlay-root=boot0:../x\nswap2=swap.bin\n", "ok", True),
+        # 20 bytes of boot0=UUID=4D50-3146, five times a space and 511, and a
+        # space and 490: 3071.
+        ("a command line of 3071", kernel + long_line * 5 + b"a=" + b"b" * 488 + b"\n", "ok", True),
+        ("a command line of 3072", kernel + long_line * 5 + b"a=" + b"b" * 489 + b"\n",
+         "parameters-too-long", False),
+        # The same with swap0=f last, which becomes the 13 bytes swap0=boot0:f:
+        # 20 + 2560 + (1 + 476) + (1 + 13) = 3071.
+        ("3071 with boot0:", kernel + long_line * 5 + b"a=" + b"b" * 474 + b"\nswap0=f\n", "ok", True),
+        ("3072 with boot0:", kernel + long_line * 5 + b"a=" + b"b" * 475 + b"\nswap0=f\n",
+         "parameters-too-long", False),
+        ("a blank", kernel + b"a=b c\n", "invalid-character", False),
+        ("a byte outside ASCII", kernel + b"a=\xc3\xa9\n", "invalid-character", False),
+        ("a CR at the very end", kernel + b"a=b\r", "invalid-line-ending", False),
+        ("a CR inside a line", kernel + b"a=b\rc\n", "invalid-line-ending", False),
+        ("no kernel=", b"cpus=1\n", "missing-kernel", False),
+        ("two kernel=", kernel + kernel, "duplicate-kernel", False),
+        ("another kernel", b"kernel=other\n", "ok", False),
+        ("a kernel in a directory", b"kernel=a/vmunix\n", "ok", False),
+        ("two slashes", b"kernel=//vmunix\n", "invalid-kernel-path", False),
+        ("an overlay with ..", kernel + b"overlay-root=a/../b\n", "invalid-parameter-path", False),
+        ("an overlay of /", kernel + b"overlay-data=/\n", "invalid-parameter-path", False),
+        ("a swap with //", kernel + b"swap3=a//b\n", "invalid-parameter-path", False),
+        ("no name", kernel + b"=x\n", "malformed-line", False),
+        ("no value", kernel + b"x=\n", "malformed-line", False),
+    ]
+    for character in b"\"'#;\\":
+        cases.append(("the character %c" % character, kernel + b"a=b%cc\n" % character,
+                      "unsupported-syntax", False))
+    return cases
+
+
+def test_config(work, inputs):
+    """The tool refuses what the loader's parser refuses, and another kernel."""
+    files = work / "config"
+    files.mkdir()
+    source = write(files / "parse.c", CONFIG_PROGRAM.encode())
+    program = files / "parse"
+    result = run(["gcc", "-std=gnu11", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                  "-fno-sanitize-recover=all", "-I", ROOT, source,
+                  ROOT / "bootloader/uefi/zedbsd-config.c", "-o", program], 600)
+    check(result.returncode == 0, "config: the parser builds: %s" % result.stderr.decode(errors="replace"))
+    if result.returncode != 0:
+        return
+
+    for number, (name, contents, loader, taken) in enumerate(config_cases()):
+        config = write(files / ("%d.cfg" % number), contents)
+
+        # The loader's own parser agrees with what the case says of it.
+        result = run([program, config], 60)
+        found = result.stdout.decode().splitlines()
+        check(found[0] == loader, "config, %s: the parser says %s" % (name, found[0]))
+        if taken:
+            check(found[1].lower() == "vmunix", "config, %s: the parser's kernel %r" % (name, found[1]))
+        if name.startswith("a command line of 3071") or name.startswith("3071 with"):
+            check(found[2] == "3071", "config, %s: a command line of %s" % (name, found[2]))
+
+        output = files / ("%d.img" % number)
+        result = tool("disk", *card_arguments(inputs, None, True, config=config), output)
+        expect_status(result, 0 if taken else 1, "disk with %s" % name)
+        check(output.exists() == taken, "config, %s: the output" % name)
+        check(not (files / ("%d.img.partial" % number)).exists(), "config, %s: no partial file" % name)
+        if taken:
+            os.truncate(output, 0)
+
+
+def test_refusals(work, inputs, ramdisk):
+    """Refuses bad stages, trees and names before or while writing, and leaves
+    no partial file."""
+    files = work / "refusals"
+    files.mkdir()
+    cases = [
+        ("a stage 1 of 15873 bytes", {"stage1": write(files / "stage1.big", bytes(15873))}, "at most 15872"),
+        ("a stage 2 of 507905 bytes", {"stage2": write(files / "stage2.big", bytes(507905))}, "at most 507904"),
+        ("a stage 2 of 64 bytes", {"stage2": write(files / "stage2.head", bytes(64))}, "64 byte header"),
+        ("a stage 2 without its header", {"stage2": write(files / "stage2.bad", bytes(100))}, "mp1-stage.py install failed"),
+        ("a device tree without its mark", {"dtb": write(files / "zero.dtb", bytes(100))}, "not a device tree"),
+    ]
+    locked = write(files / "locked.img", bytes(MIB))
+    os.chmod(locked, 0)
+    if os.geteuid() != 0:
+        cases.append(("a root that cannot be read", {"root": locked}, "locked.img"))
+    for number, (what, replaced, message) in enumerate(cases):
+        output = write(files / ("out%d.img" % number), b"untouched")
+        result = tool("disk", *card_arguments(inputs, ramdisk, True, **replaced), output)
+        expect_status(result, 1, "disk with %s" % what)
+        check(message in result.stderr.decode(), "%s: %s" % (what, result.stderr.decode()))
+        check(output.read_bytes() == b"untouched", "refusals: OUT is unchanged with %s" % what)
+        check(not (files / ("out%d.img.partial" % number)).exists(), "refusals: no partial file with %s" % what)
+
+    if os.geteuid() != 0:
+        output = write(files / "ramdisk.img", b"untouched")
+        result = tool("ramdisk", "--root", locked, "--size-mib", 3, output)
+        expect_status(result, 1, "ramdisk of a root that cannot be read")
+        check(output.read_bytes() == b"untouched", "refusals: the ramdisk is unchanged")
+        check(not (files / "ramdisk.img.partial").exists(), "refusals: no partial ramdisk")
+
+    output = files / "a@@1.img"
+    result = tool("disk", *card_arguments(inputs, ramdisk), output)
+    expect_status(result, 1, "disk into a name with @@")
+    check("@@" in result.stderr.decode(), "refusals: %s" % result.stderr.decode())
+    check(not output.exists() and not (files / "a@@1.img.partial").exists(), "refusals: nothing with @@")
+
+
 def test_damage(inputs, image, ramdisk):
     """Damages one byte at a time and expects check to see each."""
     arguments = card_arguments(inputs, ramdisk)
@@ -475,6 +622,22 @@ def test_damage(inputs, image, ramdisk):
         at = find_in(image, needle, MIB, boot_end)
         check(at >= 0, "damage: %s found on the volume" % name)
         places[name] = at + len(needle) // 2
+
+    # The boot sector's fields, and what the directory and the FAT say of
+    # sbi.bin: 4096 bytes in two clusters.
+    bpb = read_at(image, MIB, 512)
+    fat_sectors = struct.unpack_from("<I", bpb, 36)[0]
+    fat = MIB + 32 * 512
+    root_directory = fat + 2 * fat_sectors * 512
+    for name, offset in (("signature", 510), ("cluster size", 13), ("size", 32), ("FAT size", 36),
+                         ("FAT flags", 40), ("version", 42), ("serial's mark", 66), ("serial", 67)):
+        places["the boot sector's %s" % name] = MIB + offset
+    entry = find_in(image, b"SBI     BIN", root_directory, root_directory + 2048)
+    check(entry >= 0, "damage: the entry of sbi.bin")
+    places["the size of sbi.bin"] = entry + 28
+    high, low = struct.unpack_from("<H", read_at(image, entry + 20, 2))[0], \
+        struct.unpack_from("<H", read_at(image, entry + 26, 2))[0]
+    places["the end of sbi.bin's chain"] = fat + 4 * ((high << 16 | low) + 1)
 
     for what, offset in places.items():
         with image.open("r+b") as stream:
@@ -592,6 +755,8 @@ def main():
     test_place(work, program, inputs, images[(False, True)], None,
                b"boot0=UUID=4D50-3146 rootpart=PARTUUID=4d503153-02 cpus=1", "place-noramdisk")
 
+    test_config(work, inputs)
+    test_refusals(work, inputs, ramdisk)
     test_limits(work, inputs, ramdisk)
     test_fit(work, inputs)
     test_damage(inputs, images[(True, True)], ramdisk)
