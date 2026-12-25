@@ -185,6 +185,9 @@ mutate block-first-only "$UAS" 's/if \(sense\[offset\] == 0x00U\)\n\t\t\tbreak;/
 mutate block-cut-read "$UAS" 's/\t\tif \(size > end - offset\)\n\t\t\treturn 0;\n//' uas:named-block
 # A flush goes on after a recovery that told of a lost write.
 mutate trust-recovery "$UAS" 's/if \(owner->flush_error != 0 && bio->b_op != BIO_READ\)/if (0)/' uas:lost-recovery
+# A lost write leaves the last flush standing for it.
+mutate keep-proof-bot "$BOT" 's/\t\t\t\tdisk_persistence_forget\(storage->disk\);\n//' bot:lost-write
+mutate keep-proof-uas "$UAS" 's/\t\t\tdisk_persistence_forget\(owner->disk\);\n//' uas:lost-write
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then

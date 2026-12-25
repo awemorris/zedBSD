@@ -1172,6 +1172,9 @@ bot_command_sense_locked(
 			if (lost) {
 				kern_logf("usb-storage: %s: the device lost a write it had taken (sense=%02x/%02x/%02x): the disk refuses writes until its medium is published again\n",
 					  storage->disk->d_name, sense->key, sense->asc, sense->ascq);
+
+				/* The last flush no longer stands for what was written before it. */
+				disk_persistence_forget(storage->disk);
 			}
 		}
 
