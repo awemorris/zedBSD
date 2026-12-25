@@ -196,6 +196,8 @@ enum computed_property {
 	COMPUTED_FONT,
 	COMPUTED_PERSPECTIVE_ORIGIN,
 	COMPUTED_GAP,
+	COMPUTED_MASK,
+	COMPUTED_GRID,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -715,6 +717,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "background-clip", COMPUTED_BACKGROUND_CLIP },
 	{ "background-position", COMPUTED_BACKGROUND_POSITION },
 	{ "background-size", COMPUTED_BACKGROUND_SIZE },
+	{ "mask", COMPUTED_MASK },
 	{ "mask-image", COMPUTED_MASK_IMAGE },
 	{ "mask-repeat", COMPUTED_MASK_REPEAT },
 	{ "mask-position", COMPUTED_MASK_POSITION },
@@ -2207,6 +2210,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "grid-column", COMPUTED_GRID_COLUMN },
 	{ "grid-area", COMPUTED_GRID_AREA },
 	{ "grid-template", COMPUTED_GRID_TEMPLATE },
+	{ "grid", COMPUTED_GRID },
 	{ "flex", COMPUTED_FLEX },
 	{ "flex-flow", COMPUTED_FLEX_FLOW },
 	{ "position-try", COMPUTED_POSITION_TRY },
@@ -2719,13 +2723,17 @@ computed_grid_template(
 		return error;
 	}
 
-	/* Without areas: the two lists. */
+	/* Without areas: none when both track lists are none, else rows / columns. */
 	if (areas.length == 4U && areas.data[0] == 'n') {
-		error = wb_units_append(out, rows.data, rows.length);
-		if (error == 0)
-			error = computed_ascii(" / ", out);
-		if (error == 0)
-			error = wb_units_append(out, columns.data, columns.length);
+		if (rows.length == 4U && rows.data[0] == 'n' && columns.length == 4U && columns.data[0] == 'n') {
+			error = computed_ascii("none", out);
+		} else {
+			error = wb_units_append(out, rows.data, rows.length);
+			if (error == 0)
+				error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = wb_units_append(out, columns.data, columns.length);
+		}
 		wb_units_release(&rows);
 		wb_units_release(&columns);
 		wb_units_release(&areas);
@@ -2985,6 +2993,25 @@ computed_write(
 		return error;
 	}
 
+	/* The grid shorthand joins its six longhands with " / ". */
+	if (property == COMPUTED_GRID) {
+		static const int grid_parts[6] = {
+			COMPUTED_GRID_TEMPLATE_ROWS, COMPUTED_GRID_TEMPLATE_COLUMNS, COMPUTED_GRID_TEMPLATE_AREAS,
+			COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AUTO_ROWS, COMPUTED_GRID_AUTO_COLUMNS
+		};
+		size_t gi;
+
+		error = 0;
+		for (gi = 0; error == 0 && gi < 6U; gi++) {
+			if (gi > 0U)
+				error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_write(window, element, grid_parts[gi], out);
+		}
+		free(style);
+		return error;
+	}
+
 	/* Grid template axes resolve from actual track sizing when the host can copy them. */
 	error = computed_write_grid(window, element, style, property, out, &handled);
 	if (error != 0) {
@@ -3076,6 +3103,7 @@ computed_layout_bound(
 	case COMPUTED_GRID_TEMPLATE_COLUMNS:
 	case COMPUTED_GRID_TEMPLATE_ROWS:
 	case COMPUTED_GRID_TEMPLATE:
+	case COMPUTED_GRID:
 		return 1;
 	default:
 		break;
@@ -4272,6 +4300,7 @@ bind_computed_smooth(
 	case COMPUTED_BORDER_IMAGE_WIDTH:
 	case COMPUTED_BORDER_IMAGE_OUTSET:
 	case COMPUTED_BORDER_IMAGE_REPEAT:
+	case COMPUTED_MASK:
 	case COMPUTED_MASK_IMAGE:
 		/* A border image and a mask's image change at once. */
 		return 0;
@@ -4863,6 +4892,7 @@ computed_write_keyword(
 	case COMPUTED_SHAPE_OUTSIDE:
 		error = computed_shape_outside(style->shape_outside, CSS_SHAPE_MARGIN_BOX, out);
 		break;
+	case COMPUTED_MASK:
 	case COMPUTED_MASK_IMAGE:
 	case COMPUTED_MASK_REPEAT:
 	case COMPUTED_MASK_POSITION_X:
@@ -6219,7 +6249,55 @@ computed_mask_list(
 			if (error != 0)
 				return error;
 		}
-		error = computed_mask_entry(&layer, property, out);
+		if (property == COMPUTED_MASK) {
+			int pos_def;
+			int size_def;
+
+			error = computed_mask_entry(&layer, COMPUTED_MASK_IMAGE, out);
+			pos_def = layer.base.position[0].unit == CSS_UNIT_PERCENT && layer.base.position[0].value == 0.0f &&
+			    layer.base.position[0].offset == 0.0f &&
+			    layer.base.position[1].unit == CSS_UNIT_PERCENT && layer.base.position[1].value == 0.0f &&
+			    layer.base.position[1].offset == 0.0f;
+			size_def = layer.base.size_keyword == CSS_BACKGROUND_SIZE_LENGTHS &&
+			    layer.base.size[0].unit == CSS_UNIT_AUTO && layer.base.size[1].unit == CSS_UNIT_AUTO;
+			if (error == 0 && (!pos_def || !size_def)) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_POSITION, out);
+				if (error == 0 && !size_def) {
+					error = computed_ascii(" / ", out);
+					if (error == 0)
+						error = computed_mask_entry(&layer, COMPUTED_MASK_SIZE, out);
+				}
+			}
+			if (error == 0 && layer.base.repeat != CSS_REPEAT_BOTH) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_REPEAT, out);
+			}
+			if (error == 0 && (layer.origin != 0 || layer.clip != 0)) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_ORIGIN, out);
+				if (error == 0 && layer.origin != layer.clip) {
+					error = computed_ascii(" ", out);
+					if (error == 0)
+						error = computed_mask_entry(&layer, COMPUTED_MASK_CLIP, out);
+				}
+			}
+			if (error == 0 && layer.composite != 0) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_COMPOSITE, out);
+			}
+			if (error == 0 && layer.mode != 0) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_MODE, out);
+			}
+		} else {
+			error = computed_mask_entry(&layer, property, out);
+		}
 		if (error != 0)
 			return error;
 	}
