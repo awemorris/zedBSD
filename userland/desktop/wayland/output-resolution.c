@@ -17,9 +17,9 @@
  * back, a surface of the mode and a new swapchain, the desktop fitted to
  * the new size and the clients told; the driver changes the display's
  * timing at the first present of a frame of the new size.  The opening's
- * first frame proves it (compose->resolution_proving, compose.c); then
+ * frames prove it (compose->resolution_proving, compose.c); then
  * the user has the trial's time to keep it.  A trial not kept, a display
- * that did not show its frame, a client of the trial gone, the session
+ * that did not show them, a client of the trial gone, the session
  * locked, a game shown or the display lost puts the old mode back.  Only
  * a kept trial is written to displays.conf, by the monitor's identity.
  *
@@ -354,8 +354,8 @@ kwl_output_resolution_revert(
 }
 
 /*
- * Takes the first frame of an opening at a new mode: shown (1), or
- * refused by the display (0).
+ * Takes the end of the proof of an opening at a new mode: its frames
+ * shown (1), or refused by the display or lost (0).
  */
 void
 kwl_output_resolution_presented(

@@ -24,7 +24,8 @@
  * image the display shows has).  To enter, window mode's swapchain is
  * closed in a change of the display (display-thread.c: the frame in flight
  * completes first), the display thread makes the game chain, and the lend
- * is sent; window mode's passes go on meanwhile.
+ * is sent; window mode's passes go on meanwhile.  The mode is not entered
+ * while a move or a resolution's trial is not proven yet (compose.c).
  *
  * The present thread, one resident thread of a lane named "present",
  * acquires the chain's images and waits until the display has let go of
@@ -221,6 +222,10 @@ kwl_scanout_pass(
 		return 0;
 	busy = kwl_display_busy(server);
 	if (busy)
+		return 0;
+
+	/* An opening not proven yet keeps the output's swapchain: entering would close it before its frames are shown. */
+	if (server->compose->switch_proving != 0U || server->compose->resolution_proving != 0U)
 		return 0;
 
 	/* Only a window whose chain can draw into the display's images. */
