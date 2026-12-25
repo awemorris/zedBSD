@@ -890,10 +890,14 @@ table_cell_widths(
 		limit = layout_from_px(max_width.value);
 		if (limit < 0)
 			limit = 0;
-		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
+		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER) {
+			/* A limit near the largest length stays there instead of overflowing. */
+			if (limit > INT32_MAX - frame)
+				limit = INT32_MAX - frame;
 			limit += frame;
-		else if (limit < frame)
+		} else if (limit < frame) {
 			limit = frame;
+		}
 		if (*least > limit)
 			*least = limit;
 		if (*most > limit)

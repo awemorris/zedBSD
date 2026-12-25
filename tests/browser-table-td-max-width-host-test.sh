@@ -2,9 +2,9 @@
 # Checks table cell max-width bounds on column min-content and preferred widths:
 # content-box and border-box, border/padding floor, unbreakable words, wrapping
 # text, min-width beating max-width, border-collapse, colspan, table-layout:
-# fixed ignoring row-1 max-width, percentage/calc max-width, wide tables, and
-# nested tables (CSS 2.2 section 10.4, CSS Sizing 3 section 5.2, CSS Tables 3
-# section 4.2).
+# fixed ignoring row-1 max-width, percentage/calc max-width, wide tables,
+# nested tables, huge limits and later changes (CSS 2.2 section
+# 10.4, CSS Sizing 3 section 5.2, CSS Tables 3 section 4.2).
 # Last line: browser-table-td-max-width-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-table-td-max-width-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -151,6 +151,29 @@ check('two-rows-max-width-with-px-width',
 check('nested-table-in-td-max-width',
 	measure('<div style="width:500px"><table><tr><td style="max-width:60px"><table><tr><td>' + I(180) + '</table><td>' + I(20) + '</table></div>'),
 	'TABLE0,84 TD0,62 TABLE1,182 TD1,182 TD62,22');
+
+/* A max-width past the largest length bounds nothing. */
+check('huge-max-width',
+	measure('<div style="width:500px"><table><tr><td style="max-width:99999999px">' + I(180) + '<td style="max-width:1e30px">' + I(40) + '</table></div>'),
+	'TABLE0,224 TD0,182 TD182,42');
+
+/* A max-width set and removed after the first layout moves the columns each time. */
+function columns() {
+	var out = [];
+	w.querySelectorAll('td').forEach(function(e) {
+		out.push(Math.round(e.getBoundingClientRect().width));
+	});
+	return out.join(' ');
+}
+measure('<div style="width:500px"><table><tr><td>' + I(180) + '<td>' + I(40) + '</table></div>');
+var target = w.querySelector('td');
+target.style.maxWidth = '60px';
+check('max-width-set-later', columns(), '62 42');
+target.style.minWidth = '80px';
+check('min-width-set-later', columns(), '82 42');
+target.style.minWidth = '';
+target.style.maxWidth = '';
+check('max-width-removed-later', columns(), '182 42');
 
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
