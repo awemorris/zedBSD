@@ -121,7 +121,6 @@ static int box_table_children(struct layout_tree *tree, struct layout_box *box);
 static int box_wrap_tables(struct layout_tree *tree, struct layout_box *box);
 static int box_table_column(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent);
 static int box_table_column_add(struct layout_tree *tree, struct layout_box *table, const struct css_length *width, const struct css_length *group, int span);
-static int box_column_span(const struct dom_element *element);
 static int box_is_table_part(const struct layout_box *box);
 static struct layout_box *box_anonymous_of(struct layout_tree *tree, const struct layout_box *parent, int display);
 static int box_flex_items(struct layout_tree *tree, struct layout_box *box);
@@ -7038,7 +7037,7 @@ box_table_column(
 
 	/* A column, or a group of no columns of its own. */
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP))
-		return box_table_column_add(tree, parent, &style->width, NULL, box_column_span(element));
+		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
 	own = malloc(sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
@@ -7050,12 +7049,12 @@ box_table_column(
 		error = css_engine_compute(css, (struct dom_element *)child, style, own);
 		if (error != 0 || own->display != CSS_DISPLAY_TABLE_COLUMN)
 			continue;
-		error = box_table_column_add(tree, parent, &own->width, &style->width, box_column_span((struct dom_element *)child));
+		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span"));
 		count++;
 	}
 	free(own);
 	if (error == 0 && count == 0)
-		error = box_table_column_add(tree, parent, &style->width, NULL, box_column_span(element));
+		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
 	return error;
 }
 
@@ -7099,31 +7098,6 @@ box_table_column_add(
 	columns->count++;
 	columns->columns += span;
 	return 0;
-}
-
-/* Reads a column element's span attribute: 1 to the most a table spans. */
-static int
-box_column_span(
-	const struct dom_element *element)
-{
-	const struct vm_string *attribute;
-	size_t index;
-	uint16_t unit;
-	int span;
-
-	attribute = dom_attribute_ascii(element, "span");
-	if (attribute == NULL)
-		return 1;
-	span = 0;
-	for (index = 0; index < attribute->length; index++) {
-		unit = vm_string_at(attribute, index);
-		if (unit < '0' || unit > '9')
-			break;
-		span = span * 10 + (int)(unit - '0');
-		if (span > LAYOUT_TABLE_SPAN_MAX)
-			span = LAYOUT_TABLE_SPAN_MAX;
-	}
-	return span < 1 ? 1 : span;
 }
 
 /* Tells whether a box is a row, a row group or a cell in the flow (a part a table must hold). */
