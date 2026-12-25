@@ -20,6 +20,7 @@ CONFIG_DRIVER_HID                 := y
 
 # The kernel built for an emulator's virt board instead of the SoC, so that
 # the code the SoC's CPU runs can be tried without the board.
+#  - Depends: CONFIG_DRIVER_PCI
 CONFIG_MP1_QEMU_VIRT              := n
 
 # The CPU flags of the userland: the harts have no compressed instructions
@@ -27,8 +28,8 @@ CONFIG_MP1_QEMU_VIRT              := n
 # itself, as it is read by another make.
 MP1_USER_ARCH                     := -march=rv64g -mabi=lp64d -ffp-contract=off
 
-# The command line the device tree gives the kernel: the root is found by
-# its GPT name, and one hart runs.
+# The kernel's command line: the root is found by its GPT name, and one
+# hart runs.
 MP1_BOOTARGS                      := rootpart=PARTLABEL=zedBSD-root cpus=1
 
 # The size of the small root in the initial ramdisk, or 0 for no ramdisk.
@@ -40,10 +41,6 @@ MP1_RAMDISK_MIB                    = $(if $(filter 0,$(RAMDISK_ROOT_MIB)),0,$(sh
 
 # The list of what the small root takes from the full root.
 MP1_RAMDISK_LIST                  := mk/platform-mp1/ramdisk-root.list
-
-# The GPT name of the SD card's root.  With a ramdisk, which holds a root of
-# the same name, the card's root takes another one; it is derived and not set.
-MP1_SD_ROOT_LABEL                  = $(if $(filter 0,$(RAMDISK_ROOT_MIB)),zedBSD-root,zedBSD-root-sd)
 
 CONFIG_USERLAND_PROGRAMS          += \
 	admin \

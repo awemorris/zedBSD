@@ -58,6 +58,9 @@ MP1_PLATFORM_SOURCES := \
 	src/kern/platform/riscv-virt.c \
 	src/drivers/platform/riscv-virt/virt-pci.c \
 	src/drivers/pci/pci-ecam-fdt.c
+# The choice is also a compile flag, so that a change of it rebuilds the
+# kernel: the source lists alone would leave the other board's kernel.
+KERN_CPPFLAGS += -DCONFIG_MP1_QEMU_VIRT=1
 else
 MP1_BSP_SOURCES := src/hal/riscv64/bsp-mp1/board.c
 MP1_PLATFORM_SOURCES := src/kern/platform/mp1.c

@@ -310,13 +310,19 @@ open_tree(
 
 	/* Finds the device tree's physical range the hardware layer kept. */
 	fdt_range = hal_get_arch_handoff("riscv64.fdt");
-	if (fdt_range == NULL)
+	if (fdt_range == NULL) {
+		kern_logf("mp1: no device tree was handed over\n");
 		return;
+	}
 
 	/* Finds the tree in the direct map. */
 	blob = kern_pmem_to_kernel((hal_physaddr_t)fdt_range[0]);
-	if (blob == NULL)
+	if (blob == NULL) {
+		kern_logf("mp1: device tree at %llx, %llu bytes, is outside managed memory\n",
+			  (unsigned long long)fdt_range[0],
+			  (unsigned long long)fdt_range[1]);
 		return;
+	}
 
 	/* Refuses a tree whose header does not check out. */
 	error = drv_fdt_open(&tree, blob, MP1_FDT_READ_LIMIT);
@@ -418,12 +424,12 @@ publish_ramdisk(
 	 */
 	first = kern_pmem_to_kernel((hal_physaddr_t)physical);
 	if (first == NULL)
-		return EFAULT;
+		goto unusable;
 	last = kern_pmem_to_kernel((hal_physaddr_t)(physical + size - 1));
 	if (last == NULL)
-		return EFAULT;
+		goto unusable;
 	if ((uint64_t)(last - first) != size - 1)
-		return EFAULT;
+		goto unusable;
 
 	/* Publishes the memory as the ramdisk's disk. */
 	error = drv_ramdisk_create("ram0", first, size, &ramdisk);
@@ -439,4 +445,11 @@ publish_ramdisk(
 
 	/* Succeeded: the ramdisk is a disk. */
 	return 0;
+
+unusable:
+	/* Says which range was refused; otherwise the board only lacks a boot device. */
+	kern_logf("mp1: ramdisk at %llx, %llu bytes, is not in one piece of managed memory\n",
+		  (unsigned long long)physical,
+		  (unsigned long long)size);
+	return EFAULT;
 }
