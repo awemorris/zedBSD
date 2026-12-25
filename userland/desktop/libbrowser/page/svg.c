@@ -198,6 +198,7 @@ struct svg_style {
 	/* The alpha its paints are scaled by: its own opacity and its ancestors' not drawn on a layer. */
 	float opacity;
 	enum svg_rule rule;
+	enum svg_rule clip_rule;
 	uint32_t stroke;
 	int stroke_none;
 	float stroke_width;
@@ -1181,6 +1182,7 @@ svg_style_start(
 	style->fill_opacity = 1.0f;
 	style->opacity = 1.0f;
 	style->rule = SVG_NONZERO;
+	style->clip_rule = SVG_NONZERO;
 	style->stroke = 0xff000000U;
 	style->stroke_none = 1;
 	style->stroke_width = 1.0f;
@@ -1973,6 +1975,7 @@ svg_paint_shape(
 	const struct dom_node *top;
 	const struct svg_source *use;
 	enum svg_server server;
+	enum svg_rule rule;
 	uint32_t color;
 	uint32_t solid;
 	float alpha;
@@ -2027,10 +2030,15 @@ svg_paint_shape(
 		}
 	}
 
+	/* A clipPath fills its geometry using clip-rule rather than fill-rule. */
+	rule = style->rule;
+	if (canvas->run->clip_count > canvas->run->mask_count)
+		rule = style->clip_rule;
+
 	/* Filled. */
 	canvas->run->hit_covered = 0;
 	if (alpha > 0.0f && !style->fill_none && shape->count >= 3U)
-		error = svg_fill_source(canvas, shape, color, alpha, style->rule, use);
+		error = svg_fill_source(canvas, shape, color, alpha, rule, use);
 
 	/* The fill's tile is done with. */
 	svg_tile_release(&tile);
@@ -4931,6 +4939,11 @@ svg_style_apply(
 			style->rule = SVG_EVENODD;
 		else if (strncmp(value, "nonzero", 7) == 0)
 			style->rule = SVG_NONZERO;
+	} else if (strcmp(name, "clip-rule") == 0) {
+		if (strncmp(value, "evenodd", 7) == 0)
+			style->clip_rule = SVG_EVENODD;
+		else if (strncmp(value, "nonzero", 7) == 0)
+			style->clip_rule = SVG_NONZERO;
 	} else if (strcmp(name, "font-size") == 0) {
 		cursor = value;
 		if (svg_number(&cursor, &number) && number >= 0.0f) {
@@ -5209,7 +5222,7 @@ svg_style_read(
 	int root)
 {
 	/* font-size first: the element's own em lengths (stroke-width's) are of it. */
-	static const char *names[] = { "font-size", "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
+	static const char *names[] = { "font-size", "fill", "fill-opacity", "opacity", "fill-rule", "clip-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
 	    "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "color",
 	    "font-weight", "font-family", "text-anchor", "dominant-baseline", "alignment-baseline", "visibility" };
 	struct wb_buffer buffer;
@@ -9601,6 +9614,7 @@ svg_draw_clipped(
 	int allowed;
 	int masks;
 	int styled;
+	int hidden;
 	int error;
 
 	/* Clip paths and masks nested too deep draw nothing. */
@@ -9671,6 +9685,7 @@ svg_draw_clipped(
 		plain.fill_opacity = 1.0f;
 		plain.opacity = 1.0f;
 		plain.rule = SVG_NONZERO;
+		plain.clip_rule = SVG_NONZERO;
 		plain.stroke_none = 1;
 		plain.stroke_width = 1.0f;
 		plain.stroke_opacity = 1.0f;
@@ -9680,6 +9695,10 @@ svg_draw_clipped(
 		if (masks) {
 			canvas->run->use_styled = canvas->run->use_count;
 			svg_content_start(canvas->run, clip, &plain);
+		} else {
+			hidden = 0;
+			svg_style_read(clip, &plain, &hidden, 0);
+			svg_style_clip(canvas->run, &plain);
 		}
 		error = svg_walk(&mask, &clip->node, &content, &plain, depth + 1);
 		canvas->run->use_styled = styled;
@@ -9714,6 +9733,8 @@ svg_content_start(
 	/* The initial values that differ from a clip path's; whether the element itself is displayed does not matter. */
 	style->fill = 0xff000000U;
 	style->color = 0xff000000U;
+	style->rule = SVG_NONZERO;
+	style->clip_rule = SVG_NONZERO;
 	style->stroke_miterlimit = 4.0f;
 	style->font_size = 16.0f;
 	style->font_weight = 400;
