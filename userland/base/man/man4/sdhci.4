@@ -39,6 +39,9 @@ the driver names another rate.
 It then asks the card for a bus of four data lines, and the bus stays on one
 line when the card refuses.
 A high-capacity card is addressed by block and an older one by byte.
+A card whose CSD does not agree with its operating conditions about which of
+the two it is gets refused, since every block would go to a wrong place; one that
+is being initialized again is then tried again.
 The card detect line, where the platform gives one, is only reported in the
 boot log; the card is initialized whatever it says.
 .PP
@@ -64,6 +67,14 @@ with
 and so is every control request that the disk layer of
 .BR disk (4)
 does not answer itself.
+.PP
+The card also reports errors in its status, such as a block that it could not
+program, which the controller does not see.
+A read or write whose command, or a write whose stop or status query after it,
+reports such an error fails like any other failed run.
+A block that fails every try ends the request with
+.BR EIO .
+The stop of a read is not looked at.
 .PP
 When a run fails, the driver brings the card back to the transfer state, and
 moves the run again one block at a time, with up to three tries for each block.
@@ -208,6 +219,9 @@ The Raspberry Pi 4 platform found the card on the controller at 0xfe300000.
 .TP
 .B sdhci: %s of block %llu succeeded on attempt %u
 A transfer failed, or succeeded after a failure.
+.TP
+.B sdhci: the card reported an error (card status %08x)
+The status of the card named an error of the transfer; the transfer failed.
 .TP
 .B sdhci: the card did not return to the transfer state (error %d); initializing it again
 .TP

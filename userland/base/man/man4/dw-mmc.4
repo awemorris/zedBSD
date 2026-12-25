@@ -52,6 +52,10 @@ runs the clock at the default speed (25 MHz, or the nearest lower rate that the
 card interface clock divides to), widens the bus to four lines
 when the slot and the card allow it, and moves to high speed when the slot
 allows it and the card supports the switch function.
+A card whose CSD does not agree with its operating conditions about whether it
+is addressed by block or by byte is refused with
+.BR EIO ,
+since every block would go to a wrong place.
 The kernel holds the card clock of this slot to 25 MHz at most.
 The source gives the reason that the processor did not empty the FIFO fast
 enough for a 4-bit bus at a higher rate in measurements on the board.
@@ -82,11 +86,21 @@ between the tries.
 A run of several blocks that never moves is moved again one block at a time,
 each block with its own tries.
 A block that fails every try is tried at half the card clock, repeatedly, until
-it moves or the clock would fall below 5 MHz.
+it moves or the clock would fall below 5 MHz, unless the card itself reported an
+error for it (see below).
 A card that cannot be brought back to the transfer state in three attempts is
 taken as gone: the disk is closed, every later request fails with
 .BR ENXIO ,
 and a mount of the disk can only be released by force.
+.PP
+The card also reports errors in its status, such as a block that it could not
+program, which the controller does not see.
+A run whose command, stop or status query after a write reports such an error
+is tried again like any other failed run, and fails with
+.B EIO
+when it keeps failing.
+The card clock is not lowered for such an error: the bus was not at fault, so a
+slower clock does not cure it.
 .PP
 When the slot had a card at the boot, the kernel watches it once the root file
 system is mounted.
@@ -151,6 +165,9 @@ The controller and the card, logged when the disk is published.
 .TP
 .B dw-mmc: %s of %u blocks at %llu failed (%d, status %x), try %u (errors %llu)
 A run failed.
+.TP
+.B dw-mmc: the card reported an error (card status %08x)
+The status of the card named an error of the run; the run failed.
 .TP
 .B dw-mmc: %s of %u blocks at %llu moved a block at a time (errors %llu, split runs %llu)
 .TP
