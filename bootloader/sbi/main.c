@@ -34,6 +34,9 @@ struct sbi_machine sbi_machine;
 
 static void zero_bss(void);
 static void prepare_hart(uint64_t hart);
+static void protect_firmware(void);
+static void open_cache_operations(void);
+static int mailbox_usable(uint64_t address);
 static void collect_harts(uint64_t boot);
 __attribute__((noreturn)) static void halt_for_good(void);
 
@@ -157,7 +160,10 @@ sbi_panic(
  * Marks the calling hart as failed, before anything that could fail again.
  *
  * A hart already marked failed while it was saying why: it stops at once,
- * without a word, so that a fault that repeats cannot repeat for ever.
+ * without a word, so that a fault that repeats cannot repeat for ever.  If it
+ * was printing, the console is given up, so that the harts that go on do not
+ * trap on it; that one word is all this second way writes outside its stack
+ * and its hart's record.
  */
 void
 sbi_panic_begin(
@@ -173,8 +179,19 @@ sbi_panic_begin(
 	flags = __atomic_fetch_or(&record->flags, SBI_HART_FAILED, __ATOMIC_ACQ_REL);
 
 	/* The second failure says nothing more. */
-	if ((flags & SBI_HART_FAILED) != 0)
+	if ((flags & SBI_HART_FAILED) != 0) {
+		/* A trap while printing is the console's. */
+		if ((flags & SBI_HART_SAYING) != 0)
+			sbi_uart_drop();
+
 		halt_for_good();
+	}
+
+	/* A fence this hart was running must not keep the others out for good. */
+	sbi_hart_release_fence();
+
+	/* What follows until sbi_panic_end() has printed is the saying why. */
+	__atomic_fetch_or(&record->flags, SBI_HART_SAYING, __ATOMIC_ACQ_REL);
 }
 
 /*
@@ -199,8 +216,11 @@ sbi_panic_end(
 	sbi_uart_puts(text);
 	sbi_uart_puts("\n");
 
-	/* Only a hart that arrived is ever sent a reset. */
+	/* It is said: a trap from here on is not the console's doing. */
 	record = sbi_hart_record(hart);
+	__atomic_fetch_and(&record->flags, ~SBI_HART_SAYING, __ATOMIC_ACQ_REL);
+
+	/* Only a hart that arrived is ever sent a reset. */
 	flags = __atomic_load_n(&record->flags, __ATOMIC_ACQUIRE);
 	if ((flags & SBI_HART_ARRIVED) != 0) {
 		/* The software interrupt alone wakes it, for the reset request. */
@@ -229,7 +249,7 @@ zero_bss(
  * supervisor may access, the delegations and its own interrupt devices.
  *
  * Procedure referenced: Privileged Architecture 1.12, sections 3.1.8 (trap
- * delegation), 3.1.11 (mcounteren) and 3.7 (physical memory protection).
+ * delegation) and 3.1.11 (mcounteren).
  */
 static void
 prepare_hart(
@@ -244,10 +264,13 @@ prepare_hart(
 	SBI_CSR_WRITE(SBI_CSR_MSCRATCH, 0);
 	SBI_CSR_WRITE(SBI_CSR_MTVEC, (uintptr_t)sbi_trap_entry);
 
-	/* One PMP entry gives the supervisor and user all memory, where there is PMP. */
-	present = sbi_csr_try_write_pmpaddr0(~(uint64_t)0);
+	/* The firmware's memory closed and the rest open to the supervisor and user, where there is PMP. */
+	present = sbi_csr_try_write_pmpaddr0(SBI_PMPADDR_FIRMWARE);
 	if (present)
-		sbi_csr_try_write_pmpcfg0(SBI_PMPCFG_ALL);
+		protect_firmware();
+
+	/* The cache-block operations run below machine mode, where the hart has the register. */
+	open_cache_operations();
 
 	/* The counters are readable below machine mode, where there is the register. */
 	sbi_csr_try_write_mcounteren(SBI_COUNTEREN_ALL);
@@ -290,6 +313,86 @@ prepare_hart(
 }
 
 /*
+ * Sets the pair of PMP entries that close the firmware's memory, pmpaddr0
+ * already naming it.  A hart without a second entry that holds gets the one
+ * entry that opens all memory, as the supervisor could reach none otherwise.
+ *
+ * Procedure referenced: Privileged Architecture 1.12, section 3.7 (physical
+ * memory protection; an entry the hart lacks reads as zero).
+ */
+static void
+protect_firmware(
+	void)
+{
+	uint64_t address;
+	uint64_t config;
+	int second;
+
+	/* Writes both entries and keeps them if they read back as written. */
+	second = sbi_csr_try_write_pmpaddr1(~(uint64_t)0);
+	if (second) {
+		sbi_csr_try_write_pmpcfg0(SBI_PMPCFG_CLOSED_THEN_ALL);
+		SBI_CSR_READ(SBI_CSR_PMPADDR0, address);
+		SBI_CSR_READ(SBI_CSR_PMPCFG0, config);
+		if (address == SBI_PMPADDR_FIRMWARE && (config & SBI_PMPCFG_PAIR_MASK) == SBI_PMPCFG_CLOSED_THEN_ALL)
+			return;
+	}
+
+	/* With one entry the firmware stays open: that entry gives all memory. */
+	sbi_csr_try_write_pmpaddr0(~(uint64_t)0);
+	sbi_csr_try_write_pmpcfg0(SBI_PMPCFG_ALL);
+}
+
+/*
+ * Lets the supervisor run cbo.inval, cbo.clean and cbo.flush, and lets it
+ * grant them to user code.
+ *
+ * cbo.inval is set to flush: a line written and not yet in memory, the
+ * firmware's or another program's, then cannot be thrown away from below.  A
+ * driver writes its buffer back before it hands it over, so a flush serves it.
+ */
+static void
+open_cache_operations(
+	void)
+{
+	uint64_t number;
+	int present;
+
+	/* A hart without the register has nothing to open. */
+	present = sbi_csr_try_read_menvcfg(&number);
+	if (!present)
+		return;
+
+	/* Changes the two fields alone. */
+	number &= ~(uint64_t)SBI_ENVCFG_CBIE_MASK;
+	number |= SBI_ENVCFG_CBIE_FLUSH | SBI_ENVCFG_CBCFE;
+	sbi_csr_try_write_menvcfg(number);
+}
+
+/*
+ * Tells whether the firmware may write the two words of a mailbox at address:
+ * on an 8-byte boundary and outside the firmware's own memory.
+ */
+static int
+mailbox_usable(
+	uint64_t address)
+{
+	uint64_t reserved_end;
+
+	/* A misaligned store would trap in machine mode. */
+	if ((address & 7U) != 0)
+		return 0;
+
+	/* A store into the firmware would spoil it. */
+	reserved_end = (uint64_t)SBI_FIRMWARE_BASE + SBI_RESERVED_SIZE;
+	if (address < reserved_end && address + 2U * sizeof(uint64_t) > SBI_FIRMWARE_BASE)
+		return 0;
+
+	/* Succeeded: the mailbox can be written. */
+	return 1;
+}
+
+/*
  * Calls the harts the tree releases through a mailbox, waits a while for
  * every expected hart, and closes the door on the late ones.
  *
@@ -308,8 +411,11 @@ collect_harts(
 	uint32_t waiting;
 	uint32_t state;
 	uint32_t expected;
+	uint32_t called;
+	int usable;
 
 	/* Calls each mailbox hart: its argument, then the entry, then an interrupt to wake it. */
+	called = 0;
 	for (hart = 0; hart < SBI_HART_MAX; hart++) {
 		/* The boot hart is here, and a hart the tree does not name is left alone. */
 		if (hart == boot || (sbi_machine.hart_present & (1U << hart)) == 0)
@@ -318,6 +424,15 @@ collect_harts(
 		/* A hart with no mailbox comes by itself. */
 		if (sbi_machine.release_address[hart] == 0)
 			continue;
+
+		/* A hart whose mailbox cannot be written is not called, and so is left out. */
+		usable = mailbox_usable(sbi_machine.release_address[hart]);
+		if (!usable) {
+			sbi_uart_puts("SBI: hart ");
+			sbi_uart_puthex(hart);
+			sbi_uart_puts(" not called: its cpu-release-addr is not usable\n");
+			continue;
+		}
 
 		/* The entry is written after the argument, as the entry is what the hart waits for. */
 		mailbox = (volatile uint64_t *)(uintptr_t)sbi_machine.release_address[hart];
@@ -328,6 +443,7 @@ collect_harts(
 
 		/* Wakes it, with no request to carry out. */
 		sbi_hart_send(1U << hart, 0U);
+		called |= 1U << hart;
 	}
 
 	/* Waits until none is absent, or the time is up. */
@@ -363,8 +479,8 @@ collect_harts(
 	 * must not jump into memory that is being reloaded.
 	 */
 	for (hart = 0; hart < SBI_HART_MAX; hart++) {
-		/* Only another hart's mailbox was written. */
-		if (hart == boot || sbi_machine.release_address[hart] == 0)
+		/* Only a mailbox that was written. */
+		if ((called & (1U << hart)) == 0)
 			continue;
 
 		/* Empties the entry first, then the argument. */

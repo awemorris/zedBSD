@@ -33,6 +33,12 @@
 #define TIMER_MICROSECONDS		1000000ULL
 
 /*
+ * How many reads of a counter that does not move end a wait: a clock that
+ * has stopped must not hold the hart for good.
+ */
+#define TIMER_STALL_READS		1000000U
+
+/*
  * The CLINT's base and the counter's frequency in hertz, set once by the
  * boot hart before any other hart uses the timer; 0 until then.
  */
@@ -180,7 +186,7 @@ sbi_timer_quiet(
 }
 
 /*
- * Waits at least the given time.
+ * Waits at least the given time, as long as the counter moves.
  */
 void
 sbi_timer_wait_us(
@@ -189,15 +195,31 @@ sbi_timer_wait_us(
 	uint64_t start;
 	uint64_t ticks;
 	uint64_t now;
+	uint64_t last;
+	uint32_t still;
 
 	/* Turns the time into counter ticks, rounding up. */
 	ticks = (microseconds * timer_timebase + TIMER_MICROSECONDS - 1U) / TIMER_MICROSECONDS;
 
-	/* Polls until that many have passed. */
+	/* Polls until that many have passed, or the counter stays where it is. */
 	start = sbi_timer_now();
+	last = start;
+	still = 0;
 	for (;;) {
 		now = sbi_timer_now();
 		if (now - start >= ticks)
+			break;
+
+		/* A counter that moves is waited for. */
+		if (now != last) {
+			last = now;
+			still = 0;
+			continue;
+		}
+
+		/* One that never does is given up on. */
+		still++;
+		if (still >= TIMER_STALL_READS)
 			break;
 	}
 }
