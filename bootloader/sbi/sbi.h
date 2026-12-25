@@ -72,14 +72,16 @@
  *
  * ARRIVED is set once the hart runs the firmware, DEPARTED once it has left
  * for the reset vector, FAILED when it has stopped on a firmware error and
- * will serve no request but a reset again, SAYING while it prints why, and
- * WAITS_RESET once it waits for nothing else than a reset.
+ * will serve no request but a reset again, SAYING while it prints why,
+ * WAITS_RESET once it waits for nothing else than a reset, and HALTED once it
+ * has stopped for good and serves nothing.
  */
 #define SBI_HART_ARRIVED		0x1U
 #define SBI_HART_DEPARTED		0x2U
 #define SBI_HART_FAILED			0x4U
 #define SBI_HART_WAITS_RESET		0x8U
 #define SBI_HART_SAYING			0x10U
+#define SBI_HART_HALTED			0x20U
 
 /*
  * The hart states beside the specification's four: a hart that has not
@@ -169,6 +171,17 @@ struct sbi_hart {
 	uint64_t mvendorid;		/* 0 where the register is missing */
 	uint64_t marchid;
 	uint64_t mimpid;
+};
+
+/*
+ * A wait that ends when its time has passed or the counter stands still, so
+ * that a clock that has stopped holds no hart for good.
+ */
+struct sbi_wait {
+	uint64_t start;		/* the counter when it began */
+	uint64_t ticks;		/* how long it lasts */
+	uint64_t last;		/* the counter as last read */
+	uint32_t still;		/* the reads since it last moved */
 };
 
 /* trap.S reads the record and builds the frame by these numbers. */
@@ -289,9 +302,9 @@ enum sbi_fetch_result sbi_fetch_word(uint64_t satp, uint64_t pc, sbi_read_ram re
  * returns the bits it took.  sbi_hart_running_set() keeps the harts of a
  * set that run a supervisor.  sbi_hart_fence() is the remote fence of the
  * set; start, size and asid mean what the extension says.
- * sbi_hart_release_fence() gives up the fence a failing hart holds.  The two
- * waits hold a hart that runs no supervisor: one until it is started, the
- * other for good.
+ * sbi_hart_release_fence() gives up the fence a failing hart holds; from
+ * then every remote fence flushes everything.  The two waits hold a hart that
+ * runs no supervisor: one until it is started, the other for good.
  */
 struct sbi_hart *sbi_hart_record(uint64_t hart);
 uint64_t sbi_hart_current(void);
@@ -325,6 +338,14 @@ void sbi_timer_quiet(uint64_t hart);
 void sbi_timer_wait_us(uint64_t microseconds);
 
 /*
+ * sbi_timer_wait_begin() starts a wait of the given time and
+ * sbi_timer_wait_over() tells, each time round the caller's loop, whether it
+ * has ended.
+ */
+void sbi_timer_wait_begin(struct sbi_wait *wait, uint64_t microseconds);
+int sbi_timer_wait_over(struct sbi_wait *wait);
+
+/*
  * uart.c.  The console of the machine.  With no UART the output is
  * dropped.  sbi_uart_puts() ends each line with a carriage return and a
  * line feed; sbi_uart_putc() sends the byte as it is.  sbi_uart_drop()
@@ -342,7 +363,8 @@ int sbi_uart_dropped(void);
 /*
  * reset.c.  sbi_reset_supported() tells whether the machine can do the
  * reset type.  sbi_reset() carries it out and does not return; it returns
- * only with the error to report where a hart the reset needs has stopped.
+ * only with the error to report where a hart the reset needs is not there to
+ * take it.
  * sbi_reset_depart() is what a hart does on a reset request.
  */
 int sbi_reset_supported(uint32_t type);
