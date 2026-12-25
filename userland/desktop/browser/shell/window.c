@@ -371,6 +371,11 @@ window_event(
 		if (input->code == SHELL_POST_ACK && window->render != NULL)
 			shell_render_ack(window->render);
 		break;
+	case KL_WINDOW_PASTE:
+		/* A paste a read of the view's asked for is over: the view is answered. */
+		if (window->clipboard != NULL)
+			shell_clipboard_paste(window->clipboard, window->kui, input->id, (int)input->code);
+		break;
 	case KL_WINDOW_VIDEO_CAPS:
 		/* What the compositor can show under the window changed: the view is told. */
 		if (window->video != NULL)
