@@ -517,7 +517,7 @@ Rules that keep type 1 coherent with devices that do not snoop the CPU's caches:
 - One memory has one CPU mapping type for its whole life. A repeated export and an import name the same type; an export whose description names another type is refused, and an import that does is refused as an invalid external handle.
 - The kernel cleans a new run's zeros to RAM before the GPU or the display can read it, and cleans an imported cached run again.
 - The GPU and the video block never write a cached run: binding any other resource, or a video session picture, to type 1 fails, and the copy paths refuse a cached run.
-- The application makes its writes visible with `vkFlushMappedMemoryRanges`, which cleans the lines of the range (`dc cvac`, then one `dsb sy`); `VK_WHOLE_SIZE` ends at the end of the mapping. There is nothing to invalidate, so `vkInvalidateMappedMemoryRanges` on type 1 fails with `VK_ERROR_OUT_OF_DEVICE_MEMORY`.
+- The application makes its writes visible with `vkFlushMappedMemoryRanges`, which cleans the lines of the range (`dc cvac`, then one `dsb sy`); `VK_WHOLE_SIZE` ends at the end of the mapping. No device writes type 1, so `vkInvalidateMappedMemoryRanges` checks the range and succeeds without a cache operation.
 - A thread may move to another CPU between its cleans and its `dsb`, so the context switch completes the departing CPU's maintenance first.
 - libvulkan shows noncoherent host-visible types only where it can clean the caches itself (zedBSD on arm64); elsewhere it hides them.
 

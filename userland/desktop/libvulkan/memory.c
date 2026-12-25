@@ -63,7 +63,7 @@ static VkResult memory_export(struct VkDevice_T *device, struct memory_allocatio
 static VkResult memory_unmap(struct VkDevice_T *device, struct memory_allocation *allocation);
 static void memory_native_free(struct VkDevice_T *device, struct vulkan_memory *memory);
 static void memory_lost(struct VkDevice_T *device);
-static VkResult memory_ranges(struct VkDevice_T *device, uint32_t count, const VkMappedMemoryRange *ranges, VkBool32 flush);
+static VkResult memory_ranges(struct VkDevice_T *device, uint32_t count, const VkMappedMemoryRange *ranges);
 #ifdef VULKAN_NONCOHERENT_FLUSH
 static void memory_clean_range(const struct vulkan_memory *memory, const VkMappedMemoryRange *range);
 #ifdef VULKAN_CACHE_FLUSH_TESTING
@@ -699,7 +699,7 @@ vkFlushMappedMemoryRanges(
 
 	/* Validate every range before establishing the host write ordering boundary. */
 	owner = vulkan_device(device);
-	status = memory_ranges(owner, memoryRangeCount, pMemoryRanges, VK_TRUE);
+	status = memory_ranges(owner, memoryRangeCount, pMemoryRanges);
 	if (status != VK_SUCCESS)
 		return status;
 
@@ -738,11 +738,15 @@ vkInvalidateMappedMemoryRanges(
 
 	/* This operation does not substitute for a fence or queue completion wait. */
 	owner = vulkan_device(device);
-	status = memory_ranges(owner, memoryRangeCount, pMemoryRanges, VK_FALSE);
+	status = memory_ranges(owner, memoryRangeCount, pMemoryRanges);
 	if (status != VK_SUCCESS)
 		return status;
 
-	/* Succeeded: validated coherent ranges now cross a CPU ordering boundary. */
+	/*
+	 * Succeeded: validated ranges now cross a CPU ordering boundary.  A
+	 * noncoherent range needs no more: no device writes memory of such a
+	 * type, so the CPU's caches never hold older bytes than RAM.
+	 */
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	return VK_SUCCESS;
 }
@@ -1724,27 +1728,17 @@ memory_lost(
 	return;
 }
 
-/* Checks mapped ranges for a flush (flush true) or an invalidate, without pretending to support what a type cannot do. */
+/* Checks mapped ranges for a flush or an invalidate, without pretending to support a type whose caches this library cannot clean. */
 static VkResult
 memory_ranges(
 	struct VkDevice_T *device,
 	uint32_t count,
-	const VkMappedMemoryRange *ranges,
-	VkBool32 flush)
+	const VkMappedMemoryRange *ranges)
 {
 	struct vulkan_memory *memory;
 	VkDeviceSize bytes;
 	uint32_t index;
 	VkResult status;
-	VkBool32 flushable;
-
-	/* Only a flush of a noncoherent type can be served, and only where the CPU's caches can be cleaned. */
-	flushable = VK_FALSE;
-#ifdef VULKAN_NONCOHERENT_FLUSH
-	flushable = flush;
-#else
-	(void)flush;
-#endif
 
 	/* Device loss and absent arrays are reported before any range is inspected. */
 	if (device == NULL ||
@@ -1766,15 +1760,11 @@ memory_ranges(
 		    ranges[index].sType != VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE)
 			return VK_ERROR_MEMORY_MAP_FAILED;
 
-		/* A noncoherent type is only ever written by the host, so it has nothing to invalidate. */
-		if ((memory->properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0 && flushable == VK_FALSE) {
-#ifdef VULKAN_NONCOHERENT_FLUSH
-			/* One of the two failures the invalidate lists. */
-			return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-#else
+#ifndef VULKAN_NONCOHERENT_FLUSH
+		/* A noncoherent type is served only where the CPU's caches can be cleaned. */
+		if ((memory->properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
 			return VK_ERROR_FEATURE_NOT_PRESENT;
 #endif
-		}
 
 		/* The starting byte must belong to both the allocation and its current view. */
 		if (ranges[index].offset < memory->mapped_offset || ranges[index].offset >= memory->bytes)

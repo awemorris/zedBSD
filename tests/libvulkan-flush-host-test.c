@@ -173,8 +173,11 @@ main(void)
 	CHECK(send(&noncoherent, 256, 1001, 1) == VK_ERROR_MEMORY_MAP_FAILED);
 	CHECK(line_count == 0 && waits == 0);
 
-	/* Nothing to invalidate for the noncoherent type: it reports a listed failure. */
-	CHECK(send(&noncoherent, 256, 64, 0) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+	/* Nothing to invalidate for the noncoherent type: a range in the mapping succeeds with no cache operation, one outside is refused. */
+	CHECK(send(&noncoherent, 256, 64, 0) == VK_SUCCESS);
+	CHECK(send(&noncoherent, 256, VK_WHOLE_SIZE, 0) == VK_SUCCESS);
+	CHECK(send(&noncoherent, 1300, 64, 0) == VK_ERROR_MEMORY_MAP_FAILED);
+	CHECK(line_count == 0 && waits == 0);
 
 	/* A coherent allocation is ordered only, never cleaned. */
 	map(&coherent, cached | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, BYTES);
