@@ -12,7 +12,8 @@
  * in dependency order, starts the secondary CPUs, and hands device discovery
  * over to kernel_main()'s worker. Small allocations come from a
  * fixed heap in the kernel image and large ones from page-backed physical
- * memory, both under the one kernel heap lock.
+ * memory, both under the one kernel heap lock.  A large one is one physical
+ * run; when none is left that long it comes from a reserve taken at boot.
  */
 
 #include <stddef.h>
@@ -66,6 +67,15 @@
 #define KERNEL_LARGE_THRESHOLD (2U * KERN_PAGE_SIZE)
 #define KERNEL_ALLOCATION_ALIGNMENT 16U
 
+/*
+ * The reserve for large allocations: this share of the RAM, at most MAX, and
+ * none when it is below MIN.  Compiling the browser's largest shader holds
+ * about 2.4 MiB at once, in runs of up to 780 KiB.
+ */
+#define KERNEL_RESERVE_SHARE 256U
+#define KERNEL_RESERVE_MIN (1024U * 1024U)
+#define KERNEL_RESERVE_MAX (8U * 1024U * 1024U)
+
 /* Marks a live large allocation's header, so kern_free() finds it without a search. */
 #define KERNEL_LARGE_MAGIC 0x6b6c617267656d6bULL
 
@@ -107,6 +117,9 @@ static uint8_t kernel_heap_storage[KERNEL_HEAP_SIZE]
 static struct kern_heap kernel_heap;
 static atomic_uint_t kernel_heap_lock;
 static struct kernel_large_allocation *kernel_large_allocations;
+
+/* The reserve, empty until kernel_reserve_init(), under kernel_heap_lock too. */
+static struct kern_heap kernel_reserve;
 
 #ifdef KERN_KERNEL_HEAP_TRACE
 /* Private QMP-readable provenance; all writers hold kernel_heap_lock. */
@@ -152,6 +165,7 @@ static bool kernel_heap_lock_enter(void);
 static void kernel_heap_lock_leave(bool enabled);
 static void *kernel_allocate(size_t size, enum kernel_large_kind kind);
 static void *kern_malloc_uncharged(size_t size);
+static void kernel_reserve_init(void);
 
 /*
  * Allocates kernel memory.
@@ -249,7 +263,16 @@ kernel_allocate(
 			   &memory.paddr) != HAL_OK) {
 		if (kind == KERNEL_LARGE_CHARGED)
 			vm_phys_kernel_cancel(pages);
-		return NULL;
+
+		/* The reserve is for long runs of the kernel's own. */
+		if (kind != KERNEL_LARGE_CHARGED || size < KERNEL_LARGE_THRESHOLD)
+			return NULL;
+
+		/* Whole pages with the header in front, so that no block shares a cache line with the next one's header. */
+		enabled = kernel_heap_lock_enter();
+		result = kern_heap_alloc(&kernel_reserve, pages * KERN_PAGE_SIZE - header_size);
+		kernel_heap_lock_leave(enabled);
+		return result;
 	}
 	if (kind == KERNEL_LARGE_CHARGED)
 		vm_phys_kernel_settle(pages);
@@ -337,6 +360,14 @@ kern_free(
 	if (address >= (uintptr_t)kernel_heap.begin &&
 	    address < (uintptr_t)kernel_heap.end) {
 		kern_heap_free(&kernel_heap, pointer);
+		kernel_heap_lock_leave(enabled);
+		return;
+	}
+
+	/* Returns a block of the reserve, whose pages stay counted, to it. */
+	if (address >= (uintptr_t)kernel_reserve.begin &&
+	    address < (uintptr_t)kernel_reserve.end) {
+		kern_heap_free(&kernel_reserve, pointer);
 		kernel_heap_lock_leave(enabled);
 		return;
 	}
@@ -506,6 +537,9 @@ kernel_entry(
 		hal_fatal(__FILE__, __LINE__,
 			  "buffer cache initialization failed");
 
+	/* Sets the reserve aside while the memory is still in long runs. */
+	kernel_reserve_init();
+
 	/* Lets the platform read the boot CPU on itself, before the others start. */
 	if (kern_platform_cpu_start != NULL)
 		kern_platform_cpu_start(0U);
@@ -623,6 +657,26 @@ kernel_secondary_entry(
 	/* Joins the thread system and the scheduler. */
 	thread_init_secondary(cpu);
 	sched_secondary_init(cpu);
+}
+
+/* Sets the reserve aside: one large allocation, counted once and never given back. */
+static void
+kernel_reserve_init(
+	void)
+{
+	size_t bytes;
+	void *storage;
+
+	/* A small machine keeps all of its memory. */
+	bytes = hal_pmem_get_total_size() / KERNEL_RESERVE_SHARE;
+	if (bytes < KERNEL_RESERVE_MIN)
+		return;
+	if (bytes > KERNEL_RESERVE_MAX)
+		bytes = KERNEL_RESERVE_MAX;
+
+	/* Becomes a heap of its own, before other CPUs run; without storage it stays empty. */
+	storage = kern_malloc(bytes);
+	kern_heap_init(&kernel_reserve, storage, bytes);
 }
 
 /* Disables interrupts and takes the kernel heap lock. */
