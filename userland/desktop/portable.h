@@ -85,9 +85,9 @@ typedef SSIZE_T ssize_t;
 
 /*
  * Makes the instructions a program wrote into [begin, end) visible to
- * instruction fetch.  cl.exe builds only the Windows layer, which calls
- * FlushInstructionCache itself (this header does not include <windows.h>),
- * so here it only uses its arguments.
+ * instruction fetch.  With cl.exe it only uses its arguments: a program for
+ * Windows calls FlushInstructionCache in its operating-system layer, for which
+ * this header would have to include <windows.h>.
  */
 #define PORTABLE_CLEAR_CACHE(begin, end)	((void)(begin), (void)(end))
 

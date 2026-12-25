@@ -16,10 +16,10 @@
  *			System V		Microsoft x64
  *	T0, T1, T2	rax, rcx, rdx		the same
  *	T3, T4, T5	rsi, rdi, r8		r8, r9, r10
- *	this file's	r9, r10, r11		r11
+ *	this file's	r10, r11		r11
  *	F0 to F3	xmm0 to xmm3		the same
  *	this file's	xmm15			xmm5
- *	left alone	r15			rsi, rdi, r15, xmm6 to xmm15
+ *	left alone	r9, r15			rsi, rdi, r15, xmm6 to xmm15
  *
  * This file's registers hold what an operation needs on the way (a shift's
  * value, a cycle of a call's arguments).  The ABI's argument registers are
@@ -34,10 +34,12 @@
  * Windows unwinds a stack through a unit by the shape of its code, so a unit
  * for the Microsoft convention keeps to two rules.  The entry moves rsp for
  * the last time before it sets rbp, so that rbp alone gives the frame back
- * wherever the locals have moved rsp to.  And no unit's body holds a jmp with
- * a rel32 that leaves the unit, nor a jmp to a register with REX.W: the
- * system's unwinder reads those two as the end of an exit.  Code leaves a
- * unit by a call, or by jmp rax without REX.W (vm_masm_enter_unit).
+ * wherever the locals have moved rsp to.  And no unit holds a jmp with a
+ * rel32 that leaves the unit or goes back to its first byte, nor a jmp to a
+ * register with REX.W: the system's unwinder reads those three as the end of
+ * an exit.  Code leaves a unit by a call, or by jmp rax without REX.W
+ * (vm_masm_enter_unit).  The table that describes the entry to the unwinder is
+ * not registered with the system yet.
  */
 
 #include "masm.h"
@@ -151,6 +153,9 @@ static const unsigned char x86_saved[] = {
 _Static_assert(VM_MASM_ARGS_MAX <= 4U, "a fifth argument's place is scratch slot 0");
 _Static_assert(X86_SCRATCH_BYTES == 48U, "the shadow space and the scratch slots are 48 bytes");
 #endif
+
+/* The virtual double registers are xmm0 and on, below this file's own (and so below xmm6, which is the caller's). */
+_Static_assert((unsigned)VM_MASM_FREG_COUNT <= X86_XMM_SPARE, "the spare double register is no virtual one");
 
 /*
  * The most locals and the entry's frame (the return address, rbp, the saved
@@ -731,7 +736,7 @@ vm_masm_load_scratch(
 		return;
 	}
 
-	/* mov dst, qword ptr [rsp + 8 * slot]. */
+	/* mov dst, qword ptr [rsp + scratch]. */
 	x86_mem(m, 1, 0, 0x8bU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT(slot));
 }
 
@@ -755,7 +760,7 @@ vm_masm_store_scratch(
 		return;
 	}
 
-	/* mov qword ptr [rsp + 8 * slot], src. */
+	/* mov qword ptr [rsp + scratch], src. */
 	x86_mem(m, 1, 0, 0x89U, s, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT(slot));
 }
 
@@ -1802,7 +1807,7 @@ vm_masm_call(
 				return;
 			}
 
-			/* lea d, [rsp + 8 * slot]. */
+			/* lea d, [rsp + scratch]. */
 			x86_mem(m, 1, 0, 0x8dU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT((uint32_t)args[i].value));
 		} else if (args[i].kind == VM_MASM_ARG_LOCAL) {
 			/* A slot the unit has not taken. */

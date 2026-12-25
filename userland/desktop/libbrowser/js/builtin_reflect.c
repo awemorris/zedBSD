@@ -685,6 +685,7 @@ reflect_list_fill(
 	vm_value value,
 	struct reflect_list *list)
 {
+	vm_value element;
 	size_t allocation_count;
 	uint32_t length;
 	uint32_t index;
@@ -720,9 +721,10 @@ reflect_list_fill(
 
 	/* Each element in index order. */
 	for (index = 0; index < length; index++) {
-		status = vm_get(realm, value, vm_value_int32((int32_t)index), &list->values[index]);
+		status = vm_get(realm, value, vm_value_int32((int32_t)index), &element);
 		if (status != 0)
 			return status;
+		list->values[index] = element;
 		list->filled = index + 1U;
 	}
 

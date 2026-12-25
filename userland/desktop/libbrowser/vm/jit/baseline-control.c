@@ -90,12 +90,8 @@ jit_bl_load_const(
 	struct vm_jit_bl *bl,
 	const uint32_t *op)
 {
-	struct vm_masm *m;
-
-	/* The unit's constants, the one named, and its register. */
-	m = &bl->masm;
-	vm_masm_load64(m, VM_MASM_T0, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_CONSTANTS * 8U));
-	vm_masm_load64(m, VM_MASM_T0, VM_MASM_T0, (int32_t)(op[2] * 8U));
+	/* The constant named, into its register. */
+	vm_jit_bl_load_constant(bl, VM_MASM_T0, op[2]);
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
 }
 
@@ -135,13 +131,10 @@ jit_bl_loop_hint(
 	struct vm_masm *m;
 	vm_masm_label slow;
 
-	/* The task's request, through the heap's agent of the moment (another page's may be set later). */
+	/* The task's request. */
 	m = &bl->masm;
 	slow = vm_jit_bl_slow(bl, pc);
-	vm_masm_load64(m, VM_MASM_T0, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_HEAP * 8U));
-	vm_masm_load64(m, VM_MASM_T0, VM_MASM_T0, (int32_t)offsetof(struct vm_heap, agent));
-	vm_masm_load32u(m, VM_MASM_T0, VM_MASM_T0, (int32_t)offsetof(struct vm_agent, terminate));
-	vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_T0, 0, slow);
+	vm_jit_bl_branch_terminate(bl, slow);
 
 	/* The unit's budget less one, computed in 64 bits, and kept while it has not run out. */
 	vm_masm_load64(m, VM_MASM_T1, VM_MASM_RUN, (int32_t)offsetof(struct interpreter, code));
