@@ -219,8 +219,9 @@ struct probe_state {
 
 /*
  * The pictures of --pictures, on a 1920x1080 output: the shapes of the
- * scaled measurement, crops of the source, a pitch wider than the rows,
- * CbCr rows away from the Y rows and half-clear patches.
+ * scaled measurement, then one that crops the source of a buffer with a
+ * pitch wider than its rows and CbCr rows away from the Y rows, enlarged,
+ * under half-clear patches.
  */
 static const struct probe_view probe_views[] = {
 	{ "A", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 0U, 0U, 1920U, 1080U, 0,
@@ -241,16 +242,8 @@ static const struct probe_view probe_views[] = {
 	  "full width, two thirds height: no gap above or below, rings at the left and right screen edges" },
 	{ "X", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 640U, 0U, 640U, 1080U, 0,
 	  "a third of the width, full height: no gap left or right, rings at the top and bottom edges" },
-	{ "crop", 1920U, 1080U, 1920U, 1920U * 1080U, 64U, 32U, 1280U, 720U, 320U, 180U, 1280U, 720U, 0,
-	  "a crop from (64,32) at its own size: the four marks in the frame's corners and no pink at all" },
-	{ "crop-scaled", 1920U, 1080U, 1920U, 1920U * 1080U, 128U, 64U, 1664U, 952U, 320U, 180U, 1280U, 720U, 0,
-	  "a crop from (128,64) shrunk: the four marks in the corners and no pink at all" },
-	{ "pitch", 1280U, 720U, 2048U, 2048U * 720U, 0U, 0U, 1280U, 720U, 320U, 180U, 1280U, 720U, 0,
-	  "rows of 2048 bytes for 1280 pixels: an upright, unskewed card, no pink stripes" },
-	{ "cbcr", 1280U, 720U, 1280U, 1280U * 736U, 0U, 0U, 1280U, 720U, 320U, 180U, 1280U, 720U, 0,
-	  "CbCr rows 16 rows below the Y rows: colours as the swatches, no pink or colour shift" },
-	{ "band", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 320U, 180U, 1280U, 720U, 1,
-	  "half-clear white, red and green over the card: the card shows through each, with its own colour mixed in" }
+	{ "mix", 1536U, 800U, 2048U, 2048U * 816U, 128U, 64U, 1280U, 720U, 160U, 90U, 1600U, 900U, 1,
+	  "a crop of a wider buffer with CbCr rows apart: upright, four marks, no pink; white, red and green patches half through" }
 };
 
 /* The RGB values of the card's 75% bars, the primary's swatches (BGRA). */
@@ -1535,6 +1528,11 @@ probe_view_show(
 	if (error != 0)
 		return error;
 
+	/* Once more with no new image: a kernel that measures the planes' timing does so then. */
+	error = probe_view_commit(state, view, NULL, 0U);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the picture is on the screen. */
 	return 0;
 }
@@ -1866,7 +1864,10 @@ probe_destroy(
 		printf("PICTURE error destroy errno=%d\n", errno);
 }
 
-/* Shows one frame of a picture below the primary (and the primary's new drawing when page is named). */
+/*
+ * Shows one frame of a picture below the primary (and the primary's new
+ * drawing when page is named); a zero scanout keeps the frame shown.
+ */
 static int
 probe_view_commit(
 	struct probe_state *state,
@@ -1876,6 +1877,7 @@ probe_view_commit(
 {
 	struct gpu_display_commit commit;
 	struct gpu_display_plane_state *plane;
+	const struct probe_image *shown;
 	struct probe_image image;
 	int error;
 
@@ -1891,8 +1893,11 @@ probe_view_commit(
 	image.height = view->height;
 	image.pitch = view->pitch;
 	image.format = GPU_PIXEL_NV12;
+	shown = &image;
+	if (scanout == 0U)
+		shown = NULL;
 	plane = &commit.planes[1];
-	probe_plane(state, plane, 1U, &image, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_BELOW);
+	probe_plane(state, plane, 1U, shown, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_BELOW);
 	plane->src_x = view->src_x;
 	plane->src_y = view->src_y;
 	plane->src_width = view->src_width;
