@@ -122,8 +122,9 @@ mutate no-final-after-failure "$SHUTDOWN" 's/if \(mount_sync_final != NULL\) \{/
 mutate progress-or-equal "$LIMIT" 's/left < limit->least/left <= limit->least/' \
     pass:quick-failure pass:quick-flush pass:progress pass:no-stop pass:late-reads pass:long-gaps
 # What the volume wrote since is not looked at.
-mutate progress-ignored "$LIMIT" 's/limit->failed == 0 \|\| left < limit->least/limit->failed == 0/' \
-    pass:progress
+mutate progress-ignored "$LIMIT" 's/if \(left < limit->least\)/if (limit->failed == 0)/' \
+    pass:progress pass:writing-again-kept pass:each-once-slow pass:each-once pass:each-once-few \
+    pass:advanced-then-broken objects:each-once objects:advanced-then-broken
 # A gap counts however long it is.
 mutate no-gap-cap "$LIMIT" 's/round_gap = gap_limit;/round_gap += 0;/' \
     pass:long-gaps pass:late-single-failure
@@ -154,7 +155,7 @@ mutate success-checks-limit "$LIMIT" 's/if \(error == 0 && !limit->gave_up\)/if 
     pass:short-recovered
 # Another limit does not count the volume's time again.
 mutate no-recount "$LIMIT" 's/if \(limit->counted_for != round_limit && /if (limit->counted_for == 0 \&\& /' \
-    pass:short-after-long
+    pass:short-after-long-stuck
 # The limit given is not the one used.
 mutate argument-ignored "$LIMIT" 's/round_limit = limit_ms;/round_limit = limit_ms * 0 + SHUTDOWN_LIMIT_MS;/' \
     pass:short-after-long
@@ -188,11 +189,11 @@ mutate begin-keeps-policy "$WRITEBACK" 's/(if \(workers\[index\]\.unmount != NUL
 mutate judged-without-failure "$LIMIT" 's/if \(error == 0 \|\| limit->gave_up\)/if ((error == 0 \&\& limit == NULL) \|\| limit->gave_up)/' \
     pass:retried-kept objects:retried-kept
 # What is left is not counted again before the volume is given up.
-mutate give-up-without-count "$LIMIT" 's/advanced = note_progress\(mount, limit\);\n\tif \(advanced &&/advanced = 0;\n\tif (advanced \&\&/' \
-    pass:writing-again-kept objects:writing-again-kept
+mutate give-up-without-count "$LIMIT" 's/advanced = note_progress\(mount, limit\);\n\tif \(advanced\)/advanced = 0;\n\tif (advanced)/' \
+    pass:writing-again-kept objects:writing-again-kept pass:advanced-then-broken pass:flush-after-progress
 # That a volume wrote on in this preparation is forgotten once looked at.
 mutate progress-forgotten "$LIMIT" 's/if \(limit->advanced != round_number\)\n/if (limit->advanced != round_number || (limit->advanced = 0))\n/' \
-    pass:writing-again-kept
+    pass:writing-again-kept pass:flush-after-progress
 # The time of a success is not taken out of a failure beside it.
 mutate success-not-accounted "$LIMIT" 's/\t(\/\* Success or not[^\n]*\n)\tcounted_until = now;\n/\t$1\tif (error != 0)\n\t\tcounted_until = now;\n/' \
     pass:parallel-success objects:parallel-success
@@ -279,6 +280,22 @@ mutate notice-not-rechecked "$LIMIT" 's/(\/\* Showing it takes a while[^\n]*\n)\
 # The measurement ends before the disks are flushed, and the notice with it.
 mutate notice-ends-early "$SHUTDOWN" 's/(\tshutdown_disks_flush\(\);\n)/\tshutdown_limit_end();\n$1/' \
     pass:notice-flush
+
+# A volume that wrote on keeps the time it was charged.
+mutate rest-keeps-failing "$LIMIT" 's/limit->failing = 0;\n\t\treturn JUDGED_REST;/return JUDGED_REST;/' \
+    pass:each-once-slow objects:each-once-slow
+# A volume that wrote on goes on with its pass.
+mutate rest-walks-on "$LIMIT" 's/return JUDGED_REST;/return 0;/' \
+    pass:advanced-then-broken objects:advanced-then-broken
+# The first failure counts as progress.
+mutate first-advances "$LIMIT" 's/(limit->least = left;\n)\t\treturn 0;\n/$1\t\tlimit->advanced = round_number;\n/' \
+    pass:slow-recovery pass:slow-recovery-flush pass:short-slow-recovery pass:told-once pass:long-single
+# A volume that wrote on is taken as written.
+mutate rest-is-written "$LIMIT" 's/over == JUDGED_GIVEN_UP/over != 0/' \
+    pass:flush-after-progress objects:flush-after-progress
+# A volume that wrote no more starts its time again too.
+mutate always-rest "$LIMIT" 's/if \(advanced\) \{\n\t\tlimit->failing = 0;/if (advanced >= 0) {\n\t\tlimit->failing = 0;/' \
+    pass:slow-failure pass:dead-many
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

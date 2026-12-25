@@ -23,14 +23,16 @@
  * A volume is charged for what failed: the time the failing requests of a
  * file, or of the file system's sync, took where it ended in an error, and
  * the time between two preparations it failed in without leaving fewer pages
- * to write.  A request that passed when written again is charged nothing, and
- * neither is a volume that is still being written, however slowly, for the
- * wait between tries.  Every error counts, a passing one such as EBUSY or
+ * to write.  A request that passed when written again within the same sync is
+ * charged nothing, and neither is a volume that is still being written,
+ * however slowly, for the wait between tries.  Every error counts, a passing one such as EBUSY or
  * ENOMEM too.
  *
- * A volume is judged after its sync, and after each file that failed.  Before
- * it is given up, what it has left to write is counted again, so that a
- * volume that writes again is not given up for the waits before it did.
+ * A volume is judged after its sync, and after each file that failed.  A volume
+ * that reaches the limit is given up only if it left no fewer pages in this
+ * preparation.  One that did starts its time again, and the rest of its files
+ * wait for the next preparation: files that fail once each and pass at the
+ * next try are all written, however many they are.
  *
  * Only the dirty pages of files, with those given up, tell that a volume
  * writes on.  The lines of the buffer cache (metadata, the small ends of
@@ -97,6 +99,10 @@ static uint64_t round_limit;
  */
 static uint64_t pending;
 static uint64_t counted_until;
+
+/* What judging a volume past its time answers; 0 while it has time left. */
+#define JUDGED_REST		1	/* it wrote on: the rest waits for the next preparation */
+#define JUDGED_GIVEN_UP		2	/* the shutdown goes on without it */
 
 /*
  * What the notice names.  The preparing thread writes them and the notice
@@ -278,7 +284,7 @@ shutdown_limit_file(
 		return 0;
 	}
 
-	/* Charges what failed, and gives the volume up once it has had its time. */
+	/* Charges what failed; a volume that has had its time ends its pass. */
 	over = judge(mount);
 	if (over)
 		return 1;
@@ -356,7 +362,7 @@ shutdown_limit_settle(
 		limit->failed = round_number;
 	}
 
-	/* A volume that was written holds nothing, and what passed when written again is not counted. */
+	/* A volume that was written holds nothing, and what passed on the way is not counted. */
 	if (error == 0 && !limit->gave_up) {
 		pending = 0;
 		return 0;
@@ -364,7 +370,7 @@ shutdown_limit_settle(
 
 	/* Holds the shutdown only while the volume has time left. */
 	over = judge(mount);
-	if (over)
+	if (over == JUDGED_GIVEN_UP)
 		return 0;
 
 	/* Reports why the volume still holds the shutdown. */
@@ -530,7 +536,11 @@ preparing(
 	return 1;
 }
 
-/* Charges a volume what failed since the last look, and gives it up once it has had its time. */
+/*
+ * Charges a volume what failed since the last look.  Past its time, it starts
+ * again with a volume that left fewer pages in this preparation, and gives up
+ * one that did not.
+ */
 static int
 judge(
 	struct mount *mount)
@@ -543,7 +553,7 @@ judge(
 	limit = &mount->m_shutdown;
 	if (limit->gave_up) {
 		pending = 0;
-		return 1;
+		return JUDGED_GIVEN_UP;
 	}
 
 	/* Charges what failed since the last look. */
@@ -555,10 +565,12 @@ judge(
 	if (limit->failing + limit->waiting < allowed)
 		return 0;
 
-	/* Counts what is left again before it gives up: pages written since the last failure end the waiting. */
+	/* Counts what is left again before it gives up; a volume that wrote on waits for nothing more. */
 	advanced = note_progress(mount, limit);
-	if (advanced && limit->failing < allowed)
-		return 0;
+	if (advanced) {
+		limit->failing = 0;
+		return JUDGED_REST;
+	}
 
 	/* Notes the pages that are still to be written. */
 	if (vm_object_mount_dirty_pages != NULL)
@@ -570,7 +582,7 @@ judge(
 		mount->m_type->stop(mount, "the shutdown could not write it in time", ETIMEDOUT);
 
 	/* Succeeded: the shutdown goes on without the volume. */
-	return 1;
+	return JUDGED_GIVEN_UP;
 }
 
 /*
@@ -589,8 +601,14 @@ note_progress(
 	if (vm_object_mount_dirty_pages != NULL)
 		left += vm_object_mount_dirty_pages(mount);
 
-	/* Fewer than ever before, or the first failure: it advanced in this preparation. */
-	if (limit->failed == 0 || left < limit->least) {
+	/* The first failure only notes what is left; there is nothing to compare it with. */
+	if (limit->failed == 0) {
+		limit->least = left;
+		return 0;
+	}
+
+	/* Fewer than ever before: it advanced in this preparation. */
+	if (left < limit->least) {
 		limit->least = left;
 		limit->advanced = round_number;
 	}

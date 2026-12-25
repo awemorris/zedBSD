@@ -14,8 +14,10 @@
  * volume is charged the time the failing requests of a file, or of the file
  * system's sync, took where it ended in an error, and the time that passed
  * between two preparations it failed in without writing anything more; what
- * passed when written again is not charged.  Past the preparation's limit the
- * volume is stopped, and the shutdown goes on without it.  A request is never
+ * passed when written again within the same sync is not charged.  A volume
+ * that reaches the preparation's limit without having written anything more in
+ * that preparation is stopped, and the shutdown goes on without it; one that
+ * did write on has its time counted from the start again.  A request is never
  * cut short, so a volume whose requests never complete still holds the
  * shutdown.
  *

@@ -56,6 +56,7 @@
  *   short-slow-recovery slow-recovery with a limit of 60 s
  *   short-recovered     a long request that ends in success, limit 60 s
  *   short-after-long    a long limit leaves nothing to a short one
+ *   short-after-long-stuck  and nothing to one that writes nothing at all
  *   recovered-kept      recovered flushes do not give up a volume where nothing failed since
  *   writing-again-kept  a volume that writes again is not given up for old waiting
  *   finish-again        ending the writeback once more does no harm
@@ -85,6 +86,15 @@
  *   notice-flush        a disk flush of 40 s is said, with no volume named
  *   notice-retry        the thread of an earlier try ends without a word
  *   notice-no-thread    without a thread the preparation goes on as before
+ *   each-once-slow      40 files each fail once after 6 s: all are written
+ *   each-once           the same after 2 s
+ *   each-once-few       10 such files of 6 s
+ *   long-single         one request of 120 s gives the volume up, although the disk comes back
+ *   fail-twice          40 files each fail twice after 1 s: all are written
+ *   fail-twice-slow     the same after 2 s: nothing is written within the limit
+ *   dead-many           400 files that never take their data are given up at 65 s
+ *   advanced-then-broken  the first file fails once, the 399 behind it for ever
+ *   flush-after-progress  a flush longer than the limit, in a try that wrote on
  *
  * Build and run it with tests/shutdown-give-up-host-test.sh.
  */
@@ -164,7 +174,7 @@ enum test_disk { TEST_ROOT, TEST_ONE, TEST_TWO, TEST_PART1, TEST_PART2, TEST_DIS
 struct page_state {
 	int dirty;
 	int bad;
-	int once;		/* the bad page takes a write after it failed once */
+	int once;		/* how many writes the bad page fails before it takes one, 0 for ever */
 	int retried;		/* a write fails and passes when written again */
 	unsigned passing;	/* how many writes still fail for want of memory */
 	unsigned failures;
@@ -854,6 +864,28 @@ short_after_long(void)
 }
 
 /*
+ * The same when the preparation with the short limit writes nothing: its time
+ * is counted from the start all the same, and the volume is kept.
+ */
+static void
+short_after_long_stuck(void)
+{
+	limit_ms = 300000;
+	add(TEST_ONE, "one", 1);
+	store(TEST_ONE, 5, 5);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 70000;
+
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(FAILING(TEST_ONE) >= 60000 && !GAVE_UP(TEST_ONE));
+
+	limit_ms = 60000;
+	volumes[TEST_ONE].page_ms = 1000;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0 && told == 0);
+}
+
+/*
  * Flushes that fail and are made good within their sync take longer than the
  * whole limit, and are not charged.  The next preparation, in which nothing of
  * that volume fails, keeps it.
@@ -1384,6 +1416,154 @@ notice_no_thread(void)
 	CHECK(dirty(TEST_ONE) == 0 && notice_detached == 0 && reveals == 0);
 }
 
+/* A volume of files that each fail the given number of writes, after ms each. */
+static void
+each_fails(
+	unsigned count,
+	int failures,
+	uint64_t ms)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, count, count);
+	for (index = 0; index < count; index++)
+		volumes[TEST_ONE].page[index].once = failures;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = ms;
+}
+
+/* Every file fails once: each try writes on, and nothing is given up or dropped. */
+static void
+each_once_slow(void)
+{
+	each_fails(40, 1, 6000);
+
+	CHECK(shut_down(0) == 6);
+
+	CHECK(now_ms - first_prepare_ms == 265000);
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* The same with shorter failures. */
+static void
+each_once(void)
+{
+	each_fails(40, 1, 2000);
+
+	CHECK(shut_down(0) == 4);
+
+	CHECK(now_ms - first_prepare_ms == 95000);
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* The same with a few files. */
+static void
+each_once_few(void)
+{
+	each_fails(10, 1, 6000);
+
+	CHECK(shut_down(0) == 3);
+
+	CHECK(now_ms - first_prepare_ms == 70000);
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/*
+ * The first request of a disk takes 120 s to fail, and the disk comes back:
+ * a disk that stops for longer than the limit at a stretch is given up.
+ */
+static void
+long_single(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 40, 1);
+	volumes[TEST_ONE].page[0].once = 1;
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 120000;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(now_ms - first_prepare_ms == 120000);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1 && DROPPED(TEST_ONE) == 40);
+}
+
+/* Files that fail twice each: the second try fails them again, but the third writes them. */
+static void
+fail_twice(void)
+{
+	each_fails(40, 2, 1000);
+
+	CHECK(shut_down(0) == 5);
+
+	CHECK(now_ms - first_prepare_ms == 100000);
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* The same with 2 s: a try that writes nothing reaches the limit, as a stopped disk does. */
+static void
+fail_twice_slow(void)
+{
+	each_fails(40, 2, 2000);
+
+	CHECK(shut_down(0) == 2);
+
+	CHECK(now_ms - first_prepare_ms == 65000);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1 && DROPPED(TEST_ONE) == 40);
+}
+
+/* 400 files that never take their data: the second try gives the volume up. */
+static void
+dead_many(void)
+{
+	each_fails(400, 0, 6000);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+
+	CHECK(shut_down(0) == 2);
+
+	CHECK(now_ms - first_prepare_ms == 65000);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+/* The first file fails once, the 399 behind it for ever: one more try, then given up. */
+static void
+advanced_then_broken(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 400, 400);
+	volumes[TEST_ONE].page[0].once = 1;
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 6000;
+
+	CHECK(shut_down(0) == 3);
+
+	/* 6 s, 54 s with one file written, 60 s with none, and two gaps. */
+	CHECK(now_ms - first_prepare_ms == 130000);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+/* A flush longer than the limit, in a try that wrote on, holds the shutdown. */
+static void
+flush_after_progress(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 5, 1);
+	volumes[TEST_ONE].page[0].once = 1;
+	volumes[TEST_ONE].page_error = EIO;
+	CHECK(system_shutdown_prepare() == EIO);
+
+	now_ms += 5000;
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	volumes[TEST_ONE].flush_ms = 70000;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(!GAVE_UP(TEST_ONE) && dirty(TEST_ONE) == 0);
+
+	now_ms += 5000;
+	volumes[TEST_ONE].flush_error = 0;
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(volumes[TEST_ONE].stops == 0 && told == 0);
+}
+
 /* A scenario by name, and whether it runs over the kernel's page write-back too. */
 struct scenario {
 	const char *name;
@@ -1421,6 +1601,7 @@ static const struct scenario scenarios[] = {
 	{ "short-slow-recovery", short_slow_recovery, 1 },
 	{ "short-recovered", short_recovered, 1 },
 	{ "short-after-long", short_after_long, 1 },
+	{ "short-after-long-stuck", short_after_long_stuck, 1 },
 	{ "recovered-kept", recovered_kept, 1 },
 	{ "writing-again-kept", writing_again_kept, 1 },
 	{ "finish-again", finish_again, 1 },
@@ -1448,7 +1629,16 @@ static const struct scenario scenarios[] = {
 	{ "notice-late-end", notice_late_end, 1 },
 	{ "notice-flush", notice_flush, 1 },
 	{ "notice-retry", notice_retry, 1 },
-	{ "notice-no-thread", notice_no_thread, 1 }
+	{ "notice-no-thread", notice_no_thread, 1 },
+	{ "each-once-slow", each_once_slow, 1 },
+	{ "each-once", each_once, 1 },
+	{ "each-once-few", each_once_few, 1 },
+	{ "long-single", long_single, 1 },
+	{ "fail-twice", fail_twice, 1 },
+	{ "fail-twice-slow", fail_twice_slow, 1 },
+	{ "dead-many", dead_many, 1 },
+	{ "advanced-then-broken", advanced_then_broken, 1 },
+	{ "flush-after-progress", flush_after_progress, 1 }
 };
 
 #include "disk-media-status.inc"
@@ -1771,9 +1961,12 @@ page_write(
 	if (volume->revoke)
 		disks[number_of(mountp)].d_parent->d_media_revoked = 1;
 
-	/* A page that heals takes the next write. */
-	if (page->once)
-		page->bad = 0;
+	/* A page that heals takes the write after the failures it has left. */
+	if (page->once != 0) {
+		page->once--;
+		if (page->once == 0)
+			page->bad = 0;
+	}
 	return volume->page_error;
 }
 
