@@ -377,6 +377,18 @@ struct css_gradient_length {
  * The stops of a conic gradient are in degrees (CSS_GRADIENT_AT_DEGREES) or
  * percentages of a turn; the others' are lengths or percentages.
  */
+/* Flags describing how a -webkit- gradient was authored, for computed serialization. */
+enum css_gradient_legacy_flag {
+	CSS_GRADIENT_LEGACY_ANGLE = 1U << 0,
+	CSS_GRADIENT_LEGACY_POS = 1U << 1,
+	CSS_GRADIENT_LEGACY_SHAPE = 1U << 2,
+	CSS_GRADIENT_LEGACY_CONTAIN = 1U << 3,
+	CSS_GRADIENT_LEGACY_COVER = 1U << 4,
+	CSS_GRADIENT_LEGACY_EXPLICIT_SIZE = 1U << 5,
+	CSS_GRADIENT_LEGACY_POS_X_PCT = 1U << 6,
+	CSS_GRADIENT_LEGACY_POS_Y_PCT = 1U << 7
+};
+
 struct css_gradient {
 	int kind;
 	float angle;
@@ -407,8 +419,8 @@ struct css_gradient {
 	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
 	 */
 	float scale;
-	/* Zero: fills the gradient to a whole number of pointers, so that it has no padding for equal gradients to differ in. */
-	unsigned reserved;
+	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag); also fills trailing padding. */
+	unsigned legacy_flags;
 };
 
 /*
