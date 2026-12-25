@@ -3818,6 +3818,14 @@ media_route_update(
 	now = wb_stats_now_us();
 	caps = view_video_caps(video, media->status.width, media->status.height);
 
+	/* A video only its size keeps from a layer is told to the log once. */
+	if (caps == VIEW_VIDEO_CAPS_NONE && media->layer_eligible && !media->layer_too_large &&
+	    view_video_caps(video, 0, 0) == VIEW_VIDEO_CAPS_NV12_BELOW) {
+		media->layer_too_large = 1;
+		fprintf(stderr, "BROWSER MEDIA %dx%d is larger than the largest layer; drawn from the CPU's memory\n",
+			media->status.width, media->status.height);
+	}
+
 	/* The numbers of the pictures the GPU holds, for the view's counters. */
 	if (media->route != PAGE_MEDIA_BITMAP)
 		view_video_gauges(video, media->status.gpu_hold, media->status.gpu_waits, media->status.gpu_readback);
@@ -3899,6 +3907,7 @@ media_layer_end(
 	media->route = PAGE_MEDIA_BITMAP;
 	media->layer_refused = 0;
 	media->gpu_denied = 0;
+	media->layer_too_large = 0;
 
 	/* The scaler. */
 	if (media->scaler != NULL) {
