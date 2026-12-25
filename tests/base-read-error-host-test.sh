@@ -115,7 +115,52 @@ check_eq "paste-dir-cont" "$(printf '\talpha\n\tbeta')" "$(cat "$WORK/out")"
 
 "$BIN/paste" -s "$WORK/dir" "$WORK/ok.txt" >"$WORK/out" 2>"$WORK/err"
 check_fail "paste-s-dir" "$?" "$WORK/err" "$WORK/dir"
-check_eq "paste-s-dir-cont" "$(printf 'alpha\tbeta')" "$(cat "$WORK/out")"
+check_eq "paste-s-dir-cont" "$(printf '\nalpha\tbeta')" "$(cat "$WORK/out")"
+
+"$BIN/paste" -s "$WORK/dir" "$WORK/ok.txt" 2>/dev/null | od -An -c >"$WORK/out"
+check_eq "paste-s-dir-line" "$(printf '\nalpha\tbeta\n' | od -An -c)" "$(cat "$WORK/out")"
+
+# sort leaves the -o file alone when an input was not read whole.
+printf 'keep\n' > "$WORK/kept.txt"
+"$BIN/sort" -o "$WORK/kept.txt" "$WORK/kept.txt" "$WORK/dir" 2>"$WORK/err"
+check_fail "sort-o-dir" "$?" "$WORK/err" "$WORK/dir"
+check_eq "sort-o-kept" "keep" "$(cat "$WORK/kept.txt")"
+
+# sed -i keeps the original when the input fails part way: a getc that closes
+# the descriptor after the first bytes makes the next refill fail.
+cat > "$WORK/getc-fails.h" << 'EOF'
+#include <stdio.h>
+#include <unistd.h>
+static __inline int
+getc_fails(FILE *stream)
+{
+	static int calls;
+
+	if (++calls == 2)
+		(void)close(fileno(stream));
+	return fgetc(stream);
+}
+#undef getc
+#define getc(stream) getc_fails(stream)
+EOF
+$CC $FLAGS -include "$WORK/getc-fails.h" "$ROOT"/userland/base/sed/*.c "$COMMON" "$MB" -o "$BIN/sed-fails" || exit 2
+mkdir "$WORK/edit" || exit 2
+/usr/bin/awk 'BEGIN { for (i = 0; i < 20000; i++) print "line " i }' > "$WORK/edit/big.txt"
+cp "$WORK/edit/big.txt" "$WORK/big.orig" || exit 2
+"$BIN/sed-fails" -i 's/line/LINE/' "$WORK/edit/big.txt" 2>"$WORK/err"
+check_fail "sed-i-read" "$?" "$WORK/err" "couldn't read"
+check_eq "sed-i-read-kept" "$(cksum < "$WORK/big.orig")" "$(cksum < "$WORK/edit/big.txt")"
+check_eq "sed-i-read-temporary" "big.txt" "$(ls -A "$WORK/edit")"
+
+# sed -i keeps the original when the output cannot be written whole.
+(trap '' XFSZ; ulimit -f 8; exec "$BIN/sed" -i 's/line/LINE/' "$WORK/edit/big.txt") 2>"$WORK/err"
+check_fail "sed-i-write" "$?" "$WORK/err" "sed:"
+check_eq "sed-i-write-kept" "$(cksum < "$WORK/big.orig")" "$(cksum < "$WORK/edit/big.txt")"
+check_eq "sed-i-write-temporary" "big.txt" "$(ls -A "$WORK/edit")"
+
+# An edit that goes well still replaces the file.
+"$BIN/sed" -i 's/line/LINE/' "$WORK/edit/big.txt" 2>"$WORK/err"
+check_eq "sed-i-ok" "$(sed 's/line/LINE/' "$WORK/big.orig" | cksum)" "$(cksum < "$WORK/edit/big.txt")"
 
 "$BIN/od" -An -tx1 "$WORK/dir" "$WORK/ok.txt" >"$WORK/out" 2>"$WORK/err"
 check_fail "od-dir" "$?" "$WORK/err" "$WORK/dir"

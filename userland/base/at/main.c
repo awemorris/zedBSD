@@ -154,9 +154,6 @@ main(
 	int allowed;
 	int error;
 
-	/* Uses the locale from the environment for job time formatting. */
-	(void)setlocale(LC_ALL, "");
-
 	/* Gives up the program's own rights until the spool is worked on. */
 	caller_uid = getuid();
 	caller_gid = getgid();
@@ -166,6 +163,9 @@ main(
 		fprintf(stderr, "at: cannot give up privileges: %s\n", strerror(errno));
 		return 1;
 	}
+
+	/* Uses the caller's locale for job times, its files read with the caller's rights. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Tells whether the program was started as batch, which takes no arguments. */
 	name = program_name(argv[0]);

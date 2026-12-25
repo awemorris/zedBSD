@@ -351,13 +351,17 @@ paste_serial(
 		if (compare == 0)
 			name = "standard input";
 		fprintf(stderr, "paste: %s: %s\n", name, strerror(saved_errno));
-		free(line.data);
-		return 1;
 	}
 
-	/* Succeeded: the line ends. */
+	/* The line ends, whether the file was read whole or not. */
 	putchar('\n');
 	free(line.data);
+
+	/* Reports a file that could not be read whole. */
+	if (failed)
+		return 1;
+
+	/* Succeeded. */
 	return 0;
 }
 

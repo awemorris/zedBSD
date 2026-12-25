@@ -110,6 +110,9 @@ struct state {
 	char *edit_target;
 	char *edit_temporary;
 
+	/* Set when the file being edited could not be read whole. */
+	int edit_read_failed;
+
 	/* The pattern space (and whether its last line had a newline). */
 	struct buffer space;
 	int space_newline;
@@ -1339,6 +1342,7 @@ fill_ahead(
 			fprintf(stderr, "sed: couldn't read %s: %s\n", name,
 				strerror(saved_errno));
 			state->status = 2;
+			state->edit_read_failed = 1;
 		}
 
 		/* At its end, the next file. */
@@ -1548,32 +1552,49 @@ start_edit(
 	state->out.missing_newline = 0;
 	state->edit_target = target;
 	state->edit_temporary = temporary;
+	state->edit_read_failed = 0;
 	return 1;
 }
 
 /*
  * Finishes editing a file (-i): the original is renamed to the backup name
- * when -i has a suffix, and the temporary file takes its place.
+ * when -i has a suffix, and the temporary file takes its place.  An input
+ * that was not read whole, or an output that was not written whole, is
+ * dropped, and the original stays.
  */
 static void
 finish_edit(
 	struct state *state)
 {
 	char *backup;
+	int write_failed;
 	int result;
 
 	/* Nothing is being edited. */
 	if (state->edit_target == NULL)
 		return;
 
-	/* The output is complete. */
+	/* The output is complete; an earlier write that failed counts too. */
+	write_failed = ferror(state->out.stream);
 	result = fclose(state->out.stream);
+	if (write_failed && result == 0)
+		result = EOF;
 	state->out.stream = stdout;
 	state->out.missing_newline = 0;
 	if (result != 0) {
 		fprintf(stderr, "sed: couldn't write %s: %s\n",
 			state->edit_temporary, strerror(errno));
 		state->status = STATUS_PANIC;
+	}
+
+	/* An edit that is not whole is dropped, and the original stays. */
+	if (result != 0 || state->edit_read_failed) {
+		unlink(state->edit_temporary);
+		free(state->edit_target);
+		free(state->edit_temporary);
+		state->edit_target = NULL;
+		state->edit_temporary = NULL;
+		return;
 	}
 
 	/* The original kept under the backup name. */

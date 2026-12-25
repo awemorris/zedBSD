@@ -270,6 +270,10 @@ main(
 		return status;
 	}
 
+	/* Leaves the -o file alone, which may be an input, when an input was not read whole. */
+	if (read_failed && sort.output != NULL)
+		return 2;
+
 	/* Succeeded: sorted and written. */
 	qsort(sort.lines, sort.line_count, sizeof(*sort.lines), compare_lines);
 	write_output(&sort);
