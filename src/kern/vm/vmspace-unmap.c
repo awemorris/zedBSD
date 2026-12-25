@@ -1454,7 +1454,7 @@ brk_free_pages(
 	span = (end - start) / PAGE_SIZE;
 	if (region->page_index != NULL && span < region->page_count) {
 		for (address = start; address < end; address += PAGE_SIZE) {
-			/* Frees every page at the address (a fault's placeholder may share it). */
+			/* Frees what is at the address, asking again until nothing is left there. */
 			page = vmspace_find_page(region, address);
 			while (page != NULL) {
 				vmspace_region_page_unlink(region, page);
@@ -1463,6 +1463,7 @@ brk_free_pages(
 			}
 		}
 
+		/* Succeeded: the index holds every page, so the tail is empty. */
 		return;
 	}
 
