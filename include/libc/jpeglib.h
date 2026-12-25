@@ -277,7 +277,9 @@ struct jpeg_decomp_master;
  * A decompression object.  jpeg_read_header fills the image's
  * description and the defaults of the output; the program may change the
  * output parameters before jpeg_start_decompress, which fills the output's
- * size.
+ * size.  Colours are not reduced: dither_mode, two_pass_quantize and
+ * desired_number_of_colors are not used, and jpeg_read_header leaves them as
+ * they are (0 in a new object).
  */
 struct jpeg_decompress_struct {
 	/* The fields of struct jpeg_common_struct. */
