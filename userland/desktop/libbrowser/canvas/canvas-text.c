@@ -55,6 +55,7 @@
 struct canvas_spacer {
 	struct text_cluster cluster;
 	int shown;
+	int cursive;
 	double letter;
 	double word;
 };
@@ -68,6 +69,7 @@ struct canvas_placed {
 
 static int canvas_spacing_of(struct text_system *system, const struct text_font *font, const struct canvas_spacing *spacing, double *pixels);
 static int canvas_spacer_start(struct canvas_spacer *spacer, const struct canvas_state *state, struct text_system *system, const struct text_font *font);
+static int canvas_cursive_script(uint32_t code_point);
 static double canvas_spacing_after(struct canvas_spacer *spacer, const uint32_t *points, size_t count, size_t index);
 static size_t canvas_text_room(const uint32_t *code_points, size_t count);
 static int canvas_invisible(uint32_t code_point);
@@ -171,10 +173,51 @@ canvas_spacer_start(
 }
 
 /*
+ * Tells whether a code point belongs to a cursive script where letter-spacing
+ * is not applied (CSS Text Module Level 4, Appendix A: Cursive Scripts).
+ */
+static int
+canvas_cursive_script(
+	uint32_t code_point)
+{
+	/* Arabic, Syriac, Arabic Supplement, NKo, Mandaic, Syriac Supplement, Arabic Extended-B/A. */
+	if ((code_point >= 0x0600U && code_point <= 0x06ffU) ||
+	    (code_point >= 0x0700U && code_point <= 0x074fU) ||
+	    (code_point >= 0x0750U && code_point <= 0x077fU) ||
+	    (code_point >= 0x07c0U && code_point <= 0x07ffU) ||
+	    (code_point >= 0x0840U && code_point <= 0x085fU) ||
+	    (code_point >= 0x0860U && code_point <= 0x086fU) ||
+	    (code_point >= 0x0870U && code_point <= 0x08ffU))
+		return 1;
+
+	/* Mongolian and Phags-pa. */
+	if ((code_point >= 0x1800U && code_point <= 0x18afU) ||
+	    (code_point >= 0xa840U && code_point <= 0xa87fU))
+		return 1;
+
+	/* Arabic Presentation Forms-A and Forms-B. */
+	if ((code_point >= 0xfb50U && code_point <= 0xfdffU) ||
+	    (code_point >= 0xfe70U && code_point <= 0xfefeU))
+		return 1;
+
+	/* Manichaean, Psalter Pahlavi, Hanifi Rohingya, Arabic Extended-C, Sogdian, Old Uyghur, Chorasmian, Mongolian Supplement, Adlam, Arabic Math. */
+	if ((code_point >= 0x10ac0U && code_point <= 0x10affU) ||
+	    (code_point >= 0x10b80U && code_point <= 0x10bafU) ||
+	    (code_point >= 0x10d00U && code_point <= 0x10d3fU) ||
+	    (code_point >= 0x10ec0U && code_point <= 0x10effU) ||
+	    (code_point >= 0x10f30U && code_point <= 0x10fdfU) ||
+	    (code_point >= 0x11660U && code_point <= 0x1167fU) ||
+	    (code_point >= 0x1e900U && code_point <= 0x1e95fU) ||
+	    (code_point >= 0x1ee00U && code_point <= 0x1eeffU))
+		return 1;
+	return 0;
+}
+
+/*
  * The space put after the code point at index, for which it is called in
- * order from 0: the letter spacing when the code point ends a grapheme
- * cluster that shows something (the text's last one too), and the word
- * spacing when it is a space or a no-break space.
+ * order from 0: the letter spacing when the code point ends a non-cursive
+ * grapheme cluster that shows something (the text's last one too), and the
+ * word spacing when it is a space or a no-break space.
  */
 static double
 canvas_spacing_after(
@@ -193,8 +236,11 @@ canvas_spacing_after(
 	/* The walk is a code point ahead, to see where the cluster ends. */
 	if (index == 0U)
 		(void)text_cluster_add(&spacer->cluster, points[0]);
-	if (!canvas_invisible(points[index]))
+	if (!canvas_invisible(points[index])) {
 		spacer->shown = 1;
+		if (canvas_cursive_script(points[index]))
+			spacer->cursive = 1;
+	}
 	joins = 0;
 	if (index + 1U < count)
 		joins = text_cluster_add(&spacer->cluster, points[index + 1U]);
@@ -204,9 +250,10 @@ canvas_spacing_after(
 	if (points[index] == ' ' || points[index] == 0xa0U)
 		space += spacer->word;
 	if (!joins) {
-		if (spacer->shown)
+		if (spacer->shown && !spacer->cursive)
 			space += spacer->letter;
 		spacer->shown = 0;
+		spacer->cursive = 0;
 	}
 	return space;
 }
