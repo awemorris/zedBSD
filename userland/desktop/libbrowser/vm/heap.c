@@ -22,6 +22,12 @@
  * finalized when an allocation takes the block, when the heap is idle
  * (vm_heap_idle_sweep), or just before the next collection marks.
  *
+ * The memory that cells own outside the heap is told of (vm_heap_external):
+ * it brings the next collection nearer as cells do, and is no part of the
+ * limit.  What an object gives up while a function may still hold its address
+ * is freed at the end of the round of the program's loop
+ * (vm_heap_free_later, vm_pin_round_end).
+ *
  * A collection may move a cell that it reached only through slots it was
  * given (vm_heap_visit): it marks first, with every cell reached by value
  * or by a stack word pinned, then copies the cells it moves, leaving each
@@ -122,6 +128,12 @@
 
 /* The least number of bytes allocated between two collections. */
 #define HEAP_MIN_THRESHOLD	(8U * 1024U * 1024U)
+
+/* The most bytes outside the heap that put the next collection off (heap_due_bytes). */
+#define HEAP_EXTERNAL_DUE	(64U * 1024U * 1024U)
+
+/* The most bytes that wait for the end of a round to be freed (vm_heap_free_later): a script that runs for long gives up no more to it. */
+#define HEAP_LATER_MAX		(64U * 1024U * 1024U)
 
 /* The size of the block-address set when the first block arrives. */
 #define HEAP_BLOCK_SET_MIN	64U
@@ -261,6 +273,7 @@ static int heap_clear_pins(struct vm_heap *heap);
 static int heap_alloc_pins(struct vm_block *block);
 static void heap_free_pins(struct vm_block *block);
 PORTABLE_NORETURN static void heap_report_stale(const struct vm_heap *heap, const struct vm_cell *cell, const char *what);
+static size_t heap_due_bytes(const struct vm_heap *heap);
 static void heap_collect_at(struct vm_heap *heap, size_t bytes);
 static void heap_reach_all(struct vm_heap *heap);
 static void heap_remember(struct vm_heap *heap, const struct vm_cell *owner);
@@ -338,6 +351,7 @@ vm_heap_create(
 	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
 	wb_vector_init(&created->moved, sizeof(struct vm_cell *));
 	wb_vector_init(&created->promoted, sizeof(struct vm_cell *));
+	wb_vector_init(&created->later, sizeof(void *));
 	created->eden_budget = VM_YOUNG_EDEN_SMALL;
 	created->survivor_budget = VM_YOUNG_SURVIVOR_SMALL;
 	created->young_none = 1;
@@ -548,6 +562,8 @@ vm_heap_destroy(
 	wb_vector_release(&heap->weak);
 	wb_vector_release(&heap->moved);
 	wb_vector_release(&heap->promoted);
+	heap_later_free(heap);
+	wb_vector_release(&heap->later);
 	heap_ephemeron_release(heap);
 	vm_jobs_release(heap);
 	for (layout = heap->lazy_layouts; layout != NULL; layout = next_layout) {
@@ -988,9 +1004,7 @@ heap_collect_end(
 	heap_sweep(heap);
 
 	/* The next collection comes when as much was allocated as is live, or when a test asks for it. */
-	due = heap->live_bytes;
-	if (due < HEAP_MIN_THRESHOLD)
-		due = HEAP_MIN_THRESHOLD;
+	due = heap_due_bytes(heap);
 	if (heap->verify_every != 0U)
 		due = heap->verify_every;
 	if (heap->move_every != 0U && (heap->verify_every == 0U || heap->move_every < due))
@@ -999,6 +1013,7 @@ heap_collect_end(
 		due = 0;
 	heap_collect_at(heap, due);
 	heap->allocated_since = 0;
+	heap->external_since = 0;
 	heap->collections++;
 	heap_young_start(heap);
 
@@ -1018,6 +1033,34 @@ heap_collect_end(
 
 	/* The heap may allocate again. */
 	heap->collecting = 0;
+}
+
+/*
+ * Reports how many bytes may be allocated until the next collection: as many
+ * as are live, in the cells and outside, and no fewer than the least.
+ *
+ * What is outside counts up to HEAP_EXTERNAL_DUE, because a collection costs
+ * no more for those bytes, and with all of them as much garbage of small
+ * cells would gather beside a few large buffers.
+ */
+static size_t
+heap_due_bytes(
+	const struct vm_heap *heap)
+{
+	size_t due;
+
+	/* The bytes outside, so that a program that keeps ever more buffers does not collect for each few of them. */
+	due = heap->external_bytes;
+	if (due > HEAP_EXTERNAL_DUE)
+		due = HEAP_EXTERNAL_DUE;
+
+	/* A collection costs what is live in the cells, so it comes when that much more was made. */
+	due += heap->live_bytes;
+	if (due < HEAP_MIN_THRESHOLD)
+		due = HEAP_MIN_THRESHOLD;
+
+	/* The count from one collection to the next. */
+	return due;
 }
 
 /* Sets how many bytes are allocated from one collection to the next, which the allocations look at as well. */
@@ -1761,6 +1804,107 @@ vm_heap_find_cell(
 }
 
 /*
+ * Tells the heap that its cells own bytes more outside it (an ArrayBuffer's),
+ * or, with a negative count, that they own so many fewer.
+ *
+ * What is added counts as allocated since the last collection, all of it (the
+ * bound of heap_due_bytes is not for this side: with it large owners that
+ * die would not bring a collection); what goes counts no longer, for it is
+ * freed without a collection, but takes no more away than was added here
+ * since then: the cells made since are still to be collected.  It never
+ * collects here: the next allocation of a cell does, when one is due.  The
+ * heap's limit does not include it.  Only the heap's thread calls this, in a
+ * finalizer too.
+ *
+ * A type whose finalizer calls this is not VM_CELL_LAZY_SWEEP: owners that
+ * the last collection found dead would be subtracted from what came after
+ * it, and the next collection would be late.
+ */
+void
+vm_heap_external(
+	struct vm_heap *heap,
+	ptrdiff_t bytes)
+{
+	size_t gone;
+
+	/* More bytes, which bring the next collection nearer. */
+	if (bytes >= 0) {
+		heap->external_bytes += (size_t)bytes;
+		heap->external_since += (size_t)bytes;
+		heap->allocated_since += (size_t)bytes;
+		return;
+	}
+
+	/* Fewer bytes than were told of before. */
+	gone = (size_t)0 - (size_t)bytes;
+	assert(gone <= heap->external_bytes);
+	heap->external_bytes -= gone;
+
+	/* The count since the last collection loses what was added to it here, and nothing for the bytes that are older. */
+	if (gone > heap->external_since)
+		gone = heap->external_since;
+	heap->external_since -= gone;
+	heap->allocated_since -= gone;
+}
+
+/*
+ * Takes memory of the C library's allocator that its object gives up before
+ * it dies, to free it at the end of the round (vm_pin_round_end).
+ *
+ * It is not freed at once because a native function may have taken its
+ * address before it ran the script that gave it up, and may still read or
+ * write there.  bytes is its size.  Only the heap's thread calls this, and
+ * only where script may run: not in a collection, nor on a thread the heap
+ * is lent to.
+ *
+ * Returns 0, or ENOMEM when no more can wait: the memory stays the caller's.
+ */
+int
+vm_heap_free_later(
+	struct vm_heap *heap,
+	void *memory,
+	size_t bytes)
+{
+	int error;
+
+	assert(!heap->collecting && !heap_borrower);
+
+	/* What waits is bounded, for the round of a script that runs for long does not end. */
+	if (bytes > HEAP_LATER_MAX - heap->later_bytes)
+		return ENOMEM;
+
+	/* Adds the memory to what waits. */
+	error = wb_vector_push(&heap->later, &memory);
+	if (error != 0)
+		return error;
+	heap->later_bytes += bytes;
+
+	/* Succeeded: the heap owns the memory. */
+	return 0;
+}
+
+/*
+ * Frees the memory that waits for the end of the round, which no running
+ * function has the address of any more.
+ */
+void
+heap_later_free(
+	struct vm_heap *heap)
+{
+	void **memory;
+	size_t index;
+
+	/* Each piece of memory was given up once. */
+	memory = heap->later.items;
+	for (index = 0; index < heap->later.count; index++)
+		free(memory[index]);
+
+	/* Nothing waits. */
+	wb_vector_clear(&heap->later);
+	heap->later_bytes = 0;
+}
+
+/*
  * Sets what lets go of the cells the embedder keeps alive of its own (NULL:
  * nothing) when an allocation would pass the limit after a collection; the
  * heap collects again after it.  It runs inside the allocation and must not
@@ -1814,9 +1958,7 @@ vm_heap_set_stress(
 	}
 
 	/* Back to the usual threshold. */
-	due = heap->live_bytes;
-	if (due < HEAP_MIN_THRESHOLD)
-		due = HEAP_MIN_THRESHOLD;
+	due = heap_due_bytes(heap);
 	heap_collect_at(heap, due);
 }
 
