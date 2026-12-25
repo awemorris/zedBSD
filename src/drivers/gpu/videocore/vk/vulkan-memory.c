@@ -172,6 +172,26 @@ bcm2711_vulkan_memory_blob(
 	return 0;
 }
 
+/*
+ * Reports whether a declared memory type names a run's CPU mapping: the
+ * coherent type a non-cacheable run, the cached type a cached one.
+ */
+bool
+bcm2711_vulkan_memory_type_matches(
+	const struct bcm2711_buffer *buffer,
+	uint32_t memory_type)
+{
+	uint32_t type;
+
+	/* The one type the run's mapping serves. */
+	type = BCM2711_VULKAN_MEMORY_CACHED;
+	if (buffer->uncached)
+		type = BCM2711_VULKAN_MEMORY_COHERENT;
+
+	/* Succeeded: whether the declaration named it. */
+	return memory_type == type;
+}
+
 /* Decodes the real client's exact allocation chain and reserves storage only after the declared device is retained. */
 static int
 allocate_memory(
@@ -199,6 +219,7 @@ allocate_memory(
 	uint32_t memory_type;
 	bool cached;
 	bool engine71;
+	bool matches;
 	int error;
 	int retired;
 
@@ -265,9 +286,18 @@ allocate_memory(
 		if (resource == NULL ||
 		    !resource->blob ||
 		    resource->view->quarantined ||
-		    resource->view->buffer->uncached == cached ||
 		    bytes > resource->view->buffer->bytes)
 			return EINVAL;
+
+		/*
+		 * A description whose type is not the run's is a foreign handle, not
+		 * a broken request: the importer refuses it and goes on.
+		 */
+		matches = bcm2711_vulkan_memory_type_matches(resource->view->buffer, memory_type);
+		if (!matches) {
+			allocation_reply(reply, VK_ERROR_INVALID_EXTERNAL_HANDLE, 0);
+			return 0;
+		}
 
 		/*
 		 * The run may be a cached one whose zeros or earlier writes are

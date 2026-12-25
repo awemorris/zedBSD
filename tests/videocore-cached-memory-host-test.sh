@@ -12,13 +12,17 @@ WORK=${1:-$ROOT/build/tmp/videocore-cached-memory}
 CC=${CC:-clang}
 mkdir -p "$WORK"
 
-# The test includes vk/vulkan-resource.c and links the other driver sources, under the sanitizers.
+# The test's parts include vk/vulkan-resource.c, vk/vulkan-video-hevc.c and render-device.c, and link
+# the other driver sources, under the sanitizers.
 if ! "$CC" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
     -DCONFIG_DRIVER_RPI5_GPU=1 \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$ROOT" -I"$ROOT/include" -I"$ROOT/src" \
     "$ROOT/tests/videocore-cached-memory-host-test.c" \
+    "$ROOT/tests/videocore-cached-memory-hevc-part.c" \
+    "$ROOT/tests/videocore-cached-memory-export-part.c" \
+    "$ROOT/src/drivers/gpu/videocore/share.c" \
     "$ROOT/src/drivers/gpu/videocore/vk/vulkan-memory.c" \
     "$ROOT/src/drivers/gpu/videocore/vk/vulkan-query.c" \
     "$ROOT/src/drivers/gpu/videocore/buffer.c" \

@@ -9,17 +9,21 @@
  * Host test for the VideoCore driver's cached memory type on the V3D 7.1.
  *
  * The test includes the real vk/vulkan-resource.c, and links the real
- * vk/vulkan-memory.c, vk/vulkan-query.c, buffer.c, v3d-memory.c and the wire
- * codec, over a fake physical allocator, a fake object registry and a cache
- * clean that records what it was asked to clean.
+ * vk/vulkan-memory.c, vk/vulkan-query.c, buffer.c, v3d-memory.c, share.c and
+ * the wire codec, over a fake physical allocator, a fake object registry and a
+ * cache clean that records what it was asked to clean.  Two other parts include
+ * the real vk/vulkan-video-hevc.c and render-device.c.
  *
  * It checks:
  *   - the 7.1 reports a second, cached and not coherent type, and the first one
  *     is unchanged; the 4.2 reports one type;
  *   - only an NV12 picture whose usage is SAMPLED and TRANSFER_SRC may use the
  *     cached type, and only on the 7.1;
- *   - an allocation names a type the engine has, and an import names the type
- *     that matches the run's CPU mapping;
+ *   - an allocation names a type the engine has, and an import of a run whose
+ *     CPU mapping the named type does not match is refused as a foreign handle;
+ *   - a video session binds only the coherent type, and a picture on a cached
+ *     run is never handed to the video block;
+ *   - an export whose described type does not match the run is refused;
  *   - a cached run is zeroed and then cleaned to memory before it is exported
  *     and before it is imported; a coherent one is not cleaned;
  *   - a placement that demands coherence refuses the cached type;
@@ -40,8 +44,11 @@
 typedef int32_t tid_t;
 #define sigset_t cached_kernel_sigset_t
 #include "../src/drivers/gpu/videocore/vk/vulkan-resource.c"
+#include "drivers/gpu/videocore/share.h"
 #include "drivers/gpu/videocore/vk/vulkan-device.h"
 #undef sigset_t
+
+#include "videocore-cached-memory-parts.h"
 
 #define CHECK(condition) do { \
 	check_count++; \
@@ -114,6 +121,9 @@ static void test_allocate(void);
 static void test_blob(void);
 static void test_import(void);
 static void test_bind(void);
+static uint32_t video_bind(uint32_t index, uint64_t memory);
+static void test_video(void);
+static void test_export(void);
 
 /* The physical allocator: the first run that is not taken. */
 int
@@ -468,6 +478,8 @@ main(void)
 	test_blob();
 	test_import();
 	test_bind();
+	test_video();
+	test_export();
 
 	/* Succeeded: no case failed. */
 	printf("PASS (%u checks)\n", check_count);
@@ -870,8 +882,13 @@ test_import(void)
 	coherent_resource.next = &cached_resource;
 	render.resources = &coherent_resource;
 
-	CHECK(allocate(100, PICTURE_BYTES, 1, 5) == EINVAL);
-	CHECK(allocate(101, PICTURE_BYTES, 0, 6) == EINVAL);
+	/* A type that is not the run's refuses the handle; no allocation is made. */
+	CHECK(allocate(100, PICTURE_BYTES, 1, 5) == 0);
+	CHECK(get32(0) == (uint32_t)VK_ERROR_INVALID_EXTERNAL_HANDLE);
+	CHECK(bcm2711_vulkan_object_find(&session, I915_VK_OBJ_MEMORY, 100) == NULL);
+	CHECK(allocate(101, PICTURE_BYTES, 0, 6) == 0);
+	CHECK(get32(0) == (uint32_t)VK_ERROR_INVALID_EXTERNAL_HANDLE);
+	CHECK(bcm2711_vulkan_object_find(&session, I915_VK_OBJ_MEMORY, 101) == NULL);
 	CHECK(allocate(102, PICTURE_BYTES, 0, 5) == 0);
 	CHECK(cleans == 0);
 
@@ -930,4 +947,107 @@ test_bind(void)
 	/* Were a cached run reached by another resource, the backing would refuse it. */
 	colour->memory = bcm2711_vulkan_object_find(&session, I915_VK_OBJ_MEMORY, 101);
 	CHECK(bcm2711_vulkan_resource_backing(colour, 0, PICTURE_BYTES, &view, &address, &cpu) == EIO);
+}
+
+/* Sends vkBindVideoSessionMemoryKHR of one binding and reports its VkResult. */
+static uint32_t
+video_bind(
+	uint32_t index,
+	uint64_t memory)
+{
+	begin();
+	put64(DEVICE_ID);
+	put64(50);
+	put32(0);
+	put64(1);
+	put32(1000023004U);
+	put64(0);
+	put32(index);
+	put64(memory);
+	put64(0);
+	put64(PICTURE_BYTES);
+	open_command();
+	CHECK(cached_hevc_session_bind(&session, &reader, &writer) == 0);
+	CHECK(writer.error == 0);
+	return get32(0);
+}
+
+/* The video block writes the pictures: only a coherent run may hold them. */
+static void
+test_video(void)
+{
+	struct bcm2711_vulkan_object *object;
+	struct bcm2711_vulkan_object *entry;
+	struct bcm2711_buffer *buffer;
+	void *video;
+	uint64_t physical;
+	uint32_t native;
+
+	start(7U);
+	video = cached_hevc_video_create(PICTURE_BYTES);
+	CHECK(video != NULL);
+	CHECK(bcm2711_vulkan_object_publish(&session, I915_VK_OBJ_VIDEO_SESSION, 50, video, NULL, &object) == 0);
+	CHECK(allocate(100, PICTURE_BYTES, 0, 0) == 0);
+	CHECK(allocate(101, PICTURE_BYTES, 1, 0) == 0);
+	CHECK(blob(100, PICTURE_BYTES, 0, &buffer) == 0);
+	CHECK(blob(101, PICTURE_BYTES, 0, &buffer) == 0);
+
+	CHECK(video_bind(0, 101) == (uint32_t)VK_ERROR_INITIALIZATION_FAILED);
+	CHECK(cached_hevc_video_memory(video, 0) == NULL);
+	CHECK(video_bind(0, 100) == VK_SUCCESS);
+	entry = bcm2711_vulkan_object_find(&session, I915_VK_OBJ_MEMORY, 100);
+	CHECK(cached_hevc_video_memory(video, 0) == entry);
+	CHECK(cached_hevc_picture_address(video, 0, &physical, &native) == 0);
+	CHECK(native == memory_of(100)->view->address);
+
+	/* Were a cached run bound anyway, no address is handed out. */
+	cached_hevc_video_force(video, 1, bcm2711_vulkan_object_find(&session, I915_VK_OBJ_MEMORY, 101));
+	CHECK(cached_hevc_picture_address(video, 1, &physical, &native) == EIO);
+}
+
+/* An export describes the run's own type, or is refused. */
+static void
+test_export(void)
+{
+	struct bcm2711_render_resource resource;
+	struct gpu_image_descriptor image;
+	struct bcm2711_buffer *buffer;
+	struct bcm2711_v3d_view *view;
+	void *shared;
+	unsigned pass;
+	uint32_t type;
+
+	start(7U);
+	for (pass = 0; pass < 2U; pass++) {
+		if (pass == 0U)
+			CHECK(bcm2711_buffer_create_uncached(PICTURE_BYTES, 0x3fffffffU, 4096, &buffer) == 0);
+		else
+			CHECK(bcm2711_buffer_create(PICTURE_BYTES, 0x3fffffffU, 4096, &buffer) == 0);
+		CHECK(bcm2711_v3d_memory_map(&controller.space, buffer, &view) == 0);
+		memset(&resource, 0, sizeof(resource));
+		resource.owner = &render;
+		resource.blob = true;
+		resource.shareable = true;
+		resource.view = view;
+		memset(&image, 0, sizeof(image));
+		image.width = SIDE;
+		image.height = SIDE;
+		image.format = GPU_PIXEL_NV12;
+		image.stride = SIDE;
+		image.allocation_bytes = PICTURE_BYTES;
+		image.tiling = GPU_IMAGE_LINEAR;
+		image.layout_parameter = (SIDE * SIDE) >> GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
+		type = pass;
+		image.memory_type = 1U - type;
+		CHECK(cached_render_export(&controller, &render, &resource, &image, &shared) == EINVAL);
+		CHECK(shared == NULL);
+		image.memory_type = type;
+		CHECK(cached_render_export(&controller, &render, &resource, &image, &shared) == 0);
+		CHECK(shared != NULL);
+		bcm2711_shared_release(shared);
+
+		/* An allocation-only export describes no type. */
+		CHECK(cached_render_export(&controller, &render, &resource, NULL, &shared) == 0);
+		bcm2711_shared_release(shared);
+	}
 }

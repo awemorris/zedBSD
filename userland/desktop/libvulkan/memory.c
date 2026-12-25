@@ -64,6 +64,16 @@ static void memory_lost(struct VkDevice_T *device);
 static VkResult memory_ranges(struct VkDevice_T *device, uint32_t count, const VkMappedMemoryRange *ranges, VkBool32 flush);
 #ifdef VULKAN_NONCOHERENT_FLUSH
 static void memory_clean_range(const struct vulkan_memory *memory, const VkMappedMemoryRange *range);
+#ifdef VULKAN_CACHE_FLUSH_TESTING
+/* A host test supplies the CPU's cache operations and records them. */
+uintptr_t memory_cache_line(void);
+void memory_cache_clean(uintptr_t address);
+void memory_cache_wait(void);
+#else
+static uintptr_t memory_cache_line(void);
+static void memory_cache_clean(uintptr_t address);
+static void memory_cache_wait(void);
+#endif
 #endif
 static VkResult memory_import_fd(struct VkDevice_T *device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *allocator, int fd, VkDeviceMemory *memory);
 static VkResult memory_import_image_fd(struct VkDevice_T *device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *allocator, int fd, VkDeviceMemory *memory);
@@ -704,7 +714,7 @@ vkFlushMappedMemoryRanges(
 
 	/* Waits once for all the cleaning to reach RAM. */
 	if (cleaned != VK_FALSE)
-		__asm__ __volatile__("dsb sy" ::: "memory");
+		memory_cache_wait();
 #endif
 
 	/* Succeeded: the validated ranges now cross a CPU ordering boundary. */
@@ -1755,17 +1765,23 @@ memory_ranges(
 			return VK_ERROR_MEMORY_MAP_FAILED;
 
 		/* A noncoherent type is only ever written by the host, so it has nothing to invalidate. */
-		if ((memory->properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0 && flushable == VK_FALSE)
+		if ((memory->properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0 && flushable == VK_FALSE) {
+#ifdef VULKAN_NONCOHERENT_FLUSH
+			/* One of the two failures the invalidate lists. */
+			return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+#else
 			return VK_ERROR_FEATURE_NOT_PRESENT;
+#endif
+		}
 
 		/* The starting byte must belong to both the allocation and its current view. */
 		if (ranges[index].offset < memory->mapped_offset || ranges[index].offset >= memory->bytes)
 			return VK_ERROR_MEMORY_MAP_FAILED;
 
-		/* Expand the whole-allocation sentinel before evaluating the final view bound. */
+		/* The whole size runs to the end of the current mapping; an offset past it fails below. */
 		bytes = ranges[index].size;
-		if (bytes == VK_WHOLE_SIZE)
-			bytes = memory->bytes - ranges[index].offset;
+		if (bytes == VK_WHOLE_SIZE && ranges[index].offset - memory->mapped_offset <= memory->mapped_bytes)
+			bytes = memory->mapped_bytes - (ranges[index].offset - memory->mapped_offset);
 
 		/* Subtractions are safe only after their corresponding lower bounds passed. */
 		if (bytes == 0 ||
@@ -1790,28 +1806,55 @@ memory_clean_range(
 	const struct vulkan_memory *memory,
 	const VkMappedMemoryRange *range)
 {
-	uint64_t type;
 	uintptr_t line;
 	uintptr_t address;
 	uintptr_t end;
 	VkDeviceSize bytes;
 
-	/* Expands the whole-allocation sentinel. */
+	/* Expands the whole size to the end of the current mapping. */
 	bytes = range->size;
 	if (bytes == VK_WHOLE_SIZE)
-		bytes = memory->bytes - range->offset;
+		bytes = memory->mapped_offset + memory->mapped_bytes - range->offset;
 
-	/* Reads the bytes of the smallest data cache line (DminLine of CTR_EL0). */
-	__asm__ __volatile__("mrs %0, ctr_el0" : "=r"(type));
-	line = (uintptr_t)4U << ((type >> 16) & 15U);
+	/* The bytes of the smallest data cache line. */
+	line = memory_cache_line();
 
 	/* Cleans every line the range touches. */
 	address = (uintptr_t)memory->mapped_base + (uintptr_t)range->offset;
 	end = address + (uintptr_t)bytes;
 	address &= ~(line - 1U);
 	for (; address < end; address += line)
-		__asm__ __volatile__("dc cvac, %0" :: "r"(address) : "memory");
+		memory_cache_clean(address);
 }
+
+#ifndef VULKAN_CACHE_FLUSH_TESTING
+/* Reports the bytes of the smallest data cache line (DminLine of CTR_EL0). */
+static uintptr_t
+memory_cache_line(void)
+{
+	uint64_t type;
+
+	__asm__ __volatile__("mrs %0, ctr_el0" : "=r"(type));
+
+	/* Succeeded: DminLine counts words. */
+	return (uintptr_t)4U << ((type >> 16) & 15U);
+}
+
+/* Writes one data cache line back to memory. */
+static void
+memory_cache_clean(
+	uintptr_t address)
+{
+	__asm__ __volatile__("dc cvac, %0" :: "r"(address) : "memory");
+}
+
+/* Waits for the writebacks this CPU asked for. */
+static void
+memory_cache_wait(void)
+{
+	__asm__ __volatile__("dsb sy" ::: "memory");
+}
+#endif
 #endif
 
 /* Gathers a dedicated import's image, memory requirements and row layout, and checks them against the kernel's description. */

@@ -584,6 +584,7 @@ render_export(
 	struct bcm2711_render_device *controller;
 	struct bcm2711_render_resource *resource;
 	struct bcm2711_shared *shared;
+	bool matches;
 	int error;
 
 	/* Only a shareable blob can create an independently owned allocation capability. */
@@ -594,6 +595,13 @@ render_export(
 	    !resource->blob ||
 	    !resource->shareable)
 		return ENOTSUP;
+
+	/* A described memory type must name the run's CPU mapping, or an importer would be handed a wrong one. */
+	if (image != NULL) {
+		matches = bcm2711_vulkan_memory_type_matches(resource->view->buffer, image->memory_type);
+		if (!matches)
+			return EINVAL;
+	}
 	mutex_lock(&controller->mutex);
 
 	error = bcm2711_shared_create(resource->view->buffer, image, &shared);

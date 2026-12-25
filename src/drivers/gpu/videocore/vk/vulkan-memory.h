@@ -47,6 +47,7 @@ struct bcm2711_vulkan_memory {
 	uint32_t memory_type;
 };
 
+bool bcm2711_vulkan_memory_type_matches(const struct bcm2711_buffer *buffer, uint32_t memory_type);
 int bcm2711_vulkan_memory_dispatch(struct bcm2711_vulkan_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 int bcm2711_vulkan_memory_blob(struct bcm2711_vulkan_session *session, const struct gpu_blob_create *request, const struct gpu_placement *placement, struct bcm2711_buffer **buffer);
 

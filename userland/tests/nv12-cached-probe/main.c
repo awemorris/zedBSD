@@ -22,7 +22,18 @@
  * check sees what reaches RAM.  With --coherent the picture is in the
  * coherent type, to check the sampling path apart from the cached type.
  *
+ * Two modes check what a freed picture leaves behind.  With --reuse-read each
+ * round writes the picture without flushing it, frees it, makes a new one and
+ * samples it without writing: every byte must read as zero.  With
+ * --reuse-write each round writes a picture without flushing it, frees it,
+ * allocates the coherent type at the same size, writes that and reads it back
+ * after pushing the CPU's caches with other data: it must not change.  Whether
+ * the freed pages were handed out again cannot be seen from here, so their
+ * line ends with reused_pages=unknown: a PASS says only that no stale byte
+ * showed.
+ *
  *   nv12-cached-probe [--size=WxH] [--rounds=N] [--no-flush] [--coherent]
+ *                     [--reuse-read | --reuse-write]
  *
  * One line "NV12CACHED round=N bytes=N first=(x,y,channel) wrote=N read=N"
  * for each of the first rounds that differ, then
@@ -49,6 +60,15 @@
 #define PROBE_WAIT_NS		UINT64_C(10000000000)
 #define PROBE_REPORTS		3U
 
+/* The bytes written to push other lines out of the CPU's caches, and the wait after it. */
+#define PROBE_EVICT_BYTES	(16U * 1024U * 1024U)
+#define PROBE_SETTLE_US		20000U
+
+/* The modes. */
+#define PROBE_SAMPLE		0
+#define PROBE_REUSE_READ	1
+#define PROBE_REUSE_WRITE	2
+
 /* The quad's two triangles in the target's unit square. */
 static const float probe_corners[12] = {
 	0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f,
@@ -66,6 +86,7 @@ struct probe {
 	uint32_t rounds;
 	int flush;
 	int coherent;
+	int mode;
 
 	VkInstance instance;
 	VkPhysicalDevice physical;
@@ -77,6 +98,7 @@ struct probe {
 	VkImage produced;
 	VkDeviceMemory produced_memory;
 	uint8_t *mapped;
+	VkDeviceSize picture_bytes;
 	VkSubresourceLayout luma;
 	VkSubresourceLayout chroma;
 	int capability;
@@ -108,6 +130,14 @@ static int parse(struct probe *probe, int argc, char **argv);
 static int open_instance(struct probe *probe);
 static int open_device(struct probe *probe, VkDevice *device);
 static int make_producer(struct probe *probe);
+static int create_picture(struct probe *probe);
+static void destroy_picture(struct probe *probe);
+static void destroy_import(struct probe *probe);
+static void write_descriptors(struct probe *probe);
+static int layout_picture(struct probe *probe);
+static int reuse_read(struct probe *probe);
+static int reuse_write(struct probe *probe);
+static int reuse_verdict(const struct probe *probe, const char *name, uint32_t bad_rounds, uint64_t bad_bytes);
 static int make_consumer(struct probe *probe);
 static int import_picture(struct probe *probe);
 static int make_target(struct probe *probe);
@@ -119,7 +149,7 @@ static int plane_view(struct probe *probe, VkFormat format, VkImageAspectFlagBit
 static uint8_t pattern(uint32_t x, uint32_t y, uint32_t round, uint32_t channel);
 static void write_picture(struct probe *probe, uint32_t round);
 static int draw_round(struct probe *probe);
-static uint64_t compare_round(const struct probe *probe, uint32_t round, int report);
+static uint64_t compare_round(const struct probe *probe, uint32_t round, int report, int zero);
 static int check(const char *what, VkResult result);
 
 /* Runs the rounds and prints the verdict. */
@@ -143,7 +173,7 @@ main(
 	probe.capability = -1;
 	error = parse(&probe, argc, argv);
 	if (error != 0) {
-		fprintf(stderr, "usage: nv12-cached-probe [--size=WxH] [--rounds=N] [--no-flush] [--coherent]\n");
+		fprintf(stderr, "usage: nv12-cached-probe [--size=WxH] [--rounds=N] [--no-flush] [--coherent] [--reuse-read | --reuse-write]\n");
 		return 2;
 	}
 
@@ -156,6 +186,12 @@ main(
 		return 1;
 	}
 
+	/* The reuse of a freed picture's pages is checked on its own. */
+	if (probe.mode == PROBE_REUSE_WRITE) {
+		status = reuse_write(&probe);
+		return status;
+	}
+
 	/* The picture on the producer, then the consumer that imports and draws it. */
 	error = make_producer(&probe);
 	if (error != 0)
@@ -163,6 +199,10 @@ main(
 	error = make_consumer(&probe);
 	if (error != 0)
 		return 1;
+	if (probe.mode == PROBE_REUSE_READ) {
+		status = reuse_read(&probe);
+		return status;
+	}
 
 	/* Each round: a new picture, the flush, the draw and the comparison. */
 	bad_rounds = 0;
@@ -189,7 +229,7 @@ main(
 		status = 0;
 		if (bad_rounds < PROBE_REPORTS)
 			status = 1;
-		bytes = compare_round(&probe, round, status);
+		bytes = compare_round(&probe, round, status, 0);
 		if (bytes != 0) {
 			bad_rounds++;
 			bad_bytes += bytes;
@@ -230,6 +270,18 @@ parse(
 		compared = strcmp(argv[index], "--no-flush");
 		if (compared == 0) {
 			probe->flush = 0;
+			continue;
+		}
+
+		/* A freed picture's pages, sampled or written again. */
+		compared = strcmp(argv[index], "--reuse-read");
+		if (compared == 0) {
+			probe->mode = PROBE_REUSE_READ;
+			continue;
+		}
+		compared = strcmp(argv[index], "--reuse-write");
+		if (compared == 0) {
+			probe->mode = PROBE_REUSE_WRITE;
 			continue;
 		}
 
@@ -370,9 +422,27 @@ open_device(
 	return 0;
 }
 
-/* Makes the picture as libmedia makes one it hands on, in the chosen type, mapped and exported as a capability. */
+/* Opens the producer's device and makes the picture on it. */
 static int
 make_producer(
+	struct probe *probe)
+{
+	int error;
+
+	error = open_device(probe, &probe->producer);
+	if (error != 0)
+		return 1;
+	error = create_picture(probe);
+	if (error != 0)
+		return 1;
+
+	/* Succeeded: the picture is mapped and exported. */
+	return 0;
+}
+
+/* Makes the picture as libmedia makes one it hands on, in the chosen type, mapped and exported as a capability. */
+static int
+create_picture(
 	struct probe *probe)
 {
 	PFN_vkGetMemoryFdKHR get_fd;
@@ -387,11 +457,6 @@ make_producer(
 	void *mapped;
 	VkResult result;
 	int status;
-	int error;
-
-	error = open_device(probe, &probe->producer);
-	if (error != 0)
-		return 1;
 
 	/* The image, exportable, NV12 in optimal tiling. */
 	memset(&external, 0, sizeof(external));
@@ -420,7 +485,9 @@ make_producer(
 
 	/* The type must be one the image takes. */
 	vkGetImageMemoryRequirements(probe->producer, probe->produced, &requirements);
-	printf("NV12CACHED picture types=0x%x size=%llu\n", requirements.memoryTypeBits, (unsigned long long)requirements.size);
+	if (probe->picture_bytes == 0)
+		printf("NV12CACHED picture types=0x%x size=%llu\n", requirements.memoryTypeBits, (unsigned long long)requirements.size);
+	probe->picture_bytes = requirements.size;
 	if ((requirements.memoryTypeBits & (1U << probe->picture_type)) == 0U) {
 		printf("NV12CACHED FAIL the picture does not take type %u\n", probe->picture_type);
 		return 1;
@@ -478,6 +545,31 @@ make_producer(
 
 	/* Succeeded: the picture is mapped and exported. */
 	return 0;
+}
+
+/* Unmaps and frees the producer's picture, and closes a capability nothing imported. */
+static void
+destroy_picture(
+	struct probe *probe)
+{
+	if (probe->capability >= 0)
+		close(probe->capability);
+	probe->capability = -1;
+	vkUnmapMemory(probe->producer, probe->produced_memory);
+	vkDestroyImage(probe->producer, probe->produced, NULL);
+	vkFreeMemory(probe->producer, probe->produced_memory, NULL);
+	probe->mapped = NULL;
+}
+
+/* Frees the consumer's import and its views, so the picture's pages can go. */
+static void
+destroy_import(
+	struct probe *probe)
+{
+	vkDestroyImageView(probe->consumer, probe->luma_view, NULL);
+	vkDestroyImageView(probe->consumer, probe->chroma_view, NULL);
+	vkDestroyImage(probe->consumer, probe->imported, NULL);
+	vkFreeMemory(probe->consumer, probe->imported_memory, NULL);
 }
 
 /* Makes the consumer and everything it draws the imported picture with. */
@@ -588,6 +680,8 @@ import_picture(
 	error = plane_view(probe, VK_FORMAT_R8G8_UNORM, VK_IMAGE_ASPECT_PLANE_1_BIT, &probe->chroma_view);
 	if (error != 0)
 		return 1;
+	if (probe->sampler != VK_NULL_HANDLE)
+		return 0;
 	memset(&sampler, 0, sizeof(sampler));
 	sampler.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
 	sampler.magFilter = VK_FILTER_NEAREST;
@@ -844,8 +938,6 @@ make_pipeline(
 	VkDescriptorPoolCreateInfo pool_info;
 	VkDescriptorPool pool;
 	VkDescriptorSetAllocateInfo set_info;
-	VkDescriptorImageInfo images[2];
-	VkWriteDescriptorSet writes[2];
 	VkPipelineLayoutCreateInfo layout;
 	VkShaderModuleCreateInfo module;
 	VkShaderModule vertex;
@@ -904,23 +996,7 @@ make_pipeline(
 	if (status != 0)
 		return 1;
 
-	/* The planes into their bindings, sampled in the general layout as the compositor samples them. */
-	memset(images, 0, sizeof(images));
-	images[0].sampler = probe->sampler;
-	images[0].imageView = probe->luma_view;
-	images[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-	images[1] = images[0];
-	images[1].imageView = probe->chroma_view;
-	memset(writes, 0, sizeof(writes));
-	for (index = 0; index < 2U; index++) {
-		writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		writes[index].dstSet = probe->set;
-		writes[index].dstBinding = index;
-		writes[index].descriptorCount = 1U;
-		writes[index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-		writes[index].pImageInfo = &images[index];
-	}
-	vkUpdateDescriptorSets(probe->consumer, 2U, writes, 0U, NULL);
+	write_descriptors(probe);
 
 	/* The layout and the shaders. */
 	memset(&layout, 0, sizeof(layout));
@@ -1020,6 +1096,33 @@ make_pipeline(
 	return 0;
 }
 
+/* Writes the planes into their bindings, sampled in the general layout as the compositor samples them. */
+static void
+write_descriptors(
+	struct probe *probe)
+{
+	VkDescriptorImageInfo images[2];
+	VkWriteDescriptorSet writes[2];
+	uint32_t index;
+
+	memset(images, 0, sizeof(images));
+	images[0].sampler = probe->sampler;
+	images[0].imageView = probe->luma_view;
+	images[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+	images[1] = images[0];
+	images[1].imageView = probe->chroma_view;
+	memset(writes, 0, sizeof(writes));
+	for (index = 0; index < 2U; index++) {
+		writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[index].dstSet = probe->set;
+		writes[index].dstBinding = index;
+		writes[index].descriptorCount = 1U;
+		writes[index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[index].pImageInfo = &images[index];
+	}
+	vkUpdateDescriptorSets(probe->consumer, 2U, writes, 0U, NULL);
+}
+
 /* Makes the command buffer and fence, and moves the imported picture into the layout it is sampled in. */
 static int
 make_commands(
@@ -1028,10 +1131,7 @@ make_commands(
 	VkCommandPoolCreateInfo pool_info;
 	VkCommandPool pool;
 	VkCommandBufferAllocateInfo allocate;
-	VkCommandBufferBeginInfo begin;
-	VkImageMemoryBarrier barrier;
 	VkFenceCreateInfo fence;
-	VkSubmitInfo submit;
 	VkResult result;
 	int status;
 
@@ -1059,7 +1159,26 @@ make_commands(
 	if (status != 0)
 		return 1;
 
-	/* The picture's layout, once. */
+	status = layout_picture(probe);
+	if (status != 0)
+		return 1;
+
+	/* Succeeded: the rounds may draw. */
+	return 0;
+}
+
+/* Moves the imported picture into the layout it is sampled in. */
+static int
+layout_picture(
+	struct probe *probe)
+{
+	VkCommandBufferBeginInfo begin;
+	VkImageMemoryBarrier barrier;
+	VkSubmitInfo submit;
+	VkResult result;
+	int status;
+
+	/* The barrier, submitted and waited for. */
 	memset(&begin, 0, sizeof(begin));
 	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1084,6 +1203,12 @@ make_commands(
 	status = check("vkEndCommandBuffer", result);
 	if (status != 0)
 		return 1;
+
+	/* The fence of an earlier round is signalled; it starts again unsignalled. */
+	result = vkResetFences(probe->consumer, 1U, &probe->fence);
+	status = check("vkResetFences", result);
+	if (status != 0)
+		return 1;
 	memset(&submit, 0, sizeof(submit));
 	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	submit.commandBufferCount = 1U;
@@ -1097,7 +1222,7 @@ make_commands(
 	if (status != 0)
 		return 1;
 
-	/* Succeeded: the rounds may draw. */
+	/* Succeeded: the picture is ready to sample. */
 	return 0;
 }
 
@@ -1223,12 +1348,13 @@ draw_round(
 	return 0;
 }
 
-/* Counts the bytes of the readback that differ from the round's picture, printing the first when report is set. */
+/* Counts the bytes of the readback that differ from the round's picture, or from zeros, printing the first when report is set. */
 static uint64_t
 compare_round(
 	const struct probe *probe,
 	uint32_t round,
-	int report)
+	int report,
+	int zero)
 {
 	const uint8_t *pixel;
 	uint8_t wanted[4];
@@ -1255,6 +1381,8 @@ compare_round(
 			wanted[0] = pattern(x, y, round, 0U);
 			wanted[1] = pattern(x / 2U, y / 2U, round, 1U);
 			wanted[2] = pattern(x / 2U, y / 2U, round, 2U);
+			if (zero)
+				memset(wanted, 0, 3U);
 			pixel = probe->read + ((size_t)y * probe->width + x) * 4U;
 			for (channel = 0; channel < 4U; channel++) {
 				if (pixel[channel] == wanted[channel])
@@ -1279,6 +1407,160 @@ compare_round(
 
 	/* Succeeded: the count of differing bytes. */
 	return bad;
+}
+
+/*
+ * Each round: the picture is written and freed without a flush, and a new one
+ * of the same size is sampled unwritten, which must read as zero.
+ */
+static int
+reuse_read(
+	struct probe *probe)
+{
+	uint64_t bad_bytes;
+	uint64_t bytes;
+	uint32_t bad_rounds;
+	uint32_t round;
+	int report;
+	int error;
+	int status;
+
+	bad_rounds = 0;
+	bad_bytes = 0;
+	for (round = 0; round < probe->rounds; round++) {
+		/* The old picture's lines are left dirty, then both holders let it go. */
+		write_picture(probe, round);
+		destroy_import(probe);
+		destroy_picture(probe);
+
+		/* The new picture, sampled as it came. */
+		error = create_picture(probe);
+		if (error != 0)
+			return 1;
+		error = import_picture(probe);
+		if (error != 0)
+			return 1;
+		write_descriptors(probe);
+		error = layout_picture(probe);
+		if (error != 0)
+			return 1;
+		error = draw_round(probe);
+		if (error != 0)
+			return 1;
+		report = 0;
+		if (bad_rounds < PROBE_REPORTS)
+			report = 1;
+		bytes = compare_round(probe, round, report, 1);
+		if (bytes != 0) {
+			bad_rounds++;
+			bad_bytes += bytes;
+		}
+	}
+
+	/* Succeeded or not: the verdict's status. */
+	status = reuse_verdict(probe, "read", bad_rounds, bad_bytes);
+	return status;
+}
+
+/*
+ * Each round: a picture is written and freed without a flush, then memory of
+ * the coherent type and the same size is written and must stay as written
+ * after other data has pushed the CPU's caches.
+ */
+static int
+reuse_write(
+	struct probe *probe)
+{
+	uint8_t *scratch;
+	uint8_t *bytes;
+	VkDeviceMemory memory;
+	void *mapped;
+	uint64_t bad_bytes;
+	uint64_t bad;
+	uint64_t index;
+	uint64_t size;
+	uint32_t bad_rounds;
+	uint32_t round;
+	VkResult result;
+	int error;
+	int status;
+
+	error = make_producer(probe);
+	if (error != 0)
+		return 1;
+	destroy_picture(probe);
+	scratch = malloc(PROBE_EVICT_BYTES);
+	if (scratch == NULL) {
+		printf("NV12CACHED FAIL no memory to push the caches with\n");
+		return 1;
+	}
+	size = probe->picture_bytes;
+	bad_rounds = 0;
+	bad_bytes = 0;
+	for (round = 0; round < probe->rounds; round++) {
+		/* The cached picture, left dirty and freed. */
+		error = create_picture(probe);
+		if (error != 0)
+			return 1;
+		write_picture(probe, round);
+		destroy_picture(probe);
+
+		/* The coherent memory of its size, written through its own mapping. */
+		error = memory_for(probe->producer, probe->coherent_type, size, &memory);
+		if (error != 0)
+			return 1;
+		mapped = NULL;
+		result = vkMapMemory(probe->producer, memory, 0U, VK_WHOLE_SIZE, 0U, &mapped);
+		status = check("vkMapMemory (coherent)", result);
+		if (status != 0)
+			return 1;
+		bytes = mapped;
+		for (index = 0; index < size; index++)
+			bytes[index] = (uint8_t)(index * 5U + round);
+
+		/* Other lines through the caches, and a moment for any writeback. */
+		memset(scratch, (int)round, PROBE_EVICT_BYTES);
+		usleep(PROBE_SETTLE_US);
+		bad = 0;
+		for (index = 0; index < size; index++) {
+			if (bytes[index] != (uint8_t)(index * 5U + round))
+				bad++;
+		}
+		if (bad != 0) {
+			if (bad_rounds < PROBE_REPORTS)
+				printf("NV12CACHED round=%u changed=%llu\n", round, (unsigned long long)bad);
+			bad_rounds++;
+			bad_bytes += bad;
+		}
+		vkUnmapMemory(probe->producer, memory);
+		vkFreeMemory(probe->producer, memory, NULL);
+	}
+
+	/* The last byte of the scratch is read so the writes to it stay. */
+	printf("NV12CACHED evicted with %u\n", scratch[PROBE_EVICT_BYTES - 1U]);
+	free(scratch);
+
+	/* Succeeded or not: the verdict's status. */
+	status = reuse_verdict(probe, "write", bad_rounds, bad_bytes);
+	return status;
+}
+
+/* Prints a reuse mode's verdict and gives its exit status. */
+static int
+reuse_verdict(
+	const struct probe *probe,
+	const char *name,
+	uint32_t bad_rounds,
+	uint64_t bad_bytes)
+{
+	printf("NV12CACHED reuse=%s %s size=%ux%u type=%u rounds=%u bad_rounds=%u bad_bytes=%llu reused_pages=unknown\n",
+	       name, bad_rounds == 0 ? "PASS" : "FAIL", probe->width, probe->height, probe->picture_type,
+	       probe->rounds, bad_rounds, (unsigned long long)bad_bytes);
+	if (bad_rounds != 0)
+		return 1;
+
+	/* Succeeded: no stale byte showed. */
+	return 0;
 }
 
 /* Reports a Vulkan call that failed. */
