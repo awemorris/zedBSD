@@ -15,10 +15,4 @@ CAMCHECK_SOURCES := userland/tests/camcheck/main.c userland/tests/camcheck/analy
 	userland/desktop/libjpeg/parts/code_table.c userland/desktop/libjpeg/parts/entropy_scan.c \
 	userland/desktop/libjpeg/parts/error_manager.c userland/desktop/libjpeg/parts/byte_source.c
 
-# libjpeg's sources are compiled into the program, so its licenses come with it.
-CAMCHECK_DATA := \
-	/usr/share/licenses/libjpeg/README.ijg=userland/desktop/libjpeg/README.ijg \
-	/usr/share/licenses/libjpeg/LICENSE.md=userland/desktop/libjpeg/LICENSE.md \
-	/usr/share/licenses/libjpeg/NOTICE=userland/desktop/libjpeg/NOTICE
-
-$(eval $(call USERLAND_PACKAGE,camcheck,camera pattern check,*,n,basic,$(CAMCHECK_SOURCES),y,tests,tests/camcheck,,0755,program,$(CAMCHECK_DATA),,bin))
+$(eval $(call USERLAND_PACKAGE,camcheck,camera pattern check,*,n,basic,$(CAMCHECK_SOURCES),y,tests,tests/camcheck,,0755,program,,,bin))

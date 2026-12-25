@@ -6,7 +6,7 @@
  */
 
 /*
- * libjpeg: zedBSD's implementation of the IJG libjpeg decompression
+ * libjpeg: zedBSD's implementation of the libjpeg decompression
  * interface for its base programs.  This header declares the interface:
  * the names and values are libjpeg's (libjpeg-turbo's for the JCS_EXT_*
  * colour spaces), and JPEG_LIB_VERSION is 62 like libjpeg-turbo's default
