@@ -42,9 +42,9 @@ device reports a write cache that supports the forced unit access bit on writes.
 When none of this holds, or the medium is write protected, the disk is
 published read-only.
 .PP
-When the transport of a write fails, or times out, and does so again after the
-driver has reset the device, or when a cache flush fails, the driver cannot tell
-what reached the medium.
+When the transport of a write fails, or times out, and the driver cannot save
+the write by resetting the device and sending it again, or when a cache flush
+fails, the driver cannot tell what reached the medium.
 The same holds when the device tells, with any later command, that it lost a
 write that had succeeded (a deferred error).
 The write, the flush or that command returns the error it met, and every later write and flush of the disk
@@ -110,7 +110,7 @@ Once the driver has marked the medium as gone the message is not logged; a disk
 that is pulled out may still log it before that.
 .TP
 .BI "usb-storage: sd" X ": a write could not be proven (error " e "): the disk refuses writes until its medium is published again"
-The transport of the write failed also after a reset.
+The transport of the write failed, and a reset did not save it.
 Writes and flushes fail with
 .B EROFS
 from now on.
