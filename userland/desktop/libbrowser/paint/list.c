@@ -4087,6 +4087,7 @@ list_collapsed_borders(
 	int side;
 	int other;
 	int swap;
+	int style;
 
 	/* What lies outside the border box. */
 	for (side = 0; side < 4; side++)
@@ -4121,8 +4122,14 @@ list_collapsed_borders(
 			edges.style[swap] = CSS_BORDER_NONE;
 			edges.color[swap] = 0;
 		}
+		/* In the collapsing border model, inset renders as ridge and outset as groove. */
+		style = resolved->from->style->border_style[resolved->from_side];
+		if (style == CSS_BORDER_INSET)
+			style = CSS_BORDER_RIDGE;
+		else if (style == CSS_BORDER_OUTSET)
+			style = CSS_BORDER_GROOVE;
 		edges.side[side] = resolved->width;
-		edges.style[side] = resolved->from->style->border_style[resolved->from_side];
+		edges.style[side] = style;
 		edges.color[side] = resolved->from->style->border_color[resolved->from_side];
 		list_edges(walk, &edges);
 	}
