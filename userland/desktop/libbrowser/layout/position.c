@@ -1633,6 +1633,7 @@ position_ancestor_height(
 {
 	layout_unit basis;
 	layout_unit height;
+	int display;
 
 	/* No ancestor or an indefinite height stops the chain. */
 	if (box == NULL)
@@ -1640,9 +1641,23 @@ position_ancestor_height(
 	if (box->height_indefinite)
 		return -1;
 
-	/* A pixel height resolves without its parent. */
+	/* A grid or table container's height is not a direct percentage basis for its children here. */
+	display = box->style->display;
+	if (display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID ||
+	    display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE ||
+	    display == CSS_DISPLAY_TABLE_ROW || display == CSS_DISPLAY_TABLE_ROW_GROUP)
+		return -1;
+
+	/* A pixel height resolves without its parent, held within min/max limits. */
 	if (box->style->height.unit == CSS_UNIT_PX) {
-		height = position_content_height(box, -1);
+		height = position_sizing_height(box, -1);
+		if (height < 0)
+			return -1;
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+			height -= position_upright_frame(box, 1);
+			if (height < 0)
+				height = 0;
+		}
 		return height;
 	}
 
@@ -1651,7 +1666,14 @@ position_ancestor_height(
 		basis = position_ancestor_height(box->parent);
 		if (basis < 0)
 			return -1;
-		height = position_content_height(box, basis);
+		height = position_sizing_height(box, basis);
+		if (height < 0)
+			return -1;
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+			height -= position_upright_frame(box, 1);
+			if (height < 0)
+				height = 0;
+		}
 		return height;
 	}
 
@@ -2568,6 +2590,10 @@ position_block_width(
 		if (!carried) {
 			width = position_measured_width(child, narrow, before, depth + 1);
 			width = position_carried_limits(child, position_fixed_frame(child), position_upright_frame(child, 1), position_ancestor_height(child->parent), width);
+		} else if (layout_ratio_floors(child) && !child->min_content_known) {
+			layout_unit floor_width = position_measured_width(child, 1, before, depth + 1);
+			if (width < floor_width)
+				width = floor_width;
 		}
 		width = position_limited_width(child, width);
 	}
