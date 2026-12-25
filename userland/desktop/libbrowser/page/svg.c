@@ -602,6 +602,7 @@ static void svg_skip(const char **cursor);
 static float svg_length(const char *text, float font_size, int *valid);
 static int svg_unit_size(const char **cursor, float font_size, float *size);
 static float svg_root_font_size(const struct dom_element *svg, const struct page_svg_paint *paint);
+static int svg_is_space(char letter);
 static size_t svg_without_important(const char *text, size_t length);
 static int svg_parse_color(const char *text, uint32_t *color, int *none, int *current);
 static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
@@ -2947,11 +2948,10 @@ svg_gradient_coordinate(
 	return value;
 }
 
-/* Reads a number or a percentage (as a fraction) that stands alone: only white space around it, or a semicolon after it in a style attribute. */
+/* Reads a number or a percentage (as a fraction) that stands alone: only white space around it. */
 static int
 svg_fraction(
 	const char *text,
-	int in_style,
 	float *value)
 {
 	const char *cursor;
@@ -2965,7 +2965,7 @@ svg_fraction(
 	}
 	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\f' || *cursor == '\r')
 		cursor++;
-	return *cursor == '\0' || (in_style && *cursor == ';');
+	return *cursor == '\0';
 }
 
 /*
@@ -3001,10 +3001,7 @@ svg_gradient_stop(
 	opacity = 1.0f;
 	for (pass = 0; computed == NULL && pass < 2; pass++) {
 		wb_buffer_init(&buffer);
-		text = svg_attribute(stop, pass == 0 ? "stop-color" : "style", &buffer);
-		value = text;
-		if (pass == 1 && text != NULL)
-			value = strstr(text, "stop-color:") != NULL ? strstr(text, "stop-color:") + 11 : NULL;
+		value = pass == 0 ? svg_attribute(stop, "stop-color", &buffer) : svg_style_declaration(stop, "stop-color", &buffer);
 		if (value != NULL && svg_parse_color(value, &parsed, &none, &is_current) && !none) {
 			current = is_current;
 			if (!is_current)
@@ -3031,11 +3028,8 @@ svg_gradient_stop(
 	/* The opacity: stop-opacity, a number or a percentage. */
 	for (pass = 0; computed == NULL && pass < 2; pass++) {
 		wb_buffer_init(&buffer);
-		text = svg_attribute(stop, pass == 0 ? "stop-opacity" : "style", &buffer);
-		value = text;
-		if (pass == 1 && text != NULL)
-			value = strstr(text, "stop-opacity:") != NULL ? strstr(text, "stop-opacity:") + 13 : NULL;
-		if (value != NULL && svg_fraction(value, pass == 1, &number)) {
+		value = pass == 0 ? svg_attribute(stop, "stop-opacity", &buffer) : svg_style_declaration(stop, "stop-opacity", &buffer);
+		if (value != NULL && svg_fraction(value, &number)) {
 			if (number < 0.0f)
 				number = 0.0f;
 			if (number > 1.0f)
@@ -3055,7 +3049,7 @@ svg_gradient_stop(
 	number = 0.0f;
 	wb_buffer_init(&buffer);
 	text = svg_attribute(stop, "offset", &buffer);
-	if (text != NULL && !svg_fraction(text, 0, &number))
+	if (text != NULL && !svg_fraction(text, &number))
 		number = 0.0f;
 	wb_buffer_release(&buffer);
 	if (!(number >= 0.0f))
@@ -4608,7 +4602,25 @@ svg_unit_size(
 	return 0;
 }
 
-/* The length of a value without the !important (in any case) and the spaces before it that it ends with, if it does. */
+/* Tells whether a character is CSS white space. */
+static int
+svg_is_space(
+	char letter)
+{
+	/* A space, a tab or the end of a line or page. */
+	switch (letter) {
+	case ' ':
+	case '\t':
+	case '\n':
+	case '\r':
+	case '\f':
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* The length of the value of a style attribute's declaration, without the spaces at its end and the !important (in any case) it may end with. */
 static size_t
 svg_without_important(
 	const char *text,
@@ -4618,6 +4630,10 @@ svg_without_important(
 	size_t index;
 	size_t end;
 	char letter;
+
+	/* The spaces after it. */
+	while (length > 0 && svg_is_space(text[length - 1U]))
+		length--;
 
 	/* The word itself, at the end. */
 	if (length < sizeof(word))
@@ -4632,14 +4648,14 @@ svg_without_important(
 	}
 
 	/* The mark, which spaces may part from the word. */
-	while (end > 0 && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\n' || text[end - 1U] == '\r' || text[end - 1U] == '\f'))
+	while (end > 0 && svg_is_space(text[end - 1U]))
 		end--;
 	if (end == 0 || text[end - 1U] != '!')
 		return length;
 	end--;
 
 	/* The spaces before the mark. */
-	while (end > 0 && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\n' || text[end - 1U] == '\r' || text[end - 1U] == '\f'))
+	while (end > 0 && svg_is_space(text[end - 1U]))
 		end--;
 
 	/* Succeeded: the value alone. */
@@ -4678,9 +4694,6 @@ svg_parse_color(
 	while (length > 0 && (cursor[length - 1U] == ' ' || cursor[length - 1U] == '\t' ||
 	       cursor[length - 1U] == '\n' || cursor[length - 1U] == '\r' || cursor[length - 1U] == '\f'))
 		length--;
-
-	/* Leaves out the !important a declaration of a style attribute may end with. */
-	length = svg_without_important(cursor, length);
 	if (length == 0)
 		return 0;
 
@@ -5283,6 +5296,7 @@ svg_style_read(
 			}
 			cursor++;
 		}
+		count = svg_without_important(value, count);
 		value[count] = '\0';
 		if (root && (svg_root_skips(name) || strcmp(name, "display") == 0 || strcmp(name, "font-size") == 0 ||
 		    strcmp(name, "font-weight") == 0 || strcmp(name, "font-family") == 0))
@@ -8229,7 +8243,7 @@ svg_effect_of(
 	return found;
 }
 
-/* Reads the value of a declaration of a name in an element's style attribute into the buffer (the last one wins); NULL for none. */
+/* Reads the value of a declaration of a name in an element's style attribute into the buffer (the last one wins, without its !important); NULL for none. */
 static const char *
 svg_style_declaration(
 	const struct dom_element *element,
@@ -8285,7 +8299,8 @@ svg_style_declaration(
 		if (other != 0)
 			continue;
 		wb_buffer_clear(buffer);
-		error = wb_buffer_append(buffer, value, (size_t)(cursor - value));
+		length = svg_without_important(value, (size_t)(cursor - value));
+		error = wb_buffer_append(buffer, value, length);
 		if (error == 0)
 			found = 1;
 	}
@@ -9795,7 +9810,7 @@ svg_mask_fraction(
 	wb_buffer_init(&buffer);
 	text = svg_attribute(mask, name, &buffer);
 	if (text != NULL)
-		valid = svg_fraction(text, 0, &value);
+		valid = svg_fraction(text, &value);
 	wb_buffer_release(&buffer);
 	if (!valid)
 		value = fallback;

@@ -92,11 +92,12 @@ loadSvgPixels('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="4">' +
 // 3. Special cases: none, currentColor, invalid keeps default/inherited, url(#missing) fallback, gradient stop-color (attr + style).
 // The values of a style attribute may end with !important.
 var specialSvg =
-	'<svg xmlns="http://www.w3.org/2000/svg" width="36" height="4">' +
+	'<svg xmlns="http://www.w3.org/2000/svg" width="52" height="4">' +
 	'<defs>' +
 		'<linearGradient id="g1"><stop offset="0" stop-color="hsl(120 80% 40%)"/><stop offset="1" stop-color="hsl(120 80% 40%)"/></linearGradient>' +
 		'<linearGradient id="g2"><stop offset="0" style="stop-color: hsl(240, 80%, 40%); stop-opacity: 1"/><stop offset="1" style="stop-color: hsl(240, 80%, 40%); stop-opacity: 1"/></linearGradient>' +
 		'<linearGradient id="g3"><stop offset="0" style="stop-color:lime!important"/><stop offset="1" style="stop-color:lime ! important"/></linearGradient>' +
+		'<linearGradient id="g4"><stop offset="0" style="stop-opacity:0 !important ;stop-color:red"/><stop offset="1" style="stop-color:red;stop-opacity:0!important"/></linearGradient>' +
 	'</defs>' +
 	'<rect x="0" width="4" height="4" fill="none"/>' +
 	'<g color="hsl(0,80%,40%)"><rect x="4" width="4" height="4" fill="currentColor"/></g>' +
@@ -107,8 +108,12 @@ var specialSvg =
 	'<rect x="24" width="4" height="4" style="fill: red !important"/>' +
 	'<rect x="28" width="4" height="4" style="fill:#00f!IMPORTANT;stroke:none !important"/>' +
 	'<rect x="32" width="4" height="4" fill="url(#g3)"/>' +
+	'<g fill="rgb(10,200,30)"><rect x="36" width="4" height="4" fill="red !important"/></g>' +
+	'<g fill="rgb(10,200,30)"><rect x="40" width="4" height="4" style="fill:red !imported"/></g>' +
+	'<rect x="44" width="4" height="4" fill="url(#g4)"/>' +
+	'<rect x="48" width="4" height="4" style="fill:url(#missing) lime !important"/>' +
 	'</svg>';
-loadSvgPixels(specialSvg, 36, 4, [[2, 2], [6, 2], [10, 2], [14, 2], [18, 2], [22, 2], [26, 2], [30, 2], [34, 2]], function (out) {
+loadSvgPixels(specialSvg, 52, 4, [[2, 2], [6, 2], [10, 2], [14, 2], [18, 2], [22, 2], [26, 2], [30, 2], [34, 2], [38, 2], [42, 2], [46, 2], [50, 2]], function (out) {
 	check('special-none', out ? out[0] : 'err', '0,0,0,0');
 	check('special-currentColor', out ? out[1] : 'err', '184,20,20,255');
 	check('special-invalid-inherits', out ? out[2] : 'err', '10,200,30,255');
@@ -118,6 +123,10 @@ loadSvgPixels(specialSvg, 36, 4, [[2, 2], [6, 2], [10, 2], [14, 2], [18, 2], [22
 	check('special-important-name', out ? out[6] : 'err', '255,0,0,255');
 	check('special-important-hex', out ? out[7] : 'err', '0,0,255,255');
 	check('special-important-stop', out ? out[8] : 'err', '0,255,0,255');
+	check('special-important-attribute-invalid', out ? out[9] : 'err', '10,200,30,255');
+	check('special-other-word-invalid', out ? out[10] : 'err', '10,200,30,255');
+	check('special-important-stop-opacity', out ? out[11] : 'err', '0,0,0,0');
+	check('special-important-url-fallback', out ? out[12] : 'err', '0,255,0,255');
 	doneOne();
 });
 </script>
