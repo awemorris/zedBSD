@@ -249,5 +249,36 @@ mutate nomem-recorded "$MOUNT" 's/(.*)!passes && /$1passes >= 0 && /s' \
 mutate nomem-recorded-backend "$MOUNT" 's/!passes && /passes >= 0 && /' \
     pass:nomem-keeps-eio-backend objects:nomem-keeps-eio-backend
 
+# The first line comes at once.
+mutate notice-at-once "$LIMIT" 's/kern_ms_to_ticks\(SHUTDOWN_NOTICE_FIRST_MS\)/0/' \
+    pass:notice-quick
+# One sleep is taken for the whole wait.
+mutate notice-one-sleep "$LIMIT" 's/(kern_thread_sleep_until\(deadline\);\n)\t\t\tcontinue;\n/$1/' \
+    pass:notice-early-wake
+# The screen is not taken back.
+mutate notice-hidden "$LIMIT" 's/\t\t\tkern_text_reveal\(\);\n//' \
+    pass:notice-long
+# The screen is taken back after the first line.
+mutate notice-revealed-late "$LIMIT" 's/\t\t\tkern_text_reveal\(\);\n\t\t\trevealed = 1;\n//; s/(\t\t\/\* The next line is counted)/\t\tif (!revealed) {\n\t\t\tkern_text_reveal();\n\t\t\trevealed = 1;\n\t\t}\n\n$1/' \
+    pass:notice-long
+# Every wake says it, however early.
+mutate notice-every-wake "$LIMIT" 's/if \(now < deadline\) \{/if (now < deadline \&\& !revealed) {/' \
+    pass:notice-long
+# A thread of an earlier try goes on in the next.
+mutate notice-other-round "$LIMIT" 's/if \(latest != round\)/if (latest != round \&\& latest == 0)/' \
+    pass:notice-retry
+# The thread goes on after the preparation ended.
+mutate notice-after-end "$LIMIT" 's/if \(thread == NULL\)\n/if (thread == NULL \&\& round == 0)\n/' \
+    pass:notice-quick
+# The name of a written volume stays.
+mutate notice-name-stays "$LIMIT" 's/(\/\* The notice names no volume between two of them. \*\/\n)\t__atomic_store_n\(&writing, NULL, __ATOMIC_RELEASE\);\n/$1/' \
+    pass:notice-names
+# The preparation is not looked at again once the screen is back.
+mutate notice-not-rechecked "$LIMIT" 's/(\/\* Showing it takes a while[^\n]*\n)\t\tcurrent = notice_current\(round\);\n\t\tif \(!current\)\n\t\t\treturn;\n/$1/' \
+    pass:notice-late-end
+# The measurement ends before the disks are flushed, and the notice with it.
+mutate notice-ends-early "$SHUTDOWN" 's/(\tshutdown_disks_flush\(\);\n)/\tshutdown_limit_end();\n$1/' \
+    pass:notice-flush
+
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

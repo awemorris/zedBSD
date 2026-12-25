@@ -82,10 +82,10 @@ system_shutdown_prepare(
 	/* Writes the volumes out, charging those whose writes fail. */
 	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
 	error = shutdown_volumes();
-	shutdown_limit_end();
 
 	/* A failure keeps the devices alive for a retry. */
 	if (error != 0) {
+		shutdown_limit_end();
 		if (writeback_shutdown_finish != NULL)
 			writeback_shutdown_finish(0);
 		shutdown_readers_restore();
@@ -104,6 +104,9 @@ system_shutdown_prepare(
 	 * disks would otherwise depend on the network stopping in time.
 	 */
 	shutdown_disks_flush();
+
+	/* A long wait is said until here; the devices are stopped from now on. */
+	shutdown_limit_end();
 	kern_logf("shutdown: the disks were told to flush; stopping the network\n");
 
 	/*

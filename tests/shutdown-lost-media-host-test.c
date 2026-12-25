@@ -853,7 +853,7 @@ inode_lookup(
 	return ENOENT;
 }
 
-/* The background writer's thread is made and never runs. */
+/* The background writer's thread, and a shutdown's, are made and never run. */
 int
 kthread_create(
 	void (*entry)(void *),
@@ -911,6 +911,9 @@ uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
 uint64_t kern_ticks_to_ms(uint64_t ticks) { return ticks; }
 struct thread *thread_current(void) { return NULL; }
 void thread_start(struct thread *thread) { (void)thread; }
+void kern_thread_start_detached(struct thread *thread) { (void)thread; }
+void kern_thread_sleep_until(uint64_t deadline) { (void)deadline; CHECK(!"a thread slept"); }
+void kern_text_reveal(void) { CHECK(!"the screen was taken back"); }
 void sched_yield(void) { }
 void spin_init(struct spinlock *lock, enum lock_rank rank, const char *name) { (void)lock; (void)rank; (void)name; }
 unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }

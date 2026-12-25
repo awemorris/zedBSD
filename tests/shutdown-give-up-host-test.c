@@ -77,6 +77,14 @@
  *   late-single-failure a long gap before one more failure gives nothing up
  *   told-once           one volume given up, one healthy: one line in the log
  *   stop-waits          what the stop of one volume waits for is not the next one's
+ *   notice-quick        a preparation of 4 s says nothing
+ *   notice-long         one of 40 s says so at 5, 15, 25 and 35 s, the screen taken back once
+ *   notice-early-wake   a sleep that ends early says nothing before its time
+ *   notice-names        the line names the volume being written, and none between them
+ *   notice-late-end     one that ends while the screen is taken back says nothing
+ *   notice-flush        a disk flush of 40 s is said, with no volume named
+ *   notice-retry        the thread of an earlier try ends without a word
+ *   notice-no-thread    without a thread the preparation goes on as before
  *
  * Build and run it with tests/shutdown-give-up-host-test.sh.
  */
@@ -250,6 +258,44 @@ static unsigned pass_tried;
 
 /* The limit the preparations of a scenario are given instead of the usual one, 0 for that one. */
 static uint64_t limit_ms;
+
+/*
+ * The threads that say a preparation lasts, which the test runs itself: how
+ * they were made, and why the next is refused.
+ */
+static struct thread notice_thread;
+static void (*notice_entry)(void *);
+static void *notice_argument;
+static unsigned notice_made;
+static unsigned notice_detached;
+static int notice_error;
+static int limit_beginning;
+
+/* What the screen was told and when, and how often it was taken back. */
+#define NOTICE_LINES	16U
+static char notice_line[NOTICE_LINES][160];
+static uint64_t notice_at[NOTICE_LINES];
+static unsigned notice_lines;
+static unsigned reveals;
+static unsigned lines_before_reveal;
+
+/*
+ * How a sleeping notice goes on: how often a sleep ends at once, the most one
+ * lasts (0 for all of it), the times at which the preparing thread ends a
+ * volume, begins the next and ends the preparation, and whether it ends it
+ * while the screen is taken back or tries again in the first sleep.
+ */
+static unsigned sleeps;
+static unsigned spurious;
+static uint64_t sleep_step;
+static uint64_t settle_at;
+static uint64_t volume_at;
+static uint64_t prepare_ends_at;
+static int end_in_reveal;
+static int retry_in_sleep;
+
+/* How long the first disk flush lasts, with its notice running; 0 for no time. */
+static uint64_t flush_ms;
 
 void __real_shutdown_limit_begin(uint64_t limit);
 void __wrap_shutdown_limit_begin(uint64_t limit);
@@ -723,6 +769,7 @@ sync_only(void)
 		CHECK(mount_sync_all() == ETIMEDOUT);
 
 	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0 && dirty(TEST_ONE) == 1);
+	CHECK(notice_made == 0);
 }
 
 /* A shorter limit: the disk that is gone after its last request is not given up a second time. */
@@ -1217,6 +1264,126 @@ stop_waits(void)
 	CHECK(GAVE_UP(TEST_ONE) && FAILING(TEST_TWO) == 0);
 }
 
+/* Nothing is said of a preparation that ends within 5 s. */
+static void
+notice_quick(void)
+{
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	prepare_ends_at = now_ms + 4000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 0 && reveals == 0 && sleeps == 1);
+	CHECK(notice_made == 1 && notice_detached == 1);
+}
+
+/* One that lasts is said at 5 s and every 10 s after, however early the sleeps end. */
+static void
+notice_long(void)
+{
+	uint64_t started;
+	unsigned index;
+
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	started = now_ms;
+	sleep_step = 3000;
+	prepare_ends_at = now_ms + 40000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 4 && reveals == 1 && lines_before_reveal == 0);
+	for (index = 0; index < 4; index++)
+		CHECK(notice_at[index] == started + 5000 + 10000 * index);
+	CHECK(strstr(notice_line[0], "the disks out after 5 s;") != NULL);
+	CHECK(strstr(notice_line[3], "the disks out after 35 s;") != NULL);
+}
+
+/* A sleep that ends for no reason says nothing before 5 s. */
+static void
+notice_early_wake(void)
+{
+	uint64_t started;
+
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	started = now_ms;
+	spurious = 1;
+	prepare_ends_at = now_ms + 20000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 2);
+	CHECK(notice_at[0] == started + 5000 && notice_at[1] == started + 15000);
+}
+
+/* The line names the volume being written and its disk, and no volume between two. */
+static void
+notice_names(void)
+{
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(roots[TEST_ONE].i_mount);
+	settle_at = now_ms + 10000;
+	volume_at = now_ms + 20000;
+	prepare_ends_at = now_ms + 30000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 3);
+	CHECK(strstr(notice_line[0], "still writing /one (sda) after 5 s;") != NULL);
+	CHECK(strstr(notice_line[1], "still writing the disks out after 15 s;") != NULL);
+	CHECK(strstr(notice_line[2], "still writing /two (sdb) after 25 s;") != NULL);
+}
+
+/* A preparation that ends while the screen is taken back is not said to go on. */
+static void
+notice_late_end(void)
+{
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	end_in_reveal = 1;
+	notice_entry(notice_argument);
+
+	CHECK(reveals == 1 && notice_lines == 0);
+}
+
+/* A disk flush that lasts is said too, with no volume named. */
+static void
+notice_flush(void)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 5, 0);
+	flush_ms = 40000;
+
+	CHECK(system_shutdown_prepare() == 0);
+
+	CHECK(notice_lines == 4 && reveals == 1);
+	for (index = 0; index < 4; index++)
+		CHECK(strstr(notice_line[index], "the disks out") != NULL);
+}
+
+/* The thread of one try that wakes in the next says nothing: that one has its own. */
+static void
+notice_retry(void)
+{
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	retry_in_sleep = 1;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 0 && sleeps == 1);
+	CHECK(notice_made == 2 && notice_detached == 2);
+}
+
+/* Without a thread nothing is said, and the volumes are written as before. */
+static void
+notice_no_thread(void)
+{
+	add(TEST_ONE, "one", 1);
+	store(TEST_ONE, 5, 0);
+	notice_error = ENOMEM;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(dirty(TEST_ONE) == 0 && notice_detached == 0 && reveals == 0);
+}
+
 /* A scenario by name, and whether it runs over the kernel's page write-back too. */
 struct scenario {
 	const char *name;
@@ -1273,7 +1440,15 @@ static const struct scenario scenarios[] = {
 	{ "failing-in-turn", failing_in_turn, 1 },
 	{ "late-single-failure", late_single_failure, 1 },
 	{ "told-once", told_once, 1 },
-	{ "stop-waits", stop_waits, 1 }
+	{ "stop-waits", stop_waits, 1 },
+	{ "notice-quick", notice_quick, 1 },
+	{ "notice-long", notice_long, 1 },
+	{ "notice-early-wake", notice_early_wake, 1 },
+	{ "notice-names", notice_names, 1 },
+	{ "notice-late-end", notice_late_end, 1 },
+	{ "notice-flush", notice_flush, 1 },
+	{ "notice-retry", notice_retry, 1 },
+	{ "notice-no-thread", notice_no_thread, 1 }
 };
 
 #include "disk-media-status.inc"
@@ -1318,7 +1493,9 @@ __wrap_shutdown_limit_begin(
 {
 	if (limit_ms != 0)
 		limit = limit_ms;
+	limit_beginning = 1;
 	__real_shutdown_limit_begin(limit);
+	limit_beginning = 0;
 }
 
 /* Makes the disks and mounts the root. */
@@ -1991,6 +2168,14 @@ bio_flush(
 	struct disk *disk)
 {
 	flushed[disk - disks]++;
+
+	/* A flush that lasts runs the notice of this preparation, which ends with it. */
+	if (flush_ms != 0) {
+		prepare_ends_at = now_ms + flush_ms;
+		flush_ms = 0;
+		notice_entry(notice_argument);
+	}
+
 	return disk_media_status(disk);
 }
 
@@ -2050,6 +2235,18 @@ kthread_create(
 	unsigned long id;
 
 	(void)priority;
+
+	/* The thread a preparation asks for is run by the scenario, if at all. */
+	if (limit_beginning) {
+		if (notice_error != 0)
+			return notice_error;
+		notice_entry = entry;
+		notice_argument = argument;
+		notice_made++;
+		*result = &notice_thread;
+		return 0;
+	}
+
 	CHECK(writer_count < WRITERS);
 	*result = &writers[writer_count];
 	writer_count++;
@@ -2060,6 +2257,72 @@ kthread_create(
 	writer_argument = argument;
 	CHECK(pthread_create(&id, NULL, writer_main, NULL) == 0);
 	return 0;
+}
+
+/* Only the notice is started on its own, and is not waited for. */
+void
+kern_thread_start_detached(
+	struct thread *thread)
+{
+	CHECK(thread == &notice_thread);
+	notice_detached++;
+}
+
+/* A sleep of the notice advances the clock, and lets the preparing thread go on at the times chosen. */
+void
+kern_thread_sleep_until(
+	uint64_t deadline)
+{
+	/* A notice that never ends is a failure. */
+	CHECK(sleeps < 64U);
+	sleeps++;
+
+	/* A sleep may end early. */
+	if (spurious != 0) {
+		spurious--;
+		return;
+	}
+	if (sleep_step != 0 && deadline > now_ms + sleep_step)
+		deadline = now_ms + sleep_step;
+
+	/* One try ends and the next begins while this thread sleeps. */
+	if (retry_in_sleep) {
+		retry_in_sleep = 0;
+		shutdown_limit_end();
+		shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	}
+
+	/* A volume is written, and the next one is begun. */
+	if (settle_at != 0 && deadline >= settle_at) {
+		settle_at = 0;
+		(void)shutdown_limit_settle(roots[TEST_ONE].i_mount, 0);
+	}
+	if (volume_at != 0 && deadline >= volume_at) {
+		volume_at = 0;
+		shutdown_limit_volume(roots[TEST_TWO].i_mount);
+	}
+
+	/* The preparation ends at its time. */
+	if (prepare_ends_at != 0 && deadline >= prepare_ends_at) {
+		now_ms = prepare_ends_at;
+		prepare_ends_at = 0;
+		shutdown_limit_end();
+		return;
+	}
+
+	if (deadline > now_ms)
+		now_ms = deadline;
+}
+
+/* Counts the screen being taken back, during which the preparation may end. */
+void
+kern_text_reveal(
+	void)
+{
+	lines_before_reveal = notice_lines;
+	reveals++;
+	if (end_in_reveal)
+		shutdown_limit_end();
 }
 
 /* A wait gives the other thread its turn. */
@@ -2236,6 +2499,16 @@ kern_logf(
 	...)
 {
 	__builtin_va_list arguments;
+
+	/* The notice's lines are kept, to be read as the screen shows them. */
+	if (strstr(format, "still writing") != NULL) {
+		CHECK(notice_lines < NOTICE_LINES);
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(notice_line[notice_lines], sizeof(notice_line[0]), format, arguments);
+		__builtin_va_end(arguments);
+		notice_at[notice_lines] = now_ms;
+		notice_lines++;
+	}
 
 	/* Some scenarios wait to read these in the log. */
 	if (strstr(format, "is gone") != NULL)

@@ -36,16 +36,29 @@
  * writes on.  The lines of the buffer cache (metadata, the small ends of
  * files) are not counted, so a volume that only writes those is taken as
  * writing nothing more.
+ *
+ * A preparation that lasts is said on the screen by a thread made for it, so
+ * that nobody takes the machine as stopped and turns it off: 5 s after it
+ * began and every 10 s after that, naming the volume being written.  That
+ * thread reads only what is written atomically here, holds no lock and ends
+ * by itself.
  */
 
 #include <kern/shutdown-limit.h>
 #include <kern/atomic.h>
 #include <kern/clock.h>
+#include <kern/disk.h>
+#include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/mount.h>
+#include <kern/text-display.h>
 #include <kern/thread.h>
 #include <kern/vm-object.h>
 #include <uapi/errno.h>
+
+/* How long a preparation lasts before it is said, and between two times it is said. */
+#define SHUTDOWN_NOTICE_FIRST_MS	5000ULL
+#define SHUTDOWN_NOTICE_NEXT_MS		10000ULL
 
 /*
  * The parts a kernel may be built without.
@@ -60,7 +73,8 @@ extern uint64_t vm_object_mount_dirty_pages(struct mount *) __attribute__((weak)
  * The thread that prepares the shutdown, NULL while none does.
  *
  * Every thread that waits for a request reads it, so it is read and written
- * atomically; the other variables below are that thread's alone.
+ * atomically.  The number of the preparation and the volume being written are
+ * atomic too, as the notice reads them; the rest is that thread's alone.
  */
 static struct thread *watched;
 
@@ -84,6 +98,17 @@ static uint64_t round_limit;
 static uint64_t pending;
 static uint64_t counted_until;
 
+/*
+ * What the notice names.  The preparing thread writes them and the notice
+ * reads them without a lock: a change in between garbles one line at most, as
+ * the last byte of each name is never written.
+ */
+static struct mount *writing;
+static char writing_path[64];
+static char writing_disk[DISK_NAME_MAX];
+
+static void notice_main(void *argument);
+static int notice_current(unsigned round);
 static int preparing(void);
 static int judge(struct mount *mount);
 static int note_progress(struct mount *mount, struct shutdown_limit *limit);
@@ -95,7 +120,9 @@ void
 shutdown_limit_begin(
 	uint64_t limit_ms)
 {
+	struct thread *thread;
 	uint64_t gap_limit;
+	int error;
 
 	/* A kernel without threads is not measured. */
 	if (thread_current == NULL)
@@ -110,16 +137,21 @@ shutdown_limit_begin(
 		round_gap = gap_limit;
 
 	/* Numbers this preparation and takes its limit. */
-	round_number++;
+	__atomic_store_n(&round_number, round_number + 1U, __ATOMIC_RELEASE);
 	round_limit = limit_ms;
 
 	/* Forgets what an earlier try left uncharged, and watches this thread from here on. */
 	pending = 0;
 	__atomic_store_n(&watched, thread_current(), __ATOMIC_RELEASE);
+
+	/* Says on the screen if this lasts; without a thread for it, nothing is said. */
+	error = kthread_create(notice_main, (void *)(uintptr_t)round_number, SCHED_PRIORITY_DEFAULT, &thread);
+	if (error == 0)
+		kern_thread_start_detached(thread);
 }
 
 /*
- * Ends the measurement when the preparation returns.
+ * Ends the measurement once the preparation writes no more.
  */
 void
 shutdown_limit_end(
@@ -133,6 +165,7 @@ shutdown_limit_end(
 		return;
 
 	/* Notes when this try ended, and stops watching. */
+	__atomic_store_n(&writing, NULL, __ATOMIC_RELEASE);
 	round_ended = clock_ticks();
 	__atomic_store_n(&watched, NULL, __ATOMIC_RELEASE);
 }
@@ -178,12 +211,22 @@ shutdown_limit_volume(
 	struct mount *mount)
 {
 	struct shutdown_limit *limit;
+	const char *disk;
 	int measured;
 
 	/* Only a preparation keeps a volume's record. */
 	measured = preparing();
 	if (!measured)
 		return;
+
+	/* Names the volume for the notice, taking the name away while it changes. */
+	__atomic_store_n(&writing, NULL, __ATOMIC_RELEASE);
+	disk = "-";
+	if (mount->m_disk != NULL)
+		disk = mount->m_disk->d_name;
+	kern_strncpy(writing_path, mount->m_path, sizeof(writing_path) - 1U);
+	kern_strncpy(writing_disk, disk, sizeof(writing_disk) - 1U);
+	__atomic_store_n(&writing, mount, __ATOMIC_RELEASE);
 
 	/* What failed before this volume's turn is not its own. */
 	limit = &mount->m_shutdown;
@@ -295,6 +338,9 @@ shutdown_limit_settle(
 		return error;
 	limit = &mount->m_shutdown;
 
+	/* The notice names no volume between two of them. */
+	__atomic_store_n(&writing, NULL, __ATOMIC_RELEASE);
+
 	/* Keeps the reason of a failure; the time of a volume given up is no longer counted. */
 	if (error != 0)
 		limit->error = error;
@@ -373,6 +419,93 @@ shutdown_limit_tell(
 		  (unsigned long long)limit->dirty_left,
 		  (unsigned long long)dropped,
 		  limit->error);
+}
+
+/*
+ * Says on the screen that the disks are still written, from 5 s after the
+ * preparation began and every 10 s after that, until it ends.
+ */
+static void
+notice_main(
+	void *argument)
+{
+	struct mount *named;
+	unsigned round;
+	uint64_t started;
+	uint64_t deadline;
+	uint64_t now;
+	uint64_t seconds;
+	int current;
+	int revealed;
+
+	/* The preparation this thread was made for, and when it first speaks. */
+	round = (unsigned)(uintptr_t)argument;
+	started = clock_ticks();
+	deadline = started + kern_ms_to_ticks(SHUTDOWN_NOTICE_FIRST_MS);
+	revealed = 0;
+
+	/* Speaks at each deadline while the preparation runs. */
+	for (;;) {
+		current = notice_current(round);
+		if (!current)
+			return;
+
+		/* A sleep may end early. */
+		now = clock_ticks();
+		if (now < deadline) {
+			kern_thread_sleep_until(deadline);
+			continue;
+		}
+
+		/* A quiet start hides the log; it is shown before the first line. */
+		if (!revealed) {
+			kern_text_reveal();
+			revealed = 1;
+		}
+
+		/* Showing it takes a while, in which the preparation may have ended. */
+		current = notice_current(round);
+		if (!current)
+			return;
+
+		/* Names the volume being written, if one is. */
+		seconds = kern_ticks_to_ms(clock_ticks() - started) / 1000U;
+		named = __atomic_load_n(&writing, __ATOMIC_ACQUIRE);
+		if (named != NULL) {
+			kern_logf("shutdown: still writing %s (%s) after %llu s; do not turn the power off\n",
+				  writing_path,
+				  writing_disk,
+				  (unsigned long long)seconds);
+		} else {
+			kern_logf("shutdown: still writing the disks out after %llu s; do not turn the power off\n",
+				  (unsigned long long)seconds);
+		}
+
+		/* The next line is counted from now, so that late ones do not come at once. */
+		deadline = clock_ticks() + kern_ms_to_ticks(SHUTDOWN_NOTICE_NEXT_MS);
+	}
+}
+
+/* Tells whether the preparation a notice was made for still runs. */
+static int
+notice_current(
+	unsigned round)
+{
+	struct thread *thread;
+	unsigned latest;
+
+	/* No preparation runs. */
+	thread = __atomic_load_n(&watched, __ATOMIC_ACQUIRE);
+	if (thread == NULL)
+		return 0;
+
+	/* A later one runs, which has a notice of its own. */
+	latest = __atomic_load_n(&round_number, __ATOMIC_ACQUIRE);
+	if (latest != round)
+		return 0;
+
+	/* Succeeded: it still runs. */
+	return 1;
 }
 
 /* Tells whether the current thread is the one that prepares the shutdown. */

@@ -30,7 +30,9 @@
  *     system can stop it, and its pages are dropped; where it cannot, it
  *     keeps them.  Later preparations leave it alone;
  *   - shutdown_limit_begin() and shutdown_limit_end() may be paired any
- *     number of times, with limits that differ.
+ *     number of times, with limits that differ;
+ *   - where they are more than 5 s apart, the screen says in the meantime
+ *     that the disks are still written.
  */
 
 #ifndef KERN_KERN_SHUTDOWN_LIMIT_H
@@ -78,7 +80,7 @@ struct shutdown_limit {
 /* Starts measuring the current thread for one preparation with a limit. */
 void shutdown_limit_begin(uint64_t limit_ms);
 
-/* Ends the measurement when the preparation returns. */
+/* Ends the measurement once the preparation writes no more. */
 void shutdown_limit_end(void);
 
 /* Counts the time of a request waited for, submitted at a tick, if it failed. */

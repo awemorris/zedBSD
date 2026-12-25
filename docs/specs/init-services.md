@@ -329,8 +329,11 @@ counted.
 A shutdown preparation that fails, or a power cut that the platform cannot
 make, also shows the text console again, even after a quiet boot
 (`kmsg=quiet`), so that init's warning and the kernel's line can be read once
-the display has gone back to the console. A display that its driver cannot give
-back to the console shows neither.
+the display has gone back to the console. So does a preparation that still
+writes after 5 seconds: the kernel then says, and every 10 seconds after, which
+volume it is writing and that the power must not be turned off, until the disks
+are flushed. A display that its driver cannot give back to the console shows
+none of these.
 
 ## Diagnostics
 

@@ -66,7 +66,7 @@ fi
 
 if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -isystem "$("$CC" -print-resource-dir)/include" -DKERN_UAPI_NATIVE \
-    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=buf_flusher_hook \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=buf_flusher_hook -Wl,--wrap=shutdown_limit_begin \
     -Wl,--wrap=kern_logf \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$TREE/include" -I"$TREE/include/libc" -I"$TREE/src" -I"$TREE/src/kern/fs" \

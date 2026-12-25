@@ -215,6 +215,8 @@ A failed preparation, and a power-off that the platform cannot make
 or halted at once in a thermal emergency), show the text console again, even
 after a quiet boot (see
 .BR console (4)).
+So does a preparation that still writes the disks after 5 seconds, with a line
+of the kernel every 10 seconds that says so.
 While the system is cooling down from a thermal emergency, every one of these
 becomes a power-off.
 .SH FILES
