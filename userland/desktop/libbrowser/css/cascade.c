@@ -22695,7 +22695,7 @@ cascade_apply(
 			style->shape_outside = cascade_shape(engine, value->shape, style->font_size);
 		break;
 	case CSS_PROP_SHAPE_MARGIN:
-		style->shape_margin = cascade_length(engine, value, style->font_size);
+		style->shape_margin = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_SCROLL_MARGIN_TOP:
 	case CSS_PROP_SCROLL_MARGIN_RIGHT:
@@ -29305,7 +29305,7 @@ cascade_border_image(
 				image.width[side].offset = 0.0f;
 				image.width[side].unit = CSS_UNIT_NUMBER;
 			} else {
-				image.width[side] = cascade_length(engine, side_value, style->font_size);
+				image.width[side] = cascade_nonnegative(cascade_length(engine, side_value, style->font_size));
 			}
 		}
 		break;
@@ -29320,7 +29320,7 @@ cascade_border_image(
 				image.outset[side].offset = 0.0f;
 				image.outset[side].unit = CSS_UNIT_NUMBER;
 			} else {
-				image.outset[side] = cascade_length(engine, side_value, style->font_size);
+				image.outset[side] = cascade_nonnegative(cascade_length(engine, side_value, style->font_size));
 			}
 		}
 		break;

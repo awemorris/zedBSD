@@ -691,6 +691,7 @@ static const struct values_alias values_aliases[] = {
 	{ "-webkit-transform", "transform" },
 	{ "-webkit-transform-origin", "transform-origin" },
 	{ "-webkit-perspective", "perspective" },
+	{ "-webkit-perspective-origin", "perspective-origin" },
 	{ "-webkit-box-sizing", "box-sizing" },
 	{ "-webkit-flex", "flex" },
 	{ "-webkit-flex-direction", "flex-direction" },
@@ -5636,11 +5637,29 @@ css_value_canonical(
 				count--;
 			comps = values_components(tokens, count, p_starts, p_lengths, 4U);
 			if (comps == 1U) {
-				error = wb_units_append(out, units.data, units.length);
-				if (error == 0)
-					error = shape_put(out, " center");
-				if (error == 0)
-					*handled = 1;
+				int skip;
+
+				skip = 0;
+				for (index = 0; index < count; index++) {
+					if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+					    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+					     css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if"))) {
+						skip = 1;
+						break;
+					}
+				}
+				if (!skip && p_lengths[0] == 1U && tokens[p_starts[0]].type == CSS_TOKEN_IDENT &&
+				    (css_ident_equal(&tokens[p_starts[0]], "inherit") || css_ident_equal(&tokens[p_starts[0]], "initial") ||
+				     css_ident_equal(&tokens[p_starts[0]], "unset") || css_ident_equal(&tokens[p_starts[0]], "revert") ||
+				     css_ident_equal(&tokens[p_starts[0]], "revert-layer")))
+					skip = 1;
+				if (!skip) {
+					error = wb_units_append(out, units.data, units.length);
+					if (error == 0)
+						error = shape_put(out, " center");
+					if (error == 0)
+						*handled = 1;
+				}
 			}
 		}
 		wb_arena_release(&arena);
