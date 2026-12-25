@@ -283,16 +283,27 @@ static const char *const x86_unused_off[] = {
 };
 
 /*
+ * One CPU a riscv64 -mcpu= value may name, and whether it runs the
+ * compressed instructions.  The table is constant for the life of the
+ * program.
+ */
+struct riscv64_cpu {
+	const char *name;
+	int has_c;
+};
+
+/*
  * The CPU names a riscv64 -mcpu= value may be.
  *
  * Values referenced: the SiFive U-series 54 and 74 and the P550 core
  * documentation and the SpacemiT X60 core (the StarFive JH7110 of the
  * VisionFive 2 has SiFive U-series 74 cores), all of which implement RV64GC; "generic-rv64" is an unnamed
- * RV64GC CPU.  The code the back end makes is RV64G (IMAFD).
+ * RV64GC CPU; "sukuna" is an RV64G CPU that does not run the compressed
+ * instructions.  The code the back end makes is RV64G (IMAFD).
  */
-static const char *const riscv64_cpus[] = {
-	"generic-rv64", "sifive-u54", "sifive-u74", "sifive-p550",
-	"spacemit-x60"
+static const struct riscv64_cpu riscv64_cpus[] = {
+	{ "generic-rv64", 1 }, { "sifive-u54", 1 }, { "sifive-u74", 1 }, { "sifive-p550", 1 },
+	{ "spacemit-x60", 1 }, { "sukuna", 0 }
 };
 
 /*
@@ -460,6 +471,8 @@ static void check_arm64_march(const char *value, struct zc_diag *diag);
 static void check_arm64_mcpu(const char *value, struct zc_diag *diag);
 static void check_riscv64_march(const char *value, int soft_float, struct zc_diag *diag);
 static void check_riscv64_mcpu(const char *value, struct zc_diag *diag);
+static int riscv64_march_has_c(const char *value);
+static int riscv64_forbids_c(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
 static const char *skip_isa_version(const char *text);
 static int read_source_epoch(struct ccd_options *options);
 static int uses_target_files(const struct ccd_options *options);
@@ -593,6 +606,7 @@ ccd_parse_options(
 	struct parse_state state;
 	unsigned long errors_before;
 	int soft_float;
+	int forbids_c;
 	int index;
 
 	/* Starts the parser: no -x yet, options still allowed. */
@@ -643,6 +657,11 @@ ccd_parse_options(
 	soft_float = uses_riscv64_soft_abi(options, &state);
 	if (soft_float != 0)
 		options->features |= ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY;
+
+	/* A riscv64 -march= or -mcpu= without the compressed instructions keeps them out of the output and of the assembly text. */
+	forbids_c = riscv64_forbids_c(options, &state, diag);
+	if (forbids_c != 0)
+		options->features |= ZC_FEAT_RISCV_NO_C;
 
 	/* The -f words that ask for another meaning are judged against the target too. */
 	check_meaning_words(options, &state, diag);
@@ -3687,11 +3706,139 @@ check_riscv64_mcpu(
 
 	/* The whole value is the name. */
 	for (index = 0; index < ZC_COUNTOF(riscv64_cpus); index++) {
-		comparison = strcmp(value, riscv64_cpus[index]);
+		comparison = strcmp(value, riscv64_cpus[index].name);
 		if (comparison == 0)
 			return;
 	}
 	zc_error(diag, NULL, "-mcpu=%s is not a known riscv64 CPU", value);
+}
+
+/*
+ * Tells whether a riscv64 -march= value, already judged good, includes
+ * compressed instructions: the single-letter extension c, or a multi-letter
+ * extension that starts with zc (zca, zcb, zcd, zce and the like): 1 or 0.
+ *
+ * Values referenced: the ISA string naming conventions chapter of the
+ * RISC-V Instruction Set Manual (single-letter extensions with optional
+ * versions, then "_" separated multi-letter extensions, the first of which
+ * may follow the letters without "_"; z, s and x begin a multi-letter
+ * name).
+ */
+static int
+riscv64_march_has_c(
+	const char *value)
+{
+	const char *text;
+	int comparison;
+
+	/* The value starts with rv64 and a base letter. */
+	comparison = strncmp(value, "rv64", 4);
+	if (comparison != 0 || value[4] == '\0')
+		return 0;
+
+	/* The base letter and its version. */
+	text = value + 5;
+	text = skip_isa_version(text);
+
+	/* The single-letter extensions, which end where a multi-letter name begins. */
+	while (text[0] >= 'a' && text[0] <= 'z' && text[0] != 'z' && text[0] != 's' && text[0] != 'x') {
+		if (text[0] == 'c')
+			return 1;
+		text++;
+		text = skip_isa_version(text);
+	}
+
+	/* The multi-letter names: every one that starts with zc adds compressed instructions. */
+	while (text[0] != '\0') {
+		if (text[0] == 'z' && text[1] == 'c')
+			return 1;
+		while (text[0] != '\0' && text[0] != '_')
+			text++;
+		if (text[0] == '_')
+			text++;
+	}
+
+	/* No compressed instruction is named. */
+	return 0;
+}
+
+/*
+ * Decides from the whole command line whether the riscv64 code must do
+ * without compressed instructions: 1 or 0.  The last -march= decides when
+ * there is one, else the last -mcpu=, else they are allowed.  A -mcpu= that
+ * does not run them refuses a -march= that has them.
+ */
+static int
+riscv64_forbids_c(
+	const struct ccd_options *options,
+	const struct parse_state *state,
+	struct zc_diag *diag)
+{
+	const struct machine_word *word;
+	const struct zc_target *target;
+	const char *march;
+	const char *mcpu;
+	size_t index;
+	size_t cpu;
+	int applies;
+	int matched;
+	int comparison;
+	int march_has_c;
+	int cpu_has_c;
+
+	/* The target of the command line, or the one this tool runs on; only riscv64 has the rule. */
+	target = options->target;
+	if (target == NULL)
+		target = zc_target_default();
+	if (target == NULL || target->arch != ZC_ARCH_RISCV64)
+		return 0;
+
+	/* A line already refused is not judged further. */
+	if (diag->error_count != 0)
+		return 0;
+
+	/* Takes the last -march= and the last -mcpu= that count for the target. */
+	march = NULL;
+	mcpu = NULL;
+	for (index = 0; index < state->machine.count; index++) {
+		word = zc_vec_at(&state->machine, index);
+		applies = machine_word_applies(state, word, target);
+		if (applies == 0)
+			continue;
+		matched = has_prefix(word->text, "-march=");
+		if (matched != 0)
+			march = word->text + 7;
+		matched = has_prefix(word->text, "-mcpu=");
+		if (matched != 0)
+			mcpu = word->text + 6;
+	}
+
+	/* Whether the CPU of -mcpu= runs compressed instructions; without -mcpu= it does. */
+	cpu_has_c = 1;
+	for (cpu = 0; mcpu != NULL && cpu < ZC_COUNTOF(riscv64_cpus); cpu++) {
+		comparison = strcmp(mcpu, riscv64_cpus[cpu].name);
+		if (comparison == 0)
+			cpu_has_c = riscv64_cpus[cpu].has_c;
+	}
+
+	/* Without -march= the CPU decides. */
+	if (march == NULL) {
+		if (cpu_has_c != 0)
+			return 0;
+		return 1;
+	}
+
+	/* -march= decides, and may not ask for instructions the CPU lacks. */
+	march_has_c = riscv64_march_has_c(march);
+	if (march_has_c != 0 && cpu_has_c == 0) {
+		zc_error(diag, NULL, "-march=%s has the compressed instructions, which -mcpu=%s does not run", march, mcpu);
+		return 0;
+	}
+	if (march_has_c != 0)
+		return 0;
+
+	/* Succeeded: the architecture has no compressed instructions. */
+	return 1;
 }
 
 /* Reads SOURCE_DATE_EPOCH into the options; 0 when it is unset or good, -1 when it is not a number of seconds. */
