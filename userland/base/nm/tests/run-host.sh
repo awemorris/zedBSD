@@ -145,6 +145,13 @@ grep ' T f$' dyn.out > /dev/null || fail "the dynamic table has f"
 status=$?
 [ "$status" -eq 1 ] || fail "-D of an object without a dynamic table gives status 1 (is $status)"
 
+# The mapping symbols of a riscv64 object ($x and $d) are not listed.
+step
+"$zcc/as" --target=riscv64 -o mapping.o "$script_dir/fixtures/mapping.s" || fail "assembling the riscv64 fixture"
+grep -q '\$d' mapping.o || fail "the riscv64 object has mapping symbols"
+"$nm" mapping.o > mapping.out || fail "nm of the riscv64 object ran"
+expect_lines mapping.out "0000000000000000 T f" "the riscv64 output"
+
 # The words after -- are operands, not options.
 step
 cp syms.o ./--defined-only

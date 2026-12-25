@@ -1,0 +1,113 @@
+# The browser's style engine and shadow trees
+
+Status: design
+
+This document is for anyone about to change how the browser engine keeps its
+computed styles as a document changes, in particular with shadow trees. It
+says when a style engine is kept, when it is made again, and which rules a
+change must keep. All paths are relative to
+`userland/desktop/libbrowser/`.
+
+## Parts
+
+A **style engine** (`css/cascade.c`) holds the sheets of one document and the
+styles computed from them. Two owners keep an engine across changes of a
+document:
+
+- the page, for its own document (`page/page.c`, `page/sheets.c`);
+- each window of a frame, for the frame's document
+  (`bind/style-context.c`).
+
+Both follow the same rules, and share the table of shadow trees and the
+decision below (`bind/style-trees.c`).
+
+Components that use web technology make many small shadow trees, each with its
+own `<style>` or adopted sheets, and put them in and out as a script runs.
+Making the engine again for each of them would style the whole document again.
+
+## Recording a change
+
+`dom/change.c` tells sheet changes of the document's own tree apart from those
+of a shadow tree:
+
+- A change of a set of sheets of the document's tree (a `<style>` or `<link>`
+  element, its text or attributes, the document's adopted sheets, a CSSOM edit,
+  a registered property) sets the document's flag. The engine is made again.
+- A change of a shadow tree's set of sheets gives the shadow root a new
+  **stamp** (a number never used twice in the process), sets a second flag,
+  marks the tree's immediate host for its whole subtree to be styled again,
+  and marks the outermost host for layout. A tree changed out of the document
+  takes a new stamp too, so that putting it back is noticed. A move to another
+  document gives every shadow root of it a new stamp.
+
+## Bringing a kept engine up
+
+The owner of an engine keeps a table of the shadow trees whose sheets the
+engine has: each root's stamp, and what of its sheets reaches past the tree.
+For a change of a shadow tree's set the owner:
+
+1. makes the engine again for any other reason it has (the document's sheets,
+   the base URL, the size, a sheet that arrived);
+2. walks the document and its shadow trees once, collecting the sheets of the
+   trees whose stamp differs, without touching the engine's list;
+3. decides (`bind_style_trees_compare`);
+4. takes the sheets of the changed and gone trees out of the engine
+   (`css_engine_remove_scopes`), puts the collected ones after the rest, and
+   replaces the table;
+5. drops the kept styles the recorded marks reach
+   (`css_engine_take_changes`).
+
+The order of sheets counts only inside one tree: the cascade looks at one
+tree's sheets as one group. So the whole set of a changed tree is replaced, and
+it may move to the end of the list.
+
+### When the engine is made again instead
+
+A sheet that reaches past its tree cannot be taken out or put in alone. If a
+tree that goes or comes has one of these, the engine is made again:
+
+| What | Why |
+| --- | --- |
+| `@keyframes` | The name is looked up in the whole engine; the last one wins. |
+| `@font-face` | The fonts read every sheet of the engine. |
+| `@property` | The registration is for the whole engine. |
+| `@layer` in the sheet itself | Its layers have places in the engine's list. |
+| `@position-try` | The last one wins. |
+| `@import` | A sheet that comes later needs a new engine. |
+| counters or quotes | They decide whether an earlier box can be reused. |
+| a `<link>` element in the tree | Its sheet may not be there yet, or never come. |
+
+It is also made again when the order of the sheets that reach past their trees
+changed (by a tree with such a sheet moving), when the walk was cut short by
+its depth, or when a step fails (memory, or a lane reading the engine). A tree
+that keeps its sheets does not force this.
+
+## Rules of the engine
+
+- An engine holds each sheet added to it until it goes (`css_sheet_hold`), so
+  a sheet taken out stays valid for the styles that came from it. The memory
+  of such sheets counts toward the engine's limit.
+- Parsed sheets are shared by their text and base URL, so a tree made again
+  from a template is not parsed again.
+- The engine keeps, for each tree, the numbers of its sheets, and a list of
+  distinct sheets, so that an element is matched only against the sheets that
+  can reach it. The position of a sheet inside its tree takes part in the sum
+  that tells a pseudo-element's style apart, so that a change of order alone is
+  noticed.
+- The list of sheets changes only while no lane reads the engine
+  (`EBUSY` otherwise).
+
+## What is computed again
+
+The immediate host of a changed tree is styled again with all below it: the
+new sheets reach only the tree, its host and the host's children that are
+slotted into it, including through nested slots. Layout is marked on the
+outermost host. Elements elsewhere keep their styles and boxes.
+
+## Observing it
+
+`BROWSER_WATCH=1` writes a line for each engine made (`page engine at=…
+why=…` for the page, `engine at=… why=…` for a frame), where `why` names the
+reason (`shadow:` reasons are those above). `BROWSER_STATS=1` counts the
+engines made for pages and frames, the times shadow trees were swapped in a
+kept engine, and each reason for falling back.

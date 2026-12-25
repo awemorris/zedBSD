@@ -21,6 +21,7 @@
 #define PAGE_MOVED_MAX		64U
 
 #include "bind/bind.h"
+#include "bind/style-trees.h"
 #include "css/css.h"
 #include "dom/dom.h"
 #include "html/html.h"
@@ -978,6 +979,9 @@ struct page {
 	/* How many times the sheets were gathered, and the count the layout was made with (a gathering outside a layout makes it stale). */
 	uint32_t gathered;
 	uint32_t laid_out_gathered;
+	/* The shadow trees whose sheets page->css has, and whether it is not known to have just those (it is then made again for a change of them). */
+	struct bind_style_trees style_trees;
+	int style_trees_stale;
 	/* What the cache of style and layout did for this page (page_cache_report). */
 	struct page_cache_counts cache;
 	/*
@@ -1561,7 +1565,8 @@ struct page_prefetched *page_preload_take(struct page *page, const char *locatio
 
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
-int page_sheets_add(struct page *page);
+int page_sheets_add(struct page *page, struct bind_style_trees *trees);
+void page_sheets_sync(struct page *page, const char **why);
 int page_word_in(const struct vm_string *list, const char *word);
 /* Resolves the urls of a sheet a script made for an element against the base of the element's epoch. */
 int page_sheets_resolve_for_element(struct page *page, const struct dom_element *element, struct css_sheet *sheet);

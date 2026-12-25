@@ -20,6 +20,8 @@
 /*
  * CRC-32's register after each byte value shifted through it alone: entry n
  * is n put through eight steps of the bit-reflected polynomial 0xedb88320.
+ *
+ * Value(s) referenced: RFC 1952, section 8
  */
 static const uint32_t crc_table[256] = {
 	0x00000000U, 0x77073096U, 0xee0e612cU, 0x990951baU, 0x076dc419U, 0x706af48fU, 0xe963a535U, 0x9e6495a3U,
@@ -59,6 +61,8 @@ static const uint32_t crc_table[256] = {
 /*
  * Continues an Adler-32 over a buffer; a null buffer gives the starting
  * value, 1.
+ *
+ * Procedure referenced: RFC 1950, section 8
  */
 uLong
 adler32(
@@ -70,6 +74,8 @@ adler32(
 	 * The most bytes the sums take before they must be brought below the
 	 * modulus: from sums below 65536, 5552 bytes of 255 keep the high one
 	 * within 32 bits, which an unsigned long always holds.
+	 *
+	 * Value(s) referenced: RFC 1950, section 8
 	 */
 	const uInt run_max = 5552U;
 	unsigned long low;
@@ -113,6 +119,8 @@ adler32(
 /*
  * Continues a CRC-32 over a buffer; a null buffer gives the starting
  * value, 0.
+ *
+ * Procedure referenced: RFC 1952, section 8
  */
 uLong
 crc32(

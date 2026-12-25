@@ -1025,6 +1025,7 @@ as_pad(
 	uint64_t padding;
 	uint64_t remainder;
 	int status;
+	int is_code;
 
 	section = zc_obj_section_at(ctx->obj, ctx->current);
 
@@ -1049,6 +1050,7 @@ as_pad(
 
 	/* Chooses the filling: the given byte, no-ops in code, or zeros. */
 	buffer = zc_xmalloc((size_t)padding);
+	is_code = 0;
 	if (has_fill) {
 		memset(buffer, (int)(fill & 0xff), (size_t)padding);
 	} else if ((section->flags & ZC_SHF_EXECINSTR) != 0) {
@@ -1062,12 +1064,15 @@ as_pad(
 			free(buffer);
 			return -1;
 		}
+		is_code = 1;
 	} else {
 		memset(buffer, 0, (size_t)padding);
 	}
 
-	/* Appends the padding to the section. */
+	/* Appends the padding to the section; no-op padding is instructions, any other is data. */
+	ctx->writing_code = is_code;
 	as_emit_bytes(ctx, buffer, (size_t)padding);
+	ctx->writing_code = 0;
 	free(buffer);
 
 	/* Succeeded: the offset is aligned. */

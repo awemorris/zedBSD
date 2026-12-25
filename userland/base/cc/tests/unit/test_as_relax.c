@@ -792,7 +792,7 @@ test_x64_not_shortened(void)
 	result.stream = tmpfile();
 	zc_diag_init(&result.diag, "as", result.stream);
 	zc_obj_init(&result.obj, &zc_target_x86_64);
-	status = as_assemble_compiled("t.s", source, strlen(source), &zc_target_x86_64, NULL, 0, 1, &result.obj, &result.diag);
+	status = as_assemble_compiled("t.s", source, strlen(source), &zc_target_x86_64, NULL, 0, AS_TEXT_NEAR_BRANCHES, &result.obj, &result.diag);
 	CHECK_I64(status, 0);
 	expect_head(&result, ".text", near32, 5, 5);
 	run_free(&result);

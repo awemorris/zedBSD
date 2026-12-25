@@ -12,7 +12,8 @@
  * These are pure functions of a plane's description: no register, lock or
  * memory of the kernel is touched, so a host test can compare their words
  * with values worked out by hand.  An overlay shows an RGB32 image unscaled,
- * or a two-plane NV12 picture in linear rows at its own size; a list stacks
+ * or a two-plane NV12 picture in linear rows at its own size or scaled to
+ * its destination; a list stacks
  * the console (when it shows), the overlays below the primary, the primary
  * (with per-pixel alpha while an overlay lies below it), the other
  * overlays and the cursor, in that order from the bottom, since the HVS6
@@ -35,12 +36,17 @@
 #define HVS6_COLOUR_BT709		1U
 #define HVS6_COLOUR_BT2020		2U
 
-/* An unscaled RGB32 plane is eight words, an NV12 picture at its own size nineteen. */
+/*
+ * An unscaled RGB32 plane is eight words, an NV12 picture at its own size
+ * nineteen, a scaled one at most twenty-six (the Y half shrunk by the
+ * trapezoid on both axes, the CbCr half by the trapezoid on one).
+ */
 #define HVS6_RGB_WORDS			8U
 #define HVS6_NV12_WORDS			19U
+#define HVS6_NV12_MAX_WORDS		26U
 
 /* The most words an overlay's plane takes, and the planes a list stacks besides the console. */
-#define HVS6_OVERLAY_MAX_WORDS		HVS6_NV12_WORDS
+#define HVS6_OVERLAY_MAX_WORDS		HVS6_NV12_MAX_WORDS
 #define HVS6_OVERLAYS			2U
 
 /* The words of the resident polyphase filter kernel. */
@@ -53,11 +59,20 @@
 #define HVS6_NV12_PITCH_MAX		8160U
 
 /*
+ * How one axis of one channel is scaled: not at all, by the polyphase
+ * filter, or by the trapezoid filter.
+ */
+#define HVS6_SCALE_NONE			0U
+#define HVS6_SCALE_PPF			1U
+#define HVS6_SCALE_TPZ			2U
+
+/*
  * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_regs.h
  * (SCALER6_CTL0_*, SCALER6_CTL2_*, SCALER6D_CTL0_ALPHA_MASK_FIXED,
  * SCALER6D_CTL2_CSC_ENABLE, SCALER6D_CTL2_BRCM_CFC_CONTROL_MASK,
- * SCALER6_PTR0_*, SCALER_PPF_*, HVS_PIXEL_FORMAT_YCBCR_YUV420_2PLANE,
- * HVS_PIXEL_ORDER_XYCBCR): the plane words' fields.
+ * SCALER6_PTR0_*, SCALER_PPF_*, SCALER_TPZ0_*, SCALER_TPZ1_*,
+ * HVS_PIXEL_FORMAT_YCBCR_YUV420_2PLANE, HVS_PIXEL_ORDER_XYCBCR): the plane
+ * words' fields.
  */
 #define HVS6_WORD_VALID			0x40000000U
 #define HVS6_WORD_NEXT_SHIFT		24U
@@ -72,6 +87,10 @@
 #define HVS6_WORD_AUTO_GAIN		0x40000000U
 #define HVS6_WORD_RATIO_MASK		0x01ffff00U
 #define HVS6_WORD_PHASE_MASK		0x0000007fU
+#define HVS6_WORD_LUMA_METHOD_SHIFT	8U
+#define HVS6_WORD_CHROMA_METHOD_SHIFT	5U
+#define HVS6_WORD_TRAPEZOID_RATIO_MASK	0x1fffff00U
+#define HVS6_WORD_RECIPROCAL_MASK	0x0000ffffU
 #define HVS6_WORD_POSITION_MASK		0x1fffU
 
 /*
@@ -138,6 +157,11 @@ struct hvs6_list_parts {
 };
 
 static inline uint32_t hvs6_chroma_step(uint32_t source, uint32_t destination);
+static inline uint32_t hvs6_luma_step(uint32_t source, uint32_t destination);
+static inline uint32_t hvs6_scale_mode(uint32_t source, uint32_t destination);
+static inline uint32_t hvs6_method(uint32_t horizontal, uint32_t vertical);
+static inline uint32_t hvs6_trapezoid_words(uint32_t source, uint32_t destination, uint32_t *words);
+static inline uint32_t hvs6_channel_words(bool chroma, uint32_t source_width, uint32_t source_height, uint32_t destination_width, uint32_t destination_height, uint32_t horizontal, uint32_t vertical, uint32_t *words);
 static inline uint32_t hvs6_nv12_line_buffer_words(uint32_t src_width);
 static inline uint32_t hvs6_nv12_conversion(uint32_t colour, bool full_range);
 static inline uint32_t hvs6_rgb_overlay_words(const struct hvs6_overlay *overlay, uint32_t memory, uint32_t *words);
@@ -177,6 +201,168 @@ hvs6_chroma_step(
 
 	/* Succeeded: automatic gain control, the ratio and the phase's low seven bits. */
 	return HVS6_WORD_AUTO_GAIN | ((ratio << 8) & HVS6_WORD_RATIO_MASK) | ((uint32_t)phase & HVS6_WORD_PHASE_MASK);
+}
+
+/*
+ * Encodes the polyphase step of an NV12 picture's Y channel: as the CbCr
+ * channel's, except that the ratio's lowest bit is cleared and the starting
+ * phase is half of a pixel in.
+ *
+ * Procedure referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_plane.c
+ * (vc4_write_ppf, its first channel).
+ */
+static inline uint32_t
+hvs6_luma_step(
+	uint32_t source,
+	uint32_t destination)
+{
+	uint32_t ratio;
+	int64_t error;
+	int32_t phase;
+
+	/* The ratio in 16.16 with an even lowest bit. */
+	ratio = (uint32_t)(((uint64_t)source << 16) / destination) & ~1U;
+
+	/* Half of a pixel in, plus half the ratio's error over the whole line. */
+	error = ((int64_t)source << 16) - (int64_t)destination * ratio;
+	error >>= 10;
+	phase = -32 + (int32_t)(error >> 1);
+	if (phase >= 64)
+		phase = 63;
+
+	/* Succeeded: automatic gain control, the ratio and the phase's low seven bits. */
+	return HVS6_WORD_AUTO_GAIN | ((ratio << 8) & HVS6_WORD_RATIO_MASK) | ((uint32_t)phase & HVS6_WORD_PHASE_MASK);
+}
+
+/*
+ * Picks how one axis goes from a source length to a destination length:
+ * not scaled when they are equal, the polyphase filter down to two thirds
+ * (and up), the trapezoid filter below that.
+ *
+ * Procedure referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_plane.c
+ * (vc4_get_scaling_mode).
+ */
+static inline uint32_t
+hvs6_scale_mode(
+	uint32_t source,
+	uint32_t destination)
+{
+	/* The same length needs no scaler. */
+	if (source == destination)
+		return HVS6_SCALE_NONE;
+
+	/* The polyphase filter keeps its quality down to two thirds. */
+	if (3U * destination >= 2U * source)
+		return HVS6_SCALE_PPF;
+
+	/* Succeeded: a stronger reduction takes the trapezoid filter. */
+	return HVS6_SCALE_TPZ;
+}
+
+/*
+ * Encodes a channel's scaling method from how its two axes are scaled (the
+ * value of a control word's method field).
+ *
+ * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_regs.h
+ * (SCALER_CTL0_SCL_*).
+ * Procedure referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_plane.c
+ * (vc4_get_scl_field).
+ */
+static inline uint32_t
+hvs6_method(
+	uint32_t horizontal,
+	uint32_t vertical)
+{
+	/* One row for each vertical mode, one column for each horizontal mode. */
+	static const uint32_t methods[3][3] = {
+	    {0U, 4U, 7U},
+	    {5U, 0U, 1U},
+	    {6U, 2U, 3U}};
+
+	/* Succeeded: the field's value (0 when neither axis is scaled). */
+	return methods[vertical][horizontal];
+}
+
+/*
+ * Writes one axis's trapezoid parameters: the ratio and its reciprocal.
+ *
+ * Procedure referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_plane.c
+ * (vc4_write_tpz).
+ */
+static inline uint32_t
+hvs6_trapezoid_words(
+	uint32_t source,
+	uint32_t destination,
+	uint32_t *words)
+{
+	uint32_t ratio;
+
+	/* The ratio in 16.16, then its reciprocal in 0.16. */
+	ratio = (uint32_t)(((uint64_t)source << 16) / destination);
+	words[0] = (ratio << 8) & HVS6_WORD_TRAPEZOID_RATIO_MASK;
+	words[1] = (0xffffffffU / ratio) & HVS6_WORD_RECIPROCAL_MASK;
+
+	/* Succeeded: two words. */
+	return 2U;
+}
+
+/*
+ * Writes the scaling parameters of one channel of an NV12 picture, only for
+ * the axes that are scaled, and returns their word count: the horizontal
+ * polyphase step, the vertical polyphase step with its context, the
+ * horizontal trapezoid, the vertical trapezoid with its context.
+ *
+ * Procedure referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_plane.c
+ * (vc4_write_scaling_parameters).
+ */
+static inline uint32_t
+hvs6_channel_words(
+	bool chroma,
+	uint32_t source_width,
+	uint32_t source_height,
+	uint32_t destination_width,
+	uint32_t destination_height,
+	uint32_t horizontal,
+	uint32_t vertical,
+	uint32_t *words)
+{
+	uint32_t count;
+
+	/* The horizontal polyphase step, by the channel's rounding. */
+	count = 0;
+	if (horizontal == HVS6_SCALE_PPF) {
+		if (chroma) {
+			words[count] = hvs6_chroma_step(source_width, destination_width);
+		} else {
+			words[count] = hvs6_luma_step(source_width, destination_width);
+		}
+		count++;
+	}
+
+	/* The vertical polyphase step and the context the hardware keeps for it. */
+	if (vertical == HVS6_SCALE_PPF) {
+		if (chroma) {
+			words[count] = hvs6_chroma_step(source_height, destination_height);
+		} else {
+			words[count] = hvs6_luma_step(source_height, destination_height);
+		}
+		words[count + 1U] = HVS6_WORD_CONTEXT;
+		count += 2U;
+	}
+
+	/* The horizontal trapezoid. */
+	if (horizontal == HVS6_SCALE_TPZ)
+		count += hvs6_trapezoid_words(source_width, destination_width, &words[count]);
+
+	/* The vertical trapezoid and its context. */
+	if (vertical == HVS6_SCALE_TPZ) {
+		count += hvs6_trapezoid_words(source_height, destination_height, &words[count]);
+		words[count] = HVS6_WORD_CONTEXT;
+		count++;
+	}
+
+	/* Succeeded: the channel's words. */
+	return count;
 }
 
 /*
@@ -268,23 +454,26 @@ hvs6_rgb_overlay_words(
 }
 
 /*
- * Encodes an NV12 picture shown at its own size (the first overlay only).
+ * Encodes an NV12 picture (the first overlay only), at its own size or
+ * scaled to its destination.
  *
- * The Y half needs no scaling, so the plane is a unity one, but the CbCr
- * half is half the size and the polyphase filter doubles it on both axes:
- * control (valid, its length, linear rows, fixed alpha, unity, the order
- * Y then Cb then Cr, both channels' methods polyphase or none, the 4:2:0
- * two-plane format), position, alpha with the colour conversion, the
- * source size, context, the Y and the CbCr halves' pixel memory, address
- * and pitch, the line buffer, the CbCr channel's horizontal and vertical
- * steps with the vertical context, and the filter kernel's place four
- * times.
+ * The Y half is scaled from the source size to the destination size, the
+ * CbCr half from half the source size, which the polyphase filter doubles
+ * even when the picture is shown at its own size.  A Y half that needs no
+ * scaling makes the plane a unity one.  The words are: control (valid, the
+ * length, linear rows, fixed alpha, the order Y then Cb then Cr, both
+ * channels' methods, the 4:2:0 two-plane format), position, alpha with the
+ * colour conversion, the destination size (only when not unity), the source
+ * size, context, the Y and the CbCr halves' pixel memory, address and
+ * pitch, the line buffer, the CbCr channel's and then the Y channel's
+ * scaling parameters, and the filter kernel's place four times when any
+ * axis uses the polyphase filter.
  *
  * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_regs.h
  * (SCALER6_CTL0_*, SCALER6_CTL2_*, SCALER6_PTR0_*, SCALER_PPF_*).
  * Procedure referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_plane.c
- * (vc6_plane_mode_set, vc4_plane_setup_clipping_and_scaling,
- * vc4_write_scaling_parameters: the order of the words).
+ * (vc6_plane_mode_set, vc4_write_scaling_parameters: the order of the
+ * words; vc4_get_scaling_mode: the choice of each axis).
  */
 static inline uint32_t
 hvs6_nv12_overlay_words(
@@ -295,41 +484,101 @@ hvs6_nv12_overlay_words(
 	uint64_t luma;
 	uint64_t chroma;
 	uint32_t conversion;
+	uint32_t luma_across;
+	uint32_t luma_down;
+	uint32_t chroma_across;
+	uint32_t chroma_down;
+	uint32_t control;
+	uint32_t count;
+	bool unity;
+	bool filtered;
 
 	/* The first Y sample and the first CbCr pair of the source rectangle (both even). */
 	luma = overlay->physical + (uint64_t)overlay->src_y * overlay->pitch + overlay->src_x;
 	chroma = overlay->physical + overlay->chroma_offset + (uint64_t)(overlay->src_y / 2U) * overlay->pitch + overlay->src_x;
 	conversion = hvs6_nv12_conversion(overlay->colour, overlay->full_range);
 
-	/* Control, position, alpha and conversion, size and context. */
-	words[0] = HVS6_WORD_VALID | (HVS6_NV12_WORDS << HVS6_WORD_NEXT_SHIFT) | HVS6_WORD_FIXED_ALPHA | HVS6_WORD_UNITY | HVS6_WORD_YUV420_2PLANE;
+	/* How the Y half scales, and whether it needs no scaling at all. */
+	luma_across = hvs6_scale_mode(overlay->src_width, overlay->dst_width);
+	luma_down = hvs6_scale_mode(overlay->src_height, overlay->dst_height);
+	unity = false;
+	if (luma_across == HVS6_SCALE_NONE && luma_down == HVS6_SCALE_NONE)
+		unity = true;
+
+	/* The CbCr half is half the size, and is filtered even at its own size. */
+	chroma_across = hvs6_scale_mode(overlay->src_width / 2U, overlay->dst_width);
+	if (chroma_across == HVS6_SCALE_NONE)
+		chroma_across = HVS6_SCALE_PPF;
+	chroma_down = hvs6_scale_mode(overlay->src_height / 2U, overlay->dst_height);
+	if (chroma_down == HVS6_SCALE_NONE)
+		chroma_down = HVS6_SCALE_PPF;
+
+	/* The position and the alpha with the conversion. */
 	words[1] = (overlay->dst_y << 16) | overlay->dst_x;
 	words[2] = HVS6_WORD_PREMULTIPLIED | HVS6_WORD_CSC | (conversion << HVS6_WORD_CONVERSION_SHIFT) | HVS6_WORD_ALPHA_OPAQUE;
-	words[3] = ((overlay->src_height - 1U) << 16) | (overlay->src_width - 1U);
-	words[4] = HVS6_WORD_CONTEXT;
+	count = 3U;
 
-	/* The Y half, then the CbCr half: pixel memory with the address's top, the address, the pitch. */
-	words[5] = HVS6_UPM_NV12_LUMA | (uint32_t)((luma >> 32) & 0xffU);
-	words[6] = (uint32_t)luma;
-	words[7] = overlay->pitch;
-	words[8] = HVS6_UPM_NV12_CHROMA | (uint32_t)((chroma >> 32) & 0xffU);
-	words[9] = (uint32_t)chroma;
-	words[10] = overlay->pitch;
+	/* A scaled plane names its destination size before the source size. */
+	if (!unity) {
+		words[count] = ((overlay->dst_height - 1U) << 16) | (overlay->dst_width - 1U);
+		count++;
+	}
 
-	/* The line buffer, then the CbCr channel doubled across and down, with the vertical step's context. */
-	words[11] = places->line_buffer;
-	words[12] = hvs6_chroma_step(overlay->src_width / 2U, overlay->dst_width);
-	words[13] = hvs6_chroma_step(overlay->src_height / 2U, overlay->dst_height);
-	words[14] = HVS6_WORD_CONTEXT;
+	/* The source size and the context. */
+	words[count] = ((overlay->src_height - 1U) << 16) | (overlay->src_width - 1U);
+	words[count + 1U] = HVS6_WORD_CONTEXT;
+	count += 2U;
 
-	/* The filter kernel, once for each of the four uses. */
-	words[15] = places->filter;
-	words[16] = places->filter;
-	words[17] = places->filter;
-	words[18] = places->filter;
+	/* The Y half: pixel memory with the address's top, the address, the pitch. */
+	words[count] = HVS6_UPM_NV12_LUMA | (uint32_t)((luma >> 32) & 0xffU);
+	words[count + 1U] = (uint32_t)luma;
+	words[count + 2U] = overlay->pitch;
+	count += 3U;
+
+	/* The CbCr half, in the same form. */
+	words[count] = HVS6_UPM_NV12_CHROMA | (uint32_t)((chroma >> 32) & 0xffU);
+	words[count + 1U] = (uint32_t)chroma;
+	words[count + 2U] = overlay->pitch;
+	count += 3U;
+
+	/* The line buffer. */
+	words[count] = places->line_buffer;
+	count++;
+
+	/* The CbCr channel's parameters, then the Y channel's. */
+	count += hvs6_channel_words(true, overlay->src_width / 2U, overlay->src_height / 2U,
+				    overlay->dst_width, overlay->dst_height,
+				    chroma_across, chroma_down, &words[count]);
+	count += hvs6_channel_words(false, overlay->src_width, overlay->src_height,
+				    overlay->dst_width, overlay->dst_height,
+				    luma_across, luma_down, &words[count]);
+
+	/* The filter kernel is named when any axis of either channel uses it. */
+	filtered = false;
+	if (chroma_across == HVS6_SCALE_PPF || chroma_down == HVS6_SCALE_PPF)
+		filtered = true;
+	if (luma_across == HVS6_SCALE_PPF || luma_down == HVS6_SCALE_PPF)
+		filtered = true;
+
+	/* The kernel's place, once for each of the four uses. */
+	if (filtered) {
+		words[count] = places->filter;
+		words[count + 1U] = places->filter;
+		words[count + 2U] = places->filter;
+		words[count + 3U] = places->filter;
+		count += 4U;
+	}
+
+	/* The control word, now that the length is known. */
+	control = HVS6_WORD_VALID | (count << HVS6_WORD_NEXT_SHIFT) | HVS6_WORD_FIXED_ALPHA | HVS6_WORD_YUV420_2PLANE;
+	control |= hvs6_method(chroma_across, chroma_down) << HVS6_WORD_CHROMA_METHOD_SHIFT;
+	control |= hvs6_method(luma_across, luma_down) << HVS6_WORD_LUMA_METHOD_SHIFT;
+	if (unity)
+		control |= HVS6_WORD_UNITY;
+	words[0] = control;
 
 	/* Succeeded: one plane. */
-	return HVS6_NV12_WORDS;
+	return count;
 }
 
 /* Encodes one overlay's plane by its format, returning its word count (0 when hidden). */

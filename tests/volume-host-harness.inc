@@ -99,6 +99,9 @@ ssize_t read(int, void *, size_t);
 /* The room before the image, for the sectors of "sda" before its partition. */
 #define TEST_LEAD		4096U
 
+/* The most guards the file system holds at a time. */
+#define TEST_CLAIM_MARKS	16U
+
 /* One name a scenario is asked for by, and the function that runs it. */
 struct scenario {
 	const char *name;
@@ -206,6 +209,21 @@ static int claimed_written;
 
 /* How many more questions find that claim before it goes (0: it stays). */
 static unsigned claim_answers;
+
+/*
+ * Whether a file of the volume is claimed, as a swap file is: a write that
+ * overlaps no range the file system holds a guard on is then refused.
+ */
+static int volume_claimed;
+
+/* The ranges of the file system's guards, and how many there are. */
+struct claim_mark {
+	const struct backing_mutation_guard *guard;
+	uint64_t start;
+	uint64_t end;
+};
+static struct claim_mark claim_marks[TEST_CLAIM_MARKS];
+static unsigned claim_mark_count;
 
 /*
  * Where volume_disk begins on the disk "sda", when it is a partition
@@ -764,13 +782,78 @@ clock_realtime(
 	*nanoseconds = 0;
 }
 
+/* Admits a write that is not marked as the file system's, unless the volume is claimed and no guard of the file system overlaps it. */
+int
+backing_mutation_begin_disk(
+	struct disk *disk,
+	uint64_t block,
+	uint64_t count,
+	const struct backing_claim *claim,
+	struct backing_mutation_guard *guard)
+{
+	unsigned index;
+
+	/* The owner of the claim, and a volume with no claim, are not refused. */
+	(void)disk;
+	(void)guard;
+	if (!volume_claimed || claim != NULL)
+		return 0;
+
+	/* A write inside the file system's own takes its guard over. */
+	for (index = 0; index < claim_mark_count; index++) {
+		if (claim_marks[index].start < block + count && block < claim_marks[index].end)
+			return 0;
+	}
+
+	/* Anything else is refused all over the volume. */
+	return EBUSY;
+}
+
+/* Admits a write of the file system's, away from the claimed block. */
+int
+backing_mutation_begin_disk_filesystem(
+	struct disk *disk,
+	uint64_t block,
+	uint64_t count,
+	struct backing_mutation_guard *guard)
+{
+	/* The claimed block is its owner's to write. */
+	(void)disk;
+	if (claimed_block >= block && claimed_block - block < count)
+		return EBUSY;
+
+	/* Notes the range until the guard ends. */
+	CHECK(claim_mark_count < TEST_CLAIM_MARKS);
+	claim_marks[claim_mark_count].guard = guard;
+	claim_marks[claim_mark_count].start = block;
+	claim_marks[claim_mark_count].end = block + count;
+	claim_mark_count++;
+
+	/* Succeeded: the write is admitted. */
+	return 0;
+}
+
+/* Ends a guard; only the file system's are noted. */
+void
+backing_mutation_end(
+	struct backing_mutation_guard *guard)
+{
+	unsigned index;
+
+	/* Takes the guard's range out, the last one filling its place. */
+	for (index = 0; index < claim_mark_count; index++) {
+		if (claim_marks[index].guard != guard)
+			continue;
+		claim_mark_count--;
+		claim_marks[index] = claim_marks[claim_mark_count];
+		return;
+	}
+}
+
 /* The small services of the kernel, which do nothing here. */
 const struct file_ops fifo_file_ops;
 int backing_claim_check_mount(struct disk *disk, unsigned flags) { (void)disk; (void)flags; return 0; }
 int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { (void)disk; (void)self; *owner = claimed_block >= block && claimed_block - block < count ? (const struct backing_claim *)&claimed_block : NULL; if (*owner != NULL && claim_answers != 0 && --claim_answers == 0) claimed_block = UINT64_MAX; return 0; }
-int backing_mutation_begin_disk(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *claim, struct backing_mutation_guard *guard) { (void)disk; (void)block; (void)count; (void)claim; (void)guard; return 0; }
-int backing_mutation_begin_disk_filesystem(struct disk *disk, uint64_t block, uint64_t count, struct backing_mutation_guard *guard) { (void)disk; (void)guard; return claimed_block >= block && claimed_block - block < count ? EBUSY : 0; }
-void backing_mutation_end(struct backing_mutation_guard *guard) { (void)guard; }
 int cache_memory_reserve(enum cache_memory_kind kind, size_t bytes, int optional) { (void)kind; (void)bytes; (void)optional; return 0; }
 void cache_memory_commit(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
 void cache_memory_cancel(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }

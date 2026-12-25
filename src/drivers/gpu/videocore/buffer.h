@@ -39,6 +39,9 @@ struct bcm2711_buffer {
 	/* An uncached run is never read or written through its cached direct-map alias. */
 	bool uncached;
 
+	/* The run came from the driver's buffer pool and goes back to it; written once, at creation. */
+	bool pooled;
+
 	/*
 	 * generation advances after every device or kernel write of the run;
 	 * host_mapped means some process may write it through a CPU mapping at
