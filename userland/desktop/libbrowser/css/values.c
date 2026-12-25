@@ -627,6 +627,7 @@ static const struct values_name values_names[] = {
 	{ "contain-intrinsic-inline-size", CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE },
 	{ "contain-intrinsic-block-size", CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE },
 	{ "overflow-clip-margin", CSS_PROP_OVERFLOW_CLIP_MARGIN },
+	{ "overlay", CSS_PROP_OVERLAY },
 	{ "x", CSS_PROP_SVG_X },
 	{ "y", CSS_PROP_SVG_Y },
 	{ "cx", CSS_PROP_SVG_CX },
@@ -1057,6 +1058,13 @@ static const struct values_keyword values_visibility[] = {
 	{ "visible", 0 },
 	{ "hidden", 1 },
 	{ "collapse", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of overlay. */
+static const struct values_keyword values_overlay[] = {
+	{ "none", 0 },
+	{ "auto", 1 },
 	{ NULL, 0 }
 };
 
@@ -8787,6 +8795,9 @@ values_single(
 		break;
 	case CSS_PROP_VISIBILITY:
 		table = values_visibility;
+		break;
+	case CSS_PROP_OVERLAY:
+		table = values_overlay;
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:
