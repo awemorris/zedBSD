@@ -176,8 +176,8 @@ repeated group holds a minimal repetition of more than single characters that
 could go on to the end of the string, as in
 .BR (x(.|y)*?z)+ .
 With a back-reference a search can still take a very long time for some
-expressions and strings, and the memory needed grows with the part of the
-string that has to be looked at.
+expressions and strings, and the memory needed can grow faster than the length
+of the part of the string that has to be looked at.
 .PP
 .B regerror
 converts an error code returned by
