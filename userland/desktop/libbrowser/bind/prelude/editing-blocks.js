@@ -361,9 +361,13 @@
       }
       return false;
     }
+    // Snapshot of the un-deepened selection end before clear() mutates the DOM.
+    var lastClearOrig = null;
     // Takes out what a range covers, the start staying where it is: gives where the end is left.
     function clear(host, t) {
-      var from = t[0], to = t[2], path = [], chain = [], nodes = [], common, c, e, first, stop, mark = null, i, k;
+      var from = t[0], to = t[2], path = [], chain = [], nodes = [], common, c, e, first, stop, mark = null, i, k, orig;
+      orig = SELECTION.points(g.document);
+      lastClearOrig = orig && isElement(orig[2]) ? { __proto__: null, endNode: orig[2], afterEnd: childAt(orig[2], orig[3]) } : null;
       if (from === to && isText(from)) {
         write(from, t[1], t[3] - t[1], '');
         return [from, t[1]];
@@ -507,7 +511,9 @@
     // Moves the first line of the block b into the block a, where the caret t stays; last is the node the range ended in.
     function join(host, t, a, b, last) {
       var e, c, cut = null, at, top = null, start, from, stop, moves = [], before, prior, i, first, prev, size;
-      var inside = within(a, b);
+      var inside = within(a, b), orig = lastClearOrig;
+      var endedAfterB = !!(orig && orig.endNode !== b && within(orig.endNode, b));
+      lastClearOrig = null;
       // The line starts at b's start, or after the part of b that holds a.
       if (within(b, a)) {
         for (e = a; PARENT(e) !== b; e = PARENT(e));
@@ -557,8 +563,32 @@
       if (!within(host, t[0])) return;
       clearEnd(host, within(host, last) ? last : b, t[0]);
       clearEnd(host, b, t[0]);
+      var movedShown = false;
+      for (i = 0; i < moves.length; i++) if (shows(moves[i])) { movedShown = true; break; }
+      // When the original selection ended at a block boundary after an emptied b, join what follows b into a.
+      if (!within(host, b) && !movedShown && endedAfterB && orig.afterEnd && within(host, orig.afterEnd)) {
+        if (inside) {
+          if (isText(t[0]) && NEXT(t[0]) === orig.afterEnd && isText(orig.afterEnd)) {
+            size = length(t[0]);
+            write(t[0], size, 0, DATA(orig.afterEnd));
+            pull(orig.afterEnd);
+            rebalance(host, t[0], size, size);
+          }
+          return;
+        }
+        var nextBlock = isBlock(orig.afterEnd) ? orig.afterEnd : PARENT(orig.afterEnd);
+        if (nextBlock && within(host, nextBlock) && nextBlock !== a) {
+          join(host, t, a, nextBlock, orig.afterEnd);
+          return;
+        }
+      }
+      // When the original selection ended at the end of an emptied block b itself (not after it), preserve a line break in a.
+      if (!within(host, b) && !movedShown && !inside && orig && orig.endNode === b && PARENT(a) && adjacent(host, PARENT(a), index(a) + 1, true, true) !== null) {
+        put(a, CREATE_ELEMENT(OWNER(host), 'br'), null);
+        return;
+      }
       // What was on a line of its own because b stood before it keeps that line.
-      if (inside && !within(host, b)) {
+      if (inside && !within(host, b) && !endedAfterB) {
         c = moves.length ? moves[moves.length - 1] : prior;
         at = c && PARENT(c) === a ? index(c) + 1 : 0;
         if (adjacent(host, a, at, true, true) !== null) put(a, CREATE_ELEMENT(OWNER(host), 'br'), childAt(a, at));
