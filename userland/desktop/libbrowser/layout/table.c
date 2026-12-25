@@ -838,21 +838,26 @@ table_cell_widths(
 {
 	struct css_style *style;
 	struct css_length width;
+	struct css_length max_width;
 	layout_unit frame;
 	layout_unit content;
+	layout_unit limit;
 	int error;
 
-	/* The widest: its content without a limit (measured with an auto width, in the cell's own copy of the style). */
+	/* The widest: its content without width limits (measured with auto width and no max-width, in the cell's own copy of the style). */
 	style = layout_style_w(tree, cell);
 	if (style == NULL)
 		return ENOMEM;
 	*fixed = 0;
 	*percent = 0.0f;
 	width = style->width;
+	max_width = style->max_width;
 	style->width.unit = CSS_UNIT_AUTO;
+	style->max_width.unit = CSS_UNIT_NONE;
 	error = layout_max_content(tree, cell, &content);
 	if (error != 0) {
 		style->width = width;
+		style->max_width = max_width;
 		return error;
 	}
 
@@ -864,18 +869,10 @@ table_cell_widths(
 	/* The narrowest: its content laid out as narrow as it goes (kept in the cell, as nested tables measure it again while their ancestors are measured). */
 	error = layout_narrowest(tree, cell, &content);
 	style->width = width;
+	style->max_width = max_width;
 	if (error != 0)
 		return error;
 	*least = content + frame;
-
-	/* A minimum width in pixels raises the narrowest width (and the widest via the clamp below). */
-	if (style->min_width.unit == CSS_UNIT_PX) {
-		content = layout_from_px(style->min_width.value);
-		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
-			content += frame;
-		if (content > *least)
-			*least = content;
-	}
 
 	/* A width of its own in pixels sets the column's preferred width without raising its minimum. */
 	if (width.unit == CSS_UNIT_PX) {
@@ -886,6 +883,30 @@ table_cell_widths(
 			content = *least;
 		*most = content;
 		*fixed = 1;
+	}
+
+	/* A definite pixel max-width bounds both the narrowest and preferred widths, never below the cell's frame. */
+	if (max_width.unit == CSS_UNIT_PX) {
+		limit = layout_from_px(max_width.value);
+		if (limit < 0)
+			limit = 0;
+		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
+			limit += frame;
+		else if (limit < frame)
+			limit = frame;
+		if (*least > limit)
+			*least = limit;
+		if (*most > limit)
+			*most = limit;
+	}
+
+	/* A minimum width in pixels raises the narrowest width (beating max-width, and raising the widest via the clamp below). */
+	if (style->min_width.unit == CSS_UNIT_PX) {
+		content = layout_from_px(style->min_width.value);
+		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
+			content += frame;
+		if (content > *least)
+			*least = content;
 	}
 
 	/* A percentage is a share of the table (at most all of it). */
