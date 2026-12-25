@@ -5647,6 +5647,91 @@ css_value_canonical(
 		wb_units_release(&units);
 		return error;
 	}
+	if (vm_string_equal_ascii(name, "background-image") || vm_string_equal_ascii(name, "mask-image")) {
+		wb_units_init(&units);
+		wb_arena_init(&arena, 0);
+		error = vm_string_append_units(value, &units);
+		if (error == 0)
+			error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+		if (error == 0) {
+			size_t fn_end;
+			size_t seg_start;
+			size_t seg_end;
+			size_t p_starts[4];
+			size_t p_lengths[4];
+			size_t comps;
+			int changed;
+
+			if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+				count--;
+			changed = 0;
+			if (count >= 3U && tokens[0].type == CSS_TOKEN_FUNCTION &&
+			    (css_ident_equal(&tokens[0], "conic-gradient") || css_ident_equal(&tokens[0], "repeating-conic-gradient")) &&
+			    values_function_length(&tokens[0], count) == count &&
+			    tokens[count - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
+				fn_end = count - 1U;
+				error = wb_units_append(out, units.data, tokens[0].source_end);
+				seg_start = 1U;
+				while (error == 0 && seg_start < fn_end) {
+					seg_end = seg_start;
+					while (seg_end < fn_end && tokens[seg_end].type != CSS_TOKEN_COMMA)
+						seg_end += values_function_length(&tokens[seg_end], fn_end - seg_end);
+					if (seg_start > 1U)
+						error = shape_put(out, ", ");
+					comps = values_components(tokens + seg_start, seg_end - seg_start, p_starts, p_lengths, 4U);
+					if (error == 0 && comps == 3U &&
+					    !(tokens[seg_start + p_starts[0]].type == CSS_TOKEN_IDENT &&
+					    (css_ident_equal(&tokens[seg_start + p_starts[0]], "from") ||
+					     css_ident_equal(&tokens[seg_start + p_starts[0]], "at") ||
+					     css_ident_equal(&tokens[seg_start + p_starts[0]], "in")))) {
+						const struct css_token *c0 = &tokens[seg_start + p_starts[0]];
+						const struct css_token *c1 = &tokens[seg_start + p_starts[0] + p_lengths[0] - 1U];
+						const struct css_token *a0 = &tokens[seg_start + p_starts[1]];
+						const struct css_token *a1 = &tokens[seg_start + p_starts[1] + p_lengths[1] - 1U];
+						const struct css_token *b0 = &tokens[seg_start + p_starts[2]];
+						const struct css_token *b1 = &tokens[seg_start + p_starts[2] + p_lengths[2] - 1U];
+
+						error = wb_units_append(out, units.data + c0->source_start, c1->source_end - c0->source_start);
+						if (error == 0)
+							error = shape_put(out, " ");
+						if (error == 0)
+							error = wb_units_append(out, units.data + a0->source_start, a1->source_end - a0->source_start);
+						if (error == 0)
+							error = shape_put(out, ", ");
+						if (error == 0)
+							error = wb_units_append(out, units.data + c0->source_start, c1->source_end - c0->source_start);
+						if (error == 0)
+							error = shape_put(out, " ");
+						if (error == 0)
+							error = wb_units_append(out, units.data + b0->source_start, b1->source_end - b0->source_start);
+						changed = 1;
+					} else if (error == 0) {
+						size_t s0;
+						size_t s1;
+
+						s0 = seg_start;
+						s1 = seg_end;
+						while (s0 < s1 && tokens[s0].type == CSS_TOKEN_WHITESPACE)
+							s0++;
+						while (s1 > s0 && tokens[s1 - 1U].type == CSS_TOKEN_WHITESPACE)
+							s1--;
+						if (s0 < s1)
+							error = wb_units_append(out, units.data + tokens[s0].source_start,
+							    tokens[s1 - 1U].source_end - tokens[s0].source_start);
+					}
+					seg_start = seg_end < fn_end ? seg_end + 1U : fn_end;
+				}
+				if (error == 0 && changed) {
+					error = shape_put(out, ")");
+					if (error == 0)
+						*handled = 1;
+				}
+			}
+		}
+		wb_arena_release(&arena);
+		wb_units_release(&units);
+		return error;
+	}
 	if (!is_timing && !is_rotate && !is_family)
 		return 0;
 

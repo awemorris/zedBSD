@@ -97,6 +97,10 @@ static int gradient_conic(struct css_parse *parse, const struct css_token *token
 static int gradient_math(const struct css_token *token);
 static int gradient_declared(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value **declared);
 static float gradient_resolve(const struct css_gradient *gradient, const struct css_length *length, float whole);
+static int gradient_conic_calc_sum(const struct css_token *tokens, size_t count, size_t *index, double *value, int *is_angle);
+static int gradient_conic_calc_prod(const struct css_token *tokens, size_t count, size_t *index, double *value, int *is_angle);
+static int gradient_conic_calc_atom(const struct css_token *tokens, size_t count, size_t *index, double *value, int *is_angle);
+static int gradient_conic_calc(const struct css_token *tokens, size_t count, float *degrees);
 static int gradient_position(struct css_parse *parse, const struct css_token *tokens, size_t count, int kind, struct css_gradient_stop *stop);
 static int gradient_entry(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_gradient *made);
 static unsigned gradient_opposite(unsigned side);
@@ -1674,6 +1678,163 @@ gradient_resolve(
  * Reads the position of a stop or a hint: for a conic gradient an angle, a
  * percentage or zero; for the others a length or a percentage.
  */
+/* Evaluates a conic-gradient calc() atom: angle, percentage (100% = 360deg), number, or parenthesized sum. */
+static int
+gradient_conic_calc_atom(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	double *value,
+	int *is_angle)
+{
+	float deg;
+	int error;
+
+	while (*index < count && tokens[*index].type == CSS_TOKEN_WHITESPACE)
+		(*index)++;
+	if (*index >= count)
+		return EINVAL;
+	if (tokens[*index].type == CSS_TOKEN_OPEN_PAREN ||
+	    (tokens[*index].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[*index], "calc"))) {
+		(*index)++;
+		error = gradient_conic_calc_sum(tokens, count, index, value, is_angle);
+		if (error != 0)
+			return error;
+		while (*index < count && tokens[*index].type == CSS_TOKEN_WHITESPACE)
+			(*index)++;
+		if (*index >= count || tokens[*index].type != CSS_TOKEN_CLOSE_PAREN)
+			return EINVAL;
+		(*index)++;
+		return 0;
+	}
+	if (tokens[*index].type == CSS_TOKEN_PERCENTAGE) {
+		*value = tokens[*index].number * 3.6;
+		*is_angle = 1;
+		(*index)++;
+		return 0;
+	}
+	if (tokens[*index].type == CSS_TOKEN_NUMBER) {
+		*value = tokens[*index].number;
+		*is_angle = 0;
+		(*index)++;
+		return 0;
+	}
+	if (gradient_angle(&tokens[*index], &deg) == 0) {
+		*value = (double)deg;
+		*is_angle = 1;
+		(*index)++;
+		return 0;
+	}
+	return EINVAL;
+}
+
+/* Evaluates a conic-gradient calc() product (* and /). */
+static int
+gradient_conic_calc_prod(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	double *value,
+	int *is_angle)
+{
+	double rhs;
+	int rhs_angle;
+	uint32_t op;
+	int error;
+
+	error = gradient_conic_calc_atom(tokens, count, index, value, is_angle);
+	if (error != 0)
+		return error;
+	for (;;) {
+		while (*index < count && tokens[*index].type == CSS_TOKEN_WHITESPACE)
+			(*index)++;
+		if (*index >= count || tokens[*index].type != CSS_TOKEN_DELIM ||
+		    (tokens[*index].delim != '*' && tokens[*index].delim != '/'))
+			break;
+		op = tokens[*index].delim;
+		(*index)++;
+		error = gradient_conic_calc_atom(tokens, count, index, &rhs, &rhs_angle);
+		if (error != 0)
+			return error;
+		if (op == '*') {
+			if (*is_angle && rhs_angle)
+				return EINVAL;
+			*value *= rhs;
+			*is_angle = *is_angle || rhs_angle;
+		} else {
+			if (rhs_angle || rhs == 0.0)
+				return EINVAL;
+			*value /= rhs;
+		}
+	}
+	return 0;
+}
+
+/* Evaluates a conic-gradient calc() sum (+ and -). */
+static int
+gradient_conic_calc_sum(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	double *value,
+	int *is_angle)
+{
+	double rhs;
+	int rhs_angle;
+	uint32_t op;
+	int error;
+
+	error = gradient_conic_calc_prod(tokens, count, index, value, is_angle);
+	if (error != 0)
+		return error;
+	for (;;) {
+		while (*index < count && tokens[*index].type == CSS_TOKEN_WHITESPACE)
+			(*index)++;
+		if (*index >= count || tokens[*index].type != CSS_TOKEN_DELIM ||
+		    (tokens[*index].delim != '+' && tokens[*index].delim != '-'))
+			break;
+		op = tokens[*index].delim;
+		(*index)++;
+		error = gradient_conic_calc_prod(tokens, count, index, &rhs, &rhs_angle);
+		if (error != 0)
+			return error;
+		if (*is_angle != rhs_angle)
+			return EINVAL;
+		if (op == '+')
+			*value += rhs;
+		else
+			*value -= rhs;
+	}
+	return 0;
+}
+
+/* Evaluates a mixed angle-and-percentage calc() expression for a conic-gradient stop in degrees. */
+static int
+gradient_conic_calc(
+	const struct css_token *tokens,
+	size_t count,
+	float *degrees)
+{
+	size_t index;
+	double value;
+	int is_angle;
+	int error;
+
+	if (count < 3U || tokens[0].type != CSS_TOKEN_FUNCTION || !css_ident_equal(&tokens[0], "calc") ||
+	    tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+	index = 1U;
+	error = gradient_conic_calc_sum(tokens, count - 1U, &index, &value, &is_angle);
+	if (error != 0 || !is_angle)
+		return EINVAL;
+	while (index < count - 1U && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	if (index != count - 1U || !isfinite(value))
+		return EINVAL;
+	*degrees = (float)value;
+	return 0;
+}
+
 static int
 gradient_position(
 	struct css_parse *parse,
@@ -1698,8 +1859,12 @@ gradient_position(
 			if (!math)
 				return EINVAL;
 			error = css_parse_angle_component(tokens, count, &degrees, &percent);
-			if (error != 0)
-				return error;
+			if (error != 0) {
+				error = gradient_conic_calc(tokens, count, &degrees);
+				if (error != 0)
+					return error;
+				percent = 0;
+			}
 			stop->position = degrees;
 			stop->unit = CSS_GRADIENT_AT_DEGREES;
 			if (percent)
