@@ -881,6 +881,29 @@ canvas_text_split(
  * page must be told then); when not, nothing was changed.  Returns 0, or
  * ENOMEM.
  */
+/* Default oblique shear tan(14 deg) for synthetic italic (CSS Fonts 4). */
+#define CANVAS_OBLIQUE_SLANT	0.249328f
+
+/* Tells whether a face in the text system was declared as italic/oblique. */
+static int
+canvas_face_is_italic(
+	const struct text_system *system,
+	int face)
+{
+	int index;
+	int composite;
+
+	for (index = 0; index < system->family_count; index++) {
+		if (system->families[index].face != face)
+			continue;
+		composite = system->families[index].composite;
+		if (composite >= 0 && composite < system->composite_count &&
+		    system->composites[composite].italic)
+			return 1;
+	}
+	return 0;
+}
+
 static int
 canvas_text_glyphs(
 	struct canvas_surface *surface,
@@ -991,8 +1014,18 @@ canvas_text_glyphs(
 		phase_x = (unsigned)(quarter_x - (double)column * 4.0);
 		phase_y = (unsigned)(quarter_y - (double)row * 4.0);
 
-		/* The glyph's mask, kept or drawn now. */
-		error = canvas_glyph_take(surface->spares->glyphs, system, font, placed[index].code_point, &placed[index].glyph, linear, phase_x, phase_y, &image);
+		/* The glyph's mask, kept or drawn now (synthetically slanted when italic without an italic face). */
+		if (state->font.italic && !canvas_face_is_italic(system, placed[index].glyph.face)) {
+			float slanted[4];
+
+			slanted[0] = linear[0];
+			slanted[1] = linear[1];
+			slanted[2] = linear[2] - linear[0] * CANVAS_OBLIQUE_SLANT;
+			slanted[3] = linear[3] - linear[1] * CANVAS_OBLIQUE_SLANT;
+			error = canvas_glyph_take(surface->spares->glyphs, system, font, placed[index].code_point, &placed[index].glyph, slanted, phase_x, phase_y, &image);
+		} else {
+			error = canvas_glyph_take(surface->spares->glyphs, system, font, placed[index].code_point, &placed[index].glyph, linear, phase_x, phase_y, &image);
+		}
 		if (error != 0)
 			break;
 		if (image.large) {
@@ -1016,11 +1049,13 @@ canvas_text_glyphs(
 		quad->mask = (uint32_t)quad_count + 1U;
 		quad_count++;
 
-		/* Glyphs over one another are one shape, which the path paints. */
-		overlaps = canvas_text_overlaps(quads, quad_count - 1U, quad, masks);
-		if (overlaps) {
-			usable = 0;
-			break;
+		/* Glyphs over one another are one shape, which the path paints (except opaque emboldened masks, which only the mask path widens). */
+		if ((color >> 24) != 255U || !placed[index].glyph.bold) {
+			overlaps = canvas_text_overlaps(quads, quad_count - 1U, quad, masks);
+			if (overlaps) {
+				usable = 0;
+				break;
+			}
 		}
 	}
 
@@ -1222,15 +1257,26 @@ canvas_text_outlines(
 		if (error == ENOMEM)
 			break;
 		if (error == 0 && units_per_em != 0U) {
+			struct vec_matrix glyph_matrix;
+
+			glyph_matrix = surface->state.matrix;
 			map.x = start + placed[index].pen;
 			map.y = baseline;
+			if (surface->state.font.italic && !canvas_face_is_italic(system, face)) {
+				glyph_matrix.e = surface->state.matrix.a * (float)map.x + surface->state.matrix.c * (float)map.y + surface->state.matrix.e;
+				glyph_matrix.f = surface->state.matrix.b * (float)map.x + surface->state.matrix.d * (float)map.y + surface->state.matrix.f;
+				glyph_matrix.c = surface->state.matrix.c - surface->state.matrix.a * CANVAS_OBLIQUE_SLANT;
+				glyph_matrix.d = surface->state.matrix.d - surface->state.matrix.b * CANVAS_OBLIQUE_SLANT;
+				map.x = 0.0;
+				map.y = 0.0;
+			}
 			map.scale_x = size / (double)units_per_em;
 			map.scale_y = size / (double)units_per_em;
 			from = 0U;
 			for (contour = 0; contour < outline.contour_count; contour++) {
 				if (outline.contour_ends[contour] >= outline.point_count)
 					break;
-				canvas_glyph_contour(&surface->path, &surface->state.matrix, &map, outline.points + from, outline.contour_ends[contour] + 1U - from);
+				canvas_glyph_contour(&surface->path, &glyph_matrix, &map, outline.points + from, outline.contour_ends[contour] + 1U - from);
 				from = outline.contour_ends[contour] + 1U;
 			}
 		}
