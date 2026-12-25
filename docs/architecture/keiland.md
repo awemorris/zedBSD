@@ -686,14 +686,17 @@ following alef as one ligature (libbrowser `text/arabic.c`, whose table is made
 from the Unicode Character Database by `tools/gen-unicode-arabic.py`). A vowel
 mark stands at its letter's left edge. A web font without a form leaves the
 letter to the bundled font. A word cut between two lines (`overflow-wrap`,
-`word-break`) keeps the forms its letters have in the whole word. The limits:
-where there is no bidirectional order (libkeiland's text, the terminal, the text
-editor, the titlebar, a canvas, SVG `<text>` and a `<select>`'s rows) the
-letters run left to right, and libkeiland draws no forms; letters split between
-two elements are not joined to each other; the joining passes over the marks of
-U+0610 to U+06ED only, so a mark of U+08D3 to U+08FF, a left-to-right or
-right-to-left mark or a soft hyphen between two letters parts them; mark
-positions are approximate (GPOS is not read); there is no Nastaliq face.
+`word-break`, also in a textarea) keeps the forms its letters have in the whole
+word. In a control's text a caret between a lam and its alef stands at the
+middle of their one glyph. The limits: where there is no bidirectional order
+(libkeiland's text, the terminal, the text editor, the titlebar, a canvas, SVG
+`<text>`, a `<select>`'s rows and the text of an input, a textarea and a button)
+the letters run left to right, and libkeiland draws no forms; letters split
+between two elements or set apart by `::first-letter` are not joined to each
+other; the joining passes over the marks of U+0610 to U+06ED only, so a mark of
+U+08D3 to U+08FF, a left-to-right or right-to-left mark or a soft hyphen between
+two letters parts them; mark positions are approximate (GPOS is not read); there
+is no Nastaliq face.
 
 ## libbrowser: ruby in the line layout
 

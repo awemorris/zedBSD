@@ -1107,6 +1107,132 @@ layout_units_width(
 	return 0;
 }
 
+/*
+ * Starts a walk over the line from start to end of the text a control shows.
+ *
+ * The units are the whole text shown (length of them), so that the letters at
+ * the line's ends and at the places asked for take the forms their neighbours
+ * give them, as they are drawn.  The text, the font and the text system are
+ * kept by their pointers and must outlive the walk.
+ */
+void
+layout_units_begin(
+	struct layout_units_walk *walk,
+	struct text_system *text,
+	const struct text_font *font,
+	const uint16_t *units,
+	size_t length,
+	size_t start,
+	size_t end)
+{
+	/* Stands at the line's start, with no glyph held. */
+	walk->pen = 0;
+	walk->held = 0;
+	walk->offset = 0;
+	walk->units = 0;
+	walk->advance = 0;
+
+	/* The glyphs of the line, as the drawing walks them. */
+	text_shape_begin(&walk->shape, text, font, units, length, start, end, 0);
+}
+
+/*
+ * Measures how far from the line's start a place of a walk's text is drawn.
+ *
+ * The place must not be before the one asked for last.  One inside a glyph
+ * that draws several characters (a lam and alef) takes its share of the
+ * glyph's advance; one past the line's end stands at its end.
+ */
+int
+layout_units_to(
+	struct layout_units_walk *walk,
+	size_t place,
+	layout_unit *x)
+{
+	struct text_glyph glyph;
+	struct text_shaped shaped;
+	layout_unit share;
+	int more;
+	int tail;
+	int error;
+
+	/* Nothing is measured until the glyphs before the place are passed. */
+	*x = 0;
+
+	/* Passes each glyph that ends at or before the place; the one that does not stays held for the next place. */
+	for (;;) {
+		/* A glyph is read only when none is left from the place before. */
+		if (!walk->held) {
+			/* The next glyph of the line, when there is one. */
+			more = text_shape_next(&walk->shape, &shaped);
+			if (more == 0)
+				break;
+			walk->held = 1;
+			walk->offset = shaped.offset;
+			walk->units = shaped.units;
+			walk->advance = 0;
+
+			/* Its advance, with those of the glyphs drawn for the same characters. */
+			do {
+				error = text_glyph(walk->shape.system, walk->shape.font, shaped.code_point, 0, &glyph);
+				if (error != 0)
+					return error;
+				walk->advance += (layout_unit)glyph.advance_units;
+
+				/* A part of a sign drawn after the consonant follows this glyph. */
+				tail = shaped.tail;
+				if (tail)
+					more = text_shape_next(&walk->shape, &shaped);
+			} while (more > 0 && tail);
+		}
+
+		/* A glyph that reaches past the place is where the place stands. */
+		if (walk->offset + walk->units > place)
+			break;
+
+		/* The pen moves past the glyph, which is let go. */
+		walk->pen += walk->advance;
+		walk->held = 0;
+	}
+
+	/* A place inside the glyph held takes its share of the glyph's advance. */
+	share = 0;
+	if (walk->held && place > walk->offset)
+		share = walk->advance * (layout_unit)(place - walk->offset) / (layout_unit)walk->units;
+	*x = walk->pen + share;
+
+	/* Succeeded: the place is measured. */
+	return 0;
+}
+
+/*
+ * Measures how far from its line's start one place of the text a control
+ * shows is drawn (the arguments are layout_units_begin's).
+ */
+int
+layout_units_place(
+	struct text_system *text,
+	const struct text_font *font,
+	const uint16_t *units,
+	size_t length,
+	size_t start,
+	size_t end,
+	size_t place,
+	layout_unit *x)
+{
+	struct layout_units_walk walk;
+	int error;
+
+	/* Walks the line up to the place. */
+	layout_units_begin(&walk, text, font, units, length, start, end);
+	error = layout_units_to(&walk, place, x);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is measured. */
+	return 0;
+}
+
 /* The room of a pixel length; a percentage or an unset length is 0 (a row's frame does not follow its select's width). */
 static layout_unit
 list_length(
