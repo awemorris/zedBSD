@@ -51,6 +51,7 @@ static const struct vm_cell_type doctype_type = { "document-type", doctype_trace
 /* An Attr, which also refers to its owner element and its names and value. */
 static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, VM_CELL_PRETENURE };
 
+static int node_is_style_element(const struct dom_node *node);
 static void node_style_reset(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root);
 static void node_note_text(struct dom_node *node, size_t old_length);
@@ -1302,9 +1303,35 @@ dom_text_set(
 	struct wb_units previous;
 	size_t previous_length;
 	int error;
+	int same;
+	int diff;
+	int style_parent;
+
+	/* Checks whether the replacement matches the existing characters. */
+	text = (struct dom_character_data *)node;
+	same = 0;
+	if (text->data.length == length) {
+		if (length == 0) {
+			same = 1;
+		} else {
+			diff = memcmp(text->data.data, units, length * sizeof(uint16_t));
+			if (diff == 0)
+				same = 1;
+		}
+	}
+
+	/* Skips buffer swap and layout invalidation when text is unchanged outside a style element. */
+	if (same) {
+		style_parent = node_is_style_element(node->parent);
+		if (!style_parent) {
+			dom_data_notify(node->document, node, 0, length, length);
+
+			/* Succeeded: observers and live ranges were notified without dirtying layout. */
+			return 0;
+		}
+	}
 
 	/* Prepare an independent buffer so failed or aliased input cannot discard the old characters. */
-	text = (struct dom_character_data *)node;
 	wb_units_init(&replacement);
 	error = wb_units_append(&replacement, units, length);
 	if (error != 0) {
@@ -1384,6 +1411,9 @@ dom_text_replace(
 	size_t suffix;
 	size_t total;
 	int character_data;
+	int same;
+	int diff;
+	int style_parent;
 
 	/* Invalid native kinds cannot expose or modify CharacterData storage. */
 	character_data = dom_is_character_data(node);
@@ -1405,6 +1435,29 @@ dom_text_replace(
 		count = retained;
 	suffix = retained - count;
 	retained = text->data.length - count;
+
+	/* Checks whether the replaced interval matches the existing characters. */
+	same = 0;
+	if (count == length) {
+		if (length == 0) {
+			same = 1;
+		} else {
+			diff = memcmp(text->data.data + offset, units, length * sizeof(uint16_t));
+			if (diff == 0)
+				same = 1;
+		}
+	}
+
+	/* Skips buffer swap and layout invalidation when text is unchanged outside a style element. */
+	if (same) {
+		style_parent = node_is_style_element(node->parent);
+		if (!style_parent) {
+			dom_data_notify(node->document, node, offset, count, length);
+
+			/* Succeeded: observers and live ranges were notified without dirtying layout. */
+			return 0;
+		}
+	}
 
 	/* Replacement size overflow cannot read the supplied input or change the old data. */
 	if (length > SIZE_MAX - retained)
@@ -1568,21 +1621,43 @@ node_note_text(
 	document->text_changing = NULL;
 }
 
+/* Tells whether a node is an HTML or SVG style element that owns an inline sheet. */
+static int
+node_is_style_element(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* A null parent or non-element cannot own an inline sheet. */
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	element = (const struct dom_element *)node;
+
+	/* Only HTML and SVG style elements own an inline sheet. */
+	if ((element->ns == DOM_NS_HTML || element->ns == DOM_NS_SVG) && element->tag == DOM_TAG_STYLE)
+		return 1;
+
+	/* Any other element is not an inline style owner. */
+	return 0;
+}
+
 /* Clears only the opaque current source identity of a genuine HTML style element. */
 static void
 node_style_reset(
 	struct dom_node *node)
 {
 	struct dom_element *element;
+	int style_element;
 
-	/* A null parent or non-element cannot own an inline sheet. */
-	if (node == NULL || node->type != DOM_ELEMENT)
+	/* Only HTML and SVG style elements own an inline sheet. */
+	style_element = node_is_style_element(node);
+	if (!style_element)
 		return;
-	element = (struct dom_element *)node;
 
 	/* DOM owns no CSS model storage and therefore never finalizes a retired binding state. */
-	if ((element->ns == DOM_NS_HTML || element->ns == DOM_NS_SVG) && element->tag == DOM_TAG_STYLE)
-		element->style_sheet = NULL;
+	element = (struct dom_element *)node;
+	element->style_sheet = NULL;
 
 	/* Succeeded: any current inline source can be rebuilt without affecting saved old handles. */
 	return;

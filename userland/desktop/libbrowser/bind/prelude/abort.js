@@ -7,6 +7,7 @@
   // (bind/abort.c), so a signal of another window works here and a page cannot forge one.
   var SIGNAL_INIT = native.signalInit, SIGNAL_ABORTED = native.signalAborted, SIGNAL_REASON = native.signalReason, IS_SIGNAL = native.isSignal,
       SIGNAL_ABORT = native.signalAbort, SIGNAL_DETACH = native.signalDetach, SIGNAL_FOLLOW = native.signalFollow, SIGNAL_FIRE = native.fire;
+  native.shared.isSignal = IS_SIGNAL;
   // Aborts a signal and the signals that follow it: all are marked aborted first; then, for each in turn, the listeners added with it
   // are taken away before its abort event is fired.
   function abort(signal, reason) {

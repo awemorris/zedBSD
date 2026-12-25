@@ -24,6 +24,7 @@ static const char prelude_net_source_0[] =
 	"  var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;\n"
 	"  // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).\n"
 	"  var def = native.shared.def;\n"
+	"  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController;\n"
 	"  function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }\n"
 	"  function lower(s) { return String(s).toLowerCase(); }\n"
@@ -235,9 +236,9 @@ static const char prelude_net_source_0[] =
 	"    return n === 'accept' || ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].indexOf(lower(v.split(';')[0].replace(/^[\\t ]+|[\\t ]+$/g, ''))) >= 0;\n"
 	"  }\n"
 	"  function requestHeaders(init, guard) { var h = new Headers(); h._guard = guard || 'request'; fillHeaders(h, init); return h; }\n"
-	"  function responseHeaders(init) { var h = new Headers(); h._guard = 'response'; fillHeaders(h, init); return h; }\n"
-	"  // A page may neither read nor write the cookies of a response, and the headers of a response from the network are read-only.\n";
+	"  function responseHeaders(init) { var h = new Headers(); h._guard = 'response'; fillHeaders(h, init); return h; }\n";
 static const char prelude_net_source_1[] =
+	"  // A page may neither read nor write the cookies of a response, and the headers of a response from the network are read-only.\n"
 	"  var FORBIDDEN_RESPONSE = ['set-cookie', 'set-cookie2'];\n"
 	"  function headersWrite(self, op, n) {\n"
 	"    if (self._guard === 'immutable') throw new TypeError(\"Failed to execute '\" + op + \"' on 'Headers': Headers are immutable\");\n"
@@ -406,6 +407,7 @@ static const char prelude_net_source_1[] =
 	"  var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');\n"
 	"  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');\n"
 	"  var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');\n"
+	"  var ELEMENT_MATCHES = methodOf(g.Element, 'matches');\n"
 	"  var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');\n"
 	"  var NODE_TYPE = getterOf(g.Node, 'nodeType');\n"
 	"  var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');\n"
@@ -426,6 +428,14 @@ static const char prelude_net_source_1[] =
 	"  }\n"
 	"  function isHTML(el, name) { return NAMESPACE_URI(el) === HTML_NS && (name === undefined || LOCAL_NAME(el) === name); }\n"
 	"  function typeOf(el) { var t = GET_ATTRIBUTE(el, 'type'); return t === null ? '' : lowerOf(t); }\n"
+	"  // Auto-directionality form-associated elements that may append a dirname entry.\n"
+	"  function isAutoDirControl(local, type) {\n"
+	"    if (local === 'textarea') return true;\n"
+	"    if (local !== 'input') return false;\n"
+	"    return type !== 'date' && type !== 'month' && type !== 'week' && type !== 'time' &&\n"
+	"      type !== 'datetime-local' && type !== 'number' && type !== 'range' && type !== 'color' &&\n"
+	"      type !== 'checkbox' && type !== 'radio' && type !== 'file' && type !== 'image';\n"
+	"  }\n"
 	"  // A submit button: a button whose type is not button or reset (a missing or unknown type submits), or an input of type submit or image.\n"
 	"  function isSubmitButton(el) {\n"
 	"    var type = typeOf(el);\n"
@@ -478,7 +488,7 @@ static const char prelude_net_source_1[] =
 	"  // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off\n"
 	"  // whatever happens there (a script the browser stops runs no finally clause).\n"
 	"  function entryList(form, submitter, charset) {\n"
-	"    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, fd;\n"
+	"    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd;\n"
 	"    if (native.entryListBusy(form)) return null;\n"
 	"    controls = controlsOf(form) || [];\n"
 	"    // An image button is not among the listed controls: its entries go before the first control that follows it.\n"
@@ -510,7 +520,8 @@ static const char prelude_net_source_1[] =
 	"        add(list, name, value === null ? 'on' : value);\n"
 	"      } else if (local === 'input' && type === 'file') {\n"
 	"        add(list, name, emptyFile());\n"
-	"      } else if (local === 'input' && type === 'hidden' && lowerOf(name) === '_charset_') {\n"
+	"      } else if (local === 'input' && type === 'hidden' && lowerOf(name) === '_charset_') {\n";
+static const char prelude_net_source_2[] =
 	"        add(list, name, charset);\n"
 	"      } else if (local === 'input' && type === 'submit' && !HAS_ATTRIBUTE(el, 'value')) {\n"
 	"        add(list, name, 'Submit');\n"
@@ -518,13 +529,18 @@ static const char prelude_net_source_1[] =
 	"        value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));\n"
 	"        add(list, name, SAFE_STRING(value));\n"
 	"      }\n"
+	"      if (isAutoDirControl(local, type)) {\n"
+	"        dirname = GET_ATTRIBUTE(el, 'dirname');\n"
+	"        if (dirname !== null && dirname !== '') {\n"
+	"          add(list, dirname, ELEMENT_MATCHES(el, ':dir(rtl)') ? 'rtl' : 'ltr');\n"
+	"        }\n"
+	"      }\n"
 	"    }\n"
 	"    if (image !== null) imageEntries(list, image);\n"
 	"    fd = formDataOf(list);\n"
 	"    native.fireFormData(form, new FormDataEvent('formdata', { __proto__: null, bubbles: true, formData: fd }));\n"
 	"    return copyEntries(fd._entries);\n"
-	"  }\n";
-static const char prelude_net_source_2[] =
+	"  }\n"
 	"  // What the submission of the page's window uses (the object only the two preludes see): the entry list of a form, and a FormData\n"
 	"  // over a list for the navigate event of a POST.\n"
 	"  native.shared.entryList = entryList;\n"
@@ -803,7 +819,8 @@ static const char prelude_net_source_2[] =
 	"      hidden(this, '_type', 'default');\n"
 	"    }\n"
 	"    get status() { return this._status; }\n"
-	"    get ok() { return this._status >= 200 && this._status < 300; }\n"
+	"    get ok() { return this._status >= 200 && this._status < 300; }\n";
+static const char prelude_net_source_3[] =
 	"    get statusText() { return this._statusText; }\n"
 	"    get headers() { return this._headers; }\n"
 	"    get url() { return this._url; }\n"
@@ -815,8 +832,7 @@ static const char prelude_net_source_2[] =
 	"      r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });\n"
 	"      this._cloned = r._cloned = true;\n"
 	"      r._headers._guard = this._headers._guard;\n"
-	"      r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;\n";
-static const char prelude_net_source_3[] =
+	"      r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;\n"
 	"      // A body made of a stream is split into two streams that each give every chunk.\n"
 	"      if (this._body === STREAM_BODY) {\n"
 	"        branches = STREAMS.tee(this._stream);\n"
@@ -914,7 +930,9 @@ static const char prelude_net_source_3[] =
 	"      if (init.referrerPolicy !== undefined && REFERRER_POLICIES.indexOf(String(init.referrerPolicy)) < 0)\n"
 	"        throw new TypeError(\"Failed to construct 'Request': The provided value '\" + init.referrerPolicy + \"' is not a valid enum value of type ReferrerPolicy.\");\n"
 	"      hidden(this, '_referrerPolicy', init.referrerPolicy !== undefined ? String(init.referrerPolicy) : (src ? src._referrerPolicy : ''));\n"
-	"      hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new g.AbortController().signal));\n"
+	"      if (init.signal !== undefined && init.signal !== null && !IS_SIGNAL(init.signal))\n"
+	"        throw new TypeError(\"Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.\");\n"
+	"      hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new SAFE_ABORT_CONTROLLER().signal));\n"
 	"      hidden(this, '_keepalive', init.keepalive !== undefined ? !!init.keepalive : (src ? src._keepalive : false));\n"
 	"      // A request that may outlive its page has its whole body at once.\n"
 	"      if (this._keepalive && ReadableStreamClass && init.body instanceof ReadableStreamClass)\n"
@@ -1045,7 +1063,8 @@ static const char prelude_net_source_3[] =
 	"          }\n"
 	"          resolve(response);\n"
 	"          return;\n"
-	"        }\n"
+	"        }\n";
+static const char prelude_net_source_4[] =
 	"        // The next part of the body.\n"
 	"        if (live) liveChunk(live, new Uint8Array(a));\n"
 	"      }, undefined, false, request._keepalive); } catch (e) { release(); throw e; }\n"
@@ -1069,8 +1088,7 @@ static const char prelude_net_source_3[] =
 	"          if (headed) {\n"
 	"            response._aborted = true;\n"
 	"            response._abortReason = reason;\n"
-	"            if (live) liveFail(live, reason);\n";
-static const char prelude_net_source_4[] =
+	"            if (live) liveFail(live, reason);\n"
 	"            return;\n"
 	"          }\n"
 	"          reject(reason);\n"
@@ -1344,7 +1362,8 @@ static const char prelude_net_source_4[] =
 	"    get responseXML() {\n"
 	"      if (this._responseType !== '' && this._responseType !== 'document')\n"
 	"        throw new DOMException(\"Failed to read the 'responseXML' property from 'XMLHttpRequest': responseXML can be read only when 'responseType' is '' or 'document', and it is '\" + this._responseType + \"'.\", 'InvalidStateError');\n"
-	"      if (this._state !== 4) return null;\n"
+	"      if (this._state !== 4) return null;\n";
+static const char prelude_net_source_5[] =
 	"      return this._documentOf();\n"
 	"    }\n"
 	"    open(method, url, async = undefined, user, password) {\n"
@@ -1361,8 +1380,7 @@ static const char prelude_net_source_4[] =
 	"      // An object that is OPENED already (a request under way or not) stays so without an event.\n"
 	"      if (this._state !== 1) setState(this, 1);\n"
 	"    }\n"
-	"    setRequestHeader(name, value) {\n";
-static const char prelude_net_source_5[] =
+	"    setRequestHeader(name, value) {\n"
 	"      if (this._state !== 1 || this._sent) throw new DOMException(\"Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.\", 'InvalidStateError');\n"
 	"      var n = normName(name), v = normValue(byteString(value));\n"
 	"      if (forbiddenHeader(n, v)) return;\n"

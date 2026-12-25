@@ -1311,21 +1311,18 @@ layout_fixed_to_viewport(
 }
 
 /*
- * Tells whether a box out of the flow placed in the initial containing block is wholly before the side a horizontal
- * document scrolls from: nothing scrolls to it, so it makes the document no taller.
+ * Tells whether a box out of the flow is wholly before the side a horizontal
+ * document scrolls from: nothing scrolls to it, so it makes the document no
+ * taller unless a descendant or transform brings it back into view.
  */
 int
 layout_before_scroll_start(
 	const struct layout_tree *tree,
 	const struct layout_box *box)
 {
-	const struct layout_box *containing;
 	layout_unit reach;
 
-	/* One in another box counts with what else that box holds, and a vertical document's sides are left as they are. */
-	containing = layout_containing_box(box);
-	if (containing != NULL)
-		return 0;
+	/* A vertical document's sides are left as they are. */
 	if (tree->root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 

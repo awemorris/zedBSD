@@ -131,6 +131,8 @@ static int software_filter_colors(float *pixels, float *alpha, int width, int he
 static void software_filter_outset(const struct css_filter *filters, int filter_count, int *left, int *top, int *right, int *bottom);
 static float software_sigma(float length);
 static int software_blur_boxes(float sigma, int boxes[3][2]);
+static int software_blur_gaussian(float sigma, float weights[7], int *radius);
+static int software_blur_small(float *data, int channels, int width, int height, const float *weights, int radius, int mirror);
 static int software_blur(float *data, int channels, int width, int height, float sigma, int mirror);
 static int software_blur_cover(const uint32_t *pixels, float *alpha, int width, int height, float sigma);
 static void software_box_row(const float *in, float *out, float *ext, int count, int channels, int left, int right, int mirror);
@@ -847,6 +849,123 @@ software_blur_boxes(
 	return size;
 }
 
+/* Computes normalized 1D Gaussian weights of radius ceil(3*sigma) (capped at 3); returns 0 when sigma leaves only the center weight. */
+static int
+software_blur_gaussian(
+	float sigma,
+	float weights[7],
+	int *radius)
+{
+	double raw[7];
+	double total;
+	double ratio;
+	int r;
+	int k;
+	int count;
+
+	/* Non-positive sigma does not blur. */
+	*radius = 0;
+	if (!(sigma > 0.0f))
+		return 0;
+
+	/* Computes the kernel radius capped at 3 pixels. */
+	r = (int)ceilf(3.0f * sigma);
+	if (r > 3)
+		r = 3;
+	if (r <= 0)
+		return 0;
+
+	/* Evaluates the unnormalized Gaussian samples and their sum. */
+	total = 0.0;
+	for (k = -r; k <= r; k++) {
+		ratio = (double)k / (double)sigma;
+		raw[k + r] = exp(-0.5 * ratio * ratio);
+		total += raw[k + r];
+	}
+
+	/* Normalizes weights into floats. */
+	count = 2 * r + 1;
+	for (k = 0; k < count; k++)
+		weights[k] = (float)(raw[k] / total);
+
+	/* Treats a kernel whose off-center weights all underflowed to zero as a no-op. */
+	if (weights[r] >= 1.0f)
+		return 0;
+
+	/* Succeeded: kernel has nonzero off-center weights. */
+	*radius = r;
+	return 1;
+}
+
+/* Applies a small separable 1D Gaussian kernel horizontally then vertically, with transparent or mirrored edges. */
+static int
+software_blur_small(
+	float *data,
+	int channels,
+	int width,
+	int height,
+	const float *weights,
+	int radius,
+	int mirror)
+{
+	float *spare;
+	float sum;
+	int x;
+	int y;
+	int c;
+	int k;
+	int sample;
+
+	/* Allocates an intermediate buffer for the horizontal pass. */
+	spare = malloc((size_t)width * (size_t)height * (size_t)channels * sizeof(float));
+	if (spare == NULL)
+		return ENOMEM;
+
+	/* Horizontal pass from data into spare. */
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			for (c = 0; c < channels; c++) {
+				sum = 0.0f;
+				for (k = -radius; k <= radius; k++) {
+					sample = x + k;
+					if (sample < 0 || sample >= width) {
+						if (!mirror)
+							continue;
+						sample = software_mirror(sample, width);
+					}
+					sum += weights[k + radius] * data[((size_t)y * (size_t)width + (size_t)sample) * (size_t)channels + (size_t)c];
+				}
+				spare[((size_t)y * (size_t)width + (size_t)x) * (size_t)channels + (size_t)c] = sum;
+			}
+		}
+	}
+
+	/* Vertical pass from spare back into data. */
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			for (c = 0; c < channels; c++) {
+				sum = 0.0f;
+				for (k = -radius; k <= radius; k++) {
+					sample = y + k;
+					if (sample < 0 || sample >= height) {
+						if (!mirror)
+							continue;
+						sample = software_mirror(sample, height);
+					}
+					sum += weights[k + radius] * spare[((size_t)sample * (size_t)width + (size_t)x) * (size_t)channels + (size_t)c];
+				}
+				data[((size_t)y * (size_t)width + (size_t)x) * (size_t)channels + (size_t)c] = sum;
+			}
+		}
+	}
+
+	/* Releases the intermediate buffer. */
+	free(spare);
+
+	/* Succeeded: both separable passes completed. */
+	return 0;
+}
+
 /*
  * Blurs a rectangle of pixels (channels floats a pixel, row after row) by a Gaussian of a standard deviation, as the
  * filter effects module allows: three box blurs a way, rows then columns, each kept as a running sum, so the time does
@@ -869,16 +988,35 @@ software_blur(
 	float *strip_spare;
 	double *sums;
 	size_t row_bytes;
+	float weights[7];
 	int boxes[3][2];
 	int size;
+	int radius;
+	int has_kernel;
 	int strip_width;
 	int first;
 	int count;
 	int y;
+	int error;
 
-	size = software_blur_boxes(sigma, boxes);
-	if (size < 2 || width <= 0 || height <= 0)
+	/* Ignores empty images. */
+	if (width <= 0 || height <= 0)
 		return 0;
+
+	/* Uses a direct normalized Gaussian kernel when the three-box size is below 2. */
+	size = software_blur_boxes(sigma, boxes);
+	if (size < 2) {
+		has_kernel = software_blur_gaussian(sigma, weights, &radius);
+		if (!has_kernel)
+			return 0;
+
+		error = software_blur_small(data, channels, width, height, weights, radius, mirror);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: blurred with the small-sigma Gaussian kernel. */
+		return 0;
+	}
 
 	/* A row and its spare, a row with the edges around it, a strip of columns and its spare, and the strip's sums. */
 	strip_width = width < SOFTWARE_BLUR_STRIP ? width : SOFTWARE_BLUR_STRIP;
@@ -949,17 +1087,36 @@ software_blur_cover(
 	uint32_t *line;
 	uint32_t sum;
 	double scale;
+	float weights[7];
 	int boxes[3][2];
 	int size;
+	int radius;
+	int has_kernel;
 	int pass;
 	int at;
 	int x;
 	int y;
+	int error;
 
+	/* Ignores empty images. */
+	if (width <= 0 || height <= 0)
+		return 0;
+
+	/* Uses a direct normalized Gaussian kernel when the three-box size is below 2. */
 	size = software_blur_boxes(sigma, boxes);
 	if (size < 2) {
 		for (at = 0; at < width * height; at++)
 			alpha[at] = (float)(pixels[at] & 0xffU) / 255.0f;
+
+		has_kernel = software_blur_gaussian(sigma, weights, &radius);
+		if (!has_kernel)
+			return 0;
+
+		error = software_blur_small(alpha, 1, width, height, weights, radius, 0);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: blurred coverage with the small-sigma Gaussian kernel. */
 		return 0;
 	}
 	data = malloc((size_t)width * (size_t)height * sizeof(uint32_t));

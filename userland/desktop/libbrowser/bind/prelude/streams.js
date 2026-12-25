@@ -766,7 +766,7 @@
       o.cancel = !!options.preventCancel;
       o.close = !!options.preventClose;
       o.signal = options.signal;
-      if (o.signal !== undefined && !(o.signal instanceof AbortSignal)) throw new TypeError("Failed to execute '" + who + "' on 'ReadableStream': Failed to read the 'signal' property from 'StreamPipeOptions': Failed to convert value to 'AbortSignal'.");
+      if (o.signal !== undefined && !IS_SIGNAL(o.signal)) throw new TypeError("Failed to execute '" + who + "' on 'ReadableStream': Failed to read the 'signal' property from 'StreamPipeOptions': Failed to convert value to 'AbortSignal'.");
       return o;
     }
     function rsPipe(source, dest, o) {
