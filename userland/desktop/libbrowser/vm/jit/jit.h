@@ -46,10 +46,10 @@ struct vm_jit_ir_dead;
 #define VM_JIT_MODE_OPT		2U	/* up to the optimizing compiler */
 
 /*
- * The mode without BROWSER_JIT: the baseline compiler on x86_64 and arm64
- * zedBSD and on x86_64 Linux, the interpreter on every other target.
+ * The mode without BROWSER_JIT: the baseline compiler on x86_64, arm64 and
+ * riscv64 zedBSD and on x86_64 Linux, the interpreter on every other target.
  */
-#if defined(__ZEDBSD__) && (defined(__x86_64__) || defined(__aarch64__))
+#if defined(__ZEDBSD__) && (defined(__x86_64__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64))
 #define VM_JIT_MODE_DEFAULT	VM_JIT_MODE_BASELINE
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(__x86_64__)
 #define VM_JIT_MODE_DEFAULT	VM_JIT_MODE_BASELINE
