@@ -2742,9 +2742,9 @@ element_attribute_name(
 	int lower;
 	int status;
 
-	/* HTML elements' attribute names are in lower case. */
+	/* Only HTML elements in HTML documents fold attribute names to lower case. */
 	lower = 0;
-	if (element->ns == DOM_NS_HTML)
+	if (element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML)
 		lower = 1;
 
 	/* The atom. */
