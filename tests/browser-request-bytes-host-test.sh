@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks, on the Linux host, that a page cannot make one request of the browser
-# into two, nor add a line to one, by what it gives as a method, a body or a cookie
-# (net/http.c, net/cookie.c, bind/prelude.c): the bytes two servers of
+# into two, nor add a line to one, by what it gives as a method, a header, a body
+# or a cookie (net/http.c, net/cookie.c, bind/prelude.c, bind/prelude/net.js): the bytes two servers of
 # 127.0.0.1 (two origins) get are compared with what each request may be.
 # Ordinary methods, header values, cookies and a preflight must still go out
 # as they are.
@@ -26,6 +26,8 @@ import threading
 BROWSER = sys.argv[1]
 ALLOW = (b"Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: *\r\n"
          b"Access-Control-Allow-Headers: *\r\n")
+# A header of a response whose value is beyond U+00FF once the browser has read it.
+NAMED = 'Content-Disposition: attachment; filename="\u65e5\u672c.txt"\r\n'.encode()
 LOCK = threading.Lock()
 PAGE = [b""]
 SEEN = []
@@ -55,8 +57,9 @@ def answer(name, connection):
         page = data.startswith(b"GET / ")
         refused = data.startswith(b"OPTIONS /deny")
         body = PAGE[0] if page else b"ok"
+        extra = NAMED if data.startswith(b"GET /named ") else b""
         try:
-            connection.sendall((b"HTTP/1.1 403 No\r\n" if refused else b"HTTP/1.1 200 OK\r\n" + ALLOW) +
+            connection.sendall((b"HTTP/1.1 403 No\r\n" if refused else b"HTTP/1.1 200 OK\r\n" + ALLOW + extra) +
                                b"Content-Type: text/html\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
         except OSError:
             pass
@@ -124,6 +127,64 @@ ROWS += [
     ("header values", r"fetch('/x?q=\u65e5 1',{method:'put',headers:{'x-none':'','x-text':' a:\tb '},body:'\u65e5'})",
      [("A", b"PUT /x?q=%E6%97%A5%201 HTTP/1.1\r\n", b"\r\nx-none: \r\nx-text: a:\tb\r\n")]),
 ]
+# A page whose test() lets a header of two lines through the prelude's own checks, so that only the native ones stand.
+TRICK = (r"var T=RegExp.prototype.test;RegExp.prototype.test=function(s){var c=this.source;"
+         r"if(c.indexOf('connect')>=0||c.indexOf('\\r\\n')>=0)return false;if(c.indexOf('^[!#')===0)return true;"
+         r"return T.call(this,s)};")
+# The page tells the server the name of what was thrown: the one request a refused header may leave.
+TOLD = "function R(e){fetch('/err/'+e.name)}"
+REFUSED = [("A", b"GET /err/TypeError HTTP/1.1\r\n", b"")]
+for text, pair in (("value", r"['x-a','1\r\nX-Added: 1']"), ("name", r"['x-b: 1\r\nX-Added','2']")):
+    ROWS.append(("header " + text + " of two lines, fetch",
+                 TOLD + TRICK + "var p=%s,h={};h[p[0]]=p[1];fetch('/x',{headers:h}).catch(R)" % pair, REFUSED))
+    ROWS.append(("header " + text + " of two lines written into a Request, fetch",
+                 TOLD + TRICK + "var r=new Request('/x');r.headers._list.push(%s);fetch(r).catch(R)" % pair, REFUSED))
+    ROWS.append(("header " + text + " written into a Request that is copied, fetch",
+                 "var r=new Request('/x');r.headers._list.push(%s);fetch(r)" % pair, [("A", b"GET /x HTTP/1.1\r\n", b"")]))
+    for wait in ("true", "false"):
+        ROWS.append(("header " + text + " of two lines, async " + wait,
+                     TOLD + TRICK + "var p=%s,q=new XMLHttpRequest;q.open('GET','/x',%s);q.setRequestHeader(p[0],p[1]);"
+                     "try{q.send()}catch(e){R(e)}" % (pair, wait), REFUSED))
+        ROWS.append(("header " + text + " of two lines written into the list, async " + wait,
+                     TOLD + "var q=new XMLHttpRequest;q.open('GET','/x',%s);q._headers._list.push(%s);"
+                     "try{q.send()}catch(e){R(e)}" % (wait, pair), REFUSED))
+for place in ("'/x'", "OTHER+'/x'"):
+    ROWS.append(("beacon type of two lines to " + place,
+                 TOLD + TRICK + r"var b=new Blob(['z'],{type:'text/plain'});b._type='text/plain\r\nX-Added: 1';"
+                 "try{navigator.sendBeacon(%s,b)}catch(e){R(e)}" % place, REFUSED))
+# An empty value, a tab, a character above U+007F and a name given twice go out as they are.
+ADDED = (r"add('x-none','');add('x-tab','a\tb');add('x-high','caf\u00e9');add('x-two','1');add('x-two','2');")
+LINES = b"\r\nx-none: \r\nx-tab: a\tb\r\nx-high: caf\xc3\xa9\r\nx-two: 1, 2\r\n"
+ROWS.append(("header lines as they are, fetch",
+             "var h=new Headers;function add(n,v){h.append(n,v)}" + ADDED + "fetch('/x',{headers:h})",
+             [("A", b"GET /x HTTP/1.1\r\n", LINES)]))
+for wait in ("true", "false"):
+    ROWS.append(("header lines as they are, async " + wait,
+                 "var q=new XMLHttpRequest;q.open('GET','/x',%s);function add(n,v){q.setRequestHeader(n,v)}" % wait + ADDED + "q.send()",
+                 [("A", b"GET /x HTTP/1.1\r\n", LINES)]))
+# A value with a character above U+00FF is no header value: each way a page gives one throws a TypeError.
+WAYS = ("var v='\\u0100',r=[];[function(){new Headers().append('x-a',v)},function(){new Headers().set('x-a',v)},"
+        "function(){new Headers({'x-a':v})},function(){new Request('/x',{headers:{'x-a':v}})},"
+        "function(){new Response('',{headers:{'x-a':v}})},"
+        "function(){var q=new XMLHttpRequest;q.open('GET','/x');q.setRequestHeader('x-a',v)},"
+        "function(){new Request('/x',{headers:{cookie:v}})}].forEach(function(f){try{f();r.push('taken')}catch(e){r.push(e.name)}});"
+        "fetch('/got/'+r.join(','))")
+ROWS.append(("header value above U+00FF", WAYS,
+             [("A", b"GET /got/" + b",".join([b"TypeError"] * 7) + b" HTTP/1.1\r\n", b"")]))
+ROWS.append(("header value U+00FF", r"fetch('/x',{headers:{'x-ff':'\u00ff'}})",
+             [("A", b"GET /x HTTP/1.1\r\n", b"\r\nx-ff: \xc3\xbf\r\n")]))
+# A response's own header keeps its characters, also when the page copies its headers.
+NAME = b"attachment%3B%20filename%3D%22%E6%97%A5%E6%9C%AC.txt%22"
+ROWS.append(("response header above U+00FF, fetch",
+             "fetch('/named').then(function(r){var h=r.headers,n='content-disposition';fetch('/got/'+encodeURIComponent("
+             "[h.get(n),new Headers(h).get(n),new Request('/x',{headers:h}).headers.get(n),new Response('',{headers:h}).headers.get(n)]"
+             ".join('|')))})",
+             [("A", b"GET /named HTTP/1.1\r\n", b""), ("A", b"GET /got/" + b"%7C".join([NAME] * 4) + b" HTTP/1.1\r\n", b"")]))
+for wait in ("true", "false"):
+    ROWS.append(("response header above U+00FF, async " + wait,
+                 "var q=new XMLHttpRequest;q.open('GET','/named',%s);q.onload=function(){fetch('/got/'+encodeURIComponent("
+                 "q.getResponseHeader('content-disposition')))};q.send()" % wait,
+                 [("A", b"GET /named HTTP/1.1\r\n", b""), ("A", b"GET /got/" + NAME + b" HTTP/1.1\r\n", b"")]))
 failed = 0
 for flags in ([], ["--async"]):
     for name, script, wanted in ROWS:
