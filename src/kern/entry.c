@@ -13,12 +13,14 @@
  * over to kernel_main()'s worker. Small allocations come from a
  * fixed heap in the kernel image and large ones from page-backed physical
  * memory, both under the one kernel heap lock.  A large one is one physical
- * run; when none is left that long it comes from a reserve taken at boot.
+ * run; when none is left that long it comes from the reserve, on a machine
+ * where a driver asked for one (kern_memory_reserve()).
  */
 
 #include <stddef.h>
 #include <stdint.h>
 #include <kern/kcrt.h>
+#include <uapi/errno.h>
 
 #include "heap.h"
 #include "hal/hal.h"
@@ -67,15 +69,6 @@
 #define KERNEL_LARGE_THRESHOLD (2U * KERN_PAGE_SIZE)
 #define KERNEL_ALLOCATION_ALIGNMENT 16U
 
-/*
- * The reserve for large allocations: this share of the RAM, at most MAX, and
- * none when it is below MIN.  Compiling the browser's largest shader holds
- * about 2.4 MiB at once, in runs of up to 780 KiB.
- */
-#define KERNEL_RESERVE_SHARE 256U
-#define KERNEL_RESERVE_MIN (1024U * 1024U)
-#define KERNEL_RESERVE_MAX (8U * 1024U * 1024U)
-
 /* Marks a live large allocation's header, so kern_free() finds it without a search. */
 #define KERNEL_LARGE_MAGIC 0x6b6c617267656d6bULL
 
@@ -118,7 +111,7 @@ static struct kern_heap kernel_heap;
 static atomic_uint_t kernel_heap_lock;
 static struct kernel_large_allocation *kernel_large_allocations;
 
-/* The reserve, empty until kernel_reserve_init(), under kernel_heap_lock too. */
+/* The reserve, empty until kern_memory_reserve(), under kernel_heap_lock too. */
 static struct kern_heap kernel_reserve;
 
 #ifdef KERN_KERNEL_HEAP_TRACE
@@ -165,7 +158,6 @@ static bool kernel_heap_lock_enter(void);
 static void kernel_heap_lock_leave(bool enabled);
 static void *kernel_allocate(size_t size, enum kernel_large_kind kind);
 static void *kern_malloc_uncharged(size_t size);
-static void kernel_reserve_init(void);
 
 /*
  * Allocates kernel memory.
@@ -323,6 +315,41 @@ kern_calloc(
 
 	/* Reports the array, or none. */
 	return result;
+}
+
+/*
+ * Sets the reserve for large allocations aside (<kern/kmem.h>).
+ */
+int
+kern_memory_reserve(
+	size_t size)
+{
+	void *storage;
+	bool enabled;
+	bool taken;
+
+	/* The storage is one ordinary large allocation, counted once and never given back. */
+	if (size < KERNEL_LARGE_THRESHOLD)
+		return EINVAL;
+	storage = kern_malloc(size);
+	if (storage == NULL)
+		return ENOMEM;
+
+	/* It becomes a heap of its own, unless there is a reserve already. */
+	enabled = kernel_heap_lock_enter();
+
+	taken = kernel_reserve.first != NULL;
+	if (!taken)
+		kern_heap_init(&kernel_reserve, storage, size);
+
+	kernel_heap_lock_leave(enabled);
+	if (taken) {
+		kern_free(storage);
+		return EBUSY;
+	}
+
+	/* Succeeded: a large allocation without a run comes from the reserve from now on. */
+	return 0;
 }
 
 /*
@@ -537,9 +564,6 @@ kernel_entry(
 		hal_fatal(__FILE__, __LINE__,
 			  "buffer cache initialization failed");
 
-	/* Sets the reserve aside while the memory is still in long runs. */
-	kernel_reserve_init();
-
 	/* Lets the platform read the boot CPU on itself, before the others start. */
 	if (kern_platform_cpu_start != NULL)
 		kern_platform_cpu_start(0U);
@@ -657,26 +681,6 @@ kernel_secondary_entry(
 	/* Joins the thread system and the scheduler. */
 	thread_init_secondary(cpu);
 	sched_secondary_init(cpu);
-}
-
-/* Sets the reserve aside: one large allocation, counted once and never given back. */
-static void
-kernel_reserve_init(
-	void)
-{
-	size_t bytes;
-	void *storage;
-
-	/* A small machine keeps all of its memory. */
-	bytes = hal_pmem_get_total_size() / KERNEL_RESERVE_SHARE;
-	if (bytes < KERNEL_RESERVE_MIN)
-		return;
-	if (bytes > KERNEL_RESERVE_MAX)
-		bytes = KERNEL_RESERVE_MAX;
-
-	/* Becomes a heap of its own, before other CPUs run; without storage it stays empty. */
-	storage = kern_malloc(bytes);
-	kern_heap_init(&kernel_reserve, storage, bytes);
 }
 
 /* Disables interrupts and takes the kernel heap lock. */

@@ -24,9 +24,10 @@
  *    kernel_free() of it notes the pages freed without touching the count;
  *  - kern_malloc_io() without a token is kern_malloc();
  *  - kern_calloc() clears and counts the same way;
- *  - with the reserve set aside, a large allocation the HAL has no run for
- *    comes from it, changes no book, and goes back to it; a short request, a
- *    refusal of the floor and the HAL's own allocations do not use it.
+ *  - without kern_memory_reserve() a large allocation the HAL has no run for
+ *    fails; with the reserve set aside such an allocation comes from it,
+ *    changes no book, and goes back to it; a short request, a refusal of the
+ *    floor and the HAL's own allocations do not use it.
  *
  * Build and run through tests/kern-malloc-charge-host-test.sh.  The last line
  * is "kern-malloc-charge-host-test: PASS".
@@ -56,7 +57,9 @@ void free(void *);
 static long hal_live;
 static int hal_refuse;
 static unsigned long hal_alloc_calls;
-static size_t hal_total = 2048UL * 1024U * 1024U;
+
+/* The reserve the tests set aside. */
+#define RESERVE_BYTES (8U * 1024U * 1024U)
 
 /* The books. */
 static long books_pinned;
@@ -98,12 +101,6 @@ hal_pmem_free(hal_physaddr_t *address, size_t size)
 	free((void *)(uintptr_t)*address);
 	*address = 0;
 	return HAL_OK;
-}
-
-size_t
-hal_pmem_get_total_size(void)
-{
-	return hal_total;
 }
 
 void *
@@ -296,31 +293,46 @@ in_reserve(const void *pointer)
 	    (const uint8_t *)pointer < kernel_reserve.end;
 }
 
-/* The size of the reserve, and a machine too small for one. */
+/* Without a call of kern_memory_reserve() a large allocation fails and changes nothing, as on a machine without a reserve. */
 static void
-test_reserve_size(void)
+test_reserve_absent(void)
 {
-	/* Below the smallest reserve there is none, and nothing is taken. */
-	hal_total = 255UL * 1024U * 1024U;
-	kernel_reserve_init();
-	CHECK(kernel_reserve.first == NULL);
-	CHECK(books_pinned == 0);
+	unsigned long calls;
 
-	/* A machine with no run left at boot goes on without one. */
-	hal_total = 2048UL * 1024U * 1024U;
+	calls = hal_alloc_calls;
 	hal_refuse = 1;
-	kernel_reserve_init();
-	CHECK(kernel_reserve.first == NULL);
-	CHECK(kern_malloc(4U * KERN_PAGE_SIZE) == NULL);
+	CHECK(kern_malloc(800000U) == NULL);
+	CHECK(kern_calloc(1U, 800000U) == NULL);
 	hal_refuse = 0;
-	CHECK(books_pinned == 0);
+	CHECK(hal_alloc_calls == calls + 2);
+	CHECK(kernel_reserve.first == NULL && kernel_reserve.begin == NULL);
+	CHECK(kernel_reserve.largest_failed_allocation != 0);
+	CHECK(books_pinned == 0 && books_inflight == 0 && hal_live == 0);
+}
 
-	/* The largest one is 8 MiB, counted once with its header. */
-	hal_total = 16384UL * 1024U * 1024U;
-	kernel_reserve_init();
-	CHECK((size_t)(kernel_reserve.end - kernel_reserve.begin) == KERNEL_RESERVE_MAX);
-	CHECK(books_pinned == (long)(KERNEL_RESERVE_MAX / KERN_PAGE_SIZE) + 1);
-	CHECK(books_inflight == 0);
+/* The call that sets the reserve aside, and its refusals. */
+static void
+test_reserve_set(void)
+{
+	/* Too small a size, and a machine without a run of the size: no reserve, nothing counted. */
+	CHECK(kern_memory_reserve(2U * KERN_PAGE_SIZE - 1U) == EINVAL);
+	hal_refuse = 1;
+	CHECK(kern_memory_reserve(RESERVE_BYTES) == ENOMEM);
+	hal_refuse = 0;
+	CHECK(kernel_reserve.first == NULL);
+	CHECK(books_pinned == 0 && hal_live == 0);
+
+	/* The reserve, counted once with its header. */
+	CHECK(kern_memory_reserve(RESERVE_BYTES) == 0);
+	CHECK((size_t)(kernel_reserve.end - kernel_reserve.begin) == RESERVE_BYTES);
+	CHECK(books_pinned == (long)(RESERVE_BYTES / KERN_PAGE_SIZE) + 1);
+	CHECK(books_inflight == 0 && hal_live == 1);
+
+	/* A second call leaves the first reserve and gives its own memory back, also while the first has a block out. */
+	CHECK(kern_memory_reserve(RESERVE_BYTES) == EBUSY);
+	CHECK((size_t)(kernel_reserve.end - kernel_reserve.begin) == RESERVE_BYTES);
+	CHECK(books_pinned == (long)(RESERVE_BYTES / KERN_PAGE_SIZE) + 1);
+	CHECK(books_inflight == 0 && hal_live == 1);
 }
 
 /* Allocations while the HAL has no long run left. */
@@ -381,6 +393,14 @@ test_reserve_use(void)
 			break;
 	}
 	CHECK(count == 7U);
+
+	/* The first block given back is there for the next request, while the rest stay out. */
+	count--;
+	kern_free(blocks[count]);
+	blocks[count] = kern_malloc(1024U * 1024U);
+	CHECK(blocks[count] != NULL && in_reserve(blocks[count]));
+	CHECK(kern_malloc(1024U * 1024U) == NULL);
+	count++;
 	while (count > 0) {
 		count--;
 		kern_free(blocks[count]);
@@ -388,6 +408,11 @@ test_reserve_use(void)
 	CHECK(kernel_reserve.current_bytes == 0 && kernel_reserve.errors == 0);
 	CHECK(kernel_reserve.first->next_physical == NULL);
 	CHECK(books_pinned == pinned && books_inflight == 0);
+
+	/* Used up and given back, it serves its longest request again. */
+	block = kern_malloc(7U * 1024U * 1024U);
+	CHECK(block != NULL && in_reserve(block));
+	kern_free(block);
 
 	/* A block of the reserve is found also after the HAL has runs again. */
 	block = kern_malloc(800000U);
@@ -405,7 +430,8 @@ main(void)
 	test_failures();
 	test_others();
 	CHECK(hal_live == 0);
-	test_reserve_size();
+	test_reserve_absent();
+	test_reserve_set();
 	test_reserve_use();
 	CHECK(hal_live == 1);
 	printf("kern-malloc-charge-host-test: PASS\n");

@@ -59,12 +59,12 @@ MUTATIONS = [
     ("K13", E, "\t\tkern_heap_free(&kernel_reserve, pointer);\n",
      "",
      "a block of the reserve is never given back"),
-    ("K14", E, "\tif (bytes < KERNEL_RESERVE_MIN)\n\t\treturn;\n",
-     "",
-     "a small machine loses memory to the reserve"),
-    ("K15", E, "\tif (bytes > KERNEL_RESERVE_MAX)\n\t\tbytes = KERNEL_RESERVE_MAX;\n",
-     "",
-     "the reserve grows with the RAM"),
+    ("K14", E, "\ttaken = kernel_reserve.first != NULL;\n",
+     "\ttaken = false;\n",
+     "a second reserve replaces the first"),
+    ("K15", E, "\tif (taken) {\n\t\tkern_free(storage);\n",
+     "\tif (taken) {\n",
+     "the memory of a second call is not given back"),
 ]
 
 bad = 0
