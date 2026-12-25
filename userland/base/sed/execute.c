@@ -1305,7 +1305,11 @@ static void
 fill_ahead(
 	struct state *state)
 {
+	const char *name;
 	int read;
+	int failed;
+	int saved_errno;
+	int compare;
 
 	/* A line read ahead already. */
 	if (state->have_ahead)
@@ -1322,6 +1326,19 @@ fill_ahead(
 		if (read) {
 			state->have_ahead = 1;
 			return;
+		}
+
+		/* Reports a read failure before closing the stream. */
+		saved_errno = errno;
+		failed = ferror(state->stream);
+		if (failed) {
+			name = state->stream_name;
+			compare = strcmp(name, "-");
+			if (compare == 0)
+				name = "standard input";
+			fprintf(stderr, "sed: couldn't read %s: %s\n", name,
+				strerror(saved_errno));
+			state->status = 2;
 		}
 
 		/* At its end, the next file. */

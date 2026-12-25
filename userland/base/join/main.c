@@ -63,6 +63,8 @@ struct group {
 	struct record next;
 	int have_next;
 	FILE *stream;
+	const char *name;
+	int read_failed;
 	unsigned long key;
 };
 
@@ -128,6 +130,8 @@ main(
 	memset(groups, 0, sizeof(groups));
 	groups[0].stream = open_input(argv[first]);
 	groups[1].stream = open_input(argv[first + 1]);
+	groups[0].name = strcmp(argv[first], "-") == 0 ? "standard input" : argv[first];
+	groups[1].name = strcmp(argv[first + 1], "-") == 0 ? "standard input" : argv[first + 1];
 	groups[0].key = options.key[1];
 	groups[1].key = options.key[2];
 
@@ -178,10 +182,15 @@ main(
 		read_group(&groups[1]);
 	}
 
-	/* Writes the pairs out, reporting output that could not be written. */
-	status = command_finish_output(0);
+	/* Reports a read failure on either input file. */
+	status = 0;
+	if (groups[0].read_failed || groups[1].read_failed)
+		status = 1;
 
-	/* Reports whether the output was written. */
+	/* Writes the pairs out, reporting output that could not be written. */
+	status = command_finish_output(status);
+
+	/* Reports whether the files were read and the output was written. */
 	return status;
 }
 
@@ -371,6 +380,8 @@ read_record(
 {
 	int value;
 	int newline;
+	int failed;
+	int saved_errno;
 
 	/* Bytes up to the newline. */
 	record->length = 0;
@@ -378,8 +389,16 @@ read_record(
 	for (;;) {
 		/* The next byte. */
 		value = getc(group->stream);
-		if (value == EOF)
+		if (value == EOF) {
+			saved_errno = errno;
+			failed = ferror(group->stream);
+			if (failed && !group->read_failed) {
+				group->read_failed = 1;
+				fprintf(stderr, "join: %s: %s\n", group->name,
+					strerror(saved_errno));
+			}
 			break;
+		}
 		if (value == '\n') {
 			newline = 1;
 			break;

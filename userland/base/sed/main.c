@@ -401,6 +401,8 @@ script_add_file(
 	size_t count;
 	FILE *stream;
 	int compare;
+	int failed;
+	int saved_errno;
 
 	/* The file; - is standard input. */
 	stream = stdin;
@@ -421,6 +423,12 @@ script_add_file(
 		memcpy(text + length, chunk, count);
 		length += count;
 	}
+
+	/* Reports a read failure before closing the stream. */
+	saved_errno = errno;
+	failed = ferror(stream);
+	if (failed)
+		sed_fatal(name, strerror(saved_errno));
 
 	/* The file is done with. */
 	if (stream != stdin)

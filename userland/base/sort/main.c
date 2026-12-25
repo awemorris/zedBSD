@@ -208,6 +208,9 @@ main(
 	int compare;
 	int status;
 	int output_status;
+	int read_failed;
+	int failed;
+	int saved_errno;
 
 	/* The locale, whose collating sequence orders the text. */
 	(void)setlocale(LC_ALL, "");
@@ -223,8 +226,17 @@ main(
 
 	/* Every input, whole; standard input when there is none. */
 	name = "-";
-	if (count == 0)
+	read_failed = 0;
+	if (count == 0) {
 		read_input(&sort, stdin);
+		saved_errno = errno;
+		failed = ferror(stdin);
+		if (failed) {
+			fprintf(stderr, "sort: read failed: -: %s\n",
+				strerror(saved_errno));
+			read_failed = 1;
+		}
+	}
 	for (index = first; index < argc; index++) {
 		name = argv[index];
 		stream = stdin;
@@ -239,12 +251,21 @@ main(
 
 		/* The lines of the file. */
 		read_input(&sort, stream);
+		saved_errno = errno;
+		failed = ferror(stream);
+		if (failed) {
+			fprintf(stderr, "sort: read failed: %s: %s\n", name,
+				strerror(saved_errno));
+			read_failed = 1;
+		}
 		if (stream != stdin)
 			fclose(stream);
 	}
 
 	/* -c and -C check the order instead of sorting. */
 	if (sort.check) {
+		if (read_failed)
+			return 2;
 		status = check_order(&sort, name);
 		return status;
 	}
@@ -255,7 +276,7 @@ main(
 
 	/* Output that could not be written is an error, which sort reports as 2. */
 	output_status = command_finish_output(0);
-	if (output_status != 0)
+	if (output_status != 0 || read_failed)
 		return 2;
 
 	/* Succeeded. */
