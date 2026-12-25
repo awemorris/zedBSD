@@ -551,7 +551,7 @@ change_record(
 			dom_lookup_named_seen(document);
 	}
 
-	/* A subtree that went out of the document leaves the top layer (popover, modal dialog, fullscreen), and the style engine drops what it kept for it. */
+	/* A subtree that went out of the document leaves the top layer (popover, modal dialog, fullscreen), drops scroll offsets, and the style engine drops what it kept for it. */
 	if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL) {
 		change_leave_top_layer(child, 0U);
 		if (document->change_removed != NULL)
@@ -2106,7 +2106,7 @@ change_count_step(
 		(*count)--;
 }
 
-/* Clears top-layer state (popover, modal dialog, fullscreen) for a subtree removed from its document, including shadow trees. */
+/* Clears top-layer state (popover, modal dialog, fullscreen) and scroll offsets for a subtree removed from its document, including shadow trees. */
 static void
 change_leave_top_layer(
 	struct dom_node *root,
@@ -2123,6 +2123,10 @@ change_leave_top_layer(
 			element->popover_open = 0;
 			element->dialog_modal = 0;
 			element->fullscreen = 0;
+			element->scroll_x = 0.0;
+			element->scroll_y = 0.0;
+			if (element->control != NULL)
+				element->control->scroll_x = 0;
 			if (element->shadow_root != NULL && depth < 64U)
 				change_leave_top_layer(element->shadow_root, depth + 1U);
 		}
