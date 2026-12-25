@@ -2219,13 +2219,6 @@ vm_heap_barrier(
  * collector of them.
  */
 
-/* Properties of any value (access.c, spread.c). */
-int vm_put(struct vm_realm *realm, vm_value base, vm_value key, vm_value value);
-int vm_set(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, int strict);
-int vm_set_receiver(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
-int vm_define_data(struct vm_realm *realm, vm_value object, vm_value key, vm_value value);
-int vm_define_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
-
 /* Calls and constructions (function.c, spread.c). */
 int vm_call(struct vm_realm *realm, vm_value callee, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int vm_construct(struct vm_realm *realm, vm_value constructor, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);

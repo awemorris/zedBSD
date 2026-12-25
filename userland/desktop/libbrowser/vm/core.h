@@ -585,6 +585,109 @@ vm_get_method(
 	return 0;
 }
 
+/* Writes a property of any value as a sloppy assignment does. */
+static __inline int
+vm_put(
+	struct vm_realm *realm,
+	vm_value base,
+	vm_value key,
+	vm_value value)
+{
+	int status;
+
+	/* A setter runs with base as its this. */
+	status = vm_property_put(realm, &base, key, &value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the assignment is done, or was refused silently. */
+	return 0;
+}
+
+/* Writes a property of any value; a refusal is a TypeError when strict is set. */
+static __inline int
+vm_set(
+	struct vm_realm *realm,
+	vm_value base,
+	vm_value key,
+	vm_value value,
+	int strict)
+{
+	int status;
+
+	/* A setter runs with base as its this. */
+	status = vm_property_set(realm, &base, key, &value, strict);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the assignment is done, or was refused silently. */
+	return 0;
+}
+
+/* Writes a property found from an object on, for receiver; *done tells whether it was not refused. */
+static __inline int
+vm_set_receiver(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	vm_value value,
+	vm_value receiver,
+	int *done)
+{
+	vm_value owner;
+	int status;
+
+	/* The property is looked for from object on, and written for receiver. */
+	owner = vm_value_cell(object);
+	status = vm_property_set_as(realm, &owner, key, &value, &receiver, done);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: *done has the answer. */
+	return 0;
+}
+
+/* Defines a writable, enumerable and configurable data property on an object. */
+static __inline int
+vm_define_data(
+	struct vm_realm *realm,
+	vm_value object,
+	vm_value key,
+	vm_value value)
+{
+	int status;
+
+	/* A refusal is a TypeError. */
+	status = vm_property_define_data(realm, &object, key, &value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object has the property. */
+	return 0;
+}
+
+/* Defines an object's own property from a descriptor; *done tells whether the object did not refuse it. */
+static __inline int
+vm_define_own_property(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *done)
+{
+	vm_value owner;
+	int status;
+
+	/* The object's own operation: a Proxy's trap, or the ordinary one. */
+	owner = vm_value_cell(object);
+	status = vm_property_define(realm, &owner, key, descriptor, done);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: *done has the answer. */
+	return 0;
+}
+
 /* Reads an object's own property as a descriptor: 1, 0 when there is none, or a failure. */
 static __inline int
 vm_get_own_descriptor(

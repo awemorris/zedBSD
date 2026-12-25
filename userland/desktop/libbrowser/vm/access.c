@@ -93,10 +93,10 @@ static int access_error_name(struct vm_realm *realm, struct vm_object *error_obj
 static int access_constructor_name(struct vm_realm *realm, struct vm_function *constructor, struct wb_buffer *name, int *named);
 static int access_function_text(struct vm_realm *realm, struct vm_function *function, struct wb_buffer *name);
 static int access_append_units(const struct vm_string *string, uint32_t first, uint32_t end, struct wb_buffer *name);
-static int access_set_primitive(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, int strict);
-static int access_wrap_string(struct vm_realm *realm, struct vm_object *wrapper, struct vm_string *string);
-static int access_define_length(struct vm_realm *realm, struct vm_object *array, const struct vm_descriptor *current, const struct vm_descriptor *descriptor, int *done);
-static void access_get_length_attributes(struct vm_object *array, vm_value length_key, uint32_t *attributes);
+static int access_set_primitive(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *value, int strict);
+static int access_wrap_string(struct vm_realm *realm, const vm_value *wrapper, vm_value string);
+static int access_define_length(struct vm_realm *realm, const vm_value *array, const struct vm_descriptor *descriptor, int *done);
+static void access_get_length_attributes(struct vm_object *array, vm_key length_key, uint32_t *attributes);
 
 /* The cell type of for-in states: they hold their object and keys. */
 static const struct vm_cell_type access_for_in_type = {
@@ -115,22 +115,23 @@ static int access_proxy_set_prototype(struct vm_realm *realm, struct vm_proxy *p
 static int access_proxy_delete(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, int *deleted);
 static int access_extensibility(struct vm_realm *realm, struct vm_object *object, int prevent, int *result);
 static int access_proxy_extensibility(struct vm_realm *realm, struct vm_proxy *proxy, int prevent, int *result);
-static int access_set_typed(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
-static int access_define_typed(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
-static void access_write_trace(struct vm_heap *heap, void *context);
+static int access_set_typed(struct vm_realm *realm, const vm_value *object, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
+static int access_define_typed(struct vm_realm *realm, const vm_value *object, vm_key key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static void access_descriptor_of(const struct vm_property *property, struct vm_descriptor *descriptor);
-static int access_set_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, struct vm_descriptor *descriptor, int *found);
-static int access_set_receiver(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
+static int access_set_own_property(struct vm_realm *realm, const vm_value *object, vm_key key, struct vm_descriptor *descriptor, int *found);
+static int access_set_receiver(struct vm_realm *realm, const vm_value *object, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
 static int access_set_exotic(const struct vm_object *object);
-static int access_proxy_set(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, vm_value value, vm_value receiver, int *done);
-static int access_proxy_define(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, const struct vm_descriptor *descriptor, int *done);
-static int access_proxy_get_own(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, struct vm_descriptor *descriptor, int *found);
+static int access_proxy_set(struct vm_realm *realm, struct vm_proxy *proxy, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
+static int access_proxy_define(struct vm_realm *realm, struct vm_proxy *proxy, vm_key key, const struct vm_descriptor *descriptor, int *done);
+static int access_proxy_get_own(struct vm_realm *realm, struct vm_proxy *proxy, vm_key key, struct vm_descriptor *descriptor, int *found);
 static int access_descriptor_compatible(int extensible, int found, const struct vm_descriptor *current, const struct vm_descriptor *descriptor);
 static int access_descriptor_allowed(const struct vm_object *object, int found, const struct vm_descriptor *current, const struct vm_descriptor *descriptor);
 static void access_descriptor_trace(struct vm_heap *heap, void *context);
 static int access_descriptor_field(struct vm_realm *realm, vm_value object, unsigned which, uint32_t flag, struct vm_descriptor *descriptor, vm_value *value);
 static int access_descriptor_put(struct vm_realm *realm, struct vm_object *object, unsigned which, vm_value value);
 static void access_read_trace(struct vm_heap *heap, void *context);
+static PORTABLE_NOINLINE int access_set_general(struct vm_realm *realm, vm_value base, vm_key key, vm_value value, int strict);
+static PORTABLE_NOINLINE int access_define_general(struct vm_realm *realm, vm_value object, vm_key key, vm_value value);
 static PORTABLE_NOINLINE int access_get_general(struct vm_realm *realm, vm_value base, vm_key key, vm_value *result);
 static int access_get_receiver(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result);
 static int access_get_plain(vm_value base, vm_key key, vm_value *result);
@@ -733,6 +734,55 @@ access_get_general(
 	return 0;
 }
 
+/* Assigns a property for an instruction that has no use for an entry, with the base and the value in slots. */
+static PORTABLE_NOINLINE int
+access_set_general(
+	struct vm_realm *realm,
+	vm_value base,
+	vm_key key,
+	vm_value value,
+	int strict)
+{
+	size_t mark;
+	int status;
+
+	/* A setter or a trap may run. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &base);
+	vm_pin_argument(realm->heap, &value);
+	status = vm_property_set(realm, &base, key, &value, strict);
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is put (or refused in silence in sloppy code). */
+	return 0;
+}
+
+/* Defines a property for an instruction that has no use for an entry, with the object and the value in slots. */
+static PORTABLE_NOINLINE int
+access_define_general(
+	struct vm_realm *realm,
+	vm_value object,
+	vm_key key,
+	vm_value value)
+{
+	size_t mark;
+	int status;
+
+	/* A Proxy's trap may run. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &object);
+	vm_pin_argument(realm->heap, &value);
+	status = vm_property_define_data(realm, &object, key, &value);
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the property is defined. */
+	return 0;
+}
+
 /*
  * Gets a property for the get_prop instruction at a word offset of a code
  * unit: the data property an earlier read found, when the receiver and the
@@ -820,20 +870,23 @@ vm_set_cached(
 	struct vm_code *code,
 	uint32_t offset,
 	vm_value base,
-	vm_value key,
+	vm_key key,
 	vm_value value,
 	int strict)
 {
 	struct vm_inline_cache *cache;
 	struct vm_object *object;
+	vm_value kept;
+	vm_value assigned;
 	uint32_t attributes;
 	uint32_t index;
 	uint32_t slot;
+	size_t mark;
 	int status;
 
 	/* Only objects have shapes; a write at the native depth limit takes the general path to report it. */
 	if (!vm_value_is_object(base) || realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_set(realm, base, key, value, strict);
+		status = access_set_general(realm, base, key, value, strict);
 		return status;
 	}
 	object = (struct vm_object *)vm_value_as_cell(base);
@@ -851,7 +904,14 @@ vm_set_cached(
 	}
 
 	/* The general assignment, which may run a setter or add the property. */
-	status = vm_set(realm, base, key, value, strict);
+	mark = vm_pin_enter(realm->heap);
+	kept = base;
+	assigned = value;
+	vm_pin_argument(realm->heap, &kept);
+	vm_pin_argument(realm->heap, &assigned);
+	status = vm_property_set(realm, &kept, key, &assigned, strict);
+	object = vm_object_of(kept);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -1216,20 +1276,20 @@ vm_method_get(
 }
 
 /*
- * Puts a property of any value as sloppy code does (a refused assignment
+ * Writes a property of any value as sloppy code does (a refused assignment
  * is ignored).
  */
 int
-vm_put(
+vm_property_put(
 	struct vm_realm *realm,
-	vm_value base,
-	vm_value key,
-	vm_value value)
+	const vm_value *base,
+	vm_key key,
+	const vm_value *value)
 {
 	int status;
 
 	/* The assignment without strict mode's errors. */
-	status = vm_set(realm, base, key, value, 0);
+	status = vm_property_set(realm, base, key, value, 0);
 	if (status != 0)
 		return status;
 
@@ -1238,115 +1298,92 @@ vm_put(
 }
 
 /*
- * Puts a property of any value by assignment: an object's through an
+ * Writes a property of any value by assignment: an object's through an
  * accessor's setter or into a data property; undefined and null throw.  A
  * refused assignment (a read-only property, an accessor without a setter,
  * an object that takes no new property, a primitive) is ignored, or a
  * TypeError in strict code.
  */
 int
-vm_set(
+vm_property_set(
 	struct vm_realm *realm,
-	vm_value base,
-	vm_value key,
-	vm_value value,
+	const vm_value *base,
+	vm_key key,
+	const vm_value *value,
 	int strict)
 {
-	struct access_write_roots roots;
-	struct vm_object *object;
 	int is_object;
 	int done;
 	int status;
 
 	/* undefined and null have no properties. */
-	if (base == VM_VALUE_UNDEFINED || base == VM_VALUE_NULL) {
-		status = vm_throw_nullish_access(realm, base, key, 1);
+	if (*base == VM_VALUE_UNDEFINED || *base == VM_VALUE_NULL) {
+		status = vm_throw_nullish_access(realm, *base, key, 1);
 		return status;
 	}
 
 	/* A primitive takes no property, but its prototype's setter is called with it. */
-	is_object = vm_value_is_object(base);
+	is_object = vm_value_is_object(*base);
 	if (!is_object) {
 		status = access_set_primitive(realm, base, key, value, strict);
 		return status;
 	}
 
 	/* Every object uses its actual receiver-aware operation, including exotic prototypes of ordinary receivers. */
-	object = (struct vm_object *)vm_value_as_cell(base);
-	roots.read.realm = realm;
-	roots.read.base = base;
-	roots.read.key = key;
-	roots.read.receiver = base;
-	roots.value = value;
-	status = vm_heap_add_tracer_fast(realm->heap, access_write_trace, &roots);
+	status = vm_property_set_as(realm, base, key, value, base, &done);
 	if (status != 0)
 		return status;
-	status = vm_set_receiver(realm, object, key, value, base, &done);
-	if (status != 0)
-		goto cleanup;
+
+	/* A refusal is an error in strict code only. */
 	if (!done) {
-		/* Keep native input ownership until any strict refusal exception has finished allocating. */
-		if (object->kind == VM_KIND_PROXY)
+		if (vm_object_of(*base)->kind == VM_KIND_PROXY)
 			status = access_refuse(realm, strict, "Proxy set trap returned false");
 		else
 			status = access_refuse(realm, strict, "Cannot assign to read only property");
+		if (status != 0)
+			return status;
 	}
-
-cleanup:
-	/* Accepted writes, sloppy refusals and abrupt operations all retire the outer assignment owner. */
-	vm_heap_remove_tracer_fast(realm->heap, access_write_trace, &roots);
-	if (status != 0)
-		return status;
 
 	/* Succeeded: the actual operation accepted the write, or sloppy code ignored its refusal. */
 	return 0;
 }
 
 /*
- * Sets an object's property while preserving the original receiver and Boolean refusal.
- * Ordinary, array, Proxy and fixed-buffer TypedArray dispatch share explicit native input ownership.
+ * Writes an object's property while preserving the original receiver and Boolean refusal.
+ * Ordinary, array, Proxy and fixed-buffer TypedArray dispatch share one operation depth.
  */
 int
-vm_set_receiver(
+vm_property_set_as(
 	struct vm_realm *realm,
-	struct vm_object *object,
-	vm_value key,
-	vm_value value,
-	vm_value receiver,
+	const vm_value *object,
+	vm_key key,
+	const vm_value *value,
+	const vm_value *receiver,
 	int *done)
 {
-	struct access_write_roots roots;
+	struct vm_object *holder;
 	int status;
 
-	/* Retain every input before either an exotic trap or ordinary descriptor callback can collect. */
+	/* A native operation nested too deep is an error of the script's. */
 	*done = 0;
-	roots.read.realm = realm;
-	roots.read.base = vm_value_cell(object);
-	roots.read.key = key;
-	roots.read.receiver = receiver;
-	roots.value = value;
-	status = vm_heap_add_tracer_fast(realm->heap, access_write_trace, &roots);
-	if (status != 0)
-		return status;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		vm_heap_remove_tracer_fast(realm->heap, access_write_trace, &roots);
 		return status;
 	}
 
 	/* One native operation depth covers both Proxy and ordinary dispatch. */
 	realm->property_depth++;
-	if (!access_set_exotic(object)) {
+	holder = vm_object_of(*object);
+	if (!access_set_exotic(holder)) {
 		status = access_set_receiver(realm, object, key, value, receiver, done);
-	} else if (object->kind == VM_KIND_PROXY) {
-		status = access_proxy_set(realm, (struct vm_proxy *)object, key, value, receiver, done);
+	} else if (holder->kind == VM_KIND_PROXY) {
+		status = access_proxy_set(realm, (struct vm_proxy *)holder, key, value, receiver, done);
 	} else {
 		status = access_set_typed(realm, object, key, value, receiver, done);
 	}
 
-	/* Neither a thrown trap nor a refused ordinary definition may leak depth or input ownership. */
+	/* Neither a thrown trap nor a refused ordinary definition may leak depth. */
 	realm->property_depth--;
-	vm_heap_remove_tracer_fast(realm->heap, access_write_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -1712,27 +1749,28 @@ cleanup:
  * refusal is a TypeError).
  */
 int
-vm_define_data(
+vm_property_define_data(
 	struct vm_realm *realm,
-	vm_value object,
-	vm_value key,
-	vm_value value)
+	const vm_value *object,
+	vm_key key,
+	const vm_value *value)
 {
 	struct vm_descriptor descriptor;
 	struct vm_property property;
 	struct vm_object *target;
+	size_t mark;
 	int found;
 	int done;
 	int status;
 
 	/* An extensible ordinary object without native policy takes the property at once unless it has a fixed one of the key (an object literal always does). */
-	target = (struct vm_object *)vm_value_as_cell(object);
+	target = vm_object_of(*object);
 	if (target->kind == VM_KIND_OBJECT &&
 	    target->native_operations == NULL &&
 	    (target->flags & (VM_OBJECT_NOT_EXTENSIBLE | VM_OBJECT_ARRAY)) == 0U) {
 		found = vm_object_get_own_ordinary(target, key, &property);
 		if (!found || (property.attributes & VM_PROPERTY_CONFIGURABLE) != 0U) {
-			status = vm_object_define(realm->heap, target, key, value, VM_PROPERTY_DEFAULT);
+			status = vm_property_put_own(realm->heap, object, key, value, VM_PROPERTY_DEFAULT);
 			return status;
 		}
 	}
@@ -1740,14 +1778,17 @@ vm_define_data(
 	/* Any other object (a class field's) takes it as the language defines one (CreateDataPropertyOrThrow). */
 	descriptor.has = VM_HAS_VALUE | VM_HAS_WRITABLE | VM_HAS_ENUMERABLE | VM_HAS_CONFIGURABLE;
 	descriptor.attributes = VM_PROPERTY_DEFAULT;
-	descriptor.value = value;
+	descriptor.value = *value;
 	descriptor.getter = VM_VALUE_UNDEFINED;
 	descriptor.setter = VM_VALUE_UNDEFINED;
-	status = vm_define_own_property(realm, target, key, &descriptor, &done);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_descriptor(realm->heap, &descriptor);
+	status = vm_property_define(realm, object, key, &descriptor, &done);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 	if (!done) {
-		status = vm_throw_define_refused(realm, target, key);
+		status = vm_throw_define_refused(realm, vm_object_of(*object), key);
 		return status;
 	}
 
@@ -1790,16 +1831,19 @@ vm_define_data_cached(
 	struct vm_code *code,
 	uint32_t offset,
 	vm_value object,
-	vm_value key,
+	vm_key key,
 	vm_value value)
 {
 	struct vm_inline_cache *cache;
 	struct vm_object *target;
 	struct vm_shape *before;
 	struct vm_shape *after;
+	vm_value kept;
+	vm_value assigned;
 	uint32_t attributes;
 	uint32_t index;
 	uint32_t slot;
+	size_t mark;
 	int status;
 
 	/* Only a plain object can take the property by an entry. */
@@ -1808,11 +1852,10 @@ vm_define_data_cached(
 	if (cache == NULL || !access_define_plain(target))
 		goto general;
 
-	/* An object of the shape the entry was made for (which has no such key): the shape that has it, with the value in the next slot.  No room for the slot leaves the object as it is and goes the general way.  The key is the instruction's constant, checked when the entry was made. */
+	/* An object of the shape the entry was made for (which has no such key): the shape that has it, with the value in the next slot.  No room for the slot is the error of the definition, as the general one would have it.  The key is the instruction's constant, checked when the entry was made. */
 	if (cache->tag == offset + 1U && target->shape == cache->shapes[0]) {
-		if (vm_object_add_shaped(realm->heap, target, cache->shapes[1], cache->slot, value) == 0)
-			return 0;
-		goto general;
+		status = vm_object_add_shaped(realm->heap, target, cache->shapes[1], cache->slot, value);
+		return status;
 	}
 
 	/* Only a key that names no array element is remembered. */
@@ -1821,7 +1864,14 @@ vm_define_data_cached(
 
 	/* The general definition, which may allocate the shape (an object that has the key already lays out no further slot, so it is not remembered below). */
 	before = target->shape;
-	status = vm_define_data(realm, object, key, value);
+	mark = vm_pin_enter(realm->heap);
+	kept = object;
+	assigned = value;
+	vm_pin_argument(realm->heap, &kept);
+	vm_pin_argument(realm->heap, &assigned);
+	status = vm_property_define_data(realm, &kept, key, &assigned);
+	target = vm_object_of(kept);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -1843,7 +1893,7 @@ vm_define_data_cached(
 	return 0;
 
 general:
-	status = vm_define_data(realm, object, key, value);
+	status = access_define_general(realm, object, key, value);
 	return status;
 }
 
@@ -1856,30 +1906,37 @@ int
 vm_define_accessor(
 	struct vm_realm *realm,
 	vm_value object,
-	vm_value key,
+	vm_key key,
 	vm_value function,
 	int setter)
 {
 	struct vm_property property;
 	struct vm_accessor *accessor;
-	struct vm_object *target;
-	struct vm_cell *accessor_root;
 	vm_value getter_function;
 	vm_value setter_function;
+	vm_value pair;
+	size_t mark;
 	int found;
 	int status;
 
+	/* The object, the function and the new pair are read after calls that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &object);
+	vm_pin_argument(realm->heap, &function);
+	vm_pin_local(realm->heap, &pair);
+
 	/* The other half, from an own accessor already there. */
-	target = (struct vm_object *)vm_value_as_cell(object);
-	getter_function = VM_VALUE_UNDEFINED;
-	setter_function = VM_VALUE_UNDEFINED;
-	found = vm_object_get_own(target, key, &property);
-	if (found < 0)
-		return vm_lookup_status(found);
+	found = vm_property_find_own(&object, key, &property);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		goto cleanup;
+	}
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
+	getter_function = VM_VALUE_UNDEFINED;
+	setter_function = VM_VALUE_UNDEFINED;
 	if (found && (property.attributes & VM_PROPERTY_ACCESSOR) != 0U) {
-		accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
+		accessor = vm_accessor_of(*property.value);
 		getter_function = accessor->getter;
 		setter_function = accessor->setter;
 	}
@@ -1892,18 +1949,15 @@ vm_define_accessor(
 	}
 
 	/* The pair, as an enumerable and configurable accessor property. */
-	accessor = vm_accessor_create(realm->heap, getter_function, setter_function);
-	if (accessor == NULL)
-		return ENOMEM;
-
-	/* The new pair is not owned by the literal until definition publishes it. */
-	accessor_root = &accessor->cell;
-	status = vm_heap_add_root_fast(realm->heap, &accessor_root);
+	status = vm_accessor_new(realm->heap, getter_function, setter_function, &pair);
 	if (status != 0)
-		return status;
-	status = vm_object_define(realm->heap, target, key, vm_value_cell(accessor),
-	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-	vm_heap_remove_root_fast(realm->heap, &accessor_root);
+		goto cleanup;
+	status = vm_property_put_own(realm->heap, &object, key, &pair,
+				     VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+
+cleanup:
+	/* The literal owns the pair now. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -2213,7 +2267,8 @@ vm_to_object(
 {
 	struct vm_object *wrapper;
 	struct vm_object *prototype;
-	struct vm_cell *wrapper_root;
+	vm_value made;
+	size_t mark;
 	int is_object;
 	int is_string;
 	int is_boolean;
@@ -2233,21 +2288,20 @@ vm_to_object(
 		return status;
 	}
 
+	/* The value and its wrapper are read after what is made below. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
+	vm_pin_local(realm->heap, &made);
+
 	/* The wrapper, from the primitive's prototype (Object.prototype before the built-ins). */
 	prototype = access_primitive_prototype(realm, value);
 	if (prototype == NULL)
 		prototype = realm->object_prototype;
-	wrapper = vm_object_create(realm->heap, prototype);
-	if (wrapper == NULL)
-		return ENOMEM;
-
-	/* A primitive wrapper is detached while its indexed characters are built. */
-	wrapper_root = &wrapper->cell;
-	status = vm_heap_add_root_fast(realm->heap, &wrapper_root);
+	status = vm_object_new(realm->heap, prototype, &made);
 	if (status != 0)
-		return status;
-	wrapper->internal = value;
-	vm_heap_barrier_value(realm->heap, &wrapper->cell, value);
+		goto cleanup;
+	wrapper = vm_object_of(made);
+	vm_write(realm->heap, wrapper, &wrapper->internal, value);
 
 	/* Its kind by the primitive's type; a string's characters and length are its own properties. */
 	is_string = vm_value_is_string(value);
@@ -2259,20 +2313,25 @@ vm_to_object(
 		wrapper->kind = VM_KIND_NUMBER;
 	} else if (is_string) {
 		wrapper->kind = VM_KIND_STRING;
-		status = access_wrap_string(realm, wrapper, (struct vm_string *)vm_value_as_cell(value));
-		if (status != 0) {
-			vm_heap_remove_root_fast(realm->heap, &wrapper_root);
-			return status;
-		}
+		status = access_wrap_string(realm, &made, value);
+		if (status != 0)
+			goto cleanup;
 	} else if (vm_value_as_bigint(value) != NULL) {
 		wrapper->kind = VM_KIND_BIGINT;
 	} else {
 		wrapper->kind = VM_KIND_SYMBOL;
 	}
 
+	/* Only a whole wrapper is given to the caller. */
+	*object = made;
+
+cleanup:
+	/* The wrapper is the caller's now. */
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the wrapper. */
-	*object = vm_value_cell(wrapper);
-	vm_heap_remove_root_fast(realm->heap, &wrapper_root);
 	return 0;
 }
 
@@ -2337,11 +2396,12 @@ int
 vm_get_own_property(
 	struct vm_realm *realm,
 	struct vm_object *object,
-	vm_value key,
+	vm_key key,
 	struct vm_descriptor *descriptor,
 	int *found)
 {
-	struct access_read_roots roots;
+	vm_value owner;
+	size_t mark;
 	int present;
 	int status;
 
@@ -2353,23 +2413,16 @@ vm_get_own_property(
 		return status;
 	}
 
-	/* Retain the owner and key before any trap, native hook or nested operation can collect. */
-	realm->property_depth++;
-	roots.realm = realm;
-	roots.base = vm_value_cell(object);
-	roots.key = key;
-	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
-	if (status != 0) {
-		realm->property_depth--;
-		return status;
-	}
-
 	/* Proxy lookup can run script; ordinary descriptors keep the original heap-only protocol. */
+	realm->property_depth++;
 	if (object->kind == VM_KIND_PROXY) {
 		status = access_proxy_get_own(realm, (struct vm_proxy *)object, key, descriptor, found);
 	} else {
-		present = vm_get_own_descriptor(object, key, descriptor);
+		mark = vm_pin_enter(realm->heap);
+		owner = vm_value_cell(object);
+		vm_pin_argument(realm->heap, &owner);
+		present = vm_property_own_descriptor(&owner, key, descriptor);
+		vm_pin_leave(realm->heap, mark);
 		status = 0;
 		if (present < 0) {
 			status = vm_lookup_status(present);
@@ -2378,8 +2431,7 @@ vm_get_own_property(
 		}
 	}
 
-	/* Balance native depth and frame ownership on normal and abrupt returns. */
-	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
+	/* Balance native depth on normal and abrupt returns. */
 	realm->property_depth--;
 	if (status != 0)
 		return status;
@@ -2400,12 +2452,13 @@ int
 vm_get_own_attributes(
 	struct vm_realm *realm,
 	struct vm_object *object,
-	vm_value key,
+	vm_key key,
 	uint32_t *attributes,
 	int *found)
 {
-	struct access_read_roots roots;
 	struct vm_descriptor descriptor;
+	vm_value owner;
+	size_t mark;
 	int present;
 	int status;
 
@@ -2413,7 +2466,11 @@ vm_get_own_attributes(
 	*found = 0;
 	*attributes = 0;
 	if (object->kind == VM_KIND_PROXY) {
+		memset(&descriptor, 0, sizeof(descriptor));
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_descriptor(realm->heap, &descriptor);
 		status = vm_get_own_property(realm, object, key, &descriptor, found);
+		vm_pin_leave(realm->heap, mark);
 		if (status != 0)
 			return status;
 		if (*found) {
@@ -2428,19 +2485,13 @@ vm_get_own_attributes(
 		return status;
 	}
 
-	/* The owner and key stay retained while a native hook allocates, as for the descriptor. */
+	/* The object stays in a slot while a native hook allocates, as for the descriptor. */
 	realm->property_depth++;
-	roots.realm = realm;
-	roots.base = vm_value_cell(object);
-	roots.key = key;
-	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
-	if (status != 0) {
-		realm->property_depth--;
-		return status;
-	}
-	present = vm_object_get_own_attributes(object, key, attributes);
-	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
+	mark = vm_pin_enter(realm->heap);
+	owner = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &owner);
+	present = vm_property_own_attributes(&owner, key, attributes);
+	vm_pin_leave(realm->heap, mark);
 	realm->property_depth--;
 	if (present < 0)
 		return -present;
@@ -2453,29 +2504,32 @@ vm_get_own_attributes(
 /*
  * Defines an object's own property from a descriptor as the language
  * validates it (ValidateAndApplyPropertyDescriptor, and an array's length
- * and indices); done says whether it was allowed.
+ * and indices); done says whether it was allowed.  The descriptor is the
+ * caller's variable, with its three values pinned.
  */
 int
-vm_define_own_property(
+vm_property_define(
 	struct vm_realm *realm,
-	struct vm_object *object,
-	vm_value key,
+	const vm_value *object,
+	vm_key key,
 	const struct vm_descriptor *descriptor,
 	int *done)
 {
+	struct vm_object *target;
 	int status;
 	int handled;
 
 	/* Realm-aware Proxy definition owns its traps and leaves heap-only native policy unchanged. */
-	if (object->kind == VM_KIND_PROXY) {
-		status = access_proxy_define(realm, (struct vm_proxy *)object, key, descriptor, done);
+	target = vm_object_of(*object);
+	if (target->kind == VM_KIND_PROXY) {
+		status = access_proxy_define(realm, (struct vm_proxy *)target, key, descriptor, done);
 		if (status != 0)
 			return status;
 		return 0;
 	}
 
 	/* TypedArray value conversion belongs to this realm layer before pure native policy. */
-	if (object->kind == VM_KIND_TYPED_ARRAY) {
+	if (target->kind == VM_KIND_TYPED_ARRAY) {
 		status = access_define_typed(realm, object, key, descriptor, &handled, done);
 		if (status != 0)
 			return status;
@@ -2485,9 +2539,10 @@ vm_define_own_property(
 
 	/* Native policy may reject or handle a descriptor before ordinary validation. */
 	*done = 0;
-	if (object->native_operations != NULL && object->native_operations->define != NULL) {
+	target = vm_object_of(*object);
+	if (target->native_operations != NULL && target->native_operations->define != NULL) {
 		handled = 0;
-		status = object->native_operations->define(realm, object, key, descriptor, &handled, done);
+		status = target->native_operations->define(realm, target, key, descriptor, &handled, done);
 		if (status != 0)
 			return status;
 		if (handled)
@@ -2495,8 +2550,12 @@ vm_define_own_property(
 	}
 
 	/* The ordinary definition. */
-	status = vm_define_ordinary_property(realm, object, key, descriptor, done);
-	return status;
+	status = vm_define_ordinary_property(realm, vm_object_of(*object), key, descriptor, done);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: done says whether it was allowed. */
+	return 0;
 }
 
 /* ValidateAndApplyPropertyDescriptor on an object, without its exotic or native policy. */
@@ -2504,19 +2563,19 @@ int
 vm_define_ordinary_property(
 	struct vm_realm *realm,
 	struct vm_object *object,
-	vm_value key,
+	vm_key key,
 	const struct vm_descriptor *descriptor,
 	int *done)
 {
 	struct vm_descriptor current;
-	struct vm_accessor *accessor;
-	struct vm_cell *accessor_root;
-	vm_value length_key;
+	vm_key length_key;
+	vm_value owner;
 	vm_value getter;
 	vm_value setter;
 	vm_value value;
 	uint32_t attributes;
 	uint32_t index;
+	size_t mark;
 	int found;
 	int allowed;
 	int is_index;
@@ -2524,11 +2583,23 @@ vm_define_ordinary_property(
 	int is_array;
 	int status;
 
-	/* The property there now. */
+	/* The object, what it has and what it gets are read after calls that may collect. */
 	*done = 0;
-	found = vm_get_own_descriptor(object, key, &current);
-	if (found < 0)
-		return vm_lookup_status(found);
+	memset(&current, 0, sizeof(current));
+	mark = vm_pin_enter(realm->heap);
+	owner = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &owner);
+	vm_pin_descriptor(realm->heap, &current);
+	vm_pin_local(realm->heap, &value);
+
+	/* The property there now. */
+	status = 0;
+	found = vm_property_own_descriptor(&owner, key, &current);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		goto cleanup;
+	}
+	object = vm_object_of(owner);
 
 	/* Array descriptor handling resolves the separate length metadata key. */
 	length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
@@ -2538,10 +2609,8 @@ vm_define_ordinary_property(
 	if ((object->flags & VM_OBJECT_ARRAY) != 0U)
 		is_array = 1;
 	if (is_array && key == length_key) {
-		status = access_define_length(realm, object, &current, descriptor, done);
-		if (status != 0)
-			return status;
-		return 0;
+		status = access_define_length(realm, &owner, descriptor, done);
+		goto cleanup;
 	}
 
 	/* An array takes no index past a length that cannot change. */
@@ -2552,13 +2621,13 @@ vm_define_ordinary_property(
 	    index >= object->length) {
 		access_get_length_attributes(object, length_key, &attributes);
 		if ((attributes & VM_PROPERTY_WRITABLE) == 0U)
-			return 0;
+			goto cleanup;
 	}
 
 	/* Whether the change is allowed from what is there. */
 	allowed = access_descriptor_allowed(object, found, &current, descriptor);
 	if (!allowed)
-		return 0;
+		goto cleanup;
 
 	/* The kind after the change: the descriptor's, or (for a generic one) what is there. */
 	is_accessor = 0;
@@ -2592,25 +2661,17 @@ vm_define_ordinary_property(
 			getter = descriptor->getter;
 		if ((descriptor->has & VM_HAS_SET) != 0U)
 			setter = descriptor->setter;
-		accessor = vm_accessor_create(realm->heap, getter, setter);
-		if (accessor == NULL)
-			return ENOMEM;
-
-		/* The descriptor owns the pair only after the property is published. */
-		accessor_root = &accessor->cell;
-		status = vm_heap_add_root_fast(realm->heap, &accessor_root);
+		status = vm_accessor_new(realm->heap, getter, setter, &value);
 		if (status != 0)
-			return status;
-		status = vm_object_define(realm->heap, object, key, vm_value_cell(accessor), attributes | VM_PROPERTY_ACCESSOR);
-		vm_heap_remove_root_fast(realm->heap, &accessor_root);
+			goto cleanup;
+		status = vm_property_put_own(realm->heap, &owner, key, &value, attributes | VM_PROPERTY_ACCESSOR);
 		if (status != 0)
-			return status;
+			goto cleanup;
 		*done = 1;
-		return 0;
+		goto cleanup;
 	}
 
 	/* A data property: the value and writability given, or those it had. */
-	value = VM_VALUE_UNDEFINED;
 	if (found && (current.has & VM_HAS_VALUE) != 0U) {
 		value = current.value;
 		attributes |= current.attributes & VM_PROPERTY_WRITABLE;
@@ -2627,14 +2688,20 @@ vm_define_ordinary_property(
 	    (descriptor->has & VM_HAS_VALUE) == 0U && attributes == current.attributes &&
 	    key == vm_common_key(realm->heap, VM_COMMON_KEY_NAME)) {
 		*done = 1;
-		return 0;
+		goto cleanup;
 	}
-	status = vm_object_define(realm->heap, object, key, value, attributes);
+	status = vm_property_put_own(realm->heap, &owner, key, &value, attributes);
+	if (status != 0)
+		goto cleanup;
+	*done = 1;
+
+cleanup:
+	/* The object holds what it was given. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the property is defined. */
-	*done = 1;
+	/* Succeeded: done says whether the property is defined. */
 	return 0;
 }
 
@@ -3402,71 +3469,98 @@ access_primitive_prototype(
 static int
 access_set_primitive(
 	struct vm_realm *realm,
-	vm_value base,
-	vm_value key,
-	vm_value value,
+	const vm_value *base,
+	vm_key key,
+	const vm_value *value,
 	int strict)
 {
 	struct vm_property property;
-	struct vm_accessor *accessor;
-	struct vm_object *prototype;
+	vm_value prototype;
+	vm_value callee;
 	vm_value ignored;
+	size_t mark;
 	int found;
 	int status;
 
-	/* A setter on the prototype's chain. */
-	prototype = access_primitive_prototype(realm, base);
-	found = 0;
-	if (prototype != NULL) {
-		found = vm_object_find(prototype, key, &property);
-		if (found < 0)
-			return vm_lookup_status(found);
+	/* The prototype and its setter are the script's to change while the setter runs. */
+	mark = vm_pin_enter(realm->heap);
+	prototype = vm_value_cell(access_primitive_prototype(realm, *base));
+	vm_pin_argument(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &callee);
+	vm_pin_local(realm->heap, &ignored);
+
+	/* A setter on the prototype's chain (a realm without built-ins has no prototype, where nothing is found). */
+	found = vm_property_find(&prototype, key, &property);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		goto cleanup;
 	}
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
 	if (found && (property.attributes & VM_PROPERTY_ACCESSOR) != 0U) {
-		accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
-		if (accessor->setter != VM_VALUE_UNDEFINED) {
-			status = vm_call(realm, accessor->setter, base, &value, 1, &ignored);
-			return status;
+		callee = vm_accessor_of(*property.value)->setter;
+		if (callee != VM_VALUE_UNDEFINED) {
+			status = vm_function_call(realm, &callee, base, value, 1, &ignored);
+			goto cleanup;
 		}
 	}
 
 	/* Anything else: the primitive takes no property. */
 	status = access_refuse(realm, strict, "Cannot create property on primitive value");
-	return status;
+
+cleanup:
+	/* What the setter returned is of no use. */
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the setter ran, or sloppy code ignores the refusal. */
+	return 0;
 }
 
 /* Gives a String wrapper its characters (enumerable, read-only) and its length (read-only). */
 static int
 access_wrap_string(
 	struct vm_realm *realm,
-	struct vm_object *wrapper,
-	struct vm_string *string)
+	const vm_value *wrapper,
+	vm_value string)
 {
-	struct vm_string *character;
-	vm_value key;
+	vm_value character;
+	vm_value length;
+	vm_key key;
 	uint32_t index;
 	uint16_t unit;
+	size_t mark;
 	int status;
 
+	/* The string is read again for each character. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &string);
+	vm_pin_local(realm->heap, &character);
+
 	/* Each character as an index property. */
-	for (index = 0; index < string->length; index++) {
-		unit = vm_string_at(string, index);
-		character = vm_string_from_unit(realm->heap, unit);
-		if (character == NULL)
-			return ENOMEM;
-		status = vm_object_define(realm->heap, wrapper, vm_value_int32((int32_t)index), vm_value_cell(character),
-		    VM_PROPERTY_ENUMERABLE);
+	for (index = 0; index < vm_text_length(vm_text_of(string)); index++) {
+		unit = vm_text_at(vm_text_of(string), index);
+		status = vm_string_new_unit(realm->heap, unit, &character);
 		if (status != 0)
-			return status;
+			goto cleanup;
+		status = vm_property_put_own(realm->heap, wrapper, vm_value_int32((int32_t)index), &character, VM_PROPERTY_ENUMERABLE);
+		if (status != 0)
+			goto cleanup;
 	}
 
 	/* The length. */
 	key = vm_key_from_ascii(realm->heap, "length");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	status = vm_object_define(realm->heap, wrapper, key, vm_value_int32((int32_t)string->length), 0);
+	if (key == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	length = vm_value_int32((int32_t)vm_text_length(vm_text_of(string)));
+	status = vm_property_put_own(realm->heap, wrapper, key, &length, 0);
+
+cleanup:
+	/* The wrapper holds its characters now. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -3577,16 +3671,18 @@ access_descriptor_compatible(
 static int
 access_define_length(
 	struct vm_realm *realm,
-	struct vm_object *array,
-	const struct vm_descriptor *current,
+	const vm_value *array,
 	const struct vm_descriptor *descriptor,
 	int *done)
 {
 	struct vm_descriptor rest;
-	struct vm_descriptor latest;
-	vm_value length_key;
+	struct vm_descriptor current;
+	struct vm_object *target;
+	vm_value stored;
+	vm_key length_key;
 	double number;
 	uint32_t length;
+	size_t mark;
 	int refused;
 	int found;
 	int allowed;
@@ -3594,9 +3690,7 @@ access_define_length(
 
 	/* The new length, when given: a whole number in uint32's range. */
 	*done = 0;
-	length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
-	rest = *descriptor;
-	length = array->length;
+	length = vm_object_of(*array)->length;
 	if ((descriptor->has & VM_HAS_VALUE) != 0U) {
 		status = vm_to_uint32(realm, descriptor->value, &length);
 		if (status != 0)
@@ -3608,30 +3702,37 @@ access_define_length(
 			status = vm_throw_range_error(realm, "Invalid array length");
 			return status;
 		}
-
-		/* The value as the number it is. */
-		rest.value = vm_value_number((double)length);
 	}
 
 	/* Conversion may change the array or make its length read-only; inspect the actual post-conversion descriptor. */
-	found = vm_get_own_descriptor(array, length_key, &latest);
+	length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
+	memset(&current, 0, sizeof(current));
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_descriptor(realm->heap, &current);
+	found = vm_property_own_descriptor(array, length_key, &current);
+	vm_pin_leave(realm->heap, mark);
 	if (found < 0)
 		return vm_lookup_status(found);
 	if (!found)
 		return EINVAL;
-	current = &latest;
+
+	/* What is asked for, the value as the number it is. */
+	rest = *descriptor;
+	if ((descriptor->has & VM_HAS_VALUE) != 0U)
+		rest.value = vm_value_number((double)length);
 
 	/* The change must be allowed as for any property, and a read-only length cannot change. */
-	allowed = access_descriptor_allowed(array, 1, current, &rest);
+	target = vm_object_of(*array);
+	allowed = access_descriptor_allowed(target, 1, &current, &rest);
 	if (!allowed)
 		return 0;
-	if ((current->attributes & VM_PROPERTY_WRITABLE) == 0U && length != array->length)
+	if ((current.attributes & VM_PROPERTY_WRITABLE) == 0U && length != target->length)
 		return 0;
 
 	/* A partial shrink preserves higher deletions and reports Boolean refusal after applying requested writability. */
 	refused = 0;
-	if (length != array->length) {
-		status = vm_array_set_length(realm->heap, array, length);
+	if (length != target->length) {
+		status = vm_array_set_length(realm->heap, target, length);
 		if (status == EPERM)
 			refused = 1;
 		else if (status != 0)
@@ -3640,7 +3741,9 @@ access_define_length(
 
 	/* A length made read-only stays so. */
 	if ((descriptor->has & VM_HAS_WRITABLE) != 0U && (descriptor->attributes & VM_PROPERTY_WRITABLE) == 0U) {
-		status = vm_object_define(realm->heap, array, length_key, vm_value_number((double)array->length), 0);
+		length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
+		stored = vm_value_number((double)vm_object_of(*array)->length);
+		status = vm_property_put_own(realm->heap, array, length_key, &stored, 0);
 		if (status != 0)
 			return status;
 	}
@@ -3658,7 +3761,7 @@ access_define_length(
 static void
 access_get_length_attributes(
 	struct vm_object *array,
-	vm_value length_key,
+	vm_key length_key,
 	uint32_t *attributes)
 {
 	struct vm_property property;
@@ -4701,28 +4804,20 @@ static int
 access_proxy_get_own(
 	struct vm_realm *realm,
 	struct vm_proxy *proxy,
-	vm_value key,
+	vm_key key,
 	struct vm_descriptor *descriptor,
 	int *found)
 {
-	struct vm_cell *roots[8];
-	struct access_descriptor_roots current_roots;
-	struct access_descriptor_roots result_roots;
 	struct vm_descriptor current;
-	struct vm_object *target_object;
 	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
-	vm_value method_key;
-	vm_value trap_key;
+	vm_key method_key;
 	vm_value produced;
 	vm_value args[2];
 	unsigned index;
-	unsigned registered;
-	int current_registered;
-	int result_registered;
-	int is_cell;
+	size_t mark;
 	int is_object;
 	int is_symbol;
 	int present;
@@ -4730,40 +4825,19 @@ access_proxy_get_own(
 	int allowed;
 	int status;
 
-	/* Absent target descriptors have no payload slots for the snapshot tracer to inspect. */
-	memset(&current, 0, sizeof(current));
-
 	/* Preserve the original target and handler even if a getter or trap revokes the record. */
 	target = proxy->target;
 	handler = proxy->handler;
-	roots[0] = NULL;
-	if (realm->managed)
-		roots[0] = &realm->cell;
-	roots[1] = &proxy->object.cell;
-	roots[2] = NULL;
-	is_cell = vm_value_is_cell(target);
-	if (is_cell)
-		roots[2] = vm_value_as_cell(target);
-	roots[3] = NULL;
-	is_cell = vm_value_is_cell(handler);
-	if (is_cell)
-		roots[3] = vm_value_as_cell(handler);
-	roots[4] = NULL;
-	is_cell = vm_value_is_cell(key);
-	if (is_cell)
-		roots[4] = vm_value_as_cell(key);
-	roots[5] = NULL;
-	roots[6] = NULL;
-	roots[7] = NULL;
-	registered = 0;
-	current_registered = 0;
-	result_registered = 0;
-	for (index = 0; index < 8U; index++) {
-		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &handler);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &produced);
+	memset(&current, 0, sizeof(current));
+	vm_pin_descriptor(realm->heap, &current);
+	for (index = 0; index < 2U; index++)
+		args[index] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, args, 2U);
 
 	/* A revoked record cannot consult any handler property. */
 	if (target == VM_VALUE_NULL) {
@@ -4779,35 +4853,29 @@ access_proxy_get_own(
 	}
 
 	/* A missing or null method delegates to the original target's own operation. */
-	status = vm_get_method(realm, handler, method_key, &method);
+	status = vm_method_get(realm, &handler, method_key, &method);
 	if (status != 0)
 		goto cleanup;
 	if (method == VM_VALUE_UNDEFINED) {
-		status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(target), key, descriptor, found);
+		status = vm_get_own_property(realm, vm_object_of(target), key, descriptor, found);
 		goto cleanup;
 	}
 
-	/* Retain a fresh callable trap and turn internal integer indices into script-visible strings. */
-	roots[5] = vm_value_as_cell(method);
-	trap_key = key;
+	/* Turn internal integer indices into script-visible strings. */
+	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
 		status = vm_to_string(realm, key, &string);
 		if (status != 0)
 			goto cleanup;
-		trap_key = vm_value_cell(string);
-		roots[6] = &string->cell;
+		args[1] = vm_value_cell(string);
 	}
 
 	/* The trap receives only the original target and normalized property key with handler as this. */
 	args[0] = target;
-	args[1] = trap_key;
-	status = vm_call(realm, method, handler, args, 2, &produced);
+	status = vm_function_call(realm, &method, &handler, args, 2, &produced);
 	if (status != 0)
 		goto cleanup;
-	is_cell = vm_value_is_cell(produced);
-	if (is_cell)
-		roots[7] = vm_value_as_cell(produced);
 	is_object = vm_value_is_object(produced);
 	if (!is_object && produced != VM_VALUE_UNDEFINED) {
 		status = vm_throw_type_error(realm, "Proxy descriptor trap must return an object or undefined");
@@ -4815,19 +4883,10 @@ access_proxy_get_own(
 	}
 
 	/* Target observation precedes all getters on the returned descriptor object. */
-	target_object = (struct vm_object *)vm_value_as_cell(target);
-	status = vm_get_own_property(realm, target_object, key, &current, &present);
+	status = vm_get_own_property(realm, vm_object_of(target), key, &current, &present);
 	if (status != 0)
 		goto cleanup;
-	/* Target extent callbacks may revoke or mutate its graph, so retain all flagged snapshot payloads first. */
-	current_roots.realm = realm;
-	current_roots.source = VM_VALUE_UNDEFINED;
-	current_roots.descriptor = &current;
-	current_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &current_roots);
-	if (status != 0)
-		goto cleanup;
-	current_registered = 1;
+
 	/* Undefined output skips extent observation when the target property is absent or already fixed. */
 	if (produced == VM_VALUE_UNDEFINED) {
 		if (!present) {
@@ -4842,7 +4901,7 @@ access_proxy_get_own(
 		}
 
 		/* Only a configurable present property requires actual target extensibility on the absence path. */
-		status = vm_is_extensible(realm, target_object, &extensible);
+		status = vm_is_extensible(realm, vm_object_of(target), &extensible);
 		if (status != 0)
 			goto cleanup;
 		if (!extensible) {
@@ -4856,19 +4915,11 @@ access_proxy_get_own(
 	}
 
 	/* Nonundefined output observes target extensibility before any returned descriptor getter executes. */
-	status = vm_is_extensible(realm, target_object, &extensible);
+	status = vm_is_extensible(realm, vm_object_of(target), &extensible);
 	if (status != 0)
 		goto cleanup;
 
 	/* The original trap output and every converted field survive descriptor getters independently. */
-	result_roots.realm = realm;
-	result_roots.source = produced;
-	result_roots.descriptor = descriptor;
-	result_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &result_roots);
-	if (status != 0)
-		goto cleanup;
-	result_registered = 1;
 	status = vm_to_property_descriptor(realm, produced, descriptor);
 	if (status != 0)
 		goto cleanup;
@@ -4902,17 +4953,8 @@ access_proxy_get_own(
 	status = 0;
 
 cleanup:
-	/* Retire snapshot and output tracers before the stack descriptor storage leaves this frame. */
-	if (result_registered)
-		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &result_roots);
-	if (current_registered)
-		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &current_roots);
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve errors without publishing a partially checked descriptor. */
+	/* Nothing of the operation is read any more. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -4925,30 +4967,21 @@ static int
 access_proxy_define(
 	struct vm_realm *realm,
 	struct vm_proxy *proxy,
-	vm_value key,
+	vm_key key,
 	const struct vm_descriptor *descriptor,
 	int *done)
 {
-	struct vm_cell *roots[8];
-	struct access_descriptor_roots input_roots;
-	struct access_descriptor_roots current_roots;
 	struct vm_descriptor current;
-	struct vm_object *target_object;
 	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
-	vm_value method_key;
-	vm_value trap_key;
-	vm_value representation;
+	vm_key method_key;
 	vm_value produced;
 	vm_value args[3];
 	unsigned index;
-	unsigned registered;
-	int input_registered;
-	int current_registered;
+	size_t mark;
 	int depth_owned;
-	int is_cell;
 	int is_symbol;
 	int truth;
 	int present;
@@ -4957,52 +4990,23 @@ access_proxy_define(
 	int allowed;
 	int status;
 
-	/* No absent target descriptor exposes uninitialized payloads to its eventual snapshot tracer. */
-	memset(&current, 0, sizeof(current));
-
 	/* Snapshot protocol participants and clear the Boolean output before any observable method read. */
 	*done = 0;
 	target = proxy->target;
 	handler = proxy->handler;
-	roots[0] = NULL;
-	if (realm->managed)
-		roots[0] = &realm->cell;
-	roots[1] = &proxy->object.cell;
-	roots[2] = NULL;
-	is_cell = vm_value_is_cell(target);
-	if (is_cell)
-		roots[2] = vm_value_as_cell(target);
-	roots[3] = NULL;
-	is_cell = vm_value_is_cell(handler);
-	if (is_cell)
-		roots[3] = vm_value_as_cell(handler);
-	roots[4] = NULL;
-	is_cell = vm_value_is_cell(key);
-	if (is_cell)
-		roots[4] = vm_value_as_cell(key);
-	roots[5] = NULL;
-	roots[6] = NULL;
-	roots[7] = NULL;
-	registered = 0;
-	input_registered = 0;
-	current_registered = 0;
-	depth_owned = 0;
-	for (index = 0; index < 8U; index++) {
-		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &handler);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &produced);
+	memset(&current, 0, sizeof(current));
+	vm_pin_descriptor(realm->heap, &current);
+	for (index = 0; index < 3U; index++)
+		args[index] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, args, 3U);
 
-	/* Retain flagged original input values independently of the separately mutable trap argument object. */
-	input_roots.realm = realm;
-	input_roots.source = VM_VALUE_UNDEFINED;
-	input_roots.descriptor = descriptor;
-	input_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &input_roots);
-	if (status != 0)
-		goto cleanup;
-	input_registered = 1;
+	/* Bound native fallback recursion independently from interpreter call frames. */
+	depth_owned = 0;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
 		goto cleanup;
@@ -5024,35 +5028,30 @@ access_proxy_define(
 	}
 
 	/* Missing traps delegate the unchanged partial descriptor to the original target. */
-	status = vm_get_method(realm, handler, method_key, &method);
+	status = vm_method_get(realm, &handler, method_key, &method);
 	if (status != 0)
 		goto cleanup;
 	if (method == VM_VALUE_UNDEFINED) {
-		status = vm_define_own_property(realm, (struct vm_object *)vm_value_as_cell(target), key, descriptor, done);
+		status = vm_property_define(realm, &target, key, descriptor, done);
 		goto cleanup;
 	}
 
-	/* Retain a fresh method and normalize internal indices without altering symbol identity. */
-	roots[5] = vm_value_as_cell(method);
-	trap_key = key;
+	/* Normalize internal indices without altering symbol identity. */
+	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
 		status = vm_to_string(realm, key, &string);
 		if (status != 0)
 			goto cleanup;
-		trap_key = vm_value_cell(string);
-		roots[6] = &string->cell;
+		args[1] = vm_value_cell(string);
 	}
 
 	/* A trap sees exactly the present descriptor fields as ordinary writable data properties. */
-	status = vm_from_property_descriptor(realm, descriptor, &representation);
+	status = vm_from_property_descriptor(realm, descriptor, &args[2]);
 	if (status != 0)
 		goto cleanup;
-	roots[7] = vm_value_as_cell(representation);
 	args[0] = target;
-	args[1] = trap_key;
-	args[2] = representation;
-	status = vm_call(realm, method, handler, args, 3, &produced);
+	status = vm_function_call(realm, &method, &handler, args, 3, &produced);
 	if (status != 0)
 		goto cleanup;
 	truth = vm_to_boolean(produced);
@@ -5062,21 +5061,12 @@ access_proxy_define(
 	}
 
 	/* Successful traps are constrained by the original target's state after the trap has run. */
-	target_object = (struct vm_object *)vm_value_as_cell(target);
-	status = vm_get_own_property(realm, target_object, key, &current, &present);
+	status = vm_get_own_property(realm, vm_object_of(target), key, &current, &present);
 	if (status != 0)
 		goto cleanup;
 
 	/* Extent traps may sever the target's last payload owner while compatibility still needs the original descriptor. */
-	current_roots.realm = realm;
-	current_roots.source = VM_VALUE_UNDEFINED;
-	current_roots.descriptor = &current;
-	current_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &current_roots);
-	if (status != 0)
-		goto cleanup;
-	current_registered = 1;
-	status = vm_is_extensible(realm, target_object, &extensible);
+	status = vm_is_extensible(realm, vm_object_of(target), &extensible);
 	if (status != 0)
 		goto cleanup;
 	setting_fixed = 0;
@@ -5117,19 +5107,10 @@ access_proxy_define(
 	status = 0;
 
 cleanup:
-	/* The original descriptor pointer and depth ownership end with this native frame. */
+	/* Nothing of the operation is read any more. */
 	if (depth_owned)
 		realm->property_depth--;
-	if (current_registered)
-		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &current_roots);
-	if (input_registered)
-		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &input_roots);
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve errors without changing refusal into successful definition. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -5144,23 +5125,25 @@ cleanup:
 static int
 access_set_own_property(
 	struct vm_realm *realm,
-	struct vm_object *object,
-	vm_value key,
+	const vm_value *object,
+	vm_key key,
 	struct vm_descriptor *descriptor,
 	int *found)
 {
 	struct vm_property property;
+	struct vm_object *holder;
 	int present;
 	int status;
 
 	/* Objects without a native view, and Proxies, use the ordinary operation. */
-	if (object->kind == VM_KIND_PROXY || object->native_operations == NULL || object->native_operations->get_own == NULL) {
-		status = vm_get_own_property(realm, object, key, descriptor, found);
+	holder = vm_object_of(*object);
+	if (holder->kind == VM_KIND_PROXY || holder->native_operations == NULL || holder->native_operations->get_own == NULL) {
+		status = vm_get_own_property(realm, holder, key, descriptor, found);
 		return status;
 	}
 
 	/* The hook is called once: a named property is no own property for the assignment. */
-	present = object->native_operations->get_own(object, key, &property);
+	present = holder->native_operations->get_own(holder, key, &property);
 	if (present < 0)
 		return -present;
 	*found = 0;
@@ -5179,9 +5162,10 @@ access_set_own_property(
 	 * assignment looks only at its attributes, and reads the receiver's own
 	 * property again before it writes, so no script sees it.  An accessor's
 	 * cell is read here, so the accessors of an object with a native view
-	 * (a global object among them) are never made later.
+	 * (a global object among them) are never made later.  The hook may have
+	 * collected, so the object is taken out of its slot again.
 	 */
-	present = vm_object_get_own_ordinary(object, key, &property);
+	present = vm_object_get_own_ordinary(vm_object_of(*object), key, &property);
 	if (present != 0) {
 		access_descriptor_of(&property, descriptor);
 		*found = 1;
@@ -5200,48 +5184,43 @@ access_set_exotic(const struct vm_object *object)
 static int
 access_set_receiver(
 	struct vm_realm *realm,
-	struct vm_object *object,
-	vm_value key,
-	vm_value value,
-	vm_value receiver,
+	const vm_value *object,
+	vm_key key,
+	const vm_value *value,
+	const vm_value *receiver,
 	int *done)
 {
-	struct access_descriptor_roots roots;
 	struct vm_descriptor current;
-	struct vm_descriptor existing;
 	struct vm_descriptor change;
-	struct vm_object *receiver_object;
 	struct vm_object *holder;
+	vm_value owner;
 	vm_value ignored;
+	size_t mark;
 	int present;
 	int is_object;
 	int status;
 
-	/* A native descriptor may expose a transient accessor that no ordinary heap property owns. */
+	/* The holder whose descriptor is read is read again after each step, and a native descriptor may expose a transient accessor that no ordinary heap property owns. */
+	mark = vm_pin_enter(realm->heap);
+	owner = *object;
+	vm_pin_argument(realm->heap, &owner);
 	memset(&current, 0, sizeof(current));
-	roots.realm = realm;
-	roots.source = VM_VALUE_UNDEFINED;
-	roots.descriptor = &current;
-	roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &roots);
-	if (status != 0)
-		return status;
+	vm_pin_descriptor(realm->heap, &current);
+	vm_pin_local(realm->heap, &ignored);
 
 	/* Ordinary holders are walked without nesting; only an object with its own [[Set]] owns the rest of the assignment. */
-	holder = object;
 	for (;;) {
-		/* The holder whose descriptor is read stays owned by this frame while a native view allocates. */
-		roots.source = vm_value_cell(holder);
-		status = access_set_own_property(realm, holder, key, &current, &present);
+		status = access_set_own_property(realm, &owner, key, &current, &present);
 		if (status != 0)
 			goto cleanup;
+		holder = vm_object_of(owner);
 		if (present || holder->prototype == NULL)
 			break;
-		holder = holder->prototype;
+		owner = vm_value_cell(holder->prototype);
 
 		/* A Proxy or a TypedArray prototype answers with its own [[Set]] and the original receiver. */
-		if (access_set_exotic(holder)) {
-			status = vm_set_receiver(realm, holder, key, value, receiver, done);
+		if (access_set_exotic(holder->prototype)) {
+			status = vm_property_set_as(realm, &owner, key, value, receiver, done);
 			goto cleanup;
 		}
 	}
@@ -5260,19 +5239,18 @@ access_set_receiver(
 		}
 
 		/* A primitive receiver cannot accept an ordinary data property. */
-		is_object = vm_value_is_object(receiver);
+		is_object = vm_value_is_object(*receiver);
 		if (!is_object) {
 			status = 0;
 			goto cleanup;
 		}
 
-		/* Receiver reflection is a real internal operation and can run its own Proxy trap. */
-		receiver_object = (struct vm_object *)vm_value_as_cell(receiver);
-		status = vm_get_own_property(realm, receiver_object, key, &existing, &present);
+		/* Receiver reflection is a real internal operation and can run its own Proxy trap; the holder's descriptor has done its part. */
+		status = vm_get_own_property(realm, vm_object_of(*receiver), key, &current, &present);
 		if (status != 0)
 			goto cleanup;
 		if (present) {
-			if ((existing.has & VM_HAS_GET) != 0U || (existing.attributes & VM_PROPERTY_WRITABLE) == 0U) {
+			if ((current.has & VM_HAS_GET) != 0U || (current.attributes & VM_PROPERTY_WRITABLE) == 0U) {
 				status = 0;
 				goto cleanup;
 			}
@@ -5281,14 +5259,15 @@ access_set_receiver(
 		/* Existing writable data changes only its value; new receiver properties receive all default attributes. */
 		memset(&change, 0, sizeof(change));
 		change.has = VM_HAS_VALUE;
-		change.value = value;
+		change.value = *value;
 		if (!present) {
 			change.has |= VM_HAS_WRITABLE | VM_HAS_ENUMERABLE | VM_HAS_CONFIGURABLE;
 			change.attributes = VM_PROPERTY_DEFAULT;
 		}
 
 		/* Array receivers and Proxy receivers apply their actual DefineOwnProperty rules. */
-		status = vm_define_own_property(realm, receiver_object, key, &change, done);
+		vm_pin_descriptor(realm->heap, &change);
+		status = vm_property_define(realm, receiver, key, &change, done);
 		goto cleanup;
 	}
 
@@ -5299,14 +5278,14 @@ access_set_receiver(
 	}
 
 	/* A setter receives exactly one original value and the original receiver; its return value is ignored. */
-	status = vm_call(realm, current.setter, receiver, &value, 1, &ignored);
+	status = vm_function_call(realm, &current.setter, receiver, value, 1, &ignored);
 	if (status != 0)
 		goto cleanup;
 	*done = 1;
 
 cleanup:
-	/* Retire the snapshot tracer before its descriptor storage leaves this native frame. */
-	vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &roots);
+	/* Nothing of the operation is read any more. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -5314,76 +5293,45 @@ cleanup:
 	return 0;
 }
 
-/* Marks the original write value together with the realm, base, key and receiver of its native frame. */
-static void
-access_write_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct access_write_roots *roots;
-
-	/* Reuse the read-frame protocol for the shared input graph. */
-	roots = context;
-	access_read_trace(heap, &roots->read);
-	vm_heap_mark_value(heap, roots->value);
-
-	/* Succeeded: a sole write value remains live even after the script trap has returned. */
-	return;
-}
-
 /* Executes Proxy Set while keeping original target, handler, value and receiver through revocation and collection. */
 static int
 access_proxy_set(
 	struct vm_realm *realm,
 	struct vm_proxy *proxy,
-	vm_value key,
-	vm_value value,
-	vm_value receiver,
+	vm_key key,
+	const vm_value *value,
+	const vm_value *receiver,
 	int *done)
 {
-	struct vm_cell *roots[6];
 	struct vm_descriptor current;
 	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
-	vm_value method_key;
-	vm_value trap_key;
+	vm_key method_key;
 	vm_value produced;
 	vm_value args[4];
 	unsigned index;
-	unsigned registered;
-	int is_cell;
+	size_t mark;
 	int is_symbol;
 	int truth;
 	int present;
 	int same;
 	int status;
 
-	/* The surrounding write frame retains key, value and receiver while this frame snapshots protocol participants. */
+	/* Snapshot target and handler before any script can revoke the Proxy; the value and the receiver are the caller's slots. */
 	target = proxy->target;
 	handler = proxy->handler;
-	roots[0] = NULL;
-	if (realm->managed)
-		roots[0] = &realm->cell;
-	roots[1] = &proxy->object.cell;
-	roots[2] = NULL;
-	is_cell = vm_value_is_cell(target);
-	if (is_cell)
-		roots[2] = vm_value_as_cell(target);
-	roots[3] = NULL;
-	is_cell = vm_value_is_cell(handler);
-	if (is_cell)
-		roots[3] = vm_value_as_cell(handler);
-	roots[4] = NULL;
-	roots[5] = NULL;
-	registered = 0;
-	for (index = 0; index < 6U; index++) {
-		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &handler);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &produced);
+	memset(&current, 0, sizeof(current));
+	vm_pin_descriptor(realm->heap, &current);
+	for (index = 0; index < 4U; index++)
+		args[index] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, args, 4U);
 
 	/* Revocation fails before consulting the handler. */
 	if (target == VM_VALUE_NULL) {
@@ -5399,32 +5347,29 @@ access_proxy_set(
 	}
 
 	/* Fallback delegates with the original receiver rather than substituting the target. */
-	status = vm_get_method(realm, handler, method_key, &method);
+	status = vm_method_get(realm, &handler, method_key, &method);
 	if (status != 0)
 		goto cleanup;
 	if (method == VM_VALUE_UNDEFINED) {
-		status = vm_set_receiver(realm, (struct vm_object *)vm_value_as_cell(target), key, value, receiver, done);
+		status = vm_property_set_as(realm, &target, key, value, receiver, done);
 		goto cleanup;
 	}
 
-	/* Retain a fresh trap and preserve symbol identity while exposing internal integer keys as strings. */
-	roots[4] = vm_value_as_cell(method);
-	trap_key = key;
+	/* Preserve symbol identity while exposing internal integer keys as strings. */
+	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
 		status = vm_to_string(realm, key, &string);
 		if (status != 0)
 			goto cleanup;
-		trap_key = vm_value_cell(string);
-		roots[5] = &string->cell;
+		args[1] = vm_value_cell(string);
 	}
 
 	/* The handler receives the target, normalized key, original value and original receiver as four arguments. */
 	args[0] = target;
-	args[1] = trap_key;
-	args[2] = value;
-	args[3] = receiver;
-	status = vm_call(realm, method, handler, args, 4, &produced);
+	args[2] = *value;
+	args[3] = *receiver;
+	status = vm_function_call(realm, &method, &handler, args, 4, &produced);
 	if (status != 0)
 		goto cleanup;
 	truth = vm_to_boolean(produced);
@@ -5434,12 +5379,12 @@ access_proxy_set(
 	}
 
 	/* Truthy traps must respect the original target's own descriptor as observed after the trap. */
-	status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(target), key, &current, &present);
+	status = vm_get_own_property(realm, vm_object_of(target), key, &current, &present);
 	if (status != 0)
 		goto cleanup;
 	if (present && (current.attributes & VM_PROPERTY_CONFIGURABLE) == 0U) {
 		if ((current.has & VM_HAS_VALUE) != 0U && (current.attributes & VM_PROPERTY_WRITABLE) == 0U) {
-			same = vm_same_value(value, current.value);
+			same = vm_same_value(*value, current.value);
 			if (!same) {
 				status = vm_throw_type_error(realm, "Proxy set trap changed a fixed data property");
 				goto cleanup;
@@ -5458,13 +5403,8 @@ access_proxy_set(
 	status = 0;
 
 cleanup:
-	/* The surrounding write frame remains active until every original protocol snapshot has been retired. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve abrupt completion instead of reporting Boolean success. */
+	/* Nothing of the operation is read any more. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -5476,28 +5416,29 @@ cleanup:
 static int
 access_set_typed(
 	struct vm_realm *realm,
-	struct vm_object *object,
-	vm_value key,
-	vm_value value,
-	vm_value receiver,
+	const vm_value *object,
+	vm_key key,
+	const vm_value *value,
+	const vm_value *receiver,
 	int *done)
 {
-	struct vm_cell *converted_root;
 	struct vm_property property;
 	struct vm_descriptor change;
-	vm_value converted;
+	struct vm_object *target;
 	double number;
+	size_t mark;
 	int canonical;
 	int same;
 	int present;
-	int is_cell;
 	int status;
 
-	/* The outer write frame owns original inputs; this slot owns a fresh converted BigInt before native validity reads. */
-	converted_root = NULL;
-	status = vm_heap_add_root_fast(realm->heap, &converted_root);
-	if (status != 0)
-		return status;
+	/* A fresh converted BigInt is the definition's value before native validity reads. */
+	memset(&change, 0, sizeof(change));
+	change.has = VM_HAS_VALUE;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_descriptor(realm->heap, &change);
+
+	/* Any other key is an ordinary property's. */
 	status = vm_canonical_numeric_index(key, &number, &canonical);
 	if (status != 0)
 		goto cleanup;
@@ -5507,31 +5448,29 @@ access_set_typed(
 	}
 
 	/* A real TypedArray exposes pure integer-index validity through its own native policy. */
-	if (object->native_operations == NULL || object->native_operations->get_own == NULL) {
+	target = vm_object_of(*object);
+	if (target->native_operations == NULL || target->native_operations->get_own == NULL) {
 		status = EINVAL;
 		goto cleanup;
 	}
 
 	/* Identical receivers convert first, even when the numeric index is invalid or out of range. */
-	same = vm_same_value(vm_value_cell(object), receiver);
+	same = vm_same_value(*object, *receiver);
 	if (same) {
-		converted = VM_VALUE_UNDEFINED;
-		if ((object->flags & VM_OBJECT_TYPED_BIGINT) != 0U) {
-			status = vm_to_bigint(realm, value, &converted);
+		if ((target->flags & VM_OBJECT_TYPED_BIGINT) != 0U) {
+			status = vm_to_bigint(realm, *value, &change.value);
 			if (status != 0)
 				goto cleanup;
 		} else {
-			status = vm_to_number(realm, value, &number);
+			status = vm_to_number(realm, *value, &number);
 			if (status != 0)
 				goto cleanup;
-			converted = vm_value_number(number);
+			change.value = vm_value_number(number);
 		}
 
-		/* Preserve the sole converted value through subsequent native collection and metadata observation. */
-		is_cell = vm_value_is_cell(converted);
-		if (is_cell)
-			converted_root = vm_value_as_cell(converted);
-		present = object->native_operations->get_own(object, key, &property);
+		/* The conversion may have run script: the array is taken out of its slot again. */
+		target = vm_object_of(*object);
+		present = target->native_operations->get_own(target, key, &property);
 		if (present < 0) {
 			status = -present;
 			goto cleanup;
@@ -5545,15 +5484,12 @@ access_set_typed(
 		}
 
 		/* Native Define stores only the normalized primitive; no user conversion can occur inside the callback. */
-		memset(&change, 0, sizeof(change));
-		change.has = VM_HAS_VALUE;
-		change.value = converted;
-		status = vm_define_own_property(realm, object, key, &change, done);
+		status = vm_property_define(realm, object, key, &change, done);
 		goto cleanup;
 	}
 
 	/* A distinct receiver checks integer-index validity before any value conversion. */
-	present = object->native_operations->get_own(object, key, &property);
+	present = target->native_operations->get_own(target, key, &property);
 	if (present < 0) {
 		status = -present;
 		goto cleanup;
@@ -5570,8 +5506,8 @@ access_set_typed(
 	status = access_set_receiver(realm, object, key, value, receiver, done);
 
 cleanup:
-	/* The temporary conversion owner retires before the surrounding write frame. */
-	vm_heap_remove_root_fast(realm->heap, &converted_root);
+	/* The array holds the converted value now, or has no use for it. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -5579,50 +5515,37 @@ cleanup:
 	return 0;
 }
 
-/* Converts fixed-buffer TypedArray descriptors in the realm before calling pure native storage policy. */
+/*
+ * Converts fixed-buffer TypedArray descriptors in the realm before calling pure native storage policy.
+ * The descriptor is the caller's variable, whose three values are pinned.
+ */
 static int
 access_define_typed(
 	struct vm_realm *realm,
-	struct vm_object *object,
-	vm_value key,
+	const vm_value *object,
+	vm_key key,
 	const struct vm_descriptor *descriptor,
 	int *handled,
 	int *done)
 {
-	struct access_descriptor_roots input_roots;
-	struct access_descriptor_roots converted_roots;
 	struct vm_descriptor converted;
 	struct vm_property property;
-	struct vm_cell *key_root;
+	struct vm_object *target;
 	double number;
-	int input_registered;
-	int converted_registered;
+	size_t mark;
 	int canonical;
 	int present;
 	int native_handled;
-	int is_cell;
 	int status;
 
-	/* A direct native caller can supply a sole target, key or flagged payload with no embedding roots. */
+	/* The converted value is this frame's until the array holds it. */
 	*handled = 0;
 	*done = 0;
-	input_registered = 0;
-	converted_registered = 0;
-	key_root = NULL;
-	is_cell = vm_value_is_cell(key);
-	if (is_cell)
-		key_root = vm_value_as_cell(key);
-	status = vm_heap_add_root_fast(realm->heap, &key_root);
-	if (status != 0)
-		return status;
-	input_roots.realm = realm;
-	input_roots.source = vm_value_cell(object);
-	input_roots.descriptor = descriptor;
-	input_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &input_roots);
-	if (status != 0)
-		goto cleanup;
-	input_registered = 1;
+	memset(&converted, 0, sizeof(converted));
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_descriptor(realm->heap, &converted);
+
+	/* Any other key is an ordinary property's. */
 	status = vm_canonical_numeric_index(key, &number, &canonical);
 	if (status != 0)
 		goto cleanup;
@@ -5633,15 +5556,16 @@ access_define_typed(
 
 	/* Canonical numeric keys belong exclusively to integer-index policy, even when missing. */
 	*handled = 1;
-	if (object->native_operations == NULL ||
-	    object->native_operations->get_own == NULL ||
-	    object->native_operations->define == NULL) {
+	target = vm_object_of(*object);
+	if (target->native_operations == NULL ||
+	    target->native_operations->get_own == NULL ||
+	    target->native_operations->define == NULL) {
 		status = EINVAL;
 		goto cleanup;
 	}
 
 	/* Index validity is observed before flags or user value conversion. */
-	present = object->native_operations->get_own(object, key, &property);
+	present = target->native_operations->get_own(target, key, &property);
 	if (present < 0) {
 		status = -present;
 		goto cleanup;
@@ -5684,8 +5608,7 @@ access_define_typed(
 		goto cleanup;
 	}
 
-	/* Copy only present metadata and initialize every payload before exposing the converted descriptor tracer. */
-	memset(&converted, 0, sizeof(converted));
+	/* Copy only present metadata and initialize every payload before the conversion. */
 	converted.has = descriptor->has;
 	converted.value = VM_VALUE_UNDEFINED;
 	converted.getter = VM_VALUE_UNDEFINED;
@@ -5696,15 +5619,10 @@ access_define_typed(
 		converted.attributes |= descriptor->attributes & VM_PROPERTY_ENUMERABLE;
 	if ((descriptor->has & VM_HAS_CONFIGURABLE) != 0U)
 		converted.attributes |= descriptor->attributes & VM_PROPERTY_CONFIGURABLE;
-	converted_roots.realm = realm;
-	converted_roots.source = VM_VALUE_UNDEFINED;
-	converted_roots.descriptor = &converted;
-	converted_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &converted_roots);
-	if (status != 0)
-		goto cleanup;
-	converted_registered = 1;
-	if ((object->flags & VM_OBJECT_TYPED_BIGINT) != 0U) {
+
+	/* The value as the kind of number the array holds, which may run script. */
+	target = vm_object_of(*object);
+	if ((target->flags & VM_OBJECT_TYPED_BIGINT) != 0U) {
 		status = vm_to_bigint(realm, descriptor->value, &converted.value);
 		if (status != 0)
 			goto cleanup;
@@ -5717,7 +5635,8 @@ access_define_typed(
 
 	/* Heap policy receives NULL realm and normalized primitives, so it cannot execute user conversion. */
 	native_handled = 0;
-	status = object->native_operations->define(NULL, object, key, &converted, &native_handled, done);
+	target = vm_object_of(*object);
+	status = target->native_operations->define(NULL, target, key, &converted, &native_handled, done);
 	if (status != 0)
 		goto cleanup;
 	if (!native_handled) {
@@ -5730,12 +5649,8 @@ access_define_typed(
 	status = 0;
 
 cleanup:
-	/* Retire converted and original descriptor owners before their stack storage leaves this operation. */
-	if (converted_registered)
-		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &converted_roots);
-	if (input_registered)
-		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &input_roots);
-	vm_heap_remove_root_fast(realm->heap, &key_root);
+	/* The array holds the converted value now, or has no use for it. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
