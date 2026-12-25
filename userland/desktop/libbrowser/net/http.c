@@ -51,6 +51,15 @@
 #define NET_HTTP_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
 
 /*
+ * The most room taken at once for bytes that a response only says will come,
+ * so that a false length does not take much memory.
+ */
+#define HTTP_ROOM_MAX		((size_t)16U * 1024U * 1024U)
+
+/* The most a deflate stream grows when it is inflated, times its length. */
+#define HTTP_DEFLATE_RATIO	1032U
+
+/*
  * The largest header section of a response, in bytes: the status line, the
  * header lines and the empty line after them.  Other browsers' clients
  * refuse the same (256 KiB, as the field section of an HTTP/2 response).
@@ -168,6 +177,7 @@ static void http_last_token(const char *value, size_t length, struct http_header
 static int http_has_token(const char *value, size_t length, const char *name);
 static int http_headers_end(const unsigned char *raw, size_t length, size_t *scanned, size_t *end);
 static int http_dechunk(const unsigned char *body, size_t length, struct wb_buffer *out);
+static void http_make_room(struct wb_buffer *buffer, size_t extra);
 static void http_cache_control(const char *value, size_t length, struct net_response *response);
 static int http_case_differs(const char *text, const char *name, size_t length);
 static void http_hint_store(const struct net_url *url, const char *value, size_t length);
@@ -1347,12 +1357,14 @@ net_http_frame(
 {
 	const unsigned char *bytes;
 	size_t dropped;
+	int headed;
 
 	/* A response no byte of which has come is not walked. */
 	if (raw->length == 0)
 		return 0;
 
 	/* Past each interim response; they are taken out of raw at once, afterwards. */
+	headed = framing->headers_done;
 	dropped = 0;
 	for (;;) {
 		bytes = raw->data;
@@ -1377,6 +1389,10 @@ net_http_frame(
 	/* An answer to HEAD has no body. */
 	if (headless)
 		net_http_framing_headless(framing);
+
+	/* The room for a body of a known length, when its header lines have just ended. */
+	if (!headed && framing->headers_done && !framing->done && !framing->conflict && framing->body_end > raw->length)
+		http_make_room(raw, framing->body_end - raw->length);
 
 	/* Succeeded: the framing says how far the response goes. */
 	return 0;
@@ -2804,6 +2820,9 @@ http_dechunk(
 	size_t at;
 	int error;
 
+	/* The chunks' bytes are no more than the body with its size lines. */
+	http_make_room(out, length);
+
 	/* The walk from the first size line. */
 	net_http_chunks_init(&chunks);
 	at = 0;
@@ -2813,6 +2832,22 @@ http_dechunk(
 
 	/* Succeeded: the body is decoded. */
 	return 0;
+}
+
+/*
+ * Makes room in a buffer for bytes that are expected, at most HTTP_ROOM_MAX,
+ * so that it is not grown and copied again and again as they come.  Nothing
+ * depends on it: without the memory the buffer grows as usual.
+ */
+static void
+http_make_room(
+	struct wb_buffer *buffer,
+	size_t extra)
+{
+	/* What the length says, within the most taken at once. */
+	if (extra > HTTP_ROOM_MAX)
+		extra = HTTP_ROOM_MAX;
+	(void)wb_buffer_reserve(buffer, extra);
 }
 
 /*
@@ -2877,6 +2912,7 @@ http_decode_body(
 	const unsigned char *bytes;
 	size_t length;
 	size_t position;
+	size_t inflated;
 	unsigned flags;
 	int error;
 
@@ -2914,6 +2950,12 @@ http_decode_body(
 			response->undecoded = 1;
 			return 0;
 		}
+
+		/* The trailer's last four bytes are the inflated length; one that deflate cannot reach is not believed. */
+		inflated = (size_t)bytes[length - 4U] | (size_t)bytes[length - 3U] << 8 | (size_t)bytes[length - 2U] << 16 |
+		    (size_t)bytes[length - 1U] << 24;
+		if (inflated / HTTP_DEFLATE_RATIO <= length)
+			http_make_room(&decoded, inflated);
 		error = http_inflate(bytes + position, length - position, -MAX_WBITS, &decoded);
 	} else {
 		error = http_inflate(bytes, length, MAX_WBITS, &decoded);
