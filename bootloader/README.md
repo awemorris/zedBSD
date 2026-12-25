@@ -34,6 +34,8 @@ boot-key override, the memory map, the FAT directory search, the logo, and
 the disk and handoff layouts.  The BIOS loaders also build the
 configuration parser of `uefi/` (`zedbsd-config.c`).  `tests/` holds small
 ELF test kernels that the BIOS loader tests boot instead of `vmunix`.
+`common/fdt-walk.c` is the walk of a flattened device tree that the riscv64
+machine-mode firmware in `sbi/` uses.
 
 amd64 PC/AT
 -----------
