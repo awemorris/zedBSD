@@ -24,11 +24,19 @@
 
 /* The flags of a node that a copy takes over from the node it copies. */
 #define NODE_COPIED_FLAGS (ZED_RX_NODE_MINIMAL | ZED_RX_NODE_ITERATION | \
-			   ZED_RX_NODE_NO_NEWLINE | ZED_RX_NODE_ICASE)
+			   ZED_RX_NODE_NO_NEWLINE | ZED_RX_NODE_ICASE | \
+			   ZED_RX_NODE_TAIL)
 
 /* What __zed_rx_tree_finish works out from the children of a node. */
 #define NODE_HAS_FLAGS (ZED_RX_NODE_HAS_GROUP | ZED_RX_NODE_HAS_BACKREF | \
 			ZED_RX_NODE_HAS_MINIMAL)
+
+/* The highest group number a back reference can name. */
+#define REFERENCE_GROUP_MAX 9
+
+/* The kinds of leaf that bundle_children joins, one bit per kind. */
+#define JOINED_KINDS ((1U << ZED_RX_CHAR) | (1U << ZED_RX_ANY) | \
+		      (1U << ZED_RX_SET) | (1U << ZED_RX_ASSERT))
 
 /*
  * One step of the walk that finishes a tree: a node and the index of the
@@ -41,10 +49,11 @@ struct finish_frame {
 };
 
 static int node_grow_children(struct zed_rx_node *parent);
+static void collect_referenced(struct zed_rx_tree *tree, struct finish_frame *stack);
 static int finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node);
 static int bundle_children(struct zed_rx_tree *tree, struct zed_rx_node *node);
-static struct zed_rx_node *repeat_make(struct zed_rx_tree *tree, enum zed_rx_kind kind, struct zed_rx_node *child, int minimal);
-static struct zed_rx_node *repeat_tail(struct zed_rx_tree *tree, struct zed_rx_node **copy, int min, int max, int minimal);
+static int node_is_linear(const struct zed_rx_node *node);
+static struct zed_rx_node *optional_chain(struct zed_rx_tree *tree, struct zed_rx_node **copy, int min, int max, int minimal);
 
 /*
  * Makes an empty tree.
@@ -194,8 +203,8 @@ __zed_rx_tree_add_set(struct zed_rx_tree *tree, struct zed_rx_set *set,
  * Copies a node and everything under it.
  *
  * The copy keeps the kind, the code, the value and the flags the parser sets
- * (MINIMAL, ITERATION, NO_NEWLINE, ICASE); what __zed_rx_tree_finish and the
- * program builder set is left for them to set again.
+ * (MINIMAL, ITERATION, NO_NEWLINE, ICASE, TAIL); what __zed_rx_tree_finish and
+ * the program builder set is left for them to set again.
  */
 struct zed_rx_node *
 __zed_rx_node_copy(struct zed_rx_tree *tree, const struct zed_rx_node *node)
@@ -235,11 +244,11 @@ __zed_rx_node_copy(struct zed_rx_tree *tree, const struct zed_rx_node *node)
 /*
  * Expands the repetition body{min,max} in the tree.
  *
- * Procedure referenced: POSIX.1-2024 XBD 9.3.6 (a bound expression repeats
- * the preceding atom at least min and at most max times) and XBD 9.4.6 (the
- * same for ERE).  Writing the repetition out as min copies and then max - min
- * nested optional copies, or one star, is the matcher's own rule for where a
- * subexpression of a repetition matches.
+ * Procedure referenced: POSIX.1-2024 XBD 9.3.6 (an interval expression
+ * repeats the preceding atom at least min and at most max times) and XBD
+ * 9.4.6 (the same for ERE).  Writing the repetition out as min copies and
+ * then max - min nested optional copies, or one star, is the matcher's own
+ * rule for where a subexpression of a repetition matches.
  */
 struct zed_rx_node *
 __zed_rx_repeat(struct zed_rx_tree *tree, struct zed_rx_node *body, int min,
@@ -251,6 +260,7 @@ __zed_rx_repeat(struct zed_rx_tree *tree, struct zed_rx_node *body, int min,
 	int total;
 	int i;
 	int status;
+	int whole_minimal;
 
 	/* Refuses counts the parser never gives. */
 	if (min < 0 || min > 255)
@@ -287,37 +297,91 @@ __zed_rx_repeat(struct zed_rx_tree *tree, struct zed_rx_node *body, int min,
 	     i++)
 		copy[i]->flags |= ZED_RX_NODE_ITERATION;
 
-	/* Makes the star or the chain of optional copies that follows the required copies. */
-	tail = repeat_tail(tree, copy, min, max, minimal);
-	if (tail == NULL && min != max)
-		return NULL;
+	/* Nothing follows the required copies when the count is fixed. */
+	tail = NULL;
+
+	/* With no limit, one star over the last copy follows the required ones. */
+	if (max == -1) {
+		tail = __zed_rx_node_new(tree, ZED_RX_STAR);
+		if (tail == NULL)
+			return NULL;
+
+		status = __zed_rx_node_add_child(tail, copy[min]);
+		if (status != REG_OK)
+			return NULL;
+
+		/* A star that prefers fewer times is marked. */
+		if (minimal)
+			tail->flags |= ZED_RX_NODE_MINIMAL;
+
+		/* With a required copy before it, the star adds no empty time. */
+		if (min > 0)
+			tail->flags |= ZED_RX_NODE_TAIL;
+	}
+
+	/* A limit above the required count: the optional copies follow them. */
+	if (max > min) {
+		tail = optional_chain(tree, copy, min, max, minimal);
+		if (tail == NULL)
+			return NULL;
+	}
 
 	/* Only the tail: there is no required copy. */
 	if (min == 0)
 		return tail;
 
-	/* Only one required copy: it needs no concatenation. */
-	if (min == 1 && tail == NULL)
-		return copy[0];
-
-	/* Makes the concatenation of the required copies and the tail. */
-	result = __zed_rx_node_new(tree, ZED_RX_CAT);
-	if (result == NULL)
-		return NULL;
-
-	for (i = 0;
-	     i < min;
-	     i++) {
-		status = __zed_rx_node_add_child(result, copy[i]);
-		if (status != REG_OK)
+	/*
+	 * One required copy and nothing after it needs no concatenation.  A
+	 * minimal one over an OPT or a STAR gets one all the same: the mark on
+	 * such a node would also say how it takes its times, and the body is to
+	 * take them as an ordinary repetition does.
+	 */
+	if (min == 1 && tail == NULL &&
+	    (minimal == 0 || (body->kind != ZED_RX_OPT && body->kind != ZED_RX_STAR))) {
+		result = copy[0];
+	} else {
+		/* Makes the concatenation of the required copies and the tail. */
+		result = __zed_rx_node_new(tree, ZED_RX_CAT);
+		if (result == NULL)
 			return NULL;
+
+		for (i = 0;
+		     i < min;
+		     i++) {
+			status = __zed_rx_node_add_child(result, copy[i]);
+			if (status != REG_OK)
+				return NULL;
+		}
+
+		if (tail != NULL) {
+			status = __zed_rx_node_add_child(result, tail);
+			if (status != REG_OK)
+				return NULL;
+		}
 	}
 
-	if (tail != NULL) {
-		status = __zed_rx_node_add_child(result, tail);
-		if (status != REG_OK)
-			return NULL;
+	/* A minimal repetition ends as early as it can as a whole, so the node of the whole is marked too. */
+	whole_minimal = minimal;
+
+	/* A fixed count of a body that can match one length only leaves nothing to prefer. */
+	if (max == min) {
+		switch (body->kind) {
+		case ZED_RX_EMPTY:
+		case ZED_RX_CHAR:
+		case ZED_RX_ANY:
+		case ZED_RX_SET:
+		case ZED_RX_ASSERT:
+		case ZED_RX_BACKREF:
+			whole_minimal = 0;
+			break;
+		default:
+			break;
+		}
 	}
+
+	/* The mark is set after the copies are made, so no copy takes it over. */
+	if (whole_minimal)
+		result->flags |= ZED_RX_NODE_MINIMAL;
 
 	/* Succeeded: the repetition is expanded. */
 	return result;
@@ -325,7 +389,9 @@ __zed_rx_repeat(struct zed_rx_tree *tree, struct zed_rx_node *body, int min,
 
 /*
  * Sets what each node says about the groups, the back references and the
- * minimal repetitions under it, and joins runs of plain children.
+ * minimal repetitions under it, which nodes the search for back references has
+ * to go into, and joins the runs of character and assertion leaves of a
+ * concatenation.
  */
 int
 __zed_rx_tree_finish(struct zed_rx_tree *tree)
@@ -340,6 +406,7 @@ __zed_rx_tree_finish(struct zed_rx_tree *tree)
 	/* Starts the facts about the whole expression as none. */
 	tree->has_backref = 0;
 	tree->has_minimal = 0;
+	tree->referenced = 0;
 
 	/* An expression not parsed yet has nothing to finish. */
 	if (tree->root == NULL)
@@ -353,6 +420,9 @@ __zed_rx_tree_finish(struct zed_rx_tree *tree)
 	stack = malloc(tree->node_count * sizeof *stack);
 	if (stack == NULL)
 		return REG_ESPACE;
+
+	/* Finds the groups the back references name before any node is marked, as a group comes before its reference. */
+	collect_referenced(tree, stack);
 
 	/* Starts the walk at the root. */
 	stack[0].node = tree->root;
@@ -456,12 +526,61 @@ node_grow_children(struct zed_rx_node *parent)
 }
 
 /*
- * Works out what a node holds from its children (which are finished), and
- * joins the runs of plain children of a node that the resolver splits.
+ * Records in the tree which groups the back references reachable from the root
+ * name.  stack has room for a path through every node.  Only the groups 1 to 9
+ * can be named.
  *
- * Procedure referenced: POSIX.1-2024 XBD 9.1 (subpatterns are numbered from
- * left to right by their opening parenthesis), so the groups under a node
- * are the numbers from the lowest to the highest of its subtree.
+ * Procedure referenced: POSIX.1-2024 XBD 9.3.6.
+ */
+static void
+collect_referenced(struct zed_rx_tree *tree, struct finish_frame *stack)
+{
+	struct finish_frame *frame;
+	struct zed_rx_node *node;
+	struct zed_rx_node *child;
+	size_t depth;
+
+	/* Starts the walk at the root. */
+	stack[0].node = tree->root;
+	stack[0].next = 0;
+	depth = 1;
+
+	/* Walks the tree; a node that is reached by no path from the root, as in R{0}, is not seen. */
+	while (depth > 0) {
+		frame = &stack[depth - 1];
+		node = frame->node;
+
+		/* Goes down to the next child that is not visited. */
+		if (frame->next < node->child_count) {
+			child = node->child[frame->next];
+			frame->next++;
+			stack[depth].node = child;
+			stack[depth].next = 0;
+			depth++;
+			continue;
+		}
+
+		/* All the children are visited, so the walk goes back up. */
+		depth--;
+
+		/* A back reference names a group, which the search then has to remember. */
+		if (node->kind == ZED_RX_BACKREF && node->value <= REFERENCE_GROUP_MAX)
+			tree->referenced |= 1U << node->value;
+	}
+}
+
+/*
+ * Works out what a node holds from its children (which are finished), and
+ * joins the runs of character and assertion leaves of a concatenation that the
+ * resolver splits.
+ *
+ * A node is LIVE when a back reference or a group that a back reference names
+ * is in it: the search for back references goes into such a node and takes the
+ * ends of any other node as they are.  tree->referenced must be worked out.
+ *
+ * Procedure referenced: POSIX.1-2024 XSH regcomp (subexpression i starts at
+ * the i-th open parenthesis), so the groups under a node are the numbers from
+ * the lowest to the highest of its subtree.
  */
 static int
 finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
@@ -470,10 +589,11 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 	size_t low;
 	size_t high;
 	size_t i;
+	int linear;
 	int status;
 
 	/* Forgets what an earlier call said. */
-	node->flags &= ~(NODE_HAS_FLAGS | ZED_RX_NODE_RESOLVE);
+	node->flags &= ~(NODE_HAS_FLAGS | ZED_RX_NODE_RESOLVE | ZED_RX_NODE_LIVE | ZED_RX_NODE_LINEAR);
 
 	/* The groups under the node are low .. high - 1; the range is empty when low equals high. */
 	low = 0;
@@ -488,7 +608,14 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 
 	/* A back reference is what the search for references is needed for. */
 	if (node->kind == ZED_RX_BACKREF)
-		node->flags |= ZED_RX_NODE_HAS_BACKREF;
+		node->flags |= ZED_RX_NODE_HAS_BACKREF | ZED_RX_NODE_LIVE;
+
+	/* A group that a back reference names is one the search has to go into; only the low group numbers can be named. */
+	if (node->kind == ZED_RX_GROUP && node->value <= REFERENCE_GROUP_MAX) {
+		/* The bit of this group is set when some back reference names it. */
+		if ((tree->referenced & (1U << node->value)) != 0)
+			node->flags |= ZED_RX_NODE_LIVE;
+	}
 
 	/* A repetition that prefers the shorter match is itself a minimal one. */
 	if ((node->flags & ZED_RX_NODE_MINIMAL) != 0)
@@ -499,7 +626,7 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 	     i < node->child_count;
 	     i++) {
 		child = node->child[i];
-		node->flags |= child->flags & NODE_HAS_FLAGS;
+		node->flags |= child->flags & (NODE_HAS_FLAGS | ZED_RX_NODE_LIVE);
 
 		/* A child with no group adds nothing to the range. */
 		if (child->group_high <= child->group_low)
@@ -531,7 +658,12 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 	if ((node->flags & NODE_HAS_FLAGS) != 0)
 		node->flags |= ZED_RX_NODE_RESOLVE;
 
-	/* Joins the plain children of a concatenation the resolver splits, so that a long literal is one leaf. */
+	/* Marks a node whose preferred end is the lowest one; the children say it of themselves. */
+	linear = node_is_linear(node);
+	if (linear != 0)
+		node->flags |= ZED_RX_NODE_LINEAR;
+
+	/* Joins the leaves of a concatenation the resolver splits, so that a long literal is one leaf. */
 	if (node->kind == ZED_RX_CAT && (node->flags & ZED_RX_NODE_RESOLVE) != 0) {
 		status = bundle_children(tree, node);
 		if (status != REG_OK)
@@ -543,8 +675,72 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 }
 
 /*
- * Puts each run of two or more children that are not RESOLVE under one new
- * CAT, which takes the place of the run.
+ * Tells whether the only choices in a node are minimal repetitions of one
+ * character, so that the end the rules prefer is the lowest one from which the
+ * rest can go on.  The children of the node have been told already.
+ */
+static int
+node_is_linear(const struct zed_rx_node *node)
+{
+	const struct zed_rx_node *once;
+	const struct zed_rx_node *rest;
+	size_t i;
+
+	/* A node of one character or none ends in one way. */
+	switch (node->kind) {
+	case ZED_RX_EMPTY:
+	case ZED_RX_CHAR:
+	case ZED_RX_ANY:
+	case ZED_RX_SET:
+	case ZED_RX_ASSERT:
+		return 1;
+	case ZED_RX_GROUP:
+	case ZED_RX_CAT:
+		/* A group or a concatenation has only the choices of its children. */
+		for (i = 0;
+		     i < node->child_count;
+		     i++) {
+			if ((node->child[i]->flags & ZED_RX_NODE_LINEAR) == 0)
+				return 0;
+		}
+		return 1;
+	case ZED_RX_STAR:
+	case ZED_RX_OPT:
+		break;
+	default:
+		return 0;
+	}
+
+	/* A repetition that takes all it can prefers the highest end. */
+	if ((node->flags & ZED_RX_NODE_MINIMAL) == 0)
+		return 0;
+
+	/* The one time of a repetition: the child of a STAR or of the last OPT of a chain, or the first of a link. */
+	once = node->child[0];
+	rest = NULL;
+	if (node->kind == ZED_RX_OPT && once->kind == ZED_RX_CAT && (once->flags & ZED_RX_NODE_ITERATION) == 0) {
+		rest = once->child[1];
+		once = once->child[0];
+	}
+
+	/* Only one character per time leaves one way to each end. */
+	if (once->kind != ZED_RX_CHAR && once->kind != ZED_RX_ANY && once->kind != ZED_RX_SET)
+		return 0;
+
+	/* The copies after it have to be of the same kind. */
+	if (rest != NULL && (rest->flags & ZED_RX_NODE_LINEAR) == 0)
+		return 0;
+
+	/* Its only choices are how often the one character is taken. */
+	return 1;
+}
+
+/*
+ * Puts each run of two or more children that are CHAR, ANY, SET or ASSERT
+ * leaves under one new CAT, which takes the place of the run.  Each of these
+ * matches one length only.  A node that can match more than one length stays
+ * where it is: joined, two of them would be the longest together rather than
+ * each the longest in turn from the left.
  *
  * On failure the children of the node are the same nodes as before, in the
  * same order, though some runs are already joined.
@@ -563,18 +759,18 @@ bundle_children(struct zed_rx_tree *tree, struct zed_rx_node *node)
 	read = 0;
 	write = 0;
 	while (read < node->child_count) {
-		/* A child the resolver splits stays where it is. */
-		if ((node->child[read]->flags & ZED_RX_NODE_RESOLVE) != 0) {
+		/* A child that is not such a leaf stays where it is. */
+		if ((JOINED_KINDS & (1U << node->child[read]->kind)) == 0) {
 			node->child[write] = node->child[read];
 			write++;
 			read++;
 			continue;
 		}
 
-		/* Finds where the run of children that are not RESOLVE ends. */
+		/* Finds where the run of leaves ends. */
 		end = read;
 		while (end < node->child_count &&
-		       (node->child[end]->flags & ZED_RX_NODE_RESOLVE) == 0)
+		       (JOINED_KINDS & (1U << node->child[end]->kind)) != 0)
 			end++;
 
 		/* A run of one child stays as it is. */
@@ -585,7 +781,7 @@ bundle_children(struct zed_rx_tree *tree, struct zed_rx_node *node)
 			continue;
 		}
 
-		/* Makes the CAT that holds the run; it holds no group, back reference or minimal repetition. */
+		/* Makes the CAT that holds the run; leaves hold no group, back reference or minimal repetition. */
 		joined = __zed_rx_node_new(tree, ZED_RX_CAT);
 		if (joined == NULL)
 			goto failed;
@@ -598,7 +794,8 @@ bundle_children(struct zed_rx_tree *tree, struct zed_rx_node *node)
 				goto failed;
 		}
 
-		/* The CAT takes the place of the run. */
+		/* The CAT takes the place of the run; it holds only leaves, so its ends need no choice. */
+		joined->flags |= ZED_RX_NODE_LINEAR;
 		node->child[write] = joined;
 		write++;
 		read = end;
@@ -606,7 +803,7 @@ bundle_children(struct zed_rx_tree *tree, struct zed_rx_node *node)
 
 	node->child_count = write;
 
-	/* Succeeded: no run of two or more plain children is left. */
+	/* Succeeded: no run of two or more leaves is left. */
 	return REG_OK;
 
 failed:
@@ -623,81 +820,82 @@ failed:
 }
 
 /*
- * Makes an OPT, STAR or CAT node with one child.
+ * Makes the chain of the optional copies copy[min] .. copy[max - 1] of a
+ * repetition (min < max), nested so that a later copy is taken only after the
+ * earlier one: an OPT around a CAT of copy[min] and the next OPT, and so on,
+ * with the last copy alone in the innermost OPT.  The chain is made from the
+ * outside in, so nodes are made before their children are put in them.
+ * Returns the outermost OPT, or NULL when memory runs out.
+ *
+ * Every OPT of a minimal repetition is marked MINIMAL.  An OPT that a copy of
+ * the body comes before is marked TAIL: the repetition has taken part by then,
+ * so the rule on empty times of a repetition gives no reason to take an empty
+ * one there.
+ *
+ * Procedure referenced: POSIX.1-2024 XBD 9.3.6 and XBD 9.4.6.
  */
 static struct zed_rx_node *
-repeat_make(struct zed_rx_tree *tree, enum zed_rx_kind kind,
-		struct zed_rx_node *child, int minimal)
-{
-	struct zed_rx_node *node;
-	int status;
-
-	/* Makes the node. */
-	node = __zed_rx_node_new(tree, kind);
-	if (node == NULL)
-		return NULL;
-
-	/* A repetition that prefers fewer is marked; a CAT never is. */
-	if (minimal && kind != ZED_RX_CAT)
-		node->flags |= ZED_RX_NODE_MINIMAL;
-
-	/* Puts the child under it. */
-	status = __zed_rx_node_add_child(node, child);
-	if (status != REG_OK)
-		return NULL;
-
-	/* Succeeded: the node is made. */
-	return node;
-}
-
-/*
- * Makes what follows the min required copies of a repetition: one STAR over
- * copy[min] for no limit, or the chain of optional copies copy[min] ..
- * copy[max - 1], nested from the inside so that a later copy is taken only
- * after the earlier one.  Returns NULL for none (max equal to min) or when
- * memory runs out (the caller tells the two apart by min and max).
- */
-static struct zed_rx_node *
-repeat_tail(struct zed_rx_tree *tree, struct zed_rx_node **copy, int min,
+optional_chain(struct zed_rx_tree *tree, struct zed_rx_node **copy, int min,
 		int max, int minimal)
 {
-	struct zed_rx_node *tail;
-	struct zed_rx_node *inner;
+	struct zed_rx_node *outer;
+	struct zed_rx_node *current;
+	struct zed_rx_node *cat;
+	struct zed_rx_node *next;
 	int status;
 	int i;
 
-	/* No limit: one star over a copy. */
-	if (max == -1) {
-		tail = repeat_make(tree, ZED_RX_STAR, copy[min], minimal);
-		return tail;
-	}
-
-	/* No optional copy: there is nothing after the required ones. */
-	if (max == min)
+	/* Makes the outermost optional copy; the loop fills it and each one it makes inside it. */
+	outer = __zed_rx_node_new(tree, ZED_RX_OPT);
+	if (outer == NULL)
 		return NULL;
 
-	/* Wraps the copies from the last one inwards: the last copy alone, then each earlier copy in front of the rest. */
-	tail = NULL;
-	for (i = max - 1;
-	     i >= min;
-	     i--) {
-		if (tail == NULL) {
-			inner = copy[i];
-		} else {
-			inner = repeat_make(tree, ZED_RX_CAT, copy[i], 0);
-			if (inner == NULL)
-				return NULL;
+	/* A repetition that prefers fewer is marked. */
+	if (minimal)
+		outer->flags |= ZED_RX_NODE_MINIMAL;
 
-			status = __zed_rx_node_add_child(inner, tail);
-			if (status != REG_OK)
-				return NULL;
-		}
+	/* Only the OPT around the first copy of the body has no copy before it. */
+	if (min > 0)
+		outer->flags |= ZED_RX_NODE_TAIL;
 
-		tail = repeat_make(tree, ZED_RX_OPT, inner, minimal);
-		if (tail == NULL)
+	/* Puts each copy but the last in front of the next optional one. */
+	current = outer;
+	for (i = min;
+	     i < max - 1;
+	     i++) {
+		cat = __zed_rx_node_new(tree, ZED_RX_CAT);
+		if (cat == NULL)
 			return NULL;
+
+		status = __zed_rx_node_add_child(current, cat);
+		if (status != REG_OK)
+			return NULL;
+
+		status = __zed_rx_node_add_child(cat, copy[i]);
+		if (status != REG_OK)
+			return NULL;
+
+		next = __zed_rx_node_new(tree, ZED_RX_OPT);
+		if (next == NULL)
+			return NULL;
+
+		status = __zed_rx_node_add_child(cat, next);
+		if (status != REG_OK)
+			return NULL;
+
+		/* A copy of the body comes before every inner OPT. */
+		next->flags |= ZED_RX_NODE_TAIL;
+		if (minimal)
+			next->flags |= ZED_RX_NODE_MINIMAL;
+
+		current = next;
 	}
 
+	/* The innermost OPT holds the last copy alone. */
+	status = __zed_rx_node_add_child(current, copy[max - 1]);
+	if (status != REG_OK)
+		return NULL;
+
 	/* Succeeded: the outermost optional copy. */
-	return tail;
+	return outer;
 }

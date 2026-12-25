@@ -6,10 +6,12 @@
  */
 
 /*
- * What tests/libc-regex-host-test.c and tests/libc-regex-backref-host-test.c
+ * What tests/libc-regex-host-test.c and tests/libc-regex-count-host-test.c
  * take from the host, compiled with the host's headers: the character classes,
- * whose type has another size there, a UTF-8 locale, an allocator that can be
- * told to fail, and a time limit that starts the program again.
+ * whose type has another size there, the length of its longest character, a
+ * UTF-8 locale, an allocator that can be told to fail and says whether the
+ * failure was of a realloc to fewer bytes, and a time limit that starts the
+ * program again.
  */
 
 #define _DEFAULT_SOURCE
@@ -17,6 +19,7 @@
 #include <locale.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -32,11 +35,17 @@ static long allocations_left = -1;
 /* How many bytes the allocations may still have in all, or -1 when there is no limit. */
 static long bytes_left = -1;
 
+/* 1 when the allocation made to fail was a realloc to fewer bytes than the block has. */
+static int failed_shrink;
+
 /* The command that starts the program again when the time limit ends. */
 static char *const *restart_command;
 
 int test_use_utf8(void);
+size_t __libc_mb_cur_max(void);
 long test_fail_after(long count);
+int test_failed_shrink(void);
+size_t __sanitizer_get_allocated_size(const volatile void *memory);
 void test_limit_bytes(long bytes);
 void test_restart_after(long milliseconds, char *const *command);
 unsigned int zed_wctype(const char *name);
@@ -70,6 +79,21 @@ test_use_utf8(void)
 }
 
 /*
+ * What MB_CUR_MAX of the zedBSD headers calls: the host's answer.
+ */
+size_t
+__libc_mb_cur_max(
+	void)
+{
+	size_t longest;
+
+	longest = (size_t)MB_CUR_MAX;
+
+	/* Reports the longest character of the host's locale. */
+	return longest;
+}
+
+/*
  * Makes the allocation after count more ones fail; -1 makes none fail.
  * Returns how many were still to succeed, -1 when the failure had happened.
  */
@@ -82,8 +106,24 @@ test_fail_after(
 	left = allocations_left;
 	allocations_left = count;
 
+	/* A new failure asked for has not happened to anything yet. */
+	if (count >= 0)
+		failed_shrink = 0;
+
 	/* Reports what was left of the count before. */
 	return left;
+}
+
+/*
+ * Tells whether the allocation that failed since test_fail_after last asked
+ * for a failure was a realloc to fewer bytes than the block had.
+ */
+int
+test_failed_shrink(
+	void)
+{
+	/* Reports what the realloc that failed noted. */
+	return failed_shrink;
 }
 
 /*
@@ -218,12 +258,20 @@ __wrap_realloc(
 	size_t size)
 {
 	void *moved;
+	size_t held;
 	int fails;
 
 	/* The linker sends every realloc of the test here. */
 	fails = allocation_fails(size);
-	if (fails)
+	if (fails) {
+		/* AddressSanitizer, which the tests are built with, knows the size of the block. */
+		held = 0;
+		if (memory != NULL)
+			held = __sanitizer_get_allocated_size(memory);
+		if (size < held)
+			failed_shrink = 1;
 		return NULL;
+	}
 	moved = __real_realloc(memory, size);
 
 	/* Reports what the host gave. */

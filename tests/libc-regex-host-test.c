@@ -32,8 +32,11 @@
 /* The longest the matches of the speed part may take in all, in seconds. */
 #define SPEED_SECONDS 180
 
-/* The most bytes that the uses of a short pattern with many empty paths take in all. */
-#define PATH_BYTES (1024L * 1024)
+/*
+ * The most bytes that the uses of a short pattern with many empty paths take in all.
+ * A pattern of 64 branches takes about 1.4 MB to compile and match; keeping every path takes far more.
+ */
+#define PATH_BYTES (2L * 1024 * 1024)
 
 /* The compilation flags of the table, by short names. */
 #define ERE REG_EXTENDED
@@ -191,14 +194,19 @@ static const struct regex_case cases[] = {
 	{"(a){0}b\\1", ERE, "b", 0, "none"},
 	{"(a)|b\\1", ERE, "b", 0, "none"},
 
-	/* The string is the last one matched, which can be in an earlier round than the one reported. */
-	{"(a|(b))*c\\2", ERE, "bacb", 0, "(0,4)(1,2)(-1,-1)"},
+	/*
+	 * A back reference reads what the group matched in the last round that
+	 * counts: each round of an enclosing repetition clears the groups inside
+	 * it, and a group that took no part has no string (XBD 9.3.6).
+	 */
+	{"\\(a\\(b\\)*\\)*\\2", BRE, "abab", 0, "none"},
+	{"(a|(b))*c\\2", ERE, "bacb", 0, "none"},
 	{"(a|(b))*c\\2", ERE, "bac", 0, "none"},
-	{"\\(x\\(a\\)*\\)*-\\2$", BRE, "xax-a", 0, "(0,5)(2,3)(-1,-1)"},
-	{"((ab?)c|d)*\\2$", ERE, "abcdab", 0, "(0,6)(3,4)(-1,-1)"},
-	{"(((a)|b)*x)*\\3$", ERE, "abxbxa", 0, "(0,6)(3,5)(3,4)(-1,-1)"},
-	{"(b(a*)|c)*d\\2", ERE, "bacbcd", 0, "(0,6)(4,5)(-1,-1)"},
-	{"((a|c)|b\\2)*x", ERE, "acbcx", 0, "(0,5)(2,4)(-1,-1)"},
+	{"\\(x\\(a\\)*\\)*-\\2$", BRE, "xax-a", 0, "none"},
+	{"((ab?)c|d)*\\2$", ERE, "abcdab", 0, "none"},
+	{"(((a)|b)*x)*\\3$", ERE, "abxbxa", 0, "none"},
+	{"(b(a*)|c)*d\\2", ERE, "bacbcd", 0, "none"},
+	{"((a|c)|b\\2)*x", ERE, "acbcx", 0, "(3,5)(3,4)(3,4)"},
 
 	/* Lines. */
 	{"^(a*)", ERE, "a", REG_NOTBOL, "none"},

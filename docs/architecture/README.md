@@ -22,6 +22,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [C compiler toolchain](cc-toolchain.md):
   The base system's own C compiler, assembler and link editor: programs,
   parts, targets, object formats and language versions.
+- [Regular expressions of the C library](libc-regex.md):
+  The `regcomp` family: its files, the stages of a match, which match is
+  chosen, the limits and the locale.
 - [HAL and BSP architecture](hal-and-bsp.md):
   Hardware Abstraction Layer (HAL) subsystems, contract with the kernel,
   step-by-step procedures for adding a new CPU architecture and adding a new
