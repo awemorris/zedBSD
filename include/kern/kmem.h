@@ -35,6 +35,10 @@ kern_free(
  * up by then, calls it once at its start.  Without a call nothing is set
  * aside and such an allocation fails.
  *
+ * The reserve is not the calling driver's own: any caller's large allocation
+ * may take from it, one that is kept for long too, and holds its part until
+ * it is freed.
+ *
  * Input: size, the reserve's bytes, at least two pages.
  * Output: 0 on success; the reserve is kept for the life of the kernel.
  * Precondition: thread context or the boot; no spinlock held.

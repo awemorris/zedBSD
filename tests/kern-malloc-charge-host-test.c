@@ -27,7 +27,11 @@
  *  - without kern_memory_reserve() a large allocation the HAL has no run for
  *    fails; with the reserve set aside such an allocation comes from it,
  *    changes no book, and goes back to it; a short request, a refusal of the
- *    floor and the HAL's own allocations do not use it.
+ *    floor and the HAL's own allocations do not use it;
+ *  - the first block of the reserve and its first refusal are logged once
+ *    each, outside the heap's lock;
+ *  - a second release of a block of the reserve, a pointer into the middle
+ *    of one and an unknown pointer stop the kernel, outside the heap's lock.
  *
  * Build and run through tests/kern-malloc-charge-host-test.sh.  The last line
  * is "kern-malloc-charge-host-test: PASS".
@@ -42,6 +46,9 @@
 void abort(void);
 void *aligned_alloc(unsigned long, unsigned long);
 void free(void *);
+int fork(void);
+int waitpid(int, int *, int);
+void _exit(int);
 
 #define CHECK(condition)						\
 	do {								\
@@ -69,9 +76,18 @@ static unsigned long books_takes;
 static unsigned long books_cancels;
 static int books_refuse;
 
+/* How many lines the kernel logged. */
+static unsigned log_lines;
+
+/* The exit status of a child that stops where it should, once it expects to. */
+#define FATAL_STATUS 42
+static bool fatal_expected;
+
 void
 hal_fatal(const char *file, int line, const char *message)
 {
+	if (fatal_expected && atomic_load_acquire(&kernel_heap_lock) == 0U)
+		_exit(FATAL_STATUS);
 	printf("FAIL hal_fatal %s:%d: %s\n", file, line, message);
 	fflush(NULL);
 	abort();
@@ -125,6 +141,14 @@ hal_printf(const char *format, ...)
 {
 	(void)format;
 	return 0;
+}
+
+void
+kern_logf(const char *format, ...)
+{
+	CHECK(atomic_load_acquire(&kernel_heap_lock) == 0U);
+	log_lines++;
+	(void)format;
 }
 
 unsigned long
@@ -306,7 +330,7 @@ test_reserve_absent(void)
 	hal_refuse = 0;
 	CHECK(hal_alloc_calls == calls + 2);
 	CHECK(kernel_reserve.first == NULL && kernel_reserve.begin == NULL);
-	CHECK(kernel_reserve.largest_failed_allocation != 0);
+	CHECK(log_lines == 0);
 	CHECK(books_pinned == 0 && books_inflight == 0 && hal_live == 0);
 }
 
@@ -359,6 +383,7 @@ test_reserve_use(void)
 	hal_refuse = 1;
 	block = kern_malloc(800000U);
 	CHECK(block != NULL && in_reserve(block));
+	CHECK(log_lines == 1);
 	kern_memset(block, 0xa5, 800000U);
 	kern_free(block);
 	block = kern_calloc(1U, 800000U);
@@ -393,6 +418,7 @@ test_reserve_use(void)
 			break;
 	}
 	CHECK(count == 7U);
+	CHECK(log_lines == 2);
 
 	/* The first block given back is there for the next request, while the rest stay out. */
 	count--;
@@ -423,6 +449,52 @@ test_reserve_use(void)
 	CHECK(books_pinned == pinned && hal_live == live);
 }
 
+/* Releases a pointer in a child; tells whether the kernel stopped for it. */
+static bool
+free_is_fatal(void *pointer, void *second)
+{
+	int child;
+	int status;
+
+	fflush(NULL);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		fatal_expected = true;
+		kern_free(pointer);
+		if (second != NULL)
+			kern_free(second);
+		_exit(0);
+	}
+	CHECK(waitpid(child, &status, 0) == child);
+	CHECK(status == 0 || status == FATAL_STATUS << 8);
+	return status != 0;
+}
+
+/* Releases that are no allocation's. */
+static void
+test_reserve_invalid(void)
+{
+	uint8_t *block;
+
+	hal_refuse = 1;
+	block = kern_malloc(4U * KERN_PAGE_SIZE);
+	hal_refuse = 0;
+	CHECK(in_reserve(block));
+
+	/* One release is good; the second one, and a pointer into the block, are not. */
+	CHECK(!free_is_fatal(block, NULL));
+	CHECK(free_is_fatal(block, block));
+	CHECK(free_is_fatal(block + 16, NULL));
+	CHECK(free_is_fatal(block + KERN_PAGE_SIZE, NULL));
+
+	/* The same stop as an unknown pointer's. */
+	CHECK(free_is_fatal(&fatal_expected, NULL));
+
+	kern_free(block);
+	CHECK(kernel_reserve.errors == 0 && kernel_reserve.current_bytes == 0);
+}
+
 int
 main(void)
 {
@@ -433,6 +505,8 @@ main(void)
 	test_reserve_absent();
 	test_reserve_set();
 	test_reserve_use();
+	CHECK(log_lines == 2);
+	test_reserve_invalid();
 	CHECK(hal_live == 1);
 	printf("kern-malloc-charge-host-test: PASS\n");
 	return 0;

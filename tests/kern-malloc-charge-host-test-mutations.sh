@@ -9,13 +9,16 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-WORK=${1:-$ROOT/build/tmp/kern-malloc-charge-mut}
+mkdir -p "$ROOT/build/tmp"
+WORK=${1:-$(mktemp -d "$ROOT/build/tmp/kern-malloc-charge-mut.XXXXXX")}
 mkdir -p "$WORK"
+echo "work directory: $WORK"
 exec /usr/bin/python3 - "$ROOT" "$WORK" <<'PYEOF'
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 
 root = sys.argv[1]
 work = sys.argv[2]
@@ -53,8 +56,8 @@ MUTATIONS = [
     ("K11", E, "\t\tif (kind != KERNEL_LARGE_CHARGED || size < KERNEL_LARGE_THRESHOLD)\n",
      "\t\tif (kind != KERNEL_LARGE_CHARGED)\n",
      "a short request uses the reserve"),
-    ("K12", E, "pages * KERN_PAGE_SIZE - header_size);\n\t\tkernel_heap",
-     "size);\n\t\tkernel_heap",
+    ("K12", E, "kern_heap_alloc(&kernel_reserve, pages * KERN_PAGE_SIZE - KERNEL_LARGE_HEADER);",
+     "kern_heap_alloc(&kernel_reserve, size + pages * 0U);",
      "the blocks of the reserve are not rounded"),
     ("K13", E, "\t\tkern_heap_free(&kernel_reserve, pointer);\n",
      "",
@@ -65,12 +68,22 @@ MUTATIONS = [
     ("K15", E, "\tif (taken) {\n\t\tkern_free(storage);\n",
      "\tif (taken) {\n",
      "the memory of a second call is not given back"),
+    ("K16", E, "\t\tif (invalid)\n\t\t\tkernel_free_invalid(address, __builtin_return_address(0));\n",
+     "\t\t(void)invalid;\n",
+     "a wrong release into the reserve is ignored"),
+    ("K17", E, "\t\tfirst = !kernel_reserve_served;\n",
+     "\t\tfirst = true;\n",
+     "every block of the reserve is logged"),
+    ("K18", E, "\t\tfirst = !kernel_reserve_refused;\n",
+     "\t\tfirst = true;\n",
+     "every refusal of the reserve is logged"),
 ]
 
+# Nothing is removed: each run writes its copies in a directory of its own.
+run_dir = tempfile.mkdtemp(prefix="run-", dir=work)
 bad = 0
 for ident, path, old, new, what in MUTATIONS:
-    tree = os.path.join(work, ident)
-    shutil.rmtree(tree, ignore_errors=True)
+    tree = os.path.join(run_dir, ident)
     os.makedirs(os.path.join(tree, "src/kern"))
     os.makedirs(os.path.join(tree, "tests"))
     for name in SOURCES:
