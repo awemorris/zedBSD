@@ -232,7 +232,8 @@ struct h264sw_decoder {
  * Makes a decoder in its start state.
  *
  * thread_count: the threads that decode a picture, the caller's
- * included: 1 the caller alone; 0 the number of processors online, at
+ * included: 1 the caller alone; 0 the number of processors online, one
+ * fewer where that is three or more and all of them would be taken, at
  * most H264SW_RECON_THREADS_MAX; a larger number counts as
  * H264SW_RECON_THREADS_MAX.  The caller's thread parses each picture
  * and the others reconstruct the samples and deblock beside it (named

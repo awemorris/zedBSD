@@ -275,6 +275,9 @@ MIKUSCAPE_LICENSES = \
 	libwebp-PATENTS.txt=userland/desktop/libwebp/libwebp-PATENTS
 MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
+# What an earlier build of the directory left in share/licenses that the list no longer has (dist removes it).
+MIKUSCAPE_LICENSE_STRAYS = $(filter-out $(MIKUSCAPE_LICENSE_COPIES),$(wildcard $(MIKUSCAPE_WIN32_DIST)/share/licenses/*))
+
 MIKUSCAPE_ZIP := $(MIKUSCAPE_WIN32_BUILD)/Mikuscape-$(MIKUSCAPE_VERSION)-$(WIN32_NAME).zip
 
 WIN32_SOURCES_browser := $(LIBBROWSER_CORE_SOURCES) \
@@ -344,6 +347,7 @@ all: layers libbrowser-core libraries vulkan $(MIKUSCAPE_WIN32_OBJ)/toolchain.tx
 program: $(MIKUSCAPE_PROGRAM) $(MIKUSCAPE_DEBUG)
 dist: $(MIKUSCAPE_WIN32_DIST)/Mikuscape.exe $(MIKUSCAPE_SHARE_COPIES) $(MIKUSCAPE_LICENSE_COPIES) \
 	$(MIKUSCAPE_WIN32_DIST)/share/certs/ca-certificates.pem
+	$(if $(MIKUSCAPE_LICENSE_STRAYS),rm -f $(MIKUSCAPE_LICENSE_STRAYS))
 zip: $(MIKUSCAPE_ZIP)
 icon: $(MIKUSCAPE_ICON)
 

@@ -1,5 +1,5 @@
 # The settings domain's texts in fr (mk/tools/tr.py update).
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:594
 msg	Settings	Réglages
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	Modifier l'apparence et le fonctionnement de {1}.
@@ -39,7 +39,7 @@ msg	Choose which applications may notify you.	Choisir quelles applications peuve
 msg	Sound	Son
 # userland/desktop/locale/settings.keys:22
 msg	Volume and the sound output.	Volume et sortie audio.
-# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:95
+# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:104
 msg	Display	Affichage
 # userland/desktop/locale/settings.keys:24
 msg	Arrange the displays and set their resolution and brightness.	Organiser les écrans et régler leur résolution et luminosité.
@@ -323,7 +323,7 @@ msg	UTC	UTC
 msg	Cancel	Annuler
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	Fermer
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:258
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:886
 msg	Back	Retour
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	Connexion à {1}...
@@ -355,30 +355,32 @@ msg	Could not join {1} ({2}).	Impossible de rejoindre {1} ({2}).
 msg	Network settings are not available on this desktop.	Les paramètres réseau ne sont pas disponibles sur ce bureau.
 # userland/desktop/settings/network.c:864
 msg	Wait for the network to answer, then try again.	Attendez la réponse du réseau puis réessayez.
-# userland/desktop/settings/page-about.c:88
+# userland/desktop/settings/page-about.c:97
 msg	Computer name	Nom de l'ordinateur
-# userland/desktop/settings/page-about.c:89
+# userland/desktop/settings/page-about.c:98
 msg	Processor	Processeur
-# userland/desktop/settings/page-about.c:93
+# userland/desktop/settings/page-about.c:102
 msg	Processors	Processeurs
-# userland/desktop/settings/page-about.c:94, userland/desktop/settings/page-display.c:820
+# userland/desktop/settings/page-about.c:103, userland/desktop/settings/page-display.c:820
 msg	Graphics	Graphismes
-# userland/desktop/settings/page-about.c:99
+# userland/desktop/settings/page-about.c:108
 msg	Memory	Mémoire
-# userland/desktop/settings/page-about.c:100
+# userland/desktop/settings/page-about.c:109
 msg	This computer	Cet ordinateur
-# userland/desktop/settings/page-about.c:113
-msg	Operating system	Système d'exploitation
-# userland/desktop/settings/page-about.c:114
-msg	Kernel	Noyau
-# userland/desktop/settings/page-about.c:115
-msg	Architecture	Architecture
-# userland/desktop/settings/page-about.c:117
-msg	Up for	Temps de fonctionnement
-# userland/desktop/settings/page-about.c:118
-msg	Software	Logiciel
 # userland/desktop/settings/page-about.c:122
+msg	Operating system	Système d'exploitation
+# userland/desktop/settings/page-about.c:123
+msg	Kernel	Noyau
+# userland/desktop/settings/page-about.c:124
+msg	Architecture	Architecture
+# userland/desktop/settings/page-about.c:126
+msg	Up for	Temps de fonctionnement
+# userland/desktop/settings/page-about.c:127
+msg	Software	Logiciel
+# userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	Afficher à nouveau l'écran d'accueil
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:684
+msg	Licenses	Licences
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	Ce bureau n'a pas de Bluetooth.
 # userland/desktop/settings/page-bluetooth.c:386
@@ -761,6 +763,20 @@ msg	Only an administrator can change the login screen's language.	Seul un admini
 msg	Your password is wrong.	Votre mot de passe est incorrect.
 # userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	Un autre changement est en cours. Réessayez dans un instant.
+# userland/desktop/settings/page-licenses.c:699
+msg	Added packages	Paquets ajoutés
+# userland/desktop/settings/page-licenses.c:709, userland/desktop/settings/page-licenses.c:992
+msg	The license index has errors.	L'index des licences contient des erreurs.
+# userland/desktop/settings/page-licenses.c:786, userland/desktop/settings/page-licenses.c:927, userland/desktop/settings/page-licenses.c:1128
+msg	{1} cannot be read.	Impossible de lire {1}.
+# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:921
+msg	Part of {1} could not be read.	Impossible de lire une partie de {1}.
+# userland/desktop/settings/page-licenses.c:801
+msg	{1} more are in {2}.	{1} autres se trouvent dans {2}.
+# userland/desktop/settings/page-licenses.c:1166
+msg	The rest is in {1}.	La suite se trouve dans {1}.
+# userland/desktop/settings/page-licenses.c:1211
+msg	Other files	Autres fichiers
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	Apparence sombre
 # userland/desktop/settings/page-look.c:129
@@ -1277,9 +1293,9 @@ msg	IPv6 link-local	IPv6 lien-local
 msg	Static address	Adresse statique
 # userland/desktop/settings/page-wired.c:443
 msg	Not known	Inconnu
-# userland/desktop/settings/search.c:286
+# userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	Aucun résultat pour "{1}".
-# userland/desktop/settings/search.c:530
+# userland/desktop/settings/search.c:534
 msg	Coming in a later version	Disponible dans une version ultérieure
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	Aucun dossier personnel à analyser.
@@ -1289,9 +1305,9 @@ msg	The folder could not be read ({1}).	Impossible de lire le dossier ({1}).
 msg	The Trash could not be emptied ({1}).	Impossible de vider la corbeille ({1}).
 # userland/desktop/settings/storage.c:167
 msg	Some items could not be removed from the Trash ({1}).	Certains éléments n'ont pas pu être supprimés de la corbeille ({1}).
-# userland/desktop/settings/titlebar.c:227
+# userland/desktop/settings/titlebar.c:231
 msg	Search settings	Rechercher dans les réglages
-# userland/desktop/settings/ui.c:589
+# userland/desktop/settings/ui.c:597
 msg	Search	Rechercher
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	Ignorer

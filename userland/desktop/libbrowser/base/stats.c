@@ -337,6 +337,7 @@ static const char *const stats_names[] = {
 	"paint.reframe.bytes",
 	"paint.reframe.whole.count",
 	"style.frame.engines.count",
+	"style.frame.sheets.parsed.count",
 	"canvas.records.count",
 	"canvas.settles.count",
 	"canvas.quads.count",
