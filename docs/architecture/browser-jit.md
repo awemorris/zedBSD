@@ -53,7 +53,7 @@ otherwise.
 |---|---|
 | unset or `0` | The interpreter only. |
 | `1` | Units that run often get baseline code. |
-| `2` | As `1`, and hot functions and loops get optimized versions. No type record is read yet, so a version has typed code only with `BROWSER_JIT_OPT_ASSUME`. |
+| `2` | As `1`, and hot functions and loops get optimized versions, typed by what the unit's numbers were seen to be (see [Specialization by the types of numbers](#specialization-by-the-types-of-numbers)). |
 
 There is no build option. The target decides, at compile time, whether there
 is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
@@ -498,9 +498,21 @@ instructions (direct `eval`, scope lookup by name and the like) are refused.
 to be (`struct vm_jit_ir_types`): for each instruction the bits of
 `enum vm_jit_ir_seen` (an operand was an int32, another number or no number;
 a result of int32s was no int32), and what to assume of an instruction with
-no record. **No type record is read yet**: the versions give the builder the
-assumption alone (`BROWSER_JIT_OPT_ASSUME`), and `ir-mode.c` passes `NULL`,
-so with the default assumption no specialized graph is made.
+no record. The versions give the builder a copy of the unit's type feedback
+(`feedback.c`), taken when the graph is built, so that one graph is made from
+one reading of the record; the assumption (`BROWSER_JIT_OPT_ASSUME`, nothing by
+default) only counts for an instruction whose record is empty. `ir-mode.c`
+passes `NULL`, so the graphs of `BROWSER_JIT_IR_ONLY=1` are not specialized.
+
+The record is a byte for each kind, written by the baseline code and the
+instructions' functions of a unit in mode 2, by the step for an instruction the
+code left to it, and by the exit of a version when an operation of int32s gave
+no int32 (which the step, seeing only the operands, cannot). Bytes are only
+ever set. So an operation that exits without being forced adds to the record a
+kind the version's copy lacked, and the version made again differs: one
+instruction goes from int32 operations to double operations to the generic form
+and stops there, which bounds how often a version can be made and given up for
+it (the limits of rebuilds and of exits stay as they are).
 
 With a record, `ir-type.c` turns an arithmetic, bit, comparison or equality
 instruction on numbers alone, and `!` of its results, into **typed
@@ -551,7 +563,10 @@ that `BROWSER_JIT_SEAL_MISSES` of them seal the region.
 **Leaving.** Where a typed operation cannot take its operands (or at a loop
 head, when the script is to stop), a version calls `vm_jit_leave`, which
 writes its values back into the frame and returns `INTERPRETER_STEP`: the
-interpreter runs that instruction. After `BROWSER_JIT_DEOPT_MAX` such exits a
+interpreter runs that instruction. When the operation gave a number that no
+int32 holds, the exit also writes that into the type feedback (not an exit the
+stress or a test forced); the operands the dispatcher records before the step.
+After `BROWSER_JIT_DEOPT_MAX` such exits a
 version is given up, and the entry point counts again, twice as long each
 time; after the third rebuild it gets no more. A unit the compiler does not
 take (handlers, a generator, too long) is never looked at again, an entry
@@ -670,7 +685,7 @@ Correct means the same output, exceptions and side effects as with
 | with `BROWSER_JIT_CALL_FAR=1` | The far form of calls. |
 | `BROWSER_JIT_IR_ONLY=1 BROWSER_JIT_VERIFY_IR=1` | Flows and unspecialized graphs against the verifier. |
 | `BROWSER_JIT_IR_ONLY=2` | That no register called dead at a loop head is read. |
-| `BROWSER_JIT=2 BROWSER_JIT_BASELINE=1 BROWSER_JIT_OPT=3 BROWSER_JIT_LOOP_WEIGHT=1 BROWSER_JIT_SEAL_BYTES=0 BROWSER_JIT_VERIFY_IR=1` | Versions made at once, their graphs checked; add `BROWSER_JIT_OPT_ASSUME=1` or `2` for typed code and its exits, and `BROWSER_JIT_STRESS_EXIT=7` for forced ones. |
+| `BROWSER_JIT=2 BROWSER_JIT_BASELINE=1 BROWSER_JIT_OPT=3 BROWSER_JIT_LOOP_WEIGHT=1 BROWSER_JIT_SEAL_BYTES=0 BROWSER_JIT_VERIFY_IR=1` | Versions made at once, their graphs checked; `BROWSER_JIT_OPT_ASSUME=1` or `2` types instructions that never ran as well, and `BROWSER_JIT_STRESS_EXIT=7` forces exits. |
 
 Combine them with the collector's stress variables (`VM_GC_MOVE`,
 `VM_GC_VERIFY` and their relatives) when a change touches values or objects.
