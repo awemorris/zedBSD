@@ -33,7 +33,8 @@
 /*
  * The one remote fence in progress.  Only the holder of hart_fence_lock
  * writes it, before it raises the targets; the targets read it until they
- * clear their bit of hart_fence_pending.
+ * clear their bit of hart_fence_pending.  Once a holder has failed, the record
+ * is neither written nor read again (hart_fence_abandoned).
  */
 struct hart_fence {
 	unsigned kind;		/* a SBI_FENCE_ value */
@@ -55,8 +56,14 @@ static uint32_t hart_fence_lock;
 static struct hart_fence hart_fence_request;
 static uint32_t hart_fence_pending;
 
-static void finish_abandoned_fence(void);
-static uint32_t fence_owing(void);
+/*
+ * Set once a hart gave up the fence lock on its way to stop: its targets may
+ * still be running its fence, so the record cannot be written under them, and
+ * from then every fence flushes everything.  It lives in .bss, which a restart
+ * clears.
+ */
+static uint32_t hart_fence_abandoned;
+
 static void describe_fence(unsigned kind, uint64_t start, uint64_t size, uint64_t asid);
 static void apply_fence(void);
 static uint32_t failed_harts(void);
@@ -442,6 +449,7 @@ sbi_hart_fence(
 	uint32_t held;
 	uint32_t pending;
 	uint32_t failed;
+	uint32_t abandoned;
 	int taken;
 
 	/* Finds which hart is asking. */
@@ -458,11 +466,12 @@ sbi_hart_fence(
 		sbi_hart_serve();
 	}
 
-	/* A holder that failed may have left harts that still owe it a run. */
-	finish_abandoned_fence();
+	/* Describes the fence, unless the record was given up. */
+	abandoned = __atomic_load_n(&hart_fence_abandoned, __ATOMIC_ACQUIRE);
+	if (!abandoned)
+		describe_fence(kind, start, size, asid);
 
-	/* Describes the fence, then asks the running harts other than this one. */
-	describe_fence(kind, start, size, asid);
+	/* Asks the running harts other than this one. */
 	targets = sbi_hart_running_set(set) & ~(1U << self);
 	__atomic_store_n(&hart_fence_pending, targets, __ATOMIC_RELEASE);
 	sbi_hart_send(targets, SBI_REQUEST_FENCE);
@@ -488,7 +497,7 @@ sbi_hart_fence(
 
 /*
  * Gives up the fence lock if the calling hart holds it, as a hart that fails
- * will not come back to release it.
+ * will not come back to release it, and gives up the record with it.
  */
 void
 sbi_hart_release_fence(
@@ -497,10 +506,15 @@ sbi_hart_release_fence(
 	uint64_t self;
 	uint32_t held;
 
-	/* Frees the lock only where this hart's number is in it. */
+	/* Only this hart can free a lock that holds its number. */
 	self = sbi_hart_current();
-	held = (uint32_t)self + 1U;
-	__atomic_compare_exchange_n(&hart_fence_lock, &held, 0U, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+	held = __atomic_load_n(&hart_fence_lock, __ATOMIC_RELAXED);
+	if (held != (uint32_t)self + 1U)
+		return;
+
+	/* The record is marked before the lock is free, so that the next holder sees it. */
+	__atomic_store_n(&hart_fence_abandoned, 1U, __ATOMIC_RELEASE);
+	__atomic_store_n(&hart_fence_lock, 0U, __ATOMIC_RELEASE);
 }
 
 /*
@@ -559,60 +573,6 @@ sbi_hart_wait_closed(
 	}
 }
 
-/*
- * Has the harts an abandoned fence still waits for run it, and waits until
- * none owes it, so that none reads the record while it is written.  After a
- * fence that ran its course none does.
- */
-static void
-finish_abandoned_fence(
-	void)
-{
-	uint32_t owing;
-
-	/* Looks for harts that still owe a run. */
-	owing = fence_owing();
-	if (owing == 0)
-		return;
-
-	/* Asks them again, as the failed holder may not have reached them. */
-	sbi_hart_send(owing, SBI_REQUEST_FENCE);
-
-	/* Waits for them, serving the requests they make meanwhile. */
-	while (owing != 0) {
-		sbi_hart_serve();
-		owing = fence_owing();
-	}
-}
-
-/*
- * Gives the harts that have a fence to run or are running one, a bit each,
- * without those that failed.
- */
-static uint32_t
-fence_owing(
-	void)
-{
-	uint32_t owing;
-	uint32_t hart;
-	uint32_t requests;
-	uint32_t failed;
-
-	/* The harts that have not said they ran it, and those asked and not yet at it. */
-	owing = __atomic_load_n(&hart_fence_pending, __ATOMIC_ACQUIRE);
-	for (hart = 0; hart < SBI_HART_MAX; hart++) {
-		requests = __atomic_load_n(&hart_records[hart].requests, __ATOMIC_ACQUIRE);
-		if ((requests & SBI_REQUEST_FENCE) != 0)
-			owing |= 1U << hart;
-	}
-
-	/* A failed hart will run nothing. */
-	failed = failed_harts();
-
-	/* Succeeded: the harts to wait for. */
-	return owing & ~failed;
-}
-
 /* Writes the fence record the targets read. */
 static void
 describe_fence(
@@ -659,6 +619,16 @@ apply_fence(
 {
 	uint64_t address;
 	uint64_t index;
+	uint32_t abandoned;
+
+	/* A record given up is not read: everything is flushed. */
+	abandoned = __atomic_load_n(&hart_fence_abandoned, __ATOMIC_ACQUIRE);
+	if (abandoned) {
+		__asm__ volatile("fence.i\n\tsfence.vma" : : : "memory");
+
+		/* Every kind of fence is covered. */
+		return;
+	}
 
 	/* An instruction fence covers the whole hart. */
 	if (hart_fence_request.kind == SBI_FENCE_I) {

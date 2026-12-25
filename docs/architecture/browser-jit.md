@@ -1,7 +1,7 @@
 # The browser's JavaScript JIT
 
-Status: design. The baseline compiler and the intermediate code exist. No
-machine code is generated from the intermediate code.
+Status: the baseline compiler is on by default on x86_64, arm64 and
+riscv64 zedBSD and on x86_64 Linux. The optimizing compiler exists and is off by default.
 
 This document is for anyone about to change the just-in-time compiler of the
 browser engine. It says how a function comes to run as machine code, how that
@@ -46,12 +46,18 @@ frame and writes them back into the interpreter's frame where it leaves.
 
 ## Turning it on
 
-The compiler is **off** unless the environment variable `BROWSER_JIT` says
-otherwise.
+The environment variable `BROWSER_JIT` chooses the compilers. When it is not
+set, x86_64, arm64 and riscv64 zedBSD and x86_64 Linux run with `1`, and every
+other target (Windows among them) with `0` (`VM_JIT_MODE_DEFAULT` in `vm/jit/jit.h`).
+
+To choose for a browser started from the desktop, put a line `jit=0`, `jit=1`
+or `jit=2` into `~/.config/keiland/browser.conf` and start the browser again.
+The environment variable wins over the file. On Windows only the variable is
+read.
 
 | `BROWSER_JIT` | Effect |
 |---|---|
-| unset or `0` | The interpreter only. |
+| `0` | The interpreter only. |
 | `1` | Units that run often get baseline code. |
 | `2` | As `1`, and hot functions and loops get optimized versions. No type record is read yet, so a version has typed code only with `BROWSER_JIT_OPT_ASSUME`. |
 

@@ -192,34 +192,64 @@ void
 sbi_timer_wait_us(
 	uint64_t microseconds)
 {
-	uint64_t start;
-	uint64_t ticks;
-	uint64_t now;
-	uint64_t last;
-	uint32_t still;
+	struct sbi_wait wait;
+	int over;
 
-	/* Turns the time into counter ticks, rounding up. */
-	ticks = (microseconds * timer_timebase + TIMER_MICROSECONDS - 1U) / TIMER_MICROSECONDS;
-
-	/* Polls until that many have passed, or the counter stays where it is. */
-	start = sbi_timer_now();
-	last = start;
-	still = 0;
+	/* Polls until the time has passed, or the counter stays where it is. */
+	sbi_timer_wait_begin(&wait, microseconds);
 	for (;;) {
-		now = sbi_timer_now();
-		if (now - start >= ticks)
-			break;
-
-		/* A counter that moves is waited for. */
-		if (now != last) {
-			last = now;
-			still = 0;
-			continue;
-		}
-
-		/* One that never does is given up on. */
-		still++;
-		if (still >= TIMER_STALL_READS)
+		over = sbi_timer_wait_over(&wait);
+		if (over)
 			break;
 	}
+}
+
+/*
+ * Starts a wait of the given time.
+ */
+void
+sbi_timer_wait_begin(
+	struct sbi_wait *wait,
+	uint64_t microseconds)
+{
+	/* Turns the time into counter ticks, rounding up. */
+	wait->ticks = (microseconds * timer_timebase + TIMER_MICROSECONDS - 1U) / TIMER_MICROSECONDS;
+
+	/* The count starts from the counter as it is. */
+	wait->start = sbi_timer_now();
+	wait->last = wait->start;
+	wait->still = 0;
+}
+
+/*
+ * Tells whether a wait is over: its time has passed, or the counter has stayed
+ * where it is for TIMER_STALL_READS reads.
+ */
+int
+sbi_timer_wait_over(
+	struct sbi_wait *wait)
+{
+	uint64_t now;
+
+	/* The time has passed. */
+	now = sbi_timer_now();
+	if (now - wait->start >= wait->ticks)
+		return 1;
+
+	/* A counter that moves is waited for. */
+	if (now != wait->last) {
+		wait->last = now;
+		wait->still = 0;
+
+		/* The wait goes on. */
+		return 0;
+	}
+
+	/* One that never does is given up on. */
+	wait->still++;
+	if (wait->still >= TIMER_STALL_READS)
+		return 1;
+
+	/* Succeeded: the wait goes on. */
+	return 0;
 }
