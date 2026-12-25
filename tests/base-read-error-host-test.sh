@@ -126,6 +126,15 @@ printf 'keep\n' > "$WORK/kept.txt"
 check_fail "sort-o-dir" "$?" "$WORK/err" "$WORK/dir"
 check_eq "sort-o-kept" "keep" "$(cat "$WORK/kept.txt")"
 
+# sort -c does not call an input it could not read sorted.
+"$BIN/sort" -c "$WORK/dir" 2>"$WORK/err"
+check_fail "sort-c-dir" "$?" "$WORK/err" "$WORK/dir"
+
+# awk reports a program file it could not read; getline from one gives -1.
+"$BIN/awk" -f "$WORK/dir" < "$WORK/ok.txt" >"$WORK/out" 2>"$WORK/err"
+check_fail "awk-program-dir" "$?" "$WORK/err" "error reading source file $WORK/dir"
+check_eq "awk-getline-dir" "-1" "$("$BIN/awk" -v f="$WORK/dir" 'BEGIN { print (getline line < f) }' 2>/dev/null)"
+
 # sed -i keeps the original when the input fails part way: a getc that closes
 # the descriptor after the first bytes makes the next refill fail.
 cat > "$WORK/getc-fails.h" << 'EOF'
