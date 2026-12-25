@@ -97,6 +97,7 @@
  *   stop-nomem        a commit short of memory leaves the rest written and counted
  *   stop-refused      a disk that refuses the flush beside such a commit stops the volume
  *   stop-slow         tries of a slow disk are spaced from the end of the last one
+ *   line-shutdown-limit  a shutdown gives up a volume whose flush times out for ever
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -182,6 +183,7 @@ static void scenario_stop_call(void);
 static void scenario_stop_nomem(void);
 static void scenario_stop_refused(void);
 static void scenario_stop_slow(void);
+static void scenario_line_shutdown_limit(void);
 static void short_of_memory(uint64_t journal);
 static void failing_syncs(void);
 static void stopped_ends(void);
@@ -295,7 +297,8 @@ static const struct scenario scenarios[] = {
 	{ "stop-call", scenario_stop_call },
 	{ "stop-nomem", scenario_stop_nomem },
 	{ "stop-refused", scenario_stop_refused },
-	{ "stop-slow", scenario_stop_slow }
+	{ "stop-slow", scenario_stop_slow },
+	{ "line-shutdown-limit", scenario_line_shutdown_limit }
 };
 
 /*
@@ -2864,4 +2867,33 @@ scenario_stop_slow(void)
 	CHECK(stops_said == 0);
 	ANSWER(mount_sync_all(), EIO);
 	CHECK(stops_said == 1);
+}
+
+/*
+ * A flush that times out for ever: the shutdown's 17th preparation, with the
+ * tries 5 s apart for 12 and a minute apart after that, passes without the
+ * volume, which has been stopped.
+ */
+static void
+scenario_line_shutdown_limit(void)
+{
+	unsigned tries;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "a", NULL);
+	flush_error = ETIMEDOUT;
+
+	/* Plays init, one preparation after another. */
+	for (tries = 1; tries < 40; tries++) {
+		if (system_shutdown_prepare() == 0)
+			break;
+		if (tries <= 12)
+			pass_time(kern_ms_to_ticks(5000));
+		else
+			pass_time(kern_ms_to_ticks(60000));
+	}
+	printf("%u preparations\n", tries);
+	CHECK(tries == 17);
+	CHECK(fsync_inode(volume->m_root) == EROFS);
 }

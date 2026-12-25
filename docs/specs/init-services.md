@@ -316,8 +316,12 @@ the same way, calls `sync()` and asks `/dev/system` for the final action
 (`KERN_SYSTEM_HALT`, `KERN_SYSTEM_POWEROFF` or `KERN_SYSTEM_REBOOT`). If the
 kernel cannot cut the power, init halts instead. If the kernel refuses the
 action because the volumes cannot be written, init retries (every 5 seconds,
-then every 60 seconds, with a warning) and never halts or resets with the data
-unwritten. A shutdown preparation that fails, or a power cut that the platform
+then every 60 seconds, with a warning) and does not halt or reset while the
+kernel refuses. A volume whose writes keep failing holds the kernel for five
+minutes at most: the kernel then gives up what it still held for that volume,
+names the volume in its log and goes on. A volume that takes its data slowly
+without failures is always waited for. A shutdown preparation that fails, or a
+power cut that the platform
 cannot make, also shows the text console again, even after a quiet boot
 (`kmsg=quiet`), so that init's warning and the kernel's line can be read once
 the display has gone back to the console. A display that its driver cannot give

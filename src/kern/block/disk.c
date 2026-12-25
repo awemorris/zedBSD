@@ -114,6 +114,7 @@ struct bio_async_endpoint {
 };
 
 extern struct thread *thread_current(void) __attribute__((weak));
+extern void shutdown_limit_request(uint64_t) __attribute__((weak));
 extern bool hal_irq_disable(void) __attribute__((weak));
 extern void hal_irq_enable(void) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
@@ -2195,6 +2196,10 @@ bio_wait(
 			error = EINVAL;
 
 		spin_unlock_irqrestore(&bio->b_lock, irq);
+
+		/* A shutdown counts the time of a request that failed. */
+		if (error != 0 && shutdown_limit_request != NULL)
+			shutdown_limit_request(bio->b_submitted);
 		return error;
 	}
 
@@ -3804,6 +3809,7 @@ bio_admit(
 	bio->b_transferred = 0;
 	bio->b_error = 0;
 	bio->b_state = BIO_SUBMITTED;
+	bio->b_submitted = clock_ticks();
 	leaf->d_inflight++;
 	bio_inflight_link(leaf, bio);
 	disk_stats_start(leaf, bio, now);
