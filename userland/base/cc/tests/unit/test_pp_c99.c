@@ -849,13 +849,20 @@ test_variadic_macros(void)
 	run_standard(PP_STD_C99, "#define h(...) #__VA_ARGS__\nh(a,   b)", &result);
 	expect_text(&result, "\"a, b\"", 0, 0);
 
-	/* An empty argument is defined by C99, so -pedantic says nothing of it there, and C90 says so. */
+	/* An empty argument is defined by C99, so -pedantic says nothing of it there, and C90 says so unless in a system header or for the variadic parameter. */
 	memset(&config, 0, sizeof(config));
 	config.standard = PP_STD_C89;
 	config.pedantic = 1;
 	config.source = "#define e(a) a\ne()";
 	run_text(&config, &result);
 	expect_text(&result, "", 0, 1);
+	config.source = "#define F(...) 1\nF()";
+	run_text(&config, &result);
+	expect_text(&result, "1", 0, 1);
+	config.source = "#define G(a, ...) a\nG(, 1)";
+	run_text(&config, &result);
+	expect_text(&result, "", 0, 2);
+	config.source = "#define e(a) a\ne()";
 	config.standard = PP_STD_C99;
 	run_text(&config, &result);
 	expect_text(&result, "", 0, 0);
@@ -1048,16 +1055,16 @@ test_named_variadic(void)
 	config.standard = PP_STD_C89;
 	config.source = "#define F(a...) f(a)\nF()";
 	run_text(&config, &result);
-	expect_text(&result, "f ( )", 0, 2);
+	expect_text(&result, "f ( )", 0, 1);
 
-	/* A system header's definitions say nothing, in C89 too, and neither does a call of its macros without their variable arguments. */
+	/* A system header's definitions say nothing, in C89 too, and neither does a call of its macros with an omitted or explicit empty argument. */
 	tree_setup();
 	config.system_dir = tree_root;
-	config.source = "#include <named.h>\nSH(1) SV(1)";
+	config.source = "#include <named.h>\nSH(1) SV(1) SH(1,)";
 	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
 		config.standard = standards[index];
 		run_text(&config, &result);
-		expect_text(&result, "sh ( 1 ) sv ( 1 )", 0, 0);
+		expect_text(&result, "sh ( 1 ) sv ( 1 ) sh ( 1 , )", 0, 0);
 	}
 
 	/* A system header's call of the text's macros says nothing either; the definitions of the text are still the text's. */

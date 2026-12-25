@@ -1366,7 +1366,7 @@ collect_arguments(
 	 * The variable arguments are left out when the call ends at the named
 	 * ones.  A macro whose only parameter is variable cannot tell an empty
 	 * list from none, so its empty list counts as left out, except in ISO C
-	 * as named, which keeps the comma as gcc and clang do.
+	 * as named, which keeps the comma as gcc does (clang too from C99 on).
 	 */
 	if (macro->variadic != 0 && arguments->count + 1 == macro->param_count)
 		*omitted = 1;
@@ -1394,14 +1394,19 @@ collect_arguments(
 	}
 
 	/* An empty argument is allowed, but C90 does not define it; C99 does. */
-	if (pp->options->pedantic != 0 && pp->options->standard == PP_STD_C89) {
+	if (pp->options->pedantic != 0 &&
+	    pp->options->standard == PP_STD_C89 &&
+	    in_system_header(pp, macro) == 0) {
 		for (index = 0; index < arguments->count; index++) {
 			current = zc_vec_at(arguments, index);
 			if (only_comments(current) == 0)
 				continue;
 
-			/* The empty argument added above for a call that left it out is not one anybody wrote. */
+			/* The empty argument added above for a call that left it out is not one anybody wrote, and the variable parameter of a variadic macro is already diagnosed as a C99 extension. */
 			if (index >= given)
+				continue;
+
+			if (macro->variadic != 0 && index + 1 == macro->param_count)
 				continue;
 
 			if (pp->options->pedantic_errors != 0)
@@ -2559,6 +2564,7 @@ substitute_va_opt(
 	/* Substitutes the tokens as a replacement list of the macro, then applies the ## operators among them. */
 	begin = (size_t)(tokens - macro->body);
 	zc_vec_init(&inner, sizeof(struct pp_token));
+
 	/* A __VA_OPT__ gives its tokens only when there are variable arguments, so none are left out here. */
 	status = substitute_list(pp, macro, name, arguments, 0, expanded_cache, ready, begin, begin + count, &inner);
 	if (status < 0) {
