@@ -4383,6 +4383,119 @@ filter_append_arg(
 }
 
 /*
+ * Writes a multi-keyword contain value in its canonical order
+ * ([size | inline-size] layout style paint).  Single keywords, none, strict,
+ * content, and invalid values are left untouched (handled = 0).
+ */
+int
+css_contain_canonical(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_arena arena;
+	struct wb_units units;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	size_t words_seen;
+	unsigned bits;
+	int first;
+	int error;
+
+	*handled = 0;
+	if (!vm_string_equal_ascii(name, "contain"))
+		return 0;
+
+	/* Tokenizes the contain value to inspect its keywords. */
+	wb_units_init(&units);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+	if (count == 0U)
+		goto done;
+
+	/* Collects the combination keywords and rejects single, invalid, or duplicate forms. */
+	words_seen = 0U;
+	bits = 0U;
+	for (index = 0U; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (tokens[index].type != CSS_TOKEN_IDENT)
+			goto done;
+		if (css_ident_equal(&tokens[index], "size")) {
+			if ((bits & (1U | 16U)) != 0U)
+				goto done;
+			bits |= 1U;
+		} else if (css_ident_equal(&tokens[index], "inline-size")) {
+			if ((bits & (1U | 16U)) != 0U)
+				goto done;
+			bits |= 16U;
+		} else if (css_ident_equal(&tokens[index], "layout")) {
+			if ((bits & 2U) != 0U)
+				goto done;
+			bits |= 2U;
+		} else if (css_ident_equal(&tokens[index], "paint")) {
+			if ((bits & 4U) != 0U)
+				goto done;
+			bits |= 4U;
+		} else if (css_ident_equal(&tokens[index], "style")) {
+			if ((bits & 8U) != 0U)
+				goto done;
+			bits |= 8U;
+		} else {
+			goto done;
+		}
+		words_seen++;
+	}
+	if (words_seen <= 1U)
+		goto done;
+
+	/* Emits the keywords in canonical order without collapsing to content or strict. */
+	first = 1;
+	if ((bits & 1U) != 0U) {
+		error = filter_append(out, "size", 4U);
+		first = 0;
+	} else if ((bits & 16U) != 0U) {
+		error = filter_append(out, "inline-size", 11U);
+		first = 0;
+	}
+	if (error == 0 && (bits & 2U) != 0U) {
+		if (!first)
+			error = filter_append(out, " ", 1U);
+		if (error == 0)
+			error = filter_append(out, "layout", 6U);
+		first = 0;
+	}
+	if (error == 0 && (bits & 8U) != 0U) {
+		if (!first)
+			error = filter_append(out, " ", 1U);
+		if (error == 0)
+			error = filter_append(out, "style", 5U);
+		first = 0;
+	}
+	if (error == 0 && (bits & 4U) != 0U) {
+		if (!first)
+			error = filter_append(out, " ", 1U);
+		if (error == 0)
+			error = filter_append(out, "paint", 5U);
+	}
+	if (error == 0)
+		*handled = 1;
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&units);
+	return error;
+}
+
+/*
  * Writes a filter list in the canonical form the specified value serializes to: a bare zero gets its unit (blur's
  * length, hue-rotate's angle, a drop-shadow's lengths), a drop-shadow's color comes first (a hex color as rgb() or
  * rgba(), an identifier unescaped), and the amount of grayscale(), invert(), opacity() and sepia() is limited to one
@@ -8870,43 +8983,68 @@ values_single(
 		return 0;
 	}
 
-	/* contain takes none, strict, content, or any of size, layout, paint, style and inline-size. */
+	/* contain takes none, strict, content, or any of [size | inline-size], layout, style and paint without repeats. */
 	if (property == CSS_PROP_CONTAIN) {
 		size_t at;
+		size_t words_seen;
+		unsigned bits;
+		int alone;
 
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 0;
+		words_seen = 0U;
+		bits = 0U;
+		alone = 0;
 		for (at = 0; at < count; at++) {
 			if (tokens[at].type == CSS_TOKEN_WHITESPACE)
 				continue;
 			if (tokens[at].type != CSS_TOKEN_IDENT)
 				return EINVAL;
+			if (alone)
+				return EINVAL;
 			if (css_ident_equal(&tokens[at], "none")) {
-				if (count != 1)
+				if (words_seen != 0U)
 					return EINVAL;
+				alone = 1;
 			} else if (css_ident_equal(&tokens[at], "strict")) {
-				if (count != 1)
+				if (words_seen != 0U)
 					return EINVAL;
-				value->keyword = 15;
+				bits = 15U;
+				alone = 1;
 			} else if (css_ident_equal(&tokens[at], "content")) {
-				if (count != 1)
+				if (words_seen != 0U)
 					return EINVAL;
-				value->keyword = 14;
+				bits = 14U;
+				alone = 1;
 			} else if (css_ident_equal(&tokens[at], "size")) {
-				value->keyword |= 1;
-			} else if (css_ident_equal(&tokens[at], "layout")) {
-				value->keyword |= 2;
-			} else if (css_ident_equal(&tokens[at], "paint")) {
-				value->keyword |= 4;
-			} else if (css_ident_equal(&tokens[at], "style")) {
-				value->keyword |= 8;
+				if ((bits & (1U | 16U)) != 0U)
+					return EINVAL;
+				bits |= 1U;
 			} else if (css_ident_equal(&tokens[at], "inline-size")) {
-				value->keyword |= 16;
+				if ((bits & (1U | 16U)) != 0U)
+					return EINVAL;
+				bits |= 16U;
+			} else if (css_ident_equal(&tokens[at], "layout")) {
+				if ((bits & 2U) != 0U)
+					return EINVAL;
+				bits |= 2U;
+			} else if (css_ident_equal(&tokens[at], "paint")) {
+				if ((bits & 4U) != 0U)
+					return EINVAL;
+				bits |= 4U;
+			} else if (css_ident_equal(&tokens[at], "style")) {
+				if ((bits & 8U) != 0U)
+					return EINVAL;
+				bits |= 8U;
 			} else {
 				return EINVAL;
 			}
+			words_seen++;
 		}
-		return count == 0 ? EINVAL : 0;
+		if (words_seen == 0U)
+			return EINVAL;
+		value->keyword = (int)bits;
+		return 0;
 	}
 
 	/* touch-action takes auto, none or manipulation alone, or at most one keyword each of the pan-x, pan-y and pinch-zoom groups. */

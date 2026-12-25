@@ -302,6 +302,7 @@ static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string
 static int style_canonical_misc(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_contain(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shape(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_offset(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -3498,6 +3499,7 @@ style_canonical_value(
 		style_canonical_flex,
 		style_canonical_anchor,
 		style_canonical_filter,
+		style_canonical_contain,
 		style_canonical_shadow,
 		style_canonical_offset,
 		style_canonical_shape,
@@ -4456,6 +4458,34 @@ style_canonical_anchor(
 	/* The canonical text. */
 	wb_units_init(&canonical);
 	status = css_anchor_canonical(realm->heap, name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
+/* Puts a contain keyword list in its canonical order (another property's value as it is). */
+static int
+style_canonical_contain(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "contain"))
+		return 0;
+	if (style_wide_keyword(value))
+		return 0;
+	wb_units_init(&canonical);
+	status = css_contain_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
 		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
