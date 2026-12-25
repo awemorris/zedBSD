@@ -629,6 +629,7 @@ static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static int svg_transform_of(const struct dom_element *element, const struct css_style *computed, float font_size, struct svg_matrix *local);
 static int svg_reference_box(const struct dom_element *element, float font_size, float box[4]);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
+static int svg_clip_geometry_element(const struct dom_element *element);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
 static const struct dom_node *svg_switch_choice(const struct dom_node *node);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -1455,6 +1456,43 @@ svg_never_drawn(
 	    svg_name_is(element, "foreignObject");
 }
 
+/* Tells whether an SVG element is a basic shape or text allowed as clipPath geometry. */
+static int
+svg_clip_geometry_element(
+	const struct dom_element *element)
+{
+	int is_match;
+
+	/* Checks basic shapes and text elements per CSS Masking 1. */
+	is_match = svg_name_is(element, "rect");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "circle");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "ellipse");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "line");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "path");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "polygon");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "polyline");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "text");
+	if (is_match)
+		return 1;
+
+	/* Any other element is ignored as clipPath geometry. */
+	return 0;
+}
+
 /*
  * Tells whether drawing an <svg> draws nothing: none of its children is an SVG
  * element that svg_walk draws (a sprite sheet's svg holds only its <defs> or
@@ -1500,6 +1538,8 @@ svg_walk(
 	int boxed;
 	int hidden;
 	int covered;
+	int clip_child;
+	int is_use;
 	int error;
 
 	/* Nested too deep draws nothing more. */
@@ -1534,6 +1574,14 @@ svg_walk(
 		covered = element == canvas->run->cover && canvas->run->use_count == 0;
 		if (!covered && svg_never_drawn(element))
 			continue;
+
+		/* A clipPath accepts only basic shapes, text, and use elements directly referencing them. */
+		if (canvas->run->clip_count > canvas->run->mask_count) {
+			clip_child = svg_clip_geometry_element(element);
+			is_use = svg_name_is(element, "use");
+			if (!clip_child && !is_use)
+				continue;
+		}
 
 		/* Its style over the inherited. */
 		style = *inherited;
@@ -9987,12 +10035,20 @@ svg_draw_use(
 	float x;
 	float y;
 	int hidden;
+	int clip_target;
 	int error;
 
 	/* The element the use names. */
 	target = svg_use_target(canvas->run, element, depth);
 	if (target == NULL)
 		return 0;
+
+	/* Inside a clipPath, a use element contributes only when it directly references a shape or text. */
+	if (canvas->run->clip_count > canvas->run->mask_count) {
+		clip_target = svg_clip_geometry_element(target);
+		if (!clip_target)
+			return 0;
+	}
 
 	/* Nested too deep, past the picture's share of elements, or holding itself, draws nothing. */
 	if (canvas->run->use_count >= SVG_USE_DEPTH || !svg_visit(canvas->run))
