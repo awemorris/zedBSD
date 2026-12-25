@@ -203,6 +203,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/svg-viewport.c \
 	$(LIBBROWSER_DIR)/bind/style-context.c \
 	$(LIBBROWSER_DIR)/bind/style-sheet.c \
+	$(LIBBROWSER_DIR)/bind/style-trees.c \
 	$(LIBBROWSER_DIR)/bind/cssom.c \
 	$(LIBBROWSER_DIR)/bind/environment.c \
 	$(LIBBROWSER_DIR)/bind/mutation.c \
