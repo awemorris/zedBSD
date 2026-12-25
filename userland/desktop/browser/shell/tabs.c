@@ -335,6 +335,28 @@ shell_tabs_button(
 	return SHELL_TABS_ACTION_NONE;
 }
 
+/*
+ * Gives the place, among count tabs, of the tab shown when the one at closed
+ * closes while it is in front: the one on its right, else the one on its
+ * left (0 when no other is left).
+ */
+unsigned
+shell_tabs_after_close(
+	unsigned count,
+	unsigned closed)
+{
+	/* The right neighbor, where there is one. */
+	if (closed + 1U < count)
+		return closed + 1U;
+
+	/* A row with no other tab has no neighbor. */
+	if (closed == 0U)
+		return 0U;
+
+	/* Succeeded: the left neighbor. */
+	return closed - 1U;
+}
+
 /* Forgets what the pointer or a finger presses (its release does nothing). */
 void
 shell_tabs_cancel(

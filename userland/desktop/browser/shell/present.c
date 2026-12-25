@@ -176,6 +176,62 @@ shell_present_open(
 }
 
 /*
+ * Takes the device back from a view that is no longer shown (its drawing
+ * thread stopped): once nothing runs, the view's framebuffers over the
+ * swapchain's images and its renderer go.  The swapchain stays for the view
+ * shown next.
+ */
+void
+shell_present_detach(
+	struct shell_present *present,
+	struct browser_view *view)
+{
+	/* A presenter that never got a device lent nothing. */
+	if (present->device == VK_NULL_HANDLE)
+		return;
+
+	/* Nothing may still use what the view made. */
+	(void)vkDeviceWaitIdle(present->device);
+	present->in_flight = 0;
+
+	/* The view's framebuffers and renderer. */
+	browser_view_release_targets(view);
+	browser_view_set_gpu(view, NULL);
+}
+
+/*
+ * Lends the device to a view that is shown from now on, and makes its
+ * renderer for the swapchain's images (as shell_present_open does for the
+ * first).
+ */
+VkResult
+shell_present_attach(
+	struct shell_present *present,
+	struct browser_view *view)
+{
+	struct browser_gpu gpu;
+	VkResult error;
+	int status;
+
+	/* The view draws with the device from now on. */
+	gpu.instance = present->instance;
+	gpu.physical = present->physical;
+	gpu.device = present->device;
+	gpu.queue_family = present->family;
+	browser_view_set_gpu(view, &gpu);
+
+	/* Its renderer, made before the first frame. */
+	status = browser_view_prepare_gpu(view, present->format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	if (status != 0) {
+		error = present_view_error(present, view, status, "browser_view_prepare_gpu");
+		return error;
+	}
+
+	/* Succeeded: the view can be drawn. */
+	return VK_SUCCESS;
+}
+
+/*
  * Whether a result says the memory ran out (the device's, the host's or
  * the pool's): a swapchain that could not be made for that is made again
  * later, once memory is back, and the window is not given up for it.

@@ -26,9 +26,11 @@
  * overscroll), and click with taps and long presses.
  * A sign-in code that comes by mail is offered as a
  * notification, whose click types it into the page (mail.c).
- * The shell keeps its own shortcuts, which the page never sees: Ctrl+W
- * closes the window, Ctrl+Q closes them all, and Ctrl+L edits the location;
- * the titlebar's controls step through the history and reload.
+ * The shell keeps its own shortcuts, which the page never sees: Ctrl+T
+ * opens a tab, Ctrl+W closes the tab in front (the last one closes the
+ * window), Ctrl+Tab and Ctrl+Shift+Tab show the next and the previous tab,
+ * Ctrl+Q closes all windows, and Ctrl+L edits the location; the titlebar's
+ * controls step through the history and reload.
  * The window has a menu (menu.c) whose items do the same as those keys
  * and controls, send the page Ctrl+C and Ctrl+V (Copy and Paste), turn
  * the window's full screen over and show the About card (prompt.c).
@@ -41,11 +43,14 @@
  * window has the name of, a _blank one, window.open without an opener) is
  * one more window of the list, with a view of its own.  A window holds its
  * pages in tabs (struct shell_tab), each with its view, and shows one of
- * them; the view's callbacks are told the tab they come from.
+ * them; the view's callbacks are told the tab they come from.  Only the
+ * tab in front is visible, has the GPU, the video, the fingers, the text
+ * input and the titlebar; the others run their pages and commit no frame.
+ * With two tabs or more a row of tabs (tabs.c) is shown above the page.
  *
  * The program writes lines to standard output that the guest tests read
  * (ZBROWSER READY, FRAME, LINK, NAVIGATE, URL, TITLEBAR, CONSOLE, LOADING,
- * STOPPED, ERROR, TOUCH, WINDOW, MENU, ABOUT); they are its diagnostic
+ * STOPPED, ERROR, TOUCH, WINDOW, TAB, MENU, ABOUT); they are its diagnostic
  * interface.
  */
 
@@ -76,6 +81,7 @@
 #define SHELL_FULLSCREEN_WAIT_MS	2000U
 
 /* The evdev codes of the keys of the shell's own shortcuts. */
+#define SHELL_KEY_T		20U
 #define SHELL_KEY_Q		16U
 #define SHELL_KEY_W		17U
 #define SHELL_KEY_L		38U
@@ -83,6 +89,10 @@
 /* The evdev codes of C and V, which the menu's Copy and Paste give the page with Control. */
 #define SHELL_KEY_C		46U
 #define SHELL_KEY_V		47U
+
+/* How many keys held on the page are kept track of, and how many of the pointer's buttons the DOM numbers. */
+#define SHELL_HELD_KEYS		16U
+#define SHELL_DOM_BUTTONS	5
 
 /* How far a press moves before the image under it is dragged out of the window, and the picture's longest side. */
 #define SHELL_DRAG_DISTANCE	8
@@ -146,6 +156,9 @@ struct shell_state;
  * followed, text_session the view's text input's session when the window's
  * text input was last asked for (browser_view_text_session), and
  * text_secret says the field asked for then was a password's.
+ *
+ * label is the name the row of tabs shows for the page, and marks the
+ * marks of its navigation the counters wrote (stats.c).
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -165,6 +178,8 @@ struct shell_tab {
 	uint64_t shown_serial;
 	uint64_t text_session;
 	int text_secret;
+	char label[SHELL_TABS_LABEL_MAX];
+	struct shell_marks marks;
 };
 
 /*
@@ -206,6 +221,17 @@ struct shell_tab {
  * The engine's instance the views belong to keeps the cookies and
  * localStorage in the user's data directory (shell_instance; nothing is kept
  * when the directory cannot be used); it outlives the views.
+ *
+ * The row of tabs (tabs.c), shown while the window has two tabs or more.
+ *
+ * Switching tabs: switching says a switch is under way, and switch_next is
+ * the tab asked for while it was.
+ *
+ * What is held on the page shown, which a switch lets go of: focused says
+ * the window has the keyboard, held_keys (held_count of them) are the keys
+ * pressed on the page and not let go, held_buttons the pointer's buttons
+ * (bit N for the DOM's button N), and composing says an input method
+ * composes text in it.
  *
  * stats is the diagnostic lines of the counters (stats.c; the first window's
  * only), with when the next is due (stats_due, -1: none).  id is the number
@@ -250,6 +276,14 @@ struct shell_state {
 	uint64_t fullscreen_deadline;
 	int fullscreen_key;
 	struct shell_stats stats;
+	struct shell_tab_row row;
+	int switching;
+	struct shell_tab *switch_next;
+	int focused;
+	uint32_t held_keys[SHELL_HELD_KEYS];
+	unsigned held_count;
+	unsigned held_buttons;
+	int composing;
 };
 
 /*
@@ -281,6 +315,8 @@ struct shell_open {
  * the oldest window) and the script of input, and what the loop heard besides
  * the windows' input.  building is the window being made, which the
  * dispatch already delivers to.  quitting says the program is to end.
+ * page_numbers is the last number given to a page of any tab (the fingers
+ * tell pages apart by it).
  *
  * The view's wake runs on the view's threads (and the drawing threads'):
  * wake_app is the application it posts to (NULL until the first window is
@@ -302,6 +338,7 @@ struct shell_program {
 	struct shell_state *mail_window;
 	struct shell_autopilot *autopilot;
 	struct shell_app_news news;
+	unsigned long page_numbers;
 	struct kl_app *wake_app;
 	int wake_missed;
 	int quitting;
@@ -343,6 +380,22 @@ static int shell_tab_create(struct shell_state *state, const struct shell_open *
 static void shell_tab_destroy(struct shell_tab *tab);
 static void shell_tab_select(struct shell_state *state, struct shell_tab *tab);
 static int shell_tab_shown(const struct shell_tab *tab);
+static int shell_tab_load(struct shell_tab *tab, const struct shell_open *open);
+static int shell_tab_open(struct shell_state *state, const struct shell_open *open);
+static void shell_tab_new(struct shell_state *state);
+static void shell_tab_cycle(struct shell_state *state, int step);
+static void shell_tab_close(struct shell_state *state, struct shell_tab *tab);
+static void shell_tab_switch(struct shell_state *state, struct shell_tab *tab);
+static void shell_tab_leave(struct shell_state *state);
+static void shell_tab_enter(struct shell_state *state, struct shell_tab *tab);
+static void shell_tab_end_fullscreen(struct shell_state *state);
+static void shell_page_release(struct shell_state *state);
+static void shell_touch_end(struct shell_state *state);
+static void shell_touch_start(struct shell_state *state);
+static unsigned shell_tab_index(const struct shell_state *state, const struct shell_tab *tab);
+static struct shell_tab *shell_tab_at(const struct shell_state *state, unsigned index);
+static void shell_tab_label(struct shell_tab *tab, const char *title, const char *url);
+static void shell_row_sync(struct shell_state *state);
 static void shell_frame_wake(void *context);
 static void shell_loop(struct shell_program *program);
 static void shell_window_after(struct shell_state *state);
@@ -363,6 +416,8 @@ static void shell_fullscreen_leave(struct shell_state *state);
 static int shell_fullscreen_round(struct shell_state *state, uint64_t now);
 static void shell_fullscreen_tell(struct shell_state *state, enum browser_fullscreen told);
 static int shell_surface_open(struct shell_state *state, const struct shell_options *options);
+static int shell_surface_fallback(struct shell_state *state);
+static int shell_surface_cpu(struct shell_state *state);
 static int shell_window_up(struct shell_state *state, const struct shell_options *options, unsigned present);
 static int shell_surface_resize(struct shell_state *state);
 static void shell_resize_live(void *data, uint32_t width, uint32_t height);
@@ -373,6 +428,8 @@ static void shell_frame_line(struct shell_state *state, uint32_t width, uint32_t
 static void shell_release(struct shell_state *state);
 static int shell_resize_view(struct shell_state *state);
 static void shell_color_scheme(struct shell_state *state);
+static int shell_view_scheme(struct browser_view *view);
+static double shell_view_scale(unsigned scale);
 static void shell_screen(struct shell_state *state);
 static const char *shell_string(const char *string);
 static void shell_title(void *context, struct browser_view *view, const char *title);
@@ -504,11 +561,9 @@ shell_window_create(
 {
 	struct shell_state *state;
 	struct shell_tab *tab;
-	struct browser_open_request request;
 	const struct shell_options *options;
 	struct shell_state *tail;
-	char url_room[SHELL_LOG_URL_ROOM];
-	const char *start_said;
+	struct kl_text *text;
 	int status;
 	int error;
 
@@ -554,30 +609,10 @@ shell_window_create(
 	}
 
 	/* The first page, asked for before the window opens; one that cannot be opened leaves a page that says why, so the window still opens. */
-	if (open != NULL) {
-		memset(&request, 0, sizeof(request));
-		request.url = open->url;
-		request.name = open->name;
-		request.referrer = open->referrer;
-		request.opener_origin = open->opener_origin;
-		request.method = open->method;
-		request.body = open->body;
-		request.body_length = open->body_length;
-		request.content_type = open->content_type;
-		request.sandbox = open->sandbox;
-		request.noopener = open->noopener;
-		error = browser_view_open(tab->view, &request);
-	} else {
-		error = browser_view_load(tab->view, tab->start);
-	}
+	error = shell_tab_load(tab, open);
 	if (error != 0) {
-		error = shell_open_failure(tab, tab->start, error);
-		if (error != 0) {
-			start_said = shell_log_origin(url_room, tab->start);
-			fprintf(stderr, "browser: cannot open %s: %s\n", start_said, wb_os_error_text(error));
-			shell_abandon(state);
-			return error;
-		}
+		shell_abandon(state);
+		return error;
 	}
 
 	/* The window, and the presenter that shows the page in it (the GPU's, or the CPU's). */
@@ -603,6 +638,12 @@ shell_window_create(
 	/* The question about a page that does not respond, in the desktop's language, placed in the window. */
 	shell_prompt_open(&state->prompt, options->fonts);
 	shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, state->window.scale, shell_clock());
+
+	/* The row of tabs, which writes its names with the question's text. */
+	text = NULL;
+	if (state->prompt.text_open)
+		text = &state->prompt.text;
+	shell_tabs_init(&state->row, text);
 
 	/* The line the tests wait for, and the titlebar's state (the page's own once one is shown; the view tells of a later one). */
 	if (state->id == 0U) {
@@ -679,6 +720,8 @@ shell_tab_create(
 		tab->start = tab->start_copy;
 	}
 	tab->search = options->search;
+	shell_tabs_name(NULL, tab->start, tab->label, sizeof(tab->label));
+	tab->page_number = ++program->page_numbers;
 
 	/* The view's callbacks, each told this tab. */
 	memset(&callbacks, 0, sizeof(callbacks));
@@ -776,6 +819,8 @@ shell_tab_destroy(
 	}
 
 	/* The window no longer shows it, and its list forgets it. */
+	if (state->switch_next == tab)
+		state->switch_next = NULL;
 	if (state->tab == tab)
 		shell_tab_select(state, NULL);
 	for (link = &state->tabs; *link != NULL; link = &(*link)->next) {
@@ -820,6 +865,493 @@ shell_tab_shown(
 
 	/* Succeeded: it is the one shown. */
 	return 1;
+}
+
+/*
+ * Asks for the page a tab opens on: the request's, as the view gave it, or
+ * (open NULL) the tab's start page.  One that cannot be opened leaves a page
+ * that says why.  Returns 0, or an error after saying why.
+ */
+static int
+shell_tab_load(
+	struct shell_tab *tab,
+	const struct shell_open *open)
+{
+	struct browser_open_request request;
+	char url_room[SHELL_LOG_URL_ROOM];
+	const char *start_said;
+	int error;
+
+	/* The request's page, as the view gave it, or the start page. */
+	if (open != NULL) {
+		memset(&request, 0, sizeof(request));
+		request.url = open->url;
+		request.name = open->name;
+		request.referrer = open->referrer;
+		request.opener_origin = open->opener_origin;
+		request.method = open->method;
+		request.body = open->body;
+		request.body_length = open->body_length;
+		request.content_type = open->content_type;
+		request.sandbox = open->sandbox;
+		request.noopener = open->noopener;
+		error = browser_view_open(tab->view, &request);
+	} else {
+		error = browser_view_load(tab->view, tab->start);
+	}
+	if (error == 0)
+		return 0;
+
+	/* The page that says why it did not open. */
+	error = shell_open_failure(tab, tab->start, error);
+	if (error != 0) {
+		start_said = shell_log_origin(url_room, tab->start);
+		fprintf(stderr, "browser: cannot open %s: %s\n", start_said, wb_os_error_text(error));
+		return error;
+	}
+
+	/* Succeeded: the page that says why is asked for. */
+	return 0;
+}
+
+/*
+ * Opens a tab to the right of the one in front and shows it: on a page's
+ * request, or (open NULL) on the start page.  Returns 0, ENOSPC when the
+ * window holds its most tabs already, or an error after saying why.
+ */
+static int
+shell_tab_open(
+	struct shell_state *state,
+	const struct shell_open *open)
+{
+	struct shell_tab *tab;
+	struct shell_tab **link;
+	int error;
+
+	/* A window holds so many tabs. */
+	if (state->tab_count >= SHELL_TABS_MAX)
+		return ENOSPC;
+
+	/* The tab, its view hidden until it is shown, so that it commits no frame before. */
+	error = shell_tab_create(state, open, &tab);
+	if (error != 0)
+		return error;
+	browser_view_set_visible(tab->view, 0);
+
+	/* Moved from the list's end to the right of the tab in front. */
+	for (link = &state->tabs; *link != tab; link = &(*link)->next)
+		;
+	*link = tab->next;
+	tab->next = state->tab->next;
+	state->tab->next = tab;
+
+	/* Laid out at the window's size before its page is asked for. */
+	(void)browser_view_resize_scaled(tab->view, state->width, state->height, shell_view_scale(state->window.scale));
+	error = shell_tab_load(tab, open);
+	if (error != 0) {
+		shell_tab_destroy(tab);
+		return error;
+	}
+
+	/* Shown. */
+	shell_tab_switch(state, tab);
+
+	/* Succeeded: the window shows the new tab. */
+	return 0;
+}
+
+/* Opens a new tab on the start page (Ctrl+T), with the location's field ready for an address. */
+static void
+shell_tab_new(
+	struct shell_state *state)
+{
+	int error;
+
+	/* A window holding its most tabs stays as it is. */
+	error = shell_tab_open(state, NULL);
+	if (error == ENOSPC)
+		return;
+	if (error != 0) {
+		printf("ZBROWSER ERROR tab-new error=%s\n", wb_os_error_text(error));
+		fflush(stdout);
+		return;
+	}
+
+	/* The location's field takes the keys (none without a titlebar). */
+	error = shell_titlebar_edit_location(&state->titlebar);
+	if (error != 0 && error != ENOTSUP)
+		printf("ZBROWSER ERROR location-edit error=%d\n", error);
+}
+
+/* Shows the tab a step to the right (1) or to the left (-1) of the front one, going round at the ends. */
+static void
+shell_tab_cycle(
+	struct shell_state *state,
+	int step)
+{
+	struct shell_tab *tab;
+	unsigned index;
+
+	/* The place a step away, round the row. */
+	index = shell_tab_index(state, state->tab);
+	index = (unsigned)((int)index + (int)state->tab_count + step) % state->tab_count;
+	tab = shell_tab_at(state, index);
+	shell_tab_switch(state, tab);
+}
+
+/*
+ * Closes a tab: the last one closes the window.  The front one gives its
+ * place to the tab on its right, else on its left, before it goes; what the
+ * window holds for its view goes with it.
+ */
+static void
+shell_tab_close(
+	struct shell_state *state,
+	struct shell_tab *tab)
+{
+	struct shell_tab *neighbor;
+	unsigned index;
+
+	/* The last tab is the window. */
+	if (state->tab_count <= 1U) {
+		state->window.closed = 1;
+		return;
+	}
+
+	/* The front tab's neighbor is shown before it goes (the window always shows a tab). */
+	if (tab == state->tab) {
+		index = shell_tab_index(state, tab);
+		index = shell_tabs_after_close(state->tab_count, index);
+		neighbor = shell_tab_at(state, index);
+		shell_tab_switch(state, neighbor);
+		if (state->tab == tab)
+			return;
+	}
+
+	/* What the window holds for its view: security keys asked for, pastes under way. */
+	shell_keys_drop(&state->keys, tab->view);
+	shell_clipboard_drop(&state->clipboard, state->window.kui, tab->view);
+
+	/* The tab with its view. */
+	shell_tab_destroy(tab);
+	printf("ZBROWSER TAB close index=%u count=%u\n", shell_tab_index(state, state->tab), state->tab_count);
+	fflush(stdout);
+}
+
+/*
+ * Brings a tab of the window to the front.  The drawing's stop takes the
+ * window's events meanwhile; a switch asked for during one is carried out
+ * after it.
+ */
+static void
+shell_tab_switch(
+	struct shell_state *state,
+	struct shell_tab *tab)
+{
+	/* One asked for while another runs waits for its end. */
+	if (state->switching) {
+		state->switch_next = tab;
+		return;
+	}
+
+	/* The switch, and any asked for meanwhile. */
+	state->switching = 1;
+	while (tab != NULL && tab != state->tab) {
+		state->switch_next = NULL;
+		shell_tab_leave(state);
+		shell_tab_enter(state, tab);
+		tab = state->switch_next;
+	}
+	state->switching = 0;
+	state->switch_next = NULL;
+}
+
+/*
+ * Takes the front tab's view out of the window: what is held on its page is
+ * let go, the drawing stops, and the view gives back the video, the GPU and
+ * the keyboard and is hidden.
+ */
+static void
+shell_tab_leave(
+	struct shell_state *state)
+{
+	struct browser_view *view;
+
+	/* The page's full screen ends with it. */
+	view = state->tab->view;
+	if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE || state->fullscreen_asked)
+		shell_tab_end_fullscreen(state);
+
+	/* What is about this page: its question, a press that may drag its picture, its held keys, buttons, composed text and fingers, and the field a mail code was asked for. */
+	shell_prompt_switch(&state->prompt, &state->render);
+	state->drag_armed = 0;
+	state->drag_asked = 0;
+	shell_page_release(state);
+	shell_touch_end(state);
+	if (state == state->program->mail_window)
+		state->program->mail.asked = 0;
+
+	/* The text input is off, and the texts queued for its field are dropped. */
+	kl_window_text_input(state->window.kui, 0);
+	shell_window_drop_text(&state->window);
+
+	/* The drawing stops before what it draws with changes. */
+	shell_render_stop(&state->render, shell_pump, state->program);
+
+	/* The video and the pictures of it the CPU's frames hold, the GPU, the keyboard; then no more frames. */
+	shell_render_video_release(&state->render);
+	state->window.video = NULL;
+	state->render.video = NULL;
+	shell_video_close(&state->video);
+	browser_view_video_allow(view, 0);
+	if (!state->use_cpu)
+		shell_present_detach(&state->present, view);
+	(void)browser_view_focus(view, 0);
+	browser_view_set_visible(view, 0);
+}
+
+/*
+ * Puts a tab's view in the window in the front tab's place (which left):
+ * the window's size, screen, colors and full screen, the GPU (or the CPU
+ * when the GPU cannot), then visible, with the keyboard, the video, the
+ * fingers and the drawing; the title and the titlebar become its.
+ */
+static void
+shell_tab_enter(
+	struct shell_state *state,
+	struct shell_tab *tab)
+{
+	struct browser_view *view;
+	VkResult result;
+	int fell;
+	int status;
+
+	/* The window shows it; the drawing's state of the frames before is forgotten. */
+	view = tab->view;
+	shell_tab_select(state, tab);
+	state->cpu_waiting = 0;
+
+	/* The window's size, screen, colors and full screen of now, told even when the tab before had the same. */
+	status = shell_resize_view(state);
+	if (status != 0) {
+		state->window.closed = 1;
+		return;
+	}
+	browser_view_set_screen(view, (unsigned)state->window.screen_width, (unsigned)state->window.screen_height);
+	(void)shell_view_scheme(view);
+	browser_view_set_fullscreen(view, state->fullscreen_told);
+
+	/* The GPU lent to it; one that cannot draw it leaves the window to the CPU. */
+	fell = 0;
+	if (!state->use_cpu) {
+		result = shell_present_attach(&state->present, view);
+		if (result != VK_SUCCESS) {
+			fprintf(stderr, "browser: cannot draw with the GPU: %s failed (%d): drawing with the CPU\n", state->present.operation,
+			    (int)result);
+			status = shell_surface_fallback(state);
+			if (status != 0) {
+				state->window.closed = 1;
+				return;
+			}
+			fell = 1;
+		}
+	}
+
+	/* Visible, it commits a frame at once; then the keyboard, the video, the fingers and the drawing. */
+	browser_view_set_visible(view, 1);
+	(void)browser_view_focus(view, state->focused);
+	if (!state->program->options.no_video_layer)
+		shell_video_open(&state->video, &state->window, view, state->use_cpu ? NULL : &state->present, &state->render, shell_wake,
+		    state->program);
+	shell_touch_start(state);
+	status = shell_render_up(state);
+	if (status != 0) {
+		state->window.closed = 1;
+		return;
+	}
+	if (fell)
+		shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, state->window.scale, shell_clock());
+
+	/* The text input is asked for anew, and the window's title and the titlebar are this page's. */
+	tab->shown_serial = UINT64_MAX;
+	tab->text_session = UINT64_MAX;
+	tab->text_secret = 0;
+	shell_row_sync(state);
+	printf("ZBROWSER TAB switch index=%u count=%u\n", shell_tab_index(state, tab), state->tab_count);
+	fflush(stdout);
+	if (tab->started) {
+		shell_show_state(state);
+		return;
+	}
+	shell_window_title(&state->window, SHELL_PRODUCT_NAME);
+	shell_show_titlebar(state);
+}
+
+/* Ends the front page's full screen at once, for its view too: the window goes out unless it was fullscreen before the page asked. */
+static void
+shell_tab_end_fullscreen(
+	struct shell_state *state)
+{
+	enum browser_fullscreen told;
+
+	/* The window asked out; the round tells the next view when it is out. */
+	told = BROWSER_FULLSCREEN_WINDOW;
+	if (!state->fullscreen_before) {
+		kl_window_set_fullscreen(state->window.kui, 0);
+		state->fullscreen_leaving = 1;
+		state->fullscreen_deadline = shell_clock() + SHELL_FULLSCREEN_WAIT_MS;
+		told = BROWSER_FULLSCREEN_NONE;
+	}
+	state->fullscreen_asked = 0;
+	shell_fullscreen_tell(state, told);
+}
+
+/* Lets go of what is held on the front page: its keys, the pointer's buttons, the pointer itself, and composed text. */
+static void
+shell_page_release(
+	struct shell_state *state)
+{
+	struct browser_view *view;
+	struct shell_key_names names;
+	uint32_t modifiers;
+	unsigned index;
+	int button;
+
+	/* The keys held, let go. */
+	view = state->tab->view;
+	modifiers = shell_key_modifiers(state->window.modifiers);
+	for (index = 0U; index < state->held_count; index++) {
+		shell_key_names(state->held_keys[index], state->window.modifiers, "", &names);
+		(void)browser_view_key(view, names.key, names.code, names.text, 0, 0, modifiers);
+	}
+	state->held_count = 0U;
+
+	/* The buttons held, let go at the pointer, which then leaves. */
+	for (button = 0; button < SHELL_DOM_BUTTONS; button++) {
+		if ((state->held_buttons & (1U << button)) == 0U)
+			continue;
+		(void)browser_view_pointer_button(view, (float)state->window.pointer_x, (float)state->window.pointer_y, button, 0,
+		    modifiers);
+	}
+	state->held_buttons = 0U;
+	(void)browser_view_pointer_leave(view);
+
+	/* The text an input method composes, dropped. */
+	if (state->composing)
+		(void)browser_view_compose(view, "", -1, -1);
+	state->composing = 0;
+}
+
+/* Takes the fingers from the front page (as if the compositor took them) and ends the gestures. */
+static void
+shell_touch_end(
+	struct shell_state *state)
+{
+	struct shell_touch_event cancel;
+
+	/* The end of every finger, with the events it makes for the page. */
+	memset(&cancel, 0, sizeof(cancel));
+	cancel.type = SHELL_TOUCH_CANCEL;
+	cancel.id = -1;
+	cancel.arrival = shell_touch_clock();
+	shell_touch_event(&state->touch, &cancel);
+	state->touch_due = 0;
+	shell_touch_round(state);
+
+	/* The gestures and the glide, which are this page's. */
+	shell_touch_close(&state->touch);
+	state->touch_due = -1;
+}
+
+/* Starts the gestures anew for the front page. */
+static void
+shell_touch_start(
+	struct shell_state *state)
+{
+	int error;
+
+	/* Without memory for them fingers do nothing. */
+	error = shell_touch_open(&state->touch);
+	if (error != 0) {
+		printf("ZBROWSER ERROR touch error=%d\n", error);
+		fflush(stdout);
+	}
+
+	/* The page's own moves of its scroll are counted from now. */
+	state->touch_held = browser_view_scroll_held(state->tab->view);
+	state->window.touch_count = 0U;
+}
+
+/* Gives the place of a tab in its window's row, from the left (0 for one not there). */
+static unsigned
+shell_tab_index(
+	const struct shell_state *state,
+	const struct shell_tab *tab)
+{
+	const struct shell_tab *each;
+	unsigned index;
+
+	/* Counted along the list. */
+	index = 0U;
+	for (each = state->tabs; each != NULL; each = each->next) {
+		if (each == tab)
+			return index;
+		index++;
+	}
+
+	/* A tab of no window's row. */
+	return 0U;
+}
+
+/* Gives the tab at a place of the window's row (NULL past the last). */
+static struct shell_tab *
+shell_tab_at(
+	const struct shell_state *state,
+	unsigned index)
+{
+	struct shell_tab *tab;
+
+	/* Walked along the list. */
+	for (tab = state->tabs; tab != NULL; tab = tab->next) {
+		if (index == 0U)
+			return tab;
+		index--;
+	}
+
+	/* No tab there. */
+	return NULL;
+}
+
+/* Keeps the name the row shows for a tab's page. */
+static void
+shell_tab_label(
+	struct shell_tab *tab,
+	const char *title,
+	const char *url)
+{
+	/* The title, the host or the words for a new tab (tabs.c). */
+	shell_tabs_name(title, url, tab->label, sizeof(tab->label));
+}
+
+/* Gives the row of tabs the window's tabs, their names and the front one. */
+static void
+shell_row_sync(
+	struct shell_state *state)
+{
+	struct shell_tab *tab;
+	unsigned index;
+	unsigned front;
+
+	/* How many there are and which is in front. */
+	front = shell_tab_index(state, state->tab);
+	shell_tabs_set(&state->row, state->tab_count, front);
+
+	/* Each one's name. */
+	index = 0U;
+	for (tab = state->tabs; tab != NULL; tab = tab->next) {
+		shell_tabs_label(&state->row, index, tab->label);
+		index++;
+	}
 }
 
 /*
@@ -870,6 +1402,7 @@ shell_loop(
 	struct shell_state *target;
 	struct shell_state *first;
 	struct shell_state *next;
+	struct shell_tab *tab;
 	unsigned requests;
 	int timeout;
 	int due;
@@ -916,6 +1449,7 @@ shell_loop(
 			for (state = program->windows; state != NULL; state = state->next) {
 				shell_color_scheme(state);
 				shell_prompt_redraw(&state->prompt, &state->render, shell_clock());
+				shell_tabs_redraw(&state->row);
 			}
 		}
 
@@ -923,8 +1457,12 @@ shell_loop(
 		if (program->news.languaged) {
 			program->news.languaged = 0;
 			shell_prompt_catalogs(program->news.language);
-			for (state = program->windows; state != NULL; state = state->next)
+			for (state = program->windows; state != NULL; state = state->next) {
 				shell_prompt_language(&state->prompt, &state->render);
+				for (tab = state->tabs; tab != NULL; tab = tab->next)
+					shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
+				shell_tabs_redraw(&state->row);
+			}
 		}
 
 		/* The frames the drawing threads drew: shown (the CPU's way) and told (FRAME); a frame a window cannot take yet is shown again soon. */
@@ -1022,6 +1560,7 @@ shell_window_after(
 {
 	struct shell_event event;
 	struct shell_titlebar_event titlebar_event;
+	struct shell_tab *tab;
 	uint64_t serial;
 	uint32_t item;
 	int fullscreen;
@@ -1058,15 +1597,17 @@ shell_window_after(
 	/* The fingers: the scroll they move and the clicks they make. */
 	shell_touch_round(state);
 
-	/* What the view published since: its state, and its callbacks; then how far a load has come, in the location's box. */
-	browser_view_process(state->tab->view);
+	/* What the views published since: their state and their callbacks (which change no list of tabs); then how far the front load has come, in the location's box. */
+	for (tab = state->tabs; tab != NULL; tab = tab->next)
+		browser_view_process(tab->view);
+	shell_row_sync(state);
 	shell_titlebar_progress(&state->titlebar, browser_view_load_progress(state->tab->view));
 
 	/* What the security keys asked for by the page's requests have to tell, and the end of one. */
 	shell_keys_round(&state->keys);
 
 	/* The marks the page reached and the counters' line, when asked for (and when the next line is due). */
-	state->stats_due = shell_stats_round(&state->stats, state->tab->view, &state->render, kl_clock_us());
+	state->stats_due = shell_stats_round(&state->stats, &state->tab->marks, state->tab->view, &state->render, kl_clock_us());
 
 	/* The window's text input follows the page's state: on while the page's focus takes an input method's text. */
 	serial = browser_view_snapshot_serial(state->tab->view);
@@ -1526,6 +2067,21 @@ static void
 shell_color_scheme(
 	struct shell_state *state)
 {
+	int dark;
+
+	/* The front view's pages in it, and the line the tests read. */
+	dark = shell_view_scheme(state->tab->view);
+	if (state->id != 0U)
+		return;
+	printf("ZBROWSER SCHEME dark=%d\n", dark);
+	fflush(stdout);
+}
+
+/* Gives a view's pages the desktop's appearance as their color scheme; returns whether it is the dark one. */
+static int
+shell_view_scheme(
+	struct browser_view *view)
+{
 	enum browser_color_scheme scheme;
 	unsigned appearance;
 	int dark;
@@ -1538,13 +2094,10 @@ shell_color_scheme(
 		scheme = BROWSER_COLOR_SCHEME_DARK;
 		dark = 1;
 	}
+	browser_view_set_color_scheme(view, scheme);
 
-	/* The view's pages in it, and the line the tests read. */
-	browser_view_set_color_scheme(state->tab->view, scheme);
-	if (state->id != 0U)
-		return;
-	printf("ZBROWSER SCHEME dark=%d\n", dark);
-	fflush(stdout);
+	/* Succeeded: the scheme given. */
+	return dark;
 }
 
 /* Shows the page's title in the window and the history and location in the titlebar, and writes the NAVIGATE line. */
@@ -1762,6 +2315,7 @@ shell_input(
 		shell_key(state, event);
 		break;
 	case SHELL_EVENT_FOCUS:
+		state->focused = event->pressed;
 		error = browser_view_focus(state->tab->view, event->pressed);
 		break;
 	case SHELL_EVENT_TEXT_COMMIT:
@@ -1814,6 +2368,14 @@ shell_button(
 	if (button < 0)
 		return;
 
+	/* Held until it is let go. */
+	if (button < SHELL_DOM_BUTTONS) {
+		if (event->pressed)
+			state->held_buttons |= 1U << button;
+		else
+			state->held_buttons &= ~(1U << button);
+	}
+
 	/* The button, at the pointer's place. */
 	modifiers = shell_key_modifiers(event->modifiers);
 	error = browser_view_pointer_button(state->tab->view, (float)event->x, (float)event->y, button, event->pressed, modifiers);
@@ -1831,6 +2393,7 @@ shell_key(
 {
 	struct shell_key_names names;
 	uint32_t modifiers;
+	unsigned index;
 	int taken;
 	int error;
 
@@ -1838,6 +2401,20 @@ shell_key(
 	taken = shell_shortcut(state, event);
 	if (taken)
 		return;
+
+	/* Kept while held on the page, so that a switch of tabs can let it go. */
+	for (index = 0U; index < state->held_count; index++) {
+		if (state->held_keys[index] == event->key)
+			break;
+	}
+	if (event->pressed && index == state->held_count && state->held_count < SHELL_HELD_KEYS) {
+		state->held_keys[state->held_count] = event->key;
+		state->held_count++;
+	}
+	if (!event->pressed && index < state->held_count) {
+		state->held_count--;
+		state->held_keys[index] = state->held_keys[state->held_count];
+	}
 
 	/* The key with the DOM's names. */
 	shell_key_names(event->key, event->modifiers, event->text, &names);
@@ -1856,6 +2433,12 @@ shell_text(
 	const struct shell_event *event)
 {
 	int error;
+
+	/* Whether text is composed from now on, which a switch of tabs drops. */
+	if (event->type == SHELL_EVENT_TEXT_PREEDIT)
+		state->composing = event->text[0] != '\0';
+	if (event->type == SHELL_EVENT_TEXT_COMMIT)
+		state->composing = 0;
 
 	/* Each kind to its call; what is committed is for the field the window's text input was asked for (another field's text is dropped). */
 	switch (event->type) {
@@ -1951,8 +2534,9 @@ shell_text_input(
 
 /*
  * Carries out the shell's own shortcuts: Esc leaves a page's full screen,
- * Ctrl+W closes the window, Ctrl+Q closes them all, and Ctrl+L edits the
- * location.  Returns whether the key was one (its press and its release are
+ * Ctrl+T opens a tab, Ctrl+W closes the front tab (the last closes the
+ * window), Ctrl+Tab and Ctrl+Shift+Tab show another tab, Ctrl+Q closes all
+ * windows, and Ctrl+L edits the location.  Returns whether the key was one (its press and its release are
  * both the shell's).
  */
 static int
@@ -1961,6 +2545,7 @@ shell_shortcut(
 	const struct shell_event *event)
 {
 	int error;
+	int step;
 
 	/* Esc leaves the page's full screen, and neither its press, its repeats nor its release reach the page. */
 	if (event->key == SHELL_KEY_ESCAPE) {
@@ -1985,12 +2570,29 @@ shell_shortcut(
 	if ((event->modifiers & SHELL_MOD_CTRL) == 0U)
 		return 0;
 
-	/* The key that closes the window, and the one that closes them all, when pressed. */
-	if (event->key == SHELL_KEY_W) {
-		if (event->pressed)
-			state->window.closed = 1;
+	/* The keys that open a tab and close the front one, when pressed (a held key repeats neither). */
+	if (event->key == SHELL_KEY_T) {
+		if (event->pressed && !event->repeat)
+			shell_tab_new(state);
 		return 1;
 	}
+	if (event->key == SHELL_KEY_W) {
+		if (event->pressed && !event->repeat)
+			shell_tab_close(state, state->tab);
+		return 1;
+	}
+
+	/* The key that shows the next tab, or with Shift the one before; with one tab it is the page's. */
+	if (event->key == KL_KEY_TAB && state->tab_count > 1U) {
+		step = 1;
+		if ((event->modifiers & SHELL_MOD_SHIFT) != 0U)
+			step = -1;
+		if (event->pressed && !event->repeat)
+			shell_tab_cycle(state, step);
+		return 1;
+	}
+
+	/* The key that closes all the windows, when pressed. */
 	if (event->key == SHELL_KEY_Q) {
 		if (event->pressed)
 			state->program->quitting = 1;
@@ -2029,8 +2631,17 @@ shell_fullscreen(
 {
 	struct shell_tab *tab;
 	struct shell_state *state;
+	int front;
 
 	UNUSED_PARAMETER(view);
+
+	/* A tab not in front can neither take the screen nor give it up. */
+	front = shell_tab_shown(context);
+	if (!front) {
+		if (on)
+			return EPERM;
+		return 0;
+	}
 
 	/* Leaving: an enter still waited for is given up, and a window that does not have the page's full screen has nothing to leave. */
 	tab = context;
@@ -2219,7 +2830,7 @@ shell_menu_input(
 	/* Each item to what it does. */
 	switch (item) {
 	case SHELL_MENU_CLOSE:
-		state->window.closed = 1;
+		shell_tab_close(state, state->tab);
 		break;
 	case SHELL_MENU_QUIT:
 		state->program->quitting = 1;
@@ -2534,7 +3145,6 @@ shell_surface_open(
 	VkResult result;
 	unsigned present;
 	unsigned wait;
-	int error;
 	int status;
 
 	/* The window for the way asked for. */
@@ -2580,17 +3190,55 @@ shell_surface_open(
 
 		/* Vulkan cannot show this window: its objects go, and a window of the CPU's way replaces it. */
 		fprintf(stderr, "browser: cannot draw with the GPU: %s failed (%d): drawing with the CPU\n", state->present.operation, (int)result);
-		shell_present_close(&state->present, state->tab->view);
-		shell_menu_close(&state->menu);
-		shell_titlebar_close(&state->titlebar);
-		shell_clipboard_close(&state->clipboard, state->window.kui);
-		shell_window_drop(&state->window);
-		status = shell_window_up(state, options, KL_PRESENT_SHM);
-		if (status != 0)
-			return 1;
+		status = shell_surface_fallback(state);
+		return status;
 	}
 
-	/* The CPU presenter's memory at the window's size. */
+	/* The CPU presenter's memory. */
+	status = shell_surface_cpu(state);
+	return status;
+}
+
+/*
+ * Replaces a window Vulkan cannot show with one of the CPU's way (what the
+ * GPU made goes, with the window and its titlebar and menu).  Returns 0, or
+ * 1 after saying why not.
+ */
+static int
+shell_surface_fallback(
+	struct shell_state *state)
+{
+	int status;
+
+	/* A code offered in the titlebar is taken back before it goes. */
+	if (state == state->program->mail_window)
+		shell_mail_move(&state->program->mail, &state->titlebar);
+
+	/* The presenter and the window. */
+	shell_present_close(&state->present, state->tab->view);
+	shell_menu_close(&state->menu);
+	shell_titlebar_close(&state->titlebar);
+	shell_clipboard_close(&state->clipboard, state->window.kui);
+	shell_window_drop(&state->window);
+
+	/* A window of shared memory in its place. */
+	status = shell_window_up(state, &state->program->options, KL_PRESENT_SHM);
+	if (status != 0)
+		return 1;
+
+	/* The CPU presenter's memory. */
+	status = shell_surface_cpu(state);
+	return status;
+}
+
+/* Makes the CPU presenter's memory at the window's size.  Returns 0, or 1 after saying why not. */
+static int
+shell_surface_cpu(
+	struct shell_state *state)
+{
+	int error;
+
+	/* The frames are drawn by the CPU from now on. */
 	state->use_cpu = 1;
 	error = shell_cpu_open(&state->cpu, &state->window);
 	if (error != 0) {
@@ -2796,9 +3444,10 @@ shell_release(
 	state->window.clipboard = NULL;
 	shell_clipboard_close(&state->clipboard, state->window.kui);
 
-	/* The drawing thread, stopped before what it draws with goes, and the question it drew the card of. */
+	/* The drawing thread, stopped before what it draws with goes, the row of tabs and the question it drew. */
 	shell_render_stop(&state->render, shell_pump, state->program);
 	state->window.render = NULL;
+	shell_tabs_release(&state->row);
 	shell_prompt_close(&state->prompt);
 
 	/* The pictures of the video the CPU's frames still hold, and the window's video, before the presenter and the window it is shown in. */
@@ -2840,10 +3489,10 @@ shell_title(
 	struct shell_state *state;
 	int front;
 
-	/* The window's title, once the window is up, for the tab it shows. */
-	UNUSED_PARAMETER(view);
+	/* The row's name of the tab, and the window's title, once the window is up, for the tab it shows. */
 	tab = context;
 	state = tab->window;
+	shell_tab_label(tab, title, browser_view_url(view));
 	front = shell_tab_shown(tab);
 	if (state->ready && front)
 		shell_window_title(&state->window, shell_string(title));
@@ -2865,8 +3514,9 @@ shell_committed(
 	state = tab->window;
 	tab->started = 1;
 
-	/* The script of input, which may wait for a page to be shown (in the window it is for). */
-	if (state->program->autopilot != NULL && state == shell_autopilot_window(state->program))
+	/* The script of input, which may wait for a page to be shown (in the window it is for, its front tab). */
+	front = shell_tab_shown(tab);
+	if (state->program->autopilot != NULL && state == shell_autopilot_window(state->program) && front)
 		shell_autopilot_committed(state->program->autopilot);
 
 	/* The page that says why the start page did not open, shown: its location as the view keeps it tells later that it is shown. */
@@ -2878,12 +3528,13 @@ shell_committed(
 
 	/* The title, the NAVIGATE line and the titlebar (with the page's location: no load is under way now), for the tab shown. */
 	tab->loading[0] = '\0';
+	shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
 	front = shell_tab_shown(tab);
 	if (state->ready && front)
 		shell_show_state(state);
 
 	/* Another page, whose scroll the fingers take over. */
-	tab->page_number++;
+	tab->page_number = ++state->program->page_numbers;
 }
 
 /* The view's callback: a load started (LOADING), was stopped (STOPPED) or failed (ERROR). */
@@ -2921,8 +3572,9 @@ shell_load(
 	}
 	fflush(stdout);
 
-	/* The script of input, which may wait for the load to end (in the window it is for). */
-	if (shell->program->autopilot != NULL && shell == shell_autopilot_window(shell->program))
+	/* The script of input, which may wait for the load to end (in the window it is for, its front tab). */
+	front = shell_tab_shown(tab);
+	if (shell->program->autopilot != NULL && shell == shell_autopilot_window(shell->program) && front)
 		shell_autopilot_load(shell->program->autopilot, state);
 
 	/* The reason of a failure, kept for the page that says why the start page did not open (cut to what fits). */
@@ -2946,11 +3598,14 @@ shell_load(
 		fflush(stdout);
 	}
 
-	/* The titlebar shows the location of a load as it starts, and the page's again when it stops or fails. */
+	/* The titlebar shows the location of a load as it starts, and the page's again when it stops or fails; the row's name follows it. */
 	tab->loading[0] = '\0';
-	if (state == BROWSER_LOAD_STARTED)
+	if (state == BROWSER_LOAD_STARTED) {
 		snprintf(tab->loading, sizeof(tab->loading), "%s", url);
-	front = shell_tab_shown(tab);
+		shell_tab_label(tab, NULL, url);
+	} else {
+		shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
+	}
 	if (shell->ready && front)
 		shell_show_titlebar(shell);
 }
@@ -3074,12 +3729,18 @@ shell_field(
 {
 	struct shell_tab *tab;
 	struct shell_state *state;
+	int front;
 
 	/* The code typed into the field, or put on the clipboard; the titlebar shows the state again (the codes are offered in one window's only). */
 	UNUSED_PARAMETER(caret);
 	tab = context;
 	state = tab->window;
 	if (state != state->program->mail_window)
+		return;
+
+	/* Only for the tab in front, whose question is still waited for: a code is never typed into another tab. */
+	front = shell_tab_shown(tab);
+	if (!front || !state->program->mail.asked)
 		return;
 	shell_mail_field(&state->program->mail, view, &state->titlebar, error);
 	shell_show_state(state);
@@ -3110,11 +3771,17 @@ shell_clipboard(
 {
 	struct shell_tab *tab;
 	struct shell_state *state;
+	int front;
 	int error;
 
-	/* The request, or the end of one. */
+	/* A page not in front has not the keyboard: it can neither write the clipboard nor read it (ending a read is let through). */
 	tab = context;
 	state = tab->window;
+	front = shell_tab_shown(tab);
+	if (!front && request->operation != BROWSER_CLIPBOARD_CANCEL)
+		return EPERM;
+
+	/* The request, or the end of one. */
 	error = shell_clipboard_ask(&state->clipboard, state->window.kui, view, request);
 	if (error != 0)
 		return error;
@@ -3337,12 +4004,14 @@ shell_image(
 {
 	struct shell_tab *tab;
 	struct shell_state *state;
+	int front;
 
-	/* Only the answer to a press still held. */
+	/* Only the answer to a press still held, on the page in front. */
 	UNUSED_PARAMETER(view);
 	tab = context;
 	state = tab->window;
-	if (!state->drag_asked)
+	front = shell_tab_shown(tab);
+	if (!front || !state->drag_asked)
 		return;
 	state->drag_asked = 0;
 

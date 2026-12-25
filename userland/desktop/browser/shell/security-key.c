@@ -204,6 +204,26 @@ shell_keys_close(
 }
 
 /*
+ * Stops the operations of one view, with no answer: the view is going away
+ * and the window stays.
+ */
+void
+shell_keys_drop(
+	struct shell_keys *keys,
+	const struct browser_view *view)
+{
+	size_t index;
+
+	/* Each operation of that view that runs. */
+	for (index = 0U;
+	     index < SHELL_KEYS_MAX;
+	     index++) {
+		if (keys->requests[index].used && keys->requests[index].view == view)
+			shell_keys_release(&keys->requests[index]);
+	}
+}
+
+/*
  * Tells how an operation's end is told to the page: the status of the
  * answer (the DOMException the page gets) for an error of libkeiland's.
  *

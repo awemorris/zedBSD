@@ -129,7 +129,9 @@ shell_render_init(
 
 /*
  * Takes the tab whose view's frames are drawn from now on (NULL for none),
- * on the window's thread: a frame_wake of any other tab is dropped.
+ * on the window's thread: a frame_wake of any other tab is dropped.  What
+ * was said of another tab's frames is forgotten: nothing is committed until
+ * the new tab's view commits, and no frame of the other waits to be shown.
  */
 void
 shell_render_select(
@@ -140,6 +142,10 @@ shell_render_select(
 	kl_mutex_lock(&render->lock);
 
 	render->tab = tab;
+	render->committed = 0;
+	render->has_commit = 0;
+	render->wake_us = 0U;
+	render->fresh = 0;
 
 	kl_mutex_unlock(&render->lock);
 }
@@ -202,6 +208,10 @@ shell_render_start(
 	render->present = present;
 	render->wake = wake;
 	render->wake_context = wake_context;
+
+	/* A thread started again (for another view) begins neither stopped nor ended. */
+	render->stop = 0;
+	render->ended = 0;
 
 	/* The thread. */
 	memset(&options, 0, sizeof(options));
@@ -766,8 +776,14 @@ render_gpu(
 	/* The configure acknowledged before the first frame of its size; a newer one taken meanwhile is the next round's. */
 	if (round->configure) {
 		error = render_ask_ack(render, round->serial);
-		if (error == EINVAL || error == ECANCELED)
+		if (error == EINVAL)
 			return 0;
+
+		/* Stopped before the answer: the configure waits for the thread started next. */
+		if (error == ECANCELED) {
+			render_requeue(render, round->serial);
+			return 0;
+		}
 		if (error != 0) {
 			render_requeue(render, round->serial);
 			*retry = 1;

@@ -153,6 +153,29 @@ shell_clipboard_close(
 	}
 }
 
+/*
+ * Lets go the pastes of one view's reads, with no answer: the view is going
+ * away and the window stays.
+ */
+void
+shell_clipboard_drop(
+	struct shell_clipboard *clipboard,
+	struct kl_window *window,
+	const struct browser_view *view)
+{
+	size_t index;
+
+	/* Each read of that view that waits. */
+	for (index = 0U;
+	     index < SHELL_CLIPBOARD_READS;
+	     index++) {
+		if (!clipboard->reads[index].used || clipboard->reads[index].view != view)
+			continue;
+		kl_window_paste_end(window, clipboard->reads[index].number);
+		clipboard->reads[index].used = 0;
+	}
+}
+
 /* Puts a write's items on the system's clipboard and answers the view with how that went. */
 static int
 shell_clipboard_write(
