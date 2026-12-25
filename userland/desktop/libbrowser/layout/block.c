@@ -260,7 +260,39 @@ layout_block_beside(
 	/* A box of another writing mode than the system it is laid out in has coordinates of its own. */
 	wanted = layout_logical_wanted(tree, box);
 	if (wanted) {
+		struct css_length saved_margin[4];
+		layout_unit margin_basis;
+		int margin_saved;
+		int side;
+
+		/* Percentage margins resolve against the containing block's inline size, not the child's. */
+		margin_saved = 0;
+		margin_basis = containing_width >= LAYOUT_MEASURE_ROOM ? 0 : containing_width;
+		for (side = 0; side < 4; side++) {
+			if (css_length_relative(&box->style->margin[side])) {
+				margin_saved = 1;
+				break;
+			}
+		}
+		if (margin_saved) {
+			style = layout_style_w(tree, box);
+			if (style == NULL)
+				return ENOMEM;
+			memcpy(saved_margin, style->margin, sizeof(saved_margin));
+			for (side = 0; side < 4; side++) {
+				if (css_length_relative(&style->margin[side])) {
+					style->margin[side].value = layout_to_px(block_resolve(&saved_margin[side], margin_basis));
+					style->margin[side].offset = 0;
+					style->margin[side].unit = CSS_UNIT_PX;
+				}
+			}
+		}
 		error = layout_logical(tree, box, containing_width, room);
+		if (margin_saved) {
+			style = layout_style_w(tree, box);
+			if (style != NULL)
+				memcpy(style->margin, saved_margin, sizeof(saved_margin));
+		}
 		return error;
 	}
 

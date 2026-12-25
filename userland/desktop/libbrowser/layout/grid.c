@@ -951,9 +951,15 @@ grid_layout(
 			item_style->max_width.unit = CSS_UNIT_NONE;
 			justify = CSS_ALIGN_STRETCH;
 		}
+		/* An orthogonal item with auto vertical margins does not stretch along the row. */
+		align = item_style->align_self;
+		if (item->box->grid_orthogonal &&
+		    (item_style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || item_style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO))
+			item_style->align_self = CSS_ALIGN_START;
 		began = layout_profile_start(profile);
 		error = grid_lay_item(tree, item->box, area_width, justify);
 		layout_profile_add(profile, LAYOUT_PROFILE_L, began);
+		item_style->align_self = align;
 		item_style->width = subgrid_width;
 		item_style->min_width = subgrid_min;
 		item_style->max_width = subgrid_max;
@@ -1107,7 +1113,7 @@ grid_layout(
 		}
 		/* Any other row of one item has its final height by now too. */
 		if ((auto_top || auto_bottom) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && item->row_span == 1)
+		    item->row_span == 1)
 			auto_block_margin = 1;
 		if (auto_block_margin)
 			align = CSS_ALIGN_START;
