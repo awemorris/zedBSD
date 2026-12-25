@@ -8413,7 +8413,7 @@ list_control_text(
 
 	/* The font and the line the text is set in. */
 	list_style_font(walk, box->style, &font);
-	error = layout_control_text_line(walk->text, box, &line, &ascent);
+	error = layout_control_text_line(walk->source != NULL ? walk->source : walk->tree, box, &line, &ascent);
 	if (error != 0) {
 		walk->error = error;
 		return;
@@ -8772,7 +8772,7 @@ list_textarea(
 	caret_top = content->y - shift_y;
 	list_clip_rect(walk, content);
 	y = content->y - shift_y;
-	layout_text_lines_begin(&lines, walk->text, box->style, content->width, shown.text.data, shown.text.length);
+	layout_text_lines_begin(&lines, walk->source != NULL ? walk->source : walk->tree, box->style, content->width, shown.text.data, shown.text.length);
 	while (walk->error == 0) {
 		error = layout_text_lines_next(&lines, &row, &found);
 		if (error != 0) {
@@ -9218,14 +9218,8 @@ list_style_font(
 	const struct css_style *style,
 	struct text_font *font)
 {
-	int monospace;
-
-	/* The monospace family uses the monospace face. */
-	monospace = 0;
-	if (style->generic_family == CSS_FAMILY_MONOSPACE)
-		monospace = 1;
-	text_select_font(walk->text, monospace, style->font_size, style->font_weight, font);
-	layout_font_language(style, font);
+	/* The tree the walk paints (a view transition's snapshot has no source) picks it, web fonts first. */
+	layout_font_of(walk->source != NULL ? walk->source : walk->tree, style, font);
 }
 
 /*
@@ -9257,6 +9251,7 @@ list_text_run(
 	float reach;
 	size_t count;
 	int colored;
+	int hidden;
 	int more;
 	int error;
 
@@ -9286,6 +9281,7 @@ list_text_run(
 	pen = 0;
 	reach = 0.0f;
 	colored = 0;
+	hidden = 0;
 	text_shape_begin(&shape, walk->text, font, units, length, start, end, 0);
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
@@ -9310,7 +9306,13 @@ list_text_run(
 			ends[count - 1U] = pen;
 		if (glyph.colored)
 			colored = 1;
+		if (!hidden && glyph.waiting != 0)
+			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
+
+	/* A run in a web font still on its way is not shown for now. */
+	if (hidden)
+		return;
 
 	/* A turned run shows its characters from the right. */
 	if (ends != NULL)
