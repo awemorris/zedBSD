@@ -8,7 +8,8 @@ set -u
 cd "$(dirname -- "$0")/.."
 root=$(pwd)
 browser=${BROWSER:-$root/build/browser-linux/bin/browser}
-work=${1:-$root/build/tmp/browser-dom-exception-stack}
+mkdir -p "$root/build/tmp" || exit 1
+work=${1:-$(mktemp -d "$root/build/tmp/browser-dom-exception-stack.XXXXXX")}
 [ -x "$browser" ] || { echo "browser-dom-exception-stack-host-test: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
 
@@ -46,6 +47,15 @@ T('stack writable', function () {
   }
 });
 
+T('shared getter across throws', function () {
+  var e1, e2;
+  try { document.createElement('1a'); } catch (e) { e1 = e; }
+  try { document.createElement('div').removeChild(document.createElement('p')); } catch (e) { e2 = e; }
+  var d1 = Object.getOwnPropertyDescriptor(e1, 'stack');
+  var d2 = Object.getOwnPropertyDescriptor(e2, 'stack');
+  return d1.get === d2.get && d1.set === d2.set && typeof d1.get === 'function';
+});
+
 T('new DOMException control', function () {
   var e = new DOMException('m', 'n');
   return [e.name, e.message, e.hasOwnProperty('stack'), typeof e.stack].join('|');
@@ -70,6 +80,7 @@ PAGE
 cat > "$work/expected" <<'EXPECTED'
 @@ engine throw stack = "InvalidCharacterError|true|string|true|true|true"
 @@ stack writable = "custom"
+@@ shared getter across throws = true
 @@ new DOMException control = "n|m|false|undefined"
 @@ post-render throw = "HierarchyRequestError|true|true"
 EXPECTED
