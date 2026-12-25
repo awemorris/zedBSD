@@ -386,10 +386,8 @@ offset_ray_pos_token(
 	if (token->type == CSS_TOKEN_NUMBER)
 		return token->number == 0.0;
 	if (token->type == CSS_TOKEN_DIMENSION) {
-		if (!offset_ident(token, text, sizeof(text)))
-			return 0;
-		return strcmp(text, "deg") != 0 && strcmp(text, "rad") != 0 &&
-		    strcmp(text, "grad") != 0 && strcmp(text, "turn") != 0;
+		return !css_ident_equal(token, "deg") && !css_ident_equal(token, "rad") &&
+		    !css_ident_equal(token, "grad") && !css_ident_equal(token, "turn");
 	}
 	if (token->type == CSS_TOKEN_FUNCTION)
 		return css_ident_equal(token, "calc") || css_ident_equal(token, "min") ||
