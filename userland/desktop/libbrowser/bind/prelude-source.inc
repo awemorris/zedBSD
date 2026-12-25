@@ -16755,7 +16755,8 @@ static const char prelude_source_57[] =
 	"      if (typeof callback !== 'function' || !e || e.kind !== 'string') return;\n"
 	"      text = e.text;\n"
 	"      SET_TIMEOUT(function () { callback(text); }, 0);\n"
-	"    });\n"
+	"    });\n";
+static const char prelude_source_58[] =
 	"    def(DataTransferItem.prototype, 'webkitGetAsEntry', function webkitGetAsEntry() { of(ITEMS, this); return null; });\n"
 	"    tag(DataTransferItem, 'DataTransferItem');\n"
 	"    def(g, 'DataTransferItem', DataTransferItem);\n"
@@ -16774,8 +16775,7 @@ static const char prelude_source_57[] =
 	"      need(arguments, 2, 'add', 'DataTransferItemList');\n"
 	"      data = `${data}`;\n"
 	"      type = STRING_TO_LOWER_CASE(`${type}`);\n"
-	"      if (!writable(s)) return null;\n";
-static const char prelude_source_58[] =
+	"      if (!writable(s)) return null;\n"
 	"      if (find(s, type) >= 0) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '\" + type + \"'.\", 'NotSupportedError');\n"
 	"      put(s, type, data);\n"
 	"      return itemOf(s, s.entries[s.entries.length - 1]);\n"
@@ -16817,8 +16817,7 @@ static const char prelude_source_58[] =
 	"      var n, dt, s, i, e;\n"
 	"      if (step === TARGET) {\n"
 	"        n = SELECTION.focus(g.document);\n"
-	"        if (n && n.nodeType !== 1) n = n.parentNode;\n";
-static const char prelude_source_56[] =
+	"        if (n && n.nodeType !== 1) n = n.parentNode;\n"
 	"        return n && n.nodeType === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;\n"
 	"      }\n"
 	"      if (step === TRANSFER) {\n"
@@ -17061,7 +17060,8 @@ static const char prelude_source_56[] =
 	"        if (!(stream instanceof ReadableStream)) throw new TypeError(\"Failed to construct 'ReadableStreamDefaultReader': parameter 1 is not of type 'ReadableStream'\");\n"
 	"        if (stream._reader) throw new TypeError(\"Failed to construct 'ReadableStreamDefaultReader': The stream is locked: another reader holds it\");\n"
 	"        var self = this;\n"
-	"        hidden(this, '_stream', stream);\n"
+	"        hidden(this, '_stream', stream);\n";
+static const char prelude_source_59[] =
 	"        hidden(this, '_requests', []);\n"
 	"        hidden(this, '_closedResolve', undefined);\n"
 	"        hidden(this, '_closedReject', undefined);\n"
@@ -17083,8 +17083,7 @@ static const char prelude_source_56[] =
 	"    def(g, 'ReadableStreamDefaultReader', ReadableStreamDefaultReader);\n"
 	"\n"
 	"    class ReadableStream {\n"
-	"      constructor(underlyingSource = undefined, strategy) {\n";
-static const char prelude_source_59[] =
+	"      constructor(underlyingSource = undefined, strategy) {\n"
 	"        var source = underlyingSource === undefined || underlyingSource === null ? {} : underlyingSource, c, start, pull, cancel, hwm = 1, size, by;\n"
 	"        if (typeof source !== 'object' && typeof source !== 'function') throw new TypeError(\"Failed to construct 'ReadableStream': The underlying source is not an object\");\n"
 	"        if (source.type !== undefined) throw new RangeError(\"Failed to construct 'ReadableStream': Invalid type is specified\");\n"
@@ -17128,8 +17127,7 @@ static const char prelude_source_59[] =
 	"    // The class an object was made by (a brand), so a method called on another object is refused.\n"
 	"    var BRANDS = new SAFE_WEAK_MAP();\n"
 	"    var B_COUNT = {}, B_BYTES = {}, B_WS = {}, B_WS_WRITER = {}, B_WS_CONTROLLER = {}, B_TS = {}, B_TS_CONTROLLER = {};\n"
-	"    function brand(o, k) { WEAK_MAP_SET(BRANDS, o, k); }\n";
-static const char prelude_source_57[] =
+	"    function brand(o, k) { WEAK_MAP_SET(BRANDS, o, k); }\n"
 	"    function isBrand(o, k) { return WEAK_MAP_GET(BRANDS, o) === k; }\n"
 	"    function checkBrand(o, k) { if (WEAK_MAP_GET(BRANDS, o) !== k) throw new TypeError('Illegal invocation'); }\n"
 	"    function brandReject() { return rsReject(new TypeError('Illegal invocation')); }\n"
@@ -17368,7 +17366,8 @@ static const char prelude_source_57[] =
 	"    }\n"
 	"    function wrRelease(w) {\n"
 	"      var s = w._stream, e;\n"
-	"      if (!s) return;\n"
+	"      if (!s) return;\n";
+static const char prelude_source_60[] =
 	"      e = new TypeError('This writer has released its stream, and no longer learns what becomes of it');\n"
 	"      wrEnsureRejected(w, '_ready', e);\n"
 	"      wrEnsureRejected(w, '_closed', e);\n"
@@ -17394,8 +17393,7 @@ static const char prelude_source_57[] =
 	"        hidden(this, '_abort', new AbortController());\n"
 	"        brand(this, B_WS_CONTROLLER);\n"
 	"      }\n"
-	"      get signal() { checkBrand(this, B_WS_CONTROLLER); return this._abort._s; }\n";
-static const char prelude_source_60[] =
+	"      get signal() { checkBrand(this, B_WS_CONTROLLER); return this._abort._s; }\n"
 	"      error(e = undefined) {\n"
 	"        checkBrand(this, B_WS_CONTROLLER);\n"
 	"        if (this._stream._state === 'writable') wsStartErroring(this._stream, e);\n"
@@ -17445,8 +17443,7 @@ static const char prelude_source_60[] =
 	"        if (wsCloseQueuedOrInFlight(s)) return rsReject(new TypeError('Failed to execute \\'close\\' on \\'WritableStreamDefaultWriter\\': Cannot close a closing or closed stream'));\n"
 	"        return wsClose(s);\n"
 	"      }\n"
-	"      releaseLock() { checkBrand(this, B_WS_WRITER); wrRelease(this); }\n";
-static const char prelude_source_58[] =
+	"      releaseLock() { checkBrand(this, B_WS_WRITER); wrRelease(this); }\n"
 	"      write(chunk = undefined) { return isBrand(this, B_WS_WRITER) ? wrWrite(this, chunk) : brandReject(); }\n"
 	"    }\n"
 	"    tag(WritableStreamDefaultWriter, 'WritableStreamDefaultWriter');\n"
@@ -17687,7 +17684,8 @@ static const char prelude_source_58[] =
 	"        return PROMISE_THEN(cw, function () { return cw !== currentWrite ? waitWrites() : undefined; });\n"
 	"      }\n"
 	"      function shutdown(isError, error) {\n"
-	"        if (shuttingDown) return;\n"
+	"        if (shuttingDown) return;\n";
+static const char prelude_source_61[] =
 	"        shuttingDown = true;\n"
 	"        if (dest._state === 'writable' && !wsCloseQueuedOrInFlight(dest)) PROMISE_THEN(waitWrites(), function () { finalize(isError, error); });\n"
 	"        else finalize(isError, error);\n"
@@ -17714,8 +17712,7 @@ static const char prelude_source_58[] =
 	"      function sourceClosed() {\n"
 	"        if (!o.close) {\n"
 	"          shutdownWithAction(function () {\n"
-	"            var state = dest._state;\n";
-static const char prelude_source_61[] =
+	"            var state = dest._state;\n"
 	"            if (wsCloseQueuedOrInFlight(dest) || state === 'closed') return PROMISE_RESOLVE(undefined);\n"
 	"            if (state === 'errored') return rsReject(dest._storedError);\n"
 	"            return wsClose(dest);\n"
@@ -17769,8 +17766,7 @@ static const char prelude_source_61[] =
 	"        if (destination.locked) throw new TypeError(\"Failed to execute 'pipeTo' on 'ReadableStream': Cannot pipe to a locked stream\");\n"
 	"      } catch (e) { return rsReject(e); }\n"
 	"      return rsPipe(this, destination, o);\n"
-	"    };\n";
-static const char prelude_source_59[] =
+	"    };\n"
 	"    ReadableStream.prototype.pipeThrough = function pipeThrough(transform, options = undefined) {\n"
 	"      var readable, writable, o;\n"
 	"      if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');\n"
@@ -18010,7 +18006,8 @@ static const char prelude_source_59[] =
 	"      class TextDecoderStream {\n"
 	"        constructor(label = undefined, options) {\n"
 	"          var dec, ts;\n"
-	"          try { dec = new NATIVE_DECODER(label === undefined ? 'utf-8' : label, options); } catch (e) {\n"
+	"          try { dec = new NATIVE_DECODER(label === undefined ? 'utf-8' : label, options); } catch (e) {\n";
+static const char prelude_source_62[] =
 	"            if (e instanceof RangeError) throw new RangeError(\"Failed to construct 'TextDecoderStream': The encoding label provided ('\" + String(label) + \"') is invalid.\");\n"
 	"            throw e;\n"
 	"          }\n"
@@ -18031,8 +18028,7 @@ static const char prelude_source_59[] =
 	"        }\n"
 	"        get encoding() { return DEC_ENCODING(stateOf(DECODER_STATES, this).dec); }\n"
 	"        get fatal() { return DEC_FATAL(stateOf(DECODER_STATES, this).dec); }\n"
-	"        get ignoreBOM() { return DEC_IGNORE_BOM(stateOf(DECODER_STATES, this).dec); }\n";
-static const char prelude_source_62[] =
+	"        get ignoreBOM() { return DEC_IGNORE_BOM(stateOf(DECODER_STATES, this).dec); }\n"
 	"        get readable() { return stateOf(DECODER_STATES, this).ts._readable; }\n"
 	"        get writable() { return stateOf(DECODER_STATES, this).ts._writable; }\n"
 	"      }\n"
@@ -18087,8 +18083,7 @@ static const char prelude_source_62[] =
 	"            out = native.zlibWrite(z, chunk);\n"
 	"            if (out !== undefined) tsEnqueue(controller, out);\n"
 	"          },\n"
-	"          flush: function (controller) {\n";
-static const char prelude_source_60[] =
+	"          flush: function (controller) {\n"
 	"            var out = native.zlibFlush(z);\n"
 	"            if (out !== undefined) tsEnqueue(controller, out);\n"
 	"          },\n"
@@ -18314,7 +18309,8 @@ static const char prelude_source_60[] =
 	"          throw new DOMException(\"Failed to set the 'volume' property on 'HTMLMediaElement': A volume lies from 0 to 1, and \" + n + ' does not.', 'IndexSizeError');\n"
 	"        }\n"
 	"        native.mediaCall(this, MEDIA_VOLUME, n);\n"
-	"      });\n"
+	"      });\n";
+static const char prelude_source_63[] =
 	"    mediaAccessor(P, 'muted',\n"
 	"      function () {\n"
 	"        var state = mediaState(this);\n"
@@ -18332,8 +18328,7 @@ static const char prelude_source_60[] =
 	"      var code = mediaState(this)[13], current;\n"
 	"      if (code === 0) { mediaErrors.delete(this); return null; }\n"
 	"      current = mediaErrors.get(this);\n"
-	"      if (current && current.code === code) return current.object;\n";
-static const char prelude_source_63[] =
+	"      if (current && current.code === code) return current.object;\n"
 	"      current = { code: code, object: new MediaError(mediaErrorToken, code, native.mediaErrorMessage(this)) };\n"
 	"      mediaErrors.set(this, current);\n"
 	"      return current.object;\n"
@@ -18386,8 +18381,7 @@ static const char prelude_source_63[] =
 	"  }\n"
 	"  // How many codecs the codecs parameter of a media type names (0 when it has none).\n"
 	"  function mediaCapCodecs(text) {\n"
-	"    var parts = text.split(';'), i, at, name, value, items, count;\n";
-static const char prelude_source_61[] =
+	"    var parts = text.split(';'), i, at, name, value, items, count;\n"
 	"    for (i = 1; i < parts.length; i++) {\n"
 	"      at = parts[i].indexOf('=');\n"
 	"      if (at < 0) continue;\n"
@@ -18604,7 +18598,8 @@ static const char prelude_source_61[] =
 	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'appendWindowStart' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
 	"      this._windowStart = start;\n"
 	"    }\n"
-	"    get appendWindowEnd() { return this._windowEnd; }\n"
+	"    get appendWindowEnd() { return this._windowEnd; }\n";
+static const char prelude_source_64[] =
 	"    set appendWindowEnd(value) {\n"
 	"      var end = Number(value);\n"
 	"      if (isNaN(end) || end <= this._windowStart) {\n"
@@ -18616,8 +18611,7 @@ static const char prelude_source_61[] =
 	"    appendBuffer(data) {\n"
 	"      var self = this, ms = this._parent, element, flags, operation, held, i;\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'appendBuffer' on 'SourceBuffer': 1 argument required, but only 0 present.\");\n"
-	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'appendBuffer' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n";
-static const char prelude_source_64[] =
+	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'appendBuffer' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      if (this._updating) throw mseDOM(\"Failed to execute 'appendBuffer' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.\", 'InvalidStateError');\n"
 	"      element = ms._element;\n"
 	"      if (element !== null && element.error !== null) throw mseDOM(\"Failed to execute 'appendBuffer' on 'SourceBuffer': The HTMLMediaElement.error attribute is not null.\", 'InvalidStateError');\n"
@@ -18677,8 +18671,7 @@ static const char prelude_source_64[] =
 	"      finish = Number(end);\n"
 	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'remove' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      if (this._updating) throw mseDOM(\"Failed to execute 'remove' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.\", 'InvalidStateError');\n"
-	"      duration = ms.duration;\n";
-static const char prelude_source_62[] =
+	"      duration = ms.duration;\n"
 	"      if (isNaN(duration)) throw new TypeError(\"Failed to execute 'remove' on 'SourceBuffer': The duration is not known.\");\n"
 	"      if (begin < 0 || begin > duration) throw new TypeError(\"Failed to execute 'remove' on 'SourceBuffer': The start (\" + begin + \") is outside the duration.\");\n"
 	"      if (isNaN(finish) || finish <= begin) throw new TypeError(\"Failed to execute 'remove' on 'SourceBuffer': The end (\" + finish + ') is not above the start.');\n"
@@ -18899,7 +18892,8 @@ static const char prelude_source_62[] =
 	"  }\n"
 	"  function waBuffer(bytes) { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); }\n"
 	"  function waList(v, what) {\n"
-	"    if (v === null || typeof v !== 'object' || typeof v[Symbol.iterator] !== 'function')\n"
+	"    if (v === null || typeof v !== 'object' || typeof v[Symbol.iterator] !== 'function')\n";
+static const char prelude_source_65[] =
 	"      throw new TypeError(\"The '\" + what + \"' member is not a sequence.\");\n"
 	"    return Array.from(v);\n"
 	"  }\n"
@@ -18918,8 +18912,7 @@ static const char prelude_source_62[] =
 	"  // The mediation of a request's options (an enumeration whose unknown values are an error).\n"
 	"  function waMediation(o, type) {\n"
 	"    var m = o.mediation === undefined ? 'optional' : String(o.mediation);\n"
-	"    if (m !== 'silent' && m !== 'optional' && m !== 'conditional' && m !== 'required')\n";
-static const char prelude_source_65[] =
+	"    if (m !== 'silent' && m !== 'optional' && m !== 'conditional' && m !== 'required')\n"
 	"      throw new TypeError(\"Failed to read the 'mediation' property from '\" + type + \"': The provided value '\" + m + \"' is not a valid enum value of type CredentialMediationRequirement.\");\n"
 	"    return m;\n"
 	"  }\n"
@@ -18984,8 +18977,7 @@ static const char prelude_source_65[] =
 	"      return r;\n"
 	"    });\n"
 	"  }\n"
-	"  function waPrfJSON(v, what) {\n";
-static const char prelude_source_63[] =
+	"  function waPrfJSON(v, what) {\n"
 	"    var d = waRequire(v, 'AuthenticationExtensionsPRFValuesJSON', ['first']), r = { first: waDecode(d.first, what) };\n"
 	"    if (d.second !== undefined) r.second = waDecode(d.second, what);\n"
 	"    return r;\n"
@@ -19216,7 +19208,8 @@ static const char prelude_source_63[] =
 	"    constructor(key) { if (key !== WA_KEY) throw new TypeError('Illegal constructor'); }\n"
 	"    get clientDataJSON() { return this._clientData; }\n"
 	"  }\n"
-	"  tag(AuthenticatorResponse, 'AuthenticatorResponse');\n"
+	"  tag(AuthenticatorResponse, 'AuthenticatorResponse');\n";
+static const char prelude_source_66[] =
 	"  class AuthenticatorAttestationResponse extends AuthenticatorResponse {\n"
 	"    get attestationObject() { return this._attestation; }\n"
 	"    getTransports() {\n"
@@ -19237,8 +19230,7 @@ static const char prelude_source_63[] =
 	"  tag(AuthenticatorAssertionResponse, 'AuthenticatorAssertionResponse');\n"
 	"\n"
 	"  class PublicKeyCredential extends Credential {\n"
-	"    get rawId() { return this._raw; }\n";
-static const char prelude_source_66[] =
+	"    get rawId() { return this._raw; }\n"
 	"    get response() { return this._response; }\n"
 	"    get authenticatorAttachment() { return this._attachment; }\n"
 	"    getClientExtensionResults() {\n"
@@ -19286,8 +19278,7 @@ static const char prelude_source_66[] =
 	"        var p = waRequire(v, 'PublicKeyCredentialParameters', ['alg', 'type']);\n"
 	"        return { type: waText(p.type), alg: Number(p.alg) | 0 };\n"
 	"      });\n"
-	"      o.excludeCredentials = waDescriptorsJSON(j.excludeCredentials, 'excludeCredentials');\n";
-static const char prelude_source_64[] =
+	"      o.excludeCredentials = waDescriptorsJSON(j.excludeCredentials, 'excludeCredentials');\n"
 	"      if (j.authenticatorSelection !== undefined) o.authenticatorSelection = Object.assign({}, waDictionary(j.authenticatorSelection, 'authenticatorSelection'));\n"
 	"      o.attestation = j.attestation === undefined ? 'none' : waText(j.attestation);\n"
 	"      return waCommonJSON(j, o);\n"
