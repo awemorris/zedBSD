@@ -324,6 +324,13 @@ h264sw_deblock_bs(
 		}
 	}
 
+	/*
+	 * A neighbour that no slice decoded (slice -1) has no motion to
+	 * read: the edge counts as one that is not there.
+	 */
+	if (p_mb->slice < 0)
+		return;
+
 	/* Reads whether either side is intra. */
 	p_intra = is_intra(p_mb);
 	q_intra = is_intra(q_mb);

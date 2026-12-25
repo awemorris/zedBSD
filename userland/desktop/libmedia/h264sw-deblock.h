@@ -85,7 +85,9 @@ void h264sw_deblock_rows(struct h264sw_picture_ctx *picture, unsigned first_row,
  * or the same frames with motion vectors whose horizontal or vertical
  * components differ by 4 or more quarter samples (for two vectors to the
  * same frame twice, both pairings are tried as 8.7.2.1 says); 0
- * otherwise.  mixedModeEdgeFlag is 0 (frames).
+ * otherwise.  mixedModeEdgeFlag is 0 (frames).  The macroblock at
+ * mb_addr is decoded or concealed; an edge whose p0 macroblock no
+ * slice decoded (slice -1) is taken as not there (bS 0).
  */
 void h264sw_deblock_bs(const struct h264sw_picture_ctx *picture, unsigned mb_addr, int vertical, unsigned edge, uint8_t *bs);
 
