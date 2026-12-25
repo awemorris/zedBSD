@@ -69,5 +69,6 @@ int kl_text_touch_init(void) { return 0; }
 int kl_text_touch_tap(void) { return 0; }
 int kl_text_width(void) { return 0; }
 unsigned kl_theme_choose(void) { return 0; }
+unsigned kl_theme_follow(void) { return 0; }
 int se_named(void) { return 0; }
 int se_ui_hit(void) { return 0; }
