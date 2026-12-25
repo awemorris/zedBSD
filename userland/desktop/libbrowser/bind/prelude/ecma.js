@@ -27,6 +27,8 @@
   var ECMA_MAP_GET = UNCURRY(Map.prototype.get);
   var ECMA_MAP_SET = UNCURRY(Map.prototype.set);
   var ECMA_MAP_HAS = UNCURRY(Map.prototype.has);
+  var ECMA_MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
+  var ECMA_REFLECT_OWN_KEYS = Reflect.ownKeys;
   var ECMA_WEAK_MAP = WeakMap;
   var ECMA_WEAK_MAP_PROTO = WeakMap.prototype;
   var ECMA_WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get);
@@ -159,4 +161,71 @@
         }
       }
     }.fromEntries);
+  }
+
+  function ecmaToPropertyKey(v) {
+    if (typeof v === 'string' || typeof v === 'symbol') return v;
+    if (!ecmaIsObject(v)) return ECMA_STRING(v);
+    var probe = ECMA_CREATE(null);
+    ecmaCreateDataProperty(probe, v, 0);
+    return ECMA_REFLECT_OWN_KEYS(probe)[0];
+  }
+
+  function ecmaGroupBy(items, callbackfn, keyCoercion) {
+    ecmaRequireObjectCoercible(items);
+    if (typeof callbackfn !== 'function') throw new ECMA_TYPE_ERROR('Callback is not callable');
+    var groups = new ECMA_MAP();
+    var record = ecmaGetIterator(items);
+    var k = 0;
+    for (;;) {
+      if (k >= 9007199254740991) {
+        var errLimit = new ECMA_TYPE_ERROR('Too many elements in groupBy');
+        ecmaIteratorClose(record.iterator, true);
+        throw errLimit;
+      }
+      var step = ecmaIteratorStep(record);
+      if (step.done) return groups;
+      var value = step.value;
+      try {
+        var key = ECMA_FUNCTION_CALL(callbackfn, undefined, value, k);
+        if (keyCoercion === 'property') {
+          key = ecmaToPropertyKey(key);
+        } else if (key === 0) {
+          key = 0;
+        }
+        var list = ECMA_MAP_GET(groups, key);
+        if (list === undefined) {
+          list = [];
+          ECMA_MAP_SET(groups, key, list);
+        }
+        ecmaCreateDataProperty(list, list.length, value);
+      } catch (err) {
+        ecmaIteratorClose(record.iterator, true);
+        throw err;
+      }
+      k += 1;
+    }
+  }
+
+  // 20.1.2.13 Object.groupBy ( items, callbackfn )
+  if (!ECMA_OBJECT.groupBy) {
+    hidden(ECMA_OBJECT, 'groupBy', {
+      groupBy(items, callbackfn) {
+        var groups = ecmaGroupBy(items, callbackfn, 'property');
+        var obj = ECMA_CREATE(null);
+        ECMA_MAP_FOR_EACH(groups, function (elements, key) {
+          ecmaCreateDataProperty(obj, key, elements);
+        });
+        return obj;
+      }
+    }.groupBy);
+  }
+
+  // 24.1.2.1 Map.groupBy ( items, callbackfn )
+  if (!ECMA_MAP.groupBy) {
+    hidden(ECMA_MAP, 'groupBy', {
+      groupBy(items, callbackfn) {
+        return ecmaGroupBy(items, callbackfn, 'collection');
+      }
+    }.groupBy);
   }
