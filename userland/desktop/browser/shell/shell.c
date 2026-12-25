@@ -17,14 +17,14 @@
  * frames the view commits, with the GPU or the CPU.  The shell holds the
  * window, the compositor's titlebar (back, forward, reload and the location,
  * whose URL can be edited) and the presenter (the swapchain), and
- * turns the window's input into the view's input (ws074-p056): the
+ * turns the window's input into the view's input: the
  * pointer's moves, buttons, wheel and leaving, the keys with the DOM's
  * names (keys.c), and the keyboard's focus.  The view does what the input
  * means for the page (scrolling, links, the focus, the history's keys).
- * the touch screen's fingers (touch.c) scroll the page with
+ * The touch screen's fingers (touch.c) scroll the page with
  * inertia and stretch it past its ends (the view's placed scroll and
  * overscroll), and click with taps and long presses.
- * a sign-in code that comes by mail is offered as a
+ * A sign-in code that comes by mail is offered as a
  * notification, whose click types it into the page (mail.c).
  * The shell keeps its own shortcuts, which the page never sees: Ctrl+W
  * closes the window, Ctrl+Q closes them all, and Ctrl+L edits the location;
@@ -84,7 +84,7 @@
 #define SHELL_KEY_C		46U
 #define SHELL_KEY_V		47U
 
-/* How far a press moves before the image under it is dragged out of the window, and the picture's longest side (ws189-p003). */
+/* How far a press moves before the image under it is dragged out of the window, and the picture's longest side. */
 #define SHELL_DRAG_DISTANCE	8
 #define SHELL_DRAG_SIDE		2048
 
@@ -198,7 +198,7 @@ struct shell_tab {
  * The question about a page that does not respond (prompt.c): its card
  * over the page and the window's input to it while it shows.
  *
- * A left press that may drag a picture out of the window (ws189-p003):
+ * A left press that may drag a picture out of the window:
  * whether one is held, and where it went down; drag_asked says the view
  * was asked for the image there and the press is still held (its answer,
  * the image callback, starts the drag).
@@ -1737,7 +1737,7 @@ shell_input(
 		shell_button(state, event);
 		break;
 	case SHELL_EVENT_MOTION:
-		/* A left press moved far enough asks for the image under it, which is dragged out of the window when there is one (ws189-p003). */
+		/* A left press moved far enough asks for the image under it, which is dragged out of the window when there is one. */
 		distance_x = abs(event->x - state->drag_press_x);
 		distance_y = abs(event->y - state->drag_press_y);
 		if (state->drag_armed &&
@@ -1849,7 +1849,7 @@ shell_key(
 	}
 }
 
-/* Gives the view an input method's text: committed, composed, or the bytes it deletes around the caret (ws090-p025). */
+/* Gives the view an input method's text: committed, composed, or the bytes it deletes around the caret. */
 static int
 shell_text(
 	struct shell_state *state,
@@ -3324,7 +3324,7 @@ shell_touch_page(
 
 /*
  * The view's callback, on the window's thread: the answer to the request
- * for the image under a left press moved far enough (ws189-p003).  While
+ * for the image under a left press moved far enough.  While
  * the press is still held, an image there is dragged out of the window;
  * no image (or a press let go meanwhile) leaves the motion the page's.
  */
@@ -3355,7 +3355,7 @@ shell_image(
 }
 
 /*
- * Drags an image out of the window (ws189-p003): its picture
+ * Drags an image out of the window: its picture
  * ("image/png", at most SHELL_DRAG_SIDE on its longer side) and the URL of
  * its source as text, as a copy, with the picture under the pointer, from
  * the last press.  The drag starts first and its PNG is filled in after.
@@ -3432,8 +3432,8 @@ shell_drag_image(
 
 /*
  * Asks the view for a page that says why the start page did not open
- *: the location, the error with the view's reason, and a link
- * that tries the location again.  The page is known as shown when the
+ * (the location, the error with the view's reason, and a link
+ * that tries the location again).  The page is known as shown when the
  * view commits it (shell_committed).  Returns 0 when it was asked for.
  */
 static int
