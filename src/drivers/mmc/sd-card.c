@@ -19,6 +19,11 @@
  * A card that cannot be brought back is failed: its disk is told as gone,
  * and a slot watcher may bring up whatever is in the slot as a new disk.
  *
+ * Bringing a card up is tried a few times, at the attach and at a recovery
+ * alike.  A card that is programming is waited for far longer than for any
+ * other state, and one that programs past that time is reset once and fails
+ * its request without another try.
+ *
  * The controller is reached only through struct drv_sd_host_ops, which is
  * called one command at a time under the unit's mutex.
  *
@@ -72,7 +77,8 @@
  * Values referenced: OpenBSD sys/dev/sdmmc/sdmmcreg.h, master
  * 859883f17cb8e20088fece5398547e4264ad30b3 (MMC_OCR_MEM_READY,
  * MMC_OCR_HCS, MMC_OCR_3_2V_3_3V, MMC_OCR_3_3V_3_4V,
- * MMC_R1_READY_FOR_DATA, MMC_R1_CURRENT_STATE, SD_ARG_BUS_WIDTH_4).
+ * MMC_R1_READY_FOR_DATA, MMC_R1_CURRENT_STATE, MMC_R1_APP_CMD,
+ * SD_ARG_BUS_WIDTH_4).
  */
 #define SD_OCR_READY			0x80000000U
 #define SD_OCR_HIGH_CAPACITY		0x40000000U
@@ -80,7 +86,9 @@
 #define SD_STATUS_READY_FOR_DATA	0x00000100U
 #define SD_STATUS_STATE_SHIFT		9U
 #define SD_STATUS_STATE_MASK		0x0000000fU
+#define SD_STATUS_APP_COMMAND		0x00000020U
 #define SD_STATE_TRANSFER		4U
+#define SD_STATE_PROGRAMMING		7U
 #define SD_BUS_WIDTH_4_ARGUMENT		2U
 
 /*
@@ -102,14 +110,14 @@
 
 /*
  * The interface condition the layer asks: the supply voltage is in the
- * range bit 8 stands for, and the pattern the card echoes back.
+ * range bit 8 stands for, and a pattern; the card echoes both back.
  *
  * Values referenced: OpenBSD sys/dev/sdmmc/sdmmc.c, master
  * 859883f17cb8e20088fece5398547e4264ad30b3 (sdmmc_send_if_cond).
  */
 #define SD_INTERFACE_VOLTAGE		0x00000100U
 #define SD_INTERFACE_PATTERN		0x23U
-#define SD_INTERFACE_PATTERN_MASK	0xffU
+#define SD_INTERFACE_ECHO_MASK		0xfffU
 
 /*
  * The fields of the CSD (bit positions of the 128-bit register, CRC
@@ -118,7 +126,9 @@
  * Values referenced: OpenBSD sys/dev/sdmmc/sdmmcreg.h, master
  * 859883f17cb8e20088fece5398547e4264ad30b3 (SD_CSD_*, SD_CID_*, SCR_*);
  * its MMC_RSP_BITS() counts from a response without the CRC byte, so its
- * positions are 8 below these.
+ * positions are 8 below these.  The temporary and permanent write protect
+ * bits (13:12) are from the CSD register table of the SD Physical Layer
+ * Simplified Specification.
  */
 #define SD_CSD_VERSION_BIT		126U
 #define SD_CSD_CCC_BIT			84U
@@ -129,6 +139,8 @@
 #define SD_CSD_V1_MULTIPLIER_BIT	47U
 #define SD_CSD_V2_SIZE_BIT		48U
 #define SD_CSD_V2_SIZE_WIDTH		22U
+#define SD_CSD_WRITE_PROTECT_BIT	12U
+#define SD_CSD_WRITE_PROTECT_WIDTH	2U
 #define SD_CID_MANUFACTURER_BIT		120U
 #define SD_CID_OEM_BIT			104U
 #define SD_CID_PRODUCT_BIT		64U
@@ -161,6 +173,9 @@
 /* The bytes of one block, the only block length of a data transfer. */
 #define SD_BLOCK_BYTES			512U
 
+/* The most bytes a card addressed by byte can hold under a 32-bit address. */
+#define SD_BYTE_ADDRESSED_MAX_BYTES	0x100000000ULL
+
 /* The most blocks one run may move, as the disk layer splits requests. */
 #define SD_RUN_BLOCKS_MAX		128U
 
@@ -175,6 +190,10 @@
  */
 #define SD_RUN_TRIES			5U
 #define SD_RECOVER_TRIES		3U
+
+/* How many times a card is brought up before it is given up on, and the pause between. */
+#define SD_INITIALIZE_TRIES		3U
+#define SD_INITIALIZE_PAUSE_US		10000U
 
 /* How many CRC errors in a row, within one request, move the clock to the slow rate. */
 #define SD_CRC_STREAK_LIMIT		3U
@@ -195,10 +214,16 @@
 #define SD_HIGH_SPEED_HZ		50000000ULL
 #define SD_SLOW_HZ			12500000ULL
 
-/* How long the card may take to power up and to leave the busy states, and the pauses between asking. */
+/*
+ * How long the card may take to power up, to get ready for data, and to
+ * finish programming, and the pauses between asking.  Some cards stay in
+ * programming far longer than the standard's half second while they manage
+ * their storage, and resetting one in the middle would cut a write short.
+ */
 #define SD_POWER_WAIT_US		1000000ULL
 #define SD_POWER_RETRY_US		10000U
 #define SD_READY_WAIT_US		1000000ULL
+#define SD_PROGRAM_WAIT_US		10000000ULL
 #define SD_READY_RETRY_US		1000U
 
 /* How long the card has to take in the switch before the clock moves up. */
@@ -236,6 +261,9 @@ struct sd_card_unit {
 	/* The command classes the card's CSD lists. */
 	uint32_t command_classes;
 
+	/* Whether the card's CSD says it is write protected, for good or for now. */
+	int write_protected;
+
 	/* The published disk, or NULL before a bring-up finished or after one failed. */
 	struct disk *disk;
 
@@ -262,6 +290,12 @@ struct sd_card_unit {
 	uint32_t last_status;
 	enum drv_sd_fault last_fault;
 
+	/*
+	 * Set when a card stayed in programming past its time; the request or
+	 * the check in progress waits for it no more.  Cleared as each starts.
+	 */
+	int programming_expired;
+
 	/* Failed tries and runs that moved only a block at a time, since the attach, for the log. */
 	uint64_t errors;
 	uint64_t split_runs;
@@ -279,6 +313,8 @@ static int start_deadline(uint64_t microseconds, uint64_t *deadline);
 static int deadline_passed(uint64_t deadline);
 static void forget_card(struct sd_card_unit *unit);
 static int bring_up_card(struct sd_card_unit *unit);
+static int initialize_card(struct sd_card_unit *unit);
+static int initialize_card_tries(struct sd_card_unit *unit);
 static int identify_card(struct sd_card_unit *unit);
 static int wait_card_powered(struct sd_card_unit *unit, int version2, uint32_t *ocr);
 static int decode_csd(struct sd_card_unit *unit, const uint32_t *csd);
@@ -294,6 +330,7 @@ static int send_command(struct sd_card_unit *unit, struct drv_sd_command *comman
 static int announce_app_command(struct sd_card_unit *unit);
 static int send_app_command(struct sd_card_unit *unit, struct drv_sd_command *command);
 static int card_error(uint32_t status, int ignore_out_of_range);
+static int check_card_status(struct sd_card_unit *unit, const struct drv_sd_command *command);
 static int wait_card_ready(struct sd_card_unit *unit, int look_at_errors);
 static int transfer_run(struct sd_card_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int transfer_run_tries(struct sd_card_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
@@ -393,7 +430,6 @@ drv_sd_card_attach(
 	unit->quiet = 0;
 	unit->errors = 0;
 	unit->split_runs = 0;
-	forget_card(unit);
 
 	/* Brings the card up and publishes it; a unit that failed is free again. */
 	error = bring_up_card(unit);
@@ -492,12 +528,8 @@ drv_sd_card_reattach(
 	if (!unit->in_use)
 		return ENODEV;
 
-	/*
-	 * Forgets the card that was there.  The old disk is gone, so no request
-	 * reaches the unit and its lock is not taken.
-	 */
+	/* Starts without a disk, which every failure below leaves. */
 	*disk = NULL;
-	forget_card(unit);
 
 	/*
 	 * Brings the card up and publishes it.  A slot without a detect pin is
@@ -615,6 +647,8 @@ forget_card(
 	unit->disk = NULL;
 	unit->failed = 0;
 	unit->command_classes = 0;
+	unit->write_protected = 0;
+	unit->programming_expired = 0;
 	unit->last_status = 0;
 	unit->last_fault = DRV_SD_FAULT_NONE;
 
@@ -630,9 +664,9 @@ forget_card(
 }
 
 /*
- * Brings the card to the transfer state and publishes it as the unit's disk.
- * A failure is logged, except for silence while the unit is quiet or for an
- * empty slot.
+ * Forgets what was in the unit, brings the card in the slot to the transfer
+ * state and publishes it as the unit's disk.  A failure is logged, except for
+ * silence while the unit is quiet or for an empty slot.
  */
 static int
 bring_up_card(
@@ -644,36 +678,23 @@ bring_up_card(
 	/* Keeps whether this is a silent look at the slot, which ends once the card has answered. */
 	quiet = unit->quiet;
 
-	/* Identifies the card, which is where an empty slot shows. */
-	error = identify_card(unit);
+	/* Brings up the card under the lock, so that a query never reads a description being written. */
+	mutex_lock(&unit->lock);
+
+	forget_card(unit);
+	error = initialize_card_tries(unit);
+
+	mutex_unlock(&unit->lock);
+
+	/* Reports a card that would not come up; an empty slot and a silent look that nothing answered are not written. */
 	if (error != 0) {
-		if (!quiet && error != ENODEV) {
+		if (!unit->quiet && error != ENODEV) {
 			kern_logf("%s: card in slot %u unusable (%d, status %x)\n",
 				  unit->host.name,
 				  unit->host.unit,
 				  error,
 				  unit->last_status);
 		}
-		return error;
-	}
-
-	/* The card answers: from here on a failure is a card's, and is written. */
-	unit->quiet = 0;
-
-	/* Selects the card, which takes it to the transfer state. */
-	error = select_card(unit);
-
-	/* Widens the bus and moves to high speed where both ends allow it. */
-	if (error == 0)
-		error = configure_bus(unit);
-
-	/* Reports a card that answered but would not come up. */
-	if (error != 0) {
-		kern_logf("%s: card in slot %u unusable (%d, status %x)\n",
-			  unit->host.name,
-			  unit->host.unit,
-			  error,
-			  unit->last_status);
 		return error;
 	}
 
@@ -690,6 +711,68 @@ bring_up_card(
 
 	/* Succeeded: the card is a disk. */
 	return 0;
+}
+
+/* Takes the card from the controller's reset to the transfer state with its bus set up. */
+static int
+initialize_card(
+	struct sd_card_unit *unit)
+{
+	int error;
+
+	/* Identifies the card, which is where an empty slot shows. */
+	error = identify_card(unit);
+	if (error != 0)
+		return error;
+
+	/* The card answers: from here on a failure is a card's, and is written. */
+	unit->quiet = 0;
+
+	/* Selects the card, which takes it to the transfer state. */
+	error = select_card(unit);
+	if (error != 0)
+		return error;
+
+	/* Widens the bus and moves to high speed where both ends allow it. */
+	error = configure_bus(unit);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the card is ready to move blocks. */
+	return 0;
+}
+
+/*
+ * Initializes the card, again from the reset when it fails, a few times: one
+ * lost response or bad CRC must not cost the card.  An empty slot is not tried
+ * again.
+ */
+static int
+initialize_card_tries(
+	struct sd_card_unit *unit)
+{
+	unsigned attempt;
+	int error;
+
+	/* Tries until the card comes up or the tries run out. */
+	error = EIO;
+	for (attempt = 0; attempt < SD_INITIALIZE_TRIES; attempt++) {
+		/* Gives a card that failed a moment before it is reset again. */
+		if (attempt != 0)
+			kern_usleep_range(SD_INITIALIZE_PAUSE_US, SD_INITIALIZE_PAUSE_US);
+
+		/* Initializes the card from the reset. */
+		error = initialize_card(unit);
+
+		/* A card that came up ends the tries, and so does a slot without one. */
+		if (error == 0)
+			break;
+		if (error == ENODEV)
+			break;
+	}
+
+	/* The last try's outcome. */
+	return error;
 }
 
 /*
@@ -743,9 +826,9 @@ identify_card(
 			DRV_SD_RESPONSE_SHORT);
 	error = send_command(unit, &command);
 	if (error == 0) {
-		/* A version 2 card that echoes another pattern did not understand the voltage. */
-		echo = command.response[0] & SD_INTERFACE_PATTERN_MASK;
-		if (echo != SD_INTERFACE_PATTERN)
+		/* A version 2 card that echoes another voltage or pattern did not take the condition. */
+		echo = command.response[0] & SD_INTERFACE_ECHO_MASK;
+		if (echo != (SD_INTERFACE_VOLTAGE | SD_INTERFACE_PATTERN))
 			return EIO;
 		version2 = 1;
 	} else if (command.fault != DRV_SD_FAULT_NO_RESPONSE) {
@@ -783,6 +866,10 @@ identify_card(
 	/* Records the address, which every later command names the card by. */
 	unit->card.rca = command.response[0] >> 16;
 
+	/* Address zero stands for no card, so a card that publishes it cannot be selected. */
+	if (unit->card.rca == 0)
+		return EIO;
+
 	/* Reads the card's capacity register. */
 	prepare_command(&command, SD_SEND_CSD, unit->card.rca << 16, DRV_SD_RESPONSE_LONG);
 	error = send_command(unit, &command);
@@ -797,6 +884,16 @@ identify_card(
 	error = decode_csd(unit, unit->card.csd);
 	if (error != 0)
 		return error;
+
+	/*
+	 * How blocks are addressed comes from the conditions, whose response has
+	 * no CRC.  The CSD has one and its version says the same, so a flipped
+	 * bit is caught here before a write goes to another block.
+	 */
+	if (unit->card.high_capacity && unit->card.csd_version != 2U)
+		return EIO;
+	if (!unit->card.high_capacity && unit->card.csd_version == 2U)
+		return EIO;
 
 	/* Decodes the identity. */
 	decode_cid(unit, unit->card.cid);
@@ -892,10 +989,17 @@ decode_csd(
 	const uint32_t *csd)
 {
 	uint32_t structure;
+	uint32_t protection;
 	uint64_t size;
 	uint32_t multiplier;
 	uint32_t length_shift;
 	uint64_t bytes;
+
+	/* Keeps whether either write protect bit is set. */
+	protection = response_bits(csd, SD_CSD_WRITE_PROTECT_BIT, SD_CSD_WRITE_PROTECT_WIDTH);
+	unit->write_protected = 0;
+	if (protection != 0)
+		unit->write_protected = 1;
 
 	/* Reads the CSD's version and the card's command classes. */
 	structure = response_bits(csd, SD_CSD_VERSION_BIT, 2U);
@@ -909,6 +1013,10 @@ decode_csd(
 		multiplier = response_bits(csd, SD_CSD_V1_MULTIPLIER_BIT, 3U);
 		length_shift = response_bits(csd, SD_CSD_READ_LENGTH_BIT, 4U);
 		bytes = (size + 1ULL) << (multiplier + 2U + length_shift);
+
+		/* A version 1 card is addressed by byte and cannot be larger than the address reaches. */
+		if (bytes > SD_BYTE_ADDRESSED_MAX_BYTES)
+			return EIO;
 		unit->card.block_count = bytes / SD_BLOCK_BYTES;
 	} else if (structure == 1U) {
 		/* Version 2: (size + 1) units of 512 KiB, which is 1024 blocks. */
@@ -1028,10 +1136,16 @@ select_card(
 	error = send_command(unit, &command);
 	if (error != 0)
 		return error;
+	error = check_card_status(unit, &command);
+	if (error != 0)
+		return error;
 
 	/* Sets the block length; a high-capacity card's is fixed at the same 512 bytes. */
 	prepare_command(&command, SD_SET_BLOCK_LENGTH, SD_BLOCK_BYTES, DRV_SD_RESPONSE_SHORT);
 	error = send_command(unit, &command);
+	if (error != 0)
+		return error;
+	error = check_card_status(unit, &command);
 	if (error != 0)
 		return error;
 
@@ -1072,6 +1186,9 @@ configure_bus(
 		/* Widens the card's side first. */
 		prepare_command(&command, SD_APP_SET_BUS_WIDTH, SD_BUS_WIDTH_4_ARGUMENT, DRV_SD_RESPONSE_SHORT);
 		error = send_app_command(unit, &command);
+		if (error != 0)
+			return error;
+		error = check_card_status(unit, &command);
 		if (error != 0)
 			return error;
 
@@ -1159,7 +1276,10 @@ read_scr(
  *
  * *switched is set only when the card's answer to the switch names high
  * speed as selected; a card that refuses stays at the default speed, which
- * is not an error.
+ * is not an error.  A question that fails leaves the card at the default
+ * speed once it is back in the transfer state.  A switch that fails leaves
+ * the card's mode unknown, so it fails the bring-up and the next one does
+ * not ask for high speed.
  */
 static int
 switch_high_speed(
@@ -1179,8 +1299,13 @@ switch_high_speed(
 	command.block_size = SD_SWITCH_STATUS_BYTES;
 	command.block_count = 1U;
 	error = send_command(unit, &command);
-	if (error != 0)
-		return error;
+	if (error != 0) {
+		/* Nothing was switched: the card goes on once it is back in the transfer state. */
+		error = wait_card_ready(unit, 0);
+		if (error != 0)
+			return error;
+		return 0;
+	}
 
 	/* A card without high speed stays at the default speed. */
 	supported = (uint32_t)status[SD_SWITCH_SUPPORT_BYTE] << 8;
@@ -1197,8 +1322,12 @@ switch_high_speed(
 	command.block_size = SD_SWITCH_STATUS_BYTES;
 	command.block_count = 1U;
 	error = send_command(unit, &command);
-	if (error != 0)
+	if (error != 0) {
+		/* Keeps the card at the default speed from the next bring-up on, until a new card. */
+		unit->clock_limit = SD_DEFAULT_HZ;
+		kern_logf("%s: the switch to high speed failed (%d), not asked again\n", unit->host.name, error);
 		return error;
+	}
 
 	/* A card that did not select high speed stays at the default speed. */
 	selected = status[SD_SWITCH_SELECTED_BYTE] & SD_SWITCH_GROUP1_MASK;
@@ -1313,6 +1442,13 @@ announce_app_command(
 	if (error != 0)
 		return error;
 
+	/* A card that does not say so would take the next command as an ordinary one. */
+	if ((command.response[0] & SD_STATUS_APP_COMMAND) == 0) {
+		unit->last_fault = DRV_SD_FAULT_CARD;
+		unit->last_status = command.response[0];
+		return EIO;
+	}
+
 	/* Succeeded: the card waits for the application command. */
 	return 0;
 }
@@ -1370,10 +1506,32 @@ card_error(
 	return 0;
 }
 
+/* Fails a command whose response carries an error bit, keeping the status for the log. */
+static int
+check_card_status(
+	struct sd_card_unit *unit,
+	const struct drv_sd_command *command)
+{
+	int refused;
+
+	/* Reads the error bits of the response. */
+	refused = card_error(command->response[0], 0);
+	if (refused != 0) {
+		unit->last_fault = DRV_SD_FAULT_CARD;
+		unit->last_status = command->response[0];
+		return refused;
+	}
+
+	/* Succeeded: the card took the command. */
+	return 0;
+}
+
 /*
  * Asks the card for its status until it is ready for data and back in the
  * transfer state, which a write reaches once the card has programmed the
- * blocks.
+ * blocks.  A card that answers that it is still programming is given
+ * SD_PROGRAM_WAIT_US, any other state SD_READY_WAIT_US, and a card that does
+ * not answer fails at once.
  *
  * With look_at_errors an error bit in any answer fails the wait, since the
  * bits are cleared as they are read; a recovery reads them away instead.
@@ -1389,14 +1547,18 @@ wait_card_ready(
 {
 	struct drv_sd_command command;
 	uint64_t deadline;
+	uint64_t program_deadline;
 	uint32_t state;
 	uint32_t ready;
 	int refused;
 	int passed;
 	int error;
 
-	/* Sets how long the card may take to program the blocks. */
+	/* Sets how long the card may take to get ready, and to finish programming. */
 	error = start_deadline(SD_READY_WAIT_US, &deadline);
+	if (error != 0)
+		return error;
+	error = start_deadline(SD_PROGRAM_WAIT_US, &program_deadline);
 	if (error != 0)
 		return error;
 
@@ -1424,8 +1586,14 @@ wait_card_ready(
 		if (ready != 0 && state == SD_STATE_TRANSFER)
 			break;
 
-		/* A card that stays busy is given up on. */
-		passed = deadline_passed(deadline);
+		/* A card that stays busy is given up on; one that is programming gets far longer. */
+		if (state == SD_STATE_PROGRAMMING) {
+			passed = deadline_passed(program_deadline);
+			if (passed)
+				unit->programming_expired = 1;
+		} else {
+			passed = deadline_passed(deadline);
+		}
 		if (passed) {
 			unit->last_fault = DRV_SD_FAULT_DATA_TIMEOUT;
 			return ETIMEDOUT;
@@ -1555,7 +1723,8 @@ transfer_run(
  * tries; a card that a recovery cannot bring back marks the unit failed.
  *
  * CRC errors move the clock down before the next try.  A write the card
- * refuses because it is protected is not tried again.
+ * refuses because it is protected is not tried again, nor is a run whose card
+ * programmed past its time.
  */
 static int
 transfer_run_tries(
@@ -1621,6 +1790,10 @@ transfer_run_tries(
 			unit->failed = 1;
 			break;
 		}
+
+		/* A card that programmed past its time was reset; the request waits for it no more. */
+		if (unit->programming_expired)
+			break;
 	}
 
 	/* Reports why the run did not move. */
@@ -1654,8 +1827,10 @@ transfer_run_recovering(
 	if (error == 0)
 		return 0;
 
-	/* A failed card, a protected card, or a run of one block has nothing left to try. */
+	/* A failed or overdue card, a protected card, or a run of one block has nothing left to try. */
 	if (unit->failed)
+		return error;
+	if (unit->programming_expired)
 		return error;
 	if (error == EROFS)
 		return error;
@@ -1819,16 +1994,8 @@ reinitialize_card(
 	before = unit->card;
 	classes = unit->command_classes;
 
-	/* Identifies the card again from the reset. */
-	error = identify_card(unit);
-
-	/* Selects it. */
-	if (error == 0)
-		error = select_card(unit);
-
-	/* Sets the bus as it was, under the limit errors left. */
-	if (error == 0)
-		error = configure_bus(unit);
+	/* Brings the card up again from the reset, its bus under the limit errors left. */
+	error = initialize_card_tries(unit);
 
 	/* A card that would not come up leaves the description as it was. */
 	if (error != 0) {
@@ -1837,8 +2004,12 @@ reinitialize_card(
 		return error;
 	}
 
-	/* Another card in the slot must not be written to as the old one. */
+	/* Another card in the slot, or one that now describes itself otherwise, must not be written to as the old one. */
 	differs = kern_memcmp(before.cid, unit->card.cid, sizeof(before.cid));
+	if (differs == 0)
+		differs = kern_memcmp(before.csd, unit->card.csd, sizeof(before.csd));
+	if (before.high_capacity != unit->card.high_capacity)
+		differs = 1;
 	if (differs != 0) {
 		unit->card = before;
 		unit->command_classes = classes;
@@ -1855,7 +2026,8 @@ reinitialize_card(
 
 /*
  * Brings the card back: up to SD_RECOVER_TRIES recoveries, and after those a
- * reset and a new identification.  Reports a card that never comes back,
+ * reset and a new identification.  A card that programmed past its time is
+ * reset without waiting for it again.  Reports a card that never comes back,
  * naming when it was tried.
  *
  * Returns 0, or the errno of the last attempt.
@@ -1868,9 +2040,9 @@ recover_card_tries(
 	unsigned again;
 	int error;
 
-	/* Tries the recovery until it succeeds or the tries run out. */
+	/* Tries the recovery until it succeeds, the tries run out, or a wait for programming has run out. */
 	error = EIO;
-	for (again = 0; again < SD_RECOVER_TRIES; again++) {
+	for (again = 0; again < SD_RECOVER_TRIES && !unit->programming_expired; again++) {
 		/* Brings the card back; a recovery that worked ends the tries. */
 		error = recover_card(unit);
 		if (error == 0)
@@ -1949,6 +2121,9 @@ recover_checked(
 	if (recent)
 		return 0;
 
+	/* A wait of an earlier request does not count against this recovery. */
+	unit->programming_expired = 0;
+
 	/* A card that comes back to the transfer state is there. */
 	error = recover_card_tries(unit, "when it was checked");
 	if (error == 0)
@@ -2020,6 +2195,8 @@ publish_disk(
 
 	/* Describes the card: removable, 512-byte blocks, its capacity, runs the controller takes. */
 	disk->d_flags = DISK_REMOVABLE;
+	if (unit->write_protected)
+		disk->d_flags |= DISK_READ_ONLY;
 	disk->d_block_size = SD_BLOCK_BYTES;
 	disk->d_block_count = unit->card.block_count;
 	disk->d_max_transfer_blocks = unit->host.run_blocks;
@@ -2144,8 +2321,9 @@ disk_submit(
 		/* Moves every block of the request, stopping at the first failure. */
 		mutex_lock(&unit->lock);
 
-		/* CRC errors in a row are counted within one request. */
+		/* CRC errors in a row, and a wait for programming, are counted within one request. */
 		unit->crc_streak = 0;
+		unit->programming_expired = 0;
 
 		/* A card marked failed is not tried again. */
 		error = EIO;

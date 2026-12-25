@@ -13,8 +13,10 @@
  * keeps the SD state machine (idle, ready, ident, stby, tran, data, rcv,
  * prg), answers the commands the SD rules allow in each state, stores
  * blocks, and takes injected faults.  It returns a response in the layout
- * sd-card.h describes.  The kernel functions the layer calls are replaced
- * here: a counter that moves by the sleeps, a mutex that fails the run when
+ * sd-card.h describes.  A card can also stay busy, in programming or in
+ * another state, lose or corrupt the answers of one command, and change what
+ * it says of itself after a reset.  The kernel functions the layer calls are
+ * replaced here: a counter that moves by the sleeps, a mutex that fails the run when
  * it is taken twice or slept on with a long sleep, and a disk registry that
  * counts what is allocated, published and destroyed.
  *
@@ -57,6 +59,12 @@
 #define R1_ERROR		0x00080000U
 #define R1_READY_FOR_DATA	0x00000100U
 #define R1_APP_CMD		0x00000020U
+
+/* The most commands a scenario may send before it is taken as looping for ever. */
+#define COMMAND_LIMIT		400000U
+
+/* A busy time that never ends. */
+#define FOR_EVER		(~(uint64_t)0 / 2U)
 
 /* One command the layer sent. */
 struct sent {
@@ -106,9 +114,43 @@ struct model {
 	int hung;
 	int swap_on_reset;
 
+	/* How the card describes itself. */
+	int switch_support;
+	int drop_capacity_bit;
+	int set_capacity_bit;
+	uint32_t echo_flip;
+	int no_app_bit;
+	uint32_t swap_csd_size;
+
+	/* One command answered with a fault, or with an error bit, so many times. */
+	uint32_t fault_index;
+	int fault_app;
+	enum drv_sd_fault fault_kind;
+	int fault_skip;
+	int fault_count;
+	int fault_without_errno;
+	int errno_without_fault;
+	uint32_t error_index;
+	int error_app;
+	int error_count;
+
+	/* A write keeps the card programming this long; CMD13 may answer another state for ever. */
+	uint64_t program_us;
+	uint64_t busy_until;
+	unsigned stuck_state;
+	int status_error_skip;
+
+	/* A block whose data never moves. */
+	int bad_block_set;
+	uint32_t bad_block;
+
 	/* What happened. */
+	unsigned total_commands;
+	unsigned reset_while_programming;
+	unsigned unlocked_commands;
 	struct sent log[4096];
 	unsigned sent_count;
+	unsigned counts[64][2];
 	struct clock_set clocks[64];
 	unsigned clock_count;
 	uint32_t widths[16];
@@ -127,6 +169,7 @@ static uint64_t fake_now;
 static int locks_held;
 static unsigned long_sleeps;
 static unsigned millisecond_sleeps;
+static unsigned pause_sleeps;
 
 /* The disks: allocated, published, destroyed, and what was told. */
 static unsigned disks_allocated;
@@ -226,6 +269,7 @@ insert_card(
 	card.rca = 0xb368U;
 	card.powered_polls = 2;
 	card.switch_selected = 1U;
+	card.switch_support = 1;
 
 	/* Manufacturer 03, OEM "SD", product "SU08G", revision 8.0, serial 12345678. */
 	set_bits(card.cid, 120U, 8U, 0x03U);
@@ -309,6 +353,44 @@ expected_kind(
 	return DRV_SD_RESPONSE_SHORT;
 }
 
+/*
+ * Takes the injected fault of this command, if it has one.  The command does
+ * not reach the card, and what the response holds is then garbage with error
+ * bits, which the layer must not read.  A data fault is put on after the card
+ * ran the command, by the caller.
+ */
+static int
+take_fault(
+	struct drv_sd_command *command,
+	int app)
+{
+	if (card.fault_count == 0 || command->index != card.fault_index || app != card.fault_app)
+		return 0;
+	if (card.fault_skip > 0) {
+		card.fault_skip--;
+		return 0;
+	}
+	card.fault_count--;
+	return 1;
+}
+
+/* The errno a fault goes with. */
+static int
+fault_errno(
+	enum drv_sd_fault fault)
+{
+	switch (fault) {
+	case DRV_SD_FAULT_NO_RESPONSE:
+	case DRV_SD_FAULT_DATA_TIMEOUT:
+		return ETIMEDOUT;
+	case DRV_SD_FAULT_RESPONSE_CRC:
+	case DRV_SD_FAULT_DATA_CRC:
+		return EILSEQ;
+	default:
+		return EIO;
+	}
+}
+
 /* Runs a block read or write. */
 static int
 run_blocks(
@@ -361,6 +443,10 @@ run_blocks(
 
 	answer(command, status);
 
+	if (card.bad_block_set && card.bad_block >= block && card.bad_block < block + count) {
+		command->fault = DRV_SD_FAULT_DATA_TIMEOUT;
+		return ETIMEDOUT;
+	}
 	if (card.fail_multiple && multiple) {
 		command->fault = DRV_SD_FAULT_DATA_TIMEOUT;
 		return ETIMEDOUT;
@@ -375,6 +461,10 @@ run_blocks(
 		memcpy(card.memory + (size_t)block * 512U, command->data, (size_t)count * 512U);
 	else
 		memcpy(command->data, card.memory + (size_t)block * 512U, (size_t)count * 512U);
+
+	/* A card may stay programming for long after a write. */
+	if (write && card.program_us != 0)
+		card.busy_until = card.program_us == FOR_EVER ? FOR_EVER : fake_now + card.program_us;
 
 	/* A card programs what it received before it is ready again. */
 	if (write && !multiple)
@@ -397,6 +487,9 @@ run_command(
 
 	/* CMD0 expects no response, so an empty slot takes it too. */
 	if (command->index == 0U) {
+		if (fake_now < card.busy_until)
+			card.reset_while_programming++;
+		card.busy_until = 0;
 		card.state = ST_IDLE;
 		command->fault = DRV_SD_FAULT_NONE;
 		return 0;
@@ -417,6 +510,12 @@ run_command(
 			value = 0x80ff8000U;
 			if (card.high_capacity)
 				value |= 0x40000000U;
+			if (card.drop_capacity_bit > 0) {
+				card.drop_capacity_bit--;
+				value &= ~0x40000000U;
+			}
+			if (card.set_capacity_bit)
+				value |= 0x40000000U;
 			return answer(command, value);
 		case 51:
 			if (card.state != ST_TRAN || command->block_size != 8U || command->block_count != 1U)
@@ -436,11 +535,13 @@ run_command(
 	case 8:
 		if (!card.version2 || card.state != ST_IDLE)
 			return no_response(command);
-		return answer(command, command->argument & 0xfffU);
+		return answer(command, (command->argument & 0xfffU) ^ card.echo_flip);
 	case 55:
 		if (card.state >= ST_STBY && (command->argument >> 16) != card.rca)
 			return no_response(command);
 		card.app = 1;
+		if (card.no_app_bit)
+			return answer(command, card_status());
 		return answer(command, card_status() | R1_APP_CMD);
 	case 2:
 		if (card.state != ST_READY)
@@ -477,7 +578,7 @@ run_command(
 			return no_response(command);
 		memset(command->data, 0, 64U);
 		command->data[12] = 0x80U;
-		command->data[13] = 0x03U;
+		command->data[13] = card.switch_support ? 0x03U : 0x01U;
 		if ((command->argument & 0x80000000U) != 0)
 			command->data[16] = card.switch_selected;
 		return answer(command, card_status());
@@ -505,11 +606,17 @@ run_command(
 		if (card.state < ST_STBY || (command->argument >> 16) != card.rca)
 			return no_response(command);
 		status = card_status();
+		if (fake_now < card.busy_until && card.state == ST_TRAN)
+			return answer(command, ST_PRG << 9);
+		if (card.stuck_state != 0)
+			return answer(command, card.stuck_state << 9);
 		if (card.programming_left > 0 && card.state == ST_TRAN) {
 			card.programming_left--;
 			status = (ST_PRG << 9) | R1_READY_FOR_DATA;
 		}
-		if (card.status_error_count > 0) {
+		if (card.status_error_skip > 0) {
+			card.status_error_skip--;
+		} else if (card.status_error_count > 0) {
 			card.status_error_count--;
 			status |= card.status_error;
 		}
@@ -535,6 +642,15 @@ host_send_command(
 
 	(void)context;
 	app = card.app;
+	card.total_commands++;
+	if (command->index < 64U)
+		card.counts[command->index][app != 0]++;
+	if (card.total_commands > COMMAND_LIMIT) {
+		printf("FAIL: the layer never stops sending commands\n");
+		exit(1);
+	}
+	if (locks_held != 1)
+		card.unlocked_commands++;
 	if (card.sent_count < sizeof(card.log) / sizeof(card.log[0])) {
 		record = &card.log[card.sent_count];
 		record->index = command->index;
@@ -553,7 +669,31 @@ host_send_command(
 		card.violations++;
 
 	command->fault = DRV_SD_FAULT_NONE;
+	if (take_fault(command, app)) {
+		card.app = 0;
+		if (card.errno_without_fault) {
+			command->response[0] = R1_WP_VIOLATION;
+			return EIO;
+		}
+		if (card.fault_kind == DRV_SD_FAULT_DATA_CRC || card.fault_kind == DRV_SD_FAULT_DATA_TIMEOUT) {
+			/* The card takes the command; only its data or its busy time fails. */
+			(void)run_command(command);
+			command->fault = card.fault_kind;
+		} else {
+			command->fault = card.fault_kind;
+			if (card.fault_kind != DRV_SD_FAULT_NO_RESPONSE)
+				command->response[0] = R1_WP_VIOLATION;
+		}
+		command->status = 0x1000U + (uint32_t)command->fault;
+		if (card.fault_without_errno)
+			return 0;
+		return fault_errno(card.fault_kind);
+	}
 	error = run_command(command);
+	if (card.error_count > 0 && command->index == card.error_index && app == card.error_app) {
+		card.error_count--;
+		command->response[0] |= R1_ERROR;
+	}
 	command->status = 0x1000U + (uint32_t)command->fault;
 	return error;
 }
@@ -593,6 +733,8 @@ host_reset(
 	void *context)
 {
 	(void)context;
+	if (locks_held != 1)
+		card.unlocked_commands++;
 	card.resets++;
 	card.hung = 0;
 	card.app = 0;
@@ -600,6 +742,8 @@ host_reset(
 		card.swap_on_reset = 0;
 		set_bits(card.cid, 24U, 32U, 0x0badf00dU);
 	}
+	if (card.swap_csd_size != 0 && card.resets > 1U)
+		set_bits(card.csd, 48U, 22U, card.swap_csd_size);
 	card.powered_left = card.powered_polls;
 	return 0;
 }
@@ -639,6 +783,8 @@ kern_usleep_range(
 	}
 	if (min_us == 1000U)
 		millisecond_sleeps++;
+	if (min_us == 10000U)
+		pause_sleeps++;
 }
 
 int
@@ -820,28 +966,22 @@ clear_history(
 	void)
 {
 	card.sent_count = 0;
+	memset(card.counts, 0, sizeof(card.counts));
 	card.clock_count = 0;
 	card.width_count = 0;
 	card.block_commands = 0;
 	long_sleeps = 0;
 	millisecond_sleeps = 0;
+	pause_sleeps = 0;
 }
 
-/* Counts the commands of one index, application or not. */
+/* Counts the commands of one index, application or not, past what the log keeps. */
 static unsigned
 count_sent(
 	uint32_t index,
 	int app)
 {
-	unsigned position;
-	unsigned count;
-
-	count = 0;
-	for (position = 0; position < card.sent_count; position++) {
-		if (card.log[position].index == index && card.log[position].app == app)
-			count++;
-	}
-	return count;
+	return card.counts[index][app != 0];
 }
 
 /* Submits one request to the disk and reports its error. */
@@ -1109,6 +1249,7 @@ scenario_empty_slot(
 	check(disk == NULL && disks_allocated == 0, "no disk is allocated");
 	check(card.sent_count == 3U && card.log[1].index == 8U && card.log[2].index == 55U,
 	      "it ends after the first CMD55");
+	check(card.resets == 1U, "an empty slot is not tried again");
 
 	insert_card(1);
 	error = attach(0, 25000000ULL, &disk);
@@ -1435,6 +1576,7 @@ scenario_other_card(
 	error = submit(disk, BIO_READ, 30, 1, data);
 	check(error != 0, "another card after the reset fails the request");
 	check(forgot_calls == 0, "its persistence is not touched");
+	check(card.resets == 2U, "another card is not tried again");
 	check(gone_calls == 1U && gone_posted == 1U, "the disk is told as gone");
 
 	clear_history();
@@ -1599,6 +1741,621 @@ scenario_arguments(
 	check(error == EBUSY, "a unit in use is EBUSY");
 }
 
+/* A card attached to unit 0 at the default speed, or NULL. */
+static struct disk *
+attached_card(
+	int version2)
+{
+	struct disk *disk;
+	int error;
+
+	insert_card(version2);
+	disk = NULL;
+	error = attach(0, 25000000ULL, &disk);
+	check(error == 0, "the card attaches");
+	if (error != 0)
+		exit(1);
+	clear_history();
+	return disk;
+}
+
+/* Injects a fault into the next commands of one index. */
+static void
+inject(
+	uint32_t index,
+	int app,
+	enum drv_sd_fault fault,
+	int count)
+{
+	card.fault_index = index;
+	card.fault_app = app;
+	card.fault_kind = fault;
+	card.fault_count = count;
+	card.fault_skip = 0;
+}
+
+/* Whether a block of the card still holds the pattern it was inserted with. */
+static int
+untouched(
+	uint32_t block)
+{
+	size_t index;
+
+	for (index = (size_t)block * 512U; index < (size_t)block * 512U + 512U; index++) {
+		if (card.memory[index] != (uint8_t)(index * 7U + index / 512U))
+			return 0;
+	}
+	return 1;
+}
+
+static void
+scenario_capacity_bit_once(
+	void)
+{
+	struct disk *disk;
+
+	disk = attached_card(1);
+	card.hung = 1;
+	card.drop_capacity_bit = 1;
+	check(write_reaches(disk, 2, 1, 0xab), "a write after a flipped capacity bit reaches its own block");
+	check(untouched(1024U % CARD_BLOCKS), "no other block is written");
+	check(card.resets == 3U && gone_calls == 0, "the identification was done again");
+}
+
+static void
+scenario_capacity_bit_lasting(
+	void)
+{
+	static uint8_t data[512];
+	struct disk *disk;
+	struct disk *again;
+	int error;
+
+	disk = attached_card(1);
+	card.hung = 1;
+	card.drop_capacity_bit = 1000;
+	error = submit(disk, BIO_WRITE, 2, 1, data);
+	check(error != 0, "a write fails while the conditions disagree with the CSD");
+	check(untouched(2U) && untouched(1024U) && count_sent(24, 0) == 1U, "nothing is written");
+	check(gone_calls == 1U, "the disk is told as gone");
+
+	insert_card(1);
+	card.drop_capacity_bit = 1000;
+	again = NULL;
+	error = attach(1, 25000000ULL, &again);
+	check(error == EIO && again == NULL, "a version 2 CSD without the capacity bit does not attach");
+	check(card.resets == 3U, "it was tried three times");
+
+	insert_card(0);
+	card.set_capacity_bit = 1;
+	error = attach(1, 25000000ULL, &again);
+	check(error == EIO && again == NULL, "a version 1 CSD with the capacity bit does not attach");
+}
+
+static void
+scenario_changed_csd(
+	void)
+{
+	static uint8_t data[512];
+	struct disk *disk;
+	int error;
+
+	disk = attached_card(1);
+	card.hung = 1;
+	card.swap_csd_size = 7U;
+	error = submit(disk, BIO_WRITE, 2, 1, data);
+	check(error != 0 && gone_calls == 1U, "the same identity with another CSD is another card");
+	check(forgot_calls == 0 && untouched(2U), "nothing is written to it");
+}
+
+static void
+scenario_identify_retry(
+	void)
+{
+	struct disk *disk;
+	int error;
+
+	disk = attached_card(1);
+	card.hung = 1;
+	card.powered_polls = 0;
+	inject(9U, 0, DRV_SD_FAULT_RESPONSE_CRC, 1);
+	check(read_matches(disk, 2, 1), "one bad CSD response during a recovery does not lose the card");
+	check(card.resets == 3U && pause_sleeps == 1U && gone_calls == 0, "it was identified again after 10 ms");
+
+	clear_history();
+	card.hung = 1;
+	inject(8U, 0, DRV_SD_FAULT_NO_RESPONSE, 1);
+	check(read_matches(disk, 3, 1) && gone_calls == 0, "one lost CMD8 response does not lose the card");
+
+	insert_card(1);
+	card.powered_polls = 0;
+	clear_history();
+	inject(9U, 0, DRV_SD_FAULT_RESPONSE_CRC, 1);
+	error = attach(1, 25000000ULL, &disk);
+	check(error == 0 && card.resets == 2U && pause_sleeps == 1U, "one bad CSD response at the attach is tried again");
+}
+
+static void
+scenario_identify_gives_up(
+	void)
+{
+	static uint8_t data[512];
+	struct disk *disk;
+	int error;
+
+	insert_card(1);
+	card.powered_polls = 0;
+	inject(9U, 0, DRV_SD_FAULT_RESPONSE_CRC, 1000);
+	log_lines = 0;
+	error = attach(0, 25000000ULL, &disk);
+	check(error == EILSEQ, "a lasting error fails the attach");
+	check(count_sent(9, 0) == 3U && pause_sleeps == 2U && log_lines == 1U, "after three tries, logged once");
+
+	card.fault_count = 0;
+	error = attach(0, 25000000ULL, &disk);
+	check(error == 0, "the unit is free again");
+	if (error != 0)
+		return;
+	clear_history();
+	card.hung = 1;
+	inject(9U, 0, DRV_SD_FAULT_RESPONSE_CRC, 1000);
+	error = submit(disk, BIO_READ, 2, 1, data);
+	check(error != 0 && gone_calls == 1U, "a lasting error during a recovery loses the card");
+	check(count_sent(9, 0) == 3U, "after three tries");
+}
+
+static void
+scenario_long_programming(
+	void)
+{
+	struct disk *disk;
+	uint64_t before;
+
+	disk = attached_card(1);
+	card.program_us = 5000000ULL;
+	before = fake_now;
+	check(write_reaches(disk, 2, 1, 0x12), "a write that programs for 5 s succeeds");
+	check(count_sent(24, 0) == 1U && card.resets == 1U && card.reset_while_programming == 0U,
+	      "it is sent once and the card is not reset");
+	check(fake_now - before >= 5000000ULL && fake_now - before < 6000000ULL, "it waited the 5 s");
+
+	clear_history();
+	check(write_reaches(disk, 8, 4, 0x13), "a multiple-block write that programs for 5 s succeeds");
+	check(count_sent(25, 0) == 1U && card.resets == 1U, "it is sent once");
+}
+
+static void
+scenario_stuck_programming(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct disk *disk;
+	uint64_t before;
+	uint64_t spent;
+	int error;
+
+	disk = attached_card(1);
+	card.program_us = FOR_EVER;
+	before = fake_now;
+	error = submit(disk, BIO_WRITE, 2, 1, data);
+	spent = fake_now - before;
+	check(error == ETIMEDOUT, "a write whose programming never ends fails");
+	check(spent >= 10000000ULL && spent < 11500000ULL, "after one wait of 10 s");
+	check(count_sent(24, 0) == 1U && card.resets == 2U && gone_calls == 0, "the card is reset once, the write not sent again");
+
+	/* The next request starts afresh and is retried as usual. */
+	card.program_us = 0;
+	clear_history();
+	card.data_crc = 1;
+	check(read_matches(disk, 2, 1) && card.resets == 2U, "the next request is retried without a reset");
+
+	card.program_us = FOR_EVER;
+	clear_history();
+	before = fake_now;
+	error = submit(disk, BIO_WRITE, 8, 4, data);
+	spent = fake_now - before;
+	check(error == ETIMEDOUT && spent >= 10000000ULL && spent < 11500000ULL, "a multiple-block write waits 10 s once too");
+	check(count_sent(25, 0) == 1U && count_sent(24, 0) == 0U, "and is not moved a block at a time");
+
+	/* A busy time the host gave up on, then programming that never ends. */
+	card.program_us = 0;
+	clear_history();
+	card.busy_until = FOR_EVER;
+	inject(24U, 0, DRV_SD_FAULT_DATA_TIMEOUT, 1);
+	card.state = ST_TRAN;
+	before = fake_now;
+	error = submit(disk, BIO_WRITE, 3, 1, data);
+	spent = fake_now - before;
+	check(error != 0 && spent >= 10000000ULL && spent < 11500000ULL, "a recovery waits 10 s once");
+	check(count_sent(24, 0) == 1U && count_sent(12, 0) == 1U, "it is not repeated, nor the write");
+}
+
+static void
+scenario_stuck_in_a_block(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct disk *disk;
+	uint64_t before;
+	int error;
+
+	/* The whole run never moves, and the programming of its first block alone never ends. */
+	disk = attached_card(1);
+	card.fail_multiple = 1;
+	card.program_us = FOR_EVER;
+	before = fake_now;
+	error = submit(disk, BIO_WRITE, 8, 4, data);
+	check(error == ETIMEDOUT && count_sent(24, 0) == 1U, "the request ends at the first block that waited 10 s");
+	check(fake_now - before < 12000000ULL, "with one wait");
+}
+
+static void
+scenario_check_after_stuck(
+	void)
+{
+	static uint8_t data[512];
+	struct disk *disk;
+	int error;
+
+	disk = attached_card(1);
+	card.program_us = FOR_EVER;
+	error = submit(disk, BIO_WRITE, 2, 1, data);
+	check(error == ETIMEDOUT, "a write whose programming never ends fails");
+
+	/* The check recovers by CMD12 again, not by a reset left over from that write. */
+	clear_history();
+	fake_now += 6000000ULL;
+	inject(13U, 0, DRV_SD_FAULT_NO_RESPONSE, 3);
+	error = drv_sd_card_check(0);
+	check(error == 0 && count_sent(12, 0) == 1U && card.resets == 2U, "a later check recovers without a reset");
+}
+
+static void
+scenario_silent_programming(
+	void)
+{
+	struct disk *disk;
+	uint64_t before;
+
+	disk = attached_card(1);
+	card.program_us = 3000ULL;
+	inject(13U, 0, DRV_SD_FAULT_NO_RESPONSE, 1);
+	before = fake_now;
+	check(write_reaches(disk, 2, 1, 0x21), "a lost status answer is retried");
+	check(count_sent(24, 0) == 2U && fake_now - before < 500000ULL, "at once, without a long wait");
+}
+
+static void
+scenario_stuck_receiving(
+	void)
+{
+	static uint8_t data[512];
+	struct disk *disk;
+	uint64_t before;
+	uint64_t spent;
+	int error;
+
+	disk = attached_card(1);
+	card.stuck_state = ST_RCV;
+	before = fake_now;
+	error = submit(disk, BIO_WRITE, 2, 1, data);
+	spent = fake_now - before;
+	check(error == ETIMEDOUT, "a card that never leaves the receive state fails the write");
+	check(spent >= 1000000ULL && spent < 30000000ULL, "in bounded time");
+	check(count_sent(24, 0) == 5U, "each of the five tries waited for itself");
+}
+
+static void
+scenario_stop_faults(
+	void)
+{
+	static const enum drv_sd_fault faults[] = {
+		DRV_SD_FAULT_NO_RESPONSE,
+		DRV_SD_FAULT_RESPONSE_CRC,
+		DRV_SD_FAULT_HOST,
+		DRV_SD_FAULT_DATA_TIMEOUT
+	};
+	struct disk *disk;
+	unsigned index;
+
+	disk = attached_card(1);
+	for (index = 0; index < sizeof(faults) / sizeof(faults[0]); index++) {
+		clear_history();
+		inject(12U, 0, faults[index], 1);
+		check(read_matches(disk, 8, 4) && count_sent(18, 0) == 2U, "a read with a failed CMD12 is retried");
+		clear_history();
+		inject(12U, 0, faults[index], 1);
+		check(write_reaches(disk, 16, 4, (uint8_t)index) && count_sent(25, 0) == 2U, "a write with a failed CMD12 is retried");
+	}
+}
+
+static void
+scenario_data_faults(
+	void)
+{
+	struct disk *disk;
+
+	disk = attached_card(1);
+	inject(17U, 0, DRV_SD_FAULT_RESPONSE_CRC, 1);
+	check(read_matches(disk, 5, 1) && count_sent(17, 0) == 2U, "a garbled response is not read, and the read retried");
+
+	clear_history();
+	inject(24U, 0, DRV_SD_FAULT_HOST, 1);
+	check(write_reaches(disk, 6, 1, 0x31) && count_sent(24, 0) == 2U, "a controller fault leaves the response unread");
+
+	clear_history();
+	card.errno_without_fault = 1;
+	inject(24U, 0, DRV_SD_FAULT_HOST, 1);
+	check(write_reaches(disk, 7, 1, 0x32) && count_sent(24, 0) == 2U, "an errno without a fault is the controller's");
+	card.errno_without_fault = 0;
+
+	clear_history();
+	card.fault_without_errno = 1;
+	inject(24U, 0, DRV_SD_FAULT_DATA_CRC, 1);
+	check(write_reaches(disk, 9, 1, 0x33) && count_sent(24, 0) == 2U, "a fault without an errno fails the command");
+}
+
+static void
+scenario_late_status_error(
+	void)
+{
+	struct disk *disk;
+
+	disk = attached_card(1);
+	card.programming_polls = 2;
+	card.status_error = R1_ERROR;
+	card.status_error_skip = 2;
+	card.status_error_count = 1;
+	check(write_reaches(disk, 50, 1, 0x44) && count_sent(24, 0) == 2U, "an error bit in a later CMD13 is retried");
+}
+
+static void
+scenario_bad_block(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct disk *disk;
+	int error;
+
+	disk = attached_card(1);
+	card.bad_block_set = 1;
+	card.bad_block = 10U;
+	error = submit(disk, BIO_READ, 8, 4, data);
+	check(error != 0, "a block that never moves fails the run it is split from");
+	check(count_sent(17, 0) == 7U, "the two before it once, it five times, none after");
+}
+
+static void
+scenario_large_card(
+	void)
+{
+	struct disk *disk;
+	uint64_t blocks;
+	int error;
+
+	insert_card(1);
+	set_csd_v2(1U, 0x1ffffU);
+	blocks = capacity_of(0, &error);
+	check(error == 0 && blocks == 134217728ULL, "a C_SIZE above 16 bits is read whole");
+
+	insert_card(0);
+	set_csd_v1(4095U, 7U, 11U);
+	blocks = capacity_of(1, &error);
+	check(error == 0 && blocks == 8388608ULL, "a version 1 card of 4 GiB attaches");
+	if (error != 0)
+		return;
+	disk = held_disks[1];
+	clear_history();
+	error = submit(disk, BIO_READ, 8388608ULL, 1, card.memory);
+	check(error == EINVAL && count_sent(17, 0) == 0U, "a block past the 32-bit byte address is not sent");
+}
+
+static void
+scenario_bad_csd(
+	void)
+{
+	struct disk *disk;
+	int error;
+
+	insert_card(0);
+	set_csd_v1(4095U, 7U, 12U);
+	error = attach(0, 25000000ULL, &disk);
+	check(error == EIO, "a version 1 card above 4 GiB is refused");
+
+	insert_card(0);
+	set_csd_v1(0U, 0U, 0U);
+	error = attach(0, 25000000ULL, &disk);
+	check(error == EIO, "a card without capacity is refused");
+}
+
+static void
+scenario_identify_refusals(
+	void)
+{
+	struct disk *disk;
+	uint64_t before;
+	int error;
+
+	insert_card(1);
+	card.powered_polls = 1000000;
+	before = fake_now;
+	error = attach(0, 25000000ULL, &disk);
+	check(error == ETIMEDOUT, "a card that never powers up is given up on");
+	check(fake_now - before < 4000000ULL, "after three tries of a second");
+
+	insert_card(1);
+	card.echo_flip = 0x01U;
+	error = attach(0, 25000000ULL, &disk);
+	check(error == EIO, "another pattern echoed by CMD8 is refused");
+
+	insert_card(1);
+	card.echo_flip = 0x300U;
+	error = attach(0, 25000000ULL, &disk);
+	check(error == EIO, "another voltage echoed by CMD8 is refused");
+
+	insert_card(1);
+	card.no_app_bit = 1;
+	error = attach(0, 25000000ULL, &disk);
+	check(error == EIO && count_sent(41, 1) == 0U, "CMD55 without APP_CMD sends no application command");
+
+	insert_card(1);
+	card.rca = 0;
+	clear_history();
+	error = attach(0, 25000000ULL, &disk);
+	check(error == EIO && count_sent(7, 0) == 0U, "address zero is refused");
+}
+
+static void
+scenario_select_errors(
+	void)
+{
+	static const struct {
+		uint32_t index;
+		int app;
+		uint32_t next;
+		int next_app;
+	} commands[] = {
+		{ 7U, 0, 16U, 0 },
+		{ 16U, 0, 51U, 1 },
+		{ 6U, 1, 17U, 0 }
+	};
+	struct disk *disk;
+	unsigned index;
+	int error;
+
+	for (index = 0; index < sizeof(commands) / sizeof(commands[0]); index++) {
+		insert_card(1);
+		card.error_index = commands[index].index;
+		card.error_app = commands[index].app;
+		card.error_count = 1000;
+		clear_history();
+		error = attach(0, 25000000ULL, &disk);
+		check(error == EIO, "a lasting error bit in the bring-up fails the attach");
+		check(count_sent(commands[index].next, commands[index].next_app) == 0U, "nothing follows the refused command");
+	}
+
+	insert_card(1);
+	card.error_index = 16U;
+	card.error_count = 1;
+	error = attach(0, 25000000ULL, &disk);
+	check(error == 0 && card.resets >= 2U, "an error bit once is tried again");
+}
+
+static void
+scenario_write_protect_bits(
+	void)
+{
+	struct disk *disk;
+	int error;
+
+	disk = attached_card(1);
+	check((disk->d_flags & DISK_READ_ONLY) == 0, "an unprotected card is writable");
+
+	insert_card(1);
+	set_bits(card.csd, 12U, 1U, 1U);
+	error = attach(1, 25000000ULL, &disk);
+	check(error == 0 && (disk->d_flags & DISK_READ_ONLY) != 0, "a temporarily protected card is read-only");
+
+	insert_card(1);
+	set_bits(card.csd, 13U, 1U, 1U);
+	disk = NULL;
+	error = drv_sd_card_reattach(1, &disk);
+	check(error == 0 && (disk->d_flags & DISK_READ_ONLY) != 0, "a permanently protected card is read-only");
+
+	insert_card(1);
+	error = drv_sd_card_reattach(1, &disk);
+	check(error == 0 && (disk->d_flags & DISK_READ_ONLY) == 0, "the next card is writable again");
+}
+
+static void
+scenario_switch_conditions(
+	void)
+{
+	struct disk *disk;
+	int error;
+
+	insert_card(1);
+	card.scr[0] = 0x00U;
+	clear_history();
+	error = attach(0, 50000000ULL, &disk);
+	check(error == 0 && count_sent(6, 0) == 0U, "a card of specification 1.0 is not asked to switch");
+
+	insert_card(1);
+	set_bits(card.csd, 84U, 12U, 0x1b5U);
+	clear_history();
+	error = attach(1, 50000000ULL, &disk);
+	check(error == 0 && count_sent(6, 0) == 0U, "a card without the switch class is not asked");
+
+	insert_card(1);
+	card.switch_support = 0;
+	clear_history();
+	error = drv_sd_card_reattach(1, &disk);
+	check(error == 0 && count_sent(6, 0) == 1U, "a card without high speed is not switched");
+}
+
+static void
+scenario_switch_check_fails(
+	void)
+{
+	struct disk *disk;
+	struct drv_sd_card_info info;
+	int error;
+
+	insert_card(1);
+	inject(6U, 0, DRV_SD_FAULT_RESPONSE_CRC, 1);
+	clear_history();
+	error = attach(0, 50000000ULL, &disk);
+	check(error == 0, "a failed CMD6 question leaves the card attached");
+	error = drv_sd_card_info(0, &info);
+	check(error == 0 && info.card_clock == 25000000ULL && info.high_speed == 0, "at 25 MHz");
+	check(count_sent(6, 0) == 1U && count_sent(13, 0) == 1U && card.resets == 1U,
+	      "after CMD13 found it in the transfer state, without another bring-up");
+}
+
+static void
+scenario_switch_fails(
+	void)
+{
+	struct disk *disk;
+	struct drv_sd_card_info info;
+	int error;
+
+	insert_card(1);
+	inject(6U, 0, DRV_SD_FAULT_DATA_CRC, 1);
+	card.fault_skip = 1;
+	clear_history();
+	error = attach(0, 50000000ULL, &disk);
+	check(error == 0, "a failed switch is followed by another bring-up");
+	error = drv_sd_card_info(0, &info);
+	check(error == 0 && info.card_clock == 25000000ULL && info.high_speed == 0, "at 25 MHz");
+	check(count_sent(6, 0) == 2U && card.resets == 2U, "which does not ask for high speed");
+
+	disk = NULL;
+	error = drv_sd_card_reattach(0, &disk);
+	check(error == 0, "a new card");
+	error = drv_sd_card_info(0, &info);
+	check(error == 0 && info.card_clock == 50000000ULL && info.high_speed == 1, "is asked again");
+}
+
+static void
+scenario_response_crc_slows(
+	void)
+{
+	struct disk *disk;
+	struct drv_sd_card_info info;
+	int error;
+
+	insert_card(1);
+	error = attach(0, 50000000ULL, &disk);
+	check(error == 0, "a high speed card attaches");
+	if (error != 0)
+		return;
+	inject(17U, 0, DRV_SD_FAULT_RESPONSE_CRC, 1);
+	check(read_matches(disk, 1, 1), "a read after a response CRC error returns the block");
+	error = drv_sd_card_info(0, &info);
+	check(error == 0 && info.card_clock == 25000000ULL && info.slowed == 1, "the clock moves down to 25 MHz");
+}
+
 /* The scenarios by name. */
 static const struct {
 	const char *name;
@@ -1625,7 +2382,31 @@ static const struct {
 	{ "reattach-empty", scenario_reattach_empty },
 	{ "create-fail", scenario_create_fail },
 	{ "requests", scenario_requests },
-	{ "arguments", scenario_arguments }
+	{ "arguments", scenario_arguments },
+	{ "capacity-bit-once", scenario_capacity_bit_once },
+	{ "capacity-bit-lasting", scenario_capacity_bit_lasting },
+	{ "changed-csd", scenario_changed_csd },
+	{ "identify-retry", scenario_identify_retry },
+	{ "identify-gives-up", scenario_identify_gives_up },
+	{ "long-programming", scenario_long_programming },
+	{ "stuck-programming", scenario_stuck_programming },
+	{ "stuck-in-a-block", scenario_stuck_in_a_block },
+	{ "check-after-stuck", scenario_check_after_stuck },
+	{ "silent-programming", scenario_silent_programming },
+	{ "stuck-receiving", scenario_stuck_receiving },
+	{ "stop-faults", scenario_stop_faults },
+	{ "data-faults", scenario_data_faults },
+	{ "late-status-error", scenario_late_status_error },
+	{ "bad-block", scenario_bad_block },
+	{ "large-card", scenario_large_card },
+	{ "bad-csd", scenario_bad_csd },
+	{ "identify-refusals", scenario_identify_refusals },
+	{ "select-errors", scenario_select_errors },
+	{ "write-protect-bits", scenario_write_protect_bits },
+	{ "switch-conditions", scenario_switch_conditions },
+	{ "switch-check-fails", scenario_switch_check_fails },
+	{ "switch-fails", scenario_switch_fails },
+	{ "response-crc-slows", scenario_response_crc_slows }
 };
 
 int
@@ -1650,6 +2431,7 @@ main(
 		/* Every disk is either published or destroyed, and no lock is held. */
 		check(disks_allocated == disks_published + disks_destroyed, "no disk is leaked");
 		check(locks_held == 0, "no lock is left held");
+		check(card.unlocked_commands == 0, "every command and reset is under the unit's lock");
 		retire_disks();
 		if (failures != 0) {
 			printf("%s: FAIL (%d)\n", scenarios[index].name, failures);

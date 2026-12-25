@@ -35,17 +35,31 @@
  *                  one data line, and at least 80 clocks sent to the card.
  *                  It sends the card no command.
  *
+ * The waits: a host waits at least 100 ms for read data and at least 500 ms
+ * for the card to leave busy.  A host that cannot wait that long returns
+ * DRV_SD_FAULT_DATA_TIMEOUT, and the card layer then waits for the card with
+ * CMD13.
+ *
+ * The data buffer may be on the card layer's stack and is not aligned to a
+ * cache line, which it may share with other data.  A host that moves data by
+ * DMA moves it through a buffer of its own.
+ *
  * response[] holds a response as follows.  A short response (48 bits) puts
  * the card's 32-bit argument (bits 39:8 of the response) in response[0] and
  * zero in response[1] to response[3].  A long response (136 bits) puts its
  * bits 31:0 in response[0], 63:32 in response[1], 95:64 in response[2] and
- * 127:96 in response[3]; the CRC7 and the end bit are included.
+ * 127:96 in response[3]; the CRC7 and the end bit are included.  A
+ * controller that does not deliver the low 8 bits shifts the words into place
+ * and leaves those bits zero.
  *
  * What the card layer promises: the host description is copied; ops,
  * context and name must stay valid for the life of the system.  attach
  * returns ENODEV when neither CMD8 nor the first CMD55 is answered (no
  * card), EBUSY when the unit is in use, EINVAL, ENOMEM, ENOTSUP (a CSD of
- * version 3 or later), or the errno of the step that failed.  check returns
+ * version 3 or later), or the errno of the step that failed.  A card that
+ * fails to come up is tried three times before attach, reattach or a recovery
+ * gives it up.  A card whose CSD says it is write protected is published as a
+ * read-only disk.  check returns
  * 0, ENXIO (the card is gone for good) or ENODEV (the unit was never
  * attached).
  */
