@@ -434,7 +434,9 @@ sd_wait_idle(void)
  * Leaves the controller idle, with empty FIFOs and no pending events.
  *
  * The soft reset is used only when something is left, because it cuts the
- * card clock at once.
+ * card clock at once and starts the divider again.  With the clock left on,
+ * the next rising edge could come before a full clock period, so the reset is
+ * written with the clock off and the clock is turned on again afterwards.
  */
 static void
 sd_stop_engine(
@@ -447,8 +449,9 @@ sd_stop_engine(
 	status = mp1_read32(SD_STATUS);
 	clean = SD_STATUS_TX_EMPTY | SD_STATUS_RX_EMPTY;
 	if ((status & (SD_STATUS_CMD_BUSY | SD_STATUS_DAT_BUSY)) != 0U || (status & clean) != clean) {
-		mp1_write32(SD_CTRL, card->control | SD_CTRL_SW_RESET);
+		mp1_write32(SD_CTRL, (card->control & ~SD_CTRL_CLK_EN) | SD_CTRL_SW_RESET);
 		(void)sd_wait_idle();
+		mp1_write32(SD_CTRL, card->control);
 	}
 
 	mp1_write32(SD_IRQ_STAT, SD_IRQ_ALL);
