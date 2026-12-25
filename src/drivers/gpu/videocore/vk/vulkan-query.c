@@ -163,6 +163,7 @@ fixed_query(
 	uint64_t present;
 	uint64_t types;
 	uint64_t heaps;
+	bool engine71;
 
 	/* Queries cannot silently borrow another session's absent physical identity. */
 	identity = drv_i915_wire_read_u64(reader);
@@ -195,7 +196,7 @@ fixed_query(
 		return 0;
 	}
 
-	/* The fixed protocol arrays retain their maximum ABI extents even when only one native type/heap is used. */
+	/* The fixed protocol arrays retain their maximum ABI extents even when only a few native types and one heap are used. */
 	types = drv_i915_wire_read_u64(reader);
 	heaps = drv_i915_wire_read_u64(reader);
 	if (reader->error != 0 ||
@@ -206,17 +207,28 @@ fixed_query(
 	if (memory == NULL)
 		return ENOMEM;
 
-	/* Native allocations use Normal non-cacheable kernel/user RAM aliases, never a cached nonsnooping mapping. */
+	/* The coherent type uses Normal non-cacheable kernel and user RAM aliases, never a cached nonsnooping mapping. */
 	memory->memoryTypeCount = 1;
-	memory->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-	memory->memoryTypes[0].heapIndex = 0;
+	memory->memoryTypes[BCM2711_VULKAN_MEMORY_COHERENT].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	memory->memoryTypes[BCM2711_VULKAN_MEMORY_COHERENT].heapIndex = 0;
+
+	/*
+	 * The 7.1 also has a type whose RAM the CPU caches: the client writes it,
+	 * cleans it with vkFlushMappedMemoryRanges, and the GPU only reads it.
+	 */
+	engine71 = bcm2711_vulkan_engine_71(session);
+	if (engine71) {
+		memory->memoryTypeCount = 2;
+		memory->memoryTypes[BCM2711_VULKAN_MEMORY_CACHED].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+		memory->memoryTypes[BCM2711_VULKAN_MEMORY_CACHED].heapIndex = 0;
+	}
 	memory->memoryHeapCount = 1;
 	memory->memoryHeaps[0].size = BCM2711_VULKAN_MEMORY_BUDGET;
 	memory->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
 	drv_i915_wire_reply_u64(reply, 1);
 	i915_vkc_enc_VkPhysicalDeviceMemoryProperties(reply, memory);
 
-	/* Succeeded: the driver budget and coherent memory policy share stable type and heap index zero. */
+	/* Succeeded: both types share the driver budget's one heap, and the coherent type stays index zero. */
 	return 0;
 }
 

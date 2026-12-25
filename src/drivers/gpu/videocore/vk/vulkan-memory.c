@@ -6,6 +6,8 @@
  */
 
 /* Native allocation declarations precede physical placement; independent views keep BLOB and GPU owners alive. */
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
@@ -14,8 +16,9 @@
 #include "drivers/gpu/videocore/native-storage.h"
 #include "drivers/gpu/videocore/render-device.h"
 #include "drivers/gpu/videocore/vk/vulkan-memory.h"
+#include "drivers/gpu/videocore/vk/vulkan-resource.h"
 
-/* The physical query exposes one bounded logical heap (BCM2711_VULKAN_MEMORY_BUDGET) and one coherent memory type. */
+/* The physical query exposes one bounded logical heap (BCM2711_VULKAN_MEMORY_BUDGET), a coherent type and, on the 7.1, a cached one. */
 #define VULKAN_MEMORY_IMPORT 1000384002U
 #define VULKAN_MEMORY_OPAQUE 1U
 #define VULKAN_MEMORY_NATIVE_SHARE 0x200U
@@ -24,7 +27,8 @@ static int allocate_memory(struct bcm2711_vulkan_session *session, struct i915_w
 static int free_memory(struct bcm2711_vulkan_session *session, struct i915_wire_reader *reader);
 static int release_memory(struct bcm2711_vulkan_session *session, void *payload);
 static int placement_requirements(const struct gpu_placement *placement, uint64_t *limit, size_t *alignment);
-static int backing_matches(struct bcm2711_buffer *buffer, uint64_t bytes, uint64_t limit, size_t alignment);
+static int backing_matches(struct bcm2711_buffer *buffer, uint64_t bytes, uint64_t limit, size_t alignment, bool cached);
+static void clean_run(struct bcm2711_buffer *buffer);
 static void allocation_reply(struct i915_wire_writer *reply, VkResult status, uint64_t identity);
 static void budget_charge(struct bcm2711_render_device *controller, uint64_t bytes);
 static void budget_return(struct bcm2711_render_device *controller, uint64_t bytes);
@@ -69,7 +73,7 @@ bcm2711_vulkan_memory_dispatch(
 }
 
 /*
- * Acquires one coherent allocation reference after validating the first BLOB's actual physical placement conditions.
+ * Acquires one allocation reference after validating the first BLOB's actual physical placement conditions.
  */
 int
 bcm2711_vulkan_memory_blob(
@@ -84,6 +88,7 @@ bcm2711_vulkan_memory_blob(
 	struct bcm2711_v3d_view *view;
 	uint64_t limit;
 	size_t alignment;
+	bool cached;
 	int error;
 
 	/* An unbound or closing protocol namespace grants no renderer allocation identity. */
@@ -115,11 +120,28 @@ bcm2711_vulkan_memory_blob(
 	if (error != 0)
 		return error;
 
+	/* A cached run is not coherent, so a placement that demands coherence cannot be it. */
+	cached = false;
+	if (memory->memory_type == BCM2711_VULKAN_MEMORY_CACHED)
+		cached = true;
+	if (cached &&
+	    placement != NULL &&
+	    (placement->flags & GPU_PLACEMENT_COHERENT) != 0)
+		return ENOTSUP;
+
 	/* The first export's immutable conditions must precede RAM allocation and native GPU publication. */
 	if (memory->view == NULL) {
-		error = bcm2711_buffer_create_uncached(memory->bytes, limit, alignment, &created);
+		if (cached) {
+			error = bcm2711_buffer_create(memory->bytes, limit, alignment, &created);
+		} else {
+			error = bcm2711_buffer_create_uncached(memory->bytes, limit, alignment, &created);
+		}
 		if (error != 0)
 			return error;
+
+		/* The zeros over the earlier owner's bytes reach RAM before the GPU or the display can read the run. */
+		if (cached)
+			clean_run(created);
 
 		/* Failed native flush owns its quarantine independently; the unpublished source reference can retire. */
 		error = bcm2711_v3d_memory_map(&session->render->device->space, created, &view);
@@ -138,7 +160,7 @@ bcm2711_vulkan_memory_blob(
 	if (memory->view->quarantined)
 		return EIO;
 	created = memory->view->buffer;
-	error = backing_matches(created, memory->bytes, limit, alignment);
+	error = backing_matches(created, memory->bytes, limit, alignment, cached);
 	if (error != 0)
 		return error;
 
@@ -146,7 +168,7 @@ bcm2711_vulkan_memory_blob(
 	bcm2711_buffer_retain(created);
 	*buffer = created;
 
-	/* Succeeded: every accepted placement and HOST_COHERENT condition follows from the actual native backing. */
+	/* Succeeded: every accepted placement and the declared type's CPU mapping follow from the actual native backing. */
 	return 0;
 }
 
@@ -175,6 +197,8 @@ allocate_memory(
 	uint32_t extension;
 	uint32_t argument;
 	uint32_t memory_type;
+	bool cached;
+	bool engine71;
 	int error;
 	int retired;
 
@@ -214,11 +238,19 @@ allocate_memory(
 		return EINVAL;
 	if (bytes == 0 ||
 	    bytes > BCM2711_VULKAN_MEMORY_BUDGET ||
-	    memory_type != 0)
+	    memory_type > BCM2711_VULKAN_MEMORY_CACHED)
 		return EINVAL;
 	device = bcm2711_vulkan_object_find(session, I915_VK_OBJ_DEVICE, device_id);
 	if (device == NULL)
 		return EINVAL;
+	cached = false;
+	if (memory_type == BCM2711_VULKAN_MEMORY_CACHED) {
+		/* Only the 7.1 reports the cached type. */
+		engine71 = bcm2711_vulkan_engine_71(session);
+		if (!engine71)
+			return EINVAL;
+		cached = true;
+	}
 	object = bcm2711_vulkan_object_find(session, I915_VK_OBJ_MEMORY, identity);
 	if (object != NULL)
 		return EEXIST;
@@ -233,9 +265,17 @@ allocate_memory(
 		if (resource == NULL ||
 		    !resource->blob ||
 		    resource->view->quarantined ||
-		    !resource->view->buffer->uncached ||
+		    resource->view->buffer->uncached == cached ||
 		    bytes > resource->view->buffer->bytes)
 			return EINVAL;
+
+		/*
+		 * The run may be a cached one whose zeros or earlier writes are
+		 * still in the CPU's caches, such as a display buffer's: they
+		 * reach RAM before the GPU reads the import.
+		 */
+		if (cached)
+			clean_run(resource->view->buffer);
 	}
 
 	/*
@@ -274,11 +314,12 @@ allocate_memory(
 	/* Complete the retained declaration before assigning any imported native view. */
 	memory->device = device;
 	memory->bytes = bytes;
+	memory->memory_type = memory_type;
 	memory->charged = rounded;
 	if (extension == VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO)
 		memory->external_type = argument;
 
-	/* Imported native storage remains coherent and retains its GPU mapping independently of the original resource. */
+	/* Imported native storage keeps its one CPU mapping and retains its GPU mapping independently of the original resource. */
 	if (resource != NULL) {
 		bcm2711_v3d_memory_retain(resource->view);
 		memory->view = resource->view;
@@ -422,7 +463,7 @@ placement_requirements(
 	uint64_t *limit,
 	size_t *alignment)
 {
-	/* All native allocations are contiguous Normal uncached RAM below the display's one-GiB reachability boundary. */
+	/* All native allocations are contiguous RAM below the display's one-GiB reachability boundary. */
 	*limit = 0x3fffffffU;
 	*alignment = 4096;
 	if (placement == NULL)
@@ -446,20 +487,24 @@ placement_requirements(
 	return 0;
 }
 
-/* Checks a repeat export against the actual immutable uncached run instead of silently migrating live aliases. */
+/* Checks a repeat export against the actual immutable run instead of silently migrating live aliases. */
 static int
 backing_matches(
 	struct bcm2711_buffer *buffer,
 	uint64_t bytes,
 	uint64_t limit,
-	size_t alignment)
+	size_t alignment,
+	bool cached)
 {
 	uint64_t rounded;
 
-	/* The coherent allocation descriptor must describe a complete contiguous page-rounded run. */
+	/* The allocation's type names the run's one CPU mapping, which a repeat export keeps. */
+	if (buffer->uncached == cached)
+		return ENOTSUP;
+
+	/* The allocation descriptor must describe a complete contiguous page-rounded run. */
 	rounded = (bytes + 4095U) & ~4095ULL;
-	if (!buffer->uncached ||
-	    buffer->address == NULL ||
+	if (buffer->address == NULL ||
 	    buffer->bytes < bytes ||
 	    buffer->memory.size < rounded)
 		return ENOTSUP;
@@ -471,6 +516,16 @@ backing_matches(
 
 	/* Succeeded: all existing aliases retain the same physical and CPU mapping policy. */
 	return 0;
+}
+
+/* Writes a whole cached run's dirty lines back to RAM, ordered before the device's later reads. */
+static void
+clean_run(
+	struct bcm2711_buffer *buffer)
+{
+	/* The GPU and the display read RAM without looking in the CPU's caches. */
+	kern_dcache_clean_range(buffer->address, (size_t)buffer->memory.size);
+	kern_io_write_barrier();
 }
 
 /* Writes the ordinary allocation result and exactly one echoed guest-chosen typed identity. */

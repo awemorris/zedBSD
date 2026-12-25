@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Native device memory retains one coherent allocation/VA independently of its BLOB aliases and wire identity. */
+/* Native device memory retains one allocation and GPU address independently of its BLOB aliases and wire identity. */
 #ifndef KERN_DRIVERS_GPU_BCM2711_VULKAN_MEMORY_H
 #define KERN_DRIVERS_GPU_BCM2711_VULKAN_MEMORY_H
 
@@ -22,6 +22,16 @@
  */
 #define BCM2711_VULKAN_MEMORY_BUDGET (1024ULL << 20)
 
+/*
+ * The memory type indices the physical query reports.  The coherent type's RAM
+ * is mapped non-cacheable for the CPU.  The cached type (V3D 7.1 only) is
+ * mapped cacheable, is not coherent, and is only ever written by the CPU: the
+ * GPU reads it after the client's flush.  A run has one CPU mapping, so every
+ * holder of it names the same type.
+ */
+#define BCM2711_VULKAN_MEMORY_COHERENT 0U
+#define BCM2711_VULKAN_MEMORY_CACHED 1U
+
 struct bcm2711_buffer;
 struct bcm2711_v3d_view;
 
@@ -33,6 +43,8 @@ struct bcm2711_vulkan_memory {
 	/* The budget this declaration holds itself, while it has no run; a bound declaration's charge is its run's. */
 	uint64_t charged;
 	uint32_t external_type;
+	/* Which of the two types the declaration named; it fixes the run's CPU cache policy. */
+	uint32_t memory_type;
 };
 
 int bcm2711_vulkan_memory_dispatch(struct bcm2711_vulkan_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
