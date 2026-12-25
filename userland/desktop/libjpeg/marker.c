@@ -638,8 +638,12 @@ jpeg_compat_read_scan(
  * stands for the first component that has it and comes after the component of the
  * identifier before; the search for the first identifier takes in all components.
  *
- * If there is none, the identifier is unknown, repeated or out of order.  The
- * image cannot be decoded, and the error gives the identifier.
+ * A file may break the order and still say plainly what it means, so it is
+ * decoded: the identifier then stands for the first component that has it and
+ * that the scan has not named yet.
+ *
+ * If there is none, the identifier is unknown or repeated.  The image cannot be
+ * decoded, and the error gives the identifier.
  *
  * A frame header that breaks B.2.2 by using one identifier for several components
  * needs no special care: the rule still gives every entry a component of its own.
@@ -653,6 +657,7 @@ jpeg_compat_bind_scan_component(
 {
 	struct jpeg_decomp_master *master;
 	int index;
+	int earlier;
 
 	/* The search begins behind the component of the identifier before, if any. */
 	master = cinfo->master;
@@ -666,7 +671,24 @@ jpeg_compat_bind_scan_component(
 			break;
 	}
 
-	/* The identifier is unknown, repeated or out of order. */
+	/* Out of the frame's order: takes the first component with it that the scan has not named. */
+	if (index >= cinfo->num_components) {
+		for (index = 0; index < cinfo->num_components; index++) {
+			if (master->components[index].component_id != identifier)
+				continue;
+
+			/* Looks for it among the entries before this one. */
+			for (earlier = 0; earlier < position; earlier++) {
+				if (master->scan_components[earlier] == index)
+					break;
+			}
+
+			if (earlier == position)
+				break;
+		}
+	}
+
+	/* The identifier is unknown or repeated. */
 	if (index >= cinfo->num_components)
 		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_SCAN_COMPONENT, identifier, 0);
 
