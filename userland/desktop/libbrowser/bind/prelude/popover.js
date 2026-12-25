@@ -6,7 +6,7 @@
   // A popover shown moves the focus to its autofocus element (the page picks it: native.focus with 5, the popover's).
   // closePopovers(element) closes the auto and hint popovers element is not in, as what goes over them does (a dialog or a fullscreen element shown).
   var closePopovers = function (element) { };
-  if (typeof g.Element === 'function' && typeof g.ShadowRoot === 'function' && !g.Element.prototype.showPopover) (function () {
+  if (typeof g.HTMLElement === 'function' && typeof g.ShadowRoot === 'function' && !g.HTMLElement.prototype.showPopover) (function () {
     function kind(element) {
       var v = element.getAttribute('popover');
       if (v === null) return null;
@@ -70,12 +70,13 @@
       for (index = 0; index < closing.length; index++) close(closing[index]);
     }
     closePopovers = function (element) { closeAbove(function (popover) { return within(popover, element); }, function () { return true; }); };
-    OBJECT_DEFINE_PROPERTY(g.Element.prototype, 'popover', {
+    OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'popover', {
+      __proto__: null,
       get: function () { return kind(this); },
       set: function (v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', String(v)); },
       configurable: true, enumerable: true
     });
-    def(g.Element.prototype, 'showPopover', function showPopover() {
+    def(g.HTMLElement.prototype, 'showPopover', function showPopover() {
       var element = this, type = kind(this);
       need(this);
       if (open(this)) return;
@@ -92,7 +93,7 @@
       toggled(this, 'closed', 'open');
       native.focus(this, 5);
     });
-    def(g.Element.prototype, 'hidePopover', function hidePopover() {
+    def(g.HTMLElement.prototype, 'hidePopover', function hidePopover() {
       need(this);
       var element = this;
       if (!open(this)) return;
@@ -101,7 +102,7 @@
         closeAbove(function (popover) { return popover === element; }, function (popover) { return kind(popover) === 'auto' || within(element, popover); });
       close(this);
     });
-    def(g.Element.prototype, 'togglePopover', function togglePopover(force) {
+    def(g.HTMLElement.prototype, 'togglePopover', function togglePopover(force) {
       need(this);
       var want = force === undefined ? !open(this) : !!force;
       if (want) this.showPopover(); else this.hidePopover();

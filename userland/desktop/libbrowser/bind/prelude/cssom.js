@@ -529,8 +529,10 @@
     class CSSStartingStyleRule extends CSSGroupingRule { }
     tag(CSSStartingStyleRule, 'CSSStartingStyleRule');
     class CSSFontFaceRule extends CSSRule {
-      get style() { return this._descs(); }
+      get style() { return descsOf(this); }
     }
+    delete CSSFontFaceRule.prototype.constructor;
+    OBJECT_DEFINE_PROPERTY(CSSFontFaceRule.prototype, 'constructor', { __proto__: null, value: CSSFontFaceRule, writable: true, enumerable: false, configurable: true });
     tag(CSSFontFaceRule, 'CSSFontFaceRule');
     class CSSPropertyRule extends CSSRule {
       get name() { return this._prelude; }
@@ -545,8 +547,10 @@
     tag(CSSCounterStyleRule, 'CSSCounterStyleRule');
     class CSSPageRule extends CSSRule {
       get selectorText() { return this._prelude; }
-      get style() { return this._descs(); }
+      get style() { return descsOf(this); }
     }
+    delete CSSPageRule.prototype.constructor;
+    OBJECT_DEFINE_PROPERTY(CSSPageRule.prototype, 'constructor', { __proto__: null, value: CSSPageRule, writable: true, enumerable: false, configurable: true });
     tag(CSSPageRule, 'CSSPageRule');
     class CSSNamespaceRule extends CSSRule {
       get prefix() { var m = /^([-\w]+)\s+/.exec(this._prelude); return m ? m[1] : ''; }
@@ -908,7 +912,6 @@
     }
     function findDesc(rule, name) { for (var i = 0; i < rule._rawList.length; i++) if (rule._rawList[i][0] === name) return rule._rawList[i][1]; return ''; }
     function unquote(s) { return /^(["']).*\1$/.test(s) ? s.slice(1, -1) : s; }
-    CSSFontFaceRule.prototype._descs = CSSPageRule.prototype._descs = function () { return descsOf(this); };
 
     // --- Parsing a rule's text into an object
     function pickClass(r, inStyle) {
