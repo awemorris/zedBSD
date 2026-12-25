@@ -3799,8 +3799,9 @@ media_present(
  * while the program can show an NV12 layer below its frame and no other
  * video of the view has the layer, is asked of the engine as pictures the
  * GPU holds; a layer that cannot be shown for a second, or that the program
- * cannot show any more, is given up (the engine is asked for pictures in
- * the CPU's memory again, which come from its next key frame).
+ * cannot show any more (or not at the size the video has come to), is
+ * given up (the engine is asked for pictures in the CPU's memory again,
+ * which come from its next key frame).
  */
 static void
 media_route_update(
@@ -3815,7 +3816,7 @@ media_route_update(
 	if (video == NULL || media->layer_id == 0U || media->engine == NULL)
 		return;
 	now = wb_stats_now_us();
-	caps = view_video_caps(video);
+	caps = view_video_caps(video, media->status.width, media->status.height);
 
 	/* The numbers of the pictures the GPU holds, for the view's counters. */
 	if (media->route != PAGE_MEDIA_BITMAP)
