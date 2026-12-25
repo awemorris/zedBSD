@@ -32,9 +32,10 @@ static struct mp1_boot_state stage2_state;
 static struct mp1_sd_card stage2_card;
 
 /*
- * The result of the last read of the card, an enum mp1_sd_result, so that a
- * read error can be named in the report.  A read error stops the load at once,
- * so the last result is the one that failed.
+ * The result of the last read of the card that failed, an enum mp1_sd_result,
+ * so that a read error can be named in the report.  A successful read does not
+ * replace it: the load goes on to another partition after a failed one, and
+ * the reads that follow must not hide what the card said.
  */
 static int stage2_read_result;
 
@@ -44,6 +45,7 @@ static void stage2_note(void *context, const char *what, uint64_t bytes);
 static void stage2_check_record(const struct mp1_record *record);
 static void stage2_stop(const struct mp1_boot_failure *failure) __attribute__((noreturn));
 static void stage2_put_numbers(const struct mp1_boot_failure *failure, const char *how);
+static void stage2_put_skipped(void);
 
 /*
  * Loads the system from the card and enters the SBI firmware.
@@ -68,8 +70,14 @@ mp1_stage2_main(
 	target.note = stage2_note;
 	target.note_context = NULL;
 
-	/* Loads the system, or reports why it could not. */
+	/* Loads the system from the card. */
 	status = mp1_boot_load(&stage2_state, &target, &failure);
+
+	/* Says that the card's primary GPT needs repair, whatever came of the load. */
+	if (stage2_state.backup_gpt != 0U)
+		mp1_uart_puts("loader: the primary GPT is damaged, using the backup\n");
+
+	/* Reports why it could not load. */
 	if (status != MP1_BOOT_OK)
 		stage2_stop(&failure);
 
@@ -88,11 +96,12 @@ stage2_read(
 {
 	int error;
 
-	/* Keeps what the card said, for the report of a failure. */
+	/* Keeps what the card said of a failed read, for the report of a failure. */
 	error = mp1_sd_read(context, lba, blocks, buffer);
-	stage2_read_result = error;
-	if (error != MP1_SD_OK)
+	if (error != MP1_SD_OK) {
+		stage2_read_result = error;
 		return error;
+	}
 
 	/* Succeeded: the buffer holds the blocks. */
 	return 0;
@@ -143,7 +152,7 @@ stage2_check_record(
 		mp1_stop(MP1_LED_STAGE2, "record", "bad size");
 }
 
-/* Writes the one line of a failure, shows its code and waits. */
+/* Writes the lines of a failure, shows its code and waits. */
 static void
 stage2_stop(
 	const struct mp1_boot_failure *failure)
@@ -155,8 +164,9 @@ stage2_stop(
 	if (failure->led == MP1_LED_SD_READ)
 		how = mp1_sd_result_name(stage2_read_result);
 
-	/* The code goes out first, then the line. */
+	/* The code goes out first, then the lines. */
 	mp1_stop_begin(failure->led);
+	stage2_put_skipped();
 	mp1_uart_puts("loader: ");
 	mp1_uart_puts(failure->what);
 	mp1_uart_puts(": ");
@@ -201,5 +211,45 @@ stage2_put_numbers(
 	default:
 		mp1_uart_puts(how);
 		break;
+	}
+}
+
+/*
+ * Writes why each partition of the GPT was passed over, when there were
+ * several; the one of a single candidate is the failure's own line.
+ */
+static void
+stage2_put_skipped(void)
+{
+	const struct mp1_boot_skipped *skipped;
+	uint32_t count;
+	uint32_t index;
+
+	/* One candidate or none has no list. */
+	count = stage2_state.skipped_count;
+	if (count < 2U)
+		return;
+
+	/* Only the first ones were kept. */
+	if (count > MP1_BOOT_SKIPPED_MAX)
+		count = MP1_BOOT_SKIPPED_MAX;
+
+	/* Writes "loader: partition at block N: what: how" for each. */
+	for (index = 0U; index < count; index++) {
+		skipped = &stage2_state.skipped[index];
+		mp1_uart_puts("loader: partition at block ");
+		mp1_uart_put_decimal(skipped->first);
+		mp1_uart_puts(": ");
+		mp1_uart_puts(skipped->what);
+		mp1_uart_puts(": ");
+		mp1_uart_puts(skipped->how);
+		mp1_uart_puts("\n");
+	}
+
+	/* Says how many more there were. */
+	if (stage2_state.skipped_count > MP1_BOOT_SKIPPED_MAX) {
+		mp1_uart_puts("loader: and ");
+		mp1_uart_put_decimal(stage2_state.skipped_count - MP1_BOOT_SKIPPED_MAX);
+		mp1_uart_puts(" more partitions\n");
 	}
 }

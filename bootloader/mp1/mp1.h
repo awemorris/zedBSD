@@ -53,12 +53,14 @@
 #define MP1_PERIPH_HZ_ASSUMED		200000000U
 
 /*
- * The card layout in 512-byte blocks: stage 2 at 32, its copy at 1024, each
- * slot up to 992 blocks, and the first partition at 2048.
+ * The card layout in 512-byte blocks: the ROM's blocks 64 to 95 (stage 1),
+ * stage 2 at 96, its copy at 1056, each slot up to 960 blocks, and the first
+ * partition at 2048.  All of it lies past the entries of a GPT of 128
+ * partitions.
  */
-#define MP1_STAGE2_LBA			32U
-#define MP1_STAGE2_COPY_LBA		1024U
-#define MP1_STAGE2_MAX_BYTES		507904U
+#define MP1_STAGE2_LBA			96U
+#define MP1_STAGE2_COPY_LBA		1056U
+#define MP1_STAGE2_MAX_BYTES		491520U
 #define MP1_PARTITION_LBA		2048U
 #define MP1_BLOCK_BYTES			512U
 

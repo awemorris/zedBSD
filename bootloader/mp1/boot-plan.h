@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include "bootloader/common/fat32-read.h"
+#include "bootloader/common/gpt-read.h"
 #include "bootloader/uefi/elf64.h"
 #include "bootloader/uefi/zedbsd-config.h"
 
@@ -35,6 +36,9 @@
 #define MP1_SBI_PATH			"/sbi.bin"
 #define MP1_DEVICE_TREE_PATH		"/mp1.dtb"
 #define MP1_RAMDISK_PATH		"/ramdisk.img"
+
+/* The most partitions passed over whose reasons are kept for the report. */
+#define MP1_BOOT_SKIPPED_MAX		4U
 
 /*
  * Where the plan puts what it reads, and how it reads it.
@@ -82,11 +86,27 @@ struct mp1_boot_failure {
 };
 
 /*
+ * A partition of a GPT that was passed over: where it starts, and the LED
+ * code, thing and reason of the failure that rejected it.
+ */
+struct mp1_boot_skipped {
+	uint32_t first;
+	uint32_t led;
+	const char *what;
+	const char *how;
+};
+
+/*
  * Everything one load keeps: the volume, the parsed configuration, the plan of
  * the kernel, the files found and the buffers they are read through.
  *
- * It is about 9 KiB, so the caller keeps it in bss rather than on the stack;
+ * It is about 11 KiB, so the caller keeps it in bss rather than on the stack;
  * it needs no initialization, because mp1_boot_load() fills what it uses.
+ *
+ * backup_gpt and skipped_count are for the report after the load: whether the
+ * backup GPT was used, and how many partitions were passed over, of which
+ * skipped keeps the first ones.  skipped_count is 0 when a partition was
+ * taken.
  */
 struct mp1_boot_state {
 	struct zbl_fat32_volume volume;
@@ -100,15 +120,20 @@ struct mp1_boot_state {
 	uint32_t has_ramdisk;
 	char uuid[ZBL_FAT32_UUID_SIZE];
 	char kernel_path[ZBL_KERN_CONFIG_KERNEL_PATH_STORAGE_SIZE + 1];
-	uint32_t block[MP1_BLOCK_BYTES / 4U];	/* the MBR, then the kernel's first block */
+	uint32_t block[MP1_BLOCK_BYTES / 4U];	/* block 0, then the kernel's first block */
 	uint8_t config_text[MP1_CONFIG_MAX_BYTES];
+	struct zbl_gpt gpt;
+	uint32_t backup_gpt;
+	struct mp1_boot_skipped skipped[MP1_BOOT_SKIPPED_MAX];
+	uint32_t skipped_count;
 };
 
 /*
  * Loads the SBI firmware, the device tree, the kernel and the ramdisk from the
- * first FAT32 partition of the card into the places of the memory map, and
- * fills the tree's command line and ramdisk range.  On MP1_BOOT_FAILED,
- * failure says why.
+ * boot FAT32 partition of the card into the places of the memory map, and
+ * fills the tree's command line and ramdisk range.  The partition is the first
+ * FAT32 one of an MBR, or of a GPT the first that holds the configuration.
+ * On MP1_BOOT_FAILED, failure says why.
  */
 int mp1_boot_load(struct mp1_boot_state *state, const struct mp1_boot_target *target, struct mp1_boot_failure *failure);
 

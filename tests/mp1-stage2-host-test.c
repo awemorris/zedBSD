@@ -33,9 +33,17 @@
 
 #include "boot-plan.h"
 
-/* The card: the first partition starts at block 2048. */
+/*
+ * The card: the first partition starts at block 2048.  disk.img and big.img
+ * have a GPT, mbr.img an MBR.  The disks built here hold copies of
+ * disk.img's volume, one after another.
+ */
 #define BLOCK			512U
 #define PARTITION_LBA		2048U
+#define VOLUME_BLOCKS		69632U
+
+/* The GPT: 128 entries of 128 bytes at block 2, the backup at the end. */
+#define GPT_TABLE_BLOCKS	32U
 
 /* The memory map of the specification. */
 #define SBI_AT			0x80000000ULL
@@ -97,6 +105,7 @@ struct run {
 /* The volume of an image, seen by the test's own reading of the format. */
 struct volume {
 	uint8_t *base;
+	uint64_t first;
 	uint32_t cluster_sectors;
 	uint32_t reserved;
 	uint32_t fats;
@@ -115,7 +124,19 @@ static void expect(int condition, const char *label, const char *what);
 static uint8_t *file_load(const char *name, size_t *bytes);
 static void disk_open(struct disk *disk, const char *name);
 static void disk_close(struct disk *disk);
+static void compose(struct disk *disk, unsigned count);
+static uint64_t slot_first(unsigned slot);
 static void volume_open(struct volume *volume, struct disk *disk);
+static void volume_open_at(struct volume *volume, struct disk *disk, uint64_t first);
+static uint32_t crc32_of(const uint8_t *data, size_t bytes);
+static void gpt_seal(struct disk *disk, uint64_t header);
+static void gpt_header_put(struct disk *disk, uint64_t at, uint64_t alternate, uint64_t table);
+static void break_sector_size(struct disk *disk, uint64_t first);
+static void break_fat16_field(struct disk *disk, uint64_t first);
+static void break_serial_mark(struct disk *disk, uint64_t first);
+static void make_exfat(struct disk *disk, uint64_t first);
+static void remove_configuration(struct disk *disk, uint64_t first);
+static void directory_configuration(struct disk *disk, uint64_t first);
 static uint32_t get32(const uint8_t *bytes);
 static void put16(uint8_t *bytes, uint32_t value);
 static void put32(uint8_t *bytes, uint32_t value);
@@ -156,6 +177,10 @@ static void test_results(void);
 static void test_elf(void);
 static void test_tree(void);
 static void test_tree_ends(void);
+static void test_gpt_copies(void);
+static void test_gpt_candidates(void);
+static void expect_load(struct disk *disk, const char *label);
+static void expect_skipped(const struct run *run, unsigned index, uint64_t first, uint32_t led, const char *what, const char *how, const char *label);
 static uint32_t tree_cell(const uint8_t *tree, size_t at);
 static void tree_put_cell(uint8_t *tree, size_t at, uint32_t value);
 static size_t tree_property(const uint8_t *tree, uint32_t length);
@@ -168,6 +193,7 @@ static int console_run(struct disk *disk, const struct mp1_record *record);
 static void console_release(void);
 static void console_expect(const char *text, uint32_t led, const char *label);
 static void test_console(void);
+static void test_console_gpt(const struct mp1_record *record, const char *good);
 
 #endif
 
@@ -194,6 +220,8 @@ main(
 	test_elf();
 	test_tree();
 	test_tree_ends();
+	test_gpt_copies();
+	test_gpt_candidates();
 	test_read_failures();
 	test_damage();
 #else
@@ -294,16 +322,205 @@ disk_close(
 	munmap(disk->data, (size_t)(disk->blocks * BLOCK));
 }
 
-/* Takes the shape of the volume from its boot sector. */
+/*
+ * Makes a GPT disk of count volumes, each a copy of disk.img's, one after
+ * another from block 2048, all of the basic data type.
+ */
+static void
+compose(
+	struct disk *disk,
+	unsigned count)
+{
+	/* The type as the table holds it: EBD0A0A2-B9E5-4433-87C0-68B6B72699C7. */
+	static const uint8_t type[16] = {0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7};
+	struct disk source;
+	uint8_t *entry;
+	uint64_t backup_table;
+	unsigned slot;
+
+	disk->blocks = PARTITION_LBA + (uint64_t)count * VOLUME_BLOCKS + PARTITION_LBA;
+	disk->data = mmap(NULL, (size_t)(disk->blocks * BLOCK), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (disk->data == MAP_FAILED) {
+		perror("mmap");
+		exit(2);
+	}
+
+	/* The volumes, and their entries in both tables. */
+	disk_open(&source, "disk.img");
+	backup_table = disk->blocks - 1U - GPT_TABLE_BLOCKS;
+	for (slot = 0; slot < count; slot++) {
+		memcpy(disk->data + (size_t)slot_first(slot) * BLOCK, source.data + (size_t)PARTITION_LBA * BLOCK, (size_t)VOLUME_BLOCKS * BLOCK);
+		entry = disk->data + 2U * BLOCK + slot * 128U;
+		memcpy(entry, type, sizeof(type));
+		entry[16] = (uint8_t)(slot + 1U);
+		put32(entry + 32, (uint32_t)slot_first(slot));
+		put32(entry + 40, (uint32_t)(slot_first(slot) + VOLUME_BLOCKS - 1U));
+	}
+	disk_close(&source);
+	memcpy(disk->data + (size_t)backup_table * BLOCK, disk->data + 2U * BLOCK, (size_t)GPT_TABLE_BLOCKS * BLOCK);
+
+	/* The protective entry, the two headers and their checksums. */
+	disk->data[446 + 4] = 0xee;
+	put32(disk->data + 446 + 8, 1);
+	put32(disk->data + 446 + 12, (uint32_t)(disk->blocks - 1U));
+	disk->data[510] = 0x55;
+	disk->data[511] = 0xaa;
+	gpt_header_put(disk, 1, disk->blocks - 1U, 2);
+	gpt_header_put(disk, disk->blocks - 1U, 1, backup_table);
+}
+
+/* The first block of a composed disk's volume. */
+static uint64_t
+slot_first(
+	unsigned slot)
+{
+	return PARTITION_LBA + (uint64_t)slot * VOLUME_BLOCKS;
+}
+
+/* A bit by bit CRC-32 of the reflected polynomial 0xEDB88320. */
+static uint32_t
+crc32_of(
+	const uint8_t *data,
+	size_t bytes)
+{
+	uint32_t crc;
+	size_t index;
+	unsigned bit;
+
+	crc = 0xffffffffU;
+	for (index = 0; index < bytes; index++) {
+		crc ^= data[index];
+		for (bit = 0; bit < 8U; bit++)
+			crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
+	}
+	return ~crc;
+}
+
+/* Recomputes the checksums of the header at a block and of its table. */
+static void
+gpt_seal(
+	struct disk *disk,
+	uint64_t header)
+{
+	uint8_t *block;
+
+	block = disk->data + (size_t)header * BLOCK;
+	put32(block + 88, crc32_of(disk->data + (size_t)get32(block + 72) * BLOCK, (size_t)GPT_TABLE_BLOCKS * BLOCK));
+	put32(block + 16, 0);
+	put32(block + 16, crc32_of(block, 92));
+}
+
+/* Writes a GPT header of 128 entries, with the usable blocks from 2048. */
+static void
+gpt_header_put(
+	struct disk *disk,
+	uint64_t at,
+	uint64_t alternate,
+	uint64_t table)
+{
+	uint8_t *header;
+
+	header = disk->data + (size_t)at * BLOCK;
+	memset(header, 0, BLOCK);
+	memcpy(header, "EFI PART", 8);
+	put32(header + 8, 0x00010000U);
+	put32(header + 12, 92);
+	put32(header + 24, (uint32_t)at);
+	put32(header + 32, (uint32_t)alternate);
+	put32(header + 40, PARTITION_LBA);
+	put32(header + 48, (uint32_t)(disk->blocks - 2U - GPT_TABLE_BLOCKS));
+	memset(header + 56, 0x5a, 16);
+	put32(header + 72, (uint32_t)table);
+	put32(header + 80, 128);
+	put32(header + 84, 128);
+	gpt_seal(disk, at);
+}
+
+/* Gives a volume sectors of 1024 bytes: a bad FAT32 boot sector. */
+static void
+break_sector_size(
+	struct disk *disk,
+	uint64_t first)
+{
+	put16(disk->data + (size_t)first * BLOCK + 11, 1024);
+}
+
+/* Fills a FAT16 field of a volume: not a FAT32 volume. */
+static void
+break_fat16_field(
+	struct disk *disk,
+	uint64_t first)
+{
+	put16(disk->data + (size_t)first * BLOCK + 22, 9);
+}
+
+/* Takes away a volume's serial number mark: a bad FAT32 boot sector. */
+static void
+break_serial_mark(
+	struct disk *disk,
+	uint64_t first)
+{
+	disk->data[(size_t)first * BLOCK + 66] = 0;
+}
+
+/* Gives a volume the start of an exFAT boot sector: its name and a zero BPB. */
+static void
+make_exfat(
+	struct disk *disk,
+	uint64_t first)
+{
+	uint8_t *sector;
+
+	sector = disk->data + (size_t)first * BLOCK;
+	memcpy(sector + 3, "EXFAT   ", 8);
+	memset(sector + 11, 0, 53);
+}
+
+/* Takes away a volume's configuration file. */
+static void
+remove_configuration(
+	struct disk *disk,
+	uint64_t first)
+{
+	struct volume volume;
+
+	volume_open_at(&volume, disk, first);
+	entry_find(&volume, "zedbsd.cfg")[0] = 0xe5;
+}
+
+/* Makes a volume's configuration file a directory. */
+static void
+directory_configuration(
+	struct disk *disk,
+	uint64_t first)
+{
+	struct volume volume;
+
+	volume_open_at(&volume, disk, first);
+	entry_find(&volume, "zedbsd.cfg")[11] |= 0x10;
+}
+
+/* Takes the shape of the first volume from its boot sector. */
 static void
 volume_open(
 	struct volume *volume,
 	struct disk *disk)
 {
+	volume_open_at(volume, disk, PARTITION_LBA);
+}
+
+/* Takes the shape of the volume at a block from its boot sector. */
+static void
+volume_open_at(
+	struct volume *volume,
+	struct disk *disk,
+	uint64_t first)
+{
 	const uint8_t *sector;
 	uint32_t total;
 
-	volume->base = disk->data + (size_t)PARTITION_LBA * BLOCK;
+	volume->first = first;
+	volume->base = disk->data + (size_t)first * BLOCK;
 	sector = volume->base;
 	volume->cluster_sectors = sector[13];
 	volume->reserved = (uint32_t)sector[14] | ((uint32_t)sector[15] << 8);
@@ -380,7 +597,7 @@ cluster_lba(
 	const struct volume *volume,
 	uint32_t cluster)
 {
-	return PARTITION_LBA + volume->data_start + (uint64_t)(cluster - 2U) * volume->cluster_sectors;
+	return volume->first + volume->data_start + (uint64_t)(cluster - 2U) * volume->cluster_sectors;
 }
 
 /* Finds the short directory entry of a path; the names used here are all 8.3. */
@@ -571,6 +788,9 @@ put64(
 	put32(bytes + 4, (uint32_t)(value >> 32));
 }
 
+/* Blocks of the card that cannot be read, none when they are all ones. */
+static uint64_t unreadable[2] = {UINT64_MAX, UINT64_MAX};
+
 /* Takes blocks from the image, fails a chosen read, and notes what was read. */
 static int
 test_read(
@@ -598,6 +818,12 @@ test_read(
 	/* Refuses blocks outside the card. */
 	if (lba > run->disk->blocks || blocks > run->disk->blocks - lba)
 		return 1;
+
+	/* Refuses the blocks that cannot be read. */
+	for (index = 0; index < 2U; index++) {
+		if (unreadable[index] >= lba && unreadable[index] - lba < blocks)
+			return 1;
+	}
 
 	for (index = 0; index < blocks; index++)
 		run->read_map[(lba + index) / 8U] |= (uint8_t)(1U << ((lba + index) % 8U));
@@ -938,7 +1164,13 @@ test_good(void)
 	       strcmp(run.note_what[2], "/boot/zed/vmunix") == 0 && run.note_bytes[2] == kernel_bytes &&
 	       strcmp(run.note_what[3], "/ramdisk.img") == 0 && run.note_bytes[3] == RAMDISK_BYTES,
 	       "good", "the announcements");
+	expect(run.state->backup_gpt == 0U && run.state->skipped_count == 0U, "good", "the primary GPT and the first partition");
 	run_end(&run);
+	disk_close(&disk);
+
+	/* A card with an MBR boots as before. */
+	disk_open(&disk, "mbr.img");
+	expect_load(&disk, "good: a card with an MBR");
 	disk_close(&disk);
 
 	/* Without a ramdisk the initrd range is zero and nothing is said of it. */
@@ -1246,6 +1478,7 @@ static void
 test_results(void)
 {
 	static const struct {
+		const char *image;
 		uint32_t offset;
 		uint32_t bytes;
 		uint32_t value;
@@ -1254,11 +1487,16 @@ test_results(void)
 		const char *label;
 	} volume_damage[] = {
 		/* offset from the start of the card; value written little endian. */
-		{510, 2, 0, "partition table", "no FAT32 partition in the MBR", "no MBR signature"},
-		{446 + 4, 1, 0x83, "partition table", "no FAT32 partition in the MBR", "no FAT32 partition"},
-		{PARTITION_LBA * BLOCK + 11, 2, 1024, "FAT32", "bad FAT32 boot sector", "sector size"},
-		{PARTITION_LBA * BLOCK + 22, 2, 9, "FAT32", "not a FAT32 volume", "a FAT16 field"},
-		{PARTITION_LBA * BLOCK + 66, 1, 0, "FAT32", "bad FAT32 boot sector", "no serial mark"},
+		{"mbr.img", 510, 2, 0, "partition table", "no FAT32 partition in the MBR", "no MBR signature"},
+		{"mbr.img", 446 + 4, 1, 0x83, "partition table", "no FAT32 partition in the MBR", "no FAT32 partition"},
+		{"disk.img", 510, 2, 0, "partition table", "no FAT32 partition in the MBR", "a GPT card without the signature"},
+		{"disk.img", 446 + 4, 1, 0x83, "partition table", "no FAT32 partition in the MBR", "a GPT card without the protective entry"},
+		{"disk.img", 446, 1, 0x80, "partition table", "no usable GPT", "a bootable protective entry"},
+		{"disk.img", 446 + 8, 4, 2, "partition table", "no usable GPT", "a protective entry from block 2"},
+		{"disk.img", PARTITION_LBA * BLOCK + 11, 2, 1024, "FAT32", "bad FAT32 boot sector", "sector size"},
+		{"disk.img", PARTITION_LBA * BLOCK + 22, 2, 9, "FAT32", "not a FAT32 volume", "a FAT16 field"},
+		{"disk.img", PARTITION_LBA * BLOCK + 66, 1, 0, "FAT32", "bad FAT32 boot sector", "no serial mark"},
+		{"mbr.img", PARTITION_LBA * BLOCK + 11, 2, 1024, "FAT32", "bad FAT32 boot sector", "sector size on an MBR card"},
 	};
 	struct disk disk;
 	struct volume volume;
@@ -1269,7 +1507,7 @@ test_results(void)
 	unsigned byte;
 
 	for (index = 0; index < sizeof(volume_damage) / sizeof(volume_damage[0]); index++) {
-		disk_open(&disk, "disk.img");
+		disk_open(&disk, volume_damage[index].image);
 		for (byte = 0; byte < volume_damage[index].bytes; byte++)
 			disk.data[volume_damage[index].offset + byte] = (uint8_t)(volume_damage[index].value >> (8U * byte));
 		run_load(&run, &disk, 0);
@@ -1521,6 +1759,190 @@ test_tree_ends(void)
 	}
 }
 
+/* Loads a card that must boot, and checks what was placed. */
+static void
+expect_load(
+	struct disk *disk,
+	const char *label)
+{
+	struct run run;
+	uint8_t *kernel;
+	uint8_t *sbi;
+	size_t bytes;
+
+	kernel = file_load("vmunix", &bytes);
+	sbi = file_load("sbi.bin", &bytes);
+	run_load(&run, disk, 0);
+	expect(run.status == MP1_BOOT_OK, label, "the load failed");
+	if (run.status == MP1_BOOT_OK) {
+		expect_placed(&run, SBI_AT, sbi, SBI_BYTES, label);
+		expect_tree(&run, "expected.dtb", label);
+		expect_kernel(&run, kernel, label);
+		expect_command(&run, COMMAND, label);
+		expect(run.state->skipped_count == 0U && run.notes == 4U, label, "nothing to say of the other partitions");
+	}
+	run_end(&run);
+	free(sbi);
+	free(kernel);
+}
+
+/* Checks one partition that was passed over. */
+static void
+expect_skipped(
+	const struct run *run,
+	unsigned index,
+	uint64_t first,
+	uint32_t led,
+	const char *what,
+	const char *how,
+	const char *label)
+{
+	const struct mp1_boot_skipped *skipped;
+	char message[256];
+	int same;
+
+	skipped = &run->state->skipped[index];
+	same = index < run->state->skipped_count && skipped->first == first && skipped->led == led &&
+	       strcmp(skipped->what, what) == 0 && strcmp(skipped->how, how) == 0;
+	snprintf(message, sizeof(message), "partition %u of %u: wanted %llu 0x%X %s: %s", index,
+		 run->state->skipped_count, (unsigned long long)first, led, what, how);
+	expect(same, label, message);
+}
+
+/* The GPT's two copies: the backup when the primary is damaged, neither when both are. */
+static void
+test_gpt_copies(void)
+{
+	/* A byte of a header, or of the table: the block of the copy and the offset. */
+	static const struct {
+		int table;
+		uint32_t offset;
+		const char *label;
+	} damage[] = {
+		{0, 0, "the header's signature"},
+		{0, 72, "the header's table block"},
+		{0, 88, "the header's table checksum"},
+		{1, 32, "the first partition's start"},
+		{1, 4000, "an unused entry"},
+	};
+	struct disk disk;
+	struct run run;
+	uint64_t last;
+	uint64_t at;
+	unsigned index;
+
+	for (index = 0; index < sizeof(damage) / sizeof(damage[0]); index++) {
+		/* The primary only: the backup is used. */
+		disk_open(&disk, "disk.img");
+		last = disk.blocks - 1U;
+		at = damage[index].table ? 2U : 1U;
+		disk.data[(size_t)at * BLOCK + damage[index].offset] ^= 1U;
+		run_load(&run, &disk, 0);
+		expect(run.status == MP1_BOOT_OK && run.state->backup_gpt == 1U, damage[index].label, "the backup boots");
+		run_end(&run);
+
+		/* Both. */
+		at = damage[index].table ? last - GPT_TABLE_BLOCKS : last;
+		disk.data[(size_t)at * BLOCK + damage[index].offset] ^= 1U;
+		run_load(&run, &disk, 0);
+		expect_failure(&run, 0xC2, "partition table", "no usable GPT", damage[index].label);
+		run_end(&run);
+		disk_close(&disk);
+	}
+
+	/* Neither copy can be read. */
+	disk_open(&disk, "disk.img");
+	unreadable[0] = 1;
+	unreadable[1] = disk.blocks - 1U;
+	run_load(&run, &disk, 0);
+	expect_failure(&run, 0xC1, "partition table", "read error", "neither GPT header can be read");
+	run_end(&run);
+	unreadable[0] = UINT64_MAX;
+	unreadable[1] = UINT64_MAX;
+	disk_close(&disk);
+
+	/* No partition of a type that may hold FAT32. */
+	compose(&disk, 1);
+	disk.data[2U * BLOCK] ^= 1U;
+	disk.data[(size_t)(disk.blocks - 1U - GPT_TABLE_BLOCKS) * BLOCK] ^= 1U;
+	gpt_seal(&disk, 1);
+	gpt_seal(&disk, disk.blocks - 1U);
+	run_load(&run, &disk, 0);
+	expect_failure(&run, 0xC2, "partition table", "no FAT32 partition in the GPT", "no candidate");
+	run_end(&run);
+	disk_close(&disk);
+}
+
+/* Which of several partitions boots, and what is said when none can. */
+static void
+test_gpt_candidates(void)
+{
+	struct disk disk;
+	struct run run;
+
+	/* A basic data partition with something else, then the boot volume. */
+	compose(&disk, 2);
+	make_exfat(&disk, slot_first(0));
+	expect_load(&disk, "an exFAT partition first");
+	disk_close(&disk);
+
+	/* A FAT32 volume without the configuration, then the boot volume. */
+	compose(&disk, 2);
+	remove_configuration(&disk, slot_first(0));
+	expect_load(&disk, "a volume without zedbsd.cfg first");
+	disk_close(&disk);
+
+	/* A FAT32 volume whose configuration is a directory, then the boot volume. */
+	compose(&disk, 2);
+	directory_configuration(&disk, slot_first(0));
+	expect_load(&disk, "a directory zedbsd.cfg first");
+	disk_close(&disk);
+
+	/* A partition whose first block cannot be read, then the boot volume. */
+	compose(&disk, 2);
+	unreadable[0] = slot_first(0);
+	expect_load(&disk, "an unreadable partition first");
+	unreadable[0] = UINT64_MAX;
+	disk_close(&disk);
+
+	/* Two that cannot boot: the first one's reason. */
+	compose(&disk, 2);
+	break_sector_size(&disk, slot_first(0));
+	remove_configuration(&disk, slot_first(1));
+	run_load(&run, &disk, 0);
+	expect_failure(&run, 0xC2, "FAT32", "bad FAT32 boot sector", "two bad partitions");
+	expect(run.state->skipped_count == 2U, "two bad partitions", "both counted");
+	expect_skipped(&run, 0, 2048U, 0xC2, "FAT32", "bad FAT32 boot sector", "two bad partitions");
+	expect_skipped(&run, 1, 71680U, 0xC3, "/zedbsd.cfg", "not found", "two bad partitions");
+	run_end(&run);
+	disk_close(&disk);
+
+	/* Five: four are kept, all are counted. */
+	compose(&disk, 5);
+	remove_configuration(&disk, slot_first(0));
+	break_sector_size(&disk, slot_first(1));
+	break_fat16_field(&disk, slot_first(2));
+	break_serial_mark(&disk, slot_first(3));
+	directory_configuration(&disk, slot_first(4));
+	run_load(&run, &disk, 0);
+	expect_failure(&run, 0xC3, "/zedbsd.cfg", "not found", "five bad partitions");
+	expect(run.state->skipped_count == 5U, "five bad partitions", "five counted");
+	expect_skipped(&run, 2, 141312U, 0xC2, "FAT32", "not a FAT32 volume", "five bad partitions");
+	expect_skipped(&run, 3, 210944U, 0xC2, "FAT32", "bad FAT32 boot sector", "five bad partitions");
+	run_end(&run);
+	disk_close(&disk);
+
+	/* The first one cannot be read and the other is bad: the card's error. */
+	compose(&disk, 2);
+	break_sector_size(&disk, slot_first(1));
+	unreadable[0] = slot_first(0);
+	run_load(&run, &disk, 0);
+	expect_failure(&run, 0xC1, "FAT32", "read error", "unreadable then bad");
+	run_end(&run);
+	unreadable[0] = UINT64_MAX;
+	disk_close(&disk);
+}
+
 /* Reads a big-endian cell of a tree. */
 static uint32_t
 tree_cell(
@@ -1559,7 +1981,12 @@ tree_property(
 	return at + 12U;
 }
 
-/* Test 7: every read of a good load, failing in turn. */
+/*
+ * Test 7: every read of a good load, failing in turn.  On the GPT card the
+ * second read is the primary header and the 32 after it the primary table:
+ * a failure of one of those boots from the backup.  Every other failure stops
+ * with 0xC1, as every one does on the MBR card.
+ */
 static void
 test_read_failures(void)
 {
@@ -1568,8 +1995,32 @@ test_read_failures(void)
 	unsigned long total;
 	unsigned long which;
 	unsigned long good;
+	unsigned long recovered;
 
 	disk_open(&disk, "disk.img");
+	run_load(&run, &disk, 0);
+	total = run.reads;
+	run_end(&run);
+
+	good = 0;
+	recovered = 0;
+	for (which = 1; which <= total; which++) {
+		run_load(&run, &disk, which);
+		if (which >= 2U && which < 2U + 1U + GPT_TABLE_BLOCKS) {
+			if (run.status == MP1_BOOT_OK && run.state->backup_gpt == 1U)
+				recovered++;
+		} else if (run.status == MP1_BOOT_FAILED && run.failure.led == 0xC1) {
+			good++;
+		}
+		run_end(&run);
+	}
+	printf("read failures: GPT %lu reads, %lu stopped with 0xC1, %lu booted from the backup\n", total, good, recovered);
+	expect(recovered == 1U + GPT_TABLE_BLOCKS, "read failures", "every failed read of the primary boots from the backup");
+	expect(total > 1U + GPT_TABLE_BLOCKS && good == total - 1U - GPT_TABLE_BLOCKS,
+	       "read failures", "every other failed read must stop with 0xC1");
+	disk_close(&disk);
+
+	disk_open(&disk, "mbr.img");
 	run_load(&run, &disk, 0);
 	total = run.reads;
 	run_end(&run);
@@ -1581,7 +2032,7 @@ test_read_failures(void)
 			good++;
 		run_end(&run);
 	}
-	printf("read failures: %lu reads, %lu stopped with 0xC1\n", total, good);
+	printf("read failures: MBR %lu reads, %lu stopped with 0xC1\n", total, good);
 	expect(total > 0U && good == total, "read failures", "every failed read must stop with 0xC1");
 	disk_close(&disk);
 }
@@ -1625,10 +2076,16 @@ test_damage(void)
 	disk_open(&disk, "disk.img");
 	volume_open(&volume, &disk);
 
-	/* The MBR, the boot sector, the FAT and the directories. */
+	/* The MBR, both GPT headers and the primary table, the boot sector, the FAT and the directories. */
 	targets = 0;
 	target[targets].offset = 0;
 	target[targets++].bytes = BLOCK;
+	target[targets].offset = BLOCK;
+	target[targets++].bytes = 92;
+	target[targets].offset = 2U * BLOCK;
+	target[targets++].bytes = 512;
+	target[targets].offset = (size_t)(disk.blocks - 1U) * BLOCK;
+	target[targets++].bytes = 92;
 	target[targets].offset = (size_t)PARTITION_LBA * BLOCK;
 	target[targets++].bytes = 90;
 	target[targets].offset = (size_t)(PARTITION_LBA + volume.reserved) * BLOCK;
@@ -1687,6 +2144,7 @@ static uint64_t entered_firmware;
 static uint64_t entered_tree;
 static struct disk *console_disk;
 static uint64_t console_fail_lba;
+static uint64_t console_fail_lba2 = UINT64_MAX;
 static uint32_t resumed_block_addressed;
 static uint32_t resumed_rca;
 
@@ -1745,6 +2203,8 @@ mp1_sd_read(
 {
 	(void)context;
 	if (console_fail_lba >= lba && console_fail_lba < lba + blocks)
+		return MP1_SD_DATA_CRC;
+	if (console_fail_lba2 >= lba && console_fail_lba2 < lba + blocks)
 		return MP1_SD_DATA_CRC;
 	if (lba + blocks > console_disk->blocks)
 		return MP1_SD_DATA_TIMEOUT;
@@ -1899,6 +2359,9 @@ test_console(void)
 	free(tree);
 	console_release();
 
+	/* The GPT's cards, and the card with an MBR, say the same. */
+	test_console_gpt(&record, expected);
+
 	/* A read error of the kernel's body names what the card said. */
 	volume_open(&volume, &disk);
 	console_fail_lba = cluster_lba(&volume, entry_cluster(entry_find(&volume, "boot/zed/vmunix"))) + 8U;
@@ -1974,6 +2437,117 @@ test_console(void)
 	disk_close(&disk);
 	free(data);
 	free(ramdisk);
+}
+
+/*
+ * The console of the GPT's cases; good is what a boot without anything to
+ * report says.
+ */
+static void
+test_console_gpt(
+	const struct mp1_record *record,
+	const char *good)
+{
+	static const char starting[] = "loader: starting\n";
+	struct disk disk;
+	char expected[2048];
+	int ended;
+
+	/* A card with an MBR. */
+	disk_open(&disk, "mbr.img");
+	ended = console_run(&disk, record);
+	expect(ended == 2 && strcmp(console, good) == 0, "console: MBR card", console);
+	console_release();
+	disk_close(&disk);
+
+	/* A damaged primary header: the backup, said once before starting. */
+	disk_open(&disk, "disk.img");
+	disk.data[BLOCK] ^= 1U;
+	ended = console_run(&disk, record);
+	snprintf(expected, sizeof(expected), "%.*sloader: the primary GPT is damaged, using the backup\n%s",
+		 (int)(strlen(good) - strlen(starting)), good, starting);
+	expect(ended == 2 && strcmp(console, expected) == 0, "console: backup GPT", console);
+	console_release();
+
+	/* Both damaged. */
+	disk.data[(size_t)(disk.blocks - 1U) * BLOCK] ^= 1U;
+	console_run(&disk, record);
+	console_expect("loader: partition table: no usable GPT\n", 0xC2, "console: both GPTs damaged");
+	console_release();
+	disk_close(&disk);
+
+	/* Neither GPT header can be read. */
+	disk_open(&disk, "disk.img");
+	console_fail_lba = 1;
+	console_fail_lba2 = disk.blocks - 1U;
+	console_run(&disk, record);
+	console_expect("loader: partition table: data CRC error\n", 0xC1, "console: GPT read error");
+	console_release();
+	console_fail_lba = UINT64_MAX;
+	console_fail_lba2 = UINT64_MAX;
+	disk_close(&disk);
+
+	/* Another partition before the boot volume: nothing more is said. */
+	compose(&disk, 2);
+	make_exfat(&disk, slot_first(0));
+	ended = console_run(&disk, record);
+	expect(ended == 2 && strcmp(console, good) == 0, "console: another partition first", console);
+	console_release();
+	disk_close(&disk);
+
+	/* The only candidate is bad: the one line, as before. */
+	compose(&disk, 1);
+	break_sector_size(&disk, slot_first(0));
+	console_run(&disk, record);
+	console_expect("loader: FAT32: bad FAT32 boot sector\n", 0xC2, "console: one bad partition");
+	console_release();
+	disk_close(&disk);
+	compose(&disk, 1);
+	remove_configuration(&disk, slot_first(0));
+	console_run(&disk, record);
+	console_expect("loader: /zedbsd.cfg: not found\n", 0xC3, "console: one partition without zedbsd.cfg");
+	console_release();
+	disk_close(&disk);
+
+	/* Two bad ones: each with its reason, then the first one's. */
+	compose(&disk, 2);
+	break_sector_size(&disk, slot_first(0));
+	remove_configuration(&disk, slot_first(1));
+	console_run(&disk, record);
+	console_expect("loader: partition at block 2048: FAT32: bad FAT32 boot sector\n"
+		       "loader: partition at block 71680: /zedbsd.cfg: not found\n"
+		       "loader: FAT32: bad FAT32 boot sector\n", 0xC2, "console: two bad partitions");
+	console_release();
+	disk_close(&disk);
+
+	/* Five: four lines and the count of the rest. */
+	compose(&disk, 5);
+	remove_configuration(&disk, slot_first(0));
+	break_sector_size(&disk, slot_first(1));
+	break_fat16_field(&disk, slot_first(2));
+	break_serial_mark(&disk, slot_first(3));
+	directory_configuration(&disk, slot_first(4));
+	console_run(&disk, record);
+	console_expect("loader: partition at block 2048: /zedbsd.cfg: not found\n"
+		       "loader: partition at block 71680: FAT32: bad FAT32 boot sector\n"
+		       "loader: partition at block 141312: FAT32: not a FAT32 volume\n"
+		       "loader: partition at block 210944: FAT32: bad FAT32 boot sector\n"
+		       "loader: and 1 more partitions\n"
+		       "loader: /zedbsd.cfg: not found\n", 0xC3, "console: five bad partitions");
+	console_release();
+	disk_close(&disk);
+
+	/* The first cannot be read and the other is bad: what the card said, last. */
+	compose(&disk, 2);
+	break_sector_size(&disk, slot_first(1));
+	console_fail_lba = slot_first(0);
+	console_run(&disk, record);
+	console_expect("loader: partition at block 2048: FAT32: read error\n"
+		       "loader: partition at block 71680: FAT32: bad FAT32 boot sector\n"
+		       "loader: FAT32: data CRC error\n", 0xC1, "console: unreadable then bad");
+	console_release();
+	console_fail_lba = UINT64_MAX;
+	disk_close(&disk);
 }
 
 #endif

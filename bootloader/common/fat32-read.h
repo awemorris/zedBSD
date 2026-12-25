@@ -10,7 +10,8 @@
  *
  * It finds the first FAT32 partition of an MBR disk, finds a regular file
  * by its path and reads its bytes.  It is freestanding: the caller supplies
- * the block reads and the storage, and nothing is allocated.
+ * the block reads and the storage, and nothing is allocated.  The partitions
+ * of a GPT disk are found by gpt-read.c, which reports in the same results.
  *
  * What it takes from the disk is checked against the volume's bounds before
  * it is used, so a damaged volume stops a read or ends it, and never makes
@@ -51,7 +52,9 @@ enum zbl_fat32_result {
 	ZBL_FAT32_BAD_CHAIN,
 	ZBL_FAT32_NOT_FOUND,
 	ZBL_FAT32_WRONG_TYPE,
-	ZBL_FAT32_OUT_OF_RANGE
+	ZBL_FAT32_OUT_OF_RANGE,
+	ZBL_FAT32_BAD_GPT,
+	ZBL_FAT32_NO_PARTITION
 };
 
 /*

@@ -7,9 +7,15 @@
 
 /*
  * The loading of stage 2, without the machine: it takes the files of the
- * system from the first FAT32 partition of the card, puts them where the SBI
+ * system from the boot FAT32 partition of the card, puts them where the SBI
  * firmware and the kernel expect them, and writes the command line and the
  * ramdisk's range into the device tree.
+ *
+ * On an MBR card that is its first FAT32 partition.  On a GPT card it is the
+ * first partition of a type FAT32 may have that opens and holds the
+ * configuration; one that does not is passed over and remembered for the
+ * report.  Once a partition has been taken, a failure of its files stops the
+ * load: another partition may hold an older system.
  *
  * The card's contents are not trusted.  Every size and address is checked
  * before it is used, every write goes into a range of the memory map that
@@ -36,6 +42,9 @@ _Static_assert(MP1_KERNEL_ADDRESS == RISCV64_KERNEL_LINK_PHYS_START, "the kernel
 _Static_assert(MP1_CONFIG_MAX_BYTES == ZBL_KERN_CONFIG_FILE_MAX, "the configuration's size");
 
 static int boot_open_volume(struct mp1_boot_state *state, const struct mp1_boot_target *target, struct mp1_boot_failure *failure);
+static int boot_open_gpt(struct mp1_boot_state *state, const struct mp1_boot_target *target, struct mp1_boot_failure *failure);
+static int boot_try_partition(struct mp1_boot_state *state, const struct mp1_boot_target *target, uint32_t first, uint32_t blocks, struct mp1_boot_failure *failure);
+static void boot_skip_partition(struct mp1_boot_state *state, uint32_t first, const struct mp1_boot_failure *failure);
 static int boot_read_configuration(struct mp1_boot_state *state, struct mp1_boot_failure *failure);
 static int boot_find_files(struct mp1_boot_state *state, struct mp1_boot_failure *failure);
 static int boot_find_file(struct mp1_boot_state *state, struct mp1_boot_failure *failure, const char *path, const char *what, struct zbl_fat32_file *file);
@@ -61,7 +70,11 @@ mp1_boot_load(
 {
 	int status;
 
-	/* Opens the card's FAT32 volume and names it by its serial. */
+	/* Nothing to report of the partition table yet. */
+	state->backup_gpt = 0U;
+	state->skipped_count = 0U;
+
+	/* Opens the card's boot FAT32 volume and names it by its serial. */
 	status = boot_open_volume(state, target, failure);
 	if (status != MP1_BOOT_OK)
 		return MP1_BOOT_FAILED;
@@ -95,7 +108,10 @@ mp1_boot_load(
 	return MP1_BOOT_OK;
 }
 
-/* Reads the MBR, opens the first FAT32 partition and takes its serial. */
+/*
+ * Reads block 0, then opens the boot FAT32 partition of the MBR or the GPT it
+ * describes and takes its serial.
+ */
 static int
 boot_open_volume(
 	struct mp1_boot_state *state,
@@ -106,15 +122,28 @@ boot_open_volume(
 	uint32_t first;
 	uint32_t blocks;
 	int read_error;
+	int present;
+	int status;
 
-	/* Reads the MBR itself; a failure here is a failure of the card. */
+	/* Reads block 0 itself; a failure here is a failure of the card. */
 	read_error = target->read(target->read_context, 0U, 1U, state->block);
 	if (read_error != 0) {
 		boot_fail_fat32(failure, ZBL_FAT32_IO, MP1_LED_PARTITION, "partition table");
 		return MP1_BOOT_FAILED;
 	}
 
-	/* Finds the FAT32 partition in its table. */
+	/* A disk with a protective entry is a GPT disk, and its MBR is not used. */
+	present = zbl_gpt_present((const uint8_t *)state->block);
+	if (present) {
+		status = boot_open_gpt(state, target, failure);
+		if (status != MP1_BOOT_OK)
+			return MP1_BOOT_FAILED;
+
+		/* Succeeded: a partition of the GPT is open. */
+		return MP1_BOOT_OK;
+	}
+
+	/* Finds the FAT32 partition in the MBR's table. */
 	result = zbl_mbr_find_fat32((const uint8_t *)state->block, &first, &blocks);
 	if (result != ZBL_FAT32_OK) {
 		boot_fail_fat32(failure, result, MP1_LED_PARTITION, "partition table");
@@ -137,6 +166,126 @@ boot_open_volume(
 
 	/* Succeeded: the volume is open. */
 	return MP1_BOOT_OK;
+}
+
+/*
+ * Checks the GPT and takes the first partition that can boot.  When none can,
+ * the failure is the first one's, or that the table names none.
+ */
+static int
+boot_open_gpt(
+	struct mp1_boot_state *state,
+	const struct mp1_boot_target *target,
+	struct mp1_boot_failure *failure)
+{
+	struct mp1_boot_failure candidate;
+	enum zbl_fat32_result result;
+	uint32_t first;
+	uint32_t blocks;
+	int status;
+
+	/* Checks the table, or its backup. */
+	result = zbl_gpt_open(&state->gpt, (const uint8_t *)state->block, target->read, target->read_context);
+	if (result != ZBL_FAT32_OK) {
+		boot_fail_fat32(failure, result, MP1_LED_PARTITION, "partition table");
+		return MP1_BOOT_FAILED;
+	}
+	state->backup_gpt = state->gpt.backup;
+
+	/* Takes the first partition that opens and holds the configuration. */
+	for (;;) {
+		/* Ends at the last candidate, or at a block of the table that cannot be read. */
+		result = zbl_gpt_next_fat(&state->gpt, &first, &blocks);
+		if (result != ZBL_FAT32_OK)
+			break;
+
+		status = boot_try_partition(state, target, first, blocks, &candidate);
+		if (status == MP1_BOOT_OK) {
+			/* The partition in use has nothing to report about the others. */
+			state->skipped_count = 0U;
+			return MP1_BOOT_OK;
+		}
+
+		/* Remembers why this one was passed over. */
+		boot_skip_partition(state, first, &candidate);
+	}
+
+	/* Reports a table that could not be read further. */
+	if (result != ZBL_FAT32_NO_PARTITION) {
+		boot_fail_fat32(failure, result, MP1_LED_PARTITION, "partition table");
+		return MP1_BOOT_FAILED;
+	}
+
+	/* Reports a table without any candidate. */
+	if (state->skipped_count == 0U) {
+		boot_fail_fat32(failure, result, MP1_LED_PARTITION, "partition table");
+		return MP1_BOOT_FAILED;
+	}
+
+	/* Every candidate failed; the first one's reason is reported. */
+	boot_fail(failure, state->skipped[0].led, state->skipped[0].what, state->skipped[0].how);
+	return MP1_BOOT_FAILED;
+}
+
+/*
+ * Tries one partition of a GPT: it must open as FAT32, have a serial and hold
+ * the configuration file.  On MP1_BOOT_FAILED, failure says why.
+ */
+static int
+boot_try_partition(
+	struct mp1_boot_state *state,
+	const struct mp1_boot_target *target,
+	uint32_t first,
+	uint32_t blocks,
+	struct mp1_boot_failure *failure)
+{
+	enum zbl_fat32_result result;
+
+	/* Checks the volume. */
+	result = zbl_fat32_open(&state->volume, target->read, target->read_context, first, blocks);
+	if (result != ZBL_FAT32_OK) {
+		boot_fail_fat32(failure, result, MP1_LED_PARTITION, "FAT32");
+		return MP1_BOOT_FAILED;
+	}
+
+	/* The serial is how the kernel finds this volume again. */
+	result = zbl_fat32_uuid(&state->volume, state->uuid);
+	if (result != ZBL_FAT32_OK) {
+		boot_fail_fat32(failure, result, MP1_LED_PARTITION, "FAT32");
+		return MP1_BOOT_FAILED;
+	}
+
+	/* A partition without the configuration holds other things. */
+	result = zbl_fat32_lookup(&state->volume, MP1_CONFIG_PATH, &state->config_file);
+	if (result != ZBL_FAT32_OK) {
+		boot_fail_fat32(failure, result, MP1_LED_CONFIG, MP1_CONFIG_PATH);
+		return MP1_BOOT_FAILED;
+	}
+
+	/* Succeeded: this is the partition to boot from. */
+	return MP1_BOOT_OK;
+}
+
+/* Counts a partition passed over, keeping the reasons of the first ones. */
+static void
+boot_skip_partition(
+	struct mp1_boot_state *state,
+	uint32_t first,
+	const struct mp1_boot_failure *failure)
+{
+	struct mp1_boot_skipped *skipped;
+
+	/* Keeps the reason while there is room for it. */
+	if (state->skipped_count < MP1_BOOT_SKIPPED_MAX) {
+		skipped = &state->skipped[state->skipped_count];
+		skipped->first = first;
+		skipped->led = failure->led;
+		skipped->what = failure->what;
+		skipped->how = failure->how;
+	}
+
+	/* The count goes on past what is kept. */
+	state->skipped_count++;
 }
 
 /* Reads and parses zedbsd.cfg. */
