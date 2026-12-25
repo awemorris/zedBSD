@@ -1522,6 +1522,8 @@ int page_integrity_matches(const char *metadata, const unsigned char *data, size
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
+/* Queues an external classic script on the page's script queue (script.c). */
+int page_script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
 /* Runs a window's deferred scripts and parser-inserted modules, in document order, once its document is parsed (script.c). */
 int page_deferred_run(struct page *page, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */

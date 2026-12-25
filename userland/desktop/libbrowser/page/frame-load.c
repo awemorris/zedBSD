@@ -3803,9 +3803,14 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A source that names nothing is not the document's own text: the script does not run. */
+	/* A source that names nothing does not run; queues an element task to fire error. */
 	if (source != NULL && frame_load_blank(source)) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		if (window->host.context != NULL) {
+			error = page_script_prepare_external(window->host.context, window, script, source, 0);
+			if (error == ENOMEM)
+				return error;
+		}
 		return 0;
 	}
 

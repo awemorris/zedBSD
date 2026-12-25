@@ -8739,6 +8739,29 @@ struct page_deferred {
 };
 
 /*
+ * Queues an external classic script on the page's script queue so its fetch or
+ * error event runs asynchronously in a later task.
+ */
+int
+page_script_prepare_external(
+	struct page *page,
+	struct bind_window *window,
+	struct dom_element *script,
+	const struct vm_string *src,
+	int parser_async)
+{
+	int error;
+
+	/* Prepares the external script entry on the shared page queue. */
+	error = script_prepare_external(page, window, script, src, parser_async);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the external script is queued. */
+	return 0;
+}
+
+/*
  * Keeps a parser-inserted deferred script of a window, with its src, until
  * the window's document is parsed.
  */
