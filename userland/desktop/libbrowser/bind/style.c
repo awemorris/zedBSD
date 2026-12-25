@@ -297,6 +297,7 @@ static int style_take_covered(struct vm_realm *realm, struct style_list *list, s
 static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int *valid);
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_opacity(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -3375,6 +3376,56 @@ cleanup:
  * property's, as it is); the setters and the declarations read from text
  * both keep this form.
  */
+/* Converts a percentage value on an opacity property to its canonical number form. */
+static int
+style_canonical_opacity(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	char text[64];
+	char formatted[64];
+	char *end;
+	double number;
+	size_t index;
+	uint16_t unit;
+
+	/* Only the five alpha-value opacity properties with a trailing '%'. */
+	*out = value;
+	if (!vm_string_equal_ascii(name, "opacity") &&
+	    !vm_string_equal_ascii(name, "fill-opacity") &&
+	    !vm_string_equal_ascii(name, "stroke-opacity") &&
+	    !vm_string_equal_ascii(name, "stop-opacity") &&
+	    !vm_string_equal_ascii(name, "flood-opacity"))
+		return 0;
+	if (value->length < 2U || value->length >= sizeof(text) || vm_string_at(value, value->length - 1U) != '%')
+		return 0;
+
+	/* Copies the numeric prefix before '%' and parses it as a finite number. */
+	for (index = 0; index + 1U < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 0x80U)
+			return 0;
+		text[index] = (char)unit;
+	}
+	text[index] = '\0';
+	end = NULL;
+	number = strtod(text, &end);
+	if (end == NULL || *end != '\0' || number != number || number - number != 0.0)
+		return 0;
+
+	/* Converts percentage to number without clamping; avoids -0. */
+	number /= 100.0;
+	if (number == 0.0)
+		number = 0.0;
+	snprintf(formatted, sizeof(formatted), "%g", number);
+	*out = vm_atom_from_ascii(realm->heap, formatted);
+	if (*out == NULL)
+		return ENOMEM;
+	return 0;
+}
+
 static int
 style_canonical_value(
 	struct vm_realm *realm,
@@ -3400,6 +3451,7 @@ style_canonical_value(
 		style_canonical_size,
 		style_canonical_whole,
 		style_canonical_list_style,
+		style_canonical_opacity,
 	};
 	struct vm_cell *root;
 	size_t index;

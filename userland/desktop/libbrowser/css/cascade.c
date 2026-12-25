@@ -5080,6 +5080,7 @@ css_style_paint_only(
 	mixed.outline_width = kept->outline_width;
 	mixed.outline_width_cascaded = kept->outline_width_cascaded;
 	mixed.outline_style = kept->outline_style;
+	mixed.outline_style_auto = kept->outline_style_auto;
 	mixed.outline_style_declared = kept->outline_style_declared;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
@@ -5539,10 +5540,12 @@ cascade_img_shown(
 {
 	struct css_style shown;
 
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->shadow_root != NULL || kept->visibility == style->visibility)
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->shadow_root != NULL ||
+	    (kept->visibility == style->visibility && kept->visibility_collapse == style->visibility_collapse))
 		return 0;
 	memcpy(&shown, style, sizeof(shown));
 	shown.visibility = kept->visibility;
+	shown.visibility_collapse = kept->visibility_collapse;
 	return css_style_paint_only(kept, &shown, root, pseudo_takes);
 }
 
@@ -6714,6 +6717,7 @@ cascade_compute(
 		style->orphans_target = parent->orphans_target;
 		style->widows_target = parent->widows_target;
 		style->visibility = parent->visibility;
+		style->visibility_collapse = parent->visibility_collapse;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
 		style->quotes = parent->quotes;
@@ -21885,7 +21889,8 @@ cascade_apply(
 		style->overflow_y = value->keyword;
 		break;
 	case CSS_PROP_VISIBILITY:
-		style->visibility = value->keyword;
+		style->visibility = value->keyword != 0;
+		style->visibility_collapse = value->keyword == 2;
 		break;
 	case CSS_PROP_WIDTH:
 		style->width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
@@ -22495,7 +22500,7 @@ cascade_apply(
 		    cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_OPACITY:
-		style->opacity = value->number;
+		style->opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_BACKDROP_FILTER:
 		cascade_filters(engine, style, value, &style->backdrop_filters, &style->backdrop_filter_count);
@@ -22555,10 +22560,10 @@ cascade_apply(
 		}
 		break;
 	case CSS_PROP_FILL_OPACITY:
-		style->fill_opacity = value->number;
+		style->fill_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_STROKE_OPACITY:
-		style->stroke_opacity = value->number;
+		style->stroke_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_STROKE_MITERLIMIT:
 		style->stroke_miterlimit = value->number;
@@ -22567,13 +22572,13 @@ cascade_apply(
 		style->stop_color = value->color;
 		break;
 	case CSS_PROP_STOP_OPACITY:
-		style->stop_opacity = value->number;
+		style->stop_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_FLOOD_COLOR:
 		style->flood_color = value->color;
 		break;
 	case CSS_PROP_FLOOD_OPACITY:
-		style->flood_opacity = value->number;
+		style->flood_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_LIGHTING_COLOR:
 		style->lighting_color = value->color;
@@ -22634,7 +22639,8 @@ cascade_apply(
 		}
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
-		style->outline_style = value->keyword;
+		style->outline_style = value->keyword == 10 ? CSS_BORDER_SOLID : value->keyword;
+		style->outline_style_auto = value->keyword == 10;
 		break;
 	case CSS_PROP_OUTLINE_COLOR:
 		style->outline_color = value->color;
@@ -22907,6 +22913,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_VISIBILITY:
 		style->visibility = parent->visibility;
+		style->visibility_collapse = parent->visibility_collapse;
 		break;
 	case CSS_PROP_BOX_SIZING:
 		style->box_sizing = parent->box_sizing;
@@ -23034,6 +23041,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = parent->outline_style;
+		style->outline_style_auto = parent->outline_style_auto;
 		break;
 	case CSS_PROP_OUTLINE_COLOR:
 		style->outline_color = (parent->current_colors & (1U << 5)) != 0U ? CSS_CURRENT_COLOR : parent->outline_color;
@@ -24483,8 +24491,12 @@ cascade_animation_opacity(
 			if (frame->declarations[declaration].property != CSS_PROP_OPACITY || cascade_animation_held(engine, style, CSS_PROP_OPACITY))
 				continue;
 			given = 1;
-			*scratch = *style;
-			cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
+			if (frame->declarations[declaration].value.kind == CSS_VALUE_NUMBER) {
+				scratch->opacity = frame->declarations[declaration].value.number;
+			} else {
+				*scratch = *style;
+				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
+			}
 			if (cascade_animation_composite(animation, frame) != 0)
 				scratch->opacity += style->opacity;
 			if (frame->offset <= progress && frame->offset >= from_offset) {
@@ -26040,6 +26052,7 @@ cascade_animation_mix(
 		if (from->visibility != 0 && to->visibility != 0)
 			return 0;
 		style->visibility = share <= 0.0f ? from->visibility : share >= 1.0f ? to->visibility : 0;
+		style->visibility_collapse = share <= 0.0f ? from->visibility_collapse : share >= 1.0f ? to->visibility_collapse : 0;
 		return 1;
 	case CSS_PROP_COLOR:
 		style->color = cascade_color_mix(from->color, to->color, share);
@@ -31209,6 +31222,7 @@ cascade_style_passes_same(
 	mixed.outline_width = kept->outline_width;
 	mixed.outline_width_cascaded = kept->outline_width_cascaded;
 	mixed.outline_style = kept->outline_style;
+	mixed.outline_style_auto = kept->outline_style_auto;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
 	mixed.outline_style_declared = kept->outline_style_declared;
