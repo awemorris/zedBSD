@@ -1540,6 +1540,12 @@ session_unsent_drop(
 	if (request == KL_BACKEND_SESSION_NONE || request != backend->session_request)
 		return;
 
+	/* A sleep's outcome is read from the backend, not from the error: the last sleep's must not answer this one. */
+	if (request == KL_BACKEND_SESSION_POWER && backend->power_asked == KL_BACKEND_POWER_SUSPEND) {
+		session_slept(backend, "ERROR");
+		return;
+	}
+
 	/* The request is no longer awaited; a refused power action may be asked again. */
 	backend->session_request = KL_BACKEND_SESSION_NONE;
 	if (request == KL_BACKEND_SESSION_POWER)

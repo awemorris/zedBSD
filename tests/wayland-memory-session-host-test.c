@@ -19,6 +19,7 @@
  *    -no-pie -Wl,--unresolved-symbols=ignore-all -Wl,--wrap=write -Wl,--wrap=sendmsg \
  *    -fsanitize=address,undefined tests/wayland-memory-session-host-test.c \
  *    userland/desktop/wayland/backend/backend.c \
+ *    userland/desktop/wayland/backend/zedbsd/power-outcome.c \
  *    userland/desktop/wayland/backend/zedbsd/session-zedbsd.c -o <out> && ASAN_OPTIONS=detect_leaks=0 <out>
  */
 
@@ -244,6 +245,20 @@ case_refused(
 	check(test_answers == 1U && test_request == KL_BACKEND_SESSION_POWER && test_error == EPIPE, "the request is answered as failed");
 	check(test_backend->power_asked == 0U && test_backend->session_request == KL_BACKEND_SESSION_NONE, "and may be asked again");
 	check(strcmp(received(), "") == 0, "nothing sent");
+
+	/* A sleep whose line is dropped is an error, whatever the last sleep's outcome was. */
+	test_answers = 0U;
+	test_backend->power_outcome.kind = KL_BACKEND_SLEEP_SLEPT;
+	test_refusals = 1U;
+	test_errno = refusal;
+	test_backend->power_asked = KL_BACKEND_POWER_SUSPEND;
+	check(kl_backend_session_send(test_backend, KL_BACKEND_SESSION_POWER, "POWER suspend\n") == 0, "the sleep is kept");
+	test_refusals = 1U;
+	test_errno = EPIPE;
+	ticks(6000U, 2U);
+	check(test_answers == 1U && test_request == KL_BACKEND_SESSION_POWER, "the sleep is answered once");
+	check(test_backend->power_outcome.kind == KL_BACKEND_SLEEP_ERROR, "as an error, not as the last sleep");
+	check(test_backend->power_asked == 0U && test_backend->session_request == KL_BACKEND_SESSION_NONE, "and it may be asked again");
 
 	/* Another error of the first write is the caller's, as before. */
 	test_refusals = 1U;
