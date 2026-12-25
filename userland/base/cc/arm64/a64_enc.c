@@ -2448,6 +2448,7 @@ a64_parse_operand(
 	int number;
 	int amount_follows;
 	int bare;
+	int is_set;
 
 	literal = (place & A64_PLACE_LITERAL) != 0;
 	number = (place & A64_PLACE_NUMBER) != 0;
@@ -2528,13 +2529,13 @@ a64_parse_operand(
 		follower = a64_follower(lex, &token);
 		amount_follows = a64_amount_follows(lex, &token);
 
-		/* Whether an upper case condition or barrier word outside its own place is a keyword rather than a symbol. */
+		/* Whether a condition or barrier word outside its own place is a keyword rather than a .set symbol. */
+		is_set = a64_names_set_symbol(ctx, &token);
 		keyword = 1;
-		if (upper) {
+		if (upper)
 			keyword = a64_ends_operand(follower);
-			if (keyword && a64_names_set_symbol(ctx, &token))
-				keyword = 0;
-		}
+		if (keyword && is_set)
+			keyword = 0;
 
 		/* A register, read even when .set has defined its upper case name, but not before an operator. */
 		entry = a64_register_lookup(name, token.length);
@@ -2577,7 +2578,7 @@ a64_parse_operand(
 		     a64_shift_names[index] != NULL;
 		     index++) {
 			different = strcmp(name, a64_shift_names[index]);
-			if (different == 0 && upper && !amount_follows)
+			if (different == 0 && !amount_follows && (upper || is_set))
 				different = 1;
 			if (different == 0) {
 				as_lex_next(lex, &token);
@@ -2596,7 +2597,7 @@ a64_parse_operand(
 		     a64_extend_names[index] != NULL;
 		     index++) {
 			different = strcmp(name, a64_extend_names[index]);
-			if (different == 0 && upper && number)
+			if (different == 0 && (place & A64_PLACE_EXTEND) == 0 && ((!upper && is_set) || (upper && number)))
 				different = 1;
 			if (different == 0) {
 				as_lex_next(lex, &token);
@@ -5827,6 +5828,8 @@ a64_operand_place(
 			place |= A64_PLACE_CONDITION;
 		if (form->operands[index] == A64F_BARRIER)
 			place |= A64_PLACE_BARRIER;
+		if (form->operands[index] == A64F_EXTEND || form->operands[index] == A64F_EXTEND_OPT)
+			place |= A64_PLACE_EXTEND;
 
 		/* The numbers of svc, brk, hint, clrex, msr and tbz, where no keyword is read. */
 		field = form->fields[index];
