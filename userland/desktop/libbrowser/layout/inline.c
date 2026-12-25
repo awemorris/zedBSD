@@ -3671,6 +3671,8 @@ inline_finish_pieces(
 	struct text_glyph glyph;
 	struct css_length saved_line_height;
 	struct css_style *written;
+	const struct layout_box *marker_owner;
+	const struct css_style *marker_style;
 	layout_unit above;
 	layout_unit below;
 	layout_unit x;
@@ -3855,16 +3857,22 @@ inline_finish_pieces(
 	/* The pieces' fragments come before the marker's. */
 	piece_count = line.fragment_count;
 
-	/* A list item's marker hangs to the left of its first line. */
+	/* A list item's marker hangs to the left of its first line, using the list item's (or ::marker's) style. */
 	if (first_line && box->marker_length != 0) {
+		marker_owner = box;
+		while (marker_owner != NULL && marker_owner->style->display != CSS_DISPLAY_LIST_ITEM)
+			marker_owner = marker_owner->parent;
+		if (marker_owner == NULL)
+			marker_owner = box;
+		marker_style = marker_owner->marker_style != NULL ? marker_owner->marker_style : marker_owner->style;
 		fragment = &line.fragments[line.fragment_count];
 		line.fragment_count++;
-		layout_font_of(tree, box->style, &font);
+		layout_font_of(tree, marker_style, &font);
 		fragment->box = box;
 		fragment->text = box->marker;
 		fragment->length = box->marker_length;
 		fragment->font = font;
-		fragment->color = box->style->paint_color;
+		fragment->color = marker_style->text_fill_set ? marker_style->text_fill_color : marker_style->paint_color;
 		fragment->width = 0;
 
 		/* The marker is as wide as its characters. */

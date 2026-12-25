@@ -855,6 +855,13 @@
         configurable: true, enumerable: true
       });
     }
+    if (name === 'SVGStyleElement' && !Object.getOwnPropertyDescriptor(C.prototype, 'title')) {
+      OBJECT_DEFINE_PROPERTY(C.prototype, 'title', {
+        get: function () { var v = this.getAttribute('title'); return v === null ? '' : v; },
+        set: function (v) { this.setAttribute('title', String(v)); },
+        configurable: true, enumerable: true
+      });
+    }
     if (typeof sheetGet !== 'function' || Object.getOwnPropertyDescriptor(C.prototype, 'disabled')) return;
     OBJECT_DEFINE_PROPERTY(C.prototype, 'disabled', {
       get: function () { var s = REFLECT_APPLY(sheetGet, this, []); return s ? s.disabled : false; },
