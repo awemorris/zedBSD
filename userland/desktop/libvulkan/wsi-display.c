@@ -146,6 +146,9 @@ struct wsi_display_overlay {
  */
 #define DISPLAY_OVERLAY_SWAPS_NS	5000000000ULL
 
+/* How often a commit the output could not record for now (EAGAIN) is sent again, a refresh apart. */
+#define DISPLAY_COMMIT_RETRIES		3U
+
 /*
  * One external overlay state (vkScheduleOverlayZEDBSD) that a primary
  * present takes: min_primary is the first primary ticket given after it
@@ -467,6 +470,7 @@ static VkResult display_overlay_status(void *private_lease, uint64_t owner);
 static void display_overlay_forget(void *private_lease, uint64_t owner);
 static VkResult display_overlay_reclaim(void *private_lease, uint64_t timeout);
 static VkResult display_primary_commit(struct wsi_display_lease *lease, struct wsi_display_image *image, uint64_t *sequence, int wait_fd, uint64_t wait_generation, uint64_t ticket);
+static void display_commit_busy_wait(struct wsi_display_plane *plane);
 static void display_overlay_flush_locked(struct wsi_display_plane *plane, uint64_t ticket, VkBool32 expired_only, const char *why, uint64_t *sequence);
 static void display_overlay_hide_locked(struct wsi_display_plane *plane, struct wsi_display_overlay *overlay, const char *why, uint64_t *sequence);
 static void display_overlay_drop_locked(struct wsi_display_overlay *overlay, VkResult error);
@@ -1761,6 +1765,7 @@ display_present_image_sync(
 	const struct gpu_image_descriptor *descriptor;
 	VkResult error;
 	int status;
+	int native_error;
 
 	/* Only the enumerated FIFO mode may reach this native display adapter. */
 	if (mode != VK_PRESENT_MODE_FIFO_KHR)
@@ -1844,9 +1849,13 @@ display_present_image_sync(
 
 	/* A failed native selection keeps the previous front allocation retained. */
 	if (status != 0) {
-		error = display_error(errno);
+		/* A record the output cannot make for now is reported as the output being in use. */
+		native_error = errno;
+		if (native_error == EAGAIN)
+			native_error = EBUSY;
+		error = display_error(native_error);
 		if (error == VK_ERROR_DEVICE_LOST)
-			vulkan_lost_detail(image->connection->device, "display-present", errno);
+			vulkan_lost_detail(image->connection->device, "display-present", native_error);
 		pthread_mutex_unlock(&display_mutex);
 		return error;
 	}
@@ -2243,6 +2252,8 @@ display_present_native(
 	status = ioctl(lease->plane->connection->fd, GPU_DISPLAY_PRESENT, &request);
 	if (status != 0) {
 		native_error = errno;
+		if (native_error == EAGAIN)
+			native_error = EBUSY;
 		pthread_mutex_unlock(&display_mutex);
 		error = display_error(native_error);
 		return error;
@@ -3400,6 +3411,7 @@ display_primary_commit(
 	uint32_t at;
 	uint32_t direct_at;
 	uint32_t states_taken;
+	uint32_t attempt;
 	VkBool32 refused;
 	VkBool32 alone;
 	const char *why;
@@ -3505,8 +3517,19 @@ display_primary_commit(
 	status = -1;
 	native_error = 0;
 	if (direct == NULL || direct->dead == VK_FALSE) {
-		status = ioctl(plane->connection->fd, GPU_DISPLAY_COMMIT, &request);
-		native_error = errno;
+		for (attempt = 0U;; attempt++) {
+			status = ioctl(plane->connection->fd, GPU_DISPLAY_COMMIT, &request);
+			native_error = errno;
+
+			/* Only a record refused for now is sent again, a refresh later, with every state kept. */
+			if (status == 0 || native_error != EAGAIN || attempt >= DISPLAY_COMMIT_RETRIES)
+				break;
+			display_commit_busy_wait(plane);
+		}
+
+		/* An output still busy after that is reported as in use. */
+		if (status != 0 && native_error == EAGAIN)
+			native_error = EBUSY;
 	}
 
 	/* A refused commit leaves the output as it was and drops every taken change. */
@@ -3901,7 +3924,7 @@ display_overlay_commit(
 			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 		why = "error";
 		error = display_error(native_error);
-		if (native_error == EBUSY) {
+		if (native_error == EBUSY || native_error == EAGAIN) {
 			why = "busy";
 			error = VK_SUCCESS;
 			*outcome = VULKAN_WSI_OVERLAY_BUSY;
@@ -4204,6 +4227,36 @@ display_overlay_image_retire(
 }
 
 /*
+ * Waits, a refresh at most, before a commit refused for now (EAGAIN) is sent
+ * again: for the adoption of the plane's last record while it is not on the
+ * screen, else for a refresh's time.  The caller may hold the display locks.
+ */
+static void
+display_commit_busy_wait(
+	struct wsi_display_plane *plane)
+{
+	struct gpu_display_wait wait;
+	struct timespec pause;
+
+	/* The record before frees the places of the images it replaced when it is adopted. */
+	if (plane->recorded_sequence > plane->adopted) {
+		memset(&wait, 0, sizeof(wait));
+		wait.version = GPU_ABI_VERSION;
+		wait.size = sizeof(wait);
+		wait.lease = plane->identifier;
+		wait.sequence = plane->recorded_sequence;
+		wait.timeout_ns = plane->refresh_ns;
+		(void)ioctl(plane->connection->fd, GPU_DISPLAY_WAIT, &wait);
+		return;
+	}
+
+	/* Nothing waits for adoption: a refresh's time. */
+	pause.tv_sec = (time_t)(plane->refresh_ns / 1000000000ULL);
+	pause.tv_nsec = (long)(plane->refresh_ns % 1000000000ULL);
+	(void)nanosleep(&pause, NULL);
+}
+
+/*
  * Commits the ready held changes of a claim alone; the caller holds
  * display_overlay_mutex.
  *
@@ -4269,6 +4322,18 @@ display_overlay_flush_locked(
 	status = ioctl(plane->connection->fd, GPU_DISPLAY_COMMIT, &request);
 	native_error = errno;
 
+	/*
+	 * A record the output cannot make for now keeps every change held, to
+	 * go with a later primary or flush; an expired one waits a refresh
+	 * again, so that the watcher does not spin.
+	 */
+	if (status != 0 && native_error == EAGAIN) {
+		now = display_overlay_now();
+		for (index = 0U; index < count; index++)
+			plane->overlays[taken[index]].hold.deadline = now + plane->refresh_ns;
+		return;
+	}
+
 	/* A refused commit drops every change, whose chains report why. */
 	if (status != 0) {
 		/* An overlay the output cannot show makes its chain out of date. */
@@ -4325,6 +4390,7 @@ display_overlay_hide_locked(
 {
 	struct gpu_display_commit request;
 	uint32_t index;
+	uint32_t attempt;
 	int status;
 
 	/* The plane's next serial, hidden. */
@@ -4335,8 +4401,13 @@ display_overlay_hide_locked(
 	request.count = 1U;
 	display_overlay_state(&request.planes[0], index, overlay->serial, VK_FALSE, NULL, NULL, NULL);
 
-	/* Records it, without waiting. */
-	status = ioctl(plane->connection->fd, GPU_DISPLAY_COMMIT, &request);
+	/* Records it, without waiting; refused for now, it is sent again, as the picture shows until then. */
+	for (attempt = 0U;; attempt++) {
+		status = ioctl(plane->connection->fd, GPU_DISPLAY_COMMIT, &request);
+		if (status == 0 || errno != EAGAIN || attempt >= DISPLAY_COMMIT_RETRIES)
+			break;
+		display_commit_busy_wait(plane);
+	}
 
 	/* A refused hide: nothing will show the plane through this lease again. */
 	if (status != 0) {
@@ -5262,7 +5333,7 @@ vkQueryOverlayCapsZEDBSD(
 	pCaps->maxSrcHeight = info.max_src_height;
 	pCaps->maxDstWidth = info.max_dst_width;
 	pCaps->maxDstHeight = info.max_dst_height;
-	pCaps->scaleFlags = info.flags & ~GPU_DISPLAY_OVERLAY_BELOW;
+	pCaps->scaleFlags = info.flags & ~(GPU_DISPLAY_OVERLAY_BELOW | GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY);
 
 	/* Only an output that stacks the overlay below the primary takes belowPrimary. */
 	pCaps->belowPrimary = VK_FALSE;
@@ -5685,6 +5756,12 @@ vkCommitOverlayZEDBSD(
 	if (status != 0) {
 		if (image != NULL)
 			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
+		/* A record the output cannot make for now: nothing changed, and the caller asks again. */
+		if (native_error == EAGAIN) {
+			pthread_mutex_unlock(&display_overlay_mutex);
+			pthread_mutex_unlock(&display_mutex);
+			return VK_NOT_READY;
+		}
 		error = display_overlay_refusal(native_error);
 		if (error == VK_SUCCESS)
 			error = display_error(native_error);
