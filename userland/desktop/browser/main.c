@@ -93,6 +93,7 @@
 
 #include "browser-main.h"
 #include "shell/shell.h"
+#include "shell/version.h"
 #include "stats-line.h"
 #include "../libbrowser/base/os-error.h"
 
@@ -107,9 +108,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* The version the program reports. */
-#define MAIN_VERSION		"0.1 (ws074)"
 
 /* The window size used unless told otherwise, in pixels. */
 #define MAIN_DEFAULT_WIDTH	1024U
@@ -344,7 +342,7 @@ browser_main(
 	/* Runs the mode. */
 	switch (options.mode) {
 	case MAIN_MODE_VERSION:
-		printf("browser %s\n", MAIN_VERSION);
+		printf("browser %s\n", SHELL_VERSION);
 		return 0;
 	case MAIN_MODE_HELP:
 		main_usage(stdout);
