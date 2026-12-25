@@ -90,11 +90,13 @@ loadSvgPixels('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="4">' +
 });
 
 // 3. Special cases: none, currentColor, invalid keeps default/inherited, url(#missing) fallback, gradient stop-color (attr + style).
+// The values of a style attribute may end with !important.
 var specialSvg =
-	'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="4">' +
+	'<svg xmlns="http://www.w3.org/2000/svg" width="36" height="4">' +
 	'<defs>' +
 		'<linearGradient id="g1"><stop offset="0" stop-color="hsl(120 80% 40%)"/><stop offset="1" stop-color="hsl(120 80% 40%)"/></linearGradient>' +
 		'<linearGradient id="g2"><stop offset="0" style="stop-color: hsl(240, 80%, 40%); stop-opacity: 1"/><stop offset="1" style="stop-color: hsl(240, 80%, 40%); stop-opacity: 1"/></linearGradient>' +
+		'<linearGradient id="g3"><stop offset="0" style="stop-color:lime!important"/><stop offset="1" style="stop-color:lime ! important"/></linearGradient>' +
 	'</defs>' +
 	'<rect x="0" width="4" height="4" fill="none"/>' +
 	'<g color="hsl(0,80%,40%)"><rect x="4" width="4" height="4" fill="currentColor"/></g>' +
@@ -102,14 +104,20 @@ var specialSvg =
 	'<rect x="12" width="4" height="4" fill="url(#missing) hsl(0,80%,40%)"/>' +
 	'<rect x="16" width="4" height="4" fill="url(#g1)"/>' +
 	'<rect x="20" width="4" height="4" fill="url(#g2)"/>' +
+	'<rect x="24" width="4" height="4" style="fill: red !important"/>' +
+	'<rect x="28" width="4" height="4" style="fill:#00f!IMPORTANT;stroke:none !important"/>' +
+	'<rect x="32" width="4" height="4" fill="url(#g3)"/>' +
 	'</svg>';
-loadSvgPixels(specialSvg, 24, 4, [[2, 2], [6, 2], [10, 2], [14, 2], [18, 2], [22, 2]], function (out) {
+loadSvgPixels(specialSvg, 36, 4, [[2, 2], [6, 2], [10, 2], [14, 2], [18, 2], [22, 2], [26, 2], [30, 2], [34, 2]], function (out) {
 	check('special-none', out ? out[0] : 'err', '0,0,0,0');
 	check('special-currentColor', out ? out[1] : 'err', '184,20,20,255');
 	check('special-invalid-inherits', out ? out[2] : 'err', '10,200,30,255');
 	check('special-url-fallback', out ? out[3] : 'err', '184,20,20,255');
 	check('special-stop-attr', out ? out[4] : 'err', '20,184,20,255');
 	check('special-stop-style', out ? out[5] : 'err', '20,20,184,255');
+	check('special-important-name', out ? out[6] : 'err', '255,0,0,255');
+	check('special-important-hex', out ? out[7] : 'err', '0,0,255,255');
+	check('special-important-stop', out ? out[8] : 'err', '0,255,0,255');
 	doneOne();
 });
 </script>

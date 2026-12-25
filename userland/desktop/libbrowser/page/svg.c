@@ -602,6 +602,7 @@ static void svg_skip(const char **cursor);
 static float svg_length(const char *text, float font_size, int *valid);
 static int svg_unit_size(const char **cursor, float font_size, float *size);
 static float svg_root_font_size(const struct dom_element *svg, const struct page_svg_paint *paint);
+static size_t svg_without_important(const char *text, size_t length);
 static int svg_parse_color(const char *text, uint32_t *color, int *none, int *current);
 static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
@@ -4607,6 +4608,44 @@ svg_unit_size(
 	return 0;
 }
 
+/* The length of a value without the !important (in any case) and the spaces before it that it ends with, if it does. */
+static size_t
+svg_without_important(
+	const char *text,
+	size_t length)
+{
+	static const char word[] = "important";
+	size_t index;
+	size_t end;
+	char letter;
+
+	/* The word itself, at the end. */
+	if (length < sizeof(word))
+		return length;
+	end = length - (sizeof(word) - 1U);
+	for (index = 0; index < sizeof(word) - 1U; index++) {
+		letter = text[end + index];
+		if (letter >= 'A' && letter <= 'Z')
+			letter = (char)(letter - 'A' + 'a');
+		if (letter != word[index])
+			return length;
+	}
+
+	/* The mark, which spaces may part from the word. */
+	while (end > 0 && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\n' || text[end - 1U] == '\r' || text[end - 1U] == '\f'))
+		end--;
+	if (end == 0 || text[end - 1U] != '!')
+		return length;
+	end--;
+
+	/* The spaces before the mark. */
+	while (end > 0 && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\n' || text[end - 1U] == '\r' || text[end - 1U] == '\f'))
+		end--;
+
+	/* Succeeded: the value alone. */
+	return end;
+}
+
 /* Parses an SVG paint color through the CSS color parser, handling none and currentColor. */
 static int
 svg_parse_color(
@@ -4639,6 +4678,9 @@ svg_parse_color(
 	while (length > 0 && (cursor[length - 1U] == ' ' || cursor[length - 1U] == '\t' ||
 	       cursor[length - 1U] == '\n' || cursor[length - 1U] == '\r' || cursor[length - 1U] == '\f'))
 		length--;
+
+	/* Leaves out the !important a declaration of a style attribute may end with. */
+	length = svg_without_important(cursor, length);
 	if (length == 0)
 		return 0;
 
