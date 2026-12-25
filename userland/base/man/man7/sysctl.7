@@ -741,6 +741,22 @@ The call fails with
 .B ENOENT
 in a kernel without the driver.
 .TP
+.BR hw.gpu.v3d.pool " (string, read-only)"
+The low RAM the Raspberry Pi's GPU driver sets aside at boot, from which it
+takes a buffer once the machine's allocator has no contiguous run left:
+.BI pool_kib= N
+(the pool's size),
+.BI used_kib= N
+(taken now),
+.BI peak_kib= N
+(the most ever taken) and
+.BI longest_kib= N
+(the longest free run), in KiB.
+All are 0 when the driver could not set a pool aside.
+The call fails with
+.B ENOENT
+in a kernel without the driver, or before the driver has started its engine.
+.TP
 .BR hw.usb.trace " (unsigned 64-bit integer)"
 Which USB transfers the drivers describe in the kernel log, as bits.
 The bit 1 writes a line

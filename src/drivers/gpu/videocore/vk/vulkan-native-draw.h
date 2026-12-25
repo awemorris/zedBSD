@@ -49,8 +49,11 @@ struct bcm2711_vulkan_native_texture_copy {
 	bool volume;
 };
 
-/* Draws one chunk of a pass's draw pool holds. */
-#define BCM2711_VULKAN_DRAW_CHUNK 64U
+/*
+ * Draws one chunk of a pass's draw pool holds.  A chunk is one physically
+ * contiguous run, kept under 64 KiB so that fragmented memory still has it.
+ */
+#define BCM2711_VULKAN_DRAW_CHUNK 8U
 
 struct bcm2711_vulkan_native_draw_chunk;
 struct bcm2711_vulkan_native_upload_chunk;

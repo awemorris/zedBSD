@@ -274,25 +274,41 @@ The HAL manages page tables and hardware address translations:
 
 ### 2.5 Physical Memory Management (`hal_pmem_*`)
 
-- **Size and Allocator**:
-  - `hal_pmem_size()`: Reports total detected physical memory in bytes.
-  - `hal_pmem_alloc(size, align)`: Allocates contiguous physical memory blocks during
-    boot or early bootstrap.
-  - `hal_pmem_alloc_device(size, align, boundary, max_addr)`: Allocates DMA-safe
-    physical memory satisfying hardware constraints (e.g., 32-bit DMA boundary).
-  - `hal_pmem_free(pa, size)`: Frees allocated physical memory.
-  - `hal_pmem_p2v(pa)`: Translates physical addresses within the direct-mapped
-    kernel physical memory window.
+- **Size and Allocator** (declared in `include/hal/hal.h`):
+  - `hal_pmem_get_total_size()`: Reports total detected physical memory in bytes.
+  - `hal_pmem_alloc(req_size, req_align, block)`: Allocates a contiguous physical
+    memory block and returns its address in `*block`.
+  - `hal_pmem_alloc_limited(req_size, req_align, max_paddr, boundary, block)`:
+    Allocates a block a device can reach: nothing above `max_paddr`, and, when
+    `boundary` is not zero, not crossing a block of that power-of-two size.
+  - `hal_pmem_free(block, size)`: Frees a block; `size` is the size the matching
+    allocation asked for, and a smaller size splits the block.
+  - `hal_pmem_to_kernel(paddr)`: Translates a physical RAM address to its
+    address in the direct-mapped kernel window.
 
 - **Placement on arm64** (`src/hal/arm64/page.c`): the two allocators differ in
   where they look, not only in their limits.
   - `hal_pmem_alloc_limited()` (device memory, a limit and a boundary) always
     searches from the bottom of RAM up to the caller's limit.
   - `hal_pmem_alloc()` (memory only the CPUs touch) searches RAM above the first
-    GiB first and falls back to the whole of RAM. On the Raspberry Pi 4 and 5
-    the V3D, the display and the firmware mailbox reach only the first GiB
-    (their drivers ask for `0x3fffffff`), so kernel, user and page-cache pages
-    are kept out of it while other RAM lasts.
+    GiB first. On the Raspberry Pi 4 and 5 the V3D, the display and the
+    firmware mailbox reach only the first GiB (their drivers ask for
+    `0x3fffffff`), so kernel, user and page-cache pages are kept out of it
+    while other RAM lasts.
+  - When no run above the first GiB fits, `hal_pmem_alloc()` searches the first
+    GiB from its top end down, away from the devices' runs that grow from the
+    bottom. Device and CPU pages would otherwise share the same end, and a
+    frame buffer that is freed and allocated again would find its place cut up
+    by single pages. The two still meet when RAM runs out, so this makes a
+    long device run likely, not certain. Once the final tables are live, on a
+    machine with 1 GiB of RAM or less, all CPU pages come from the top. A run
+    that fits only across the end of the first GiB is looked for last, and
+    only in the pages around that end.
+  - These searches run with the page lock held and interrupts off. The
+    allocator remembers how far down the first GiB is full and passes occupied
+    stretches a bitmap word (32 pages) at a time, so a nearly full machine
+    does not read the first GiB page by page. A request for several pages
+    where free pages are scattered still has to look at each of them.
   - Until `arm64_space_init()` has switched to the final tables, every
     allocation comes from the bottom: locore.S's boot tables map only the first
     GiB (`ARM64_BOOT_RAM_LIMIT`), and a board's early code writes the
@@ -302,6 +318,11 @@ The HAL manages page tables and hardware address translations:
     CPUs start. An allocation before the switch that does not lie inside the
     boot map stops the kernel with `HAL_FATAL` instead of a silent translation
     fault before the exception vectors exist.
+  - The VideoCore GPU driver sets one run of the first GiB aside once its
+    engine is up (128, 256 or 384 MiB by the machine's RAM, smaller when no
+    run that long is free; `buffer-pool.c`). It asks the allocator first and
+    takes a buffer from the run only when that has none, so that a long-running
+    desktop can still place large buffers. `hw.gpu.v3d.pool` reports the run.
 
 ### 2.6 Tasks and Context Switching (`hal_task_*`)
 
