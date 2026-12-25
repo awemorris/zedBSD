@@ -109,9 +109,19 @@ sbi_trap_entry:
 	ld	x2, 2 * 8(sp)
 	mret
 
-	/* A trap from the firmware itself: give sp back and report. */
+	/*
+	 * A trap from the firmware itself: report from the top of the hart's
+	 * own stack, so that a fault that repeats cannot carry the stack down
+	 * into the firmware.  The frames given up are never returned to.
+	 */
 fatal:
-	csrrw	sp, SBI_CSR_MSCRATCH, sp
+	csrw	SBI_CSR_MSCRATCH, zero
+	csrr	t0, SBI_CSR_MHARTID
+	addi	t0, t0, 1
+	li	t1, SBI_HART_STACK_SIZE
+	mul	t0, t0, t1
+	lla	sp, __stacks_start
+	add	sp, sp, t0
 	csrr	a0, SBI_CSR_MCAUSE
 	csrr	a1, SBI_CSR_MEPC
 	csrr	a2, SBI_CSR_MTVAL

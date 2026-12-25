@@ -47,11 +47,17 @@ A hart asks another by setting bits in the other's record and raising its
 software interrupt; while a hart waits in the firmware it serves the requests
 made to it.
 
+A hart that traps inside the firmware, or meets an error it cannot go past,
+says why once and stops; a trap on the way of saying it stops the hart without
+a word.  Such a hart takes no further request but a reset, and `hart_start` of
+it reports "failed".
+
 ## Machines
 
 The machine is described by the device tree: `/memory`, `/cpus` with the
 time base, a CLINT (`sifive,clint0` or `riscv,clint0`), an `ns16550a` UART
-(`/chosen` `stdout-path` first), and one of
+(the node `/chosen` `stdout-path` names, or the first one where it names none;
+where it names another kind of device, the firmware prints nothing), and one of
 
 - `sifive,test0` (QEMU virt): reboot and power off;
 - `lumiere,mp1-sysregs` with `lumiere,reset-vector` (the Moonphaser SoC): a

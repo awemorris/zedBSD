@@ -162,6 +162,13 @@ static char dtb_console_path[DTB_PATH_BYTES];
  */
 static struct sbi_machine dtb_first_uart;
 
+/*
+ * 1 once the node the console path names proved not to be an ns16550a: the
+ * firmware then has no console, as no other UART stands in for that node.
+ * It belongs to the scan.
+ */
+static int dtb_console_foreign;
+
 static int dtb_next(struct dtb_cursor *cursor, struct dtb_token *token);
 static void dtb_open_cursor(const uint8_t *tree, struct dtb_cursor *cursor);
 static uint32_t dtb_be32(const uint8_t *bytes);
@@ -449,6 +456,7 @@ sbi_dtb_scan(
 	machine->sysregs_base = 0;
 	machine->reset_vector = 0;
 	dtb_first_uart.uart_base = 0;
+	dtb_console_foreign = 0;
 
 	/* Refuses a tree whose header does not hold up. */
 	status = sbi_dtb_check(blob, SBI_DTB_CAPACITY);
@@ -526,7 +534,9 @@ sbi_dtb_scan(
 		return SBI_DTB_BAD;
 
 	/* Takes the first UART when the console path named none. */
-	if (machine->uart_base == 0 && dtb_first_uart.uart_base != 0) {
+	if (machine->uart_base == 0 &&
+	    dtb_first_uart.uart_base != 0 &&
+	    !dtb_console_foreign) {
 		machine->uart_base = dtb_first_uart.uart_base;
 		machine->uart_shift = dtb_first_uart.uart_shift;
 		machine->uart_width = dtb_first_uart.uart_width;
@@ -1337,6 +1347,12 @@ dtb_evaluate_device(
 	console = 0;
 	if (dtb_console_path[0] != '\0')
 		console = dtb_name_is(dtb_path, dtb_console_path);
+
+	/* A console that is no 16550 is not touched as one. */
+	if (console && !uart) {
+		dtb_console_foreign = 1;
+		console = 0;
+	}
 
 	/* The CLINT goes by either of two names. */
 	clint = dtb_compatible(node, "riscv,clint0");

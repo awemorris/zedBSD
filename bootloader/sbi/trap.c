@@ -116,6 +116,9 @@ sbi_trap(
 
 /*
  * Reports a trap the firmware cannot take and stops the hart.
+ *
+ * The UART or the CLINT may be what trapped; the second trap on the way
+ * stops the hart without a word.
  */
 void
 sbi_fault(
@@ -123,6 +126,9 @@ sbi_fault(
 	uint64_t pc,
 	uint64_t value)
 {
+	/* Marks the hart before it touches any device. */
+	sbi_panic_begin();
+
 	/* Says what happened, for the one who reads the console. */
 	sbi_uart_puts("SBI: trap cause ");
 	sbi_uart_puthex(cause);
@@ -133,7 +139,7 @@ sbi_fault(
 	sbi_uart_puts("\n");
 
 	/* Stops this hart for good. */
-	sbi_panic("unexpected trap");
+	sbi_panic_end("unexpected trap");
 }
 
 /*

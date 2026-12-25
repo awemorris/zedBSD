@@ -219,11 +219,16 @@ int sbi_csr_try_read_mimpid(uint64_t *number);
  * main.c.  sbi_boot() is the boot hart's C entry with the device tree the
  * loader gave (0 when the loader placed it at SBI_DTB_ADDRESS);
  * sbi_secondary() is every other hart's.  sbi_panic() stops the calling
- * hart for good after it says why on the UART.
+ * hart for good after it says why on the UART; a hart the others know of
+ * still leaves on a reset request.  It is made of sbi_panic_begin(), which
+ * marks the hart failed and does not return for a hart already marked, and
+ * sbi_panic_end(), so that a caller can say more in between.
  */
 __attribute__((noreturn)) void sbi_boot(uint64_t hart, uint64_t dtb);
 __attribute__((noreturn)) void sbi_secondary(uint64_t hart);
 __attribute__((noreturn)) void sbi_panic(const char *text);
+void sbi_panic_begin(void);
+__attribute__((noreturn)) void sbi_panic_end(const char *text);
 
 /*
  * trap.c.  sbi_trap() handles a trap taken from the supervisor or the user

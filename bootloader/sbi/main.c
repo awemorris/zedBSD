@@ -35,6 +35,7 @@ struct sbi_machine sbi_machine;
 static void zero_bss(void);
 static void prepare_hart(uint64_t hart);
 static void collect_harts(uint64_t boot);
+__attribute__((noreturn)) static void halt_for_good(void);
 
 /*
  * The boot hart's C entry: dtb is the device tree the loader gave, or 0 when
@@ -147,8 +148,48 @@ void
 sbi_panic(
 	const char *text)
 {
+	/* Marks the hart, then says why and stops it. */
+	sbi_panic_begin();
+	sbi_panic_end(text);
+}
+
+/*
+ * Marks the calling hart as failed, before anything that could fail again.
+ *
+ * A hart already marked failed while it was saying why: it stops at once,
+ * without a word, so that a fault that repeats cannot repeat for ever.
+ */
+void
+sbi_panic_begin(
+	void)
+{
 	struct sbi_hart *record;
 	uint64_t hart;
+	uint32_t flags;
+
+	/* Marks the hart, so that no other hart waits for it to serve a request. */
+	hart = sbi_hart_current();
+	record = sbi_hart_record(hart);
+	flags = __atomic_fetch_or(&record->flags, SBI_HART_FAILED, __ATOMIC_ACQ_REL);
+
+	/* The second failure says nothing more. */
+	if ((flags & SBI_HART_FAILED) != 0)
+		halt_for_good();
+}
+
+/*
+ * Says why a hart marked failed stops, and stops it.
+ *
+ * A hart that had arrived still serves a reset request: the machine's reboot
+ * may need it, as hart 0 alone takes the boot ROM through it.
+ */
+void
+sbi_panic_end(
+	const char *text)
+{
+	struct sbi_hart *record;
+	uint64_t hart;
+	uint32_t flags;
 
 	/* Says which hart stops, and why. */
 	hart = sbi_hart_current();
@@ -158,18 +199,17 @@ sbi_panic(
 	sbi_uart_puts(text);
 	sbi_uart_puts("\n");
 
-	/* A hart waiting on this one stops waiting. */
-	if (hart < SBI_HART_MAX) {
-		record = sbi_hart_record(hart);
-		__atomic_fetch_or(&record->flags, SBI_HART_FAILED, __ATOMIC_ACQ_REL);
+	/* Only a hart that arrived is ever sent a reset. */
+	record = sbi_hart_record(hart);
+	flags = __atomic_load_n(&record->flags, __ATOMIC_ACQUIRE);
+	if ((flags & SBI_HART_ARRIVED) != 0) {
+		/* The software interrupt alone wakes it, for the reset request. */
+		SBI_CSR_WRITE(SBI_CSR_MIE, SBI_MIP_MSIP);
+		sbi_hart_wait_closed();
 	}
 
-	/* No interrupt wakes it again. */
-	SBI_CSR_WRITE(SBI_CSR_MIE, 0);
-
-	/* Sleeps for good. */
-	for (;;)
-		__asm__ volatile("wfi" : : : "memory");
+	/* No hart can ask anything of it. */
+	halt_for_good();
 }
 
 /* Clears .bss, which no loader is trusted to have done. */
@@ -335,4 +375,17 @@ collect_harts(
 
 	/* The mailboxes are empty in memory before anything can reboot the machine. */
 	__asm__ volatile("fence rw, rw" : : : "memory");
+}
+
+/* Stops the calling hart with no interrupt left to wake it. */
+static void
+halt_for_good(
+	void)
+{
+	/* No interrupt wakes it again. */
+	SBI_CSR_WRITE(SBI_CSR_MIE, 0);
+
+	/* Sleeps for good. */
+	for (;;)
+		__asm__ volatile("wfi" : : : "memory");
 }

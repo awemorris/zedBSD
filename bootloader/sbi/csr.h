@@ -192,6 +192,7 @@
  * states).
  */
 #define SBI_SUCCESS			0
+#define SBI_ERR_FAILED			(-1)
 #define SBI_ERR_NOT_SUPPORTED		(-2)
 #define SBI_ERR_INVALID_PARAM		(-3)
 #define SBI_ERR_INVALID_ADDRESS		(-5)

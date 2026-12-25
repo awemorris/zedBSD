@@ -165,7 +165,8 @@ sbi_hart_enter(
 /*
  * Starts a stopped hart at address with opaque in a1.
  *
- * The address must be RAM the supervisor may run, on a 4-byte boundary.
+ * The address must be RAM the supervisor may run, on a 4-byte boundary.  A
+ * hart that stopped on a firmware error is refused: it takes no start.
  */
 long
 sbi_hart_start(
@@ -175,6 +176,7 @@ sbi_hart_start(
 {
 	struct sbi_hart *record;
 	uint32_t expected;
+	uint32_t flags;
 	int available;
 	int usable;
 	int claimed;
@@ -189,8 +191,13 @@ sbi_hart_start(
 	if (!usable || (address & 3U) != 0)
 		return SBI_ERR_INVALID_ADDRESS;
 
-	/* Claims the stopped hart; another caller loses here. */
+	/* A hart that failed would never begin. */
 	record = &hart_records[hart];
+	flags = __atomic_load_n(&record->flags, __ATOMIC_ACQUIRE);
+	if ((flags & SBI_HART_FAILED) != 0)
+		return SBI_ERR_FAILED;
+
+	/* Claims the stopped hart; another caller loses here. */
 	expected = SBI_HSM_STOPPED;
 	claimed = __atomic_compare_exchange_n(&record->state, &expected, SBI_HSM_START_PENDING, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 	if (!claimed)
@@ -223,6 +230,9 @@ sbi_hart_stop(
 	/* Nothing of the supervisor's run may wake or interrupt it. */
 	sbi_timer_quiet(hart);
 	sbi_pending_change(0, SBI_MIP_SSIP | SBI_MIP_STIP);
+
+	/* The enables the supervisor set in sie are bits of mie: only the request's is kept. */
+	SBI_CSR_WRITE(SBI_CSR_MIE, SBI_MIP_MSIP);
 
 	/* The state says stopped only after all the cleaning, so a start cannot run into it. */
 	__atomic_store_n(&record->state, SBI_HSM_STOPPED, __ATOMIC_SEQ_CST);
@@ -491,8 +501,8 @@ sbi_hart_wait_forever(
 }
 
 /*
- * Keeps a hart that is not to be used out of the way; only a reset is
- * served.
+ * Keeps a hart that is not to be used, or that failed, out of the way; only a
+ * reset is served.
  */
 void
 sbi_hart_wait_closed(
