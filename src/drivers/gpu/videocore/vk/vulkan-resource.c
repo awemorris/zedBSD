@@ -162,7 +162,9 @@ bcm2711_vulkan_resource_dispatch(
 }
 
 /*
- * Resolves one bounded resource span to its retained native VA view and coherent CPU alias.
+ * Resolves one bounded resource span to its retained native VA view and CPU
+ * alias: non-cacheable, or cached for a cached picture, which no other
+ * resource reaches.
  */
 int
 bcm2711_vulkan_resource_backing(
@@ -1397,9 +1399,11 @@ memory_requirements(
 }
 
 /*
- * Tells whether a resource may live in cached memory: an NV12 picture that the
- * GPU only samples and reads back.  The GPU writes no such picture, so the
- * client's flush is all the coherence it needs.
+ * Tells whether a resource may live in cached memory: an NV12 picture whose
+ * only usages are sampling and being a copy source.  Neither the GPU nor the
+ * video block writes one, so what the CPU wrote and flushed is all a sample
+ * needs.  The copy paths take no cached run, so a copy from one fails when it
+ * is carried out.
  */
 static bool
 cacheable_picture(

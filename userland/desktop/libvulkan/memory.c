@@ -6,7 +6,9 @@
  */
 
 /*
- * Owns native Vulkan allocations and true shared, coherent CPU mappings.
+ * Owns native Vulkan allocations and their true shared CPU mappings: coherent,
+ * or, for a noncoherent type, made visible to the device by the application's
+ * flush.
  */
 
 #include "internal.h"
@@ -643,7 +645,7 @@ vkMapMemory(
 	storage->mapped_bytes = size;
 	*ppData = (uint8_t *)address + (size_t)offset;
 
-	/* Succeeded: CPU and GPU address the same coherent backing until unmap. */
+	/* Succeeded: CPU and GPU address the same backing until unmap. */
 	return VK_SUCCESS;
 }
 
@@ -1285,7 +1287,7 @@ memory_import_fault(
 
 #endif
 
-/* Obtains a process-local mmap token only for an explicitly requested coherent CPU view. */
+/* Obtains a process-local mmap token only for an explicitly requested CPU view. */
 static VkResult
 memory_mapping_token(
 	struct VkDevice_T *device,
@@ -1311,7 +1313,7 @@ memory_mapping_token(
 
 	vulkan_context_unlock(device->object.context);
 
-	/* A backend without a coherent view cannot satisfy an explicit CPU mapping. */
+	/* A backend without a CPU view cannot satisfy an explicit mapping. */
 	if (error != 0)
 		return VK_ERROR_MEMORY_MAP_FAILED;
 
