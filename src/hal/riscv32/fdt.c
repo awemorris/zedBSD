@@ -339,6 +339,8 @@ riscv32_fdt_parse(
 	/* Refuses strings whose last name does not end, since a name is read up to its zero. */
 	if (strings_size != 0 && bytes[walk.strings_offset + strings_size - 1U] != 0)
 		return RISCV32_FDT_BAD_STRUCTURE;
+
+	/* Notes where each block ends. */
 	walk.struct_end = walk.struct_offset + struct_size;
 	walk.strings_end = walk.strings_offset + strings_size;
 
