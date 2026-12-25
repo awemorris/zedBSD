@@ -21,8 +21,8 @@
  * over the content goes to it (the rest is dropped, as under a dialog) and
  * the keys but Enter and Esc to the shell's shortcuts only; the titlebar,
  * the window's size and the drawing go on.  Fingers are the card's as well
- * (shell_prompt_touch): the first one presses and lifts as the pointer's
- * button, the rest is dropped, and the fingers the page had when the card
+ * (shell_prompt_touch): the first one presses, moves and lifts as the
+ * pointer's button, the rest is dropped, and the fingers the page had when the card
  * came are taken away (shell_prompt_take_fingers).
  *
  * The words are English keys of libkeiland's translations (domain
@@ -108,6 +108,7 @@ static enum prompt_choice prompt_draw(struct shell_prompt *prompt, struct shell_
 static void prompt_about_line(const struct shell_prompt *prompt);
 static void prompt_finger(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, int type, int pressed,
     uint64_t now_ms);
+static void prompt_finger_let_go(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, uint64_t now_ms);
 static void prompt_name(struct browser_view *view, char *name, size_t size);
 static const char *prompt_tr(enum prompt_text text);
 static void prompt_fill(char *out, size_t size, const char *pattern, const char *first, const char *second);
@@ -355,9 +356,10 @@ shell_prompt_take_fingers(
 }
 
 /*
- * Takes one touch input while a card shows: the first finger on it presses
- * and lifts as the pointer's primary button does, at the place it touched;
- * other fingers, moves and the touch pad's scrolling are dropped.
+ * Takes one touch input while a card shows: the first finger on it presses,
+ * moves and lifts as the pointer's primary button does, so that a lift off
+ * the button clicks nothing; other fingers and the touch pad's scrolling are
+ * dropped, and a finger the compositor takes clicks nothing either.
  *
  * Returns 1 when the input was the card's (the page must not see it), 0 when
  * the fingers' round goes on with it: no card shows, or a touch pad's fingers
@@ -371,6 +373,8 @@ shell_prompt_touch(
 	const struct shell_touch_event *event,
 	uint64_t now_ms)
 {
+	int inside;
+
 	/* No card, nothing taken. */
 	if (!prompt->shown)
 		return 0;
@@ -388,19 +392,36 @@ shell_prompt_touch(
 		prompt_finger(prompt, view, render, SHELL_EVENT_MOTION, 0, now_ms);
 		prompt_finger(prompt, view, render, SHELL_EVENT_BUTTON, 1, now_ms);
 		break;
+	case SHELL_TOUCH_MOTION:
+		/* The finger that presses moves the pointer. */
+		if (!prompt->finger_down || event->id != prompt->finger)
+			break;
+		prompt->finger_x = event->x;
+		prompt->finger_y = event->y;
+		prompt_finger(prompt, view, render, SHELL_EVENT_MOTION, 0, now_ms);
+		break;
 	case SHELL_TOUCH_UP:
 		/* The finger that presses lets go; the others were never the card's. */
 		if (!prompt->finger_down || event->id != prompt->finger)
 			break;
 		prompt->finger_down = 0;
+
+		/* A lift outside the card ends the press with no click. */
+		inside = prompt_inside(prompt, (int)prompt->finger_x, (int)prompt->finger_y);
+		if (!inside) {
+			prompt_finger_let_go(prompt, view, render, now_ms);
+			break;
+		}
+
+		/* On the card, the button under the finger is clicked when the press began on it. */
 		prompt_finger(prompt, view, render, SHELL_EVENT_BUTTON, 0, now_ms);
 		break;
 	case SHELL_TOUCH_CANCEL:
-		/* The compositor took the fingers: nothing is clicked. */
+		/* The compositor took the fingers: the press ends and nothing is clicked. */
 		if (!prompt->finger_down)
 			break;
 		prompt->finger_down = 0;
-		prompt_finger(prompt, view, render, SHELL_EVENT_LEAVE, 0, now_ms);
+		prompt_finger_let_go(prompt, view, render, now_ms);
 		break;
 	case SHELL_TOUCH_PAD_STOP:
 		/* The touch pad's fingers lift: the scroller hears it, as it began before the card. */
@@ -849,6 +870,19 @@ prompt_finger(
 	event.button = SHELL_BUTTON_LEFT;
 	event.pressed = pressed;
 	(void)shell_prompt_input(prompt, view, render, &event, now_ms);
+}
+
+/* Ends the finger's press with no click: the button is released at the card's corner, where no widget is. */
+static void
+prompt_finger_let_go(
+	struct shell_prompt *prompt,
+	struct browser_view *view,
+	struct shell_render *render,
+	uint64_t now_ms)
+{
+	prompt->finger_x = (float)(prompt->x + 1);
+	prompt->finger_y = (float)(prompt->y + 1);
+	prompt_finger(prompt, view, render, SHELL_EVENT_BUTTON, 0, now_ms);
 }
 
 /* Writes the line the tests read of the About card: the card and its button in the window, in its pixels. */

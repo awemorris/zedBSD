@@ -52,6 +52,8 @@ static void ask(void);
 static void reset(const char *font);
 static void test_states(void);
 static void test_fingers(void);
+static void test_slides(void);
+static void mouse_release_ok(void);
 
 /* The view's running task, as the test sets it. */
 int
@@ -411,6 +413,77 @@ test_fingers(void)
 	check(!prompt.shown, "the next finger presses OK after a cancel");
 }
 
+/* The mouse's primary button released over the card's main button, with no press of its own: it clicks a press left behind. */
+static void
+mouse_release_ok(void)
+{
+	struct shell_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.type = SHELL_EVENT_BUTTON;
+	event.button = SHELL_BUTTON_LEFT;
+	event.pressed = 0;
+	event.x = (int)ok_x();
+	event.y = (int)ok_y();
+	(void)shell_prompt_input(&prompt, NULL, &render, &event, shell_clock());
+}
+
+/* A finger that slides while it presses the card. */
+static void
+test_slides(void)
+{
+	unsigned kinds[32];
+	float beside_x;
+	float beside_y;
+
+	/* A place on the card with no button, at its top left. */
+	shell_prompt_about(&prompt, &render, shell_clock());
+	beside_x = (float)(prompt.x + 4);
+	beside_y = (float)(prompt.y + 4);
+
+	/* Slid off the button onto the card and lifted there: no click, and no press left behind. */
+	feed(SHELL_TOUCH_DOWN, 1, ok_x(), ok_y());
+	feed(SHELL_TOUCH_MOTION, 1, beside_x, beside_y);
+	feed(SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+	check(prompt.shown, "lifted beside the button: no click");
+	mouse_release_ok();
+	check(prompt.shown, "lifted beside the button: no press left");
+
+	/* Slid out of the card and lifted there: the same. */
+	feed(SHELL_TOUCH_DOWN, 1, ok_x(), ok_y());
+	feed(SHELL_TOUCH_MOTION, 1, TEST_OUTSIDE_X, TEST_OUTSIDE_Y);
+	feed(SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+	check(prompt.shown, "lifted outside the card: no click");
+	mouse_release_ok();
+	check(prompt.shown, "lifted outside the card: no press left");
+
+	/* Another finger's move does not move the pressing one. */
+	feed(SHELL_TOUCH_DOWN, 1, ok_x(), ok_y());
+	feed(SHELL_TOUCH_DOWN, 2, TEST_OUTSIDE_X, TEST_OUTSIDE_Y);
+	feed(SHELL_TOUCH_MOTION, 2, beside_x, beside_y);
+	feed(SHELL_TOUCH_UP, 2, 0.0f, 0.0f);
+	check(prompt.shown, "the other finger clicks nothing");
+	feed(SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+	check(!prompt.shown, "the pressing finger still clicks");
+
+	/* Slid off and back, then lifted on the button: a click. */
+	shell_prompt_about(&prompt, &render, shell_clock());
+	feed(SHELL_TOUCH_DOWN, 1, ok_x(), ok_y());
+	feed(SHELL_TOUCH_MOTION, 1, TEST_OUTSIDE_X, TEST_OUTSIDE_Y);
+	feed(SHELL_TOUCH_MOTION, 1, ok_x(), ok_y());
+	feed(SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+	check(!prompt.shown, "slid back to the button: a click");
+
+	/* A cancel on the button: no click, and no press left behind. */
+	shell_prompt_about(&prompt, &render, shell_clock());
+	feed(SHELL_TOUCH_DOWN, 1, ok_x(), ok_y());
+	feed(SHELL_TOUCH_CANCEL, -1, 0.0f, 0.0f);
+	check(prompt.shown, "a cancel clicks nothing");
+	mouse_release_ok();
+	check(prompt.shown, "a cancel leaves no press");
+	check(page_events(kinds, 32U) == 0U, "no slide reaches the page");
+}
+
 /* Runs the tests. */
 int
 main(
@@ -426,6 +499,8 @@ main(
 	test_states();
 	reset(argv[1]);
 	test_fingers();
+	reset(argv[1]);
+	test_slides();
 	shell_prompt_close(&prompt);
 	shell_touch_close(&touch);
 	if (failures != 0) {

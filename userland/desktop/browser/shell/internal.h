@@ -500,7 +500,7 @@ struct shell_render {
  *
  * finger_down says a finger presses the card as the pointer's button does:
  * finger is its wl_touch id, finger_x and finger_y (window pixels) where it
- * touched, which is where it lifts.
+ * is (where it last moved to), which is where it lifts.
  */
 struct shell_prompt {
 	struct shell_unresponsive rule;
