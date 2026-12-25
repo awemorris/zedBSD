@@ -24,7 +24,8 @@ static const char prelude_net_source_0[] =
 	"  var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;\n"
 	"  // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).\n"
 	"  var def = native.shared.def;\n"
-	"  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController;\n"
+	"  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController,\n"
+	"      SAFE_ABORT_SIGNAL_ANY = g.AbortSignal && typeof g.AbortSignal.any === 'function' ? g.AbortSignal.any.bind(g.AbortSignal) : null;\n"
 	"  function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }\n"
 	"  function lower(s) { return STRING_LOWER(SAFE_STRING(s)); }\n"
@@ -234,9 +235,9 @@ static const char prelude_net_source_0[] =
 	"      // A guarded object takes the entries as append does, which drops the forbidden ones and (here) any a Headers object\n"
 	"      // would refuse; an unguarded one copies them as they are.\n"
 	"      for (i = 0; i < init._list.length; i++) {\n"
-	"        p = init._list[i];\n"
-	"        if (self._guard === 'none') { headersPush(self, p[0], p[1]); continue; }\n";
+	"        p = init._list[i];\n";
 static const char prelude_net_source_1[] =
+	"        if (self._guard === 'none') { headersPush(self, p[0], p[1]); continue; }\n"
 	"        try { headersAppend(self, normName(p[0]), normValue(p[1])); } catch (e) { /* an entry the Headers object refuses is dropped */ }\n"
 	"      }\n"
 	"      return;\n"
@@ -518,9 +519,9 @@ static const char prelude_net_source_1[] =
 	"  function entryList(form, submitter, charset) {\n"
 	"    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd;\n"
 	"    if (native.entryListBusy(form)) return null;\n"
-	"    controls = controlsOf(form) || [];\n"
-	"    // An image button is not among the listed controls: its entries go before the first control that follows it.\n";
+	"    controls = controlsOf(form) || [];\n";
 static const char prelude_net_source_2[] =
+	"    // An image button is not among the listed controls: its entries go before the first control that follows it.\n"
 	"    // A disabled image button adds nothing.\n"
 	"    image = submitter !== null && isHTML(submitter, 'input') && typeOf(submitter) === 'image' &&\n"
 	"      !native.controlDisabled(submitter) ? submitter : null;\n"
@@ -816,11 +817,11 @@ static const char prelude_net_source_2[] =
 	"    constructor(body = undefined, init) {\n"
 	"      var b, stream = null, status, statusText, headers;\n"
 	"      if (STREAMS && STREAMS.is(body)) {\n"
-	"        if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Response': Response body object should not be disturbed or locked\");\n"
+	"        if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Response': Response body object should not be disturbed or locked\");\n";
+static const char prelude_net_source_3[] =
 	"        stream = body;\n"
 	"        b = { src: STREAM_BODY, type: null };\n"
-	"      } else b = extractBody(body);\n";
-static const char prelude_net_source_3[] =
+	"      } else b = extractBody(body);\n"
 	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(\"Failed to construct 'Response': The provided value is not of type 'ResponseInit'.\");\n"
 	"      if (init === undefined || init === null) init = { __proto__: null };\n"
 	"      // The members are read once each in the order of their names, and status is converted as an unsigned short (modulo 65536).\n"
@@ -914,8 +915,8 @@ static const char prelude_net_source_3[] =
 	"  class Request {\n"
 	"    constructor(input, init = undefined) {\n"
 	"      var src = input instanceof Request ? input : null, b, stream = null, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;\n"
-	"      var givenBody, givenCache, givenCredentials, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,\n"
-	"          givenReferrerPolicy, givenSignal;\n"
+	"      var givenBody, givenCache, givenCredentials, givenDuplex, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,\n"
+	"          givenReferrerPolicy, givenSignal, baseSignal;\n"
 	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value is not of type 'RequestInit'.\");\n"
 	"      if (init === undefined || init === null) init = { __proto__: null };\n"
 	"      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));\n"
@@ -926,6 +927,12 @@ static const char prelude_net_source_3[] =
 	"      if (givenCache !== undefined) givenCache = SAFE_STRING(givenCache);\n"
 	"      givenCredentials = init.credentials;\n"
 	"      if (givenCredentials !== undefined) givenCredentials = SAFE_STRING(givenCredentials);\n"
+	"      givenDuplex = init.duplex;\n"
+	"      if (givenDuplex !== undefined) {\n"
+	"        givenDuplex = SAFE_STRING(givenDuplex);\n"
+	"        if (givenDuplex !== 'half')\n"
+	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Failed to read the 'duplex' property from 'RequestInit': The provided value '\" + givenDuplex + \"' is not a valid enum value of type RequestDuplex.\");\n"
+	"      }\n"
 	"      givenHeaders = init.headers;\n"
 	"      givenKeepalive = init.keepalive;\n"
 	"      givenMethod = init.method;\n"
@@ -975,6 +982,8 @@ static const char prelude_net_source_3[] =
 	"        b = { src: null, type: null };\n"
 	"      }\n"
 	"      if (b.src !== null && (method === 'GET' || method === 'HEAD')) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Request with GET/HEAD method cannot have body.\");\n"
+	"      if (stream !== null && givenDuplex === undefined)\n"
+	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body\");\n"
 	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCredentials + \"' is not a valid enum value of type RequestCredentials.\");\n"
@@ -1007,7 +1016,8 @@ static const char prelude_net_source_3[] =
 	"      hidden(this, '_referrerPolicy', referrerPolicy);\n"
 	"      if (givenSignal !== undefined && givenSignal !== null && !IS_SIGNAL(givenSignal))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.\");\n"
-	"      hidden(this, '_signal', givenSignal !== undefined && givenSignal !== null ? givenSignal : (src ? src._signal : new SAFE_ABORT_CONTROLLER().signal));\n"
+	"      baseSignal = givenSignal !== undefined ? givenSignal : (src ? src._signal : null);\n"
+	"      hidden(this, '_signal', baseSignal !== null && SAFE_ABORT_SIGNAL_ANY ? SAFE_ABORT_SIGNAL_ANY([baseSignal]) : new SAFE_ABORT_CONTROLLER().signal);\n"
 	"      hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));\n"
 	"      // A request that may outlive its page has its whole body at once.\n"
 	"      if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)\n"
@@ -1059,7 +1069,7 @@ static const char prelude_net_source_3[] =
 	"      hidden(r, '_redirect', this._redirect);\n"
 	"      hidden(r, '_referrer', this._referrer);\n"
 	"      hidden(r, '_referrerPolicy', this._referrerPolicy);\n"
-	"      hidden(r, '_signal', this._signal);\n"
+	"      hidden(r, '_signal', SAFE_ABORT_SIGNAL_ANY ? SAFE_ABORT_SIGNAL_ANY([this._signal]) : new SAFE_ABORT_CONTROLLER().signal);\n"
 	"      hidden(r, '_keepalive', this._keepalive);\n"
 	"      if (this._body !== null) this._cloned = true;\n"
 	"      if (this._body === STREAM_BODY) {\n"
@@ -1069,7 +1079,8 @@ static const char prelude_net_source_3[] =
 	"      }\n"
 	"      return r;\n"
 	"    }\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_net_source_4[] =
 	"  bodyMixin(Request);\n"
 	"  tag(Request, 'Request');\n"
 	"  def(g, 'Request', Request);\n"
@@ -1080,8 +1091,7 @@ static const char prelude_net_source_3[] =
 	"  // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.\n"
 	"  // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.\n"
 	"  // keepalive (optional) lets the request go on when the page goes.\n"
-	"  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive) {\n";
-static const char prelude_net_source_4[] =
+	"  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive) {\n"
 	"    // A completion inside the call that started the request (a data: URL, a refused request) comes later.\n"
 	"    var sync = true, queued = null, id;\n"
 	"    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {\n"
@@ -1368,7 +1378,8 @@ static const char prelude_net_source_4[] =
 	"      hidden(this, '_responseHeaders', new Headers());\n"
 	"      hidden(this, '_responseUrl', '');\n"
 	"      hidden(this, '_responseType', '');\n"
-	"      hidden(this, '_timeout', 0);\n"
+	"      hidden(this, '_timeout', 0);\n";
+static const char prelude_net_source_5[] =
 	"      hidden(this, '_withCredentials', false);\n"
 	"      hidden(this, '_id', 0);\n"
 	"      hidden(this, '_sent', false);\n"
@@ -1384,8 +1395,7 @@ static const char prelude_net_source_4[] =
 	"      hidden(this, '_told', 0);\n"
 	"      hidden(this, '_upload', new XMLHttpRequestUpload());\n"
 	"      // The length of the body of an asynchronous request whose upload object has yet to tell of its end, else -1.\n"
-	"      hidden(this, '_uploadLength', -1);\n";
-static const char prelude_net_source_5[] =
+	"      hidden(this, '_uploadLength', -1);\n"
 	"      // How much of that body the upload object has told of, and when it last told of progress.\n"
 	"      hidden(this, '_uploadTold', 0);\n"
 	"      hidden(this, '_uploadBeat', 0);\n"
@@ -1679,7 +1689,8 @@ static const char prelude_net_source_5[] =
 	"      if (this._state !== 1 || this._sent) throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.\", 'InvalidStateError');\n"
 	"      if (this._method === 'GET' || this._method === 'HEAD') body = null;\n"
 	"      b = extractBody(body);\n"
-	"      headers = new Headers(this._headers);\n"
+	"      headers = new Headers(this._headers);\n";
+static const char prelude_net_source_6[] =
 	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');\n"
 	"      if (REGEXP_TEST(/^(data|blob|file):/i, this._url)) headers = new Headers();\n"
@@ -1691,8 +1702,7 @@ static const char prelude_net_source_5[] =
 	"      this._uploadTold = 0; this._uploadBeat = -Infinity;\n"
 	"      if (this._async) {\n"
 	"        fire(this, 'loadstart', 0, 0);\n"
-	"        if (this._state !== 1 || !this._sent || this._id !== 0) return;\n";
-static const char prelude_net_source_6[] =
+	"        if (this._state !== 1 || !this._sent || this._id !== 0) return;\n"
 	"        // Only when the upload object has listeners now (those the loadstart handlers added too, as Chromium has it); then\n"
 	"        // a request to another origin asks the server's leave first, so that one that does not allow it learns nothing\n"
 	"        // of how its body went.\n"

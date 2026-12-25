@@ -26,7 +26,8 @@
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
   var def = native.shared.def;
-  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController;
+  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController,
+      SAFE_ABORT_SIGNAL_ANY = g.AbortSignal && typeof g.AbortSignal.any === 'function' ? g.AbortSignal.any.bind(g.AbortSignal) : null;
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }
   function lower(s) { return STRING_LOWER(SAFE_STRING(s)); }
@@ -913,8 +914,8 @@
   class Request {
     constructor(input, init = undefined) {
       var src = input instanceof Request ? input : null, b, stream = null, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;
-      var givenBody, givenCache, givenCredentials, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,
-          givenReferrerPolicy, givenSignal;
+      var givenBody, givenCache, givenCredentials, givenDuplex, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,
+          givenReferrerPolicy, givenSignal, baseSignal;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
       hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
@@ -925,6 +926,12 @@
       if (givenCache !== undefined) givenCache = SAFE_STRING(givenCache);
       givenCredentials = init.credentials;
       if (givenCredentials !== undefined) givenCredentials = SAFE_STRING(givenCredentials);
+      givenDuplex = init.duplex;
+      if (givenDuplex !== undefined) {
+        givenDuplex = SAFE_STRING(givenDuplex);
+        if (givenDuplex !== 'half')
+          throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Failed to read the 'duplex' property from 'RequestInit': The provided value '" + givenDuplex + "' is not a valid enum value of type RequestDuplex.");
+      }
       givenHeaders = init.headers;
       givenKeepalive = init.keepalive;
       givenMethod = init.method;
@@ -974,6 +981,8 @@
         b = { src: null, type: null };
       }
       if (b.src !== null && (method === 'GET' || method === 'HEAD')) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
+      if (stream !== null && givenDuplex === undefined)
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body");
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenCredentials + "' is not a valid enum value of type RequestCredentials.");
@@ -1006,7 +1015,8 @@
       hidden(this, '_referrerPolicy', referrerPolicy);
       if (givenSignal !== undefined && givenSignal !== null && !IS_SIGNAL(givenSignal))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.");
-      hidden(this, '_signal', givenSignal !== undefined && givenSignal !== null ? givenSignal : (src ? src._signal : new SAFE_ABORT_CONTROLLER().signal));
+      baseSignal = givenSignal !== undefined ? givenSignal : (src ? src._signal : null);
+      hidden(this, '_signal', baseSignal !== null && SAFE_ABORT_SIGNAL_ANY ? SAFE_ABORT_SIGNAL_ANY([baseSignal]) : new SAFE_ABORT_CONTROLLER().signal);
       hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));
       // A request that may outlive its page has its whole body at once.
       if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)
@@ -1058,7 +1068,7 @@
       hidden(r, '_redirect', this._redirect);
       hidden(r, '_referrer', this._referrer);
       hidden(r, '_referrerPolicy', this._referrerPolicy);
-      hidden(r, '_signal', this._signal);
+      hidden(r, '_signal', SAFE_ABORT_SIGNAL_ANY ? SAFE_ABORT_SIGNAL_ANY([this._signal]) : new SAFE_ABORT_CONTROLLER().signal);
       hidden(r, '_keepalive', this._keepalive);
       if (this._body !== null) this._cloned = true;
       if (this._body === STREAM_BODY) {
