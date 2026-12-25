@@ -22,6 +22,8 @@
 #include "cli-win32.h"
 #endif
 
+#include <limits.h>
+
 /*
  * Classification of the primary program input passed to run mode.
  */
@@ -140,7 +142,7 @@ command_run(
 	const char *message;
 	int line;
 	int result;
-	int arg_count;
+	uint32_t arg_count;
 	bool ok;
 
 	vm = NULL;
@@ -353,6 +355,7 @@ command_run(
 
 runtime_error:
 	noct_get_error_file(env, &file);
+	file = cli_module_get_display_path(file);
 	noct_get_error_line(env, &line);
 	noct_get_error_message(env, &message);
 	wide_printf(N_TR("%s:%d: Error: %s\n"), file, line, message);
@@ -732,6 +735,10 @@ prepare_file_input(
 		goto failure;
 	file_size = ftell(stream);
 	if (file_size < 0)
+		goto failure;
+
+	/* Rejects the length that some hosts report for a directory. */
+	if (file_size == LONG_MAX)
 		goto failure;
 	seek_rc = fseek(stream, 0, SEEK_SET);
 	if (seek_rc != 0)

@@ -47,7 +47,7 @@ NOCT_DEFS := \
 # The if(NOCT_TARGET_ZEDBSD) block of CMakeLists.txt.  Its -nostdinc is for the
 # cross build, which gives the sysroot's include directory again; a native cc
 # already searches /usr/include, so it is left out here.
-NOCT_ZEDBSD_DEFS := -DNOCT_GC_TENURE_SIZE=67108864 -DNOCT_FORCE_SOFT_FMAF
+NOCT_ZEDBSD_DEFS := -DNOCT_GC_TENURE_SIZE=67108864
 NOCT_ZEDBSD_OPTS := -U__linux__ -U__linux -Ulinux
 # The noctcli executable adds these.
 NOCT_CLI_DEFS := -DNOCT_USE_CBACKEND -DNOCT_USE_BCBACKEND -DNOCT_USE_ELBACKEND \
@@ -104,7 +104,7 @@ NOCT_CLI_OBJS := $(patsubst %.c,$(O)/cli/%.o,$(NOCT_CLI_SRCS))
 
 # The suites check runs: those that need neither CMake nor a GPU nor the network.
 SUITES ?= syntax cli typing typedop abce packed-loop cse simd fast class scoping \
-	require bytecode-require thread process parallel-analysis
+	require bytecode-require thread process parallel-analysis gc
 
 all: $(O)/noct
 
