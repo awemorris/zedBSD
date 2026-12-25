@@ -1951,10 +1951,13 @@ regexp_parse_group_name(
 	uint32_t *offset,
 	uint32_t *length)
 {
+	const struct js_property *id_start;
+	const struct js_property *id_continue;
 	uint32_t code_point;
 	uint32_t trail;
 	int32_t unit;
 	size_t start;
+	int saved_unicode;
 	int valid;
 	int first;
 	int allowed;
@@ -1962,6 +1965,8 @@ regexp_parse_group_name(
 
 	/* Each character up to the >. */
 	start = parser->name_units.length;
+	id_start = NULL;
+	id_continue = NULL;
 	first = 1;
 	for (;;) {
 		unit = regexp_unit(parser, 0);
@@ -1970,14 +1975,17 @@ regexp_parse_group_name(
 		if (unit == '>')
 			break;
 
-		/* An escape spells a character; a pair is one. */
+		/* An escape spells a character; RegExpIdentifierName always uses UnicodeMode escapes (including \u{...} and surrogate pairs). */
 		if (unit == '\\') {
 			parser->position++;
 			unit = regexp_unit(parser, 0);
 			if (unit != 'u')
 				return regexp_fail(parser, "a group's name is not an identifier");
 			parser->position++;
+			saved_unicode = parser->unicode;
+			parser->unicode = 1;
 			error = regexp_parse_unicode_escape(parser, &code_point, &valid);
+			parser->unicode = saved_unicode;
 			if (error != 0)
 				return error;
 			if (!valid)
@@ -1995,16 +2003,29 @@ regexp_parse_group_name(
 			}
 		}
 
-		/* An identifier's character: $, _, letters (and beyond ASCII, taken as letters), digits after the first. */
+		/* An identifier's character: $, _, letters (ID_Start), and after the first: digits, ZWNJ, ZWJ, or ID_Continue. */
 		allowed = 0;
-		if (code_point == '$' || code_point == '_')
+		if (code_point == '$' || code_point == '_') {
 			allowed = 1;
-		else if ((code_point >= 'a' && code_point <= 'z') || (code_point >= 'A' && code_point <= 'Z'))
+		} else if ((code_point >= 'a' && code_point <= 'z') || (code_point >= 'A' && code_point <= 'Z')) {
 			allowed = 1;
-		else if (!first && code_point >= '0' && code_point <= '9')
+		} else if (!first && ((code_point >= '0' && code_point <= '9') || code_point == 0x200CU || code_point == 0x200DU)) {
 			allowed = 1;
-		else if (code_point >= 0x80U && (code_point < 0xD800U || code_point > 0xDFFFU))
-			allowed = 1;
+		} else if (code_point >= 0x80U) {
+			if (first) {
+				if (id_start == NULL)
+					id_start = js_unicode_property(JS_PROPERTY_BINARY, "ID_Start");
+				if (id_start != NULL)
+					allowed = js_unicode_property_has(id_start, code_point);
+			} else {
+				if (id_continue == NULL)
+					id_continue = js_unicode_property(JS_PROPERTY_BINARY, "ID_Continue");
+				if (id_continue != NULL)
+					allowed = js_unicode_property_has(id_continue, code_point);
+			}
+		}
+
+		/* Rejects a character that cannot appear in this position of a group name. */
 		if (!allowed)
 			return regexp_fail(parser, "a group's name is not an identifier");
 		error = wb_units_append_code_point(&parser->name_units, code_point);
