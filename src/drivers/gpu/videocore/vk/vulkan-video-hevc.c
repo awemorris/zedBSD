@@ -3487,8 +3487,12 @@ run_decode(
 
 	/* Takes the controller mutex back. */
 	closed = bcm2711_render_window_close(controller);
-	if (closed != 0)
+	if (closed != 0) {
+		/* A block that stopped is free, whatever the close reported. */
+		if (state != BCM2712_HEVC_RUNNING)
+			video_running.command = NULL;
 		return closed;
+	}
 
 	/* Still running: the next step looks again, until the decode's time is over. */
 	if (state == BCM2712_HEVC_RUNNING) {

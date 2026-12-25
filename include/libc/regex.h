@@ -6,7 +6,8 @@
  */
 
 /*
- * POSIX regular expressions; TRE-compatible public layout.
+ * POSIX regular expressions.  The layout of the types and the values of
+ * the constants are part of the ABI.
  */
 
 #ifndef LIBC_REGEX_H
@@ -20,12 +21,15 @@ extern "C" {
 
 typedef ptrdiff_t regoff_t;
 
-typedef struct re_pattern_buffer {
+/* A compiled expression.  Only re_nsub is for the program to read. */
+typedef struct {
 	size_t re_nsub;
-	void *__opaque;
-	void *__padding[4];
-	size_t __nsub2;
-	char __padding2;
+
+	/* What regcomp made, or NULL. */
+	void *__compiled;
+
+	/* Room kept for later use; the size of the type is part of the ABI. */
+	void *__room[6];
 } regex_t;
 
 typedef struct {

@@ -15,21 +15,6 @@
    "note": "The zlib license asks for no notice in binaries; where the root is made (mk/rootfs.mk), the project's license is put in as the list's first entry."
   },
   {
-   "id": "musl-regex",
-   "name": "libc regular expressions (musl libc, with TRE)",
-   "when": "always",
-   "license": "MIT AND BSD-2-Clause",
-   "upstream": "TRE (src/libc/regex/LICENSE) and musl libc",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/libc-regex/LICENSE"
-   ],
-   "paths": [
-    "src/libc/regex/"
-   ],
-   "note": "src/libc/regex/LICENSE holds TRE's BSD-2-Clause and musl's MIT texts; where the root is made (mk/rootfs.mk) it is put in, as libc is in every image."
-  },
-  {
    "id": "unicode-data",
    "name": "Unicode data (in the kernel's FAT file system, libc and the terminal)",
    "when": "always",

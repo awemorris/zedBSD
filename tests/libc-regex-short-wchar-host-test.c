@@ -7,7 +7,7 @@
 
 /*
  * Host test of the matcher as the Windows vi builds it: a wchar_t of 16 bits
- * and the Windows UTF-8 mbtowc (apps/terminal/win32/vi-tre-win32.c), built by
+ * and the Windows UTF-8 mbrtowc (apps/terminal/win32/vi-tre-win32.c), built by
  * tests/libc-regex-host-test.sh under AddressSanitizer.  A byte that begins
  * no character matches nothing, a back reference does not read outside the
  * string, and the characters after such a byte are still matched.

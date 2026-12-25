@@ -88,30 +88,23 @@ ROOTFS_DYNAMIC_FILES := \
 	--mode /lib/libutil.so=0755
 
 # The licenses of what every image holds without any package choosing it: the
-# project's own, the C library's regular expressions (TRE and musl), and the
-# Unicode data in the kernel's FAT file system, each directory with its index
-# (+LICENSE, licenses(5)).  A package installs the licenses and the indexes of
-# what it brings itself.
+# project's own, and the Unicode data in the kernel's FAT file system, each
+# directory with its index (+LICENSE, licenses(5)).  A package installs the
+# licenses and the indexes of what it brings itself.
 ROOTFS_LICENSE_INPUTS := \
 	LICENSE \
-	src/libc/regex/LICENSE \
 	userland/base/licenses/browser/Unicode-License-V3 \
 	userland/base/licenses/zedbsd/+LICENSE \
-	userland/base/licenses/libc-regex/+LICENSE \
 	userland/base/licenses/unicode/+LICENSE
 
 ROOTFS_LICENSE_FILES := \
 	--file /usr/share/licenses/zedbsd/LICENSE=LICENSE \
-	--file /usr/share/licenses/libc-regex/LICENSE=src/libc/regex/LICENSE \
 	--file /usr/share/licenses/unicode/Unicode-License-V3=userland/base/licenses/browser/Unicode-License-V3 \
 	--file /usr/share/licenses/zedbsd/+LICENSE=userland/base/licenses/zedbsd/+LICENSE \
-	--file /usr/share/licenses/libc-regex/+LICENSE=userland/base/licenses/libc-regex/+LICENSE \
 	--file /usr/share/licenses/unicode/+LICENSE=userland/base/licenses/unicode/+LICENSE \
 	--mode /usr/share/licenses/zedbsd/LICENSE=0644 \
-	--mode /usr/share/licenses/libc-regex/LICENSE=0644 \
 	--mode /usr/share/licenses/unicode/Unicode-License-V3=0644 \
 	--mode /usr/share/licenses/zedbsd/+LICENSE=0644 \
-	--mode /usr/share/licenses/libc-regex/+LICENSE=0644 \
 	--mode /usr/share/licenses/unicode/+LICENSE=0644
 
 ROOTFS_PACKAGE_LINKS ?= \

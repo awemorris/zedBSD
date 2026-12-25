@@ -6,8 +6,8 @@
 #   sh tests/libc-small-fixes-host-test.sh [WORKDIR]
 #
 # Each function is cut out of its source file and included with the name
-# zed_<name> (the test file has the list); regcomp.c is compiled whole with
-# its names changed with -D<name>=zed_<name>.  The last line is
+# zed_<name> (the test file has the list); the regular expression sources are
+# compiled whole with their names changed with -D<name>=zed_<name>.  The last line is
 # `libc-small-fixes-host-test: PASS` or `FAIL`; exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -72,12 +72,15 @@ cc -std=gnu11 -O1 -g -fno-pie -no-pie $SAN $WARN -D_GNU_SOURCE -I"$SRC" \
 bad=0
 TMPDIR=${TMPDIR:-$WORK} ASAN_OPTIONS=detect_leaks=1 "$WORK/test" || bad=1
 
-# regfree: regcomp.c and tre-mem.c over the zedBSD headers, the host's C library below.
+# regfree: the regular expression sources over the zedBSD headers, the host's C library below.
 RENAME="-Dregcomp=zed_regcomp -Dregfree=zed_regfree -Dregexec=zed_regexec -Dregerror=zed_regerror"
-cc $ZFLAGS $RENAME -Wno-unused-function -c "$SRC/regex/regcomp.c" -o "$WORK/regcomp.o" || exit 2
-cc $ZFLAGS $RENAME -Wno-unused-function -c "$SRC/regex/tre-mem.c" -o "$WORK/tre-mem.o" || exit 2
-cc $ZFLAGS $RENAME -Wno-unused-function -c "$ROOT/tests/libc-regfree-host-test.c" -o "$WORK/regfree-test.o" || exit 2
-cc $SAN -no-pie "$WORK/regfree-test.o" "$WORK/regcomp.o" "$WORK/tre-mem.o" -o "$WORK/regfree-test" || exit 2
+REGEX_OBJECTS=
+for source in rx-base rx-set rx-tree rx-parse rx-prog rx-text rx-nfa rx-scan rx-resolve rx-walk rx-memo rx-search rx-chain rx-api rx-error; do
+	cc $ZFLAGS $RENAME -Wno-unused-function -c "$SRC/regex/$source.c" -o "$WORK/$source.o" || exit 2
+	REGEX_OBJECTS="$REGEX_OBJECTS $WORK/$source.o"
+done
+cc $ZFLAGS $RENAME -Wno-unused-function -DREGFREE_WITHOUT_LOCALE -c "$ROOT/tests/libc-regfree-host-test.c" -o "$WORK/regfree-test.o" || exit 2
+cc $SAN -no-pie "$WORK/regfree-test.o" $REGEX_OBJECTS -o "$WORK/regfree-test" || exit 2
 "$WORK/regfree-test" || bad=1
 
 # The header: stdio.h and unistd.h together, fileno taken as a FILE * function.

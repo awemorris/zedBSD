@@ -271,7 +271,7 @@ error_create(
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, made, new_target, message);
+	status = vm_error_capture(realm, made, new_target, vm_value_cell(message));
 	if (status != 0)
 		return status;
 

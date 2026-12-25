@@ -808,15 +808,18 @@ test_text(void)
 	start_pool(GIB);
 	CHECK(pool_reader != NULL);
 	length = pool_reader(text, sizeof(text));
-	CHECK(strcmp(text, "pool_kib=0 used_kib=0 peak_kib=0 longest_kib=0") == 0);
+	CHECK(strcmp(text, "pool_kib=0 used_kib=0 peak_kib=0 longest_kib=0 snapshot_kib=0") == 0);
 	CHECK(length == strlen(text));
 
 	/* Three units of a 128 MiB pool are 192 KiB; 131072 - 192 is 130880. */
 	reset(GIB);
 	start_pool(GIB);
 	CHECK(bcm2711_buffer_pool_take(3U * UNIT, 4096, 0, &run) == 0);
+
+	/* The renderer's copies are told beside the pool, rounded down to KiB. */
+	bcm2711_buffer_pool_snapshots(2U * MIB + 100U);
 	length = pool_reader(text, sizeof(text));
-	CHECK(strcmp(text, "pool_kib=131072 used_kib=192 peak_kib=192 longest_kib=130880") == 0);
+	CHECK(strcmp(text, "pool_kib=131072 used_kib=192 peak_kib=192 longest_kib=130880 snapshot_kib=2048") == 0);
 	CHECK(length == strlen(text));
 	CHECK(bcm2711_buffer_pool_give(&run) == 0);
 }
