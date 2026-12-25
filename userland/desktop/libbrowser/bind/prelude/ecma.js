@@ -229,3 +229,40 @@
       }
     }.groupBy);
   }
+
+  // 27.2.4.8 Promise.try ( callback, ...args )
+  if (!ECMA_PROMISE.try) {
+    hidden(ECMA_PROMISE, 'try', {
+      try(callback) {
+        var C = this;
+        if (!ecmaIsObject(C)) throw new ECMA_TYPE_ERROR('Promise.try called on non-object');
+        var resolve;
+        var reject;
+        var promise = new C(function (res, rej) {
+          if (resolve !== undefined || reject !== undefined) throw new ECMA_TYPE_ERROR('Promise capability already set');
+          resolve = res;
+          reject = rej;
+        });
+        if (typeof resolve !== 'function' || typeof reject !== 'function')
+          throw new ECMA_TYPE_ERROR('Promise resolve or reject function is not callable');
+        var args = [];
+        var i;
+        for (i = 1; i < arguments.length; i++) ecmaCreateDataProperty(args, i - 1, arguments[i]);
+        var result;
+        var threw = false;
+        var thrown;
+        try {
+          result = ECMA_FUNCTION_APPLY(callback, undefined, args);
+        } catch (err) {
+          threw = true;
+          thrown = err;
+        }
+        if (threw) {
+          ECMA_FUNCTION_CALL(reject, undefined, thrown);
+        } else {
+          ECMA_FUNCTION_CALL(resolve, undefined, result);
+        }
+        return promise;
+      }
+    }.try);
+  }
