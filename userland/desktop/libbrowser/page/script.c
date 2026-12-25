@@ -1958,6 +1958,7 @@ page_start_scripts(
 	host.cookie_get = script_cookie_get;
 	host.cookie_set = script_cookie_set;
 	host.selector_engine = page_selector_engine;
+	host.user_states_settle = page_user_states_settle;
 	host.node_box = page_node_box;
 	host.node_scroll_box = page_node_scroll_box;
 	host.node_local_point = page_node_local_point;
