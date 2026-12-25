@@ -6,6 +6,67 @@
   (function () {
     if (typeof g.HTMLElement !== 'function' || 'innerText' in g.HTMLElement.prototype) return;
     var replaceChildren = g.Element.prototype.replaceChildren;
+    var ELEMENT_HAS_ATTRIBUTE = UNCURRY(g.Element.prototype.hasAttribute);
+    var SHADOW_ROOTS = new SAFE_WEAK_MAP();
+    var ATTACH_SHADOW = g.Element && typeof g.Element.prototype.attachShadow === 'function' ? UNCURRY(g.Element.prototype.attachShadow) : null;
+    var SHADOW_ROOT_DESC = g.Element ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'shadowRoot') : null;
+    var SHADOW_ROOT_GET = SHADOW_ROOT_DESC && SHADOW_ROOT_DESC.get ? UNCURRY(SHADOW_ROOT_DESC.get) : null;
+    var SLOT_ASSIGNED = g.HTMLSlotElement && typeof g.HTMLSlotElement.prototype.assignedNodes === 'function' ? UNCURRY(g.HTMLSlotElement.prototype.assignedNodes) : null;
+    if (ATTACH_SHADOW) {
+      def(g.Element.prototype, 'attachShadow', function attachShadow(init) {
+        var sr = ATTACH_SHADOW(this, init);
+        WEAK_MAP_SET(SHADOW_ROOTS, this, sr);
+        return sr;
+      });
+    }
+    var shadowRootOf = function (element) {
+      var sr = WEAK_MAP_GET(SHADOW_ROOTS, element);
+      if (sr !== undefined) return sr;
+      return SHADOW_ROOT_GET ? SHADOW_ROOT_GET(element) : null;
+    };
+    var slottedSet = function (sr) {
+      var set = new SAFE_SET(), stack = [], cur, i, nodes;
+      if (!SLOT_ASSIGNED) return set;
+      for (cur = sr.firstChild; cur; cur = cur.nextSibling) stack[stack.length] = cur;
+      while (stack.length > 0) {
+        cur = stack[stack.length - 1];
+        stack.length--;
+        if (NODE_KIND(cur) !== 1) continue;
+        if (cur.localName === 'slot' && cur.namespaceURI === HTML_NS) {
+          nodes = SLOT_ASSIGNED(cur, { __proto__: null, flatten: true });
+          for (i = 0; i < nodes.length; i++) SET_ADD(set, nodes[i]);
+        }
+        for (cur = cur.firstChild; cur; cur = cur.nextSibling) stack[stack.length] = cur;
+      }
+      return set;
+    };
+    var HTML_NS = 'http://www.w3.org/1999/xhtml';
+    var isClosedDetails = function (element) {
+      return element.localName === 'details' && element.namespaceURI === HTML_NS && !ELEMENT_HAS_ATTRIBUTE(element, 'open');
+    };
+    var firstSummary = function (details) {
+      for (var c = details.firstChild; c; c = c.nextSibling) {
+        if (NODE_KIND(c) === 1 && c.localName === 'summary' && c.namespaceURI === HTML_NS) return c;
+      }
+      return null;
+    };
+    var isInertElement = function (element) {
+      return element.namespaceURI === HTML_NS && ELEMENT_HAS_ATTRIBUTE(element, 'inert');
+    };
+    var inClosedDetails = function (element) {
+      for (var n = element, p; n; n = p) {
+        p = NODE_PARENT(n);
+        if (p && NODE_KIND(p) === 1 && isClosedDetails(p) && n !== firstSummary(p)) return true;
+        if (!p && NODE_KIND(n) === 11) p = n.host;
+      }
+      return false;
+    };
+    var hasInertAncestor = function (element) {
+      for (var n = element; n; n = NODE_PARENT(n) || (NODE_KIND(n) === 11 ? n.host : null)) {
+        if (NODE_KIND(n) === 1 && isInertElement(n)) return true;
+      }
+      return false;
+    };
     // A fragment of the text with a <br> in place of each line break (an empty part makes no Text).
     var textFragment = function (element, value) {
       var doc = element.ownerDocument, fragment = doc.createDocumentFragment(), parts = String(value).split(/\r\n|\r|\n/);
@@ -18,8 +79,8 @@
     var blockLevel = { 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'flow-root': 1, '-webkit-box': 1 };
     var rowGroup = { 'table-row-group': 1, 'table-header-group': 1, 'table-footer-group': 1 };
     var styleOf = function (element, cache) {
-      var s = cache.get(element);
-      if (s === undefined) { s = GET_COMPUTED_STYLE(element); cache.set(element, s); }
+      var s = MAP_GET(cache, element);
+      if (s === undefined) { s = GET_COMPUTED_STYLE(element); MAP_SET(cache, element, s); }
       return s;
     };
     // What these elements hold is for a browser without them (or is a control's value): none of it has a box.
@@ -38,10 +99,16 @@
       }
       return true;
     };
-    var sibling = function (element, wanted, cache) {
+    var cellUnselectable = function (element, cache, limits) {
+      return !!limits && styleOf(element, cache).userSelect === 'none' && !isEditable(element);
+    };
+    var sibling = function (element, wanted, cache, limits) {
       for (var s = element.nextElementSibling; s; s = s.nextElementSibling) {
         var d = styleOf(s, cache).display;
-        if (wanted[d] === 1) return true;
+        if (wanted[d] === 1) {
+          if (wanted === cellOnly && cellUnselectable(s, cache, limits)) continue;
+          return true;
+        }
         if (wanted === rowOnly && rowGroup[d] === 1) {
           for (var r = s.firstElementChild; r; r = r.nextElementSibling) if (styleOf(r, cache).display === 'table-row') return true;
         }
@@ -71,49 +138,146 @@
       for (; node; node = NODE_PARENT(node)) if (node.nextSibling) return node.nextSibling;
       return null;
     };
-    // Collects the items of the node's children: with the limits of a selection, from the child its start is in and up to its end.
-    var collectChildren = function (node, items, cache, limits) {
-      var c = limits && limits.path.get(node) || node.firstChild;
-      for (; c && !(limits && limits.done); c = c.nextSibling) collect(c, items, cache, limits);
+    var hasNonEmptyText = function (node) {
+      var stack = [], cur, c;
+      for (c = node.firstChild; c; c = c.nextSibling) stack[stack.length] = c;
+      while (stack.length > 0) {
+        cur = stack[stack.length - 1];
+        stack.length--;
+        if (cur.nodeType === 3 || cur.nodeType === 4) {
+          if (cur.data.length > 0) return true;
+        } else if (cur.nodeType === 1) {
+          for (c = cur.firstChild; c; c = c.nextSibling) stack[stack.length] = c;
+        }
+      }
+      return false;
     };
-    // Collects the items of the node: strings of text, and numbers for the required line breaks between blocks (limits: null for innerText).
-    var collect = function (node, items, cache, limits) {
-      var t = node.nodeType, style, d, name, count, from = 0, to;
-      if (limits && node === limits.stop) {
-        limits.done = true;
-        if (node !== limits.endNode) return;
-      }
-      if (t === 3 || t === 4) {
-        var parent = node.parentNode;
-        if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else return; }
-        style = styleOf(parent, cache);
-        if (style.visibility !== 'visible') return;
-        // A selection takes no text the page keeps from being selected (innerText does): the computed value of user-select is
-        // none, and it is not edited.  Auto, written out under none too, is taken as text is.
-        if (limits && styleOf(node.assignedSlot || parent, cache).userSelect === 'none' && !isEditable(parent)) return;
-        to = node.data.length;
-        if (limits && node === limits.startNode) from = limits.startOffset;
-        if (limits && node === limits.endNode) to = limits.endOffset;
-        var data = transformed(node.data.slice(from, to), style.textTransform), ws = style.whiteSpace;
-        if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') items.push({ text: data, collapsible: false });
-        else if (ws === 'pre-line') items.push({ text: data.replace(/[ \t\f\r]+/g, ' ').replace(/ ?\n ?/g, '\n'), collapsible: true });
-        else items.push({ text: data.replace(/[ \t\n\r\f]+/g, ' '), collapsible: true });
-        return;
-      }
-      if (t !== 1) return;
-      style = styleOf(node, cache);
-      d = style.display;
-      name = node.localName;
-      if (d === 'none' || (limits && name === 'select' /* a selection takes nothing of it */)) return;
-      count = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
-      if (count) items.push(count);
-      // A line break the page keeps from being selected is no character of a selection either.
-      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && !(limits && style.userSelect === 'none' && !isEditable(node))) items.push({ text: '\n', collapsible: false });
-      if (!childrenHidden(node)) collectChildren(node, items, cache, limits);
+    // Finishes one element after its children have been collected.
+    var finishElement = function (node, d, name, closeCount, rowStart, blockStart, items, cache, limits) {
       if (limits && limits.done) return;
-      if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\t', collapsible: false });
-      if (d === 'table-row' && rowFollows(node, cache)) items.push({ text: '\n', collapsible: false });
-      if (count) items.push(count);
+      if (d === 'table-cell' && sibling(node, cellOnly, cache, limits)) items[items.length] = { text: '\t', collapsible: false };
+      if (d === 'table-row') {
+        if (limits) {
+          var ri, hasContent = false, firstContent = rowStart;
+          for (ri = rowStart; ri < items.length; ri++) {
+            if (typeof items[ri] !== 'number' && !items[ri].addBreak && items[ri].text !== '\t' && items[ri].text !== '') {
+              if (!hasContent) firstContent = ri;
+              hasContent = true;
+            }
+          }
+          if (!hasContent) {
+            items.length = rowStart;
+          } else {
+            if (firstContent > rowStart) {
+              var drop = firstContent - rowStart;
+              for (ri = rowStart; ri < items.length - drop; ri++) items[ri] = items[ri + drop];
+              items.length -= drop;
+            }
+            if (rowFollows(node, cache)) items[items.length] = 1;
+          }
+        } else if (rowFollows(node, cache)) {
+          items[items.length] = { text: '\n', collapsible: false };
+        }
+      }
+      if (closeCount) {
+        if (limits) {
+          var hasVisible = false, bi;
+          for (bi = blockStart; bi < items.length; bi++) {
+            if (typeof items[bi] !== 'number' && !items[bi].addBreak && items[bi].text !== '') { hasVisible = true; break; }
+          }
+          if (!hasVisible) {
+            if (name === 'p' && hasNonEmptyText(node)) items[items.length] = { addBreak: 1 };
+          } else if (items.length > blockStart && items[items.length - 1] && items[items.length - 1].br) {
+            var hasBeforeBr = false;
+            for (bi = blockStart; bi < items.length - 1; bi++) {
+              if (typeof items[bi] !== 'number' && !items[bi].addBreak && items[bi].text !== '') { hasBeforeBr = true; break; }
+            }
+            if (hasBeforeBr) {
+              items.length--;
+              items[items.length] = closeCount;
+            } else {
+              items[items.length - 1].emptyLineBr = true;
+            }
+          } else {
+            items[items.length] = closeCount;
+          }
+        } else {
+          items[items.length] = closeCount;
+        }
+      }
+    };
+    // Computes the initial child traversal state for an element (handling closed <details> and shadow DOM slotting).
+    var childFrame = function (node, d, name, closeCount, rowStart, blockStart, isRoot, limits) {
+      if (NODE_KIND(node) === 1 && isClosedDetails(node)) {
+        var sum = firstSummary(node);
+        var start = limits && MAP_GET(limits.path, node);
+        var next = (sum && (!start || start === sum)) ? sum : null;
+        return { __proto__: null, node: node, nextChild: next, onlyChild: true, slotted: null, d: d, name: name, closeCount: closeCount, rowStart: rowStart, blockStart: blockStart, isRoot: isRoot };
+      }
+      var sr = NODE_KIND(node) === 1 ? shadowRootOf(node) : null;
+      var slotted = sr ? slottedSet(sr) : null;
+      var c = (limits && MAP_GET(limits.path, node)) || node.firstChild;
+      return { __proto__: null, node: node, nextChild: c, onlyChild: false, slotted: slotted, d: d, name: name, closeCount: closeCount, rowStart: rowStart, blockStart: blockStart, isRoot: isRoot };
+    };
+    // Iteratively collects the items of root's children using an explicit stack (safe at depth 20000+).
+    var collectChildren = function (root, items, cache, limits) {
+      var stack = [childFrame(root, '', '', 0, -1, -1, true, limits)];
+      while (stack.length > 0 && !(limits && limits.done)) {
+        var f = stack[stack.length - 1];
+        var node = f.nextChild;
+        if (!node) {
+          stack.length--;
+          if (!f.isRoot) finishElement(f.node, f.d, f.name, f.closeCount, f.rowStart, f.blockStart, items, cache, limits);
+          continue;
+        }
+        f.nextChild = f.onlyChild ? null : node.nextSibling;
+        if (f.slotted && !SET_HAS(f.slotted, node)) {
+          if (limits && node === limits.stop) { limits.done = true; break; }
+          continue;
+        }
+        if (limits && node === limits.stop) {
+          limits.done = true;
+          if (node !== limits.endNode) break;
+        }
+        var t = node.nodeType, style, d, name, openCount, closeCount, from, to;
+        if (t === 3 || t === 4) {
+          var parent = node.parentNode;
+          if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else continue; }
+          style = styleOf(parent, cache);
+          if (style.visibility !== 'visible') continue;
+          if (limits && styleOf(node.assignedSlot || parent, cache).userSelect === 'none' && !isEditable(parent)) continue;
+          from = 0;
+          to = node.data.length;
+          if (limits && node === limits.startNode) from = limits.startOffset;
+          if (limits && node === limits.endNode) to = limits.endOffset;
+          var data = transformed(STRING_SLICE(node.data, from, to), style.textTransform), ws = style.whiteSpace;
+          if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') items[items.length] = { text: data, collapsible: false };
+          else if (ws === 'pre-line') items[items.length] = { text: data.replace(/[ \t\f\r]+/g, ' ').replace(/ ?\n ?/g, '\n'), collapsible: true };
+          else items[items.length] = { text: data.replace(/[ \t\n\r\f]+/g, ' '), collapsible: true };
+          continue;
+        }
+        if (t !== 1) continue;
+        style = styleOf(node, cache);
+        d = style.display;
+        name = node.localName;
+        if (d === 'none' || (limits && name === 'select')) continue;
+        openCount = (name === 'p' && !limits) ? 2 : (blockLevel[d] === 1 ? 1 : 0);
+        closeCount = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
+        if (openCount) items[items.length] = openCount;
+        if (limits && isInertElement(node)) {
+          if (closeCount) items[items.length] = closeCount;
+          continue;
+        }
+        if (d === 'table-cell' && cellUnselectable(node, cache, limits)) continue;
+        var rowStart = d === 'table-row' && limits ? items.length : -1;
+        var blockStart = closeCount && limits ? items.length : -1;
+        if (name === 'br' && node.namespaceURI === HTML_NS && !(limits && style.userSelect === 'none' && !isEditable(node))) items[items.length] = { text: '\n', collapsible: false, br: true };
+        if (!childrenHidden(node) && node.firstChild) {
+          stack[stack.length] = childFrame(node, d, name, closeCount, rowStart, blockStart, false, limits);
+        } else {
+          finishElement(node, d, name, closeCount, rowStart, blockStart, items, cache, limits);
+        }
+      }
     };
     // Whether an element forms a line/block boundary for rendered whitespace collapsing.
     var isBlockBoundary = function (element, cache) {
@@ -254,13 +418,19 @@
     };
     // The rendered text of the element: the items joined, the breaks at the ends dropped and the others as the most that are asked.
     var renderedText = function (element, limits) {
-      var cache = new Map(), items = [], out = '', pending = 0, trailing = false, i, item, keepLead;
+      var cache = new SAFE_MAP(), items = [], out = '', pending = 0, trailing = false, absorbNewline = false, i, item, keepLead;
       if (!isRendered(element, cache)) return limits ? '' : element.textContent;
+      if (inClosedDetails(element)) return '';
+      if (limits && hasInertAncestor(element)) return '';
       if (!childrenHidden(element)) collectChildren(element, items, cache, limits);
       for (i = 0; i < items.length; i++) {
         item = items[i];
         if (typeof item === 'number') {
           if (item > pending) pending = item;
+          continue;
+        }
+        if (item.addBreak) {
+          if (out !== '') pending += item.addBreak;
           continue;
         }
         var text = item.text;
@@ -271,23 +441,26 @@
         if (text === '') continue;
         if (pending > 0 && out !== '') {
           if (trailing) out = out.slice(0, -1);
-          out += '\n'.repeat(pending);
+          var breaks = pending;
+          if (limits && absorbNewline && out.charAt(out.length - 1) === '\n') breaks--;
+          if (breaks > 0) out += '\n'.repeat(breaks);
           trailing = false;
         }
         pending = 0;
         if (!item.collapsible && text === '\n' && trailing) { out = out.slice(0, -1); trailing = false; }
         out += text;
         trailing = item.collapsible && text.charAt(text.length - 1) === ' ';
+        absorbNewline = (!item.br || !!item.emptyLineBr) && text.charAt(text.length - 1) === '\n';
       }
       if (trailing && !(limits && pending === 0 && hasRenderedAfter(limits.endNode, limits.endOffset, cache))) out = out.slice(0, -1);
       return out;
     };
     // The text of a selection's range as it is rendered (Selection.toString() and what a copy takes).
     SELECTION.rendered = function (sn, so, en, eo, root) {
-      var first = nodeAt(sn, so), path = new Map(), n;
+      var first = nodeAt(sn, so), path = new SAFE_MAP(), n;
       while (root && root.nodeType !== 1) root = root.nodeType === 9 ? root.documentElement : root.parentNode;
       if (!first || !root) return '';
-      for (n = first; n && n !== root; n = NODE_PARENT(n)) path.set(NODE_PARENT(n), n);
+      for (n = first; n && n !== root; n = NODE_PARENT(n)) MAP_SET(path, NODE_PARENT(n), n);
       if (n === null) return '';
       return renderedText(root, { path: path, startNode: sn, startOffset: so, endNode: en, endOffset: eo, stop: nodeAt(en, eo), done: false });
     };

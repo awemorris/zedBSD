@@ -6,21 +6,33 @@
   // A popover shown moves the focus to its autofocus element (the page picks it: native.focus with 5, the popover's).
   // closePopovers(element) closes the auto and hint popovers element is not in, as what goes over them does (a dialog or a fullscreen element shown).
   var closePopovers = function (element) { };
-  if (typeof g.Element === 'function' && typeof g.ShadowRoot === 'function' && !g.Element.prototype.showPopover) (function () {
+  if (typeof g.HTMLElement === 'function' && typeof g.ShadowRoot === 'function' && !g.HTMLElement.prototype.showPopover) (function () {
+    var HTML_NS = 'http://www.w3.org/1999/xhtml';
+    var ELEMENT_GET_ATTRIBUTE = UNCURRY(g.Element.prototype.getAttribute);
+    var ELEMENT_SET_ATTRIBUTE = UNCURRY(g.Element.prototype.setAttribute);
+    var ELEMENT_REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);
+    var ELEMENT_HAS_ATTRIBUTE = UNCURRY(g.Element.prototype.hasAttribute);
     function kind(element) {
-      var v = element.getAttribute('popover');
+      var v = ELEMENT_GET_ATTRIBUTE(element, 'popover');
       if (v === null) return null;
-      v = v.toLowerCase();
+      v = STRING_TO_LOWER_CASE(v);
       if (v === '' || v === 'auto') return 'auto';
       return v === 'hint' ? 'hint' : 'manual';
     }
     var NODE_CONTAINS = UNCURRY(g.Node.prototype.contains), NODE_ROOT = UNCURRY(g.Node.prototype.getRootNode);
     var ELEMENT_MATCHES = UNCURRY(g.Element.prototype.matches), ARRAY_SPLICE = UNCURRY(Array.prototype.splice);
     var SHADOW_HOST = UNCURRY(Object.getOwnPropertyDescriptor(g.ShadowRoot.prototype, 'host').get), ARRAY_INDEX_OF = UNCURRY(Array.prototype.indexOf);
+    var BUTTON_FORM_DESC = g.HTMLButtonElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLButtonElement.prototype, 'form') : null;
+    var BUTTON_FORM_GET = BUTTON_FORM_DESC && BUTTON_FORM_DESC.get ? UNCURRY(BUTTON_FORM_DESC.get) : null;
+    var INPUT_FORM_DESC = g.HTMLInputElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'form') : null;
+    var INPUT_FORM_GET = INPUT_FORM_DESC && INPUT_FORM_DESC.get ? UNCURRY(INPUT_FORM_DESC.get) : null;
+    var EVENT_PATH = UNCURRY(SAFE_EVENT.prototype.composedPath);
     var listed = [];     // the auto and hint popovers shown, in the order they were (one that left the document may be in it still)
+    var PENDING_TOGGLE = new SAFE_WEAK_MAP();
+    var TARGET_ELEM = new SAFE_WEAK_MAP();
     function open(element) { return ELEMENT_MATCHES(element, ':popover-open'); }
     function need(element) {
-      if (kind(element) === null) throw new DOMException('The element has no popover attribute.', 'NotSupportedError');
+      if (kind(element) === null) throw new SAFE_DOM_EXCEPTION('The element has no popover attribute.', 'NotSupportedError');
     }
     // The ToggleEvent of a popover's change; a plain Event with the two states when the page has put something else in its name.
     function toggleEvent(type, init) {
@@ -32,20 +44,30 @@
       ev = new SAFE_EVENT(type, init);
       ev.oldState = init.oldState;
       ev.newState = init.newState;
+      ev.source = init.source || null;
       return ev;
     }
-    function toggled(element, from, to) {
+    function toggled(element, from, to, source) {
+      var prev = WEAK_MAP_GET(PENDING_TOGGLE, element);
+      if (prev) {
+        from = prev.oldState;
+        prev.cancelled = true;
+      }
+      var task = { __proto__: null, oldState: from, newState: to, source: source || null, cancelled: false };
+      WEAK_MAP_SET(PENDING_TOGGLE, element, task);
       QUEUE_MICROTASK(function () {
-        EVENT_TARGET_DISPATCH(element, toggleEvent('toggle', { __proto__: null, oldState: from, newState: to }));
+        if (task.cancelled) return;
+        if (WEAK_MAP_GET(PENDING_TOGGLE, element) === task) WEAK_MAP_DELETE(PENDING_TOGGLE, element);
+        EVENT_TARGET_DISPATCH(element, toggleEvent('toggle', { __proto__: null, oldState: task.oldState, newState: task.newState, source: task.source }));
       });
     }
-    function close(element) {
+    function close(element, source) {
       if (!open(element)) return;
-      EVENT_TARGET_DISPATCH(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'open', newState: 'closed' }));
+      EVENT_TARGET_DISPATCH(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'open', newState: 'closed', source: source || null }));
       if (!open(element)) return;
       unlist(element);
       native.setPopover(element, false);
-      toggled(element, 'open', 'closed');
+      toggled(element, 'open', 'closed', source || null);
     }
     function unlist(element) {
       var index;
@@ -67,44 +89,144 @@
       unlist(null);
       for (index = listed.length - 1; index >= 0 && !stop(listed[index]); index--)
         if (wanted(listed[index])) closing[closing.length] = listed[index];
-      for (index = 0; index < closing.length; index++) close(closing[index]);
+      for (index = 0; index < closing.length; index++) close(closing[index], null);
     }
     closePopovers = function (element) { closeAbove(function (popover) { return within(popover, element); }, function () { return true; }); };
-    OBJECT_DEFINE_PROPERTY(g.Element.prototype, 'popover', {
+    // The test of the popovers that stay when element is shown from source: those that either of them is in.
+    function around(element, source) {
+      return function (popover) { return within(popover, element) || (source && within(popover, source)); };
+    }
+    function showWithSource(element, source) {
+      var type = kind(element);
+      need(element);
+      if (open(element)) return;
+      if (!element.isConnected) throw new SAFE_DOM_EXCEPTION('The element is not connected.', 'InvalidStateError');
+      if (ELEMENT_MATCHES(element, ':fullscreen')) throw new SAFE_DOM_EXCEPTION('Invalid on fullscreen elements.', 'InvalidStateError');
+      if (!EVENT_TARGET_DISPATCH(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'closed', newState: 'open', source: source || null, cancelable: true }))) return;
+      if (type === 'auto') closeAbove(around(element, source), function () { return true; });
+      if (type === 'hint') closeAbove(around(element, source), function (popover) { return kind(popover) === 'hint'; });
+      // The listeners of those events may have opened it, or taken it away.
+      if (open(element) || !element.isConnected || kind(element) !== type) return;
+      native.setPopover(element, true);
+      unlist(element);
+      if (type !== 'manual') listed[listed.length] = element;
+      toggled(element, 'closed', 'open', source || null);
+      native.focus(element, 5);
+    }
+    function hideWithSource(element, source) {
+      need(element);
+      if (!open(element)) return;
+      // The auto popovers shown after it, and the hints in it, close first.
+      if (kind(element) === 'auto' && ARRAY_INDEX_OF(listed, element) >= 0)
+        closeAbove(function (popover) { return popover === element; }, function (popover) { return kind(popover) === 'auto' || within(element, popover); });
+      close(element, source || null);
+    }
+    function targetOf(invoker) {
+      var ref = WEAK_MAP_GET(TARGET_ELEM, invoker), id, root;
+      id = ELEMENT_GET_ATTRIBUTE(invoker, 'popovertarget');
+      // An element set as the target holds until the attribute it left empty is changed or removed.
+      if (ref !== undefined && id === '') return ref && NODE_ROOT(ref) === NODE_ROOT(invoker) ? ref : null;
+      if (ref !== undefined) WEAK_MAP_DELETE(TARGET_ELEM, invoker);
+      if (id === null || id === '') return null;
+      root = NODE_ROOT(invoker);
+      return root && typeof root.getElementById === 'function' ? root.getElementById(id) : null;
+    }
+    function actionOf(invoker) {
+      var v = ELEMENT_GET_ATTRIBUTE(invoker, 'popovertargetaction');
+      if (v !== null) {
+        v = STRING_TO_LOWER_CASE(v);
+        if (v === 'show' || v === 'hide') return v;
+      }
+      return 'toggle';
+    }
+    function installInvokerProps(proto) {
+      if (!proto) return;
+      OBJECT_DEFINE_PROPERTY(proto, 'popoverTargetElement', {
+        __proto__: null,
+        get: function () { return targetOf(this); },
+        set: function (v) {
+          if (v === null || v === undefined) {
+            WEAK_MAP_DELETE(TARGET_ELEM, this);
+            ELEMENT_REMOVE_ATTRIBUTE(this, 'popovertarget');
+          } else if (v instanceof g.Element) {
+            ELEMENT_SET_ATTRIBUTE(this, 'popovertarget', '');
+            WEAK_MAP_SET(TARGET_ELEM, this, v);
+          } else {
+            throw new SAFE_TYPE_ERROR("Failed to set the 'popoverTargetElement' property: value is not an Element.");
+          }
+        },
+        configurable: true, enumerable: true
+      });
+      OBJECT_DEFINE_PROPERTY(proto, 'popoverTargetAction', {
+        __proto__: null,
+        get: function () { return actionOf(this); },
+        set: function (v) { ELEMENT_SET_ATTRIBUTE(this, 'popovertargetaction', SAFE_STRING(v)); },
+        configurable: true, enumerable: true
+      });
+    }
+    installInvokerProps(g.HTMLButtonElement && g.HTMLButtonElement.prototype);
+    installInvokerProps(g.HTMLInputElement && g.HTMLInputElement.prototype);
+    // Popover target attribute activation on un-canceled clicks of enabled non-submit buttons.
+    EVENT_TARGET_ADD(g, 'click', function (e) {
+      var path, index, el, name, type, form, target, action;
+      if (e.defaultPrevented) return;
+      path = EVENT_PATH(e);
+      for (index = 0; index < path.length; index++) {
+        el = path[index];
+        // The document is the last node of a path that ends at the window.
+        if (NODE_KIND(el) === 9) return;
+        if (NODE_KIND(el) !== 1 || el.namespaceURI !== HTML_NS) continue;
+        name = el.localName;
+        if (name !== 'button' && name !== 'input') continue;
+        if (ELEMENT_HAS_ATTRIBUTE(el, 'disabled') || ELEMENT_MATCHES(el, ':disabled')) return;
+        type = ELEMENT_GET_ATTRIBUTE(el, 'type');
+        type = type === null ? '' : STRING_TO_LOWER_CASE(type);
+        if (name === 'button') {
+          form = BUTTON_FORM_GET ? BUTTON_FORM_GET(el) : el.form;
+          if (type !== 'button' && form !== null) return;
+        } else {
+          if (type !== 'button' && type !== 'submit' && type !== 'reset' && type !== 'image') return;
+          form = INPUT_FORM_GET ? INPUT_FORM_GET(el) : el.form;
+          if (type !== 'button' && form !== null) return;
+        }
+        target = targetOf(el);
+        if (!target || kind(target) === null) return;
+        action = actionOf(el);
+        if (action === 'show') {
+          if (!open(target)) showWithSource(target, el);
+        } else if (action === 'hide') {
+          if (open(target)) hideWithSource(target, el);
+        } else {
+          if (open(target)) hideWithSource(target, el);
+          else showWithSource(target, el);
+        }
+        return;
+      }
+    });
+    OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'popover', {
+      __proto__: null,
       get: function () { return kind(this); },
-      set: function (v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', String(v)); },
+      set: function (v) { if (v === null) ELEMENT_REMOVE_ATTRIBUTE(this, 'popover'); else ELEMENT_SET_ATTRIBUTE(this, 'popover', SAFE_STRING(v)); },
       configurable: true, enumerable: true
     });
-    def(g.Element.prototype, 'showPopover', function showPopover() {
-      var element = this, type = kind(this);
-      need(this);
-      if (open(this)) return;
-      if (!this.isConnected) throw new DOMException('The element is not connected.', 'InvalidStateError');
-      if (this.matches(':fullscreen')) throw new DOMException('Invalid on fullscreen elements.', 'InvalidStateError');
-      if (!EVENT_TARGET_DISPATCH(this, toggleEvent('beforetoggle', { __proto__: null, oldState: 'closed', newState: 'open', cancelable: true }))) return;
-      if (type === 'auto') closePopovers(this);
-      if (type === 'hint') closeAbove(function (popover) { return within(popover, element); }, function (popover) { return kind(popover) === 'hint'; });
-      // The listeners of those events may have opened it, or taken it away.
-      if (open(this) || !this.isConnected || kind(this) !== type) return;
-      native.setPopover(this, true);
-      unlist(this);
-      if (type !== 'manual') listed[listed.length] = this;
-      toggled(this, 'closed', 'open');
-      native.focus(this, 5);
+    def(g.HTMLElement.prototype, 'showPopover', function showPopover(options = undefined) {
+      var src = options && typeof options === 'object' && options.source instanceof g.HTMLElement ? options.source : null;
+      showWithSource(this, src);
     });
-    def(g.Element.prototype, 'hidePopover', function hidePopover() {
-      need(this);
-      var element = this;
-      if (!open(this)) return;
-      // The auto popovers shown after it, and the hints in it, close first.
-      if (kind(this) === 'auto' && ARRAY_INDEX_OF(listed, element) >= 0)
-        closeAbove(function (popover) { return popover === element; }, function (popover) { return kind(popover) === 'auto' || within(element, popover); });
-      close(this);
+    def(g.HTMLElement.prototype, 'hidePopover', function hidePopover() {
+      hideWithSource(this, null);
     });
-    def(g.Element.prototype, 'togglePopover', function togglePopover(force) {
+    def(g.HTMLElement.prototype, 'togglePopover', function togglePopover(options = undefined) {
+      var force, src = null, want;
       need(this);
-      var want = force === undefined ? !open(this) : !!force;
-      if (want) this.showPopover(); else this.hidePopover();
+      if (options !== undefined && options !== null && typeof options === 'object') {
+        force = options.force;
+        if (options.source instanceof g.HTMLElement) src = options.source;
+      } else {
+        force = options;
+      }
+      want = force === undefined ? !open(this) : !!force;
+      if (want) showWithSource(this, src); else hideWithSource(this, src);
       return open(this);
     });
   })();
