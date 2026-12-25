@@ -42,6 +42,14 @@ void h264sw_neon_single(const uint8_t *source, size_t source_stride, int weight,
 void h264sw_neon_bipred(const struct h264sw_weight_factors *factors, const uint8_t *p0, const uint8_t *p1, size_t p_stride, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 
 /*
+ * The NEON entries of residual4x4 and residual8x8.  Each gives the same
+ * samples as the C entry and takes what the contract of h264sw-dsp.h
+ * allows.  Each reads and writes only the samples of its block.
+ */
+void h264sw_neon_residual4x4(const int16_t *coeffs, int dc_present, int32_t dc, const int32_t *scale, int qp, uint8_t *dst, size_t stride);
+void h264sw_neon_residual8x8(const int16_t *coeffs, const int32_t *scale, int qp, uint8_t *dst, size_t stride);
+
+/*
  * The NEON entries of luma_edge_across, luma_edge_down, chroma_edge_across
  * and chroma_edge_down.  Each gives the same samples as the C entry and
  * takes what the contract of h264sw-dsp.h allows.  None reads outside the
