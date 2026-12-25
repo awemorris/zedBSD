@@ -1399,12 +1399,14 @@ mutation_notify(
 				break;
 		}
 
-		/* An observer of a window that is gone or retired delivers nothing. */
+		/* An observer of a gone window discards its records; a detached window keeps them for takeRecords without invoking callbacks. */
 		owner = mutation_owner_window(observer);
 		if (owner == NULL) {
 			wb_vector_clear(&observer->records);
 			continue;
 		}
+		if (owner->detached)
+			continue;
 		if (observer->records.count == 0)
 			continue;
 
@@ -1612,7 +1614,7 @@ mutation_agent_requeue(
 	items = agent->pending.items;
 	for (index = 0; index < agent->pending.count; index++) {
 		window = mutation_owner_window((struct mutation_observer *)items[index]);
-		if (window != NULL)
+		if (window != NULL && !window->detached)
 			return mutation_notify_queue(window);
 	}
 	items = agent->slot_signals.items;
@@ -2103,9 +2105,9 @@ mutation_callback_window(
 	if (function->realm == NULL)
 		return owner;
 
-	/* A window that is gone or of another heap leaves it to the observer's. */
+	/* A window that is gone, retired or of another heap leaves it to the observer's. */
 	window = bind_window_of(function->realm);
-	if (window == NULL || window->realm->heap != owner->realm->heap)
+	if (window == NULL || window->detached || window->realm->heap != owner->realm->heap)
 		return owner;
 
 	/* Succeeded: the callback's window. */
