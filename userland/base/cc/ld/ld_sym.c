@@ -87,6 +87,8 @@ static const char *group_signature(const struct lk_file *file, uint32_t index);
 static int add_shared_symbols(struct lk_ctx *ctx, struct lk_file *file);
 static void allocate_commons(struct lk_ctx *ctx);
 static int check_undefined(struct lk_ctx *ctx);
+static int check_shared_hidden_references(struct lk_ctx *ctx);
+static int needed_shared_defines(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
 static int is_loader_name(const char *name);
 static void report_undefined(struct lk_ctx *ctx, const struct lk_symbol *symbol);
 static int check_entry(struct lk_ctx *ctx);
@@ -416,6 +418,11 @@ lk_symbols_check_undefined(
 
 	/* Reports the symbols no input defines. */
 	status = check_undefined(ctx);
+	if (status != 0)
+		return -1;
+
+	/* Reports hidden definitions of an executable that a needed shared object references. */
+	status = check_shared_hidden_references(ctx);
 	if (status != 0)
 		return -1;
 
@@ -1379,6 +1386,84 @@ check_undefined(
 		return -1;
 
 	/* Succeeded: everything the output needs is defined or left to the loader. */
+	return 0;
+}
+
+/* Reports hidden definitions of an executable that a needed shared object strongly references. */
+static int
+check_shared_hidden_references(
+	struct lk_ctx *ctx)
+{
+	const struct lk_file *file;
+	const struct zc_obj_symbol *entry;
+	const struct lk_symbol *symbol;
+	unsigned long errors_before;
+	size_t file_index;
+	uint32_t index;
+	int defined_by_shared;
+
+	/* Only an executable binds a needed shared object's undefined reference against its own hidden definition. */
+	if (ctx->options->kind != LK_OUTPUT_PIE)
+		return 0;
+
+	/* Checks every needed shared object's strong undefined references. */
+	errors_before = ctx->diag->error_count;
+	for (file_index = 0; file_index < ctx->files.count; file_index++) {
+		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
+		if (file->kind != LK_FILE_SHARED || file->needed == 0)
+			continue;
+		for (index = 1; index < file->object->symbols.count; index++) {
+			entry = zc_obj_symbol_at(file->object, index);
+			if (entry->section != ZC_OBJ_UNDEF || entry->binding != ZC_STB_GLOBAL)
+				continue;
+			symbol = file->symbols[index];
+			if (symbol == NULL)
+				continue;
+			if (symbol->state != LK_SYM_DEFINED && symbol->state != LK_SYM_COMMON)
+				continue;
+			if (symbol->visibility != ZC_STV_HIDDEN)
+				continue;
+			defined_by_shared = needed_shared_defines(ctx, symbol);
+			if (defined_by_shared != 0)
+				continue;
+			zc_error(ctx->diag, NULL, "hidden symbol `%s' in %s is referenced by %s", symbol->name, symbol->file->name, file->name);
+		}
+	}
+
+	/* Reports whether any hidden definition was referenced by a shared object. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: no needed shared object references a hidden definition. */
+	return 0;
+}
+
+/* Tells whether any needed shared object defines symbol: 1 or 0. */
+static int
+needed_shared_defines(
+	const struct lk_ctx *ctx,
+	const struct lk_symbol *symbol)
+{
+	const struct lk_file *file;
+	const struct zc_obj_symbol *entry;
+	size_t file_index;
+	uint32_t index;
+
+	/* Searches every needed shared object for a non-undefined entry matching symbol. */
+	for (file_index = 0; file_index < ctx->files.count; file_index++) {
+		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
+		if (file->kind != LK_FILE_SHARED || file->needed == 0)
+			continue;
+		for (index = 1; index < file->object->symbols.count; index++) {
+			if (file->symbols[index] != symbol)
+				continue;
+			entry = zc_obj_symbol_at(file->object, index);
+			if (entry->section != ZC_OBJ_UNDEF)
+				return 1;
+		}
+	}
+
+	/* No needed shared object defines the symbol. */
 	return 0;
 }
 

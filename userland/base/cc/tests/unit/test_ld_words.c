@@ -145,6 +145,7 @@ static unsigned symbol_info(const struct linked *result, unsigned type, const ch
 static void write_input_file(const char *name, const char *text);
 static void test_archive_wants(void);
 static void test_wrap(void);
+static void test_hidden_referenced_by_shared(void);
 static void mark_secret_versioned(const char *path);
 static void make_versioned_ask(const char *binary);
 
@@ -2746,6 +2747,111 @@ test_wrap(void)
 	remove(output);
 }
 
+/* Tests that a PIE rejects a hidden definition referenced strongly by a needed shared object, with negative guards. */
+static void
+test_hidden_referenced_by_shared(void)
+{
+	const char *binary;
+	char lib_strong_obj[PATH_MAX_HERE];
+	char lib_strong_so[PATH_MAX_HERE];
+	char lib_weak_obj[PATH_MAX_HERE];
+	char lib_weak_so[PATH_MAX_HERE];
+	char def_hidden_path[PATH_MAX_HERE];
+	char def_protected_path[PATH_MAX_HERE];
+	char use_obj_path[PATH_MAX_HERE];
+	char main_unused_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char arguments[4096];
+	char text[TEXT_MAX];
+	int status;
+
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	file_name(lib_strong_obj, "hds-lib-strong.o");
+	file_name(lib_strong_so, "hds-lib-strong.so");
+	file_name(lib_weak_obj, "hds-lib-weak.o");
+	file_name(lib_weak_so, "hds-lib-weak.so");
+	file_name(def_hidden_path, "hds-def-hidden.o");
+	file_name(def_protected_path, "hds-def-protected.o");
+	file_name(use_obj_path, "hds-use-obj.o");
+	file_name(main_unused_path, "hds-main-unused.o");
+	file_name(output, "hds-out");
+
+	/* Shared library with a strong undefined reference to hsym. */
+	write_input_file("hds-lib-strong.o",
+		".text\n.globl lib_entry\nlib_entry:\nCALL hsym\n");
+	sprintf(arguments, "-shared '%s'", lib_strong_obj);
+	status = run_ld(binary, arguments, lib_strong_so, text);
+	CHECK_I64(status, 0);
+
+	/* Shared library with a weak undefined reference to hsym. */
+	write_input_file("hds-lib-weak.o",
+		".text\n.globl lib_weak_entry\nlib_weak_entry:\n.data\n.p2align 3\n.weak hsym\n.quad hsym\n");
+	sprintf(arguments, "-shared '%s'", lib_weak_obj);
+	status = run_ld(binary, arguments, lib_weak_so, text);
+	CHECK_I64(status, 0);
+
+	/* Object defining _start (calling lib_entry) and hidden hsym. */
+	write_input_file("hds-def-hidden.o",
+		".text\n.globl _start\n_start:\nCALL lib_entry\n"
+		".globl hsym\n.hidden hsym\nhsym:\n.long 0\n");
+
+	/* Object defining _start (calling lib_entry) and protected hsym. */
+	write_input_file("hds-def-protected.o",
+		".text\n.globl _start\n_start:\nCALL lib_entry\n"
+		".globl hsym\n.protected hsym\nhsym:\n.long 0\n");
+
+	/* Another object referencing hsym directly (same-output object reference). */
+	write_input_file("hds-use-obj.o",
+		".text\n.globl use_hsym\nuse_hsym:\nCALL hsym\n");
+
+	/* Object defining _start (not calling lib_entry) and hidden hsym. */
+	write_input_file("hds-main-unused.o",
+		".text\n.globl _start\n_start:\n.long 0\n"
+		".globl hsym\n.hidden hsym\nhsym:\n.long 0\n");
+
+	/* Target case: PIE with hidden hsym and needed DSO strongly referencing hsym must fail. */
+	sprintf(arguments, "-pie '%s' '%s'", def_hidden_path, lib_strong_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK(status != 0);
+	CHECK(strstr(text, "hidden symbol `hsym'") != NULL);
+
+	/* Guard 1: -shared with hidden hsym and DSO referencing hsym succeeds (matches GNU ld and lld). */
+	sprintf(arguments, "-shared '%s' '%s'", def_hidden_path, lib_strong_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+
+	/* Guard 2: PIE with weak DSO reference, or --as-needed unneeded DSO, succeeds. */
+	sprintf(arguments, "-pie '%s' '%s'", main_unused_path, lib_weak_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+	sprintf(arguments, "-pie '%s' --as-needed '%s'", main_unused_path, lib_strong_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+
+	/* Guard 3: PIE with protected hsym + DSO succeeds, and same-output object reference to hidden hsym succeeds. */
+	sprintf(arguments, "-pie '%s' '%s'", def_protected_path, lib_strong_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+	sprintf(arguments, "-static '%s' '%s'", main_unused_path, use_obj_path);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+
+	/* Cleans up the test files. */
+	remove(lib_strong_obj);
+	remove(lib_strong_so);
+	remove(lib_weak_obj);
+	remove(lib_weak_so);
+	remove(def_hidden_path);
+	remove(def_protected_path);
+	remove(use_obj_path);
+	remove(main_unused_path);
+	remove(output);
+}
+
 int
 main(void)
 {
@@ -2788,6 +2894,7 @@ main(void)
 		test_level_and_export();
 		test_runpath();
 		test_wrap();
+		test_hidden_referenced_by_shared();
 		remove_fixture_files();
 	}
 
