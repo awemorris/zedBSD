@@ -7,8 +7,8 @@
 
 /*
  * The calls C code makes on values it holds in slots (vm/core.h), as far as
- * their bodies are not in the files of what they work on (vm/object.c and
- * vm/access.c).
+ * their bodies are not in the files of what they work on (vm/object.c,
+ * vm/access.c and vm/function.c).
  *
  * Each reads what it needs from its inputs' slots and hands the values on,
  * so that a result in the slot of an input takes nothing from the call: the
@@ -18,53 +18,6 @@
 #include "vm/bytecode.h"
 
 #include <errno.h>
-
-/*
- * Calls a function; a value that is none is a TypeError.
- */
-int
-vm_function_call(
-	struct vm_realm *realm,
-	const vm_value *callee,
-	const vm_value *this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	int status;
-
-	/* An exception of the callee's comes to this realm. */
-	status = vm_call(realm, *callee, *this_value, args, count, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has what the function returned. */
-	return 0;
-}
-
-/*
- * Constructs an object, as new does, for new_target (usually the constructor
- * itself).
- */
-int
-vm_function_construct(
-	struct vm_realm *realm,
-	const vm_value *constructor,
-	const vm_value *args,
-	unsigned count,
-	const vm_value *new_target,
-	vm_value *result)
-{
-	int status;
-
-	/* An exception of the constructor's comes to this realm. */
-	status = vm_construct(realm, *constructor, args, count, *new_target, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has the new object. */
-	return 0;
-}
 
 /*
  * Calls a function, or constructs with it, with the elements of an array as
@@ -109,75 +62,6 @@ vm_promise_new(
 	*result = promise;
 
 	/* Succeeded: the caller has the promise. */
-	return 0;
-}
-
-/*
- * Makes the function of a native C function, with its name and its length
- * property.
- */
-int
-vm_function_new_native(
-	struct vm_realm *realm,
-	const char *name,
-	unsigned length,
-	vm_native native,
-	vm_value *result)
-{
-	struct vm_function *function;
-
-	/* The function, of this realm. */
-	function = vm_function_create_native(realm, name, length, native);
-	if (function == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(function);
-
-	/* Succeeded: the caller has the function. */
-	return 0;
-}
-
-/*
- * Makes the function of a code unit, with no environment; what the makers of
- * vm/core.h say holds for it.
- */
-int
-vm_function_new(
-	struct vm_realm *realm,
-	struct vm_code *code,
-	vm_value *result)
-{
-	struct vm_function *function;
-
-	/* The function, of this realm. */
-	function = vm_function_create(realm, code);
-	if (function == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(function);
-
-	/* Succeeded: the caller has the function. */
-	return 0;
-}
-
-/*
- * Makes an environment of count slots inside another (NULL for none); what the
- * makers of vm/core.h say holds for it.
- */
-int
-vm_env_new(
-	struct vm_heap *heap,
-	struct vm_env *parent,
-	uint32_t count,
-	vm_value *result)
-{
-	struct vm_env *env;
-
-	/* The environment, whose slots are not initialized as the program sees them. */
-	env = vm_env_create(heap, parent, count);
-	if (env == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(env);
-
-	/* Succeeded: the caller has the environment. */
 	return 0;
 }
 

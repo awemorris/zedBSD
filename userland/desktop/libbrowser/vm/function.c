@@ -6,15 +6,16 @@
  */
 
 /*
- * Functions: the function cell, native
- * functions, bytecode functions and the closures a script makes with their
- * environments, calling one, and throwing.
+ * Functions: the function cell, native functions, bytecode functions and the
+ * closures a script makes with their environments, calling one, and throwing.
  *
  * A function is an object with its realm and what runs when it is called:
  * a native function, or a code unit that the interpreter runs.  A closure
  * also holds the environment of the code that made it, where the variables
  * it shares with that code live.
  */
+
+#define VM_SLOT_API 1
 
 #include "vm/bytecode.h"
 #include "vm/internal.h"
@@ -23,31 +24,6 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* How many cells an invocation retains without allocating: the realm, the callee, the receiver and a few arguments. */
-#define FUNCTION_ROOTS_FIXED	8U
-
-/*
- * Temporary invocation ownership includes direct arguments and collectible
- * realms.  cells is fixed (the invocation's own array, on its C stack) when
- * they fit, else a calloc'd array.
- */
-struct function_roots {
-	struct vm_heap *heap;
-	struct vm_cell **cells;
-	size_t count;
-	int traced;
-	struct vm_cell *fixed[FUNCTION_ROOTS_FIXED];
-};
-
-/* One Proxy invocation snapshots revocable edges and owns fresh trap methods and argument lists. */
-struct function_proxy_roots {
-	struct vm_realm *realm;
-	vm_value target;
-	vm_value handler;
-	vm_value method;
-	vm_value list;
-};
 
 /* Trace declarations are required by the cell-type initializers below. */
 static void function_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -75,260 +51,182 @@ const struct vm_cell_type vm_import_binding_type = {
 	"import binding", function_import_trace, NULL, VM_CELL_PRETENURE
 };
 
-static int function_retain(struct vm_realm *realm, const vm_value *values, unsigned value_count, const vm_value *args, unsigned count, struct function_roots *roots);
-static void function_release(struct function_roots *roots);
-static void function_roots_trace(struct vm_heap *heap, void *context);
-static int function_add_prototype(struct vm_realm *realm, struct vm_function *function);
-static int function_add_generator_prototype(struct vm_realm *realm, struct vm_function *function);
-static int function_define_first(struct vm_heap *heap, struct vm_object *object, unsigned which, uint32_t slot, vm_value key, vm_value value, uint32_t attributes);
-static int function_default_prototype(struct vm_realm *realm, vm_value target, struct vm_object *fallback, struct vm_object **prototype);
-static void function_proxy_trace(struct vm_heap *heap, void *context);
+static int function_init(struct vm_realm *realm, struct vm_function *function);
+static int function_add_prototype(struct vm_realm *realm, const vm_value *function);
+static int function_add_generator_prototype(struct vm_realm *realm, const vm_value *function);
+static int function_define_first(struct vm_heap *heap, const vm_value *object, unsigned which, uint32_t slot, vm_key key, const vm_value *value, uint32_t attributes);
+static int function_default_prototype(struct vm_realm *realm, vm_value target, vm_value fallback, vm_value *prototype);
 static int function_proxy_invoke(struct vm_realm *realm, vm_value callee, vm_value receiver, const vm_value *args, unsigned count, vm_value new_target, int construct, vm_value *result);
-static int function_run_native(struct vm_realm *realm, struct vm_function *function, vm_native native, vm_value this_value, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);
+static int function_run_native(struct vm_realm *realm, vm_native native, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
+static int function_run_reactions(struct vm_realm *realm, int status, vm_value *result);
 static void function_transfer_exception(struct vm_realm *caller, struct vm_realm *callee, int status);
 
 /*
- * Makes a native function with its realm, name and length properties.
- *
- * The configurable properties are neither writable nor enumerable.
- * Returns NULL when allocation or root registration fails.
+ * Makes the function of a native C function, with its realm and its name and
+ * length properties, which are configurable and neither writable nor
+ * enumerable.
  */
-struct vm_function *
-vm_function_create_native(
+int
+vm_function_new_native(
 	struct vm_realm *realm,
 	const char *name,
 	unsigned length,
-	vm_native native)
+	vm_native native,
+	vm_value *result)
 {
 	struct vm_heap *heap;
 	struct vm_function *function;
-	struct vm_string *text;
-	struct vm_cell *roots[3];
-	vm_value key;
-	unsigned index;
-	unsigned registered;
+	vm_value made;
+	vm_value text;
+	vm_value arity;
+	vm_key key;
+	size_t mark;
 	int error;
 
-	/* Retains a collectible realm before the first allocation and both unpublished cells. */
+	/* The function is read again after each allocation that follows its own. */
 	heap = realm->heap;
-	function = NULL;
-	roots[0] = NULL;
-	roots[1] = NULL;
-	roots[2] = NULL;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
+	vm_pin_local(heap, &text);
 
-	/* Collectible realms need an explicit input edge before the function can own them. */
-	if (realm->managed)
-		roots[0] = &realm->cell;
-
-	/* The acquisition count owns only slots successfully inserted into the heap registry. */
-	registered = 0;
-	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root_fast(heap, &roots[index]);
-		if (error != 0)
-			goto cleanup;
-
-		/* Cleanup owns this slot only after the heap registry has acquired it. */
-		registered++;
-	}
-
-	/* Allocates the function before publishing its shape or native state. */
+	/* The cell, whose fields are zero. */
 	function = vm_heap_alloc(heap, &vm_function_type, sizeof(*function));
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;
 	}
+	made = vm_value_cell(function);
 
-	/* Protects the newborn while initialization may allocate a cold root shape. */
-	roots[1] = &function->object.cell;
-	function->bound_target = VM_VALUE_UNDEFINED;
-	error = vm_object_init(heap, &function->object, realm->function_prototype);
+	/* An object of this realm, which keeps the realm when that is a cell. */
+	error = function_init(realm, function);
 	if (error != 0)
 		goto cleanup;
-
-	/* Retains only collectible realms without consulting retired manual owners. */
-	function->realm = realm;
-
-	/* The completed function supplies the durable edge only for collectible realms. */
-	if (realm->managed)
-		function->realm_owner = &realm->cell;
-
-	/* Initializes the native entry point and its ordinary function state. */
 	function->native = native;
-	function->object.kind = VM_KIND_FUNCTION;
-	function->data = VM_VALUE_UNDEFINED;
-	function->source = VM_VALUE_UNDEFINED;
-	function->scope = VM_VALUE_UNDEFINED;
-
-	/* The length key, then its configurable property. */
-	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
 	/* Records the native argument count without writable or enumerable attributes. */
-	error = function_define_first(heap, &function->object, VM_FIRST_LENGTH, 0U, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
+	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
+	arity = vm_value_int32((int32_t)length);
+	error = function_define_first(heap, &made, VM_FIRST_LENGTH, 0U, key, &arity, VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
-	/* Allocates the name before protecting it across subsequent key and shape allocations. */
-	text = vm_string_from_utf8(heap, name, strlen(name));
-	if (text == NULL) {
-		error = ENOMEM;
+	/* The name. */
+	error = vm_string_new_utf8(heap, name, strlen(name), &text);
+	if (error != 0)
 		goto cleanup;
-	}
-
-	/* Keeps the private name alive until its completed property owns it. */
-	roots[2] = &text->cell;
 	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
-
-	/* Publishes the name. */
-	error = function_define_first(heap, &function->object, VM_FIRST_NAME, 1U, key, vm_value_cell(text), VM_PROPERTY_CONFIGURABLE);
+	error = function_define_first(heap, &made, VM_FIRST_NAME, 1U, key, &text, VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
+
+	/* Only a whole function is given to the caller. */
+	*result = made;
 
 cleanup:
-	/* Releases only registrations acquired by this invocation on every outcome. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root_fast(heap, &roots[registered]);
-	}
-
-	/* Failed construction publishes no partially initialized result. */
+	/* A function that is not whole is nobody's. */
+	vm_pin_leave(heap, mark);
 	if (error != 0)
-		return NULL;
+		return error;
 
-	/* Succeeded: the complete native function owns its realm and name. */
-	return function;
+	/* Succeeded: the caller has the function. */
+	return 0;
 }
 
 /*
- * Makes a bytecode function from a realm and a checked code unit.
- *
- * Its name and length come from the code. Returns NULL on allocation failure.
+ * Makes the function of a checked code unit, with no environment; its name
+ * and its length come from the code.  What the makers of vm/core.h say holds
+ * for it.
  */
-struct vm_function *
-vm_function_create(
+int
+vm_function_new(
 	struct vm_realm *realm,
-	struct vm_code *code)
+	struct vm_code *code,
+	vm_value *result)
 {
 	struct vm_heap *heap;
 	struct vm_function *function;
-	struct vm_cell *roots[3];
-	vm_value key;
+	vm_value kept;
+	vm_value made;
+	vm_value arity;
 	vm_value name;
+	vm_key key;
 	uint32_t length;
-	unsigned index;
-	unsigned registered;
+	size_t mark;
 	int error;
 
-	/* Retains the input code, collectible realm and unpublished function for the whole factory. */
+	/* The code, which the function keeps only once it is made, and the function. */
 	heap = realm->heap;
-	function = NULL;
-	roots[0] = &code->cell;
-	roots[1] = NULL;
-	roots[2] = NULL;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept);
+	vm_pin_local(heap, &made);
+	vm_keep(&kept, code);
 
-	/* A collectible input realm cannot rely on an unpublished function's future edge. */
-	if (realm->managed)
-		roots[1] = &realm->cell;
-
-	/* Only completed registry insertions belong to the factory's cleanup path. */
-	registered = 0;
-	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root_fast(heap, &roots[index]);
-		if (error != 0)
-			goto cleanup;
-
-		/* Cleanup owns this slot only after the heap registry has acquired it. */
-		registered++;
-	}
-
-	/* Allocates a function without borrowing conservative caller retention. */
+	/* The cell, whose fields are zero. */
 	function = vm_heap_alloc(heap, &vm_function_type, sizeof(*function));
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;
 	}
+	made = vm_value_cell(function);
 
-	/* Protects the partially initialized cell before any shape allocation. */
-	roots[2] = &function->object.cell;
-	function->bound_target = VM_VALUE_UNDEFINED;
-	error = vm_object_init(heap, &function->object, realm->function_prototype);
+	/* An object of this realm, which keeps the realm when that is a cell. */
+	error = function_init(realm, function);
 	if (error != 0)
 		goto cleanup;
-
-	/* Retains only collectible realms without consulting retired manual owners. */
-	function->realm = realm;
-
-	/* The completed function supplies the durable edge only for collectible realms. */
-	if (realm->managed)
-		function->realm_owner = &realm->cell;
-
-	/* Initializes the bytecode entry point and its ordinary function state. */
 	function->code = code;
-	function->object.kind = VM_KIND_FUNCTION;
-	function->data = VM_VALUE_UNDEFINED;
-	function->source = VM_VALUE_UNDEFINED;
-	function->scope = VM_VALUE_UNDEFINED;
-
-	/* Uses the parameter count before a default or rest parameter when the code records it. */
-	length = code->parameter_count;
 
 	/* Explicit length metadata excludes parameters after the first default or rest. */
+	length = code->parameter_count;
 	if ((code->flags & VM_CODE_LENGTH) != 0U)
 		length = code->length;
-	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
 	/* Defines the ordinary configurable length. */
-	error = function_define_first(heap, &function->object, VM_FIRST_LENGTH, 0U, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
+	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
+	arity = vm_value_int32((int32_t)length);
+	error = function_define_first(heap, &made, VM_FIRST_LENGTH, 0U, key, &arity, VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
-	/* Uses the code-owned name, creating an empty string only when necessary. */
-	name = VM_VALUE_EMPTY;
-	if (code->name != NULL)
-		name = vm_value_cell(code->name);
-	if (name == VM_VALUE_EMPTY) {
-		code->name = vm_string_from_utf8(heap, "", 0);
+	/* Code without a name gets the empty one, for all its functions. */
+	if (code->name == NULL) {
+		code->name = vm_string_fixed_utf8(heap, "", 0);
 		if (code->name == NULL) {
 			error = ENOMEM;
 			goto cleanup;
 		}
-
-		/* The already rooted code now owns the generated name. */
 		vm_heap_barrier(heap, &code->cell, code->name);
-		name = vm_value_cell(code->name);
 	}
 
-	/* The name key, with the protected name published next. */
+	/* The name, which the code keeps. */
 	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
-
-	/* Completes the bytecode function's name property. */
-	error = function_define_first(heap, &function->object, VM_FIRST_NAME, 1U, key, name, VM_PROPERTY_CONFIGURABLE);
+	name = vm_value_cell(code->name);
+	error = function_define_first(heap, &made, VM_FIRST_NAME, 1U, key, &name, VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
 	/* An empty name is the default one until something defines name again (a call stack then shows the inferred name). */
 	if (code->name->length == 0U)
-		function->object.flags |= VM_OBJECT_DEFAULT_NAME;
+		vm_object_of(made)->flags |= VM_OBJECT_DEFAULT_NAME;
+
+	/* Only a whole function is given to the caller. */
+	*result = made;
 
 cleanup:
-	/* No input or partially initialized function remains pinned after return. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root_fast(heap, &roots[registered]);
-	}
-
-	/* Failed construction publishes no partially initialized result. */
+	/* The code is the function's now, or the caller's alone again. */
+	vm_pin_leave(heap, mark);
 	if (error != 0)
-		return NULL;
+		return error;
 
-	/* Succeeded: the function owns its checked code unit and name. */
-	return function;
+	/* Succeeded: the caller has the function. */
+	return 0;
 }
 
 /*
  * Makes a bytecode closure with its realm, code unit and captured environment.
  *
  * The environment may be NULL. Constructible code gives its closure a
- * prototype object. Returns NULL on allocation failure.
+ * prototype object. Returns NULL on allocation failure; the closure is good
+ * until the caller's next call that may collect.
  */
 struct vm_function *
 vm_closure_create(
@@ -338,82 +236,64 @@ vm_closure_create(
 {
 	struct vm_heap *heap;
 	struct vm_function *function;
-	struct vm_cell *roots[2];
-	unsigned index;
-	unsigned registered;
+	struct vm_object *parent;
+	vm_value captured;
+	vm_value made;
+	size_t mark;
 	int error;
 
-	/* Retains the captured environment while the bytecode factory owns code and realm inputs. */
+	/* The environment is the closure's only once that is made. */
 	heap = realm->heap;
-	function = NULL;
-	roots[0] = NULL;
-	roots[1] = NULL;
-
-	/* A captured environment needs ownership before the inner bytecode factory allocates. */
-	if (env != NULL)
-		roots[0] = &env->cell;
-
-	/* Only completed environment/output registrations belong to cleanup. */
-	registered = 0;
-	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root_fast(heap, &roots[index]);
-		if (error != 0)
-			goto cleanup;
-
-		/* Cleanup owns this slot only after the heap registry has acquired it. */
-		registered++;
-	}
+	mark = vm_pin_enter(heap);
+	captured = vm_value_cell(env);
+	vm_pin_argument(heap, &captured);
+	vm_pin_local(heap, &made);
 
 	/* Creates the function before allocating any private constructor prototype. */
-	function = vm_function_create(realm, code);
-	if (function == NULL) {
-		error = ENOMEM;
+	function = NULL;
+	error = vm_function_new(realm, code, &made);
+	if (error != 0)
 		goto cleanup;
-	}
 
-	/* Publishes the captured environment under a root retained until all properties are complete. */
-	roots[1] = &function->object.cell;
-	function->env = env;
-	vm_heap_barrier(heap, &function->object.cell, env);
+	/* The environment, from here on the closure's. */
+	function = vm_function_of(made);
+	function->env = vm_env_of(captured);
+	vm_heap_barrier(heap, &function->object.cell, function->env);
 
 	/* Ordinary constructors own a private prototype; class setup provides its own. */
 	if ((code->flags & VM_CODE_CONSTRUCTOR) != 0U && (code->flags & VM_CODE_CLASS) == 0U) {
-		error = function_add_prototype(realm, function);
+		error = function_add_prototype(realm, &made);
 		if (error != 0)
 			goto cleanup;
 	}
 
-	/* A generator keeps its private prototype and inherits from the realm's generator function prototype. */
+	/* A generator keeps its private prototype. */
 	if ((code->flags & VM_CODE_GENERATOR) != 0U) {
-		error = function_add_generator_prototype(realm, function);
+		error = function_add_generator_prototype(realm, &made);
 		if (error != 0)
 			goto cleanup;
-
-		/* The completed generator properties permit publishing its intrinsic parent. */
-		if ((code->flags & VM_CODE_ASYNC) != 0U) {
-			if (realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE] != NULL)
-				function->object.prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE];
-		} else if (realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE] != NULL) {
-			function->object.prototype = realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE];
-		}
 	}
 
-	/* An async function inherits from the realm's async function prototype. */
-	if ((code->flags & VM_CODE_ASYNC) != 0U && (code->flags & VM_CODE_GENERATOR) == 0U &&
-	    realm->intrinsics[VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE] != NULL)
-		function->object.prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE];
+	/* A generator and an async function inherit from the realm's prototype of their kind, where the realm has it. */
+	parent = NULL;
+	if ((code->flags & (VM_CODE_GENERATOR | VM_CODE_ASYNC)) == (VM_CODE_GENERATOR | VM_CODE_ASYNC)) {
+		parent = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE];
+	} else if ((code->flags & VM_CODE_GENERATOR) != 0U) {
+		parent = realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE];
+	} else if ((code->flags & VM_CODE_ASYNC) != 0U) {
+		parent = realm->intrinsics[VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE];
+	}
 
-	/* The prototype chosen above was older than the function's properties. */
-	vm_heap_barrier(heap, &function->object.cell, function->object.prototype);
+	/* That prototype may be younger than the closure. */
+	function = vm_function_of(made);
+	if (parent != NULL) {
+		function->object.prototype = parent;
+		vm_heap_barrier(heap, &function->object.cell, parent);
+	}
 
 cleanup:
-	/* Removes only this factory's successful root registrations. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root_fast(heap, &roots[registered]);
-	}
-
-	/* Failed construction publishes no partially initialized result. */
+	/* The environment is the closure's now, or the caller's alone again. */
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -422,63 +302,55 @@ cleanup:
 }
 
 /*
- * Makes an environment with a parent and initialized undefined slots.
- *
- * The parent may be NULL. Returns NULL on allocation or size overflow.
+ * Makes an environment of count slots, each undefined, inside another (NULL
+ * for none); what the makers of vm/core.h say holds for it.
  */
-struct vm_env *
-vm_env_create(
+int
+vm_env_new(
 	struct vm_heap *heap,
 	struct vm_env *parent,
-	uint32_t count)
+	uint32_t count,
+	vm_value *result)
 {
 	struct vm_env *env;
-	struct vm_cell *root;
+	vm_value outer;
 	vm_value *slots;
 	size_t slot_count;
 	size_t capacity;
 	size_t size;
+	size_t mark;
 	uint32_t index;
-	int error;
 
 	/* Rejects a slot count whose complete allocation would overflow the host's size type. */
 	slot_count = count;
 	capacity = (SIZE_MAX - sizeof(*env)) / sizeof(vm_value);
 	if (slot_count > capacity)
-		return NULL;
+		return ENOMEM;
 
-	/* Retains an otherwise unowned parent before the allocation can trigger collection. */
-	root = NULL;
+	/* The parent is read again after the allocation, which may collect. */
+	mark = vm_pin_enter(heap);
+	outer = vm_value_cell(parent);
+	vm_pin_argument(heap, &outer);
 
-	/* A non-null parent is the factory's only allocating input. */
-	if (parent != NULL)
-		root = &parent->cell;
-
-	/* Acquire parent ownership before requesting the complete child allocation. */
-	error = vm_heap_add_root_fast(heap, &root);
-	if (error != 0)
-		return NULL;
-
-	/* Allocates the header and slots before releasing temporary parent ownership. */
+	/* The header and the slots. */
 	size = sizeof(*env) + slot_count * sizeof(vm_value);
 	env = vm_heap_alloc(heap, &vm_env_type, size);
 	if (env == NULL) {
-		vm_heap_remove_root_fast(heap, &root);
-		return NULL;
+		vm_pin_leave(heap, mark);
+		return ENOMEM;
 	}
 
-	/* The checked child can retain its parent without any intervening allocation. */
-	vm_heap_remove_root_fast(heap, &root);
-
-	/* Publishes the parent and slot count without a further allocation. */
-	env->parent = parent;
+	/* The parent, and the slots as the program sees them first. */
+	env->parent = vm_env_of(outer);
 	env->count = count;
 	slots = vm_env_slots(env);
 	for (index = 0; index < count; index++)
 		slots[index] = VM_VALUE_UNDEFINED;
 
-	/* Succeeded: the environment retains its parent and initialized slots. */
-	return env;
+	/* Succeeded: the caller has the environment. */
+	*result = vm_value_cell(env);
+	vm_pin_leave(heap, mark);
+	return 0;
 }
 
 /*
@@ -500,22 +372,25 @@ vm_import_binding_create(
 	uint32_t slot)
 {
 	struct vm_import_binding *binding;
-	struct vm_cell *root;
-	int status;
+	vm_value target;
+	size_t mark;
 
-	/* A link always names a real slot; retain the target across allocation. */
+	/* A link always names a real slot. */
 	if (env == NULL || slot >= env->count)
 		return NULL;
-	root = &env->cell;
-	status = vm_heap_add_root_fast(heap, &root);
-	if (status != 0)
-		return NULL;
+
+	/* The environment is read again after the allocation, which may collect. */
+	mark = vm_pin_enter(heap);
+	target = vm_value_cell(env);
+	vm_pin_argument(heap, &target);
 	binding = vm_heap_alloc(heap, &vm_import_binding_type, sizeof(*binding));
-	vm_heap_remove_root_fast(heap, &root);
-	if (binding == NULL)
-		return NULL;
-	binding->env = env;
-	binding->slot = slot;
+	if (binding != NULL) {
+		binding->env = vm_env_of(target);
+		binding->slot = slot;
+	}
+	vm_pin_leave(heap, mark);
+
+	/* The binding, or NULL without memory. */
 	return binding;
 }
 
@@ -605,7 +480,9 @@ vm_function_make_method(
 	struct vm_heap *heap,
 	struct vm_function *function)
 {
-	vm_value key;
+	vm_value owner;
+	vm_key key;
+	size_t mark;
 	int deleted;
 	int error;
 
@@ -615,22 +492,40 @@ vm_function_make_method(
 	    (function->object.reserved & VM_FUNCTION_METHOD) != 0U)
 		return 0;
 
-	/* Its prototype property, which a script cannot delete, is made configurable and deleted; only then is it marked, so a failure leaves it as it was to be tried again. */
+	/* The function is read again after each of the two changes. */
+	mark = vm_pin_enter(heap);
+	owner = vm_value_cell(function);
+	vm_pin_argument(heap, &owner);
+
+	/* Its prototype property, which a script cannot delete, is made configurable and deleted. */
 	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
-	error = vm_object_define(heap, &function->object, key, VM_VALUE_UNDEFINED, VM_PROPERTY_CONFIGURABLE);
+	error = vm_property_put_own(heap, &owner, key, &vm_undefined_slot, VM_PROPERTY_CONFIGURABLE);
+	if (error != 0)
+		goto cleanup;
+	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
+	error = vm_object_delete(heap, vm_object_of(owner), key, &deleted);
+	if (error != 0)
+		goto cleanup;
+
+	/* Only now is it marked, so a failure leaves it as it was to be tried again. */
+	vm_object_of(owner)->reserved |= VM_FUNCTION_METHOD;
+
+cleanup:
+	/* The function is the caller's alone again. */
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;
-	error = vm_object_delete(heap, &function->object, key, &deleted);
-	if (error != 0)
-		return error;
-	function->object.reserved |= VM_FUNCTION_METHOD;
+
+	/* Succeeded: the function is a method. */
 	return 0;
 }
 
 /*
  * Finds a new object's prototype through GetPrototypeFromConstructor.
  *
- * Uses new.target's prototype property or a realm-specific fallback.
+ * Uses new.target's prototype property or a realm-specific fallback, which
+ * may be NULL.  The prototype is good until the caller's next call that may
+ * collect; after a failure it is not written.
  */
 int
 vm_construct_prototype(
@@ -639,66 +534,66 @@ vm_construct_prototype(
 	struct vm_object *fallback,
 	struct vm_object **prototype)
 {
-	struct function_roots roots;
+	struct vm_heap *heap;
 	struct vm_property property;
 	struct vm_object *target;
-	vm_value inputs[2];
-	vm_value key;
+	vm_value chosen;
 	vm_value value;
+	vm_key key;
+	size_t mark;
 	int is_object;
 	int found;
 	int status;
 
-	/* An object property of new.target's own, read with no getter, allocates and runs nothing: no roots. */
-	key = vm_common_key(realm->heap, VM_COMMON_KEY_PROTOTYPE);
+	/* An object property of new.target's own, read with no getter, allocates and runs nothing. */
+	heap = realm->heap;
+	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
 	is_object = vm_value_is_object(new_target);
 	if (is_object) {
-		target = (struct vm_object *)vm_value_as_cell(new_target);
+		target = vm_object_of(new_target);
 		if (target->kind != VM_KIND_PROXY && target->native_operations == NULL &&
 		    (target->flags & VM_OBJECT_LAZY_SLOTS) == 0U) {
 			found = vm_object_get_own_ordinary(target, key, &property);
 			if (found && (property.attributes & VM_PROPERTY_ACCESSOR) == 0U &&
 			    vm_value_is_object(*property.value)) {
-				*prototype = (struct vm_object *)vm_value_as_cell(*property.value);
+				*prototype = vm_object_of(*property.value);
 				return 0;
 			}
 		}
 	}
 
-	/* Direct GetPrototypeFromConstructor callers may have no VM execution frame. */
-	inputs[0] = new_target;
-	inputs[1] = VM_VALUE_UNDEFINED;
-	if (fallback != NULL)
-		inputs[1] = vm_value_cell(fallback);
-	status = function_retain(realm, inputs, 2, NULL, 0, &roots);
-	if (status != 0)
-		return status;
+	/* A getter may run any script: the target and the fallback are kept over it. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &new_target);
+	chosen = vm_value_cell(fallback);
+	vm_pin_argument(heap, &chosen);
+	vm_pin_local(heap, &value);
 
-	/* The prototype key, while the target and fallback are preserved. */
-	*prototype = fallback;
-
-	/* The getter may invoke script, reenter native code or collect the heap. */
-	status = vm_get(realm, new_target, key, &value);
+	/* The property, as the script sees it. */
+	status = vm_property_get(realm, &new_target, key, &value);
 	if (status != 0)
 		goto cleanup;
 
-	/* Uses an explicit object prototype or the target realm's default intrinsic. */
+	/* An object is the prototype; otherwise the default is the one of the target's own realm. */
 	is_object = vm_value_is_object(value);
 	if (is_object) {
-		*prototype = (struct vm_object *)vm_value_as_cell(value);
+		chosen = value;
 	} else {
-		status = function_default_prototype(realm, new_target, fallback, prototype);
+		status = function_default_prototype(realm, new_target, chosen, &chosen);
 		if (status != 0)
 			goto cleanup;
 	}
 
+	/* The caller has the object, or NULL when that is the fallback. */
+	*prototype = vm_object_of(chosen);
+
 cleanup:
-	/* No temporary target, fallback or realm root remains after the lookup. */
-	function_release(&roots);
+	/* The prototype is the caller's to keep. */
+	vm_pin_leave(heap, mark);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the prototype is available before the caller's next allocation. */
+	/* Succeeded: the prototype is there for the caller's next allocation. */
 	return 0;
 }
 
@@ -714,7 +609,6 @@ vm_construct_this(
 	vm_value *object)
 {
 	struct vm_object *prototype;
-	struct vm_object *made;
 	int status;
 
 	/* The prototype. */
@@ -723,261 +617,194 @@ vm_construct_this(
 		return status;
 
 	/* The object. */
-	made = vm_object_create(realm->heap, prototype);
-	if (made == NULL)
-		return ENOMEM;
+	status = vm_object_new(realm->heap, prototype, object);
+	if (status != 0)
+		return status;
 
-	/* Succeeded: the new object. */
-	*object = vm_value_cell(made);
+	/* Succeeded: the caller has the new object. */
 	return 0;
 }
 
 /*
- * Calls a function with its receiver and arguments and stores its result.
+ * Calls a function with its receiver and arguments and stores its result; a
+ * value that is none is a TypeError of the caller's realm.
  *
  * Returns 0, VM_THROWN with the realm's exception set, or an errno value.
  */
 int
-vm_call(
+vm_function_call(
 	struct vm_realm *realm,
-	vm_value callee,
-	vm_value this_value,
+	const vm_value *callee,
+	const vm_value *this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_function *function;
-	struct vm_realm *native_realm;
-	struct vm_realm *saved_caller;
+	struct vm_heap *heap;
 	struct vm_object *object;
-	struct function_roots roots;
+	struct vm_function *function;
+	struct vm_realm *entered;
+	struct vm_realm *saved_caller;
 	vm_value inputs[2];
+	size_t mark;
 	int callable;
 	int status;
 
-	/* Rejects a non-callable value with a TypeError in the caller's realm. */
+	/* The result may be the slot of either input, which are not read there any more. */
+	inputs[0] = *callee;
+	inputs[1] = *this_value;
 	*result = VM_VALUE_UNDEFINED;
-	callable = vm_value_is_callable(callee);
-	if (!callable) {
-		/* Error construction may collect an otherwise unowned managed caller realm. */
-		status = function_retain(realm, NULL, 0, NULL, 0, &roots);
-		if (status != 0)
-			return status;
 
-		/* The refusal is the same TypeError a bytecode call of the value throws. */
-		status = vm_throw_type_error(realm, "value is not a function");
-		goto cleanup;
-	}
+	/* The refusal is the same TypeError a bytecode call of the value throws. */
+	callable = vm_value_is_callable(inputs[0]);
+	if (!callable)
+		return vm_throw_type_error(realm, "value is not a function");
 
-	/* Retains the direct callee, receiver, arguments and caller realm across reentrant execution. */
-	inputs[0] = callee;
-	inputs[1] = this_value;
-	status = function_retain(realm, inputs, 2, args, count, &roots);
-	if (status != 0)
-		return status;
+	/* The function keeps its realm, whose exception is read when it has returned. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local_values(heap, inputs, 2U);
 
 	/* An exotic callable uses its own dispatch before any ordinary function fields are inspected. */
-	object = (struct vm_object *)vm_value_as_cell(callee);
+	object = vm_object_of(inputs[0]);
 	if (object->kind == VM_KIND_PROXY) {
-		status = function_proxy_invoke(realm, callee, this_value, args, count, VM_VALUE_UNDEFINED, 0, result);
+		status = function_proxy_invoke(realm, inputs[0], inputs[1], args, count, VM_VALUE_UNDEFINED, 0, result);
 		goto cleanup;
 	}
 
-	/* Rejects a class constructor invoked without new. */
-	function = (struct vm_function *)vm_value_as_cell(callee);
-	if (function->code != NULL &&
-	    (function->code->flags & VM_CODE_CLASS) != 0U) {
+	/* A class constructor is not to be called without new. */
+	function = vm_function_of(inputs[0]);
+	if (function->code != NULL && (function->code->flags & VM_CODE_CLASS) != 0U) {
 		status = vm_throw_class_call(realm, function);
-		if (status != 0)
-			goto cleanup;
-
-		/* Successful refusal still completes through the same ownership cleanup. */
 		goto cleanup;
 	}
 
-	/* Runs script code in the callee's realm, including suspended functions. */
+	/* Script code, a suspended function's too, runs in the function's own realm. */
 	if (function->code != NULL) {
-		status = vm_interpret(
-		    function->realm,
-		    function,
-		    this_value,
-		    args,
-		    count,
-		    result);
-		if (status != 0) {
-			function_transfer_exception(realm, function->realm, status);
-			goto cleanup;
-		}
-	} else {
-		/* A native-less function cannot be executed. */
-		if (function->native == NULL) {
-			status = ENOSYS;
-			goto cleanup;
-		}
-
-		/* Preserves the native caller's callee and construction state. */
-		/* Bound forwarding has no execution context of its own; ordinary natives enter their creation realm. */
-		native_realm = function->realm;
-		if (function->bound_target != VM_VALUE_UNDEFINED)
-			native_realm = realm;
-		saved_caller = native_realm->caller;
-		native_realm->caller = realm;
-		status = function_run_native(
-		    native_realm,
-		    function,
-		    function->native,
-		    this_value,
-		    args,
-		    count,
-		    VM_VALUE_UNDEFINED,
-		    result);
-		native_realm->caller = saved_caller;
-		if (status != 0) {
-			function_transfer_exception(realm, native_realm, status);
-			goto cleanup;
-		}
+		entered = function->realm;
+		status = vm_interpret(entered, function, inputs[1], args, count, result);
+		if (status != 0)
+			function_transfer_exception(realm, entered, status);
+		goto cleanup;
 	}
+
+	/* A native-less function cannot be executed. */
+	if (function->native == NULL) {
+		status = ENOSYS;
+		goto cleanup;
+	}
+
+	/* A bound function forwards from the caller's realm; any other native runs in the realm it was made in. */
+	entered = function->realm;
+	if (function->bound_target != VM_VALUE_UNDEFINED)
+		entered = realm;
+
+	/* The native is told which realm called it. */
+	saved_caller = entered->caller;
+	entered->caller = realm;
+	status = function_run_native(entered, function->native, &inputs[0], &inputs[1], args, count, &vm_undefined_slot, result);
+	entered->caller = saved_caller;
+	if (status != 0)
+		function_transfer_exception(realm, entered, status);
 
 cleanup:
-	/* Unwinds direct input ownership after any foreign exception has reached its caller. */
-	function_release(&roots);
+	/* A foreign exception has reached the caller, who may let the function go now. */
+	vm_pin_leave(heap, mark);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the callee's result is available in the caller. */
+	/* Succeeded: the caller has what the function returned. */
 	return 0;
 }
 
 /*
- * Constructs an object with a constructor and new.target from C.
+ * Constructs an object with a constructor, as new does, for new_target
+ * (usually the constructor itself).
  *
  * Bytecode runs with a new receiver from new.target's prototype; a native
  * makes its own. Returns 0, VM_THROWN or an errno value.
  */
 int
-vm_construct(
+vm_function_construct(
 	struct vm_realm *realm,
-	vm_value constructor,
+	const vm_value *constructor,
 	const vm_value *args,
 	unsigned count,
-	vm_value new_target,
+	const vm_value *new_target,
 	vm_value *result)
 {
-	struct vm_function *function;
-	struct vm_realm *native_realm;
+	struct vm_heap *heap;
 	struct vm_object *object;
-	struct function_roots roots;
-	vm_value inputs[2];
+	struct vm_function *function;
+	struct vm_realm *entered;
 	struct vm_object *prototype;
-	struct vm_object *made;
+	vm_value inputs[2];
+	vm_value made;
+	size_t mark;
 	int is_constructor;
 	int status;
 
-	/* Rejects a non-constructor in the caller's realm. */
+	/* The result may be the slot of either input, which are not read there any more. */
+	inputs[0] = *constructor;
+	inputs[1] = *new_target;
 	*result = VM_VALUE_UNDEFINED;
-	is_constructor = vm_value_is_constructor(constructor);
-	if (!is_constructor) {
-		/* Error construction may collect an otherwise unowned managed caller realm. */
-		status = function_retain(realm, NULL, 0, NULL, 0, &roots);
-		if (status != 0)
-			return status;
 
-		/* Preserve the existing TypeError refusal before validating direct arguments. */
-		status = vm_throw_type_error(realm, "value is not a constructor");
-		if (status != 0)
-			goto cleanup;
+	/* A value that does not construct is a TypeError of the caller's realm. */
+	is_constructor = vm_value_is_constructor(inputs[0]);
+	if (!is_constructor)
+		return vm_throw_type_error(realm, "value is not a constructor");
 
-		/* Successful refusal uses the same temporary realm ownership cleanup. */
-		goto cleanup;
-	}
-
-	/* Constructor input ownership begins before any prototype getter or receiver allocation. */
-	inputs[0] = constructor;
-	inputs[1] = new_target;
-	status = function_retain(realm, inputs, 2, args, count, &roots);
-	if (status != 0)
-		return status;
+	/* The constructor keeps its realm, whose exception is read when it has returned. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local_values(heap, inputs, 2U);
+	vm_pin_local(heap, &made);
 
 	/* An exotic constructor forwards the original new.target through its own Construct method. */
-	object = (struct vm_object *)vm_value_as_cell(constructor);
+	object = vm_object_of(inputs[0]);
 	if (object->kind == VM_KIND_PROXY) {
-		status = function_proxy_invoke(realm, constructor, VM_VALUE_UNDEFINED, args, count, new_target, 1, result);
+		status = function_proxy_invoke(realm, inputs[0], VM_VALUE_UNDEFINED, args, count, inputs[1], 1, result);
 		goto cleanup;
 	}
 
-	/* A native constructor creates its object in its own realm. */
-	function = (struct vm_function *)vm_value_as_cell(constructor);
+	/* A bound function forwards from the caller's realm; any other native makes its object in its own. */
+	function = vm_function_of(inputs[0]);
+	entered = function->realm;
 	if (function->code == NULL) {
-		/* Bound forwarding has no execution context of its own; ordinary natives enter their creation realm. */
-		native_realm = function->realm;
 		if (function->bound_target != VM_VALUE_UNDEFINED)
-			native_realm = realm;
-		status = function_run_native(
-		    native_realm,
-		    function,
-		    function->construct,
-		    VM_VALUE_UNDEFINED,
-		    args,
-		    count,
-		    new_target,
-		    result);
-		if (status != 0) {
-			function_transfer_exception(realm, native_realm, status);
-			goto cleanup;
-		}
-	} else if ((function->code->flags & VM_CODE_DERIVED) != 0U) {
-		/* A derived constructor's super call supplies this. */
-		status = vm_interpret_construct(
-		    function->realm,
-		    function,
-		    VM_VALUE_EMPTY,
-		    args,
-		    count,
-		    new_target,
-		    result);
-		if (status != 0) {
-			function_transfer_exception(realm, function->realm, status);
-			goto cleanup;
-		}
-	} else {
-		/* Ordinary construction resolves new.target before entering the callee's execution context. */
-		status = vm_construct_prototype(
-		    realm,
-		    new_target,
-		    realm->object_prototype,
-		    &prototype);
+			entered = realm;
+		status = function_run_native(entered, function->construct, &inputs[0], &vm_undefined_slot, args, count, &inputs[1], result);
+		if (status != 0)
+			function_transfer_exception(realm, entered, status);
+		goto cleanup;
+	}
+
+	/* A derived constructor's super call supplies this; for any other the object is made before its code runs. */
+	made = VM_VALUE_EMPTY;
+	if ((function->code->flags & VM_CODE_DERIVED) == 0U) {
+		/* Ordinary construction resolves new.target before entering the constructor's execution context. */
+		status = vm_construct_prototype(realm, inputs[1], realm->object_prototype, &prototype);
 		if (status != 0)
 			goto cleanup;
 
-		/* Makes the ordinary constructor's receiver in the shared heap. */
-		made = vm_object_create(function->realm->heap, prototype);
-		if (made == NULL) {
-			status = ENOMEM;
+		/* The realms of a heap share it. */
+		status = vm_object_new(heap, prototype, &made);
+		if (status != 0)
 			goto cleanup;
-		}
-
-		/* Runs the constructor without losing its realm or new.target. */
-		status = vm_interpret_construct(
-		    function->realm,
-		    function,
-		    vm_value_cell(made),
-		    args,
-		    count,
-		    new_target,
-		    result);
-		if (status != 0) {
-			function_transfer_exception(realm, function->realm, status);
-			goto cleanup;
-		}
 	}
 
+	/* Runs the constructor without losing its realm or new.target. */
+	status = vm_interpret_construct(entered, vm_function_of(inputs[0]), made, args, count, inputs[1], result);
+	if (status != 0)
+		function_transfer_exception(realm, entered, status);
+
 cleanup:
-	/* Releases direct constructor inputs only after execution and exception transfer finish. */
-	function_release(&roots);
+	/* A foreign exception has reached the caller, who may let the constructor go now. */
+	vm_pin_leave(heap, mark);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the constructor's object is available to the caller. */
+	/* Succeeded: the caller has the constructor's object. */
 	return 0;
 }
 
@@ -1038,7 +865,8 @@ vm_throw_stack(
 /*
  * Makes the metadata of a script (see struct vm_script_source): its URL and
  * the base URL of its import() calls (each NULL when not known) and
- * VM_SOURCE_* flags.  Returns NULL without memory.
+ * VM_SOURCE_* flags.  The strings stay where they are.  Returns NULL without
+ * memory.
  */
 struct vm_script_source *
 vm_script_source_create(
@@ -1048,32 +876,20 @@ vm_script_source_create(
 	uint32_t flags)
 {
 	struct vm_script_source *source;
-	struct vm_cell *roots[2];
-	unsigned registered;
-	unsigned index;
+	vm_value kept[2];
+	size_t mark;
 
 	/* The strings stay reachable while the cell is allocated, which may collect. */
-	roots[0] = NULL;
-	roots[1] = NULL;
-	if (url != NULL)
-		roots[0] = &url->cell;
-	if (base != NULL)
-		roots[1] = &base->cell;
-	registered = 0;
-	for (index = 0; index < 2U; index++) {
-		if (vm_heap_add_root_fast(heap, &roots[index]) != 0)
-			break;
-		registered++;
-	}
-	source = NULL;
-	if (registered == 2U)
-		source = vm_heap_alloc(heap, &vm_script_source_type, sizeof(*source));
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root_fast(heap, &roots[registered]);
-	}
+	mark = vm_pin_enter(heap);
+	vm_keep(&kept[0], url);
+	vm_keep(&kept[1], base);
+	vm_pin_local_values(heap, kept, 2U);
+	source = vm_heap_alloc(heap, &vm_script_source_type, sizeof(*source));
+	vm_pin_leave(heap, mark);
 	if (source == NULL)
 		return NULL;
+
+	/* What is known of the script, and nothing of a maker yet. */
 	source->url = url;
 	source->base = base;
 	source->flags = flags;
@@ -1104,12 +920,13 @@ vm_script_source_set_origin(
 {
 	/* The maker and its script, kept by the old cell. */
 	source->origin_name = name;
-	source->origin_source = origin;
-	source->origin_line = line;
-	source->origin_column = column;
 	if (name != NULL)
 		vm_heap_barrier(heap, &source->cell, &name->cell);
-	vm_heap_barrier_value(heap, &source->cell, origin);
+	vm_write(heap, source, &source->origin_source, origin);
+
+	/* The place of the call. */
+	source->origin_line = line;
+	source->origin_column = column;
 
 	/* Succeeded: the origin is recorded. */
 	return;
@@ -1202,147 +1019,10 @@ vm_function_debug_name(
 	return NULL;
 }
 
-/* Owns direct invocation values without depending on conservative C-stack scanning. */
-static int
-function_retain(
-	struct vm_realm *realm,
-	const vm_value *values,
-	unsigned value_count,
-	const vm_value *args,
-	unsigned count,
-	struct function_roots *roots)
-{
-	vm_value value;
-	size_t total;
-	size_t capacity;
-	size_t index;
-	int is_cell;
-	int status;
-
-	/* Initializes resumable cleanup before validating or allocating the temporary slot array. */
-	roots->heap = realm->heap;
-	roots->cells = NULL;
-	roots->count = 0;
-	roots->traced = 0;
-
-	/* Nonempty direct argument lists must have actual storage to snapshot into roots. */
-	if (count != 0 && args == NULL)
-		return EINVAL;
-
-	/* Bounds the complete realm, fixed-input and argument root array on this host. */
-	capacity = SIZE_MAX / sizeof(*roots->cells);
-	total = value_count;
-	if (total >= capacity)
-		return ENOMEM;
-	total++;
-
-	/* The remaining root-array capacity must hold every direct argument. */
-	if ((size_t)count > capacity - total)
-		return ENOMEM;
-	total += count;
-
-	/* A few cells fit the invocation's own array; more take an allocation. */
-	if (total <= FUNCTION_ROOTS_FIXED) {
-		memset(roots->fixed, 0, sizeof(roots->fixed));
-		roots->cells = roots->fixed;
-	} else {
-		roots->cells = calloc(total, sizeof(*roots->cells));
-		if (roots->cells == NULL)
-			return ENOMEM;
-	}
-
-	/* Manual realms have their permanent tracer; collectible realms require an invocation edge. */
-	if (realm->managed)
-		roots->cells[0] = &realm->cell;
-
-	/* Snapshot fixed values and arguments before registration can fail partway. */
-	for (index = 1; index < total; index++) {
-		if (index <= value_count) {
-			value = values[index - 1];
-		} else {
-			value = args[index - value_count - 1];
-		}
-
-		/* Only actual cells enter the collector's pointer-root registry. */
-		is_cell = vm_value_is_cell(value);
-		if (is_cell)
-			roots->cells[index] = vm_value_as_cell(value);
-	}
-
-	/*
-	 * The cells are marked by value, never moved: the caller's argument
-	 * list (which may be C memory) still holds them.  Registration uses
-	 * ordinary C allocation, so no VM participant can collect during
-	 * acquisition.
-	 */
-	roots->count = total;
-	status = vm_heap_add_tracer_fast(roots->heap, function_roots_trace, roots);
-	if (status != 0) {
-		function_release(roots);
-		return status;
-	}
-	roots->traced = 1;
-
-	/* Succeeded: all direct cell inputs and the collectible realm have invocation ownership. */
-	return 0;
-}
-
-/* Marks the cells an invocation retains, by value (pinned where they are). */
-static void
-function_roots_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct function_roots *roots;
-	size_t index;
-
-	roots = context;
-	for (index = 0; index < roots->count; index++)
-		vm_heap_mark(heap, roots->cells[index]);
-}
-
-/* Releases only roots acquired by the matching invocation's successful registrations. */
-static void
-function_release(
-	struct function_roots *roots)
-{
-	/* Remove the tracer before releasing the C storage it reads. */
-	if (roots->traced) {
-		vm_heap_remove_tracer_fast(roots->heap, function_roots_trace, roots);
-		roots->traced = 0;
-	}
-
-	/* Root storage is no longer referenced by the collector registry (the fixed array is the invocation's own). */
-	if (roots->cells != roots->fixed)
-		free(roots->cells);
-	roots->cells = NULL;
-
-	/* Succeeded: invocation ownership no longer keeps any VM cell alive. */
-	return;
-}
-
-/* Retain snapshotted protocol participants and unpublished callback inputs across reentrant code. */
-static void
-function_proxy_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct function_proxy_roots *roots;
-
-	/* Only initialized tagged fields and a collectible caller realm enter this native ownership frame. */
-	roots = context;
-	if (roots->realm->managed)
-		vm_heap_mark(heap, &roots->realm->cell);
-	vm_heap_mark_value(heap, roots->target);
-	vm_heap_mark_value(heap, roots->handler);
-	vm_heap_mark_value(heap, roots->method);
-	vm_heap_mark_value(heap, roots->list);
-
-	/* Succeeded: every initialized invocation snapshot contributes its collector edge. */
-	return;
-}
-
-/* Invoke Proxy Call or Construct using actual traps and the original argument and new.target values. */
+/*
+ * Invokes a Proxy's Call or Construct: the trap of its handler, or, with no
+ * trap, its target with the original receiver, arguments and new.target.
+ */
 static int
 function_proxy_invoke(
 	struct vm_realm *realm,
@@ -1354,140 +1034,144 @@ function_proxy_invoke(
 	int construct,
 	vm_value *result)
 {
-	struct function_proxy_roots roots;
+	struct vm_heap *heap;
 	struct vm_proxy *proxy;
 	struct vm_object *object;
-	struct vm_object *list;
-	vm_value key;
-	vm_value index_key;
 	const char *method_name;
+	vm_value handler;
+	vm_value method;
+	vm_value list;
 	vm_value trap_args[3];
+	vm_key key;
+	vm_key index_key;
 	unsigned index;
+	size_t mark;
 	int is_object;
 	int status;
 
-	/* The outer dispatcher owns direct arguments while this frame owns revocable snapshots and fresh VM results. */
-	roots.realm = realm;
-	roots.target = callee;
-	roots.handler = VM_VALUE_UNDEFINED;
-	roots.method = VM_VALUE_UNDEFINED;
-	roots.list = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer_fast(realm->heap, function_proxy_trace, &roots);
-	if (status != 0)
-		return status;
+	/* The caller's values, which are kept over the traps, and an array of the arguments. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &callee);
+	vm_pin_argument(heap, &receiver);
+	vm_pin_argument(heap, &new_target);
+	vm_pin_local(heap, &handler);
+	vm_pin_local(heap, &method);
+	vm_pin_local(heap, &list);
+
+	/* What the trap is given. */
+	trap_args[0] = VM_VALUE_UNDEFINED;
+	trap_args[1] = VM_VALUE_UNDEFINED;
+	trap_args[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(heap, trap_args, 3U);
 
 	/* A missing trap can follow nested immutable Proxy targets without consuming another C recursion frame. */
 	for (;;) {
-		proxy = (struct vm_proxy *)vm_value_as_cell(roots.target);
+		proxy = (struct vm_proxy *)vm_object_of(callee);
 		if (proxy->handler == VM_VALUE_NULL) {
 			status = vm_throw_type_error(realm, "Cannot invoke a revoked Proxy");
 			goto cleanup;
 		}
 
-		/* Snapshot both original edges before GetMethod can revoke the record or collect its previous target. */
-		roots.handler = proxy->handler;
-		roots.target = proxy->target;
+		/* Both edges are read before the lookup of the trap, whose getter can revoke the Proxy. */
+		handler = proxy->handler;
+		callee = proxy->target;
+
+		/* The trap's name. */
 		method_name = "apply";
 		if (construct)
 			method_name = "construct";
-		key = vm_key_from_ascii(realm->heap, method_name);
+		key = vm_key_from_ascii(heap, method_name);
 		if (key == VM_VALUE_EMPTY) {
 			status = ENOMEM;
 			goto cleanup;
 		}
 
 		/* A nullish method falls back; every other value must be callable before any argument Array is allocated. */
-		status = vm_get_method(realm, roots.handler, key, &roots.method);
+		status = vm_method_get(realm, &handler, key, &method);
 		if (status != 0)
 			goto cleanup;
-		if (roots.method == VM_VALUE_UNDEFINED) {
-			object = (struct vm_object *)vm_value_as_cell(roots.target);
-			if (object->kind == VM_KIND_PROXY)
-				continue;
+		if (method != VM_VALUE_UNDEFINED)
+			break;
 
-			/* Forward exactly the original receiver or new.target to the final target operation. */
-			if (construct) {
-				status = vm_construct(realm, roots.target, args, count, new_target, result);
-			} else {
-				status = vm_call(realm, roots.target, receiver, args, count, result);
-			}
+		/* The target of a Proxy without the trap may be a Proxy itself. */
+		object = vm_object_of(callee);
+		if (object->kind == VM_KIND_PROXY)
+			continue;
 
-			/* Retire the fallback snapshot through the common cleanup path. */
-			goto cleanup;
-		}
-
-		/* A real trap receives a newly allocated dense Array owned before the first element definition. */
-		list = vm_array_create(realm->heap, realm->array_prototype);
-		if (list == NULL) {
-			status = ENOMEM;
-			goto cleanup;
-		}
-
-		/* Publish ownership of the fresh Array before defining its elements. */
-		roots.list = vm_value_cell(list);
-
-		/* Own default data properties cannot invoke inherited Array prototype setters. */
-		for (index = 0; index < count; index++) {
-			index_key = vm_value_int32((int32_t)index);
-			status = vm_object_define(realm->heap, list, index_key, args[index], VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				goto cleanup;
-		}
-
-		/* Apply and Construct share handler this but have distinct specified argument positions. */
-		trap_args[0] = roots.target;
+		/* Forwards exactly the original receiver or new.target to the final target operation. */
 		if (construct) {
-			trap_args[1] = roots.list;
-			trap_args[2] = new_target;
+			status = vm_function_construct(realm, &callee, args, count, &new_target, result);
 		} else {
-			trap_args[1] = receiver;
-			trap_args[2] = roots.list;
+			status = vm_function_call(realm, &callee, &receiver, args, count, result);
 		}
-
-		/* Invoke the selected trap with its specified handler receiver and three arguments. */
-		status = vm_call(realm, roots.method, roots.handler, trap_args, 3, result);
-		if (status != 0)
-			goto cleanup;
-		if (construct) {
-			is_object = vm_value_is_object(*result);
-			if (!is_object) {
-				/* An unused primitive result need not survive the TypeError allocation. */
-				*result = VM_VALUE_UNDEFINED;
-				status = vm_throw_type_error(realm, "Proxy construct trap must return an object");
-				goto cleanup;
-			}
-		}
-
-		/* A successful trap result needs no later allocation before returning to the original caller. */
 		goto cleanup;
 	}
 
-	/* Retire snapshots only after target or trap execution and all refusal reporting have finished. */
+	/* The trap receives a new dense Array of the arguments. */
+	status = vm_array_new(heap, realm->array_prototype, &list);
+	if (status != 0)
+		goto cleanup;
+
+	/* Own default data properties cannot invoke inherited Array prototype setters. */
+	for (index = 0; index < count; index++) {
+		index_key = vm_value_int32((int32_t)index);
+		status = vm_property_put_own(heap, &list, index_key, &args[index], VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* Apply and Construct share the handler as this but have distinct specified argument positions. */
+	trap_args[0] = callee;
+	if (construct) {
+		trap_args[1] = list;
+		trap_args[2] = new_target;
+	} else {
+		trap_args[1] = receiver;
+		trap_args[2] = list;
+	}
+
+	/* Invokes the trap with its handler and three arguments. */
+	status = vm_function_call(realm, &method, &handler, trap_args, 3, result);
+	if (status != 0)
+		goto cleanup;
+
+	/* Only an object is what a construct trap may return. */
+	is_object = vm_value_is_object(*result);
+	if (construct && !is_object) {
+		*result = VM_VALUE_UNDEFINED;
+		status = vm_throw_type_error(realm, "Proxy construct trap must return an object");
+	}
+
 cleanup:
-	vm_heap_remove_tracer_fast(realm->heap, function_proxy_trace, &roots);
+	/* The target or the trap has run, and every refusal is reported. */
+	vm_pin_leave(heap, mark);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the original caller receives the complete Call or Construct result. */
+	/* Succeeded: the caller has the complete Call or Construct result. */
 	return 0;
 }
 
-/* Resolves a default intrinsic in a direct function target's own realm. */
+/*
+ * Finds the default prototype of a direct function target's own realm: the
+ * one that is to that realm what fallback (an object, or the value of no
+ * cell) is to realm.  *prototype may be the slot of fallback.
+ */
 static int
 function_default_prototype(
 	struct vm_realm *realm,
 	vm_value target,
-	struct vm_object *fallback,
-	struct vm_object **prototype)
+	vm_value fallback,
+	vm_value *prototype)
 {
-	struct vm_cell *cell;
 	struct vm_object *object;
 	struct vm_proxy *proxy;
 	struct vm_function *function;
 	struct vm_realm *target_realm;
 	unsigned index;
 	int callable;
-	int status;
+	int same;
 
 	/* Host-provided nonfunctions retain the explicit default chosen by their caller. */
 	*prototype = fallback;
@@ -1497,18 +1181,11 @@ function_default_prototype(
 
 	/* GetFunctionRealm follows immutable Proxy and bound targets without interpreting JS private data. */
 	for (;;) {
-		cell = vm_value_as_cell(target);
-		object = (struct vm_object *)cell;
+		object = vm_object_of(target);
 		if (object->kind == VM_KIND_PROXY) {
 			proxy = (struct vm_proxy *)object;
-			if (proxy->handler == VM_VALUE_NULL) {
-				status = vm_throw_type_error(realm, "Cannot obtain realm of a revoked Proxy");
-				if (status != 0)
-					return status;
-
-				/* Succeeded: the VM accepted the revocation exception report. */
-				return 0;
-			}
+			if (proxy->handler == VM_VALUE_NULL)
+				return vm_throw_type_error(realm, "Cannot obtain realm of a revoked Proxy");
 
 			/* The target chain cannot change through user-visible assignments. */
 			target = proxy->target;
@@ -1516,13 +1193,10 @@ function_default_prototype(
 		}
 
 		/* Every remaining callable belongs to the actual ordinary function cell layout. */
-		function = (struct vm_function *)cell;
-		if (function->bound_target != VM_VALUE_UNDEFINED) {
-			target = function->bound_target;
-			continue;
-		}
-
-		break;
+		function = vm_function_of(target);
+		if (function->bound_target == VM_VALUE_UNDEFINED)
+			break;
+		target = function->bound_target;
 	}
 
 	/* The common same-realm case requires no intrinsic translation. */
@@ -1531,20 +1205,23 @@ function_default_prototype(
 		return 0;
 
 	/* Translate foundational prototypes stored outside the intrinsic registry. */
-	if (fallback == realm->object_prototype) {
-		*prototype = target_realm->object_prototype;
+	same = vm_same_object(fallback, vm_value_cell(realm->object_prototype));
+	if (same) {
+		*prototype = vm_value_cell(target_realm->object_prototype);
 		return 0;
 	}
 
 	/* A function default retains the target realm's Function.prototype identity. */
-	if (fallback == realm->function_prototype) {
-		*prototype = target_realm->function_prototype;
+	same = vm_same_object(fallback, vm_value_cell(realm->function_prototype));
+	if (same) {
+		*prototype = vm_value_cell(target_realm->function_prototype);
 		return 0;
 	}
 
 	/* An array default retains the target realm's Array.prototype identity. */
-	if (fallback == realm->array_prototype) {
-		*prototype = target_realm->array_prototype;
+	same = vm_same_object(fallback, vm_value_cell(realm->array_prototype));
+	if (same) {
+		*prototype = vm_value_cell(target_realm->array_prototype);
 		return 0;
 	}
 
@@ -1552,8 +1229,9 @@ function_default_prototype(
 	for (index = 0; index < VM_INTRINSICS; index++) {
 		if (realm->intrinsics[index] == NULL)
 			continue;
-		if (fallback == realm->intrinsics[index]) {
-			*prototype = target_realm->intrinsics[index];
+		same = vm_same_object(fallback, vm_value_cell(realm->intrinsics[index]));
+		if (same) {
+			*prototype = vm_value_cell(target_realm->intrinsics[index]);
 			return 0;
 		}
 	}
@@ -1563,58 +1241,27 @@ function_default_prototype(
 }
 
 /*
- * What a running native invocation keeps by value: the callee and new.target
- * it set aside, its arguments and its result.  The arguments may be registers
- * of the calling frame, slots the collector may move a cell out of, while a
- * native may have copied them into C memory that no scan sees
- * (Function.prototype.bind copies them into a calloc'd list before it
- * allocates); marking them by value keeps every argument where it is until the
- * native returns.
+ * Runs a native in its execution realm, with the realm's callee and
+ * new.target set aside meanwhile.
  *
- * A native may make its result in the slot it is given and let what runs
- * meanwhile collect.  The slot is its caller's, and may be where nothing else
- * looks (an element of a list in C memory that is not counted yet): what is
- * in it is kept from here, by value, for as long as the native runs.
+ * The callee, the receiver and new_target are slots none of which is the
+ * result's.  The frame keeps all the native was given for as long as it runs
+ * (vm_natives_trace).
  */
-struct function_invocation {
-	vm_value saved[2];
-	const vm_value *args;
-	unsigned count;
-	const vm_value *result;
-};
-
-/* Marks, by value (pinned where they are), what a running native invocation keeps. */
-static void
-function_invocation_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	const struct function_invocation *invocation;
-	unsigned index;
-
-	invocation = context;
-	vm_heap_mark_value(heap, invocation->saved[0]);
-	vm_heap_mark_value(heap, invocation->saved[1]);
-	for (index = 0; index < invocation->count; index++)
-		vm_heap_mark_value(heap, invocation->args[index]);
-	if (invocation->result != NULL)
-		vm_heap_mark_value(heap, *invocation->result);
-}
-
-/* Runs a native in its selected execution realm while retaining scoped callee/new.target state. */
 static int
 function_run_native(
 	struct vm_realm *realm,
-	struct vm_function *function,
 	vm_native native,
-	vm_value this_value,
+	const vm_value *callee,
+	const vm_value *this_value,
 	const vm_value *args,
 	unsigned count,
-	vm_value new_target,
+	const vm_value *new_target,
 	vm_value *result)
 {
 	struct vm_native_frame frame;
-	struct function_invocation invocation;
+	struct vm_heap *heap;
+	vm_value outer[2];
 	uint64_t queued;
 	size_t mark;
 	int status;
@@ -1626,72 +1273,136 @@ function_run_native(
 
 	/* The native's frame, above the bytecode frame that runs now, for a call stack captured while it runs. */
 	frame.outer = realm->natives;
-	frame.function = function;
-	frame.this_value = this_value;
+	frame.function = vm_function_of(*callee);
+	frame.this_value = *this_value;
 	frame.run = realm->running;
 	frame.base = 0;
-	frame.flags = new_target != VM_VALUE_UNDEFINED ? VM_FRAME_CONSTRUCT : 0U;
+	frame.flags = *new_target != VM_VALUE_UNDEFINED ? VM_FRAME_CONSTRUCT : 0U;
 	if (realm->running != NULL)
 		frame.base = vm_running_base(realm);
 
-	/* Retains suspended callee and new.target edges before temporarily replacing them, and pins the arguments and the result, none yet. */
+	/* The arguments, and the result, none yet. */
 	*result = VM_VALUE_UNDEFINED;
-	invocation.saved[0] = realm->callee;
-	invocation.saved[1] = realm->new_target;
-	invocation.args = args;
-	invocation.count = count;
-	invocation.result = result;
-	queued = realm->heap->reactions_queued;
-	status = vm_heap_add_tracer_fast(realm->heap, function_invocation_trace, &invocation);
-	if (status != 0)
-		return status;
+	frame.args = args;
+	frame.count = count;
+	frame.result = result;
 
-	/* The pins of the native's callers, which are all there are when it returns. */
-	mark = vm_pin_enter(realm->heap);
+	/* What the realm says of the native that runs already, below the pins of this one. */
+	heap = realm->heap;
+	queued = heap->reactions_queued;
+	mark = vm_pin_enter(heap);
+	outer[0] = realm->callee;
+	outer[1] = realm->new_target;
+	vm_pin_local_values(heap, outer, 2U);
 
-	/*
-	 * The function stays alive, and with it its realm (realm_owner), through
-	 * the copy in frame.function on the C stack, which the scan pins, as the
-	 * receiver in frame.this_value is; vm_call's roots hold them too when it
-	 * is the caller.
-	 */
-	realm->callee = vm_value_cell(function);
-	realm->new_target = new_target;
+	/* From here on the realm's own visit reaches the frame. */
+	realm->callee = *callee;
+	realm->new_target = *new_target;
 	realm->natives = &frame;
-	realm->heap->native_depth++;
-	status = native(realm, this_value, args, count, result);
+	heap->native_depth++;
+	status = native(realm, frame.this_value, args, count, result);
 
 	/* The native took off its own pins at most: with fewer left than it was given, a caller's value was in no slot meanwhile. */
-	if (realm->heap->head.pin_count != mark) {
-		assert(realm->heap->head.pin_count > mark);
-		realm->heap->head.pin_count = mark;
-	}
-	realm->heap->native_depth--;
-	realm->natives = frame.outer;
-	if (status != 0) {
-		/* What a failed native left in the slot is no result. */
-		invocation.result = NULL;
-		realm->callee = invocation.saved[0];
-		realm->new_target = invocation.saved[1];
-		if (realm->heap->reactions_queued != queued && realm->heap->reactions != NULL)
-			(void)realm->heap->reactions(realm, realm->heap->reactions_context, 1);
-		goto cleanup;
-	}
+	assert(heap->head.pin_count > mark);
 
 	/* Lets the suspended outer native observe its original invocation again. */
-	realm->callee = invocation.saved[0];
-	realm->new_target = invocation.saved[1];
-	if (realm->heap->reactions_queued != queued && realm->heap->reactions != NULL)
-		status = realm->heap->reactions(realm, realm->heap->reactions_context, 0);
+	heap->native_depth--;
+	realm->natives = frame.outer;
+	realm->callee = outer[0];
+	realm->new_target = outer[1];
+	vm_pin_leave(heap, mark);
 
-cleanup:
-	/* Suspended state returns to the realm before temporary roots are released. */
-	vm_heap_remove_tracer_fast(realm->heap, function_invocation_trace, &invocation);
+	/* The reactions the native left for its end. */
+	if (heap->reactions_queued != queued && heap->reactions != NULL)
+		status = function_run_reactions(realm, status, result);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the native produced its result with the outer state intact. */
 	return 0;
+}
+
+/*
+ * Runs what a native that ended with status left for its end, and reports
+ * how the call ends: a failure of the native's stays the call's.
+ */
+static int
+function_run_reactions(
+	struct vm_realm *realm,
+	int status,
+	vm_value *result)
+{
+	struct vm_heap *heap;
+	size_t mark;
+
+	/* What a failed native left in the slot is no result. */
+	heap = realm->heap;
+	if (status != 0) {
+		(void)heap->reactions(realm, heap->reactions_context, 1);
+		return status;
+	}
+
+	/* The result is kept from here too: its slot may be where nothing else looks (vm_natives_trace). */
+	mark = vm_pin_enter(heap);
+	vm_pin_local_values(heap, result, 1U);
+	status = heap->reactions(realm, heap->reactions_context, 0);
+	vm_pin_leave(heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the reactions ran, and the result is the native's. */
+	return 0;
+}
+
+/*
+ * Keeps what the native functions that run in a realm were given.
+ *
+ * Each function, receiver, argument and result is marked by value, which
+ * leaves its cell where it is.  The arguments may be registers of the calling
+ * frame, slots the collector may move a cell out of, while a native may have
+ * copied them into C memory that no scan sees
+ * (Function.prototype.bind copies them into a calloc'd list before it
+ * allocates).  The result is its caller's slot, and may be where nothing else
+ * looks (an element of a list in C memory that is not counted yet), while a
+ * native may make its result there and let what runs meanwhile collect.
+ *
+ * In the test of moving in which the C stack keeps nothing (VM_GC_TEST_STACK)
+ * all but the arguments are visited as slots, and the arguments not at all: a
+ * caller that forgot to pin them is to be noticed.
+ */
+void
+vm_natives_trace(
+	struct vm_heap *heap,
+	struct vm_realm *realm)
+{
+	struct vm_native_frame *frame;
+	unsigned index;
+	int strict;
+
+	/* Only the programs of that test have the switch. */
+	strict = 0;
+#if VM_GC_TEST_STACK
+	if (heap->move_blind != 0U)
+		strict = 1;
+#endif
+
+	/* Each native, innermost first. */
+	for (frame = realm->natives; frame != NULL; frame = frame->outer) {
+		/* The test's way. */
+		if (strict) {
+			VM_HEAP_VISIT_FIELD(heap, frame->function);
+			vm_heap_visit_value(heap, &frame->this_value);
+			vm_heap_visit_value(heap, frame->result);
+			continue;
+		}
+
+		/* Every other program's. */
+		vm_heap_mark(heap, &frame->function->object.cell);
+		vm_heap_mark_value(heap, frame->this_value);
+		for (index = 0; index < frame->count; index++)
+			vm_heap_mark_value(heap, frame->args[index]);
+		vm_heap_mark_value(heap, *frame->result);
+	}
 }
 
 /*
@@ -1787,13 +1498,8 @@ vm_transfer_exception(
  * bytecode and stores its result.
  *
  * The callee, receiver and arguments are registers of the calling frame on
- * the realm's VM stack, which the collector visits while the native runs, so
- * the call takes none of vm_call's invocation roots (which copy values that
- * may be anywhere in C memory).  function_run_native still pins the
- * arguments by value, for a native that copies them into C memory before it
- * allocates; the function and the receiver are pinned through its native
- * frame on the C stack.  Returns 0, VM_THROWN with the realm's exception
- * set, or an errno value.
+ * the realm's VM stack, which the collector visits while the native runs.
+ * Returns 0, VM_THROWN with the realm's exception set, or an errno value.
  */
 int
 vm_call_native_frame(
@@ -1804,7 +1510,10 @@ vm_call_native_frame(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_heap *heap;
 	struct vm_realm *saved_caller;
+	vm_value inputs[2];
+	size_t mark;
 	int status;
 
 	/* A native-less function cannot be executed. */
@@ -1812,11 +1521,19 @@ vm_call_native_frame(
 	if (function->native == NULL)
 		return ENOSYS;
 
+	/* The function and the receiver, whose registers the result may be written to. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	inputs[0] = vm_value_cell(function);
+	inputs[1] = this_value;
+	vm_pin_local_values(heap, inputs, 2U);
+
 	/* The native runs in the caller's realm, which is its own, and is told who called it. */
 	saved_caller = realm->caller;
 	realm->caller = realm;
-	status = function_run_native(realm, function, function->native, this_value, args, count, VM_VALUE_UNDEFINED, result);
+	status = function_run_native(realm, function->native, &inputs[0], &inputs[1], args, count, &vm_undefined_slot, result);
 	realm->caller = saved_caller;
+	vm_pin_leave(heap, mark);
 	return status;
 }
 
@@ -1833,8 +1550,23 @@ vm_construct_native_frame(
 	vm_value new_target,
 	vm_value *result)
 {
+	struct vm_heap *heap;
+	vm_value inputs[2];
+	size_t mark;
+	int status;
+
+	/* The constructor and new.target, whose registers the result may be written to. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	inputs[0] = vm_value_cell(function);
+	inputs[1] = new_target;
+	vm_pin_local_values(heap, inputs, 2U);
+
+	/* The native makes the object itself. */
 	*result = VM_VALUE_UNDEFINED;
-	return function_run_native(realm, function, function->construct, VM_VALUE_UNDEFINED, args, count, new_target, result);
+	status = function_run_native(realm, function->construct, &inputs[0], &vm_undefined_slot, args, count, &inputs[1], result);
+	vm_pin_leave(heap, mark);
+	return status;
 }
 
 /* Marks a function's environment, code, data and collectible child realm. */
@@ -1929,54 +1661,74 @@ function_import_trace(
 		VM_HEAP_VISIT_FIELD(heap, binding->env);
 }
 
-/* Gives a constructor its prototype object, whose constructor property points back. */
+/*
+ * Gives a new function, whose fields are zero, what every function has: an
+ * empty object of its realm's function prototype, and its realm.  Nothing in
+ * it collects.
+ */
 static int
-function_add_prototype(
+function_init(
 	struct vm_realm *realm,
 	struct vm_function *function)
 {
-	struct vm_heap *heap;
-	struct vm_object *parent;
-	struct vm_object *prototype;
-	struct vm_cell *root;
-	vm_value key;
 	int error;
 
-	/* The closure factory owns its function while this helper protects the unpublished prototype. */
-	heap = realm->heap;
-	root = NULL;
-	error = vm_heap_add_root_fast(heap, &root);
+	/* Every slot holds a value before a collection can look at it. */
+	function->bound_target = VM_VALUE_UNDEFINED;
+	function->data = VM_VALUE_UNDEFINED;
+	function->source = VM_VALUE_UNDEFINED;
+	function->scope = VM_VALUE_UNDEFINED;
+
+	/* The empty shape and the prototype. */
+	error = vm_object_init(realm->heap, &function->object, realm->function_prototype);
 	if (error != 0)
 		return error;
+	function->object.kind = VM_KIND_FUNCTION;
 
-	/* Chooses the realm's ordinary prototype before allocating the private child. */
-	parent = realm->object_prototype;
-	prototype = vm_object_create(heap, parent);
-	if (prototype == NULL) {
-		error = ENOMEM;
+	/* The realm, which the function keeps when that is a cell. */
+	function->realm = realm;
+	if (realm->managed)
+		function->realm_owner = &realm->cell;
+
+	/* Succeeded: the function has no code, native or property yet. */
+	return 0;
+}
+
+/* Gives a constructor, a new closure in a slot, its prototype object, whose constructor property points back. */
+static int
+function_add_prototype(
+	struct vm_realm *realm,
+	const vm_value *function)
+{
+	struct vm_heap *heap;
+	vm_value prototype;
+	vm_key key;
+	size_t mark;
+	int error;
+
+	/* The prototype is nobody's until the function has it. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &prototype);
+
+	/* An ordinary object of the realm. */
+	error = vm_object_new(heap, realm->object_prototype, &prototype);
+	if (error != 0)
 		goto cleanup;
-	}
-
-	/* The completed object remains protected until the function owns its property. */
-	root = &prototype->cell;
-	key = vm_common_key(heap, VM_COMMON_KEY_CONSTRUCTOR);
 
 	/* Defines the reciprocal writable and configurable constructor property. */
-	error = function_define_first(heap, prototype, VM_FIRST_CONSTRUCTOR, 0U, key, vm_value_cell(function), VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+	key = vm_common_key(heap, VM_COMMON_KEY_CONSTRUCTOR);
+	error = function_define_first(heap, &prototype, VM_FIRST_CONSTRUCTOR, 0U, key, function, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
-
-	/* The prototype key, to link the private prototype to its function. */
-	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* Publishes the private prototype with the ordinary writable-only descriptor. */
-	error = function_define_first(heap, &function->object, VM_FIRST_PROTOTYPE, 2U, key, vm_value_cell(prototype), VM_PROPERTY_WRITABLE);
-	if (error != 0)
-		goto cleanup;
+	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
+	error = function_define_first(heap, function, VM_FIRST_PROTOTYPE, 2U, key, &prototype, VM_PROPERTY_WRITABLE);
 
 cleanup:
-	/* Releases the temporary prototype root on both failure and successful publication. */
-	vm_heap_remove_root_fast(heap, &root);
+	/* The function has the prototype, or nobody. */
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;
 
@@ -1992,11 +1744,11 @@ cleanup:
 static int
 function_define_first(
 	struct vm_heap *heap,
-	struct vm_object *object,
+	const vm_value *object,
 	unsigned which,
 	uint32_t slot,
-	vm_value key,
-	vm_value value,
+	vm_key key,
+	const vm_value *value,
 	uint32_t attributes)
 {
 	struct vm_shape *shape;
@@ -2008,77 +1760,70 @@ function_define_first(
 		shape = heap->first_shapes[VM_FIRST_LENGTH];
 	if (which == VM_FIRST_PROTOTYPE)
 		shape = heap->first_shapes[VM_FIRST_NAME];
-	assert(object->shape == shape);
+	assert(vm_object_of(*object)->shape == shape);
 
 	/* A shape remembered takes the property in one step. */
 	shape = heap->first_shapes[which];
 	if (shape != NULL) {
-		error = vm_object_add_shaped(heap, object, shape, slot, value);
+		error = vm_object_add_shaped(heap, vm_object_of(*object), shape, slot, *value);
 		if (error != 0)
 			return error;
 		return 0;
 	}
 
 	/* The first time, the property is defined as any other, and its shape remembered. */
-	error = vm_object_define(heap, object, key, value, attributes);
+	error = vm_property_put_own(heap, object, key, value, attributes);
 	if (error != 0)
 		return error;
-	heap->first_shapes[which] = object->shape;
+	heap->first_shapes[which] = vm_object_of(*object)->shape;
 
 	/* Succeeded: the property is there and its shape is remembered. */
 	return 0;
 }
 
 /*
- * Gives a generator function its prototype object: the prototype of the
- * generators it makes, which inherits from %GeneratorPrototype% and has no
- * constructor property.
+ * Gives a generator function, a new closure in a slot, its prototype object:
+ * the prototype of the generators it makes, which inherits from
+ * %GeneratorPrototype% and has no constructor property.
  */
 static int
 function_add_generator_prototype(
 	struct vm_realm *realm,
-	struct vm_function *function)
+	const vm_value *function)
 {
 	struct vm_heap *heap;
 	struct vm_object *parent;
-	struct vm_object *prototype;
-	struct vm_cell *root;
-	vm_value key;
+	vm_value prototype;
+	vm_key key;
+	uint32_t flags;
+	size_t mark;
 	int error;
 
-	/* The closure factory owns its function while this helper protects the unpublished prototype. */
+	/* The prototype is nobody's until the function has it. */
 	heap = realm->heap;
-	root = NULL;
-	error = vm_heap_add_root_fast(heap, &root);
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &prototype);
+
+	/* The realm's prototype of generators, of the function's kind, where the realm has it. */
+	flags = vm_function_of(*function)->code->flags;
+	parent = realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE];
+	if ((flags & VM_CODE_ASYNC) != 0U)
+		parent = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE];
+	if (parent == NULL)
+		parent = realm->object_prototype;
+
+	/* The object. */
+	error = vm_object_new(heap, parent, &prototype);
 	if (error != 0)
-		return error;
-
-	/* Chooses the realm's ordinary prototype before allocating the private child. */
-	parent = realm->object_prototype;
-	if ((function->code->flags & VM_CODE_ASYNC) != 0U) {
-		if (realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE] != NULL)
-			parent = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE];
-	} else if (realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] != NULL) {
-		parent = realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE];
-	}
-	prototype = vm_object_create(heap, parent);
-	if (prototype == NULL) {
-		error = ENOMEM;
 		goto cleanup;
-	}
-
-	/* The completed object remains protected until the function owns its property. */
-	root = &prototype->cell;
-	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* Publishes the private prototype with the ordinary writable-only descriptor. */
-	error = vm_object_define(heap, &function->object, key, vm_value_cell(prototype), VM_PROPERTY_WRITABLE);
-	if (error != 0)
-		goto cleanup;
+	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
+	error = vm_property_put_own(heap, function, key, &prototype, VM_PROPERTY_WRITABLE);
 
 cleanup:
-	/* Releases the temporary prototype root on both failure and successful publication. */
-	vm_heap_remove_root_fast(heap, &root);
+	/* The function has the prototype, or nobody. */
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;
 

@@ -59,8 +59,8 @@
  * one.
  *
  * vm/vm.h includes this file at its end, after vm/gc.h; the bodies are in
- * vm/object.c, vm/access.c and vm/core.c.  The two makers of bytecode
- * functions and environments are declared in vm/bytecode.h.
+ * vm/object.c, vm/access.c, vm/function.c and vm/core.c.  The two makers of
+ * bytecode functions and environments are declared in vm/bytecode.h.
  */
 
 #ifndef KEILAND_BROWSER_VM_CORE_H
@@ -347,7 +347,8 @@ vm_text_to_number(
  * The same outside slots, for the files that do not hold their values so.
  * Each gives the function above the address of its own copy, which is on the
  * C stack for as long as the call runs, where a collector that scans the C
- * stack finds it by itself; so nothing is pinned.  The files that use them
+ * stack finds it by itself; so nothing is pinned, but for the arguments of
+ * vm_call and vm_construct, which may be elsewhere.  The files that use them
  * rely on such a collector.
  */
 
@@ -706,6 +707,82 @@ vm_get_own_descriptor(
 
 	/* Succeeded: reports whether the object has the property. */
 	return found;
+}
+
+/*
+ * Calls a function.  The arguments may be in memory the collector does not
+ * know: the list itself is known to it until the function returns, and is
+ * read at each collection, so its memory is neither freed nor moved before.
+ */
+static __inline int
+vm_call(
+	struct vm_realm *realm,
+	vm_value callee,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	size_t mark;
+	int status;
+
+	/* The list itself is pinned, whose values the collector may move. */
+	mark = vm_pin_enter(realm->heap);
+	if (count != 0U)
+		vm_pin_local_values(realm->heap, (vm_value *)args, count);
+	status = vm_function_call(realm, &callee, &this_value, args, count, result);
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has what the function returned. */
+	return 0;
+}
+
+/* Constructs an object, as new does.  The arguments may be where those of vm_call may, and their memory stays as long. */
+static __inline int
+vm_construct(
+	struct vm_realm *realm,
+	vm_value constructor,
+	const vm_value *args,
+	unsigned count,
+	vm_value new_target,
+	vm_value *result)
+{
+	size_t mark;
+	int status;
+
+	/* The list itself is pinned, whose values the collector may move. */
+	mark = vm_pin_enter(realm->heap);
+	if (count != 0U)
+		vm_pin_local_values(realm->heap, (vm_value *)args, count);
+	status = vm_function_construct(realm, &constructor, args, count, &new_target, result);
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the new object. */
+	return 0;
+}
+
+/* Makes the function of a native C function, with its name and its length property; NULL when out of memory. */
+static __inline struct vm_function *
+vm_function_create_native(
+	struct vm_realm *realm,
+	const char *name,
+	unsigned length,
+	vm_native native)
+{
+	vm_value made;
+	int error;
+
+	/* The function, of this realm. */
+	error = vm_function_new_native(realm, name, length, native, &made);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the caller has the function. */
+	return vm_function_of(made);
 }
 #endif
 

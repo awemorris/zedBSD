@@ -935,14 +935,19 @@ struct vm_stack_frame {
  * realm it runs in, innermost first): the function, its this value, and the
  * run of the interpreter and the frame in it that were running when it was
  * called, so a captured call stack puts the native frame above that frame.
+ * The realm's visit keeps what a frame holds (vm_natives_trace).
  */
 struct vm_native_frame {
-	const struct vm_native_frame *outer;
+	struct vm_native_frame *outer;
 	struct vm_function *function;
 	vm_value this_value;
 	const struct interpreter *run;
 	uint32_t base;
 	uint32_t flags;
+	/* The arguments and the result, slots of the caller's. */
+	const vm_value *args;
+	unsigned count;
+	vm_value *result;
 };
 
 /* vm_stack_capture: a skip function that is not on the stack keeps every frame (Error.captureStackTrace's own frame, when it was called from C). */
@@ -1137,7 +1142,7 @@ struct vm_realm {
 	/* While a native of this realm runs: the realm that called it (NULL when none did), for the natives that act for their caller. */
 	struct vm_realm *caller;
 	/* The native functions that run in this realm, innermost first (NULL when none does). */
-	const struct vm_native_frame *natives;
+	struct vm_native_frame *natives;
 	/* Set while the language's built-ins are made: their native functions show a frame in a call stack. */
 	int builtin_frames;
 	vm_value *stack;
@@ -2229,14 +2234,11 @@ vm_heap_barrier(
  * collector of them.
  */
 
-/* Calls and constructions (function.c, spread.c). */
-int vm_call(struct vm_realm *realm, vm_value callee, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-int vm_construct(struct vm_realm *realm, vm_value constructor, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);
+/* A call with an array of arguments (spread.c). */
 int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
 
-/* Promises and functions (promise.c, function.c). */
+/* Promises (promise.c). */
 int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);
-struct vm_function *vm_function_create_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native);
 
 /* Strings (string.c, atom.c). */
 struct vm_string *vm_string_from_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);
