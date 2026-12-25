@@ -36,6 +36,7 @@ static int document_stream_image(void *context, struct dom_element *image);
 static struct dom_element *document_html_child(const struct dom_document *document, int tag);
 static struct dom_node *document_find_title(const struct dom_document *document);
 static int document_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_root_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_head(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_body(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -110,6 +111,7 @@ static const struct bind_attribute document_attributes[] = {
 	{ "implementation", bind_document_implementation, NULL },
 	{ "contentType", document_content_type, NULL },
 	{ "documentElement", document_element, NULL },
+	{ "rootElement", document_root_element, NULL },
 	{ "head", document_head, NULL },
 	{ "body", document_body, NULL },
 	{ "doctype", document_doctype, NULL },
@@ -1349,6 +1351,41 @@ document_element(
 		return status;
 
 	/* Succeeded: the root is reported. */
+	return 0;
+}
+
+/* Reports the document's SVG root element (rootElement), or null when the root is not an <svg>. */
+static int
+document_root_element(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_element *root;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Brand-checks the receiver as a Document. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+
+	/* Returns the root element only when it is an SVG <svg> element. */
+	root = bind_first_element_child(&document->node);
+	if (root == NULL || root->ns != DOM_NS_SVG || root->tag != DOM_TAG_SVG) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+	status = bind_wrap_or_null(bind_window_of(realm), (struct dom_node *)root, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the SVG root element is reported. */
 	return 0;
 }
 
