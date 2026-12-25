@@ -777,6 +777,10 @@ klsound_start(
 			track->broken = true;
 		track->started = true;
 		track->retries = 0;
+
+		/* The answer may have taken long: the consuming is measured from here. */
+		track->consumed_seen = kl_audio_stream_consumed(track->stream);
+		track->moved_us = kl_clock_us();
 		return;
 	}
 
