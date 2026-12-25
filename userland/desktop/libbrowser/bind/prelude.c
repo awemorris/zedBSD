@@ -1270,8 +1270,9 @@ prelude_feature_number(
 	}
 	number = 0;
 	for (; index < length && value[index] >= '0' && value[index] <= '9'; index++) {
-		if (number < 1000000L)
-			number = number * 10L + (value[index] - '0');
+		number = number * 10L + (value[index] - '0');
+		if (number > 1000000L)
+			number = 1000000L;
 	}
 	return negative ? -number : number;
 }
