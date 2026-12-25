@@ -55,6 +55,12 @@ cat > "$work/heights.html" <<'PAGE'
 <div class="c" id="nested-clamp"><div class="c">a<br>b<br>c<br>d</div>a<br>b<br>c<br>d</div>
 <div style="display:flex"><div class="c" id="flex-item">a<br>b<br>c<br>d</div><div style="height:65px;width:10px"></div></div>
 <div><div class="c" id="inline-box" style="display:-webkit-inline-box">a<br>b<br>c<br>d</div></div>
+<div class="c" id="plain-first"><div style="display:-webkit-box">a<br>b<br>c</div>d<br>e<br>f</div>
+<div class="c" id="plain-after">a<div style="display:-webkit-box">b<br>c<br>d</div>e<br>f</div>
+<div class="c" id="plain-second">a<br>b<div style="display:-webkit-box">c<br>d<br>e</div>f</div>
+<div class="c" id="plain-both"><div style="display:-webkit-box">a<br>b<br>c</div>d<div style="display:-webkit-box">e<br>f<br>g</div>h<br>i</div>
+<div class="c" id="plain-blocks"><div style="display:-webkit-box;-webkit-box-orient:vertical"><div>a</div><div>b</div><div>c</div></div><div>d</div><div>e</div><div>f</div></div>
+<div class="c" id="dynamic-plain"><div id="middle"><div>a<br>b<br>c</div></div>d<br>e<br>f</div>
 <div class="c" id="dynamic">a<br>b<br>c<br>d</div>
 <div class="c" id="dynamic-blocks"><div id="inner">a<br>b<br>c<br>d</div></div>
 <div class="c" id="dynamic-text"><div id="first">a</div><div id="second">b<br>c<br>d</div></div>
@@ -67,7 +73,8 @@ onload = function () {
 	var id = function (name) { return document.getElementById(name); };
 	['over', 'exact', 'trail-br', 'one', 'visible', 'no-orient', 'display-block', 'none', 'blocks', 'margins', 'nested-pad', 'bfc',
 	 'flex-child', 'vertical-child', 'child-h', 'child-maxh', 'float', 'float-only', 'margin-end', 'margin-more', 'border-end', 'border-more',
-	 'empty-after', 'float-between', 'abs-after', 'h', 'min-h', 'max-h', 'pad', 'columns', 'nested-clamp'].forEach(function (name) {
+	 'empty-after', 'float-between', 'abs-after', 'h', 'min-h', 'max-h', 'pad', 'columns', 'nested-clamp', 'plain-first', 'plain-after',
+	 'plain-second', 'plain-both', 'plain-blocks', 'dynamic-plain'].forEach(function (name) {
 		say(name, id(name));
 	});
 	console.log('BOX flex-item ' + id('flex-item').offsetHeight);
@@ -92,6 +99,12 @@ onload = function () {
 	id('first').innerHTML = 'a';
 	say('text-back', id('dynamic-text'));
 	console.log('BOX second-back ' + id('second').offsetHeight);
+
+	/* A block inside the clamp becomes a -webkit-box, whose lines are not counted, and a block again. */
+	id('middle').style.display = '-webkit-box';
+	say('plain-on', id('dynamic-plain'));
+	id('middle').style.display = 'block';
+	say('plain-off', id('dynamic-plain'));
 
 	/* The rectangle of the fourth line, which is hidden but laid out, three lines of 20 pixels below the first's. */
 	var rect = function (text) {
@@ -153,7 +166,7 @@ body{margin:0;background:#fff;color:#000}
 <div class="c" style="top:800px;direction:rtl;white-space:pre">a<br>שלום עולם שלום עולם שלום עולם שלום עולם<br>c</div>
 PAGE
 
-# The heights, against Chromium's.
+# The heights, against Chromium's (but for second-grown: Chromium makes a block after the cut shorter, 20).
 timeout 60 "$browser" --run --width=500 --height=400 "$work/heights.html" > "$work/heights.out" 2>&1
 grep -o '^BOX .*' "$work/heights.out" > "$work/heights.got"
 printf 'BOX %s\n' \
@@ -162,11 +175,13 @@ printf 'BOX %s\n' \
 	'vertical-child 90/110' 'child-h 70/90' \
 	'child-maxh 30/80' 'float 40/80' 'float-only 110/110' 'margin-end 48/48' 'margin-more 40/68' 'border-end 51/51' \
 	'border-more 43/63' 'empty-after 40/48' 'float-between 40/118' 'abs-after 48/48' 'h 100/100' 'min-h 70/80' \
-	'max-h 30/80' 'pad 62/100' 'columns 40/40' 'nested-clamp 80/120' 'flex-item 65' 'inline-box 40 inline-block' \
+	'max-h 30/80' 'pad 62/100' 'columns 40/40' 'nested-clamp 80/120' \
+	'plain-first 100/120' 'plain-after 100/120' 'plain-second 40/120' 'plain-both 160/180' 'plain-blocks 100/120' \
+	'dynamic-plain 40/100' 'flex-item 65' 'inline-box 40 inline-block' \
 	'dynamic-none 80/80' 'dynamic-2 40/80' 'dynamic-3 60/80' \
 	'dynamic-blocks-none 80/80' 'inner-none 80' 'dynamic-blocks-2 40/80' 'inner-2 40' 'dynamic-blocks-3 60/80' 'inner-3 60' \
 	'text-before 40/80' 'second-before 20' 'text-grown 40/100' 'second-grown 60' 'text-back 40/80' 'second-back 20' \
-	'rects 60' > "$work/heights.expected"
+	'plain-on 100/120' 'plain-off 40/100' 'rects 60' > "$work/heights.expected"
 if ! diff "$work/heights.expected" "$work/heights.got"; then
 	echo "browser-line-clamp-host-test: heights differ"
 	failed=1
