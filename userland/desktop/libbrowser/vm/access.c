@@ -269,7 +269,7 @@ vm_is_extensible(
 {
 	int status;
 
-	/* The shared realm frame owns both input lifetime and the finite native operation depth. */
+	/* The shared function keeps the object as long as it needs it, and counts the depth of native operations. */
 	status = access_extensibility(realm, object, 0, extensible);
 	if (status != 0)
 		return status;
@@ -790,7 +790,7 @@ vm_get_cached(
 	}
 
 miss:
-	/* A plain chain is read, and remembered, with no tracer. */
+	/* A plain chain is read, and remembered, with no slot pinned. */
 	if (access_get_fill(cache, offset, object, key, result))
 		return 0;
 
@@ -1700,7 +1700,7 @@ vm_property_define_data(
 /*
  * Tells whether an object takes a new data property the way an object
  * literal's does: an extensible ordinary object that is not an array and
- * has no native view (the objects vm_define_data defines on at once).
+ * has no native view (the objects vm_property_define_data defines on at once).
  */
 static int
 access_define_plain(
@@ -4113,7 +4113,7 @@ access_data_property(
  * Returns 1 with the value (undefined when no object has the key), or 0
  * when the read needs the general path: a Proxy, a native view or an
  * accessor is on the chain.  Nothing here allocates a cell or calls script,
- * so a collection cannot happen and no input needs a tracer.
+ * so a collection cannot happen and no input needs a slot.
  */
 static int
 access_get_plain(
@@ -5736,7 +5736,7 @@ access_proxy_delete(
 		goto cleanup;
 	}
 
-	/* Only the descriptor's scalar attributes are needed after this point, never any unrooted payload. */
+	/* Only the descriptor's attributes are needed after this point, never one of its values. */
 	if ((current.attributes & VM_PROPERTY_CONFIGURABLE) == 0U) {
 		status = vm_throw_type_error(realm, "Proxy deleteProperty trap concealed a fixed own property");
 		goto cleanup;
@@ -5891,7 +5891,7 @@ cleanup:
 	return 0;
 }
 
-/* Runs Proxy SetPrototypeOf with the requested prototype rooted by its outer native operation frame. */
+/* Runs Proxy SetPrototypeOf with the requested prototype, which it keeps in a slot of its own. */
 static int
 access_proxy_set_prototype(
 	struct vm_realm *realm,
