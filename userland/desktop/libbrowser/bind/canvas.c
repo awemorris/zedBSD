@@ -24,6 +24,11 @@
  * and it has no style, so currentColor is black, an em 10 pixels and the
  * inherited direction left to right.
  *
+ * The pixels and records of the pictures are memory outside the heap, which
+ * the cells that own them tell it of (bind_external_tell), so that the dead
+ * canvases bring a collection; where pixels cannot be had, the heap is
+ * collected and they are tried once more (bind_reclaim).
+ *
  * The prelude (prelude/canvas.js) makes what is easier to say in script:
  * ImageData, TextMetrics, measureText, getImageData, putImageData,
  * createImageData, getContextAttributes, toDataURL and toBlob, over the
@@ -101,6 +106,8 @@ struct canvas_context {
 	struct canvas_offscreen *offscreen;
 	struct canvas_surface surface;
 	int will_read_frequently;
+	/* The bytes of the surface's pictures the heap was told of (bind_external_tell). */
+	size_t told;
 };
 
 /* What a picture is taken from: an <img>, <video> or <canvas> element, an OffscreenCanvas or an ImageBitmap; one of the three is set. */
@@ -184,6 +191,8 @@ struct canvas_source_cell {
 	struct vm_cell cell;
 	struct canvas_source source;
 	struct vm_object *object;
+	/* The bytes of a pattern's picture the heap was told of (bind_external_tell). */
+	size_t told;
 };
 
 /* How many numbers the canvasOp native reads after the operation. */
@@ -420,6 +429,60 @@ bind_canvas_natives(
 }
 
 /*
+ * Tells the heap the bytes a cell's pictures take outside it: the change from
+ * *told, which becomes now.  It does nothing but vm_heap_external, so a
+ * finalizer may call it.
+ */
+void
+bind_external_tell(
+	struct vm_heap *heap,
+	size_t *told,
+	size_t now)
+{
+	ptrdiff_t change;
+
+	/* Nothing changed. */
+	if (now == *told)
+		return;
+
+	/* The change, up or down. */
+	change = (ptrdiff_t)now - (ptrdiff_t)*told;
+	vm_heap_external(heap, change);
+	*told = now;
+}
+
+/*
+ * Collects the heap when memory for pixels is short: dead canvases give
+ * their pixels back.  A heap that may not be collected here (lent, or
+ * collecting) does nothing.
+ */
+void
+bind_reclaim(
+	void *context)
+{
+	/* The pictures of the dead are freed as their cells are. */
+	vm_heap_collect(context);
+}
+
+/*
+ * Tells whether an allocation that failed with error is to be tried once
+ * more: one that was short of memory, after a collection.
+ */
+int
+bind_reclaim_retry(
+	struct vm_heap *heap,
+	int error)
+{
+	/* Another error is not helped by memory. */
+	if (error != ENOMEM)
+		return 0;
+
+	/* Succeeded: what could be given back was. */
+	bind_reclaim(heap);
+	return 1;
+}
+
+/*
  * Finds the picture a canvas element shows: its context's bitmap, when it
  * has pixels of the size the element's attributes give now (otherwise the
  * element has none to show: the layout uses its attributes' size).  Only
@@ -505,11 +568,13 @@ bind_canvas_offscreen_resized(
  */
 int
 bind_canvas_offscreen_take(
+	struct vm_heap *heap,
 	struct canvas_offscreen *offscreen,
 	struct img_bitmap *taken,
 	int *origin_clean)
 {
 	struct canvas_context *context;
+	size_t bytes;
 	int clean;
 	int status;
 
@@ -517,6 +582,10 @@ bind_canvas_offscreen_take(
 	context = (struct canvas_context *)vm_value_as_cell(offscreen->context->internal);
 	clean = context->surface.origin_clean;
 	status = canvas_surface_take(&context->surface, taken);
+
+	/* The surface's pictures changed, the taking done or not. */
+	bytes = canvas_surface_bytes(&context->surface);
+	bind_external_tell(heap, &context->told, bytes);
 	if (status != 0)
 		return status;
 
@@ -1100,8 +1169,12 @@ canvas_source_finalize(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
-	UNUSED_PARAMETER(heap);
-	canvas_source_release(&((struct canvas_source_cell *)cell)->source);
+	struct canvas_source_cell *source;
+
+	/* The heap no longer counts what goes. */
+	source = (struct canvas_source_cell *)cell;
+	bind_external_tell(heap, &source->told, 0);
+	canvas_source_release(&source->source);
 }
 
 /* Lets go of a context's pixels. */
@@ -1112,10 +1185,9 @@ canvas_context_finalize(
 {
 	struct canvas_context *context;
 
-	UNUSED_PARAMETER(heap);
-
-	/* The picture goes (a frame still holding it keeps its own). */
+	/* The picture goes (a frame still holding it keeps its own), and the heap no longer counts it. */
 	context = (struct canvas_context *)cell;
+	bind_external_tell(heap, &context->told, 0);
 	canvas_surface_release(&context->surface);
 }
 
@@ -1237,6 +1309,9 @@ canvas_context_make(
 	context->will_read_frequently = frequently;
 	canvas_surface_init(&context->surface, !alpha);
 	context->surface.will_read = frequently;
+	context->surface.reclaim = bind_reclaim;
+	context->surface.reclaim_context = realm->heap;
+	context->told = 0;
 	canvas_spares_join(&context->surface, window->host.canvas_spares);
 
 	/* Its object, with the prototype of its interface. */
@@ -1896,6 +1971,7 @@ canvas_native_read(
 	struct canvas_context *context;
 	unsigned char *bytes;
 	size_t length;
+	size_t pictures;
 	int64_t numbers[4];
 	unsigned index;
 	int note;
@@ -1939,7 +2015,15 @@ canvas_native_read(
 
 	/* The pixels; a record that cannot be drawn into them fails the read, which must not give back a blank picture. */
 	status = canvas_read(&context->surface, numbers[0], numbers[1], numbers[2], numbers[3], bytes);
-	return status;
+
+	/* The read may have drawn a record into pixels, which the heap is told of. */
+	pictures = canvas_surface_bytes(&context->surface);
+	bind_external_tell(realm->heap, &context->told, pictures);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rectangle is in the array. */
+	return 0;
 }
 
 /* Writes the dirty rectangle of RGBA bytes onto the picture (canvasWrite). */
@@ -2269,6 +2353,11 @@ canvas_notify(
 	int note)
 {
 	struct bind_window *window;
+	size_t bytes;
+
+	/* The pictures may have changed, whether or not the page is told: the heap counts them as they are now. */
+	bytes = canvas_surface_bytes(&context->surface);
+	bind_external_tell(realm->heap, &context->told, bytes);
 
 	/* Nothing changed, or nobody to tell. */
 	if (note == CANVAS_NOTE_NONE || context->element == NULL)
@@ -2895,6 +2984,7 @@ canvas_draw_source(
 	struct dom_element *element;
 	struct canvas_context *from;
 	char message[200];
+	size_t pictures;
 	int width;
 	int height;
 	int status;
@@ -2965,6 +3055,8 @@ canvas_draw_source(
 
 	/* A record is drawn into pixels, which the drawing reads; without the memory for them the call fails. */
 	status = canvas_settle(&from->surface);
+	pictures = canvas_surface_bytes(&from->surface);
+	bind_external_tell(realm->heap, &from->told, pictures);
 	if (status != 0)
 		return status;
 	*bitmap = bind_canvas_bitmap(element);
@@ -2991,6 +3083,7 @@ canvas_draw_offscreen(
 	struct canvas_context *from;
 	const struct img_bitmap *picture;
 	char message[200];
+	size_t pictures;
 	int drawn;
 	int status;
 
@@ -3008,6 +3101,8 @@ canvas_draw_offscreen(
 
 	/* A record is drawn into pixels, which the drawing reads; without the memory for them the call fails. */
 	status = canvas_settle(&from->surface);
+	pictures = canvas_surface_bytes(&from->surface);
+	bind_external_tell(realm->heap, &from->told, pictures);
 	if (status != 0)
 		return status;
 	picture = &from->surface.bitmap;
@@ -3043,6 +3138,7 @@ canvas_source_make(
 		return ENOMEM;
 	canvas_source_init(&cell->source, kind);
 	cell->source.handle = cell;
+	cell->told = 0;
 	object = vm_object_create(realm->heap, window->prototypes[kind == CANVAS_SOURCE_PATTERN ? BIND_CANVAS_PATTERN : BIND_CANVAS_GRADIENT]);
 	if (object == NULL)
 		return ENOMEM;
@@ -3214,6 +3310,8 @@ canvas_create_pattern(
 	int known;
 	int skip;
 	int status;
+	int retry;
+	size_t bytes;
 
 	/* The context, and the two arguments. */
 	*result = VM_VALUE_UNDEFINED;
@@ -3280,11 +3378,21 @@ canvas_create_pattern(
 			blank_height = canvas_dimension(source.element, "height", CANVAS_DEFAULT_HEIGHT);
 		}
 		status = canvas_source_set_blank(&made->source, blank_width, blank_height, repeat_x, repeat_y);
+		retry = bind_reclaim_retry(realm->heap, status);
+		if (retry)
+			status = canvas_source_set_blank(&made->source, blank_width, blank_height, repeat_x, repeat_y);
 	} else {
 		status = canvas_source_set_image(&made->source, bitmap, repeat_x, repeat_y, (flags & BIND_PICTURE_TAINTED) == 0U);
+		retry = bind_reclaim_retry(realm->heap, status);
+		if (retry)
+			status = canvas_source_set_image(&made->source, bitmap, repeat_x, repeat_y, (flags & BIND_PICTURE_TAINTED) == 0U);
 	}
 	if (status != 0)
 		return status == ENOMEM ? ENOMEM : 0;
+
+	/* The pattern's picture is memory outside the heap. */
+	bytes = canvas_picture_bytes(&made->source.image);
+	bind_external_tell(realm->heap, &made->told, bytes);
 	*result = vm_value_cell(made->object);
 	return 0;
 }
@@ -3846,12 +3954,15 @@ canvas_encode_picture(
 	struct wb_buffer png;
 	struct wb_buffer text;
 	const uint32_t *pixels;
+	size_t bytes;
 	int status;
 
 	/* The pixels (none for a canvas nobody drew on: it is transparent). */
 	pixels = NULL;
 	if (context != NULL) {
 		status = canvas_settle(&context->surface);
+		bytes = canvas_surface_bytes(&context->surface);
+		bind_external_tell(realm->heap, &context->told, bytes);
 		if (status != 0)
 			return status;
 	}

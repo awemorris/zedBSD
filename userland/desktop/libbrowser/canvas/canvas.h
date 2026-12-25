@@ -350,6 +350,13 @@ struct canvas_surface {
 	struct vec_lines outline;
 	struct vec_coverage cover;
 	struct vec_coverage scratch;
+	/*
+	 * Called once when memory for new pixels cannot be had, before one more try (NULL: no second try), with
+	 * reclaim_context: the maker's way to get memory back.  This module knows nothing of what it does, but it may end
+	 * other surfaces, so none of them is held across it.
+	 */
+	void (*reclaim)(void *context);
+	void *reclaim_context;
 };
 
 /* How a shape's coverage changes the pixels: painted over them, or taken away from them. */
@@ -398,6 +405,8 @@ void canvas_surface_init(struct canvas_surface *surface, int opaque);
 void canvas_surface_release(struct canvas_surface *surface);
 int canvas_surface_reset(struct canvas_surface *surface, int width, int height);
 int canvas_surface_take(struct canvas_surface *surface, struct img_bitmap *taken);
+size_t canvas_picture_bytes(const struct img_bitmap *bitmap);
+size_t canvas_surface_bytes(const struct canvas_surface *surface);
 int canvas_spares_create(struct canvas_spares **spares);
 void canvas_spares_close(struct canvas_spares *spares);
 void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *spares);

@@ -899,6 +899,8 @@ struct bind_image_bitmap {
 	int origin_clean;
 	/* Set once the picture was released (close, or a transfer). */
 	int detached;
+	/* The bytes of the picture the heap was told of (bind_external_tell). */
+	size_t told;
 };
 
 /*
@@ -1961,10 +1963,20 @@ int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_object_url_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the canvas natives (canvasReset, canvasRead, ...) to the object the prelude is given (canvas.c). */
 int bind_canvas_natives(struct vm_realm *realm, struct vm_object *natives);
+/*
+ * Tells the heap the bytes a cell's pictures take outside it (now), where it
+ * was told *told of them before, and keeps the new count in *told.  A cell
+ * that lets go of its pictures tells 0, in its finalizer too (canvas.c).
+ */
+void bind_external_tell(struct vm_heap *heap, size_t *told, size_t now);
+/* Collects the heap (context) when memory for pixels is short; a canvas surface's reclaim (canvas.c). */
+void bind_reclaim(void *context);
+/* Tells whether an allocation that failed with error is to be tried once more, after a collection when it was short of memory (canvas.c). */
+int bind_reclaim_retry(struct vm_heap *heap, int error);
 struct bind_image_bitmap *bind_image_bitmap_of(vm_value value);
 int bind_image_bitmap_make(struct vm_realm *realm, struct img_bitmap *taken, int origin_clean, vm_value *result);
 int bind_image_bitmap_clone(struct vm_realm *realm, const struct bind_image_bitmap *image, vm_value *result);
-void bind_image_bitmap_detach(struct bind_image_bitmap *image);
+void bind_image_bitmap_detach(struct vm_heap *heap, struct bind_image_bitmap *image);
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
