@@ -23,6 +23,9 @@ cat > "$work/test.html" <<'HTML'
 <textarea id=ta></textarea>
 <label id=lab><span id=labtxt>l</span></label>
 <button id=ov>o</button>
+<input id=dinp disabled>
+<textarea id=dta disabled></textarea>
+<fieldset disabled><input id=finp><textarea id=fta></textarea></fieldset>
 <div id=inputs></div>
 <script>
 var types = ['text','password','search','tel','url','email','number','submit','button','reset','image','checkbox','radio','hidden','file','color','range','date','datetime-local','month','week','time'];
@@ -35,7 +38,7 @@ for (var i = 0; i < types.length; i++) {
 	out.push(types[i] + ':' + getComputedStyle(el).cursor);
 }
 console.log('CHK inputs', out.join(' '));
-var ids = ['btn', 'sel', 'ta', 'lab', 'labtxt', 'ov'];
+var ids = ['btn', 'sel', 'ta', 'lab', 'labtxt', 'ov', 'dinp', 'dta', 'finp', 'fta'];
 console.log('CHK controls', ids.map(function (id) { return id + ':' + getComputedStyle(document.getElementById(id)).cursor; }).join(' '));
 </script>
 </body>
@@ -81,7 +84,7 @@ def lines(path, prefix):
 got = lines(sys.argv[1], 'CHK ')
 want = [
 	'CHK inputs text:text password:text search:text tel:text url:text email:text number:text submit:default button:default reset:default image:pointer checkbox:default radio:default hidden:default file:default color:default range:default date:default datetime-local:default month:default week:default time:default',
-	'CHK controls btn:default sel:default ta:text lab:default labtxt:default ov:crosshair',
+	'CHK controls btn:default sel:default ta:text lab:default labtxt:default ov:crosshair dinp:default dta:default finp:default fta:default',
 ]
 dyn = lines(sys.argv[2], 'DYN ')
 want_dyn = ['DYN default pointer']

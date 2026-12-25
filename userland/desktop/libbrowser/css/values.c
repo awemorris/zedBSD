@@ -79,6 +79,7 @@ enum values_shorthand {
 	SHORT_BACKGROUND_POSITION,
 	SHORT_BACKGROUND_SIZE,
 	SHORT_FONT,
+	SHORT_FONT_VARIANT,
 	SHORT_TEXT_DECORATION,
 	SHORT_TEXT_EMPHASIS,
 	SHORT_LIST_STYLE,
@@ -120,6 +121,7 @@ enum values_shorthand {
 	SHORT_TRANSFORM_ORIGIN,
 	SHORT_ASPECT_RATIO,
 	SHORT_OBJECT_POSITION,
+	SHORT_PERSPECTIVE_ORIGIN,
 	SHORT_BORDER_INLINE,
 	SHORT_BORDER_BLOCK,
 	SHORT_BORDER_INLINE_WIDTH,
@@ -279,6 +281,8 @@ static const struct values_name values_names[] = {
 	{ "tab-size", CSS_PROP_TAB_SIZE },
 	{ "perspective", CSS_PROP_PERSPECTIVE },
 	{ "-webkit-perspective", CSS_PROP_PERSPECTIVE },
+	{ "perspective-origin", SHORT_PERSPECTIVE_ORIGIN },
+	{ "-webkit-perspective-origin", SHORT_PERSPECTIVE_ORIGIN },
 	{ "white-space", CSS_PROP_WHITE_SPACE },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
@@ -581,6 +585,22 @@ static const struct values_name values_names[] = {
 	{ "-webkit-mask-composite", SHORT_WEBKIT_MASK_COMPOSITE },
 	{ "mask-mode", CSS_PROP_MASK_MODE },
 	{ "font", SHORT_FONT },
+	{ "font-variant", SHORT_FONT_VARIANT },
+	{ "font-variant-caps", CSS_PROP_FONT_VARIANT_CAPS },
+	{ "font-stretch", CSS_PROP_FONT_STRETCH },
+	{ "font-width", CSS_PROP_FONT_STRETCH },
+	{ "font-kerning", CSS_PROP_FONT_KERNING },
+	{ "font-variant-ligatures", CSS_PROP_FONT_VARIANT_LIGATURES },
+	{ "font-variant-numeric", CSS_PROP_FONT_VARIANT_NUMERIC },
+	{ "font-variant-east-asian", CSS_PROP_FONT_VARIANT_EAST_ASIAN },
+	{ "font-variant-alternates", CSS_PROP_FONT_VARIANT_ALTERNATES },
+	{ "font-variant-position", CSS_PROP_FONT_VARIANT_POSITION },
+	{ "font-variant-emoji", CSS_PROP_FONT_VARIANT_EMOJI },
+	{ "font-optical-sizing", CSS_PROP_FONT_OPTICAL_SIZING },
+	{ "font-variation-settings", CSS_PROP_FONT_VARIATION_SETTINGS },
+	{ "font-feature-settings", CSS_PROP_FONT_FEATURE_SETTINGS },
+	{ "font-size-adjust", CSS_PROP_FONT_SIZE_ADJUST },
+	{ "font-language-override", CSS_PROP_FONT_LANGUAGE_OVERRIDE },
 	{ "text-decoration", SHORT_TEXT_DECORATION },
 	{ "list-style", SHORT_LIST_STYLE },
 
@@ -688,6 +708,7 @@ static const struct values_alias values_aliases[] = {
 	{ "-webkit-transform", "transform" },
 	{ "-webkit-transform-origin", "transform-origin" },
 	{ "-webkit-perspective", "perspective" },
+	{ "-webkit-perspective-origin", "perspective-origin" },
 	{ "-webkit-box-sizing", "box-sizing" },
 	{ "-webkit-flex", "flex" },
 	{ "-webkit-flex-direction", "flex-direction" },
@@ -1451,14 +1472,14 @@ static const struct values_keyword values_wide[] = {
 	{ NULL, 0 }
 };
 
-/* The values of background-repeat's keywords (space and round are drawn as repeat). */
+/* The values of background-repeat's keywords, packed as CSS_REPEAT_AXES(across, down). */
 static const struct values_keyword values_repeat[] = {
-	{ "repeat", CSS_REPEAT_BOTH },
-	{ "repeat-x", CSS_REPEAT_X },
-	{ "repeat-y", CSS_REPEAT_Y },
-	{ "no-repeat", CSS_REPEAT_NONE },
-	{ "space", CSS_REPEAT_BOTH },
-	{ "round", CSS_REPEAT_BOTH },
+	{ "repeat", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_REPEAT, CSS_REPEAT_AXIS_REPEAT) },
+	{ "repeat-x", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_REPEAT, CSS_REPEAT_AXIS_NO_REPEAT) },
+	{ "repeat-y", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_NO_REPEAT, CSS_REPEAT_AXIS_REPEAT) },
+	{ "no-repeat", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_NO_REPEAT, CSS_REPEAT_AXIS_NO_REPEAT) },
+	{ "space", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_SPACE, CSS_REPEAT_AXIS_SPACE) },
+	{ "round", CSS_REPEAT_AXES(CSS_REPEAT_AXIS_ROUND, CSS_REPEAT_AXIS_ROUND) },
 	{ NULL, 0 }
 };
 
@@ -1642,16 +1663,16 @@ static const struct values_keyword values_relative_size[] = {
 	{ NULL, 0 }
 };
 
-/* The widths of a face the font shorthand names (each face has one width, so they choose nothing). */
+/* The widths of a face the font shorthand names, stored as tenths of a percent. */
 static const struct values_keyword values_font_stretch[] = {
-	{ "ultra-condensed", 0 },
-	{ "extra-condensed", 0 },
-	{ "condensed", 0 },
-	{ "semi-condensed", 0 },
-	{ "semi-expanded", 0 },
-	{ "expanded", 0 },
-	{ "extra-expanded", 0 },
-	{ "ultra-expanded", 0 },
+	{ "ultra-condensed", 500 },
+	{ "extra-condensed", 625 },
+	{ "condensed", 750 },
+	{ "semi-condensed", 875 },
+	{ "semi-expanded", 1125 },
+	{ "expanded", 1250 },
+	{ "extra-expanded", 1500 },
+	{ "ultra-expanded", 2000 },
 	{ NULL, 0 }
 };
 
@@ -1855,7 +1876,7 @@ static int values_border(struct css_parse *parse, int side, const struct css_tok
 static int values_border_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border_image_part(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static void values_integer(double number, struct css_value *value);
-static int values_border_image_component(int property, const struct css_token *token, struct css_value *value);
+static int values_border_image_component(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_border_image_uniform(struct css_parse *parse, int kind, int unit, float number, struct css_value *value);
 static size_t values_border_image_run(const struct css_token *tokens, const size_t *starts, const size_t *lengths, size_t components, size_t first, int property);
 static void values_add(struct css_declaration *out, size_t *made, int property, const struct css_value *value);
@@ -1877,7 +1898,7 @@ static int values_background_pair_entry(struct css_parse *parse, const struct cs
 static int values_layers_value(struct css_parse *parse, size_t capacity, struct css_value_layers **layers, struct css_value *value);
 static size_t values_list_layers(const struct css_token *tokens, size_t count);
 static size_t values_function_length(const struct css_token *tokens, size_t count);
-static int values_filter_argument(const struct css_token *token, int kind, struct css_value *amount);
+static int values_filter_argument(struct css_parse *parse, const struct css_token *tokens, size_t count, int kind, struct css_value *amount);
 static int values_filters(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_url(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_image_set(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -1908,7 +1929,7 @@ static int values_position_axis_edge(int property, const struct values_part *par
 static int values_position_parts(struct css_parse *parse, const struct values_part *parts, size_t count, int three, struct css_value *x, struct css_value *y);
 static int values_position_function(const struct css_token *token);
 static int values_position_one(struct css_parse *parse, const struct values_part *part, struct css_value *value);
-static int values_object_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_object_position(struct css_parse *parse, int first_property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_size_side(struct css_parse *parse, const struct values_part *part, struct css_value *value);
 static int values_size_parts(struct css_parse *parse, const struct values_part *parts, size_t count, struct css_value *width, struct css_value *height);
 static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -2540,6 +2561,68 @@ css_parse_property(
 		return EINVAL;
 	case SHORT_FONT:
 		return css_parse_font(parse, tokens, count, out, out_count);
+	case SHORT_FONT_VARIANT: {
+		struct css_value reset;
+		struct css_value fv;
+		size_t fi;
+		size_t fwords;
+		const struct css_token *ftok;
+		int fprop;
+
+		memset(&reset, 0, sizeof(reset));
+		reset.kind = CSS_VALUE_KEYWORD;
+		reset.keyword = 0;
+		fwords = 0;
+		ftok = NULL;
+		for (fi = 0; fi < count; fi++) {
+			if (tokens[fi].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			fwords++;
+			if (ftok == NULL)
+				ftok = &tokens[fi];
+		}
+		if (fwords == 0 || ftok == NULL)
+			return EINVAL;
+		if (fwords == 1U && ftok->type == CSS_TOKEN_IDENT && css_ident_equal(ftok, "normal")) {
+			values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &reset);
+			for (fprop = CSS_PROP_FONT_VARIANT_LIGATURES; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
+				values_add(out, out_count, fprop, &reset);
+			return 0;
+		}
+		if (fwords == 1U && ftok->type == CSS_TOKEN_IDENT && css_ident_equal(ftok, "none")) {
+			fv = reset;
+			fv.keyword = 1;
+			values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &reset);
+			values_add(out, out_count, CSS_PROP_FONT_VARIANT_LIGATURES, &fv);
+			for (fprop = CSS_PROP_FONT_VARIANT_NUMERIC; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
+				values_add(out, out_count, fprop, &reset);
+			return 0;
+		}
+		if (fwords == 1U && ftok->type == CSS_TOKEN_IDENT && css_ident_equal(ftok, "small-caps")) {
+			fv = reset;
+			fv.keyword = 1;
+			values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &fv);
+			for (fprop = CSS_PROP_FONT_VARIANT_LIGATURES; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
+				values_add(out, out_count, fprop, &reset);
+			return 0;
+		}
+		/* Any other valid font-variant keyword(s) set a non-shorthand variant so computed font is empty. */
+		for (fi = 0; fi < count; fi++) {
+			if (tokens[fi].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (tokens[fi].type != CSS_TOKEN_IDENT && tokens[fi].type != CSS_TOKEN_FUNCTION)
+				return EINVAL;
+			if (tokens[fi].type == CSS_TOKEN_IDENT &&
+			    (css_ident_equal(&tokens[fi], "normal") || css_ident_equal(&tokens[fi], "none")))
+				return EINVAL;
+		}
+		fv = reset;
+		fv.keyword = 2;
+		values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &fv);
+		for (fprop = CSS_PROP_FONT_VARIANT_LIGATURES; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
+			values_add(out, out_count, fprop, &reset);
+		return 0;
+	}
 	case SHORT_MARGIN_INLINE:
 		return values_pair(parse, CSS_PROP_MARGIN_INLINE_START, CSS_PROP_MARGIN_INLINE_END, tokens, count, out, out_count);
 	case SHORT_MARGIN_BLOCK:
@@ -2621,7 +2704,9 @@ css_parse_property(
 	case SHORT_SCALE:
 		return values_scale(tokens, count, out, out_count);
 	case SHORT_OBJECT_POSITION:
-		return values_object_position(parse, tokens, count, out, out_count);
+		return values_object_position(parse, CSS_PROP_OBJECT_POSITION_X, tokens, count, out, out_count);
+	case SHORT_PERSPECTIVE_ORIGIN:
+		return values_object_position(parse, CSS_PROP_PERSPECTIVE_ORIGIN_X, tokens, count, out, out_count);
 	case SHORT_OFFSET_POSITION:
 		return values_offset_position(parse, tokens, count, CSS_PROP_OFFSET_POSITION_X, 1, out, out_count);
 	case SHORT_OFFSET_ANCHOR:
@@ -2749,6 +2834,19 @@ values_system_font(
 	value.family_face = CSS_FAMILY_SANS_SERIF;
 	values_add(out, out_count, CSS_PROP_FONT_FAMILY, &value);
 
+	/* Reset variant, stretch, and non-shorthand font longhands. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = 0;
+	values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &value);
+	value.kind = CSS_VALUE_NUMBER;
+	value.number = 100.0f;
+	values_add(out, out_count, CSS_PROP_FONT_STRETCH, &value);
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = 0;
+	for (int fprop = CSS_PROP_FONT_KERNING; fprop <= CSS_PROP_FONT_LANGUAGE_OVERRIDE; fprop++)
+		values_add(out, out_count, fprop, &value);
+
 	/* Succeeded: the longhands are declared. */
 	return 0;
 }
@@ -2828,7 +2926,7 @@ css_parse_font(
 			continue;
 		}
 
-		/* The variant and the stretch, which are not drawn, are read past. */
+		/* The variant and the stretch, which are not drawn, are recorded for computed font. */
 		if (!varied && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "small-caps")) {
 			varied = 1;
 			index = values_skip_space(tokens, count, index + 1U);
@@ -2836,7 +2934,7 @@ css_parse_font(
 		}
 		found = values_keyword(values_font_stretch, &tokens[index], &keyword);
 		if (found && !stretched) {
-			stretched = 1;
+			stretched = keyword;
 			index = values_skip_space(tokens, count, index + 1U);
 			continue;
 		}
@@ -2847,7 +2945,7 @@ css_parse_font(
 	if (index >= count)
 		return EINVAL;
 
-	/* The style and the weight no word gives are normal. */
+	/* The style, weight, variant-caps, stretch, and non-shorthand resets. */
 	memset(&value, 0, sizeof(value));
 	value.kind = CSS_VALUE_KEYWORD;
 	if (!styled) {
@@ -2858,6 +2956,17 @@ css_parse_font(
 		value.keyword = 400;
 		values_add(out, out_count, CSS_PROP_FONT_WEIGHT, &value);
 	}
+	value.keyword = varied ? 1 : 0;
+	values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &value);
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_NUMBER;
+	value.number = stretched != 0 ? (float)stretched / 10.0f : 100.0f;
+	values_add(out, out_count, CSS_PROP_FONT_STRETCH, &value);
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = 0;
+	for (words = CSS_PROP_FONT_KERNING; words <= CSS_PROP_FONT_LANGUAGE_OVERRIDE; words++)
+		values_add(out, out_count, words, &value);
 
 	/*
 	 * The size, and an optional line height after a slash (with space around it or not).  Either is one token or a
@@ -4242,6 +4351,37 @@ shadow_append_dimension(
 	return error;
 }
 
+/* Appends a filter argument, simplifying constant calc() expressions to calc(<value>). */
+static int
+filter_append_arg(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t count)
+{
+	struct values_fixed fixed;
+	char buf[64];
+	const char *suffix;
+	double val;
+
+	if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "calc") &&
+	    values_fixed_calc(tokens, count, &fixed) == 0) {
+		suffix = "";
+		if (fixed.type == VALUES_FIXED_LENGTH)
+			suffix = "px";
+		else if (fixed.type == VALUES_FIXED_PERCENT)
+			suffix = "%";
+		else if (fixed.type == VALUES_FIXED_ANGLE)
+			suffix = "deg";
+		else if (fixed.type != VALUES_FIXED_NUMBER)
+			return shadow_append_source(out, units, &tokens[0], &tokens[count - 1U]);
+		val = fixed.value == 0.0 ? 0.0 : fixed.value;
+		snprintf(buf, sizeof(buf), "calc(%g%s)", val, suffix);
+		return filter_append(out, buf, strlen(buf));
+	}
+	return shadow_append_source(out, units, &tokens[0], &tokens[count - 1U]);
+}
+
 /*
  * Writes a filter list in the canonical form the specified value serializes to: a bare zero gets its unit (blur's
  * length, hue-rotate's angle, a drop-shadow's lengths), a drop-shadow's color comes first (a hex color as rgb() or
@@ -4352,7 +4492,7 @@ css_filter_canonical(
 			    tokens[arg_start].number > 1.0)
 				error = filter_append(out, "1", 1U);
 			else if (arg_start < arg_end)
-				error = shadow_append_source(out, units.data, &tokens[arg_start], &tokens[arg_end - 1U]);
+				error = filter_append_arg(out, units.data, &tokens[arg_start], arg_end - arg_start);
 		} else if (css_ident_equal(token, "drop-shadow")) {
 			/* Reorders drop-shadow arguments with the color first and lengths after. */
 			lengths.length = 0;
@@ -4385,7 +4525,7 @@ css_filter_canonical(
 					else if (error == 0 && arg->type == CSS_TOKEN_DIMENSION)
 						error = shadow_append_dimension(&lengths, arg);
 					else if (error == 0)
-						error = shadow_append_source(&lengths, units.data, arg, arg + sub_used - 1U);
+						error = filter_append_arg(&lengths, units.data, arg, sub_used);
 				} else if (colors == 0) {
 					color_first = arg;
 					color_last = arg + sub_used - 1U;
@@ -4409,7 +4549,7 @@ css_filter_canonical(
 			if (error == 0 && lengths.length != 0U)
 				error = wb_units_append(out, lengths.data, lengths.length);
 		} else if (arg_start < arg_end) {
-			error = shadow_append_source(out, units.data, &tokens[arg_start], &tokens[arg_end - 1U]);
+			error = filter_append_arg(out, units.data, &tokens[arg_start], arg_end - arg_start);
 		}
 		if (error == 0)
 			error = filter_append(out, ")", 1U);
@@ -4595,6 +4735,7 @@ enum {
 	SHAPE_AT,
 	SHAPE_ROUND,
 	SHAPE_SLASH,
+	SHAPE_AUTO,
 	SHAPE_WORD
 };
 
@@ -4717,6 +4858,8 @@ shape_read_item(
 			item->kind = SHAPE_AT;
 		else if (strcmp(item->text, "round") == 0)
 			item->kind = SHAPE_ROUND;
+		else if (strcmp(item->text, "auto") == 0)
+			item->kind = SHAPE_AUTO;
 		else
 			return 0;
 		return 1;
@@ -4984,6 +5127,7 @@ shape_write_radial(
 static int
 shape_write_inset(
 	struct wb_units *out,
+	int mode,
 	const struct shape_item *items,
 	size_t count,
 	int *known)
@@ -5007,20 +5151,30 @@ shape_write_inset(
 			break;
 		}
 	}
-	if (round < 1U || round > 4U) {
+	if (mode == 0 ? (round < 1U || round > 4U) : (round != 4U)) {
 		*known = 0;
 		return 0;
 	}
 	for (index = 0; index < round; index++) {
-		if (items[index].kind != SHAPE_VALUE) {
+		if (items[index].kind != SHAPE_VALUE && (mode != 2 || items[index].kind != SHAPE_AUTO)) {
 			*known = 0;
 			return 0;
 		}
 	}
-	shape_expand(items, round, offsets);
-	error = shape_put(out, "inset(");
-	if (error == 0)
-		error = shape_write_sides(out, offsets);
+	error = shape_put(out, mode == 1 ? "xywh(" : mode == 2 ? "rect(" : "inset(");
+	if (error == 0) {
+		if (mode == 0) {
+			shape_expand(items, round, offsets);
+			error = shape_write_sides(out, offsets);
+		} else {
+			for (index = 0; error == 0 && index < 4U; index++) {
+				if (index > 0U)
+					error = shape_put(out, " ");
+				if (error == 0)
+					error = shape_put(out, items[index].text);
+			}
+		}
+	}
 	if (error != 0 || round == count) {
 		if (error == 0)
 			error = shape_put(out, ")");
@@ -5542,6 +5696,567 @@ shape_write_function(
 
 static int shape_canonical(const char *fallback, const struct vm_string *value, const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
 
+/* Canonicalizes animation-timing-function steps(), rotate axis shorthands, and font-family quoting. */
+int
+css_value_canonical(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	static const char *const generics[] = {
+		"serif", "sans-serif", "monospace", "cursive", "fantasy",
+		"system-ui", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "math", "fangsong"
+	};
+	struct wb_arena arena;
+	struct wb_units units;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	size_t at;
+	size_t used;
+	int is_timing;
+	int is_rotate;
+	int is_family;
+	int error;
+
+	*handled = 0;
+	is_timing = vm_string_equal_ascii(name, "animation-timing-function") ||
+	    vm_string_equal_ascii(name, "transition-timing-function");
+	is_rotate = vm_string_equal_ascii(name, "rotate");
+	is_family = vm_string_equal_ascii(name, "font-family");
+	if (vm_string_equal_ascii(name, "perspective-origin") || vm_string_equal_ascii(name, "-webkit-perspective-origin")) {
+		size_t comps;
+		size_t p_starts[4];
+		size_t p_lengths[4];
+
+		wb_units_init(&units);
+		wb_arena_init(&arena, 0);
+		error = vm_string_append_units(value, &units);
+		if (error == 0)
+			error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+		if (error == 0) {
+			if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+				count--;
+			comps = values_components(tokens, count, p_starts, p_lengths, 4U);
+			if (comps == 1U) {
+				int skip;
+
+				skip = 0;
+				for (index = 0; index < count; index++) {
+					if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+					    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+					     css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if"))) {
+						skip = 1;
+						break;
+					}
+				}
+				if (!skip && p_lengths[0] == 1U && tokens[p_starts[0]].type == CSS_TOKEN_IDENT &&
+				    (css_ident_equal(&tokens[p_starts[0]], "inherit") || css_ident_equal(&tokens[p_starts[0]], "initial") ||
+				     css_ident_equal(&tokens[p_starts[0]], "unset") || css_ident_equal(&tokens[p_starts[0]], "revert") ||
+				     css_ident_equal(&tokens[p_starts[0]], "revert-layer")))
+					skip = 1;
+				if (!skip) {
+					error = wb_units_append(out, units.data, units.length);
+					if (error == 0)
+						error = shape_put(out, " center");
+					if (error == 0)
+						*handled = 1;
+				}
+			}
+		}
+		wb_arena_release(&arena);
+		wb_units_release(&units);
+		return error;
+	}
+	if (vm_string_equal_ascii(name, "background-image") || vm_string_equal_ascii(name, "mask-image")) {
+		wb_units_init(&units);
+		wb_arena_init(&arena, 0);
+		error = vm_string_append_units(value, &units);
+		if (error == 0)
+			error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+		if (error == 0) {
+			size_t fn_end;
+			size_t seg_start;
+			size_t seg_end;
+			size_t p_starts[4];
+			size_t p_lengths[4];
+			size_t comps;
+			int changed;
+
+			if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+				count--;
+			changed = 0;
+			if (count >= 3U && tokens[0].type == CSS_TOKEN_FUNCTION &&
+			    (css_ident_equal(&tokens[0], "conic-gradient") || css_ident_equal(&tokens[0], "repeating-conic-gradient")) &&
+			    values_function_length(&tokens[0], count) == count &&
+			    tokens[count - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
+				fn_end = count - 1U;
+				error = wb_units_append(out, units.data, tokens[0].source_end);
+				seg_start = 1U;
+				while (error == 0 && seg_start < fn_end) {
+					seg_end = seg_start;
+					while (seg_end < fn_end && tokens[seg_end].type != CSS_TOKEN_COMMA)
+						seg_end += values_function_length(&tokens[seg_end], fn_end - seg_end);
+					if (seg_start > 1U)
+						error = shape_put(out, ", ");
+					comps = values_components(tokens + seg_start, seg_end - seg_start, p_starts, p_lengths, 4U);
+					if (error == 0 && comps == 3U &&
+					    !(tokens[seg_start + p_starts[0]].type == CSS_TOKEN_IDENT &&
+					    (css_ident_equal(&tokens[seg_start + p_starts[0]], "from") ||
+					     css_ident_equal(&tokens[seg_start + p_starts[0]], "at") ||
+					     css_ident_equal(&tokens[seg_start + p_starts[0]], "in")))) {
+						const struct css_token *c0 = &tokens[seg_start + p_starts[0]];
+						const struct css_token *c1 = &tokens[seg_start + p_starts[0] + p_lengths[0] - 1U];
+						const struct css_token *a0 = &tokens[seg_start + p_starts[1]];
+						const struct css_token *a1 = &tokens[seg_start + p_starts[1] + p_lengths[1] - 1U];
+						const struct css_token *b0 = &tokens[seg_start + p_starts[2]];
+						const struct css_token *b1 = &tokens[seg_start + p_starts[2] + p_lengths[2] - 1U];
+
+						error = wb_units_append(out, units.data + c0->source_start, c1->source_end - c0->source_start);
+						if (error == 0)
+							error = shape_put(out, " ");
+						if (error == 0)
+							error = wb_units_append(out, units.data + a0->source_start, a1->source_end - a0->source_start);
+						if (error == 0)
+							error = shape_put(out, ", ");
+						if (error == 0)
+							error = wb_units_append(out, units.data + c0->source_start, c1->source_end - c0->source_start);
+						if (error == 0)
+							error = shape_put(out, " ");
+						if (error == 0)
+							error = wb_units_append(out, units.data + b0->source_start, b1->source_end - b0->source_start);
+						changed = 1;
+					} else if (error == 0) {
+						size_t s0;
+						size_t s1;
+
+						s0 = seg_start;
+						s1 = seg_end;
+						while (s0 < s1 && tokens[s0].type == CSS_TOKEN_WHITESPACE)
+							s0++;
+						while (s1 > s0 && tokens[s1 - 1U].type == CSS_TOKEN_WHITESPACE)
+							s1--;
+						if (s0 < s1)
+							error = wb_units_append(out, units.data + tokens[s0].source_start,
+							    tokens[s1 - 1U].source_end - tokens[s0].source_start);
+					}
+					seg_start = seg_end < fn_end ? seg_end + 1U : fn_end;
+				}
+				if (error == 0 && changed) {
+					error = shape_put(out, ")");
+					if (error == 0)
+						*handled = 1;
+				}
+			}
+		}
+		wb_arena_release(&arena);
+		wb_units_release(&units);
+		return error;
+	}
+	if (vm_string_equal_ascii(name, "background-repeat") || vm_string_equal_ascii(name, "mask-repeat") ||
+	    vm_string_equal_ascii(name, "-webkit-mask-repeat")) {
+		static const char *const repeat_axes[4] = { "repeat", "space", "round", "no-repeat" };
+		size_t seg_start;
+		size_t seg_end;
+		size_t p_starts[4];
+		size_t p_lengths[4];
+		size_t comps;
+		int layers;
+
+		wb_units_init(&units);
+		wb_arena_init(&arena, 0);
+		error = vm_string_append_units(value, &units);
+		if (error == 0)
+			error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+		if (error == 0) {
+			if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+				count--;
+			layers = 0;
+			seg_start = 0;
+			while (error == 0 && seg_start < count) {
+				int a;
+				int b;
+
+				seg_end = seg_start;
+				while (seg_end < count && tokens[seg_end].type != CSS_TOKEN_COMMA)
+					seg_end++;
+				comps = values_components(tokens + seg_start, seg_end - seg_start, p_starts, p_lengths, 4U);
+				if (comps < 1U || comps > 2U || p_lengths[0] != 1U || (comps == 2U && p_lengths[1] != 1U)) {
+					layers = 0;
+					break;
+				}
+				if (layers > 0)
+					error = shape_put(out, ", ");
+				if (error == 0 && comps == 1U) {
+					if (css_ident_equal(&tokens[seg_start + p_starts[0]], "repeat-x"))
+						error = shape_put(out, "repeat-x");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "repeat-y"))
+						error = shape_put(out, "repeat-y");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "repeat"))
+						error = shape_put(out, "repeat");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "no-repeat"))
+						error = shape_put(out, "no-repeat");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "space"))
+						error = shape_put(out, "space");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "round"))
+						error = shape_put(out, "round");
+					else {
+						layers = 0;
+						break;
+					}
+				} else if (error == 0) {
+					a = -1;
+					b = -1;
+					for (at = 0; at < 4U; at++) {
+						if (css_ident_equal(&tokens[seg_start + p_starts[0]], repeat_axes[at]))
+							a = (int)at;
+						if (css_ident_equal(&tokens[seg_start + p_starts[1]], repeat_axes[at]))
+							b = (int)at;
+					}
+					if (a < 0 || b < 0) {
+						layers = 0;
+						break;
+					}
+					if (a == 0 && b == 3)
+						error = shape_put(out, "repeat-x");
+					else if (a == 3 && b == 0)
+						error = shape_put(out, "repeat-y");
+					else if (a == b)
+						error = shape_put(out, repeat_axes[a]);
+					else {
+						error = shape_put(out, repeat_axes[a]);
+						if (error == 0)
+							error = shape_put(out, " ");
+						if (error == 0)
+							error = shape_put(out, repeat_axes[b]);
+					}
+				}
+				layers++;
+				seg_start = seg_end < count ? seg_end + 1U : count;
+			}
+			if (error == 0 && layers > 0)
+				*handled = 1;
+		}
+		wb_arena_release(&arena);
+		wb_units_release(&units);
+		return error;
+	}
+	if (!is_timing && !is_rotate && !is_family)
+		return 0;
+
+	wb_units_init(&units);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+		    css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if")))
+			goto done;
+	}
+
+	if (is_timing) {
+		size_t cursor;
+		int changed;
+
+		cursor = 0;
+		changed = 0;
+		for (index = 0; error == 0 && index < count; index++) {
+			size_t a;
+			size_t b;
+			size_t c;
+
+			if (tokens[index].type != CSS_TOKEN_FUNCTION || !css_ident_equal(&tokens[index], "steps"))
+				continue;
+			used = values_function_length(&tokens[index], count - index);
+			if (tokens[index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+				continue;
+			a = index + 1U;
+			while (a < index + used - 1U && tokens[a].type == CSS_TOKEN_WHITESPACE)
+				a++;
+			b = a + 1U;
+			while (b < index + used - 1U && tokens[b].type == CSS_TOKEN_WHITESPACE)
+				b++;
+			if (b >= index + used - 1U || tokens[b].type != CSS_TOKEN_COMMA)
+				continue;
+			c = b + 1U;
+			while (c < index + used - 1U && tokens[c].type == CSS_TOKEN_WHITESPACE)
+				c++;
+			if (c >= index + used - 1U || tokens[c].type != CSS_TOKEN_IDENT ||
+			    (!css_ident_equal(&tokens[c], "end") && !css_ident_equal(&tokens[c], "jump-end")))
+				continue;
+			at = c + 1U;
+			while (at < index + used - 1U && tokens[at].type == CSS_TOKEN_WHITESPACE)
+				at++;
+			if (at != index + used - 1U)
+				continue;
+			error = wb_units_append(out, units.data + cursor, tokens[index].source_start - cursor);
+			if (error == 0)
+				error = shape_put(out, "steps(");
+			if (error == 0)
+				error = wb_units_append(out, units.data + tokens[a].source_start,
+				    tokens[a].source_end - tokens[a].source_start);
+			if (error == 0)
+				error = shape_put(out, ")");
+			cursor = tokens[index + used - 1U].source_end;
+			changed = 1;
+			index += used - 1U;
+		}
+		if (error == 0 && changed) {
+			error = wb_units_append(out, units.data + cursor, units.length - cursor);
+			if (error == 0)
+				*handled = 1;
+		}
+		goto done;
+	}
+
+	if (is_rotate) {
+		size_t parts[5];
+		size_t nparts;
+
+		nparts = 0;
+		for (index = 0; index < count; index++) {
+			if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (nparts >= 5U)
+				goto done;
+			parts[nparts++] = index;
+		}
+		if (nparts == 2U && tokens[parts[0]].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[parts[0]], "z")) {
+			error = wb_units_append(out, units.data + tokens[parts[1]].source_start,
+			    tokens[parts[1]].source_end - tokens[parts[1]].source_start);
+			if (error == 0)
+				*handled = 1;
+		} else if (nparts == 4U && tokens[parts[0]].type == CSS_TOKEN_NUMBER &&
+		    tokens[parts[1]].type == CSS_TOKEN_NUMBER && tokens[parts[2]].type == CSS_TOKEN_NUMBER) {
+			double x;
+			double y;
+			double z;
+			int neg;
+
+			x = tokens[parts[0]].number;
+			y = tokens[parts[1]].number;
+			z = tokens[parts[2]].number;
+			neg = 0;
+			if (x != 0.0 && y == 0.0 && z == 0.0) {
+				neg = x < 0.0;
+				error = shape_put(out, "x ");
+			} else if (x == 0.0 && y != 0.0 && z == 0.0) {
+				neg = y < 0.0;
+				error = shape_put(out, "y ");
+			} else if (x == 0.0 && y == 0.0 && z != 0.0) {
+				neg = z < 0.0;
+				error = 0;
+			} else {
+				goto done;
+			}
+			if (error == 0) {
+				const struct css_token *ang = &tokens[parts[3]];
+
+				if (!neg) {
+					error = wb_units_append(out, units.data + ang->source_start,
+					    ang->source_end - ang->source_start);
+				} else if (ang->type == CSS_TOKEN_DIMENSION) {
+					char nbuf[64];
+					double v = -ang->number;
+
+					if (v == 0.0)
+						v = 0.0;
+					snprintf(nbuf, sizeof(nbuf), "%g", v);
+					error = shape_put(out, nbuf);
+					if (error == 0)
+						error = wb_units_append(out, ang->text, ang->length);
+				} else {
+					goto done;
+				}
+			}
+			if (error == 0)
+				*handled = 1;
+		}
+		goto done;
+	}
+
+	/* font-family: quote multi-word or unparseable-ident names, escape control chars in strings, unescape valid single idents. */
+	if (is_family) {
+		int families;
+
+		families = 0;
+		index = 0;
+		while (error == 0 && index < count) {
+			size_t idents;
+			size_t first;
+			size_t end;
+
+			while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+				index++;
+			if (index >= count)
+				goto done;
+			if (families > 0) {
+				error = shape_put(out, ", ");
+				if (error != 0)
+					goto done;
+			}
+			if (tokens[index].type == CSS_TOKEN_STRING) {
+				error = shape_put(out, "\"");
+				for (at = 0; error == 0 && at < tokens[index].length; at++) {
+					char esc[16];
+					uint16_t u;
+
+					u = tokens[index].text[at];
+					if (u == 0U) {
+						uint16_t rep = 0xfffdU;
+						error = wb_units_append(out, &rep, 1U);
+					} else if (u <= 0x1fU || u == 0x7fU) {
+						snprintf(esc, sizeof(esc), "\\%x ", (unsigned)u);
+						error = shape_put(out, esc);
+					} else if (u == '"' || u == '\\') {
+						error = shape_put(out, "\\");
+						if (error == 0)
+							error = wb_units_append(out, &u, 1U);
+					} else {
+						error = wb_units_append(out, &u, 1U);
+					}
+				}
+				if (error == 0)
+					error = shape_put(out, "\"");
+				index++;
+			} else if (tokens[index].type == CSS_TOKEN_IDENT) {
+				first = index;
+				idents = 0;
+				end = index;
+				while (index < count && tokens[index].type != CSS_TOKEN_COMMA) {
+					if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+						index++;
+						continue;
+					}
+					if (tokens[index].type != CSS_TOKEN_IDENT)
+						goto done;
+					idents++;
+					end = index + 1U;
+					index++;
+				}
+				if (idents == 1U) {
+					const char *gen;
+					int plain_ident;
+
+					gen = NULL;
+					for (at = 0; at < sizeof(generics) / sizeof(generics[0]); at++) {
+						if (css_ident_equal(&tokens[first], generics[at])) {
+							gen = generics[at];
+							break;
+						}
+					}
+					plain_ident = tokens[first].length > 0U;
+					if (plain_ident) {
+						uint16_t u0 = tokens[first].text[0];
+
+						if (u0 >= '0' && u0 <= '9')
+							plain_ident = 0;
+						else if (u0 == '-') {
+							if (tokens[first].length == 1U)
+								plain_ident = 0;
+							else {
+								uint16_t u1 = tokens[first].text[1];
+								if (u1 == '-' || (u1 >= '0' && u1 <= '9'))
+									plain_ident = 0;
+							}
+						}
+						for (at = 0; plain_ident && at < tokens[first].length; at++) {
+							uint16_t u = tokens[first].text[at];
+
+							if (!((u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') ||
+							      (u >= '0' && u <= '9') || u == '-' || u == '_' || u >= 0x80U))
+								plain_ident = 0;
+						}
+					}
+					if (gen != NULL) {
+						error = shape_put(out, gen);
+					} else if (plain_ident) {
+						error = wb_units_append(out, tokens[first].text, tokens[first].length);
+					} else {
+						error = shape_put(out, "\"");
+						for (at = 0; error == 0 && at < tokens[first].length; at++) {
+							char esc[16];
+							uint16_t u = tokens[first].text[at];
+
+							if (u == 0U) {
+								uint16_t rep = 0xfffdU;
+								error = wb_units_append(out, &rep, 1U);
+							} else if (u <= 0x1fU || u == 0x7fU) {
+								snprintf(esc, sizeof(esc), "\\%x ", (unsigned)u);
+								error = shape_put(out, esc);
+							} else if (u == '"' || u == '\\') {
+								error = shape_put(out, "\\");
+								if (error == 0)
+									error = wb_units_append(out, &u, 1U);
+							} else {
+								error = wb_units_append(out, &u, 1U);
+							}
+						}
+						if (error == 0)
+							error = shape_put(out, "\"");
+					}
+				} else {
+					error = shape_put(out, "\"");
+					for (at = first; error == 0 && at < end; at++) {
+						size_t ci;
+
+						if (tokens[at].type != CSS_TOKEN_IDENT)
+							continue;
+						if (at > first)
+							error = shape_put(out, " ");
+						for (ci = 0; error == 0 && ci < tokens[at].length; ci++) {
+							char esc[16];
+							uint16_t u = tokens[at].text[ci];
+
+							if (u == 0U) {
+								uint16_t rep = 0xfffdU;
+								error = wb_units_append(out, &rep, 1U);
+							} else if (u <= 0x1fU || u == 0x7fU) {
+								snprintf(esc, sizeof(esc), "\\%x ", (unsigned)u);
+								error = shape_put(out, esc);
+							} else if (u == '"' || u == '\\') {
+								error = shape_put(out, "\\");
+								if (error == 0)
+									error = wb_units_append(out, &u, 1U);
+							} else {
+								error = wb_units_append(out, &u, 1U);
+							}
+						}
+					}
+					if (error == 0)
+						error = shape_put(out, "\"");
+				}
+			} else {
+				goto done;
+			}
+			while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+				index++;
+			if (index < count) {
+				if (tokens[index].type != CSS_TOKEN_COMMA)
+					goto done;
+				index++;
+				if (index >= count)
+					goto done;
+			}
+			families++;
+		}
+		if (error == 0 && families > 0)
+			*handled = 1;
+	}
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&units);
+	return error;
+}
+
 /*
  * Writes a clip-path or shape-outside value in the canonical form its specified value serializes to: a basic shape
  * (circle(), ellipse(), inset(), polygon(), shape()) then a reference box (left out when it is the property's default), the
@@ -5577,6 +6292,78 @@ css_offset_shape_canonical(
 }
 
 /* The canonical form of a shape: the value's characters are those of value, or source when value is NULL. */
+/* Writes path(): optional evenodd fill rule and normalized SVG path data string. */
+static int
+shape_write_path(
+	struct wb_units *out,
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t begin,
+	size_t end,
+	int *known)
+{
+	char *text;
+	size_t index;
+	size_t at;
+	int evenodd;
+	int error;
+
+	index = begin;
+	evenodd = 0;
+	while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	if (index < end && tokens[index].type == CSS_TOKEN_IDENT) {
+		evenodd = css_ident_equal(&tokens[index], "evenodd");
+		if (!evenodd && !css_ident_equal(&tokens[index], "nonzero")) {
+			*known = 0;
+			return 0;
+		}
+		index++;
+		while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= end || tokens[index].type != CSS_TOKEN_COMMA) {
+			*known = 0;
+			return 0;
+		}
+		index++;
+		while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+	}
+	if (index >= end || tokens[index].type != CSS_TOKEN_STRING) {
+		*known = 0;
+		return 0;
+	}
+	at = index + 1U;
+	while (at < end && tokens[at].type == CSS_TOKEN_WHITESPACE)
+		at++;
+	if (at != end) {
+		*known = 0;
+		return 0;
+	}
+	text = wb_arena_alloc(arena, tokens[index].length + 1U);
+	if (text == NULL)
+		return ENOMEM;
+	for (at = 0; at < tokens[index].length; at++) {
+		if (tokens[index].text[at] == 0 || tokens[index].text[at] >= 0x80U) {
+			*known = 0;
+			return 0;
+		}
+		text[at] = (char)tokens[index].text[at];
+	}
+	text[at] = '\0';
+	error = shape_put(out, evenodd ? "path(evenodd, \"" : "path(\"");
+	if (error == 0) {
+		error = css_offset_path_data_write(text, 0, out);
+		if (error == EINVAL) {
+			*known = 0;
+			return 0;
+		}
+	}
+	if (error == 0)
+		error = shape_put(out, "\")");
+	return error;
+}
+
 static int
 shape_canonical(
 	const char *fallback,
@@ -5664,17 +6451,27 @@ shape_canonical(
 		inner = index + 1U;
 		if (css_ident_equal(&tokens[index], "polygon")) {
 			error = shape_write_polygon(&shape, units.data, tokens, inner, index + used - 1U, &known);
+		} else if (css_ident_equal(&tokens[index], "path")) {
+			error = shape_write_path(&shape, &arena, tokens, inner, index + used - 1U, &known);
 		} else if (css_ident_equal(&tokens[index], "shape")) {
 			error = shape_write_function(&shape, units.data, tokens, inner, index + used - 1U, &known);
 		} else if (css_ident_equal(&tokens[index], "circle") || css_ident_equal(&tokens[index], "ellipse") ||
-		    css_ident_equal(&tokens[index], "inset")) {
-			if (!shape_collect(units.data, tokens, inner, index + used - 1U,
-			    css_ident_equal(&tokens[index], "inset"), items, &number)) {
+		    css_ident_equal(&tokens[index], "inset") || css_ident_equal(&tokens[index], "xywh") ||
+		    css_ident_equal(&tokens[index], "rect")) {
+			int is_box_fn;
+
+			is_box_fn = css_ident_equal(&tokens[index], "inset") || css_ident_equal(&tokens[index], "xywh") ||
+			    css_ident_equal(&tokens[index], "rect");
+			if (!shape_collect(units.data, tokens, inner, index + used - 1U, is_box_fn, items, &number)) {
 				known = 0;
 				break;
 			}
 			if (css_ident_equal(&tokens[index], "inset"))
-				error = shape_write_inset(&shape, items, number, &known);
+				error = shape_write_inset(&shape, 0, items, number, &known);
+			else if (css_ident_equal(&tokens[index], "xywh"))
+				error = shape_write_inset(&shape, 1, items, number, &known);
+			else if (css_ident_equal(&tokens[index], "rect"))
+				error = shape_write_inset(&shape, 2, items, number, &known);
 			else
 				error = shape_write_radial(&shape, css_ident_equal(&tokens[index], "ellipse"), items, number,
 				    &known);
@@ -8291,12 +9088,17 @@ values_single(
 	if (property == CSS_PROP_SHAPE_OUTSIDE)
 		return values_shape_outside(parse, tokens, count, value);
 
-	/* shape-margin: a length or percentage that is not negative. */
+	/* shape-margin: a length or percentage that is not negative (or a calc() of length/percentage). */
 	if (property == CSS_PROP_SHAPE_MARGIN) {
-		error = values_length(&tokens[0], 0, value);
-		if (error != 0 || value->number < 0)
-			return EINVAL;
-		return 0;
+		if (count == 1) {
+			error = values_length(&tokens[0], 0, value);
+			if (error != 0 || value->number < 0)
+				return EINVAL;
+			return 0;
+		}
+		if (tokens[0].type == CSS_TOKEN_FUNCTION)
+			return values_calc(parse, CSS_PROP_WIDTH, tokens, count, value);
+		return EINVAL;
 	}
 
 	/* shape-image-threshold: a number, held in range. */
@@ -8309,6 +9111,244 @@ values_single(
 			value->number = 0;
 		if (value->number > 1)
 			value->number = 1;
+		return 0;
+	}
+
+	/* Font sub-properties tracked for computed font shorthand serialization. */
+	if (property >= CSS_PROP_FONT_VARIANT_CAPS && property <= CSS_PROP_FONT_LANGUAGE_OVERRIDE) {
+		if (property == CSS_PROP_FONT_VARIANT_CAPS) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			value->kind = CSS_VALUE_KEYWORD;
+			if (css_ident_equal(&tokens[0], "normal"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "small-caps"))
+				value->keyword = 1;
+			else if (css_ident_equal(&tokens[0], "all-small-caps") ||
+			    css_ident_equal(&tokens[0], "petite-caps") ||
+			    css_ident_equal(&tokens[0], "all-petite-caps") ||
+			    css_ident_equal(&tokens[0], "unicase") ||
+			    css_ident_equal(&tokens[0], "titling-caps"))
+				value->keyword = 2;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_STRETCH) {
+			value->kind = CSS_VALUE_NUMBER;
+			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT) {
+				if (css_ident_equal(&tokens[0], "normal")) {
+					value->number = 100.0f;
+					return 0;
+				}
+				if (values_keyword(values_font_stretch, &tokens[0], &keyword)) {
+					value->number = (float)keyword / 10.0f;
+					return 0;
+				}
+				return EINVAL;
+			}
+			if (count == 1U && tokens[0].type == CSS_TOKEN_PERCENTAGE && tokens[0].number >= 0.0) {
+				value->number = (float)tokens[0].number;
+				return 0;
+			}
+			if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION) {
+				struct values_fixed fixed;
+
+				if (values_fixed_calc(tokens, count, &fixed) == 0 && fixed.type == VALUES_FIXED_PERCENT) {
+					value->number = (float)(fixed.value < 0.0 ? 0.0 : fixed.value);
+					return 0;
+				}
+			}
+			return EINVAL;
+		}
+		value->kind = CSS_VALUE_KEYWORD;
+		if (property == CSS_PROP_FONT_KERNING) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (css_ident_equal(&tokens[0], "auto"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "normal") || css_ident_equal(&tokens[0], "none"))
+				value->keyword = 1;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_VARIANT_POSITION) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (css_ident_equal(&tokens[0], "normal"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "sub") || css_ident_equal(&tokens[0], "super"))
+				value->keyword = 1;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_VARIANT_EMOJI) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (css_ident_equal(&tokens[0], "normal"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "text") || css_ident_equal(&tokens[0], "emoji") ||
+			    css_ident_equal(&tokens[0], "unicode"))
+				value->keyword = 1;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_OPTICAL_SIZING) {
+			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (css_ident_equal(&tokens[0], "auto"))
+				value->keyword = 0;
+			else if (css_ident_equal(&tokens[0], "none"))
+				value->keyword = 1;
+			else
+				return EINVAL;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_LANGUAGE_OVERRIDE) {
+			if (count != 1U)
+				return EINVAL;
+			if (tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
+				value->keyword = 0;
+				return 0;
+			}
+			if (tokens[0].type == CSS_TOKEN_STRING) {
+				value->keyword = 1;
+				return 0;
+			}
+			return EINVAL;
+		}
+		if (property == CSS_PROP_FONT_SIZE_ADJUST) {
+			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+				value->keyword = 0;
+				return 0;
+			}
+			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "from-font")) {
+				value->keyword = 1;
+				return 0;
+			}
+			if (count == 1U && tokens[0].type == CSS_TOKEN_NUMBER && tokens[0].number >= 0.0) {
+				value->keyword = 1;
+				return 0;
+			}
+			if (count >= 2U && tokens[0].type == CSS_TOKEN_IDENT &&
+			    (css_ident_equal(&tokens[0], "ex-height") || css_ident_equal(&tokens[0], "cap-height") ||
+			     css_ident_equal(&tokens[0], "ch-width") || css_ident_equal(&tokens[0], "ic-width") ||
+			     css_ident_equal(&tokens[0], "ic-height"))) {
+				size_t at = values_skip_space(tokens, count, 1U);
+				if (at + 1U == count &&
+				    ((tokens[at].type == CSS_TOKEN_NUMBER && tokens[at].number >= 0.0) ||
+				     (tokens[at].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[at], "from-font")))) {
+					value->keyword = 1;
+					return 0;
+				}
+			}
+			return EINVAL;
+		}
+		if (property == CSS_PROP_FONT_VARIATION_SETTINGS || property == CSS_PROP_FONT_FEATURE_SETTINGS) {
+			size_t at;
+			int entries;
+
+			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
+				value->keyword = 0;
+				return 0;
+			}
+			at = 0;
+			entries = 0;
+			while (at < count) {
+				at = values_skip_space(tokens, count, at);
+				if (at >= count || tokens[at].type != CSS_TOKEN_STRING || tokens[at].length != 4U)
+					return EINVAL;
+				at = values_skip_space(tokens, count, at + 1U);
+				if (property == CSS_PROP_FONT_VARIATION_SETTINGS) {
+					if (at >= count || tokens[at].type != CSS_TOKEN_NUMBER)
+						return EINVAL;
+					at = values_skip_space(tokens, count, at + 1U);
+				} else if (at < count && tokens[at].type != CSS_TOKEN_COMMA) {
+					if (tokens[at].type == CSS_TOKEN_NUMBER) {
+						if (!tokens[at].integer || tokens[at].number < 0.0)
+							return EINVAL;
+					} else if (tokens[at].type == CSS_TOKEN_IDENT) {
+						if (!css_ident_equal(&tokens[at], "on") && !css_ident_equal(&tokens[at], "off"))
+							return EINVAL;
+					} else {
+						return EINVAL;
+					}
+					at = values_skip_space(tokens, count, at + 1U);
+				}
+				entries++;
+				if (at < count) {
+					if (tokens[at].type != CSS_TOKEN_COMMA)
+						return EINVAL;
+					at++;
+					if (at >= count)
+						return EINVAL;
+				}
+			}
+			if (entries == 0)
+				return EINVAL;
+			value->keyword = 1;
+			return 0;
+		}
+		/* font-variant-ligatures, -numeric, -east-asian, -alternates. */
+		if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
+			value->keyword = 0;
+			return 0;
+		}
+		if (property == CSS_PROP_FONT_VARIANT_LIGATURES && count == 1U &&
+		    tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+			value->keyword = 1;
+			return 0;
+		}
+		for (word = 0; word < count; word++) {
+			if (tokens[word].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (property == CSS_PROP_FONT_VARIANT_ALTERNATES && tokens[word].type == CSS_TOKEN_FUNCTION) {
+				size_t flen = values_function_length(&tokens[word], count - word);
+				word += flen - 1U;
+				continue;
+			}
+			if (tokens[word].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (property == CSS_PROP_FONT_VARIANT_LIGATURES) {
+				if (!css_ident_equal(&tokens[word], "common-ligatures") &&
+				    !css_ident_equal(&tokens[word], "no-common-ligatures") &&
+				    !css_ident_equal(&tokens[word], "discretionary-ligatures") &&
+				    !css_ident_equal(&tokens[word], "no-discretionary-ligatures") &&
+				    !css_ident_equal(&tokens[word], "historical-ligatures") &&
+				    !css_ident_equal(&tokens[word], "no-historical-ligatures") &&
+				    !css_ident_equal(&tokens[word], "contextual") &&
+				    !css_ident_equal(&tokens[word], "no-contextual"))
+					return EINVAL;
+			} else if (property == CSS_PROP_FONT_VARIANT_NUMERIC) {
+				if (!css_ident_equal(&tokens[word], "lining-nums") &&
+				    !css_ident_equal(&tokens[word], "oldstyle-nums") &&
+				    !css_ident_equal(&tokens[word], "proportional-nums") &&
+				    !css_ident_equal(&tokens[word], "tabular-nums") &&
+				    !css_ident_equal(&tokens[word], "diagonal-fractions") &&
+				    !css_ident_equal(&tokens[word], "stacked-fractions") &&
+				    !css_ident_equal(&tokens[word], "ordinal") &&
+				    !css_ident_equal(&tokens[word], "slashed-zero"))
+					return EINVAL;
+			} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+				if (!css_ident_equal(&tokens[word], "jis78") &&
+				    !css_ident_equal(&tokens[word], "jis83") &&
+				    !css_ident_equal(&tokens[word], "jis90") &&
+				    !css_ident_equal(&tokens[word], "jis04") &&
+				    !css_ident_equal(&tokens[word], "simplified") &&
+				    !css_ident_equal(&tokens[word], "traditional") &&
+				    !css_ident_equal(&tokens[word], "full-width") &&
+				    !css_ident_equal(&tokens[word], "proportional-width") &&
+				    !css_ident_equal(&tokens[word], "ruby"))
+					return EINVAL;
+			} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
+				if (!css_ident_equal(&tokens[word], "historical-forms"))
+					return EINVAL;
+			}
+		}
+		value->keyword = 1;
 		return 0;
 	}
 
@@ -8683,6 +9723,24 @@ values_single(
 			return 0;
 		}
 
+		/* justify-items accepts legacy paired with left, right, or center in either order. */
+		if (property == CSS_PROP_JUSTIFY_ITEMS &&
+		    (css_ident_equal(parts[0], "legacy") || css_ident_equal(parts[1], "legacy"))) {
+			const struct css_token *other;
+
+			other = css_ident_equal(parts[0], "legacy") ? parts[1] : parts[0];
+			value->kind = CSS_VALUE_KEYWORD;
+			if (css_ident_equal(other, "left"))
+				value->keyword = CSS_ALIGN_LEFT | 0x8000;
+			else if (css_ident_equal(other, "right"))
+				value->keyword = CSS_ALIGN_RIGHT | 0x8000;
+			else if (css_ident_equal(other, "center"))
+				value->keyword = CSS_ALIGN_CENTER | 0x8000;
+			else
+				return EINVAL;
+			return 0;
+		}
+
 		/* Only safe or unsafe can prefix the remaining single-position parser. */
 		is_safe = css_ident_equal(parts[0], "safe");
 		if (!is_safe) {
@@ -8695,11 +9753,21 @@ values_single(
 		error = values_single(parse, property, parts[1], 1U, value);
 		if (error != 0)
 			return error;
+
+		/* safe and unsafe apply only to positional alignment keywords. */
+		if (value->keyword != CSS_ALIGN_START && value->keyword != CSS_ALIGN_END &&
+		    value->keyword != CSS_ALIGN_CENTER && value->keyword != CSS_ALIGN_FLEX_START &&
+		    value->keyword != CSS_ALIGN_FLEX_END && value->keyword != CSS_ALIGN_SELF_START &&
+		    value->keyword != CSS_ALIGN_SELF_END && value->keyword != CSS_ALIGN_LEFT &&
+		    value->keyword != CSS_ALIGN_RIGHT && value->keyword != CSS_ALIGN_ANCHOR_CENTER)
+			return EINVAL;
 		is_safe = css_ident_equal(parts[0], "safe");
 		if (is_safe)
 			value->keyword |= 0x1000;
+		else
+			value->keyword |= 0x4000;
 
-		/* Succeeded: the original safe-position flag is retained. */
+		/* Succeeded: the overflow-position flag is retained. */
 		return 0;
 	}
 
@@ -8936,8 +10004,15 @@ values_single(
 	case CSS_PROP_FLEX_WRAP:
 		table = values_flex_wrap;
 		break;
-	case CSS_PROP_JUSTIFY_CONTENT:
 	case CSS_PROP_JUSTIFY_ITEMS:
+		if (css_ident_equal(&tokens[0], "legacy")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_ALIGN_NORMAL | 0x8000;
+			return 0;
+		}
+		table = values_align;
+		break;
+	case CSS_PROP_JUSTIFY_CONTENT:
 	case CSS_PROP_ALIGN_ITEMS:
 	case CSS_PROP_ALIGN_CONTENT:
 	case CSS_PROP_ALIGN_SELF:
@@ -9634,16 +10709,41 @@ values_border(
  */
 static int
 values_border_image_component(
+	struct css_parse *parse,
 	int property,
-	const struct css_token *token,
+	const struct css_token *tokens,
+	size_t count,
 	struct css_value *value)
 {
+	struct values_fixed fixed;
+	const struct css_token *token;
 	double number;
 	int unit;
 	int found;
 
 	/* None is negative, and a larger one than a page can lay out is that largest (an infinite one too). */
 	memset(value, 0, sizeof(*value));
+	if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		if (values_fixed_calc(tokens, count, &fixed) == 0 && fixed.type == VALUES_FIXED_NUMBER) {
+			number = fixed.value < 0.0 ? 0.0 : fixed.value;
+			if (!(number <= VALUES_BORDER_IMAGE_LARGEST))
+				number = VALUES_BORDER_IMAGE_LARGEST;
+			value->kind = CSS_VALUE_NUMBER;
+			value->number = (float)number;
+			return 0;
+		}
+		if (property != CSS_PROP_BORDER_IMAGE_SLICE && parse != NULL &&
+		    values_calc(parse, CSS_PROP_WIDTH, tokens, count, value) == 0) {
+			if (property == CSS_PROP_BORDER_IMAGE_OUTSET && value->unit == CSS_DUNIT_CALC &&
+			    values_calc_has_percent(value->calc))
+				return EINVAL;
+			return 0;
+		}
+		return EINVAL;
+	}
+	if (count != 1U)
+		return EINVAL;
+	token = &tokens[0];
 	number = token->number;
 	if (!(number <= VALUES_BORDER_IMAGE_LARGEST))
 		number = VALUES_BORDER_IMAGE_LARGEST;
@@ -9825,9 +10925,7 @@ values_border_image_part(
 	if (inset == NULL)
 		return ENOMEM;
 	for (index = first; index < last; index++) {
-		if (lengths[index] != 1)
-			return EINVAL;
-		error = values_border_image_component(property, &tokens[starts[index]], &inset->lengths[index - first]);
+		error = values_border_image_component(parse, property, tokens + starts[index], lengths[index], &inset->lengths[index - first]);
 		if (error != 0)
 			return error;
 	}
@@ -10373,6 +11471,13 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_FONT_SIZE, value);
 		values_add(out, made, CSS_PROP_LINE_HEIGHT, value);
 		values_add(out, made, CSS_PROP_FONT_FAMILY, value);
+		for (first = CSS_PROP_FONT_VARIANT_CAPS; first <= CSS_PROP_FONT_LANGUAGE_OVERRIDE; first++)
+			values_add(out, made, first, value);
+		return;
+	case SHORT_FONT_VARIANT:
+		values_add(out, made, CSS_PROP_FONT_VARIANT_CAPS, value);
+		for (first = CSS_PROP_FONT_VARIANT_LIGATURES; first <= CSS_PROP_FONT_VARIANT_EMOJI; first++)
+			values_add(out, made, first, value);
 		return;
 	case SHORT_LIST_STYLE:
 		values_add(out, made, CSS_PROP_LIST_STYLE_POSITION, value);
@@ -10527,6 +11632,10 @@ values_wide_keyword(
 	case SHORT_OBJECT_POSITION:
 		values_add(out, made, CSS_PROP_OBJECT_POSITION_X, value);
 		values_add(out, made, CSS_PROP_OBJECT_POSITION_Y, value);
+		return;
+	case SHORT_PERSPECTIVE_ORIGIN:
+		values_add(out, made, CSS_PROP_PERSPECTIVE_ORIGIN_X, value);
+		values_add(out, made, CSS_PROP_PERSPECTIVE_ORIGIN_Y, value);
 		return;
 	case SHORT_OFFSET_POSITION:
 		values_add(out, made, CSS_PROP_OFFSET_POSITION_X, value);
@@ -12420,7 +13529,7 @@ values_repeat_parts(
 	/* The initial value. */
 	memset(value, 0, sizeof(*value));
 	value->kind = CSS_VALUE_KEYWORD;
-	value->keyword = CSS_REPEAT_BOTH;
+	value->keyword = CSS_REPEAT_AXES(CSS_REPEAT_AXIS_REPEAT, CSS_REPEAT_AXIS_REPEAT);
 	if (count == 0)
 		return 0;
 
@@ -12435,29 +13544,14 @@ values_repeat_parts(
 	found = values_keyword(values_repeat, parts[1], &second);
 	if (!found)
 		return EINVAL;
-	if (value->keyword == CSS_REPEAT_X || value->keyword == CSS_REPEAT_Y)
+	if (CSS_REPEAT_AXES_X(value->keyword) != CSS_REPEAT_AXES_Y(value->keyword))
 		return EINVAL;
-	if (second == CSS_REPEAT_X || second == CSS_REPEAT_Y)
+	if (CSS_REPEAT_AXES_X(second) != CSS_REPEAT_AXES_Y(second))
 		return EINVAL;
 
-	/* The axes that do not repeat. */
-	across = 0;
-	if (value->keyword == CSS_REPEAT_NONE)
-		across = 1;
-	down = 0;
-	if (second == CSS_REPEAT_NONE)
-		down = 1;
-
-	/* Decide by the axes that do not repeat. */
-	if (!across && !down) {
-		value->keyword = CSS_REPEAT_BOTH;
-	} else if (!across) {
-		value->keyword = CSS_REPEAT_X;
-	} else if (!down) {
-		value->keyword = CSS_REPEAT_Y;
-	} else {
-		value->keyword = CSS_REPEAT_NONE;
-	}
+	across = CSS_REPEAT_AXES_X(value->keyword);
+	down = CSS_REPEAT_AXES_X(second);
+	value->keyword = CSS_REPEAT_AXES(across, down);
 
 	/* Succeeded: the repeat. */
 	return 0;
@@ -12864,6 +13958,7 @@ values_position_parts(
 static int
 values_object_position(
 	struct css_parse *parse,
+	int first_property,
 	const struct css_token *tokens,
 	size_t count,
 	struct css_declaration *out,
@@ -12886,8 +13981,8 @@ values_object_position(
 	error = values_position_parts(parse, parts, found, 0, &x, &y);
 	if (error != 0)
 		return error;
-	values_add(out, made, CSS_PROP_OBJECT_POSITION_X, &x);
-	values_add(out, made, CSS_PROP_OBJECT_POSITION_Y, &y);
+	values_add(out, made, first_property, &x);
+	values_add(out, made, first_property + 1, &y);
 
 	/* Succeeded: both axes declared. */
 	return 0;
@@ -16493,11 +17588,17 @@ values_place_value(
 {
 	const struct css_token *token;
 
-	/* A prefix word takes the word after it. */
+	/* A prefix word takes the word after it; legacy pairs with a side only in the justify (second) slot. */
 	token = &tokens[starts[first]];
 	if (first + 1U < components && token->type == CSS_TOKEN_IDENT &&
 	    (css_ident_equal(token, "first") || css_ident_equal(token, "last") ||
-	    css_ident_equal(token, "safe") || css_ident_equal(token, "unsafe")))
+	    css_ident_equal(token, "safe") || css_ident_equal(token, "unsafe") ||
+	    (first > 0U && css_ident_equal(token, "legacy"))))
+		return first + 2U;
+	if (first > 0U && first + 1U < components && tokens[starts[first + 1U]].type == CSS_TOKEN_IDENT &&
+	    css_ident_equal(&tokens[starts[first + 1U]], "legacy") &&
+	    token->type == CSS_TOKEN_IDENT &&
+	    (css_ident_equal(token, "left") || css_ident_equal(token, "right") || css_ident_equal(token, "center")))
 		return first + 2U;
 
 	/* One word. */
@@ -16961,12 +18062,15 @@ values_filters(
 		if (filter->kind == CSS_FILTER_DROP_SHADOW) {
 			if (used < 3U)
 				return EINVAL;
-			error = values_one_shadow(NULL, tokens + index + 1U, used - 2U, &filter->shadow);
+			error = values_one_shadow(parse, tokens + index + 1U, used - 2U, &filter->shadow);
 			if (error != 0)
 				return error;
 			if (filter->shadow.inset || filter->shadow.written > 3 || filter->shadow.lengths[0].unit == CSS_DUNIT_PERCENT ||
 			    filter->shadow.lengths[1].unit == CSS_DUNIT_PERCENT || filter->shadow.lengths[2].unit == CSS_DUNIT_PERCENT ||
-			    filter->shadow.lengths[2].number < 0)
+			    (filter->shadow.lengths[0].unit == CSS_DUNIT_CALC && values_calc_has_percent(filter->shadow.lengths[0].calc)) ||
+			    (filter->shadow.lengths[1].unit == CSS_DUNIT_CALC && values_calc_has_percent(filter->shadow.lengths[1].calc)) ||
+			    (filter->shadow.lengths[2].unit == CSS_DUNIT_CALC && values_calc_has_percent(filter->shadow.lengths[2].calc)) ||
+			    (filter->shadow.lengths[2].unit != CSS_DUNIT_CALC && filter->shadow.lengths[2].number < 0))
 				return EINVAL;
 			list->count++;
 			index += used;
@@ -16980,15 +18084,15 @@ values_filters(
 		if (filter->kind != CSS_FILTER_BLUR && filter->kind != CSS_FILTER_HUE_ROTATE)
 			filter->amount.number = 1.0f;
 
-		/* Otherwise one token, with whitespace around it allowed. */
+		/* Otherwise one component (a token or a math function), with whitespace around it allowed. */
 		parts = values_components(tokens + index + 1U, used - 2U, &part_start, &part_length, 1U);
 		if (parts > 0) {
 			part_end = index + 1U + part_start + part_length;
 			while (part_end < index + used - 1U && tokens[part_end].type == CSS_TOKEN_WHITESPACE)
 				part_end++;
-			if (part_length != 1U || part_end != index + used - 1U)
+			if (part_length < 1U || part_end != index + used - 1U)
 				return EINVAL;
-			error = values_filter_argument(&tokens[index + 1U + part_start], filter->kind, &filter->amount);
+			error = values_filter_argument(parse, &tokens[index + 1U + part_start], part_length, filter->kind, &filter->amount);
 			if (error != 0)
 				return error;
 		}
@@ -17003,10 +18107,14 @@ values_filters(
 /* Parses one filter function's argument: a length for blur, an angle in degrees for hue-rotate, else a non-negative number or percentage. */
 static int
 values_filter_argument(
-	const struct css_token *token,
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
 	int kind,
 	struct css_value *amount)
 {
+	struct values_fixed fixed;
+	const struct css_token *token;
 	size_t index;
 	double number;
 	static const struct {
@@ -17014,7 +18122,42 @@ values_filter_argument(
 		double scale;
 	} angles[] = { { "deg", 1.0 }, { "grad", 0.9 }, { "rad", 57.29577951308232 }, { "turn", 360.0 } };
 
+	token = &tokens[0];
 	amount->kind = CSS_VALUE_LENGTH;
+	if (count > 1U && token->type == CSS_TOKEN_FUNCTION) {
+		if (kind == CSS_FILTER_BLUR) {
+			if (parse == NULL || values_calc(parse, CSS_PROP_WIDTH, tokens, count, amount) != 0)
+				return EINVAL;
+			if (amount->unit == CSS_DUNIT_CALC && values_calc_has_percent(amount->calc))
+				return EINVAL;
+			return 0;
+		}
+		if (values_fixed_calc(tokens, count, &fixed) != 0)
+			return EINVAL;
+		amount->unit = CSS_DUNIT_PX;
+		if (kind == CSS_FILTER_HUE_ROTATE) {
+			if (fixed.type != VALUES_FIXED_ANGLE)
+				return EINVAL;
+			amount->number = (float)fixed.value;
+			return 0;
+		}
+		if (fixed.type == VALUES_FIXED_NUMBER) {
+			number = fixed.value;
+		} else if (fixed.type == VALUES_FIXED_PERCENT) {
+			number = fixed.value / 100.0;
+		} else {
+			return EINVAL;
+		}
+		if (number < 0.0)
+			number = 0.0;
+		if ((kind == CSS_FILTER_GRAYSCALE || kind == CSS_FILTER_INVERT ||
+		     kind == CSS_FILTER_OPACITY || kind == CSS_FILTER_SEPIA) && number > 1.0)
+			number = 1.0;
+		amount->number = (float)number;
+		return 0;
+	}
+	if (count != 1U)
+		return EINVAL;
 	if (kind == CSS_FILTER_BLUR) {
 		/* A non-negative length. */
 		if (values_length(token, 0, amount) != 0 || amount->unit == CSS_DUNIT_PERCENT || amount->number < 0)
@@ -17442,6 +18585,8 @@ values_clip_path_data(
 	if (shape->points == NULL)
 		return ENOMEM;
 	shape->kind = CSS_SHAPE_POLYGON;
+	shape->evenodd = found == 3U && css_ident_equal(items[0], "evenodd");
+	shape->path_data = text;
 	shape->point_count = 4;
 	for (index = 0; index < 4U; index++) {
 		shape->points[index][0].kind = CSS_VALUE_LENGTH;
@@ -17814,6 +18959,7 @@ values_shape_basic(
 			index++;
 		if (index < arg_count && args[index].type == CSS_TOKEN_IDENT &&
 		    (css_ident_equal(&args[index], "nonzero") || css_ident_equal(&args[index], "evenodd"))) {
+			shape->evenodd = css_ident_equal(&args[index], "evenodd");
 			index++;
 			while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
 				index++;
