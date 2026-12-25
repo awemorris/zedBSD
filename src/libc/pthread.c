@@ -226,6 +226,14 @@ static void lock_spin(volatile uint32_t *word);
 #define BARRIER_DESTROYING 2U
 #define BARRIER_INSIDE 4U
 
+/*
+ * The bits of a spinlock word: bit 0 records whether the lock is held, and
+ * bit 31 records that the lock is process-shared.  A zero-initialized word
+ * represents an unlocked process-private spinlock.
+ */
+#define SPIN_LOCKED 1U
+#define SPIN_SHARED 0x80000000U
+
 static int cancel_pending(void);
 static void rwlock_guard_lock(pthread_rwlock_t *lock);
 static void rwlock_guard_unlock(pthread_rwlock_t *lock);
@@ -2932,90 +2940,148 @@ pthread_barrierattr_setpshared(
 }
 
 /*
- * Implements the pthread spin init operation.
+ * Initializes a spinlock with process-private or process-shared scope.
  */
 int
 pthread_spin_init(
 	pthread_spinlock_t *lock,
 	int shared)
 {
-	/* Handles the lock availability. */
+	/* Rejects a null lock or an unrecognized sharing attribute. */
 	if (lock == NULL || (shared != PTHREAD_PROCESS_PRIVATE &&
 			     shared != PTHREAD_PROCESS_SHARED))
-
-		/* Returns the computed result. */
 		return EINVAL;
-	*lock = 0;
-	/* Reports successful completion. */
+
+	/* Records process-shared scope in bit 31 while leaving the lock unlocked. */
+	if (shared == PTHREAD_PROCESS_SHARED) {
+		*lock = SPIN_SHARED;
+	} else {
+		*lock = 0;
+	}
+
+	/* Succeeded: the spinlock is initialized and unlocked. */
 	return 0;
 }
 
 /*
- * Implements the pthread spin destroy operation.
+ * Destroys an unlocked spinlock.
  */
 int
 pthread_spin_destroy(
 	pthread_spinlock_t *lock)
 {
-	/* Returns the computed result. */
-	return lock == NULL ? EINVAL : (*lock != 0 ? EBUSY : 0);
+	uint32_t word;
+
+	/* Rejects a null lock pointer. */
+	if (lock == NULL)
+		return EINVAL;
+
+	/* Refuses to destroy a spinlock that is currently held. */
+	word = __atomic_load_n(lock, __ATOMIC_RELAXED);
+	if ((word & SPIN_LOCKED) != 0)
+		return EBUSY;
+
+	/* Succeeded: the spinlock is not held and may be discarded. */
+	return 0;
 }
 
 /*
- * Implements the pthread spin trylock operation.
+ * Attempts to acquire a spinlock without blocking.
  */
 int
 pthread_spin_trylock(
 	pthread_spinlock_t *lock)
 {
-	int function_result;
+	uint32_t previous;
 
-	/* Handles the lock availability. */
+	/* Rejects a null lock pointer. */
 	if (lock == NULL)
 		return EINVAL;
 
-	/* Computes the function result. */
-	function_result = __atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE) == 0 ? 0 : EBUSY;
+	/*
+	 * Sets the held bit while preserving the process-shared bit.
+	 * A caller that sees bit 0 already set does not own the lock.
+	 */
+	previous = __atomic_fetch_or(lock, SPIN_LOCKED, __ATOMIC_ACQUIRE);
+	if ((previous & SPIN_LOCKED) != 0)
+		return EBUSY;
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Succeeded: the caller now holds the spinlock. */
+	return 0;
 }
 
 /*
- * Implements the pthread spin lock operation.
+ * Acquires a spinlock, blocking until it is available.
  */
 int
 pthread_spin_lock(
 	pthread_spinlock_t *lock)
 {
+	uint32_t word;
 	int error;
+	int pshared;
 
-	/* Handles the lock availability. */
+	/* Rejects a null lock pointer. */
 	if (lock == NULL)
 		return EINVAL;
 
-	/* Continue while the operation condition remains true. */
-	while ((error = pthread_spin_trylock(lock)) == EBUSY)
-		(void)usync_wait_word(lock, 1, NULL);
+	/* Retries acquisition, sleeping on the exact observed held word. */
+	for (;;) {
+		error = pthread_spin_trylock(lock);
+		if (error != EBUSY)
+			break;
 
-	/* Returns the computed result. */
-	return error;
+		word = __atomic_load_n(lock, __ATOMIC_RELAXED);
+		if ((word & SPIN_LOCKED) != 0) {
+			pshared = 0;
+			if ((word & SPIN_SHARED) != 0)
+				pshared = 1;
+
+			(void)usync_wait_word_flags(lock, word, NULL, pshared);
+		}
+	}
+
+	/* Propagates an unexpected acquisition error. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller now holds the spinlock. */
+	return 0;
 }
 
 /*
- * Implements the pthread spin unlock operation.
+ * Releases a held spinlock and wakes one waiter.
  */
 int
 pthread_spin_unlock(
 	pthread_spinlock_t *lock)
 {
-	/* Handles the lock availability. */
-	if (lock == NULL || *lock == 0)
-		return EPERM;
-	__atomic_store_n(lock, 0, __ATOMIC_RELEASE);
-	usync_wake_word(lock, 1);
+	uint32_t word;
+	int pshared;
 
-	/* Reports successful completion. */
+	/* Rejects a null lock pointer. */
+	if (lock == NULL)
+		return EPERM;
+
+	/*
+	 * Reads the held and process-shared bits before releasing the lock.
+	 * Once bit 0 is cleared, another thread or process may destroy or
+	 * unmap the lock word, so the lock memory is not read again after
+	 * the atomic release.
+	 */
+	word = __atomic_load_n(lock, __ATOMIC_RELAXED);
+	if ((word & SPIN_LOCKED) == 0)
+		return EPERM;
+
+	pshared = 0;
+	if ((word & SPIN_SHARED) != 0)
+		pshared = 1;
+
+	/* Clears bit 0 while keeping bit 31 intact, then wakes one waiter. */
+	(void)__atomic_fetch_and(lock, ~SPIN_LOCKED, __ATOMIC_RELEASE);
+	usync_wake_word_flags(lock, 1, pshared);
+
+	/* Succeeded: the spinlock has been released. */
 	return 0;
 }
 
