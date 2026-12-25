@@ -8,7 +8,9 @@
 # PROGRAM is "pass" (the test's own page write-back) or "objects" (the
 # kernel's).  Prints `NAME: KILLED` or `NAME: SURVIVED` and a last line with
 # the count; exits 1 if any mutation survived or did not apply.  The
-# unmutated copy must PASS first.
+# unmutated copy must PASS first.  The mutations of the disk layer's report
+# are run against tests/ufs-bad-sector-host-test.c, which links the whole of
+# src/kern/block/disk.c.
 #
 # No file of the tree is changed and nothing is removed: without a WORKDIR a
 # new directory is made under build/tmp each run.  A WORKDIR given by name
@@ -29,6 +31,7 @@ MOUNT=src/kern/vfs/mount.c
 SHUTDOWN=src/kern/shutdown.c
 WRITEBACK=src/kern/block/writeback.c
 OBJECTS=src/kern/vm/object-sync.c
+DISK_LAYER=src/kern/block/disk.c
 survived=0
 n=0
 
@@ -80,6 +83,32 @@ mutate() {
 	cp "$ROOT/$file" "$TREE/$file"
 }
 
+# mutate_disk ID PERL-EXPRESSION: applies the expression to the copy of the
+# disk layer, and expects the scenario of its report to fail.
+mutate_disk() {
+	id=$1
+	n=$((n + 1))
+	perl -0pi -e "$2" "$TREE/$DISK_LAYER"
+	if cmp -s "$ROOT/$DISK_LAYER" "$TREE/$DISK_LAYER"; then
+		echo "$id: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	DISK=$TREE/$DISK_LAYER sh "$ROOT/tests/ufs-bad-sector-host-test.sh" "$WORK/$id" line-shutdown-bio >"$WORK/$id.log" 2>&1
+	if grep -q "^BUILD FAILED" "$WORK/$id.log"; then
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+	elif grep -q "^line-shutdown-bio: FAIL" "$WORK/$id.log"; then
+		echo "$id: KILLED (line-shutdown-bio)"
+	else
+		echo "$id: SURVIVED"
+		survived=$((survived + 1))
+	fi
+
+	# Puts the copy back for the next mutation.
+	cp "$ROOT/$DISK_LAYER" "$TREE/$DISK_LAYER"
+}
+
 run_test base || {
 	echo "unmutated sources fail"
 	cat "$WORK/base.log"
@@ -127,7 +156,7 @@ mutate pass-not-cut "$WRITEBACK" 's/if \(workers\[index\]\.state != WB_LIVE\)\n\
 mutate success-checks-limit "$LIMIT" 's/if \(error == 0 && !limit->gave_up\)/if (error == 0 \&\& !limit->gave_up \&\& limit->told)/' \
     pass:short-recovered
 # Another limit does not count the volume's time again.
-mutate no-recount "$LIMIT" 's/if \(limit->counted_for != round_limit\)/if (limit->counted_for == 0)/' \
+mutate no-recount "$LIMIT" 's/if \(limit->counted_for != round_limit && /if (limit->counted_for == 0 \&\& /' \
     pass:short-after-long
 # The limit given is not the one used.
 mutate argument-ignored "$LIMIT" 's/round_limit = limit_ms;/round_limit = limit_ms * 0 + SHUTDOWN_LIMIT_MS;/' \
@@ -147,6 +176,26 @@ mutate objects-no-count "$OBJECTS" 's/\t\t\tcount\+\+;\n/\t\t\tcount += 0;\n/' \
 # A disk whose lines could not be written is not flushed.
 mutate flush-skipped "$SHUTDOWN" 's/flush_error = bio_flush\(disk\);/flush_error = 0;\n\t\t\tif (error == 0)\n\t\t\t\tflush_error = bio_flush(disk);/' \
     pass:unflushed-lines
+
+# A volume is judged between two files although nothing failed since the last look.
+mutate judged-without-failure "$LIMIT" 's/if \(!limit->gave_up && pending == 0\)/if (!limit->gave_up \&\& pending == 0 \&\& limit == NULL)/' \
+    pass:recovered-kept objects:recovered-kept
+# What is left is not counted again before the volume is given up.
+mutate give-up-without-count "$LIMIT" 's/advanced = note_progress\(mount, limit\);\n\tif \(advanced &&/advanced = 0;\n\tif (advanced \&\&/' \
+    pass:writing-again-kept objects:writing-again-kept
+# That a volume wrote on in this preparation is forgotten once looked at.
+mutate progress-forgotten "$LIMIT" 's/if \(limit->advanced != round_number\)\n/if (limit->advanced != round_number || (limit->advanced = 0))\n/' \
+    pass:writing-again-kept
+# The time of a success is not taken out of a failure beside it.
+mutate success-not-accounted "$LIMIT" 's/\t(\/\* Success or not[^\n]*\n)\tcounted_until = now;\n/\t$1\tif (error != 0)\n\t\tcounted_until = now;\n/' \
+    pass:parallel-success objects:parallel-success
+# The time of a volume given up is still counted.
+mutate counted-after-give-up "$LIMIT" 's/(\tif \(limit->gave_up\) \{\n)\t\tpending = 0;\n/$1\t\tlimit->failing += pending;\n\t\tpending = 0;\n/' \
+    pass:late-reads objects:late-reads
+# The disk layer reports no request.
+mutate_disk bio-not-reported 's/shutdown_limit_request\(bio->b_submitted, error\);\n/;\n/'
+# The disk layer reports only the failed ones.
+mutate_disk bio-success-not-reported 's/if \(shutdown_limit_request != NULL\)/if (error != 0 \&\& shutdown_limit_request != NULL)/'
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

@@ -58,9 +58,12 @@ struct shutdown_limit {
 	uint64_t dropped_before;
 	/* The limit, in milliseconds, its time was counted against. */
 	uint64_t counted_for;
-	/* The last preparation it was seen in, and the last it failed in; 0 for none. */
+	/* The pages still to be written when it was given up. */
+	uint64_t dirty_left;
+	/* The last preparation it was seen in, failed in and left fewer pages in; 0 for none. */
 	unsigned seen;
 	unsigned failed;
+	unsigned advanced;
 	/* Whether the shutdown goes on without it, and whether the log says so. */
 	unsigned gave_up;
 	unsigned told;
@@ -74,8 +77,8 @@ void shutdown_limit_begin(uint64_t limit_ms);
 /* Ends the measurement when the preparation returns. */
 void shutdown_limit_end(void);
 
-/* Counts the time of a request that failed, submitted at a tick. */
-void shutdown_limit_request(uint64_t submitted);
+/* Counts the time of a request waited for, submitted at a tick, if it failed. */
+void shutdown_limit_request(uint64_t submitted, int error);
 
 /* Begins one volume's part of a preparation. */
 void shutdown_limit_volume(struct mount *mount);

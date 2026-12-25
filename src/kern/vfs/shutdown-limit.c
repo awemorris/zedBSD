@@ -10,7 +10,7 @@
  *
  * A preparation runs on one thread at a time: shutdown_limit_begin() records
  * it, and every function here does nothing for any other thread.  So what is
- * measured needs no lock.  The disk layer reports each request that failed,
+ * measured needs no lock.  The disk layer reports each request it waited for,
  * the writeback and the mount layer report each volume before and after its
  * sync, and the page write-back asks between two files whether the volume has
  * had its time.
@@ -18,7 +18,18 @@
  * A volume is charged for what failed: the time its failing requests took,
  * and the time between two preparations it failed in without leaving fewer
  * pages to write.  A volume that is still being written, however slowly, is
- * charged nothing for the wait between tries.
+ * charged nothing for the wait between tries.  Every error counts, a passing
+ * one such as EBUSY or ENOMEM too.
+ *
+ * A volume is judged after its sync, and between two files when something
+ * failed since it was last looked at.  Before it is given up, what it has
+ * left to write is counted again, so that a volume that writes again is not
+ * given up for the waits before it did.
+ *
+ * Only the dirty pages of files, with those given up, tell that a volume
+ * writes on.  The lines of the buffer cache (metadata, the small ends of
+ * files) are not counted, so a volume that only writes those is taken as
+ * writing nothing more.
  */
 
 #include <kern/shutdown-limit.h>
@@ -68,6 +79,8 @@ static uint64_t pending;
 static uint64_t counted_until;
 
 static int preparing(void);
+static int judge(struct mount *mount);
+static int note_progress(struct mount *mount, struct shutdown_limit *limit);
 
 /*
  * Starts measuring the current thread for one preparation.
@@ -119,14 +132,16 @@ shutdown_limit_end(
 }
 
 /*
- * Counts the time of a request that failed.
+ * Counts the time of a request that was waited for, if it failed.
  *
  * Requests that ran at the same time are waited for one after another; the
- * time already counted for an earlier one is not counted again.
+ * time already counted for an earlier one is not counted again, and the time
+ * a successful one covered is not counted as failure.
  */
 void
 shutdown_limit_request(
-	uint64_t submitted)
+	uint64_t submitted,
+	int error)
 {
 	uint64_t now;
 	int measured;
@@ -136,12 +151,16 @@ shutdown_limit_request(
 	if (!measured)
 		return;
 
-	/* Counts from the submission, or from where an earlier count ended. */
+	/* Counts a failure from the submission, or from where an earlier count ended. */
 	now = clock_ticks();
-	if (submitted < counted_until)
-		submitted = counted_until;
-	if (now > submitted)
-		pending += now - submitted;
+	if (error != 0) {
+		if (submitted < counted_until)
+			submitted = counted_until;
+		if (now > submitted)
+			pending += now - submitted;
+	}
+
+	/* Success or not, the time up to here is accounted for. */
 	counted_until = now;
 }
 
@@ -167,8 +186,8 @@ shutdown_limit_volume(
 		limit->dropped_before = atomic_u64_load_acquire(&mount->m_pages_dropped);
 	limit->seen = round_number;
 
-	/* A preparation with another limit counts the volume's time from the start. */
-	if (limit->counted_for != round_limit) {
+	/* A preparation with another limit counts the time of a volume still held from the start. */
+	if (limit->counted_for != round_limit && !limit->gave_up) {
 		limit->counted_for = round_limit;
 		limit->failing = 0;
 		limit->waiting = 0;
@@ -187,8 +206,8 @@ shutdown_limit_over(
 	struct mount *mount)
 {
 	struct shutdown_limit *limit;
-	uint64_t allowed;
 	int measured;
+	int over;
 
 	/* Nothing but a shutdown gives a volume up. */
 	if (mount == NULL)
@@ -197,25 +216,14 @@ shutdown_limit_over(
 	if (!measured)
 		return 0;
 
-	/* Charges what failed since the last look. */
+	/* A volume in which nothing failed since the last look is being written: it is judged after its sync. */
 	limit = &mount->m_shutdown;
-	limit->failing += pending;
-	pending = 0;
-	if (limit->gave_up)
-		return 1;
-
-	/* A volume within its time still holds the shutdown. */
-	allowed = kern_ms_to_ticks(round_limit);
-	if (limit->failing + limit->waiting < allowed)
+	if (!limit->gave_up && pending == 0)
 		return 0;
 
-	/* Refuses the volume's writes from now on, where the file system can. */
-	limit->gave_up = 1;
-	if (mount->m_type != NULL && mount->m_type->stop != NULL)
-		mount->m_type->stop(mount, "the shutdown could not write it in time", ETIMEDOUT);
-
-	/* Succeeded: the shutdown goes on without the volume. */
-	return 1;
+	/* Charges what failed, and gives the volume up once it has had its time. */
+	over = judge(mount);
+	return over;
 }
 
 /*
@@ -228,8 +236,7 @@ shutdown_limit_settle(
 	int error)
 {
 	struct shutdown_limit *limit;
-	uint64_t dropped;
-	uint64_t left;
+	int advanced;
 	int measured;
 	int over;
 
@@ -239,26 +246,22 @@ shutdown_limit_settle(
 		return error;
 	limit = &mount->m_shutdown;
 
-	/* The first failure in this preparation looks at the time since the last one. */
-	if (error != 0) {
+	/* Keeps the reason of a failure; the time of a volume given up is no longer counted. */
+	if (error != 0)
 		limit->error = error;
 
-		/* Counts what the volume has left to write, with what it gave up. */
-		dropped = atomic_u64_load_acquire(&mount->m_pages_dropped);
-		left = dropped - limit->dropped_before;
-		if (vm_object_mount_dirty_pages != NULL)
-			left += vm_object_mount_dirty_pages(mount);
-
-		/* A volume that wrote more than before is still being written. */
-		if (limit->failed == 0 || left < limit->least) {
-			limit->least = left;
-			limit->waiting = 0;
-		} else if (limit->failed + 1U == round_number) {
-			/* It failed at the last try and wrote nothing since. */
-			limit->waiting += round_gap;
-		} else if (limit->failed != round_number) {
-			/* A preparation passed in between without failing. */
-			limit->waiting = 0;
+	/* The first failure in this preparation looks at the time since the last one. */
+	if (error != 0 && !limit->gave_up) {
+		/* A volume that wrote more than before is still being written, and waits for nothing. */
+		advanced = note_progress(mount, limit);
+		if (!advanced) {
+			if (limit->failed + 1U == round_number) {
+				/* It failed at the last try and wrote nothing since. */
+				limit->waiting += round_gap;
+			} else if (limit->failed != round_number) {
+				/* A preparation passed in between without failing. */
+				limit->waiting = 0;
+			}
 		}
 		limit->failed = round_number;
 	}
@@ -271,7 +274,7 @@ shutdown_limit_settle(
 	}
 
 	/* Holds the shutdown only while the volume has time left. */
-	over = shutdown_limit_over(mount);
+	over = judge(mount);
 	if (over)
 		return 0;
 
@@ -320,10 +323,11 @@ shutdown_limit_tell(
 
 	/* Names the volume, the time it cost and what was lost. */
 	dropped = atomic_u64_load_acquire(&mount->m_pages_dropped) - limit->dropped_before;
-	kern_logf("mount: %s: the shutdown gives up on this volume: failed requests took %llu ms, waiting between tries %llu ms, %llu pages dropped (error %d)\n",
+	kern_logf("mount: %s: the shutdown gives up on this volume: failed requests took %llu ms, waiting between tries %llu ms, %llu pages still dirty then, %llu pages dropped (error %d)\n",
 		  mount->m_path,
 		  (unsigned long long)kern_ticks_to_ms(limit->failing),
 		  (unsigned long long)kern_ticks_to_ms(limit->waiting),
+		  (unsigned long long)limit->dirty_left,
 		  (unsigned long long)dropped,
 		  limit->error);
 }
@@ -347,5 +351,77 @@ preparing(
 		return 0;
 
 	/* Succeeded: this thread prepares the shutdown. */
+	return 1;
+}
+
+/* Charges a volume what failed since the last look, and gives it up once it has had its time. */
+static int
+judge(
+	struct mount *mount)
+{
+	struct shutdown_limit *limit;
+	uint64_t allowed;
+	int advanced;
+
+	/* A volume given up keeps the time it was given up with. */
+	limit = &mount->m_shutdown;
+	if (limit->gave_up) {
+		pending = 0;
+		return 1;
+	}
+
+	/* Charges what failed since the last look. */
+	limit->failing += pending;
+	pending = 0;
+
+	/* A volume within its time still holds the shutdown. */
+	allowed = kern_ms_to_ticks(round_limit);
+	if (limit->failing + limit->waiting < allowed)
+		return 0;
+
+	/* Counts what is left again before it gives up: pages written since the last failure end the waiting. */
+	advanced = note_progress(mount, limit);
+	if (advanced && limit->failing < allowed)
+		return 0;
+
+	/* Notes the pages that are still to be written. */
+	if (vm_object_mount_dirty_pages != NULL)
+		limit->dirty_left = vm_object_mount_dirty_pages(mount);
+
+	/* Refuses the volume's writes from now on, where the file system can. */
+	limit->gave_up = 1;
+	if (mount->m_type != NULL && mount->m_type->stop != NULL)
+		mount->m_type->stop(mount, "the shutdown could not write it in time", ETIMEDOUT);
+
+	/* Succeeded: the shutdown goes on without the volume. */
+	return 1;
+}
+
+/*
+ * Counts what a volume has left to write, with what it gave up, and tells
+ * whether it left fewer pages in this preparation; its waiting ends if so.
+ */
+static int
+note_progress(
+	struct mount *mount,
+	struct shutdown_limit *limit)
+{
+	uint64_t left;
+
+	/* What it gave up is still not written. */
+	left = atomic_u64_load_acquire(&mount->m_pages_dropped) - limit->dropped_before;
+	if (vm_object_mount_dirty_pages != NULL)
+		left += vm_object_mount_dirty_pages(mount);
+
+	/* Fewer than ever before, or the first failure: it advanced in this preparation. */
+	if (limit->failed == 0 || left < limit->least) {
+		limit->least = left;
+		limit->advanced = round_number;
+	}
+	if (limit->advanced != round_number)
+		return 0;
+
+	/* Succeeded: it advanced, and waits for nothing. */
+	limit->waiting = 0;
 	return 1;
 }

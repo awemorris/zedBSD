@@ -38,6 +38,7 @@
  *   progress            one page more is written at every try
  *   other-slow          another volume's ordinary writes take 6 minutes
  *   parallel            8 requests that fail together count once
+ *   parallel-success    7 requests that succeed beside a failing one are not failure
  *   no-stop             a file system that cannot be stopped
  *   no-stop-slow        the same with 40 files that fail after 30 s
  *   late-reads          reads that fail while a stopped volume's pages go
@@ -54,6 +55,8 @@
  *   short-slow-recovery slow-recovery with a limit of 60 s
  *   short-recovered     a long request that ends in success, limit 60 s
  *   short-after-long    a long limit leaves nothing to a short one
+ *   recovered-kept      recovered flushes do not give up a volume where nothing failed since
+ *   writing-again-kept  a volume that writes again is not given up for old waiting
  *   finish-again        ending the writeback once more does no harm
  *   unflushed-lines     a disk whose lines are not all written is flushed
  *
@@ -148,6 +151,7 @@ struct volume {
 	uint64_t stopped_ms;	/* how long a read fails for each page dropped after the stop */
 	uint64_t foreign_ms;	/* how long another thread's failing request takes after it */
 	unsigned parallel;	/* how many bad pages are written at the same time */
+	unsigned alongside;	/* requests that succeed, a second apart, before a bad page's ends */
 	int flush_error;
 	uint64_t flush_ms;
 	int flush_recovers;	/* the failed flush is made good within the same sync */
@@ -222,6 +226,7 @@ static void setup(void);
 static void add(enum test_disk disk, const char *name, int writer_wanted);
 static void store(enum test_disk disk, unsigned count, unsigned bad);
 static void heal(enum test_disk disk);
+static void redirty(enum test_disk disk, unsigned index);
 static unsigned dirty(enum test_disk disk);
 static unsigned shut_down(uint64_t slept);
 static unsigned number_of(const struct mount *mountp);
@@ -409,6 +414,21 @@ parallel(void)
 	CHECK(FAILING(TEST_ONE) == 30000);
 }
 
+/* Requests submitted with a failing one succeed first: only the time after them is the failure's. */
+static void
+parallel_success(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 1, 1);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 100;
+	volumes[TEST_ONE].alongside = 7;
+
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+
+	CHECK(FAILING(TEST_ONE) == 100);
+}
+
 /* A file system that cannot be stopped keeps its pages; the shutdown passes all the same. */
 static void
 no_stop(void)
@@ -458,6 +478,8 @@ late_reads(void)
 	CHECK(shut_down(0) == 17);
 
 	CHECK(FAILING(TEST_ROOT) + FAILING(TEST_TWO) + FAILING(TEST_PART1) == 0);
+	/* What the volume was given up with stays. */
+	CHECK(FAILING(TEST_ONE) == 0);
 }
 
 /* What another thread waits for is not charged. */
@@ -684,13 +706,78 @@ short_after_long(void)
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
 	CHECK(FAILING(TEST_ONE) >= 60000 && !GAVE_UP(TEST_ONE));
 
-	/* The disk is well again, and the next preparation has the short limit. */
+	/* The disk is well but for one page, and the next preparation has the short limit. */
 	limit_ms = 60000;
-	volumes[TEST_ONE].page_error = 0;
-	volumes[TEST_ONE].page_ms = 0;
+	volumes[TEST_ONE].page_ms = 1000;
+	heal(TEST_ONE);
+	volumes[TEST_ONE].page[4].bad = 1;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0 && told == 0);
+
 	heal(TEST_ONE);
 	CHECK(system_shutdown_prepare() == 0);
 	CHECK(dirty(TEST_ONE) == 0 && volumes[TEST_ONE].stops == 0 && told == 0);
+}
+
+/*
+ * Flushes that fail and are made good within their sync spend the whole limit.
+ * The next preparation, in which nothing of that volume fails, keeps it.
+ */
+static void
+recovered_kept(void)
+{
+	add(TEST_ONE, "one", 1);
+	add(TEST_TWO, "two", 0);
+	store(TEST_ONE, 1, 0);
+	store(TEST_TWO, 1, 1);
+	volumes[TEST_TWO].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	volumes[TEST_ONE].flush_ms = 160000;
+	volumes[TEST_ONE].flush_recovers = 1;
+
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(FAILING(TEST_ONE) >= SHUTDOWN_LIMIT_MS && !GAVE_UP(TEST_ONE));
+
+	/* The volume is well again, with a page to write; the other still fails. */
+	volumes[TEST_ONE].flush_error = 0;
+	volumes[TEST_ONE].flush_ms = 0;
+	now_ms += 5000;
+	redirty(TEST_ONE, 0);
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+
+	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0);
+	CHECK(dirty(TEST_ONE) == 0);
+}
+
+/*
+ * 16 tries that write nothing leave 240 s of waiting.  Then the disk writes
+ * all but the last 3 files, which fail after 30 s each: the waiting is over,
+ * and the volume is not given up for it, nor charged the gap before this try.
+ */
+static void
+writing_again_kept(void)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 100, 100);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+
+	for (index = 1; index <= 16; index++) {
+		CHECK(system_shutdown_prepare() == ETIMEDOUT);
+		now_ms += index <= 12 ? 5000 : 60000;
+	}
+	CHECK(!GAVE_UP(TEST_ONE));
+
+	heal(TEST_ONE);
+	for (index = 97; index < 100; index++)
+		volumes[TEST_ONE].page[index].bad = 1;
+	volumes[TEST_ONE].page_ms = 30000;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+
+	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0);
+	CHECK(dirty(TEST_ONE) == 3);
+	CHECK(roots[TEST_ONE].i_mount->m_shutdown.waiting == 0);
 }
 
 /* Ending the writeback before a shutdown, after a volume was given up and after success does no harm. */
@@ -748,27 +835,32 @@ static const struct scenario scenarios[] = {
 	{ "others-written", others_written, 1 },
 	{ "quick-failure", quick_failure, 1 },
 	{ "quick-flush", quick_flush, 1 },
+	/* The kernel's pass cannot be held to one good page a try. */
 	{ "progress", progress, 0 },
-	{ "other-slow", other_slow, 0 },
+	{ "other-slow", other_slow, 1 },
+	/* The kernel's pass writes one file at a time, so no requests end together. */
 	{ "parallel", parallel, 0 },
+	{ "parallel-success", parallel_success, 1 },
 	{ "no-stop", no_stop, 1 },
 	{ "no-stop-slow", no_stop_slow, 1 },
-	{ "late-reads", late_reads, 0 },
-	{ "other-thread", other_thread, 0 },
+	{ "late-reads", late_reads, 1 },
+	{ "other-thread", other_thread, 1 },
 	{ "long-gaps", long_gaps, 1 },
 	{ "pass-cut", pass_cut, 1 },
-	{ "revoked-late", revoked_late, 0 },
+	{ "revoked-late", revoked_late, 1 },
 	{ "slow-recovery", slow_recovery, 1 },
-	{ "slow-recovery-flush", slow_recovery_flush, 0 },
-	{ "unmount-stuck", unmount_stuck, 0 },
-	{ "readers-stuck", readers_stuck, 0 },
+	{ "slow-recovery-flush", slow_recovery_flush, 1 },
+	{ "unmount-stuck", unmount_stuck, 1 },
+	{ "readers-stuck", readers_stuck, 1 },
 	{ "sync-only", sync_only, 1 },
-	{ "short-revoked-late", short_revoked_late, 0 },
+	{ "short-revoked-late", short_revoked_late, 1 },
 	{ "short-slow-recovery", short_slow_recovery, 1 },
-	{ "short-recovered", short_recovered, 0 },
+	{ "short-recovered", short_recovered, 1 },
 	{ "short-after-long", short_after_long, 1 },
+	{ "recovered-kept", recovered_kept, 1 },
+	{ "writing-again-kept", writing_again_kept, 1 },
 	{ "finish-again", finish_again, 1 },
-	{ "unflushed-lines", unflushed_lines, 0 }
+	{ "unflushed-lines", unflushed_lines, 1 }
 };
 
 #include "disk-media-status.inc"
@@ -929,6 +1021,19 @@ store(
 	}
 }
 
+/* Leaves a page of a volume dirty again, after it was written. */
+static void
+redirty(
+	enum test_disk disk,
+	unsigned index)
+{
+	volumes[disk].page[index].dirty = 1;
+#ifdef GIVE_UP_REAL_OBJECTS
+	files[disk][index].page.dirty_generation = 0;
+	vm_object_page_dirty_mark(&files[disk][index].page);
+#endif
+}
+
 /* The medium takes every page of a volume again. */
 static void
 heal(
@@ -1018,31 +1123,37 @@ page_write(
 		started = now_ms;
 		now_ms += volume->stopped_ms;
 		if (volume->stopped_ms != 0)
-			shutdown_limit_request(started);
+			shutdown_limit_request(started, EROFS);
 		return EROFS;
 	}
 
-	/* A good page is written. */
+	/* A good page is written, and the disk layer reports that too. */
 	if (!page->bad) {
+		started = now_ms;
 		now_ms += volume->good_ms;
+		shutdown_limit_request(started, 0);
 		return 0;
 	}
 
 	/* A bad page fails after its time, which the disk layer reports to the limit. */
 	volume->tried++;
 	started = now_ms;
+	for (together = 0; together < volume->alongside; together++) {
+		now_ms += 1000;
+		shutdown_limit_request(started, 0);
+	}
 	now_ms += volume->page_ms;
 	if (hand_over_at != 0 && volume->tried == (unsigned)hand_over_at)
 		hand_to(0);
 	for (together = volume->parallel; together > 1; together--)
-		shutdown_limit_request(started);
-	shutdown_limit_request(started);
+		shutdown_limit_request(started, volume->page_error);
+	shutdown_limit_request(started, volume->page_error);
 
 	/* Another thread's request fails meanwhile. */
 	if (volume->foreign_ms != 0) {
 		now_ms += volume->foreign_ms;
 		self = &writers[0];
-		shutdown_limit_request(now_ms - volume->foreign_ms);
+		shutdown_limit_request(now_ms - volume->foreign_ms, volume->page_error);
 		self = &preparer;
 	}
 
@@ -1342,7 +1453,7 @@ volume_sync(
 	if (volume->flush_error != 0) {
 		started = now_ms;
 		now_ms += volume->flush_ms;
-		shutdown_limit_request(started);
+		shutdown_limit_request(started, volume->flush_error);
 		if (volume->flush_recovers)
 			return 0;
 		return volume->flush_error;
