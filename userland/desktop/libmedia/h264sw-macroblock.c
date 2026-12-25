@@ -187,7 +187,8 @@ h264sw_slice_row(
 		if (entry->slice != -1)
 			return EINVAL;
 
-		/* Prepares the macroblock: its entry belongs to this slice, and the state that lasts one macroblock starts clean. */
+		/* Prepares the macroblock: its entry belongs to this slice with its motion written in the frame, and the state that lasts one macroblock starts clean. */
+		entry->motion = &picture->frame->motion[addr];
 		h264sw_mb_reset(entry, ctx->slice_num);
 		ctx->mb_addr = addr;
 		ctx->decoded_4x4 = 0;
@@ -314,7 +315,7 @@ h264sw_macroblock_parse(
 	/* Records the kind at once: the contexts of the elements that follow read it, and an intra kind marks the motion record. */
 	mb->kind = (uint8_t)syntax->type.kind;
 	if (syntax->type.kind < H264SW_MB_P_SKIP)
-		mb->motion.intra = 1;
+		mb->motion->intra = 1;
 
 	/* An I_PCM macroblock has no prediction, pattern, delta or residual: only its samples. */
 	if (syntax->type.kind == H264SW_MB_I_PCM) {
@@ -502,7 +503,7 @@ mb_store_ref_idx(
 		/* A quadrant counts when its upper-left corner lies in the partition. */
 		if (quadrant_x >= x && quadrant_x < x + width &&
 		    quadrant_y >= y && quadrant_y < y + height)
-			mb->motion.ref_idx[list][quadrant] = (int8_t)value;
+			mb->motion->ref_idx[list][quadrant] = (int8_t)value;
 	}
 }
 

@@ -81,6 +81,7 @@ override CIRRUS_AUDIO_FIRMWARE_DATA := \
 	/lib/firmware/cirrus/cs35l56-b0-dsp1-misc-17aa233b-spkid1-ampr.bin=$(call CIRRUS_AUDIO_FIRMWARE_CACHE,cs35l56-b0-dsp1-misc-17aa233b-spkid1-ampr.bin) \
 	/usr/share/licenses/cirrus-audio-firmware/LICENSE.cirrus=$(call CIRRUS_AUDIO_FIRMWARE_CACHE,LICENSE.cirrus) \
 	/usr/share/licenses/cirrus-audio-firmware/WHENCE=$(call CIRRUS_AUDIO_FIRMWARE_CACHE,WHENCE) \
+	/usr/share/licenses/cirrus-audio-firmware/+LICENSE=userland/base/licenses/cirrus-audio-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/cirrus-audio-firmware.manifest=$(CIRRUS_AUDIO_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

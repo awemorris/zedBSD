@@ -1265,6 +1265,15 @@ void vm_heap_pretenure_begin(struct vm_heap *heap);
 void vm_heap_pretenure_end(struct vm_heap *heap);
 
 /*
+ * The least number of bytes a heap allocates between two collections, which
+ * vm_heap_create chooses by the machine's memory: with a larger one more
+ * garbage waits, and the cells of a small heap are traced less often.
+ */
+#define VM_HEAP_LEAST_SMALL		((size_t)8U * 1024U * 1024U)
+#define VM_HEAP_LEAST_LARGE		((size_t)16U * 1024U * 1024U)
+void vm_heap_set_least(struct vm_heap *heap, size_t bytes);
+
+/*
  * The young cells (heap.c), which a heap makes only when the environment asks
  * for them (VM_GC_YOUNG=eden,survivor; without it every cell is old and none
  * of these functions has an effect): the pool's size in blocks for Eden and
@@ -1574,7 +1583,7 @@ int vm_bigint_from_double(struct vm_heap *heap, double number, vm_value *result)
 int vm_bigint_from_int64(struct vm_heap *heap, int64_t value, vm_value *result);
 int vm_bigint_from_digits(struct vm_heap *heap, const char *digits, size_t length, int radix, int negative, vm_value *result);
 int vm_bigint_from_text(struct vm_heap *heap, const char *text, size_t length, vm_value *result);
-int vm_bigint_to_text(const struct vm_bigint *big, int radix, struct wb_buffer *out);
+int vm_bigint_to_text(struct vm_heap *heap, const struct vm_bigint *big, int radix, struct wb_buffer *out);
 double vm_bigint_to_double(const struct vm_bigint *big);
 int vm_bigint_is_zero(const struct vm_bigint *big);
 int vm_bigint_compare(const struct vm_bigint *a, const struct vm_bigint *b);
@@ -1601,11 +1610,12 @@ int vm_relation(struct vm_realm *realm, int relation, vm_value left, vm_value ri
 int vm_typeof(struct vm_realm *realm, vm_value value, vm_value *result);
 int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
-int vm_error_create_string(struct vm_realm *realm, int kind, struct vm_string *message, vm_value *error_value);
-int vm_throw_error_string(struct vm_realm *realm, int kind, struct vm_string *message);
+int vm_error_create_string(struct vm_realm *realm, int kind, vm_value message, vm_value *error_value);
+int vm_throw_error_string(struct vm_realm *realm, int kind, vm_value message);
 int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
+/* The two that give an error its stack property and its call stack may collect: the caller's pointer to the object is stale after either. */
 int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
-int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_value skip, struct vm_string *message);
+int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_value skip, vm_value message);
 int vm_error_site(vm_value value, vm_value *source, uint32_t *line, uint32_t *column);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
@@ -1620,7 +1630,16 @@ int vm_concat(struct vm_realm *realm, const struct vm_string *left, const struct
 int vm_units_string(struct vm_realm *realm, const uint16_t *units, size_t length, struct vm_string **result);
 int vm_is_space(uint16_t unit);
 
-/* Properties of any value, globals and enumeration (access.c). */
+/*
+ * Properties of any value, globals and enumeration (access.c).
+ *
+ * Any of these may collect, so the caller's own pointer to an object it gives,
+ * and a value it holds in no slot the collector knows (vm/gc.h), are of no use
+ * after the call.  Each keeps what it is given outside slots by itself.  A
+ * descriptor, given or filled in, is the caller's variable, with its three
+ * values pinned (vm_pin_descriptor), and a list of keys is one the collector
+ * finds the keys of.
+ */
 int vm_delete_property(struct vm_realm *realm, struct vm_object *object, vm_value key, int *deleted);
 int vm_delete(struct vm_realm *realm, vm_value base, vm_value key, int strict, vm_value *result);
 
@@ -1708,7 +1727,6 @@ int vm_to_property_descriptor(struct vm_realm *realm, vm_value value, struct vm_
 int vm_from_property_descriptor(struct vm_realm *realm, const struct vm_descriptor *descriptor, vm_value *result);
 void vm_complete_property_descriptor(struct vm_descriptor *descriptor);
 int vm_get_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, struct vm_descriptor *descriptor, int *found);
-int vm_get_own_descriptor(struct vm_object *object, vm_value key, struct vm_descriptor *descriptor);
 /* Reads only an own property's attributes (VM_PROPERTY_*), as vm_get_own_property finds it, without making a value made later. */
 int vm_get_own_attributes(struct vm_realm *realm, struct vm_object *object, vm_value key, uint32_t *attributes, int *found);
 int vm_define_ordinary_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
@@ -1892,8 +1910,8 @@ vm_value_lazy_number(
 
 /*
  * The status a caller reports for a lookup that failed (a negative outcome
- * of vm_property_find_own, vm_property_find or vm_get_own_descriptor): a thrown
- * exception (VM_THROWN, a global object's maker threw) or termination
+ * of vm_property_find_own, vm_property_find or vm_property_own_descriptor): a
+ * thrown exception (VM_THROWN, a global object's maker threw) or termination
  * (VM_TERMINATED) as it is, any other as its positive error number.  No
  * lookup fails with EPERM or ESRCH, whose negatives these two are.
  */
@@ -2210,16 +2228,6 @@ vm_heap_barrier(
  * have them: vm/core.h has the same on slots, and vm/gc.h tells the
  * collector of them.
  */
-
-/* Properties of any value (access.c, spread.c). */
-int vm_get(struct vm_realm *realm, vm_value base, vm_value key, vm_value *result);
-int vm_get_receiver(struct vm_realm *realm, vm_value base, vm_value key, vm_value receiver, vm_value *result);
-int vm_get_method(struct vm_realm *realm, vm_value value, vm_value key, vm_value *method);
-int vm_put(struct vm_realm *realm, vm_value base, vm_value key, vm_value value);
-int vm_set(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, int strict);
-int vm_set_receiver(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
-int vm_define_data(struct vm_realm *realm, vm_value object, vm_value key, vm_value value);
-int vm_define_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
 
 /* Calls and constructions (function.c, spread.c). */
 int vm_call(struct vm_realm *realm, vm_value callee, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

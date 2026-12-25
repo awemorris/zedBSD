@@ -8,12 +8,14 @@
  */
 
 /*
- * UTF-8 compatibility shim for building TRE regular expressions on Windows.
+ * UTF-8 compatibility shim for building the regular expressions of zedBSD's
+ * C library on Windows.
  *
- * Windows defines wchar_t as 16-bit and uses the active C locale in mbtowc,
+ * Windows defines wchar_t as 16-bit and converts with the active C locale,
  * which treats single bytes as characters in the default "C" locale.
- * Overriding mbtowc and MB_CUR_MAX for TRE lets pattern compilation and
- * matching advance by full UTF-8 sequences without changing TRE itself.
+ * Overriding mbrtowc and MB_CUR_MAX for the regular expressions lets pattern
+ * compilation and matching advance by full UTF-8 sequences without changing
+ * their sources.
  */
 
 #ifndef APPS_TERMINAL_WIN32_VI_TRE_WIN32_H
@@ -24,6 +26,7 @@
 #include <wchar.h>
 
 int vi_tre_mbtowc(wchar_t *pwc, const char *s, size_t n);
+size_t vi_tre_mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *state);
 
 #ifdef VI_TRE_BUILD
 #undef NDEBUG
@@ -35,8 +38,8 @@ int vi_tre_mbtowc(wchar_t *pwc, const char *s, size_t n);
 #endif
 #undef MB_CUR_MAX
 #define MB_CUR_MAX 4
-#undef mbtowc
-#define mbtowc(pwc, s, n) vi_tre_mbtowc((pwc), (s), (n))
+#undef mbrtowc
+#define mbrtowc(pwc, s, n, state) vi_tre_mbrtowc((pwc), (s), (n), (state))
 /* The names the collation entry points of zedBSD's C library use (src/libc/locale-collate.h). */
 #include <locale.h>
 #ifndef COLL_WEIGHTS_MAX

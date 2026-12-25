@@ -57,6 +57,11 @@
  *   claim-cluster     a line that left a block out joins no run of lines
  *   claim-pinned      a claim that passes while a journal holds the line
  *   claim-run         only the claimed block of a run is left out
+ *   claim-commit      a commit writes its zeroes on a volume with a claimed file
+ *   claim-truncate    a truncation into a block does the same
+ *   claim-cache       the page cache's writes reach such a volume, and the
+ *                     commit keeps their bytes
+ *   claim-cache-vector the same on a disk that takes page lists
  *   lose-room         no block is given up without being told
  *   one-sync          the three steps of one sync count a failure once
  *   line-through      a write through answers for its own blocks
@@ -97,6 +102,8 @@
  *   stop-nomem        a commit short of memory leaves the rest written and counted
  *   stop-refused      a disk that refuses the flush beside such a commit stops the volume
  *   stop-slow         tries of a slow disk are spaced from the end of the last one
+ *   line-shutdown-limit  a shutdown gives up a volume whose flush times out for ever
+ *   line-shutdown-bio  a shutdown is charged the time of failures, not of successes beside them
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -106,6 +113,7 @@
  */
 
 #include <uapi/snapshot.h>
+#include "kern/vm/object-internal.h"
 #include "volume-host-harness.inc"
 
 /* The first block of the lines most scenarios write. */
@@ -182,6 +190,8 @@ static void scenario_stop_call(void);
 static void scenario_stop_nomem(void);
 static void scenario_stop_refused(void);
 static void scenario_stop_slow(void);
+static void scenario_line_shutdown_limit(void);
+static void scenario_line_shutdown_bio(void);
 static void short_of_memory(uint64_t journal);
 static void failing_syncs(void);
 static void stopped_ends(void);
@@ -223,6 +233,12 @@ static void scenario_claim_rewritten(void);
 static void scenario_claim_cluster(void);
 static void scenario_claim_pinned(void);
 static void scenario_claim_run(void);
+static void scenario_claim_commit(void);
+static void scenario_claim_truncate(void);
+static void claim_cache(int vector);
+static ssize_t no_fallback(void *argument, off_t offset, const void *data, size_t length);
+static void scenario_claim_cache(void);
+static void scenario_claim_cache_vector(void);
 static const struct scenario scenarios[] = {
 	{ "claim-lose", scenario_claim_lose },
 	{ "claim-lose-unread", scenario_claim_lose_unread },
@@ -230,6 +246,10 @@ static const struct scenario scenarios[] = {
 	{ "claim-cluster", scenario_claim_cluster },
 	{ "claim-pinned", scenario_claim_pinned },
 	{ "claim-run", scenario_claim_run },
+	{ "claim-commit", scenario_claim_commit },
+	{ "claim-truncate", scenario_claim_truncate },
+	{ "claim-cache", scenario_claim_cache },
+	{ "claim-cache-vector", scenario_claim_cache_vector },
 	{ "line-mixed", scenario_line_mixed },
 	{ "line-skip", scenario_line_skip },
 	{ "line-skip-vector", scenario_line_skip_vector },
@@ -295,7 +315,9 @@ static const struct scenario scenarios[] = {
 	{ "stop-call", scenario_stop_call },
 	{ "stop-nomem", scenario_stop_nomem },
 	{ "stop-refused", scenario_stop_refused },
-	{ "stop-slow", scenario_stop_slow }
+	{ "stop-slow", scenario_stop_slow },
+	{ "line-shutdown-limit", scenario_line_shutdown_limit },
+	{ "line-shutdown-bio", scenario_line_shutdown_bio }
 };
 
 /*
@@ -2416,6 +2438,152 @@ block_sector(
 	return extent.sector;
 }
 
+/*
+ * On a volume with a claimed file elsewhere, as a swap file in use is, a
+ * commit writes zeroes over the blocks another file was given and never
+ * wrote.
+ */
+static void
+scenario_claim_commit(void)
+{
+	struct inode_data_extent extent;
+	struct inode *a;
+	unsigned n;
+
+	volume_mount(0);
+	a = small_file("a", 8192, 0x61);
+	ANSWER(mount_sync_all(), 0);
+	volume_claimed = 1;
+
+	/* The blocks hold a former owner's bytes when the file is given them. */
+	ANSWER(a->i_op->data_map(a, 8192, 16384, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	CHECK(extent.kind == INODE_DATA_NEW && extent.length == 16384);
+	kern_memset(image + extent.sector * TEST_SECTOR, 0xee, 16384);
+
+	/* The commit writes the zeroes, and the volume goes on. */
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	for (n = 0; n < 16384 / TEST_SECTOR; n++)
+		CHECK(image_byte(extent.sector + n) == 0);
+	make_directory(volume->m_root, "d", NULL);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	inode_release(a);
+}
+
+/*
+ * On a volume with a claimed file elsewhere, a truncation clears the rest of
+ * the block the new end is in.
+ */
+static void
+scenario_claim_truncate(void)
+{
+	uint64_t sector;
+	struct inode *a;
+
+	volume_mount(0);
+	a = small_file("a", 8192, 0x61);
+	ANSWER(mount_sync_all(), 0);
+	sector = block_sector(a, 8192);
+	volume_claimed = 1;
+
+	/* The bytes past the new end go, and those before it stay. */
+	ANSWER(a->i_op->truncate(a, 5000), 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(image[sector * TEST_SECTOR + 4999] == 0x61);
+	CHECK(image[sector * TEST_SECTOR + 5000] == 0);
+	CHECK(image[sector * TEST_SECTOR + 8191] == 0);
+	CHECK(stops_said == 0);
+	inode_release(a);
+}
+
+/* The read side of the page cache's own requests, which no scenario uses. */
+void
+vm_object_page_isync_drop(
+	struct vm_object_page *page)
+{
+	(void)page;
+}
+
+/* The way through the file's own write, which a run with its blocks does not take. */
+static ssize_t
+no_fallback(
+	void *argument,
+	off_t offset,
+	const void *data,
+	size_t length)
+{
+	(void)argument;
+	(void)offset;
+	(void)data;
+	(void)length;
+	return -EIO;
+}
+
+/*
+ * On a volume with a claimed file elsewhere, the page cache writes a page to
+ * the blocks the file was just given.  The commit after it writes zeroes over
+ * the blocks no page was written to, and leaves the page's bytes.
+ */
+static void
+claim_cache(
+	int vector)
+{
+	static uint8_t memory[KERN_PAGE_SIZE] __attribute__((aligned(KERN_PAGE_SIZE)));
+	static struct vm_object_page page;
+	struct vm_object_page *pages[1];
+	struct inode_data_extent extent;
+	struct inode *a;
+	unsigned n;
+
+	if (vector)
+		volume_disk->d_flags |= DISK_PAGE_VECTOR;
+	volume_mount(0);
+	a = small_file("a", 8192, 0x61);
+	ANSWER(mount_sync_all(), 0);
+	volume_claimed = 1;
+
+	/* The blocks hold a former owner's bytes when the file is given them. */
+	ANSWER(a->i_op->data_map(a, 8192, 16384, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	CHECK(extent.kind == INODE_DATA_NEW && extent.length == 16384);
+	kern_memset(image + extent.sector * TEST_SECTOR, 0xee, 16384);
+
+	/* The page's bytes are on the disk once it is written. */
+	page.pmem.paddr = (uintptr_t)memory;
+	kern_memset(memory, 0x77, sizeof(memory));
+	pages[0] = &page;
+	page_list_writes = 0;
+	ANSWER(vm_object_io_write_pages(a, 8192, pages, 1, sizeof(memory), NULL, no_fallback, NULL), 0);
+	if (vector)
+		CHECK(page_list_writes != 0);
+	else
+		CHECK(page_list_writes == 0);
+	for (n = 0; n < sizeof(memory) / TEST_SECTOR; n++)
+		CHECK(image_byte(extent.sector + n) == 0x77);
+
+	/* The commit keeps them, and zeroes what follows. */
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	for (n = 0; n < sizeof(memory) / TEST_SECTOR; n++)
+		CHECK(image_byte(extent.sector + n) == 0x77);
+	CHECK(image_byte(extent.sector + 8192 / TEST_SECTOR) == 0);
+	inode_release(a);
+}
+
+/* The page cache's write on a disk that takes one buffer a request. */
+static void
+scenario_claim_cache(void)
+{
+	claim_cache(0);
+}
+
+/* The same on a disk that takes page lists. */
+static void
+scenario_claim_cache_vector(void)
+{
+	claim_cache(1);
+}
+
 /* Fails three syncs of the volume over a bad sector of content, the third giving it up. */
 static void
 lose_content(void)
@@ -2864,4 +3032,77 @@ scenario_stop_slow(void)
 	CHECK(stops_said == 0);
 	ANSWER(mount_sync_all(), EIO);
 	CHECK(stops_said == 1);
+}
+
+/*
+ * A flush that times out for ever: the shutdown's 17th preparation, with the
+ * tries 5 s apart for 12 and a minute apart after that, passes without the
+ * volume, which has been stopped.
+ */
+static void
+scenario_line_shutdown_limit(void)
+{
+	unsigned tries;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "a", NULL);
+	flush_error = ETIMEDOUT;
+
+	/* Plays init, one preparation after another. */
+	for (tries = 1; tries < 40; tries++) {
+		if (system_shutdown_prepare() == 0)
+			break;
+		if (tries <= 12)
+			pass_time(kern_ms_to_ticks(5000));
+		else
+			pass_time(kern_ms_to_ticks(60000));
+	}
+	printf("%u preparations\n", tries);
+	CHECK(tries == 17);
+	CHECK(fsync_inode(volume->m_root) == EROFS);
+}
+
+/*
+ * A request waited for reports to the shutdown's limit whether it succeeds or
+ * not: a failure's time counts from where the last success was waited for.
+ */
+static void
+scenario_line_shutdown_bio(void)
+{
+	struct bio good;
+	struct bio bad;
+	uint64_t before;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(volume);
+
+	/* A flush that fails after 10 s is the volume's time. */
+	flush_error = ETIMEDOUT;
+	kern_memset(&bad, 0, sizeof(bad));
+	bad.b_op = BIO_FLUSH;
+	ANSWER(bio_submit(volume_disk, &bad), 0);
+	pass_time(10000);
+	ANSWER(bio_wait(&bad), ETIMEDOUT);
+	CHECK(shutdown_limit_over(volume) == 0);
+	CHECK(volume->m_shutdown.failing >= 10000 && volume->m_shutdown.failing < 10100);
+
+	/* A success submitted with a failure and waited for first covers the time they shared. */
+	before = volume->m_shutdown.failing;
+	flush_error = 0;
+	kern_memset(&good, 0, sizeof(good));
+	good.b_op = BIO_FLUSH;
+	ANSWER(bio_submit(volume_disk, &good), 0);
+	flush_error = ETIMEDOUT;
+	kern_memset(&bad, 0, sizeof(bad));
+	bad.b_op = BIO_FLUSH;
+	ANSWER(bio_submit(volume_disk, &bad), 0);
+	pass_time(5000);
+	ANSWER(bio_wait(&good), 0);
+	ANSWER(bio_wait(&bad), ETIMEDOUT);
+	CHECK(shutdown_limit_over(volume) == 0);
+	CHECK(volume->m_shutdown.failing - before < 100);
+	shutdown_limit_end();
 }

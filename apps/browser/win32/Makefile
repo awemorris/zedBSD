@@ -112,6 +112,9 @@ LIBBROWSER_SCRIPT_ARCHIVE := $(MIKUSCAPE_WIN32_OBJ)/libbrowser-script.a
 SCRIPT_CORE_SOURCES := apps/browser/win32/tools/script-core-main.c
 SCRIPT_CORE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(SCRIPT_CORE_SOURCES))
 SCRIPT_CORE_PROGRAM := $(MIKUSCAPE_WIN32_BUILD)/tests/script-core.exe
+JIT_UNWIND_TEST_SOURCES := tests/browser-jit-unwind-win32-test.c
+JIT_UNWIND_TEST_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(JIT_UNWIND_TEST_SOURCES))
+JIT_UNWIND_TEST_PROGRAM := $(MIKUSCAPE_WIN32_BUILD)/tests/jit-unwind-test.exe
 
 include userland/desktop/libmedia/sources.mk
 LIBMEDIA_CORE_SOURCES := $(filter-out $(LIBMEDIA_OS_SOURCES),$(LIBMEDIA_SOURCES))
@@ -190,6 +193,14 @@ WIN32_SOURCES_browser-ui := $(BROWSER_UI_SOURCES)
 $(BROWSER_UI_OBJECTS): WIN32_CFLAGS += -I$(KEILAND_BROWSER_DIR) -DSHELL_APPLICATION_ID=\"Mikuscape\"
 
 include apps/browser/win32/version.mk
+
+# --version and the About card say Mikuscape's version, and the About card the commit it was built from; only these
+# objects take them, and they are compiled again when a value changes.
+MIKUSCAPE_COMMIT := $(or $(ZEDBSD_GIT_COMMIT),$(shell git rev-parse --short=10 HEAD 2>/dev/null),unknown)
+MIKUSCAPE_ABOUT_OBJECT := $(MIKUSCAPE_WIN32_OBJ)/$(KEILAND_BROWSER_DIR)/shell/about.o
+MIKUSCAPE_VERSION_OBJECTS := $(MIKUSCAPE_WIN32_OBJ)/$(KEILAND_BROWSER_DIR)/main.o $(MIKUSCAPE_ABOUT_OBJECT)
+$(MIKUSCAPE_VERSION_OBJECTS): WIN32_CFLAGS += -DSHELL_VERSION=\"$(MIKUSCAPE_VERSION)\"
+$(MIKUSCAPE_ABOUT_OBJECT): WIN32_CFLAGS += -DSHELL_BUILD_COMMIT=\"$(MIKUSCAPE_COMMIT)\"
 MIKUSCAPE_SOURCES := apps/browser/win32/main.c apps/browser/win32/single.c
 MIKUSCAPE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(MIKUSCAPE_SOURCES)) \
 	$(MIKUSCAPE_WIN32_OBJ)/apps/browser/win32/resources/Mikuscape.res.o
@@ -208,6 +219,7 @@ MIKUSCAPE_SHARE := \
 	fonts/keiland-fallback.ttf=userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf \
 	fonts/keiland-fallback-ja.ttf=userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf \
 	fonts/keiland-emoji.ttf=userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf \
+	fonts/keiland-arabic.ttf=userland/desktop/fonts/noto-sans-arabic/NotoSansArabic-Regular.ttf \
 	fonts/keiland-hebrew.ttf=userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf \
 	fonts/keiland-thai.ttf=userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf \
 	fonts/keiland-hangul.ttf=userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf \
@@ -216,6 +228,8 @@ MIKUSCAPE_SHARE := \
 	fonts/keiland-math.ttf=userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf \
 	fonts/keiland-latin.ttf=userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf \
 	fonts/keiland-yi.ttf=userland/desktop/fonts/noto-sans-yi/NotoSansYi-Regular.ttf \
+	fonts/keiland-devanagari.ttf=userland/desktop/fonts/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf \
+	fonts/keiland-bengali.ttf=userland/desktop/fonts/noto-sans-bengali/NotoSansBengali-Regular.ttf \
 	fonts/keiland-kannada.ttf=userland/desktop/fonts/noto-sans-kannada/NotoSansKannada-Regular.ttf \
 	fonts/keiland-canadian.ttf=userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf \
 	fonts/keiland-tibetan.ttf=userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf \
@@ -251,6 +265,7 @@ MIKUSCAPE_LICENSES = \
 	DroidSansFallback-LICENSE.txt=userland/desktop/fonts/droid-sans-fallback/LICENSE.txt \
 	VL-Gothic-LICENSE.txt=userland/desktop/fonts/vl-gothic/LICENSE.txt \
 	NotoColorEmoji-OFL.txt=userland/desktop/fonts/noto-color-emoji/LICENSE.txt \
+	NotoSansArabic-OFL.txt=userland/desktop/fonts/noto-sans-arabic/LICENSE.txt \
 	NotoSansHebrew-OFL.txt=userland/desktop/fonts/noto-sans-hebrew/LICENSE.txt \
 	NotoSansThai-OFL.txt=userland/desktop/fonts/noto-sans-thai/LICENSE.txt \
 	GothicA1-OFL.txt=userland/desktop/fonts/gothic-a1/LICENSE.txt \
@@ -259,6 +274,8 @@ MIKUSCAPE_LICENSES = \
 	NotoSansMath-OFL.txt=userland/desktop/fonts/noto-sans-math/LICENSE.txt \
 	NotoSans-OFL.txt=userland/desktop/fonts/noto-sans/LICENSE.txt \
 	NotoSansYi-OFL.txt=userland/desktop/fonts/noto-sans-yi/LICENSE.txt \
+	NotoSansDevanagari-OFL.txt=userland/desktop/fonts/noto-sans-devanagari/LICENSE.txt \
+	NotoSansBengali-OFL.txt=userland/desktop/fonts/noto-sans-bengali/LICENSE.txt \
 	NotoSansKannada-OFL.txt=userland/desktop/fonts/noto-sans-kannada/LICENSE.txt \
 	NotoSansCanadianAboriginal-OFL.txt=userland/desktop/fonts/noto-sans-canadian-aboriginal/LICENSE.txt \
 	NotoSerifTibetan-OFL.txt=userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt \
@@ -268,11 +285,7 @@ MIKUSCAPE_LICENSES = \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	RFC7932-BSD-2-Clause.txt=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
-	$(if $(filter aarch64,$(WIN32_ARCH)),arm_neon-LICENSE.txt=userland/desktop/libmedia/arm_neon-LICENSE) \
-	libjpeg-README.ijg.txt=userland/desktop/libjpeg/README.ijg \
-	libjpeg-LICENSE.md.txt=userland/desktop/libjpeg/LICENSE.md \
-	libwebp-COPYING.txt=userland/desktop/libwebp/libwebp-COPYING \
-	libwebp-PATENTS.txt=userland/desktop/libwebp/libwebp-PATENTS
+	$(if $(filter aarch64,$(WIN32_ARCH)),arm_neon-LICENSE.txt=userland/desktop/libmedia/arm_neon-LICENSE)
 MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
 # What an earlier build of the directory left in share/licenses that the list no longer has (dist removes it).
@@ -342,7 +355,7 @@ VULKAN_LOADER_SHA256 := ddfeca84a868899fbb2c7f28b7c8fd1006e34b2b13ce653a63bddfb6
 WIN32_VULKAN_HEADERS := $(MIKUSCAPE_WIN32_OBJ)/include/vulkan/vulkan.h
 WIN32_VULKAN_LIBRARY := $(MIKUSCAPE_WIN32_OBJ)/libvulkan-1.a
 
-.PHONY: zip icon program dist keiland-objects all layers libbrowser-core libbrowser-script script-core libraries vulkan headers tls fetch flags clean test-program
+.PHONY: zip icon program dist keiland-objects all layers libbrowser-core libbrowser-script script-core jit-unwind-test libraries vulkan headers tls fetch flags clean test-program
 all: layers libbrowser-core libraries vulkan $(MIKUSCAPE_WIN32_OBJ)/toolchain.txt program dist
 program: $(MIKUSCAPE_PROGRAM) $(MIKUSCAPE_DEBUG)
 dist: $(MIKUSCAPE_WIN32_DIST)/Mikuscape.exe $(MIKUSCAPE_SHARE_COPIES) $(MIKUSCAPE_LICENSE_COPIES) \
@@ -361,6 +374,7 @@ headers: $(WIN32_VULKAN_HEADERS) $(WIN32_COMPAT_HEADER_COPIES) $(WIN32_MEDIA_HEA
 keiland-objects: $(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(filter userland/desktop/libkeiland/% apps/libkeiland/%,$(MIKUSCAPE_WIN32_LAYER_SOURCES)))
 libbrowser-script: $(LIBBROWSER_SCRIPT_ARCHIVE)
 script-core: $(SCRIPT_CORE_PROGRAM)
+jit-unwind-test: $(JIT_UNWIND_TEST_PROGRAM)
 fetch: $(VULKAN_HEADERS_TARBALL) $(VULKAN_LOADER_TARBALL)
 
 test-program:
@@ -385,6 +399,8 @@ $(WIN32_TLS_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES)
 $(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(LIBKEILAND_WIN32_STUB_SOURCES)): | \
 	$(WIN32_COMPAT_HEADER_COPIES) $(WIN32_VULKAN_HEADERS)
 $(SCRIPT_CORE_OBJECTS): | $(WIN32_VULKAN_HEADERS)
+# The test handles structured exceptions (__try), which clang takes with the Microsoft extensions and GCC does not.
+$(JIT_UNWIND_TEST_OBJECTS): WIN32_CFLAGS += -fms-extensions
 
 $(WIN32_COMPAT_OBJECTS): $(MIKUSCAPE_WIN32_OBJ)/%.o: %.c | $(WIN32_COMPAT_HEADER_COPIES)
 	@mkdir -p $(dir $@)
@@ -493,6 +509,12 @@ $(SCRIPT_CORE_PROGRAM): $(SCRIPT_CORE_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE)
 	$(WIN32_CC) -mconsole -o $@.new $(SCRIPT_CORE_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE) -static $(WIN32_STACK_LDFLAGS) $(WIN32_SYSTEM_LDFLAGS)
 	mv -f $@.new $@
 
+# jit-unwind-test.exe: the same library with the test of the system's unwinding through machine code (x86_64, clang).
+$(JIT_UNWIND_TEST_PROGRAM): $(JIT_UNWIND_TEST_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE)
+	@mkdir -p $(dir $@)
+	$(WIN32_CC) -mconsole -o $@.new $(JIT_UNWIND_TEST_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE) -static $(WIN32_STACK_LDFLAGS) $(WIN32_SYSTEM_LDFLAGS)
+	mv -f $@.new $@
+
 # A tarball, fetched once and checked against its SHA-256.
 define WIN32_FETCH
 $(1):
@@ -549,7 +571,17 @@ clean:
 .PHONY: FORCE
 FORCE:
 
+# What says the version and the commit is compiled again when they change (here, after the default goal).
+$(MIKUSCAPE_VERSION_OBJECTS): apps/browser/win32/version.mk
+$(MIKUSCAPE_ABOUT_OBJECT): $(MIKUSCAPE_WIN32_OBJ)/build-commit
+
+# The commit last built, replaced only when it changes.
+$(MIKUSCAPE_WIN32_OBJ)/build-commit: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(MIKUSCAPE_COMMIT)' > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+
 -include $(MIKUSCAPE_WIN32_LAYER_OBJECTS:.o=.d) $(LIBBROWSER_CORE_OBJECTS:.o=.d) $(LIBMEDIA_CORE_OBJECTS:.o=.d) \
 	$(LIBKEILAND_WIN32_OBJECTS:.o=.d) $(BROWSER_UI_OBJECTS:.o=.d) $(MIKUSCAPE_OBJECTS:.o=.d) \
 	$(WIN32_COMPAT_OBJECTS:.o=.d) $(WIN32_TLS_OBJECTS:.o=.d) \
-	$(TEST_PROGRAM_OBJECTS:.o=.d) $(SCRIPT_CORE_OBJECTS:.o=.d)
+	$(TEST_PROGRAM_OBJECTS:.o=.d) $(SCRIPT_CORE_OBJECTS:.o=.d) $(JIT_UNWIND_TEST_OBJECTS:.o=.d)

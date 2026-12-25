@@ -380,11 +380,11 @@ direct_neighbour_ref(
 	found = abc->mb[index];
 	if (found == NULL)
 		return -1;
-	if (found->motion.intra != 0U)
+	if (found->motion->intra != 0U)
 		return -1;
 
 	/* Succeeded: the reference index of the 8x8 quadrant of the block, -1 when the list is not used. */
-	return found->motion.ref_idx[list][abc->blk[index] / 4U];
+	return found->motion->ref_idx[list][abc->blk[index] / 4U];
 }
 
 /*
@@ -563,7 +563,7 @@ direct_quadrant_spatial(
 	}
 
 	/* Writes the quadrant's reference indices, frames and vectors into the current macroblock's motion. */
-	motion = &ctx->n.current->motion;
+	motion = ctx->n.current->motion;
 	for (list = 0; list < 2U; list++) {
 		motion->ref_idx[list][quadrant] = (int8_t)ref_idx[list];
 		motion->ref_id[list][quadrant] = ref_id[list];
@@ -671,7 +671,7 @@ direct_quadrant_temporal(
 	}
 
 	/* Writes the quadrant's reference indices (refIdxL1 is 0), frames and vectors into the current macroblock's motion. */
-	motion = &ctx->n.current->motion;
+	motion = ctx->n.current->motion;
 	motion->ref_idx[0][quadrant] = (int8_t)ref_idx0;
 	motion->ref_idx[1][quadrant] = 0;
 	for (list = 0; list < 2U; list++) {

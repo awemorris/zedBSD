@@ -402,8 +402,11 @@ same holds for `GPU_DISPLAY_OVERLAY_INFO`.
   image unscaled. An overlay may be smaller than the output and scaled within the
   limits `GPU_DISPLAY_OVERLAY_INFO` reports (largest source and destination sizes,
   `GPU_DISPLAY_OVERLAY_SCALE_UP`, `..._SCALE_DOWN_X`, `..._SCALE_DOWN_Y`, and the
-  accepted `formats`, for the output's current mode); a commit within them can
-  still fail with `ENOSPC`. An overlay needs a shown primary on VideoCore.
+  accepted `formats`, for the output's current mode); the limits, scaling and
+  formats are per plane, and `GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY` says that the
+  scaling holds for an NV12 picture only (other formats show at their own size).
+  A commit within them can still fail with `ENOSPC`. An overlay needs a shown
+  primary on VideoCore.
 - **Serials.** Each state carries a non-zero `serial` that increases per plane. A
   state at or below the plane's last recorded serial is not recorded and reports
   `GPU_DISPLAY_PLANE_DROPPED` in `result`; a recorded one reports
@@ -428,12 +431,42 @@ same holds for `GPU_DISPLAY_OVERLAY_INFO`.
   a list from this record or a later one is adopted. If nothing was recorded,
   `sequence` is the output's last number.
 - **Failure.** `ENOSPC` when the planes would exceed the output's bandwidth or the
-  overlay limits, nothing changed. With `GPU_DISPLAY_COMMIT_WAIT` the driver bounds
+  overlay limits, nothing changed. On the Pi 5's VideoCore display a commit (or a
+  present) that cannot be recorded for now, because every place for replaced
+  images waits for an adoption or other records kept coming, fails with `EAGAIN`,
+  nothing changed; the same call a refresh later may succeed (with a
+  `signal_fd`, the failed call has signaled that fence with the error, so it is
+  reset before it is named again). With
+  `GPU_DISPLAY_COMMIT_WAIT` the driver bounds
   the wait for adoption (about 100 ms on VideoCore) and fails with `ETIMEDOUT`; the
   record was already made and is not undone, no result is written back, the output
   keeps every borrowed image, and the lease's later commits and presents fail with
   `EBUSY` until the lease is released or the open closed. If the reply cannot be
   copied out the planes have already been recorded.
+
+**VideoCore (bcm2712, Pi 5).** Plane 1 can show an NV12 picture, scaled to its
+destination, below or above the primary; plane 2 shows RGB only, and RGB
+overlays show at their own size (a scaled one is `ENOSPC`). The picture is linear
+rows as the image descriptor lays it out (the CbCr rows' offset, colour space and
+range in `layout_parameter`), with rows of at most 8160 bytes, a multiple of 4;
+its source rectangle has an even place and size. A scaled destination is at least
+4 pixels on each axis and shrunk at most 16 times. BT.601 is shown as BT.709; a
+full-range or BT.2020 picture is `ENOSPC`, as is every picture on an HVS whose
+colour-conversion tables could not be loaded, and so is a commit whose planes with
+the picture pass the output's bandwidth budget or the HVS's clock (counted from
+the shown sizes). A refused picture is composed by the
+program (the compositor falls back to drawing the video). The first overlay
+reports NV12 and `GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY` with its scaling where a
+page and a 1920x1080 picture fit the output's bandwidth and the HVS's clock.
+Plane 1 then takes an NV12 source up to the largest of 4096x2160, 3840x2160,
+2560x1440 and 1920x1080 that the budget allows with a page, even larger than
+the output (2560x1440 on a 1920x1080 60 Hz output); an RGB picture on it is no
+larger than the output or that size. The bandwidth test reads the picture's rows
+three times an output row, and has been measured only at 1920x1080 60 Hz. The
+HVS of the early Pi 5 boards (C0) is driven by its own plane words and
+colour-conversion tables; it has not been verified on real hardware. Where a
+video is shown wrong on such a board, the compositor's `--no-overlay` keeps every
+video composed (added to its line in `/etc/keiland/session`).
 
 **i915.** The resident output of a display 13 (Alder Lake-P) node has one overlay
 plane (`plane_count` 2, `GPU_DISPLAY_HAS_OVERLAYS`) unless the kernel is built with

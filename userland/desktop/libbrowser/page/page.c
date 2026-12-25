@@ -207,7 +207,7 @@ static int page_pdf_seen(void *context, const struct dom_element *frame);
 static void page_pdf_timed(uint64_t began);
 static void page_pdf_look(void *argument);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
-static int page_gather_styles(struct page *page);
+static int page_gather_styles(struct page *page, const char *why);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
 static void page_viewport_engine(struct page *page);
@@ -238,7 +238,7 @@ static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_control_validity(void *context, struct dom_element *element);
-static int page_styles_reusable(const struct page *page);
+static const char *page_styles_refusal(const struct page *page);
 static void page_styles_settle(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
@@ -395,6 +395,7 @@ page_heap_create_limited(
 
 	/* What the pages keep only to save work goes when it is full. */
 	vm_heap_set_pressure(made->heap, page_heap_pressure, made);
+	made->canvas_reclaim.heap = made->heap;
 
 	/* Succeeded: pages may be made in it. */
 	*shared = made;
@@ -453,6 +454,7 @@ page_make_heap(
 	/* The young space. */
 	if (small) {
 		vm_heap_set_young(*heap, VM_YOUNG_EDEN_SMALL, VM_YOUNG_SURVIVOR_SMALL);
+		vm_heap_set_least(*heap, VM_HEAP_LEAST_SMALL);
 		page_small_code(*heap);
 	} else {
 		page_choose_young(*heap);
@@ -539,6 +541,8 @@ page_create_in(
 		free(created);
 		return error;
 	}
+
+	created->canvas_reclaim.heap = created->heap;
 
 	/* It has no images, scripts or frames yet. */
 	page_images_init(created);
@@ -655,9 +659,11 @@ page_trace(
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
+	page_trace_slot(heap, (struct vm_cell **)&page->focus_coming);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
+	page_trace_slot(heap, (struct vm_cell **)&page->text_drag.element);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -669,9 +675,11 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
 
-	/* The elements the mouse's :hover was given to. */
-	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
+	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
 		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
+		page_trace_slot(heap, (struct vm_cell **)&page->focus_within.items[chain]);
+	}
 
 	/* Each pointer's elements. */
 	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
@@ -1628,7 +1636,7 @@ page_finish_html(
 
 	/* An aborted parse has no end: no deferred script, no event, no load of what the document refers to. */
 	if (error == 0 && page->parse_aborted)
-		return page_gather_styles(page);
+		return page_gather_styles(page, "load");
 	if (error == 0 && !page->end_dropped)
 		error = page_deferred_run(page, page->window);
 	if (error == 0 && !page->end_dropped)
@@ -1643,7 +1651,7 @@ page_finish_html(
 		return error;
 
 	/* The style sheets of the document as the scripts left it. */
-	error = page_gather_styles(page);
+	error = page_gather_styles(page, "load");
 	if (error != 0)
 		return error;
 
@@ -2461,7 +2469,7 @@ page_load_resources(
 	int error;
 
 	/* The sheets the document links, and the images it shows. */
-	error = page_gather_styles(page);
+	error = page_gather_styles(page, "load");
 	if (error != 0)
 		return error;
 	error = page_load_images(page);
@@ -4017,6 +4025,7 @@ page_engine_fresh(
 	struct css_engine **made)
 {
 	struct css_engine *saved;
+	struct bind_style_trees trees;
 	int error;
 
 	/* The sheets are added to page->css, so it stands in the new engine for the time they are. */
@@ -4035,7 +4044,11 @@ page_engine_fresh(
 		css_engine_set_container_lookup(page->css, page_container_size, page);
 		css_engine_set_element_url_resolver(page->css, page_style_url, page);
 		css_engine_set_motions(page->css, page->motions);
-		error = page_sheets_add(page);
+
+		/* Its shadow trees are noted apart: the page's table says what page->css has, which a verification must not set right. */
+		memset(&trees, 0, sizeof(trees));
+		error = page_sheets_add(page, &trees);
+		bind_style_trees_release(&trees);
 	}
 	*made = page->css;
 	page->css = saved;
@@ -4326,6 +4339,9 @@ page_layout_verify(
 		page_images_engine_moved(page, page->css, fresh);
 		css_engine_destroy(page->css);
 		page->css = fresh;
+
+		/* The table of shadow trees was the old engine's. */
+		page->style_trees_stale = 1;
 
 		/* It tells of the styles that change from now on, as the engine it takes the place of did (the layout is marked by them). */
 		css_engine_set_restyling(page->css, page_style_restyling, page);
@@ -4690,7 +4706,7 @@ page_animations_name(
 	sent = 0;
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animation);
-		if (animation.name == NULL || animation.duration <= 0.0f || !css_engine_has_keyframes(page->css, animation.name))
+		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(page->css, animation.name))
 			continue;
 		bind_animation_sync(page->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
 		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations);
@@ -7874,11 +7890,14 @@ int
 page_update_styles(
 	struct page *page)
 {
+	const char *why;
+	int synced;
 	int pending;
 	int error;
 
-	/* What left the page loses the states of the user's doings before anything reads them. */
+	/* What left the page loses the states of the user's doings before anything reads them, and the focus's follow what moved. */
 	page_user_sweep(page);
+	page_focus_settle(page);
 
 	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
 	error = page_base_note(page);
@@ -7894,7 +7913,7 @@ page_update_styles(
 	if (page->css != NULL && !page_sheets_pending(page) &&
 	    (css_engine_calc_crowded(page->css) || css_motions_calc_crowded(page->motions))) {
 		css_motions_rehold(page->motions);
-		return page_gather_styles(page);
+		return page_gather_styles(page, "calc");
 	}
 
 	/* Styles that are up to date stay. */
@@ -7913,51 +7932,78 @@ page_update_styles(
 	    page->styled_visits == page->visits_generation && pending)
 		return 0;
 
-	/* The styles the engine kept, less what the changes since reach (the cache of style and layout). */
-	if (page_styles_reusable(page)) {
-		/*
-		 * A shadow tree that came after the engine was made: the document's sheets are kept to the document's tree from now
-		 * on, as for an engine made with it (the elements put in the tree since are computed again; none was in it before).
-		 */
-		if (page->document->shadow_attached)
-			css_engine_set_shadow_scopes(page->css);
-		css_engine_take_changes(page->css, page->document);
-		page->styled_generation = page_generation(page);
-		return 0;
+	/* The shadow trees whose sets of sheets changed: theirs alone are taken out of the engine and put in anew. */
+	synced = 0;
+	why = page_styles_refusal(page);
+	if (why == NULL && page->document->change_shadow_sheets != 0U) {
+		page_sheets_sync(page, &why);
+		synced = why == NULL;
 	}
 
 	/* A new engine with the sheets as they are now. */
-	error = page_gather_styles(page);
-	if (error != 0)
+	if (why != NULL) {
+		error = page_gather_styles(page, why);
 		return error;
+	}
 
-	/* Succeeded: the styles match the document. */
-	return 0;
+	/*
+	 * The styles the engine kept, less what the changes since reach (the cache of style and layout).  A shadow tree that came
+	 * after the engine was made: the document's sheets are kept to the document's tree from now on, as for an engine made
+	 * with it (the elements put in the tree since are computed again; none was in it before).
+	 */
+	if (page->document->shadow_attached)
+		css_engine_set_shadow_scopes(page->css);
+
+	/* The kept styles the changes reach go. */
+	css_engine_take_changes(page->css, page->document);
+	page->styled_generation = page_generation(page);
+	if (!synced)
+		return 0;
+
+	/* The states of the user's doings the new sheets name. */
+	page->document->user_states = css_engine_user_states(page->css);
+
+	/* The new style elements tell their scripts, once everything is brought up (a handler may change the document). */
+	error = page_sheets_fire_links(page);
+	return error;
 }
 
 /*
- * Tells whether the engine's kept styles can be used after the changes since
- * they were made, the ones the changes reach dropped (the cache is on, no
- * sheet may have changed, and the engine has not kept too much).
+ * Tells why the engine's kept styles cannot be used after the changes since
+ * they were made, the ones the changes reach dropped (NULL when they can: the
+ * cache is on, no sheet of the document may have changed, and the engine has
+ * not kept too much).
  */
-static int
-page_styles_reusable(
+static const char *
+page_styles_refusal(
 	const struct page *page)
 {
 	/* Only with the cache on, and an engine that was made for this document's sheets. */
-	if (page_cache_mode() == PAGE_CACHE_OFF || page->css == NULL)
-		return 0;
-	if (page->styled_visits != page->visits_generation || page->styled_sheets != page->sheets_generation)
-		return 0;
+	if (page_cache_mode() == PAGE_CACHE_OFF)
+		return "off";
 
-	/* The changes since: no sheet may be new or gone (one that asks for every style retires them). */
-	if (dom_change_needs_sheets(page->document))
-		return 0;
+	/* No engine yet. */
+	if (page->css == NULL)
+		return "new";
+
+	/* Other links are visited. */
+	if (page->styled_visits != page->visits_generation)
+		return "visits";
+
+	/* A fetched sheet arrived. */
+	if (page->styled_sheets != page->sheets_generation)
+		return "late";
+
+	/* The changes since: no sheet of the document may be new or gone (one that asks for every style retires them). */
+	if (dom_change_needs_every_sheet(page->document))
+		return "sheets";
 
 	/* An engine that kept a lot is made again (the values the engine keeps stay until it goes). */
 	if (css_engine_arena_bytes(page->css) > PAGE_STYLE_ARENA_MAX || css_engine_kept_styles(page->css) > PAGE_STYLE_KEPT_MAX)
-		return 0;
-	return 1;
+		return "size";
+
+	/* Succeeded: they can be. */
+	return NULL;
 }
 
 /* A layout was made of the engine's styles: what they changed from goes. */
@@ -8938,6 +8984,18 @@ page_paint_color_patchable(
 	if (box->first_line_style != NULL || box->fragmented)
 		return 0;
 
+	/* A marker has the color of its list item (or of its ::marker), which is not the box's when the box only carries it. */
+	if (box->marker_style != NULL)
+		return 0;
+	if (box->marker_length != 0 && element_box->style->display != CSS_DISPLAY_LIST_ITEM)
+		return 0;
+
+	/* A list item of blocks may have its marker in the lines of one below it, which the walk of its own lines does not reach. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM && box->style->list_style != CSS_LIST_NONE &&
+	    !box->children_inline && box->marker_length == 0 &&
+	    (box->first_child == NULL || box->first_child->marker_length == 0 || box->first_child->kind != LAYOUT_ANONYMOUS_BLOCK))
+		return 0;
+
 	/* The lines its text is in, and the anonymous blocks in it. */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
@@ -9194,10 +9252,6 @@ page_transitions_drop_tree(
 			element->animation_left = 1U;
 			element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 
-			/* An element that leaves the document leaves the top layer, with no event. */
-			element->popover_open = 0;
-			element->dialog_modal = 0;
-			element->fullscreen = 0;
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U);
 		}
@@ -9755,11 +9809,24 @@ page_load_chosen(
 
 static int
 page_gather_styles(
-	struct page *page)
+	struct page *page,
+	const char *why)
 {
 	struct css_ahead_memo memo;
+	uint64_t arena;
+	uint64_t kept;
+	int64_t started;
 	int carried;
 	int error;
+
+	/* What the engine that goes had grown to, for the line that tells why it goes. */
+	started = wb_stats_now_us();
+	arena = 0;
+	kept = 0;
+	if (page->css != NULL && wb_watch_on()) {
+		arena = css_engine_arena_bytes(page->css);
+		kept = css_engine_kept_styles(page->css);
+	}
 
 	/*
 	 * What the layout learned of the time of this document's styles goes on to the new engine while its CSS may be the
@@ -9813,10 +9880,21 @@ page_gather_styles(
 	}
 	css_engine_set_motions(page->css, page->motions);
 
-	/* The document's sheets, parsed once and lent to the engine. */
-	error = page_sheets_add(page);
+	/* The document's sheets, parsed once and lent to the engine, their shadow trees noted anew. */
+	bind_style_trees_release(&page->style_trees);
+	page->style_trees_stale = 1;
+	error = page_sheets_add(page, &page->style_trees);
 	if (error != 0)
 		return error;
+
+	/* The table says what the engine has. */
+	page->style_trees_stale = 0;
+
+	/* Counts the engine, and tells why it was made. */
+	wb_stats_add(WB_STAT_STYLE_PAGE_ENGINES_COUNT, 1);
+	if (wb_watch_on())
+		wb_watch_line("page engine at=%lld took=%lld why=%s arena=%llu kept=%llu", (long long)started, (long long)(wb_stats_now_us() - started), why,
+		    (unsigned long long)arena, (unsigned long long)kept);
 
 	/* Succeeded: the sheets match the document of this generation (a layout made before them is stale). */
 	page->gathered++;

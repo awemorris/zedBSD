@@ -324,6 +324,7 @@ static int style_expansion_member(const struct style_expansion *expansion, const
 static int style_expansion_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_expansion_important(const struct style_list *list, const struct vm_string *name);
 static int style_canonical_whole(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_list_style(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_whole_longhand(const struct vm_string *name);
 static int style_engine_reads(struct vm_realm *realm, const struct vm_string *name, int *known);
 static uint32_t style_whole_find(const struct style_list *list, const struct vm_string *name, uint32_t before);
@@ -3357,6 +3358,7 @@ style_canonical_value(
 		style_canonical_case,
 		style_canonical_size,
 		style_canonical_whole,
+		style_canonical_list_style,
 	};
 	struct vm_cell *root;
 	size_t index;
@@ -7506,6 +7508,141 @@ style_canonical_whole(
 	vm_heap_remove_root(realm->heap, &root);
 	if (status == 0 && valid)
 		*out = made;
+	return status;
+}
+
+/* Tells whether a list-style component is an image value rather than a position or type. */
+static int
+style_list_style_is_image(
+	const uint16_t *units,
+	size_t length)
+{
+	size_t at;
+
+	/* A string is a type, whatever it holds. */
+	if (length != 0U && (units[0] == '"' || units[0] == '\''))
+		return 0;
+
+	/* Only function-like values other than symbols() are images here. */
+	if (length >= 8U && style_units_is(units, 8U, "symbols("))
+		return 0;
+	for (at = 0; at < length; at++) {
+		if (units[at] == '(')
+			return 1;
+	}
+	return 0;
+}
+
+/* Reorders a list-style shorthand into canonical position, image, type order. */
+static int
+style_canonical_list_style(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units source;
+	struct wb_units canonical;
+	size_t starts[3];
+	size_t ends[3];
+	size_t count;
+	size_t at;
+	size_t len;
+	int slot_pos;
+	int slot_img;
+	int slot_type;
+	int none_slots[2];
+	int none_count;
+	int order[3];
+	int first;
+	int status;
+	uint16_t space;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "list-style") || style_wide_keyword(value))
+		return 0;
+
+	/* Splits the value into top-level whitespace-separated components. */
+	wb_units_init(&source);
+	wb_units_init(&canonical);
+	status = vm_string_append_units(value, &source);
+	if (status != 0)
+		goto done;
+	if (source.length == 0U || style_units_dynamic(source.data, source.length))
+		goto done;
+	count = style_units_parts(source.data, source.length, 3U, starts, ends, 0);
+	if (count < 2U || count > 3U)
+		goto done;
+
+	/* Classifies each component into position, image, type, or pending none. */
+	slot_pos = -1;
+	slot_img = -1;
+	slot_type = -1;
+	none_count = 0;
+	for (at = 0; at < count; at++) {
+		len = ends[at] - starts[at];
+		if (style_units_wide(source.data + starts[at], len))
+			goto done;
+		if (style_units_is(source.data + starts[at], len, "inside") ||
+		    style_units_is(source.data + starts[at], len, "outside")) {
+			if (slot_pos >= 0)
+				goto done;
+			slot_pos = (int)at;
+		} else if (style_units_is(source.data + starts[at], len, "none")) {
+			if (none_count >= 2)
+				goto done;
+			none_slots[none_count] = (int)at;
+			none_count++;
+		} else if (style_list_style_is_image(source.data + starts[at], len)) {
+			if (slot_img >= 0)
+				goto done;
+			slot_img = (int)at;
+		} else {
+			if (slot_type >= 0)
+				goto done;
+			slot_type = (int)at;
+		}
+	}
+
+	/* Assigns any none tokens to whichever of image and type were not specified. */
+	if (none_count == 1) {
+		if (slot_img < 0 && slot_type >= 0)
+			slot_img = none_slots[0];
+		else if (slot_type < 0)
+			slot_type = none_slots[0];
+		else
+			goto done;
+	} else if (none_count == 2) {
+		if (slot_img >= 0 || slot_type >= 0)
+			goto done;
+		slot_img = none_slots[0];
+		slot_type = none_slots[1];
+	}
+
+	/* Serializes the present components in canonical position, image, type order. */
+	order[0] = slot_pos;
+	order[1] = slot_img;
+	order[2] = slot_type;
+	first = 1;
+	space = ' ';
+	for (at = 0; at < 3U && status == 0; at++) {
+		if (order[at] < 0)
+			continue;
+		if (!first)
+			status = wb_units_append(&canonical, &space, 1U);
+		first = 0;
+		if (status == 0)
+			status = wb_units_append(&canonical, source.data + starts[order[at]], ends[order[at]] - starts[order[at]]);
+	}
+	if (status == 0 && canonical.length != 0U) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+
+done:
+	wb_units_release(&canonical);
+	wb_units_release(&source);
 	return status;
 }
 

@@ -89,6 +89,7 @@ override XE_FIRMWARE_DATA := \
 	/usr/share/licenses/xe-firmware/LICENSE.xe=$(call XE_FIRMWARE_CACHE,LICENSE.xe) \
 	/usr/share/licenses/xe-firmware/LICENSE.i915=$(call XE_FIRMWARE_CACHE,LICENSE.i915) \
 	/usr/share/licenses/xe-firmware/WHENCE=$(call XE_FIRMWARE_CACHE,WHENCE) \
+	/usr/share/licenses/xe-firmware/+LICENSE=userland/base/licenses/xe-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/xe-firmware.manifest=$(XE_FIRMWARE_MANIFEST)
 
 # The two licenses the first fetch asks about (userland/firmware/zedbsd-firmware.mk);

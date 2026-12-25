@@ -23,8 +23,23 @@
 /* What stands for a hyphen that may be a minus sign (no code point). */
 #define LINEBREAK_MINUS		(0x80000000U | '-')
 
+/*
+ * Hangul line-break classes (UAX #14 LB26): leading, vowel and trailing
+ * jamo, and two-jamo or three-jamo precomposed syllables.
+ */
+enum linebreak_hangul_class {
+	LINEBREAK_HANGUL_NONE = 0,
+	LINEBREAK_HANGUL_JL,
+	LINEBREAK_HANGUL_JV,
+	LINEBREAK_HANGUL_JT,
+	LINEBREAK_HANGUL_H2,
+	LINEBREAK_HANGUL_H3
+};
+
 static int linebreak_is_cjk(uint32_t c);
 static int linebreak_is_cjk_letter(uint32_t c);
+static enum linebreak_hangul_class linebreak_hangul_class(uint32_t c);
+static int linebreak_hangul_no_break(enum linebreak_hangul_class before, enum linebreak_hangul_class after);
 static int linebreak_no_break_before(uint32_t c);
 static int linebreak_no_break_after(uint32_t c);
 static int linebreak_is_glue(uint32_t c);
@@ -59,6 +74,8 @@ text_break_between(
 	int cjk_before;
 	int cjk_after;
 	int forbidden;
+	enum linebreak_hangul_class hangul_before;
+	enum linebreak_hangul_class hangul_after;
 
 	/* A break after a space or a zero width space. */
 	space = text_is_space(before);
@@ -90,10 +107,19 @@ text_break_between(
 	if (linebreak_beside_dash(before, after))
 		return 1;
 
-	/* Between CJK characters, or between one and other text. */
+	/* Never break inside a Hangul syllable sequence (UAX #14 LB26). */
+	hangul_before = linebreak_hangul_class(before);
+	hangul_after = linebreak_hangul_class(after);
+	forbidden = linebreak_hangul_no_break(hangul_before, hangul_after);
+	if (forbidden)
+		return 0;
+
+	/* Between CJK or Hangul characters, or between one and other text. */
 	cjk_before = linebreak_is_cjk(before);
 	cjk_after = linebreak_is_cjk(after);
-	if (cjk_before || cjk_after) {
+	if (cjk_before || cjk_after ||
+	    hangul_before != LINEBREAK_HANGUL_NONE ||
+	    hangul_after != LINEBREAK_HANGUL_NONE) {
 		space = text_is_space(after);
 		if (!space && after != '-')
 			return 1;
@@ -228,6 +254,68 @@ linebreak_is_cjk_letter(
 	if (c >= 0xff00U && c <= 0xffefU)
 		return 0;
 	return linebreak_is_cjk(c);
+}
+
+/* Classifies a code point into its UAX #14 Hangul jamo or syllable class. */
+static enum linebreak_hangul_class
+linebreak_hangul_class(
+	uint32_t c)
+{
+	/* Leading jamo (Hangul Jamo and Hangul Jamo Extended-A). */
+	if ((c >= 0x1100U && c <= 0x115fU) || (c >= 0xa960U && c <= 0xa97cU))
+		return LINEBREAK_HANGUL_JL;
+
+	/* Vowel jamo (Hangul Jamo and Hangul Jamo Extended-B). */
+	if ((c >= 0x1160U && c <= 0x11a7U) || (c >= 0xd7b0U && c <= 0xd7c6U))
+		return LINEBREAK_HANGUL_JV;
+
+	/* Trailing jamo (Hangul Jamo and Hangul Jamo Extended-B). */
+	if ((c >= 0x11a8U && c <= 0x11ffU) || (c >= 0xd7cbU && c <= 0xd7fbU))
+		return LINEBREAK_HANGUL_JT;
+
+	/* Precomposed Hangul syllables: H2 without trailing jamo, H3 with one. */
+	if (c >= 0xac00U && c <= 0xd7a3U) {
+		if ((c - 0xac00U) % 28U == 0U)
+			return LINEBREAK_HANGUL_H2;
+		return LINEBREAK_HANGUL_H3;
+	}
+
+	/* Anything else is not a Hangul jamo or precomposed syllable. */
+	return LINEBREAK_HANGUL_NONE;
+}
+
+/* Tells whether UAX #14 LB26 forbids breaking between two Hangul classes. */
+static int
+linebreak_hangul_no_break(
+	enum linebreak_hangul_class before,
+	enum linebreak_hangul_class after)
+{
+	/* JL does not break before JL, JV, H2 or H3. */
+	if (before == LINEBREAK_HANGUL_JL) {
+		if (after == LINEBREAK_HANGUL_JL ||
+		    after == LINEBREAK_HANGUL_JV ||
+		    after == LINEBREAK_HANGUL_H2 ||
+		    after == LINEBREAK_HANGUL_H3)
+			return 1;
+		return 0;
+	}
+
+	/* JV and H2 do not break before JV or JT. */
+	if (before == LINEBREAK_HANGUL_JV || before == LINEBREAK_HANGUL_H2) {
+		if (after == LINEBREAK_HANGUL_JV || after == LINEBREAK_HANGUL_JT)
+			return 1;
+		return 0;
+	}
+
+	/* JT and H3 do not break before JT. */
+	if (before == LINEBREAK_HANGUL_JT || before == LINEBREAK_HANGUL_H3) {
+		if (after == LINEBREAK_HANGUL_JT)
+			return 1;
+		return 0;
+	}
+
+	/* All other pairs are not forbidden by LB26. */
+	return 0;
 }
 
 /* Tells whether a line may not break before a code point (closing punctuation, small kana). */

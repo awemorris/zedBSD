@@ -88,7 +88,7 @@ struct vm_jit_ir_dead;
 
 /* The marks of a code unit's state. */
 #define VM_JIT_BASELINE_FAILED	0x1U	/* never compiled by the baseline compiler again */
-#define VM_JIT_OPT_BACKOFF	0x2U	/* optimized code dropped: its budget doubled, compiled again later */
+#define VM_JIT_OPT_ARMED	0x2U	/* its baseline code could run: the next hots count for versions (opt-run.c) */
 #define VM_JIT_OPT_DISABLED	0x4U	/* never optimized again */
 #define VM_JIT_DROPPED		0x8U	/* its machine code went with a flush: its budget is to be put back (the dispatcher) */
 
@@ -111,6 +111,16 @@ struct vm_jit_ir_dead;
 #define VM_JIT_FAIL_COMMIT_SHORT	3U	/* a commit, with ENOMEM (transient) */
 #define VM_JIT_FAIL_SEAL_SHORT		4U	/* a seal, with ENOMEM (transient) */
 #define VM_JIT_FAIL_DECOMMIT_SHORT	5U	/* a decommit (flush, release), with ENOMEM (transient) */
+#define VM_JIT_FAIL_UNWIND_OPEN		6U	/* the table of the units' unwind data, with ENOTSUP (lasting) */
+#define VM_JIT_FAIL_UNWIND_ADD_SHORT	7U	/* a unit's entry in it, with ENOMEM (transient) */
+#define VM_JIT_FAIL_UNWIND_RESET	8U	/* the entries after the next flush, with ENOTSUP (lasting) */
+
+/*
+ * What vm_jit_place takes in the place of the offset of a unit's unwind data
+ * (vm_masm_unwind) for code that has none: code that neither moves the stack
+ * pointer nor calls, through which a stack is unwound without any.
+ */
+#define VM_JIT_UNWIND_LEAF		UINT32_MAX
 
 /* The configuration of the compilers, from the environment. */
 struct vm_jit_config {
@@ -127,6 +137,7 @@ struct vm_jit_config {
 	uint32_t stress_exit;		/* BROWSER_JIT_STRESS_EXIT's N (0 off) */
 	uint32_t stress_seed;		/* and its seed */
 	uint32_t verify_ir;		/* BROWSER_JIT_VERIFY_IR */
+	uint32_t opt_assume;		/* BROWSER_JIT_OPT_ASSUME: VM_JIT_IR_ASSUME_* for an instruction with no record */
 	uint32_t ir_only;		/* BROWSER_JIT_IR_ONLY: 1 the intermediate code alone, 2 dead registers written over */
 	uint32_t measure;		/* BROWSER_JIT_MEASURE */
 	uint32_t seal_bytes;		/* BROWSER_JIT_SEAL_BYTES */
@@ -161,7 +172,6 @@ struct vm_jit_code {
 	uint32_t tier;			/* VM_JIT_TIER_* */
 	uint32_t flags;			/* VM_JIT_BASELINE_FAILED and the like */
 	uint32_t generation;		/* the region's generation its machine code is of; 0 for none */
-	uint32_t rebuilds;		/* times its optimized code was made again */
 	uint32_t shortages;		/* its baseline compiles in a row that had no memory */
 	size_t code_bytes;		/* its machine code's bytes in the region not yet counted dead */
 	struct vm_jit_measure *measure;	/* the measurement's counts (NULL unless BROWSER_JIT_MEASURE) */
@@ -218,6 +228,20 @@ struct vm_jit_counts {
 	uint64_t ir_poison;		/* dead registers written over at loop heads */
 	uint64_t ir_poison_miss;	/* loop heads reached with no set of theirs, or in another frame */
 	uint64_t ir_ns;			/* the intermediate code's time (0 unless config.time) */
+	uint64_t opt_looks;		/* budgets run out of units with rows of versions (those of the rest are hot) */
+	uint64_t opt_version;		/* versions placed, without the stress */
+	uint64_t opt_version_stress;	/* and with exits it forced */
+	uint64_t opt_enter;		/* entries into versions (in enter too) */
+	uint64_t opt_deopt;		/* exits of operations that would not take their operands */
+	uint64_t opt_deopt_stress;	/* and those the stress forced */
+	uint64_t opt_loop_exit;		/* exits at loops' heads */
+	uint64_t opt_rebuild;		/* versions given up for their exits, to be made again */
+	uint64_t opt_rebuild_stress;	/* and for the stress */
+	uint64_t opt_refuse_unit;	/* units the optimizing compiler does not take */
+	uint64_t opt_refuse_size;	/* instructions whose graph is too large */
+	uint64_t opt_refuse_bug;	/* and whose compile failed as it is not to */
+	uint64_t opt_refuse_exits;	/* instructions whose versions exited too often */
+	uint64_t opt_retry;		/* compiles put off: no memory, a full or a blocked region */
 };
 
 /*
@@ -251,6 +275,8 @@ struct vm_jit_region {
 	int relay_far;			/* and whether it has the far form */
 	uint32_t relay_count;		/* and its entries */
 	int reserved_near;		/* whether the reservation lies within the calls' reach of the engine's code */
+	struct wb_os_code_unwind *unwind;	/* the reservation's table of the units' unwind data (NULL where the system needs none) */
+	int unwind_closed;		/* the tests' failure of the table after a flush: it takes no entry */
 };
 
 /* The heap's part (struct vm_heap's jit). */
@@ -340,6 +366,7 @@ int vm_jit_region_seal_due(const struct vm_jit_region *region, uint64_t now_ns, 
 int vm_jit_region_should_flush(const struct vm_jit_region *region, uint64_t now_ns);
 int vm_jit_region_flush(struct vm_jit_region *region, int why, uint64_t now_ns);
 void vm_jit_region_note_dead(struct vm_jit_region *region, size_t bytes);
+int vm_jit_region_unwind(struct vm_jit_region *region, const void *place, size_t size, uint32_t unwind);
 int vm_jit_region_release(struct vm_jit_region *region, int force, uint64_t now_ns);
 void vm_jit_region_stamp(struct vm_jit_region *region, uint64_t now_ns);
 
@@ -347,7 +374,7 @@ void vm_jit_region_stamp(struct vm_jit_region *region, uint64_t now_ns);
 int vm_jit_may_place(struct vm_heap *heap);
 void vm_jit_region_release_unused(struct vm_jit_region *region);
 int vm_jit_prepare(struct vm_heap *heap);
-int vm_jit_place(struct vm_heap *heap, const void *bytes, size_t size, size_t align, const struct vm_jit_calls *calls, void **place);
+int vm_jit_place(struct vm_heap *heap, const void *bytes, size_t size, size_t align, const struct vm_jit_calls *calls, uint32_t unwind, void **place);
 int vm_jit_seal(struct vm_heap *heap, int urgent);
 void vm_jit_note_unsealed(struct vm_heap *heap);
 void vm_jit_disable(struct vm_heap *heap);

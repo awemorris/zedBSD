@@ -8,11 +8,9 @@
 /*
  * libz: zedBSD's own implementation of the parts of zlib's
  * interface its base programs use.  The names and values are zlib's so
- * that a program written for zlib reads the same.  The building and the
- * reading of inflate's Huffman tables follow contrib/puff/puff.c of zlib
- * 1.3.1 (construct and decode), Copyright (C) 2002-2013 Mark Adler, under
- * the zlib license.  Programs of the packages use the real zlib
- * (/usr/include/zlib.h); base programs include <zlib/zlib.h>.
+ * that a program written for zlib reads the same.  Programs of the packages
+ * use the real zlib (/usr/include/zlib.h); base programs include
+ * <zlib/zlib.h>.
  *
  * It decompresses (inflate, uncompress), compresses (deflate, compress,
  * compress2) and checksums (adler32, crc32).  inflate reads
@@ -36,7 +34,7 @@
 extern "C" {
 #endif
 
-/* The version zlib's interface is named by (D1). */
+/* The version zlib's interface is named by. */
 #define ZLIB_VERSION		"1.3.2"
 #define ZLIB_VERNUM		0x1320
 
@@ -96,7 +94,7 @@ typedef z_stream *z_streamp;
 #define Z_BUF_ERROR		(-5)
 #define Z_VERSION_ERROR		(-6)
 
-/* The compression levels, strategy and method (for deflate), and a null pointer. */
+/* The compression levels, strategy and method of deflate, and a null pointer. */
 #define Z_NO_COMPRESSION	0
 #define Z_BEST_SPEED		1
 #define Z_BEST_COMPRESSION	9

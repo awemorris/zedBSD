@@ -464,7 +464,7 @@ msg	Start over to choose again, or close the installer and keep using the deskto
 # userland/desktop/installer/screens.c:2219
 msg	{1} is installed.	{1} をインストールしました。
 # userland/desktop/installer/screens.c:2224
-msg	{1} was added to the firmware's boot menu, at the end of its boot order. Restart; if another system starts first, choose {1} in the firmware's boot menu.	{1} をファームウェアのブートメニューの起動順の最後に追加しました。再起動してください。別のシステムが先に起動する時は、ファームウェアのブートメニューで {1} を選んでください。
+msg	{1} was added to the firmware's boot menu, first in its boot order. Restart to start {1}; to start another system, choose it in the firmware's boot menu.	{1} をファームウェアのブートメニューに追加し、起動順の先頭にしました。再起動すると {1} が起動します。別のシステムを起動する時は、ファームウェアのブートメニューで選んでください。
 # userland/desktop/installer/screens.c:2228
 msg	The disk already had a loader, which was kept. Restart and choose {1} in the firmware's boot menu (\\EFI\\ZEDBSD\\BOOTX64.EFI on the disk).	ディスクには既にローダがあったので、そのまま残しました。再起動して、ファームウェアのブートメニューで {1}（ディスクの \\EFI\\ZEDBSD\\BOOTX64.EFI）を選んでください。
 # userland/desktop/installer/screens.c:2232

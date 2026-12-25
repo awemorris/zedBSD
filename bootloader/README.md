@@ -35,6 +35,11 @@ the disk and handoff layouts.  The BIOS loaders also build the
 configuration parser of `uefi/` (`zedbsd-config.c`).  `tests/` holds small
 ELF test kernels that the BIOS loader tests boot instead of `vmunix`.
 
+`common/fat32-read.c` is a read-only FAT32 reader for a loader that takes its
+files from the first FAT32 partition of an MBR disk.  It refuses a file whose
+cluster chain is longer than its size needs, which copying the file again
+repairs.
+
 amd64 PC/AT
 -----------
 

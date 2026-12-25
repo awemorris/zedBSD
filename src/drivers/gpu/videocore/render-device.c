@@ -13,11 +13,13 @@
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/sysctl.h>
 #include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 #include <uapi/gpu-allocation.h>
 #include <uapi/sysctl.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
+#include "drivers/gpu/videocore/buffer-pool.h"
 #include "drivers/gpu/videocore/render-device.h"
 #include "drivers/gpu/videocore/render-runtime.h"
 #include "drivers/gpu/videocore/share.h"
@@ -40,6 +42,11 @@
 
 /* How many of those lines a machine without a counter prints at all. */
 #define RENDER_REFUSAL_UNTIMED 32U
+
+/* A machine with less RAM than this keeps the smaller amounts of idle upload views and texture snapshots. */
+#define RENDER_SMALL_RAM_BELOW (3072ULL * 1024U * 1024U)
+#define RENDER_SMALL_CACHE_BYTES (32ULL * 1024U * 1024U)
+#define RENDER_SMALL_SNAPSHOT_BYTES (64ULL * 1024U * 1024U)
 
 /* The node, operation tables and native VA owner persist for the kernel lifetime. */
 static struct bcm2711_render_device render_controller;
@@ -69,6 +76,7 @@ static int import_buffer(struct bcm2711_render_device *controller, struct bcm271
 static void blob_refused(struct bcm2711_render_device *controller, const struct bcm2711_render_session *session, const struct gpu_blob_create *request, const char *stage, int error);
 static bool render_ready(struct bcm2711_render_device *controller);
 static bool session_ready(struct bcm2711_render_session *session);
+static void limit_storage(struct bcm2711_render_device *controller);
 static void bind_render(struct bcm2711_render_device *controller);
 static int render_telemetry(void *context, struct gpu_telemetry_entry *entry);
 
@@ -88,8 +96,7 @@ bcm2711_render_register(
 	if (controller->registered || controller->space.native != NULL)
 		return EBUSY;
 	controller->space.native = engine;
-	controller->space.cache_limit = BCM2711_NATIVE_CACHE_BYTES;
-	controller->space.snapshot_limit = BCM2711_NATIVE_SNAPSHOT_BYTES;
+	limit_storage(controller);
 	ready = render_ready(controller);
 	if (!ready) {
 		controller->space.native = NULL;
@@ -258,10 +265,20 @@ render_open(
 		return ENOMEM;
 	}
 
+	/* The reserve for a command frame is taken now, while the open can still be refused. */
+	session->spare = kern_malloc(sizeof(*session->spare) + BCM2711_RENDER_SPARE_BYTES);
+	if (session->spare == NULL) {
+		kern_free(session);
+		bcm2711_render_worker_session_close(controller);
+		mutex_unlock(&controller->mutex);
+		return ENOMEM;
+	}
+
 	/* Every accepted open owns its complete typed namespace before any common client sees it. */
 	session->device = controller;
 	error = bcm2711_vulkan_session_open(session, &session->vulkan);
 	if (error != 0) {
+		kern_free(session->spare);
 		kern_free(session);
 		bcm2711_render_worker_session_close(controller);
 		mutex_unlock(&controller->mutex);
@@ -302,10 +319,15 @@ render_close(
 	    session->resources != NULL ||
 	    session->count != 0 ||
 	    session->pending != 0 ||
+	    session->spare_busy ||
 	    controller->sessions == 0)
 		__builtin_trap();
 	controller->sessions--;
 	bcm2711_render_worker_session_close(controller);
+
+	/* The drain disposed every frame, so the reserve is idle whether or not the descriptor is retained. */
+	kern_free(session->spare);
+	session->spare = NULL;
 
 	/* Pending Vulkan owners withdraw public identities but retain this exact renderer through uncertain DMA retirement. */
 	error = bcm2711_vulkan_session_close(&session->vulkan);
@@ -433,6 +455,7 @@ render_destroy(
 	struct bcm2711_render_session *session;
 	struct bcm2711_render_resource *resource;
 	struct bcm2711_render_resource **position;
+	int pruned;
 	int error;
 
 	/* Common resource pins exclude concurrent access to this exact descriptor. */
@@ -455,6 +478,11 @@ render_destroy(
 	*position = resource->next;
 	session->count--;
 	error = bcm2711_v3d_memory_release(&controller->space, resource->view);
+
+	/* The copies made of a run nothing else holds now go with it. */
+	pruned = bcm2711_native_snapshot_prune(&controller->space);
+	if (error == 0)
+		error = pruned;
 
 	mutex_unlock(&controller->mutex);
 
@@ -577,6 +605,7 @@ render_export(
 	struct bcm2711_render_device *controller;
 	struct bcm2711_render_resource *resource;
 	struct bcm2711_shared *shared;
+	bool matches;
 	int error;
 
 	/* Only a shareable blob can create an independently owned allocation capability. */
@@ -587,6 +616,13 @@ render_export(
 	    !resource->blob ||
 	    !resource->shareable)
 		return ENOTSUP;
+
+	/* A described memory type must name the run's CPU mapping, or an importer would be handed a wrong one. */
+	if (image != NULL) {
+		matches = bcm2711_vulkan_memory_type_matches(resource->view->buffer, image->memory_type);
+		if (!matches)
+			return EINVAL;
+	}
 	mutex_lock(&controller->mutex);
 
 	error = bcm2711_shared_create(resource->view->buffer, image, &shared);
@@ -827,6 +863,7 @@ allocate_resource(
 	bool mappable;
 	bool shareable;
 	bool ready;
+	bool drained;
 	int error;
 
 	/* A complete allocation never exceeds the public resource extent or count. */
@@ -843,10 +880,19 @@ allocate_resource(
 	}
 
 	/* Acquires one source reference before creating the session's independent native view. */
-	if (request->blob_id != 0)
-		error = bcm2711_vulkan_memory_blob(session->vulkan, request, placement, &buffer);
-	else
-		error = bcm2711_blob_allocate(request, placement, &buffer);
+	for (drained = false;; drained = true) {
+		if (request->blob_id != 0)
+			error = bcm2711_vulkan_memory_blob(session->vulkan, request, placement, &buffer);
+		else
+			error = bcm2711_blob_allocate(request, placement, &buffer);
+		if (error != ENOMEM || drained || controller->space.snapshot_bytes + controller->space.cache_bytes == 0)
+			break;
+
+		/* Without a run for it, the idle snapshots and views give theirs back, and it is asked for once more. */
+		error = bcm2711_native_storage_drain(&controller->space);
+		if (error != 0)
+			break;
+	}
 	if (error != 0) {
 		/* A lazy Vulkan backing map can fail after native translation publication became uncertain. */
 		ready = render_ready(controller);
@@ -941,9 +987,9 @@ import_buffer(
 
 /*
  * Logs a blob allocation that ran out of memory (ENOMEM) or room (ENOSPC), at
- * most once in RENDER_REFUSAL_GAP_NS; the next line carries how many were left
- * out.  Other errors come from the caller's arguments and stay quiet.  The
- * caller holds the controller mutex.
+ * most once in RENDER_REFUSAL_GAP_NS; the line says what the buffer pool held,
+ * and the next one carries how many were left out.  Other errors come from the
+ * caller's arguments and stay quiet.  The caller holds the controller mutex.
  */
 static void
 blob_refused(
@@ -956,6 +1002,7 @@ blob_refused(
 	uint64_t now;
 	uint64_t kib;
 	uint64_t held;
+	struct bcm2711_buffer_pool_state pool;
 	bool due;
 
 	/* Only a shortage is worth a line. */
@@ -981,8 +1028,9 @@ blob_refused(
 	/* The size rounded to pages, as the allocator's own line gives it. */
 	kib = (request->bytes + 4095U) / 4096U * 4U;
 	held = atomic_u64_load_acquire(&controller->vulkan_memory_bytes);
+	bcm2711_buffer_pool_state(&pool);
 	kern_logf(
-		"v3d: blob refused at %s (%d): kib=%llu flags=%x resources=%u/%u memory_kib=%llu (%u more not shown)\n",
+		"v3d: blob refused at %s (%d): kib=%llu flags=%x resources=%u/%u memory_kib=%llu pool_kib=%llu used_kib=%llu peak_kib=%llu longest_kib=%llu (%u more not shown)\n",
 		stage,
 		error,
 		(unsigned long long)kib,
@@ -990,6 +1038,10 @@ blob_refused(
 		session->count,
 		RENDER_RESOURCE_COUNT,
 		(unsigned long long)(held / 1024U),
+		(unsigned long long)(pool.bytes / 1024U),
+		(unsigned long long)(pool.used / 1024U),
+		(unsigned long long)(pool.peak / 1024U),
+		(unsigned long long)(pool.longest / 1024U),
 		controller->blob_refused_hidden);
 
 	/* This line has told of the ones left out. */
@@ -1021,6 +1073,28 @@ render_ready(
 
 	/* Succeeded: the caller sees the current native allocation admission state. */
 	return ready;
+}
+
+/* Sets how many bytes of idle upload views and texture snapshots this machine's RAM lets the renderer keep. */
+static void
+limit_storage(
+	struct bcm2711_render_device *controller)
+{
+	struct kern_memstat memory;
+
+	/* Reads how much RAM the machine has. */
+	kern_memstat(&memory);
+
+	/* Little RAM is better left to the rest of the system. */
+	if ((uint64_t)memory.physical_total < RENDER_SMALL_RAM_BELOW) {
+		controller->space.cache_limit = RENDER_SMALL_CACHE_BYTES;
+		controller->space.snapshot_limit = RENDER_SMALL_SNAPSHOT_BYTES;
+		return;
+	}
+
+	/* An ample machine keeps the full amounts. */
+	controller->space.cache_limit = BCM2711_NATIVE_CACHE_BYTES;
+	controller->space.snapshot_limit = BCM2711_NATIVE_SNAPSHOT_BYTES;
 }
 
 /* Binds complete allocation, mapping, sharing and checked recovery operations before publication. */

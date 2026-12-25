@@ -198,6 +198,7 @@ struct svg_style {
 	/* The alpha its paints are scaled by: its own opacity and its ancestors' not drawn on a layer. */
 	float opacity;
 	enum svg_rule rule;
+	enum svg_rule clip_rule;
 	uint32_t stroke;
 	int stroke_none;
 	float stroke_width;
@@ -590,22 +591,6 @@ struct svg_crossing {
 	const struct svg_edge *edge;
 };
 
-/* A named color. */
-struct svg_color {
-	const char *name;
-	uint32_t value;
-};
-
-static const struct svg_color svg_colors[] = {
-	{ "black", 0xff000000U }, { "white", 0xffffffffU }, { "red", 0xffff0000U },
-	{ "green", 0xff008000U }, { "blue", 0xff0000ffU }, { "yellow", 0xffffff00U },
-	{ "gray", 0xff808080U }, { "grey", 0xff808080U }, { "orange", 0xffffa500U },
-	{ "purple", 0xff800080U }, { "silver", 0xffc0c0c0U }, { "lime", 0xff00ff00U },
-	{ "navy", 0xff000080U }, { "teal", 0xff008080U }, { "maroon", 0xff800000U },
-	{ "aqua", 0xff00ffffU }, { "cyan", 0xff00ffffU }, { "fuchsia", 0xffff00ffU },
-	{ "magenta", 0xffff00ffU }, { "transparent", 0x00000000U }
-};
-
 static const char *svg_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int svg_name_is(const struct dom_element *element, const char *name);
 static int svg_same_name(const struct vm_string *string, const char *name);
@@ -617,6 +602,9 @@ static void svg_skip(const char **cursor);
 static float svg_length(const char *text, float font_size, int *valid);
 static int svg_unit_size(const char **cursor, float font_size, float *size);
 static float svg_root_font_size(const struct dom_element *svg, const struct page_svg_paint *paint);
+static int svg_is_space(char letter);
+static int svg_at_end(const char *cursor);
+static size_t svg_without_important(const char *text, size_t length);
 static int svg_parse_color(const char *text, uint32_t *color, int *none, int *current);
 static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
@@ -629,6 +617,7 @@ static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static int svg_transform_of(const struct dom_element *element, const struct css_style *computed, float font_size, struct svg_matrix *local);
 static int svg_reference_box(const struct dom_element *element, float font_size, float box[4]);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
+static int svg_clip_geometry_element(const struct dom_element *element);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
 static const struct dom_node *svg_switch_choice(const struct dom_node *node);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -778,7 +767,7 @@ page_svg_render(
 	int out_height,
 	const struct page_svg_paint *paint)
 {
-	return svg_render(svg, bitmap, out_width, out_height, 0, 0, paint, paint != NULL ? paint->text : NULL, NULL);
+	return svg_render(svg, bitmap, out_width, out_height, 0, 1, paint, paint != NULL ? paint->text : NULL, NULL);
 }
 
 /*
@@ -1180,6 +1169,7 @@ svg_style_start(
 	style->fill_opacity = 1.0f;
 	style->opacity = 1.0f;
 	style->rule = SVG_NONZERO;
+	style->clip_rule = SVG_NONZERO;
 	style->stroke = 0xff000000U;
 	style->stroke_none = 1;
 	style->stroke_width = 1.0f;
@@ -1455,6 +1445,43 @@ svg_never_drawn(
 	    svg_name_is(element, "foreignObject");
 }
 
+/* Tells whether an SVG element is a basic shape or text allowed as clipPath geometry. */
+static int
+svg_clip_geometry_element(
+	const struct dom_element *element)
+{
+	int is_match;
+
+	/* Checks basic shapes and text elements per CSS Masking 1. */
+	is_match = svg_name_is(element, "rect");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "circle");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "ellipse");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "line");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "path");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "polygon");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "polyline");
+	if (is_match)
+		return 1;
+	is_match = svg_name_is(element, "text");
+	if (is_match)
+		return 1;
+
+	/* Any other element is ignored as clipPath geometry. */
+	return 0;
+}
+
 /*
  * Tells whether drawing an <svg> draws nothing: none of its children is an SVG
  * element that svg_walk draws (a sprite sheet's svg holds only its <defs> or
@@ -1500,6 +1527,8 @@ svg_walk(
 	int boxed;
 	int hidden;
 	int covered;
+	int clip_child;
+	int is_use;
 	int error;
 
 	/* Nested too deep draws nothing more. */
@@ -1534,6 +1563,14 @@ svg_walk(
 		covered = element == canvas->run->cover && canvas->run->use_count == 0;
 		if (!covered && svg_never_drawn(element))
 			continue;
+
+		/* A clipPath accepts only basic shapes, text, and use elements directly referencing them. */
+		if (canvas->run->clip_count > canvas->run->mask_count) {
+			clip_child = svg_clip_geometry_element(element);
+			is_use = svg_name_is(element, "use");
+			if (!clip_child && !is_use)
+				continue;
+		}
 
 		/* Its style over the inherited. */
 		style = *inherited;
@@ -1925,6 +1962,7 @@ svg_paint_shape(
 	const struct dom_node *top;
 	const struct svg_source *use;
 	enum svg_server server;
+	enum svg_rule rule;
 	uint32_t color;
 	uint32_t solid;
 	float alpha;
@@ -1979,10 +2017,15 @@ svg_paint_shape(
 		}
 	}
 
+	/* A clipPath fills its geometry using clip-rule rather than fill-rule. */
+	rule = style->rule;
+	if (canvas->run->clip_count > canvas->run->mask_count)
+		rule = style->clip_rule;
+
 	/* Filled. */
 	canvas->run->hit_covered = 0;
 	if (alpha > 0.0f && !style->fill_none && shape->count >= 3U)
-		error = svg_fill_source(canvas, shape, color, alpha, style->rule, use);
+		error = svg_fill_source(canvas, shape, color, alpha, rule, use);
 
 	/* The fill's tile is done with. */
 	svg_tile_release(&tile);
@@ -2906,11 +2949,10 @@ svg_gradient_coordinate(
 	return value;
 }
 
-/* Reads a number or a percentage (as a fraction) that stands alone: only white space around it, or a semicolon after it in a style attribute. */
+/* Reads a number or a percentage (as a fraction) that stands alone: only white space around it. */
 static int
 svg_fraction(
 	const char *text,
-	int in_style,
 	float *value)
 {
 	const char *cursor;
@@ -2924,7 +2966,7 @@ svg_fraction(
 	}
 	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\f' || *cursor == '\r')
 		cursor++;
-	return *cursor == '\0' || (in_style && *cursor == ';');
+	return *cursor == '\0';
 }
 
 /*
@@ -2960,10 +3002,7 @@ svg_gradient_stop(
 	opacity = 1.0f;
 	for (pass = 0; computed == NULL && pass < 2; pass++) {
 		wb_buffer_init(&buffer);
-		text = svg_attribute(stop, pass == 0 ? "stop-color" : "style", &buffer);
-		value = text;
-		if (pass == 1 && text != NULL)
-			value = strstr(text, "stop-color:") != NULL ? strstr(text, "stop-color:") + 11 : NULL;
+		value = pass == 0 ? svg_attribute(stop, "stop-color", &buffer) : svg_style_declaration(stop, "stop-color", &buffer);
 		if (value != NULL && svg_parse_color(value, &parsed, &none, &is_current) && !none) {
 			current = is_current;
 			if (!is_current)
@@ -2990,11 +3029,8 @@ svg_gradient_stop(
 	/* The opacity: stop-opacity, a number or a percentage. */
 	for (pass = 0; computed == NULL && pass < 2; pass++) {
 		wb_buffer_init(&buffer);
-		text = svg_attribute(stop, pass == 0 ? "stop-opacity" : "style", &buffer);
-		value = text;
-		if (pass == 1 && text != NULL)
-			value = strstr(text, "stop-opacity:") != NULL ? strstr(text, "stop-opacity:") + 13 : NULL;
-		if (value != NULL && svg_fraction(value, pass == 1, &number)) {
+		value = pass == 0 ? svg_attribute(stop, "stop-opacity", &buffer) : svg_style_declaration(stop, "stop-opacity", &buffer);
+		if (value != NULL && svg_fraction(value, &number)) {
 			if (number < 0.0f)
 				number = 0.0f;
 			if (number > 1.0f)
@@ -3014,7 +3050,7 @@ svg_gradient_stop(
 	number = 0.0f;
 	wb_buffer_init(&buffer);
 	text = svg_attribute(stop, "offset", &buffer);
-	if (text != NULL && !svg_fraction(text, 0, &number))
+	if (text != NULL && !svg_fraction(text, &number))
 		number = 0.0f;
 	wb_buffer_release(&buffer);
 	if (!(number >= 0.0f))
@@ -4567,7 +4603,80 @@ svg_unit_size(
 	return 0;
 }
 
-/* Parses a color: #rgb, #rrggbb, rgb(), rgba(), a name, none or currentColor (current is set, the color left alone). */
+/* Tells whether a character is CSS white space. */
+static int
+svg_is_space(
+	char letter)
+{
+	/* A space, a tab or the end of a line or page. */
+	switch (letter) {
+	case ' ':
+	case '\t':
+	case '\n':
+	case '\r':
+	case '\f':
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether only CSS white space remains before the end of the string. */
+static int
+svg_at_end(
+	const char *cursor)
+{
+	while (svg_is_space(*cursor))
+		cursor++;
+	if (*cursor == '\0')
+		return 1;
+
+	return 0;
+}
+
+/* The length of the value of a style attribute's declaration, without the spaces at its end and the !important (in any case) it may end with. */
+static size_t
+svg_without_important(
+	const char *text,
+	size_t length)
+{
+	static const char word[] = "important";
+	size_t index;
+	size_t end;
+	char letter;
+
+	/* The spaces after it. */
+	while (length > 0 && svg_is_space(text[length - 1U]))
+		length--;
+
+	/* The word itself, at the end. */
+	if (length < sizeof(word))
+		return length;
+	end = length - (sizeof(word) - 1U);
+	for (index = 0; index < sizeof(word) - 1U; index++) {
+		letter = text[end + index];
+		if (letter >= 'A' && letter <= 'Z')
+			letter = (char)(letter - 'A' + 'a');
+		if (letter != word[index])
+			return length;
+	}
+
+	/* The mark, which spaces may part from the word. */
+	while (end > 0 && svg_is_space(text[end - 1U]))
+		end--;
+	if (end == 0 || text[end - 1U] != '!')
+		return length;
+	end--;
+
+	/* The spaces before the mark. */
+	while (end > 0 && svg_is_space(text[end - 1U]))
+		end--;
+
+	/* Succeeded: the value alone. */
+	return end;
+}
+
+/* Parses an SVG paint color through the CSS color parser, handling none and currentColor. */
 static int
 svg_parse_color(
 	const char *text,
@@ -4575,112 +4684,68 @@ svg_parse_color(
 	int *none,
 	int *current)
 {
+	struct wb_units units;
 	const char *cursor;
-	float parts[4];
-	unsigned long digits;
 	size_t length;
-	size_t index;
-	int count;
-	char *end;
-	char buffer[16];
+	uint32_t parsed;
+	int is_current;
+	int error;
 
 	*none = 0;
 	*current = 0;
 	cursor = text;
-	while (*cursor == ' ')
+
+	/* Skips leading ASCII whitespace. */
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r' || *cursor == '\f')
 		cursor++;
 
-	/* None. */
-	if (strncmp(cursor, "none", 4) == 0) {
+	/* Stops at a semicolon so inline style slices pass a single declaration value. */
+	length = 0;
+	while (cursor[length] != '\0' && cursor[length] != ';')
+		length++;
+
+	/* Trims trailing ASCII whitespace. */
+	while (length > 0 && (cursor[length - 1U] == ' ' || cursor[length - 1U] == '\t' ||
+	       cursor[length - 1U] == '\n' || cursor[length - 1U] == '\r' || cursor[length - 1U] == '\f'))
+		length--;
+	if (length == 0)
+		return 0;
+
+	/* Recognizes the SVG paint keyword none (case-insensitive). */
+	if (length == 4U &&
+	    (cursor[0] == 'n' || cursor[0] == 'N') &&
+	    (cursor[1] == 'o' || cursor[1] == 'O') &&
+	    (cursor[2] == 'n' || cursor[2] == 'N') &&
+	    (cursor[3] == 'e' || cursor[3] == 'E')) {
 		*none = 1;
 		return 1;
 	}
 
-	/* currentColor is the element's color, which the user of the paint knows. */
-	if (strncmp(cursor, "currentColor", 12) == 0 || strncmp(cursor, "currentcolor", 12) == 0) {
+	/* Converts the UTF-8 color slice to UTF-16 units for the CSS color parser. */
+	wb_units_init(&units);
+	error = wb_utf8_to_units((const unsigned char *)cursor, length, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return 0;
+	}
+
+	/* Parses any CSS color value (named, hex, rgb, hsl, hwb, lab, color(), currentcolor). */
+	parsed = 0;
+	is_current = 0;
+	error = css_canvas_color(units.data, units.length, &parsed, &is_current);
+	wb_units_release(&units);
+	if (error != 0)
+		return 0;
+
+	/* Propagates currentcolor without overwriting the caller's color value. */
+	if (is_current) {
 		*current = 1;
 		return 1;
 	}
 
-	/* Hexadecimal. */
-	if (*cursor == '#') {
-		cursor++;
-		length = 0;
-		while ((cursor[length] >= '0' && cursor[length] <= '9') ||
-		       (cursor[length] >= 'a' && cursor[length] <= 'f') ||
-		       (cursor[length] >= 'A' && cursor[length] <= 'F'))
-			length++;
-		if (length == 3U || length == 4U) {
-			digits = 0;
-			for (index = 0; index < length; index++) {
-				buffer[0] = cursor[index];
-				buffer[1] = cursor[index];
-				buffer[2] = '\0';
-				digits = (digits << 8) | strtoul(buffer, &end, 16);
-			}
-			if (length == 3U)
-				*color = 0xff000000U | (uint32_t)digits;
-			else
-				*color = (((uint32_t)digits & 0xffU) << 24) | (((uint32_t)digits >> 8) & 0xffffffU);
-			return 1;
-		}
-		if (length == 6U || length == 8U) {
-			memcpy(buffer, cursor, length);
-			buffer[length] = '\0';
-			digits = strtoul(buffer, &end, 16);
-			if (length == 6U)
-				*color = 0xff000000U | (uint32_t)digits;
-			else
-				*color = (((uint32_t)digits & 0xffU) << 24) | (((uint32_t)digits >> 8) & 0xffffffU);
-			return 1;
-		}
-		return 0;
-	}
-
-	/* rgb() and rgba(). */
-	if (strncmp(cursor, "rgb", 3) == 0) {
-		cursor = strchr(cursor, '(');
-		if (cursor == NULL)
-			return 0;
-		cursor++;
-		parts[3] = 1.0f;
-		for (count = 0; count < 4; count++) {
-			if (!svg_number(&cursor, &parts[count]))
-				break;
-			if (*cursor == '%') {
-				parts[count] = parts[count] * (count < 3 ? 2.55f : 0.01f);
-				cursor++;
-			}
-			if (*cursor == '/')
-				cursor++;
-		}
-		if (count < 3)
-			return 0;
-		for (index = 0; index < 3U; index++) {
-			if (parts[index] < 0.0f)
-				parts[index] = 0.0f;
-			if (parts[index] > 255.0f)
-				parts[index] = 255.0f;
-		}
-		if (parts[3] < 0.0f)
-			parts[3] = 0.0f;
-		if (parts[3] > 1.0f)
-			parts[3] = 1.0f;
-		*color = ((uint32_t)(parts[3] * 255.0f + 0.5f) << 24) | ((uint32_t)(parts[0] + 0.5f) << 16) |
-			 ((uint32_t)(parts[1] + 0.5f) << 8) | (uint32_t)(parts[2] + 0.5f);
-		return 1;
-	}
-
-	/* A name. */
-	for (index = 0; index < sizeof(svg_colors) / sizeof(svg_colors[0]); index++) {
-		length = strlen(svg_colors[index].name);
-		if (strncmp(cursor, svg_colors[index].name, length) == 0 &&
-		    (cursor[length] == '\0' || cursor[length] == ';' || cursor[length] == ' ')) {
-			*color = svg_colors[index].value;
-			return 1;
-		}
-	}
-	return 0;
+	/* Succeeded: parsed a concrete CSS color. */
+	*color = parsed;
+	return 1;
 }
 
 /*
@@ -4783,6 +4848,7 @@ svg_style_apply(
 {
 	uint32_t color;
 	float number;
+	float size;
 	const char *cursor;
 	int current;
 	int none;
@@ -4802,17 +4868,21 @@ svg_style_apply(
 		}
 	} else if (strcmp(name, "fill-opacity") == 0 || strcmp(name, "opacity") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number)) {
-			if (*cursor == '%')
+		if (svg_lone_number(&cursor, &number)) {
+			if (*cursor == '%') {
 				number /= 100.0f;
-			if (number < 0.0f)
-				number = 0.0f;
-			if (number > 1.0f)
-				number = 1.0f;
-			if (name[0] == 'o')
-				style->opacity = number;
-			else
-				style->fill_opacity = number;
+				cursor++;
+			}
+			if (svg_at_end(cursor)) {
+				if (number < 0.0f)
+					number = 0.0f;
+				if (number > 1.0f)
+					number = 1.0f;
+				if (name[0] == 'o')
+					style->opacity = number;
+				else
+					style->fill_opacity = number;
+			}
 		}
 	} else if (strcmp(name, "stroke") == 0) {
 		if (strncmp(value, "url(", 4) == 0) {
@@ -4829,26 +4899,31 @@ svg_style_apply(
 		}
 	} else if (strcmp(name, "stroke-width") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number) && number >= 0.0f) {
+		if (svg_lone_number(&cursor, &number) && number >= 0.0f) {
 			/* A percentage is of the viewport's normalized diagonal. */
-			if (*cursor == '%')
-				number *= sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
-			else if (cursor[0] == 'e' && cursor[1] == 'm')
-				number *= style->font_size;
-			else if (cursor[0] == 'e' && cursor[1] == 'x')
-				number *= style->font_size * 0.5f;
-			style->stroke_width = number;
+			if (*cursor == '%') {
+				cursor++;
+				size = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
+			} else if (!svg_unit_size(&cursor, style->font_size, &size)) {
+				size = -1.0f;
+			}
+			if (size >= 0.0f && svg_at_end(cursor))
+				style->stroke_width = number * size;
 		}
 	} else if (strcmp(name, "stroke-opacity") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number)) {
-			if (*cursor == '%')
+		if (svg_lone_number(&cursor, &number)) {
+			if (*cursor == '%') {
 				number /= 100.0f;
-			if (number < 0.0f)
-				number = 0.0f;
-			if (number > 1.0f)
-				number = 1.0f;
-			style->stroke_opacity = number;
+				cursor++;
+			}
+			if (svg_at_end(cursor)) {
+				if (number < 0.0f)
+					number = 0.0f;
+				if (number > 1.0f)
+					number = 1.0f;
+				style->stroke_opacity = number;
+			}
 		}
 	} else if (strcmp(name, "stroke-linecap") == 0) {
 		if (strncmp(value, "round", 5) == 0)
@@ -4867,13 +4942,13 @@ svg_style_apply(
 			style->stroke_join = 2;
 	} else if (strcmp(name, "stroke-miterlimit") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number) && number >= 1.0f)
+		if (svg_lone_number(&cursor, &number) && number >= 0.0f && svg_at_end(cursor))
 			style->stroke_miterlimit = number;
 	} else if (strcmp(name, "stroke-dasharray") == 0) {
 		svg_dashes_parse(style, value);
 	} else if (strcmp(name, "stroke-dashoffset") == 0) {
 		cursor = value;
-		if (svg_dash_length(style, &cursor, &number))
+		if (svg_dash_length(style, &cursor, &number) && svg_at_end(cursor))
 			style->dash_offset = number;
 	} else if (strcmp(name, "color") == 0) {
 		if (svg_parse_color(value, &color, &none, &current) && !none && !current)
@@ -4883,28 +4958,36 @@ svg_style_apply(
 			style->rule = SVG_EVENODD;
 		else if (strncmp(value, "nonzero", 7) == 0)
 			style->rule = SVG_NONZERO;
+	} else if (strcmp(name, "clip-rule") == 0) {
+		if (strncmp(value, "evenodd", 7) == 0)
+			style->clip_rule = SVG_EVENODD;
+		else if (strncmp(value, "nonzero", 7) == 0)
+			style->clip_rule = SVG_NONZERO;
 	} else if (strcmp(name, "font-size") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number) && number >= 0.0f) {
-			if (*cursor == '%')
-				number = style->font_size * number / 100.0f;
-			else if (cursor[0] == 'e' && cursor[1] == 'm')
-				number *= style->font_size;
-			else if (cursor[0] == 'p' && cursor[1] == 't')
-				number *= 4.0f / 3.0f;
-			style->font_size = number;
+		if (svg_lone_number(&cursor, &number) && number >= 0.0f) {
+			if (*cursor == '%') {
+				cursor++;
+				size = style->font_size / 100.0f;
+			} else if (!svg_unit_size(&cursor, style->font_size, &size)) {
+				size = -1.0f;
+			}
+			if (size >= 0.0f && svg_at_end(cursor))
+				style->font_size = number * size;
 		}
 	} else if (strcmp(name, "font-weight") == 0) {
 		cursor = value;
-		if (strncmp(value, "bolder", 6) == 0)
+		while (svg_is_space(*cursor))
+			cursor++;
+		if (strncmp(cursor, "bolder", 6) == 0 && svg_at_end(cursor + 6))
 			style->font_weight = style->font_weight < 600 ? 700 : 900;
-		else if (strncmp(value, "bold", 4) == 0)
+		else if (strncmp(cursor, "bold", 4) == 0 && svg_at_end(cursor + 4))
 			style->font_weight = 700;
-		else if (strncmp(value, "normal", 6) == 0)
+		else if (strncmp(cursor, "normal", 6) == 0 && svg_at_end(cursor + 6))
 			style->font_weight = 400;
-		else if (strncmp(value, "lighter", 7) == 0)
+		else if (strncmp(cursor, "lighter", 7) == 0 && svg_at_end(cursor + 7))
 			style->font_weight = style->font_weight > 500 ? 400 : 100;
-		else if (svg_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f)
+		else if (svg_lone_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f && svg_at_end(cursor))
 			style->font_weight = (int)number;
 	} else if (strcmp(name, "font-family") == 0) {
 		svg_family_parse(value, &style->monospace);
@@ -4962,8 +5045,8 @@ svg_dash_length(
 	float size;
 	int parsed;
 
-	/* Reads the number. */
-	parsed = svg_number(cursor, &number);
+	/* Reads the number without accepting a leading comma. */
+	parsed = svg_lone_number(cursor, &number);
 	if (!parsed)
 		return 0;
 
@@ -5002,18 +5085,21 @@ svg_dashes_parse(
 
 	/* Takes the keywords of a solid stroke (the initial value is none). */
 	cursor = value;
-	svg_skip(&cursor);
-	differs = strncmp(cursor, "none", 4);
-	if (differs != 0)
-		differs = strncmp(cursor, "initial", 7);
+	while (svg_is_space(*cursor))
+		cursor++;
+	differs = 1;
+	if (strncmp(cursor, "none", 4) == 0 && svg_at_end(cursor + 4))
+		differs = 0;
+	else if (strncmp(cursor, "initial", 7) == 0 && svg_at_end(cursor + 7))
+		differs = 0;
 	if (differs == 0) {
 		style->dash_count = 0;
 		return;
 	}
 
-	/* Reads the lengths, up to the end or an !important. */
+	/* Reads the lengths, separated by white space or a single comma. */
 	count = 0;
-	while (*cursor != '\0' && *cursor != '!') {
+	while (*cursor != '\0') {
 		parsed = svg_dash_length(style, &cursor, &length);
 		if (!parsed)
 			return;
@@ -5028,7 +5114,17 @@ svg_dashes_parse(
 			count++;
 		}
 
-		svg_skip(&cursor);
+		while (svg_is_space(*cursor))
+			cursor++;
+		if (*cursor == '\0')
+			break;
+		if (*cursor == ',') {
+			cursor++;
+			while (svg_is_space(*cursor))
+				cursor++;
+			if (*cursor == '\0')
+				return;
+		}
 	}
 
 	/* Leaves the dashes there were for an empty list. */
@@ -5161,7 +5257,7 @@ svg_style_read(
 	int root)
 {
 	/* font-size first: the element's own em lengths (stroke-width's) are of it. */
-	static const char *names[] = { "font-size", "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
+	static const char *names[] = { "font-size", "fill", "fill-opacity", "opacity", "fill-rule", "clip-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
 	    "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "color",
 	    "font-weight", "font-family", "text-anchor", "dominant-baseline", "alignment-baseline", "visibility" };
 	struct wb_buffer buffer;
@@ -5240,6 +5336,7 @@ svg_style_read(
 			}
 			cursor++;
 		}
+		count = svg_without_important(value, count);
 		value[count] = '\0';
 		if (root && (svg_root_skips(name) || strcmp(name, "display") == 0 || strcmp(name, "font-size") == 0 ||
 		    strcmp(name, "font-weight") == 0 || strcmp(name, "font-family") == 0))
@@ -6613,6 +6710,9 @@ svg_css_apply(
 	const struct css_style *computed,
 	int *hidden)
 {
+	unsigned dash_index;
+	unsigned dash_limit;
+	float diagonal;
 	float zoom;
 
 	/* The engine's lengths are under the zoom; user units are not. */
@@ -6662,6 +6762,26 @@ svg_css_apply(
 		style->stroke_width = computed->stroke_width.value *
 		    sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
 	}
+	diagonal = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
+	if (computed->stroke_dashoffset.unit == CSS_UNIT_PX)
+		style->dash_offset = computed->stroke_dashoffset.value / zoom;
+	else if (computed->stroke_dashoffset.unit == CSS_UNIT_PERCENT)
+		style->dash_offset = computed->stroke_dashoffset.value * diagonal;
+	style->dash_count = 0U;
+	if (computed->stroke_dash_count > 0U && computed->stroke_dashes != NULL) {
+		dash_limit = computed->stroke_dash_count;
+		if (dash_limit > SVG_DASHES_MAX)
+			dash_limit = SVG_DASHES_MAX;
+		for (dash_index = 0U; dash_index < dash_limit; dash_index++) {
+			if (computed->stroke_dashes[dash_index].unit == CSS_UNIT_PX)
+				style->dashes[dash_index] = computed->stroke_dashes[dash_index].value / zoom;
+			else if (computed->stroke_dashes[dash_index].unit == CSS_UNIT_PERCENT)
+				style->dashes[dash_index] = computed->stroke_dashes[dash_index].value * diagonal;
+			else
+				style->dashes[dash_index] = 0.0f;
+		}
+		style->dash_count = dash_limit;
+	}
 	if (computed->font_size > 0.0f)
 		style->font_size = computed->font_size / zoom;
 	if (computed->font_weight > 0)
@@ -6703,6 +6823,11 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->stroke_width.value, sizeof(computed->stroke_width.value));
 	hash = svg_hash_bytes(hash, &computed->stroke_width.unit, sizeof(computed->stroke_width.unit));
 	hash = svg_hash_bytes(hash, &computed->stroke_miterlimit, sizeof(computed->stroke_miterlimit));
+	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset.value, sizeof(computed->stroke_dashoffset.value));
+	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset.unit, sizeof(computed->stroke_dashoffset.unit));
+	hash = svg_hash_bytes(hash, &computed->stroke_dash_count, sizeof(computed->stroke_dash_count));
+	if (computed->stroke_dash_count > 0U && computed->stroke_dashes != NULL)
+		hash = svg_hash_bytes(hash, computed->stroke_dashes, (size_t)computed->stroke_dash_count * sizeof(*computed->stroke_dashes));
 	hash = svg_hash_bytes(hash, &computed->stroke_linecap, sizeof(computed->stroke_linecap));
 	hash = svg_hash_bytes(hash, &computed->stroke_linejoin, sizeof(computed->stroke_linejoin));
 	hash = svg_hash_bytes(hash, &computed->fill_rule, sizeof(computed->fill_rule));
@@ -8186,7 +8311,7 @@ svg_effect_of(
 	return found;
 }
 
-/* Reads the value of a declaration of a name in an element's style attribute into the buffer (the last one wins); NULL for none. */
+/* Reads the value of a declaration of a name in an element's style attribute into the buffer (the last one wins, without its !important); NULL for none. */
 static const char *
 svg_style_declaration(
 	const struct dom_element *element,
@@ -8242,7 +8367,8 @@ svg_style_declaration(
 		if (other != 0)
 			continue;
 		wb_buffer_clear(buffer);
-		error = wb_buffer_append(buffer, value, (size_t)(cursor - value));
+		length = svg_without_important(value, (size_t)(cursor - value));
+		error = wb_buffer_append(buffer, value, length);
 		if (error == 0)
 			found = 1;
 	}
@@ -9553,6 +9679,7 @@ svg_draw_clipped(
 	int allowed;
 	int masks;
 	int styled;
+	int hidden;
 	int error;
 
 	/* Clip paths and masks nested too deep draw nothing. */
@@ -9623,6 +9750,7 @@ svg_draw_clipped(
 		plain.fill_opacity = 1.0f;
 		plain.opacity = 1.0f;
 		plain.rule = SVG_NONZERO;
+		plain.clip_rule = SVG_NONZERO;
 		plain.stroke_none = 1;
 		plain.stroke_width = 1.0f;
 		plain.stroke_opacity = 1.0f;
@@ -9632,6 +9760,10 @@ svg_draw_clipped(
 		if (masks) {
 			canvas->run->use_styled = canvas->run->use_count;
 			svg_content_start(canvas->run, clip, &plain);
+		} else {
+			hidden = 0;
+			svg_style_read(clip, &plain, &hidden, 0);
+			svg_style_clip(canvas->run, &plain);
 		}
 		error = svg_walk(&mask, &clip->node, &content, &plain, depth + 1);
 		canvas->run->use_styled = styled;
@@ -9666,6 +9798,8 @@ svg_content_start(
 	/* The initial values that differ from a clip path's; whether the element itself is displayed does not matter. */
 	style->fill = 0xff000000U;
 	style->color = 0xff000000U;
+	style->rule = SVG_NONZERO;
+	style->clip_rule = SVG_NONZERO;
 	style->stroke_miterlimit = 4.0f;
 	style->font_size = 16.0f;
 	style->font_weight = 400;
@@ -9744,7 +9878,7 @@ svg_mask_fraction(
 	wb_buffer_init(&buffer);
 	text = svg_attribute(mask, name, &buffer);
 	if (text != NULL)
-		valid = svg_fraction(text, 0, &value);
+		valid = svg_fraction(text, &value);
 	wb_buffer_release(&buffer);
 	if (!valid)
 		value = fallback;
@@ -9987,12 +10121,20 @@ svg_draw_use(
 	float x;
 	float y;
 	int hidden;
+	int clip_target;
 	int error;
 
 	/* The element the use names. */
 	target = svg_use_target(canvas->run, element, depth);
 	if (target == NULL)
 		return 0;
+
+	/* Inside a clipPath, a use element contributes only when it directly references a shape or text. */
+	if (canvas->run->clip_count > canvas->run->mask_count) {
+		clip_target = svg_clip_geometry_element(target);
+		if (!clip_target)
+			return 0;
+	}
 
 	/* Nested too deep, past the picture's share of elements, or holding itself, draws nothing. */
 	if (canvas->run->use_count >= SVG_USE_DEPTH || !svg_visit(canvas->run))

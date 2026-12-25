@@ -1205,6 +1205,7 @@ handler_compile(
 	vm_value metadata;
 	unsigned how;
 	size_t index;
+	int is_svg;
 	int allowed;
 	int status;
 
@@ -1216,8 +1217,11 @@ handler_compile(
 	if (!allowed)
 		return 0;
 
-	/* The parameters the target's handler is called with. */
+	/* The parameters the target's handler is called with: an SVG element's names its event evt. */
+	is_svg = node != NULL && node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG;
 	parameters = "event";
+	if (is_svg)
+		parameters = "evt";
 	if (node == NULL && vm_string_equal_ascii(type, "error"))
 		parameters = "event, source, lineno, colno, error";
 

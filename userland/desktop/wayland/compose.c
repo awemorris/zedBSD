@@ -60,6 +60,14 @@ struct kwl_frame_region {
 	unsigned present_count;
 };
 
+/* The parts of a job as the lines name them, in enum kwl_render_part's order. */
+static const char *const compose_part_names[] = {
+	"submit",
+	"record",
+	"reset",
+	"wait"
+};
+
 static VkResult compose_device(struct kwl_compose *compose, const struct kwl_server *server);
 static VkResult compose_physical_choose(struct kwl_compose *compose, const struct kwl_server *server);
 static VkResult compose_physical_choose_bridge(struct kwl_compose *compose, const struct kwl_server *server);
@@ -79,6 +87,8 @@ static VkResult compose_pipeline(struct kwl_compose *compose, enum kwl_draw draw
 static VkResult compose_panel_pipeline(struct kwl_compose *compose);
 static void compose_pipelines_destroy(struct kwl_compose *compose);
 static VkResult compose_corners(struct kwl_compose *compose);
+static void compose_blank(struct kwl_compose *compose);
+static void compose_set_blank(struct kwl_compose *compose, VkDescriptorSet set, uint32_t bindings);
 static VkResult compose_targets(struct kwl_compose *compose);
 static void compose_targets_destroy(struct kwl_compose *compose);
 static void compose_turn_open(struct kwl_server *server);
@@ -107,7 +117,8 @@ static void compose_stalled(struct kwl_server *server);
 static void compose_render_counts(const struct kwl_render_thread *render, unsigned secret);
 static void compose_message(struct kwl_server *server, const struct kwl_render_message *message);
 static void compose_completed(struct kwl_server *server, const struct kwl_render_message *message);
-static void compose_frame_presented(struct kwl_server *server, const struct kwl_render_outcome *outcome, uint64_t number);
+static void compose_frame_presented(struct kwl_server *server, const struct kwl_render_outcome *outcome, uint64_t number, uint64_t drawing);
+static int compose_opening_refused(struct kwl_server *server, VkResult result, enum kwl_output_next next);
 static int compose_may_draw(struct kwl_server *server);
 static VkResult compose_op_acquire_output(void *context, uint64_t timeout_ns, uint32_t *image, uint64_t *cycles, uint64_t *at_us);
 static VkResult compose_op_acquire_head(void *context, unsigned slot, uint32_t *image);
@@ -293,7 +304,7 @@ kwl_compose_open(
 
 	/* The render thread, which draws the frames from now on; it needs the threads' wake pipe. */
 	if (!server->threads_prepared) {
-		printf("KWL FAILED site=render-thread errno=%d\n", EINVAL);
+		kwl_fatal("KWL FAILED site=render-thread errno=%d", EINVAL);
 		return EIO;
 	}
 
@@ -301,7 +312,7 @@ kwl_compose_open(
 	started = kwl_milliseconds();
 	error = kwl_compose_render_start(server);
 	if (error != 0) {
-		printf("KWL FAILED site=render-thread errno=%d\n", error);
+		kwl_fatal("KWL FAILED site=render-thread errno=%d", error);
 		return EIO;
 	}
 
@@ -323,12 +334,12 @@ kwl_compose_open(
 		if (server->bridge_wanted != 0U) {
 			error = kwl_bridge_open(server);
 			if (error != 0) {
-				printf("KWL FAILED site=bridge errno=%d\n", EIO);
+				kwl_fatal("KWL FAILED site=bridge errno=%d", EIO);
 				return EIO;
 			}
 			error = kwl_bridge_start(server);
 			if (error != 0) {
-				printf("KWL FAILED site=bridge errno=%d\n", EIO);
+				kwl_fatal("KWL FAILED site=bridge errno=%d", EIO);
 				return EIO;
 			}
 		}
@@ -1038,6 +1049,7 @@ kwl_compose_draw(
 	compose->ready_valid = 0U;
 	compose->want_kind = KWL_RENDER_NONE;
 	kwl_compose_task_flush(compose);
+	compose->given_number = job.number;
 	kwl_render_answer(&compose->render, job.number, KWL_RENDER_ANSWER_LIST, &job);
 
 	/* The new images' layouts went with the frame. */
@@ -1425,6 +1437,11 @@ kwl_compose_close(
 		vkDestroyDescriptorSetLayout(compose->device, compose->set_layout, NULL);
 		vkDestroySampler(compose->device, compose->sampler, NULL);
 		vkDestroyDescriptorPool(compose->device, compose->descriptors, NULL);
+
+		/* The blank image, which the sets given back named. */
+		vkDestroyImageView(compose->device, compose->blank.view, NULL);
+		vkDestroyImage(compose->device, compose->blank.image, NULL);
+		vkFreeMemory(compose->device, compose->blank.memory, NULL);
 		vkDestroySemaphore(compose->device, compose->acquired, NULL);
 		for (index = 0U; index < KWL_FRAME_SLOTS; index++)
 			vkDestroyFence(compose->device, compose->slots[index].fence, NULL);
@@ -1458,6 +1475,7 @@ kwl_compose_render_start(
 
 	/* Its Vulkan work, done by this file's operations on the compositor's objects. */
 	compose = server->compose;
+	compose->resets_short = &server->short_count[KWL_SHORT_RESET];
 	memset(&ops, 0, sizeof(ops));
 	ops.acquire_output = compose_op_acquire_output;
 	ops.acquire_head = compose_op_acquire_head;
@@ -2747,7 +2765,110 @@ compose_objects(
 
 	/* The quad's corners. */
 	result = compose_corners(compose);
-	return result;
+	if (result != VK_SUCCESS)
+		return result;
+
+	/* The image the sets given back are pointed at (without it they are kept as they were). */
+	compose_blank(compose);
+
+	/* Succeeded. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Makes the 1x1 image a set given back is pointed at.  A driver keeps a
+ * view, its image and its memory alive while a set names the view, so a
+ * spare set that still named a closed window's picture would keep it.  The
+ * image is never drawn (a spare set is not bound); it goes to its layout in
+ * the first frame, with the images imported before it.  A failure leaves
+ * the view unmade and the sets given back as they are.
+ */
+static void
+compose_blank(
+	struct kwl_compose *compose)
+{
+	VkPhysicalDeviceMemoryProperties memory;
+	VkMemoryRequirements requirements;
+	VkImageCreateInfo image;
+	VkMemoryAllocateInfo allocate;
+	VkImageViewCreateInfo view;
+	uint32_t index;
+	VkResult result;
+
+	/* The image, sampled alone. */
+	memset(&image, 0, sizeof(image));
+	image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	image.imageType = VK_IMAGE_TYPE_2D;
+	image.format = VK_FORMAT_B8G8R8A8_UNORM;
+	image.extent.width = 1U;
+	image.extent.height = 1U;
+	image.extent.depth = 1U;
+	image.mipLevels = 1U;
+	image.arrayLayers = 1U;
+	image.samples = VK_SAMPLE_COUNT_1_BIT;
+	image.tiling = VK_IMAGE_TILING_OPTIMAL;
+	image.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+	image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	result = vkCreateImage(compose->device, &image, NULL, &compose->blank.image);
+	if (result != VK_SUCCESS) {
+		compose->blank.image = VK_NULL_HANDLE;
+		printf("KWL VULKAN_ERROR operation=blank result=%d\n", (int)result);
+		return;
+	}
+
+	/* Device-local memory when the image takes it, else any type it takes. */
+	vkGetImageMemoryRequirements(compose->device, compose->blank.image, &requirements);
+	vkGetPhysicalDeviceMemoryProperties(compose->physical, &memory);
+	for (index = 0U; index < memory.memoryTypeCount; index++) {
+		if ((requirements.memoryTypeBits & (1U << index)) != 0U &&
+		    (memory.memoryTypes[index].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0U)
+			break;
+	}
+	if (index == memory.memoryTypeCount) {
+		for (index = 0U; index < memory.memoryTypeCount; index++) {
+			if ((requirements.memoryTypeBits & (1U << index)) != 0U)
+				break;
+		}
+	}
+
+	/* No type the image takes. */
+	if (index == memory.memoryTypeCount)
+		return;
+
+	/* The memory, bound. */
+	memset(&allocate, 0, sizeof(allocate));
+	allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	allocate.allocationSize = requirements.size;
+	allocate.memoryTypeIndex = index;
+	result = vkAllocateMemory(compose->device, &allocate, NULL, &compose->blank.memory);
+	if (result == VK_SUCCESS)
+		result = vkBindImageMemory(compose->device, compose->blank.image, compose->blank.memory, 0U);
+	if (result != VK_SUCCESS) {
+		printf("KWL VULKAN_ERROR operation=blank result=%d\n", (int)result);
+		return;
+	}
+
+	/* The view the sets name. */
+	memset(&view, 0, sizeof(view));
+	view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	view.image = compose->blank.image;
+	view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	view.format = VK_FORMAT_B8G8R8A8_UNORM;
+	view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	view.subresourceRange.levelCount = 1U;
+	view.subresourceRange.layerCount = 1U;
+	result = vkCreateImageView(compose->device, &view, NULL, &compose->blank.view);
+	if (result != VK_SUCCESS) {
+		compose->blank.view = VK_NULL_HANDLE;
+		printf("KWL VULKAN_ERROR operation=blank result=%d\n", (int)result);
+		return;
+	}
+
+	/* Its move to the general layout, in the first frame. */
+	compose->layouts[compose->layout_count] = &compose->blank;
+	compose->layout_count++;
+	compose->blank.layout_pending = 1U;
 }
 
 /* Creates the vertex buffer of a quad's two triangles, written once by the CPU. */
@@ -3896,19 +4017,27 @@ kwl_compose_set_get(
 /*
  * Takes back a descriptor set an image no longer uses, for the next image:
  * sets are not freed one by one (the native i915 executor has no
- * vkFreeDescriptorSets); the pool frees them all at the end.
+ * vkFreeDescriptorSets); the pool frees them all at the end.  The set is
+ * written at once, so no drawing still to complete may read it.
  */
 void
 kwl_compose_set_put(
 	struct kwl_compose *compose,
 	VkDescriptorSet set)
 {
+	/* Nothing to keep. */
+	if (set == VK_NULL_HANDLE)
+		return;
+
 	/* A set given back may come back with another image: it is no longer known as bound. */
-	if (set != VK_NULL_HANDLE && set == compose->bound_set)
+	if (set == compose->bound_set)
 		kwl_compose_bind_forget(compose);
 
-	/* Nothing to keep, or no room (the pool frees it at the end). */
-	if (set == VK_NULL_HANDLE || compose->spare_count == KWL_DESCRIPTOR_MAX)
+	/* The picture it named is let go of, kept or not. */
+	compose_set_blank(compose, set, 1U);
+
+	/* No room (the pool frees it at the end). */
+	if (compose->spare_count == KWL_DESCRIPTOR_MAX)
 		return;
 
 	/* Kept for the next image. */
@@ -3950,14 +4079,58 @@ kwl_compose_nv12_set_put(
 	struct kwl_compose *compose,
 	VkDescriptorSet set)
 {
-	if (set != VK_NULL_HANDLE && set == compose->bound_set)
-		kwl_compose_bind_forget(compose);
-
-	if (set == VK_NULL_HANDLE || compose->nv12_spare_count == KWL_NV12_DESCRIPTOR_MAX)
+	/* Nothing to keep. */
+	if (set == VK_NULL_HANDLE)
 		return;
 
+	/* A set given back may come back with another image: it is no longer known as bound. */
+	if (set == compose->bound_set)
+		kwl_compose_bind_forget(compose);
+
+	/* Both planes it named are let go of, kept or not. */
+	compose_set_blank(compose, set, 2U);
+
+	/* No room (the pool frees it at the end). */
+	if (compose->nv12_spare_count == KWL_NV12_DESCRIPTOR_MAX)
+		return;
+
+	/* Kept for the next image. */
 	compose->nv12_spare_sets[compose->nv12_spare_count] = set;
 	compose->nv12_spare_count++;
+}
+
+/* Points the first bindings of a set given back at the blank image, when it was made. */
+static void
+compose_set_blank(
+	struct kwl_compose *compose,
+	VkDescriptorSet set,
+	uint32_t bindings)
+{
+	VkDescriptorImageInfo image_info;
+	VkWriteDescriptorSet writes[2];
+	uint32_t index;
+
+	/* Without the image the set keeps what it named. */
+	if (compose->blank.view == VK_NULL_HANDLE)
+		return;
+
+	/* The blank image with the nearest sampler, the same for each binding. */
+	memset(&image_info, 0, sizeof(image_info));
+	image_info.sampler = compose->sampler;
+	image_info.imageView = compose->blank.view;
+	image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+	/* One write for each binding (an NV12 set has two). */
+	memset(writes, 0, sizeof(writes));
+	for (index = 0U; index < bindings; index++) {
+		writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[index].dstSet = set;
+		writes[index].dstBinding = index;
+		writes[index].descriptorCount = 1U;
+		writes[index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[index].pImageInfo = &image_info;
+	}
+	vkUpdateDescriptorSets(compose->device, bindings, writes, 0U, NULL);
 }
 
 /*
@@ -5995,6 +6168,7 @@ kwl_compose_submit_quiet(
 	compose->ready_valid = 0U;
 	compose->want_kind = KWL_RENDER_NONE;
 	kwl_compose_task_flush(compose);
+	compose->given_number = job.number;
 	kwl_render_answer(&compose->render, job.number, KWL_RENDER_ANSWER_LIST, &job);
 
 	/* Succeeded: the drawing is in flight. */
@@ -6375,7 +6549,9 @@ compose_message(
 	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
+	enum kwl_output_next next;
 	int lost;
+	int refused;
 
 	/* By what it says. */
 	compose = server->compose;
@@ -6403,12 +6579,20 @@ compose_message(
 		if (message->number == compose->want_number)
 			compose->want_kind = KWL_RENDER_NONE;
 
-		/* The display went (unplugged, or another generation): no frame until the output moves. */
+		/* What the output does after the failure. */
 		result = message->result;
-		if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
+		next = kwl_output_after(&compose->fault, result, compose->output_lost, kwl_milliseconds(), server->refresh);
+
+		/* An opening not proven yet takes its own failure: the display or the mode goes back. */
+		refused = compose_opening_refused(server, result, next);
+		if (refused)
+			break;
+
+		/* The display went (unplugged, or another generation) or refused the frame: no frame until the output opens again. */
+		if (next == KWL_OUTPUT_REOPEN) {
 			if (!compose->output_lost) {
 				printf("KWL OUTPUT lost operation=acquire result=%d\n", (int)result);
-				compose->output_lost = 1U;
+				kwl_output_lost(server);
 				kwl_output_follow_later(server);
 			}
 
@@ -6567,15 +6751,15 @@ compose_completed(
 		lost = kwl_gpu_lost_check(server, "submit", outcome->result);
 		if (lost)
 			return;
-		printf("KWL VULKAN_ERROR operation=submit result=%d\n", (int)outcome->result);
-		kwl_fatal("KWL FAILED site=compose_draw errno=%d operation=submit result=%d", EIO, (int)outcome->result);
+		printf("KWL VULKAN_ERROR operation=%s result=%d\n", compose_part_names[outcome->part], (int)outcome->result);
+		kwl_fatal("KWL FAILED site=compose_draw errno=%d operation=%s result=%d", EIO, compose_part_names[outcome->part], (int)outcome->result);
 		server->failed = 1;
 		return;
 	}
 
 	/* A frame's presents, its lines, and its part of the render thread's time. */
 	if (message->want_kind == KWL_RENDER_FRAME) {
-		compose_frame_presented(server, outcome, slot->number);
+		compose_frame_presented(server, outcome, slot->number, message->number);
 		server->perf.compose_present_cycles += outcome->run_cycles;
 		compose_rec_timed(server, outcome);
 	}
@@ -6657,6 +6841,20 @@ compose_shown(
 
 	/* None when its record could not be made. */
 	told = *link;
+
+	/*
+	 * A frame of an output just opened shown, given after the one before
+	 * was: one fewer to come, and another is drawn.  An idle desktop would
+	 * otherwise never ask the display again, and would miss that it refused
+	 * the frame, whether the opening is being proven or not.
+	 */
+	if (message->shown_key == KWL_RENDER_SHOWN_OUTPUT &&
+	    compose->proving_frames > 0U &&
+	    message->number > compose->proving_number) {
+		compose->proving_frames--;
+		compose->proving_number = compose->given_number;
+		server->dirty = 1;
+	}
 
 	/* A head's present: a head that missed a frame has an image free again. */
 	if (message->shown_key != KWL_RENDER_SHOWN_OUTPUT) {
@@ -6940,20 +7138,102 @@ compose_op_fence_reset(
 }
 
 /*
- * Applies a completed frame's presents: a move's first frame proves the
- * move or sends the output back, a display gone is lost, the
- * heads' presents are applied, and the frame's lines go out.
+ * Takes the failure of an opening not proven yet (a move's or a trial's),
+ * from a present or an acquire: 1 when the opening takes it (the display or
+ * the mode goes back), 0 when the failure is handled as any other (as when
+ * no mode is left for a trial to open).
+ */
+static int
+compose_opening_refused(
+	struct kwl_server *server,
+	VkResult result,
+	enum kwl_output_next next)
+{
+	struct kwl_compose *compose;
+
+	/* Only a failure of the display: it cannot be shown, or the device was lost over it. */
+	if (next != KWL_OUTPUT_REOPEN && result != VK_ERROR_DEVICE_LOST)
+		return 0;
+
+	/* The GPU lost already is answered by letting go of it (gpu-lost.c). */
+	if (server->gpu_state != KWL_GPU_RUNNING)
+		return 0;
+
+	/*
+	 * A trial's opening first, as a trial begun while a move is not proven
+	 * yet must not be taken for the move: the old mode comes back.
+	 */
+	compose = server->compose;
+	if (compose->resolution_proving) {
+		compose->resolution_proving = 0U;
+		kwl_output_resolution_presented(server, 0);
+
+		/*
+		 * The next mode's opening takes the failure's place.  When the
+		 * old mode could not be shown either the trial is over and
+		 * nothing of its own opens: the failure is then handled as any
+		 * other, a change of the display running or not.
+		 */
+		if (compose->resolution.state != KWL_RESOLUTION_IDLE)
+			return 1;
+	}
+
+	/* Nothing else is being proven. */
+	if (compose->switch_proving == 0U)
+		return 0;
+
+	/*
+	 * An OUT_OF_DATE once the output is lost is the same change of the
+	 * display told again, by another frame or acquire of this opening: it
+	 * is not counted, and the output opens again anyway.
+	 */
+	if (result == VK_ERROR_OUT_OF_DATE_KHR && compose->output_lost != 0U)
+		return 0;
+
+	/*
+	 * A move's first OUT_OF_DATE may only say that the cable or the monitor
+	 * changed: the same display is opened again and proven afresh.
+	 */
+	if (result == VK_ERROR_OUT_OF_DATE_KHR && compose->switch_proving == 1U) {
+		compose->switch_proving = 2U;
+		return 0;
+	}
+
+	/* The display could not be lit: the output goes back to the display it left (output-switch.c). */
+	printf("KWL OUTPUT switch unshown name=%s result=%d\n", compose->display_name, (int)result);
+	compose->switch_proving = 0U;
+	compose->switch_failed = 1U;
+
+	/* The output is lost for the follow to open the display it left, unless it is lost already. */
+	if (!compose->output_lost) {
+		compose->output_lost = 1U;
+		kwl_output_follow_later(server);
+	}
+
+	/* Succeeded: the failure is the move's. */
+	return 1;
+}
+
+/*
+ * Applies a completed frame's presents: a failure of an opening not proven
+ * yet sends it back, the frame that completes its proof settles it, a
+ * display gone is lost, the heads' presents are applied, and the frame's
+ * lines go out.
  */
 static void
 compose_frame_presented(
 	struct kwl_server *server,
 	const struct kwl_render_outcome *outcome,
-	uint64_t number)
+	uint64_t number,
+	uint64_t drawing)
 {
 	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
+	enum kwl_output_next next;
 	int lost;
+	int refused;
+	int taken;
 
 	/* The render thread's times of the frame (KWL LAT). */
 	compose = server->compose;
@@ -6966,52 +7246,42 @@ compose_frame_presented(
 	}
 
 	/*
-	 * A move's first frame that the display refused (the display
-	 * could not be lit): the frame still completed, and the output goes
-	 * back to the display it left (output-switch.c) instead of the
-	 * compositor ending.
+	 * A present refused in an opening not proven yet (the display could
+	 * not be lit): the frame still completed, and the opening goes back
+	 * instead of the compositor ending.
 	 */
 	result = outcome->present_result;
-	if (compose->switch_proving &&
-	    (result == VK_ERROR_SURFACE_LOST_KHR ||
-	     result == VK_ERROR_OUT_OF_DATE_KHR ||
-	     result == VK_ERROR_DEVICE_LOST)) {
-		printf("KWL OUTPUT switch unshown name=%s result=%d\n", compose->display_name, (int)result);
-		compose->switch_proving = 0U;
-		compose->switch_failed = 1U;
-		if (!compose->output_lost) {
-			compose->output_lost = 1U;
-			kwl_output_follow_later(server);
-		}
+	next = kwl_output_after(&compose->fault, result, compose->output_lost, kwl_milliseconds(), server->refresh);
+	refused = compose_opening_refused(server, result, next);
+	if (refused) {
 		result = VK_SUCCESS;
+		next = KWL_OUTPUT_GOES_ON;
 	}
 
-	/*
-	 * An opening at a new resolution: its first frame shown proves
-	 * the mode, and one the display refused puts the old mode back (the
-	 * trial opens it), instead of the output being lost.
-	 */
-	if (compose->resolution_proving) {
+	/* A present taken, of a frame given after the frames of the proof were shown. */
+	taken = 0;
+	if (outcome->present_result == VK_SUCCESS || outcome->present_result == VK_SUBOPTIMAL_KHR) {
+		if (compose->proving_frames == 0U && drawing > compose->proving_number)
+			taken = 1;
+	}
+
+	/* It proves a trial's opening. */
+	if (taken && compose->resolution_proving) {
 		compose->resolution_proving = 0U;
-		if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
-			kwl_output_resolution_presented(server, 0);
-			result = VK_SUCCESS;
-		} else if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
-			kwl_output_resolution_presented(server, 1);
-		}
+		kwl_output_resolution_presented(server, 1);
 	}
 
-	/* A move's first frame presented: the move holds, and a result held back for it is answered. */
-	if (compose->switch_proving && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) {
+	/* It proves a move: the move holds, and a result held back for it is answered. */
+	if (taken && compose->switch_proving) {
 		compose->switch_proving = 0U;
 		kwl_displays_move_settled(server, 0);
 	}
 
-	/* The display went: the output moves. */
-	if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
+	/* The display went or refused the frame: the output is opened again. */
+	if (next == KWL_OUTPUT_REOPEN) {
 		printf("KWL OUTPUT lost operation=present result=%d\n", (int)result);
 		if (!compose->output_lost) {
-			compose->output_lost = 1U;
+			kwl_output_lost(server);
 			kwl_output_follow_later(server);
 		}
 		result = VK_SUCCESS;
@@ -7201,7 +7471,24 @@ compose_op_run(
 	outcome->present_result = VK_SUCCESS;
 	if (result != VK_SUCCESS) {
 		outcome->result = result;
+		outcome->part = KWL_RENDER_AT_RECORD;
 		return;
+	}
+
+	/*
+	 * A fence whose reset found no memory after its last job is reset now,
+	 * before its submission; a device truly lost then tells by the failure.
+	 */
+	if (slot->fence_stale) {
+		result = vkResetFences(compose->device, 1U, &slot->fence);
+		if (result != VK_SUCCESS) {
+			outcome->result = result;
+			outcome->part = KWL_RENDER_AT_RESET;
+			return;
+		}
+
+		/* The fence is ready for this job. */
+		slot->fence_stale = 0U;
 	}
 
 	/* A frame waits for its acquired images and signals their present semaphores; a layer's picture for nothing. */
@@ -7389,6 +7676,7 @@ compose_op_wait(
 	struct kwl_compose *compose;
 	VkFence fence;
 	VkResult result;
+	VkResult status;
 
 	/* The slot's fence. */
 	compose = context;
@@ -7397,8 +7685,26 @@ compose_op_wait(
 	if (result != VK_SUCCESS)
 		return result;
 
-	/* Reset for the next job. */
+	/*
+	 * Reset for the next job.  Without memory for it (which a lost device
+	 * also reports as that), the job still completed: the reset waits until
+	 * the slot's next submission.
+	 */
 	result = vkResetFences(compose->device, 1U, &fence);
+	if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+		/* A lost device can answer the reset so: the fence's status tells it apart. */
+		status = vkGetFenceStatus(compose->device, fence);
+		if (status == VK_ERROR_DEVICE_LOST)
+			return status;
+	}
+	if (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+		compose->slots[slot % KWL_FRAME_SLOTS].fence_stale = 1U;
+		if (compose->resets_short != NULL)
+			(void)portable_atomic_fetch_add(compose->resets_short, 1U, PORTABLE_RELAXED);
+		return VK_SUCCESS;
+	}
+
+	/* Any other failure is the job's. */
 	if (result != VK_SUCCESS)
 		return result;
 

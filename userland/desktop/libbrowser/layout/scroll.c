@@ -1067,10 +1067,11 @@ scroll_inflow(
 	layout_unit dy;
 	layout_unit margin_left;
 	layout_unit margin_bottom;
+	struct layout_margin_collapse combined;
 	int flip_x;
 	int flip_y;
 	int items;
-	int owns;
+	int through;
 	int columns;
 
 	/* The lines it holds itself. */
@@ -1107,12 +1108,13 @@ scroll_inflow(
 		margin_bottom = child->margin[CSS_BOTTOM];
 		if (!items && !columns && !child->fragmented && child->floating == CSS_FLOAT_NONE &&
 		    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-			margin_bottom = child->collapsed_bottom;
+			margin_bottom = layout_margin_value(child->collapsed_bottom);
 
 			/* A box its margins collapse through has the top one in its place already. */
-			owns = layout_owns_context(child);
-			if (y1 == y0 && !owns && !child->margins_apart) {
-				margin_bottom = child->collapsed_bottom - child->collapsed_top;
+			through = layout_margins_collapse_through(child);
+			if (through) {
+				combined = layout_margin_combine(child->collapsed_top, child->collapsed_bottom);
+				margin_bottom = layout_margin_value(combined) - layout_margin_value(child->collapsed_top);
 				if (margin_bottom < 0)
 					margin_bottom = 0;
 			}
@@ -1193,7 +1195,13 @@ scroll_overflow_below(
 	layout_unit y0;
 	layout_unit x1;
 	layout_unit y1;
+	unsigned contain;
 	unsigned axes;
+
+	/* Overflow of a layout-contained box is ink overflow and does not enlarge an ancestor's scrollable area. */
+	contain = layout_containment(box);
+	if ((contain & 2U) != 0U)
+		return;
 
 	/* Nothing cuts it. */
 	axes = layout_clip_area(box, &area);

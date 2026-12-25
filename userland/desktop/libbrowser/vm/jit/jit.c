@@ -20,6 +20,7 @@
 #include "vm/jit/feedback.h"
 #include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
+#include "vm/jit/opt.h"
 #include "vm/jit/masm.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
@@ -64,7 +65,8 @@
 #define JIT_MODES			3U
 #define JIT_IR_MODES			3U
 #define JIT_SWITCH			2U
-#define JIT_FAILS			6U
+#define JIT_FAILS			9U
+#define JIT_ASSUMES			3U
 
 /* The nanoseconds of a millisecond. */
 #define JIT_NS_PER_MS			1000000U
@@ -115,7 +117,7 @@ vm_jit_supported(void)
 	int machine;
 	int memory;
 
-#if (defined(__x86_64__) || defined(_M_X64)) && \
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC) && \
     (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32))
 	/* x86_64 on a system whose code memory the layer knows. */
 	machine = 1;
@@ -227,6 +229,8 @@ vm_jit_config_parse(
 	jit_parse_pair(value, 0U, UINT32_MAX, &config->stress_exit, &config->stress_seed);
 	value = lookup("BROWSER_JIT_VERIFY_IR", context);
 	jit_parse_choice(value, JIT_SWITCH, &config->verify_ir);
+	value = lookup("BROWSER_JIT_OPT_ASSUME", context);
+	jit_parse_choice(value, JIT_ASSUMES, &config->opt_assume);
 	value = lookup("BROWSER_JIT_IR_ONLY", context);
 	jit_parse_choice(value, JIT_IR_MODES, &config->ir_only);
 	value = lookup("BROWSER_JIT_DUMP", context);
@@ -299,8 +303,9 @@ vm_jit_region_init(
  *
  * With the compilers on, it reserves the region's address space at once
  * (vm_jit_prepare): later, the heap's own memory may have taken the addresses
- * near the engine's code.  A reservation commits nothing, and its failure is
- * the region's (it does not fail the heap).  With the compilers off it
+ * near the engine's code.  A reservation commits nothing (on Windows, the
+ * first page of the table of the units' unwind data), and its failure is the
+ * region's (it does not fail the heap).  With the compilers off it
  * allocates nothing and calls no system function.
  */
 void
@@ -437,6 +442,7 @@ vm_jit_code_free(
 
 	/* What it owns, then the state itself: the type feedback lives as long as the state does, which a flush does not end. */
 	free(state->measure);
+	vm_jit_opt_versions_free(state->versions);
 	vm_jit_baseline_free(state->baseline);
 	vm_jit_feedback_free(state->feedback);
 	vm_jit_ir_dead_free(state->dead);
@@ -655,6 +661,22 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_IR_POISON_COUNT, counts->ir_poison);
 	jit_stats_add(WB_STAT_JS_JIT_IR_POISON_MISS_COUNT, counts->ir_poison_miss);
 	jit_stats_add(WB_STAT_JS_JIT_IR_NS, counts->ir_ns);
+
+	/* The optimizing compiler's versions. */
+	jit_stats_add(WB_STAT_JS_JIT_OPT_LOOKS_COUNT, counts->opt_looks);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_COUNT, counts->opt_version);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_STRESS_COUNT, counts->opt_version_stress);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_ENTER_COUNT, counts->opt_enter);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_DEOPT_COUNT, counts->opt_deopt);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_DEOPT_STRESS_COUNT, counts->opt_deopt_stress);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_LOOP_EXIT_COUNT, counts->opt_loop_exit);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REBUILD_COUNT, counts->opt_rebuild);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REBUILD_STRESS_COUNT, counts->opt_rebuild_stress);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_UNIT_COUNT, counts->opt_refuse_unit);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_SIZE_COUNT, counts->opt_refuse_size);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_BUG_COUNT, counts->opt_refuse_bug);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_EXITS_COUNT, counts->opt_refuse_exits);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_RETRY_COUNT, counts->opt_retry);
 
 	/* The most of one graph is a largest value, not a sum. */
 	if (counts->ir_unwalked_max != 0U)

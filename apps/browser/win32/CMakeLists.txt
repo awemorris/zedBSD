@@ -42,8 +42,9 @@
 #   zip   <build>/Mikuscape-<version>-win64.zip (winarm64 on ARM64), the same files in the same
 #         order as the Makefile's zip
 #   jit-selftest  (x64 only) builds tests/script-core.exe, libbrowser's script core alone, and
-#         runs the self-tests of the just-in-time compilers with it (cmake/jit-selftest.cmake);
-#         the build of the program and the zip make none of it
+#         tests/jit-unwind-test.exe over the same library, and runs the self-tests of the
+#         just-in-time compilers with them (cmake/jit-selftest.cmake); the build of the program
+#         and the zip make none of it
 #
 # Files are fetched when the build is configured, each from the shared copy in
 # MIKUSCAPE_DISTFILES first and checked against its SHA-256: Vulkan's headers (or
@@ -346,6 +347,15 @@ list(APPEND MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_DIR}/protect.c)
 add_library(mikuscape_ui STATIC ${MIKUSCAPE_UI_SOURCES})
 target_include_directories(mikuscape_ui PRIVATE ${MIKUSCAPE_ROOT}/userland/desktop/browser)
 target_compile_definitions(mikuscape_ui PRIVATE SHELL_APPLICATION_ID="Mikuscape")
+# --version and the About card say Mikuscape's version, and the About card the commit the build was configured at.
+target_compile_definitions(mikuscape_ui PRIVATE SHELL_VERSION="${MIKUSCAPE_VERSION}")
+execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY ${MIKUSCAPE_ROOT}
+	OUTPUT_VARIABLE MIKUSCAPE_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT MIKUSCAPE_COMMIT)
+	set(MIKUSCAPE_COMMIT unknown)
+endif()
+set_source_files_properties(${MIKUSCAPE_ROOT}/userland/desktop/browser/shell/about.c
+	PROPERTIES COMPILE_DEFINITIONS "SHELL_BUILD_COMMIT=\"${MIKUSCAPE_COMMIT}\"")
 
 # libkeiland on Windows: the files every system shares, the Windows ones, and the stubs of what Windows has not.
 set(MIKUSCAPE_KEILAND_SOURCES ${KEILAND_COMMON_SOURCES} ${KEILAND_WIN32_SOURCES})
@@ -509,6 +519,7 @@ set(MIKUSCAPE_SHARE
 	"fonts/keiland-fallback.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf"
 	"fonts/keiland-fallback-ja.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf"
 	"fonts/keiland-emoji.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf"
+	"fonts/keiland-arabic.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-arabic/NotoSansArabic-Regular.ttf"
 	"fonts/keiland-hebrew.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf"
 	"fonts/keiland-thai.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf"
 	"fonts/keiland-hangul.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf"
@@ -517,6 +528,8 @@ set(MIKUSCAPE_SHARE
 	"fonts/keiland-math.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf"
 	"fonts/keiland-latin.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf"
 	"fonts/keiland-yi.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-yi/NotoSansYi-Regular.ttf"
+	"fonts/keiland-devanagari.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf"
+	"fonts/keiland-bengali.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-bengali/NotoSansBengali-Regular.ttf"
 	"fonts/keiland-kannada.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-kannada/NotoSansKannada-Regular.ttf"
 	"fonts/keiland-canadian.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf"
 	"fonts/keiland-tibetan.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"
@@ -531,6 +544,7 @@ set(MIKUSCAPE_SHARE
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
 	"licenses/VL-Gothic-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/vl-gothic/LICENSE.txt"
 	"licenses/NotoColorEmoji-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-color-emoji/LICENSE.txt"
+	"licenses/NotoSansArabic-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-arabic/LICENSE.txt"
 	"licenses/NotoSansHebrew-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-hebrew/LICENSE.txt"
 	"licenses/NotoSansThai-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-thai/LICENSE.txt"
 	"licenses/GothicA1-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/gothic-a1/LICENSE.txt"
@@ -539,6 +553,8 @@ set(MIKUSCAPE_SHARE
 	"licenses/NotoSansMath-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-math/LICENSE.txt"
 	"licenses/NotoSans-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans/LICENSE.txt"
 	"licenses/NotoSansYi-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-yi/LICENSE.txt"
+	"licenses/NotoSansDevanagari-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-devanagari/LICENSE.txt"
+	"licenses/NotoSansBengali-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-bengali/LICENSE.txt"
 	"licenses/NotoSansKannada-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-kannada/LICENSE.txt"
 	"licenses/NotoSansCanadianAboriginal-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-canadian-aboriginal/LICENSE.txt"
 	"licenses/NotoSerifTibetan-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt"
@@ -547,11 +563,7 @@ set(MIKUSCAPE_SHARE
 	"licenses/Unicode-License-V3.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt"
 	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0"
-	"licenses/RFC7932-BSD-2-Clause.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/RFC7932-BSD-2-Clause"
-	"licenses/libjpeg-README.ijg.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/README.ijg"
-	"licenses/libjpeg-LICENSE.md.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/LICENSE.md"
-	"licenses/libwebp-COPYING.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-COPYING"
-	"licenses/libwebp-PATENTS.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-PATENTS")
+	"licenses/RFC7932-BSD-2-Clause.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/RFC7932-BSD-2-Clause")
 set(MIKUSCAPE_STAGE ${MIKUSCAPE_BIN}/stage)
 set(MIKUSCAPE_STAGE_OUTPUTS)
 # On ARM64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
@@ -650,7 +662,21 @@ if(MIKUSCAPE_ARCH STREQUAL "x86_64")
 	set(MIKUSCAPE_EXPECT_JIT ON)
 	add_custom_target(jit-selftest
 		COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:script-core> -DTESTS=${MIKUSCAPE_ROOT}/tests
+			-DUNWIND_TEST=$<TARGET_FILE:jit-unwind-test>
 			-DEXPECT_JIT=${MIKUSCAPE_EXPECT_JIT} -P ${MIKUSCAPE_DIR}/cmake/jit-selftest.cmake
 		VERBATIM)
 	add_dependencies(jit-selftest script-core)
+
+	# The test of the system's unwinding through machine code, which handles structured exceptions: the
+	# compilers of Visual Studio take __try as it is, and clang by its own name with the Microsoft extensions.
+	add_executable(jit-unwind-test EXCLUDE_FROM_ALL ${MIKUSCAPE_ROOT}/tests/browser-jit-unwind-win32-test.c)
+	target_link_libraries(jit-unwind-test PRIVATE mikuscape_strict mikuscape_script ${MIKUSCAPE_SYSTEM_LIBRARIES})
+	set_target_properties(jit-unwind-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${MIKUSCAPE_BIN}/tests)
+	if(MIKUSCAPE_MSVC_STYLE)
+		target_link_options(jit-unwind-test PRIVATE /STACK:8388608)
+	else()
+		target_compile_options(jit-unwind-test PRIVATE -fms-extensions)
+		target_link_options(jit-unwind-test PRIVATE -static LINKER:--stack,8388608)
+	endif()
+	add_dependencies(jit-selftest jit-unwind-test)
 endif()

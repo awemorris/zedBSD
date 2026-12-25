@@ -12,12 +12,22 @@
  * numeric operators, the relations and typeof, and the errors the engine
  * throws.
  *
- * An object becomes a primitive through its valueOf and toString methods
- * (Symbol.toPrimitive arrives with the symbols of ws074-p028).  Numbers
- * and their text convert exactly (number.c).  The errors are Error objects
- * of the realm once its built-ins are installed, strings ("TypeError:
- * ...") before.
+ * An object becomes a primitive through its Symbol.toPrimitive, or its
+ * valueOf and toString methods.  Numbers and their text convert exactly
+ * (number.c).  The errors are Error objects of the realm once its built-ins
+ * are installed, strings ("TypeError: ...") before.
+ *
+ * A function here that takes a const vm_value * reads a slot of its caller's
+ * that the collector knows, and one that takes a vm_value or an object keeps
+ * it in a slot of its own (vm_pin_) as long as it reads it after a call that
+ * may collect.  Two numbers, two strings and a primitive that is what is
+ * asked for already go a way that needs no slot.  A struct vm_string * that a
+ * conversion gives (vm_to_string, vm_concat, vm_units_string) is where the
+ * string is then: the caller puts it in a slot before it calls anything that
+ * may collect.
  */
+
+#define VM_SLOT_API 1
 
 #include "vm/internal.h"
 
@@ -44,23 +54,23 @@ enum operation_type {
 	OPERATION_OBJECT
 };
 
-/* One native ToBigInt frame owns its realm, original source and fresh primitive until conversion completes. */
-struct operation_bigint_roots {
-	struct vm_realm *realm;
-	vm_value source;
-	vm_value primitive;
-};
-
-static void operation_bigint_trace(struct vm_heap *heap, void *context);
 static int operation_type(vm_value value);
 static int operation_bigint_string(struct vm_realm *realm, const struct vm_bigint *big, struct vm_string **string);
 static int operation_string_bigint(struct vm_realm *realm, vm_value string, vm_value *big);
 static int operation_mix_error(struct vm_realm *realm);
 static int operation_compare_bigint(struct vm_realm *realm, vm_value left, vm_value right, int *order);
-static int operation_exotic_primitive(struct vm_realm *realm, vm_value value, vm_value exotic, int hint, vm_value *result);
-static int operation_call_method(struct vm_realm *realm, vm_value object, const char *name, int *done, vm_value *result);
+static int operation_object_primitive(struct vm_realm *realm, vm_value value, int hint, vm_value *result);
+static int operation_ordinary_primitive(struct vm_realm *realm, const vm_value *value, int hint, vm_value *result);
+static int operation_exotic_primitive(struct vm_realm *realm, const vm_value *value, const vm_value *exotic, int hint, vm_value *result);
+static int operation_call_method(struct vm_realm *realm, const vm_value *object, const char *name, int *done, vm_value *result);
+static int operation_loose_step(struct vm_realm *realm, vm_value *left, vm_value *right, int *done, int *equal);
+static int operation_add_converted(struct vm_realm *realm, vm_value left, vm_value right, vm_value *result);
+static int operation_numbers(struct vm_realm *realm, vm_value left, vm_value right, double *left_number, double *right_number);
+static int operation_join(struct vm_realm *realm, vm_value left, vm_value right, vm_value *result);
+static int operation_make_string(struct vm_realm *realm, const char *text, size_t length, struct vm_string **string);
 static int operation_number_string(struct vm_realm *realm, double number, struct vm_string **string);
-static double operation_parse_number(const struct vm_string *string);
+static int operation_plain_number(vm_value value, double *number);
+static double operation_parse_number(const struct vm_text *string);
 static double operation_parse_radix(const char *text, unsigned radix);
 static int operation_is_decimal(const char *text);
 static double operation_int32_of(double number);
@@ -81,7 +91,7 @@ vm_string_to_number(
 	double number;
 
 	/* Reuse the established language parser without a synthetic realm or object conversion. */
-	number = operation_parse_number(string);
+	number = operation_parse_number(vm_text_of_string(string));
 
 	/* Succeeded: the parsed number, including NaN for invalid numeric text. */
 	return number;
@@ -98,7 +108,7 @@ vm_canonical_numeric_index(
 	int *canonical)
 {
 	struct wb_buffer text;
-	const struct vm_string *string;
+	const struct vm_text *string;
 	uint32_t index;
 	uint16_t unit;
 	int is_int32;
@@ -120,15 +130,15 @@ vm_canonical_numeric_index(
 	is_string = vm_value_is_string(key);
 	if (!is_string)
 		return 0;
-	string = (const struct vm_string *)vm_value_as_cell(key);
+	string = vm_text_of(key);
 
 	/* A canonical numeric spelling starts with a digit, '-', 'I' (Infinity) or 'N' (NaN); other names skip the formatter. */
-	if (string->length == 0)
+	if (vm_text_length(string) == 0U)
 		return 0;
-	unit = vm_string_at(string, 0);
+	unit = vm_text_at(string, 0);
 	if ((unit < '0' || unit > '9') && unit != '-' && unit != 'I' && unit != 'N')
 		return 0;
-	special = vm_string_equal_ascii(string, "-0");
+	special = vm_text_equal_ascii(string, "-0");
 	if (special) {
 		*number = -0.0;
 		*canonical = 1;
@@ -136,15 +146,15 @@ vm_canonical_numeric_index(
 	}
 
 	/* Canonical spelling must equal the exact language formatter's round-trip output. */
-	*number = vm_string_to_number(string);
+	*number = operation_parse_number(string);
 	wb_buffer_init(&text);
 	status = vm_number_to_text(*number, 10, &text);
 	if (status != 0)
 		goto cleanup;
-	if (text.length != string->length)
+	if (text.length != vm_text_length(string))
 		goto cleanup;
-	for (index = 0; index < string->length; index++) {
-		unit = vm_string_at(string, index);
+	for (index = 0; index < vm_text_length(string); index++) {
+		unit = vm_text_at(string, index);
 		if (unit != (uint16_t)text.data[index])
 			goto cleanup;
 	}
@@ -164,7 +174,7 @@ cleanup:
 
 /*
  * Converts a language value to BigInt with ToPrimitive's number hint and ToBigInt's type rules.
- * Native roots retain the owner and fresh primitive across parsing allocation or script collection.
+ * The primitive is in a slot of the conversion's own while its text is parsed.
  */
 int
 vm_to_bigint(
@@ -172,14 +182,15 @@ vm_to_bigint(
 	vm_value value,
 	vm_value *result)
 {
-	struct operation_bigint_roots roots;
+	const struct vm_text *string;
 	struct wb_buffer text;
 	struct vm_bigint *big;
-	struct vm_string *string;
+	vm_value primitive;
 	uint32_t start;
 	uint32_t end;
 	uint32_t index;
 	uint16_t unit;
+	size_t mark;
 	int is_string;
 	int blank;
 	int boolean;
@@ -187,45 +198,41 @@ vm_to_bigint(
 
 	/* Publish no partial conversion while its source or transient primitive may still run script. */
 	*result = VM_VALUE_UNDEFINED;
-	roots.realm = realm;
-	roots.source = value;
-	roots.primitive = VM_VALUE_UNDEFINED;
 	wb_buffer_init(&text);
-	status = vm_heap_add_tracer_fast(realm->heap, operation_bigint_trace, &roots);
-	if (status != 0)
-		return status;
-	status = vm_to_primitive(realm, value, VM_HINT_NUMBER, &roots.primitive);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &primitive);
+	status = vm_to_primitive(realm, value, VM_HINT_NUMBER, &primitive);
 	if (status != 0)
 		goto cleanup;
-	big = vm_value_as_bigint(roots.primitive);
+	big = vm_value_as_bigint(primitive);
 	if (big != NULL) {
-		*result = roots.primitive;
+		*result = primitive;
 		status = 0;
 		goto cleanup;
 	}
 
 	/* Booleans become exactly zero or one without accepting Number primitives. */
-	if (roots.primitive == VM_VALUE_TRUE || roots.primitive == VM_VALUE_FALSE) {
+	if (primitive == VM_VALUE_TRUE || primitive == VM_VALUE_FALSE) {
 		boolean = 0;
-		if (roots.primitive == VM_VALUE_TRUE)
+		if (primitive == VM_VALUE_TRUE)
 			boolean = 1;
 		status = vm_bigint_from_int64(realm->heap, boolean, result);
 		goto cleanup;
 	}
 
 	/* Every remaining accepted primitive is a string; Number, Symbol, null and undefined throw. */
-	is_string = vm_value_is_string(roots.primitive);
+	is_string = vm_value_is_string(primitive);
 	if (!is_string) {
 		status = vm_throw_type_error(realm, "Cannot convert the value to a BigInt");
 		goto cleanup;
 	}
 
 	/* Trim the language's complete Unicode whitespace and line-terminator set before parsing ASCII numeric grammar. */
-	string = (struct vm_string *)vm_value_as_cell(roots.primitive);
+	string = vm_text_of(primitive);
 	start = 0;
-	end = string->length;
+	end = (uint32_t)vm_text_length(string);
 	while (start < end) {
-		unit = vm_string_at(string, start);
+		unit = vm_text_at(string, start);
 		blank = vm_is_space(unit);
 		if (!blank)
 			break;
@@ -234,7 +241,7 @@ vm_to_bigint(
 
 	/* Trailing language whitespace is excluded independently of leading whitespace. */
 	while (end > start) {
-		unit = vm_string_at(string, end - 1U);
+		unit = vm_text_at(string, end - 1U);
 		blank = vm_is_space(unit);
 		if (!blank)
 			break;
@@ -243,7 +250,7 @@ vm_to_bigint(
 
 	/* StringToBigInt's accepted digits, signs and prefixes are ASCII; other remaining code units are invalid. */
 	for (index = start; index < end; index++) {
-		unit = vm_string_at(string, index);
+		unit = vm_text_at(string, index);
 		if (unit > 0x7FU) {
 			status = vm_throw_error(realm, VM_ERROR_SYNTAX, "Cannot convert the string to a BigInt");
 			goto cleanup;
@@ -263,7 +270,7 @@ vm_to_bigint(
 cleanup:
 	/* Neither the transient primitive nor its native parsing buffer escapes this frame's conversion lifetime. */
 	wb_buffer_release(&text);
-	vm_heap_remove_tracer_fast(realm->heap, operation_bigint_trace, &roots);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -278,7 +285,6 @@ int
 vm_to_boolean(
 	vm_value value)
 {
-	struct vm_string *string;
 	struct vm_bigint *big;
 	double number;
 	int is_number;
@@ -302,8 +308,7 @@ vm_to_boolean(
 	/* A string is false when empty. */
 	is_string = vm_value_is_string(value);
 	if (is_string) {
-		string = (struct vm_string *)vm_value_as_cell(value);
-		if (string->length == 0)
+		if (vm_text_length(vm_text_of(value)) == 0U)
 			return 0;
 		return 1;
 	}
@@ -332,7 +337,6 @@ vm_to_primitive(
 	int hint,
 	vm_value *result)
 {
-	vm_value exotic;
 	int is_object;
 	int status;
 
@@ -342,19 +346,8 @@ vm_to_primitive(
 	if (!is_object)
 		return 0;
 
-	/* The object's Symbol.toPrimitive decides when it has one (ws074-p087; Date.prototype has one). */
-	status = vm_get_method(realm, value, vm_symbol_key(realm, VM_SYMBOL_TO_PRIMITIVE), &exotic);
-	if (status != 0)
-		return status;
-	if (exotic != VM_VALUE_UNDEFINED) {
-		status = operation_exotic_primitive(realm, value, exotic, hint, result);
-		if (status != 0)
-			return status;
-		return 0;
-	}
-
-	/* Otherwise valueOf and toString. */
-	status = vm_ordinary_to_primitive(realm, value, hint, result);
+	/* An object is asked, in a function of its own so that a primitive needs no slot. */
+	status = operation_object_primitive(realm, value, hint, result);
 	if (status != 0)
 		return status;
 
@@ -374,35 +367,16 @@ vm_ordinary_to_primitive(
 	int hint,
 	vm_value *result)
 {
-	const char *first;
-	const char *second;
-	int done;
+	size_t mark;
 	int status;
 
-	/* A string hint tries toString first; the others valueOf. */
-	first = "valueOf";
-	second = "toString";
-	if (hint == VM_HINT_STRING) {
-		first = "toString";
-		second = "valueOf";
-	}
+	/* The object is asked twice, so it is in a slot between. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
+	status = operation_ordinary_primitive(realm, &value, hint, result);
+	vm_pin_leave(realm->heap, mark);
 
-	/* The first method, when it is callable and gives a primitive. */
-	status = operation_call_method(realm, value, first, &done, result);
-	if (status != 0)
-		return status;
-	if (done)
-		return 0;
-
-	/* Then the second. */
-	status = operation_call_method(realm, value, second, &done, result);
-	if (status != 0)
-		return status;
-	if (done)
-		return 0;
-
-	/* Neither gave a primitive. */
-	status = vm_throw_type_error(realm, "Cannot convert object to primitive value");
+	/* Reports the conversion. */
 	return status;
 }
 
@@ -415,60 +389,33 @@ vm_to_number(
 	vm_value value,
 	double *number)
 {
-	struct vm_cell *cell;
+	struct vm_bigint *big;
 	vm_value primitive;
-	int is_number;
-	int is_cell;
+	size_t mark;
+	int is_plain;
 	int is_object;
 	int status;
 
-	/* A number is itself. */
-	is_number = vm_value_is_number(value);
-	if (is_number) {
-		*number = vm_value_as_number(value);
+	/* A number, a constant and a string need no call. */
+	is_plain = operation_plain_number(value, number);
+	if (is_plain)
 		return 0;
-	}
-
-	/* true is one. */
-	if (value == VM_VALUE_TRUE) {
-		*number = 1.0;
-		return 0;
-	}
-
-	/* false and null are zero. */
-	if (value == VM_VALUE_FALSE || value == VM_VALUE_NULL) {
-		*number = 0.0;
-		return 0;
-	}
-
-	/* undefined (and any other constant) is NaN. */
-	is_cell = vm_value_is_cell(value);
-	if (!is_cell) {
-		*number = NAN;
-		return 0;
-	}
 
 	/* An object through its primitive. */
 	is_object = vm_value_is_object(value);
 	if (is_object) {
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &primitive);
 		status = vm_to_primitive(realm, value, VM_HINT_NUMBER, &primitive);
-		if (status != 0)
-			return status;
-		status = vm_to_number(realm, primitive, number);
-		if (status != 0)
-			return status;
-		return 0;
-	}
-
-	/* A string is read as a numeral. */
-	cell = vm_value_as_cell(value);
-	if (cell->type == &vm_string_type) {
-		*number = operation_parse_number((const struct vm_string *)cell);
-		return 0;
+		if (status == 0)
+			status = vm_to_number(realm, primitive, number);
+		vm_pin_leave(realm->heap, mark);
+		return status;
 	}
 
 	/* A BigInt cannot become a number implicitly. */
-	if (cell->type == &vm_bigint_type) {
+	big = vm_value_as_bigint(value);
+	if (big != NULL) {
 		status = vm_throw_type_error(realm, "Cannot convert a BigInt value to a number");
 		return status;
 	}
@@ -489,6 +436,7 @@ vm_to_numeric(
 {
 	vm_value primitive;
 	double number;
+	size_t mark;
 	int status;
 
 	/* A number is itself. */
@@ -498,20 +446,27 @@ vm_to_numeric(
 	}
 
 	/* An object through its primitive; a BigInt stays. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &primitive);
 	status = vm_to_primitive(realm, value, VM_HINT_NUMBER, &primitive);
 	if (status != 0)
-		return status;
+		goto cleanup;
 	if (vm_value_as_bigint(primitive) != NULL) {
 		*numeric = primitive;
-		return 0;
+		goto cleanup;
 	}
 
 	/* Anything else as a number. */
 	status = vm_to_number(realm, primitive, &number);
 	if (status != 0)
-		return status;
+		goto cleanup;
 	*numeric = vm_value_number(number);
-	return 0;
+
+cleanup:
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the conversion. */
+	return status;
 }
 
 /*
@@ -580,6 +535,7 @@ vm_to_string(
 	struct vm_cell *cell;
 	const char *text;
 	vm_value primitive;
+	size_t mark;
 	int is_number;
 	int is_object;
 	int status;
@@ -596,13 +552,13 @@ vm_to_string(
 	/* An object through its primitive. */
 	is_object = vm_value_is_object(value);
 	if (is_object) {
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &primitive);
 		status = vm_to_primitive(realm, value, VM_HINT_STRING, &primitive);
-		if (status != 0)
-			return status;
-		status = vm_to_string(realm, primitive, string);
-		if (status != 0)
-			return status;
-		return 0;
+		if (status == 0)
+			status = vm_to_string(realm, primitive, string);
+		vm_pin_leave(realm->heap, mark);
+		return status;
 	}
 
 	/* The constants' names. */
@@ -636,9 +592,9 @@ vm_to_string(
 	}
 
 	/* The name as a string. */
-	*string = vm_string_from_utf8(realm->heap, text, strlen(text));
-	if (*string == NULL)
-		return ENOMEM;
+	status = operation_make_string(realm, text, strlen(text), string);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the string. */
 	return 0;
@@ -658,8 +614,10 @@ vm_to_key(
 	struct vm_cell *cell;
 	vm_value primitive;
 	double number;
+	size_t mark;
 	int32_t whole;
 	int is_number;
+	int is_object;
 	int is_cell;
 	int status;
 
@@ -676,23 +634,30 @@ vm_to_key(
 		}
 	}
 
-	/* An object through its primitive (with the string hint). */
-	status = vm_to_primitive(realm, value, VM_HINT_STRING, &primitive);
-	if (status != 0)
-		return status;
+	/* An object becomes its primitive (with the string hint), whose slot is needed no longer than the conversion runs. */
+	is_object = vm_value_is_object(value);
+	if (is_object) {
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &primitive);
+		status = vm_to_primitive(realm, value, VM_HINT_STRING, &primitive);
+		value = primitive;
+		vm_pin_leave(realm->heap, mark);
+		if (status != 0)
+			return status;
+	}
 
 	/* A symbol is itself. */
-	is_cell = vm_value_is_cell(primitive);
+	is_cell = vm_value_is_cell(value);
 	if (is_cell) {
-		cell = vm_value_as_cell(primitive);
+		cell = vm_value_as_cell(value);
 		if (cell->type == &vm_symbol_type) {
-			*key = primitive;
+			*key = value;
 			return 0;
 		}
 	}
 
-	/* Anything else through its string. */
-	status = vm_to_string(realm, primitive, &string);
+	/* Anything else through its string, which becomes a key before anything may collect. */
+	status = vm_to_string(realm, value, &string);
 	if (status != 0)
 		return status;
 	status = vm_key_from_string(realm->heap, string, key);
@@ -711,16 +676,14 @@ vm_strict_equals(
 	vm_value left,
 	vm_value right)
 {
-	struct vm_string *left_string;
-	struct vm_string *right_string;
+	struct vm_bigint *left_big;
+	struct vm_bigint *right_big;
 	double left_value;
 	double right_value;
 	int left_number;
 	int right_number;
 	int left_is_string;
 	int right_is_string;
-	struct vm_bigint *left_big;
-	struct vm_bigint *right_big;
 	int same;
 
 	/* Numbers compare by value (NaN is unequal to itself, +0 equals -0). */
@@ -738,9 +701,7 @@ vm_strict_equals(
 	left_is_string = vm_value_is_string(left);
 	right_is_string = vm_value_is_string(right);
 	if (left_is_string && right_is_string) {
-		left_string = (struct vm_string *)vm_value_as_cell(left);
-		right_string = (struct vm_string *)vm_value_as_cell(right);
-		same = vm_string_equal(left_string, right_string);
+		same = vm_text_equal(vm_text_of(left), vm_text_of(right));
 		if (same)
 			return 1;
 		return 0;
@@ -752,8 +713,9 @@ vm_strict_equals(
 	if (left_big != NULL && right_big != NULL)
 		return vm_bigint_compare(left_big, right_big) == 0;
 
-	/* Everything else is the same value or not. */
-	if (left == right)
+	/* Everything else is the same object or the same constant, or not. */
+	same = vm_same_object(left, right);
+	if (same)
 		return 1;
 
 	/* Different values. */
@@ -772,11 +734,12 @@ vm_loose_equals(
 	vm_value right,
 	int *equal)
 {
-	vm_value converted;
-	double number;
+	vm_value left_side;
+	vm_value right_side;
+	size_t mark;
 	int left_type;
 	int right_type;
-	int order;
+	int done;
 	int status;
 
 	/* Each step converts one side and compares again, until the types agree or cannot. */
@@ -823,80 +786,32 @@ vm_loose_equals(
 			continue;
 		}
 
-		/* A string beside a number becomes a number. */
+		/* A string beside a number becomes a number (either side). */
 		if (left_type == OPERATION_STRING && right_type == OPERATION_NUMBER) {
-			status = vm_to_number(realm, left, &number);
-			if (status != 0)
-				return status;
-			left = vm_value_number(number);
+			left = vm_value_number(operation_parse_number(vm_text_of(left)));
 			continue;
 		}
 
 		/* The same on the right. */
 		if (left_type == OPERATION_NUMBER && right_type == OPERATION_STRING) {
-			status = vm_to_number(realm, right, &number);
-			if (status != 0)
-				return status;
-			right = vm_value_number(number);
+			right = vm_value_number(operation_parse_number(vm_text_of(right)));
 			continue;
 		}
 
-		/* A BigInt beside a number compares by value. */
-		if (left_type == OPERATION_BIGINT && right_type == OPERATION_NUMBER) {
-			status = vm_bigint_compare_double(realm->heap, (const struct vm_bigint *)vm_value_as_cell(left), vm_value_as_number(right), &order);
-			if (status != 0)
-				return status;
-			*equal = order == 0;
+		/* The other conversions may collect: both sides are in slots for the step, which are not the parameters so that the types above need none. */
+		mark = vm_pin_enter(realm->heap);
+		left_side = left;
+		vm_pin_argument(realm->heap, &left_side);
+		right_side = right;
+		vm_pin_argument(realm->heap, &right_side);
+		status = operation_loose_step(realm, &left_side, &right_side, &done, equal);
+		left = left_side;
+		right = right_side;
+		vm_pin_leave(realm->heap, mark);
+		if (status != 0)
+			return status;
+		if (done)
 			return 0;
-		}
-		if (left_type == OPERATION_NUMBER && right_type == OPERATION_BIGINT) {
-			status = vm_bigint_compare_double(realm->heap, (const struct vm_bigint *)vm_value_as_cell(right), vm_value_as_number(left), &order);
-			if (status != 0)
-				return status;
-			*equal = order == 0;
-			return 0;
-		}
-
-		/* A string beside a BigInt becomes a BigInt (unreadable: unequal). */
-		if (left_type == OPERATION_STRING && right_type == OPERATION_BIGINT) {
-			status = operation_string_bigint(realm, left, &converted);
-			if (status != 0)
-				return status;
-			if (converted == VM_VALUE_UNDEFINED)
-				return 0;
-			left = converted;
-			continue;
-		}
-		if (left_type == OPERATION_BIGINT && right_type == OPERATION_STRING) {
-			status = operation_string_bigint(realm, right, &converted);
-			if (status != 0)
-				return status;
-			if (converted == VM_VALUE_UNDEFINED)
-				return 0;
-			right = converted;
-			continue;
-		}
-
-		/* An object beside a primitive becomes its primitive. */
-		if (left_type == OPERATION_OBJECT) {
-			status = vm_to_primitive(realm, left, VM_HINT_DEFAULT, &converted);
-			if (status != 0)
-				return status;
-			left = converted;
-			continue;
-		}
-
-		/* The same on the right. */
-		if (right_type == OPERATION_OBJECT) {
-			status = vm_to_primitive(realm, right, VM_HINT_DEFAULT, &converted);
-			if (status != 0)
-				return status;
-			right = converted;
-			continue;
-		}
-
-		/* A symbol beside a number or a string is equal to neither. */
-		return 0;
 	}
 }
 
@@ -911,79 +826,33 @@ vm_add(
 	vm_value right,
 	vm_value *result)
 {
-	struct vm_string *left_string;
-	struct vm_string *right_string;
-	struct vm_string *joined;
-	vm_value left_primitive;
-	vm_value right_primitive;
-	struct vm_bigint *left_big;
-	struct vm_bigint *right_big;
-	double left_number;
-	double right_number;
-	int64_t sum;
-	int left_int32;
-	int right_int32;
-	int is_string;
+	double sum;
+	int left_number;
+	int right_number;
+	int left_string;
+	int right_string;
 	int status;
 
-	/* Two int32s add without leaving the fast path. */
-	left_int32 = vm_value_is_int32(left);
-	right_int32 = vm_value_is_int32(right);
-	if (left_int32 && right_int32) {
-		sum = (int64_t)vm_value_as_int32(left) + (int64_t)vm_value_as_int32(right);
-		*result = vm_value_number((double)sum);
+	/* Two numbers add at once. */
+	left_number = vm_value_is_number(left);
+	right_number = vm_value_is_number(right);
+	if (left_number && right_number) {
+		sum = vm_value_as_number(left) + vm_value_as_number(right);
+		*result = vm_value_number(sum);
 		return 0;
 	}
 
-	/* Both sides as primitives, the left first. */
-	status = vm_to_primitive(realm, left, VM_HINT_DEFAULT, &left_primitive);
-	if (status != 0)
-		return status;
-	status = vm_to_primitive(realm, right, VM_HINT_DEFAULT, &right_primitive);
-	if (status != 0)
-		return status;
-
-	/* A string on either side joins the two as strings. */
-	is_string = vm_value_is_string(left_primitive);
-	if (!is_string)
-		is_string = vm_value_is_string(right_primitive);
-	if (is_string) {
-		status = vm_to_string(realm, left_primitive, &left_string);
-		if (status != 0)
-			return status;
-		status = vm_to_string(realm, right_primitive, &right_string);
-		if (status != 0)
-			return status;
-		status = vm_concat(realm, left_string, right_string, &joined);
-		if (status != 0)
-			return status;
-		*result = vm_value_cell(joined);
-		return 0;
-	}
-
-	/* BigInts add to BigInts only. */
-	left_big = vm_value_as_bigint(left_primitive);
-	right_big = vm_value_as_bigint(right_primitive);
-	if (left_big != NULL || right_big != NULL) {
-		if (left_big == NULL || right_big == NULL) {
-			status = operation_mix_error(realm);
-			return status;
-		}
-		status = vm_bigint_binary(realm, VM_NUMERIC_ADD, left_big, right_big, result);
+	/* Two strings join at once. */
+	left_string = vm_value_is_string(left);
+	right_string = vm_value_is_string(right);
+	if (left_string && right_string) {
+		status = operation_join(realm, left, right, result);
 		return status;
 	}
 
-	/* Otherwise the numbers. */
-	status = vm_to_number(realm, left_primitive, &left_number);
-	if (status != 0)
-		return status;
-	status = vm_to_number(realm, right_primitive, &right_number);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the sum. */
-	*result = vm_value_number(left_number + right_number);
-	return 0;
+	/* Anything else is converted first. */
+	status = operation_add_converted(realm, left, right, result);
+	return status;
 }
 
 /*
@@ -1001,31 +870,48 @@ vm_numeric(
 {
 	struct vm_bigint *left_big;
 	struct vm_bigint *right_big;
+	vm_value left_side;
+	vm_value right_side;
 	double left_number;
 	double right_number;
 	double answer;
 	int32_t left_int;
 	int32_t right_int;
 	uint32_t count;
+	size_t mark;
 	int status;
 
-	/* Both sides as numerics, the left first; BigInts work with BigInts only. */
-	status = vm_to_numeric(realm, left, &left);
-	if (status != 0)
-		return status;
-	status = vm_to_numeric(realm, right, &right);
-	if (status != 0)
-		return status;
-	left_big = vm_value_as_bigint(left);
-	right_big = vm_value_as_bigint(right);
-	if (left_big != NULL || right_big != NULL) {
-		if (left_big == NULL || right_big == NULL) {
+	/* Two numbers need no conversion. */
+	if (!vm_value_is_number(left) || !vm_value_is_number(right)) {
+		/* Both sides as numerics, the left first, in slots that are not the parameters so that two numbers need none. */
+		mark = vm_pin_enter(realm->heap);
+		left_side = left;
+		vm_pin_argument(realm->heap, &left_side);
+		right_side = right;
+		vm_pin_argument(realm->heap, &right_side);
+		status = vm_to_numeric(realm, left_side, &left_side);
+		if (status == 0)
+			status = vm_to_numeric(realm, right_side, &right_side);
+		left = left_side;
+		right = right_side;
+		vm_pin_leave(realm->heap, mark);
+		if (status != 0)
+			return status;
+
+		/* BigInts work with BigInts only. */
+		left_big = vm_value_as_bigint(left);
+		right_big = vm_value_as_bigint(right);
+		if (left_big != NULL && right_big != NULL) {
+			status = vm_bigint_binary(realm, operator, left_big, right_big, result);
+			return status;
+		}
+		if (left_big != NULL || right_big != NULL) {
 			status = operation_mix_error(realm);
 			return status;
 		}
-		status = vm_bigint_binary(realm, operator, left_big, right_big, result);
-		return status;
 	}
+
+	/* The two numbers. */
 	left_number = vm_value_as_number(left);
 	right_number = vm_value_as_number(right);
 
@@ -1115,19 +1001,29 @@ vm_relation(
 {
 	vm_value left_primitive;
 	vm_value right_primitive;
+	size_t mark;
 	int order;
 	int status;
 
-	/* Both sides as primitives with the number hint, the left first. */
-	status = vm_to_primitive(realm, left, VM_HINT_NUMBER, &left_primitive);
-	if (status != 0)
-		return status;
-	status = vm_to_primitive(realm, right, VM_HINT_NUMBER, &right_primitive);
-	if (status != 0)
-		return status;
+	/* An object becomes its primitive with the number hint, the left first, in slots that are not the parameters so that two primitives need none. */
+	if (vm_value_is_object(left) || vm_value_is_object(right)) {
+		mark = vm_pin_enter(realm->heap);
+		left_primitive = left;
+		vm_pin_argument(realm->heap, &left_primitive);
+		right_primitive = right;
+		vm_pin_argument(realm->heap, &right_primitive);
+		status = vm_to_primitive(realm, left_primitive, VM_HINT_NUMBER, &left_primitive);
+		if (status == 0)
+			status = vm_to_primitive(realm, right_primitive, VM_HINT_NUMBER, &right_primitive);
+		left = left_primitive;
+		right = right_primitive;
+		vm_pin_leave(realm->heap, mark);
+		if (status != 0)
+			return status;
+	}
 
 	/* Their order: below zero, zero, above zero, or unordered (a NaN). */
-	status = operation_compare(realm, left_primitive, right_primitive, &order);
+	status = operation_compare(realm, left, right, &order);
 	if (status != 0)
 		return status;
 
@@ -1214,28 +1110,28 @@ vm_throw_error(
 	static const char *const names[] = {
 		"Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError"
 	};
-	struct vm_object *prototype;
 	vm_value error_value;
 	char text[256];
+	size_t mark;
 	int status;
 
 	/* Without the realm's Error objects, a string. */
-	prototype = realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind];
-	if (prototype == NULL) {
+	if (realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind] == NULL) {
 		snprintf(text, sizeof(text), "%s: %s", names[kind], message);
 		status = operation_throw_text(realm, text);
 		return status;
 	}
 
-	/* The error object, thrown (without memory, undefined is thrown). */
+	/* The error object (without memory, undefined is thrown). */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &error_value);
 	status = vm_error_create(realm, kind, message, &error_value);
-	if (status != 0) {
-		status = vm_throw(realm, VM_VALUE_UNDEFINED);
-		return status;
-	}
+	if (status != 0)
+		error_value = VM_VALUE_UNDEFINED;
 
 	/* The error becomes the realm's exception. */
 	status = vm_throw(realm, error_value);
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports the throw. */
 	return status;
@@ -1252,14 +1148,19 @@ vm_error_create(
 	const char *message,
 	vm_value *error_value)
 {
-	struct vm_string *text;
+	vm_value text;
+	size_t mark;
 	int status;
 
 	/* The message as a string, then the error. */
-	text = vm_string_from_utf8(realm->heap, message, strlen(message));
-	if (text == NULL)
-		return ENOMEM;
-	status = vm_error_create_string(realm, kind, text, error_value);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &text);
+	status = vm_string_new_utf8(realm->heap, message, strlen(message), &text);
+	if (status == 0)
+		status = vm_error_create_string(realm, kind, text, error_value);
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the making. */
 	return status;
 }
 
@@ -1272,43 +1173,53 @@ int
 vm_error_create_string(
 	struct vm_realm *realm,
 	int kind,
-	struct vm_string *message,
+	vm_value message,
 	vm_value *error_value)
 {
-	struct vm_object *error_object;
-	vm_value key;
+	vm_value made;
+	vm_key key;
+	size_t mark;
 	int status;
 
-	/* The object, from the kind's prototype. */
-	error_object = vm_object_create(realm->heap, realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind]);
-	if (error_object == NULL)
-		return ENOMEM;
-	error_object->kind = VM_KIND_ERROR;
+	/* The object, from the kind's prototype: nothing but this slot has it until it is given to the caller. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &message);
+	vm_pin_local(realm->heap, &made);
+	status = vm_object_new(realm->heap, realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind], &made);
+	if (status != 0)
+		goto cleanup;
+	vm_object_of(made)->kind = VM_KIND_ERROR;
 
 	/* Its own stack property, which tells the call stack when read (before the message, as V8 orders them). */
-	status = vm_error_stack_define(realm, error_object);
+	status = vm_error_stack_define(realm, vm_object_of(made));
 	if (status != 0)
-		return status;
+		goto cleanup;
 
 	/* The message: writable and configurable, not enumerable (without one the stack is headed by the name alone). */
-	if (message->length != 0U) {
+	if (vm_text_length(vm_text_of(message)) != 0U) {
 		key = vm_key_from_ascii(realm->heap, "message");
-		if (key == VM_VALUE_EMPTY)
-			return ENOMEM;
-		status = vm_object_define(realm->heap, error_object, key, vm_value_cell(message),
-		    VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+		if (key == VM_VALUE_EMPTY) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		status = vm_property_put_own(realm->heap, &made, key, &message, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 		if (status != 0)
-			return status;
+			goto cleanup;
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, error_object, VM_VALUE_UNDEFINED, message);
+	status = vm_error_capture(realm, vm_object_of(made), VM_VALUE_UNDEFINED, message);
 	if (status != 0)
-		return status;
+		goto cleanup;
 
 	/* Succeeded: the error. */
-	*error_value = vm_value_cell(error_object);
-	return 0;
+	*error_value = made;
+
+cleanup:
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the making. */
+	return status;
 }
 
 /*
@@ -1319,20 +1230,24 @@ int
 vm_throw_error_string(
 	struct vm_realm *realm,
 	int kind,
-	struct vm_string *message)
+	vm_value message)
 {
 	vm_value error_value;
+	size_t mark;
 	int status;
 
-	/* The error object, thrown (without memory, undefined is thrown). */
+	/* The error object (without memory, undefined is thrown). */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &error_value);
 	status = vm_error_create_string(realm, kind, message, &error_value);
-	if (status != 0) {
-		status = vm_throw(realm, VM_VALUE_UNDEFINED);
-		return status;
-	}
+	if (status != 0)
+		error_value = VM_VALUE_UNDEFINED;
 
 	/* The error becomes the realm's exception. */
 	status = vm_throw(realm, error_value);
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the throw. */
 	return status;
 }
 
@@ -1390,6 +1305,7 @@ vm_stack_limit(
  * Gives an Error object its own stack accessor, whose getter and setter
  * every error shares (the accessor tells the call stack kept by
  * vm_error_capture when it is read).  A realm without Error gives none.
+ * It may collect: the caller's pointer to the object is stale after it.
  * Returns 0 or ENOMEM.
  */
 int
@@ -1397,39 +1313,41 @@ vm_error_stack_define(
 	struct vm_realm *realm,
 	struct vm_object *error_object)
 {
-	struct vm_accessor *accessor;
-	struct vm_cell *accessor_root;
 	struct vm_object *getter;
 	struct vm_object *setter;
-	vm_value key;
+	vm_value kept;
+	vm_value accessor;
+	vm_key key;
+	size_t mark;
 	int status;
 
 	/* Without Error there is no stack property to tell it. */
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
 
-	/* The own stack accessor, whose getter and setter every error shares. */
+	/* The getter and the setter every error shares. */
 	getter = realm->intrinsics[VM_INTRINSIC_ERROR_STACK_GETTER];
 	setter = realm->intrinsics[VM_INTRINSIC_ERROR_STACK_SETTER];
 	if (getter == NULL || setter == NULL)
 		return 0;
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
-	if (accessor == NULL)
-		return ENOMEM;
 
-	/* The pair is held while the key is made and the property is published. */
-	accessor_root = &accessor->cell;
-	status = vm_heap_add_root_fast(realm->heap, &accessor_root);
+	/* The own stack accessor: a pair of its own, which nothing but this slot has until the property holds it. */
+	mark = vm_pin_enter(realm->heap);
+	kept = vm_value_cell(error_object);
+	vm_pin_argument(realm->heap, &kept);
+	vm_pin_local(realm->heap, &accessor);
+	status = vm_accessor_new(realm->heap, vm_value_cell(getter), vm_value_cell(setter), &accessor);
 	if (status != 0)
-		return status;
+		goto cleanup;
 	key = vm_key_from_ascii(realm->heap, "stack");
 	if (key == VM_VALUE_EMPTY) {
-		vm_heap_remove_root_fast(realm->heap, &accessor_root);
-		return ENOMEM;
+		status = ENOMEM;
+		goto cleanup;
 	}
-	status = vm_object_define(realm->heap, error_object, key, vm_value_cell(accessor),
-	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
-	vm_heap_remove_root_fast(realm->heap, &accessor_root);
+	status = vm_property_put_own(realm->heap, &kept, key, &accessor, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+
+cleanup:
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports the definition. */
 	return status;
@@ -1442,48 +1360,60 @@ vm_error_stack_define(
  * a constructor), the frames up to and including its innermost one are left
  * out, as V8 leaves out the constructors that made the error; none are kept
  * when it is not on the stack (Reflect.construct with another new.target).
- * message (empty for none) is the message the error was made with, which
- * heads its stack text when that is read.
+ * message (an empty string for none) is the message the error was made with,
+ * which heads its stack text when that is read; VM_VALUE_EMPTY leaves the
+ * text to the message the error has then.
  * The error constructor's own native frame is found whenever a script runs
  * in the realm, whether the script or C called the constructor; with no
  * script running the walk does not see that frame, and no frame is kept,
  * which loses nothing (there is no script frame to keep).  A realm without
- * Error keeps none.  Returns 0 or ENOMEM.
+ * Error keeps none.  It may collect: the caller's pointer to the object is
+ * stale after it.  Returns 0 or ENOMEM.
  */
 int
 vm_error_capture(
 	struct vm_realm *realm,
 	struct vm_object *error_object,
 	vm_value skip,
-	struct vm_string *message)
+	vm_value message)
 {
 	struct vm_stack_trace *trace;
+	vm_value kept;
 	uint32_t limit;
-	int kept;
+	size_t mark;
+	int has_limit;
 	int status;
 
 	/* Without Error there is no stack property to tell it. */
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
 
-	/* The frames, kept in the error until its stack is read. */
-	status = vm_stack_limit(realm, &limit, &kept);
+	/* How many frames the error keeps. */
+	status = vm_stack_limit(realm, &limit, &has_limit);
 	if (status != 0)
 		return status;
 
 	/* A limit that is no number leaves the error without a call stack, and its stack undefined. */
-	if (!kept)
+	if (!has_limit)
 		return 0;
-	status = vm_stack_capture(realm, limit, skip, 0U, &trace);
-	if (status != 0)
-		return status;
-	trace->message = message;
-	vm_heap_barrier(realm->heap, &trace->cell, message);
-	error_object->internal = vm_value_cell(trace);
-	vm_heap_barrier(realm->heap, &error_object->cell, trace);
 
-	/* Succeeded: the stack is kept. */
-	return 0;
+	/* The frames, kept in the error until its stack is read. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &message);
+	kept = vm_value_cell(error_object);
+	vm_pin_argument(realm->heap, &kept);
+	status = vm_stack_capture(realm, limit, skip, 0U, &trace);
+	if (status == 0) {
+		if (message != VM_VALUE_EMPTY) {
+			trace->message = (struct vm_string *)vm_value_as_cell(message);
+			vm_heap_barrier(realm->heap, &trace->cell, trace->message);
+		}
+		vm_write(realm->heap, vm_object_of(kept), &vm_object_of(kept)->internal, vm_value_cell(trace));
+	}
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the keeping. */
+	return status;
 }
 
 /*
@@ -1509,7 +1439,7 @@ vm_error_site(
 	/* Only an error made by the engine keeps its call stack. */
 	if (!vm_value_is_object(value))
 		return 0;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_ERROR || !vm_value_is_cell(object->internal))
 		return 0;
 	cell = vm_value_as_cell(object->internal);
@@ -1643,9 +1573,10 @@ vm_throw_define_refused(
 {
 	struct vm_descriptor current;
 	struct wb_buffer name;
-	struct vm_string *string;
 	struct vm_symbol *symbol;
+	vm_value owner;
 	char text[200];
+	size_t mark;
 	int is_string;
 	int is_cell;
 	int found;
@@ -1657,8 +1588,7 @@ vm_throw_define_refused(
 	is_string = vm_value_is_string(key);
 	is_cell = vm_value_is_cell(key);
 	if (is_string) {
-		string = (struct vm_string *)vm_value_as_cell(key);
-		status = vm_string_to_utf8(string, &name);
+		status = vm_text_to_utf8(vm_text_of(key), &name);
 	} else if (vm_value_is_int32(key)) {
 		snprintf(text, sizeof(text), "%d", (int)vm_value_as_int32(key));
 		status = wb_buffer_append(&name, text, strlen(text));
@@ -1666,7 +1596,7 @@ vm_throw_define_refused(
 		symbol = (struct vm_symbol *)vm_value_as_cell(key);
 		status = wb_buffer_append(&name, "Symbol(", 7);
 		if (status == 0 && vm_value_is_string(symbol->description))
-			status = vm_string_to_utf8((struct vm_string *)vm_value_as_cell(symbol->description), &name);
+			status = vm_text_to_utf8(vm_text_of(symbol->description), &name);
 		if (status == 0)
 			status = wb_buffer_append(&name, ")", 1);
 	}
@@ -1676,16 +1606,22 @@ vm_throw_define_refused(
 	}
 
 	/* The message, as Chromium words it. */
-	found = 1;
-	if (object->kind != VM_KIND_PROXY)
-		found = vm_get_own_descriptor(object, key, &current);
-	if (object->kind == VM_KIND_PROXY) {
+	memset(&current, 0, sizeof(current));
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_descriptor(realm->heap, &current);
+	owner = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &owner);
+	if (vm_object_of(owner)->kind == VM_KIND_PROXY) {
 		snprintf(text, sizeof(text), "'defineProperty' on proxy: trap returned falsish for property '%.120s'", wb_buffer_string(&name));
-	} else if (found == 0 && (object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U) {
-		snprintf(text, sizeof(text), "Cannot define property %.120s, object is not extensible", wb_buffer_string(&name));
 	} else {
-		snprintf(text, sizeof(text), "Cannot redefine property: %.120s", wb_buffer_string(&name));
+		found = vm_property_own_descriptor(&owner, key, &current);
+		if (found == 0 && (vm_object_of(owner)->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U) {
+			snprintf(text, sizeof(text), "Cannot define property %.120s, object is not extensible", wb_buffer_string(&name));
+		} else {
+			snprintf(text, sizeof(text), "Cannot redefine property: %.120s", wb_buffer_string(&name));
+		}
 	}
+	vm_pin_leave(realm->heap, mark);
 	wb_buffer_release(&name);
 
 	/* Reports the throw. */
@@ -1740,20 +1676,20 @@ vm_concat(
 	const struct vm_string *right,
 	struct vm_string **result)
 {
+	vm_value joined;
+	size_t mark;
 	int status;
 
-	/* A result too long is the script's error. */
-	status = vm_string_room(realm, left->length, right->length);
-	if (status != 0)
-		return status;
+	/* The two as values, which the joining keeps itself. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &joined);
+	status = operation_join(realm, vm_value_cell(left), vm_value_cell(right), &joined);
+	if (status == 0)
+		*result = (struct vm_string *)vm_value_as_cell(joined);
+	vm_pin_leave(realm->heap, mark);
 
-	/* Otherwise only memory can fail. */
-	*result = vm_string_concat(realm->heap, left, right);
-	if (*result == NULL)
-		return ENOMEM;
-
-	/* Succeeded: the joined string. */
-	return 0;
+	/* Reports the joining. */
+	return status;
 }
 
 /*
@@ -1767,6 +1703,8 @@ vm_units_string(
 	size_t length,
 	struct vm_string **result)
 {
+	vm_value made;
+	size_t mark;
 	int status;
 
 	/* A string too long is the script's error. */
@@ -1775,12 +1713,15 @@ vm_units_string(
 		return status;
 
 	/* Otherwise only memory can fail. */
-	*result = vm_string_from_units(realm->heap, units, length);
-	if (*result == NULL)
-		return ENOMEM;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	status = vm_string_new_units(realm->heap, units, length, &made);
+	if (status == 0)
+		*result = (struct vm_string *)vm_value_as_cell(made);
+	vm_pin_leave(realm->heap, mark);
 
-	/* Succeeded: the string. */
-	return 0;
+	/* Reports the making. */
+	return status;
 }
 
 /*
@@ -1863,18 +1804,315 @@ operation_type(
 	return OPERATION_OBJECT;
 }
 
+/*
+ * Converts an object to a primitive: its Symbol.toPrimitive decides when it
+ * has one (as Date.prototype does), its valueOf and toString otherwise.
+ */
+static int
+operation_object_primitive(
+	struct vm_realm *realm,
+	vm_value value,
+	int hint,
+	vm_value *result)
+{
+	vm_value exotic;
+	size_t mark;
+	int status;
+
+	/* The object's own way, when it has one. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
+	vm_pin_local(realm->heap, &exotic);
+	status = vm_method_get(realm, &value, vm_symbol_key(realm, VM_SYMBOL_TO_PRIMITIVE), &exotic);
+	if (status != 0)
+		goto cleanup;
+
+	/* Otherwise valueOf and toString. */
+	if (exotic != VM_VALUE_UNDEFINED) {
+		status = operation_exotic_primitive(realm, &value, &exotic, hint, result);
+	} else {
+		status = operation_ordinary_primitive(realm, &value, hint, result);
+	}
+
+cleanup:
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the conversion. */
+	return status;
+}
+
+/*
+ * Converts one of two values of different types towards the other, for ==:
+ * the two are in the caller's slots, neither is undefined, null or a boolean,
+ * and they are not a string and a number.  done tells that equal has the answer; the caller compares the
+ * two again otherwise.
+ */
+static int
+operation_loose_step(
+	struct vm_realm *realm,
+	vm_value *left,
+	vm_value *right,
+	int *done,
+	int *equal)
+{
+	int left_type;
+	int right_type;
+	int order;
+	int status;
+
+	/* A BigInt beside a number compares by value. */
+	*done = 0;
+	left_type = operation_type(*left);
+	right_type = operation_type(*right);
+	if (left_type == OPERATION_BIGINT && right_type == OPERATION_NUMBER) {
+		status = vm_bigint_compare_double(realm->heap, vm_value_as_bigint(*left), vm_value_as_number(*right), &order);
+		if (status == 0)
+			*equal = order == 0;
+		*done = 1;
+		return status;
+	}
+
+	/* The same on the right. */
+	if (left_type == OPERATION_NUMBER && right_type == OPERATION_BIGINT) {
+		status = vm_bigint_compare_double(realm->heap, vm_value_as_bigint(*right), vm_value_as_number(*left), &order);
+		if (status == 0)
+			*equal = order == 0;
+		*done = 1;
+		return status;
+	}
+
+	/* A string beside a BigInt becomes a BigInt (unreadable: unequal). */
+	if (left_type == OPERATION_STRING && right_type == OPERATION_BIGINT) {
+		status = operation_string_bigint(realm, *left, left);
+		*done = *left == VM_VALUE_UNDEFINED;
+		return status;
+	}
+
+	/* The same on the right. */
+	if (left_type == OPERATION_BIGINT && right_type == OPERATION_STRING) {
+		status = operation_string_bigint(realm, *right, right);
+		*done = *right == VM_VALUE_UNDEFINED;
+		return status;
+	}
+
+	/* An object beside a primitive becomes its primitive. */
+	if (left_type == OPERATION_OBJECT) {
+		status = vm_to_primitive(realm, *left, VM_HINT_DEFAULT, left);
+		return status;
+	}
+
+	/* The same on the right. */
+	if (right_type == OPERATION_OBJECT) {
+		status = vm_to_primitive(realm, *right, VM_HINT_DEFAULT, right);
+		return status;
+	}
+
+	/* A symbol beside a number or a string is equal to neither. */
+	*done = 1;
+	return 0;
+}
+
+/* Adds two values that are not both numbers, nor both strings: as primitives they join or add. */
+static int
+operation_add_converted(
+	struct vm_realm *realm,
+	vm_value left,
+	vm_value right,
+	vm_value *result)
+{
+	struct vm_string *string;
+	struct vm_bigint *left_big;
+	struct vm_bigint *right_big;
+	double left_number;
+	double right_number;
+	size_t mark;
+	int is_string;
+	int status;
+
+	/* Both sides as primitives, the left first. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &left);
+	vm_pin_argument(realm->heap, &right);
+	status = vm_to_primitive(realm, left, VM_HINT_DEFAULT, &left);
+	if (status == 0)
+		status = vm_to_primitive(realm, right, VM_HINT_DEFAULT, &right);
+	if (status != 0)
+		goto cleanup;
+
+	/* A string on either side joins the two as strings. */
+	is_string = vm_value_is_string(left);
+	if (!is_string)
+		is_string = vm_value_is_string(right);
+	if (is_string) {
+		status = vm_to_string(realm, left, &string);
+		if (status != 0)
+			goto cleanup;
+		left = vm_value_cell(string);
+		status = vm_to_string(realm, right, &string);
+		if (status != 0)
+			goto cleanup;
+		right = vm_value_cell(string);
+		status = operation_join(realm, left, right, result);
+		goto cleanup;
+	}
+
+	/* BigInts add to BigInts only. */
+	left_big = vm_value_as_bigint(left);
+	right_big = vm_value_as_bigint(right);
+	if (left_big != NULL && right_big != NULL) {
+		status = vm_bigint_binary(realm, VM_NUMERIC_ADD, left_big, right_big, result);
+		goto cleanup;
+	}
+	if (left_big != NULL || right_big != NULL) {
+		status = operation_mix_error(realm);
+		goto cleanup;
+	}
+
+	/* Otherwise the numbers. */
+	status = operation_numbers(realm, left, right, &left_number, &right_number);
+	if (status != 0)
+		goto cleanup;
+
+	/* Succeeded: the sum. */
+	*result = vm_value_number(left_number + right_number);
+
+cleanup:
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the addition. */
+	return status;
+}
+
+/* Reads two primitives as numbers, the left first. */
+static int
+operation_numbers(
+	struct vm_realm *realm,
+	vm_value left,
+	vm_value right,
+	double *left_number,
+	double *right_number)
+{
+	int is_plain;
+	int status;
+
+	/* A left one that is no number is the TypeError. */
+	is_plain = operation_plain_number(left, left_number);
+	if (!is_plain) {
+		status = vm_to_number(realm, left, left_number);
+		return status;
+	}
+
+	/* The right one, or its TypeError. */
+	status = vm_to_number(realm, right, right_number);
+	return status;
+}
+
+/* Makes the string of left followed by right, two strings: the RangeError of a result too long, or ENOMEM. */
+static int
+operation_join(
+	struct vm_realm *realm,
+	vm_value left,
+	vm_value right,
+	vm_value *result)
+{
+	size_t left_length;
+	size_t right_length;
+	int status;
+
+	/* A result too long is the script's error. */
+	left_length = vm_text_length(vm_text_of(left));
+	right_length = vm_text_length(vm_text_of(right));
+	if (left_length > VM_STRING_LENGTH_MAX || right_length > VM_STRING_LENGTH_MAX - left_length) {
+		status = vm_throw_string_length(realm);
+		return status;
+	}
+
+	/* Otherwise only memory can fail. */
+	status = vm_string_new_concat(realm->heap, left, right, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the joined string. */
+	return 0;
+}
+
+/* Makes a string of ASCII text, for a caller that puts it in a slot, or is done with it, before anything may collect. */
+static int
+operation_make_string(
+	struct vm_realm *realm,
+	const char *text,
+	size_t length,
+	struct vm_string **string)
+{
+	vm_value made;
+	size_t mark;
+	int status;
+
+	/* The string, whose address is the caller's to look after. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	status = vm_string_new_utf8(realm->heap, text, length, &made);
+	if (status == 0)
+		*string = (struct vm_string *)vm_value_as_cell(made);
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the making. */
+	return status;
+}
+
+/* Converts an object, in the caller's slot, to a primitive through its valueOf and toString methods, in the order the hint says. */
+static int
+operation_ordinary_primitive(
+	struct vm_realm *realm,
+	const vm_value *value,
+	int hint,
+	vm_value *result)
+{
+	const char *first;
+	const char *second;
+	int done;
+	int status;
+
+	/* A string hint tries toString first; the others valueOf. */
+	first = "valueOf";
+	second = "toString";
+	if (hint == VM_HINT_STRING) {
+		first = "toString";
+		second = "valueOf";
+	}
+
+	/* The first method, when it is callable and gives a primitive. */
+	status = operation_call_method(realm, value, first, &done, result);
+	if (status != 0)
+		return status;
+	if (done)
+		return 0;
+
+	/* Then the second. */
+	status = operation_call_method(realm, value, second, &done, result);
+	if (status != 0)
+		return status;
+	if (done)
+		return 0;
+
+	/* Neither gave a primitive. */
+	status = vm_throw_type_error(realm, "Cannot convert object to primitive value");
+	return status;
+}
+
 /* Calls an object's method by name for ToPrimitive: done when it was callable and gave a primitive. */
 static int
 operation_call_method(
 	struct vm_realm *realm,
-	vm_value object,
+	const vm_value *object,
 	const char *name,
 	int *done,
 	vm_value *result)
 {
-	vm_value key;
 	vm_value method;
 	vm_value answer;
+	vm_key key;
+	size_t mark;
 	int callable;
 	int is_object;
 	int status;
@@ -1884,27 +2122,35 @@ operation_call_method(
 	key = vm_key_from_ascii(realm->heap, name);
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	status = vm_get(realm, object, key, &method);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &answer);
+	status = vm_property_get(realm, object, key, &method);
 	if (status != 0)
-		return status;
+		goto cleanup;
 	callable = vm_value_is_callable(method);
 	if (!callable)
-		return 0;
+		goto cleanup;
 
 	/* Its answer, with the object as this. */
-	status = vm_call(realm, method, object, NULL, 0, &answer);
+	status = vm_function_call(realm, &method, object, NULL, 0, &answer);
 	if (status != 0)
-		return status;
+		goto cleanup;
 
 	/* An object answer does not count. */
 	is_object = vm_value_is_object(answer);
 	if (is_object)
-		return 0;
+		goto cleanup;
 
 	/* Succeeded: the primitive. */
 	*result = answer;
 	*done = 1;
-	return 0;
+
+cleanup:
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the call. */
+	return status;
 }
 
 /* Compares two primitives: order is -1, 0 or 1, or 2 when a NaN leaves them unordered. */
@@ -1927,7 +2173,7 @@ operation_compare(
 	left_is_string = vm_value_is_string(left);
 	right_is_string = vm_value_is_string(right);
 	if (left_is_string && right_is_string) {
-		*order = vm_string_compare((struct vm_string *)vm_value_as_cell(left), (struct vm_string *)vm_value_as_cell(right));
+		*order = vm_text_compare(vm_text_of(left), vm_text_of(right));
 		if (*order < 0)
 			*order = -1;
 		if (*order > 0)
@@ -1944,10 +2190,7 @@ operation_compare(
 	}
 
 	/* Anything else as numbers, the left first. */
-	status = vm_to_number(realm, left, &left_number);
-	if (status != 0)
-		return status;
-	status = vm_to_number(realm, right, &right_number);
+	status = operation_numbers(realm, left, right, &left_number, &right_number);
 	if (status != 0)
 		return status;
 
@@ -2004,18 +2247,66 @@ operation_number_string(
 	/* The digits. */
 	wb_buffer_init(&text);
 	error = vm_number_to_text(number, 10, &text);
-	if (error != 0) {
-		wb_buffer_release(&text);
-		return error;
-	}
 
 	/* As a string. */
-	*string = vm_string_from_utf8(realm->heap, wb_buffer_string(&text), text.length);
+	if (error == 0)
+		error = operation_make_string(realm, wb_buffer_string(&text), text.length, string);
 	wb_buffer_release(&text);
-	if (*string == NULL)
-		return ENOMEM;
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the numeral. */
+	return 0;
+}
+
+/*
+ * Reads as a number what becomes one without a call and without an error: a
+ * number, a constant (undefined is NaN) or a string.  Returns 1 with the
+ * number, or 0 for an object, a BigInt or a symbol.  It never collects.
+ */
+static int
+operation_plain_number(
+	vm_value value,
+	double *number)
+{
+	int is_number;
+	int is_cell;
+	int is_string;
+
+	/* A number is itself. */
+	is_number = vm_value_is_number(value);
+	if (is_number) {
+		*number = vm_value_as_number(value);
+		return 1;
+	}
+
+	/* true is one. */
+	if (value == VM_VALUE_TRUE) {
+		*number = 1.0;
+		return 1;
+	}
+
+	/* false and null are zero. */
+	if (value == VM_VALUE_FALSE || value == VM_VALUE_NULL) {
+		*number = 0.0;
+		return 1;
+	}
+
+	/* undefined (and any other constant) is NaN. */
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell) {
+		*number = NAN;
+		return 1;
+	}
+
+	/* A string is read as a numeral. */
+	is_string = vm_value_is_string(value);
+	if (is_string) {
+		*number = operation_parse_number(vm_text_of(value));
+		return 1;
+	}
+
+	/* Anything else takes a call, or is an error. */
 	return 0;
 }
 
@@ -2026,7 +2317,7 @@ operation_number_string(
  */
 static double
 operation_parse_number(
-	const struct vm_string *string)
+	const struct vm_text *string)
 {
 	char text[OPERATION_NUMERAL_MAX + 1U];
 	uint32_t start;
@@ -2042,16 +2333,16 @@ operation_parse_number(
 
 	/* The blanks at both ends are not part of the numeral. */
 	start = 0;
-	end = string->length;
+	end = (uint32_t)vm_text_length(string);
 	while (start < end) {
-		unit = vm_string_at(string, start);
+		unit = vm_text_at(string, start);
 		blank = vm_is_space(unit);
 		if (!blank)
 			break;
 		start++;
 	}
 	while (end > start) {
-		unit = vm_string_at(string, end - 1U);
+		unit = vm_text_at(string, end - 1U);
 		blank = vm_is_space(unit);
 		if (!blank)
 			break;
@@ -2067,7 +2358,7 @@ operation_parse_number(
 		return NAN;
 	length = 0;
 	for (index = start; index < end; index++) {
-		unit = vm_string_at(string, index);
+		unit = vm_text_at(string, index);
 		if (unit >= 0x80U)
 			return NAN;
 		text[length] = (char)unit;
@@ -2253,18 +2544,20 @@ operation_throw_text(
 	struct vm_realm *realm,
 	const char *text)
 {
-	struct vm_string *string;
+	vm_value string;
+	size_t mark;
 	int status;
 
 	/* The text as a string; without memory, the exception is undefined. */
-	string = vm_string_from_utf8(realm->heap, text, strlen(text));
-	if (string == NULL) {
-		status = vm_throw(realm, VM_VALUE_UNDEFINED);
-		return status;
-	}
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &string);
+	status = vm_string_new_utf8(realm->heap, text, strlen(text), &string);
+	if (status != 0)
+		string = VM_VALUE_UNDEFINED;
 
 	/* Throws it. */
-	status = vm_throw(realm, vm_value_cell(string));
+	status = vm_throw(realm, string);
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports the throw. */
 	return status;
@@ -2279,7 +2572,6 @@ operation_name_message(
 	size_t size)
 {
 	struct wb_buffer name;
-	struct vm_string *string;
 	int is_string;
 	int status;
 
@@ -2287,8 +2579,7 @@ operation_name_message(
 	wb_buffer_init(&name);
 	is_string = vm_value_is_string(key);
 	if (is_string) {
-		string = (struct vm_string *)vm_value_as_cell(key);
-		status = vm_string_to_utf8(string, &name);
+		status = vm_text_to_utf8(vm_text_of(key), &name);
 		if (status != 0) {
 			wb_buffer_release(&name);
 			return status;
@@ -2310,14 +2601,14 @@ operation_name_message(
 static int
 operation_exotic_primitive(
 	struct vm_realm *realm,
-	vm_value value,
-	vm_value exotic,
+	const vm_value *value,
+	const vm_value *exotic,
 	int hint,
 	vm_value *result)
 {
-	struct vm_string *name;
 	const char *text;
 	vm_value argument;
+	size_t mark;
 	int is_object;
 	int status;
 
@@ -2327,13 +2618,14 @@ operation_exotic_primitive(
 		text = "number";
 	if (hint == VM_HINT_STRING)
 		text = "string";
-	name = vm_string_from_utf8(realm->heap, text, strlen(text));
-	if (name == NULL)
-		return ENOMEM;
-	argument = vm_value_cell(name);
 
 	/* The call. */
-	status = vm_call(realm, exotic, value, &argument, 1, result);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
+	status = vm_string_new_utf8(realm->heap, text, strlen(text), &argument);
+	if (status == 0)
+		status = vm_function_call(realm, exotic, value, &argument, 1, result);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -2358,16 +2650,18 @@ operation_bigint_string(
 	struct wb_buffer text;
 	int error;
 
+	/* The digits. */
 	wb_buffer_init(&text);
-	error = vm_bigint_to_text(big, 10, &text);
-	if (error != 0) {
-		wb_buffer_release(&text);
-		return error;
-	}
-	*string = vm_string_from_utf8(realm->heap, wb_buffer_string(&text), text.length);
+	error = vm_bigint_to_text(realm->heap, big, 10, &text);
+
+	/* As a string. */
+	if (error == 0)
+		error = operation_make_string(realm, wb_buffer_string(&text), text.length, string);
 	wb_buffer_release(&text);
-	if (*string == NULL)
-		return ENOMEM;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the numeral. */
 	return 0;
 }
 
@@ -2381,19 +2675,21 @@ operation_string_bigint(
 	struct wb_buffer text;
 	int error;
 
-	*big = VM_VALUE_UNDEFINED;
+	/* The string's text, taken before big is written: the two may be one slot. */
 	wb_buffer_init(&text);
-	error = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(string), &text);
-	if (error != 0) {
-		wb_buffer_release(&text);
-		return error;
-	}
-	error = vm_bigint_from_text(realm->heap, wb_buffer_string(&text), text.length, big);
+	error = vm_text_to_utf8(vm_text_of(string), &text);
+	*big = VM_VALUE_UNDEFINED;
+
+	/* The number it reads as. */
+	if (error == 0)
+		error = vm_bigint_from_text(realm->heap, wb_buffer_string(&text), text.length, big);
 	wb_buffer_release(&text);
 	if (error == EINVAL) {
 		*big = VM_VALUE_UNDEFINED;
 		return 0;
 	}
+
+	/* Reports the reading. */
 	return error;
 }
 
@@ -2402,7 +2698,11 @@ static int
 operation_mix_error(
 	struct vm_realm *realm)
 {
-	return vm_throw_type_error(realm, "A BigInt cannot be used together with another type here: convert one of them first");
+	int status;
+
+	/* As this engine words it. */
+	status = vm_throw_type_error(realm, "A BigInt cannot be used together with another type here: convert one of them first");
+	return status;
 }
 
 /* Orders two primitives when either is a BigInt: -1, 0, 1, or 2 when unordered. */
@@ -2413,68 +2713,51 @@ operation_compare_bigint(
 	vm_value right,
 	int *order)
 {
-	vm_value converted;
 	double number;
-	int swap;
+	size_t mark;
 	int status;
-	struct vm_bigint *big;
-	vm_value other;
 
 	/* A string beside a BigInt is read as a BigInt; unreadable leaves them unordered. */
 	*order = 2;
+	status = 0;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &left);
+	vm_pin_argument(realm->heap, &right);
 	if (vm_value_is_string(left)) {
-		status = operation_string_bigint(realm, left, &converted);
-		if (status != 0)
-			return status;
-		if (converted == VM_VALUE_UNDEFINED)
-			return 0;
-		left = converted;
+		status = operation_string_bigint(realm, left, &left);
+		if (status != 0 || left == VM_VALUE_UNDEFINED)
+			goto cleanup;
 	}
 	if (vm_value_is_string(right)) {
-		status = operation_string_bigint(realm, right, &converted);
-		if (status != 0)
-			return status;
-		if (converted == VM_VALUE_UNDEFINED)
-			return 0;
-		right = converted;
+		status = operation_string_bigint(realm, right, &right);
+		if (status != 0 || right == VM_VALUE_UNDEFINED)
+			goto cleanup;
 	}
 
 	/* Two BigInts. */
 	if (vm_value_as_bigint(left) != NULL && vm_value_as_bigint(right) != NULL) {
 		*order = vm_bigint_compare(vm_value_as_bigint(left), vm_value_as_bigint(right));
-		return 0;
+		goto cleanup;
 	}
 
-	/* A BigInt and a number (the other side as a number). */
-	swap = vm_value_as_bigint(left) == NULL;
-	big = vm_value_as_bigint(swap ? right : left);
-	other = swap ? left : right;
-	status = vm_to_number(realm, other, &number);
-	if (status != 0)
-		return status;
-	status = vm_bigint_compare_double(realm->heap, big, number, order);
-	if (status != 0)
-		return status;
-	if (swap && *order != 2)
+	/* A BigInt and the other side as a number. */
+	if (vm_value_as_bigint(left) != NULL) {
+		status = vm_to_number(realm, right, &number);
+		if (status == 0)
+			status = vm_bigint_compare_double(realm->heap, vm_value_as_bigint(left), number, order);
+		goto cleanup;
+	}
+
+	/* The two the other way round, and so their order. */
+	status = vm_to_number(realm, left, &number);
+	if (status == 0)
+		status = vm_bigint_compare_double(realm->heap, vm_value_as_bigint(right), number, order);
+	if (status == 0 && *order != 2)
 		*order = -*order;
-	return 0;
-}
 
-/* Retains the managed owner and both input stages of a live ToBigInt conversion. */
-static void
-operation_bigint_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct operation_bigint_roots *roots;
+cleanup:
+	vm_pin_leave(realm->heap, mark);
 
-	/* A conversion can be the only native owner of its realm or freshly returned primitive. */
-	roots = context;
-	if (roots->realm->managed)
-		vm_heap_mark(heap, &roots->realm->cell);
-	vm_heap_mark_value(heap, roots->source);
-	vm_heap_mark_value(heap, roots->primitive);
-
-	/* Succeeded: later script getters and parsing allocation can collect safely. */
-	return;
+	/* Reports the comparison. */
+	return status;
 }

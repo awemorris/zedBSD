@@ -1,0 +1,6 @@
+# The colour emoji font.
+name=Noto Color Emoji
+version=2.047
+license=OFL-1.1
+www=https://github.com/googlefonts/noto-emoji
+files=OFL-1.1.txt

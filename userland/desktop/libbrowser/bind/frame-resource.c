@@ -483,6 +483,7 @@ bind_frame_install(
 		host.context = parent->host.context;
 		host.console = parent->host.console;
 		host.node_box = parent->host.node_box;
+		host.user_states_settle = parent->host.user_states_settle;
 		host.pseudo_box = parent->host.pseudo_box;
 		host.grid_tracks = parent->host.grid_tracks;
 		host.node_scroll_box = parent->host.node_scroll_box;
@@ -529,6 +530,7 @@ bind_frame_install(
 		host.text_system = parent->host.text_system;
 		host.canvas_changed = parent->host.canvas_changed;
 		host.canvas_spares = parent->host.canvas_spares;
+		host.canvas_reclaim = parent->host.canvas_reclaim;
 
 		/* Its images are loaded, and drawn on its canvases, by the page that shows it. */
 		host.image = parent->host.image;

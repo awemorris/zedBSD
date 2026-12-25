@@ -1465,10 +1465,15 @@ overlay_picture_blocked(
 		server->overlay_lost_handle = 0U;
 	}
 
-	/* The part of the picture and the scaling the plane takes. */
+	/*
+	 * The part of the picture and the scaling the plane takes.  The plane
+	 * reads NV12's chroma a pair of columns and rows at a time, so a part
+	 * of an odd place or size cannot be shown.
+	 */
 	buf_w = buffer->import->width;
 	buf_h = buffer->import->height;
 	if (picture->src_w < 2U || picture->src_h < 2U ||
+	    ((picture->src_x | picture->src_y | picture->src_w | picture->src_h) & 1U) != 0U ||
 	    picture->src_x + picture->src_w > buf_w ||
 	    picture->src_y + picture->src_h > buf_h ||
 	    picture->src_w > server->overlay_max_src_w ||
@@ -1852,6 +1857,14 @@ overlay_output_usable(
 	if (!server->windowed || server->sleep_hold || compose->rotation != 0U)
 		return 0;
 
+	/*
+	 * An opening not proven yet composes every frame: the output may
+	 * refuse a plane's state, leave the frame out and still say it took it,
+	 * so only a composed frame proves the opening.
+	 */
+	if (compose->switch_proving != 0U || compose->resolution_proving != 0U)
+		return 0;
+
 	/* Succeeded: it can. */
 	return 1;
 }
@@ -1884,7 +1897,7 @@ overlay_caps_query(
 	server->overlay_caps_ask = 0U;
 	server->overlay_caps_valid = 1U;
 	server->overlay_supported = 0U;
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS || server->overlay_off != 0U)
 		return;
 	if (caps.formats != 0U)
 		server->overlay_supported = 1U;

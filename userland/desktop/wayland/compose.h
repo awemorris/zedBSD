@@ -28,6 +28,7 @@
 #include "displays.h"
 #include "resolution.h"
 #include "draw-list.h"
+#include "output-fault.h"
 #include "render-thread.h"
 #include "scene.h"
 
@@ -36,6 +37,13 @@
 #define KWL_COMPOSE_DISPLAYS	8U
 /* The room of a display's name (VkDisplayPropertiesKHR's displayName, cut). */
 #define KWL_COMPOSE_NAME	64U
+
+/*
+ * The frames of an opening that must be shown before the next frame's
+ * present proves it: a driver that only schedules a flip says at the next
+ * commit that the flip did not latch, so one shown is not enough.
+ */
+#define KWL_PROVING_FRAMES	2U
 #define KWL_SWAPCHAIN_MAX	8U
 #define KWL_FRAME_WINDOWS	64U
 
@@ -638,6 +646,13 @@ struct kwl_frame_slot {
 	unsigned flying;
 
 	/*
+	 * The fence is still signalled: its reset after the last job found no
+	 * memory, so it is reset before the slot's next submission.  The render
+	 * thread's alone.
+	 */
+	unsigned fence_stale;
+
+	/*
 	 * The overlay state the frame carries (overlay.c): the render thread
 	 * schedules it right before the frame's present, so the overlay changes
 	 * with the very frame whose hole matches it.  overlay_buffer holds the
@@ -950,6 +965,13 @@ struct kwl_compose {
 	unsigned bounding;
 	unsigned bounded;
 	float bounds[4];
+	/*
+	 * A 1x1 image a set given back is pointed at (compose.c), so that a
+	 * spare set keeps no picture alive; only its image, memory and view
+	 * are used.  Made with the device's objects and destroyed after the
+	 * descriptor pool; without it the sets are kept as they were.
+	 */
+	struct kwl_import blank;
 	/* Descriptor sets images gave back, for the next images (kwl_compose_set_get). */
 	VkDescriptorSet spare_sets[KWL_DESCRIPTOR_MAX];
 	unsigned spare_count;
@@ -1008,20 +1030,33 @@ struct kwl_compose {
 	 */
 	uint32_t move_failed;
 	/*
-	 * A move not proven yet (BUG-266): switch_proving is 1 from a move
-	 * until its first frame is presented; switch_failed is 1 when the
-	 * display refused that frame, until the output goes back to
-	 * switch_from, the display it left (named switch_from_name).
+	 * A move not proven yet: switch_proving is 1 from a move until the
+	 * opening is proven (proving_frames below), and 2 once it was opened
+	 * again for an OUT_OF_DATE meanwhile; switch_failed is 1 when the
+	 * display refused it, until the output goes back to switch_from, the
+	 * display it left (named switch_from_name).
 	 */
 	unsigned switch_proving;
 	/*
 	 * The trial of a display's resolution (output-resolution.c):
 	 * its states, the display it is on, and resolution_proving, 1 from an
-	 * opening at a new mode until its first frame is presented or refused.
+	 * opening at a new mode until it is proven or refused.
 	 */
 	struct kwl_resolution_trial resolution;
 	VkDisplayKHR resolution_display;
 	unsigned resolution_proving;
+	/*
+	 * After the output opens, proving_frames of its frames are still to be
+	 * shown, each given after the one before was told shown
+	 * (proving_number: the newest drawing given by then), so that a
+	 * display that refuses them is found out.  For an opening being proven
+	 * (a move's or a trial's) the next frame's present then says whether
+	 * the display took them.  given_number is the number of the newest
+	 * drawing given.
+	 */
+	unsigned proving_frames;
+	uint64_t proving_number;
+	uint64_t given_number;
 	unsigned switch_failed;
 	VkDisplayKHR switch_from;
 	char switch_from_name[KWL_COMPOSE_NAME];
@@ -1032,6 +1067,8 @@ struct kwl_compose {
 	 * frame is drawn meanwhile.
 	 */
 	unsigned output_lost;
+	/* The frames the display refused as in use of late, and when the output may open again (output-fault.h). */
+	struct kwl_output_fault fault;
 	uint64_t frame_start_cycles;
 	uint64_t frame_start_ms;
 	/*
@@ -1050,6 +1087,8 @@ struct kwl_compose {
 	 */
 	struct kwl_render_thread render;
 	unsigned render_started;
+	/* Where the render thread counts a fence reset put off for want of memory (NULL: not counted). */
+	uint32_t *resets_short;
 	/*
 	 * The shown thread (render-thread.c) and its register entry: it waits
 	 * for the present fences of the window mode's frames.  present_fences
@@ -1363,6 +1402,7 @@ VkResult kwl_compose_nv12_set_get(struct kwl_compose *compose, VkDescriptorSet *
 void kwl_compose_nv12_set_put(struct kwl_compose *compose, VkDescriptorSet set);
 int kwl_output_switch(struct kwl_server *server, VkDisplayKHR target);
 int kwl_output_move(struct kwl_server *server, const VkDisplayKHR *candidates, const unsigned char *clear_kept, unsigned count, kwl_display_fn *then, void *context);
+void kwl_output_lost(struct kwl_server *server);
 int kwl_output_reopen_mode(struct kwl_server *server, uint32_t width, uint32_t height, uint32_t refresh, kwl_display_fn *then, void *context);
 VkRenderPass kwl_compose_target_pass(const struct kwl_compose *compose, unsigned slot, unsigned load);
 VkResult kwl_compose_display_read(struct kwl_server *server, VkDisplayKHR display, uint32_t *width, uint32_t *height, uint32_t *refresh, char *name, size_t size);

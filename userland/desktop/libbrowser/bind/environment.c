@@ -1299,6 +1299,7 @@ bind_environment_attribute_mutation(
 	struct vm_string *old_value)
 {
 	struct bind_window *window;
+	struct bind_window *toggle_window;
 	int handler_type;
 	int existed;
 	int toggled;
@@ -1308,6 +1309,9 @@ bind_environment_attribute_mutation(
 	window = document->view;
 	if (window != NULL && window->detached)
 		window = NULL;
+	toggle_window = bind_document_window(document);
+	if (toggle_window != NULL && toggle_window->detached)
+		toggle_window = NULL;
 
 	/* Whether it is an event handler content attribute, decided before anything allocates. */
 	handler_type = -1;
@@ -1317,7 +1321,7 @@ bind_environment_attribute_mutation(
 
 	/* Whether a details element's open attribute came or went (not a new value of one it had), also decided first. */
 	toggled = 0;
-	if (window != NULL && ns == DOM_NS_NONE &&
+	if (toggle_window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
 	    vm_string_equal_ascii(name, "open"))
 		toggled = existed != (dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL);
@@ -1409,7 +1413,7 @@ bind_environment_attribute_mutation(
 
 	/* A details element that opened or closed tells of it in a toggle task (one for all the changes before it runs). */
 	if (toggled) {
-		status = bind_details_queue_toggle(window, element);
+		status = bind_details_queue_toggle(toggle_window, element);
 		if (status != 0)
 			return status;
 	}
@@ -2128,7 +2132,6 @@ environment_clone_transfer_detach(
 	struct canvas_offscreen *offscreen;
 	vm_value value;
 
-	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 
 	/* The one it is. */
@@ -2136,7 +2139,7 @@ environment_clone_transfer_detach(
 	value = js_argument(args, count, 0);
 	image = bind_image_bitmap_of(value);
 	if (image != NULL)
-		bind_image_bitmap_detach(image);
+		bind_image_bitmap_detach(realm->heap, image);
 	offscreen = bind_canvas_offscreen_of(value);
 	if (offscreen != NULL)
 		bind_canvas_offscreen_detach(offscreen);

@@ -1259,7 +1259,7 @@ worker_task_script(
 	}
 	error = 0;
 	if (units.length != 0)
-		error = bind_run_script_external(worker->page->window, units.data, units.length, worker->script.url, 1);
+		error = bind_run_script_external(worker->page->window, units.data, units.length, worker->script.url, 1, BIND_SCRIPT_BY_URL);
 	worker_task_result(worker, error);
 	if (error != VM_TERMINATED) {
 		error = bind_worker_open(worker->page->window);

@@ -12,7 +12,9 @@
  */
 
 #include "h264sw-gpu.h"
+#include "media-os.h"
 #include "media-private.h"
+#include "picture-neon.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -21,6 +23,16 @@
 
 /* The images a set has beyond the pictures the program keeps and those the decoder holds back. */
 #define H264SW_GPU_SPARE 2U
+
+/*
+ * The memory of the pictures a program keeps beyond MEDIA_GPU_HOLD of them
+ * goes no further than this for all it keeps: 14 pictures of 1920x1080, and
+ * none beyond MEDIA_GPU_HOLD of 3840x2160.
+ */
+#define H264SW_GPU_HOLD_BYTES (44U * 1024U * 1024U)
+
+/* The copies one line of the trace averages. */
+#define H264SW_GPU_TRACE_COPIES 300U
 
 /*
  * The sets' identities, counted from one in the upper half of the values
@@ -36,7 +48,10 @@ static uint32_t h264sw_gpu_identity;
 static int h264sw_gpu_set(struct h264sw_gpu *gpu, uint32_t width, uint32_t height, unsigned reorder);
 static int h264sw_gpu_free(const struct h264sw_gpu *gpu, unsigned *slot);
 static void h264sw_gpu_retire(void *set);
-static void h264sw_gpu_write(struct h264sw_gpu *gpu, const struct h264sw_frame *frame, const struct h264sw_gpu_image *image);
+static void h264sw_gpu_write_luma(const struct h264sw_frame *frame, const struct h264sw_gpu_image *image);
+static void h264sw_gpu_write_chroma(struct h264sw_gpu *gpu, const struct h264sw_frame *frame, const struct h264sw_gpu_image *image);
+static uint64_t h264sw_gpu_clock(const struct h264sw_gpu *gpu);
+static void h264sw_gpu_count(struct h264sw_gpu *gpu, uint64_t start_ns, uint64_t luma_end_ns, uint64_t chroma_end_ns, uint64_t flush_end_ns);
 
 /*
  * Starts the back end's GPU pictures: off when none were asked for, or
@@ -48,9 +63,16 @@ h264sw_gpu_init(
 	struct h264sw_gpu *gpu,
 	unsigned hold)
 {
+	const char *trace;
+
 	/* No set yet. */
 	memset(gpu, 0, sizeof(*gpu));
 	gpu->hold = hold;
+
+	/* A developer's trace, as the engine's: MEDIA_AV_TRACE makes the copies write what they took. */
+	trace = getenv("MEDIA_AV_TRACE");
+	if (trace != NULL)
+		gpu->trace = 1;
 
 	/* None asked for, or more kept than a set leaves room for. */
 	if (hold == 0U || hold + H264SW_GPU_SPARE > MEDIA_GPU_SLOTS)
@@ -100,6 +122,11 @@ h264sw_gpu_copy(
 {
 	struct media_picture *picture;
 	const struct h264sw_gpu_image *image;
+	uint64_t bytes;
+	uint64_t start_ns;
+	uint64_t luma_end_ns;
+	uint64_t chroma_end_ns;
+	uint64_t flush_end_ns;
 	unsigned slot;
 	int error;
 
@@ -108,9 +135,19 @@ h264sw_gpu_copy(
 	if (gpu->off)
 		return ENODEV;
 
-	/* The set of the frame's cropped size; one that cannot be made turns the GPU's pictures off. */
+	/*
+	 * The set of the frame's cropped size, for as many pictures kept as the memory allows; one that cannot be made is
+	 * tried for MEDIA_GPU_HOLD, and turns the GPU's pictures off when that fails too.
+	 */
 	if (gpu->slots == NULL || gpu->width != frame->crop_width || gpu->height != frame->crop_height) {
+		bytes = (uint64_t)frame->crop_width * frame->crop_height * 3U / 2U;
+		while (gpu->hold > MEDIA_GPU_HOLD && gpu->hold * bytes > H264SW_GPU_HOLD_BYTES)
+			gpu->hold--;
 		error = h264sw_gpu_set(gpu, frame->crop_width, frame->crop_height, reorder);
+		if (error != 0 && gpu->hold > MEDIA_GPU_HOLD) {
+			gpu->hold = MEDIA_GPU_HOLD;
+			error = h264sw_gpu_set(gpu, frame->crop_width, frame->crop_height, reorder);
+		}
 		if (error != 0) {
 			gpu->off = 1;
 			media_log("h264sw: no pictures the GPU holds (%d); pictures are in the CPU's memory", error);
@@ -126,10 +163,19 @@ h264sw_gpu_copy(
 	if (picture == NULL)
 		return ENOMEM;
 
-	/* The samples into the image, visible to the GPU. */
+	/* The samples into the image, visible to the GPU; each part is timed for the trace. */
 	image = &gpu->images.image[slot];
-	h264sw_gpu_write(gpu, frame, image);
+	start_ns = h264sw_gpu_clock(gpu);
+	h264sw_gpu_write_luma(frame, image);
+	luma_end_ns = h264sw_gpu_clock(gpu);
+	h264sw_gpu_write_chroma(gpu, frame, image);
+	chroma_end_ns = h264sw_gpu_clock(gpu);
 	h264sw_gpu_images_flush(gpu->set, slot);
+	flush_end_ns = h264sw_gpu_clock(gpu);
+
+	/* The copy's times join the trace's. */
+	if (gpu->trace)
+		h264sw_gpu_count(gpu, start_ns, luma_end_ns, chroma_end_ns, flush_end_ns);
 
 	/* The picture holds the image; its pixels for the CPU are the image's mapping when both planes' rows are alike. */
 	media_gpu_slots_hold(picture, gpu->slots, slot, 0U, 0U);
@@ -308,23 +354,13 @@ h264sw_gpu_retire(
 	h264sw_gpu_images_destroy(set);
 }
 
-/*
- * Writes a frame's cropped samples into an image: the luma rows, then the
- * CbCr rows, Cb and Cr interleaved in the CPU's row first so the image's
- * memory (not cached) gets whole rows.
- */
+/* Writes the luma rows of a frame's cropped window into an image. */
 static void
-h264sw_gpu_write(
-	struct h264sw_gpu *gpu,
+h264sw_gpu_write_luma(
 	const struct h264sw_frame *frame,
 	const struct h264sw_gpu_image *image)
 {
 	const uint8_t *source;
-	const uint8_t *cb;
-	const uint8_t *cr;
-	unsigned chroma_width;
-	unsigned chroma_height;
-	unsigned x;
 	unsigned y;
 
 	/* The luma window, row by row. */
@@ -332,18 +368,101 @@ h264sw_gpu_write(
 		source = frame->plane[0] + (size_t)(frame->crop_y + y) * frame->stride[0] + frame->crop_x;
 		memcpy(image->map + image->y_offset + (size_t)y * image->y_stride, source, frame->crop_width);
 	}
+}
 
-	/* The chroma window, Cb and Cr interleaved in the CPU's row, then the row into the image. */
+/*
+ * Writes the CbCr rows of a frame's cropped window into an image, Cb and Cr
+ * interleaved in the CPU's row first so the image's memory (not cached) gets
+ * whole rows.
+ */
+static void
+h264sw_gpu_write_chroma(
+	struct h264sw_gpu *gpu,
+	const struct h264sw_frame *frame,
+	const struct h264sw_gpu_image *image)
+{
+	const uint8_t *cb;
+	const uint8_t *cr;
+	unsigned chroma_width;
+	unsigned chroma_height;
+	unsigned x;
+	unsigned y;
+
+	/* The chroma window, half of the luma window in each direction. */
 	chroma_width = (frame->crop_width + 1U) / 2U;
 	chroma_height = (frame->crop_height + 1U) / 2U;
 	for (y = 0U; y < chroma_height; y++) {
 		cb = frame->plane[1] + (size_t)(frame->crop_y / 2U + y) * frame->stride[1] + frame->crop_x / 2U;
 		cr = frame->plane[2] + (size_t)(frame->crop_y / 2U + y) * frame->stride[2] + frame->crop_x / 2U;
-		for (x = 0U; x < chroma_width; x++) {
-			/* One Cb and Cr pair. */
+
+		/* The pairs NEON interleaves first, where the build has it. */
+		x = 0U;
+#ifdef MEDIA_PICTURE_NEON
+		x = media_picture_neon_interleave_row(cb, cr, chroma_width, gpu->row);
+#endif
+
+		/* Interleaves the remaining samples. */
+		for (; x < chroma_width; x++) {
 			gpu->row[2U * x] = cb[x];
 			gpu->row[2U * x + 1U] = cr[x];
 		}
+
+		/* The row into the image. */
 		memcpy(image->map + image->uv_offset + (size_t)y * image->uv_stride, gpu->row, (size_t)chroma_width * 2U);
 	}
+}
+
+/* Reads the monotonic clock for the trace (0 when the trace is off, without reading it). */
+static uint64_t
+h264sw_gpu_clock(
+	const struct h264sw_gpu *gpu)
+{
+	uint64_t now_ns;
+
+	/* The clock is not read without the trace. */
+	if (!gpu->trace)
+		return 0U;
+
+	/* Succeeded: the time now. */
+	now_ns = media_os_clock_ns();
+	return now_ns;
+}
+
+/*
+ * Adds one copy's times to the trace's; every so many copies writes their
+ * averages to the log and starts over.
+ */
+static void
+h264sw_gpu_count(
+	struct h264sw_gpu *gpu,
+	uint64_t start_ns,
+	uint64_t luma_end_ns,
+	uint64_t chroma_end_ns,
+	uint64_t flush_end_ns)
+{
+	unsigned long luma_us;
+	unsigned long chroma_us;
+	unsigned long flush_us;
+
+	/* This copy's parts. */
+	gpu->trace_luma_ns += luma_end_ns - start_ns;
+	gpu->trace_chroma_ns += chroma_end_ns - luma_end_ns;
+	gpu->trace_flush_ns += flush_end_ns - chroma_end_ns;
+	gpu->trace_count++;
+
+	/* A line only every so many copies. */
+	if (gpu->trace_count < H264SW_GPU_TRACE_COPIES)
+		return;
+
+	/* The averages, in microseconds. */
+	luma_us = (unsigned long)(gpu->trace_luma_ns / gpu->trace_count / 1000U);
+	chroma_us = (unsigned long)(gpu->trace_chroma_ns / gpu->trace_count / 1000U);
+	flush_us = (unsigned long)(gpu->trace_flush_ns / gpu->trace_count / 1000U);
+	media_log("h264sw copy n=%u luma_us=%lu chroma_us=%lu flush_us=%lu", gpu->trace_count, luma_us, chroma_us, flush_us);
+
+	/* The next line's sums start empty. */
+	gpu->trace_count = 0U;
+	gpu->trace_luma_ns = 0U;
+	gpu->trace_chroma_ns = 0U;
+	gpu->trace_flush_ns = 0U;
 }

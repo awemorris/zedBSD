@@ -13,6 +13,171 @@
     var nativeRules = Object.getOwnPropertyDescriptor(SheetProto, 'cssRules');
     if (!nativeRules || !nativeRules.get) return;
     var nativeInsert = SheetProto.insertRule;
+    var STR_SLICE = UNCURRY(String.prototype.slice);
+    var STR_LOWER = UNCURRY(String.prototype.toLowerCase);
+    var STR_TRIM = UNCURRY(String.prototype.trim);
+    var STR_CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt);
+    var STR_FROM_CHAR_CODE = String.fromCharCode;
+    var ARR_PUSH = UNCURRY(Array.prototype.push);
+    var ARR_JOIN = UNCURRY(Array.prototype.join);
+    var ARR_SPLICE = UNCURRY(Array.prototype.splice);
+    var RE_EXEC = UNCURRY(RegExp.prototype.exec);
+    var RE_TEST = UNCURRY(RegExp.prototype.test);
+    var CSS_DECL_PROTO = g.CSSStyleDeclaration ? g.CSSStyleDeclaration.prototype : null;
+    var NATIVE_DECL_SET_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.setProperty === 'function' ? UNCURRY(CSS_DECL_PROTO.setProperty) : null;
+    var NATIVE_DECL_GET_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.getPropertyValue === 'function' ? UNCURRY(CSS_DECL_PROTO.getPropertyValue) : null;
+    var NATIVE_DECL_CSSTEXT_DESC = CSS_DECL_PROTO ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CSS_DECL_PROTO, 'cssText') : null;
+    var NATIVE_DECL_CSSTEXT_SET = NATIVE_DECL_CSSTEXT_DESC && NATIVE_DECL_CSSTEXT_DESC.set ? UNCURRY(NATIVE_DECL_CSSTEXT_DESC.set) : null;
+    var DOC_CREATE_ELEMENT = g.Document && typeof g.Document.prototype.createElement === 'function' ? UNCURRY(g.Document.prototype.createElement) : null;
+    var EL_STYLE_DESC = g.HTMLElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLElement.prototype, 'style') : null;
+    var EL_STYLE_GET = EL_STYLE_DESC && EL_STYLE_DESC.get ? UNCURRY(EL_STYLE_DESC.get) : null;
+    var FONT_FACE_DESCS = {
+      __proto__: null,
+      'font-family': 1, src: 1, 'font-style': 1, 'font-weight': 1,
+      'font-stretch': 1, 'font-width': 1, 'font-display': 1, 'unicode-range': 1,
+      'font-variant': 1, 'font-feature-settings': 1, 'font-variation-settings': 1,
+      'ascent-override': 1, 'descent-override': 1, 'line-gap-override': 1, 'size-adjust': 1
+    };
+    var FONT_DISPLAY_KW = { __proto__: null, auto: 1, block: 1, swap: 1, fallback: 1, optional: 1 };
+    var FONT_STRETCH_KW = {
+      __proto__: null,
+      auto: 1, normal: 1, 'ultra-condensed': 1, 'extra-condensed': 1, condensed: 1,
+      'semi-condensed': 1, 'semi-expanded': 1, expanded: 1, 'extra-expanded': 1, 'ultra-expanded': 1
+    };
+    var FONT_STYLE_KW = { __proto__: null, auto: 1, normal: 1, italic: 1, oblique: 1 };
+    var OBJECT_PASSTHROUGH = {
+      __proto__: null,
+      constructor: 1, toString: 1, valueOf: 1, hasOwnProperty: 1,
+      isPrototypeOf: 1, propertyIsEnumerable: 1, toLocaleString: 1
+    };
+    var FONT_FORMAT_KW = { __proto__: null, woff: 1, woff2: 1, truetype: 1, opentype: 1, collection: 1 };
+    var FONT_FORMAT_STR = {
+      __proto__: null,
+      woff: 1, woff2: 1, truetype: 1, opentype: 1, collection: 1,
+      'woff-variations': 1, 'woff2-variations': 1, 'truetype-variations': 1, 'opentype-variations': 1
+    };
+    var FONT_TECH_KW = {
+      __proto__: null,
+      'features-opentype': 1, 'features-aat': 1,
+      'color-colrv0': 1, 'color-colrv1': 1, 'color-sbix': 1, 'color-cbdt': 1,
+      variations: 1, palettes: 1
+    };
+
+    // The text of a string or of a url(), its escapes as they are written, as a string in double quotes.
+    function quoteCssString(s) {
+      var out = '"', i, c;
+      if (!RE_TEST(/["\\]/, s)) return '"' + s + '"';
+      for (i = 0; i < s.length; i++) {
+        c = s[i];
+        if (c === '"') out += '\\';
+        out += c;
+        if (c === '\\' && i + 1 < s.length) out += s[++i];
+      }
+      return out + '"';
+    }
+    function parseQuotedOnly(s) {
+      var q, end;
+      if (s.length < 2 || (s[0] !== '"' && s[0] !== "'")) return null;
+      q = s[0];
+      end = skipString(s, 0);
+      if (end !== s.length) return null;
+      return STR_SLICE(s, 1, -1);
+    }
+    function normalizeFontSrc(value) {
+      var out = [], pos = 0, len = value.length, comma, part, p, m, isUrl, close, inner, u, fmt, tech, fStr, fLow, tParts, ti, tPos, tComma, tItem, tLow, seg;
+      while (pos <= len) {
+        comma = scanTo(value, pos, ',');
+        part = trim(comma < 0 ? STR_SLICE(value, pos) : STR_SLICE(value, pos, comma));
+        pos = comma < 0 ? len + 1 : comma + 1;
+        if (part === '') continue;
+        p = 0;
+        fmt = '';
+        tech = '';
+        m = RE_EXEC(/^(url|local)\(/i, part);
+        if (!m) continue;
+        close = balance(part, m[0].length - 1);
+        if (close >= part.length || part[close] !== ')') continue;
+        inner = trim(STR_SLICE(part, m[0].length, close));
+        isUrl = STR_LOWER(m[1]) === 'url';
+        if (isUrl) {
+          u = parseQuotedOnly(inner);
+          if (u === null) {
+            if (!RE_TEST(/^(?:[^\s"'()\\]|\\[^\n\r\f])*$/, inner)) continue;
+            u = inner;
+          }
+          seg = 'url(' + quoteCssString(u) + ')';
+        } else {
+          u = parseQuotedOnly(inner);
+          seg = 'local(' + quoteCssString(u !== null ? u : inner) + ')';
+        }
+        p = close + 1;
+        while (p < part.length && RE_TEST(/\s/, part[p])) p++;
+        if (p < part.length && isUrl) {
+          m = RE_EXEC(/^format\(/i, STR_SLICE(part, p));
+          if (m) {
+            close = balance(part, p + m[0].length - 1);
+            if (close >= part.length || part[close] !== ')') continue;
+            inner = trim(STR_SLICE(part, p + m[0].length, close));
+            fStr = parseQuotedOnly(inner);
+            if (fStr !== null) {
+              fLow = STR_LOWER(fStr);
+              if (!FONT_FORMAT_STR[fLow]) continue;
+              fmt = ' format(' + quoteCssString(fStr) + ')';
+            } else if (RE_TEST(/^[a-z0-9-]+$/i, inner)) {
+              fLow = STR_LOWER(inner);
+              if (!FONT_FORMAT_KW[fLow]) continue;
+              fmt = ' format(' + quoteCssString(fLow) + ')';
+            } else {
+              continue;
+            }
+            p = close + 1;
+            while (p < part.length && RE_TEST(/\s/, part[p])) p++;
+          }
+        }
+        if (p < part.length && isUrl) {
+          m = RE_EXEC(/^tech\(/i, STR_SLICE(part, p));
+          if (m) {
+            close = balance(part, p + m[0].length - 1);
+            if (close >= part.length || part[close] !== ')') continue;
+            inner = trim(STR_SLICE(part, p + m[0].length, close));
+            if (inner === '') continue;
+            tParts = [];
+            tPos = 0;
+            ti = 1;
+            while (tPos <= inner.length) {
+              tComma = scanTo(inner, tPos, ',');
+              tItem = trim(tComma < 0 ? STR_SLICE(inner, tPos) : STR_SLICE(inner, tPos, tComma));
+              tPos = tComma < 0 ? inner.length + 1 : tComma + 1;
+              tLow = STR_LOWER(tItem);
+              if (!RE_TEST(/^[a-z0-9-]+$/i, tItem) || !FONT_TECH_KW[tLow]) { ti = 0; break; }
+              ARR_PUSH(tParts, tLow);
+            }
+            if (!ti || tParts.length === 0) continue;
+            tech = ' tech(' + ARR_JOIN(tParts, ', ') + ')';
+            p = close + 1;
+            while (p < part.length && RE_TEST(/\s/, part[p])) p++;
+          }
+        }
+        if (p < part.length) continue;
+        ARR_PUSH(out, seg + fmt + tech);
+      }
+      return ARR_JOIN(out, ', ');
+    }
+    function fontFaceDecls(body) {
+      var list = rawDecls(body), out = [], i, d, s, srcIdx = -1;
+      for (i = 0; i < list.length; i++) {
+        d = list[i];
+        if (d[0] === 'src') {
+          s = normalizeFontSrc(d[1]);
+          if (s === '') continue;
+          if (srcIdx >= 0) out[srcIdx] = ['src', s, d[2]];
+          else { srcIdx = out.length; ARR_PUSH(out, ['src', s, d[2]]); }
+        } else {
+          ARR_PUSH(out, d);
+        }
+      }
+      return out;
+    }
 
     // --- Scanning of rule text
     function skipString(s, i) {
@@ -21,7 +186,7 @@
       while (i < s.length && s[i] !== q) { if (s[i] === '\\') i++; i++; }
       return i + 1;
     }
-    function skipComment(s, i) { var e = s.indexOf('*/', i + 2); return e < 0 ? s.length : e + 2; }
+    function skipComment(s, i) { var e = STRING_INDEX_OF(s, '*/', i + 2); return e < 0 ? s.length : e + 2; }
     // The first index at or after i of one of the stop characters outside strings, comments, escapes and brackets; -1 when there is none.
     function scanTo(s, i, stops) {
       var depth = 0, c;
@@ -32,7 +197,7 @@
         if (c === '/' && s[i + 1] === '*') { i = skipComment(s, i); continue; }
         if (c === '(' || c === '[') depth++;
         else if (c === ')' || c === ']') { if (depth) depth--; }
-        else if (!depth && stops.indexOf(c) >= 0) return i;
+        else if (!depth && STRING_INDEX_OF(stops, c) >= 0) return i;
         i++;
       }
       return -1;
@@ -51,7 +216,7 @@
       }
       return s.length;
     }
-    function trim(s) { return s.replace(/^[\s]+|[\s]+$/g, ''); }
+    function trim(s) { return STR_TRIM(s); }
     function collapse(s) { return trim(s.replace(/\s+/g, ' ')); }
     // A media or container prelude with the parentheses its end leaves open closed, so that it can stand before a block; null when it cannot.
     function closedMedia(t) {
@@ -113,22 +278,28 @@
       while (i < text.length) {
         j = scanTo(text, i, ';');
         if (j < 0) j = text.length;
-        c = text.slice(i, j);
+        c = STR_SLICE(text, i, j);
         i = j + 1;
         d = scanTo(c, 0, ':');
         if (d < 0) continue;
-        name = trim(c.slice(0, d));
-        value = trim(c.slice(d + 1));
+        name = trim(STR_SLICE(c, 0, d));
+        value = trim(STR_SLICE(c, d + 1));
         imp = false;
-        m = /\s*!\s*important$/i.exec(value);
-        if (m) { imp = true; value = trim(value.slice(0, m.index)); }
+        m = RE_EXEC(/\s*!\s*important$/i, value);
+        if (m) { imp = true; value = trim(STR_SLICE(value, 0, m.index)); }
         if (!name || value === '') continue;
-        out.push([/^--/.test(name) ? name : name.toLowerCase(), value, imp]);
+        ARR_PUSH(out, [RE_TEST(/^--/, name) ? name : STR_LOWER(name), value, imp]);
       }
       return out;
     }
     function rawText(list) {
-      return list.map(function (d) { return d[0] + ': ' + d[1] + (d[2] ? ' !important' : '') + ';'; }).join(' ');
+      var out = '', i, d;
+      for (i = 0; i < list.length; i++) {
+        d = list[i];
+        if (i > 0) out += ' ';
+        out += d[0] + ': ' + d[1] + (d[2] ? ' !important' : '') + ';';
+      }
+      return out;
     }
     // A selector list in the canonical spacing.
     function selector(s) {
@@ -414,14 +585,21 @@
       'position-anchor', 'position-area'];
     var scratchProbe = null;
     function validValue(name, value) {
-      if (/^(unset|initial|inherit|revert|revert-layer)$/i.test(value)) return value.toLowerCase();
-      if (!scratchProbe) scratchProbe = document.createElement('div');
-      var st = scratchProbe.style;
+      if (RE_TEST(/^(unset|initial|inherit|revert|revert-layer)$/i, value)) return STR_LOWER(value);
+      if (!scratchProbe) scratchProbe = DOC_CREATE_ELEMENT ? DOC_CREATE_ELEMENT(document, 'div') : document.createElement('div');
+      var st = EL_STYLE_GET ? EL_STYLE_GET(scratchProbe) : scratchProbe.style;
+      if (NATIVE_DECL_CSSTEXT_SET && NATIVE_DECL_SET_PROP && NATIVE_DECL_GET_PROP) {
+        NATIVE_DECL_CSSTEXT_SET(st, '');
+        NATIVE_DECL_SET_PROP(st, name, value);
+        var out = NATIVE_DECL_GET_PROP(st, name);
+        NATIVE_DECL_CSSTEXT_SET(st, '');
+        return out;
+      }
       st.cssText = '';
       st.setProperty(name, value);
-      var out = st.getPropertyValue(name);
+      var fallback = st.getPropertyValue(name);
       st.cssText = '';
-      return out;
+      return fallback;
     }
     class CSSPositionTryDescriptors {
       constructor(k = undefined, rule) { throwIllegal(k); hidden(this, '_rule', rule); hidden(this, '_list', []); }
@@ -498,20 +676,231 @@
     }
     tag(CSSPositionTryRule, 'CSSPositionTryRule');
 
+    // Converts a camelCase IDL attribute name to kebab-case without calling prototype replace.
+    function camelToKebab(k) {
+      var out = '', i, code;
+      for (i = 0; i < k.length; i++) {
+        code = STR_CHAR_CODE_AT(k, i);
+        if (code >= 65 && code <= 90) out += '-' + STR_FROM_CHAR_CODE(code + 32);
+        else out += k[i];
+      }
+      return out;
+    }
+    // Splits a string on ASCII whitespace without calling prototype split.
+    function splitSpaces(s) {
+      var out = [], i = 0, start, c;
+      while (i < s.length) {
+        while (i < s.length && (s[i] === ' ' || s[i] === '\t' || s[i] === '\n' || s[i] === '\r' || s[i] === '\f')) i++;
+        if (i >= s.length) break;
+        start = i;
+        while (i < s.length && s[i] !== ' ' && s[i] !== '\t' && s[i] !== '\n' && s[i] !== '\r' && s[i] !== '\f') i++;
+        ARR_PUSH(out, STR_SLICE(s, start, i));
+      }
+      return out;
+    }
+    // Validates and normalizes one @font-face descriptor value; returns null if invalid.
+    function normalizeFontFaceDesc(name, value) {
+      var low, parts, i, n1, n2, p1, p2, pos, comma, seg, m;
+      value = trim(value);
+      if (value === '' || scanTo(value, 0, ';{}') >= 0) return null;
+      if (name === 'src') {
+        seg = normalizeFontSrc(value);
+        return seg === '' ? null : seg;
+      }
+      if (name === 'font-family') {
+        if (parseQuotedOnly(value) !== null) return value;
+        if (RE_TEST(/^[a-zA-Z_\u0080-\uffff-][a-zA-Z0-9_\u0080-\uffff-]*(?:\s+[a-zA-Z_\u0080-\uffff-][a-zA-Z0-9_\u0080-\uffff-]*)*$/, value)) return value;
+        return null;
+      }
+      if (name === 'font-weight') {
+        low = STR_LOWER(value);
+        if (low === 'auto' || low === 'normal' || low === 'bold') return low;
+        parts = splitSpaces(value);
+        if (parts.length < 1 || parts.length > 2) return null;
+        if (!RE_TEST(/^(?:\d+(?:\.\d+)?|\.\d+)$/, parts[0])) return null;
+        n1 = +parts[0];
+        if (!(n1 >= 1 && n1 <= 1000)) return null;
+        if (parts.length === 1) return parts[0];
+        if (!RE_TEST(/^(?:\d+(?:\.\d+)?|\.\d+)$/, parts[1])) return null;
+        n2 = +parts[1];
+        if (!(n2 >= 1 && n2 <= 1000)) return null;
+        return parts[0] + ' ' + parts[1];
+      }
+      if (name === 'font-display') {
+        low = STR_LOWER(value);
+        return FONT_DISPLAY_KW[low] ? low : null;
+      }
+      if (name === 'font-style') {
+        parts = splitSpaces(value);
+        if (parts.length === 1) {
+          low = STR_LOWER(parts[0]);
+          return FONT_STYLE_KW[low] ? low : null;
+        }
+        if (parts.length >= 2 && parts.length <= 3 && STR_LOWER(parts[0]) === 'oblique') {
+          for (i = 1; i < parts.length; i++) {
+            if (!RE_TEST(/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|grad|rad|turn)$/i, parts[i])) return null;
+          }
+          return 'oblique ' + (parts.length === 2 ? parts[1] : parts[1] + ' ' + parts[2]);
+        }
+        return null;
+      }
+      if (name === 'font-stretch' || name === 'font-width') {
+        low = STR_LOWER(value);
+        if (FONT_STRETCH_KW[low]) return low;
+        parts = splitSpaces(value);
+        if (parts.length < 1 || parts.length > 2) return null;
+        for (i = 0; i < parts.length; i++) {
+          if (!RE_TEST(/^(?:\d+(?:\.\d+)?|\.\d+)%$/, parts[i])) return null;
+        }
+        return parts.length === 1 ? parts[0] : parts[0] + ' ' + parts[1];
+      }
+      if (name === 'unicode-range') {
+        parts = [];
+        pos = 0;
+        while (pos <= value.length) {
+          comma = scanTo(value, pos, ',');
+          seg = trim(comma < 0 ? STR_SLICE(value, pos) : STR_SLICE(value, pos, comma));
+          pos = comma < 0 ? value.length + 1 : comma + 1;
+          if (!RE_TEST(/^U\+(?:[0-9a-fA-F]{1,6}(?:-[0-9a-fA-F]{1,6})?|[0-9a-fA-F]{0,5}\?{1,6})$/i, seg)) return null;
+          ARR_PUSH(parts, seg);
+        }
+        return parts.length ? ARR_JOIN(parts, ', ') : null;
+      }
+      if (name === 'ascent-override' || name === 'descent-override' || name === 'line-gap-override') {
+        low = STR_LOWER(value);
+        if (low === 'normal') return 'normal';
+        return RE_TEST(/^(?:\d+(?:\.\d+)?|\.\d+)%$/, value) ? value : null;
+      }
+      if (name === 'size-adjust') {
+        return RE_TEST(/^(?:\d+(?:\.\d+)?|\.\d+)%$/, value) ? value : null;
+      }
+      return value;
+    }
+    // Tells whether a string key is a canonical non-negative array index.
+    function isIndexKey(k) {
+      var i, code;
+      if (k.length === 0) return false;
+      if (k.length > 1 && k[0] === '0') return false;
+      for (i = 0; i < k.length; i++) {
+        code = STR_CHAR_CODE_AT(k, i);
+        if (code < 48 || code > 57) return false;
+      }
+      return true;
+    }
+
     // Descriptor blocks as written (font-face, property, counter-style, page).
     function descsOf(rule) {
       if (!rule._descObj) {
-        var list = rule._rawList, obj = OBJECT_CREATE(g.CSSStyleDeclaration ? g.CSSStyleDeclaration.prototype : Object.prototype);
+        var list = rule._rawList;
+        var isFontFace = rule._kind === 'font-face';
+        var obj = OBJECT_CREATE(CSS_DECL_PROTO || Object.prototype);
+        function getPropertyValue(n) {
+          var i;
+          n = STR_LOWER(SAFE_STRING(n));
+          for (i = 0; i < list.length; i++) if (list[i][0] === n) return list[i][1];
+          return '';
+        }
+        function getPropertyPriority(n) {
+          var i;
+          n = STR_LOWER(SAFE_STRING(n));
+          for (i = 0; i < list.length; i++) if (list[i][0] === n) return list[i][2] ? 'important' : '';
+          return '';
+        }
+        function item(n) {
+          var idx = n >>> 0;
+          return idx < list.length ? list[idx][0] : '';
+        }
+        function removeProperty(n) {
+          var i, old;
+          n = STR_LOWER(SAFE_STRING(n));
+          for (i = 0; i < list.length; i++) {
+            if (list[i][0] === n) {
+              old = list[i][1];
+              ARR_SPLICE(list, i, 1);
+              rule._commit();
+              return old;
+            }
+          }
+          return '';
+        }
+        function setProperty(n, val, priority) {
+          var i, v, imp, norm;
+          n = STR_LOWER(SAFE_STRING(n));
+          v = trim(SAFE_STRING(val === undefined ? '' : val));
+          imp = priority !== undefined && STR_LOWER(SAFE_STRING(priority)) === 'important';
+          if (v === '') { removeProperty(n); return; }
+          if (isFontFace) {
+            if (FONT_FACE_DESCS[n]) {
+              norm = normalizeFontFaceDesc(n, v);
+              if (norm === null) return;
+              v = norm;
+            } else {
+              v = validValue(n, v);
+              if (v === '') return;
+            }
+          }
+          for (i = 0; i < list.length; i++) {
+            if (list[i][0] === n) {
+              list[i][1] = v;
+              list[i][2] = imp;
+              rule._commit();
+              return;
+            }
+          }
+          ARR_PUSH(list, [n, v, imp]);
+          rule._commit();
+        }
+        function setCssText(val) {
+          var decls = rawDecls(SAFE_STRING(val)), i, j, d, norm, found;
+          list.length = 0;
+          for (i = 0; i < decls.length; i++) {
+            d = decls[i];
+            if (isFontFace) {
+              if (!FONT_FACE_DESCS[d[0]]) continue;
+              norm = normalizeFontFaceDesc(d[0], d[1]);
+              if (norm === null) continue;
+              d = [d[0], norm, d[2]];
+            }
+            found = false;
+            for (j = 0; j < list.length; j++) {
+              if (list[j][0] === d[0]) { list[j] = d; found = true; break; }
+            }
+            if (!found) ARR_PUSH(list, d);
+          }
+          rule._commit();
+        }
         hidden(rule, '_descObj', new SAFE_PROXY(obj, {
           __proto__: null,
           get: function (t, k, r) {
-            var i;
+            var idx;
             if (k === 'length') return list.length;
             if (k === 'cssText') return rawText(list);
-            if (k === 'getPropertyValue') return function (n) { n = String(n).toLowerCase(); for (i = 0; i < list.length; i++) if (list[i][0] === n) return list[i][1]; return ''; };
-            if (k === 'item') return function (n) { return list[n >>> 0] ? list[n >>> 0][0] : ''; };
-            if (typeof k === 'string' && !(k in t)) { var n = k.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); for (i = 0; i < list.length; i++) if (list[i][0] === n) return list[i][1]; return ''; }
+            if (k === 'parentRule') return rule;
+            if (k === 'getPropertyValue') return getPropertyValue;
+            if (k === 'getPropertyPriority') return getPropertyPriority;
+            if (k === 'setProperty') return setProperty;
+            if (k === 'removeProperty') return removeProperty;
+            if (k === 'item') return item;
+            if (typeof k === 'string') {
+              if (isIndexKey(k)) {
+                idx = k >>> 0;
+                return idx < list.length ? list[idx][0] : undefined;
+              }
+              if (k === '__proto__' || OBJECT_PASSTHROUGH[k]) return REFLECT_GET(t, k, r);
+              return getPropertyValue(camelToKebab(k));
+            }
             return REFLECT_GET(t, k, r);
+          },
+          set: function (t, k, v) {
+            if (k === 'cssText') { setCssText(v); return true; }
+            if (typeof k === 'string' && k !== 'length' && k !== 'parentRule' &&
+                k !== 'getPropertyValue' && k !== 'getPropertyPriority' &&
+                k !== 'setProperty' && k !== 'removeProperty' && k !== 'item' &&
+                !isIndexKey(k) && k !== '__proto__' && !OBJECT_PASSTHROUGH[k]) {
+              setProperty(camelToKebab(k), v, '');
+              return true;
+            }
+            return true;
           }
         }));
       }
@@ -612,6 +1001,8 @@
         for (i = 0; i < items.length; i++) if (items[i].rule) rule._children.push(makeKeyframe(items[i].rule, sheet, rule));
       } else if (C === CSSNamespaceRule || C === CSSImportRule || C === CSSLayerStatementRule || C === CSSViewTransitionRule || C === CSSRule) {
         // Kept as written.
+      } else if (C === CSSFontFaceRule) {
+        hidden(rule, '_rawList', r.body === null ? [] : fontFaceDecls(r.body));
       } else {
         hidden(rule, '_rawList', r.body === null ? [] : rawDecls(r.body));
       }
@@ -852,6 +1243,13 @@
       OBJECT_DEFINE_PROPERTY(C.prototype, 'type', {
         get: function () { var v = this.getAttribute('type'); return v === null ? '' : v; },
         set: function (v) { this.setAttribute('type', String(v)); },
+        configurable: true, enumerable: true
+      });
+    }
+    if (name === 'SVGStyleElement' && !Object.getOwnPropertyDescriptor(C.prototype, 'title')) {
+      OBJECT_DEFINE_PROPERTY(C.prototype, 'title', {
+        get: function () { var v = this.getAttribute('title'); return v === null ? '' : v; },
+        set: function (v) { this.setAttribute('title', String(v)); },
         configurable: true, enumerable: true
       });
     }

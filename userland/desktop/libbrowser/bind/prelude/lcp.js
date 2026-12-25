@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
+  // Captured getComputedStyle shared across prelude modules (updated by animation.js when it wraps g.getComputedStyle).
+  var GET_COMPUTED_STYLE = g.getComputedStyle;
+
   // ---- Largest Contentful Paint: after each frame that follows a change, the largest text or image painted so far
   // (its visible area, an image's scaled down to its natural one) becomes an entry for the observers of the type.
   (function () {
@@ -77,7 +80,7 @@
     var values = null, paintedOnes = null;
     function css(element, name) {
       var v = MAP_GET(values, element);
-      if (!v) { v = { __proto__: null, s: getComputedStyle(element) }; MAP_SET(values, element, v); }
+      if (!v) { v = { __proto__: null, s: GET_COMPUTED_STYLE(element) }; MAP_SET(values, element, v); }
       return name in v ? v[name] : (v[name] = v.s[name]);
     }
     function painted(element) {
@@ -205,13 +208,13 @@
         }
         var hb = holder(element), seenb = reported.get(hb);
         if (seenb && seenb.indexOf('#text') >= 0) continue;
-        var before = getComputedStyle(element, '::before').content;
+        var before = GET_COMPUTED_STYLE(element, '::before').content;
         if (before && before !== 'none' && before !== 'normal' && /^["']|attr\(/.test(before) && shown(element)) {
           var rb = visible(element) || visible(hb);
           if (rb) {
             // The generated text's own width (about 0.55 em a character), not its block's.
             var made = /^["']/.test(before) ? before.slice(1, -1) : (element.getAttribute(before.slice(5, -1)) || ''),
-              em = parseFloat(getComputedStyle(element, '::before').fontSize) || 16;
+              em = parseFloat(GET_COMPUTED_STYLE(element, '::before').fontSize) || 16;
             rb = [rb[0], rb[1], Math.min(rb[2], rb[0] + made.length * em * 0.55), rb[3]];
           }
           if (rb && !texts.has(hb)) texts.set(hb, rb);

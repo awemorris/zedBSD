@@ -271,13 +271,14 @@ commit_anon_locked(
 
 /*
  * Checks that a request for more pinned pages is inside the limits for the
- * actor, and notes a refusal that only the reserve for the superuser caused.
- * The lock is held.
+ * actor, leaving share of the kernel's share of T free, and notes a refusal
+ * that only the reserve for the superuser caused.  The lock is held.
  */
 static int
 commit_pinned_fits(
 	enum vm_commit_actor_class actor,
 	uint64_t add_pinned,
+	uint64_t share,
 	bool enabled)
 {
 	enum vm_commit_check answer;
@@ -288,7 +289,7 @@ commit_pinned_fits(
 	anonymous = commit_anon_locked(enabled);
 	answer = vm_commit_limit_check(actor, &commit_limits,
 	    anonymous, vm_pinned_total(&commit_pinned), 0,
-	    add_pinned, &refused);
+	    add_pinned, share, &refused);
 	if (refused)
 		commit_stats.user_refused++;
 
@@ -563,7 +564,7 @@ vm_commit_reserve(
 	/* Refuses to exceed the limit. */
 	anonymous = commit_anon_locked(enabled);
 	answer = vm_commit_limit_check(actor, &commit_limits,
-	    anonymous, vm_pinned_total(&commit_pinned), pages, 0,
+	    anonymous, vm_pinned_total(&commit_pinned), pages, 0, 0,
 	    &refused);
 	if (refused)
 		commit_stats.user_refused++;
@@ -668,7 +669,7 @@ vm_commit_lock(
 
 	/* Asks the limits as if the anonymous pages had already left that side. */
 	answer = vm_commit_limit_check(actor, &commit_limits, anonymous - anon,
-	    vm_pinned_total(&commit_pinned), 0, pages, &refused);
+	    vm_pinned_total(&commit_pinned), 0, pages, 0, &refused);
 
 	/* Holds a caller that is not exempt to half of the pinned limit, whoever locked before. */
 	over_half = 0;
@@ -742,6 +743,7 @@ vm_commit_pin(
 	size_t pages)
 {
 	enum vm_commit_actor_class actor;
+	uint64_t share;
 	bool enabled;
 
 	/* A kind that does not exist is a programming error. */
@@ -762,8 +764,9 @@ vm_commit_pin(
 		return 0;
 	}
 
-	/* Counts the pages when the limits for the actor allow it. */
-	if (!commit_pinned_fits(actor, pages, enabled)) {
+	/* Counts the pages when the limits for the actor allow it; a large request must also leave the kernel's share. */
+	share = vm_commit_pin_share(&commit_limits, pages);
+	if (!commit_pinned_fits(actor, pages, share, enabled)) {
 		commit_lock_leave(enabled);
 		return ENOMEM;
 	}
@@ -854,7 +857,7 @@ vm_commit_pin_unchecked(
 		anonymous = commit_anon_locked(enabled);
 		answer = vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &commit_limits,
 		    anonymous, vm_pinned_total(&commit_pinned), 0,
-		    pages, &refused);
+		    pages, 0, &refused);
 		if (answer != VM_COMMIT_CHECK_OK)
 			over = 1;
 	}
@@ -928,7 +931,7 @@ vm_commit_meta_reserve(
 
 	/* Counts the new slabs inside the limits, once the limits exist. */
 	if (after > before && commit_started() &&
-	    !commit_pinned_fits(actor, after - before, enabled)) {
+	    !commit_pinned_fits(actor, after - before, 0, enabled)) {
 		commit_meta_slots[pool] -= slots;
 		commit_lock_leave(enabled);
 		return ENOMEM;
@@ -1108,7 +1111,7 @@ vm_commit_halfix_high_water(
 
 	/* Counts the tables above the mark inside the limits. */
 	pages = vm_pt_pages_for_tables(tables - commit_halfix_tables);
-	if (commit_started() && !commit_pinned_fits(actor, pages, enabled)) {
+	if (commit_started() && !commit_pinned_fits(actor, pages, 0, enabled)) {
 		commit_lock_leave(enabled);
 		return ENOMEM;
 	}
@@ -1147,6 +1150,7 @@ vm_commit_get_stats(
 	output->working_min_pages = commit_limits.wmin;
 	output->root_reserve_t_pages = commit_limits.root_t;
 	output->root_reserve_p_pages = commit_limits.root_p;
+	output->kernel_share_pages = commit_limits.kernel_share;
 
 	commit_lock_leave(enabled);
 

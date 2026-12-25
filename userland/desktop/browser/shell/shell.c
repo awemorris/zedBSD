@@ -29,6 +29,9 @@
  * The shell keeps its own shortcuts, which the page never sees: Ctrl+W
  * closes the window, Ctrl+Q closes them all, and Ctrl+L edits the location;
  * the titlebar's controls step through the history and reload.
+ * The window has a menu (menu.c) whose items do the same as those keys
+ * and controls, send the page Ctrl+C and Ctrl+V (Copy and Paste), turn
+ * the window's full screen over and show the About card (prompt.c).
  * A page's full screen (the view's fullscreen callback) is the window's: it
  * is asked of the compositor and answered to the view once the window is
  * fullscreen (or refused after a while), and Esc leaves it, as F11 and the
@@ -40,7 +43,8 @@
  *
  * The program writes lines to standard output that the guest tests read
  * (ZBROWSER READY, FRAME, LINK, NAVIGATE, URL, TITLEBAR, CONSOLE, LOADING,
- * STOPPED, ERROR, TOUCH, WINDOW); they are its diagnostic interface.
+ * STOPPED, ERROR, TOUCH, WINDOW, MENU, ABOUT); they are its diagnostic
+ * interface.
  */
 
 #include "shell/internal.h"
@@ -62,6 +66,10 @@
 /* How long a frame the window cannot take yet waits before it is shown again, in milliseconds. */
 #define SHELL_RETRY_MS		8
 
+/* The first and the longest wait before a window that had no memory for its GPU objects tries again, in milliseconds. */
+#define SHELL_GPU_RETRY_MIN_MS	100U
+#define SHELL_GPU_RETRY_MAX_MS	400U
+
 /* How long the compositor has to make the window fullscreen, or to leave it, before the page is told it did not, in milliseconds. */
 #define SHELL_FULLSCREEN_WAIT_MS	2000U
 
@@ -69,6 +77,10 @@
 #define SHELL_KEY_Q		16U
 #define SHELL_KEY_W		17U
 #define SHELL_KEY_L		38U
+
+/* The evdev codes of C and V, which the menu's Copy and Paste give the page with Control. */
+#define SHELL_KEY_C		46U
+#define SHELL_KEY_V		47U
 
 /* How far a press moves before the image under it is dragged out of the window, and the picture's longest side (ws189-p003). */
 #define SHELL_DRAG_DISTANCE	8
@@ -171,6 +183,7 @@ struct shell_state {
 	struct browser_view *view;
 	struct shell_window window;
 	struct shell_titlebar titlebar;
+	struct shell_menu menu;
 	struct shell_present present;
 	struct shell_cpu cpu;
 	int use_cpu;
@@ -289,6 +302,8 @@ static int shell_text(struct shell_state *state, const struct shell_event *event
 static void shell_text_input(struct shell_state *state);
 static int shell_shortcut(struct shell_state *state, const struct shell_event *event);
 static void shell_titlebar_input(struct shell_state *state, const struct shell_titlebar_event *event);
+static void shell_menu_input(struct shell_state *state, uint32_t item);
+static void shell_menu_key(struct shell_state *state, uint32_t key);
 static void shell_go(struct shell_state *state, int steps);
 static void shell_reload(struct shell_state *state);
 static void shell_follow(struct shell_state *state, const char *target);
@@ -841,6 +856,8 @@ shell_window_after(
 	struct shell_event event;
 	struct shell_titlebar_event titlebar_event;
 	uint64_t serial;
+	uint32_t item;
+	int fullscreen;
 	int taken;
 
 	/* Hands the view the inputs that arrived. */
@@ -858,6 +875,18 @@ shell_window_after(
 			break;
 		shell_titlebar_input(state, &titlebar_event);
 	}
+
+	/* And what was chosen in the menu. */
+	for (;;) {
+		taken = shell_menu_take(&state->menu, &item);
+		if (!taken)
+			break;
+		shell_menu_input(state, item);
+	}
+
+	/* The menu's check of Full Screen follows the window. */
+	fullscreen = kl_window_fullscreen(state->window.kui);
+	shell_menu_refresh(&state->menu, fullscreen);
 
 	/* The fingers: the scroll they move and the clicks they make. */
 	shell_touch_round(state);
@@ -2001,6 +2030,83 @@ shell_titlebar_input(
 	}
 }
 
+/*
+ * Carries out an item of the menu's own, on the view the window shows now
+ * (Back, Forward and Reload come as the titlebar's).
+ */
+static void
+shell_menu_input(
+	struct shell_state *state,
+	uint32_t item)
+{
+	int fullscreen;
+
+	/* The line that tells which item was chosen. */
+	printf("ZBROWSER MENU chosen=%u\n", (unsigned)item);
+	fflush(stdout);
+
+	/* Each item to what it does. */
+	switch (item) {
+	case SHELL_MENU_CLOSE:
+		state->window.closed = 1;
+		break;
+	case SHELL_MENU_QUIT:
+		state->program->quitting = 1;
+		break;
+	case SHELL_MENU_COPY:
+		shell_menu_key(state, SHELL_KEY_C);
+		break;
+	case SHELL_MENU_PASTE:
+		shell_menu_key(state, SHELL_KEY_V);
+		break;
+	case SHELL_MENU_FULLSCREEN:
+		/* The page's full screen is left; otherwise the window's is turned over. */
+		if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE) {
+			shell_fullscreen_leave(state);
+			break;
+		}
+		fullscreen = kl_window_fullscreen(state->window.kui);
+		fullscreen = !fullscreen;
+		kl_window_set_fullscreen(state->window.kui, fullscreen);
+		break;
+	case SHELL_MENU_ABOUT:
+		shell_prompt_about(&state->prompt, &state->render, shell_clock());
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Gives the page Control and a key, pressed and let go, as the keyboard
+ * would, so that the page's events and the clipboard behave as they do with
+ * the keys.  Control alone is given: a modifier a person still holds is not
+ * mixed in.  While a card shows over the page, the page gets no keys.
+ */
+static void
+shell_menu_key(
+	struct shell_state *state,
+	uint32_t key)
+{
+	struct shell_event event;
+
+	/* A card over the page keeps the keys from it. */
+	if (state->prompt.shown)
+		return;
+
+	/* The press. */
+	memset(&event, 0, sizeof(event));
+	event.type = SHELL_EVENT_KEY;
+	event.key = key;
+	event.modifiers = SHELL_MOD_CTRL;
+	event.pressed = 1;
+	shell_key(state, &event);
+
+	/* And its release. */
+	event.pressed = 0;
+	shell_key(state, &event);
+}
+
 /* Shows the page some steps back or forward, or the same page again (0, a reload). */
 static void
 shell_go(
@@ -2256,6 +2362,7 @@ shell_surface_open(
 {
 	VkResult result;
 	unsigned present;
+	unsigned wait;
 	int error;
 	int status;
 
@@ -2284,6 +2391,16 @@ shell_surface_open(
 	/* The Vulkan presenter in the window. */
 	if (!options->no_gpu) {
 		result = shell_present_open(&state->present, &state->window, state->view, !options->no_video_layer);
+
+		/* Out of memory, which may pass: what was made goes, and it is opened again after a wait, twice as long each time. */
+		for (wait = SHELL_GPU_RETRY_MIN_MS; wait <= SHELL_GPU_RETRY_MAX_MS; wait *= 2U) {
+			if (!shell_present_memory_error(result))
+				break;
+			fprintf(stderr, "browser: no memory to draw with the GPU: %s failed (%d): tried again in %u ms\n", state->present.operation, (int)result, wait);
+			shell_present_close(&state->present, state->view);
+			kl_thread_sleep(wait);
+			result = shell_present_open(&state->present, &state->window, state->view, !options->no_video_layer);
+		}
 		if (result == VK_SUCCESS) {
 			state->width = state->present.extent.width;
 			state->height = state->present.extent.height;
@@ -2293,6 +2410,7 @@ shell_surface_open(
 		/* Vulkan cannot show this window: its objects go, and a window of the CPU's way replaces it. */
 		fprintf(stderr, "browser: cannot draw with the GPU: %s failed (%d): drawing with the CPU\n", state->present.operation, (int)result);
 		shell_present_close(&state->present, state->view);
+		shell_menu_close(&state->menu);
 		shell_titlebar_close(&state->titlebar);
 		shell_window_drop(&state->window);
 		status = shell_window_up(state, options, KL_PRESENT_SHM);
@@ -2322,6 +2440,7 @@ shell_window_up(
 	unsigned present)
 {
 	const char *title;
+	int fullscreen;
 	int status;
 	int error;
 
@@ -2342,6 +2461,15 @@ shell_window_up(
 	if (error != 0) {
 		printf("ZBROWSER ERROR titlebar error=%d\n", error);
 		shell_titlebar_close(&state->titlebar);
+	}
+
+	/* The window's menu; a compositor without the System Menu (ENOTSUP) leaves the window without one. */
+	fullscreen = kl_window_fullscreen(state->window.kui);
+	error = shell_menu_open(&state->menu, &state->window, fullscreen);
+	if (error == 0) {
+		printf("ZBROWSER MENU ready\n");
+	} else if (error != ENOTSUP) {
+		printf("ZBROWSER ERROR menu error=%d\n", error);
 	}
 
 	/* Succeeded: the window is up. */
@@ -2480,7 +2608,7 @@ shell_instance(
  * Releases the window's own parts, in this order: the drawing thread
  * (stopped while the application's events are still taken), the question
  * it drew the card of, the video, the presenter whose surface is the window's,
- * the titlebar, the requests for a security key, the window itself, the
+ * the menu and the titlebar, the requests for a security key, the window itself, the
  * view and the fingers, and what the drawing thread kept.  What the whole
  * program holds (the application, the instance, the diagnostic clock, the
  * script of input and the offer of codes) is not the window's.
@@ -2503,7 +2631,8 @@ shell_release(
 	shell_present_close(&state->present, state->view);
 	shell_cpu_close(&state->cpu);
 
-	/* The titlebar before the window it belongs to. */
+	/* The menu and the titlebar before the window they belong to. */
+	shell_menu_close(&state->menu);
 	shell_titlebar_close(&state->titlebar);
 
 	/* The requests for a security key, which stop before the window goes. */
@@ -2804,7 +2933,8 @@ shell_string(
  * and range, whether it has a touch-action, the answers it gave for the
  * fingers, their events and the time, places the scroll and the overscroll
  * they set, and gives the view the events they made for the page.  With no
- * finger down and nothing gliding there is nothing to do.
+ * finger down and nothing gliding there is nothing to do.  While a card
+ * shows (prompt.c), the fingers go to the card, not to the page.
  */
 static void
 shell_touch_round(
@@ -2872,10 +3002,18 @@ shell_touch_round(
 	if (gesture != 0U && browser_view_scroll_target(state->view, gesture, &target))
 		shell_touch_range(&state->touch, target.low_x, target.high_x, target.low_y, target.high_y);
 
+	/* A card that shows takes over the fingers the page has. */
+	shell_prompt_take_fingers(&state->prompt, &state->touch);
+
 	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
 	modifiers = shell_key_modifiers(state->window.modifiers);
 	for (index = 0; index < state->window.touch_count; index++) {
+		/* The card's fingers are the card's: the page sees none of them. */
 		input = &state->window.touches[index];
+		taken = shell_prompt_touch(&state->prompt, state->view, &state->render, input, shell_clock());
+		if (taken)
+			continue;
+
 		if (input->type == SHELL_TOUCH_PAD && largest_y <= 0.0) {
 			error = browser_view_wheel(state->view, (float)state->window.pointer_x, (float)state->window.pointer_y,
 			    input->x, input->y, modifiers);

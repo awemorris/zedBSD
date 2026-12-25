@@ -30,6 +30,7 @@
 #include "kern/path-buffer.h"
 #include "kern/vm-object.h"
 #include "kern/klog.h"
+#include "kern/shutdown-limit.h"
 #include "kern/slow-report.h"
 #include <hal/hal.h>
 #include <kern/kcrt.h>
@@ -121,6 +122,7 @@ static MOUNT_HIGH int valid_private_path(const char *path);
 static void mount_info_private_source(struct kern_mount_info *info, const struct mount *source);
 static struct mount *mount_sync_target(struct mount *mountp);
 static int mount_sync_every(int final);
+static void mount_leave_behind(struct mount *mountp, int medium_gone);
 static int mount_adopt_private(const char *type_name, int flags, void *data, const struct path *parent, const char *name);
 static void unlink_child(struct mount *mountp);
 static int prepare_filesystem_destroy(struct mount *mountp, unsigned expected_refs);
@@ -2608,6 +2610,10 @@ mount_sync_every(
 
 	/* Syncs each mount and drops its reference. */
 	for (index = 0; index < count; index++) {
+		/* What a shutdown charges the volume for failing starts here. */
+		if (final)
+			shutdown_limit_volume(snapshot[index]);
+		media_error = 0;
 		error = mount_sync(snapshot[index]);
 
 		/*
@@ -2639,6 +2645,12 @@ mount_sync_every(
 			}
 		}
 
+		/* A volume that had its time is left behind, and holds the shutdown no more. */
+		if (final) {
+			error = shutdown_limit_settle(snapshot[index], error);
+			mount_leave_behind(snapshot[index], media_error != 0);
+		}
+
 		/* The first failure is what the caller is told. */
 		if (first_error == 0 && error != 0)
 			first_error = error;
@@ -2651,6 +2663,32 @@ mount_sync_every(
 
 	/* Succeeded: every volume that counts is written out. */
 	return 0;
+}
+
+/*
+ * Drops what a volume the shutdown gave up still holds, and says once in the
+ * log what it cost.
+ */
+static void
+mount_leave_behind(
+	struct mount *mountp,
+	int medium_gone)
+{
+	int gave_up;
+
+	/* Only a volume given up, and not told of yet. */
+	gave_up = shutdown_limit_gave_up(mountp);
+	if (!gave_up || mountp->m_shutdown.told)
+		return;
+
+	/* A stopped volume refuses every page: one more pass drops them all. */
+	if (vm_object_sync_mount_buffer != NULL && mountp->m_type != NULL && mountp->m_type->stop != NULL)
+		(void)vm_object_sync_mount_buffer(mountp, NULL, 0);
+
+	/* A volume already named as gone with its medium is not named a second time. */
+	if (medium_gone)
+		mountp->m_shutdown.told = 1;
+	shutdown_limit_tell(mountp);
 }
 
 /*

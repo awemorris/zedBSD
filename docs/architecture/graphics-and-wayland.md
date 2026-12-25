@@ -287,7 +287,9 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
    - Which way the video is shown is one state machine
      (`wayland/overlay-state.c`, free of Vulkan and Wayland types):
      `unavailable` (the output or the session cannot use the overlay),
-     `composed`, `settling`, `entering`, `plane` and `backoff`. Only
+     `composed`, `settling`, `entering`, `plane` and `backoff`. The output
+     also cannot use it while a move of the output or a resolution's trial is
+     not proven yet: those are proven by composed frames. Only
      `entering` and `plane` cut the hole. `overlay.c` gathers each pass's
      facts and does what a transition asks; every transition and change of
      reason is a `KWL OVERLAY ... state=<from>-><to> why=<why>` log line
@@ -503,7 +505,25 @@ one the desktop continues on.
 
 ---
 
-## 8. Related Documents
+## 8. CPU-Cached Memory on the Raspberry Pi 5
+
+The VideoCore driver gives its V3D 7.1 two memory types, both device local and host visible. The V3D 4.2 (Raspberry Pi 4) has the first only.
+
+| Type | Flags besides device local and host visible | CPU mapping | For |
+| --- | --- | --- | --- |
+| 0 | host coherent | Normal non-cacheable, in the kernel and in every process | everything |
+| 1 | host cached | cached, in the kernel and in every process | an NV12 image whose usage is only `SAMPLED` and `TRANSFER_SRC`; the display may scan such a picture out |
+
+Rules that keep type 1 coherent with devices that do not snoop the CPU's caches:
+
+- One memory has one CPU mapping type for its whole life. A repeated export and an import name the same type; an export whose description names another type is refused, and an import that does is refused as an invalid external handle.
+- The kernel cleans a new run's zeros to RAM before the GPU or the display can read it, and cleans an imported cached run again.
+- The GPU and the video block never write a cached run: binding any other resource, or a video session picture, to type 1 fails, and the copy paths refuse a cached run.
+- The application makes its writes visible with `vkFlushMappedMemoryRanges`, which cleans the lines of the range (`dc cvac`, then one `dsb sy`); `VK_WHOLE_SIZE` ends at the end of the mapping. No device writes type 1, so `vkInvalidateMappedMemoryRanges` checks the range and succeeds without a cache operation.
+- A thread may move to another CPU between its cleans and its `dsb`, so the context switch completes the departing CPU's maintenance first.
+- libvulkan shows noncoherent host-visible types only where it can clean the caches itself (zedBSD on arm64); elsewhere it hides them.
+
+## 9. Related Documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Session management and graphical login](session-management.md)

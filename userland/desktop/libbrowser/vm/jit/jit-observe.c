@@ -29,6 +29,7 @@
  */
 
 #include "vm/jit/baseline.h"
+#include "vm/jit/opt.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 #include "base/base.h"
@@ -73,7 +74,9 @@ static struct jit_observe_dump jit_observe_dump;
 
 static int jit_observe_begin(const char *directory);
 static void jit_observe_end(void);
-static int jit_observe_code(const char *directory, const struct vm_code *code, const struct vm_jit_baseline *baseline);
+static void jit_observe_dump_code(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
+static int jit_observe_code(const char *directory, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
+static size_t jit_observe_size(const struct vm_jit_baseline *baseline);
 static int jit_observe_bytes(uint32_t number, const struct vm_jit_baseline *baseline);
 static int jit_observe_text(uint32_t number, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
 static int jit_observe_map(const struct vm_jit_baseline *baseline, const char *name);
@@ -92,24 +95,34 @@ vm_jit_observe_placed(
 	const struct vm_code *code,
 	const struct vm_jit_baseline *baseline)
 {
-	char *directory;
-	int error;
+	char name[VM_JIT_OBSERVE_NAME_MAX];
 
-	/* No directory to dump into. */
-	directory = heap->jit.config.dump;
-	if (directory[0] == '\0')
-		return;
+	vm_jit_observe_name(code, name);
+	jit_observe_dump_code(heap, code, baseline, name);
+}
 
-	/* The files, one heap's at a time. */
-	error = wb_static_mutex_lock(&jit_observe_lock);
-	if (error == 0) {
-		error = jit_observe_code(directory, code, baseline);
-		wb_static_mutex_unlock(&jit_observe_lock);
-	}
+/*
+ * Writes a version's code when a dump is asked for, as a unit's baseline code
+ * is, with no lines of its instructions and its instruction's offset after
+ * its name.
+ */
+void
+vm_jit_observe_opt_placed(
+	struct vm_heap *heap,
+	const struct vm_code *code,
+	const struct vm_jit_opt *version)
+{
+	struct vm_jit_baseline view;
+	char unit[VM_JIT_OBSERVE_NAME_MAX];
+	char name[VM_JIT_OBSERVE_NAME_MAX + 24U];
 
-	/* A dump that ended is not looked at again. */
-	if (error != 0)
-		directory[0] = '\0';
+	memset(&view, 0, sizeof(view));
+	view.code = version->code;
+	view.size = version->size;
+	view.unwind = version->unwind;
+	vm_jit_observe_name(code, unit);
+	(void)snprintf(name, sizeof(name), "%s#opt@%" PRIu32, unit, version->pc);
+	jit_observe_dump_code(heap, code, &view, name);
 }
 
 /*
@@ -239,14 +252,42 @@ jit_observe_end(void)
 	jit_observe_dump.state = JIT_OBSERVE_ENDED;
 }
 
+/* Writes one code to the dump of a heap that asks for one, one heap's at a time. */
+static void
+jit_observe_dump_code(
+	struct vm_heap *heap,
+	const struct vm_code *code,
+	const struct vm_jit_baseline *baseline,
+	const char *name)
+{
+	char *directory;
+	int error;
+
+	/* No directory to dump into. */
+	directory = heap->jit.config.dump;
+	if (directory[0] == '\0')
+		return;
+
+	/* The files. */
+	error = wb_static_mutex_lock(&jit_observe_lock);
+	if (error == 0) {
+		error = jit_observe_code(directory, code, baseline, name);
+		wb_static_mutex_unlock(&jit_observe_lock);
+	}
+
+	/* A dump that ended is not looked at again. */
+	if (error != 0)
+		directory[0] = '\0';
+}
+
 /* Writes one code to the process's dump, begun in directory if it is not yet: 0, or -1 when the heap's dump is over. */
 static int
 jit_observe_code(
 	const char *directory,
 	const struct vm_code *code,
-	const struct vm_jit_baseline *baseline)
+	const struct vm_jit_baseline *baseline,
+	const char *name)
 {
-	char name[VM_JIT_OBSERVE_NAME_MAX];
 	struct jit_observe_dump *dump;
 	uint32_t number;
 	int error;
@@ -272,7 +313,6 @@ jit_observe_code(
 	/* The files, one after the other. */
 	number = dump->next;
 	dump->next++;
-	vm_jit_observe_name(code, name);
 	error = jit_observe_bytes(number, baseline);
 	if (error == 0)
 		error = jit_observe_text(number, code, baseline, name);
@@ -289,6 +329,19 @@ jit_observe_code(
 	return 0;
 }
 
+/* Gives the bytes of a unit's machine code, without the unwind data after it. */
+static size_t
+jit_observe_size(
+	const struct vm_jit_baseline *baseline)
+{
+	/* The data begin where the code ends. */
+	if (baseline->unwind != 0U)
+		return baseline->unwind;
+
+	/* All of it is code. */
+	return baseline->size;
+}
+
 /* Writes the machine code's bytes to a file of its own: 0, or -1. */
 static int
 jit_observe_bytes(
@@ -298,6 +351,7 @@ jit_observe_bytes(
 	char path[JIT_OBSERVE_PATH_MAX];
 	FILE *file;
 	size_t written;
+	size_t size;
 	int error;
 
 	/* The file. */
@@ -307,9 +361,10 @@ jit_observe_bytes(
 		return -1;
 
 	/* The bytes, as they are in the region. */
-	written = fwrite(baseline->code, 1U, baseline->size, file);
+	size = jit_observe_size(baseline);
+	written = fwrite(baseline->code, 1U, size, file);
 	error = fclose(file);
-	if (written != baseline->size || error != 0)
+	if (written != size || error != 0)
 		return -1;
 
 	/* Succeeded: the bytes are in the file. */
@@ -327,6 +382,7 @@ jit_observe_text(
 	char path[JIT_OBSERVE_PATH_MAX];
 	const char *mark;
 	FILE *file;
+	size_t size;
 	uint32_t entry;
 	uint32_t pc;
 	int failed;
@@ -339,8 +395,9 @@ jit_observe_text(
 		return -1;
 
 	/* The unit, and the names of the columns. */
+	size = jit_observe_size(baseline);
 	fprintf(file, "# js:%s\n", name);
-	fprintf(file, "# address %" PRIxPTR " bytes %zu words %" PRIu32 "\n", (uintptr_t)baseline->code, baseline->size, baseline->word_count);
+	fprintf(file, "# address %" PRIxPTR " bytes %zu words %" PRIu32 "\n", (uintptr_t)baseline->code, size, baseline->word_count);
 	fprintf(file, "# pc opcode offset\n");
 
 	/* A line for each instruction (the map has an entry at an instruction's head only), marked when the code leaves it to the step. */
@@ -371,12 +428,14 @@ jit_observe_map(
 	const char *name)
 {
 	FILE *map;
+	size_t size;
 	int failed;
 	int error;
 
 	/* The address and the size without a prefix, then the name; out at once, for the process may end by a signal. */
 	map = jit_observe_dump.map;
-	fprintf(map, "%" PRIxPTR " %zx js:%s\n", (uintptr_t)baseline->code, baseline->size, name);
+	size = jit_observe_size(baseline);
+	fprintf(map, "%" PRIxPTR " %zx js:%s\n", (uintptr_t)baseline->code, size, name);
 	error = fflush(map);
 	failed = ferror(map);
 	if (failed != 0 || error != 0)

@@ -12,6 +12,7 @@
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
+#include "drivers/gpu/videocore/buffer-pool.h"
 #include "drivers/gpu/videocore/native-state.h"
 #include "drivers/gpu/videocore/native-storage.h"
 
@@ -137,6 +138,13 @@ bcm2711_native_storage_create_as(
 
 	/* Cached private storage has no exported user alias and is explicitly cleaned before device reads. */
 	error = bcm2711_buffer_create(bytes, limit, 4096U, &buffer);
+
+	/* Without a run for it, the idle snapshots and views give theirs back, and it is asked for once more. */
+	if (error == ENOMEM && space->snapshot_bytes + space->cache_bytes != 0) {
+		error = bcm2711_native_storage_drain(space);
+		if (error == 0)
+			error = bcm2711_buffer_create(bytes, limit, 4096U, &buffer);
+	}
 	if (error != 0) {
 		kern_free(created);
 		return error;
@@ -341,18 +349,29 @@ bcm2711_native_storage_release(
 }
 
 /*
- * Unmaps every cached idle upload view.
+ * Unmaps every cached idle upload view and every unused snapshot.
  *
  * Recovery calls this after the native reset and before reclaiming
- * translations, so no cached reference keeps a VA reservation alive.
+ * translations, so no cached reference keeps a VA reservation alive.  An
+ * allocation that found no run calls it to have their RAM back, which is free
+ * on return: a caller's open batch is ended here and begun again (no job runs
+ * inside one).  On an error it may stay closed, and the caller's end fails.
  */
 int
 bcm2711_native_storage_drain(
 	struct bcm2711_v3d_space *space)
 {
 	struct bcm2711_v3d_view *view;
+	bool resume;
+	int batch;
 	int first;
 	int error;
+
+	/* Gathers the withdrawals in one batch; an engine that admits none leaves each release to itself. */
+	resume = space->deferred;
+	batch = 0;
+	if (!resume)
+		batch = bcm2711_v3d_memory_begin(space);
 
 	/* Unused snapshots go first, so their pixels join the idle views released below. */
 	first = snapshot_evict(space, 0, true);
@@ -378,11 +397,57 @@ bcm2711_native_storage_drain(
 			first = error;
 	}
 
+	/* One flush precedes the return of every run, then a caller's batch goes on. */
+	if (batch == 0) {
+		error = bcm2711_v3d_memory_end(space);
+		if (error == 0 && resume)
+			error = bcm2711_v3d_memory_begin(space);
+		if (first == 0 && error != 0)
+			first = error;
+	}
+
 	/* Reports the first failed release. */
 	if (first != 0)
 		return first;
 
 	/* Succeeded: no cached view holds a translation. */
+	return 0;
+}
+
+/*
+ * Drops each unused snapshot of a source nothing else holds, so that a run
+ * whose last view was released is not kept for the copy made of it.  The
+ * pixels join the idle views.  Nothing is dropped on an engine that is not
+ * ready or has faulted: a release there only fails, which would fail the
+ * caller too, and recovery drops every snapshot after its reset.
+ */
+int
+bcm2711_native_snapshot_prune(
+	struct bcm2711_v3d_space *space)
+{
+	unsigned long enabled;
+	bool healthy;
+	int error;
+
+	/* Every asynchronous fault is recorded under the native IRQ guard. */
+	enabled = spin_lock_irqsave(&space->native->hardware.guard);
+
+	healthy = false;
+	if (space->native->hardware.ready && !space->native->hardware.faulted)
+		healthy = true;
+
+	spin_unlock_irqrestore(&space->native->hardware.guard, enabled);
+
+	/* The dead copies wait for recovery. */
+	if (!healthy)
+		return 0;
+
+	/* Room for nothing new: only the dead sources' snapshots go. */
+	error = snapshot_evict(space, 0, false);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: no unused snapshot keeps a source of its own. */
 	return 0;
 }
 
@@ -602,6 +667,7 @@ bcm2711_native_snapshot_get_levels(
 	snapshot->next = space->snapshots;
 	space->snapshots = snapshot;
 	space->snapshot_bytes += snapshot->pixels->view->bytes;
+	bcm2711_buffer_pool_snapshots(space->snapshot_bytes);
 	*result = snapshot;
 
 	/* Succeeded: the caller samples the snapshot's pixels until its draw retires. */
@@ -715,6 +781,7 @@ bcm2711_native_snapshot_get_indices(
 	snapshot->next = space->snapshots;
 	space->snapshots = snapshot;
 	space->snapshot_bytes += snapshot->pixels->view->bytes;
+	bcm2711_buffer_pool_snapshots(space->snapshot_bytes);
 	if (error != 0)
 		return error;
 
@@ -846,12 +913,18 @@ cache_put(
 	struct bcm2711_v3d_view *view,
 	bool clean)
 {
-	/* Only a sole, healthy, cached-RAM private view of bounded size is kept. */
+	/*
+	 * Only a sole, healthy, cached-RAM private view of bounded size is kept.
+	 * A view whose run came from the driver's buffer pool goes back at once:
+	 * an idle one kept here would hold low RAM that the pool was set aside to
+	 * give to later placements.
+	 */
 	if (view->references != 1 ||
 	    view->quarantined ||
 	    view->pending_release ||
 	    view->buffer == NULL ||
-	    view->buffer->uncached)
+	    view->buffer->uncached ||
+	    view->buffer->pooled)
 		return false;
 	if (view->bytes > NATIVE_CACHE_VIEW_BYTES || space->cache_bytes + view->bytes > space->cache_limit)
 		return false;
@@ -1185,6 +1258,7 @@ snapshot_release(
 	 * them since the session that made them.
 	 */
 	space->snapshot_bytes -= snapshot->pixels->view->bytes;
+	bcm2711_buffer_pool_snapshots(space->snapshot_bytes);
 	snapshot->pixels->owner = 0;
 	error = bcm2711_native_storage_release(space, &snapshot->pixels, true);
 	bcm2711_buffer_release(snapshot->buffer);

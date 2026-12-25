@@ -6,7 +6,9 @@
  */
 
 /*
- * The transform coefficient decoding of the software H.264 decoder (8.5).
+ * The transform coefficient decoding of the software H.264 decoder (8.5),
+ * and the C entries of the residual of the table of sample operations
+ * (h264sw-dsp.h).
  */
 
 #include "h264sw-transform.h"
@@ -70,12 +72,16 @@ h264sw_levelscale_init(
 	unsigned row;
 	unsigned column;
 	unsigned k;
+	unsigned narrow;
 
 	/* Refuses a missing argument without touching the output. */
 	if (levelscale == NULL)
 		return;
 	if (scaling == NULL)
 		return;
+
+	/* Takes every value as inside the narrow range until a list shows one outside it. */
+	levelscale->narrow = 1;
 
 	/* Derives LevelScale4x4 for each of the six 4x4 lists. */
 	for (list = 0; list < 6U; list++) {
@@ -103,6 +109,11 @@ h264sw_levelscale_init(
 				/* Stores the product of the weight and the normalization (8-313). */
 				levelscale->scale4x4[list][m][position] = weight4x4[position] * (int32_t)h264sw_norm4x4[m][k];
 			}
+
+			/* Records a value too large for the int32_t product with a level. */
+			narrow = transform_scale_narrow(levelscale->scale4x4[list][m], 16U);
+			if (narrow == 0U)
+				levelscale->narrow = 0;
 		}
 	}
 
@@ -123,6 +134,11 @@ h264sw_levelscale_init(
 				/* Stores the product of the weight and the normalization (8-316). */
 				levelscale->scale8x8[list][m][position] = weight8x8[position] * (int32_t)h264sw_norm8x8[m][k];
 			}
+
+			/* Records a value too large for the int32_t product with a level. */
+			narrow = transform_scale_narrow(levelscale->scale8x8[list][m], 64U);
+			if (narrow == 0U)
+				levelscale->narrow = 0;
 		}
 	}
 }
@@ -591,6 +607,74 @@ h264sw_add_residual(
 		for (row = 0; row < 8U; row++)
 			transform_add_row(&pred[row * pred_stride], &residual[row * 8U], &out[row * out_stride], 8U);
 	}
+}
+
+/*
+ * Adds the residual of one 4x4 block to the samples already in the frame.
+ *
+ * The specification is the comment of the declaration in
+ * h264sw-transform.h.
+ */
+void
+h264sw_residual4x4_c(
+	const int16_t *coeffs,
+	int dc_present,
+	int32_t dc,
+	const int32_t *scale,
+	int qp,
+	uint8_t *dst,
+	size_t stride)
+{
+	int32_t block[16];
+	unsigned index;
+
+	/* Places the levels in raster order (8.5.6), or starts from zero for a block that has only a DC. */
+	if (coeffs != NULL) {
+		/* Puts the level at each scan position at the raster position of that position. */
+		for (index = 0; index < 16U; index++)
+			block[h264sw_zigzag4x4[index]] = coeffs[index];
+	} else {
+		/* Clears every coefficient. */
+		for (index = 0; index < 16U; index++)
+			block[index] = 0;
+	}
+
+	/* The DC of an Intra_16x16 or chroma block comes from its own transform (8.5.10, 8.5.11). */
+	if (dc_present != 0)
+		block[0] = dc;
+
+	/* Scales the levels, transforms them and adds the residual to the prediction (8.5.12, 8.5.14). */
+	h264sw_scale4x4(block, scale, qp, dc_present);
+	h264sw_idct4x4(block);
+	h264sw_add_residual(dst, stride, block, 4U, dst, stride);
+}
+
+/*
+ * Adds the residual of one 8x8 block of 64 levels in scan order to the
+ * samples already in the frame.
+ *
+ * The specification is the comment of the declaration in
+ * h264sw-transform.h.
+ */
+void
+h264sw_residual8x8_c(
+	const int16_t *coeffs,
+	const int32_t *scale,
+	int qp,
+	uint8_t *dst,
+	size_t stride)
+{
+	int32_t block[64];
+	unsigned index;
+
+	/* Places the levels in raster order (8.5.7). */
+	for (index = 0; index < 64U; index++)
+		block[h264sw_zigzag8x8[index]] = coeffs[index];
+
+	/* Scales the levels, transforms them and adds the residual to the prediction (8.5.13, 8.5.14). */
+	h264sw_scale8x8(block, scale, qp);
+	h264sw_idct8x8(block);
+	h264sw_add_residual(dst, stride, block, 8U, dst, stride);
 }
 
 /*

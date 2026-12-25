@@ -232,3 +232,26 @@ file (a language, optionally with a territory, a UTF-8 codeset and a modifier)
 is a UTF-8 locale that keeps the name given; its collating sequence and its
 formats are those of the `C` locale, and programs with translations use its
 language. A name of another codeset or form fails.
+
+## License texts
+
+- Every image carries the license texts of what it holds, one directory for
+  each package or license under `/usr/share/licenses/NAME` (added packages
+  under `/usr/local/share/licenses/NAME`). Each directory has an index,
+  `+LICENSE` (form: `licenses(5)`), that names every text in it; Settings
+  lists the licenses from these indexes.
+- The indexes of the system are written by hand in
+  `userland/base/licenses/NAME/+LICENSE`. Whatever installs a text into a
+  directory installs its index on the same list: the rootfs rule
+  (`mk/rootfs.mk`) for what every image holds (zedBSD and the Unicode data),
+  else the package's Makefile. A directory that two packages fill takes the
+  index and the texts from the same sources.
+- A change of what a package installs there (a text added, removed or renamed,
+  a component's version) changes the index in the same commit.
+- The rule that makes the root's tree checks all of them at its end
+  (`mk/tools/rootfs-licenses.py`): a directory with no index, a wrong index, a
+  text no item names and an item whose text is missing stop the build. The
+  packages of `CONFIG_IMAGE_PACKAGES` are installed after it and are not
+  checked there.
+- `mk/tools/release/license-inventory.py` finds what is missing altogether
+  (a component in the image whose text is not).

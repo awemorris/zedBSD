@@ -223,6 +223,9 @@ enum css_declared_unit {
 	CSS_DUNIT_EM,
 	CSS_DUNIT_REM,
 	CSS_DUNIT_EX,
+	CSS_DUNIT_REX,
+	CSS_DUNIT_CAP,
+	CSS_DUNIT_RCAP,
 	CSS_DUNIT_PERCENT,
 	CSS_DUNIT_PT,
 	CSS_DUNIT_PC,
@@ -245,6 +248,13 @@ enum css_declared_unit {
 	CSS_DUNIT_VB,
 	CSS_DUNIT_Q
 };
+
+/*
+ * Fallback ratios of font-relative length units to an em when font metrics are
+ * not queried: ex/ch/rex/rch use half an em, and cap/rcap use 0.66 of an em.
+ */
+#define CSS_FONT_EX_RATIO	0.5f
+#define CSS_FONT_CAP_RATIO	0.66f
 
 /*
  * The properties this pass knows (longhands; shorthands expand into
@@ -481,6 +491,9 @@ enum css_property {
 	CSS_PROP_BREAK_AFTER,
 	CSS_PROP_BREAK_INSIDE,
 	CSS_PROP_TEXT_OVERFLOW,
+	/* -webkit-line-clamp: none or a count of lines; -webkit-box-orient: the way a legacy box stacks. */
+	CSS_PROP_LINE_CLAMP,
+	CSS_PROP_BOX_ORIENT,
 	CSS_PROP_WORD_BREAK,
 	CSS_PROP_OVERFLOW_WRAP,
 	CSS_PROP_RUBY_POSITION,
@@ -498,6 +511,8 @@ enum css_property {
 	CSS_PROP_STROKE_LINECAP,
 	CSS_PROP_STROKE_LINEJOIN,
 	CSS_PROP_STROKE_MITERLIMIT,
+	CSS_PROP_STROKE_DASHOFFSET,
+	CSS_PROP_STROKE_DASHARRAY,
 	CSS_PROP_FILL_RULE,
 	CSS_PROP_TEXT_ANCHOR,
 	CSS_PROP_DOMINANT_BASELINE,
@@ -695,6 +710,8 @@ struct css_calc_sum {
 	float percent;
 	/* A direct percentage keeps its type even after its coefficient becomes zero. */
 	int has_percent;
+	/* Non-zero when a length sum was divided by a px length to form a unitless ratio. */
+	int is_ratio;
 	float em;
 	float ex;
 	float rem;
@@ -1556,6 +1573,8 @@ int css_wide_keyword(const struct css_token *token, struct css_value *value);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
+/* Looks up a CSS named color (ASCII case-insensitive); returns 0 and its 24-bit RGB, or ENOENT. */
+int css_named_color_rgb(const uint16_t *text, size_t length, uint32_t *rgb);
 /*
  * Reads one length or percentage, a single token or a calc(), min(), max() or clamp(), into a declared value (the
  * calculation in the parse's arena); EINVAL for another value, or ENOMEM.
@@ -1656,6 +1675,19 @@ struct css_color {
 /* Packs a color to 8-bit sRGB (0xAARRGGBB, each channel clipped to the gamut) and unpacks it; CSS_CURRENT_COLOR is currentcolor. */
 uint32_t css_color_pack(const struct css_color *color);
 void css_color_unpack(uint32_t packed, struct css_color *color);
+
+/* Avoids turning a non-keyword transparent color into the currentcolor sentinel. */
+static inline uint32_t
+css_color_avoid_sentinel(
+	uint32_t color)
+{
+	/* Clears the low bit when a packed transparent color matches currentcolor. */
+	if (color == CSS_CURRENT_COLOR)
+		return 0;
+
+	/* Keeps any other packed color unchanged. */
+	return color;
+}
 
 int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);

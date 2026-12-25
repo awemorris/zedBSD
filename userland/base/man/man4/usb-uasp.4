@@ -40,13 +40,34 @@ are those of
 .BR usb-storage (4).
 The driver reads and writes with the 16-byte forms of the SCSI commands.
 .PP
-When a write or a cache flush fails, or the transport cannot be brought back for
-one, the driver cannot tell what reached the medium.
+A read or a write of a published disk is given 30 seconds and a cache flush 60
+seconds; one that runs past its limit fails like any other that could not be
+confirmed.
+.PP
+When the device reports a medium error for a write, such as a bad sector, only
+the blocks of that write are lost.
+The write fails with
+.BR EIO ,
+and the disk takes later writes and flushes as before.
+A report that names a block outside the write is not of this kind, and is
+handled as below.
+.PP
+When a write fails in any other way, or a cache flush fails, or the transport
+cannot be brought back for one, the driver cannot tell what reached the medium.
+The same holds when the device tells, with any later command, that it lost a
+write that had succeeded (a deferred error).
 That request returns the error it met, and every later write and flush of the
 disk fails with
 .BR EROFS ,
 so that a file system on it stops writing, until the disk is published again:
 the medium is inserted again, or the device is attached again.
+A device that keeps written data in its cache may report a bad sector only at
+the flush, which is such a failure.
+.PP
+A write may take up to 30 seconds and a flush up to 60, since a disk may try a
+bad sector for that long.
+While such a disk still has failing writes to give up, an unmount or a shutdown
+can take several minutes.
 .PP
 For a device that reports a removable medium, a thread of the driver looks at
 the device once a second to follow the medium.
@@ -62,12 +83,24 @@ The policy is 0 when the driver cannot make a write permanent, and 1, 2 or 3
 when it flushes with SYNCHRONIZE CACHE, relies on a write cache that is off, or
 uses forced unit access.
 .TP
+.BI "usb-uas: sd" X ": the medium did not take a write (lba=" l " blocks=" n " sense=" k/a/q )
+The device reported a medium error for the blocks from
+.I l
+on.
+That write failed, and the disk goes on.
+.TP
 .BI "usb-uas: sd" X ": a write or a flush could not be proven (error " e "): the disk refuses writes until its medium is published again"
 Writes and flushes fail with
 .B EROFS
 from now on.
 Once the driver has marked the medium as gone the message is not logged; a disk
 that is pulled out may still log it before that.
+.TP
+.BI "usb-uas: sd" X ": the device lost a write it had taken (sense=" k/a/q "): the disk refuses writes until its medium is published again"
+The device told so with a later command.
+Writes and flushes fail with
+.B EROFS
+from now on.
 .TP
 .BI "usb-uas: attach error=" e "; owner retained for stop"
 The attach failed in a way that left the device to be stopped when it is

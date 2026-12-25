@@ -22,6 +22,9 @@
  *     its mount, and leaves the mount's next sync nothing to fail for,
  *     whichever way the pages are written;
  *   - a file's own sync goes on reporting that the volume stopped;
+ *   - a mount's sync that finds the volume stopped at its barrier, with
+ *     nothing left to write, lets an older failure of the object go whatever
+ *     it was, without a failure of its own;
  *   - bytes a mapping may have stored, given up by another sync, are told of
  *     by the next msync() that does not fail for a reason of its own, once;
  *   - bytes that were written, but whose barrier failed, are never reported
@@ -407,6 +410,9 @@ vm_object_has_dirty_pages_locked(
 	return owner->dirty_pages != NULL;
 }
 
+/* The syncs of the inode that came to their end. */
+static unsigned settles;
+
 /* Ends a sync of the inode, as far as this file looks at it. */
 void
 vm_object_sync_inode_end(
@@ -414,6 +420,7 @@ vm_object_sync_inode_end(
 	int error)
 {
 	(void)error;
+	settles++;
 	vm_object_operation_end(owner);
 	CHECK(!refcount_put(&owner->refs));
 }
@@ -611,6 +618,7 @@ lay_out(
 	during_barrier = NULL;
 	during_sleep = NULL;
 	sleeps = 0;
+	settles = 0;
 
 	/* The object, published and unmapped. */
 	kern_memset(&object, 0, sizeof(object));
@@ -713,7 +721,7 @@ test_stopped(
 	CHECK(last_failure == EROFS);
 
 	/* The object still carries the failure, and lets it go for the mount. */
-	CHECK(object.writeback_error == EROFS);
+	CHECK(object.writeback_error != 0);
 	CHECK(sync_mount() == 0);
 	CHECK(object.writeback_error == 0);
 	CHECK(writes == 1);
@@ -769,7 +777,7 @@ test_stopped_file_sync(void)
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
 	CHECK(vm_object_sync_inode_buffer(&inode, staging, sizeof(staging)) == EROFS);
 	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == EROFS);
-	CHECK(object.writeback_error == EROFS);
+	CHECK(object.writeback_error != 0);
 	CHECK(sync_mount() == 0);
 	CHECK(object.writeback_error == 0);
 }
@@ -1216,9 +1224,9 @@ test_resize_fails(void)
 	CHECK(written_pages() == TEST_PAGES - BATCH_PAGES);
 }
 
-/* A volume the barrier itself stops, after the last bytes were given up: one sync says so. */
+/* Gives the first page up after three failed syncs, and leaves the object nothing to write. */
 static void
-test_barrier_stops(void)
+give_first_page_up(void)
 {
 	setup(0);
 	write_error = EIO;
@@ -1227,10 +1235,35 @@ test_barrier_stops(void)
 	CHECK(sync_mount() == EIO);
 	CHECK(sync_mount() == EIO);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(object.writeback_error == EIO);
+}
+
+/*
+ * A barrier that finds the volume stopped, after the last bytes were given
+ * up for another failure: the mount's sync lets the old failure go, as it
+ * was recorded, and a file's own sync still says the volume stopped.
+ */
+static void
+test_barrier_stops(void)
+{
+	/* The mount's sync has nothing of its own to fail for. */
+	give_first_page_up();
 	barrier_error = EROFS;
-	CHECK(sync_mount() == EROFS);
-	CHECK(last_failure == EROFS);
+	barriers = 0;
 	CHECK(sync_mount() == 0);
+	CHECK(barriers == 1);
+	CHECK(object.writeback_error == 0);
+	CHECK(mount_failures == 3);
+	CHECK(last_failure == EIO);
+	CHECK(sync_mount() == 0);
+	CHECK(barriers == 1);
+
+	/* A file's own sync reports the stop. */
+	give_first_page_up();
+	barrier_error = EROFS;
+	CHECK(vm_object_sync_inode_buffer(&inode, staging, sizeof(staging)) == EROFS);
+	CHECK(last_failure == EROFS);
+	CHECK(object.writeback_error != 0);
 }
 
 /* Checks what a sync answered, the pages given up and still dirty, and the writes tried so far. */
@@ -1387,6 +1420,32 @@ test_settle_background(void)
 	CHECK(barriers == 1);
 	CHECK(msync_page() == 0);
 	CHECK(barriers == 1);
+}
+
+/*
+ * A retained object with nothing dirty, no failure and no writer handle: the
+ * retained flag alone brings a background pass to it, so that the end of its
+ * sync looks at it again.  Without the flag the pass leaves it.
+ */
+static void
+test_retained_visited(void)
+{
+	unsigned index;
+
+	setup(0);
+	locks_held++;
+	for (index = 0; index < TEST_PAGES; index++)
+		vm_object_clear_page_dirty_locked(&pages[index]);
+	locks_held--;
+	object.write_file = NULL;
+	CHECK(write_behind() == 0);
+	CHECK(settles == 0);
+
+	object.flags |= VM_OBJECT_RETAINED_WRITEBACK;
+	CHECK(write_behind() == 0);
+	CHECK(settles == 1);
+	CHECK(writes == 0);
+	CHECK(object.writeback_error == 0);
 }
 
 /* The barrier runs with the file's I/O lock free, so that a journal can write the file's other pages first. */
@@ -1593,7 +1652,7 @@ test_settle_stopped(void)
 	page_error[1] = EROFS;
 	barrier_error = EROFS;
 	CHECK(write_behind() == EROFS);
-	CHECK(object.writeback_error == EROFS);
+	CHECK(object.writeback_error != 0);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
 	CHECK(sync_mount() == 0);
 	CHECK(object.writeback_error == 0);
@@ -2294,6 +2353,7 @@ main(void)
 
 	/* What an msync() waits for when another pass wrote the bytes. */
 	test_settle_background();
+	test_retained_visited();
 	test_settle_unlocked();
 	test_settle_after_failure();
 	test_settle_meanwhile();

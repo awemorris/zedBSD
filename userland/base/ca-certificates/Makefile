@@ -111,6 +111,7 @@ $(eval \
 		custom, \
 		/etc/ssl/cert.pem=$(CA_CERTIFICATES_DISTFILE) \
 		/usr/share/licenses/ca-certificates/MPL-2.0.txt=$(CA_CERTIFICATES_LICENSE) \
+		/usr/share/licenses/ca-certificates/+LICENSE=userland/base/licenses/ca-certificates/+LICENSE \
 	)\
 )
 

@@ -20,7 +20,9 @@
  * and lays the page out again.  A <style> element's sheet is kept by its
  * text, so a script that changes the document does not make the page
  * parse its sheets again; one no element has any more is dropped when the
- * page is next styled.  A <link>'s CSSOM sheet (link.sheet) is made from
+ * page is next styled.  A change of a shadow tree's set of sheets takes only
+ * the changed trees' sheets out of the page's engine and puts them in anew
+ * (page_sheets_sync).  A <link>'s CSSOM sheet (link.sheet) is made from
  * the external sheet's text this table keeps; the cascade uses the text
  * it was edited to (a text entry of this table for the page's own link, a
  * sheet of its own engine for a frame's), or nothing when it is disabled.
@@ -31,6 +33,7 @@
 #include "net/net.h"
 #include "base/stats.h"
 #include "base/job.h"
+#include "css/css.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -96,6 +99,9 @@ struct page_sheet {
 	 * (NULL: none): each document that links it decides by its own origin whether it may read the rules.
 	 */
 	char *final_url;
+
+	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
+	int origin_changes;
 	char *headers;
 	size_t headers_length;
 	/* The referrer policy of its request (a NET_REFERRER_*; 0: the document's): the link's referrerpolicy that first named it. */
@@ -139,9 +145,46 @@ struct page_sheet_job {
 	int taken;
 };
 
-static int sheets_add_adopted(struct page *page, struct dom_node *root);
-static int sheets_walk(struct page *page, struct dom_node *node, int depth);
-static int sheets_add_style(struct page *page, struct dom_element *element);
+/* A sheet collected from a changed shadow tree, until the engine takes it in (the page's table keeps the entry meanwhile). */
+struct sheets_pending {
+	struct page_sheet *entry;
+	/* The element's media list, kept by the engine (NULL: none). */
+	const struct css_media *media;
+	/* The style element, or the owner of an adopted sheet. */
+	struct dom_element *element;
+	/* Set for an adopted sheet, and the shadow root that adopted it (NULL: the document did). */
+	int adopted;
+	struct dom_node *scope;
+};
+
+/*
+ * One walk of the page's document that collects sheets: all of them into a new engine, or those of the shadow trees whose
+ * sets changed since the engine's were collected.
+ */
+struct sheets_gathering {
+	struct page *page;
+	/* The trees the engine has (NULL: it is new, and every sheet goes straight into it). */
+	const struct bind_style_trees *before;
+	/* The shadow trees met by the walk. */
+	struct bind_style_trees *trees;
+	/* The sheets of the changed trees (struct sheets_pending), when before is set. */
+	struct wb_vector pending;
+	/* Every place a sheet is added in, in order (struct bind_style_place). */
+	struct wb_vector order;
+	/* The tree being walked (the document's node, or a shadow root), and whether its sheets are collected. */
+	struct dom_node *root;
+	int take;
+};
+
+static int sheets_gather_document(struct sheets_gathering *gathering);
+static int sheets_add_adopted(struct sheets_gathering *gathering, struct dom_node *root);
+static int sheets_walk(struct sheets_gathering *gathering, struct dom_node *node, int depth);
+static int sheets_walk_shadow(struct sheets_gathering *gathering, struct dom_node *root, int depth);
+static int sheets_place(struct sheets_gathering *gathering, const struct dom_element *element);
+static void sheets_note_wide(struct sheets_gathering *gathering, unsigned wide);
+static int sheets_add_style(struct sheets_gathering *gathering, struct dom_element *element, int adopted);
+static int sheets_put_style(struct page *page, const struct sheets_pending *pending);
+static int sheets_style_entry(struct page *page, struct dom_element *element, struct page_sheet **found);
 static int sheets_add_link(struct page *page, struct dom_element *element);
 static int sheets_is_style_preload(const struct dom_element *element);
 static int sheets_is_stylesheet_link(const struct dom_element *element);
@@ -168,7 +211,7 @@ static int sheets_css_mime(const struct wb_buffer *content_type);
 static void sheets_fetch_imports(struct page *page, struct page_sheet *entry);
 static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
-static void sheets_origin(struct page_sheet *entry, const char *final_url, const char *headers, size_t length);
+static void sheets_origin(struct page_sheet *entry, const char *final_url, int origin_changes, const char *headers, size_t length);
 static int sheets_edited_entry(struct page *page, struct wb_units *units, const char *base, struct page_sheet **found);
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 
@@ -193,12 +236,15 @@ page_sheets_init(
  * Lends the page's sheets to its style engine in cascade order: every
  * <style> and <link rel=stylesheet> of the document in tree order, each
  * after the sheets its @import rules name.  Sheets not fetched yet start
- * fetching (the page is styled again when they arrive).
+ * fetching (the page is styled again when they arrive).  The shadow trees
+ * whose sheets go in are noted in trees, which starts empty.
  */
 int
 page_sheets_add(
-	struct page *page)
+	struct page *page,
+	struct bind_style_trees *trees)
 {
+	struct sheets_gathering gathering;
 	size_t index;
 	int error;
 
@@ -206,13 +252,19 @@ page_sheets_add(
 	page->styling++;
 	page->styled_sheets = page->sheets_generation;
 
-	/* The document's sheets in tree order. */
-	error = sheets_walk(page, &page->document->node, 0);
-	if (error != 0)
-		return error;
+	/* The document's sheets in tree order, then the constructed ones it adopted, those of the shadow trees too. */
+	memset(&gathering, 0, sizeof(gathering));
+	gathering.page = page;
+	gathering.trees = trees;
+	wb_vector_init(&gathering.pending, sizeof(struct sheets_pending));
+	wb_vector_init(&gathering.order, sizeof(struct bind_style_place));
+	error = sheets_gather_document(&gathering);
+	if (error == 0)
+		bind_style_trees_note_order(trees, &gathering.order);
 
-	/* The constructed sheets the document adopted come after them. */
-	error = sheets_add_adopted(page, &page->document->node);
+	/* The walk's lists go. */
+	wb_vector_release(&gathering.order);
+	wb_vector_release(&gathering.pending);
 	if (error != 0)
 		return error;
 
@@ -230,6 +282,84 @@ page_sheets_add(
 
 	/* Succeeded: the engine has the page's sheets. */
 	return 0;
+}
+
+/*
+ * Brings the page's engine up to the shadow trees whose sets of sheets changed
+ * since they were collected: the sheets of the changed and gone trees are
+ * taken out of the engine and the changed trees' are put in.  *why tells why
+ * the engine is to be made again instead (NULL when it was brought up).  The
+ * load events the new sheets queue wait for page_sheets_fire_links.
+ */
+void
+page_sheets_sync(
+	struct page *page,
+	const char **why)
+{
+	struct sheets_gathering gathering;
+	struct bind_style_trees now;
+	const struct sheets_pending *pending;
+	struct wb_vector gone;
+	size_t index;
+	int error;
+
+	/* An engine not known to have just the noted trees' sheets is made again. */
+	*why = NULL;
+	if (page->style_trees_stale) {
+		*why = "sheets";
+		return;
+	}
+
+	/* The walk collects the changed trees' sheets and leaves the engine as it is. */
+	memset(&now, 0, sizeof(now));
+	memset(&gathering, 0, sizeof(gathering));
+	gathering.page = page;
+	gathering.before = &page->style_trees;
+	gathering.trees = &now;
+	wb_vector_init(&gathering.pending, sizeof(struct sheets_pending));
+	wb_vector_init(&gathering.order, sizeof(struct bind_style_place));
+	wb_vector_init(&gone, sizeof(const struct dom_node *));
+	error = sheets_gather_document(&gathering);
+
+	/* Whether the changed trees can be taken in and out alone, and which of them go. */
+	if (error == 0) {
+		bind_style_trees_note_order(&now, &gathering.order);
+		error = bind_style_trees_compare(&page->style_trees, &now, &gone, why);
+	}
+
+	/* A walk that failed makes the engine again, which reports what fails again. */
+	if (error != 0)
+		*why = "sheets";
+
+	/* Takes the old sheets out, then puts the new ones after the rest (else only the order inside one tree counts). */
+	if (*why == NULL) {
+		page->style_trees_stale = 1;
+		error = css_engine_remove_scopes(page->css, gone.items, gone.count);
+
+		/* Then the changed trees' sheets go in. */
+		pending = gathering.pending.items;
+		for (index = 0; error == 0 && index < gathering.pending.count; index++)
+			error = sheets_put_style(page, &pending[index]);
+
+		/* A sheet not taken out or put in leaves the engine to be made again. */
+		if (error != 0)
+			*why = "sheets";
+	}
+
+	/* The table it was brought up to takes the old one's place. */
+	if (*why == NULL) {
+		bind_style_trees_release(&page->style_trees);
+		page->style_trees = now;
+		page->style_trees_stale = 0;
+		wb_stats_add(WB_STAT_STYLE_SHADOW_SWAPS_COUNT, 1);
+	} else {
+		bind_style_trees_release(&now);
+	}
+
+	/* The walk's lists go. */
+	wb_vector_release(&gone);
+	wb_vector_release(&gathering.order);
+	wb_vector_release(&gathering.pending);
 }
 
 /*
@@ -336,42 +466,68 @@ page_sheets_release(
 		sheets_free(entry);
 	}
 
-	/* The table itself. */
+	/* The table itself, and that of the shadow trees. */
+	bind_style_trees_release(&page->style_trees);
 	wb_vector_release(&page->sheets);
 	wb_vector_release(&page->link_events);
+}
+
+/* Walks the document's tree and its shadow trees, and collects the sheets the walk takes. */
+static int
+sheets_gather_document(
+	struct sheets_gathering *gathering)
+{
+	struct dom_node *document;
+	int error;
+
+	/* The document's own sheets are collected into a new engine only. */
+	document = &gathering->page->document->node;
+	gathering->root = document;
+	gathering->take = gathering->before == NULL;
+	error = sheets_walk(gathering, document, 0);
+	if (error != 0)
+		return error;
+
+	/* The constructed sheets the document adopted come after them. */
+	error = sheets_add_adopted(gathering, document);
+	return error;
 }
 
 /* Adds the sheets of the constructed style sheets a document or shadow root adopted, in the tree they belong to. */
 static int
 sheets_add_adopted(
-	struct page *page,
+	struct sheets_gathering *gathering,
 	struct dom_node *root)
 {
 	const struct dom_adopted *adopted;
-	size_t before;
 	size_t index;
 	int error;
 
+	/* Most trees adopted none. */
 	adopted = dom_adopted_sheets(root);
 	if (adopted == NULL)
 		return 0;
+
+	/* Their place in the order, whether or not the tree is collected. */
+	error = sheets_place(gathering, NULL);
+	if (error != 0 || !gathering->take)
+		return error;
+
+	/* Each sheet, in the order adopted. */
 	for (index = 0; index < adopted->count; index++) {
-		before = css_engine_sheet_count(page->css);
-		error = sheets_add_style(page, adopted->elements[index]);
+		error = sheets_add_style(gathering, adopted->elements[index], 1);
 		if (error != 0)
 			return error;
-
-		/* A sheet that could not be parsed is not added: the last one is then another tree's. */
-		if (css_engine_sheet_count(page->css) != before)
-			css_engine_set_scope(page->css, dom_shadow_of(root) != NULL ? root : NULL);
 	}
+
+	/* Succeeded: the tree has the sheets it adopted. */
 	return 0;
 }
 
-/* Adds the sheets of a node and its descendants in tree order. */
+/* Collects the sheets of a node and its descendants in tree order. */
 static int
 sheets_walk(
-	struct page *page,
+	struct sheets_gathering *gathering,
 	struct dom_node *node,
 	int depth)
 {
@@ -379,72 +535,284 @@ sheets_walk(
 	struct dom_node *child;
 	int is_style;
 	int is_link;
+	int css;
 	int error;
 
-	/* Stops at the depth the parser stops at. */
-	if (depth > SHEETS_DEPTH)
+	/* Stops at the depth the parser stops at; the table then says nothing of the trees past it. */
+	if (depth > SHEETS_DEPTH) {
+		gathering->trees->lost = 1;
 		return 0;
+	}
 
 	/* A <style> element's text is a sheet (an HTML one, or an SVG one by its exact local name) when its type is CSS; its children are not searched. */
 	is_style = dom_element_is(node, DOM_NS_HTML, DOM_TAG_STYLE) ||
 	    (dom_element_is(node, DOM_NS_SVG, DOM_TAG_STYLE) && vm_string_equal_ascii(((struct dom_element *)node)->local_name, "style"));
 	if (is_style) {
 		element = (struct dom_element *)node;
-		if (!bind_style_type_css(element))
+		error = sheets_place(gathering, element);
+
+		/* A tree left as it is. */
+		if (error != 0 || !gathering->take)
+			return error;
+
+		/* Another type contributes nothing. */
+		css = bind_style_type_css(element);
+		if (!css)
 			return 0;
-		error = sheets_add_style(page, element);
+
+		/* Its sheet. */
+		error = sheets_add_style(gathering, element, 0);
 		return error;
 	}
 
-	/* A <link> may name a sheet. */
+	/*
+	 * A <link> may name a sheet, fetched into a new engine only: a shadow tree with one is not taken in or out alone, as the
+	 * sheet may not be there yet, or never come.
+	 */
 	is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_LINK);
 	if (is_link) {
 		element = (struct dom_element *)node;
-		error = sheets_add_link(page, element);
+		error = sheets_place(gathering, element);
 		if (error != 0)
 			return error;
+
+		/* Its tree's reason. */
+		if (gathering->take)
+			sheets_note_wide(gathering, CSS_SHEET_WIDE_LINK);
+
+		/* Its sheet, in a new engine. */
+		if (gathering->before == NULL) {
+			error = sheets_add_link(gathering->page, element);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* The children, in document order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = sheets_walk(page, child, depth + 1);
+		error = sheets_walk(gathering, child, depth + 1);
 		if (error != 0)
 			return error;
 	}
 
 	/* An element's shadow tree has its own sheets. */
 	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL) {
-		css_engine_set_shadow_scopes(page->css);
-		for (child = ((struct dom_element *)node)->shadow_root->first_child; child != NULL; child = child->next) {
-			error = sheets_walk(page, child, depth + 1);
-			if (error != 0)
-				return error;
-		}
-		error = sheets_add_adopted(page, ((struct dom_element *)node)->shadow_root);
+		error = sheets_walk_shadow(gathering, ((struct dom_element *)node)->shadow_root, depth);
 		if (error != 0)
 			return error;
 	}
 
-	/* Succeeded: the subtree's sheets are added. */
+	/* Succeeded: the subtree's sheets are collected. */
 	return 0;
 }
 
 /*
- * Adds a <style> element's sheet: the one parsed before from the same
- * text, or a new one.
+ * Walks a shadow tree: its sheets are collected into a new engine, or when its set changed since the engine's were; it is
+ * noted with its stamp.
+ */
+static int
+sheets_walk_shadow(
+	struct sheets_gathering *gathering,
+	struct dom_node *root,
+	int depth)
+{
+	const struct bind_style_tree *old;
+	struct dom_node *child;
+	struct dom_node *outer;
+	uint64_t stamp;
+	unsigned wide;
+	int take;
+	int error;
+
+	/* A new engine keeps each tree's sheets to the tree. */
+	if (gathering->before == NULL)
+		css_engine_set_shadow_scopes(gathering->page->css);
+
+	/* A tree whose stamp is the one the engine collected it with is left as it is, with what its sheets reached. */
+	stamp = dom_shadow_of(root)->sheets_stamp;
+	old = NULL;
+	if (gathering->before != NULL)
+		old = bind_style_trees_find(gathering->before, root);
+
+	/* Its entry of the walk. */
+	wide = 0U;
+	if (old != NULL && old->stamp == stamp)
+		wide = old->wide;
+
+	/* Notes it in the table of the walk. */
+	error = bind_style_trees_put(gathering->trees, root, stamp, wide);
+	if (error != 0)
+		return error;
+
+	/* Walks into it, keeping the outer tree's place. */
+	outer = gathering->root;
+	take = gathering->take;
+	gathering->root = root;
+	gathering->take = gathering->before == NULL || old == NULL || old->stamp != stamp;
+	for (child = root->first_child; error == 0 && child != NULL; child = child->next)
+		error = sheets_walk(gathering, child, depth + 1);
+
+	/* The sheets it adopted come after those of its elements. */
+	if (error == 0)
+		error = sheets_add_adopted(gathering, root);
+
+	/* Back to the outer tree. */
+	gathering->root = outer;
+	gathering->take = take;
+	return error;
+}
+
+/* Notes a place a sheet is added in, in the tree being walked (element NULL: the sheets its root adopted). */
+static int
+sheets_place(
+	struct sheets_gathering *gathering,
+	const struct dom_element *element)
+{
+	struct bind_style_place place;
+	int error;
+
+	/* The walk's order. */
+	place.root = gathering->root;
+	place.element = element;
+	error = wb_vector_push(&gathering->order, &place);
+	return error;
+}
+
+/* Notes what of the sheets of the shadow tree being walked reaches past it (nothing for the document's tree). */
+static void
+sheets_note_wide(
+	struct sheets_gathering *gathering,
+	unsigned wide)
+{
+	struct bind_style_tree *tree;
+
+	/* The document's tree has no entry. */
+	tree = bind_style_trees_find(gathering->trees, gathering->root);
+	if (tree != NULL)
+		tree->wide |= wide;
+}
+
+/*
+ * Takes a <style> element's sheet, or an adopted one's (adopted set), parsed
+ * before or now: into a new engine, or among those to be put in.
  */
 static int
 sheets_add_style(
+	struct sheets_gathering *gathering,
+	struct dom_element *element,
+	int adopted)
+{
+	struct page *page;
+	struct sheets_pending pending;
+	struct page_sheet *entry;
+	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
+	int error;
+
+	/* The element's sheet. */
+	page = gathering->page;
+	error = sheets_style_entry(page, element, &entry);
+	if (error != 0)
+		return error;
+
+	/* The element's media list. */
+	error = sheets_element_media(page->css, element, chain);
+	if (error != 0)
+		return error;
+
+	/* A parser's style element whose media hold makes its imports block the parser's scripts. */
+	if ((element->node.flags & DOM_NODE_PARSER_CREATED) != 0U && css_engine_media_holds(page->css, chain[0]))
+		entry->blocking = 1;
+
+	/* What it reaches past its tree. */
+	if (entry->sheet != NULL)
+		sheets_note_wide(gathering, css_sheet_wide(entry->sheet));
+
+	/* The sheet as it goes into the engine. */
+	pending.entry = entry;
+	pending.media = chain[0];
+	pending.element = element;
+	pending.adopted = adopted;
+	pending.scope = NULL;
+	if (adopted && dom_shadow_of(gathering->root) != NULL)
+		pending.scope = gathering->root;
+
+	/* A new engine takes it now; one brought up takes it after the old ones are out. */
+	if (gathering->before == NULL) {
+		error = sheets_put_style(page, &pending);
+	} else {
+		error = wb_vector_push(&gathering->pending, &pending);
+	}
+
+	/* Reports 0, or the error that left the sheet in neither. */
+	return error;
+}
+
+/* Adds a collected sheet after those of the engine, in the tree of its element or of the root that adopted it. */
+static int
+sheets_put_style(
 	struct page *page,
-	struct dom_element *element)
+	const struct sheets_pending *pending)
+{
+	struct dom_element *element;
+	struct page_sheet *entry;
+	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
+	size_t first;
+	int error;
+
+	/* The sheet after its imports. */
+	element = pending->element;
+	entry = pending->entry;
+	chain[0] = pending->media;
+	first = css_engine_sheet_count(page->css);
+	error = sheets_add_loaded(page, page->css, entry, chain, 1, 0, 0, NULL);
+	if (error != 0)
+		return error;
+
+	/* The sheet's (and its imports') implicit @scope is under the element's parent. */
+	css_engine_set_owner_from(page->css, first, element);
+
+	/* An adopted sheet is in its root's tree; one that could not be parsed is not added, and the last one is then another's. */
+	if (pending->adopted && css_engine_sheet_count(page->css) != first)
+		css_engine_set_scope(page->css, pending->scope);
+
+	/* A <style> has its load (or error) event queued, once, when its imports (if it has any) have all arrived (or failed). */
+	if ((element->node.flags & DOM_NODE_LINK_LOADED) == 0U && entry->sheet != NULL) {
+		int failed;
+
+		/* Queued when nothing it imports is still on its way. */
+		failed = 0;
+		if (css_sheet_import_count(entry->sheet) == 0 || sheets_imports_settled(page, entry, 1, &failed)) {
+			struct page_link_event event;
+
+			/* The event waits for page_sheets_fire_links. */
+			event.element = element;
+			event.failed = failed;
+			element->node.flags |= DOM_NODE_LINK_LOADED;
+			error = wb_vector_push(&page->link_events, &event);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the sheet is the engine's last. */
+	return 0;
+}
+
+/*
+ * Finds the parsed sheet of a <style> element's (or constructed sheet's
+ * owner's) text in the page's table, or parses it into a new entry.
+ */
+static int
+sheets_style_entry(
+	struct page *page,
+	struct dom_element *element,
+	struct page_sheet **found)
 {
 	struct page_sheet *entry;
 	struct page_sheet *candidate;
 	struct wb_units units;
 	struct sheets_resolving resolving;
 	const char *style_base;
-	size_t first;
-	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
 	uint32_t hash;
 	size_t index;
 	int differs;
@@ -544,40 +912,8 @@ sheets_add_style(
 	/* The text, when a known entry matched it, is no longer needed. */
 	wb_units_release(&units);
 
-	/* The element's media list; a parser's style element whose media hold makes its imports block the parser's scripts. */
-	error = sheets_element_media(page->css, element, chain);
-	if (error != 0)
-		return error;
-	if ((element->node.flags & DOM_NODE_PARSER_CREATED) != 0U && css_engine_media_holds(page->css, chain[0]))
-		entry->blocking = 1;
-
-	/* The sheet after its imports. */
-	first = css_engine_sheet_count(page->css);
-	error = sheets_add_loaded(page, page->css, entry, chain, 1, 0, 0, NULL);
-	if (error != 0)
-		return error;
-
-	/* The sheet's (and its imports') implicit @scope is under the element's parent. */
-	css_engine_set_owner_from(page->css, first, element);
-
-	/* A <style> has its load (or error) event queued, once, when its imports (if it has any) have all arrived (or failed). */
-	if ((element->node.flags & DOM_NODE_LINK_LOADED) == 0U && entry->sheet != NULL) {
-		int failed;
-
-		failed = 0;
-		if (css_sheet_import_count(entry->sheet) == 0 || sheets_imports_settled(page, entry, 1, &failed)) {
-			struct page_link_event event;
-
-			event.element = element;
-			event.failed = failed;
-			element->node.flags |= DOM_NODE_LINK_LOADED;
-			error = wb_vector_push(&page->link_events, &event);
-			if (error != 0)
-				return error;
-		}
-	}
-
-	/* Succeeded: the element's sheet is in the engine. */
+	/* Succeeded: the entry, with its sheet or marked failed. */
+	*found = entry;
 	return 0;
 }
 
@@ -1144,20 +1480,20 @@ sheets_external(
 		error = sheets_request(page, entry);
 		if (error != 0)
 			entry->failed = 1;
-	} else if (remote && with != NULL) {
-		/* A CORS one of a page without a loader is read at once; its response says whether the asking origin may have it. */
+	} else if (remote) {
+		/* A web one of a page without a loader is read at once; its response says where it came from and whether the asking origin may have it. */
 		net_response_init(&response);
 		begun = wb_stats_now_us();
 		net_http_set_kind(NET_FETCH_STYLE);
 		error = net_http_fetch_send(page_cookies(page), entry->location, with, &response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0 && (entry->window == NULL || entry->window == page->window))
-			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&response.url), response.status,
+			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&response.url), response.origin_changes, response.status,
 			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
 			    response.content_type.length, response.body.length, begun, entry->blocking);
 		if (error == 0)
 			sheets_origin(entry, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
-			    (const char *)response.headers.data, response.headers.length);
+			    response.origin_changes, (const char *)response.headers.data, response.headers.length);
 		if (error == 0 && (response.status < 200 || response.status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -1186,9 +1522,9 @@ sheets_external(
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, &final_url);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0 && (entry->window == NULL || entry->window == page->window))
-			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 200,
+			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 0, 200,
 			    NULL, 0, NULL, 0, bytes.length, begun, entry->blocking);
-		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, NULL, 0);
+		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, 0, NULL, 0);
 		wb_buffer_release(&final_url);
 		if (error == 0)
 			error = sheets_parse(page, entry, bytes.data, bytes.length);
@@ -1563,11 +1899,11 @@ sheets_arrived(
 
 	/* The page's own document sees the fetch in its resource timeline (a frame's sheet is its frame's). */
 	if (entry->top || entry->preload)
-		page_resource_timing_request(entry->page, entry->initiator, entry->location, request, entry->blocking);
+		page_resource_timing_request(entry->page, entry->initiator, entry->location, 0, request, entry->blocking);
 
 	/* Where it came from is kept before its rules can be seen. */
 	sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-	    (const char *)response->headers.data, response->headers.length);
+	    response->origin_changes, (const char *)response->headers.data, response->headers.length);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 	if (error == 0)
@@ -1668,7 +2004,7 @@ sheets_take_ahead(
 
 	/* Where it came from, and its response's headers. */
 	sheets_origin(entry, ahead->final_url != NULL ? ahead->final_url : entry->location,
-	    (const char *)ahead->headers.data, ahead->headers.length);
+	    ahead->origin_changes, (const char *)ahead->headers.data, ahead->headers.length);
 
 	/* How the fetch ended. */
 	error = ahead->error;
@@ -2451,7 +2787,7 @@ sheets_cors_check(
 	struct wb_buffer message;
 
 	/* A no-cors sheet, or one of the asking origin, needs no leave. */
-	if (entry->mode == PAGE_CORS_NONE || (entry->final_url != NULL && bind_origin_owns_url(&entry->origin, entry->final_url)))
+	if (entry->mode == PAGE_CORS_NONE || (entry->final_url != NULL && bind_origin_owns_response(&entry->origin, entry->final_url, entry->origin_changes)))
 		return 0;
 	if (page_cors_allows_origin(entry->origin.text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS))
 		return 0;
@@ -2477,6 +2813,7 @@ static void
 sheets_origin(
 	struct page_sheet *entry,
 	const char *final_url,
+	int origin_changes,
 	const char *headers,
 	size_t length)
 {
@@ -2486,8 +2823,9 @@ sheets_origin(
 	entry->headers = NULL;
 	entry->headers_length = 0;
 
-	/* The place, and the headers. */
+	/* The place, the way there, and the headers. */
 	entry->final_url = strdup(final_url);
+	entry->origin_changes = origin_changes;
 	if (headers != NULL && length != 0) {
 		entry->headers = malloc(length);
 		if (entry->headers != NULL) {
@@ -2764,7 +3102,7 @@ page_sheets_link_state(
 	state->bytes = entry->bytes;
 	state->length = entry->bytes_length;
 	origin = element->node.document->view != NULL ? bind_window_origin(element->node.document->view) : NULL;
-	state->clean = origin != NULL && entry->final_url != NULL && bind_origin_owns_url(origin, entry->final_url);
+	state->clean = origin != NULL && entry->final_url != NULL && bind_origin_owns_response(origin, entry->final_url, entry->origin_changes);
 
 	/* Only a link with a crossorigin attribute is a CORS fetch; its mode says which answer lets it read. */
 	if (!state->clean && origin != NULL && entry->mode != PAGE_CORS_NONE)

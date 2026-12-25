@@ -39,11 +39,12 @@
  *     of a picture starts it: the gaps in frame_num (h264sw_dpb_gaps),
  *     the order count (h264sw_poc_compute), a frame from the pool (with
  *     the display fields of the SPS), the picture context (every struct
- *     h264sw_mb entry reset with slice -1, slice_count 0, the scaling
+ *     h264sw_mb entry's slice set to -1, slice_count 0, the scaling
  *     functions, the stages emptied (h264sw_recon_reset) with a ring of
- *     macroblock rows of work, two more than the decoder's threads (three
- *     for the caller alone), and the picture's filter chosen by
- *     h264sw_decoder_deblock's mode and the first slice's nal_ref_idc).
+ *     macroblock work of one entry for the caller alone, of rows two more
+ *     than the decoder's threads with threads, and the picture's filter
+ *     chosen by h264sw_decoder_deblock's mode and the first slice's
+ *     nal_ref_idc).
  *     A slice that would make slice_count exceed
  *     slices_capacity is dropped with EINVAL.
  *  5. Each slice: its slice parameters recorded, the reference lists
@@ -58,10 +59,11 @@
  *     the last slice when there was one, else from the frame output last,
  *     else grey; their entries set as an intra macroblock of the last
  *     slice), the rows not yet deblocked are (h264sw_recon_deblock_rest),
- *     the motion copied into
- *     the frame, h264sw_poc_finish and its order counts (changed by an
- *     operation 5) copied into frame->poc, top_poc and bottom_poc, then
+ *     h264sw_poc_finish and its order counts (changed by an operation 5)
+ *     copied into frame->poc, top_poc and bottom_poc, then
  *     h264sw_dpb_remove and h264sw_dpb_store (which may output frames).
+ *     The motion is in the frame already: each macroblock's is written
+ *     there as it is decoded or concealed.
  *
  * Data partitioning (types 2 to 4) is refused with ENOTSUP.
  *

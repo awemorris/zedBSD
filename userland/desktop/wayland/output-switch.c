@@ -125,6 +125,9 @@ struct output_turn {
 	int32_t *seen;
 };
 
+/* Wakes the loop when a lost output's wait before opening again is over. */
+static struct kwl_timer output_reopen_timer;
+
 static VkResult output_list_apply(struct kwl_server *server, const struct kwl_display_list *list);
 static void output_list_later(struct kwl_server *server, unsigned look);
 static void output_listed(struct kwl_server *server, int error, void *context);
@@ -374,6 +377,7 @@ kwl_output_follow(
 	struct kwl_server *server)
 {
 	struct kwl_compose *compose;
+	uint64_t now;
 	unsigned look;
 	int held;
 	int lost;
@@ -409,8 +413,18 @@ kwl_output_follow(
 		return;
 	}
 
-	/* The display under the output is gone: the output moves, while the passes go on. */
+	/*
+	 * The display under the output is gone: the output moves, while the
+	 * passes go on -- after the wait when it refused frame after frame
+	 * (output-fault.h), the follow kept owed until then.
+	 */
 	if (compose->output_lost == 1U) {
+		now = kwl_milliseconds();
+		if (now < compose->fault.reopen_at_ms) {
+			compose->follow_pending = 1U;
+			kwl_timer_wake_at(server, &output_reopen_timer, "output-reopen", compose->fault.reopen_at_ms);
+			return;
+		}
 		output_recover(server);
 		return;
 	}
@@ -551,7 +565,7 @@ output_listed(
 		    compose->output_lost == 0U &&
 		    index < 0) {
 			printf("KWL OUTPUT lost operation=hotplug name=%s\n", compose->display_name);
-			compose->output_lost = 1U;
+			kwl_output_lost(server);
 		}
 
 		/* The display under the output is gone: the output moves (the heads follow its opening, heads_stale). */
@@ -708,8 +722,8 @@ kwl_output_move(
  * Opens the output again on the display it shows, at a mode (the trial
  * of a resolution): the swapchain closed and the display given
  * back, then opened at width x height and refresh (mHz), the desktop
- * fitted to the new size and the clients told.  The opening's first frame
- * proves the mode (compose->resolution_proving, output-resolution.c).
+ * fitted to the new size and the clients told.  The opening's frames
+ * prove the mode (compose->resolution_proving, output-resolution.c).
  * then(server, error, context) is called with 0 when the output opened at
  * the mode, or EAGAIN when it did not (the output is back at the mode it
  * had).  Returns 0 when the opening began, ENODEV without an output shown,
@@ -909,11 +923,16 @@ output_move_opened(
 	printf("KWL DISPLAY step=fit ms=%llu\n", (unsigned long long)(kwl_milliseconds() - started));
 
 	/*
-	 * A move is proven by its first frame (BUG-266): until it is
-	 * presented, the display it left is kept to go back to.  The same
-	 * display opened again proves nothing new.
+	 * The opening is proven once KWL_PROVING_FRAMES of its frames are
+	 * shown and the next frame's present is taken (compose.c); the frames
+	 * given before it do not count.  Until then a move keeps the display
+	 * it left to go back to.  The same display opened again starts the
+	 * count again, but does not begin a move's proof of its own.
 	 */
+	compose->proving_frames = KWL_PROVING_FRAMES;
+	compose->proving_number = compose->given_number;
 	compose->switch_failed = 0U;
+	compose->resolution_proving = 0U;
 	if (move->want_width != 0U)
 		compose->resolution_proving = 1U;
 	if (!move->reopen) {
@@ -949,11 +968,19 @@ output_move_back(
 	int error,
 	void *context)
 {
+	struct kwl_compose *compose;
 	struct output_move *move;
 
-	/* Back, the desktop following what it shows; neither display: the output waits for the next hotplug. */
+	/*
+	 * Back, the desktop following what it shows, and frames drawn again as
+	 * after any opening (compose.c), so that a display that refuses them is
+	 * found out; neither display: the output waits for the next hotplug.
+	 */
 	move = context;
 	if (error == 0) {
+		compose = server->compose;
+		compose->proving_frames = KWL_PROVING_FRAMES;
+		compose->proving_number = compose->given_number;
 		(void)kwl_output_rotated(server);
 	} else {
 		printf("KWL OUTPUT none: the display it had did not open again errno=%d\n", error);
@@ -996,6 +1023,38 @@ output_sync_then(
 	/* The result for the caller. */
 	(void)server;
 	*(int *)context = error;
+}
+
+/*
+ * Takes the loss of the display under the output: no frame is drawn until
+ * the output opens again, and a resolution's trial ends at once, so that it
+ * cannot keep a mode nobody has seen.  The follow of the displays is the
+ * caller's to ask for.
+ */
+void
+kwl_output_lost(
+	struct kwl_server *server)
+{
+	struct kwl_compose *compose;
+
+	/* Lost already (or waiting for a display): the trial ended then. */
+	compose = server->compose;
+	if (compose->output_lost != 0U)
+		return;
+
+	/*
+	 * Marked lost first: a trial's way back asks for an opening, which is
+	 * refused while the output is lost, so the trial goes to its end here.
+	 */
+	compose->output_lost = 1U;
+
+	/* An opening not proven yet failed; a trial that was shown is put back. */
+	if (compose->resolution_proving) {
+		compose->resolution_proving = 0U;
+		kwl_output_resolution_presented(server, 0);
+	} else {
+		(void)kwl_output_resolution_revert(server, compose->resolution.key);
+	}
 }
 
 /*

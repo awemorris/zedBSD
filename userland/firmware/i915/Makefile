@@ -107,6 +107,7 @@ override I915_FIRMWARE_DATA := \
 	/lib/firmware/i915/rkl_dmc_ver2_03.bin=$(I915_FIRMWARE_CACHE_RKL_DMC) \
 	/usr/share/licenses/i915-firmware/LICENSE.i915=$(I915_FIRMWARE_CACHE_LICENSE) \
 	/usr/share/licenses/i915-firmware/WHENCE=$(I915_FIRMWARE_CACHE_WHENCE) \
+	/usr/share/licenses/i915-firmware/+LICENSE=userland/base/licenses/i915-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/i915-firmware.manifest=$(I915_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

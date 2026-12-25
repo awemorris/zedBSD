@@ -21,6 +21,7 @@
 #include "h264sw-intra.h"
 #include "h264sw-recon-private.h"
 #include "h264sw-tables.h"
+#include "h264sw-transform.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -43,15 +44,15 @@ static int recon_floor_div(int value, int divisor);
 static int recon_chroma_qp(const struct h264sw_picture_ctx *picture, int qp, unsigned component);
 static uint8_t *recon_sample_at(const struct h264sw_frame *frame, unsigned plane, unsigned x, unsigned y);
 static void recon_put_block(uint8_t *dst, size_t dst_stride, const uint8_t *src, unsigned size);
-static void recon_residual4x4(const int16_t *coeffs, int dc_present, int32_t dc, const int32_t *scale, int qp, uint8_t *dst, size_t stride);
-static void recon_residual8x8(const int16_t *coeffs, const int32_t *scale, int qp, uint8_t *dst, size_t stride);
+static void recon_residual4x4(const struct h264sw_dsp *dsp, int narrow, const int16_t *coeffs, int dc_present, int32_t dc, const int32_t *scale, int qp, uint8_t *dst, size_t stride);
+static void recon_residual8x8(const struct h264sw_dsp *dsp, int narrow, const int16_t *coeffs, const int32_t *scale, int qp, uint8_t *dst, size_t stride);
 static void recon_samples_pcm(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
-static void recon_samples_intra4x4(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
-static void recon_samples_intra8x8(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
-static void recon_samples_intra16x16(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
-static void recon_samples_intra_chroma(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
-static void recon_samples_chroma_residual(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job, int intra);
-static void recon_samples_luma_residual(const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
+static void recon_samples_intra4x4(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
+static void recon_samples_intra8x8(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
+static void recon_samples_intra16x16(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
+static void recon_samples_intra_chroma(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
+static void recon_samples_chroma_residual(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job, int intra);
+static void recon_samples_luma_residual(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
 static void recon_samples_inter(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job);
 static void recon_samples_block(const struct h264sw_dsp *dsp, const struct h264sw_picture_ctx *picture, const struct h264sw_mb_job *job, const struct h264sw_mb *mb, unsigned x, unsigned y, unsigned size);
 
@@ -79,16 +80,16 @@ h264sw_recon_samples(
 		recon_samples_pcm(picture, job);
 		break;
 	case H264SW_MB_I_4X4:
-		recon_samples_intra4x4(picture, job);
-		recon_samples_intra_chroma(picture, job);
+		recon_samples_intra4x4(dsp, picture, job);
+		recon_samples_intra_chroma(dsp, picture, job);
 		break;
 	case H264SW_MB_I_8X8:
-		recon_samples_intra8x8(picture, job);
-		recon_samples_intra_chroma(picture, job);
+		recon_samples_intra8x8(dsp, picture, job);
+		recon_samples_intra_chroma(dsp, picture, job);
 		break;
 	case H264SW_MB_I_16X16:
-		recon_samples_intra16x16(picture, job);
-		recon_samples_intra_chroma(picture, job);
+		recon_samples_intra16x16(dsp, picture, job);
+		recon_samples_intra_chroma(dsp, picture, job);
 		break;
 	default:
 		/* Every other kind the preparation accepts is an inter kind. */
@@ -159,15 +160,15 @@ recon_put_block(
 }
 
 /*
- * Adds the residual of one 4x4 block to the samples already in the frame.
- *
- * coeffs are the block's 16 levels in scan order, or NULL for a block
- * without levels.  When dc_present, dc is the block's DC already scaled
- * by 8.5.10 or 8.5.11 and replaces the first coefficient; otherwise the
- * first level is scaled like the others.
+ * Adds the residual of one 4x4 block to the samples already in the frame,
+ * through the table's entry, or through the C code when the scaling holds
+ * a value the table does not take (h264sw-dsp.h).  The arguments are those
+ * of the table's residual4x4.
  */
 static void
 recon_residual4x4(
+	const struct h264sw_dsp *dsp,
+	int narrow,
 	const int16_t *coeffs,
 	int dc_present,
 	int32_t dc,
@@ -176,50 +177,35 @@ recon_residual4x4(
 	uint8_t *dst,
 	size_t stride)
 {
-	int32_t block[16];
-	unsigned index;
-
-	/* Places the levels in raster order (8.5.6), or starts from zero for a block that has only a DC. */
-	if (coeffs != NULL) {
-		/* Puts the level at each scan position at the raster position of that position. */
-		for (index = 0; index < 16U; index++)
-			block[h264sw_zigzag4x4[index]] = coeffs[index];
-	} else {
-		/* Clears every coefficient. */
-		for (index = 0; index < 16U; index++)
-			block[index] = 0;
+	/* Takes the table's entry for scale values within the range it takes. */
+	if (narrow != 0) {
+		dsp->residual4x4(coeffs, dc_present, dc, scale, qp, dst, stride);
+		return;
 	}
 
-	/* The DC of an Intra_16x16 or chroma block comes from its own transform (8.5.10, 8.5.11). */
-	if (dc_present != 0)
-		block[0] = dc;
-
-	/* Scales the levels, transforms them and adds the residual to the prediction (8.5.12, 8.5.14). */
-	h264sw_scale4x4(block, scale, qp, dc_present);
-	h264sw_idct4x4(block);
-	h264sw_add_residual(dst, stride, block, 4U, dst, stride);
+	/* The C code has the wide path for any other value. */
+	h264sw_residual4x4_c(coeffs, dc_present, dc, scale, qp, dst, stride);
 }
 
-/* Adds the residual of one 8x8 block of 64 levels in scan order to the samples already in the frame (8.5.7, 8.5.13, 8.5.14). */
+/* Adds the residual of one 8x8 block of 64 levels in scan order, as recon_residual4x4 does for a 4x4 block. */
 static void
 recon_residual8x8(
+	const struct h264sw_dsp *dsp,
+	int narrow,
 	const int16_t *coeffs,
 	const int32_t *scale,
 	int qp,
 	uint8_t *dst,
 	size_t stride)
 {
-	int32_t block[64];
-	unsigned index;
+	/* Takes the table's entry for scale values within the range it takes. */
+	if (narrow != 0) {
+		dsp->residual8x8(coeffs, scale, qp, dst, stride);
+		return;
+	}
 
-	/* Places the levels in raster order (8.5.7). */
-	for (index = 0; index < 64U; index++)
-		block[h264sw_zigzag8x8[index]] = coeffs[index];
-
-	/* Scales the levels, transforms them and adds the residual to the prediction (8.5.13, 8.5.14). */
-	h264sw_scale8x8(block, scale, qp);
-	h264sw_idct8x8(block);
-	h264sw_add_residual(dst, stride, block, 8U, dst, stride);
+	/* The C code has the wide path for any other value. */
+	h264sw_residual8x8_c(coeffs, scale, qp, dst, stride);
 }
 
 /* Writes the samples of an I_PCM macroblock from the record (8.3.5). */
@@ -257,6 +243,7 @@ recon_samples_pcm(
 /* Predicts and reconstructs the sixteen 4x4 blocks of an Intra_4x4 macroblock in luma4x4BlkIdx order (8.3.1.2, 8.5.1). */
 static void
 recon_samples_intra4x4(
+	const struct h264sw_dsp *dsp,
 	const struct h264sw_picture_ctx *picture,
 	const struct h264sw_mb_job *job)
 {
@@ -291,13 +278,14 @@ recon_samples_intra4x4(
 
 		/* Adds the residual of a block that has levels. */
 		if ((job->coded & ((uint32_t)1U << blk)) != 0U)
-			recon_residual4x4(&job->u.luma[16U * blk], 0, 0, scale, qp, dst, frame->stride[0]);
+			recon_residual4x4(dsp, picture->levelscale.narrow, &job->u.luma[16U * blk], 0, 0, scale, qp, dst, frame->stride[0]);
 	}
 }
 
 /* Predicts and reconstructs the four 8x8 blocks of an Intra_8x8 macroblock in luma8x8BlkIdx order (8.3.2.2, 8.5.3). */
 static void
 recon_samples_intra8x8(
+	const struct h264sw_dsp *dsp,
 	const struct h264sw_picture_ctx *picture,
 	const struct h264sw_mb_job *job)
 {
@@ -332,13 +320,14 @@ recon_samples_intra8x8(
 
 		/* Adds the residual of a block that has levels. */
 		if ((job->coded & ((uint32_t)1U << blk)) != 0U)
-			recon_residual8x8(&job->u.luma[64U * blk], scale, qp, dst, frame->stride[0]);
+			recon_residual8x8(dsp, picture->levelscale.narrow, &job->u.luma[64U * blk], scale, qp, dst, frame->stride[0]);
 	}
 }
 
 /* Predicts the whole luma block of an Intra_16x16 macroblock and adds its DC and AC residual (8.3.3, 8.5.2). */
 static void
 recon_samples_intra16x16(
+	const struct h264sw_dsp *dsp,
 	const struct h264sw_picture_ctx *picture,
 	const struct h264sw_mb_job *job)
 {
@@ -401,13 +390,14 @@ recon_samples_intra16x16(
 				continue;
 		}
 		dst = origin + (size_t)block_y * frame->stride[0] + block_x;
-		recon_residual4x4(ac, 1, block_dc, scale, qp, dst, frame->stride[0]);
+		recon_residual4x4(dsp, picture->levelscale.narrow, ac, 1, block_dc, scale, qp, dst, frame->stride[0]);
 	}
 }
 
 /* Predicts the Cb and Cr blocks of an intra macroblock with intra_chroma_pred_mode (8.3.4) and adds their residual (8.5.4). */
 static void
 recon_samples_intra_chroma(
+	const struct h264sw_dsp *dsp,
 	const struct h264sw_picture_ctx *picture,
 	const struct h264sw_mb_job *job)
 {
@@ -434,12 +424,13 @@ recon_samples_intra_chroma(
 	}
 
 	/* Adds the DC and AC residual of both components. */
-	recon_samples_chroma_residual(picture, job, 1);
+	recon_samples_chroma_residual(dsp, picture, job, 1);
 }
 
 /* Adds the chroma residual of both components to the prediction already in the frame (8.5.4, 8.5.8, 8.5.11). */
 static void
 recon_samples_chroma_residual(
+	const struct h264sw_dsp *dsp,
 	const struct h264sw_picture_ctx *picture,
 	const struct h264sw_mb_job *job,
 	int intra)
@@ -496,7 +487,7 @@ recon_samples_chroma_residual(
 					continue;
 			}
 			dst = origin + (size_t)(4U * (blk / 2U)) * stride + 4U * (blk % 2U);
-			recon_residual4x4(ac, 1, dc[blk], scale, qp, dst, stride);
+			recon_residual4x4(dsp, picture->levelscale.narrow, ac, 1, dc[blk], scale, qp, dst, stride);
 		}
 	}
 }
@@ -504,6 +495,7 @@ recon_samples_chroma_residual(
 /* Adds the luma residual of an inter macroblock to its prediction, with 4x4 or 8x8 transform blocks (8.5.1, 8.5.3). */
 static void
 recon_samples_luma_residual(
+	const struct h264sw_dsp *dsp,
 	const struct h264sw_picture_ctx *picture,
 	const struct h264sw_mb_job *job)
 {
@@ -526,7 +518,7 @@ recon_samples_luma_residual(
 			if ((job->coded & ((uint32_t)1U << blk)) == 0U)
 				continue;
 			dst = recon_sample_at(frame, 0, 16U * job->x + 8U * (blk % 2U), 16U * job->y + 8U * (blk / 2U));
-			recon_residual8x8(&job->u.luma[64U * blk], scale, qp, dst, frame->stride[0]);
+			recon_residual8x8(dsp, picture->levelscale.narrow, &job->u.luma[64U * blk], scale, qp, dst, frame->stride[0]);
 		}
 
 		/* Succeeded: the 8x8 blocks are added. */
@@ -541,7 +533,7 @@ recon_samples_luma_residual(
 		if ((job->coded & ((uint32_t)1U << blk)) == 0U)
 			continue;
 		dst = recon_sample_at(frame, 0, 16U * job->x + h264sw_blk4x4_x[blk], 16U * job->y + h264sw_blk4x4_y[blk]);
-		recon_residual4x4(&job->u.luma[16U * blk], 0, 0, scale, qp, dst, frame->stride[0]);
+		recon_residual4x4(dsp, picture->levelscale.narrow, &job->u.luma[16U * blk], 0, 0, scale, qp, dst, frame->stride[0]);
 	}
 }
 
@@ -581,10 +573,10 @@ recon_samples_inter(
 	}
 
 	/* Adds the luma residual. */
-	recon_samples_luma_residual(picture, job);
+	recon_samples_luma_residual(dsp, picture, job);
 
 	/* Adds the chroma residual. */
-	recon_samples_chroma_residual(picture, job, 0);
+	recon_samples_chroma_residual(dsp, picture, job, 0);
 }
 
 /*
@@ -608,6 +600,7 @@ recon_samples_block(
 	unsigned y,
 	unsigned size)
 {
+	const struct h264sw_motion *motion;
 	const struct h264sw_frame *frame;
 	const struct h264sw_frame *ref;
 	const struct h264sw_weight_factors *factors;
@@ -631,8 +624,9 @@ recon_samples_block(
 	int plane_x;
 	int plane_y;
 
-	/* Takes the frame, the block's quadrant and first 4x4 block, and the chroma block size. */
+	/* Takes the frame, the macroblock's motion, the block's quadrant and first 4x4 block, and the chroma block size. */
 	frame = picture->frame;
+	motion = mb->motion;
 	quadrant = 2U * (y / 8U) + x / 8U;
 	blk = h264sw_blk4x4_at(x, y);
 	chroma_size = size / 2U;
@@ -667,8 +661,8 @@ recon_samples_block(
 			continue;
 
 		/* Splits the luma vector into its whole-sample part and its quarter-sample fraction, rounding down (8-223 to 8-226). */
-		mv_x = mb->motion.mv[list][blk][0];
-		mv_y = mb->motion.mv[list][blk][1];
+		mv_x = motion->mv[list][blk][0];
+		mv_y = motion->mv[list][blk][1];
 		whole_x = recon_floor_div(mv_x, 4);
 		whole_y = recon_floor_div(mv_y, 4);
 		plane_x = (int)(16U * job->x + x) + whole_x;

@@ -514,6 +514,10 @@ vkvideo_runtime_make(
 	video->gpu_hold = hold;
 	video->reorder = reorder;
 
+	/* The images are the references' too: no more than MEDIA_GPU_HOLD are kept for the program. */
+	if (hold > MEDIA_GPU_HOLD)
+		video->gpu_hold = MEDIA_GPU_HOLD;
+
 	/* Profile chains are stable for the entire lifetime of this instance's resources. */
 	video->profile.sType = VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR;
 	if (video->codec == VKVIDEO_H265) {

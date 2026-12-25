@@ -22,6 +22,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [C compiler toolchain](cc-toolchain.md):
   The base system's own C compiler, assembler and link editor: programs,
   parts, targets, object formats and language versions.
+- [Regular expressions of the C library](libc-regex.md):
+  The `regcomp` family: its files, the stages of a match, which match is
+  chosen, the limits and the locale.
 - [HAL and BSP architecture](hal-and-bsp.md):
   Hardware Abstraction Layer (HAL) subsystems, contract with the kernel,
   step-by-step procedures for adding a new CPU architecture and adding a new
@@ -67,6 +70,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [The browser's JavaScript JIT](browser-jit.md): How a function of the browser
   engine comes to run as machine code, the contract between that code and the
   interpreter, the files, and the rules a change to the compiler must keep.
+- [The browser's style engine and shadow trees](browser-style.md): When a kept
+  style engine is brought up to a document's changes and when it is made again,
+  and the rules a change to it must keep.
 
 ---
 

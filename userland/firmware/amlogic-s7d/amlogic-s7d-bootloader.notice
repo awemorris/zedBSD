@@ -32,8 +32,9 @@ Terms:
   a Hardkernel ODROID-C5, and pass them on (for example in an SD card image
   made with this package) only unmodified, with LICENSE.amlogic and this
   notice, and only for use on the ODROID-C5.
-- U-Boot is under the GNU General Public License version 2 or later (the
-  text: GPL-2 beside this notice, from linux-firmware commit
+- U-Boot as a whole is under version 2 of the GNU General Public License;
+  most of its files also allow any later version (the text: GPL-2 beside
+  this notice, from linux-firmware commit
   dc85ccedc9c973682fbcf4d628ca61174bcc3120, 18092 bytes, SHA-256
   8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643).  Its
   corresponding source is Hardkernel's: the submodule bl33/v2023 of the

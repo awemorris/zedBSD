@@ -305,11 +305,12 @@ dom_control_set_value(
 	/*
 	 * The styles are computed again only when a selector that reads the
 	 * value can answer otherwise now: most keys change none, and the caller
-	 * paints the new text without a layout.  A validity that is not known
-	 * may be another one.
+	 * paints the new text without a layout.  A control with dir may change
+	 * its auto directionality, and a validity that is not known may be
+	 * another one.
 	 */
 	now = control_validity(element);
-	if (control_selected_by(element) != selected)
+	if (control_selected_by(element) != selected || dom_attribute_ascii(element, "dir") != NULL)
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 	else if (now != validity || now < 0)
 		dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
@@ -398,6 +399,10 @@ dom_control_select(
 		control->caret = end;
 	}
 	control->backward = backward;
+
+	/* A new selection starts over: where the caret shows at a wrap, and the column the arrows up and down keep. */
+	control->line_end = 0;
+	control->goal_set = 0;
 }
 
 /* Puts a control's caret at an offset with nothing selected. */

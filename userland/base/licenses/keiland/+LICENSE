@@ -1,0 +1,5 @@
+# The table of public suffixes of the compositor.
+name=Public Suffix List
+license=MPL-2.0
+www=https://publicsuffix.org/
+files=Public-Suffix-List-MPL-2.0

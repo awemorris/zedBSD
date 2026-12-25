@@ -126,8 +126,8 @@ grid_track_size(
 			state.has_flex = 1;
 	}
 
-	/* Whether the sizing is for the container's own content size. */
-	if (input->constraint == GRID_TRACK_MIN_CONSTRAINT || input->constraint == GRID_TRACK_MAX_CONSTRAINT)
+	/* Under a max-content constraint, auto minimums use limited min-content; under a min-content constraint, they use minimum contributions. */
+	if (input->constraint == GRID_TRACK_MAX_CONSTRAINT)
 		state.content_sized = 1;
 
 	/* The steps of the algorithm, in order. */

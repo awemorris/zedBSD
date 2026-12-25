@@ -99,6 +99,16 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
 #define VM_OBJECT_SYNC_FAILING_MS	10000ULL
 #define VM_OBJECT_SYNC_FAILING_BRIEF_MS	1000ULL
 
+/*
+ * The parts a kernel may be built without, asked between two files of a pass.
+ *
+ * Without the page write-back's writers no pass is waited for, and without the
+ * shutdown's time limit no volume is ever given up; every call site tests the
+ * symbol first.
+ */
+extern int writeback_pass_ends(void) __attribute__((weak));
+extern int shutdown_limit_over(struct mount *) __attribute__((weak));
+
 static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, size_t size, int flags, int detaching, int resize_owner, off_t resize_target, void *scratch, size_t capacity);
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
 static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, int flags, unsigned *busy);
@@ -873,6 +883,45 @@ vm_object_writeback_mount(
 }
 
 /*
+ * Counts the dirty pages of the files of a mount.
+ *
+ * A shutdown asks after a volume failed, to see whether the volume takes less
+ * than it did at its last try.
+ */
+uint64_t
+vm_object_mount_dirty_pages(
+	struct mount *mount)
+{
+	struct vm_object *object;
+	struct vm_object_page *page;
+	uint64_t count;
+	unsigned long irq;
+	bool enabled;
+
+	/* Walks each object's list of dirty pages under the object's lock. */
+	count = 0;
+	enabled = vm_object_registry_lock();
+
+	for (object = shared_objects; object != NULL; object = object->next) {
+		/* Skips an object of another mount. */
+		if (object->inode == NULL || object->inode->i_mount != mount)
+			continue;
+
+		irq = spin_lock_irqsave(&object->lock);
+
+		for (page = object->dirty_pages; page != NULL; page = page->dirty_next)
+			count++;
+
+		spin_unlock_irqrestore(&object->lock, irq);
+	}
+
+	vm_object_registry_unlock(enabled);
+
+	/* Succeeded: what the mount still has to write. */
+	return count;
+}
+
+/*
  * One pass over the objects of a mount (or of every mount but the reserved
  * ones, when mount is NULL) published before it starts, with the sync
  * flags given.  A pass that may skip busy files (VM_OBJECT_SYNC_TRY) also
@@ -899,6 +948,8 @@ sync_mount_pass(
 	bool enabled;
 	int lean;
 	int idle;
+	int ends;
+	int over;
 	int error;
 	int first_error;
 
@@ -960,6 +1011,28 @@ sync_mount_pass(
 		 * a drain attempt.
 		 */
 		cursor = next;
+
+		/* A writer's pass that somebody waits for leaves the rest to them. */
+		ends = 0;
+		if (writeback_pass_ends != NULL)
+			ends = writeback_pass_ends();
+		if (ends) {
+			inode_release(inode);
+			return EAGAIN;
+		}
+
+		/*
+		 * A volume a shutdown gave up and cannot stop keeps its pages;
+		 * one that can stop refuses them, and they are dropped below.
+		 */
+		over = 0;
+		if (shutdown_limit_over != NULL)
+			over = shutdown_limit_over(mount);
+		if (over && mount->m_type->stop == NULL) {
+			inode_release(inode);
+			return ETIMEDOUT;
+		}
+
 		started = clock_ticks();
 		error = sync_inode_flags(inode, scratch, capacity, flags);
 
@@ -1026,8 +1099,8 @@ vm_object_record_writeback_error_locked(
 	if (error == 0)
 		return;
 
-	/* Keeps the first failure, unless the volume stopped since. */
-	if (object->writeback_error == 0 || error == EROFS)
+	/* Keeps the first failure. */
+	if (object->writeback_error == 0)
 		object->writeback_error = error;
 
 	/* Keeps failed dirty ownership observable after another descriptor retries it. */
@@ -1706,9 +1779,10 @@ vm_object_sync_range_buffer(
 
 	/*
 	 * Notes an earlier failure the object is still carrying, and whether it
-	 * is all that is left: the volume stopped, that was recorded, and there
-	 * are no bytes left to write.  Notes as well, after the writes and before
-	 * the barrier, what the barrier will cover.
+	 * is all that is left: the failure was recorded and there are no bytes
+	 * left to write, so a barrier that finds the volume stopped may let the
+	 * object's copy of it go, whatever it was.  Notes as well, after the
+	 * writes and before the barrier, what the barrier will cover.
 	 */
 	irq = spin_lock_irqsave(&object->lock);
 
@@ -1717,7 +1791,7 @@ vm_object_sync_range_buffer(
 	given_up = 0;
 	if (!selected_write &&
 	    object->dirty_pages == NULL &&
-	    object->writeback_error == EROFS)
+	    object->writeback_error != 0)
 		given_up = 1;
 
 	spin_unlock_irqrestore(&object->lock, irq);
@@ -1970,6 +2044,10 @@ vm_object_sync_range_buffer(
 		object->writeback_error = 0;
 
 	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Counts the pages given up against the mount, for what a shutdown says it lost. */
+	if (dropped != 0 && object->inode != NULL && object->inode->i_mount != NULL)
+		(void)atomic_u64_fetch_add_relaxed(&object->inode->i_mount->m_pages_dropped, dropped);
 
 	/* Tells of the bytes given up. */
 	if (dropped != 0)

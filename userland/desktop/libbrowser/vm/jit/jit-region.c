@@ -23,6 +23,12 @@
  * calls, for a machine whose call does not reach that far, is put into the
  * region by the heap's layer before the code that goes through it.
  *
+ * On Windows a region has a table of its units, which the system unwinds a
+ * stack by (vm_masm_unwind, wb_os_code_unwind_open): it is made with the
+ * reservation, a unit's entry is added once its code is written, the entries
+ * go after the pages at a flush, and the table goes before the reservation.
+ * Code no entry can be had for is not run.
+ *
  * The functions of the region know neither the heap nor the clock: the time
  * comes in their now_ns, 0 when the caller does not know it, and then
  * nothing that needs the time is decided and the marks that need one wait
@@ -45,6 +51,7 @@
 #include "vm/jit/jit.h"
 #include "vm/jit/abi.h"
 #include "vm/jit/masm.h"
+#include "vm/jit/opt.h"
 #include "vm/internal.h"
 #include "base/base.h"
 #include "base/os-system.h"
@@ -97,6 +104,9 @@ static size_t jit_round_up(size_t value, size_t unit);
 static size_t jit_round_down(size_t value, size_t unit);
 static void jit_region_block(struct vm_jit_region *region, uint64_t now_ns);
 static int jit_region_decommit(struct vm_jit_region *region);
+static int jit_region_unwind_open(struct vm_jit_region *region, void *memory, size_t size);
+static void jit_region_unwind_reset(struct vm_jit_region *region);
+static int jit_unwind_fits(size_t size, uint32_t unwind);
 static int jit_region_relay(struct vm_jit_region *region, const struct vm_jit_calls *calls, size_t size, size_t align);
 static int jit_sites_fit(const struct vm_jit_region *region, const struct vm_jit_calls *calls, size_t size);
 static void jit_count_reservation(struct vm_heap *heap, const unsigned char *base_before);
@@ -186,6 +196,18 @@ vm_jit_region_reserve(
 	if (error != 0) {
 		region->failed = EINVAL;
 		return EINVAL;
+	}
+
+	/* The table of its units; without one no code may run from it, so the reservation goes back. */
+	error = jit_region_unwind_open(region, memory, total);
+	if (error != 0) {
+		wb_os_release(memory, total);
+		if (error == ENOMEM) {
+			jit_region_block(region, now_ns);
+			return ENOMEM;
+		}
+		region->failed = error;
+		return error;
 	}
 
 	/* The reservation: nothing committed, written or sealed. */
@@ -585,6 +607,9 @@ vm_jit_region_flush(
 		}
 	}
 
+	/* No code is there, so no unit is to be found. */
+	jit_region_unwind_reset(region);
+
 	/*
 	 * A full region flushed again soon waits longer the next time; one
 	 * flushed after a long quiet time starts again from the shortest wait.
@@ -638,6 +663,71 @@ vm_jit_region_note_dead(
 }
 
 /*
+ * Makes a unit that was put at place, size bytes with its unwind data at the
+ * offset unwind, known to the system's unwinder.  It is called once the
+ * unit's code is whole and before it is sealed.
+ *
+ * Returns 0 (also for VM_JIT_UNWIND_LEAF, and where the system needs no data,
+ * for any offset); EINVAL for an offset with no data; ENOMEM (the region is
+ * then blocked); or ENOTSUP, a failure for good.  After a failure the unit is
+ * not to run, and its bytes are the caller's to count dead.
+ */
+int
+vm_jit_region_unwind(
+	struct vm_jit_region *region,
+	const void *place,
+	size_t size,
+	uint32_t unwind)
+{
+#ifdef VM_MASM_UNWIND
+	size_t begin;
+	int fits;
+	int error;
+
+	/* Code with no frame needs no entry, and a unit whose writer forgot the data gets none. */
+	fits = jit_unwind_fits(size, unwind);
+	if (!fits)
+		return EINVAL;
+	if (unwind == VM_JIT_UNWIND_LEAF)
+		return 0;
+
+	/* The tests' failures, or the entry: the data is where the code ends. */
+	begin = (size_t)((const unsigned char *)place - region->base);
+	if (region->fail_test == VM_JIT_FAIL_UNWIND_ADD_SHORT) {
+		error = ENOMEM;
+	} else if (region->unwind_closed != 0) {
+		error = ENOTSUP;
+	} else {
+		error = wb_os_code_unwind_add(region->unwind, begin, begin + unwind, begin + unwind);
+	}
+
+	/* The system takes no entry any more. */
+	if (error == ENOTSUP) {
+		region->failed = error;
+		return error;
+	}
+
+	/* A shortage the region waits out. */
+	if (error == ENOMEM) {
+		jit_region_block(region, 0);
+		return error;
+	}
+
+	/* An entry the table refuses is wrong each time. */
+	if (error != 0)
+		return EINVAL;
+#else
+	(void)region;
+	(void)place;
+	(void)size;
+	(void)unwind;
+#endif
+
+	/* Succeeded: a stack is unwound through the unit. */
+	return 0;
+}
+
+/*
  * Gives a region's reservation back to the system, committed pages first so
  * that their commit charge surely goes.
  *
@@ -673,7 +763,10 @@ vm_jit_region_release(
 			decommit_error = ENOMEM;
 	}
 
-	/* The whole reservation goes. */
+	/* The whole reservation goes, its table first. */
+	wb_os_code_unwind_close(region->unwind);
+	region->unwind = NULL;
+	region->unwind_closed = 0;
 	wb_os_release(region->base, region->reserved);
 	region->relay = NULL;
 	region->base = NULL;
@@ -808,6 +901,11 @@ vm_jit_prepare(
  * fit the code or the relay, and a call that does not reach, give EINVAL (the
  * bytes put counted dead) and leave the compilers on.
  *
+ * unwind is what vm_masm_unwind gave for the unit, or VM_JIT_UNWIND_LEAF.
+ * Where the system needs unwind data, 0 says that the unit's writer forgot
+ * them: it and any other offset with no data in the code give EINVAL with
+ * nothing put.  Elsewhere the value is not looked at.
+ *
  * Returns 0; ENOTSUP while the heap's compilers are off; what the region's
  * put returns otherwise: EFBIG (the code never fits), ENOSPC (full), EAGAIN
  * (blocked) and ENOMEM (a shortage just now) say to try later, and a lasting
@@ -822,6 +920,7 @@ vm_jit_place(
 	size_t size,
 	size_t align,
 	const struct vm_jit_calls *calls,
+	uint32_t unwind,
 	void **place)
 {
 	struct vm_jit_region *region;
@@ -839,6 +938,11 @@ vm_jit_place(
 	/* The compilers are off: no code goes to the region. */
 	if (heap->jit.mode == VM_JIT_MODE_OFF)
 		return ENOTSUP;
+
+	/* A unit the system could not unwind is not placed. */
+	fits = jit_unwind_fits(size, unwind);
+	if (!fits)
+		return EINVAL;
 
 	/* The relay, when the code's calls want one, then the put, with what the region was before them. */
 	region = &heap->jit.region;
@@ -867,6 +971,16 @@ vm_jit_place(
 			vm_jit_region_note_dead(region, size);
 			*place = NULL;
 			error = EINVAL;
+		}
+	}
+
+	/* The unit's entry in the system's table, before the code may be sealed and run. */
+	if (error == 0) {
+		error = vm_jit_region_unwind(region, *place, size, unwind);
+		if (error != 0) {
+			/* Without it the code is not to run. */
+			vm_jit_region_note_dead(region, size);
+			*place = NULL;
 		}
 	}
 
@@ -1325,6 +1439,88 @@ jit_region_decommit(
 	return 0;
 }
 
+/*
+ * Makes the table of a reservation's units, where the system needs one: 0,
+ * ENOMEM, or the error for good (the tests' included).
+ */
+static int
+jit_region_unwind_open(
+	struct vm_jit_region *region,
+	void *memory,
+	size_t size)
+{
+#ifdef VM_MASM_UNWIND
+	int error;
+
+	/* The tests' system that takes none. */
+	if (region->fail_test == VM_JIT_FAIL_UNWIND_OPEN)
+		return ENOTSUP;
+
+	/* The table. */
+	error = wb_os_code_unwind_open(memory, size, &region->unwind);
+	if (error != 0)
+		return error;
+#else
+	(void)region;
+	(void)memory;
+	(void)size;
+#endif
+
+	/* Succeeded: the reservation has what the system needs. */
+	return 0;
+}
+
+/*
+ * Has the table of a region's units forget them.  A table that cannot be made
+ * anew takes no entry after it, which is found at the next unit.
+ */
+static void
+jit_region_unwind_reset(
+	struct vm_jit_region *region)
+{
+#ifdef VM_MASM_UNWIND
+	/* No reservation has no table. */
+	if (region->base == NULL)
+		return;
+
+	/* The entries, and the tests' failure of the table's making. */
+	wb_os_code_unwind_reset(region->unwind);
+	if (region->fail_test == VM_JIT_FAIL_UNWIND_RESET)
+		region->unwind_closed = 1;
+#else
+	(void)region;
+#endif
+}
+
+/*
+ * Tells whether unwind may be the offset of the unwind data of code of size
+ * bytes, or says that it has none: 1 also for any value where the system needs
+ * no data.
+ */
+static int
+jit_unwind_fits(
+	size_t size,
+	uint32_t unwind)
+{
+#ifdef VM_MASM_UNWIND
+	/* Code with no frame. */
+	if (unwind == VM_JIT_UNWIND_LEAF)
+		return 1;
+
+	/* A unit's data is after its entry, aligned, and whole in the code. */
+	if (unwind == 0U || unwind % 4U != 0U)
+		return 0;
+	if (size < VM_MASM_UNWIND_BYTES || unwind > size - VM_MASM_UNWIND_BYTES)
+		return 0;
+#else
+	(void)size;
+	(void)unwind;
+#endif
+
+	/* Succeeded: the value fits the code. */
+	return 1;
+}
+
 /* Gives the wait a full region asks for after a streak of flushes: the gap doubled for each, up to a maximum. */
 static uint64_t
 jit_region_gap(
@@ -1461,7 +1657,11 @@ static void
 jit_drop_all(
 	struct vm_heap *heap)
 {
+	struct vm_jit_opt_rules rules;
 	struct vm_jit_code *state;
+
+	/* What a row counts again once its version is gone. */
+	vm_jit_opt_rules_make(&rules, &heap->jit);
 
 	/* Every unit's state on the heap's list. */
 	for (state = heap->jit.codes; state != NULL; state = state->next) {
@@ -1474,8 +1674,11 @@ jit_drop_all(
 		state->generation = 0;
 		state->code_bytes = 0;
 		state->flags |= VM_JIT_DROPPED;
+		state->flags &= ~VM_JIT_OPT_ARMED;
 
 		/* What ran it goes too: no frame runs machine code at the outermost exit. */
+		if (state->versions != NULL)
+			vm_jit_opt_dropped(&rules, state->versions);
 		vm_jit_baseline_free(state->baseline);
 		state->baseline = NULL;
 	}
@@ -1895,7 +2098,7 @@ jit_selftest_lasting(
 	generation = region->generation;
 	fail_test = region->fail_test;
 	region->fail_test = VM_JIT_FAIL_RESERVE_DENIED;
-	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, &place);
+	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, VM_JIT_UNWIND_LEAF, &place);
 	region->fail_test = fail_test;
 	if (error != EACCES)
 		return 1;
@@ -1954,7 +2157,7 @@ jit_selftest_transient(
 	stage = 0;
 
 	/* Stage 1: the place gives the shortage. */
-	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, &place);
+	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, VM_JIT_UNWIND_LEAF, &place);
 	if (error != ENOMEM)
 		stage = 1;
 
@@ -1969,7 +2172,7 @@ jit_selftest_transient(
 
 	/* Stage 3: a place while blocked waits, and is no new failure. */
 	if (stage == 0) {
-		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, &place);
+		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, VM_JIT_UNWIND_LEAF, &place);
 		if (error != EAGAIN || heap->jit.counts.fails != fails + 1U)
 			stage = 3;
 	}
@@ -1985,7 +2188,7 @@ jit_selftest_transient(
 
 	/* Stage 5: the place goes through once the block is lifted. */
 	if (stage == 0) {
-		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, &place);
+		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, NULL, VM_JIT_UNWIND_LEAF, &place);
 		if (error != 0 || place == NULL)
 			stage = 5;
 	}
