@@ -60,8 +60,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How many decoded pictures wait at most. */
-#define ENGINE_PICTURES		4U
+/*
+ * How many decoded pictures wait at most (engine_ring_limit): up to
+ * ENGINE_PICTURES carry a decoder on the CPU over a second of pictures that
+ * each take about their own length to decode.
+ */
+#define ENGINE_PICTURES		10U
+#define ENGINE_PICTURES_FEWEST	4U
 
 /* The longest a full ring of sound or pictures is waited on before looking at the requests again (ms). */
 #define ENGINE_WAIT_MS		10
@@ -474,6 +479,7 @@ static void engine_video_reset(struct media_engine *engine);
 static int engine_queue_full(const struct media_engine *engine);
 static void engine_wait_room(struct media_engine *engine);
 static void engine_idle(struct media_engine *engine, unsigned milliseconds);
+static unsigned engine_ring_limit(const struct media_engine *engine);
 static void engine_deblock_follow(struct media_engine *engine, double time, double clock, int playing);
 static void engine_deblock_choose(struct media_engine *engine, unsigned deblock, double clock);
 static int64_t engine_frame_us(const struct media_engine *engine);
@@ -1688,7 +1694,7 @@ engine_open_track(
 		gpu = engine->gpu_wanted;
 		options.flags = MEDIA_DECODER_GPU_HOLD;
 		if (gpu)
-			options.gpu_hold = MEDIA_GPU_HOLD;
+			options.gpu_hold = MEDIA_GPU_HOLD + ENGINE_PICTURES - ENGINE_PICTURES_FEWEST;
 	}
 	media_os_mutex_unlock(&engine->lock);
 
@@ -1982,6 +1988,7 @@ engine_feed_video_wanted(
 	struct media_engine *engine)
 {
 	unsigned count;
+	unsigned limit;
 
 	/* No video, or all of it read, or its decoder being replaced. */
 	if (!engine->has_video || engine->video_ended || engine->switching)
@@ -1998,8 +2005,9 @@ engine_feed_video_wanted(
 	/* The ring's room. */
 	media_os_mutex_lock(&engine->lock);
 	count = engine->picture_count;
+	limit = engine_ring_limit(engine);
 	media_os_mutex_unlock(&engine->lock);
-	if (count >= ENGINE_PICTURES)
+	if (count >= limit)
 		return 0;
 
 	/* Room. */
@@ -3308,6 +3316,7 @@ engine_place(
 	struct media_engine *engine)
 {
 	unsigned slot;
+	unsigned limit;
 
 	/* Nothing held back. */
 	if (engine->held == NULL)
@@ -3321,7 +3330,8 @@ engine_place(
 	}
 
 	/* The ring is still full: the picture stays held back. */
-	if (engine->picture_count >= ENGINE_PICTURES) {
+	limit = engine_ring_limit(engine);
+	if (engine->picture_count >= limit) {
 		media_os_mutex_unlock(&engine->lock);
 		return ENGINE_FULL;
 	}
@@ -3871,11 +3881,32 @@ static void
 engine_wait_room(
 	struct media_engine *engine)
 {
+	unsigned limit;
+
 	/* Woken by a picture taken or a request, or after the wait; a decoder with no slot to decode into is looked at again after it. */
 	media_os_mutex_lock(&engine->lock);
-	if ((engine->picture_count >= ENGINE_PICTURES || engine->room_wait) && !engine->quit && !engine->seek_wanted)
+	limit = engine_ring_limit(engine);
+	if ((engine->picture_count >= limit || engine->room_wait) && !engine->quit && !engine->seek_wanted)
 		media_os_cond_wait_for(&engine->ready, &engine->lock, ENGINE_WAIT_MS);
 	media_os_mutex_unlock(&engine->lock);
+}
+
+/*
+ * Tells how many pictures the ring takes now (the lock held): the fewest,
+ * and one more for each picture the decoder keeps on the GPU for the engine
+ * beyond MEDIA_GPU_HOLD.  A decoder short of memory or of images keeps no
+ * more than that, nor does one whose pictures are in the CPU's memory.
+ */
+static unsigned
+engine_ring_limit(
+	const struct media_engine *engine)
+{
+	/* No more kept than usual. */
+	if (engine->gpu_hold <= MEDIA_GPU_HOLD)
+		return ENGINE_PICTURES_FEWEST;
+
+	/* As many more as the decoder keeps (it was asked for no more than the ring has). */
+	return ENGINE_PICTURES_FEWEST + engine->gpu_hold - MEDIA_GPU_HOLD;
 }
 
 /* Waits a number of milliseconds at most, unless a seek or the end is asked for (a picture taken wakes it too). */
