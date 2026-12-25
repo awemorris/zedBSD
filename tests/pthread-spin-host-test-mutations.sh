@@ -6,9 +6,8 @@
 set -eu
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 SRC="$ROOT/src/libc/pthread.c"
-WORK="$ROOT/build/tmp/pthread-spin-mutations"
-rm -rf "$WORK"
-mkdir -p "$WORK"
+mkdir -p "$ROOT/build/tmp"
+WORK=$(mktemp -d "$ROOT/build/tmp/pthread-spin-mutations.XXXXXX")
 
 # Verifies clean source passes first.
 out=$(sh "$ROOT/tests/pthread-spin-host-test.sh" "$SRC" "$WORK/clean" 2>&1) || {
@@ -41,8 +40,8 @@ run_mutant() {
 	fi
 }
 
-# M1: Always use private wait/wake key instead of pshared.
-run_mutant "M1" "wait/wake always private" \
+# M1: Always wakes with the private key instead of pshared.
+run_mutant "M1" "wake always private" \
 	's/usync_wake_word_flags\(lock, 1, pshared\);/(void)pshared; usync_wake_word_flags(lock, 1, 0);/'
 
 # M2: trylock clears bit 31 by exchanging with SPIN_LOCKED.
