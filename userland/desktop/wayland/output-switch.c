@@ -968,11 +968,19 @@ output_move_back(
 	int error,
 	void *context)
 {
+	struct kwl_compose *compose;
 	struct output_move *move;
 
-	/* Back, the desktop following what it shows; neither display: the output waits for the next hotplug. */
+	/*
+	 * Back, the desktop following what it shows, and frames drawn again as
+	 * after any opening (compose.c), so that a display that refuses them is
+	 * found out; neither display: the output waits for the next hotplug.
+	 */
 	move = context;
 	if (error == 0) {
+		compose = server->compose;
+		compose->proving_frames = KWL_PROVING_FRAMES;
+		compose->proving_number = compose->given_number;
 		(void)kwl_output_rotated(server);
 	} else {
 		printf("KWL OUTPUT none: the display it had did not open again errno=%d\n", error);

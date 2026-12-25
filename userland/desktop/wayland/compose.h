@@ -1039,11 +1039,13 @@ struct kwl_compose {
 	VkDisplayKHR resolution_display;
 	unsigned resolution_proving;
 	/*
-	 * What proves an opening (a move's or a trial's): proving_frames of its
-	 * frames are still to be shown, each given after the one before was
-	 * told shown (proving_number: the newest drawing given by then); the
-	 * next frame's present then says whether the display took them.
-	 * given_number is the number of the newest drawing given.
+	 * After the output opens, proving_frames of its frames are still to be
+	 * shown, each given after the one before was told shown
+	 * (proving_number: the newest drawing given by then), so that a
+	 * display that refuses them is found out.  For an opening being proven
+	 * (a move's or a trial's) the next frame's present then says whether
+	 * the display took them.  given_number is the number of the newest
+	 * drawing given.
 	 */
 	unsigned proving_frames;
 	uint64_t proving_number;
