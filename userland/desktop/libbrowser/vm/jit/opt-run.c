@@ -827,7 +827,7 @@ opt_run_install(
 	version->size = lowered->size;
 	version->entry = lowered->entry;
 	version->unwind = lowered->unwind;
-	version->function = wb_os_code_entry(place);
+	version->enter = (vm_jit_entry)wb_os_code_entry(place);
 	version->consts = lowered->consts;
 	lowered->consts = NULL;
 	version->pc = pc;

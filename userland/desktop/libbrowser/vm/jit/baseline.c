@@ -762,7 +762,7 @@ jit_bl_at(
 	if (version != NULL) {
 		target->code = version->code + version->entry;
 		target->consts = version->consts;
-		target->enter = (vm_jit_entry)version->function;
+		target->enter = version->enter;
 	} else {
 		target->code = baseline->code + (entry >> VM_JIT_PC_SHIFT);
 		target->consts = baseline->consts;

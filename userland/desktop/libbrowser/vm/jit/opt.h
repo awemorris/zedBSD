@@ -59,8 +59,8 @@
 #ifndef KEILAND_BROWSER_VM_JIT_OPT_H
 #define KEILAND_BROWSER_VM_JIT_OPT_H
 
-#include "base/os-system.h"
 #include "vm/jit/abi.h"
+#include "vm/jit/baseline.h"
 #include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
 #include "vm/vm.h"
@@ -276,7 +276,7 @@ struct vm_jit_opt {
 	size_t size;			/* the unwind data after the code included */
 	uint32_t entry;			/* the offset where the version's frame is made */
 	uint32_t unwind;		/* where the code ends and its unwind data begin (vm_masm_unwind) */
-	wb_os_function function;	/* code as the entry's function */
+	vm_jit_entry enter;		/* code as the entry's function */
 	uint64_t *consts;		/* the table the code reads (vm_jit_opt_free frees it) */
 	uint32_t pc;			/* the instruction it is entered at */
 	uint32_t deopts;		/* the exits of operations that would not take their operands */
