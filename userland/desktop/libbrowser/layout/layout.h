@@ -936,6 +936,8 @@ struct layout_box {
 	/* How far the box's own transform moved its border box from where the layout placed it: the translation. */
 	layout_unit transform_dx;
 	layout_unit transform_dy;
+	/* Motion-path transform state (allocated in tree->arena when offset-path is active; NULL otherwise). */
+	struct layout_motion *motion;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
 	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
@@ -1473,6 +1475,20 @@ int layout_z_index_applies(const struct layout_box *box);
 int layout_in_top_layer(const struct layout_box *box);
 struct layout_box *layout_above(const struct layout_box *box);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
+/*
+ * Motion-path state held by a box with an active offset-path (layout/motion.c).
+ */
+struct layout_motion {
+	struct css_matrix matrix;
+	float view_width;
+	float view_height;
+	int set;
+};
+
+struct vec_path;
+int layout_motion_point(const struct vec_path *path, float distance, int percent, int *closed, float *x, float *y, float *angle);
+void layout_motion_place(struct layout_box *box, layout_unit x, layout_unit y);
+
 /* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
 struct layout_paint_map {
 	float a, b, c, d;
