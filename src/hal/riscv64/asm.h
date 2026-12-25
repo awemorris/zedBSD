@@ -231,10 +231,10 @@ riscv64_wfi(
 /*
  * Takes an interrupt that is already pending, and leaves interrupts off.
  *
- * Some harts act on a written status register only two instructions
- * later, and the architecture does not promise that a pending interrupt is
- * taken before the very next instruction, so two nops stand between the
- * enable and the disable.  One asm statement keeps the compiler from
+ * The architecture has a pending interrupt taken immediately after the
+ * write that enables it, but some harts act on a written status register
+ * only two instructions later, so two nops stand between the enable and
+ * the disable for them.  One asm statement keeps the compiler from
  * putting anything between them or dropping the nops.
  */
 static __inline void
