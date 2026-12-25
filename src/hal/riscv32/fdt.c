@@ -69,8 +69,10 @@
 /*
  * The most cells one address or one size may have.
  *
- * No bus has more than four.  A larger count is a damaged tree, and a
- * length worked out from it would not fit in 32 bits.
+ * Trees in use have no more than four.  A larger count is taken for a
+ * damaged tree, and a length worked out from it might not fit in 32 bits.
+ *
+ * Value referenced: libfdt 1.7.2 libfdt.h (FDT_MAX_NCELLS).
  */
 #define FDT_MAX_CELLS			4U
 
@@ -332,6 +334,10 @@ riscv32_fdt_parse(
 	if (walk.struct_offset > totalsize || struct_size > totalsize - walk.struct_offset)
 		return RISCV32_FDT_BAD_STRUCTURE;
 	if (walk.strings_offset > totalsize || strings_size > totalsize - walk.strings_offset)
+		return RISCV32_FDT_BAD_STRUCTURE;
+
+	/* Refuses strings whose last name does not end, since a name is read up to its zero. */
+	if (strings_size != 0 && bytes[walk.strings_offset + strings_size - 1U] != 0)
 		return RISCV32_FDT_BAD_STRUCTURE;
 	walk.struct_end = walk.struct_offset + struct_size;
 	walk.strings_end = walk.strings_offset + strings_size;
@@ -1145,7 +1151,12 @@ read_first_reg(
 	return 0;
 }
 
-/* Adds every address and size of a node's reg to a table of ranges. */
+/*
+ * Adds every address and size of a node's reg to a table of ranges.
+ *
+ * A reg whose cell counts only a damaged tree has adds nothing, so the
+ * reservations below such a node are lost.
+ */
 static int
 add_reg_ranges(
 	const struct fdt_node *node,

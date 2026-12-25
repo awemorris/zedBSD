@@ -15,6 +15,9 @@
  * tree is exactly as long as the tree, so that the address sanitizer stops
  * a read past its end.
  *
+ * It also checks that a tree whose block of names does not end with a zero
+ * is refused, and that a tree without names is not.
+ *
  *   hal-fdt-cells-host-test tree.dtb
  */
 
@@ -33,6 +36,7 @@
 /* The words of a tree's header the check reads, and a property's token. */
 #define HEADER_STRUCTURE	2U
 #define HEADER_STRINGS		3U
+#define HEADER_STRINGS_SIZE	8U
 #define HEADER_STRUCTURE_SIZE	9U
 #define TOKEN_PROPERTY		3U
 
@@ -77,6 +81,7 @@ static void read_riscv32(const unsigned char *blob, size_t size, struct outcome 
 static void read_armv7(const unsigned char *blob, size_t size, struct outcome *outcome);
 static void check_pair(const struct reader *reader, const unsigned char *tree, size_t size, uint32_t address_cells, uint32_t size_cells);
 static void check_single(const struct reader *reader, const unsigned char *tree, size_t size);
+static void check_names(const struct reader *reader, const unsigned char *tree, size_t size);
 
 /* The readers the check runs. */
 static const struct reader readers[] = {
@@ -125,6 +130,9 @@ main(
 				check_pair(&readers[reader], tree, size, numbers[address], numbers[length]);
 		}
 		check_single(&readers[reader], tree, size);
+
+		/* The tree with names that do not end, and one without names. */
+		check_names(&readers[reader], tree, size);
 	}
 
 	/* Reports the count, and failure if any check failed. */
@@ -197,6 +205,8 @@ find_counts(
 		/* Skips a word that is not a one-cell property's token. */
 		if (get_word(blob + offset) != TOKEN_PROPERTY || get_word(blob + offset + 4U) != 4U)
 			continue;
+
+		/* Skips a property of another name. */
 		place = get_word(blob + offset + 8U);
 		if (place >= 1024U)
 			continue;
@@ -349,4 +359,64 @@ check_single(
 			}
 		}
 	}
+}
+
+/* Reads trees whose block of names does not end with a zero, and one that has no names. */
+static void
+check_names(
+	const struct reader *reader,
+	const unsigned char *tree,
+	size_t size)
+{
+	/*
+	 * A tree of the root node alone: the header, the end of the
+	 * reservations, and the tokens that begin and end the node and the
+	 * structure.  Its empty block of names is at its end, after a byte
+	 * that is not zero.
+	 */
+	static const uint32_t bare[] = {
+		0xd00dfeedU, 72U, 56U, 72U, 40U, 17U, 16U, 0U, 0U, 16U,
+		0U, 0U, 0U, 0U,
+		1U, 0U, 2U, 9U
+	};
+	struct outcome outcome;
+	unsigned char *copy;
+	uint32_t strings_size;
+	size_t end;
+	unsigned word;
+
+	/* Finds where the names end, and that they are the last of the tree. */
+	strings_size = get_word(tree + HEADER_STRINGS_SIZE * 4U);
+	end = get_word(tree + HEADER_STRINGS * 4U) + (size_t)strings_size;
+	check(end == size && strings_size > 1U, reader->name, "the names are the last of the tree", 0U, 0U);
+
+	/* The last name runs to the end of the tree. */
+	copy = malloc(size);
+	if (copy == NULL)
+		exit(2);
+	memcpy(copy, tree, size);
+	copy[end - 1U] = 'x';
+	reader->read(copy, size, &outcome);
+	free(copy);
+	check(outcome.status != 0, reader->name, "names without a last zero are refused", 0U, 0U);
+
+	/* The block of names ends inside its last name. */
+	copy = malloc(size);
+	if (copy == NULL)
+		exit(2);
+	memcpy(copy, tree, size);
+	put_word(copy + HEADER_STRINGS_SIZE * 4U, strings_size - 1U);
+	reader->read(copy, size, &outcome);
+	free(copy);
+	check(outcome.status != 0, reader->name, "names cut in the last one are refused", 0U, 0U);
+
+	/* A tree without names has none that does not end. */
+	copy = malloc(sizeof(bare));
+	if (copy == NULL)
+		exit(2);
+	for (word = 0; word < sizeof(bare) / sizeof(bare[0]); word++)
+		put_word(copy + word * 4U, bare[word]);
+	reader->read(copy, sizeof(bare), &outcome);
+	free(copy);
+	check(outcome.status == 0, reader->name, "a tree without names is read", 0U, 0U);
 }
