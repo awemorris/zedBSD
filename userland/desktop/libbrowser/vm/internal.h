@@ -376,6 +376,13 @@ struct vm_heap {
 	size_t external_bytes;
 	size_t external_since;
 
+	/*
+	 * After how many more calls from C the interpreter clears the part of
+	 * the C stack that is not in use (HEAP_STALE_CALLS after a collection
+	 * and when a cell takes much memory outside the heap, then down to 0).
+	 */
+	unsigned stack_stale;
+
 	/* The bottom of the C stack the collector scans up to. */
 	const void *stack_base;
 
