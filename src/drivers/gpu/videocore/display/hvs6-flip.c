@@ -2550,7 +2550,7 @@ check_overlay(
  * even place and size, at least FLIP_NV12_MIN on each axis, so a CbCr pair
  * is never split; and a CbCr line that fits the overlay's part of the line
  * buffer.  ENOSPC on an HVS version whose words are not known, on an HVS
- * whose colour table is not BT.709 limited, and for a full-range or BT.2020
+ * whose colour tables could not be loaded, and for a full-range or BT.2020
  * picture, whose conversion is not loaded.
  */
 static int
