@@ -2535,6 +2535,13 @@ position_block_width(
 			width = position_measured_width(child, narrow, before, depth + 1);
 			width = position_carried_limits(child, position_fixed_frame(child), position_upright_frame(child, 1), child->parent != NULL ? position_content_height(child->parent, -1) : -1, width);
 		}
+
+		/* Caps the measured width at the content minimum before pixel limits run so min-width still wins. */
+		if (child->style->max_width.unit == CSS_UNIT_MIN_CONTENT &&
+		    child->min_content_known &&
+		    width > child->min_content)
+			width = child->min_content;
+
 		width = position_limited_width(child, width);
 	}
 
