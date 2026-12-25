@@ -30,6 +30,10 @@ cat > "$work/page.html" <<'PAGE'
 <div style="display:flex;height:100px;width:400px"><div id="two_fixed_box" style="display:grid;height:100px;row-gap:20px;grid-template-rows:30px 40px"><div style="aspect-ratio:1;height:100%"></div><div style="height:20px"></div></div><b id="two_fixed_b">x</b></div>
 <div style="display:flex;height:100px;width:400px"><div id="two_start_box" style="display:grid;height:100px;row-gap:20px;align-content:start"><div style="aspect-ratio:1;height:100%"></div><div style="height:20px"></div></div><b id="two_start_b">x</b></div>
 <div style="width:400px"><div id="stf_box" style="display:inline-block"><div style="display:inline-grid;height:80px"><div style="aspect-ratio:1;height:100%"></div></div></div><b id="stf_b">x</b></div>
+<div style="width:400px"><div id="long_box" style="display:inline-grid;height:80px"><div style="aspect-ratio:1;width:auto"><div style="display:inline-block;width:70px">a</div><div style="display:inline-block;width:70px">b</div></div></div><b id="long_b">x</b></div>
+<div style="width:400px"><div id="clip_box" style="display:inline-grid;height:80px"><div style="aspect-ratio:1;overflow:hidden"><div style="width:140px;height:5px"></div></div></div><b id="clip_b">x</b></div>
+<div style="width:400px"><div id="limit_box" style="display:inline-grid;height:80px"><div style="aspect-ratio:1;height:100%;max-height:50%"></div></div><b id="limit_b">x</b></div>
+<div style="display:inline-flex"><div id="rows_box" style="display:grid"><div style="display:grid;height:100%"><div style="aspect-ratio:1;height:100%"></div></div><div style="width:48px;height:20px"></div></div></div><b id="rows_b">x</b>
 <div id="dyn_outer" style="display:flex;height:100px;width:400px"><div id="dyn_box" style="height:100%"><div style="aspect-ratio:1;height:100%"></div></div><b id="dyn_b">x</b></div>
 <script>
 function w(id) { return Math.round(document.getElementById(id).getBoundingClientRect().width); }
@@ -49,6 +53,10 @@ onload = function () {
 	console.log('RES two_fixed ' + w('two_fixed_box') + ' ' + x('two_fixed_b'));
 	console.log('RES two_start ' + w('two_start_box') + ' ' + x('two_start_b'));
 	console.log('RES stf ' + w('stf_box') + ' ' + x('stf_b'));
+	console.log('RES long ' + w('long_box') + ' ' + x('long_b'));
+	console.log('RES clip ' + w('clip_box') + ' ' + x('clip_b'));
+	console.log('RES limit ' + w('limit_box') + ' ' + x('limit_b'));
+	console.log('RES rows ' + w('rows_box') + ' ' + document.getElementById('rows_box').offsetHeight);
 	console.log('RES dyn_before ' + w('dyn_box') + ' ' + x('dyn_b'));
 	setTimeout(function () {
 		document.getElementById('dyn_outer').style.height = '60px';
@@ -75,6 +83,10 @@ RES ac 0 0
 RES two_fixed 30 30
 RES two_start 0 0
 RES stf 80 80
+RES long 140 140
+RES clip 80 80
+RES limit 40 40
+RES rows 48 68
 RES dyn_before 100 100
 RES dyn_after 60 60
 EXPECTED
