@@ -1228,6 +1228,25 @@ layout_auto_margins(
 	}
 
 	/*
+	 * A -webkit- alignment on the parent aligns non-flex, non-grid flow
+	 * children that do not set auto margins of their own.
+	 */
+	if (box->parent != NULL && box->parent->style->text_align_webkit &&
+	    box->parent->style->display != CSS_DISPLAY_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_GRID &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID &&
+	    !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow) {
+		if (box->parent->style->text_align == CSS_TEXT_ALIGN_CENTER) {
+			box->margin[CSS_LEFT] += room / 2;
+			box->margin[CSS_RIGHT] += room - room / 2;
+		} else if (box->parent->style->text_align == CSS_TEXT_ALIGN_RIGHT) {
+			box->margin[CSS_LEFT] += room;
+		}
+		return;
+	}
+
+	/*
 	 * Without an auto margin, a box in a right-to-left containing block
 	 * keeps its right margin and the left one takes the rest (ws074-p073):
 	 * the box stands at the right.  A flex or grid item's margins are its

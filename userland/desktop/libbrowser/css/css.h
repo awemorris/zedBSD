@@ -695,7 +695,10 @@ enum css_text_align {
 	CSS_TEXT_ALIGN_RIGHT,
 	CSS_TEXT_ALIGN_CENTER,
 	CSS_TEXT_ALIGN_JUSTIFY,
-	CSS_TEXT_ALIGN_END
+	CSS_TEXT_ALIGN_END,
+	CSS_TEXT_ALIGN_WEBKIT_LEFT,
+	CSS_TEXT_ALIGN_WEBKIT_RIGHT,
+	CSS_TEXT_ALIGN_WEBKIT_CENTER
 };
 
 /* The predefined cursor selected by computed style; images are not stored here. */
@@ -2180,6 +2183,8 @@ struct css_style {
 	/* The text. */
 	struct css_length line_height;
 	int text_align;
+	/* Whether text-align was a -webkit- alignment keyword (blocks align too, and tables do not inherit it). */
+	int text_align_webkit;
 	struct css_length text_indent;
 	/* The spacing added after each grapheme cluster (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length letter_spacing;

@@ -4893,7 +4893,16 @@ computed_write_keyword(
 
 		break;
 	case COMPUTED_TEXT_ALIGN:
-		error = computed_name(computed_text_aligns, 6, style->text_align, out);
+		if (style->text_align_webkit) {
+			if (style->text_align == CSS_TEXT_ALIGN_LEFT)
+				error = computed_ascii("-webkit-left", out);
+			else if (style->text_align == CSS_TEXT_ALIGN_RIGHT)
+				error = computed_ascii("-webkit-right", out);
+			else
+				error = computed_ascii("-webkit-center", out);
+		} else {
+			error = computed_name(computed_text_aligns, 6, style->text_align, out);
+		}
 		break;
 	case COMPUTED_TEXT_INDENT:
 		error = computed_length(&style->text_indent, out);

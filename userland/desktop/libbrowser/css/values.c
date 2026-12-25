@@ -1225,7 +1225,9 @@ static const struct values_keyword values_text_align[] = {
 	{ "center", CSS_TEXT_ALIGN_CENTER },
 	{ "justify", CSS_TEXT_ALIGN_JUSTIFY },
 	{ "end", CSS_TEXT_ALIGN_END },
-	{ "-webkit-center", CSS_TEXT_ALIGN_CENTER },
+	{ "-webkit-left", CSS_TEXT_ALIGN_WEBKIT_LEFT },
+	{ "-webkit-right", CSS_TEXT_ALIGN_WEBKIT_RIGHT },
+	{ "-webkit-center", CSS_TEXT_ALIGN_WEBKIT_CENTER },
 	{ NULL, 0 }
 };
 

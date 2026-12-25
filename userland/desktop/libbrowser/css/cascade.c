@@ -1149,9 +1149,10 @@ static const struct cascade_hint_keyword cascade_table_align[] = {
 };
 
 static const struct cascade_hint_keyword cascade_text_align[] = {
-	{ "left", "text-align:left;" },
-	{ "right", "text-align:right;" },
-	{ "center", "text-align:center;" },
+	{ "left", "text-align:-webkit-left;" },
+	{ "right", "text-align:-webkit-right;" },
+	{ "center", "text-align:-webkit-center;" },
+	{ "middle", "text-align:-webkit-center;" },
 	{ "justify", "text-align:justify;" },
 	{ NULL, NULL }
 };
@@ -1252,6 +1253,7 @@ static int cascade_collect_entry(struct css_engine *engine, struct dom_element *
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
 static int cascade_svg_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
+static int cascade_quirks_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -6615,6 +6617,13 @@ cascade_compute(
 		style->language = parent->language;
 		style->line_height = parent->line_height;
 		style->text_align = parent->text_align;
+		style->text_align_webkit = parent->text_align_webkit;
+		if (pseudo == CSS_PSEUDO_ELEMENT_NONE &&
+		    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE) &&
+		    parent->text_align_webkit) {
+			style->text_align = CSS_TEXT_ALIGN_START;
+			style->text_align_webkit = 0;
+		}
 		style->text_indent = parent->text_indent;
 		style->letter_spacing = parent->letter_spacing;
 		style->word_spacing = parent->word_spacing;
@@ -8200,9 +8209,12 @@ cascade_collect(
 	int ordered;
 	int error;
 
-	/* The user agent's rule for an svg, and HTML's presentational hints, which precede the author's sheets at specificity zero. */
+	/* The user agent's rules for an svg and a quirks-mode table, and HTML's presentational hints, which precede the author's sheets at specificity zero. */
 	if (engine->work.pseudo_wanted == CSS_PSEUDO_ELEMENT_NONE) {
 		error = cascade_svg_default(engine, element, matches, scratch);
+		if (error != 0)
+			return error;
+		error = cascade_quirks_default(engine, element, matches, scratch);
 		if (error != 0)
 			return error;
 		error = cascade_presentational(engine, element, matches, scratch);
@@ -8785,6 +8797,52 @@ cascade_svg_default(
 }
 
 /*
+ * Adds the user agent's quirks-mode declarations of an HTML table, resetting
+ * the inherited text and font properties to their initial values.
+ */
+static int
+cascade_quirks_default(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	struct wb_vector *matches,
+	struct wb_arena *scratch)
+{
+	static const char table_reset[] =
+	    "font-weight:initial;font-style:initial;font-size:initial;"
+	    "line-height:initial;white-space:initial;text-align:initial;"
+	    "color:initial;";
+	const struct css_declaration *declarations;
+	struct wb_units units;
+	size_t count;
+	int error;
+
+	/* Only an HTML table in a quirks-mode document resets these properties. */
+	if (element->node.document == NULL || element->node.document->quirks != DOM_QUIRKS)
+		return 0;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE))
+		return 0;
+
+	/* Parses the reset declarations once for the engine. */
+	wb_units_init(&units);
+	error = cascade_hint_ascii(&units, table_reset);
+	if (error == 0)
+		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units.data, units.length, &declarations, &count);
+	wb_units_release(&units);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* They rank with the user agent's sheet, under every rule and attribute of the author's. */
+	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL, 1U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the table has its quirks-mode resets. */
+	return 0;
+}
+
+/*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
  * to an author's rule, including a universal selector later in the source.
@@ -8819,7 +8877,8 @@ cascade_presentational(
 	row_group = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_THEAD) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TBODY) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TFOOT);
-	text_align = cell || row ||
+	text_align = cell || row || row_group ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_CAPTION) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIV) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_P) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H1) ||
@@ -21072,7 +21131,19 @@ cascade_apply(
 
 		break;
 	case CSS_PROP_TEXT_ALIGN:
-		style->text_align = value->keyword;
+		style->text_align_webkit = 0;
+		if (value->keyword == CSS_TEXT_ALIGN_WEBKIT_LEFT) {
+			style->text_align = CSS_TEXT_ALIGN_LEFT;
+			style->text_align_webkit = 1;
+		} else if (value->keyword == CSS_TEXT_ALIGN_WEBKIT_RIGHT) {
+			style->text_align = CSS_TEXT_ALIGN_RIGHT;
+			style->text_align_webkit = 1;
+		} else if (value->keyword == CSS_TEXT_ALIGN_WEBKIT_CENTER) {
+			style->text_align = CSS_TEXT_ALIGN_CENTER;
+			style->text_align_webkit = 1;
+		} else {
+			style->text_align = value->keyword;
+		}
 		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = cascade_length(engine, value, style->font_size);
@@ -22384,6 +22455,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_ALIGN:
 		style->text_align = parent->text_align;
+		style->text_align_webkit = parent->text_align_webkit;
 		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = parent->text_indent;
