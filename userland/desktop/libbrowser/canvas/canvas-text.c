@@ -54,7 +54,6 @@
  */
 struct canvas_spacer {
 	struct text_cluster cluster;
-	uint32_t base;
 	int shown;
 	int cursive;
 	double letter;
@@ -307,24 +306,13 @@ canvas_spacing_after(
 		(void)text_cluster_add(&spacer->cluster, points[0]);
 	if (!canvas_invisible(points[index])) {
 		if (!spacer->shown) {
-			spacer->base = points[index];
 			spacer->cursive = canvas_cursive_script(points[index]);
 			spacer->shown = 1;
 		}
 	}
 	joins = 0;
-	if (index + 1U < count) {
+	if (index + 1U < count)
 		joins = text_cluster_add(&spacer->cluster, points[index + 1U]);
-		if (joins && points[index] == ' ' &&
-		    points[index + 1U] >= 0x0600U && points[index + 1U] <= 0x097fU)
-			joins = 0;
-		else if (joins && spacer->shown &&
-		    points[index + 1U] >= 0x0900U && points[index + 1U] <= 0x097fU &&
-		    !(points[index + 1U] >= 0x0951U && points[index + 1U] <= 0x0954U) &&
-		    !(spacer->base >= 0x0900U && spacer->base <= 0x097fU) &&
-		    !(spacer->base >= 0x21U && spacer->base <= 0x40U))
-			joins = 0;
-	}
 
 	/* After a word, and after the cluster that ends here. */
 	space = 0.0;
@@ -333,7 +321,6 @@ canvas_spacing_after(
 	if (!joins) {
 		if (spacer->shown && !spacer->cursive)
 			space += spacer->letter;
-		spacer->base = 0U;
 		spacer->shown = 0;
 		spacer->cursive = 0;
 	}
