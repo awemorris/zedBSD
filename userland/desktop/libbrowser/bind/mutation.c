@@ -1579,6 +1579,8 @@ mutation_notify_queue(
 	/* A frame retired later does not drop a notification queued in the home window. */
 	if (agent->home != NULL && !agent->home->detached)
 		window = agent->home;
+	if (window->detached)
+		return 0;
 
 	/* The function is made once for the window. */
 	if (window->mutation_notify == NULL) {
@@ -2073,9 +2075,9 @@ mutation_owner_window(
 		return NULL;
 	realm = (struct vm_realm *)vm_value_as_cell(observer->owner_global->internal);
 
-	/* A window that released its host or was retired takes no more records. */
+	/* A window that released its host takes no more records; a detached one still delivers while alive. */
 	window = bind_window_of(realm);
-	if (window == NULL || window->detached)
+	if (window == NULL)
 		return NULL;
 
 	/* Succeeded: the window that delivers this observer's records. */
@@ -2101,9 +2103,9 @@ mutation_callback_window(
 	if (function->realm == NULL)
 		return owner;
 
-	/* A window that is gone, retired or of another heap leaves it to the observer's. */
+	/* A window that is gone or of another heap leaves it to the observer's. */
 	window = bind_window_of(function->realm);
-	if (window == NULL || window->detached || window->realm->heap != owner->realm->heap)
+	if (window == NULL || window->realm->heap != owner->realm->heap)
 		return owner;
 
 	/* Succeeded: the callback's window. */
