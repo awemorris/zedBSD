@@ -1998,10 +1998,10 @@ object_reference_locked(
  * flight: either it just ended the last one, or the reaper looks again after
  * a write-back.  The checks run in this order for these reasons.  An object
  * that is already queued is not queued twice; the reaper looks at it again
- * when it leaves the queue.  An object whose write-back already failed or was
- * refused is not queued again, or a broken device would keep the reaper busy
- * with it; the background passes, fsync, sync, unmount and the next mapping
- * deal with it.  A clean object leaves the registry and is destroyed by the
+ * when it leaves the queue.  A retained object, whose write-back failed or
+ * which was busy at its end, is not queued again, or a broken device would keep
+ * the reaper busy with it; the background passes, fsync, sync, unmount and the
+ * next mapping deal with it.  A clean object leaves the registry and is destroyed by the
  * reaper, unless the cache holds it: the cache keeps a clean object, so the
  * mark is dropped, but one that still has a writer handle is queued like an
  * object with dirty pages, so that the write-back closes the handle.  An
@@ -2042,8 +2042,9 @@ object_release_idle_locked(
 		return 0;
 
 	/*
-	 * A write-back that already failed is not started again from here.  A
-	 * cache that holds the object keeps it, so the mark is spent.
+	 * A retained object, whose write-back failed or which was busy at its
+	 * end, is left to the background passes.  A cache that holds the object
+	 * keeps it, so the mark is spent.
 	 */
 	if ((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0) {
 		if ((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0)
