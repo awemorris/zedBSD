@@ -1425,10 +1425,10 @@ test_line_directive(void)
 	CHECK_U64(result.tokens[0].line, 10);
 	CHECK_U64(result.tokens[1].line, 12);
 
-	/* The number must be positive; a malformed directive changes nothing. */
+	/* Out-of-range #line numbers are silent without -pedantic, warned with -pedantic, and errors with -pedantic-errors. */
 	run_default("#line 0\nx\n", &result);
-	expect_text(&result, "x", 1, 0);
-	CHECK_U64(result.tokens[0].line, 2);
+	expect_text(&result, "x", 0, 0);
+	CHECK_U64(result.tokens[0].line, 0);
 	run_default("#line\nx\n", &result);
 	expect_text(&result, "x", 1, 0);
 	run_default("#line abc\nx\n", &result);
@@ -1440,9 +1440,9 @@ test_line_directive(void)
 	run_default("#line -5\nx\n", &result);
 	expect_text(&result, "x", 1, 0);
 	run_default("#line 99999999999\nx\n", &result);
-	expect_text(&result, "x", 1, 0);
+	expect_text(&result, "x", 0, 0);
 
-	/* A number past C90's 32767 is fine, and is warned about under -pedantic. */
+	/* A number past C90's 32767 is fine without -pedantic, warned with -pedantic, and an error with -pedantic-errors. */
 	run_default("#line 40000\nx\n", &result);
 	expect_text(&result, "x", 0, 0);
 	CHECK_U64(result.tokens[0].line, 40000);
@@ -1450,6 +1450,17 @@ test_line_directive(void)
 	config.pedantic = 1;
 	run_text(&config, &result);
 	expect_text(&result, "x", 0, 1);
+	run_config_init(&config, "#line 40000\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 1, 0);
+	run_config_init(&config, "#line 10\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 0);
+	CHECK_U64(result.tokens[0].line, 10);
 
 	/* Text after the name is a warning. */
 	run_default("#line 5 \"a.c\" extra\nx\n", &result);
@@ -1463,7 +1474,14 @@ test_line_directive(void)
 	CHECK(strstr(result.messages, "t.c:1:9: error: \"abc\" after #line is not a positive integer") != NULL);
 	run_default("  #  line 5x\nx\n", &result);
 	CHECK(strstr(result.messages, "t.c:1:11: error: \"5x\" after #line is not a positive integer") != NULL);
-	run_default("#line  0\nx\n", &result);
+	run_config_init(&config, "#line  0\nx\n");
+	config.pedantic = 1;
+	run_text(&config, &result);
+	CHECK(strstr(result.messages, "t.c:1:8: warning: line number out of range") != NULL);
+	run_config_init(&config, "#line  0\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
 	CHECK(strstr(result.messages, "t.c:1:8: error: line number out of range") != NULL);
 	run_default("#line 5  foo\nx\n", &result);
 	CHECK(strstr(result.messages, "t.c:1:10: error: invalid file name \"foo\" in #line") != NULL);
@@ -1584,6 +1602,21 @@ test_line_directive(void)
 	CHECK_U64(result.tokens[0].line, 2);
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
 	CHECK_STR(result.tokens[1].file, "t.c");
+
+	/* Mismatched line-marker warnings are capped so broken input cannot flood diagnostics. */
+	run_default(
+		"# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n"
+		"# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n"
+		"# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n# 1 \"a.h\" 2\n"
+		"x\n",
+		&result);
+	expect_text(&result, "x", 0, 10);
+
+	/* Macro redefinition is silenced in a system header, while user code still warns. */
+	run_default("# 1 \"sys.h\" 3\n#define M 1\n#define M 2\nM\n", &result);
+	expect_text(&result, "2", 0, 0);
+	run_default("#define M 1\n#define M 2\nM\n", &result);
+	expect_text(&result, "2", 0, 1);
 	run_default("# 1 \"h.h\" 1\n# 1 \"i.h\" 1\na\n# 6 \"t.c\" 2\nb\n# 7 \"h.h\" 2\nc\n# 8 \"t.c\" 2\nd\n# 9 \"t.c\" 2\ne\n", &result);
 	expect_text(&result, "a b c d e", 0, 2);
 	CHECK_STR(result.tokens[1].file, "i.h");
@@ -2095,6 +2128,7 @@ static const struct macro_expect common_macros[] = {
 	{ "__SIZEOF_FLOAT__", "4" },
 	{ "__SIZEOF_DOUBLE__", "8" },
 	{ "__SIZEOF_WCHAR_T__", "4" },
+	{ "__SIZEOF_WINT_T__", "4" },
 	{ "__ORDER_LITTLE_ENDIAN__", "1234" },
 	{ "__ORDER_BIG_ENDIAN__", "4321" },
 	{ "__INT8_TYPE__", "signed char" },
@@ -2114,11 +2148,37 @@ static const struct macro_expect common_macros[] = {
 	{ "__UINT16_MAX__", "65535" },
 	{ "__UINT32_MAX__", "4294967295U" },
 	{ "__INT_FAST32_MAX__", "2147483647" },
+	{ "__SIG_ATOMIC_TYPE__", "int" },
 	{ "__SIG_ATOMIC_MAX__", "2147483647" },
 	{ "__SIG_ATOMIC_MIN__", "( - 2147483647 - 1 )" },
+	{ "__SIG_ATOMIC_WIDTH__", "32" },
+	{ "__WINT_TYPE__", "unsigned int" },
+	{ "__WINT_MAX__", "4294967295U" },
+	{ "__WINT_MIN__", "0U" },
+	{ "__WINT_WIDTH__", "32" },
+	{ "__SCHAR_MAX__", "127" },
+	{ "__SHRT_MAX__", "32767" },
+	{ "__INT_MAX__", "2147483647" },
+	{ "__LONG_LONG_MAX__", "9223372036854775807LL" },
+	{ "__SCHAR_WIDTH__", "8" },
+	{ "__SHRT_WIDTH__", "16" },
+	{ "__INT_WIDTH__", "32" },
+	{ "__LONG_LONG_WIDTH__", "64" },
+	{ "__INT_LEAST8_WIDTH__", "8" },
+	{ "__INT_LEAST16_WIDTH__", "16" },
+	{ "__INT_LEAST32_WIDTH__", "32" },
+	{ "__INT_LEAST64_WIDTH__", "64" },
+	{ "__INT_FAST8_WIDTH__", "8" },
+	{ "__INT_FAST16_WIDTH__", "16" },
+	{ "__INT_FAST32_WIDTH__", "32" },
+	{ "__INT_FAST64_WIDTH__", "64" },
+	{ "__INTMAX_WIDTH__", "64" },
+	{ "__WCHAR_WIDTH__", "32" },
 	{ "__INT8_C_SUFFIX__", "" },
 	{ "__INT32_C_SUFFIX__", "" },
 	{ "__UINT32_C_SUFFIX__", "U" },
+	{ "__INT8_C(7)", "7" },
+	{ "__UINT32_C(7)", "7U" },
 	{ "__FLT_EVAL_METHOD__", "0" },
 	{ NULL, NULL }
 };
@@ -2175,6 +2235,12 @@ static const struct macro_expect lp64_macros[] = {
 	{ "__UINT64_C_SUFFIX__", "UL" },
 	{ "__INTMAX_C_SUFFIX__", "L" },
 	{ "__UINTMAX_C_SUFFIX__", "UL" },
+	{ "__INT64_C(7)", "7L" },
+	{ "__UINT64_C(7)", "7UL" },
+	{ "__LONG_WIDTH__", "64" },
+	{ "__INTPTR_WIDTH__", "64" },
+	{ "__PTRDIFF_WIDTH__", "64" },
+	{ "__SIZE_WIDTH__", "64" },
 	{ NULL, NULL }
 };
 
@@ -2220,6 +2286,12 @@ static const struct macro_expect ilp32_macros[] = {
 	{ "__UINT64_C_SUFFIX__", "ULL" },
 	{ "__INTMAX_C_SUFFIX__", "LL" },
 	{ "__UINTMAX_C_SUFFIX__", "ULL" },
+	{ "__INT64_C(7)", "7LL" },
+	{ "__UINT64_C(7)", "7ULL" },
+	{ "__LONG_WIDTH__", "32" },
+	{ "__INTPTR_WIDTH__", "32" },
+	{ "__PTRDIFF_WIDTH__", "32" },
+	{ "__SIZE_WIDTH__", "32" },
 	{ NULL, NULL }
 };
 

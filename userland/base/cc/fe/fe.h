@@ -215,6 +215,7 @@ enum fe_keyword {
 	/* GNU */
 	FE_KW_LABEL,		/* __label__: a local label declaration at the start of a block */
 	FE_KW_INT128,		/* __int128 */
+	FE_KW_AUTO_TYPE,	/* __auto_type */
 	FE_KW_COUNT
 };
 
@@ -1063,6 +1064,7 @@ struct fe_attrs {
 	const char *section;		/* interned, or NULL */
 	const char *alias;		/* interned; the target of alias("..."), or NULL */
 	int used;
+	int retain;			/* __attribute__((retain)): marks the section with SHF_GNU_RETAIN */
 	int noreturn;			/* __attribute__((noreturn)), [[noreturn]] or [[_Noreturn]] */
 	int deprecated;			/* [[deprecated]] (C23 6.7.13.5): a use of the name warns */
 	const char *deprecated_message;	/* the string of [[deprecated("...")]], interned without quotes; NULL without one */
@@ -1261,6 +1263,7 @@ enum fe_builtin {
 	FE_BUILTIN_INFF, FE_BUILTIN_INF, FE_BUILTIN_INFL,
 	FE_BUILTIN_HUGE_VALF, FE_BUILTIN_HUGE_VAL, FE_BUILTIN_HUGE_VALL,
 	FE_BUILTIN_NANF, FE_BUILTIN_NAN, FE_BUILTIN_NANL,
+	FE_BUILTIN_NANSF, FE_BUILTIN_NANS, FE_BUILTIN_NANSL,
 	FE_BUILTIN_ALLOCA,
 	FE_BUILTIN_EXPECT,	/* __builtin_expect(e, c): value of e */
 	FE_BUILTIN_CONSTANT_P,	/* __builtin_constant_p(e): folded by sema to the int 1 when e is a constant, else 0; e is never evaluated */
@@ -1780,6 +1783,7 @@ struct fe_ctx {
 	const char *main_file;		/* interned path of the translation unit's own file, for diagnostics that skip included files; NULL when unknown */
 	struct zc_arena arena;		/* types, AST, symbols: freed at the end of fe_translate */
 	struct fe_lexer lexer;
+	unsigned extension_depth;	/* nesting depth of __extension__ suppressing pedantic diagnostics */
 	const struct fe_type *basic[FE_TY_COUNT];	/* unqualified basic types; POINTER..UNION unused */
 	const struct fe_type *size_type;	/* the unsigned type of the target's size_t */
 	const struct fe_type *ptrdiff_type;	/* the signed type of the target's ptrdiff_t */
@@ -2116,6 +2120,13 @@ const char *fe_builtin_attribute_name(size_t index, int *supported);
  * out, so it has to be an error: 1 or 0.
  */
 int fe_builtin_prefixed_attribute_unsupported(struct fe_ctx *ctx, const char *prefix, const char *name);
+
+/*
+ * Checks whether an unsupported attribute's argument clause is a harmless no-op.
+ * Returns 1 when accepted (clause consumed), -1 when not harmless (clause consumed),
+ * or 0 when no clause was consumed.
+ */
+int fe_builtin_attribute_is_harmless_noop(struct fe_ctx *ctx, const char *name);
 
 /*
  * Types a FE_E_BUILTIN_CALL.

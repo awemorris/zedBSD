@@ -82,6 +82,7 @@ enum flag_action {
 	FLAG_NO_DATA_SECTIONS,
 	FLAG_FRAME_LIMIT_NO_VALUE,
 	FLAG_NO_FRAME_LIMIT,
+	FLAG_NO_FRAME_LIMIT_ERROR,
 	FLAG_FREESTANDING,
 	FLAG_HOSTED,
 	FLAG_TRIGRAPHS,
@@ -131,6 +132,8 @@ enum value_action {
 	VALUE_ASSEMBLER_LIST,
 	VALUE_LINKER_WORD,
 	VALUE_LINKER_LIST,
+	VALUE_LINKER_UNDEF,
+	VALUE_LINKER_ENTRY,
 	VALUE_SYSROOT,
 	VALUE_TARGET,
 	VALUE_STANDARD,
@@ -139,7 +142,8 @@ enum value_action {
 	VALUE_ZCC_NO_PASS,
 	VALUE_ZCC_OPT_RANGE,
 	VALUE_FRAME_LIMIT,
-	VALUE_FRAME_LIMIT_ERROR
+	VALUE_FRAME_LIMIT_ERROR,
+	VALUE_NO_FRAME_LIMIT
 };
 
 /*
@@ -383,7 +387,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-fno-data-sections", FLAG_NO_DATA_SECTIONS },
 	{ "-Wframe-larger-than", FLAG_FRAME_LIMIT_NO_VALUE },
 	{ "-Wno-frame-larger-than", FLAG_NO_FRAME_LIMIT },
-	{ "-Wno-frame-larger-than=", FLAG_NO_FRAME_LIMIT },
+	{ "-Wno-error=frame-larger-than", FLAG_NO_FRAME_LIMIT_ERROR },
+	{ "-Wno-error=frame-larger-than=", FLAG_NO_FRAME_LIMIT_ERROR },
 	{ "-ffreestanding", FLAG_FREESTANDING },
 	{ "-fhosted", FLAG_HOSTED },
 	{ "-trigraphs", FLAG_TRIGRAPHS },
@@ -426,6 +431,8 @@ static const struct value_entry value_table[] = {
 	{ "-Wa,", FORM_ATTACHED, VALUE_ASSEMBLER_LIST },
 	{ "-Xlinker", FORM_NEXT, VALUE_LINKER_WORD },
 	{ "-Wl,", FORM_ATTACHED, VALUE_LINKER_LIST },
+	{ "-u", FORM_EITHER, VALUE_LINKER_UNDEF },
+	{ "-e", FORM_NEXT, VALUE_LINKER_ENTRY },
 	{ "-Wp,", FORM_ATTACHED, VALUE_PREPROCESSOR_LIST },
 	{ "--sysroot=", FORM_ATTACHED, VALUE_SYSROOT },
 	{ "--sysroot", FORM_NEXT, VALUE_SYSROOT },
@@ -438,7 +445,8 @@ static const struct value_entry value_table[] = {
 	{ "-fno-zcc-pass=", FORM_ATTACHED, VALUE_ZCC_NO_PASS },
 	{ "-fzcc-opt-range=", FORM_ATTACHED, VALUE_ZCC_OPT_RANGE },
 	{ "-Wframe-larger-than=", FORM_ATTACHED, VALUE_FRAME_LIMIT },
-	{ "-Werror=frame-larger-than=", FORM_ATTACHED, VALUE_FRAME_LIMIT_ERROR }
+	{ "-Werror=frame-larger-than=", FORM_ATTACHED, VALUE_FRAME_LIMIT_ERROR },
+	{ "-Wno-frame-larger-than=", FORM_ATTACHED, VALUE_NO_FRAME_LIMIT }
 };
 
 static int parse_word(struct ccd_options *options, struct parse_state *state, int argc, char **argv, int *index, struct zc_diag *diag);
@@ -488,7 +496,7 @@ static int parse_optimize(struct ccd_options *options, const char *value, struct
 static void set_optimize(struct ccd_options *options, int level, int size);
 static int parse_zcc_pass(const char *option, const char *name, uint32_t *wanted, uint32_t *unwanted, struct zc_diag *diag);
 static int parse_opt_range(struct ccd_options *options, const char *value, struct zc_diag *diag);
-static int parse_frame_limit(struct ccd_options *options, const char *value, struct zc_diag *diag);
+static int parse_frame_limit(struct ccd_options *options, const char *option_name, const char *value, struct zc_diag *diag);
 static int read_function_number(const char **cursor, uint32_t *number);
 static int parse_language(struct ccd_options *options, const char *value, enum ccd_language *language, struct zc_diag *diag);
 static void split_list(struct ccd_options *options, const char *list, struct zc_vec *words);
@@ -1151,10 +1159,11 @@ read_function_number(
 	return 0;
 }
 
-/* Reads the value of -Wframe-larger-than=, a decimal number of bytes that fits in 64 bits; 0, or -1 after a usage error. */
+/* Reads the value of -Wframe-larger-than= or -Werror=frame-larger-than=, a decimal number of bytes that fits in 64 bits; 0, or -1 after a usage error. */
 static int
 parse_frame_limit(
 	struct ccd_options *options,
+	const char *option_name,
 	const char *value,
 	struct zc_diag *diag)
 {
@@ -1176,7 +1185,7 @@ parse_frame_limit(
 
 	/* The whole value has to be digits, at least one of them. */
 	if (cursor == value || *cursor != '\0') {
-		zc_error(diag, NULL, "bad value `%s' for -Wframe-larger-than= (a number of bytes is needed)", value);
+		zc_error(diag, NULL, "bad value `%s' for %s (a number of bytes is needed)", value, option_name);
 		return -1;
 	}
 
@@ -2201,6 +2210,9 @@ apply_flag(
 		options->has_frame_limit = 0;
 		options->frame_limit_is_error = 0;
 		break;
+	case FLAG_NO_FRAME_LIMIT_ERROR:
+		options->frame_limit_is_error = 0;
+		break;
 	case FLAG_FREESTANDING:
 		options->freestanding = 1;
 		break;
@@ -2349,6 +2361,14 @@ apply_value(
 	case VALUE_LINKER_LIST:
 		split_linker_words(options, value);
 		break;
+	case VALUE_LINKER_UNDEF:
+		add_linker_word(options, "-u");
+		add_linker_word(options, value);
+		break;
+	case VALUE_LINKER_ENTRY:
+		add_linker_word(options, "-e");
+		add_linker_word(options, value);
+		break;
 	case VALUE_SYSROOT:
 		options->sysroot = value;
 		break;
@@ -2371,14 +2391,23 @@ apply_value(
 		status = parse_opt_range(options, value, diag);
 		return status;
 	case VALUE_FRAME_LIMIT:
-		status = parse_frame_limit(options, value, diag);
+		status = parse_frame_limit(options, "-Wframe-larger-than=", value, diag);
 		return status;
 	case VALUE_FRAME_LIMIT_ERROR:
 		/* The limit's warning is an error from here on, whatever -Werror says of the others. */
-		status = parse_frame_limit(options, value, diag);
+		status = parse_frame_limit(options, "-Werror=frame-larger-than=", value, diag);
 		if (status == 0)
 			options->frame_limit_is_error = 1;
 		return status;
+	case VALUE_NO_FRAME_LIMIT:
+		/* -Wno-frame-larger-than= takes no value; any trailing characters are an error. */
+		if (value[0] != '\0') {
+			zc_error(diag, NULL, "-Wno-frame-larger-than= does not take a value (got `%s')", value);
+			return -1;
+		}
+		options->has_frame_limit = 0;
+		options->frame_limit_is_error = 0;
+		return 0;
 	}
 
 	/* Succeeded: the argument is applied. */

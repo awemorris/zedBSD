@@ -71,12 +71,16 @@ static const struct unsupported_row unsupported_rows[] = {
 	{ "interrupt_handler", "", "wwwwwwE", "-------", "-------", "-------" },
 	{ "interrupt_thread", "", "wwwwwwE", "-------", "-------", "-------" },
 	{ "patchable_function_entry", "(2, 1)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "patchable_function_entry", "(0)", "ooooooo", "-------", "-------", "-------" },
 	{ "ms_hook_prologue", "", "EwwEwww", "-------", "-------", "-------" },
 	{ "force_align_arg_pointer", "", "EwwEwww", "-------", "-------", "-------" },
 	{ "target_version", "(\"x\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "target_version", "(\"default\")", "ooooooo", "-------", "-------", "-------" },
 	{ "cpu_dispatch", "(generic)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
 	{ "cpu_specific", "(generic)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
 	{ "strub", "(\"internal\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "strub", "(\"disabled\")", "ooooooo", "-------", "-------", "-------" },
+	{ "strub", "(\"callable\")", "ooooooo", "-------", "-------", "-------" },
 	{ "cleanup", "(done)", "EEEEEEE", "-------", "-------", "-------" },
 	{ "musttail", "", "EEEEEEE", "EEEEEEE", "-------", "-------" },
 
@@ -91,8 +95,10 @@ static const struct unsupported_row unsupported_rows[] = {
 	{ "altivec", "(vector__)", "wwwwEEw", "-------", "-------", "-------" },
 	{ "matrix_type", "(2, 2)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
 	{ "address_space", "(1)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "address_space", "(0)", "ooooooo", "-------", "-------", "-------" },
 	{ "hardbool", "(1, 2)", "EEEEEEE", "-------", "-------", "-------" },
-	{ "scalar_storage_order", "(\"big-endian\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "scalar_storage_order", "(\"big-endian\")", "EEEEooo", "-------", "-------", "-------" },
+	{ "scalar_storage_order", "(\"little-endian\")", "ooooEEE", "-------", "-------", "-------" },
 	{ "ms_struct", "", "EEEEEEE", "-------", "-------", "-------" },
 	{ "transparent_union", "", "EEEEEEE", "-------", "-------", "-------" },
 
@@ -487,6 +493,8 @@ check_gnu_letters(
 		} else if (row->gnu[target] == 'w') {
 			sprintf(message, "'%s' attribute is ignored on this target", row->name);
 			check_target(row_targets[target], source, 0, 0, 1, message);
+		} else if (row->gnu[target] == 'o') {
+			check_target(row_targets[target], source, 0, 0, 0, NULL);
 		} else {
 			sprintf(message, "unknown attribute '%s' ignored", row->name);
 			check_target(row_targets[target], source, 0, 0, 1, message);

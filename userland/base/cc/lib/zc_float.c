@@ -2286,6 +2286,7 @@ encode_binary(
 	uint64_t all_ones;
 	uint64_t low;
 	uint64_t high;
+	uint64_t quiet_bit;
 	unsigned fraction_bits;
 	unsigned shift;
 	int ignored_sticky;
@@ -2301,15 +2302,29 @@ encode_binary(
 	fraction_high = 0;
 	biased = 0;
 
-	/* Infinity has an all-ones exponent and a zero fraction; NaN adds the quiet bit (the top fraction bit). */
+	/* Infinity has an all-ones exponent and a zero fraction; NaN preserves its payload and quiet/signaling bit. */
 	if (value->kind == ZC_FP_INFINITE) {
 		biased = all_ones;
 	} else if (value->kind == ZC_FP_NAN) {
 		biased = all_ones;
-		if (fraction_bits >= 64)
-			fraction_high = (uint64_t)1 << (fraction_bits - 1 - 64);
-		else
-			fraction_low = (uint64_t)1 << (fraction_bits - 1);
+		if (fraction_bits >= 64) {
+			quiet_bit = (uint64_t)1 << (fraction_bits - 1 - 64);
+			fraction_low = value->significand_low;
+			fraction_high = value->significand_high & (quiet_bit - 1);
+			if (value->exponent == 0) {
+				fraction_high = fraction_high | quiet_bit;
+			} else if (fraction_low == 0 && fraction_high == 0) {
+				fraction_high = (uint64_t)1 << (fraction_bits - 2 - 64);
+			}
+		} else {
+			quiet_bit = (uint64_t)1 << (fraction_bits - 1);
+			fraction_low = value->significand_low & (quiet_bit - 1);
+			if (value->exponent == 0) {
+				fraction_low = fraction_low | quiet_bit;
+			} else if (fraction_low == 0) {
+				fraction_low = (uint64_t)1 << (fraction_bits - 2);
+			}
+		}
 	} else if (value->kind == ZC_FP_FINITE) {
 		/*
 		 * The fraction is the significand bits below the leading one for a
@@ -2357,19 +2372,29 @@ encode_x87(
 {
 	uint64_t mantissa;
 	uint64_t exponent_field;
+	uint64_t quiet_bit;
 	unsigned below;
 
 	/* The sign is bit 15 of the 16-bit sign-and-exponent word. */
 	mantissa = 0;
 	exponent_field = 0;
 
-	/* Infinity has the integer bit set and a zero fraction; NaN adds the quiet bit. */
+	/* Infinity has the integer bit set and a zero fraction; NaN preserves its payload and quiet/signaling bit. */
 	if (value->kind == ZC_FP_INFINITE) {
 		exponent_field = 0x7fff;
 		mantissa = FP_TOP_BIT;
 	} else if (value->kind == ZC_FP_NAN) {
 		exponent_field = 0x7fff;
-		mantissa = FP_TOP_BIT | ((uint64_t)1 << 62);
+		quiet_bit = (uint64_t)1 << 62;
+		mantissa = value->significand_low & (quiet_bit - 1);
+		if (value->exponent == 0) {
+			mantissa = mantissa | FP_TOP_BIT | quiet_bit;
+		} else {
+			if (mantissa == 0)
+				mantissa = (uint64_t)1 << 61;
+
+			mantissa = mantissa | FP_TOP_BIT;
+		}
 	} else if (value->kind == ZC_FP_FINITE) {
 		/* A normal value stores its leading bit as the integer bit; a subnormal one is shifted right with exponent field 0. */
 		if (value->exponent >= format_table[ZC_FP_X87_80].emin) {
@@ -2383,7 +2408,7 @@ encode_x87(
 				mantissa = value->significand_high >> below;
 		}
 	}
-	if (value->negative && value->kind != ZC_FP_NAN)
+	if (value->negative)
 		exponent_field = exponent_field | 0x8000;
 
 	/* The mantissa fills bytes 0 to 7 and the sign-and-exponent word bytes 8 and 9. */
@@ -2406,6 +2431,7 @@ decode_binary(
 	uint64_t fraction_high;
 	uint64_t biased;
 	uint64_t all_ones;
+	uint64_t quiet_bit;
 	unsigned fraction_bits;
 	unsigned zeros;
 	int sign;
@@ -2435,12 +2461,32 @@ decode_binary(
 		fraction_low = low & (((uint64_t)1 << fraction_bits) - 1);
 	}
 
-	/* An all-ones exponent field is an infinity (zero fraction) or a NaN (payload dropped). */
+	/* An all-ones exponent field is an infinity (zero fraction) or a NaN (sign, quiet bit and payload preserved). */
 	if (biased == all_ones) {
-		if (fraction_low == 0 && fraction_high == 0)
+		if (fraction_low == 0 && fraction_high == 0) {
 			fp_set_infinite(value, sign);
-		else
-			fp_set_nan(value);
+		} else {
+			value->kind = ZC_FP_NAN;
+			value->negative = sign;
+			if (fraction_bits >= 64) {
+				quiet_bit = (uint64_t)1 << (fraction_bits - 1 - 64);
+				value->exponent = 0;
+				if ((fraction_high & quiet_bit) == 0)
+					value->exponent = 1;
+
+				value->significand_high = fraction_high & (quiet_bit - 1);
+				value->significand_low = fraction_low;
+			} else {
+				quiet_bit = (uint64_t)1 << (fraction_bits - 1);
+				value->exponent = 0;
+				if ((fraction_low & quiet_bit) == 0)
+					value->exponent = 1;
+
+				value->significand_high = 0;
+				value->significand_low = fraction_low & (quiet_bit - 1);
+			}
+		}
+
 		return;
 	}
 
@@ -2486,6 +2532,7 @@ decode_x87(
 	uint64_t mantissa;
 	uint64_t sign_and_exponent;
 	uint64_t exponent_field;
+	uint64_t quiet_bit;
 	unsigned zeros;
 	int sign;
 
@@ -2497,10 +2544,22 @@ decode_x87(
 
 	/* An all-ones exponent field is an infinity (integer bit alone) or a NaN, which includes the unsupported forms. */
 	if (exponent_field == 0x7fff) {
-		if (mantissa == FP_TOP_BIT)
+		if (mantissa == FP_TOP_BIT) {
 			fp_set_infinite(value, sign);
-		else
+		} else if ((mantissa & FP_TOP_BIT) != 0) {
+			quiet_bit = (uint64_t)1 << 62;
+			value->kind = ZC_FP_NAN;
+			value->negative = sign;
+			value->exponent = 0;
+			if ((mantissa & quiet_bit) == 0)
+				value->exponent = 1;
+
+			value->significand_high = 0;
+			value->significand_low = mantissa & (quiet_bit - 1);
+		} else {
 			fp_set_nan(value);
+		}
+
 		return;
 	}
 
