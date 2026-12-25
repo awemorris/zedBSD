@@ -25,9 +25,13 @@ body{margin:0;font:16px/20px M}
 <div id="g4" style="display:grid;grid-template-rows:auto auto;width:100px;height:100px"><div id="i4a" style="max-height:50%;height:60px">a<br>b</div><div id="i4b">c</div></div>
 <div id="g5" style="display:grid;grid-template-rows:auto auto;width:100px;height:100px"><div id="i5a" style="height:100%">a<br>b</div><div id="i5b">c</div></div>
 <div id="g6" style="display:grid;grid-template-rows:80px;width:100px"><div id="i6" style="height:50%">a<br>b</div></div>
+<div id="g7" style="display:grid;width:100px"><div id="i7" style="height:10px;min-height:80%">a<br>b<br>c</div><div id="i7b" style="height:20px"></div></div>
+<div id="g8" style="display:grid;height:120px;grid-template-rows:1fr;grid-template-columns:auto auto;align-items:start;width:300px"><div id="i8" style="height:25%;aspect-ratio:1"></div><div></div></div>
+<div id="g9" style="display:grid;grid-auto-rows:40px;align-items:start;width:300px"><canvas id="i9" width="40" height="20" style="height:50%;aspect-ratio:1"></canvas><canvas id="i9b" width="40" height="20" style="height:10px;min-height:80%"></canvas></div>
 <div id="gd" style="display:grid;grid-template-rows:auto;width:100px"><div id="id1" style="height:50%">a<br>b</div></div>
 <script>
 function h(id) { return Math.round(document.getElementById(id).getBoundingClientRect().height * 10) / 10; }
+function v(id) { return Math.round(document.getElementById(id).getBoundingClientRect().width * 10) / 10; }
 document.fonts.load('16px M').then(function () {
 	setTimeout(function () {
 		console.log('ROW g1 ' + h('g1') + ' ' + h('i1'));
@@ -36,6 +40,9 @@ document.fonts.load('16px M').then(function () {
 		console.log('ROW g4 ' + h('g4') + ' ' + h('i4a') + ' ' + h('i4b'));
 		console.log('ROW g5 ' + h('g5') + ' ' + h('i5a') + ' ' + h('i5b'));
 		console.log('ROW g6 ' + h('g6') + ' ' + h('i6'));
+		console.log('ROW g7 ' + h('g7') + ' ' + h('i7'));
+		console.log('ROW g8 ' + h('i8') + ' ' + v('i8'));
+		console.log('ROW g9 ' + h('i9') + ' ' + v('i9') + ' ' + h('i9b') + ' ' + v('i9b'));
 		console.log('ROW gd_before ' + h('gd') + ' ' + h('id1'));
 		document.getElementById('id1').style.height = '25%';
 		console.log('ROW gd_after ' + h('gd') + ' ' + h('id1'));
@@ -53,6 +60,9 @@ ROW g3 60 30
 ROW g4 100 35 30
 ROW g5 100 60 40
 ROW g6 80 40
+ROW g7 30 10
+ROW g8 42.2 42.2
+ROW g9 20 20 32 64
 ROW gd_before 40 20
 ROW gd_after 40 10
 EXPECTED

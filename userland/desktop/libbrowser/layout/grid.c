@@ -4705,6 +4705,10 @@ grid_size_rows(
 			else
 				total += grid->rows[row];
 		}
+
+		/* Rows that go past the minimum height by themselves keep their sizes: only the minimum's free room depends on the gap. */
+		if (!percentages && total > minimum)
+			break;
 		if (maximum >= 0 && total > maximum)
 			total = maximum;
 		if (minimum >= 0 && total < minimum)
@@ -4772,14 +4776,14 @@ grid_relay_item(
 			content -= frame;
 	} else if (item->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
 		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
-	} else if ((item->style->height.unit == CSS_UNIT_AUTO || item->style->height.unit == CSS_UNIT_PX) &&
-	    !item->replaced && item->style->aspect_ratio <= 0.0f &&
+	} else if ((item->style->height.unit == CSS_UNIT_PX ||
+	    (item->style->height.unit == CSS_UNIT_AUTO && !item->replaced && item->style->aspect_ratio <= 0.0f)) &&
 	    (css_length_relative(&item->style->min_height) || css_length_relative(&item->style->max_height))) {
 		/* The content's height, once a limit that is a percentage of the area changes it. */
 		content = grid_clamp_height(item, item->height, height, frame);
 		if (content == item->height)
 			return 0;
-		limited = 1;
+		limited = item->style->height.unit == CSS_UNIT_AUTO;
 	} else {
 		return 0;
 	}
@@ -4794,6 +4798,13 @@ grid_relay_item(
 
 	/* A box with a ratio that its area stretches is no narrower than its content's least width while it shows its overflow. */
 	stretched = align == CSS_ALIGN_STRETCH && item->subgrid_row_span == 0 && grid_ratio_stretched(item, item->parent, &fit);
+
+	/* Nor is one whose height the area or its limits make definite: that height gives its width, however it is aligned. */
+	if (!item->replaced && item->subgrid_row_span == 0 && item->style->aspect_ratio > 0.0f &&
+	    item->style->width.unit == CSS_UNIT_AUTO && item->style->height.unit != CSS_UNIT_AUTO) {
+		stretched = 1;
+		fit = 0;
+	}
 	minimum = 0;
 	if (stretched && item->style->min_width.unit == CSS_UNIT_AUTO && item->style->overflow_x == CSS_OVERFLOW_VISIBLE &&
 	    item->style->overflow_y == CSS_OVERFLOW_VISIBLE) {
@@ -4838,10 +4849,18 @@ grid_relay_item(
 	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO && ratio_width > 0 &&
 	    ratio_height > 0 &&
 	    ((align == CSS_ALIGN_STRETCH && justify != CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) ||
-	    css_length_relative(&saved.height))) {
-		/* A stretched or percentage-height replaced item keeps its aspect ratio in the other axis. */
-		own->width.value = layout_to_px(
-		    (layout_unit)((float)content * (float)ratio_width / (float)ratio_height));
+	    saved.height.unit != CSS_UNIT_AUTO)) {
+		/* A stretched or definite-height replaced item keeps its aspect ratio in the other axis. */
+		side = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
+		if (own->aspect_ratio <= 0.0f || own->aspect_auto)
+			ratio_width = (layout_unit)((float)content * (float)ratio_width / (float)ratio_height);
+		else if (saved.box_sizing == CSS_BOX_SIZING_BORDER)
+			ratio_width = (layout_unit)((float)(content + frame) * own->aspect_ratio) - side;
+		else
+			ratio_width = (layout_unit)((float)content * own->aspect_ratio);
+		if (ratio_width < 0)
+			ratio_width = 0;
+		own->width.value = layout_to_px(ratio_width);
 	}
 	if (stretched) {
 		/* A box with a ratio takes its width from the stretched height (border boxes under border-box unless auto is present), within its limits. */

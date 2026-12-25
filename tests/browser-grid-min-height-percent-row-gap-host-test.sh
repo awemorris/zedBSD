@@ -25,6 +25,7 @@ body{margin:0;font:16px/20px M}
 <div class="g" id="g3" style="height:auto;min-height:100px;align-content:start"><div id="g3a">a</div><div id="g3b">b</div></div>
 <div class="g" id="g4" style="height:auto;max-height:30px"><div id="g4a">a</div><div id="g4b">b</div></div>
 <div class="g" id="g5" style="height:100px"><div id="g5a">a</div><div id="g5b">b</div></div>
+<div class="g" id="g6" style="min-height:20px"><div id="g6a">a<br>b</div><div id="g6b">c</div></div>
 <div class="g" id="gd" style="height:auto;min-height:100px"><div id="gda">a</div><div id="gdb">b</div></div>
 <script>
 function rep(g, a, b) {
@@ -40,6 +41,7 @@ document.fonts.load('16px M').then(function () {
 		console.log('GAP g3 ' + rep('g3','g3a','g3b'));
 		console.log('GAP g4 ' + rep('g4','g4a','g4b'));
 		console.log('GAP g5 ' + rep('g5','g5a','g5b'));
+		console.log('GAP g6 ' + rep('g6','g6a','g6b'));
 		console.log('GAP gd_before ' + rep('gd','gda','gdb'));
 		document.getElementById('gd').style.minHeight = '200px';
 		console.log('GAP gd_after ' + rep('gd','gda','gdb'));
@@ -56,6 +58,7 @@ GAP g2 100 0,45 55,45
 GAP g3 100 0,20 30,20
 GAP g4 30 0,20 23,20
 GAP g5 100 0,45 55,45
+GAP g6 60 0,40 46,20
 GAP gd_before 100 0,45 55,45
 GAP gd_after 200 0,90 110,90
 EXPECTED
