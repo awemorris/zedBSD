@@ -145,6 +145,14 @@ bcm2711_buffer_pool_give(
 	return EINVAL;
 }
 
+/* What the renderer tells the pool's report is not read here. */
+void
+bcm2711_buffer_pool_snapshots(
+	uint64_t bytes)
+{
+	(void)bytes;
+}
+
 /* The translations: only the withdrawals matter. */
 int
 bcm2711_v3d_pages_map(

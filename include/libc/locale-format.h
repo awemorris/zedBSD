@@ -152,14 +152,14 @@ enum kern_locale_blob {
 	KERN_LOCALE_BLOB_LIMIT
 };
 
-static inline uint32_t
+static __inline uint32_t
 kern_locale_get32(const unsigned char *bytes)
 {
 	return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 |
 	       (uint32_t)bytes[2] << 8 | (uint32_t)bytes[3];
 }
 
-static inline void
+static __inline void
 kern_locale_put32(unsigned char *bytes, uint32_t value)
 {
 	bytes[0] = (unsigned char)(value >> 24);

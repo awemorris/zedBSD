@@ -529,6 +529,7 @@ bind_frame_install(
 		host.text_system = parent->host.text_system;
 		host.canvas_changed = parent->host.canvas_changed;
 		host.canvas_spares = parent->host.canvas_spares;
+		host.canvas_reclaim = parent->host.canvas_reclaim;
 
 		/* Its images are loaded, and drawn on its canvases, by the page that shows it. */
 		host.image = parent->host.image;

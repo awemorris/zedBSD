@@ -1,0 +1,6 @@
+# The trusted root certificates.
+name=Mozilla CA certificates
+version=2026-11-05
+license=MPL-2.0
+www=https://curl.se/ca/
+files=MPL-2.0.txt

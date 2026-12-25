@@ -50,7 +50,7 @@ struct image_context {
 	unsigned width;
 	unsigned height;
 	size_t limit;
-	unsigned cache_bits;
+	unsigned colour_memory_exponent;
 	uint32_t *cache;
 	unsigned prefix_bits;
 	size_t entropy_width;
@@ -133,7 +133,7 @@ webpc_vp8l_decode_image(
 	context.width = width;
 	context.height = height;
 	context.limit = limit;
-	context.cache_bits = 0;
+	context.colour_memory_exponent = 0;
 	context.cache = NULL;
 	context.prefix_bits = 0;
 	context.entropy_width = 0;
@@ -259,26 +259,26 @@ webpc_vp8l_plane_distance(
 /*
  * Gives the colour cache index of a colour.
  *
- * The index is the top cache_bits bits of the colour times the cache's
- * multiplier, the product taken modulo 2^32.  A size outside 1 to 11 bits
- * gives index 0.
+ * The index is the top colour_memory_exponent bits of the colour times the
+ * cache's multiplier, the product taken modulo 2^32.  A size outside 1 to 11
+ * bits gives index 0.
  */
 unsigned
 webpc_vp8l_cache_index(
 	uint32_t argb,
-	unsigned cache_bits)
+	unsigned colour_memory_exponent)
 {
 	uint32_t product;
 
 	/* Refuses a cache size the format does not have, so the shift below stays inside 32 bits. */
-	if (cache_bits < 1U || cache_bits > WEBPC_VP8L_CACHE_BITS_MAX)
+	if (colour_memory_exponent < 1U || colour_memory_exponent > WEBPC_VP8L_COLOUR_MEMORY_EXPONENT_LIMIT)
 		return 0;
 
 	/* Multiplies, wrapping modulo 2^32 as the format's hash does. */
 	product = (uint32_t)(WEBPC_VP8L_CACHE_MULTIPLIER * argb);
 
-	/* The index is the product's top cache_bits bits. */
-	return (unsigned)(product >> (32U - cache_bits));
+	/* The index is the product's top colour_memory_exponent bits. */
+	return (unsigned)(product >> (32U - colour_memory_exponent));
 }
 
 /*
@@ -289,14 +289,14 @@ image_read_cache_info(
 	struct image_context *context)
 {
 	uint32_t has_cache;
-	uint32_t cache_bits;
+	uint32_t colour_memory_exponent;
 	int error;
 
 	/* Reads whether a colour cache is used, and its size when it is. */
 	has_cache = webpc_lbits_read(context->reader, 1U);
-	cache_bits = 0;
+	colour_memory_exponent = 0;
 	if (has_cache != 0U)
-		cache_bits = webpc_lbits_read(context->reader, IMAGE_CACHE_BITS_FIELD);
+		colour_memory_exponent = webpc_lbits_read(context->reader, IMAGE_CACHE_BITS_FIELD);
 
 	/* Reports a stream that ended before the information was whole. */
 	error = image_check_reader(context);
@@ -308,12 +308,12 @@ image_read_cache_info(
 		return 0;
 
 	/* Refuses a cache of 0 bits (written but empty) or one beyond 11 bits. */
-	if (cache_bits < 1U || cache_bits > WEBPC_VP8L_CACHE_BITS_MAX)
+	if (colour_memory_exponent < 1U || colour_memory_exponent > WEBPC_VP8L_COLOUR_MEMORY_EXPONENT_LIMIT)
 		return EINVAL;
 
 	/* Makes the cache, every entry 0 at the start. */
-	context->cache_bits = (unsigned)cache_bits;
-	context->cache = (uint32_t *)calloc((size_t)1U << cache_bits, sizeof(uint32_t));
+	context->colour_memory_exponent = (unsigned)colour_memory_exponent;
+	context->cache = (uint32_t *)calloc((size_t)1U << colour_memory_exponent, sizeof(uint32_t));
 	if (context->cache == NULL)
 		return ENOMEM;
 
@@ -433,13 +433,13 @@ image_read_groups(
 			error = webpc_vp8l_read_group(
 				context->reader,
 				&context->pool,
-				context->cache_bits,
+				context->colour_memory_exponent,
 				&context->groups[index]);
 		} else {
 			error = webpc_vp8l_read_group(
 				context->reader,
 				&context->scratch,
-				context->cache_bits,
+				context->colour_memory_exponent,
 				&unused_group);
 
 			/* A group nothing uses leaves no table behind: the scratch pool starts empty again. */
@@ -497,7 +497,7 @@ image_read_pixels(
 	y = 0;
 	cache_size = 0;
 	if (context->cache != NULL)
-		cache_size = (size_t)1U << context->cache_bits;
+		cache_size = (size_t)1U << context->colour_memory_exponent;
 
 	/* Reads one literal, one backward reference or one cache index at a time until the image is full. */
 	while (position < total) {
@@ -647,7 +647,7 @@ image_cache_insert(
 		return;
 
 	/* The entry the colour hashes to takes the colour, whatever it held. */
-	index = webpc_vp8l_cache_index(argb, context->cache_bits);
+	index = webpc_vp8l_cache_index(argb, context->colour_memory_exponent);
 	context->cache[index] = argb;
 }
 
@@ -672,7 +672,7 @@ image_group_at(
 	 * pixel names.
 	 *
 	 * Procedure referenced: RFC 9649 (WebP Image Format, 2024-11) 3.7.2.2.2
-	 * (position, meta_prefix_code).
+	 * (the block of the pixel, then its group).
 	 */
 	position = (y >> context->prefix_bits) * context->entropy_width + (x >> context->prefix_bits);
 	group = (context->entropy[position] >> IMAGE_GROUP_SHIFT) & IMAGE_GROUP_MASK;

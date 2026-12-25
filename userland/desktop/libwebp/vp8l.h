@@ -20,7 +20,6 @@
 #define WEBPC_VP8L_SIGNATURE		0x2fU
 
 /* The bytes of the header before the transforms: signature, sizes, alpha, version (RFC 9649 3.4). */
-#define WEBPC_VP8L_HEADER_SIZE		5U
 
 /* What a lossless stream's header says: the size and the alpha_is_used hint. */
 struct webpc_vp8l_header {

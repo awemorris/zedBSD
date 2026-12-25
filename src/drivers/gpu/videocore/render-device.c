@@ -434,6 +434,7 @@ render_destroy(
 	struct bcm2711_render_session *session;
 	struct bcm2711_render_resource *resource;
 	struct bcm2711_render_resource **position;
+	int pruned;
 	int error;
 
 	/* Common resource pins exclude concurrent access to this exact descriptor. */
@@ -456,6 +457,11 @@ render_destroy(
 	*position = resource->next;
 	session->count--;
 	error = bcm2711_v3d_memory_release(&controller->space, resource->view);
+
+	/* The copies made of a run nothing else holds now go with it. */
+	pruned = bcm2711_native_snapshot_prune(&controller->space);
+	if (error == 0)
+		error = pruned;
 
 	mutex_unlock(&controller->mutex);
 

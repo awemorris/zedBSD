@@ -202,13 +202,16 @@ struct bcm2711_display {
 	/*
 	 * What the flip code's overlays can show, set by its attach before the
 	 * display device is published, which reports it (GPU_DISPLAY_OVERLAY_INFO):
-	 * the formats (GPU_DISPLAY_FORMAT_*), the scaling (GPU_DISPLAY_OVERLAY_SCALE_*),
-	 * the widest source a scaled overlay reads (an unscaled one is bounded by
+	 * the formats (GPU_DISPLAY_FORMAT_*) and the scaling (GPU_DISPLAY_OVERLAY_SCALE_*)
+	 * of each overlay, the widest source a scaled overlay reads (an unscaled one is bounded by
 	 * the output), and whether an overlay may lie below the primary.
 	 */
-	uint32_t overlay_formats;
-	uint32_t overlay_scaling;
+	uint32_t overlay_formats[BCM2711_FLIP_OVERLAYS];
+	uint32_t overlay_scaling[BCM2711_FLIP_OVERLAYS];
 	uint32_t overlay_max_src_width;
+	/* The largest NV12 source of an overlay that scales NV12 pictures only, which the page and it can be read for. */
+	uint32_t overlay_nv12_max_width;
+	uint32_t overlay_nv12_max_height;
 	bool overlay_below;
 
 	/* The initial scanout captures the provider ceiling and the sole output bandwidth requirement. */

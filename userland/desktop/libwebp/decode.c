@@ -22,30 +22,39 @@
 #include "vp8l.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* The version WebPGetDecoderVersion reports: libwebp 1.5.0's, 0xMMmmrr. */
+/* The version WebPGetDecoderVersion reports: that of the interface, 0xMMmmrr. */
 #define DECODE_VERSION		0x010500
 
-/* The widest row of an output the library allocates, in bytes (as libwebp limits it). */
-#define DECODE_ROW_BYTES_MAX	((uint64_t)1 << 31)
+/* The most planes an output has: Y', Cb, Cr and alpha. */
+#define DECODE_PLANES_MAX	4U
 
 /*
- * The bytes a pixel of each colour space takes (a plane's sample for the
- * YUV spaces), indexed by WEBP_CSP_MODE.
- *
- * Values referenced: libwebp 1.5.0 (BSD-3-Clause) src/dec/buffer_dec.c,
- * kModeBpp (the bytes of each colour space, for the buffer checks).
+ * One plane of an output buffer: where the buffer keeps the plane's pointer,
+ * stride and size, and the shape the image gives it.  A list of these is what
+ * allocating and checking a buffer go through, whatever its colour space.
  */
-static const unsigned decode_mode_bytes[MODE_LAST] = { 3, 4, 3, 4, 4, 2, 2, 4, 4, 4, 2, 1, 1 };
+struct decode_plane {
+	uint8_t **pixels;
+	int *stride;
+	size_t *size;
+	unsigned width;
+	unsigned height;
+	unsigned bytes;
+};
 
 static VP8StatusCode decode_status(int error);
 static int decode_layout(WEBP_CSP_MODE mode, struct webpc_layout *layout);
 static VP8StatusCode decode_headers(const uint8_t *data, size_t size, struct webpc_container *container);
 static VP8StatusCode decode_prepare(WebPDecBuffer *buffer, const WebPDecoderOptions *options, int lossless, unsigned width, unsigned height);
+static unsigned decode_planes(WebPDecBuffer *buffer, struct decode_plane planes[DECODE_PLANES_MAX]);
+static void decode_plane_set(struct decode_plane *plane, uint8_t **pixels, int *stride, size_t *size, unsigned width, unsigned height, unsigned bytes);
+static int decode_row_bytes(const struct decode_plane *plane, size_t *row);
 static VP8StatusCode decode_allocate(WebPDecBuffer *buffer);
-static VP8StatusCode decode_check(const WebPDecBuffer *buffer);
+static VP8StatusCode decode_check(WebPDecBuffer *buffer);
 static VP8StatusCode decode_into(const uint8_t *data, size_t size, const WebPDecoderOptions *options, WebPDecBuffer *buffer);
 static VP8StatusCode decode_lossy(const struct webpc_container *container, const WebPDecoderOptions *options, WebPDecBuffer *buffer);
 static VP8StatusCode decode_lossless(const struct webpc_container *container, const WebPDecoderOptions *options, WebPDecBuffer *buffer);
@@ -487,9 +496,8 @@ WebPInitDecoderConfigInternal(
 /*
  * Decodes a whole WebP image as a configuration says.
  *
- * Procedure referenced: libwebp 1.5.0 (BSD-3-Clause) src/dec/webp_dec.c
- * (WebPDecode, DecodeInto): the features first, their NOT_ENOUGH_DATA
- * reported as BITSTREAM_ERROR, then the decoding into the output.
+ * The features come first; data that ends too soon is a damaged file here,
+ * where the data must be whole.  Then the image is decoded into the output.
  */
 VP8StatusCode
 WebPDecode(
@@ -602,12 +610,8 @@ decode_layout(
 }
 
 /*
- * Parses a whole file's container and its bitstream's headers, in
- * libwebp's order (the container, an animation, the frame header or the
- * lossless header).
- *
- * Procedure referenced: libwebp 1.5.0 (BSD-3-Clause) src/dec/webp_dec.c
- * (DecodeInto, WebPParseHeaders): the order of these checks.
+ * Parses a whole file's container and its bitstream's headers: the
+ * container, an animation, the frame header or the lossless header.
  */
 static VP8StatusCode
 decode_headers(
@@ -722,154 +726,195 @@ decode_prepare(
 }
 
 /*
- * Allocates a buffer's memory for its colour space and size: one block,
- * the planes one after another, each without padding.
- *
- * Procedure referenced: libwebp 1.5.0 (BSD-3-Clause) src/dec/buffer_dec.c
- * (AllocateBuffer): the layout of the memory the library allocates.
+ * Lists the planes of a buffer whose colour space, width and height are set,
+ * in the order they lie in the library's memory, and returns how many.
+ */
+static unsigned
+decode_planes(
+	WebPDecBuffer *buffer,
+	struct decode_plane planes[DECODE_PLANES_MAX])
+{
+	struct webpc_layout layout;
+	WebPYUVABuffer *yuva;
+	WebPRGBABuffer *rgba;
+	unsigned width;
+	unsigned height;
+	unsigned chroma_width;
+	unsigned chroma_height;
+	int rgb_mode;
+
+	/* Takes the image's size. */
+	width = (unsigned)buffer->width;
+	height = (unsigned)buffer->height;
+
+	/* A packed layout is one plane, its pixels as wide as the layout says. */
+	rgb_mode = WebPIsRGBMode(buffer->colorspace);
+	if (rgb_mode) {
+		(void)decode_layout(buffer->colorspace, &layout);
+		rgba = &buffer->u.RGBA;
+		decode_plane_set(&planes[0], &rgba->rgba, &rgba->stride, &rgba->size, width, height, layout.bytes);
+		return 1U;
+	}
+
+	/* The chroma planes are half the size each way, rounded up (4:2:0). */
+	chroma_width = (width + 1U) / 2U;
+	chroma_height = (height + 1U) / 2U;
+
+	/* Lists luma and the two chroma planes, a byte a sample. */
+	yuva = &buffer->u.YUVA;
+	decode_plane_set(&planes[0], &yuva->y, &yuva->y_stride, &yuva->y_size, width, height, 1U);
+	decode_plane_set(&planes[1], &yuva->u, &yuva->u_stride, &yuva->u_size, chroma_width, chroma_height, 1U);
+	decode_plane_set(&planes[2], &yuva->v, &yuva->v_stride, &yuva->v_size, chroma_width, chroma_height, 1U);
+	if (buffer->colorspace != MODE_YUVA)
+		return 3U;
+
+	/* Lists the alpha plane, as large as luma. */
+	decode_plane_set(&planes[3], &yuva->a, &yuva->a_stride, &yuva->a_size, width, height, 1U);
+	return 4U;
+}
+
+/* Fills one entry of the list of planes. */
+static void
+decode_plane_set(
+	struct decode_plane *plane,
+	uint8_t **pixels,
+	int *stride,
+	size_t *size,
+	unsigned width,
+	unsigned height,
+	unsigned bytes)
+{
+	/* The buffer's three fields of the plane. */
+	plane->pixels = pixels;
+	plane->stride = stride;
+	plane->size = size;
+
+	/* Its shape. */
+	plane->width = width;
+	plane->height = height;
+	plane->bytes = bytes;
+}
+
+/*
+ * Gives the bytes of one row of a plane; 0 when the row is longer than a
+ * stride, which the interface holds in an int, can say (width * bytes must
+ * not pass INT_MAX).
+ */
+static int
+decode_row_bytes(
+	const struct decode_plane *plane,
+	size_t *row)
+{
+	/* The widest row an int stride covers, at this pixel size. */
+	if (plane->width > (unsigned)INT_MAX / plane->bytes)
+		return 0;
+
+	/* Succeeded: the product fits. */
+	*row = (size_t)plane->width * plane->bytes;
+	return 1;
+}
+
+/*
+ * Allocates the library's memory of a buffer: all the planes in one block,
+ * one after another with rows packed, so that one free releases them.
  */
 static VP8StatusCode
 decode_allocate(
 	WebPDecBuffer *buffer)
 {
-	uint64_t row_bytes;
-	uint64_t size;
-	uint64_t uv_size;
-	uint64_t a_size;
+	struct decode_plane planes[DECODE_PLANES_MAX];
 	uint8_t *memory;
-	int uv_stride;
-	int rgb_mode;
+	size_t row;
+	size_t total;
+	size_t offset;
+	unsigned count;
+	unsigned index;
+	int fits;
 
-	/* A row too wide for an int stride. */
-	row_bytes = (uint64_t)buffer->width * decode_mode_bytes[buffer->colorspace];
-	if (row_bytes >= DECODE_ROW_BYTES_MAX)
-		return VP8_STATUS_INVALID_PARAM;
+	/* Lists what the colour space needs. */
+	count = decode_planes(buffer, planes);
 
-	/* The sizes: the RGB rows or the luma plane, then the chroma and alpha planes. */
-	size = row_bytes * (uint64_t)buffer->height;
-	uv_stride = (buffer->width + 1) / 2;
-	uv_size = 0;
-	a_size = 0;
-	rgb_mode = WebPIsRGBMode(buffer->colorspace);
-	if (!rgb_mode)
-		uv_size = (uint64_t)uv_stride * (uint64_t)((buffer->height + 1) / 2);
-	if (buffer->colorspace == MODE_YUVA)
-		a_size = (uint64_t)buffer->width * (uint64_t)buffer->height;
-	if (size + 2U * uv_size + a_size > (uint64_t)(size_t)-1)
-		return VP8_STATUS_OUT_OF_MEMORY;
+	/* Adds up the planes, refusing a sum that does not fit in a size_t. */
+	total = 0;
+	for (index = 0; index < count; index++) {
+		fits = decode_row_bytes(&planes[index], &row);
+		if (!fits)
+			return VP8_STATUS_OUT_OF_MEMORY;
+		if (planes[index].height > (SIZE_MAX - total) / row)
+			return VP8_STATUS_OUT_OF_MEMORY;
+		total += row * planes[index].height;
+	}
 
-	/* The block. */
-	memory = malloc((size_t)(size + 2U * uv_size + a_size));
+	/* Takes the one block. */
+	memory = malloc(total);
 	if (memory == NULL)
 		return VP8_STATUS_OUT_OF_MEMORY;
+
+	/* Gives each plane its place in the block; every product was checked above. */
+	offset = 0;
+	for (index = 0; index < count; index++) {
+		row = (size_t)planes[index].width * planes[index].bytes;
+		*planes[index].pixels = memory + offset;
+		*planes[index].stride = (int)row;
+		*planes[index].size = row * planes[index].height;
+		offset += row * planes[index].height;
+	}
+
+	/* Succeeded: the buffer owns the block. */
 	buffer->private_memory = memory;
-
-	/* RGB: one stride of width pixels. */
-	if (rgb_mode) {
-		buffer->u.RGBA.rgba = memory;
-		buffer->u.RGBA.stride = (int)row_bytes;
-		buffer->u.RGBA.size = (size_t)size;
-		return VP8_STATUS_OK;
-	}
-
-	/* YUV: luma, U, V and for YUVA alpha, one after another. */
-	buffer->u.YUVA.y = memory;
-	buffer->u.YUVA.y_stride = buffer->width;
-	buffer->u.YUVA.y_size = (size_t)size;
-	buffer->u.YUVA.u = memory + size;
-	buffer->u.YUVA.u_stride = uv_stride;
-	buffer->u.YUVA.u_size = (size_t)uv_size;
-	buffer->u.YUVA.v = memory + size + uv_size;
-	buffer->u.YUVA.v_stride = uv_stride;
-	buffer->u.YUVA.v_size = (size_t)uv_size;
-	buffer->u.YUVA.a_stride = 0;
-	if (buffer->colorspace == MODE_YUVA) {
-		buffer->u.YUVA.a = memory + size + 2U * uv_size;
-		buffer->u.YUVA.a_stride = buffer->width;
-	}
-
-	/* The alpha plane's size, 0 when there is none. */
-	buffer->u.YUVA.a_size = (size_t)a_size;
-
-	/* Succeeded: the planes are laid out. */
 	return VP8_STATUS_OK;
 }
 
 /*
- * Checks that a buffer's pointers, strides and sizes hold an image of its
- * width and height: each stride at least the row, each size at least
- * stride * (height - 1) + row; a negative stride is refused.
- *
- * Procedure referenced: libwebp 1.5.0 (BSD-3-Clause) src/dec/buffer_dec.c
- * (CheckDecBuffer, MIN_BUFFER_SIZE): the checks of the caller's memory.
+ * Checks that every plane of a buffer can take the image: a place to write,
+ * a stride as long as a row, and a size that holds the rows (the last row
+ * need not fill its stride).
  */
 static VP8StatusCode
 decode_check(
-	const WebPDecBuffer *buffer)
+	WebPDecBuffer *buffer)
 {
-	const WebPYUVABuffer *planes;
-	const WebPRGBABuffer *rgb;
-	uint64_t width;
-	uint64_t height;
-	uint64_t uv_width;
-	uint64_t uv_height;
-	uint64_t row;
-	int rgb_mode;
+	struct decode_plane planes[DECODE_PLANES_MAX];
+	const struct decode_plane *plane;
+	size_t row;
+	size_t stride;
+	size_t whole_rows;
+	unsigned count;
+	unsigned index;
+	int fits;
 
-	/* The image's size in the buffer. */
-	width = (uint64_t)buffer->width;
-	height = (uint64_t)buffer->height;
-	rgb_mode = WebPIsRGBMode(buffer->colorspace);
+	/* Lists what the colour space needs. */
+	count = decode_planes(buffer, planes);
 
-	/* RGB: the stride and the size against the rows. */
-	if (rgb_mode) {
-		rgb = &buffer->u.RGBA;
-		row = width * decode_mode_bytes[buffer->colorspace];
-		if (rgb->rgba == NULL ||
-		    rgb->stride < 0 ||
-		    (uint64_t)rgb->stride < row)
-			return VP8_STATUS_INVALID_PARAM;
-		if ((uint64_t)rgb->stride * (height - 1U) + row > (uint64_t)rgb->size)
+	/* Checks the planes one by one. */
+	for (index = 0; index < count; index++) {
+		plane = &planes[index];
+		fits = decode_row_bytes(plane, &row);
+		if (!fits)
 			return VP8_STATUS_INVALID_PARAM;
 
-		/* Succeeded: the RGB memory holds the image. */
-		return VP8_STATUS_OK;
-	}
-
-	/* YUV: each plane against its rows. */
-	planes = &buffer->u.YUVA;
-	uv_width = (width + 1U) / 2U;
-	uv_height = (height + 1U) / 2U;
-	if (planes->y == NULL ||
-	    planes->u == NULL ||
-	    planes->v == NULL)
-		return VP8_STATUS_INVALID_PARAM;
-	if (planes->y_stride < 0 ||
-	    planes->u_stride < 0 ||
-	    planes->v_stride < 0)
-		return VP8_STATUS_INVALID_PARAM;
-	if ((uint64_t)planes->y_stride < width ||
-	    (uint64_t)planes->u_stride < uv_width ||
-	    (uint64_t)planes->v_stride < uv_width)
-		return VP8_STATUS_INVALID_PARAM;
-	if ((uint64_t)planes->y_stride * (height - 1U) + width > (uint64_t)planes->y_size)
-		return VP8_STATUS_INVALID_PARAM;
-	if ((uint64_t)planes->u_stride * (uv_height - 1U) + uv_width > (uint64_t)planes->u_size)
-		return VP8_STATUS_INVALID_PARAM;
-	if ((uint64_t)planes->v_stride * (uv_height - 1U) + uv_width > (uint64_t)planes->v_size)
-		return VP8_STATUS_INVALID_PARAM;
-
-	/* YUVA: the alpha plane too. */
-	if (buffer->colorspace == MODE_YUVA) {
-		if (planes->a == NULL ||
-		    planes->a_stride < 0 ||
-		    (uint64_t)planes->a_stride < width)
+		/* There must be somewhere to write. */
+		if (*plane->pixels == NULL)
 			return VP8_STATUS_INVALID_PARAM;
-		if ((uint64_t)planes->a_stride * (height - 1U) + width > (uint64_t)planes->a_size)
+
+		/* A stride goes forward and is at least a row. */
+		if (*plane->stride < 0)
+			return VP8_STATUS_INVALID_PARAM;
+		stride = (size_t)*plane->stride;
+		if (stride < row)
+			return VP8_STATUS_INVALID_PARAM;
+
+		/* The rows before the last take a whole stride each; their sum with the last row must not overflow. */
+		whole_rows = (size_t)plane->height - 1U;
+		if (whole_rows != 0U && stride > (SIZE_MAX - row) / whole_rows)
+			return VP8_STATUS_INVALID_PARAM;
+
+		/* The plane must reach the last row's end. */
+		if (*plane->size < stride * whole_rows + row)
 			return VP8_STATUS_INVALID_PARAM;
 	}
 
-	/* Succeeded: every plane holds the image. */
+	/* Succeeded: every plane takes the image. */
 	return VP8_STATUS_OK;
 }
 
@@ -965,7 +1010,7 @@ decode_lossy(
 	width = picture.width;
 	height = picture.height;
 
-	/* The alpha chunk, decoded whenever there is one (its failure fails the image, as in libwebp). */
+	/* The alpha chunk, decoded whenever there is one (its failure fails the image). */
 	alpha = NULL;
 	if (container->alpha != NULL) {
 		alpha = malloc((size_t)width * height);
@@ -1110,12 +1155,10 @@ decode_copy_plane(
 }
 
 /*
- * The simple calls: the size from WebPGetInfo (written before the
- * decoding, as libwebp writes it), then the decoding into the library's
- * memory in mode.  kept, when not NULL, receives the buffer's description.
- *
- * Procedure referenced: libwebp 1.5.0 (BSD-3-Clause) src/dec/webp_dec.c
- * (Decode): the size reported before the decoding.
+ * The simple calls: decodes into the library's memory in a colour space and
+ * returns the block, NULL on any failure.  The sizes are written as soon as
+ * the headers give them.  kept, when not NULL, receives the description of
+ * the planes on success.
  */
 static uint8_t *
 decode_simple(
@@ -1128,38 +1171,26 @@ decode_simple(
 {
 	WebPDecBuffer buffer;
 	VP8StatusCode status;
-	int info_width;
-	int info_height;
-	int rgb_mode;
 	int known;
 
-	/* Reads the size first. */
-	memset(&buffer, 0, sizeof(buffer));
-	buffer.colorspace = mode;
-	known = WebPGetInfo(data, size, &info_width, &info_height);
+	/* Reads the headers, which give the caller the sizes. */
+	known = WebPGetInfo(data, size, width, height);
 	if (!known)
 		return NULL;
-	if (width != NULL)
-		*width = info_width;
-	if (height != NULL)
-		*height = info_height;
 
-	/* The decoding into memory of the library's. */
+	/* Decodes into a buffer of the library's. */
+	memset(&buffer, 0, sizeof(buffer));
+	buffer.colorspace = mode;
 	status = decode_into(data, size, NULL, &buffer);
 	if (status != VP8_STATUS_OK)
 		return NULL;
 
-	/* Hands the caller the buffer's description when it asked for one. */
+	/* Hands over the planes' description. */
 	if (kept != NULL)
 		*kept = buffer;
 
-	/* An RGB buffer's pixels are the first plane of the buffer. */
-	rgb_mode = WebPIsRGBMode(mode);
-	if (rgb_mode)
-		return buffer.u.RGBA.rgba;
-
-	/* Succeeded: the pixels (one allocation, freed with WebPFree). */
-	return buffer.u.YUVA.y;
+	/* Succeeded: the first plane starts the block, which WebPFree releases. */
+	return buffer.private_memory;
 }
 
 /* The Into calls of the RGB layouts: the caller's memory as external memory of mode. */

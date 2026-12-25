@@ -1,0 +1,7 @@
+# Firmware of linux-firmware.
+name=Intel Bluetooth firmware
+version=23.50.26053.82122
+license=LicenseRef-ibt-firmware
+www=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+files=LICENCE.ibt_firmware
+extra=WHENCE

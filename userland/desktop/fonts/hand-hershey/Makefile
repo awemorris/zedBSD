@@ -65,4 +65,5 @@ hand-hershey-check: hand-hershey-generate
 $(eval $(call USERLAND_PACKAGE,hand-hershey,Handwriting templates,*,n,package,,y,\
 	desktop,desktop/fonts/hand-hershey,,0644,package,\
 	/usr/share/keiland/hand/hershey.txt=$(HAND_HERSHEY_TEMPLATES) \
-	/usr/share/licenses/hand-hershey/NOTICE=$(HAND_HERSHEY_NOTICE)))
+	/usr/share/licenses/hand-hershey/NOTICE=$(HAND_HERSHEY_NOTICE) \
+	/usr/share/licenses/hand-hershey/+LICENSE=userland/base/licenses/hand-hershey/+LICENSE))
