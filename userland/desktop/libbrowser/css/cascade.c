@@ -14354,6 +14354,11 @@ cascade_compound_matches(
 		scope = cascade_tree_scope(element);
 		if (scope != engine->work.sheet_scope && (engine->work.sheet_scope == NULL || dom_shadow_host(engine->work.sheet_scope) != element))
 			return 0;
+
+		/* A bare pseudo-element without :host does not match the featureless shadow host. */
+		if (engine->work.sheet_scope != NULL && dom_shadow_host(engine->work.sheet_scope) == element &&
+		    compound->count > 0 && compound->simples[0].kind == CSS_SIMPLE_PSEUDO_ELEMENT)
+			return 0;
 	}
 
 	/* Every simple selector must match. */
@@ -14420,12 +14425,13 @@ cascade_simple_matches(
 	int html_type;
 	int error;
 
-	/* The host of the sheet's tree is featureless: only :host, :scope and the lists that hold them can match it. */
+	/* The host of the sheet's tree is featureless: only :host, :scope, the lists that hold them, and their pseudo-elements can match it. */
 	if (!engine->work.scope_any && engine->work.sheet_scope != NULL && element != engine->work.scope_bypass &&
 	    dom_shadow_host(engine->work.sheet_scope) == element) {
-		if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS)
+		if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS && simple->kind != CSS_SIMPLE_PSEUDO_ELEMENT)
 			return 0;
-		if (simple->pseudo != CSS_PSEUDO_HOST && simple->pseudo != CSS_PSEUDO_HOST_FN && simple->pseudo != CSS_PSEUDO_HOST_CONTEXT &&
+		if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS &&
+		    simple->pseudo != CSS_PSEUDO_HOST && simple->pseudo != CSS_PSEUDO_HOST_FN && simple->pseudo != CSS_PSEUDO_HOST_CONTEXT &&
 		    simple->pseudo != CSS_PSEUDO_SCOPE && simple->pseudo != CSS_PSEUDO_SCOPE_NEST && simple->pseudo != CSS_PSEUDO_IS)
 			return 0;
 	}
