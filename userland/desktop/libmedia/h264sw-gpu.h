@@ -97,6 +97,11 @@ void h264sw_gpu_images_destroy(void *set);
  * handles; set: the provider's set, images its description; pool: the
  * pictures of the set.  row: a CPU row the CbCr samples are interleaved
  * in before they go to the image's memory (row_bytes long).
+ *
+ * trace: MEDIA_AV_TRACE was set when the pictures started.  trace_count:
+ * the copies since the last line of the trace; trace_luma_ns,
+ * trace_chroma_ns and trace_flush_ns: the time their luma rows, their CbCr
+ * rows and their flushes took together.
  */
 struct h264sw_gpu {
 	unsigned hold;
@@ -109,6 +114,11 @@ struct h264sw_gpu {
 	struct media_picture_pool *pool;
 	uint8_t *row;
 	size_t row_bytes;
+	int trace;
+	unsigned trace_count;
+	uint64_t trace_luma_ns;
+	uint64_t trace_chroma_ns;
+	uint64_t trace_flush_ns;
 };
 
 void h264sw_gpu_init(struct h264sw_gpu *gpu, unsigned hold);
