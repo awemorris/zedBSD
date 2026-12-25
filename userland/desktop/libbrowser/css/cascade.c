@@ -13634,9 +13634,9 @@ css_custom_value(
 }
 
 /*
- * Writes tokens as CSS text: leading and trailing spaces dropped, a run of
- * them one space, and a comment between two tokens that would read as one
- * token when written side by side.
+ * Writes tokens as CSS text: leading and trailing spaces and comments dropped,
+ * internal comments preserved, a run of spaces one space, and an empty comment
+ * between two tokens that would read as one token when written side by side.
  */
 static int
 cascade_write_tokens(
@@ -13645,14 +13645,50 @@ cascade_write_tokens(
 	struct wb_units *out)
 {
 	const struct css_token *previous;
+	size_t first;
+	size_t last;
 	size_t index;
 	int space;
+	int had_comment;
 	int error;
 
-	/* Each token. */
+	/* Finds the first and last meaningful tokens so leading and trailing whitespace and comments are trimmed. */
+	first = count;
+	last = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE ||
+		    tokens[index].type == CSS_TOKEN_EOF ||
+		    tokens[index].type == CSS_TOKEN_BAD_STRING ||
+		    tokens[index].type == CSS_TOKEN_BAD_URL)
+			continue;
+		if (first == count)
+			first = index;
+		last = index;
+	}
+
+	/* Nothing to write when no meaningful token exists. */
+	if (first == count)
+		return 0;
+
+	/* Writes every token from first through last, keeping internal comments. */
 	previous = NULL;
 	space = 0;
-	for (index = 0; index < count; index++) {
+	had_comment = 0;
+	for (index = first; index <= last; index++) {
+		/* Internal comments skipped before this token appear after any pending space. */
+		if (index > first && tokens[index].leading_comments != NULL && tokens[index].leading_comments_length != 0) {
+			if (space) {
+				error = cascade_write_ascii(out, " ");
+				if (error != 0)
+					return error;
+				space = 0;
+			}
+			error = wb_units_append(out, tokens[index].leading_comments, tokens[index].leading_comments_length);
+			if (error != 0)
+				return error;
+			had_comment = 1;
+		}
+
 		/* A space is written only when something follows it, and not first. */
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
 			space = previous != NULL;
@@ -13668,7 +13704,7 @@ cascade_write_tokens(
 			error = cascade_write_ascii(out, " ");
 			if (error != 0)
 				return error;
-		} else if (previous != NULL && cascade_comment_between(previous, &tokens[index])) {
+		} else if (!had_comment && previous != NULL && cascade_comment_between(previous, &tokens[index])) {
 			error = cascade_write_ascii(out, "/**/");
 			if (error != 0)
 				return error;
@@ -13680,6 +13716,7 @@ cascade_write_tokens(
 			return error;
 		previous = &tokens[index];
 		space = 0;
+		had_comment = 0;
 	}
 
 	/* Succeeded: the tokens are written. */
@@ -14014,15 +14051,22 @@ cascade_keep_tokens(
 		return ENOMEM;
 	memcpy(copy, tokens, count * sizeof(*copy));
 
-	/* Each token's text, which may live in an arena that ends sooner. */
+	/* Each token's text and leading comments, which may live in an arena that ends sooner. */
 	for (index = 0; index < count; index++) {
-		if (copy[index].text == NULL || copy[index].length == 0)
-			continue;
-		text = cascade_arena_take(engine, copy[index].length * sizeof(uint16_t));
-		if (text == NULL)
-			return ENOMEM;
-		memcpy(text, copy[index].text, copy[index].length * sizeof(uint16_t));
-		copy[index].text = text;
+		if (copy[index].text != NULL && copy[index].length != 0) {
+			text = cascade_arena_take(engine, copy[index].length * sizeof(uint16_t));
+			if (text == NULL)
+				return ENOMEM;
+			memcpy(text, copy[index].text, copy[index].length * sizeof(uint16_t));
+			copy[index].text = text;
+		}
+		if (copy[index].leading_comments != NULL && copy[index].leading_comments_length != 0) {
+			text = cascade_arena_take(engine, copy[index].leading_comments_length * sizeof(uint16_t));
+			if (text == NULL)
+				return ENOMEM;
+			memcpy(text, copy[index].leading_comments, copy[index].leading_comments_length * sizeof(uint16_t));
+			copy[index].leading_comments = text;
+		}
 	}
 
 	/* Succeeded: the tokens live as long as the engine. */
