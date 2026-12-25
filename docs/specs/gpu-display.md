@@ -459,7 +459,8 @@ when it does, it will report `GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY` with its
 scaling, and only where a page and a 1920x1080 picture fit the output's bandwidth
 and the HVS's clock. The HVS of the early Pi 5 boards (C0) is driven by its own
 plane words and colour-conversion tables; it has not been verified on real
-hardware.
+hardware. On such a board, the compositor's `--no-overlay` keeps every video
+composed (added to its line in `/etc/keiland/session`).
 
 **i915.** The resident output of a display 13 (Alder Lake-P) node has one overlay
 plane (`plane_count` 2, `GPU_DISPLAY_HAS_OVERLAYS`) unless the kernel is built with
