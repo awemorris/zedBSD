@@ -607,7 +607,6 @@ back_up(
 {
 	struct chain_frame *frame;
 	zed_rx_code code;
-	size_t group;
 	int result;
 
 	/* Drops the runs that have given everything back. */
@@ -629,11 +628,11 @@ back_up(
 	*item = frame->item + 1;
 	state->after[frame->item] = frame->position;
 
-	/* The groups that end after the run have not ended any more. */
-	for (group = 1; group <= ZED_RX_CHAIN_GROUPS_MAX; group++) {
-		if (state->close_item[group] > frame->item)
-			state->group_end[group] = ZED_RX_UNSET;
-	}
+	/*
+	 * The groups need no undoing: a back reference comes after its group has
+	 * ended, so every group it reads is either older than the run or is ended
+	 * again before it is read.
+	 */
 
 	/* Succeeded: the line goes on from there. */
 	return CHAIN_FOUND;
