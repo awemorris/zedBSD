@@ -64,6 +64,9 @@ Write the version.
 Write the usage.
 .SH ENVIRONMENT
 .TP
+\fBBROWSER_JIT\fR
+The compilers of JavaScript: \fB0\fR runs every script in the interpreter, \fB1\fR compiles the functions that run often, and \fB2\fR also optimizes the hottest ones, which is experimental. When it is not set, the line \fBjit=\fR\fIvalue\fR of the settings file decides, and without it x86_64 and arm64 machines use \fB1\fR and others \fB0\fR.
+.TP
 \fBKL_LOG_TEXT\fR
 The window's diagnostic lines go into the session's log, which every program of the user can read, so by default they leave out what may hold what the user typed: a title, typed or handed text and a window's name are said by their lengths in bytes (\fB<\fR\fIn\fR\fB>\fR); an http or https address by its scheme and host, then \fB/\fR and the length of the rest of its path, with its user information, query and fragment said by their lengths (\fBhttps://example.com/<20>?<8>\fR); a file or about address by its path as well; another scheme by the scheme alone and the rest's length; a page's console line (\fBZBROWSER CONSOLE\fR) by its kind of error, the host and line it was made at, and its length; and a page that cannot be loaded by its origin. The window says once at its start which it does, as a \fBZBROWSER LOG\fR line. With \fBKL_LOG_TEXT=1\fR, or with \fBBROWSER_AUTOPILOT\fR set to a script that opens, the texts are written whole, after the script has ended too; the log then holds what pages write and where the user went. The headless modes write their console lines and messages whole, since they are the program's output. The path of a file is written by default too.
 .TP
@@ -91,6 +94,9 @@ A diagnostic for the test of a window whose swapchain cannot be made for lack of
 .TP
 ~/.local/share/keiland/browser
 The data of the pages.
+.TP
+~/.config/keiland/browser.conf
+The user's settings, one \fIname\fR=\fIvalue\fR a line. \fBjit\fR takes the values of \fBBROWSER_JIT\fR.
 .SH EXIT STATUS
 .TP
 0
