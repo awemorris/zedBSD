@@ -57,13 +57,14 @@ page_fetch_now(
 	struct wb_buffer *content_type,
 	int *status)
 {
-	return page_window_fetch_now(page, NULL, href, kind, NULL, bytes, final_url, content_type, status);
+	return page_window_fetch_now(page, NULL, href, kind, NULL, bytes, final_url, content_type, status, NULL);
 }
 
 /*
  * The same for the document of window (NULL: the page's own), which makes the request.  rules (NULL or empty: none)
  * are what each redirect of an http or https fetch is asked of; a refused one is EPERM, and final_url gets the URL
- * it was going to.
+ * it was going to.  origin_changes (NULL for none) receives the redirects of an http or https response that changed
+ * origin, 0 for any other and on failure.
  */
 int
 page_window_fetch_now(
@@ -75,7 +76,8 @@ page_window_fetch_now(
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url,
 	struct wb_buffer *content_type,
-	int *status)
+	int *status,
+	int *origin_changes)
 {
 	struct net_response response;
 	struct net_send send;
@@ -88,6 +90,8 @@ page_window_fetch_now(
 	/* A page with no base resolves nothing. */
 	if (status != NULL)
 		*status = 0;
+	if (origin_changes != NULL)
+		*origin_changes = 0;
 	if (page->base == NULL)
 		return EINVAL;
 
@@ -124,6 +128,8 @@ page_window_fetch_now(
 				}
 				if (error == 0 && status != NULL)
 					*status = response.status;
+				if (error == 0 && origin_changes != NULL)
+					*origin_changes = response.origin_changes;
 				if (error == 0)
 					error = network_script_nosniff(page, window, kind, &response);
 				net_response_release(&response);
@@ -178,6 +184,8 @@ page_window_fetch_now(
 	}
 	if (error == 0 && status != NULL)
 		*status = response.status;
+	if (error == 0 && origin_changes != NULL)
+		*origin_changes = response.origin_changes;
 	if (error == 0)
 		error = network_script_nosniff(page, window, kind, &response);
 

@@ -1539,10 +1539,18 @@ uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
-/* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
-int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted);
+/*
+ * What the page may be told of the errors of a script fetched from a URL: what its URL says (told when the URL is of
+ * the document's origin), all of them (its CORS judgement let the document's origin read it), or nothing (its fetch
+ * went by way of another origin).
+ */
+#define BIND_SCRIPT_BY_URL 0
+#define BIND_SCRIPT_READABLE 1
+#define BIND_SCRIPT_MUTED 2
+/* Runs a classic script fetched from url (resolved, absolute); disclosure (a BIND_SCRIPT_*) says whether its errors are muted for the page. */
+int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted, int disclosure);
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
-int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted);
+int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_checkpoint(struct bind_window *window);
 void bind_window_terminated(struct bind_window *window);
 int bind_callback_status(struct bind_window *window, int status, const char *name);

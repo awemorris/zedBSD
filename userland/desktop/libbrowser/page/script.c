@@ -96,6 +96,9 @@ struct page_script {
 	int cors;
 	char *cors_origin;
 
+	/* The redirects of an external classic script's fetch that changed origin (net_response's origin_changes). */
+	int origin_changes;
+
 	/* The preload this script waits for, which has not ended (NULL for none). */
 	struct page_prefetched *waiting_on;
 
@@ -324,7 +327,7 @@ static int script_access_keep(struct page *page, struct script_access *access);
 static void script_fetch_leave(struct page_fetch_request *entry);
 static void script_fetch_detach(struct page_fetch_request *entry);
 static void script_fetch_left_drop(struct page_fetch_request *entry);
-static int script_fetch_file(struct page *page, struct dom_element *element, const char *href, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, struct js_prepared **prepared);
+static int script_fetch_file(struct page *page, struct dom_element *element, const char *href, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, struct js_prepared **prepared, int *origin_changes);
 static void script_prefetched_prepare(struct page_prefetched *entry);
 static struct js_prepared *script_prefetched_prepared(struct page_prefetched *entry, const struct dom_element *element);
 static int script_encoding(const struct dom_element *element, const struct dom_document *document, const char *mime, size_t mime_length);
@@ -3282,6 +3285,32 @@ script_cors_check(
 }
 
 /*
+ * Tells what the page may be told of the errors of a classic script (a BIND_SCRIPT_*).  A CORS one fetched from
+ * the web runs only once its response passed the CORS judgement, so all of them; else one whose fetch went by way
+ * of another origin is muted, and any other is judged by its URL.
+ */
+int
+page_script_disclosure(
+	int cors,
+	const char *location,
+	int origin_changes)
+{
+	int remote;
+
+	/* The CORS judgement comes first: a response it allowed is read, whatever way it came. */
+	remote = net_loader_takes(location);
+	if (cors != PAGE_CORS_NONE && remote)
+		return BIND_SCRIPT_READABLE;
+
+	/* A request that went out to another origin leaves the script another's. */
+	if (origin_changes != 0)
+		return BIND_SCRIPT_MUTED;
+
+	/* Succeeded: the URL says whose the script is. */
+	return BIND_SCRIPT_BY_URL;
+}
+
+/*
  * Fetches the bytes of a CORS classic script a web URL names and waits for them, judging the response as script_cors_check does.
  * The URL they came from goes to final_url and their Content-Type to mime.
  * A redirect the window's policies do not allow is not followed (EPERM, and
@@ -5328,6 +5357,7 @@ script_take_ahead(
 			if (!begun)
 				error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
 		}
+		entry->origin_changes = ahead->origin_changes;
 		if (error == 0 && ahead->final_url != NULL) {
 			location_final = strdup(ahead->final_url);
 			if (location_final == NULL) {
@@ -5692,7 +5722,8 @@ script_prepare_external(
 		else if (strncmp(entry->location, "blob:", 5U) == 0)
 			error = page_script_fetch_blob(page, window, entry->location, &bytes, &final, &content_type, &status);
 		else
-			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status);
+			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status,
+			    &entry->origin_changes);
 
 		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
 		if ((error == 0 || error == EPERM || error == EACCES) &&
@@ -6103,9 +6134,11 @@ script_finish(
 			if (error == 0) {
 				/* What was prepared from its bytes, else its source. */
 				if (entry->prepared != NULL)
-					error = bind_run_script_prepared(window, entry->prepared, wb_buffer_string(&url), entry->csp_trusted);
+					error = bind_run_script_prepared(window, entry->prepared, wb_buffer_string(&url), entry->csp_trusted,
+					    page_script_disclosure(entry->cors, entry->location, entry->origin_changes));
 				else
-					error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url), entry->csp_trusted);
+					error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url), entry->csp_trusted,
+					    page_script_disclosure(entry->cors, entry->location, entry->origin_changes));
 				bind_window_leave_script(window, &scope);
 			}
 			window->ignore_writes--;
@@ -6171,6 +6204,10 @@ script_arrived(
 		error = judged;
 	else if (refused)
 		error = EPERM;
+
+	/* The way there tells whether the script's errors may be told of. */
+	if (error == 0)
+		entry->origin_changes = response->origin_changes;
 
 	/* A crossorigin script is read only when its response lets its origin read it. */
 	if (error == 0 && entry->cors != PAGE_CORS_NONE)
@@ -7695,6 +7732,8 @@ script_run_file(
 	struct wb_buffer rules;
 	struct wb_units units;
 	struct js_prepared *prepared;
+	int origin_changes;
+	int disclosure;
 	int allowed;
 	int trusted;
 	int blocked;
@@ -7708,6 +7747,7 @@ script_run_file(
 	blocked = 0;
 	trusted = 0;
 	prepared = NULL;
+	origin_changes = 0;
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
 	wb_buffer_init(&path);
@@ -7742,7 +7782,8 @@ script_run_file(
 			error = bind_csp_script_rules(page->window, element, &rules);
 	}
 	if (error == 0 && !blocked)
-		error = script_fetch_file(page, element, wb_buffer_string(&href), wb_buffer_string(&rules), &bytes, &location, &mime, &prepared);
+		error = script_fetch_file(page, element, wb_buffer_string(&href), wb_buffer_string(&rules), &bytes, &location, &mime, &prepared,
+		    &origin_changes);
 
 	/* A redirect the policies do not allow is a script they refused (only a web one is redirected); one its response fails still tells of its redirect. */
 	remote = resolved.length != 0 && net_loader_takes(wb_buffer_string(&resolved));
@@ -7773,13 +7814,16 @@ script_run_file(
 	if (error == 0 && !blocked && prepared == NULL)
 		error = page_script_decode_text(element, wb_buffer_string(&mime), mime.length, bytes.data, bytes.length, &units);
 
+	/* What the page may be told of the script's errors. */
+	disclosure = page_script_disclosure(page_cors_mode(element), wb_buffer_string(&location), origin_changes);
+
 	/* The script runs, or the console says why it could not load (failed tells the caller which). */
 	if (error == 0 && blocked) {
 		/* A script the policy refused has said so already. */
 	} else if (error == 0 && prepared != NULL) {
-		error = bind_run_script_prepared(page->window, prepared, wb_buffer_string(&path), trusted);
+		error = bind_run_script_prepared(page->window, prepared, wb_buffer_string(&path), trusted, disclosure);
 	} else if (error == 0) {
-		error = bind_run_script_external(page->window, units.data, units.length, wb_buffer_string(&path), trusted);
+		error = bind_run_script_external(page->window, units.data, units.length, wb_buffer_string(&path), trusted, disclosure);
 	} else if (error != ENOMEM) {
 		*failed = 1;
 		error = wb_buffer_printf(&line, "Failed to load the script %s: %s", wb_buffer_string(&href), wb_os_error_text(error));
@@ -7862,7 +7906,8 @@ script_location_url(
  * and its Content-Type to mime (empty for a local file or a data: URL).  rules are what each redirect of a fetch made
  * now is asked of; a refused one is EPERM, with the URL it was going to in final_url.
  * When the script was prepared ahead from the bytes fetched, it goes to prepared (NULL otherwise), which
- * the caller lets go whatever this returns, and bytes stay empty.
+ * the caller lets go whatever this returns, and bytes stay empty.  origin_changes gets the redirects that
+ * changed origin, of a no-cors response (0 otherwise).
  * A response whose status is not ok is EINVAL.
  */
 static int
@@ -7874,7 +7919,8 @@ script_fetch_file(
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url,
 	struct wb_buffer *mime,
-	struct js_prepared **prepared)
+	struct js_prepared **prepared,
+	int *origin_changes)
 {
 	struct page_prefetched *entry;
 	struct wb_buffer location;
@@ -7887,6 +7933,7 @@ script_fetch_file(
 
 	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead, and what was fetched ahead in its mode. */
 	*prepared = NULL;
+	*origin_changes = 0;
 	entry = NULL;
 	wb_buffer_init(&location);
 	wb_buffer_init(&origin);
@@ -7929,6 +7976,7 @@ script_fetch_file(
 	/* A script fetched ahead ends as its fetch ended, without the network; a CORS one's ok response is judged as one fetched now is. */
 	if (entry != NULL) {
 		/* The URL the bytes came from, given for a response that is then refused too, whose redirect is still told of. */
+		*origin_changes = entry->origin_changes;
 		if (entry->final_url != NULL)
 			error = wb_buffer_append_string(final_url, entry->final_url);
 		if (error == 0 && entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
@@ -7965,7 +8013,7 @@ script_fetch_file(
 	wb_buffer_release(&location);
 
 	/* Any other (a local file, or one the scan did not find) is read now: a web one through the loader, waited for. */
-	error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, rules, bytes, final_url, mime, &status);
+	error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, rules, bytes, final_url, mime, &status, origin_changes);
 	if (error != 0)
 		return error;
 	if (status < 200 || status > 299)
