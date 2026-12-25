@@ -7009,7 +7009,7 @@ static const char prelude_source_25[] =
 	"    var nativeInsert = SheetProto.insertRule;\n"
 	"    var STR_SLICE = UNCURRY(String.prototype.slice);\n"
 	"    var STR_LOWER = UNCURRY(String.prototype.toLowerCase);\n"
-	"    var STR_REPLACE = UNCURRY(String.prototype.replace);\n"
+	"    var STR_TRIM = UNCURRY(String.prototype.trim);\n"
 	"    var ARR_PUSH = UNCURRY(Array.prototype.push);\n"
 	"    var ARR_JOIN = UNCURRY(Array.prototype.join);\n"
 	"    var RE_EXEC = UNCURRY(RegExp.prototype.exec);\n"
@@ -7028,7 +7028,13 @@ static const char prelude_source_25[] =
 	"    };\n"
 	"\n"
 	"    function quoteCssString(s) {\n"
-	"      return '\"' + STR_REPLACE(s, /[\"\\\\]/g, '\\\\$&') + '\"';\n"
+	"      var out = '\"', i, c;\n"
+	"      for (i = 0; i < s.length; i++) {\n"
+	"        c = s[i];\n"
+	"        if (c === '\"' || c === '\\\\') out += '\\\\';\n"
+	"        out += c;\n"
+	"      }\n"
+	"      return out + '\"';\n"
 	"    }\n"
 	"    function parseQuotedOnly(s) {\n"
 	"      var q, end;\n"
@@ -7084,12 +7090,12 @@ static const char prelude_source_25[] =
 	"              fmt = ' format(' + quoteCssString(fLow) + ')';\n"
 	"            } else {\n"
 	"              continue;\n"
-	"            }\n"
+	"            }\n";
+static const char prelude_source_26[] =
 	"            p = close + 1;\n"
 	"            while (p < part.length && RE_TEST(/\\s/, part[p])) p++;\n"
 	"          }\n"
-	"        }\n";
-static const char prelude_source_26[] =
+	"        }\n"
 	"        if (p < part.length && isUrl) {\n"
 	"          m = RE_EXEC(/^tech\\(/i, STR_SLICE(part, p));\n"
 	"          if (m) {\n"
@@ -7172,7 +7178,7 @@ static const char prelude_source_26[] =
 	"      }\n"
 	"      return s.length;\n"
 	"    }\n"
-	"    function trim(s) { return s.replace(/^[\\s]+|[\\s]+$/g, ''); }\n"
+	"    function trim(s) { return STR_TRIM(s); }\n"
 	"    function collapse(s) { return trim(s.replace(/\\s+/g, ' ')); }\n"
 	"    // A media or container prelude with the parentheses its end leaves open closed, so that it can stand before a block; null when it cannot.\n"
 	"    function closedMedia(t) {\n"
@@ -7449,9 +7455,9 @@ static const char prelude_source_26[] =
 	"    tag(CSSSupportsRule, 'CSSSupportsRule');\n"
 	"    // The queries of an @container prelude, each its name and its condition as CSSOM serializes them; null for one that drops the rule.\n"
 	"    function containerQueries(prelude) {\n"
-	"      var flat = native.containerQueries(prelude), out = [], i;\n"
-	"      if (flat === null) return null;\n";
+	"      var flat = native.containerQueries(prelude), out = [], i;\n";
 static const char prelude_source_27[] =
+	"      if (flat === null) return null;\n"
 	"      for (i = 0; i + 1 < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);\n"
 	"      return out;\n"
 	"    }\n"

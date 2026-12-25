@@ -15,7 +15,7 @@
     var nativeInsert = SheetProto.insertRule;
     var STR_SLICE = UNCURRY(String.prototype.slice);
     var STR_LOWER = UNCURRY(String.prototype.toLowerCase);
-    var STR_REPLACE = UNCURRY(String.prototype.replace);
+    var STR_TRIM = UNCURRY(String.prototype.trim);
     var ARR_PUSH = UNCURRY(Array.prototype.push);
     var ARR_JOIN = UNCURRY(Array.prototype.join);
     var RE_EXEC = UNCURRY(RegExp.prototype.exec);
@@ -34,7 +34,13 @@
     };
 
     function quoteCssString(s) {
-      return '"' + STR_REPLACE(s, /["\\]/g, '\\$&') + '"';
+      var out = '"', i, c;
+      for (i = 0; i < s.length; i++) {
+        c = s[i];
+        if (c === '"' || c === '\\') out += '\\';
+        out += c;
+      }
+      return out + '"';
     }
     function parseQuotedOnly(s) {
       var q, end;
@@ -177,7 +183,7 @@
       }
       return s.length;
     }
-    function trim(s) { return s.replace(/^[\s]+|[\s]+$/g, ''); }
+    function trim(s) { return STR_TRIM(s); }
     function collapse(s) { return trim(s.replace(/\s+/g, ' ')); }
     // A media or container prelude with the parentheses its end leaves open closed, so that it can stand before a block; null when it cannot.
     function closedMedia(t) {
