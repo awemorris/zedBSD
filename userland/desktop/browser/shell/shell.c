@@ -284,6 +284,16 @@ struct shell_state {
 	unsigned held_count;
 	unsigned held_buttons;
 	int composing;
+	uint32_t top;
+	int row_copy;
+	int row_sent;
+	int row_said;
+	int pointer_on_row;
+	unsigned row_buttons;
+	int32_t row_fingers[SHELL_TOUCH_FINGERS];
+	unsigned row_finger_count;
+	int row_finger_x;
+	int row_finger_y;
 };
 
 /*
@@ -396,6 +406,14 @@ static unsigned shell_tab_index(const struct shell_state *state, const struct sh
 static struct shell_tab *shell_tab_at(const struct shell_state *state, unsigned index);
 static void shell_tab_label(struct shell_tab *tab, const char *title, const char *url);
 static void shell_row_sync(struct shell_state *state);
+static uint32_t shell_content_top(struct shell_state *state, uint32_t height);
+static void shell_row_update(struct shell_state *state);
+static void shell_row_draw(struct shell_state *state);
+static int shell_row_at(const struct shell_state *state, int y);
+static int shell_row_button(struct shell_state *state, const struct shell_event *event);
+static int shell_row_motion(struct shell_state *state, const struct shell_event *event);
+static int shell_row_finger(struct shell_state *state, const struct shell_touch_event *input, int *action, unsigned *index);
+static void shell_row_act(struct shell_state *state, int action, unsigned index);
 static void shell_frame_wake(void *context);
 static void shell_loop(struct shell_program *program);
 static void shell_window_after(struct shell_state *state);
@@ -945,8 +963,9 @@ shell_tab_open(
 	tab->next = state->tab->next;
 	state->tab->next = tab;
 
-	/* Laid out at the window's size before its page is asked for. */
-	(void)browser_view_resize_scaled(tab->view, state->width, state->height, shell_view_scale(state->window.scale));
+	/* Laid out at the window's size below the row before its page is asked for. */
+	(void)browser_view_resize_scaled(tab->view, state->width, state->height - shell_content_top(state, state->height),
+	    shell_view_scale(state->window.scale));
 	error = shell_tab_load(tab, open);
 	if (error != 0) {
 		shell_tab_destroy(tab);
@@ -1032,10 +1051,12 @@ shell_tab_close(
 	shell_keys_drop(&state->keys, tab->view);
 	shell_clipboard_drop(&state->clipboard, state->window.kui, tab->view);
 
-	/* The tab with its view. */
+	/* The tab with its view; the row without it, and the page over its rows when it was the last but one. */
 	shell_tab_destroy(tab);
 	printf("ZBROWSER TAB close index=%u count=%u\n", shell_tab_index(state, state->tab), state->tab_count);
 	fflush(stdout);
+	shell_row_sync(state);
+	shell_row_update(state);
 }
 
 /*
@@ -1130,8 +1151,9 @@ shell_tab_enter(
 	view = tab->view;
 	shell_tab_select(state, tab);
 	state->cpu_waiting = 0;
+	shell_row_sync(state);
 
-	/* The window's size, screen, colors and full screen of now, told even when the tab before had the same. */
+	/* The window's size, screen, colors and full screen of now, told even when the tab before had the same; the row with it. */
 	status = shell_resize_view(state);
 	if (status != 0) {
 		state->window.closed = 1;
@@ -1169,14 +1191,20 @@ shell_tab_enter(
 		state->window.closed = 1;
 		return;
 	}
-	if (fell)
+	if (fell) {
+		/* The CPU's window may be of another size: the page, the row and the question placed in it. */
+		status = shell_resize_view(state);
+		if (status != 0) {
+			state->window.closed = 1;
+			return;
+		}
 		shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, state->window.scale, shell_clock());
+	}
 
 	/* The text input is asked for anew, and the window's title and the titlebar are this page's. */
 	tab->shown_serial = UINT64_MAX;
 	tab->text_session = UINT64_MAX;
 	tab->text_secret = 0;
-	shell_row_sync(state);
 	printf("ZBROWSER TAB switch index=%u count=%u\n", shell_tab_index(state, tab), state->tab_count);
 	fflush(stdout);
 	if (tab->started) {
@@ -1230,8 +1258,8 @@ shell_page_release(
 	for (button = 0; button < SHELL_DOM_BUTTONS; button++) {
 		if ((state->held_buttons & (1U << button)) == 0U)
 			continue;
-		(void)browser_view_pointer_button(view, (float)state->window.pointer_x, (float)state->window.pointer_y, button, 0,
-		    modifiers);
+		(void)browser_view_pointer_button(view, (float)state->window.pointer_x, (float)(state->window.pointer_y - (int)state->top),
+		    button, 0, modifiers);
 	}
 	state->held_buttons = 0U;
 	(void)browser_view_pointer_leave(view);
@@ -1355,6 +1383,266 @@ shell_row_sync(
 }
 
 /*
+ * Gives the rows of a frame of a height that the row of tabs takes above the
+ * page: none with one tab, in a fullscreen window, where the row cannot be
+ * drawn (no words for its names, or the GPU's images take no copies), or
+ * where it would leave the page no row.
+ */
+static uint32_t
+shell_content_top(
+	struct shell_state *state,
+	uint32_t height)
+{
+	uint32_t top;
+	int fullscreen;
+
+	/* One tab needs no row, and a fullscreen window shows the page alone. */
+	if (state->tab_count < 2U || state->row.text == NULL)
+		return 0U;
+	fullscreen = kl_window_fullscreen(state->window.kui);
+	if (fullscreen)
+		return 0U;
+
+	/* Images that take no copies cannot have the row drawn into them: the tabs are switched by the keys, said once. */
+	if (!state->use_cpu && !state->row_copy) {
+		if (!state->row_said)
+			fprintf(stderr, "browser: the row of tabs is not drawn: the swapchain takes no copies (the tabs switch by the keys)\n");
+		state->row_said = 1;
+		return 0U;
+	}
+
+	/* The row's height at the window's scale, when the page keeps rows below it. */
+	top = shell_tabs_height(state->window.scale);
+	if (top >= height)
+		return 0U;
+	return top;
+}
+
+/* Lays the page out again when the rows the row takes changed, and draws the row when it did. */
+static void
+shell_row_update(
+	struct shell_state *state)
+{
+	uint32_t top;
+	int status;
+
+	/* The same rows as the page was laid out below: the row alone, when it changed. */
+	top = shell_content_top(state, state->height);
+	if (top == state->top) {
+		shell_row_draw(state);
+		return;
+	}
+
+	/* The page at its new size, with the row. */
+	status = shell_resize_view(state);
+	if (status != 0)
+		state->window.closed = 1;
+}
+
+/* Gives the drawing thread the row's picture as it is now, or none where no row shows. */
+static void
+shell_row_draw(
+	struct shell_state *state)
+{
+	const uint32_t *pixels;
+
+	/* No row: the drawing thread's picture of one goes, once. */
+	if (state->top == 0U) {
+		if (state->row_sent)
+			shell_render_strip(&state->render, NULL, 0U, 0U);
+		state->row_sent = 0;
+		return;
+	}
+
+	/* The row at the window's width and scale, drawn when it changed or the drawing thread has none. */
+	shell_tabs_resize(&state->row, state->width, state->window.scale);
+	if (!state->row_sent)
+		shell_tabs_redraw(&state->row);
+	pixels = shell_tabs_draw(&state->row);
+	if (pixels == NULL)
+		return;
+	shell_render_strip(&state->render, pixels, state->row.width, state->row.height);
+	state->row_sent = 1;
+}
+
+/* Whether a height of the window is on the row of tabs. */
+static int
+shell_row_at(
+	const struct shell_state *state,
+	int y)
+{
+	/* The row lies along the top, when it shows. */
+	return state->top != 0U && y < (int)state->top;
+}
+
+/* Takes a button on the row: a press there and the release of such a press.  Returns whether the row took it. */
+static int
+shell_row_button(
+	struct shell_state *state,
+	const struct shell_event *event)
+{
+	unsigned bit;
+	unsigned index;
+	int number;
+	int action;
+	int on;
+
+	/* A button the DOM numbers; another is left to the page, which ignores it. */
+	number = shell_key_button(event->button);
+	if (number < 0 || number >= 32)
+		return 0;
+	bit = 1U << number;
+
+	/* A press there, unless a button is held on the page; a release of such a press. */
+	if (event->pressed) {
+		on = shell_row_at(state, event->y);
+		if (!on || state->held_buttons != 0U)
+			return 0;
+		state->row_buttons |= bit;
+	} else {
+		if ((state->row_buttons & bit) == 0U)
+			return 0;
+		state->row_buttons &= ~bit;
+	}
+
+	/* What the row makes of it. */
+	action = shell_tabs_button(&state->row, event->x, event->y, event->button, event->pressed, 1, &index);
+	shell_row_act(state, action, index);
+	return 1;
+}
+
+/* Takes the pointer's move over the row, or while a press there is held.  Returns whether the row took it. */
+static int
+shell_row_motion(
+	struct shell_state *state,
+	const struct shell_event *event)
+{
+	int on;
+
+	/* A button held on the page keeps the pointer the page's. */
+	on = 0;
+	if (state->held_buttons == 0U)
+		on = state->row_buttons != 0U || shell_row_at(state, event->y);
+
+	/* Back on the page: the row is not pointed at any more. */
+	if (!on) {
+		if (state->pointer_on_row)
+			shell_tabs_leave(&state->row);
+		state->pointer_on_row = 0;
+		return 0;
+	}
+
+	/* Onto the row: the page's pointer leaves. */
+	if (!state->pointer_on_row) {
+		state->pointer_on_row = 1;
+		(void)browser_view_pointer_leave(state->tab->view);
+	}
+	shell_tabs_motion(&state->row, event->x, event->y);
+	return 1;
+}
+
+/*
+ * Takes a finger that went down on the row, and a touch pad's scrolling with
+ * the pointer there (which scrolls nothing): the first such finger presses
+ * the row, and its lift does what it pressed, told in *action and *index for
+ * the caller to carry out.  Returns whether the row took the input.
+ */
+static int
+shell_row_finger(
+	struct shell_state *state,
+	const struct shell_touch_event *input,
+	int *action,
+	unsigned *index)
+{
+	unsigned place;
+	unsigned pressed_index;
+	int on;
+
+	/* A cancel ends the row's fingers, and the page's too. */
+	if (input->type == SHELL_TOUCH_CANCEL) {
+		state->row_finger_count = 0U;
+		shell_tabs_cancel(&state->row);
+		return 0;
+	}
+
+	/* A touch pad's scrolling is where the pointer is. */
+	if (input->type == SHELL_TOUCH_PAD) {
+		on = shell_row_at(state, state->window.pointer_y);
+		return on;
+	}
+
+	/* Which of the row's fingers it is, if one. */
+	for (place = 0U; place < state->row_finger_count; place++) {
+		if (state->row_fingers[place] == input->id)
+			break;
+	}
+
+	/* A finger down on the row is the row's; the first of them presses. */
+	if (input->type == SHELL_TOUCH_DOWN) {
+		on = shell_row_at(state, (int)input->y);
+		if (!on || state->row_finger_count == SHELL_TOUCH_FINGERS)
+			return 0;
+		state->row_fingers[state->row_finger_count] = input->id;
+		state->row_finger_count++;
+		if (state->row_finger_count == 1U) {
+			state->row_finger_x = (int)input->x;
+			state->row_finger_y = (int)input->y;
+			(void)shell_tabs_button(&state->row, state->row_finger_x, state->row_finger_y, SHELL_BUTTON_LEFT, 1, 0, &pressed_index);
+		}
+		return 1;
+	}
+
+	/* Any other finger is the page's. */
+	if (place == state->row_finger_count)
+		return 0;
+
+	/* The pressing finger's place (its lift comes with none). */
+	if (input->type == SHELL_TOUCH_MOTION) {
+		if (place == 0U) {
+			state->row_finger_x = (int)input->x;
+			state->row_finger_y = (int)input->y;
+		}
+		return 1;
+	}
+
+	/* Its lift: the press's end, where it was last. */
+	if (place == 0U)
+		*action = shell_tabs_button(&state->row, state->row_finger_x, state->row_finger_y, SHELL_BUTTON_LEFT, 0, 0, index);
+	state->row_finger_count--;
+	state->row_fingers[place] = state->row_fingers[state->row_finger_count];
+	return 1;
+}
+
+/* Carries out what a button or a finger on the row asked for. */
+static void
+shell_row_act(
+	struct shell_state *state,
+	int action,
+	unsigned index)
+{
+	struct shell_tab *tab;
+
+	/* The "+". */
+	if (action == SHELL_TABS_ACTION_NEW) {
+		shell_tab_new(state);
+		return;
+	}
+
+	/* The tab it names (none when the row names a tab that went). */
+	if (action == SHELL_TABS_ACTION_NONE)
+		return;
+	tab = shell_tab_at(state, index);
+	if (tab == NULL)
+		return;
+
+	/* Shown, or closed. */
+	if (action == SHELL_TABS_ACTION_SWITCH)
+		shell_tab_switch(state, tab);
+	else
+		shell_tab_close(state, tab);
+}
+
+/*
  * The view's frame_wake, on the view's threads or the window's: the drawing
  * thread draws the frames of the tab shown, and drops another's.  The tab is
  * there until its view's threads are over (shell_tab_destroy).
@@ -1450,6 +1738,7 @@ shell_loop(
 				shell_color_scheme(state);
 				shell_prompt_redraw(&state->prompt, &state->render, shell_clock());
 				shell_tabs_redraw(&state->row);
+				shell_row_draw(state);
 			}
 		}
 
@@ -1461,7 +1750,9 @@ shell_loop(
 				shell_prompt_language(&state->prompt, &state->render);
 				for (tab = state->tabs; tab != NULL; tab = tab->next)
 					shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
+				shell_row_sync(state);
 				shell_tabs_redraw(&state->row);
+				shell_row_draw(state);
 			}
 		}
 
@@ -1601,6 +1892,7 @@ shell_window_after(
 	for (tab = state->tabs; tab != NULL; tab = tab->next)
 		browser_view_process(tab->view);
 	shell_row_sync(state);
+	shell_row_update(state);
 	shell_titlebar_progress(&state->titlebar, browser_view_load_progress(state->tab->view));
 
 	/* What the security keys asked for by the page's requests have to tell, and the end of one. */
@@ -1772,6 +2064,7 @@ shell_autopilot_picture(
 {
 	const struct shell_cpu_frame *frame;
 	uint32_t *pixels;
+	uint32_t height;
 	int error;
 
 	/* The CPU's frame (none before the first). */
@@ -1784,12 +2077,13 @@ shell_autopilot_picture(
 		return;
 	}
 
-	/* The page drawn once more, at the window's size. */
-	pixels = calloc((size_t)state->width * (size_t)state->height, sizeof(uint32_t));
+	/* The page drawn once more, at its size in the window (below the row of tabs). */
+	height = state->height - state->top;
+	pixels = calloc((size_t)state->width * (size_t)height, sizeof(uint32_t));
 	error = ENOMEM;
 	if (pixels != NULL)
-		error = browser_view_render_pixels(state->tab->view, pixels, state->width, state->height, (size_t)state->width * sizeof(uint32_t));
-	shell_autopilot_shot(program->autopilot, pixels, state->width, state->height, "page", error);
+		error = browser_view_render_pixels(state->tab->view, pixels, state->width, height, (size_t)state->width * sizeof(uint32_t));
+	shell_autopilot_shot(program->autopilot, pixels, state->width, height, "page", error);
 	free(pixels);
 }
 
@@ -2001,14 +2295,20 @@ static int
 shell_resize_view(
 	struct shell_state *state)
 {
+	uint32_t top;
 	int error;
 
-	/* The view at the frames' size, its CSS pixel the window's scale of them. */
-	error = browser_view_resize_scaled(state->tab->view, state->width, state->height, shell_view_scale(state->window.scale));
+	/* The view at the frames' size less the row of tabs, its CSS pixel the window's scale of them. */
+	top = shell_content_top(state, state->height);
+	error = browser_view_resize_scaled(state->tab->view, state->width, state->height - top, shell_view_scale(state->window.scale));
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot lay out the page: %s\n", wb_os_error_text(error));
 		return 1;
 	}
+
+	/* The row at the same height, for the frames drawn from now on. */
+	state->top = top;
+	shell_row_draw(state);
 
 	/* The line the tests read, when the scale is new (the first window's). */
 	if (state->id == 0U && state->window.scale != state->window.scale_told) {
@@ -2261,6 +2561,7 @@ shell_input(
 	struct shell_state *state,
 	const struct shell_event *event)
 {
+	struct shell_event page;
 	uint32_t modifiers;
 	int distance_x;
 	int distance_y;
@@ -2280,19 +2581,29 @@ shell_input(
 		}
 	}
 
-	/* The modifiers held, as the view names them. */
+	/* The modifiers held, as the view names them, and the input at the page's place (below the row of tabs). */
 	modifiers = shell_key_modifiers(event->modifiers);
+	page = *event;
+	page.y -= (int)state->top;
 
 	/* Each kind of input to its call. */
 	error = 0;
 	switch (event->type) {
 	case SHELL_EVENT_BUTTON:
-		shell_button(state, event);
+		/* A press on the row, and its release, are the row's. */
+		taken = shell_row_button(state, event);
+		if (!taken)
+			shell_button(state, &page);
 		break;
 	case SHELL_EVENT_MOTION:
+		/* Over the row, the row's; the page's pointer has left. */
+		taken = shell_row_motion(state, event);
+		if (taken)
+			break;
+
 		/* A left press moved far enough asks for the image under it, which is dragged out of the window when there is one. */
-		distance_x = abs(event->x - state->drag_press_x);
-		distance_y = abs(event->y - state->drag_press_y);
+		distance_x = abs(page.x - state->drag_press_x);
+		distance_y = abs(page.y - state->drag_press_y);
 		if (state->drag_armed &&
 		    (distance_x > SHELL_DRAG_DISTANCE ||
 		     distance_y > SHELL_DRAG_DISTANCE)) {
@@ -2303,13 +2614,18 @@ shell_input(
 		}
 
 		/* The pointer's move, the page's. */
-		error = browser_view_pointer_move(state->tab->view, (float)event->x, (float)event->y, modifiers);
+		error = browser_view_pointer_move(state->tab->view, (float)page.x, (float)page.y, modifiers);
 		break;
 	case SHELL_EVENT_LEAVE:
+		shell_tabs_leave(&state->row);
+		state->pointer_on_row = 0;
 		error = browser_view_pointer_leave(state->tab->view);
 		break;
 	case SHELL_EVENT_SCROLL:
-		error = shell_wheel(state, event, modifiers);
+		/* A turn of the wheel over the row scrolls nothing. */
+		taken = shell_row_at(state, event->y);
+		if (!taken)
+			error = shell_wheel(state, &page, modifiers);
 		break;
 	case SHELL_EVENT_KEY:
 		shell_key(state, event);
@@ -2528,7 +2844,7 @@ shell_text_input(
 	}
 
 	/* Where its caret is, for the candidates and the on-screen keyboard, and on. */
-	kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1], (int)caret[2], (int)caret[3]);
+	kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1] + (int)state->top, (int)caret[2], (int)caret[3]);
 	kl_window_text_input(state->window.kui, 1);
 }
 
@@ -3185,6 +3501,7 @@ shell_surface_open(
 		if (result == VK_SUCCESS) {
 			state->width = state->present.extent.width;
 			state->height = state->present.extent.height;
+			state->row_copy = state->present.copy;
 			return 0;
 		}
 
@@ -3355,17 +3672,21 @@ shell_resize_live(
 	uint32_t height)
 {
 	struct shell_state *state;
+	uint32_t top;
 
-	/* The view lays the page out at the size, at the scale the window has now (a command queued for its thread). */
+	/* The view lays the page out at the size less the row, at the scale the window has now (a command queued for its thread). */
 	state = data;
 	state->window.scale = kl_window_scale(state->window.kui);
-	(void)browser_view_resize_scaled(state->tab->view, width, height, shell_view_scale(state->window.scale));
+	top = shell_content_top(state, height);
+	(void)browser_view_resize_scaled(state->tab->view, width, height - top, shell_view_scale(state->window.scale));
+	state->top = top;
 
 	/* The drawing thread draws at it, with the question's card placed in it. */
 	if (state->use_cpu)
 		return;
 	state->width = width;
 	state->height = height;
+	shell_row_draw(state);
 	shell_render_resize(&state->render, width, height, 0, 0U);
 	shell_prompt_resize(&state->prompt, &state->render, width, height, state->window.scale, shell_clock());
 }
@@ -3825,6 +4146,9 @@ shell_touch_round(
 	double vx;
 	double vy;
 	const struct shell_touch_event *input;
+	struct shell_touch_event local;
+	int row_action;
+	unsigned row_index;
 	double largest_x;
 	double largest_y;
 	double scroll;
@@ -3853,7 +4177,7 @@ shell_touch_round(
 		shell_touch_held(&state->touch, state->tab->page_number, (held - state->touch_held) * shell_view_scale(state->window.scale));
 	state->touch_held = held;
 	shell_touch_layout(&state->touch, state->tab->page_number, browser_view_scroll_y(state->tab->view), largest_y,
-	    (double)state->height, browser_view_scroll_pending(state->tab->view));
+	    (double)(state->height - state->top), browser_view_scroll_pending(state->tab->view));
 
 	/* Whether the page has a touch-action, and what it answered for the fingers it was told of. */
 	shell_touch_page_uses(&state->touch, browser_view_touch_actions_used(state->tab->view));
@@ -3882,6 +4206,8 @@ shell_touch_round(
 
 	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
 	modifiers = shell_key_modifiers(state->window.modifiers);
+	row_action = SHELL_TABS_ACTION_NONE;
+	row_index = 0U;
 	for (index = 0; index < state->window.touch_count; index++) {
 		/* The card's fingers are the card's: the page sees none of them. */
 		input = &state->window.touches[index];
@@ -3889,8 +4215,13 @@ shell_touch_round(
 		if (taken)
 			continue;
 
+		/* A finger that went down on the row of tabs is the row's until it lifts. */
+		taken = shell_row_finger(state, input, &row_action, &row_index);
+		if (taken)
+			continue;
+
 		if (input->type == SHELL_TOUCH_PAD && largest_y <= 0.0) {
-			error = browser_view_wheel(state->tab->view, (float)state->window.pointer_x, (float)state->window.pointer_y,
+			error = browser_view_wheel(state->tab->view, (float)state->window.pointer_x, (float)(state->window.pointer_y - (int)state->top),
 			    input->x, input->y, modifiers);
 			if (error != 0) {
 				printf("ZBROWSER ERROR input error=%s\n", wb_os_error_text(error));
@@ -3898,7 +4229,12 @@ shell_touch_round(
 			}
 			continue;
 		}
-		shell_touch_event(&state->touch, input);
+
+		/* A finger's place in the page, below the row (a touch pad's move is a distance). */
+		local = *input;
+		if (local.type == SHELL_TOUCH_DOWN || local.type == SHELL_TOUCH_MOTION || local.type == SHELL_TOUCH_UP)
+			local.y -= (float)state->top;
+		shell_touch_event(&state->touch, &local);
 	}
 
 	/* The queue is empty again: the window fills it from the next read. */
@@ -3930,7 +4266,7 @@ shell_touch_round(
 	if (shell_touch_question(&state->touch, &question)) {
 		if (question.pad) {
 			question.x = (float)state->window.pointer_x;
-			question.y = (float)state->window.pointer_y;
+			question.y = (float)(state->window.pointer_y - (int)state->top);
 		}
 		(void)browser_view_scroll_begin(state->tab->view, question.gesture, question.x, question.y, (float)question.dx, (float)question.dy);
 	}
@@ -3942,6 +4278,10 @@ shell_touch_round(
 			break;
 		shell_touch_page(state, &made);
 	}
+
+	/* What the row's finger asked for, once the round's events are the page's (a switch of tabs takes the fingers from it). */
+	if (row_action != SHELL_TABS_ACTION_NONE)
+		shell_row_act(state, row_action, row_index);
 }
 
 /* Gives the view one event the fingers made for the page: a finger's down, move, up or cancel, or a tap. */
