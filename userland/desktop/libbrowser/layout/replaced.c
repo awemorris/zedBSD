@@ -168,7 +168,7 @@ layout_replaced_size(
 	frame_y = 0;
 	if (box->style->aspect_ratio > 0.0f && (!box->style->aspect_auto || !has_ratio || natural_width <= 0 || natural_height <= 0)) {
 		ratio_override = 1;
-		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 			frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		}

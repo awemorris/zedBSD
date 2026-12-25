@@ -361,11 +361,15 @@ layout_block_beside(
 	ratio_floor = 0;
 	if (!height_definite && box->style->aspect_ratio > 0.0f && box->style->height.unit != CSS_UNIT_PX) {
 		layout_unit frame_x;
+		layout_unit frame_y;
 
 		frame_x = 0;
-		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		frame_y = 0;
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - sizing;
+			frame_y = sizing;
+		}
+		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
 		if (ratio_height < 0)
 			ratio_height = 0;
 		ratio_floor = block_ratio_floor(tree, box);
@@ -1561,7 +1565,17 @@ block_width(
 		if (width < least)
 			width = least;
 	} else if (box->style->width.unit == CSS_UNIT_AUTO && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX) {
-		width = (layout_unit)((float)layout_from_px(box->style->height.value) * box->style->aspect_ratio) - sizing;
+		layout_unit ratio_height;
+
+		ratio_height = layout_from_px(box->style->height.value);
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && box->style->aspect_auto) {
+			ratio_height -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+			if (ratio_height < 0)
+				ratio_height = 0;
+			width = (layout_unit)((float)ratio_height * box->style->aspect_ratio);
+		} else {
+			width = (layout_unit)((float)ratio_height * box->style->aspect_ratio) - sizing;
+		}
 	} else if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width))) {
 		width = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
 	} else {

@@ -4207,10 +4207,16 @@ grid_ratio_width(
 	if (child->style->min_height.unit == CSS_UNIT_PX &&
 	    height < layout_from_px(child->style->min_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0))
 		height = layout_from_px(child->style->min_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0);
-	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER && !child->style->aspect_auto) {
 		*width = (layout_unit)((float)height * ratio);
-	else
+	} else if (child->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+		height -= frame_y;
+		if (height < 0)
+			height = 0;
 		*width = (layout_unit)((float)height * ratio) + frame_x;
+	} else {
+		*width = (layout_unit)((float)height * ratio) + frame_x;
+	}
 	if (child->style->max_width.unit == CSS_UNIT_PX &&
 	    *width > layout_from_px(child->style->max_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x))
 		*width = layout_from_px(child->style->max_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x);
@@ -4302,9 +4308,9 @@ grid_lay_item(
 		content = 0;
 
 	if (ratio_height >= 0) {
-		/* The width the ratio gives (relating the border boxes under border-box), whatever the area's width. */
+		/* The width the ratio gives (relating the border boxes under border-box unless auto is present), whatever the area's width. */
 		frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
-		if (saved.box_sizing == CSS_BOX_SIZING_BORDER)
+		if (saved.box_sizing == CSS_BOX_SIZING_BORDER && !item->style->aspect_auto)
 			content = (layout_unit)((float)(ratio_height + item->border[CSS_TOP] + item->padding[CSS_TOP] +
 			    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM]) * item->style->aspect_ratio) - frame;
 		else
@@ -4817,10 +4823,10 @@ grid_relay_item(
 		    (layout_unit)((float)content * (float)ratio_width / (float)ratio_height));
 	}
 	if (stretched) {
-		/* A box with a ratio takes its width from the stretched height (border boxes under border-box), within its limits. */
+		/* A box with a ratio takes its width from the stretched height (border boxes under border-box unless auto is present), within its limits. */
 		side = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
 		sizing = saved.box_sizing == CSS_BOX_SIZING_BORDER ? side : 0;
-		if (sizing != 0)
+		if (sizing != 0 && !own->aspect_auto)
 			ratio_width = (layout_unit)((float)(content + frame) * own->aspect_ratio) - side;
 		else
 			ratio_width = (layout_unit)((float)content * own->aspect_ratio);
@@ -4852,7 +4858,7 @@ grid_relay_item(
 
 		/* A normal alignment's height comes back from that width through the ratio. */
 		if (fit) {
-			if (sizing != 0)
+			if (sizing != 0 && !own->aspect_auto)
 				content = (layout_unit)((float)(ratio_width + side) / own->aspect_ratio) - frame;
 			else
 				content = (layout_unit)((float)ratio_width / own->aspect_ratio);

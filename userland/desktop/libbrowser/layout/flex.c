@@ -3806,6 +3806,18 @@ flex_ratio_main_size(
 	layout_unit back;
 	int keyword;
 
+	/* A ratio after auto applies to the content box whatever box-sizing says. */
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && box->style->aspect_auto) {
+		if (row) {
+			frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		} else {
+			frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+		}
+		cross -= frame;
+		if (cross < 0)
+			cross = 0;
+	}
+
 	/* Apply the preferred width-to-height ratio in the main-axis direction. */
 	main = flex_ratio_apply(cross, box->style->aspect_ratio, row);
 
@@ -3817,8 +3829,8 @@ flex_ratio_main_size(
 			main++;
 	}
 
-	/* Border-box ratios include the main-axis frame in the converted size. */
-	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+	/* Border-box ratios without auto include the main-axis frame in the converted size. */
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 		if (row) {
 			frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 		} else {
