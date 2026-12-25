@@ -691,10 +691,12 @@ parse_unary_nested(
 		}
 	}
 
-	/* __extension__ marks its operand, a cast-expression, as using an extension, which changes nothing here. */
+	/* __extension__ marks its operand, a cast-expression, as suppressing pedantic diagnostics. */
 	if (token->kind == FE_T_KEYWORD && token->keyword == FE_KW_EXTENSION) {
 		fe_advance(&ctx->lexer);
+		ctx->extension_depth++;
 		node = nested_cast(ctx);
+		ctx->extension_depth--;
 		return node;
 	}
 
@@ -943,6 +945,8 @@ parse_primary(
 		expr->int_type = token->int_type;
 		expr->int_bit_width = token->bit_width;
 		expr->from_system_header = token->from_system_header;
+		if (ctx->extension_depth != 0)
+			expr->from_system_header = 1;
 		fe_advance(&ctx->lexer);
 		return expr;
 
@@ -2616,6 +2620,8 @@ unary_expression(
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 	from_system = token->from_system_header;
+	if (ctx->extension_depth != 0)
+		from_system = 1;
 	fe_advance(&ctx->lexer);
 
 	/* The operand of an increment or decrement is a unary expression, the others a cast-expression. */

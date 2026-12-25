@@ -1782,6 +1782,7 @@ struct fe_ctx {
 	const char *main_file;		/* interned path of the translation unit's own file, for diagnostics that skip included files; NULL when unknown */
 	struct zc_arena arena;		/* types, AST, symbols: freed at the end of fe_translate */
 	struct fe_lexer lexer;
+	unsigned extension_depth;	/* nesting depth of __extension__ suppressing pedantic diagnostics */
 	const struct fe_type *basic[FE_TY_COUNT];	/* unqualified basic types; POINTER..UNION unused */
 	const struct fe_type *size_type;	/* the unsigned type of the target's size_t */
 	const struct fe_type *ptrdiff_type;	/* the signed type of the target's ptrdiff_t */

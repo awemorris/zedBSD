@@ -2236,6 +2236,59 @@ test_decl_auto_type(void)
 	CHECK_U64(warnings, 0);
 	CHECK_U64(errors, 0);
 
+	/* File-scope [[deprecated]];, [[maybe_unused]];, and __extension__; follow GCC; [[fallthrough]]; stays an error. */
+	diagnostics_of("[[deprecated]];\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("[[maybe_unused]];\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("__extension__;\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C11, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("[[fallthrough]];\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK(errors > 0);
+
+	/* __extension__ suppresses -pedantic diagnostics on declarations and expressions. */
+	diagnostics_of("__extension__ long long x = 4LL;\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("int f(void) { return (int)__extension__ (4LL); }\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* A lone file-scope semicolon is an error under -pedantic-errors. */
+	diagnostics_of(";\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C11, 1, &warnings, &errors);
+	CHECK_U64(errors, 1);
+
+	/* Useless qualifiers and storage classes on empty tag declarations warn; file-scope register/auto errors; plain struct/static declarator are clean. */
+	diagnostics_of("const struct s;\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("static struct s { int x; };\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("register struct s { int x; };\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(errors, 1);
+	diagnostics_of("struct s { int x; }; static struct s v;\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* [[gnu: :unused]] with separated colons is rejected while [[gnu::unused]] is accepted. */
+	diagnostics_of("[[gnu: :unused]] int x;\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK(errors > 0);
+	diagnostics_of("[[gnu::unused]] int x;\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* A case label overflowing a narrower switch type warns; values that fit or same-width sign changes do not. */
+	diagnostics_of("void f(int x) { switch (x) { case 0x1ffffffffL: break; } }\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("void f(int x) { switch (x) { case -2L: case 0xffffffffU: break; } }\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
 	/* Requires an initializer, a single plain declarator, and no self-reference. */
 	CHECK(errors_of("int f(void) { __auto_type x; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("int f(void) { __auto_type x = 1, y = 2; return x; }\n", FE_TEST_NO_CODEGEN) > 0);

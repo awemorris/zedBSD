@@ -243,6 +243,7 @@ static const enum fe_type_kind enum_packed_signed_ladder[5] = {FE_TY_SCHAR, FE_T
 static const enum fe_type_kind enum_packed_unsigned_ladder[5] = {FE_TY_UCHAR, FE_TY_USHORT, FE_TY_UINT, FE_TY_ULONG, FE_TY_ULLONG};
 
 static int parse_external_declaration(struct fe_ctx *ctx);
+static int parse_block_declaration_body(struct fe_ctx *ctx, struct zc_vec *locals, const struct fe_attr_seq *leading, const struct fe_attrs *gnu);
 static int parse_declspec(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static int parse_declspec_nested(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static const struct fe_type *declspec_type(struct fe_ctx *ctx, struct fe_declspec *spec);
@@ -388,6 +389,7 @@ fe_parse_translation_unit(
 	unsigned long start_line;
 	unsigned long start_column;
 	unsigned long claimed_before;
+	unsigned saved_extension;
 	int at_end;
 	int from_system;
 	int is_pending;
@@ -419,7 +421,9 @@ fe_parse_translation_unit(
 		start_column = token->loc.column;
 		claimed_before = ctx->lexer.pragmas_claimed;
 
+		saved_extension = ctx->extension_depth;
 		status = parse_external_declaration(ctx);
+		ctx->extension_depth = saved_extension;
 		declaration_count++;
 
 		/* A declaration that failed without consuming anything would repeat forever, so one token is dropped. */
@@ -588,6 +592,30 @@ fe_parse_block_declaration(
  */
 int
 fe_parse_block_declaration_after_attrs(
+	struct fe_ctx *ctx,
+	struct zc_vec *locals,
+	const struct fe_attr_seq *leading,
+	const struct fe_attrs *gnu)
+{
+	unsigned saved_extension;
+	int status;
+
+	/* Restores the __extension__ nesting depth after the declaration finishes. */
+	saved_extension = ctx->extension_depth;
+	status = parse_block_declaration_body(ctx, locals, leading, gnu);
+	ctx->extension_depth = saved_extension;
+
+	/* Reports whether the declaration failed. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the block declaration was parsed. */
+	return 0;
+}
+
+/* Parses a block declaration after any leading attributes have been read; 0, or -1 on error. */
+static int
+parse_block_declaration_body(
 	struct fe_ctx *ctx,
 	struct zc_vec *locals,
 	const struct fe_attr_seq *leading,
@@ -802,17 +830,27 @@ parse_external_declaration(
 	int status;
 	int nothing;
 
+	/* Leading __extension__ suppresses pedantic diagnostics for this declaration and allows __extension__;. */
+	while (token_is_keyword(ctx, 0, FE_KW_EXTENSION) != 0) {
+		ctx->extension_depth++;
+		fe_advance(&ctx->lexer);
+	}
+
 	/* __extension__ changes nothing in the attributes that may stand first. */
 	fe_skip_extension_before_attributes(ctx);
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 	from_system = token->from_system_header;
 
-	/* A lone semicolon is not a C90 declaration, but it is harmless. */
+	/* A lone semicolon is not a C90 declaration, but it is harmless unless -pedantic/-pedantic-errors is active. */
 	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
 	if (is_semicolon != 0) {
-		if (ctx->options->pedantic != 0 && token->from_system_header == 0)
-			zc_warning(ctx->diag, &loc, "ISO C does not allow an extra ';' outside of a function");
+		if (ctx->extension_depth == 0 && token->from_system_header == 0) {
+			if (ctx->options->pedantic_errors != 0)
+				zc_error(ctx->diag, &loc, "ISO C does not allow an extra ';' outside of a function");
+			else if (ctx->options->pedantic != 0)
+				zc_warning(ctx->diag, &loc, "ISO C does not allow an extra ';' outside of a function");
+		}
 
 		fe_advance(&ctx->lexer);
 		return 0;
@@ -1395,7 +1433,8 @@ parse_declspec_nested(
 			break;
 
 		case FE_KW_EXTENSION:
-			/* __extension__ only silences pedantic diagnostics, which the system headers do not get anyway. */
+			/* __extension__ silences pedantic diagnostics for the rest of this declaration. */
+			ctx->extension_depth++;
 			fe_advance(&ctx->lexer);
 			break;
 
@@ -7841,18 +7880,29 @@ end_without_declarator(
 		return -1;
 	}
 
-	/* A tag or an enumeration with its constants is something. */
-	nothing = declares_nothing(spec);
-	if (nothing == 0)
-		return 0;
-
-	/* No object is declared that auto or register could be about, and neither may stand at file scope at all. */
+	/* auto and register may not stand in a file-scope declaration at all, even an empty tag declaration. */
 	if (ctx->function == NULL &&
 	    (spec->has_auto != 0 ||
 	     spec->storage == FE_SC_AUTO ||
 	     spec->storage == FE_SC_REGISTER)) {
 		zc_error(ctx->diag, &spec->loc, "a file-scope declaration cannot be 'auto' or 'register'");
 		return -1;
+	}
+
+	/* A tag or an enumeration with its constants is something, though qualifiers or storage classes on it are useless. */
+	nothing = declares_nothing(spec);
+	if (nothing == 0) {
+		if (from_system == 0) {
+			if (spec->quals != 0)
+				zc_warning(ctx->diag, &spec->loc, "useless type qualifier in empty declaration");
+
+			if (spec->storage_count != 0 ||
+			    spec->is_thread_local != 0 ||
+			    spec->is_constexpr != 0)
+				zc_warning(ctx->diag, &spec->loc, "useless storage class specifier in empty declaration");
+		}
+
+		return 0;
 	}
 
 	report_idle_declaration(ctx, &spec->loc, from_system, "declaration does not declare anything");
