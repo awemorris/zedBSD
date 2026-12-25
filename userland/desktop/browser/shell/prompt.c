@@ -589,6 +589,9 @@ prompt_hide(
 	prompt->shown = 0;
 	prompt->moving = 0;
 	prompt->finger_down = 0;
+
+	/* Nor a press a button of it holds: the next card's button under the pointer is not clicked by its release. */
+	(void)kl_ui_pointer_cancel(prompt->ui);
 	shell_render_overlay(render, NULL, 0U, 0U);
 
 	/* The About card's line. */

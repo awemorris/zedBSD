@@ -303,6 +303,21 @@ test_states(void)
 	event.key = KL_KEY_ESC;
 	(void)shell_prompt_input(&prompt, NULL, &render, &event, shell_clock());
 	check(!prompt.shown && !prompt.about, "Esc closes About");
+
+	/* A card replaced under the pressed mouse button: the release on the new card's button clicks nothing. */
+	shell_prompt_about(&prompt, &render, shell_clock());
+	memset(&event, 0, sizeof(event));
+	event.type = SHELL_EVENT_BUTTON;
+	event.button = SHELL_BUTTON_LEFT;
+	event.pressed = 1;
+	event.x = (int)ok_x();
+	event.y = (int)ok_y();
+	(void)shell_prompt_input(&prompt, NULL, &render, &event, shell_clock());
+	now_us += 1000000U;
+	ask();
+	check(prompt.shown && !prompt.about, "the question replaces About under the button");
+	mouse_release_ok();
+	check(prompt.shown && !prompt.about, "the press on About does not answer the question");
 }
 
 /* The fingers while a card shows. */
