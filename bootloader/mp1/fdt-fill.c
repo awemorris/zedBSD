@@ -12,7 +12,9 @@
  * /chosen/bootargs of zeros and two 8-byte initrd properties.  Only their
  * values are overwritten, so no offset and no size of the tree changes.  The
  * tree comes from the card, so it is checked before it is read, and all three
- * places are checked before the first byte is written.
+ * places are checked before the first byte is written.  The walk that finds
+ * them stops where it finds them, so the written tree is then checked to its
+ * end: what the firmware is given, it can read.
  */
 
 #include "fdt-fill.h"
@@ -38,6 +40,9 @@ static int fdt_find(const uint8_t *tree, const char *property, struct zbl_fdt_pr
 static int fdt_check_address(const struct zbl_fdt_property *found, uint32_t has_ramdisk, const char *missing, const char *wrong_size, struct mp1_fdt_error *error);
 static void fdt_refuse(struct mp1_fdt_error *error, const char *how);
 static void fdt_write_address(uint8_t *tree, const struct zbl_fdt_property *found, uint64_t address);
+static int fdt_readable(const uint8_t *tree, size_t bytes);
+static int fdt_list_apart(const uint8_t *tree);
+static int fdt_overlaps(uint64_t first, uint64_t end, uint32_t offset, uint32_t bytes);
 
 /*
  * Checks a device tree and writes the command line and the ramdisk's range
@@ -127,6 +132,13 @@ mp1_fdt_fill(
 		address = values->ramdisk_end;
 	fdt_write_address(tree, &end, address);
 
+	/* Refuses a tree the firmware could not read as it now stands. */
+	sound = fdt_readable(tree, bytes);
+	if (!sound) {
+		fdt_refuse(error, "damaged device tree");
+		return MP1_FDT_FAILED;
+	}
+
 	/* Succeeded: the tree names the command line and the ramdisk. */
 	return MP1_FDT_OK;
 }
@@ -212,4 +224,137 @@ fdt_write_address(
 	/* The property's value inside the tree, which the caller owns. */
 	place = tree + (found->value - tree);
 	zbl_fdt_put_be64(place, address);
+}
+
+/*
+ * Tells whether a tree reads to its end as the firmware reads it: the header
+ * holds, every token up to the end one is sound, the nodes open and close,
+ * and the reservation list, which the firmware extends where it lies, is
+ * apart from the structure and strings blocks.
+ */
+static int
+fdt_readable(
+	const uint8_t *tree,
+	size_t bytes)
+{
+	struct zbl_fdt_cursor cursor;
+	struct zbl_fdt_token token;
+	uint32_t depth;
+	int status;
+	int apart;
+
+	/* The header, and a reservation list that still has its end. */
+	status = zbl_fdt_check(tree, bytes);
+	if (status != ZBL_FDT_OK)
+		return 0;
+
+	/* Walks every token, counting the nodes that are open. */
+	zbl_fdt_open_cursor(tree, &cursor);
+	depth = 0U;
+	for (;;) {
+		/* A token that does not read is damage. */
+		status = zbl_fdt_next(&cursor, &token);
+		if (status != ZBL_FDT_OK)
+			return 0;
+
+		/* The end token closes the walk. */
+		if (token.kind == ZBL_FDT_TOKEN_END)
+			break;
+
+		/* A node opens, no deeper than a reader follows. */
+		if (token.kind == ZBL_FDT_TOKEN_BEGIN_NODE) {
+			if (depth >= ZBL_FDT_MAX_DEPTH)
+				return 0;
+
+			/* The walk is inside it now. */
+			depth++;
+			continue;
+		}
+
+		/* A property or a node's end outside every node is damage. */
+		if (depth == 0U)
+			return 0;
+
+		/* A node closes. */
+		if (token.kind == ZBL_FDT_TOKEN_END_NODE)
+			depth--;
+	}
+
+	/* Every node must have closed. */
+	if (depth != 0U)
+		return 0;
+
+	/* The reservation list must be where it can grow. */
+	apart = fdt_list_apart(tree);
+	if (!apart)
+		return 0;
+
+	/* Succeeded: the tree reads to its end. */
+	return 1;
+}
+
+/*
+ * Tells whether the reservation list of a checked tree, up to its zero entry,
+ * overlaps neither the structure block nor the strings block.
+ */
+static int
+fdt_list_apart(
+	const uint8_t *tree)
+{
+	uint64_t base;
+	uint64_t size;
+	uint64_t first;
+	uint64_t end;
+	uint32_t offset;
+	uint32_t bytes;
+	int overlaps;
+
+	/* Finds the end of the list; the check proved that it has one. */
+	first = zbl_fdt_be32(tree + ZBL_FDT_HEADER_OFF_RESERVE);
+	end = first;
+	for (;;) {
+		/* Takes the entry and steps past it; the zero one is the last. */
+		base = zbl_fdt_be64(tree + end);
+		size = zbl_fdt_be64(tree + end + 8U);
+		end += ZBL_FDT_RESERVE_BYTES;
+		if (base == 0U && size == 0U)
+			break;
+	}
+
+	/* The structure block. */
+	offset = zbl_fdt_be32(tree + ZBL_FDT_HEADER_OFF_STRUCT);
+	bytes = zbl_fdt_be32(tree + ZBL_FDT_HEADER_SIZE_STRUCT);
+	overlaps = fdt_overlaps(first, end, offset, bytes);
+	if (overlaps)
+		return 0;
+
+	/* The strings block. */
+	offset = zbl_fdt_be32(tree + ZBL_FDT_HEADER_OFF_STRINGS);
+	bytes = zbl_fdt_be32(tree + ZBL_FDT_HEADER_SIZE_STRINGS);
+	overlaps = fdt_overlaps(first, end, offset, bytes);
+	if (overlaps)
+		return 0;
+
+	/* Succeeded: the list is by itself. */
+	return 1;
+}
+
+/* Tells whether a block of the tree overlaps the bytes from first up to end. */
+static int
+fdt_overlaps(
+	uint64_t first,
+	uint64_t end,
+	uint32_t offset,
+	uint32_t bytes)
+{
+	/* A block that starts after the range is apart. */
+	if (offset >= end)
+		return 0;
+
+	/* So is one that ends before it. */
+	if ((uint64_t)offset + bytes <= first)
+		return 0;
+
+	/* Succeeded: the two share bytes. */
+	return 1;
 }

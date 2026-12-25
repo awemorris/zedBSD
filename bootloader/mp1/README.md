@@ -61,8 +61,11 @@ Stage 2 reads the first FAT32 partition of the MBR:
 It finds every file and checks every size before the first long read.  The
 kernel's parameter line, built from the configuration, and the range of the
 ramdisk go into the device tree's `/chosen`, in the room the tree already has:
-`bootargs`, `linux,initrd-start` and `linux,initrd-end` must be there, the
-last two as 8 bytes each.  Nothing else of the tree changes.  When `boot0=` is
+`bootargs` must be there, and with a ramdisk `linux,initrd-start` and
+`linux,initrd-end` too; the last two, where they are there, take 8 bytes each.
+Without a ramdisk they are written as zero.  Nothing else of the tree changes.
+The written tree is checked to its end, so that a damaged one stops the loader
+here and not the firmware.  When `boot0=` is
 omitted the line names the UUID of the FAT32 volume.  Stage 2 then enters the
 firmware at 0x80000000 with 0 in `a0` and `a2` and the device tree's address
 in `a1`.

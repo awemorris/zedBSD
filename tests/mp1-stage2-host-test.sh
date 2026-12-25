@@ -107,7 +107,8 @@ def tree(name, bootargs, initrd):
         lines.append("\t\tbootargs = [%s];" % " ".join("%02x" % byte for byte in bootargs))
     if initrd is not None:
         lines.append("\t\tlinux,initrd-start = <%s>;" % initrd[0])
-        lines.append("\t\tlinux,initrd-end = <%s>;" % initrd[1])
+        if initrd[1] is not None:
+            lines.append("\t\tlinux,initrd-end = <%s>;" % initrd[1])
     lines += ["\t};", "\tmemory@80000000 {", "\t\tdevice_type = \"memory\";",
               "\t\treg = <0x0 0x80000000 0x0 0x40000000>;", "\t};", "};", ""]
     source = os.path.join(files, name + ".dts")
@@ -127,7 +128,9 @@ def room(text, size):
 
 empty = (cells(0), cells(0))
 used = (cells(START), cells(END))
-tree("mp1", bytes(3072), empty)
+# The card's tree holds old values, so that what the loader does not write shows.
+old = (cells(0x1111111122222222), cells(0x3333333344444444))
+tree("mp1", b"x" * 3071 + bytes(1), old)
 tree("expected", room(COMMAND, 3072), used)
 tree("expected-noramdisk", room(COMMAND, 3072), empty)
 tree("nobootargs", None, empty)
@@ -137,6 +140,9 @@ tree("expected-exact", room(COMMAND, 59), used)
 tree("noinitrd", bytes(3072), None)
 tree("expected-noinitrd", room(COMMAND, 3072), None)
 tree("initrd4", bytes(3072), ("0x0", "0x0 0x0"))
+tree("noend", bytes(3072), (old[0], None))
+tree("expected-noend", room(COMMAND, 3072), (empty[0], None))
+tree("end4", bytes(3072), (old[0], "0x0"))
 
 
 def mbr(path, sectors):

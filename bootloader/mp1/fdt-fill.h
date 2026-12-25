@@ -46,8 +46,9 @@ struct mp1_fdt_error {
 
 /*
  * Checks the tree of at most bytes bytes and writes values into its /chosen
- * node.  The tree is changed only when MP1_FDT_OK is returned, and only the
- * values of the three properties are.
+ * node; only the values of the three properties change.  The written tree is
+ * checked to its end: a tree refused there has been written to, and one
+ * refused earlier is unchanged.
  */
 int mp1_fdt_fill(uint8_t *tree, size_t bytes, const struct mp1_fdt_values *values, struct mp1_fdt_error *error);
 

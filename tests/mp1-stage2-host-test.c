@@ -155,6 +155,10 @@ static void test_missing(void);
 static void test_results(void);
 static void test_elf(void);
 static void test_tree(void);
+static void test_tree_ends(void);
+static uint32_t tree_cell(const uint8_t *tree, size_t at);
+static void tree_put_cell(uint8_t *tree, size_t at, uint32_t value);
+static size_t tree_property(const uint8_t *tree, uint32_t length);
 static void test_read_failures(void);
 static void test_damage(void);
 
@@ -189,6 +193,7 @@ main(
 	test_results();
 	test_elf();
 	test_tree();
+	test_tree_ends();
 	test_read_failures();
 	test_damage();
 #else
@@ -1377,6 +1382,10 @@ test_tree(void)
 		{"noinitrd", 0, NULL, "expected-noinitrd.dtb"},
 		{"initrd4", 1, "/chosen/linux,initrd-start is not 8 bytes", NULL},
 		{"initrd4", 0, "/chosen/linux,initrd-start is not 8 bytes", NULL},
+		{"noend", 1, "no /chosen/linux,initrd-end", NULL},
+		{"noend", 0, NULL, "expected-noend.dtb"},
+		{"end4", 1, "/chosen/linux,initrd-end is not 8 bytes", NULL},
+		{"end4", 0, "/chosen/linux,initrd-end is not 8 bytes", NULL},
 	};
 	struct disk disk;
 	struct volume volume;
@@ -1442,6 +1451,112 @@ test_tree(void)
 		free(tree);
 	}
 	free(plain);
+}
+
+/*
+ * Test 6, continued: damage past /chosen, or that only shows once the tree
+ * has been written.  The firmware could not read any of these.
+ */
+static void
+test_tree_ends(void)
+{
+	static const struct {
+		const char *tree;
+		const char *label;
+	} cases[] = {
+		{"mp1.dtb", "a bad token after /chosen"},
+		{"mp1.dtb", "a node's end where the tree ends"},
+		{"mp1.dtb", "a root that does not close"},
+		{"mp1.dtb", "a reservation list inside the command line's room"},
+		{"exact.dtb", "a reservation list that the command line overwrites"},
+	};
+	struct disk disk;
+	struct volume volume;
+	struct run run;
+	uint8_t *tree;
+	uint32_t end;
+	size_t bytes;
+	size_t at;
+	unsigned index;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		tree = file_load(cases[index].tree, &bytes);
+
+		/* The structure block ends with the root's end and the end token. */
+		end = tree_cell(tree, 8) + tree_cell(tree, 36);
+		expect(tree_cell(tree, end - 8U) == 2U && tree_cell(tree, end - 4U) == 9U, cases[index].label, "the tree's end");
+
+		if (index == 0U) {
+			/* The memory node, which follows /chosen. */
+			for (at = tree_cell(tree, 8); at < end; at += 4U) {
+				if (memcmp(tree + at, "memory@80000000", 16) == 0)
+					break;
+			}
+			tree_put_cell(tree, at - 4U, 7);
+		} else if (index == 1U) {
+			tree_put_cell(tree, end - 4U, 2);
+		} else if (index == 2U) {
+			tree_put_cell(tree, end - 8U, 4);
+		} else {
+			/*
+			 * The list starts at the first 8-aligned byte of bootargs' room,
+			 * zeroed so that it has its end before the command line is
+			 * written.  In the large room it still has one afterwards.
+			 */
+			at = tree_property(tree, index == 3U ? BOOTARGS_ROOM : 59U);
+			memset(tree + at, 0, index == 3U ? BOOTARGS_ROOM : 59U);
+			tree_put_cell(tree, 16, (uint32_t)((at + 7U) & ~(size_t)7U));
+		}
+
+		disk_open(&disk, "disk.img");
+		volume_open(&volume, &disk);
+		file_replace(&volume, "mp1.dtb", tree, bytes);
+		run_load(&run, &disk, 0);
+		expect_failure(&run, 0xC6, "/mp1.dtb", "damaged device tree", cases[index].label);
+		expect(!read_any(&run, &volume, "sbi.bin", 0), cases[index].label, "sbi was not read");
+		expect(!read_any(&run, &volume, "ramdisk.img", 0), cases[index].label, "the ramdisk was not read");
+		run_end(&run);
+		disk_close(&disk);
+		free(tree);
+	}
+}
+
+/* Reads a big-endian cell of a tree. */
+static uint32_t
+tree_cell(
+	const uint8_t *tree,
+	size_t at)
+{
+	return (uint32_t)tree[at] << 24 | (uint32_t)tree[at + 1U] << 16 | (uint32_t)tree[at + 2U] << 8 | tree[at + 3U];
+}
+
+/* Writes a big-endian cell of a tree. */
+static void
+tree_put_cell(
+	uint8_t *tree,
+	size_t at,
+	uint32_t value)
+{
+	tree[at] = (uint8_t)(value >> 24);
+	tree[at + 1U] = (uint8_t)(value >> 16);
+	tree[at + 2U] = (uint8_t)(value >> 8);
+	tree[at + 3U] = (uint8_t)value;
+}
+
+/* Finds where the value of the property of this length lies in a tree. */
+static size_t
+tree_property(
+	const uint8_t *tree,
+	uint32_t length)
+{
+	size_t at;
+
+	/* A property is its token, its length, its name's place and its value. */
+	for (at = tree_cell(tree, 8); at < tree_cell(tree, 4); at += 4U) {
+		if (tree_cell(tree, at) == 3U && tree_cell(tree, at + 4U) == length)
+			break;
+	}
+	return at + 12U;
 }
 
 /* Test 7: every read of a good load, failing in turn. */
