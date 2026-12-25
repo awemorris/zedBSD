@@ -122,7 +122,11 @@ activates after mounting root.
 
 zedBSD assumes that swap is large enough. The kernel does not overcommit:
 every private mapping is charged when it is made, against a commit limit of
-about the physical memory free at boot, less 256 KiB, plus the swap. A
+about the physical memory free at boot, less 256 KiB, plus the swap. An
+ordinary user cannot commit all of it: a reserve for the superuser and a share
+for the kernel's small allocations (16 to 64 MiB) are kept back, and `sysctl
+vm.commit` shows what is left as `available=` on its `vm.commit.swappable`
+line, which does not print the kernel's share by itself. A
 machine that runs out of commit is a machine whose swap is too small; the fix
 is more swap, not a change to the programs.
 

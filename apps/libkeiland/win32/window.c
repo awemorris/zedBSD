@@ -129,7 +129,7 @@ static void window_key(struct kl_window *window, UINT message, WPARAM wparam, LP
 static void window_char(struct kl_window *window, WPARAM wparam);
 static int window_dead_key(struct kl_window *window);
 static void window_dead_clear(void);
-static int window_shortcut(struct kl_window *window, WPARAM wparam, unsigned scan, uint32_t code);
+static int window_shortcut(struct kl_window *window, WPARAM wparam, unsigned scan, uint32_t code, int repeated);
 static uint32_t window_layout_character(WPARAM wparam, unsigned scan, int shift);
 static void window_control_text(WPARAM wparam, unsigned scan, char *text, size_t size);
 static void window_pointer(struct kl_window *window, unsigned kind, LPARAM lparam, uint32_t code, int pressed);
@@ -1569,7 +1569,7 @@ window_key(
 
 	/* A press may be the shortcut of an item of the menu, which takes it with its release. */
 	if (!flags.released && window->menu_count != 0U && !altgr_text) {
-		taken = window_shortcut(window, wparam, flags.scan, code);
+		taken = window_shortcut(window, wparam, flags.scan, code, flags.repeated);
 		if (taken) {
 			window->eaten_key = code;
 			return;
@@ -1692,14 +1692,17 @@ window_dead_clear(void)
  * Chooses the menu's item whose shortcut a press is: the key's keysym (its
  * name, or the character the layout types with Shift as held but without
  * Control and Alt) and the modifiers, by the compositor's rules
- * (keiui_win32_shortcut_key).  Returns 1 when an item took the press.
+ * (keiui_win32_shortcut_key).  A held key's repeat of a checkbox item is
+ * the item's but chooses nothing, so that it is not switched over and over.
+ * Returns 1 when an item took the press.
  */
 static int
 window_shortcut(
 	struct kl_window *window,
 	WPARAM wparam,
 	unsigned scan,
-	uint32_t code)
+	uint32_t code,
+	int repeated)
 {
 	uint32_t named;
 	uint32_t plain;
@@ -1707,6 +1710,7 @@ window_shortcut(
 	uint32_t keysym;
 	unsigned modifiers;
 	unsigned menu;
+	unsigned index;
 	int known;
 	int taken;
 
@@ -1743,6 +1747,13 @@ window_shortcut(
 	known = keiui_win32_shortcut_key(named, plain, typed, modifiers, &keysym, &menu);
 	if (!known)
 		return 0;
+
+	/* A repeat of a checkbox item's shortcut is taken with nothing chosen. */
+	if (repeated) {
+		index = keiui_win32_shortcut_find(window->menu, window->menu_count, window->actions, window->action_count, keysym, menu);
+		if (index != KEIUI_WIN32_NO_ITEM && window->menu[index].type == KL_MENU_ITEM_CHECKBOX)
+			return 1;
+	}
 
 	/* The item of the shortcut, if any. */
 	taken = keiui_win32_menu_shortcut(window, keysym, menu);

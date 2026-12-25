@@ -31,6 +31,8 @@ enum buf_io_state {
 #define BUF_ERROR	0x0004U
 #define BUF_INVALID	0x0008U
 #define BUF_GENERATION_EXHAUSTED 0x0010U
+/* A line that the last writes of a volume that goes away tried and could not write. */
+#define BUF_TRIED	0x0020U
 
 #define BUF_INVALIDATE_DISCARD	0x0001U
 #define BUF_RECLAIM_WRITE	0x0001U
@@ -113,10 +115,36 @@ struct buf {
 	 * cache.  They are never blocks that wait to be written (b_metadata,
 	 * b_owned, b_unjournaled).  While it is not zero the whole line is not
 	 * written, only the blocks that wait, and a line made clean loses
-	 * BUF_VALID.  Under b_lock, changed by the busy owner.
+	 * BUF_VALID.  Also the blocks given up that were not read from the disk
+	 * again, whether the read failed or was not tried: until then the line
+	 * reads them as they were given up.  Under b_lock, changed by the busy
+	 * owner.
 	 */
 	uint32_t b_skipped;
 };
+
+/* What a volume that goes away leaves in a disk's dirty lines, in bytes. */
+struct buf_left {
+	/* Not tried, as the writes ended early. */
+	uint64_t untried;
+	/* Why they ended early: 0 when they did not, or BUF_LEFT_TIME or BUF_LEFT_GONE. */
+	int ended;
+	/* The requests that failed. */
+	unsigned failed;
+	/* The errno of the flush after the last writes, or 0. */
+	int flush_error;
+	/* Given up: files' content, the volume's own blocks, and blocks a journal had pinned. */
+	uint64_t content;
+	uint64_t metadata;
+	uint64_t journal;
+};
+
+/* The failing writes had taken all their time; the disk takes no writes at all. */
+#define BUF_LEFT_TIME	1
+#define BUF_LEFT_GONE	2
+
+/* What the failing writes of a volume that goes away may take together. */
+#define BUF_LAST_WRITE_MS	60000U
 
 /* Zero-initialize before first use. Pins common cache lines, never their busy state. */
 #define BUF_VIEW_MAX_LINES 17U
@@ -273,6 +301,26 @@ buf_writeback(
 int
 buf_sync(
 	struct disk *disk);
+/*
+ * Writes a disk's dirty lines one at a time, for a volume that will write
+ * nothing later.  A line that fails ends nothing, but once the failures have
+ * taken limit_ms together, or the disk refuses every write, no request is
+ * begun any more: only the one under way then goes past the limit.  Blocks a
+ * journal pinned are left.  Flushes the disk's cache when anything was
+ * written and the writes did not end early.  Nothing is asked of a disk that
+ * takes no I/O any more (its medium lost, or it is not live), and what waits
+ * there counts as untried.
+ */
+void buf_write_left(struct disk *disk, uint64_t limit_ms, struct buf_left *left);
+/*
+ * Gives up what a disk's dirty lines still have to write; those blocks are
+ * read from the disk again.  A line shared with a neighbouring partition
+ * keeps the neighbour's blocks.  Waits for the writes under way and begins
+ * none.  Takes the record buf_write_left() filled in: a disk whose last writes
+ * or flush failed is not read either.  The lines of a disk that takes no I/O
+ * any more are given up too, and nothing of it is read.
+ */
+int buf_discard_dirty(struct disk *disk, struct buf_left *left);
 /*
  * One pass of buf_sync() and of buf_write_unjournaled() as a step of a
  * sync that counts what keeps failing (see struct disk_tries).

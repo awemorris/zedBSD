@@ -60,6 +60,14 @@ struct kwl_frame_region {
 	unsigned present_count;
 };
 
+/* The parts of a job as the lines name them, in enum kwl_render_part's order. */
+static const char *const compose_part_names[] = {
+	"submit",
+	"record",
+	"reset",
+	"wait"
+};
+
 static VkResult compose_device(struct kwl_compose *compose, const struct kwl_server *server);
 static VkResult compose_physical_choose(struct kwl_compose *compose, const struct kwl_server *server);
 static VkResult compose_physical_choose_bridge(struct kwl_compose *compose, const struct kwl_server *server);
@@ -296,7 +304,7 @@ kwl_compose_open(
 
 	/* The render thread, which draws the frames from now on; it needs the threads' wake pipe. */
 	if (!server->threads_prepared) {
-		printf("KWL FAILED site=render-thread errno=%d\n", EINVAL);
+		kwl_fatal("KWL FAILED site=render-thread errno=%d", EINVAL);
 		return EIO;
 	}
 
@@ -304,7 +312,7 @@ kwl_compose_open(
 	started = kwl_milliseconds();
 	error = kwl_compose_render_start(server);
 	if (error != 0) {
-		printf("KWL FAILED site=render-thread errno=%d\n", error);
+		kwl_fatal("KWL FAILED site=render-thread errno=%d", error);
 		return EIO;
 	}
 
@@ -326,12 +334,12 @@ kwl_compose_open(
 		if (server->bridge_wanted != 0U) {
 			error = kwl_bridge_open(server);
 			if (error != 0) {
-				printf("KWL FAILED site=bridge errno=%d\n", EIO);
+				kwl_fatal("KWL FAILED site=bridge errno=%d", EIO);
 				return EIO;
 			}
 			error = kwl_bridge_start(server);
 			if (error != 0) {
-				printf("KWL FAILED site=bridge errno=%d\n", EIO);
+				kwl_fatal("KWL FAILED site=bridge errno=%d", EIO);
 				return EIO;
 			}
 		}
@@ -1467,6 +1475,7 @@ kwl_compose_render_start(
 
 	/* Its Vulkan work, done by this file's operations on the compositor's objects. */
 	compose = server->compose;
+	compose->resets_short = &server->short_count[KWL_SHORT_RESET];
 	memset(&ops, 0, sizeof(ops));
 	ops.acquire_output = compose_op_acquire_output;
 	ops.acquire_head = compose_op_acquire_head;
@@ -6742,8 +6751,8 @@ compose_completed(
 		lost = kwl_gpu_lost_check(server, "submit", outcome->result);
 		if (lost)
 			return;
-		printf("KWL VULKAN_ERROR operation=submit result=%d\n", (int)outcome->result);
-		kwl_fatal("KWL FAILED site=compose_draw errno=%d operation=submit result=%d", EIO, (int)outcome->result);
+		printf("KWL VULKAN_ERROR operation=%s result=%d\n", compose_part_names[outcome->part], (int)outcome->result);
+		kwl_fatal("KWL FAILED site=compose_draw errno=%d operation=%s result=%d", EIO, compose_part_names[outcome->part], (int)outcome->result);
 		server->failed = 1;
 		return;
 	}
@@ -7462,7 +7471,24 @@ compose_op_run(
 	outcome->present_result = VK_SUCCESS;
 	if (result != VK_SUCCESS) {
 		outcome->result = result;
+		outcome->part = KWL_RENDER_AT_RECORD;
 		return;
+	}
+
+	/*
+	 * A fence whose reset found no memory after its last job is reset now,
+	 * before its submission; a device truly lost then tells by the failure.
+	 */
+	if (slot->fence_stale) {
+		result = vkResetFences(compose->device, 1U, &slot->fence);
+		if (result != VK_SUCCESS) {
+			outcome->result = result;
+			outcome->part = KWL_RENDER_AT_RESET;
+			return;
+		}
+
+		/* The fence is ready for this job. */
+		slot->fence_stale = 0U;
 	}
 
 	/* A frame waits for its acquired images and signals their present semaphores; a layer's picture for nothing. */
@@ -7650,6 +7676,7 @@ compose_op_wait(
 	struct kwl_compose *compose;
 	VkFence fence;
 	VkResult result;
+	VkResult status;
 
 	/* The slot's fence. */
 	compose = context;
@@ -7658,8 +7685,26 @@ compose_op_wait(
 	if (result != VK_SUCCESS)
 		return result;
 
-	/* Reset for the next job. */
+	/*
+	 * Reset for the next job.  Without memory for it (which a lost device
+	 * also reports as that), the job still completed: the reset waits until
+	 * the slot's next submission.
+	 */
 	result = vkResetFences(compose->device, 1U, &fence);
+	if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+		/* A lost device can answer the reset so: the fence's status tells it apart. */
+		status = vkGetFenceStatus(compose->device, fence);
+		if (status == VK_ERROR_DEVICE_LOST)
+			return status;
+	}
+	if (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+		compose->slots[slot % KWL_FRAME_SLOTS].fence_stale = 1U;
+		if (compose->resets_short != NULL)
+			(void)portable_atomic_fetch_add(compose->resets_short, 1U, PORTABLE_RELAXED);
+		return VK_SUCCESS;
+	}
+
+	/* Any other failure is the job's. */
 	if (result != VK_SUCCESS)
 		return result;
 

@@ -30539,6 +30539,18 @@ j3_close(
 	if (commit && !j3_writable(ms))
 		stopped = 1;
 
+	/*
+	 * A journal that goes without a commit takes its changes with it: a
+	 * line let go here would be written by whoever writes the disk next,
+	 * though nothing committed it.
+	 */
+	if (!commit && j3->active && j3->ranges != NULL) {
+		mutex_lock(&j3->lock);
+		if (j3->range_count != 0 || j3->closed_count != 0)
+			stopped = 1;
+		mutex_unlock(&j3->lock);
+	}
+
 	/* A stopped volume discards both transactions, the commit's unmount failing while lines stay in use. */
 	if (stopped && j3->active && j3->ranges != NULL) {
 		mutex_lock(&j3->lock);

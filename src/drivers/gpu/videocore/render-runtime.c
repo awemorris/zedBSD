@@ -51,11 +51,12 @@
 /* Opaque sharing, supervised native queues and checked stop are the exact paired-client profile. */
 #define VULKAN_VENDOR_FLAGS 7U
 
-/* One heap-owned immutable CPU frame survives acceptance until the existing worker disposes it. */
-struct runtime_command {
-	uint32_t bytes;
-	uint8_t wire[1];
-};
+/* At most one line a second says how often the session reserves carried a command frame. */
+#define RUNTIME_SPARE_LINE_MS 1000U
+
+/* The frames the reserves have carried since boot, and the time of the last line about them. */
+static uint32_t spare_carried;
+static uint64_t spare_line_last;
 
 static int runtime_submit(void *opaque, void *private_session, const void *wire, uint32_t bytes, uint32_t flags, uint32_t timeline, struct drv_gpu_completion *completion);
 static void runtime_drain(void *opaque, void *private_session);
@@ -70,6 +71,9 @@ static int runtime_capset(void *opaque, void *private_session, struct gpu_capset
 static int runtime_command(void *opaque, void *private_session, const void *wire, uint32_t bytes);
 static int execute_command(struct bcm2711_render_device *controller, struct bcm2711_render_session *session, void *payload, bool *retired);
 static int dispose_command(struct bcm2711_render_device *controller, void *payload, bool retired);
+static int claim_spare(struct bcm2711_render_session *session, uint32_t bytes, struct bcm2711_render_command **command);
+static void release_command(struct bcm2711_render_command *command);
+static void count_spare(void);
 static int runtime_ready(struct bcm2711_render_session *session);
 static bool runtime_uncertain(struct bcm2711_render_device *controller);
 static void capset_word(uint8_t *data, uint32_t offset, uint32_t word);
@@ -242,7 +246,8 @@ runtime_submit(
 	struct drv_gpu_completion *completion)
 {
 	struct bcm2711_render_session *session;
-	struct runtime_command *command;
+	struct bcm2711_render_command *command;
+	bool reserved;
 	int error;
 
 	/* Refused callback arguments never transfer a completion or retain borrowed command bytes. */
@@ -273,9 +278,15 @@ runtime_submit(
 		return EINVAL;
 
 	/* CPU snapshots own no DMA and allocate before acceptance; an empty selected marker owns only its length. */
+	reserved = false;
 	command = kern_calloc(1, sizeof(*command) + bytes);
-	if (command == NULL)
-		return ENOMEM;
+	if (command == NULL) {
+		/* A short frame takes the session's reserve instead, so a lack of memory does not refuse it. */
+		error = claim_spare(session, bytes, &command);
+		if (error != 0)
+			return error;
+		reserved = true;
+	}
 
 	/* The new CPU owner retains the exact frame length and an independent copy of every input byte. */
 	command->bytes = bytes;
@@ -294,9 +305,13 @@ runtime_submit(
 
 	/* A refused request still belongs entirely to the caller and leaves no backend callback behind. */
 	if (error != 0) {
-		kern_free(command);
+		release_command(command);
 		return error;
 	}
+
+	/* The worker may already have disposed the frame, so only the local note says where it lay. */
+	if (reserved)
+		count_spare();
 
 	/* Succeeded: worker pending ownership preserves this exact namespace and immutable frame through final callback. */
 	return 0;
@@ -328,7 +343,7 @@ execute_command(
 	void *payload,
 	bool *retired)
 {
-	struct runtime_command *command;
+	struct bcm2711_render_command *command;
 	uint32_t opcode;
 	bool uncertain;
 	bool allowed;
@@ -377,7 +392,7 @@ execute_command(
 	return 0;
 }
 
-/* Frees CPU-only copied framing independently of any separately quarantined native job graph. */
+/* Gives back CPU-only copied framing independently of any separately quarantined native job graph. */
 static int
 dispose_command(
 	struct bcm2711_render_device *controller,
@@ -387,10 +402,124 @@ dispose_command(
 	/* Whole uncertain DMA owners live in controller quarantine, never in this copied CPU input allocation. */
 	(void)controller;
 	(void)retired;
-	kern_free(payload);
+	release_command(payload);
 
 	/* Succeeded: disposal neither claims native retirement nor touches quarantined backing. */
 	return 0;
+}
+
+/*
+ * Claims the session's reserve for a frame of bytes, waiting while an earlier
+ * frame still lies in it.  The worker disposes that frame on its own, so the
+ * wait ends without any further call from the client.  The caller holds no
+ * mutex the worker needs.  Returns 0 and the reserve, ENOMEM when the frame
+ * does not fit it, or EIO when the session is stopping.
+ */
+static int
+claim_spare(
+	struct bcm2711_render_session *session,
+	uint32_t bytes,
+	struct bcm2711_render_command **command)
+{
+	struct bcm2711_render_device *controller;
+	unsigned long enabled;
+	uint64_t observed;
+	bool stopping;
+	int error;
+
+	/* A longer frame has no storage here. */
+	if (bytes > BCM2711_RENDER_SPARE_BYTES || session->spare == NULL)
+		return ENOMEM;
+	controller = session->device;
+	enabled = spin_lock_irqsave(&controller->space.native->hardware.guard);
+
+	/* The disposal clears the mark and wakes under this guard, so the wake cannot be lost. */
+	while (session->spare_busy && !session->stopping) {
+		observed = waitq_sequence(&controller->worker.retired);
+		error = waitq_sleep(&controller->worker.retired, &controller->space.native->hardware.guard, observed, 0, 0);
+		if (error != 0 && error != EAGAIN)
+			__builtin_trap();
+	}
+
+	/* A stopping session accepts no more frames. */
+	stopping = session->stopping;
+	if (!stopping)
+		session->spare_busy = true;
+
+	spin_unlock_irqrestore(&controller->space.native->hardware.guard, enabled);
+
+	/* The refusal says why, outside the guard. */
+	if (stopping) {
+		bcm2711_render_refusal_line("command submit", "the session is stopping");
+		return EIO;
+	}
+
+	/* Only the next frame's own length is ever read, so older bytes stay as they are. */
+	session->spare->reserve = session;
+	session->spare->bytes = 0;
+	*command = session->spare;
+
+	/* Succeeded: the reserve is this frame's until its release. */
+	return 0;
+}
+
+/* Frees an allocated frame, or makes the session's reserve free for the next one. */
+static void
+release_command(
+	struct bcm2711_render_command *command)
+{
+	struct bcm2711_render_session *session;
+	struct bcm2711_render_device *controller;
+	unsigned long enabled;
+
+	/* An allocated frame just returns its memory. */
+	session = command->reserve;
+	if (session == NULL) {
+		kern_free(command);
+		return;
+	}
+
+	/* A submit of this session may be waiting for the reserve. */
+	controller = session->device;
+	enabled = spin_lock_irqsave(&controller->space.native->hardware.guard);
+
+	session->spare_busy = false;
+	waitq_wake_all(&controller->worker.retired);
+
+	spin_unlock_irqrestore(&controller->space.native->hardware.guard, enabled);
+
+	/* Succeeded: the reserve is free. */
+	return;
+}
+
+/* Counts a frame a reserve carried and says the total, at most one line a second. */
+static void
+count_spare(void)
+{
+	uint64_t now;
+	uint64_t last;
+	uint64_t interval;
+	uint32_t total;
+	bool claimed;
+
+	/* A frame within a second of the last line is only counted. */
+	total = __atomic_add_fetch(&spare_carried, 1U, __ATOMIC_RELAXED);
+	now = clock_ticks();
+	interval = kern_ms_to_ticks(RUNTIME_SPARE_LINE_MS);
+	last = __atomic_load_n(&spare_line_last, __ATOMIC_ACQUIRE);
+	if (last != 0 && now - last < interval)
+		return;
+
+	/* One caller claims the line; another that raced it leaves it to that one. */
+	claimed = __atomic_compare_exchange_n(&spare_line_last, &last, now, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	if (!claimed)
+		return;
+
+	/* One line carries the total, so frames left without a line are not lost from it. */
+	kern_logf("v3d: %u commands carried by the reserve for lack of memory\n", (unsigned)total);
+
+	/* Succeeded: the line carries the total since boot. */
+	return;
 }
 
 /* Confirms this complete namespace remains admitted under its controller mutex and native IRQ guard. */

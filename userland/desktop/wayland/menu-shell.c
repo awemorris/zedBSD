@@ -31,6 +31,8 @@
 #include "popup.h"
 #include "titlebar.h"
 
+#include <keiland/keiland.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -244,6 +246,7 @@ static const uint32_t shell_shifted_keysyms[SHELL_KEY_LAST + 1U] = {
 static void shell_open(struct kwl_server *server, const struct shell_hit *hit, unsigned keyboard);
 static void shell_close_from(struct kwl_server *server, unsigned level, unsigned notify);
 static void shell_activate(struct kwl_server *server, const struct kwl_menu_item *item, const char *via);
+static int shell_field_keeps(struct kwl_server *server, const struct kwl_object *surface, const struct kwl_menu_item *item);
 static unsigned shell_rows(const struct kwl_menu_model *model, const struct shell_popup *popup, const struct kwl_menu_item **rows);
 static void shell_layout(struct kwl_server *server, const struct kwl_menu_model *model, unsigned level);
 static const struct kwl_menu_item *shell_row_at(struct kwl_server *server, const struct kwl_menu_model *model, unsigned level, int32_t x, int32_t y, int32_t *row_y);
@@ -808,6 +811,7 @@ kwl_menu_key(
 	uint32_t keysym;
 	uint32_t modifiers;
 	int known;
+	int kept;
 
 	/* Only a press, on a focused window. */
 	if (state == 0U || server->focus == NULL)
@@ -841,9 +845,11 @@ kwl_menu_key(
 	if (item == NULL)
 		return 0;
 
-	/* The item is chosen and the key's press and release go no further. */
+	/* The item is chosen and the key's press and release go no further; the title bar's field keeps a clipboard one. */
 	shell_menu.eaten_key = key;
-	kwl_menu_send_activated(place, item, "shortcut");
+	kept = shell_field_keeps(server, server->focus, item);
+	if (!kept)
+		kwl_menu_send_activated(place, item, "shortcut");
 	server->dirty = 1;
 
 	/* Succeeded: the key was the menus'. */
@@ -1364,6 +1370,7 @@ shell_activate(
 	struct kwl_object *surface;
 	struct kwl_object *place;
 	uint32_t id;
+	int kept;
 
 	/* A context menu's choice goes to it; it closes (told done) after the choice. */
 	context = shell_menu.context;
@@ -1378,8 +1385,9 @@ shell_activate(
 	if (surface == NULL)
 		surface = kwl_top_window(server);
 
-	/* The place the choice goes to, found before the menu closes. */
+	/* The place the choice goes to, and whether the title bar's field keeps it, found before the menu closes. */
 	(void)kwl_menu_of_surface(surface, &place);
+	kept = shell_field_keeps(server, surface, item);
 
 	/* A hidden control's row goes to the titlebar (its row is gone once the menu closes). */
 	if ((item->id & KWL_MENU_EXTRA_BASE) == KWL_MENU_EXTRA_BASE && item->id != shell_extra_line.id) {
@@ -1393,8 +1401,37 @@ shell_activate(
 	shell_close_from(server, 0U, 1U);
 
 	/* Then the choice is sent to the window's menu. */
-	if (place != NULL)
+	if (place != NULL && !kept)
 		kwl_menu_send_activated(place, item, via);
+}
+
+/*
+ * Tells whether the title bar's field of a window keeps a choice from the
+ * window: a cut, a copy or a paste while the field is edited is meant for
+ * the field, and the window's program would give it to its page, whose
+ * script could then read what was meant for the field.
+ */
+static int
+shell_field_keeps(
+	struct kwl_server *server,
+	const struct kwl_object *surface,
+	const struct kwl_menu_item *item)
+{
+	const struct kwl_object *editing;
+
+	/* Only the items that read or write the clipboard. */
+	if (item->role != KL_MENU_ROLE_CUT &&
+	    item->role != KL_MENU_ROLE_COPY &&
+	    item->role != KL_MENU_ROLE_PASTE)
+		return 0;
+
+	/* While this window's field has the keyboard. */
+	editing = kwl_titlebar_field_surface(server);
+	if (surface == NULL || editing != surface)
+		return 0;
+
+	/* Succeeded: the choice stays with the field. */
+	return 1;
 }
 
 /* Lists a popup's rows: a submenu's visible children, or the overflow's top-level items. */
