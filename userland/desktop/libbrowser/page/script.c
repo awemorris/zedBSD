@@ -6862,10 +6862,12 @@ page_set_time(
 	/* The scripts prepared on a parse thread by now, as if they had come now. */
 	page_scripts_prepared(page);
 
-	/* The timers due by then, and the step of a list box's scroll under a drag. */
+	/* The timers due by then, and the steps of a list box's scroll and of a text control's selection under a drag. */
 	error = bind_run_timers(page->window);
 	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
 		error = page_list_box_scroll(page);
+	if (error == 0 && page->text_drag.due != 0.0 && page->text_drag.due <= page->now)
+		error = page_text_scroll(page);
 	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
 		page_scroll_shown_expire(page);
 	if (error != 0)
@@ -6955,6 +6957,12 @@ page_next_timer(
 	/* The next step of a list box's scroll under a drag. */
 	if (page->list_scroll_due != 0.0 && (!found || page->list_scroll_due < *due)) {
 		*due = page->list_scroll_due;
+		found = 1;
+	}
+
+	/* The next step of a text control's selection under a drag held outside it. */
+	if (page->text_drag.due != 0.0 && (!found || page->text_drag.due < *due)) {
+		*due = page->text_drag.due;
 		found = 1;
 	}
 

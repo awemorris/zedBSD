@@ -728,6 +728,37 @@ struct page_selecting {
 	int last_y;
 };
 
+/* What a drag in a text control takes at a time. */
+enum page_text_unit {
+	PAGE_TEXT_CHARACTER,
+	PAGE_TEXT_WORD,
+	PAGE_TEXT_LINE
+};
+
+/*
+ * The drag of a selection in a text control by the main button or a tap
+ * (form.c), from the press until its release, or until the pointer leaves
+ * the view.  element is the control, a root of the heap (NULL: no drag);
+ * unit is what the drag takes at a time, start and end what the press took
+ * (it stays selected while the drag turns around it), selected whether what
+ * the drag last selected was not empty (which its release tells), x and y
+ * the pointer's last place in the document, and due when a drag held
+ * outside the control goes on (the page's time; 0: it does not).
+ */
+struct page_text_drag {
+	struct dom_element *element;
+	enum page_text_unit unit;
+	size_t start;
+	size_t end;
+	int selected;
+	int x;
+	int y;
+	double due;
+};
+
+/* How often a drag held outside its text control goes on (milliseconds). */
+#define PAGE_TEXT_SCROLL_MS	50.0
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1127,6 +1158,7 @@ struct page {
 	struct page_editing editing;
 	/* What the pointer selects now. */
 	struct page_selecting selecting;
+	struct page_text_drag text_drag;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -1774,7 +1806,11 @@ int page_is_editing(struct page *page);
 int page_edit_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_editing_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
-int page_place_caret(struct page *page, int x, int y);
+int page_text_press(struct page *page, struct dom_element *element, const struct page_pointer *pointer);
+int page_text_drag(struct page *page, const struct page_pointer *pointer);
+int page_text_scroll(struct page *page);
+int page_text_release(struct page *page, const struct page_pointer *pointer);
+void page_text_forget(struct page *page);
 int page_caret_to_end(struct page *page);
 int page_text_enter(struct page *page);
 int page_paint_caret(struct page *page);
@@ -1833,6 +1869,7 @@ int page_box_seen(const struct layout_box *box);
 
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);
+void page_word_around(const struct wb_units *units, size_t offset, size_t *start, size_t *end);
 size_t page_word_before(const struct wb_units *units, size_t offset);
 
 /* Links (link.c). */

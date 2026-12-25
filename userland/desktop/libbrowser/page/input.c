@@ -589,21 +589,26 @@ input_focus_node(
 	document = input_focus_document(page);
 	page->focus_landed = bind_origin_same(&pressed, page_document_origin(page, document));
 
-	/* The caret of a control that takes text goes where the press was. */
+	/* What takes text shows its caret anew. */
 	editing = page_is_editing(page);
-	if (editing) {
+	if (editing)
 		page->focus_generation++;
-		if (!delegated) {
-			error = page_place_caret(page, pointer->x, pointer->y);
-			if (error != 0)
-				return error;
-		}
-	}
 
 	/* The selection begins where the press landed, after the focus moved. */
 	error = page_selecting_press(page, pointer, (const struct dom_element *)node);
 	if (error != 0)
 		return error;
+
+	/*
+	 * A control that takes text takes the press where the focus stayed on what was pressed (the listeners may have
+	 * moved it on, so the node is only compared with).
+	 */
+	focused = input_focused(page);
+	if (!delegated && node != NULL && focused != NULL && &focused->node == node) {
+		error = page_text_press(page, focused, pointer);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the focus is where the press landed. */
 	return 0;

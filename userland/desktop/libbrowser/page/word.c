@@ -7,7 +7,8 @@
 
 /*
  * The words of a text for the keys that edit or move word by word (Control
- * with Backspace, Delete or an arrow along the line).  A word is a run of letters, digits and underscores
+ * with Backspace, Delete or an arrow along the line) and for a double click,
+ * which takes the word under the pointer.  A word is a run of letters, digits and underscores
  * (with an apostrophe between letters and a point or comma between digits),
  * a run of one script of Japanese or Chinese text, or a run of anything else
  * that is no white space.  A step goes over the white space it meets first,
@@ -139,6 +140,73 @@ page_word_before(
 
 	/* The word's start. */
 	return offset;
+}
+
+/*
+ * Gives the word around the character at an offset of a text: a run of
+ * white space around it there, nothing (start and end at the offset) on a
+ * line break, and nothing at the end of the text for an offset past it.
+ */
+void
+page_word_around(
+	const struct wb_units *units,
+	size_t offset,
+	size_t *start,
+	size_t *end)
+{
+	size_t previous;
+	size_t next;
+	size_t from;
+	size_t to;
+	int kind;
+	int beside;
+
+	/* Past the text is no word. */
+	if (offset >= units->length) {
+		*start = units->length;
+		*end = units->length;
+		return;
+	}
+
+	/* A line break has no word. */
+	kind = word_class_at(units, offset, &next);
+	if (kind == WORD_BREAK) {
+		*start = offset;
+		*end = offset;
+		return;
+	}
+
+	/* The white space around it is taken together. */
+	if (kind == WORD_SPACE) {
+		/* Back over the white space before it. */
+		from = offset;
+		while (from > 0) {
+			beside = word_class_before(units, from, &previous);
+			if (beside != WORD_SPACE)
+				break;
+			from = previous;
+		}
+
+		/* On over the white space after it. */
+		to = next;
+		while (to < units->length) {
+			beside = word_class_at(units, to, &next);
+			if (beside != WORD_SPACE)
+				break;
+			to = next;
+		}
+
+		/* The run of white space. */
+		*start = from;
+		*end = to;
+		return;
+	}
+
+	/* The word's end from here, and its start from that end. */
+	to = page_word_after(units, offset);
+	from = page_word_before(units, to);
+	*start = from;
+	*end = to;
 }
 
 /* Tells what a character is to a word. */
