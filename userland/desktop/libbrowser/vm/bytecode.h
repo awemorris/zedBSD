@@ -470,6 +470,24 @@ int vm_env_new(struct vm_heap *heap, struct vm_env *parent, uint32_t count, vm_v
 #ifndef VM_SLOT_API
 /* The same outside slots, which a file that holds its values in slots does not have (vm/core.h). */
 
+/* Makes the function of a checked code unit, with no environment; NULL when out of memory. */
+static __inline struct vm_function *
+vm_function_create(
+	struct vm_realm *realm,
+	struct vm_code *code)
+{
+	vm_value made;
+	int error;
+
+	/* The function, whose name and length come from the code. */
+	error = vm_function_new(realm, code, &made);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the caller has the function. */
+	return vm_function_of(made);
+}
+
 /* Makes an environment of count slots inside another (NULL for none); NULL when out of memory. */
 static __inline struct vm_env *
 vm_env_create(
