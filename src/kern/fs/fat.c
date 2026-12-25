@@ -11021,10 +11021,12 @@ fat_read_file(
 }
 
 /*
- * A write that the disk refused is not only the writer's: the cache may show
- * bytes that are not on the disk, so the file's next fsync, through any open
- * of it, is told once.  A request refused before any of it was sent leaves
- * nothing to tell.
+ * A write that failed with EIO or EFBIG on its way to the volume is not only
+ * the writer's: the cache may show bytes that are not on the disk, so the
+ * file's next fsync, through any open of it, is told once.  The failure need
+ * not be of the file's own bytes: a failure of the allocation table or of a
+ * flush that kept them from being written is recorded too.  A request refused
+ * for its range, before the volume was touched, leaves nothing to tell.
  */
 static void
 fat_record_refused(
