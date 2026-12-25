@@ -4839,6 +4839,11 @@ grid_relay_item(
 		ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
 		ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
 	}
+	if (item->physical_style != NULL && item->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		layout_unit swap = ratio_width;
+		ratio_width = ratio_height;
+		ratio_height = swap;
+	}
 	justify = own->justify_self;
 	if (justify == CSS_ALIGN_AUTO && item->parent != NULL)
 		justify = item->parent->style->justify_items;

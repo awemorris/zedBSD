@@ -66,8 +66,6 @@ layout_replaced_size(
 	int flex;
 	int sideways;
 	int pages;
-	int attr_width;
-	int attr_height;
 	int64_t canvas_width;
 	int64_t canvas_height;
 	layout_unit limit;
@@ -143,16 +141,9 @@ layout_replaced_size(
 	if (width_given)
 		width = replaced_content_size(box, width, CSS_LEFT, CSS_RIGHT);
 
-	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); an invalid svg attribute falls back to 100%, and a percentage that cannot resolve is auto. */
-	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box)) {
-		attr_width = replaced_attribute(box, sideways ? "height" : "width", &width);
-		if (attr_width == 1) {
-			width_given = 1;
-		} else if (attr_width == 2 && containing_width < LAYOUT_MEASURE_ROOM) {
-			width = replaced_content_size(box, containing_width, CSS_LEFT, CSS_RIGHT);
-			width_given = 1;
-		}
-	}
+	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
+	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
+		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 
 	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
 	height = 0;
@@ -163,16 +154,9 @@ layout_replaced_size(
 	if (height_given)
 		height = replaced_content_size(box, height, CSS_TOP, CSS_BOTTOM);
 
-	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); an invalid svg attribute falls back to 100% when the containing height is definite. */
-	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box)) {
-		attr_height = replaced_attribute(box, sideways ? "width" : "height", &height);
-		if (attr_height == 1) {
-			height_given = 1;
-		} else if (attr_height == 2 && height_definite) {
-			height = replaced_content_size(box, containing_height, CSS_TOP, CSS_BOTTOM);
-			height_given = 1;
-		}
-	}
+	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
+	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
+		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
 
 	/*
 	 * An aspect-ratio replaces the image's own ratio (auto keeps the image's
@@ -382,7 +366,6 @@ replaced_attribute(
 	int64_t number;
 	int negative;
 	int same;
-	int parsed;
 
 	/* The element's attribute of that name. */
 	if (box->node == NULL || box->node->type != DOM_ELEMENT)
@@ -418,13 +401,9 @@ replaced_attribute(
 		index++;
 	}
 
-	/* An svg's width and height are lengths with units, not HTML dimensions; an invalid present attribute reports 2 for the 100% fallback. */
-	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
-		parsed = replaced_svg_length(box, text, index, value);
-		if (parsed != 0)
-			return 1;
-		return 2;
-	}
+	/* An svg's width and height are lengths with units, not HTML dimensions. */
+	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+		return replaced_svg_length(box, text, index, value);
 
 	/* A canvas's are non-negative integers: a sign may come first, but a minus only before zero. */
 	negative = 0;
@@ -668,17 +647,17 @@ layout_replaced_ratio(
 	float *ratio)
 {
 	layout_unit width;
-	int attr;
 	int64_t canvas_width;
 	int64_t canvas_height;
 
 	/* A picture's own size (a width attribute sizes it by itself). */
 	if (box->image != NULL && box->image->width > 0 && box->image->height > 0) {
 		width = 0;
-		attr = replaced_attribute(box, "width", &width);
-		if (attr == 1 || box->image->no_ratio)
+		if (replaced_attribute(box, "width", &width) || box->image->no_ratio)
 			return 0;
 		*ratio = (float)box->image->width / (float)box->image->height;
+		if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			*ratio = 1.0f / *ratio;
 		return 1;
 	}
 
@@ -688,6 +667,8 @@ layout_replaced_ratio(
 		if (canvas_width <= 0 || canvas_height <= 0)
 			return 0;
 		*ratio = (float)canvas_width / (float)canvas_height;
+		if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			*ratio = 1.0f / *ratio;
 		return 1;
 	}
 	return 0;
