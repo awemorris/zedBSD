@@ -115,7 +115,9 @@ int bcm2711_native_storage_drain(struct bcm2711_v3d_space *space);
  * Drops each unused snapshot whose source nothing but the snapshot holds any
  * more; a caller calls it after it releases a view of a run.  A source whose
  * view waits for the executor's window to end is dropped when the window
- * closes, one whose view waits for a batch to end by a later call.
+ * closes, one whose view waits for a batch to end by a later call.  On an
+ * engine that is not ready or has faulted nothing is dropped and 0 is
+ * returned; recovery's drain drops the copies.
  */
 int bcm2711_native_snapshot_prune(struct bcm2711_v3d_space *space);
 

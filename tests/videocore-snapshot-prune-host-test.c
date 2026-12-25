@@ -23,6 +23,8 @@
  *     release after that;
  *   - runs released inside the executor's window keep their snapshots while it
  *     is open, and closing it drops them and returns the runs;
+ *   - a window closed over a faulted engine drops nothing and succeeds, and
+ *     recovery then returns every run;
  *   - the bytes told to hw.gpu.v3d.pool are the bytes the snapshots hold.
  *
  * Build and run:
@@ -98,6 +100,7 @@ static void test_held(void);
 static void test_used(void);
 static void test_batch(void);
 static void test_window(void);
+static void test_fault(void);
 
 /* The physical allocator: the first run that is not taken. */
 int
@@ -385,6 +388,7 @@ main(void)
 	test_used();
 	test_batch();
 	test_window();
+	test_fault();
 
 	/* Succeeded: no case failed. */
 	printf("PASS (%u checks)\n", check_count);
@@ -667,5 +671,45 @@ test_window(void)
 	CHECK(controller.space.snapshots == NULL);
 	CHECK(reported == 0);
 	CHECK(runs_taken() == WINDOWED);
+	finish();
+}
+
+/*
+ * A fault while a dead copy remains: closing the window succeeds and keeps the
+ * copy, and recovery drops it and returns every run.
+ */
+static void
+test_fault(void)
+{
+	struct bcm2711_buffer *source;
+	struct bcm2711_render_resource *resource;
+	struct bcm2711_native_snapshot *snapshot;
+	int error;
+
+	/* The copy is in use as its source goes, so it stays dead once put. */
+	start();
+	source = source_create();
+	resource = resource_create(source);
+	bcm2711_buffer_release(source);
+	snapshot = snapshot_create(source);
+	resource_destroy(resource);
+	bcm2711_native_snapshot_put(snapshot);
+	CHECK(controller.space.snapshots == snapshot);
+	CHECK(runs_taken() == 2U);
+
+	/* The engine faults inside the window. */
+	bcm2711_render_window_open(&controller);
+	engine.hardware.faulted = true;
+	error = bcm2711_render_window_close(&controller);
+	CHECK(error == 0);
+	CHECK(controller.space.snapshots == snapshot);
+	CHECK(runs_taken() == 2U);
+
+	/* The reset clears the fault; recovery drops the copies before the translations. */
+	engine.hardware.faulted = false;
+	error = bcm2711_native_storage_drain(&controller.space);
+	CHECK(error == 0);
+	error = bcm2711_v3d_memory_recover(&controller.space);
+	CHECK(error == 0);
 	finish();
 }

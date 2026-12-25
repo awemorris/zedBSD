@@ -417,13 +417,30 @@ bcm2711_native_storage_drain(
 /*
  * Drops each unused snapshot of a source nothing else holds, so that a run
  * whose last view was released is not kept for the copy made of it.  The
- * pixels join the idle views.
+ * pixels join the idle views.  Nothing is dropped on an engine that is not
+ * ready or has faulted: a release there only fails, which would fail the
+ * caller too, and recovery drops every snapshot after its reset.
  */
 int
 bcm2711_native_snapshot_prune(
 	struct bcm2711_v3d_space *space)
 {
+	unsigned long enabled;
+	bool healthy;
 	int error;
+
+	/* Every asynchronous fault is recorded under the native IRQ guard. */
+	enabled = spin_lock_irqsave(&space->native->hardware.guard);
+
+	healthy = false;
+	if (space->native->hardware.ready && !space->native->hardware.faulted)
+		healthy = true;
+
+	spin_unlock_irqrestore(&space->native->hardware.guard, enabled);
+
+	/* The dead copies wait for recovery. */
+	if (!healthy)
+		return 0;
 
 	/* Room for nothing new: only the dead sources' snapshots go. */
 	error = snapshot_evict(space, 0, false);
