@@ -27,26 +27,52 @@
       if (!isFinite(n)) throw new TypeError("Failed to execute '" + name + "' on 'Document': The provided double value is non-finite.");
       return n;
     }
+    // Retargets a boundary point out of any shadow tree not listed in allowed.
+    function retargetPoint(node, offset, allowed) {
+      var root, host, parent, child, index;
+      while (node) {
+        root = node.getRootNode ? node.getRootNode() : null;
+        if (!root || !root.host) break;
+        if (allowed && allowed.indexOf(root) !== -1) break;
+        host = root.host;
+        parent = host.parentNode;
+        if (!parent) return null;
+        index = 0;
+        for (child = parent.firstChild; child && child !== host; child = child.nextSibling) index++;
+        node = parent;
+        offset = index;
+      }
+      return [node, offset];
+    }
     // The boundary point [node, offset] nearest a point of the viewport, or null outside it; a point on no line is the start of the element there.
-    function pointAt(doc, x, y) {
-      var p, el;
+    function pointAt(doc, x, y, options) {
+      var p, el, allowed = null, roots, i;
       if (!doc.defaultView || !doc.documentElement) return null;
       if (x < 0 || y < 0 || x >= doc.documentElement.clientWidth || y >= doc.documentElement.clientHeight) return null;
+      if (options != null && typeof options === 'object' && options.shadowRoots != null) {
+        roots = options.shadowRoots;
+        allowed = [];
+        if (typeof roots[Symbol.iterator] === 'function') {
+          allowed = Array.from(roots);
+        } else if (typeof roots.length === 'number') {
+          for (i = 0; i < roots.length; i++) allowed.push(roots[i]);
+        }
+      }
       p = native.positionAt ? native.positionAt(null, x, y) : null;
-      if (p) return p;
+      if (p) return retargetPoint(p[0], p[1], allowed);
       el = doc.elementFromPoint(x, y);
-      return el ? [el, 0] : null;
+      return el ? retargetPoint(el, 0, allowed) : null;
     }
-    def(g.Document.prototype, 'caretPositionFromPoint', function caretPositionFromPoint(x, y) {
+    def(g.Document.prototype, 'caretPositionFromPoint', function caretPositionFromPoint(x, y, options) {
       var p;
       if (arguments.length < 2) throw new TypeError("Failed to execute 'caretPositionFromPoint' on 'Document': 2 arguments required, but only " + arguments.length + ' present.');
-      p = pointAt(this, number(x, 'caretPositionFromPoint'), number(y, 'caretPositionFromPoint'));
+      p = pointAt(this, number(x, 'caretPositionFromPoint'), number(y, 'caretPositionFromPoint'), options);
       return p ? new CaretPosition(TOKEN, p[0], p[1]) : null;
     });
     def(g.Document.prototype, 'caretRangeFromPoint', function caretRangeFromPoint(x = undefined, y) {
       var p, range;
       if (arguments.length < 2) throw new TypeError("Failed to execute 'caretRangeFromPoint' on 'Document': 2 arguments required, but only " + arguments.length + ' present.');
-      p = pointAt(this, number(x, 'caretRangeFromPoint'), number(y, 'caretRangeFromPoint'));
+      p = pointAt(this, number(x, 'caretRangeFromPoint'), number(y, 'caretRangeFromPoint'), null);
       if (!p) return null;
       range = this.createRange();
       range.setStart(p[0], p[1]);
