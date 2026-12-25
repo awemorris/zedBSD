@@ -1214,28 +1214,28 @@ vm_throw_error(
 	static const char *const names[] = {
 		"Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError"
 	};
-	struct vm_object *prototype;
 	vm_value error_value;
 	char text[256];
+	size_t mark;
 	int status;
 
 	/* Without the realm's Error objects, a string. */
-	prototype = realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind];
-	if (prototype == NULL) {
+	if (realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind] == NULL) {
 		snprintf(text, sizeof(text), "%s: %s", names[kind], message);
 		status = operation_throw_text(realm, text);
 		return status;
 	}
 
-	/* The error object, thrown (without memory, undefined is thrown). */
+	/* The error object (without memory, undefined is thrown). */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &error_value);
 	status = vm_error_create(realm, kind, message, &error_value);
-	if (status != 0) {
-		status = vm_throw(realm, VM_VALUE_UNDEFINED);
-		return status;
-	}
+	if (status != 0)
+		error_value = VM_VALUE_UNDEFINED;
 
 	/* The error becomes the realm's exception. */
 	status = vm_throw(realm, error_value);
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports the throw. */
 	return status;
@@ -1252,14 +1252,19 @@ vm_error_create(
 	const char *message,
 	vm_value *error_value)
 {
-	struct vm_string *text;
+	vm_value text;
+	size_t mark;
 	int status;
 
 	/* The message as a string, then the error. */
-	text = vm_string_from_utf8(realm->heap, message, strlen(message));
-	if (text == NULL)
-		return ENOMEM;
-	status = vm_error_create_string(realm, kind, text, error_value);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &text);
+	status = vm_string_new_utf8(realm->heap, message, strlen(message), &text);
+	if (status == 0)
+		status = vm_error_create_string(realm, kind, text, error_value);
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the making. */
 	return status;
 }
 
@@ -1272,43 +1277,53 @@ int
 vm_error_create_string(
 	struct vm_realm *realm,
 	int kind,
-	struct vm_string *message,
+	vm_value message,
 	vm_value *error_value)
 {
-	struct vm_object *error_object;
-	vm_value key;
+	vm_value made;
+	vm_key key;
+	size_t mark;
 	int status;
 
-	/* The object, from the kind's prototype. */
-	error_object = vm_object_create(realm->heap, realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind]);
-	if (error_object == NULL)
-		return ENOMEM;
-	error_object->kind = VM_KIND_ERROR;
+	/* The object, from the kind's prototype: nothing but this slot has it until it is given to the caller. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &message);
+	vm_pin_local(realm->heap, &made);
+	status = vm_object_new(realm->heap, realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind], &made);
+	if (status != 0)
+		goto cleanup;
+	vm_object_of(made)->kind = VM_KIND_ERROR;
 
 	/* Its own stack property, which tells the call stack when read (before the message, as V8 orders them). */
-	status = vm_error_stack_define(realm, error_object);
+	status = vm_error_stack_define(realm, vm_object_of(made));
 	if (status != 0)
-		return status;
+		goto cleanup;
 
 	/* The message: writable and configurable, not enumerable (without one the stack is headed by the name alone). */
-	if (message->length != 0U) {
+	if (vm_text_length(vm_text_of(message)) != 0U) {
 		key = vm_key_from_ascii(realm->heap, "message");
-		if (key == VM_VALUE_EMPTY)
-			return ENOMEM;
-		status = vm_object_define(realm->heap, error_object, key, vm_value_cell(message),
-		    VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+		if (key == VM_VALUE_EMPTY) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		status = vm_property_put_own(realm->heap, &made, key, &message, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 		if (status != 0)
-			return status;
+			goto cleanup;
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, error_object, VM_VALUE_UNDEFINED, message);
+	status = vm_error_capture(realm, vm_object_of(made), VM_VALUE_UNDEFINED, message);
 	if (status != 0)
-		return status;
+		goto cleanup;
 
 	/* Succeeded: the error. */
-	*error_value = vm_value_cell(error_object);
-	return 0;
+	*error_value = made;
+
+cleanup:
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the making. */
+	return status;
 }
 
 /*
@@ -1319,20 +1334,24 @@ int
 vm_throw_error_string(
 	struct vm_realm *realm,
 	int kind,
-	struct vm_string *message)
+	vm_value message)
 {
 	vm_value error_value;
+	size_t mark;
 	int status;
 
-	/* The error object, thrown (without memory, undefined is thrown). */
+	/* The error object (without memory, undefined is thrown). */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &error_value);
 	status = vm_error_create_string(realm, kind, message, &error_value);
-	if (status != 0) {
-		status = vm_throw(realm, VM_VALUE_UNDEFINED);
-		return status;
-	}
+	if (status != 0)
+		error_value = VM_VALUE_UNDEFINED;
 
 	/* The error becomes the realm's exception. */
 	status = vm_throw(realm, error_value);
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the throw. */
 	return status;
 }
 
@@ -1390,6 +1409,7 @@ vm_stack_limit(
  * Gives an Error object its own stack accessor, whose getter and setter
  * every error shares (the accessor tells the call stack kept by
  * vm_error_capture when it is read).  A realm without Error gives none.
+ * It may collect: the caller's pointer to the object is stale after it.
  * Returns 0 or ENOMEM.
  */
 int
@@ -1397,39 +1417,41 @@ vm_error_stack_define(
 	struct vm_realm *realm,
 	struct vm_object *error_object)
 {
-	struct vm_accessor *accessor;
-	struct vm_cell *accessor_root;
 	struct vm_object *getter;
 	struct vm_object *setter;
-	vm_value key;
+	vm_value kept;
+	vm_value accessor;
+	vm_key key;
+	size_t mark;
 	int status;
 
 	/* Without Error there is no stack property to tell it. */
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
 
-	/* The own stack accessor, whose getter and setter every error shares. */
+	/* The getter and the setter every error shares. */
 	getter = realm->intrinsics[VM_INTRINSIC_ERROR_STACK_GETTER];
 	setter = realm->intrinsics[VM_INTRINSIC_ERROR_STACK_SETTER];
 	if (getter == NULL || setter == NULL)
 		return 0;
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
-	if (accessor == NULL)
-		return ENOMEM;
 
-	/* The pair is held while the key is made and the property is published. */
-	accessor_root = &accessor->cell;
-	status = vm_heap_add_root_fast(realm->heap, &accessor_root);
+	/* The own stack accessor: a pair of its own, which nothing but this slot has until the property holds it. */
+	mark = vm_pin_enter(realm->heap);
+	kept = vm_value_cell(error_object);
+	vm_pin_argument(realm->heap, &kept);
+	vm_pin_local(realm->heap, &accessor);
+	status = vm_accessor_new(realm->heap, vm_value_cell(getter), vm_value_cell(setter), &accessor);
 	if (status != 0)
-		return status;
+		goto cleanup;
 	key = vm_key_from_ascii(realm->heap, "stack");
 	if (key == VM_VALUE_EMPTY) {
-		vm_heap_remove_root_fast(realm->heap, &accessor_root);
-		return ENOMEM;
+		status = ENOMEM;
+		goto cleanup;
 	}
-	status = vm_object_define(realm->heap, error_object, key, vm_value_cell(accessor),
-	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
-	vm_heap_remove_root_fast(realm->heap, &accessor_root);
+	status = vm_property_put_own(realm->heap, &kept, key, &accessor, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+
+cleanup:
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports the definition. */
 	return status;
@@ -1442,48 +1464,60 @@ vm_error_stack_define(
  * a constructor), the frames up to and including its innermost one are left
  * out, as V8 leaves out the constructors that made the error; none are kept
  * when it is not on the stack (Reflect.construct with another new.target).
- * message (empty for none) is the message the error was made with, which
- * heads its stack text when that is read.
+ * message (an empty string for none) is the message the error was made with,
+ * which heads its stack text when that is read; VM_VALUE_EMPTY leaves the
+ * text to the message the error has then.
  * The error constructor's own native frame is found whenever a script runs
  * in the realm, whether the script or C called the constructor; with no
  * script running the walk does not see that frame, and no frame is kept,
  * which loses nothing (there is no script frame to keep).  A realm without
- * Error keeps none.  Returns 0 or ENOMEM.
+ * Error keeps none.  It may collect: the caller's pointer to the object is
+ * stale after it.  Returns 0 or ENOMEM.
  */
 int
 vm_error_capture(
 	struct vm_realm *realm,
 	struct vm_object *error_object,
 	vm_value skip,
-	struct vm_string *message)
+	vm_value message)
 {
 	struct vm_stack_trace *trace;
+	vm_value kept;
 	uint32_t limit;
-	int kept;
+	size_t mark;
+	int has_limit;
 	int status;
 
 	/* Without Error there is no stack property to tell it. */
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
 
-	/* The frames, kept in the error until its stack is read. */
-	status = vm_stack_limit(realm, &limit, &kept);
+	/* How many frames the error keeps. */
+	status = vm_stack_limit(realm, &limit, &has_limit);
 	if (status != 0)
 		return status;
 
 	/* A limit that is no number leaves the error without a call stack, and its stack undefined. */
-	if (!kept)
+	if (!has_limit)
 		return 0;
-	status = vm_stack_capture(realm, limit, skip, 0U, &trace);
-	if (status != 0)
-		return status;
-	trace->message = message;
-	vm_heap_barrier(realm->heap, &trace->cell, message);
-	error_object->internal = vm_value_cell(trace);
-	vm_heap_barrier(realm->heap, &error_object->cell, trace);
 
-	/* Succeeded: the stack is kept. */
-	return 0;
+	/* The frames, kept in the error until its stack is read. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &message);
+	kept = vm_value_cell(error_object);
+	vm_pin_argument(realm->heap, &kept);
+	status = vm_stack_capture(realm, limit, skip, 0U, &trace);
+	if (status == 0) {
+		if (message != VM_VALUE_EMPTY) {
+			trace->message = (struct vm_string *)vm_value_as_cell(message);
+			vm_heap_barrier(realm->heap, &trace->cell, trace->message);
+		}
+		vm_write(realm->heap, vm_object_of(kept), &vm_object_of(kept)->internal, vm_value_cell(trace));
+	}
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports the keeping. */
+	return status;
 }
 
 /*
@@ -2253,18 +2287,20 @@ operation_throw_text(
 	struct vm_realm *realm,
 	const char *text)
 {
-	struct vm_string *string;
+	vm_value string;
+	size_t mark;
 	int status;
 
 	/* The text as a string; without memory, the exception is undefined. */
-	string = vm_string_from_utf8(realm->heap, text, strlen(text));
-	if (string == NULL) {
-		status = vm_throw(realm, VM_VALUE_UNDEFINED);
-		return status;
-	}
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &string);
+	status = vm_string_new_utf8(realm->heap, text, strlen(text), &string);
+	if (status != 0)
+		string = VM_VALUE_UNDEFINED;
 
 	/* Throws it. */
-	status = vm_throw(realm, vm_value_cell(string));
+	status = vm_throw(realm, string);
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports the throw. */
 	return status;
