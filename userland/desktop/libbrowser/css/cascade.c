@@ -30391,7 +30391,7 @@ cascade_filters(
 			length = cascade_length_unheld(engine, &declared->shadow.lengths[1], style->font_size);
 			built[index].dy = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			length = cascade_length_unheld(engine, &declared->shadow.lengths[2], style->font_size);
-			built[index].blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].blur = length.unit == CSS_UNIT_PX && length.value > 0.0f ? length.value : 0.0f;
 			built[index].color = declared->shadow.color;
 		}
 		if (declared->kind == CSS_FILTER_BLUR) {

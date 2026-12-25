@@ -10,7 +10,8 @@ set -u
 cd "$(dirname -- "$0")/.."
 root=$(pwd)
 browser=${BROWSER:-$root/build/browser-linux/bin/browser}
-work=${1:-$root/build/tmp/browser-filter-calc}
+mkdir -p "$root/build/tmp" || exit 1
+work=${1:-$(mktemp -d "$root/build/tmp/browser-filter-calc.XXXXXX")}
 name=browser-filter-calc-host-test
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
@@ -30,10 +31,21 @@ check('filter', 'opacity(calc(0.5 + 0.1))');
 check('filter', 'brightness(calc(50% + 10%))');
 check('filter', 'hue-rotate(calc(10deg + 10deg))');
 check('filter', 'drop-shadow(calc(1px + 1px) 2px red)');
+check('filter', 'drop-shadow(1px 2px calc(2%))');
+check('filter', 'drop-shadow(calc(2%) 2px 3px)');
+check('filter', 'drop-shadow(1px calc(2%) 3px)');
+check('filter', 'drop-shadow(1px 2px calc(1px + 2%))');
+check('filter', 'drop-shadow(1px 2px calc(-5px))');
+check('filter', 'drop-shadow(1px 2px calc(2px - 5px) red)');
+check('filter', 'drop-shadow(1px 2px calc(3px + 2px) red)');
+check('filter', 'drop-shadow(calc(-5px) calc(-3px) 2px red)');
+check('filter', 'drop-shadow(1px 2px -5px)');
 check('filter', 'blur(calc(-5px))');
 check('filter', 'opacity(calc(-0.5))');
 check('filter', 'blur(3px)');
 check('backdrop-filter', 'blur(calc(2px + 3px))');
+check('backdrop-filter', 'drop-shadow(1px 2px calc(-5px))');
+check('backdrop-filter', 'drop-shadow(1px 2px calc(2%))');
 </script>
 </body>
 HTML
@@ -79,10 +91,21 @@ want = [
 	'CHK filter [brightness(calc(60%))] [brightness(0.6)] true',
 	'CHK filter [hue-rotate(calc(20deg))] [hue-rotate(20deg)] true',
 	'CHK filter [drop-shadow(red calc(2px) 2px)] [drop-shadow(rgb(255, 0, 0) 2px 2px 0px)] true',
+	'CHK filter [] [none] false',
+	'CHK filter [] [none] false',
+	'CHK filter [] [none] false',
+	'CHK filter [] [none] false',
+	'CHK filter [drop-shadow(1px 2px calc(-5px))] [drop-shadow(rgb(0, 0, 0) 1px 2px 0px)] true',
+	'CHK filter [drop-shadow(red 1px 2px calc(-3px))] [drop-shadow(rgb(255, 0, 0) 1px 2px 0px)] true',
+	'CHK filter [drop-shadow(red 1px 2px calc(5px))] [drop-shadow(rgb(255, 0, 0) 1px 2px 5px)] true',
+	'CHK filter [drop-shadow(red calc(-5px) calc(-3px) 2px)] [drop-shadow(rgb(255, 0, 0) -5px -3px 2px)] true',
+	'CHK filter [] [none] false',
 	'CHK filter [blur(calc(-5px))] [blur(0px)] true',
 	'CHK filter [opacity(calc(-0.5))] [opacity(0)] true',
 	'CHK filter [blur(3px)] [blur(3px)] true',
 	'CHK backdrop-filter [blur(calc(5px))] [blur(5px)] true',
+	'CHK backdrop-filter [drop-shadow(1px 2px calc(-5px))] [drop-shadow(rgb(0, 0, 0) 1px 2px 0px)] true',
+	'CHK backdrop-filter [] [none] false',
 ]
 dyn = lines(sys.argv[2], 'DYN ')
 want_dyn = ['DYN [hue-rotate(calc(45deg))] [hue-rotate(45deg)]']
