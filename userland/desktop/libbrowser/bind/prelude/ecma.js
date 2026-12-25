@@ -1,0 +1,99 @@
+// zedBSD
+// Copyright (C) 2026 Awe Morris
+// SPDX-License-Identifier: Zlib
+
+  // ---- ECMAScript standard library additions
+  var ECMA_DEFINE = Object.defineProperty;
+  var ECMA_CREATE = Object.create;
+  var ECMA_OBJECT = Object;
+  var ECMA_ARRAY = Array;
+  var ECMA_STRING = String;
+  var ECMA_NUMBER = Number;
+  var ECMA_BOOLEAN = Boolean;
+  var ECMA_SYMBOL = Symbol;
+  var ECMA_SYMBOL_ITERATOR = Symbol.iterator;
+  var ECMA_TYPE_ERROR = TypeError;
+  var ECMA_RANGE_ERROR = RangeError;
+  var ECMA_STRING_PROTO = String.prototype;
+  var ECMA_STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
+  var ECMA_STRING_SLICE = UNCURRY(String.prototype.slice);
+  var ECMA_STRING_CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt);
+  var ECMA_STRING_FROM_CHAR_CODE = String.fromCharCode;
+  var ECMA_ARRAY_PUSH = UNCURRY(Array.prototype.push);
+  var ECMA_FUNCTION_CALL = UNCURRY(Function.prototype.call);
+  var ECMA_FUNCTION_APPLY = UNCURRY(Function.prototype.apply);
+  var ECMA_MAP = Map;
+  var ECMA_MAP_PROTO = Map.prototype;
+  var ECMA_MAP_GET = UNCURRY(Map.prototype.get);
+  var ECMA_MAP_SET = UNCURRY(Map.prototype.set);
+  var ECMA_MAP_HAS = UNCURRY(Map.prototype.has);
+  var ECMA_WEAK_MAP = WeakMap;
+  var ECMA_WEAK_MAP_PROTO = WeakMap.prototype;
+  var ECMA_WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get);
+  var ECMA_WEAK_MAP_SET = UNCURRY(WeakMap.prototype.set);
+  var ECMA_WEAK_MAP_HAS = UNCURRY(WeakMap.prototype.has);
+  var ECMA_SET = Set;
+  var ECMA_SET_PROTO = Set.prototype;
+  var ECMA_SET_ADD = UNCURRY(Set.prototype.add);
+  var ECMA_SET_HAS = UNCURRY(Set.prototype.has);
+  var ECMA_SET_DELETE = UNCURRY(Set.prototype.delete);
+  var ECMA_SET_FOR_EACH = UNCURRY(Set.prototype.forEach);
+  var ECMA_SET_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
+  var ECMA_MATH_TRUNC = Math.trunc;
+  var ECMA_MATH_ABS = Math.abs;
+  var ECMA_MATH_POW = Math.pow;
+  var ECMA_NUMBER_IS_NAN = Number.isNaN;
+  var ECMA_NUMBER_IS_FINITE = Number.isFinite;
+  var ECMA_NUMBER_IS_INTEGER = Number.isInteger;
+  var ECMA_PROMISE = Promise;
+  var ECMA_REGEXP = RegExp;
+  var ECMA_MATH = Math;
+
+  function ecmaRequireObjectCoercible(v) {
+    if (v === null || v === undefined) throw new ECMA_TYPE_ERROR('Cannot convert undefined or null to object');
+    return v;
+  }
+
+  function ecmaToString(v) {
+    if (typeof v === 'symbol') throw new ECMA_TYPE_ERROR('Cannot convert a Symbol value to a string');
+    return ECMA_STRING(v);
+  }
+
+  function ecmaEscapeAttr(v) {
+    var i = ECMA_STRING_INDEX_OF(v, '"', 0);
+    if (i === -1) return v;
+    var out = '';
+    var start = 0;
+    while (i !== -1) {
+      out += ECMA_STRING_SLICE(v, start, i) + '&quot;';
+      start = i + 1;
+      i = ECMA_STRING_INDEX_OF(v, '"', start);
+    }
+    return out + ECMA_STRING_SLICE(v, start);
+  }
+
+  function ecmaCreateHTML(str, tag, attr, val) {
+    ecmaRequireObjectCoercible(str);
+    var s = ecmaToString(str);
+    var p1 = '<' + tag;
+    if (attr !== '') {
+      var v = ecmaToString(val);
+      p1 += ' ' + attr + '="' + ecmaEscapeAttr(v) + '"';
+    }
+    return p1 + '>' + s + '</' + tag + '>';
+  }
+
+  // Annex B.2.2 String.prototype HTML wrapper methods
+  if (!ECMA_STRING_PROTO.anchor) hidden(ECMA_STRING_PROTO, 'anchor', { anchor(name) { return ecmaCreateHTML(this, 'a', 'name', name); } }.anchor);
+  if (!ECMA_STRING_PROTO.big) hidden(ECMA_STRING_PROTO, 'big', { big() { return ecmaCreateHTML(this, 'big', '', ''); } }.big);
+  if (!ECMA_STRING_PROTO.blink) hidden(ECMA_STRING_PROTO, 'blink', { blink() { return ecmaCreateHTML(this, 'blink', '', ''); } }.blink);
+  if (!ECMA_STRING_PROTO.bold) hidden(ECMA_STRING_PROTO, 'bold', { bold() { return ecmaCreateHTML(this, 'b', '', ''); } }.bold);
+  if (!ECMA_STRING_PROTO.fixed) hidden(ECMA_STRING_PROTO, 'fixed', { fixed() { return ecmaCreateHTML(this, 'tt', '', ''); } }.fixed);
+  if (!ECMA_STRING_PROTO.fontcolor) hidden(ECMA_STRING_PROTO, 'fontcolor', { fontcolor(color) { return ecmaCreateHTML(this, 'font', 'color', color); } }.fontcolor);
+  if (!ECMA_STRING_PROTO.fontsize) hidden(ECMA_STRING_PROTO, 'fontsize', { fontsize(size) { return ecmaCreateHTML(this, 'font', 'size', size); } }.fontsize);
+  if (!ECMA_STRING_PROTO.italics) hidden(ECMA_STRING_PROTO, 'italics', { italics() { return ecmaCreateHTML(this, 'i', '', ''); } }.italics);
+  if (!ECMA_STRING_PROTO.link) hidden(ECMA_STRING_PROTO, 'link', { link(url) { return ecmaCreateHTML(this, 'a', 'href', url); } }.link);
+  if (!ECMA_STRING_PROTO.small) hidden(ECMA_STRING_PROTO, 'small', { small() { return ecmaCreateHTML(this, 'small', '', ''); } }.small);
+  if (!ECMA_STRING_PROTO.strike) hidden(ECMA_STRING_PROTO, 'strike', { strike() { return ecmaCreateHTML(this, 'strike', '', ''); } }.strike);
+  if (!ECMA_STRING_PROTO.sub) hidden(ECMA_STRING_PROTO, 'sub', { sub() { return ecmaCreateHTML(this, 'sub', '', ''); } }.sub);
+  if (!ECMA_STRING_PROTO.sup) hidden(ECMA_STRING_PROTO, 'sup', { sup() { return ecmaCreateHTML(this, 'sup', '', ''); } }.sup);
