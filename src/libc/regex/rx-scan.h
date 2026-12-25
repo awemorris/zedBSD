@@ -28,6 +28,14 @@
 #define ZED_RX_SCAN_LOCAL 48
 #endif
 
+/*
+ * The most edges of the start that the runs of the places are worked out
+ * against; with more, no place has a run.
+ */
+#ifndef ZED_RX_SCAN_STAY_ENTRIES_MAX
+#define ZED_RX_SCAN_STAY_ENTRIES_MAX 1024U
+#endif
+
 /* One way from a place (or from the start) to the next place or to the end, taking no character. */
 struct zed_rx_scan_edge {
 	uint32_t to;       /* place number, or ZED_RX_SCAN_MATCH */
