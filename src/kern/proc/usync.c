@@ -19,8 +19,10 @@
  */
 
 #include "kern/usync.h"
+#include "kern/clock.h"
 #include "kern/lock.h"
 #include "kern/process.h"
+#include "kern/sched.h"
 #include "kern/uaccess.h"
 #include "kern/waitq.h"
 #include <uapi/errno.h>
@@ -32,6 +34,9 @@
 
 /* The odd 64-bit multiplier of the key's Fibonacci hash (2^64 divided by the golden ratio). */
 #define USYNC_HASH_MULTIPLIER	0x9e3779b97f4a7c15ULL
+
+/* How long a wait whose word cannot be read sleeps before its caller looks again. */
+#define USYNC_PAUSE_MS		10U
 
 struct usync_bucket {
 	struct spinlock lock;
@@ -89,7 +94,9 @@ usync_realtime_changed(
  *
  * A word that already differs returns EAGAIN without sleeping, as does a
  * wake that arrives between the value check and the sleep; the caller
- * re-evaluates its condition in both cases.
+ * re-evaluates its condition in both cases.  A word that cannot be read
+ * because memory is short ends the same way after a short sleep, as a
+ * program that ignores a failed lock call would go on without the lock.
  */
 int
 usync_wait(
@@ -127,6 +134,8 @@ usync_wait(
 
 	/* Reads the user word through a bounded pin. */
 	error = uaccess_pin(address, sizeof(actual), HAL_SPACE_READ, &pin);
+	if (error == ENOMEM)
+		return usync_pause(process_key, key_offset, deadline, cancelable);
 	if (error != 0)
 		return error;
 	error = copyin_pinned(&pin, 0, &actual, sizeof(actual));
@@ -156,6 +165,58 @@ usync_wait(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Sleeps for a short while on the key of a wait that could not read its
+ * user memory because memory is short, and reports EAGAIN, for the caller
+ * to look at its condition and wait again.
+ *
+ * A wake on the key ends the sleep early; one that came before it costs
+ * only the rest of the sleep.  A deadline that passes first is still
+ * reported as ETIMEDOUT, and a signal as EINTR.  The caller holds no lock.
+ */
+int
+usync_pause(
+	uintptr_t process_key,
+	uintptr_t key_offset,
+	uint64_t deadline,
+	int cancelable)
+{
+	struct usync_bucket *bucket;
+	uint64_t sequence;
+	uint64_t until;
+	unsigned flags;
+	unsigned long irq;
+	int shortened;
+	int error;
+
+	/* Ends the sleep at the caller's deadline when that comes first. */
+	until = sched_ticks() + kern_ms_to_ticks(USYNC_PAUSE_MS);
+	shortened = 1;
+	if (deadline != 0 && deadline <= until) {
+		until = deadline;
+		shortened = 0;
+	}
+
+	/* Sleeps on the bucket of the key. */
+	flags = WAITQ_INTERRUPTIBLE;
+	if (cancelable)
+		flags |= WAITQ_CANCELABLE;
+	bucket = usync_bucket_for(process_key, key_offset);
+	irq = spin_lock_irqsave(&bucket->lock);
+
+	sequence = waitq_sequence(&bucket->waiters);
+	error = waitq_sleep(&bucket->waiters, &bucket->lock, sequence, until, flags);
+
+	spin_unlock_irqrestore(&bucket->lock, irq);
+
+	/* A wake and the end of the short sleep both mean: look again. */
+	if (error == 0 || (error == ETIMEDOUT && shortened))
+		return EAGAIN;
+
+	/* Reports the caller's own deadline, an interruption or a wake just missed (EAGAIN). */
+	return error;
 }
 
 /*

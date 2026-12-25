@@ -29,6 +29,13 @@ usync_wait(
 	int cancelable);
 
 int
+usync_pause(
+	uintptr_t process_key,
+	uintptr_t key_offset,
+	uint64_t deadline,
+	int cancelable);
+
+int
 usync_wake(
 	uintptr_t address,
 	uintptr_t process_key,
