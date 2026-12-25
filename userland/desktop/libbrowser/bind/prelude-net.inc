@@ -389,6 +389,7 @@ static const char prelude_net_source_1[] =
 	"  var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');\n"
 	"  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');\n"
 	"  var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');\n"
+	"  var ELEMENT_MATCHES = methodOf(g.Element, 'matches');\n"
 	"  var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');\n"
 	"  var NODE_TYPE = getterOf(g.Node, 'nodeType');\n"
 	"  var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');\n"
@@ -409,6 +410,14 @@ static const char prelude_net_source_1[] =
 	"  }\n"
 	"  function isHTML(el, name) { return NAMESPACE_URI(el) === HTML_NS && (name === undefined || LOCAL_NAME(el) === name); }\n"
 	"  function typeOf(el) { var t = GET_ATTRIBUTE(el, 'type'); return t === null ? '' : lowerOf(t); }\n"
+	"  // Auto-directionality form-associated elements that may append a dirname entry.\n"
+	"  function isAutoDirControl(local, type) {\n"
+	"    if (local === 'textarea') return true;\n"
+	"    if (local !== 'input') return false;\n"
+	"    return type !== 'date' && type !== 'month' && type !== 'week' && type !== 'time' &&\n"
+	"      type !== 'datetime-local' && type !== 'number' && type !== 'range' && type !== 'color' &&\n"
+	"      type !== 'checkbox' && type !== 'radio' && type !== 'file' && type !== 'image';\n"
+	"  }\n"
 	"  // A submit button: a button whose type is not button or reset (a missing or unknown type submits), or an input of type submit or image.\n"
 	"  function isSubmitButton(el) {\n"
 	"    var type = typeOf(el);\n"
@@ -461,7 +470,7 @@ static const char prelude_net_source_1[] =
 	"  // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off\n"
 	"  // whatever happens there (a script the browser stops runs no finally clause).\n"
 	"  function entryList(form, submitter, charset) {\n"
-	"    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, fd;\n"
+	"    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd;\n"
 	"    if (native.entryListBusy(form)) return null;\n"
 	"    controls = controlsOf(form) || [];\n"
 	"    // An image button is not among the listed controls: its entries go before the first control that follows it.\n"
@@ -501,6 +510,12 @@ static const char prelude_net_source_1[] =
 	"        value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));\n"
 	"        add(list, name, SAFE_STRING(value));\n"
 	"      }\n"
+	"      if (isAutoDirControl(local, type)) {\n"
+	"        dirname = GET_ATTRIBUTE(el, 'dirname');\n"
+	"        if (dirname !== null && dirname !== '') {\n"
+	"          add(list, dirname, ELEMENT_MATCHES(el, ':dir(rtl)') ? 'rtl' : 'ltr');\n"
+	"        }\n"
+	"      }\n"
 	"    }\n"
 	"    if (image !== null) imageEntries(list, image);\n"
 	"    fd = formDataOf(list);\n"
@@ -512,7 +527,8 @@ static const char prelude_net_source_1[] =
 	"  native.shared.entryList = entryList;\n"
 	"  native.shared.formData = formDataOf;\n"
 	"  // The multipart body of a submission's entries as bytes (encode makes the text bytes), and its Content-Type.\n"
-	"  native.shared.multipartBody = function (list, encode) {\n"
+	"  native.shared.multipartBody = function (list, encode) {\n";
+static const char prelude_net_source_2[] =
 	"    var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
 	"    return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };\n"
 	"  };\n"
@@ -525,8 +541,7 @@ static const char prelude_net_source_1[] =
 	"      if (controlsOf(form) === null) throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.\");\n"
 	"      if (submitter === undefined) submitter = null;\n"
 	"      if (submitter !== null) {\n"
-	"        if (typeof submitter !== 'object' || NODE_TYPE(submitter) !== 1 || !isHTML(submitter))\n";
-static const char prelude_net_source_2[] =
+	"        if (typeof submitter !== 'object' || NODE_TYPE(submitter) !== 1 || !isHTML(submitter))\n"
 	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.\");\n"
 	"        if (!isSubmitButton(submitter))\n"
 	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': The specified element is not a submit button.\");\n"
@@ -807,7 +822,8 @@ static const char prelude_net_source_2[] =
 	"      }\n"
 	"      if (this._live) attachLive(r, this._live);\n"
 	"      return r;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_net_source_3[] =
 	"    static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }\n"
 	"    static json(data, init = undefined) {\n"
 	"      var r = new Response(JSON.stringify(data), init);\n"
@@ -819,8 +835,7 @@ static const char prelude_net_source_2[] =
 	"      // The status is an unsigned short too, and only a redirect's is allowed; the URL is parsed before the status is judged.\n"
 	"      status = status === undefined ? 302 : status & 0xffff;\n"
 	"      href = absoluteURL(url, apiBase());\n"
-	"      if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError(\"Failed to execute 'redirect' on 'Response': Invalid status code\");\n";
-static const char prelude_net_source_3[] =
+	"      if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError(\"Failed to execute 'redirect' on 'Response': Invalid status code\");\n"
 	"      r = new Response(null, { __proto__: null, status: status });\n"
 	"      r._headers.set('location', href);\n"
 	"      r._headers._guard = 'immutable';\n"
@@ -1061,7 +1076,8 @@ static const char prelude_net_source_3[] =
 	"      }\n"
 	"    });\n"
 	"  });\n"
-	"  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their\n"
+	"  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their\n";
+static const char prelude_net_source_4[] =
 	"  // way count toward the limit of the requests kept alive, as one of them; a beacon past it is not taken (false).\n"
 	"  if (g.Navigator) (function () {\n"
 	"    var WHERE = \"Failed to execute 'sendBeacon' on 'Navigator': \";\n"
@@ -1072,8 +1088,7 @@ static const char prelude_net_source_3[] =
 	"      if (arguments.length < 1) throw new TypeError(WHERE + '1 argument required, but only 0 present.');\n"
 	"      url = SAFE_STRING(url);\n"
 	"      if (ReadableStreamClass && data instanceof ReadableStreamClass) throw new TypeError(WHERE + 'A beacon cannot have a ReadableStream body.');\n"
-	"      body = extractBody(data);\n";
-static const char prelude_net_source_4[] =
+	"      body = extractBody(data);\n"
 	"      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }\n"
 	"      if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');\n"
 	"      length = body.src === null ? 0 : sentLength(body.src);\n"
@@ -1347,7 +1362,8 @@ static const char prelude_net_source_4[] =
 	"    setRequestHeader(name, value) {\n"
 	"      if (this._state !== 1 || this._sent) throw new DOMException(\"Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.\", 'InvalidStateError');\n"
 	"      var n = normName(name), v = normValue(value);\n"
-	"      if (forbiddenHeader(n, v)) return;\n"
+	"      if (forbiddenHeader(n, v)) return;\n";
+static const char prelude_net_source_5[] =
 	"      this._headers.append(n, v);\n"
 	"    }\n"
 	"    overrideMimeType(mime) {\n"
@@ -1362,8 +1378,7 @@ static const char prelude_net_source_4[] =
 	"        a: 'A', b: 'B', c: 'C', d: 'D', e: 'E', f: 'F', g: 'G', h: 'H', i: 'I',\n"
 	"        j: 'J', k: 'K', l: 'L', m: 'M', n: 'N', o: 'O', p: 'P', q: 'Q', r: 'R',\n"
 	"        s: 'S', t: 'T', u: 'U', v: 'V', w: 'W', x: 'X', y: 'Y', z: 'Z'\n"
-	"      };\n";
-static const char prelude_net_source_5[] =
+	"      };\n"
 	"      if (this._state < 2) return '';\n"
 	"      list = this._responseHeaders._list;\n"
 	"      n = list.length;\n"

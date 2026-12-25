@@ -390,6 +390,7 @@
   var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');
   var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');
   var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');
+  var ELEMENT_MATCHES = methodOf(g.Element, 'matches');
   var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');
   var NODE_TYPE = getterOf(g.Node, 'nodeType');
   var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');
@@ -410,6 +411,14 @@
   }
   function isHTML(el, name) { return NAMESPACE_URI(el) === HTML_NS && (name === undefined || LOCAL_NAME(el) === name); }
   function typeOf(el) { var t = GET_ATTRIBUTE(el, 'type'); return t === null ? '' : lowerOf(t); }
+  // Auto-directionality form-associated elements that may append a dirname entry.
+  function isAutoDirControl(local, type) {
+    if (local === 'textarea') return true;
+    if (local !== 'input') return false;
+    return type !== 'date' && type !== 'month' && type !== 'week' && type !== 'time' &&
+      type !== 'datetime-local' && type !== 'number' && type !== 'range' && type !== 'color' &&
+      type !== 'checkbox' && type !== 'radio' && type !== 'file' && type !== 'image';
+  }
   // A submit button: a button whose type is not button or reset (a missing or unknown type submits), or an input of type submit or image.
   function isSubmitButton(el) {
     var type = typeOf(el);
@@ -462,7 +471,7 @@
   // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off
   // whatever happens there (a script the browser stops runs no finally clause).
   function entryList(form, submitter, charset) {
-    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, fd;
+    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd;
     if (native.entryListBusy(form)) return null;
     controls = controlsOf(form) || [];
     // An image button is not among the listed controls: its entries go before the first control that follows it.
@@ -501,6 +510,12 @@
       } else {
         value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));
         add(list, name, SAFE_STRING(value));
+      }
+      if (isAutoDirControl(local, type)) {
+        dirname = GET_ATTRIBUTE(el, 'dirname');
+        if (dirname !== null && dirname !== '') {
+          add(list, dirname, ELEMENT_MATCHES(el, ':dir(rtl)') ? 'rtl' : 'ltr');
+        }
       }
     }
     if (image !== null) imageEntries(list, image);
