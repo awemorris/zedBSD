@@ -156,8 +156,12 @@ layout_table(
 	layout_unit containing;
 	layout_unit cursor;
 	layout_unit captions;
+	layout_unit top_captions;
+	layout_unit bottom_captions;
+	layout_unit outer_width;
 	layout_unit rows_start;
 	layout_unit caption_least;
+	layout_unit frame;
 	layout_unit least;
 	layout_unit total;
 	layout_unit sizing;
@@ -246,7 +250,7 @@ layout_table(
 			sum_most += state.most[column];
 		}
 
-		/* The widest caption's narrowest width: the table is at least as wide. */
+		/* The widest caption's narrowest width: the table's border box is at least as wide. */
 		caption_least = 0;
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
@@ -260,6 +264,13 @@ layout_table(
 			if (least > caption_least)
 				caption_least = least;
 		}
+
+		/* Converts the caption minimum from border-box width to table content width. */
+		frame = table_frame(box);
+		if (caption_least > frame)
+			caption_least -= frame;
+		else
+			caption_least = 0;
 
 		/* An auto table is as wide as it wants (at most the room), and never narrower than its columns' least or its captions'. */
 		box->grid_content = table_wanted(&state, spacing, sum_most);
@@ -298,23 +309,24 @@ layout_table(
 		table_columns(&state, used - spacing);
 	}
 
-	/* The captions above the rows (those of caption-side: bottom are laid out for their height, and placed below the rows). */
+	/* Captions span the table's border box and sit outside its border and padding. */
+	outer_width = used + table_frame(box);
 	cursor = 0;
 	captions = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
 			continue;
-		error = layout_block(tree, child, used);
+		error = layout_block(tree, child, outer_width);
 		if (error != 0)
 			break;
 		captions += child->margin[CSS_TOP] + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
-		if (child->style->caption_side != 0) {
+		if (child->style->caption_side != 0)
 			continue;
-		}
-		child->x = child->margin[CSS_LEFT];
-		child->y = cursor + child->margin[CSS_TOP];
-		cursor = child->y + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
+		child->x = child->margin[CSS_LEFT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT];
+		child->y = cursor + child->margin[CSS_TOP] - box->border[CSS_TOP] - box->padding[CSS_TOP];
+		cursor += child->margin[CSS_TOP] + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
 	}
+	top_captions = cursor;
 
 	/* A height of the table is the least its rows fill: the rows share what the captions leave. */
 	total = -1;
@@ -340,16 +352,20 @@ layout_table(
 		cursor = rows_start + total;
 	table_place_groups(box, state.edge_x, used, cursor);
 
-	/* The captions below the rows. */
+	/* The captions below the table's bottom border and padding. */
+	bottom_captions = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION || child->style->caption_side == 0)
 			continue;
-		child->x = child->margin[CSS_LEFT];
-		child->y = cursor + child->margin[CSS_TOP];
-		cursor = child->y + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
+		child->x = child->margin[CSS_LEFT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT];
+		child->y = cursor + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] + child->margin[CSS_TOP];
+		cursor += child->margin[CSS_TOP] + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
+		bottom_captions += child->margin[CSS_TOP] + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
 	}
 
 	/* Succeeded: the table is as tall as its captions, rows and spacing. */
+	box->table_caption_top = top_captions;
+	box->table_caption_bottom = bottom_captions;
 	box->height = cursor;
 	return 0;
 }

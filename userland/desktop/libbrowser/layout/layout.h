@@ -861,6 +861,9 @@ struct layout_box {
 	const struct css_style *split_style;
 	/* A flex container gave a table its whole height (captions included), not its grid box's (set while it is laid out). */
 	int table_wrapper_height;
+	/* Total outer height of top and bottom captions placed outside a table's grid box (0 when none). */
+	layout_unit table_caption_top;
+	layout_unit table_caption_bottom;
 	/* A table's column elements (NULL: none). */
 	struct layout_table_columns *table_columns;
 	/* A list box's rows (NULL: the box is not a list box). */

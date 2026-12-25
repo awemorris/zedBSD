@@ -1805,6 +1805,12 @@ layout_clips(
 	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_VISIBLE)
 		return 0;
 
+	/* Overflow does not establish clipping on tables except overflow: clip. */
+	if ((box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    box->style->overflow_x != CSS_OVERFLOW_CLIP &&
+	    box->style->overflow_y != CSS_OVERFLOW_CLIP)
+		return 0;
+
 	/* The root's overflow is the viewport's. */
 	if (box->parent == NULL)
 		return 0;
