@@ -26,6 +26,7 @@
 
 #include "drivers/gpu/videocore/bcm2711-gpu.h"
 #include "drivers/gpu/videocore/bcm2711-private.h"
+#include "drivers/gpu/videocore/buffer-pool.h"
 #include "drivers/gpu/videocore/render-device.h"
 #include "drivers/platform/rpi4/rpi4-firmware.h"
 
@@ -154,6 +155,10 @@ drv_bcm2711_gpu_attach(
 		if (v3d_error != 0)
 			kern_logf("v3d: render registration failed (%d)\n", v3d_error);
 	}
+
+	/* Sets aside the low RAM later placements fall back to, once the engine can use it. */
+	if (v3d_error == 0)
+		bcm2711_buffer_pool_start();
 
 	/* Reports a board where neither part could be prepared. */
 	if (display_error != 0 && v3d_error != 0)

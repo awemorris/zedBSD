@@ -8,6 +8,7 @@
 /* Computes styles in initial child Documents without a page host. */
 
 #include "bind/internal.h"
+#include "bind/style-trees.h"
 #include "base/stats.h"
 #include "base/watch.h"
 #include "css/css.h"
@@ -33,6 +34,35 @@
 #define STYLE_CONTEXT_GROWTH_TOTAL_MAX	(32ULL * 1024ULL * 1024ULL)
 #define STYLE_CONTEXT_GROWTH_TOTAL_MIN	(1ULL * 1024ULL * 1024ULL)
 
+/* A sheet collected from a tree, until the cascade takes it in: the sheet (held that long), its media, its element and tree. */
+struct style_context_pending {
+	struct css_sheet *sheet;
+	const struct css_media *media;
+	struct dom_element *owner;
+	/* The shadow root that adopted it (NULL: the element's own tree). */
+	struct dom_node *scope;
+};
+
+/*
+ * One walk of a Document's trees that collects sheets: all of them into a new cascade, or those of the shadow trees whose
+ * sets changed since a cascade collected them.
+ */
+struct style_context_gathering {
+	struct bind_style_context *context;
+	struct bind_window *window;
+	/* The trees the cascade has (NULL: it is new, and every sheet goes straight into its engine). */
+	const struct bind_style_trees *before;
+	/* The shadow trees met by the walk, which the cascade keeps. */
+	struct bind_style_trees *trees;
+	/* The sheets of the changed trees (struct style_context_pending), when before is set. */
+	struct wb_vector pending;
+	/* Every place a sheet is added in, in order (struct bind_style_place). */
+	struct wb_vector order;
+	/* The tree being walked (the document's node, or a shadow root), and whether its sheets are collected. */
+	struct dom_node *root;
+	int take;
+};
+
 /* One Window owns this C cache; the engine holds the sheets it was made with. */
 struct bind_style_context {
 	struct css_engine *engine;
@@ -56,6 +86,10 @@ struct bind_style_context {
 	/* The engine's size at the first change after it was made (one set of its styles; 0: not yet), and how far it has grown since. */
 	uint64_t arena_first;
 	uint64_t growth;
+	/* The shadow trees whose sheets the engine has, with their stamps. */
+	struct bind_style_trees trees;
+	/* Set while the engine's sheets are changed, and left set when a change failed: the cascade is then made again. */
+	int stale;
 	/* The next of the window's retired ones (style_retired). */
 	struct bind_style_context *next;
 };
@@ -100,9 +134,16 @@ static int style_context_control_validity(void *argument, struct dom_element *el
 static int style_context_compute_for(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 static int style_context_compute_once(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style, int *contained);
 static int style_context_compute_work(void *argument);
-static int style_context_gather(struct bind_style_context *context, struct bind_window *window);
-static int style_context_adopted(struct bind_style_context *context, struct dom_node *root);
-static int style_context_add(struct bind_style_context *context, struct dom_element *element);
+static void style_context_sync(struct bind_window *window, struct bind_style_context *context, const char **why);
+static void style_context_sync_trees(struct style_context_gathering *gathering, const char **why);
+static int style_context_gather(struct style_context_gathering *gathering);
+static int style_context_enter(struct style_context_gathering *gathering, struct dom_node *root);
+static int style_context_element(struct style_context_gathering *gathering, struct dom_element *element);
+static int style_context_adopted(struct style_context_gathering *gathering);
+static int style_context_place(struct style_context_gathering *gathering, const struct dom_element *element);
+static int style_context_add(struct style_context_gathering *gathering, struct dom_element *element, struct dom_node *scope);
+static int style_context_put(struct bind_style_context *context, const struct style_context_pending *pending);
+static void style_context_note_wide(struct style_context_gathering *gathering, unsigned wide);
 static int style_context_media(struct bind_style_context *context, struct dom_element *element, const struct css_media **media);
 static int style_context_sheet(struct bind_style_context *context, struct dom_element *element, struct wb_units *units, struct css_sheet **sheet, int *mine);
 static struct css_sheet *style_context_shared_find(const struct bind_style_context *context, uint32_t hash, const struct wb_units *units);
@@ -284,14 +325,23 @@ bind_style_context_hold(
 	window->style_holds++;
 }
 
-/* Ends a bind_style_context_hold: with the last one the retired cascades go. */
+/* Ends a bind_style_context_hold: with the last one the retired cascades go, and the parsed sheets only they held. */
 void
 bind_style_context_let_go(
 	struct bind_window *window)
 {
+	/* Another caller still holds styles. */
 	window->style_holds--;
-	if (window->style_holds == 0U)
-		style_context_retired_release(window);
+	if (window->style_holds != 0U)
+		return;
+
+	/* Nothing was retired while they were held. */
+	if (window->style_retired == NULL)
+		return;
+
+	/* The retired cascades go, and the sheets no cascade holds any more with them. */
+	style_context_retired_release(window);
+	style_context_shared_trim(window);
 }
 
 /*
@@ -357,6 +407,7 @@ style_context_create(
 	struct bind_style_context **made)
 {
 	struct bind_style_context *context;
+	struct style_context_gathering gathering;
 	int error;
 
 	/* Allocates the cache. */
@@ -400,8 +451,20 @@ style_context_create(
 		}
 	}
 
-	/* Collects this Document's author sheets in connected tree order. */
-	error = style_context_gather(context, window);
+	/* Collects this Document's author sheets in connected tree order, noting the shadow trees and their stamps. */
+	memset(&gathering, 0, sizeof(gathering));
+	gathering.context = context;
+	gathering.window = window;
+	gathering.trees = &context->trees;
+	wb_vector_init(&gathering.pending, sizeof(struct style_context_pending));
+	wb_vector_init(&gathering.order, sizeof(struct bind_style_place));
+	error = style_context_gather(&gathering);
+	if (error == 0)
+		bind_style_trees_note_order(&context->trees, &gathering.order);
+
+	/* The walk's lists go; a cascade the walk failed for goes too. */
+	wb_vector_release(&gathering.pending);
+	wb_vector_release(&gathering.order);
 	if (error != 0) {
 		style_context_destroy(context);
 		return error;
@@ -444,9 +507,9 @@ style_context_follow(
 		return 0;
 	}
 
-	/* A sheet that may be new, gone or changed. */
-	needs = dom_change_needs_sheets(document);
-	if (needs) {
+	/* A sheet of the document that may be new, gone or changed, or a change of the engine's sheets that did not finish. */
+	needs = dom_change_needs_every_sheet(document);
+	if (needs || context->stale) {
 		*why = "sheets";
 		return 0;
 	}
@@ -484,6 +547,15 @@ style_context_follow(
 	/* The values no kept style holds go (not while a caller holds a style, which need not be a kept one), then the styles the changes reach. */
 	if (window->style_holds == 0U)
 		(void)css_engine_sweep_values(context->engine);
+
+	/* The shadow trees whose sets of sheets changed: theirs alone are taken out of the engine and put in anew. */
+	if (document->change_shadow_sheets != 0U) {
+		style_context_sync(window, context, why);
+
+		/* A change that cannot be taken in this way makes the cascade again. */
+		if (*why != NULL)
+			return 0;
+	}
 
 	/* A shadow tree that came after the engine was made: the document's sheets stay out of it from now on. */
 	if (document->shadow_attached)
@@ -1145,7 +1217,8 @@ style_context_destroy(
 	if (context->has_base)
 		net_url_release(&context->base);
 
-	/* Discards the base's text, the waits and the cache itself. */
+	/* Discards the shadow trees' table, the base's text, the waits and the cache itself. */
+	bind_style_trees_release(&context->trees);
 	wb_buffer_release(&context->base_text);
 	wb_vector_release(&context->waits.numbers);
 	free(context);
@@ -1155,113 +1228,346 @@ style_context_destroy(
 }
 
 /*
- * Collects the author sheets (of style elements and links, and the adopted ones) in tree order, those of the shadow
- * trees too, without recursive C traversal.  Each sheet is kept to the tree it belongs to.
+ * Brings the engine's sheets up to the shadow trees whose sets of them changed since they were collected: the sheets of the
+ * changed and gone trees are taken out of the engine and the changed trees' are put in.  *why tells why the cascade is to be
+ * made again instead (left NULL when it was brought up).
+ */
+static void
+style_context_sync(
+	struct bind_window *window,
+	struct bind_style_context *context,
+	const char **why)
+{
+	struct style_context_gathering gathering;
+	struct bind_style_trees now;
+	struct style_context_pending *pending;
+	size_t index;
+
+	/* The walk collects the changed trees' sheets and leaves the engine as it is. */
+	memset(&now, 0, sizeof(now));
+	memset(&gathering, 0, sizeof(gathering));
+	gathering.context = context;
+	gathering.window = window;
+	gathering.before = &context->trees;
+	gathering.trees = &now;
+	wb_vector_init(&gathering.pending, sizeof(struct style_context_pending));
+	wb_vector_init(&gathering.order, sizeof(struct bind_style_place));
+	style_context_sync_trees(&gathering, why);
+	wb_vector_release(&gathering.order);
+
+	/* The sheets collected are let go (the engine holds those it took in). */
+	pending = gathering.pending.items;
+	for (index = 0; index < gathering.pending.count; index++)
+		css_sheet_destroy(pending[index].sheet);
+
+	/* The list of them goes. */
+	wb_vector_release(&gathering.pending);
+
+	/* The table it was brought up to takes the old one's place, and the sheets no cascade holds any more go. */
+	if (*why == NULL) {
+		bind_style_trees_release(&context->trees);
+		context->trees = now;
+		wb_stats_add(WB_STAT_STYLE_SHADOW_SWAPS_COUNT, 1);
+		style_context_shared_trim(window);
+	} else {
+		bind_style_trees_release(&now);
+	}
+}
+
+/*
+ * The steps of style_context_sync: the walk, the decision whether the trees can be taken in and out alone, and the change of
+ * the engine's sheets.  Any failure leaves *why set, so that the cascade is made again.
+ */
+static void
+style_context_sync_trees(
+	struct style_context_gathering *gathering,
+	const char **why)
+{
+	const struct style_context_pending *pending;
+	struct wb_vector gone;
+	size_t index;
+	int error;
+
+	/* The walk that collects. */
+	error = style_context_gather(gathering);
+	if (error != 0) {
+		*why = "sheets";
+		return;
+	}
+
+	/* Whether the changed trees can be taken in and out alone, and which of them go. */
+	bind_style_trees_note_order(gathering->trees, &gathering->order);
+	wb_vector_init(&gone, sizeof(const struct dom_node *));
+	error = bind_style_trees_compare(gathering->before, gathering->trees, &gone, why);
+	if (error != 0)
+		*why = "sheets";
+
+	/* The cascade is made again instead. */
+	if (*why != NULL) {
+		wb_vector_release(&gone);
+		return;
+	}
+
+	/* Takes the old sheets out, then puts the new ones after the rest (else only the order inside one tree counts). */
+	gathering->context->stale = 1;
+	error = css_engine_remove_scopes(gathering->context->engine, gone.items, gone.count);
+	wb_vector_release(&gone);
+	pending = gathering->pending.items;
+	for (index = 0; error == 0 && index < gathering->pending.count; index++)
+		error = style_context_put(gathering->context, &pending[index]);
+
+	/* A sheet not taken out or put in leaves the engine to be made again. */
+	if (error != 0) {
+		*why = "sheets";
+		return;
+	}
+
+	/* Succeeded: the engine has the sheets of the trees as they are. */
+	gathering->context->stale = 0;
+}
+
+/*
+ * Collects the author sheets (of style elements and links, and the adopted ones) in tree order, those of the shadow trees
+ * too, without recursive C traversal, and notes each shadow tree met with its stamp.  Each sheet is kept to the tree it
+ * belongs to.  A walk that brings a cascade up takes only the sheets of the trees whose stamps changed.
  */
 static int
 style_context_gather(
-	struct bind_style_context *context,
-	struct bind_window *window)
+	struct style_context_gathering *gathering)
 {
-	struct dom_node *root;
+	struct bind_window *window;
+	struct dom_node *top;
 	struct dom_node *walk;
 	struct dom_element *element;
 	size_t index;
 	int error;
 
 	/* The walk goes on while nothing fails. */
-	error = 0;
+	window = gathering->window;
+	top = &window->document->node;
+	error = style_context_enter(gathering, top);
 
 	/* Walks only the active Document tree and the shadow trees in it, excluding detached and template trees. */
-	root = &window->document->node;
-	walk = bind_following(root, root);
+	walk = bind_following(top, top);
 	while (error == 0) {
 		/* The end of a tree: the sheets it adopted come last, and a shadow tree's walk goes on after its host. */
 		if (walk == NULL) {
-			error = style_context_adopted(context, root);
-			element = dom_shadow_host(root);
+			/* The adopted sheets have a place in the order, whether or not the tree is collected. */
+			if (dom_adopted_sheets(gathering->root) != NULL)
+				error = style_context_place(gathering, NULL);
+
+			/* They are collected when the tree's sheets are. */
+			if (error == 0 && gathering->take)
+				error = style_context_adopted(gathering);
+
+			/* The document's tree has no host: the walk is done. */
+			element = dom_shadow_host(gathering->root);
 			if (error != 0 || element == NULL)
 				break;
-			root = dom_tree_root(&element->node);
-			walk = bind_following(&element->node, root);
+
+			/* Back in the host's tree, after the host. */
+			error = style_context_enter(gathering, dom_tree_root(&element->node));
+			walk = bind_following(&element->node, gathering->root);
 			continue;
 		}
 
-		/* HTML style and link elements and SVG style elements contribute author sheets (a style element only when its type is CSS). */
+		/* The elements with sheets, and the shadow trees. */
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
-			if ((element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) ||
-			    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "style"))) {
-				if (bind_style_type_css(element))
-					error = style_context_add(context, element);
-			} else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK &&
-			    window->host.link_sheet != NULL && context->base_text.length != 0)
-				error = window->host.link_sheet(window->host.context, context->engine, element, wb_buffer_string(&context->base_text), &context->waits);
+			error = style_context_element(gathering, element);
 
 			/* The element's shadow tree comes before its children. */
-			if (element->shadow_root != NULL) {
-				css_engine_set_shadow_scopes(context->engine);
-				root = element->shadow_root;
-				walk = root;
+			if (error == 0 && element->shadow_root != NULL) {
+				/* A new cascade keeps each tree's sheets to the tree. */
+				if (gathering->before == NULL)
+					css_engine_set_shadow_scopes(gathering->context->engine);
+
+				/* The walk goes into the shadow tree. */
+				error = style_context_enter(gathering, element->shadow_root);
+				walk = element->shadow_root;
 			}
 		}
 
+		/* A failure stops the walk. */
+		if (error != 0)
+			break;
+
 		/* Advances to the next connected node in document order. */
-		walk = bind_following(walk, root);
+		walk = bind_following(walk, gathering->root);
 	}
 
 	/* The custom properties the window's scripts registered come last: such a registration wins over an @property rule. */
-	for (index = 0; error == 0 && index < window->registered_sheets.count; index++)
-		error = css_engine_add_parsed(context->engine, *(struct css_sheet **)wb_vector_at(&window->registered_sheets, index), NULL, 0);
+	for (index = 0; error == 0 && gathering->before == NULL && index < window->registered_sheets.count; index++)
+		error = css_engine_add_parsed(gathering->context->engine, *(struct css_sheet **)wb_vector_at(&window->registered_sheets, index), NULL, 0);
 
 	/* Every author sheet is ready, or the error that stopped the walk. */
 	return error;
 }
 
-/* Adds the constructed sheets the Document or a shadow root of it adopted, in the tree of that root. */
+/* Notes a place a sheet is added in, in the tree being walked (element NULL: the sheets its root adopted). */
 static int
-style_context_adopted(
-	struct bind_style_context *context,
+style_context_place(
+	struct style_context_gathering *gathering,
+	const struct dom_element *element)
+{
+	struct bind_style_place place;
+	int error;
+
+	/* The walk's order. */
+	place.root = gathering->root;
+	place.element = element;
+	error = wb_vector_push(&gathering->order, &place);
+	return error;
+}
+
+/*
+ * The walk goes into a tree, or back to it: whether its sheets are collected (a new cascade takes all; one brought up takes
+ * those of the changed shadow trees, the document's having made it be made again).  A shadow tree is noted the first time.
+ */
+static int
+style_context_enter(
+	struct style_context_gathering *gathering,
 	struct dom_node *root)
 {
+	const struct dom_shadow_root *shadow;
+	const struct bind_style_tree *old;
+	uint64_t stamp;
+	unsigned wide;
+	int changed;
+	int error;
+
+	/* The document's own sheets are collected into a new cascade only. */
+	gathering->root = root;
+	shadow = dom_shadow_of(root);
+	if (shadow == NULL) {
+		gathering->take = gathering->before == NULL;
+		return 0;
+	}
+
+	/* A shadow tree whose stamp is the one the cascade collected it with is left as it is. */
+	stamp = shadow->sheets_stamp;
+	old = NULL;
+	if (gathering->before != NULL)
+		old = bind_style_trees_find(gathering->before, root);
+
+	/* Changed unless it was collected with the same stamp. */
+	changed = 1;
+	wide = 0U;
+	if (old != NULL && old->stamp == stamp) {
+		changed = 0;
+		wide = old->wide;
+	}
+
+	/* Its sheets are collected when it changed. */
+	gathering->take = changed;
+
+	/* Noted when first met; going back to it after an inner tree keeps what its sheets have shown since. */
+	if (bind_style_trees_find(gathering->trees, root) != NULL)
+		return 0;
+
+	/* Notes it in the table of the walk. */
+	error = bind_style_trees_put(gathering->trees, root, stamp, wide);
+	return error;
+}
+
+/* Collects the sheet of a style element or a link of the tree being walked, if its sheets are collected. */
+static int
+style_context_element(
+	struct style_context_gathering *gathering,
+	struct dom_element *element)
+{
+	struct bind_window *window;
+	int style;
+	int link;
+	int css;
+	int error;
+
+	/* HTML style elements and SVG style elements, and HTML links, are where sheets are. */
+	style = (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) ||
+	    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "style"));
+	link = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK;
+	if (!style && !link)
+		return 0;
+
+	/* Its place in the order, whether or not its tree is collected. */
+	error = style_context_place(gathering, element);
+	if (error != 0)
+		return error;
+
+	/* A tree left as it is. */
+	if (!gathering->take)
+		return 0;
+
+	/* A style element contributes an author sheet only when its type is CSS. */
+	if (style) {
+		/* Another type contributes nothing. */
+		css = bind_style_type_css(element);
+		if (!css)
+			return 0;
+
+		/* Collects the element's sheet. */
+		error = style_context_add(gathering, element, NULL);
+		return error;
+	}
+
+	/* A tree with a link is not taken in or out alone: the sheet may not be there yet, or never come. */
+	style_context_note_wide(gathering, CSS_SHEET_WIDE_LINK);
+	window = gathering->window;
+	if (gathering->before != NULL || window->host.link_sheet == NULL || gathering->context->base_text.length == 0)
+		return 0;
+
+	/* The host puts the linked sheet in the new cascade. */
+	error = window->host.link_sheet(window->host.context, gathering->context->engine, element, wb_buffer_string(&gathering->context->base_text), &gathering->context->waits);
+	return error;
+}
+
+/* Collects the constructed sheets the tree being walked (the Document or a shadow root of it) adopted, in its tree. */
+static int
+style_context_adopted(
+	struct style_context_gathering *gathering)
+{
 	const struct dom_adopted *adopted;
-	size_t before;
+	struct dom_node *scope;
 	size_t index;
 	int error;
 
 	/* Most trees adopted none. */
-	adopted = dom_adopted_sheets(root);
+	adopted = dom_adopted_sheets(gathering->root);
 	if (adopted == NULL)
 		return 0;
 
-	/* Each sheet's own element is in no tree: a sheet that was added is put in the root's (NULL for the Document's). */
+	/* Each sheet's own element is in no tree: its sheet is put in the root's (NULL for the Document's). */
+	scope = NULL;
+	if (dom_shadow_of(gathering->root) != NULL)
+		scope = gathering->root;
 	for (index = 0; index < adopted->count; index++) {
-		before = css_engine_sheet_count(context->engine);
-		error = style_context_add(context, adopted->elements[index]);
+		error = style_context_add(gathering, adopted->elements[index], scope);
 		if (error != 0)
 			return error;
-		if (css_engine_sheet_count(context->engine) != before)
-			css_engine_set_scope(context->engine, dom_shadow_of(root) != NULL ? root : NULL);
 	}
 
 	/* Succeeded: the tree has the sheets it adopted. */
 	return 0;
 }
 
-/* Adds one style element's sheet to the context's engine, parsed now or before. */
+/* Takes one style element's sheet, parsed now or before: into the engine of a new cascade, or among those to be put in. */
 static int
 style_context_add(
-	struct bind_style_context *context,
-	struct dom_element *element)
+	struct style_context_gathering *gathering,
+	struct dom_element *element,
+	struct dom_node *scope)
 {
+	struct bind_style_context *context;
+	struct style_context_pending pending;
 	struct wb_units units;
 	struct css_sheet *sheet;
 	const struct css_media *media;
-	size_t first;
+	unsigned wide;
 	int mine;
 	int error;
 
 	/* Primary and managed-child rendering share the actual native inline source association. */
+	context = gathering->context;
 	wb_units_init(&units);
 	error = bind_style_sheet_source(element, &units);
 	if (error != 0) {
@@ -1282,10 +1588,25 @@ style_context_add(
 	/* Parses the style element's media attribute into engine-owned storage. */
 	error = style_context_media(context, element, &media);
 
-	/* Adds the author sheet after all preceding sheets in tree order; the engine holds it. */
-	first = css_engine_sheet_count(context->engine);
-	if (error == 0)
-		error = css_engine_add_parsed(context->engine, sheet, &media, 1U);
+	/* The sheet as it goes into the cascade. */
+	memset(&pending, 0, sizeof(pending));
+	pending.sheet = sheet;
+	pending.media = media;
+	pending.owner = element;
+	pending.scope = scope;
+	wide = css_sheet_wide(sheet);
+	style_context_note_wide(gathering, wide);
+
+	/* A new cascade takes it now; one brought up takes it after the old ones are out, and holds it until then. */
+	if (error == 0 && gathering->before == NULL) {
+		error = style_context_put(context, &pending);
+	} else if (error == 0) {
+		/* Waits in the list, which holds it. */
+		(void)css_sheet_hold(sheet);
+		error = wb_vector_push(&gathering->pending, &pending);
+		if (error != 0)
+			css_sheet_destroy(sheet);
+	}
 
 	/* A sheet the table did not take is let go here, whether the engine holds it or not. */
 	if (mine)
@@ -1293,11 +1614,46 @@ style_context_add(
 	if (error != 0)
 		return error;
 
-	/* Its selectors stay in the tree of the element, whose parent is the root of its implicit @scope. */
-	css_engine_set_owner_from(context->engine, first, element);
-
 	/* Succeeded: this sheet participates under its media list. */
 	return 0;
+}
+
+/* Adds a collected sheet after those of the engine, in the tree of its element or of the root that adopted it. */
+static int
+style_context_put(
+	struct bind_style_context *context,
+	const struct style_context_pending *pending)
+{
+	size_t first;
+	int error;
+
+	/* The engine holds it from here. */
+	first = css_engine_sheet_count(context->engine);
+	error = css_engine_add_parsed(context->engine, pending->sheet, &pending->media, 1U);
+	if (error != 0)
+		return error;
+
+	/* Its selectors stay in the tree of the element, whose parent is the root of its implicit @scope, or of the root that adopted it. */
+	css_engine_set_owner_from(context->engine, first, pending->owner);
+	if (pending->scope != NULL)
+		css_engine_set_scope(context->engine, pending->scope);
+
+	/* Succeeded: the sheet is the engine's last. */
+	return 0;
+}
+
+/* Notes what of the sheets of the shadow tree being walked reaches past it (nothing for the document's tree). */
+static void
+style_context_note_wide(
+	struct style_context_gathering *gathering,
+	unsigned wide)
+{
+	struct bind_style_tree *tree;
+
+	/* The document's sheets are never taken in or out alone. */
+	tree = bind_style_trees_find(gathering->trees, gathering->root);
+	if (tree != NULL)
+		tree->wide |= wide;
 }
 
 /*
@@ -1471,6 +1827,8 @@ style_context_shared_trim(
 		shared[kept] = shared[index];
 		kept++;
 	}
+
+	/* The entries left are those still in use. */
 	window->shared_sheets.count = kept;
 }
 

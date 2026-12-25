@@ -247,11 +247,18 @@ static const struct fdt_extension_name extension_names[] = {
 /*
  * The base extensions a hart needs to run the system, by their letters: the
  * kernel is built for rv64imac and the userland for rv64gc, that is imafdc.
+ * A build for a machine whose harts have no compressed instructions defines
+ * RISCV64_SYSTEM_WITHOUT_C: its kernel and userland are built without them,
+ * so imafd is all it needs.
  *
- * Values referenced: the -march of platform/riscv64/vmunix.mk and of
- * platform/riscv64/userland.mk.
+ * Values referenced: the -march of mk/platform-vf2/vmunix.mk, of
+ * mk/platform-vf2/libc.mk and of mk/platform-vf2/programs.mk.
  */
+#ifdef RISCV64_SYSTEM_WITHOUT_C
+static const char system_base_letters[] = "imafd";
+#else
 static const char system_base_letters[] = "imafdc";
+#endif
 
 /*
  * The width a riscv,isa string must start with, and the letters its

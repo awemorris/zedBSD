@@ -16,6 +16,7 @@
  */
 
 #include "kern/vm-object.h"
+#include "kern/backing-claim.h"
 #include "kern/buf.h"
 #include "kern/disk.h"
 #include "kern/inode.h"
@@ -97,6 +98,11 @@ vm_object_io_max_pages(
  * long.  The disk is admitted as a cached access (against detach and
  * reload) from the start to the finish.  A start that fails holds nothing
  * and needs no finish.
+ *
+ * A write is always the file system's own: every run comes from a file's
+ * data_map, on the disk of the file's mount.  It is marked as such, so that
+ * a volume that also holds a swap file or a loop image takes it; the blocks
+ * of that file stay refused.
  */
 int
 vm_object_io_start(
@@ -108,6 +114,7 @@ vm_object_io_start(
 	unsigned page_count,
 	const struct io_context *context)
 {
+	struct backing_mutation_guard guard;
 	uint64_t byte_offset;
 	uint64_t block;
 	uint32_t count;
@@ -152,6 +159,15 @@ vm_object_io_start(
 	if (error != 0)
 		return error;
 
+	/* Marks a write as the file system's own; the request it starts keeps the mark. */
+	if (op == BIO_WRITE) {
+		error = backing_mutation_begin_disk_filesystem(disk, block, count, &guard);
+		if (error != 0) {
+			io_release(io);
+			return error;
+		}
+	}
+
 	/*
 	 * A disk that moves page lists takes the pages themselves; any other
 	 * disk gets one contiguous bounce for the whole run.
@@ -162,6 +178,10 @@ vm_object_io_start(
 	} else {
 		error = io_start_bounce(io, disk, block, count, context);
 	}
+
+	/* The request has its own reservation until the finish. */
+	if (op == BIO_WRITE)
+		backing_mutation_end(&guard);
 
 	/* Gives back what a refused start held. */
 	if (error != 0) {

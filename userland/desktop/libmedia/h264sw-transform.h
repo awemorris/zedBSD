@@ -39,11 +39,16 @@
  * The scaling functions of a picture (8.5.9): LevelScale4x4( m, i, j )
  * for each of the six 4x4 lists (index as ScalingList4x4: Intra Y, Cb,
  * Cr, Inter Y, Cb, Cr) and m = qP % 6, and LevelScale8x8 for the two
- * 8x8 lists (Intra Y, Inter Y), in raster order.
+ * 8x8 lists (Intra Y, Inter Y), in raster order.  narrow is 1 when every
+ * value of both tables is within -65535 .. 65535, so that the product of
+ * a level and a value fits int32_t (the residual entries of h264sw-dsp.h
+ * take only such values); 0 sends the block through the C code, which has
+ * a wide path.
  */
 struct h264sw_levelscale {
 	int32_t scale4x4[6][6][16];
 	int32_t scale8x8[2][6][64];
+	int narrow;
 };
 
 /*
@@ -140,5 +145,26 @@ void h264sw_chroma_dc(int32_t *dc, int32_t scale00, int qp);
  * Clip1( pred + residual ) with Clip1 to 0..255; out may be pred.
  */
 void h264sw_add_residual(const uint8_t *pred, size_t pred_stride, const int32_t *residual, unsigned size, uint8_t *out, size_t out_stride);
+
+/*
+ * Adds the residual of one 4x4 block to the samples at dst, the C entry of
+ * the table's residual4x4 (8.5.6, 8.5.12, 8.5.14).
+ *
+ * coeffs are the block's 16 levels in scan order, or NULL for a block that
+ * has only a DC.  When dc_present, dc is the block's DC already scaled by
+ * 8.5.10 or 8.5.11 and replaces the first coefficient; otherwise the first
+ * level is scaled like the others.  scale is LevelScale4x4 of the block's
+ * list at qp % 6 and may hold any value (a value too large for int32_t
+ * takes the wide path of h264sw_scale4x4).
+ */
+void h264sw_residual4x4_c(const int16_t *coeffs, int dc_present, int32_t dc, const int32_t *scale, int qp, uint8_t *dst, size_t stride);
+
+/*
+ * Adds the residual of one 8x8 block of 64 levels in scan order to the
+ * samples at dst, the C entry of the table's residual8x8 (8.5.7, 8.5.13,
+ * 8.5.14).  scale is LevelScale8x8 of the block's list at qp % 6 and may
+ * hold any value, as in h264sw_residual4x4_c.
+ */
+void h264sw_residual8x8_c(const int16_t *coeffs, const int32_t *scale, int qp, uint8_t *dst, size_t stride);
 
 #endif

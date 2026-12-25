@@ -95,9 +95,11 @@ struct h264sw_sub_mb_type {
  * after it, the deblocking filter and the pictures after it.
  *
  * The decoder keeps an array of these, one per macroblock address, for
- * the picture being decoded; every entry is reset with h264sw_mb_reset(
- * entry, -1 ) at the start of each picture, and again with the slice's
- * number when its macroblock is decoded; it is read until the picture is
+ * the picture being decoded.  At the start of each picture only slice is
+ * set, to -1, and the other fields keep what an earlier picture left: an
+ * entry whose slice is -1 has no other field that may be read.  The
+ * entry is reset with h264sw_mb_reset and the slice's number when its
+ * macroblock is decoded or concealed; it is read until the picture is
  * deblocked and its motion copied into its frame.
  *
  * slice: the number, within the picture, of the slice the macroblock
@@ -143,8 +145,8 @@ struct h264sw_sub_mb_type {
  *   horizontal, 1 vertical], capped at 255, for the CABAC context of mvd
  *   (9.3.3.1.1.7); 0 where no mvd was sent (skip, direct, intra).
  * motion: the motion vectors, reference indices, reference frames and
- *   intra flag (h264sw-frame.h), copied into the frame when the picture
- *   is done.
+ *   intra flag (h264sw-frame.h), copied into the frame for the direct
+ *   prediction of later pictures.
  */
 struct h264sw_mb {
 	int32_t slice;

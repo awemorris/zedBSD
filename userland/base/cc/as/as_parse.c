@@ -33,11 +33,11 @@
 /* The longest "#line" number a line marker may carry; a larger one is not taken for a marker. */
 #define AS_LINE_MARKER_MAX 999999999UL
 
-static void as_ctx_init(struct as_ctx *ctx, const struct zc_target *target, const struct as_target_ops *ops, struct zc_obj *obj, struct zc_diag *diag);
+static void as_ctx_init(struct as_ctx *ctx, const struct zc_target *target, const struct as_target_ops *ops, unsigned text_flags, struct zc_obj *obj, struct zc_diag *diag);
 static void as_ctx_free(struct as_ctx *ctx);
 static int as_process_text(struct as_ctx *ctx, const char *source_name, const char *text, size_t length);
-static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, int near_branches, struct zc_obj *obj, struct zc_diag *diag);
-static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, struct zc_diag *finish_diag, int *finished);
+static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, unsigned text_flags, struct zc_obj *obj, struct zc_diag *diag);
+static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, unsigned text_flags, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, struct zc_diag *finish_diag, int *finished);
 static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
 static int as_blank_comments(struct as_ctx *ctx, char *text, size_t start, size_t length, unsigned long *joined);
 static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
@@ -45,6 +45,9 @@ static int as_label_char(int c);
 static int as_statement(struct as_ctx *ctx, const char *text, size_t length);
 static uint64_t as_instruction_alignment(const struct as_ctx *ctx);
 static void as_align_for_instructions(struct as_ctx *ctx);
+static void as_check_instruction_place(struct as_ctx *ctx);
+static int as_marks_code(const struct as_ctx *ctx);
+static void as_note_code_map(struct as_ctx *ctx, const struct zc_obj_section *section);
 static int as_labels(struct as_ctx *ctx, struct as_lexer *lex);
 static int as_assignment(struct as_ctx *ctx, const struct as_token *name, struct as_lexer *lex);
 static int as_define_numeric_label(struct as_ctx *ctx, uint64_t number);
@@ -103,8 +106,8 @@ as_assemble_with_paths(
 }
 
 /*
- * Assembles the text the compiler wrote into obj, in one pass with every
- * branch near when near_branches is set.
+ * Assembles the text the compiler wrote into obj, with the AS_TEXT_* flags
+ * the compiler asks for.
  */
 int
 as_assemble_compiled(
@@ -114,7 +117,7 @@ as_assemble_compiled(
 	const struct zc_target *target,
 	const char *const *include_dirs,
 	size_t include_dir_count,
-	int near_branches,
+	unsigned text_flags,
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
@@ -129,7 +132,7 @@ as_assemble_compiled(
 	}
 
 	/* Assembles with the CPU's own operation table. */
-	status = as_assemble_run(source_name, text, length, target, ops, include_dirs, include_dir_count, near_branches, obj, diag);
+	status = as_assemble_run(source_name, text, length, target, ops, include_dirs, include_dir_count, text_flags, obj, diag);
 	if (status != 0)
 		return -1;
 
@@ -237,7 +240,7 @@ as_assemble_ops(
 	int status;
 
 	/* Assembles with no directory for .incbin to search besides the current one. */
-	status = as_assemble_run(source_name, text, length, target, ops, NULL, 0, 0, obj, diag);
+	status = as_assemble_run(source_name, text, length, target, ops, NULL, 0, 0U, obj, diag);
 	if (status != 0)
 		return -1;
 
@@ -334,6 +337,9 @@ as_emit_bytes(
 
 	section = zc_obj_section_at(ctx->obj, ctx->current);
 
+	/* The first bytes of an executable section, and each change between instructions and data, are marked for the tools that read the code. */
+	as_note_code_map(ctx, section);
+
 	/* A section with no contents in the file (.bss) only grows, and only by zeros. */
 	if (section->type == ZC_SHT_NOBITS) {
 		for (index = 0;
@@ -351,6 +357,17 @@ as_emit_bytes(
 	/* Appends the bytes to the contents and keeps the size equal to their length. */
 	zc_buf_append(&section->data, bytes, size);
 	section->size = section->data.length;
+}
+
+/*
+ * Returns the AS_TEXT_* flags of the assembly.
+ */
+unsigned
+as_text_flags(
+	const struct as_ctx *ctx)
+{
+	/* The flags the assembly was started with. */
+	return ctx->text_flags;
 }
 
 /*
@@ -605,6 +622,7 @@ as_ctx_init(
 	struct as_ctx *ctx,
 	const struct zc_target *target,
 	const struct as_target_ops *ops,
+	unsigned text_flags,
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
@@ -616,6 +634,7 @@ as_ctx_init(
 	ctx->ops = ops;
 	ctx->obj = obj;
 	ctx->diag = diag;
+	ctx->text_flags = text_flags;
 	zc_intern_init(&ctx->names);
 	zc_vec_init(&ctx->symbols, sizeof(struct as_symbol));
 	zc_hash_init(&ctx->symbol_index);
@@ -624,6 +643,8 @@ as_ctx_init(
 	zc_vec_init(&ctx->relax_seen, sizeof(struct as_relax_seen));
 	zc_vec_init(&ctx->varying, sizeof(size_t));
 	zc_vec_init(&ctx->literals, sizeof(struct as_literal));
+	zc_vec_init(&ctx->code_maps, sizeof(struct as_code_map));
+	zc_vec_init(&ctx->code_map_state, sizeof(int));
 	as_macro_init(ctx);
 
 	/* The object carries the target's header flags. */
@@ -649,7 +670,7 @@ as_assemble_run(
 	const struct as_target_ops *ops,
 	const char *const *include_dirs,
 	size_t include_dir_count,
-	int near_branches,
+	unsigned text_flags,
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
@@ -661,8 +682,8 @@ as_assemble_run(
 	int status;
 
 	/* A CPU whose instructions have one length, and a text that keeps every branch near, are assembled in one pass, straight into the object. */
-	if (!ops->may_relax || near_branches != 0) {
-		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, NULL, NULL, NULL);
+	if (!ops->may_relax || (text_flags & AS_TEXT_NEAR_BRANCHES) != 0) {
+		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, text_flags, obj, diag, NULL, NULL, NULL);
 		if (status != 0)
 			return -1;
 		return 0;
@@ -681,7 +702,7 @@ as_assemble_run(
 		muted.warnings_suppressed = diag->warnings_suppressed;
 		relax.changed = 0;
 		finished = 0;
-		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, &scratch, &muted, &relax, diag, &finished);
+		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, text_flags, &scratch, &muted, &relax, diag, &finished);
 
 		/* A trial that changed nothing and said nothing was finished as the real pass: its object is the answer. */
 		if (finished) {
@@ -704,7 +725,7 @@ as_assemble_run(
 	}
 
 	/* The trial said something, so the real pass runs again to say it: it writes the object and the messages. */
-	status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, &relax, NULL, NULL);
+	status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, text_flags, obj, diag, &relax, NULL, NULL);
 	zc_vec_free(&relax.items);
 	if (status != 0)
 		return -1;
@@ -729,6 +750,7 @@ as_run_pass(
 	const struct as_target_ops *ops,
 	const char *const *include_dirs,
 	size_t include_dir_count,
+	unsigned text_flags,
 	struct zc_obj *obj,
 	struct zc_diag *diag,
 	struct as_relax_state *relax,
@@ -743,7 +765,7 @@ as_run_pass(
 	warnings_before = diag->warning_count;
 
 	/* Prepares the assembler state with the default sections. */
-	as_ctx_init(&ctx, target, ops, obj, diag);
+	as_ctx_init(&ctx, target, ops, text_flags, obj, diag);
 
 	/* Lends the state the directories .incbin searches, for this assembly only, and the choices of the earlier passes. */
 	ctx.include_dirs = include_dirs;
@@ -824,6 +846,8 @@ as_ctx_free(
 	zc_vec_free(&ctx->relax_seen);
 	zc_vec_free(&ctx->varying);
 	zc_vec_free(&ctx->literals);
+	zc_vec_free(&ctx->code_maps);
+	zc_vec_free(&ctx->code_map_state);
 	as_macro_free_all(ctx);
 	zc_intern_free(&ctx->names);
 
@@ -1389,7 +1413,10 @@ as_statement(
 	} else {
 		/* Any other name is the mnemonic of an instruction, which the target encodes. */
 		name = zc_xstrndup(token.text, token.length);
+		as_check_instruction_place(ctx);
+		ctx->writing_code = 1;
 		status = ctx->ops->instruction(ctx, name, &lex);
+		ctx->writing_code = 0;
 		free(name);
 		if (status == 0)
 			as_align_for_instructions(ctx);
@@ -1419,7 +1446,7 @@ static uint64_t
 as_instruction_alignment(
 	const struct as_ctx *ctx)
 {
-	/* The smallest instruction of each CPU: riscv64 has the compressed ones, and an x86 instruction may begin anywhere. */
+	/* The smallest instruction of each CPU: riscv64 has the compressed ones unless the architecture leaves them out, and an x86 instruction may begin anywhere. */
 	switch (ctx->target->arch) {
 	case ZC_ARCH_ARM64:
 	case ZC_ARCH_PPC32:
@@ -1427,12 +1454,79 @@ as_instruction_alignment(
 		return 4;
 
 	case ZC_ARCH_RISCV64:
+		/* Without the compressed instructions every instruction is four bytes. */
+		if ((ctx->text_flags & AS_TEXT_NO_COMPRESSED) != 0)
+			return 4;
+		return 2;
+
 	case ZC_ARCH_M68K:
 		return 2;
 
 	default:
 		return 1;
 	}
+}
+
+/* Tells whether the object of the target marks where instructions and data begin in its code: 1 or 0. */
+static int
+as_marks_code(
+	const struct as_ctx *ctx)
+{
+	/* The mapping symbols of the RISC-V psABI. */
+	if (ctx->target->arch == ZC_ARCH_RISCV64)
+		return 1;
+
+	/* The other targets' objects carry none. */
+	return 0;
+}
+
+/*
+ * Records a mapping symbol before the bytes about to be written to an
+ * executable section, when they are the first of the section or change from
+ * instructions to data or back.
+ *
+ * Values referenced: [RVPSABI] "Mapping Symbol": $x begins a region of
+ * instructions, $d a region of data.
+ */
+static void
+as_note_code_map(
+	struct as_ctx *ctx,
+	const struct zc_obj_section *section)
+{
+	struct as_code_map *map;
+	int *state;
+	int kind;
+	int marks;
+
+	/* Only the code of a section of a target that marks it. */
+	marks = as_marks_code(ctx);
+	if (marks == 0)
+		return;
+	if (section->type != ZC_SHT_PROGBITS || (section->flags & ZC_SHF_EXECINSTR) == 0)
+		return;
+
+	/* The state of a section that has not been written yet is nothing. */
+	while (ctx->code_map_state.count <= (size_t)ctx->current) {
+		state = zc_vec_push(&ctx->code_map_state);
+		*state = 0;
+	}
+	state = zc_vec_at(&ctx->code_map_state, ctx->current);
+
+	/* Instructions are 1, data 2; the same kind as before needs no mark. */
+	kind = 2;
+	if (ctx->writing_code != 0)
+		kind = 1;
+	if (*state == kind)
+		return;
+	*state = kind;
+
+	/* Notes where the new region begins. */
+	map = zc_vec_push(&ctx->code_maps);
+	map->section = ctx->current;
+	map->offset = section->data.length;
+	map->is_code = 0;
+	if (kind == 1)
+		map->is_code = 1;
 }
 
 /*
@@ -1452,6 +1546,40 @@ as_align_for_instructions(
 	alignment = as_instruction_alignment(ctx);
 	if (section->align < alignment)
 		section->align = alignment;
+}
+
+/*
+ * Refuses an instruction about to be written off a multiple of four in an
+ * assembly without the compressed instructions: the CPU it is for takes an
+ * exception at a jump there.  Only data leaves such a place, so the error is
+ * reported at the first instruction after it and not at those that follow.
+ */
+static void
+as_check_instruction_place(
+	struct as_ctx *ctx)
+{
+	const int *state;
+	uint64_t offset;
+
+	/* Only riscv64 without the compressed instructions. */
+	if (ctx->target->arch != ZC_ARCH_RISCV64)
+		return;
+	if ((ctx->text_flags & AS_TEXT_NO_COMPRESSED) == 0)
+		return;
+
+	/* A multiple of four is where an instruction belongs. */
+	offset = as_offset(ctx);
+	if (offset % 4 == 0)
+		return;
+
+	/* After another instruction of the section (state 1) the error has been reported. */
+	if (ctx->code_map_state.count > (size_t)ctx->current) {
+		state = zc_vec_at(&ctx->code_map_state, ctx->current);
+		if (*state == 1)
+			return;
+	}
+
+	zc_error(ctx->diag, &ctx->loc, "an instruction must begin on a multiple of four bytes, since the CPU does not run compressed instructions");
 }
 
 /* Defines the labels at the start of a statement. */

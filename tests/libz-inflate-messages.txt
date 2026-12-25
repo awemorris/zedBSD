@@ -1,0 +1,16 @@
+1	the first two bytes are not a valid zlib header
+2	the data is compressed by a method other than deflate
+3	the header asks for a larger window than zlib allows
+4	the data needs a preset dictionary, which is not supported
+5	a compressed block is of the reserved type
+6	an uncompressed block has a length that contradicts itself
+7	a block declares more literal and length codes than exist
+8	the table that describes a block's code lengths is broken
+9	a block has no code to mark where it ends
+10	the code lengths of a block do not make a usable code
+11	a run of repeated code lengths has no start or is too long
+12	the data holds a code that stands for no byte or length
+13	the data holds a code that stands for no distance
+14	a copy reaches back to before the start of the data
+15	the checksum does not match, so the data is damaged
+16	internal error: the fixed code tables could not be built

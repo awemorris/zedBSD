@@ -226,8 +226,9 @@ show_name(
 	if (strcmp(name, "hw.diskstats") == 0)
 		return show_diskstats();
 
-	/* How far the PowerVR driver has come: a NUL-terminated text of any length. */
-	if (strcmp(name, "hw.gpu.powervr.stages") == 0) {
+	/* How far the PowerVR driver has come, or what the VideoCore driver's pool holds: a NUL-terminated text of any length. */
+	if (strcmp(name, "hw.gpu.powervr.stages") == 0 ||
+	    strcmp(name, "hw.gpu.v3d.pool") == 0) {
 		unsigned char *text;
 		size_t text_length;
 
