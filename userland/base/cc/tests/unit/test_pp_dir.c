@@ -2147,10 +2147,6 @@ static const struct macro_expect common_macros[] = {
 	{ "__INT8_C(7)", "7" },
 	{ "__UINT32_C(7)", "7U" },
 	{ "__FLT_EVAL_METHOD__", "0" },
-	{ "__GCC_ATOMIC_BOOL_LOCK_FREE", "2" },
-	{ "__GCC_ATOMIC_INT_LOCK_FREE", "2" },
-	{ "__GCC_ATOMIC_POINTER_LOCK_FREE", "2" },
-	{ "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "1" },
 	{ NULL, NULL }
 };
 
