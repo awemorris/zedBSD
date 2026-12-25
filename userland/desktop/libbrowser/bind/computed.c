@@ -122,6 +122,9 @@ enum computed_property {
 	COMPUTED_BREAK_BEFORE,
 	COMPUTED_BREAK_AFTER,
 	COMPUTED_BREAK_INSIDE,
+	COMPUTED_PAGE_BREAK_BEFORE,
+	COMPUTED_PAGE_BREAK_AFTER,
+	COMPUTED_PAGE_BREAK_INSIDE,
 	COMPUTED_FLEX_DIRECTION,
 	COMPUTED_FLEX_WRAP,
 	COMPUTED_FLEX_GROW,
@@ -773,6 +776,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "break-before", COMPUTED_BREAK_BEFORE },
 	{ "break-after", COMPUTED_BREAK_AFTER },
 	{ "break-inside", COMPUTED_BREAK_INSIDE },
+	{ "page-break-before", COMPUTED_PAGE_BREAK_BEFORE },
+	{ "page-break-after", COMPUTED_PAGE_BREAK_AFTER },
+	{ "page-break-inside", COMPUTED_PAGE_BREAK_INSIDE },
 	{ "orphans", COMPUTED_ORPHANS },
 	{ "widows", COMPUTED_WIDOWS },
 	{ "-webkit-line-clamp", COMPUTED_LINE_CLAMP },
@@ -5210,6 +5216,21 @@ computed_write_keyword(
 		error = computed_name(computed_breaks, 14, style->break_after, out);
 		break;
 	case COMPUTED_BREAK_INSIDE:
+		error = computed_name(computed_breaks, 14, style->break_inside, out);
+		break;
+	case COMPUTED_PAGE_BREAK_BEFORE:
+		if (style->break_before == 5)
+			error = computed_ascii("always", out);
+		else
+			error = computed_name(computed_breaks, 14, style->break_before, out);
+		break;
+	case COMPUTED_PAGE_BREAK_AFTER:
+		if (style->break_after == 5)
+			error = computed_ascii("always", out);
+		else
+			error = computed_name(computed_breaks, 14, style->break_after, out);
+		break;
+	case COMPUTED_PAGE_BREAK_INSIDE:
 		error = computed_name(computed_breaks, 14, style->break_inside, out);
 		break;
 	case COMPUTED_CAPTION_SIDE:
