@@ -163,7 +163,7 @@ const char css_user_agent_sheet[] =
 	"input[type=range]:disabled { background-color: transparent; color: #c5c5c5; }\n"
 	"input[type=file], input[type=color], input[type=date], input[type=datetime-local],"
 	" input[type=month], input[type=week], input[type=time] { cursor: default; }\n"
-	"select { border: 1px outset light-dark(#767676, #858585); background-color: Field; cursor: default; }\n"
+	"select { border: 1px outset light-dark(#767676, #858585); background-color: Field; box-sizing: border-box; cursor: default; }\n"
 	"label { cursor: default; }\n"
 	"optgroup { font-weight: bolder; }\n"
 	"option { font-weight: normal; display: block; padding-inline: 2px; padding-block: 0 1px; white-space: nowrap;"
