@@ -66,6 +66,9 @@ static int pointer_release_capture(struct page *page, struct page_pointer_state 
 static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
 static size_t pointer_user_chain(struct page *page, struct dom_node *target, struct dom_element **items);
 static void pointer_user_set(struct page_user_chain *kept, struct dom_element *const *items, size_t count, unsigned state);
+static void pointer_user_sweep(struct page *page, struct page_user_chain *kept, unsigned states);
+static int pointer_top_layer(const struct dom_element *element);
+static size_t pointer_focus_chain(struct dom_element *element, struct dom_element **items);
 static size_t pointer_kept_start(const struct page_pointer_state *state, size_t level);
 static size_t pointer_kept_count(const struct page_pointer_state *state, size_t start);
 static void pointer_keep_chain(struct page_pointer_state *state, size_t level, struct dom_node **chain, size_t count);
@@ -240,27 +243,97 @@ void
 page_user_sweep(
 	struct page *page)
 {
-	struct page_user_chain *kept;
-	struct dom_element *element;
-	size_t count;
-	size_t at;
-	int shown;
+	/* The mouse's chain, then the focus's. */
+	pointer_user_sweep(page, &page->hover, DOM_USER_HOVER);
+	pointer_user_sweep(page, &page->focus_within, DOM_USER_FOCUS | DOM_USER_FOCUS_VISIBLE | DOM_USER_FOCUS_WITHIN);
+}
 
-	/* The elements the page still shows stay, in their order. */
-	kept = &page->hover;
+/*
+ * Gives the states of the focus to the elements around the focused one (NULL: none), and takes them from the ones that had them:
+ * :focus-within to all of them, :focus to it and the hosts of the shadow trees it is in (whole; not when it only stands for a part
+ * of it), and :focus-visible to it (visible).  While none is focused, the elements around both the one before and the one the
+ * focus goes to (coming, NULL: none) keep :focus-within.
+ */
+void
+page_focus_set(
+	struct page *page,
+	struct dom_element *focused,
+	int whole,
+	int visible,
+	struct dom_element *coming)
+{
+	struct dom_element *items[PAGE_POINTER_CHAIN_MAX];
+	uint8_t wanted[PAGE_POINTER_CHAIN_MAX];
+	struct page_user_chain *kept;
+	struct dom_element *host;
+	unsigned lost;
+	size_t count;
+	size_t listed;
+	size_t at;
+	size_t old;
+
+	/* The elements around the focused one, each of which the focus is within. */
+	kept = &page->focus_within;
 	count = 0;
-	for (at = 0; at < kept->count; at++) {
-		element = kept->items[at];
-		shown = pointer_shown(page, &element->node);
-		if (!shown) {
-			dom_element_set_user_state(element, DOM_USER_HOVER, 0);
-			continue;
-		}
-		kept->items[count] = element;
-		count++;
+	if (focused != NULL) {
+		count = pointer_focus_chain(focused, items);
+		for (at = 0; at < count; at++)
+			wanted[at] = DOM_USER_FOCUS_WITHIN;
 	}
 
-	/* The places past them hold nothing. */
+	/* The focused element itself has the focus, and it alone shows it. */
+	if (focused != NULL && whole) {
+		wanted[0] |= DOM_USER_FOCUS;
+		if (visible)
+			wanted[0] |= DOM_USER_FOCUS_VISIBLE;
+
+		/* So do the hosts of the shadow trees it is in, those of them among the elements around it. */
+		host = dom_shadow_host(dom_tree_root(&focused->node));
+		while (host != NULL) {
+			for (at = 0; at < count; at++) {
+				if (items[at] == host)
+					wanted[at] |= DOM_USER_FOCUS;
+			}
+			host = dom_shadow_host(dom_tree_root(&host->node));
+		}
+	}
+
+	/* On the way to another element, the ones around it that the focus is within already stay so. */
+	if (focused == NULL && coming != NULL) {
+		listed = pointer_focus_chain(coming, items);
+		for (at = 0; at < listed; at++) {
+			/* Looks for the element among the ones that had the focus within. */
+			for (old = 0; old < kept->count; old++) {
+				if (kept->items[old] == items[at])
+					break;
+			}
+			if (old == kept->count)
+				continue;
+			items[count] = items[at];
+			wanted[count] = DOM_USER_FOCUS_WITHIN;
+			count++;
+		}
+	}
+
+	/* The old ones lose what they are to have no more, each in one write. */
+	for (old = 0; old < kept->count; old++) {
+		lost = DOM_USER_FOCUS | DOM_USER_FOCUS_VISIBLE | DOM_USER_FOCUS_WITHIN;
+		for (at = 0; at < count; at++) {
+			if (items[at] == kept->items[old]) {
+				lost &= ~(unsigned)wanted[at];
+				break;
+			}
+		}
+		dom_element_set_user_state(kept->items[old], lost, 0);
+	}
+
+	/* The new ones get what they are to have, each in one write. */
+	for (at = 0; at < count; at++)
+		dom_element_set_user_state(items[at], wanted[at], 1);
+
+	/* The chain is the one the page gave the states to. */
+	for (at = 0; at < count; at++)
+		kept->items[at] = items[at];
 	for (at = count; at < kept->count; at++)
 		kept->items[at] = NULL;
 	kept->count = count;
@@ -688,6 +761,82 @@ pointer_user_set(
 	for (at = count; at < kept->count; at++)
 		kept->items[at] = NULL;
 	kept->count = count;
+}
+
+/* Takes the states of a chain from the elements the page no longer shows, and drops them from it. */
+static void
+pointer_user_sweep(
+	struct page *page,
+	struct page_user_chain *kept,
+	unsigned states)
+{
+	struct dom_element *element;
+	size_t count;
+	size_t at;
+	int shown;
+
+	/* The elements the page still shows stay, in their order. */
+	count = 0;
+	for (at = 0; at < kept->count; at++) {
+		element = kept->items[at];
+		shown = pointer_shown(page, &element->node);
+		if (!shown) {
+			dom_element_set_user_state(element, states, 0);
+			continue;
+		}
+		kept->items[count] = element;
+		count++;
+	}
+
+	/* The places past them hold nothing. */
+	for (at = count; at < kept->count; at++)
+		kept->items[at] = NULL;
+	kept->count = count;
+}
+
+/* Tells whether an element is in the top layer: a shown popover, a modal dialog, or a fullscreen element. */
+static int
+pointer_top_layer(
+	const struct dom_element *element)
+{
+	if (element->popover_open)
+		return 1;
+	if (element->dialog_modal)
+		return 1;
+	if (element->fullscreen)
+		return 1;
+	return 0;
+}
+
+/*
+ * Lists the elements around an element in the flat tree of its document, itself first, up to one in the top layer; at most
+ * PAGE_POINTER_CHAIN_MAX of them, the outer ones left out.  Returns their count.
+ */
+static size_t
+pointer_focus_chain(
+	struct dom_element *element,
+	struct dom_element **items)
+{
+	struct dom_node *node;
+	size_t count;
+	int top;
+
+	/* Each element from this one outward (not the documents). */
+	count = 0;
+	for (node = &element->node; node != NULL && count < PAGE_POINTER_CHAIN_MAX; node = dom_flat_parent(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		items[count] = (struct dom_element *)node;
+		count++;
+
+		/* One in the top layer ends the chain: what it is placed in does not contain it for the user. */
+		top = pointer_top_layer((const struct dom_element *)node);
+		if (top)
+			break;
+	}
+
+	/* Succeeded: the elements around the element. */
+	return count;
 }
 
 /* Where the kept chain's level begins (counted from the page's own document), or SIZE_MAX when it keeps fewer levels before it. */

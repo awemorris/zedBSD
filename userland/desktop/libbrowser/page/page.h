@@ -1145,6 +1145,13 @@ struct page {
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	/* The elements around the mouse's place, which :hover matches. */
 	struct page_user_chain hover;
+	/* The elements around the focused one, itself first, which :focus-within matches (the states of the focus are given to them). */
+	struct page_user_chain focus_within;
+	/* The element the focus is on its way to while the one before hears that it lost it (a root of the heap; NULL: none). */
+	struct dom_element *focus_coming;
+	/* The focus_generation, and the generation of the focused element's document, focus_within was made of. */
+	uint32_t focus_told;
+	uint32_t focus_told_tree;
 	/*
 	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
 	 * the selection differs from the press's), the option a shift press, a shift key or the drag extends from, and the
@@ -1663,6 +1670,13 @@ void page_pointer_put_away(struct page *page);
 void page_hover_set(struct page *page, struct dom_node *target);
 /* Drops the elements the page no longer shows from its chains, and their states. */
 void page_user_sweep(struct page *page);
+/*
+ * Gives the states of the focus to the elements around the focused one (NULL: none), and takes them from the ones that had them:
+ * :focus-within to all of them, :focus to it and the hosts of the shadow trees it is in (whole; not when it only stands for a part
+ * of it), and :focus-visible to it (visible).  While none is focused, the elements around both the one before and the one the
+ * focus goes to (coming, NULL: none) keep :focus-within.
+ */
+void page_focus_set(struct page *page, struct dom_element *focused, int whole, int visible, struct dom_element *coming);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 int page_touch_actions_find(const struct layout_tree *tree);
@@ -1711,6 +1725,8 @@ int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+/* Before the styles are looked at: the states of the focus follow what left the page or moved in it since they were given. */
+void page_focus_settle(struct page *page);
 int page_focus_frame(struct page *page, struct dom_element *element);
 int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);
