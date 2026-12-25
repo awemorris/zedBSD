@@ -30,6 +30,13 @@
  * freed with the machine code of the region (vm_jit_opt_dropped) or with the
  * unit: a frame outside may still run in it.
  *
+ * A version is specialized by a copy of the unit's type record (feedback.h)
+ * taken when its graph is built.  An operation that exits without being forced
+ * leaves in the record a kind the copy lacked: the step records its operands,
+ * and the exit itself records a result of int32s that was no int32.  So a
+ * version made again differs from the one that left, and one instruction goes
+ * from int32s to doubles to the generic form and stops.
+ *
  * The budget every path of a hot sets is at least 1.  With it, a loop's head
  * the step runs after an exit passes its instruction without another hot,
  * so a run that leaves a version always goes on, even when the version's
@@ -41,6 +48,7 @@
 
 #include "vm/jit/opt.h"
 #include "vm/jit/baseline.h"
+#include "vm/jit/feedback.h"
 #include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
 #include "vm/jit/masm.h"
@@ -51,6 +59,7 @@
 #include "base/os-system.h"
 #include "base/stats.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -745,11 +754,12 @@ opt_run_lower(
 }
 
 /*
- * Builds the graph of a row's instruction, specialized by the assumption of
- * the configuration: a call's at the first instruction, else a loop's.  With
- * the checks on, the graph as the builder makes it without types is checked
- * and walked first, then the specialized one is checked.  VM_JIT_OPT_BUILT
- * with graph to release, or how the making ended.
+ * Builds the graph of a row's instruction, specialized by what the unit's type
+ * record says and, for an instruction with none, by the assumption of the
+ * configuration: a call's at the first instruction, else a loop's.  With the
+ * checks on, the graph as the builder makes it without types is checked and
+ * walked first, then the specialized one is checked.  VM_JIT_OPT_BUILT with
+ * graph to release, or how the making ended.
  */
 static int
 opt_run_graph(
@@ -759,6 +769,8 @@ opt_run_graph(
 	struct vm_jit_ir *graph)
 {
 	struct vm_jit_ir_types types;
+	const struct vm_jit_code *state;
+	uint8_t *seen;
 	uint32_t kind;
 	int sound;
 	int error;
@@ -773,10 +785,25 @@ opt_run_graph(
 	if (!sound)
 		return VM_JIT_OPT_BUILT_BUG;
 
-	/* The specialized one.  The record of the types is read by a later step; here only the assumption is. */
-	types.seen = NULL;
+	/*
+	 * A copy of the unit's type record, so that one graph is made from one
+	 * reading of it, whatever the record takes while the graph is made.
+	 */
+	state = flow->code->jit;
+	seen = NULL;
+	if (state != NULL && state->feedback != NULL) {
+		assert(state->feedback->word_count > 0U);
+		seen = malloc(state->feedback->word_count);
+		if (seen == NULL)
+			return opt_run_failed(jit, ENOMEM);
+		vm_jit_feedback_seen(state->feedback, seen);
+	}
+
+	/* The specialized one, which only reads the copy and keeps no pointer to it. */
+	types.seen = seen;
 	types.assume = jit->config.opt_assume;
 	error = vm_jit_ir_build(graph, flow, row->pc, kind, &types);
+	free(seen);
 	if (error != 0)
 		return opt_run_failed(jit, error);
 	sound = opt_run_check_graph(jit, graph);
