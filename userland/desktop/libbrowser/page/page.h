@@ -682,6 +682,8 @@ struct page_heap {
 	struct wb_vector pages;
 	int owed;
 	int leaving;
+	/* The collections the heap runs for the memory of its pictures, for every page in it. */
+	struct bind_canvas_reclaim canvas_reclaim;
 };
 
 /* How a composition in an editing host ends (page_editing_end): by the input method itself, by the page (which the input method hears of), or without events. */
@@ -1210,6 +1212,8 @@ struct page {
 	uint32_t painted_canvas;
 	/* The canvases that keep a spare picture, for page_set_time to let those no longer drawn go. */
 	struct canvas_spares *canvas_spares;
+	/* The collections a heap of the page's own runs for the memory of its pictures (a shared heap keeps its own). */
+	struct bind_canvas_reclaim canvas_reclaim;
 	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (a frame's page: when its parent's list has a hole for it). */
 	struct view_video *video;
 	int video_layers;

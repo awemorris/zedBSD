@@ -72,8 +72,8 @@ struct image_bitmap_shape {
 	int flip;
 };
 
-static void image_bitmap_hold(struct bind_image_bitmap *image, struct img_bitmap *taken);
-static void image_bitmap_drop(struct bind_image_bitmap *image);
+static void image_bitmap_hold(struct vm_heap *heap, struct bind_image_bitmap *image, struct img_bitmap *taken);
+static void image_bitmap_drop(struct vm_heap *heap, struct bind_image_bitmap *image);
 static void image_bitmap_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int image_bitmap_this(struct vm_realm *realm, vm_value this_value, struct bind_image_bitmap **image);
 static int image_bitmap_width_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -84,10 +84,10 @@ static int image_bitmap_native_make(struct vm_realm *realm, vm_value this_value,
 static int image_bitmap_read_shape(struct vm_realm *realm, const vm_value *args, unsigned count, struct image_bitmap_shape *shape);
 static int image_bitmap_read_source(struct vm_realm *realm, const vm_value *args, unsigned count, struct image_bitmap_source *source);
 static int image_bitmap_read_bytes(struct vm_realm *realm, const vm_value *args, unsigned count, struct image_bitmap_source *source);
-static int image_bitmap_from_rgba(const unsigned char *rgba, int width, int height, struct img_bitmap *bitmap);
+static int image_bitmap_from_rgba(struct bind_canvas_reclaim *record, const unsigned char *rgba, int width, int height, struct img_bitmap *bitmap);
 static int image_bitmap_render(struct vm_realm *realm, const struct image_bitmap_source *source, const struct image_bitmap_shape *shape, struct img_bitmap *made);
-static int image_bitmap_share(const struct img_bitmap *source, struct img_bitmap *copy);
-static int image_bitmap_draw(const struct img_bitmap *source, const struct image_bitmap_shape *shape, int width, int height, struct img_bitmap *made);
+static int image_bitmap_share(struct bind_canvas_reclaim *record, const struct img_bitmap *source, struct img_bitmap *copy);
+static int image_bitmap_draw(struct bind_canvas_reclaim *record, const struct img_bitmap *source, const struct image_bitmap_shape *shape, int width, int height, struct img_bitmap *made);
 static int image_bitmap_refuse(struct vm_realm *realm, const char *why);
 
 /*
@@ -165,7 +165,8 @@ bind_image_bitmap_make(
 		img_bitmap_release(taken);
 		return ENOMEM;
 	}
-	image_bitmap_hold(image, taken);
+	image->told = 0;
+	image_bitmap_hold(realm->heap, image, taken);
 	image->origin_clean = origin_clean;
 	image->detached = 0;
 
@@ -192,11 +193,13 @@ bind_image_bitmap_clone(
 	const struct bind_image_bitmap *image,
 	vm_value *result)
 {
+	struct bind_window *window;
 	struct img_bitmap copy;
 	int status;
 
 	/* The picture held once more, in an ImageBitmap of its own. */
-	status = image_bitmap_share(&image->bitmap, &copy);
+	window = bind_window_of(realm);
+	status = image_bitmap_share(window->host.canvas_reclaim, &image->bitmap, &copy);
 	if (status != 0)
 		return status;
 	status = bind_image_bitmap_make(realm, &copy, image->origin_clean, result);
@@ -213,12 +216,13 @@ bind_image_bitmap_clone(
  */
 void
 bind_image_bitmap_detach(
+	struct vm_heap *heap,
 	struct bind_image_bitmap *image)
 {
 	/* The pixels go at once, not at the collector's next pass. */
 	if (image->detached)
 		return;
-	image_bitmap_drop(image);
+	image_bitmap_drop(heap, image);
 	image->detached = 1;
 }
 
@@ -262,20 +266,29 @@ bind_image_bitmap_natives(
  */
 static void
 image_bitmap_hold(
+	struct vm_heap *heap,
 	struct bind_image_bitmap *image,
 	struct img_bitmap *taken)
 {
+	size_t bytes;
+
 	/* The pixels move to the ImageBitmap. */
 	image->bitmap = *taken;
 	memset(taken, 0, sizeof(*taken));
+
+	/* The heap counts them. */
+	bytes = canvas_picture_bytes(&image->bitmap);
+	bind_external_tell(heap, &image->told, bytes);
 }
 
 /* Lets go of an ImageBitmap's picture, leaving it empty (an empty one is left as it is). */
 static void
 image_bitmap_drop(
+	struct vm_heap *heap,
 	struct bind_image_bitmap *image)
 {
-	/* The pixels, or one hold on them. */
+	/* The pixels, or one hold on them; the heap counts them no more. */
+	bind_external_tell(heap, &image->told, 0);
 	img_bitmap_release(&image->bitmap);
 }
 
@@ -287,11 +300,9 @@ image_bitmap_finalize(
 {
 	struct bind_image_bitmap *image;
 
-	UNUSED_PARAMETER(heap);
-
 	/* A closed one has let go already. */
 	image = (struct bind_image_bitmap *)cell;
-	image_bitmap_drop(image);
+	image_bitmap_drop(heap, image);
 }
 
 /* Finds the ImageBitmap a method's this value stands for, throwing a TypeError otherwise. */
@@ -385,7 +396,7 @@ image_bitmap_close_method(
 		return status;
 
 	/* Succeeded: it has no picture any more. */
-	bind_image_bitmap_detach(image);
+	bind_image_bitmap_detach(realm->heap, image);
 	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
@@ -556,6 +567,7 @@ image_bitmap_read_bytes(
 	unsigned count,
 	struct image_bitmap_source *source)
 {
+	struct bind_window *window;
 	unsigned char *bytes;
 	size_t length;
 	double width;
@@ -593,7 +605,8 @@ image_bitmap_read_bytes(
 			status = image_bitmap_refuse(realm, "The source data has been detached.");
 			return status;
 		}
-		status = image_bitmap_from_rgba(bytes, (int)width, (int)height, &source->own);
+		window = bind_window_of(realm);
+		status = image_bitmap_from_rgba(window->host.canvas_reclaim, bytes, (int)width, (int)height, &source->own);
 		if (status == ENOMEM)
 			return status;
 		if (status != 0) {
@@ -612,6 +625,7 @@ image_bitmap_read_bytes(
 /* Makes a bitmap of RGBA bytes of straight alpha, a transparent pixel being transparent black.  Returns 0, EINVAL or ENOMEM. */
 static int
 image_bitmap_from_rgba(
+	struct bind_canvas_reclaim *record,
 	const unsigned char *rgba,
 	int width,
 	int height,
@@ -622,9 +636,15 @@ image_bitmap_from_rgba(
 	size_t index;
 	size_t count;
 	int status;
+	int retry;
 
 	/* The bitmap, cleared. */
 	status = img_bitmap_create(bitmap, width, height);
+	retry = bind_reclaim_retry(record, status);
+	if (retry) {
+		status = img_bitmap_create(bitmap, width, height);
+		bind_reclaim_retried(record, status);
+	}
 	if (status != 0)
 		return status;
 
@@ -653,6 +673,7 @@ image_bitmap_render(
 	const struct image_bitmap_shape *shape,
 	struct img_bitmap *made)
 {
+	struct bind_window *window;
 	struct image_bitmap_shape asked;
 	double width;
 	double height;
@@ -702,17 +723,20 @@ image_bitmap_render(
 		return status;
 	}
 
+	/* Where the pixels below are collected for when they cannot be had. */
+	window = bind_window_of(realm);
+
 	/* The whole picture as it is, at its size: its pixels held once more. */
 	whole = asked.sx == 0.0 && asked.sy == 0.0 && asked.sw == (double)source->width && asked.sh == (double)source->height;
 	if (source->pixels != NULL && whole && width == asked.sw && height == asked.sh && !asked.flip) {
-		status = image_bitmap_share(source->pixels, made);
+		status = image_bitmap_share(window->host.canvas_reclaim, source->pixels, made);
 		if (status != 0)
 			return status;
 		return 0;
 	}
 
 	/* Otherwise drawn. */
-	status = image_bitmap_draw(source->pixels, &asked, (int)width, (int)height, made);
+	status = image_bitmap_draw(window->host.canvas_reclaim, source->pixels, &asked, (int)width, (int)height, made);
 	if (status != 0)
 		return status;
 
@@ -727,11 +751,13 @@ image_bitmap_render(
  */
 static int
 image_bitmap_share(
+	struct bind_canvas_reclaim *record,
 	const struct img_bitmap *source,
 	struct img_bitmap *copy)
 {
 	size_t count;
 	int status;
+	int retry;
 
 	/* Held pixels: one hold more on them, and the same serial, so that a GPU keeps its picture. */
 	if (source->hold != NULL && source->front_row == 0) {
@@ -746,6 +772,11 @@ image_bitmap_share(
 
 	/* Else the pixels copied. */
 	status = img_bitmap_create(copy, source->width, source->height);
+	retry = bind_reclaim_retry(record, status);
+	if (retry) {
+		status = img_bitmap_create(copy, source->width, source->height);
+		bind_reclaim_retried(record, status);
+	}
 	if (status != 0)
 		return status;
 	count = (size_t)source->width * (size_t)source->height;
@@ -762,6 +793,7 @@ image_bitmap_share(
  */
 static int
 image_bitmap_draw(
+	struct bind_canvas_reclaim *record,
 	const struct img_bitmap *source,
 	const struct image_bitmap_shape *shape,
 	int width,
@@ -775,7 +807,17 @@ image_bitmap_draw(
 	/* A surface of its own, which keeps pixels rather than a record. */
 	canvas_surface_init(&surface, 0);
 	surface.will_read = 1;
+	surface.reclaim = bind_reclaim;
+	surface.retried = bind_reclaim_retried;
+	surface.reclaim_context = record;
 	(void)canvas_surface_reset(&surface, width, height);
+
+	/* The pixels first: a drawing with none would be dropped, and the picture given blank once they could be had. */
+	status = canvas_touch(&surface, 0, 0, width, height, 0, &note);
+	if (status != 0) {
+		canvas_surface_release(&surface);
+		return ENOMEM;
+	}
 
 	/* Pixelated is no smoothing; low, medium and high are the context's qualities. */
 	surface.state.smoothing = shape->quality != 0;
