@@ -21,10 +21,10 @@
  * pointer's moves, buttons, wheel and leaving, the keys with the DOM's
  * names (keys.c), and the keyboard's focus.  The view does what the input
  * means for the page (scrolling, links, the focus, the history's keys).
- * ws081-p006: the touch screen's fingers (touch.c) scroll the page with
+ * the touch screen's fingers (touch.c) scroll the page with
  * inertia and stretch it past its ends (the view's placed scroll and
  * overscroll), and click with taps and long presses.
- * WS169 p005: a sign-in code that comes by mail is offered as a
+ * a sign-in code that comes by mail is offered as a
  * notification, whose click types it into the page (mail.c).
  * The shell keeps its own shortcuts, which the page never sees: Ctrl+W
  * closes the window, Ctrl+Q closes them all, and Ctrl+L edits the location;
@@ -88,13 +88,13 @@
 #define SHELL_DRAG_DISTANCE	8
 #define SHELL_DRAG_SIDE		2048
 
-/* The longest reason of a failed load the shell keeps for the page that says why the start page did not open (BUG-320). */
+/* The longest reason of a failed load the shell keeps for the page that says why the start page did not open. */
 #define SHELL_FAILURE_MAX	512U
 
 /* The location of the page that says why the start page did not open: an HTML document in a data: URL. */
 #define SHELL_FAILURE_PREFIX	"data:text/html;charset=utf-8,"
 
-/* The page that says why the start page did not open, around the location and the reason, which are escaped (BUG-320). */
+/* The page that says why the start page did not open, around the location and the reason, which are escaped. */
 #define SHELL_FAILURE_HEAD	"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n" \
 	"<title>Page not opened</title>\n<style>\n" \
 	"body { margin: 0; background: #eef1f6; color: #1f2633; font-family: sans-serif; font-size: 15px; line-height: 1.5; }\n" \
@@ -122,7 +122,7 @@ struct shell_state;
  *
  * load_failure is the reason the view gave for the last load that failed
  * (empty when it gave none), which the page that says why the start page
- * did not open shows (BUG-320).  start is the page the tab opens on (the
+ * did not open shows.  start is the page the tab opens on (the
  * program's start page, or start_copy of a request's) and started says a
  * page was shown: a load that fails before opens that page.  A later page
  * that cannot be opened (an http, https or file location the page or the
@@ -180,11 +180,11 @@ struct shell_tab {
  * written a FRAME line for, and cpu_waiting says the CPU's frame taken
  * last has not been shown yet (the window could not take it).
  *
- * The fingers (touch.c, ws081-p006): their gestures and scroller (without
+ * The fingers (touch.c): their gestures and scroller (without
  * them fingers do nothing), and in how many milliseconds they want the next
  * round (-1: none).
  *
- * The sign-in codes of mail (mail.c, WS169 p005).
+ * The sign-in codes of mail (mail.c).
  *
  * The view's reads of the clipboard that wait for the system (clipboard.c).
  *
@@ -531,7 +531,7 @@ shell_window_create(
 		return error;
 	}
 
-	/* The first tab, with its view, which the window shows: its frames count from the first page on. */
+	/* The first tab, with its view, which the window shows.  A view without a page commits no frame, so no wake is lost before the tab is selected. */
 	error = shell_tab_create(state, open, &tab);
 	if (error != 0) {
 		shell_render_close(&state->render);
@@ -2186,7 +2186,7 @@ shell_titlebar_input(
 		shell_reload(state);
 		break;
 	case SHELL_CONTROL_CODE:
-		/* The sign-in code offered, typed into the page (WS169 p005); the titlebar shows the state again. */
+		/* The sign-in code offered, typed into the page; the titlebar shows the state again. */
 		shell_mail_fill(&state->program->mail, state->tab->view, &state->titlebar);
 		shell_show_state(state);
 		break;
@@ -2290,7 +2290,7 @@ shell_go(
 
 /*
  * Reloads the page shown; the page that says why the start page did not
- * open tries that start page again instead (BUG-320), resolved as the
+ * open tries that start page again instead, resolved as the
  * command line's was.
  */
 static void
@@ -2931,7 +2931,7 @@ shell_load(
 
 	/*
 	 * The page that says why: for the start page that failed before any
-	 * page was shown, once (BUG-320), and for a later page that could not
+	 * page was shown, once, and for a later page that could not
 	 * be opened, as a new step after the page shown, unless one is coming
 	 * already.
 	 */
@@ -3137,7 +3137,7 @@ shell_string(
 }
 
 /*
- * Runs the fingers for one round (ws081-p006): gives them the page's scroll
+ * Runs the fingers for one round: gives them the page's scroll
  * and range, whether it has a touch-action, the answers it gave for the
  * fingers, their events and the time, places the scroll and the overscroll
  * they set, and gives the view the events they made for the page.  With no
@@ -3432,7 +3432,7 @@ shell_drag_image(
 
 /*
  * Asks the view for a page that says why the start page did not open
- * (BUG-320): the location, the error with the view's reason, and a link
+ *: the location, the error with the view's reason, and a link
  * that tries the location again.  The page is known as shown when the
  * view commits it (shell_committed).  Returns 0 when it was asked for.
  */
