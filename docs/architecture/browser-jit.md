@@ -432,8 +432,10 @@ one such table, for all of its address range, and it follows the code:
 Code that wants the whole stack walks it with `RtlLookupFunctionEntry` and
 `RtlVirtualUnwind`, as the delivery of an exception does.
 `RtlCaptureStackBackTrace` gives the frames of the machine code under Wine but
-not all of them on Windows, and its documentation does not say that it reads
-the tables a program adds; nothing here depends on it.
+not all of them on Windows, though the walk goes through them there. Its
+documentation does not say that it reads the tables a program adds; that of
+the tables says that they serve stack backtraces, and does not name it. Nothing
+here depends on it.
 
 The operating system calls are `wb_os_code_unwind_*`; elsewhere they do nothing
 and `vm_masm_unwind` writes nothing.

@@ -34,8 +34,9 @@
  *
  * The system's own capture of the stack, RtlCaptureStackBackTrace, is shown and
  * not judged.  Its documentation does not say that it reads the tables a
- * program adds, and on Windows it does not give both frames of machine code
- * where the walk goes through them; under Wine it gives them.
+ * program adds (that of RtlAddGrowableFunctionTable speaks of stack backtraces
+ * and does not name it), and on Windows it does not give both frames of machine
+ * code where the walk goes through them; under Wine it gives them.
  *
  * The script passes about a number whose bits are an address inside another
  * function's __try: a walk that took a word of a frame for a return address
