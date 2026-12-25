@@ -29,18 +29,19 @@ static void jpeg_compat_scan_tables(j_decompress_ptr cinfo);
 static const struct zjpeg_code_table *jpeg_compat_code_table(j_decompress_ptr cinfo, int is_ac, int number, unsigned *built);
 static void jpeg_compat_start_entropy(j_decompress_ptr cinfo);
 static void jpeg_compat_start_band(j_decompress_ptr cinfo);
-static void jpeg_compat_take_input(j_decompress_ptr cinfo);
 static void jpeg_compat_give_input(j_decompress_ptr cinfo);
+static void jpeg_compat_take_input(j_decompress_ptr cinfo);
 static int jpeg_compat_more_input(void *owner, const uint8_t **next, size_t *left);
 static void jpeg_compat_report_input(void *owner, enum zjpeg_entropy_problem problem);
 static void jpeg_compat_decode_block(j_decompress_ptr cinfo, int index, JDIMENSION column, JDIMENSION row, int skip);
 static void jpeg_compat_decode_sequential(j_decompress_ptr cinfo, int index, JDIMENSION column, JDIMENSION row);
 static JCOEF *jpeg_compat_coefficients(j_decompress_ptr cinfo, int index, JDIMENSION column, JDIMENSION row);
-static void jpeg_compat_latch_quantization(j_decompress_ptr cinfo);
+static void jpeg_compat_give_quantizers(j_decompress_ptr cinfo);
+static const UINT16 *jpeg_compat_component_quantizer(j_decompress_ptr cinfo, int index);
 static void jpeg_compat_store_block(j_decompress_ptr cinfo, int index, JDIMENSION column, JDIMENSION row, const JCOEF *coefficients);
 static void jpeg_compat_transform(struct jpeg_plane *plane, const JCOEF *coefficients, const UINT16 *quantization, JDIMENSION column, JDIMENSION row);
-static void jpeg_compat_restart(j_decompress_ptr cinfo);
-static void jpeg_compat_next_mcu(j_decompress_ptr cinfo, JDIMENSION done);
+static void jpeg_compat_cross_interval(j_decompress_ptr cinfo, int expected_number);
+static void jpeg_compat_before_mcu(j_decompress_ptr cinfo, JDIMENSION mcu);
 
 /*
  * Decodes the scan whose header was just read: its MCUs (one block of
@@ -67,16 +68,16 @@ jpeg_compat_decode_scan(
 	/* The tables it needs, and a clean start: the data from the source, predictions of 0, the first interval. */
 	master = cinfo->master;
 	jpeg_compat_scan_tables(cinfo);
-	jpeg_compat_latch_quantization(cinfo);
+	jpeg_compat_give_quantizers(cinfo);
 	jpeg_compat_start_entropy(cinfo);
+
+	master->scan_was_cut_short = FALSE;
 
 	/* A progressive scan of AC coefficients starts its band. */
 	if (cinfo->progressive_mode && master->spectral_start != 0)
 		jpeg_compat_start_band(cinfo);
 	for (slot = 0; slot < master->scan_count; slot++)
 		master->planes[master->scan_components[slot]].prediction = 0;
-	master->restarts_left = cinfo->restart_interval;
-	master->next_restart = 0;
 
 	/* One component: its blocks row by row, each block an MCU. */
 	done = 0;
@@ -87,7 +88,7 @@ jpeg_compat_decode_scan(
 		down = component->height_in_blocks;
 		for (row = 0; row < down; row++) {
 			for (column = 0; column < across; column++) {
-				jpeg_compat_next_mcu(cinfo, done);
+				jpeg_compat_before_mcu(cinfo, done);
 				skip = master->entropy.exhausted;
 				jpeg_compat_decode_block(cinfo, index, column, row, skip);
 				zjpeg_entropy_end_unit(&master->entropy);
@@ -98,7 +99,7 @@ jpeg_compat_decode_scan(
 		/* Several: each MCU holds each component's h by v blocks. */
 		for (row = 0; row < master->mcus_down; row++) {
 			for (column = 0; column < master->mcus_across; column++) {
-				jpeg_compat_next_mcu(cinfo, done);
+				jpeg_compat_before_mcu(cinfo, done);
 				skip = master->entropy.exhausted;
 				for (slot = 0; slot < master->scan_count; slot++) {
 					index = master->scan_components[slot];
@@ -119,6 +120,7 @@ jpeg_compat_decode_scan(
 	/* The marker that ended the data is the next one read; without one the source goes on. */
 	master->marker = zjpeg_entropy_end_interval(&master->entropy);
 	jpeg_compat_give_input(cinfo);
+	master->scan_was_cut_short = master->entropy.exhausted;
 
 	/* Succeeded: the scan's components are decoded. */
 	for (slot = 0; slot < master->scan_count; slot++)
@@ -135,28 +137,30 @@ jpeg_compat_finish_progressive(
 {
 	struct jpeg_decomp_master *master;
 	struct jpeg_plane *plane;
+	const UINT16 *quantization;
 	JDIMENSION across;
 	JDIMENSION down;
 	JDIMENSION column;
 	JDIMENSION row;
 	int index;
 
-	/* Each component's blocks, row by row, with the table its first scan latched. */
+	/* Each component's blocks, row by row, with the component's own table. */
 	master = cinfo->master;
 	for (index = 0; index < cinfo->num_components; index++) {
 		plane = &master->planes[index];
 		across = (JDIMENSION)plane->blocks_across;
 		down = (JDIMENSION)plane->blocks_down;
 
-		/* A component no scan named keeps its plane at the centre sample. */
-		if (!plane->quant_latched)
+		/* A component without one keeps its plane at the centre sample. */
+		quantization = jpeg_compat_component_quantizer(cinfo, index);
+		if (quantization == NULL)
 			continue;
 		for (row = 0; row < down; row++) {
 			for (column = 0; column < across; column++) {
 				jpeg_compat_transform(
 					plane,
 					plane->coefficients + ((size_t)row * across + column) * DCTSIZE2,
-					plane->quant.quantval,
+					quantization,
 					column,
 					row);
 			}
@@ -168,8 +172,7 @@ jpeg_compat_finish_progressive(
  * Makes the Huffman tables of the scan ready and refuses a component that
  * names a table it cannot use.  A sequential scan uses each component's DC
  * and AC tables; a progressive one the DC table for the DC's first bits
- * and the AC table for a band of AC.  Every component needs its
- * quantization table.
+ * and the AC table for a band of AC.
  */
 static void
 jpeg_compat_scan_tables(
@@ -196,7 +199,7 @@ jpeg_compat_scan_tables(
 			needs_ac = 1;
 	}
 
-	/* Each component of the scan: its Huffman and quantization tables. */
+	/* Each component of the scan: its Huffman tables. */
 	built = 0;
 	for (slot = 0; slot < master->scan_count; slot++) {
 		index = master->scan_components[slot];
@@ -205,8 +208,6 @@ jpeg_compat_scan_tables(
 			master->dc_codes[index] = jpeg_compat_code_table(cinfo, 0, component->dc_tbl_no, &built);
 		if (needs_ac)
 			master->ac_codes[index] = jpeg_compat_code_table(cinfo, 1, component->ac_tbl_no, &built);
-		if (!master->quant[component->quant_tbl_no].sent_table)
-			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_QUANT_MISSING, component->quant_tbl_no, 0);
 	}
 }
 
@@ -320,19 +321,6 @@ jpeg_compat_start_band(
 	zjpeg_entropy_band_source(&master->entropy, master->ac_codes[index], &master->band_source);
 }
 
-/* The entropy reader's bytes go on from where the source stands. */
-static void
-jpeg_compat_take_input(
-	j_decompress_ptr cinfo)
-{
-	struct zjpeg_entropy_reader *entropy;
-
-	/* The bytes at hand. */
-	entropy = &cinfo->master->entropy;
-	entropy->input.next = cinfo->src->next_input_byte;
-	entropy->input.left = cinfo->src->bytes_in_buffer;
-}
-
 /* The source goes on from the first byte the entropy reader has not taken. */
 static void
 jpeg_compat_give_input(
@@ -344,6 +332,19 @@ jpeg_compat_give_input(
 	entropy = &cinfo->master->entropy;
 	cinfo->src->next_input_byte = entropy->input.next;
 	cinfo->src->bytes_in_buffer = entropy->input.left;
+}
+
+/* The entropy reader goes on from the byte the source stands at. */
+static void
+jpeg_compat_take_input(
+	j_decompress_ptr cinfo)
+{
+	struct zjpeg_entropy_reader *entropy;
+
+	/* The bytes the source has at hand. */
+	entropy = &cinfo->master->entropy;
+	entropy->input.next = cinfo->src->next_input_byte;
+	entropy->input.left = cinfo->src->bytes_in_buffer;
 }
 
 /*
@@ -544,92 +545,179 @@ jpeg_compat_transform(
 }
 
 /*
- * Latches the quantization table of each component of a progressive scan
- * the first time the component is scanned: its coefficients go through
- * the inverse DCT only at the end, with the table in force then.
+ * Gives each component of a scan the quantization table it keeps.
+ *
+ * Samples can only be made when all scans have been read, and by then the file
+ * may have redefined a table.  ITU-T T.81 (09/92) B.2.2 forbids that while scans
+ * of the component remain, but the picture must be defined for such files too.
+ *
+ * A component keeps the 64 values its table had when the header of the first scan
+ * that names the component was read.  Any kind of scan counts as the first, and
+ * tables that come later change nothing for it.  Components that have had no scan
+ * yet still see the newer tables.
+ *
+ * If the table number is above 3, or no such table has been read, the image
+ * cannot be decoded, and the error gives the number.  That holds also for a
+ * component the output does not use.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jdinput.c,
+ * latch_quant_tables().
  */
 static void
-jpeg_compat_latch_quantization(
+jpeg_compat_give_quantizers(
 	j_decompress_ptr cinfo)
 {
 	struct jpeg_decomp_master *master;
 	jpeg_component_info *component;
-	struct jpeg_plane *plane;
+	const JQUANT_TBL *table;
+	int number;
 	int index;
 	int slot;
 
-	/* Only a progressive image keeps coefficients. */
+	/* Copies the table of each component that this scan names for the first time. */
 	master = cinfo->master;
-	if (!cinfo->progressive_mode)
-		return;
-
-	/* Each component of the scan not latched yet. */
 	for (slot = 0; slot < master->scan_count; slot++) {
 		index = master->scan_components[slot];
-		component = &master->components[index];
-		plane = &master->planes[index];
-		if (plane->quant_latched)
+		if (master->has_own_quantizer[index])
 			continue;
-		plane->quant = master->quant[component->quant_tbl_no];
-		plane->quant_latched = 1;
+
+		/* Finds the table the component names. */
+		component = &master->components[index];
+		number = component->quant_tbl_no;
+		table = NULL;
+		if (number >= 0 && number < NUM_QUANT_TBLS)
+			table = cinfo->quant_tbl_ptrs[number];
+
+		/* Without it the component's samples cannot be made. */
+		if (table == NULL)
+			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_QUANT_MISSING, number, 0);
+
+		/* The component's description points at the copy it keeps. */
+		master->own_quantizer[index] = *table;
+		master->has_own_quantizer[index] = TRUE;
+		component->quant_table = &master->own_quantizer[index];
 	}
 }
 
-/* Starts an MCU: at the end of a restart interval, the restart marker comes first. */
-static void
-jpeg_compat_next_mcu(
+/* Gives the values of the table a component keeps, in natural order, or NULL when no scan has named it. */
+static const UINT16 *
+jpeg_compat_component_quantizer(
 	j_decompress_ptr cinfo,
-	JDIMENSION done)
+	int index)
 {
-	struct jpeg_decomp_master *master;
+	/* A component without any scan has no table. */
+	if (!cinfo->master->has_own_quantizer[index])
+		return NULL;
 
-	/* No intervals, or the first MCU. */
-	master = cinfo->master;
-	if (cinfo->restart_interval == 0)
-		return;
-	if (done != 0 && master->restarts_left == 0)
-		jpeg_compat_restart(cinfo);
-
-	/* One MCU of the interval is used. */
-	master->restarts_left--;
+	/* Succeeded: the component's own copy. */
+	return cinfo->master->own_quantizer[index].quantval;
 }
 
 /*
- * Reads a restart marker: the bits left are padding, the marker should be
- * the next RSTn (else the source's resync decides, leaving a marker that
- * belongs to a later place), and the predictions start again.
+ * Finds the places in a scan where a restart marker stands, and its number.
+ *
+ * ITU-T T.81 (09/92) B.2.1 divides the MCUs of a scan into intervals.  Each has
+ * as many MCUs as restart_interval said when the scan header was read, except the
+ * last, which has the rest.  A restart marker stands between two intervals.  So
+ * there is none before the first MCU, none after the last one even if the last
+ * interval is full, and none at all if restart_interval is 0.
+ *
+ * The first marker of every scan has number 0, each following one is one higher,
+ * and 0 comes again after 7.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jdhuff.c and src/jdphuff.c,
+ * decode_mcu(), decode_mcu_DC_first(), decode_mcu_AC_first(),
+ * decode_mcu_DC_refine() and decode_mcu_AC_refine().
  */
 static void
-jpeg_compat_restart(
-	j_decompress_ptr cinfo)
+jpeg_compat_before_mcu(
+	j_decompress_ptr cinfo,
+	JDIMENSION mcu)
+{
+	JDIMENSION interval;
+	JDIMENSION passed;
+
+	/* A scan without intervals, and the start of the scan, have no marker. */
+	interval = (JDIMENSION)cinfo->restart_interval;
+	if (interval == 0 || mcu == 0)
+		return;
+
+	/* Within an interval there is none either. */
+	if (mcu % interval != 0)
+		return;
+
+	/* Crosses the marker before this MCU; its number counts from 0 and wraps after 7. */
+	passed = mcu / interval;
+	jpeg_compat_cross_interval(cinfo, (int)((passed - 1U) % 8U));
+}
+
+/*
+ * Crosses from one restart interval to the next, given the number expected.
+ *
+ * Data left over from the old interval is skipped up to the next marker.  The
+ * restart marker with the expected number is consumed.  For any other marker the
+ * source's resync_to_restart decides; a program can replace that function, and it
+ * is also the one that warns.  It has either consumed a marker or left one.
+ *
+ * If a marker was consumed, the new interval reads the data behind it, and a lack
+ * of data in the old interval is forgotten.  If one was left, or the function
+ * returned FALSE, the new interval has no data: every bit it needs is 0, a lack
+ * of data in the old interval goes on, and the marker stays for whoever looks for
+ * the next one.
+ *
+ * Either way the interval starts as ITU-T T.81 (09/92) E.2.4 and G.1.2.2 require,
+ * with the DC predictions of all components of the scan and the end-of-band run
+ * set to 0.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jdhuff.c, src/jdphuff.c and src/jdmarker.c,
+ * process_restart() and read_restart_marker().
+ */
+static void
+jpeg_compat_cross_interval(
+	j_decompress_ptr cinfo,
+	int expected_number)
 {
 	struct jpeg_decomp_master *master;
+	boolean resynced;
 	int marker;
+	int left;
 	int slot;
 
-	/* The marker the data ran into, or the next one in the source. */
+	/* Ends the old interval and lets the source go on behind the bytes it used. */
 	master = cinfo->master;
 	marker = zjpeg_entropy_end_interval(&master->entropy);
 	jpeg_compat_give_input(cinfo);
+
+	/* The reader has not met the marker yet: what is left of the data is passed over. */
 	if (marker == 0)
 		marker = jpeg_compat_next_marker(cinfo);
-	master->marker = marker;
 
-	/* The expected RSTn is used up; anything else is for the source to resynchronize. */
-	if (marker == JPEG_RST0 + master->next_restart) {
+	/* The marker that is due is used up; for any other one the source decides. */
+	left = 0;
+	if (marker != JPEG_RST0 + expected_number) {
+		master->marker = marker;
+		resynced = (*cinfo->src->resync_to_restart)(cinfo, expected_number);
+		left = master->marker;
 		master->marker = 0;
-	} else {
-		cinfo->src->resync_to_restart(cinfo, master->next_restart);
+
+		/* A source that could not recover leaves the marker where it was. */
+		if (!resynced && left == 0)
+			left = marker;
 	}
 
-	/* A new interval, without data while a marker is left in place. */
+	/* The new interval reads from where the source now stands, unless a marker was left. */
 	jpeg_compat_take_input(cinfo);
-	zjpeg_entropy_begin_interval(&master->entropy, master->marker);
+	zjpeg_entropy_begin_interval(&master->entropy, left);
 
-	/* New predictions and no end-of-band run. */
+	/* Predictions and the end-of-band run start from nothing. */
 	for (slot = 0; slot < master->scan_count; slot++)
 		master->planes[master->scan_components[slot]].prediction = 0;
+
 	master->band.blocks_without_codes = 0;
-	master->next_restart = (master->next_restart + 1) & 7;
-	master->restarts_left = cinfo->restart_interval;
 }

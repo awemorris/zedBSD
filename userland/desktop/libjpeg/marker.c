@@ -38,9 +38,6 @@
 /* The most blocks in one MCU of an interleaved scan (T.81 B.2.3). */
 #define JPEG_MCU_BLOCKS_MAX	10
 
-/* The highest bit position a progressive scan may send (ITU-T T.81 (09/92) B.2.3, Table B.3). */
-#define JPEG_SHIFT_MAX		13
-
 /*
  * The bytes of an APP0 (JFIF, ITU-T T.871 (05/2011) 10.1) and an APP14
  * (Adobe's published description of its APP14 marker) segment that say what
@@ -50,19 +47,24 @@
 #define JPEG_ADOBE_HEAD		12
 
 static void jpeg_compat_refill(j_decompress_ptr cinfo);
+static boolean jpeg_compat_input_left(j_decompress_ptr cinfo);
+static int jpeg_compat_marker_after_rows(j_decompress_ptr cinfo);
+static boolean jpeg_compat_skip_after_rows(j_decompress_ptr cinfo);
 static unsigned jpeg_compat_read_word(j_decompress_ptr cinfo);
 static unsigned jpeg_compat_segment_length(j_decompress_ptr cinfo);
 static unsigned jpeg_compat_skipped_length(j_decompress_ptr cinfo);
 static void jpeg_compat_skip_segment(j_decompress_ptr cinfo, unsigned length);
 static void jpeg_compat_read_frame(j_decompress_ptr cinfo, int marker);
 static void jpeg_compat_read_scan(j_decompress_ptr cinfo);
-static void jpeg_compat_check_progression(j_decompress_ptr cinfo, int approximation);
-static void jpeg_compat_check_history(j_decompress_ptr cinfo);
+static void jpeg_compat_bind_scan_component(j_decompress_ptr cinfo, int position, int identifier);
+static void jpeg_compat_check_scan_values(j_decompress_ptr cinfo);
+static void jpeg_compat_check_scan_order(j_decompress_ptr cinfo);
 static void jpeg_compat_read_dqt(j_decompress_ptr cinfo);
 static void jpeg_compat_read_dht(j_decompress_ptr cinfo);
 static void jpeg_compat_read_dac(j_decompress_ptr cinfo);
 static void jpeg_compat_read_dri(j_decompress_ptr cinfo);
 static void jpeg_compat_read_other(j_decompress_ptr cinfo, int marker);
+static void jpeg_compat_save_segment(j_decompress_ptr cinfo, int marker, unsigned length, unsigned char *head, size_t head_size);
 static int jpeg_compat_saved_kind(int marker);
 static void jpeg_compat_parse_app0(j_decompress_ptr cinfo, const unsigned char *head);
 static void jpeg_compat_parse_app14(j_decompress_ptr cinfo, const unsigned char *head);
@@ -137,6 +139,7 @@ jpeg_compat_read_markers(
 		second = jpeg_compat_read_byte(cinfo);
 		if (first != 0xFF || second != JPEG_SOI)
 			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_NOT_JPEG, first, second);
+		master->has_read_end = FALSE;
 	}
 
 	/* Each marker until a scan or the end of the image. */
@@ -191,6 +194,7 @@ jpeg_compat_read_markers(
 			jpeg_compat_read_scan(cinfo);
 			return JPEG_SOS;
 		case JPEG_EOI:
+			master->has_read_end = TRUE;
 			return JPEG_EOI;
 		case JPEG_SOI:
 			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SECOND_SOI);
@@ -236,6 +240,82 @@ jpeg_compat_next_marker(
 }
 
 /*
+ * Reads the rest of an image whose rows have all been given out, up to its EOI.
+ *
+ * The next image in the stream starts right behind EOI, so that is where reading
+ * must stop.  If EOI was read before, nothing is read here.
+ *
+ * Nothing found on the way is used, and nothing is an error: ITU-T T.81 (09/92)
+ * B.2.1 allows only EOI behind the last scan and its DNL segment, so all else is
+ * damage that the picture does not depend on.  Bytes between markers are skipped
+ * with the usual warning.
+ *
+ * A marker segment is passed over by its length (B.1.1.4), because its content may
+ * hold an EOI of its own, as the thumbnail in an APP1 segment does.  A length
+ * below 2 counts as 2.  Markers that stand alone, and markers for which T.81
+ * defines no content in such a file, are passed over as two bytes.
+ *
+ * The marker that stopped a scan which lacked data is passed over as two bytes
+ * too, unless it is EOI.  It most likely is a damaged piece of the scan data, and
+ * the bytes behind it are no length; believing them could skip the real EOI and
+ * part of the next image.
+ *
+ * Running out of input ends the image like EOI.  That is also so if
+ * fill_input_buffer returns FALSE or supplies no byte.
+ */
+void
+jpeg_compat_skip_to_eoi(
+	j_decompress_ptr cinfo)
+{
+	struct jpeg_decomp_master *master;
+	enum zjpeg_marker_kind kind;
+	boolean two_bytes_only;
+	boolean skipped;
+	int marker;
+
+	/* The image may already have been read to its end. */
+	master = cinfo->master;
+	if (master->has_read_end)
+		return;
+
+	/* Starts with the marker that ended the scan data, if the scan met one. */
+	two_bytes_only = FALSE;
+	marker = master->marker;
+	master->marker = 0;
+	if (marker != 0) {
+		two_bytes_only = master->scan_was_cut_short;
+	} else {
+		marker = jpeg_compat_marker_after_rows(cinfo);
+	}
+
+	/* Passes over one marker after another until EOI or the end of the input. */
+	while (marker >= 0 && marker != JPEG_EOI) {
+		/* A restart or other lone marker, and one without defined content, has no length. */
+		kind = zjpeg_marker_classify(marker);
+		if (kind == ZJPEG_MARKER_IGNORE) {
+			two_bytes_only = TRUE;
+		} else if (kind == ZJPEG_MARKER_BAD) {
+			two_bytes_only = TRUE;
+		} else if (marker == JPEG_SOI) {
+			two_bytes_only = TRUE;
+		}
+
+		/* Any other marker's segment is skipped whole. */
+		if (!two_bytes_only) {
+			skipped = jpeg_compat_skip_after_rows(cinfo);
+			if (!skipped)
+				break;
+		}
+
+		/* Only the marker that stopped the scan is taken as two bytes on account of the data. */
+		two_bytes_only = FALSE;
+		marker = jpeg_compat_marker_after_rows(cinfo);
+	}
+
+	master->has_read_end = TRUE;
+}
+
+/*
  * Fills an empty buffer of the source.  A source with nothing more to give
  * (or one that suspends) reads as EOI.
  */
@@ -262,6 +342,100 @@ jpeg_compat_refill(
 	master->end_of_input_marker[1] = JPEG_EOI;
 	source->next_input_byte = master->end_of_input_marker;
 	source->bytes_in_buffer = sizeof(master->end_of_input_marker);
+}
+
+/*
+ * Tells whether the source has a byte in hand, asking it for more if not.  Unlike
+ * jpeg_compat_refill it stands in no EOI and warns of nothing: after the rows,
+ * the end of the input simply ends the image.
+ */
+static boolean
+jpeg_compat_input_left(
+	j_decompress_ptr cinfo)
+{
+	struct jpeg_source_mgr *source;
+	boolean filled;
+
+	/* Bytes that are in hand already. */
+	source = cinfo->src;
+	if (source->bytes_in_buffer != 0)
+		return TRUE;
+
+	/* Asks for more; a source may refuse, or give nothing. */
+	filled = (*source->fill_input_buffer)(cinfo);
+	if (!filled)
+		return FALSE;
+	if (source->bytes_in_buffer == 0)
+		return FALSE;
+
+	/* Succeeded: there is at least one byte. */
+	return TRUE;
+}
+
+/* Finds the next marker behind the rows, warning of stray bytes; returns -1 when the input ends first. */
+static int
+jpeg_compat_marker_after_rows(
+	j_decompress_ptr cinfo)
+{
+	struct zjpeg_marker_search search;
+	struct jpeg_source_mgr *source;
+	boolean left;
+	size_t used;
+	int marker;
+
+	/* Searches the source's buffer, a buffer at a time, until a marker or the end. */
+	source = cinfo->src;
+	memset(&search, 0, sizeof(search));
+	do {
+		left = jpeg_compat_input_left(cinfo);
+		if (!left)
+			return -1;
+
+		marker = zjpeg_marker_find(&search, source->next_input_byte, source->bytes_in_buffer, &used);
+		source->next_input_byte += used;
+		source->bytes_in_buffer -= used;
+	} while (marker < 0);
+
+	/* Stray bytes before the marker are damage that changes nothing. */
+	if (search.skipped != 0) {
+		cinfo->err->msg_parm.i[0] = (int)search.skipped;
+		cinfo->err->msg_parm.i[1] = marker;
+		jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_SKIPPED_BYTES);
+	}
+
+	/* Succeeded: the marker's code. */
+	return marker;
+}
+
+/* Skips the segment behind a marker by its length; returns FALSE when the input ends inside the length. */
+static boolean
+jpeg_compat_skip_after_rows(
+	j_decompress_ptr cinfo)
+{
+	struct jpeg_source_mgr *source;
+	boolean left;
+	unsigned int length;
+	int index;
+
+	/* Takes the two bytes of the length, the high one first (ITU-T T.81 (09/92) B.1.1.4). */
+	source = cinfo->src;
+	length = 0;
+	for (index = 0; index < 2; index++) {
+		left = jpeg_compat_input_left(cinfo);
+		if (!left)
+			return FALSE;
+
+		length = (length << 8) | (unsigned int)*source->next_input_byte;
+		source->next_input_byte++;
+		source->bytes_in_buffer--;
+	}
+
+	/* The length counts its own two bytes; what is left of the segment is the source's to skip. */
+	if (length > 2U)
+		(*source->skip_input_data)(cinfo, (long)(length - 2U));
+
+	/* Succeeded: the source stands behind the segment. */
+	return TRUE;
 }
 
 /* Reads a big-endian 16-bit word. */
@@ -375,11 +549,14 @@ jpeg_compat_read_frame(
 		if (component->h_samp_factor < 1 || component->h_samp_factor > 4 ||
 		    component->v_samp_factor < 1 || component->v_samp_factor > 4)
 			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SAMPLING);
-		if (component->quant_tbl_no >= NUM_QUANT_TBLS)
-			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_QUANT_INDEX, component->quant_tbl_no, 0);
 		component->component_needed = TRUE;
 		component->DCT_scaled_size = DCTSIZE;
 	}
+
+	/* No component has a table of its own or a history of scans yet. */
+	memset(master->has_own_quantizer, 0, sizeof(master->has_own_quantizer));
+	memset(master->next_high_position, 0, sizeof(master->next_high_position));
+	memset(master->has_first_dc_scan, 0, sizeof(master->has_first_dc_scan));
 
 	/* Succeeded: the frame is known, progressive for SOF2. */
 	cinfo->comp_info = master->components;
@@ -387,7 +564,6 @@ jpeg_compat_read_frame(
 	if (marker == JPEG_SOF2)
 		cinfo->progressive_mode = TRUE;
 	cinfo->arith_code = FALSE;
-	memset(master->coded_bits, -1, sizeof(master->coded_bits));
 	master->frame_seen = 1;
 }
 
@@ -401,7 +577,6 @@ jpeg_compat_read_scan(
 	unsigned length;
 	int count;
 	int index;
-	int found;
 	int identity;
 	int tables;
 	int approximation;
@@ -416,23 +591,15 @@ jpeg_compat_read_scan(
 	if (length != 4U + 2U * (unsigned)count)
 		jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SEGMENT_LENGTH);
 
-	/* Each component, found by its identity, with its DC and AC tables. */
+	/* Each component's identity and its DC and AC tables. */
 	blocks = 0;
 	for (index = 0; index < count; index++) {
 		identity = jpeg_compat_read_byte(cinfo);
 		tables = jpeg_compat_read_byte(cinfo);
-		for (found = 0; found < cinfo->num_components; found++) {
-			if (master->components[found].component_id == identity)
-				break;
-		}
-
-		/* A component the frame does not have. */
-		if (found == cinfo->num_components)
-			jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_SCAN_COMPONENT, identity, 0);
-		component = &master->components[found];
+		jpeg_compat_bind_scan_component(cinfo, index, identity);
+		component = &master->components[master->scan_components[index]];
 		component->dc_tbl_no = tables >> 4;
 		component->ac_tbl_no = tables & 15;
-		master->scan_components[index] = found;
 		blocks += component->h_samp_factor * component->v_samp_factor;
 	}
 
@@ -453,10 +620,10 @@ jpeg_compat_read_scan(
 			jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_SEQUENTIAL_RANGE);
 	}
 
-	/* A progressive scan has a band of the format's, which follows the earlier ones. */
+	/* A progressive scan's values and its place among the earlier scans are checked. */
 	if (cinfo->progressive_mode) {
-		jpeg_compat_check_progression(cinfo, approximation);
-		jpeg_compat_check_history(cinfo);
+		jpeg_compat_check_scan_values(cinfo);
+		jpeg_compat_check_scan_order(cinfo);
 	}
 
 	/* Succeeded: one more scan. */
@@ -464,90 +631,186 @@ jpeg_compat_read_scan(
 }
 
 /*
- * Refuses a progressive scan's band or bit positions that the format does
- * not allow: the DC alone, or a band of AC of one component, with at most
- * 13 as the low bit, and a refinement one bit below the last (T.81 G.1.1.1).
+ * Finds the frame's component for each identifier in a scan header.
+ *
+ * By ITU-T T.81 (09/92) A.2 and B.2.3 a scan names its components in the order of
+ * the frame header, and none twice.  It may leave some out.  So each identifier
+ * stands for the first component that has it and comes after the component of the
+ * identifier before; the search for the first identifier takes in all components.
+ *
+ * If there is none, the identifier is unknown, repeated or out of order.  The
+ * image cannot be decoded, and the error gives the identifier.
+ *
+ * A frame header that breaks B.2.2 by using one identifier for several components
+ * needs no special care: the rule still gives every entry a component of its own.
+ * The order of one scan says nothing about that of another.
  */
 static void
-jpeg_compat_check_progression(
+jpeg_compat_bind_scan_component(
 	j_decompress_ptr cinfo,
-	int approximation)
+	int position,
+	int identifier)
 {
 	struct jpeg_decomp_master *master;
-	int high;
-	int low;
-	int bad;
+	int index;
 
-	/* The successive approximation's two halves. */
+	/* The search begins behind the component of the identifier before, if any. */
 	master = cinfo->master;
-	high = approximation >> 4;
-	low = approximation & 15;
+	index = 0;
+	if (position > 0)
+		index = master->scan_components[position - 1] + 1;
 
-	/* Each rule of the band and of the bits. */
-	bad = 0;
-	if (master->spectral_start > master->spectral_end || master->spectral_end > DCTSIZE2 - 1) {
-		bad = 1;
-	} else if (master->spectral_start == 0 && master->spectral_end != 0) {
-		bad = 1;
-	} else if (master->spectral_start != 0 && master->scan_count != 1) {
-		bad = 1;
-	} else if (low > JPEG_SHIFT_MAX) {
-		bad = 1;
-	} else if (high != 0 && high - low != 1) {
-		bad = 1;
+	/* Walks the rest of the frame's components to the one with the identifier. */
+	for (; index < cinfo->num_components; index++) {
+		if (master->components[index].component_id == identifier)
+			break;
 	}
 
-	/* The scan's four values go with the error. */
-	if (bad) {
+	/* The identifier is unknown, repeated or out of order. */
+	if (index >= cinfo->num_components)
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_SCAN_COMPONENT, identifier, 0);
+
+	master->scan_components[position] = index;
+}
+
+/*
+ * Rejects a progressive scan header whose parameters describe no possible scan.
+ *
+ * By ITU-T T.81 (09/92) B.2.3 and G.1.1.1.1 the DC coefficient is always sent on
+ * its own: if Ss is 0, Se is 0 too.  Otherwise Se is from Ss to 63, and the scan
+ * has a single component; only DC scans may have more.
+ *
+ * By G.1.1.1.2 a scan either sends a band for the first time, with Ah of 0, or
+ * adds one bit to it, with Ah one above Al.  Al is at most 13, as in Table B.3.
+ * Ah has no bound of its own, so Ah of 14 with Al of 13 is let through.
+ *
+ * A scan that breaks any of this is an error, which gives Ss, Se, Ah and Al.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jdphuff.c,
+ * start_pass_phuff_decoder().
+ */
+static void
+jpeg_compat_check_scan_values(
+	j_decompress_ptr cinfo)
+{
+	struct jpeg_decomp_master *master;
+	int first;
+	int last;
+	int high;
+	int low;
+	int possible;
+
+	master = cinfo->master;
+	first = master->spectral_start;
+	last = master->spectral_end;
+	high = master->approximation >> 4;
+	low = master->approximation & 15;
+
+	/* The band is either the DC alone, or AC coefficients of one component. */
+	possible = 1;
+	if (first == 0) {
+		if (last != 0)
+			possible = 0;
+	} else if (last < first) {
+		possible = 0;
+	} else if (last >= DCTSIZE2) {
+		possible = 0;
+	} else if (master->scan_count != 1) {
+		possible = 0;
+	}
+
+	/* The bit positions describe a first scan or one more bit. */
+	if (low > 13) {
+		possible = 0;
+	} else if (high != 0 && high != low + 1) {
+		possible = 0;
+	}
+
+	/* The message takes all four values; the last two are put in place here. */
+	if (!possible) {
 		cinfo->err->msg_parm.i[2] = high;
 		cinfo->err->msg_parm.i[3] = low;
-		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_SCAN_PARAMETERS, master->spectral_start, master->spectral_end);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_SCAN_PARAMETERS, first, last);
 	}
 }
 
 /*
- * Reports a progressive scan that does not follow the earlier scans of its
- * coefficients (a refinement of a bit not yet sent, or AC before the DC),
- * and records the bit it sends.
+ * Warns about a progressive scan that does not continue the scans before it.
+ *
+ * ITU-T T.81 (09/92) G.1.1.1.2: for each coefficient Ah is the Al of the latest
+ * scan that carried it, or 0 if there was none.  This also holds for a scan with
+ * Ah of 0, so sending a band again is only right if its Al was 0.  G.1.1.1.1:
+ * before any AC scan of a component there is a DC scan of it with Ah of 0.
+ *
+ * Each component of the scan is checked on its own, in the order of the scan
+ * header.  It gets at most one warning, with its identifier and one coefficient:
+ * 0 if the DC scan is missing, else the lowest zigzag index at which Ah differs.
+ *
+ * Decoding continues all the same, and the scan counts as the latest one for its
+ * coefficients even if it was warned about.  Nothing is remembered from one frame
+ * to the next.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jdphuff.c,
+ * start_pass_phuff_decoder().
  */
 static void
-jpeg_compat_check_history(
+jpeg_compat_check_scan_order(
 	j_decompress_ptr cinfo)
 {
 	struct jpeg_decomp_master *master;
-	jpeg_component_info *component;
-	signed char *sent;
+	uint8_t *history;
+	int first;
+	int last;
 	int high;
 	int low;
-	int coefficient;
 	int slot;
+	int index;
+	int coefficient;
+	int wrong;
 
-	/* Each component of the scan. */
 	master = cinfo->master;
+	first = master->spectral_start;
+	last = master->spectral_end;
 	high = master->approximation >> 4;
 	low = master->approximation & 15;
-	for (slot = 0; slot < master->scan_count; slot++) {
-		component = &master->components[master->scan_components[slot]];
-		sent = master->coded_bits[master->scan_components[slot]];
 
-		/* A band of AC needs the DC's first scan before it. */
-		if (master->spectral_start != 0 && sent[0] < 0) {
-			cinfo->err->msg_parm.i[0] = component->component_id;
-			cinfo->err->msg_parm.i[1] = 0;
+	/* Checks each component of the scan against what it has had, then records this scan. */
+	for (slot = 0; slot < master->scan_count; slot++) {
+		index = master->scan_components[slot];
+		history = master->next_high_position[index];
+
+		/* Finds the coefficient to complain about, if there is one. */
+		wrong = -1;
+		if (first > 0 && !master->has_first_dc_scan[index]) {
+			/* AC coefficients before any DC: the missing DC is named. */
+			wrong = 0;
+		} else {
+			for (coefficient = first; coefficient <= last; coefficient++) {
+				if (history[coefficient] != high) {
+					wrong = coefficient;
+					break;
+				}
+			}
+		}
+
+		/* Tells the program which component and coefficient do not follow. */
+		if (wrong >= 0) {
+			cinfo->err->msg_parm.i[0] = master->components[index].component_id;
+			cinfo->err->msg_parm.i[1] = wrong;
 			jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_SCAN_HISTORY);
 		}
 
-		/* A refinement goes on where the last scan of a coefficient stopped. */
-		for (coefficient = master->spectral_start; coefficient <= master->spectral_end; coefficient++) {
-			if (high != 0 && sent[coefficient] != high) {
-				cinfo->err->msg_parm.i[0] = component->component_id;
-				cinfo->err->msg_parm.i[1] = coefficient;
-				jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_SCAN_HISTORY);
-			}
+		/* This scan is now the latest one for its coefficients. */
+		for (coefficient = first; coefficient <= last; coefficient++)
+			history[coefficient] = (uint8_t)low;
 
-			/* The bit this scan sends. */
-			sent[coefficient] = (signed char)low;
-		}
+		/* A first DC scan allows the AC scans that follow. */
+		if (first == 0 && high == 0)
+			master->has_first_dc_scan[index] = TRUE;
 	}
 }
 
@@ -714,61 +977,104 @@ jpeg_compat_read_other(
 	j_decompress_ptr cinfo,
 	int marker)
 {
-	struct jpeg_decomp_master *master;
-	jpeg_saved_marker_ptr saved;
 	unsigned char head[JPEG_JFIF_HEAD];
 	unsigned length;
-	unsigned keep;
-	unsigned index;
-	int kind;
-	int byte;
 
-	/* The segment's length, and how much of it the program keeps. */
-	master = cinfo->master;
+	/* The segment's length, then its content, the first bytes of it given back in head. */
 	length = jpeg_compat_skipped_length(cinfo);
-	kind = jpeg_compat_saved_kind(marker);
-	keep = master->save_limit[kind];
-	if (keep > length)
-		keep = length;
-
-	/* A kept marker: its record and bytes in the image's pool. */
-	saved = NULL;
-	if (master->save_limit[kind] != 0) {
-		saved = jpeg_compat_alloc(cinfo, JPOOL_IMAGE, sizeof(*saved) + keep);
-		saved->next = NULL;
-		saved->marker = (UINT8)marker;
-		saved->original_length = length;
-		saved->data_length = keep;
-		saved->data = (JOCTET *)(saved + 1);
-	}
-
-	/* Each byte: into the record while it keeps them, and the first ones for JFIF and Adobe. */
 	memset(head, 0, sizeof(head));
-	for (index = 0; index < length; index++) {
-		byte = jpeg_compat_read_byte(cinfo);
-		if (saved != NULL && index < keep)
-			saved->data[index] = (JOCTET)byte;
-		if (index < sizeof(head))
-			head[index] = (unsigned char)byte;
-	}
-
-	/* The kept marker goes at the end of the list. */
-	if (saved != NULL) {
-		if (master->last_saved == NULL) {
-			cinfo->marker_list = saved;
-		} else {
-			master->last_saved->next = saved;
-		}
-
-		/* The next kept marker follows this one. */
-		master->last_saved = saved;
-	}
+	jpeg_compat_save_segment(cinfo, marker, length, head, sizeof(head));
 
 	/* JFIF's and Adobe's facts, when the segment is long enough to hold them. */
 	if (marker == JPEG_APP0 && length >= JPEG_JFIF_HEAD)
 		jpeg_compat_parse_app0(cinfo, head);
 	if (marker == JPEG_APP14 && length >= JPEG_ADOBE_HEAD)
 		jpeg_compat_parse_app14(cinfo, head);
+}
+
+/*
+ * Reads an APPn or COM segment and keeps the part of it the program asked for.
+ *
+ * The content of the segment is all that follows its two length bytes; a length
+ * below 2 means no content.  jpeg_save_markers has set for each kind of marker how
+ * many bytes of the content to keep.  With 0 the segment leaves no trace.
+ *
+ * Otherwise it becomes the last entry of marker_list, so that the list has the
+ * order of the file whatever the kinds.  marker is the marker's code,
+ * original_length the length of the content, data_length that length or the limit
+ * if it is lower, and data the first data_length bytes.  A segment without content
+ * is entered too.  Entries live in JPOOL_IMAGE.
+ *
+ * The limit concerns only the copy: JFIF (ITU-T T.871 (05/2011) 10.1) and Adobe
+ * information is taken from the whole content, and reading always goes on behind
+ * the segment.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jdmarker.c,
+ * save_marker().
+ */
+static void
+jpeg_compat_save_segment(
+	j_decompress_ptr cinfo,
+	int marker,
+	unsigned length,
+	unsigned char *head,
+	size_t head_size)
+{
+	struct jpeg_decomp_master *master;
+	jpeg_saved_marker_ptr entry;
+	unsigned int limit;
+	unsigned int kept;
+	unsigned int position;
+	int kind;
+	int byte;
+
+	/* How many bytes of this kind of marker the program wants. */
+	master = cinfo->master;
+	limit = 0;
+	kind = jpeg_compat_saved_kind(marker);
+	if (kind >= 0)
+		limit = master->save_limit[kind];
+
+	/* Makes the entry, with its bytes behind it, when the kind is wanted. */
+	entry = NULL;
+	kept = 0;
+	if (limit > 0) {
+		kept = length;
+		if (limit < kept)
+			kept = limit;
+
+		entry = jpeg_compat_alloc(cinfo, JPOOL_IMAGE, sizeof(*entry) + kept);
+		entry->next = NULL;
+		entry->marker = (UINT8)marker;
+		entry->original_length = length;
+		entry->data_length = kept;
+		entry->data = (JOCTET *)(entry + 1);
+	}
+
+	/* Reads the whole content, giving the start to the caller and the kept part to the entry. */
+	for (position = 0; position < length; position++) {
+		byte = jpeg_compat_read_byte(cinfo);
+		if (position < head_size)
+			head[position] = (unsigned char)byte;
+
+		if (position < kept)
+			entry->data[position] = (JOCTET)byte;
+	}
+
+	/* A kind nobody asked for leaves nothing behind. */
+	if (entry == NULL)
+		return;
+
+	/* Links the entry at the end of the list. */
+	if (cinfo->marker_list == NULL) {
+		cinfo->marker_list = entry;
+	} else {
+		master->marker_list_tail->next = entry;
+	}
+
+	master->marker_list_tail = entry;
 }
 
 /* Tells which kind of kept marker a code is (APP0 to APP15 are 0 to 15, COM 16), or -1. */

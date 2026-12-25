@@ -81,40 +81,89 @@ jpeg_compat_alloc(
 }
 
 /*
- * Ends an object: frees everything it allocated, then the manager.
+ * Ends an object: every byte of memory it holds is given back.
+ *
+ * The memory manager's own self_destruct does this for both pools and for the
+ * manager.  Afterwards mem is NULL and global_state is 0, and err and client_data
+ * are unchanged; the structure may be used to make a new object.
+ *
+ * An object whose mem is NULL holds nothing, because making it failed or because
+ * it was ended before, and is left as it is.  Any other state is allowed, even
+ * the middle of a call that is reporting an error.  For that reason nothing here
+ * can fail, and no function of the data source is called: the source may be what
+ * failed.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jcomapi.c,
+ * jpeg_destroy().
  */
 void
 jpeg_destroy(
 	j_common_ptr cinfo)
 {
-	/* The pools and the manager, when there are any. */
-	if (cinfo->mem != NULL)
-		cinfo->mem->self_destruct(cinfo);
+	/* There is nothing to give back. */
+	if (cinfo->mem == NULL)
+		return;
+
+	/* Gives back the pools and the manager, through the manager's own member. */
+	(*cinfo->mem->self_destruct)(cinfo);
+
+	/* The object is unusable until it is made again. */
 	cinfo->mem = NULL;
 	cinfo->global_state = JPEG_STATE_UNUSABLE;
 }
 
 /*
- * Abandons the image in progress: frees what the image allocated and
- * makes the object ready for another jpeg_read_header.
+ * Drops the current image, finished or not, and keeps the object.
+ *
+ * The memory manager's free_pool empties JPOOL_IMAGE.  marker_list and every
+ * other pointer into that pool becomes NULL, and global_state becomes the one of
+ * a new object, in which jpeg_read_header may be called.
+ *
+ * Things that outlive an image are not touched: the error manager, client_data,
+ * the data source and its position, what jpeg_save_markers asked for, and the
+ * quantization and Huffman tables, which a later image may rely on (ITU-T T.81
+ * (09/92) B.2.4).
+ *
+ * An object whose mem is NULL is left as it is and stays unusable.  Any other
+ * state is allowed, nothing here can fail, and a second call changes nothing.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jcomapi.c,
+ * jpeg_abort().
  */
 void
 jpeg_abort(
 	j_common_ptr cinfo)
 {
 	j_decompress_ptr decompress;
+	struct jpeg_decomp_master *master;
+	int index;
 
-	/* Nothing was made. */
+	/* An object that was never made or was ended has no image. */
 	if (cinfo->mem == NULL)
 		return;
 
-	/* The image's pool, and the object back at its start. */
-	cinfo->mem->free_pool(cinfo, JPOOL_IMAGE);
-	cinfo->global_state = JPEG_STATE_CREATED;
+	/* Gives back everything that lives only as long as an image. */
+	(*cinfo->mem->free_pool)(cinfo, JPOOL_IMAGE);
+
+	/* Forgets the pointers into what was given back. */
 	if (cinfo->is_decompressor) {
 		decompress = (j_decompress_ptr)cinfo;
 		decompress->marker_list = NULL;
+		master = decompress->master;
+		master->marker_list_tail = NULL;
+		for (index = 0; index < JPEG_COMPONENTS_MAX; index++) {
+			master->planes[index].samples = NULL;
+			master->planes[index].coefficients = NULL;
+			master->upsampled[index] = NULL;
+		}
 	}
+
+	/* A header can be read again. */
+	cinfo->global_state = JPEG_STATE_CREATED;
 }
 
 /* Allocates an object in a pool. */

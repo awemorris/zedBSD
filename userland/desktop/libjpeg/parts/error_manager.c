@@ -24,9 +24,6 @@
 #include "error_manager.h"
 #include "notice.h"
 
-/* The trace level from which every warning of an image is printed. */
-#define ERROR_TRACE_EVERY_WARNING 3
-
 /* The flags of a conversion, one bit each. */
 #define ERROR_FLAG_LEFT 0x01
 #define ERROR_FLAG_SIGN 0x02
@@ -66,7 +63,7 @@ struct error_conversion {
 };
 
 static void error_standard_exit(j_common_ptr cinfo);
-static void error_standard_emit(j_common_ptr cinfo, int msg_level);
+static void error_default_message(j_common_ptr cinfo, int msg_level);
 static void error_standard_output(j_common_ptr cinfo);
 static void error_standard_format(j_common_ptr cinfo, char *buffer);
 static void error_standard_reset(j_common_ptr cinfo);
@@ -87,7 +84,7 @@ jpeg_std_error(
 {
 	/* Installs the five standard functions. */
 	err->error_exit = error_standard_exit;
-	err->emit_message = error_standard_emit;
+	err->emit_message = error_default_message;
 	err->output_message = error_standard_output;
 	err->format_message = error_standard_format;
 	err->reset_error_mgr = error_standard_reset;
@@ -228,9 +225,28 @@ error_standard_exit(
 	exit(EXIT_FAILURE);
 }
 
-/* Counts warnings and prints the messages that are wanted. */
+/*
+ * Handles a message that does not stop the decoder.
+ *
+ * A negative msg_level marks a warning: the data is damaged.  One damaged place
+ * often leads to many warnings, so only the first is shown, that is the one that
+ * finds num_warnings at 0, unless trace_level is 3 or more, which shows them all.
+ * Every warning is counted in num_warnings after that decision, shown or not.  The
+ * count stays at LONG_MAX once it is there.
+ *
+ * Any other msg_level belongs to a trace message.  It is shown if trace_level is
+ * at least msg_level, and it is never counted.
+ *
+ * Showing means calling the output_message of the error manager, which the program
+ * may have replaced.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jerror.c,
+ * emit_message().
+ */
 static void
-error_standard_emit(
+error_default_message(
 	j_common_ptr cinfo,
 	int msg_level)
 {
@@ -238,23 +254,21 @@ error_standard_emit(
 
 	err = cinfo->err;
 
-	/* A level below zero is a warning. */
-	if (msg_level < 0) {
-		/* Only the first warning of an image is shown, unless the program asks for all. */
-		if (err->num_warnings == 0 || err->trace_level >= ERROR_TRACE_EVERY_WARNING)
+	/* Shows a trace message that the program asked to see; it is not counted. */
+	if (msg_level >= 0) {
+		if (err->trace_level >= msg_level)
 			(*err->output_message)(cinfo);
 
-		/* Every warning is counted, and the count stops at its largest value. */
-		if (err->num_warnings < LONG_MAX)
-			err->num_warnings++;
-
-		/* A warning is done with; trace levels do not apply to it. */
 		return;
 	}
 
-	/* A trace message is shown when the program asks for that much detail. */
-	if (err->trace_level >= msg_level)
+	/* Shows the first warning, and every one when tracing is detailed. */
+	if (err->num_warnings == 0 || err->trace_level >= 3)
 		(*err->output_message)(cinfo);
+
+	/* Counts the warning, without running past the largest value. */
+	if (err->num_warnings < LONG_MAX)
+		err->num_warnings++;
 }
 
 /*

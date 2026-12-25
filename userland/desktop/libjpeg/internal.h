@@ -55,6 +55,17 @@ enum jpeg_state {
 	JPEG_STATE_ROWS = 3
 };
 
+/* How a row's colour is made from the components. */
+enum color_conversion {
+	COLOR_COPY,
+	COLOR_YCC_RGB,
+	COLOR_GRAY_RGB,
+	COLOR_RGB_RGB,
+	COLOR_YCC_GRAY,
+	COLOR_RGB_GRAY,
+	COLOR_YCCK_CMYK
+};
+
 /* The most components a frame may have (gray, YCbCr, RGB, CMYK or YCCK). */
 #define JPEG_COMPONENTS_MAX	4
 
@@ -71,10 +82,7 @@ enum jpeg_state {
  * the plane (8, or 4, 2 or 1 when the output is scaled down: the
  * component's DCT_scaled_size), blocks_across by blocks_down blocks.
  * A progressive image also keeps the coefficients of each block of the
- * plane (64 a block, block rows one after another) and a copy of the
- * quantization table the component had at its first scan, because a later
- * DQT may change that table before the blocks are turned into samples
- * (ITU-T T.81 (09/92) B.2.2).
+ * plane (64 a block, block rows one after another).
  */
 struct jpeg_plane {
 	JSAMPLE *samples;
@@ -86,8 +94,6 @@ struct jpeg_plane {
 	int prediction;
 	int decoded;
 	JCOEF *coefficients;
-	JQUANT_TBL quant;
-	int quant_latched;
 };
 
 /*
@@ -150,10 +156,6 @@ struct jpeg_decomp_master {
 	int marker;
 	int eof_warned;
 
-	/* The restart interval's MCUs left, and the number of the next RSTn. */
-	unsigned int restarts_left;
-	int next_restart;
-
 	/*
 	 * The AC scan of a progressive image being read: what it covers (with
 	 * the blocks an end-of-band run still passes over), and where its bits
@@ -163,22 +165,45 @@ struct jpeg_decomp_master {
 	struct zjpeg_bit_source band_source;
 
 	/*
-	 * For each coefficient of each component of a progressive frame, the
-	 * bit position the latest scan sent (-1 before any scan), so that a
-	 * scan out of order is reported.
-	 */
-	signed char coded_bits[JPEG_COMPONENTS_MAX][DCTSIZE2];
-
-	/*
 	 * How many bytes of each kind of marker jpeg_save_markers asked to
-	 * keep (APP0 to APP15, then COM; 0 keeps none), and the last marker
-	 * kept, which the next one is linked after.
+	 * keep (APP0 to APP15, then COM; 0 keeps none).
 	 */
 	unsigned int save_limit[JPEG_SAVED_KINDS];
-	jpeg_saved_marker_ptr last_saved;
 
 	/* The two bytes of EOI, read in place of input that has run out. */
 	JOCTET end_of_input_marker[2];
+
+	/*
+	 * The end of marker_list, where the next saved marker is linked.  It has a
+	 * meaning only while the list is not empty.
+	 */
+	jpeg_saved_marker_ptr marker_list_tail;
+
+	/*
+	 * For each component of the frame, the quantization table it keeps, taken at
+	 * the first scan that names it (has_own_quantizer tells whether it has one).
+	 */
+	JQUANT_TBL own_quantizer[JPEG_COMPONENTS_MAX];
+	boolean has_own_quantizer[JPEG_COMPONENTS_MAX];
+
+	/*
+	 * The history of a progressive image, from the frame header on: for each
+	 * coefficient in zigzag order the Al of the latest scan that carried it (0
+	 * without one), which is the Ah the next one should have, and whether the
+	 * component has had a DC scan with Ah of 0.
+	 */
+	uint8_t next_high_position[JPEG_COMPONENTS_MAX][DCTSIZE2];
+	boolean has_first_dc_scan[JPEG_COMPONENTS_MAX];
+
+	/*
+	 * For jpeg_finish_decompress: whether the last scan's data ran out before
+	 * its blocks did, and whether the image's EOI has been read.
+	 */
+	boolean scan_was_cut_short;
+	boolean has_read_end;
+
+	/* How jpeg_read_scanlines makes a row's colour. */
+	enum color_conversion conversion;
 
 	/* The rows of each component upsampled to the output's width, and the output's own colour. */
 	JSAMPLE *upsampled[JPEG_COMPONENTS_MAX];
@@ -197,6 +222,7 @@ void *jpeg_compat_alloc(j_decompress_ptr cinfo, int pool, size_t size);
 int jpeg_compat_read_byte(j_decompress_ptr cinfo);
 int jpeg_compat_read_markers(j_decompress_ptr cinfo, int in_image);
 int jpeg_compat_next_marker(j_decompress_ptr cinfo);
+void jpeg_compat_skip_to_eoi(j_decompress_ptr cinfo);
 
 /* Entropy decoding (huffman.c). */
 void jpeg_compat_decode_scan(j_decompress_ptr cinfo);

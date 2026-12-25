@@ -24,8 +24,6 @@
 
 #include <stddef.h>
 
-static inline unsigned int column_sum(const uint8_t *near_row, const uint8_t *far_row, size_t column);
-
 /*
  * Chooses the method for one component.
  *
@@ -136,12 +134,24 @@ zjpeg_expand_row_v(
 }
 
 /*
- * Makes one output row of a component halved in both directions.
+ * Makes one row of a component that is enlarged to twice its width and height.
  *
- * The rows are first mixed downwards without rounding, then the column sums are
- * mixed to the side, so the result is rounded only once.  Each column is summed
- * once, and the sums of the previous, this and the next column are carried
- * along the row.
+ * An input sample counts three times as much as its neighbour farther away, down
+ * and then across.  Down, each column gives a sum: three times the near sample
+ * plus the far sample.  It is not rounded here.
+ *
+ * Across, every gap between two neighbouring columns holds two output samples.
+ * The left is three times the left sum plus the right sum plus 7, the right is
+ * three times the right sum plus the left sum plus 8, both divided by 16 and
+ * rounded down.  Outside all gaps are the first output sample, four times the
+ * first sum plus 8, and the last, four times the last sum plus 7, divided alike.
+ *
+ * A row of one column has no gap and gives only those two samples.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jdsample.c,
+ * h2v2_fancy_upsample().
  */
 void
 zjpeg_expand_row_hv(
@@ -151,34 +161,27 @@ zjpeg_expand_row_hv(
 	uint8_t *output)
 {
 	size_t column;
-	unsigned int previous;
-	unsigned int current;
-	unsigned int next;
+	unsigned int left;
+	unsigned int right;
 
-	/* A row without samples has no outputs. */
+	/* A row without columns has no outputs. */
 	if (width == 0)
 		return;
 
-	/* Before the first column stands its own sum. */
-	current = column_sum(near_row, far_row, 0);
-	previous = current;
+	/* Writes the output before the first gap, from the first column's sum alone. */
+	right = 3U * near_row[0] + far_row[0];
+	output[0] = (uint8_t)((4U * right + 8U) >> 4);
 
-	/* Writes the columns that have a right neighbour. */
+	/* Fills each gap; the sum on its right is the one on the left of the next. */
 	for (column = 0; column + 1 < width; column++) {
-		next = column_sum(near_row, far_row, column + 1);
-
-		/* Mixes the sums to the side; the two outputs round differently. */
-		output[2 * column] = (uint8_t)((3U * current + previous + 8U) >> 4);
-		output[2 * column + 1] = (uint8_t)((3U * current + next + 7U) >> 4);
-
-		/* Moves on by one column. */
-		previous = current;
-		current = next;
+		left = right;
+		right = 3U * near_row[column + 1] + far_row[column + 1];
+		output[2 * column + 1] = (uint8_t)((3U * left + right + 7U) >> 4);
+		output[2 * column + 2] = (uint8_t)((3U * right + left + 8U) >> 4);
 	}
 
-	/* The last column takes its own sum for the missing right neighbour. */
-	output[2 * column] = (uint8_t)((3U * current + previous + 8U) >> 4);
-	output[2 * column + 1] = (uint8_t)((4U * current + 7U) >> 4);
+	/* Writes the output behind the last gap, from the last column's sum alone. */
+	output[2 * column + 1] = (uint8_t)((4U * right + 7U) >> 4);
 }
 
 /*
@@ -205,15 +208,4 @@ zjpeg_expand_row_repeat(
 			position++;
 		}
 	}
-}
-
-/* Mixes one column of two rows 3 to 1 without rounding, giving 0 to 1020. */
-static inline unsigned int
-column_sum(
-	const uint8_t *near_row,
-	const uint8_t *far_row,
-	size_t column)
-{
-	/* The nearer row counts three times. */
-	return 3U * near_row[column] + far_row[column];
 }

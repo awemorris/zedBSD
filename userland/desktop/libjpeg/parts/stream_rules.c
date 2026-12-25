@@ -46,7 +46,23 @@ static int is_sampling_pair(int factor, int largest);
 static void count_skipped(struct zjpeg_marker_search *search, uint32_t count);
 
 /*
- * Finds the size at which one component's blocks are transformed.
+ * Chooses the size that the blocks of one component are decoded to.
+ *
+ * ITU-T T.81 (09/92) A.1.1 relates a component to the picture by its sampling
+ * factors.  A component with few samples can be decoded at a larger size than the
+ * picture, which leaves less to enlarge.
+ *
+ * The answer is the largest of 1, 2, 4 and 8 that is not below the picture's size
+ * and leaves a whole enlargement in both directions.  The enlargement across is
+ * the largest horizontal factor times the picture's size, divided by the
+ * component's horizontal factor times its own size; down, the same with the
+ * vertical factors.  Where even the picture's own size leaves a fraction no size
+ * fits, and the answer is -1.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jdmaster.c,
+ * jpeg_calc_output_dimensions().
  */
 int
 zjpeg_component_scale(
@@ -56,11 +72,10 @@ zjpeg_component_scale(
 	int max_across,
 	int max_down)
 {
-	int size;
-	int doubled;
-	int covered_across;
-	int covered_down;
 	int valid;
+	int spare_across;
+	int spare_down;
+	int size;
 
 	/* Refuses an output size that is not 8, 4, 2 or 1 eighths. */
 	if (image_scale != 1 &&
@@ -78,38 +93,25 @@ zjpeg_component_scale(
 	if (!valid)
 		return -1;
 
-	/* At the size of the output itself, each factor has to divide the largest one. */
-	if (max_across % across != 0)
+	/* A fraction left at the picture's own size stays a fraction at every larger one. */
+	if (max_across % across != 0 || max_down % down != 0)
 		return -1;
 
-	/* The same has to hold down, or there is no size at all. */
-	if (max_down % down != 0)
-		return -1;
+	/* How much the component would be enlarged if its blocks had the picture's size. */
+	spare_across = max_across / across;
+	spare_down = max_down / down;
 
-	/*
-	 * Doubles the block while the output samples covered by one of its
-	 * samples stay whole numbers across and down (ITU-T T.81 A.1.1 gives the
-	 * ratios of the components).  A size that fails rules out all larger
-	 * ones, because each of them is a multiple of it.
-	 */
+	/* Doubles the block side for as long as both enlargements can give up a factor of two. */
 	size = image_scale;
-	covered_across = max_across * image_scale;
-	covered_down = max_down * image_scale;
-	while (size < BLOCK_SIDE_MAX) {
-		doubled = size * 2;
-
-		/* Stops where the coverage across would become a fraction. */
-		if (covered_across % (across * doubled) != 0)
-			break;
-
-		/* Stops likewise for the coverage down. */
-		if (covered_down % (down * doubled) != 0)
-			break;
-
-		size = doubled;
+	while (size < BLOCK_SIDE_MAX &&
+	       spare_across % 2 == 0 &&
+	       spare_down % 2 == 0) {
+		size *= 2;
+		spare_across /= 2;
+		spare_down /= 2;
 	}
 
-	/* Succeeded: the block has this many samples on a side. */
+	/* Succeeded: the largest block side that leaves whole enlargements. */
 	return size;
 }
 
