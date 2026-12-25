@@ -7812,19 +7812,111 @@ inline_first_baseline(
 	return 0;
 }
 
+/* Counts the lines of a textarea's current value and reports the height of one line. */
+static size_t
+inline_textarea_lines(
+	const struct layout_box *box,
+	layout_unit *line_height)
+{
+	struct dom_element *element;
+	const struct vm_string *attr;
+	struct wb_units units;
+	size_t lines;
+	size_t index;
+	int rows;
+	uint16_t ch;
+
+	/* Reads the rows attribute (default 2) to recover one line's height from natural_height. */
+	rows = 2;
+	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)box->node;
+		attr = dom_attribute_ascii(element, "rows");
+		if (attr != NULL) {
+			int parsed;
+
+			parsed = 0;
+			for (index = 0; index < attr->length; index++) {
+				ch = vm_string_at(attr, index);
+				if (ch < '0' || ch > '9')
+					break;
+				if (parsed < 10000)
+					parsed = parsed * 10 + (int)(ch - '0');
+			}
+			if (parsed > 0)
+				rows = parsed;
+		}
+	}
+	*line_height = rows > 0 ? box->natural_height / (layout_unit)rows : 0;
+
+	/* Counts hard line breaks in the textarea's value (at least one line). */
+	lines = 1U;
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return lines;
+	wb_units_init(&units);
+	if (dom_control_value((struct dom_element *)box->node, &units) == 0) {
+		for (index = 0; index < units.length; index++) {
+			ch = units.data[index];
+			if (ch == '\n') {
+				lines++;
+			} else if (ch == '\r') {
+				lines++;
+				if (index + 1U < units.length && units.data[index + 1U] == '\n')
+					index++;
+			}
+		}
+	}
+	wb_units_release(&units);
+
+	/* Succeeded: reports the line count. */
+	return lines;
+}
+
 /*
  * Finds a replaced box's baseline as a distance below the top of its border
- * box: a control's text's (its first line's in a textarea).  Reports whether
- * it has one (an image or a control without text has none).
+ * box: a control's text's (its first or last line's in a textarea or list-box
+ * select).  Reports whether it has one (an image or a control without text has
+ * none).
  */
 static int
 inline_replaced_baseline(
 	const struct layout_box *box,
-	layout_unit *baseline)
+	layout_unit *baseline,
+	int last)
 {
+	const struct layout_list_row *row;
+	layout_unit extent;
+	layout_unit line_height;
+	layout_unit y;
+	size_t lines;
+
+	/* A list-box select exports its first or last option's baseline, clamped to its border box. */
+	if (box->control == DOM_CONTROL_SELECT && box->list_rows != NULL && box->list_rows->count > 0U) {
+		row = &box->list_rows->row[last ? box->list_rows->count - 1U : 0U];
+		y = box->border[CSS_TOP] + box->padding[CSS_TOP] + row->y + row->text_y + (row->line * 79) / 100;
+		extent = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		if (y < 0)
+			y = 0;
+		if (y > extent)
+			y = extent;
+		*baseline = y;
+		return 1;
+	}
 	if (box->control == DOM_CONTROL_NONE || !box->has_baseline)
 		return 0;
-	*baseline = box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
+
+	/* A textarea's last baseline is its last line's, clamped to its border box when scrolling. */
+	y = box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
+	if (last && box->control == DOM_CONTROL_TEXTAREA) {
+		lines = inline_textarea_lines(box, &line_height);
+		if (lines > 1U && line_height > 0)
+			y += (layout_unit)(lines - 1U) * line_height;
+		extent = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		if (y < 0)
+			y = 0;
+		if (y > extent)
+			y = extent;
+	}
+	*baseline = y;
 	return 1;
 }
 
@@ -7855,7 +7947,7 @@ inline_border_baseline(
 
 	/* A replaced box has no baseline of its own, but a control's text does. */
 	if (box->replaced)
-		return inline_replaced_baseline(box, baseline);
+		return inline_replaced_baseline(box, baseline, last);
 	if (last)
 		found = inline_last_baseline(box, &inner, 0, placed);
 	else
