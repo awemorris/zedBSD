@@ -73,7 +73,7 @@
  * How long a stopping process is given: a service after SIGTERM and after
  * SIGKILL, and the processes no service owns after each of the two.  A
  * process stuck in the kernel is left behind after these, so the shutdown
- * still reaches its sync.
+ * still reaches its final action.
  */
 #define STOP_GRACE_MS 5000U
 #define STOP_POLL_MS 100U
@@ -101,7 +101,8 @@
  * it does while the volumes cannot be written out.  The first retries come
  * every few seconds; after them a warning says what is wrong, and the
  * retries go on at a slower pace in case the storage recovers.  The machine
- * is never reset or halted with the data unwritten.
+ * is not reset or halted while the kernel refuses the action; how long a
+ * volume whose writes keep failing may hold it is the kernel's own limit.
  */
 #define ACTION_QUICK_RETRIES 12U
 #define ACTION_QUICK_RETRY_SECONDS 5U
@@ -2140,10 +2141,11 @@ settle_ended_service(
  * Stops the system and asks the kernel for the final action.
  *
  * The services are stopped in reverse order, then every other process,
- * so nothing writes after the sync.  The kernel writes the volumes out
- * once more before it acts, and refuses the action while that fails;
- * the action is then retried, so data that can still be written is not
- * lost to a reset.
+ * so nothing writes after that.  The kernel writes the volumes out before
+ * it acts, and refuses the action while that fails; the action is then
+ * retried, so data that can still be written is not lost to a reset.  Only
+ * when the system's device does not open, so that the kernel cannot be
+ * asked, does init ask for the write-out itself with sync().
  */
 static void
 shutdown_system(
@@ -2170,9 +2172,6 @@ shutdown_system(
 
 	/* Stops what no service owns: login shells, their children, orphans. */
 	stop_other_processes();
-
-	/* Writes the volumes out before the kernel is asked to act. */
-	sync();
 
 	/* A thermal emergency that came during the shutdown makes it a power-off. */
 	note_emergency();
@@ -2228,9 +2227,12 @@ shutdown_system(
 		if (system_descriptor >= 0)
 			(void)close(system_descriptor);
 
-		/* Writes the volumes out again before the next try. */
+		/* Waits before the next try. */
 		(void)sleep(retry_seconds);
-		sync();
+
+		/* A device that did not open asked the kernel nothing: the volumes are written out here instead. */
+		if (system_descriptor < 0)
+			sync();
 
 		/* A thermal emergency that came meanwhile asks for the power-off again. */
 		note_emergency();
@@ -2250,7 +2252,7 @@ shutdown_system(
  *
  * A process that does not exit even after SIGKILL is stuck in the kernel;
  * it is reported and left behind rather than waited for, so the shutdown
- * still reaches its sync.
+ * still reaches its final action.
  */
 static int
 stop_service(
@@ -2340,7 +2342,8 @@ wait_for_exit(
  * Stops every process that no service owns.
  *
  * A login shell, a program it started, or an orphan would otherwise keep
- * writing after the sync, and what it wrote would be lost to the reset.
+ * writing after the kernel wrote the volumes out, and what it wrote would
+ * be lost to the reset.
  * Each is sent SIGTERM, then SIGKILL after a grace period.
  * Init itself is never signalled.
  */

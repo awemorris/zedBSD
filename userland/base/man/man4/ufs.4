@@ -78,6 +78,9 @@ can stop taking writes in the same way when the block that a new file takes has
 a bad sector.
 When data of a file that is already on the volume cannot be written there, only
 that file loses it.
+A volume with the tail journal is different: the data of a file goes through its
+journal as the metadata does, so one write of a file's block that cannot be done
+stops the volume.
 .PP
 A write of the volume's metadata, or a flush of the disk's cache, that keeps
 failing also stops the volume.

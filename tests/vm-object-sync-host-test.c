@@ -22,6 +22,9 @@
  *     its mount, and leaves the mount's next sync nothing to fail for,
  *     whichever way the pages are written;
  *   - a file's own sync goes on reporting that the volume stopped;
+ *   - a mount's sync that finds the volume stopped at its barrier, with
+ *     nothing left to write, lets an older failure of the object go whatever
+ *     it was, without a failure of its own;
  *   - bytes a mapping may have stored, given up by another sync, are told of
  *     by the next msync() that does not fail for a reason of its own, once;
  *   - bytes that were written, but whose barrier failed, are never reported
@@ -1221,9 +1224,9 @@ test_resize_fails(void)
 	CHECK(written_pages() == TEST_PAGES - BATCH_PAGES);
 }
 
-/* A volume the barrier itself stops, after the last bytes were given up: one sync says so. */
+/* Gives the first page up after three failed syncs, and leaves the object nothing to write. */
 static void
-test_barrier_stops(void)
+give_first_page_up(void)
 {
 	setup(0);
 	write_error = EIO;
@@ -1232,10 +1235,35 @@ test_barrier_stops(void)
 	CHECK(sync_mount() == EIO);
 	CHECK(sync_mount() == EIO);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(object.writeback_error == EIO);
+}
+
+/*
+ * A barrier that finds the volume stopped, after the last bytes were given
+ * up for another failure: the mount's sync lets the old failure go, as it
+ * was recorded, and a file's own sync still says the volume stopped.
+ */
+static void
+test_barrier_stops(void)
+{
+	/* The mount's sync has nothing of its own to fail for. */
+	give_first_page_up();
 	barrier_error = EROFS;
-	CHECK(sync_mount() == EROFS);
-	CHECK(last_failure == EROFS);
+	barriers = 0;
 	CHECK(sync_mount() == 0);
+	CHECK(barriers == 1);
+	CHECK(object.writeback_error == 0);
+	CHECK(mount_failures == 3);
+	CHECK(last_failure == EIO);
+	CHECK(sync_mount() == 0);
+	CHECK(barriers == 1);
+
+	/* A file's own sync reports the stop. */
+	give_first_page_up();
+	barrier_error = EROFS;
+	CHECK(vm_object_sync_inode_buffer(&inode, staging, sizeof(staging)) == EROFS);
+	CHECK(last_failure == EROFS);
+	CHECK(object.writeback_error == EROFS);
 }
 
 /* Checks what a sync answered, the pages given up and still dirty, and the writes tried so far. */

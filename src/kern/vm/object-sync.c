@@ -1779,9 +1779,10 @@ vm_object_sync_range_buffer(
 
 	/*
 	 * Notes an earlier failure the object is still carrying, and whether it
-	 * is all that is left: the volume stopped, that was recorded, and there
-	 * are no bytes left to write.  Notes as well, after the writes and before
-	 * the barrier, what the barrier will cover.
+	 * is all that is left: the failure was recorded and there are no bytes
+	 * left to write, so a barrier that finds the volume stopped may let the
+	 * object's copy of it go, whatever it was.  Notes as well, after the
+	 * writes and before the barrier, what the barrier will cover.
 	 */
 	irq = spin_lock_irqsave(&object->lock);
 
@@ -1790,7 +1791,7 @@ vm_object_sync_range_buffer(
 	given_up = 0;
 	if (!selected_write &&
 	    object->dirty_pages == NULL &&
-	    object->writeback_error == EROFS)
+	    object->writeback_error != 0)
 		given_up = 1;
 
 	spin_unlock_irqrestore(&object->lock, irq);
