@@ -142,6 +142,14 @@
 #define ZC_GRP_COMDAT	0x1U
 
 /*
+ * ELF compression header types (ch_type) and sizes ([GABI] "Compression Header").
+ */
+#define ZC_ELFCOMPRESS_ZLIB	1U
+#define ZC_ELFCOMPRESS_ZSTD	2U
+#define ZC_ELF32_CHDR_SIZE	12U
+#define ZC_ELF64_CHDR_SIZE	24U
+
+/*
  * Symbol binding, type and visibility.
  *
  * Values referenced: [GABI] 2013 draft (10 June 2013), "Symbol Table", Symbol Binding, Symbol Types and Symbol Visibility.

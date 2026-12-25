@@ -390,6 +390,13 @@ lk_load_archive_member(
 	entry = &archive->members[member];
 	entry->loaded = 1;
 
+	/* For a relocatable output that keeps debug sections, expands zlib-compressed sections before joining. */
+	if (ctx->options->kind == LK_OUTPUT_RELOCATABLE && ctx->options->strip == 0) {
+		status = zc_elf_expand(entry->object, entry->name, ctx->diag);
+		if (status != 0)
+			return -1;
+	}
+
 	/* The file takes over the member's object, which the link frees from now on. */
 	file = add_file(ctx, LK_FILE_OBJECT, entry->object, entry->name, 1);
 	entry->object = NULL;
@@ -517,6 +524,14 @@ load_object_bytes(
 
 	/* A relocatable file is an object of the link. */
 	if (object->elf_type == ZC_ET_REL) {
+		if (ctx->options->kind == LK_OUTPUT_RELOCATABLE && ctx->options->strip == 0) {
+			status = zc_elf_expand(object, path, ctx->diag);
+			if (status != 0) {
+				zc_obj_free(object);
+				free(object);
+				return -1;
+			}
+		}
 		file = add_file(ctx, LK_FILE_OBJECT, object, path, 1);
 		status = lk_symbols_add_file(ctx, file);
 		if (status != 0)
