@@ -6,14 +6,14 @@
  */
 
 /*
- * Realms (plan/ws074/design.md §11.7): the global object and the
- * intrinsic objects every object of a script is made from.
+ * Realms: the global object and the intrinsic objects every object of a
+ * script is made from.
  *
  * The first pass makes the skeleton: Object.prototype (the end of every
  * chain), Function.prototype and Array.prototype, and a global object
  * with globalThis.  The constructors and their methods arrive with the
- * built-ins (ws074-p026).  A realm also keeps the queue of microtasks its
- * embedder's checkpoints run (ws074-p030).
+ * built-ins.  A realm also keeps the promises rejected while unhandled, and
+ * the heap the queue of microtasks its embedder's checkpoints run.
  */
 
 #define VM_SLOT_API 1
