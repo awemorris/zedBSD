@@ -154,6 +154,7 @@ enum motion_field_kind {
 	MOTION_FIELD_MASK_REPEAT,
 	MOTION_FIELD_ORIGIN,
 	MOTION_FIELD_VISIBILITY,
+	MOTION_FIELD_CONTENT_VISIBILITY,
 	MOTION_FIELD_KEYWORD,
 	MOTION_FIELD_DISPLAY
 };
@@ -242,6 +243,16 @@ static const struct motion_field motion_fields[] = {
 	{ "overflow-x", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_x) },
 	{ "overflow-y", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_y) },
 	{ "visibility", "", MOTION_FIELD_VISIBILITY, (int)offsetof(struct css_style, visibility) },
+	{ "content-visibility", "", MOTION_FIELD_CONTENT_VISIBILITY, 0 },
+	{ "object-fit", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, object_fit) },
+	{ "isolation", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, isolation) },
+	{ "mix-blend-mode", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, mix_blend_mode) },
+	{ "box-sizing", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, box_sizing) },
+	{ "flex-direction", "flex-flow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, flex_direction) },
+	{ "flex-wrap", "flex-flow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, flex_wrap) },
+	{ "text-overflow", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, text_overflow) },
+	{ "table-layout", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, table_layout) },
+	{ "transform-box", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, transform_box) },
 	{ "overlay", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overlay) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
@@ -1227,14 +1238,28 @@ motion_get(
 				}
 				break;
 			case MOTION_FIELD_KEYWORD:
-			case MOTION_FIELD_VISIBILITY:
-				/*
-				 * A keyword never mixes: it moves only by a transition that allows the discrete values.  visibility moves when one
-				 * of its values is visible (motion_interpolable).
-				 */
+				/* A keyword never mixes: it moves only by a transition that allows the discrete values. */
 				memcpy(&kind, (const char *)style + field->side, sizeof(kind));
 				value->whole = (double)kind;
-				value->keyword = field->kind == MOTION_FIELD_KEYWORD;
+				value->keyword = 1;
+				break;
+			case MOTION_FIELD_VISIBILITY:
+				/*
+				 * visibility moves when one of its values is visible (motion_interpolable).
+				 * collapse is encoded as 2 so it stays distinct from hidden (1) during transitions.
+				 */
+				if (style->visibility == 0)
+					value->whole = 0.0;
+				else if (style->visibility_collapse != 0)
+					value->whole = 2.0;
+				else
+					value->whole = 1.0;
+				value->keyword = 0;
+				break;
+			case MOTION_FIELD_CONTENT_VISIBILITY:
+				/* Moves only with allow-discrete; transitions with hidden (2) hold the non-hidden value across (0, 1). */
+				value->whole = (double)style->content_visibility;
+				value->keyword = 1;
 				break;
 			case MOTION_FIELD_DISPLAY:
 				value->whole = (double)css_style_display(style);
@@ -1580,9 +1605,16 @@ motion_put(
 				}
 				break;
 			case MOTION_FIELD_KEYWORD:
-			case MOTION_FIELD_VISIBILITY:
 				side = (int)value->whole;
 				memcpy((char *)style + field->side, &side, sizeof(side));
+				break;
+			case MOTION_FIELD_VISIBILITY:
+				side = (int)value->whole;
+				style->visibility = side != 0 ? 1 : 0;
+				style->visibility_collapse = side == 2 ? 1 : 0;
+				break;
+			case MOTION_FIELD_CONTENT_VISIBILITY:
+				style->content_visibility = (int)value->whole;
 				break;
 			case MOTION_FIELD_DISPLAY:
 				side = (int)value->whole;
@@ -3095,6 +3127,11 @@ motion_current(
 		else if (channel == MOTION_OVERLAY && (int)run->from.whole == 0)
 			*out = eased > 0.0f ? run->to : run->from;
 		else if (channel == MOTION_OVERLAY && (int)run->to.whole == 0)
+			*out = eased < 1.0f ? run->from : run->to;
+		/* And content-visibility with hidden (2) (https://drafts.csswg.org/css-contain-2/#content-visibility-animation). */
+		else if (motion_field_kind(channel) == MOTION_FIELD_CONTENT_VISIBILITY && (int)run->from.whole == 2)
+			*out = eased > 0.0f ? run->to : run->from;
+		else if (motion_field_kind(channel) == MOTION_FIELD_CONTENT_VISIBILITY && (int)run->to.whole == 2)
 			*out = eased < 1.0f ? run->from : run->to;
 		else
 			*out = eased < 0.5f ? run->from : run->to;
