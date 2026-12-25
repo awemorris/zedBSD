@@ -23,6 +23,9 @@
  * A struct vm_heap of a program that has this heap begins with a struct
  * heap_space; the functions that C code calls are given the one and use the
  * other.  A heap is used by one thread at a time, so nothing here is locked.
+ * Threads that take turns in it by a lock of their own (those that share the
+ * atoms) hold that lock for every allocation, of a fixed cell or another: all
+ * of them use the spare chunks, the remember set and the counts.
  */
 
 #ifndef KEILAND_BROWSER_VM_HEAP_SPACE_H
@@ -413,8 +416,17 @@ void heap_due_clear(struct heap_space *space, unsigned reasons);
 void heap_collect(struct heap_space *space, int old, int release);
 void heap_turn_end(struct heap_space *space, int release, int64_t wait_us);
 void heap_soft_set(struct heap_space *space);
+void heap_short_raise(struct heap_space *space);
 
-/* vm/heap-region.c, where nothing collects. */
+/*
+ * vm/heap-region.c, where nothing collects.
+ *
+ * No free place among the tenured cells is poisoned yet.  Whoever does that
+ * (modes.poison) leaves its struct heap_piece alone, and has heap_piece_give
+ * unpoison the one it is about to write: heap_tenure_take gives the rest of a
+ * place back, which begins within the poisoned part.  Who takes a place
+ * unpoisons all of it.
+ */
 int heap_fail_now(struct heap_space *space);
 void *heap_memory_take(struct heap_space *space, size_t bytes);
 int heap_region_create(struct heap_space *space);
@@ -435,11 +447,12 @@ void heap_fixed_give(struct heap_space *space, struct vm_cell *cell);
 void heap_fixed_each(struct heap_space *space, void (*each)(struct heap_space *space, struct vm_cell *cell, void *context), void *context);
 void heap_quarantine_turn(struct heap_space *space);
 void heap_fixed_destroy(struct heap_space *space);
+size_t heap_kept_bytes(const struct heap_space *space);
+int heap_kept_give(struct heap_space *space);
 
 /* vm/heap-native.c */
 void heap_native_finalize(struct heap_space *space, struct vm_native *native);
-void heap_owned_settle(struct heap_space *space, int copied);
-void heap_always_settle(struct heap_space *space);
+void heap_native_settle(struct heap_space *space, int copied);
 
 /* vm/heap-root.c */
 int heap_root_create(struct heap_space *space);

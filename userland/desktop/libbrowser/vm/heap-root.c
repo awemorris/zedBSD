@@ -61,6 +61,11 @@
 /* The places a list has when it first takes memory. */
 #define ROOT_LIST_FIRST		((size_t)64U)
 
+/* The table is committed first, and then doubled until it is whole; each part is whole pages. */
+_Static_assert(ROOT_PINS_MAX % ROOT_PINS_FIRST == 0U, "the table grows to its whole size");
+_Static_assert(ROOT_PINS_FIRST * sizeof(struct vm_pin_entry) % 4096U == 0U, "what is committed first is whole pages");
+_Static_assert(ROOT_PINS_BYTES > ROOT_PINS_MAX * sizeof(struct vm_pin_entry), "a page after the table is never committed");
+
 /* One function that visits the slots of a structure (vm_root_add), called with its context by the collections. */
 struct heap_root {
 	vm_root_visit visit;

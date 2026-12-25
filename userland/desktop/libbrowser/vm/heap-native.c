@@ -19,7 +19,7 @@
  * corrects it.  So that the bodies of the many objects that die young need
  * not wait for a marking, the owned bodies whose object is young are in a
  * list, and after a copy those whose object was not copied are finalized and
- * freed (heap_owned_settle).
+ * freed (heap_native_settle).
  *
  * A store in an owned body is told of under the name of its object, which a
  * collection visits together with the body.  An owned body itself is never in
@@ -32,6 +32,8 @@
 #include <errno.h>
 
 /* Forward declarations. */
+static int native_list_room(struct heap_space *space, struct heap_list *list, size_t more);
+static void native_always_settle(struct heap_space *space);
 static const struct vm_native_class *native_class(const struct vm_native *native);
 static int native_copied(const struct heap_space *space, vm_value object);
 
@@ -63,17 +65,23 @@ vm_native_new(
 	if ((class->flags & VM_NATIVE_ALWAYS) == 0U)
 		return native;
 
-	/* Every copy visits it from here on, without a look at its type. */
 	assert(class->cell.visit != NULL);
 	assert((class->flags & VM_NATIVE_OWNED) == 0U);
+
+	/* A place in the list of those that every copy visits. */
 	space = heap_space_of(heap);
-	error = heap_list_push(space, &space->always, native);
+	error = native_list_room(space, &space->always, 1U);
 	if (error != 0) {
 		/* Nothing of it is outside the heap yet that a finalize would have to free. */
 		heap_fixed_give(space, &native->cell);
 		space->counts.cells_refused++;
+		heap_short_raise(space);
 		return NULL;
 	}
+
+	/* Every copy visits it from here on, without a look at its type. */
+	space->always.items[space->always.count] = native;
+	space->always.count++;
 
 	/* Succeeded: the caller fills it. */
 	return native;
@@ -109,6 +117,7 @@ vm_native_tie(
 	/* A shared body keeps its object, by a store like any other. */
 	class = native_class(native);
 	if ((class->flags & VM_NATIVE_OWNED) == 0U) {
+		assert((class->cell.flags & VM_CELL_LEAF) == 0U);
 		vm_write(heap, native, &native->object, vm_value_cell(object));
 		return;
 	}
@@ -133,7 +142,8 @@ vm_native_tie(
 
 /*
  * Makes room for one more owned body of a young object, for the vm_native_tie
- * that follows; it is called before the object is made.
+ * that follows; it is called before the object is made, and for an owned body
+ * alone.
  *
  * Returns 0, or ENOMEM.
  */
@@ -142,24 +152,27 @@ vm_native_room(
 	struct vm_heap *heap)
 {
 	struct heap_space *space;
+	int fail;
 	int error;
-	int given;
 
-	/* Asks for the place, besides those promised before; spare chunks are given up for it like for any memory. */
+	/* A test may have the call itself fail, whether the list has a place or not. */
 	space = heap_space_of(heap);
-	do {
-		error = heap_list_room(space, &space->owned, space->owned_room + 1U);
-		if (error == 0) {
-			space->owned_room++;
-			return 0;
-		}
+	fail = heap_fail_now(space);
 
-		/* A copy that lacks the chunk asks for one again. */
-		given = heap_spare_give(space);
-	} while (given);
+	/* The place comes besides those promised before. */
+	error = ENOMEM;
+	if (!fail)
+		error = native_list_room(space, &space->owned, space->owned_room + 1U);
 
-	/* There is no memory. */
-	return ENOMEM;
+	/* A collection may free some memory at its next place. */
+	if (error != 0) {
+		heap_short_raise(space);
+		return ENOMEM;
+	}
+
+	/* Succeeded: the place is promised. */
+	space->owned_room++;
+	return 0;
 }
 
 /*
@@ -272,17 +285,18 @@ heap_native_finalize(
 }
 
 /*
- * Corrects the list of the owned bodies whose object is young.
+ * Corrects the lists of bodies: that of the owned ones whose object is young,
+ * and after a marking that of the ones every copy visits.
  *
  * With copied it is called by a copy when no cell is copied any more, and
- * before the halves of the young region change places: the bodies whose
+ * before the halves of the young region change places: the owned bodies whose
  * object was not copied are finalized and freed.  Without, it is called after
- * a marking and before any cell is freed, and takes those off the list that
- * were not reached, which are freed with the other fixed cells.  Either takes
- * off those whose object is tenured by now.
+ * a marking and before any cell is freed, and takes the bodies off either list
+ * that were not reached, which are freed with the other fixed cells.  Both
+ * take off the owned ones whose object is tenured by now.
  */
 void
-heap_owned_settle(
+heap_native_settle(
 	struct heap_space *space,
 	int copied)
 {
@@ -293,6 +307,10 @@ heap_owned_settle(
 	size_t dead;
 	int young;
 	int stays;
+
+	/* A copy frees none of the bodies it visits whether they are reached or not. */
+	if (!copied)
+		native_always_settle(space);
 
 	/* Those that stay move to the front of the list, and the dead ones to its end. */
 	items = space->owned.items;
@@ -349,11 +367,53 @@ heap_owned_settle(
 }
 
 /*
+ * Makes room for more items in a list of bodies, for which what the heap has
+ * and does not use is given up like for any memory.
+ *
+ * Returns 0, or ENOMEM: the list is as it was.
+ */
+static int
+native_list_room(
+	struct heap_space *space,
+	struct heap_list *list,
+	size_t more)
+{
+	size_t bytes;
+	size_t kept;
+	int error;
+	int given;
+
+	/* The list has room, or grows, as a rule. */
+	error = heap_list_room(space, list, more);
+	if (error == 0)
+		return 0;
+
+	/* All that is kept would not make room for a list of twice the size. */
+	bytes = 2U * list->capacity * sizeof(*list->items);
+	kept = heap_kept_bytes(space);
+	if (bytes > kept)
+		return ENOMEM;
+
+	/* Asks again after each piece, until nothing is left to give up. */
+	do {
+		given = heap_kept_give(space);
+		if (!given)
+			return ENOMEM;
+
+		/* What is still kept stays when there is room. */
+		error = heap_list_room(space, list, more);
+	} while (error != 0);
+
+	/* Succeeded: the list has the places. */
+	return 0;
+}
+
+/*
  * Takes the bodies a marking did not reach off the list of those that every
  * copy visits, before they are freed.
  */
-void
-heap_always_settle(
+static void
+native_always_settle(
 	struct heap_space *space)
 {
 	struct vm_native *native;

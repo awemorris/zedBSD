@@ -81,6 +81,7 @@ static int space_collect(struct heap_space *space, int old, int release);
 static void space_short_collect(struct heap_space *space, size_t bytes, int small);
 static void space_short_settle(struct heap_space *space, uint64_t before);
 static int space_short_worth(const struct heap_space *space, int small);
+static int space_rested(const struct heap_space *space);
 static void space_short_count(struct heap_space *space, size_t bytes);
 static uint64_t space_outside(const struct heap_space *space);
 static int space_fits(const struct heap_space *space, size_t bytes);
@@ -267,6 +268,27 @@ heap_collect(
 	/* A copy that emptied the nursery ends it for the cells that are made there; it frees nothing for a large one. */
 	if (error == 0)
 		space->short_of &= ~HEAP_SHORT_SMALL;
+}
+
+/*
+ * Asks for a collection of the old cells at the next place that may free
+ * fixed cells, for an allocation that found no memory and may not collect
+ * itself.  One that comes soon after the last such collection does not ask: a
+ * program that is refused again and again must not spend its time collecting.
+ */
+void
+heap_short_raise(
+	struct heap_space *space)
+{
+	int rested;
+
+	/* The last one was tried in vain, or the program has let nothing go since, as far as the time tells. */
+	rested = space_rested(space);
+	if (!rested)
+		return;
+
+	/* The fixed cells nothing refers to are freed by that collection alone. */
+	heap_due_raise(space, HEAP_DUE_SIZE);
 }
 
 /*
@@ -781,8 +803,8 @@ space_short_worth(
 	int small)
 {
 	uint64_t used;
-	uint64_t now;
 	unsigned kind;
+	int rested;
 
 	/* It was not done for such a cell yet, or it helped. */
 	kind = HEAP_SHORT_LARGE;
@@ -805,12 +827,28 @@ space_short_worth(
 	if (small)
 		return 0;
 
-	/* A large one may have been let go since, which no count shows: it is tried again when that costs a small part of the time. */
+	/* A large one may have been let go since, which no count shows. */
+	rested = space_rested(space);
+	if (rested)
+		return 1;
+
+	/* Not yet. */
+	return 0;
+}
+
+/* Tells whether the last collection of the old cells is so long ago that another one costs a small part of the time. */
+static int
+space_rested(
+	const struct heap_space *space)
+{
+	uint64_t now;
+
+	/* The time since is many times what it took. */
 	now = wb_os_monotonic_ns();
 	if ((now - space->old_ended) / SPACE_SHORT_REST > space->old_took)
 		return 1;
 
-	/* Not yet. */
+	/* It is not. */
 	return 0;
 }
 
@@ -907,8 +945,8 @@ space_place(
 
 /*
  * Takes the last place for a cell of bytes bytes: a small one in a spare
- * chunk, a large one with the memory of as many of them as it takes.  The next
- * copy has to find others, or to do without.
+ * chunk, a large one with as much of the memory the heap has and does not use
+ * as it takes.  The next copy has to find other chunks, or to do without.
  *
  * The header is as space_place leaves it.  Returns NULL when there is no
  * memory.
@@ -920,16 +958,19 @@ space_place_last(
 	int small)
 {
 	struct vm_cell *cell;
+	size_t kept;
 	int given;
-
-	/* The heap keeps none. */
-	if (space->spare == NULL)
-		return NULL;
 
 	/* The C library gets a large one from the system, like the chunks: they go back one after the other, until there is room for it. */
 	if (!small) {
+		/* All of them would not make room. */
+		kept = heap_kept_bytes(space);
+		if (bytes > kept)
+			return NULL;
+
+		/* Asks again after each. */
 		do {
-			given = heap_spare_give(space);
+			given = heap_kept_give(space);
 			if (!given)
 				return NULL;
 
@@ -940,6 +981,10 @@ space_place_last(
 		/* Succeeded: the cell has an allocation of its own. */
 		return cell;
 	}
+
+	/* The heap keeps no chunk. */
+	if (space->spare == NULL)
+		return NULL;
 
 	/* One is there, so that this does not fail; the rest of it is for the cells that follow. */
 	cell = heap_tenure_take(space, bytes, HEAP_TAKE_SPARE);

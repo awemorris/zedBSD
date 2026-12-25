@@ -22,6 +22,10 @@
  * stays for the next cell.  It is on no list of blocks with free cells, so
  * that the blocks in use are filled first.
  *
+ * Such a block, and a chunk kept for a copy, is memory the heap has and does
+ * not use.  An allocation that is refused gives it back, one piece after the
+ * other, and asks again (heap_kept_give).
+ *
  * A place without a cell has no type.  The free places of a block are linked
  * by their numbers; a cell that was freed while modes.bodies looks for errors
  * is none of them for some collections, which its gc word counts: whoever
@@ -55,8 +59,10 @@ _Static_assert(sizeof(fixed_sizes) / sizeof(fixed_sizes[0]) == HEAP_FIXED_CLASSE
 _Static_assert(HEAP_FIXED_MOST == 8192U && HEAP_FIXED_BLOCK >= 4U * HEAP_FIXED_MOST, "a block has room for some cells of the largest size");
 
 /* Forward declarations. */
+static int fixed_unlisted(const struct vm_cell_type *type);
 static unsigned fixed_class(size_t bytes);
 static void *fixed_memory(struct heap_space *space, size_t bytes, int block);
+static void *fixed_memory_ask(struct heap_space *space, size_t bytes, int block);
 static struct heap_block *fixed_block_new(struct heap_space *space, unsigned class);
 static void fixed_block_free(struct heap_space *space, struct heap_block *block);
 static void fixed_block_offer(struct heap_space *space, struct heap_block *block, unsigned class);
@@ -70,10 +76,12 @@ static void fixed_each_block(struct heap_space *space, struct heap_block *block,
 
 /*
  * Makes a fixed cell, all zero after the header, which may be visited from
- * then on.
+ * then on, and is in the remember set unless it refers to nothing or is a
+ * body that a copy visits anyway.
  *
- * It never collects, but a heap that uses more than it was to grow to asks
- * for a collection at the next place for one.  Returns NULL without memory.
+ * It never collects, but a heap that uses more than it was to grow to, or has
+ * no memory for the cell, asks for a collection at the next place for one.
+ * Returns NULL without memory.
  */
 void *
 vm_cell_new_fixed(
@@ -84,6 +92,8 @@ vm_cell_new_fixed(
 	struct heap_space *space;
 	struct vm_cell *cell;
 	size_t used;
+	int fail;
+	int unlisted;
 
 	/* A visit or a finalize makes no cell. */
 	space = heap_space_of(heap);
@@ -91,15 +101,28 @@ vm_cell_new_fixed(
 	assert(!space->young_counted);
 	assert(bytes >= HEAP_CELL_MIN);
 
+	/* A test may have the allocation itself fail, whatever memory is kept that could be given up for it. */
+	fail = heap_fail_now(space);
+
 	/* The place, whose header has all but the type. */
-	cell = heap_fixed_take(space, bytes);
+	cell = NULL;
+	if (!fail)
+		cell = heap_fixed_take(space, bytes);
+
+	/* The caller does without it; the next collection of the old cells may free some. */
 	if (cell == NULL) {
 		space->counts.cells_refused++;
+		heap_short_raise(space);
 		return NULL;
 	}
 
 	/* From here on it is a cell. */
 	cell->type = type;
+
+	/* The next copy looks for the young cells its maker puts in it. */
+	unlisted = fixed_unlisted(type);
+	if (!unlisted)
+		heap_remember_cell(space, cell);
 
 	/* Fixed cells are freed only by a collection of the old ones, which no allocation here runs. */
 	used = space->tenure_used + space->large_used + space->fixed_used + space->external_used;
@@ -115,8 +138,8 @@ vm_cell_new_fixed(
  *
  * All of it is zero but the header, which has the size, that of the place,
  * and the gc word of a new cell; the type is NULL until the caller writes it.
- * fixed_used counts the place.  Returns NULL without memory, for which the
- * spare chunks were given up, or for a size no header can hold.
+ * fixed_used counts the place.  Returns NULL without memory, for which all that
+ * is kept was given up, or for a size no header can hold.
  */
 void *
 heap_fixed_take(
@@ -157,6 +180,9 @@ heap_fixed_give(
 
 	assert(cell->type != NULL);
 	assert((cell->gc & VM_GC_FIXED) != 0U);
+
+	/* The next copy would read a freed cell that is still listed; one that walks the heap reads no list. */
+	assert(space->remember_all || (cell->gc & VM_GC_REMEMBERED) == 0U);
 
 	/* The memory it had, with the record of one that is by itself. */
 	bytes = (size_t)cell->size * 8U;
@@ -280,6 +306,87 @@ heap_fixed_destroy(
 	space->fixed_used = 0;
 }
 
+/*
+ * Reports the bytes of the memory the heap has and does not use, which
+ * heap_kept_give would give back: a request for more than them is not worth
+ * giving them up.
+ */
+size_t
+heap_kept_bytes(
+	const struct heap_space *space)
+{
+	size_t bytes;
+	unsigned class;
+
+	/* The chunks kept for a copy. */
+	bytes = space->spare_count * space->config.chunk_bytes;
+
+	/* The empty blocks, one of a size at most. */
+	for (class = 0; class < HEAP_FIXED_CLASSES; class++) {
+		if (space->block_empty[class] != NULL)
+			bytes += HEAP_FIXED_BLOCK;
+	}
+
+	/* All of it. */
+	return bytes;
+}
+
+/*
+ * Gives back one piece of the memory the heap has and does not use, for
+ * memory that is needed more: a chunk kept for a copy, which asks for one
+ * again, and when there is none an empty block of fixed cells.
+ *
+ * Returns 1, or 0 when there is nothing to give.
+ */
+int
+heap_kept_give(
+	struct heap_space *space)
+{
+	unsigned class;
+	int given;
+
+	/* A chunk is the most memory. */
+	given = heap_spare_give(space);
+	if (given)
+		return 1;
+
+	/* The empty block of any size will do. */
+	for (class = 0; class < HEAP_FIXED_CLASSES; class++) {
+		if (space->block_empty[class] != NULL) {
+			fixed_block_free(space, space->block_empty[class]);
+			space->block_empty[class] = NULL;
+			return 1;
+		}
+	}
+
+	/* Everything the heap has is in use. */
+	return 0;
+}
+
+/* Tells whether a new fixed cell of a type need not be in the remember set. */
+static int
+fixed_unlisted(
+	const struct vm_cell_type *type)
+{
+	const struct vm_native_class *class;
+
+	/* It refers to nothing. */
+	if ((type->flags & VM_CELL_LEAF) != 0U)
+		return 1;
+
+	/* A cell that is no body is found by the set alone. */
+	if ((type->flags & VM_CELL_NATIVE) == 0U)
+		return 0;
+
+	/* An owned body goes with its object, and is freed without a look at the set; others every copy visits. */
+	class = (const struct vm_native_class *)(const void *)type;
+	if ((class->flags & (VM_NATIVE_OWNED | VM_NATIVE_ALWAYS)) != 0U)
+		return 1;
+
+	/* A shared body is found by the set too. */
+	return 0;
+}
+
 /* Reports the smallest of the sizes that holds bytes bytes, HEAP_FIXED_MOST at most, by its number. */
 static unsigned
 fixed_class(
@@ -302,8 +409,8 @@ fixed_class(
 
 /*
  * Takes memory for a block, which begins at a multiple of its size, or for a
- * cell by itself.  Spare chunks are given up for it, one after the other,
- * until there is room: the caller cannot collect.
+ * cell by itself.  What the heap has and does not use is given up for it, one
+ * piece after the other, until there is room: the caller cannot collect.
  */
 static void *
 fixed_memory(
@@ -312,30 +419,62 @@ fixed_memory(
 	int block)
 {
 	void *memory;
-	int fail;
+	size_t kept;
 	int given;
 
-	/* Asks until there is memory, or nothing more to give up. */
+	/* There is memory, as a rule. */
+	memory = fixed_memory_ask(space, bytes, block);
+	if (memory != NULL)
+		return memory;
+
+	/* All that is kept would not make room. */
+	kept = heap_kept_bytes(space);
+	if (bytes > kept)
+		return NULL;
+
+	/* Asks again after each piece, until nothing is left to give up. */
 	do {
-		memory = NULL;
-		if (block) {
-			fail = heap_fail_now(space);
-			if (!fail)
-				(void)wb_os_aligned_alloc(HEAP_FIXED_BLOCK, bytes, &memory);
-		} else {
-			memory = heap_memory_take(space, bytes);
-		}
+		given = heap_kept_give(space);
+		if (!given)
+			return NULL;
 
-		/* The caller has it. */
-		if (memory != NULL)
-			return memory;
+		/* What is still kept stays when there is room. */
+		memory = fixed_memory_ask(space, bytes, block);
+	} while (memory == NULL);
 
-		/* A copy that lacks the chunk asks for one again. */
-		given = heap_spare_give(space);
-	} while (given);
+	/* Succeeded: the caller has the memory. */
+	return memory;
+}
 
-	/* There is no memory. */
-	return NULL;
+/* Asks once for the memory of a block, or of a cell by itself: NULL when there is none. */
+static void *
+fixed_memory_ask(
+	struct heap_space *space,
+	size_t bytes,
+	int block)
+{
+	void *memory;
+	int fail;
+	int error;
+
+	/* A cell by itself may begin where the C library puts it. */
+	if (!block) {
+		memory = heap_memory_take(space, bytes);
+		return memory;
+	}
+
+	/* A request a test has fail does not reach the library. */
+	fail = heap_fail_now(space);
+	if (fail)
+		return NULL;
+
+	/* The block. */
+	error = wb_os_aligned_alloc(HEAP_FIXED_BLOCK, bytes, &memory);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: it begins at a multiple of its size. */
+	return memory;
 }
 
 /* Makes a block of cells of a size, all of them free, or reports NULL.  It is on the list of all blocks, and on no other. */

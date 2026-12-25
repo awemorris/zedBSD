@@ -24,7 +24,9 @@
  * A cell that is not young is not looked at by a collection of the young
  * cells unless it is in the remember set.  Every store of a value in a cell
  * therefore goes through vm_write or vm_write_range (or vm_native_write),
- * which put it there.
+ * which put it there.  The maker of a cell alone may store in it as in any
+ * memory, up to the next thing that may collect: a cell that is not made
+ * young is in the set from the start (but for a body, see vm_native_new).
  *
  * An object that needs more room is replaced by a larger one, and stays as a
  * stale object that says which: a value in a slot may be that of a stale
@@ -68,7 +70,10 @@ struct vm_weak_table_type;
 /* The cell is never moved, and C code may keep its address. */
 #define VM_GC_FIXED		0x08U
 
-/* The cell is never freed, and refers only to cells that are not either. */
+/*
+ * The cell is never freed, and refers only to cells that are not either.  No
+ * marking looks at it, so that COLOR and SCANNED say nothing of it.
+ */
 #define VM_GC_PERMANENT		0x10U
 
 /* What the cell refers to has been marked, when the bit is the heap's. */
@@ -221,6 +226,9 @@ struct vm_weak {
  * many bytes outside the heap a body keeps.  Either may be NULL, and both
  * work on a body that is all zero after the header.  The flags of cell have
  * VM_CELL_NATIVE; flags are the VM_NATIVE_ ones.
+ *
+ * The visit of a shared body visits object with its other slots, so that a
+ * class whose bodies have an object is a leaf only when they are owned.
  */
 struct vm_native_class {
 	struct vm_cell_type cell;
@@ -311,7 +319,11 @@ extern const vm_value vm_null_slot;
 void *vm_cell_new(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes);
 void *vm_cell_new_keeping(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes, vm_value *first, size_t count);
 
-/* Makes a fixed cell, all zero after the header, or reports NULL.  It never collects. */
+/*
+ * Makes a fixed cell, all zero after the header, or reports NULL.  It never
+ * collects.  A cell that may refer to others is in the remember set from the
+ * start, for its maker fills it without telling of each store.
+ */
 void *vm_cell_new_fixed(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes);
 
 /*
@@ -333,18 +345,32 @@ void vm_heap_remember(struct vm_heap *heap, struct vm_cell *owner, const vm_valu
 int vm_weak_add(struct vm_heap *heap, struct vm_weak *weak, vm_value value);
 void vm_weak_remove(struct vm_heap *heap, struct vm_weak *weak);
 
-/* Makes a body of bytes bytes without an object, all zero after the header, or reports NULL.  It never collects. */
+/*
+ * Makes a body of bytes bytes without an object, all zero after the header, or
+ * reports NULL.  It never collects.
+ *
+ * A shared body is in the remember set from the start like any fixed cell.  An
+ * owned one never is: it is tied to an object made just before, which the next
+ * copy visits together with it.  Between its making and its tie nothing may
+ * collect, for a collection frees an owned body without an object; what is in
+ * it and takes a collection to make is made before the object, or stored after
+ * the tie.
+ */
 struct vm_native *vm_native_new(struct vm_heap *heap, const struct vm_native_class *class, size_t bytes);
 
 /*
  * Ties a body to the object that shows it: one made just before, or the one
  * that replaces the body's.  It never collects and cannot fail; for an owned
- * body vm_native_room made its place before the object was made.
+ * body, and for no other, vm_native_room made its place before the object was
+ * made.
  */
 void vm_native_tie(struct vm_heap *heap, struct vm_native *native, struct vm_cell *object);
 
 /*
  * Makes room for one more owned body of a young object: 0, or ENOMEM.
+ *
+ * Only the tie of an owned body takes a place: who ties a shared one, or makes
+ * or replaces an object without a body, does not ask for any.
  *
  * Every vm_native_tie of an owned body takes a place that a call of its own
  * has promised.  A caller that does not come to the tie, for the object, the
@@ -453,6 +479,9 @@ vm_pin_local_values(
 	vm_value *first,
 	size_t count)
 {
+	/* The two largest counts say something else (struct vm_pin_entry). */
+	assert(count < (size_t)-2);
+
 	/* One entry stands for all of them. */
 	vm_pin_push(heap, first, count);
 }
