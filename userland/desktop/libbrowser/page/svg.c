@@ -638,6 +638,7 @@ static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element 
 static int svg_draw_shape_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_shape *clip_shape, float opacity, int depth);
 static float svg_shape_css_length(const struct css_length *length, float reference, float zoom);
 static int svg_clip_shape_build(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, const struct css_shape *spec, const struct svg_matrix *matrix, struct svg_shape *out, enum svg_rule *rule);
+static int svg_hit_in_clip(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, float font_size, int depth);
 static int svg_clip_content(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, float font_size, int depth);
 static const struct dom_element *svg_effect_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, const char *name, const char *kind);
 static const char *svg_style_declaration(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
@@ -10085,8 +10086,8 @@ svg_clip_shape_build(
 		if (!spec->rounded)
 			return svg_shape_rect(out, matrix, x, y, w, h, 0.0f, 0.0f);
 		for (index = 0; index < 4U; index++) {
-			corner_x[index] = fmaxf(svg_shape_css_length(&spec->round[index][0], w, zoom), 0.0f);
-			corner_y[index] = fmaxf(svg_shape_css_length(&spec->round[index][1], h, zoom), 0.0f);
+			corner_x[index] = fmaxf(svg_shape_css_length(&spec->round[index][0], ref_w, zoom), 0.0f);
+			corner_y[index] = fmaxf(svg_shape_css_length(&spec->round[index][1], ref_h, zoom), 0.0f);
 			if (corner_x[index] == 0.0f || corner_y[index] == 0.0f) {
 				corner_x[index] = 0.0f;
 				corner_y[index] = 0.0f;
@@ -10780,6 +10781,89 @@ svg_needs_layer(
  * What cannot overlap itself, and everything past the layers a picture may
  * have, scales its paints' alpha instead.
  */
+/* Tells whether the current hit point falls inside a clipPath (including its own clip-path). */
+static int
+svg_hit_in_clip(
+	struct svg_canvas *canvas,
+	const struct dom_element *clip,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	float font_size,
+	int depth)
+{
+	struct svg_style plain;
+	struct svg_matrix content;
+	struct svg_matrix placed;
+	struct svg_matrix unit;
+	struct svg_matrix local;
+	const struct dom_element *outer;
+	const struct css_style *clip_computed;
+	const struct css_style *clip_kept;
+	struct css_style *clip_copy;
+	const struct dom_element *saved_hit;
+	float box[4];
+	int boxed;
+	int clip_boxed;
+	int styled;
+	int saved_covered;
+	int inside;
+
+	if (canvas->run->clip_count >= SVG_CLIP_DEPTH)
+		return 0;
+	clip_boxed = 0;
+	if (svg_mask_boxed(clip, "clipPathUnits", 0)) {
+		boxed = svg_reference_box(canvas->run, element, font_size, box);
+		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
+			return 0;
+		clip_boxed = 1;
+	}
+	memset(&plain, 0, sizeof(plain));
+	plain.fill = 0xffffffffU;
+	plain.fill_opacity = 1.0f;
+	plain.opacity = 1.0f;
+	plain.rule = SVG_NONZERO;
+	plain.clip_rule = SVG_NONZERO;
+	plain.stroke_none = 1;
+	plain.stroke_width = 1.0f;
+	plain.stroke_opacity = 1.0f;
+	canvas->run->clips[canvas->run->clip_count++] = clip;
+	styled = canvas->run->use_styled;
+	canvas->run->use_styled = canvas->run->use_count;
+	svg_content_start(canvas->run, clip, &plain);
+	clip_copy = NULL;
+	clip_kept = NULL;
+	clip_computed = plain.css != NULL ? plain.css : svg_css_of(canvas->run, clip, NULL, &clip_copy, &clip_kept);
+	placed = *matrix;
+	if (svg_transform_of(clip, clip_computed, plain.font_size, &local))
+		svg_matrix_multiply(&placed, &placed, &local);
+	content = placed;
+	if (clip_boxed) {
+		unit.a = box[2];
+		unit.b = 0.0f;
+		unit.c = 0.0f;
+		unit.d = box[3];
+		unit.e = box[0];
+		unit.f = box[1];
+		svg_matrix_multiply(&content, &placed, &unit);
+	}
+	outer = svg_effect_of(canvas->run, clip, clip_computed, "clip-path", "clipPath");
+	free(clip_copy);
+	svg_style_clip(canvas->run, &plain);
+
+	saved_covered = canvas->run->hit_covered;
+	saved_hit = canvas->run->hit;
+	canvas->run->hit_covered = 0;
+	svg_walk(canvas, &clip->node, &content, &plain, depth + 1);
+	inside = canvas->run->hit_covered;
+	canvas->run->hit_covered = saved_covered;
+	canvas->run->hit = saved_hit;
+	if (inside && outer != NULL)
+		inside = svg_hit_in_clip(canvas, outer, element, &placed, font_size, depth + 1);
+	canvas->run->use_styled = styled;
+	canvas->run->clip_count--;
+	return inside;
+}
+
 static int
 svg_draw_faded(
 	struct svg_canvas *canvas,
@@ -10794,11 +10878,25 @@ svg_draw_faded(
 	int depth)
 {
 	struct svg_canvas layer;
+	struct svg_shape hit_shape;
+	enum svg_rule hit_rule;
 	float opacity;
+	int covered;
 	int error;
 
 	opacity = style->opacity * inherited;
 	if (canvas->run->hit_mode) {
+		if (clip != NULL && !svg_hit_in_clip(canvas, clip, element, matrix, style->font_size, depth))
+			return 0;
+		if (clip_shape != NULL) {
+			memset(&hit_shape, 0, sizeof(hit_shape));
+			error = svg_clip_shape_build(canvas->run, element, style, clip_shape, matrix, &hit_shape, &hit_rule);
+			covered = error == 0 && hit_shape.count > 0U &&
+			    svg_shape_covers(&hit_shape, canvas->run->hit_x, canvas->run->hit_y, hit_rule);
+			free(hit_shape.points);
+			if (!covered)
+				return 0;
+		}
 		style->opacity = opacity;
 		return svg_draw_target(canvas, element, use, matrix, style, depth);
 	}
