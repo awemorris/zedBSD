@@ -3564,8 +3564,8 @@ fold_float_inst(
 		if (value.kind == ZC_FP_NAN)
 			return 0;
 
-		/* Rounds the value to the result's format. */
-		status = zc_fp_round(&value, type_format(inst->type));
+		/* Converts the value to the result's format. */
+		status = zc_fp_convert(&value, type_format(inst->from_type), type_format(inst->type));
 		if ((status & ZC_FP_INVALID) != 0 || value.kind == ZC_FP_NAN)
 			return 0;
 

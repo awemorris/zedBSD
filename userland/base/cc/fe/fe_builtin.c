@@ -3844,6 +3844,7 @@ float_special(
 	struct fe_expr *node;
 	struct fe_expr *argument;
 	enum fe_type_kind kind;
+	enum zc_fp_format format;
 	uint64_t payload_high;
 	uint64_t payload_low;
 
@@ -3864,10 +3865,14 @@ float_special(
 
 	/* The constant has the type that the builtin's suffix names. */
 	kind = FE_TY_DOUBLE;
-	if (type == FE_FCT_FLOAT)
+	format = ZC_FP_BINARY64;
+	if (type == FE_FCT_FLOAT) {
 		kind = FE_TY_FLOAT;
-	else if (type == FE_FCT_LONG_DOUBLE)
+		format = ZC_FP_BINARY32;
+	} else if (type == FE_FCT_LONG_DOUBLE) {
 		kind = FE_TY_LDOUBLE;
+		format = ctx->target->long_double_format;
+	}
 
 	/* Builds the constant node at the place of the call. */
 	node = fe_expr_new(ctx, FE_E_FLOAT, &call->loc);
@@ -3878,14 +3883,8 @@ float_special(
 	node->float_value.exponent = 0;
 	node->float_value.significand_high = 0;
 	node->float_value.significand_low = 0;
-	if (nan_kind != 0) {
-		node->float_value.kind = ZC_FP_NAN;
-		if (nan_kind == 2)
-			node->float_value.exponent = 1;
-
-		node->float_value.significand_high = payload_high;
-		node->float_value.significand_low = payload_low;
-	}
+	if (nan_kind != 0)
+		zc_fp_make_nan(&node->float_value, format, 0, nan_kind == 2, payload_high, payload_low);
 
 	/* Succeeded: the floating constant. */
 	return node;

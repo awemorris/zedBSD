@@ -2549,6 +2549,69 @@ test_parse_hex(void)
 	check_hex_one("1p1x", ZC_FP_BINARY64, 0, 0, ZC_FP_INVALID);
 }
 
+/* NaN payloads: cut or widened by a change of format, which alone quiets a signaling NaN. */
+static void
+test_nan_payload(void)
+{
+	struct zc_fp value;
+	struct zc_fp one;
+	struct zc_fp other;
+	struct zc_fp result;
+
+	make_finite(&one, 0, 0, (uint64_t)1 << 63, 0);
+
+	/* A payload given by a constant is cut to the format's width: the low 22 bits of binary32, 51 of binary64. */
+	zc_fp_make_nan(&value, ZC_FP_BINARY32, 0, 0, 0, BITS64(0x00012345UL, 0x6789abcdUL));
+	check_encoding(&value, ZC_FP_BINARY32, 0, 0x7fc9abcdUL);
+	zc_fp_make_nan(&value, ZC_FP_BINARY64, 0, 0, 0, BITS64(0x00012345UL, 0x6789abcdUL));
+	check_encoding(&value, ZC_FP_BINARY64, 0, BITS64(0x7ff92345UL, 0x6789abcdUL));
+	zc_fp_make_nan(&value, ZC_FP_BINARY64, 1, 0, 0, 3);
+	check_encoding(&value, ZC_FP_BINARY64, 0, BITS64(0xfff80000UL, 3));
+	zc_fp_make_nan(&value, ZC_FP_X87_80, 0, 0, 0, 0x123);
+	check_encoding(&value, ZC_FP_X87_80, 0x7fff, BITS64(0xc0000000UL, 0x123));
+
+	/* A signaling NaN without a payload takes the bit below the quiet bit. */
+	zc_fp_make_nan(&value, ZC_FP_BINARY64, 0, 1, 0, 0);
+	check_encoding(&value, ZC_FP_BINARY64, 0, BITS64(0x7ff40000UL, 0));
+
+	/* A conversion keeps the upper bits of the payload, which are those next to the quiet bit. */
+	zc_fp_make_nan(&value, ZC_FP_BINARY64, 0, 0, 0, BITS64(0x00012345UL, 0x6789abcdUL));
+	zc_fp_convert(&value, ZC_FP_BINARY64, ZC_FP_BINARY32);
+	check_encoding(&value, ZC_FP_BINARY32, 0, 0x7fc91a2bUL);
+	zc_fp_make_nan(&value, ZC_FP_BINARY64, 0, 0, 0, 0x123);
+	other = value;
+	zc_fp_convert(&value, ZC_FP_BINARY64, ZC_FP_X87_80);
+	check_encoding(&value, ZC_FP_X87_80, 0x7fff, BITS64(0xc0000000UL, 0x00091800UL));
+	zc_fp_convert(&other, ZC_FP_BINARY64, ZC_FP_BINARY128);
+	check_encoding(&other, ZC_FP_BINARY128, BITS64(0x7fff8000UL, 0x12), BITS64(0x30000000UL, 0));
+
+	/* Rounding to the same format leaves a signaling NaN signaling; a change of format quiets it. */
+	bits_value(ZC_FP_BINARY32, 0, 0x7f800001UL, &value);
+	zc_fp_round(&value, ZC_FP_BINARY32);
+	check_encoding(&value, ZC_FP_BINARY32, 0, 0x7f800001UL);
+	zc_fp_convert(&value, ZC_FP_BINARY32, ZC_FP_BINARY32);
+	check_encoding(&value, ZC_FP_BINARY32, 0, 0x7f800001UL);
+	zc_fp_convert(&value, ZC_FP_BINARY32, ZC_FP_BINARY64);
+	check_encoding(&value, ZC_FP_BINARY64, 0, BITS64(0x7ff80000UL, 0x20000000UL));
+
+	/* An operation gives its first NaN operand, quieted, with its own sign. */
+	zc_fp_make_nan(&value, ZC_FP_BINARY64, 0, 0, 0, 3);
+	zc_fp_make_nan(&other, ZC_FP_BINARY64, 0, 1, 0, 5);
+	zc_fp_add(&value, &other, ZC_FP_BINARY64, &result);
+	check_encoding(&result, ZC_FP_BINARY64, 0, BITS64(0x7ff80000UL, 3));
+	zc_fp_add(&other, &value, ZC_FP_BINARY64, &result);
+	check_encoding(&result, ZC_FP_BINARY64, 0, BITS64(0x7ff80000UL, 5));
+	zc_fp_sub(&one, &value, ZC_FP_BINARY64, &result);
+	check_encoding(&result, ZC_FP_BINARY64, 0, BITS64(0x7ff80000UL, 3));
+	value.negative = 1;
+	zc_fp_sub(&one, &value, ZC_FP_BINARY64, &result);
+	check_encoding(&result, ZC_FP_BINARY64, 0, BITS64(0xfff80000UL, 3));
+	zc_fp_mul(&value, &other, ZC_FP_BINARY64, &result);
+	check_encoding(&result, ZC_FP_BINARY64, 0, BITS64(0xfff80000UL, 3));
+	zc_fp_div(&one, &other, ZC_FP_BINARY64, &result);
+	check_encoding(&result, ZC_FP_BINARY64, 0, BITS64(0x7ff80000UL, 5));
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -2571,6 +2634,7 @@ main(void)
 	test_compare();
 	test_random_double_ops();
 	test_parse_hex();
+	test_nan_payload();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_zc_float");
