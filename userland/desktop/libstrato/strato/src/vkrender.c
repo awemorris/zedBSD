@@ -226,6 +226,7 @@ vulkan_cleanup(void)
 		if (error != 0)
 			return;
 
+		/* This also waits for the presents that still use the images' semaphores. */
 		(void)vkDeviceWaitIdle(render.device);
 		destroy_targets();
 		if (render.swapchain != VK_NULL_HANDLE)
@@ -1006,6 +1007,18 @@ create_swapchain(void)
 			extent.width = capabilities.maxImageExtent.width;
 		if (extent.height > capabilities.maxImageExtent.height)
 			extent.height = capabilities.maxImageExtent.height;
+	}
+
+	/*
+	 * The frame's fence tells only that the drawing is done: a present may
+	 * still wait on an image's semaphore.  The queue is idle before the
+	 * semaphores go.  The drawing has finished already, so this does not
+	 * wait on a frame that may never end.
+	 */
+	if (render.target_count != 0U) {
+		result = vkQueueWaitIdle(render.queue);
+		if (result != VK_SUCCESS)
+			return EIO;
 	}
 
 	/* The old targets go; the old chain is handed to the new one. */

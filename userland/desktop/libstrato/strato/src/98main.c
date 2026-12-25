@@ -87,7 +87,6 @@ static void cleanup_disp(void);
 static bool init_sound(void);
 static void cleanup_sound(void);
 static void sound_poll(void);
-static void feed_sound_during_job(void);
 static void process_input(void);
 static void flip(void);
 static bool open_log_file(void);
@@ -148,7 +147,7 @@ int hal_main(int argc, char *argv[])
 	}
 
 	/* Lets long loads and redraws keep the sound buffer filled. */
-	pc98_long_job_hook = feed_sound_during_job;
+	pc98_long_job_hook = sound_poll;
 
 	/* Initialize the display. */
 	if (!init_disp()) {
@@ -1018,28 +1017,14 @@ cleanup_sound(void)
 }
 
 /*
- * Refill the sound buffer in the middle of a long job.
+ * Refill the sound buffer.
  *
  * The card plays one half of its buffer while the other half is refilled, and
  * the game loop does that only once a frame.  A large load or a full redraw
- * can last longer than a half, so those loops call in here through
- * pc98_long_job_hook.  A refill reads the sound file, which is itself one of
- * those loops, so a call that arrives during a refill returns at once.
+ * can last longer than a half, so those loops call in here too, through
+ * pc98_long_job_hook.  Each driver's poll refuses to start a refill inside a
+ * refill, whichever of these calls it came from.
  */
-static void
-feed_sound_during_job(void)
-{
-	static int feeding;
-
-	/* Refuses to start a refill inside a refill. */
-	if (feeding)
-		return;
-
-	feeding = 1;
-	sound_poll();
-	feeding = 0;
-}
-
 static void
 sound_poll(void)
 {

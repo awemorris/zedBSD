@@ -534,13 +534,12 @@ hal_play_video(
 	const char *fname,
 	bool is_skippable)
 {
-	UNUSED_PARAMETER(fname);
 	UNUSED_PARAMETER(is_skippable);
 
-	hal_log_error("Video is not supported yet.");
+	hal_log_warn("Video is not played yet: %s", fname);
 
-	/* Nothing is playing. */
-	return false;
+	/* The video has ended at once, so that the program goes on. */
+	return true;
 }
 
 /*
