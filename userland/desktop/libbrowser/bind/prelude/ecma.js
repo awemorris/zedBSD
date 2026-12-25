@@ -12,6 +12,7 @@
   var ECMA_BOOLEAN = Boolean;
   var ECMA_SYMBOL = Symbol;
   var ECMA_SYMBOL_ITERATOR = Symbol.iterator;
+  var ECMA_SYMBOL_KEY_FOR = Symbol.keyFor;
   var ECMA_TYPE_ERROR = TypeError;
   var ECMA_RANGE_ERROR = RangeError;
   var ECMA_STRING_PROTO = String.prototype;
@@ -316,4 +317,65 @@
         return out;
       }
     }.escape);
+  }
+
+  function ecmaCanBeHeldWeakly(v) {
+    if (ecmaIsObject(v)) return true;
+    if (typeof v === 'symbol' && ECMA_SYMBOL_KEY_FOR(v) === undefined) return true;
+    return false;
+  }
+
+  // Map.prototype.getOrInsert ( key, value )
+  if (!ECMA_MAP_PROTO.getOrInsert) {
+    hidden(ECMA_MAP_PROTO, 'getOrInsert', {
+      getOrInsert(key, value) {
+        if (key === 0) key = 0;
+        if (ECMA_MAP_HAS(this, key)) return ECMA_MAP_GET(this, key);
+        ECMA_MAP_SET(this, key, value);
+        return value;
+      }
+    }.getOrInsert);
+  }
+
+  // Map.prototype.getOrInsertComputed ( key, callback )
+  if (!ECMA_MAP_PROTO.getOrInsertComputed) {
+    hidden(ECMA_MAP_PROTO, 'getOrInsertComputed', {
+      getOrInsertComputed(key, callback) {
+        ECMA_MAP_HAS(this, undefined);
+        if (typeof callback !== 'function') throw new ECMA_TYPE_ERROR('Callback is not callable');
+        if (key === 0) key = 0;
+        if (ECMA_MAP_HAS(this, key)) return ECMA_MAP_GET(this, key);
+        var value = ECMA_FUNCTION_CALL(callback, undefined, key);
+        ECMA_MAP_SET(this, key, value);
+        return value;
+      }
+    }.getOrInsertComputed);
+  }
+
+  // WeakMap.prototype.getOrInsert ( key, value )
+  if (!ECMA_WEAK_MAP_PROTO.getOrInsert) {
+    hidden(ECMA_WEAK_MAP_PROTO, 'getOrInsert', {
+      getOrInsert(key, value) {
+        ECMA_WEAK_MAP_HAS(this, undefined);
+        if (!ecmaCanBeHeldWeakly(key)) throw new ECMA_TYPE_ERROR('Invalid value used as weak map key');
+        if (ECMA_WEAK_MAP_HAS(this, key)) return ECMA_WEAK_MAP_GET(this, key);
+        ECMA_WEAK_MAP_SET(this, key, value);
+        return value;
+      }
+    }.getOrInsert);
+  }
+
+  // WeakMap.prototype.getOrInsertComputed ( key, callback )
+  if (!ECMA_WEAK_MAP_PROTO.getOrInsertComputed) {
+    hidden(ECMA_WEAK_MAP_PROTO, 'getOrInsertComputed', {
+      getOrInsertComputed(key, callback) {
+        ECMA_WEAK_MAP_HAS(this, undefined);
+        if (!ecmaCanBeHeldWeakly(key)) throw new ECMA_TYPE_ERROR('Invalid value used as weak map key');
+        if (typeof callback !== 'function') throw new ECMA_TYPE_ERROR('Callback is not callable');
+        if (ECMA_WEAK_MAP_HAS(this, key)) return ECMA_WEAK_MAP_GET(this, key);
+        var value = ECMA_FUNCTION_CALL(callback, undefined, key);
+        ECMA_WEAK_MAP_SET(this, key, value);
+        return value;
+      }
+    }.getOrInsertComputed);
   }
