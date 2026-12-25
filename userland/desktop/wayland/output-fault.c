@@ -12,6 +12,11 @@
 
 #include "output-fault.h"
 
+/* The most times the wait after a loss is doubled (more would pass the longest wait at any refresh). */
+#define OUTPUT_LOSS_DOUBLINGS	5U
+
+static uint64_t output_wait_ms(uint32_t refresh_mhz);
+static void output_gone(struct kwl_output_fault *fault, uint64_t now_ms, uint32_t refresh_mhz);
 static enum kwl_output_next output_refused(struct kwl_output_fault *fault, unsigned given_up, uint64_t now_ms, uint32_t refresh_mhz);
 
 /*
@@ -35,9 +40,12 @@ kwl_output_after(
 	if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
 		return KWL_OUTPUT_GOES_ON;
 
-	/* The display went: the output moves. */
-	if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
+	/* The display went: the output moves (one given up already was counted). */
+	if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
+		if (!given_up)
+			output_gone(fault, now_ms, refresh_mhz);
 		return KWL_OUTPUT_REOPEN;
+	}
 
 	/* The display refused the frame as in use. */
 	if (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
@@ -47,6 +55,58 @@ kwl_output_after(
 
 	/* Succeeded: any other result ends the compositor. */
 	return KWL_OUTPUT_END;
+}
+
+/* Tells the wait of a few refreshes (ms) at the refresh the output shows, 0 when unknown. */
+static uint64_t
+output_wait_ms(
+	uint32_t refresh_mhz)
+{
+	uint64_t wait_ms;
+
+	/* A refresh not known is taken as the usual one. */
+	if (refresh_mhz == 0U)
+		refresh_mhz = KWL_OUTPUT_DEFAULT_MHZ;
+	wait_ms = (uint64_t)KWL_OUTPUT_WAIT_FRAMES * 1000000U / refresh_mhz;
+
+	/* Succeeded: the wait. */
+	return wait_ms;
+}
+
+/*
+ * Counts a loss of the display and sets when the output opens again: at
+ * once for the first of a while, then after a few refreshes, twice as long
+ * each time, at most KWL_OUTPUT_LOSS_WAIT_MS.  The compositor goes on
+ * however often it happens.
+ */
+static void
+output_gone(
+	struct kwl_output_fault *fault,
+	uint64_t now_ms,
+	uint32_t refresh_mhz)
+{
+	uint64_t wait_ms;
+	unsigned doublings;
+
+	/* A window without a loss starts the run again. */
+	if (now_ms - fault->lost_ms > KWL_OUTPUT_WINDOW_MS)
+		fault->losses = 0U;
+
+	/* The first of a run opens at once; one after another waits. */
+	wait_ms = 0U;
+	if (fault->losses != 0U) {
+		doublings = fault->losses - 1U;
+		if (doublings > OUTPUT_LOSS_DOUBLINGS)
+			doublings = OUTPUT_LOSS_DOUBLINGS;
+		wait_ms = output_wait_ms(refresh_mhz) << doublings;
+		if (wait_ms > KWL_OUTPUT_LOSS_WAIT_MS)
+			wait_ms = KWL_OUTPUT_LOSS_WAIT_MS;
+	}
+	fault->reopen_at_ms = now_ms + wait_ms;
+
+	/* This loss is the run's newest. */
+	fault->lost_ms = now_ms;
+	fault->losses++;
 }
 
 /*
@@ -74,11 +134,8 @@ output_refused(
 
 	/* The first of a while opens at once; one after another waits a few refreshes, so the openings do not spin. */
 	wait_ms = 0U;
-	if (fault->refused != 0U && now_ms - fault->refused_ms[0] <= KWL_OUTPUT_WINDOW_MS) {
-		if (refresh_mhz == 0U)
-			refresh_mhz = KWL_OUTPUT_DEFAULT_MHZ;
-		wait_ms = (uint64_t)KWL_OUTPUT_WAIT_FRAMES * 1000000U / refresh_mhz;
-	}
+	if (fault->refused != 0U && now_ms - fault->refused_ms[0] <= KWL_OUTPUT_WINDOW_MS)
+		wait_ms = output_wait_ms(refresh_mhz);
 	fault->reopen_at_ms = now_ms + wait_ms;
 
 	/* Kept as the newest; the oldest falls off. */
