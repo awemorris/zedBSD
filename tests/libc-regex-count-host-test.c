@@ -11,7 +11,10 @@
  * nest more than 255 deep, one whose tree has more than 262144 nodes after the
  * bounded repetitions are copied out, and a bracket expression with more than
  * 64 collating elements.  Each limit is checked on both sides, and an
- * allocation that fails must give REG_ESPACE and lose nothing.
+ * allocation that fails must give REG_ESPACE and lose nothing.  The one
+ * exception is a realloc that only gives back room: when it fails regcomp may
+ * keep the larger block and succeed, and the expression must then match as it
+ * does when nothing fails.
  */
 
 #include <regex.h>
@@ -33,6 +36,9 @@
 /* The most allocations one expression is expected to make. */
 #define ALLOCATIONS_MAX 100000
 
+/* The whole match and the two subexpressions of the expression whose allocations fail. */
+#define FAILURE_MATCHES 3
+
 /* The pattern under test, which each check writes before it is compiled. */
 static char pattern[PATTERN_ROOM];
 
@@ -43,6 +49,7 @@ static char subject[SUBJECT_LENGTH + 1];
 static int failures;
 
 long test_fail_after(long count);
+int test_failed_shrink(void);
 int __zed_collate_symbol(void *locale, const char *name, size_t length, uint32_t *sequence, size_t *count);
 int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capacity);
 
@@ -51,6 +58,7 @@ static void check_stars(int stars, int expected);
 static void check_both(int levels, int expected);
 static void check_elements(int elements, int expected);
 static void check_failures(void);
+static int match_groups(const regex_t *compiled, regmatch_t *matches);
 static void check(const char *name, int expected, int found);
 
 /*
@@ -227,11 +235,22 @@ check_failures(
 	void)
 {
 	regex_t compiled;
+	regmatch_t wanted[FAILURE_MATCHES], matches[FAILURE_MATCHES];
 	long i, left;
-	int error;
+	int error, expected, matched, shrink, same, j;
+
+	/* Takes the answer of the expression when nothing fails. */
+	strcpy(pattern, "(a{255}|(b)){2}");
+	error = regcomp(&compiled, pattern, REG_EXTENDED);
+	if (error != 0) {
+		printf("FAIL: %s: regcomp gives %d\n", pattern, error);
+		failures++;
+		return;
+	}
+	expected = match_groups(&compiled, wanted);
+	regfree(&compiled);
 
 	/* Fails one allocation later each time, until none is left to fail. */
-	strcpy(pattern, "(a{255}|(b)){2}");
 	for (i = 0; i < ALLOCATIONS_MAX; i++) {
 		test_fail_after(i);
 		error = regcomp(&compiled, pattern, REG_EXTENDED);
@@ -248,12 +267,35 @@ check_failures(
 			return;
 		}
 
-		/* A failed allocation gives REG_ESPACE. */
+		/* Only a realloc that gives back room may fail without an error. */
+		if (error == 0) {
+			shrink = test_failed_shrink();
+			if (shrink == 0) {
+				printf("FAIL: allocation %ld, which is no shrink, failing gives 0\n", i);
+				failures++;
+			}
+
+			/* The expression that did without it matches as before. */
+			matched = match_groups(&compiled, matches);
+			regfree(&compiled);
+			same = 1;
+			if (matched != expected)
+				same = 0;
+			for (j = 0; j < FAILURE_MATCHES; j++) {
+				if (matches[j].rm_so != wanted[j].rm_so || matches[j].rm_eo != wanted[j].rm_eo)
+					same = 0;
+			}
+			if (same == 0) {
+				printf("FAIL: allocation %ld failing changes the match\n", i);
+				failures++;
+			}
+			continue;
+		}
+
+		/* Any other failed allocation gives REG_ESPACE. */
 		if (error != REG_ESPACE) {
 			printf("FAIL: allocation %ld failing gives %d\n", i, error);
 			failures++;
-			if (error == 0)
-				regfree(&compiled);
 			return;
 		}
 	}
@@ -261,6 +303,30 @@ check_failures(
 	/* Too many allocations for the loop to reach the end. */
 	printf("FAIL: more than %d allocations\n", ALLOCATIONS_MAX);
 	failures++;
+}
+
+/*
+ * Matches the subject and stores the whole match and the subexpressions, each
+ * entry first marked so that one regexec leaves alone is seen.
+ */
+static int
+match_groups(
+	const regex_t *compiled,
+	regmatch_t *matches)
+{
+	int i, matched;
+
+	/* Marks every entry. */
+	for (i = 0; i < FAILURE_MATCHES; i++) {
+		matches[i].rm_so = -2;
+		matches[i].rm_eo = -2;
+	}
+
+	/* Matches. */
+	matched = regexec(compiled, subject, FAILURE_MATCHES, matches, 0);
+
+	/* Reports what regexec answered. */
+	return matched;
 }
 
 /*
