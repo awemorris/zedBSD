@@ -122,7 +122,7 @@ check_eq "paste-s-dir-line" "$(printf '\nalpha\tbeta\n' | od -An -c)" "$(cat "$W
 
 # sort leaves the -o file alone when an input was not read whole.
 printf 'keep\n' > "$WORK/kept.txt"
-"$BIN/sort" -o "$WORK/kept.txt" "$WORK/kept.txt" "$WORK/dir" 2>"$WORK/err"
+"$BIN/sort" -o "$WORK/kept.txt" "$WORK/ok.txt" "$WORK/dir" 2>"$WORK/err"
 check_fail "sort-o-dir" "$?" "$WORK/err" "$WORK/dir"
 check_eq "sort-o-kept" "keep" "$(cat "$WORK/kept.txt")"
 
