@@ -248,6 +248,18 @@ expect("step=any steps by 1",
     run_step('T({"v":"5","step":"any"});', ["ArrowUp"]),
     ["keydown|5|", "input|6|", "change|6|"])
 
+expect("step=any keeps the fraction and does not align to min",
+    run_step('T({"v":"2.25","min":"1.5","max":"4","step":"any"});', ["ArrowUp", "ArrowUp"]),
+    ["keydown|2.25|", "input|3.25|", "change|3.25|", "keydown|3.25|", "input|4|", "change|4|"])
+
+expect("above an unaligned max: down goes to max itself",
+    run_step('T({"v":"20","min":"0","max":"10","step":"3"});', ["ArrowDown", "ArrowDown"]),
+    ["keydown|20|", "input|10|", "change|10|", "keydown|10|", "input|9|", "change|9|"])
+
+expect("empty value with min=3 goes down to 3",
+    run_step('T({"v":"","min":"3"});', ["ArrowDown"]),
+    ["keydown||", "input|3|", "change|3|"])
+
 expect("above max: up is no-op, down clamps to max",
     run_step('T({"v":"20","max":"10"});', ["ArrowUp", "ArrowDown"]),
     ["keydown|20|", "keydown|20|", "input|10|", "change|10|"])

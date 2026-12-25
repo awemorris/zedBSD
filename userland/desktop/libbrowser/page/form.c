@@ -2415,6 +2415,7 @@ form_number_step_value(
 	double index;
 	double scale;
 	double scaled;
+	int any;
 	int has_low;
 	int has_high;
 	int had_number;
@@ -2428,7 +2429,8 @@ form_number_step_value(
 	*moved = 0;
 	step = 1.0;
 	step_text = dom_attribute_ascii(element, "step");
-	if (step_text == NULL || !form_equal_folded(step_text, "any")) {
+	any = step_text != NULL && form_equal_folded(step_text, "any");
+	if (!any) {
 		error = dom_input_attribute_number(element, DOM_INPUT_NUMBER, "step", &step);
 		if (error == ENOMEM)
 			return error;
@@ -2438,6 +2440,7 @@ form_number_step_value(
 
 	/* The step base is min, else the value attribute, else 0. */
 	base = 0.0;
+	low = 0.0;
 	error = dom_input_attribute_number(element, DOM_INPUT_NUMBER, "min", &low);
 	if (error == ENOMEM)
 		return error;
@@ -2459,21 +2462,21 @@ form_number_step_value(
 		return error;
 	has_high = error == 0;
 
-	/* The first and last aligned steps within the bounds. */
+	/* The first and last aligned steps within the bounds (step=any has no steps to align to). */
 	smallest = low;
-	if (has_low) {
+	if (has_low && !any) {
 		form_number_step_place(low, base, step, &index, &aligned);
 		if (!aligned)
 			index += 1.0;
 		smallest = base + index * step;
 	}
 	largest = high;
-	if (has_high) {
+	if (has_high && !any) {
 		form_number_step_place(high, base, step, &index, &aligned);
 		largest = base + index * step;
 	}
 
-	/* The value to start from: an empty or unreadable value starts at 0. */
+	/* The value to start from: an empty or unreadable value starts at 0, or where one step reaches the nearest bound. */
 	current = 0.0;
 	had_number = 0;
 	if (value->length != 0) {
@@ -2485,9 +2488,17 @@ form_number_step_value(
 		else
 			current = 0.0;
 	}
+	if (!had_number) {
+		if (has_low)
+			current = fmax(current, up ? low - step : low + step);
+		if (has_high)
+			current = fmin(current, up ? high - step : high + step);
+	}
 
 	/* Moves by one step, snapping an unaligned value first, then clamps to max and min. */
-	form_number_step_place(current, base, step, &index, &aligned);
+	aligned = 1;
+	if (!any)
+		form_number_step_place(current, base, step, &index, &aligned);
 	if (aligned)
 		result = up ? current + step : current - step;
 	else if (up)
@@ -2499,12 +2510,18 @@ form_number_step_value(
 	if (has_low && result < low)
 		result = smallest;
 
-	/* Rounds binary floating-point noise away from a stepped value. */
-	if (result != current) {
+	/* A value beyond the bound the key moves toward goes to the bound itself. */
+	if (up && has_low && current < low)
+		result = low;
+	if (!up && has_high && current > high)
+		result = high;
+
+	/* Rounds binary floating-point noise away from a stepped value (a bound is taken as it is written). */
+	if (result != current && result != low && result != high) {
 		error = form_number_decimals(step, &decimals);
 		if (error != 0)
 			return error;
-		error = form_number_decimals(base, &base_decimals);
+		error = form_number_decimals(any ? current : base, &base_decimals);
 		if (error != 0)
 			return error;
 		if (base_decimals > decimals)
