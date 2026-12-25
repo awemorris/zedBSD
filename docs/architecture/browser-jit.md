@@ -88,8 +88,8 @@ heap's configuration directly with `vm_jit_heap_set_config`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BROWSER_JIT_BASELINE` | 8 | Calls of a function before it is compiled. |
-| `BROWSER_JIT_LOOP_WEIGHT` | 100 | Loop iterations that count as one call. |
+| `BROWSER_JIT_BASELINE` | 100 | Calls of a function before it is compiled. |
+| `BROWSER_JIT_LOOP_WEIGHT` | 8 | Loop iterations that count as one call. |
 | `BROWSER_JIT_MAX_WORDS` | `20000,4000` | Largest unit, in bytecode words: baseline, then the optimizing compiler's graphs. |
 | `BROWSER_JIT_CODE_MAX` | 16 MiB; 8 MiB on machines with 2 GiB or less | Code memory of a heap. Takes `K` and `M` suffixes. |
 | `BROWSER_JIT_SEAL_BYTES` | 16384 | Written code that is enough to seal it. |
@@ -161,10 +161,10 @@ names that begin with `js.jit.`.
 **The budget.** Each unit has a countdown, `jit_budget`. A call of the
 function takes the loop weight from it (`interpreter_push`); each loop head
 (the `VM_OP_LOOP_HINT` instruction) takes one. When it goes below zero, the
-interpreter calls `vm_jit_hot`. With the defaults that is the eighth call;
-loop iterations count against the same budget, so a single long call gets
-there after about 700 of them. With the compiler off the budget is set out of
-reach.
+interpreter calls `vm_jit_hot`. With the defaults that is the hundredth
+call; loop iterations count against the same budget, so a single long call
+gets there after about 800 of them. With the compiler off the budget is set
+out of reach.
 
 **Compiling.** `vm_jit_baseline_hot` compiles the unit, places the code in
 the heap's code region and links its calls. A unit is left to the interpreter
