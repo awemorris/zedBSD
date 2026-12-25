@@ -463,14 +463,31 @@ struct vm_function *vm_closure_create(struct vm_realm *realm, struct vm_code *co
 vm_value *vm_env_slots(struct vm_env *env);
 struct vm_import_binding *vm_import_binding_create(struct vm_heap *heap, struct vm_env *env, uint32_t slot);
 
-/* The two makers of these on slots (core.c); what vm/core.h says of the makers holds for them. */
+/* The two makers of these on slots; what vm/core.h says of the makers holds for them. */
 int vm_function_new(struct vm_realm *realm, struct vm_code *code, vm_value *result);
 int vm_env_new(struct vm_heap *heap, struct vm_env *parent, uint32_t count, vm_value *result);
 
 #ifndef VM_SLOT_API
-/* The same outside slots, which a file that holds its values in slots does not have. */
-struct vm_function *vm_function_create(struct vm_realm *realm, struct vm_code *code);
-struct vm_env *vm_env_create(struct vm_heap *heap, struct vm_env *parent, uint32_t count);
+/* The same outside slots, which a file that holds its values in slots does not have (vm/core.h). */
+
+/* Makes an environment of count slots inside another (NULL for none); NULL when out of memory. */
+static __inline struct vm_env *
+vm_env_create(
+	struct vm_heap *heap,
+	struct vm_env *parent,
+	uint32_t count)
+{
+	vm_value made;
+	int error;
+
+	/* The environment, each slot undefined. */
+	error = vm_env_new(heap, parent, count, &made);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the caller has the environment. */
+	return vm_env_of(made);
+}
 #endif
 
 #endif

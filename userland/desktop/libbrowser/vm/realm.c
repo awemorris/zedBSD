@@ -16,6 +16,8 @@
  * embedder's checkpoints run (ws074-p030).
  */
 
+#define VM_SLOT_API 1
+
 #include "vm/internal.h"
 #include "base/os-system.h"
 
@@ -65,6 +67,7 @@ static int realm_create(struct vm_heap *heap, int managed, struct vm_realm **rea
 static void realm_release(struct vm_realm *realm);
 static int realm_fill(struct vm_realm *realm);
 static void realm_trace(struct vm_heap *heap, void *context);
+static void realm_visit(struct vm_visitor *visitor, void *context);
 static int realm_empty_function(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int realm_define_value(struct vm_realm *realm, const char *name, vm_value value);
 static void realm_report_rejections(struct vm_realm *realm, vm_job_report report, void *context);
@@ -127,8 +130,8 @@ vm_realm_destroy(
 	vm_jobs_retire(realm);
 	realm_jobs_forget(realm);
 
-	/* Drops the primary tracer before freeing its C resources and record. */
-	vm_heap_remove_tracer_fast(realm->heap, realm_trace, realm);
+	/* No collection visits it any more, before its C resources and record are freed. */
+	vm_root_remove(realm->heap, realm_visit, realm);
 	realm_release(realm);
 	free(realm);
 
@@ -216,10 +219,10 @@ realm_callable_realm(
 	for (hops = 0; hops < 16U; hops++) {
 		if (!vm_value_is_callable(value))
 			return fallback;
-		object = (struct vm_object *)vm_value_as_cell(value);
+		object = vm_object_of(value);
 		if (object->kind == VM_KIND_PROXY)
 			return fallback;
-		function = (struct vm_function *)object;
+		function = vm_function_of(value);
 		if (function->bound_target != VM_VALUE_UNDEFINED) {
 			value = function->bound_target;
 			continue;
@@ -262,7 +265,7 @@ realm_job_owner(
 	}
 
 	/* An await resumes its async function in the function's realm. */
-	job = (struct vm_promise_job *)cell;
+	job = vm_promise_job_of(callback);
 	if (job->kind == VM_JOB_AWAIT) {
 		if (job->generator == NULL || job->generator->function == NULL || job->generator->function->realm == NULL)
 			return realm;
@@ -633,12 +636,16 @@ vm_run_jobs(
 	struct vm_realm **listed;
 	struct vm_realm *owner;
 	struct vm_job *queued;
-	struct vm_job job;
+	struct vm_realm *incumbent;
 	struct vm_incumbent_saved saved;
+	vm_value callback;
+	vm_value argument;
+	vm_value kept;
 	vm_value ignored;
 	struct vm_cell *cell;
 	size_t next;
 	size_t index;
+	size_t mark;
 	int is_promise_job;
 	int status;
 
@@ -648,6 +655,13 @@ vm_run_jobs(
 		return 0;
 	heap->jobs_running = 1;
 
+	/* The job that runs, whose entry a job may drop with the whole queue, and the realm it runs in, which reports what it throws. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &callback);
+	vm_pin_local(heap, &argument);
+	vm_pin_local(heap, &kept);
+	vm_pin_local(heap, &ignored);
+
 	/* Takes the jobs from the front while there are any (a job may queue more at the end). */
 	next = 0;
 	while (next < heap->jobs.count) {
@@ -655,36 +669,42 @@ vm_run_jobs(
 		status = vm_termination_poll(heap);
 		if (status != 0) {
 			realm_jobs_drop(heap);
-			heap->jobs_running = 0;
-			return status;
+			goto cleanup;
 		}
 
 		/* The job at the front; a dropped one is passed. */
 		queued = wb_vector_at(&heap->jobs, next);
-		job = *queued;
+		callback = queued->callback;
+		argument = queued->argument;
+		owner = queued->realm;
+		incumbent = queued->incumbent;
 		next++;
-		if (job.callback == VM_VALUE_EMPTY)
+		if (callback == VM_VALUE_EMPTY)
 			continue;
 
-		/* A promise's job (ws074-p086) is a cell of its own type rather than a function. */
-		owner = job.realm;
+		/* A realm that is a cell stays until the job's end is reported. */
+		kept = VM_VALUE_EMPTY;
+		if (owner->managed)
+			vm_keep(&kept, owner);
+
+		/* A promise's job is a cell of its own type rather than a function. */
 		is_promise_job = 0;
-		if (vm_value_is_cell(job.callback)) {
-			cell = vm_value_as_cell(job.callback);
+		if (vm_value_is_cell(callback)) {
+			cell = vm_value_as_cell(callback);
 			if (cell->type == &vm_promise_job_type)
 				is_promise_job = 1;
 		}
 
 		/* Runs the job in its own realm: a promise's, or a function to call; the script that queued it is the incumbent. */
 		/*
-		 * vm_jobs_trace marks heap->incumbent, and the job's entry also stays in the queue until the checkpoint ends.
+		 * vm_jobs_trace marks heap->incumbent.
 		 * A checkpoint runs only with no script running, so the floor is NULL here unless one ever runs inside a run.
 		 */
-		vm_incumbent_enter(heap, job.incumbent, &saved);
+		vm_incumbent_enter(heap, incumbent, &saved);
 		if (is_promise_job) {
-			status = vm_promise_run_job(owner, job.callback, job.argument);
+			status = vm_promise_run_job(owner, callback, argument);
 		} else {
-			status = vm_call(owner, job.callback, VM_VALUE_UNDEFINED, &job.argument, 1, &ignored);
+			status = vm_function_call(owner, &callback, &vm_undefined_slot, &argument, 1, &ignored);
 		}
 		vm_incumbent_leave(heap, &saved);
 
@@ -699,8 +719,7 @@ vm_run_jobs(
 			failure(owner, status, context);
 		} else if (status != 0) {
 			realm_jobs_drop(heap);
-			heap->jobs_running = 0;
-			return status;
+			goto cleanup;
 		}
 	}
 
@@ -712,7 +731,14 @@ vm_run_jobs(
 		realm_report_rejections(*listed, report, context);
 	}
 	wb_vector_clear(&heap->rejecting);
+	status = 0;
+
+cleanup:
+	/* The next checkpoint may begin. */
 	heap->jobs_running = 0;
+	vm_pin_leave(heap, mark);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the queue is empty. */
 	return 0;
@@ -735,62 +761,80 @@ static int
 realm_fill(
 	struct vm_realm *realm)
 {
-	struct vm_function *prototype_function;
-	vm_value key;
+	struct vm_heap *heap;
+	struct vm_object *object;
+	vm_value made;
+	vm_key key;
+	size_t mark;
 	int error;
 
+	/* What is made is in this slot until the realm has it. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
+
 	/* Object.prototype: the end of every prototype chain. */
-	realm->object_prototype = vm_object_create(realm->heap, NULL);
-	if (realm->object_prototype == NULL)
-		return ENOMEM;
+	error = vm_object_new(heap, NULL, &made);
+	if (error != 0)
+		goto cleanup;
+	realm->object_prototype = vm_object_of(made);
 
 	/*
 	 * Function.prototype: itself a function (that returns undefined) whose
 	 * prototype is Object.prototype.  It is made while the realm's
 	 * function_prototype is still NULL, then given its prototype.
 	 */
-	prototype_function = vm_function_create_native(realm, "", 0, realm_empty_function);
-	if (prototype_function == NULL)
-		return ENOMEM;
-	prototype_function->object.prototype = realm->object_prototype;
-	vm_heap_barrier(realm->heap, &prototype_function->object.cell, realm->object_prototype);
-	realm->function_prototype = &prototype_function->object;
+	error = vm_function_new_native(realm, "", 0, realm_empty_function, &made);
+	if (error != 0)
+		goto cleanup;
+	object = vm_object_of(made);
+	object->prototype = realm->object_prototype;
+	vm_heap_barrier(heap, &object->cell, realm->object_prototype);
+	realm->function_prototype = object;
 
 	/* Array.prototype: an array whose prototype is Object.prototype. */
-	realm->array_prototype = vm_array_create(realm->heap, realm->object_prototype);
-	if (realm->array_prototype == NULL)
-		return ENOMEM;
+	error = vm_array_new(heap, realm->object_prototype, &made);
+	if (error != 0)
+		goto cleanup;
+	realm->array_prototype = vm_object_of(made);
 
 	/* The record of the scripts' top-level let and const, which inherits nothing. */
-	realm->lexicals = vm_object_create(realm->heap, NULL);
-	if (realm->lexicals == NULL)
-		return ENOMEM;
+	error = vm_object_new(heap, NULL, &made);
+	if (error != 0)
+		goto cleanup;
+	realm->lexicals = vm_object_of(made);
 
 	/* The global object, and globalThis on it. */
-	realm->global = vm_object_create(realm->heap, realm->object_prototype);
-	if (realm->global == NULL)
-		return ENOMEM;
-	key = vm_key_from_ascii(realm->heap, "globalThis");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	error = vm_object_define(realm->heap, realm->global, key, vm_value_cell(realm->global),
-				 VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+	error = vm_object_new(heap, realm->object_prototype, &made);
 	if (error != 0)
-		return error;
+		goto cleanup;
+	realm->global = vm_object_of(made);
+	key = vm_key_from_ascii(heap, "globalThis");
+	if (key == VM_VALUE_EMPTY) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+	error = vm_property_put_own(heap, &made, key, &made, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+	if (error != 0)
+		goto cleanup;
 
 	/* The well-known symbols. */
 	error = realm_make_symbols(realm);
 	if (error != 0)
-		return error;
+		goto cleanup;
 
 	/* The global values: undefined, NaN and Infinity, which cannot be changed. */
 	error = realm_define_value(realm, "undefined", VM_VALUE_UNDEFINED);
 	if (error != 0)
-		return error;
+		goto cleanup;
 	error = realm_define_value(realm, "NaN", vm_value_double(NAN));
 	if (error != 0)
-		return error;
+		goto cleanup;
 	error = realm_define_value(realm, "Infinity", vm_value_double(INFINITY));
+
+cleanup:
+	/* The realm has what was made. */
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;
 
@@ -807,6 +851,8 @@ realm_create(
 {
 	struct vm_realm *made;
 	void *memory;
+	vm_value kept;
+	size_t mark;
 	int error;
 
 	/* Managed pointers must already denote cells during intrinsic creation. */
@@ -865,7 +911,7 @@ realm_create(
 	/* A manual realm needs a root; a managed realm is reached as a cell. */
 	made->stack_capacity = REALM_STACK_SLOTS;
 	if (!managed) {
-		error = vm_heap_add_tracer_fast(heap, realm_trace, made);
+		error = vm_root_add(heap, realm_visit, made, 0U);
 		if (error != 0) {
 			realm_release(made);
 			free(made);
@@ -873,10 +919,18 @@ realm_create(
 		}
 	}
 
+	/* Nothing refers to a managed realm yet. */
+	mark = vm_pin_enter(heap);
+	kept = VM_VALUE_EMPTY;
+	if (managed)
+		vm_keep(&kept, made);
+	vm_pin_argument(heap, &kept);
+
 	/* Creates the existing globals and intrinsic skeleton in this realm, among the old cells (C structures keep them by address). */
 	vm_heap_pretenure_begin(heap);
 	error = realm_fill(made);
 	vm_heap_pretenure_end(heap);
+	vm_pin_leave(heap, mark);
 	if (error != 0) {
 		if (managed) {
 			realm_release(made);
@@ -890,10 +944,8 @@ realm_create(
 
 	/* Saved globals and bare prototype objects retain their child's lifetime. */
 	if (managed) {
-		made->global->internal = vm_value_cell(made);
-		vm_heap_barrier(heap, &made->global->cell, &made->cell);
-		made->object_prototype->internal = vm_value_cell(made);
-		vm_heap_barrier(heap, &made->object_prototype->cell, &made->cell);
+		vm_write(heap, made->global, &made->global->internal, vm_value_cell(made));
+		vm_write(heap, made->object_prototype, &made->object_prototype->internal, vm_value_cell(made));
 	}
 
 	/* Succeeded: the caller receives a fully initialized realm. */
@@ -961,6 +1013,16 @@ realm_release(
 	return;
 }
 
+/* Visits what a realm its embedder owns keeps. */
+static void
+realm_visit(
+	struct vm_visitor *visitor,
+	void *context)
+{
+	/* The same walk as for a realm that is a cell. */
+	realm_trace(visitor->heap, context);
+}
+
 /* Marks a realm's objects and its exception. */
 static void
 realm_trace(
@@ -1018,6 +1080,9 @@ realm_trace(
 	/* The promises rejected while unhandled, waiting for the checkpoint's report. */
 	vm_promise_trace_rejections(heap, realm);
 
+	/* What the native functions that run in it keep. */
+	vm_natives_trace(heap, realm);
+
 	/* The frames of the used stack (their values, and the raw words of Wasm's frames). */
 	vm_interpreter_trace_stack(heap, realm);
 
@@ -1051,16 +1116,25 @@ realm_define_value(
 	const char *name,
 	vm_value value)
 {
-	vm_value key;
+	struct vm_heap *heap;
+	vm_value global;
+	vm_key key;
+	size_t mark;
 	int error;
 
 	/* The name's key. */
-	key = vm_key_from_ascii(realm->heap, name);
+	heap = realm->heap;
+	key = vm_key_from_ascii(heap, name);
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
 
-	/* The property. */
-	error = vm_object_define(realm->heap, realm->global, key, value, 0);
+	/* The property, on the global object, which is not given by the realm's own field. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &value);
+	global = vm_value_cell(realm->global);
+	vm_pin_argument(heap, &global);
+	error = vm_property_put_own(heap, &global, key, &value, 0);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;
 
@@ -1089,7 +1163,7 @@ realm_report_rejections(
 	/* Each promise, in the order it was rejected (a report runs no script, so the list does not change). */
 	for (index = 0; index < realm->rejections.count; index++) {
 		promise = wb_vector_at(&realm->rejections, index);
-		object = (struct vm_promise *)vm_value_as_cell(*promise);
+		object = vm_promise_of(*promise);
 		if (object->handled)
 			continue;
 
@@ -1114,20 +1188,34 @@ static int
 realm_make_symbols(
 	struct vm_realm *realm)
 {
-	struct vm_string *description;
+	struct vm_heap *heap;
+	vm_value description;
 	size_t length;
+	size_t mark;
 	int index;
+	int error;
+
+	/* A description is its symbol's once that is made. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &description);
 
 	/* Each symbol, held by the realm as soon as it is made. */
+	error = 0;
 	for (index = 0; index < (int)VM_SYMBOLS; index++) {
 		length = strlen(realm_symbol_names[index]);
-		description = vm_string_from_utf8(realm->heap, realm_symbol_names[index], length);
-		if (description == NULL)
-			return ENOMEM;
-		realm->symbols[index] = vm_symbol_create(realm->heap, vm_value_cell(description));
-		if (realm->symbols[index] == NULL)
-			return ENOMEM;
+		error = vm_string_new_utf8(heap, realm_symbol_names[index], length, &description);
+		if (error != 0)
+			break;
+		realm->symbols[index] = vm_symbol_create(heap, description);
+		if (realm->symbols[index] == NULL) {
+			error = ENOMEM;
+			break;
+		}
 	}
+	vm_pin_leave(heap, mark);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the realm has its symbols. */
 	return 0;
