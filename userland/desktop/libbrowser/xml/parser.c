@@ -118,6 +118,7 @@ xml_document_parse_flags(
 {
 	struct xml_document *made;
 	struct xml_parser parser;
+	int flushed;
 	int status;
 
 	/* No partially parsed model is ever published to a caller. */
@@ -166,22 +167,23 @@ xml_document_parse_flags(
 	parser.flags = flags;
 	wb_units_init(&parser.text_buf);
 	status = xml_parse_tree(&parser);
-	if (status != 0) {
-		if ((flags & XML_PARSE_PARTIAL) != 0U && status != ENOMEM) {
-			(void)xml_text_flush(&parser);
-			wb_units_release(&parser.text_buf);
-			error->offset = parser.offset;
-			error->status = status;
-			*document = made;
-		} else {
-			wb_units_release(&parser.text_buf);
-			error->offset = parser.offset;
-			error->status = status;
-			xml_document_destroy(made);
-		}
-		return status;
+
+	/* A partial tree keeps the text read before the markup that failed; without memory for it there is no tree. */
+	if (status != 0 && status != ENOMEM && (flags & XML_PARSE_PARTIAL) != 0U) {
+		flushed = xml_text_flush(&parser);
+		if (flushed == ENOMEM)
+			status = ENOMEM;
 	}
 	wb_units_release(&parser.text_buf);
+	if (status != 0) {
+		error->offset = parser.offset;
+		error->status = status;
+		if ((flags & XML_PARSE_PARTIAL) != 0U && status != ENOMEM)
+			*document = made;
+		else
+			xml_document_destroy(made);
+		return status;
+	}
 
 	/* Succeeded: every input byte, matching tag and namespace constraint was accepted before publication. */
 	*document = made;
@@ -1595,6 +1597,7 @@ xml_text(
 	uint16_t unit;
 	int space;
 	int forbidden;
+	int markup;
 	int status;
 
 	/* XML document Misc permits literal whitespace but no character references or other data. */
@@ -1615,7 +1618,9 @@ xml_text(
 
 	/* Actual element character data appends directly into the parser's shared text buffer. */
 	status = 0;
+	markup = 0;
 	while (parser->offset < parser->document->input.length) {
+		markup = 0;
 		unit = parser->document->input.data[parser->offset];
 		if (unit == '<')
 			break;
@@ -1631,8 +1636,10 @@ xml_text(
 
 			deferred = NULL;
 			status = xml_reference(parser, &parser->text_buf, 0, &deferred);
-			if (status == 0 && deferred != NULL)
+			if (status == 0 && deferred != NULL) {
+				markup = 1;
 				status = xml_entity_parse_content(parser, deferred);
+			}
 		} else {
 			parser->offset++;
 			status = wb_units_append(&parser->text_buf, &unit, 1U);
@@ -1642,6 +1649,10 @@ xml_text(
 		if (status != 0)
 			break;
 	}
+
+	/* Character data that is itself wrong leaves no text in a partial tree; markup that fails inside an entity keeps what came before it. */
+	if (status != 0 && !markup)
+		parser->text_buf.length = 0;
 
 	/* Succeeded or failed: pending text stays buffered until markup or element end flushes it. */
 	return status;
