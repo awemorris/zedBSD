@@ -77,6 +77,12 @@
 /* The same for the record of a fixed cell that is too big for a block. */
 #define HEAP_FIXED_LARGE_BEGIN	((sizeof(struct heap_fixed_large) + 15U) & ~(size_t)15U)
 
+/*
+ * What the slots of a new cell hold until its maker writes them, with
+ * modes.poison: the value of a cell at an address no program has.
+ */
+#define HEAP_UNWRITTEN		0x0000DBDBDBDBDBD8ULL
+
 /* What a walk of the collector does with the slots it is given. */
 enum heap_phase {
 	/* Copies the young cells, and writes their new addresses. */
@@ -109,10 +115,9 @@ struct heap_config {
  * What the heap asks of its user, each with context.
  *
  * One that is NULL is not asked.  roots visits the roots that are in no table
- * of the heap.  due says whether
- * a collection is wanted at the next place that may free fixed cells.
- * pressure drops caches, and reports whether it dropped any.  may_release
- * reports whether fixed cells may be freed now.
+ * of the heap.  due says whether a collection is wanted at the next place that
+ * may free fixed cells.  pressure drops caches, and reports whether it dropped
+ * any.  may_release reports whether fixed cells may be freed now.
  */
 struct heap_hooks {
 	void *context;
@@ -123,16 +128,17 @@ struct heap_hooks {
 };
 
 /*
- * The modes that look for errors, all 0 in ordinary use.
+ * The modes that look for errors, all 0 in ordinary use; the environment asks
+ * for them (heap_modes_read).
  */
 struct heap_modes {
-	/* Copies at every allocation of this many, whatever the ages of the cells. */
+	/* Copies at every allocation of this many that may collect, whatever the ages of the cells. */
 	unsigned move;
 	/* Checks the heap around each collection: 1 ends the program at an error, 2 reports it and goes on. */
 	unsigned verify;
 	/* Frees the fixed cells at every place of this many that may, and keeps them poisoned for a while. */
 	unsigned bodies;
-	/* The request for memory that fails, counted from 1. */
+	/* The request for memory that fails, counted from 1; one that never comes makes every allocation count its requests. */
 	uint64_t fail;
 	/* Fills what is freed, moved or not written yet. */
 	unsigned poison;
@@ -233,8 +239,12 @@ struct vm_visitor {
 
 /* What the collections did, for the statistics and the tests. */
 struct heap_counts {
+	/* The copies heap_collect was asked for and made, and its collections of the old cells, which begin with a copy. */
 	uint64_t copies;
 	uint64_t olds;
+	/* How long all of either took, in nanoseconds. */
+	uint64_t copy_time;
+	uint64_t old_time;
 	uint64_t copied_bytes;
 	uint64_t promoted_bytes;
 	uint64_t freed_fixed;
@@ -336,6 +346,8 @@ struct heap_space {
 	/* While the heap is lent to another thread, an allocation never collects. */
 	unsigned lent;
 	int collecting;
+	/* The allocations since the last copy modes.move asked for. */
+	unsigned move_count;
 	/* The requests for memory so far, of which modes.fail names one. */
 	uint64_t allocations;
 };
@@ -353,7 +365,7 @@ _Static_assert(sizeof(void *) != 8U || sizeof(struct heap_large) % 16U == 0U, "a
 /* vm/heap-space.c */
 int heap_space_create(struct heap_space *space, const struct heap_config *config, const struct heap_hooks *hooks);
 void heap_space_destroy(struct heap_space *space);
-void heap_modes_read(struct heap_modes *modes);
+void heap_modes_read(struct heap_modes *modes, struct heap_config *config);
 void heap_external(struct heap_space *space, ptrdiff_t bytes);
 void heap_due_raise(struct heap_space *space, unsigned reason);
 void heap_due_clear(struct heap_space *space, unsigned reasons);
@@ -390,16 +402,22 @@ void heap_owned_settle(struct heap_space *space, int copied);
 int heap_root_create(struct heap_space *space);
 void heap_root_destroy(struct heap_space *space);
 void heap_roots_visit(struct vm_visitor *visitor);
+void heap_remember_cell(struct heap_space *space, struct vm_cell *cell);
 int heap_list_push(struct heap_space *space, struct heap_list *list, void *item);
 void heap_list_release(struct heap_list *list);
 void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_cell *made);
 
-/* vm/heap-copy.c */
+/*
+ * vm/heap-copy.c.  heap_copy leaves the nursery empty (head.nursery_next at
+ * its start), or reports ENOMEM and has moved nothing.  heap_copy_value is
+ * given a slot whose value is a young cell; a slot that may have any value
+ * goes through vm_visit_value.
+ */
 int heap_copy(struct heap_space *space);
 void heap_copy_value(struct vm_visitor *visitor, vm_value *slot);
 int heap_copy_drain(struct vm_visitor *visitor);
 
-/* vm/heap-old.c */
+/* vm/heap-old.c.  heap_mark_value is given a slot whose value is a cell. */
 void heap_old(struct heap_space *space, int release);
 void heap_mark_value(struct vm_visitor *visitor, vm_value *slot);
 void heap_mark_fixed(struct vm_visitor *visitor, struct vm_cell *cell);

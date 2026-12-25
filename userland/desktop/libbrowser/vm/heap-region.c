@@ -65,6 +65,7 @@ static void region_chunks_release(struct heap_chunk *chunk);
  *
  * Every request of the heap to the C library or to the system asks it first,
  * so that each of them can be made to fail once; allocations counts them.
+ * The one exception is vm_pin_grow, which has no caller that could go on.
  */
 int
 heap_fail_now(
