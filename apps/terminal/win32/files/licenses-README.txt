@@ -23,10 +23,11 @@ The fonts in share/fonts:
       Droid Sans Fallback (DroidSansFallback-LICENSE.txt, Apache License 2.0)
   keiland-hebrew.ttf, keiland-thai.ttf, keiland-math.ttf,
   keiland-symbols2.ttf, keiland-symbols.ttf, keiland-latin.ttf,
-  keiland-yi.ttf, keiland-kannada.ttf, keiland-canadian.ttf
-  and keiland-tibetan.ttf
+  keiland-yi.ttf, keiland-devanagari.ttf, keiland-bengali.ttf,
+  keiland-kannada.ttf, keiland-canadian.ttf and keiland-tibetan.ttf
       Noto Sans Hebrew, Thai, Math, Symbols 2, Symbols, Noto Sans, Yi,
-      Kannada, Canadian Aboriginal and Noto Serif Tibetan, Copyright 2022
+      Devanagari, Bengali, Kannada, Canadian Aboriginal and Noto Serif
+      Tibetan, Copyright 2022
       The Noto Project Authors (their NotoSans*-OFL.txt and
       NotoSerifTibetan-OFL.txt, SIL Open Font License 1.1)
   keiland-hangul.ttf
