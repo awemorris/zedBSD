@@ -176,7 +176,7 @@ $(call ROOTFS_TREE_RULE_AT,$(1),$(2),$(3),$(or $(4),$(BUILD)/rootfs))
 endef
 
 define ROOTFS_TREE_RULE_AT
-$(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk mk/tools/rootfs-packages.py \
+$(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk mk/tools/rootfs-packages.py mk/tools/rootfs-licenses.py \
 	$(PACKAGE_INPUTS) $(PROGRAM_STAMPS) $(ROOTFS_PACKAGE_RECORDS) $(ROOTFS_DEVELOPMENT_INPUTS) $(ROOTFS_EXTRA_INPUTS)
 	@rm -rf $(4)
 	@umask 022; mkdir -p $(4) $(addprefix $(4)/,\
@@ -245,6 +245,9 @@ $(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk mk/tools/rootfs-packages.p
 			mkdir -p "$$$${destination%/*}"; ln -sfn "$$$$target" "$$$$destination"; \
 		done
 	@$$(call ROOTFS_INSTALL_DEVELOPMENT,$(4))
+# The whole root is there now, whichever list or package a file came from:
+# each directory of licenses has an index (+LICENSE) that names its files.
+	@$$(PYTHON) -I mk/tools/rootfs-licenses.py --root $(4)
 	@umask 022; touch $$@
 endef
 
