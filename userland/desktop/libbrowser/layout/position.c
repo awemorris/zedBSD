@@ -176,6 +176,7 @@ static int position_fits(const struct layout_box *box, const struct position_blo
 static int position_aligned(int alignment);
 static int position_physical(int alignment, int rtl);
 static int position_self_aligned(int alignment);
+static int position_static_self_block(const struct layout_box *box, const struct css_style *own);
 static int position_static_self_x(const struct layout_box *box, const struct css_style *own, layout_unit frame, layout_unit area_width, layout_unit *x);
 static int position_static_self_y(const struct layout_box *box, const struct css_style *own, layout_unit *y);
 static layout_unit position_align(int alignment, int safe, int rtl, layout_unit start, layout_unit end, layout_unit margin_start, layout_unit margin_end, layout_unit size, layout_unit low, layout_unit high);
@@ -4178,6 +4179,40 @@ position_self_aligned(
 	    alignment != CSS_ALIGN_ANCHOR_CENTER;
 }
 
+/* Tells whether an auto-inset box uses a block container's static-position rectangle for self-alignment. */
+static int
+position_static_self_block(
+	const struct layout_box *box,
+	const struct css_style *own)
+{
+	const struct layout_box *parent;
+
+	/* Top-layer boxes and originally inline-level boxes do not use a block static-position rectangle. */
+	if (layout_in_top_layer(box))
+		return 0;
+	if (own->display == CSS_DISPLAY_INLINE || own->display == CSS_DISPLAY_INLINE_BLOCK ||
+	    own->display == CSS_DISPLAY_INLINE_TABLE || own->display == CSS_DISPLAY_INLINE_GRID ||
+	    own->display == CSS_DISPLAY_INLINE_FLEX)
+		return 0;
+
+	/* Boxes inside inline flow, vertical writing modes, or flex/grid containers are excluded. */
+	parent = box->parent;
+	if (parent != NULL) {
+		if (parent->kind == LAYOUT_INLINE)
+			return 0;
+		if (parent->children_inline && parent->line_count > 0)
+			return 0;
+		if (parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			return 0;
+		if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID)
+			return 0;
+	}
+
+	/* Succeeded: horizontal block static-position rectangle. */
+	return 1;
+}
+
 /* Aligns an auto-inset box horizontally within its block parent's static-position rectangle. */
 static int
 position_static_self_x(
@@ -4196,21 +4231,12 @@ position_static_self_x(
 	int self_rtl;
 	int safe;
 
-	/* Only horizontal block static positions, not top-layer or flex/grid children. */
-	if (layout_in_top_layer(box))
+	/* Only horizontal block static positions, not inline-level boxes, inline flow, top-layer, or flex/grid children. */
+	if (!position_static_self_block(box, own))
 		return 0;
 	if (!position_self_aligned(own->justify_self))
 		return 0;
 	parent = box->parent;
-	while (parent != NULL && parent->kind == LAYOUT_INLINE)
-		parent = parent->parent;
-	if (parent != NULL) {
-		if (parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-			return 0;
-		if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
-		    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID)
-			return 0;
-	}
 
 	/* Resolves logical alignment against the parent's direction (or the box's own for self-start/self-end). */
 	parent_rtl = parent != NULL && parent->style->direction == CSS_DIRECTION_RTL;
@@ -4260,26 +4286,15 @@ position_static_self_y(
 	const struct css_style *own,
 	layout_unit *y)
 {
-	const struct layout_box *parent;
 	layout_unit outer_height;
 	layout_unit free_height;
 	int safe;
 
-	/* Only horizontal block static positions, not top-layer or flex/grid children. */
-	if (layout_in_top_layer(box))
+	/* Only horizontal block static positions, not inline-level boxes, inline flow, top-layer, or flex/grid children. */
+	if (!position_static_self_block(box, own))
 		return 0;
 	if (!position_self_aligned(own->align_self))
 		return 0;
-	parent = box->parent;
-	while (parent != NULL && parent->kind == LAYOUT_INLINE)
-		parent = parent->parent;
-	if (parent != NULL) {
-		if (parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-			return 0;
-		if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
-		    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID)
-			return 0;
-	}
 
 	/* The block static-position rectangle has height zero at static_y. */
 	outer_height = position_outer_height(box);
