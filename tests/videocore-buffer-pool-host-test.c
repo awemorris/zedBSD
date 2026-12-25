@@ -16,7 +16,7 @@
  * unit at a time.
  *
  * It checks:
- *   - the size for each amount of RAM, the steps down when the first GiB has
+ *   - the size for each amount of RAM and of free RAM, the steps down when the first GiB has
  *     no run that long, running without a pool, and the log lines;
  *   - hw.gpu.v3d.pool's text;
  *   - random takes and gives against the model: first fit, alignment, no
@@ -82,6 +82,7 @@ static unsigned char arena[16U * 1024U * 1024U];
 
 /* The RAM the fake machine has. */
 static uint64_t machine_bytes;
+static uint64_t machine_free;
 
 /* The next pool allocation succeeds up to this size; a larger one is refused with ENOMEM. */
 static uint64_t pool_room;
@@ -147,6 +148,7 @@ kern_memstat(
 {
 	memset(statistics, 0, sizeof(*statistics));
 	statistics->physical_total = (size_t)machine_bytes;
+	statistics->physical_free = (size_t)machine_free;
 }
 
 /* Keeps the reader for hw.gpu.v3d.pool. */
@@ -364,6 +366,7 @@ reset(
 {
 	memset(&pool, 0, sizeof(pool));
 	machine_bytes = ram;
+	machine_free = ram;
 	pool_room = UINT64_MAX;
 	pool_error = 0;
 	tried_count = 0;
@@ -436,6 +439,26 @@ test_sizes(void)
 		CHECK(strcmp(last_line, wanted) == 0);
 		expect_state(cases[index].mib * MIB, 0, 0, cases[index].mib * MIB);
 	}
+
+	/* Half of 400 MiB free is 200, so 192 is the first size asked for; just under 128 MiB free leaves no pool. */
+	reset(2ULL * GIB);
+	machine_free = 400ULL * MIB;
+	start_pool(2ULL * GIB);
+	CHECK(tried_count == 1);
+	CHECK(tried[0] == 192);
+	reset(2ULL * GIB);
+	machine_free = 512ULL * MIB;
+	start_pool(2ULL * GIB);
+	CHECK(tried[0] == 256);
+	reset(2ULL * GIB);
+	machine_free = 128ULL * MIB;
+	start_pool(2ULL * GIB);
+	CHECK(tried[0] == 64);
+	reset(2ULL * GIB);
+	machine_free = 128ULL * MIB - 4096U;
+	start_pool(2ULL * GIB);
+	CHECK(tried_count == 0);
+	expect_state(0, 0, 0, 0);
 
 	/* Room for 200 MiB on a 2 GiB machine: 256 and 224 are refused, 192 fits. */
 	reset(2ULL * GIB);

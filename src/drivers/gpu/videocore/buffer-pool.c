@@ -311,13 +311,14 @@ pool_text(
 	return (size_t)length;
 }
 
-/* Gives the size the table holds for this machine's RAM. */
+/* Gives the size the table holds for this machine's RAM, or half of what is free now when that is less. */
 static uint64_t
 pool_wanted(
 	void)
 {
 	struct kern_memstat memory;
 	uint64_t ram;
+	uint64_t half;
 	uint64_t bytes;
 	unsigned row;
 
@@ -337,6 +338,11 @@ pool_wanted(
 	/* A row past the bitmap's reach is held to it. */
 	if (bytes > POOL_BYTES_MAX)
 		bytes = POOL_BYTES_MAX;
+
+	/* The rest of the system keeps at least half of what is free, in whole steps of the cut. */
+	half = (uint64_t)memory.physical_free / 2U;
+	if (bytes > half)
+		bytes = half - half % POOL_STEP;
 
 	/* Succeeded: the size to try first. */
 	return bytes;
