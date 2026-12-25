@@ -161,9 +161,11 @@ static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
 static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
-static int form_line_at(const struct layout_tree *tree, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, size_t *first, size_t *last);
+static int form_line_at(const struct layout_tree *tree, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, struct layout_text_line *found_row, int *wraps, size_t *first, size_t *last);
+static int form_offset_near(const struct layout_units_line *line, const struct layout_shown *shown, const struct wb_units *value, int kind, size_t first, size_t last, layout_unit target, size_t *best);
 static int form_paint_selection(struct paint_list *list, const struct layout_tree *tree, struct dom_element *element);
-static int form_paint_selected_line(struct paint_list *list, const struct dom_control *control, const struct layout_box *box, const struct layout_text_lines *lines, const struct layout_text_line *row, size_t start, size_t end, layout_unit top, layout_unit space);
+static int form_paint_selected_line(struct paint_list *list, const struct dom_control *control, const struct layout_box *box, const struct layout_text_lines *lines, const struct layout_text_line *row, int rtl, size_t start, size_t end, layout_unit top, layout_unit space);
+static int form_paint_highlight(struct paint_list *list, const struct dom_control *control, const struct layout_box *box, layout_unit left, layout_unit right, layout_unit top);
 static void form_textarea_reveal(struct page *page, struct dom_element *element);
 static int form_range_move_of(struct page *page, const struct dom_element *element, const char *key);
 static int form_range_step(struct page *page, struct dom_element *element, int move, int *changed);
@@ -616,27 +618,22 @@ page_place_caret(
 	struct text_font font;
 	struct wb_units value;
 	struct layout_shown shown;
-	struct layout_units_walk walk;
+	struct layout_text_line row;
+	struct layout_units_line ordered;
 	layout_unit left;
 	layout_unit top;
 	layout_unit point_x;
 	layout_unit point_y;
 	layout_unit target;
-	layout_unit pen;
-	layout_unit reached;
-	layout_unit advance;
-	layout_unit one;
+	layout_unit lead;
 	layout_unit line;
 	layout_unit ascent;
 	size_t index;
-	size_t next;
-	size_t from;
-	size_t to;
 	size_t first;
 	size_t last;
 	size_t best;
-	uint32_t code_point;
-	uint16_t bullet;
+	int wraps;
+	int rtl;
 	int kind;
 	int error;
 	int placed;
@@ -680,16 +677,16 @@ page_place_caret(
 	target = point_x - control->content_x + control->scroll_x;
 	layout_font_of(tree, box->style, &font);
 
-	/* The value, and the text its text-transform makes of it. */
+	/* The value, and the text its text-transform makes of it (a password's units as bullets). */
 	wb_units_init(&value);
 	layout_shown_init(&shown);
 	error = dom_control_value(element, &value);
 	if (error == 0)
 		error = layout_shown_transform(box->style->text_transform, value.data, value.length, &shown);
-	bullet = 0x2022U;
-	one = 0;
-	if (error == 0 && kind == DOM_CONTROL_PASSWORD)
-		error = layout_units_width(tree->text, &font, &bullet, 1, &one);
+	if (error == 0 && kind == DOM_CONTROL_PASSWORD) {
+		for (index = 0; index < shown.text.length; index++)
+			shown.text.data[index] = 0x2022U;
+	}
 	if (error != 0) {
 		layout_shown_release(&shown);
 		wb_units_release(&value);
@@ -699,12 +696,16 @@ page_place_caret(
 	/* The characters the point can fall between: a field's all, a textarea's on the line the point is on. */
 	first = 0;
 	last = value.length;
+	row.start = 0;
+	row.end = shown.text.length;
+	row.soft = 0;
+	wraps = 0;
 	if (kind == DOM_CONTROL_TEXTAREA) {
 		error = layout_control_line(tree, box->style, &line, &ascent);
 		if (error == 0)
 			error = form_line_at(tree, box->style, control->content_width, &shown,
 			    point_y - control->content_y + layout_from_px((float)(element->scroll_y * box->style->zoom_base)),
-			    line, &first, &last);
+			    line, &row, &wraps, &first, &last);
 		if (error != 0) {
 			layout_shown_release(&shown);
 			wb_units_release(&value);
@@ -712,40 +713,28 @@ page_place_caret(
 		}
 	}
 
-	/*
-	 * The boundary nearest the point, character by character of the value: past one when the point is beyond
-	 * the middle of what it became (a password's units as bullets).
-	 */
-	pen = 0;
-	best = first;
-
-	/* Walks the line the characters are on, which gives where each of them ends, its letters joined as drawn. */
-	from = layout_shown_unit(&shown, first);
-	to = layout_shown_unit(&shown, last);
-	layout_units_begin(&walk, tree->text, &font, shown.text.data, shown.text.length, from, to);
-	for (index = first; index < last; index = next) {
-		/* A password's units are bullets, a character at a time; other text is passed a cluster at a time. */
-		if (kind == DOM_CONTROL_PASSWORD)
-			next = index + wb_utf16_decode(value.data + index, last - index, &code_point);
-		else
-			next = text_cluster_end(value.data, last, index);
-		from = layout_shown_unit(&shown, index);
-		to = layout_shown_unit(&shown, next);
-		if (kind == DOM_CONTROL_PASSWORD) {
-			advance = one * (layout_unit)(to - from);
-		} else {
-			error = layout_units_to(&walk, to, &reached);
-			if (error != 0)
-				break;
-			advance = reached - pen;
-		}
-		if (target < pen + advance / 2)
-			break;
-		pen += advance;
-		best = next;
+	/* The line's direction (a field's is its value's, which a password's bullets do not tell) and its runs. */
+	if (kind == DOM_CONTROL_TEXTAREA)
+		rtl = layout_control_rtl(element, box->style, shown.text.data, shown.text.length, row.start);
+	else
+		rtl = layout_control_rtl(element, box->style, value.data, value.length, 0);
+	error = layout_units_line_begin(&ordered, tree->text, &font, shown.text.data, shown.text.length, row.start, row.end, rtl);
+	if (error != 0) {
+		layout_shown_release(&shown);
+		wb_units_release(&value);
+		return error;
 	}
 
+	/* Where the display list placed it: a field's place is in its content's, a textarea's row has its own. */
+	lead = 0;
+	if (kind == DOM_CONTROL_TEXTAREA)
+		lead = layout_control_row_lead(box->style, &ordered, control->content_width, row.soft, wraps);
+
+	/* The boundary nearest the point. */
+	error = form_offset_near(&ordered, &shown, &value, kind, first, last, target - lead, &best);
+
 	/* The value is no longer needed. */
+	layout_units_line_end(&ordered);
 	layout_shown_release(&shown);
 	wb_units_release(&value);
 	if (error != 0)
@@ -3233,6 +3222,8 @@ form_line_at(
 	const struct layout_shown *shown,
 	layout_unit target,
 	layout_unit line,
+	struct layout_text_line *found_row,
+	int *wraps,
 	size_t *first,
 	size_t *last)
 {
@@ -3243,6 +3234,10 @@ form_line_at(
 	int error;
 
 	/* Above the first line. */
+	found_row->start = 0;
+	found_row->end = 0;
+	found_row->soft = 0;
+	*wraps = 0;
 	*first = 0;
 	*last = 0;
 	if (target < 0)
@@ -3255,6 +3250,7 @@ form_line_at(
 
 	/* That line's characters, when the text has it. */
 	layout_text_lines_begin(&lines, tree, style, room, shown->text.data, shown->text.length);
+	*wraps = lines.wrap;
 	for (;;) {
 		error = layout_text_lines_next(&lines, &row, &found);
 		if (error != 0)
@@ -3262,6 +3258,7 @@ form_line_at(
 		if (!found)
 			break;
 		if (count == 0) {
+			*found_row = row;
 			*first = layout_shown_source(shown, row.start);
 			*last = layout_shown_source(shown, row.end);
 			return 0;
@@ -3270,8 +3267,99 @@ form_line_at(
 	}
 
 	/* Below the last line. */
+	found_row->start = shown->text.length;
+	found_row->end = shown->text.length;
+	found_row->soft = 0;
 	*first = layout_shown_source(shown, shown->text.length);
 	*last = *first;
+	return 0;
+}
+
+/*
+ * Finds the boundary of the value (from first to last, those the line shows) nearest a point target from the line's
+ * left: in the run the point is on, character by character in the run's order, past one when the point is beyond the
+ * middle of what it became.  One at a run's edge is told as the place whose caret is drawn there.
+ */
+static int
+form_offset_near(
+	const struct layout_units_line *line,
+	const struct layout_shown *shown,
+	const struct wb_units *value,
+	int kind,
+	size_t first,
+	size_t last,
+	layout_unit target,
+	size_t *best)
+{
+	const struct layout_units_run *run;
+	struct layout_units_walk walk;
+	layout_unit distance;
+	layout_unit pen;
+	layout_unit reached;
+	layout_unit advance;
+	size_t at;
+	size_t low;
+	size_t high;
+	size_t index;
+	size_t next;
+	size_t edge;
+	uint32_t code_point;
+	int turned;
+	int right;
+	int error;
+
+	/* The run the point is on, and the part of the value it shows. */
+	at = layout_units_line_run(line, target);
+	run = &line->runs[at];
+	low = layout_shown_source(shown, run->start);
+	if (low < first)
+		low = first;
+	high = layout_shown_source(shown, run->end);
+	if (high > last)
+		high = last;
+	if (high < low)
+		high = low;
+
+	/* The point from the run's start: a turned run starts at its right. */
+	turned = run->level & 1;
+	distance = target - run->x;
+	if (turned)
+		distance = run->x + run->width - target;
+
+	/* Walks the run's characters, which gives where each of them ends, its letters joined as drawn. */
+	pen = 0;
+	*best = low;
+	layout_units_begin(&walk, line->text, line->font, line->units, line->length, run->start, run->end);
+	for (index = low; index < high; index = next) {
+		/* A password's units are bullets, a character at a time; other text is passed a cluster at a time. */
+		if (kind == DOM_CONTROL_PASSWORD)
+			next = index + wb_utf16_decode(value->data + index, high - index, &code_point);
+		else
+			next = text_cluster_end(value->data, high, index);
+		error = layout_units_to(&walk, layout_shown_unit(shown, next), &reached);
+		if (error != 0)
+			return error;
+		advance = reached - pen;
+		if (distance < pen + advance / 2)
+			break;
+		pen += advance;
+		*best = next;
+	}
+
+	/* At the run's edge, the place whose caret is drawn there. */
+	if (*best != low && *best != high)
+		return 0;
+	right = turned;
+	if (*best == high)
+		right = !turned;
+	edge = layout_units_line_edge(line, at, right);
+	*best = layout_shown_source(shown, edge);
+	if (*best < first)
+		*best = first;
+	if (*best > last)
+		*best = last;
+
+	/* Succeeded: the boundary is found. */
 	return 0;
 }
 
@@ -3304,6 +3392,8 @@ form_paint_selection(
 	size_t first;
 	uint32_t pin;
 	int backward;
+	int field_rtl;
+	int rtl;
 	int found;
 	int error;
 
@@ -3318,10 +3408,12 @@ form_paint_selection(
 	layout_shown_init(&shown);
 	start = 0;
 	end = 0;
+	field_rtl = 0;
 	error = dom_control_value(element, &value);
 	if (error == 0) {
 		dom_control_selection(control, value.length, &start, &end, &backward);
 		error = layout_shown_transform(box->style->text_transform, value.data, value.length, &shown);
+		field_rtl = layout_control_rtl(element, box->style, value.data, value.length, 0);
 	}
 	wb_units_release(&value);
 	if (error != 0) {
@@ -3367,7 +3459,7 @@ form_paint_selection(
 		row.start = 0;
 		row.end = shown.text.length;
 		row.soft = 0;
-		error = form_paint_selected_line(list, control, box, &lines, &row, start, end, control->caret_top, space);
+		error = form_paint_selected_line(list, control, box, &lines, &row, field_rtl, start, end, control->caret_top, space);
 	} else {
 		/* The first line's top, as the display list places it. */
 		error = layout_control_line(tree, box->style, &line, &ascent);
@@ -3386,8 +3478,10 @@ form_paint_selection(
 				break;
 			if (top >= control->content_y + control->content_height || row.start >= end)
 				break;
-			if (top + control->caret_height > control->content_y)
-				error = form_paint_selected_line(list, control, box, &lines, &row, start, end, top, space);
+			if (top + control->caret_height > control->content_y) {
+				rtl = layout_control_rtl(element, box->style, shown.text.data, shown.text.length, row.start);
+				error = form_paint_selected_line(list, control, box, &lines, &row, rtl, start, end, top, space);
+			}
 			top += line;
 		}
 	}
@@ -3408,8 +3502,9 @@ form_paint_selection(
 
 /*
  * Highlights what of a line of a control's text is selected (from start to
- * end of the text), and the room of a space past its end when the line feed
- * that ends it is selected; top is the line's.
+ * end of the text), run by run in the order they show (those that touch as
+ * one), and the room of a space past its end, in its direction, when the line
+ * feed that ends it is selected; top is the line's.
  */
 static int
 form_paint_selected_line(
@@ -3418,22 +3513,23 @@ form_paint_selected_line(
 	const struct layout_box *box,
 	const struct layout_text_lines *lines,
 	const struct layout_text_line *row,
+	int rtl,
 	size_t start,
 	size_t end,
 	layout_unit top,
 	layout_unit space)
 {
-	struct layout_units_walk walk;
-	layout_unit from_x;
-	layout_unit to_x;
+	struct layout_units_line ordered;
+	layout_unit origin;
 	layout_unit left;
 	layout_unit right;
-	layout_unit upper;
-	layout_unit lower;
-	layout_unit edge;
+	layout_unit span_left;
+	layout_unit span_right;
 	size_t from;
 	size_t to;
+	size_t index;
 	int broken;
+	int pending;
 	int error;
 
 	/* The part of the line selected. */
@@ -3455,20 +3551,82 @@ form_paint_selected_line(
 	if (from == to && !broken)
 		return 0;
 
-	/* Where the part starts and ends from the line's start, its letters joined as they are drawn. */
-	layout_units_begin(&walk, lines->text, &lines->font, lines->units, lines->length, row->start, row->end);
-	error = layout_units_to(&walk, from, &from_x);
+	/* The line as it is drawn, from where its left stands on the page, scrolled. */
+	error = layout_units_line_begin(&ordered, lines->text, &lines->font, lines->units, lines->length, row->start, row->end, rtl);
 	if (error != 0)
 		return error;
-	error = layout_units_to(&walk, to, &to_x);
-	if (error != 0)
-		return error;
-	if (broken)
-		to_x += space;
+	origin = control->content_x - control->scroll_x;
+	if (box->control == DOM_CONTROL_TEXTAREA)
+		origin += layout_control_row_lead(box->style, &ordered, control->content_width, row->soft, lines->wrap);
 
-	/* On the page, where the text is drawn scrolled. */
-	left = control->content_x - control->scroll_x + from_x;
-	right = control->content_x - control->scroll_x + to_x;
+	/* The line feed's space at the left of a right-to-left line, then each run's part, joined to the one it touches. */
+	pending = 0;
+	left = 0;
+	right = 0;
+	if (broken && rtl) {
+		left = origin - space;
+		right = origin;
+		pending = 1;
+	}
+	for (index = 0; index < ordered.count && error == 0; index++) {
+		error = layout_units_run_span(&ordered, index, from, to, &span_left, &span_right);
+		if (error != 0 || span_right <= span_left)
+			continue;
+		span_left += origin;
+		span_right += origin;
+		if (pending && span_left <= right) {
+			right = span_right;
+			continue;
+		}
+		if (pending)
+			error = form_paint_highlight(list, control, box, left, right, top);
+		left = span_left;
+		right = span_right;
+		pending = 1;
+	}
+
+	/* The line feed's space at the right of another line. */
+	if (error == 0 && broken && !rtl) {
+		span_left = origin + ordered.width;
+		if (pending && span_left <= right) {
+			right = span_left + space;
+		} else {
+			if (pending)
+				error = form_paint_highlight(list, control, box, left, right, top);
+			left = span_left;
+			right = span_left + space;
+			pending = 1;
+		}
+	}
+	layout_units_line_end(&ordered);
+	if (error != 0)
+		return error;
+
+	/* The last part. */
+	if (pending) {
+		error = form_paint_highlight(list, control, box, left, right, top);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the line's selection is highlighted. */
+	return 0;
+}
+
+/* Paints a highlight from left to right on the line at top, cut at the control's content box. */
+static int
+form_paint_highlight(
+	struct paint_list *list,
+	const struct dom_control *control,
+	const struct layout_box *box,
+	layout_unit left,
+	layout_unit right,
+	layout_unit top)
+{
+	layout_unit edge;
+	layout_unit upper;
+	layout_unit lower;
+	int error;
 
 	/* Cut at the content box, past which a long line's text would reach into the padding. */
 	edge = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -3490,7 +3648,7 @@ form_paint_selected_line(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the line's selected part is highlighted. */
+	/* Succeeded: the part is highlighted. */
 	return 0;
 }
 

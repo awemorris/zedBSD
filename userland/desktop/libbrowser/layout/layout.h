@@ -2113,7 +2113,7 @@ int layout_bidi_runs(const uint16_t *units, size_t length, size_t start, size_t 
 struct layout_units_run {
 	size_t start;
 	size_t end;
-	int turned;
+	unsigned char level;
 	layout_unit x;
 	layout_unit width;
 };
@@ -2133,8 +2133,13 @@ struct layout_units_line {
 };
 int layout_units_line_begin(struct layout_units_line *line, struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, size_t start, size_t end, int rtl);
 void layout_units_line_end(struct layout_units_line *line);
+int layout_units_line_x(const struct layout_units_line *line, size_t place, layout_unit *x);
+int layout_units_run_span(const struct layout_units_line *line, size_t run, size_t from, size_t to, layout_unit *left, layout_unit *right);
+size_t layout_units_line_run(const struct layout_units_line *line, layout_unit x);
+size_t layout_units_line_edge(const struct layout_units_line *line, size_t run, int right);
 int layout_control_rtl(const struct dom_element *element, const struct css_style *style, const uint16_t *units, size_t length, size_t start);
 layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang);
+layout_unit layout_control_row_lead(const struct css_style *style, const struct layout_units_line *line, layout_unit room, int soft, int wraps);
 
 /*
  * A walk over the lines a textarea sets its text in: a line ends at a line

@@ -88,11 +88,11 @@ for k in range(9):
         bad.append(k)
 check(not bad, "a field's caret stands at each drawn boundary (differ at %s)" % bad)
 
-# A selection is highlighted from one drawn boundary to the other.
+# A selection is highlighted from one drawn boundary to the other (the letters run from the right).
 output = run(letters, 'e.focus();e.setSelectionRange(2,5)', "--dump=paint")
 spans = [(float(x), float(x) + float(w))
          for x, w in re.findall(r"^rect (-?[\d.]+) -?[\d.]+ (-?[\d.]+) 40\.00 #59338fff", output, re.M)]
-check(len(spans) == 1 and near(spans[0][0], drawn[2][0]) and near(spans[0][1], drawn[5][0]),
+check(len(spans) == 1 and near(spans[0][0], drawn[5][0]) and near(spans[0][1], drawn[2][0]),
       "a selection's highlight ends at the drawn boundaries (%s, drawn %s %s)" % (spans, drawn[2][0], drawn[5][0]))
 
 # A click at a drawn boundary picks it.
@@ -117,9 +117,11 @@ for k in range(11):
 check(not bad, "a textarea's caret stands at each drawn boundary (differ at %s)" % bad)
 check(not wrong_text, "a textarea's lines are drawn in the forms of the whole word (differ at %s)" % wrong_text)
 
-# A click on the second line.
-picked = [click(letters, x, 60) for x in (14, 27, 71)]
-check(picked == [8, 9, 10], "a click on a textarea's second line picks 8, 9, 10 (%s)" % picked)
+# A click on the second line: at the drawn places of 8 and 9, at the right half of its rightmost letter (the line's
+# end, the field running left to right) and at the left half of its leftmost one (the line's start, 7).
+places = [int(round(caret(forms, k)[0])) for k in (8, 9, 10)]
+picked = [click(letters, x, 60) for x in (places[0], places[1], places[2] - 1, 1)]
+check(picked == [8, 9, 10, 7], "a click on a textarea's second line picks 8, 9, 10 and 7 (%s)" % picked)
 
 # The lines are no wider than the room.
 widths = (scroll_width(letters), scroll_width(forms))
@@ -134,7 +136,7 @@ check(near(a[0][0], w[0][0]) and near(a[1][0], w[1][0]) and near(a[3][0], w[2][0
       "a caret around a lam and alef stands at their glyph's sides (%s, drawn %s)"
       % ([value[0] for value in a], [value[0] for value in w]))
 check(near(a[2][0], (w[1][0] + w[2][0]) / 2), "a caret between a lam and alef stands at their middle (%s)" % a[2][0])
-picked = [click(letters, x, 20) for x in (11, 23, 35)]
+picked = [click(letters, int(round(a[k][0])), 20) for k in (1, 2, 3)]
 check(picked == [1, 2, 3], "a click around a lam and alef picks 1, 2, 3 (%s)" % picked)
 
 # A vowel mark between the letters.
@@ -147,8 +149,9 @@ check(not bad, "a caret after a vowel mark stands where the letters are drawn (d
 
 # The pages mean something: the forms are drawn from a font and are not the isolated letter's width.
 single = caret(field(BEH), 1)[0]
-check(drawn[8][0] > 100 and abs(drawn[1][0] - single) > 1,
-      "the written forms have their own widths (%s wide, first %s, isolated %s)" % (drawn[8][0], drawn[1][0], single))
+first = drawn[8][0] - drawn[1][0]
+check(drawn[8][0] > 100 and abs(first - single) > 1,
+      "the written forms have their own widths (%s wide, first %s, isolated %s)" % (drawn[8][0], first, single))
 
 if failures == 0:
     print("browser-control-caret-host-test: PASS")
