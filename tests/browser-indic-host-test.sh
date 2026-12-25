@@ -1,5 +1,7 @@
 #!/bin/sh
-# Checks on the Linux host that the browser draws Bengali and Devanagari vowel signs in their order.  A syllable
+# Checks on the Linux host that the browser draws Bengali and Devanagari vowel signs in their order, and Arabic
+# letters in the forms their neighbours give them.  Arabic text is compared with the page that writes the
+# presentation forms themselves (joined by hand from the Unicode charts).  A syllable
 # is compared, byte for byte, with the page that writes its glyphs in the order drawn, each in a span of its own so
 # that nothing there is reordered; the same for a canvas's fillText.  A box too narrow for two syllables breaks
 # between them, a Range over a sign drawn on both sides of its consonant is as wide as the three glyphs, and a
@@ -64,6 +66,13 @@ def ink(ppm):
     pixels = ppm.split(b"\n", 3)[3]
     return sum(1 for at in range(0, len(pixels), 3) if pixels[at:at + 3] != b"\xff\xff\xff")
 
+# The first and last columns where two pictures 480 wide differ (white alone when other is None).
+def columns(ppm, other):
+    pixels = ppm.split(b"\n", 3)[3]
+    base = b"\xff" * len(pixels) if other is None else other.split(b"\n", 3)[3]
+    found = [(at // 3) % 480 for at in range(0, len(pixels), 3) if pixels[at:at + 3] != base[at:at + 3]]
+    return (min(found), max(found)) if found else (480, -1)
+
 # A syllable, and its glyphs in the order drawn.
 ORDERS = [
     ("ki", "\u0995\u09bf", "\u09bf\u0995"),
@@ -89,6 +98,32 @@ for name, written, drawn in ORDERS:
     check(text is not None and ink(text) > 100 and text == order, "%s is drawn in its order" % name)
     unordered = picture(name + "-unordered", "<div>%s</div>" % spans(written).replace("<span>&#x0020;</span>", " "))
     check(unordered is not None and unordered != order, "%s as written is another picture" % name)
+
+# Arabic text, and the presentation forms its letters take.
+FORMS = [
+    ("beh-yeh-teh", "\u0628\u064a\u062a", "\ufe91\ufef4\ufe96"),
+    ("lam-alef", "\u0644\u0627", "\ufefb"),
+    ("beh-lam-alef", "\u0628\u0644\u0627", "\ufe91\ufefc"),
+    ("zwnj", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+     "\ufee3\ufbfd\u200c\ufea7\ufeee\ufe8d\ufeeb\ufee2"),
+    ("marked", "\u0628\u064e\u064a\u062a", "\ufe91\u064e\ufef4\ufe96"),
+    ("persian", "\u067e\u0686\u06af\u06a9", "\ufb58\ufb7d\ufb95\ufb8f"),
+]
+for name, written, forms in FORMS:
+    text = picture(name, "<div>%s</div>" % references(written))
+    order = picture(name + "-forms", "<div>%s</div>" % references(forms))
+    check(text is not None and ink(text) > 100 and text == order, "%s is drawn in its forms" % name)
+# A vowel mark stands over its letter, not beside it.
+bare = picture("bare", "<div>%s</div>" % references("\u0628"))
+with_mark = picture("with-mark", "<div>%s</div>" % references("\u0628\u064e"))
+if bare is None or with_mark is None:
+    check(False, "the letter and its mark are drawn")
+else:
+    letter, mark = columns(bare, None), columns(with_mark, bare)
+    check(letter[0] <= mark[0] <= mark[1] <= letter[1], "the mark %s stands over its letter %s" % (mark, letter))
+isolated = picture("isolated", "<div>%s</div>" % references("\ufe8f\ufef1\ufe95"))
+check(isolated is not None and isolated != picture("joined", "<div>%s</div>" % references("\ufe91\ufef4\ufe96")),
+      "the isolated forms are another picture than the joined ones")
 
 # A canvas draws and measures the same way.
 CANVAS = '<canvas id="c" width="400" height="70"></canvas>'

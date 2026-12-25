@@ -653,7 +653,7 @@ environment variable `LIBVULKAN_COMPAT_WSI` can force the choice: `shm` or
 compositor builds for Linux and FreeBSD, where the compositor offers
 `zwp_linux_dmabuf_v1` and a hardware GPU keeps to the DMA-BUF path.
 
-## Text of Indic scripts
+## Text of Indic and Arabic scripts
 
 Devanagari and Bengali text is drawn with the desktop's Noto Sans Devanagari
 and Noto Sans Bengali (`keiland-devanagari.ttf`, `keiland-bengali.ttf`, looked
@@ -674,6 +674,19 @@ grapheme cluster, and to the text of libkeiland (`ui/text.c`): widths, drawing
 and cutting (`kl_text_break`, which finds where a line ends, still measures the
 characters one by one). The terminal, the text editor and the compositor's
 titlebar draw the characters in the order written.
+
+Arabic text is drawn with Noto Sans Arabic (`keiland-arabic.ttf`), and in the
+browser each letter of U+0621 to U+06D3 takes the glyph of its isolated, final,
+initial or medial presentation form, chosen by its neighbours, with lam and a
+following alef as one ligature (libbrowser `text/arabic.c`, whose table is made
+from the Unicode Character Database by `tools/gen-unicode-arabic.py`). A vowel
+mark stands at its letter's left edge. A web font without a form leaves the
+letter to the bundled font. The limits: where there is no bidirectional order
+(libkeiland's text, the terminal, the text editor, the titlebar, a canvas and a
+`<select>`'s rows) the letters run left to right, and libkeiland draws no forms;
+a word cut by `overflow-wrap` or split between two elements is not joined across
+the cut; mark positions are approximate (GPOS is not read); there is no
+Nastaliq face.
 
 ## libbrowser: ruby in the line layout
 

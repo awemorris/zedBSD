@@ -90,6 +90,7 @@ $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback-mono.ttf,userland/
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback.ttf,userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback-ja.ttf,userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-emoji.ttf,userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-arabic.ttf,userland/desktop/fonts/noto-sans-arabic/NotoSansArabic-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-hebrew.ttf,userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-thai.ttf,userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-hangul.ttf,userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf))
@@ -109,6 +110,7 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/Mahora-LICENSE.txt
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/JetBrainsMono-OFL.txt,userland/desktop/fonts/jetbrains-mono/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt,userland/desktop/fonts/droid-sans-fallback/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt,userland/desktop/fonts/vl-gothic/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansArabic-OFL.txt,userland/desktop/fonts/noto-sans-arabic/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansHebrew-OFL.txt,userland/desktop/fonts/noto-sans-hebrew/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansThai-OFL.txt,userland/desktop/fonts/noto-sans-thai/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/GothicA1-OFL.txt,userland/desktop/fonts/gothic-a1/LICENSE.txt))
@@ -207,12 +209,12 @@ $(eval $(call KEILAND_LINUX_DATA,share/browser/text.html,$(KEILAND_BROWSER_DIR)/
 
 MIKUSCAPE_LINUX_FONTS := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/fonts/,keiland.ttf keiland-bold.ttf keiland-mono.ttf \
 	keiland-fallback-mono.ttf keiland-fallback.ttf keiland-fallback-ja.ttf keiland-emoji.ttf \
-	keiland-hebrew.ttf keiland-thai.ttf keiland-hangul.ttf keiland-symbols2.ttf \
+	keiland-arabic.ttf keiland-hebrew.ttf keiland-thai.ttf keiland-hangul.ttf keiland-symbols2.ttf \
 	keiland-symbols.ttf keiland-math.ttf keiland-latin.ttf keiland-yi.ttf \
 	keiland-devanagari.ttf keiland-bengali.ttf keiland-kannada.ttf keiland-canadian.ttf keiland-tibetan.ttf)
 MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/keiland-fonts/, \
 	Mahora-LICENSE.txt JetBrainsMono-OFL.txt DroidSansFallback-LICENSE.txt VL-Gothic-LICENSE.txt \
-	NotoSansHebrew-OFL.txt NotoSansThai-OFL.txt GothicA1-OFL.txt NotoSansSymbols2-OFL.txt \
+	NotoSansArabic-OFL.txt NotoSansHebrew-OFL.txt NotoSansThai-OFL.txt GothicA1-OFL.txt NotoSansSymbols2-OFL.txt \
 	NotoSansSymbols-OFL.txt NotoSansMath-OFL.txt NotoSans-OFL.txt NotoSansYi-OFL.txt \
 	NotoSansDevanagari-OFL.txt NotoSansBengali-OFL.txt NotoSansKannada-OFL.txt \
 	NotoSansCanadianAboriginal-OFL.txt NotoSerifTibetan-OFL.txt) \

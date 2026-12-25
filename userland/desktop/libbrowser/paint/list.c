@@ -5722,7 +5722,8 @@ static const uint32_t list_mirrored[] = { '(', ')', '[', ']', '{', '}', '<', '>'
 
 /*
  * Turns the glyphs of a piece at a right-to-left level (their starts and ends run from the left, up to width) so that
- * they show from the right; a mark with no advance stays with the character before it, and a bracket turned shows its
+ * they show from the right; a mark with no advance stays with the character before it (an Arabic vowel mark, whose
+ * ink is right of its origin, at that character's left edge; others at its right), and a bracket turned shows its
  * mirror image.  A piece holds characters of one class where the lines are put in the bidirectional order, so the
  * runs of left-to-right letters and digits are pieces of their own and are not turned.
  */
@@ -5735,17 +5736,31 @@ list_glyphs_turn(
 {
 	layout_unit start;
 	layout_unit base_start;
+	layout_unit base_end;
+	uint32_t mark;
 	size_t index;
 	size_t pair;
+	int arabic;
 
 	base_start = 0;
+	base_end = 0;
 	for (index = 0; index < count; index++) {
 		start = glyphs[index].x;
 		if (index > 0 && ends[index] == start) {
+			/* The marks of Arabic stand right of their origins. */
+			mark = glyphs[index].code_point;
+			arabic = 0;
+			if ((mark >= 0x0610U && mark <= 0x061aU) || (mark >= 0x064bU && mark <= 0x065fU))
+				arabic = 1;
+			else if (mark == 0x0670U || (mark >= 0x06d6U && mark <= 0x06edU))
+				arabic = 1;
 			glyphs[index].x = width - base_start;
+			if (arabic)
+				glyphs[index].x = width - base_end;
 			continue;
 		}
 		base_start = start;
+		base_end = ends[index];
 		glyphs[index].x = width - ends[index];
 		for (pair = 0; pair < sizeof(list_mirrored) / sizeof(list_mirrored[0]); pair++) {
 			if (glyphs[index].code_point == list_mirrored[pair]) {
