@@ -60,6 +60,10 @@ static unsigned test_held_wrong;
 /* The clients let go. */
 static unsigned test_destroyed;
 
+/* The lines to the session manager the backend says it put off, and the hand-over's ticks asked for them. */
+static uint32_t test_deferred;
+static unsigned test_handoffs;
+
 /* The system log's lines, one after another. */
 static char test_syslog[4096];
 
@@ -91,8 +95,8 @@ void kwl_gpu_tick(struct kwl_server *server, uint64_t now) { (void)server; (void
 void kwl_input_scan(struct kwl_server *server) { server->input_scan_time = 1U; }
 int kl_backend_input_events(const struct kl_backend *backend) { (void)backend; return 1; }
 int kl_backend_wakes(const struct kl_backend *backend) { (void)backend; return 1; }
-uint32_t kl_backend_session_deferred(const struct kl_backend *backend) { (void)backend; return 0U; }
-void kwl_handoff_tick(struct kwl_server *server) { (void)server; }
+uint32_t kl_backend_session_deferred(const struct kl_backend *backend) { (void)backend; return test_deferred; }
+void kwl_handoff_tick(struct kwl_server *server) { (void)server; test_handoffs++; }
 void kwl_window_bounds_refresh(struct kwl_server *server) { (void)server; }
 void kwl_settings_tick(struct kwl_server *server) { (void)server; }
 void kwl_system_tick(struct kwl_server *server) { (void)server; }
@@ -609,6 +613,18 @@ case_loop(
 	test_server.listener = -1;
 }
 
+/* The backend's put-off lines are taken into the numbers, and the hand-over armed once for them. */
+static void
+case_session(
+	void)
+{
+	test_deferred = 2U;
+	loop_run(a_few_turns);
+	check(test_server.short_count[KWL_SHORT_SESSION] == 2U, "session: the backend's number is taken");
+	check(test_handoffs == 1U, "session: the hand-over is armed once");
+	check(log_holds("KWL MEMORY short step=session count=2\n"), "session: said");
+}
+
 /* The lines: thinned, without a secret's part, totalled. */
 static void
 case_lines(
@@ -640,6 +656,7 @@ case_lines(
 	/* The total line. */
 	kwl_memory_short_total(&test_server);
 	check(log_holds("KWL MEMORY total reset=0 send=8 "), "the total leaves the secret out");
+	check(log_holds(" input=0 session=2\n"), "the total holds the session's lines");
 	check(sent + 104U == test_server.short_count[KWL_SHORT_SEND], "the counter itself counts everything");
 }
 
@@ -680,6 +697,7 @@ main(void)
 	case_send();
 	case_receive();
 	case_loop();
+	case_session();
 	case_limit();
 	case_lines();
 	case_first_failure();
