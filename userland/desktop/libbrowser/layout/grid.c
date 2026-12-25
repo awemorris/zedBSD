@@ -112,7 +112,7 @@ static const struct css_track *grid_row_track(const struct css_style *style, int
 static int grid_size_columns(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit gap);
 static int grid_lay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, int justify);
 static layout_unit grid_ratio_height(const struct layout_tree *tree, struct layout_box *item, layout_unit width);
-static void grid_size_rows(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit gap);
+static void grid_size_rows(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit *gap_io);
 static int grid_subgrid_axis(const struct layout_box *box, int columns);
 static int grid_percent_below(const struct layout_box *box, int depth);
 static int grid_hint_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
@@ -982,7 +982,7 @@ grid_layout(
 
 	/* The rows' heights from the items. */
 	began = layout_profile_start(profile);
-	grid_size_rows(tree, box, &grid, row_gap);
+	grid_size_rows(tree, box, &grid, &row_gap);
 	layout_profile_add(profile, LAYOUT_PROFILE_ROWS, began);
 
 	/* An item whose height is a percentage of rows that were not fixed contributes to the columns by that height: the columns are resolved once more with the rows the first pass gave. */
@@ -1023,6 +1023,7 @@ grid_layout(
 	row_shift = 0;
 	if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    (box->style->height.unit == CSS_UNIT_PX ||
+	    grid.intrinsic_height >= 0 ||
 	    (box->style->height.unit == CSS_UNIT_AUTO &&
 	    (box->style->min_height.unit == CSS_UNIT_PX || box->style->max_height.unit == CSS_UNIT_PX)))) {
 		frame_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
@@ -1039,6 +1040,8 @@ grid_layout(
 			available_height = layout_from_px(box->style->height.value);
 			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				available_height -= frame_height;
+		} else if (grid.intrinsic_height >= 0) {
+			available_height = grid.intrinsic_height;
 		}
 		available_height = grid_held_height(tree, box, available_height);
 		grid_distribute((box->style->flex_keywords & 32u) != 0 && available_height < used ? CSS_ALIGN_START :
@@ -1049,22 +1052,6 @@ grid_layout(
 			if (grid.row_collapsed[position])
 				grid.rows[position] = -row_gap;
 		}
-	}
-
-	/*
-	 * A percentage row gap of an indefinite height sized the rows as zero;
-	 * the items are placed with it resolved against the height that gave.
-	 */
-	if (css_length_relative(&box->style->row_gap) && box->style->height.unit != CSS_UNIT_PX && grid.row_count > 1) {
-		used = row_gap * (layout_unit)(grid.row_count - 1);
-		for (position = 0; position < grid.row_count; position++)
-			used += grid.rows[position];
-
-		/* The minimum and the maximum height hold the container, and the gap is of the height they give. */
-		used = grid_held_height(tree, box, used);
-		row_gap = layout_length_percent(used, &box->style->row_gap);
-		if (row_gap < 0)
-			row_gap = 0;
 	}
 
 	/* Absolute children use valid definite grid areas without sizing the tracks. */
@@ -4690,7 +4677,7 @@ grid_size_rows(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	struct grid_state *grid,
-	layout_unit gap)
+	layout_unit *gap_io)
 {
 	struct grid_row_context context;
 	struct grid_track_input input;
@@ -4698,6 +4685,7 @@ grid_size_rows(
 	struct grid_track_item *items;
 	struct grid_flat_list list;
 	const struct css_track *track;
+	layout_unit gap;
 	layout_unit first_above;
 	layout_unit first_below;
 	layout_unit last_above;
@@ -4713,6 +4701,9 @@ grid_size_rows(
 	int again;
 	int row;
 	int error;
+
+	/* Starts from the caller's initial row gap before percentage resolution. */
+	gap = *gap_io;
 
 	/* The column of heights (none when the grid has no rows). */
 	grid->intrinsic_height = -1;
@@ -4761,9 +4752,10 @@ grid_size_rows(
 		items[index].span = list.entries[index].span;
 	}
 
-	/* A percentage row gap with a minimum height and stretched auto rows needs a second pass once the height is known. */
-	gap_percent = css_length_relative(&box->style->row_gap) && grid->row_count > 1 &&
-	    minimum >= 0 && grid_content_stretches(box->style->align_content);
+	/* A percentage row gap with an indefinite height resolves after the first pass and resizes the rows. */
+	gap_percent = 0;
+	if (css_length_relative(&box->style->row_gap) && grid->row_count > 1)
+		gap_percent = 1;
 
 	/* The sizing; a percentage row or gap of an indefinite height is sized once as auto and again against the height that gave. */
 	again = 0;
@@ -4801,21 +4793,23 @@ grid_size_rows(
 				total += grid->rows[row];
 		}
 
-		/* Rows that go past the minimum height by themselves keep their sizes: only the minimum's free room depends on the gap. */
-		if (!percentages && total > minimum)
-			break;
+		/* Clamps the first-pass container height to the container's limits before resolving percentages. */
 		if (maximum >= 0 && total > maximum)
 			total = maximum;
 		if (minimum >= 0 && total < minimum)
 			total = minimum;
+
+		/* Resolves a percentage row gap against the clamped container height and exposes it to placement. */
 		if (gap_percent) {
 			gap = layout_length_percent(total, &box->style->row_gap);
 			if (gap < 0)
 				gap = 0;
+			*gap_io = gap;
 		}
+
+		/* Keeps the first-pass container height as the intrinsic height while resizing tracks against it. */
 		available = total;
-		if (percentages)
-			grid->intrinsic_height = total;
+		grid->intrinsic_height = total;
 		again = 1;
 	}
 	free(list.entries);
