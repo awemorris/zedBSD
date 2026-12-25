@@ -404,7 +404,7 @@ Replacing the kernel of an installed system is described in the
 
 ```text
 efiboot list
-efiboot create [-l LABEL] [-n] DISK PARTITION LOADER-PATH
+efiboot create [-l LABEL] [-n] [-p] DISK PARTITION LOADER-PATH
 efiboot delete NUMBER
 efiboot order NUMBER[,NUMBER...]
 efiboot next NUMBER
@@ -418,6 +418,12 @@ efiboot prune [-l LABEL]
   `File(LOADER-PATH)`, appends it to `BootOrder` and prints its number. An
   existing entry with the same device path is reused and appended if missing.
   `-n` also sets `BootNext`.
+  `-p` puts the entry first in `BootOrder` instead: a reused entry that is
+  further down moves to the front, the other entries stay in their order, and
+  repeats of this entry's number are reduced to one. An order whose entry is
+  already first, and only there, is not written. After a write, `create` reads
+  `BootOrder` back and fails if the entry is not first; if the order cannot be
+  written, `create` fails and keeps the entry it made.
 - `delete` removes the entry and its number from `BootOrder`; `order` replaces
   `BootOrder`; `next` sets `BootNext`.
 - `prune` removes every entry labelled `LABEL` (default `zedBSD`) whose device
@@ -428,6 +434,8 @@ efiboot prune [-l LABEL]
 runtime services (a BIOS boot, or a loader that did not hand them over).
 
 The installer's `finish` step creates an entry labelled `zedBSD` for the loader
-it wrote and then prunes entries of that label whose partition is on no
-present disk. Failing to write the entry is reported but does not fail the
-installation; the disk can still be chosen from the firmware's boot menu.
+it wrote with `-p`, so that it is first in `BootOrder`; the other entries are
+not deleted and follow it. It then prunes entries of that label whose partition
+is on no present disk. Failing to write the entry or the order is reported but
+does not fail the installation; the disk can still be chosen from the
+firmware's boot menu.
