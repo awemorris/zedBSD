@@ -108,6 +108,9 @@ static const struct command_long_option xargs_long_options[] = {
 /* Where the arguments are read from: standard input, or -a's file. */
 static FILE *xargs_input;
 
+/* The display name of xargs_input, used in read-error messages. */
+static const char *xargs_input_name;
+
 /*
  * The options given on the command line.
  *
@@ -426,6 +429,7 @@ read_options(
 
 	/* -a: the arguments come from the file; standard input stays the utility's. */
 	xargs_input = stdin;
+	xargs_input_name = "standard input";
 	if (file != NULL) {
 		xargs_input = fopen(file, "r");
 		if (xargs_input == NULL) {
@@ -434,6 +438,7 @@ read_options(
 		}
 
 		/* The utility keeps standard input. */
+		xargs_input_name = file;
 		options->argument_file = 1;
 	}
 
@@ -568,6 +573,8 @@ read_token(
 {
 	int status;
 	int matched;
+	int failed;
+	int saved_errno;
 
 	/* Starts an empty argument. */
 	token->length = 0;
@@ -580,6 +587,15 @@ read_token(
 		status = read_line_token(token);
 	else
 		status = read_blank_token(token);
+
+	/* Reports a read failure on the input stream. */
+	saved_errno = errno;
+	failed = ferror(xargs_input);
+	if (failed) {
+		fprintf(stderr, "xargs: %s: %s\n", xargs_input_name,
+			strerror(saved_errno));
+		return -1;
+	}
 
 	/* Passes on the end of the input and errors. */
 	if (status <= 0)

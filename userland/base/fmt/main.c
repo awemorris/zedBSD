@@ -13,6 +13,7 @@
 
 #include "userland/base/common/command.h"
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,14 +28,18 @@ main(
 {
 	int status;
 	FILE *f;
+	const char *name;
 	int d;
 	unsigned long long width, col;
 	int i, c, inword;
+	int failed;
+	int saved_errno;
 
 	width = 75;
 	col = 0;
 	i = 1;
 	inword = 0;
+	status = 0;
 
 	/* Handles the selected command-line operation. */
 	if (i < argc && !strcmp(argv[i], "-w") && ++i < argc) {
@@ -43,16 +48,20 @@ main(
 			return 2;
 	}
 	do {
-				f = i == argc || !strcmp(argv[i], "-")
-			      ? stdin
-			      : fopen(argv[i], "r");
+		if (i == argc || !strcmp(argv[i], "-")) {
+			name = "standard input";
+			f = stdin;
+		} else {
+			name = argv[i];
+			f = fopen(argv[i], "r");
+		}
 
 		/* Checks the current file state. */
 		if (!f) {
 			command_error("fmt", argv[i]);
-
-			/* Reports operation failure. */
-			return 1;
+			status = 1;
+			++i;
+			continue;
 		}
 		while ((c = fgetc(f)) != EOF) {
 			/* Classifies the current input character. */
@@ -101,6 +110,15 @@ main(
 			inword = 1;
 		}
 
+		/* Reports a read failure before closing the stream. */
+		saved_errno = errno;
+		failed = ferror(f);
+		if (failed) {
+			fprintf(stderr, "fmt: %s: %s\n", name,
+				strerror(saved_errno));
+			status = 1;
+		}
+
 		/* Checks the current file state. */
 		if (f != stdin)
 			fclose(f);
@@ -112,8 +130,8 @@ main(
 		putchar('\n');
 
 	/* Writes the text out, reporting output that could not be written. */
-	status = command_finish_output(0);
+	status = command_finish_output(status);
 
-	/* Reports whether the text was written. */
+	/* Reports whether the text was read and written. */
 	return status;
 }

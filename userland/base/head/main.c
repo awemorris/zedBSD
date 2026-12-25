@@ -93,6 +93,8 @@ main(
 	int headers;
 	int printed;
 	int compare;
+	int failed;
+	int saved_errno;
 
 	/* The options; the operands follow argv[0]. */
 	count = read_options(argc, argv, &options);
@@ -104,7 +106,19 @@ main(
 		if (options.headers == HEADERS_ALWAYS)
 			printf("==> standard input <==\n");
 		copy_start(stdin, &options);
-		status = command_finish_output(0);
+
+		/* Reports a read failure on standard input. */
+		saved_errno = errno;
+		status = 0;
+		failed = ferror(stdin);
+		if (failed) {
+			fprintf(stderr, "head: error reading 'standard input': %s\n",
+				strerror(saved_errno));
+			status = 1;
+		}
+
+		/* Writes the lines out, reporting output that could not be written. */
+		status = command_finish_output(status);
 		return status;
 	}
 
@@ -144,6 +158,17 @@ main(
 
 		/* The lines of the file. */
 		copy_start(stream, &options);
+
+		/* Reports a read failure before closing the stream. */
+		saved_errno = errno;
+		failed = ferror(stream);
+		if (failed) {
+			fprintf(stderr, "head: error reading '%s': %s\n", name,
+				strerror(saved_errno));
+			status = 1;
+		}
+
+		/* Closes the file unless it is standard input. */
 		if (stream != stdin)
 			fclose(stream);
 	}
