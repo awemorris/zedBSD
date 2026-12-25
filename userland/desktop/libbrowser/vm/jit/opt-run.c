@@ -30,6 +30,13 @@
  * freed with the machine code of the region (vm_jit_opt_dropped) or with the
  * unit: a frame outside may still run in it.
  *
+ * A version is specialized by a copy of the unit's type record (feedback.h)
+ * taken when its graph is built.  An operation that exits without being forced
+ * leaves in the record a kind the copy lacked: the step records its operands,
+ * and the exit itself records a result of int32s that was no int32.  So a
+ * version made again differs from the one that left, and one instruction goes
+ * from int32s to doubles to the generic form and stops.
+ *
  * The budget every path of a hot sets is at least 1.  With it, a loop's head
  * the step runs after an exit passes its instruction without another hot,
  * so a run that leaves a version always goes on, even when the version's
@@ -41,6 +48,7 @@
 
 #include "vm/jit/opt.h"
 #include "vm/jit/baseline.h"
+#include "vm/jit/feedback.h"
 #include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
 #include "vm/jit/masm.h"
@@ -49,7 +57,9 @@
 #include "vm/interpreter-run.h"
 #include "base/base.h"
 #include "base/os-system.h"
+#include "base/stats.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -91,7 +101,7 @@ static void opt_run_violated(struct vm_jit_heap *jit, const struct vm_jit_ir_rep
 static void opt_run_stress(const struct vm_jit_config *config, const struct vm_jit_ir *graph, struct vm_jit_opt_plan *plan,
 			   const struct vm_jit_opt_entry *row, uint8_t *stress);
 static uint32_t opt_run_mix(uint32_t seed, uint32_t pc, uint32_t op, uint32_t builds);
-static void opt_run_seal(struct vm_heap *heap, struct vm_jit_versions *versions, uint32_t pc);
+static void opt_run_await_seal(struct vm_heap *heap, struct vm_jit_versions *versions, uint32_t pc, unsigned why);
 
 #endif
 
@@ -473,12 +483,12 @@ vm_jit_opt_hot(
 		state->versions = versions;
 	}
 
-	/* The row's count, its version when due, and the seal a loop's head waits for. */
+	/* The row's count, its version when due, and the seal a version that is placed waits for. */
 	row = vm_jit_opt_count(&rules, versions, pc, why);
 	if (row != NULL)
 		opt_run_make(heap, code, state, &rules, row, why);
-	else if (why == VM_JIT_HOT_LOOP)
-		opt_run_seal(heap, versions, pc);
+	else
+		opt_run_await_seal(heap, versions, pc, why);
 	opt_run_budget(jit, code, state);
 }
 
@@ -494,6 +504,7 @@ opt_run_give_back(
 
 	for (version = first; version != NULL; version = next) {
 		next = version->next;
+		wb_stats_add(WB_STAT_JS_JIT_OPT_HELD_BYTES, -(int64_t)version->size);
 		vm_jit_opt_free(version);
 	}
 }
@@ -547,8 +558,15 @@ opt_run_abandon(
 	const struct vm_jit_opt *version)
 {
 	/* Code of an old generation is gone with it. */
-	if (state->generation != jit->region.generation || state->code_bytes < version->size)
+	if (state->generation != jit->region.generation)
 		return;
+
+	/* The unit's bytes hold every version of it: less is a fault of the making. */
+	if (state->code_bytes < version->size) {
+		jit->counts.opt_refuse_bug++;
+		jit->counts.dirty = 1;
+		return;
+	}
 
 	state->code_bytes -= version->size;
 	vm_jit_region_note_dead(&jit->region, version->size);
@@ -736,11 +754,12 @@ opt_run_lower(
 }
 
 /*
- * Builds the graph of a row's instruction, specialized by the assumption of
- * the configuration: a call's at the first instruction, else a loop's.  With
- * the checks on, the graph as the builder makes it without types is checked
- * and walked first, then the specialized one is checked.  VM_JIT_OPT_BUILT
- * with graph to release, or how the making ended.
+ * Builds the graph of a row's instruction, specialized by what the unit's type
+ * record says and, for an instruction with none, by the assumption of the
+ * configuration: a call's at the first instruction, else a loop's.  With the
+ * checks on, the graph as the builder makes it without types is checked and
+ * walked first, then the specialized one is checked.  VM_JIT_OPT_BUILT with
+ * graph to release, or how the making ended.
  */
 static int
 opt_run_graph(
@@ -750,6 +769,8 @@ opt_run_graph(
 	struct vm_jit_ir *graph)
 {
 	struct vm_jit_ir_types types;
+	const struct vm_jit_code *state;
+	uint8_t *seen;
 	uint32_t kind;
 	int sound;
 	int error;
@@ -764,10 +785,25 @@ opt_run_graph(
 	if (!sound)
 		return VM_JIT_OPT_BUILT_BUG;
 
-	/* The specialized one.  The record of the types is read by a later step; here only the assumption is. */
-	types.seen = NULL;
+	/*
+	 * A copy of the unit's type record, so that one graph is made from one
+	 * reading of it, whatever the record takes while the graph is made.
+	 */
+	state = flow->code->jit;
+	seen = NULL;
+	if (state != NULL && state->feedback != NULL) {
+		assert(state->feedback->word_count > 0U);
+		seen = malloc(state->feedback->word_count);
+		if (seen == NULL)
+			return opt_run_failed(jit, ENOMEM);
+		vm_jit_feedback_seen(state->feedback, seen);
+	}
+
+	/* The specialized one, which only reads the copy and keeps no pointer to it. */
+	types.seen = seen;
 	types.assume = jit->config.opt_assume;
 	error = vm_jit_ir_build(graph, flow, row->pc, kind, &types);
+	free(seen);
 	if (error != 0)
 		return opt_run_failed(jit, error);
 	sound = opt_run_check_graph(jit, graph);
@@ -834,6 +870,8 @@ opt_run_install(
 	version->next = state->versions->all;
 	state->versions->all = version;
 	state->code_bytes += version->size;
+	jit->counts.opt_bytes += version->size;
+	wb_stats_add(WB_STAT_JS_JIT_OPT_HELD_BYTES, (int64_t)version->size);
 
 	/* Its seal: of the whole region for a loop's head, which waits for it. */
 	(void)vm_jit_seal(heap, why == VM_JIT_HOT_LOOP);
@@ -949,7 +987,14 @@ opt_run_check_entry(
 	return 0;
 }
 
-/* Checks a specialized graph when the configuration asks: 0 when it is wrong, else 1. */
+/*
+ * Checks a specialized graph when the configuration asks: 0 when it is wrong,
+ * else 1.  It is checked by its structure only, not walked: the walk follows
+ * the instructions beside the builder's plain graph, each register's value
+ * being the node the builder made, while specialization adds conversions and
+ * typed operations, so the walk would fault a right graph.  The plain graph
+ * of the same entry is walked before (opt_run_check_entry).
+ */
 static int
 opt_run_check_graph(
 	struct vm_jit_heap *jit,
@@ -1044,12 +1089,19 @@ opt_run_mix(
 	return mixed * OPT_RUN_MIX + builds;
 }
 
-/* Has the region sealed whole when a loop's head waits for the seal of its row's version. */
+/*
+ * Looks after the seal of the version pc's row waits for.  A loop's head has
+ * the region sealed whole at once.  A hot at a call counts a miss of unsealed
+ * code, as the dispatcher counts one for baseline code (enough of them seal
+ * the region): a function with no loop would else not enter its version
+ * before the region is sealed for another reason.
+ */
 static void
-opt_run_seal(
+opt_run_await_seal(
 	struct vm_heap *heap,
 	struct vm_jit_versions *versions,
-	uint32_t pc)
+	uint32_t pc,
+	unsigned why)
 {
 	struct vm_jit_opt_entry *row;
 	int sealed;
@@ -1058,8 +1110,14 @@ opt_run_seal(
 	if (row == NULL || row->state != VM_JIT_OPT_READY || row->version->sealed != 0U)
 		return;
 	sealed = vm_jit_region_sealed(&heap->jit.region, row->version->code, row->version->size);
-	if (!sealed)
+	if (sealed)
+		return;
+
+	/* At once for a loop, which waits in the interpreter; counted else. */
+	if (why == VM_JIT_HOT_LOOP)
 		(void)vm_jit_seal(heap, 1);
+	else
+		vm_jit_note_unsealed(heap);
 }
 
 #endif
