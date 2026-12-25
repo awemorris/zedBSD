@@ -8717,6 +8717,7 @@ list_textarea(
 	int found;
 	int rtl;
 	int on;
+	int placed;
 	int error;
 
 	/* The state that the caret is kept in, and the value. */
@@ -8785,6 +8786,7 @@ list_textarea(
 	caret_top = content->y - shift_y;
 	list_clip_rect(walk, content);
 	y = content->y - shift_y;
+	placed = 0;
 	layout_text_lines_begin(&lines, walk->source != NULL ? walk->source : walk->tree, box->style, content->width, shown.text.data, shown.text.length);
 	while (walk->error == 0) {
 		error = layout_text_lines_next(&lines, &row, &found);
@@ -8811,9 +8813,12 @@ list_textarea(
 		lead = layout_control_row_lead(box->style, &ordered, content->width, row.soft, lines.wrap);
 		left = content->x - shift_x + lead;
 
-		/* The caret is on this line when it falls within it (at a wrap, on the line after). */
-		on = caret >= row.start && (caret < row.end || (caret == row.end && !row.soft));
+		/* The caret is on one line, the first it falls within (at a wrap, the line after, or the line before when it shows at that one's end). */
+		on = 0;
+		if (!placed && caret >= row.start && (caret < row.end || (caret == row.end && (!row.soft || control->line_end))))
+			on = 1;
 		if (on) {
+			placed = 1;
 			error = layout_units_line_x(&ordered, caret, &place);
 			if (error != 0)
 				walk->error = error;

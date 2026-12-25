@@ -704,8 +704,8 @@ page_focus_move(
 	if (error != 0)
 		return error;
 
-	/* A text control reached with Tab takes typing after its text. */
-	error = page_caret_to_end(page);
+	/* A text field reached with Tab has its text selected; a textarea keeps its own selection. */
+	error = page_text_enter(page);
 	if (error != 0)
 		return error;
 

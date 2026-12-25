@@ -398,6 +398,10 @@ dom_control_select(
 		control->caret = end;
 	}
 	control->backward = backward;
+
+	/* A new selection starts over: where the caret shows at a wrap, and the column the arrows up and down keep. */
+	control->line_end = 0;
+	control->goal_set = 0;
 }
 
 /* Puts a control's caret at an offset with nothing selected. */

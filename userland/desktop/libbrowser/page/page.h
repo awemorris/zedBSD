@@ -1749,6 +1749,7 @@ int page_editing_key(struct page *page, const char *key, const char *text, unsig
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
 int page_place_caret(struct page *page, int x, int y);
 int page_caret_to_end(struct page *page);
+int page_text_enter(struct page *page);
 int page_paint_caret(struct page *page);
 int page_paint_caret_in(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);

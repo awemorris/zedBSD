@@ -1702,6 +1702,10 @@ int bind_click_pre_activate(struct bind_click_state *state, struct dom_element *
 int bind_click_post_activate(struct bind_window *window, struct bind_click_state *state, int canceled);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int user, int *canceled);
 int bind_input_sanitize(const struct dom_element *element, struct wb_units *units);
+/* What bind_text_selection_tell tells a text control of: select, when something is selected, and selectionchange (html-input.c). */
+#define BIND_TEXT_TELL_SELECT	0x1U
+#define BIND_TEXT_TELL_CHANGED	0x2U
+int bind_text_selection_tell(struct bind_window *window, struct dom_element *element, unsigned what);
 /* Judges the pattern and the URL of a control for the style engine's :valid and :invalid (control-check.c; css_engine_set_control_check). */
 int bind_control_check(void *context, struct dom_element *element, unsigned *flags);
 int bind_reset_form(struct bind_window *window, struct dom_element *form, int *canceled);
