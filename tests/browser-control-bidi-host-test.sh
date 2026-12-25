@@ -185,6 +185,38 @@ control = picture("password", "rtl", field("abc", kind="password"))
 written = picture("password-div", "rtl", line("\u2022\u2022\u2022"))
 same(control, written, "a right-to-left password's bullets are drawn as a <div>'s")
 
+# 7. A negative text-indent keeps a field's text out of sight: no scroll brings it back.
+for direction in ("ltr", "rtl"):
+    hidden = picture("indent-" + direction, direction, field(placeholder="Search", style="text-indent:-9999px") +
+                     field("abc", style="text-indent:-9999px"))
+    check(len(hidden) == WIDTH * HEIGHT * 3 and not inked(hidden),
+          "a %s field with a negative text-indent shows no text (columns %s)" % (direction, columns(hidden)))
+
+# The x the display list gives a field's "abc".
+def text_x(name, direction, body, script):
+    page(name, direction, body, script)
+    output = run(name, "--dump=paint")
+    found = re.findall(r'^text (-?[\d.]+) .*"abc"$', output, re.M)
+    if len(found) != 1:
+        print("no one text abc for %s: %s" % (name, output[-500:]))
+        return -1000.0
+    return float(found[0])
+
+# A left-to-right field's text stands at the indent; a right-to-left one's indent is at its right, so a negative one
+# moves the text that far right of where it stands without.
+FOCUS = 'var e=document.querySelector("input");e.focus();'
+for kind, value, placeholder in (("value", "abc", None), ("placeholder", "", "abc")):
+    for state, script in (("", ""), (" focused", FOCUS)):
+        for pixels in (-9999, -20):
+            name = "indent-ltr%d-%s%s" % (pixels, kind, state.strip())
+            x = text_x(name, "ltr", field(value, placeholder, style="text-indent:%dpx" % pixels), script)
+            check(x == pixels, "a%s ltr field's %s with text-indent %dpx stays there (%s)" % (state, kind, pixels, x))
+        name = "indent-rtl-%s%s" % (kind, state.strip())
+        plain = text_x(name, "rtl", field(value, placeholder), script)
+        moved = text_x(name + "-20", "rtl", field(value, placeholder, style="text-indent:-20px"), script)
+        check(plain > 0 and moved == plain + 20,
+              "a%s rtl field's %s with text-indent -20px stands 20px further right (%s, %s)" % (state, kind, plain, moved))
+
 if failures == 0:
     print("browser-control-bidi-host-test: PASS")
 else:

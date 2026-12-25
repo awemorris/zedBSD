@@ -8384,6 +8384,7 @@ list_control_text(
 	layout_unit caret_lead;
 	layout_unit room;
 	layout_unit least;
+	layout_unit bound;
 	layout_unit most;
 	layout_unit caret_x;
 	uint32_t color;
@@ -8518,15 +8519,20 @@ list_control_text(
 	if (!rtl && lead == indent)
 		room = LAYOUT_UNIT;
 
+	/* A negative indent is never scrolled into view: a line that runs from the right takes its scroll's range without it. */
+	bound = lead;
+	if (rtl && indent < 0)
+		bound = layout_control_lead(box->style, rtl, content.width, 0, width, 0);
+
 	/* The scroll keeps the caret inside the content box, and no more of the box empty than it must. */
 	if (caret_lead + caret - control->scroll_x > content.width - room)
 		control->scroll_x = caret_lead + caret - content.width + room;
 	if (caret_lead + caret < control->scroll_x)
 		control->scroll_x = caret_lead + caret;
 	least = 0;
-	if (lead < 0)
-		least = lead;
-	most = lead + width + room - content.width;
+	if (rtl && bound < 0)
+		least = bound;
+	most = bound + width + room - content.width;
 	if (most < 0)
 		most = 0;
 	if (control->scroll_x < least)
