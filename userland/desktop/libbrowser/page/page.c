@@ -395,6 +395,7 @@ page_heap_create_limited(
 
 	/* What the pages keep only to save work goes when it is full. */
 	vm_heap_set_pressure(made->heap, page_heap_pressure, made);
+	made->canvas_reclaim.heap = made->heap;
 
 	/* Succeeded: pages may be made in it. */
 	*shared = made;
@@ -539,6 +540,8 @@ page_create_in(
 		free(created);
 		return error;
 	}
+
+	created->canvas_reclaim.heap = created->heap;
 
 	/* It has no images, scripts or frames yet. */
 	page_images_init(created);

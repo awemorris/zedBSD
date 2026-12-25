@@ -638,6 +638,10 @@ reuse_inputs(
 		inputs |= 8U;
 	inputs |= (unsigned)tree->logical_mode << 8;
 
+	/* A block whose lines a clamp around it counts is laid out for that count. */
+	if (!own_context && tree->clamp != NULL)
+		inputs |= 64U;
+
 	/*
 	 * A block in its parent's formatting context lays out around the floats before it that reach below the top of its
 	 * content (its own are there too when its layout is recorded).
@@ -1050,6 +1054,10 @@ layout_reuse_graft(
 	 */
 	inputs = reuse_inputs(tree, box, own_context, 0);
 	if (!own_context && ((box->reuse_inputs | inputs) & 16U) != 0U)
+		return 0;
+
+	/* Nor does one in a line clamp's count: it is laid out so its lines are counted, and at its full height when the clamp goes. */
+	if (!own_context && ((box->reuse_inputs | inputs) & 64U) != 0U)
 		return 0;
 
 	/* The same box laid out with the same things given. */

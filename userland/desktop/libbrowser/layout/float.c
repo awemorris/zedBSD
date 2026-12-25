@@ -77,6 +77,10 @@ layout_context_begin(
 	context->floats = tree->floats;
 	context->origin_x = tree->origin_x;
 	context->origin_y = tree->origin_y;
+	context->clamp = tree->clamp;
+
+	/* A line clamp counts the lines of its own context only. */
+	tree->clamp = NULL;
 
 	/* The new one, whose coordinates start at the box's content box. */
 	wb_vector_init(floats, sizeof(struct float_rect));
@@ -102,6 +106,7 @@ layout_context_end(
 	tree->floats = context->floats;
 	tree->origin_x = context->origin_x;
 	tree->origin_y = context->origin_y;
+	tree->clamp = context->clamp;
 }
 
 /*

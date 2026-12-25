@@ -1602,6 +1602,23 @@ kwl_milliseconds(
 	return clock_ms;
 }
 
+/* Nothing is typed in secret. */
+int
+kwl_log_quiet(
+	struct kwl_server *server)
+{
+	(void)server;
+	return 0;
+}
+
+/* The log's clock is the case's, in microseconds. */
+uint64_t
+kwl_log_us(
+	void)
+{
+	return clock_ms * 1000U;
+}
+
 /* No timers run. */
 void
 kwl_timer_init(
