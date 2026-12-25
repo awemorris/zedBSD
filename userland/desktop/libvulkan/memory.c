@@ -6,7 +6,9 @@
  */
 
 /*
- * Owns native Vulkan allocations and true shared, coherent CPU mappings.
+ * Owns native Vulkan allocations and their true shared CPU mappings: coherent,
+ * or, for a noncoherent type, made visible to the device by the application's
+ * flush.
  */
 
 #include "internal.h"
@@ -62,6 +64,19 @@ static VkResult memory_unmap(struct VkDevice_T *device, struct memory_allocation
 static void memory_native_free(struct VkDevice_T *device, struct vulkan_memory *memory);
 static void memory_lost(struct VkDevice_T *device);
 static VkResult memory_ranges(struct VkDevice_T *device, uint32_t count, const VkMappedMemoryRange *ranges);
+#ifdef VULKAN_NONCOHERENT_FLUSH
+static void memory_clean_range(const struct vulkan_memory *memory, const VkMappedMemoryRange *range);
+#ifdef VULKAN_CACHE_FLUSH_TESTING
+/* A host test supplies the CPU's cache operations and records them. */
+uintptr_t memory_cache_line(void);
+void memory_cache_clean(uintptr_t address);
+void memory_cache_wait(void);
+#else
+static uintptr_t memory_cache_line(void);
+static void memory_cache_clean(uintptr_t address);
+static void memory_cache_wait(void);
+#endif
+#endif
 static VkResult memory_import_fd(struct VkDevice_T *device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *allocator, int fd, VkDeviceMemory *memory);
 static VkResult memory_import_image_fd(struct VkDevice_T *device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *allocator, int fd, VkDeviceMemory *memory);
 static int memory_image_import(struct vulkan_context *context, struct gpu_resource_import *request);
@@ -630,7 +645,7 @@ vkMapMemory(
 	storage->mapped_bytes = size;
 	*ppData = (uint8_t *)address + (size_t)offset;
 
-	/* Succeeded: CPU and GPU address the same coherent backing until unmap. */
+	/* Succeeded: CPU and GPU address the same backing until unmap. */
 	return VK_SUCCESS;
 }
 
@@ -664,7 +679,9 @@ vkUnmapMemory(
 }
 
 /*
- * Coherent memory requires ordering but no unavailable renderer cache-flush command.
+ * Makes the host's writes visible to the device: coherent memory needs only the
+ * ordering, and a noncoherent range is also written back from the CPU's
+ * caches.
  */
 VKAPI_ATTR VkResult VKAPI_CALL
 vkFlushMappedMemoryRanges(
@@ -674,6 +691,11 @@ vkFlushMappedMemoryRanges(
 {
 	struct VkDevice_T *owner;
 	VkResult status;
+#ifdef VULKAN_NONCOHERENT_FLUSH
+	const struct vulkan_memory *memory;
+	VkBool32 cleaned;
+	uint32_t index;
+#endif
 
 	/* Validate every range before establishing the host write ordering boundary. */
 	owner = vulkan_device(device);
@@ -681,7 +703,23 @@ vkFlushMappedMemoryRanges(
 	if (status != VK_SUCCESS)
 		return status;
 
-	/* Succeeded: validated coherent ranges now cross a CPU ordering boundary. */
+#ifdef VULKAN_NONCOHERENT_FLUSH
+	/* Cleans every noncoherent range to RAM, where the device reads it. */
+	cleaned = VK_FALSE;
+	for (index = 0; index < memoryRangeCount; index++) {
+		memory = vulkan_memory(pMemoryRanges[index].memory);
+		if ((memory->properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0)
+			continue;
+		memory_clean_range(memory, &pMemoryRanges[index]);
+		cleaned = VK_TRUE;
+	}
+
+	/* Waits once for all the cleaning to reach RAM. */
+	if (cleaned != VK_FALSE)
+		memory_cache_wait();
+#endif
+
+	/* Succeeded: the validated ranges now cross a CPU ordering boundary. */
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	return VK_SUCCESS;
 }
@@ -704,7 +742,11 @@ vkInvalidateMappedMemoryRanges(
 	if (status != VK_SUCCESS)
 		return status;
 
-	/* Succeeded: validated coherent ranges now cross a CPU ordering boundary. */
+	/*
+	 * Succeeded: validated ranges now cross a CPU ordering boundary.  A
+	 * noncoherent range needs no more: no device writes memory of such a
+	 * type, so the CPU's caches never hold older bytes than RAM.
+	 */
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	return VK_SUCCESS;
 }
@@ -1249,7 +1291,7 @@ memory_import_fault(
 
 #endif
 
-/* Obtains a process-local mmap token only for an explicitly requested coherent CPU view. */
+/* Obtains a process-local mmap token only for an explicitly requested CPU view. */
 static VkResult
 memory_mapping_token(
 	struct VkDevice_T *device,
@@ -1275,7 +1317,7 @@ memory_mapping_token(
 
 	vulkan_context_unlock(device->object.context);
 
-	/* A backend without a coherent view cannot satisfy an explicit CPU mapping. */
+	/* A backend without a CPU view cannot satisfy an explicit mapping. */
 	if (error != 0)
 		return VK_ERROR_MEMORY_MAP_FAILED;
 
@@ -1359,10 +1401,12 @@ memory_allocate(
 	properties = owner->physical->memory.memoryTypes[pAllocateInfo->memoryTypeIndex].propertyFlags;
 	native_bytes = pAllocateInfo->allocationSize;
 	if (shared != VK_FALSE || (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
+#ifndef VULKAN_NONCOHERENT_FLUSH
 		/* Noncoherent types are filtered from the advertised host-visible set. */
 		if ((properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 &&
 		    (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
 			return VK_ERROR_FEATURE_NOT_PRESENT;
+#endif
 
 		/* Page rounding must not wrap the renderer allocation size. */
 		if (native_bytes > UINT64_MAX - (VULKAN_MEMORY_PAGE - 1U))
@@ -1684,7 +1728,7 @@ memory_lost(
 	return;
 }
 
-/* Checks mapped ranges without pretending to support unadvertised noncoherent memory. */
+/* Checks mapped ranges for a flush or an invalidate, without pretending to support a type whose caches this library cannot clean. */
 static VkResult
 memory_ranges(
 	struct VkDevice_T *device,
@@ -1716,18 +1760,20 @@ memory_ranges(
 		    ranges[index].sType != VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE)
 			return VK_ERROR_MEMORY_MAP_FAILED;
 
-		/* A noncoherent type cannot be handled by the advertised coherent-only policy. */
+#ifndef VULKAN_NONCOHERENT_FLUSH
+		/* A noncoherent type is served only where the CPU's caches can be cleaned. */
 		if ((memory->properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
 			return VK_ERROR_FEATURE_NOT_PRESENT;
+#endif
 
 		/* The starting byte must belong to both the allocation and its current view. */
 		if (ranges[index].offset < memory->mapped_offset || ranges[index].offset >= memory->bytes)
 			return VK_ERROR_MEMORY_MAP_FAILED;
 
-		/* Expand the whole-allocation sentinel before evaluating the final view bound. */
+		/* The whole size runs to the end of the current mapping; an offset past it fails below. */
 		bytes = ranges[index].size;
-		if (bytes == VK_WHOLE_SIZE)
-			bytes = memory->bytes - ranges[index].offset;
+		if (bytes == VK_WHOLE_SIZE && ranges[index].offset - memory->mapped_offset <= memory->mapped_bytes)
+			bytes = memory->mapped_bytes - (ranges[index].offset - memory->mapped_offset);
 
 		/* Subtractions are safe only after their corresponding lower bounds passed. */
 		if (bytes == 0 ||
@@ -1737,9 +1783,71 @@ memory_ranges(
 			return VK_ERROR_MEMORY_MAP_FAILED;
 	}
 
-	/* Succeeded: every range lies inside coherent mapped storage. */
+	/* Succeeded: every range lies inside mapped storage that the operation can serve. */
 	return VK_SUCCESS;
 }
+
+#ifdef VULKAN_NONCOHERENT_FLUSH
+/*
+ * Writes the dirty cache lines of one validated mapped range back to RAM, which
+ * the GPU and the display read without looking in the CPU's caches.  The
+ * caller waits for the cleaning with a dsb.
+ */
+static void
+memory_clean_range(
+	const struct vulkan_memory *memory,
+	const VkMappedMemoryRange *range)
+{
+	uintptr_t line;
+	uintptr_t address;
+	uintptr_t end;
+	VkDeviceSize bytes;
+
+	/* Expands the whole size to the end of the current mapping. */
+	bytes = range->size;
+	if (bytes == VK_WHOLE_SIZE)
+		bytes = memory->mapped_offset + memory->mapped_bytes - range->offset;
+
+	/* The bytes of the smallest data cache line. */
+	line = memory_cache_line();
+
+	/* Cleans every line the range touches. */
+	address = (uintptr_t)memory->mapped_base + (uintptr_t)range->offset;
+	end = address + (uintptr_t)bytes;
+	address &= ~(line - 1U);
+	for (; address < end; address += line)
+		memory_cache_clean(address);
+}
+
+#ifndef VULKAN_CACHE_FLUSH_TESTING
+/* Reports the bytes of the smallest data cache line (DminLine of CTR_EL0). */
+static uintptr_t
+memory_cache_line(void)
+{
+	uint64_t type;
+
+	__asm__ __volatile__("mrs %0, ctr_el0" : "=r"(type));
+
+	/* Succeeded: DminLine counts words. */
+	return (uintptr_t)4U << ((type >> 16) & 15U);
+}
+
+/* Writes one data cache line back to memory. */
+static void
+memory_cache_clean(
+	uintptr_t address)
+{
+	__asm__ __volatile__("dc cvac, %0" :: "r"(address) : "memory");
+}
+
+/* Waits for the writebacks this CPU asked for. */
+static void
+memory_cache_wait(void)
+{
+	__asm__ __volatile__("dsb sy" ::: "memory");
+}
+#endif
+#endif
 
 /* Gathers a dedicated import's image, memory requirements and row layout, and checks them against the kernel's description. */
 static VkResult

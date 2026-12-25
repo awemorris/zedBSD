@@ -79,7 +79,7 @@ struct list_state {
 static int control_dir_auto(const struct dom_element *element);
 static int control_run_order(const void *left, const void *right);
 static long control_number(const struct dom_element *element, const char *name, long fallback);
-static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
+static int control_line(const struct layout_tree *tree, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
 static void range_measure(const struct layout_box *box, layout_unit length, layout_unit breadth, double ratio, struct layout_range *range);
 static void range_translation(const struct layout_box *part, layout_unit *x, layout_unit *y);
@@ -168,7 +168,7 @@ layout_control_measure(
 
 	/* The text's font, its line and where its baseline is in the line. */
 	layout_font_of(tree, box->style, &font);
-	error = layout_control_text_line(tree->text, box, &line, &ascent);
+	error = layout_control_text_line(tree, box, &line, &ascent);
 	if (error != 0)
 		return error;
 
@@ -261,12 +261,12 @@ layout_control_measure(
  */
 int
 layout_control_line(
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	layout_unit *line,
 	layout_unit *ascent)
 {
-	return control_line(text, style, CONTROL_LINE_STYLE, line, ascent);
+	return control_line(tree, style, CONTROL_LINE_STYLE, line, ascent);
 }
 
 /*
@@ -275,7 +275,7 @@ layout_control_line(
  */
 int
 layout_control_list_row(
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	layout_unit *row)
 {
@@ -284,7 +284,7 @@ layout_control_list_row(
 	layout_unit least;
 	int error;
 
-	error = control_line(text, style, CONTROL_LINE_NORMAL, &line, &ascent);
+	error = control_line(tree, style, CONTROL_LINE_NORMAL, &line, &ascent);
 	if (error != 0)
 		return error;
 	least = layout_from_px(1.2f * style->font_size);
@@ -302,7 +302,7 @@ layout_control_list_row(
  */
 int
 layout_control_text_line(
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit *line,
 	layout_unit *ascent)
@@ -323,7 +323,7 @@ layout_control_text_line(
 	if (box->control == DOM_CONTROL_SELECT &&
 	    (box->style->appearance != CSS_APPEARANCE_NONE || box->style->line_height.unit == CSS_UNIT_NORMAL))
 		kind = CONTROL_LINE_FONT;
-	return control_line(text, box->style, kind, line, ascent);
+	return control_line(tree, box->style, kind, line, ascent);
 }
 
 /*
@@ -1034,7 +1034,7 @@ range_across(
 /* Measures a control's line under its style's line-height, as a normal line, or as one font height, as kind says. */
 static int
 control_line(
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	int kind,
 	layout_unit *line,
@@ -1044,18 +1044,13 @@ control_line(
 	struct text_metrics metrics;
 	layout_unit height;
 	layout_unit content;
-	int monospace;
 	int error;
 
-	/* The style's font. */
-	monospace = 0;
-	if (style->generic_family == CSS_FAMILY_MONOSPACE)
-		monospace = 1;
-	text_select_font(text, monospace, style->font_size, style->font_weight, &font);
-	layout_font_language(style, &font);
+	/* The style's font, as the page's other text picks it (web fonts first). */
+	layout_font_of(tree, style, &font);
 
 	/* Its measures. */
-	error = text_font_metrics(text, &font, &metrics);
+	error = text_font_metrics(tree->text, &font, &metrics);
 	if (error != 0)
 		return error;
 
@@ -1676,7 +1671,7 @@ layout_list_rows_build(
 				group_padding[side] = list_length(&group_style->padding[side]);
 				group_margin[side] = list_length(&group_style->margin[side]);
 			}
-			error = layout_control_list_row(tree->text, group_style, &height);
+			error = layout_control_list_row(tree, group_style, &height);
 			if (error != 0)
 				break;
 			row = &rows->row[rows->count++];
@@ -1726,7 +1721,7 @@ layout_list_rows_build(
 		}
 
 		/* Its content's height: a normal line (the line-height is not used), or the height given, held within the maximum and minimum. */
-		error = control_line(tree->text, own, CONTROL_LINE_NORMAL, &line, &ascent);
+		error = control_line(tree, own, CONTROL_LINE_NORMAL, &line, &ascent);
 		if (error != 0)
 			break;
 		height = line;
@@ -1799,7 +1794,7 @@ layout_list_rows_build(
 	rows->total = state.cursor + state.margin;
 	rows->item = item;
 	if (rows->count == 0) {
-		error = layout_control_list_row(tree->text, style, &height);
+		error = layout_control_list_row(tree, style, &height);
 		if (error != 0)
 			return error;
 		rows->item = height - unit;
@@ -2008,23 +2003,17 @@ control_number(
 void
 layout_text_lines_begin(
 	struct layout_text_lines *lines,
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	layout_unit room,
 	const uint16_t *units,
 	size_t length)
 {
-	int monospace;
-
 	/* The face the text is drawn in. */
-	monospace = 0;
-	if (style->generic_family == CSS_FAMILY_MONOSPACE)
-		monospace = 1;
-	text_select_font(text, monospace, style->font_size, style->font_weight, &lines->font);
-	layout_font_language(style, &lines->font);
+	layout_font_of(tree, style, &lines->font);
 
 	/* The text, the room, and how its lines may wrap. */
-	lines->text = text;
+	lines->text = tree->text;
 	lines->units = units;
 	lines->length = length;
 	lines->room = room;

@@ -161,7 +161,7 @@ static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
 static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
-static int form_line_at(struct text_system *text, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, size_t *first, size_t *last);
+static int form_line_at(const struct layout_tree *tree, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, size_t *first, size_t *last);
 static int form_paint_selection(struct paint_list *list, const struct layout_tree *tree, struct dom_element *element);
 static int form_paint_selected_line(struct paint_list *list, const struct dom_control *control, const struct layout_box *box, const struct layout_text_lines *lines, const struct layout_text_line *row, size_t start, size_t end, layout_unit top, layout_unit space);
 static void form_textarea_reveal(struct page *page, struct dom_element *element);
@@ -700,9 +700,9 @@ page_place_caret(
 	first = 0;
 	last = value.length;
 	if (kind == DOM_CONTROL_TEXTAREA) {
-		error = layout_control_line(tree->text, box->style, &line, &ascent);
+		error = layout_control_line(tree, box->style, &line, &ascent);
 		if (error == 0)
-			error = form_line_at(tree->text, box->style, control->content_width, &shown,
+			error = form_line_at(tree, box->style, control->content_width, &shown,
 			    point_y - control->content_y + layout_from_px((float)(element->scroll_y * box->style->zoom_base)),
 			    line, &first, &last);
 		if (error != 0) {
@@ -3227,7 +3227,7 @@ form_utf8_length(
  */
 static int
 form_line_at(
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	layout_unit room,
 	const struct layout_shown *shown,
@@ -3254,7 +3254,7 @@ form_line_at(
 		count = (size_t)(target / line);
 
 	/* That line's characters, when the text has it. */
-	layout_text_lines_begin(&lines, text, style, room, shown->text.data, shown->text.length);
+	layout_text_lines_begin(&lines, tree, style, room, shown->text.data, shown->text.length);
 	for (;;) {
 		error = layout_text_lines_next(&lines, &row, &found);
 		if (error != 0)
@@ -3346,7 +3346,7 @@ form_paint_selection(
 	}
 
 	/* The lines as they are drawn, and the width of a space, which a selected line feed takes. */
-	layout_text_lines_begin(&lines, tree->text, box->style, control->content_width, shown.text.data, shown.text.length);
+	layout_text_lines_begin(&lines, tree, box->style, control->content_width, shown.text.data, shown.text.length);
 	error = text_glyph(tree->text, &lines.font, 0x20U, 0, &glyph);
 	if (error != 0) {
 		layout_shown_release(&shown);
@@ -3370,7 +3370,7 @@ form_paint_selection(
 		error = form_paint_selected_line(list, control, box, &lines, &row, start, end, control->caret_top, space);
 	} else {
 		/* The first line's top, as the display list places it. */
-		error = layout_control_line(tree->text, box->style, &line, &ascent);
+		error = layout_control_line(tree, box->style, &line, &ascent);
 		if (error == 0)
 			error = text_font_metrics(tree->text, &lines.font, &metrics);
 		top = 0;
@@ -3530,7 +3530,7 @@ form_textarea_reveal(
 	    !page_frame_tree(page, element->node.document, &tree, &left, &top))
 		return;
 	box = layout_box_of(tree, &element->node);
-	if (box == NULL || box->style == NULL || layout_control_line(tree->text, box->style, &line, &ascent) != 0)
+	if (box == NULL || box->style == NULL || layout_control_line(tree, box->style, &line, &ascent) != 0)
 		return;
 
 	/* The top of the caret's line below the text's top (at a wrap, the line after), and the height of all the lines. */
@@ -3543,7 +3543,7 @@ form_textarea_reveal(
 	wb_units_release(&value);
 	start = -1;
 	height = 0;
-	layout_text_lines_begin(&lines, tree->text, box->style, control->drawn ? control->content_width : box->width, shown.text.data,
+	layout_text_lines_begin(&lines, tree, box->style, control->drawn ? control->content_width : box->width, shown.text.data,
 	    shown.text.length);
 	while (error == 0) {
 		error = layout_text_lines_next(&lines, &row, &found);
