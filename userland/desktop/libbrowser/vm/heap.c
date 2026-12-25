@@ -126,8 +126,8 @@
 #pragma clang diagnostic ignored "-Watomic-alignment"
 #endif
 
-/* The least number of bytes allocated between two collections. */
-#define HEAP_MIN_THRESHOLD	(8U * 1024U * 1024U)
+/* The most physical memory of a machine whose heaps start with VM_HEAP_LEAST_SMALL. */
+#define HEAP_SMALL_MEMORY	((uint64_t)2U * 1024U * 1024U * 1024U)
 
 /* The most bytes outside the heap that put the next collection off (heap_due_bytes). */
 #define HEAP_EXTERNAL_DUE	(64U * 1024U * 1024U)
@@ -273,6 +273,7 @@ static int heap_clear_pins(struct vm_heap *heap);
 static int heap_alloc_pins(struct vm_block *block);
 static void heap_free_pins(struct vm_block *block);
 PORTABLE_NORETURN static void heap_report_stale(const struct vm_heap *heap, const struct vm_cell *cell, const char *what);
+static size_t heap_choose_least(void);
 static size_t heap_due_bytes(const struct vm_heap *heap);
 static void heap_collect_at(struct vm_heap *heap, size_t bytes);
 static void heap_reach_all(struct vm_heap *heap);
@@ -339,7 +340,8 @@ vm_heap_create(
 
 	/* Starts with no cells, the smallest threshold and empty root lists. */
 	heap_reach_all(created);
-	heap_collect_at(created, HEAP_MIN_THRESHOLD);
+	created->least_bytes = heap_choose_least();
+	heap_collect_at(created, created->least_bytes);
 	created->limit = limit;
 	vm_agent_init(&created->own_agent);
 	created->agent = &created->own_agent;
@@ -1036,6 +1038,26 @@ heap_collect_end(
 }
 
 /*
+ * Chooses the least number of bytes a new heap allocates between two
+ * collections: the smaller where the machine has at most 2 GiB of physical
+ * memory, the larger where it has more or does not tell.
+ */
+static size_t
+heap_choose_least(void)
+{
+	uint64_t memory;
+	int error;
+
+	/* The machine's memory. */
+	error = wb_os_physical_memory(&memory);
+	if (error == 0 && memory <= HEAP_SMALL_MEMORY)
+		return VM_HEAP_LEAST_SMALL;
+
+	/* There is memory to spare. */
+	return VM_HEAP_LEAST_LARGE;
+}
+
+/*
  * Reports how many bytes may be allocated until the next collection: as many
  * as are live, in the cells and outside, and no fewer than the least.
  *
@@ -1056,8 +1078,8 @@ heap_due_bytes(
 
 	/* A collection costs what is live in the cells, so it comes when that much more was made. */
 	due += heap->live_bytes;
-	if (due < HEAP_MIN_THRESHOLD)
-		due = HEAP_MIN_THRESHOLD;
+	if (due < heap->least_bytes)
+		due = heap->least_bytes;
 
 	/* The count from one collection to the next. */
 	return due;
@@ -1902,6 +1924,28 @@ heap_later_free(
 	/* Nothing waits. */
 	wb_vector_clear(&heap->later);
 	heap->later_bytes = 0;
+}
+
+/*
+ * Sets the least number of bytes a heap allocates between two collections,
+ * for a heap whose garbage is to stay smaller than the machine's memory asks
+ * for (one of many).
+ *
+ * A larger number counts from the next collection on; a smaller one counts
+ * at once.
+ */
+void
+vm_heap_set_least(
+	struct vm_heap *heap,
+	size_t bytes)
+{
+	size_t due;
+
+	/* The next collection comes sooner, and never later: a test may have set it nearer than the least. */
+	heap->least_bytes = bytes;
+	due = heap_due_bytes(heap);
+	if (heap->collect_at > due)
+		heap_collect_at(heap, due);
 }
 
 /*

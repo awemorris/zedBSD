@@ -453,6 +453,7 @@ page_make_heap(
 	/* The young space. */
 	if (small) {
 		vm_heap_set_young(*heap, VM_YOUNG_EDEN_SMALL, VM_YOUNG_SURVIVOR_SMALL);
+		vm_heap_set_least(*heap, VM_HEAP_LEAST_SMALL);
 		page_small_code(*heap);
 	} else {
 		page_choose_young(*heap);
