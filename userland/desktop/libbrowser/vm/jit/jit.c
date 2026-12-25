@@ -64,7 +64,7 @@
 #define JIT_MODES			3U
 #define JIT_IR_MODES			3U
 #define JIT_SWITCH			2U
-#define JIT_FAILS			6U
+#define JIT_FAILS			9U
 
 /* The nanoseconds of a millisecond. */
 #define JIT_NS_PER_MS			1000000U
@@ -115,7 +115,7 @@ vm_jit_supported(void)
 	int machine;
 	int memory;
 
-#if (defined(__x86_64__) || defined(_M_X64)) && \
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC) && \
     (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32))
 	/* x86_64 on a system whose code memory the layer knows. */
 	machine = 1;

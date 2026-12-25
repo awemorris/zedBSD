@@ -28,6 +28,7 @@
 #include "displays.h"
 #include "resolution.h"
 #include "draw-list.h"
+#include "output-fault.h"
 #include "render-thread.h"
 #include "scene.h"
 
@@ -1032,6 +1033,8 @@ struct kwl_compose {
 	 * frame is drawn meanwhile.
 	 */
 	unsigned output_lost;
+	/* The frames the display refused as in use of late, and when the output may open again (output-fault.h). */
+	struct kwl_output_fault fault;
 	uint64_t frame_start_cycles;
 	uint64_t frame_start_ms;
 	/*

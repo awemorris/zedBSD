@@ -60,6 +60,8 @@ int writeback_unmount_begin_revoked(struct mount *mount, struct writeback_unmoun
 void writeback_unmount_finish(struct writeback_unmount *token, int committed);
 int writeback_shutdown_begin(void);
 void writeback_shutdown_finish(int committed);
+/* Tells a device's writer that somebody waits for its pass to end. */
+int writeback_pass_ends(void);
 int writeback_mount_set(struct mount *mount, int enabled);
 /* Query under the filesystem owner, before device locks; sync must take that owner. */
 int writeback_mount_active(struct mount *mount);

@@ -9,9 +9,6 @@ zedBSD-LICENSE.txt
     (the browser's engine, its media, its text and pictures, the Keiland
     toolkit, and its TLS for https, libssl and libcrypto):
     the zlib licence.  Copyright (C) 2026 Awe Morris.
-    The building and the reading of the prefix codes in the zlib decoder
-    follow puff.c of zlib 1.3.1, Copyright (C) 2002-2013 Mark Adler, under
-    the same licence.
 
 Mahora-LICENSE.txt
     The Mahora fonts (share/fonts/keiland.ttf, keiland-bold.ttf,
@@ -79,13 +76,6 @@ arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
     The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264
     decoder (libmedia of this project): the permission notice of that
     header.
-
-libjpeg-README.ijg.txt, libjpeg-LICENSE.md.txt
-    This software is based in part on the work of the Independent JPEG Group.
-    The JPEG decoder (libjpeg of this project) takes parts from
-    libjpeg-turbo 3.1.0, which comes from that group's software: the
-    Independent JPEG Group's license, and the description of
-    libjpeg-turbo's licenses.
 
 libwebp-COPYING.txt, libwebp-PATENTS.txt
     The WebP decoder (libwebp of this project) takes values and decoding

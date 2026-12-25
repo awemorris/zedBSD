@@ -1567,6 +1567,9 @@ struct kwl_server {
 	unsigned cover_cutting;
 	/* Nonzero with --no-layer-cache: no layer's picture, every frame drawn whole (the reference, review-4 M4). */
 	unsigned layer_cache_off;
+
+	/* Nonzero with --no-overlay: the output's overlay plane is left unused, every video composed. */
+	unsigned overlay_off;
 	unsigned home_progress_frozen;
 	float home_progress_value;
 	/* The event loop records the latest traced motion; recording a frame consumes this timestamp. */

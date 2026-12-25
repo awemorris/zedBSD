@@ -267,13 +267,16 @@ int VM_JIT_ABI vm_jit_leave(struct interpreter *run, struct vm_jit_opt *version,
  * version's entry is at entry.  consts is the table the code reads (the
  * common entries of the baseline compiler's first), sites the calls to link
  * when the code is placed, and version what vm_jit_leave reads, whose address
- * is in the code: it lives as long as the code does.  Whoever takes a part
+ * is in the code: it lives as long as the code does.  unwind is where the
+ * code ends and its unwind data begin (vm_masm_unwind's), for vm_jit_place;
+ * the size includes them.  Whoever takes a part
  * over sets its field to NULL.
  */
 struct vm_jit_opt_code {
 	unsigned char *bytes;
 	size_t size;
 	uint32_t entry;
+	uint32_t unwind;
 	uint64_t *consts;
 	uint32_t const_count;
 	struct vm_masm_site *sites;
