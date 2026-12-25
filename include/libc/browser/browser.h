@@ -622,7 +622,8 @@ struct browser_authenticator_result {
  *   than one page in a window shows such a window in one of its own.
  * - width, height: the size of the page the features ask for (width or
  *   innerWidth, height or innerHeight), in CSS pixels; 0 where they ask for
- *   none.
+ *   none.  They are the page's own words, up to 1000000: the program keeps
+ *   the window within the screen.
  * (BROWSER_API_VERSION 12: the request gained popup, width and height.)
  */
 struct browser_open_request {
@@ -989,8 +990,8 @@ void browser_view_presented(struct browser_view *view, uint64_t serial);
  *
  * browser_view_video_layers, called by the drawing thread after each
  * browser_view_render or _render_pixels, tells what the frame drew: one
- * entry per hole, shown 1, its place in the frame's pixels (x, y, width,
- * height) and the part of the picture it shows as shares of the picture's
+ * entry per hole, shown 1, its place in pixels from the page's top left
+ * (x, y, width, height) and the part of the picture it shows as shares of the picture's
  * size (src_x and src_y from the top left, src_width and src_height, each
  * 0 to 1), and one entry with shown 0 for each layer that was shown by
  * the frame before and has no hole now.  picture is a picture the caller

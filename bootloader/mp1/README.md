@@ -120,5 +120,7 @@ a card, and tests the tool.
     sh tests/mp1-stage2-host-test.sh WORKDIR
 
 tests stage 2 on the host against generated card images, and links stage 1 and
-stage 2 for the SoC with clang and with zcc.  It needs dtc and mtools.  The
-loader is not yet built by the make files of the tree.
+stage 2 for the SoC with clang and with zcc.  It needs dtc and mtools.
+
+`make PLATFORM=mp1 bootloader` builds the loader and the firmware
+(`mk/platform-mp1/bootloader.mk`).

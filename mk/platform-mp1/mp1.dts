@@ -1,0 +1,257 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The device tree of the Moonphaser SoC v1 (mp1).
+ *
+ * The build runs this file through the C preprocessor, for the macros below,
+ * and then through dtc.  It goes on the card's FAT32 volume as mp1.dtb; the
+ * boot loader places it at 0x80100000 and writes the kernel's command line
+ * and the range of the initial ramdisk into the places /chosen holds for
+ * them, so nothing of the build's settings is in it.  The machine-mode
+ * firmware adds the reservation of the memory it takes.
+ */
+
+/* dtc cannot repeat a byte, so the zeros of bootargs' room are built up. */
+#define ZERO_8		00 00 00 00 00 00 00 00
+#define ZERO_64		ZERO_8 ZERO_8 ZERO_8 ZERO_8 ZERO_8 ZERO_8 ZERO_8 ZERO_8
+#define ZERO_512	ZERO_64 ZERO_64 ZERO_64 ZERO_64 ZERO_64 ZERO_64 ZERO_64 ZERO_64
+#define ZERO_1024	ZERO_512 ZERO_512
+
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "lumiere,moonphaser-v1", "lumiere,mp1";
+	model = "Moonphaser SoC v1";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	/*
+	 * The loader writes these: 3072 bytes of bootargs, and the initial
+	 * ramdisk's first address and the one after it, zero without a ramdisk.
+	 */
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = [ZERO_1024 ZERO_1024 ZERO_1024];
+		linux,initrd-start = <0x0 0x0>;
+		linux,initrd-end = <0x0 0x0>;
+	};
+
+	/*
+	 * Two harts and a time counter that runs at their clock.  The second hart
+	 * waits in the boot ROM for an address in the on-chip memory.
+	 *
+	 * Values referenced: Lumiere GPU 09500f5d boards/moonphaser-xcku5p/README.md
+	 * (2. Clock Tree) and fw/bootrom-moonphaser/boot.S (_secondary_park)
+	 */
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		timebase-frequency = <200000000>;
+
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			compatible = "lumiere,sukuna", "riscv";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i", "m", "a", "f", "d", "zicbom", "zicsr", "zifencei";
+			riscv,isa = "rv64imafd_zicbom_zicsr_zifencei";
+			riscv,cbom-block-size = <64>;
+			mmu-type = "riscv,sv39";
+			clock-frequency = <200000000>;
+			status = "okay";
+
+			cpu0_intc: interrupt-controller {
+				compatible = "riscv,cpu-intc";
+				interrupt-controller;
+				#interrupt-cells = <1>;
+			};
+		};
+
+		cpu@1 {
+			device_type = "cpu";
+			reg = <1>;
+			compatible = "lumiere,sukuna", "riscv";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i", "m", "a", "f", "d", "zicbom", "zicsr", "zifencei";
+			riscv,isa = "rv64imafd_zicbom_zicsr_zifencei";
+			riscv,cbom-block-size = <64>;
+			mmu-type = "riscv,sv39";
+			clock-frequency = <200000000>;
+			enable-method = "spin-table";
+			cpu-release-addr = <0x0 0x00027ff0>;
+			status = "okay";
+
+			cpu1_intc: interrupt-controller {
+				compatible = "riscv,cpu-intc";
+				interrupt-controller;
+				#interrupt-cells = <1>;
+			};
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x40000000>;
+	};
+
+	/*
+	 * The machine-mode firmware lies in the first MiB of the memory, and the
+	 * SoC has no protection that keeps supervisor mode out of it: the system
+	 * must neither use nor map it.  The device tree itself is above it.
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		firmware@80000000 {
+			reg = <0x0 0x80000000 0x0 0x00100000>;
+			no-map;
+		};
+	};
+
+	periph_clk: clock-periph {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <100000000>;
+	};
+
+	/*
+	 * The devices of the SoC, whose reads and writes of memory do not see the
+	 * harts' second-level cache.
+	 *
+	 * Values referenced: Lumiere GPU 09500f5d boards/moonphaser-xcku5p/README.md
+	 * (3. Memory Map, 4. PLIC Interrupt Map and 5. Peripheral Register Maps)
+	 */
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		interrupt-parent = <&plic>;
+		dma-noncoherent;
+		ranges;
+
+		clint: timer@2000000 {
+			compatible = "lumiere,mp1-clint", "riscv,clint0", "sifive,clint0";
+			reg = <0x0 0x02000000 0x0 0x00010000>;
+			interrupts-extended = <&cpu0_intc 3>, <&cpu0_intc 7>,
+					      <&cpu1_intc 3>, <&cpu1_intc 7>;
+		};
+
+		plic: interrupt-controller@c000000 {
+			compatible = "lumiere,mp1-plic", "riscv,plic0", "sifive,plic-1.0.0";
+			reg = <0x0 0x0c000000 0x0 0x04000000>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			#address-cells = <0>;
+			/*
+			 * At most 31 sources, as a context has a single word of enables.
+			 * The machine contexts of both harts come before the supervisor
+			 * ones.
+			 *
+			 * Values referenced: Lumiere GPU 09500f5d
+			 * rtl/mpu/mpu-ultrascale+/interrupt/sukuna_plic.v (the enable
+			 * registers and the context numbers)
+			 */
+			riscv,ndev = <31>;
+			interrupts-extended = <&cpu0_intc 11>, <&cpu1_intc 11>,
+					      <&cpu0_intc 9>, <&cpu1_intc 9>;
+		};
+
+		uart0: serial@10000000 {
+			compatible = "lumiere,mp1-uart", "ns16550a";
+			reg = <0x0 0x10000000 0x0 0x00001000>;
+			reg-shift = <2>;
+			reg-io-width = <4>;
+			clocks = <&periph_clk>;
+			clock-frequency = <100000000>;
+			current-speed = <115200>;
+			interrupts = <4>;
+		};
+
+		sysregs: system-controller@10010000 {
+			compatible = "lumiere,mp1-sysregs", "syscon";
+			reg = <0x0 0x10010000 0x0 0x00010000>;
+			lumiere,reset-vector = <0x0 0x00010000>;
+		};
+
+		sdio: mmc@10020000 {
+			compatible = "lumiere,mp1-sdio";
+			reg = <0x0 0x10020000 0x0 0x00010000>;
+			clocks = <&periph_clk>;
+			interrupts = <2>;
+			lumiere,sysregs = <&sysregs 1>;
+			bus-width = <4>;
+			max-frequency = <50000000>;
+			no-1-8-v;
+			status = "okay";
+		};
+
+		ethernet: ethernet@10040000 {
+			compatible = "lumiere,mp1-gmac";
+			reg = <0x0 0x10040000 0x0 0x00010000>;
+			clocks = <&periph_clk>;
+			interrupts = <3>;
+			lumiere,sysregs = <&sysregs 2>;
+			phy-mode = "gmii";
+			/* The PHY's management pins are not wired to the chip. */
+			lumiere,no-mdio;
+			status = "okay";
+		};
+
+		/*
+		 * The PCI Express root port.  It is off, as the SoC does not hold it yet;
+		 * the address of its control registers and its interrupt numbers are the
+		 * ones set aside for it.
+		 *
+		 * Values referenced: Lumiere GPU 09500f5d rtl/periph/pcie_rp/README.md
+		 * (Moonphaser SoC v1 Address Map Alignment, and RP_MSI_ADDR_LO and
+		 * RP_MSI_ADDR_HI of the RP Control CSR Register Map)
+		 */
+		pcie: pcie@30000000 {
+			compatible = "lumiere,mp1-pcie";
+			device_type = "pci";
+			reg = <0x0 0x30000000 0x0 0x10000000>,
+			      <0x0 0x10050000 0x0 0x00010000>;
+			reg-names = "config", "csr";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			#interrupt-cells = <1>;
+			bus-range = <0x00 0xff>;
+			linux,pci-domain = <0>;
+			ranges = <0x02000000 0x0 0x40000000 0x0 0x40000000 0x0 0x20000000>,
+				 <0x43000000 0x4 0x00000000 0x4 0x00000000 0x4 0x00000000>;
+			dma-ranges = <0x02000000 0x0 0x80000000 0x0 0x80000000 0x0 0x40000000>;
+			/* The first eight are message-signalled, the last four INTA to INTD. */
+			interrupts = <8>, <9>, <10>, <11>, <12>, <13>, <14>, <15>,
+				     <16>, <17>, <18>, <19>;
+			interrupt-names = "msi0", "msi1", "msi2", "msi3",
+					  "msi4", "msi5", "msi6", "msi7",
+					  "inta", "intb", "intc", "intd";
+			interrupt-map-mask = <0x0 0x0 0x0 0x7>;
+			interrupt-map = <0x0 0x0 0x0 0x1 &plic 16>,
+					<0x0 0x0 0x0 0x2 &plic 17>,
+					<0x0 0x0 0x0 0x3 &plic 18>,
+					<0x0 0x0 0x0 0x4 &plic 19>;
+			lumiere,msi-address = <0x0 0xfee00000>;
+			status = "disabled";
+		};
+
+		gpu: gpu@20000000 {
+			compatible = "lumiere,mp1-gpu";
+			reg = <0x0 0x20000000 0x0 0x00100000>;
+			interrupts = <1>;
+			lumiere,sysregs = <&sysregs 0>;
+			status = "disabled";
+		};
+	};
+};

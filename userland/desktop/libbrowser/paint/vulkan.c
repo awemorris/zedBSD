@@ -7097,6 +7097,7 @@ gpu_record(
 		else if (segment > 0)
 			pass.renderPass = segment == backdrops ? gpu->split_last : gpu->split_middle;
 		pass.framebuffer = framebuffer;
+
 		/* The whole target, so that the rows above the page are cleared with the page's background too. */
 		pass.renderArea.extent.width = extent.width;
 		pass.renderArea.extent.height = extent.height + gpu->origin_y;
