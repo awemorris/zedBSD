@@ -1,0 +1,292 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The boot of the firmware.
+ *
+ * One hart wins the lottery in start.S and becomes the boot hart: it clears
+ * .bss, reads the device tree, copies it to SBI_DTB_ADDRESS with the
+ * firmware's memory reserved, readies itself and the other harts, and enters
+ * the supervisor.  The others wait for the flag it raises, or, where the
+ * tree gives them a release address, are called there, and then wait to be
+ * started.
+ */
+
+#include "sbi.h"
+
+/* How long the boot hart waits for the other harts to arrive, as a fraction of a second. */
+#define MAIN_ARRIVAL_DIVISOR		10U
+
+/*
+ * The bounds the linker script gives: .bss, which the boot hart clears, and
+ * the harts' stacks, which it leaves alone.
+ */
+extern char __bss_start[];
+extern char __bss_end[];
+extern char __stacks_start[];
+
+/* The machine, filled by the boot hart before any other hart reads it. */
+struct sbi_machine sbi_machine;
+
+static void zero_bss(void);
+static void prepare_hart(uint64_t hart);
+static void collect_harts(uint64_t boot);
+
+/*
+ * The boot hart's C entry: dtb is the device tree the loader gave, or 0 when
+ * the loader placed it at SBI_DTB_ADDRESS.
+ */
+void
+sbi_boot(
+	uint64_t hart,
+	uint64_t dtb)
+{
+	const void *source;
+	struct sbi_hart *record;
+	uint32_t index;
+	int read;
+	int status;
+
+	zero_bss();
+	source = (const void *)(uintptr_t)dtb;
+	if (dtb == 0)
+		source = (const void *)(uintptr_t)SBI_DTB_ADDRESS;
+
+	/* Reads the machine, so that a failure can be said on its UART. */
+	read = sbi_dtb_scan(source, &sbi_machine);
+	if (sbi_machine.clint_base != 0 && sbi_machine.timebase != 0)
+		sbi_timer_init(sbi_machine.clint_base, sbi_machine.timebase);
+	sbi_uart_init(sbi_machine.uart_base, sbi_machine.uart_shift, sbi_machine.uart_width);
+	if (read != SBI_DTB_OK)
+		sbi_panic("the device tree does not describe the machine");
+
+	/* Copies the tree where the kernel finds it, with the firmware's memory reserved. */
+	status = sbi_dtb_move((void *)(uintptr_t)SBI_DTB_ADDRESS, SBI_DTB_CAPACITY, source);
+	if (status != SBI_DTB_OK)
+		sbi_panic("the device tree is larger than its place");
+	status = sbi_dtb_reserve((void *)(uintptr_t)SBI_DTB_ADDRESS, SBI_DTB_CAPACITY, SBI_FIRMWARE_BASE, SBI_RESERVED_SIZE);
+	if (status != SBI_DTB_OK)
+		sbi_panic("the device tree has no room for the reservation");
+
+	/* Every hart but this one is awaited if the tree names it, and left out if not. */
+	for (index = 0; index < SBI_HART_MAX; index++) {
+		record = sbi_hart_record(index);
+		record->id = index;
+		record->state = SBI_HART_CLOSED;
+		if ((sbi_machine.hart_present & (1U << index)) != 0 && index != hart)
+			record->state = SBI_HART_ABSENT;
+	}
+
+	/* This hart is ready before any other is. */
+	prepare_hart(hart);
+	record = sbi_hart_record(hart);
+	record->state = SBI_HSM_STOPPED;
+	record->flags = SBI_HART_ARRIVED;
+	sbi_uart_puts("SBI: zedBSD firmware, boot hart ");
+	sbi_uart_puthex(hart);
+	sbi_uart_puts("\n");
+
+	/* Lets the waiting harts in, then gathers them. */
+	__atomic_store_n(&sbi_boot_ready, 1U, __ATOMIC_RELEASE);
+	collect_harts(hart);
+
+	/* The kernel starts on this hart. */
+	sbi_hart_enter(SBI_KERNEL_ADDRESS, SBI_DTB_ADDRESS);
+}
+
+/*
+ * The C entry of every other hart.
+ */
+void
+sbi_secondary(
+	uint64_t hart)
+{
+	struct sbi_hart *record;
+	uint32_t expected;
+	int arrived;
+
+	prepare_hart(hart);
+	record = sbi_hart_record(hart);
+	__atomic_fetch_or(&record->flags, SBI_HART_ARRIVED, __ATOMIC_ACQ_REL);
+
+	/* Becomes stopped unless the boot hart has given up on it or never expected it. */
+	expected = SBI_HART_ABSENT;
+	arrived = __atomic_compare_exchange_n(&record->state, &expected, SBI_HSM_STOPPED, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+	if (arrived)
+		sbi_hart_wait_forever();
+	sbi_hart_wait_closed();
+}
+
+/*
+ * Says why on the UART and stops the calling hart for good.
+ */
+void
+sbi_panic(
+	const char *text)
+{
+	struct sbi_hart *record;
+	uint64_t hart;
+
+	hart = sbi_hart_current();
+	sbi_uart_puts("SBI panic on hart ");
+	sbi_uart_puthex(hart);
+	sbi_uart_puts(": ");
+	sbi_uart_puts(text);
+	sbi_uart_puts("\n");
+
+	/* A hart waiting on this one stops waiting. */
+	if (hart < SBI_HART_MAX) {
+		record = sbi_hart_record(hart);
+		__atomic_fetch_or(&record->flags, SBI_HART_FAILED, __ATOMIC_ACQ_REL);
+	}
+
+	/* No interrupt wakes it again. */
+	SBI_CSR_WRITE(SBI_CSR_MIE, 0);
+	for (;;)
+		__asm__ volatile("wfi" : : : "memory");
+}
+
+/* Clears .bss, which no loader is trusted to have done. */
+static void
+zero_bss(
+	void)
+{
+	uint64_t *word;
+
+	/* The linker script aligns both ends to 8 bytes. */
+	for (word = (uint64_t *)(uintptr_t)__bss_start; word < (uint64_t *)(uintptr_t)__bss_end; word++)
+		*word = 0;
+}
+
+/*
+ * Readies the calling hart's machine state: its trap vector, what the
+ * supervisor may access, the delegations and its own interrupt devices.
+ *
+ * Procedure referenced: Privileged Architecture 1.12, sections 3.1.8 (trap
+ * delegation), 3.1.11 (mcounteren) and 3.7 (physical memory protection).
+ */
+static void
+prepare_hart(
+	uint64_t hart)
+{
+	struct sbi_hart *record;
+	uint64_t number;
+	int present;
+
+	record = sbi_hart_record(hart);
+	SBI_CSR_WRITE(SBI_CSR_MSCRATCH, 0);
+	SBI_CSR_WRITE(SBI_CSR_MTVEC, (uintptr_t)sbi_trap_entry);
+
+	/* One PMP entry gives the supervisor and user all memory, where there is PMP. */
+	present = sbi_csr_try_write_pmpaddr0(~(uint64_t)0);
+	if (present)
+		sbi_csr_try_write_pmpcfg0(SBI_PMPCFG_ALL);
+
+	/* The counters are readable below machine mode, where there is the register. */
+	sbi_csr_try_write_mcounteren(SBI_COUNTEREN_ALL);
+
+	/* A hart without scounteren gets a shadow of it. */
+	present = sbi_csr_try_read_scounteren(&number);
+	record->has_scounteren = 0;
+	if (present)
+		record->has_scounteren = 1;
+	record->scounteren = 0;
+
+	/* The identity registers, zero where missing. */
+	present = sbi_csr_try_read_mvendorid(&number);
+	record->mvendorid = 0;
+	if (present)
+		record->mvendorid = number;
+	present = sbi_csr_try_read_marchid(&number);
+	record->marchid = 0;
+	if (present)
+		record->marchid = number;
+	present = sbi_csr_try_read_mimpid(&number);
+	record->mimpid = 0;
+	if (present)
+		record->mimpid = number;
+
+	/* The supervisor takes the faults and interrupts it can handle, with none pending. */
+	SBI_CSR_WRITE(SBI_CSR_MEDELEG, SBI_MEDELEG_VALUE);
+	SBI_CSR_WRITE(SBI_CSR_MIDELEG, SBI_MIDELEG_VALUE);
+	sbi_pending_change(0, SBI_MIP_SSIP | SBI_MIP_STIP);
+
+	/* Quiet interrupt devices, and only then the software interrupt let in. */
+	sbi_hart_init(hart, (uintptr_t)__stacks_start + (hart + 1U) * SBI_HART_STACK_SIZE);
+	SBI_CSR_WRITE(SBI_CSR_MIE, SBI_MIP_MSIP);
+}
+
+/*
+ * Calls the harts the tree releases through a mailbox, waits a while for
+ * every expected hart, and closes the door on the late ones.
+ *
+ * Procedure referenced: Lumiere GPU repository,
+ * fw/bootrom-moonphaser/boot.S (a waiting hart polls the mailbox's entry
+ * word and jumps there with the word after it in a1).
+ */
+static void
+collect_harts(
+	uint64_t boot)
+{
+	volatile uint64_t *mailbox;
+	uint64_t deadline;
+	uint64_t now;
+	uint32_t hart;
+	uint32_t waiting;
+	uint32_t state;
+	uint32_t expected;
+
+	/* Calls each mailbox hart: its argument, then the entry, then an interrupt to wake it. */
+	for (hart = 0; hart < SBI_HART_MAX; hart++) {
+		if (hart == boot || (sbi_machine.hart_present & (1U << hart)) == 0)
+			continue;
+		if (sbi_machine.release_address[hart] == 0)
+			continue;
+		mailbox = (volatile uint64_t *)(uintptr_t)sbi_machine.release_address[hart];
+		mailbox[1] = 0;
+		__asm__ volatile("fence rw, w" : : : "memory");
+		mailbox[0] = (uintptr_t)sbi_release_entry;
+		__asm__ volatile("fence rw, o" : : : "memory");
+		sbi_hart_send(1U << hart, 0U);
+	}
+
+	/* Waits until none is absent, or the time is up. */
+	now = sbi_timer_now();
+	deadline = now + sbi_machine.timebase / MAIN_ARRIVAL_DIVISOR;
+	for (;;) {
+		waiting = 0;
+		for (hart = 0; hart < SBI_HART_MAX; hart++) {
+			state = __atomic_load_n(&sbi_hart_record(hart)->state, __ATOMIC_SEQ_CST);
+			if (state == SBI_HART_ABSENT)
+				waiting = 1;
+		}
+		if (!waiting)
+			break;
+		now = sbi_timer_now();
+		if (now >= deadline)
+			break;
+	}
+
+	/* A hart that has not come is closed out; one arriving now loses the race. */
+	for (hart = 0; hart < SBI_HART_MAX; hart++) {
+		expected = SBI_HART_ABSENT;
+		__atomic_compare_exchange_n(&sbi_hart_record(hart)->state, &expected, SBI_HART_CLOSED, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+	}
+
+	/*
+	 * The mailboxes are emptied: a hart back in the boot ROM after a reset
+	 * must not jump into memory that is being reloaded.
+	 */
+	for (hart = 0; hart < SBI_HART_MAX; hart++) {
+		if (hart == boot || sbi_machine.release_address[hart] == 0)
+			continue;
+		mailbox = (volatile uint64_t *)(uintptr_t)sbi_machine.release_address[hart];
+		mailbox[0] = 0;
+		mailbox[1] = 0;
+	}
+	__asm__ volatile("fence rw, rw" : : : "memory");
+}

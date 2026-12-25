@@ -1,0 +1,72 @@
+# riscv64 machine-mode firmware (SBI)
+
+The firmware that runs in machine mode under the zedBSD riscv64 kernel and
+offers it the RISC-V Supervisor Binary Interface 2.0.  It is written for the
+harts the system builds for without compressed instructions (RV64G), where
+the machine has no other SBI implementation.
+
+## What it offers
+
+| Extension | Functions |
+| --- | --- |
+| Base | all |
+| TIME | set_timer |
+| IPI | send_ipi |
+| RFENCE | remote_fence_i, remote_sfence_vma, remote_sfence_vma_asid |
+| HSM | hart_start, hart_stop, hart_get_status |
+| SRST | system_reset |
+| DBCN | write, read (always 0 bytes), write_byte |
+
+Legacy calls and every other extension report "not supported".
+
+It also stands in for registers a hart lacks: reads of `time` (user mode
+under `scounteren.TM`) and a shadow `scounteren`.  Every other illegal
+instruction goes to the supervisor's own trap vector.
+
+## Memory
+
+| Address | What |
+| --- | --- |
+| 0x80000000 | the firmware: code, data, and a 4 KiB stack per hart (8 harts) |
+| 0x80100000 | the device tree, at most 512 KiB |
+| 0x80200000 | the kernel, entered in supervisor mode with the hart number in a0 and the tree in a1 |
+
+The firmware adds a memory reservation of 0x80000000 to 0x80200000 to the
+tree.  `link.ld` refuses an image that reaches the tree's place.
+
+## Harts
+
+A loader may start every hart at once at 0x80000000 with the tree in a1: one
+wins a lottery and boots, the others wait.  A hart whose cpu node has
+`enable-method = "spin-table"` is called through its `cpu-release-addr`: the
+firmware writes 0 to the second word there, then its entry to the first, and
+raises the hart's software interrupt.  Harts 8 and above sleep.  A hart that
+does not arrive within 100 ms is left out.
+
+A hart asks another by setting bits in the other's record and raising its
+software interrupt; while a hart waits in the firmware it serves the requests
+made to it.
+
+## Machines
+
+The machine is described by the device tree: `/memory`, `/cpus` with the
+time base, a CLINT (`sifive,clint0` or `riscv,clint0`), an `ns16550a` UART
+(`/chosen` `stdout-path` first), and one of
+
+- `sifive,test0` (QEMU virt): reboot and power off;
+- `lumiere,mp1-sysregs` with `lumiere,reset-vector` (the Moonphaser SoC): a
+  reboot sends every hart back to the boot ROM, hart 0 last, after it puts
+  the SD controller alone through reset.  The GPU and Ethernet are not reset,
+  so their DMA must be quiet before a reboot.  Power off is not supported.
+
+The CLINT's `mtime` and `mtimecmp` are read and written as 8-byte accesses.
+
+## Building
+
+The files are built freestanding with
+`-march=rv64ima_zicsr_zifencei -mabi=lp64 -mcmodel=medany` (by zcc or clang)
+and linked with `ld.lld -T link.ld`; `trap.S` and `trap.c` need distinct
+object names.  Two macros exist only for tests and are never set in a product
+build: `SBI_TEST_FORCE_SSIP` (tell the supervisor of a timer with SSIP) and
+`SBI_TEST_FORCE_WALK` (read an illegal instruction through the page tables
+even where `mtval` holds it).
