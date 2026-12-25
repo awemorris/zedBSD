@@ -960,7 +960,14 @@ opt_run_check_entry(
 	return 0;
 }
 
-/* Checks a specialized graph when the configuration asks: 0 when it is wrong, else 1. */
+/*
+ * Checks a specialized graph when the configuration asks: 0 when it is wrong,
+ * else 1.  It is checked by its structure only, not walked: the walk follows
+ * the instructions beside the builder's plain graph, each register's value
+ * being the node the builder made, while specialization adds conversions and
+ * typed operations, so the walk would fault a right graph.  The plain graph
+ * of the same entry is walked before (opt_run_check_entry).
+ */
 static int
 opt_run_check_graph(
 	struct vm_jit_heap *jit,
