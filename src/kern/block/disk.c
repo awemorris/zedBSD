@@ -2197,7 +2197,7 @@ bio_wait(
 
 		spin_unlock_irqrestore(&bio->b_lock, irq);
 
-		/* A shutdown counts the time of a request that failed. */
+		/* A shutdown counts the time of a failed request; a successful one ends the count so far. */
 		if (shutdown_limit_request != NULL)
 			shutdown_limit_request(bio->b_submitted, error);
 		return error;

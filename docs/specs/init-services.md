@@ -321,8 +321,9 @@ kernel refuses. The kernel gives up on a volume once the time spent on its
 failing writes, and the waits between tries in which nothing more of it was
 written, reach five minutes, counted for each volume by itself: it then gives
 up what it still held for that volume, names the volume in its log and goes
-on. A volume that is still being written, however slowly, is waited for. A
-shutdown preparation that fails, or a power cut that the platform cannot make, also shows the text console again, even after a quiet boot
+on. A volume that is written without failures, however slowly, is waited for.
+A shutdown preparation that fails, or a power cut that the platform cannot
+make, also shows the text console again, even after a quiet boot
 (`kmsg=quiet`), so that init's warning and the kernel's line can be read once
 the display has gone back to the console. A display that its driver cannot give
 back to the console shows neither.
