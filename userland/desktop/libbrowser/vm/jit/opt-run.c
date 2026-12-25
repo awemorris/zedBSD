@@ -49,6 +49,7 @@
 #include "vm/interpreter-run.h"
 #include "base/base.h"
 #include "base/os-system.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -494,6 +495,7 @@ opt_run_give_back(
 
 	for (version = first; version != NULL; version = next) {
 		next = version->next;
+		wb_stats_add(WB_STAT_JS_JIT_OPT_HELD_BYTES, -(int64_t)version->size);
 		vm_jit_opt_free(version);
 	}
 }
@@ -547,8 +549,15 @@ opt_run_abandon(
 	const struct vm_jit_opt *version)
 {
 	/* Code of an old generation is gone with it. */
-	if (state->generation != jit->region.generation || state->code_bytes < version->size)
+	if (state->generation != jit->region.generation)
 		return;
+
+	/* The unit's bytes hold every version of it: less is a fault of the making. */
+	if (state->code_bytes < version->size) {
+		jit->counts.opt_refuse_bug++;
+		jit->counts.dirty = 1;
+		return;
+	}
 
 	state->code_bytes -= version->size;
 	vm_jit_region_note_dead(&jit->region, version->size);
@@ -834,6 +843,8 @@ opt_run_install(
 	version->next = state->versions->all;
 	state->versions->all = version;
 	state->code_bytes += version->size;
+	jit->counts.opt_bytes += version->size;
+	wb_stats_add(WB_STAT_JS_JIT_OPT_HELD_BYTES, (int64_t)version->size);
 
 	/* Its seal: of the whole region for a loop's head, which waits for it. */
 	(void)vm_jit_seal(heap, why == VM_JIT_HOT_LOOP);

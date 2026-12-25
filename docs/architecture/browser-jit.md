@@ -568,8 +568,11 @@ leaves the interpreter at the instruction; a loop head with a budget of 1 runs
 through it before it can count out again, so a version that keeps leaving at
 its first loop head (a script being asked to stop) still lets the script go on.
 
-The counters `js.jit.opt.*` say what the versions did; with them,
-`js.jit.hot.count` and `js.jit.osr.count` count only units with no rows.
+The counters `js.jit.opt.*` say what the versions did (`js.jit.opt.bytes` is
+the machine code of every version placed, `js.jit.opt.held.bytes` that of the
+versions held now, those given up and not yet freed among them); with them,
+`js.jit.hot.count` and `js.jit.osr.count` count only units with no rows (for
+`osr`, none after the hot that moves the unit's loop into the machine code).
 
 ## Rules to keep
 
