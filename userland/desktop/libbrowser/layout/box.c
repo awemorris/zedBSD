@@ -6504,6 +6504,16 @@ box_fix_children(
 	box->first_child = NULL;
 	box->last_child = NULL;
 	anonymous = NULL;
+
+	/* An inside list marker is an inline box before the list item's first child. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM && box->style->list_style_inside &&
+	    box->style->list_style != CSS_LIST_NONE) {
+		anonymous = box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style, box_writable(&style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
+		if (anonymous == NULL)
+			return ENOMEM;
+		anonymous->children_inline = 1;
+		box_append(box, anonymous);
+	}
 	seen_block = 0;
 	lead_text = 0;
 
