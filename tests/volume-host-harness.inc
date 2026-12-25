@@ -134,6 +134,9 @@ static void (*during_flush)(void);
 /* What happens while the next write is under way (NULL: nothing). */
 static void (*during_write)(void);
 
+/* What happens while the next wait is under way (NULL: nothing), which is to end that wait. */
+static void (*during_wait)(void);
+
 /* What happens while a sync writes the volume's pages the next time (NULL: nothing). */
 static void (*in_pages)(void);
 
@@ -195,6 +198,13 @@ static uint64_t fail_cost;
 static uint64_t nomem_from;
 static uint64_t nomem_end;
 static unsigned nomem_left;
+
+/* The errno a read gets (0: it works), and how many reads there were. */
+static int read_error;
+static unsigned read_requests;
+
+/* How many ticks a write that works takes. */
+static uint64_t write_cost;
 
 /* How many writes there were, and the first block of each of the last ones. */
 static unsigned write_requests;
@@ -466,6 +476,10 @@ image_submit(
 			claimed_written = 1;
 	}
 
+	/* Counts the reads. */
+	if (bio->b_op == BIO_READ)
+		read_requests++;
+
 	/* Works out what the request answers. */
 	(void)disk;
 	bytes = 0;
@@ -493,6 +507,10 @@ image_submit(
 		}
 		if (error != 0)
 			ticks += fail_cost;
+		else
+			ticks += write_cost;
+	} else if (read_error != 0) {
+		error = read_error;
 	} else if (bad_reads && touches_bad(bio)) {
 		error = bad_errno;
 	}
@@ -625,11 +643,21 @@ waitq_sleep(
 	uint64_t deadline,
 	unsigned flags)
 {
+	void (*run)(void);
+
 	(void)queue;
 	(void)lock;
 	(void)observed;
 	(void)deadline;
 	(void)flags;
+
+	/* The scenario's own holder ends this wait, once. */
+	run = during_wait;
+	if (run != NULL) {
+		during_wait = NULL;
+		run();
+		return 0;
+	}
 	CHECK(!"a wait with nobody to end it");
 	return EIO;
 }
