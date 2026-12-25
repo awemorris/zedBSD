@@ -202,16 +202,16 @@ wallpaper_jpeg(
 		return EINVAL;
 	}
 
-	/* RGB out, grey turned into it, and the decoding starts. */
-	info.out_color_space = JCS_RGB;
-	(void)jpeg_start_decompress(&info);
-
-	/* Refuses a picture beyond the sizes, or one that is not three samples a pixel. */
-	allowed = wallpaper_size_allowed(info.output_width, info.output_height);
+	/* Refuses a picture beyond the sizes, before anything is decoded. */
+	allowed = wallpaper_size_allowed(info.image_width, info.image_height);
 	if (!allowed) {
 		jpeg_destroy_decompress(&info);
 		return EFBIG;
 	}
+
+	/* RGB out, grey turned into it, and the decoding starts, at the header's size. */
+	info.out_color_space = JCS_RGB;
+	(void)jpeg_start_decompress(&info);
 
 	/* RGB gives three samples a pixel; anything else is not read. */
 	if (info.output_components != 3) {

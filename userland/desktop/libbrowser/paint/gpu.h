@@ -79,6 +79,7 @@ struct paint_gpu_group;
 struct paint_gpu_layers;
 struct paint_gpu_textures;
 struct paint_canvases;
+struct paint_videos;
 struct paint_diagnose;
 struct gpu_instance;
 
@@ -203,6 +204,8 @@ struct paint_gpu {
 	struct paint_gpu_textures *textures;
 	/* The pictures of canvases drawn from their records (canvas-gpu.h); NULL until the first is met. */
 	struct paint_canvases *canvases;
+	/* The textures of videos drawn from their planes (video-gpu.h); NULL until the first is met. */
+	struct paint_videos *videos;
 	/* The number of the frame being staged, which the pictures' least-recently-used order counts in. */
 	uint64_t frame;
 	/* How many times the atlas was made or started over: the places of glyphs and images hold only while it stays. */

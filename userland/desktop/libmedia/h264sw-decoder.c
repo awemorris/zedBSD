@@ -126,10 +126,18 @@ h264sw_decoder_create_options(
 	if (overlap > H264SW_OVERLAP_MAX)
 		overlap = H264SW_OVERLAP_MAX;
 
-	/* Without a number, as many threads as processors online, within the most. */
+	/*
+	 * Without a number, as many threads as processors online.  Where the
+	 * threads would take every processor of three or more, one is left:
+	 * the player's other work needs it, and the memory such a machine has
+	 * is slower with every processor on it than with one fewer.
+	 */
 	thread_count = options->thread_count;
-	if (thread_count == 0U)
+	if (thread_count == 0U) {
 		thread_count = media_os_cpu_count();
+		if (thread_count > 2U && thread_count <= H264SW_RECON_THREADS_MAX)
+			thread_count--;
+	}
 	if (thread_count > H264SW_RECON_THREADS_MAX)
 		thread_count = H264SW_RECON_THREADS_MAX;
 

@@ -451,6 +451,7 @@ parser_sheet_front(
 
 	/* Tokenizes the text, the texts of the tokens into the sheet's arena. */
 	memset(sheet, 0, sizeof(*sheet));
+	sheet->holds = 1;
 	wb_arena_init(&sheet->arena, 0);
 	sheet->origin = origin;
 	error = css_tokenize_loose(&sheet->arena, units, length, stop, stop_context, tokens, count);
@@ -761,7 +762,7 @@ css_prepared_destroy(
 }
 
 /*
- * Frees a sheet made by css_sheet_create.
+ * Lets one holder of a sheet made by css_sheet_create go, and frees the sheet with the last one.
  */
 void
 css_sheet_destroy(
@@ -771,9 +772,39 @@ css_sheet_destroy(
 	if (sheet == NULL)
 		return;
 
+	/* Another holder keeps it. */
+	sheet->holds--;
+	if (sheet->holds != 0U)
+		return;
+
 	/* Its arena, then the sheet. */
 	css_sheet_release(sheet);
 	free(sheet);
+}
+
+/*
+ * Adds a holder of a sheet, who lets it go with css_sheet_destroy.
+ */
+struct css_sheet *
+css_sheet_hold(
+	struct css_sheet *sheet)
+{
+	/* The count is only touched by the thread of the heap. */
+	sheet->holds++;
+
+	/* Succeeded: the sheet stays until the new holder lets go. */
+	return sheet;
+}
+
+/*
+ * Tells how many holders a sheet has.
+ */
+unsigned
+css_sheet_holds(
+	const struct css_sheet *sheet)
+{
+	/* Succeeded: one of them may be the caller's own. */
+	return sheet->holds;
 }
 
 /*
