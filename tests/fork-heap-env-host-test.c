@@ -671,6 +671,9 @@ cb_atfork_child(
 	if (heap_lock == 0U && environment_lock == 0U)
 		child_locks_zero_before_user = 1;
 	trace_push(EV_USER_CHILD);
+
+	/* A lock left held ends the child here instead of stopping the test. */
+	(void)alarm(5U);
 	p = zb_malloc(48U);
 	if (p != NULL)
 		zb_free(p);
@@ -762,6 +765,10 @@ test_stress_concurrent_forks(
 			failures++;
 			(void)kill(pid, SIGKILL);
 			(void)waitpid(pid, &status, 0);
+
+			/* A few are proof enough: each costs the whole wait. */
+			if (hung >= 5U)
+				break;
 		} else if (WIFSIGNALED(status)) {
 			crashed++;
 			failures++;
