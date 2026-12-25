@@ -26,6 +26,12 @@
  *               the engine, whose function has its values as they were, and
  *               to no other handler.
  *
+ * The walk is what says that the unwind data are right.  The exception says
+ * that the system delivers one past the machine code, no more: with wrong data
+ * it may come back to a true return address on its way, for a function without
+ * an entry is taken for one that moved no register, and still reach the
+ * handler.
+ *
  * The script passes about a number whose bits are an address inside another
  * function's __try: a walk that took a word of a frame for a return address
  * could run that function's filter.
@@ -72,9 +78,10 @@
 #define UNWIND_MACHINE_FRAMES	2U
 
 /*
- * A frame of the machine code while it calls, in words from the stack pointer:
- * the 48 bytes below the saved registers, then those in the opposite order of
- * their pushes, the return address and the caller's own stack.
+ * A frame of the machine code while it calls, in words from its lowest byte
+ * above any locals of the unit (the stack pointer in a unit with none): the 48
+ * bytes below the saved registers, then those in the opposite order of their
+ * pushes, the return address and the caller's own stack.
  */
 #define UNWIND_SLOT_R14		6U
 #define UNWIND_SLOT_R13		7U
@@ -481,7 +488,7 @@ unwind_walk(
 	unwind_check(unwind_function_begin(context.Rip) == unwind_main_begin, "walk: main's frame");
 }
 
-/* Tells whether the state after the step out of a frame of the machine code, whose stack pointer was stack, is what the frame's slots hold. */
+/* Tells whether the state after the step out of a frame of the machine code, whose slots begin at stack, is what they hold. */
 static int
 unwind_restored(
 	const CONTEXT *context,
