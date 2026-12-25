@@ -1149,10 +1149,11 @@ system_get_vmstat(
 	output.vm_commit_limit = cs.limit_pages * VM_COMMIT_PAGE_SIZE;
 	output.vm_commit_used = cs.used_pages * VM_COMMIT_PAGE_SIZE;
 
-	/* The room left does not count the locked anonymous pages twice. */
+	/* The room a user has left: it leaves the reserve and the kernel's share out, and counts the locked anonymous pages once. */
 	anonymous = cs.used_pages - cs.lock_anon_pages;
 	output.vm_commit_available =
-	    vm_commit_available_pages(cs.limit_pages, cs.root_reserve_t_pages,
+	    vm_commit_available_pages(cs.limit_pages,
+	    cs.root_reserve_t_pages + cs.kernel_share_pages,
 	    anonymous, cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
 
 	/* Copies the report to the caller. */
