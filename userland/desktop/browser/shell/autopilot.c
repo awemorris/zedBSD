@@ -16,7 +16,7 @@
  *   settle MS | move T | down T [button] | up T [button] | click T | dblclick T | rclick T
  *   drag T1 T2 | wheel T DX DY | key NAME [shift] [ctrl] [alt] [meta] | type TEXT | tab [shift] | escape
  *   leave | shot NAME | load URL | wait-load MS | mark NAME | stats | interactive T MS | pad DY | quit
- *   ime-preedit [TEXT] | ime-commit TEXT | ime-state | open URL
+ *   ime-preedit [TEXT] | ime-commit TEXT | ime-state | open URL [close]
  *   window N | close | wait-window N MS
  *   wait-quiet MS LIMIT [#id] | wait-play LIMIT
  *   touch-down ID T | touch-move ID T | touch-up ID | touch-cancel
@@ -43,7 +43,8 @@
  * text ends the composing.  "ime-state" writes "ZBROWSER AUTOPILOT ime target=N
  * caret=X,Y,W,H", what takes an input method's text now and where its caret is.
  * "open URL" queues the URL in the window's input as a later start of the
- * program hands it over (SHELL_EVENT_OPEN).
+ * program hands it over (SHELL_EVENT_OPEN); with "close", the window is
+ * closed too, before it takes the URL.
  *
  * Each command is written as "ZBROWSER AUTOPILOT >> <line>" before it runs.
  * A command that waits (settle, wait-load, interactive) does not hold the
@@ -934,6 +935,17 @@ autopilot_command(
 		autopilot->turn++;
 		autopilot_open(autopilot, window, words[1]);
 		return;
+	}
+
+	/* With "close", the window closes too, which the loop does before it takes the URL. */
+	if (differs == 0 && count == 3U) {
+		differs = strcmp(words[2], "close");
+		if (differs == 0) {
+			autopilot->turn++;
+			autopilot_open(autopilot, window, words[1]);
+			*requests |= SHELL_AUTOPILOT_CLOSE;
+			return;
+		}
 	}
 
 	/* Writes what takes an input method's text and where its caret is. */

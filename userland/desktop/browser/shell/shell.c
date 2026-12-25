@@ -44,9 +44,9 @@
  * one more tab of the page's window, shown in front, or one more window of
  * the list when window.open asks for a popup, at the size it asks for; a
  * later start's URL is one more tab of the window it is handed to, or one
- * more window when that one holds its most tabs.  A window holds its pages
- * in tabs (struct shell_tab), each with its view, and shows one of them; the
- * view's callbacks are told the tab they come from.  Only the
+ * more window when that one holds its most tabs or is closing.  A window
+ * holds its pages in tabs (struct shell_tab), each with its view, and shows
+ * one of them; the view's callbacks are told the tab they come from.  Only the
  * tab in front is visible, has the GPU, the video, the fingers, the text
  * input and the titlebar; the others run their pages and commit no frame.
  * With two tabs or more a row of tabs (tabs.c) is shown above the page.
@@ -332,7 +332,8 @@ struct shell_state {
  * in source (NULL too when the page asked without an opener).  popup asks for
  * a window of its own, of width by height CSS pixels (0: not named).  A
  * typed one (a later start's URL) is a location loaded as a tab's first page;
- * refused is the tabs of a window that had no place for it (0: none).
+ * refused is the tabs of a window that could not take it (full, or going), for
+ * the line said when no window of its own can be made either (0: none).
  */
 struct shell_open {
 	struct shell_open *next;
@@ -471,6 +472,7 @@ static void shell_pump(void *context);
 static void shell_open_free(struct shell_open *open);
 static void shell_open_keep(struct shell_program *program, struct shell_open *open);
 static void shell_open_overflow(struct shell_state *state, const char *location);
+static void shell_open_rescue(struct shell_state *state);
 static char *shell_open_string(const char *string, int *failed);
 static void shell_open_pending(struct shell_program *program);
 static void shell_open_carry(struct shell_program *program, const struct shell_open *open);
@@ -2154,13 +2156,16 @@ shell_loop(
 				shell_show_state(program->mail_window);
 		}
 
-		/* The windows pages asked for are opened now that no list is walked, and the windows that were closed are taken down. */
+		/* What pages and later starts asked to open is opened now that no list is walked (a tab of the asking window, or a window of its own), and the closed windows are taken down. */
 		shell_open_pending(program);
 		for (state = program->windows; state != NULL; state = next) {
 			next = state->next;
 			if (state->window.closed)
 				shell_window_destroy(program, state);
 		}
+
+		/* A later start's URL a window taken down still held opens in a window of its own, even when it was the last one. */
+		shell_open_pending(program);
 	}
 }
 
@@ -2491,9 +2496,9 @@ shell_open_keep(
 }
 
 /*
- * Keeps a handed URL a full window had no place for as a request for a window
- * of its own, which the loop makes once it is not walking its windows.
- * Without memory for it the URL is refused.
+ * Keeps a handed URL its window cannot take (full, or going) as a request for
+ * a window of its own, which the loop makes once it is not walking its
+ * windows.  Without memory for it the URL is refused.
  */
 static void
 shell_open_overflow(
@@ -2521,6 +2526,47 @@ shell_open_overflow(
 	open->typed = 1;
 	open->refused = state->tab_count;
 	shell_open_keep(state->program, open);
+}
+
+/*
+ * Takes the URLs later starts handed over that are still queued on a window
+ * about to drop its inputs, and keeps each as a request for a window of its
+ * own; the other inputs go with the window.
+ */
+static void
+shell_open_rescue(
+	struct shell_state *state)
+{
+	struct shell_event event;
+	char location[SHELL_LOCATION_OUT_MAX];
+	char room[SHELL_LOG_TEXT_ROOM];
+	const char *said;
+	int taken;
+	int error;
+
+	/* Each input queued, oldest first. */
+	for (;;) {
+		taken = shell_window_take(&state->window, &event);
+		if (!taken)
+			break;
+
+		/* Only a later start's URL holds anything, and is kept. */
+		if (event.type != SHELL_EVENT_OPEN)
+			continue;
+
+		/* As if typed, said as when the window takes it. */
+		if (event.data != NULL && event.data[0] != '\0') {
+			said = shell_log_text(room, event.data);
+			printf("ZBROWSER OPEN handed=%s\n", said);
+			fflush(stdout);
+			error = shell_typed_location(state, event.data, location, sizeof(location));
+			if (error == 0)
+				shell_open_overflow(state, location);
+		}
+
+		/* The list is done with. */
+		free(event.data);
+	}
 }
 
 /* Carries out the requests pages made to open pages since the last round, oldest first. */
@@ -2656,9 +2702,9 @@ shell_popup_side(
 }
 
 /*
- * The view's callback: a page asks for a new top-level window.  The request
- * is copied and kept, and carried out by the loop once it is not walking its
- * list of windows (the window is made there).  Returns 0, or ENOMEM.
+ * The view's callback: a page asks to open another (a tab, or a window of its
+ * own for a popup).  The request is copied and kept, and carried out by the
+ * loop once it is not walking its lists.  Returns 0, or ENOMEM.
  */
 static int
 shell_open_window(
@@ -3776,11 +3822,12 @@ shell_follow(
 }
 
 /*
- * Opens what was typed into the URL's field, or handed over by a later
- * start.  What it means is shell_location_typed's: a host name is a site, an
- * absolute path a local file, a URL as it is and anything else a search, so
- * that the page shown does not make a link of it; the location opened is
- * always absolute.  Nothing typed opens nothing and leaves the field's text.
+ * Opens what was typed into the URL's field (a later start's URL is resolved
+ * the same way, and opens in shell_open_handed's tab or window).  What it
+ * means is shell_location_typed's: a host name is a site, an absolute path
+ * a local file, a URL as it is and anything else a search, so that the page
+ * shown does not make a link of it; the location opened is always absolute.
+ * Nothing typed opens nothing and leaves the field's text.
  */
 static void
 shell_follow_typed(
@@ -4049,10 +4096,12 @@ shell_surface_open(
 		return 1;
 
 	/* The arrivals of mail with their sign-in codes, offered in the first window's titlebar (a compositor without them leaves the browser without codes). */
-	if (state->id == 0U) {
+	if (state->id == 0U)
 		shell_mail_open(&state->program->mail, state->window.app);
+
+	/* The codes are offered in one window: the first, or one made after all the others had gone. */
+	if (state->program->mail_window == NULL)
 		state->program->mail_window = state;
-	}
 
 	/* The requests for a security key post their wakes to the application too. */
 	shell_keys_open(&state->keys, state->window.app);
@@ -4147,6 +4196,9 @@ shell_surface_fallback(
 	shell_keys_abort(&state->keys, NULL);
 	shell_clipboard_fail(&state->clipboard, state->window.kui);
 	shell_held_forget(state, SHELL_FORGET_ALL);
+
+	/* The window's queue goes with it, but for a later start's URLs. */
+	shell_open_rescue(state);
 	shell_window_drop(&state->window);
 
 	/* A window of shared memory in its place. */
@@ -4418,6 +4470,9 @@ shell_release(
 
 	/* The requests for a security key, which stop before the window goes. */
 	shell_keys_close(&state->keys);
+
+	/* A later start's URLs still queued (before or while the drawing stopped) open in a window of their own. */
+	shell_open_rescue(state);
 
 	/* The window goes from the screen first; the application stays while the views' threads may post to it. */
 	shell_window_drop(&state->window);
