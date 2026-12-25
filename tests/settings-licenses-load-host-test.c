@@ -456,11 +456,22 @@ test_limits(
 	many = make_directory(base, "many");
 	for (directory = 0; directory < 1030; directory++) {
 		(void)snprintf(name, sizeof(name), "d%04d", directory);
-		(void)make_directory(many, name);
+		path = make_directory(many, name);
+		put(path, "LICENSE", "text");
 	}
 	read_list(many, NULL, &list);
 	CHECK(list.groups[0].row_count == 1024);
 	CHECK(list.groups[0].more == 6);
+	se_license_list_free(&list);
+
+	/* A directory that holds nothing has no row. */
+	many = make_directory(base, "hollow");
+	(void)make_directory(many, "empty");
+	path = make_directory(many, "full");
+	put(path, "LICENSE", "text");
+	read_list(many, NULL, &list);
+	CHECK(list.groups[0].row_count == 1);
+	CHECK(list.groups[0].row_count == 1 && strcmp(list.groups[0].rows[0].name, "full") == 0);
 	se_license_list_free(&list);
 
 	/* Nine directories of 256 items: 2048 rows, 256 counted. */

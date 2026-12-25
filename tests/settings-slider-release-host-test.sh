@@ -13,7 +13,7 @@ mkdir -p "$out"
 d=userland/desktop
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -I$d/libkeiland/ui -I$d/include -I$d -I$d/settings \
+    -I. -Iapps/keiland/include -I$d/libkeiland/ui -I$d/include -I$d -I$d/settings \
     ${SE_WIDGETS_C:-$d/settings/widgets.c} \
     ${KL_WIDGETS_C:-$d/libkeiland/ui/widgets.c} \
     $d/libkeiland/ui/ui.c \
