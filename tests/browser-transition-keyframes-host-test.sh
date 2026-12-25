@@ -2,12 +2,15 @@
 # Checks the transition events of an element that has @keyframes animations
 # too (page/page.c, the report of the transitions) on the Linux host: the
 # frames of an animation, its end and a change of the value under it start
-# no transition; a change of the value after the animation ended does; a
-# change made together with the removal of the animation does not.  Each page
-# counts its transitionrun events by property, with and without the style
-# thread.
+# no transition; a change of the value after the animation ended does, from
+# the first task or frame after the animationend event on, but not one its
+# listener makes; a change made together with the removal of the animation
+# does not.  Each page counts its transitionrun events by property, with and
+# without the style thread (the listener's only without it: with it a frame
+# may come between the end and its event).
 # Last line: browser-transition-keyframes-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-transition-keyframes-host-test.sh [WORK_DIR]
+# A browser that finds no font of its own lays no page out: BROWSER_FONT names one for it.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -33,10 +36,10 @@ JS
 	} > "$work/$1.html"
 }
 
-# Runs a page in both modes and compares its counts with the ones expected.
+# Runs a page in both modes (or the ones given) and compares its counts with the ones expected.
 check() {
-	for mode in "" "--threads"; do
-		got=$(timeout 60 "$browser" --run $mode "$work/$1.html" 2>&1 | sed -n 's/.*RESULT \({.*}\).*/\1/p' | head -n 1)
+	for mode in "" ${3---threads}; do
+		got=$(timeout 60 "$browser" --run $mode ${BROWSER_FONT:+"--font=$BROWSER_FONT"} "$work/$1.html" 2>&1 | sed -n 's/.*RESULT \({.*}\).*/\1/p' | head -n 1)
 		if [ "$got" != "$2" ]; then
 			echo "FAIL: $1 ${mode:-(one thread)}: $got, not $2"
 			failures=$((failures + 1))
@@ -54,6 +57,15 @@ page ended '#e{width:100px;height:50px;transition:width 1s linear;animation:p 0.
 page after '#e{width:100px;height:50px;transition:width 1s linear}
 #e.a{animation:p 0.3s 1 linear}
 @keyframes p{from{width:50px}to{width:300px}}' 'function act(){var e=document.getElementById("e");e.addEventListener("animationend",function(){setTimeout(function(){e.style.width="150px";},0);});e.className="a";}'
+page frame '#e{width:100px;height:50px;transition:width 1s linear}
+#e.a{animation:p 0.3s 1 linear}
+@keyframes p{from{width:50px}to{width:300px}}' 'function act(){var e=document.getElementById("e");e.addEventListener("animationend",function(){requestAnimationFrame(function(){e.style.width="150px";});});e.className="a";}'
+page gone '#e{width:100px;height:50px;transition:width 1s linear}
+#e.a{animation:p 0.3s 1 linear}
+@keyframes p{from{width:50px}to{width:300px}}' 'function act(){var e=document.getElementById("e");e.addEventListener("animationend",function(){setTimeout(function(){e.className="";e.style.width="150px";},0);});e.className="a";}'
+page listener '#e{width:100px;height:50px;transition:width 1s linear}
+#e.a{animation:p 0.3s 1 linear}
+@keyframes p{from{width:50px}to{width:300px}}' 'function act(){var e=document.getElementById("e");e.addEventListener("animationend",function(){e.style.width="150px";});e.className="a";}'
 page removed '#e{width:100px;height:50px;transition:all 1s linear;animation:p 0.6s infinite alternate linear}
 #e.on{animation:none;width:300px}
 @keyframes p{from{width:150px}to{width:200px}}' 'function act(){document.getElementById("e").className="on";}'
@@ -62,6 +74,9 @@ check pulse '{}'
 check under '{"height":1}'
 check ended '{}'
 check after '{"width":1}'
+check frame '{"width":1}'
+check gone '{"width":1}'
+check listener '{}' ''
 check removed '{}'
 
 if [ "$failures" -eq 0 ]; then
