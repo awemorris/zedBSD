@@ -296,6 +296,8 @@ struct heap_space {
 	unsigned char *to_next;
 	unsigned char *to_end;
 	unsigned char *to_scan;
+	/* While copying: a cell is tenured only when it does not fit the half, whatever its age. */
+	int to_stay;
 	/* While copying: the old places of the cells that were tenured and are not visited yet. */
 	struct vm_cell *promoted;
 
@@ -471,9 +473,14 @@ void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_ce
  * given a slot whose value is a young cell; a slot that may have any value
  * goes through vm_visit_value.
  *
- * It begins with heap_spare_fill, and with stay it puts every cell in the
- * other half, whatever its age, as long as the cell fits there, and tenures
- * the others; it takes no chunk of its own at the end.
+ * It begins with heap_spare_fill, and with stay, or in the mode of moving, it
+ * puts every cell in the other half, whatever its age, as long as the cell
+ * fits there, and tenures the others; it takes no chunk of its own at the end.
+ *
+ * Of a stale object that is not young it visits what replaced it and what it
+ * still answers for alone, a large one's too, whose marks tell of slots
+ * nothing reads any more.  Of another large cell with parts it visits those
+ * with a mark.
  *
  * Once it is sure to begin, and before it visits anything, it takes
  * remember_all into a variable of its own and clears it: a cell that is
@@ -482,6 +489,10 @@ void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_ce
  * dropped, and the copy walks the cells that are not young and visits those
  * with the REMEMBERED bit, before the roots and heap_copy_drain: later the
  * walk would come to the cells this copy tenured and remembered.
+ *
+ * heap_copy_drain visits what was moved and not visited yet, and reports
+ * whether there was anything.  With it heap_weak_copied brings along what the
+ * ephemerons hold, and nothing is left to visit when it returns.
  */
 int heap_copy(struct heap_space *space);
 void heap_copy_value(struct vm_visitor *visitor, vm_value *slot);
@@ -500,7 +511,12 @@ void heap_mark_value(struct vm_visitor *visitor, vm_value *slot);
 void heap_mark_fixed(struct vm_visitor *visitor, struct vm_cell *cell);
 void heap_mark_drain(struct vm_visitor *visitor);
 
-/* vm/heap-weak.c */
+/*
+ * vm/heap-weak.c.  A copy tells of each table it visits once (heap_weak_reached),
+ * and asks for the ephemerons of all of them after the last other cell was
+ * visited (heap_weak_copied): a table that is not young and refers to a young
+ * cell after that has to be in the remember set again.
+ */
 void heap_weak_reached(struct heap_space *space, struct vm_cell *table);
 void heap_weak_copied(struct vm_visitor *visitor);
 void heap_weak_marked(struct vm_visitor *visitor);
