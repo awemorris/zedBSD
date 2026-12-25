@@ -6,8 +6,8 @@
  */
 
 /*
- * The words of a text for the keys that edit word by word (Control with
- * Backspace or Delete).  A word is a run of letters, digits and underscores
+ * The words of a text for the keys that edit or move word by word (Control
+ * with Backspace, Delete or an arrow along the line).  A word is a run of letters, digits and underscores
  * (with an apostrophe between letters and a point or comma between digits),
  * a run of one script of Japanese or Chinese text, or a run of anything else
  * that is no white space.  A step goes over the white space it meets first,
