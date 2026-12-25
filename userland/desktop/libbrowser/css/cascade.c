@@ -13329,7 +13329,7 @@ cascade_calc_sum_pixels(
 		   cascade_calc_term(sum->vmax, vmax / 100.0f);
 	pixels = cascade_calc_term(sum->px, engine->work.zoom_eff) +
 		 cascade_calc_term(sum->em, font_size) +
-		 cascade_calc_term(sum->ex, font_size * 0.5f) +
+		 cascade_calc_term(sum->ex, font_size * CSS_FONT_EX_RATIO) +
 		 cascade_calc_term(sum->rem, engine->root_font_size / engine->root_zoom * engine->work.zoom_eff) +
 		 cascade_calc_term(sum->lh, engine->work.line_px) +
 		 cascade_calc_term(sum->rlh, engine->root_line_px / engine->root_zoom * engine->work.zoom_eff) +
@@ -28589,7 +28589,7 @@ cascade_anchor_resolve(
 	vmax = engine->viewport_width > engine->viewport_height ? engine->viewport_width : engine->viewport_height;
 
 	memset(&resolved, 0, sizeof(resolved));
-	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * 0.5f + expr->rem * rem +
+	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * CSS_FONT_EX_RATIO + expr->rem * rem +
 	    expr->lh * engine->work.line_px + expr->rlh * engine->root_line_px / engine->root_zoom * zoom +
 	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height + expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
 	axes = 0U;
@@ -29123,7 +29123,16 @@ cascade_length_resolve(
 		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_EX:
-		length.value = value->number * font_size * 0.5f;
+		length.value = value->number * font_size * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_REX:
+		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_CAP:
+		length.value = value->number * font_size * CSS_FONT_CAP_RATIO;
+		break;
+	case CSS_DUNIT_RCAP:
+		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_CAP_RATIO;
 		break;
 	case CSS_DUNIT_LH:
 		length.value = value->number * engine->work.line_px;

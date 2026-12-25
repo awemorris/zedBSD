@@ -223,6 +223,9 @@ enum css_declared_unit {
 	CSS_DUNIT_EM,
 	CSS_DUNIT_REM,
 	CSS_DUNIT_EX,
+	CSS_DUNIT_REX,
+	CSS_DUNIT_CAP,
+	CSS_DUNIT_RCAP,
 	CSS_DUNIT_PERCENT,
 	CSS_DUNIT_PT,
 	CSS_DUNIT_PC,
@@ -245,6 +248,13 @@ enum css_declared_unit {
 	CSS_DUNIT_VB,
 	CSS_DUNIT_Q
 };
+
+/*
+ * Fallback ratios of font-relative length units to an em when font metrics are
+ * not queried: ex/ch/rex/rch use half an em, and cap/rcap use 0.66 of an em.
+ */
+#define CSS_FONT_EX_RATIO	0.5f
+#define CSS_FONT_CAP_RATIO	0.66f
 
 /*
  * The properties this pass knows (longhands; shorthands expand into
