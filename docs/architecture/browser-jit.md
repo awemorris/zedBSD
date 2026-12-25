@@ -52,8 +52,10 @@ otherwise.
 There is no build option. The target decides, at compile time, whether there
 is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
 zedBSD and on Linux (not Android), arm64 on zedBSD and riscv64 on zedBSD.
-Every other target, Windows included, runs the interpreter whatever the
-variables say. `vm_jit_supported()` also asks the operating system layer
+Every other target runs the interpreter whatever the variables say, and so
+does the browser on Windows; the one program there that has the compilers is
+the test program `script-core` of the CMake build for x64, which defines
+`VM_MASM_ARCH` itself. `vm_jit_supported()` also asks the operating system layer
 whether it can give executable memory.
 
 The variables are read once per process, and each heap copies the result
@@ -192,9 +194,9 @@ one writes for two calling conventions, which share the fixed registers
 | `T0` (`RET`), `T1`, `T2` | `rax`, `rcx`, `rdx` | the same |
 | `T3`, `T4`, `T5` | `rsi`, `rdi`, `r8` | `r8`, `r9`, `r10` |
 | `F0` to `F3` | `xmm0` to `xmm3` | the same |
-| The assembler's own | `r9`, `r10`, `r11`, `xmm15` | `r11`, `xmm5` |
+| The assembler's own | `r10`, `r11`, `xmm15` | `r11`, `xmm5` |
 | Arguments of a call | `rdi`, `rsi`, `rdx`, `rcx` | `rcx`, `rdx`, `r8`, `r9` |
-| Never touched | `r15` | `rsi`, `rdi`, `r15`, `xmm6` to `xmm15` |
+| Never touched | `r9`, `r15` | `rsi`, `rdi`, `r15`, `xmm6` to `xmm15` |
 
 The native frame, from the stack pointer upwards, holds two scratch slots of
 8 bytes and then the locals a unit has taken. In the Microsoft convention the
@@ -215,10 +217,10 @@ the Microsoft convention two rules:
 - The entry sets `rbp` after its pushes and after the `sub` that takes the
   frame (the System V entry does it right after the push of `rbp`). `rbp` then
   gives the whole frame back wherever the locals have moved `rsp` to.
-- The body of a unit holds no `jmp` with a 32-bit displacement that leaves the
-  unit, and no `jmp` to a register with a REX.W prefix: the unwinder reads
-  both as the end of an exit. Code leaves a unit by a call, or by `jmp rax`
-  without that prefix.
+- A unit holds no `jmp` with a 32-bit displacement that leaves the unit, none
+  that goes back to the unit's first byte, and no `jmp` to a register with a
+  REX.W prefix: the unwinder reads all three as the end of an exit. Code leaves
+  a unit by a call, or by `jmp rax` without that prefix.
 
 ### The dispatcher
 
@@ -557,4 +559,12 @@ Combine them with the collector's stress variables (`VM_GC_MOVE`,
 `VM_GC_VERIFY` and their relatives) when a change touches values or objects.
 A change to an architecture file also needs the assembler's self-test, which
 the JavaScript test tool (`js/tool.c`) reaches through its `jitselftest()`
-function.
+function (`tests/browser-jit-selftest-masm.js`). It runs every operation and
+compares it with C, and enters the code through a guard that puts marks in the
+registers a C function gives back, so it sees a register or a mode that the
+code changes even when the C compiler keeps nothing there. In the Microsoft
+convention the C functions it calls are entered through a stub that fills the
+shadow space, so it sees code that leaves none. The engine's own tests see
+neither. The test counts its calls, and the count is the same on every
+machine. An x86_64 machine runs it for both conventions, whatever its system:
+`-DVM_MASM_ARCH=2` builds the engine for the Microsoft one.
