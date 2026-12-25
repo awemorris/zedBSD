@@ -4861,6 +4861,7 @@ list_fit_prefix(
 	layout_unit word;
 	size_t offset;
 	size_t end;
+	size_t base;
 	int more;
 	int error;
 
@@ -4869,7 +4870,7 @@ list_fit_prefix(
 	word = layout_word_spacing(fragment->box->style);
 	offset = 0;
 	whole = 0;
-	text_shape_begin(&shape, walk->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	base = layout_fragment_shape(&shape, walk->text, fragment);
 	more = text_shape_next(&shape, &shaped);
 	while (offset < fragment->length) {
 		/* The cluster: a character and the ones that continue it, and the letter-spacing after it. */
@@ -4878,10 +4879,10 @@ list_fit_prefix(
 
 		/* Its glyphs; a ligature is the whole of the characters it covers. */
 		for (;
-		     more > 0 && shaped.offset < end;
+		     more > 0 && shaped.offset - base < end;
 		     more = text_shape_next(&shape, &shaped)) {
-			if (end < shaped.offset + shaped.units)
-				end = shaped.offset + shaped.units;
+			if (end < shaped.offset - base + shaped.units)
+				end = shaped.offset - base + shaped.units;
 
 			/* A preserved tab is a fragment of its own, as wide as the line made it, its spacing included. */
 			if (shaped.code_point == 0x09U && fragment->length == shaped.units) {
@@ -5795,6 +5796,7 @@ list_fragment(
 	size_t count;
 	size_t at;
 	size_t room;
+	size_t base;
 	float opacity;
 	float width;
 	uint32_t decoration;
@@ -5866,11 +5868,11 @@ list_fragment(
 	pen = 0;
 	hidden = 0;
 	colored = 0;
-	text_shape_begin(&shape, walk->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	base = layout_fragment_shape(&shape, walk->text, fragment);
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
-		if (letter != 0 && shaped.starts && shaped.offset != 0)
+		if (letter != 0 && shaped.starts && shaped.offset != base)
 			pen += letter;
 
 		/* A ligature's glyph is drawn at its first character; the others it covers draw nothing. */

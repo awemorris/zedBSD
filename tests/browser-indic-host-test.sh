@@ -193,6 +193,46 @@ apart = picture("spaced-order", '<div>%s<span style="margin-left:8px">%s</span><
                 % (ko, ko))
 check(spaced is not None and spaced == apart, "a letter spacing follows the syllable, not its parts")
 
+# An Arabic word cut at a line's end is drawn, measured and picked in the forms the lines were broken by: ten BEH in
+# a right-to-left box 100px wide, an initial and then medial forms (FE91, FE92) on the first line, medial and then
+# final on the second.
+CUT = '<p dir="rtl" style="margin:0;width:100px;overflow-wrap:anywhere;font-family:sans-serif">%s</p>'
+beh = references("\u0628" * 10)
+cut = picture("cut", CUT % beh, height=200)
+lines = references("\ufe91" + "\ufe92" * 6) + "<br>" + references("\ufe92\ufe92\ufe90")
+written = picture("cut-forms", CUT % lines, height=200)
+# The written forms stay in the box but for a pixel of their own ink past their advance.
+check(cut is not None and ink(cut) > 100 and cut == written and columns(cut, None)[1] <= 101,
+      "the cut word %s is drawn in its forms, in its box" % (columns(cut, None) if cut is not None else None,))
+CARET = ('var p = document.querySelector("p"), t = p.firstChild, r = document.createRange();'
+         'var x = document.createElement("canvas").getContext("2d"); x.font = "40px sans-serif";'
+         'var a = x.measureText("\\uFE91").width, b = x.measureText("\\uFE92").width;'
+         'var n = 1; while (n < 8 && a + n * b <= 100) n++;'
+         'r.setStart(t, n - 1); r.setEnd(t, n); var q = r.getBoundingClientRect();'
+         'r.setStart(t, n); r.setEnd(t, n + 1); var s = r.getBoundingClientRect();'
+         'console.log("C " + n + " " + a + " " + b + " " + q.left + " " + q.width + " " + s.left + " " + s.width);'
+         'document.addEventListener("click", function () { console.log("P " + getSelection().anchorOffset); });')
+page("caret", CUT % beh, CARET)
+output = run("caret", "--run", "--width=480", "--height=200") or ""
+found = re.search(r"C (\d+) ([\d.]+) ([\d.]+) (-?[\d.]+) ([\d.]+) (-?[\d.]+) ([\d.]+)", output)
+if found is None:
+    check(False, "the caret's widths are read: " + output[-500:])
+else:
+    n, a, b, left, width, next_left, next_width = int(found.group(1)), *[float(value) for value in found.groups()[1:]]
+    print("cut word: %d letters on the first line, forms %s %s, last letter at %s, %s wide; the next line's first at %s,"
+          " %s wide" % (n, a, b, left, width, next_left, next_width))
+    check(abs(left - (100 - a - (n - 1) * b)) <= 0.1 and abs(width - b) <= 0.1,
+          "the last letter of the first line stands where its medial form is drawn")
+    check(abs(next_left - (100 - b)) <= 0.1 and abs(next_width - b) <= 0.1,
+          "the first letter of the second line stands where its medial form is drawn")
+    # Three quarters into that letter from its right: past its middle, so the point is after it (offset n).
+    click = "%d,20" % round(100 - a - (n - 2) * b - 0.75 * b)
+    output = run("caret", "--run", "--click=" + click, "--width=480", "--height=200") or ""
+    picked = re.search(r"P (\d+)", output)
+    check(picked is not None and int(picked.group(1)) == n,
+          "a click past the last letter's middle picks the place after it (%s, expected %d)"
+          % (picked.group(1) if picked else None, n))
+
 if failures == 0:
     print("browser-indic-host-test: PASS")
 else:
