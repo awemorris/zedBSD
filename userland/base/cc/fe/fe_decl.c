@@ -87,6 +87,7 @@ struct fe_declspec {
 	int has_type_word;		/* any type specifier seen (decides the typedef-name rule) */
 	int names_tag;			/* named is what a struct, union or enum specifier written here names, not a typedef name or a typeof */
 	int has_auto;			/* C23: auto was written; it stands with another storage class, and with no type specifier it asks for the type to be inferred (C23 6.7.2p2, 6.7.10) */
+	int is_auto_type;		/* GNU __auto_type: infers the object's type from its initializer in every C standard */
 	int is_constexpr;		/* C23: constexpr was written; it stands with auto, register or static, and makes every object declared a named constant (C23 6.7.2p2, p16) */
 	struct fe_expr *typeof_expr;	/* the operand expression of a typeof specifier whose type is variably modified; evaluated before the declaration (C23 6.7.3.6p4); NULL for none */
 	struct fe_attrs attrs;
@@ -1229,6 +1230,18 @@ parse_declspec_nested(
 
 			break;
 
+		case FE_KW_AUTO_TYPE:
+			/* __auto_type is a type specifier and cannot be repeated; other type words are checked after the loop. */
+			if (spec->is_auto_type != 0) {
+				zc_error(ctx->diag, &loc, "two or more data types in declaration specifiers");
+				failed = 1;
+			}
+
+			spec->is_auto_type = 1;
+			spec->has_type_word = 1;
+			fe_advance(&ctx->lexer);
+			break;
+
 		case FE_KW_TYPEOF:
 		case FE_KW_TYPEOF_UNQUAL:
 			/*
@@ -1406,6 +1419,27 @@ parse_declspec_nested(
 			break;
 	}
 
+	/* __auto_type cannot stand with another type specifier or with typedef. */
+	if (spec->is_auto_type != 0) {
+		if (spec->named != NULL) {
+			zc_error(ctx->diag, &spec->loc, "two or more data types in declaration specifiers");
+			failed = 1;
+		} else {
+			for (word = 0; word < (unsigned)FE_SPEC_COUNT; word++) {
+				if (spec->counts[word] != 0) {
+					zc_error(ctx->diag, &spec->loc, "two or more data types in declaration specifiers");
+					failed = 1;
+					break;
+				}
+			}
+		}
+
+		if (spec->storage == FE_SC_TYPEDEF) {
+			zc_error(ctx->diag, &spec->loc, "'__auto_type' cannot be used with 'typedef'");
+			failed = 1;
+		}
+	}
+
 	/*
 	 * An auto with a type specifier is the storage class of old, and it
 	 * cannot stand with another storage class then.
@@ -1474,6 +1508,12 @@ declspec_type(
 	int is_unsigned;
 	int is_signed;
 	unsigned long_count;
+
+	/* __auto_type is only allowed in an object declaration with an initializer. */
+	if (spec->is_auto_type != 0) {
+		zc_error(ctx->diag, &spec->loc, "'__auto_type' is only allowed in an object declaration with an initializer");
+		return ctx->basic[FE_TY_INT];
+	}
 
 	valid = 1;
 	has_words = 0;
@@ -5766,6 +5806,8 @@ parse_init_declarators(
 	    spec->has_auto != 0 &&
 	    spec->has_type_word == 0)
 		is_inferred = 1;
+	else if (spec->is_auto_type != 0)
+		is_inferred = 1;
 
 	if (is_inferred != 0)
 		base = ctx->basic[FE_TY_INT];
@@ -7676,6 +7718,7 @@ specifier_keyword(
 	case FE_KW_VA_LIST:
 	case FE_KW_TYPEOF:
 	case FE_KW_TYPEOF_UNQUAL:
+	case FE_KW_AUTO_TYPE:
 	case FE_KW_BITINT:
 	case FE_KW_INT128:
 		return 1;

@@ -211,6 +211,7 @@ static const char *const pp_common_predefines[] = {
 	"__SIZEOF_FLOAT__=4",
 	"__SIZEOF_DOUBLE__=8",
 	"__SIZEOF_WCHAR_T__=4",
+	"__SIZEOF_WINT_T__=4",
 	"__ORDER_LITTLE_ENDIAN__=1234",
 	"__ORDER_BIG_ENDIAN__=4321",
 	"__INT8_TYPE__=signed char",
@@ -251,14 +252,44 @@ static const char *const pp_common_predefines[] = {
 	"__UINT_FAST8_MAX__=255",
 	"__UINT_FAST16_MAX__=65535",
 	"__UINT_FAST32_MAX__=4294967295U",
+	"__SIG_ATOMIC_TYPE__=int",
 	"__SIG_ATOMIC_MAX__=2147483647",
 	"__SIG_ATOMIC_MIN__=(-2147483647-1)",
+	"__SIG_ATOMIC_WIDTH__=32",
+	"__WINT_TYPE__=unsigned int",
+	"__WINT_MAX__=4294967295U",
+	"__WINT_MIN__=0U",
+	"__WINT_WIDTH__=32",
+	"__SCHAR_MAX__=127",
+	"__SHRT_MAX__=32767",
+	"__INT_MAX__=2147483647",
+	"__LONG_LONG_MAX__=9223372036854775807LL",
+	"__SCHAR_WIDTH__=8",
+	"__SHRT_WIDTH__=16",
+	"__INT_WIDTH__=32",
+	"__LONG_LONG_WIDTH__=64",
+	"__INT_LEAST8_WIDTH__=8",
+	"__INT_LEAST16_WIDTH__=16",
+	"__INT_LEAST32_WIDTH__=32",
+	"__INT_LEAST64_WIDTH__=64",
+	"__INT_FAST8_WIDTH__=8",
+	"__INT_FAST16_WIDTH__=16",
+	"__INT_FAST32_WIDTH__=32",
+	"__INT_FAST64_WIDTH__=64",
+	"__INTMAX_WIDTH__=64",
+	"__WCHAR_WIDTH__=32",
 	"__INT8_C_SUFFIX__=",
 	"__INT16_C_SUFFIX__=",
 	"__INT32_C_SUFFIX__=",
 	"__UINT8_C_SUFFIX__=",
 	"__UINT16_C_SUFFIX__=",
 	"__UINT32_C_SUFFIX__=U",
+	"__INT8_C(c)=c",
+	"__INT16_C(c)=c",
+	"__INT32_C(c)=c",
+	"__UINT8_C(c)=c",
+	"__UINT16_C(c)=c",
+	"__UINT32_C(c)=c ## U",
 	"__FLT_EVAL_METHOD__=0",
 	"__ATOMIC_RELAXED=0",
 	"__ATOMIC_CONSUME=1",
@@ -266,6 +297,17 @@ static const char *const pp_common_predefines[] = {
 	"__ATOMIC_RELEASE=3",
 	"__ATOMIC_ACQ_REL=4",
 	"__ATOMIC_SEQ_CST=5",
+	"__GCC_ATOMIC_BOOL_LOCK_FREE=2",
+	"__GCC_ATOMIC_CHAR_LOCK_FREE=2",
+	"__GCC_ATOMIC_CHAR16_T_LOCK_FREE=2",
+	"__GCC_ATOMIC_CHAR32_T_LOCK_FREE=2",
+	"__GCC_ATOMIC_WCHAR_T_LOCK_FREE=2",
+	"__GCC_ATOMIC_SHORT_LOCK_FREE=2",
+	"__GCC_ATOMIC_INT_LOCK_FREE=2",
+	"__GCC_ATOMIC_LONG_LOCK_FREE=2",
+	"__GCC_ATOMIC_LLONG_LOCK_FREE=2",
+	"__GCC_ATOMIC_POINTER_LOCK_FREE=2",
+	"__GCC_ATOMIC_TEST_AND_SET_TRUEVAL=1",
 	NULL
 };
 
@@ -320,6 +362,14 @@ static const char *const pp_lp64_predefines[] = {
 	"__UINT64_C_SUFFIX__=UL",
 	"__INTMAX_C_SUFFIX__=L",
 	"__UINTMAX_C_SUFFIX__=UL",
+	"__INT64_C(c)=c ## L",
+	"__UINT64_C(c)=c ## UL",
+	"__INTMAX_C(c)=c ## L",
+	"__UINTMAX_C(c)=c ## UL",
+	"__LONG_WIDTH__=64",
+	"__INTPTR_WIDTH__=64",
+	"__PTRDIFF_WIDTH__=64",
+	"__SIZE_WIDTH__=64",
 	NULL
 };
 
@@ -364,6 +414,14 @@ static const char *const pp_ilp32_predefines[] = {
 	"__UINT64_C_SUFFIX__=ULL",
 	"__INTMAX_C_SUFFIX__=LL",
 	"__UINTMAX_C_SUFFIX__=ULL",
+	"__INT64_C(c)=c ## LL",
+	"__UINT64_C(c)=c ## ULL",
+	"__INTMAX_C(c)=c ## LL",
+	"__UINTMAX_C(c)=c ## ULL",
+	"__LONG_WIDTH__=32",
+	"__INTPTR_WIDTH__=32",
+	"__PTRDIFF_WIDTH__=32",
+	"__SIZE_WIDTH__=32",
 	NULL
 };
 
@@ -3551,7 +3609,7 @@ install_predefines(
 			continue;
 		pp_define_option(pp, define->text, define->undefine);
 		if (define->undefine == 0) {
-			length = strcspn(define->text, "=");
+			length = strcspn(define->text, "=(");
 			macro = zc_hash_get(&pp->macros, define->text, length);
 			long_long = strstr(define->text, "long long");
 			if (long_long == NULL)

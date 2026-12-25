@@ -215,6 +215,7 @@ enum fe_keyword {
 	/* GNU */
 	FE_KW_LABEL,		/* __label__: a local label declaration at the start of a block */
 	FE_KW_INT128,		/* __int128 */
+	FE_KW_AUTO_TYPE,	/* __auto_type */
 	FE_KW_COUNT
 };
 

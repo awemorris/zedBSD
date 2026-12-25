@@ -54,6 +54,7 @@ static void test_decl_idle(void);
 static void test_decl_typedef_aligned(void);
 static void test_decl_member_packed(void);
 static void test_decl_member_gnu_attr(void);
+static void test_decl_auto_type(void);
 static void check_type(struct fe_test_unit *unit, const char *name, const char *expected);
 static void print_type(const struct fe_type *type, char *text, size_t size);
 static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
@@ -1933,6 +1934,7 @@ main(void)
 	test_decl_anonymous_flexible();
 	test_decl_bitfield_types();
 	test_decl_nesting_limit();
+	test_decl_auto_type();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_decl");
@@ -2160,4 +2162,54 @@ check_one_error(
 	CHECK_U64(fe_test_error_count(&unit), 1);
 	CHECK_I64(fe_test_diag_contains(&unit, text), 1);
 	fe_test_close(&unit);
+}
+
+/* Tests GNU __auto_type inference and its constraints in C89 and C11. */
+static void
+test_decl_auto_type(void)
+{
+	struct fe_test_unit unit;
+	unsigned long warnings;
+	unsigned long errors;
+	int status;
+
+	/* Infers the type of a file-scope object and a block-scope object in C11. */
+	status = open_unit(&unit,
+			   "__auto_type g = 42L;\n"
+			   "int f(void) {\n"
+			   "    __auto_type a = 1;\n"
+			   "    const __auto_type b = 2.5;\n"
+			   "    static __auto_type c = &g;\n"
+			   "    return a + (int)b + (int)(*c);\n"
+			   "}\n",
+			   FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		unit.options.standard = FE_STD_C11;
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		check_type(&unit, "g", "long");
+		fe_test_close(&unit);
+	}
+
+	/* Works in C89 under -pedantic without warning. */
+	diagnostics_of("int f(void) { __auto_type x = 1; return x; }\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C89,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* Requires an initializer, a single plain declarator, and no self-reference. */
+	CHECK(errors_of("int f(void) { __auto_type x; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { __auto_type x = 1, y = 2; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { __auto_type x = x; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int x = 1; int f(void) { __auto_type x = x; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { int a = 1; __auto_type *p = &a; return *p; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { __auto_type int x = 1; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { typedef __auto_type t = 1; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("void f(__auto_type x) { (void)x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { return (int)sizeof(__auto_type); }\n", FE_TEST_NO_CODEGEN) > 0);
 }
