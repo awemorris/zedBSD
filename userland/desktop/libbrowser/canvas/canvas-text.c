@@ -54,6 +54,7 @@
  */
 struct canvas_spacer {
 	struct text_cluster cluster;
+	uint32_t base;
 	int shown;
 	int cursive;
 	double letter;
@@ -173,43 +174,111 @@ canvas_spacer_start(
 }
 
 /*
- * Tells whether a code point belongs to a cursive script where letter-spacing
- * is not applied (CSS Text Module Level 4, Appendix A: Cursive Scripts).
+ * Tells whether a code point is an assigned non-combining character of one of
+ * the seven cursive scripts where letter-spacing is not applied (Arabic,
+ * Syriac, NKo, Mandaic, Mongolian, Phags-pa, Hanifi Rohingya).
  */
 static int
 canvas_cursive_script(
 	uint32_t code_point)
 {
-	/* Arabic, Syriac, Arabic Supplement, NKo, Mandaic, Syriac Supplement, Arabic Extended-B/A. */
-	if ((code_point >= 0x0600U && code_point <= 0x06ffU) ||
-	    (code_point >= 0x0700U && code_point <= 0x074fU) ||
-	    (code_point >= 0x0750U && code_point <= 0x077fU) ||
-	    (code_point >= 0x07c0U && code_point <= 0x07ffU) ||
-	    (code_point >= 0x0840U && code_point <= 0x085fU) ||
-	    (code_point >= 0x0860U && code_point <= 0x086fU) ||
-	    (code_point >= 0x0870U && code_point <= 0x08ffU))
-		return 1;
+	static const struct {
+		uint32_t first;
+		uint32_t last;
+	} ranges[] = {
+		/* Arabic, Syriac, Arabic Supplement, NKo, Mandaic, Syriac Supplement, Arabic Extended-B/A. */
+		{ 0x0606U, 0x060fU },
+		{ 0x061bU, 0x064aU },
+		{ 0x0660U, 0x066fU },
+		{ 0x0671U, 0x06d5U },
+		{ 0x06deU, 0x06deU },
+		{ 0x06e5U, 0x06e6U },
+		{ 0x06e9U, 0x06e9U },
+		{ 0x06eeU, 0x070dU },
+		{ 0x0710U, 0x0710U },
+		{ 0x0712U, 0x072fU },
+		{ 0x074dU, 0x077fU },
+		{ 0x07c0U, 0x07eaU },
+		{ 0x07f4U, 0x07faU },
+		{ 0x07feU, 0x07ffU },
+		{ 0x0840U, 0x0858U },
+		{ 0x085eU, 0x085eU },
+		{ 0x0860U, 0x086aU },
+		{ 0x0870U, 0x088fU },
+		{ 0x08a0U, 0x08c9U },
+		/* Mongolian and Phags-pa. */
+		{ 0x1800U, 0x180aU },
+		{ 0x180eU, 0x180eU },
+		{ 0x1810U, 0x1819U },
+		{ 0x1820U, 0x1878U },
+		{ 0x1880U, 0x1884U },
+		{ 0x1887U, 0x18a8U },
+		{ 0x18aaU, 0x18aaU },
+		{ 0xa840U, 0xa877U },
+		/* Arabic Presentation Forms-A and Forms-B. */
+		{ 0xfb50U, 0xfdcfU },
+		{ 0xfdf0U, 0xfdffU },
+		{ 0xfe70U, 0xfe74U },
+		{ 0xfe76U, 0xfefcU },
+		/* Hanifi Rohingya, Arabic Extended-C, Mongolian Supplement. */
+		{ 0x10d00U, 0x10d23U },
+		{ 0x10d30U, 0x10d39U },
+		{ 0x10ec2U, 0x10ec7U },
+		{ 0x10ed0U, 0x10ed8U },
+		{ 0x11660U, 0x1166cU },
+		/* Arabic Mathematical Alphabetic Symbols. */
+		{ 0x1ee00U, 0x1ee03U },
+		{ 0x1ee05U, 0x1ee1fU },
+		{ 0x1ee21U, 0x1ee22U },
+		{ 0x1ee24U, 0x1ee24U },
+		{ 0x1ee27U, 0x1ee27U },
+		{ 0x1ee29U, 0x1ee32U },
+		{ 0x1ee34U, 0x1ee37U },
+		{ 0x1ee39U, 0x1ee39U },
+		{ 0x1ee3bU, 0x1ee3bU },
+		{ 0x1ee42U, 0x1ee42U },
+		{ 0x1ee47U, 0x1ee47U },
+		{ 0x1ee49U, 0x1ee49U },
+		{ 0x1ee4bU, 0x1ee4bU },
+		{ 0x1ee4dU, 0x1ee4fU },
+		{ 0x1ee51U, 0x1ee52U },
+		{ 0x1ee54U, 0x1ee54U },
+		{ 0x1ee57U, 0x1ee57U },
+		{ 0x1ee59U, 0x1ee59U },
+		{ 0x1ee5bU, 0x1ee5bU },
+		{ 0x1ee5dU, 0x1ee5dU },
+		{ 0x1ee5fU, 0x1ee5fU },
+		{ 0x1ee61U, 0x1ee62U },
+		{ 0x1ee64U, 0x1ee64U },
+		{ 0x1ee67U, 0x1ee6aU },
+		{ 0x1ee6cU, 0x1ee72U },
+		{ 0x1ee74U, 0x1ee77U },
+		{ 0x1ee79U, 0x1ee7cU },
+		{ 0x1ee7eU, 0x1ee7eU },
+		{ 0x1ee80U, 0x1ee89U },
+		{ 0x1ee8bU, 0x1ee9bU },
+		{ 0x1eea1U, 0x1eea3U },
+		{ 0x1eea5U, 0x1eea9U },
+		{ 0x1eeabU, 0x1eebbU },
+		{ 0x1eef0U, 0x1eef1U },
+	};
+	size_t low;
+	size_t high;
+	size_t mid;
 
-	/* Mongolian and Phags-pa. */
-	if ((code_point >= 0x1800U && code_point <= 0x18afU) ||
-	    (code_point >= 0xa840U && code_point <= 0xa87fU))
-		return 1;
-
-	/* Arabic Presentation Forms-A and Forms-B. */
-	if ((code_point >= 0xfb50U && code_point <= 0xfdffU) ||
-	    (code_point >= 0xfe70U && code_point <= 0xfefeU))
-		return 1;
-
-	/* Manichaean, Psalter Pahlavi, Hanifi Rohingya, Arabic Extended-C, Sogdian, Old Uyghur, Chorasmian, Mongolian Supplement, Adlam, Arabic Math. */
-	if ((code_point >= 0x10ac0U && code_point <= 0x10affU) ||
-	    (code_point >= 0x10b80U && code_point <= 0x10bafU) ||
-	    (code_point >= 0x10d00U && code_point <= 0x10d3fU) ||
-	    (code_point >= 0x10ec0U && code_point <= 0x10effU) ||
-	    (code_point >= 0x10f30U && code_point <= 0x10fdfU) ||
-	    (code_point >= 0x11660U && code_point <= 0x1167fU) ||
-	    (code_point >= 0x1e900U && code_point <= 0x1e95fU) ||
-	    (code_point >= 0x1ee00U && code_point <= 0x1eeffU))
-		return 1;
+	if (code_point < 0x0606U || code_point > 0x1eef1U)
+		return 0;
+	low = 0U;
+	high = sizeof(ranges) / sizeof(ranges[0]);
+	while (low < high) {
+		mid = low + (high - low) / 2U;
+		if (code_point < ranges[mid].first)
+			high = mid;
+		else if (code_point > ranges[mid].last)
+			low = mid + 1U;
+		else
+			return 1;
+	}
 	return 0;
 }
 
@@ -237,13 +306,25 @@ canvas_spacing_after(
 	if (index == 0U)
 		(void)text_cluster_add(&spacer->cluster, points[0]);
 	if (!canvas_invisible(points[index])) {
-		spacer->shown = 1;
-		if (canvas_cursive_script(points[index]))
-			spacer->cursive = 1;
+		if (!spacer->shown) {
+			spacer->base = points[index];
+			spacer->cursive = canvas_cursive_script(points[index]);
+			spacer->shown = 1;
+		}
 	}
 	joins = 0;
-	if (index + 1U < count)
+	if (index + 1U < count) {
 		joins = text_cluster_add(&spacer->cluster, points[index + 1U]);
+		if (joins && points[index] == ' ' &&
+		    points[index + 1U] >= 0x0600U && points[index + 1U] <= 0x097fU)
+			joins = 0;
+		else if (joins && spacer->shown &&
+		    points[index + 1U] >= 0x0900U && points[index + 1U] <= 0x097fU &&
+		    !(points[index + 1U] >= 0x0951U && points[index + 1U] <= 0x0954U) &&
+		    !(spacer->base >= 0x0900U && spacer->base <= 0x097fU) &&
+		    !(spacer->base >= 0x21U && spacer->base <= 0x40U))
+			joins = 0;
+	}
 
 	/* After a word, and after the cluster that ends here. */
 	space = 0.0;
@@ -252,6 +333,7 @@ canvas_spacing_after(
 	if (!joins) {
 		if (spacer->shown && !spacer->cursive)
 			space += spacer->letter;
+		spacer->base = 0U;
 		spacer->shown = 0;
 		spacer->cursive = 0;
 	}

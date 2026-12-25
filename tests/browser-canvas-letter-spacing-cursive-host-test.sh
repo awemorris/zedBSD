@@ -50,6 +50,13 @@ var cases = [
   ['arabic punct', '\u0645!\u0631', 10],
   ['arabic combining', '\u0645\u064e\u0631', 0],
   ['combining', 'e\u0301a', 20],
+  ['hanifi rohingya', '\ud803\udd00\ud803\udd01\ud803\udd02', 0],
+  ['latin plus arabic mark', 'a\u064bb', 20],
+  ['standalone arabic mark', '\u064e', 10],
+  ['adlam non-suppressed', '\ud83a\udd00\ud83a\udd01\ud83a\udd02', 30],
+  ['sogdian non-suppressed', '\ud803\udf30\ud803\udf31\ud803\udf32', 30],
+  ['unassigned syriac slot', 'a\u070eb', 30],
+  ['unassigned arabic math slot', 'a\ud83b\ude04b', 30],
 ];
 var bad = 0;
 for (var i = 0; i < cases.length; i++) {
