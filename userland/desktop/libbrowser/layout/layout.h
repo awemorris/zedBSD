@@ -255,6 +255,15 @@ struct layout_line_store {
 #define LAYOUT_WRITABLE_YES	1	/* found to be written when it was made, or marked so before the layout */
 #define LAYOUT_WRITABLE_LATE	2	/* not found, and written by the layout (counted once) */
 
+/*
+ * A collapsed vertical margin kept as its largest positive and most negative
+ * contributions (pos >= 0, neg <= 0), so further collapsing stays exact.
+ */
+struct layout_margin_collapse {
+	layout_unit pos;
+	layout_unit neg;
+};
+
 /* What a layout of an item made of the item's own box, for another tree to put back without laying it out. */
 struct layout_memo_out {
 	layout_unit width;
@@ -262,8 +271,8 @@ struct layout_memo_out {
 	layout_unit margin[4];
 	layout_unit border[4];
 	layout_unit padding[4];
-	layout_unit collapsed_top;
-	layout_unit collapsed_bottom;
+	struct layout_margin_collapse collapsed_top;
+	struct layout_margin_collapse collapsed_bottom;
 	/* The item's first and last baselines below its content box's top, and which of them there are (layout_inner_baselines). */
 	layout_unit first_baseline;
 	layout_unit last_baseline;
@@ -586,8 +595,8 @@ struct layout_box {
 	layout_unit padding[4];
 
 	/* The margins after collapsing with the first and last children. */
-	layout_unit collapsed_top;
-	layout_unit collapsed_bottom;
+	struct layout_margin_collapse collapsed_top;
+	struct layout_margin_collapse collapsed_bottom;
 
 	/* Whether a child in the flow keeps the box's top and bottom margins apart (a child whose margins do not collapse through it). */
 	unsigned char margins_apart;
@@ -1815,6 +1824,13 @@ struct layout_box *layout_rendered_legend(const struct layout_box *box);
 
 /* Tells whether a box starts a block formatting context of its own (block.c). */
 int layout_owns_context(const struct layout_box *box);
+
+/* Collapsed vertical margin helpers and empty-block pass-through check (block.c). */
+struct layout_margin_collapse layout_margin_from(layout_unit margin);
+struct layout_margin_collapse layout_margin_zero(void);
+struct layout_margin_collapse layout_margin_combine(struct layout_margin_collapse first, struct layout_margin_collapse second);
+layout_unit layout_margin_value(struct layout_margin_collapse margin);
+int layout_margins_collapse_through(const struct layout_box *box);
 
 layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);

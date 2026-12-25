@@ -3982,7 +3982,7 @@ static const char prelude_source_14[] =
 	"    function now() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }\n"
 	"    function elapsed(state) { return state.held >= 0 ? state.held : now() - state.origin; }\n"
 	"    // The time of all its iterations (none for an infinite count), and the iteration it is in at a time it has run (0 before its delay).\n"
-	"    function span(state) { return state.iterations >= 0 ? state.duration * state.iterations : Infinity; }\n"
+	"    function span(state) { return state.duration === 0 ? 0 : (state.iterations >= 0 ? state.duration * state.iterations : Infinity); }\n"
 	"    function iteration(state, at) { return at > state.delay && state.duration > 0 ? FLOOR((at - state.delay) / state.duration) : 0; }\n"
 	"    // Sets the timer of the next iteration a started animation begins while it runs: the one after the last told, or at once the one it is\n"
 	"    // in when its time went past more than one (one event for them).\n"
@@ -4188,9 +4188,9 @@ static const char prelude_source_14[] =
 	"  (function () {\n"
 	"    var SAFE_TRANSITION_EVENT = g.TransitionEvent;\n"
 	"    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);\n"
-	"    var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);\n"
-	"    // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.\n";
+	"    var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);\n";
 static const char prelude_source_15[] =
+	"    // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.\n"
 	"    var running = new SAFE_MAP(), runningCount = 0, waits = 0;\n"
 	"    function fire(element, type, property, seconds) {\n"
 	"      native.animationCatchUp();\n"
@@ -4453,9 +4453,9 @@ static const char prelude_source_15[] =
 	"      target = native.elementTarget(link, null);\n"
 	"      u = resolveURL(href);\n"
 	"      if (u === null) return;\n"
-	"      download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;\n"
-	"      if (download !== null) {\n";
+	"      download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;\n";
 static const char prelude_source_16[] =
+	"      if (download !== null) {\n"
 	"        fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });\n"
 	"        return;\n"
 	"      }\n"
@@ -4726,9 +4726,9 @@ static const char prelude_source_16[] =
 	"        checkReceiver(this);\n"
 	"        return { brands: values.brands(), mobile: false, platform: osName };\n"
 	"      }\n"
-	"    }\n"
-	"    // The members in the order the interface lists them, the constructor last.\n";
+	"    }\n";
 static const char prelude_source_17[] =
+	"    // The members in the order the interface lists them, the constructor last.\n"
 	"    delete NavigatorUAData.prototype.constructor;\n"
 	"    Object.defineProperties(NavigatorUAData.prototype, {\n"
 	"      brands: { enumerable: true }, mobile: { enumerable: true }, platform: { enumerable: true },\n"
@@ -4985,9 +4985,9 @@ static const char prelude_source_17[] =
 	"    // name: [state, the name the status reports] or a string, the refusal.\n"
 	"    var ANSWERS = {\n"
 	"      __proto__: null,\n"
-	"      'geolocation': ['prompt', 'geolocation'], 'notifications': ['prompt', 'notifications'], 'midi': ['prompt', 'midi'],\n"
-	"      'camera': ['prompt', 'video_capture'], 'microphone': ['prompt', 'audio_capture'], 'background-fetch': ['granted', 'background_fetch'],\n";
+	"      'geolocation': ['prompt', 'geolocation'], 'notifications': ['prompt', 'notifications'], 'midi': ['prompt', 'midi'],\n";
 static const char prelude_source_18[] =
+	"      'camera': ['prompt', 'video_capture'], 'microphone': ['prompt', 'audio_capture'], 'background-fetch': ['granted', 'background_fetch'],\n"
 	"      'background-sync': ['granted', 'background_sync'], 'persistent-storage': ['prompt', 'durable_storage'],\n"
 	"      'accelerometer': ['granted', 'sensors'], 'gyroscope': ['granted', 'sensors'], 'magnetometer': ['granted', 'sensors'],\n"
 	"      'screen-wake-lock': ['granted', 'screen_wake_lock'], 'display-capture': ['prompt', 'display_capture'],\n"
@@ -5228,10 +5228,10 @@ static const char prelude_source_18[] =
 	"    get height() { vvCheck(this); return native.fullyActive() ? native.viewportExact()[1] : 0; }\n"
 	"    get scale() { vvCheck(this); return native.fullyActive() ? 1 : 0; }\n"
 	"  }\n"
-	"  vvHandlerAttribute(VisualViewport.prototype, 'resize');\n"
-	"  vvHandlerAttribute(VisualViewport.prototype, 'scroll');\n"
-	"  vvHandlerAttribute(VisualViewport.prototype, 'scrollend');\n";
+	"  vvHandlerAttribute(VisualViewport.prototype, 'resize');\n";
 static const char prelude_source_19[] =
+	"  vvHandlerAttribute(VisualViewport.prototype, 'scroll');\n"
+	"  vvHandlerAttribute(VisualViewport.prototype, 'scrollend');\n"
 	"  tag(VisualViewport, 'VisualViewport');\n"
 	"  def(g, 'VisualViewport', VisualViewport);\n"
 	"  native.setViewportHook(function () {\n"
@@ -5518,9 +5518,9 @@ static const char prelude_source_19[] =
 	"    // An unsigned long limited to only positive numbers with fallback: 0, a value that does not parse and one above 2147483647 read and\n"
 	"    // write as the default.\n"
 	"    function positive(P, prop, a, fallback) {\n"
-	"      accessor(P, prop, function () {\n"
-	"        var m = /^[ \\t\\n\\f\\r]*\\+?([0-9]+)/.exec(this.getAttribute(a)), n = m === null ? 0 : Number(m[1]);\n";
+	"      accessor(P, prop, function () {\n";
 static const char prelude_source_20[] =
+	"        var m = /^[ \\t\\n\\f\\r]*\\+?([0-9]+)/.exec(this.getAttribute(a)), n = m === null ? 0 : Number(m[1]);\n"
 	"        return n >= 1 && n <= 2147483647 ? n : fallback;\n"
 	"      }, function (v) { v = v >>> 0; this.setAttribute(a, String(v >= 1 && v <= 2147483647 ? v : fallback)); });\n"
 	"    }\n"
@@ -5773,11 +5773,11 @@ static const char prelude_source_20[] =
 	"      if (n !== n) { f.badInput = true; return f; }\n"
 	"      lo = parse(type, attr(el, 'min'));\n"
 	"      hi = parse(type, attr(el, 'max'));\n"
-	"      if (type === 'time' && lo === lo && hi === hi && lo > hi) {\n"
+	"      if (type === 'time' && lo === lo && hi === hi && lo > hi) {\n";
+static const char prelude_source_21[] =
 	"        f.rangeUnderflow = f.rangeOverflow = n < lo && n > hi;\n"
 	"      } else {\n"
-	"        f.rangeUnderflow = lo === lo && n < lo;\n";
-static const char prelude_source_21[] =
+	"        f.rangeUnderflow = lo === lo && n < lo;\n"
 	"        f.rangeOverflow = hi === hi && n > hi;\n"
 	"      }\n"
 	"      // Whether the value is between steps is decided where stepUp() decides it.\n"
@@ -6060,9 +6060,9 @@ static const char prelude_source_21[] =
 	"    if (Entry) Object.setPrototypeOf(PerformancePaintTiming.prototype, Entry.prototype);\n"
 	"    tag(PerformancePaintTiming, 'PerformancePaintTiming');\n"
 	"    var paints = [];\n"
-	"    function list(entries) {\n"
-	"      var l = Object.create(g.PerformanceObserverEntryList ? g.PerformanceObserverEntryList.prototype : Object.prototype);\n";
+	"    function list(entries) {\n";
 static const char prelude_source_22[] =
+	"      var l = Object.create(g.PerformanceObserverEntryList ? g.PerformanceObserverEntryList.prototype : Object.prototype);\n"
 	"      hidden(l, 'getEntries', function getEntries() { return entries.slice(); });\n"
 	"      hidden(l, 'getEntriesByType', function getEntriesByType(t) { return entries.filter(function (e) { return e.entryType === String(t); }); });\n"
 	"      hidden(l, 'getEntriesByName', function getEntriesByName(n, t) {\n"
@@ -6345,11 +6345,11 @@ static const char prelude_source_22[] =
 	"      value = options.type;\n"
 	"      if (value !== undefined) init.type = `${value}`;\n"
 	"      return init;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_23[] =
 	"    class PerformanceObserver extends Native {\n"
 	"      constructor(callback) {\n"
-	"        super(callback);\n";
-static const char prelude_source_23[] =
+	"        super(callback);\n"
 	"        WEAK_MAP_SET(CALLBACKS, this, { f: callback, t: native.incumbent() });\n"
 	"        hidden(this, '_lcpPending', []);\n"
 	"        hidden(this, '_lcpQueued', false);\n"

@@ -1455,7 +1455,8 @@ flex_memo_answer_check(
 	b = &made->out;
 	if (a->width == b->width && a->height == b->height && memcmp(a->margin, b->margin, sizeof(a->margin)) == 0 &&
 	    memcmp(a->border, b->border, sizeof(a->border)) == 0 && memcmp(a->padding, b->padding, sizeof(a->padding)) == 0 &&
-	    a->collapsed_top == b->collapsed_top && a->collapsed_bottom == b->collapsed_bottom && a->baselines == b->baselines &&
+	    a->collapsed_top.pos == b->collapsed_top.pos && a->collapsed_top.neg == b->collapsed_top.neg &&
+	    a->collapsed_bottom.pos == b->collapsed_bottom.pos && a->collapsed_bottom.neg == b->collapsed_bottom.neg && a->baselines == b->baselines &&
 	    a->first_baseline == b->first_baseline && a->last_baseline == b->last_baseline && a->grid_content == b->grid_content &&
 	    a->control_baseline == b->control_baseline && a->has_baseline == b->has_baseline &&
 	    (!a->min_content_known || (b->min_content_known && a->min_content == b->min_content && (!table || a->min_content_box == b->min_content_box))))

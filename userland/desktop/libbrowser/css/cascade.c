@@ -632,6 +632,9 @@ struct cascade_work {
 	const struct dom_node *apply_tree;
 	/* While the animations are applied: the properties an !important declaration sets, by cascade_animation_key (NULL: none). */
 	const unsigned char *animation_held;
+	/* While the animations are applied: the sorted matches of the element being styled, for revert in keyframes. */
+	const struct cascade_match *animation_matches;
+	size_t animation_match_count;
 	/* The custom property declarations the animations of the element being styled show now (the cascade is computed again with them), and whether that second computation runs. */
 	const struct css_declaration *anim_customs[CASCADE_ANIM_CUSTOMS];
 	int anim_custom_count;
@@ -1585,6 +1588,7 @@ static int cascade_animation_group(int property);
 static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
+static void cascade_animation_apply_decl(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
 static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
 static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
@@ -6964,10 +6968,6 @@ cascade_compute(
 	if (((1 << pseudo) & CASCADE_PSEUDO_VALUE) != 0)
 		cascade_gauge_size(element, style, matches, list.count);
 
-	/* The lists are no longer needed. */
-	wb_vector_release(&list);
-	wb_arena_release(&scratch);
-
 	/* A side of no style (none or hidden) has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
 		style->border_width_cascaded[side] = style->border_width[side];
@@ -6986,6 +6986,8 @@ cascade_compute(
 	/* The opacity and filters an @keyframes animation gives; the style keeps which properties the animations leave. */
 	memcpy(style->animation_held, held, sizeof(held));
 	engine->work.animation_held = any_held ? held : NULL;
+	engine->work.animation_matches = matches;
+	engine->work.animation_match_count = list.count;
 
 	/*
 	 * The animations start from the size the element shows without them (when the cascade is made again, the one the motions left)
@@ -7000,6 +7002,12 @@ cascade_compute(
 	cascade_animation(engine, element, style, parent, pseudo);
 	engine->work.font_parent_shown = 0;
 	engine->work.animation_held = NULL;
+	engine->work.animation_matches = NULL;
+	engine->work.animation_match_count = 0U;
+
+	/* The match list and scratch arena are no longer needed. */
+	wb_vector_release(&list);
+	wb_arena_release(&scratch);
 
 	/*
 	 * A size an animation gives is the one shown and the one the transitions compare (it follows the size the parent shows); without
@@ -7104,6 +7112,14 @@ cascade_compute(
 			style->display = CSS_DISPLAY_INLINE_BLOCK;
 		else if (style->display == CSS_DISPLAY_CONTENTS)
 			style->display = CSS_DISPLAY_NONE;
+	}
+
+	/* A textarea's visible overflow computes to auto on each axis. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA) {
+		if (style->overflow_x == CSS_OVERFLOW_VISIBLE)
+			style->overflow_x = CSS_OVERFLOW_AUTO;
+		if (style->overflow_y == CSS_OVERFLOW_VISIBLE)
+			style->overflow_y = CSS_OVERFLOW_AUTO;
 	}
 
 	/* A horizontal cell of a vertical table is not laid out in a flow of its own (the table lays its cells out in its own). */
@@ -20787,6 +20803,10 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_NUMBER) {
 			style->line_height.unit = CSS_UNIT_NUMBER;
 			style->line_height.value = value->number;
+			if (!isfinite(style->line_height.value))
+				style->line_height.value = style->line_height.value < 0.0f ? 0.0f : FLT_MAX;
+			else if (style->line_height.value < 0.0f)
+				style->line_height.value = 0.0f;
 		} else {
 			/*
 			 * The root's rlh is the line height of the initial font (in the root's zoom, which rlh is divided by), not
@@ -23175,7 +23195,7 @@ cascade_animation_opacity(
 				continue;
 			given = 1;
 			*scratch = *style;
-			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+			cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
 			if (cascade_animation_composite(animation, frame) != 0)
 				scratch->opacity += style->opacity;
 			if (frame->offset <= progress && frame->offset >= from_offset) {
@@ -23295,7 +23315,7 @@ cascade_animation_frame(
 		if (!has)
 			*out = *style;
 		has = 1;
-		cascade_apply(engine, out, parent, &frame->declarations[declaration]);
+		cascade_animation_apply_decl(engine, out, parent, &frame->declarations[declaration]);
 	}
 	composite = has ? cascade_animation_composite(animation, frame) : 0;
 	if (composite != 0 && channel < 0)
@@ -23946,6 +23966,46 @@ cascade_animation_group(
 	}
 }
 
+/* Applies one keyframe declaration, resolving revert to the user-agent origin and revert-layer to the underlying style. */
+static void
+cascade_animation_apply_decl(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_declaration *declaration)
+{
+	const struct cascade_match *matches;
+	size_t count;
+	size_t index;
+	int target;
+	int property;
+
+	/* revert-layer rolls back the animation origin to the underlying cascaded style already in style. */
+	if (declaration->value.kind == CSS_VALUE_UNSET && declaration->value.keyword == 2)
+		return;
+
+	/* revert rolls back both animation and author origins to the user-agent origin (or unset when none applies). */
+	if (declaration->value.kind == CSS_VALUE_UNSET && declaration->value.keyword == 1) {
+		cascade_apply(engine, style, parent, declaration);
+		matches = engine->work.animation_matches;
+		count = engine->work.animation_match_count;
+		if (matches == NULL || count == 0U)
+			return;
+		target = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+		for (index = 0U; index < count; index++) {
+			if (matches[index].rank != RANK_USER_AGENT)
+				continue;
+			property = cascade_margin_property(matches[index].declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+			if (property == target)
+				cascade_apply(engine, style, parent, matches[index].declaration);
+		}
+		return;
+	}
+
+	/* Ordinary declaration or unset applies directly. */
+	cascade_apply(engine, style, parent, declaration);
+}
+
 /* Whether a keyframe sets a group of cascade_animation_others; with apply, applies its declarations of it to a style. */
 static int
 cascade_animation_group_frame(
@@ -23966,7 +24026,7 @@ cascade_animation_group_frame(
 		has = 1;
 		if (!apply)
 			return 1;
-		cascade_apply(engine, style, parent, &frame->declarations[declaration]);
+		cascade_animation_apply_decl(engine, style, parent, &frame->declarations[declaration]);
 	}
 	return has;
 }
@@ -25416,7 +25476,7 @@ cascade_animation_one(
 				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, style, property))
 					continue;
 				*scratch = *style;
-				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
 				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
 					from_offset = frame->offset;
 					found_from = 1;
@@ -25476,7 +25536,7 @@ cascade_animation_one(
 				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, style, property))
 					continue;
 				*scratch = *style;
-				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
 				from_tracks = pass == 0 ? scratch->columns : scratch->rows;
 				to_tracks = from_tracks;
 				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
@@ -29020,6 +29080,8 @@ cascade_nonnegative(
 		return length;
 
 	if (length.unit == CSS_UNIT_PX && length.value < 0.0f)
+		length.value = 0.0f;
+	if (length.unit == CSS_UNIT_PERCENT && length.offset == 0.0f && length.value < 0.0f)
 		length.value = 0.0f;
 	return length;
 }

@@ -11242,10 +11242,6 @@ values_time_token(
 		*seconds = (float)(token->number / 1000.0);
 		return 1;
 	}
-	if (token->type == CSS_TOKEN_NUMBER && token->number == 0) {
-		*seconds = 0.0f;
-		return 1;
-	}
 	return 0;
 }
 
