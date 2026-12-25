@@ -50,6 +50,8 @@ static int linebreak_is_cjk_letter(uint32_t c);
 static int linebreak_is_emoji(uint32_t c);
 static int linebreak_is_ri(uint32_t c);
 static int linebreak_is_emoji_extend(uint32_t c);
+static int linebreak_joins_ideograph(uint32_t before, uint32_t after);
+static int linebreak_is_ideographic(uint32_t c);
 static enum linebreak_hangul_class linebreak_hangul_class(uint32_t c);
 static int linebreak_hangul_no_break(enum linebreak_hangul_class before, enum linebreak_hangul_class after);
 static int linebreak_no_break_before(uint32_t c);
@@ -145,7 +147,7 @@ text_break_between(
 	    (before >= 0x1f3fbU && before <= 0x1f3ffU) ||
 	    linebreak_is_emoji(before) || linebreak_is_emoji(after)) {
 		space = text_is_space(after);
-		if (!space && after != '-')
+		if (!space && after != '-' && !linebreak_joins_ideograph(before, after))
 			return 1;
 	}
 
@@ -166,8 +168,8 @@ text_break_previous(
 		return code_point;
 	}
 
-	/* VS16 and combining enclosing keycap inherit the base character's line-break class (UAX #14 LB9). */
-	if (code_point == 0xfe0fU || code_point == 0x20e3U)
+	/* VS16, the combining enclosing keycap and the tags of a flag inherit the base character's line-break class (UAX #14 LB9). */
+	if (code_point == 0xfe0fU || code_point == 0x20e3U || (code_point >= 0xe0020U && code_point <= 0xe007fU))
 		return before;
 	if (code_point != '-' || (before >= '0' && before <= '9') || ((before | 0x20U) >= 'a' && (before | 0x20U) <= 'z'))
 		return code_point;
@@ -384,9 +386,61 @@ linebreak_is_emoji_extend(
 {
 	if (c >= 0x1f3fbU && c <= 0x1f3ffU)
 		return 1;
-	if (c == 0xfe0fU || c == 0x20e3U)
+	if (c == 0xfe0fU || c == 0x20e3U || (c >= 0xe0020U && c <= 0xe007fU))
 		return 1;
 	return 0;
+}
+
+/*
+ * Tells whether an ideograph or an emoji stays with the character beside it:
+ * a quotation mark on either side (UAX #14 LB19), a vertical bar or a zero
+ * width space after it (LB21, LB7), a currency, plus or backslash sign before
+ * it and a percent, degree or cent sign after it (LB23a).
+ */
+static int
+linebreak_joins_ideograph(
+	uint32_t before,
+	uint32_t after)
+{
+	/* The marks that stay whatever is on the other side. */
+	if (linebreak_is_quote(before) || linebreak_is_quote(after) || after == '|' || after == 0x200bU)
+		return 1;
+
+	/* The signs before a number, and those after one. */
+	switch (before) {
+	case '$':
+	case '+':
+	case '\\':
+	case 0x00a3U:	/* pound sign */
+	case 0x00a5U:	/* yen sign */
+	case 0x20acU:	/* euro sign */
+	case 0xff04U:	/* fullwidth dollar sign */
+		return linebreak_is_ideographic(after);
+	default:
+		break;
+	}
+	switch (after) {
+	case '%':
+	case 0x00a2U:	/* cent sign */
+	case 0x00b0U:	/* degree sign */
+	case 0x2030U:	/* per mille sign */
+	case 0xff05U:	/* fullwidth percent sign */
+		return linebreak_is_ideographic(before);
+	default:
+		break;
+	}
+
+	/* Nothing else keeps them together. */
+	return 0;
+}
+
+/* Tells whether a code point is an ideograph, a kana, a hangul syllable or an emoji with its modifier (not a flag's half). */
+static int
+linebreak_is_ideographic(
+	uint32_t c)
+{
+	return linebreak_is_cjk_letter(c) || linebreak_hangul_class(c) != LINEBREAK_HANGUL_NONE || linebreak_is_emoji(c) ||
+	    (c >= 0x1f3fbU && c <= 0x1f3ffU);
 }
 
 /* Tells whether a CJK code point is a letter (an ideograph, kana, hangul or a fullwidth letter or digit), not punctuation. */
