@@ -107,6 +107,7 @@ static int boot_number(const char *name, unsigned *number);
 static int number_parse(const char *text, unsigned *number);
 static int order_read(uint16_t *order, size_t *count);
 static int order_write(const uint16_t *order, size_t count);
+static int order_place(unsigned number, int first);
 static int entry_numbers(unsigned *numbers, size_t capacity, size_t *count);
 static int entry_read(unsigned number, uint8_t *option, size_t capacity, size_t *size);
 static int entry_describe(const uint8_t *option, size_t size, struct boot_entry *entry);
@@ -392,6 +393,92 @@ order_write(
 		return error;
 
 	/* Succeeded: the firmware boots in the new order. */
+	return 0;
+}
+
+/*
+ * Puts one entry into BootOrder: with first set at its front, and otherwise
+ * at its end unless the order holds it already.  Says why on stderr.
+ */
+static int
+order_place(
+	unsigned number,
+	int first)
+{
+	uint16_t order[BOOT_ORDER_MAX];
+	uint16_t placed[BOOT_ORDER_MAX];
+	size_t count;
+	size_t placed_count;
+	size_t index;
+	int present;
+	int same;
+	int error;
+
+	/* Reads the order the entry joins. */
+	error = order_read(order, &count);
+	if (error != 0) {
+		fprintf(stderr, "efiboot: BootOrder: %s\n", strerror(error));
+		return error;
+	}
+
+	/* Looks for the entry in the order. */
+	present = 0;
+	for (index = 0; index < count; index++) {
+		if (order[index] == number)
+			present = 1;
+	}
+
+	/* Refuses an order that has no room left for an entry it does not hold. */
+	if (!present && count == BOOT_ORDER_MAX) {
+		fprintf(stderr, "efiboot: BootOrder is full\n");
+		return ENOSPC;
+	}
+
+	/* Builds the order wanted: the entry first and once, or appended when it is missing. */
+	placed_count = 0;
+	if (first) {
+		placed[placed_count++] = (uint16_t)number;
+		for (index = 0; index < count; index++) {
+			if (order[index] != number)
+				placed[placed_count++] = order[index];
+		}
+	} else {
+		memcpy(placed, order, count * sizeof(order[0]));
+		placed_count = count;
+		if (!present)
+			placed[placed_count++] = (uint16_t)number;
+	}
+
+	/* Leaves an order that is right already, sparing the firmware's flash a write. */
+	if (placed_count == count) {
+		same = memcmp(placed, order, count * sizeof(order[0]));
+		if (same == 0)
+			return 0;
+	}
+
+	/* Stores the order. */
+	error = order_write(placed, placed_count);
+	if (error != 0) {
+		fprintf(stderr, "efiboot: BootOrder: %s\n", strerror(error));
+		return error;
+	}
+
+	/* Reads a new front back, to know the firmware kept what was written. */
+	if (first) {
+		error = order_read(order, &count);
+		if (error != 0) {
+			fprintf(stderr, "efiboot: BootOrder: read back: %s\n", strerror(error));
+			return error;
+		}
+
+		/* Only the front matters: a firmware may add or drop other entries. */
+		if (count == 0 || order[0] != number) {
+			fprintf(stderr, "efiboot: BootOrder: the firmware did not keep Boot%04X first\n", number);
+			return EIO;
+		}
+	}
+
+	/* Succeeded: the order holds the entry where it was asked for. */
 	return 0;
 }
 
@@ -1194,11 +1281,13 @@ command_list(
 
 /*
  * Creates, or finds, the boot entry for a loader on a GPT partition and
- * puts it at the end of BootOrder.
+ * puts it into BootOrder.
  *
  * An entry with the same device path is used again instead of making a
- * second one.  -l names the label (zedBSD by default) and -n makes the
- * next boot take the entry once.
+ * second one.  -l names the label (zedBSD by default), -n makes the next
+ * boot take the entry once, and -p puts the entry first in BootOrder.
+ * Without -p a new entry goes to the end and one already in the order
+ * stays where it is.
  */
 static int
 command_create(
@@ -1208,7 +1297,6 @@ command_create(
 	static uint8_t option[LOAD_OPTION_MAX];
 	static uint8_t existing[LOAD_OPTION_MAX];
 	static unsigned numbers[BOOT_ORDER_MAX];
-	uint16_t order[BOOT_ORDER_MAX];
 	uint8_t path[HARD_DRIVE_NODE_SIZE + 4U + (LOADER_PATH_MAX + 1U) * 2U + 4U];
 	struct dp_part partition;
 	struct boot_entry entry;
@@ -1222,11 +1310,12 @@ command_create(
 	size_t option_size;
 	size_t existing_size;
 	size_t count;
-	size_t order_count;
 	size_t index;
 	int set_next;
+	int put_first;
 	int labeled;
 	int next_named;
+	int first_named;
 	int found;
 	int same;
 	int error;
@@ -1235,15 +1324,21 @@ command_create(
 	/* Reads the options before the three operands. */
 	label = DEFAULT_LABEL;
 	set_next = 0;
+	put_first = 0;
 	while (argc > 0 && argv[0][0] == '-') {
 		labeled = strcmp(argv[0], "-l");
 		next_named = strcmp(argv[0], "-n");
+		first_named = strcmp(argv[0], "-p");
 		if (labeled == 0 && argc > 1) {
 			label = argv[1];
 			argc -= 2;
 			argv += 2;
 		} else if (next_named == 0) {
 			set_next = 1;
+			argc -= 1;
+			argv += 1;
+		} else if (first_named == 0) {
+			put_first = 1;
 			argc -= 1;
 			argv += 1;
 		} else {
@@ -1333,35 +1428,10 @@ command_create(
 		}
 	}
 
-	/* Puts the entry at the end of BootOrder when it is not in it yet. */
-	error = order_read(order, &order_count);
-	if (error != 0) {
-		fprintf(stderr, "efiboot: BootOrder: %s\n", strerror(error));
+	/* Puts the entry into BootOrder, at its front when -p asks. */
+	error = order_place(number, put_first);
+	if (error != 0)
 		return error;
-	}
-
-	/* Looks for the entry in the order. */
-	for (index = 0; index < order_count; index++) {
-		if (order[index] == number)
-			break;
-	}
-
-	/* Appends an entry the order does not hold. */
-	if (index == order_count) {
-		/* Refuses an order that has no room left. */
-		if (order_count == BOOT_ORDER_MAX) {
-			fprintf(stderr, "efiboot: BootOrder is full\n");
-			return ENOSPC;
-		}
-
-		/* Appends the entry and stores the order. */
-		order[order_count] = (uint16_t)number;
-		error = order_write(order, order_count + 1U);
-		if (error != 0) {
-			fprintf(stderr, "efiboot: BootOrder: %s\n", strerror(error));
-			return error;
-		}
-	}
 
 	/* Makes the next boot take the entry, when asked. */
 	if (set_next) {
@@ -1711,7 +1781,7 @@ usage(
 	/* Writes one line for each command. */
 	fprintf(stderr,
 		"usage: efiboot list\n"
-		"       efiboot create [-l label] [-n] disk partition loader\n"
+		"       efiboot create [-l label] [-n] [-p] disk partition loader\n"
 		"       efiboot delete XXXX\n"
 		"       efiboot order XXXX[,XXXX...]\n"
 		"       efiboot next XXXX\n"

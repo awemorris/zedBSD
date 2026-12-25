@@ -236,6 +236,23 @@ page_selector_engine(
 }
 
 /*
+ * Brings the states of the user's doings up to date for
+ * bind_host.user_states_settle, as page_update_styles does before the
+ * styles are looked at: what left the page loses them, and the focus's
+ * follow what moved.
+ */
+void
+page_user_states_settle(
+	void *context)
+{
+	struct page *page;
+
+	page = context;
+	page_user_sweep(page);
+	page_focus_settle(page);
+}
+
+/*
  * Finds the geometry of an element's ::before or ::after box for
  * bind_host.pseudo_box (0 when the element has no such box).
  */

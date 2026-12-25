@@ -83,7 +83,8 @@
  *
  * --key=K[,K...] (--run) presses and lets go of each key in turn at the
  * focused element (after the --click), the page settling after each: a
- * name of main_key_names, Space, or one printable character, after any of
+ * name of main_key_names (a modifier key named there comes without its bit, as the
+ * seat tells the modifiers after the key), Space, or one printable character, after any of
  * shift+, ctrl+, alt+ and meta+, and hold+ for a key held down, which repeats
  * MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.  A word press@X:Y
  * in the list presses and lets go of the mouse's button at that place of the
@@ -203,7 +204,7 @@ struct main_options {
 /* The keys --key knows by name, whose DOM key and code are the name and which type nothing. */
 static const char *const main_key_names[] = {
 	"Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft",
-	"ArrowRight", "Home", "End", "PageUp", "PageDown", NULL
+	"ArrowRight", "Home", "End", "PageUp", "PageDown", "Control", "Alt", "Meta", "Shift", NULL
 };
 
 /*

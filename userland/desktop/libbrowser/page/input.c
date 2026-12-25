@@ -100,6 +100,7 @@ static struct dom_node *input_key_target(struct page *page);
 static int input_scrolls_around(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static int input_ring_always(const struct dom_element *element);
+static int input_key_chord(const struct bind_key *key);
 static struct dom_element *input_focus_held(struct page *page);
 static void input_focus_states(struct page *page);
 static struct dom_document *input_focus_document(struct page *page);
@@ -437,13 +438,18 @@ page_key_event(
 	struct dom_element *focused;
 	struct dom_element *editing;
 	struct bind_key told;
+	int chord;
 	int differs;
 	int error;
 
-	/* A key pressed takes the focus back from the mouse, and the focused element shows it, before the listeners hear of the key. */
+	/*
+	 * A key pressed takes the focus back from the mouse, and the focused element shows it, before the listeners hear of
+	 * the key; a shortcut of Control, Alt or Meta does neither.
+	 */
 	*canceled = 0;
 	differs = strcmp(type, "keydown");
-	if (differs == 0) {
+	chord = input_key_chord(key);
+	if (differs == 0 && !chord) {
 		page->focus_from_mouse = 0;
 		focused = input_focused(page);
 		if (focused != NULL && !page->focus_visible && !page->focus_ring_off) {
@@ -1545,8 +1551,8 @@ page_compose_session(
  * element of the document that can be focused and is drawn (the page is
  * laid out to tell, as Chromium does; a page that cannot be laid out yet is
  * taken as drawing it), without moving a text control's caret.  The ring
- * shows as asked, or for a text control, or when it showed where the focus
- * was.
+ * shows as asked; unasked, it shows for an element that takes text or is a
+ * select, and for another one unless the focus last came from the mouse.
  */
 int
 page_focus_host(
@@ -3273,6 +3279,34 @@ page_input_target_at(
 	int *blank)
 {
 	return input_element_at(page, x, y, 1, make, target, blank);
+}
+
+/*
+ * Tells whether a key belongs to a shortcut: it is pressed with Control, Alt
+ * or Meta held, or it is one of those keys itself (the seat tells the
+ * modifiers after the key, so its own press comes without them).
+ */
+static int
+input_key_chord(
+	const struct bind_key *key)
+{
+	static const char *const names[] = { "Control", "Alt", "Meta", NULL };
+	size_t at;
+	int differs;
+
+	/* One of the modifiers held. */
+	if ((key->modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 1;
+
+	/* One of the modifier keys itself. */
+	for (at = 0; names[at] != NULL; at++) {
+		differs = strcmp(key->key, names[at]);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Succeeded: a key of its own. */
+	return 0;
 }
 
 /* Finds where the keys go: the focused element, or the body, or the root element. */

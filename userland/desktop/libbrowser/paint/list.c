@@ -145,12 +145,15 @@
  */
 #define LIST_PLACEHOLDER_COLOR	0xff757575U
 
-/* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill and mark, and a list's rows. */
+/* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill, mark, disabled variants, and a list's rows. */
 struct list_control_colors {
 	uint32_t frame;
 	uint32_t field;
 	uint32_t checked;
 	uint32_t mark;
+	uint32_t disabled_frame;
+	uint32_t disabled_field;
+	uint32_t disabled_checked;
 	uint32_t row_chosen;
 	uint32_t row_chosen_text;
 	uint32_t row_disabled_text;
@@ -160,10 +163,12 @@ struct list_control_colors {
 
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
-	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
+	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
+	0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
 };
 static const struct list_control_colors list_control_dark = {
-	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
+	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
+	0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
 };
 
 /*
@@ -7591,15 +7596,20 @@ list_control(
 		height = bottom - top;
 	}
 
+	/* Outer box shadows go under the control box. */
+	list_shadows(walk, box, 0);
+
 	/* A checkbox or a radio button is drawn as the platform draws one. */
 	if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
 		list_check(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
 	/* So is a slider, in place of its own background and borders. */
 	if (box->control == DOM_CONTROL_RANGE && box->style->appearance != CSS_APPEARANCE_NONE) {
 		list_range_clipped(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
@@ -7623,6 +7633,9 @@ list_control(
 	area.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	area.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
 	list_background_image(walk, box, &area, &painting, NULL);
+
+	/* Inset box shadows go over the background and under the borders and text. */
+	list_inset_shadows(walk, box, 0);
 
 	/* The platform's one pixel frame, or the style's borders. */
 	native = list_control_native(box);
@@ -7670,7 +7683,8 @@ list_control_native(
 /*
  * Draws a checkbox or a radio button in the middle of its border box, as
  * large as the shorter side: a white square with a gray frame, filled with
- * blue and marked in white when it is checked, as Chromium's look.
+ * blue and marked in white when checked or indeterminate (a horizontal bar
+ * that overrides checked on checkboxes), and muted gray when disabled.
  */
 static void
 list_check(
@@ -7683,33 +7697,51 @@ list_check(
 	const struct dom_element *element;
 	uint32_t accent;
 	uint32_t fill;
+	uint32_t frame;
+	uint32_t field;
 	layout_unit pixel;
 	layout_unit side;
 	layout_unit mark;
+	layout_unit bar_width;
+	layout_unit bar_height;
 	layout_unit x;
 	layout_unit y;
 	int checked;
+	int indeterminate;
+	int filled;
 	int disabled;
 	int dark;
 
-	/* Whether it is checked. */
+	/* Reads the control's checked, indeterminate and disabled states. */
 	checked = 0;
+	indeterminate = 0;
 	disabled = 0;
 	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)box->node;
 		checked = dom_control_checked(element);
+		if (box->control == DOM_CONTROL_CHECKBOX && element->control != NULL)
+			indeterminate = element->control->indeterminate;
 		disabled = dom_element_disabled(element);
 	}
+	filled = checked || indeterminate;
 
-	/* The colors of the control's color scheme; accent-color fills a checked one that is not disabled, in the scheme whose mark shows on it. */
+	/* Picks the palette for the color scheme, disabled state, and accent-color. */
 	colors = box->style->scheme_dark ? &list_control_dark : &list_control_light;
-	fill = colors->checked;
-	if (checked && !disabled && box->style->accent_set) {
-		dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
-		colors = &list_control_light;
-		if (dark)
-			colors = &list_control_dark;
-		fill = accent;
+	if (disabled) {
+		fill = colors->disabled_checked;
+		frame = colors->disabled_frame;
+		field = colors->disabled_field;
+	} else {
+		fill = colors->checked;
+		frame = colors->frame;
+		field = colors->field;
+		if (filled && box->style->accent_set) {
+			dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
+			colors = &list_control_light;
+			if (dark)
+				colors = &list_control_dark;
+			fill = accent;
+		}
 	}
 
 	/* The square, however the box was stretched. */
@@ -7717,17 +7749,25 @@ list_check(
 	x = box->x + (width - side) / 2;
 	y = box->y + (height - side) / 2;
 
-	/* The frame and the inside: gray around white, or blue all over when checked. */
+	/* The frame and the inside: gray around field, or filled when checked or indeterminate. */
 	pixel = LAYOUT_UNIT;
-	if (checked) {
+	if (filled) {
 		list_rect(walk, x, y, side, side, fill);
 	} else {
-		list_rect(walk, x, y, side, side, colors->frame);
-		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, colors->field);
+		list_rect(walk, x, y, side, side, frame);
+		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, field);
 	}
 
-	/* A checked control's white mark in its middle, a third of its size. */
-	if (checked) {
+	/* Indeterminate draws a horizontal bar (overriding checked); checked draws a centered square. */
+	if (indeterminate) {
+		bar_width = (side * 3) / 5;
+		bar_height = side / 6;
+		if (bar_height < 2 * pixel && side >= 6 * pixel)
+			bar_height = 2 * pixel;
+		if (bar_height < pixel)
+			bar_height = pixel;
+		list_rect(walk, x + (side - bar_width) / 2, y + (side - bar_height) / 2, bar_width, bar_height, colors->mark);
+	} else if (checked) {
 		mark = side / 3;
 		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
 	}

@@ -103,6 +103,7 @@ static int box_details_summary(struct layout_tree *tree, struct dom_element *ele
 static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct layout_box *made);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_marker_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_range_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
 static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
@@ -3091,6 +3092,8 @@ box_build_element(
 		error = box_first_letter(tree, css, element, box);
 	if (error == 0)
 		error = box_first_line(tree, css, element, box);
+	if (error == 0)
+		error = box_marker_pseudo(tree, css, element, box);
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error != 0)
@@ -3210,6 +3213,58 @@ box_first_line(
 			kept->mask_more = NULL;
 			box->first_line_style = kept;
 			box_mark_first_line(box);
+		}
+	}
+	free(style);
+	return error;
+}
+
+/* Keeps the ::marker style of a list item that a ::marker rule applies to; without one the marker takes the item's own style. */
+static int
+box_marker_pseudo(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	struct layout_box *box)
+{
+	struct css_style *style;
+	struct css_style *kept;
+	int error;
+
+	if (element == NULL || box->style->display != CSS_DISPLAY_LIST_ITEM ||
+	    (box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_MARKER)) == 0)
+		return 0;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_MARKER, box->style, style);
+	if (error == 0) {
+		kept = wb_arena_alloc(&tree->arena, sizeof(*kept));
+		if (kept == NULL) {
+			error = ENOMEM;
+		} else {
+			memcpy(kept, style, sizeof(*kept));
+
+			/* The marker reads its font and color alone, and the tree must not point at the engine's shared values. */
+			kept->columns = NULL;
+			kept->column_count = 0;
+			kept->rows = NULL;
+			kept->row_count = 0;
+			kept->auto_columns = NULL;
+			kept->auto_column_count = 0;
+			kept->auto_rows = NULL;
+			kept->auto_row_count = 0;
+			kept->filters = NULL;
+			kept->filter_count = 0;
+			kept->transform_ops = NULL;
+			kept->transform_op_count = 0;
+			kept->backdrop_filters = NULL;
+			kept->backdrop_filter_count = 0;
+			kept->shadows = NULL;
+			kept->shadow_count = 0;
+			kept->background_more = NULL;
+			kept->mask_more = NULL;
+			box->marker_style = kept;
 		}
 	}
 	free(style);

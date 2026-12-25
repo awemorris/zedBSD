@@ -181,7 +181,7 @@ $(NOCT_BIN): $(NOCT_ARTIFACT)
 	cp -f $< $@
 	chmod 0755 $@
 
-$(NOCT_MAN): $(PATCH_STAMP)
+$(NOCT_MAN): $(NOCT_SRC)/resources/man/noct.1.man $(PATCH_STAMP)
 	@mkdir -p $(dir $@)
 	cp -f $(NOCT_SRC)/resources/man/noct.1.man $@
 	chmod 0644 $@
