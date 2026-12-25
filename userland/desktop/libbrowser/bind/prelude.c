@@ -9703,14 +9703,18 @@ prelude_names_forbidden_method(
 	return 0;
 }
 
-/* Tells whether a method is one a script's request may not use (CONNECT, TRACE or TRACK, any case). */
+/* Tells whether a method is one a script's request may not use: one that is no token, or CONNECT, TRACE or TRACK in any case. */
 static int
 prelude_method_forbidden(
 	const char *method)
 {
 	size_t length;
 
-	length = strlen(method);
+	/* A byte of no token (a space, a line's end) would end the request line, or a line of the preflight that names the method. */
+	for (length = 0; prelude_token_byte((unsigned char)method[length]); length++)
+		;
+	if (length == 0 || method[length] != '\0')
+		return 1;
 	return prelude_ascii_is(method, length, "connect", 0) || prelude_ascii_is(method, length, "trace", 0) ||
 	    prelude_ascii_is(method, length, "track", 0);
 }

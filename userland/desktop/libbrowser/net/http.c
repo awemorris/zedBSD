@@ -357,7 +357,10 @@ http_has_header(
 	return 0;
 }
 
-/* Appends the header lines a script gave, but the ones the connection decides itself. */
+/*
+ * Appends the header lines a script gave, but the ones the connection decides itself.  EINVAL when one is not a name
+ * without a space, a colon and a value without a CR, which a server may read as something else.
+ */
 static int
 http_append_script_headers(
 	struct wb_buffer *request,
@@ -368,17 +371,21 @@ http_append_script_headers(
 	const char *end;
 	const char *colon;
 	size_t length;
+	size_t text;
 	size_t index;
 	int skip;
 	int error;
 
-	/* Each line with a name before a colon, that is not forbidden. */
+	/* Each line that is not forbidden. */
 	error = 0;
 	while (error == 0 && lines != NULL && *lines != '\0') {
 		end = strchr(lines, '\n');
 		length = end == NULL ? strlen(lines) : (size_t)(end - lines) + 1U;
-		colon = memchr(lines, ':', length);
-		skip = colon == NULL || colon == lines;
+		text = end != NULL && end != lines && end[-1] == '\r' ? length - 2U : length;
+		colon = lines + strcspn(lines, ": \t\r\n");
+		if (colon == lines || *colon != ':' || memchr(lines, '\r', text) != NULL)
+			return EINVAL;
+		skip = 0;
 		for (index = 0; !skip && forbidden[index] != NULL; index++) {
 			if ((size_t)(colon - lines) == strlen(forbidden[index]) && http_case_differs(lines, forbidden[index], (size_t)(colon - lines)) == 0)
 				skip = 1;
@@ -765,6 +772,8 @@ net_http_request_text_send(
 	const char *target;
 	const char *method;
 	const char *coding;
+	size_t start;
+	size_t index;
 	int reads;
 	int error;
 
@@ -775,9 +784,18 @@ net_http_request_text_send(
 	target = url->path;
 	if (target[0] == '\0')
 		target = "/";
+	start = request->length;
 	error = wb_buffer_printf(request, "%s %s", method, target);
 	if (error == 0 && url->query != NULL)
 		error = wb_buffer_printf(request, "?%s", url->query);
+
+	/* Whoever made the request, nothing in the line but the one space may end a part of it, or the line. */
+	if (method[0] == '\0')
+		error = EINVAL;
+	for (index = start; error == 0 && index < request->length; index++) {
+		if ((request->data[index] <= 0x20U || request->data[index] == 0x7fU) && index != start + strlen(method))
+			error = EINVAL;
+	}
 	if (error == 0)
 		error = wb_buffer_printf(request, " HTTP/1.1\r\nHost: %s", url->host);
 	if (error == 0 && url->port >= 0)
