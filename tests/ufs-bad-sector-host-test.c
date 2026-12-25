@@ -104,6 +104,7 @@
  *   stop-slow         tries of a slow disk are spaced from the end of the last one
  *   line-shutdown-limit  a shutdown gives up a volume whose flush times out for ever
  *   line-shutdown-bio  a shutdown is charged the time of failures, not of successes beside them
+ *   close-discards-ranges  a journal that goes without a commit writes nothing of its changes
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -192,6 +193,7 @@ static void scenario_stop_refused(void);
 static void scenario_stop_slow(void);
 static void scenario_line_shutdown_limit(void);
 static void scenario_line_shutdown_bio(void);
+static void scenario_close_discards_ranges(void);
 static void short_of_memory(uint64_t journal);
 static void failing_syncs(void);
 static void stopped_ends(void);
@@ -203,6 +205,7 @@ static void edge_home(void);
 static void volume_mount(int flags);
 static void make_directory(struct inode *parent, const char *name, struct inode **made);
 static int have_directory(const char *name);
+static void remount_volume(void);
 static struct inode *small_file(const char *name, unsigned bytes, uint8_t value);
 static int small_write(struct inode *inode, unsigned bytes, uint8_t value);
 static uint64_t small_sector(struct inode *inode, unsigned bytes);
@@ -317,7 +320,8 @@ static const struct scenario scenarios[] = {
 	{ "stop-refused", scenario_stop_refused },
 	{ "stop-slow", scenario_stop_slow },
 	{ "line-shutdown-limit", scenario_line_shutdown_limit },
-	{ "line-shutdown-bio", scenario_line_shutdown_bio }
+	{ "line-shutdown-bio", scenario_line_shutdown_bio },
+	{ "close-discards-ranges", scenario_close_discards_ranges }
 };
 
 /*
@@ -3105,4 +3109,45 @@ scenario_line_shutdown_bio(void)
 	CHECK(shutdown_limit_over(volume) == 0);
 	CHECK(volume->m_shutdown.failing - before < 100);
 	shutdown_limit_end();
+}
+
+/* Forgets the mounts and mounts the volume again, as after a reboot. */
+static void
+remount_volume(void)
+{
+	struct mount *root;
+
+	mount_reset();
+	CHECK(filesystem_register(&root_type) == 0);
+	CHECK(filesystem_register(&VOLUME_FILESYSTEM) == 0);
+	CHECK(mount_root_create("stub", 0, NULL, &root) == 0);
+	volume = NULL;
+	volume_mount(0);
+}
+
+/*
+ * A journal that goes without a commit takes its changes with it: nothing of
+ * them reaches the volume afterwards, and the next mount has the last commit.
+ */
+static void
+scenario_close_discards_ranges(void)
+{
+	static uint8_t before[64U * 1024U * 1024U];
+
+	volume_mount(0);
+	make_directory(volume->m_root, "a", NULL);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(image_bytes <= sizeof(before));
+	kern_memcpy(before, image, image_bytes);
+	make_directory(volume->m_root, "b", NULL);
+
+	/* The volume goes without the commit that an unmount makes first. */
+	volume->m_type->unmount(volume);
+	ANSWER(buf_sync(volume_disk), 0);
+	CHECK(kern_memcmp(before, image, image_bytes) == 0);
+
+	/* What was committed is all the next mount finds. */
+	remount_volume();
+	CHECK(have_directory("a"));
+	CHECK(!have_directory("b"));
 }

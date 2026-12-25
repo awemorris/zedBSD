@@ -207,5 +207,13 @@ mutate_disk bio-not-reported 's/shutdown_limit_request\(bio->b_submitted, error\
 # The disk layer reports only the failed ones.
 mutate_disk bio-success-not-reported 's/if \(shutdown_limit_request != NULL\)/if (error != 0 \&\& shutdown_limit_request != NULL)/'
 
+# A sync of the mount out of memory takes the place of a failure nobody was
+# told of.
+mutate nomem-recorded "$MOUNT" 's/(.*)!passes && /$1passes >= 0 && /s' \
+    pass:nomem-keeps-eio objects:nomem-keeps-eio
+# So does a barrier of the file system's alone.
+mutate nomem-recorded-backend "$MOUNT" 's/!passes && /passes >= 0 && /' \
+    pass:nomem-keeps-eio-backend objects:nomem-keeps-eio-backend
+
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

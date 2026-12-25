@@ -60,6 +60,9 @@
  *   writing-again-kept  a volume that writes again is not given up for old waiting
  *   finish-again        ending the writeback once more does no harm
  *   unflushed-lines     a disk whose lines are not all written is flushed
+ *   nomem-keeps-eio     an error that passes does not hide a failure nobody was
+ *                       told of
+ *   nomem-keeps-eio-backend  the same where the file system's barrier alone ran
  *
  * Build and run it with tests/shutdown-give-up-host-test.sh.
  */
@@ -72,6 +75,7 @@
 #include <kern/disk.h>
 #include <kern/file.h>
 #include <kern/inode.h>
+#include <kern/io-error.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/loop.h>
@@ -158,6 +162,7 @@ struct volume {
 	int flush_recovers;	/* the failed flush is made good within the same sync */
 	int revoke;		/* the medium goes with the first failure */
 	int lines_error;	/* what writing the disk's dirty lines back answers */
+	int sync_error;		/* what the file system's sync answers before its flush */
 	void (*meanwhile)(void);	/* what happens while the volume is flushed, once */
 	int stopped;
 	unsigned stops;
@@ -874,6 +879,51 @@ unflushed_lines(void)
 	CHECK(unflushed_logged == 1);
 }
 
+/*
+ * A sync that fails for a reason that passes by itself leaves the failure
+ * that nobody was told of to the next sync.
+ */
+static void
+keeps_eio(
+	int backend)
+{
+	static const int passing[] = { ENOMEM, EINTR, EBUSY, EAGAIN };
+	struct mount *mountp;
+	unsigned index;
+	int error;
+
+	add(TEST_ONE, "one", 0);
+	mountp = roots[TEST_ONE].i_mount;
+
+	for (index = 0; index < sizeof(passing) / sizeof(passing[0]); index++) {
+		io_error_record(&mountp->m_write_error, EIO);
+		volumes[TEST_ONE].sync_error = passing[index];
+		if (backend)
+			error = mount_sync_backend(mountp);
+		else
+			error = mount_sync(mountp);
+		CHECK(error == passing[index]);
+
+		volumes[TEST_ONE].sync_error = 0;
+		CHECK(mount_sync(mountp) == EIO);
+		CHECK(mount_sync(mountp) == 0);
+	}
+}
+
+/* The passing error comes from a whole sync of the mount. */
+static void
+nomem_keeps_eio(void)
+{
+	keeps_eio(0);
+}
+
+/* The passing error comes from the file system's barrier alone. */
+static void
+nomem_keeps_eio_backend(void)
+{
+	keeps_eio(1);
+}
+
 /* A scenario by name, and whether it runs over the kernel's page write-back too. */
 struct scenario {
 	const char *name;
@@ -914,7 +964,9 @@ static const struct scenario scenarios[] = {
 	{ "recovered-kept", recovered_kept, 1 },
 	{ "writing-again-kept", writing_again_kept, 1 },
 	{ "finish-again", finish_again, 1 },
-	{ "unflushed-lines", unflushed_lines, 1 }
+	{ "unflushed-lines", unflushed_lines, 1 },
+	{ "nomem-keeps-eio", nomem_keeps_eio, 1 },
+	{ "nomem-keeps-eio-backend", nomem_keeps_eio_backend, 1 }
 };
 
 #include "disk-media-status.inc"
@@ -1504,6 +1556,8 @@ volume_sync(
 		return error;
 	if (volume->stopped)
 		return EROFS;
+	if (volume->sync_error != 0)
+		return volume->sync_error;
 
 	/* Another thread's work comes while the flush is under way. */
 	meanwhile = volume->meanwhile;
