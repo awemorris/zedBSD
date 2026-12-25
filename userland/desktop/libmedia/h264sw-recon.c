@@ -54,6 +54,11 @@
 /* The neighbours of struct h264sw_mb_job's neighbours, in the order recon_job_ready looks at them. */
 #define RECON_NEIGHBOURS 4U
 
+/* Deblocked rows are cleaned from the cache to memory, where the system is known to let a program do that. */
+#if defined(__aarch64__) && defined(__ZEDBSD__)
+#define RECON_CLEAN_ROWS 1
+#endif
+
 /*
  * One worker thread of a decoder's stages.
  *
@@ -156,6 +161,7 @@ static const char *const recon_thread_names[H264SW_RECON_THREADS_MAX - 1U] = {
 
 /* Forward declarations of the static functions. */
 static void recon_deblock_ready(struct h264sw_picture_ctx *picture);
+static void recon_deblock_rows(struct h264sw_picture_ctx *picture, unsigned first_row, unsigned end_row);
 static void recon_reset_counts(struct h264sw_picture_ctx *picture);
 static int recon_queue_threads(struct h264sw_slice_ctx *ctx, struct h264sw_recon_threads *threads);
 static void recon_hand_over(struct h264sw_recon_threads *threads, struct h264sw_picture_ctx *picture);
@@ -427,7 +433,7 @@ h264sw_recon_deblock_rest(
 {
 	/* Filters the rows left when the picture is filtered. */
 	if (picture->filter != 0)
-		h264sw_deblock_rows(picture, picture->deblock_row, picture->height_mbs);
+		recon_deblock_rows(picture, picture->deblock_row, picture->height_mbs);
 
 	/* Every row is deblocked now. */
 	picture->deblock_row = picture->height_mbs;
@@ -666,9 +672,61 @@ recon_deblock_ready(
 
 		/* Filters the row when the picture is filtered. */
 		if (picture->filter != 0)
-			h264sw_deblock_rows(picture, row, row + 1U);
+			recon_deblock_rows(picture, row, row + 1U);
 		picture->deblock_row = row + 1U;
 	}
+}
+
+/*
+ * Deblocks the macroblock rows first_row .. end_row - 1 and, with
+ * RECON_CLEAN_ROWS, cleans the samples that are final then to memory.
+ *
+ * The cleaning changes no sample and nothing depends on it: on a Raspberry
+ * Pi 5 decoding was measured to be faster with it, its wait included.
+ */
+static void
+recon_deblock_rows(
+	struct h264sw_picture_ctx *picture,
+	unsigned first_row,
+	unsigned end_row)
+{
+#ifdef RECON_CLEAN_ROWS
+	uint64_t type;
+	uintptr_t address;
+	uintptr_t end;
+	size_t line;
+	size_t row_bytes;
+	unsigned plane;
+#endif
+
+	/* Filters the rows. */
+	h264sw_deblock_rows(picture, first_row, end_row);
+
+#ifdef RECON_CLEAN_ROWS
+	/* Reads the bytes of the smallest data cache line (DminLine of CTR_EL0). */
+	__asm__ __volatile__("mrs %0, ctr_el0" : "=r"(type));
+	line = (size_t)4U << ((type >> 16) & 15U);
+
+	/* Cleans the rows in each plane. */
+	for (plane = 0U; plane < 3U; plane++) {
+		/* The rows' samples; the last quarter of a row (4 luma, 2 chroma lines) is left to the next row, whose filter changes it. */
+		row_bytes = picture->frame->stride[plane] * (plane == 0U ? 16U : 8U);
+		address = (uintptr_t)picture->frame->plane[plane];
+		end = address + end_row * row_bytes;
+		address += first_row * row_bytes;
+		if (first_row != 0U)
+			address -= row_bytes / 4U;
+		if (end_row < picture->height_mbs)
+			end -= row_bytes / 4U;
+
+		/* Cleans each cache line from the one that holds the first byte. */
+		for (address &= ~(uintptr_t)(line - 1U); address < end; address += line)
+			__asm__ __volatile__("dc cvac, %0" : : "r"(address) : "memory");
+	}
+
+	/* Waits until the lines are cleaned. */
+	__asm__ __volatile__("dsb sy" : : : "memory");
+#endif
 }
 
 /* Empties the counts of a picture's stages: no work waits, no row has a macroblock in place or is deblocked. */
@@ -1087,7 +1145,7 @@ recon_run(
 
 	/* Deblocks the row with the copy of the picture. */
 	if (task->kind == RECON_TASK_DEBLOCK) {
-		h264sw_deblock_rows(&threads->deblock_view, task->row, task->row + 1U);
+		recon_deblock_rows(&threads->deblock_view, task->row, task->row + 1U);
 		return;
 	}
 
