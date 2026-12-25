@@ -3245,9 +3245,10 @@ session_install_swapfile(
 }
 
 /*
- * Unmounts a filesystem the installation wrote.  A refusal that can pass (a
- * file still in use, a shortage of memory) is tried again.  A write that was
- * lost is not: the kernel tells it once, and the next unmount would succeed.
+ * Unmounts a filesystem the installation wrote.  Only a refusal because of a
+ * file still in use is tried again.  Any other failure may be, or may hide, a
+ * write that was lost: the kernel tells it once, and the next unmount would
+ * succeed.
  * Returns 0 or an errno value.
  */
 static int
@@ -3269,11 +3270,11 @@ session_unmount(
 		if (status == 0)
 			break;
 		error = errno;
-		if (error != EBUSY && error != EINTR && error != ENOMEM)
+		if (error != EBUSY)
 			return error;
 		if (tries >= SESSION_UNMOUNT_TRIES)
 			return error;
-		syslog(LOG_NOTICE, "unmount of %s: %s, tried again", path, strerror(error));
+		syslog(LOG_NOTICE, "%s is still in use, the unmount is tried again", path);
 		(void)nanosleep(&pause, NULL);
 	}
 

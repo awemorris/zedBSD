@@ -727,6 +727,7 @@ su_base_upgrade(
 	} else if (jobs[BASE_JOB_KERNEL].wanted) {
 		status = base_place_kernel(root_fd, &jobs[BASE_JOB_KERNEL]);
 		if (status == SU_EXIT_PARTIAL) {
+			printf("WARN the loader and the logo were not updated\n");
 			placed_kernel = 1;
 			failed = 1;
 		} else if (status != 0) {
@@ -1370,7 +1371,9 @@ base_unpacked_entry(
  * over the ones the system runs with.  One sync() writes them together, which
  * takes less time than one after the other.  It speaks of every file system,
  * though, and tells a failure to one caller only, so each file is then asked
- * for its own answer.  Returns 0 or an errno value.
+ * for its own answer.  On a volume with a journal the answer is certain, as a
+ * write that is lost stops the volume; without one, a file whose inode has left
+ * the cache in between answers 0.  Returns 0 or an errno value.
  */
 static int
 base_flush_staged(
