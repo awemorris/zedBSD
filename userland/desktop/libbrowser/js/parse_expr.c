@@ -572,8 +572,8 @@ js_to_pattern(
 			js_fail_at(parser, node->line, node->column, "invalid destructuring target");
 		return node;
 	case JS_NODE_CALL:
-		/* A call only as a sloppy for-in or for-of head (Annex B), never in a destructuring. */
-		if (binding || parser->context.strict || (node->flags & JS_FLAG_OPTIONAL) != 0U || parser->no_in != 2)
+		/* A call only as a sloppy for-in or for-of head (Annex B), never in a destructuring or for import(). */
+		if (binding || parser->context.strict || (node->flags & (JS_FLAG_OPTIONAL | JS_FLAG_IMPORT_CALL)) != 0U || parser->no_in != 2)
 			js_fail_at(parser, node->line, node->column, "invalid destructuring target");
 		return node;
 	case JS_NODE_PARENTHESIZED:
@@ -2292,8 +2292,8 @@ expr_check_simple_target(
 	if (target->kind == JS_NODE_MEMBER && !binding && (target->flags & JS_FLAG_OPTIONAL) == 0U)
 		return;
 
-	/* A call in sloppy code (it throws a ReferenceError when run: Annex B's web compatibility). */
-	if (target->kind == JS_NODE_CALL && !binding && !parser->context.strict && (target->flags & JS_FLAG_OPTIONAL) == 0U)
+	/* A call in sloppy code (it throws a ReferenceError when run: Annex B's web compatibility); import() is never a target. */
+	if (target->kind == JS_NODE_CALL && !binding && !parser->context.strict && (target->flags & (JS_FLAG_OPTIONAL | JS_FLAG_IMPORT_CALL)) == 0U)
 		return;
 
 	/* A call as a target is a runtime error only in sloppy code for web compatibility; refused here. */
