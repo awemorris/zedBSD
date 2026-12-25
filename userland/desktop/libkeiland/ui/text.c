@@ -435,12 +435,9 @@ kl_text_fit(
 	char *out,
 	size_t size)
 {
-	const struct kl_glyph *glyph;
-	uint32_t points[TRUETYPE_INDIC_GLYPHS];
-	unsigned count;
-	unsigned at;
 	size_t length;
 	size_t index;
+	size_t start;
 	size_t kept;
 	size_t mark_length;
 	const char *mark;
@@ -467,13 +464,11 @@ kl_text_fit(
 	kept = 0;
 	index = 0;
 	while (index < length) {
-		/* The characters drawn together are kept or cut together. */
-		count = text_next(string, length, &index, points);
-		for (at = 0; at < count; at++) {
-			glyph = text_glyph(text, points[at], pixels, bold);
-			if (glyph != NULL)
-				used += glyph->advance;
-		}
+		/* A character and the signs drawn with it are kept or cut together. */
+		start = index;
+		(void)kl_utf8_next(string, length, &index);
+		index = truetype_indic_signs(string, length, index);
+		used += kl_text_width(text, string + start, index - start, pixels, bold);
 
 		/* The character that would cross the width is where the cut goes. */
 		if (used + ellipsis > width)
@@ -542,7 +537,8 @@ text_ellipsis(
 /*
  * Finds where a string's first line ends when it is set in a width: after
  * the last space, dash, underscore or dot that fits, or after the last
- * character that fits when there is none.  Returns the byte length of the
+ * character that fits when there is none.  A character and the Devanagari or
+ * Bengali signs after it stay on one line.  Returns the byte length of the
  * first line (the whole string when it fits).
  */
 size_t
@@ -553,16 +549,16 @@ kl_text_break(
 	int bold,
 	int width)
 {
-	const struct kl_glyph *glyph;
 	uint32_t codepoint;
 	size_t length;
 	size_t index;
+	size_t start;
 	size_t fits;
 	size_t breakable;
 	size_t spaced;
 	int used;
 
-	/* Each character until the width is crossed. */
+	/* Each character, with its signs, until the width is crossed. */
 	length = strlen(string);
 	used = 0;
 	fits = 0;
@@ -570,10 +566,10 @@ kl_text_break(
 	spaced = 0;
 	index = 0;
 	while (index < length) {
+		start = index;
 		codepoint = kl_utf8_next(string, length, &index);
-		glyph = text_glyph(text, codepoint, pixels, bold);
-		if (glyph != NULL)
-			used += glyph->advance;
+		index = truetype_indic_signs(string, length, index);
+		used += kl_text_width(text, string + start, index - start, pixels, bold);
 
 		/* The first character past the width ends the line. */
 		if (used > width)
@@ -604,7 +600,7 @@ kl_text_break(
 	if (fits == 0) {
 		index = 0;
 		(void)kl_utf8_next(string, length, &index);
-		return index;
+		return truetype_indic_signs(string, length, index);
 	}
 
 	/* Reports the break after the last character that fits. */

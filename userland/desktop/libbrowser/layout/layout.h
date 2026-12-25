@@ -1984,6 +1984,9 @@ size_t layout_text_source(const struct layout_box *box, size_t unit, int after);
 size_t layout_text_unit(const struct layout_box *box, size_t source);
 size_t layout_text_nearest(const struct layout_box *box, size_t unit);
 
+/* The walk over a fragment's glyphs as the lines measured them; returns the unit its offsets are counted from (caret.c). */
+size_t layout_fragment_shape(struct text_shape_walk *walk, struct text_system *system, const struct layout_fragment *fragment);
+
 /*
  * The text a form control shows of its value or label, which its text-transform made: map, when a character
  * became a different number of units, gives for each unit where in the run its character starts (text.length + 1

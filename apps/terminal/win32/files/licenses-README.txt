@@ -21,11 +21,11 @@ The fonts in share/fonts:
       JetBrains Mono (JetBrainsMono-OFL.txt, SIL Open Font License 1.1)
   keiland-fallback.ttf
       Droid Sans Fallback (DroidSansFallback-LICENSE.txt, Apache License 2.0)
-  keiland-hebrew.ttf, keiland-thai.ttf, keiland-math.ttf,
+  keiland-arabic.ttf, keiland-hebrew.ttf, keiland-thai.ttf, keiland-math.ttf,
   keiland-symbols2.ttf, keiland-symbols.ttf, keiland-latin.ttf,
   keiland-yi.ttf, keiland-devanagari.ttf, keiland-bengali.ttf,
   keiland-kannada.ttf, keiland-canadian.ttf and keiland-tibetan.ttf
-      Noto Sans Hebrew, Thai, Math, Symbols 2, Symbols, Noto Sans, Yi,
+      Noto Sans Arabic, Hebrew, Thai, Math, Symbols 2, Symbols, Noto Sans, Yi,
       Devanagari, Bengali, Kannada, Canadian Aboriginal and Noto Serif
       Tibetan, Copyright 2022
       The Noto Project Authors (their NotoSans*-OFL.txt and

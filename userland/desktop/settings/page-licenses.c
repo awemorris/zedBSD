@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <truetype/truetype.h>
 
 /* The text sizes: the heading, a row, the text of a license and the small lines. */
 #define LICENSES_TEXT_HEADING	18U
@@ -1614,8 +1615,9 @@ licenses_wrap_step(
 
 /*
  * Finds the line that begins at from: its length and where the next one
- * begins.  A line ends at a newline, or where the next character would
- * cross the width -- after a space when one is near enough.
+ * begins.  A line ends at a newline, or where the next character (with its
+ * Devanagari or Bengali signs) would cross the width -- after a space when
+ * one is near enough.
  */
 static void
 licenses_wrap_line(
@@ -1642,6 +1644,7 @@ licenses_wrap_line(
 	while (index < end && text[index] != '\n') {
 		after = index;
 		(void)kl_utf8_next(text, end, &after);
+		after = truetype_indic_signs(text, end, after);
 
 		/* A line of too many bytes ends before the character that would pass the most. */
 		if (after - from > LICENSES_LINE_BYTES && index > from) {
