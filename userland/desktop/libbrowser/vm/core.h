@@ -347,7 +347,8 @@ vm_text_to_number(
  * The same outside slots, for the files that do not hold their values so.
  * Each gives the function above the address of its own copy, which is on the
  * C stack for as long as the call runs, where a collector that scans the C
- * stack finds it by itself; so nothing is pinned.  The files that use them
+ * stack finds it by itself; so nothing is pinned, but for the arguments of
+ * vm_call and vm_construct, which may be elsewhere.  The files that use them
  * rely on such a collector.
  */
 
@@ -708,7 +709,11 @@ vm_get_own_descriptor(
 	return found;
 }
 
-/* Calls a function.  The arguments may be in memory the collector does not know: it knows them until the function returns. */
+/*
+ * Calls a function.  The arguments may be in memory the collector does not
+ * know: the list itself is known to it until the function returns, and is
+ * read at each collection, so its memory is neither freed nor moved before.
+ */
 static __inline int
 vm_call(
 	struct vm_realm *realm,
@@ -734,7 +739,7 @@ vm_call(
 	return 0;
 }
 
-/* Constructs an object, as new does.  The arguments may be where those of vm_call may. */
+/* Constructs an object, as new does.  The arguments may be where those of vm_call may, and their memory stays as long. */
 static __inline int
 vm_construct(
 	struct vm_realm *realm,

@@ -6,9 +6,8 @@
  */
 
 /*
- * Functions: the function cell, native
- * functions, bytecode functions and the closures a script makes with their
- * environments, calling one, and throwing.
+ * Functions: the function cell, native functions, bytecode functions and the
+ * closures a script makes with their environments, calling one, and throwing.
  *
  * A function is an object with its realm and what runs when it is called:
  * a native function, or a code unit that the interpreter runs.  A closure
@@ -1359,9 +1358,9 @@ function_run_reactions(
  * Keeps what the native functions that run in a realm were given.
  *
  * Each function, receiver, argument and result is marked by value, which
- * leaves its cell where it is.  The arguments may be
- * registers of the calling frame, slots the collector may move a cell out
- * of, while a native may have copied them into C memory that no scan sees
+ * leaves its cell where it is.  The arguments may be registers of the calling
+ * frame, slots the collector may move a cell out of, while a native may have
+ * copied them into C memory that no scan sees
  * (Function.prototype.bind copies them into a calloc'd list before it
  * allocates).  The result is its caller's slot, and may be where nothing else
  * looks (an element of a list in C memory that is not counted yet), while a
