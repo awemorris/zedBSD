@@ -47,6 +47,7 @@ _Static_assert(USYNC_BUCKETS == 1U << USYNC_BUCKET_BITS, "usync bucket count mus
 
 static struct usync_bucket buckets[USYNC_BUCKETS];
 
+static int usync_pause_bucket(struct usync_bucket *bucket, uint64_t sequence, uint64_t deadline, int cancelable);
 static struct usync_bucket *usync_bucket_for(uintptr_t key_object, uintptr_t key_offset);
 
 /*
@@ -134,8 +135,11 @@ usync_wait(
 
 	/* Reads the user word through a bounded pin. */
 	error = uaccess_pin(address, sizeof(actual), HAL_SPACE_READ, &pin);
-	if (error == ENOMEM)
-		return usync_pause(process_key, key_offset, deadline, cancelable);
+	if (error == ENOMEM) {
+		/* Sleeps shortly instead, from the generation seen above. */
+		error = usync_pause_bucket(bucket, sequence, deadline, cancelable);
+		return error;
+	}
 	if (error != 0)
 		return error;
 	error = copyin_pinned(&pin, 0, &actual, sizeof(actual));
@@ -170,52 +174,29 @@ usync_wait(
 /*
  * Sleeps for a short while on the key of a wait that could not read its
  * user memory because memory is short, and reports EAGAIN, for the caller
- * to look at its condition and wait again.
- *
- * A wake on the key ends the sleep early; one that came before it costs
- * only the rest of the sleep.  A deadline that passes first is still
- * reported as ETIMEDOUT, and a signal as EINTR.  The caller holds no lock.
+ * to look at its condition and wait again.  A signal is reported as EINTR.
  */
 int
 usync_pause(
 	uintptr_t process_key,
 	uintptr_t key_offset,
-	uint64_t deadline,
 	int cancelable)
 {
 	struct usync_bucket *bucket;
 	uint64_t sequence;
-	uint64_t until;
-	unsigned flags;
 	unsigned long irq;
-	int shortened;
 	int error;
 
-	/* Ends the sleep at the caller's deadline when that comes first. */
-	until = sched_ticks() + kern_ms_to_ticks(USYNC_PAUSE_MS);
-	shortened = 1;
-	if (deadline != 0 && deadline <= until) {
-		until = deadline;
-		shortened = 0;
-	}
-
-	/* Sleeps on the bucket of the key. */
-	flags = WAITQ_INTERRUPTIBLE;
-	if (cancelable)
-		flags |= WAITQ_CANCELABLE;
+	/* No condition was looked at yet, so the wakes from now on are the ones to see. */
 	bucket = usync_bucket_for(process_key, key_offset);
 	irq = spin_lock_irqsave(&bucket->lock);
 
 	sequence = waitq_sequence(&bucket->waiters);
-	error = waitq_sleep(&bucket->waiters, &bucket->lock, sequence, until, flags);
 
 	spin_unlock_irqrestore(&bucket->lock, irq);
 
-	/* A wake and the end of the short sleep both mean: look again. */
-	if (error == 0 || (error == ETIMEDOUT && shortened))
-		return EAGAIN;
-
-	/* Reports the caller's own deadline, an interruption or a wake just missed (EAGAIN). */
+	/* Reports how the short sleep ended. */
+	error = usync_pause_bucket(bucket, sequence, 0, cancelable);
 	return error;
 }
 
@@ -256,6 +237,59 @@ usync_wake(
 
 	/* Reports the wake. */
 	return 0;
+}
+
+/*
+ * Sleeps for a short while on a bucket, from the wake sequence the caller
+ * saw before it tried to read its user memory.
+ *
+ * A wake since then, or during the sleep, and the end of the sleep are all
+ * reported as EAGAIN: look again.  So a wake that came while the read waited
+ * for memory is never taken for the caller's time-out.  A deadline that
+ * passes without one is reported as ETIMEDOUT, and a signal as EINTR.  The
+ * caller holds no lock.
+ */
+static int
+usync_pause_bucket(
+	struct usync_bucket *bucket,
+	uint64_t sequence,
+	uint64_t deadline,
+	int cancelable)
+{
+	uint64_t until;
+	unsigned flags;
+	unsigned long irq;
+	int shortened;
+	int error;
+
+	/* Ends the sleep at the caller's deadline when that comes first. */
+	until = sched_ticks() + kern_ms_to_ticks(USYNC_PAUSE_MS);
+	shortened = 1;
+	if (deadline != 0 && deadline <= until) {
+		until = deadline;
+		shortened = 0;
+	}
+
+	/* Sleeps unless a wake has already moved the sequence. */
+	flags = WAITQ_INTERRUPTIBLE;
+	if (cancelable)
+		flags |= WAITQ_CANCELABLE;
+	irq = spin_lock_irqsave(&bucket->lock);
+
+	error = waitq_sleep(&bucket->waiters, &bucket->lock, sequence, until, flags);
+
+	spin_unlock_irqrestore(&bucket->lock, irq);
+
+	/* A wake means: look again. */
+	if (error == 0)
+		return EAGAIN;
+
+	/* The end of the short sleep, before the caller's deadline, means the same. */
+	if (error == ETIMEDOUT && shortened)
+		return EAGAIN;
+
+	/* Reports a wake already missed (EAGAIN), the caller's own deadline or an interruption. */
+	return error;
 }
 
 /* Hashes a synchronization key to its bucket. */

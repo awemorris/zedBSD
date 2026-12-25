@@ -37,6 +37,8 @@ void exit(int) __attribute__((noreturn));
 	} while (0)
 
 static int pin_error;
+static int wake_in_pin;
+static uint64_t sequence_now = 7;
 static uint32_t word_value;
 static int sleep_result;
 static unsigned sleeps;
@@ -93,7 +95,7 @@ waitq_sequence(
 	const struct wait_queue *queue)
 {
 	(void)queue;
-	return 7;
+	return sequence_now;
 }
 
 int
@@ -106,9 +108,12 @@ waitq_sleep(
 {
 	(void)queue;
 	(void)lock;
-	CHECK(observed == 7);
 	CHECK(locks_held == 1);
 	CHECK(pins_held == 0);
+
+	/* As the kernel does, refuses to sleep past a wake that has happened. */
+	if (observed != sequence_now)
+		return EAGAIN;
 	sleeps++;
 	slept_until = deadline;
 	slept_flags = flags;
@@ -147,6 +152,8 @@ uaccess_pin(
 	(void)pin;
 	CHECK(address == WORD && size == 4);
 	CHECK(locks_held == 0);
+	if (wake_in_pin)
+		sequence_now++;
 	if (pin_error != 0)
 		return pin_error;
 	pins_held++;
@@ -181,6 +188,7 @@ start(
 	int result)
 {
 	pin_error = error;
+	wake_in_pin = 0;
 	sleep_result = result;
 	word_value = 1;
 	sleeps = 0;
@@ -231,6 +239,22 @@ main(
 	CHECK(usync_wait(WORD, 1, KEY, 0, 0, 0) == EAGAIN);
 	start(ENOMEM, EINTR);
 	CHECK(usync_wait(WORD, 1, KEY, 0, 0, 1) == EINTR);
+
+	/* A wake while the read waited for memory is seen, even past the deadline. */
+	start(ENOMEM, ETIMEDOUT);
+	wake_in_pin = 1;
+	CHECK(usync_wait(WORD, 1, KEY, 0, NOW - 1U, 0) == EAGAIN);
+	CHECK(sleeps == 0);
+	CHECK(usync_wait(WORD, 1, KEY, 0, 0, 0) == EAGAIN);
+	CHECK(sleeps == 0);
+
+	/* The pause of a wait that could not read its timeout sleeps once, as short. */
+	start(0, ETIMEDOUT);
+	CHECK(usync_pause(KEY, 0, 1) == EAGAIN);
+	CHECK(sleeps == 1 && slept_until == NOW + pause);
+	CHECK(slept_flags == (WAITQ_INTERRUPTIBLE | WAITQ_CANCELABLE));
+	start(0, EINTR);
+	CHECK(usync_pause(KEY, 0, 0) == EINTR);
 
 	/* A bad address is still an error, without a sleep. */
 	start(EFAULT, 0);

@@ -32,7 +32,6 @@ int
 usync_pause(
 	uintptr_t process_key,
 	uintptr_t key_offset,
-	uint64_t deadline,
 	int cancelable);
 
 int

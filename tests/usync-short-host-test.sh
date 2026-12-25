@@ -58,14 +58,23 @@ mutate every-error 'if (error == ENOMEM)' 'if (error != 0)'
 mutate no-deadline 'if (deadline != 0 && deadline <= until) {' 'if (deadline == 1U) {'
 mutate early-deadline 'deadline <= until' 'deadline < until'
 mutate long-pause 'if (deadline != 0 && deadline <= until) {' 'if (deadline != 0) {'
-mutate time-out 'error == ETIMEDOUT && shortened' 'error == ETIMEDOUT && !shortened'
-mutate no-signal 'if (error == 0 || (error' 'if (error == EINTR || error == 0 || (error'
-mutate wake 'if (error == 0 || (error' 'if ((error'
+mutate time-out 'if (error == ETIMEDOUT && shortened)' 'if (error == ETIMEDOUT && !shortened)'
+mutate no-signal 'if (error == ETIMEDOUT && shortened)' 'if (error == EINTR || shortened)'
+mutate wake '	/* A wake means: look again. */
+	if (error == 0)
+		return EAGAIN;' '	/* A wake means: look again. */
+	if (error == 0)
+		return 0;'
+mutate missed-wake 'error = usync_pause_bucket(bucket, sequence, deadline, cancelable);' 'error = usync_pause_bucket(bucket, waitq_sequence(&bucket->waiters), deadline, cancelable);'
 mutate no-cancel '	flags = WAITQ_INTERRUPTIBLE;
 	if (cancelable)
 		flags |= WAITQ_CANCELABLE;
-	bucket' '	flags = WAITQ_INTERRUPTIBLE;
+	irq = spin_lock_irqsave(&bucket->lock);
+
+	error = waitq_sleep(&bucket->waiters, &bucket->lock, sequence, until' '	flags = WAITQ_INTERRUPTIBLE;
 	(void)cancelable;
-	bucket'
+	irq = spin_lock_irqsave(&bucket->lock);
+
+	error = waitq_sleep(&bucket->waiters, &bucket->lock, sequence, until'
 
 [ "$failed" -eq 0 ] || exit 1
