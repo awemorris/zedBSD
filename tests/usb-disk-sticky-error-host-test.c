@@ -243,6 +243,9 @@ static char device_handle;
 
 static void scenario_timed_out_flush(void);
 static void scenario_timed_out_write(void);
+#ifdef TEST_DRIVER_BOT
+static void scenario_saved_write(void);
+#endif
 static void scenario_timed_out_read(void);
 static void scenario_other_error(void);
 static void scenario_new_medium(void);
@@ -277,6 +280,9 @@ static size_t target_sense(uint8_t *sense);
 static const struct scenario scenarios[] = {
 	{ "timed-out-flush", scenario_timed_out_flush, 0 },
 	{ "timed-out-write", scenario_timed_out_write, 0 },
+#ifdef TEST_DRIVER_BOT
+	{ "saved-write", scenario_saved_write, 0 },
+#endif
 	{ "timed-out-read", scenario_timed_out_read, 0 },
 	{ "other-error", scenario_other_error, 0 },
 	{ "new-medium", scenario_new_medium, 1 },
@@ -347,7 +353,7 @@ scenario_timed_out_flush(void)
 	CHECK(refusals_said == 1U);
 }
 
-/* A write that timed out answers so; the driver that remembers it refuses later ones as EROFS. */
+/* A write that timed out answers so, and the driver, which cannot tell what of it was taken, refuses later ones as EROFS. */
 static void
 scenario_timed_out_write(void)
 {
@@ -358,19 +364,34 @@ scenario_timed_out_write(void)
 	error = request(BIO_WRITE);
 	CHECK(error == ETIMEDOUT);
 
-#ifdef TEST_DRIVER_UAS
-	/* The UAS driver cannot tell what of the write reached the medium. */
+	/* What comes after is refused, and the log says so once. */
 	expect_refused(EROFS);
 	CHECK(refusals_said == 1U);
-#else
-	/* The Bulk-Only driver leaves a failed write to its writer and goes on. */
+}
+
+#ifdef TEST_DRIVER_BOT
+/* A write that the second try after the reset saved is proven, and nothing is refused. */
+static void
+scenario_saved_write(void)
+{
+	int error;
+
+	/* Only the first try times out. */
+	arm(TEST_OPCODE_WRITE, ETIMEDOUT);
+	target.fail_count = 1U;
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	CHECK(target.fail_count == 0);
+
+	/* Later writes and flushes go on. */
+	CHECK(device_state.flush_error == 0);
 	error = request(BIO_WRITE);
 	CHECK(error == 0);
 	error = request(BIO_FLUSH);
 	CHECK(error == 0);
 	CHECK(refusals_said == 0U);
-#endif
 }
+#endif
 
 /* A read that timed out leaves writes and flushes alone. */
 static void

@@ -135,7 +135,13 @@ mutate said-gone-uas "$UAS" 's/if \(gone != 0\)\n\t\treturn;/if (gone == -1)\n\t
     uas:gone-flush
 mutate said-gone-bot "$BOT" 's/if \(gone == 0\) \{\n(\t+kern_logf\("usb-storage)/if (gone >= 0) {\n$1/' \
     bot:gone-flush
+# A write whose transport failed is left to its writer.
+mutate forget-write-bot "$BOT" 's/\t\t\tstorage->flush_error = error;\n//' bot:timed-out-write
+# A write the device itself refused counts too.
+mutate remember-refused-bot "$BOT" 's/\t\t    storage->transport_error != 0 && storage->flush_error == 0\)/\t\t    storage->flush_error == 0)/' \
+    bot:bad-sector
 # A failed read is remembered too.
+mutate remember-read-bot "$BOT" 's/if \(error != 0 && bio->b_op == BIO_WRITE &&\n/if (error != 0 \&\&\n/' bot:timed-out-read
 mutate remember-read "$UAS" 's/error != 0 && bio->b_op == BIO_WRITE && owner/error != 0 \&\& owner/' \
     uas:timed-out-read
 # A deferred error in one of its formats is not seen.
