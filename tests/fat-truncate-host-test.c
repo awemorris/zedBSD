@@ -185,6 +185,21 @@ clock_ticks(void)
 }
 
 int
+disk_failure_counts(const struct disk *disk, int error)
+{
+	(void)disk;
+	return error != 0;
+}
+
+int
+disk_failure_next(unsigned *failures, uint64_t *failed_at, uint64_t started)
+{
+	(void)failed_at;
+	(void)started;
+	return ++*failures >= 3;
+}
+
+int
 disk_sync_counted(struct disk *disk, struct disk_tries *tries)
 {
 	(void)disk;

@@ -147,6 +147,9 @@ struct bcm2711_shader_compiler {
 	struct bcm2711_shader_op *ops;
 	uint32_t op_count;
 
+	/* The records ops has room for; the list grows as records are added. */
+	uint32_t op_capacity;
+
 	/* A uniform described before the transaction that consumes it; the next consuming record takes it. */
 	struct bcm2711_shader_uniform pending_uniform;
 	uint32_t has_pending_uniform;

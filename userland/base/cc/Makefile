@@ -145,6 +145,7 @@ cc_SRCS := \
 	ld/ld_script.c \
 	ld/ld_script_layout.c \
 	ld/ld_script_place.c \
+	ld/ld_gc.c \
 	driver/ccd_opt.c \
 	driver/ccd_run.c \
 	driver/ccd_target.c
@@ -281,6 +282,7 @@ c89_SRCS := \
 	ld/ld_script.c \
 	ld/ld_script_layout.c \
 	ld/ld_script_place.c \
+	ld/ld_gc.c \
 	driver/ccd_opt.c \
 	driver/ccd_run.c \
 	driver/ccd_target.c
@@ -417,6 +419,7 @@ c99_SRCS := \
 	ld/ld_script.c \
 	ld/ld_script_layout.c \
 	ld/ld_script_place.c \
+	ld/ld_gc.c \
 	driver/ccd_opt.c \
 	driver/ccd_run.c \
 	driver/ccd_target.c
@@ -553,6 +556,7 @@ c17_SRCS := \
 	ld/ld_script.c \
 	ld/ld_script_layout.c \
 	ld/ld_script_place.c \
+	ld/ld_gc.c \
 	driver/ccd_opt.c \
 	driver/ccd_run.c \
 	driver/ccd_target.c
@@ -689,6 +693,7 @@ c11_SRCS := \
 	ld/ld_script.c \
 	ld/ld_script_layout.c \
 	ld/ld_script_place.c \
+	ld/ld_gc.c \
 	driver/ccd_opt.c \
 	driver/ccd_run.c \
 	driver/ccd_target.c
@@ -825,6 +830,7 @@ c23_SRCS := \
 	ld/ld_script.c \
 	ld/ld_script_layout.c \
 	ld/ld_script_place.c \
+	ld/ld_gc.c \
 	driver/ccd_opt.c \
 	driver/ccd_run.c \
 	driver/ccd_target.c
@@ -908,6 +914,7 @@ ld_SRCS := \
 	ld/ld_script.c \
 	ld/ld_script_layout.c \
 	ld/ld_script_place.c \
+	ld/ld_gc.c \
 	ld/ld_main.c \
 	x86_64/x64_reloc.c \
 	arm64/a64_reloc.c \
