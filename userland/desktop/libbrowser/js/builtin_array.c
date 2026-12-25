@@ -10,7 +10,19 @@
  * Array.prototype's methods, written as the generic algorithms of the
  * language (they work on any object with a length) over Get, Set,
  * HasProperty and DeleteProperty.
+ *
+ * Each method pins what it holds once, at its head, and the helpers that run
+ * for every element (array_has, array_get, array_set, array_append and the
+ * others that take a const vm_value *) are given its slots, so a walk pins
+ * nothing for each element.  Where a helper takes a slot of an object, the
+ * slot holds an object, never VM_VALUE_EMPTY or a value of another kind; a
+ * slot of a function or of a this may hold any value, undefined for none.  A
+ * new array is made in the method's own result slot and not pinned: what calls
+ * a native keeps what is in its result slot for as long as the native runs
+ * (function_run_native in vm/function.c).
  */
+
+#define VM_SLOT_API 1
 
 #include "js/builtin.h"
 
@@ -48,7 +60,7 @@ static int array_call(struct vm_realm *realm, vm_value this_value, const vm_valu
 static int array_is_array(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int array_of(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int array_from(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int array_from_put(struct vm_realm *realm, vm_value target, int construct, uint64_t index, vm_value mapper, vm_value this_arg, vm_value value, struct vm_cell **value_root);
+static int array_from_put(struct vm_realm *realm, const vm_value *target, int construct, uint64_t index, const vm_value *mapper, const vm_value *this_arg, vm_value *value);
 static int array_is_own_constructor(struct vm_realm *realm, vm_value value);
 static int array_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int array_concat(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -85,25 +97,25 @@ static int array_to_spliced(struct vm_realm *realm, vm_value this_value, const v
 static int array_to_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int array_unshift(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int array_with(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int array_key(struct vm_realm *realm, uint64_t index, vm_value *key);
+static int array_key(struct vm_realm *realm, uint64_t index, vm_key *key);
 static vm_value array_index_value(uint64_t index);
 static int array_check_create(struct vm_realm *realm, uint64_t length);
 static int array_this(struct vm_realm *realm, vm_value this_value, vm_value *object, uint64_t *length);
-static int array_has(struct vm_realm *realm, vm_value object, uint64_t index, int *found);
-static int array_get(struct vm_realm *realm, vm_value object, uint64_t index, vm_value *value);
-static int array_set(struct vm_realm *realm, vm_value object, uint64_t index, vm_value value);
-static int array_remove(struct vm_realm *realm, vm_value object, uint64_t index);
-static int array_set_length(struct vm_realm *realm, vm_value object, double length);
+static int array_has(struct vm_realm *realm, const vm_value *object, uint64_t index, int *found);
+static int array_get(struct vm_realm *realm, const vm_value *object, uint64_t index, vm_value *value);
+static int array_set(struct vm_realm *realm, const vm_value *object, uint64_t index, const vm_value *value);
+static int array_remove(struct vm_realm *realm, const vm_value *object, uint64_t index);
+static int array_set_length(struct vm_realm *realm, const vm_value *object, double length);
 static int array_new(struct vm_realm *realm, vm_value *array);
-static int array_append(struct vm_realm *realm, vm_value array, vm_value value);
+static int array_append(struct vm_realm *realm, const vm_value *array, const vm_value *value);
 static int array_callback(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *callback);
 static int array_each(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int mode, vm_value *result);
 static int array_search(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int backwards, int what, vm_value *result);
 static int array_relative(struct vm_realm *realm, vm_value value, uint64_t length, uint64_t fallback, uint64_t *index);
-static int array_compare(struct vm_realm *realm, vm_value comparator, vm_value left, vm_value right, int *order);
-static int array_merge_sort(struct vm_realm *realm, vm_value comparator, struct vm_object *list, struct vm_object *work, uint32_t count);
-static int array_sorted_items(struct vm_realm *realm, vm_value object, uint64_t length, vm_value comparator, int skip_holes, vm_value *list, uint32_t *count);
-static int array_join_with(struct vm_realm *realm, vm_value object, uint64_t length, struct vm_string *separator, int locale, vm_value *result);
+static int array_compare(struct vm_realm *realm, const vm_value *comparator, const vm_value *pair, int *order);
+static int array_merge_sort(struct vm_realm *realm, const vm_value *comparator, const vm_value *list, const vm_value *work, uint32_t count);
+static int array_sorted_items(struct vm_realm *realm, const vm_value *object, uint64_t length, const vm_value *comparator, int skip_holes, vm_value *list, uint32_t *count);
+static int array_join_with(struct vm_realm *realm, const vm_value *object, uint64_t length, const vm_value *separator, int locale, vm_value *result);
 
 /*
  * The functions of the Array constructor.
@@ -157,8 +169,8 @@ static const struct array_entry array_methods[] = {
 	{ NULL, 0, NULL }
 };
 
-static int array_flatten(struct vm_realm *realm, vm_value target, vm_value source, uint64_t source_length, double depth, vm_value mapper, vm_value this_arg);
-static int array_is_concat_spreadable(struct vm_realm *realm, vm_value value, int *spreadable);
+static int array_flatten(struct vm_realm *realm, const vm_value *target, const vm_value *source, uint64_t source_length, double depth, const vm_value *mapper, const vm_value *this_arg);
+static int array_is_concat_spreadable(struct vm_realm *realm, const vm_value *value, int *spreadable);
 static int array_install_unscopables(struct vm_realm *realm);
 
 /*
@@ -169,30 +181,41 @@ js_builtin_install_array(
 	struct vm_realm *realm)
 {
 	const struct array_entry *entry;
-	struct vm_function *constructor;
+	struct vm_function *made;
+	vm_value constructor;
+	size_t mark;
 	int error;
 
+	/* The constructor is read again after each of its functions is made. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+
 	/* The constructor over the realm's Array.prototype (called or constructed alike). */
-	error = js_builtin_constructor(realm, "Array", 1, array_call, array_call, realm->array_prototype, &constructor);
+	error = js_builtin_constructor(realm, "Array", 1, array_call, array_call, realm->array_prototype, &made);
 	if (error != 0)
-		return error;
+		goto cleanup;
+	constructor = vm_value_cell(made);
 
 	/* Its functions, then the prototype's methods. */
 	for (entry = array_statics; entry->name != NULL; entry++) {
-		error = js_builtin_method(realm, &constructor->object, entry->name, entry->length, entry->native);
+		error = js_builtin_method(realm, vm_object_of(constructor), entry->name, entry->length, entry->native);
 		if (error != 0)
-			return error;
+			goto cleanup;
 	}
 
 	/* The prototype's methods. */
 	for (entry = array_methods; entry->name != NULL; entry++) {
 		error = js_builtin_method(realm, realm->array_prototype, entry->name, entry->length, entry->native);
 		if (error != 0)
-			return error;
+			goto cleanup;
 	}
 
 	/* The names a with statement over an array does not bind. */
 	error = array_install_unscopables(realm);
+
+cleanup:
+	/* The global object holds the constructor now. */
+	vm_pin_leave(realm->heap, mark);
 	if (error != 0)
 		return error;
 
@@ -213,25 +236,35 @@ array_install_unscopables(
 		"at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex",
 		"flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values", NULL
 	};
-	struct vm_object *unscopables;
+	vm_value unscopables;
+	size_t mark;
 	size_t index;
 	int error;
 
+	/* The object is read again after each of its properties is made. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &unscopables);
+
 	/* The object, reachable from the prototype before its properties are made. */
-	unscopables = vm_object_create(realm->heap, NULL);
-	if (unscopables == NULL)
-		return ENOMEM;
-	error = js_builtin_symbol_value(realm, realm->array_prototype, VM_SYMBOL_UNSCOPABLES, vm_value_cell(unscopables),
-	    VM_PROPERTY_CONFIGURABLE);
+	error = vm_object_new(realm->heap, NULL, &unscopables);
 	if (error != 0)
-		return error;
+		goto cleanup;
+	error = js_builtin_symbol_value(realm, realm->array_prototype, VM_SYMBOL_UNSCOPABLES, unscopables, VM_PROPERTY_CONFIGURABLE);
+	if (error != 0)
+		goto cleanup;
 
 	/* Each name, true. */
 	for (index = 0; names[index] != NULL; index++) {
-		error = js_builtin_value(realm, unscopables, names[index], VM_VALUE_TRUE, VM_PROPERTY_DEFAULT);
+		error = js_builtin_value(realm, vm_object_of(unscopables), names[index], VM_VALUE_TRUE, VM_PROPERTY_DEFAULT);
 		if (error != 0)
-			return error;
+			goto cleanup;
 	}
+
+cleanup:
+	/* The prototype holds the object now. */
+	vm_pin_leave(realm->heap, mark);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the object is installed. */
 	return 0;
@@ -247,9 +280,6 @@ array_call(
 	vm_value *result)
 {
 	struct vm_object *prototype;
-	struct vm_object *made;
-	struct vm_cell *prototype_root;
-	struct vm_cell *made_root;
 	vm_value new_target;
 	double number;
 	uint32_t length;
@@ -259,7 +289,7 @@ array_call(
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The array, from new.target's prototype. */
+	/* The array's prototype, from new.target. */
 	new_target = realm->new_target;
 	prototype = realm->array_prototype;
 	if (new_target != VM_VALUE_UNDEFINED) {
@@ -268,20 +298,8 @@ array_call(
 			return status;
 	}
 
-	/* A getter may have supplied a fresh prototype for this construction. */
-	prototype_root = &prototype->cell;
-	status = vm_heap_add_root(realm->heap, &prototype_root);
-	if (status != 0)
-		return status;
-
-	/* The array. */
-	made = vm_array_create(realm->heap, prototype);
-	vm_heap_remove_root(realm->heap, &prototype_root);
-	if (made == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(made);
-	made_root = &made->cell;
-	status = vm_heap_add_root(realm->heap, &made_root);
+	/* The array, which is in the caller's slot from here on. */
+	status = vm_array_new(realm->heap, prototype, result);
 	if (status != 0)
 		return status;
 
@@ -295,34 +313,32 @@ array_call(
 		number = vm_value_as_number(args[0]);
 		status = vm_to_uint32(realm, args[0], &length);
 		if (status != 0)
-			goto cleanup;
+			return status;
 
 		/* Fractional, non-finite and out-of-range numbers cannot be array lengths. */
 		if ((double)length != number) {
 			status = vm_throw_range_error(realm, "Invalid array length");
-			goto cleanup;
+			return status;
 		}
 
 		/* The length. */
-		status = vm_array_set_length(realm->heap, made, length);
+		status = vm_array_set_length(realm->heap, vm_object_of(*result), length);
 		if (status != 0)
-			goto cleanup;
+			return status;
 
 		/* Succeeded: only the length metadata grew; no holes were allocated. */
-		goto cleanup;
+		return 0;
 	}
 
 	/* Anything else is the elements. */
 	for (index = 0; index < count; index++) {
-		status = vm_object_define(realm->heap, made, vm_value_int32((int32_t)index), args[index], VM_PROPERTY_DEFAULT);
+		status = vm_property_put_own(realm->heap, result, vm_value_int32((int32_t)index), &args[index], VM_PROPERTY_DEFAULT);
 		if (status != 0)
-			goto cleanup;
+			return status;
 	}
 
-	/* The constructed array is now handed to the caller. */
-cleanup:
-	vm_heap_remove_root(realm->heap, &made_root);
-	return status;
+	/* Succeeded: the caller has the array. */
+	return 0;
 }
 
 /* Array.isArray(value). */
@@ -362,10 +378,8 @@ array_of(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *roots[2];
 	vm_value length_value;
-	unsigned registered;
-	unsigned root_index;
+	vm_value value;
 	unsigned index;
 	int construct;
 	int status;
@@ -375,40 +389,31 @@ array_of(
 	if (!construct || array_is_own_constructor(realm, this_value))
 		return js_builtin_array(realm, args, count, result);
 
-	/* The result and the current value survive every callback. */
-	memset(roots, 0, sizeof(roots));
-	registered = 0;
-	for (root_index = 0; root_index < 2U; root_index++) {
-		status = vm_heap_add_root(realm->heap, &roots[root_index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	/* The constructor and the current value survive every callback. */
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &value);
 
 	/* The constructor given the number of items. */
 	length_value = array_index_value(count);
-	status = vm_construct(realm, this_value, &length_value, 1, this_value, result);
+	status = vm_function_construct(realm, &this_value, &length_value, 1, &this_value, result);
 	if (status != 0)
-		goto cleanup;
-	roots[0] = vm_value_as_cell(*result);
+		return status;
 
 	/* Each item as an own data property (a refusal throws). */
 	for (index = 0; index < count; index++) {
-		status = array_from_put(realm, *result, 1, index, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED, args[index], &roots[1]);
+		value = args[index];
+		status = array_from_put(realm, result, 1, index, &vm_undefined_slot, &vm_undefined_slot, &value);
 		if (status != 0)
-			goto cleanup;
+			return status;
 	}
 
 	/* The length at the end (a refusal throws). */
-	status = array_set_length(realm, *result, (double)count);
+	status = array_set_length(realm, result, (double)count);
+	if (status != 0)
+		return status;
 
-	/* The completed object is returned to the caller. */
-cleanup:
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-	return status;
+	/* Succeeded: the completed object is the caller's. */
+	return 0;
 }
 
 /*
@@ -425,17 +430,15 @@ array_from(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *roots[5];
 	vm_value items;
 	vm_value mapper;
+	vm_value this_arg;
 	vm_value method;
 	vm_value iterator;
 	vm_value value;
 	vm_value length_value;
 	uint64_t length;
 	uint64_t index;
-	unsigned registered;
-	unsigned root_index;
 	int construct;
 	int callable;
 	int done;
@@ -455,48 +458,42 @@ array_from(
 	if (construct && array_is_own_constructor(realm, this_value))
 		construct = 0;
 
-	/* The items, the result, the iterator, the current value and the method survive every callback. */
-	memset(roots, 0, sizeof(roots));
-	registered = 0;
-	for (root_index = 0; root_index < 5U; root_index++) {
-		status = vm_heap_add_root(realm->heap, &roots[root_index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	/* The items, the mapper with its this, the iterator, the current value and the method survive every callback. */
+	items = js_argument(args, count, 0);
+	this_arg = js_argument(args, count, 2);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_argument(realm->heap, &items);
+	vm_pin_argument(realm->heap, &mapper);
+	vm_pin_argument(realm->heap, &this_arg);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &value);
 
 	/* undefined and null are refused; anything else may have an iterator method. */
-	items = js_argument(args, count, 0);
 	if (items == VM_VALUE_UNDEFINED || items == VM_VALUE_NULL) {
 		status = vm_to_object(realm, items, &items);
-		goto cleanup;
+		return status;
 	}
-	if (vm_value_is_cell(items))
-		roots[0] = vm_value_as_cell(items);
-	status = vm_get_method(realm, items, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
+	status = vm_method_get(realm, &items, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
 	if (status != 0)
-		goto cleanup;
+		return status;
 
 	/* An iterable: each value of its iterator in turn, mapped and defined before the next is taken. */
 	if (method != VM_VALUE_UNDEFINED) {
-		if (vm_value_is_cell(method))
-			roots[4] = vm_value_as_cell(method);
 		if (construct)
-			status = vm_construct(realm, this_value, NULL, 0, this_value, result);
+			status = vm_function_construct(realm, &this_value, NULL, 0, &this_value, result);
 		else
 			status = array_new(realm, result);
 		if (status != 0)
-			goto cleanup;
-		roots[1] = vm_value_as_cell(*result);
+			return status;
 		status = vm_iter_start_method(realm, items, method, &iterator);
 		if (status != 0)
-			goto cleanup;
-		roots[2] = vm_value_as_cell(iterator);
+			return status;
 		for (index = 0;; index++) {
 			status = vm_iter_next(realm, iterator, &value, &done);
 			if (status != 0 || done)
 				break;
-			status = array_from_put(realm, *result, construct, index, mapper, js_argument(args, count, 2), value, &roots[3]);
+			status = array_from_put(realm, result, construct, index, &mapper, &this_arg, &value);
 			if (status != 0) {
 				/* The failure stays; only a failure to close in itself replaces it. */
 				close_status = vm_iter_close(realm, iterator, 1);
@@ -510,27 +507,25 @@ array_from(
 		/* An array-like: its elements up to its length, the constructor given that length. */
 		status = vm_to_object(realm, items, &items);
 		if (status != 0)
-			goto cleanup;
-		roots[0] = vm_value_as_cell(items);
+			return status;
 		status = js_builtin_to_length(realm, items, &length);
 		if (status != 0)
-			goto cleanup;
+			return status;
 		if (construct) {
 			length_value = array_index_value(length);
-			status = vm_construct(realm, this_value, &length_value, 1, this_value, result);
+			status = vm_function_construct(realm, &this_value, &length_value, 1, &this_value, result);
 		} else {
 			status = array_check_create(realm, length);
 			if (status == 0)
 				status = array_new(realm, result);
 		}
 		if (status != 0)
-			goto cleanup;
-		roots[1] = vm_value_as_cell(*result);
+			return status;
 		for (index = 0; index < length; index++) {
-			status = array_get(realm, items, index, &value);
+			status = array_get(realm, &items, index, &value);
 			if (status != 0)
 				break;
-			status = array_from_put(realm, *result, construct, index, mapper, js_argument(args, count, 2), value, &roots[3]);
+			status = array_from_put(realm, result, construct, index, &mapper, &this_arg, &value);
 			if (status != 0)
 				break;
 		}
@@ -538,49 +533,44 @@ array_from(
 
 	/* The length at the end (a refusal throws). */
 	if (status == 0)
-		status = array_set_length(realm, *result, (double)length);
+		status = array_set_length(realm, result, (double)length);
+	if (status != 0)
+		return status;
 
-	/* The completed object is returned to the caller. */
-cleanup:
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-	return status;
+	/* Succeeded: the completed object is the caller's. */
+	return 0;
 }
 
 /*
  * Array.from's step: the value, mapped when asked, defined at the index
- * (CreateDataPropertyOrThrow).  *value_root holds the value meanwhile.
+ * (CreateDataPropertyOrThrow).  The value the mapper gives takes the
+ * source's place in the caller's slot, which holds it meanwhile.
  */
 static int
 array_from_put(
 	struct vm_realm *realm,
-	vm_value target,
+	const vm_value *target,
 	int construct,
 	uint64_t index,
-	vm_value mapper,
-	vm_value this_arg,
-	vm_value value,
-	struct vm_cell **value_root)
+	const vm_value *mapper,
+	const vm_value *this_arg,
+	vm_value *value)
 {
 	vm_value call_args[2];
-	vm_value key;
+	vm_key key;
+	size_t mark;
 	int status;
 
 	/* The mapper's value replaces the source's. */
-	*value_root = NULL;
-	if (vm_value_is_cell(value))
-		*value_root = vm_value_as_cell(value);
-	if (mapper != VM_VALUE_UNDEFINED) {
-		call_args[0] = value;
+	if (*mapper != VM_VALUE_UNDEFINED) {
+		call_args[0] = *value;
 		call_args[1] = array_index_value(index);
-		status = vm_call(realm, mapper, this_arg, call_args, 2, &value);
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local_values(realm->heap, call_args, 2U);
+		status = vm_function_call(realm, mapper, this_arg, call_args, 2, value);
+		vm_pin_leave(realm->heap, mark);
 		if (status != 0)
 			return status;
-		*value_root = NULL;
-		if (vm_value_is_cell(value))
-			*value_root = vm_value_as_cell(value);
 	}
 
 	/* An array made here (the caller holds it) takes it at once; any other object defines it as its own data property. */
@@ -588,10 +578,14 @@ array_from_put(
 	if (status != 0)
 		return status;
 	if (!construct)
-		status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(target), key, value, VM_PROPERTY_DEFAULT);
+		status = vm_property_put_own(realm->heap, target, key, value, VM_PROPERTY_DEFAULT);
 	else
-		status = vm_define_data(realm, target, key, value);
-	return status;
+		status = vm_property_define_data(realm, target, key, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the target has the value at the index. */
+	return 0;
 }
 
 /* Tells whether a value is this realm's Array (whose construction with no arguments is a plain array). */
@@ -634,6 +628,9 @@ array_at(
 	double index;
 	int status;
 
+	/* The object is read after the index's conversion. */
+	vm_pin_local(realm->heap, &object);
+
 	/* The object, its length and the index (from the end when negative). */
 	status = array_this(realm, this_value, &object, &length);
 	if (status != 0)
@@ -651,7 +648,7 @@ array_at(
 		return 0;
 
 	/* Succeeded: the element. */
-	status = array_get(realm, object, (uint64_t)index, result);
+	status = array_get(realm, &object, (uint64_t)index, result);
 	return status;
 }
 
@@ -664,41 +661,30 @@ array_concat(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *roots[4];
 	vm_value object;
 	vm_value item;
-	vm_value key;
 	vm_value value;
+	vm_key key;
 	uint64_t length;
 	uint64_t index;
 	uint64_t next;
 	unsigned argument;
-	unsigned registered;
-	unsigned root_index;
 	int found;
 	int spreadable;
-	int is_cell;
 	int status;
 
-	/* The converted source, result, current element and current item survive all protocol callbacks. */
+	/* The converted source, the current item and its current element survive all protocol callbacks. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &item);
+	vm_pin_local(realm->heap, &value);
 	status = vm_to_object(realm, this_value, &object);
 	if (status != 0)
 		return status;
-	memset(roots, 0, sizeof(roots));
-	roots[0] = vm_value_as_cell(object);
-	registered = 0;
-	for (root_index = 0; root_index < 4U; root_index++) {
-		status = vm_heap_add_root(realm->heap, &roots[root_index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
 
-	/* Keep the plain newly created destination alive before any item can run getters. */
+	/* The plain destination is in the caller's slot before any item can run getters. */
 	status = array_new(realm, result);
 	if (status != 0)
-		goto cleanup;
-	roots[1] = vm_value_as_cell(*result);
+		return status;
 
 	/* Each source item first observes its actual spreadability, then either contributes itself or its present elements. */
 	next = 0;
@@ -706,24 +692,20 @@ array_concat(
 		item = object;
 		if (argument > 0)
 			item = args[argument - 1U];
-		roots[3] = NULL;
-		is_cell = vm_value_is_cell(item);
-		if (is_cell)
-			roots[3] = vm_value_as_cell(item);
-		status = array_is_concat_spreadable(realm, item, &spreadable);
+		status = array_is_concat_spreadable(realm, &item, &spreadable);
 		if (status != 0)
-			goto cleanup;
+			return status;
 		if (!spreadable) {
 			/* A result element is an own default data property and cannot invoke an inherited setter. */
 			if (next >= ARRAY_LENGTH_MAX) {
 				status = vm_throw_type_error(realm, "Concatenating past the largest length");
-				goto cleanup;
+				return status;
 			}
 			status = array_key(realm, next, &key);
 			if (status == 0)
-				status = vm_object_define(realm->heap, (struct vm_object *)roots[1], key, item, VM_PROPERTY_DEFAULT);
+				status = vm_property_put_own(realm->heap, result, key, &item, VM_PROPERTY_DEFAULT);
 			if (status != 0)
-				goto cleanup;
+				return status;
 			next++;
 			continue;
 		}
@@ -731,31 +713,27 @@ array_concat(
 		/* Snapshot length before testing each index; absent properties retain holes in the result. */
 		status = js_builtin_to_length(realm, item, &length);
 		if (status != 0)
-			goto cleanup;
+			return status;
 		if (next + length > ARRAY_LENGTH_MAX) {
 			status = vm_throw_type_error(realm, "Concatenating past the largest length");
-			goto cleanup;
+			return status;
 		}
 		for (index = 0; index < length; index++) {
-			status = array_has(realm, item, index, &found);
+			status = array_has(realm, &item, index, &found);
 			if (status != 0)
-				goto cleanup;
+				return status;
 			if (!found)
 				continue;
 
-			/* A newly returned element needs ownership before destination property creation may collect. */
-			status = array_get(realm, item, index, &value);
+			/* The element, which destination property creation may collect after. */
+			status = array_get(realm, &item, index, &value);
 			if (status != 0)
-				goto cleanup;
-			roots[2] = NULL;
-			is_cell = vm_value_is_cell(value);
-			if (is_cell)
-				roots[2] = vm_value_as_cell(value);
+				return status;
 			status = array_key(realm, next + index, &key);
 			if (status == 0)
-				status = vm_object_define(realm->heap, (struct vm_object *)roots[1], key, value, VM_PROPERTY_DEFAULT);
+				status = vm_property_put_own(realm->heap, result, key, &value, VM_PROPERTY_DEFAULT);
 			if (status != 0)
-				goto cleanup;
+				return status;
 		}
 
 		/* Logical position includes skipped holes, even when no own destination element was created. */
@@ -763,16 +741,7 @@ array_concat(
 	}
 
 	/* Publish the final logical length, including any trailing holes. */
-	status = array_set_length(realm, *result, (double)next);
-
-cleanup:
-	/* All partially registered roots and abrupt source operations retire through the same ownership exit. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Propagate the source's original abrupt completion or allocation error. */
+	status = array_set_length(realm, result, (double)next);
 	if (status != 0)
 		return status;
 
@@ -802,6 +771,10 @@ array_copy_within(
 	int found;
 	int status;
 
+	/* The object and the element that moves survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
+
 	/* The object, its length and the three positions. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status == 0)
@@ -829,13 +802,13 @@ array_copy_within(
 
 	/* Each element (a hole deletes). */
 	while (remaining > 0) {
-		status = array_has(realm, object, from, &found);
+		status = array_has(realm, &object, from, &found);
 		if (status == 0 && found) {
-			status = array_get(realm, object, from, &value);
+			status = array_get(realm, &object, from, &value);
 			if (status == 0)
-				status = array_set(realm, object, to, value);
+				status = array_set(realm, &object, to, &value);
 		} else if (status == 0) {
-			status = array_remove(realm, object, to);
+			status = array_remove(realm, &object, to);
 		}
 
 		/* A failure ends the copy. */
@@ -884,11 +857,17 @@ array_fill(
 	vm_value *result)
 {
 	vm_value object;
+	vm_value value;
 	uint64_t length;
 	uint64_t start;
 	uint64_t end;
 	uint64_t index;
 	int status;
+
+	/* The object and the value survive every callback. */
+	value = js_argument(args, count, 0);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_argument(realm->heap, &value);
 
 	/* The object, its length and the range. */
 	status = array_this(realm, this_value, &object, &length);
@@ -901,7 +880,7 @@ array_fill(
 
 	/* Each element of the range. */
 	for (index = start; index < end; index++) {
-		status = array_set(realm, object, index, js_argument(args, count, 0));
+		status = array_set(realm, &object, index, &value);
 		if (status != 0)
 			return status;
 	}
@@ -1000,30 +979,19 @@ array_flat(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *roots[2];
 	vm_value object;
 	vm_value depth_value;
 	double depth;
 	uint64_t length;
-	unsigned registered;
-	unsigned index;
 	int status;
+
+	/* A newly boxed source survives every later callback. */
+	vm_pin_local(realm->heap, &object);
 
 	/* Box the receiver and read its length before depth conversion or mapper validation. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status != 0)
 		return status;
-
-	/* A newly boxed source and unpublished result remain independently rooted through every later callback. */
-	roots[0] = vm_value_as_cell(object);
-	roots[1] = NULL;
-	registered = 0;
-	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
 
 	/* Depth conversion may run arbitrary script and collect the temporary boxed source. */
 	depth = 1.0;
@@ -1031,24 +999,14 @@ array_flat(
 	if (depth_value != VM_VALUE_UNDEFINED) {
 		status = js_builtin_integer(realm, depth_value, &depth);
 		if (status != 0)
-			goto cleanup;
+			return status;
 	}
 
 	/* Create the plain destination only after source conversions finish. */
 	status = array_new(realm, result);
 	if (status != 0)
-		goto cleanup;
-	roots[1] = vm_value_as_cell(*result);
-	status = array_flatten(realm, *result, object, length, depth, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED);
-
-cleanup:
-	/* Neither conversion failure nor a recursive source exception may leak native source or result ownership. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve the original abrupt completion from conversion, mapper or nested array inspection. */
+		return status;
+	status = array_flatten(realm, result, &object, length, depth, &vm_undefined_slot, &vm_undefined_slot);
 	if (status != 0)
 		return status;
 
@@ -1065,50 +1023,33 @@ array_flat_map(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *roots[2];
 	vm_value object;
 	vm_value mapper;
+	vm_value this_arg;
 	uint64_t length;
-	unsigned registered;
-	unsigned index;
 	int status;
+
+	/* A newly boxed source and the mapper with its this survive every later callback. */
+	this_arg = js_argument(args, count, 1);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &mapper);
+	vm_pin_argument(realm->heap, &this_arg);
 
 	/* Box the receiver and read its length before depth conversion or mapper validation. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status != 0)
 		return status;
 
-	/* A newly boxed source and unpublished result remain independently rooted through every later callback. */
-	roots[0] = vm_value_as_cell(object);
-	roots[1] = NULL;
-	registered = 0;
-	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
-
 	/* Mapper validation follows source length retrieval, while the converted source remains owned. */
 	status = array_callback(realm, args, count, &mapper);
 	if (status != 0)
-		goto cleanup;
+		return status;
 
 	/* Create the plain destination only after source conversions finish. */
 	status = array_new(realm, result);
 	if (status != 0)
-		goto cleanup;
-	roots[1] = vm_value_as_cell(*result);
-	status = array_flatten(realm, *result, object, length, 1.0, mapper, js_argument(args, count, 1));
-
-cleanup:
-	/* Neither conversion failure nor a recursive source exception may leak native source or result ownership. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve the original abrupt completion from conversion, mapper or nested array inspection. */
+		return status;
+	status = array_flatten(realm, result, &object, length, 1.0, &mapper, &this_arg);
 	if (status != 0)
 		return status;
 
@@ -1150,6 +1091,11 @@ array_includes(
 	int numbers;
 	int status;
 
+	/* The object, the current element and the value looked for survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &wanted);
+
 	/* The object, its length and where to start. */
 	*result = VM_VALUE_FALSE;
 	status = array_this(realm, this_value, &object, &length);
@@ -1162,7 +1108,7 @@ array_includes(
 	/* Each element from there. */
 	wanted = js_argument(args, count, 0);
 	for (; index < length; index++) {
-		status = array_get(realm, object, index, &value);
+		status = array_get(realm, &object, index, &value);
 		if (status != 0)
 			return status;
 		same = vm_same_value(value, wanted);
@@ -1196,6 +1142,10 @@ array_index_of(
 	int equal;
 	int status;
 
+	/* The object and the current element survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
+
 	/* The object, its length and where to start. */
 	*result = vm_value_int32(-1);
 	status = array_this(realm, this_value, &object, &length);
@@ -1207,9 +1157,9 @@ array_index_of(
 
 	/* Each present element from there. */
 	for (; index < length; index++) {
-		status = array_has(realm, object, index, &found);
+		status = array_has(realm, &object, index, &found);
 		if (status == 0 && found)
-			status = array_get(realm, object, index, &value);
+			status = array_get(realm, &object, index, &value);
 		if (status != 0)
 			return status;
 		if (!found)
@@ -1234,11 +1184,16 @@ array_join(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *separator;
+	struct vm_string *string;
 	vm_value object;
+	vm_value separator;
 	vm_value separator_value;
 	uint64_t length;
 	int status;
+
+	/* The object is read after the separator's conversion, and both while the elements are joined. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &separator);
 
 	/* The object, its length and the separator ("," by default). */
 	status = array_this(realm, this_value, &object, &length);
@@ -1246,17 +1201,18 @@ array_join(
 		return status;
 	separator_value = js_argument(args, count, 0);
 	if (separator_value == VM_VALUE_UNDEFINED) {
-		separator = vm_string_from_utf8(realm->heap, ",", 1);
-		if (separator == NULL)
-			return ENOMEM;
-	} else {
-		status = vm_to_string(realm, args[0], &separator);
+		status = vm_string_new_utf8(realm->heap, ",", 1, &separator);
 		if (status != 0)
 			return status;
+	} else {
+		status = vm_to_string(realm, args[0], &string);
+		if (status != 0)
+			return status;
+		separator = vm_value_cell(string);
 	}
 
 	/* The joined text. */
-	status = array_join_with(realm, object, length, separator, 0, result);
+	status = array_join_with(realm, &object, length, &separator, 0, result);
 	return status;
 }
 
@@ -1277,6 +1233,10 @@ array_last_index_of(
 	int found;
 	int equal;
 	int status;
+
+	/* The object and the current element survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
 
 	/* The object, its length and where to start (the end by default, from the end when negative). */
 	*result = vm_value_int32(-1);
@@ -1299,9 +1259,9 @@ array_last_index_of(
 
 	/* Each present element backwards. */
 	for (; index >= 0.0; index -= 1.0) {
-		status = array_has(realm, object, (uint64_t)index, &found);
+		status = array_has(realm, &object, (uint64_t)index, &found);
 		if (status == 0 && found)
-			status = array_get(realm, object, (uint64_t)index, &value);
+			status = array_get(realm, &object, (uint64_t)index, &value);
 		if (status != 0)
 			return status;
 		if (!found)
@@ -1342,14 +1302,15 @@ array_pop(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
 	vm_value object;
 	uint64_t length;
-	int is_cell;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* The object is read after its last element was. */
+	vm_pin_local(realm->heap, &object);
 
 	/* The object and its length; an empty one keeps length 0. */
 	*result = VM_VALUE_UNDEFINED;
@@ -1357,25 +1318,17 @@ array_pop(
 	if (status != 0)
 		return status;
 	if (length == 0) {
-		status = array_set_length(realm, object, 0.0);
+		status = array_set_length(realm, &object, 0.0);
 		return status;
 	}
 
 	/* The last element, removed. */
-	status = array_get(realm, object, length - 1U, result);
+	status = array_get(realm, &object, length - 1U, result);
 	if (status != 0)
 		return status;
-	result_root = NULL;
-	is_cell = vm_value_is_cell(*result);
-	if (is_cell)
-		result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
-	if (status != 0)
-		return status;
-	status = array_remove(realm, object, length - 1U);
+	status = array_remove(realm, &object, length - 1U);
 	if (status == 0)
-		status = array_set_length(realm, object, (double)length - 1.0);
-	vm_heap_remove_root(realm->heap, &result_root);
+		status = array_set_length(realm, &object, (double)length - 1.0);
 	return status;
 }
 
@@ -1393,6 +1346,9 @@ array_push(
 	unsigned index;
 	int status;
 
+	/* The object is read again after each item. */
+	vm_pin_local(realm->heap, &object);
+
 	/* The object and its length. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status != 0)
@@ -1404,13 +1360,13 @@ array_push(
 
 	/* Each item at the end. */
 	for (index = 0; index < count; index++) {
-		status = array_set(realm, object, length + index, args[index]);
+		status = array_set(realm, &object, length + index, &args[index]);
 		if (status != 0)
 			return status;
 	}
 
 	/* Succeeded: the new length. */
-	status = array_set_length(realm, object, (double)length + (double)count);
+	status = array_set_length(realm, &object, (double)length + (double)count);
 	*result = vm_value_number((double)length + (double)count);
 	return status;
 }
@@ -1424,7 +1380,6 @@ array_reduce(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
 	vm_value object;
 	vm_value callback;
 	vm_value value;
@@ -1433,8 +1388,15 @@ array_reduce(
 	uint64_t index;
 	int found;
 	int started;
-	int is_cell;
 	int status;
+
+	/* The object, the callback, the current value and the callback's arguments survive every callback. */
+	for (index = 0; index < 4U; index++)
+		call_args[index] = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local_values(realm->heap, call_args, 4U);
 
 	/* The object, its length and the callback. */
 	status = array_this(realm, this_value, &object, &length);
@@ -1447,29 +1409,16 @@ array_reduce(
 	started = count > 1U;
 	if (started)
 		*result = args[1];
-	result_root = NULL;
-	is_cell = 0;
-	if (started)
-		is_cell = vm_value_is_cell(*result);
-	if (is_cell)
-		result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
-	if (status != 0)
-		return status;
 	for (index = 0; index < length; index++) {
-		status = array_has(realm, object, index, &found);
+		status = array_has(realm, &object, index, &found);
 		if (status == 0 && found)
-			status = array_get(realm, object, index, &value);
+			status = array_get(realm, &object, index, &value);
 		if (status != 0)
-			goto cleanup;
+			return status;
 		if (!found)
 			continue;
 		if (!started) {
 			*result = value;
-			result_root = NULL;
-			is_cell = vm_value_is_cell(*result);
-			if (is_cell)
-				result_root = vm_value_as_cell(*result);
 			started = 1;
 			continue;
 		}
@@ -1479,25 +1428,19 @@ array_reduce(
 		call_args[1] = value;
 		call_args[2] = array_index_value(index);
 		call_args[3] = object;
-		status = vm_call(realm, callback, VM_VALUE_UNDEFINED, call_args, 4, result);
+		status = vm_function_call(realm, &callback, &vm_undefined_slot, call_args, 4, result);
 		if (status != 0)
-			goto cleanup;
-		result_root = NULL;
-		is_cell = vm_value_is_cell(*result);
-		if (is_cell)
-			result_root = vm_value_as_cell(*result);
+			return status;
 	}
 
 	/* No element and no initial value. */
 	if (!started) {
 		status = vm_throw_type_error(realm, "Reduce of empty array with no initial value");
-		goto cleanup;
+		return status;
 	}
 
-	/* The accumulator is handed to the caller. */
-cleanup:
-	vm_heap_remove_root(realm->heap, &result_root);
-	return status;
+	/* Succeeded: the accumulator is the caller's. */
+	return 0;
 }
 
 /* Array.prototype.reduceRight(callback, initial). */
@@ -1509,7 +1452,6 @@ array_reduce_right(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
 	vm_value object;
 	vm_value callback;
 	vm_value value;
@@ -1518,8 +1460,15 @@ array_reduce_right(
 	uint64_t index;
 	int found;
 	int started;
-	int is_cell;
 	int status;
+
+	/* The object, the callback, the current value and the callback's arguments survive every callback. */
+	for (index = 0; index < 4U; index++)
+		call_args[index] = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local_values(realm->heap, call_args, 4U);
 
 	/* The object, its length and the callback. */
 	status = array_this(realm, this_value, &object, &length);
@@ -1532,29 +1481,16 @@ array_reduce_right(
 	started = count > 1U;
 	if (started)
 		*result = args[1];
-	result_root = NULL;
-	is_cell = 0;
-	if (started)
-		is_cell = vm_value_is_cell(*result);
-	if (is_cell)
-		result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
-	if (status != 0)
-		return status;
 	for (index = length; index > 0; index--) {
-		status = array_has(realm, object, index - 1U, &found);
+		status = array_has(realm, &object, index - 1U, &found);
 		if (status == 0 && found)
-			status = array_get(realm, object, index - 1U, &value);
+			status = array_get(realm, &object, index - 1U, &value);
 		if (status != 0)
-			goto cleanup;
+			return status;
 		if (!found)
 			continue;
 		if (!started) {
 			*result = value;
-			result_root = NULL;
-			is_cell = vm_value_is_cell(*result);
-			if (is_cell)
-				result_root = vm_value_as_cell(*result);
 			started = 1;
 			continue;
 		}
@@ -1564,25 +1500,19 @@ array_reduce_right(
 		call_args[1] = value;
 		call_args[2] = array_index_value(index - 1U);
 		call_args[3] = object;
-		status = vm_call(realm, callback, VM_VALUE_UNDEFINED, call_args, 4, result);
+		status = vm_function_call(realm, &callback, &vm_undefined_slot, call_args, 4, result);
 		if (status != 0)
-			goto cleanup;
-		result_root = NULL;
-		is_cell = vm_value_is_cell(*result);
-		if (is_cell)
-			result_root = vm_value_as_cell(*result);
+			return status;
 	}
 
 	/* No element and no initial value. */
 	if (!started) {
 		status = vm_throw_type_error(realm, "Reduce of empty array with no initial value");
-		goto cleanup;
+		return status;
 	}
 
-	/* The accumulator is handed to the caller. */
-cleanup:
-	vm_heap_remove_root(realm->heap, &result_root);
-	return status;
+	/* Succeeded: the accumulator is the caller's. */
+	return 0;
 }
 
 /* Array.prototype.reverse(). */
@@ -1594,8 +1524,6 @@ array_reverse(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *lower_root;
-	struct vm_cell *upper_root;
 	vm_value object;
 	vm_value lower_value;
 	vm_value upper_value;
@@ -1604,73 +1532,46 @@ array_reverse(
 	uint64_t upper;
 	int lower_found;
 	int upper_found;
-	int is_cell;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* The object and the two values of a pair survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &lower_value);
+	vm_pin_local(realm->heap, &upper_value);
+
 	/* The object and its length. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status != 0)
 		return status;
-	lower_root = NULL;
-	upper_root = NULL;
-	status = vm_heap_add_root(realm->heap, &lower_root);
-	if (status != 0)
-		return status;
-	status = vm_heap_add_root(realm->heap, &upper_root);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &lower_root);
-		return status;
-	}
 
 	/* Each pair from both ends (holes move too). */
 	for (lower = 0; length > 0 && lower < length / 2U; lower++) {
-		lower_root = NULL;
-		upper_root = NULL;
 		upper = length - 1U - lower;
-		status = array_has(realm, object, lower, &lower_found);
-		if (status == 0 && lower_found) {
-			status = array_get(realm, object, lower, &lower_value);
-			if (status == 0) {
-				is_cell = vm_value_is_cell(lower_value);
-				if (is_cell)
-					lower_root = vm_value_as_cell(lower_value);
-			}
-		}
+		status = array_has(realm, &object, lower, &lower_found);
+		if (status == 0 && lower_found)
+			status = array_get(realm, &object, lower, &lower_value);
 
 		/* The upper lookup may invoke user code before the lower value is written. */
 		if (status == 0)
-			status = array_has(realm, object, upper, &upper_found);
-		if (status == 0 && upper_found) {
-			status = array_get(realm, object, upper, &upper_value);
-			if (status == 0) {
-				is_cell = vm_value_is_cell(upper_value);
-				if (is_cell)
-					upper_root = vm_value_as_cell(upper_value);
-			}
-		}
+			status = array_has(realm, &object, upper, &upper_found);
+		if (status == 0 && upper_found)
+			status = array_get(realm, &object, upper, &upper_value);
 
 		/* Both fetched values remain live through the swap. */
 		if (status == 0 && upper_found)
-			status = array_set(realm, object, lower, upper_value);
+			status = array_set(realm, &object, lower, &upper_value);
 		if (status == 0 && !upper_found && lower_found)
-			status = array_remove(realm, object, lower);
+			status = array_remove(realm, &object, lower);
 		if (status == 0 && lower_found)
-			status = array_set(realm, object, upper, lower_value);
+			status = array_set(realm, &object, upper, &lower_value);
 		if (status == 0 && !lower_found && upper_found)
-			status = array_remove(realm, object, upper);
+			status = array_remove(realm, &object, upper);
 		if (status != 0)
-			goto cleanup;
+			return status;
 	}
-
-	/* The swapped values have been published back into the receiver. */
-cleanup:
-	vm_heap_remove_root(realm->heap, &upper_root);
-	vm_heap_remove_root(realm->heap, &lower_root);
-	if (status != 0)
-		return status;
 
 	/* Succeeded: the object. */
 	*result = object;
@@ -1686,18 +1587,20 @@ array_shift(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
 	vm_value object;
 	vm_value value;
 	uint64_t length;
 	uint64_t index;
 	int found;
 	int moved;
-	int is_cell;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* The object and the element that moves survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
 
 	/* The object and its length; an empty one keeps length 0. */
 	*result = VM_VALUE_UNDEFINED;
@@ -1705,19 +1608,12 @@ array_shift(
 	if (status != 0)
 		return status;
 	if (length == 0) {
-		status = array_set_length(realm, object, 0.0);
+		status = array_set_length(realm, &object, 0.0);
 		return status;
 	}
 
 	/* The first element, and every other one down by one. */
-	status = array_get(realm, object, 0, result);
-	if (status != 0)
-		return status;
-	result_root = NULL;
-	is_cell = vm_value_is_cell(*result);
-	if (is_cell)
-		result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
+	status = array_get(realm, &object, 0, result);
 	if (status != 0)
 		return status;
 	moved = 0;
@@ -1725,28 +1621,27 @@ array_shift(
 		/* A dense array without observable accesses moves them all at once. */
 		status = vm_heap_count_step(realm->heap);
 		if (status == 0)
-			status = vm_array_move_dense(realm->heap, (struct vm_object *)vm_value_as_cell(object), 1U, 0U, (uint32_t)(length - 1U), &moved);
+			status = vm_array_move_dense(realm->heap, vm_object_of(object), 1U, 0U, (uint32_t)(length - 1U), &moved);
 	}
 	index = 1;
 	if (moved)
 		index = length;
 	for (; status == 0 && index < length; index++) {
-		status = array_has(realm, object, index, &found);
+		status = array_has(realm, &object, index, &found);
 		if (status == 0 && found) {
-			status = array_get(realm, object, index, &value);
+			status = array_get(realm, &object, index, &value);
 			if (status == 0)
-				status = array_set(realm, object, index - 1U, value);
+				status = array_set(realm, &object, index - 1U, &value);
 		} else if (status == 0) {
-			status = array_remove(realm, object, index - 1U);
+			status = array_remove(realm, &object, index - 1U);
 		}
 	}
 
 	/* The last one goes, and the length shrinks. */
 	if (status == 0)
-		status = array_remove(realm, object, length - 1U);
+		status = array_remove(realm, &object, length - 1U);
 	if (status == 0)
-		status = array_set_length(realm, object, (double)length - 1.0);
-	vm_heap_remove_root(realm->heap, &result_root);
+		status = array_set_length(realm, &object, (double)length - 1.0);
 	return status;
 }
 
@@ -1759,7 +1654,6 @@ array_slice(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
 	vm_value object;
 	vm_value value;
 	uint64_t length;
@@ -1768,6 +1662,10 @@ array_slice(
 	uint64_t index;
 	int found;
 	int status;
+
+	/* The object and the current element survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
 
 	/* The object, its length and the range. */
 	status = array_this(realm, this_value, &object, &length);
@@ -1781,33 +1679,25 @@ array_slice(
 		status = array_new(realm, result);
 	if (status != 0)
 		return status;
-	result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
-	if (status != 0)
-		return status;
 
 	/* Each element of the range (holes kept). */
 	for (index = start; index < end; index++) {
-		status = array_has(realm, object, index, &found);
+		status = array_has(realm, &object, index, &found);
 		if (status == 0 && found) {
-			status = array_get(realm, object, index, &value);
+			status = array_get(realm, &object, index, &value);
 			if (status == 0)
-				status = array_set(realm, *result, index - start, value);
+				status = array_set(realm, result, index - start, &value);
 		}
 
-		/* A failure ends the reversal. */
+		/* A failure ends the copy. */
 		if (status != 0)
-			goto cleanup;
+			return status;
 	}
 
-	/* Succeeded: the new array with its length. */
+	/* The new array with its length. */
 	if (end < start)
 		end = start;
-	status = array_set_length(realm, *result, (double)(end - start));
-
-	/* The new array is handed to the caller after every getter finishes. */
-cleanup:
-	vm_heap_remove_root(realm->heap, &result_root);
+	status = array_set_length(realm, result, (double)(end - start));
 	return status;
 }
 
@@ -1836,11 +1726,10 @@ array_sort(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_object *list;
-	struct vm_cell *list_root;
 	vm_value comparator;
 	vm_value object;
-	vm_value list_value;
+	vm_value list;
+	vm_value value;
 	uint64_t length;
 	uint32_t items;
 	uint64_t index;
@@ -1855,37 +1744,33 @@ array_sort(
 		return status;
 	}
 
+	/* The comparator, the object, the sorted list and the element that goes back survive every callback. */
+	vm_pin_argument(realm->heap, &comparator);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &value);
+
 	/* The object, its length, and its sorted present elements. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status == 0)
-		status = array_sorted_items(realm, object, length, comparator, 1, &list_value, &items);
+		status = array_sorted_items(realm, &object, length, &comparator, 1, &list, &items);
 	if (status != 0)
 		return status;
 
 	/* The sorted elements back, then the holes at the end. */
-	list = (struct vm_object *)vm_value_as_cell(list_value);
-	list_root = &list->cell;
-	status = vm_heap_add_root(realm->heap, &list_root);
-	if (status != 0)
-		return status;
 	for (index = 0; index < items; index++) {
-		status = array_set(realm, object, index, list->elements[index]);
+		value = vm_object_of(list)->elements[index];
+		status = array_set(realm, &object, index, &value);
 		if (status != 0)
-			goto cleanup;
+			return status;
 	}
 
 	/* Then the holes. */
 	for (index = items; index < length; index++) {
-		status = array_remove(realm, object, index);
+		status = array_remove(realm, &object, index);
 		if (status != 0)
-			goto cleanup;
+			return status;
 	}
-
-	/* The temporary list no longer needs to survive setters. */
-cleanup:
-	vm_heap_remove_root(realm->heap, &list_root);
-	if (status != 0)
-		return status;
 
 	/* Succeeded: the object. */
 	*result = object;
@@ -1901,7 +1786,6 @@ array_splice(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
 	vm_value object;
 	vm_value value;
 	double delete_number;
@@ -1913,6 +1797,10 @@ array_splice(
 	int found;
 	int moved;
 	int status;
+
+	/* The object and the element that moves survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
 
 	/* The object, its length, the start and how many go. */
 	status = array_this(realm, this_value, &object, &length);
@@ -1948,24 +1836,20 @@ array_splice(
 	status = array_new(realm, result);
 	if (status != 0)
 		return status;
-	result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
-	if (status != 0)
-		return status;
 	for (index = 0; status == 0 && index < deleted; index++) {
-		status = array_has(realm, object, start + index, &found);
+		status = array_has(realm, &object, start + index, &found);
 		if (status == 0 && found) {
-			status = array_get(realm, object, start + index, &value);
+			status = array_get(realm, &object, start + index, &value);
 			if (status == 0)
-				status = array_set(realm, *result, index, value);
+				status = array_set(realm, result, index, &value);
 		}
 	}
 
 	/* The result's length. */
 	if (status == 0)
-		status = array_set_length(realm, *result, (double)deleted);
+		status = array_set_length(realm, result, (double)deleted);
 	if (status != 0)
-		goto cleanup;
+		return status;
 
 	/* The elements after them moved to make room or close the gap. */
 	moved = 0;
@@ -1974,48 +1858,44 @@ array_splice(
 		/* A dense array without observable accesses moves them all at once. */
 		status = vm_heap_count_step(realm->heap);
 		if (status == 0)
-			status = vm_array_move_dense(realm->heap, (struct vm_object *)vm_value_as_cell(object), (uint32_t)(start + deleted), (uint32_t)(start + inserted),
+			status = vm_array_move_dense(realm->heap, vm_object_of(object), (uint32_t)(start + deleted), (uint32_t)(start + inserted),
 			    (uint32_t)(length - deleted - start), &moved);
 		if (status != 0)
-			goto cleanup;
+			return status;
 	}
 	if (inserted < deleted) {
 		for (index = start; !moved && status == 0 && index < length - deleted; index++) {
-			status = array_has(realm, object, index + deleted, &found);
+			status = array_has(realm, &object, index + deleted, &found);
 			if (status == 0 && found) {
-				status = array_get(realm, object, index + deleted, &value);
+				status = array_get(realm, &object, index + deleted, &value);
 				if (status == 0)
-					status = array_set(realm, object, index + inserted, value);
+					status = array_set(realm, &object, index + inserted, &value);
 			} else if (status == 0) {
-				status = array_remove(realm, object, index + inserted);
+				status = array_remove(realm, &object, index + inserted);
 			}
 		}
 
 		/* The ones left past the new end go. */
 		for (index = length; status == 0 && index > length - deleted + inserted; index--)
-			status = array_remove(realm, object, index - 1U);
+			status = array_remove(realm, &object, index - 1U);
 	} else if (inserted > deleted) {
 		for (index = length - deleted; !moved && status == 0 && index > start; index--) {
-			status = array_has(realm, object, index + deleted - 1U, &found);
+			status = array_has(realm, &object, index + deleted - 1U, &found);
 			if (status == 0 && found) {
-				status = array_get(realm, object, index + deleted - 1U, &value);
+				status = array_get(realm, &object, index + deleted - 1U, &value);
 				if (status == 0)
-					status = array_set(realm, object, index + inserted - 1U, value);
+					status = array_set(realm, &object, index + inserted - 1U, &value);
 			} else if (status == 0) {
-				status = array_remove(realm, object, index + inserted - 1U);
+				status = array_remove(realm, &object, index + inserted - 1U);
 			}
 		}
 	}
 
 	/* The new items, then the new length. */
 	for (index = 0; status == 0 && index < inserted; index++)
-		status = array_set(realm, object, start + index, args[index + 2U]);
+		status = array_set(realm, &object, start + index, &args[index + 2U]);
 	if (status == 0)
-		status = array_set_length(realm, object, (double)length - (double)deleted + (double)inserted);
-
-	/* The removed elements survive all receiver mutations until return. */
-cleanup:
-	vm_heap_remove_root(realm->heap, &result_root);
+		status = array_set_length(realm, &object, (double)length - (double)deleted + (double)inserted);
 	return status;
 }
 
@@ -2028,22 +1908,26 @@ array_to_locale_string(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *separator;
 	vm_value object;
+	vm_value separator;
 	uint64_t length;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* The object and the separator survive while the elements are joined. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &separator);
+
 	/* The object, its length, and the joined locale strings. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status != 0)
 		return status;
-	separator = vm_string_from_utf8(realm->heap, ",", 1);
-	if (separator == NULL)
-		return ENOMEM;
-	status = array_join_with(realm, object, length, separator, 1, result);
+	status = vm_string_new_utf8(realm->heap, ",", 1, &separator);
+	if (status != 0)
+		return status;
+	status = array_join_with(realm, &object, length, &separator, 1, result);
 	return status;
 }
 
@@ -2056,7 +1940,6 @@ array_to_reversed(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
 	vm_value object;
 	vm_value value;
 	uint64_t length;
@@ -2066,6 +1949,10 @@ array_to_reversed(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* The object and the current element survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
+
 	/* The object, its length, and the copy. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status == 0)
@@ -2074,18 +1961,13 @@ array_to_reversed(
 		status = array_new(realm, result);
 	if (status != 0)
 		return status;
-	result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
-	if (status != 0)
-		return status;
 	for (index = 0; status == 0 && index < length; index++) {
-		status = array_get(realm, object, length - 1U - index, &value);
+		status = array_get(realm, &object, length - 1U - index, &value);
 		if (status == 0)
-			status = array_set(realm, *result, index, value);
+			status = array_set(realm, result, index, &value);
 	}
 
-	/* The reversed copy is now handed to the caller. */
-	vm_heap_remove_root(realm->heap, &result_root);
+	/* The reversed copy is the caller's, or why an element could not be copied. */
 	return status;
 }
 
@@ -2113,12 +1995,16 @@ array_to_sorted(
 		return status;
 	}
 
+	/* The comparator and the object survive every callback. */
+	vm_pin_argument(realm->heap, &comparator);
+	vm_pin_local(realm->heap, &object);
+
 	/* The sorted elements are the copy. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status == 0)
 		status = array_check_create(realm, length);
 	if (status == 0)
-		status = array_sorted_items(realm, object, length, comparator, 0, result, &items);
+		status = array_sorted_items(realm, &object, length, &comparator, 0, result, &items);
 	return status;
 }
 
@@ -2131,7 +2017,6 @@ array_to_spliced(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
 	vm_value object;
 	vm_value value;
 	double skip_number;
@@ -2141,6 +2026,10 @@ array_to_spliced(
 	uint64_t index;
 	uint64_t next;
 	int status;
+
+	/* The object and the current element survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
 
 	/* The object, its length, the start and how many are skipped. */
 	status = array_this(realm, this_value, &object, &length);
@@ -2173,34 +2062,29 @@ array_to_spliced(
 	status = array_new(realm, result);
 	if (status != 0)
 		return status;
-	result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
-	if (status != 0)
-		return status;
 	next = 0;
 	for (index = 0; status == 0 && index < start; index++) {
-		status = array_get(realm, object, index, &value);
+		status = array_get(realm, &object, index, &value);
 		if (status == 0)
-			status = array_set(realm, *result, next, value);
+			status = array_set(realm, result, next, &value);
 		next++;
 	}
 
 	/* The new items. */
 	for (index = 2; status == 0 && index < count; index++) {
-		status = array_set(realm, *result, next, args[index]);
+		status = array_set(realm, result, next, &args[index]);
 		next++;
 	}
 
 	/* The rest after the skipped ones. */
 	for (index = start + skipped; status == 0 && index < length; index++) {
-		status = array_get(realm, object, index, &value);
+		status = array_get(realm, &object, index, &value);
 		if (status == 0)
-			status = array_set(realm, *result, next, value);
+			status = array_set(realm, result, next, &value);
 		next++;
 	}
 
-	/* The copy is handed to the caller after every getter finishes. */
-	vm_heap_remove_root(realm->heap, &result_root);
+	/* The copy is the caller's, or why an element could not be copied. */
 	return status;
 }
 
@@ -2213,58 +2097,54 @@ array_to_string(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *object_root;
 	vm_value object;
-	vm_value key;
+	vm_value prototype;
 	vm_value join;
 	vm_value to_string;
+	vm_key key;
 	int callable;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* The receiver survives the reading of either method, and the method until it is called. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &join);
+	vm_pin_local(realm->heap, &to_string);
+
 	/* The object and its join. */
 	status = vm_to_object(realm, this_value, &object);
 	if (status != 0)
 		return status;
-	object_root = vm_value_as_cell(object);
-	status = vm_heap_add_root(realm->heap, &object_root);
-	if (status != 0)
-		return status;
 	key = vm_key_from_ascii(realm->heap, "join");
-	if (key == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
 
 	/* Read the receiver's join override. */
-	status = vm_get(realm, object, key, &join);
+	status = vm_property_get(realm, &object, key, &join);
 	if (status != 0)
-		goto cleanup;
+		return status;
 
 	/* A callable join is called; otherwise Object.prototype.toString. */
 	callable = vm_value_is_callable(join);
 	if (callable) {
-		status = vm_call(realm, join, object, NULL, 0, result);
-		goto cleanup;
+		status = vm_function_call(realm, &join, &object, NULL, 0, result);
+		return status;
 	}
 
 	/* Object.prototype.toString, called on the object. */
 	key = vm_key_from_ascii(realm->heap, "toString");
-	if (key == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
 
 	/* Fall back to the base object's string method. */
-	status = vm_object_get(realm->object_prototype, key, &to_string);
+	prototype = vm_value_cell(realm->object_prototype);
+	status = vm_property_read(&prototype, key, &to_string);
 	if (status != 0)
-		goto cleanup;
-	status = vm_call(realm, to_string, object, NULL, 0, result);
-	/* The receiver survives either dynamic method call. */
-cleanup:
-	vm_heap_remove_root(realm->heap, &object_root);
+		return status;
+	status = vm_function_call(realm, &to_string, &object, NULL, 0, result);
 	return status;
 }
 
@@ -2285,6 +2165,10 @@ array_unshift(
 	int moved;
 	int status;
 
+	/* The object and the element that moves survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
+
 	/* The object and its length. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status != 0)
@@ -2299,7 +2183,7 @@ array_unshift(
 	if (count > 0U && length > 0U && (uint64_t)length + count <= 0xFFFFFFFEU) {
 		status = vm_heap_count_step(realm->heap);
 		if (status == 0)
-			status = vm_array_move_dense(realm->heap, (struct vm_object *)vm_value_as_cell(object), 0U, count, (uint32_t)length, &moved);
+			status = vm_array_move_dense(realm->heap, vm_object_of(object), 0U, count, (uint32_t)length, &moved);
 	}
 
 	/* The elements up by the count, from the top, then the items at the start. */
@@ -2307,23 +2191,23 @@ array_unshift(
 	if (moved)
 		index = 0;
 	for (; count > 0 && status == 0 && index > 0; index--) {
-		status = array_has(realm, object, index - 1U, &found);
+		status = array_has(realm, &object, index - 1U, &found);
 		if (status == 0 && found) {
-			status = array_get(realm, object, index - 1U, &value);
+			status = array_get(realm, &object, index - 1U, &value);
 			if (status == 0)
-				status = array_set(realm, object, index - 1U + count, value);
+				status = array_set(realm, &object, index - 1U + count, &value);
 		} else if (status == 0) {
-			status = array_remove(realm, object, index - 1U + count);
+			status = array_remove(realm, &object, index - 1U + count);
 		}
 	}
 
 	/* The items at the start. */
 	for (index = 0; status == 0 && index < count; index++)
-		status = array_set(realm, object, index, args[index]);
+		status = array_set(realm, &object, index, &args[index]);
 
 	/* Succeeded: the new length. */
 	if (status == 0)
-		status = array_set_length(realm, object, (double)length + (double)count);
+		status = array_set_length(realm, &object, (double)length + (double)count);
 	*result = vm_value_number((double)length + (double)count);
 	return status;
 }
@@ -2337,7 +2221,6 @@ array_with(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
 	vm_value object;
 	vm_value value;
 	double relative;
@@ -2345,6 +2228,10 @@ array_with(
 	uint64_t length;
 	uint64_t index;
 	int status;
+
+	/* The object and the current element survive every callback. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
 
 	/* The object, its length and the index (from the end when negative), which must be inside. */
 	status = array_this(realm, this_value, &object, &length);
@@ -2366,20 +2253,15 @@ array_with(
 		status = array_new(realm, result);
 	if (status != 0)
 		return status;
-	result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
-	if (status != 0)
-		return status;
 	for (index = 0; status == 0 && index < length; index++) {
 		value = js_argument(args, count, 1);
 		if ((double)index != target)
-			status = array_get(realm, object, index, &value);
+			status = array_get(realm, &object, index, &value);
 		if (status == 0)
-			status = array_set(realm, *result, index, value);
+			status = array_set(realm, result, index, &value);
 	}
 
-	/* The copy is handed to the caller after every getter finishes. */
-	vm_heap_remove_root(realm->heap, &result_root);
+	/* The copy is the caller's, or why an element could not be copied. */
 	return status;
 }
 
@@ -2388,7 +2270,7 @@ static int
 array_key(
 	struct vm_realm *realm,
 	uint64_t index,
-	vm_value *key)
+	vm_key *key)
 {
 	if (index <= 2147483647U) {
 		*key = vm_value_int32((int32_t)index);
@@ -2426,7 +2308,6 @@ array_this(
 	vm_value *object,
 	uint64_t *length)
 {
-	struct vm_cell *object_root;
 	int status;
 
 	/* The object, then its length. */
@@ -2434,12 +2315,7 @@ array_this(
 	status = vm_to_object(realm, this_value, object);
 	if (status != 0)
 		return status;
-	object_root = vm_value_as_cell(*object);
-	status = vm_heap_add_root(realm->heap, &object_root);
-	if (status != 0)
-		return status;
 	status = js_builtin_to_length(realm, *object, length);
-	vm_heap_remove_root(realm->heap, &object_root);
 	return status;
 }
 
@@ -2447,40 +2323,29 @@ array_this(
 static int
 array_has(
 	struct vm_realm *realm,
-	vm_value object,
+	const vm_value *object,
 	uint64_t index,
 	int *found)
 {
-	struct vm_cell *object_root;
-	vm_value key;
-	vm_value has;
+	vm_key key;
 	int status;
 
-	/* The in operator's search. */
-	object_root = vm_value_as_cell(object);
-	status = vm_heap_add_root(realm->heap, &object_root);
-	if (status != 0)
-		return status;
+	/* The in operator's search, of a key that needs no conversion. */
 	status = array_key(realm, index, &key);
 	if (status == 0)
-		status = vm_in(realm, key, object, &has);
-	vm_heap_remove_root(realm->heap, &object_root);
-	if (status != 0)
-		return status;
-	*found = has == VM_VALUE_TRUE;
-	return 0;
+		status = vm_has_property(realm, vm_object_of(*object), key, found);
+	return status;
 }
 
 /* Gets an element. */
 static int
 array_get(
 	struct vm_realm *realm,
-	vm_value object,
+	const vm_value *object,
 	uint64_t index,
 	vm_value *value)
 {
-	vm_value key;
-	struct vm_cell *object_root;
+	vm_key key;
 	int status;
 
 	/* An element of a walk that may be long: a task asked to end stops it. */
@@ -2489,14 +2354,9 @@ array_get(
 		return status;
 
 	/* Through the chain. */
-	object_root = vm_value_as_cell(object);
-	status = vm_heap_add_root(realm->heap, &object_root);
-	if (status != 0)
-		return status;
 	status = array_key(realm, index, &key);
 	if (status == 0)
-		status = vm_get(realm, object, key, value);
-	vm_heap_remove_root(realm->heap, &object_root);
+		status = vm_property_get(realm, object, key, value);
 	return status;
 }
 
@@ -2504,14 +2364,11 @@ array_get(
 static int
 array_set(
 	struct vm_realm *realm,
-	vm_value object,
+	const vm_value *object,
 	uint64_t index,
-	vm_value value)
+	const vm_value *value)
 {
-	vm_value key;
-	struct vm_cell *object_root;
-	struct vm_cell *value_root;
-	int is_cell;
+	vm_key key;
 	int status;
 
 	/* An element of a walk that may be long: a task asked to end stops it. */
@@ -2520,26 +2377,9 @@ array_set(
 		return status;
 
 	/* Strictly. */
-	object_root = vm_value_as_cell(object);
-	value_root = NULL;
-	is_cell = vm_value_is_cell(value);
-	if (is_cell)
-		value_root = vm_value_as_cell(value);
-	status = vm_heap_add_root(realm->heap, &object_root);
-	if (status != 0)
-		return status;
-	status = vm_heap_add_root(realm->heap, &value_root);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &object_root);
-		return status;
-	}
-
-	/* Both receiver and assigned value survive setter code. */
 	status = array_key(realm, index, &key);
 	if (status == 0)
-		status = vm_set(realm, object, key, value, 1);
-	vm_heap_remove_root(realm->heap, &value_root);
-	vm_heap_remove_root(realm->heap, &object_root);
+		status = vm_property_set(realm, object, key, value, 1);
 	return status;
 }
 
@@ -2547,23 +2387,24 @@ array_set(
 static int
 array_remove(
 	struct vm_realm *realm,
-	vm_value object,
+	const vm_value *object,
 	uint64_t index)
 {
-	vm_value key;
-	struct vm_cell *object_root;
 	vm_value deleted;
+	vm_key key;
+	size_t mark;
 	int status;
 
-	/* Strictly. */
-	object_root = vm_value_as_cell(object);
-	status = vm_heap_add_root(realm->heap, &object_root);
+	/* The key of the index. */
+	status = array_key(realm, index, &key);
 	if (status != 0)
 		return status;
-	status = array_key(realm, index, &key);
-	if (status == 0)
-		status = vm_delete(realm, object, key, 1, &deleted);
-	vm_heap_remove_root(realm->heap, &object_root);
+
+	/* Strictly; the answer is of no use, for a refusal throws. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &deleted);
+	status = vm_delete(realm, *object, key, 1, &deleted);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -2571,23 +2412,17 @@ array_remove(
 static int
 array_set_length(
 	struct vm_realm *realm,
-	vm_value object,
+	const vm_value *object,
 	double length)
 {
-	struct vm_cell *object_root;
-	vm_value key;
+	vm_value number;
+	vm_key key;
 	int status;
 
-	/* Strictly. */
-	object_root = vm_value_as_cell(object);
-	status = vm_heap_add_root(realm->heap, &object_root);
-	if (status != 0)
-		return status;
+	/* Strictly; the length is a number, which needs no pin. */
 	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LENGTH);
-
-	/* The receiver remains live through its length setter. */
-	status = vm_set(realm, object, key, vm_value_number(length), 1);
-	vm_heap_remove_root(realm->heap, &object_root);
+	number = vm_value_number(length);
+	status = vm_property_set(realm, object, key, &number, 1);
 	return status;
 }
 
@@ -2597,52 +2432,27 @@ array_new(
 	struct vm_realm *realm,
 	vm_value *array)
 {
-	struct vm_object *made;
+	int status;
 
 	/* A plain array from Array.prototype. */
-	made = vm_array_create(realm->heap, realm->array_prototype);
-	if (made == NULL)
-		return ENOMEM;
-	*array = vm_value_cell(made);
-	return 0;
+	status = vm_array_new(realm->heap, realm->array_prototype, array);
+	return status;
 }
 
 /* Appends a value to an array made here (a definition, not an assignment). */
 static int
 array_append(
 	struct vm_realm *realm,
-	vm_value array,
-	vm_value value)
+	const vm_value *array,
+	const vm_value *value)
 {
-	vm_value key;
-	struct vm_object *object;
-	struct vm_cell *array_root;
-	struct vm_cell *value_root;
-	int is_cell;
+	vm_key key;
 	int status;
 
 	/* At the end. */
-	object = (struct vm_object *)vm_value_as_cell(array);
-	array_root = &object->cell;
-	value_root = NULL;
-	is_cell = vm_value_is_cell(value);
-	if (is_cell)
-		value_root = vm_value_as_cell(value);
-	status = vm_heap_add_root(realm->heap, &array_root);
-	if (status != 0)
-		return status;
-	status = vm_heap_add_root(realm->heap, &value_root);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &array_root);
-		return status;
-	}
-
-	/* The new element and destination survive definition. */
-	status = array_key(realm, object->length, &key);
+	status = array_key(realm, vm_object_of(*array)->length, &key);
 	if (status == 0)
-		status = vm_object_define(realm->heap, object, key, value, VM_PROPERTY_DEFAULT);
-	vm_heap_remove_root(realm->heap, &value_root);
-	vm_heap_remove_root(realm->heap, &array_root);
+		status = vm_property_put_own(realm->heap, array, key, value, VM_PROPERTY_DEFAULT);
 	return status;
 }
 
@@ -2679,32 +2489,41 @@ array_each(
 	int mode,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
-	struct vm_cell *value_root;
 	vm_value object;
 	vm_value callback;
+	vm_value this_arg;
 	vm_value value;
-	vm_value key;
 	vm_value answer;
 	vm_value call_args[3];
+	vm_key key;
 	uint64_t length;
 	uint64_t index;
 	uint64_t kept;
+	size_t mark;
 	int found;
 	int truth;
-	int rooted;
-	int is_cell;
 	int status;
+
+	/* The object, the callback with its this and its arguments, the element and the answer survive every callback. */
+	for (index = 0; index < 3U; index++)
+		call_args[index] = VM_VALUE_UNDEFINED;
+	this_arg = js_argument(args, count, 1);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_argument(realm->heap, &this_arg);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &answer);
+	vm_pin_local_values(realm->heap, call_args, 3U);
 
 	/* The object, its length and the callback. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status == 0)
 		status = array_callback(realm, args, count, &callback);
 	if (status != 0)
-		return status;
+		goto cleanup;
 
 	/* The answer by the mode's default. */
-	rooted = 0;
 	*result = VM_VALUE_UNDEFINED;
 	if (mode == ARRAY_EVERY)
 		*result = VM_VALUE_TRUE;
@@ -2713,96 +2532,74 @@ array_each(
 	if (mode == ARRAY_MAP) {
 		status = array_check_create(realm, length);
 		if (status != 0)
-			return status;
+			goto cleanup;
 	}
 	if (mode == ARRAY_MAP || mode == ARRAY_FILTER) {
 		status = array_new(realm, result);
 		if (status != 0)
-			return status;
-		result_root = vm_value_as_cell(*result);
-		status = vm_heap_add_root(realm->heap, &result_root);
-		if (status != 0)
-			return status;
-		rooted = 1;
+			goto cleanup;
 	}
 
 	/* map's result is as long. */
 	if (mode == ARRAY_MAP) {
-		status = array_set_length(realm, *result, (double)length);
+		status = array_set_length(realm, result, (double)length);
 		if (status != 0)
 			goto cleanup;
 	}
 
-	/* A fetched value survives a callback that removes it from the receiver. */
-	value_root = NULL;
-	status = vm_heap_add_root(realm->heap, &value_root);
-	if (status != 0)
-		goto cleanup;
-
 	/* Each present element. */
 	kept = 0;
 	for (index = 0; index < length; index++) {
-		value_root = NULL;
-		status = array_has(realm, object, index, &found);
+		status = array_has(realm, &object, index, &found);
 		if (status == 0 && found)
-			status = array_get(realm, object, index, &value);
+			status = array_get(realm, &object, index, &value);
 		if (status != 0)
-			goto release_value;
+			goto cleanup;
 		if (!found)
 			continue;
-		is_cell = vm_value_is_cell(value);
-		if (is_cell)
-			value_root = vm_value_as_cell(value);
 		call_args[0] = value;
 		call_args[1] = array_index_value(index);
 		call_args[2] = object;
-		status = vm_call(realm, callback, js_argument(args, count, 1), call_args, 3, &answer);
+		status = vm_function_call(realm, &callback, &this_arg, call_args, 3, &answer);
 		if (status != 0)
-			goto release_value;
+			goto cleanup;
 
 		/* What the mode does with the answer. */
 		truth = vm_to_boolean(answer);
 		if (mode == ARRAY_EVERY && !truth) {
 			*result = VM_VALUE_FALSE;
-			goto release_value;
+			goto cleanup;
 		}
 
 		/* some stops at the first true. */
 		if (mode == ARRAY_SOME && truth) {
 			*result = VM_VALUE_TRUE;
-			goto release_value;
+			goto cleanup;
 		}
 
 		/* map keeps each answer at its index. */
 		if (mode == ARRAY_MAP) {
-			value_root = NULL;
-			is_cell = vm_value_is_cell(answer);
-			if (is_cell)
-				value_root = vm_value_as_cell(answer);
 			status = array_key(realm, index, &key);
 			if (status == 0)
-				status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(*result), key, answer, VM_PROPERTY_DEFAULT);
+				status = vm_property_put_own(realm->heap, result, key, &answer, VM_PROPERTY_DEFAULT);
 			if (status != 0)
-				goto release_value;
+				goto cleanup;
 		}
 
 		/* filter keeps the accepted values in order. */
 		if (mode == ARRAY_FILTER && truth) {
 			status = array_key(realm, kept, &key);
 			if (status == 0)
-				status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(*result), key, value, VM_PROPERTY_DEFAULT);
+				status = vm_property_put_own(realm->heap, result, key, &value, VM_PROPERTY_DEFAULT);
 			if (status != 0)
-				goto release_value;
+				goto cleanup;
 			kept++;
 		}
 	}
 
-	/* The result is now owned by the caller. */
-release_value:
-	vm_heap_remove_root(realm->heap, &value_root);
 cleanup:
-	if (rooted)
-		vm_heap_remove_root(realm->heap, &result_root);
+	/* The result is the caller's, and nothing here is read any more. */
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -2817,49 +2614,53 @@ array_search(
 	int what,
 	vm_value *result)
 {
-	struct vm_cell *value_root;
 	vm_value object;
 	vm_value predicate;
+	vm_value this_arg;
 	vm_value value;
 	vm_value answer;
 	vm_value call_args[3];
 	uint64_t length;
 	uint64_t step;
 	uint64_t index;
+	size_t mark;
 	int truth;
-	int is_cell;
 	int status;
+
+	/* The object, the predicate with its this and its arguments, the element and the answer survive every callback. */
+	for (index = 0; index < 3U; index++)
+		call_args[index] = VM_VALUE_UNDEFINED;
+	this_arg = js_argument(args, count, 1);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &predicate);
+	vm_pin_argument(realm->heap, &this_arg);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &answer);
+	vm_pin_local_values(realm->heap, call_args, 3U);
 
 	/* The object, its length and the predicate. */
 	status = array_this(realm, this_value, &object, &length);
 	if (status == 0)
 		status = array_callback(realm, args, count, &predicate);
 	if (status != 0)
-		return status;
-	value_root = NULL;
-	status = vm_heap_add_root(realm->heap, &value_root);
-	if (status != 0)
-		return status;
+		goto cleanup;
 
 	/* Each element in the direction asked. */
 	*result = VM_VALUE_UNDEFINED;
 	if (what == ARRAY_FIND_INDEX)
 		*result = vm_value_int32(-1);
 	for (step = 0; step < length; step++) {
-		value_root = NULL;
 		index = step;
 		if (backwards)
 			index = length - 1U - step;
-		status = array_get(realm, object, index, &value);
+		status = array_get(realm, &object, index, &value);
 		if (status != 0)
 			goto cleanup;
-		is_cell = vm_value_is_cell(value);
-		if (is_cell)
-			value_root = vm_value_as_cell(value);
 		call_args[0] = value;
 		call_args[1] = array_index_value(index);
 		call_args[2] = object;
-		status = vm_call(realm, predicate, js_argument(args, count, 1), call_args, 3, &answer);
+		status = vm_function_call(realm, &predicate, &this_arg, call_args, 3, &answer);
 		if (status != 0)
 			goto cleanup;
 		truth = vm_to_boolean(answer);
@@ -2871,9 +2672,9 @@ array_search(
 		goto cleanup;
 	}
 
-	/* Succeeded: none accepted. */
 cleanup:
-	vm_heap_remove_root(realm->heap, &value_root);
+	/* The result is the caller's, whether an element was accepted or none. */
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -2912,21 +2713,20 @@ array_relative(
 static int
 array_flatten(
 	struct vm_realm *realm,
-	vm_value target,
-	vm_value source,
+	const vm_value *target,
+	const vm_value *source,
 	uint64_t source_length,
 	double depth,
-	vm_value mapper,
-	vm_value this_arg)
+	const vm_value *mapper,
+	const vm_value *this_arg)
 {
-	struct vm_cell *value_root;
 	vm_value value;
 	vm_value call_args[3];
 	uint64_t index;
 	uint64_t length;
+	size_t mark;
 	int found;
 	int is_array;
-	int is_cell;
 	int status;
 
 	/* A source nested too deep for the C stack is a stack overflow for the script. */
@@ -2934,11 +2734,14 @@ array_flatten(
 	if (status != 0)
 		return status;
 
+	/* The current element and the mapper's arguments survive every callback. */
+	for (index = 0; index < 3U; index++)
+		call_args[index] = VM_VALUE_UNDEFINED;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local_values(realm->heap, call_args, 3U);
+
 	/* Each present element. */
-	value_root = NULL;
-	status = vm_heap_add_root(realm->heap, &value_root);
-	if (status != 0)
-		return status;
 	for (index = 0; index < source_length; index++) {
 		status = array_has(realm, source, index, &found);
 		if (status == 0 && found)
@@ -2947,21 +2750,13 @@ array_flatten(
 			goto cleanup;
 		if (!found)
 			continue;
-		value_root = NULL;
-		is_cell = vm_value_is_cell(value);
-		if (is_cell)
-			value_root = vm_value_as_cell(value);
-		if (mapper != VM_VALUE_UNDEFINED) {
+		if (*mapper != VM_VALUE_UNDEFINED) {
 			call_args[0] = value;
 			call_args[1] = array_index_value(index);
-			call_args[2] = source;
-			status = vm_call(realm, mapper, this_arg, call_args, 3, &value);
+			call_args[2] = *source;
+			status = vm_function_call(realm, mapper, this_arg, call_args, 3, &value);
 			if (status != 0)
 				goto cleanup;
-			value_root = NULL;
-			is_cell = vm_value_is_cell(value);
-			if (is_cell)
-				value_root = vm_value_as_cell(value);
 		}
 
 		/* An array within the depth is flattened; anything else appended. */
@@ -2976,9 +2771,9 @@ array_flatten(
 		if (is_array) {
 			status = js_builtin_to_length(realm, value, &length);
 			if (status == 0)
-				status = array_flatten(realm, target, value, length, depth - 1.0, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED);
+				status = array_flatten(realm, target, &value, length, depth - 1.0, &vm_undefined_slot, &vm_undefined_slot);
 		} else {
-			status = array_append(realm, target, value);
+			status = array_append(realm, target, &value);
 		}
 
 		/* A failure ends the flattening. */
@@ -2986,40 +2781,51 @@ array_flatten(
 			goto cleanup;
 	}
 
-	/* The mapped value no longer spans another getter or recursive call. */
 cleanup:
-	vm_heap_remove_root(realm->heap, &value_root);
-	return status;
+	/* The target holds the elements read so far. */
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every element of the source is in the target. */
+	return 0;
 }
 
-/* Tells whether a value is an array object. */
+/* Tells whether concat spreads a value: as its Symbol.isConcatSpreadable says when it has one, else when it is an array. */
 static int
 array_is_concat_spreadable(
 	struct vm_realm *realm,
-	vm_value value,
+	const vm_value *value,
 	int *spreadable)
 {
 	vm_value override;
+	size_t mark;
 	int is_object;
 	int status;
 
 	/* Primitives contribute one item and cannot supply a spreadability override. */
 	*spreadable = 0;
-	is_object = vm_value_is_object(value);
+	is_object = vm_value_is_object(*value);
 	if (!is_object)
 		return 0;
 
 	/* A present override is converted only to Boolean, without coercing any returned object. */
-	status = vm_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_IS_CONCAT_SPREADABLE), &override);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &override);
+	status = vm_property_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_IS_CONCAT_SPREADABLE), &override);
 	if (status != 0)
-		return status;
+		goto cleanup;
 	if (override != VM_VALUE_UNDEFINED) {
 		*spreadable = vm_to_boolean(override);
-		return 0;
+		goto cleanup;
 	}
 
 	/* Without an override, actual array identity unwraps nested Proxies and preserves revoked-record errors. */
-	status = vm_is_array(realm, value, spreadable);
+	status = vm_is_array(realm, *value, spreadable);
+
+cleanup:
+	/* The override was only asked for its truth. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -3027,45 +2833,44 @@ array_is_concat_spreadable(
 	return 0;
 }
 
-/* Compares two elements for sort: undefined last, then the comparator's answer or the strings' order. */
+/* Compares two elements for sort, the two values of pair: undefined last, then the comparator's answer or the strings' order. */
 static int
 array_compare(
 	struct vm_realm *realm,
-	vm_value comparator,
-	vm_value left,
-	vm_value right,
+	const vm_value *comparator,
+	const vm_value *pair,
 	int *order)
 {
-	struct vm_string *left_string;
-	struct vm_string *right_string;
-	struct vm_cell *left_root;
-	vm_value call_args[2];
+	struct vm_string *string;
 	vm_value answer;
+	vm_value left;
 	double number;
+	size_t mark;
 	int status;
 
 	/* undefined sorts after everything. */
 	*order = 0;
-	if (left == VM_VALUE_UNDEFINED && right == VM_VALUE_UNDEFINED)
+	if (pair[0] == VM_VALUE_UNDEFINED && pair[1] == VM_VALUE_UNDEFINED)
 		return 0;
-	if (left == VM_VALUE_UNDEFINED) {
+	if (pair[0] == VM_VALUE_UNDEFINED) {
 		*order = 1;
 		return 0;
 	}
 
 	/* The same for the right. */
-	if (right == VM_VALUE_UNDEFINED) {
+	if (pair[1] == VM_VALUE_UNDEFINED) {
 		*order = -1;
 		return 0;
 	}
 
 	/* The comparator's number (NaN is 0). */
-	if (comparator != VM_VALUE_UNDEFINED) {
-		call_args[0] = left;
-		call_args[1] = right;
-		status = vm_call(realm, comparator, VM_VALUE_UNDEFINED, call_args, 2, &answer);
+	if (*comparator != VM_VALUE_UNDEFINED) {
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &answer);
+		status = vm_function_call(realm, comparator, &vm_undefined_slot, pair, 2, &answer);
 		if (status == 0)
 			status = vm_to_number(realm, answer, &number);
+		vm_pin_leave(realm->heap, mark);
 		if (status != 0)
 			return status;
 		if (number < 0.0)
@@ -3075,37 +2880,41 @@ array_compare(
 		return 0;
 	}
 
-	/* Otherwise the strings by code units. */
-	status = vm_to_string(realm, left, &left_string);
+	/* Otherwise the strings by code units; the left one survives the right one's conversion. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &left);
+	status = vm_to_string(realm, pair[0], &string);
 	if (status != 0)
-		return status;
-	left_root = &left_string->cell;
-	status = vm_heap_add_root(realm->heap, &left_root);
+		goto cleanup;
+	left = vm_value_cell(string);
+	status = vm_to_string(realm, pair[1], &string);
 	if (status != 0)
-		return status;
-	status = vm_to_string(realm, right, &right_string);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &left_root);
-		return status;
-	}
+		goto cleanup;
+	*order = vm_text_compare(vm_text_of(left), vm_text_of(vm_value_cell(string)));
 
-	/* Both strings remain live while their code units are compared. */
-	*order = vm_string_compare(left_string, right_string);
-	vm_heap_remove_root(realm->heap, &left_root);
+cleanup:
+	/* The strings were only compared. */
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the order of the two. */
 	return 0;
 }
 
-/* Sorts values stably by merging runs (the scratch holds as many). */
+/* Sorts the values of an array stably by merging runs (the work array has as many elements). */
 static int
 array_merge_sort(
 	struct vm_realm *realm,
-	vm_value comparator,
-	struct vm_object *list,
-	struct vm_object *work,
+	const vm_value *comparator,
+	const vm_value *list,
+	const vm_value *work,
 	uint32_t count)
 {
-	vm_value *items;
-	vm_value *scratch;
+	struct vm_object *items;
+	struct vm_object *scratch;
+	vm_value pair[2];
+	size_t mark;
 	uint32_t width;
 	uint32_t start;
 	uint32_t middle;
@@ -3116,11 +2925,14 @@ array_merge_sort(
 	int order;
 	int status;
 
-	/* The two arrays' elements stay where they are: nothing adds to the arrays while they are sorted. */
-	items = list->elements;
-	scratch = work->elements;
+	/* The two values compared are the comparator's arguments, and one of them goes out after it ran. */
+	pair[0] = VM_VALUE_UNDEFINED;
+	pair[1] = VM_VALUE_UNDEFINED;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local_values(realm->heap, pair, 2U);
 
-	/* Runs of width 1, 2, 4 and so on, merged pairwise. */
+	/* Runs of width 1, 2, 4 and so on, merged pairwise (the arrays are read from their slots again after each comparison). */
+	status = 0;
 	for (width = 1; width < count; width *= 2U) {
 		for (start = 0; start < count; start += 2U * width) {
 			middle = start + width;
@@ -3133,46 +2945,59 @@ array_merge_sort(
 			right = middle;
 			out = start;
 			while (left < middle && right < end) {
-				status = array_compare(realm, comparator, items[left], items[right], &order);
+				items = vm_object_of(*list);
+				pair[0] = items->elements[left];
+				pair[1] = items->elements[right];
+				status = array_compare(realm, comparator, pair, &order);
 				if (status != 0)
-					return status;
+					goto cleanup;
 
 				/* A task asked to end stops the sort (a comparator in script stops at its own entry). */
 				status = vm_heap_count_step(realm->heap);
 				if (status != 0)
-					return status;
+					goto cleanup;
 
 				/* The smaller goes out first; equal ones keep their order. */
+				scratch = vm_object_of(*work);
 				if (order <= 0) {
-					scratch[out] = items[left];
+					vm_write(realm->heap, scratch, &scratch->elements[out], pair[0]);
 					left++;
 				} else {
-					scratch[out] = items[right];
+					vm_write(realm->heap, scratch, &scratch->elements[out], pair[1]);
 					right++;
 				}
 
 				/* The next place. */
-				vm_heap_barrier_value(realm->heap, &work->cell, scratch[out]);
 				out++;
 			}
+
+			/* What is left of either run is in order already. */
+			items = vm_object_of(*list);
+			scratch = vm_object_of(*work);
 			while (left < middle) {
-				scratch[out] = items[left];
-				vm_heap_barrier_value(realm->heap, &work->cell, scratch[out]);
+				vm_write(realm->heap, scratch, &scratch->elements[out], items->elements[left]);
 				left++;
 				out++;
 			}
 			while (right < end) {
-				scratch[out] = items[right];
-				vm_heap_barrier_value(realm->heap, &work->cell, scratch[out]);
+				vm_write(realm->heap, scratch, &scratch->elements[out], items->elements[right]);
 				right++;
 				out++;
 			}
 		}
 
 		/* The merged runs back in the items. */
-		memcpy(items, scratch, (size_t)count * sizeof(vm_value));
-		vm_heap_barrier_owner(realm->heap, &list->cell);
+		items = vm_object_of(*list);
+		scratch = vm_object_of(*work);
+		memcpy(items->elements, scratch->elements, (size_t)count * sizeof(vm_value));
+		vm_write_range(realm->heap, items, items->elements, count);
 	}
+
+cleanup:
+	/* The arrays hold every value again. */
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the values are sorted. */
 	return 0;
@@ -3186,33 +3011,28 @@ array_merge_sort(
 static int
 array_sorted_items(
 	struct vm_realm *realm,
-	vm_value object,
+	const vm_value *object,
 	uint64_t length,
-	vm_value comparator,
+	const vm_value *comparator,
 	int skip_holes,
 	vm_value *list,
 	uint32_t *count)
 {
-	struct vm_object *items;
-	struct vm_object *scratch;
-	struct vm_cell *items_root;
-	struct vm_cell *scratch_root;
+	vm_value scratch;
 	vm_value value;
-	vm_value scratch_value;
 	uint64_t index;
+	size_t mark;
 	int found;
 	int status;
+
+	/* The current element and the scratch list survive every callback; the list is in the caller's slot. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &scratch);
+	vm_pin_local(realm->heap, &value);
 
 	/* The list of values. */
 	*count = 0;
 	status = array_new(realm, list);
-	if (status != 0)
-		return status;
-	items = (struct vm_object *)vm_value_as_cell(*list);
-	items_root = &items->cell;
-	status = vm_heap_add_root(realm->heap, &items_root);
-	if (status != 0)
-		return status;
 	for (index = 0; status == 0 && index < length; index++) {
 		found = 1;
 		if (skip_holes)
@@ -3220,33 +3040,29 @@ array_sorted_items(
 		if (status == 0 && found) {
 			status = array_get(realm, object, index, &value);
 			if (status == 0)
-				status = array_append(realm, *list, value);
+				status = array_append(realm, list, &value);
 		}
 	}
 
 	/* A failure to read. */
 	if (status != 0)
-		goto release_items;
-	*count = items->length;
+		goto cleanup;
+	*count = vm_object_of(*list)->length;
 
 	/* A scratch list as long, then the sort (the lists are dense: their elements are one array each). */
-	status = array_new(realm, &scratch_value);
+	status = array_new(realm, &scratch);
 	if (status != 0)
-		goto release_items;
-	scratch = (struct vm_object *)vm_value_as_cell(scratch_value);
-	scratch_root = &scratch->cell;
-	status = vm_heap_add_root(realm->heap, &scratch_root);
-	if (status != 0)
-		goto release_items;
+		goto cleanup;
 	if (*count > 0)
-		status = vm_array_set_length(realm->heap, scratch, 0);
+		status = vm_array_set_length(realm->heap, vm_object_of(scratch), 0);
 	for (index = 0; status == 0 && index < *count; index++)
-		status = vm_object_define(realm->heap, scratch, vm_value_int32((int32_t)index), VM_VALUE_UNDEFINED, VM_PROPERTY_DEFAULT);
+		status = vm_property_put_own(realm->heap, &scratch, vm_value_int32((int32_t)index), &vm_undefined_slot, VM_PROPERTY_DEFAULT);
 	if (status == 0 && *count > 1U)
-		status = array_merge_sort(realm, comparator, items, scratch, *count);
-	vm_heap_remove_root(realm->heap, &scratch_root);
-release_items:
-	vm_heap_remove_root(realm->heap, &items_root);
+		status = array_merge_sort(realm, comparator, list, &scratch, *count);
+
+cleanup:
+	/* The sorted list is the caller's, and the scratch list nobody's. */
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -3254,111 +3070,88 @@ release_items:
 static int
 array_join_with(
 	struct vm_realm *realm,
-	vm_value object,
+	const vm_value *object,
 	uint64_t length,
-	struct vm_string *separator,
+	const vm_value *separator,
 	int locale,
 	vm_value *result)
 {
 	struct wb_units text;
-	struct vm_string *part;
-	struct vm_string *joined;
-	struct vm_cell *separator_root;
-	struct vm_cell *value_root;
+	struct vm_string *string;
 	vm_value value;
-	vm_value key;
 	vm_value method;
+	vm_value part;
+	vm_key key;
 	uint64_t index;
-	int is_cell;
+	size_t separator_length;
+	size_t mark;
+	int same;
 	int status;
 	struct vm_join_frame frame;
 	const struct vm_join_frame *entered;
 
 	/* An array already being joined further out is a cycle: it joins as empty. */
 	for (entered = realm->joining; entered != NULL; entered = entered->outer) {
-		if (entered->object == object) {
-			joined = vm_string_from_utf8(realm->heap, "", 0);
-			if (joined == NULL)
-				return ENOMEM;
-			*result = vm_value_cell(joined);
-			return 0;
+		same = vm_same_object(entered->object, *object);
+		if (same) {
+			status = vm_string_new_utf8(realm->heap, "", 0, result);
+			return status;
 		}
 	}
 
-	/* The separator and current value survive reentrant string conversion. */
-	separator_root = &separator->cell;
-	status = vm_heap_add_root(realm->heap, &separator_root);
-	if (status != 0)
-		return status;
-	value_root = NULL;
-	status = vm_heap_add_root(realm->heap, &value_root);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &separator_root);
-		return status;
-	}
-
-	/* Each element's string after the separator, with this array on the list of those being joined. */
+	/* The array on the list of those being joined, the current value, its method and its string survive every callback. */
 	frame.outer = realm->joining;
-	frame.object = object;
+	frame.object = *object;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local_values(realm->heap, &frame.object, 1U);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &part);
 	realm->joining = &frame;
+
+	/* Each element's string after the separator. */
+	separator_length = vm_text_length(vm_text_of(*separator));
 	wb_units_init(&text);
 	status = 0;
 	for (index = 0; status == 0 && index < length; index++) {
-		value_root = NULL;
 		if (index > 0)
-			status = vm_string_room(realm, text.length, separator->length);
+			status = vm_string_room(realm, text.length, separator_length);
 		if (index > 0 && status == 0)
-			status = vm_string_append_units(separator, &text);
+			status = vm_text_append_units(vm_text_of(*separator), &text);
 		if (status == 0)
 			status = array_get(realm, object, index, &value);
 		if (status != 0 || value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL)
 			continue;
-		is_cell = vm_value_is_cell(value);
-		if (is_cell)
-			value_root = vm_value_as_cell(value);
 		if (locale) {
 			key = vm_key_from_ascii(realm->heap, "toLocaleString");
 			if (key == VM_VALUE_EMPTY)
 				status = ENOMEM;
 			if (status == 0)
-				status = vm_get(realm, value, key, &method);
+				status = vm_property_get(realm, &value, key, &method);
 			if (status == 0)
-				status = vm_call(realm, method, value, NULL, 0, &value);
-			if (status == 0) {
-				value_root = NULL;
-				is_cell = vm_value_is_cell(value);
-				if (is_cell)
-					value_root = vm_value_as_cell(value);
-			}
+				status = vm_function_call(realm, &method, &value, NULL, 0, &value);
 		}
 
 		/* Its string. */
 		if (status == 0)
-			status = vm_to_string(realm, value, &part);
+			status = vm_to_string(realm, value, &string);
+		if (status == 0) {
+			part = vm_value_cell(string);
+			status = vm_string_room(realm, text.length, string->length);
+		}
 		if (status == 0)
-			status = vm_string_room(realm, text.length, part->length);
-		if (status == 0)
-			status = vm_string_append_units(part, &text);
+			status = vm_text_append_units(vm_text_of(part), &text);
 	}
 
 	/* The array is no longer being joined, whether or not an element failed. */
 	realm->joining = frame.outer;
 
-	/* A failure leaves nothing. */
-	if (status != 0) {
-		wb_units_release(&text);
-		vm_heap_remove_root(realm->heap, &value_root);
-		vm_heap_remove_root(realm->heap, &separator_root);
-		return status;
-	}
-
-	/* The text as a string. */
-	status = vm_units_string(realm, text.data, text.length, &joined);
+	/* The text as a string; a failure leaves nothing. */
+	if (status == 0)
+		status = vm_units_string(realm, text.data, text.length, &string);
 	wb_units_release(&text);
-	vm_heap_remove_root(realm->heap, &value_root);
-	vm_heap_remove_root(realm->heap, &separator_root);
-	if (status != 0)
-		return status;
-	*result = vm_value_cell(joined);
-	return 0;
+	if (status == 0)
+		*result = vm_value_cell(string);
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
