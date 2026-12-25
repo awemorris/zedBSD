@@ -146,6 +146,20 @@ values = [line[2:] for line in output.splitlines() if line.startswith("V ")]
 expect("a number's value is selected, and Down does not move in it", values[3:5], ["12345", "7"])
 expect("Tab into a field tells of its selection", events[0], BOTH)
 
+# Tab selects before the field hears of the focus, so what its focus listener does stays.
+for value, listener, typed, wanted, what in (
+        ("", 'i.value="+81 "', "9", ["+81 9", "i 5-5"], "a value the listener puts in"),
+        ("(__) ____", "i.setSelectionRange(1,1)", "x", ["(x__) ____", "i 2-2"], "a caret the listener places"),
+        ("hello", 'var j=document.getElementById("j");j.focus()', "x", ["kexep me", "j 3-3"],
+         "a field the listener moves the focus to, its caret kept")):
+    states, _, output = keys(field(value) + '<input id=j value="keep me">',
+        'document.getElementById("j").setSelectionRange(2,2);var i=document.getElementById("i");'
+        'i.addEventListener("focus",function(){%s});'
+        'document.addEventListener("keyup",function(){console.log("V "+document.activeElement.value)})' % listener,
+        ["Tab", typed])
+    values = [line[2:] for line in output.splitlines() if line.startswith("V ")]
+    expect("Tab keeps %s" % what, [values[-1], states[-1]], wanted)
+
 # What a selection takes.
 for names, wanted in ((["x"], ["hxlo", "i 2-2"]), (["Backspace"], ["hlo", "i 1-1"]), (["Delete"], ["hlo", "i 1-1"])):
     states, _, output = keys(field("hello"), focus(1, 3) +
