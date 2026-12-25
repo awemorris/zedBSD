@@ -28,7 +28,7 @@ cat > "$work/page.html" <<'PAGE'
 <div class="c" id="c_sp"><span class="a" id="sp" style="justify-self:center;align-self:end"></span></div>
 <div class="c" id="c_bt"><button class="a" id="bt" style="justify-self:end;align-self:center;padding:0;border:0"></button></div>
 <div class="c" id="c_sv"><svg class="a" id="sv" style="justify-self:center;align-self:end"></svg></div>
-<div class="c" id="c_inflow">abc <div class="a" id="inflow" style="justify-self:center;align-self:end"></div></div>
+<div class="c" id="c_inflow">abc <div class="a" id="inflow" style="justify-self:safe center"></div></div>
 <div class="c" id="c_d"><div class="a" id="d" style="justify-self:start;align-self:start"></div></div>
 <script>
 function pos(cid, id) {
