@@ -2078,7 +2078,7 @@ struct css_style {
 	/* perspective-origin: x and y (default 50% 50%). */
 	struct css_length perspective_origin[2];
 
-	/* transform-box (enum css_transform_box); only an SVG element's transform reads it, as a box's reference box is its border box. */
+	/* transform-box (enum css_transform_box); selects the reference box for transform-origin and transform percentages. */
 	int transform_box;
 
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
