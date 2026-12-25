@@ -343,8 +343,16 @@ struct vm_native *vm_native_new(struct vm_heap *heap, const struct vm_native_cla
  */
 void vm_native_tie(struct vm_heap *heap, struct vm_native *native, struct vm_cell *object);
 
-/* Makes room for one more owned body of a young object: 0, or ENOMEM. */
+/*
+ * Makes room for one more owned body of a young object: 0, or ENOMEM.
+ *
+ * Every vm_native_tie of an owned body takes a place that a call of its own
+ * has promised.  A caller that does not come to the tie, for the object, the
+ * body or what is in it could not be made, gives the place back with
+ * vm_native_room_end, once; one that was given back too often is an error.
+ */
 int vm_native_room(struct vm_heap *heap);
+void vm_native_room_end(struct vm_heap *heap);
 
 /* Reports the body of an object's value when it is of a class, or of one that begins with it; otherwise NULL. */
 struct vm_native *vm_native_of(vm_value value, const struct vm_native_class *class);

@@ -199,7 +199,7 @@ struct heap_large {
 struct heap_block {
 	struct heap_block *next;
 	struct heap_block *previous;
-	/* The blocks of its size with a free cell. */
+	/* The other blocks of its size that have a cell and a free place, when it is one of them. */
 	struct heap_block *free_next;
 	struct heap_block *free_previous;
 	uint32_t cell_bytes;
@@ -312,7 +312,9 @@ struct heap_space {
 
 	/* The fixed cells. */
 	struct heap_block *blocks;
+	/* By size: the blocks that have a cell and a free place, and one without a cell that is kept for the next. */
 	struct heap_block *block_free[HEAP_FIXED_CLASSES];
+	struct heap_block *block_empty[HEAP_FIXED_CLASSES];
 	struct heap_fixed_large *fixed_larges;
 	/* The freed cells that are kept poisoned (modes.bodies). */
 	struct heap_list quarantine;
@@ -437,6 +439,7 @@ void heap_fixed_destroy(struct heap_space *space);
 /* vm/heap-native.c */
 void heap_native_finalize(struct heap_space *space, struct vm_native *native);
 void heap_owned_settle(struct heap_space *space, int copied);
+void heap_always_settle(struct heap_space *space);
 
 /* vm/heap-root.c */
 int heap_root_create(struct heap_space *space);
@@ -445,6 +448,7 @@ void heap_roots_visit(struct vm_visitor *visitor);
 void heap_remember_cell(struct heap_space *space, struct vm_cell *cell);
 void heap_pins_ready(struct heap_space *space);
 int heap_list_push(struct heap_space *space, struct heap_list *list, void *item);
+int heap_list_room(struct heap_space *space, struct heap_list *list, size_t more);
 void heap_list_release(struct heap_list *list);
 void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_cell *made);
 

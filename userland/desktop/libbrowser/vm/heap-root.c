@@ -416,38 +416,65 @@ heap_list_push(
 	struct heap_list *list,
 	void *item)
 {
-	void **items;
-	size_t capacity;
-	int fail;
+	int error;
 
-	/* A full list takes twice the memory. */
-	if (list->count == list->capacity) {
-		capacity = ROOT_LIST_FIRST;
-		if (list->capacity != 0U)
-			capacity = list->capacity * 2U;
-
-		/* Refuses a size that would wrap. */
-		if (capacity > SIZE_MAX / sizeof(*items))
-			return ENOMEM;
-
-		/* A request a test has fail does not reach the library. */
-		fail = heap_fail_now(space);
-		if (fail)
-			return ENOMEM;
-
-		/* The library moves the items when it has to. */
-		items = realloc(list->items, capacity * sizeof(*items));
-		if (items == NULL)
-			return ENOMEM;
-
-		/* The old memory is gone. */
-		list->items = items;
-		list->capacity = capacity;
-	}
+	/* A full list grows. */
+	error = heap_list_room(space, list, 1U);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the item is the last one. */
 	list->items[list->count] = item;
 	list->count++;
+	return 0;
+}
+
+/*
+ * Makes room for more items than a list has: more of them.
+ *
+ * Returns 0, or ENOMEM: the list is as it was.
+ */
+int
+heap_list_room(
+	struct heap_space *space,
+	struct heap_list *list,
+	size_t more)
+{
+	void **items;
+	size_t capacity;
+	int fail;
+
+	/* There is room. */
+	if (more <= list->capacity - list->count)
+		return 0;
+
+	/* A list that is too small takes twice the memory, until that is enough. */
+	capacity = ROOT_LIST_FIRST;
+	if (list->capacity != 0U)
+		capacity = list->capacity;
+
+	/* Refuses a size that would wrap. */
+	while (capacity - list->count < more) {
+		if (capacity > SIZE_MAX / sizeof(*items) / 2U)
+			return ENOMEM;
+
+		/* The next size. */
+		capacity *= 2U;
+	}
+
+	/* A request a test has fail does not reach the library. */
+	fail = heap_fail_now(space);
+	if (fail)
+		return ENOMEM;
+
+	/* The library moves the items when it has to. */
+	items = realloc(list->items, capacity * sizeof(*items));
+	if (items == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the old memory is gone. */
+	list->items = items;
+	list->capacity = capacity;
 	return 0;
 }
 
