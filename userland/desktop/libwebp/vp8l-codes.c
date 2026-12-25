@@ -21,7 +21,10 @@
 #define CODES_LENGTH_CODE_BITS		3U
 #define CODES_NUM_LENGTHS_BITS		4U
 
-/* The fewest code length code lengths a normal code gives (RFC 9649 3.7.2.1.2: 4 + ReadBits(4)). */
+/*
+ * The fewest code length code lengths a normal code gives (RFC 9649
+ * 3.7.2.1.2: 4 plus a 4-bit field).
+ */
 #define CODES_NUM_LENGTHS_MIN		4U
 
 /* The length a repeat of code 16 uses when no non-zero length has been read yet. */
@@ -36,7 +39,7 @@
  * The order the code length code's own lengths come in.
  *
  * Values referenced: RFC 9649 (WebP Image Format, 2024-11) 3.7.2.1.2
- * (kCodeLengthCodeOrder).
+ * (the order of the code length code).
  */
 static const uint8_t codes_length_code_order[WEBPC_VP8L_CODE_LENGTH_CODES] = {
 	17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15

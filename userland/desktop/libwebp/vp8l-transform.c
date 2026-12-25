@@ -39,13 +39,16 @@ static uint32_t add_pixels(uint32_t first, uint32_t second);
 /* The pixel whose channels are the floors of the means of the channels of two pixels. */
 static uint32_t average2(uint32_t first, uint32_t second);
 
-/* The predictor Select of RFC 9649 3.5.1: left or top, whichever the estimate left + top - top_left is nearer. */
+/*
+ * The selecting predictor of RFC 9649 3.5.1: left or top, whichever the
+ * estimate left + top - top_left is nearer.
+ */
 static uint32_t select_pixel(uint32_t left, uint32_t top, uint32_t top_left);
 
-/* The predictor ClampAddSubtractFull of RFC 9649 3.5.1, per channel. */
+/* The clamped add-subtract predictor of RFC 9649 3.5.1, per channel. */
 static uint32_t clamp_add_subtract_full(uint32_t left, uint32_t top, uint32_t top_left);
 
-/* The predictor ClampAddSubtractHalf of RFC 9649 3.5.1, per channel. */
+/* The clamped add-subtract-half predictor of RFC 9649 3.5.1, per channel. */
 static uint32_t clamp_add_subtract_half(uint32_t first, uint32_t second);
 
 /* The colour transform delta of RFC 9649 3.5.2 for the unsigned bytes t and c. */
@@ -53,7 +56,7 @@ static int color_delta(unsigned t, unsigned c);
 static uint32_t restore_from_green(uint32_t pixel);
 
 /*
- * Gives DIV_ROUND_UP(size, 1 << bits) (RFC 9649 3.5.1), for size 1 or more
+ * Gives size / (1 << bits) rounded up (RFC 9649 3.5.1), for size 1 or more
  * and bits 0..9.
  */
 unsigned
@@ -468,7 +471,7 @@ average2(
 }
 
 /*
- * Gives the Select prediction.
+ * Gives the selecting prediction.
  */
 static uint32_t
 select_pixel(
@@ -526,7 +529,7 @@ select_pixel(
 }
 
 /*
- * Gives the ClampAddSubtractFull prediction.
+ * Gives the clamped add-subtract prediction.
  */
 static uint32_t
 clamp_add_subtract_full(
@@ -556,7 +559,7 @@ clamp_add_subtract_full(
 }
 
 /*
- * Gives the ClampAddSubtractHalf prediction of two pixels.
+ * Gives the clamped add-subtract-half prediction of two pixels.
  */
 static uint32_t
 clamp_add_subtract_half(

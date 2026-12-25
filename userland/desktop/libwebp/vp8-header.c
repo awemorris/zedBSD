@@ -129,7 +129,7 @@ webpc_vp8_read_tag(
  *
  * Procedure referenced: RFC 6386 (November 2011) sections 9.2 to 9.6, 9.9,
  * 9.11 and 19.2 (the order of the key frame header), and section 20.4
- * (decode_frame, the order of the partitions and the dequantization).
+ * (the order of the partitions and the dequantization).
  */
 int
 webpc_vp8_read_header(
@@ -206,16 +206,16 @@ webpc_vp8_read_header(
 /*
  * Builds one segment's dequantization factors from its quantizer index q
  * (any value, not clamped by itself) and the five deltas of header (RFC 6386
- * 14.1 and 20.4 dequant_init): y1 DC from q + luma_dc_offset, y1 AC from q,
- * y2 from q + second_order_dc_offset and q + second_order_ac_offset, uv from
- * q + chroma_dc_offset and q + chroma_ac_offset; each index is clamped to
- * 0..127 and looked up (dc_q for the DC factors, ac_q for the AC ones); then
- * y2[0] is doubled, y2[1] is multiplied by 155 and divided by 100 and raised
- * to 8 when below, and uv[0] is lowered to 132 when above.
+ * 14.1 and 20.4): y1 DC from q + luma_dc_offset, y1 AC from q, y2 from q +
+ * second_order_dc_offset and q + second_order_ac_offset, uv from q +
+ * chroma_dc_offset and q + chroma_ac_offset; each index is clamped to 0..127
+ * and looked up (webpc_vp8_dc_q for DC, webpc_vp8_ac_q for AC); then y2[0]
+ * is doubled, y2[1] is multiplied by 155 and divided by 100 and raised to 8
+ * when below, and uv[0] is lowered to 132 when above.
  *
  * Procedure referenced: RFC 6386 (November 2011) section 14.1 (the
  * dequantization indices and the adjusted Y2 and chroma factors) and
- * section 20.4 (dequant_init).
+ * section 20.4.
  */
 void
 webpc_vp8_dequant_build(
@@ -520,7 +520,7 @@ header_read_partitions(
  * Builds the dequantization factors of the four segments: from base_q when
  * segmentation is off, otherwise from each segment's quantizer, as it is
  * (absolute) or added to base_q (delta); the index is not clamped here
- * (RFC 6386 20.4 dequant_init).
+ * (RFC 6386 20.4).
  */
 static void
 header_build_dequant(

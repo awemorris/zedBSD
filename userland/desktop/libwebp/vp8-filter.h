@@ -19,12 +19,11 @@
 #include "vp8-header.h"
 
 /*
- * The controls of one macroblock (RFC 6386 15.4, 20.6
- * calculate_filter_parameters): level 0..63 (0: the macroblock is not
- * filtered at all), interior the interior limit, hev the high edge
- * variance threshold, mb_limit and sub_limit the edge limits of the
- * macroblock edges ((level + 2) * 2 + interior) and of the subblock edges
- * (level * 2 + interior).
+ * The controls of one macroblock (RFC 6386 15.4, 20.6): level 0..63 (0: the
+ * macroblock is not filtered at all), interior the interior limit, hev the
+ * high edge variance threshold, mb_limit and sub_limit the edge limits of
+ * the macroblock edges ((level + 2) * 2 + interior) and of the subblock
+ * edges (level * 2 + interior).
  */
 struct webpc_vp8_filter_params {
 	int level;
@@ -51,39 +50,36 @@ void webpc_vp8_filter_params(const struct webpc_vp8_header *header, unsigned seg
 	struct webpc_vp8_filter_params *params);
 
 /*
- * Filters count segments straddling one edge with the simple filter
- * (15.2, 20.6 filter_v_edge_simple and filter_h_edge_simple): pixel q0 of
- * the first segment is at edge (the first pixel after the edge), p0 at
- * edge - across, and so on; the next segment is along further.  A segment
- * is filtered when |p0 - q0| * 2 + (|p1 - q1| >> 1) <= limit; then a =
- * c(c(p1 - q1) + 3 * (q0 - p0)) on the signed (u2s) values, q0 -= c(a + 4)
- * >> 3 and p0 += c(a + 3) >> 3 (each shift a floor), clamped back (s2u).
+ * Filters count segments straddling one edge with the simple filter (15.2,
+ * 20.6): pixel q0 of the first segment is at edge (the first pixel after the
+ * edge), p0 at edge - across, and so on; the next segment is along further.
+ * A segment is filtered when |p0 - q0| * 2 + (|p1 - q1| >> 1) <= limit; then
+ * a = c(c(p1 - q1) + 3 * (q0 - p0)) on the signed (u2s) values, q0 -= c(a +
+ * 4) >> 3 and p0 += c(a + 3) >> 3 (each shift a floor), clamped back (s2u).
  */
 void webpc_vp8_filter_simple_edge(uint8_t *edge, ptrdiff_t across, ptrdiff_t along, unsigned count, int limit);
 
 /*
- * Filters count segments straddling a macroblock edge with the normal
- * filter (15.3, 20.6 filter_mb_v_edge and filter_mb_h_edge): pixels as
- * for the simple filter, p3..q3.  limit is the combined edge limit itself
- * (the caller passes params->mb_limit, which is 20.6's 2 * E + I with E =
- * level + 2; it is not doubled here).  A segment is filtered when the
- * simple test passes with limit and every
- * |p3 - p2|, |p2 - p1|, |p1 - p0|, |q1 - q0|, |q2 - q1|, |q3 - q2| is at
- * most interior.  With high edge variance (|p1 - p0| > hev or |q1 - q0| >
- * hev) only p0 and q0 change, as in the common adjustment with the outer
- * taps; otherwise the macroblock filter's weights 27, 18 and 9 (with 63,
- * >> 7) change p2..q2.
+ * Filters count segments straddling a macroblock edge with the normal filter
+ * (15.3, 20.6): pixels as for the simple filter, p3..q3.  limit is the
+ * combined edge limit itself (the caller passes params->mb_limit, which is
+ * 20.6's 2 * E + I with E = level + 2; it is not doubled here).  A segment
+ * is filtered when the simple test passes with limit and every |p3 - p2|,
+ * |p2 - p1|, |p1 - p0|, |q1 - q0|, |q2 - q1|, |q3 - q2| is at most interior.
+ * With high edge variance (|p1 - p0| > hev or |q1 - q0| > hev) only p0 and
+ * q0 change, as in the common adjustment with the outer taps; otherwise the
+ * macroblock filter's weights 27, 18 and 9 (with 63, >> 7) change p2..q2.
  */
 void webpc_vp8_filter_mb_edge(uint8_t *edge, ptrdiff_t across, ptrdiff_t along, unsigned count, int limit,
 	int interior, int hev);
 
 /*
  * Filters count segments straddling a subblock edge with the normal filter
- * (15.3, 20.6 filter_subblock_v_edge and filter_subblock_h_edge): limit is
- * params->sub_limit (2 * level + interior, not doubled here); the tests as
- * webpc_vp8_filter_mb_edge; then the common adjustment, using the outer
- * taps only with high edge variance, and without it also p1 and q1 change
- * by (f1 + 1) >> 1, where f1 = c(a + 4) >> 3 is the amount q0 moved.
+ * (15.3, 20.6): limit is params->sub_limit (2 * level + interior, not
+ * doubled here); the tests as webpc_vp8_filter_mb_edge; then the common
+ * adjustment, using the outer taps only with high edge variance, and without
+ * it also p1 and q1 change by (f1 + 1) >> 1, where f1 = c(a + 4) >> 3 is the
+ * amount q0 moved.
  */
 void webpc_vp8_filter_sub_edge(uint8_t *edge, ptrdiff_t across, ptrdiff_t along, unsigned count, int limit,
 	int interior, int hev);

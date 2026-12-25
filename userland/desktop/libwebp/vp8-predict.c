@@ -19,9 +19,8 @@
  * bottom-up in 0..3, the corner in 4, the row above (eight pixels) in
  * 5..12.
  *
- * Values referenced: RFC 6386 (November 2011) section 12.3 (the array E
- * of subblock_intra_predict, extended with the four pixels above and to
- * the right).
+ * Values referenced: RFC 6386 (November 2011) section 12.3 (the edge
+ * array, extended with the four pixels above and to the right).
  */
 #define PREDICT_EDGE_LEFT_LAST		0
 #define PREDICT_EDGE_CORNER		4
@@ -118,9 +117,8 @@ webpc_vp8_predict_block(
  *
  * A mode other than the ten subblock modes writes nothing.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 12.3
- * (subblock_intra_predict, which section 20.14's predict.c agrees with in
- * every mode).
+ * Procedure referenced: RFC 6386 (November 2011) section 12.3 (section
+ * 20.14 agrees with it in every mode).
  */
 void
 webpc_vp8_predict_subblock(
@@ -220,8 +218,8 @@ predict_fill(
  * exist, or 128 with neither.
  *
  * Procedure referenced: RFC 6386 (November 2011) sections 12.2 (which
- * edges the mean takes and the case of neither) and 20.14 (predict_dc_nxn:
- * (sum + half) >> log2 of the number of pixels).
+ * edges the mean takes and the case of neither) and 20.14 ((sum + half) >>
+ * log2 of the number of pixels).
  */
 static void
 predict_dc(

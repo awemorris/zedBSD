@@ -26,7 +26,7 @@
 /* The largest colour cache, in bits of index (RFC 9649 3.6.2.3: 1 to 11). */
 #define WEBPC_VP8L_CACHE_BITS_MAX	11U
 
-/* The symbols of the code length code (RFC 9649 3.7.2.1.2: kCodeLengthCodes). */
+/* The symbols of the code length code (RFC 9649 3.7.2.1.2). */
 #define WEBPC_VP8L_CODE_LENGTH_CODES	19U
 
 /* The codes of a group, in their order in the bitstream (RFC 9649 3.7.2). */
@@ -61,7 +61,7 @@ struct webpc_vp8l_group {
  *     does not say what such a symbol means); no symbol left is EINVAL.  Two
  *     equal symbols make a code of that one symbol.
  *   - normal (3.7.2.1.2): num_code_lengths (4 + 4 bits) lengths of 3 bits
- *     in kCodeLengthCodeOrder (17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9,
+ *     in the format's order (17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9,
  *     10, 11, 12, 13, 14, 15) build the code length code (it must be a
  *     valid code by webpc_prefix_build's rule, else EINVAL).  Then one bit:
  *     0, max_symbol is alphabet_size; 1, length_nbits = 2 + 2 * (3 bits)

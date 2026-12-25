@@ -57,8 +57,8 @@ static void filter_macroblock_normal(uint8_t *y, uint8_t *u, uint8_t *v, ptrdiff
  * again.
  *
  * Procedure referenced: RFC 6386 (November 2011) sections 15.4 and 20.6
- * (calculate_filter_parameters; the reference decoder's clamp between the
- * segment and the deltas is the one that holds).
+ * (the reference decoder's clamp between the segment and the deltas is the
+ * one that holds).
  *
  * A segment above 3 with segmentation enabled has no value to use; the
  * macroblock gets level 0, which is not filtered.
@@ -137,9 +137,7 @@ webpc_vp8_filter_params(
  * at edge - across, and so on; the next segment is along further.  A
  * segment is filtered when |p0 - q0| * 2 + (|p1 - q1| >> 1) <= limit.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.2
- * (simple_segment, common_adjust) and 20.6 (filter_v_edge_simple,
- * filter_h_edge_simple, filter_common).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.2 and 20.6.
  */
 void
 webpc_vp8_filter_simple_edge(
@@ -179,9 +177,7 @@ webpc_vp8_filter_simple_edge(
  * high edge variance only p0 and q0 change; otherwise the weights 27, 18
  * and 9 change p2..q2.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3
- * (filter_yes, hev, MBfilter) and 20.6 (filter_mb_v_edge,
- * filter_mb_h_edge, filter_mb_edge).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 void
 webpc_vp8_filter_mb_edge(
@@ -235,9 +231,7 @@ webpc_vp8_filter_mb_edge(
  * taps only with high edge variance, and without it also p1 and q1 change
  * by (f1 + 1) >> 1, where f1 is the amount q0 moved.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3
- * (subblock_filter) and 20.6 (filter_subblock_v_edge,
- * filter_subblock_h_edge, filter_common).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 void
 webpc_vp8_filter_sub_edge(
@@ -302,8 +296,7 @@ webpc_vp8_filter_sub_edge(
  * selects the simple filter, which filters luma only.
  *
  * Procedure referenced: RFC 6386 (November 2011) sections 15.1 (the
- * four steps and the skip of the inner edges) and 20.6 (filter_row_normal,
- * filter_row_simple).
+ * four steps and the skip of the inner edges) and 20.6.
  */
 void
 webpc_vp8_filter_macroblock(
@@ -426,8 +419,7 @@ filter_absolute(
  * Tells whether the four pixels straddling the edge are close enough to
  * filter: |p0 - q0| * 2 + (|p1 - q1| >> 1) <= limit.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.2
- * (simple_segment) and 20.6 (simple_threshold).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.2 and 20.6.
  */
 static int
 filter_simple_passes(
@@ -460,8 +452,7 @@ filter_simple_passes(
  * Tells whether the pixels on each side of the edge are smooth: no
  * difference between neighbours within p3..p0 or q0..q3 is above interior.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3
- * (filter_yes) and 20.6 (normal_threshold).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 static int
 filter_interior_passes(
@@ -503,8 +494,7 @@ filter_interior_passes(
  * Tells whether the edge has high edge variance: |p1 - p0| or |q1 - q0|
  * is above the threshold.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3 (hev) and
- * 20.6 (high_edge_variance).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 static int
 filter_high_variance(
@@ -543,8 +533,7 @@ filter_high_variance(
  * the step across the edge, plus (with outer_taps) the clamped difference
  * of the outer pixels, the whole clamped to the signed 8-bit range.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 15.2
- * (common_adjust).
+ * Procedure referenced: RFC 6386 (November 2011) section 15.2.
  */
 static int
 filter_edge_value(
@@ -572,8 +561,8 @@ filter_edge_value(
 /*
  * Gives how far q0 moves down: the edge value rounded at a half up, over 8.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 15.2
- * (common_adjust, the +4 rounding).
+ * Procedure referenced: RFC 6386 (November 2011) section 15.2 (the +4
+ * rounding).
  */
 static int
 filter_q_amount(
@@ -591,8 +580,8 @@ filter_q_amount(
 /*
  * Gives how far p0 moves up: the edge value rounded at a half down, over 8.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 15.2
- * (common_adjust, the +3 rounding).
+ * Procedure referenced: RFC 6386 (November 2011) section 15.2 (the +3
+ * rounding).
  */
 static int
 filter_p_amount(
@@ -653,8 +642,7 @@ filter_move_edge(
  * 27, 18 and 9 parts in about 128 of the edge difference, the nearest pair
  * the most.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3 (MBfilter)
- * and 20.6 (filter_mb_edge).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 static void
 filter_adjust_wide(
@@ -695,7 +683,7 @@ filter_adjust_wide(
  *
  * Procedure referenced: RFC 6386 (November 2011) section 15.4 (the
  * interior limit, the high edge variance threshold and the two edge
- * limits for a key frame) and 20.6 (calculate_filter_parameters).
+ * limits for a key frame) and 20.6.
  */
 static void
 filter_params_fill(

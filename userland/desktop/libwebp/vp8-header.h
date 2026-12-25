@@ -156,7 +156,7 @@ int webpc_vp8_read_tag(const uint8_t *data, size_t size, struct webpc_vp8_header
  * partitions.  A size larger than what is left is cut to what is left;
  * the last partition takes the rest and must not be empty (ENOBUFS).
  *
- * The dequantization factors (14.1, 20.4 dequant_init) are built with
+ * The dequantization factors (14.1, 20.4) are built with
  * webpc_vp8_dequant_build for each segment, from base_q, or from the
  * segment's quantizer (absolute) or base_q plus it (delta).
  *
@@ -169,14 +169,13 @@ int webpc_vp8_read_header(const uint8_t *data, size_t size, struct webpc_vp8_hea
 
 /*
  * Builds one segment's dequantization factors from its quantizer index q
- * (any value, not clamped by itself) and the five deltas of header (RFC
- * 6386 14.1 and 20.4 dequant_init): y1 DC from q + luma_dc_offset, y1 AC
- * from q, y2 from q + second_order_dc_offset and q +
- * second_order_ac_offset, uv from q + chroma_dc_offset and q +
- * chroma_ac_offset; each index is clamped to 0..127 and looked up (dc_q
- * for the DC factors, ac_q for the AC ones); then y2[0] is doubled, y2[1]
- * is multiplied by 155 and divided by 100 and raised to 8 when below, and
- * uv[0] is lowered to 132 when above.
+ * (any value, not clamped by itself) and the five deltas of header (RFC 6386
+ * 14.1 and 20.4): y1 DC from q + luma_dc_offset, y1 AC from q, y2 from q +
+ * second_order_dc_offset and q + second_order_ac_offset, uv from q +
+ * chroma_dc_offset and q + chroma_ac_offset; each index is clamped to 0..127
+ * and looked up (webpc_vp8_dc_q for DC, webpc_vp8_ac_q for AC); then y2[0]
+ * is doubled, y2[1] is multiplied by 155 and divided by 100 and raised to 8
+ * when below, and uv[0] is lowered to 132 when above.
  */
 void webpc_vp8_dequant_build(int32_t q, const struct webpc_vp8_header *header, struct webpc_vp8_dequant *out);
 

@@ -159,8 +159,7 @@ webpc_bool_read(
  * Decodes an unsigned literal of bits (0..24) bits, most significant first,
  * each with probability 128 (RFC 6386 8, L(n)).
  *
- * Procedure referenced: RFC 6386 (November 2011) section 7.3
- * (read_literal).
+ * Procedure referenced: RFC 6386 (November 2011) section 7.3.
  */
 uint32_t
 webpc_bool_literal(

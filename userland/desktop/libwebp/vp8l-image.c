@@ -672,7 +672,7 @@ image_group_at(
 	 * pixel names.
 	 *
 	 * Procedure referenced: RFC 9649 (WebP Image Format, 2024-11) 3.7.2.2.2
-	 * (position, meta_prefix_code).
+	 * (the block of the pixel, then its group).
 	 */
 	position = (y >> context->prefix_bits) * context->entropy_width + (x >> context->prefix_bits);
 	group = (context->entropy[position] >> IMAGE_GROUP_SHIFT) & IMAGE_GROUP_MASK;

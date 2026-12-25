@@ -73,7 +73,7 @@ uint32_t webpc_bool_literal(struct webpc_bool *decoder, unsigned bits);
 int32_t webpc_bool_signed(struct webpc_bool *decoder, unsigned bits);
 
 /*
- * Decodes a tree-coded value (RFC 6386 8.1, treed_read) starting at node
+ * Decodes a tree-coded value (RFC 6386 8.1) starting at node
  * start (an even index; 0 for the whole tree): at node i, a bool with
  * probability probs[i >> 1] chooses tree[i] or tree[i + 1]; a positive
  * entry is the next node, an entry of 0 or less is the leaf -entry, the

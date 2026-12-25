@@ -40,8 +40,8 @@
  *     must be 1..11 (else EINVAL);
  *   - meta-prefix, only when argb_role is 1 (the main ARGB image, RFC
  *     9649 3.7.2.2): 1 bit; when set, prefix_bits = 2 + (3 bits) and an
- *     entropy image of DIV_ROUND_UP(width, 1 << prefix_bits) by
- *     DIV_ROUND_UP(height, 1 << prefix_bits) pixels decoded by this same
+ *     entropy image of width / (1 << prefix_bits) by
+ *     height / (1 << prefix_bits) pixels, both rounded up, decoded by this same
  *     call with argb_role 0; each of its pixels names the group of its
  *     block, (pixel >> 8) & 0xffff, and the groups are as many as the
  *     largest of those plus one.  Without it (and always for argb_role 0)
