@@ -305,7 +305,6 @@ static int page_load_chosen(struct page *page, const unsigned char *bytes, size_
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
 static int page_parse_text(struct page *page, const struct page_document_choice *choice);
-static int page_json_type(const char *type);
 static int page_encoding_pieces(int encoding);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
@@ -1293,7 +1292,7 @@ page_parse_text(
 }
 
 /* Tells whether a type, lowercase and with no parameter, is one of JSON. */
-static int
+int
 page_json_type(
 	const char *type)
 {
