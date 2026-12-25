@@ -114,7 +114,9 @@ struct vm_weak_table_type;
  * A cell's own structure begins with it, so a pointer to the structure is a
  * pointer to its cell.  A cell's address is a multiple of 8, and so is its
  * size.  A place among the cells with no type is free.  While a collection
- * copies, the type of a cell that was copied is its new address plus 1.
+ * copies, the type of a cell that was copied is its new address plus 1, and
+ * where the cell was tenured, size and gc are a link of the collector's: of a
+ * young cell the type is looked at before anything else is read.
  */
 struct vm_cell {
 	const struct vm_cell_type *type;
@@ -130,8 +132,9 @@ struct vm_cell {
  *
  * visit hands every slot of a cell to the visitor; of a table with
  * ephemerons, all but their keys and values.  It works on a cell that is all
- * zero after the header.  visit_range visits the slots in the bytes [from,
- * to) of a cell; where it is NULL a large cell is always visited whole.
+ * zero after the header.  visit_range visits the slots that begin in the
+ * bytes [from, to) of a cell; where it is NULL a large cell is always visited
+ * whole.
  * visit_stale visits what a stale object still answers for besides its newer
  * (a function's environment), or is NULL.  weak is NULL for a type without
  * ephemerons.  None of the visits allocates in the heap, and none writes.
@@ -199,6 +202,10 @@ struct vm_weak_table_type {
 /*
  * A weak reference of C code (vm_weak_add): value follows its cell as it
  * moves, and is VM_VALUE_EMPTY once the cell died.  place is the heap's.
+ *
+ * One that was never added is all zero, which vm_weak_remove passes over.
+ * While it is added the heap has its address: it is neither moved nor freed
+ * before vm_weak_remove.
  */
 struct vm_weak {
 	vm_value value;
@@ -262,7 +269,9 @@ typedef void (*vm_root_visit)(struct vm_visitor *visitor, void *context);
  * of: pin_count entries, with room for pin_committed.  A cell is young when
  * its address less young_base is below young_size.  The next young cell is
  * made at nursery_next, if it ends at nursery_end or before; the two are the
- * same while every allocation is to take the long way.
+ * same while every allocation is to take the long way.  color is the gc word
+ * a new cell begins with: the COLOR and SCANNED bits that say it needs no
+ * marking.
  */
 struct vm_heap_head {
 	struct vm_pin_entry *pins;
@@ -272,12 +281,23 @@ struct vm_heap_head {
 	uint64_t young_size;
 	unsigned char *nursery_next;
 	unsigned char *nursery_end;
+	uint32_t color;
 };
 
 /* The engine's machine code and its own structures count on these places, where an address has 64 bits. */
 _Static_assert(sizeof(void *) != 8U || sizeof(struct vm_cell) == 16U, "the header of a cell is 16 bytes");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_cell, gc) == 12U, "the gc word ends the header");
 _Static_assert(sizeof(void *) != 8U || offsetof(struct vm_object_head, link) == 24U, "the link of an object follows its shape");
 _Static_assert(sizeof(void *) != 8U || offsetof(struct vm_object_head, body) == 32U, "the body of an object follows its link");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, young_base) == 24U, "where the young cells begin");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, young_size) == 32U, "how many bytes from there are young");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, nursery_next) == 40U, "the place of the next cell");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, nursery_end) == 48U, "the end of the places for cells");
+_Static_assert(sizeof(void *) != 8U || offsetof(struct vm_heap_head, color) == 56U, "the gc word of a new cell");
+
+/* The two constants in slots that are never written, for a parameter that takes a slot's address. */
+extern const vm_value vm_undefined_slot;
+extern const vm_value vm_null_slot;
 
 /*
  * Makes a cell of bytes bytes, the header included, with its type, its size
@@ -331,6 +351,9 @@ struct vm_native *vm_native_of(vm_value value, const struct vm_native_class *cla
 
 /* Stores a value in a slot of a body, and tells the collector of it. */
 void vm_native_write(struct vm_heap *heap, struct vm_native *native, vm_value *slot, vm_value value);
+
+/* Pins a parameter that was passed by value, which holds its value already; parameter is its address. */
+#define vm_pin_argument(heap, parameter)	vm_pin_local_values((heap), (parameter), 1U)
 
 /* The pins of the running C functions, a stack: these, and the inline ones below. */
 void vm_pin_vector(struct vm_heap *heap, struct vm_pin_vector *pin, vm_value *const *first, const size_t *count);
@@ -426,7 +449,32 @@ vm_pin_local_values(
 	vm_pin_push(heap, first, count);
 }
 
-/* Tells whether a value is a young cell; a value that is no cell is not. */
+/*
+ * Keeps a cell that is never moved alive in a pinned variable, until another
+ * value is stored there.  fixed is the address the cell begins at, never one
+ * inside it; NULL keeps nothing.
+ */
+static __inline void
+vm_keep(
+	vm_value *root,
+	const void *fixed)
+{
+	/* No cell: the variable has the empty value, which the collector passes over. */
+	if (fixed == NULL) {
+		*root = VM_VALUE_EMPTY;
+		return;
+	}
+
+	/* The cell as a value. */
+	*root = vm_value_cell(fixed);
+}
+
+/*
+ * Tells whether a value may be a young cell: every young cell is, and of the
+ * values that are no cell only one that is made later (VM_VALUE_LAZY_TAG),
+ * where addresses are as small as its number.  A store may take that one for
+ * a cell, but what reads the cell asks vm_value_is_cell as well.
+ */
 static __inline int
 vm_value_is_young(
 	const struct vm_heap *heap,
@@ -434,7 +482,7 @@ vm_value_is_young(
 {
 	const struct vm_heap_head *head;
 
-	/* The young cells are one range of addresses, and no number and no constant is in it. */
+	/* The young cells are one range of addresses, which no number and no small constant is in. */
 	head = (const struct vm_heap_head *)(const void *)heap;
 	if (value - head->young_base < head->young_size)
 		return 1;

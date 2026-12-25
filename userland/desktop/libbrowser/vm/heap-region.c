@@ -22,8 +22,10 @@
  * piece, and the rest goes back to the list of its size.
  *
  * A collection that copies cannot stop half way for want of memory, so the
- * chunks it may need are there before it begins: the spare ones.  Their
- * number follows from this: a copy opens a chunk only when no piece is large
+ * chunks it may need are there before it begins: the spare ones.  The first
+ * copy takes them as it begins (heap_spare_fill), so that a heap that never
+ * fills its nursery does without; one that gets too few does not begin.
+ * Their number follows from this: a copy opens a chunk only when no piece is large
  * enough, which every piece of large_bytes is, so of each chunk it opened
  * before the last one less than large_bytes is left.  All it may tenure is
  * what the nursery and one half hold.
@@ -34,6 +36,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -100,12 +103,14 @@ heap_memory_take(
 }
 
 /*
- * Makes the young region and the spare chunks, for the sizes in config.
+ * Makes the young region, for the sizes in config, and reckons the spare
+ * chunks a copy needs, of which none is taken yet.
  *
  * The sizes are rounded up to what the heap can use, and are left so.  The
  * nursery is closed: head.nursery_end is its beginning, and the caller opens
  * it.  Returns 0, EINVAL for sizes that do not fit one another, or ENOMEM;
- * heap_region_destroy may be called in any case.
+ * heap_region_destroy may be called in any case.  The rest of space is all
+ * zero before.
  */
 int
 heap_region_create(
@@ -149,18 +154,14 @@ heap_region_create(
 	bytes = config->nursery_bytes + config->graduate_bytes;
 	space->spare_wanted = (bytes + room - 1U) / room;
 
-	/* Takes them now, for the first copy. */
-	error = heap_spare_fill(space);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the region is empty and a copy may run. */
+	/* Succeeded: the region is empty. */
 	return 0;
 }
 
 /*
  * Gives back the young region, every chunk and every large cell, of a heap
- * whose creation failed too.  No cell in them is looked at.
+ * whose creation failed too, and of one that is all zero.  No cell in them is
+ * looked at.
  */
 void
 heap_region_destroy(
@@ -227,8 +228,13 @@ heap_tenure_take(
 		if ((flags & HEAP_TAKE_SPARE) != 0U) {
 			/* The heap is half copied: a copy that needs more chunks than were reckoned cannot be undone. */
 			chunk = space->spare;
-			if (chunk == NULL)
+			if (chunk == NULL) {
+				fprintf(stderr,
+					"browser: gc: a copy has no room for a cell of %lu bytes after %lu spare chunks\n",
+					(unsigned long)bytes,
+					(unsigned long)space->spare_wanted);
 				abort();
+			}
 
 			/* The first of the spare ones is one no longer. */
 			space->spare = chunk->next;
@@ -317,9 +323,11 @@ heap_pieces_reset(
 }
 
 /*
- * Takes the spare chunks that are missing, before a copy.
+ * Takes the spare chunks that are missing, before a copy: all of them before
+ * the first.
  *
- * Returns 0, or ENOMEM: then a copy must not begin, and what was taken stays.
+ * Returns 0, or ENOMEM: then a copy must not begin, and what was taken stays
+ * for the next try.
  */
 int
 heap_spare_fill(

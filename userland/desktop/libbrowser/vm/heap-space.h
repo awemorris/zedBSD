@@ -74,6 +74,9 @@
 /* The bytes from the start of a large cell's record to the cell, which begins at a multiple of 8. */
 #define HEAP_LARGE_BEGIN	((sizeof(struct heap_large) + 15U) & ~(size_t)15U)
 
+/* The same for the record of a fixed cell that is too big for a block. */
+#define HEAP_FIXED_LARGE_BEGIN	((sizeof(struct heap_fixed_large) + 15U) & ~(size_t)15U)
+
 /* What a walk of the collector does with the slots it is given. */
 enum heap_phase {
 	/* Copies the young cells, and writes their new addresses. */
@@ -87,7 +90,8 @@ enum heap_phase {
 /*
  * The sizes of a heap, in bytes.  A zero in what heap_space_create is given
  * takes the default.  graduate_bytes is one half.  A cell of large_bytes or
- * more is large; one copied tenure_age times is tenured by the next copy.
+ * more is large; the tenure_age-th copy of a cell tenures it, so that with 1
+ * no cell is copied twice.
  */
 struct heap_config {
 	size_t nursery_bytes;
@@ -104,7 +108,8 @@ struct heap_config {
 /*
  * What the heap asks of its user, each with context.
  *
- * roots visits the roots that are in no table of the heap.  due says whether
+ * One that is NULL is not asked.  roots visits the roots that are in no table
+ * of the heap.  due says whether
  * a collection is wanted at the next place that may free fixed cells.
  * pressure drops caches, and reports whether it dropped any.  may_release
  * reports whether fixed cells may be freed now.
@@ -147,8 +152,9 @@ struct heap_piece {
  * A piece of the tenured region: this record, and the cells one after the
  * other up to its end, free places included.
  *
- * live is the bytes in it that the last sweep found in use; a chunk no sweep
- * has looked at since it was opened counts as full.
+ * live is the bytes in it in use, as a sweep counts them for
+ * heap_chunks_trim; at any other time it says the whole chunk, for a chunk no
+ * sweep has just looked at is not to be taken for an empty one.
  */
 struct heap_chunk {
 	struct heap_chunk *next;
@@ -318,8 +324,6 @@ struct heap_space {
 	/* The bodies every collection visits. */
 	struct heap_list always;
 
-	/* The COLOR and SCANNED bits a cell that was reached and visited has now. */
-	uint32_t color;
 	/* The marked cells that are not visited yet, and whether one found no room there. */
 	struct heap_list stack;
 	int stack_overflowed;
@@ -339,6 +343,7 @@ struct heap_space {
 /* The cells after a record begin at a multiple of 8, whatever the size of an address. */
 _Static_assert(sizeof(struct heap_chunk) % 8U == 0U, "the first cell of a chunk begins at a multiple of 8");
 _Static_assert(HEAP_LARGE_BEGIN % 8U == 0U, "a large cell begins at a multiple of 8");
+_Static_assert(HEAP_FIXED_LARGE_BEGIN % 8U == 0U, "a big fixed cell begins at a multiple of 8");
 _Static_assert(HEAP_LARGE_MOST == 1U << 15 && HEAP_PIECE_EXACT * 8U == 1U << 9, "four lists for each power of two between the two");
 _Static_assert(HEAP_PIECE_LISTS <= 128U, "a bit for each list of pieces");
 _Static_assert(sizeof(struct heap_piece) <= HEAP_PIECE_MIN, "the smallest piece on a list holds its link");
@@ -439,6 +444,22 @@ heap_large_cell(
 	return (struct vm_cell *)(void *)((unsigned char *)large + HEAP_LARGE_BEGIN);
 }
 
+/*
+ * Tells whether a cell has marks for its parts (struct heap_large).  A fixed
+ * cell that is too big for a block is large too, and has none.
+ */
+static __inline int
+heap_has_marks(
+	const struct vm_cell *cell)
+{
+	/* Only a large cell that is not fixed does. */
+	if ((cell->gc & (VM_GC_LARGE | VM_GC_FIXED)) == VM_GC_LARGE)
+		return 1;
+
+	/* It is not large, or fixed. */
+	return 0;
+}
+
 /* Tells whether the marking that runs, or ran last, reached a cell. */
 static __inline int
 heap_is_marked(
@@ -446,7 +467,7 @@ heap_is_marked(
 	const struct vm_cell *cell)
 {
 	/* Its color is the heap's. */
-	if (((cell->gc ^ space->color) & VM_GC_COLOR) == 0U)
+	if (((cell->gc ^ space->head.color) & VM_GC_COLOR) == 0U)
 		return 1;
 
 	/* A cell that is never freed counts as reached. */
