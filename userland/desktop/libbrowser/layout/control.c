@@ -16,9 +16,11 @@
  */
 
 #include "layout/layout.h"
+#include "base/unicode.h"
 
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* The side of a checkbox or a radio button, in pixels. */
 #define CONTROL_CHECK_SIZE	13
@@ -74,6 +76,8 @@ struct list_state {
 	layout_unit group_margin_end;
 };
 
+static int control_dir_auto(const struct dom_element *element);
+static int control_run_order(const void *left, const void *right);
 static long control_number(const struct dom_element *element, const char *name, long fallback);
 static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
@@ -1233,6 +1237,222 @@ layout_units_place(
 	return 0;
 }
 
+/*
+ * Lays out the line from start to end of the text a control shows, for a control of the direction rtl: its runs in the
+ * order they show from the left, with their places and widths.  The arguments are layout_units_begin's; the line keeps
+ * the text, font and text system by their pointers, and layout_units_line_end frees what it holds.
+ */
+int
+layout_units_line_begin(
+	struct layout_units_line *line,
+	struct text_system *text,
+	const struct text_font *font,
+	const uint16_t *units,
+	size_t length,
+	size_t start,
+	size_t end,
+	int rtl)
+{
+	struct layout_units_walk walk;
+	struct layout_bidi_run *runs;
+	struct layout_units_run **order;
+	struct layout_units_run *run;
+	layout_unit reached;
+	layout_unit place;
+	layout_unit pen;
+	size_t count;
+	size_t index;
+	size_t solid;
+	int space;
+	int error;
+
+	/* The line, and its runs. */
+	memset(line, 0, sizeof(*line));
+	line->text = text;
+	line->font = font;
+	line->units = units;
+	line->length = length;
+	line->start = start;
+	line->end = end;
+	line->rtl = rtl;
+	line->runs = &line->one;
+	line->count = 1;
+	line->one.start = start;
+	line->one.end = end;
+	error = layout_bidi_runs(units, length, start, end, rtl, &runs, &count);
+	if (error != 0)
+		return error;
+
+	/* A line of one run keeps it in itself. */
+	if (count > 1) {
+		line->runs = malloc(count * sizeof(*line->runs));
+		if (line->runs == NULL) {
+			line->runs = &line->one;
+			free(runs);
+			return ENOMEM;
+		}
+		line->count = count;
+	}
+	for (index = 0; index < count; index++) {
+		line->runs[index].start = runs[index].start;
+		line->runs[index].end = runs[index].end;
+		line->runs[index].turned = runs[index].level & 1;
+	}
+	free(runs);
+
+	/* The runs in the order of the text, which one walk measures them in. */
+	order = malloc(line->count * sizeof(*order));
+	if (order == NULL) {
+		layout_units_line_end(line);
+		return ENOMEM;
+	}
+	for (index = 0; index < line->count; index++)
+		order[index] = &line->runs[index];
+	qsort(order, line->count, sizeof(*order), control_run_order);
+	layout_units_begin(&walk, text, font, units, length, start, end);
+	reached = 0;
+	for (index = 0; index < line->count; index++) {
+		run = order[index];
+		error = layout_units_to(&walk, run->end, &place);
+		if (error != 0) {
+			free(order);
+			layout_units_line_end(line);
+			return error;
+		}
+		run->width = place - reached;
+		reached = place;
+	}
+	free(order);
+
+	/* Each stands after the one that shows before it. */
+	pen = 0;
+	for (index = 0; index < line->count; index++) {
+		line->runs[index].x = pen;
+		pen += line->runs[index].width;
+	}
+	line->width = pen;
+
+	/* How wide the white space that ends the line is. */
+	solid = end;
+	while (solid > start) {
+		space = text_is_space(units[solid - 1U]);
+		if (!space)
+			break;
+		solid--;
+	}
+	if (solid < end) {
+		error = layout_units_place(text, font, units, length, start, end, solid, &place);
+		if (error != 0) {
+			layout_units_line_end(line);
+			return error;
+		}
+		line->hang = line->width - place;
+	}
+
+	/* Succeeded: the line is laid out. */
+	return 0;
+}
+
+/* Frees what a line holds. */
+void
+layout_units_line_end(
+	struct layout_units_line *line)
+{
+	/* A line of one run holds nothing of its own. */
+	if (line->runs != &line->one)
+		free(line->runs);
+	line->runs = &line->one;
+	line->count = 0;
+}
+
+/*
+ * Tells whether a control's line runs from the right: by the first strong character of the paragraph of its text that
+ * holds start when its dir is auto (left to right when there is none), else by its direction.  An empty field's text is
+ * passed empty, so that its placeholder gives it no direction.
+ */
+int
+layout_control_rtl(
+	const struct dom_element *element,
+	const struct css_style *style,
+	const uint16_t *units,
+	size_t length,
+	size_t start)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	int automatic;
+	int class;
+
+	automatic = control_dir_auto(element);
+	if (!automatic)
+		return style->direction == CSS_DIRECTION_RTL;
+
+	/* The paragraph that holds start, from its first character. */
+	while (start > 0 && units[start - 1U] != 0x0aU)
+		start--;
+	for (offset = start; offset < length && units[offset] != 0x0aU; offset += used) {
+		used = wb_utf16_decode(units + offset, length - offset, &code_point);
+		class = wb_bidi_class(code_point);
+		if (class == WB_BIDI_RIGHT)
+			return 1;
+		if (class == WB_BIDI_LEFT)
+			return 0;
+	}
+	return 0;
+}
+
+/*
+ * Tells how far from the left of a control's content box (room wide) its line (width wide, its last hang of it white
+ * space) starts, by text-align and the direction rtl; indent is the text's indent, at the line's start.  A line too wide
+ * for the box shows its start.
+ */
+layout_unit
+layout_control_lead(
+	const struct css_style *style,
+	int rtl,
+	layout_unit room,
+	layout_unit indent,
+	layout_unit width,
+	layout_unit hang)
+{
+	layout_unit solid;
+	layout_unit lead;
+	int align;
+
+	align = style->text_align;
+	solid = width - hang;
+
+	/* A line wider than its room starts at the start of its direction. */
+	if (indent + solid > room) {
+		if (rtl)
+			return room - indent - width;
+		return indent;
+	}
+
+	/* At the right. */
+	if (align == CSS_TEXT_ALIGN_RIGHT ||
+	    (!rtl && align == CSS_TEXT_ALIGN_END) ||
+	    (rtl && (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY))) {
+		if (rtl)
+			return room - indent - width;
+		return room - solid;
+	}
+
+	/* In the middle. */
+	if (align == CSS_TEXT_ALIGN_CENTER) {
+		lead = indent + (room - indent - solid) / 2;
+		if (rtl)
+			lead -= hang;
+		return lead;
+	}
+
+	/* At the left. */
+	if (rtl)
+		return -hang;
+	return indent;
+}
+
 /* The room of a pixel length; a percentage or an unset length is 0 (a row's frame does not follow its select's width). */
 static layout_unit
 list_length(
@@ -1270,6 +1490,49 @@ list_group_close(
 	state->cursor = row->y + row->height;
 	state->margin = state->group_margin_end;
 	state->open = 0;
+}
+
+/* Whether an element's dir attribute is auto, in any case. */
+static int
+control_dir_auto(
+	const struct dom_element *element)
+{
+	static const char keyword[] = "auto";
+	struct vm_string *value;
+	size_t index;
+	uint16_t unit;
+
+	value = dom_attribute_ascii(element, "dir");
+	if (value == NULL || value->length != sizeof(keyword) - 1U)
+		return 0;
+
+	/* Each letter, folded to lower case. */
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (unit != (uint16_t)keyword[index])
+			return 0;
+	}
+	return 1;
+}
+
+/* Orders two runs of a line by where they are in its text. */
+static int
+control_run_order(
+	const void *left,
+	const void *right)
+{
+	const struct layout_units_run *first;
+	const struct layout_units_run *second;
+
+	first = *(const struct layout_units_run *const *)left;
+	second = *(const struct layout_units_run *const *)right;
+	if (first->start < second->start)
+		return -1;
+	if (first->start > second->start)
+		return 1;
+	return 0;
 }
 
 /* Measures a row's label (an option's label or text, or an optgroup's label) in the font of its row, after its style's text-transform. */

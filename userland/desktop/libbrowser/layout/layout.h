@@ -2095,6 +2095,48 @@ int layout_units_to(struct layout_units_walk *walk, size_t place, layout_unit *x
 int layout_units_place(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, size_t start, size_t end, size_t place, layout_unit *x);
 
 /*
+ * A run of a control's line set at one level (odd: right to left), in the order the runs show from the left
+ * (inline.c).
+ */
+struct layout_bidi_run {
+	size_t start;
+	size_t end;
+	unsigned char level;
+};
+int layout_bidi_runs(const uint16_t *units, size_t length, size_t start, size_t end, int rtl, struct layout_bidi_run **runs, size_t *count);
+
+/*
+ * A line of the text a control shows, its runs in the order they show from the left, each with where it starts from the
+ * line's left and how wide it is (control.c).  hang is the width of the white space that ends the line.  A line of one
+ * run keeps it in one, so a line is not to be copied.
+ */
+struct layout_units_run {
+	size_t start;
+	size_t end;
+	int turned;
+	layout_unit x;
+	layout_unit width;
+};
+struct layout_units_line {
+	struct text_system *text;
+	const struct text_font *font;
+	const uint16_t *units;
+	size_t length;
+	size_t start;
+	size_t end;
+	int rtl;
+	struct layout_units_run one;
+	struct layout_units_run *runs;
+	size_t count;
+	layout_unit width;
+	layout_unit hang;
+};
+int layout_units_line_begin(struct layout_units_line *line, struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, size_t start, size_t end, int rtl);
+void layout_units_line_end(struct layout_units_line *line);
+int layout_control_rtl(const struct dom_element *element, const struct css_style *style, const uint16_t *units, size_t length, size_t start);
+layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang);
+
+/*
  * A walk over the lines a textarea sets its text in: a line ends at a line
  * feed (which is on no line) or, when white-space lets lines wrap, where
  * the next word would pass the room; the spaces before a wrap stay on its
