@@ -865,6 +865,7 @@ cpp_SRCS := \
 	cpp/pp_main.c
 
 as_SRCS := \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
 	lib/zc_inflate.c \

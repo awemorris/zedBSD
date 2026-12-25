@@ -79,7 +79,7 @@ main(
 		if (strcmp(word, "--version") == 0) {
 			identity = 1;
 		} else if (strncmp(word, "--target=", 9) == 0) {
-			target = zc_target_find(word + 9);
+			target = zc_target_find_triple(word + 9);
 			if (target == NULL) {
 				zc_error(&diag, NULL, "unknown target `%s'", word + 9);
 				return 2;
