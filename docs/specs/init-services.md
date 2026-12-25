@@ -333,7 +333,9 @@ make, also shows the text console again, even after a quiet boot
 the display has gone back to the console. So does a preparation that still
 writes after 5 seconds: the kernel then says, and every 10 seconds after, which
 volume it is writing and that the power must not be turned off, until the disks
-are flushed. A display that its driver cannot give back to the console shows
+are flushed. The lines also say for how long, how much was written and, once a
+try has failed, how much was left, and a try that fails ends with a line that
+says what is left before the next one. A display that its driver cannot give back to the console shows
 none of these.
 
 ## Diagnostics

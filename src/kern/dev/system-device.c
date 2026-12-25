@@ -62,6 +62,7 @@
 #include "kern/pmem.h"
 #include <kern/kcrt.h>
 #include <kern/lock.h>
+#include <kern/shutdown-limit.h>
 #include <kern/system-event.h>
 #include <kern/thermal.h>
 #include <uapi/fcntl.h>
@@ -1453,6 +1454,7 @@ system_stop(
 
 		/* Says why the request was not taken. */
 		kern_logf("system: the %s was not taken: the shutdown preparation failed (error %d)\n", what, error);
+		shutdown_limit_retry();
 		return error;
 	}
 

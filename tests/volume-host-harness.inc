@@ -142,6 +142,10 @@ static void (*in_pages)(void);
 static int pages_stay;		/* runs it in every page phase, not once */
 static int pages_error;		/* what the page phase answers */
 
+/* The bytes a failed write says it moved, and the last line that asks for the power to stay on. */
+static size_t fail_bytes;
+static char shutdown_said[256];
+
 /* Whether a sync is to run while the next line about a stop is logged. */
 static int sync_in_log;
 
@@ -537,6 +541,10 @@ image_submit(
 		transfer_data(bio);
 	}
 
+	/* A failed write may have moved a part. */
+	if (error != 0 && bio->b_op == BIO_WRITE)
+		bytes = fail_bytes;
+
 	/* Ends the request. */
 	bio_complete(bio, error, bytes);
 	return 0;
@@ -793,6 +801,13 @@ kern_logf(
 	__builtin_va_start(arguments, format);
 	(void)vprintf(format, arguments);
 	__builtin_va_end(arguments);
+
+	/* Keeps the last line of a shutdown that asks for the power to stay on. */
+	if (strstr(format, "do not turn") != NULL) {
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(shutdown_said, sizeof(shutdown_said), format, arguments);
+		__builtin_va_end(arguments);
+	}
 
 	/* Counts the lines about a stop, and reads the error of the read-only one. */
 	if (strstr(format, "after the volume stopped") != NULL)

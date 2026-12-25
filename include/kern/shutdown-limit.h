@@ -34,7 +34,8 @@
  *   - shutdown_limit_begin() and shutdown_limit_end() may be paired any
  *     number of times, with limits that differ;
  *   - where they are more than 5 s apart, the screen says in the meantime
- *     that the disks are still written.
+ *     that the disks are still written, how much was written and what is
+ *     left.
  */
 
 #ifndef KERN_KERN_SHUTDOWN_LIMIT_H
@@ -68,7 +69,7 @@ struct shutdown_limit {
 	uint64_t dropped_before;
 	/* The limit, in milliseconds, its time was counted against. */
 	uint64_t counted_for;
-	/* The pages still to be written when it was given up. */
+	/* The pages and lines it had left at its last count, or the pages when it was given up. */
 	uint64_t dirty_left;
 	/* The last preparation it was seen in, failed in and left fewer pages in; 0 for none. */
 	unsigned seen;
@@ -89,6 +90,12 @@ void shutdown_limit_end(void);
 
 /* Counts the time of a request waited for, submitted at a tick, if it failed. */
 void shutdown_limit_request(uint64_t submitted, int error);
+
+/* Counts the bytes of a request that was written, for the lines on the screen. */
+void shutdown_limit_written(uint64_t bytes);
+
+/* Says after a preparation that failed what it wrote, what is left, and that it is tried again. */
+void shutdown_limit_retry(void);
 
 /* Begins one volume's part of a preparation. */
 void shutdown_limit_volume(struct mount *mount);

@@ -103,7 +103,8 @@
  *   stop-refused      a disk that refuses the flush beside such a commit stops the volume
  *   stop-slow         tries of a slow disk are spaced from the end of the last one
  *   line-shutdown-limit  a shutdown gives up a volume whose flush times out for ever
- *   line-shutdown-bio  a shutdown is charged the time of failures, not of successes beside them
+ *   line-shutdown-bio  a shutdown is charged the time of failures, not of successes beside them,
+ *                      and says only the bytes it wrote
  *   lines-once         a shutdown writes every line of lines that each fail once
  *   lines-once-many    the same with three times as many
  *   lines-dead         lines that time out for ever are given up: 6 s a failure
@@ -227,6 +228,7 @@ static void scenario_stop_refused(void);
 static void scenario_stop_slow(void);
 static void scenario_line_shutdown_limit(void);
 static void scenario_line_shutdown_bio(void);
+static int plain_request(enum bio_op op);
 static void scenario_lines_once(void);
 static void scenario_lines_once_many(void);
 static void scenario_lines_dead(void);
@@ -3182,6 +3184,29 @@ scenario_line_shutdown_limit(void)
 	CHECK(fsync_inode(volume->m_root) == EROFS);
 }
 
+/* Makes one request of 4 KiB of the free blocks, or a flush, and answers its result. */
+static int
+plain_request(
+	enum bio_op op)
+{
+	static uint8_t data[8U * TEST_SECTOR];
+	struct bio request;
+	int error;
+
+	kern_memset(&request, 0, sizeof(request));
+	request.b_op = op;
+	if (op != BIO_FLUSH) {
+		request.b_block = TEST_LINE;
+		request.b_block_count = 8;
+		request.b_data = data;
+	}
+	error = bio_submit(volume_disk, &request);
+	if (error != 0)
+		return error;
+	error = bio_wait(&request);
+	return error;
+}
+
 /*
  * A request waited for reports to the shutdown's limit whether it succeeds or
  * not: a failure's time counts from where the last success was waited for.
@@ -3223,6 +3248,20 @@ scenario_line_shutdown_bio(void)
 	ANSWER(bio_wait(&bad), ETIMEDOUT);
 	CHECK(shutdown_limit_file(volume, ETIMEDOUT) == 1);
 	CHECK(volume->m_shutdown.failing - before < 100);
+
+	/* What the screen says was written: not a read, a write that failed part way, or a flush. */
+	flush_error = 0;
+	ANSWER(plain_request(BIO_READ), 0);
+	write_error = EIO;
+	fail_bytes = 4096;
+	ANSWER(plain_request(BIO_WRITE), EIO);
+	write_error = 0;
+	ANSWER(plain_request(BIO_FLUSH), 0);
+	shutdown_limit_retry();
+	CHECK(strstr(shutdown_said, "this try wrote 0 KiB") != NULL);
+	ANSWER(plain_request(BIO_WRITE), 0);
+	shutdown_limit_retry();
+	CHECK(strstr(shutdown_said, "this try wrote 4 KiB") != NULL);
 	shutdown_limit_end();
 }
 

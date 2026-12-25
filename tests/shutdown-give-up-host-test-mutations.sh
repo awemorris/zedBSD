@@ -251,6 +251,29 @@ mutate lines-follow "$LIMIT" 's/\n\tif \(limit->advanced != round_number\)/\n\tl
 # The lines of the whole disk are counted, a neighbour's too.
 mutate_bad lines-of-the-leaf ufs "$BUF_LAYER" 's/if \(buffer->b_block \+ buffer->b_block_count <= start\)\n\t\t\tcontinue;\n\t\tif \(buffer->b_block >= end\)\n\t\t\tcontinue;\n\t\tcount\+\+;/count++;/' \
     lines-of-the-range
+# The lines on the screen.
+# How long nothing was written is not looked at.
+mutate idle-not-looked-at "$LIMIT" 's/if \(idle >= SHUTDOWN_NOTICE_FIRST_MS\)/if (0)/' \
+    pass:notice-names pass:notice-written
+# Every try counts the seconds and the bytes anew.
+mutate seconds-per-try "$LIMIT" 's/if \(round_number == 0 \|\| round_gap > fresh_limit\)/if (round_gap <= fresh_limit \|\| round_gap > fresh_limit)/' \
+    pass:notice-next-try
+# A try long after the last goes on counting.
+mutate never-fresh "$LIMIT" 's/round_number == 0 \|\| round_gap > fresh_limit/round_number == 0 \|\| (round_gap > fresh_limit && 0)/' \
+    pass:notice-next-try
+# What is left is not said.
+mutate left-unsaid "$LIMIT" 's/if \(left != 0\) \{/if (0) {/' \
+    pass:notice-next-try
+# Another thread's writes count.
+mutate others-written "$LIMIT" \
+    's/\/\* Another thread.s writes are not the shutdown.s. \*\/\n\tmeasured = preparing\(\);/measured = 1;/' \
+    pass:notice-written
+# What is left adds up over the tries.
+mutate round-left-kept "$LIMIT" 's/\tround_left = 0;\n/\t;\n/' \
+    pass:notice-two-tries
+# A request that was not a write counts as written, and one that failed.
+mutate_disk any-request-written 's/error == 0 \&\& bio->b_op == BIO_WRITE\)/error == 0)/'
+mutate_disk failed-write-written 's/error == 0 \&\& bio->b_op == BIO_WRITE\)/bio->b_op == BIO_WRITE)/'
 mutate_disk bio-not-reported 's/shutdown_limit_request\(bio->b_submitted, error\);\n/;\n/'
 # The disk layer reports only the failed ones.
 mutate_disk bio-success-not-reported 's/if \(shutdown_limit_request != NULL\)/if (error != 0 \&\& shutdown_limit_request != NULL)/'

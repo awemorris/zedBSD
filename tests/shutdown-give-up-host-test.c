@@ -93,6 +93,9 @@
  *   notice-flush        a disk flush of 40 s is said, with no volume named
  *   notice-retry        the thread of an earlier try ends without a word
  *   notice-no-thread    without a thread the preparation goes on as before
+ *   notice-written      what was written is said, and how long nothing was
+ *   notice-next-try     the next try goes on with the seconds and the bytes
+ *   notice-two-tries    after each try, what it wrote and what is left now
  *   each-once-slow      40 files each fail once after 6 s: all are written
  *   each-once           the same after 2 s
  *   each-once-few       10 such files of 6 s
@@ -291,7 +294,7 @@ static int limit_beginning;
 
 /* What the screen was told and when, and how often it was taken back. */
 #define NOTICE_LINES	16U
-static char notice_line[NOTICE_LINES][160];
+static char notice_line[NOTICE_LINES][256];
 static uint64_t notice_at[NOTICE_LINES];
 static unsigned notice_lines;
 static unsigned reveals;
@@ -311,6 +314,8 @@ static uint64_t volume_at;
 static uint64_t prepare_ends_at;
 static int end_in_reveal;
 static int retry_in_sleep;
+/* Whether the disk takes a page a second into each sleep. */
+static int writes_in_sleep;
 
 /* How long the first disk flush lasts, with its notice running; 0 for no time. */
 static uint64_t flush_ms;
@@ -1338,8 +1343,8 @@ notice_long(void)
 	CHECK(notice_lines == 4 && reveals == 1 && lines_before_reveal == 0);
 	for (index = 0; index < 4; index++)
 		CHECK(notice_at[index] == started + 5000 + 10000 * index);
-	CHECK(strstr(notice_line[0], "the disks out after 5 s;") != NULL);
-	CHECK(strstr(notice_line[3], "the disks out after 35 s;") != NULL);
+	CHECK(strstr(notice_line[0], "the disks out after 5 s, 0 KiB written;") != NULL);
+	CHECK(strstr(notice_line[3], "the disks out after 35 s, 0 KiB written;") != NULL);
 }
 
 /* A sleep that ends for no reason says nothing before 5 s. */
@@ -1372,9 +1377,9 @@ notice_names(void)
 	notice_entry(notice_argument);
 
 	CHECK(notice_lines == 3);
-	CHECK(strstr(notice_line[0], "still writing /one (sda) after 5 s;") != NULL);
-	CHECK(strstr(notice_line[1], "still writing the disks out after 15 s;") != NULL);
-	CHECK(strstr(notice_line[2], "still writing /two (sdb) after 25 s;") != NULL);
+	CHECK(strstr(notice_line[0], "still trying to write /one (sda) after 5 s, 0 KiB written, nothing in the last 5 s;") != NULL);
+	CHECK(strstr(notice_line[1], "still writing the disks out after 15 s, 0 KiB written;") != NULL);
+	CHECK(strstr(notice_line[2], "still trying to write /two (sdb) after 25 s, 0 KiB written, nothing in the last 25 s;") != NULL);
 }
 
 /* A preparation that ends while the screen is taken back is not said to go on. */
@@ -1686,6 +1691,82 @@ dead_times_40_90(void)
 	dead_files(40, 90000, 90);
 }
 
+/*
+ * What was written is said, not what another thread wrote, and a disk that
+ * takes nothing is not said to be written.
+ */
+static void
+notice_written(void)
+{
+	add(TEST_ONE, "one", 0);
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(roots[TEST_ONE].i_mount);
+	now_ms += 3000;
+	shutdown_limit_written(20U * 1024U * 1024U);
+	self = &writers[0];
+	shutdown_limit_written(20U * 1024U * 1024U);
+	self = &preparer;
+	prepare_ends_at = now_ms + 20000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 2);
+	CHECK(strstr(notice_line[0], "still trying to write /one (sda) after 8 s, 20 MiB written, nothing in the last 5 s;") != NULL);
+	CHECK(strstr(notice_line[1], "still trying to write /one (sda) after 18 s, 20 MiB written, nothing in the last 15 s;") != NULL);
+}
+
+/* The next try goes on with the seconds, the bytes written and what the last one left. */
+static void
+notice_next_try(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 40, 40);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].page[0].once = 1;
+	CHECK(system_shutdown_prepare() == EIO);
+	shutdown_limit_retry();
+	CHECK(notice_lines == 1);
+	CHECK(strstr(notice_line[0], "after 6 s, this try wrote 0 KiB and about 160 KiB are left;") != NULL);
+
+	now_ms += 5000;
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(roots[TEST_ONE].i_mount);
+	writes_in_sleep = 1;
+	prepare_ends_at = now_ms + 6000;
+	notice_entry(notice_argument);
+	writes_in_sleep = 0;
+	CHECK(notice_lines == 2);
+	CHECK(strstr(notice_line[1], "still writing /one (sda) after 16 s, 4 KiB written, 160 KiB were left when this try began;") != NULL);
+	shutdown_limit_end();
+
+	/* One long after the last starts anew. */
+	now_ms += 600000;
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	prepare_ends_at = now_ms + 6000;
+	notice_entry(notice_argument);
+	CHECK(notice_lines == 3);
+	CHECK(strstr(notice_line[2], "after 5 s, 0 KiB written;") != NULL);
+}
+
+/* After each try the line says what that try wrote and what is left now. */
+static void
+notice_two_tries(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 40, 40);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].page[0].once = 1;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	shutdown_limit_retry();
+	now_ms += 5000;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	notice_lines = 0;
+	shutdown_limit_retry();
+	CHECK(notice_lines == 1);
+	CHECK(strstr(notice_line[0], "after 65 s, this try wrote 4 KiB and about 156 KiB are left;") != NULL);
+}
+
 /* A scenario by name, and whether it runs over the kernel's page write-back too. */
 struct scenario {
 	const char *name;
@@ -1759,6 +1840,9 @@ static const struct scenario scenarios[] = {
 	{ "notice-late-end", notice_late_end, 1 },
 	{ "notice-flush", notice_flush, 1 },
 	{ "notice-retry", notice_retry, 1 },
+	{ "notice-written", notice_written, 1 },
+	{ "notice-next-try", notice_next_try, 1 },
+	{ "notice-two-tries", notice_two_tries, 1 },
 	{ "notice-no-thread", notice_no_thread, 1 },
 	{ "each-once-slow", each_once_slow, 1 },
 	{ "each-once", each_once, 1 },
@@ -2069,6 +2153,7 @@ page_write(
 		started = now_ms;
 		now_ms += volume->good_ms;
 		shutdown_limit_request(started, 0);
+		shutdown_limit_written(KERN_PAGE_SIZE);
 		if (volume->written_at == 0)
 			volume->written_at = now_ms;
 		return 0;
@@ -2624,6 +2709,12 @@ kern_thread_sleep_until(
 		shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
 	}
 
+	/* The disk takes a page a second into the sleep. */
+	if (writes_in_sleep) {
+		now_ms += 1000;
+		shutdown_limit_written(KERN_PAGE_SIZE);
+	}
+
 	/* A volume is written, and the next one is begun. */
 	if (settle_at != 0 && deadline >= settle_at) {
 		settle_at = 0;
@@ -2833,7 +2924,7 @@ kern_logf(
 	__builtin_va_list arguments;
 
 	/* The notice's lines are kept, to be read as the screen shows them. */
-	if (strstr(format, "still writing") != NULL) {
+	if (strstr(format, "do not turn") != NULL) {
 		CHECK(notice_lines < NOTICE_LINES);
 		__builtin_va_start(arguments, format);
 		(void)vsnprintf(notice_line[notice_lines], sizeof(notice_line[0]), format, arguments);
