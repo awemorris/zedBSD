@@ -15990,12 +15990,12 @@ cascade_pseudo_class(
 		if (element == engine->work.copy_root)
 			return 1;
 		cascade_children_note(engine, element, DOM_NODE_PLACE_FIRST);
-		return cascade_previous_element(element) == NULL && element->node.parent != NULL && element->node.parent->type != DOM_DOCUMENT;
+		return cascade_previous_element(element) == NULL;
 	case CSS_PSEUDO_LAST_CHILD:
 		if (element == engine->work.copy_root)
 			return 1;
 		cascade_children_note(engine, element, DOM_NODE_PLACE_LAST);
-		return cascade_next_element(element) == NULL && element->node.parent != NULL && element->node.parent->type != DOM_DOCUMENT;
+		return cascade_next_element(element) == NULL;
 	case CSS_PSEUDO_ONLY_CHILD:
 		cascade_children_note(engine, element, DOM_NODE_PLACE_FIRST | DOM_NODE_PLACE_LAST);
 		return element == engine->work.copy_root || (cascade_previous_element(element) == NULL && cascade_next_element(element) == NULL);
@@ -16593,10 +16593,6 @@ cascade_nth(
 		cascade_children_note(engine, element, DOM_NODE_PLACE_PRECEDING);
 	else if (element->node.parent != NULL)
 		cascade_children_note_parent(engine, element->node.parent, DOM_NODE_PLACE_FROM_END);
-
-	/* The root element, or an element in no tree, is not counted among siblings; one at the top of a shadow tree or of a fragment is. */
-	if (element->node.parent == NULL || element->node.parent->type == DOM_DOCUMENT)
-		return 0;
 
 	/* An "of" selector list counts only the elements it matches, and the element must be one of them. */
 	of_selector = simple->arguments != NULL && simple->argument_count > 0 &&
