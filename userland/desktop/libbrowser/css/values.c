@@ -1709,11 +1709,11 @@ static const struct values_keyword values_units[] = {
 	{ "lvh", CSS_DUNIT_VH },
 	{ "dvh", CSS_DUNIT_VH },
 	{ "cqw", CSS_DUNIT_CQW },
-	{ "cqi", CSS_DUNIT_CQW },
+	{ "cqi", CSS_DUNIT_CQI },
 	{ "cqmin", CSS_DUNIT_CQMIN },
 	{ "cqmax", CSS_DUNIT_CQMAX },
 	{ "cqh", CSS_DUNIT_CQH },
-	{ "cqb", CSS_DUNIT_CQH },
+	{ "cqb", CSS_DUNIT_CQB },
 	{ NULL, 0 }
 };
 
@@ -15699,12 +15699,16 @@ css_calc_unit(
 		sum->rlh += number;
 		break;
 	case CSS_DUNIT_VW:
-	case CSS_DUNIT_VI:
 		sum->vw += number;
 		break;
+	case CSS_DUNIT_VI:
+		sum->vi += number;
+		break;
 	case CSS_DUNIT_VH:
-	case CSS_DUNIT_VB:
 		sum->vh += number;
+		break;
+	case CSS_DUNIT_VB:
+		sum->vb += number;
 		break;
 	case CSS_DUNIT_VMIN:
 		sum->vmin += number;
@@ -15717,6 +15721,12 @@ css_calc_unit(
 		break;
 	case CSS_DUNIT_CQH:
 		sum->cqh += number;
+		break;
+	case CSS_DUNIT_CQI:
+		sum->cqi += number;
+		break;
+	case CSS_DUNIT_CQB:
+		sum->cqb += number;
 		break;
 	case CSS_DUNIT_CQMIN:
 		sum->cqmin += number;
@@ -15739,7 +15749,8 @@ values_calc_sum_has_length(
 {
 	if (sum->px != 0.0f || sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
 	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
-	    sum->vmin != 0.0f || sum->vmax != 0.0f || sum->cqw != 0.0f || sum->cqh != 0.0f ||
+	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
+	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
 	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
 		return 1;
 	return 0;
@@ -15752,7 +15763,8 @@ values_calc_sum_only_px(
 {
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
 	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
-	    sum->vmin != 0.0f || sum->vmax != 0.0f || sum->cqw != 0.0f || sum->cqh != 0.0f ||
+	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
+	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
 	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
 		return 0;
 	return 1;
@@ -15784,10 +15796,14 @@ values_calc_scale(
 	sum->rlh = values_calc_times(sum->rlh, factor, &held);
 	sum->vw = values_calc_times(sum->vw, factor, &held);
 	sum->vh = values_calc_times(sum->vh, factor, &held);
+	sum->vi = values_calc_times(sum->vi, factor, &held);
+	sum->vb = values_calc_times(sum->vb, factor, &held);
 	sum->vmin = values_calc_times(sum->vmin, factor, &held);
 	sum->vmax = values_calc_times(sum->vmax, factor, &held);
 	sum->cqw = values_calc_times(sum->cqw, factor, &held);
 	sum->cqh = values_calc_times(sum->cqh, factor, &held);
+	sum->cqi = values_calc_times(sum->cqi, factor, &held);
+	sum->cqb = values_calc_times(sum->cqb, factor, &held);
 	sum->cqmin = values_calc_times(sum->cqmin, factor, &held);
 	sum->cqmax = values_calc_times(sum->cqmax, factor, &held);
 	if (!held)
@@ -15915,10 +15931,14 @@ values_calc_add(
 	sum->rlh += sign * other->rlh;
 	sum->vw += sign * other->vw;
 	sum->vh += sign * other->vh;
+	sum->vi += sign * other->vi;
+	sum->vb += sign * other->vb;
 	sum->vmin += sign * other->vmin;
 	sum->vmax += sign * other->vmax;
 	sum->cqw += sign * other->cqw;
 	sum->cqh += sign * other->cqh;
+	sum->cqi += sign * other->cqi;
+	sum->cqb += sign * other->cqb;
 	sum->cqmin += sign * other->cqmin;
 	sum->cqmax += sign * other->cqmax;
 
@@ -24060,7 +24080,8 @@ values_computed_sum(
 	double small;
 	double large;
 
-	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqmin != 0.0f || sum->cqmax != 0.0f)
+	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
+	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->vi != 0.0f || sum->vb != 0.0f)
 		return 0;
 	*px = sum->px;
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vmin != 0.0f ||

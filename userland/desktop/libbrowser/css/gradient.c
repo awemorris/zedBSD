@@ -1249,10 +1249,14 @@ gradient_from_end(
 		sum->rlh = -sum->rlh;
 		sum->vw = -sum->vw;
 		sum->vh = -sum->vh;
+		sum->vi = -sum->vi;
+		sum->vb = -sum->vb;
 		sum->vmin = -sum->vmin;
 		sum->vmax = -sum->vmax;
 		sum->cqw = -sum->cqw;
 		sum->cqh = -sum->cqh;
+		sum->cqi = -sum->cqi;
+		sum->cqb = -sum->cqb;
 		sum->cqmin = -sum->cqmin;
 		sum->cqmax = -sum->cqmax;
 	} else {

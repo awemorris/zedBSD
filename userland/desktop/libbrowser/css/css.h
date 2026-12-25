@@ -236,10 +236,14 @@ struct css_anchor_expr {
 	float rlh;
 	float vw;
 	float vh;
+	float vi;
+	float vb;
 	float vmin;
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqi;
+	float cqb;
 	float cqmin;
 	float cqmax;
 	float percent;

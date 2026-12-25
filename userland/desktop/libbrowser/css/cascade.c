@@ -543,6 +543,8 @@ struct cascade_work {
 	/* The zoom of the element being styled: the product through its ancestors, and its own factor. */
 	float zoom_eff;
 	float zoom_rel;
+	/* Whether the element being styled has a vertical writing mode (for cqi/cqb and vi/vb). */
+	int vertical;
 	struct wb_vector class_keys;
 	struct wb_vector candidates;
 	/* The candidates in rule order (cascade_merge_runs). */
@@ -6699,6 +6701,7 @@ cascade_compute(
 		style->direction = parent->direction;
 		style->writing_mode = parent->writing_mode;
 		style->writing_sideways = parent->writing_sideways;
+		engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		style->text_orientation = parent->text_orientation;
 		style->border_spacing[0] = parent->border_spacing[0];
 		style->border_spacing[1] = parent->border_spacing[1];
@@ -6799,6 +6802,7 @@ cascade_compute(
 
 	/* The zoom: the winning declaration's factor, and the product with the ancestors'. */
 	engine->work.zoom_rel = 1.0f;
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 	for (index = 0; index < list.count; index++) {
 		if (matches[index].declaration->property != CSS_PROP_ZOOM ||
 		    matches[index].declaration->value.kind == CSS_VALUE_INHERIT)
@@ -7017,6 +7021,7 @@ cascade_compute(
 			applied = cascade_reverted(style, matches, index);
 		cascade_apply(engine, style, parent, applied->declaration);
 	}
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 
 	/* An animation does not move a property an !important declaration sets (those come after the animations in the cascade). */
 	memset(held, 0, sizeof(held));
@@ -14598,6 +14603,8 @@ cascade_calc_sum_pixels(
 	/* A unit the sum lacks adds nothing, even where its scale is not finite. */
 	viewport = cascade_calc_term(sum->vw, engine->viewport_width / 100.0f) +
 		   cascade_calc_term(sum->vh, engine->viewport_height / 100.0f) +
+		   cascade_calc_term(sum->vi, (engine->work.vertical ? engine->viewport_height : engine->viewport_width) / 100.0f) +
+		   cascade_calc_term(sum->vb, (engine->work.vertical ? engine->viewport_width : engine->viewport_height) / 100.0f) +
 		   cascade_calc_term(sum->vmin, vmin / 100.0f) +
 		   cascade_calc_term(sum->vmax, vmax / 100.0f);
 	pixels = cascade_calc_term(sum->px, engine->work.zoom_eff) +
@@ -14610,9 +14617,9 @@ cascade_calc_sum_pixels(
 
 	/* Resolves container-relative terms only when the expression needs them. */
 	axes = 0U;
-	if (sum->cqw != 0)
+	if (sum->cqw != 0 || (engine->work.vertical ? sum->cqb != 0 : sum->cqi != 0))
 		axes |= CSS_CONTAINER_AXIS_INLINE;
-	if (sum->cqh != 0)
+	if (sum->cqh != 0 || (engine->work.vertical ? sum->cqi != 0 : sum->cqb != 0))
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
 	if (sum->cqmin != 0 || sum->cqmax != 0)
 		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
@@ -14620,6 +14627,8 @@ cascade_calc_sum_pixels(
 		cascade_container(engine, axes, &container_width, &container_height);
 		pixels += cascade_calc_term(sum->cqw, container_width / 100.0f) +
 			  cascade_calc_term(sum->cqh, container_height / 100.0f) +
+			  cascade_calc_term(sum->cqi, (engine->work.vertical ? container_height : container_width) / 100.0f) +
+			  cascade_calc_term(sum->cqb, (engine->work.vertical ? container_width : container_height) / 100.0f) +
 			  cascade_calc_term(sum->cqmin, (container_width < container_height ? container_width : container_height) / 100.0f) +
 			  cascade_calc_term(sum->cqmax, (container_width > container_height ? container_width : container_height) / 100.0f);
 	}
@@ -14887,11 +14896,19 @@ cascade_container_seek(
 		if (cached->element == NULL)
 			continue;
 
-		/* The type the axes need: any size for the inline axis, both sizes for the block axis. */
-		if ((axes & CSS_CONTAINER_AXIS_BLOCK) != 0U && cached->style->container_type != CSS_CONTAINER_SIZE)
-			continue;
+		/* The type the axes need: for container-relative units (sized), inline-size provides the container's own inline physical axis. */
 		if (axes != 0U && cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
+		if (sized && axes != 0U && cached->style->container_type == CSS_CONTAINER_INLINE_SIZE) {
+			unsigned provided;
+
+			provided = cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ?
+			    CSS_CONTAINER_AXIS_BLOCK : CSS_CONTAINER_AXIS_INLINE;
+			if ((axes & provided) != axes)
+				continue;
+		} else if (!sized && (axes & CSS_CONTAINER_AXIS_BLOCK) != 0U && cached->style->container_type != CSS_CONTAINER_SIZE) {
+			continue;
+		}
 		if (sized && !cascade_container_sized(engine, node, cached->style))
 			continue;
 
@@ -15044,9 +15061,13 @@ cascade_container_size(
 		return 0;
 	}
 
-	/* The height is one of its own only for a container of both sizes. */
-	if (cached->style->container_type != CSS_CONTAINER_SIZE)
-		*height = -1.0f;
+	/* An inline-size container exposes only its own inline physical axis; the other axis is -1. */
+	if (cached->style->container_type != CSS_CONTAINER_SIZE) {
+		if (cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			*width = -1.0f;
+		else
+			*height = -1.0f;
+	}
 
 	/* The size used is remembered (once for a container used again in a row). */
 	use.element = container;
@@ -27590,6 +27611,7 @@ cascade_animation(
 		clocks = 0;
 
 	/* The animations mix the widths of the borders and the outline as the cascade gave them. */
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 	for (side = 0; side < 4; side++)
 		style->border_width[side] = style->border_width_cascaded[side];
 	style->outline_width = style->outline_width_cascaded;
@@ -30133,11 +30155,14 @@ cascade_anchor_resolve(
 	memset(&resolved, 0, sizeof(resolved));
 	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * CSS_FONT_EX_RATIO + expr->rem * rem +
 	    expr->lh * engine->work.line_px + expr->rlh * engine->root_line_px / engine->root_zoom * zoom +
-	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height + expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
+	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height +
+	     expr->vi * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_height : engine->viewport_width) +
+	     expr->vb * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_width : engine->viewport_height) +
+	     expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
 	axes = 0U;
-	if (expr->cqw != 0.0f)
+	if (expr->cqw != 0.0f || (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? expr->cqb != 0.0f : expr->cqi != 0.0f))
 		axes |= CSS_CONTAINER_AXIS_INLINE;
-	if (expr->cqh != 0.0f)
+	if (expr->cqh != 0.0f || (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? expr->cqi != 0.0f : expr->cqb != 0.0f))
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
 	if (expr->cqmin != 0.0f || expr->cqmax != 0.0f)
 		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
@@ -30145,6 +30170,8 @@ cascade_anchor_resolve(
 		cascade_container(engine, axes, &container_width, &container_height);
 		resolved.px += (cascade_calc_term(expr->cqw, container_width) +
 				cascade_calc_term(expr->cqh, container_height) +
+				cascade_calc_term(expr->cqi, style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? container_height : container_width) +
+				cascade_calc_term(expr->cqb, style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? container_width : container_height) +
 				cascade_calc_term(expr->cqmin, container_width < container_height ? container_width : container_height) +
 				cascade_calc_term(expr->cqmax, container_width > container_height ? container_width : container_height)) / 100.0f;
 	}
@@ -30734,6 +30761,14 @@ cascade_length_resolve(
 		cascade_container(engine, CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * container_height / 100.0f;
 		break;
+	case CSS_DUNIT_CQI:
+		cascade_container(engine, engine->work.vertical ? CSS_CONTAINER_AXIS_BLOCK : CSS_CONTAINER_AXIS_INLINE, &container_width, &container_height);
+		length.value = value->number * (engine->work.vertical ? container_height : container_width) / 100.0f;
+		break;
+	case CSS_DUNIT_CQB:
+		cascade_container(engine, engine->work.vertical ? CSS_CONTAINER_AXIS_INLINE : CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (engine->work.vertical ? container_width : container_height) / 100.0f;
+		break;
 	case CSS_DUNIT_CQMIN:
 		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * (container_width < container_height ? container_width : container_height) / 100.0f;
@@ -30746,10 +30781,10 @@ cascade_length_resolve(
 		length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VI:
-		length.value = value->number * (engine->root_vertical ? engine->viewport_height : engine->viewport_width) / 100.0f * engine->work.zoom_eff;
+		length.value = value->number * (engine->work.vertical ? engine->viewport_height : engine->viewport_width) / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VB:
-		length.value = value->number * (engine->root_vertical ? engine->viewport_width : engine->viewport_height) / 100.0f * engine->work.zoom_eff;
+		length.value = value->number * (engine->work.vertical ? engine->viewport_width : engine->viewport_height) / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VMIN:
 		length.value = value->number * engine->viewport_width / 100.0f * engine->work.zoom_eff;
