@@ -25,7 +25,7 @@
 /* Existing generated record decoding is device-independent Zlib code, without a Gen12 resource implementation. */
 #include "drivers/gpu/i915/vk/vk-codec.inc"
 
-/* The queried native subset has one allocation type, one sample and 4096-square colour images of at most this many bytes. */
+/* The queried native subset has at most two memory types (the cached one for sampled NV12 only) and 4096-square colour images of at most this many bytes. */
 #define VULKAN_RESOURCE_BYTES (256ULL << 20)
 
 /*
@@ -74,6 +74,7 @@ static int publish_resource(struct bcm2711_vulkan_session *session, enum i915_vk
 static int release_resource(struct bcm2711_vulkan_session *session, void *payload);
 static int destroy_resource(struct bcm2711_vulkan_session *session, enum i915_vk_object_kind kind, struct i915_wire_reader *reader);
 static int memory_requirements(struct bcm2711_vulkan_session *session, enum i915_vk_object_kind kind, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static bool cacheable_picture(const struct bcm2711_vulkan_resource *resource);
 static int bind_memory(struct bcm2711_vulkan_session *session, enum i915_vk_object_kind kind, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int image_layout(struct bcm2711_vulkan_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static struct bcm2711_vulkan_resource *find_resource(struct bcm2711_vulkan_session *session, enum i915_vk_object_kind kind, uint64_t device_id, uint64_t identity);
@@ -161,7 +162,9 @@ bcm2711_vulkan_resource_dispatch(
 }
 
 /*
- * Resolves one bounded resource span to its retained native VA view and coherent CPU alias.
+ * Resolves one bounded resource span to its retained native VA view and CPU
+ * alias: non-cacheable, or cached for a cached picture, which no other
+ * resource reaches.
  */
 int
 bcm2711_vulkan_resource_backing(
@@ -177,6 +180,7 @@ bcm2711_vulkan_resource_backing(
 	uint64_t limit;
 	uint64_t begin;
 	uint64_t native;
+	bool cacheable;
 
 	/* An unbound description grants neither a native address nor a CPU alias. */
 	*view = NULL;
@@ -204,10 +208,14 @@ bcm2711_vulkan_resource_backing(
 	    bytes > memory->bytes - begin)
 		return EINVAL;
 	buffer = memory->view->buffer;
-	if (!buffer->uncached ||
-	    buffer->address == NULL ||
+	if (buffer->address == NULL ||
 	    begin > buffer->bytes ||
 	    bytes > buffer->bytes - begin)
+		return EIO;
+
+	/* A cached run holds only a picture the GPU samples: every other use needs the coherent mapping. */
+	cacheable = cacheable_picture(resource);
+	if (!buffer->uncached && !cacheable)
 		return EIO;
 	native = (uint64_t)memory->view->address + begin;
 	if (native >= 0x100000000ULL || bytes > 0x100000000ULL - native)
@@ -1344,7 +1352,7 @@ destroy_resource(
 	return 0;
 }
 
-/* Returns the exact immutable size/alignment and the one native coherent memory-type bit. */
+/* Returns the exact immutable size/alignment and the memory types the resource may be bound to. */
 static int
 memory_requirements(
 	struct bcm2711_vulkan_session *session,
@@ -1357,6 +1365,8 @@ memory_requirements(
 	uint64_t device_id;
 	uint64_t identity;
 	uint64_t present;
+	bool cacheable;
+	bool engine71;
 
 	/* The device and typed resource must resolve before any native requirements can be reported. */
 	device_id = drv_i915_wire_read_u64(reader);
@@ -1372,12 +1382,44 @@ memory_requirements(
 	kern_memset(&requirements, 0, sizeof(requirements));
 	requirements.size = resource->required_bytes;
 	requirements.alignment = resource->alignment;
-	requirements.memoryTypeBits = 1;
+	requirements.memoryTypeBits = 1U << BCM2711_VULKAN_MEMORY_COHERENT;
+
+	/* A picture the GPU only samples may also live in the 7.1's cached type. */
+	cacheable = cacheable_picture(resource);
+	if (cacheable) {
+		engine71 = bcm2711_vulkan_engine_71(session);
+		if (engine71)
+			requirements.memoryTypeBits |= 1U << BCM2711_VULKAN_MEMORY_CACHED;
+	}
 	drv_i915_wire_reply_u64(reply, 1);
 	i915_vkc_enc_VkMemoryRequirements(reply, &requirements);
 
-	/* Succeeded: the actual client decoder can select native coherent type zero without guessing. */
+	/* Succeeded: the actual client decoder can select a permitted native memory type without guessing. */
 	return 0;
+}
+
+/*
+ * Tells whether a resource may live in cached memory: an NV12 picture whose
+ * only usages are sampling and being a copy source.  Neither the GPU nor the
+ * video block writes one, so what the CPU wrote and flushed is all a sample
+ * needs.  The copy paths take no cached run, so a copy from one fails when it
+ * is carried out.
+ */
+static bool
+cacheable_picture(
+	const struct bcm2711_vulkan_resource *resource)
+{
+#if CONFIG_DRIVER_RPI4_GPU || CONFIG_DRIVER_RPI5_GPU
+	/* Only an NV12 picture whose every use reads it. */
+	if (resource->format == (VkFormat)BCM2711_VIDEO_FORMAT_NV12 &&
+	    (resource->usage & ~(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) == 0)
+		return true;
+#else
+	(void)resource;
+#endif
+
+	/* Anything else needs the coherent mapping. */
+	return false;
 }
 
 /* Binds one complete native memory interval while acquiring an independent allocation dependency. */
@@ -1395,6 +1437,7 @@ bind_memory(
 	uint64_t identity;
 	uint64_t allocation;
 	uint64_t offset;
+	bool cacheable;
 	int error;
 
 	/* The client's exact memory offset follows two typed identities on the selected device. */
@@ -1415,11 +1458,13 @@ bind_memory(
 		return EINVAL;
 
 	/* Unsupported, misaligned or partial intervals never mutate the existing unbound resource. */
+	cacheable = cacheable_picture(resource);
 	if (memory->view == NULL ||
 	    memory->view->quarantined ||
 	    (offset & (resource->alignment - 1U)) != 0 ||
 	    offset > memory->bytes ||
-	    resource->required_bytes > memory->bytes - offset) {
+	    resource->required_bytes > memory->bytes - offset ||
+	    (memory->memory_type == BCM2711_VULKAN_MEMORY_CACHED && !cacheable)) {
 		drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_OUT_OF_DEVICE_MEMORY);
 		return 0;
 	}
