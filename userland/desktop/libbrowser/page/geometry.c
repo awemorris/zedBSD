@@ -2595,7 +2595,9 @@ page_viewport_user_axes(
 	from = tree->root;
 	if (from == NULL || from->style == NULL)
 		return;
-	if (from->style->overflow_x == CSS_OVERFLOW_VISIBLE && from->style->overflow_y == CSS_OVERFLOW_VISIBLE) {
+	if (!layout_propagation_stopped(from) &&
+	    from->style->overflow_x == CSS_OVERFLOW_VISIBLE &&
+	    from->style->overflow_y == CSS_OVERFLOW_VISIBLE) {
 		for (child = from->first_child; child != NULL; child = child->next) {
 			if (child->node != NULL && child->style != NULL && dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY)) {
 				from = child;
@@ -3168,7 +3170,7 @@ geometry_tree_box_layout(
 	if (first != NULL && block && first->kind == LAYOUT_BLOCK) {
 		if (scroll)
 			geometry_scroll_size(first, box);
-		box->scrolls = first->parent != NULL && (first->style->overflow_x == CSS_OVERFLOW_HIDDEN ||
+		box->scrolls = layout_clips(first) && (first->style->overflow_x == CSS_OVERFLOW_HIDDEN ||
 		    first->style->overflow_x == CSS_OVERFLOW_SCROLL || first->style->overflow_x == CSS_OVERFLOW_AUTO ||
 		    first->style->overflow_y == CSS_OVERFLOW_HIDDEN || first->style->overflow_y == CSS_OVERFLOW_SCROLL ||
 		    first->style->overflow_y == CSS_OVERFLOW_AUTO);

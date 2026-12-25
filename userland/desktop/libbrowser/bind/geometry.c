@@ -1510,7 +1510,7 @@ geometry_reveal(
 			skip = escape != 0;
 			if (escape == 0)
 				escape = port.out_of_flow;
-			if (skip || walk->parent == &window->document->node || (walk->parent != NULL && walk->parent->parent == &window->document->node))
+			if (skip || walk->parent == &window->document->node)
 				continue;
 			if (!port.block || !port.scrolls || !geometry_scroll_box(window, scroller, &port))
 				continue;

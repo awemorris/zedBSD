@@ -1530,6 +1530,41 @@ layout_containment(
 }
 
 /*
+ * Tells whether containment on the root element or its first HTML body child
+ * stops propagation of body properties to the viewport, canvas, and initial
+ * containing block (css-contain-2 section 2).
+ */
+static inline int
+layout_propagation_stopped(
+	const struct layout_box *root)
+{
+	const struct layout_box *child;
+
+	if (root == NULL)
+		return 0;
+
+	/* Containment on the root element stops propagation from the body. */
+	if (root->style != NULL &&
+	    (root->style->contain != 0 ||
+	     root->style->container_type != CSS_CONTAINER_NORMAL ||
+	     root->style->content_visibility != 0))
+		return 1;
+
+	/* Containment on the first HTML body child also stops propagation. */
+	for (child = root->first_child; child != NULL; child = child->next) {
+		if (child->node == NULL || !dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
+			continue;
+		if (child->style != NULL &&
+		    (child->style->contain != 0 ||
+		     child->style->container_type != CSS_CONTAINER_NORMAL ||
+		     child->style->content_visibility != 0))
+			return 1;
+		break;
+	}
+	return 0;
+}
+
+/*
  * Whether content-visibility of a style (hidden, or auto) can skip the content of a box of a kind (enum layout_box_kind);
  * hidden always does, auto while the content is not near the viewport (layout_auto_skips).  item is 1 for an in-flow item
  * of a flex or grid container, which is made a block whatever its display (a table stays a table).

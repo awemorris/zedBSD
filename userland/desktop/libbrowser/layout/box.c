@@ -1822,8 +1822,9 @@ layout_clips(
 		is_body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
 	}
 
-	/* The body gives its overflow to the viewport when the root keeps visible. */
+	/* The body gives its overflow to the viewport when the root keeps visible and propagation is not stopped. */
 	if (is_body &&
+	    !layout_propagation_stopped(box->parent) &&
 	    box->parent->style->overflow_x == CSS_OVERFLOW_VISIBLE &&
 	    box->parent->style->overflow_y == CSS_OVERFLOW_VISIBLE)
 		return 0;
@@ -2410,18 +2411,16 @@ box_root_flow(
 	struct layout_tree *tree,
 	struct layout_box *root)
 {
-	const struct dom_element *element;
 	struct css_style *style;
 	struct layout_box *child;
-	int is_body;
 
-	/* The first child box of a body element. */
+	/* Containment on the root or body stops writing-mode and direction propagation. */
+	if (layout_propagation_stopped(root))
+		return 0;
+
+	/* The first child box of an HTML body element. */
 	for (child = root->first_child; child != NULL; child = child->next) {
-		if (child->node == NULL || child->node->type != DOM_ELEMENT)
-			continue;
-		element = (const struct dom_element *)child->node;
-		is_body = vm_string_equal_ascii(element->local_name, "body");
-		if (!is_body)
+		if (child->node == NULL || !dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
 			continue;
 
 		/* Its flow is the root's. */
