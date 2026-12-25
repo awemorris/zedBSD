@@ -121,6 +121,11 @@ static void *dircache_opendir(const char *path);
 static struct dirent *dircache_readdir(void *stream);
 static void dircache_closedir(void *stream);
 static int dircache_stat(const char *path, struct stat *status);
+#if defined(__GLIBC__) && !defined(_GNU_SOURCE)
+static void *dircache_glob_readdir(void *stream);
+static int dircache_glob_lstat(const char *path, void *status);
+static int dircache_glob_stat(const char *path, void *status);
+#endif
 
 /*
  * Points a glob_t at the directory cache.
@@ -134,10 +139,16 @@ dircache_setup_glob(
 {
 	/* The readers of the cache, and the system's own lstat. */
 	found->gl_opendir = dircache_opendir;
-	found->gl_readdir = dircache_readdir;
 	found->gl_closedir = dircache_closedir;
+#if defined(__GLIBC__) && !defined(_GNU_SOURCE)
+	found->gl_readdir = dircache_glob_readdir;
+	found->gl_lstat = dircache_glob_lstat;
+	found->gl_stat = dircache_glob_stat;
+#else
+	found->gl_readdir = dircache_readdir;
 	found->gl_lstat = lstat;
 	found->gl_stat = dircache_stat;
+#endif
 }
 
 /*
@@ -662,3 +673,53 @@ dircache_stat(
 	/* Succeeded: the system's answer. */
 	return 0;
 }
+
+#if defined(__GLIBC__) && !defined(_GNU_SOURCE)
+/* Adapts dircache_readdir to glibc's non-GNU glob_t callback signature. */
+static void *
+dircache_glob_readdir(
+	void *stream)
+{
+	struct dirent *entry;
+
+	/* Reads the next entry from the cached directory stream. */
+	entry = dircache_readdir(stream);
+
+	/* Succeeded: returns the entry pointer (or NULL at end). */
+	return entry;
+}
+
+/* Adapts lstat to glibc's non-GNU glob_t callback signature. */
+static int
+dircache_glob_lstat(
+	const char *path,
+	void *status)
+{
+	int error;
+
+	/* Queries the path without following a trailing symlink. */
+	error = lstat(path, (struct stat *)status);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: status holds the lstat result. */
+	return 0;
+}
+
+/* Adapts dircache_stat to glibc's non-GNU glob_t callback signature. */
+static int
+dircache_glob_stat(
+	const char *path,
+	void *status)
+{
+	int error;
+
+	/* Queries the path through the directory cache. */
+	error = dircache_stat(path, (struct stat *)status);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: status holds the stat result. */
+	return 0;
+}
+#endif
