@@ -2720,8 +2720,9 @@ report_overlays(
 	able = false;
 	if (hvs6_version_words(hvs6->version) != NULL && hvs6->colour_bt709 && fits)
 		able = true;
-	kern_logf("hvs6: core clock %u Hz; NV12 %s on this output\n",
-		  display->console_core_hz, able ? "possible" : "not possible");
+	kern_logf("hvs6: core clock %u Hz%s; NV12 %s on this output\n",
+		  display->console_core_hz, hvs6->core_hz_assumed ? " (assumed)" : "",
+		  able ? "possible" : "not possible");
 
 	/* The report, once it is turned on. */
 	if (FLIP_NV12_ADVERTISED != 0 && able) {

@@ -541,8 +541,11 @@ bcm2712_display_attach_device(
 	/* The compositor's clock stays the firmware's: its rate is both the floor and the ceiling. */
 	rate = 0;
 	error = drv_rpi5_firmware_clock_get(0x00030002U, 4U, &rate);
-	if (error != 0 || rate == 0)
+	display->core_hz_assumed = false;
+	if (error != 0 || rate == 0) {
 		rate = 500000000U;
+		display->core_hz_assumed = true;
+	}
 	display->base.console_core_hz = rate;
 	display->base.max_core_hz = rate;
 	display->attach_control0 = kern_mmio_read32(display->base.compositor.mapped + bcm2712_display_register_offset(display, BCM2712_HVS_CTRL0));

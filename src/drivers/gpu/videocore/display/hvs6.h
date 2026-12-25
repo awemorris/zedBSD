@@ -89,6 +89,9 @@ struct bcm2712_display {
 	 */
 	uint32_t version;
 	bool colour_bt709;
+
+	/* The firmware did not give the core clock at attach, and a rate is assumed. */
+	bool core_hz_assumed;
 	uint32_t channel_base;
 	uint32_t channel_stride;
 
