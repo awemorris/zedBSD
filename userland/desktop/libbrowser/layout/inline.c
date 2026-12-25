@@ -1969,8 +1969,9 @@ inline_add_atomic(
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
 	if (!clips) {
-		/* An inline flex or grid container stands on its first baseline instead. */
-		if (box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID)
+		/* An inline flex, grid, or table container stands on its first baseline instead. */
+		if (box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID ||
+		    box->style->display == CSS_DISPLAY_INLINE_TABLE)
 			found = inline_first_baseline(box, &baseline, 0, 0);
 		else
 			found = inline_last_baseline(box, &baseline, 0, 0);
@@ -2074,10 +2075,12 @@ inline_last_baseline(
 			return found;
 	}
 
-	/* A table row's baseline is the one its cells are aligned on: their first lines'. */
+	/* A table row's baseline is the one its baseline-aligned cells are aligned on: their first lines'. */
 	if (box->style->display == CSS_DISPLAY_TABLE_ROW) {
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
+			if (child->out_of_flow || (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK))
+				continue;
+			if (child->style->vertical_align != CSS_VALIGN_BASELINE)
 				continue;
 			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
 				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
@@ -7702,9 +7705,9 @@ inline_row_synthesized(
 	const struct layout_box *cell;
 
 	for (cell = row->first_child; cell != NULL; cell = cell->next) {
-		if (cell->out_of_flow || cell->kind != LAYOUT_BLOCK)
+		if (cell->out_of_flow || (cell->kind != LAYOUT_BLOCK && cell->kind != LAYOUT_ANONYMOUS_BLOCK))
 			continue;
-		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height + cell->padding[CSS_BOTTOM];
+		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
 		return 1;
 	}
 	return 0;
@@ -7773,10 +7776,12 @@ inline_first_baseline(
 			return found;
 	}
 
-	/* A table row's baseline is its cells' first lines' (a row of cells without lines stands on its first cell's padding box's bottom). */
+	/* A table row's baseline is its baseline-aligned cells' first lines' (otherwise its first cell's bottom content edge). */
 	if (box->style->display == CSS_DISPLAY_TABLE_ROW) {
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
+			if (child->out_of_flow || (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK))
+				continue;
+			if (child->style->vertical_align != CSS_VALIGN_BASELINE)
 				continue;
 			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
 				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
