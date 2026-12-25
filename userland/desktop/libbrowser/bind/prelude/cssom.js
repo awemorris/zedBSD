@@ -28,17 +28,20 @@
     };
     var FONT_TECH_KW = {
       __proto__: null,
-      'features-opentype': 1, 'features-aat': 1, 'features-graphite': 1,
-      'color-colrv0': 1, 'color-colrv1': 1, 'color-svg': 1, 'color-sbix': 1, 'color-cbdt': 1,
-      variations: 1, palettes: 1, incremental: 1
+      'features-opentype': 1, 'features-aat': 1,
+      'color-colrv0': 1, 'color-colrv1': 1, 'color-sbix': 1, 'color-cbdt': 1,
+      variations: 1, palettes: 1
     };
 
+    // The text of a string or of a url(), its escapes as they are written, as a string in double quotes.
     function quoteCssString(s) {
       var out = '"', i, c;
+      if (!RE_TEST(/["\\]/, s)) return '"' + s + '"';
       for (i = 0; i < s.length; i++) {
         c = s[i];
-        if (c === '"' || c === '\\') out += '\\';
+        if (c === '"') out += '\\';
         out += c;
+        if (c === '\\' && i + 1 < s.length) out += s[++i];
       }
       return out + '"';
     }
@@ -69,7 +72,7 @@
         if (isUrl) {
           u = parseQuotedOnly(inner);
           if (u === null) {
-            if (inner === '' || RE_TEST(/[\s"'()\\]/, inner)) continue;
+            if (!RE_TEST(/^(?:[^\s"'()\\]|\\[^\n\r\f])*$/, inner)) continue;
             u = inner;
           }
           seg = 'url(' + quoteCssString(u) + ')';

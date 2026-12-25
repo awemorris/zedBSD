@@ -3616,7 +3616,8 @@ computed_write_used(
 		value = box->margin_top;
 		break;
 	case COMPUTED_MARGIN_RIGHT:
-		has_used = found && !box->spacing_styled;
+		/* A length is itself: the room the alignment of the container leaves beside the box is not of its margin. */
+		has_used = found && !box->spacing_styled && style->margin[CSS_RIGHT].unit != CSS_UNIT_PX;
 		value = box->margin_right;
 		break;
 	case COMPUTED_MARGIN_BOTTOM:
@@ -3624,7 +3625,7 @@ computed_write_used(
 		value = box->margin_bottom;
 		break;
 	case COMPUTED_MARGIN_LEFT:
-		has_used = found && !box->spacing_styled;
+		has_used = found && !box->spacing_styled && style->margin[CSS_LEFT].unit != CSS_UNIT_PX;
 		value = box->margin_left;
 		break;
 	case COMPUTED_PADDING_TOP:

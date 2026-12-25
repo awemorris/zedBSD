@@ -58,7 +58,7 @@ const char css_user_agent_sheet[] =
 	"tr { display: table-row; }\n"
 	"td, th { display: table-cell; }\n"
 	"thead, tbody, tfoot { display: table-row-group; }\n"
-	"caption { display: table-caption; text-align: center; }\n"
+	"caption { display: table-caption; text-align: -webkit-center; }\n"
 	"col { display: table-column; }\n"
 	"colgroup { display: table-column-group; }\n"
 	"table { border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0; }\n"

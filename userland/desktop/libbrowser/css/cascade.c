@@ -1153,7 +1153,22 @@ static const struct cascade_hint_keyword cascade_text_align[] = {
 	{ "right", "text-align:-webkit-right;" },
 	{ "center", "text-align:-webkit-center;" },
 	{ "middle", "text-align:-webkit-center;" },
-	{ "justify", "text-align:justify;" },
+	{ NULL, NULL }
+};
+
+/* The align words of a part of a table, which has one more. */
+static const struct cascade_hint_keyword cascade_part_align[] = {
+	{ "left", "text-align:-webkit-left;" },
+	{ "right", "text-align:-webkit-right;" },
+	{ "center", "text-align:-webkit-center;" },
+	{ "middle", "text-align:-webkit-center;" },
+	{ "absmiddle", "text-align:center;" },
+	{ NULL, NULL }
+};
+
+/* The align word of the other elements that is not a value of text-align. */
+static const struct cascade_hint_keyword cascade_plain_align[] = {
+	{ "middle", "text-align:center;" },
 	{ NULL, NULL }
 };
 
@@ -1254,6 +1269,7 @@ static int cascade_collect_entry(struct css_engine *engine, struct dom_element *
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
 static int cascade_svg_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
+static const struct css_style *cascade_quirks_color(struct css_engine *engine, const struct dom_element *element);
 static int cascade_quirks_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
@@ -6537,6 +6553,7 @@ cascade_compute(
 	float root_line_had;
 	struct css_length zoom_ratio;
 	float basis_zoom;
+	const struct css_style *body;
 	float zoom_factor;
 	uint64_t mark;
 	uint64_t now;
@@ -6589,6 +6606,15 @@ cascade_compute(
 		style->color = parent->color;
 		style->color_target = parent->color_target;
 		style->paint_color = parent->paint_color;
+		if (pseudo == CSS_PSEUDO_ELEMENT_NONE) {
+			/* A table of a quirks-mode document has the body's color. */
+			body = cascade_quirks_color(engine, element);
+			if (body != NULL) {
+				style->color = body->color;
+				style->color_target = body->color_target;
+				style->paint_color = body->paint_color;
+			}
+		}
 		style->fill_color = parent->fill_color;
 		style->fill_kind = parent->fill_kind;
 		style->stroke_color = parent->stroke_color;
@@ -8806,8 +8832,43 @@ cascade_svg_default(
 }
 
 /*
+ * Gives the style whose color a table of a quirks-mode document takes in
+ * place of its parent's: the body's, or NULL for any other element, for a
+ * table outside a body and for one whose body has no style kept.
+ */
+static const struct css_style *
+cascade_quirks_color(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct cascade_cached *cached;
+	const struct dom_node *up;
+
+	/* Only an HTML table in a quirks-mode document. */
+	if (element->node.document == NULL || element->node.document->quirks != DOM_QUIRKS)
+		return NULL;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE))
+		return NULL;
+
+	/* The body it is in. */
+	for (up = element->node.parent; up != NULL; up = up->parent) {
+		if (dom_element_is(up, DOM_NS_HTML, DOM_TAG_BODY))
+			break;
+	}
+	if (up == NULL || engine->style_capacity == 0)
+		return NULL;
+
+	/* The style kept for it. */
+	cached = cascade_style_slot(engine, (const struct dom_element *)up);
+	if (cached->element == NULL)
+		return NULL;
+	return cached->style;
+}
+
+/*
  * Adds the user agent's quirks-mode declarations of an HTML table, resetting
- * the inherited text and font properties to their initial values.
+ * the inherited text and font properties to their initial values (its color
+ * is the body's: cascade_quirks_color).
  */
 static int
 cascade_quirks_default(
@@ -8818,8 +8879,7 @@ cascade_quirks_default(
 {
 	static const char table_reset[] =
 	    "font-weight:initial;font-style:initial;font-size:initial;"
-	    "line-height:initial;white-space:initial;text-align:initial;"
-	    "color:initial;";
+	    "line-height:initial;white-space:initial;text-align:initial;";
 	const struct css_declaration *declarations;
 	struct wb_units units;
 	size_t count;
@@ -8852,6 +8912,52 @@ cascade_quirks_default(
 }
 
 /*
+ * Adds what an element's align makes of its text's alignment.  A <div>'s and
+ * a table part's words align the boxes in it too (the -webkit- values); any
+ * other word, and the align of any other element, is a value of text-align.
+ * The elements whose align means something else, or nothing, are left alone.
+ */
+static int
+cascade_hint_align(
+	struct wb_units *units,
+	const struct dom_element *element,
+	const struct vm_string *value,
+	int part)
+{
+	const struct cascade_hint_keyword *keywords;
+	size_t length;
+	int error;
+
+	/* These have an align of another meaning, or none. */
+	switch (element->tag) {
+	case DOM_TAG_CAPTION:
+	case DOM_TAG_EMBED:
+	case DOM_TAG_HR:
+	case DOM_TAG_IFRAME:
+	case DOM_TAG_IMG:
+	case DOM_TAG_INPUT:
+	case DOM_TAG_OBJECT:
+		return 0;
+	default:
+		break;
+	}
+
+	/* The words of its own. */
+	keywords = cascade_plain_align;
+	if (part)
+		keywords = cascade_part_align;
+	else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIV))
+		keywords = cascade_text_align;
+	length = units->length;
+	error = cascade_hint_keywords(units, value, keywords);
+	if (error != 0 || units->length != length)
+		return error;
+
+	/* Any other is the property's value as it is written. */
+	return cascade_hint_value(units, "text-align", value);
+}
+
+/*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
  * to an author's rule, including a universal selector later in the source.
@@ -8870,7 +8976,6 @@ cascade_presentational(
 	int cell;
 	int row;
 	int row_group;
-	int text_align;
 	int font;
 	const struct vm_string *svg_values[CASCADE_SVG_HINT_COUNT];
 	size_t index;
@@ -8886,16 +8991,6 @@ cascade_presentational(
 	row_group = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_THEAD) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TBODY) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TFOOT);
-	text_align = cell || row || row_group ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_CAPTION) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIV) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_P) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H1) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H2) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H3) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H4) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H5) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H6);
 	font = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FONT);
 
 	/* The embedded content whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
@@ -8952,8 +9047,8 @@ cascade_presentational(
 	value = cascade_html_attribute(element, "align");
 	if (error == 0 && table && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_table_align);
-	else if (error == 0 && text_align && value != NULL)
-		error = cascade_hint_keywords(&units, value, cascade_text_align);
+	else if (error == 0 && value != NULL)
+		error = cascade_hint_align(&units, element, value, cell || row || row_group);
 
 	/* Table groups, rows and cells accept their legacy vertical alignment. */
 	value = cascade_html_attribute(element, "valign");
@@ -19375,6 +19470,7 @@ cascade_share_begin(
 	const struct css_style *parent,
 	struct cascade_share *share)
 {
+	const struct css_style *body;
 	const struct cascade_cached *slot;
 	struct dom_element *above;
 	struct dom_attribute *attribute;
@@ -19463,6 +19559,11 @@ cascade_share_begin(
 	/* Whether it is an option its hint indents below a group of a list box (what tells it is two elements above). */
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)cascade_option_indented(element));
+
+	/* The body's color, which a table of a quirks-mode document takes. */
+	body = cascade_quirks_color(engine, element);
+	if (ok && body != NULL)
+		ok = cascade_share_put(&share->key, (uint64_t)body->color << 32 | body->paint_color);
 
 	/* The declarations of its style attribute, by their count and address (an empty set by its count alone: its address tells nothing). */
 	if (ok)

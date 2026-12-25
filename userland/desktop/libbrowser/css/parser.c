@@ -6013,16 +6013,16 @@ parser_font_format(
 	return CSS_FONT_FORMAT_OTHER;
 }
 
-/* Tells whether tech()'s arguments are a non-empty comma-separated list of known font technologies. */
+/* Tells whether tech()'s arguments are a non-empty comma-separated list of the font technologies that are supported (not SVG glyphs, Graphite nor incremental transfer). */
 static int
 parser_font_tech_list(
 	const struct css_token *tokens,
 	size_t count)
 {
 	static const char *const techs[] = {
-		"features-opentype", "features-aat", "features-graphite",
-		"color-colrv0", "color-colrv1", "color-svg", "color-sbix", "color-cbdt",
-		"variations", "palettes", "incremental"
+		"features-opentype", "features-aat",
+		"color-colrv0", "color-colrv1", "color-sbix", "color-cbdt",
+		"variations", "palettes"
 	};
 	size_t index;
 	size_t entry;
