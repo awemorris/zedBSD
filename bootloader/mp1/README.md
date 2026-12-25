@@ -87,9 +87,25 @@ kernel's parameter line, built from the configuration, and the range of the
 ramdisk go into the device tree's `/chosen`, in the room the tree already has:
 `bootargs` must be there, and with a ramdisk `linux,initrd-start` and
 `linux,initrd-end` too; the last two, where they are there, take 8 bytes each.
-Without a ramdisk they are written as zero.  Nothing else of the tree changes.
-The written tree is checked to its end, so that a damaged one stops the loader
-here and not the firmware.  When `boot0=` is
+Without a ramdisk they are written as zero.
+
+The clock rates the SoC reports go into the tree too, so that one `mp1.dtb`
+serves builds with different clocks; the firmware and the kernel take the rate
+of the time counter from the tree.
+
+| Register | Written into |
+| --- | --- |
+| CPU clock, 0x10010018 | `/cpus/timebase-frequency` and each cpu node's `clock-frequency` |
+| peripheral clock, 0x1001001C | `clock-frequency` of `/clock-periph` and of `/soc/serial@10000000` |
+
+Each value is a 4-byte number written over the one there.  The properties must
+be there, except the serial port's.  A register that reads below 10 MHz or
+above 1 GHz is not written, and the tree's own values stay.  Stage 2 says on the
+console when it wrote a rate the tree did not have (`timebase 300000000 Hz`,
+`peripheral clock 150000000 Hz`) and when a register is out of range.
+
+Nothing else of the tree changes.  The written tree is checked to its end, so
+that a damaged one stops the loader here and not the firmware.  When `boot0=` is
 omitted the line names the UUID of the FAT32 volume.  Stage 2 then enters the
 firmware at 0x80000000 with 0 in `a0` and `a2` and the device tree's address
 in `a1`.

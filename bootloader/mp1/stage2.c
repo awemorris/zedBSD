@@ -11,9 +11,10 @@
  * enters the kernel.
  *
  * This file is the part that touches the machine: the reads of the card, the
- * memory, the console and the jump.  The console is slow, so it says only one
- * line before each file is read, one when it starts the firmware, and why it
- * stopped.
+ * clock rate registers, the memory, the console and the jump.  The console is
+ * slow, so it says only one line before each file is read, one when it starts
+ * the firmware, why it stopped, and what needs saying of the partition table
+ * and of the clock rates.
  */
 
 #include "boot-plan.h"
@@ -46,6 +47,7 @@ static void stage2_check_record(const struct mp1_record *record);
 static void stage2_stop(const struct mp1_boot_failure *failure) __attribute__((noreturn));
 static void stage2_put_numbers(const struct mp1_boot_failure *failure, const char *how);
 static void stage2_put_skipped(void);
+static void stage2_put_rate(enum mp1_fdt_rate rate, const char *name, uint32_t hz);
 
 /*
  * Loads the system from the card and enters the SBI firmware.
@@ -70,6 +72,10 @@ mp1_stage2_main(
 	target.note = stage2_note;
 	target.note_context = NULL;
 
+	/* The device tree gets the clock rates of this build of the SoC. */
+	target.cpu_hz = mp1_read32(MP1_SYSREGS_CPU_HZ);
+	target.peripheral_hz = mp1_read32(MP1_SYSREGS_PERIPH_HZ);
+
 	/* Loads the system from the card. */
 	status = mp1_boot_load(&stage2_state, &target, &failure);
 
@@ -80,6 +86,10 @@ mp1_stage2_main(
 	/* Reports why it could not load. */
 	if (status != MP1_BOOT_OK)
 		stage2_stop(&failure);
+
+	/* Says which clock rates of the device tree are not the built ones. */
+	stage2_put_rate(stage2_state.rates.cpu, "timebase", target.cpu_hz);
+	stage2_put_rate(stage2_state.rates.peripheral, "peripheral clock", target.peripheral_hz);
 
 	/* Gives the machine to the firmware. */
 	mp1_uart_puts("loader: starting\n");
@@ -252,4 +262,28 @@ stage2_put_skipped(void)
 		mp1_uart_put_decimal(stage2_state.skipped_count - MP1_BOOT_SKIPPED_MAX);
 		mp1_uart_puts(" more partitions\n");
 	}
+}
+
+/*
+ * Writes what became of a clock rate, unless the device tree already said it.
+ */
+static void
+stage2_put_rate(
+	enum mp1_fdt_rate rate,
+	const char *name,
+	uint32_t hz)
+{
+	/* A rate the tree already had needs no line. */
+	if (rate == MP1_FDT_RATE_SAME)
+		return;
+
+	/* Writes "loader: name N Hz", or that the register is not believed. */
+	mp1_uart_puts("loader: ");
+	mp1_uart_puts(name);
+	mp1_uart_puts(" ");
+	mp1_uart_put_decimal(hz);
+	mp1_uart_puts(" Hz");
+	if (rate == MP1_FDT_RATE_IGNORED)
+		mp1_uart_puts(" is out of range, the device tree's value stays");
+	mp1_uart_puts("\n");
 }

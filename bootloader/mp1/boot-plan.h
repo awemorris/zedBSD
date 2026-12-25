@@ -22,6 +22,7 @@
 #include "bootloader/uefi/elf64.h"
 #include "bootloader/uefi/zedbsd-config.h"
 
+#include "fdt-fill.h"
 #include "mp1.h"
 
 /* The results of mp1_boot_load(). */
@@ -47,6 +48,8 @@
  * shape the FAT32 reader wants.  memory() returns where bytes bytes of
  * physical memory at physical can be written, or NULL when there is no such
  * memory.  note() is told of each file of the system before it is read.
+ * cpu_hz and peripheral_hz are the clock rates the SoC reports, which go into
+ * the device tree when they are believed.
  */
 struct mp1_boot_target {
 	int (*read)(void *context, uint64_t lba, uint32_t blocks, void *buffer);
@@ -55,6 +58,8 @@ struct mp1_boot_target {
 	void *memory_context;
 	void (*note)(void *context, const char *what, uint64_t bytes);
 	void *note_context;
+	uint32_t cpu_hz;
+	uint32_t peripheral_hz;
 };
 
 /*
@@ -103,10 +108,11 @@ struct mp1_boot_skipped {
  * It is about 11 KiB, so the caller keeps it in bss rather than on the stack;
  * it needs no initialization, because mp1_boot_load() fills what it uses.
  *
- * backup_gpt and skipped_count are for the report after the load: whether the
- * backup GPT was used, and how many partitions were passed over, of which
- * skipped keeps the first ones.  skipped_count is 0 when a partition was
- * taken.
+ * backup_gpt, skipped_count and rates are for the report after the load:
+ * whether the backup GPT was used, how many partitions were passed over, of
+ * which skipped keeps the first ones, and, after a load that succeeded, what
+ * became of the clock rates in the device tree.  skipped_count is 0 when a
+ * partition was taken.
  */
 struct mp1_boot_state {
 	struct zbl_fat32_volume volume;
@@ -126,12 +132,13 @@ struct mp1_boot_state {
 	uint32_t backup_gpt;
 	struct mp1_boot_skipped skipped[MP1_BOOT_SKIPPED_MAX];
 	uint32_t skipped_count;
+	struct mp1_fdt_rates rates;
 };
 
 /*
  * Loads the SBI firmware, the device tree, the kernel and the ramdisk from the
  * boot FAT32 partition of the card into the places of the memory map, and
- * fills the tree's command line and ramdisk range.  The partition is the first
+ * fills the tree's command line, ramdisk range and clock rates.  The partition is the first
  * FAT32 one of an MBR, or of a GPT the first that holds the configuration.
  * On MP1_BOOT_FAILED, failure says why.
  */

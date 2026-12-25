@@ -196,6 +196,7 @@ static void console_release(void);
 static void console_expect(const char *text, uint32_t led, const char *label);
 static void test_console(void);
 static void test_console_gpt(const struct mp1_record *record, const char *good);
+static void test_console_rates(const struct mp1_record *record, const char *good);
 
 #endif
 
@@ -947,6 +948,10 @@ run_load(
 	target.memory_context = run;
 	target.note = test_note;
 	target.note_context = run;
+
+	/* A build of the SoC whose clocks are not the card's tree's. */
+	target.cpu_hz = 300000000U;
+	target.peripheral_hz = 150000000U;
 	run->status = mp1_boot_load(run->state, &target, &run->failure);
 
 	expect(run->outside == 0U, "memory", "a request outside the memory map");
@@ -1637,6 +1642,7 @@ test_tree(void)
 		{"noend", 0, NULL, "expected-noend.dtb"},
 		{"end4", 1, "/chosen/linux,initrd-end is not 8 bytes", NULL},
 		{"end4", 0, "/chosen/linux,initrd-end is not 8 bytes", NULL},
+		{"notimebase", 1, "no /cpus/timebase-frequency", NULL},
 	};
 	struct disk disk;
 	struct volume volume;
@@ -1793,6 +1799,8 @@ expect_load(
 		expect_kernel(&run, kernel, label);
 		expect_command(&run, COMMAND, label);
 		expect(run.state->skipped_count == 0U && run.notes == 4U, label, "nothing to say of the other partitions");
+		expect(run.state->rates.cpu == MP1_FDT_RATE_WRITTEN && run.state->rates.peripheral == MP1_FDT_RATE_WRITTEN, label,
+		       "both clock rates were written");
 	}
 	run_end(&run);
 	free(sbi);
@@ -2247,6 +2255,15 @@ static uint64_t console_fail_lba2 = UINT64_MAX;
 static uint32_t resumed_block_addressed;
 static uint32_t resumed_rca;
 
+/* What the SysRegs' clock registers read, and the page they are in. */
+static uint32_t console_cpu_hz = 300000000U;
+static uint32_t console_peripheral_hz = 150000000U;
+#define CONSOLE_SYSREGS		(MP1_SYSREGS_CPU_HZ & ~0xfffUL)
+
+/* What stage 2 says last of a good card: the clock rates and the start. */
+static const char console_tail[] =
+	"loader: timebase 300000000 Hz\nloader: peripheral clock 150000000 Hz\nloader: starting\n";
+
 void mp1_stage2_main(const struct mp1_record *record);
 void mp1_enter_firmware(uint64_t firmware, uint64_t device_tree);
 
@@ -2378,6 +2395,14 @@ console_run(
 		perror("mmap at 0x80000000");
 		exit(2);
 	}
+	memory = mmap((void *)(uintptr_t)CONSOLE_SYSREGS, 0x1000UL, PROT_READ | PROT_WRITE,
+		      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+	if (memory != (uint8_t *)(uintptr_t)CONSOLE_SYSREGS) {
+		perror("mmap of the SysRegs");
+		exit(2);
+	}
+	*(volatile uint32_t *)MP1_SYSREGS_CPU_HZ = console_cpu_hz;
+	*(volatile uint32_t *)MP1_SYSREGS_PERIPH_HZ = console_peripheral_hz;
 	console_disk = disk;
 	console_used = 0;
 	console[0] = '\0';
@@ -2395,6 +2420,7 @@ static void
 console_release(void)
 {
 	munmap((void *)(uintptr_t)SBI_AT, 0x40000000UL);
+	munmap((void *)(uintptr_t)CONSOLE_SYSREGS, 0x1000UL);
 }
 
 /* Checks the text and the code of a stopped run. */
@@ -2410,6 +2436,53 @@ console_expect(
 	same = strcmp(console, text) == 0 && console_led == led && entered_firmware == 0;
 	snprintf(message, sizeof(message), "code 0x%X, said:\n%s", console_led, console);
 	expect(same, label, message);
+}
+
+/*
+ * The lines of the clock rates and the tree the firmware gets, for rates the
+ * tree has, one it has not, and registers that are not believed.
+ */
+static void
+test_console_rates(
+	const struct mp1_record *record,
+	const char *good)
+{
+	static const struct {
+		uint32_t cpu_hz;
+		uint32_t peripheral_hz;
+		const char *lines;
+		const char *tree;
+	} cases[] = {
+		{200000000U, 100000000U, "", "expected-kept.dtb"},
+		{300000000U, 100000000U, "loader: timebase 300000000 Hz\n", "expected-cpu-only.dtb"},
+		{0U, 2000000000U,
+		 "loader: timebase 0 Hz is out of range, the device tree's value stays\n"
+		 "loader: peripheral clock 2000000000 Hz is out of range, the device tree's value stays\n",
+		 "expected-kept.dtb"},
+	};
+	struct disk disk;
+	char expected[2048];
+	uint8_t *tree;
+	size_t tree_bytes;
+	unsigned index;
+	int ended;
+
+	disk_open(&disk, "disk.img");
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		console_cpu_hz = cases[index].cpu_hz;
+		console_peripheral_hz = cases[index].peripheral_hz;
+		ended = console_run(&disk, record);
+		snprintf(expected, sizeof(expected), "%.*s%sloader: starting\n",
+			 (int)(strlen(good) - strlen(console_tail)), good, cases[index].lines);
+		expect(ended == 2 && strcmp(console, expected) == 0, "console: clock rates", console);
+		tree = file_load(cases[index].tree, &tree_bytes);
+		expect(memcmp((const void *)(uintptr_t)TREE_AT, tree, tree_bytes) == 0, "console: clock rates", cases[index].tree);
+		free(tree);
+		console_release();
+	}
+	console_cpu_hz = 300000000U;
+	console_peripheral_hz = 150000000U;
+	disk_close(&disk);
 }
 
 /* The console's lines, the handing over and the stops, through stage2.c itself. */
@@ -2447,8 +2520,8 @@ test_console(void)
 	ended = console_run(&disk, &record);
 	snprintf(expected, sizeof(expected),
 		 "loader: /mp1.dtb: %zu bytes\nloader: /sbi.bin: 30001 bytes\n"
-		 "loader: /boot/zed/vmunix: %zu bytes\nloader: /ramdisk.img: 100003 bytes\nloader: starting\n",
-		 tree_bytes, kernel_bytes);
+		 "loader: /boot/zed/vmunix: %zu bytes\nloader: /ramdisk.img: 100003 bytes\n%s",
+		 tree_bytes, kernel_bytes, console_tail);
 	expect(ended == 2 && strcmp(console, expected) == 0, "console: good", console);
 	expect(entered_firmware == SBI_AT && entered_tree == TREE_AT, "console: good", "the firmware's entry and tree");
 	expect(resumed_block_addressed == 1 && resumed_rca == 0x1234, "console: good", "the card was taken over");
@@ -2460,6 +2533,9 @@ test_console(void)
 
 	/* The GPT's cards, and the card with an MBR, say the same. */
 	test_console_gpt(&record, expected);
+
+	/* What stage 2 says of the clock rates. */
+	test_console_rates(&record, expected);
 
 	/* A read error of the kernel's body names what the card said. */
 	volume_open(&volume, &disk);
@@ -2547,7 +2623,6 @@ test_console_gpt(
 	const struct mp1_record *record,
 	const char *good)
 {
-	static const char starting[] = "loader: starting\n";
 	struct disk disk;
 	char expected[2048];
 	int ended;
@@ -2564,7 +2639,7 @@ test_console_gpt(
 	disk.data[BLOCK] ^= 1U;
 	ended = console_run(&disk, record);
 	snprintf(expected, sizeof(expected), "%.*sloader: the primary GPT is damaged, using the backup\n%s",
-		 (int)(strlen(good) - strlen(starting)), good, starting);
+		 (int)(strlen(good) - strlen(console_tail)), good, console_tail);
 	expect(ended == 2 && strcmp(console, expected) == 0, "console: backup GPT", console);
 	console_release();
 

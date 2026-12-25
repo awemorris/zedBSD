@@ -103,7 +103,13 @@ START = 0x88000000
 END = START + len(ramdisk)
 
 
-def tree(name, bootargs, initrd):
+# The clock rates of the card's trees, and the ones the loader is given.
+BUILT = (200000000, 100000000)
+LOADED = (300000000, 150000000)
+
+
+def tree(name, bootargs, initrd, rates=BUILT, timebase=True):
+    cpu, peripheral = rates
     lines = ["/dts-v1/;", "/ {", "\t#address-cells = <2>;", "\t#size-cells = <2>;", "\tchosen {"]
     if bootargs is not None:
         lines.append("\t\tbootargs = [%s];" % " ".join("%02x" % byte for byte in bootargs))
@@ -111,7 +117,15 @@ def tree(name, bootargs, initrd):
         lines.append("\t\tlinux,initrd-start = <%s>;" % initrd[0])
         if initrd[1] is not None:
             lines.append("\t\tlinux,initrd-end = <%s>;" % initrd[1])
-    lines += ["\t};", "\tmemory@80000000 {", "\t\tdevice_type = \"memory\";",
+    lines += ["\t};", "\tcpus {", "\t\t#address-cells = <1>;", "\t\t#size-cells = <0>;"]
+    if timebase:
+        lines.append("\t\ttimebase-frequency = <%d>;" % cpu)
+    for hart in (0, 1):
+        lines += ["\t\tcpu@%d {" % hart, "\t\t\treg = <%d>;" % hart, "\t\t\tclock-frequency = <%d>;" % cpu,
+                  "\t\t};"]
+    lines += ["\t};", "\tclock-periph {", "\t\tclock-frequency = <%d>;" % peripheral, "\t};",
+              "\tsoc {", "\t\tserial@10000000 {", "\t\t\tclock-frequency = <%d>;" % peripheral, "\t\t};", "\t};",
+              "\tmemory@80000000 {", "\t\tdevice_type = \"memory\";",
               "\t\treg = <0x0 0x80000000 0x0 0x40000000>;", "\t};", "};", ""]
     source = os.path.join(files, name + ".dts")
     with open(source, "w") as stream:
@@ -133,17 +147,20 @@ used = (cells(START), cells(END))
 # The card's tree holds old values, so that what the loader does not write shows.
 old = (cells(0x1111111122222222), cells(0x3333333344444444))
 tree("mp1", b"x" * 3071 + bytes(1), old)
-tree("expected", room(COMMAND, 3072), used)
-tree("expected-noramdisk", room(COMMAND, 3072), empty)
+tree("expected", room(COMMAND, 3072), used, LOADED)
+tree("expected-kept", room(COMMAND, 3072), used)
+tree("expected-cpu-only", room(COMMAND, 3072), used, (LOADED[0], BUILT[1]))
+tree("expected-noramdisk", room(COMMAND, 3072), empty, LOADED)
+tree("notimebase", bytes(3072), (old[0], old[1]), timebase=False)
 tree("nobootargs", None, empty)
 tree("short", bytes(58), empty)
 tree("exact", bytes(59), empty)
-tree("expected-exact", room(COMMAND, 59), used)
+tree("expected-exact", room(COMMAND, 59), used, LOADED)
 tree("noinitrd", bytes(3072), None)
-tree("expected-noinitrd", room(COMMAND, 3072), None)
+tree("expected-noinitrd", room(COMMAND, 3072), None, LOADED)
 tree("initrd4", bytes(3072), ("0x0", "0x0 0x0"))
 tree("noend", bytes(3072), (old[0], None))
-tree("expected-noend", room(COMMAND, 3072), (empty[0], None))
+tree("expected-noend", room(COMMAND, 3072), (empty[0], None), LOADED)
 tree("end4", bytes(3072), (old[0], "0x0"))
 
 
@@ -249,7 +266,7 @@ timeout 300 gcc $warnings $sanitizers -D__riscv $includes "$root/tests/mp1-place
 timeout 300 "$out/mp1-place" "$work/disk.img" "$out/out" || fail "place: run"
 cmp "$out/out/sbi.bin" "$work/files/sbi.bin" || fail "place: sbi.bin"
 cmp "$out/out/ramdisk.bin" "$work/files/ramdisk.img" || fail "place: ramdisk.bin"
-cmp "$out/out/dtb.bin" "$work/files/expected.dtb" || fail "place: dtb.bin"
+cmp "$out/out/dtb.bin" "$work/files/expected-kept.dtb" || fail "place: dtb.bin"
 if timeout 60 dtc -q -I dtb -O dts "$out/out/dtb.bin" >"$out/dtb.dts"; then
 	grep -q 'linux,initrd-start = <0x00 0x88000000>;' "$out/dtb.dts" || fail "place: the initrd start dtc reads"
 else

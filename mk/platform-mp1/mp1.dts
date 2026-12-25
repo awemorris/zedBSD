@@ -14,6 +14,9 @@
  * and the range of the initial ramdisk into the places /chosen holds for
  * them, so nothing of the build's settings is in it.  The machine-mode
  * firmware adds the reservation of the memory it takes.
+ *
+ * The boot loader writes the clock rates the SoC reports over the
+ * frequencies here.
  */
 
 /* dtc cannot repeat a byte, so the zeros of bootargs' room are built up. */
@@ -191,7 +194,8 @@
 			interrupts = <2>;
 			lumiere,sysregs = <&sysregs 1>;
 			bus-width = <4>;
-			max-frequency = <50000000>;
+			/* This SoC's SD port is used at up to 25 MHz. */
+			max-frequency = <25000000>;
 			no-1-8-v;
 			status = "okay";
 		};

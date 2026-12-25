@@ -482,7 +482,7 @@ boot_place_device_tree(
 	if (status != MP1_BOOT_OK)
 		return MP1_BOOT_FAILED;
 
-	/* Takes the command line the parser built and the ramdisk's range. */
+	/* Takes the command line the parser built, the ramdisk's range and the clock rates. */
 	values.command_line = state->config.parameter_record.text;
 	values.command_line_bytes = state->config.parameter_record.length;
 	values.has_ramdisk = state->has_ramdisk;
@@ -492,9 +492,11 @@ boot_place_device_tree(
 		values.ramdisk_start = MP1_RAMDISK_ADDRESS;
 		values.ramdisk_end = MP1_RAMDISK_ADDRESS + state->ramdisk.size;
 	}
+	values.cpu_hz = target->cpu_hz;
+	values.peripheral_hz = target->peripheral_hz;
 
 	/* Fills the tree where it lies. */
-	status = mp1_fdt_fill(tree, state->device_tree.size, &values, &error);
+	status = mp1_fdt_fill(tree, state->device_tree.size, &values, &state->rates, &error);
 	if (status != MP1_FDT_OK) {
 		if (error.counted == 0U) {
 			boot_fail(failure, MP1_LED_DEVICE_TREE, MP1_DEVICE_TREE_PATH, error.how);

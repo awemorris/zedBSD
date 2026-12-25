@@ -17,7 +17,11 @@
  * the SoC is coherent and one saying nothing of it, check how the drivers
  * read that.
  *
- *   mp1-fdt-host-test mp1.dtb coherent.dtb silent.dtb
+ * The writing of the clock rates is checked against trees whose frequencies
+ * are changed in the source, and against trees that lack a place for a rate or
+ * have one of another size.  Those are in the directory CLOCKS.
+ *
+ *   mp1-fdt-host-test mp1.dtb coherent.dtb silent.dtb CLOCKS
  */
 
 #include <stdio.h>
@@ -40,6 +44,10 @@
 #define RAMDISK_START		0x88000000ULL
 #define RAMDISK_END		0x89200000ULL
 
+/* The rates the tree is built with. */
+#define BUILT_CPU_HZ		200000000U
+#define BUILT_PERIPHERAL_HZ	100000000U
+
 /* How many checks failed, and how many ran. */
 static unsigned failures;
 static unsigned checks;
@@ -55,6 +63,9 @@ static void check_device(const struct drv_fdt *fdt, const char *compatible, uint
 static void check_pcie(const struct drv_fdt *fdt);
 static void check_drivers(const unsigned char *blob, size_t size);
 static void check_coherence(const unsigned char *blob, size_t size, int board_default, int expected, const char *name);
+static int fill_named(const char *directory, const char *name, uint32_t cpu_hz, uint32_t peripheral_hz, unsigned char *blob, struct mp1_fdt_rates *rates, struct mp1_fdt_error *error);
+static void check_rates(const char *directory);
+static void check_rate_overlap(const char *directory);
 
 /* Loads the trees, fills a copy as the loader does and checks them all. */
 int
@@ -67,15 +78,16 @@ main(
 	static unsigned char coherent[TREE_ROOM] __attribute__((aligned(8)));
 	static unsigned char silent[TREE_ROOM] __attribute__((aligned(8)));
 	struct mp1_fdt_values values;
+	struct mp1_fdt_rates rates;
 	struct mp1_fdt_error error;
 	size_t size;
 	size_t coherent_size;
 	size_t silent_size;
 	int status;
 
-	/* Requires the three trees. */
-	if (argc != 4) {
-		fprintf(stderr, "usage: mp1-fdt-host-test mp1.dtb coherent.dtb silent.dtb\n");
+	/* Requires the three trees and the directory of the clock trees. */
+	if (argc != 5) {
+		fprintf(stderr, "usage: mp1-fdt-host-test mp1.dtb coherent.dtb silent.dtb CLOCKS\n");
 		return 2;
 	}
 	size = load_tree(argv[1], tree);
@@ -89,8 +101,11 @@ main(
 	values.has_ramdisk = 1U;
 	values.ramdisk_start = RAMDISK_START;
 	values.ramdisk_end = RAMDISK_END;
-	status = mp1_fdt_fill(filled, size, &values, &error);
+	values.cpu_hz = BUILT_CPU_HZ;
+	values.peripheral_hz = BUILT_PERIPHERAL_HZ;
+	status = mp1_fdt_fill(filled, size, &values, &rates, &error);
 	check(status == MP1_FDT_OK, "the loader fills the tree");
+	check(rates.cpu == MP1_FDT_RATE_SAME && rates.peripheral == MP1_FDT_RATE_SAME, "the built rates change nothing");
 
 	/* The firmware adds its reservation before the kernel gets either tree. */
 	reserve_firmware(tree);
@@ -114,6 +129,10 @@ main(
 	/* A tree that says nothing leaves the default. */
 	check_coherence(silent, silent_size, 0, 0, "a silent tree leaves the default of 0");
 	check_coherence(silent, silent_size, 1, 1, "a silent tree leaves the default of 1");
+
+	/* The clock rates of other builds of the SoC. */
+	check_rates(argv[4]);
+	check_rate_overlap(argv[4]);
 
 	/* Reports. */
 	printf("%u checks, %u failed\n", checks, failures);
@@ -410,6 +429,9 @@ check_drivers(
 	size_t size)
 {
 	struct drv_fdt fdt;
+	const uint8_t *value;
+	uint32_t length;
+	uint32_t node;
 	int error;
 
 	/* Opens the tree as the platform does. */
@@ -423,6 +445,11 @@ check_drivers(
 	check_device(&fdt, "lumiere,mp1-sysregs", 0x10010000ULL, 0x10000ULL, 0U, 1);
 	check_device(&fdt, "lumiere,mp1-sdio", 0x10020000ULL, 0x10000ULL, 2U, 1);
 	check_device(&fdt, "lumiere,mp1-gmac", 0x10040000ULL, 0x10000ULL, 3U, 1);
+
+	/* The SD port is used at up to 25 MHz. */
+	node = find_node(&fdt, "lumiere,mp1-sdio");
+	error = drv_fdt_property(&fdt, node, "max-frequency", &value, &length);
+	check(error == 0 && length == 4U && drv_fdt_cells_value(value, 0U, 1U) == 25000000U, "the SD port's frequency");
 
 	/* The PCI Express root port. */
 	check_pcie(&fdt);
@@ -458,6 +485,184 @@ check_coherence(
 		coherent = drv_fdt_dma_coherent(&fdt, node, board_default);
 		check(node != DRV_FDT_NO_NODE && coherent == expected, name);
 	}
+}
+
+/* Loads a tree of the clock directory and fills it with the given rates. */
+static int
+fill_named(
+	const char *directory,
+	const char *name,
+	uint32_t cpu_hz,
+	uint32_t peripheral_hz,
+	unsigned char *blob,
+	struct mp1_fdt_rates *rates,
+	struct mp1_fdt_error *error)
+{
+	struct mp1_fdt_values values;
+	char path[1024];
+	size_t size;
+
+	/* The tree, in a room of zeros. */
+	snprintf(path, sizeof(path), "%s/%s.dtb", directory, name);
+	memset(blob, 0, TREE_ROOM);
+	size = load_tree(path, blob);
+
+	/* The same command line and ramdisk every time. */
+	values.command_line = COMMAND_LINE;
+	values.command_line_bytes = (uint32_t)strlen(COMMAND_LINE);
+	values.has_ramdisk = 1U;
+	values.ramdisk_start = RAMDISK_START;
+	values.ramdisk_end = RAMDISK_END;
+	values.cpu_hz = cpu_hz;
+	values.peripheral_hz = peripheral_hz;
+
+	/* The loader's filling. */
+	memset(rates, 0xff, sizeof(*rates));
+	error->how = "";
+	return mp1_fdt_fill(blob, size, &values, rates, error);
+}
+
+/*
+ * Checks the writing of the clock rates.  A tree filled with rates must be,
+ * byte for byte, the tree whose source has those frequencies filled with no
+ * rate believed: so each rate is written where it belongs, in both harts, and
+ * nowhere else.
+ */
+static void
+check_rates(
+	const char *directory)
+{
+	static const struct {
+		const char *tree;
+		uint32_t cpu_hz;
+		uint32_t peripheral_hz;
+		const char *expected;
+		enum mp1_fdt_rate cpu;
+		enum mp1_fdt_rate peripheral;
+	} writes[] = {
+		{"mp1", 300000000U, 100000000U, "c300", MP1_FDT_RATE_WRITTEN, MP1_FDT_RATE_SAME},
+		{"mp1", 400000000U, 200000000U, "c400p200", MP1_FDT_RATE_WRITTEN, MP1_FDT_RATE_WRITTEN},
+		{"mp1", 200000000U, 150000000U, "p150", MP1_FDT_RATE_SAME, MP1_FDT_RATE_WRITTEN},
+		{"mp1", 10000000U, 1000000000U, "edges", MP1_FDT_RATE_WRITTEN, MP1_FDT_RATE_WRITTEN},
+		{"mp1", 1000000000U, 10000000U, "swapped", MP1_FDT_RATE_WRITTEN, MP1_FDT_RATE_WRITTEN},
+		{"mp1", 0U, 0U, "mp1", MP1_FDT_RATE_IGNORED, MP1_FDT_RATE_IGNORED},
+		{"mp1", 9999999U, 1000000001U, "mp1", MP1_FDT_RATE_IGNORED, MP1_FDT_RATE_IGNORED},
+		{"mp1", 1000000001U, 9999999U, "mp1", MP1_FDT_RATE_IGNORED, MP1_FDT_RATE_IGNORED},
+		{"mp1", 0xffffffffU, 150000000U, "p150", MP1_FDT_RATE_IGNORED, MP1_FDT_RATE_WRITTEN},
+		{"mp1", 300000000U, 0U, "c300", MP1_FDT_RATE_WRITTEN, MP1_FDT_RATE_IGNORED},
+		{"noserial", 300000000U, 150000000U, "noserial-new", MP1_FDT_RATE_WRITTEN, MP1_FDT_RATE_WRITTEN},
+		{"notimebase", 0U, 150000000U, "notimebase-p150", MP1_FDT_RATE_IGNORED, MP1_FDT_RATE_WRITTEN},
+		{"nocpu1rate", 0U, 0U, "nocpu1rate", MP1_FDT_RATE_IGNORED, MP1_FDT_RATE_IGNORED},
+		{"nocpus", 0U, 0U, "nocpus", MP1_FDT_RATE_IGNORED, MP1_FDT_RATE_IGNORED},
+		{"noperipheral", 300000000U, 0U, "noperipheral-c300", MP1_FDT_RATE_WRITTEN, MP1_FDT_RATE_IGNORED},
+	};
+	static const struct {
+		const char *tree;
+		uint32_t cpu_hz;
+		uint32_t peripheral_hz;
+		const char *how;
+	} refusals[] = {
+		{"notimebase", 300000000U, 150000000U, "no /cpus/timebase-frequency"},
+		{"timebase8", 300000000U, 150000000U, "/cpus/timebase-frequency is not 4 bytes"},
+		{"timebase8", 0U, 0U, "/cpus/timebase-frequency is not 4 bytes"},
+		{"nocpu0rate", 300000000U, 150000000U, "a cpu node has no clock-frequency"},
+		{"nocpu1rate", 300000000U, 150000000U, "a cpu node has no clock-frequency"},
+		{"cpu0rate8", 300000000U, 150000000U, "a cpu node's clock-frequency is not 4 bytes"},
+		{"cpu1rate8", 300000000U, 150000000U, "a cpu node's clock-frequency is not 4 bytes"},
+		{"cpu1rate8", 0U, 0U, "a cpu node's clock-frequency is not 4 bytes"},
+		{"nocpus", 300000000U, 150000000U, "no cpu node"},
+		{"noperipheral", 300000000U, 150000000U, "no /clock-periph/clock-frequency"},
+		{"peripheral8", 300000000U, 150000000U, "/clock-periph/clock-frequency is not 4 bytes"},
+		{"peripheral8", 0U, 0U, "/clock-periph/clock-frequency is not 4 bytes"},
+		{"serial8", 300000000U, 150000000U, "the serial port's clock-frequency is not 4 bytes"},
+		{"serial8", 0U, 0U, "the serial port's clock-frequency is not 4 bytes"},
+	};
+	static unsigned char written[TREE_ROOM] __attribute__((aligned(8)));
+	static unsigned char expected[TREE_ROOM] __attribute__((aligned(8)));
+	static unsigned char untouched[TREE_ROOM] __attribute__((aligned(8)));
+	struct mp1_fdt_rates rates;
+	struct mp1_fdt_rates ignored;
+	struct mp1_fdt_error error;
+	char path[1024];
+	char name[256];
+	unsigned index;
+	int status;
+
+	/* Each rewrite against the tree whose source says the same. */
+	for (index = 0; index < sizeof(writes) / sizeof(writes[0]); index++) {
+		snprintf(name, sizeof(name), "rates %u and %u into %s", writes[index].cpu_hz, writes[index].peripheral_hz, writes[index].tree);
+		status = fill_named(directory, writes[index].tree, writes[index].cpu_hz, writes[index].peripheral_hz, written, &rates, &error);
+		check(status == MP1_FDT_OK, name);
+		check(rates.cpu == writes[index].cpu && rates.peripheral == writes[index].peripheral, name);
+		status = fill_named(directory, writes[index].expected, 0U, 0U, expected, &ignored, &error);
+		check(status == MP1_FDT_OK, name);
+		check(memcmp(written, expected, TREE_ROOM) == 0, name);
+	}
+
+	/* A refused tree has not been written to. */
+	for (index = 0; index < sizeof(refusals) / sizeof(refusals[0]); index++) {
+		snprintf(name, sizeof(name), "%s with rates %u: %s", refusals[index].tree, refusals[index].cpu_hz, refusals[index].how);
+		status = fill_named(directory, refusals[index].tree, refusals[index].cpu_hz, refusals[index].peripheral_hz, written, &rates, &error);
+		check(status == MP1_FDT_FAILED && strcmp(error.how, refusals[index].how) == 0, name);
+		snprintf(path, sizeof(path), "%s/%s.dtb", directory, refusals[index].tree);
+		memset(untouched, 0, TREE_ROOM);
+		load_tree(path, untouched);
+		check(memcmp(written, untouched, TREE_ROOM) == 0, name);
+	}
+}
+
+/*
+ * A reservation list that lies over a clock rate, and ends in zeros added
+ * after the tree: the firmware would extend it over the tree, so the tree is
+ * refused.
+ */
+static void
+check_rate_overlap(
+	const char *directory)
+{
+	static unsigned char blob[TREE_ROOM] __attribute__((aligned(8)));
+	struct mp1_fdt_values values;
+	struct mp1_fdt_rates rates;
+	struct mp1_fdt_error error;
+	struct zbl_fdt_property found;
+	struct zbl_fdt_path node;
+	char text[64];
+	char path[1024];
+	uint32_t total;
+	uint32_t list;
+	size_t size;
+	int status;
+	int sound;
+
+	/* The tree, and the place of its time base. */
+	snprintf(path, sizeof(path), "%s/mp1.dtb", directory);
+	memset(blob, 0, TREE_ROOM);
+	size = load_tree(path, blob);
+	node.text = text;
+	node.bytes = sizeof(text);
+	sound = zbl_fdt_find_property(blob, "/cpus", "timebase-frequency", &node, &found);
+	check(sound && found.value != NULL, "the time base's place");
+	if (!sound || found.value == NULL)
+		return;
+
+	/* The list starts over it, and the tree grows by zeros that end the list. */
+	list = (uint32_t)(found.value - blob) & ~7U;
+	total = (zbl_fdt_be32(blob + ZBL_FDT_HEADER_TOTALSIZE) + 7U) & ~7U;
+	zbl_fdt_put_be32(blob + ZBL_FDT_HEADER_OFF_RESERVE, list);
+	zbl_fdt_put_be32(blob + ZBL_FDT_HEADER_TOTALSIZE, total + 64U);
+	size += 72U;
+	check(zbl_fdt_check(blob, size) == ZBL_FDT_OK, "the header takes the moved list");
+
+	/* The loader writes it and then finds that the firmware could not. */
+	values.command_line = COMMAND_LINE;
+	values.command_line_bytes = (uint32_t)strlen(COMMAND_LINE);
+	values.has_ramdisk = 0U;
+	values.ramdisk_start = 0U;
+	values.ramdisk_end = 0U;
+	values.cpu_hz = 300000000U;
+	values.peripheral_hz = BUILT_PERIPHERAL_HZ;
+	status = mp1_fdt_fill(blob, size, &values, &rates, &error);
+	check(status == MP1_FDT_FAILED && strcmp(error.how, "damaged device tree") == 0, "a reservation list over a clock rate");
 }
 
 /* The kernel's string length, which the drivers' reader uses, from the host's. */
