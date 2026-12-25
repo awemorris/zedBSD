@@ -353,7 +353,7 @@ static int inline_row_synthesized(const struct layout_box *row, layout_unit *bas
 static int inline_cell_unaligned(const struct layout_box *cell);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int placed);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
-static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
+static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed, int atomic);
 static layout_unit inline_child_top(const struct layout_box *child, int placed);
 static int inline_border_baseline(const struct layout_box *box, layout_unit *baseline, int last, int placed);
 static void inline_reorder(struct layout_line *line, size_t count, const struct inline_bidi_context *bidi, size_t piece_start, size_t piece_end);
@@ -1975,7 +1975,7 @@ inline_add_atomic(
 		    box->style->display == CSS_DISPLAY_INLINE_TABLE)
 			found = inline_first_baseline(box, &baseline, 0, 0);
 		else
-			found = inline_last_baseline(box, &baseline, 0, 0);
+			found = inline_last_baseline(box, &baseline, 0, 0, 1);
 		if (found) {
 			box->has_baseline = 1;
 			box->control_baseline = baseline;
@@ -2029,14 +2029,17 @@ inline_is_legend(
  * Finds the baseline of a laid out block's last line in the normal flow,
  * searching its last blocks that have one, as a distance below the top of
  * its content box.  placed is 1 for a block inside one that kept the layout of
- * an earlier tree (inline_child_top).  Reports whether there is one.
+ * an earlier tree (inline_child_top).  atomic is 1 for the baseline an inline
+ * block stands on its line with, which a table in it has no part in.  Reports
+ * whether there is one.
  */
 static int
 inline_last_baseline(
 	const struct layout_box *box,
 	layout_unit *baseline,
 	int depth,
-	int placed)
+	int placed,
+	int atomic)
 {
 	const struct layout_box *child;
 	const struct layout_line *line;
@@ -2119,9 +2122,11 @@ inline_last_baseline(
 			continue;
 		if (inline_is_legend(box, child))
 			continue;
+		if (atomic && child->style->display == CSS_DISPLAY_TABLE)
+			continue;
 
 		/* The child's own last baseline, moved into this box's content box. */
-		found = inline_last_baseline(child, &inner, depth + 1, placed);
+		found = inline_last_baseline(child, &inner, depth + 1, placed, atomic);
 		if (found) {
 			inner += inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP];
 			if (!any || !layout_multicol_wanted(box) || inner > *baseline)
@@ -7745,7 +7750,7 @@ layout_inner_baselines(
 	*last = 0;
 	if (inline_first_baseline(box, first, 0, 0))
 		found |= 1U;
-	if (inline_last_baseline(box, last, 0, 0))
+	if (inline_last_baseline(box, last, 0, 0, 0))
 		found |= 2U;
 	return found;
 }
@@ -7972,7 +7977,7 @@ inline_border_baseline(
 	if (box->replaced)
 		return inline_replaced_baseline(box, baseline, last);
 	if (last)
-		found = inline_last_baseline(box, &inner, 0, placed);
+		found = inline_last_baseline(box, &inner, 0, placed, 0);
 	else
 		found = inline_first_baseline(box, &inner, 0, placed);
 	if (!found)

@@ -4800,8 +4800,13 @@ grid_relay_item(
 	/* A box with a ratio that its area stretches is no narrower than its content's least width while it shows its overflow. */
 	stretched = align == CSS_ALIGN_STRETCH && item->subgrid_row_span == 0 && grid_ratio_stretched(item, item->parent, &fit);
 
-	/* Nor is one whose height the area or its limits make definite: that height gives its width, however it is aligned. */
-	if (!item->replaced && item->subgrid_row_span == 0 && item->style->aspect_ratio > 0.0f &&
+	/* Nor is one whose height the area or its limits make definite: that height gives its width, unless it is asked to stretch along the row. */
+	justify = item->style->justify_self;
+	if (justify == CSS_ALIGN_AUTO && item->parent != NULL)
+		justify = item->parent->style->justify_items;
+	if (item->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		justify = CSS_ALIGN_START;
+	if (!item->replaced && item->subgrid_row_span == 0 && item->style->aspect_ratio > 0.0f && justify != CSS_ALIGN_STRETCH &&
 	    item->style->width.unit == CSS_UNIT_AUTO && item->style->height.unit != CSS_UNIT_AUTO) {
 		stretched = 1;
 		fit = 0;
@@ -4868,6 +4873,15 @@ grid_relay_item(
 			ratio_width = (layout_unit)((float)(content + frame) * own->aspect_ratio) - side;
 		else
 			ratio_width = (layout_unit)((float)content * own->aspect_ratio);
+
+		/* Its own maximum and minimum widths hold it. */
+		sizing = saved.box_sizing == CSS_BOX_SIZING_BORDER ? side : 0;
+		bound = grid_item_bound(&saved.max_width, width);
+		if (bound >= 0 && ratio_width > bound - sizing)
+			ratio_width = bound - sizing;
+		bound = grid_item_bound(&saved.min_width, width);
+		if (bound >= 0 && ratio_width < bound - sizing)
+			ratio_width = bound - sizing;
 		if (ratio_width < 0)
 			ratio_width = 0;
 		own->width.value = layout_to_px(ratio_width);
@@ -4883,6 +4897,8 @@ grid_relay_item(
 		bound = grid_item_bound(&saved.max_width, width);
 		if (bound >= 0 && ratio_width > bound - sizing)
 			ratio_width = bound - sizing;
+		if (bound >= 0 && minimum > bound - sizing)
+			minimum = bound - sizing;
 		bound = grid_item_bound(&saved.min_width, width);
 		if (bound >= 0 && ratio_width < bound - sizing)
 			ratio_width = bound - sizing;

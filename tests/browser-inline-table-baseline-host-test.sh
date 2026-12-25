@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks inline-table baseline alignment for bare-text anonymous cells,
 # explicit baseline-aligned table cells, caption + middle-aligned <td>, and
-# multi-row inline-tables (first row baseline), plus dynamic mutation.
+# multi-row inline-tables (first row baseline), tables inside an inline-block
+# (they give it no baseline), plus dynamic mutation.
 # Last line: browser-inline-table-baseline-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-inline-table-baseline-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -27,6 +28,9 @@ body{margin:0;font:16px/20px M}
 <div id="dg"><span id="xg">x</span><table style="display:inline-table"><tr><td style="vertical-align:super">X<br>Y</table>y</div>
 <div id="dh"><span id="xh">x</span><table style="display:inline-table"><tr><td style="vertical-align:5px">X<br>Y</table>y</div>
 <div id="di"><span id="xi">x</span><table style="display:inline-table"><tr><td style="vertical-align:top">X<br>Y</table>y</div>
+<div id="dj">x<div style="display:inline-block"><div style="display:table;height:50px">X</div></div>y</div>
+<div id="dk">x<div style="display:inline-block">q<table><tr><td>X</table></div>y</div>
+<div id="dl">x<div style="display:inline-flex"><div style="display:table;height:50px">X</div></div>y</div>
 <div id="df">x<table style="display:inline-table"><caption>c</caption><tr><td id="dyn_td">X</table>y</div>
 <script>
 function h(id) { return Math.round(document.getElementById(id).getBoundingClientRect().height); }
@@ -41,6 +45,9 @@ document.fonts.load('16px M').then(function () {
 		console.log('IT g ' + h('dg') + ' ' + y('dg','xg'));
 		console.log('IT h ' + h('dh') + ' ' + y('dh','xh'));
 		console.log('IT i ' + h('di') + ' ' + y('di','xi'));
+		console.log('IT j ' + h('dj'));
+		console.log('IT k ' + h('dk'));
+		console.log('IT l ' + h('dl'));
 		console.log('IT dyn_before ' + h('df'));
 		document.getElementById('dyn_td').style.verticalAlign = 'baseline';
 		console.log('IT dyn_after ' + h('df'));
@@ -60,6 +67,9 @@ IT e 48
 IT g 46 3
 IT h 46 3
 IT i 48 28
+IT j 55
+IT k 46
+IT l 50
 IT dyn_before 48
 IT dyn_after 46
 EXPECTED
