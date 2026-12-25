@@ -929,11 +929,11 @@ decoder_start_picture(
 	picture->dsp = decoder->dsp;
 	h264sw_recon_reset(picture);
 
-	/* Marks every macroblock as not decoded yet. */
+	/* Marks every macroblock as not decoded yet; the rest of its entry is set when it is decoded or concealed, and nothing reads it before. */
 	for (addr = 0U;
 	     addr < picture->size_mbs;
 	     addr++)
-		h264sw_mb_reset(&picture->mbs[addr], -1);
+		picture->mbs[addr].slice = -1;
 
 	/*
 	 * A start at a non-IDR picture decodes the open GOP's leading
@@ -1075,11 +1075,10 @@ decoder_filters_picture(
 /*
  * Finishes the picture in progress.
  *
- * Conceals the macroblocks no slice decoded, deblocks, copies the motion
- * into the frame, carries the order count past the picture, and marks
- * and stores it in the DPB (which may output frames).  The picture is
- * over even when the DPB reports an error, so the decoder can take the
- * next picture.
+ * Conceals the macroblocks no slice decoded, deblocks, carries the order
+ * count past the picture, and marks and stores it in the DPB (which may
+ * output frames).  The picture is over even when the DPB reports an
+ * error, so the decoder can take the next picture.
  */
 static int
 decoder_finish_picture(
@@ -1089,7 +1088,6 @@ decoder_finish_picture(
 	struct h264sw_frame *frame;
 	unsigned marking;
 	uint32_t long_idx;
-	unsigned addr;
 	int output;
 	int error;
 
@@ -1107,12 +1105,6 @@ decoder_finish_picture(
 
 	/* Filters the block edges of the rows not filtered yet (8.7), unless the filter chosen leaves this picture out. */
 	h264sw_recon_deblock_rest(picture);
-
-	/* Copies each macroblock's motion into the frame, for the direct prediction of later pictures (8.4.1.2). */
-	for (addr = 0U;
-	     addr < picture->size_mbs;
-	     addr++)
-		frame->motion[addr] = picture->mbs[addr].motion;
 
 	/*
 	 * Decides the output before operation 5 changes the order count: a
@@ -1166,7 +1158,8 @@ decoder_finish_picture(
  * Each is copied from the same place of RefPicList0[ 0 ] of the last
  * slice when it had one, else of the frame output last, else made grey,
  * and its entry is set as an intra macroblock of the last slice, which
- * the deblocking filter then treats like any other.
+ * the deblocking filter then treats like any other.  Its motion goes
+ * into the frame as that of a decoded one does (h264sw_recon_prepare).
  */
 static void
 decoder_conceal(
@@ -1223,6 +1216,7 @@ decoder_conceal(
 		entry->kind = H264SW_MB_I_16X16;
 		entry->qp = (uint8_t)slice->qp;
 		entry->motion.intra = 1U;
+		picture->frame->motion[addr] = entry->motion;
 
 		/* Counts the macroblock as concealed. */
 		picture->frame->concealed++;
