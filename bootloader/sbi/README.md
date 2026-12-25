@@ -63,8 +63,9 @@ says why once and stops; a trap on the way of saying it stops the hart without
 a word.  Such a hart takes no further request but a reset, and `hart_start` of
 it reports "failed".  A second trap while it prints gives the console up: from
 then the firmware prints nothing and the debug console calls report "failed".
-Where a reboot needs a hart 0 that has stopped without a word, `system_reset`
-reports "failed" too.
+A hart that stops while it holds a remote fence gives it up, and from then
+every remote fence flushes everything.  Where a reboot needs a hart 0 that
+never arrived or has stopped for good, `system_reset` reports "failed".
 
 ## Machines
 
