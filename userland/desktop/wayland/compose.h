@@ -646,6 +646,13 @@ struct kwl_frame_slot {
 	unsigned flying;
 
 	/*
+	 * The fence is still signalled: its reset after the last job found no
+	 * memory, so it is reset before the slot's next submission.  The render
+	 * thread's alone.
+	 */
+	unsigned fence_stale;
+
+	/*
 	 * The overlay state the frame carries (overlay.c): the render thread
 	 * schedules it right before the frame's present, so the overlay changes
 	 * with the very frame whose hole matches it.  overlay_buffer holds the
@@ -1078,6 +1085,8 @@ struct kwl_compose {
 	 */
 	struct kwl_render_thread render;
 	unsigned render_started;
+	/* Where the render thread counts a fence reset put off for want of memory (NULL: not counted). */
+	uint32_t *resets_short;
 	/*
 	 * The shown thread (render-thread.c) and its register entry: it waits
 	 * for the present fences of the window mode's frames.  present_fences

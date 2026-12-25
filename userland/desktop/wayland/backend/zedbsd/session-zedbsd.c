@@ -94,6 +94,9 @@
 #define SESSION_WAIT_MS 20000U
 #define SESSION_LOGOUT_MS 30000U
 
+/* How long lines that found no memory wait before they are sent again (milliseconds). */
+#define SESSION_RESEND_MS 20U
+
 /* The longest request the compositor sends (ENROLL with its password's and PIN's lines), and the longest secret. */
 #define SESSION_REQUEST_MAX 1024U
 #define SESSION_SECRET_MAX 256U
@@ -150,6 +153,8 @@ static void session_take_key_owner(struct kl_backend *backend, const char *list)
 static int session_take_key(const char *word, struct kl_backend_key *key);
 static int session_hex_value(char digit);
 static int session_send(struct kl_backend *backend, unsigned request, const char *line);
+static void session_resend(struct kl_backend *backend, int descriptor, uint64_t now_ms);
+static void session_unsent_drop(struct kl_backend *backend, int error);
 static void session_answered(struct kl_backend *backend, const char *line);
 static void session_slept(struct kl_backend *backend, const char *line);
 static void session_end(struct kl_backend *backend, unsigned reason);
@@ -1232,6 +1237,10 @@ kl_backend_session_tick(
 	if (descriptor < 0 || backend->session_gone)
 		return;
 
+	/* Lines that found no memory are sent again in their time. */
+	if (backend->session_unsent_used != 0U)
+		session_resend(backend, descriptor, now_ms);
+
 	/* A Log Out sessiond did not answer in time ends the compositor anyway. */
 	if (backend->logout_asked) {
 		if (backend->logout_ms == 0U)
@@ -1271,6 +1280,8 @@ kl_backend_session_tick(
 	 */
 	if (count == 0) {
 		backend->session_gone = 1U;
+		memset(backend->session_unsent, 0, sizeof(backend->session_unsent));
+		backend->session_unsent_used = 0U;
 		(void)close(descriptor);
 		backend->options.session_descriptor = -1;
 		if (backend->power_asked == KL_BACKEND_POWER_SUSPEND)
@@ -1334,6 +1345,10 @@ kl_backend_session_wait(
 	if (backend->admin_awaited != 0U && backend->admin_due_ms < *due_ms)
 		*due_ms = backend->admin_due_ms;
 
+	/* Lines to be sent again: at their time (0 at once, the tick then starting it). */
+	if (backend->session_unsent_used != 0U && backend->session_unsent_ms < *due_ms)
+		*due_ms = backend->session_unsent_ms;
+
 	/* Succeeded: sessiond's lines wake the wait. */
 	return descriptor;
 }
@@ -1387,7 +1402,11 @@ session_descriptor(
 	return backend->options.session_descriptor;
 }
 
-/* Writes one request line whole and remembers which request awaits its answer. */
+/*
+ * Writes one request line whole and remembers which request awaits its
+ * answer.  Without memory for it the line is kept and sent by a later tick,
+ * and counts as sent.
+ */
 static int
 session_send(
 	struct kl_backend *backend,
@@ -1396,16 +1415,49 @@ session_send(
 {
 	size_t length;
 	ssize_t written;
+	int error;
 
 	/* One request at a time. */
 	if (request != KL_BACKEND_SESSION_NONE && backend->session_request != KL_BACKEND_SESSION_NONE)
 		return EBUSY;
 
-	/* The whole line in one write (it is short). */
+	/* A line kept already goes first, and this one after it. */
 	length = strlen(line);
+	if (backend->session_unsent_used != 0U) {
+		if (length > sizeof(backend->session_unsent) - backend->session_unsent_used)
+			return ENOMEM;
+		memcpy(backend->session_unsent + backend->session_unsent_used, line, length);
+		backend->session_unsent_used += length;
+		if (request != KL_BACKEND_SESSION_NONE) {
+			backend->session_request = request;
+			backend->session_unsent_request = request;
+		}
+
+		/* Succeeded: it will be sent with the one before it. */
+		return 0;
+	}
+
+	/* The whole line in one write (it is short). */
 	written = write(session_descriptor(backend), line, length);
-	if (written < 0)
-		return errno;
+	if (written < 0) {
+		error = errno;
+		if (error != ENOMEM || length > sizeof(backend->session_unsent))
+			return error;
+
+		/* No memory for it now: kept whole, for the tick to send. */
+		memcpy(backend->session_unsent, line, length);
+		backend->session_unsent_used = length;
+		backend->session_unsent_request = request;
+		backend->session_unsent_ms = 0U;
+		backend->session_deferred++;
+		if (request != KL_BACKEND_SESSION_NONE)
+			backend->session_request = request;
+
+		/* Succeeded: it will be sent. */
+		return 0;
+	}
+
+	/* A line cut short cannot be taken back. */
 	if ((size_t)written != length)
 		return EIO;
 
@@ -1413,6 +1465,87 @@ session_send(
 	if (request != KL_BACKEND_SESSION_NONE)
 		backend->session_request = request;
 	return 0;
+}
+
+/* Sends the lines kept for want of memory once their time has come. */
+static void
+session_resend(
+	struct kl_backend *backend,
+	int descriptor,
+	uint64_t now_ms)
+{
+	ssize_t written;
+	size_t left;
+	int error;
+
+	/* The time of the next try starts at the first tick after the refusal. */
+	if (backend->session_unsent_ms == 0U) {
+		backend->session_unsent_ms = now_ms + SESSION_RESEND_MS;
+		return;
+	}
+
+	/* Not yet. */
+	if (now_ms < backend->session_unsent_ms)
+		return;
+
+	/* The lines, or what is left of them. */
+	written = write(descriptor, backend->session_unsent, backend->session_unsent_used);
+	if (written < 0) {
+		error = errno;
+
+		/* Still no memory, or the socket not ready: later again. */
+		if (error == ENOMEM || error == EAGAIN || error == EINTR) {
+			if (error == ENOMEM)
+				backend->session_deferred++;
+			backend->session_unsent_ms = now_ms + SESSION_RESEND_MS;
+			return;
+		}
+
+		/* The manager cannot be told. */
+		session_unsent_drop(backend, error);
+		return;
+	}
+
+	/* What went is erased, and the rest moves up for the next try. */
+	left = backend->session_unsent_used - (size_t)written;
+	memmove(backend->session_unsent, backend->session_unsent + written, left);
+	memset(backend->session_unsent + left, 0, (size_t)written);
+	backend->session_unsent_used = left;
+	if (left != 0U) {
+		backend->session_unsent_ms = now_ms + SESSION_RESEND_MS;
+		return;
+	}
+
+	/* Succeeded: nothing waits to be sent. */
+	backend->session_unsent_ms = 0U;
+	backend->session_unsent_request = KL_BACKEND_SESSION_NONE;
+}
+
+/* Gives up the lines kept, and answers the request they asked as failed. */
+static void
+session_unsent_drop(
+	struct kl_backend *backend,
+	int error)
+{
+	unsigned request;
+
+	/* Nothing of them is kept. */
+	request = backend->session_unsent_request;
+	memset(backend->session_unsent, 0, sizeof(backend->session_unsent));
+	backend->session_unsent_used = 0U;
+	backend->session_unsent_ms = 0U;
+	backend->session_unsent_request = KL_BACKEND_SESSION_NONE;
+
+	/* A line that asked for no answer is simply gone, and so is one whose request was answered meanwhile. */
+	if (request == KL_BACKEND_SESSION_NONE || request != backend->session_request)
+		return;
+
+	/* The request is no longer awaited; a refused power action may be asked again. */
+	backend->session_request = KL_BACKEND_SESSION_NONE;
+	if (request == KL_BACKEND_SESSION_POWER)
+		backend->power_asked = 0U;
+	if (backend->host.session_answer != NULL)
+		backend->host.session_answer(backend->host.data, request, error);
 }
 
 /* Acts on one line sessiond sent. */

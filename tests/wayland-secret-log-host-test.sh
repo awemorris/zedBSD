@@ -48,6 +48,7 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
 $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-perf-secret-host-test.c \
     userland/desktop/wayland/threads.c userland/desktop/wayland/wire.c \
+    userland/desktop/wayland/memory-short.c \
     userland/desktop/wayland/input-secret.c userland/desktop/wayland/secret-log.c \
     -o "$WORK/perf-secret" -pthread
 "$WORK/perf-secret"

@@ -17,6 +17,7 @@
 
 #include "input-thread.h"
 #include "kwl.h"
+#include "userland/desktop/portable.h"
 
 #include <signal.h>
 #include <errno.h>
@@ -233,6 +234,9 @@ kwl_input_thread_step(
 	unsigned stop;
 	unsigned pads;
 	ssize_t got;
+	uint64_t now_us;
+	uint64_t left_us;
+	int resting_ms;
 	int answered;
 	int error;
 
@@ -247,10 +251,29 @@ kwl_input_thread_step(
 	descriptors[0].revents = 0;
 	count = 0;
 	pads = 0;
+	resting_ms = -1;
+	now_us = 0U;
 	for (index = 0; index < KWL_INPUT_THREAD_DEVICES; index++) {
 		/* A slot not attached is not read. */
 		if (!input->readers[index].active)
 			continue;
+
+		/* A device resting after a read without memory is not polled until its time, which bounds the wait. */
+		if (input->readers[index].rest_us != 0U) {
+			if (now_us == 0U)
+				now_us = kwl_microseconds();
+			if (input->readers[index].rest_us > now_us) {
+				left_us = input->readers[index].rest_us - now_us;
+				if (resting_ms < 0 || (int)((left_us + 999U) / 1000U) < resting_ms)
+					resting_ms = (int)((left_us + 999U) / 1000U);
+				if (input->readers[index].device.touchpad)
+					pads = 1;
+				continue;
+			}
+
+			/* The rest is over. */
+			input->readers[index].rest_us = 0U;
+		}
 
 		/* Its descriptor, polled for its events. */
 		descriptors[count + 1U].fd = input->readers[index].device.fd;
@@ -267,6 +290,10 @@ kwl_input_thread_step(
 	/* A touch pad's tap completes when no drag comes in time: the wait ends then at the latest. */
 	if (pads)
 		timeout_ms = input_pad_timeout(input, timeout_ms);
+
+	/* And when the first resting device is read again. */
+	if (resting_ms >= 0 && (timeout_ms < 0 || resting_ms < timeout_ms))
+		timeout_ms = resting_ms;
 
 	/* The devices' events or the main thread's wake, and when the wait began and ended (the box's lag, ws213-p004). */
 	input->poll_entered_us = kwl_microseconds();
@@ -846,6 +873,18 @@ input_source_fill(
 		/* A signal interrupted the read; it is tried again. */
 		if (error == EINTR)
 			continue;
+
+		/*
+		 * No memory for the read now: the events stay in the device, which
+		 * rests a little so that its readiness does not spin the thread.
+		 */
+		if (error == ENOMEM) {
+			reader->rest_us = kwl_microseconds() + (uint64_t)KWL_RETRY_MS * 1000U;
+			if (input->short_count != NULL)
+				(void)portable_atomic_fetch_add(input->short_count, 1U, PORTABLE_RELAXED);
+			source->done = 1;
+			break;
+		}
 
 		/* The seat revoked it (logind may give it back), or it failed and is gone. */
 		if (error == ENODEV) {

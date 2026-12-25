@@ -90,6 +90,9 @@ kl_backend_close(
 	/* The bus's notifications, the system's events, then the backend. */
 	kl_backend_notify_close(backend);
 	kl_backend_events_close(backend);
+
+	/* A line kept unsent may hold a secret. */
+	memset(backend->session_unsent, 0, sizeof(backend->session_unsent));
 	free(backend);
 
 	/* The compositor's threads are no longer lent. */
@@ -203,6 +206,22 @@ kl_backend_tick(
 
 	/* The session manager's lines and the Log Out's deadline. */
 	kl_backend_session_tick(backend, now_ms);
+}
+
+/*
+ * Tells how many times a line to the session's manager was put off for want
+ * of memory.
+ */
+uint32_t
+kl_backend_session_deferred(
+	const struct kl_backend *backend)
+{
+	/* A compositor whose backend did not open put nothing off. */
+	if (backend == NULL)
+		return 0U;
+
+	/* Succeeded: the count the session's side keeps (zedBSD's; the others send nothing). */
+	return backend->session_deferred;
 }
 
 /*
