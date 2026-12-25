@@ -40,8 +40,10 @@ It then asks the card for a bus of four data lines, and the bus stays on one
 line when the card refuses.
 A high-capacity card is addressed by block and an older one by byte.
 A card whose CSD does not agree with its operating conditions about which of
-the two it is gets refused, since every block would go to a wrong place; one that
-is being initialized again is then tried again.
+the two it is gets refused, since every block would go to a wrong place.
+A card that fails this way, or with another input/output error, is initialized
+up to three times, both when it is first found and when it is being initialized
+again.
 The card detect line, where the platform gives one, is only reported in the
 boot log; the card is initialized whatever it says.
 .PP
