@@ -642,8 +642,15 @@ module_add(
 		if (*copy == NULL)
 			status = ENOMEM;
 	}
-	if (status == 0)
+	if (status == 0) {
+		entry->element = script;
+		status = vm_heap_add_root(m->page->heap, (struct vm_cell **)&entry->element);
+	}
+	if (status == 0) {
 		status = wb_vector_push(&m->scripts, &entry);
+		if (status != 0)
+			vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
+	}
 	wb_buffer_release(&url);
 	wb_buffer_release(&base_text);
 	if (status != 0) {
@@ -1009,6 +1016,7 @@ module_run_root(
 	struct page_inline_module *found;
 	struct page_module_ahead *ahead;
 	struct js_syntax_error syntax;
+	struct dom_element *target;
 	struct bind_window *window;
 	const char *event_type;
 	size_t index;
@@ -1016,6 +1024,8 @@ module_run_root(
 	int canceled;
 	int blank;
 	int own;
+	int is_external;
+	int parsed_or_ran;
 	int status;
 
 	status = module_graph_ensure(m);
@@ -1066,7 +1076,14 @@ module_run_root(
 	m->loading_trusted = saved;
 	if (status != 0 && status != ENOMEM && !blank)
 		module_report(m, url, status, &syntax);
-	event_type = status == 0 || status == VM_THROWN ? "load" : "error";
+	is_external = found != NULL ? found->external : (element != NULL);
+	target = element != NULL ? element : (found != NULL ? found->element : NULL);
+	parsed_or_ran = status == 0 || status == VM_THROWN ||
+	    (status == EINVAL && syntax.message[0] != '\0');
+	if (is_external)
+		event_type = parsed_or_ran ? "load" : "error";
+	else
+		event_type = parsed_or_ran ? NULL : "error";
 
 	/* The microtasks run before the script's element hears of it. */
 	if (status != ENOMEM)
@@ -1075,11 +1092,15 @@ module_run_root(
 	if (own)
 		m->page->ignore_writes--;
 
-	/* A script with a src hears load when its graph fetched (even if it threw), else error; one that took its own frame away has no window to hear it. */
-	if (status == 0 && element != NULL && !window->detached) {
-		status = bind_fire_event(window, &element->node, event_type, 0, &canceled);
+	/* An external module hears load when its graph fetched (even on syntax or runtime error), else error; an inline one hears only error when a dependency fetch failed. */
+	if (status == 0 && event_type != NULL && target != NULL && !window->detached) {
+		status = bind_fire_event(window, &target->node, event_type, 0, &canceled);
 		if (status != ENOMEM)
 			status = bind_checkpoint(window);
+	}
+	if (found != NULL && found->dynamic && found->element != NULL) {
+		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&found->element);
+		found->element = NULL;
 	}
 
 	/* The graph may go with its frame from here on. */
@@ -1797,13 +1818,17 @@ module_refused(
 	const char *url,
 	const char *origin)
 {
+	struct bind_window *window;
 	struct wb_buffer message;
 
-	wb_buffer_init(&message);
-	if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
-	    url, origin) == 0)
-		bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&message));
-	wb_buffer_release(&message);
+	window = modules_window(m);
+	if (window != NULL) {
+		wb_buffer_init(&message);
+		if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
+		    url, origin) == 0)
+			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+		wb_buffer_release(&message);
+	}
 	return EACCES;
 }
 
@@ -2058,6 +2083,11 @@ module_report(
 
 	window = modules_window(m);
 	realm = modules_realm(m);
+	if (window == NULL) {
+		if (status == VM_THROWN && realm != NULL)
+			realm->exception = VM_VALUE_UNDEFINED;
+		return;
+	}
 	if (status == VM_THROWN) {
 		bind_report_exception_at(window, realm->exception, 1U, 1U);
 		realm->exception = VM_VALUE_UNDEFINED;

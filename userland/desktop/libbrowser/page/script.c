@@ -360,6 +360,7 @@ static struct page_prefetched *script_prefetched_find(const struct page *page, c
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
+static int script_local_headers(const char *url, const char *mime, struct wb_buffer *out);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static void script_fetch_progress(void *context, struct net_request *request);
 static int script_access_readable(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *url, const char *headers, size_t length, int *opaque, int *cors);
@@ -3827,6 +3828,25 @@ script_hops_now(
 }
 
 /*
+ * Formats the single Content-Type header line for a local or data: response
+ * (the Fetch Standard's scheme fetch).  A data: URL carries its parsed MIME
+ * type; a file: URL carries the type page_file_mime knows for its extension
+ * and omits the header when the extension is unknown (application/octet-stream).
+ */
+static int
+script_local_headers(
+	const char *url,
+	const char *mime,
+	struct wb_buffer *out)
+{
+	if (url == NULL || mime == NULL || mime[0] == '\0')
+		return 0;
+	if (strncmp(url, "data:", 5U) != 0 && strcmp(mime, "application/octet-stream") == 0)
+		return 0;
+	return wb_buffer_printf(out, "Content-Type: %s\r\n", mime);
+}
+
+/*
  * Makes a script's request and waits for it (a synchronous XMLHttpRequest):
  * the method, headers and body go with it, done is called before this
  * returns, with the response or the error.  A local or data resource is
@@ -3880,6 +3900,8 @@ script_request_sync(
 		send.credentials = NET_CREDENTIALS_INCLUDE;
 		net_response_init(&response);
 		error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
+		if (error == 0)
+			error = script_local_headers(wb_buffer_string(&response.url), wb_buffer_string(&response.content_type), &response.headers);
 	}
 	opaque = 0;
 	cors = 0;
@@ -3924,8 +3946,7 @@ script_request(
 	struct page_fetch_request *entry;
 	struct script_access access;
 	struct wb_buffer location;
-	struct wb_buffer bytes;
-	struct wb_buffer final_url;
+	struct net_response local_response;
 	const char *response_url;
 	int response_status;
 	int kept;
@@ -4024,8 +4045,7 @@ script_request(
 	}
 
 	/* Local and data resources complete in this task (only a GET reads them). */
-	wb_buffer_init(&bytes);
-	wb_buffer_init(&final_url);
+	net_response_init(&local_response);
 	if (error == 0 && !plain)
 		error = ENOTSUP;
 	if (error == 0) {
@@ -4034,19 +4054,27 @@ script_request(
 	}
 	if (error == 0 && request->origin != NULL && strncmp(wb_buffer_string(&location), "data:", 5U) != 0)
 		error = EACCES;
+	if (error == 0 && !page_may_open(page->base, wb_buffer_string(&location)))
+		error = EACCES;
 	if (error == 0)
-		error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), &bytes, &final_url);
+		error = page_fetch_response(page_cookies(page), page->base, wb_buffer_string(&location), &local_response);
+	if (error == 0)
+		error = script_local_headers(wb_buffer_string(&local_response.url),
+		    wb_buffer_string(&local_response.content_type), &local_response.headers);
 	response_status = 0;
 	response_url = NULL;
 	if (error == 0) {
-		response_status = 200;
-		response_url = wb_buffer_string(&final_url);
+		response_status = local_response.status;
+		response_url = wb_buffer_string(&local_response.url);
 	}
 
 	/* The binding copies the bytes before the temporary buffers go away. */
-	done(done_context, error, response_status, response_url, "", bytes.data, bytes.length, BIND_RESPONSE_BASIC);
-	wb_buffer_release(&bytes);
-	wb_buffer_release(&final_url);
+	done(done_context, error, response_status, response_url,
+	    error == 0 ? wb_buffer_string(&local_response.headers) : "",
+	    error == 0 ? local_response.body.data : NULL,
+	    error == 0 ? local_response.body.length : 0U,
+	    BIND_RESPONSE_BASIC);
+	net_response_release(&local_response);
 	wb_buffer_release(&location);
 	return 0;
 }

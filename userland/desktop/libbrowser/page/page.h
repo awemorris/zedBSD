@@ -1016,6 +1016,9 @@ struct page {
 	uint32_t sheets_generation;
 	/* A sheet of a frame's link came or failed (the frames are laid out again, the page's own styling stays). */
 	uint32_t frame_sheets_generation;
+	/* The last state of live iframe windows and sheet generations scanned for pending iframe link events. */
+	uint64_t frame_links_stamp;
+	int frame_links_scanned;
 	/* The number the last external sheet of the table was given (a frame's cascade names the sheets it waits for by theirs). */
 	uint32_t sheet_numbers;
 	uint32_t styled_sheets;
