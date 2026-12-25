@@ -6,8 +6,8 @@
  */
 
 /*
- * The HTML serialization of nodes (ws074-p081): the HTML Standard's
- * "serializing HTML fragments", which innerHTML and outerHTML report.
+ * The HTML serialization of nodes: the HTML Standard's "serializing HTML
+ * fragments", which innerHTML and outerHTML report.
  *
  * An element is written as its tag with its attributes (a value escaped
  * with &amp;, &nbsp;, &quot;, &lt; and &gt;), its children and its end tag;
@@ -16,6 +16,9 @@
  * except inside the elements whose content is raw text (style, script,
  * xmp, iframe, noembed, noframes, plaintext, and noscript when scripting
  * is enabled).  A comment is <!--data-->, a DOCTYPE <!DOCTYPE name>.
+ *
+ * A tree is walked through its parent and sibling links alone, so that its
+ * depth costs no stack.
  */
 
 #include "dom/dom.h"
@@ -26,9 +29,13 @@
 /* The no-break space, which is written as &nbsp;. */
 #define SERIALIZE_NBSP 0x00a0U
 
-static int serialize_node(const struct dom_node *node, int scripting, struct wb_units *out);
 static int serialize_children(const struct dom_node *node, int scripting, struct wb_units *out);
-static int serialize_element(const struct dom_element *element, int scripting, struct wb_units *out);
+static int serialize_tree(const struct dom_node *root, int scripting, struct wb_units *out);
+static const struct dom_node *serialize_first_child(const struct dom_node *node);
+static const struct dom_node *serialize_parent(const struct dom_node *node, const struct dom_node *root);
+static int serialize_start(const struct dom_node *node, int scripting, struct wb_units *out);
+static int serialize_start_tag(const struct dom_element *element, struct wb_units *out);
+static int serialize_end(const struct dom_node *node, struct wb_units *out);
 static int serialize_tag_name(const struct dom_element *element, struct wb_units *out);
 static int serialize_attribute_name(const struct dom_attribute *attribute, struct wb_units *out);
 static int serialize_attribute(const struct dom_attribute *attribute, struct wb_units *out);
@@ -81,8 +88,8 @@ dom_serialize_node(
 {
 	int error;
 
-	/* The node. */
-	error = serialize_node(node, scripting, out);
+	/* The node with its descendants. */
+	error = serialize_tree(node, scripting, out);
 	if (error != 0)
 		return error;
 
@@ -142,7 +149,7 @@ serialize_children(
 
 	/* In order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = serialize_node(child, scripting, out);
+		error = serialize_tree(child, scripting, out);
 		if (error != 0)
 			return error;
 	}
@@ -151,9 +158,120 @@ serialize_children(
 	return 0;
 }
 
-/* Writes one node of any kind. */
+/*
+ * Writes a node and its descendants in document order, walking the tree
+ * through its links, which no script changes while it is written.
+ */
 static int
-serialize_node(
+serialize_tree(
+	const struct dom_node *root,
+	int scripting,
+	struct wb_units *out)
+{
+	const struct dom_node *node;
+	const struct dom_node *child;
+	int error;
+
+	/* Each node from the root on, until the root is ended. */
+	node = root;
+	while (node != NULL) {
+		/* Writes the markup that precedes the node's children. */
+		error = serialize_start(node, scripting, out);
+		if (error != 0)
+			return error;
+
+		/* Goes down when there is a child to write. */
+		child = serialize_first_child(node);
+		if (child != NULL) {
+			node = child;
+			continue;
+		}
+
+		/* Ends the node and each ancestor it ends, then moves to the next sibling. */
+		for (;;) {
+			error = serialize_end(node, out);
+			if (error != 0)
+				return error;
+
+			/* The walk ends with its root, whatever follows the root. */
+			if (node == root) {
+				node = NULL;
+				break;
+			}
+
+			/* A sibling is written next, inside the same parent. */
+			if (node->next != NULL) {
+				node = node->next;
+				break;
+			}
+
+			/* The last child ends its parent too. */
+			node = serialize_parent(node, root);
+		}
+	}
+
+	/* Succeeded: the root and its descendants are written. */
+	return 0;
+}
+
+/*
+ * Reports the first node written inside a node: a template's first content,
+ * else the first child, and none for a void element.
+ */
+static const struct dom_node *
+serialize_first_child(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+	int is_void;
+
+	/* Only an element is void or has contents. */
+	if (node->type != DOM_ELEMENT)
+		return node->first_child;
+
+	/* A void element ends with its start tag, children or not. */
+	element = (const struct dom_element *)node;
+	is_void = dom_element_is_void(element);
+	if (is_void)
+		return NULL;
+
+	/* A template's children are its contents'. */
+	if (element->content != NULL)
+		return element->content->first_child;
+
+	/* Any other element is written with its own children. */
+	return node->first_child;
+}
+
+/*
+ * Reports the node that a walk returns to after a node's last sibling: the
+ * parent, or the template of the contents the node is in.
+ */
+static const struct dom_node *
+serialize_parent(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
+	const struct dom_node *parent;
+	const struct dom_element *host;
+
+	/* A walk that began at a fragment ends there, not at its host. */
+	parent = node->parent;
+	if (parent == root)
+		return parent;
+
+	/* Contents the walk went into from their template lead back to it. */
+	host = dom_fragment_host(parent);
+	if (host != NULL)
+		return &host->node;
+
+	/* Any other parent is a node of the tree. */
+	return parent;
+}
+
+/* Writes what one node of any kind has before its children. */
+static int
+serialize_start(
 	const struct dom_node *node,
 	int scripting,
 	struct wb_units *out)
@@ -166,11 +284,11 @@ serialize_node(
 	/* Chooses by the node's kind. */
 	switch (node->type) {
 	case DOM_ELEMENT:
-		error = serialize_element((const struct dom_element *)node, scripting, out);
+		error = serialize_start_tag((const struct dom_element *)node, out);
 		if (error != 0)
 			return error;
 
-		/* Succeeded: the element and its descendants are written. */
+		/* Succeeded: the start tag is written. */
 		return 0;
 	case DOM_TEXT:
 	case DOM_CDATA_SECTION:
@@ -273,24 +391,17 @@ serialize_node(
 		break;
 	}
 
-	/* A document or a fragment is its children. */
-	error = serialize_children(node, scripting, out);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the node is written. */
+	/* Succeeded: a document or a fragment is only its children and has no markup of its own. */
 	return 0;
 }
 
-/* Writes an element: its start tag, its children or contents, and its end tag unless it is void. */
+/* Writes an element's start tag with its attributes. */
 static int
-serialize_element(
+serialize_start_tag(
 	const struct dom_element *element,
-	int scripting,
 	struct wb_units *out)
 {
 	size_t index;
-	int is_void;
 	int error;
 
 	/* Opens the start tag. */
@@ -315,17 +426,31 @@ serialize_element(
 	if (error != 0)
 		return error;
 
-	/* A void element ends there. */
+	/* Succeeded: the start tag is written. */
+	return 0;
+}
+
+/* Writes what one node has after its children: the end tag of an element that is not void. */
+static int
+serialize_end(
+	const struct dom_node *node,
+	struct wb_units *out)
+{
+	const struct dom_element *element;
+	int is_void;
+	int error;
+
+	/* Only an element has an end tag. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+
+	/* A void element ended with its start tag. */
+	element = (const struct dom_element *)node;
 	is_void = dom_element_is_void(element);
 	if (is_void)
 		return 0;
 
-	/* The children, or a template's contents. */
-	error = dom_serialize_children(&element->node, scripting, out);
-	if (error != 0)
-		return error;
-
-	/* The end tag. */
+	/* Opens the end tag. */
 	error = serialize_ascii("</", out);
 	if (error != 0)
 		return error;
@@ -340,7 +465,7 @@ serialize_element(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the element is written. */
+	/* Succeeded: the element is ended. */
 	return 0;
 }
 
