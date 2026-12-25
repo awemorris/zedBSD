@@ -73,6 +73,7 @@ struct chain_state {
 
 static int add_node(struct zed_rx_chain *chain, const struct zed_rx_pool *pool, const struct zed_rx_node *node, int depth);
 static int add_item(struct zed_rx_chain *chain, int kind, uint32_t value, uint32_t max);
+static int has_group(const struct zed_rx_chain *chain, uint32_t group);
 static int add_optional(struct zed_rx_chain *chain, const struct zed_rx_pool *pool, const struct zed_rx_node *node);
 static int is_atom(const struct zed_rx_node *node);
 static int match_at(struct chain_state *state, size_t at);
@@ -180,7 +181,10 @@ __zed_rx_chain_run(
 		state.allowed = (size_t)-1;
 		if (passed < ((size_t)-1 - ZED_RX_CHAIN_TOTAL) / ZED_RX_CHAIN_RATE)
 			state.allowed = ZED_RX_CHAIN_TOTAL + passed * ZED_RX_CHAIN_RATE;
-		state.allowed = state.allowed > total ? state.allowed - total : 0;
+		if (state.allowed > total)
+			state.allowed -= total;
+		else
+			state.allowed = 0;
 
 		/* One that costs too much is left, with the rest, to the search. */
 		result = match_at(&state, at);
@@ -222,6 +226,8 @@ add_node(
 {
 	size_t i;
 	int fits;
+	int atom;
+	int repeated;
 
 	/* A deep tree is not a line. */
 	if (depth > ZED_RX_CHAIN_DEPTH_MAX)
@@ -234,12 +240,23 @@ add_node(
 	case ZED_RX_CHAR:
 	case ZED_RX_ANY:
 	case ZED_RX_SET:
-		return add_item(chain, ZED_RX_CHAIN_ATOM, pool->inst[node->forward_entry].other, 0);
+		fits = add_item(chain, ZED_RX_CHAIN_ATOM, pool->inst[node->forward_entry].other, 0);
+		return fits;
 	case ZED_RX_ASSERT:
-		return add_item(chain, ZED_RX_CHAIN_ASSERT, (uint32_t)node->value, 0);
+		fits = add_item(chain, ZED_RX_CHAIN_ASSERT, (uint32_t)node->value, 0);
+		return fits;
 	case ZED_RX_BACKREF:
-		return add_item(chain, ZED_RX_CHAIN_REF, (uint32_t)node->value, 0);
+		fits = add_item(chain, ZED_RX_CHAIN_REF, (uint32_t)node->value, 0);
+		return fits;
 	case ZED_RX_GROUP:
+		/*
+		 * A repetition count copies the groups it holds, and the copies
+		 * write the same numbers again: not a line, as a way back would
+		 * have to undo what a later copy wrote.
+		 */
+		repeated = has_group(chain, (uint32_t)node->value);
+		if (repeated != 0)
+			return 0;
 		fits = add_item(chain, ZED_RX_CHAIN_OPEN, (uint32_t)node->value, 0);
 		if (fits != 0)
 			fits = add_node(chain, pool, node->child[0], depth + 1);
@@ -247,7 +264,10 @@ add_node(
 			fits = add_item(chain, ZED_RX_CHAIN_CLOSE, (uint32_t)node->value, 0);
 		return fits;
 	case ZED_RX_CAT:
-		/* The children one after another. */
+		/*
+		 * The children one after another.  A concatenation inside another
+		 * holds no group of its own, so its items may stand flat.
+		 */
 		for (i = 0; i < node->child_count; i++) {
 			fits = add_node(chain, pool, node->child[i], depth + 1);
 			if (fits == 0)
@@ -255,11 +275,14 @@ add_node(
 		}
 		return 1;
 	case ZED_RX_STAR:
-		if (is_atom(node->child[0]) == 0)
+		atom = is_atom(node->child[0]);
+		if (atom == 0)
 			return 0;
-		return add_item(chain, ZED_RX_CHAIN_RUN, pool->inst[node->child[0]->forward_entry].other, ZED_RX_CHAIN_UNLIMITED);
+		fits = add_item(chain, ZED_RX_CHAIN_RUN, pool->inst[node->child[0]->forward_entry].other, ZED_RX_CHAIN_UNLIMITED);
+		return fits;
 	case ZED_RX_OPT:
-		return add_optional(chain, pool, node);
+		fits = add_optional(chain, pool, node);
+		return fits;
 	default:
 		return 0;
 	}
@@ -289,6 +312,24 @@ add_item(
 	return 1;
 }
 
+/* Tells whether the line already opens a group. */
+static int
+has_group(
+	const struct zed_rx_chain *chain,
+	uint32_t group)
+{
+	size_t i;
+
+	/* Each opening item names its group. */
+	for (i = 0; i < chain->count; i++) {
+		if (chain->item[i].kind == ZED_RX_CHAIN_OPEN && chain->item[i].value == group)
+			return 1;
+	}
+
+	/* The group is not in the line. */
+	return 0;
+}
+
 /*
  * Adds a run for the nested optional copies of one atom (e? and {m,n}); returns
  * 0 when the copies are not the same atom.
@@ -305,6 +346,8 @@ add_optional(
 	const struct zed_rx_node *next;
 	unsigned mask;
 	uint32_t count;
+	int atom;
+	int fits;
 
 	/* Walks down the nest, one copy at each level. */
 	first = NULL;
@@ -322,7 +365,8 @@ add_optional(
 		}
 
 		/* Every copy must be the atom of the first. */
-		if (is_atom(copy) == 0)
+		atom = is_atom(copy);
+		if (atom == 0)
 			return 0;
 		if (first == NULL)
 			first = copy;
@@ -333,7 +377,8 @@ add_optional(
 	}
 
 	/* One run of at most that many characters. */
-	return add_item(chain, ZED_RX_CHAIN_RUN, pool->inst[first->forward_entry].other, count);
+	fits = add_item(chain, ZED_RX_CHAIN_RUN, pool->inst[first->forward_entry].other, count);
+	return fits;
 }
 
 /* Tells whether a node takes exactly one character. */
@@ -412,6 +457,7 @@ step_item(
 	zed_rx_code code;
 	size_t width;
 	int result;
+	int takes;
 
 	/* Each item costs a step. */
 	result = spend(state, 1);
@@ -425,16 +471,20 @@ step_item(
 		if (*position >= state->subject->end)
 			return CHAIN_NONE;
 		width = __zed_rx_decode(state->subject->bytes + *position, state->subject->end - *position, &code);
-		if (place_takes(state, current->value, code) == 0)
+		takes = place_takes(state, current->value, code);
+		if (takes == 0)
 			return CHAIN_NONE;
 		*position += width;
 		break;
 	case ZED_RX_CHAIN_RUN:
-		return step_run(state, item, position);
+		result = step_run(state, item, position);
+		return result;
 	case ZED_RX_CHAIN_REF:
-		return step_reference(state, current->value, position);
+		result = step_reference(state, current->value, position);
+		return result;
 	case ZED_RX_CHAIN_ASSERT:
-		return step_assertion(state, current->value, *position);
+		result = step_assertion(state, current->value, *position);
+		return result;
 	case ZED_RX_CHAIN_OPEN:
 		state->group_start[current->value] = *position;
 		state->group_end[current->value] = ZED_RX_UNSET;
@@ -462,13 +512,15 @@ step_run(
 	size_t width;
 	uint32_t taken;
 	int result;
+	int takes;
 
 	/* Takes characters while the place takes them. */
 	current = &state->chain->item[item];
 	begin = *position;
 	for (taken = 0; taken < current->max && *position < state->subject->end; taken++) {
 		width = __zed_rx_decode(state->subject->bytes + *position, state->subject->end - *position, &code);
-		if (place_takes(state, current->value, code) == 0)
+		takes = place_takes(state, current->value, code);
+		if (takes == 0)
 			break;
 		result = spend(state, 1);
 		if (result == CHAIN_LONG)
@@ -503,6 +555,8 @@ step_reference(
 	size_t length;
 	size_t at;
 	int result;
+	int same;
+	int differ;
 
 	/* A group that has not ended matches nothing. */
 	if (state->group_end[group] == ZED_RX_UNSET)
@@ -523,7 +577,8 @@ step_reference(
 				return CHAIN_NONE;
 			from += __zed_rx_decode(subject->bytes + from, to - from, &left);
 			at += __zed_rx_decode(subject->bytes + at, subject->end - at, &right);
-			if (__zed_rx_same(left, right, 1) == 0)
+			same = __zed_rx_same(left, right, 1);
+			if (same == 0)
 				return CHAIN_NONE;
 		}
 		*position = at;
@@ -540,8 +595,11 @@ step_reference(
 		return CHAIN_LONG;
 	if (length > subject->end - at)
 		return CHAIN_NONE;
-	if (length != 0 && memcmp(subject->bytes + from, subject->bytes + at, length) != 0)
-		return CHAIN_NONE;
+	if (length != 0) {
+		differ = memcmp(subject->bytes + from, subject->bytes + at, length);
+		if (differ != 0)
+			return CHAIN_NONE;
+	}
 
 	*position = at + length;
 
@@ -587,12 +645,14 @@ place_takes(
 	zed_rx_code code)
 {
 	const struct zed_rx_scan_place *atom;
+	int takes;
 
 	/* The characters below 128 are in the table; the others are asked of the instruction. */
 	atom = &state->scan->place[place];
 	if (code < 128U)
 		return (int)((atom->ascii[code >> 5] >> (code & 31U)) & 1U);
-	return __zed_rx_inst_takes(&state->pool->inst[atom->inst], state->sets, code);
+	takes = __zed_rx_inst_takes(&state->pool->inst[atom->inst], state->sets, code);
+	return takes;
 }
 
 /*
@@ -629,9 +689,10 @@ back_up(
 	state->after[frame->item] = frame->position;
 
 	/*
-	 * The groups need no undoing: a back reference comes after its group has
-	 * ended, so every group it reads is either older than the run or is ended
-	 * again before it is read.
+	 * The groups need no undoing: each stands only once in the line (add_node
+	 * sees to that) and a back reference comes after its group has ended, so
+	 * every group it reads is either older than the run or is ended again
+	 * before it is read.
 	 */
 
 	/* Succeeded: the line goes on from there. */
@@ -679,7 +740,7 @@ record_match(
 	/* Keeps it. */
 	state->found = 1;
 	state->best_end = end;
-	memcpy(state->best_key, key, sizeof key);
+	memcpy(state->best_key, key, state->chain->count * sizeof key[0]);
 	memcpy(state->best_start_of, state->group_start, sizeof state->group_start);
 	memcpy(state->best_end_of, state->group_end, sizeof state->group_end);
 }

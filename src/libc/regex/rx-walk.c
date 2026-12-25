@@ -424,6 +424,8 @@ find_alive(
 	size_t position;
 	size_t width;
 	uint32_t place;
+	int candidate;
+	int takes;
 
 	/* Walks the characters from the end of the match back to its start. */
 	candidates = walk->last;
@@ -440,9 +442,11 @@ find_alive(
 			/* A character above 127 is asked of each candidate's instruction. */
 			memset(&live, 0, sizeof live);
 			for (place = 0; place < (uint32_t)walk->count; place++) {
-				if (has_place(&candidates, place) == 0)
+				candidate = has_place(&candidates, place);
+				if (candidate == 0)
 					continue;
-				if (__zed_rx_inst_takes(&pool->inst[scan->place[place].inst], sets, code) != 0)
+				takes = __zed_rx_inst_takes(&pool->inst[scan->place[place].inst], sets, code);
+				if (takes != 0)
 					live.word[place >> 5] |= (uint32_t)1U << (place & 31U);
 			}
 		}
@@ -460,7 +464,8 @@ find_alive(
 
 		/* Joins what leads to each live place. */
 		for (place = 0; place < (uint32_t)walk->count; place++) {
-			if (has_place(&live, place) == 0)
+			candidate = has_place(&live, place);
+			if (candidate == 0)
 				continue;
 			candidates.word[0] |= walk->previous[place].word[0];
 			candidates.word[1] |= walk->previous[place].word[1];
@@ -504,7 +509,9 @@ choose_forward(
 			if (position == end) {
 				usable = edge->to == ZED_RX_SCAN_MATCH;
 			} else {
-				usable = edge->to != ZED_RX_SCAN_MATCH && has_place(&alive[position - start], edge->to) != 0;
+				usable = 0;
+				if (edge->to != ZED_RX_SCAN_MATCH)
+					usable = has_place(&alive[position - start], edge->to);
 			}
 			if (usable == 0)
 				continue;
