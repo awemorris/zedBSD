@@ -200,6 +200,7 @@ js_parse_function(
 	struct js_node *function;
 	struct js_node *name;
 	uint32_t state;
+	int reserved;
 
 	/* The node, a declaration or an expression; it keeps the context it is parsed in (an expression after a parenthesis or a ! is likely called at once). */
 	function = js_node_new(parser, JS_NODE_FUNCTION);
@@ -217,6 +218,7 @@ js_parse_function(
 		function->flags |= JS_FLAG_EAGER;
 
 	/* The name, checked where the function is declared, or (an expression's) in the function itself. */
+	name = NULL;
 	if (parser->lexer.token.punctuator != JS_P_LPAREN) {
 		if (declaration) {
 			name = js_parse_identifier_reference(parser);
@@ -240,6 +242,16 @@ js_parse_function(
 	js_enter_function(parser, &saved, flags, 0);
 	js_parse_parameters(parser, function);
 	js_parse_function_body(parser, function);
+
+	/* A strict body makes the function's own name strict too. */
+	if (name != NULL && (function->flags & JS_FLAG_STRICT) != 0U) {
+		reserved = js_word_is_reserved(name->text, name->text_length, 1);
+		if (reserved)
+			js_fail_at(parser, name->line, name->column, "a reserved word cannot be a function name in strict code");
+		js_check_binding_name(parser, name);
+	}
+
+	/* Restores the enclosing context. */
 	parser->context = saved;
 
 	/* Its source text, from its first keyword to its closing brace. */
