@@ -39,6 +39,9 @@ the driver names another rate.
 It then asks the card for a bus of four data lines, and the bus stays on one
 line when the card refuses.
 A high-capacity card is addressed by block and an older one by byte.
+A card whose CSD does not agree with its operating conditions about which of
+the two it is gets refused, since every block would go to a wrong place; one that
+is being initialized again is then tried again.
 The card detect line, where the platform gives one, is only reported in the
 boot log; the card is initialized whatever it says.
 .PP
