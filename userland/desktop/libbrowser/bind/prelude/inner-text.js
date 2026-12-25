@@ -19,7 +19,7 @@
     var rowGroup = { 'table-row-group': 1, 'table-header-group': 1, 'table-footer-group': 1 };
     var styleOf = function (element, cache) {
       var s = cache.get(element);
-      if (s === undefined) { s = g.getComputedStyle(element); cache.set(element, s); }
+      if (s === undefined) { s = GET_COMPUTED_STYLE(element); cache.set(element, s); }
       return s;
     };
     // What these elements hold is for a browser without them (or is a control's value): none of it has a box.
