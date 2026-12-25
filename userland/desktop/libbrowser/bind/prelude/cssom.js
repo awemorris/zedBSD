@@ -709,7 +709,7 @@
       }
       if (name === 'font-family') {
         if (parseQuotedOnly(value) !== null) return value;
-        if (RE_TEST(/^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\s+[a-zA-Z_-][a-zA-Z0-9_-]*)*$/, value)) return value;
+        if (RE_TEST(/^[a-zA-Z_\u0080-\uffff-][a-zA-Z0-9_\u0080-\uffff-]*(?:\s+[a-zA-Z_\u0080-\uffff-][a-zA-Z0-9_\u0080-\uffff-]*)*$/, value)) return value;
         return null;
       }
       if (name === 'font-weight') {

@@ -495,6 +495,7 @@ static void list_unclips(struct list_walk *walk, int count);
 struct list_clipset;
 static void list_inline_clip_to(struct list_walk *walk, struct list_clipset *set, const struct layout_box *block, const struct layout_box *from);
 static int list_inline_paints(const struct layout_box *box, int outline);
+static uint32_t list_side_color(const struct layout_box *box, int side);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_collapsed_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_border_image(struct list_walk *walk, const struct layout_box *box);
@@ -4121,6 +4122,38 @@ list_collapsed_borders(
 	}
 }
 
+/*
+ * Finds the color a side of a box's border is painted from.  As Chromium
+ * does, a side with two shades whose color was left to currentcolor is
+ * shaded from a light gray, not from the text's color, but for a table's
+ * and a cell's (the default <hr>'s and <fieldset>'s lines are so).
+ */
+static uint32_t
+list_side_color(
+	const struct layout_box *box,
+	int side)
+{
+	const struct css_style *style;
+
+	/* A color of its own, and one of a table or a cell. */
+	style = box->style;
+	if ((style->current_colors & (1U << side)) == 0U)
+		return style->border_color[side];
+	if (style->display == CSS_DISPLAY_TABLE || style->display == CSS_DISPLAY_INLINE_TABLE || style->display == CSS_DISPLAY_TABLE_CELL)
+		return style->border_color[side];
+
+	/* The styles of two shades. */
+	switch (style->border_style[side]) {
+	case CSS_BORDER_INSET:
+	case CSS_BORDER_OUTSET:
+	case CSS_BORDER_GROOVE:
+	case CSS_BORDER_RIDGE:
+		return 0xffeeeeeeU;
+	default:
+		return style->border_color[side];
+	}
+}
+
 /* Adds a box's borders around its border box, each side in its style. */
 static void
 list_borders(
@@ -4150,7 +4183,7 @@ list_borders(
 	for (side = 0; side < 4; side++) {
 		edges.side[side] = box->border[side];
 		edges.style[side] = box->style->border_style[side];
-		edges.color[side] = box->style->border_color[side];
+		edges.color[side] = list_side_color(box, side);
 	}
 	list_edges(walk, &edges);
 }
@@ -12375,7 +12408,7 @@ list_round_borders(
 	for (side = 0; side < 4; side++) {
 		edges.side[side] = box->border[side];
 		edges.style[side] = box->style->border_style[side];
-		edges.color[side] = box->style->border_color[side];
+		edges.color[side] = list_side_color(box, side);
 	}
 	list_round_edges(walk, &edges, outer);
 }

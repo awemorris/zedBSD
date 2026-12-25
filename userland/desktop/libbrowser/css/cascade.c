@@ -1286,6 +1286,8 @@ static int cascade_hint_length(struct wb_units *units, const char *property, con
 static int cascade_hint_pixel_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_font_size(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_hr_size(struct wb_units *units, const struct vm_string *value);
+static int cascade_hint_pixels(const struct vm_string *value);
+static int cascade_hint_body_margin(struct wb_units *units, const struct dom_element *element, const char *first, const char *second, const char *before, const char *after);
 static const struct dom_element *cascade_cell_table(const struct dom_element *element);
 static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
 static int cascade_svg_transform_has_units(const char *text);
@@ -9143,30 +9145,10 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "background");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_url(&units, "background-image", value);
-		value = dom_attribute_ascii(element, "marginheight");
-		if (error == 0 && value != NULL) {
-			error = cascade_hint_length(&units, "margin-top", value);
-			if (error == 0)
-				error = cascade_hint_length(&units, "margin-bottom", value);
-		}
-		value = dom_attribute_ascii(element, "topmargin");
-		if (error == 0 && value != NULL) {
-			error = cascade_hint_length(&units, "margin-top", value);
-			if (error == 0)
-				error = cascade_hint_length(&units, "margin-bottom", value);
-		}
-		value = dom_attribute_ascii(element, "marginwidth");
-		if (error == 0 && value != NULL) {
-			error = cascade_hint_length(&units, "margin-left", value);
-			if (error == 0)
-				error = cascade_hint_length(&units, "margin-right", value);
-		}
-		value = dom_attribute_ascii(element, "leftmargin");
-		if (error == 0 && value != NULL) {
-			error = cascade_hint_length(&units, "margin-left", value);
-			if (error == 0)
-				error = cascade_hint_length(&units, "margin-right", value);
-		}
+		if (error == 0)
+			error = cascade_hint_body_margin(&units, element, "topmargin", "marginheight", "margin-top", "margin-bottom");
+		if (error == 0)
+			error = cascade_hint_body_margin(&units, element, "leftmargin", "marginwidth", "margin-left", "margin-right");
 	}
 
 	/* Document body link, vlink, and alink attributes color hyperlinks while keeping :visited out of the script-visible pass. */
@@ -9900,6 +9882,76 @@ cascade_hint_font_size(
 
 	/* Writes the mapped CSS absolute font-size keyword. */
 	error = cascade_hint_ascii(units, sizes[number - 1]);
+	return error;
+}
+
+/* Reads the integer an attribute's value starts with, as pixels: -1 when there is none, the value is missing or it is negative. */
+static int
+cascade_hint_pixels(
+	const struct vm_string *value)
+{
+	size_t index;
+	uint16_t unit;
+	int number;
+
+	/* The white space and the plus sign before it. */
+	if (value == NULL)
+		return -1;
+	index = 0;
+	while (index < value->length && cascade_hint_white(vm_string_at(value, index)))
+		index++;
+	if (index < value->length && vm_string_at(value, index) == '+')
+		index++;
+
+	/* The digits; what follows them is ignored. */
+	number = -1;
+	for (; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		if (number < 0)
+			number = 0;
+		if (number < 1000000)
+			number = number * 10 + (int)(unit - '0');
+	}
+	return number;
+}
+
+/* Appends the two margins of a <body> along one axis, which the last written of the two attributes that name them gives. */
+static int
+cascade_hint_body_margin(
+	struct wb_units *units,
+	const struct dom_element *element,
+	const char *first,
+	const char *second,
+	const char *before,
+	const char *after)
+{
+	char declaration[80];
+	const struct dom_attribute *attribute;
+	size_t index;
+	int margin;
+	int value;
+	int error;
+
+	/* The attributes, in their order; one without a number leaves what another has given. */
+	margin = -1;
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_NONE ||
+		    (!vm_string_equal_ascii(attribute->name, first) &&
+		     !vm_string_equal_ascii(attribute->name, second)))
+			continue;
+		value = cascade_hint_pixels(attribute->value);
+		if (value >= 0)
+			margin = value;
+	}
+	if (margin < 0)
+		return 0;
+
+	/* Both sides. */
+	snprintf(declaration, sizeof(declaration), "%s:%dpx;%s:%dpx;", before, margin, after, margin);
+	error = cascade_hint_ascii(units, declaration);
 	return error;
 }
 

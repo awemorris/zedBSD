@@ -2,7 +2,7 @@
 # Checks <hr> UA defaults (color:gray, margin-inline:auto, overflow:hidden,
 # unicode-bidi:isolate), presentational hints (width, size, align, color,
 # noshade), author overrides (margin:0, border:0, height), <hr> inside flex
-# containers, and post-render single dynamic mutations.
+# containers, post-render single dynamic mutations, and the shades painted.
 # Last line: browser-hr-hints-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-hr-hints-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -119,6 +119,37 @@ requestAnimationFrame(() => setTimeout(() => {
 HTML
 run_js_check dyn-size \
 	"CHK before 2 2|CHK after 2 7"
+
+# 6. The line's two shades: from a light gray while the border's color is left to currentcolor, else from its own color.
+cat > "$work/shades.html" <<'HTML'
+<!DOCTYPE html><style>body{margin:0}body>*{margin:0 0 4px 0;box-sizing:border-box;height:12px}</style>
+<hr style="border-width:5px"><hr style="border-width:5px;border-color:red"><div style="border:5px outset;color:red"></div><div style="border:5px solid;color:red"></div><div style="display:table;width:100%;border:5px inset;color:red"></div>
+HTML
+if timeout 60 "$browser" --render --output="$work/shades.ppm" --width=200 --height=80 "$work/shades.html" > "$work/shades.out" 2>&1; then
+	got=$(/usr/bin/python3 -I - "$work/shades.ppm" <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read()
+pixels = data[-200 * 80 * 3:]
+shades = []
+for row in range(5):
+    for depth in (2, 9):
+        at = ((row * 16 + depth) * 200 + 100) * 3
+        shades.append(pixels[at:at + 3].hex())
+print(' '.join(shades))
+PY
+)
+else
+	got="no render"
+fi
+want="9a9a9a eeeeee ab0000 ff0000 eeeeee 9a9a9a ff0000 ff0000 ab0000 ff0000"
+if [ "$got" = "$want" ]; then
+	echo "PASS shades"
+else
+	echo "FAIL shades"
+	echo "  want: $want"
+	echo "  got:  $got"
+	failed=1
+fi
 
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"

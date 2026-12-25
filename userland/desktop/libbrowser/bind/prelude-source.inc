@@ -7726,7 +7726,7 @@ static const char prelude_source_27[] =
 	"      }\n"
 	"      if (name === 'font-family') {\n"
 	"        if (parseQuotedOnly(value) !== null) return value;\n"
-	"        if (RE_TEST(/^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\\s+[a-zA-Z_-][a-zA-Z0-9_-]*)*$/, value)) return value;\n"
+	"        if (RE_TEST(/^[a-zA-Z_\\u0080-\\uffff-][a-zA-Z0-9_\\u0080-\\uffff-]*(?:\\s+[a-zA-Z_\\u0080-\\uffff-][a-zA-Z0-9_\\u0080-\\uffff-]*)*$/, value)) return value;\n"
 	"        return null;\n"
 	"      }\n"
 	"      if (name === 'font-weight') {\n"
@@ -7765,9 +7765,9 @@ static const char prelude_source_27[] =
 	"        low = STR_LOWER(value);\n"
 	"        if (FONT_STRETCH_KW[low]) return low;\n"
 	"        parts = splitSpaces(value);\n"
-	"        if (parts.length < 1 || parts.length > 2) return null;\n"
-	"        for (i = 0; i < parts.length; i++) {\n";
+	"        if (parts.length < 1 || parts.length > 2) return null;\n";
 static const char prelude_source_28[] =
+	"        for (i = 0; i < parts.length; i++) {\n"
 	"          if (!RE_TEST(/^(?:\\d+(?:\\.\\d+)?|\\.\\d+)%$/, parts[i])) return null;\n"
 	"        }\n"
 	"        return parts.length === 1 ? parts[0] : parts[0] + ' ' + parts[1];\n"
@@ -8133,11 +8133,11 @@ static const char prelude_source_28[] =
 	"      rule = map.get(p.id);\n"
 	"      if (!rule) {\n"
 	"        rule = makeRule(p.src, sheet, null);\n"
-	"        hidden(rule, '_id', p.id);\n"
+	"        hidden(rule, '_id', p.id);\n";
+static const char prelude_source_29[] =
 	"        map.set(p.id, rule);\n"
 	"      }\n"
-	"      return rule;\n";
-static const char prelude_source_29[] =
+	"      return rule;\n"
 	"    }\n"
 	"    var lists = new WeakMap();\n"
 	"    function sheetList(sheet) {\n"

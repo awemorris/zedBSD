@@ -73,6 +73,20 @@ console.log('CHK', getComputedStyle(document.body).margin);
 HTML
 run_js_check margins-2 "CHK 3px 9px"
 
+# The values are read as whole pixels, and the last written of two attributes for one side wins.
+cat > "$work/margin-values.html" <<'HTML'
+<!DOCTYPE html><body><script>
+const names = ['topmargin', 'marginheight', 'leftmargin', 'marginwidth'];
+for (const set of [{topmargin: '5%'}, {topmargin: '4.9px'}, {topmargin: ' +7'}, {topmargin: '-3'}, {topmargin: 'abc'},
+    {topmargin: 12, marginheight: 16}, {marginheight: 17, topmargin: 13}, {leftmargin: 26, marginwidth: 22}, {marginheight: 32, topmargin: 'x'}]) {
+  for (const name of names) document.body.removeAttribute(name);
+  for (const name in set) document.body.setAttribute(name, set[name]);
+  console.log('CHK', getComputedStyle(document.body).margin);
+}
+</script>
+HTML
+run_js_check margin-values "CHK 5px 8px|CHK 4px 8px|CHK 7px 8px|CHK 8px|CHK 8px|CHK 16px 8px|CHK 13px 8px|CHK 8px 22px|CHK 32px 8px"
+
 cat > "$work/margins-3.html" <<'HTML'
 <!DOCTYPE html><body marginwidth=9 leftmargin=2 rightmargin=4 bottommargin=6><script>
 console.log('CHK', getComputedStyle(document.body).margin);
