@@ -9,6 +9,8 @@ KEILAND_BROWSER_SOURCES := $(KEILAND_BROWSER_DIR)/main.c \
 	$(KEILAND_BROWSER_DIR)/shell/present.c \
 	$(KEILAND_BROWSER_DIR)/shell/present-cpu.c \
 	$(KEILAND_BROWSER_DIR)/shell/titlebar.c \
+	$(KEILAND_BROWSER_DIR)/shell/menu.c \
+	$(KEILAND_BROWSER_DIR)/shell/about.c \
 	$(KEILAND_BROWSER_DIR)/shell/keys.c \
 	$(KEILAND_BROWSER_DIR)/shell/touch.c \
 	$(KEILAND_BROWSER_DIR)/shell/mail.c \

@@ -259,13 +259,14 @@ shell_window_drop(
 		kl_window_close(window->kui);
 	window->kui = NULL;
 
-	/* What it queued, its size and the titlebar that heard it. */
+	/* What it queued, its size and the titlebar and the menu that heard it. */
 	window->width = 0U;
 	window->height = 0U;
 	window->resized = 0;
 	window->closed = 0;
 	window->modifiers = 0U;
 	window->titlebar = NULL;
+	window->menu = NULL;
 	window->event_first = 0U;
 	window->event_count = 0U;
 	window->touch_count = 0U;
@@ -378,7 +379,14 @@ window_event(
 		break;
 	case KL_WINDOW_ACTION:
 	case KL_WINDOW_CONTROL_DONE:
-		/* A titlebar's control, for the main loop (titlebar.c). */
+		/* What was chosen in the menu, for the main loop (menu.c): the menu's own actions are above the titlebar's. */
+		if (input->kind == KL_WINDOW_ACTION && input->code >= SHELL_MENU_ACTION) {
+			if (window->menu != NULL)
+				shell_menu_post(window->menu, input);
+			break;
+		}
+
+		/* A titlebar's control, or an item of the menu that shares its action, for the main loop (titlebar.c). */
 		if (window->titlebar != NULL)
 			shell_titlebar_post(window->titlebar, input);
 		break;
