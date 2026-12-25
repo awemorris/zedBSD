@@ -59,6 +59,9 @@
 /* The widest NV12 row an overlay's pixel memory holds, in bytes. */
 #define HVS6_NV12_PITCH_MAX		8160U
 
+/* The rows of a picture read for one output row when it is shrunk as far as a compositor does. */
+#define HVS6_NV12_ROWS			3U
+
 /*
  * How one axis of one channel is scaled: not at all, by the polyphase
  * filter, or by the trapezoid filter.
@@ -217,7 +220,7 @@ static inline uint32_t hvs6_nv12_conversion(uint32_t colour, bool full_range);
 static inline uint32_t hvs6_rgb_overlay_words(const struct hvs6_overlay *overlay, uint32_t memory, uint32_t *words);
 static inline const struct hvs6_version_words *hvs6_version_words(uint32_t version);
 static inline bool hvs6_nv12_fits(uint32_t width, uint32_t height, uint32_t refresh_millihz, uint64_t budget, uint32_t core_hz);
-static inline bool hvs6_nv12_load_fits(uint64_t unscaled_pixels, uint32_t src_width, uint32_t src_height, uint32_t dst_width, uint32_t dst_height, uint32_t refresh_millihz, uint32_t core_hz);
+static inline bool hvs6_nv12_load_fits(uint64_t unscaled_pixels, uint32_t dst_width, uint32_t dst_height, uint32_t refresh_millihz, uint32_t core_hz);
 static inline uint32_t hvs6_nv12_overlay_words(const struct hvs6_overlay *overlay, const struct hvs6_plane_places *places, uint32_t *words);
 static inline uint32_t hvs6_overlay_words(const struct hvs6_overlay *overlay, uint32_t index, const struct hvs6_plane_places *places, uint32_t *words);
 static inline bool hvs6_below_shown(const struct hvs6_overlay *overlays, uint32_t count);
@@ -248,9 +251,12 @@ hvs6_version_words(
 
 /*
  * Tells whether an output of a size and refresh rate can show a page and a
- * 1920x1080 NV12 picture over the whole output below it: the bytes read a
- * second within the budget, and the HVS's cycles within its clock
- * (hvs6_nv12_load_fits).
+ * 1920x1080 NV12 picture below it at any size: the bytes read a second
+ * within the budget, and the HVS's cycles within its clock
+ * (hvs6_nv12_load_fits).  The bytes count the picture read three rows for
+ * each output row, the most a compositor shrinks it vertically; the cycles
+ * a picture over the whole output.  Measured only at 1920x1080 60 Hz; other
+ * modes are not measured.
  */
 static inline bool
 hvs6_nv12_fits(
@@ -261,52 +267,41 @@ hvs6_nv12_fits(
 	uint32_t core_hz)
 {
 	uint64_t pixels;
-	uint64_t rows;
 	uint64_t bytes;
 
-	/* The page's four bytes a pixel and the picture's one and a half, times its vertical reduction rounded up. */
+	/* The page's four bytes a pixel and the picture's one and a half, its rows read three times. */
 	pixels = (uint64_t)width * height;
-	rows = (1080U + (uint64_t)height - 1U) / height;
-	bytes = pixels * 4U + 1920ULL * 1080U * 3U / 2U * rows;
+	bytes = pixels * 4U + 1920ULL * 1080U * 3U / 2U * HVS6_NV12_ROWS;
 	if (bytes * refresh_millihz / 1000U > budget)
 		return false;
 
-	/* The page unscaled, the picture below it filling the output. */
-	return hvs6_nv12_load_fits(pixels, 1920U, 1080U, width, height, refresh_millihz, core_hz);
+	/* The page unscaled, the picture filling the output. */
+	return hvs6_nv12_load_fits(pixels, width, height, refresh_millihz, core_hz);
 }
 
 /*
  * Tells whether the HVS's clock keeps up with planes that show an NV12
  * picture, at the output's refresh rate.  The cycles count the output's
  * pixels of each plane: a cycle for every four of the unscaled planes (given
- * as unscaled_pixels) and of the picture's Y half at its own size, and for
- * every two of a scaled Y half and of the CbCr half, which is always
- * filtered.
+ * as unscaled_pixels) and one for every pixel of the picture, whose CbCr
+ * half is always filtered, so that both halves go at the scaled rate.
  *
- * Procedure referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_plane.c
- * (vc4_plane_calc_load: the pixels a cycle of scaled and unscaled planes).
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/vc4/vc4_plane.c
+ * (vc4_plane_calc_load: two pixels a cycle for each format plane of a plane
+ * that scales either half, four otherwise).
  */
 static inline bool
 hvs6_nv12_load_fits(
 	uint64_t unscaled_pixels,
-	uint32_t src_width,
-	uint32_t src_height,
 	uint32_t dst_width,
 	uint32_t dst_height,
 	uint32_t refresh_millihz,
 	uint32_t core_hz)
 {
-	uint64_t pixels;
 	uint64_t cycles;
 
-	/* The unscaled planes, then the picture's two halves. */
-	pixels = (uint64_t)dst_width * dst_height;
-	cycles = unscaled_pixels / 4U + pixels / 2U;
-	if (src_width == dst_width && src_height == dst_height) {
-		cycles += pixels / 4U;
-	} else {
-		cycles += pixels / 2U;
-	}
+	/* The unscaled planes, then the picture. */
+	cycles = unscaled_pixels / 4U + (uint64_t)dst_width * dst_height;
 
 	/* Succeeded: whether the clock gives that many cycles a second. */
 	return cycles * refresh_millihz / 1000U <= core_hz;

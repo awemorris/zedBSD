@@ -1933,11 +1933,24 @@ wsi_overlay_capabilities(
 	capabilities->maxDstExtent.height = info->max_dst_height;
 
 	/*
-	 * Without scaling up, the shown size is at most the largest source.  A
-	 * plane that scales NV12 pictures only does not scale an RGB swapchain.
+	 * A plane that scales NV12 pictures only does not scale an RGB
+	 * swapchain, which then shows no more of its image than the output
+	 * holds, at its own size (its source may be larger for NV12).
 	 */
-	if ((info->flags & GPU_DISPLAY_OVERLAY_SCALE_UP) == 0U ||
-	    (info->flags & GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY) != 0U) {
+	if ((info->flags & GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY) != 0U) {
+		if (capabilities->maxSrcExtent.width > mode->visibleRegion.width)
+			capabilities->maxSrcExtent.width = mode->visibleRegion.width;
+		if (capabilities->maxSrcExtent.height > mode->visibleRegion.height)
+			capabilities->maxSrcExtent.height = mode->visibleRegion.height;
+		if (capabilities->maxDstExtent.width > capabilities->maxSrcExtent.width)
+			capabilities->maxDstExtent.width = capabilities->maxSrcExtent.width;
+		if (capabilities->maxDstExtent.height > capabilities->maxSrcExtent.height)
+			capabilities->maxDstExtent.height = capabilities->maxSrcExtent.height;
+		return;
+	}
+
+	/* Without scaling up, the shown size is at most the largest source. */
+	if ((info->flags & GPU_DISPLAY_OVERLAY_SCALE_UP) == 0U) {
 		if (capabilities->maxDstExtent.width > info->max_src_width)
 			capabilities->maxDstExtent.width = info->max_src_width;
 		if (capabilities->maxDstExtent.height > info->max_src_height)

@@ -434,7 +434,9 @@ same holds for `GPU_DISPLAY_OVERLAY_INFO`.
   overlay limits, nothing changed. On the Pi 5's VideoCore display a commit (or a
   present) that cannot be recorded for now, because every place for replaced
   images waits for an adoption or other records kept coming, fails with `EAGAIN`,
-  nothing changed; the same call a refresh later may succeed. With
+  nothing changed; the same call a refresh later may succeed (with a
+  `signal_fd`, the failed call has signaled that fence with the error, so it is
+  reset before it is named again). With
   `GPU_DISPLAY_COMMIT_WAIT` the driver bounds
   the wait for adoption (about 100 ms on VideoCore) and fails with `ETIMEDOUT`; the
   record was already made and is not undone, no result is written back, the output
@@ -457,7 +459,10 @@ program (the compositor falls back to drawing the video). The first overlay does
 not report NV12 yet (its colour and place on the screen are being confirmed);
 when it does, it will report `GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY` with its
 scaling, and only where a page and a 1920x1080 picture fit the output's bandwidth
-and the HVS's clock. The HVS of the early Pi 5 boards (C0) is driven by its own
+and the HVS's clock. Plane 1 then takes an NV12 source up to 4096 by 4096, even
+larger than the output; an RGB picture on it is no larger than the output. The
+bandwidth test reads the picture's rows three times an output row, and has been
+measured only at 1920x1080 60 Hz. The HVS of the early Pi 5 boards (C0) is driven by its own
 plane words and colour-conversion tables; it has not been verified on real
 hardware. On such a board, the compositor's `--no-overlay` keeps every video
 composed (added to its line in `/etc/keiland/session`).

@@ -4226,6 +4226,7 @@ display_commit_busy_wait(
 {
 	struct gpu_display_wait wait;
 	struct timespec pause;
+	int status;
 
 	/* The record before frees the places of the images it replaced when it is adopted. */
 	if (plane->recorded_sequence > plane->adopted) {
@@ -4235,7 +4236,9 @@ display_commit_busy_wait(
 		wait.lease = plane->identifier;
 		wait.sequence = plane->recorded_sequence;
 		wait.timeout_ns = plane->refresh_ns;
-		(void)ioctl(plane->connection->fd, GPU_DISPLAY_WAIT, &wait);
+		status = ioctl(plane->connection->fd, GPU_DISPLAY_WAIT, &wait);
+		if (status == 0)
+			display_overlay_adopted_locked(plane, wait.completed_sequence);
 		return;
 	}
 

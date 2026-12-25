@@ -1700,8 +1700,7 @@ picture_load_fits(
 	}
 
 	/* Succeeded: whether those and the picture fit the clock. */
-	fits = hvs6_nv12_load_fits(pixels, picture->src_width, picture->src_height,
-				   picture->dst_width, picture->dst_height,
+	fits = hvs6_nv12_load_fits(pixels, picture->dst_width, picture->dst_height,
 				   display->refresh_millihz, display->console_core_hz);
 	return fits;
 }

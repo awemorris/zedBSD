@@ -905,8 +905,15 @@ log_colour_state(
 		values[index] = kern_mmio_read32(hvs + block + channel_words[index]);
 	values[3] = kern_mmio_read32(hvs + 0x008U);
 	values[4] = kern_mmio_read32(hvs + 0x00cU);
-	kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x %08x lbm %u ubm %u\n",
-		  display->version, display->channel, values[0], values[1], values[2], values[3], values[4]);
+
+	/* C0's background is one word, D0's two (C0's next word is its list pointer). */
+	if (display->version == HVS_VERSION_D0) {
+		kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x %08x lbm %u ubm %u\n",
+			  display->version, display->channel, values[0], values[1], values[2], values[3], values[4]);
+	} else {
+		kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x lbm %u ubm %u\n",
+			  display->version, display->channel, values[0], values[1], values[3], values[4]);
+	}
 
 	/* C0 keeps its colour conversion elsewhere; only D0's state is logged here. */
 	if (display->version != HVS_VERSION_D0)

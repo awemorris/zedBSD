@@ -643,7 +643,10 @@ It fails with
 when the planes would exceed the output's bandwidth or the overlay limits, with
 .B EAGAIN
 when a fence has not been taken by its driver, or when the output cannot record
-the state for now (nothing changed; the same call a refresh later may succeed),
+the state for now (nothing changed; the same call a refresh later may succeed,
+after a
+.I signal_fd
+fence, which the failed call has signaled with the error, is reset),
 and with
 .B ETIMEDOUT
 when adoption did not come, after which the images stay borrowed by the output
