@@ -23,6 +23,8 @@
 #include "html/html.h"
 #include "xml/dom.h"
 
+#include <stdlib.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -60,7 +62,7 @@ static int markup_xml_append_escaped(struct wb_units *out, const uint16_t *units
 static int markup_xml_seen(const struct wb_vector *seen, const struct vm_string *prefix);
 static int markup_xml_scopes(struct dom_element *context, struct wb_units *out);
 static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots);
-static void markup_mark_scripts(struct dom_node *node, int depth, int started);
+static void markup_mark_scripts(struct dom_node *node, int started);
 static int markup_body(struct bind_window *window, struct dom_document *document, struct dom_element **context);
 static int markup_context(struct bind_window *window, struct dom_node *node, struct dom_element **context);
 static int markup_position(struct vm_realm *realm, const char *operation, vm_value value, int *position);
@@ -301,7 +303,7 @@ bind_markup_contextual_fragment(
 	status = markup_parse(realm, context, text, 0, fragment);
 	if (status != 0)
 		return status;
-	markup_mark_scripts(*fragment, 0, 0);
+	markup_mark_scripts(*fragment, 0);
 
 	/* Succeeded: the fragment. */
 	return 0;
@@ -1068,7 +1070,7 @@ markup_parse(
 	vm_heap_remove_root(realm->heap, &context_root);
 
 	/* Fragment-created scripts are inert, including after they are moved later. */
-	markup_mark_scripts(made, 0, 1);
+	markup_mark_scripts(made, 1);
 
 	/* Succeeded: the fragment. */
 	*fragment = made;
@@ -1371,7 +1373,7 @@ markup_parse_xml(
 		return status;
 
 	/* Fragment-created scripts are inert unless the caller clears the flag. */
-	markup_mark_scripts(made, 0, 1);
+	markup_mark_scripts(made, 1);
 
 	/* Succeeded: the XML fragment. */
 	*fragment = made;
@@ -1386,35 +1388,84 @@ markup_parse_xml(
 static void
 markup_mark_scripts(
 	struct dom_node *node,
-	int depth,
 	int started)
 {
+	struct dom_node *inline_roots[32];
+	struct dom_node **roots;
+	struct dom_node **grown;
+	size_t count;
+	size_t capacity;
+	struct dom_node *root;
+	struct dom_node *walk;
 	struct dom_element *element;
-	struct dom_node *child;
 	int script;
 
-	/* Stops at the parser's maximum nesting. */
-	if (depth > 512)
+	if (node == NULL)
 		return;
 
-	/* A script in the fragment is already started and remains inert, unless the caller wants it to run. */
-	script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
-	if (script) {
-		node->flags |= DOM_NODE_SCRIPT_STARTED | DOM_NODE_SCRIPT_ORDERED;
-		if (!started)
-			node->flags &= ~(uint32_t)DOM_NODE_SCRIPT_STARTED;
+	roots = inline_roots;
+	capacity = sizeof(inline_roots) / sizeof(inline_roots[0]);
+	count = 0;
+	roots[count++] = node;
+
+	/* Walks each root tree iteratively without a depth cap, queuing template contents and shadow roots. */
+	while (count > 0U) {
+		root = roots[--count];
+		walk = root;
+		while (walk != NULL) {
+			/* A script in the fragment is already started and remains inert, unless the caller wants it to run. */
+			script = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_SCRIPT);
+			if (script) {
+				walk->flags |= DOM_NODE_SCRIPT_STARTED | DOM_NODE_SCRIPT_ORDERED;
+				if (!started)
+					walk->flags &= ~(uint32_t)DOM_NODE_SCRIPT_STARTED;
+			}
+
+			/* Queues a template's separate contents and any attached shadow tree. */
+			if (walk->type == DOM_ELEMENT) {
+				struct dom_node *extra[2];
+				size_t i;
+
+				element = (struct dom_element *)walk;
+				extra[0] = element->content;
+				extra[1] = element->shadow_root;
+				for (i = 0; i < 2U; i++) {
+					if (extra[i] == NULL)
+						continue;
+					if (count == capacity) {
+						size_t next_cap;
+
+						next_cap = capacity * 2U;
+						if (roots == inline_roots) {
+							grown = malloc(next_cap * sizeof(*grown));
+							if (grown != NULL)
+								memcpy(grown, inline_roots, count * sizeof(*grown));
+						} else {
+							grown = realloc(roots, next_cap * sizeof(*grown));
+						}
+						if (grown == NULL)
+							continue;
+						roots = grown;
+						capacity = next_cap;
+					}
+					roots[count++] = extra[i];
+				}
+			}
+
+			if (walk->first_child != NULL) {
+				walk = walk->first_child;
+				continue;
+			}
+			while (walk != root && walk->next == NULL)
+				walk = walk->parent;
+			if (walk == root)
+				break;
+			walk = walk->next;
+		}
 	}
 
-	/* Marks ordinary children, a template's separate contents and a shadow tree. */
-	for (child = node->first_child; child != NULL; child = child->next)
-		markup_mark_scripts(child, depth + 1, started);
-	if (node->type == DOM_ELEMENT) {
-		element = (struct dom_element *)node;
-		if (element->content != NULL)
-			markup_mark_scripts(element->content, depth + 1, started);
-		if (element->shadow_root != NULL)
-			markup_mark_scripts(element->shadow_root, depth + 1, started);
-	}
+	if (roots != inline_roots)
+		free(roots);
 }
 
 /*
