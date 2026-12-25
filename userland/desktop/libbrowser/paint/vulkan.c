@@ -2549,19 +2549,24 @@ gpu_layer_fallback(
 /*
  * Asks for a smaller picture of a group that had no room: one of only the part
  * that is seen (cut), then one of half the texels along each axis, up to limit
- * pixels a texel.  Returns nonzero when there is one to try.
+ * pixels a texel.  filtered says the group has filters.  Returns nonzero when
+ * there is one to try.
  */
 static int
 gpu_layer_smaller(
 	struct paint_gpu *gpu,
+	int filtered,
 	uint32_t limit,
 	int *cut,
 	uint32_t *scale)
 {
-	/* A frame that has all the pictures it may take, or all its filters may take, has no room for a smaller one either. */
-	if (gpu->layers != NULL &&
-	    (gpu->layers->taken >= PAINT_GPU_LAYERS_FRAME || gpu->layers->blocks >= LAYER_BLOCKS_MAX ||
-	     gpu->layers->temps >= LAYER_TEMPS_FRAME || gpu->layers->quads >= LAYER_STAGE_QUADS_MAX))
+	/* A frame that has all the pictures it may take has no room for a smaller one either. */
+	if (gpu->layers != NULL && gpu->layers->taken >= PAINT_GPU_LAYERS_FRAME)
+		return 0;
+
+	/* Nor, for a group with filters, one that has taken all that filters may take (a group without them takes none of that). */
+	if (filtered && gpu->layers != NULL &&
+	    (gpu->layers->blocks >= LAYER_BLOCKS_MAX || gpu->layers->temps >= LAYER_TEMPS_FRAME || gpu->layers->quads >= LAYER_STAGE_QUADS_MAX))
 		return 0;
 
 	/* The part that is seen looks the same. */
@@ -3169,7 +3174,7 @@ retry:
 	error = layer_take(gpu, key, texel_width, texel_height, text, &layer, &cached);
 	if (error != 0) {
 		/* A smaller picture may have room. */
-		if (error == ENOMEM && gpu_layer_smaller(gpu, limit, &cut, &scale))
+		if (error == ENOMEM && gpu_layer_smaller(gpu, filtered, limit, &cut, &scale))
 			goto retry;
 
 		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) apart.  The frame is not drawn again from its record, as a later frame may have the room. */
@@ -3252,7 +3257,7 @@ retry:
 				layer_give_back(gpu, job.under);
 
 			/* A smaller picture leaves more room for the passes, and its shadow's fits the largest picture. */
-			if ((error == ENOMEM || error == EINVAL) && gpu_layer_smaller(gpu, limit, &cut, &scale))
+			if ((error == ENOMEM || error == EINVAL) && gpu_layer_smaller(gpu, filtered, limit, &cut, &scale))
 				goto retry;
 			gpu_layer_fallback(keep, outcome);
 			return 0;
