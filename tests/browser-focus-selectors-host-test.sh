@@ -235,6 +235,33 @@ expect("label.click() focuses as a script does", ring("labelclick", '$("lb").cli
 expect("a script's focus() of a text field shows none after focusVisible false",
        ring("field", '$("tx").focus({focusVisible:false});say(now());', keys=["a"]), ["tx FW", "key tx FW"])
 
+# K: a script's focus() after a press that leaves nothing focused goes by how the last element got the focus.  The
+# press is on the plain block (315 down); b2 is focused by the script after it.
+EMPTY = "press@50:%d" % place("pl")[1]
+
+
+def left(name, script, wanted, click=None, keys=(), press=1, target="b2"):
+    told = ('var n=0;document.addEventListener("mouseup",function(e){if(e.target.id==="pl"&&++n===%d)'
+            'setTimeout(function(){$("%s").focus();say("script "+now())},0)});' % (press, target))
+    got = ring("left-" + name, script + told, click=click, keys=tuple(keys) + (EMPTY,) * press)
+    expect("after %s and a press on nothing, a script's focus()" % name.replace("-", " "),
+           [line for line in got if line.startswith("script ")], ["script " + wanted])
+
+
+left("a-script-focus", '$("bt").focus();', "b2 FVW")
+left("a-script-focus-twice", '$("bt").focus();', "b2 FVW", press=2)
+left("a-script-focus-of-a-field", '$("tx").focus();', "b2 FVW")
+left("a-hidden-script-focus", '$("bt").focus({focusVisible:false});', "b2 FVW")
+left("a-script-focus-and-a-key", '$("bt").focus();', "b2 FVW", keys=["a"])
+left("a-mouse-focus", '', "b2 FW", click=place("bt"))
+left("a-mouse-focus-and-a-key", '', "b2 FW", click=place("bt"), keys=["a"])
+left("a-mouse-focus-and-a-script-focus",
+     'document.addEventListener("click",function(){$("b2").focus()},{once:true});', "bt FW", click=place("bt"),
+     target="bt")
+left("a-label-click", '', "b2 FW", click=place("lb"))
+left("Tab", '', "b2 FVW", keys=["Tab"])
+left("a-mouse-focus-and-Tab", '', "bt FVW", click=place("bt"), keys=["Tab"], target="bt")
+
 # J: :hover, like :focus-within, ends at an element in the top layer of its document.
 BOX = 'position:fixed;left:0;top:0;margin:0;border:0;padding:0;width:100px;height:50px'
 TOLD = 'document.addEventListener("mouseup",function(){setTimeout(function(){say(H(all("html body par pp dl")))},0)});'

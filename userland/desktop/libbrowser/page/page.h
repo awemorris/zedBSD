@@ -1185,8 +1185,10 @@ struct page {
 	/* Whether a box of the page's layout, or of an iframe's it shows, has a touch-action other than auto or is a slider's (set when the layouts are built). */
 	int touch_actions_used;
 	int focus_visible;
-	/* Whether the last thing that moved the focus was a press of the mouse, after which a script's focus() shows no ring (a key clears it). */
+	/* Whether a script's focus() shows no ring: a press of the mouse that moves the focus sets it from focus_by_mouse, a key clears it. */
 	int focus_from_mouse;
+	/* Whether an element last got the focus from the mouse (a press or a label's click) rather than from Tab; 0 before either. */
+	int focus_by_mouse;
 	/* Whether the focused element got the focus with focus({focusVisible: false}), so that a key does not show its ring. */
 	int focus_ring_off;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */

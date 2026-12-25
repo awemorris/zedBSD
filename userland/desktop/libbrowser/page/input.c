@@ -558,10 +558,16 @@ input_focus_node(
 		node = NULL;
 	}
 
-	/* A press that moves the focus (to another element, or from one to nothing) is the mouse's doing from now on. */
+	/*
+	 * A press that moves the focus decides what a later script focus() shows: a press that gives an element the focus is
+	 * the mouse's doing, and one that leaves nothing focused goes by how the last element got the focus.
+	 */
 	focused = input_focused(page);
-	if (node != (focused != NULL ? &focused->node : NULL))
-		page->focus_from_mouse = 1;
+	if (node != (focused != NULL ? &focused->node : NULL)) {
+		if (node != NULL)
+			page->focus_by_mouse = 1;
+		page->focus_from_mouse = page->focus_by_mouse;
+	}
 
 	/* The focus moves, and its listeners may move it on: the origin of the document the person pressed is noted before. */
 	pressed = *page_document_origin(page, document);
@@ -712,6 +718,9 @@ page_focus_move(
 	} else if (backward && index > 0) {
 		chosen = &stops[index - 1U];
 	}
+
+	/* The keyboard gives the focus now: a press that later leaves nothing focused does not make it the mouse's. */
+	page->focus_by_mouse = 0;
 
 	/* The focus moves there, with its ring: an element, an iframe's document, a frame of another agent, or past the end the page's document. */
 	if (chosen == NULL) {
@@ -1645,8 +1654,10 @@ page_focus_host(
 	}
 
 	/* The ring: as focusVisible asked, else none for a label's click and after a press of the mouse; a control that takes text or a select shows it anyway. */
-	if (how == BIND_FOCUS_MOUSE)
+	if (how == BIND_FOCUS_MOUSE) {
+		page->focus_by_mouse = 1;
 		page->focus_from_mouse = 1;
+	}
 	visible = !page->focus_from_mouse;
 	if (how == BIND_FOCUS_SHOWN)
 		visible = 1;
