@@ -16750,19 +16750,29 @@ cascade_attribute_matches(
 	uint16_t a;
 	uint16_t b;
 
+	(void)html_type;
+
 	/* Existence alone. */
 	if (simple->match == CSS_MATCH_EXISTS)
 		return 1;
 	wanted = simple->value;
 
-	/* Keep existing list matching for other attributes outside this HTML type change. */
-	if (simple->match == CSS_MATCH_INCLUDES && !html_type)
+	/* Case-sensitive list matching uses the fast class-list walker. */
+	if (simple->match == CSS_MATCH_INCLUDES && !insensitive)
 		return cascade_has_class(value, wanted);
 
 	/* Compares at the place the kind of match asks for. */
 	length = wanted->length;
-	if (simple->match == CSS_MATCH_INCLUDES && length == 0)
-		return 0;
+	if (simple->match == CSS_MATCH_INCLUDES) {
+		/* An empty value or one containing CSS whitespace never matches a word list. */
+		if (length == 0)
+			return 0;
+		for (index = 0; index < length; index++) {
+			b = vm_string_at(wanted, index);
+			if (b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r')
+				return 0;
+		}
+	}
 	if (simple->match == CSS_MATCH_EQUAL && value->length != length)
 		return 0;
 	if (value->length < length)
