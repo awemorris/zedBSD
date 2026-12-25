@@ -3560,9 +3560,9 @@ heap_settle_weak(
 	 * Without the list, walks have the weak cells visited until one marks
 	 * nothing, with a new index after as many as the rounds above (a walk
 	 * may add an entry again, which does no harm), and one more has them
-	 * cleared.  A cell that a tracer and its
-	 * own trace hand over is cleared twice, as it is when it is in the list
-	 * twice: the second time finds nothing unmarked left to drop.
+	 * cleared.  A cell that a tracer and its own trace hand over is cleared
+	 * twice, as it is when it is in the list twice: the second time finds
+	 * nothing unmarked left to drop.
 	 */
 	if (heap->weak_lost) {
 		wb_vector_clear(&heap->weak);
