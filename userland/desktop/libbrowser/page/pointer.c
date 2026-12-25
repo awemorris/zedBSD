@@ -673,7 +673,8 @@ pointer_chain(
 
 /*
  * Lists the elements around a node in the flat tree, the node first, going on from a document to the iframe that shows it
- * (in the page's agent); at most PAGE_POINTER_CHAIN_MAX of them, the outer ones left out.  Returns their count.
+ * (in the page's agent); those of a document end at one in the top layer.  At most PAGE_POINTER_CHAIN_MAX of them, the
+ * outer ones left out.  Returns their count.
  */
 static size_t
 pointer_user_chain(
@@ -688,6 +689,7 @@ pointer_user_chain(
 	size_t count;
 	size_t at;
 	int shown;
+	int top;
 
 	/* Each document from the node's up to the page's own. */
 	count = 0;
@@ -701,6 +703,11 @@ pointer_user_chain(
 				continue;
 			items[count] = (struct dom_element *)chain[at];
 			count++;
+
+			/* One in the top layer is the last of its document. */
+			top = pointer_top_layer((const struct dom_element *)chain[at]);
+			if (top)
+				break;
 		}
 
 		/* On to the iframe that shows the document (the page's own has none). */

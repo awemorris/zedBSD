@@ -24,7 +24,7 @@ failures = 0
 
 # A rule for every element of a tree, shadow trees too, so that an element's computed style tells its states.
 STATES = ('*:focus{min-width:1px}*:focus-visible{min-height:1px}*:focus-within{max-width:999px}'
-          '*:hover{text-indent:1px}')
+          '*:hover{outline-offset:3px}')
 
 # T: the letters of an element; S: the named elements that have any; say: a line of the console.
 COMMON = ('var log=[];function say(s){log.push(s);console.log(s)}'
@@ -33,7 +33,9 @@ COMMON = ('var log=[];function say(s){log.push(s);console.log(s)}'
           'function S(l){return l.map(function(p){var t=T(p[1]);return t?p[0]+":"+t:""}).filter(Boolean).join(" ")}'
           'function $(i){return document.getElementById(i)}'
           'function red(i){return getComputedStyle($(i)).color.split(/[(,]/)[1]}'
-          'function all(s){return s.split(" ").map(function(i){return [i,$(i)]})}')
+          'function all(s){return s.split(" ").map(function(i){return [i,$(i)]})}'
+          'function H(l){return l.filter(function(p){return getComputedStyle(p[1]).outlineOffset==="3px"})'
+          '.map(function(p){return p[0]}).join(" ")}')
 
 
 def check(ok, what):
@@ -232,6 +234,25 @@ expect("a label the mouse pressed focuses without a ring", ring("label", '', cli
 expect("label.click() focuses as a script does", ring("labelclick", '$("lb").click();say(now())'), ["ck FVW"])
 expect("a script's focus() of a text field shows none after focusVisible false",
        ring("field", '$("tx").focus({focusVisible:false});say(now());', keys=["a"]), ["tx FW", "key tx FW"])
+
+# J: :hover, like :focus-within, ends at an element in the top layer of its document.
+BOX = 'position:fixed;left:0;top:0;margin:0;border:0;padding:0;width:100px;height:50px'
+TOLD = 'document.addEventListener("mouseup",function(){setTimeout(function(){say(H(all("html body par pp dl")))},0)});'
+got = run("hover-popover", '#pp{' + BOX + '}',
+    '<div id=par><div id=pp popover></div><dialog id=dl></dialog></div>', TOLD + '$("pp").showPopover();', click=(20, 20))
+expect(":hover in a shown popover", got, ["pp"])
+got = run("hover-modal", '#dl{' + BOX + '}',
+    '<div id=par><div id=pp></div><dialog id=dl></dialog></div>', TOLD + '$("dl").showModal();', click=(20, 20))
+expect(":hover in a modal dialog", got, ["dl"])
+got = run("hover-shown", '#dl{' + BOX + '}',
+    '<div id=par><div id=pp></div><dialog id=dl></dialog></div>', TOLD + '$("dl").show();', click=(20, 20))
+expect(":hover in a dialog that is not modal", got, ["html body par dl"])
+got = run("hover-frame", 'iframe{border:0;position:fixed;left:0;top:0;width:100px;height:50px}',
+    '<iframe id=fr srcdoc="<style>' + STATES + '#pp{' + BOX + '}</style><body id=ib><div id=pp popover></div>"></iframe>',
+    'window.onload=function(){var d=$("fr").contentDocument,pp=d.getElementById("pp");pp.showPopover();'
+    'd.addEventListener("mouseup",function(){setTimeout(function(){'
+    'say(H(all("body fr"))+" / "+H([["ib",d.body],["pp",pp]]))},0)})}', click=(20, 20))
+expect(":hover in a popover of an iframe stays on the iframe outside", got, ["body fr / pp"])
 
 print("browser-focus-selectors-host-test: " + ("FAIL" if failures else "PASS"))
 sys.exit(1 if failures else 0)
