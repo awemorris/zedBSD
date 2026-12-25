@@ -1365,7 +1365,7 @@ canvas_write(
 /*
  * Makes new pixels for a surface as img_bitmap_create does.  When memory is
  * short the surface's reclaim, if it has one, is asked for some, and the
- * pixels are tried once more.
+ * pixels are tried once more when it says so.
  */
 static int
 canvas_create_pixels(
@@ -1374,6 +1374,7 @@ canvas_create_pixels(
 	int width,
 	int height)
 {
+	int again;
 	int error;
 
 	/* The first try. */
@@ -1385,9 +1386,14 @@ canvas_create_pixels(
 	if (surface->reclaim == NULL)
 		return error;
 
-	/* What it can give back, and the second try. */
-	surface->reclaim(surface->reclaim_context);
+	/* What it can give back, when it has anything to give. */
+	again = surface->reclaim(surface->reclaim_context);
+	if (!again)
+		return error;
+
+	/* The second try, and the maker told how it went. */
 	error = img_bitmap_create(bitmap, width, height);
+	surface->retried(surface->reclaim_context, error);
 	if (error != 0)
 		return error;
 

@@ -1969,10 +1969,12 @@ int bind_canvas_natives(struct vm_realm *realm, struct vm_object *natives);
  * that lets go of its pictures tells 0, in its finalizer too (canvas.c).
  */
 void bind_external_tell(struct vm_heap *heap, size_t *told, size_t now);
-/* Collects the heap (context) when memory for pixels is short; a canvas surface's reclaim (canvas.c). */
-void bind_reclaim(void *context);
+/* Collects for pixels that cannot be had, unless a failed try before rests it; a canvas surface's reclaim (context: struct bind_canvas_reclaim) (canvas.c). */
+int bind_reclaim(void *context);
+/* Takes how the try after bind_reclaim went; a canvas surface's retried (canvas.c). */
+void bind_reclaim_retried(void *context, int error);
 /* Tells whether an allocation that failed with error is to be tried once more, after a collection when it was short of memory (canvas.c). */
-int bind_reclaim_retry(struct vm_heap *heap, int error);
+int bind_reclaim_retry(struct bind_canvas_reclaim *record, int error);
 struct bind_image_bitmap *bind_image_bitmap_of(vm_value value);
 int bind_image_bitmap_make(struct vm_realm *realm, struct img_bitmap *taken, int origin_clean, vm_value *result);
 int bind_image_bitmap_clone(struct vm_realm *realm, const struct bind_image_bitmap *image, vm_value *result);

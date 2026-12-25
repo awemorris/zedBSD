@@ -351,11 +351,13 @@ struct canvas_surface {
 	struct vec_coverage cover;
 	struct vec_coverage scratch;
 	/*
-	 * Called once when memory for new pixels cannot be had, before one more try (NULL: no second try), with
-	 * reclaim_context: the maker's way to get memory back.  This module knows nothing of what it does, but it may end
-	 * other surfaces, so none of them is held across it.
+	 * Called when memory for new pixels cannot be had, with reclaim_context: the maker's way to get memory back
+	 * (NULL: no second try).  It answers 1 when one more try is worth making, and retried is then told what that try
+	 * returned.  This module knows nothing of what they do, but reclaim may end other surfaces, so none of them is
+	 * held across it.
 	 */
-	void (*reclaim)(void *context);
+	int (*reclaim)(void *context);
+	void (*retried)(void *context, int error);
 	void *reclaim_context;
 };
 

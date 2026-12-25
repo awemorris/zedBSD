@@ -27,7 +27,10 @@
  * The pixels and records of the pictures are memory outside the heap, which
  * the cells that own them tell it of (bind_external_tell), so that the dead
  * canvases bring a collection; where pixels cannot be had, the heap is
- * collected and they are tried once more (bind_reclaim).
+ * collected and they are tried once more (bind_reclaim).  When they still
+ * cannot be had, no collection is run for them for a while, so that drawing
+ * into such a canvas again and again does not collect the whole heap each
+ * time.
  *
  * The prelude (prelude/canvas.js) makes what is easier to say in script:
  * ImageData, TextMetrics, measureText, getImageData, putImageData,
@@ -73,6 +76,7 @@
  *   Path2D instead of its current path.
  */
 
+#include "base/os-time.h"
 #include "bind/canvas-offscreen.h"
 #include "bind/internal.h"
 #include "canvas/canvas.h"
@@ -92,6 +96,10 @@
 /* The size a canvas has when its attribute is absent or not a number. */
 #define CANVAS_DEFAULT_WIDTH 300
 #define CANVAS_DEFAULT_HEIGHT 150
+
+/* After a collection for pixels that still did not get them, how many times as long as it took passes before the next, and the least that passes (1 ms). */
+#define BIND_RECLAIM_REST_TIMES 10U
+#define BIND_RECLAIM_REST_LEAST_NS 1000000U
 
 /*
  * A canvas's 2D context: the picture and what the script chose when it
@@ -452,34 +460,88 @@ bind_external_tell(
 }
 
 /*
- * Collects the heap when memory for pixels is short: dead canvases give
- * their pixels back.  A heap that may not be collected here (lent, or
- * collecting) does nothing.
+ * Collects the heap of a record (context, struct bind_canvas_reclaim; NULL:
+ * nothing is done) when memory for pixels is short: dead canvases give their
+ * pixels back.  Returns 1 when the allocation is to be tried once more, and
+ * bind_reclaim_retried then told how it went; 0 while the record rests after
+ * a collection that did not bring enough back.  A heap that may not be
+ * collected here (lent, or collecting) does nothing.
  */
-void
+int
 bind_reclaim(
 	void *context)
 {
-	/* The pictures of the dead are freed as their cells are. */
-	vm_heap_collect(context);
+	struct bind_canvas_reclaim *record;
+	uint64_t start;
+	uint64_t end;
+
+	/* A window whose host keeps no record of them runs none. */
+	record = context;
+	if (record == NULL)
+		return 0;
+
+	/* Resting after a collection that did not bring enough back. */
+	start = wb_os_monotonic_ns();
+	if (start < record->rest_until_ns)
+		return 0;
+
+	/* The pictures of the dead are freed as their cells are; how long it took sets the rest a failure earns. */
+	vm_heap_collect(record->heap);
+	end = wb_os_monotonic_ns();
+	record->took_ns = end - start;
+
+	/* Succeeded: what could be given back was. */
+	return 1;
+}
+
+/*
+ * Takes how the try after bind_reclaim went.  One that still found no memory
+ * starts a rest, many times as long as the collection, so that collecting
+ * stays a small part of the time of a page whose pictures cannot be had.
+ * One that succeeded leaves nothing to forget: no collection runs during a
+ * rest, so the next shortage collects at once.
+ */
+void
+bind_reclaim_retried(
+	void *context,
+	int error)
+{
+	struct bind_canvas_reclaim *record;
+	uint64_t now;
+	uint64_t rest;
+
+	/* Only memory that stayed short is remembered. */
+	if (error != ENOMEM)
+		return;
+
+	/* The rest, never so short that a clock too coarse to see the collection leaves every call collecting. */
+	record = context;
+	rest = record->took_ns * BIND_RECLAIM_REST_TIMES;
+	if (rest < BIND_RECLAIM_REST_LEAST_NS)
+		rest = BIND_RECLAIM_REST_LEAST_NS;
+	now = wb_os_monotonic_ns();
+	record->rest_until_ns = now + rest;
 }
 
 /*
  * Tells whether an allocation that failed with error is to be tried once
- * more: one that was short of memory, after a collection.
+ * more, as bind_reclaim answers for one that was short of memory;
+ * bind_reclaim_retried is then told how that try went.
  */
 int
 bind_reclaim_retry(
-	struct vm_heap *heap,
+	struct bind_canvas_reclaim *record,
 	int error)
 {
+	int again;
+
 	/* Another error is not helped by memory. */
 	if (error != ENOMEM)
 		return 0;
 
-	/* Succeeded: what could be given back was. */
-	bind_reclaim(heap);
-	return 1;
+	/* Succeeded: the collection's answer. */
+	again = bind_reclaim(record);
+	return again;
 }
 
 /*
@@ -1310,7 +1372,8 @@ canvas_context_make(
 	canvas_surface_init(&context->surface, !alpha);
 	context->surface.will_read = frequently;
 	context->surface.reclaim = bind_reclaim;
-	context->surface.reclaim_context = realm->heap;
+	context->surface.retried = bind_reclaim_retried;
+	context->surface.reclaim_context = window->host.canvas_reclaim;
 	context->told = 0;
 	canvas_spares_join(&context->surface, window->host.canvas_spares);
 
@@ -3296,6 +3359,7 @@ canvas_create_pattern(
 	unsigned count,
 	vm_value *result)
 {
+	struct bind_window *window;
 	struct canvas_context *context;
 	struct canvas_source_cell *made;
 	struct canvas_picture_source source;
@@ -3338,6 +3402,7 @@ canvas_create_pattern(
 	}
 
 	/* A canvas whose attributes changed starts again first, then the picture: an image not there yet gives null. */
+	window = bind_window_of(realm);
 	canvas_sync_size(context, 0, &skip);
 	canvas_notify(realm, context, skip);
 	*result = VM_VALUE_NULL;
@@ -3378,14 +3443,18 @@ canvas_create_pattern(
 			blank_height = canvas_dimension(source.element, "height", CANVAS_DEFAULT_HEIGHT);
 		}
 		status = canvas_source_set_blank(&made->source, blank_width, blank_height, repeat_x, repeat_y);
-		retry = bind_reclaim_retry(realm->heap, status);
-		if (retry)
+		retry = bind_reclaim_retry(window->host.canvas_reclaim, status);
+		if (retry) {
 			status = canvas_source_set_blank(&made->source, blank_width, blank_height, repeat_x, repeat_y);
+			bind_reclaim_retried(window->host.canvas_reclaim, status);
+		}
 	} else {
 		status = canvas_source_set_image(&made->source, bitmap, repeat_x, repeat_y, (flags & BIND_PICTURE_TAINTED) == 0U);
-		retry = bind_reclaim_retry(realm->heap, status);
-		if (retry)
+		retry = bind_reclaim_retry(window->host.canvas_reclaim, status);
+		if (retry) {
 			status = canvas_source_set_image(&made->source, bitmap, repeat_x, repeat_y, (flags & BIND_PICTURE_TAINTED) == 0U);
+			bind_reclaim_retried(window->host.canvas_reclaim, status);
+		}
 	}
 	if (status != 0)
 		return status == ENOMEM ? ENOMEM : 0;
