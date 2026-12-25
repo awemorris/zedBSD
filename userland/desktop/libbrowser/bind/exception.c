@@ -515,20 +515,25 @@ exception_create_named(
 	return 0;
 }
 
-/* Attaches a lazily formatted own stack accessor (shared per window) and captures raw call frames. */
+/*
+ * Captures the call's frames in an exception the engine threw and gives it
+ * its own "stack" property, whose text is made when it is first read.  Every
+ * exception of a window shares one accessor.  The window's own record holds
+ * it, not a property or a function the page can change, so the page cannot
+ * put another cell in its place.
+ */
 static int
 exception_define_stack(
 	struct bind_window *window,
 	struct vm_object *object)
 {
 	struct vm_realm *realm;
-	struct vm_object *proto;
 	struct exception_state *state;
 	struct vm_stack_trace *trace;
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[3];
 	vm_value kept;
 	vm_value acc_value;
 	vm_key key;
@@ -542,18 +547,14 @@ exception_define_stack(
 	realm = window->realm;
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
-	proto = window->prototypes[BIND_DOM_EXCEPTION];
-	if (proto == NULL)
-		return 0;
 
-	/* Roots the exception and prototype across frame capture and one-time accessor creation. */
+	/* Roots the exception and the new functions across the capture of the frames and the making of the accessor. */
 	roots[0] = &object->cell;
-	roots[1] = &proto->cell;
+	roots[1] = NULL;
 	roots[2] = NULL;
-	roots[3] = NULL;
 	registered = 0;
 	status = 0;
-	for (slot = 0; slot < 4U; slot++) {
+	for (slot = 0; slot < 3U; slot++) {
 		status = vm_heap_add_root(realm->heap, &roots[slot]);
 		if (status != 0)
 			break;
@@ -578,47 +579,23 @@ exception_define_stack(
 			vm_heap_barrier(realm->heap, &state->cell, &trace->cell);
 	}
 
-	/* Reuses one cached getter/setter/accessor pair per window on DOMException's constructor data. */
-	{
-		struct vm_function *cache_holder;
-		struct vm_string *ctor_name;
-		vm_value ctor_val;
-
-		cache_holder = NULL;
-		acc_value = VM_VALUE_UNDEFINED;
-		ctor_val = VM_VALUE_UNDEFINED;
-		ctor_name = vm_atom_from_ascii(realm->heap, "constructor");
-		if (ctor_name != NULL &&
-		    vm_object_get((struct vm_object *)roots[1], vm_value_cell(ctor_name), &ctor_val) == 0 &&
-		    vm_value_is_cell(ctor_val) &&
-		    vm_value_as_cell(ctor_val)->type == &vm_function_type) {
-			cache_holder = (struct vm_function *)vm_value_as_cell(ctor_val);
-			roots[1] = &cache_holder->object.cell;
-			acc_value = cache_holder->data;
+	/* The first exception of the window makes the accessor the later ones share. */
+	if (window->stack_accessor == NULL) {
+		status = js_builtin_function(realm, "", 0, exception_stack_get, NULL, &getter);
+		if (status != 0)
+			goto cleanup;
+		roots[1] = &getter->object.cell;
+		status = js_builtin_function(realm, "", 1, exception_stack_set, NULL, &setter);
+		if (status != 0)
+			goto cleanup;
+		roots[2] = &setter->object.cell;
+		accessor = vm_accessor_create(realm->heap, vm_value_cell(roots[1]), vm_value_cell(roots[2]));
+		if (accessor == NULL) {
+			status = ENOMEM;
+			goto cleanup;
 		}
-		if (!vm_value_is_cell(acc_value)) {
-			status = js_builtin_function(realm, "", 0, exception_stack_get, NULL, &getter);
-			if (status != 0)
-				goto cleanup;
-			roots[2] = &getter->object.cell;
-			status = js_builtin_function(realm, "", 1, exception_stack_set, NULL, &setter);
-			if (status != 0)
-				goto cleanup;
-			roots[3] = &setter->object.cell;
-			accessor = vm_accessor_create(realm->heap, vm_value_cell(roots[2]), vm_value_cell(roots[3]));
-			if (accessor == NULL) {
-				status = ENOMEM;
-				goto cleanup;
-			}
-			acc_value = vm_value_cell(accessor);
-			if (cache_holder != NULL) {
-				cache_holder = (struct vm_function *)roots[1];
-				cache_holder->data = acc_value;
-				vm_heap_barrier(realm->heap, &cache_holder->object.cell, &accessor->cell);
-			}
-		}
+		window->stack_accessor = accessor;
 	}
-	roots[2] = vm_value_as_cell(acc_value);
 
 	/* Defines the own non-enumerable configurable stack accessor using the shared accessor cell. */
 	key = vm_key_from_ascii(realm->heap, "stack");
@@ -627,7 +604,7 @@ exception_define_stack(
 		goto cleanup;
 	}
 	kept = vm_value_cell(roots[0]);
-	acc_value = vm_value_cell(roots[2]);
+	acc_value = vm_value_cell(window->stack_accessor);
 	status = vm_property_put_own(realm->heap, &kept, key, &acc_value, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
 
 cleanup:
