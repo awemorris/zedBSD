@@ -7142,6 +7142,22 @@ cascade_compute(
 			style->display = CSS_DISPLAY_NONE;
 	}
 
+	/* A form control with native appearance computes inline and table-internal displays to inline-block and list-item to block. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
+	    style->appearance != CSS_APPEARANCE_NONE &&
+	    (element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_INPUT ||
+	     element->tag == DOM_TAG_SELECT || element->tag == DOM_TAG_TEXTAREA)) {
+		if (style->display == CSS_DISPLAY_INLINE ||
+		    style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
+		    style->display == CSS_DISPLAY_TABLE_ROW ||
+		    style->display == CSS_DISPLAY_TABLE_CELL ||
+		    style->display == CSS_DISPLAY_TABLE_COLUMN ||
+		    style->display == CSS_DISPLAY_TABLE_CAPTION)
+			style->display = CSS_DISPLAY_INLINE_BLOCK;
+		else if (style->display == CSS_DISPLAY_LIST_ITEM)
+			style->display = CSS_DISPLAY_BLOCK;
+	}
+
 	/* A textarea's visible overflow computes to auto on each axis. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA) {
 		if (style->overflow_x == CSS_OVERFLOW_VISIBLE)
