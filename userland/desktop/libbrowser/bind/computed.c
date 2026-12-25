@@ -31,6 +31,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -4828,9 +4829,14 @@ computed_write_keyword(
 		error = computed_write_font_family(style, out);
 		break;
 	case COMPUTED_LINE_HEIGHT:
-		/* A number is that many times the font size. */
+		/* A number is that many times the font size, clamped to a finite float maximum. */
 		if (style->line_height.unit == CSS_UNIT_NUMBER) {
-			error = computed_pixels(style->line_height.value * style->font_size, out);
+			double pixels;
+
+			pixels = (double)style->line_height.value * (double)style->font_size;
+			if (!isfinite(pixels) || pixels > (double)FLT_MAX * (double)computed_zoom)
+				pixels = (double)FLT_MAX * (double)computed_zoom;
+			error = computed_pixels(pixels, out);
 		} else {
 			error = computed_length(&style->line_height, out);
 		}
