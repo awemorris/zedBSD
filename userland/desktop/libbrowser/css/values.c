@@ -8695,11 +8695,21 @@ values_single(
 		error = values_single(parse, property, parts[1], 1U, value);
 		if (error != 0)
 			return error;
+
+		/* safe and unsafe apply only to positional alignment keywords. */
+		if (value->keyword != CSS_ALIGN_START && value->keyword != CSS_ALIGN_END &&
+		    value->keyword != CSS_ALIGN_CENTER && value->keyword != CSS_ALIGN_FLEX_START &&
+		    value->keyword != CSS_ALIGN_FLEX_END && value->keyword != CSS_ALIGN_SELF_START &&
+		    value->keyword != CSS_ALIGN_SELF_END && value->keyword != CSS_ALIGN_LEFT &&
+		    value->keyword != CSS_ALIGN_RIGHT)
+			return EINVAL;
 		is_safe = css_ident_equal(parts[0], "safe");
 		if (is_safe)
 			value->keyword |= 0x1000;
+		else
+			value->keyword |= 0x4000;
 
-		/* Succeeded: the original safe-position flag is retained. */
+		/* Succeeded: the overflow-position flag is retained. */
 		return 0;
 	}
 

@@ -470,7 +470,7 @@ static void computed_names_add(struct css_line_names *out, const struct css_line
 static int computed_track_minimum(const struct css_track *track, struct wb_units *out);
 static int computed_track_breadth(const struct css_track *track, struct wb_units *out);
 static int computed_name(const char *const *names, size_t count, int value, struct wb_units *out);
-static int computed_align(int value, int flex, struct wb_units *out);
+static int computed_align(int value, unsigned flags, unsigned bit, struct wb_units *out);
 static void computed_pseudo_display(struct css_style *style, int pseudo);
 static void computed_blockify(struct bind_window *window, struct dom_element *element, struct css_style *style, int pseudo);
 static int computed_cascaded_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
@@ -1051,12 +1051,7 @@ static const char *const computed_flex_directions[] = { "row", "row-reverse", "c
 /* The names of flex-wrap, by enum css_flex_wrap. */
 static const char *const computed_flex_wraps[] = { "nowrap", "wrap", "wrap-reverse" };
 
-/* The names of the alignments, by enum css_align (stretch is normal's). */
-static const char *const computed_aligns[] = {
-	"auto", "normal", "stretch", "flex-start", "flex-end", "center", "baseline", "space-between", "space-around", "space-evenly"
-};
-
-/* Grid self-alignment uses start and end rather than Flexbox's flex-start and flex-end. */
+/* Alignment keywords, by enum css_align (start/end flex spelling handled in computed_align). */
 static const char *const computed_justifies[] = {
 	"auto", "normal", "stretch", "start", "end", "center", "baseline", "space-between", "space-around", "space-evenly", "left", "right", "self-start", "self-end"
 };
@@ -5256,37 +5251,31 @@ computed_write_keyword(
 			error = computed_name(computed_flex_wraps, 3, style->flex_wrap, out);
 		break;
 	case COMPUTED_JUSTIFY_CONTENT:
-		error = computed_align(style->justify_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->justify_content, (style->flex_keywords & 1u) != 0, out);
+		error = computed_align(style->justify_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->justify_content, style->flex_keywords, 1u, out);
 		break;
 	case COMPUTED_JUSTIFY_ITEMS:
-		error = computed_name(computed_justifies, 14, style->justify_items, out);
+		error = computed_align(style->justify_items, style->flex_keywords, 0x200u, out);
 		break;
 	case COMPUTED_ALIGN_ITEMS:
 		if (style->last_baselines & 4u)
 			error = computed_ascii("last baseline", out);
 		else
-			error = computed_align(style->align_items, (style->flex_keywords & 4u) != 0, out);
+			error = computed_align(style->align_items, style->flex_keywords, 4u, out);
 		break;
 	case COMPUTED_ALIGN_SELF:
 		if (style->last_baselines & 8u)
 			error = computed_ascii("last baseline", out);
-		else if (style->align_self == CSS_ALIGN_SELF_START)
-			error = computed_ascii("self-start", out);
-		else if (style->align_self == CSS_ALIGN_SELF_END)
-			error = computed_ascii("self-end", out);
 		else
-			error = computed_align(style->align_self, (style->flex_keywords & 8u) != 0, out);
+			error = computed_align(style->align_self, style->flex_keywords, 8u, out);
 		break;
 	case COMPUTED_JUSTIFY_SELF:
 		if (style->last_baselines & 0x100u)
 			error = computed_ascii("last baseline", out);
-		else if (style->justify_self == CSS_ALIGN_ANCHOR_CENTER)
-			error = computed_ascii("anchor-center", out);
 		else
-			error = computed_name(computed_justifies, 14, style->justify_self, out);
+			error = computed_align(style->justify_self, style->flex_keywords, 0x100u, out);
 		break;
 	case COMPUTED_ALIGN_CONTENT:
-		error = computed_align(style->align_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->align_content, (style->flex_keywords & 2u) != 0, out);
+		error = computed_align(style->align_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->align_content, style->flex_keywords, 2u, out);
 		break;
 	case COMPUTED_ORDER:
 		error = computed_number(style->order, out);
@@ -7644,26 +7633,34 @@ computed_calc_term(
 	return computed_ascii(" + ", out);
 }
 
-/* Writes a flex alignment keyword; start and end keep the spelling they were written in. */
+/* Writes an alignment keyword with any safe/unsafe overflow-position prefix. */
 static int
 computed_align(
 	int value,
-	int flex,
+	unsigned flags,
+	unsigned bit,
 	struct wb_units *out)
 {
 	int error;
 
+	error = 0;
+	if ((flags & (bit << 4)) != 0U)
+		error = computed_ascii("safe ", out);
+	else if ((flags & (bit << 16)) != 0U)
+		error = computed_ascii("unsafe ", out);
+	if (error != 0)
+		return error;
 	if (value == CSS_ALIGN_START) {
-		error = computed_ascii(flex ? "flex-start" : "start", out);
+		error = computed_ascii((flags & bit) != 0U ? "flex-start" : "start", out);
 		return error;
 	}
 	if (value == CSS_ALIGN_END) {
-		error = computed_ascii(flex ? "flex-end" : "end", out);
+		error = computed_ascii((flags & bit) != 0U ? "flex-end" : "end", out);
 		return error;
 	}
 	if (value == CSS_ALIGN_ANCHOR_CENTER)
 		return computed_ascii("anchor-center", out);
-	error = computed_name(computed_aligns, 10, value, out);
+	error = computed_name(computed_justifies, 14, value, out);
 	return error;
 }
 

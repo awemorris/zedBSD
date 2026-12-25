@@ -22948,29 +22948,29 @@ cascade_inherit(
 		break;
 	case CSS_PROP_JUSTIFY_CONTENT:
 		style->justify_content = parent->justify_content;
-		style->flex_keywords = (style->flex_keywords & ~1u) | (parent->flex_keywords & 1u);
+		style->flex_keywords = (style->flex_keywords & ~0x10011u) | (parent->flex_keywords & 0x10011u);
 		break;
 	case CSS_PROP_JUSTIFY_ITEMS:
 		style->justify_items = parent->justify_items;
-		style->flex_keywords = (style->flex_keywords & ~0u) | (parent->flex_keywords & 0u);
+		style->flex_keywords = (style->flex_keywords & ~0x2002200u) | (parent->flex_keywords & 0x2002200u);
 		break;
 	case CSS_PROP_ALIGN_ITEMS:
 		style->align_items = parent->align_items;
-		style->flex_keywords = (style->flex_keywords & ~4u) | (parent->flex_keywords & 4u);
+		style->flex_keywords = (style->flex_keywords & ~0x40044u) | (parent->flex_keywords & 0x40044u);
 		style->last_baselines = (style->last_baselines & ~4u) | (parent->last_baselines & 4u);
 		break;
 	case CSS_PROP_ALIGN_CONTENT:
 		style->align_content = parent->align_content;
-		style->flex_keywords = (style->flex_keywords & ~2u) | (parent->flex_keywords & 2u);
+		style->flex_keywords = (style->flex_keywords & ~0x20022u) | (parent->flex_keywords & 0x20022u);
 		break;
 	case CSS_PROP_ALIGN_SELF:
 		style->align_self = parent->align_self;
-		style->flex_keywords = (style->flex_keywords & ~8u) | (parent->flex_keywords & 8u);
+		style->flex_keywords = (style->flex_keywords & ~0x80088u) | (parent->flex_keywords & 0x80088u);
 		style->last_baselines = (style->last_baselines & ~8u) | (parent->last_baselines & 8u);
 		break;
 	case CSS_PROP_JUSTIFY_SELF:
 		style->justify_self = parent->justify_self;
-		style->flex_keywords = (style->flex_keywords & ~0u) | (parent->flex_keywords & 0u);
+		style->flex_keywords = (style->flex_keywords & ~0x1001100u) | (parent->flex_keywords & 0x1001100u);
 		style->last_baselines = (style->last_baselines & ~0x100u) | (parent->last_baselines & 0x100u);
 		break;
 	case CSS_PROP_ROW_GAP:
@@ -23799,11 +23799,15 @@ cascade_align(
 	int *field,
 	int keyword)
 {
-	style->flex_keywords &= ~(bit | (bit << 4));
+	style->flex_keywords &= ~(bit | (bit << 4) | (bit << 16));
 	style->last_baselines &= ~bit;
 	if ((keyword & 0x1000) != 0) {
 		keyword &= ~0x1000;
 		style->flex_keywords |= bit << 4;
+	}
+	if ((keyword & 0x4000) != 0) {
+		keyword &= ~0x4000;
+		style->flex_keywords |= bit << 16;
 	}
 	if ((keyword & 0x2000) != 0) {
 		keyword &= ~0x2000;
