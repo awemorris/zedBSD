@@ -2471,6 +2471,8 @@ cascade_registration_holds(
 	size_t index;
 
 	entry = wb_vector_at(&engine->sheets, registration->sheet);
+	if (entry->scope != NULL)
+		return 0;
 	if (entry->media_count == 0 && registration->rule->media == NULL)
 		return 1;
 	cascade_media_env(engine, &env);

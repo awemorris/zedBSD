@@ -323,6 +323,7 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 static size_t parser_skip_block(const struct css_token *tokens, size_t count, size_t index);
 static int parser_block_closer(int type);
 static int parser_declaration_value(struct token_range value);
+static int parser_var_arguments(const struct css_token *tokens, size_t count, size_t index);
 static size_t parser_skip_at_rule(const struct css_token *tokens, size_t count, size_t index);
 static int parser_rules(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_rules_list(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
@@ -1390,6 +1391,10 @@ parser_declaration_value(
 			return 0;
 		if (type == CSS_TOKEN_DELIM && value.tokens[index].delim == '!' && depth == 0)
 			return 0;
+		if (type == CSS_TOKEN_FUNCTION && css_ident_equal(&value.tokens[index], "var")) {
+			if (!parser_var_arguments(value.tokens, value.count, index))
+				return 0;
+		}
 		closer = parser_block_closer(type);
 		if (closer >= 0) {
 			if (depth < PARSER_NEST_MAX)
@@ -1403,6 +1408,46 @@ parser_declaration_value(
 	}
 
 	/* Succeeded: blocks the end leaves open are closed by it. */
+	return 1;
+}
+
+/*
+ * Tells whether a var() function's arguments start with a custom property
+ * name (-- followed by at least one character) and then end or have a comma
+ * before the fallback value.
+ */
+static int
+parser_var_arguments(
+	const struct css_token *tokens,
+	size_t count,
+	size_t index)
+{
+	size_t pos;
+	size_t limit;
+	size_t end;
+
+	/* Finds the closing parenthesis of this var(). */
+	end = parser_skip_block(tokens, count, index);
+	limit = end;
+	if (end > index + 1U && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+		limit = end - 1U;
+
+	/* Skips leading white space before the custom property name. */
+	pos = index + 1U;
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	if (pos >= limit || tokens[pos].type != CSS_TOKEN_IDENT)
+		return 0;
+	if (tokens[pos].length <= 2U || tokens[pos].text[0] != '-' || tokens[pos].text[1] != '-')
+		return 0;
+
+	/* After the name, only optional white space and either the end or a comma may follow. */
+	pos++;
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	if (pos < limit && tokens[pos].type != CSS_TOKEN_COMMA)
+		return 0;
+
 	return 1;
 }
 
