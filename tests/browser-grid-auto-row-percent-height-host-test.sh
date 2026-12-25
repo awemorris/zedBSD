@@ -27,6 +27,8 @@ body{margin:0;font:16px/20px M}
 <div id="g6" style="display:grid;grid-template-rows:80px;width:100px"><div id="i6" style="height:50%">a<br>b</div></div>
 <div id="g7" style="display:grid;width:100px"><div id="i7" style="height:10px;min-height:80%">a<br>b<br>c</div><div id="i7b" style="height:20px"></div></div>
 <div id="g8" style="display:grid;height:120px;grid-template-rows:1fr;grid-template-columns:auto auto;align-items:start;width:300px"><div id="i8" style="height:25%;aspect-ratio:1"></div><div></div></div>
+<div id="g10" style="display:grid;height:400px;grid-template-columns:1fr 1fr;width:300px"><div id="i10" style="height:130%;aspect-ratio:1"></div><div></div></div>
+<div id="g11" style="display:grid;height:200px;grid-template-columns:auto auto;width:120px"><div id="i11" style="height:100%;aspect-ratio:1;margin:6px"></div></div>
 <div id="g9" style="display:grid;grid-auto-rows:40px;align-items:start;width:300px"><canvas id="i9" width="40" height="20" style="height:50%;aspect-ratio:1"></canvas><canvas id="i9b" width="40" height="20" style="height:10px;min-height:80%"></canvas></div>
 <div style="display:grid;height:90px;width:300px"><img id="ia" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/%3E" style="height:100%;max-width:50px"></div>
 <div style="display:grid;height:90px;width:300px"><div id="ib" style="aspect-ratio:2;height:50%;max-width:40px"><div style="width:140px;height:5px"></div></div></div>
@@ -46,6 +48,7 @@ document.fonts.load('16px M').then(function () {
 		console.log('ROW g6 ' + h('g6') + ' ' + h('i6'));
 		console.log('ROW g7 ' + h('g7') + ' ' + h('i7'));
 		console.log('ROW g8 ' + h('i8') + ' ' + v('i8'));
+		console.log('ROW g10 ' + h('i10') + ' ' + v('i10') + ' g11 ' + h('i11') + ' ' + v('i11'));
 		console.log('ROW g9 ' + h('i9') + ' ' + v('i9') + ' ' + h('i9b') + ' ' + v('i9b'));
 		console.log('ROW widths ' + ['ia', 'ib', 'ic', 'ie'].map(v).join(' '));
 		console.log('ROW gd_before ' + h('gd') + ' ' + h('id1'));
@@ -67,6 +70,7 @@ ROW g5 100 60 40
 ROW g6 80 40
 ROW g7 30 10
 ROW g8 42.2 42.2
+ROW g10 676 676 g11 212 212
 ROW g9 20 20 32 64
 ROW widths 50 40 60 90
 ROW gd_before 40 20
