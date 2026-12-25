@@ -94,6 +94,12 @@ stops accepting changes.
 It can still be read, and every change fails with
 .BR EROFS .
 The volume also stops when the disk begins to refuse writes.
+It stops as well when the same write of its own structures (the allocation
+tables and the directories), or a flush of the disk's cache, fails three times,
+each try five seconds or more after the one before it.
+A success starts the count over.
+A failure for want of memory or time, or because the medium is gone, does not
+count, and neither does a failed write of a file's data.
 Changes that had not reached the medium are discarded.
 If any were,
 .BR fsync (2)

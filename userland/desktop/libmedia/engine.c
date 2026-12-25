@@ -31,8 +31,9 @@
  * and counted, but for one every ENGINE_LATE_SHOW_MS: a decoder that never
  * keeps up with the sound still shows the picture move.  Pictures that keep
  * coming late make the decoder's deblocking filter cheaper, step by step,
- * as Video Player's reader does.  In a feed's engine, a late H.264 packet
- * whose picture no other is predicted from is not decoded at all.
+ * as Video Player's reader does.  While the pictures come out of the
+ * decoder late, an H.264 packet whose picture no other is predicted from is
+ * not decoded at all.
  *
  * A seek drops what is decoded and queued, empties the sink, and starts
  * the clock again at the sound's first frame after the time sought.
@@ -124,6 +125,17 @@
 #define ENGINE_LATE_SHOW_MS	100U
 
 /*
+ * How late a picture the CPU decoded may be and still be shown whenever no
+ * other waits in the ring (seconds): dropping it would not make a decoder
+ * slower than the pictures any faster.  Also how far ahead of the clock
+ * engine_late_skip passes packets over.
+ */
+#define ENGINE_LATE_MAX		0.3
+
+/* How little before its time a picture comes when the decoding is falling behind (seconds; engine_late_skip). */
+#define ENGINE_LATE_NEAR	0.02
+
+/*
  * How long no picture may have gone into the ring before the decoder is
  * asked for the pixels of late pictures again (ms).  A picture comes out of
  * the decoder some pictures after it was decoded (the reordering, and those
@@ -184,6 +196,8 @@ struct engine_queued {
  * last step back was (negative before any), and deblock_fixed 1 once the
  * decoder has said it has no choice.  placed_us is when a picture last went
  * into the ring (the monotonic clock's microseconds, 0 before the first).
+ * came_late is 1 when the latest picture decoded came late or nearly so,
+ * and unseen_told 1 when the decoder saves work on pictures not looked at.
  *
  * A feed's engine also keeps, on the thread, the generation each kind's
  * decoder was opened for, whether the last read of a kind found its next
@@ -275,6 +289,8 @@ struct media_engine {
 	int sound_drained;
 	double last_picture_end;
 	unsigned deblock;
+	int came_late;
+	int unseen_told;
 	double late_since;
 	double calm_since;
 	double calm_needed;
@@ -3162,6 +3178,7 @@ engine_picture_put(
 {
 	double length;
 	double clock;
+	unsigned quiet_ms;
 	int playing;
 	int status;
 
@@ -3181,9 +3198,15 @@ engine_picture_put(
 
 	/* The filter follows whether the picture came in time. */
 	engine_deblock_follow(engine, time, clock, playing);
+	engine->came_late = playing && time < clock + ENGINE_LATE_NEAR;
+
+	/* A late one the CPU decoded is shown whenever none waits, unless it is too late. */
+	quiet_ms = ENGINE_LATE_SHOW_MS;
+	if (!engine->unseen_told && time >= clock - ENGINE_LATE_MAX)
+		quiet_ms = 0U;
 
 	/* A picture whose time passed by more than its length is dropped now, unless no other was to be seen for a while. */
-	if (playing && time < clock - length && !engine_late_due(engine, ENGINE_LATE_SHOW_MS)) {
+	if (playing && time < clock - length && !engine_late_due(engine, quiet_ms)) {
 		media_os_mutex_lock(&engine->lock);
 		engine->dropped++;
 		media_os_mutex_unlock(&engine->lock);
@@ -3263,6 +3286,7 @@ engine_unseen_tell(
 
 	/* A decoder that does not tell them apart gives every picture. */
 	status = media_decoder_unseen(engine->video, before_us, &passed);
+	engine->unseen_told = status == 0;
 	if (status != 0 || passed == 0U)
 		return;
 
@@ -3489,10 +3513,9 @@ engine_nal_length(
 
 /*
  * Tells whether a packet is passed over and not decoded: its picture would
- * come late (its time passed by more than its length while the engine
- * plays), no seek looks for its picture, and nothing is predicted from it.
- * Only a feed's engine does so: its packets carry the times pictures are
- * shown at, where a file may carry the order they are decoded in.  It is
+ * come late (the latest one decoded did: a picture comes out some pictures
+ * after its packet is sent, so the packet's own time would tell too late),
+ * no seek looks for its picture, and nothing is predicted from it.  It is
  * counted as a picture decoded late is.  Returns 1 or 0.
  */
 static int
@@ -3506,20 +3529,20 @@ engine_late_skip(
 	int disposable;
 	int late;
 
-	/* Only a feed's pictures that can be told apart, and none while a seek looks for its picture. */
-	if (!engine->feed_mode ||
+	/* Only pictures that can be told apart, while they come late, and none while a seek looks for its picture. */
+	if (!engine->came_late ||
 	    engine->nal_length == 0U ||
 	    engine->seek_keeping)
 		return 0;
 
-	/* Late by the clock. */
+	/* Not one far ahead of the clock: with every picture passed over none would tell that the decoder caught up. */
 	time = (double)packet->pts_us / 1000000.0;
 	length = (double)engine_frame_us(engine) / 1000000.0;
 	late = 0;
 	media_os_mutex_lock(&engine->lock);
 	if (engine->state == MEDIA_PLAYING && !engine->seek_wanted) {
 		clock = engine_clock(engine);
-		if (time < clock - length)
+		if (time < clock + ENGINE_LATE_MAX)
 			late = 1;
 	}
 	media_os_mutex_unlock(&engine->lock);
@@ -4212,6 +4235,7 @@ engine_seek(
 	engine->last_picture_end = 0.0;
 	engine->late_since = -1.0;
 	engine->calm_since = -1.0;
+	engine->came_late = 0;
 
 	/*
 	 * The sink emptied and the clock anchored at the time sought, with

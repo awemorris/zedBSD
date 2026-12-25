@@ -2,13 +2,10 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 override ZEDBSD_NOCT_VERSION := 2.0.3
-# The commit of the NoctLang repository the tree in noct/ was last brought up
-# to.  The tree has changes of its own on top: the young collection that
-# checks for room before it starts (src/core/gc.c, gc.h), the size of its
-# tenure region (CMakeLists.txt, native.mk) and two options of the command
-# (src/cli/cli-run.c).  An update applies the difference between the two
-# commits; copying the files over the tree would lose them.
-override ZEDBSD_NOCT_SOURCE_COMMIT := 0d4120793a8f628a373259c8069f1d382b16d8c4
+# The commit of the NoctLang repository whose files are in noct/, without any
+# change.  An update replaces them with the files of another commit.  A change
+# that zedBSD needs goes into that repository first.
+override ZEDBSD_NOCT_SOURCE_COMMIT := 6b44ca940128a4007f887836f57ce5b2b7b10e76
 # The archive of the last release.  Nothing in the build reads the values
 # below, and the tree in noct/ is newer.
 # Upstream release v2.0.3 (tag v2.0.3 is this commit): the earlier post-2.0.1
