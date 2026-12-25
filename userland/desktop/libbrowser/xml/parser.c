@@ -20,6 +20,19 @@
 #define XML_ATTRIBUTES_MAX	1024U
 /* A prefix is looked for in the declarations in scope, so their number is bounded too. */
 #define XML_DECLARATIONS_MAX	256U
+/* Internal DOCTYPE node kind shared with xml/dom.c without changing xml.h. */
+#define XML_DOCTYPE		(XML_PI + 1)
+/* Total expanded UTF-16 units and nesting depth allowed for internal general entities. */
+#define XML_ENTITY_EXPAND_MAX	65536U
+#define XML_ENTITY_DEPTH_MAX	32U
+
+/* One general entity declared in the document's internal DTD subset. */
+struct xml_entity {
+	struct xml_entity *next;
+	struct xml_units name;
+	struct xml_units value;
+	int expanding;
+};
 
 /* A synchronous parser owns only its model and current native tree position; no VM cells participate. */
 struct xml_parser {
@@ -32,6 +45,8 @@ struct xml_parser {
 	int doctype_seen;
 	int xhtml_nbsp;
 	unsigned flags;
+	struct xml_entity *entities;
+	size_t entity_expanded;
 };
 
 static int xml_decode(struct wb_units *units, const unsigned char *bytes, size_t length);
@@ -49,6 +64,10 @@ static int xml_literal(struct xml_document *document, const char *text, struct x
 static int xml_copy(struct xml_document *document, const struct wb_units *input, struct xml_units *units);
 static int xml_name(struct xml_parser *parser, struct xml_units *name, struct xml_units *prefix, struct xml_units *local);
 static int xml_reference(struct xml_parser *parser, struct wb_units *units);
+static struct xml_entity *xml_entity_find(const struct xml_parser *parser, struct xml_units name);
+static int xml_entity_expand(struct xml_parser *parser, struct xml_entity *entity, struct wb_units *units, unsigned depth);
+static int xml_entity_value(struct xml_parser *parser, struct xml_units *value);
+static int xml_internal_subset(struct xml_parser *parser);
 static int xml_value(struct xml_parser *parser, struct xml_units *value, int declaration);
 static int xml_node_create(struct xml_parser *parser, int type, struct xml_node **out);
 static int xml_attribute_read(struct xml_parser *parser, struct xml_node *node);
@@ -769,8 +788,16 @@ xml_reference(
 		matched = parser->xhtml_nbsp && xml_ascii(name, "nbsp", 0);
 		if (matched)
 			point = 0xa0U;
-		if (point == 0)
-			return EINVAL;
+		if (point == 0) {
+			struct xml_entity *entity;
+
+			entity = xml_entity_find(parser, name);
+			if (entity == NULL)
+				return EINVAL;
+			parser->offset++;
+			status = xml_entity_expand(parser, entity, units, 0U);
+			return status;
+		}
 	}
 
 	/* A referenced tab, LF or CR is retained rather than treated as literal attribute whitespace. */
@@ -778,6 +805,154 @@ xml_reference(
 	status = xml_append_point(units, point);
 
 	/* Succeeded or failed: the reference never publishes partial normal tree output. */
+	return status;
+}
+
+/* Looks up a declared internal general entity by exact name. */
+static struct xml_entity *
+xml_entity_find(
+	const struct xml_parser *parser,
+	struct xml_units name)
+{
+	struct xml_entity *entity;
+	int same;
+
+	/* First declaration wins in XML 1.0, and the list preserves declaration order. */
+	for (entity = parser->entities; entity != NULL; entity = entity->next) {
+		same = xml_equal(entity->name, name);
+		if (same)
+			return entity;
+	}
+	return NULL;
+}
+
+/* Expands an internal general entity's replacement text, rejecting cycles and excessive growth. */
+static int
+xml_entity_expand(
+	struct xml_parser *parser,
+	struct xml_entity *entity,
+	struct wb_units *units,
+	unsigned depth)
+{
+	struct xml_entity *nested;
+	struct xml_units name;
+	const uint16_t *data;
+	size_t length;
+	size_t index;
+	size_t start;
+	uint32_t point;
+	unsigned base;
+	unsigned digit;
+	uint16_t unit;
+	int digits;
+	int status;
+
+	/* Rejects self-references, mutual cycles, and excessive nesting depth. */
+	if (entity->expanding || depth >= XML_ENTITY_DEPTH_MAX)
+		return EINVAL;
+	entity->expanding = 1;
+	data = entity->value.data;
+	length = entity->value.length;
+	status = 0;
+
+	/* Copies literal characters and expands nested entity references within the expansion budget. */
+	for (index = 0; index < length && status == 0; ) {
+		if (data[index] != '&') {
+			if (parser->entity_expanded >= XML_ENTITY_EXPAND_MAX) {
+				status = EOVERFLOW;
+				break;
+			}
+			parser->entity_expanded++;
+			status = wb_units_append(units, &data[index], 1U);
+			index++;
+			continue;
+		}
+		index++;
+		if (index >= length) {
+			status = EINVAL;
+			break;
+		}
+		point = 0;
+		if (data[index] == '#') {
+			index++;
+			base = 10U;
+			if (index < length && data[index] == 'x') {
+				base = 16U;
+				index++;
+			}
+			digits = 0;
+			while (index < length && data[index] != ';') {
+				unit = data[index++];
+				if (unit >= '0' && unit <= '9') {
+					digit = unit - '0';
+				} else if (base == 16U && unit >= 'a' && unit <= 'f') {
+					digit = unit - 'a' + 10U;
+				} else if (base == 16U && unit >= 'A' && unit <= 'F') {
+					digit = unit - 'A' + 10U;
+				} else {
+					status = EINVAL;
+					break;
+				}
+				if (point > (0x10ffffU - digit) / base) {
+					status = EINVAL;
+					break;
+				}
+				point = point * base + digit;
+				digits = 1;
+			}
+			if (status != 0 || !digits || index >= length || !xml_character(point)) {
+				if (status == 0)
+					status = EINVAL;
+				break;
+			}
+			index++;
+			if (parser->entity_expanded >= XML_ENTITY_EXPAND_MAX) {
+				status = EOVERFLOW;
+				break;
+			}
+			parser->entity_expanded++;
+			status = xml_append_point(units, point);
+			continue;
+		}
+		start = index;
+		while (index < length && data[index] != ';')
+			index++;
+		if (index >= length) {
+			status = EINVAL;
+			break;
+		}
+		name.data = data + start;
+		name.length = index - start;
+		index++;
+		if (xml_ascii(name, "amp", 0))
+			point = '&';
+		else if (xml_ascii(name, "lt", 0))
+			point = '<';
+		else if (xml_ascii(name, "gt", 0))
+			point = '>';
+		else if (xml_ascii(name, "apos", 0))
+			point = '\'';
+		else if (xml_ascii(name, "quot", 0))
+			point = '"';
+		else if (parser->xhtml_nbsp && xml_ascii(name, "nbsp", 0))
+			point = 0xa0U;
+		if (point != 0) {
+			if (parser->entity_expanded >= XML_ENTITY_EXPAND_MAX) {
+				status = EOVERFLOW;
+				break;
+			}
+			parser->entity_expanded++;
+			status = xml_append_point(units, point);
+			continue;
+		}
+		nested = xml_entity_find(parser, name);
+		if (nested == NULL) {
+			status = EINVAL;
+			break;
+		}
+		status = xml_entity_expand(parser, nested, units, depth + 1U);
+	}
+	entity->expanding = 0;
 	return status;
 }
 
@@ -1586,15 +1761,255 @@ xml_doctype_literal(
 	return EINVAL;
 }
 
-/* Accepts only a declaration without an internal subset; external IDs have no resource effects. */
+/* Reads one quoted internal entity value, expanding character references while preserving general entity references. */
 static int
-xml_doctype(
+xml_entity_value(
+	struct xml_parser *parser,
+	struct xml_units *value)
+{
+	struct wb_units units;
+	const uint16_t *input;
+	size_t length;
+	uint16_t quote;
+	uint16_t unit;
+	uint32_t point;
+	unsigned base;
+	unsigned digit;
+	int digits;
+	int closed;
+	int status;
+
+	input = parser->document->input.data;
+	length = parser->document->input.length;
+	if (parser->offset >= length)
+		return EINVAL;
+	quote = input[parser->offset++];
+	if (quote != '\'' && quote != '"')
+		return EINVAL;
+	wb_units_init(&units);
+	status = 0;
+	closed = 0;
+	while (parser->offset < length && status == 0) {
+		unit = input[parser->offset++];
+		if (unit == quote) {
+			closed = 1;
+			break;
+		}
+		if (unit == '%') {
+			status = EINVAL;
+			break;
+		}
+		if (unit == '&' && parser->offset < length && input[parser->offset] == '#') {
+			parser->offset++;
+			base = 10U;
+			if (parser->offset < length && input[parser->offset] == 'x') {
+				base = 16U;
+				parser->offset++;
+			}
+			point = 0;
+			digits = 0;
+			while (parser->offset < length && input[parser->offset] != ';') {
+				unit = input[parser->offset++];
+				if (unit >= '0' && unit <= '9') {
+					digit = unit - '0';
+				} else if (base == 16U && unit >= 'a' && unit <= 'f') {
+					digit = unit - 'a' + 10U;
+				} else if (base == 16U && unit >= 'A' && unit <= 'F') {
+					digit = unit - 'A' + 10U;
+				} else {
+					status = EINVAL;
+					break;
+				}
+				if (point > (0x10ffffU - digit) / base) {
+					status = EINVAL;
+					break;
+				}
+				point = point * base + digit;
+				digits = 1;
+			}
+			if (status != 0 || !digits || parser->offset >= length || !xml_character(point)) {
+				if (status == 0)
+					status = EINVAL;
+				break;
+			}
+			parser->offset++;
+			status = xml_append_point(&units, point);
+			continue;
+		}
+		status = wb_units_append(&units, &unit, 1U);
+	}
+	if (status == 0 && !closed)
+		status = EINVAL;
+	if (status == 0)
+		status = xml_copy(parser->document, &units, value);
+	wb_units_release(&units);
+	return status;
+}
+
+/* Parses an internal DTD subset, recording internal general entities and ignoring external entities. */
+static int
+xml_internal_subset(
 	struct xml_parser *parser)
 {
 	struct xml_units name;
 	struct xml_units prefix;
 	struct xml_units local;
+	struct xml_units value;
+	struct xml_entity *entity;
+	struct xml_entity **tail;
+	const uint16_t *input;
+	size_t length;
+	uint16_t quote;
+	int param;
+	int public_id;
+	int status;
+
+	input = parser->document->input.data;
+	length = parser->document->input.length;
+	parser->offset++;
+	tail = &parser->entities;
+	while (*tail != NULL)
+		tail = &(*tail)->next;
+	while (parser->offset < length) {
+		xml_skip_space(parser);
+		if (parser->offset >= length)
+			return EINVAL;
+		if (input[parser->offset] == ']') {
+			parser->offset++;
+			xml_skip_space(parser);
+			return 0;
+		}
+		if (xml_at(parser, "<!--")) {
+			parser->offset += 4U;
+			while (parser->offset + 2U < length && !xml_at(parser, "-->")) {
+				if (xml_at(parser, "--"))
+					return EINVAL;
+				parser->offset++;
+			}
+			if (!xml_at(parser, "-->"))
+				return EINVAL;
+			parser->offset += 3U;
+			continue;
+		}
+		if (xml_at(parser, "<?")) {
+			parser->offset += 2U;
+			while (parser->offset + 1U < length && !xml_at(parser, "?>"))
+				parser->offset++;
+			if (!xml_at(parser, "?>"))
+				return EINVAL;
+			parser->offset += 2U;
+			continue;
+		}
+		if (xml_at(parser, "<!ENTITY")) {
+			parser->offset += 8U;
+			if (parser->offset >= length || !xml_space(input[parser->offset]))
+				return EINVAL;
+			xml_skip_space(parser);
+			param = 0;
+			if (parser->offset < length && input[parser->offset] == '%') {
+				param = 1;
+				parser->offset++;
+				if (parser->offset >= length || !xml_space(input[parser->offset]))
+					return EINVAL;
+				xml_skip_space(parser);
+			}
+			status = xml_name(parser, &name, &prefix, &local);
+			if (status != 0)
+				return status;
+			if (parser->offset >= length || !xml_space(input[parser->offset]))
+				return EINVAL;
+			xml_skip_space(parser);
+			if (parser->offset >= length)
+				return EINVAL;
+			if (input[parser->offset] == '"' || input[parser->offset] == '\'') {
+				status = xml_entity_value(parser, &value);
+				if (status != 0)
+					return status;
+				xml_skip_space(parser);
+				if (parser->offset >= length || input[parser->offset] != '>')
+					return EINVAL;
+				parser->offset++;
+				if (!param && xml_entity_find(parser, name) == NULL) {
+					entity = wb_arena_alloc(&parser->document->arena, sizeof(*entity));
+					if (entity == NULL)
+						return ENOMEM;
+					entity->next = NULL;
+					entity->name = name;
+					entity->value = value;
+					entity->expanding = 0;
+					*tail = entity;
+					tail = &entity->next;
+				}
+				continue;
+			}
+			if (xml_at(parser, "SYSTEM") || xml_at(parser, "PUBLIC")) {
+				public_id = xml_at(parser, "PUBLIC");
+				parser->offset += 6U;
+				if (parser->offset >= length || !xml_space(input[parser->offset]))
+					return EINVAL;
+				xml_skip_space(parser);
+				status = xml_doctype_literal(parser, public_id, NULL);
+				if (status != 0)
+					return status;
+				if (public_id) {
+					if (parser->offset >= length || !xml_space(input[parser->offset]))
+						return EINVAL;
+					xml_skip_space(parser);
+					status = xml_doctype_literal(parser, 0, NULL);
+					if (status != 0)
+						return status;
+				}
+				xml_skip_space(parser);
+				if (!param && xml_at(parser, "NDATA")) {
+					parser->offset += 5U;
+					if (parser->offset >= length || !xml_space(input[parser->offset]))
+						return EINVAL;
+					xml_skip_space(parser);
+					status = xml_name(parser, &name, &prefix, &local);
+					if (status != 0)
+						return status;
+					xml_skip_space(parser);
+				}
+				if (parser->offset >= length || input[parser->offset] != '>')
+					return EINVAL;
+				parser->offset++;
+				continue;
+			}
+			return EINVAL;
+		}
+		if (xml_at(parser, "<!ELEMENT") || xml_at(parser, "<!ATTLIST") || xml_at(parser, "<!NOTATION")) {
+			parser->offset += 9U;
+			while (parser->offset < length && input[parser->offset] != '>') {
+				if (input[parser->offset] == '"' || input[parser->offset] == '\'') {
+					quote = input[parser->offset++];
+					while (parser->offset < length && input[parser->offset] != quote)
+						parser->offset++;
+					if (parser->offset >= length)
+						return EINVAL;
+				}
+				parser->offset++;
+			}
+			if (parser->offset >= length)
+				return EINVAL;
+			parser->offset++;
+			continue;
+		}
+		return EINVAL;
+	}
+	return EINVAL;
+}
+
+/* Parses a DOCTYPE declaration, preserving its identifiers and internal general entities without external fetches. */
+static int
+xml_doctype(
+	struct xml_parser *parser)
+{
+	struct xml_node *node;
+	struct xml_units name;
+	struct xml_units prefix;
+	struct xml_units local;
 	struct xml_units public_name;
+	struct xml_units system_name;
 	const uint16_t *input;
 	size_t length;
 	int public_id;
@@ -1606,6 +2021,8 @@ xml_doctype(
 	length = parser->document->input.length;
 	public_name.data = NULL;
 	public_name.length = 0;
+	system_name.data = NULL;
+	system_name.length = 0;
 	public_id = 0;
 	parser->offset += 9U;
 	if (parser->offset >= length || !xml_space(input[parser->offset]))
@@ -1624,14 +2041,18 @@ xml_doctype(
 			if (parser->offset >= length || !xml_space(input[parser->offset]))
 				return EINVAL;
 			xml_skip_space(parser);
-			status = xml_doctype_literal(parser, public_id, &public_name);
-			if (status != 0)
-				return status;
 			if (public_id) {
+				status = xml_doctype_literal(parser, 1, &public_name);
+				if (status != 0)
+					return status;
 				if (parser->offset >= length || !xml_space(input[parser->offset]))
 					return EINVAL;
 				xml_skip_space(parser);
-				status = xml_doctype_literal(parser, 0, NULL);
+				status = xml_doctype_literal(parser, 0, &system_name);
+				if (status != 0)
+					return status;
+			} else {
+				status = xml_doctype_literal(parser, 0, &system_name);
 				if (status != 0)
 					return status;
 			}
@@ -1640,11 +2061,20 @@ xml_doctype(
 	}
 	if (parser->offset >= length)
 		return EINVAL;
-	if (input[parser->offset] == '[')
-		return ENOTSUP;
-	if (input[parser->offset] != '>')
+	if (input[parser->offset] == '[') {
+		status = xml_internal_subset(parser);
+		if (status != 0)
+			return status;
+	}
+	if (parser->offset >= length || input[parser->offset] != '>')
 		return EINVAL;
 	parser->offset++;
+	status = xml_node_create(parser, XML_DOCTYPE, &node);
+	if (status != 0)
+		return status;
+	node->name = name;
+	node->prefix = public_name;
+	node->local = system_name;
 	parser->doctype = name;
 	parser->doctype_seen = 1;
 	parser->xhtml_nbsp = public_id && xml_ascii(name, "html", 0) &&

@@ -32,6 +32,7 @@ static int implementation_document(struct vm_realm *realm, vm_value this_value, 
 static int implementation_html_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int implementation_xml_error(struct vm_heap *heap, const uint16_t *units, size_t length, const struct xml_error *failure, enum dom_document_content content, struct dom_document **document);
 static int implementation_settle(struct dom_node *root, int connected, int depth);
 
 /* Implementation cells trace their associated graph until the last wrapper is dropped. */
@@ -960,7 +961,7 @@ implementation_parse(
 			status = 0;
 			goto cleanup;
 		} else if (status != ENOMEM) {
-			status = xml_document_error(owner->heap, &failure, IMPLEMENTATION_PARSER_ERROR_URI, content, &document);
+			status = implementation_xml_error(owner->heap, units.data, units.length, &failure, content, &document);
 		}
 		if (status != 0)
 			goto cleanup;
@@ -1012,6 +1013,344 @@ cleanup:
 	}
 	wb_units_release(&units);
 	wb_buffer_release(&utf8);
+	return status;
+}
+
+/*
+ * Builds a DOMParser XML error document with any parsed prefix and a
+ * parsererror element placed where browsers report it.
+ */
+static int
+implementation_xml_error(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	const struct xml_error *failure,
+	enum dom_document_content content,
+	struct dom_document **document)
+{
+	struct {
+		size_t start;
+		size_t len;
+	} stack[256];
+	struct xml_document *model;
+	struct xml_error ignored;
+	struct dom_document *err_doc;
+	struct dom_document *recovered;
+	struct dom_element *root;
+	struct dom_element *html_el;
+	struct dom_element *head_el;
+	struct dom_element *body_el;
+	struct dom_node *err_node;
+	struct dom_node *walk;
+	struct vm_string *tag_name;
+	struct vm_cell *roots[3];
+	struct wb_units repaired;
+	struct wb_buffer utf8;
+	size_t limit;
+	size_t pos;
+	size_t valid_end;
+	size_t name_start;
+	size_t name_len;
+	size_t depth;
+	size_t i;
+	uint16_t quote;
+	uint16_t unit;
+	int root_seen;
+	int root_closed;
+	int self_close;
+	int match;
+	int status;
+	unsigned registered;
+
+	/* Scans completed tokens up to the failure offset to recover any opened root element. */
+	*document = NULL;
+	limit = failure->offset;
+	if (limit > length)
+		limit = length;
+	pos = 0;
+	valid_end = 0;
+	depth = 0;
+	root_seen = 0;
+	root_closed = 0;
+	while (pos < limit) {
+		if (units[pos] == '<') {
+			if (pos + 3U < limit && units[pos + 1U] == '!' && units[pos + 2U] == '-' && units[pos + 3U] == '-') {
+				pos += 4U;
+				while (pos + 2U < limit && !(units[pos] == '-' && units[pos + 1U] == '-' && units[pos + 2U] == '>'))
+					pos++;
+				if (pos + 2U >= limit)
+					break;
+				pos += 3U;
+				valid_end = pos;
+				continue;
+			}
+			if (pos + 1U < limit && units[pos + 1U] == '?') {
+				pos += 2U;
+				while (pos + 1U < limit && !(units[pos] == '?' && units[pos + 1U] == '>'))
+					pos++;
+				if (pos + 1U >= limit)
+					break;
+				pos += 2U;
+				valid_end = pos;
+				continue;
+			}
+			if (pos + 8U < limit && units[pos + 1U] == '!' && units[pos + 2U] == '[' &&
+			    units[pos + 3U] == 'C' && units[pos + 4U] == 'D' && units[pos + 5U] == 'A' &&
+			    units[pos + 6U] == 'T' && units[pos + 7U] == 'A' && units[pos + 8U] == '[') {
+				pos += 9U;
+				while (pos + 2U < limit && !(units[pos] == ']' && units[pos + 1U] == ']' && units[pos + 2U] == '>'))
+					pos++;
+				if (pos + 2U >= limit)
+					break;
+				pos += 3U;
+				valid_end = pos;
+				continue;
+			}
+			if (pos + 1U < limit && units[pos + 1U] == '!') {
+				int bracket;
+
+				pos += 2U;
+				bracket = 0;
+				while (pos < limit) {
+					unit = units[pos++];
+					if (unit == '"' || unit == '\'') {
+						quote = unit;
+						while (pos < limit && units[pos] != quote)
+							pos++;
+						if (pos >= limit) {
+							pos = limit + 1U;
+							break;
+						}
+						pos++;
+					} else if (unit == '[') {
+						bracket++;
+					} else if (unit == ']' && bracket > 0) {
+						bracket--;
+					} else if (unit == '>' && bracket == 0) {
+						valid_end = pos;
+						break;
+					}
+				}
+				if (valid_end != pos)
+					break;
+				continue;
+			}
+			if (pos + 1U < limit && units[pos + 1U] == '/') {
+				pos += 2U;
+				name_start = pos;
+				while (pos < limit && units[pos] != '>' && units[pos] != ' ' &&
+				       units[pos] != '\t' && units[pos] != '\n' && units[pos] != '\r')
+					pos++;
+				name_len = pos - name_start;
+				while (pos < limit && (units[pos] == ' ' || units[pos] == '\t' ||
+						       units[pos] == '\n' || units[pos] == '\r'))
+					pos++;
+				if (pos >= limit || units[pos] != '>' || depth == 0U)
+					break;
+				match = (stack[depth - 1U].len == name_len);
+				for (i = 0; match && i < name_len; i++) {
+					if (units[stack[depth - 1U].start + i] != units[name_start + i])
+						match = 0;
+				}
+				if (!match)
+					break;
+				pos++;
+				depth--;
+				valid_end = pos;
+				if (depth == 0U) {
+					root_closed = 1;
+					break;
+				}
+				continue;
+			}
+			if (root_closed)
+				break;
+			pos++;
+			name_start = pos;
+			while (pos < limit && units[pos] != '>' && units[pos] != '/' &&
+			       units[pos] != ' ' && units[pos] != '\t' &&
+			       units[pos] != '\n' && units[pos] != '\r')
+				pos++;
+			name_len = pos - name_start;
+			if (name_len == 0U)
+				break;
+			while (pos < limit && units[pos] != '>') {
+				if (units[pos] == '"' || units[pos] == '\'') {
+					quote = units[pos++];
+					while (pos < limit && units[pos] != quote)
+						pos++;
+					if (pos >= limit)
+						break;
+				}
+				pos++;
+			}
+			if (pos >= limit || units[pos] != '>')
+				break;
+			self_close = (pos > name_start && units[pos - 1U] == '/');
+			pos++;
+			root_seen = 1;
+			if (!self_close) {
+				if (depth >= 256U)
+					break;
+				stack[depth].start = name_start;
+				stack[depth].len = name_len;
+				depth++;
+			} else if (depth == 0U) {
+				root_closed = 1;
+			}
+			valid_end = pos;
+			continue;
+		}
+		if (units[pos] == '&')
+			break;
+		pos++;
+		if (root_seen && !root_closed)
+			valid_end = pos;
+	}
+
+	/* Attempts to parse the recovered prefix with any still-open elements closed. */
+	model = NULL;
+	if (root_seen && valid_end > 0U) {
+		wb_units_init(&repaired);
+		wb_buffer_init(&utf8);
+		status = wb_units_append(&repaired, units, valid_end);
+		for (i = depth; status == 0 && i > 0U; i--) {
+			status = wb_units_append_code_point(&repaired, '<');
+			if (status == 0)
+				status = wb_units_append_code_point(&repaired, '/');
+			if (status == 0)
+				status = wb_units_append(&repaired, units + stack[i - 1U].start, stack[i - 1U].len);
+			if (status == 0)
+				status = wb_units_append_code_point(&repaired, '>');
+		}
+		if (status == 0)
+			status = wb_units_to_utf8(repaired.data, repaired.length, &utf8);
+		wb_units_release(&repaired);
+		if (status == 0) {
+			memset(&ignored, 0, sizeof(ignored));
+			status = xml_document_parse_flags(&model, utf8.data, utf8.length, XML_PARSE_DECODED, &ignored);
+			if (status != 0 && status != ENOMEM)
+				model = NULL;
+		}
+		wb_buffer_release(&utf8);
+		if (status == ENOMEM)
+			return ENOMEM;
+	}
+
+	/* Roots temporary documents before projecting and assembling the error document. */
+	roots[0] = NULL;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	registered = 0;
+	status = 0;
+	for (i = 0; i < 3U; i++) {
+		status = vm_heap_add_root(heap, &roots[i]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	err_doc = NULL;
+	recovered = NULL;
+	if (status == 0)
+		status = xml_document_error(heap, failure, IMPLEMENTATION_PARSER_ERROR_URI, content, &err_doc);
+	if (status == 0) {
+		roots[0] = &err_doc->node.cell;
+		if (model != NULL) {
+			status = xml_document_project(heap, model, content, &recovered);
+			if (status == 0)
+				roots[1] = &recovered->node.cell;
+		}
+	}
+	if (model != NULL)
+		xml_document_destroy(model);
+	if (status != 0)
+		goto cleanup;
+
+	/* Finds the recovered root element, if any. */
+	root = NULL;
+	if (recovered != NULL) {
+		for (walk = recovered->node.first_child; walk != NULL; walk = walk->next) {
+			if (walk->type == DOM_ELEMENT) {
+				root = (struct dom_element *)walk;
+				break;
+			}
+		}
+	}
+
+	err_node = err_doc->node.first_child;
+	if (err_node != NULL) {
+		dom_remove(err_node);
+		roots[2] = &err_node->cell;
+	}
+
+	/* Non-SVG recovered roots keep their tree with parsererror as the root's first child. */
+	if (root != NULL && root->ns != DOM_NS_SVG) {
+		if (err_node != NULL) {
+			status = dom_adopt(recovered, err_node);
+			if (status != 0)
+				goto cleanup;
+			dom_insert_before(&root->node, err_node, root->node.first_child);
+		}
+		*document = recovered;
+		goto cleanup;
+	}
+
+	/* Missing roots and SVG roots are wrapped in an XHTML document containing parsererror. */
+	tag_name = vm_atom_from_ascii(heap, "html");
+	if (tag_name == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	html_el = dom_element_create(err_doc, DOM_NS_HTML, tag_name, NULL);
+	if (html_el == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	dom_append_child(&err_doc->node, &html_el->node);
+
+	if (root != NULL) {
+		tag_name = vm_atom_from_ascii(heap, "head");
+		if (tag_name == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		head_el = dom_element_create(err_doc, DOM_NS_HTML, tag_name, NULL);
+		if (head_el == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		dom_append_child(&html_el->node, &head_el->node);
+	}
+
+	tag_name = vm_atom_from_ascii(heap, "body");
+	if (tag_name == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	body_el = dom_element_create(err_doc, DOM_NS_HTML, tag_name, NULL);
+	if (body_el == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	dom_append_child(&html_el->node, &body_el->node);
+	if (err_node != NULL)
+		dom_append_child(&body_el->node, err_node);
+	if (root != NULL) {
+		dom_remove(&root->node);
+		status = dom_adopt(err_doc, &root->node);
+		if (status != 0)
+			goto cleanup;
+		dom_append_child(&body_el->node, &root->node);
+	}
+	*document = err_doc;
+
+cleanup:
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
 	return status;
 }
 

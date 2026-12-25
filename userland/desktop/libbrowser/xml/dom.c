@@ -15,6 +15,9 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Internal DOCTYPE node kind shared with xml/parser.c without changing xml.h. */
+#define XML_DOCTYPE	(XML_PI + 1)
+
 /* One conversion roots its owning Document, pending node and temporary native name/value strings. */
 struct xml_projection {
 	struct vm_heap *heap;
@@ -187,6 +190,8 @@ projection_node(
 	struct dom_node **created)
 {
 	struct vm_string *target;
+	struct vm_string *public_id;
+	struct vm_string *system_id;
 	struct dom_node *node;
 	int error;
 
@@ -224,6 +229,19 @@ projection_node(
 		error = dom_pi_create(owner, target, source->value.data, source->value.length, &node);
 		if (error != 0)
 			return error;
+		break;
+	case XML_DOCTYPE:
+		/* Retain the DOCTYPE name and identifiers before allocating the native DOCTYPE node. */
+		error = projection_string(projection, source->name, 0, 0, 2, &target);
+		if (error != 0)
+			return error;
+		error = projection_string(projection, source->prefix, 0, 0, 3, &public_id);
+		if (error != 0)
+			return error;
+		error = projection_string(projection, source->local, 0, 0, 4, &system_id);
+		if (error != 0)
+			return error;
+		node = dom_doctype_create(owner, target, public_id, system_id);
 		break;
 	default:
 		return EINVAL;
