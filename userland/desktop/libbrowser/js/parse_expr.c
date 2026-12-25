@@ -623,10 +623,11 @@ js_to_pattern(
 		node->kind = JS_NODE_OBJECT_PATTERN;
 		for (item = node->first; item != NULL; item = item->next) {
 			if (item->op == JS_PROPERTY_SPREAD) {
-				if (item->next != NULL)
+				if (item->next != NULL || (item->flags & JS_FLAG_DEFAULT) != 0U)
 					js_fail_at(parser, item->line, item->column, "a rest property must be last");
 				if (item->second->kind != JS_NODE_IDENTIFIER && (binding || item->second->kind != JS_NODE_MEMBER))
 					js_fail_at(parser, item->line, item->column, "invalid rest property");
+				item->flags &= ~JS_FLAG_DEFAULT;
 				item->kind = JS_NODE_REST;
 				item->first = js_to_pattern(parser, item->second, binding);
 				continue;
@@ -2017,9 +2018,11 @@ expr_object(
 				property->flags |= JS_FLAG_ALL;
 		}
 
-		/* A comma, or the end. */
+		/* A comma, or the end (a comma after a spread forbids a rest property if this becomes a pattern). */
 		if (parser->lexer.token.punctuator != JS_P_COMMA)
 			break;
+		if (property->op == JS_PROPERTY_SPREAD)
+			property->flags |= JS_FLAG_DEFAULT;
 		js_next(parser);
 	}
 
