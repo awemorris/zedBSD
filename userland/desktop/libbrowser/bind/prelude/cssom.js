@@ -331,10 +331,24 @@
       }
       return out;
     }
+    // The text without its comments.
+    function withoutComments(s) {
+      var out = '', i = 0, start;
+      if (STRING_INDEX_OF(s, '/*') < 0) return s;
+      while (i < s.length) {
+        start = i;
+        if (s[i] === '/' && s[i + 1] === '*') { i = skipComment(s, i); continue; }
+        if (s[i] === '\\') i += 2;
+        else if (s[i] === '"' || s[i] === "'") i = skipString(s, i);
+        else i++;
+        out += STR_SLICE(s, start, i);
+      }
+      return out;
+    }
     // A selector list in the canonical spacing.
     function selector(s) {
       var out = '', i = 0, c, prev;
-      s = collapse(s);
+      s = collapse(withoutComments(s));
       while (i < s.length) {
         c = s[i];
         if (c === '"' || c === "'") { var e = skipString(s, i); out += s.slice(i, e); i = e; continue; }
@@ -377,14 +391,14 @@
       }
       return false;
     }
-    // Replaces unquoted '&' with '*' so the engine's selector parser can validate a nested selector.
+    // Replaces unquoted '&' with ':is(*)' so the engine's selector parser can validate a nested selector.
     function replaceNestingAmp(s) {
       var out = '', i = 0, c, e;
       while (i < s.length) {
         c = s[i];
         if (c === '\\') { out += STR_SLICE(s, i, i + 2); i += 2; continue; }
         if (c === '"' || c === "'") { e = skipString(s, i); out += STR_SLICE(s, i, e); i = e; continue; }
-        out += c === '&' ? '*' : c;
+        out += c === '&' ? ':is(*)' : c;
         i++;
       }
       return out;
@@ -412,7 +426,7 @@
         comma = scanTo(text, pos, ',');
         part = trim(comma < 0 ? STR_SLICE(text, pos) : STR_SLICE(text, pos, comma));
         pos = comma < 0 ? text.length + 1 : comma + 1;
-        ARR_PUSH(out, hasNestingAmp(part) ? part : '& ' + part);
+        ARR_PUSH(out, part === '' || hasNestingAmp(part) ? part : '& ' + part);
       }
       return ARR_JOIN(out, ', ');
     }
@@ -516,18 +530,18 @@
         return this._list;
       }
       insertRule(text, index = undefined) {
-        var n = this._children.length, inStyle = false, p = this, r, j, end, rule;
+        var n = this._children.length, inStyle = false, inScope = false, p = this, r, j, end, rule;
         index = index === undefined ? 0 : index >>> 0;
         if (index > n) throw new SAFE_DOM_EXCEPTION('The index is outside the rule list.', 'IndexSizeError');
         text = trim(SAFE_STRING(text));
         if (text === '' || text[0] === '}') throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
-        while (p) { if (p._kind === 'style') inStyle = true; p = p._parent; }
+        while (p) { if (p._kind === 'style') inStyle = true; else if (p._kind === 'scope') inScope = true; p = p._parent; }
         if (text[0] === '@') {
           j = scanTo(text, 0, '{;}');
           if (j >= 0 && text[j] === '}') throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
           if (j >= 0 && text[j] === '{') {
             end = matchBlock(text, j);
-            if (end < text.length && trim(STR_SLICE(text, end + 1)) !== '')
+            if (end < text.length && trim(withoutComments(STR_SLICE(text, end + 1))) !== '')
               throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
           } else if (j >= 0 && text[j] === ';') {
             if (trim(STR_SLICE(text, j + 1)) !== '')
@@ -556,15 +570,16 @@
           j = scanTo(text, 0, '{;}');
           if (j >= 0 && text[j] === '{') {
             end = matchBlock(text, j);
-            if (end < text.length && trim(STR_SLICE(text, end + 1)) !== '')
+            if (end < text.length && trim(withoutComments(STR_SLICE(text, end + 1))) !== '')
               throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
-            if (!validSelector(STR_SLICE(text, 0, j), inStyle))
+            if (!validSelector(STR_SLICE(text, 0, j), inStyle || inScope))
               throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
             rule = makeRule(text, this._sheet, this);
           } else {
-            if (!inStyle || scanTo(text, 0, '}') >= 0 || rawDecls(text).length === 0)
+            if (!(inStyle || inScope) || scanTo(text, 0, '}') >= 0)
               throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
             rule = makeDecls(text, this._sheet, this);
+            if (declsText(rule) === '') throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
           }
         }
         ARR_SPLICE(this._children, index, 0, rule);
@@ -622,7 +637,8 @@
       for (i = 0; i + 1 < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
       return out;
     }
-    function droppedRule(rule) { return rule._kind === 'container' && native.containerQueries(rule._prelude) === null; }
+    // Whether a rule inside another one is no rule: a group without a block, or an @container whose condition is not valid.
+    function droppedRule(rule) { return rule._bare === true || (rule._kind === 'container' && native.containerQueries(rule._prelude) === null); }
     class CSSContainerRule extends CSSConditionRule {
       get conditionText() {
         return (containerQueries(this._prelude) || []).map(function (q) { return q[0] !== '' && q[1] !== '' ? q[0] + ' ' + q[1] : q[0] + q[1]; }).join(', ');
@@ -732,9 +748,11 @@
     class CSSPositionTryDescriptors {
       constructor(k = undefined, rule) {
         throwIllegal(k);
+        coverNativeNames();
         hidden(this, '_rule', rule);
         hidden(this, '_st', newStyleDecl());
       }
+      get parentRule() { return this._rule; }
       get length() { return NATIVE_DECL_LENGTH_GET ? NATIVE_DECL_LENGTH_GET(this._st) : this._st.length; }
       item(i) { return NATIVE_DECL_ITEM ? NATIVE_DECL_ITEM(this._st, i >>> 0) : this._st.item(i >>> 0); }
       getPropertyValue(name) {
@@ -742,14 +760,19 @@
         if (!TRY_PROPS_MAP[name]) return '';
         return NATIVE_DECL_GET_PROP ? NATIVE_DECL_GET_PROP(this._st, name) : this._st.getPropertyValue(name);
       }
-      getPropertyPriority() { return ''; }
-      setProperty(name, value) {
+      getPropertyPriority(name) {
+        name = STR_LOWER(SAFE_STRING(name));
+        if (!TRY_PROPS_MAP[name]) return '';
+        return NATIVE_DECL_GET_PRIO ? NATIVE_DECL_GET_PRIO(this._st, name) : this._st.getPropertyPriority(name);
+      }
+      setProperty(name, value, priority = undefined) {
         name = STR_LOWER(SAFE_STRING(name));
         if (!TRY_PROPS_MAP[name]) return;
         value = trim(SAFE_STRING(value === undefined ? '' : value));
         if (value === '') { this.removeProperty(name); return; }
-        if (NATIVE_DECL_SET_PROP) NATIVE_DECL_SET_PROP(this._st, name, value);
-        else this._st.setProperty(name, value);
+        priority = priority !== undefined && STR_LOWER(SAFE_STRING(priority)) === 'important' ? 'important' : '';
+        if (NATIVE_DECL_SET_PROP) NATIVE_DECL_SET_PROP(this._st, name, value, priority);
+        else this._st.setProperty(name, value, priority);
         this._rule._commit();
       }
       removeProperty(name) {
@@ -778,6 +801,18 @@
       }
     }
     if (CSS_DECL_PROTO) OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors.prototype, CSS_DECL_PROTO);
+    // The engine's accessors of the other properties do not take these objects: such a name is a plain property here. Done when the first one is made.
+    var nativeCovered = !CSS_DECL_PROTO;
+    function coverNativeNames() {
+      var proto = CSSPositionTryDescriptors.prototype, names, i;
+      if (nativeCovered) return;
+      nativeCovered = true;
+      names = REFLECT_OWN_KEYS(CSS_DECL_PROTO);
+      for (i = 0; i < names.length; i++) {
+        if (typeof names[i] === 'string' && !REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, names[i]))
+          OBJECT_DEFINE_PROPERTY(proto, names[i], { __proto__: null, value: undefined, writable: true, enumerable: true, configurable: true });
+      }
+    }
     tag(CSSPositionTryDescriptors, 'CSSPositionTryDescriptors');
     // The camel-cased names of TRY_PROPS, in the same order.
     var TRY_CAMEL = ['margin', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'marginBlock', 'marginBlockStart', 'marginBlockEnd', 'marginInline',
@@ -1262,31 +1297,32 @@
       hidden(rule, '_text', serialize);
       if (C === CSSGroupingRule || C.prototype instanceof CSSGroupingRule) {
         hidden(rule, '_children', []);
+        if (r.body === null) hidden(rule, '_bare', true);
         items = r.body === null ? [] : parseItems(r.body);
         seenRule = false;
         var inStyle = false, p = rule;
         while (p) { if (p._kind === 'style') inStyle = true; p = p._parent; }
         if (C === CSSScopeRule) {
           var sp = scopePair(r.prelude);
-          if (inStyle) {
-            if (sp[0] !== null) sp[0] = relative(sp[0], parent);
-            if (sp[1] !== null) sp[1] = relative(sp[1], parent);
-          }
+          // The end of a scope is relative to its root, not to the rule around it.
+          if (inStyle && sp[0] !== null) sp[0] = relative(sp[0], parent);
           hidden(rule, '_scope', sp);
         }
         for (i = 0; i < items.length; i++) {
           if (items[i].rule) {
-            seenRule = true;
             child = makeRule(items[i].rule, sheet, rule);
             if (inStyle) {
-              if (child._kind !== 'style' && !NESTED_AT[child._kind]) continue;
+              if (child._kind !== 'style' && child._kind !== 'layer' && !NESTED_AT[child._kind]) continue;
+              if (child._kind === 'layer' && child._children === undefined) continue;
               if (child._kind === 'style' && !validSelector(child._prelude, true)) continue;
             } else {
               if (child.constructor === CSSRule || child._kind === 'import' || child._kind === 'namespace') continue;
             }
-            if (!droppedRule(child)) ARR_PUSH(rule._children, child);
+            if (droppedRule(child)) continue;
+            seenRule = true;
+            ARR_PUSH(rule._children, child);
           } else if (C === CSSStyleRule && !seenRule) {
-            own = items[i].decls;
+            own = own === undefined ? items[i].decls : own + ';' + items[i].decls;
             scratchStyle(rule, own);
           } else if (C === CSSStyleRule || C === CSSScopeRule || inStyle) {
             ARR_PUSH(rule._children, makeDecls(items[i].decls, sheet, rule));
@@ -1340,7 +1376,6 @@
     }
 
     // --- Serialization
-    function indent(text) { return text.split('\n').join('\n  '); }
     function declsText(rule) { return rule._declText !== undefined ? scratchOf(rule).style.cssText : ''; }
     function serialize() {
       var rule = this, kind = rule._kind, head, parts, i, inner;
@@ -1375,7 +1410,7 @@
             head += ' ' + rule._prelude;
           }
           inner = '';
-          for (i = 0; i < rule._children.length; i++) inner += '  ' + indent(rule._children[i].cssText) + '\n';
+          for (i = 0; i < rule._children.length; i++) inner += '  ' + rule._children[i].cssText + '\n';
           return head + ' {\n' + inner + '}';
         default: return rule._src;
       }

@@ -79,6 +79,12 @@ check('try-set-side', ts.length === 8 && ts.left === '9px' && ts.inset === '1px 
 ts.removeProperty('inset');
 check('try-remove-shorthand', ts.length === 4 && ts.cssText === 'margin: 2px;', ts.length + '|' + ts.cssText);
 
+ts.setProperty('margin-top', '3px', 'important');
+check('try-important', ts.getPropertyPriority('margin-top') === 'important' && ts.marginTop === '3px', ts.cssText);
+ts.setProperty('margin-top', '2px');
+ts.color = 'red';
+check('try-other-property', ts.color === 'red' && ts.background === undefined && ts.cssText === 'margin: 2px;' && ts.parentRule === R[2], ts.cssText);
+
 // 6. Unchanged control: @font-face descriptor style still works.
 check('font-face-control', R[3].style.fontFamily === 'keepme', R[3].style.fontFamily);
 

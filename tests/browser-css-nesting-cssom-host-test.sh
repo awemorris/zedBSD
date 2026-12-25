@@ -88,7 +88,30 @@ R[0].insertRule('.c { color: rgb(12, 34, 56); }', R[0].cssRules.length);
 var afterC = getComputedStyle(document.getElementById('child2')).color;
 check('dynamic-style-match', beforeC !== 'rgb(12, 34, 56)' && afterC === 'rgb(12, 34, 56)', beforeC + ' -> ' + afterC);
 
-// 6. Prototype tampering safety.
+// 6. What the engine keeps of a nested rule is in the list; what is no rule leaves no trace and does not split the declarations.
+function textOf(css) { var e = document.createElement('style'), t; e.textContent = css; document.head.appendChild(e); t = [...e.sheet.cssRules].map(function (r) { return r.cssText; }).join(); e.remove(); return t; }
+[['layer', 'a{@layer x{top:1px}}', 'a {\n  @layer x {\n  top: 1px;\n}\n}'],
+	['layer-statement', 'a{@layer x;top:1px}', 'a { top: 1px; }'],
+	['amp-twice', 'a{&&{top:1px}}', 'a {\n  && { top: 1px; }\n}'],
+	['amp-after', 'a{.x&{top:1px}}', 'a {\n  .x& { top: 1px; }\n}'],
+	['empty-selector', 'a{b,,c{top:1px}}', 'a { }'],
+	['no-block', 'a{@media print;left:1px}', 'a { left: 1px; }'],
+	['dropped-between', 'a{top:1px;@foo{b{}}left:1px}', 'a { top: 1px; left: 1px; }'],
+	['comment', 'a{/*c*/ b /*d*/{top:1px}}', 'a {\n  & b { top: 1px; }\n}'],
+	['scope-end', 'a{@scope (.p) to (.q){top:1px}}', 'a {\n  @scope (& .p) to (.q) {\n  top: 1px;\n}\n}'],
+	['two-levels', '@media print{a{b{top:1px}}}', '@media print {\n  a {\n  & b { top: 1px; }\n}\n}']].forEach(function (c) {
+	check('parse-' + c[0], textOf(c[1]) === c[2], JSON.stringify(textOf(c[1])));
+});
+var s2 = document.createElement('style');
+s2.textContent = '@scope(.p){} .y{}';
+document.head.appendChild(s2);
+var sc = s2.sheet.cssRules[0], sy = s2.sheet.cssRules[1];
+check('ins-scope', [tryIns(sc, 'top:1px'), tryIns(sc, '>b{top:1px}')].join() === '0:top: 1px;,0:> b { top: 1px; }', tryIns(sc, '>b{top:1px}'));
+check('ins-trailing-comment', tryIns(sy, 'b{top:1px} /*x*/') === '0:& b { top: 1px; }', tryIns(sy, 'b{top:1px} /*x*/'));
+check('ins-bad-decl', [tryIns(sy, 'nope:1px'), tryIns(sy, 'top:zz'), tryIns(sy, 'b,{}')].join() === 'SyntaxError,SyntaxError,SyntaxError', tryIns(sy, 'top:zz'));
+s2.remove();
+
+// 7. Prototype tampering safety.
 var origSplit = String.prototype.split;
 var origMap = Array.prototype.map;
 var origJoin = Array.prototype.join;
