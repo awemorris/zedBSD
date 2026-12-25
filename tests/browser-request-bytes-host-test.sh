@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks, on the Linux host, that a page cannot make one request of the browser
-# into two, nor add a line to one, by what it gives as a method or a cookie
+# into two, nor add a line to one, by what it gives as a method, a body or a cookie
 # (net/http.c, net/cookie.c, bind/prelude.c): the bytes two servers of
 # 127.0.0.1 (two origins) get are compared with what each request may be.
 # Ordinary methods, header values, cookies and a preflight must still go out
@@ -88,13 +88,26 @@ def xhr(method, url, wait, body="'z'"):
             (url, wait, method, body))
 
 
-# Each row: its name, its script, and the start of each request that must come, with bytes it must have.
+# Each row: its name, its script, and the start of each request that must come, with bytes it must have.  None: any
+# request may come, or none, but none with what the page added outside a body, nor with a body it may not have.
 ROWS = []
 for wait in ("true", "false"):
     for text, method in (("two lines", SPLIT), ("a space", "'GET /second HTTP/1.1'"), ("none", "''"), ("trace", "'TRACE'"),
                          ("a line feed", r"'GET\nX-Added: 1'"), ("a tab", r"'G\tT'")):
         ROWS.append(("method, " + text + ", async " + wait, xhr(method, "'/x'", wait), []))
         ROWS.append(("method to another origin, " + text + ", async " + wait, xhr(method, "OTHER+'/deny'", wait), []))
+    # A body given with a method that changes to one without a body once it was looked at.
+    for method in ("GET", "HEAD", "get"):
+        for reads in range(4):
+            changing = ("var q=new XMLHttpRequest,n=0;q.open('POST',%%s,%s);Object.defineProperty(q,'_method',"
+                        "{get:function(){return n++<%d?'POST':'%s'}});try{q.send('PUT /second HTTP/1.1\\r\\nX-Added: 1\\r\\n\\r\\n')}catch(e){}"
+                        % (wait, reads, method))
+            ROWS.append(("%s with a body after %d reads, async %s" % (method, reads, wait), changing % "'/x'", None))
+            ROWS.append(("%s with a body to another origin after %d reads, async %s" % (method, reads, wait), changing % "OTHER+'/x'", None))
+        if method != "get":
+            ROWS.append(("a page's %s given a body, async %s" % (method, wait),
+                         "var q=new XMLHttpRequest;q.open('%s','/x',%s);q.send('z')" % (method, wait),
+                         [("A", method.encode() + b" /x HTTP/1.1\r\n", b"")]))
     ROWS.append(("method as it is, async " + wait, xhr("'patch'", "'/x'", wait), [("A", b"patch /x HTTP/1.1\r\n", b"\r\n\r\nz")]))
     ROWS.append(("preflight, async " + wait, xhr("'PUT'", "OTHER+'/yes'", wait),
                  [("B", b"OPTIONS /yes HTTP/1.1\r\n", b"Access-Control-Request-Method: PUT\r\n"),
@@ -121,11 +134,14 @@ for flags in ([], ["--async"]):
         with LOCK:
             seen = [(place, data) for place, data in SEEN if not re.match(rb"GET /(favicon\.ico)? ", data)]
             shown = any(data.startswith(b"GET / ") for place, data in SEEN)
-        good = shown and done.returncode == 0 and len(seen) == len(wanted)
-        for place, start, inside in wanted:
+        good = shown and done.returncode == 0 and (wanted is None or len(seen) == len(wanted))
+        for place, start, inside in wanted or []:
             good = good and any(p == place and d.startswith(start) and inside in d for p, d in seen)
         for place, data in seen:
-            good = good and b"X-Added" not in data and b"/second" not in data
+            # What a page added is in no request but as the body of one that may have one.
+            head, body = data.split(b"\r\n\r\n", 1) if b"\r\n\r\n" in data else (data, b"")
+            good = good and b"X-Added" not in head and b"/second" not in head
+            good = good and (body == b"" or not re.match(rb"(?i)(get|head|options) ", data))
         if not good:
             failed += 1
             print("FAIL", " ".join(flags), name, seen)

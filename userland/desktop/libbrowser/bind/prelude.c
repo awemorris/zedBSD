@@ -9703,10 +9703,14 @@ prelude_names_forbidden_method(
 	return 0;
 }
 
-/* Tells whether a method is one a script's request may not use: one that is no token, or CONNECT, TRACE or TRACK in any case. */
+/*
+ * Tells whether a method is one a script's request may not use: one that is no token, CONNECT, TRACE or TRACK in any
+ * case, or, for a request with a body, GET or HEAD in any case.
+ */
 static int
 prelude_method_forbidden(
-	const char *method)
+	const char *method,
+	int has_body)
 {
 	size_t length;
 
@@ -9714,6 +9718,10 @@ prelude_method_forbidden(
 	for (length = 0; prelude_token_byte((unsigned char)method[length]); length++)
 		;
 	if (length == 0 || method[length] != '\0')
+		return 1;
+
+	/* A server that expects no body of these would read it as the next request. */
+	if (has_body && (prelude_ascii_is(method, length, "get", 0) || prelude_ascii_is(method, length, "head", 0)))
 		return 1;
 	return prelude_ascii_is(method, length, "connect", 0) || prelude_ascii_is(method, length, "trace", 0) ||
 	    prelude_ascii_is(method, length, "track", 0);
@@ -10000,7 +10008,7 @@ prelude_send(
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
 		status = EACCES;
-		if (!prelude_method_forbidden(request.method))
+		if (!prelude_method_forbidden(request.method, has_body))
 			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
 			    has_headers ? wb_buffer_string(&headers) : NULL, has_referrer ? wb_buffer_string(&referrer) : NULL,
 			    has_policy ? net_referrer_policy_parse(wb_buffer_string(&policy), policy.length, NET_REFERRER_PARSE_TOKEN) : 0, &lines);
@@ -10250,7 +10258,7 @@ prelude_sync_send(
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
 		status = EACCES;
-		if (!prelude_method_forbidden(request.method))
+		if (!prelude_method_forbidden(request.method, has_body))
 			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
 			    has_headers ? wb_buffer_string(&headers) : NULL, NULL, 0, &lines);
 		request.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;

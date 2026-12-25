@@ -792,6 +792,11 @@ net_http_request_text_send(
 	/* Whoever made the request, nothing in the line but the one space may end a part of it, or the line. */
 	if (method[0] == '\0')
 		error = EINVAL;
+
+	/* Nor may a GET or a HEAD have a body, which a server that expects none reads as the next request. */
+	if (send != NULL && send->body != NULL && ((strlen(method) == 3U && !http_case_differs(method, "get", 3U)) ||
+	    (strlen(method) == 4U && !http_case_differs(method, "head", 4U))))
+		error = EINVAL;
 	for (index = start; error == 0 && index < request->length; index++) {
 		if ((request->data[index] <= 0x20U || request->data[index] == 0x7fU) && index != start + strlen(method))
 			error = EINVAL;
