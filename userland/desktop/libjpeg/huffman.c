@@ -99,8 +99,8 @@ jpeg_compat_decode_scan(
 		}
 	} else {
 		/* Several: each MCU holds each component's h by v blocks. */
-		for (row = 0; row < master->rows_of_mcus; row++) {
-			for (column = 0; column < master->columns_of_mcus; column++) {
+		for (row = 0; row < master->unit_grid_height; row++) {
+			for (column = 0; column < master->unit_grid_width; column++) {
 				jpeg_compat_before_mcu(cinfo, done);
 				skip = master->entropy.exhausted;
 				for (slot = 0; slot < master->scan_count; slot++) {

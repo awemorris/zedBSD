@@ -446,9 +446,9 @@ decompress_geometry(
 	}
 
 	/* The MCUs across and down. */
-	master->columns_of_mcus = (cinfo->image_width + max_h * DCTSIZE - 1U) / (max_h * DCTSIZE);
-	master->rows_of_mcus = (cinfo->image_height + max_v * DCTSIZE - 1U) / (max_v * DCTSIZE);
-	cinfo->total_iMCU_rows = master->rows_of_mcus;
+	master->unit_grid_width = (cinfo->image_width + max_h * DCTSIZE - 1U) / (max_h * DCTSIZE);
+	master->unit_grid_height = (cinfo->image_height + max_v * DCTSIZE - 1U) / (max_v * DCTSIZE);
+	cinfo->total_iMCU_rows = master->unit_grid_height;
 	cinfo->min_DCT_scaled_size = DCTSIZE;
 
 	/* Each component: its size in samples and blocks. */
@@ -595,8 +595,8 @@ decompress_start_image(
 
 		/* Its blocks and size, and a start without a prediction, samples or coefficients. */
 		plane->block_size = component->DCT_scaled_size;
-		plane->columns_of_blocks = (size_t)master->columns_of_mcus * (size_t)h;
-		plane->rows_of_blocks = (size_t)master->rows_of_mcus * (size_t)v;
+		plane->columns_of_blocks = (size_t)master->unit_grid_width * (size_t)h;
+		plane->rows_of_blocks = (size_t)master->unit_grid_height * (size_t)v;
 		plane->stride = plane->columns_of_blocks * (size_t)plane->block_size;
 		plane->rows = plane->rows_of_blocks * (size_t)plane->block_size;
 		plane->prediction = 0;

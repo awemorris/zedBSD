@@ -138,8 +138,8 @@ struct jpeg_decomp_master {
 	int frame_seen;
 	jpeg_component_info components[JPEG_COMPONENTS_MAX];
 	struct jpeg_plane planes[JPEG_COMPONENTS_MAX];
-	JDIMENSION columns_of_mcus;
-	JDIMENSION rows_of_mcus;
+	JDIMENSION unit_grid_width;
+	JDIMENSION unit_grid_height;
 
 	/* The scan: its components (indexes into components) and spectral selection. */
 	int scan_count;
