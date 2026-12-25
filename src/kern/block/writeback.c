@@ -26,6 +26,7 @@
 #include <kern/io-scratch.h>
 #include <kern/clock.h>
 #include <kern/mount.h>
+#include <kern/shutdown-limit.h>
 #include <kern/vm-object.h>
 #include <kern/thread.h>
 #include <kern/sched.h>
@@ -54,6 +55,16 @@
 struct writeback_worker {
 	struct writeback_unmount *unmount;
 	struct writeback_budget budget;
+	/*
+	 * Its syncer thread, set once before it starts, by which the thread knows
+	 * its own record; NULL while none was started.
+	 */
+	struct thread *thread;
+	/*
+	 * Set once a shutdown that went through gave up one of its volumes: the
+	 * dirty pages that stay keep their credits, and with them the record.
+	 */
+	unsigned gave_up;
 	/* The physical device it writes for, and the cache admission it holds there. */
 	struct disk *leaf;
 	struct disk *token;
@@ -775,6 +786,9 @@ writeback_mount_set(
 
 /*
  * Closes optional admission and drains every enabled mount before device teardown.
+ *
+ * A failure leaves the boundary closed, so that the caller can still write the
+ * volumes itself; the caller then opens it with writeback_shutdown_finish(0).
  */
 int
 writeback_shutdown_begin(
@@ -811,7 +825,6 @@ writeback_shutdown_begin(
 		error = worker_pause(&workers[index]);
 		if (error != 0) {
 			mutex_unlock(&policy_control);
-			writeback_shutdown_finish(0);
 			return error;
 		}
 	}
@@ -822,6 +835,9 @@ writeback_shutdown_begin(
 	for (index = 0; index < MOUNT_MAX; index++) {
 		if (policies[index].mount == NULL)
 			continue;
+
+		/* What the shutdown charges the volume for failing starts here. */
+		shutdown_limit_volume(policies[index].mount);
 		error = worker_sync_mount(policies[index].mount,
 		    policies[index].worker->memory.vaddr);
 
@@ -832,14 +848,55 @@ writeback_shutdown_begin(
 				error = 0;
 		}
 
-		/* A volume that is there and could not be drained holds the shutdown. */
-		if (error != 0) {
-			writeback_shutdown_finish(0);
+		/* A volume that is there and could not be drained holds the shutdown while it has time. */
+		error = shutdown_limit_settle(policies[index].mount, error);
+		if (error != 0)
 			return error;
-		}
 	}
 
+	/* Succeeded: every volume with a writer is drained or given up. */
 	return 0;
+}
+
+/*
+ * Tells the current thread, when it is a device's writer, that somebody waits
+ * for its pass to end.
+ *
+ * The pass then leaves the rest to whoever waits, which writes it itself.
+ * Reports 0 for any other thread.
+ */
+int
+writeback_pass_ends(
+	void)
+{
+	struct thread *thread;
+	unsigned long irq;
+	unsigned index;
+	int ends;
+
+	/* Without the policy, or without a thread, no writer runs. */
+	if (atomic_load_acquire(&policy_initialized) != 2)
+		return 0;
+	thread = thread_current();
+	if (thread == NULL)
+		return 0;
+
+	/* Looks the thread up among the writers, and looks at its state. */
+	ends = 0;
+	irq = spin_lock_irqsave(&policy_registry);
+
+	for (index = 0; index < WRITEBACK_DEVICE_MAX; index++) {
+		if (workers[index].thread != thread)
+			continue;
+		if (workers[index].state != WB_LIVE)
+			ends = 1;
+		break;
+	}
+
+	spin_unlock_irqrestore(&policy_registry, irq);
+
+	/* Succeeded: reports whether the pass is waited for. */
+	return ends;
 }
 
 /*
@@ -880,6 +937,10 @@ writeback_shutdown_finish(
 	for (index = 0; index < MOUNT_MAX; index++) {
 		irq = spin_lock_irqsave(&policy_registry);
 		mount = policies[index].mount;
+
+		/* The writer of a volume the shutdown gave up may keep its dirty pages. */
+		if (mount != NULL && shutdown_limit_gave_up(mount))
+			policies[index].worker->gave_up = 1;
 		policies[index].mount = NULL;
 		policies[index].worker = NULL;
 		spin_unlock_irqrestore(&policy_registry, irq);
@@ -892,7 +953,7 @@ writeback_shutdown_finish(
 		workers[index].state = WB_OFF;
 		spin_unlock_irqrestore(&policy_registry, irq);
 
-		/* Pages meant for a medium that is gone keep their credits, and with them the owner, until the reset. */
+		/* Pages meant for a lost medium or a given-up volume keep their credits, and with them the owner, until the reset. */
 		stranded = worker_stranded(&workers[index]);
 		if (stranded)
 			continue;
@@ -1553,6 +1614,14 @@ worker_prepare(struct writeback_worker *worker)
 		if (error != 0)
 			return error;
 		worker->started = 1;
+
+		/* The thread finds its own record by this, from its first run on. */
+		irq = spin_lock_irqsave(&policy_registry);
+
+		worker->thread = thread;
+
+		spin_unlock_irqrestore(&policy_registry, irq);
+
 		thread_start(thread);
 	}
 
@@ -1784,6 +1853,7 @@ worker_run(void *argument)
 	uint64_t sequence;
 	int error;
 	int first_error;
+	int ends;
 
 	/* Keeps the static thread record reusable across successful off/on cycles. */
 	worker = argument;
@@ -1810,11 +1880,18 @@ worker_run(void *argument)
 
 		spin_unlock_irqrestore(&policy_registry, irq);
 
-		/* Drains independent mounts with scratch that cannot be borrowed recursively. */
+		/*
+		 * Drains independent mounts with scratch that cannot be borrowed
+		 * recursively.  A pass somebody waits for leaves the mounts it has
+		 * not reached, and a mount cut short is not a failure of this writer.
+		 */
 		first_error = 0;
 		for (index = 0; index < count; index++) {
-			error = worker_sync_mount(snapshot[index], worker->memory.vaddr);
-			if (error != 0 && first_error == 0)
+			ends = writeback_pass_ends();
+			error = EAGAIN;
+			if (!ends)
+				error = worker_sync_mount(snapshot[index], worker->memory.vaddr);
+			if (error != 0 && error != EAGAIN && first_error == 0)
 				first_error = error;
 			mount_release(snapshot[index]);
 		}
@@ -1902,7 +1979,7 @@ worker_pause(struct writeback_worker *worker)
 	return 0;
 }
 
-/* Tests whether a worker still holds dirty pages of a medium that is gone. */
+/* Tests whether a worker still holds dirty pages of a lost medium or a given-up volume. */
 static int
 worker_stranded(
 	struct writeback_worker *worker)
@@ -1915,9 +1992,9 @@ worker_stranded(
 	if (worker->leaf == NULL)
 		return 0;
 
-	/* Only a lost medium leaves dirty pages behind a drain that passed. */
+	/* Only a lost medium or a given-up volume leaves dirty pages behind a drain that passed. */
 	media_error = disk_media_status(worker->leaf);
-	if (media_error == 0)
+	if (media_error == 0 && !worker->gave_up)
 		return 0;
 
 	/* A worker without a budget holds none. */

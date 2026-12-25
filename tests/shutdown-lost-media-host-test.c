@@ -13,7 +13,7 @@
  * src/kern/block/writeback.c and src/kern/block/io.c are built as they are
  * and linked with this file, and disk_media_status() is cut out of
  * src/kern/block/disk.c.  The disks and the file system are stubs: a sync
- * reports ENXIO once the medium of its disk is gone, as disk_sync() does,
+ * reports ENXIO once the medium of its disk is gone, as a disk flush does,
  * or the error a scenario chooses.
  *
  * Each scenario is one run of the program, since a finished preparation
@@ -883,7 +883,8 @@ void disk_release(struct disk *disk) { if (disk != NULL) (void)refcount_put_not_
 void disk_cache_release(struct disk *token) { disk_release(token); }
 int disk_open(struct disk *disk) { disk->d_open_count++; return 0; }
 void disk_close(struct disk *disk) { CHECK(disk->d_open_count != 0); disk->d_open_count--; }
-int disk_sync(struct disk *disk) { return disk_media_status(disk); }
+int buf_sync(struct disk *disk) { (void)disk; return 0; }
+int bio_flush(struct disk *disk) { return disk_media_status(disk); }
 int loop_backing_disk_ref(struct disk *disk, struct disk **backing) { (void)disk; (void)backing; return EOPNOTSUPP; }
 int backing_claim_check_mount(struct disk *disk, unsigned flags) { (void)disk; (void)flags; return 0; }
 int backing_mutation_begin_disk(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *claim, struct backing_mutation_guard *guard) { (void)disk; (void)block; (void)count; (void)claim; (void)guard; return 0; }

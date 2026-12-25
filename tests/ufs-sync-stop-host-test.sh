@@ -69,7 +69,8 @@ if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     "$TREE/src/kern/block/io.c" "$MOUNT" \
     "$TREE/src/kern/vfs/inode.c" "$TREE/src/kern/vfs/file.c" \
     "$TREE/src/kern/vfs/namecache.c" "$TREE/src/kern/vfs/quota.c" \
-    "$TREE/src/kern/shutdown.c" "$ROOT/tests/ufs-sync-stop-host-test.c" \
+    "$TREE/src/kern/shutdown.c" "$TREE/src/kern/vfs/shutdown-limit.c" \
+    "$ROOT/tests/ufs-sync-stop-host-test.c" \
     -o "$WORK/test" >"$WORK/build.log" 2>&1; then
 	echo "BUILD FAILED (see $WORK/build.log)"
 	exit 1

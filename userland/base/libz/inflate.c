@@ -152,9 +152,9 @@ struct inflate_element {
 /*
  * The state of one stream, which lives from inflateInit2_ to inflateEnd.
  *
- * held keeps the bits taken from the input and not yet consumed, the next bit
- * of the stream in bit 0 and zero above held_count.  Between two attempts at a
- * piece of the stream at most 7 bits are held, because a byte is taken only
+ * reservoir keeps the bits taken from the input and not yet consumed, the next
+ * bit of the stream in bit 0 and zero above reservoir_fill.  Between two attempts
+ * at a piece of the stream at most 7 bits are held, because a byte is taken only
  * when the bits already held do not decide the piece, and so is partly used by
  * it.
  *
@@ -169,14 +169,14 @@ struct internal_state {
 	enum inflate_phase phase;
 
 	/* Nonzero for a stream with the zlib wrapper; set once. */
-	int wrapped;
+	int zlib_framed;
 
 	/* Nonzero when the current block is the last of the stream. */
 	int final_block;
 
 	/* The bits taken and not consumed. */
-	uint64_t held;
-	unsigned int held_count;
+	uint64_t reservoir;
+	unsigned int reservoir_fill;
 
 	/* The bytes left of the current stored block. */
 	uint32_t stored_left;
@@ -205,7 +205,7 @@ struct internal_state {
 	const struct inflate_huffman *distances;
 
 	/* The Adler-32 of the output handed out; 1 for a raw stream. */
-	uLong check;
+	uLong output_adler;
 
 	/* The reason of a refusal, NULL while the stream is good. */
 	const char *complaint;
@@ -269,8 +269,8 @@ static const char *const inflate_complaints[INFLATE_FAULTS] = {
 
 static void start_stream(z_streamp strm, struct internal_state *state);
 static int take_byte(z_streamp strm, struct internal_state *state);
-static int need_bits(z_streamp strm, struct internal_state *state, unsigned int count);
-static void drop_bits(struct internal_state *state, unsigned int count);
+static int top_up_reservoir(z_streamp strm, struct internal_state *state, unsigned int count);
+static void spend_reservoir(struct internal_state *state, unsigned int count);
 static void hand_out(z_streamp strm, struct internal_state *state);
 static void make_room(struct internal_state *state);
 static void refuse(struct internal_state *state, enum inflate_fault fault);
@@ -368,9 +368,9 @@ inflateInit2_(
 	}
 
 	/* The wrapper is fixed now, and the fixed tables are not built yet. */
-	state->wrapped = 0;
+	state->zlib_framed = 0;
 	if (windowBits >= 0)
-		state->wrapped = 1;
+		state->zlib_framed = 1;
 	state->fixed_ready = 0;
 
 	/* Puts the stream at its beginning. */
@@ -591,13 +591,13 @@ start_stream(
 {
 	/* A raw stream starts with a block, a wrapped one with its two bytes. */
 	state->phase = INFLATE_PHASE_BLOCK;
-	if (state->wrapped != 0)
+	if (state->zlib_framed != 0)
 		state->phase = INFLATE_PHASE_WRAPPER;
 
 	/* No bits are held and nothing is being read. */
 	state->final_block = 0;
-	state->held = 0;
-	state->held_count = 0;
+	state->reservoir = 0;
+	state->reservoir_fill = 0;
 	state->stored_left = 0;
 	state->literal_count = 0;
 	state->distance_count = 0;
@@ -605,7 +605,7 @@ start_stream(
 	state->described = 0;
 	state->literals = NULL;
 	state->distances = NULL;
-	state->check = 1;
+	state->output_adler = 1;
 	state->complaint = NULL;
 
 	/* The area holds no output. */
@@ -633,8 +633,8 @@ take_byte(
 	 * A stream bit is packed from the low end of each byte (RFC 1951, 3.1.1),
 	 * so a byte goes above the bits already held.
 	 */
-	state->held |= (uint64_t)*strm->next_in << state->held_count;
-	state->held_count += 8;
+	state->reservoir |= (uint64_t)*strm->next_in << state->reservoir_fill;
+	state->reservoir_fill += 8;
 	strm->next_in++;
 	strm->avail_in--;
 	strm->total_in++;
@@ -645,7 +645,7 @@ take_byte(
 
 /* Takes bytes until at least count bits are held, and tells whether they are. */
 static int
-need_bits(
+top_up_reservoir(
 	z_streamp strm,
 	struct internal_state *state,
 	unsigned int count)
@@ -656,7 +656,7 @@ need_bits(
 	 * Byte by byte, so that no byte past the piece is taken.  The bytes taken
 	 * stay held for the next call when the input ends.
 	 */
-	while (state->held_count < count) {
+	while (state->reservoir_fill < count) {
 		taken = take_byte(strm, state);
 		if (taken == 0)
 			return 0;
@@ -668,13 +668,13 @@ need_bits(
 
 /* Consumes the low count bits held, at most 63 of them. */
 static void
-drop_bits(
+spend_reservoir(
 	struct internal_state *state,
 	unsigned int count)
 {
 	/* The following bits move down to the low end. */
-	state->held >>= count;
-	state->held_count -= count;
+	state->reservoir >>= count;
+	state->reservoir_fill -= count;
 }
 
 /* Copies pending output into the caller's room and sums it. */
@@ -698,9 +698,9 @@ hand_out(
 	memcpy(strm->next_out, state->area + state->given, count);
 
 	/* The trailer of a zlib stream checks the output up to here (RFC 1950, 2.2). */
-	if (state->wrapped != 0) {
-		state->check = adler32(state->check, state->area + state->given, (uInt)count);
-		strm->adler = state->check;
+	if (state->zlib_framed != 0) {
+		state->output_adler = adler32(state->output_adler, state->area + state->given, (uInt)count);
+		strm->adler = state->output_adler;
 	}
 
 	/* The bytes are no longer pending. */
@@ -791,16 +791,16 @@ read_wrapper(
 {
 	unsigned int method;
 	unsigned int flags;
-	int held;
+	int topped_up;
 
 	/* Takes the two bytes: CMF, then FLG. */
-	held = need_bits(strm, state, 16);
-	if (held == 0)
+	topped_up = top_up_reservoir(strm, state, 16);
+	if (topped_up == 0)
 		return INFLATE_BLOCKED;
 
 	/* CMF, the compression method and window, is the first byte; FLG the second. */
-	method = (unsigned int)(state->held & 0xffu);
-	flags = (unsigned int)((state->held >> 8) & 0xffu);
+	method = (unsigned int)(state->reservoir & 0xffu);
+	flags = (unsigned int)((state->reservoir >> 8) & 0xffu);
 
 	/* FCHECK makes the pair, CMF first, a multiple of 31. */
 	if ((method * 256u + flags) % 31u != 0) {
@@ -827,7 +827,7 @@ read_wrapper(
 	}
 
 	/* The wrapper is consumed. */
-	drop_bits(state, 16);
+	spend_reservoir(state, 16);
 	state->phase = INFLATE_PHASE_BLOCK;
 
 	/* Succeeded: the first block follows. */
@@ -849,17 +849,17 @@ read_block_head(
 	unsigned int padding;
 	uint32_t length;
 	uint32_t complement;
-	int held;
+	int topped_up;
 	int failed;
 
 	/* Looks at the three bits every block starts with, without consuming them. */
-	held = need_bits(strm, state, 3);
-	if (held == 0)
+	topped_up = top_up_reservoir(strm, state, 3);
+	if (topped_up == 0)
 		return INFLATE_BLOCKED;
 
 	/* BFINAL marks the last block; BTYPE, above it, tells how it is coded. */
-	final_block = (unsigned int)(state->held & 1u);
-	type = (unsigned int)((state->held >> 1) & 3u);
+	final_block = (unsigned int)(state->reservoir & 1u);
+	type = (unsigned int)((state->reservoir >> 1) & 3u);
 
 	/* The fourth type is reserved. */
 	if (type == 3u) {
@@ -873,22 +873,22 @@ read_block_head(
 	 */
 	if (type == 0u) {
 		/* Takes the padding and the 32 bits of the lengths together. */
-		padding = (state->held_count - 3u) & 7u;
-		held = need_bits(strm, state, 3u + padding + 32u);
-		if (held == 0)
+		padding = (state->reservoir_fill - 3u) & 7u;
+		topped_up = top_up_reservoir(strm, state, 3u + padding + 32u);
+		if (topped_up == 0)
 			return INFLATE_BLOCKED;
 
 		/* LEN and NLEN, each with its low byte first; NLEN is the complement. */
-		drop_bits(state, 3u + padding);
-		length = (uint32_t)(state->held & 0xffffu);
-		complement = (uint32_t)((state->held >> 16) & 0xffffu);
+		spend_reservoir(state, 3u + padding);
+		length = (uint32_t)(state->reservoir & 0xffffu);
+		complement = (uint32_t)((state->reservoir >> 16) & 0xffffu);
 		if ((length ^ complement) != 0xffffu) {
 			refuse(state, INFLATE_FAULT_STORED_LENGTH);
 			return INFLATE_BLOCKED;
 		}
 
 		/* The head is consumed, and an empty block ends at once. */
-		drop_bits(state, 32);
+		spend_reservoir(state, 32);
 		state->final_block = (int)final_block;
 		if (length == 0) {
 			end_block(state);
@@ -904,7 +904,7 @@ read_block_head(
 	/* A block with the fixed codes of 3.2.6. */
 	if (type == 1u) {
 		/* The three bits are all of its head. */
-		drop_bits(state, 3);
+		spend_reservoir(state, 3);
 		state->final_block = (int)final_block;
 
 		/* Selects the fixed tables, building them the first time. */
@@ -920,14 +920,14 @@ read_block_head(
 	}
 
 	/* A described block: HLIT, HDIST and HCLEN follow the three bits. */
-	held = need_bits(strm, state, 17);
-	if (held == 0)
+	topped_up = top_up_reservoir(strm, state, 17);
+	if (topped_up == 0)
 		return INFLATE_BLOCKED;
 
 	/* The numbers of literal/length, distance and length-code codes. */
-	state->literal_count = (unsigned int)((state->held >> 3) & 31u) + 257u;
-	state->distance_count = (unsigned int)((state->held >> 8) & 31u) + 1u;
-	state->length_code_count = (unsigned int)((state->held >> 13) & 15u) + 4u;
+	state->literal_count = (unsigned int)((state->reservoir >> 3) & 31u) + 257u;
+	state->distance_count = (unsigned int)((state->reservoir >> 8) & 31u) + 1u;
+	state->length_code_count = (unsigned int)((state->reservoir >> 13) & 15u) + 4u;
 
 	/* The literal/length alphabet ends at 285; 32 distance codes are accepted. */
 	if (state->literal_count > 286u) {
@@ -936,7 +936,7 @@ read_block_head(
 	}
 
 	/* The head is consumed; no length is decided yet. */
-	drop_bits(state, 17);
+	spend_reservoir(state, 17);
 	state->described = 0;
 	state->final_block = (int)final_block;
 	state->phase = INFLATE_PHASE_LENGTH_CODE;
@@ -953,12 +953,12 @@ read_length_code(
 {
 	unsigned char lengths[INFLATE_LENGTH_CODES];
 	unsigned int index;
-	int held;
+	int topped_up;
 	int failed;
 
 	/* Takes all the lengths at once; there are at most 57 bits of them. */
-	held = need_bits(strm, state, 3u * state->length_code_count);
-	if (held == 0)
+	topped_up = top_up_reservoir(strm, state, 3u * state->length_code_count);
+	if (topped_up == 0)
 		return INFLATE_BLOCKED;
 
 	/* The lengths that are not stored are zero. */
@@ -966,8 +966,8 @@ read_length_code(
 
 	/* Puts each stored length at its place in the alphabet. */
 	for (index = 0; index < state->length_code_count; index++) {
-		lengths[inflate_length_order[index]] = (unsigned char)(state->held & 7u);
-		drop_bits(state, 3);
+		lengths[inflate_length_order[index]] = (unsigned char)(state->reservoir & 7u);
+		spend_reservoir(state, 3);
 	}
 
 	/* The code that describes the other codes must be complete. */
@@ -1011,8 +1011,8 @@ read_lengths(
 	for (;;) {
 		/* Looks up the symbol of the item. */
 		found = inflate_huffman_find(&state->length_table,
-					     (uint32_t)state->held,
-					     state->held_count,
+					     (uint32_t)state->reservoir,
+					     state->reservoir_fill,
 					     &symbol,
 					     &code_length);
 		if (found == INFLATE_HUFFMAN_NO_CODE) {
@@ -1044,7 +1044,7 @@ read_lengths(
 			}
 
 			/* The whole item is held. */
-			if (state->held_count >= code_length + extra)
+			if (state->reservoir_fill >= code_length + extra)
 				break;
 		}
 
@@ -1055,9 +1055,9 @@ read_lengths(
 	}
 
 	/* Consumes the code and the extra bits, which count the repeats. */
-	drop_bits(state, code_length);
-	repeat = base + (unsigned int)(state->held & ((1u << extra) - 1u));
-	drop_bits(state, extra);
+	spend_reservoir(state, code_length);
+	repeat = base + (unsigned int)(state->reservoir & ((1u << extra) - 1u));
+	spend_reservoir(state, extra);
 
 	/* The length that is written. */
 	value = 0;
@@ -1307,7 +1307,7 @@ decode_coded(
 	 * more than 7 bits held.
 	 */
 	fast = 0;
-	if (state->held_count <= 7 && strm->avail_in >= 8 && strm->avail_out >= 1)
+	if (state->reservoir_fill <= 7 && strm->avail_in >= 8 && strm->avail_out >= 1)
 		fast = 1;
 	if (fast != 0) {
 		/* Whatever it stops at is read again by the careful reader below. */
@@ -1320,8 +1320,8 @@ decode_coded(
 	for (;;) {
 		kind = read_element(state->literals,
 				    state->distances,
-				    state->held,
-				    state->held_count,
+				    state->reservoir,
+				    state->reservoir_fill,
 				    &element);
 		if (kind != INFLATE_ELEMENT_SHORT)
 			break;
@@ -1335,7 +1335,7 @@ decode_coded(
 	/* Puts the element's output in the area, or ends or refuses the block. */
 	switch (kind) {
 	case INFLATE_ELEMENT_LITERAL:
-		drop_bits(state, element.used);
+		spend_reservoir(state, element.used);
 		state->area[state->made] = (unsigned char)element.literal;
 		state->made++;
 		break;
@@ -1346,12 +1346,12 @@ decode_coded(
 			return INFLATE_BLOCKED;
 		}
 
-		drop_bits(state, element.used);
+		spend_reservoir(state, element.used);
 		append_copy(state->area, state->made, element.distance, element.length);
 		state->made += element.length;
 		break;
 	case INFLATE_ELEMENT_END_OF_BLOCK:
-		drop_bits(state, element.used);
+		spend_reservoir(state, element.used);
 		end_block(state);
 		break;
 	case INFLATE_ELEMENT_NO_LENGTH:
@@ -1388,9 +1388,9 @@ decode_run(
 	enum inflate_element_kind kind;
 	const unsigned char *input;
 	uint64_t word;
-	unsigned int held_bits;
+	unsigned int carried_count;
 	unsigned int valid;
-	unsigned int held_left;
+	unsigned int leftover_count;
 	size_t consumed;
 	size_t past;
 	size_t index;
@@ -1412,9 +1412,9 @@ decode_run(
 	 * of the eighth byte do not fit and are read again later.
 	 */
 	input = strm->next_in;
-	held_bits = state->held_count;
+	carried_count = state->reservoir_fill;
 	word = load_bits(input);
-	word = state->held | (word << held_bits);
+	word = state->reservoir | (word << carried_count);
 	valid = 64;
 
 	/*
@@ -1430,7 +1430,7 @@ decode_run(
 			 * The first load held 64 bits, so more than 16 have been used since,
 			 * which is past the bits that were held.
 			 */
-			past = consumed - held_bits;
+			past = consumed - carried_count;
 			index = past >> 3;
 			if (index + 8 > strm->avail_in)
 				break;
@@ -1466,23 +1466,24 @@ decode_run(
 	}
 
 	/*
-	 * Takes the input bytes whose bits were consumed, ceil((consumed - held) / 8)
+	 * Takes the input bytes whose bits were consumed,
+	 * ceil((consumed - carried_count) / 8)
 	 * of them, and holds what is left of the last one (at most 7 bits).
 	 */
 	state->made = made;
-	if (consumed <= held_bits) {
-		state->held >>= consumed;
-		state->held_count = held_bits - (unsigned int)consumed;
+	if (consumed <= carried_count) {
+		state->reservoir >>= consumed;
+		state->reservoir_fill = carried_count - (unsigned int)consumed;
 		return decoded;
 	}
 
-	past = consumed - held_bits;
+	past = consumed - carried_count;
 	taken = (past + 7) >> 3;
-	held_left = (unsigned int)(taken * 8 - past);
-	state->held = 0;
-	if (held_left != 0)
-		state->held = input[taken - 1] >> (8u - held_left);
-	state->held_count = held_left;
+	leftover_count = (unsigned int)(taken * 8 - past);
+	state->reservoir = 0;
+	if (leftover_count != 0)
+		state->reservoir = input[taken - 1] >> (8u - leftover_count);
+	state->reservoir_fill = leftover_count;
 	strm->next_in += taken;
 	strm->avail_in -= (uInt)taken;
 	strm->total_in += taken;
@@ -1502,26 +1503,26 @@ read_trailer(
 {
 	unsigned int padding;
 	uint32_t stored;
-	int held;
+	int topped_up;
 
 	/* The checksum starts at the next byte boundary. */
-	padding = state->held_count & 7u;
-	held = need_bits(strm, state, padding + 32u);
-	if (held == 0)
+	padding = state->reservoir_fill & 7u;
+	topped_up = top_up_reservoir(strm, state, padding + 32u);
+	if (topped_up == 0)
 		return INFLATE_BLOCKED;
 
 	/* The rest of the last block's byte is skipped. */
-	drop_bits(state, padding);
+	spend_reservoir(state, padding);
 
 	/* The four bytes are stored with the most significant one first. */
-	stored = (uint32_t)(state->held & 0xffu) << 24;
-	stored |= (uint32_t)((state->held >> 8) & 0xffu) << 16;
-	stored |= (uint32_t)((state->held >> 16) & 0xffu) << 8;
-	stored |= (uint32_t)((state->held >> 24) & 0xffu);
-	drop_bits(state, 32);
+	stored = (uint32_t)(state->reservoir & 0xffu) << 24;
+	stored |= (uint32_t)((state->reservoir >> 8) & 0xffu) << 16;
+	stored |= (uint32_t)((state->reservoir >> 16) & 0xffu) << 8;
+	stored |= (uint32_t)((state->reservoir >> 24) & 0xffu);
+	spend_reservoir(state, 32);
 
 	/* All the output has been handed out and summed by now. */
-	if (stored != (uint32_t)state->check) {
+	if (stored != (uint32_t)state->output_adler) {
 		refuse(state, INFLATE_FAULT_CHECK);
 		return INFLATE_BLOCKED;
 	}
@@ -1665,13 +1666,13 @@ end_block(
 	}
 
 	/* A zlib stream ends with its checksum. */
-	if (state->wrapped != 0) {
+	if (state->zlib_framed != 0) {
 		state->phase = INFLATE_PHASE_TRAILER;
 		return;
 	}
 
 	/* A raw stream is done; the bits of its last byte are not wanted. */
-	state->held = 0;
-	state->held_count = 0;
+	state->reservoir = 0;
+	state->reservoir_fill = 0;
 	state->phase = INFLATE_PHASE_END;
 }

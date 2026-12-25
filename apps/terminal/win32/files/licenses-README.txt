@@ -13,10 +13,6 @@ LLVM's <arm_neon.h>, under that header's permission notice
 The terminal's table of East Asian widths is derived from the Unicode
 Character Database (Unicode-License-V3.txt).
 
-The building and the reading of the Huffman tables in the zlib reader follow
-puff.c of zlib 1.3.1, Copyright (C) 2002-2013 Mark Adler, under the same
-zlib license.
-
 The fonts in share/fonts:
 
   keiland.ttf, keiland-bold.ttf, keiland-mono.ttf

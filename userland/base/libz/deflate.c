@@ -28,10 +28,10 @@
  * output of the one before it has been handed out, so the caller's room for
  * output is the only thing that makes deflate() wait.  The input waits in
  * the window, which slides over the stream in steps of the window's size;
- * symbols are made only while DEFLATE_LOOKAHEAD bytes of input are ahead of the position
- * (enough for a longest match, a longest match one byte on, and hashing the
- * last bytes of a match) unless a flush asks for everything taken so far to
- * be written.
+ * symbols are made only while DEFLATE_AHEAD_NEEDED bytes of input are ahead of
+ * the position (enough for a longest match, a longest match one byte on, and
+ * hashing the last bytes of a match) unless a flush asks for everything taken
+ * so far to be written.
  *
  * Z_SYNC_FLUSH writes the block of the symbols so far and an empty stored
  * block (the bytes 00 00 ff ff after the byte boundary); Z_FULL_FLUSH also
@@ -52,10 +52,10 @@
  * positions.
  */
 #define DEFLATE_WINDOW		32768U
-#define DEFLATE_MATCH_MAX	258U
-#define DEFLATE_MATCH_MIN	3U
-#define DEFLATE_HASH_BITS	15U
-#define DEFLATE_HASH_SIZE	(1U << DEFLATE_HASH_BITS)
+#define DEFLATE_COPY_LONGEST	258U
+#define DEFLATE_COPY_SHORTEST	3U
+#define DEFLATE_BUCKET_WIDTH	15U
+#define DEFLATE_BUCKETS		(1U << DEFLATE_BUCKET_WIDTH)
 
 /*
  * The symbols of one block, the literal/length and distance alphabets, and the
@@ -73,7 +73,7 @@
 #define DEFLATE_LENGTH_CODE_MAX	7U
 
 /* The most bytes one stored block holds. */
-#define DEFLATE_STORED_MAX	65535U
+#define DEFLATE_VERBATIM_LIMIT	65535U
 
 /* No position in the hash chains. */
 #define DEFLATE_NONE		0xffffffffU
@@ -96,13 +96,13 @@
  * The bytes of input that must lie ahead of a position before a symbol is made
  * there, unless a flush asks for the rest, so that the symbol does not depend on
  * how the input was split.  From the position the loop reads at most: a match
- * there, DEFLATE_MATCH_MAX bytes; a match one byte on (the lazy one),
- * 1 + DEFLATE_MATCH_MAX; and the hashing of the last byte of a longest match
- * into its chain, DEFLATE_MATCH_MAX - 1 + DEFLATE_MATCH_MIN.  As long as
- * DEFLATE_MATCH_MIN is at least 2 the last is the largest and covers the
+ * there, DEFLATE_COPY_LONGEST bytes; a match one byte on (the lazy one),
+ * 1 + DEFLATE_COPY_LONGEST; and the hashing of the last byte of a longest match
+ * into its chain, DEFLATE_COPY_LONGEST - 1 + DEFLATE_COPY_SHORTEST.  As long as
+ * DEFLATE_COPY_SHORTEST is at least 2 the last is the largest and covers the
  * others.
  */
-#define DEFLATE_LOOKAHEAD	(DEFLATE_MATCH_MAX + DEFLATE_MATCH_MIN - 1U)
+#define DEFLATE_AHEAD_NEEDED	(DEFLATE_COPY_LONGEST + DEFLATE_COPY_SHORTEST - 1U)
 
 /*
  * The size of the window of the input: the 32 KB the matches look back, the
@@ -110,19 +110,19 @@
  * window slides by whole windows, which keeps the hash chains' slots in
  * place).
  */
-#define DEFLATE_BUFFER		(((DEFLATE_WINDOW + DEFLATE_BLOCK_BYTES + 2U * DEFLATE_LOOKAHEAD + DEFLATE_WINDOW - 1U) / DEFLATE_WINDOW) * DEFLATE_WINDOW)
+#define DEFLATE_BUFFER		(((DEFLATE_WINDOW + DEFLATE_BLOCK_BYTES + 2U * DEFLATE_AHEAD_NEEDED + DEFLATE_WINDOW - 1U) / DEFLATE_WINDOW) * DEFLATE_WINDOW)
 
 /*
  * The room for what one step puts out: a block stored (its bytes and, for
  * each piece of 65535, five bytes and a padding byte), the empty stored block
  * of a flush, the padding and the Adler-32.
  */
-#define DEFLATE_PENDING		(DEFLATE_BLOCK_BYTES + DEFLATE_MATCH_MAX + 6U * (DEFLATE_BLOCK_BYTES / DEFLATE_STORED_MAX + 4U) + 64U)
+#define DEFLATE_PENDING		(DEFLATE_BLOCK_BYTES + DEFLATE_COPY_LONGEST + 6U * (DEFLATE_BLOCK_BYTES / DEFLATE_VERBATIM_LIMIT + 4U) + 64U)
 
 /* How far a stream is: its header not written, running, or its last block and trailer written. */
-#define DEFLATE_STATUS_INIT	0
-#define DEFLATE_STATUS_RUNNING	1
-#define DEFLATE_STATUS_FINISHED	2
+#define DEFLATE_STAGE_OPENING	0
+#define DEFLATE_STAGE_BODY	1
+#define DEFLATE_STAGE_CLOSED	2
 
 /* How deflate_work ends: everything possible done, or the caller's room for output is full. */
 #define DEFLATE_WORK_DONE	0
@@ -158,19 +158,23 @@ struct deflate_bits {
  * use, the symbols are made up to position, and unwritten_from is where the
  * block being made begins.  count symbols of the block are in symbols.  The
  * output waits in bits.data, of which pending_given bytes have been handed
- * out.  check is the Adler-32 of the input taken, flush_done the flush
+ * out.  input_adler is the Adler-32 of the input taken, flush_done the flush
  * whose marker is the last thing written with no input taken since (0 if
  * none).  room_filled tells that the last call returned Z_OK with no room
- * left, so the caller may ask once more whether output is left.
+ * left, so the caller may ask once more whether output is left.  latest_of_hash
+ * holds for each hash of 3 bytes the position last recorded with it.
+ * older_same_hash holds for each position, modulo the window size, the
+ * position before it with the same hash.  DEFLATE_NONE stands for no
+ * position in both.
  */
 struct deflate_compressor {
-	int wrapped;
+	int zlib_framed;
 	int level;
-	int status;
+	int stream_stage;
 	int flush_done;
 	int room_filled;
-	unsigned chain_max;
-	uLong check;
+	unsigned probe_limit;
+	uLong input_adler;
 	struct deflate_bits bits;
 	size_t pending_given;
 	unsigned char *window;
@@ -178,8 +182,8 @@ struct deflate_compressor {
 	size_t position;
 	size_t unwritten_from;
 	size_t count;
-	uint32_t *head;
-	uint32_t *previous;
+	uint32_t *latest_of_hash;
+	uint32_t *older_same_hash;
 	struct deflate_symbol *symbols;
 };
 
@@ -190,19 +194,19 @@ struct deflate_code {
 };
 
 /* The base lengths and their extra bits of the length codes 257 to 285 (RFC 1951, 3.2.5). */
-static const unsigned short deflate_length_base[29] = {
+static const unsigned short deflate_shortest_of_length_code[29] = {
 	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
 };
-static const unsigned char deflate_length_extra[29] = {
+static const unsigned char deflate_suffix_width_of_length_code[29] = {
 	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
 };
 
 /* The base distances and their extra bits of the distance codes 0 to 29 (RFC 1951, 3.2.5). */
-static const unsigned short deflate_distance_base[30] = {
+static const unsigned short deflate_nearest_of_distance_code[30] = {
 	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097,
 	6145, 8193, 12289, 16385, 24577
 };
-static const unsigned char deflate_distance_extra[30] = {
+static const unsigned char deflate_suffix_width_of_distance_code[30] = {
 	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
 };
 
@@ -297,7 +301,7 @@ static void deflate_canonical(struct deflate_code *code, unsigned count);
 static unsigned deflate_length_code(unsigned length);
 static unsigned deflate_distance_code(unsigned distance);
 static void deflate_put(struct deflate_bits *bits, uint32_t value, unsigned count);
-static void deflate_flush_bits(struct deflate_bits *bits);
+static void deflate_pad_to_byte(struct deflate_bits *bits);
 static void deflate_byte(struct deflate_bits *bits, unsigned char byte);
 
 /*
@@ -399,7 +403,7 @@ deflate(
 		flush = Z_SYNC_FLUSH;
 
 	/* After the last block only Z_FINISH and no new input are taken. */
-	if (state->status == DEFLATE_STATUS_FINISHED) {
+	if (state->stream_stage == DEFLATE_STAGE_CLOSED) {
 		if (flush != Z_FINISH)
 			return Z_STREAM_ERROR;
 		if (strm->avail_in > 0)
@@ -411,10 +415,10 @@ deflate(
 		return Z_BUF_ERROR;
 
 	/* The first call starts the stream, with the header of a zlib stream. */
-	if (state->status == DEFLATE_STATUS_INIT) {
-		if (state->wrapped)
+	if (state->stream_stage == DEFLATE_STAGE_OPENING) {
+		if (state->zlib_framed)
 			deflate_header(state);
-		state->status = DEFLATE_STATUS_RUNNING;
+		state->stream_stage = DEFLATE_STAGE_BODY;
 	}
 
 	/*
@@ -451,7 +455,7 @@ deflate(
 		return error;
 
 	/* The end of the stream has all been handed out. */
-	if (state->status == DEFLATE_STATUS_FINISHED && state->bits.length == 0)
+	if (state->stream_stage == DEFLATE_STAGE_CLOSED && state->bits.length == 0)
 		return Z_STREAM_END;
 
 	/*
@@ -503,7 +507,7 @@ compressBound(
 	 * each piece's five bytes and the byte its header may pad, the
 	 * wrapper's six, and a little more.
 	 */
-	return sourceLen + (sourceLen / DEFLATE_BLOCK_SYMBOLS + sourceLen / DEFLATE_STORED_MAX + 2UL) * 6UL + 6UL + 16UL;
+	return sourceLen + (sourceLen / DEFLATE_BLOCK_SYMBOLS + sourceLen / DEFLATE_VERBATIM_LIMIT + 2UL) * 6UL + 6UL + 16UL;
 }
 
 /*
@@ -625,25 +629,25 @@ deflate_setup(
 	state = calloc(1, sizeof(*state));
 	if (state == NULL)
 		return Z_MEM_ERROR;
-	state->wrapped = windowBits > 0;
+	state->zlib_framed = windowBits > 0;
 	state->level = level;
-	state->status = DEFLATE_STATUS_INIT;
-	state->check = adler32(0UL, Z_NULL, 0U);
+	state->stream_stage = DEFLATE_STAGE_OPENING;
+	state->input_adler = adler32(0UL, Z_NULL, 0U);
 
 	/* How long the chains are searched: longer for a higher level. */
-	state->chain_max = 8U;
+	state->probe_limit = 8U;
 	if (level >= 4)
-		state->chain_max = 64U;
+		state->probe_limit = 64U;
 	if (level >= 7)
-		state->chain_max = 512U;
+		state->probe_limit = 512U;
 
 	/* The window, the hash chains, the symbols of a block and the output waiting. */
 	state->window = malloc(DEFLATE_BUFFER);
-	state->head = malloc(DEFLATE_HASH_SIZE * sizeof(*state->head));
-	state->previous = malloc(DEFLATE_WINDOW * sizeof(*state->previous));
+	state->latest_of_hash = malloc(DEFLATE_BUCKETS * sizeof(*state->latest_of_hash));
+	state->older_same_hash = malloc(DEFLATE_WINDOW * sizeof(*state->older_same_hash));
 	state->symbols = malloc(DEFLATE_BLOCK_SYMBOLS * sizeof(*state->symbols));
 	state->bits.data = malloc(DEFLATE_PENDING);
-	if (state->window == NULL || state->head == NULL || state->previous == NULL || state->symbols == NULL || state->bits.data == NULL) {
+	if (state->window == NULL || state->latest_of_hash == NULL || state->older_same_hash == NULL || state->symbols == NULL || state->bits.data == NULL) {
 		deflate_release(state);
 		free(state);
 		return Z_MEM_ERROR;
@@ -651,8 +655,8 @@ deflate_setup(
 	state->bits.capacity = DEFLATE_PENDING;
 
 	/* No position in any chain yet. */
-	memset(state->head, 0xff, DEFLATE_HASH_SIZE * sizeof(*state->head));
-	memset(state->previous, 0xff, DEFLATE_WINDOW * sizeof(*state->previous));
+	memset(state->latest_of_hash, 0xff, DEFLATE_BUCKETS * sizeof(*state->latest_of_hash));
+	memset(state->older_same_hash, 0xff, DEFLATE_WINDOW * sizeof(*state->older_same_hash));
 
 	/* Succeeded: the stream is ready for input. */
 	strm->state = (struct internal_state *)state;
@@ -670,8 +674,8 @@ deflate_release(
 {
 	/* Each piece (a piece that was not allocated is null). */
 	free(state->window);
-	free(state->head);
-	free(state->previous);
+	free(state->latest_of_hash);
+	free(state->older_same_hash);
 	free(state->symbols);
 	free(state->bits.data);
 }
@@ -709,7 +713,7 @@ deflate_header(
 	deflate_byte(&state->bits, (unsigned char)pair);
 }
 
-/* Gives the chain of the three bytes at a position, 0 to DEFLATE_HASH_SIZE - 1. */
+/* Gives the chain of the three bytes at a position, 0 to DEFLATE_BUCKETS - 1. */
 static unsigned
 deflate_hash(
 	const unsigned char *bytes)
@@ -730,8 +734,8 @@ deflate_hash(
 	 */
 	key *= 0x9e3779b9U;
 
-	/* The top DEFLATE_HASH_BITS bits. */
-	return key >> (32U - DEFLATE_HASH_BITS);
+	/* The top DEFLATE_BUCKET_WIDTH bits. */
+	return key >> (32U - DEFLATE_BUCKET_WIDTH);
 }
 
 /* Hands out as much of the output waiting as there is room for. */
@@ -782,9 +786,9 @@ deflate_take(
 	memcpy(state->window + state->fill, strm->next_in, count);
 
 	/* The Adler-32 of the input goes in the trailer of a zlib stream. */
-	if (state->wrapped) {
-		state->check = adler32(state->check, state->window + state->fill, (uInt)count);
-		strm->adler = state->check;
+	if (state->zlib_framed) {
+		state->input_adler = adler32(state->input_adler, state->window + state->fill, (uInt)count);
+		strm->adler = state->input_adler;
 	}
 
 	/* Taken: new input means a flush is new again. */
@@ -824,7 +828,7 @@ deflate_work(
 			return DEFLATE_WORK_ROOM;
 
 		/* The stream is complete. */
-		if (state->status == DEFLATE_STATUS_FINISHED)
+		if (state->stream_stage == DEFLATE_STAGE_CLOSED)
 			return DEFLATE_WORK_DONE;
 
 		/* The input waits in the window. */
@@ -838,7 +842,7 @@ deflate_work(
 		ahead = state->fill - state->position;
 		if (state->level == 0 && ahead > 0U)
 			ready = 1;
-		else if (ahead >= DEFLATE_LOOKAHEAD)
+		else if (ahead >= DEFLATE_AHEAD_NEEDED)
 			ready = 1;
 		else if (drain && ahead > 0U)
 			ready = 1;
@@ -898,22 +902,22 @@ deflate_run(
 	int last_ok,
 	int *emitted)
 {
-	uint32_t *head;
-	uint32_t *previous;
+	uint32_t *latest_of_hash;
+	uint32_t *older_same_hash;
 	struct deflate_symbol *symbols;
 	const unsigned char *data;
 	size_t length;
 	size_t position;
 	size_t count;
 	size_t candidate;
-	size_t best_length;
-	size_t best_distance;
-	size_t next_length;
+	size_t here_length;
+	size_t here_distance;
+	size_t onward_length;
 	size_t match;
 	size_t same;
 	size_t limit;
 	unsigned chain;
-	unsigned chain_max;
+	unsigned probe_limit;
 	unsigned hash;
 	int full;
 	int last;
@@ -921,10 +925,10 @@ deflate_run(
 
 	/* The window, the chains and the symbols; where the symbols are made from. */
 	data = state->window;
-	head = state->head;
-	previous = state->previous;
+	latest_of_hash = state->latest_of_hash;
+	older_same_hash = state->older_same_hash;
 	symbols = state->symbols;
-	chain_max = state->chain_max;
+	probe_limit = state->probe_limit;
 	length = state->fill;
 	position = state->position;
 	count = state->count;
@@ -933,7 +937,7 @@ deflate_run(
 	/* A symbol at each position, a match taking the positions it covers. */
 	while (position < length) {
 		/* Without enough input ahead the symbols wait, unless all of it is to be written. */
-		if (!drain && length - position < DEFLATE_LOOKAHEAD)
+		if (!drain && length - position < DEFLATE_AHEAD_NEEDED)
 			break;
 
 		/*
@@ -942,67 +946,67 @@ deflate_run(
 		 *
 		 * Procedure referenced: RFC 1951, section 4
 		 */
-		best_length = 0;
-		best_distance = 0;
-		next_length = 0;
-		for (match = 0; match < 2U && position + match + DEFLATE_MATCH_MIN <= length; match++) {
+		here_length = 0;
+		here_distance = 0;
+		onward_length = 0;
+		for (match = 0; match < 2U && position + match + DEFLATE_COPY_SHORTEST <= length; match++) {
 			/* The chain of earlier positions with the same three bytes. */
 			hash = deflate_hash(data + position + match);
-			candidate = head[hash];
-			for (chain = 0; chain < chain_max && candidate != DEFLATE_NONE && position + match - candidate <= DEFLATE_WINDOW; chain++) {
+			candidate = latest_of_hash[hash];
+			for (chain = 0; chain < probe_limit && candidate != DEFLATE_NONE && position + match - candidate <= DEFLATE_WINDOW; chain++) {
 				/* How far the candidate matches (at most the longest match, and what is left). */
 				limit = length - (position + match);
-				if (limit > DEFLATE_MATCH_MAX)
-					limit = DEFLATE_MATCH_MAX;
+				if (limit > DEFLATE_COPY_LONGEST)
+					limit = DEFLATE_COPY_LONGEST;
 				same = 0;
 				while (same < limit && data[candidate + same] == data[position + match + same])
 					same++;
 
 				/* The longest so far. */
-				if (match == 0 && same > best_length) {
-					best_length = same;
-					best_distance = position - candidate;
-				} else if (match == 1 && same > next_length) {
-					next_length = same;
+				if (match == 0 && same > here_length) {
+					here_length = same;
+					here_distance = position - candidate;
+				} else if (match == 1 && same > onward_length) {
+					onward_length = same;
 				}
 
 				/* The next older candidate. */
-				candidate = previous[candidate % DEFLATE_WINDOW];
+				candidate = older_same_hash[candidate % DEFLATE_WINDOW];
 			}
 
 			/* This position joins its chain (once it has been searched). */
 			if (match == 0) {
-				previous[position % DEFLATE_WINDOW] = head[hash];
-				head[hash] = (uint32_t)position;
+				older_same_hash[position % DEFLATE_WINDOW] = latest_of_hash[hash];
+				latest_of_hash[hash] = (uint32_t)position;
 			}
 
 			/* Without a match here there is nothing to be lazy about. */
-			if (best_length < DEFLATE_MATCH_MIN)
+			if (here_length < DEFLATE_COPY_SHORTEST)
 				break;
 		}
 
 		/* A literal when no match, or a better one starts at the next byte; else the match. */
-		if (best_length < DEFLATE_MATCH_MIN || next_length > best_length) {
+		if (here_length < DEFLATE_COPY_SHORTEST || onward_length > here_length) {
 			symbols[count].value = data[position];
 			symbols[count].distance = 0;
 			count++;
 			position++;
 		} else {
-			symbols[count].value = (unsigned short)best_length;
-			symbols[count].distance = (unsigned short)best_distance;
+			symbols[count].value = (unsigned short)here_length;
+			symbols[count].distance = (unsigned short)here_distance;
 			count++;
 
 			/* The matched bytes join the chains too. */
-			for (match = 1; match < best_length; match++) {
-				if (position + match + DEFLATE_MATCH_MIN > length)
+			for (match = 1; match < here_length; match++) {
+				if (position + match + DEFLATE_COPY_SHORTEST > length)
 					break;
 				hash = deflate_hash(data + position + match);
-				previous[(position + match) % DEFLATE_WINDOW] = head[hash];
-				head[hash] = (uint32_t)(position + match);
+				older_same_hash[(position + match) % DEFLATE_WINDOW] = latest_of_hash[hash];
+				latest_of_hash[hash] = (uint32_t)(position + match);
 			}
 
 			/* Past the match. */
-			position += best_length;
+			position += here_length;
 		}
 
 		/* A block is full with its symbols, or with the input it covers. */
@@ -1033,7 +1037,7 @@ deflate_run(
 
 /*
  * The level 0 counterpart of deflate_run: no symbols, the input is cut into
- * blocks of DEFLATE_STORED_MAX bytes, each written stored.  Returns Z_OK or
+ * blocks of DEFLATE_VERBATIM_LIMIT bytes, each written stored.  Returns Z_OK or
  * Z_STREAM_ERROR.
  */
 static int
@@ -1052,7 +1056,7 @@ deflate_run_stored(
 	*emitted = 0;
 	while (state->position < state->fill) {
 		/* As much as the block has room for. */
-		room = DEFLATE_STORED_MAX - (state->position - state->unwritten_from);
+		room = DEFLATE_VERBATIM_LIMIT - (state->position - state->unwritten_from);
 		available = state->fill - state->position;
 		taken = available;
 		if (taken > room)
@@ -1060,7 +1064,7 @@ deflate_run_stored(
 		state->position += taken;
 
 		/* A block that is full is written; at the end of a stream that is finished it is the last. */
-		if (state->position - state->unwritten_from == DEFLATE_STORED_MAX) {
+		if (state->position - state->unwritten_from == DEFLATE_VERBATIM_LIMIT) {
 			last = 0;
 			if (last_ok && state->position == state->fill)
 				last = 1;
@@ -1095,14 +1099,14 @@ deflate_emit(
 
 	/* The end of the stream: the last byte padded, then the wrapper's Adler-32, highest byte first (RFC 1950, 2.2). */
 	if (last) {
-		deflate_flush_bits(&state->bits);
-		if (state->wrapped) {
-			deflate_byte(&state->bits, (unsigned char)(state->check >> 24));
-			deflate_byte(&state->bits, (unsigned char)(state->check >> 16));
-			deflate_byte(&state->bits, (unsigned char)(state->check >> 8));
-			deflate_byte(&state->bits, (unsigned char)state->check);
+		deflate_pad_to_byte(&state->bits);
+		if (state->zlib_framed) {
+			deflate_byte(&state->bits, (unsigned char)(state->input_adler >> 24));
+			deflate_byte(&state->bits, (unsigned char)(state->input_adler >> 16));
+			deflate_byte(&state->bits, (unsigned char)(state->input_adler >> 8));
+			deflate_byte(&state->bits, (unsigned char)state->input_adler);
 		}
-		state->status = DEFLATE_STATUS_FINISHED;
+		state->stream_stage = DEFLATE_STAGE_CLOSED;
 	}
 
 	/* The output always fits; if it did not, the stream is unusable. */
@@ -1143,7 +1147,7 @@ deflate_flush(
 
 	/* A full flush forgets the window. */
 	if (flush == Z_FULL_FLUSH)
-		memset(state->head, 0xff, DEFLATE_HASH_SIZE * sizeof(*state->head));
+		memset(state->latest_of_hash, 0xff, DEFLATE_BUCKETS * sizeof(*state->latest_of_hash));
 
 	/* The output always fits; if it did not, the stream is unusable. */
 	if (state->bits.failed)
@@ -1188,21 +1192,21 @@ deflate_slide(
 	state->unwritten_from -= shift;
 
 	/* The chains: a position that was dropped is none. */
-	for (at = 0; at < DEFLATE_HASH_SIZE; at++) {
-		if (state->head[at] == DEFLATE_NONE)
+	for (at = 0; at < DEFLATE_BUCKETS; at++) {
+		if (state->latest_of_hash[at] == DEFLATE_NONE)
 			continue;
-		if (state->head[at] >= shift)
-			state->head[at] -= (uint32_t)shift;
+		if (state->latest_of_hash[at] >= shift)
+			state->latest_of_hash[at] -= (uint32_t)shift;
 		else
-			state->head[at] = DEFLATE_NONE;
+			state->latest_of_hash[at] = DEFLATE_NONE;
 	}
 	for (at = 0; at < DEFLATE_WINDOW; at++) {
-		if (state->previous[at] == DEFLATE_NONE)
+		if (state->older_same_hash[at] == DEFLATE_NONE)
 			continue;
-		if (state->previous[at] >= shift)
-			state->previous[at] -= (uint32_t)shift;
+		if (state->older_same_hash[at] >= shift)
+			state->older_same_hash[at] -= (uint32_t)shift;
 		else
-			state->previous[at] = DEFLATE_NONE;
+			state->older_same_hash[at] = DEFLATE_NONE;
 	}
 
 	/* Succeeded. */
@@ -1237,7 +1241,7 @@ deflate_block(
 	unsigned char repeats[DEFLATE_LITERALS + DEFLATE_DISTANCES];
 	size_t run_count;
 	size_t fixed_cost;
-	size_t dynamic_cost;
+	size_t own_codes_bits;
 	size_t stored_cost;
 	size_t at;
 	unsigned literal_count;
@@ -1335,22 +1339,22 @@ deflate_block(
 
 	/* The three costs in bits. */
 	fixed_cost = 3U + deflate_symbols_cost(symbols, count, &deflate_fixed_literals, &deflate_fixed_distances) + 7U;
-	dynamic_cost = 3U + 14U + 3U * length_count + deflate_symbols_cost(symbols, count, &literals, &distances) + literals.lengths[256];
+	own_codes_bits = 3U + 14U + 3U * length_count + deflate_symbols_cost(symbols, count, &literals, &distances) + literals.lengths[256];
 	for (at = 0; at < run_count; at++) {
-		dynamic_cost += lengths_code.lengths[runs[at]];
+		own_codes_bits += lengths_code.lengths[runs[at]];
 		if (runs[at] == 16U)
-			dynamic_cost += 2U;
+			own_codes_bits += 2U;
 		if (runs[at] == 17U)
-			dynamic_cost += 3U;
+			own_codes_bits += 3U;
 		if (runs[at] == 18U)
-			dynamic_cost += 7U;
+			own_codes_bits += 7U;
 	}
 
 	/* Stored: every byte, and each piece's header. */
-	stored_cost = (end - start) * 8U + ((end - start) / DEFLATE_STORED_MAX + 1U) * 40U + 8U;
+	stored_cost = (end - start) * 8U + ((end - start) / DEFLATE_VERBATIM_LIMIT + 1U) * 40U + 8U;
 
 	/* Stored, when it is the shortest (and there are bytes to store). */
-	if (end > start && stored_cost <= fixed_cost && stored_cost <= dynamic_cost) {
+	if (end > start && stored_cost <= fixed_cost && stored_cost <= own_codes_bits) {
 		deflate_put_verbatim(bits, data, start, end, last);
 		return 0;
 	}
@@ -1361,7 +1365,7 @@ deflate_block(
 		final = 1U;
 
 	/* The fixed codes. */
-	if (fixed_cost <= dynamic_cost) {
+	if (fixed_cost <= own_codes_bits) {
 		deflate_put(bits, final, 1U);
 		deflate_put(bits, 1U, 2U);
 		deflate_write_symbols(bits, symbols, count, &deflate_fixed_literals, &deflate_fixed_distances);
@@ -1416,14 +1420,14 @@ deflate_put_verbatim(
 	do {
 		/* The header on its own byte boundary, then the length and its complement. */
 		piece = end - start;
-		if (piece > DEFLATE_STORED_MAX)
-			piece = DEFLATE_STORED_MAX;
+		if (piece > DEFLATE_VERBATIM_LIMIT)
+			piece = DEFLATE_VERBATIM_LIMIT;
 		final = 0U;
 		if (last && start + piece == end)
 			final = 1U;
 		deflate_put(bits, final, 1U);
 		deflate_put(bits, 0U, 2U);
-		deflate_flush_bits(bits);
+		deflate_pad_to_byte(bits);
 		deflate_byte(bits, (unsigned char)piece);
 		deflate_byte(bits, (unsigned char)(piece >> 8));
 		deflate_byte(bits, (unsigned char)~piece);
@@ -1460,8 +1464,8 @@ deflate_symbols_cost(
 		/* A match: its length's and distance's codes and extra bits. */
 		length = deflate_length_code(symbols[at].value);
 		distance = deflate_distance_code(symbols[at].distance);
-		cost += literals->lengths[257U + length] + deflate_length_extra[length];
-		cost += distances->lengths[distance] + deflate_distance_extra[distance];
+		cost += literals->lengths[257U + length] + deflate_suffix_width_of_length_code[length];
+		cost += distances->lengths[distance] + deflate_suffix_width_of_distance_code[distance];
 	}
 
 	/* The bits. */
@@ -1492,9 +1496,9 @@ deflate_write_symbols(
 		length = deflate_length_code(symbols[at].value);
 		distance = deflate_distance_code(symbols[at].distance);
 		deflate_put(bits, literals->codes[257U + length], literals->lengths[257U + length]);
-		deflate_put(bits, symbols[at].value - deflate_length_base[length], deflate_length_extra[length]);
+		deflate_put(bits, symbols[at].value - deflate_shortest_of_length_code[length], deflate_suffix_width_of_length_code[length]);
 		deflate_put(bits, distances->codes[distance], distances->lengths[distance]);
-		deflate_put(bits, symbols[at].distance - deflate_distance_base[distance], deflate_distance_extra[distance]);
+		deflate_put(bits, symbols[at].distance - deflate_nearest_of_distance_code[distance], deflate_suffix_width_of_distance_code[distance]);
 	}
 }
 
@@ -1657,7 +1661,7 @@ deflate_length_code(
 
 	/* The last base not past the length. */
 	code = 28U;
-	while (code > 0U && deflate_length_base[code] > length)
+	while (code > 0U && deflate_shortest_of_length_code[code] > length)
 		code--;
 	return code;
 }
@@ -1671,7 +1675,7 @@ deflate_distance_code(
 
 	/* The last base not past the distance. */
 	code = 29U;
-	while (code > 0U && deflate_distance_base[code] > distance)
+	while (code > 0U && deflate_nearest_of_distance_code[code] > distance)
 		code--;
 	return code;
 }
@@ -1695,7 +1699,7 @@ deflate_put(
 
 /* Writes the bits waiting, the last byte padded with zeros. */
 static void
-deflate_flush_bits(
+deflate_pad_to_byte(
 	struct deflate_bits *bits)
 {
 	/* A partial byte. */
