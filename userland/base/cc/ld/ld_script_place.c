@@ -38,6 +38,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "lib/zc.h"
@@ -68,6 +69,12 @@ struct lk_script_state {
 	int overflowed;				/* the section being laid out has run past the address space */
 };
 
+/* The bytes one section takes, from start to end. */
+struct lk_range {
+	uint64_t start;
+	uint64_t end;
+};
+
 static void prepare_layout(struct lk_script_state *state);
 static void run_pass(struct lk_script_state *state);
 static void place_section(struct lk_script_state *state, struct lk_statement *statement);
@@ -90,6 +97,9 @@ static size_t find_segment(const struct lk_script *script, const char *name);
 static uint32_t segment_flags(const struct lk_output_section *section);
 static void check_extents(struct lk_script_state *state);
 static void check_overlaps(struct lk_script_state *state);
+static int sections_share_memory(struct lk_script_state *state);
+static int ranges_overlap(struct lk_range *ranges, size_t count);
+static int compare_ranges(const void *left, const void *right);
 static void check_overlap_pair(struct lk_script_state *state, const struct lk_statement *first, const struct lk_statement *second);
 static void check_segment_overlaps(struct lk_script_state *state);
 static void check_segment_pair(struct lk_script_state *state, const struct lk_statement *first, const struct lk_statement *second);
@@ -1190,6 +1200,12 @@ check_overlaps(
 	size_t index;
 	size_t other;
 	int placed;
+	int shared;
+
+	/* A script without overlaps, the usual one, needs no look at each pair. */
+	shared = sections_share_memory(state);
+	if (shared == 0)
+		return;
 
 	/* Each pair, the earlier one first. */
 	script = state->ctx->script;
@@ -1206,6 +1222,95 @@ check_overlaps(
 			check_overlap_pair(state, first, second);
 		}
 	}
+}
+
+/* Tells whether some two sections of a size share a byte where they run, or two with contents where they are loaded: 1 or 0. */
+static int
+sections_share_memory(
+	struct lk_script_state *state)
+{
+	const struct lk_statement *statement;
+	const struct lk_output_section *section;
+	struct lk_range *run;
+	struct lk_range *load;
+	size_t count;
+	size_t run_count;
+	size_t load_count;
+	size_t index;
+	int placed;
+	int shared;
+
+	/* The ranges of the addresses, and of the load addresses of what has contents. */
+	count = state->ctx->script->statements.count;
+	run = zc_xmalloc((count + 1) * sizeof(*run));
+	load = zc_xmalloc((count + 1) * sizeof(*load));
+	run_count = 0;
+	load_count = 0;
+	for (index = 0; index < count; index++) {
+		statement = statement_at(state, index);
+		placed = lk_script_is_section(statement);
+		if (placed == 0 || statement->output->section->size == 0)
+			continue;
+		section = statement->output->section;
+		run[run_count].start = section->address;
+		run[run_count].end = section->address + section->size;
+		run_count++;
+		if (section->type == ZC_SHT_NOBITS)
+			continue;
+		load[load_count].start = statement->output->load_address;
+		load[load_count].end = statement->output->load_address + section->size;
+		load_count++;
+	}
+
+	/* Either kind of overlap. */
+	shared = ranges_overlap(run, run_count);
+	if (shared == 0)
+		shared = ranges_overlap(load, load_count);
+	free(load);
+	free(run);
+	return shared;
+}
+
+/* Tells whether two of the ranges, none of them empty, share a byte: 1 or 0 (1 also when one wraps around, which the pairs then sort out). */
+static int
+ranges_overlap(
+	struct lk_range *ranges,
+	size_t count)
+{
+	uint64_t end;
+	size_t index;
+
+	/* In the order of their starts, a range that begins before the furthest end so far shares a byte with an earlier one. */
+	if (count != 0)
+		qsort(ranges, count, sizeof(*ranges), compare_ranges);
+	end = 0;
+	for (index = 0; index < count; index++) {
+		if (ranges[index].end < ranges[index].start || ranges[index].start < end)
+			return 1;
+		end = ranges[index].end;
+	}
+
+	/* None do. */
+	return 0;
+}
+
+/* Orders two ranges by their starts. */
+static int
+compare_ranges(
+	const void *left,
+	const void *right)
+{
+	const struct lk_range *a;
+	const struct lk_range *b;
+
+	/* Equal starts share a byte whichever comes first. */
+	a = left;
+	b = right;
+	if (a->start < b->start)
+		return -1;
+	if (a->start > b->start)
+		return 1;
+	return 0;
 }
 
 /* Refuses two sections of a size whose addresses, or load addresses of contents, share a byte. */
