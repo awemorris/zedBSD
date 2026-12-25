@@ -20,6 +20,9 @@
 /* The shared frontend admits this finite ID space; private metadata occupies one heap byte per ID. */
 #define GRAPHICS_MODULE_IDS 65536U
 
+/* The records a program starts with room for; the list doubles as the lowering records more. */
+#define RECORDED_OPS_START 256U
+
 static int preflight_declaration(const uint32_t *instruction, uint32_t count, uint8_t *levels, uint32_t bound, uint32_t model, const char **reason);
 static int compile_program(struct bcm2711_shader_compiler *compiler);
 static void optimize_options(enum bcm2711_shader_stage stage, const struct bcm2711_shader_key *key, struct drv_gpu_shader_optimize_options *options);
@@ -27,6 +30,7 @@ static int compile_stage(const struct drv_gpu_shader_ir *ir, const struct bcm271
 static int compile_threads(const struct drv_gpu_shader_ir *ir, const struct bcm2711_shader_key *key, enum bcm2711_shader_stage stage, uint32_t threads, struct bcm2711_shader_diagnostic *diagnostic, struct bcm2711_shader_binary **binary);
 static int encode_register(const struct bcm2711_shader_compiler *compiler, uint32_t *number);
 static uint32_t operation_gaps(enum bcm2711_qpu_operation operation, uint32_t destination, uint32_t peripheral);
+static int reserve_op(struct bcm2711_shader_compiler *compiler);
 static int record_op(struct bcm2711_shader_compiler *compiler, const struct bcm2711_qpu_instruction *instruction, enum bcm2711_shader_switch role);
 static uint32_t consumes_uniform(const struct bcm2711_qpu_instruction *instruction);
 
@@ -569,10 +573,12 @@ bcm2711_shader_branch(
 	uint32_t *record)
 {
 	struct bcm2711_shader_op *op;
+	int error;
 
-	/* Capacity refusal cannot expose a truncated successful program. */
-	if (compiler->op_count == compiler->code_capacity)
-		return E2BIG;
+	/* The record list grows up to the program's bound. */
+	error = reserve_op(compiler);
+	if (error != 0)
+		return error;
 
 	/* The branch word carries no operation and no signal; its target is not known yet. */
 	op = &compiler->ops[compiler->op_count];
@@ -1021,25 +1027,24 @@ compile_program(
 	if (error != 0)
 		return error;
 
+	/* A native failure leaves every completed prefix allocation visible to the outer common cleanup. */
+	error = bcm2711_shader_lower(compiler);
+	if (error != 0)
+		return error;
+
+	/* The record counts replace the bounds; the spare uniform gives a program without uniforms storage too. */
+	compiler->code_capacity = compiler->op_count;
+	compiler->uniform_capacity = compiler->binary->uniform_count + 1U;
+
 	/* Native words remain private until every instruction and epilogue has been encoded. */
 	compiler->binary->code = kern_calloc(compiler->code_capacity, sizeof(*compiler->binary->code));
 	if (compiler->binary->code == NULL)
-		return ENOMEM;
-
-	/* Recorded operations wait here until the whole program is known. */
-	compiler->ops = kern_calloc(compiler->code_capacity, sizeof(*compiler->ops));
-	if (compiler->ops == NULL)
 		return ENOMEM;
 
 	/* Uniform descriptors follow actual hardware consumption order, rather than source declaration order. */
 	compiler->binary->uniforms = kern_calloc(compiler->uniform_capacity, sizeof(*compiler->binary->uniforms));
 	if (compiler->binary->uniforms == NULL)
 		return ENOMEM;
-
-	/* A native failure leaves every completed prefix allocation visible to the outer common cleanup. */
-	error = bcm2711_shader_lower(compiler);
-	if (error != 0)
-		return error;
 
 	/* The recorded program becomes native words and its uniform stream. */
 	error = bcm2711_shader_emit(compiler);
@@ -1277,6 +1282,46 @@ encode_register(
 	return 0;
 }
 
+/*
+ * Makes room for one more recorded operation.
+ *
+ * The list grows with the program: its storage is one physically contiguous
+ * run, and memory in use for a while often has none of the bound's size.
+ */
+static int
+reserve_op(
+	struct bcm2711_shader_compiler *compiler)
+{
+	struct bcm2711_shader_op *grown;
+	uint32_t capacity;
+
+	/* Capacity refusal cannot expose a truncated successful program. */
+	if (compiler->op_count == compiler->code_capacity)
+		return E2BIG;
+	if (compiler->op_count < compiler->op_capacity)
+		return 0;
+
+	/* Doubles the list, up to the bound. */
+	capacity = RECORDED_OPS_START;
+	if (compiler->op_capacity != 0)
+		capacity = compiler->op_capacity * 2U;
+	if (capacity > compiler->code_capacity)
+		capacity = compiler->code_capacity;
+	grown = kern_calloc(capacity, sizeof(*grown));
+	if (grown == NULL)
+		return ENOMEM;
+
+	/* The records move to the new list. */
+	if (compiler->ops != NULL)
+		kern_memcpy(grown, compiler->ops, compiler->op_count * sizeof(*grown));
+	kern_free(compiler->ops);
+	compiler->ops = grown;
+	compiler->op_capacity = capacity;
+
+	/* Succeeded: the list has room for the next record. */
+	return 0;
+}
+
 /* Records one operation with its consumed uniform and the program's thread-window register numbers. */
 static int
 record_op(
@@ -1290,9 +1335,10 @@ record_op(
 	uint32_t consumes;
 	int error;
 
-	/* Capacity refusal cannot expose a truncated successful program. */
-	if (compiler->op_count == compiler->code_capacity)
-		return E2BIG;
+	/* The record list grows up to the program's bound. */
+	error = reserve_op(compiler);
+	if (error != 0)
+		return error;
 
 	/* Physical registers take this program's thread window before the encoder sees them. */
 	encoded = *instruction;

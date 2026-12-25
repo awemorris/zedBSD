@@ -11,8 +11,9 @@
 #       [-DRUNNER=<a command that runs the program, such as wine>] -P jit-selftest.cmake
 #
 # Each check runs one script of TESTS and passes when the program ends with 0 and writes exactly
-# the lines the check names to its standard output.  EXPECT_JIT says whether the program is to have
-# the compilers.  The last line written is
+# the lines the check names to its standard output, or, for a check with more environments, when
+# every run ends with 0 and writes the same after the line of the mode in effect.  EXPECT_JIT says
+# whether the program is to have the compilers.  The last line written is
 #
 #   jit-selftest: <the number of checks> checks passed (jit expected: <yes or no>)
 #
@@ -27,18 +28,39 @@ cmake_minimum_required(VERSION 3.21)
 #   CHECK_NAME_SCRIPT       the script, a file of TESTS
 #   CHECK_NAME_ENVIRONMENT  the variables of the environment it runs with, a list of NAME=value
 #   CHECK_NAME_OUTPUT       what the program is to write, to the byte
+# and one that compares three runs has in the place of the output
+#   CHECK_NAME_COUNTED      the variables of the second run, which counts what its machine code does
+#   CHECK_NAME_RAN          what the second run writes to its standard error when machine code ran, a
+#                           regular expression: a function that could not be compiled is interpreted,
+#                           and the outputs are the same then too
+#   CHECK_NAME_WITHOUT      the variables of the third run, which is to have no compiler on
 #
-set(CHECKS region none)
+# CHECKS are those of every build, and CHECKS_WITH_JIT those of one that is to have the compilers.
+#
+set(CHECKS region same)
+set(CHECKS_WITH_JIT masm)
 
 # The code memory: code put, sealed, run, flushed and put again, and the commit charge a flush gives back.
 set(CHECK_region_SCRIPT browser-jit-selftest-region.js)
 set(CHECK_region_ENVIRONMENT)
 set(CHECK_region_OUTPUT "region ok\ncommit ok\n")
 
-# No compilers in the program, though the environment asks for them: with a macro assembler this fails.
-set(CHECK_none_SCRIPT browser-jit-selftest-none.js)
-set(CHECK_none_ENVIRONMENT BROWSER_JIT=1)
-set(CHECK_none_OUTPUT "masm -1\nmode 0\n")
+# A script's own code in machine code, compiled at each function's first call, and in the interpreter.
+set(CHECK_same_SCRIPT browser-jit-same.js)
+set(CHECK_same_ENVIRONMENT BROWSER_JIT=1 BROWSER_JIT_EAGER=1)
+# With BROWSER_JIT_STEP_HIST=1 the machine code counts the C functions it calls for the instructions, and
+# the program ends with a line for each instruction: "jit-inside <the heap> <the instruction> <the count>".
+# The counting is machine code of its own, which writes the place in the script before each call and so
+# hides a write the code itself lacks: only a run without it checks the code that is used.  The
+# instruction asked for is one that only the script's outermost code, its largest, has in machine code.
+set(CHECK_same_COUNTED ${CHECK_same_ENVIRONMENT} BROWSER_JIT_STEP_HIST=1)
+set(CHECK_same_RAN "jit-inside [0-9]+ construct [1-9]")
+set(CHECK_same_WITHOUT BROWSER_JIT=0)
+
+# The machine code of each of the macro assembler's operations, run and compared with C.
+set(CHECK_masm_SCRIPT browser-jit-selftest-masm.js)
+set(CHECK_masm_ENVIRONMENT)
+set(CHECK_masm_OUTPUT "masm ok\n")
 
 # The seconds one check may take.
 set(CHECK_TIMEOUT 300)
@@ -53,11 +75,20 @@ if(NOT EXISTS "${PROGRAM}")
 	message(FATAL_ERROR "jit-selftest: there is no program ${PROGRAM}")
 endif()
 
-# No check here runs the compilers' code yet, so that a build said to have them is not reported as tested.
+# The mode the environment that asks for the compilers is to give, as the first line of a comparison.
 if(EXPECT_JIT)
-	message(FATAL_ERROR "jit-selftest: no check runs the compilers' code, and EXPECT_JIT is ${EXPECT_JIT}")
+	set(expected yes)
+	set(mode_with "^mode [1-9][0-9]*\n")
+else()
+	set(expected no)
+	set(mode_with "^mode 0\n")
 endif()
-set(expected no)
+set(mode_without "^mode 0\n")
+
+# A build without the compilers has no macro assembler to test.
+if(EXPECT_JIT)
+	list(APPEND CHECKS ${CHECKS_WITH_JIT})
+endif()
 
 # A run that checks nothing does not pass.
 list(LENGTH CHECKS count)
@@ -65,25 +96,68 @@ if(count EQUAL 0)
 	message(FATAL_ERROR "jit-selftest: there is no check to run")
 endif()
 
-# Runs each check; the first that fails ends the run.
-set(passed 0)
-foreach(name IN LISTS CHECKS)
+# Runs a check's script with the variables given after the name, and sets output and errors to what it
+# wrote; a program that does not end with 0 ends the run.
+function(run_script name)
 	execute_process(
-		COMMAND ${CMAKE_COMMAND} -E env ${CHECK_${name}_ENVIRONMENT}
+		COMMAND ${CMAKE_COMMAND} -E env ${ARGN}
 			${RUNNER} ${PROGRAM} ${TESTS}/${CHECK_${name}_SCRIPT}
 		RESULT_VARIABLE result
 		OUTPUT_VARIABLE output
 		ERROR_VARIABLE errors
 		TIMEOUT ${CHECK_TIMEOUT})
-
-	# How the program ended.
 	if(NOT result STREQUAL "0")
 		message(FATAL_ERROR "jit-selftest: ${name}: the program ended with ${result}, not 0\n"
 			"standard output:\n${output}\nstandard error:\n${errors}")
 	endif()
+	set(output "${output}" PARENT_SCOPE)
+	set(errors "${errors}" PARENT_SCOPE)
+endfunction()
 
-	# What it wrote.
-	if(NOT output STREQUAL "${CHECK_${name}_OUTPUT}")
+# Takes the line of the mode off a run's output and sets rest to the others; a line that does not match
+# the mode, or no other line, ends the run.
+function(take_mode name mode output)
+	if(NOT output MATCHES "${mode}")
+		message(FATAL_ERROR "jit-selftest: ${name}: the mode is not the expected one (${mode})\n"
+			"standard output:\n${output}")
+	endif()
+	string(REGEX REPLACE "${mode}" "" rest "${output}")
+	if(rest STREQUAL "")
+		message(FATAL_ERROR "jit-selftest: ${name}: nothing was written after the mode")
+	endif()
+	set(rest "${rest}" PARENT_SCOPE)
+endfunction()
+
+# Runs each check; the first that fails ends the run.
+set(passed 0)
+foreach(name IN LISTS CHECKS)
+	run_script(${name} ${CHECK_${name}_ENVIRONMENT})
+	if(DEFINED CHECK_${name}_WITHOUT)
+		# What the compilers' code writes, after the mode.
+		take_mode(${name} "${mode_with}" "${output}")
+		set(with "${rest}")
+
+		# The same with the counting, which shows that machine code ran.
+		run_script(${name} ${CHECK_${name}_COUNTED})
+		take_mode(${name} "${mode_with}" "${output}")
+		if(NOT with STREQUAL rest)
+			message(FATAL_ERROR "jit-selftest: ${name}: the counting changes the output\n"
+				"without the counting:\n${with}\nwith it:\n${rest}")
+		endif()
+		if(EXPECT_JIT AND NOT errors MATCHES "${CHECK_${name}_RAN}")
+			message(FATAL_ERROR "jit-selftest: ${name}: no machine code ran\n"
+				"expected on standard error: ${CHECK_${name}_RAN}\nstandard error:\n${errors}")
+		endif()
+
+		# The same script without the compilers writes the same, but for the mode.
+		run_script(${name} ${CHECK_${name}_WITHOUT})
+		take_mode(${name} "${mode_without}" "${output}")
+		if(NOT with STREQUAL rest)
+			message(FATAL_ERROR "jit-selftest: ${name}: the compilers' code gives another output\n"
+				"with the compilers:\n${with}\nwithout:\n${rest}")
+		endif()
+	elseif(NOT output STREQUAL "${CHECK_${name}_OUTPUT}")
+		# What it wrote.
 		message(FATAL_ERROR "jit-selftest: ${name}: the output is not the expected one\n"
 			"expected:\n${CHECK_${name}_OUTPUT}\nstandard output:\n${output}\nstandard error:\n${errors}")
 	endif()

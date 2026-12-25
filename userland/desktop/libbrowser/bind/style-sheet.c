@@ -187,6 +187,7 @@ bind_style_sheet_note(
 	struct bind_style_sheet *sheet)
 {
 	struct dom_element *owner;
+	struct dom_node *top;
 	int connected;
 
 	/* A saved old model can change independently without changing the owner's current association. */
@@ -194,8 +195,22 @@ bind_style_sheet_note(
 	if (owner->style_sheet != &sheet->cell)
 		return;
 
+	/* A constructed sheet reaches the trees that adopted it, which are not told apart: none before one did. */
+	if (owner->constructed_sheet) {
+		if (owner->sheet_adopted)
+			dom_note_change(&owner->node.document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+		return;
+	}
+
+	/* The sheet of a shadow tree's element, in the document or not. */
+	top = dom_tree_root(&owner->node);
+	if (dom_shadow_of(top) != NULL) {
+		dom_note_change(top, DOM_CHANGE_SHADOW_SHEETS, NULL, NULL);
+		return;
+	}
+
 	/* Detached owners must not invalidate the rendering generation of a current Document. */
-	connected = dom_is_connected(&owner->node) || owner->constructed_sheet;
+	connected = dom_is_connected(&owner->node);
 	if (!connected)
 		return;
 

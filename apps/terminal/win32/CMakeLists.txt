@@ -454,6 +454,12 @@ foreach(pair IN LISTS MIKUTERM_SHARE MIKUTERM_FOLDER_FILES)
 		VERBATIM)
 	list(APPEND MIKUTERM_DIST_OUTPUTS ${MIKUTERM_DIST}/${name})
 endforeach()
+# What an earlier build of the directory left in share\licenses and the list no longer has.
+file(GLOB MIKUTERM_OLD_LICENSES ${MIKUTERM_DIST}/share/licenses/*)
+list(REMOVE_ITEM MIKUTERM_OLD_LICENSES ${MIKUTERM_DIST_OUTPUTS})
+if(MIKUTERM_OLD_LICENSES)
+	file(REMOVE ${MIKUTERM_OLD_LICENSES})
+endif()
 add_custom_command(OUTPUT ${MIKUTERM_DIST}/share/fonts/keiland-emoji.ttf
 	COMMAND ${CMAKE_COMMAND} -E copy ${MIKUTERM_NOTO_FILE} ${MIKUTERM_DIST}/share/fonts/keiland-emoji.ttf
 	DEPENDS ${MIKUTERM_NOTO_FILE}

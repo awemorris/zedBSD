@@ -51,10 +51,20 @@ otherwise.
 
 There is no build option. The target decides, at compile time, whether there
 is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
-zedBSD and on Linux (not Android), arm64 on zedBSD and riscv64 on zedBSD.
-Every other target, Windows included, runs the interpreter whatever the
-variables say. `vm_jit_supported()` also asks the operating system layer
-whether it can give executable memory.
+zedBSD, on Linux (not Android) and on Windows, arm64 on zedBSD and riscv64 on
+zedBSD. Every other target runs the interpreter whatever the variables say.
+`vm_jit_supported()` also asks the operating system layer whether it can give
+executable memory.
+
+On Windows the machine code's frames are not yet registered with the system's
+unwinder. With `BROWSER_JIT` set to anything but `0` there, a structured
+exception that has to pass script code cannot be relied on: the system reads
+words of those frames as return addresses, and it may run a handler that has
+nothing to do with the exception, return to a damaged caller, or end the
+process. A script chooses some of those words, so a page can influence which
+handler runs. Stacks shown by debuggers, profilers and crash reports are wrong
+as well. Until this paragraph is gone, set `BROWSER_JIT` on Windows only to test
+the compiler, and only with pages you trust.
 
 The variables are read once per process, and each heap copies the result
 when it is made. A value that cannot be read is ignored, and a number out of
@@ -183,6 +193,43 @@ four fixed values in machine registers that the called C functions preserve:
 Everything else is a temporary that lives inside one instruction. None of the
 four is a cell of the heap.
 
+Each machine's file of the macro assembler chooses the registers. The x86_64
+one writes for two calling conventions, which share the fixed registers
+(`rbx`, `r12`, `r13`, `r14`, all kept by a called function) and `T0` to `T2`:
+
+| | System V | Microsoft x64 |
+|---|---|---|
+| `T0` (`RET`), `T1`, `T2` | `rax`, `rcx`, `rdx` | the same |
+| `T3`, `T4`, `T5` | `rsi`, `rdi`, `r8` | `r8`, `r9`, `r10` |
+| `F0` to `F3` | `xmm0` to `xmm3` | the same |
+| The assembler's own | `r10`, `r11`, `xmm15` | `r11`, `xmm5` |
+| Arguments of a call | `rdi`, `rsi`, `rdx`, `rcx` | `rcx`, `rdx`, `r8`, `r9` |
+| Never touched | `r9`, `r15` | `rsi`, `rdi`, `r15`, `xmm6` to `xmm15` |
+
+The native frame, from the stack pointer upwards, holds two scratch slots of
+8 bytes and then the locals a unit has taken. In the Microsoft convention the
+32 bytes every called function may write (its shadow space) lie below them:
+
+| From `rsp` | System V | Microsoft x64 |
+|---|---|---|
+| Shadow space | none | 0 to 31 |
+| Scratch slots 0 and 1 | 0, 8 | 32, 40 |
+| Local `i` | 16 + 8 `i` | 48 + 8 `i` |
+
+A fifth argument of a call in the Microsoft convention would lie where scratch
+slot 0 is, so a call takes at most four.
+
+Windows unwinds the stack through a unit by the shape of its code, which gives
+the Microsoft convention two rules:
+
+- The entry sets `rbp` after its pushes and after the `sub` that takes the
+  frame (the System V entry does it right after the push of `rbp`). `rbp` then
+  gives the whole frame back wherever the locals have moved `rsp` to.
+- A unit holds no `jmp` with a 32-bit displacement that leaves the unit, none
+  that goes back to the unit's first byte, and no `jmp` to a register with a
+  REX.W prefix: the unwinder reads all three as the end of an exit. Code leaves
+  a unit by a call, or by `jmp rax` without that prefix.
+
 ### The dispatcher
 
 `vm_jit_run` decides, at the top of the interpreter loop, whether the current
@@ -251,8 +298,9 @@ names that convention there and is empty in every other build.
 - The mark goes on the declaration, the definition and the table or union
   member that holds the function. The compiler then refuses a function
   without it, but only in an assignment; a cast hides the mistake. A
-  function's address therefore becomes a number in one place,
-  `vm_jit_bl_callee`, after an assignment to the member of its type.
+  function's address therefore becomes a number in one place of the
+  compilers, `vm_jit_bl_callee`, and one of the assembler's self-test,
+  `check_address`, after an assignment to the member of its type.
 
 ### Calls and returns
 
@@ -353,6 +401,13 @@ compiled again when they become hot. A flush happens only when no script is
 running (the outermost exit of the interpreter, or idle time), because a
 frame further down the C stack may be inside the code. So a unit's code stays
 in place while any script runs, even after the unit is collected.
+
+On Windows nothing tells the system how to unwind through this memory: no
+unwind table is registered for it. The entry of a unit already has the order
+such a table can describe (see [Registers](#registers)), and the plan is for the
+code memory to register the table: an entry for each unit put into the region,
+all of them dropped with a flush. Until then a structured exception and a walk
+of the stack go wrong at a unit's frame, as [Turning it on](#turning-it-on) says.
 
 A failure that will not go away (no permission for executable memory) turns
 the compiler off for the heap and advances the generation. A passing shortage
@@ -487,10 +542,10 @@ NaN.
 2. `vm/code.c`: its row in `vm_opcodes[]` and any check of its operands.
 3. `js/compile.c`: emit it.
 4. `vm/interpreter.c`: `interpreter_step`; its function, marked
-   `VM_JIT_ABI`, in `interpreter_ops[]` (a unit using an opcode with neither a function nor a
-   template is not compiled, and a template's cold path needs the function);
-   and `interpreter_loop` if it gets a quick case there, which must agree
-   with the step.
+   `VM_JIT_ABI`, in `interpreter_ops[]` (a unit using an opcode with neither a
+   function nor a template is not compiled, and a template's cold path needs
+   the function); and `interpreter_loop` if it gets a quick case there, which
+   must agree with the step.
 5. If it moves `pc` or changes the frame, its function follows the
    `INTERPRETER_AGAIN` and `INTERPRETER_JUMP` statuses above, with `run->base`,
    `run->code` and `run->pc` complete when it returns. If it never goes on to
@@ -519,4 +574,12 @@ Combine them with the collector's stress variables (`VM_GC_MOVE`,
 `VM_GC_VERIFY` and their relatives) when a change touches values or objects.
 A change to an architecture file also needs the assembler's self-test, which
 the JavaScript test tool (`js/tool.c`) reaches through its `jitselftest()`
-function.
+function (`tests/browser-jit-selftest-masm.js`). It runs every operation and
+compares it with C, and enters the code through a guard that puts marks in the
+registers a C function gives back, so it sees a register or a mode that the
+code changes even when the C compiler keeps nothing there. In the Microsoft
+convention the C functions it calls are entered through a stub that fills the
+shadow space, so it sees code that leaves none. The engine's own tests see
+neither. The test counts its calls, and the count is the same on every
+machine. An x86_64 machine runs it for both conventions, whatever its system:
+`-DVM_MASM_ARCH=2` builds the engine for the Microsoft one.

@@ -143,6 +143,7 @@ static int sync_in_log;
  * the error the last of these named.
  */
 static unsigned stops_said;
+static const char *stop_reason_said;
 static unsigned stopped_syncs_said;
 static unsigned readonly_syncs_said;
 static int readonly_error_said;
@@ -154,6 +155,11 @@ static void *hook_argument;
 /* The last thread that was made, run when its end is waited for. */
 static void (*thread_entry)(void *);
 static void *thread_argument;
+
+/* The flusher's thread, and where one pass of it is left from. */
+static void (*flusher_entry)(void *);
+static void *flusher_leave[5];
+static unsigned flusher_sleeps;
 static const struct wait_queue *worker_end;
 
 /* The mount of the volume. */
@@ -178,6 +184,14 @@ static uint8_t bad_sectors[TEST_BAD_SECTORS];
 static int bad_errno = EIO;
 static int bad_reads;
 static uint64_t fail_cost;
+
+/*
+ * How many more writes that reach the range of blocks from nomem_from up to
+ * nomem_end fail for want of memory.
+ */
+static uint64_t nomem_from;
+static uint64_t nomem_end;
+static unsigned nomem_left;
 
 /* How many writes there were, and the first block of each of the last ones. */
 static unsigned write_requests;
@@ -454,6 +468,11 @@ image_submit(
 		error = write_error;
 		if (error == 0 && touches_bad(bio))
 			error = bad_errno;
+		if (nomem_left != 0 && bio->b_mapped_block - partition_shift >= nomem_from &&
+		    bio->b_mapped_block - partition_shift < nomem_end) {
+			nomem_left--;
+			error = ENOMEM;
+		}
 		if (error != 0)
 			ticks += fail_cost;
 	} else if (bad_reads && touches_bad(bio)) {
@@ -712,6 +731,10 @@ kern_logf(
 	if (strstr(format, "the volume refuses writes until") == NULL)
 		return;
 	stops_said++;
+	__builtin_va_start(arguments, format);
+	(void)__builtin_va_arg(arguments, const char *);
+	stop_reason_said = __builtin_va_arg(arguments, const char *);
+	__builtin_va_end(arguments);
 
 	/* Runs the sync a scenario wants while the stop is being said, once. */
 	if (!sync_in_log)
@@ -768,7 +791,34 @@ uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
 uint64_t kern_ticks_to_ms(uint64_t count) { return count; }
 uint64_t kern_ticks_to_us(uint64_t count) { return count * 1000U; }
 uint64_t kern_ticks_to_ns(uint64_t count) { return count * 1000000U; }
-void sched_sleep(uint64_t deadline) { ticks = deadline; }
+
+/* Sleeps by moving the clock; the sleep that ends a pass of the flusher leaves it. */
+void
+sched_sleep(
+	uint64_t deadline)
+{
+	ticks = deadline;
+	if (flusher_sleeps != 0 && --flusher_sleeps == 0)
+		__builtin_longjmp(flusher_leave, 1);
+}
+
+/*
+ * Runs one pass of the flusher, which the harness never runs beside itself.
+ * The first call makes it: nothing that starts it may have run before.
+ */
+static __attribute__((unused)) void
+flusher_pass(void)
+{
+	if (flusher_entry == NULL) {
+		CHECK(buf_flusher_start() == 0);
+		flusher_entry = thread_entry;
+	}
+
+	/* The pass runs between its first sleep and its second. */
+	flusher_sleeps = 2;
+	if (__builtin_setjmp(flusher_leave) == 0)
+		flusher_entry(NULL);
+}
 struct thread *thread_current(void) { return &test_thread; }
 void thread_start(struct thread *thread) { (void)thread; }
 void spin_init(struct spinlock *lock, enum lock_rank rank, const char *name) { (void)lock; (void)rank; (void)name; }

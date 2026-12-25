@@ -16,7 +16,7 @@ PAINT=$ROOT/userland/desktop/libbrowser/paint
 REGENERATE=$PAINT/shaders/regenerate.py
 
 # The generated headers to count, one path each (a header of other shaders is added here).
-HEADERS="$PAINT/shaders.h"
+HEADERS="$PAINT/shaders.h $PAINT/video-shaders.h"
 status=0
 mkdir -p "$WORK"
 

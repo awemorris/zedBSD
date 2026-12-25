@@ -6,20 +6,40 @@
  */
 
 /*
- * The macro assembler's x86_64 machine for the System V ABI (zedBSD and
- * Linux).
+ * The macro assembler's x86_64 machine, for the System V ABI (zedBSD and
+ * Linux) and for the Microsoft x64 calling convention (Windows).
  *
- * The fixed registers are callee-saved ones (RUN rbx, REGS r12, CONSTS r13,
- * TAG r14), so they survive the C calls; the temporaries are caller-saved
- * (T0 rax, T1 rcx, T2 rdx, T3 rsi, T4 rdi, T5 r8) and RET is rax, the same
- * register as T0.  r9, r10 and r11 belong to this file: they hold what an
- * operation needs on the way (a shift's count, a cycle of a call's
- * arguments).  F0 to F3 are xmm0 to xmm3, and xmm15 is this file's.  The
- * ABI's argument registers are named only in the call.
+ * The fixed registers are callee-saved ones in both (RUN rbx, REGS r12,
+ * CONSTS r13, TAG r14), so they survive the C calls; the temporaries are
+ * caller-saved and RET is rax, the same register as T0:
+ *
+ *			System V		Microsoft x64
+ *	T0, T1, T2	rax, rcx, rdx		the same
+ *	T3, T4, T5	rsi, rdi, r8		r8, r9, r10
+ *	this file's	r10, r11		r11
+ *	F0 to F3	xmm0 to xmm3		the same
+ *	this file's	xmm15			xmm5
+ *	left alone	r9, r15			rsi, rdi, r15, xmm6 to xmm15
+ *
+ * This file's registers hold what an operation needs on the way (a shift's
+ * value, a cycle of a call's arguments).  The ABI's argument registers are
+ * named only in x86_arguments.
  *
  * The entry builds a frame with rbp, pushes the fixed registers and keeps
- * two scratch slots of 8 bytes at the bottom of the native frame, sized so
- * that the stack is aligned to 16 bytes at every call the code makes.
+ * two scratch slots of 8 bytes in the native frame, sized so that the stack
+ * is aligned to 16 bytes at every call the code makes.  The slots are at the
+ * frame's bottom, in the Microsoft convention above the shadow space of 32
+ * bytes that every called function may write.
+ *
+ * Windows unwinds a stack through a unit by the shape of its code, so a unit
+ * for the Microsoft convention keeps to two rules.  The entry moves rsp for
+ * the last time before it sets rbp, so that rbp alone gives the frame back
+ * wherever the locals have moved rsp to.  And no unit holds a jmp with a
+ * rel32 that leaves the unit or goes back to its first byte, nor a jmp to a
+ * register with REX.W: the system's unwinder reads those three as the end of
+ * an exit.  Code leaves a unit by a call, or by jmp rax without REX.W
+ * (vm_masm_enter_unit).  The table that describes the entry to the unwinder is
+ * not registered with the system yet.
  */
 
 #include "masm.h"
@@ -27,7 +47,7 @@
 #include <errno.h>
 #include <stdint.h>
 
-#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV || VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
 
 /* The physical registers, by their numbers in the encodings. */
 #define X86_RAX		0U
@@ -46,8 +66,12 @@
 #define X86_R13		13U
 #define X86_R14		14U
 
-/* The double register that belongs to this file. */
+/* The double register that belongs to this file: one that a called function need not keep. */
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+#define X86_XMM_SPARE	5U
+#else
 #define X86_XMM_SPARE	15U
+#endif
 
 /* The prefixes that choose what an instruction of the 0F table works on: a scalar double, or packed ones. */
 #define X86_PREFIX_NONE		0U
@@ -60,8 +84,11 @@
 /* The most machine code of one unit. */
 #define X86_CODE_MAX		((size_t)4U * 1024U * 1024U)
 
-/* The bytes of the scratch slots, at the bottom of the native frame. */
-#define X86_SCRATCH_BYTES	(8U * VM_MASM_SCRATCH_SLOTS)
+/* The bytes of the scratch slots and of what is below them, at the bottom of the native frame. */
+#define X86_SCRATCH_BYTES	(VM_MASM_SCRATCH_OFFSET + 8U * VM_MASM_SCRATCH_SLOTS)
+
+/* The bytes of the entry's code up to the end of the mov that sets rbp, in the Microsoft convention. */
+#define X86_WIN64_PROLOG_BYTES	15U
 
 /* No index register in a memory operand. */
 #define X86_NO_INDEX		(-1)
@@ -75,9 +102,15 @@ static const unsigned char x86_registers[VM_MASM_REG_COUNT] = {
 	X86_RAX,	/* VM_MASM_T0 */
 	X86_RCX,	/* VM_MASM_T1 */
 	X86_RDX,	/* VM_MASM_T2 */
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+	X86_R8,		/* VM_MASM_T3 */
+	X86_R9,		/* VM_MASM_T4 */
+	X86_R10,	/* VM_MASM_T5 */
+#else
 	X86_RSI,	/* VM_MASM_T3 */
 	X86_RDI,	/* VM_MASM_T4 */
 	X86_R8,		/* VM_MASM_T5 */
+#endif
 	X86_RAX		/* VM_MASM_RET */
 };
 
@@ -88,12 +121,23 @@ static const unsigned char x86_registers[VM_MASM_REG_COUNT] = {
  * Architecture Processor Supplement (version 1.0) (the INTEGER class's
  * registers rdi, rsi, rdx, rcx, r8, r9; rbx, rbp, r12 to r15 preserved across
  * a call).
+ * Values referenced: Microsoft, x64 calling convention and x64 ABI conventions
+ * (the first four integer arguments in rcx, rdx, r8, r9, with 32 bytes of
+ * shadow space for them above the return address and a fifth argument above
+ * it; rbx, rbp, rdi, rsi, rsp, r12 to r15 and xmm6 to xmm15 nonvolatile).
  */
 static const unsigned char x86_arguments[VM_MASM_ARGS_MAX] = {
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+	X86_RCX,
+	X86_RDX,
+	X86_R8,
+	X86_R9
+#else
 	X86_RDI,
 	X86_RSI,
 	X86_RDX,
 	X86_RCX
+#endif
 };
 
 /* The callee-saved registers the entry pushes after rbp, in the order of the pushes. */
@@ -104,10 +148,19 @@ static const unsigned char x86_saved[] = {
 	X86_R14
 };
 
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+/* The shadow space and the scratch slots, with no place for an argument on the stack. */
+_Static_assert(VM_MASM_ARGS_MAX <= 4U, "a fifth argument's place is scratch slot 0");
+_Static_assert(X86_SCRATCH_BYTES == 48U, "the shadow space and the scratch slots are 48 bytes");
+#endif
+
+/* The virtual double registers are xmm0 and on, below this file's own (and so below xmm6, which is the caller's). */
+_Static_assert((unsigned)VM_MASM_FREG_COUNT <= X86_XMM_SPARE, "the spare double register is no virtual one");
+
 /*
  * The most locals and the entry's frame (the return address, rbp, the saved
- * registers, the scratch slots and at most 8 bytes of padding) stay below a
- * page.
+ * registers, the shadow space, the scratch slots and at most 8 bytes of
+ * padding) stay below a page.
  */
 _Static_assert(8U * VM_MASM_LOCALS_MAX + 8U * (2U + sizeof(x86_saved) / sizeof(x86_saved[0])) + X86_SCRATCH_BYTES + 8U < 4096U,
     "the locals and an entry's frame fit a page");
@@ -203,6 +256,10 @@ vm_masm_arch_patch(
  * Writes a unit's entry, called from C as entry(run, registers, consts,
  * target): it builds the native frame, sets the fixed registers and jumps to
  * target.
+ *
+ * rbp is set right after its push for the System V ABI, where a debugger walks
+ * the frames by it, and once rsp has its last value for the Microsoft
+ * convention, whose unwinder gives back the frame from rbp.
  */
 void
 vm_masm_prologue(
@@ -210,14 +267,22 @@ vm_masm_prologue(
 {
 	unsigned frame;
 	size_t i;
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+	size_t begin;
+
+	/* Where the entry begins. */
+	begin = vm_masm_offset(m);
+#endif
 
 	/*
-	 * push rbp; mov rbp, rsp: the frame a debugger walks.
+	 * push rbp; mov rbp, rsp (System V).
 	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
 	 * Manual (325462-093US), Volume 2 (PUSH, 50+rd; MOV, REX.W 89 /r).
 	 */
 	x86_push(m, X86_RBP);
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
 	x86_rr(m, 1, 0x89U, X86_RSP, X86_RBP);
+#endif
 
 	/* Pushes the callee-saved registers the fixed ones live in. */
 	m->saved = 0;
@@ -227,25 +292,33 @@ vm_masm_prologue(
 	}
 
 	/*
-	 * sub rsp, frame: the scratch slots, with the stack aligned to 16 at a call.
+	 * sub rsp, frame: the scratch slots and what is below them, with the
+	 * stack aligned to 16 at a call.
 	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
 	 * Manual (325462-093US), Volume 2 (SUB, REX.W 83 /5 ib).
 	 */
 	frame = x86_frame_bytes(m->saved);
 	x86_group1(m, 1, 5U, X86_RSP, (int32_t)frame);
 
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+	/* mov rbp, rsp (Microsoft); what describes the entry to the unwinder counts on its length. */
+	x86_rr(m, 1, 0x89U, X86_RSP, X86_RBP);
+	if (vm_masm_offset(m) - begin != X86_WIN64_PROLOG_BYTES)
+		vm_masm_fail(m, EINVAL);
+#endif
+
 	/* The fixed registers: run, registers, the constant table and the tag. */
-	x86_rr(m, 1, 0x89U, X86_RDI, X86_RBX);
-	x86_rr(m, 1, 0x89U, X86_RSI, X86_R12);
-	x86_rr(m, 1, 0x89U, X86_RDX, X86_R13);
+	x86_rr(m, 1, 0x89U, x86_arguments[0], X86_RBX);
+	x86_rr(m, 1, 0x89U, x86_arguments[1], X86_R12);
+	x86_rr(m, 1, 0x89U, x86_arguments[2], X86_R13);
 	x86_mov_imm(m, X86_R14, (int64_t)VM_MASM_TAG_VALUE);
 
 	/*
-	 * jmp rcx: to the instruction the entry was asked for.
+	 * jmp target: to the instruction the entry was asked for.
 	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
 	 * Manual (325462-093US), Volume 2 (JMP, FF /4).
 	 */
-	x86_rr(m, 0, 0xffU, 4U, X86_RCX);
+	x86_rr(m, 0, 0xffU, 4U, x86_arguments[3]);
 }
 
 /*
@@ -264,7 +337,7 @@ vm_masm_epilogue(
 	vm_masm_bind(m, exit);
 
 	/*
-	 * add rsp, frame: the scratch slots.
+	 * add rsp, frame: the scratch slots and what is below them.
 	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
 	 * Manual (325462-093US), Volume 2 (ADD, REX.W 83 /0 ib).
 	 */
@@ -663,7 +736,7 @@ vm_masm_load_scratch(
 		return;
 	}
 
-	/* mov dst, qword ptr [rsp + 8 * slot]. */
+	/* mov dst, qword ptr [rsp + scratch]. */
 	x86_mem(m, 1, 0, 0x8bU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT(slot));
 }
 
@@ -687,7 +760,7 @@ vm_masm_store_scratch(
 		return;
 	}
 
-	/* mov qword ptr [rsp + 8 * slot], src. */
+	/* mov qword ptr [rsp + scratch], src. */
 	x86_mem(m, 1, 0, 0x89U, s, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT(slot));
 }
 
@@ -1734,7 +1807,7 @@ vm_masm_call(
 				return;
 			}
 
-			/* lea d, [rsp + 8 * slot]. */
+			/* lea d, [rsp + scratch]. */
 			x86_mem(m, 1, 0, 0x8dU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT((uint32_t)args[i].value));
 		} else if (args[i].kind == VM_MASM_ARG_LOCAL) {
 			/* A slot the unit has not taken. */
@@ -1958,7 +2031,8 @@ x86_freg(
 
 /*
  * Gives the bytes the entry takes from rsp after its pushes: the scratch
- * slots and the padding that makes rsp a multiple of 16 at a call.
+ * slots, what is below them and the padding that makes rsp a multiple of 16
+ * at a call.
  */
 static unsigned
 x86_frame_bytes(
@@ -2286,10 +2360,11 @@ x86_alu(
 /*
  * Writes a 32-bit shift by a register's count (shl 4, shr 5, sar 7 by the
  * opcode extension digit): the value is shifted in r11, since the count must
- * be in cl, and rcx is kept in r10 while it holds the count.
+ * be in cl.  While rcx holds the count, its own value is kept in r10, or, in
+ * the Microsoft convention, where r10 is a temporary, in the count's register.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
  * Manual (325462-093US), Volume 2 (SAL/SAR/SHL/SHR, D3 /digit, the count in
- * CL masked to 5 bits for a 32-bit operand).
+ * CL masked to 5 bits for a 32-bit operand; XCHG, REX.W 87 /r).
  */
 static void
 x86_shift32(
@@ -2315,13 +2390,19 @@ x86_shift32(
 	if (c == X86_RCX) {
 		x86_rr(m, 0, 0xd3U, digit, X86_R11);
 	} else {
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+		x86_rr(m, 1, 0x87U, X86_RCX, c);
+		x86_rr(m, 0, 0xd3U, digit, X86_R11);
+		x86_rr(m, 1, 0x87U, X86_RCX, c);
+#else
 		x86_rr(m, 1, 0x89U, X86_RCX, X86_R10);
 		x86_rr(m, 0, 0x89U, c, X86_RCX);
 		x86_rr(m, 0, 0xd3U, digit, X86_R11);
 		x86_rr(m, 1, 0x89U, X86_R10, X86_RCX);
+#endif
 	}
 
-	/* The result into dst, after rcx is back (dst may be rcx). */
+	/* The result into dst, after rcx is back (dst may be rcx or the count's register). */
 	x86_rr(m, 0, 0x89U, X86_R11, d);
 }
 

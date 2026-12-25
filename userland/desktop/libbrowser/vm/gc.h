@@ -106,7 +106,12 @@ void vm_pin_wb_vector(struct vm_heap *heap, const struct wb_vector *vector);
 void vm_unpin_local(struct vm_heap *heap, size_t mark, const vm_value *slot);
 void vm_pin_grow(struct vm_heap *heap);
 
-/* The end of a round of the program's loop, where no C function that pins a slot is running. */
+/*
+ * The end of a round of the program's loop, where no C function that pins a
+ * slot or holds the address of an object's memory is running: it frees the
+ * memory that waits for this (vm_heap_free_later), which stays until it is
+ * called.
+ */
 void vm_pin_round_end(struct vm_heap *heap);
 
 /* Pins a parameter that was passed by value, which holds its value already; parameter is its address. */

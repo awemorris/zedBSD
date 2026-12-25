@@ -519,6 +519,8 @@ struct dom_element {
 	struct dom_node *shadow_root;
 	/* A style element made by new CSSStyleSheet() (it has a sheet while detached). */
 	int constructed_sheet;
+	/* Set when a document or a shadow root first adopts the constructed sheet of the element, and never cleared. */
+	int sheet_adopted;
 	struct dom_control *control;
 	/* Inline declaration precision survives canonical attribute serialization until an external style mutation. */
 	struct vm_string *inline_style_source;
@@ -740,6 +742,11 @@ struct dom_shadow_root {
 	struct vm_object *style_sheets;
 	/* The constructed sheets the root adopted (NULL: none). */
 	struct dom_adopted *adopted;
+	/*
+	 * Names the root's set of style sheets: a number never used twice in the process, taken anew each time the set may
+	 * have changed (change.c), in the document or out of it.  An engine compares it with the one it kept.
+	 */
+	uint64_t sheets_stamp;
 };
 
 /*
@@ -1068,6 +1075,8 @@ struct dom_document {
 	uint8_t auto_judged;
 	/* The summary of the changes recorded since the style and layout last read them (change.c). */
 	uint32_t change_sheets;
+	/* A shadow tree's set of sheets may have changed: an engine compares the roots' stamps with those it kept. */
+	uint32_t change_shadow_sheets;
 	uint32_t change_full_style;
 	uint32_t change_full_layout;
 	uint32_t change_count;
@@ -1295,6 +1304,8 @@ enum dom_change_kind {
 	DOM_CHANGE_DOCUMENT,
 	/* The adopted sheets or the rules of a sheet changed: the style engine is made again. */
 	DOM_CHANGE_SHEETS,
+	/* A shadow tree's set of sheets may have changed; the node is the shadow root, in the document or not. */
+	DOM_CHANGE_SHADOW_SHEETS,
 	/* The element's animated style (a running transition) is to be computed again for the next frame. */
 	DOM_CHANGE_ANIMATION,
 	/* The states of the user's doings the element has changed (the document's user_changing); told to change_scope alone, never to dom_note_change. */
@@ -1335,6 +1346,9 @@ void dom_changes_watch_take(struct dom_document *document, struct dom_change_wat
 /* Marks a node (an element a :has() is asked of) for a new style: bits are DOM_CHANGED_STYLE_BITS. */
 void dom_changes_mark_style(struct dom_node *node, unsigned bits);
 int dom_change_needs_sheets(const struct dom_document *document);
+int dom_change_needs_every_sheet(const struct dom_document *document);
+/* A new name for a shadow root's set of sheets (struct dom_shadow_root sheets_stamp). */
+uint64_t dom_sheets_stamp_new(void);
 int dom_changes_take_style(struct dom_document *document, dom_change_visit visit, void *context);
 void dom_changes_clear_layout(struct dom_document *document);
 /* Marks a node for a new layout of its box (its style came out different: the style engine says so while the layout builds its boxes). */

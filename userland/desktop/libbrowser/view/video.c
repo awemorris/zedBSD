@@ -123,6 +123,9 @@ struct video_layer {
  * posting the bitmap shows, the drawing that last looked for a newer
  * picture (looked), the serial the taken picture has for the renderers
  * (serial) and the drawing that last asked for its bitmap (pictured).
+ * absent (under the lock) is the drawing that found no picture here, or
+ * made this slot: that drawing keeps answering none, so that it never shows
+ * none and then a picture.
  */
 struct video_cpu {
 	uint32_t id;
@@ -141,6 +144,7 @@ struct video_cpu {
 	uint64_t looked;
 	uint64_t serial;
 	uint64_t pictured;
+	uint64_t absent;
 };
 
 /*
@@ -661,6 +665,7 @@ view_video_cpu_post(
 			cpu = &video->cpus[video->cpu_count++];
 			memset(cpu, 0, sizeof(*cpu));
 			cpu->id = layer;
+			cpu->absent = video->drawing;
 		}
 	}
 	if (error == 0 && cpu->retired)
@@ -812,7 +817,9 @@ view_video_cpu_picture(
 	wb_mutex_lock(&video->lock);
 
 	cpu = video_cpu_find(video, layer);
-	if (cpu == NULL || cpu->retired || cpu->outdated) {
+	if (cpu != NULL && cpu->outdated)
+		cpu->absent = video->drawing;
+	if (cpu == NULL || cpu->retired || cpu->absent == video->drawing) {
 		found = video_find(video, layer);
 		posted = found != NULL && !found->retired;
 		if (posted && (!video->allow || !video->has_caps))
@@ -879,7 +886,9 @@ view_video_cpu_planes(
 	wb_mutex_lock(&video->lock);
 
 	cpu = video_cpu_find(video, layer);
-	if (cpu == NULL || cpu->retired || cpu->outdated) {
+	if (cpu != NULL && cpu->outdated)
+		cpu->absent = video->drawing;
+	if (cpu == NULL || cpu->retired || cpu->absent == video->drawing) {
 		wb_mutex_unlock(&video->lock);
 		return 0;
 	}

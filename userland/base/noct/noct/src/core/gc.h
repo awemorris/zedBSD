@@ -22,12 +22,21 @@
  * - Tenure Region:
  *   For long-lived, or large objects. Collected using Mark-Sweep GC,
  *   and compacted using Slide Compaction.
+ *   A young collection starts only when all of its survivors fit here and in
+ *   the graduate region.  Otherwise it is skipped, and new objects are
+ *   allocated here until an old collection makes room.
  *
  * - Remember Set:
  *   Tracks tenure-region arrays or dictionaries that reference
  *   young-generation objects (in the nursery or graduate region).
+ *   It also holds every superseded generation of a container in tenure,
+ *   until the old collection frees it.  The young collection redirects its
+ *   link to the newest generation each time.
  *   Maintained via a write barrier triggered on container updates.
- *   Ensures proper GC reachability across regions.
+ *   The young collection does not trace tenure objects.  It scans the
+ *   objects in the remember set as roots, so a missing entry loses the
+ *   young objects behind it.  Build with NOCT_ENABLE_GC_CHECK to check
+ *   the set at every collection.
  */
 
 #ifndef NOCT_GC_H
@@ -57,7 +66,7 @@
 #endif
 
 /*
- * Build-time overrides of the region sizes.
+ * Region Sizes Chosen by the Build
  */
 #if defined(NOCT_GC_NURSERY_SIZE)
 #undef RT_GC_DEFAULT_NURSERY_SIZE
@@ -174,17 +183,53 @@ struct rt_gc_info {
 	size_t work_top;
 
 	/*
-	 * Set when a young collection could not grow the worklist and
-	 * dropped a slot; the collection rescans the reached containers.
+	 * Set when the worklist of the current young collection could not
+	 * grow and dropped a slot.  The collection scans its copies again.
 	 */
 	bool work_overflow;
 
 	/*
-	 * Set when the survivors of the young generation do not fit in
-	 * the free space; young collections are skipped until an old
-	 * collection completes.
+	 * Set when the live young objects do not fit in the free space.  The
+	 * young collections are skipped until an old collection completes.
 	 */
 	bool young_gc_deferred;
+
+	/*
+	 * Work of the young collections for superseded tenure objects since
+	 * the last old collection, and the cost of the mark of that one.  The
+	 * old collection runs again when the former exceeds the latter.
+	 */
+	size_t superseded_work;
+	size_t tenure_live_cost;
+
+	/* References that the current old collection has queued to mark. */
+	size_t marked_ref_count;
+
+	/* Objects that the current young collection has copied. */
+	size_t copied_count;
+
+	/*
+	 * Time in nanoseconds until which a collection for a failed open is
+	 * skipped, because the last open that collected still failed at the
+	 * limit of open files.  Zero skips none.  The heap lock guards it and
+	 * the flag below.
+	 */
+	uint64_t reclaim_resume_time;
+
+	/*
+	 * Set when a function that reports an error still failed at the limit
+	 * after its collections.  An open that a collection helped clears it.
+	 */
+	bool reclaim_has_raised;
+
+#if defined(NOCT_USE_GC_CHECK)
+	/*
+	 * Value of superseded_work at the start of the last young collection,
+	 * and the copies that this one has made for superseded objects.
+	 */
+	size_t check_work_start;
+	size_t check_work_copied;
+#endif
 };
 
 /*
@@ -222,8 +267,10 @@ struct rt_gc_object {
 	bool rem_flg;
 
 	/*
-	 * Mark bit used in mark-and-sweep GC for the tenure
-	 * generation.
+	 * Mark bit.  Every collection clears those it uses before it starts:
+	 * the young collection only those of young objects, and the old
+	 * collection those of all objects.  Only the old collection reads the
+	 * mark of a tenure object.
 	 */
 	bool is_marked;
 
@@ -262,6 +309,9 @@ void rt_gc_array_write_barrier(struct rt_env *env, struct rt_array *arr, size_t 
 /* Write barrier: registers a container in the remember set if it references a young object. */
 void rt_gc_dict_write_barrier(struct rt_env *env, struct rt_dict *dict, struct rt_value *val);
 
+/* Write barrier: registers a superseded container in the remember set. */
+void rt_gc_newer_write_barrier(struct rt_env *env, struct rt_gc_object *older);
+
 /* Pins a C global variable. */
 bool rt_gc_pin_global(struct rt_env *env, struct rt_value *val);
 
@@ -285,6 +335,39 @@ void rt_gc_level2_gc(struct rt_env *env);
 
 /* Manually triggers a full GC. (tenure, nursery + graduate) */
 void rt_gc_level3_gc(struct rt_env *env);
+
+/*
+ * Reclaiming native resources
+ */
+
+/* What one failed open has spent on collections.  All zero before the first try. */
+struct rt_gc_reclaim {
+	/* Time that the collections have taken, in nanoseconds. */
+	uint64_t elapsed;
+
+	/* Number of collections run. */
+	int count;
+};
+
+/*
+ * Tells whether an open that was just tried should be tried again.  The caller
+ * calls this after every try, with is_at_limit true when that try failed
+ * because too many files are open.  The function then collects, so that the
+ * finalizers give back the descriptors of dead handles, and returns true.
+ *
+ * It returns false when the open did not hit the limit, when this open has
+ * collected as often or as long as it may, and while a pause lasts.  A pause
+ * starts when an open still fails at the limit after its collections, and
+ * lasts as long as they took, so a program that stays at the limit does not
+ * collect at every call.  is_silent is true when the caller reports no error
+ * for a failed open; such a caller always waits out a pause, and any other
+ * caller only after an error was reported before.
+ *
+ * The caller must hold no heap lock.  After a true result, every string data
+ * pointer that it holds is stale.  The API library calls this, so a shared
+ * build exports it.
+ */
+NOCT_DLL bool rt_gc_retry_open(struct rt_env *env, struct rt_gc_reclaim *reclaim, bool is_silent, bool is_at_limit);
 
 /*
  * Multithread Support

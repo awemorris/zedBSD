@@ -50,6 +50,8 @@
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_WIN32) && \
     (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)))
 #define VM_MASM_ARCH	VM_MASM_ARCH_X86_64_SYSV
+#elif (defined(__x86_64__) || defined(_M_X64)) && defined(_WIN32)
+#define VM_MASM_ARCH	VM_MASM_ARCH_X86_64_WIN64
 #elif defined(__aarch64__) && defined(__ZEDBSD__)
 #define VM_MASM_ARCH	VM_MASM_ARCH_ARM64
 #elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64 && \
@@ -66,16 +68,25 @@
  */
 #define VM_MASM_TAG_VALUE	UINT64_C(0xFFFE000000000000)
 
-/* The most arguments a C call takes, and the native frame's scratch slots of 8 bytes. */
+/*
+ * The most arguments a C call takes, and the native frame's scratch slots of
+ * 8 bytes.  In the Microsoft x64 convention a fifth argument's place on the
+ * stack is that of scratch slot 0, so more arguments need another frame.
+ */
 #define VM_MASM_ARGS_MAX	4U
 #define VM_MASM_SCRATCH_SLOTS	2U
 
 /*
- * The native frame from the stack pointer upwards: the scratch slots at the
- * bottom (a shadow space below them would go into VM_MASM_SCRATCH_OFFSET),
- * and the locals right above them while a unit's code has taken them.
+ * The native frame from the stack pointer upwards: in the Microsoft x64
+ * convention the 32 bytes a called function may write (its shadow space),
+ * then the scratch slots, and the locals right above them while a unit's
+ * code has taken them.
  */
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+#define VM_MASM_SCRATCH_OFFSET	32U
+#else
 #define VM_MASM_SCRATCH_OFFSET	0U
+#endif
 #define VM_MASM_SCRATCH_AT(slot)	(VM_MASM_SCRATCH_OFFSET + 8U * (slot))
 #define VM_MASM_LOCAL_AT(slot)		VM_MASM_SCRATCH_AT(VM_MASM_SCRATCH_SLOTS + (slot))
 

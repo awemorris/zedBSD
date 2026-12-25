@@ -1401,6 +1401,11 @@ struct css_name_positions {
 };
 
 struct css_sheet {
+	/*
+	 * How many holders the sheet has: the one who made it, and each engine and table that took one with css_sheet_hold.
+	 * css_sheet_destroy lets one go, and the last one frees the sheet.
+	 */
+	unsigned holds;
 	struct wb_arena arena;
 	struct css_rule *rules;
 	size_t rule_count;

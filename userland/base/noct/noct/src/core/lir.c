@@ -191,6 +191,13 @@ static uint32_t tmpvar_count;
 static uint32_t tmpvar_local_count;
 
 /*
+ * Slots which a function may use for its locals and compiler temporaries.
+ *
+ * A frame is one slot larger than the number of slots in use.
+ */
+#define LIR_SLOT_MAX		(LIR_TMPVAR_MAX - 1)
+
+/*
  * Per-slot runtime tag lattice state and proven fixed type.
  *
  * Populated during lir_build() and emitted as OP_TMPVAR_TYPE prefixes
@@ -242,6 +249,9 @@ static char *lir_file_name;
 static int lir_error_line;
 static char lir_error_message[1024];
 
+/* Name of the function being lowered, valid only during lir_build(). */
+static const char *lir_func_name;
+
 /* Optimization level and line-info emission flag configured by the caller. */
 int lir_optimize_level = 0;
 static bool lir_lineinfo = true;
@@ -253,6 +263,7 @@ static bool lir_lineinfo = true;
 static uint32_t lir_count_local(struct hir_block *func);
 static bool lir_visit_block(struct hir_block *block);
 static bool lir_visit_basic_block(struct hir_block *block);
+static bool lir_emit_implicit_return(void);
 static bool lir_check_succ_loop_head(struct hir_block *block, struct hir_block **loop);
 static bool lir_visit_if_block(struct hir_block *block);
 static bool lir_visit_for_block(struct hir_block *block);
@@ -308,6 +319,7 @@ static bool lir_put_u32(uint32_t b);
 static bool lir_put_u64(uint64_t b);
 static void patch_block_address(uint32_t prefix);
 static void lir_fatal(const char *msg, ...);
+static void lir_too_many_slots(void);
 static void lir_out_of_memory(void);
 static void lir_free_func_body(struct lir_func *func);
 
@@ -430,8 +442,20 @@ lir_build(
 	typed_disabled = false;
 #endif
 
-	/* Initializes temporary-variable slot counts and type-lattice tables. */
+	/* Names the function in the diagnostics raised before its first block. */
+	lir_func_name = hir_func->val.func.name;
+	lir_error_line = hir_func->line;
+	if (hir_func->val.func.inner != NULL)
+		lir_error_line = hir_func->val.func.inner->line;
+
+	/* Rejects locals that do not fit before they index the slot tables. */
 	tmpvar_top = lir_count_local(hir_func);
+	if (tmpvar_top > LIR_SLOT_MAX) {
+		lir_too_many_slots();
+		return false;
+	}
+
+	/* Initializes temporary-variable slot counts and type-lattice tables. */
 	if (tmpvar_top == 0) {
 		/* Reserves slot 0 for the return value. */
 		tmpvar_top = 1;
@@ -1684,19 +1708,24 @@ lir_visit_basic_block(
 		stmt = stmt->next;
 	}
 
-#if defined(NOCT_USE_OPTIMIZER)
 	/*
-	 * A source-level fallthrough has no return operand to prove.
-	 * Check the existing implicit return slot only on that edge.
+	 * A source-level fallthrough has no return statement to lower.
+	 * Give the function its implicit value only on that edge.
 	 */
 	if (block->succ != NULL &&
 	    block->succ->type == HIR_BLOCK_END &&
 	    !block->is_return_edge) {
+		ok = lir_emit_implicit_return();
+		if (!ok)
+			return false;
+
+#if defined(NOCT_USE_OPTIMIZER)
+		/* Checks the implicit value against the declared return type. */
 		ok = lir_emit_return_check(block);
 		if (!ok)
 			return false;
-	}
 #endif
+	}
 
 	/*
 	 * If the block is the tail of the siblings, it needs an explicit
@@ -1760,6 +1789,41 @@ lir_visit_basic_block(
 	}
 
 	/* Succeeded: lowered the basic block. */
+	return true;
+}
+
+/*
+ * Emits the integer 0 that a function returns without a return statement.
+ *
+ * The return slot is also the first argument or the first local variable,
+ * so it holds an unrelated value until it is written here.
+ */
+static bool
+lir_emit_implicit_return(void)
+{
+	bool ok;
+
+	ok = lir_put_opcode(OP_ICONST);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar(0);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm32(0);
+	if (!ok)
+		return false;
+
+#if defined(NOCT_USE_OPTIMIZER)
+	/* Emits the same tag as the path of a return statement with a value. */
+	lir_note_tmpvar_type(0, NOCT_VALUE_INT);
+	ok = lir_put_materialize_type(0, NOCT_VALUE_INT);
+	if (!ok)
+		return false;
+#endif
+
+	/* Succeeded: the return slot holds the integer 0. */
 	return true;
 }
 
@@ -4998,8 +5062,8 @@ static bool
 lir_increment_tmpvar(
 	int *tmpvar_index)
 {
-	if (tmpvar_top >= LIR_TMPVAR_MAX) {
-		lir_fatal(N_TR("Too many local variables."));
+	if (tmpvar_top >= LIR_SLOT_MAX) {
+		lir_too_many_slots();
 		return false;
 	}
 
@@ -5383,6 +5447,13 @@ lir_fatal(
 		  msg,
 		  ap);
 	va_end(ap);
+}
+
+/* Reports that the function being built needs more slots than a frame has. */
+static void
+lir_too_many_slots(void)
+{
+	lir_fatal("%s(): %s", lir_func_name, N_TR("Too many local variables."));
 }
 
 /* Stores the out-of-memory error message in the LIR error buffer. */
