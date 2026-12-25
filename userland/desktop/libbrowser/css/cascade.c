@@ -7106,6 +7106,14 @@ cascade_compute(
 			style->display = CSS_DISPLAY_NONE;
 	}
 
+	/* A textarea's visible overflow computes to auto on each axis. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA) {
+		if (style->overflow_x == CSS_OVERFLOW_VISIBLE)
+			style->overflow_x = CSS_OVERFLOW_AUTO;
+		if (style->overflow_y == CSS_OVERFLOW_VISIBLE)
+			style->overflow_y = CSS_OVERFLOW_AUTO;
+	}
+
 	/* A horizontal cell of a vertical table is not laid out in a flow of its own (the table lays its cells out in its own). */
 	if (parent != NULL && style->display == CSS_DISPLAY_TABLE_CELL && style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    parent->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
