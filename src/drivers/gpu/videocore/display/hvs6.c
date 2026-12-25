@@ -43,6 +43,7 @@
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/display/hvs6.h"
+#include "drivers/gpu/videocore/display/hvs6-planes.h"
 #include "drivers/gpu/videocore/v3d71-private.h"
 #include "drivers/platform/rpi5/rpi5-firmware.h"
 
@@ -125,7 +126,8 @@ static int switch_list(struct bcm2712_display *display, uint32_t head, uint32_t 
 static bool valve_service(void *owner);
 static uint64_t median_frame(const uint64_t *counters);
 static void log_colour_state(const struct bcm2712_display *display);
-static void load_colour_tables(const struct bcm2712_display *display);
+static void load_colour_tables(struct bcm2712_display *display);
+static void load_colour_tables_c0(struct bcm2712_display *display);
 static bool device_vblank_service(void *owner);
 
 /*
@@ -906,7 +908,7 @@ log_colour_state(
 	kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x %08x lbm %u ubm %u\n",
 		  display->version, display->channel, values[0], values[1], values[2], values[3], values[4]);
 
-	/* C0 keeps its colour conversion elsewhere, which the overlays do not read. */
+	/* C0 keeps its colour conversion elsewhere; only D0's state is logged here. */
 	if (display->version != HVS_VERSION_D0)
 		return;
 
@@ -921,9 +923,10 @@ log_colour_state(
 }
 
 /*
- * Loads D0's eight colour-conversion tables with BT.709 limited range
- * (every table the same, whatever number a plane names), when the firmware
- * left the first one empty: an NV12 overlay is converted through them.
+ * Loads the colour-conversion tables with BT.709 limited range (every table
+ * the same, whatever number a plane names), when the firmware left them
+ * empty: an NV12 overlay is converted through them.  Here D0's eight; C0's
+ * are load_colour_tables_c0's.
  * The console's RGB plane does not use them.
  *
  * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_hvs.c
@@ -931,7 +934,7 @@ log_colour_state(
  */
 static void
 load_colour_tables(
-	const struct bcm2712_display *display)
+	struct bcm2712_display *display)
 {
 	static const uint32_t words[10][2] = {
 		{ 0x00U, 0x1f002566U }, { 0x04U, 0x00003994U }, { 0x08U, 0xfff00000U },
@@ -942,14 +945,31 @@ load_colour_tables(
 	uint32_t table;
 	uint32_t index;
 	uint32_t loaded;
+	uint32_t value;
 
-	/* Only D0 has the tables here, and only an empty first table is loaded. */
+	/* C0 keeps its tables elsewhere. */
+	if (display->version == HVS_VERSION_C0) {
+		load_colour_tables_c0(display);
+		return;
+	}
 	if (display->version != HVS_VERSION_D0)
 		return;
 	hvs = display->base.compositor.mapped;
+
+	/* What the firmware loaded stays; the table NV12 pictures use (number 1) is compared with BT.709. */
 	loaded = kern_mmio_read32(hvs + 0x200U + 0x0cU);
-	if (loaded != 0)
+	if (loaded != 0) {
+		display->colour_bt709 = true;
+		for (index = 0; index < 10U; index++) {
+			/* Any other word is another conversion. */
+			value = kern_mmio_read32(hvs + 0x200U + 0x40U + words[index][0]);
+			if (value != words[index][1])
+				display->colour_bt709 = false;
+		}
+		if (!display->colour_bt709)
+			kern_logf("hvs6: the firmware's colour conversion is not BT.709 limited\n");
 		return;
+	}
 
 	/* Each table's ten words. */
 	for (table = 0; table < 8U; table++) {
@@ -958,7 +978,67 @@ load_colour_tables(
 			kern_mmio_write32(hvs + 0x200U + table * 0x40U + words[index][0], words[index][1]);
 	}
 	kern_io_write_barrier();
+	display->colour_bt709 = true;
 	kern_logf("hvs6: colour-conversion tables loaded (BT.709 limited)\n");
+}
+
+/*
+ * Loads C0's six colour-conversion tables with BT.709 limited range (a
+ * table's place is its number: the space, plus three for full range).  The
+ * driver shows nothing but BT.709 limited, so every table holds it, as D0's
+ * do.  Tables the firmware filled stay; the one NV12 pictures use (number 1)
+ * is compared with BT.709.
+ *
+ * Values referenced: Linux v7.2 drivers/gpu/drm/vc4/vc4_hvs.c
+ * (CFC1_N_NL_CSC_CTRL, CFC1_N_MA_CSC_COEFF_C00 to C24, the BT.709 limited
+ * range entry of csc_coeffs).
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/vc4/vc4_hvs.c
+ * (vc6_hvs_hw_init, the C0 branch).
+ */
+static void
+load_colour_tables_c0(
+	struct bcm2712_display *display)
+{
+	volatile uint8_t *hvs;
+	uint32_t table;
+	uint32_t base;
+	uint32_t index;
+	uint32_t value;
+
+	/* The register window must reach the last table. */
+	if (display->base.compositor.size < HVS6_C0_TABLE_BASE + HVS6_C0_TABLE_COUNT * HVS6_C0_TABLE_STRIDE)
+		return;
+	hvs = display->base.compositor.mapped;
+
+	/* What the firmware loaded stays, compared with BT.709. */
+	base = HVS6_C0_TABLE_BASE + HVS6_C0_TABLE_STRIDE;
+	value = kern_mmio_read32(hvs + base + HVS6_C0_TABLE_COEFFICIENTS);
+	if (value != 0) {
+		display->colour_bt709 = true;
+		for (index = 0; index < 15U; index++) {
+			/* Any other word is another conversion. */
+			value = kern_mmio_read32(hvs + base + HVS6_C0_TABLE_COEFFICIENTS + index * 4U);
+			if (value != hvs6_c0_bt709[index])
+				display->colour_bt709 = false;
+		}
+		value = kern_mmio_read32(hvs + base);
+		if ((value & HVS6_C0_TABLE_ENABLE) == 0)
+			display->colour_bt709 = false;
+		if (!display->colour_bt709)
+			kern_logf("hvs6: the firmware's colour conversion is not BT.709 limited\n");
+		return;
+	}
+
+	/* Each table's coefficients, then its control. */
+	for (table = 0; table < HVS6_C0_TABLE_COUNT; table++) {
+		base = HVS6_C0_TABLE_BASE + table * HVS6_C0_TABLE_STRIDE;
+		for (index = 0; index < 15U; index++)
+			kern_mmio_write32(hvs + base + HVS6_C0_TABLE_COEFFICIENTS + index * 4U, hvs6_c0_bt709[index]);
+		kern_mmio_write32(hvs + base, HVS6_C0_TABLE_ENABLE);
+	}
+	kern_io_write_barrier();
+	display->colour_bt709 = true;
+	kern_logf("hvs6: C0 colour-conversion tables loaded (BT.709 limited)\n");
 }
 
 /*

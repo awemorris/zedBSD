@@ -85,6 +85,7 @@
 #define GPU_DISPLAY_OVERLAY_SCALE_DOWN_X 2U	/* dst may be narrower than src */
 #define GPU_DISPLAY_OVERLAY_SCALE_DOWN_Y 4U	/* dst may be lower than src */
 #define GPU_DISPLAY_OVERLAY_BELOW	8U	/* the plane may stack below the primary (GPU_DISPLAY_PLANE_BELOW); without it BELOW is EOPNOTSUPP */
+#define GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY 16U	/* the SCALE flags hold for an NV12 picture only; other formats show at their own size */
 
 #define GPU_DISPLAY_QUERY		_IOWR('G', 24, struct gpu_display_info)
 #define GPU_DISPLAY_MODE		_IOWR('G', 25, struct gpu_display_mode)
@@ -377,8 +378,10 @@ struct gpu_display_cursor_hide {
 /*
  * One plane's new state in a commit.  plane is 0 (the primary) or an
  * overlay.  The image is a blob or a scanout allocation of this open
- * (ordinary storage: EINVAL), GPU_PIXEL_BGRA8888 or RGBA8888; an
- * overlay's has premultiplied alpha.  Cached storage is
+ * (ordinary storage: EINVAL), GPU_PIXEL_BGRA8888 or RGBA8888, or for an
+ * overlay whose GPU_DISPLAY_OVERLAY_INFO formats hold NV12 an NV12
+ * picture described by its layout; an RGB overlay's alpha is
+ * premultiplied.  Cached storage is
  * cleaned when a commit names it as a new image, so the caller writes no
  * image while it is borrowed.  src (inside the image) is shown at dst (inside the
  * output); an overlay may scale within its GPU_DISPLAY_OVERLAY_INFO limits,

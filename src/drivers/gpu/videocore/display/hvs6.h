@@ -81,8 +81,13 @@ struct bcm2712_display {
 	struct kern_boot_framebuffer screen;
 	bool screen_known;
 
-	/* The register layout: C0 (0x53) or D0 (0x54), and where channel 0's block starts and how far apart the blocks are. */
+	/*
+	 * The register layout: C0 (0x53) or D0 (0x54), whether the colour
+	 * conversion table NV12 pictures use holds BT.709 limited range, and
+	 * where channel 0's block starts and how far apart the blocks are.
+	 */
 	uint32_t version;
+	bool colour_bt709;
 	uint32_t channel_base;
 	uint32_t channel_stride;
 

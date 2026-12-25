@@ -1531,8 +1531,8 @@ output_overlay_info(
 	request->max_src_height = controller->native->screen.height;
 	request->max_dst_width = controller->native->screen.width;
 	request->max_dst_height = controller->native->screen.height;
-	request->flags = controller->native->overlay_scaling;
-	request->formats = controller->native->overlay_formats;
+	request->flags = controller->native->overlay_scaling[request->plane - 1U];
+	request->formats = controller->native->overlay_formats[request->plane - 1U];
 
 	/* Succeeded: the overlay's limits until the mode changes. */
 	return 0;
