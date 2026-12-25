@@ -1816,6 +1816,28 @@ storage_submit(
 		storage_watch.running = 0U;
 		if (error != 0)
 			storage_watch.errors++;
+
+		/*
+		 * A write whose transport failed, and that a reset and a second
+		 * try did not save (the reset itself may have failed), may have
+		 * reached the medium or not.  The disk takes no write from now
+		 * on, as after a flush that failed: a device that lets every
+		 * command time out would hold up its writers for ever.  A write
+		 * the device itself refused with a sense that could be read,
+		 * such as one to a bad sector, is left to its writer.
+		 */
+		if (error != 0 && bio->b_op == BIO_WRITE &&
+		    storage->transport_error != 0 && storage->flush_error == 0) {
+			storage->flush_error = error;
+
+			/* A medium that is gone takes nothing anyway. */
+			gone = disk_media_status(disk);
+			if (gone == 0) {
+				kern_logf("usb-storage: %s: a write could not be proven (error %d): the disk refuses writes until its medium is published again\n",
+					  disk->d_name,
+					  error);
+			}
+		}
 	}
 
 out:
