@@ -3372,12 +3372,6 @@ cleanup:
 	return 0;
 }
 
-/*
- * Puts a value in the canonical form the style engine gives the
- * properties it writes so (another property's value, and a custom
- * property's, as it is); the setters and the declarations read from text
- * both keep this form.
- */
 /* Converts a percentage value on an opacity property to its canonical number form. */
 static int
 style_canonical_opacity(
@@ -3481,6 +3475,12 @@ style_canonical_misc(
 	return status;
 }
 
+/*
+ * Puts a value in the canonical form the style engine gives the
+ * properties it writes so (another property's value, and a custom
+ * property's, as it is); the setters and the declarations read from text
+ * both keep this form.
+ */
 static int
 style_canonical_value(
 	struct vm_realm *realm,

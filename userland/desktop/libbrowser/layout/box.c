@@ -5687,7 +5687,8 @@ box_styles_paint_same(
 
 	/* The outline, the corners, and the colors and the shadow of the text and its decoration. */
 	if (style->outline_width != with->outline_width || style->outline_style != with->outline_style ||
-	    style->outline_style_declared != with->outline_style_declared)
+	    style->outline_style_declared != with->outline_style_declared ||
+	    style->outline_style_auto != with->outline_style_auto)
 		return 0;
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
 		return 0;
@@ -5756,6 +5757,7 @@ box_patch_colors(
 	style->outline_width_cascaded = from->outline_width_cascaded;
 	style->outline_style = from->outline_style;
 	style->outline_style_declared = from->outline_style_declared;
+	style->outline_style_auto = from->outline_style_auto;
 	style->outline_offset = from->outline_offset;
 	style->current_colors = from->current_colors;
 	memcpy(style->radius, from->radius, sizeof(style->radius));
