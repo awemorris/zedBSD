@@ -319,6 +319,13 @@ paste go without an answer.
 - **A script writes** (`writeText`, `execCommand("copy")` and `"cut"`) only
   with the person's activation and the focus, and not from a frame of another
   origin's agent or a sandboxed opaque one.
+- **The title bar's field keeps the window's menu.** While a field of the
+  window's title bar is edited (the location), a Cut, Copy or Paste of the
+  window's menu (or of its shortcut) is not sent to the window: its program
+  would give it to the page, whose script could read what was meant for the
+  field. The compositor does this
+  ([menu-shell.c](../../userland/desktop/wayland/menu-shell.c)), and
+  libkeiland on Windows. Nothing happens in the field itself.
 - **Only the document with the focus** hears of a copy, a cut or a paste; its
   parents and its other frames learn nothing, not even that there was one. A
   paste whose document lost the focus before the answer is dropped.

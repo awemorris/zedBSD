@@ -2417,6 +2417,7 @@ shell_surface_open(
 		shell_present_close(&state->present, state->view);
 		shell_menu_close(&state->menu);
 		shell_titlebar_close(&state->titlebar);
+		shell_clipboard_close(&state->clipboard, state->window.kui);
 		shell_window_drop(&state->window);
 		status = shell_window_up(state, options, KL_PRESENT_SHM);
 		if (status != 0)
