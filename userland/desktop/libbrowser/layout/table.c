@@ -361,6 +361,82 @@ layout_table_fixed(
 	    (box->style->width.unit == CSS_UNIT_PX || css_length_relative(&box->style->width));
 }
 
+/*
+ * Reads a table span attribute as an HTML non-negative integer, clamped to
+ * one through the most columns a table spans.
+ *
+ * Leading ASCII whitespace is skipped, an optional sign is accepted (a
+ * negative non-zero value is an error), and any invalid or zero value
+ * falls back to one.
+ */
+int
+layout_table_span(
+	const struct dom_element *element,
+	const char *name)
+{
+	const struct vm_string *attribute;
+	size_t index;
+	uint16_t unit;
+	int negative;
+	int span;
+
+	/* Reads the attribute, falling back to one when it is absent. */
+	attribute = dom_attribute_ascii(element, name);
+	if (attribute == NULL)
+		return 1;
+
+	/* Skips leading ASCII whitespace (TAB, LF, FF, CR and SPACE). */
+	index = 0;
+	while (index < attribute->length) {
+		unit = vm_string_at(attribute, index);
+		if (unit != 0x09U && unit != 0x0aU && unit != 0x0cU && unit != 0x0dU && unit != 0x20U)
+			break;
+		index++;
+	}
+
+	/* An attribute of only whitespace is invalid. */
+	if (index >= attribute->length)
+		return 1;
+
+	/* Accepts one leading sign: '+' stays positive, '-' is only valid for zero. */
+	negative = 0;
+	unit = vm_string_at(attribute, index);
+	if (unit == '+') {
+		index++;
+	} else if (unit == '-') {
+		negative = 1;
+		index++;
+	}
+
+	/* At least one ASCII digit must follow any leading whitespace or sign. */
+	if (index >= attribute->length)
+		return 1;
+	unit = vm_string_at(attribute, index);
+	if (unit < '0' || unit > '9')
+		return 1;
+
+	/* Collects the base-ten digits, saturating at the table span limit. */
+	span = 0;
+	while (index < attribute->length) {
+		unit = vm_string_at(attribute, index);
+		if (unit < '0' || unit > '9')
+			break;
+		span = span * 10 + (int)(unit - '0');
+		if (span > LAYOUT_TABLE_SPAN_MAX)
+			span = LAYOUT_TABLE_SPAN_MAX;
+		index++;
+	}
+
+	/* Any non-zero negative integer is an error, and zero falls back to one. */
+	if (negative && span != 0)
+		return 1;
+	if (span < 1)
+		return 1;
+
+	/* Succeeded: reports the clamped span. */
+	return span;
+}
+
 /* Gathers a table's rows (those of its row groups too) and their cells in order; counts the columns. */
 static int
 table_collect(
@@ -582,32 +658,16 @@ table_span(
 	const struct layout_box *cell,
 	const char *name)
 {
-	const struct vm_string *attribute;
-	size_t index;
-	uint16_t unit;
 	int span;
 
-	/* An anonymous cell, or a cell without the attribute, spans one. */
+	/* An anonymous cell has no element and spans one. */
 	if (cell->node == NULL || cell->node->type != DOM_ELEMENT)
 		return 1;
-	attribute = dom_attribute_ascii((const struct dom_element *)cell->node, name);
-	if (attribute == NULL)
-		return 1;
 
-	/* The digits at its start. */
-	span = 0;
-	for (index = 0; index < attribute->length; index++) {
-		unit = vm_string_at(attribute, index);
-		if (unit < '0' || unit > '9')
-			break;
-		span = span * 10 + (int)(unit - '0');
-		if (span > LAYOUT_TABLE_SPAN_MAX)
-			span = LAYOUT_TABLE_SPAN_MAX;
-	}
+	/* Parses the span attribute of the cell element. */
+	span = layout_table_span((const struct dom_element *)cell->node, name);
 
-	/* One at least. */
-	if (span < 1)
-		span = 1;
+	/* Succeeded: reports the cell's span. */
 	return span;
 }
 
