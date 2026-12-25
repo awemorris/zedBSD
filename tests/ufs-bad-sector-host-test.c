@@ -57,6 +57,8 @@
  *   claim-cluster     a line that left a block out joins no run of lines
  *   claim-pinned      a claim that passes while a journal holds the line
  *   claim-run         only the claimed block of a run is left out
+ *   claim-commit      a commit and a truncation write their zeroes on a volume
+ *                     with a claimed file
  *   lose-room         no block is given up without being told
  *   one-sync          the three steps of one sync count a failure once
  *   line-through      a write through answers for its own blocks
@@ -223,6 +225,7 @@ static void scenario_claim_rewritten(void);
 static void scenario_claim_cluster(void);
 static void scenario_claim_pinned(void);
 static void scenario_claim_run(void);
+static void scenario_claim_commit(void);
 static const struct scenario scenarios[] = {
 	{ "claim-lose", scenario_claim_lose },
 	{ "claim-lose-unread", scenario_claim_lose_unread },
@@ -230,6 +233,7 @@ static const struct scenario scenarios[] = {
 	{ "claim-cluster", scenario_claim_cluster },
 	{ "claim-pinned", scenario_claim_pinned },
 	{ "claim-run", scenario_claim_run },
+	{ "claim-commit", scenario_claim_commit },
 	{ "line-mixed", scenario_line_mixed },
 	{ "line-skip", scenario_line_skip },
 	{ "line-skip-vector", scenario_line_skip_vector },
@@ -2414,6 +2418,47 @@ block_sector(
 	CHECK(inode->i_op->data_map(inode, 0, bytes, INODE_DATA_READ, NULL, &extent) == 0);
 	CHECK(extent.kind == INODE_DATA_MAPPED);
 	return extent.sector;
+}
+
+/*
+ * On a volume with a claimed file elsewhere, as a swap file in use is, a
+ * commit writes zeroes over the blocks another file was given and never
+ * wrote, and a truncation clears the rest of the block the new end is in.
+ */
+static void
+scenario_claim_commit(void)
+{
+	struct inode_data_extent extent;
+	struct inode *a;
+	unsigned n;
+
+	volume_mount(0);
+	a = small_file("a", 8192, 0x61);
+	ANSWER(mount_sync_all(), 0);
+	volume_claimed = 1;
+
+	/* The blocks hold a former owner's bytes when the file is given them. */
+	ANSWER(a->i_op->data_map(a, 8192, 16384, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	CHECK(extent.kind == INODE_DATA_NEW && extent.length == 16384);
+	kern_memset(image + extent.sector * TEST_SECTOR, 0xee, 16384);
+
+	/* The commit writes the zeroes, and the volume goes on. */
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	for (n = 0; n < 16384 / TEST_SECTOR; n++)
+		CHECK(image_byte(extent.sector + n) == 0);
+	make_directory(volume->m_root, "d", NULL);
+	ANSWER(mount_sync_all(), 0);
+
+	/* The truncation clears the bytes past the new end, and keeps those before it. */
+	extent.sector = block_sector(a, 8192);
+	ANSWER(a->i_op->truncate(a, 5000), 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(image[extent.sector * TEST_SECTOR + 4999] == 0x61);
+	CHECK(image[extent.sector * TEST_SECTOR + 5000] == 0);
+	CHECK(image[extent.sector * TEST_SECTOR + 8191] == 0);
+	CHECK(stops_said == 0);
+	inode_release(a);
 }
 
 /* Fails three syncs of the volume over a bad sector of content, the third giving it up. */
