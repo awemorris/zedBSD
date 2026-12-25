@@ -3232,13 +3232,15 @@ transfer_run(
 	uint32_t index;
 	uint32_t ignored;
 	uint32_t errors;
+	int refused;
 	int error;
 
 	/* Counts the command that moves the run, whatever its try. */
 	unit->run_tries++;
 
-	/* The card has refused nothing of this command yet. */
+	/* The card has refused nothing of this command yet, and no wait of it has failed. */
 	unit->card_refused = 0;
+	unit->last_status = 0;
 
 	/* A high-capacity card is addressed by block, an older card by byte. */
 	address = block;
@@ -3271,11 +3273,19 @@ transfer_run(
 
 	/* Sends the command and moves its data. */
 	error = send_command(unit, &command);
-	if (error != 0)
-		return error;
 
-	/* The card's answer to the command says when it refused it. */
-	error = check_card_status(unit, command.response[0], 0);
+	/*
+	 * The card's answer to the command says when it refused it.  It is
+	 * looked at before a failure of the data, which follows from the
+	 * refusal: the card takes or gives no data then, and the controller
+	 * reports an error of the data lines.  A command without an answer
+	 * leaves the response clear.
+	 */
+	refused = check_card_status(unit, command.response[0], 0);
+	if (refused != 0)
+		return refused;
+
+	/* Reports why the data did not move. */
 	if (error != 0)
 		return error;
 

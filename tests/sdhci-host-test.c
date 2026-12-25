@@ -179,6 +179,9 @@ static unsigned report_remaining;
 /* Whether the card is still programming when a write's data has crossed the bus. */
 static int card_programs;
 
+/* Whether a card that programs goes on until it is reset; each question then takes a second. */
+static int card_never_programs;
+
 /* Whether the controller leaves the answer to the automatic CMD12 out of its registers. */
 static int stop_answer_lost;
 
@@ -772,8 +775,10 @@ fake_command(
 		/* CMD13: the state, and a card still programming finishes now. */
 		response = (card_state << CARD_STATE_SHIFT) | CARD_READY_FOR_DATA;
 		response |= reported_errors(13U);
-		if (card_state == CARD_STATE_PROGRAM)
+		if (card_state == CARD_STATE_PROGRAM && !card_never_programs)
 			card_state = CARD_STATE_TRANSFER;
+		if (card_never_programs)
+			host_time += 1000000U;
 		break;
 	case 12U:
 		/* CMD12 sent by the driver: the card stops and programs what it took. */
@@ -1152,6 +1157,17 @@ test_reported_errors(
 	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
 	card_programs = 0;
 	check(error == 0 && issued_count[24] == 2U, "reported: an error during the programming is not missed");
+
+	/* A card that never finishes programming is given up on, each try after its wait. */
+	card_programs = 1;
+	card_never_programs = 1;
+	report(0, 0, 0, 0);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	card_programs = 0;
+	card_never_programs = 0;
+	check(error == ETIMEDOUT && bio.transferred == 0 && issued_count[24] == SD_TRANSFER_ATTEMPTS,
+	      "reported: a card that never finishes programming fails the write");
+	leave_card_working();
 
 	/* The bits about the previous command are no error of the write. */
 	report(13U, 0x00c00000U, 0, 1U);
