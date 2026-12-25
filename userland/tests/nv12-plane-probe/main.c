@@ -71,6 +71,12 @@
  *
  *   nv12-plane-probe --pictures | --picture=NAME | --list
  *       [--hold-ms=N] [--node=/dev/gpuN]
+ *
+ * With --cached the NV12 pictures of any of these are written through this
+ * process's own cached mapping of their blobs instead of the kernel's copy,
+ * with no cache maintenance of its own: the display's commit cleans a newly
+ * shown cached picture, and anything wrong on the screen is a cache line that
+ * did not reach RAM.
  */
 
 #include <uapi/gpu.h>
@@ -215,6 +221,7 @@ struct probe_state {
 	int held;
 	int input_ended;
 	const char *only;
+	int cached;
 };
 
 /*
@@ -258,6 +265,7 @@ static int probe_open(struct probe_state *state, const char *node);
 static void probe_check(int passed, const char *what, long long first, long long second);
 static int probe_create(struct probe_state *state, uint32_t width, uint32_t height, uint32_t pitch, uint32_t format, struct probe_image *image);
 static int probe_write(struct probe_state *state, uint64_t handle, const unsigned char *data, uint64_t bytes);
+static int probe_write_picture(struct probe_state *state, uint64_t handle, const unsigned char *data, uint64_t bytes);
 static int probe_primary(struct probe_state *state, uint32_t band_y, struct probe_image *image);
 static int probe_picture(struct probe_state *state, uint32_t pitch, int turned, struct probe_image *image);
 static void probe_plane(struct probe_state *state, struct gpu_display_plane_state *plane, uint32_t index, const struct probe_image *image, uint32_t flags);
@@ -343,6 +351,8 @@ main(
 			error = probe_shape(&state, argv[index] + 8);
 		} else if (strcmp(argv[index], "--no-picture") == 0) {
 			state.picture = 0;
+		} else if (strcmp(argv[index], "--cached") == 0) {
+			state.cached = 1;
 		} else if (strncmp(argv[index], "--load=", 7) == 0) {
 			state.loads = (unsigned)strtoul(argv[index] + 7, NULL, 10);
 		} else if (strncmp(argv[index], "--seconds=", 10) == 0) {
@@ -355,7 +365,7 @@ main(
 		if (error != 0 || state.loads > PROBE_LOADS_MAX) {
 			fprintf(stderr, "usage: nv12-plane-probe [--node=/dev/gpuN] [--hold-ms=N] "
 				"[--scale=SWxSH:DWxDH+X+Y [--no-picture] [--load=N] [--seconds=N]] "
-				"[--pictures | --picture=NAME | --list]\n");
+				"[--pictures | --picture=NAME | --list] [--cached]\n");
 			return 2;
 		}
 	}
@@ -609,6 +619,51 @@ probe_write(
 }
 
 /*
+ * Writes an NV12 picture into its blob: by the kernel's copy, or with
+ * --cached through this process's cached mapping of the blob.
+ */
+static int
+probe_write_picture(
+	struct probe_state *state,
+	uint64_t handle,
+	const unsigned char *data,
+	uint64_t bytes)
+{
+	struct gpu_resource_map map;
+	void *pixels;
+	int status;
+
+	/* The kernel's copy unless a cached picture was asked for. */
+	if (!state->cached) {
+		status = probe_write(state, handle, data, bytes);
+		return status;
+	}
+
+	/* The blob's mapping token and length. */
+	memset(&map, 0, sizeof(map));
+	map.version = GPU_ABI_VERSION;
+	map.size = sizeof(map);
+	map.handle = handle;
+	status = ioctl(state->fd, GPU_RESOURCE_MAP, &map);
+	if (status != 0)
+		return errno;
+	if (map.bytes < bytes)
+		return ERANGE;
+
+	/* The bytes, through the cached view; nothing is cleaned here. */
+	pixels = mmap(NULL, (size_t)map.bytes, PROT_READ | PROT_WRITE, MAP_SHARED, state->fd, (off_t)map.offset);
+	if (pixels == MAP_FAILED)
+		return errno;
+	memcpy(pixels, data, (size_t)bytes);
+	status = munmap(pixels, (size_t)map.bytes);
+	if (status != 0)
+		return errno;
+
+	/* Succeeded: the blob's lines hold the picture, dirty in the CPU's caches. */
+	return 0;
+}
+
+/*
  * Makes a primary: the slate output with the transparent hole, the white
  * frame around it and the half-white band across the hole from band_y.
  */
@@ -728,7 +783,7 @@ probe_picture(
 			data[chroma + (size_t)(y / 2U) * pitch + x + 1U] = sample[2];
 		}
 	}
-	error = probe_write(state, image->handle, data, bytes);
+	error = probe_write_picture(state, image->handle, data, bytes);
 	free(data);
 	if (error != 0)
 		return error;
@@ -1653,7 +1708,7 @@ probe_view_frames(
 		if (error != 0)
 			break;
 		probe_card(data, view, frame);
-		error = probe_write(state, frames[frame].blob, data, bytes);
+		error = probe_write_picture(state, frames[frame].blob, data, bytes);
 		if (error == 0)
 			error = probe_export(state, view, frames[frame].blob, bytes, &frames[frame].scanout);
 	}
