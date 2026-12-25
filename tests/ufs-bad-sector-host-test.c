@@ -57,8 +57,11 @@
  *   claim-cluster     a line that left a block out joins no run of lines
  *   claim-pinned      a claim that passes while a journal holds the line
  *   claim-run         only the claimed block of a run is left out
- *   claim-commit      a commit and a truncation write their zeroes on a volume
- *                     with a claimed file
+ *   claim-commit      a commit writes its zeroes on a volume with a claimed file
+ *   claim-truncate    a truncation into a block does the same
+ *   claim-cache       the page cache's writes reach such a volume, and the
+ *                     commit keeps their bytes
+ *   claim-cache-vector the same on a disk that takes page lists
  *   lose-room         no block is given up without being told
  *   one-sync          the three steps of one sync count a failure once
  *   line-through      a write through answers for its own blocks
@@ -108,6 +111,7 @@
  */
 
 #include <uapi/snapshot.h>
+#include "kern/vm/object-internal.h"
 #include "volume-host-harness.inc"
 
 /* The first block of the lines most scenarios write. */
@@ -226,6 +230,11 @@ static void scenario_claim_cluster(void);
 static void scenario_claim_pinned(void);
 static void scenario_claim_run(void);
 static void scenario_claim_commit(void);
+static void scenario_claim_truncate(void);
+static void claim_cache(int vector);
+static ssize_t no_fallback(void *argument, off_t offset, const void *data, size_t length);
+static void scenario_claim_cache(void);
+static void scenario_claim_cache_vector(void);
 static const struct scenario scenarios[] = {
 	{ "claim-lose", scenario_claim_lose },
 	{ "claim-lose-unread", scenario_claim_lose_unread },
@@ -234,6 +243,9 @@ static const struct scenario scenarios[] = {
 	{ "claim-pinned", scenario_claim_pinned },
 	{ "claim-run", scenario_claim_run },
 	{ "claim-commit", scenario_claim_commit },
+	{ "claim-truncate", scenario_claim_truncate },
+	{ "claim-cache", scenario_claim_cache },
+	{ "claim-cache-vector", scenario_claim_cache_vector },
 	{ "line-mixed", scenario_line_mixed },
 	{ "line-skip", scenario_line_skip },
 	{ "line-skip-vector", scenario_line_skip_vector },
@@ -2423,7 +2435,7 @@ block_sector(
 /*
  * On a volume with a claimed file elsewhere, as a swap file in use is, a
  * commit writes zeroes over the blocks another file was given and never
- * wrote, and a truncation clears the rest of the block the new end is in.
+ * wrote.
  */
 static void
 scenario_claim_commit(void)
@@ -2449,16 +2461,121 @@ scenario_claim_commit(void)
 		CHECK(image_byte(extent.sector + n) == 0);
 	make_directory(volume->m_root, "d", NULL);
 	ANSWER(mount_sync_all(), 0);
-
-	/* The truncation clears the bytes past the new end, and keeps those before it. */
-	extent.sector = block_sector(a, 8192);
-	ANSWER(a->i_op->truncate(a, 5000), 0);
-	ANSWER(mount_sync_all(), 0);
-	CHECK(image[extent.sector * TEST_SECTOR + 4999] == 0x61);
-	CHECK(image[extent.sector * TEST_SECTOR + 5000] == 0);
-	CHECK(image[extent.sector * TEST_SECTOR + 8191] == 0);
 	CHECK(stops_said == 0);
 	inode_release(a);
+}
+
+/*
+ * On a volume with a claimed file elsewhere, a truncation clears the rest of
+ * the block the new end is in.
+ */
+static void
+scenario_claim_truncate(void)
+{
+	uint64_t sector;
+	struct inode *a;
+
+	volume_mount(0);
+	a = small_file("a", 8192, 0x61);
+	ANSWER(mount_sync_all(), 0);
+	sector = block_sector(a, 8192);
+	volume_claimed = 1;
+
+	/* The bytes past the new end go, and those before it stay. */
+	ANSWER(a->i_op->truncate(a, 5000), 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(image[sector * TEST_SECTOR + 4999] == 0x61);
+	CHECK(image[sector * TEST_SECTOR + 5000] == 0);
+	CHECK(image[sector * TEST_SECTOR + 8191] == 0);
+	CHECK(stops_said == 0);
+	inode_release(a);
+}
+
+/* The read side of the page cache's own requests, which no scenario uses. */
+void
+vm_object_page_isync_drop(
+	struct vm_object_page *page)
+{
+	(void)page;
+}
+
+/* The way through the file's own write, which a run with its blocks does not take. */
+static ssize_t
+no_fallback(
+	void *argument,
+	off_t offset,
+	const void *data,
+	size_t length)
+{
+	(void)argument;
+	(void)offset;
+	(void)data;
+	(void)length;
+	return -EIO;
+}
+
+/*
+ * On a volume with a claimed file elsewhere, the page cache writes a page to
+ * the blocks the file was just given.  The commit after it writes zeroes over
+ * the blocks no page was written to, and leaves the page's bytes.
+ */
+static void
+claim_cache(
+	int vector)
+{
+	static uint8_t memory[KERN_PAGE_SIZE] __attribute__((aligned(KERN_PAGE_SIZE)));
+	static struct vm_object_page page;
+	struct vm_object_page *pages[1];
+	struct inode_data_extent extent;
+	struct inode *a;
+	unsigned n;
+
+	if (vector)
+		volume_disk->d_flags |= DISK_PAGE_VECTOR;
+	volume_mount(0);
+	a = small_file("a", 8192, 0x61);
+	ANSWER(mount_sync_all(), 0);
+	volume_claimed = 1;
+
+	/* The blocks hold a former owner's bytes when the file is given them. */
+	ANSWER(a->i_op->data_map(a, 8192, 16384, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	CHECK(extent.kind == INODE_DATA_NEW && extent.length == 16384);
+	kern_memset(image + extent.sector * TEST_SECTOR, 0xee, 16384);
+
+	/* The page's bytes are on the disk once it is written. */
+	page.pmem.paddr = (uintptr_t)memory;
+	kern_memset(memory, 0x77, sizeof(memory));
+	pages[0] = &page;
+	page_list_writes = 0;
+	ANSWER(vm_object_io_write_pages(a, 8192, pages, 1, sizeof(memory), NULL, no_fallback, NULL), 0);
+	if (vector)
+		CHECK(page_list_writes != 0);
+	else
+		CHECK(page_list_writes == 0);
+	for (n = 0; n < sizeof(memory) / TEST_SECTOR; n++)
+		CHECK(image_byte(extent.sector + n) == 0x77);
+
+	/* The commit keeps them, and zeroes what follows. */
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	for (n = 0; n < sizeof(memory) / TEST_SECTOR; n++)
+		CHECK(image_byte(extent.sector + n) == 0x77);
+	CHECK(image_byte(extent.sector + 8192 / TEST_SECTOR) == 0);
+	inode_release(a);
+}
+
+/* The page cache's write on a disk that takes one buffer a request. */
+static void
+scenario_claim_cache(void)
+{
+	claim_cache(0);
+}
+
+/* The same on a disk that takes page lists. */
+static void
+scenario_claim_cache_vector(void)
+{
+	claim_cache(1);
 }
 
 /* Fails three syncs of the volume over a bad sector of content, the third giving it up. */

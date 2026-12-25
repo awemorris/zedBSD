@@ -6,8 +6,9 @@
 # Built with the sanitizers.  TREE (default: the top of this tree) names the
 # tree the kernel sources are read from, BUF (default: src/kern/block/buf.c of
 # TREE) the buffer cache to test, and DISK (default: src/kern/block/disk.c of
-# TREE) the disk layer, and UFS (default: src/kern/fs/ufs.c of TREE) the file
-# system.  mkfs is built for the host and makes the volume.
+# TREE) the disk layer, UFS (default: src/kern/fs/ufs.c of TREE) the file
+# system, and OBJECT_IO (default: src/kern/vm/object-io.c of TREE) the page
+# cache's disk I/O.  mkfs is built for the host and makes the volume.
 # Without names every scenario runs, even after one failed, each in a process
 # of its own.
 #
@@ -20,6 +21,7 @@ TREE=${TREE:-$ROOT}
 BUF=${BUF:-$TREE/src/kern/block/buf.c}
 DISK=${DISK:-$TREE/src/kern/block/disk.c}
 UFS=${UFS:-$TREE/src/kern/fs/ufs.c}
+OBJECT_IO=${OBJECT_IO:-$TREE/src/kern/vm/object-io.c}
 CC=${CC:-clang}
 mkdir -p "$ROOT/build/tmp"
 WORK=${1:-$(mktemp -d "$ROOT/build/tmp/ufs-bad-sector.XXXXXX")}
@@ -68,8 +70,8 @@ if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -isystem "$("$CC" -print-resource-dir)/include" -DKERN_UAPI_NATIVE \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=buf_flusher_hook \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -I"$TREE/include" -I"$TREE/include/libc" -I"$TREE/src" -I"$TREE/src/kern/fs" \
-    "$UFS" "$BUF" "$DISK" \
+    -I"$TREE/include" -I"$TREE/include/libc" -I"$TREE/src" -I"$TREE/src/kern/fs" -I"$TREE/src/kern/vm" \
+    "$UFS" "$BUF" "$DISK" "$OBJECT_IO" \
     "$TREE/src/kern/block/io.c" "$TREE/src/kern/vfs/mount.c" \
     "$TREE/src/kern/vfs/inode.c" "$TREE/src/kern/vfs/file.c" \
     "$TREE/src/kern/vfs/namecache.c" "$TREE/src/kern/vfs/quota.c" \
