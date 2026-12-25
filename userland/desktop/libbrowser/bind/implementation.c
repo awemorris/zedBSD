@@ -412,6 +412,12 @@ implementation_document(
 	/* Empty names leave the Document empty without running namespace extraction. */
 	element = NULL;
 	if (qualified->length != 0) {
+		struct vm_string *prefix;
+		struct vm_string *local;
+
+		status = bind_validate_and_extract(realm, uri, qualified, 3, &prefix, &local);
+		if (status != 0)
+			goto cleanup;
 		status = bind_create_element_ns(realm, document, uri, qualified, &element);
 		if (status != 0)
 			goto cleanup;

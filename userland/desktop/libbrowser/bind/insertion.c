@@ -12,9 +12,10 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 
 static int insertion_document(struct vm_realm *realm, const struct dom_node *parent, const struct dom_node *node, const struct dom_node *reference, const struct dom_node *replaced, int replace_all);
-static int insertion_validate(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference, const struct dom_node *replaced, int replace_all);
+static int insertion_validate(struct vm_realm *realm, const char *operation, struct dom_node *parent, struct dom_node *node, struct dom_node *reference, const struct dom_node *replaced, int replace_all);
 
 /*
  * Validates ordinary insertion while retaining all current Document children.
@@ -29,7 +30,9 @@ bind_validate_insert(
 	int error;
 
 	/* Ordinary insertion excludes no existing child from Document constraints. */
-	error = insertion_validate(realm, parent, node, reference, NULL, 0);
+	error = insertion_validate(realm,
+	    reference != NULL ? "insertBefore" : "appendChild",
+	    parent, node, reference, NULL, 0);
 	if (error != 0)
 		return error;
 
@@ -49,7 +52,7 @@ bind_validate_replace_all(
 	int error;
 
 	/* Only existing Document children are excluded; incoming fragment constraints remain. */
-	error = insertion_validate(realm, parent, node, NULL, NULL, 1);
+	error = insertion_validate(realm, "replaceChildren", parent, node, NULL, NULL, 1);
 	if (error != 0)
 		return error;
 
@@ -71,7 +74,7 @@ bind_validate_replace(
 	int error;
 
 	/* The incoming node goes where the child is, and the child leaves the count. */
-	error = insertion_validate(realm, parent, node, child, child, 0);
+	error = insertion_validate(realm, "replaceChild", parent, node, child, child, 0);
 	if (error != 0)
 		return error;
 
@@ -83,12 +86,14 @@ bind_validate_replace(
 static int
 insertion_validate(
 	struct vm_realm *realm,
+	const char *operation,
 	struct dom_node *parent,
 	struct dom_node *node,
 	struct dom_node *reference,
 	const struct dom_node *replaced,
 	int replace_all)
 {
+	char message[224];
 	int ancestor;
 	int error;
 
@@ -109,15 +114,24 @@ insertion_validate(
 	/* Cycles, also through a shadow host or a template, are refused before testing whether the reference belongs to the parent. */
 	ancestor = dom_is_host_including_inclusive_ancestor(node, parent);
 	if (ancestor) {
-		error = bind_throw_dom(realm, "HierarchyRequestError",
-		    "Failed to execute 'appendChild' on 'Node': The new child element contains the parent.");
+		snprintf(message, sizeof(message),
+		    "Failed to execute '%s' on 'Node': The new child element contains the parent.",
+		    operation);
+		error = bind_throw_dom(realm, "HierarchyRequestError", message);
 		return error;
 	}
 
 	/* A foreign reference cannot identify an insertion position. */
 	if (reference != NULL && reference->parent != parent) {
-		error = bind_throw_dom(realm, "NotFoundError",
-		    "Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+		if (replaced != NULL)
+			snprintf(message, sizeof(message),
+			    "Failed to execute '%s' on 'Node': The node to be replaced is not a child of this node.",
+			    operation);
+		else
+			snprintf(message, sizeof(message),
+			    "Failed to execute '%s' on 'Node': The node before which the new node is to be inserted is not a child of this node.",
+			    operation);
+		error = bind_throw_dom(realm, "NotFoundError", message);
 		return error;
 	}
 

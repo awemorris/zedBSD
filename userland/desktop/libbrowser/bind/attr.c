@@ -442,7 +442,7 @@ bind_set_attribute_ns(
 	roots[2] = &value->cell;
 
 	/* The names are checked and split; the local name keeps its case. */
-	status = bind_validate_and_extract(realm, uri, qualified, 1, &prefix, &local);
+	status = bind_validate_and_extract(realm, uri, qualified, 2, &prefix, &local);
 	if (status != 0)
 		goto cleanup;
 	if (prefix != NULL)

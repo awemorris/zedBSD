@@ -2183,33 +2183,20 @@ element_attribute_put(
 
 	/* Rejects invalid attribute local names per the DOM standard. */
 	if (!bind_attribute_local_name_valid(atom)) {
-		struct wb_units units;
-		struct wb_buffer utf8;
-		char name_buf[96];
-		char message[224];
-		size_t length;
+		struct wb_buffer message;
 
-		name_buf[0] = '\0';
-		wb_units_init(&units);
-		wb_buffer_init(&utf8);
-		if (vm_string_append_units(atom, &units) == 0 &&
-		    wb_units_to_utf8(units.data, units.length, &utf8) == 0 &&
-		    utf8.length > 0U) {
-			length = utf8.length;
-			if (length >= sizeof(name_buf)) {
-				length = sizeof(name_buf) - 1U;
-				while (length > 0U && (utf8.data[length] & 0xC0U) == 0x80U)
-					length--;
-			}
-			memcpy(name_buf, utf8.data, length);
-			name_buf[length] = '\0';
-		}
-		wb_buffer_release(&utf8);
-		wb_units_release(&units);
-		snprintf(message, sizeof(message),
-		    "Failed to execute 'setAttribute' on 'Element': '%s' is not a valid attribute name.",
-		    name_buf);
-		status = bind_throw_dom(realm, "InvalidCharacterError", message);
+		wb_buffer_init(&message);
+		status = wb_buffer_append_string(&message,
+		    "Failed to execute 'setAttribute' on 'Element': '");
+		if (status == 0)
+			status = vm_string_to_utf8(atom, &message);
+		if (status == 0)
+			status = wb_buffer_append_string(&message,
+			    "' is not a valid attribute name.");
+		if (status == 0)
+			status = bind_throw_dom(realm, "InvalidCharacterError",
+			    wb_buffer_string(&message));
+		wb_buffer_release(&message);
 		goto cleanup;
 	}
 
@@ -2301,7 +2288,7 @@ element_has_attribute(
 	if (status != 0)
 		return status;
 	if (count < 1U) {
-		status = vm_throw_type_error(realm, "Failed to execute 'getAttribute' on 'Element': 1 argument required, but only 0 present.");
+		status = vm_throw_type_error(realm, "Failed to execute 'hasAttribute' on 'Element': 1 argument required, but only 0 present.");
 		return status;
 	}
 	status = element_attribute_name(realm, element, js_argument(args, count, 0), &name);

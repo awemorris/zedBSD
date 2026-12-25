@@ -2213,9 +2213,16 @@ range_apply(
 	if ((size_t)offset > length) {
 		char message[160];
 
-		snprintf(message, sizeof(message),
-		    "Failed to execute '%s' on 'Range': There is no child at offset %u.",
-		    action == RANGE_START ? "setStart" : "setEnd", (unsigned)offset);
+		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION ||
+		    node->type == DOM_COMMENT || node->type == DOM_PROCESSING_INSTRUCTION)
+			snprintf(message, sizeof(message),
+			    "Failed to execute '%s' on 'Range': The offset %u is larger than the node's length (%lu).",
+			    action == RANGE_START ? "setStart" : "setEnd",
+			    (unsigned)offset, (unsigned long)length);
+		else
+			snprintf(message, sizeof(message),
+			    "Failed to execute '%s' on 'Range': There is no child at offset %u.",
+			    action == RANGE_START ? "setStart" : "setEnd", (unsigned)offset);
 		status = bind_throw_dom(realm, "IndexSizeError", message);
 		return status;
 	}

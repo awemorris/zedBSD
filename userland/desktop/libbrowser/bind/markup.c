@@ -63,7 +63,7 @@ static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_v
 static void markup_mark_scripts(struct dom_node *node, int depth, int started);
 static int markup_body(struct bind_window *window, struct dom_document *document, struct dom_element **context);
 static int markup_context(struct bind_window *window, struct dom_node *node, struct dom_element **context);
-static int markup_position(struct vm_realm *realm, vm_value value, int *position);
+static int markup_position(struct vm_realm *realm, const char *operation, vm_value value, int *position);
 static int markup_insert(struct vm_realm *realm, struct dom_element *element, int position, struct dom_node *node, int *inserted);
 
 /*
@@ -432,7 +432,7 @@ bind_insert_adjacent_html(
 	status = markup_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = markup_position(realm, js_argument(args, count, 0), &position);
+	status = markup_position(realm, "insertAdjacentHTML", js_argument(args, count, 0), &position);
 	if (status != 0)
 		return status;
 
@@ -486,7 +486,7 @@ bind_insert_adjacent_element(
 	status = markup_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = markup_position(realm, js_argument(args, count, 0), &position);
+	status = markup_position(realm, "insertAdjacentElement", js_argument(args, count, 0), &position);
 	if (status != 0)
 		return status;
 	given = js_argument(args, count, 1);
@@ -539,7 +539,7 @@ bind_insert_adjacent_text(
 	status = markup_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = markup_position(realm, js_argument(args, count, 0), &position);
+	status = markup_position(realm, "insertAdjacentText", js_argument(args, count, 0), &position);
 	if (status != 0)
 		return status;
 	status = bind_to_string(realm, js_argument(args, count, 1), &data);
@@ -1477,6 +1477,7 @@ markup_body(
 static int
 markup_position(
 	struct vm_realm *realm,
+	const char *operation,
 	vm_value value,
 	int *position)
 {
@@ -1520,33 +1521,19 @@ markup_position(
 
 	/* No position. */
 	{
-		struct wb_units units;
-		struct wb_buffer utf8;
-		char word_buf[64];
-		char message[256];
-		size_t length;
+		struct wb_buffer message;
 
-		word_buf[0] = '\0';
-		wb_units_init(&units);
-		wb_buffer_init(&utf8);
-		if (vm_string_append_units(word, &units) == 0 &&
-		    wb_units_to_utf8(units.data, units.length, &utf8) == 0 &&
-		    utf8.length > 0U) {
-			length = utf8.length;
-			if (length >= sizeof(word_buf)) {
-				length = sizeof(word_buf) - 1U;
-				while (length > 0U && (utf8.data[length] & 0xC0U) == 0x80U)
-					length--;
-			}
-			memcpy(word_buf, utf8.data, length);
-			word_buf[length] = '\0';
-		}
-		wb_buffer_release(&utf8);
-		wb_units_release(&units);
-		snprintf(message, sizeof(message),
-		    "Failed to execute 'insertAdjacentHTML' on 'Element': The value provided ('%s') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.",
-		    word_buf);
-		status = bind_throw_dom(realm, "SyntaxError", message);
+		wb_buffer_init(&message);
+		status = wb_buffer_printf(&message,
+		    "Failed to execute '%s' on 'Element': The value provided ('", operation);
+		if (status == 0)
+			status = vm_string_to_utf8(word, &message);
+		if (status == 0)
+			status = wb_buffer_append_string(&message,
+			    "') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.");
+		if (status == 0)
+			status = bind_throw_dom(realm, "SyntaxError", wb_buffer_string(&message));
+		wb_buffer_release(&message);
 	}
 	return status;
 }
