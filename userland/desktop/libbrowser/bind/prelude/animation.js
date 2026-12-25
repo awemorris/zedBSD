@@ -219,7 +219,7 @@
       get pending() { return this._pending !== 0; }
       get replaceState() { return this._replace; }
       get ready() { return this._ready.promise; }
-      get finished() { return this._finished.promise; }
+      get finished() { cssAnimToldRun(); return this._finished.promise; }
       get startTime() { return this._state === 'idle' ? null : this._start; }
       get currentTime() {
         if (this._state === 'idle') return null;
@@ -693,11 +693,13 @@
       return self._cssEffect;
     }
     function cssAnimStartTime(self) {
+      cssAnimToldRun();
       if (self._cssState === 'idle' || self._cssState === 'paused' || self._cssPending) return null;
       return self._cssStartTime;
     }
     function cssAnimCurrentTime(self) {
       var live;
+      cssAnimToldRun();
       if (self._cssState === 'idle') return null;
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') {
         live = native.cssAnimationControl(self._serial, 0, 0);
@@ -709,6 +711,7 @@
       return self._cssCurrentTime;
     }
     function cssAnimSetCurrentTime(self, v) {
+      cssAnimToldRun();
       v = +v;
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._serial, 3, v);
       self._cssCurrentTime = v;
@@ -716,6 +719,7 @@
       else if (self._cssState === 'running') cssAnimArm(self);
     }
     function cssAnimPause(self) {
+      cssAnimToldRun();
       if (self._cssState === 'paused' || self._cssState === 'idle') return;
       cssAnimClearTimer(self);
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._serial, 1, 0);
@@ -726,7 +730,9 @@
       cssScheduleReady(self);
     }
     function cssAnimPlay(self) {
-      var wasEnded = self._cssState === 'finished' || self._cssState === 'idle';
+      var wasEnded;
+      cssAnimToldRun();
+      wasEnded = self._cssState === 'finished' || self._cssState === 'idle';
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._serial, 2, 0);
       if (wasEnded) {
         self._finished = deferred();
@@ -742,6 +748,7 @@
     }
     function cssAnimFinish(self) {
       var r, t, total;
+      cssAnimToldRun();
       if (self._cssState === 'idle' || self._cssState === 'finished') return;
       cssAnimClearTimer(self);
       r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 4, 0) : 0;
@@ -761,6 +768,7 @@
       });
     }
     function cssAnimCancel(self) {
+      cssAnimToldRun();
       if (self._cssState === 'idle') return;
       cssAnimClearTimer(self);
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._serial, 5, 0);
@@ -793,7 +801,7 @@
       }
       get animationName() { return this._cssName; }
       get effect() { return cssAnimEffect(this); }
-      get playState() { return this._cssState; }
+      get playState() { cssAnimToldRun(); return this._cssState; }
       get pending() { return this._cssPending; }
       get startTime() { return cssAnimStartTime(this); }
       get currentTime() { return cssAnimCurrentTime(this); }
@@ -813,7 +821,7 @@
       }
       get transitionProperty() { return this._cssProp; }
       get effect() { return cssAnimEffect(this); }
-      get playState() { return this._cssState; }
+      get playState() { cssAnimToldRun(); return this._cssState; }
       get pending() { return this._cssPending; }
       get startTime() { return cssAnimStartTime(this); }
       get currentTime() { return cssAnimCurrentTime(this); }
@@ -873,24 +881,28 @@
         }, 0);
       });
     }
-    // Cancels an animation whose element is no longer shown, and times the end of another again, once the layout is over: the hook below is
-    // told of changes during one, when no style may be asked for.
-    function cssAnimAfterLayout(self) {
-      cssAnimClearTimer(self);
-      self._cssEndTimer = SET_TIMEOUT(function () {
-        self._cssEndTimer = 0;
-        if (self._cssState === 'idle' || self._cssState === 'finished') return;
-        if (!self._cssTarget.isConnected || !cssAnimDisplayed(self._cssTarget)) cssAnimSettleCancel(self);
-        else cssAnimArm(self);
-      }, 0);
-    }
     // What history.js tells of an element: that some of its animations are gone ('cancel'), that the time or the play state (flag, undefined if
     // the same) of the animation of a name changed ('sync'), or that the end of the one of a name (a transition's property when flag is 1) is
-    // about to be told to the page ('end'), whose listeners may remove the element.
+    // about to be told to the page ('end'), whose listeners may remove the element.  The first two are told during a layout, when no style may
+    // be asked for and nothing the page can replace may run: they are only noted (in a list of links, not an array), and done after it, by a
+    // timer or before anything of an animation is read.
+    var cssTold = null, cssToldLast = null;
     cssAnimLifecycleHook = function cssAnimLifecycle(element, op, flag, name) {
-      var bucket, list = [], i, v, live, own, total;
-      if (cssAnims.size === 0) return;
-      bucket = WEAK_MAP_GET(cssAnimsByEl, element);
+      var note;
+      if (op === 'end') { cssAnimToldRun(); cssAnimTell(element, op, flag, name); return; }
+      if (!WEAK_MAP_GET(cssAnimsByEl, element)) return;
+      note = { __proto__: null, element: element, op: op, flag: flag, name: name, next: null };
+      if (cssTold === null) { cssTold = note; SET_TIMEOUT(cssAnimToldRun, 0); }
+      else cssToldLast.next = note;
+      cssToldLast = note;
+    };
+    function cssAnimToldRun() {
+      var note = cssTold;
+      cssTold = null;
+      for (; note !== null; note = note.next) cssAnimTell(note.element, note.op, note.flag, note.name);
+    }
+    function cssAnimTell(element, op, flag, name) {
+      var bucket = WEAK_MAP_GET(cssAnimsByEl, element), list = [], i, v, live, own, total;
       if (!bucket) return;
       MAP_FOR_EACH(bucket, function (obj) { list[list.length] = obj; });
       for (i = 0; i < list.length; i++) {
@@ -898,8 +910,7 @@
         if (v._cssState === 'idle' || v._cssState === 'finished') continue;
         if (op === 'cancel') {
           live = v._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(v._serial, 0, 0) : null;
-          if (live === null || !v._cssTarget || !v._cssTarget.isConnected) cssAnimSettleCancel(v);
-          else cssAnimAfterLayout(v);
+          if (live === null || !v._cssTarget || !v._cssTarget.isConnected || !cssAnimDisplayed(v._cssTarget)) cssAnimSettleCancel(v);
         } else if (op === 'end') {
           own = v._cssPseudo === null && v._cssKind === flag && (flag === 1 ? v._cssProp : v._cssName) === name;
           if (!own || v._cssState !== 'running') continue;
@@ -912,13 +923,14 @@
             if (flag === false && v._cssState === 'paused') v._cssState = 'running';
             else if (flag === true && v._cssState === 'running') { v._cssState = 'paused'; cssAnimClearTimer(v); continue; }
           }
-          cssAnimAfterLayout(v);
+          cssAnimArm(v);
         }
       }
-    };
+    }
     function cssAnimationsList(root, subtree) {
       var raw, out = [], seen = new SAFE_SET(), i, el, pseudo, kind, name, serial, ct, st, ps, pend, idx, del, dur, tim, obj, stale = [], bucket, isNew;
       if (typeof native.cssAnimations !== 'function') return out;
+      cssAnimToldRun();
       raw = native.cssAnimations(root, subtree);
       for (i = 0; i + 12 < raw.length; i += 13) {
         el = raw[i];
