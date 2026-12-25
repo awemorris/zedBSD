@@ -657,6 +657,70 @@ struct shell_autopilot;
 /* The evdev code of Esc, which the shell's shortcuts read and the script of input queues. */
 #define SHELL_KEY_ESCAPE	1U
 
+/*
+ * The row of a window's tabs (tabs.c): the tabs it shows and their names,
+ * how it lays them out, where the pointer is and what it presses, and its
+ * picture, which the shell hands to the drawing thread or the CPU path.
+ */
+
+/* The row's height, in units (pixels at 100 %). */
+#define SHELL_TABS_HEIGHT	30
+
+/* The most tabs a window holds. */
+#define SHELL_TABS_MAX		32U
+
+/* The longest name the row keeps for a tab, in bytes. */
+#define SHELL_TABS_LABEL_MAX	256U
+
+/* What of the row a point is on: its ground, a tab, a tab's close mark, or the "+". */
+enum shell_tabs_part {
+	SHELL_TABS_NONE,
+	SHELL_TABS_TAB,
+	SHELL_TABS_CLOSE,
+	SHELL_TABS_NEW
+};
+
+/* What a button on the row asks of the shell. */
+enum shell_tabs_action {
+	SHELL_TABS_ACTION_NONE,
+	SHELL_TABS_ACTION_SWITCH,
+	SHELL_TABS_ACTION_CLOSE,
+	SHELL_TABS_ACTION_NEW
+};
+
+/* A point found on the row: the part (SHELL_TABS_*) and its tab. */
+struct shell_tabs_hit {
+	int part;
+	unsigned index;
+};
+
+/*
+ * The row: the text it writes the names with (the caller's), the window's
+ * width and scale it is laid out at with its height in pixels, the tabs and
+ * the front one, their names, the layout in units (the row's width, the
+ * "+"'s left, a tab's width, how far it is scrolled), what the pointer is
+ * over and what a button holds, the picture and whether it is stale.
+ */
+struct shell_tab_row {
+	struct kl_text *text;
+	uint32_t width;
+	uint32_t height;
+	unsigned scale;
+	unsigned count;
+	unsigned front;
+	char labels[SHELL_TABS_MAX][SHELL_TABS_LABEL_MAX];
+	int units;
+	int plus;
+	int each;
+	int offset;
+	struct shell_tabs_hit hover;
+	struct shell_tabs_hit pressed;
+	uint32_t pressed_button;
+	uint32_t *pixels;
+	size_t pixel_count;
+	int changed;
+};
+
 /* The titlebar's controls. */
 #define SHELL_CONTROL_BACK	1U
 #define SHELL_CONTROL_FORWARD	2U
@@ -929,6 +993,22 @@ void shell_prompt_take_fingers(struct shell_prompt *prompt, struct shell_touch *
 int shell_prompt_touch(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render,
     const struct shell_touch_event *event, uint64_t now_ms);
 void shell_prompt_close(struct shell_prompt *prompt);
+
+/* The row of a window's tabs (tabs.c). */
+void shell_tabs_init(struct shell_tab_row *row, struct kl_text *text);
+void shell_tabs_release(struct shell_tab_row *row);
+uint32_t shell_tabs_height(unsigned scale);
+void shell_tabs_resize(struct shell_tab_row *row, uint32_t width, unsigned scale);
+void shell_tabs_set(struct shell_tab_row *row, unsigned count, unsigned front);
+void shell_tabs_label(struct shell_tab_row *row, unsigned index, const char *label);
+void shell_tabs_redraw(struct shell_tab_row *row);
+void shell_tabs_hit(const struct shell_tab_row *row, int x, int y, int pointed, struct shell_tabs_hit *hit);
+void shell_tabs_motion(struct shell_tab_row *row, int x, int y);
+void shell_tabs_leave(struct shell_tab_row *row);
+int shell_tabs_button(struct shell_tab_row *row, int x, int y, uint32_t button, int pressed, int pointed, unsigned *index);
+void shell_tabs_cancel(struct shell_tab_row *row);
+const uint32_t *shell_tabs_draw(struct shell_tab_row *row);
+void shell_tabs_name(const char *title, const char *url, char *out, size_t size);
 
 /* The diagnostic clock of the window's thread (latency.c). */
 int shell_latency_start(struct shell_latency *latency, struct kl_app *app);
