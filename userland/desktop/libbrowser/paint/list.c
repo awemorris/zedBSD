@@ -8820,6 +8820,12 @@ list_textarea(
 			caret_x = left + place;
 			caret_top = y;
 
+			/* An empty field's caret stands where a line of no width would, not by its placeholder. */
+			if (hinted) {
+				lead = layout_control_lead(box->style, rtl, content->width, 0, 0, 0);
+				caret_x = content->x - shift_x + lead;
+			}
+
 			/* At the right of a placed line, the caret is kept a pixel inside the box, so that it shows. */
 			edge = content->x + content->width - LAYOUT_UNIT;
 			if ((rtl || lead > 0) && (lines.wrap || ordered.width <= content->width) && caret_x > edge)

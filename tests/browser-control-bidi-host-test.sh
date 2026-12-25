@@ -121,7 +121,7 @@ same(control, written, "an empty dir=auto field's placeholder is drawn left to r
 
 # The caret of an empty field stands at the start of the direction, inside the box, not at the placeholder's.
 def caret_x(name, direction, body, script):
-    page(name, direction, body, 'var e=document.querySelector("input");e.focus();' + script)
+    page(name, direction, body, 'var e=document.querySelector("input");if(e)e.focus();' + script)
     output = run(name, "--dump=paint")
     found = re.findall(r"^rect (-?[\d.]+) -?[\d.]+ 1\.00 [\d.]+ ", output, re.M)
     if not found:
@@ -133,6 +133,14 @@ right = caret_x("caret-rtl", "rtl", field(placeholder=ARABIC), "")
 left = caret_x("caret-ltr", "ltr", field(placeholder=ARABIC), "")
 check(right == 479.0, "an empty right-to-left field's caret stands at the right (%s)" % right)
 check(left == 0.0, "an empty left-to-right field's caret stands at the left (%s)" % left)
+
+# An empty textarea's caret stands where an empty input's of the same style does, whatever the placeholder's width.
+for direction, align in (("ltr", "left"), ("ltr", "right"), ("ltr", "center"), ("rtl", "start"), ("rtl", "left"), ("rtl", "center")):
+    style = "text-align:%s;width:200px;padding:0;border:0" % align
+    one = caret_x("empty-input-%s-%s" % (direction, align), direction, '<input placeholder="hello" style="%s">' % style, "")
+    many = caret_x("empty-area-%s-%s" % (direction, align), direction, '<textarea placeholder="hello" style="%s"></textarea>' % style,
+                   'document.querySelector("textarea").focus();')
+    check(one == many, "an empty %s textarea's caret with text-align '%s' stands as an input's (%s, %s)" % (direction, align, many, one))
 
 # 3. A button's label, a select's option and a list box's rows are in the order of the line.
 for name, text in (("arabic", ARABIC), ("hebrew", HEBREW)):
