@@ -243,9 +243,9 @@ language. A name of another codeset or form fails.
 - The indexes of the system are written by hand in
   `userland/base/licenses/NAME/+LICENSE`. Whatever installs a text into a
   directory installs its index on the same list: the rootfs rule
-  (`mk/rootfs.mk`) for what every image holds (zedBSD, the C library's regular
-  expressions, the Unicode data), else the package's Makefile. A directory
-  that two packages fill takes the index and the texts from the same sources.
+  (`mk/rootfs.mk`) for what every image holds (zedBSD and the Unicode data),
+  else the package's Makefile. A directory that two packages fill takes the
+  index and the texts from the same sources.
 - A change of what a package installs there (a text added, removed or renamed,
   a component's version) changes the index in the same commit.
 - The rule that makes the root's tree checks all of them at its end
