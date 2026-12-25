@@ -123,6 +123,7 @@ struct lk_options {
 	const char *entry;		/* default "_start"; a shared or a relocatable output looks for it only when entry_given is set */
 	int entry_given;		/* -e, --entry: entry was named on the command line */
 	struct zc_vec undefined_names;	/* const char *, each a -u name, referenced as an undefined symbol; freed by lk_options_free */
+	struct zc_vec wrap_names;	/* const char *, each a --wrap symbol; freed by lk_options_free */
 	uint64_t stack_size;		/* PT_GNU_STACK p_memsz; default 0x100000 */
 	int strip;			/* -s: no .symtab / .strtab; in a relocatable output, no debugging sections and no local symbols it does not need */
 	int export_dynamic;		/* -E: every defined global of an executable goes into .dynsym */
@@ -150,7 +151,7 @@ void lk_options_init(struct lk_options *options, const struct zc_target *target)
 
 /*
  * Frees what lk_options_parse_word allocated for the options: the list of --export-dynamic-symbol-list files, the
- * list of -u names and the joined runpath, which runpath may point at.
+ * list of -u names, the list of --wrap names and the joined runpath, which runpath may point at.
  */
 void lk_options_free(struct lk_options *options);
 
@@ -177,7 +178,8 @@ void lk_options_free(struct lk_options *options);
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
  * -v is kept in verbose.  -e and --entry set entry and entry_given; -u and
  * --undefined add a name to undefined_names (-uNAME too, except a word that
- * holds '=' or begins with the name of another long option).  -z
+ * holds '=' or begins with the name of another long option).  --wrap adds a
+ * symbol name to wrap_names.  -z
  * max-page-size=N is accepted when N is the target's page size and an error
  * otherwise.  -T FILE, -TFILE and --script FILE are kept in script_file (a
  * second one is an error), and the words such as -Ttext that set one section's
@@ -430,6 +432,7 @@ struct lk_ctx {
 	struct zc_vec files;			/* struct lk_file *, link order */
 	struct zc_vec archives;			/* struct lk_archive *, command order */
 	struct zc_hash symbol_table;		/* name -> struct lk_symbol * (globals only) */
+	struct zc_hash wrapped_names;		/* name -> non-NULL sentinel for each --wrap symbol */
 	struct zc_vec globals;			/* struct lk_symbol *, creation order */
 	struct zc_hash comdat;			/* group signature -> struct lk_file * that kept it */
 	struct zc_obj common_object;		/* synthetic file "<common>" holding one NOBITS .bss for COMMON symbols */

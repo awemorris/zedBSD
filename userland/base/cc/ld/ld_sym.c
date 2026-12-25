@@ -74,6 +74,7 @@ static const char *const lk_loader_names[] = {
 };
 
 static struct lk_symbol *symbol_get(struct lk_ctx *ctx, const char *name);
+static const char *wrapped_reference_name(struct lk_ctx *ctx, const char *name);
 static struct lk_symbol *symbol_local(struct lk_ctx *ctx, struct lk_file *file, uint32_t index);
 static int merge_definition(struct lk_ctx *ctx, struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
 static void merge_reference(struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
@@ -113,6 +114,7 @@ lk_symbols_add_file(
 	struct zc_obj_symbol entry_copy;
 	const struct zc_obj_symbol *entry;
 	struct lk_symbol *symbol;
+	const char *resolved_name;
 	unsigned long errors_before;
 	uint32_t count;
 	uint32_t index;
@@ -167,8 +169,13 @@ lk_symbols_add_file(
 			continue;
 		}
 
+		/* Undefined references to a wrapped symbol or its __real_ counterpart are redirected; definitions keep their own name. */
+		resolved_name = entry->name;
+		if (entry->section == ZC_OBJ_UNDEF)
+			resolved_name = wrapped_reference_name(ctx, entry->name);
+
 		/* The name's one shared record, and the visibility every file's use of the name asks for. */
-		symbol = symbol_get(ctx, entry->name);
+		symbol = symbol_get(ctx, resolved_name);
 		file->symbols[index] = symbol;
 		merge_visibility(symbol, entry->visibility);
 
@@ -716,6 +723,45 @@ symbol_get(
 
 	/* Succeeded: the new record. */
 	return symbol;
+}
+
+/* Rewrites an undefined reference's name when --wrap applies: S -> __wrap_S, __real_S -> S. */
+static const char *
+wrapped_reference_name(
+	struct lk_ctx *ctx,
+	const char *name)
+{
+	char *wrapped;
+	const char *inner;
+	size_t length;
+	void *found;
+	int differs;
+
+	/* Fast path when no --wrap option was given. */
+	if (ctx->options->wrap_names.count == 0)
+		return name;
+
+	/* A reference to a wrapped symbol S resolves to __wrap_S. */
+	length = strlen(name);
+	found = zc_hash_get(&ctx->wrapped_names, name, length);
+	if (found != NULL) {
+		wrapped = zc_arena_alloc(&ctx->arena, 7U + length + 1U, 1);
+		memcpy(wrapped, "__wrap_", 7U);
+		memcpy(wrapped + 7U, name, length + 1U);
+		return wrapped;
+	}
+
+	/* A reference to __real_S for a wrapped symbol S resolves to S. */
+	differs = strncmp(name, "__real_", 7U);
+	if (differs == 0) {
+		inner = name + 7U;
+		found = zc_hash_get(&ctx->wrapped_names, inner, strlen(inner));
+		if (found != NULL)
+			return inner;
+	}
+
+	/* Any other name is unchanged. */
+	return name;
 }
 
 /* Makes an undefined symbol record in the arena, with every slot index "none". */
