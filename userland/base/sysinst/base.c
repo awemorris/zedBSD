@@ -144,6 +144,7 @@ static void base_clear_stage_tree(int root_fd);
 static int base_write_all(int fd, const uint8_t *buffer, size_t length);
 static int base_push_op(struct base_stage *stage, enum su_op_kind kind, const char *source, const char *destination, uint32_t mode);
 static int base_unpacked_entry(void *context, const char *path, enum unpack_kind kind, uint64_t bytes);
+static int base_flush_staged(int root_fd, const char *path);
 static int base_stage_units(int root_fd, const char *tarball, const struct base_tarball *loaded, struct base_stage *stage);
 static const struct index_boot *base_find_boot(const struct installer_index *index, const char *place, int prefix);
 static int base_stage_boot_file(int root_fd, const char *tarball, const struct base_tarball *loaded, const struct index_boot *record, const char *stage_rel, const char *what);
@@ -1318,8 +1319,14 @@ base_unpacked_entry(
 
 	/* Anything else is moved from the stage's tree. */
 	snprintf(source, sizeof(source), BASE_STAGE_TREE_REL "/%s", path);
+	if (kind == UNPACK_FILE) {
+		error = base_flush_staged(stage->root_fd, source);
+		if (error != 0)
+			return error;
+	}
+
+	/* An existing configuration file stays as the administrator left it; the new one is put beside it. */
 	if (path_class == SU_CLASS_CONFIG_ETC) {
-		/* An existing configuration file stays as the administrator left it; the new one is put beside it. */
 		error = fstatat(stage->root_fd, path, &status, AT_SYMLINK_NOFOLLOW);
 		if (error == 0) {
 			error = base_push_op(stage, SU_OP_RENAME_ETC_NEW, source, path, 0U);
@@ -1329,6 +1336,38 @@ base_unpacked_entry(
 	error = base_push_op(stage, SU_OP_RENAME, source, path, 0U);
 
 	/* Reports whether the operation is planned. */
+	return error;
+}
+
+/*
+ * Writes the content of a file of the stage's tree to the disk, before the
+ * file is renamed over the one the system runs with.  Only the file itself
+ * tells for certain that its content could not be written: a sync() speaks of
+ * every file system, and tells a failure to one caller only.  Returns 0 or an
+ * errno value.
+ */
+static int
+base_flush_staged(
+	int root_fd,
+	const char *path)
+{
+	int fd;
+	int status;
+	int error;
+
+	/* Opens the file the unit has just made. */
+	fd = openat(root_fd, path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return errno;
+
+	/* Writes it out; a file system that has no such request does not fail the upgrade. */
+	error = 0;
+	status = fsync(fd);
+	if (status != 0 && errno != EINVAL && errno != EOPNOTSUPP)
+		error = errno;
+	close(fd);
+
+	/* Reports whether the content is on the disk. */
 	return error;
 }
 
@@ -1955,7 +1994,9 @@ base_release(
  * Writes out what a step changed.  The root file system answers for itself,
  * and a failure of it fails the step: its names may be the old ones after the
  * next start.  A failure of another file system, which may have nothing to do
- * with the upgrade, is only told.  Returns 0 or an errno value.
+ * with the upgrade, is only told.  The root's own answer is about its names
+ * and not about the content of other files, each of which was written out by
+ * itself before it was put in place.  Returns 0 or an errno value.
  */
 static int
 base_write_out(
