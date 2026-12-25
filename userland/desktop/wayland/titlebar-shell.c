@@ -125,6 +125,7 @@
 #define FIELD_KEY_LEFT		105U
 #define FIELD_KEY_RIGHT		106U
 #define FIELD_KEY_END		107U
+#define FIELD_KEY_INSERT	110U
 #define FIELD_KEY_DELETE	111U
 
 /* The modifier keys (evdev codes): a press of one leaves a held key repeating. */
@@ -3588,7 +3589,7 @@ shell_field_press(
 		if (key == FIELD_KEY_A) {
 			field->anchor = 0;
 			field->cursor = field->length;
-		} else if (key != FIELD_KEY_C && key != FIELD_KEY_X && key != FIELD_KEY_V && key != FIELD_KEY_Z) {
+		} else if (key != FIELD_KEY_C && key != FIELD_KEY_INSERT && key != FIELD_KEY_X && key != FIELD_KEY_V && key != FIELD_KEY_Z) {
 			return 0;
 		}
 
