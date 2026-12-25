@@ -106,12 +106,15 @@
 #define GPU_COMMAND_BACKDROP	3
 #define GPU_COMMAND_IMAGE	4
 #define GPU_COMMAND_BLEND	5
+#define GPU_COMMAND_VIDEO	6
 
 /*
  * One command: a range is count instances from the instance first; a hole is
  * the one instance first; a composition or a backdrop is the job first; an
  * image's is count instances from the instance first, drawn through the set of
- * the texture of that index (texture.h).
+ * the texture of that index (texture.h).  A video's is one instance first, not
+ * drawn: the quad of the number texture (video-gpu.h) is drawn in its place
+ * from the planes of the video's picture.
  */
 struct paint_gpu_command {
 	int kind;

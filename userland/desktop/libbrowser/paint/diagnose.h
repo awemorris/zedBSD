@@ -30,7 +30,9 @@
  *                        shader, without the short ways, but the blurred
  *                        shadows and the glyphs showing an image, which have
  *                        no other; the picture is the same), nobackdrop (no
- *                        backdrop filter).
+ *                        backdrop filter), videorgb (a video's picture is
+ *                        converted on the CPU and drawn as an image, not
+ *                        from its planes).
  *   BROWSER_GPU_CHECK    not empty: each frame is drawn a second time, without
  *                        the short ways, into an image of its own and the
  *                        two are compared by the CPU once the frame has
@@ -50,6 +52,7 @@
 #define PAINT_DRAW_RECTS	2
 #define PAINT_DRAW_LONG		3
 #define PAINT_DRAW_NO_BACKDROP	4
+#define PAINT_DRAW_VIDEO_RGB	5
 
 /*
  * What the renderer had before a frame was recorded a second time into the
