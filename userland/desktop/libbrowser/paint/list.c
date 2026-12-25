@@ -521,7 +521,7 @@ static void list_inline_decoration_vertical(struct list_walk *walk, const struct
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
-static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, float opacity, struct paint_item *marks);
+static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, const uint8_t *starts, float opacity, struct paint_item *marks);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, const struct text_glyph *measured);
 static uint32_t list_vertical_glyph(struct list_walk *walk, const struct layout_fragment *fragment, const struct text_shaped *shaped, const struct text_glyph *measured);
@@ -5791,6 +5791,7 @@ list_fragment(
 	layout_unit pen;
 	layout_unit letter;
 	layout_unit word;
+	uint8_t *starts;
 	size_t count;
 	size_t at;
 	size_t room;
@@ -5831,6 +5832,7 @@ list_fragment(
 	/* The glyphs the walk can give, and the hyphen; a piece at a right-to-left level keeps their ends too. */
 	glyphs = NULL;
 	ends = NULL;
+	starts = NULL;
 	if (fragment->length != 0) {
 		room = text_shape_room(fragment->text, fragment->length);
 		glyphs = wb_arena_alloc(&walk->list->arena, (room + fragment->hyphen) * sizeof(struct paint_glyph));
@@ -5839,6 +5841,15 @@ list_fragment(
 		if (glyphs == NULL || (((fragment->level & 1) != 0) && !vertical && ends == NULL)) {
 			walk->error = ENOMEM;
 			return;
+		}
+
+		/* Emphasis marks are set by cluster: where each glyph starts one is noted for them. */
+		if (layout_emphasis_style(walk->first_line, fragment->box)->text_emphasis_mark != CSS_EMPHASIS_NONE) {
+			starts = wb_arena_alloc(&walk->list->arena, (room + fragment->hyphen) * sizeof(uint8_t));
+			if (starts == NULL) {
+				walk->error = ENOMEM;
+				return;
+			}
 		}
 	}
 
@@ -5890,6 +5901,8 @@ list_fragment(
 		if (vertical == 1)
 			glyphs[count].code_point = list_vertical_glyph(walk, fragment, &shaped, &glyph);
 		glyphs[count].x = pen;
+		if (starts != NULL)
+			starts[count] = (uint8_t)shaped.starts;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
 		if (ends != NULL)
@@ -5922,6 +5935,8 @@ list_fragment(
 				glyphs[at].x += (layout_unit)glyph.advance_units;
 			glyphs[count].x = 0;
 		}
+		if (starts != NULL)
+			starts[count] = 1;
 		count++;
 	}
 
@@ -5965,7 +5980,7 @@ list_fragment(
 	/* The emphasis marks of the glyphs, their shadows under the text with the text's. */
 	marked = 0;
 	if (!hidden)
-		marked = list_emphasis(walk, fragment, &item, opacity, &marks);
+		marked = list_emphasis(walk, fragment, &item, starts, opacity, &marks);
 	if (walk->error != 0)
 		return;
 	if (marked && list_shadow_style(walk, fragment)->text_shadow_count > 0) {
@@ -6040,6 +6055,7 @@ list_emphasis(
 	struct list_walk *walk,
 	const struct layout_fragment *fragment,
 	const struct paint_item *text,
+	const uint8_t *starts,
 	float opacity,
 	struct paint_item *marks)
 {
@@ -6049,7 +6065,6 @@ list_emphasis(
 	struct text_font font;
 	struct text_glyph mark;
 	struct text_glyph glyph;
-	struct text_cluster cluster;
 	layout_unit distance;
 	layout_unit half;
 	uint32_t code_point;
@@ -6058,12 +6073,11 @@ list_emphasis(
 	size_t count;
 	size_t index;
 	int ascender;
-	int joins;
 	int error;
 
 	/* Most text has no marks. */
 	style = layout_emphasis_style(walk->first_line, fragment->box);
-	if (style->text_emphasis_mark == CSS_EMPHASIS_NONE || text->glyph_count == 0 || text->font.size == 0.0f)
+	if (style->text_emphasis_mark == CSS_EMPHASIS_NONE || starts == NULL || text->glyph_count == 0 || text->font.size == 0.0f)
 		return 0;
 	code_point = layout_emphasis_code_point(style, text->vertical != 0);
 	if (code_point == 0U)
@@ -6086,8 +6100,7 @@ list_emphasis(
 		return 0;
 	}
 
-	/* A mark beside the first character of each cluster that is marked, a ligature's glyph taking one. */
-	memset(&cluster, 0, sizeof(cluster));
+	/* A mark beside the first glyph of each cluster that is marked, a ligature's glyph taking one. */
 	count = 0;
 	for (index = 0; index < text->glyph_count; index++) {
 		original = text->glyphs[index].code_point;
@@ -6096,8 +6109,7 @@ list_emphasis(
 		if (TEXT_GLYPH_IS_PLAIN(original))
 			original -= TEXT_GLYPH_PLAIN;
 		if (original < TEXT_GLYPH_NUMBERED) {
-			joins = text_cluster_add(&cluster, original);
-			if ((joins && index != 0) || !layout_emphasis_marked(original))
+			if (!starts[index] || !layout_emphasis_marked(original))
 				continue;
 		}
 

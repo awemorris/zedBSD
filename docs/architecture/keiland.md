@@ -666,7 +666,9 @@ before the consonant before it (and its nukta), so a conjunct keeps its virama
 (hasanta, halant) visible and drawn as separate letters. There is no reph, no
 half form, no ya-phala or ra-phala and no dotted circle. A mark stands where its
 glyph's own outline puts it (GPOS is not read), so the Bengali font stays a 2.x
-release, whose marks are drawn that way.
+release, whose marks are drawn that way. Under `<bdo dir=rtl>` a syllable's
+glyphs are turned with the other characters, so a sign drawn before its
+consonant shows after it.
 
 It applies to the browser's page text, its canvas and SVG text (libbrowser
 `text/shape.c`), where a caret, a selection and a line break still move by

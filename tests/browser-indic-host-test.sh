@@ -4,8 +4,10 @@
 # presentation forms themselves (joined by hand from the Unicode charts).  A syllable
 # is compared, byte for byte, with the page that writes its glyphs in the order drawn, each in a span of its own so
 # that nothing there is reordered; the same for a canvas's fillText.  A box too narrow for two syllables breaks
-# between them, a Range over a sign drawn on both sides of its consonant is as wide as the three glyphs, and a
-# textarea of many such syllables is drawn (the count of glyphs passes the count of characters).
+# between them, a Range over a sign drawn on both sides of its consonant is as wide as the three glyphs, emphasis
+# marks one per cluster, and a textarea, a paragraph and a canvas of many such syllables are drawn (the count of
+# glyphs passes the count of characters).  An array too short for them is found only by a browser built with
+# AddressSanitizer (its arena gives each piece exactly its size): name it in BROWSER.
 # Last line: browser-indic-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-indic-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -66,11 +68,15 @@ def ink(ppm):
     pixels = ppm.split(b"\n", 3)[3]
     return sum(1 for at in range(0, len(pixels), 3) if pixels[at:at + 3] != b"\xff\xff\xff")
 
-# The first and last columns where two pictures 480 wide differ (white alone when other is None).
-def columns(ppm, other):
+# The columns of the pixels where two pictures 480 wide differ (white alone when other is None).
+def different(ppm, other):
     pixels = ppm.split(b"\n", 3)[3]
     base = b"\xff" * len(pixels) if other is None else other.split(b"\n", 3)[3]
-    found = [(at // 3) % 480 for at in range(0, len(pixels), 3) if pixels[at:at + 3] != base[at:at + 3]]
+    return [(at // 3) % 480 for at in range(0, len(pixels), 3) if pixels[at:at + 3] != base[at:at + 3]]
+
+# The first and last of them.
+def columns(ppm, other):
+    found = different(ppm, other)
     return (min(found), max(found)) if found else (480, -1)
 
 # A syllable, and its glyphs in the order drawn.
@@ -161,11 +167,27 @@ else:
           "a sign on both sides is as wide as its two parts")
     check(abs(canvas - sum_of) <= 1.0 / 64 * 3, "the canvas measures it the same")
 
-# A textarea of many of them, whose glyphs are half as many again as its characters.
+# Many of them, whose glyphs are half as many again as their characters: a textarea, a paragraph and a canvas.
 many = picture("many", '<textarea style="width:440px;height:200px;font-size:20px">%s</textarea>' % (ko * 500), height=240)
 check(many is not None and ink(many) > 1000, "a textarea of 500 syllables is drawn")
+line = picture("many-line", '<p style="font-size:20px">%s</p>' % (ko * 500))
+check(line is not None and ink(line) > 500, "a paragraph of 500 syllables is drawn")
+drawn = picture("many-canvas", CANVAS, DRAW % ("\\u0995\\u09cb" * 500))
+check(drawn is not None and ink(drawn) > 500, "a canvas's 500 syllables are drawn")
 
-# Text in a right-to-left paragraph and with a letter spacing keeps the syllable together.
+# Emphasis marks: one for each cluster, also where a sign is drawn first (KA, KA virama SSA I has two).
+MARKED = '<div style="font-size:40px;line-height:3;text-emphasis-style:filled dot">%s</div>'
+word = references("\u0995\u0995\u09cd\u09b7\u09bf")
+marked = picture("emphasis", MARKED % word, height=140)
+plain = picture("emphasis-plain", '<div style="font-size:40px;line-height:3">%s</div>' % word, height=140)
+if marked is None or plain is None:
+    check(False, "the emphasis pictures are drawn")
+else:
+    marks = sorted(set(column for column in different(marked, plain)))
+    runs = sum(1 for at, column in enumerate(marks) if at == 0 or column != marks[at - 1] + 1)
+    check(runs == 2, "two emphasis marks for two clusters (%d)" % runs)
+
+# Text with a letter spacing keeps the syllable together.
 spaced = picture("spaced", '<div style="letter-spacing:8px">%s</div>' % (ko * 2))
 apart = picture("spaced-order", '<div>%s<span style="margin-left:8px">%s</span><span style="margin-left:8px"></span></div>'
                 % (ko, ko))
