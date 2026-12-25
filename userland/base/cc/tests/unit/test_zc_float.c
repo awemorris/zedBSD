@@ -1562,15 +1562,33 @@ test_decode_roundtrip(void)
 	bits_value(ZC_FP_X87_80, 0x0001, (uint64_t)1 << 62, &value);
 	CHECK(value.kind == ZC_FP_NAN);
 
-	/* NaN payloads are dropped: a signalling or payload-carrying NaN encodes as the default quiet NaN. */
+	/* NaN sign, quiet/signaling bit, and payload are preserved across decode and encode in every format. */
 	bits_value(ZC_FP_BINARY64, 0, BITS64(0x7ff00000UL, 1), &value);
 	CHECK(value.kind == ZC_FP_NAN);
+	CHECK(value.negative == 0);
+	CHECK(value.exponent == 1);
 	value_bits(&value, ZC_FP_BINARY64, &high, &low);
-	CHECK_U64(low, BITS64(0x7ff80000UL, 0));
+	CHECK_U64(low, BITS64(0x7ff00000UL, 1));
 	bits_value(ZC_FP_BINARY32, 0, 0xffffffffUL, &value);
 	CHECK(value.kind == ZC_FP_NAN);
+	CHECK(value.negative == 1);
+	CHECK(value.exponent == 0);
 	value_bits(&value, ZC_FP_BINARY32, &high, &low);
-	CHECK_U64(low, 0x7fc00000UL);
+	CHECK_U64(low, 0xffffffffUL);
+	bits_value(ZC_FP_X87_80, 0xffff, BITS64(0xc0000000UL, 0x123), &value);
+	CHECK(value.kind == ZC_FP_NAN);
+	CHECK(value.negative == 1);
+	CHECK(value.exponent == 0);
+	value_bits(&value, ZC_FP_X87_80, &high, &low);
+	CHECK_U64(high, 0xffff);
+	CHECK_U64(low, BITS64(0xc0000000UL, 0x123));
+	bits_value(ZC_FP_BINARY128, BITS64(0xffff0000UL, 0x456), BITS64(0x12345678UL, 0x9abcdef0UL), &value);
+	CHECK(value.kind == ZC_FP_NAN);
+	CHECK(value.negative == 1);
+	CHECK(value.exponent == 1);
+	value_bits(&value, ZC_FP_BINARY128, &high, &low);
+	CHECK_U64(high, BITS64(0xffff0000UL, 0x456));
+	CHECK_U64(low, BITS64(0x12345678UL, 0x9abcdef0UL));
 
 	/* A decoded value is exactly what the structure says: 1.0 and the smallest binary64 subnormal. */
 	bits_value(ZC_FP_BINARY64, 0, BITS64(0x3ff00000UL, 0), &value);

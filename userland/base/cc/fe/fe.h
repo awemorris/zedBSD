@@ -1262,6 +1262,7 @@ enum fe_builtin {
 	FE_BUILTIN_INFF, FE_BUILTIN_INF, FE_BUILTIN_INFL,
 	FE_BUILTIN_HUGE_VALF, FE_BUILTIN_HUGE_VAL, FE_BUILTIN_HUGE_VALL,
 	FE_BUILTIN_NANF, FE_BUILTIN_NAN, FE_BUILTIN_NANL,
+	FE_BUILTIN_NANSF, FE_BUILTIN_NANS, FE_BUILTIN_NANSL,
 	FE_BUILTIN_ALLOCA,
 	FE_BUILTIN_EXPECT,	/* __builtin_expect(e, c): value of e */
 	FE_BUILTIN_CONSTANT_P,	/* __builtin_constant_p(e): folded by sema to the int 1 when e is a constant, else 0; e is never evaluated */

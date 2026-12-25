@@ -609,6 +609,65 @@ test_builtin_functions(void)
 	static const unsigned char inf_quad[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0x7f };
 	static const unsigned char nan_quad[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x7f };
 	static const unsigned char minus_inf_float[4] = { 0x00, 0x00, 0x80, 0xff };
+	static const unsigned char nan_double_123[8] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f
+	};
+	static const unsigned char neg_nan_double_123[8] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0xf8, 0xff
+	};
+	static const unsigned char nan_double_dec[8] = {
+		0x7b, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f
+	};
+	static const unsigned char nan_double_oct[8] = {
+		0x53, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f
+	};
+	static const unsigned char nans_double_empty[8] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf4, 0x7f
+	};
+	static const unsigned char nans_double_123[8] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x7f
+	};
+	static const unsigned char nan_float_123[4] = {
+		0x23, 0x01, 0xc0, 0x7f
+	};
+	static const unsigned char nans_float_empty[4] = {
+		0x00, 0x00, 0xa0, 0x7f
+	};
+	static const unsigned char nans_float_123[4] = {
+		0x23, 0x01, 0x80, 0x7f
+	};
+	static const unsigned char nan_x87_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0,
+		0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	static const unsigned char neg_nan_x87_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0,
+		0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	static const unsigned char nans_x87_empty[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0,
+		0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	static const unsigned char nans_x87_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+		0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	static const unsigned char nan_quad_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0x7f
+	};
+	static const unsigned char neg_nan_quad_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0xff
+	};
+	static const unsigned char nans_quad_empty[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0xff, 0x7f
+	};
+	static const unsigned char nans_quad_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x7f
+	};
 	struct fe_test_unit unit;
 	const struct fe_expr *expr;
 	const struct fe_symbol *function;
@@ -732,6 +791,25 @@ test_builtin_functions(void)
 	check_float_image("riscv64", "static double d = __builtin_huge_val();", "d", 8, inf_double);
 	check_float_image("riscv64", "static long double d = __builtin_huge_vall();", "d", 16, inf_quad);
 	check_float_image("riscv64", "static long double d = __builtin_nanl(\"x\");", "d", 16, nan_quad);
+
+	/* NaN payload, sign, and signaling NaNs are preserved across binary32, binary64, x87_80, and binary128. */
+	check_float_image("x86_64", "static double d = __builtin_nan(\"0x123\");", "d", 8, nan_double_123);
+	check_float_image("x86_64", "static double d = -__builtin_nan(\"0x123\");", "d", 8, neg_nan_double_123);
+	check_float_image("x86_64", "static double d = __builtin_nan(\"123\");", "d", 8, nan_double_dec);
+	check_float_image("x86_64", "static double d = __builtin_nan(\"0123\");", "d", 8, nan_double_oct);
+	check_float_image("x86_64", "static double d = __builtin_nans(\"\");", "d", 8, nans_double_empty);
+	check_float_image("x86_64", "static double d = __builtin_nans(\"0x123\");", "d", 8, nans_double_123);
+	check_float_image("x86_64", "static float f = __builtin_nanf(\"0x123\");", "f", 4, nan_float_123);
+	check_float_image("x86_64", "static float f = __builtin_nansf(\"\");", "f", 4, nans_float_empty);
+	check_float_image("x86_64", "static float f = __builtin_nansf(\"0x123\");", "f", 4, nans_float_123);
+	check_float_image("x86_64", "static long double d = __builtin_nanl(\"0x123\");", "d", 16, nan_x87_123);
+	check_float_image("x86_64", "static long double d = -__builtin_nanl(\"0x123\");", "d", 16, neg_nan_x87_123);
+	check_float_image("x86_64", "static long double d = __builtin_nansl(\"\");", "d", 16, nans_x87_empty);
+	check_float_image("x86_64", "static long double d = __builtin_nansl(\"0x123\");", "d", 16, nans_x87_123);
+	check_float_image("arm64", "static long double d = __builtin_nanl(\"0x123\");", "d", 16, nan_quad_123);
+	check_float_image("arm64", "static long double d = -__builtin_nanl(\"0x123\");", "d", 16, neg_nan_quad_123);
+	check_float_image("arm64", "static long double d = __builtin_nansl(\"\");", "d", 16, nans_quad_empty);
+	check_float_image("arm64", "static long double d = __builtin_nansl(\"0x123\");", "d", 16, nans_quad_123);
 
 	/* alloca takes a size and gives a pointer to void, and the function that calls it says so. */
 	check_expression_type("x86_64", "", "__builtin_alloca(16)", "pointer to void");

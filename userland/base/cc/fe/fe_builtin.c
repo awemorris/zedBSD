@@ -367,6 +367,9 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_nanf", FE_BUILTIN_NANF, 1 },
 	{ "__builtin_nan", FE_BUILTIN_NAN, 1 },
 	{ "__builtin_nanl", FE_BUILTIN_NANL, 1 },
+	{ "__builtin_nansf", FE_BUILTIN_NANSF, 1 },
+	{ "__builtin_nans", FE_BUILTIN_NANS, 1 },
+	{ "__builtin_nansl", FE_BUILTIN_NANSL, 1 },
 	{ "__builtin_alloca", FE_BUILTIN_ALLOCA, 1 },
 	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
 	{ "__builtin_constant_p", FE_BUILTIN_CONSTANT_P, 1 },
@@ -772,7 +775,8 @@ static struct fe_expr *convert_real_argument(struct fe_ctx *ctx, struct fe_expr 
 static struct fe_expr *builtin_classify(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_choose_expr(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_classify(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
-static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int is_nan);
+static void parse_nan_payload(const struct fe_string *string, uint64_t *high, uint64_t *low);
+static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int nan_kind);
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_constant_p(struct fe_ctx *ctx, struct fe_expr *call);
@@ -1415,6 +1419,9 @@ fe_builtin_sema(
 	if (call->builtin == FE_BUILTIN_NANF ||
 	    call->builtin == FE_BUILTIN_NAN ||
 	    call->builtin == FE_BUILTIN_NANL ||
+	    call->builtin == FE_BUILTIN_NANSF ||
+	    call->builtin == FE_BUILTIN_NANS ||
+	    call->builtin == FE_BUILTIN_NANSL ||
 	    call->builtin == FE_BUILTIN_CPU_SUPPORTS ||
 	    call->builtin == FE_BUILTIN_CPU_IS)
 		as_values = 0;
@@ -1482,6 +1489,18 @@ fe_builtin_sema(
 
 	case FE_BUILTIN_NANL:
 		node = float_special(ctx, call, FE_FCT_LONG_DOUBLE, 1);
+		break;
+
+	case FE_BUILTIN_NANSF:
+		node = float_special(ctx, call, FE_FCT_FLOAT, 2);
+		break;
+
+	case FE_BUILTIN_NANS:
+		node = float_special(ctx, call, FE_FCT_DOUBLE, 2);
+		break;
+
+	case FE_BUILTIN_NANSL:
+		node = float_special(ctx, call, FE_FCT_LONG_DOUBLE, 2);
 		break;
 
 	case FE_BUILTIN_ALLOCA:
@@ -3437,26 +3456,123 @@ builtin_bswap(
 	return call;
 }
 
+/* Parses the optional integer payload of a NaN builtin string literal into 128 bits. */
+static void
+parse_nan_payload(
+	const struct fe_string *string,
+	uint64_t *high,
+	uint64_t *low)
+{
+	const unsigned char *bytes;
+	size_t length;
+	size_t index;
+	uint64_t hi;
+	uint64_t lo;
+	uint64_t hi8;
+	uint64_t lo8;
+	uint64_t hi2;
+	uint64_t lo2;
+	uint64_t carry;
+	unsigned base;
+	unsigned digit;
+	int ch;
+
+	/* Defaults to a zero payload when empty or not a valid integer tag. */
+	*high = 0;
+	*low = 0;
+	if (string == NULL || string->element_size != 1 || string->element_count <= 1)
+		return;
+
+	/* Stops at the first terminating NUL byte. */
+	bytes = string->bytes;
+	length = 0;
+	while (length < string->element_count - 1 && bytes[length] != 0)
+		length++;
+
+	if (length == 0)
+		return;
+
+	/* Determines the base from the C integer prefix: 0x/0X hex, leading 0 octal, else decimal. */
+	index = 0;
+	base = 10;
+	if (length >= 2 && bytes[0] == '0' && (bytes[1] == 'x' || bytes[1] == 'X')) {
+		base = 16;
+		index = 2;
+		if (index == length)
+			return;
+	} else if (bytes[0] == '0') {
+		base = 8;
+		index = 1;
+	}
+
+	/* Accumulates every digit into the 128-bit payload. */
+	hi = 0;
+	lo = 0;
+	for (; index < length; index++) {
+		ch = bytes[index];
+		if (ch >= '0' && ch <= '9')
+			digit = (unsigned)(ch - '0');
+		else if (ch >= 'a' && ch <= 'f')
+			digit = (unsigned)(ch - 'a' + 10);
+		else if (ch >= 'A' && ch <= 'F')
+			digit = (unsigned)(ch - 'A' + 10);
+		else
+			return;
+
+		if (digit >= base)
+			return;
+
+		if (base == 16) {
+			hi = (hi << 4) | (lo >> 60);
+			lo = (lo << 4) | (uint64_t)digit;
+		} else if (base == 8) {
+			hi = (hi << 3) | (lo >> 61);
+			lo = (lo << 3) | (uint64_t)digit;
+		} else {
+			hi8 = (hi << 3) | (lo >> 61);
+			lo8 = lo << 3;
+			hi2 = (hi << 1) | (lo >> 63);
+			lo2 = lo << 1;
+			lo = lo8 + lo2;
+			carry = 0;
+			if (lo < lo8)
+				carry = 1;
+
+			hi = hi8 + hi2 + carry;
+			lo = lo + (uint64_t)digit;
+			if (lo < (uint64_t)digit)
+				hi++;
+		}
+	}
+
+	*high = hi;
+	*low = lo;
+}
+
 /*
  * Folds an infinity or NaN builtin to a floating constant of the type.
  *
- * A NaN builtin takes a string literal that says which NaN is wanted; it is
- * required to be a literal and its text is not used, so the result is always
- * the quiet NaN without payload.
+ * nan_kind is 0 for infinity, 1 for quiet NaN, and 2 for signaling NaN.
+ * A NaN builtin takes a string literal whose optional integer tag sets the
+ * NaN payload.
  */
 static struct fe_expr *
 float_special(
 	struct fe_ctx *ctx,
 	struct fe_expr *call,
 	enum fe_float_const_type type,
-	int is_nan)
+	int nan_kind)
 {
 	struct fe_expr *node;
 	struct fe_expr *argument;
 	enum fe_type_kind kind;
+	uint64_t payload_high;
+	uint64_t payload_low;
 
 	/* A NaN builtin needs the string literal. */
-	if (is_nan != 0) {
+	payload_high = 0;
+	payload_low = 0;
+	if (nan_kind != 0) {
 		/* The argument has to be written as a literal, not computed. */
 		argument = call->args[0];
 		if (argument->kind != FE_E_STRING) {
@@ -3464,6 +3580,8 @@ float_special(
 			node = fe_sema_error(ctx, &call->loc);
 			return node;
 		}
+
+		parse_nan_payload(argument->string, &payload_high, &payload_low);
 	}
 
 	/* The constant has the type that the builtin's suffix names. */
@@ -3478,13 +3596,18 @@ float_special(
 	node->type = ctx->basic[kind];
 	node->float_type = type;
 	node->float_value.kind = ZC_FP_INFINITE;
-	if (is_nan != 0)
-		node->float_value.kind = ZC_FP_NAN;
-
 	node->float_value.negative = 0;
 	node->float_value.exponent = 0;
 	node->float_value.significand_high = 0;
 	node->float_value.significand_low = 0;
+	if (nan_kind != 0) {
+		node->float_value.kind = ZC_FP_NAN;
+		if (nan_kind == 2)
+			node->float_value.exponent = 1;
+
+		node->float_value.significand_high = payload_high;
+		node->float_value.significand_low = payload_low;
+	}
 
 	/* Succeeded: the floating constant. */
 	return node;
