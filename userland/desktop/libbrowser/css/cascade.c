@@ -4982,7 +4982,9 @@ css_style_makes_context(
 	/* The effects that paint the box and its content as one. */
 	masked = css_style_masked(style);
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
-	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 ||
+	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 ||
+	    (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL) ||
+	    style->isolation != 0 || style->mix_blend_mode != 0 ||
 	    style->perspective.unit != CSS_UNIT_NONE || (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
 	    masked)
 		return 1;
@@ -7729,8 +7731,10 @@ css_style_contains_fixed(
 	int root,
 	int contained)
 {
-	/* A transform or a perspective, or a will-change that names a property that makes one. */
-	if (style->transform_set || style->transform_own != 0 || style->perspective.unit != CSS_UNIT_NONE ||
+	/* A transform, active offset-path, perspective, or will-change naming a property that makes one. */
+	if (style->transform_set || style->transform_own != 0 ||
+	    (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL) ||
+	    style->perspective.unit != CSS_UNIT_NONE ||
 	    (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
 		return 1;
 
