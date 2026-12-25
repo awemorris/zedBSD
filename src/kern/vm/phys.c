@@ -520,7 +520,7 @@ phys_report_refusal(
 
 	/* Says what was refused, what the books still give an ordinary user, and the free memory. */
 	available = vm_commit_available_pages(stats.limit_pages,
-	    stats.root_reserve_t_pages,
+	    stats.root_reserve_t_pages + stats.kernel_share_pages,
 	    stats.used_pages - stats.lock_anon_pages,
 	    stats.pinned_used_pages);
 	kern_logf("kern: kernel memory refused (%s): %u pages; available=%llu free=%llu KiB (%u more)\n",

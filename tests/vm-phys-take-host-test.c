@@ -629,16 +629,17 @@ test_kernel_helpers(void)
 }
 
 /*
- * Books of 1000 pages with a superuser's share of 100: 150 pages of the
- * anonymous side (200 reserved, 50 of them locked) and 300 pinned are held,
- * so an ordinary user has 450 pages left, and of the pinned limit of 800
- * with a share of 40, 460.
+ * Books of 1000 pages with a superuser's reserve of 100 and a kernel's
+ * share of 32: 150 pages of the anonymous side (200 reserved, 50 of them
+ * locked) and 300 pinned are held, so an ordinary user can map 418 pages
+ * more, and of the pinned limit of 800 with a reserve of 40, pin 460.
  */
 static void
 set_stats(void)
 {
 	stub_stats.limit_pages = 1000;
 	stub_stats.root_reserve_t_pages = 100;
+	stub_stats.kernel_share_pages = 32;
 	stub_stats.used_pages = 200;
 	stub_stats.lock_anon_pages = 50;
 	stub_stats.pinned_used_pages = 300;
@@ -658,7 +659,7 @@ test_refusal_report(void)
 	CHECK(stub_log_lines == 1U);
 	CHECK(strcmp(stub_log_reason, "commit T") == 0);
 	CHECK(stub_log_pages == 5U);
-	CHECK(stub_log_available == 450U * 4U);
+	CHECK(stub_log_available == 418U * 4U);
 	CHECK(stub_log_free == 805U * 4U);
 	CHECK(stub_log_more == 0U);
 	CHECK(stub_irq_depth == 0U);

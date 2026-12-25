@@ -20,7 +20,9 @@
  * the free memory and what the kernel has already counted for itself, that
  * a second start and a swap that does not match the backend are refused,
  * that an ordinary user stops short of the limits by the reserve of the
- * superuser and the superuser and the kernel do not, which rows of the rule
+ * superuser and the superuser and the kernel do not, that a user's
+ * anonymous memory and pins of more than 16 pages also leave the kernel's
+ * share free while smaller pins draw on it, which rows of the rule
  * for who is asking decide, that the metadata pools charge the larger of
  * the reservation and the slabs and count a slab beyond it, that a thread's
  * pin reserve cannot be overdrawn, that the swap can shrink only to what
@@ -556,16 +558,21 @@ test_limits_by_actor(void)
 	struct vm_commit_stats stats;
 	uint64_t t_limit;
 	uint64_t root_t;
+	uint64_t share;
 	uint64_t user_room;
+	uint64_t small_pins;
+	uint64_t index;
 
 	reset(200000);
 	CHECK(vm_commit_init() == 0);
 	vm_commit_get_stats(&stats);
 	t_limit = stats.limit_pages;
 	root_t = stats.root_reserve_t_pages;
-	user_room = t_limit - root_t;
+	share = stats.kernel_share_pages;
+	CHECK(share == 4096);
+	user_room = t_limit - root_t - share;
 
-	/* An ordinary user can reserve up to the limit less the reserve and not a page more. */
+	/* An ordinary user can reserve up to the limit less the reserve and the share, and not a page more. */
 	actor_user();
 	CHECK(vm_commit_reserve((user_room - 1) * 4096) == 0);
 	CHECK(vm_commit_reserve(4096) == 0);
@@ -576,26 +583,39 @@ test_limits_by_actor(void)
 	CHECK(stats.used_pages == user_room);
 	CHECK(stats.user_refused == 1);
 
-	/* Pinned memory counts against the same limit for the user. */
-	CHECK(vm_commit_pin(VM_COMMIT_PIN_PIN, 1) == ENOMEM);
+	/* A pin of more than 16 pages is held to the same line as user memory. */
+	CHECK(vm_commit_pin(VM_COMMIT_PIN_PIN, 17) == ENOMEM);
 	vm_commit_get_stats(&stats);
 	CHECK(stats.user_refused == 2);
 	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_PIN] == 0);
 
-	/* A superuser's system call goes on into the reserve to the limit. */
+	/* Pins of up to 16 pages draw on the kernel's share, until it is spent. */
+	small_pins = share / 16;
+	for (index = 0; index < small_pins; index++)
+		CHECK(vm_commit_pin(VM_COMMIT_PIN_PIN, 16) == 0);
+	CHECK(vm_commit_pin(VM_COMMIT_PIN_PIN, 1) == ENOMEM);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.user_refused == 3);
+	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_PIN] == share);
+	CHECK(vm_commit_reserve(4096) == ENOMEM);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.user_refused == 4);
+	vm_commit_unpin(VM_COMMIT_PIN_PIN, share);
+
+	/* A superuser's system call goes on into the share and the reserve to the limit. */
 	actor_root();
-	CHECK(vm_commit_reserve(root_t * 4096) == 0);
+	CHECK(vm_commit_reserve((root_t + share) * 4096) == 0);
 	CHECK(vm_commit_reserve(4096) == ENOMEM);
 	vm_commit_get_stats(&stats);
 	CHECK(stats.used_pages == t_limit);
 
 	/* A refusal of the superuser is not the reserve's doing. */
-	CHECK(stats.user_refused == 2);
+	CHECK(stats.user_refused == 4);
 
 	/* The kernel's thread is held to the limit as well. */
 	actor_kernel();
 	CHECK(vm_commit_reserve(4096) == ENOMEM);
-	vm_commit_release(root_t * 4096);
+	vm_commit_release((root_t + share) * 4096);
 	CHECK(vm_commit_reserve(4096) == 0);
 
 	/* Giving back more than was reserved stops the kernel. */
@@ -639,8 +659,9 @@ test_available(void)
 	CHECK(vm_commit_reserve(300 * 4096) == 0);
 	vm_commit_get_stats(&stats);
 	room = vm_commit_available_pages(stats.limit_pages,
-	    stats.root_reserve_t_pages, stats.used_pages, stats.pinned_used_pages);
-	CHECK(room == 200000 - EXPECT_RRES - 8192 - 700 - 300);
+	    stats.root_reserve_t_pages + stats.kernel_share_pages,
+	    stats.used_pages, stats.pinned_used_pages);
+	CHECK(room == 200000 - EXPECT_RRES - 8192 - 4096 - 700 - 300);
 	CHECK(vm_commit_reserve((room + 1) * 4096) == ENOMEM);
 	CHECK(vm_commit_reserve(room * 4096) == 0);
 	CHECK(vm_commit_reserve(4096) == ENOMEM);
@@ -1328,6 +1349,8 @@ test_frame_floor(void)
 
 /* The books started on 200000 free pages: T is 198767 pages, P 182383, half of P 91191. */
 #define EXPECT_T	(200000ULL - EXPECT_RRES)
+/* The superuser's reserve of 8192 pages and the kernel's share of 4096, which a user's anonymous memory leaves. */
+#define EXPECT_USER_T	(EXPECT_T - 8192ULL - 4096ULL)
 #define EXPECT_P	(EXPECT_T - 16384ULL)
 #define EXPECT_HALF_P	(EXPECT_P / 2ULL)
 
@@ -1376,7 +1399,7 @@ test_lock_no_double(void)
 
 	start_books();
 	actor_user();
-	user_room = EXPECT_T - 8192ULL;
+	user_room = EXPECT_USER_T;
 
 	/* With no room left the anonymous memory can still be locked, twice over. */
 	CHECK(vm_commit_reserve((size_t)user_room * 4096) == 0);
@@ -1403,7 +1426,7 @@ test_lock_file_counts(void)
 
 	start_books();
 	actor_user();
-	user_room = EXPECT_T - 8192ULL;
+	user_room = EXPECT_USER_T;
 	CHECK(vm_commit_lock(1000, 0, 0) == 0);
 	vm_commit_get_stats(&stats);
 	CHECK(stats.lock_anon_pages == 0);
