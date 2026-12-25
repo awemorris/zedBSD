@@ -159,6 +159,20 @@
         collect(c, items, cache, limits);
       }
     };
+    var hasNonEmptyText = function (node) {
+      var stack = [], cur, c;
+      for (c = node.firstChild; c; c = c.nextSibling) stack[stack.length] = c;
+      while (stack.length > 0) {
+        cur = stack[stack.length - 1];
+        stack.length--;
+        if (cur.nodeType === 3 || cur.nodeType === 4) {
+          if (cur.data.length > 0) return true;
+        } else if (cur.nodeType === 1) {
+          for (c = cur.firstChild; c; c = c.nextSibling) stack[stack.length] = c;
+        }
+      }
+      return false;
+    };
     // Collects the items of the node: strings of text, and numbers for the required line breaks between blocks (limits: null for innerText).
     var collect = function (node, items, cache, limits) {
       var t = node.nodeType, style, d, name, count, from = 0, to;
@@ -198,8 +212,9 @@
       }
       if (d === 'table-cell' && cellUnselectable(node, cache, limits)) return;
       var rowStart = d === 'table-row' && limits ? items.length : -1;
+      var blockStart = closeCount && limits ? items.length : -1;
       // A line break the page keeps from being selected is no character of a selection either.
-      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && !(limits && style.userSelect === 'none' && !isEditable(node))) items.push({ text: '\n', collapsible: false });
+      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && !(limits && style.userSelect === 'none' && !isEditable(node))) items.push({ text: '\n', collapsible: false, br: true });
       if (!childrenHidden(node)) collectChildren(node, items, cache, limits);
       if (limits && limits.done) return;
       if (d === 'table-cell' && sibling(node, cellOnly, cache, limits)) items.push({ text: '\t', collapsible: false });
@@ -207,7 +222,7 @@
         if (limits) {
           var ri, hasContent = false, firstContent = rowStart;
           for (ri = rowStart; ri < items.length; ri++) {
-            if (typeof items[ri] !== 'number' && items[ri].text !== '\t' && items[ri].text !== '') {
+            if (typeof items[ri] !== 'number' && !items[ri].addBreak && items[ri].text !== '\t' && items[ri].text !== '') {
               if (!hasContent) firstContent = ri;
               hasContent = true;
             }
@@ -226,7 +241,33 @@
           items.push({ text: '\n', collapsible: false });
         }
       }
-      if (closeCount) items.push(closeCount);
+      if (closeCount) {
+        if (limits) {
+          // A <p> whose text was suppressed (user-select:none or visibility:hidden) still adds a paragraph break.
+          var hasVisible = false, bi;
+          for (bi = blockStart; bi < items.length; bi++) {
+            if (typeof items[bi] !== 'number' && !items[bi].addBreak && items[bi].text !== '') { hasVisible = true; break; }
+          }
+          if (!hasVisible) {
+            if (name === 'p' && hasNonEmptyText(node)) items.push({ addBreak: 1 });
+          } else if (items.length > blockStart && items[items.length - 1] && items[items.length - 1].br) {
+            var hasBeforeBr = false;
+            for (bi = blockStart; bi < items.length - 1; bi++) {
+              if (typeof items[bi] !== 'number' && !items[bi].addBreak && items[bi].text !== '') { hasBeforeBr = true; break; }
+            }
+            if (hasBeforeBr) {
+              items.length--;
+              items.push(closeCount);
+            } else {
+              items[items.length - 1].emptyLineBr = true;
+            }
+          } else {
+            items.push(closeCount);
+          }
+        } else {
+          items.push(closeCount);
+        }
+      }
     };
     // Whether an element forms a line/block boundary for rendered whitespace collapsing.
     var isBlockBoundary = function (element, cache) {
@@ -367,7 +408,7 @@
     };
     // The rendered text of the element: the items joined, the breaks at the ends dropped and the others as the most that are asked.
     var renderedText = function (element, limits) {
-      var cache = new Map(), items = [], out = '', pending = 0, trailing = false, i, item, keepLead;
+      var cache = new Map(), items = [], out = '', pending = 0, trailing = false, absorbNewline = false, i, item, keepLead;
       if (!isRendered(element, cache)) return limits ? '' : element.textContent;
       if (inClosedDetails(element)) return '';
       if (limits && hasInertAncestor(element)) return '';
@@ -378,6 +419,10 @@
           if (item > pending) pending = item;
           continue;
         }
+        if (item.addBreak) {
+          if (out !== '') pending += item.addBreak;
+          continue;
+        }
         var text = item.text;
         if (item.collapsible && text.charAt(0) === ' ') {
           keepLead = limits && out === '' && pending === 0 && hasRenderedBefore(limits.startNode, limits.startOffset, cache);
@@ -386,13 +431,16 @@
         if (text === '') continue;
         if (pending > 0 && out !== '') {
           if (trailing) out = out.slice(0, -1);
-          out += '\n'.repeat(pending);
+          var breaks = pending;
+          if (limits && absorbNewline && out.charAt(out.length - 1) === '\n') breaks--;
+          if (breaks > 0) out += '\n'.repeat(breaks);
           trailing = false;
         }
         pending = 0;
         if (!item.collapsible && text === '\n' && trailing) { out = out.slice(0, -1); trailing = false; }
         out += text;
         trailing = item.collapsible && text.charAt(text.length - 1) === ' ';
+        absorbNewline = (!item.br || !!item.emptyLineBr) && text.charAt(text.length - 1) === '\n';
       }
       if (trailing && !(limits && pending === 0 && hasRenderedAfter(limits.endNode, limits.endOffset, cache))) out = out.slice(0, -1);
       return out;
