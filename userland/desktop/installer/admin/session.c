@@ -3248,10 +3248,14 @@ session_install_release_root(
 	int canceled;
 	int error;
 
-	/* The root's descriptor closed, everything written, the unmount. */
+	/*
+	 * The root's descriptor closed, and the unmount, which writes
+	 * everything out.  No sync() goes before it: the kernel tells a write
+	 * that was lost once, to whichever of the two asks first, and here
+	 * only the unmount's answer stops the installation.
+	 */
 	close(installation->root_fd);
 	installation->root_fd = -1;
-	sync();
 	error = unmount(SESSION_TARGET, 0);
 	if (error != 0)
 		return errno;
@@ -3388,8 +3392,7 @@ session_install_release_esp(
 {
 	int error;
 
-	/* Everything written, the unmount. */
-	sync();
+	/* The unmount, which writes everything out and tells a write that was lost; see session_install_release_root(). */
 	error = unmount(SESSION_ESP, 0);
 	if (error != 0)
 		return errno;
