@@ -20803,6 +20803,10 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_NUMBER) {
 			style->line_height.unit = CSS_UNIT_NUMBER;
 			style->line_height.value = value->number;
+			if (!isfinite(style->line_height.value))
+				style->line_height.value = style->line_height.value < 0.0f ? 0.0f : FLT_MAX;
+			else if (style->line_height.value < 0.0f)
+				style->line_height.value = 0.0f;
 		} else {
 			/*
 			 * The root's rlh is the line height of the initial font (in the root's zoom, which rlh is divided by), not
@@ -29076,6 +29080,8 @@ cascade_nonnegative(
 		return length;
 
 	if (length.unit == CSS_UNIT_PX && length.value < 0.0f)
+		length.value = 0.0f;
+	if (length.unit == CSS_UNIT_PERCENT && length.offset == 0.0f && length.value < 0.0f)
 		length.value = 0.0f;
 	return length;
 }
