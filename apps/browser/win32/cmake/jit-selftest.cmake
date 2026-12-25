@@ -71,7 +71,7 @@ set(CHECK_masm_OUTPUT "masm ok\n")
 # code; the program turns the compilers on itself.
 set(CHECK_unwind_PROGRAM "${UNWIND_TEST}")
 set(CHECK_unwind_ENVIRONMENT)
-set(CHECK_unwind_OUTPUT "unwind-test: 2 cases passed\n")
+set(CHECK_unwind_OUTPUT "unwind-test: 4 cases passed\n")
 
 # The seconds one check may take.
 set(CHECK_TIMEOUT 300)

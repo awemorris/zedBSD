@@ -61,11 +61,16 @@ enum wb_memory {
  * told to go on in it, the frames that found it not yet sealed or entered at no instruction, and the compiles' time.
  * The js.jit.region.*, js.jit.call.* and js.jit.relay.* ones are the reservations of code memory and the calls and
  * relays put in it, by their form.
- * The js.jit.ir.* ones are the intermediate code's (BROWSER_JIT_IR_ONLY only): the units given a flow and the graphs of
+ * The js.jit.ir.* ones are the intermediate code's (BROWSER_JIT_IR_ONLY, and the checks of the versions' graphs with
+ * BROWSER_JIT_VERIFY_IR=1): the units given a flow and the graphs of
  * their entries, the units the optimizing compiler does not take, no memory and what the checks found wrong, the
  * graphs' nodes, phis and state entries, the values alive across a collection, the edges no walk went along (in all, the
  * graphs with one, and the most of one graph), the dead registers written over and the loop heads reached with no set of
- * theirs or in another frame, and the time.
+ * theirs or in another frame, and the time.  The js.jit.opt.* ones are the optimizing compiler's versions': the budgets
+ * run out of units with versions' rows, the versions placed (without and with exits the stress forced), the entries into
+ * them, the exits of operations (the code's and the stress's) and of loops' heads, the versions given up to be made again
+ * (for their exits or the stress), the refusals (of units, of too large graphs, of faults and of too many exits) and the
+ * compiles put off.
  */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,
@@ -267,6 +272,20 @@ enum wb_stat {
 	WB_STAT_JS_JIT_IR_POISON_COUNT,
 	WB_STAT_JS_JIT_IR_POISON_MISS_COUNT,
 	WB_STAT_JS_JIT_IR_NS,
+	WB_STAT_JS_JIT_OPT_LOOKS_COUNT,
+	WB_STAT_JS_JIT_OPT_VERSION_COUNT,
+	WB_STAT_JS_JIT_OPT_VERSION_STRESS_COUNT,
+	WB_STAT_JS_JIT_OPT_ENTER_COUNT,
+	WB_STAT_JS_JIT_OPT_DEOPT_COUNT,
+	WB_STAT_JS_JIT_OPT_DEOPT_STRESS_COUNT,
+	WB_STAT_JS_JIT_OPT_LOOP_EXIT_COUNT,
+	WB_STAT_JS_JIT_OPT_REBUILD_COUNT,
+	WB_STAT_JS_JIT_OPT_REBUILD_STRESS_COUNT,
+	WB_STAT_JS_JIT_OPT_REFUSE_UNIT_COUNT,
+	WB_STAT_JS_JIT_OPT_REFUSE_SIZE_COUNT,
+	WB_STAT_JS_JIT_OPT_REFUSE_BUG_COUNT,
+	WB_STAT_JS_JIT_OPT_REFUSE_EXITS_COUNT,
+	WB_STAT_JS_JIT_OPT_RETRY_COUNT,
 	WB_STAT_LAYOUT_BUILD_US,
 	WB_STAT_LAYOUT_PASS1_US,
 	WB_STAT_LAYOUT_ABSOLUTE_US,

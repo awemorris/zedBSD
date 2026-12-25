@@ -37,8 +37,8 @@
  * wherever the locals have moved rsp to.  And no unit holds a jmp with a
  * rel32 that leaves the unit or goes back to its first byte, nor a jmp to a
  * register with REX.W: the system's unwinder reads those three as the end of
- * an exit.  Code leaves a unit by a call, or by jmp rax without REX.W
- * (vm_masm_enter_unit).  The unwind data after the code (vm_masm_unwind) says
+ * an exit; nor does a unit hold a jmp through memory.  Code leaves a unit by
+ * a call, or by jmp rax without REX.W (vm_masm_enter_unit).  The unwind data after the code (vm_masm_unwind) says
  * what the entry pushes and takes, the same for every unit: machine code may
  * go on from one unit into another within the frame the first one built, so an
  * entry that changes changes for all of them, with the data.

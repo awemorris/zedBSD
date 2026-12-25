@@ -51,6 +51,7 @@
 #include "vm/jit/jit.h"
 #include "vm/jit/abi.h"
 #include "vm/jit/masm.h"
+#include "vm/jit/opt.h"
 #include "vm/internal.h"
 #include "base/base.h"
 #include "base/os-system.h"
@@ -1656,7 +1657,11 @@ static void
 jit_drop_all(
 	struct vm_heap *heap)
 {
+	struct vm_jit_opt_rules rules;
 	struct vm_jit_code *state;
+
+	/* What a row counts again once its version is gone. */
+	vm_jit_opt_rules_make(&rules, &heap->jit);
 
 	/* Every unit's state on the heap's list. */
 	for (state = heap->jit.codes; state != NULL; state = state->next) {
@@ -1669,8 +1674,11 @@ jit_drop_all(
 		state->generation = 0;
 		state->code_bytes = 0;
 		state->flags |= VM_JIT_DROPPED;
+		state->flags &= ~VM_JIT_OPT_ARMED;
 
 		/* What ran it goes too: no frame runs machine code at the outermost exit. */
+		if (state->versions != NULL)
+			vm_jit_opt_dropped(&rules, state->versions);
 		vm_jit_baseline_free(state->baseline);
 		state->baseline = NULL;
 	}

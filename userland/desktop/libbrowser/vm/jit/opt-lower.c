@@ -228,6 +228,7 @@ vm_jit_opt_free(
 	free(version->exits);
 	free(version->values);
 	free(version->work);
+	free(version->consts);
 	free(version);
 }
 
@@ -262,6 +263,7 @@ opt_lower_version(
 	version = calloc(1, sizeof(*version));
 	if (version == NULL)
 		return ENOMEM;
+	version->slots = plan->slot_count;
 
 	/* The exit records, one entry at least so that no table is NULL. */
 	version->exits = calloc(exits + 1U, sizeof(*version->exits));

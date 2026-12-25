@@ -88,7 +88,7 @@ struct vm_jit_ir_dead;
 
 /* The marks of a code unit's state. */
 #define VM_JIT_BASELINE_FAILED	0x1U	/* never compiled by the baseline compiler again */
-#define VM_JIT_OPT_BACKOFF	0x2U	/* optimized code dropped: its budget doubled, compiled again later */
+#define VM_JIT_OPT_ARMED	0x2U	/* its baseline code could run: the next hots count for versions (opt-run.c) */
 #define VM_JIT_OPT_DISABLED	0x4U	/* never optimized again */
 #define VM_JIT_DROPPED		0x8U	/* its machine code went with a flush: its budget is to be put back (the dispatcher) */
 
@@ -137,6 +137,7 @@ struct vm_jit_config {
 	uint32_t stress_exit;		/* BROWSER_JIT_STRESS_EXIT's N (0 off) */
 	uint32_t stress_seed;		/* and its seed */
 	uint32_t verify_ir;		/* BROWSER_JIT_VERIFY_IR */
+	uint32_t opt_assume;		/* BROWSER_JIT_OPT_ASSUME: VM_JIT_IR_ASSUME_* for an instruction with no record */
 	uint32_t ir_only;		/* BROWSER_JIT_IR_ONLY: 1 the intermediate code alone, 2 dead registers written over */
 	uint32_t measure;		/* BROWSER_JIT_MEASURE */
 	uint32_t seal_bytes;		/* BROWSER_JIT_SEAL_BYTES */
@@ -171,7 +172,6 @@ struct vm_jit_code {
 	uint32_t tier;			/* VM_JIT_TIER_* */
 	uint32_t flags;			/* VM_JIT_BASELINE_FAILED and the like */
 	uint32_t generation;		/* the region's generation its machine code is of; 0 for none */
-	uint32_t rebuilds;		/* times its optimized code was made again */
 	uint32_t shortages;		/* its baseline compiles in a row that had no memory */
 	size_t code_bytes;		/* its machine code's bytes in the region not yet counted dead */
 	struct vm_jit_measure *measure;	/* the measurement's counts (NULL unless BROWSER_JIT_MEASURE) */
@@ -228,6 +228,20 @@ struct vm_jit_counts {
 	uint64_t ir_poison;		/* dead registers written over at loop heads */
 	uint64_t ir_poison_miss;	/* loop heads reached with no set of theirs, or in another frame */
 	uint64_t ir_ns;			/* the intermediate code's time (0 unless config.time) */
+	uint64_t opt_looks;		/* budgets run out of units with rows of versions (those of the rest are hot) */
+	uint64_t opt_version;		/* versions placed, without the stress */
+	uint64_t opt_version_stress;	/* and with exits it forced */
+	uint64_t opt_enter;		/* entries into versions (in enter too) */
+	uint64_t opt_deopt;		/* exits of operations that would not take their operands */
+	uint64_t opt_deopt_stress;	/* and those the stress forced */
+	uint64_t opt_loop_exit;		/* exits at loops' heads */
+	uint64_t opt_rebuild;		/* versions given up for their exits, to be made again */
+	uint64_t opt_rebuild_stress;	/* and for the stress */
+	uint64_t opt_refuse_unit;	/* units the optimizing compiler does not take */
+	uint64_t opt_refuse_size;	/* instructions whose graph is too large */
+	uint64_t opt_refuse_bug;	/* and whose compile failed as it is not to */
+	uint64_t opt_refuse_exits;	/* instructions whose versions exited too often */
+	uint64_t opt_retry;		/* compiles put off: no memory, a full or a blocked region */
 };
 
 /*
