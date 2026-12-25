@@ -1,0 +1,492 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The browser's menu on the host: shell/menu.c's table, its queue and the
+ * check of Full Screen, and shell/window.c's routing of what is chosen to
+ * the menu's queue or the titlebar's (shell/titlebar.c).  libkeiland and the
+ * parts of the shell these three files call are stubs here, so nothing
+ * shows a window: the events a compositor would send are handed to
+ * shell_app_dispatch.  Built and run by browser-menu-host-test.sh.
+ */
+
+#include "shell/internal.h"
+#include "shell/log.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* How many events one dispatch of the test hands over at most. */
+#define TEST_EVENTS	32U
+
+/* The window every event is for (only its address is used). */
+static char test_window_storage;
+
+/* The events the next dispatch hands over, and how many were taken. */
+static struct kl_app_event test_events[TEST_EVENTS];
+static unsigned test_event_count;
+static unsigned test_event_next;
+
+/* What the menu told libkeiland: the table (or its removal) and the states. */
+static const struct kl_menu_entry *test_menu;
+static size_t test_menu_count;
+static unsigned test_menu_calls;
+static unsigned test_state_calls;
+static uint32_t test_state_action;
+static unsigned test_state;
+
+/* The error kl_window_set_menu answers with. */
+static int test_menu_error;
+
+/* How many checks failed. */
+static unsigned test_failures;
+
+static void test_check(int ok, const char *what);
+static void test_action(uint32_t code);
+static void test_dispatch(struct shell_window *window);
+static struct shell_window *test_find(void *context, struct kl_window *kui);
+static void test_table(void);
+static void test_routing(void);
+static void test_without_menu(void);
+
+int
+main(void)
+{
+	/* The table, the routing, and a compositor without the System Menu. */
+	test_table();
+	test_routing();
+	test_without_menu();
+
+	/* Succeeded or failed, as the last line. */
+	if (test_failures != 0U) {
+		printf("FAIL (%u checks)\n", test_failures);
+		return 1;
+	}
+	printf("PASS\n");
+	return 0;
+}
+
+/* Counts a check that failed, and says which. */
+static void
+test_check(
+	int ok,
+	const char *what)
+{
+	/* Nothing is said of a check that holds. */
+	if (ok)
+		return;
+	test_failures++;
+	printf("check failed: %s\n", what);
+}
+
+/* Adds an action of the window to the events of the next dispatch. */
+static void
+test_action(
+	uint32_t code)
+{
+	struct kl_app_event *event;
+
+	event = &test_events[test_event_count];
+	test_event_count++;
+	memset(event, 0, sizeof(*event));
+	event->kind = KL_APP_WINDOW;
+	event->window = (struct kl_window *)&test_window_storage;
+	event->input.kind = KL_WINDOW_ACTION;
+	event->input.code = code;
+}
+
+/* Hands the events added to the window, as the main loop's wait does. */
+static void
+test_dispatch(
+	struct shell_window *window)
+{
+	struct shell_app_news news;
+	int status;
+
+	memset(&news, 0, sizeof(news));
+	test_event_next = 0U;
+	status = shell_app_dispatch(NULL, 0, test_find, window, NULL, &news);
+	test_check(status == 0, "dispatch");
+	test_event_count = 0U;
+}
+
+/* The one window of the test. */
+static struct shell_window *
+test_find(
+	void *context,
+	struct kl_window *kui)
+{
+	(void)kui;
+	return context;
+}
+
+/* The menu's table: only Close, Quit and Full Screen have shortcuts, and Back, Forward and Reload are the titlebar's actions. */
+static void
+test_table(void)
+{
+	struct shell_window window;
+	struct shell_menu menu;
+	const struct kl_menu_entry *entry;
+	unsigned shortcuts;
+	unsigned shared;
+	size_t i;
+	int error;
+
+	memset(&window, 0, sizeof(window));
+	window.kui = (struct kl_window *)&test_window_storage;
+	error = shell_menu_open(&menu, &window, 0);
+	test_check(error == 0, "menu opens");
+	test_check(window.menu == &menu, "window hears the menu");
+
+	/* The shortcuts and the shared actions, by the items' actions. */
+	shortcuts = 0U;
+	shared = 0U;
+	for (i = 0; i < test_menu_count; i++) {
+		entry = &test_menu[i];
+		if (entry->keysym != 0U || entry->modifiers != 0U) {
+			shortcuts++;
+			if (entry->action == 0x201U)
+				test_check(entry->keysym == 'w' && entry->modifiers == KL_MENU_CTRL, "Close is Ctrl+W");
+			else if (entry->action == 0x202U)
+				test_check(entry->keysym == 'q' && entry->modifiers == KL_MENU_CTRL, "Quit is Ctrl+Q");
+			else if (entry->action == 0x205U)
+				test_check(entry->keysym == 0xffc8U && entry->modifiers == 0U, "Full Screen is F11");
+			else
+				test_check(0, "no other item has a shortcut");
+		}
+		if (entry->action == 0x101U || entry->action == 0x102U || entry->action == 0x103U)
+			shared++;
+	}
+	test_check(shortcuts == 3U, "three shortcuts");
+	test_check(shared == 3U, "Back, Forward and Reload are the titlebar's actions");
+
+	/* The check of Full Screen: told once, then only when it changes. */
+	test_check(test_state_calls == 1U && test_state == 0U, "unchecked at opening");
+	shell_menu_refresh(&menu, 0);
+	test_check(test_state_calls == 1U, "the same state is not told again");
+	shell_menu_refresh(&menu, 1);
+	test_check(test_state_calls == 2U && test_state == KL_ACTION_CHECKED && test_state_action == 0x205U, "checked in full screen");
+	shell_menu_refresh(&menu, 0);
+	test_check(test_state_calls == 3U && test_state == 0U, "unchecked again");
+
+	/* Closing takes the menu away. */
+	test_menu_calls = 0U;
+	shell_menu_close(&menu);
+	test_check(test_menu_calls == 1U && test_menu_count == 0U, "menu taken away");
+}
+
+/* What is chosen goes to the menu's queue, or the titlebar's for the actions it shares. */
+static void
+test_routing(void)
+{
+	static const uint32_t items[] = { 1U, 2U, 3U, 4U, 5U, 6U };
+	struct shell_window window;
+	struct shell_menu menu;
+	struct shell_titlebar titlebar;
+	struct shell_titlebar_event event;
+	uint32_t item;
+	unsigned i;
+	int taken;
+	int error;
+
+	memset(&window, 0, sizeof(window));
+	window.kui = (struct kl_window *)&test_window_storage;
+	error = shell_titlebar_open(&titlebar, &window);
+	test_check(error == 0, "titlebar opens");
+	error = shell_menu_open(&menu, &window, 0);
+	test_check(error == 0, "menu opens");
+
+	/* The menu's own items, and Back, Forward, Reload and the location from the titlebar. */
+	for (i = 0; i < 6U; i++)
+		test_action(0x201U + i);
+	for (i = 0; i < 4U; i++)
+		test_action(0x101U + i);
+	test_dispatch(&window);
+	for (i = 0; i < 6U; i++) {
+		item = 0U;
+		taken = shell_menu_take(&menu, &item);
+		test_check(taken == 1 && item == items[i], "menu's item in its order");
+	}
+	taken = shell_menu_take(&menu, &item);
+	test_check(taken == 0, "nothing more in the menu");
+	for (i = 0; i < 4U; i++) {
+		memset(&event, 0, sizeof(event));
+		taken = shell_titlebar_take(&titlebar, &event);
+		test_check(taken == 1 && event.id == 1U + i, "titlebar's control in its order");
+	}
+	taken = shell_titlebar_take(&titlebar, &event);
+	test_check(taken == 0, "nothing more in the titlebar");
+
+	/* A full queue keeps the oldest. */
+	for (i = 0; i < 20U; i++)
+		test_action(0x203U);
+	test_dispatch(&window);
+	for (i = 0; shell_menu_take(&menu, &item); i++)
+		;
+	test_check(i == 16U, "the queue holds 16");
+
+	shell_menu_close(&menu);
+}
+
+/* A compositor without the System Menu: no menu, nothing told, and the menu's actions go nowhere. */
+static void
+test_without_menu(void)
+{
+	struct shell_window window;
+	struct shell_menu menu;
+	struct shell_titlebar titlebar;
+	struct shell_titlebar_event event;
+	int taken;
+	int error;
+
+	memset(&window, 0, sizeof(window));
+	window.kui = (struct kl_window *)&test_window_storage;
+	error = shell_titlebar_open(&titlebar, &window);
+	test_check(error == 0, "titlebar opens");
+
+	test_menu_error = ENOTSUP;
+	test_state_calls = 0U;
+	test_menu_calls = 0U;
+	error = shell_menu_open(&menu, &window, 1);
+	test_check(error == ENOTSUP && window.menu == NULL, "no menu");
+	shell_menu_refresh(&menu, 0);
+	shell_menu_close(&menu);
+	test_check(test_state_calls == 0U && test_menu_calls == 1U, "nothing more is told");
+
+	/* The menu's actions do not become the titlebar's. */
+	test_action(0x201U);
+	test_dispatch(&window);
+	taken = shell_titlebar_take(&titlebar, &event);
+	test_check(taken == 0, "a menu's action is not a control");
+	test_menu_error = 0;
+}
+
+/*
+ * The stubs: libkeiland's calls of the three files, and the parts of the shell
+ * they call that the test does not use.
+ */
+
+int
+kl_window_set_menu(
+	struct kl_window *window,
+	const struct kl_menu_entry *entries,
+	size_t count)
+{
+	(void)window;
+	test_menu_calls++;
+	if (test_menu_error != 0)
+		return test_menu_error;
+	test_menu = entries;
+	test_menu_count = count;
+	return 0;
+}
+
+int
+kl_window_set_action_state(
+	struct kl_window *window,
+	uint32_t action,
+	unsigned state)
+{
+	(void)window;
+	test_state_calls++;
+	test_state_action = action;
+	test_state = state;
+	return 0;
+}
+
+int
+kl_app_dispatch(
+	struct kl_app *app,
+	int timeout_ms)
+{
+	(void)app;
+	(void)timeout_ms;
+	return 0;
+}
+
+int
+kl_app_take(
+	struct kl_app *app,
+	struct kl_app_event *event)
+{
+	(void)app;
+	if (test_event_next >= test_event_count)
+		return 0;
+	*event = test_events[test_event_next];
+	test_event_next++;
+	return 1;
+}
+
+struct kl_app *
+kl_app_open(
+	const struct kl_app_options *options)
+{
+	(void)options;
+	return NULL;
+}
+
+void
+kl_app_close(
+	struct kl_app *app)
+{
+	(void)app;
+}
+
+struct kl_window *
+kl_app_window_create(
+	struct kl_app *app,
+	const struct kl_window_options *options)
+{
+	(void)app;
+	(void)options;
+	return NULL;
+}
+
+void
+kl_window_close(
+	struct kl_window *window)
+{
+	(void)window;
+}
+
+void
+kl_window_size(
+	const struct kl_window *window,
+	uint32_t *width,
+	uint32_t *height)
+{
+	(void)window;
+	*width = 0U;
+	*height = 0U;
+}
+
+unsigned
+kl_window_scale(
+	const struct kl_window *window)
+{
+	(void)window;
+	return KL_SCALE_BASE;
+}
+
+int
+kl_window_follow_scale(
+	struct kl_window *window)
+{
+	(void)window;
+	return 0;
+}
+
+void
+kl_window_set_title(
+	struct kl_window *window,
+	const char *title)
+{
+	(void)window;
+	(void)title;
+}
+
+uint64_t
+kl_clock_us(void)
+{
+	return 0U;
+}
+
+int
+kl_window_set_controls(
+	struct kl_window *window,
+	const struct kl_control_entry *entries,
+	size_t count)
+{
+	(void)window;
+	(void)entries;
+	(void)count;
+	return 0;
+}
+
+int
+kl_window_set_control_parts(
+	struct kl_window *window,
+	uint32_t id,
+	const char *const *parts,
+	size_t count)
+{
+	(void)window;
+	(void)id;
+	(void)parts;
+	(void)count;
+	return 0;
+}
+
+int
+kl_window_set_control_text(
+	struct kl_window *window,
+	uint32_t id,
+	const char *text,
+	const char *placeholder)
+{
+	(void)window;
+	(void)id;
+	(void)text;
+	(void)placeholder;
+	return 0;
+}
+
+int
+kl_window_set_control_value(
+	struct kl_window *window,
+	uint32_t id,
+	unsigned value)
+{
+	(void)window;
+	(void)id;
+	(void)value;
+	return 0;
+}
+
+int
+kl_window_focus_control_mode(
+	struct kl_window *window,
+	uint32_t id,
+	unsigned mode)
+{
+	(void)window;
+	(void)id;
+	(void)mode;
+	return 0;
+}
+
+const char *
+shell_log_url(
+	char *room,
+	const char *url)
+{
+	(void)room;
+	return url;
+}
+
+void
+shell_latency_take(
+	struct shell_latency *latency)
+{
+	(void)latency;
+}
+
+void
+shell_render_ack(
+	struct shell_render *render)
+{
+	(void)render;
+}
+
+void
+shell_video_caps(
+	struct shell_video *video)
+{
+	(void)video;
+}
