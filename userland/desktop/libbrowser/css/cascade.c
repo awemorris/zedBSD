@@ -1587,6 +1587,7 @@ static struct css_length cascade_length_unheld(struct css_engine *engine, const 
 static struct css_length cascade_length_resolve(struct css_engine *engine, const struct css_value *value, float font_size, float basis);
 static struct css_length cascade_length_limit(struct css_length length);
 static struct css_length cascade_nonnegative(struct css_length length);
+static float cascade_snap_line_width(float width);
 static struct css_length cascade_zero_length(void);
 static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
 static void cascade_shape_edges(int edges, struct css_length *inset);
@@ -6814,15 +6815,15 @@ cascade_compute(
 	style->zoom_eff = engine->work.zoom_eff;
 	style->zoom_base = engine->base_zoom;
 
-	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom. */
+	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom and snap to device pixels. */
 	if (style->zoom_eff != 1.0f) {
 		for (side = 0; side < 4; side++) {
-			style->border_width[side] = 3.0f * style->zoom_eff;
+			style->border_width[side] = cascade_snap_line_width(3.0f * style->zoom_eff);
 			style->border_width_cascaded[side] = style->border_width[side];
 		}
-		style->outline_width = 3.0f * style->zoom_eff;
+		style->outline_width = cascade_snap_line_width(3.0f * style->zoom_eff);
 		style->outline_width_cascaded = style->outline_width;
-		style->column_rule_width = 3.0f * style->zoom_eff;
+		style->column_rule_width = cascade_snap_line_width(3.0f * style->zoom_eff);
 	}
 	if ((engine->work.zoom_rel != 1.0f || engine->base_zoom != 1.0f) && parent == NULL)
 		style->font_size *= engine->work.zoom_rel * engine->base_zoom;
@@ -7088,12 +7089,14 @@ cascade_compute(
 
 	/* A side of no style (none or hidden) has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
+		style->border_width[side] = cascade_snap_line_width(style->border_width[side]);
 		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
 
 	/* An outline of no style has no width, but inherit passes on the cascaded one. */
+	style->outline_width = cascade_snap_line_width(style->outline_width);
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
@@ -21776,6 +21779,15 @@ cascade_apply(
 					style->width.value *= engine->work.zoom_rel;
 				if (property == CSS_PROP_HEIGHT && style->height.unit == CSS_UNIT_PX)
 					style->height.value *= engine->work.zoom_rel;
+				if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
+					style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_snap_line_width(style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] * engine->work.zoom_rel);
+				if (property == CSS_PROP_OUTLINE_WIDTH)
+					style->outline_width = cascade_snap_line_width(style->outline_width * engine->work.zoom_rel);
+				if (property == CSS_PROP_COLUMN_RULE_WIDTH) {
+					style->column_rule_width = cascade_snap_line_width(style->column_rule_width * engine->work.zoom_rel);
+					if (style->column_rule_width > 65535.0f)
+						style->column_rule_width = 65535.0f;
+				}
 			}
 			return;
 		}
@@ -21798,11 +21810,11 @@ cascade_apply(
 
 		/* The initial medium widths of the borders and the outline are lengths in the element's zoom too. */
 		if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
-			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = 3.0f * engine->work.zoom_eff;
+			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_snap_line_width(3.0f * engine->work.zoom_eff);
 		if (property == CSS_PROP_OUTLINE_WIDTH)
-			style->outline_width = 3.0f * engine->work.zoom_eff;
+			style->outline_width = cascade_snap_line_width(3.0f * engine->work.zoom_eff);
 		if (property == CSS_PROP_COLUMN_RULE_WIDTH)
-			style->column_rule_width = 3.0f * engine->work.zoom_eff;
+			style->column_rule_width = cascade_snap_line_width(3.0f * engine->work.zoom_eff);
 
 		/* The initial appearance is none: that of a control is the user agent's, which only a revert brings back. */
 		if (property == CSS_PROP_APPEARANCE && value->keyword == 0)
@@ -21986,7 +21998,7 @@ cascade_apply(
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
 	case CSS_PROP_BORDER_LEFT_WIDTH:
-		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_snap_line_width(cascade_nonnegative(cascade_length(engine, value, style->font_size)).value);
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:
@@ -22705,7 +22717,7 @@ cascade_apply(
 		cascade_text_shadow(engine, style, value);
 		break;
 	case CSS_PROP_OUTLINE_WIDTH:
-		style->outline_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		style->outline_width = cascade_snap_line_width(cascade_nonnegative(cascade_length(engine, value, style->font_size)).value);
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size)).value;
@@ -22781,8 +22793,8 @@ cascade_apply(
 		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_COLUMN_RULE_WIDTH:
-		/* The width with the zoom applied is held to 65535, as a border's is by other browsers; a none style does not zero it. */
-		style->column_rule_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		/* The width with the zoom applied is snapped and held to 65535, as a border's is by other browsers; a none style does not zero it. */
+		style->column_rule_width = cascade_snap_line_width(cascade_nonnegative(cascade_length(engine, value, style->font_size)).value);
 		if (style->column_rule_width > 65535.0f)
 			style->column_rule_width = 65535.0f;
 		break;
@@ -27605,12 +27617,14 @@ cascade_animation(
 	free(others);
 	wb_arena_release(&resolved);
 
-	/* A side or an outline of no style has no width again. */
+	/* A side or an outline of no style has no width again, and animated widths snap to device pixels. */
 	for (side = 0; side < 4; side++) {
+		style->border_width[side] = cascade_snap_line_width(style->border_width[side]);
 		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
+	style->outline_width = cascade_snap_line_width(style->outline_width);
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
@@ -30533,6 +30547,23 @@ cascade_nonnegative(
 	if (length.unit == CSS_UNIT_PERCENT && length.offset == 0.0f && length.value < 0.0f)
 		length.value = 0.0f;
 	return length;
+}
+
+/* Snaps a zoomed border, outline, or column-rule width to device pixels. */
+static float
+cascade_snap_line_width(
+	float width)
+{
+	/* Zero and negative widths stay zero. */
+	if (width <= 0.0f)
+		return 0.0f;
+
+	/* Positive subpixel widths round up to one device pixel. */
+	if (width < 1.0f)
+		return 1.0f;
+
+	/* Widths of at least one device pixel truncate toward zero. */
+	return floorf(width);
 }
 
 /* Converts a declared length to a computed one: pixels, a percentage or a keyword. */
