@@ -2032,9 +2032,13 @@ cascade_trees_group(
 			unscoped++;
 			continue;
 		}
+
+		/* The tree's place in the table, or a free one. */
 		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
 		while (made[place].count != 0 && made[place].scope != sheets[index].scope)
 			place = (place + 1U) & (size - 1U);
+
+		/* One sheet more of the tree. */
 		made[place].scope = sheets[index].scope;
 		made[place].count++;
 	}
@@ -2054,9 +2058,13 @@ cascade_trees_group(
 			unscoped++;
 			continue;
 		}
+
+		/* The tree's place, made in the first pass. */
 		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
 		while (made[place].scope != sheets[index].scope || made[place].count == 0)
 			place = (place + 1U) & (size - 1U);
+
+		/* The number goes at the end of the tree's list. */
 		list[made[place].start + made[place].filled] = index;
 		made[place].filled++;
 	}
@@ -2282,6 +2290,7 @@ cascade_numbers_move(
 	/* The @property rules name their sheet's place. */
 	registrations = engine->registry.items;
 	for (index = 0; index < engine->registry.count; index++) {
+		/* One of the moved sheet's. */
 		if (registrations[index].sheet == from)
 			registrations[index].sheet = to;
 	}
@@ -2289,6 +2298,7 @@ cascade_numbers_move(
 	/* A sheet with layers names the first place added since it. */
 	layered = engine->layered.items;
 	for (index = 0; index < engine->layered.count; index++) {
+		/* One at the moved place. */
 		if (layered[index].place == from)
 			layered[index].place = to;
 	}
@@ -2315,8 +2325,12 @@ css_engine_remove_scopes(
 	/* The lanes read the list. */
 	if (engine->lanes_open != 0U)
 		return EBUSY;
+
+	/* So does a shared engine. */
 	if (engine->lanes_lock != NULL)
 		return EBUSY;
+
+	/* No tree to take out. */
 	if (count == 0)
 		return 0;
 
@@ -2327,8 +2341,11 @@ css_engine_remove_scopes(
 
 	/* Marks the trees whose sheets go (the document's own never do). */
 	for (index = 0; index < count; index++) {
+		/* The document's own sheets stay. */
 		if (scopes[index] == NULL)
 			continue;
+
+		/* A tree with no sheets has nothing to take out. */
 		tree = cascade_trees_find(engine, scopes[index]);
 		if (tree != NULL)
 			engine->trees[tree - engine->trees].removing = 1;
@@ -2339,20 +2356,26 @@ css_engine_remove_scopes(
 	total = engine->sheets.count;
 	kept = 0;
 	for (index = 0; index < total; index++) {
+		/* The numbers of the sheet follow it to its new place. */
 		if (kept != index)
 			cascade_numbers_move(engine, index, kept);
 
 		/* A tree's sheet goes; the others close up. */
 		removed = 0;
 		if (sheets[index].scope != NULL) {
+			/* Whether its tree was marked. */
 			tree = cascade_trees_find(engine, sheets[index].scope);
 			if (tree != NULL && tree->removing)
 				removed = 1;
 		}
+
+		/* A removed sheet is let go and leaves no place. */
 		if (removed) {
 			cascade_held_drop(engine, sheets[index].sheet);
 			continue;
 		}
+
+		/* A sheet kept takes the next place. */
 		sheets[kept] = sheets[index];
 		kept++;
 	}
@@ -2360,6 +2383,8 @@ css_engine_remove_scopes(
 	/* A place past the last sheet. */
 	if (kept != total)
 		cascade_numbers_move(engine, total, kept);
+
+	/* The list is as long as what was kept. */
 	engine->sheets.count = kept;
 
 	/* What was made of the list is made again, and no style is shared with one made of it. */
@@ -2551,6 +2576,7 @@ css_engine_add_layered(
 		engine->share_epoch++;
 		error = wb_vector_push(&engine->sheets, &entry);
 	}
+
 	/* Its @property rules; a sheet they could not be noted of leaves the list again. */
 	if (error == 0) {
 		error = cascade_registry_add(engine);

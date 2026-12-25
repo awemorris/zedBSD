@@ -197,8 +197,11 @@ bind_style_sheet_note(
 
 	/* A constructed sheet reaches the trees that adopted it, which are not told apart: none before one did. */
 	if (owner->constructed_sheet) {
+		/* An adopted one reaches the whole document. */
 		if (owner->sheet_adopted)
 			dom_note_change(&owner->node.document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+
+		/* Nothing else is told for a constructed sheet. */
 		return;
 	}
 

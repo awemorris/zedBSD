@@ -494,6 +494,8 @@ style_context_create(
 	error = style_context_gather(&gathering);
 	if (error == 0)
 		context->order = style_context_order(&gathering);
+
+	/* The walk's lists go; a cascade the walk failed for goes too. */
 	wb_vector_release(&gathering.pending);
 	wb_vector_release(&gathering.order);
 	if (error != 0) {
@@ -582,6 +584,8 @@ style_context_follow(
 	/* The shadow trees whose sets of sheets changed: theirs alone are taken out of the engine and put in anew. */
 	if (document->change_shadow_sheets != 0U) {
 		style_context_sync(window, context, why);
+
+		/* A change that cannot be taken in this way makes the cascade again. */
 		if (*why != NULL)
 			return 0;
 	}
@@ -1288,6 +1292,8 @@ style_context_sync(
 	pending = gathering.pending.items;
 	for (index = 0; index < gathering.pending.count; index++)
 		css_sheet_destroy(pending[index].sheet);
+
+	/* The list of them goes. */
 	wb_vector_release(&gathering.pending);
 
 	/* The table it was brought up to takes the old one's place, and the sheets no cascade holds any more go. */
@@ -1332,12 +1338,17 @@ style_context_sync_trees(
 	wide = 0U;
 	wb_vector_init(&gone, sizeof(const struct dom_node *));
 	for (index = 0; index < before->capacity; index++) {
+		/* A place of the table with no tree. */
 		root = before->entries[index].root;
 		if (root == NULL)
 			continue;
+
+		/* A tree met with the same stamp keeps its sheets. */
 		other = style_context_trees_find(now, root);
 		if (other != NULL && other->stamp == before->entries[index].stamp)
 			continue;
+
+		/* The sheets it had go, with what they reached. */
 		wide |= before->entries[index].wide;
 		error = wb_vector_push(&gone, &root);
 		if (error != 0) {
@@ -1349,8 +1360,11 @@ style_context_sync_trees(
 
 	/* What the changed trees bring. */
 	for (index = 0; index < now->capacity; index++) {
+		/* A place of the table with no tree. */
 		if (now->entries[index].root == NULL)
 			continue;
+
+		/* A tree new or changed brings what its sheets reach. */
 		other = style_context_trees_find(before, now->entries[index].root);
 		if (other == NULL || other->stamp != now->entries[index].stamp)
 			wide |= now->entries[index].wide;
@@ -1380,6 +1394,8 @@ style_context_sync_trees(
 	pending = gathering->pending.items;
 	for (index = 0; error == 0 && index < gathering->pending.count; index++)
 		error = style_context_put(gathering->context, &pending[index]);
+
+	/* A sheet not taken out or put in leaves the engine to be made again. */
 	if (error != 0) {
 		*why = "sheets";
 		return;
@@ -1397,16 +1413,28 @@ style_context_wide_why(
 	/* The order of the bits. */
 	if ((wide & CSS_SHEET_WIDE_KEYFRAMES) != 0U)
 		return "shadow:keyframes";
+
+	/* The next kind of thing. */
 	if ((wide & CSS_SHEET_WIDE_FONT_FACE) != 0U)
 		return "shadow:font-face";
+
+	/* The next kind of thing. */
 	if ((wide & CSS_SHEET_WIDE_PROPERTY) != 0U)
 		return "shadow:property";
+
+	/* The next kind of thing. */
 	if ((wide & CSS_SHEET_WIDE_LAYER) != 0U)
 		return "shadow:layer";
+
+	/* The next kind of thing. */
 	if ((wide & CSS_SHEET_WIDE_POSITION_TRY) != 0U)
 		return "shadow:position-try";
+
+	/* The next kind of thing. */
 	if ((wide & CSS_SHEET_WIDE_IMPORT) != 0U)
 		return "shadow:import";
+
+	/* The next kind of thing. */
 	if ((wide & CSS_SHEET_WIDE_COUNTERS) != 0U)
 		return "shadow:counters";
 
@@ -1440,13 +1468,20 @@ style_context_gather(
 	while (error == 0) {
 		/* The end of a tree: the sheets it adopted come last, and a shadow tree's walk goes on after its host. */
 		if (walk == NULL) {
+			/* The adopted sheets have a place in the order, whether or not the tree is collected. */
 			if (dom_adopted_sheets(gathering->root) != NULL)
 				error = style_context_place(gathering, NULL);
+
+			/* They are collected when the tree's sheets are. */
 			if (error == 0 && gathering->take)
 				error = style_context_adopted(gathering);
+
+			/* The document's tree has no host: the walk is done. */
 			element = dom_shadow_host(gathering->root);
 			if (error != 0 || element == NULL)
 				break;
+
+			/* Back in the host's tree, after the host. */
 			error = style_context_enter(gathering, dom_tree_root(&element->node));
 			walk = bind_following(&element->node, gathering->root);
 			continue;
@@ -1459,12 +1494,17 @@ style_context_gather(
 
 			/* The element's shadow tree comes before its children. */
 			if (error == 0 && element->shadow_root != NULL) {
+				/* A new cascade keeps each tree's sheets to the tree. */
 				if (gathering->before == NULL)
 					css_engine_set_shadow_scopes(gathering->context->engine);
+
+				/* The walk goes into the shadow tree. */
 				error = style_context_enter(gathering, element->shadow_root);
 				walk = element->shadow_root;
 			}
 		}
+
+		/* A failure stops the walk. */
 		if (error != 0)
 			break;
 
@@ -1515,9 +1555,12 @@ style_context_order(
 	trees = gathering->trees;
 	wide = 0;
 	for (index = 0; index < trees->capacity; index++) {
+		/* A tree whose sheets reach past it. */
 		if (trees->entries[index].root != NULL && trees->entries[index].wide != 0U)
 			wide = 1;
 	}
+
+	/* None does. */
 	if (!wide)
 		return 0ULL;
 
@@ -1525,9 +1568,12 @@ style_context_order(
 	order = 14695981039346656037ULL;
 	places = gathering->order.items;
 	for (index = 0; index < gathering->order.count; index++) {
+		/* A shadow tree with nothing that reaches past it leaves the order alone. */
 		tree = style_context_trees_find(trees, places[index].root);
 		if (tree != NULL && tree->wide == 0U)
 			continue;
+
+		/* The tree and the element of the place. */
 		order = (order ^ (uint64_t)(uintptr_t)places[index].root) * 1099511628211ULL;
 		order = (order ^ (uint64_t)(uintptr_t)places[index].element) * 1099511628211ULL;
 	}
@@ -1565,17 +1611,23 @@ style_context_enter(
 	old = NULL;
 	if (gathering->before != NULL)
 		old = style_context_trees_find(gathering->before, root);
+
+	/* Changed unless it was collected with the same stamp. */
 	changed = 1;
 	wide = 0U;
 	if (old != NULL && old->stamp == stamp) {
 		changed = 0;
 		wide = old->wide;
 	}
+
+	/* Its sheets are collected when it changed. */
 	gathering->take = changed;
 
 	/* Noted when first met; going back to it after an inner tree keeps what its sheets have shown since. */
 	if (style_context_trees_find(gathering->trees, root) != NULL)
 		return 0;
+
+	/* Notes it in the table of the walk. */
 	error = style_context_trees_put(gathering->trees, root, stamp, wide);
 	return error;
 }
@@ -1610,9 +1662,12 @@ style_context_element(
 
 	/* A style element contributes an author sheet only when its type is CSS. */
 	if (style) {
+		/* Another type contributes nothing. */
 		css = bind_style_type_css(element);
 		if (!css)
 			return 0;
+
+		/* Collects the element's sheet. */
 		error = style_context_add(gathering, element, NULL);
 		return error;
 	}
@@ -1622,6 +1677,8 @@ style_context_element(
 	window = gathering->window;
 	if (gathering->before != NULL || window->host.link_sheet == NULL || gathering->context->base_text.length == 0)
 		return 0;
+
+	/* The host puts the linked sheet in the new cascade. */
 	error = window->host.link_sheet(window->host.context, gathering->context->engine, element, wb_buffer_string(&gathering->context->base_text), &gathering->context->waits);
 	return error;
 }
@@ -1706,6 +1763,7 @@ style_context_add(
 	if (error == 0 && gathering->before == NULL) {
 		error = style_context_put(context, &pending);
 	} else if (error == 0) {
+		/* Waits in the list, which holds it. */
 		(void)css_sheet_hold(sheet);
 		error = wb_vector_push(&gathering->pending, &pending);
 		if (error != 0)
@@ -1814,19 +1872,28 @@ style_context_trees_put(
 	if ((trees->count + 1U) * 2U > trees->capacity) {
 		grown.count = trees->count;
 		grown.capacity = trees->capacity == 0 ? 16U : trees->capacity * 2U;
+
+		/* A size that does not fit in memory. */
 		if (grown.capacity > SIZE_MAX / sizeof(*grown.entries))
 			return ENOMEM;
+
+		/* The new table, empty. */
 		grown.entries = calloc(grown.capacity, sizeof(*grown.entries));
 		if (grown.entries == NULL)
 			return ENOMEM;
 
 		/* Every entry goes to its place in the new one. */
 		for (index = 0; index < trees->capacity; index++) {
+			/* A place with no tree. */
 			if (trees->entries[index].root == NULL)
 				continue;
+
+			/* The tree's entry moves. */
 			place = style_context_trees_place(&grown, trees->entries[index].root);
 			grown.entries[place] = trees->entries[index];
 		}
+
+		/* The new table takes the old one's place. */
 		free(trees->entries);
 		*trees = grown;
 	}
