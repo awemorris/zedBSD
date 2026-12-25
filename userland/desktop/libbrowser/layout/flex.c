@@ -2628,6 +2628,8 @@ layout_flex_item_width(
 		own->height.unit = CSS_UNIT_PX;
 		own->height.value = layout_to_px(inner);
 		own->height.offset = 0;
+		child->table_wrapper_height = own->display == CSS_DISPLAY_TABLE ||
+		    own->display == CSS_DISPLAY_INLINE_TABLE;
 	}
 
 	/*
@@ -2652,6 +2654,7 @@ layout_flex_item_width(
 		child->grid_orthogonal = 0;
 		child->grid_room = -1;
 	}
+	child->table_wrapper_height = 0;
 	own->height = saved_height;
 	if (error != 0)
 		return error;
@@ -4610,9 +4613,11 @@ flex_lay_item(
 	ratio = own->aspect_ratio;
 	memcpy(saved.margin, own->margin, sizeof(saved.margin));
 
-	/* The layout at the flexed size (the height a flex container gives a table is the whole table's). */
-	child->table_wrapper_height = !row && item->size != item->base &&
-	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
+	/* The layout at the flexed size (a column flex container gives a table its wrapper height unless an unflexed pixel height came from the author). */
+	child->table_wrapper_height = !row &&
+	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    (item->size != item->base || own->flex_basis.unit != CSS_UNIT_AUTO ||
+	    saved.height.unit != CSS_UNIT_PX);
 	error = flex_lay_sized(tree, box, item, row);
 	child->table_wrapper_height = 0;
 	child->height_indefinite = 0;
@@ -4885,7 +4890,10 @@ flex_relay_column_item(
 	own->margin[CSS_BOTTOM].value = layout_to_px(item->margin_end);
 	own->margin[CSS_BOTTOM].offset = 0;
 	child->own_limits = measured && child->replaced;
+	child->table_wrapper_height = !measured &&
+	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
 	error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
+	child->table_wrapper_height = 0;
 	child->own_limits = 0;
 	own->aspect_ratio = ratio;
 	own->box_sizing = saved.box_sizing;
