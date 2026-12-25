@@ -184,8 +184,11 @@ probe_entry:
 .endm
 
 	TRY_WRITE sbi_csr_try_write_pmpaddr0, SBI_CSR_PMPADDR0
+	TRY_WRITE sbi_csr_try_write_pmpaddr1, SBI_CSR_PMPADDR1
 	TRY_WRITE sbi_csr_try_write_pmpcfg0, SBI_CSR_PMPCFG0
 	TRY_WRITE sbi_csr_try_write_mcounteren, SBI_CSR_MCOUNTEREN
+	TRY_WRITE sbi_csr_try_write_menvcfg, SBI_CSR_MENVCFG
+	TRY_READ sbi_csr_try_read_menvcfg, SBI_CSR_MENVCFG
 	TRY_READ sbi_csr_try_read_scounteren, SBI_CSR_SCOUNTEREN
 	TRY_READ sbi_csr_try_read_mvendorid, SBI_CSR_MVENDORID
 	TRY_READ sbi_csr_try_read_marchid, SBI_CSR_MARCHID
