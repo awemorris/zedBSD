@@ -92,6 +92,14 @@ A success starts the count over.
 A failure for want of memory or time, or because the medium is gone, does not
 count, and neither does a failed write of a file's data.
 .PP
+A block of a file that cannot be written is tried three times and then given up.
+For a block that the buffer cache holds, tries less than five seconds apart count
+as one.
+Each user of the file gets the error once, from the next
+.BR fsync (2),
+and the kernel log names the place.
+The volume goes on.
+.PP
 On a volume without a journal, because of
 .B nojournal
 or because it is too small to have one, a new file may show, after a crash or a
