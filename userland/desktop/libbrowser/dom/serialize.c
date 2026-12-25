@@ -58,6 +58,10 @@ dom_serialize_children(
 {
 	int error;
 
+	/* A void HTML element serializes no children in HTML fragments. */
+	if (node->type == DOM_ELEMENT && dom_element_is_void((const struct dom_element *)node))
+		return 0;
+
 	/* A template's children are its contents'. */
 	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->content != NULL) {
 		error = serialize_children(((const struct dom_element *)node)->content, scripting, out);
