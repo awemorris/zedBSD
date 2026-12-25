@@ -46,34 +46,35 @@
  * How a file's container is taken (RFC 9649 section 2):
  *
  *   - data without "RIFF" at its start is one VP8 or VP8L bitstream, bare
- *     or behind the header of its "VP8 " or "VP8L" chunk; a VP8X chunk
- *     without RIFF is refused (its features are VP8_STATUS_NOT_ENOUGH_DATA
- *     until all 18 bytes of it are there);
+ *     or behind the header of its "VP8 " or "VP8L" chunk.  A VP8X chunk
+ *     without RIFF is refused; only while its size field says 10 and fewer
+ *     than its 18 bytes are there are its features
+ *     VP8_STATUS_NOT_ENOUGH_DATA;
  *   - a RIFF file without a VP8X chunk holds its bitstream in its first
- *     chunk; when that chunk is too small for a frame header (10 bytes
- *     lossy, 5 lossless), the features are VP8_STATUS_NOT_ENOUGH_DATA and a
- *     decoding reports VP8_STATUS_BITSTREAM_ERROR;
- *   - in an extended file, unknown chunks before the bitstream are passed
- *     over;
+ *     chunk; in an extended file, unknown chunks before the bitstream are
+ *     passed over;
+ *   - a bitstream chunk whose size is too small for a frame header (10
+ *     bytes lossy, 5 lossless) is VP8_STATUS_BITSTREAM_ERROR in an extended
+ *     file.  Elsewhere the header is looked for in the bytes behind the
+ *     chunk header, whatever the size says, but not past File Size + 8: with
+ *     too few of them the features are VP8_STATUS_NOT_ENOUGH_DATA and a
+ *     decoding reports VP8_STATUS_BITSTREAM_ERROR; with enough, a lossy
+ *     chunk is refused, and a right lossless header gives the features of
+ *     the image while its decoding still fails;
  *   - bytes after File Size + 8 are not used, and decoding data shorter
  *     than that reports VP8_STATUS_NOT_ENOUGH_DATA even when the bitstream
  *     is whole, for an animation too;
- *   - in an extended file a chunk of an odd size comes with its padding
- *     byte (RFC 9649 2.3), and where the byte is needed and missing the
- *     status is VP8_STATUS_BITSTREAM_ERROR.  A lossless bitstream chunk
- *     needs it within File Size, and in the data as soon as the data has
- *     the whole payload.  A lossy bitstream chunk needs it within File
- *     Size, and only a decoding asks.  A chunk that is passed over needs it
- *     within File Size; when File Size then has no room for one more chunk,
- *     also in the data as soon as the data has the whole payload.  A file
- *     without a VP8X chunk is decoded without the byte;
+ *   - in an extended file a chunk of an odd size, the bitstream's too, needs
+ *     its padding byte (RFC 9649 2.3) within File Size, else the status is
+ *     VP8_STATUS_BITSTREAM_ERROR.  Only File Size is judged: a file is not
+ *     refused because the data does not hold that byte yet.  A file without
+ *     a VP8X chunk may leave the byte out;
  *   - a lossy frame whose first partition size is not below the length of
  *     its bitstream (its chunk's size, or the data's for a bare one) is
  *     refused;
  *   - an extended file that lacks its bitstream still has the features of
- *     its VP8X chunk (unless a padding byte is missing as above), but
- *     decoding it reports VP8_STATUS_NOT_ENOUGH_DATA, whether the data ends
- *     there or File Size does;
+ *     its VP8X chunk, but decoding it reports VP8_STATUS_NOT_ENOUGH_DATA,
+ *     whether the data ends there or File Size does;
  *   - besides the VP8X flag, an ALPH chunk that is all there, padding byte
  *     included, makes has_alpha 1.
  *
