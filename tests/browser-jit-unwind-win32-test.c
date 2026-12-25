@@ -44,7 +44,11 @@
  *
  * Each case makes a heap of its own: one an exception went out of runs nothing
  * any more.  A case takes the configuration of its heap, so that the same
- * cases run for each kind of machine code (unwind_kinds).
+ * cases run for each kind of machine code (unwind_kinds).  The optimizing
+ * compiler's kind calls outer often enough first, with the native function
+ * doing nothing, for the frames to be versions when it looks; a version keeps
+ * its locals below the entry's frame, so the slots of a frame of one begin
+ * that many bytes above its stack pointer.
  *
  * Built by the build of the Windows program with the script core's library
  * alone, by a compiler that has __try.  Prints one line per failed check, and
@@ -58,6 +62,7 @@
 
 #include "vm/jit/jit.h"
 #include "vm/jit/masm.h"
+#include "vm/jit/opt.h"
 #include "vm/internal.h"
 #include "js/js.h"
 #include "js/builtin.h"
@@ -122,6 +127,7 @@ struct unwind_engine {
 struct unwind_kind {
 	const char *name;
 	void (*configure)(struct vm_jit_config *config);
+	unsigned warm;			/* the calls of outer before the one that looks */
 };
 
 /* A case: it runs in a heap of the configuration, and counts what is wrong. */
@@ -132,13 +138,15 @@ struct unwind_case {
 
 static void unwind_check(int condition, const char *what);
 static void unwind_configure_baseline(struct vm_jit_config *config);
+static void unwind_configure_optimized(struct vm_jit_config *config);
+static uint64_t unwind_locals(const struct vm_jit_heap *jit, uint64_t address);
 static int unwind_engine_make(struct unwind_engine *engine, const struct vm_jit_config *config);
 static int unwind_engine_define(struct unwind_engine *engine, const char *name, vm_value value);
 static void unwind_engine_destroy(struct unwind_engine *engine);
 static int unwind_engine_run(struct unwind_engine *engine);
 static int unwind_native(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void unwind_capture(const struct vm_jit_region *region);
-static void unwind_walk(const struct vm_jit_region *region);
+static void unwind_walk(const struct vm_jit_heap *jit);
 static int unwind_restored(const CONTEXT *context, uint64_t stack);
 static uint64_t unwind_function_begin(uint64_t address);
 static int unwind_in_region(const struct vm_jit_region *region, uint64_t address);
@@ -151,7 +159,8 @@ static int unwind_planted_filter(void);
 
 /* The machine code's kinds. */
 static const struct unwind_kind unwind_kinds[] = {
-	{ "baseline", unwind_configure_baseline }
+	{ "baseline", unwind_configure_baseline, 0 },
+	{ "optimized", unwind_configure_optimized, 20 }
 };
 
 static const struct unwind_case unwind_cases[] = {
@@ -167,6 +176,7 @@ static const struct unwind_case unwind_cases[] = {
 static const char unwind_script[] =
     "function inner(p, i) { var held = p; var sum = p + i; var got = unwindprobe(p, i, held); return got + i + (sum - sum) + (held - p); }"
     " function outer(n) { var total = 0, p = planted; [n, n + 1].forEach(function (x) { var q = p; total = total + inner(q, x); }); return total; }"
+    " for (var w = 0; w < warm; w++) outer(5);"
     " outer(5);";
 
 /* What the script gives: the native function gives 100 to each of the two calls, with 5 and with 6. */
@@ -185,6 +195,10 @@ static enum unwind_action unwind_action;
 static unsigned unwind_called;
 static unsigned unwind_filtered;
 static unsigned unwind_planted_filtered;
+
+/* The calls of the native function that do nothing, and the calls of outer before the one that looks. */
+static unsigned unwind_quiet;
+static unsigned unwind_warm;
 
 /* The address inside unwind_plant's __try, and what keeps the code after it there. */
 static uint64_t unwind_planted;
@@ -233,6 +247,8 @@ main(void)
 			unwind_called = 0;
 			unwind_filtered = 0;
 			unwind_planted_filtered = 0;
+			unwind_warm = unwind_kinds[kind].warm;
+			unwind_quiet = 2U * unwind_warm;
 			failures = unwind_failures;
 			unwind_cases[index].run(&config);
 			unwind_check(unwind_planted_filtered == 0U, "no filter of the planted address ran");
@@ -275,6 +291,18 @@ unwind_configure_baseline(
 	config->mode = VM_JIT_MODE_BASELINE;
 }
 
+/* The optimizing compiler's versions, made at once, their numbers taken for numbers so that their frames have locals. */
+static void
+unwind_configure_optimized(
+	struct vm_jit_config *config)
+{
+	config->mode = VM_JIT_MODE_OPT;
+	config->baseline_calls = 1;
+	config->opt_calls = 3;
+	config->loop_weight = 1;
+	config->opt_assume = VM_JIT_IR_ASSUME_NUMBER;
+}
+
 /* Makes a heap of a configuration, its realm with the builtins, the native function and the planted number: 0, or an errno value. */
 static int
 unwind_engine_make(
@@ -313,6 +341,11 @@ unwind_engine_make(
 	/* The number whose bits are the planted address. */
 	memcpy(&number, &unwind_planted, sizeof(number));
 	status = unwind_engine_define(engine, "planted", vm_value_double(number));
+	if (status != 0)
+		return status;
+
+	/* How often outer is called first. */
+	status = unwind_engine_define(engine, "warm", vm_value_int32((int32_t)unwind_warm));
 	if (status != 0)
 		return status;
 
@@ -390,13 +423,17 @@ unwind_native(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* What the case asks for. */
+	/* What the case asks for, after the calls that only warm the functions. */
 	unwind_called++;
+	if (unwind_called <= unwind_quiet) {
+		*result = vm_value_int32(100);
+		return 0;
+	}
 	if (unwind_action == UNWIND_RAISE) {
 		RaiseException(UNWIND_EXCEPTION, 0, 0, NULL);
 	} else {
 		unwind_capture(&realm->heap->jit.region);
-		unwind_walk(&realm->heap->jit.region);
+		unwind_walk(&realm->heap->jit);
 	}
 	*result = vm_value_int32(100);
 	return 0;
@@ -424,8 +461,11 @@ unwind_capture(
 /* A walk by the system's tables goes through the machine code's frames as they are, every frame having an entry, and comes to main's with its stack pointer. */
 static void
 unwind_walk(
-	const struct vm_jit_region *region)
+	const struct vm_jit_heap *jit)
 {
+	const struct vm_jit_region *region;
+	uint64_t locals;
+	unsigned versioned;
 	PRUNTIME_FUNCTION function;
 	CONTEXT context;
 	DWORD64 image;
@@ -440,6 +480,8 @@ unwind_walk(
 	int restored;
 
 	/* From here, each step to the caller, until the stack pointer is main's or past it. */
+	region = &jit->region;
+	versioned = 0;
 	RtlCaptureContext(&context);
 	machine = 0;
 	missing = 0;
@@ -461,11 +503,16 @@ unwind_walk(
 
 		/* The step, which for a frame of the machine code is held against the frame's slots. */
 		stack = context.Rsp;
+		locals = 0;
+		if (inside)
+			locals = unwind_locals(jit, context.Rip);
+		if (locals != 0U)
+			versioned++;
 		data = NULL;
 		establisher = 0;
 		(void)RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, context.Rip, function, &context, &data, &establisher, NULL);
 		if (inside) {
-			restored = unwind_restored(&context, stack);
+			restored = unwind_restored(&context, stack + locals);
 			if (!restored)
 				wrong++;
 		}
@@ -475,10 +522,41 @@ unwind_walk(
 	unwind_print_frame(region, context.Rip);
 	fprintf(stderr, "\nseen: walk %u: %u steps, %u out of machine code of which %u wrong, %u without an entry\n", unwind_called, step, machine, wrong, missing);
 	unwind_check(machine == UNWIND_MACHINE_FRAMES, "walk: the machine code's two frames");
+	if (jit->config.mode == VM_JIT_MODE_OPT)
+		unwind_check(versioned == UNWIND_MACHINE_FRAMES, "walk: both frames are of versions with locals");
 	unwind_check(missing == 0U, "walk: each frame has an entry");
 	unwind_check(wrong == 0U, "walk: the machine code's caller as it was");
 	unwind_check(context.Rsp == unwind_main_stack, "walk: main's stack pointer");
 	unwind_check(unwind_function_begin(context.Rip) == unwind_main_begin, "walk: main's frame");
+}
+
+/*
+ * Gives the bytes a version keeps its locals in below the entry's frame, when
+ * an address is in a version's code, else 0 (the baseline code keeps none).
+ */
+static uint64_t
+unwind_locals(
+	const struct vm_jit_heap *jit,
+	uint64_t address)
+{
+	const struct vm_jit_code *state;
+	const struct vm_jit_opt *version;
+	uint64_t begin;
+
+	for (state = jit->codes; state != NULL; state = state->next) {
+		if (state->versions == NULL)
+			continue;
+		for (version = state->versions->all; version != NULL; version = version->next) {
+			begin = (uint64_t)(uintptr_t)version->code;
+			if (address < begin || address - begin >= version->size)
+				continue;
+
+			/* 8 bytes a slot, rounded up to 16 (vm_masm_frame_take). */
+			return ((uint64_t)version->slots * 8U + 15U) & ~(uint64_t)15U;
+		}
+	}
+
+	return 0;
 }
 
 /* Tells whether the state after the step out of a frame of the machine code, whose slots begin at stack, is what they hold. */
@@ -598,7 +676,7 @@ unwind_case_walk(
 	if (status == 0) {
 		status = unwind_engine_run(&engine);
 		unwind_check(status == 0 && engine.completion == vm_value_int32(UNWIND_COMPLETION), "the script's completion");
-		unwind_check(unwind_called == 2U, "the native function's calls");
+		unwind_check(unwind_called == unwind_quiet + 2U, "the native function's calls");
 		unwind_check(engine.heap->jit.mode != VM_JIT_MODE_OFF, "the compilers are on");
 	}
 	unwind_engine_destroy(&engine);
@@ -639,7 +717,7 @@ unwind_case_exception(
 		fprintf(stderr, "seen: exception: raised %u, filter %u, handler %d, returned %d, planted filter %u\n", unwind_called, unwind_filtered, caught, returned, unwind_planted_filtered);
 		unwind_check(caught == 1 && returned == 0, "the handler ran");
 		unwind_check(unwind_filtered == 1U, "its filter ran once");
-		unwind_check(unwind_called == 1U, "the native function raised it");
+		unwind_check(unwind_called == unwind_quiet + 1U, "the native function raised it");
 		unwind_check(engine.heap->jit.mode != VM_JIT_MODE_OFF && engine.heap->jit.region.used != 0U, "the compilers are on");
 	}
 

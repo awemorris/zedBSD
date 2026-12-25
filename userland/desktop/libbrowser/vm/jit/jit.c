@@ -662,6 +662,22 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_IR_POISON_MISS_COUNT, counts->ir_poison_miss);
 	jit_stats_add(WB_STAT_JS_JIT_IR_NS, counts->ir_ns);
 
+	/* The optimizing compiler's versions. */
+	jit_stats_add(WB_STAT_JS_JIT_OPT_LOOKS_COUNT, counts->opt_looks);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_COUNT, counts->opt_version);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_STRESS_COUNT, counts->opt_version_stress);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_ENTER_COUNT, counts->opt_enter);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_DEOPT_COUNT, counts->opt_deopt);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_DEOPT_STRESS_COUNT, counts->opt_deopt_stress);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_LOOP_EXIT_COUNT, counts->opt_loop_exit);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REBUILD_COUNT, counts->opt_rebuild);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REBUILD_STRESS_COUNT, counts->opt_rebuild_stress);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_UNIT_COUNT, counts->opt_refuse_unit);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_SIZE_COUNT, counts->opt_refuse_size);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_BUG_COUNT, counts->opt_refuse_bug);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_EXITS_COUNT, counts->opt_refuse_exits);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_RETRY_COUNT, counts->opt_retry);
+
 	/* The most of one graph is a largest value, not a sum. */
 	if (counts->ir_unwalked_max != 0U)
 		wb_stats_max(WB_STAT_JS_JIT_IR_UNWALKED_MAX, (int64_t)counts->ir_unwalked_max);
