@@ -1931,6 +1931,9 @@ struct css_style {
 	float stroke_opacity;
 	struct css_length stroke_width;
 	float stroke_miterlimit;
+	struct css_length stroke_dashoffset;
+	const struct css_length *stroke_dashes;
+	unsigned stroke_dash_count;
 	int stroke_linecap;
 	int stroke_linejoin;
 	int fill_rule;

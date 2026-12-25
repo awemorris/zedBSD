@@ -1225,7 +1225,8 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-family", 0),
 	CASCADE_SVG_HINT("visibility", 0), CASCADE_SVG_HINT("fill-opacity", 0), CASCADE_SVG_HINT("stroke-opacity", 0),
 	CASCADE_SVG_HINT("stroke-width", 1), CASCADE_SVG_HINT("stroke-linecap", 0), CASCADE_SVG_HINT("stroke-linejoin", 0),
-	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
+	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("stroke-dashoffset", 0), CASCADE_SVG_HINT("stroke-dasharray", 0),
+	CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
 	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN)
@@ -1564,6 +1565,7 @@ static const struct css_subgrid_names *cascade_subgrid_names(struct css_engine *
 static const char *cascade_declared(struct css_engine *engine, const struct css_style *style, const struct css_value *value);
 static void cascade_text_shadow(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_align(struct css_style *style, unsigned bit, int *field, int keyword);
+static void cascade_stroke_dasharray(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_tracks_copy(struct css_track *copy, const struct css_track *tracks, int count);
 static void cascade_tracks(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_track **tracks, int *count, struct css_track_repeat *repeat);
 static const struct css_line_names *cascade_line_names(struct css_engine *engine, const struct css_value *value);
@@ -6597,6 +6599,9 @@ cascade_compute(
 		style->stroke_opacity = parent->stroke_opacity;
 		style->stroke_width = parent->stroke_width;
 		style->stroke_miterlimit = parent->stroke_miterlimit;
+		style->stroke_dashoffset = parent->stroke_dashoffset;
+		style->stroke_dashes = parent->stroke_dashes;
+		style->stroke_dash_count = parent->stroke_dash_count;
 		style->svg_target = parent->svg_target;
 		style->stroke_linecap = parent->stroke_linecap;
 		style->stroke_linejoin = parent->stroke_linejoin;
@@ -7535,6 +7540,8 @@ css_initial_style(
 	style->stroke_width.value = 1.0f;
 	style->stroke_width.unit = CSS_UNIT_PX;
 	style->stroke_miterlimit = 4.0f;
+	style->stroke_dashoffset.value = 0.0f;
+	style->stroke_dashoffset.unit = CSS_UNIT_PX;
 	cascade_svg_target_own(style, &style->svg_target);
 	style->stop_color = 0xff000000U;
 	style->stop_opacity = 1.0f;
@@ -20709,6 +20716,8 @@ cascade_apply(
 		    property == CSS_PROP_STROKE_LINECAP ||
 		    property == CSS_PROP_STROKE_LINEJOIN ||
 		    property == CSS_PROP_STROKE_MITERLIMIT ||
+		    property == CSS_PROP_STROKE_DASHOFFSET ||
+		    property == CSS_PROP_STROKE_DASHARRAY ||
 		    property == CSS_PROP_FILL_RULE ||
 		    property == CSS_PROP_TEXT_ANCHOR ||
 		    property == CSS_PROP_DOMINANT_BASELINE ||
@@ -21644,6 +21653,12 @@ cascade_apply(
 		break;
 	case CSS_PROP_STROKE_WIDTH:
 		style->stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		break;
+	case CSS_PROP_STROKE_DASHOFFSET:
+		style->stroke_dashoffset = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_STROKE_DASHARRAY:
+		cascade_stroke_dasharray(engine, style, value);
 		break;
 	case CSS_PROP_STROKE_LINECAP:
 		style->stroke_linecap = value->keyword;
@@ -22778,6 +22793,13 @@ cascade_inherit(
 	case CSS_PROP_STROKE_MITERLIMIT:
 		style->stroke_miterlimit = parent->stroke_miterlimit;
 		break;
+	case CSS_PROP_STROKE_DASHOFFSET:
+		style->stroke_dashoffset = parent->stroke_dashoffset;
+		break;
+	case CSS_PROP_STROKE_DASHARRAY:
+		style->stroke_dashes = parent->stroke_dashes;
+		style->stroke_dash_count = parent->stroke_dash_count;
+		break;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = (parent->current_colors & (1U << 6)) != 0U ? CSS_CURRENT_COLOR : parent->stop_color;
 		break;
@@ -22806,6 +22828,32 @@ cascade_inherit(
 		break;
 	}
 	cascade_svg_target(style, parent, property);
+}
+
+/* Resolves a declared stroke-dasharray list into computed lengths kept on the engine. */
+static void
+cascade_stroke_dasharray(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_value *value)
+{
+	struct css_length dashes[64];
+	size_t count;
+	size_t index;
+
+	style->stroke_dashes = NULL;
+	style->stroke_dash_count = 0U;
+	if (value->kind != CSS_VALUE_LAYERS || value->layers == NULL || value->layers->count == 0U)
+		return;
+
+	count = value->layers->count;
+	if (count > sizeof(dashes) / sizeof(dashes[0]))
+		count = sizeof(dashes) / sizeof(dashes[0]);
+	for (index = 0U; index < count; index++)
+		dashes[index] = cascade_nonnegative(cascade_length(engine, &value->layers->items[index], style->font_size));
+	style->stroke_dashes = cascade_keep(engine, dashes, count * sizeof(*dashes));
+	if (style->stroke_dashes != NULL)
+		style->stroke_dash_count = (unsigned)count;
 }
 
 /* Stores an alignment keyword; flex-start and flex-end are start and end that remember how they were written. */

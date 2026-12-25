@@ -249,6 +249,8 @@ enum computed_property {
 	COMPUTED_OFFSET_ANCHOR,
 	COMPUTED_OFFSET,
 	COMPUTED_STROKE_WIDTH,
+	COMPUTED_STROKE_DASHOFFSET,
+	COMPUTED_STROKE_DASHARRAY,
 	COMPUTED_MASK_IMAGE,
 	COMPUTED_MASK_REPEAT,
 	COMPUTED_MASK_POSITION_X,
@@ -569,6 +571,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "fill", COMPUTED_FILL },
 	{ "stroke", COMPUTED_STROKE },
 	{ "stroke-width", COMPUTED_STROKE_WIDTH },
+	{ "stroke-dashoffset", COMPUTED_STROKE_DASHOFFSET },
+	{ "stroke-dasharray", COMPUTED_STROKE_DASHARRAY },
 	{ "stop-color", COMPUTED_STOP_COLOR },
 	{ "stop-opacity", COMPUTED_STOP_OPACITY },
 	{ "fill-opacity", COMPUTED_FILL_OPACITY },
@@ -4069,6 +4073,9 @@ computed_hash_fields(
 		case COMPUTED_STROKE_WIDTH:
 			value = computed_hash_length(value, &style->stroke_width);
 			break;
+		case COMPUTED_STROKE_DASHOFFSET:
+			value = computed_hash_length(value, &style->stroke_dashoffset);
+			break;
 		case COMPUTED_OPACITY:
 			value = computed_hash_bytes(value, &style->opacity, sizeof(style->opacity));
 			break;
@@ -4440,6 +4447,7 @@ computed_write_keyword(
 	int property,
 	struct wb_units *out)
 {
+	unsigned dash_index;
 	int error;
 
 	/* Chooses by the property. */
@@ -4560,6 +4568,22 @@ computed_write_keyword(
 		break;
 	case COMPUTED_STROKE_WIDTH:
 		error = computed_length(&style->stroke_width, out);
+		break;
+	case COMPUTED_STROKE_DASHOFFSET:
+		error = computed_length(&style->stroke_dashoffset, out);
+		break;
+	case COMPUTED_STROKE_DASHARRAY:
+		if (style->stroke_dash_count == 0U || style->stroke_dashes == NULL) {
+			error = computed_ascii("none", out);
+		} else {
+			error = 0;
+			for (dash_index = 0U; error == 0 && dash_index < style->stroke_dash_count; dash_index++) {
+				if (dash_index > 0U)
+					error = computed_ascii(", ", out);
+				if (error == 0)
+					error = computed_length(&style->stroke_dashes[dash_index], out);
+			}
+		}
 		break;
 	case COMPUTED_STOP_COLOR:
 		error = computed_keyed_color(style->stop_color, (style->current_colors & (1U << 6)) != 0U, out);

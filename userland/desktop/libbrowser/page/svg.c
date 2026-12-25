@@ -767,7 +767,7 @@ page_svg_render(
 	int out_height,
 	const struct page_svg_paint *paint)
 {
-	return svg_render(svg, bitmap, out_width, out_height, 0, 0, paint, paint != NULL ? paint->text : NULL, NULL);
+	return svg_render(svg, bitmap, out_width, out_height, 0, 1, paint, paint != NULL ? paint->text : NULL, NULL);
 }
 
 /*
@@ -6710,6 +6710,9 @@ svg_css_apply(
 	const struct css_style *computed,
 	int *hidden)
 {
+	unsigned dash_index;
+	unsigned dash_limit;
+	float diagonal;
 	float zoom;
 
 	/* The engine's lengths are under the zoom; user units are not. */
@@ -6759,6 +6762,26 @@ svg_css_apply(
 		style->stroke_width = computed->stroke_width.value *
 		    sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
 	}
+	diagonal = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
+	if (computed->stroke_dashoffset.unit == CSS_UNIT_PX)
+		style->dash_offset = computed->stroke_dashoffset.value / zoom;
+	else if (computed->stroke_dashoffset.unit == CSS_UNIT_PERCENT)
+		style->dash_offset = computed->stroke_dashoffset.value * diagonal;
+	style->dash_count = 0U;
+	if (computed->stroke_dash_count > 0U && computed->stroke_dashes != NULL) {
+		dash_limit = computed->stroke_dash_count;
+		if (dash_limit > SVG_DASHES_MAX)
+			dash_limit = SVG_DASHES_MAX;
+		for (dash_index = 0U; dash_index < dash_limit; dash_index++) {
+			if (computed->stroke_dashes[dash_index].unit == CSS_UNIT_PX)
+				style->dashes[dash_index] = computed->stroke_dashes[dash_index].value / zoom;
+			else if (computed->stroke_dashes[dash_index].unit == CSS_UNIT_PERCENT)
+				style->dashes[dash_index] = computed->stroke_dashes[dash_index].value * diagonal;
+			else
+				style->dashes[dash_index] = 0.0f;
+		}
+		style->dash_count = dash_limit;
+	}
 	if (computed->font_size > 0.0f)
 		style->font_size = computed->font_size / zoom;
 	if (computed->font_weight > 0)
@@ -6800,6 +6823,11 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->stroke_width.value, sizeof(computed->stroke_width.value));
 	hash = svg_hash_bytes(hash, &computed->stroke_width.unit, sizeof(computed->stroke_width.unit));
 	hash = svg_hash_bytes(hash, &computed->stroke_miterlimit, sizeof(computed->stroke_miterlimit));
+	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset.value, sizeof(computed->stroke_dashoffset.value));
+	hash = svg_hash_bytes(hash, &computed->stroke_dashoffset.unit, sizeof(computed->stroke_dashoffset.unit));
+	hash = svg_hash_bytes(hash, &computed->stroke_dash_count, sizeof(computed->stroke_dash_count));
+	if (computed->stroke_dash_count > 0U && computed->stroke_dashes != NULL)
+		hash = svg_hash_bytes(hash, computed->stroke_dashes, (size_t)computed->stroke_dash_count * sizeof(*computed->stroke_dashes));
 	hash = svg_hash_bytes(hash, &computed->stroke_linecap, sizeof(computed->stroke_linecap));
 	hash = svg_hash_bytes(hash, &computed->stroke_linejoin, sizeof(computed->stroke_linejoin));
 	hash = svg_hash_bytes(hash, &computed->fill_rule, sizeof(computed->fill_rule));
