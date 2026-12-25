@@ -60,6 +60,25 @@ extern "C" {
  * | HAL_ARCH_BE | Big Endian             |
  */
 
+/*
+ * zedBSD.  Its compilers define __ZEDBSD__; a build that is not for zedBSD
+ * itself (the host tests) passes HAL_TARGET_ZEDBSD.  The target is decided
+ * here, before the architecture and the other targets.
+ */
+#if defined(__ZEDBSD__) && !defined(HAL_TARGET_ZEDBSD)
+#define HAL_TARGET_ZEDBSD
+#endif
+
+/*
+ * zedBSD's build names the architecture on the command line with a value,
+ * while the detection below defines the same names empty.
+ */
+#if defined(HAL_TARGET_ZEDBSD)
+#undef HAL_ARCH_X86_64
+#undef HAL_ARCH_ARM64
+#undef HAL_ARCH_RISCV64
+#endif
+
 /* Detect the architecture. */
 #if (defined(__i386__) && !defined(__x86_64__)) || defined(_M_IX86)
 
@@ -190,6 +209,7 @@ extern "C" {
  * | HAL_TARGET_HAIKU       | BeOS and Haiku    |                                    |
  * | HAL_TARGET_PC98        | NEC PC-9801 DOS4G | Watcom                             |
  * | HAL_TARGET_PCAT        | PC/AT DOS4G       | Watcom                             |
+ * | HAL_TARGET_ZEDBSD      | zedBSD            | Also HAL_TARGET_POSIX              |
  *
  * In addition, the following is defined for Linux and *BSD (excluding Apple)
  *
@@ -217,8 +237,15 @@ extern "C" {
 #endif
 #endif
 
-/* Linux */
-#if defined(__linux) && \
+/* zedBSD */
+#if defined(HAL_TARGET_ZEDBSD)
+#ifndef HAL_TARGET_POSIX
+#define HAL_TARGET_POSIX
+#endif
+#endif
+
+/* Linux, but not a host build of the zedBSD target. */
+#if defined(__linux) && !defined(HAL_TARGET_ZEDBSD) && \
         ( \
                 !defined(__ANDROID__) &&   \
                 !defined(HAL_TARGET_UNITY) && \
@@ -315,7 +342,8 @@ extern "C" {
     !defined(HAL_TARGET_HAIKU) &&                \
     !defined(HAL_TARGET_UNITY) &&                \
     !defined(HAL_TARGET_PC98) &&                 \
-    !defined(HAL_TARGET_PCAT)
+    !defined(HAL_TARGET_PCAT) &&                 \
+    !defined(HAL_TARGET_ZEDBSD)
 #error "No target detected."
 #endif
 

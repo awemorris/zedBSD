@@ -165,6 +165,7 @@ uint64_t view_remotes_frame(void *context, const struct dom_element *element, in
 
 /* Tells the frames the size of the screen in CSS pixels (from the view's script thread). */
 void view_remotes_set_screen(struct view_remotes *remotes, int width, int height);
+void view_remotes_set_visible(struct view_remotes *remotes, int visible);
 void view_remotes_before_unload(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 const struct bind_remote_calls *view_remotes_parent_calls(void);
 extern const struct bind_remote_calls view_remote_parent_calls;

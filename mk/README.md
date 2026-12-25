@@ -79,7 +79,7 @@ command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make
 | `help` | none | (printed by the top-level `Makefile`; lists only some targets: `world`, `toolchain`, `vmunix`, `userland` and `disk`) |
 | `toolchain` | none | `toolchain-platform` (LLVM, or zcc when `USERLAND_TOOLCHAIN=zcc`) |
 | `toolchain-cached` | none | `toolchain-cached-platform` (fetch a prebuilt toolchain) |
-| `toolchain-zcc` | none | `toolchain-platform-zcc` (build zedBSD's own cc and binary tools for the host; x86_64, vf2, rpi4 and rpi5) |
+| `toolchain-zcc` | none | `toolchain-platform-zcc` (build zedBSD's own cc and binary tools for the host; x86_64, vf2, mp1, rpi4 and rpi5) |
 | `firmware` | `toolchain` | `firmware-platform` |
 | `firmware-licenses`, `firmware-licenses-pending` | none | `firmware-licenses-platform`, `firmware-licenses-pending-platform` (the latter is defined only by `rpi4` and `rpi5`, each depending on its own board's `*-boot-firmware-license-pending` target) |
 | `bootloader` | `firmware` | `bootloader-platform` |
@@ -280,14 +280,14 @@ include mk/toolchain-llvm/llvm.mk            # compiler definitions
 toolchain-platform: toolchain-llvm           # toolchain-zcc when USERLAND_TOOLCHAIN is zcc
 toolchain-cached-platform: toolchain-llvm-cached
 
-include mk/toolchain-zcc/zcc.mk              # zedBSD's own cc and tools (x86_64, vf2, rpi4 and rpi5)
+include mk/toolchain-zcc/zcc.mk              # zedBSD's own cc and tools (x86_64, vf2, mp1, rpi4 and rpi5)
 toolchain-platform-zcc: toolchain-zcc
 
 include mk/platform-x86_64/libc.mk           # stage files
 include mk/platform-x86_64/sysroot.mk
-include mk/toolchain-zcc/sysroot.mk          # libc and the sysroot with zcc (x86_64, vf2, rpi4 and rpi5)
+include mk/toolchain-zcc/sysroot.mk          # libc and the sysroot with zcc (x86_64, vf2, mp1, rpi4 and rpi5)
 include mk/platform-x86_64/vmunix.mk
-include mk/toolchain-zcc/vmunix.mk           # the kernel with zcc (x86_64, vf2, rpi4 and rpi5)
+include mk/toolchain-zcc/vmunix.mk           # the kernel with zcc (x86_64, vf2, mp1, rpi4 and rpi5)
 include mk/platform-x86_64/firmware.mk
 include mk/platform-x86_64/bootloader.mk
 include mk/platform-x86_64/programs.mk
@@ -315,7 +315,7 @@ targets):
 | `programs.mk` | Reads `mk/userland.mk` and sets `USER_CPPFLAGS` and `USER_CFLAGS`, which are passed to the package makes | `programs` (defined by `userland.mk`) |
 | `rootfs.mk` | Reads `mk/rootfs.mk` and calls `ROOTFS_TREE_RULE` with the platform's id | `rootfs-platform` (`$(BUILD)/rootfs/.stamp`) |
 | `image.mk` | Gathers the parts and builds the disk image (Section 4.3). `image-platform` depends on `rootfs-platform` (except on `mac68k`, which has no root tree yet) | `image-platform`, `$(BUILD)/hdd-image.img` |
-| `Makefile` | Decides the order in which the files above are read | `toolchain-platform`, `toolchain-cached-platform` (and `toolchain-platform-zcc`, x86_64, vf2, rpi4 and rpi5) |
+| `Makefile` | Decides the order in which the files above are read | `toolchain-platform`, `toolchain-cached-platform` (and `toolchain-platform-zcc`, x86_64, vf2, mp1, rpi4 and rpi5) |
 | `vmunix.ld`, `user.ld` | Linker scripts for the kernel and for user programs (`user.ld` goes into the sysroot) | |
 | `zedbsd.cfg` | The source of the boot-time configuration (`kernel=`, `rootpart=`, `swap0=` and so on). The `image.mk` of x86 and PC-98 adds lines according to config options before putting it in the image | |
 
@@ -332,6 +332,7 @@ confirms the licenses of the selected firmware packages.
 | `rpi4` | arm64 / rpi4 | The Raspberry Pi firmware (`start4.elf` and others) reads the kernel (the flat binary `vmunix`) from the FAT partition of the SD card. `config.txt`, `cmdline.txt` and the device tree are generated | `make-rpi4-ufs-root-hdd-image.py` (`make-rpi4-hdd-image.py` builds an MBR/FAT32 boot partition, and the UFS root and swap are added) |
 | `rpi5` | arm64 / rpi5 | The EEPROM bootloader reads `config.txt`, the kernel and the device tree from FAT | Same tool as `rpi4` |
 | `vf2` | riscv64 / vf2 | The vendor U-Boot loads `BOOTRISCV64.EFI` from the EFI system partition. `boot.scr`, `uEnv.txt` and the device tree are also placed | `platform-vf2/tools/make-vf2-hdd-image.py` |
+| `mp1` | riscv64 / mp1 | The SoC's boot ROM starts the loader of `bootloader/mp1/` from the first blocks of the SD card; the loader takes the SBI firmware (`bootloader/sbi/`), the device tree, the kernel and the initial ramdisk from the card's FAT32 partition | `platform-mp1/tools/make-mp1-image.py` (MBR; FAT32 boot partition, UFS root, swap) |
 | `macppc32` | ppc32 / mac99 | Open Firmware boots the kernel (`\vmunix`) from the CHRP script (`\ppc\bootinfo.txt`) on the HFS boot partition. No loader is built | `make-macppc32-image.py` (Apple partition map, HFS, UFS, swap) |
 | `macppc64` | ppc64 / macppc64 | Same form as `macppc32`. A 32-bit ELF container (`vmunix.elf32`) is handed to Open Firmware | `make-macppc32-image.py` |
 | `mac68k` | m68k / mac68k | The ROM reads the boot block through the disk driver, and the second stage `zedboot` reads the kernel (`bootloader/mac68k/`) | `make-mac68k-image.py` (Apple partition map, HFS, UFS, swap). It contains no disk driver; the one installed by Apple's tools is used |
@@ -344,6 +345,12 @@ How complete the set of stage files is on each platform:
   `make PLATFORM=mac68k disk` works. `defaults.mk` sets `PLATFORM_TOOLCHAIN := gcc`, and the `Makefile` reads
   `mk/toolchain-gcc/gcc.mk` (`toolchain-platform` is `toolchain-gcc`, and `toolchain-cached-platform` is
   `toolchain-gcc-cached`).
+- `mp1`: has no `zedbsd.cfg` source; `image.mk` writes it from `MP1_BOOTARGS`. `firmware.mk` compiles the device
+  tree `mp1.dts` into `$(BUILD)/mp1.dtb`, which needs `dtc` on the host, and `bootloader.mk` builds the SBI firmware
+  and the two loader stages; `MP1_FIRMWARE=FILE` puts another firmware file on the card instead. `ramdisk-root.list`
+  names what the initial ramdisk's root takes from the full root, and `RAMDISK_ROOT_MIB` is its size (`0` leaves the
+  ramdisk out and names the card's root in `MP1_BOOTARGS`). The card image also needs mtools. `tools/` holds the
+  image tool. Section 4.4 describes the card.
 - `macppc64`: has no `zedbsd.cfg`. Its `Makefile` defines no `toolchain-cached-platform`.
 - `macppc32`: has a `zedbsd.cfg`, but `image.mk` does not use it.
 - `rpi4`, `rpi5` and `vf2`: `firmware.mk` fetches the firmware and device tree. The fetch into the cache checks the size
@@ -354,7 +361,7 @@ How complete the set of stage files is on each platform:
 
 ### 4.3 The common shape of `image.mk`
 
-The `image.mk` files of x86_64, i386, pc98, rpi4, rpi5 and vf2 have parts of the same shape (the details differ by
+The `image.mk` files of x86_64, i386, pc98, rpi4, rpi5, vf2 and mp1 have parts of the same shape (the details differ by
 platform).
 
 1. The host image tool: `mk/tools/zedimage-host.c`, built with `$(HOST_CC)` (`$(BUILD)/zedimage-host`). It does the
@@ -364,11 +371,35 @@ platform).
 3. The swap image: `mk/tools/make-swapfile.py`.
 4. The boot configuration file: on x86 and PC-98, lines depending on `CONFIG_BOOT_SPLASH`, `CONFIG_GRAPHICAL_LOGIN` and
    `CONFIG_QUIET_BOOT` (`logo=`, `login=graphical`, `kmsg=quiet`) are added to the `zedbsd.cfg` source. On rpi4 and
-   rpi5, `bootloader.mk` generates `cmdline.txt` and `config.txt`, and on vf2 it generates `zedbsd.cfg`. A file is
+   rpi5, `bootloader.mk` generates `cmdline.txt` and `config.txt`, and on vf2 and mp1 `image.mk` generates `zedbsd.cfg`. A file is
    replaced only when its contents change.
 5. The disk image itself, `$(BUILD)/hdd-image.img`: the platform's image tool is given the kernel, the bootloader and
    the images above. The sizes can be changed with variables such as `ROOT_MIB` and `SWAP_MIB`.
-6. `check-disk-image`: checks the image with `mk/tools/check-*-image.py` (present on many platforms).
+6. `check-disk-image`: checks the image with `mk/tools/check-*-image.py` (present on many platforms; on vf2 and mp1 the
+   tool is in the platform's `tools/`).
+
+### 4.4 The SD card of mp1
+
+The card has an MBR, not a GPT: the boot ROM's header is in block 0 and the two stages of the loader are in blocks 1
+to 2015 (`bootloader/mp1/README.md`), where a GPT would put its entries. Partition 1 is a FAT32 volume of
+`MP1_BOOT_MIB` MiB (256 by default, at least 129), partition 2 the UFS root (`ROOT_MIB`) and partition 3 the swap
+(`SWAP_MIB`; `0` leaves it out).
+
+Another computer can replace the files of the FAT32 partition: `sbi.bin`, `mp1.dtb`, `vmunix`, `zedbsd.cfg` and
+`ramdisk.img`. The loader takes `sbi.bin` up to 1 MiB, and checks only the file's size: a replacement firmware must
+also keep its code, data, stack and heap within that 1 MiB while it runs, as the device tree follows it in memory.
+
+A partition tool that rewrites the card may erase blocks 0 to 2047, after which the card no longer starts; write the
+loader again with
+
+    bootloader/mp1/tools/mp1-stage.py install --stage1 $(BUILD)/mp1-loader/stage1.bin \
+        --stage2 $(BUILD)/mp1-loader/stage2.bin CARD_IMAGE
+
+(it writes regular files only; copy the image back to the card).
+
+The present image does not get as far as a login. The loader adds `boot0=UUID=` with the serial of the FAT32 volume
+to the command line, and the kernel stops before it mounts the root when it cannot open that volume. No driver of the
+SoC's SD host exists yet, so the output stops while the kernel is starting.
 
 ## 5. The toolchain and `mk/tools/`
 
@@ -429,9 +460,9 @@ it yet. So `vmunix` needs LLVM also when both variables are `zcc`. A newer zcc a
 x86_64 only.
 
 Only
-`platform-x86_64`, `platform-vf2`, `platform-rpi4` and `platform-rpi5` define `toolchain-platform-zcc` for now; on the other platforms
+`platform-x86_64`, `platform-vf2`, `platform-mp1`, `platform-rpi4` and `platform-rpi5` define `toolchain-platform-zcc` for now; on the other platforms
 `make toolchain-zcc` stops with "No rule to make target". The make files that read `zcc.mk` are
-`mk/platform-x86_64/Makefile`, `mk/platform-vf2/Makefile`, `mk/platform-rpi4/Makefile`,
+`mk/platform-x86_64/Makefile`, `mk/platform-vf2/Makefile`, `mk/platform-mp1/Makefile`, `mk/platform-rpi4/Makefile`,
 `mk/platform-rpi5/Makefile` and `mk/toolchain.mk`. A platform make file that
 defines `toolchain-platform-zcc` must also read `zcc.mk` itself before `programs.mk`: without it
 `USERLAND_CC` and the other commands stay LLVM's and the userland is built with clang without a word.
@@ -497,8 +528,9 @@ A rule that links or builds an output and then runs a check on it writes to `$@.
 | `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py`, `license-components.json`), uploading to R2 and choosing the old nightly and UAT releases that CI deletes from R2 and GitHub (`r2.py`), the split of the installer's system payload into the kernel's and the root file system's tarballs (`split-system-payload.py`) and tag checks (`release-tag.py`) |
 
 `tools/` directories inside platform directories: `platform-rpi4/tools/make-rpi4-config.py` (generates `config.txt` to
-match the options), and `platform-vf2/tools/` (`make-vf2-hdd-image.py`, `check-vf2-hdd-image.py`,
-`make-bootriscv64.py`, `check-bootriscv64.py` and `make-uboot-script.py`).
+match the options), `platform-vf2/tools/` (`make-vf2-hdd-image.py`, `check-vf2-hdd-image.py`,
+`make-bootriscv64.py`, `check-bootriscv64.py` and `make-uboot-script.py`), and `platform-mp1/tools/make-mp1-image.py`
+(the small root's tree, the ramdisk's image, the card image and its check).
 
 ## 6. Adding options and files
 

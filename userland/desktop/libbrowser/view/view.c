@@ -358,6 +358,8 @@ struct browser_view {
 	double device_scale;
 	int resized;
 	int dark;
+	/* The program's user cannot see the view (browser_view_set_visible): its pages are hidden and no frame is committed. */
+	int hidden;
 	/* The screen's size in CSS pixels the program told (0 and 0: not known). */
 	unsigned screen_width;
 	unsigned screen_height;
@@ -655,6 +657,7 @@ static int view_open_page(struct browser_view *view, const char *path, int step,
 static const char *view_navigation_type(const struct browser_view *view, int step, size_t history_index);
 static int view_show_page(struct browser_view *view, struct page *page, const char *path, int step, size_t history_index);
 static void view_page_adopt(struct browser_view *view, struct page *page);
+static void view_page_visible(struct browser_view *view, struct page *page);
 static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_document_progress(void *context, struct net_request *request);
@@ -1563,6 +1566,60 @@ browser_view_set_color_scheme(
 	/* The page is laid out again when it is drawn next. */
 	view->resized = 1;
 	view_redraw(view);
+}
+
+/*
+ * Tells the view whether its page can be seen.  Hidden, the page goes on
+ * loading and running its scripts and sound, and the callbacks for the
+ * title, the URL and the load still come, but no new frame is committed (a
+ * program that settles or draws the view still gets one); shown again, the
+ * view asks for a frame at once.  The same value again does nothing.
+ */
+void
+browser_view_set_visible(
+	struct browser_view *view,
+	int visible)
+{
+	struct view_frames *frames;
+	int windowed;
+	int hidden;
+
+	/* A view of its own threads: the program's thread only queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		view_front_visible(view, visible);
+		return;
+	}
+
+	/* Nothing changes. */
+	hidden = !visible;
+	if (view->hidden == hidden)
+		return;
+	view->hidden = hidden;
+
+	/* The frames on threads of their own (and those made from now on). */
+	frames = NULL;
+	if (view->front != NULL)
+		frames = view_front_frames(view->front);
+	if (frames != NULL)
+		view_remotes_set_visible(view_frames_remotes(frames), !hidden);
+
+	/* The page shown, and the ones that wait to be shown. */
+	view_page_visible(view, view->page);
+	view_page_visible(view, view->finishing);
+	view_page_visible(view, view->parsing);
+
+	/* A view that is seen again is drawn at once. */
+	if (!view->hidden)
+		view_redraw(view);
+}
+
+/* Tells whether the view's user cannot see it (browser_view_set_visible). */
+int
+view_hidden(
+	const struct browser_view *view)
+{
+	return view->hidden;
 }
 
 /*
@@ -4763,7 +4820,7 @@ browser_view_draw(
 
 	/* The drawing, submitted and waited for. */
 	extent.width = target->width;
-	extent.height = target->height;
+	extent.height = target->height - target->offset_y;
 	view_gpu_glyphs(view, &view->page->text);
 	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
 	if (error != 0)
@@ -4839,7 +4896,7 @@ browser_view_record(
 
 	/* The frame's instances and atlas, written by the host now. */
 	extent.width = target->width;
-	extent.height = target->height;
+	extent.height = target->height - target->offset_y;
 	view_gpu_glyphs(view, &view->page->text);
 	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
 	if (error != 0)
@@ -5367,7 +5424,7 @@ view_render_gpu(
 
 	/* The frame's instances and atlas, written by the host now. */
 	extent.width = target->width;
-	extent.height = target->height;
+	extent.height = target->height - target->offset_y;
 	list = paint_drawing_list(scene, &drawing);
 	view_gpu_glyphs(view, &view->render_text);
 	error = view_turn_list(list, view->turn_degrees, &turned, &list);
@@ -6746,6 +6803,7 @@ browser_offscreen_target(
 	target->width = offscreen->offscreen.extent.width;
 	target->height = offscreen->offscreen.extent.height;
 	target->usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	target->offset_y = 0U;
 }
 
 /*
@@ -6970,6 +7028,10 @@ view_make_page(
 		page_destroy(made);
 		return error;
 	}
+
+	/* A view that is not seen makes its pages hidden from their first script. */
+	if (view->hidden)
+		page_start_hidden(made);
 
 	/* In a view of its own threads its animation frames wait for the drawing thread's presents, and its iframes run on threads of their own. */
 	if (view->front != NULL) {
@@ -7203,6 +7265,26 @@ view_page_adopt(
 	page_set_screen(page, (int)view->screen_width, (int)view->screen_height);
 }
 
+/* Tells a page (NULL: none) whether the view is seen; a failure of its listeners is reported, as a script's. */
+static void
+view_page_visible(
+	struct browser_view *view,
+	struct page *page)
+{
+	int error;
+
+	/* No page to tell. */
+	if (page == NULL)
+		return;
+
+	/* A script whose task was asked to end is no error of the page. */
+	error = page_set_visible(page, !view->hidden);
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+}
+
 /*
  * Makes a loaded page the one shown, from its top, as a new step of the
  * history or one already in it; the committed callback hears of it.
@@ -7308,6 +7390,7 @@ view_show_page(
 	}
 	view_page_adopt(view, page);
 	view->page = page;
+	view_page_visible(view, page);
 	(void)view_focus_settle(view);
 
 	/* The name of the window is the first document shown's. */
@@ -8364,6 +8447,9 @@ view_restore(
 
 	/* Its document learns the entries around it now. */
 	view_history_give(view, view->page, VIEW_STEP_KEEP, index);
+
+	/* A page kept while the view's state was another takes the view's now, before it hears that it is shown. */
+	view_page_visible(view, view->page);
 
 	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
@@ -10469,7 +10555,7 @@ view_gpu_ready(
 	return 0;
 }
 
-/* Tells the renderer the image it draws into now, and whether a backdrop-filter can copy the page out of it (none is known before the first frame). */
+/* Tells the renderer the image it draws into now, the rows above the page in it, and whether a backdrop-filter can copy the page out of it (none is known before the first frame). */
 static void
 view_gpu_target(
 	struct browser_view *view,
@@ -10477,6 +10563,7 @@ view_gpu_target(
 {
 	view->gpu.target_image = target->image;
 	view->gpu.target_copy = (target->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U;
+	view->gpu.origin_y = target->offset_y;
 }
 
 /* Releases the renderer and the framebuffers on the caller's device, once the device has finished with them. */
@@ -10885,6 +10972,9 @@ view_script_open(
 	request.content_type = asked.content_type;
 	request.sandbox = asked.sandbox;
 	request.noopener = asked.noopener;
+	request.popup = asked.popup;
+	request.width = asked.width;
+	request.height = asked.height;
 	(void)view->callbacks.open_window(view->callbacks.context, view, &request);
 	wb_buffer_release(&referrer);
 	bind_open_request_release(&asked);
@@ -12185,6 +12275,10 @@ view_target(
 	error = view_dimensions(target->width, target->height);
 	if (error != 0)
 		return error;
+
+	/* The page needs a row of its own below the rows above it. */
+	if (target->offset_y >= target->height)
+		return EINVAL;
 
 	/* Succeeded: the target describes a complete attachment. */
 	return 0;

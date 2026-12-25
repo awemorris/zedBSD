@@ -363,6 +363,7 @@ shell_present_frame(
 	target.new_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 	target.width = present->extent.width;
 	target.height = present->extent.height;
+	target.offset_y = 0U;
 	target.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 	if (present->copy)
 		target.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
