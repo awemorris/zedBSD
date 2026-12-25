@@ -27,7 +27,7 @@ fail=0
 CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -I $WORK/inc"
 
 # 1. The unit test.
-cc $CFLAGS "$ROOT/tests/libz-deflate-host-test.c" "$LIB/inflate.c" "$DEFLATE_C" "$LIB/checksum.c" -o "$WORK/t" || exit 2
+cc $CFLAGS "$ROOT/tests/libz-deflate-host-test.c" "$LIB/inflate.c" "$LIB/inflate-huffman.c" "$DEFLATE_C" "$LIB/checksum.c" -o "$WORK/t" || exit 2
 if "$WORK/t"; then echo "ok   unit test"; else echo "FAIL unit test"; fail=1; fi
 
 # 2. The streams read by another zlib.
@@ -64,8 +64,8 @@ PY
 
 # 3. The same bytes as the deflate that kept the whole input.
 if [ -n "$OLD" ]; then
-	cc $CFLAGS "$ROOT/tests/libz-deflate-host-test.c" "$LIB/inflate.c" "$OLD" "$LIB/checksum.c" -o "$WORK/t-old" || exit 2
-	cc $CFLAGS -DDEFLATE_BLOCK_BYTES=4227073U "$ROOT/tests/libz-deflate-host-test.c" "$LIB/inflate.c" "$DEFLATE_C" "$LIB/checksum.c" -o "$WORK/t-golden" || exit 2
+	cc $CFLAGS "$ROOT/tests/libz-deflate-host-test.c" "$LIB/inflate.c" "$LIB/inflate-huffman.c" "$OLD" "$LIB/checksum.c" -o "$WORK/t-old" || exit 2
+	cc $CFLAGS -DDEFLATE_BLOCK_BYTES=4227073U "$ROOT/tests/libz-deflate-host-test.c" "$LIB/inflate.c" "$LIB/inflate-huffman.c" "$DEFLATE_C" "$LIB/checksum.c" -o "$WORK/t-golden" || exit 2
 	mkdir -p "$WORK/dump-old" "$WORK/dump-golden"
 	"$WORK/t-old" --dump "$WORK/dump-old" > /dev/null
 	"$WORK/t-golden" --dump "$WORK/dump-golden" > /dev/null

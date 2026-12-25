@@ -28,7 +28,7 @@ if text.count(old) != 1:
 open(dst, "w").write(text.replace(old, new))
 PY
 	count=$((count + 1))
-	cc -std=c11 -O2 -Wall -Wextra -I "$WORK/inc" "$ROOT/tests/libz-deflate-host-test.c" "$LIB/inflate.c" "$WORK/mutant.c" "$LIB/checksum.c" -o "$WORK/mutant" || { echo "FAIL $name: does not build"; missed=$((missed + 1)); return; }
+	cc -std=c11 -O2 -Wall -Wextra -I "$WORK/inc" "$ROOT/tests/libz-deflate-host-test.c" "$LIB/inflate.c" "$LIB/inflate-huffman.c" "$WORK/mutant.c" "$LIB/checksum.c" -o "$WORK/mutant" || { echo "FAIL $name: does not build"; missed=$((missed + 1)); return; }
 	if timeout 600 "$WORK/mutant" > "$WORK/mutant.out" 2>&1; then
 		echo "FAIL $name: the test passed"
 		missed=$((missed + 1))
@@ -59,7 +59,7 @@ mutate "no Adler-32 update" 'state->check = adler32(state->check, state->window 
 mutate "flush_done kept" 'state->flush_done = 0;' ''
 
 # A block does not end at the bytes it covers.
-mutate "no byte limit of a block" 'else if (position - state->block_start >= DEFLATE_BLOCK_BYTES)
+mutate "no byte limit of a block" 'else if (position - state->unwritten_from >= DEFLATE_BLOCK_BYTES)
 			full = 1;' ''
 
 # The last block is not marked as the last one when it comes with a full block.

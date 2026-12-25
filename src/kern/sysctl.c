@@ -112,6 +112,7 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_HW, HW_GPUTELEMETRY, 0 }, 2, "hw.gputelemetry"},
 	{{ CTL_HW, HW_GPU_STAGES, 0 }, 2, "hw.gpu.powervr.stages"},
 	{{ CTL_HW, HW_TRYBOOT, 0 }, 2, "hw.tryboot"},
+	{{ CTL_HW, HW_GPU_V3D_POOL, 0 }, 2, "hw.gpu.v3d.pool"},
 	{{ CTL_KERN, KERN_MSGBUF, 0 }, 2, "kern.msgbuf"},
 	{{ CTL_KERN, KERN_MSGBUF_SIZE, 0 }, 2, "kern.msgbuf_size"},
 	{{ CTL_KERN, KERN_MSGBUF_DROPPED, 0 }, 2, "kern.msgbuf_dropped"},
@@ -203,6 +204,13 @@ static const struct kern_tryboot_ops *tryboot_ops;
 static kern_gpu_stages_read_t gpu_stages_read;
 
 /*
+ * The function behind hw.gpu.v3d.pool, or NULL before the driver installs
+ * it.  Installed once, which may be while user space runs (a GPU that root
+ * starts), so it is stored with release order and read with acquire order.
+ */
+static kern_gpu_pool_read_t gpu_pool_read;
+
+/*
  * The HW_USB_TRACE_ bits of hw.usb.trace: which USB transfers the drivers
  * describe in the kernel log.  0 from boot; only the superuser changes it,
  * through the sysctl, and the drivers read it at each transfer.
@@ -250,6 +258,7 @@ static const struct sysctl_leaf *find_oid(const int *oid, unsigned oidlen);
 static int sysctl_output(void *oldp, size_t *oldlenp, const void *value, size_t size);
 static int sysctl_process_path(struct process *caller, pid_t pid, void *oldp, size_t *oldlenp);
 static int sysctl_gpu_stages(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
+static int sysctl_gpu_pool(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_boot_parameter(enum kern_boot_parameter_key key, void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_meta(int operation, void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 #if CONFIG_KERN_DESKTOP_BALANCER
@@ -432,6 +441,17 @@ kern_gpu_stages_set(
 }
 
 /*
+ * Installs the function behind hw.gpu.v3d.pool.
+ */
+void
+kern_gpu_pool_set(
+	kern_gpu_pool_read_t read)
+{
+	/* Publishes the driver's function for every later sysctl call. */
+	__atomic_store_n(&gpu_pool_read, read, __ATOMIC_RELEASE);
+}
+
+/*
  * Reads or writes one sysctl leaf.
  *
  * Reads follow the usual protocol: with oldp NULL the required size is
@@ -574,6 +594,12 @@ kern_sysctl(
 	/* Reports how far the PowerVR driver has come, as its text. */
 	if (namelen == 2 && name[0] == CTL_HW && name[1] == HW_GPU_STAGES) {
 		error = sysctl_gpu_stages(oldp, oldlenp, newp, newlen);
+		return error;
+	}
+
+	/* Reports what the VideoCore driver's buffer pool holds, as its text. */
+	if (namelen == 2 && name[0] == CTL_HW && name[1] == HW_GPU_V3D_POOL) {
+		error = sysctl_gpu_pool(oldp, oldlenp, newp, newlen);
 		return error;
 	}
 
@@ -1553,6 +1579,47 @@ sysctl_gpu_stages(
 	/* Reports the text and its NUL. */
 	error = sysctl_output(oldp, oldlenp, text, length + 1U);
 	return error;
+}
+
+/*
+ * Reads hw.gpu.v3d.pool: the driver's text with its terminating NUL.
+ */
+static int
+sysctl_gpu_pool(
+	void *oldp,
+	size_t *oldlenp,
+	const void *newp,
+	size_t newlen)
+{
+	kern_gpu_pool_read_t read;
+	char text[KERN_GPU_POOL_MAX];
+	size_t length;
+	int error;
+
+	/* The leaf is read only. */
+	if (newp != NULL || newlen != 0)
+		return EPERM;
+
+	/* Without the driver there is no text. */
+	read = __atomic_load_n(&gpu_pool_read, __ATOMIC_ACQUIRE);
+	if (read == NULL)
+		return ENOENT;
+
+	/* The driver writes its text, always terminated. */
+	length = read(text, sizeof(text));
+	if (length >= sizeof(text))
+		length = sizeof(text) - 1U;
+	text[length] = '\0';
+
+	/* Reports the text and its NUL. */
+	error = sysctl_output(oldp, oldlenp, text, length + 1U);
+
+	/* Reports why the text could not be given. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text, or its size, is the caller's. */
+	return 0;
 }
 
 /*

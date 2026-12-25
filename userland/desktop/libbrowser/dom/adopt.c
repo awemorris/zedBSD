@@ -245,6 +245,8 @@ adopt_tree(
 		/* An Attr a script saw for an attribute belongs to the element's Document. */
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
+
+			/* A shadow tree goes with its host. */
 			if (element->shadow_root != NULL) {
 				target->shadow_attached = 1;
 

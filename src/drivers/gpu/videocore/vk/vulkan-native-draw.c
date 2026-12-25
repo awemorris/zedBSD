@@ -97,6 +97,8 @@ struct bcm2711_vulkan_native_draw_chunk {
 	struct bcm2711_vulkan_native_draw draws[BCM2711_VULKAN_DRAW_CHUNK];
 };
 
+_Static_assert(sizeof(struct bcm2711_vulkan_native_draw_chunk) <= 64U * 1024U, "a draw chunk is a run that fragmented memory still has");
+
 static int allocate_storage(struct bcm2711_vulkan_native_draw *draw, uint64_t bytes, uint64_t available, const struct bcm2711_shader_binary *program, unsigned fill, struct bcm2711_native_storage **storage);
 static struct bcm2711_vulkan_native_draw *pool_take(struct bcm2711_vulkan_native_draw_pool *pool);
 static int upload_take(struct bcm2711_vulkan_native_draw *draw, uint64_t bytes, uint64_t available, uint8_t **cpu, uint32_t *gpu);
