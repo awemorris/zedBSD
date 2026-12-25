@@ -1046,7 +1046,7 @@ i386_emit_asm(
 
 		/* Otherwise an optional modifier letter and an operand number follow. */
 		modifier = '\0';
-		if (text[position] == 'k' || text[position] == 'w' || text[position] == 'b' || text[position] == 'c') {
+		if (text[position] == 'k' || text[position] == 'w' || text[position] == 'b' || text[position] == 'h' || text[position] == 'c') {
 			modifier = text[position];
 			position++;
 		}
@@ -1067,6 +1067,14 @@ i386_emit_asm(
 
 		/* A register is written at the size the modifier names, or at its own size. */
 		if (operand->kind == CG_ASM_REG) {
+			/* The high byte of ax, cx, dx or bx: the 16-bit name's first letter and "h". */
+			if (modifier == 'h') {
+				zc_buf_putc(out, '%');
+				zc_buf_putc(out, i386_register_name(operand->reg, 2)[0]);
+				zc_buf_putc(out, 'h');
+				continue;
+			}
+
 			size = operand->size;
 			if (modifier == 'k')
 				size = 4;

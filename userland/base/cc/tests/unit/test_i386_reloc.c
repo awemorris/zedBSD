@@ -173,7 +173,7 @@ static const uint32_t dynamic_types[] = {
  * size this arithmetic is not given, and the numbers after the last row.
  */
 static const uint32_t unknown_types[] = {
-	11, 12, 13, ZC_R_386_SIZE32, 43, 44, 255, 0xFFFFFFFFU
+	11, 12, 13, ZC_R_386_SIZE32, 44, 255, 0xFFFFFFFFU
 };
 
 /* Runs one case and returns the value, the size and the return code. */

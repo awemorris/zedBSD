@@ -2174,6 +2174,159 @@ test_compressed_rel(void)
 	zc_buf_free(&image);
 }
 
+/* Tests zlib inflate (stored, fixed, dynamic, and corrupt inputs) and ELF section expansion. */
+static void
+test_inflate_and_expand(void)
+{
+	/* Stored block: "hello stored block" (18 bytes). */
+	static const unsigned char z_stored[] = {
+		0x78, 0x01, 0x01, 0x12, 0x00, 0xed, 0xff,
+		0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x20, 0x73, 0x74, 0x6f,
+		0x72, 0x65, 0x64, 0x20, 0x62, 0x6c, 0x6f, 0x63, 0x6b,
+		0x42, 0x51, 0x06, 0xf1
+	};
+	/* Fixed Huffman block with back-reference: "abcabcabcabc" (12 bytes). */
+	static const unsigned char z_fixed[] = {
+		0x78, 0x9c, 0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00,
+		0x1d, 0xe0, 0x04, 0x99
+	};
+	/* Dynamic Huffman block (265 bytes). */
+	static const unsigned char z_dynamic[] = {
+		0x78, 0x9c, 0xcd, 0xce, 0xb7, 0x11, 0x80, 0x30, 0x14, 0x03, 0xd0, 0x55,
+		0x34, 0x02, 0x39, 0x8c, 0x43, 0x30, 0x19, 0x3e, 0x18, 0x9b, 0x34, 0x3d,
+		0xa8, 0xa2, 0x61, 0x00, 0x5e, 0xa5, 0x3b, 0xa9, 0x90, 0x69, 0x14, 0x16,
+		0xdb, 0x16, 0x3d, 0x72, 0x2d, 0xfb, 0x84, 0x4a, 0x0e, 0x74, 0x76, 0x9c,
+		0x57, 0xc8, 0xa6, 0x34, 0xcc, 0x53, 0x0f, 0xd9, 0x75, 0xa2, 0x94, 0x1a,
+		0x8e, 0xeb, 0xf9, 0x41, 0x18, 0xc5, 0x49, 0x0a, 0x45, 0x86, 0x32, 0x12,
+		0x6a, 0x69, 0xa2, 0x95, 0x1a, 0xd2, 0xf4, 0x93, 0xf1, 0x7b, 0xff, 0x2b,
+		0xdd, 0x43, 0x3b, 0x64, 0x72
+	};
+	/* Fixed Huffman block with out-of-range distance (dist=2 when only 1 literal emitted). */
+	static const unsigned char z_bad_dist[] = {
+		0x78, 0x9c, 0x4b, 0x04, 0x11, 0x00, 0x00, 0x00, 0x00, 0x01
+	};
+	/* Reserved block type BTYPE=3. */
+	static const unsigned char z_bad_btype[] = {
+		0x78, 0x9c, 0x07, 0x00, 0x00, 0x00, 0x01
+	};
+	struct zc_buf out;
+	struct zc_obj obj;
+	struct zc_diag diag;
+	struct zc_obj_section *sec;
+	unsigned char mut[128];
+	unsigned char chdr[24];
+	FILE *log;
+	size_t prefix;
+	uint32_t s_zlib;
+	uint32_t s_zstd;
+	uint32_t s_huge;
+	int status;
+
+	zc_buf_init(&out);
+
+	/* 1. Stored block. */
+	status = zc_inflate_zlib(z_stored, sizeof(z_stored), 18U, &out);
+	CHECK_I64(status, 0);
+	CHECK_U64(out.length, 18U);
+	CHECK(memcmp(out.data, "hello stored block", 18U) == 0);
+
+	/* 2. Fixed Huffman block. */
+	status = zc_inflate_zlib(z_fixed, sizeof(z_fixed), 12U, &out);
+	CHECK_I64(status, 0);
+	CHECK_U64(out.length, 12U);
+	CHECK(memcmp(out.data, "abcabcabcabc", 12U) == 0);
+
+	/* 3. Dynamic Huffman block. */
+	status = zc_inflate_zlib(z_dynamic, sizeof(z_dynamic), 265U, &out);
+	CHECK_I64(status, 0);
+	CHECK_U64(out.length, 265U);
+	CHECK(memcmp(out.data, "the quick brown fox jumps over the lazy dog 0123456789 ", 55U) == 0);
+
+	/* 4. Corrupt inputs: truncated at every prefix. */
+	for (prefix = 0; prefix < sizeof(z_fixed); prefix++) {
+		status = zc_inflate_zlib(z_fixed, prefix, 12U, &out);
+		CHECK_I64(status, -1);
+	}
+
+	/* 5. Trailing garbage byte before Adler-32. */
+	memcpy(mut, z_fixed, sizeof(z_fixed) - 4U);
+	mut[sizeof(z_fixed) - 4U] = 0x00;
+	memcpy(mut + sizeof(z_fixed) - 3U, z_fixed + sizeof(z_fixed) - 4U, 4U);
+	CHECK_I64(zc_inflate_zlib(mut, sizeof(z_fixed) + 1U, 12U, &out), -1);
+
+	/* 6. Size mismatch and huge expected_size. */
+	CHECK_I64(zc_inflate_zlib(z_fixed, sizeof(z_fixed), 11U, &out), -1);
+	CHECK_I64(zc_inflate_zlib(z_fixed, sizeof(z_fixed), 13U, &out), -1);
+	CHECK_I64(zc_inflate_zlib(z_fixed, sizeof(z_fixed), (size_t)ZC_INFLATE_MAX_SIZE + 1U, &out), -1);
+
+	/* 7. Out-of-range distance and reserved BTYPE=3. */
+	CHECK_I64(zc_inflate_zlib(z_bad_dist, sizeof(z_bad_dist), 4U, &out), -1);
+	CHECK_I64(zc_inflate_zlib(z_bad_btype, sizeof(z_bad_btype), 0U, &out), -1);
+
+	/* 8. Bad header checksum, FDICT bit, and bad Adler-32 trailer. */
+	memcpy(mut, z_fixed, sizeof(z_fixed));
+	mut[1] ^= 0x01;
+	CHECK_I64(zc_inflate_zlib(mut, sizeof(z_fixed), 12U, &out), -1);
+	memcpy(mut, z_fixed, sizeof(z_fixed));
+	mut[0] = 0x78;
+	mut[1] = 0xbb;
+	CHECK_I64(zc_inflate_zlib(mut, sizeof(z_fixed), 12U, &out), -1);
+	memcpy(mut, z_fixed, sizeof(z_fixed));
+	mut[sizeof(z_fixed) - 1U] ^= 0xff;
+	CHECK_I64(zc_inflate_zlib(mut, sizeof(z_fixed), 12U, &out), -1);
+
+	zc_buf_free(&out);
+
+	/* 9. zc_elf_expand: expands ZLIB section, leaves ZSTD section untouched. */
+	log = open_log(&diag);
+	zc_obj_init(&obj, &zc_target_x86_64);
+	s_zlib = zc_obj_add_section(&obj, ".debug_str", ZC_SHT_PROGBITS, ZC_SHF_COMPRESSED, 1, 0);
+	memset(chdr, 0, sizeof(chdr));
+	zc_put_le(chdr + 0, ZC_ELFCOMPRESS_ZLIB, 4);
+	zc_put_le(chdr + 8, 12, 8);
+	zc_put_le(chdr + 16, 4, 8);
+	sec = zc_obj_section_at(&obj, s_zlib);
+	zc_buf_append(&sec->data, chdr, sizeof(chdr));
+	zc_buf_append(&sec->data, z_fixed, sizeof(z_fixed));
+	sec->size = sec->data.length;
+
+	s_zstd = zc_obj_add_section(&obj, ".debug_other", ZC_SHT_PROGBITS, ZC_SHF_COMPRESSED, 1, 0);
+	memset(chdr, 0, sizeof(chdr));
+	zc_put_le(chdr + 0, ZC_ELFCOMPRESS_ZSTD, 4);
+	zc_put_le(chdr + 8, 12, 8);
+	zc_put_le(chdr + 16, 1, 8);
+	sec = zc_obj_section_at(&obj, s_zstd);
+	zc_buf_append(&sec->data, chdr, sizeof(chdr));
+	sec->size = sec->data.length;
+
+	CHECK_I64(zc_elf_expand(&obj, "exp.o", &diag), 0);
+	sec = zc_obj_section_at(&obj, s_zlib);
+	CHECK_U64(sec->flags & ZC_SHF_COMPRESSED, 0);
+	CHECK_U64(sec->align, 4);
+	CHECK_U64(sec->size, 12);
+	CHECK(memcmp(sec->data.data, "abcabcabcabc", 12U) == 0);
+	/* Guard: ZSTD section stays compressed. */
+	sec = zc_obj_section_at(&obj, s_zstd);
+	CHECK((sec->flags & ZC_SHF_COMPRESSED) != 0);
+	zc_obj_free(&obj);
+
+	/* 10. zc_elf_expand: huge ch_size fails cleanly without crashing. */
+	zc_obj_init(&obj, &zc_target_x86_64);
+	s_huge = zc_obj_add_section(&obj, ".debug_huge", ZC_SHT_PROGBITS, ZC_SHF_COMPRESSED, 1, 0);
+	memset(chdr, 0, sizeof(chdr));
+	zc_put_le(chdr + 0, ZC_ELFCOMPRESS_ZLIB, 4);
+	zc_put_le(chdr + 8, UINT64_C(0xffffffffffffffff), 8);
+	zc_put_le(chdr + 16, 1, 8);
+	sec = zc_obj_section_at(&obj, s_huge);
+	zc_buf_append(&sec->data, chdr, sizeof(chdr));
+	zc_buf_append(&sec->data, z_fixed, sizeof(z_fixed));
+	sec->size = sec->data.length;
+	CHECK_I64(zc_elf_expand(&obj, "huge.o", &diag), -1);
+	zc_obj_free(&obj);
+
+	fclose(log);
+}
+
 int
 main(void)
 {
@@ -2204,6 +2357,7 @@ main(void)
 	test_link_order();
 	test_compressed();
 	test_compressed_rel();
+	test_inflate_and_expand();
 	test_map_with_relocatable();
 	test_whole_archive();
 	test_export_list();

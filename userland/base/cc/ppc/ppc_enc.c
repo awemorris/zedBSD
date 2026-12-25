@@ -1264,6 +1264,110 @@ ppc_as_fill_code(
 /*
  * The assembler part of the 32-bit PowerPC.
  */
+/* Tells whether a 32-bit PowerPC relocation type requires its target symbol to have type STT_TLS. */
+static int
+p32_as_is_tls_reloc(
+	uint32_t type)
+{
+	/* TLS relocations on ppc32 (marks the TLS symbol, never __tls_get_addr). */
+	switch (type) {
+	case ZC_R_PPC_TLS:
+	case ZC_R_PPC_DTPMOD32:
+	case ZC_R_PPC_TPREL16:
+	case ZC_R_PPC_TPREL16_LO:
+	case ZC_R_PPC_TPREL16_HI:
+	case ZC_R_PPC_TPREL16_HA:
+	case ZC_R_PPC_TPREL32:
+	case ZC_R_PPC_DTPREL16:
+	case ZC_R_PPC_DTPREL16_LO:
+	case ZC_R_PPC_DTPREL16_HI:
+	case ZC_R_PPC_DTPREL16_HA:
+	case ZC_R_PPC_DTPREL32:
+	case ZC_R_PPC_GOT_TLSGD16:
+	case ZC_R_PPC_GOT_TLSGD16_LO:
+	case ZC_R_PPC_GOT_TLSGD16_HI:
+	case ZC_R_PPC_GOT_TLSGD16_HA:
+	case ZC_R_PPC_GOT_TLSLD16:
+	case ZC_R_PPC_GOT_TLSLD16_LO:
+	case ZC_R_PPC_GOT_TLSLD16_HI:
+	case ZC_R_PPC_GOT_TLSLD16_HA:
+	case ZC_R_PPC_GOT_TPREL16:
+	case ZC_R_PPC_GOT_TPREL16_LO:
+	case ZC_R_PPC_GOT_TPREL16_HI:
+	case ZC_R_PPC_GOT_TPREL16_HA:
+	case ZC_R_PPC_TLSGD:
+	case ZC_R_PPC_TLSLD:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether a 64-bit PowerPC relocation type requires its target symbol to have type STT_TLS. */
+static int
+p64_as_is_tls_reloc(
+	uint32_t type)
+{
+	/* TLS relocations on ppc64 (marks the TLS symbol, never __tls_get_addr). */
+	switch (type) {
+	case ZC_R_PPC64_TLS:
+	case ZC_R_PPC64_DTPMOD64:
+	case ZC_R_PPC64_TPREL16:
+	case ZC_R_PPC64_TPREL16_LO:
+	case ZC_R_PPC64_TPREL16_HI:
+	case ZC_R_PPC64_TPREL16_HA:
+	case ZC_R_PPC64_TPREL64:
+	case ZC_R_PPC64_DTPREL16:
+	case ZC_R_PPC64_DTPREL16_LO:
+	case ZC_R_PPC64_DTPREL16_HI:
+	case ZC_R_PPC64_DTPREL16_HA:
+	case ZC_R_PPC64_DTPREL64:
+	case ZC_R_PPC64_GOT_TLSGD16:
+	case ZC_R_PPC64_GOT_TLSGD16_LO:
+	case ZC_R_PPC64_GOT_TLSGD16_HI:
+	case ZC_R_PPC64_GOT_TLSGD16_HA:
+	case ZC_R_PPC64_GOT_TLSLD16:
+	case ZC_R_PPC64_GOT_TLSLD16_LO:
+	case ZC_R_PPC64_GOT_TLSLD16_HI:
+	case ZC_R_PPC64_GOT_TLSLD16_HA:
+	case ZC_R_PPC64_GOT_TPREL16_DS:
+	case ZC_R_PPC64_GOT_TPREL16_LO_DS:
+	case ZC_R_PPC64_GOT_TPREL16_HI:
+	case ZC_R_PPC64_GOT_TPREL16_HA:
+	case ZC_R_PPC64_GOT_DTPREL16_DS:
+	case ZC_R_PPC64_GOT_DTPREL16_LO_DS:
+	case ZC_R_PPC64_GOT_DTPREL16_HI:
+	case ZC_R_PPC64_GOT_DTPREL16_HA:
+	case ZC_R_PPC64_TPREL16_DS:
+	case ZC_R_PPC64_TPREL16_LO_DS:
+	case ZC_R_PPC64_TPREL16_HIGHER:
+	case ZC_R_PPC64_TPREL16_HIGHERA:
+	case ZC_R_PPC64_TPREL16_HIGHEST:
+	case ZC_R_PPC64_TPREL16_HIGHESTA:
+	case ZC_R_PPC64_DTPREL16_DS:
+	case ZC_R_PPC64_DTPREL16_LO_DS:
+	case ZC_R_PPC64_DTPREL16_HIGHER:
+	case ZC_R_PPC64_DTPREL16_HIGHERA:
+	case ZC_R_PPC64_DTPREL16_HIGHEST:
+	case ZC_R_PPC64_DTPREL16_HIGHESTA:
+	case ZC_R_PPC64_TLSGD:
+	case ZC_R_PPC64_TLSLD:
+	case ZC_R_PPC64_TPREL16_HIGH:
+	case ZC_R_PPC64_TPREL16_HIGHA:
+	case ZC_R_PPC64_DTPREL16_HIGH:
+	case ZC_R_PPC64_DTPREL16_HIGHA:
+	case ZC_R_PPC64_TPREL34:
+	case ZC_R_PPC64_DTPREL34:
+	case ZC_R_PPC64_GOT_TLSGD_PCREL34:
+	case ZC_R_PPC64_GOT_TLSLD_PCREL34:
+	case ZC_R_PPC64_GOT_TPREL_PCREL34:
+	case ZC_R_PPC64_GOT_DTPREL_PCREL34:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 const struct as_target_ops p32_as_target_ops = {
 	&zc_target_ppc32,
 	"#",
@@ -1274,7 +1378,8 @@ const struct as_target_ops p32_as_target_ops = {
 	p32_as_data_reloc,
 	ppc_as_fill_code,
 	0,
-	NULL
+	NULL,
+	p32_as_is_tls_reloc
 };
 
 /*
@@ -1290,7 +1395,8 @@ const struct as_target_ops p64_as_target_ops = {
 	p64_as_data_reloc,
 	ppc_as_fill_code,
 	0,
-	NULL
+	NULL,
+	p64_as_is_tls_reloc
 };
 
 /*

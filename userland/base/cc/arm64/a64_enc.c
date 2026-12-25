@@ -93,6 +93,7 @@ static int a64_waiting_tlsdesccall(struct as_ctx *ctx, int take);
 static int a64_directive_variant_pcs(struct as_ctx *ctx, struct as_lexer *lex);
 static uint32_t a64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int a64_as_fill_code(unsigned char *out, size_t size);
+static int a64_as_is_tls_reloc(uint32_t type);
 static int a64_system_register_lookup(const char *name, unsigned *value);
 static int a64_system_operation_lookup(const char *mnemonic, const char *name, unsigned *value);
 static int a64_parse_system_operation(struct as_ctx *ctx, struct as_lexer *lex, const char *mnemonic, const char *written, struct a64_asm_operand *operand);
@@ -2041,8 +2042,57 @@ const struct as_target_ops a64_as_target_ops = {
 	a64_as_data_reloc,
 	a64_as_fill_code,
 	0,
-	NULL
+	NULL,
+	a64_as_is_tls_reloc
 };
+
+/* Tells whether an arm64 relocation type requires its target symbol to have type STT_TLS. */
+static int
+a64_as_is_tls_reloc(
+	uint32_t type)
+{
+	/* TLSGD, TLSLD (including DTPREL 529..537), TLSIE, TLSLE, TLSDESC 562..564 and 569 (call marker). Excludes :got: and plain data. */
+	switch (type) {
+	case ZC_R_AARCH64_TLSGD_ADR_PREL21:
+	case ZC_R_AARCH64_TLSGD_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSGD_ADD_LO12_NC:
+	case ZC_R_AARCH64_TLSLD_ADD_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSLD_LDST8_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSLD_LDST16_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSLD_LDST32_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSLD_LDST64_DTPREL_LO12:
+	case ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
+	case ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSIE_LD_GOTTPREL_PREL19:
+	case ZC_R_AARCH64_TLSLE_MOVW_TPREL_G2:
+	case ZC_R_AARCH64_TLSLE_MOVW_TPREL_G1:
+	case ZC_R_AARCH64_TLSLE_MOVW_TPREL_G1_NC:
+	case ZC_R_AARCH64_TLSLE_MOVW_TPREL_G0:
+	case ZC_R_AARCH64_TLSLE_MOVW_TPREL_G0_NC:
+	case ZC_R_AARCH64_TLSLE_ADD_TPREL_HI12:
+	case ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12:
+	case ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSLE_LDST8_TPREL_LO12:
+	case ZC_R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSLE_LDST16_TPREL_LO12:
+	case ZC_R_AARCH64_TLSLE_LDST16_TPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSLE_LDST32_TPREL_LO12:
+	case ZC_R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSLE_LDST64_TPREL_LO12:
+	case ZC_R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSDESC_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSDESC_LD64_LO12:
+	case ZC_R_AARCH64_TLSDESC_ADD_LO12:
+	case ZC_R_AARCH64_TLSDESC_CALL:
+	case ZC_R_AARCH64_TLS_DTPMOD64:
+	case ZC_R_AARCH64_TLS_DTPREL64:
+	case ZC_R_AARCH64_TLS_TPREL64:
+	case ZC_R_AARCH64_TLSDESC:
+		return 1;
+	default:
+		return 0;
+	}
+}
 
 static const struct a64_form *a64_find_form(const struct a64_asm_inst *inst, const char *mnemonic, unsigned *condition);
 static int a64_operand_matches(const struct a64_asm_operand *operand, unsigned form_operand, unsigned scale_log2);
@@ -2448,6 +2498,7 @@ a64_parse_operand(
 	int number;
 	int amount_follows;
 	int bare;
+	int is_set;
 
 	literal = (place & A64_PLACE_LITERAL) != 0;
 	number = (place & A64_PLACE_NUMBER) != 0;
@@ -2528,13 +2579,13 @@ a64_parse_operand(
 		follower = a64_follower(lex, &token);
 		amount_follows = a64_amount_follows(lex, &token);
 
-		/* Whether an upper case condition or barrier word outside its own place is a keyword rather than a symbol. */
+		/* Whether a condition or barrier word outside its own place is a keyword rather than a .set symbol. */
+		is_set = a64_names_set_symbol(ctx, &token);
 		keyword = 1;
-		if (upper) {
+		if (upper)
 			keyword = a64_ends_operand(follower);
-			if (keyword && a64_names_set_symbol(ctx, &token))
-				keyword = 0;
-		}
+		if (keyword && is_set)
+			keyword = 0;
 
 		/* A register, read even when .set has defined its upper case name, but not before an operator. */
 		entry = a64_register_lookup(name, token.length);
@@ -2577,7 +2628,7 @@ a64_parse_operand(
 		     a64_shift_names[index] != NULL;
 		     index++) {
 			different = strcmp(name, a64_shift_names[index]);
-			if (different == 0 && upper && !amount_follows)
+			if (different == 0 && !amount_follows && (upper || is_set))
 				different = 1;
 			if (different == 0) {
 				as_lex_next(lex, &token);
@@ -2596,7 +2647,7 @@ a64_parse_operand(
 		     a64_extend_names[index] != NULL;
 		     index++) {
 			different = strcmp(name, a64_extend_names[index]);
-			if (different == 0 && upper && number)
+			if (different == 0 && (place & A64_PLACE_EXTEND) == 0 && ((!upper && is_set) || (upper && number)))
 				different = 1;
 			if (different == 0) {
 				as_lex_next(lex, &token);
@@ -5827,6 +5878,8 @@ a64_operand_place(
 			place |= A64_PLACE_CONDITION;
 		if (form->operands[index] == A64F_BARRIER)
 			place |= A64_PLACE_BARRIER;
+		if (form->operands[index] == A64F_EXTEND || form->operands[index] == A64F_EXTEND_OPT)
+			place |= A64_PLACE_EXTEND;
 
 		/* The numbers of svc, brk, hint, clrex, msr and tbz, where no keyword is read. */
 		field = form->fields[index];

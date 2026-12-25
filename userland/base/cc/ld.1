@@ -1324,6 +1324,24 @@ inputs leave undefined
 is always in effect), and changes nothing for an executable, which always has to
 define what it uses, or for a relocatable output.
 .TP
+.BI \-\-wrap= symbol
+.TQ
+.BI \-\-wrap " symbol"
+Use a wrapper function for
+.IR symbol .
+Any undefined reference to
+.I symbol
+is resolved to
+.BI __wrap_ symbol ,
+and any undefined reference to
+.BI __real_ symbol
+is resolved to
+.IR symbol .
+Definitions of
+.I symbol
+and references to it within the object that defines it are unchanged.
+This option may be given more than once.
+.TP
 .B \-\-fatal\-warnings
 .TQ
 .B \-\-no\-fatal\-warnings

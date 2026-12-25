@@ -79,7 +79,7 @@ main(
 		if (strcmp(word, "--version") == 0) {
 			identity = 1;
 		} else if (strncmp(word, "--target=", 9) == 0) {
-			target = zc_target_find(word + 9);
+			target = zc_target_find_triple(word + 9);
 			if (target == NULL) {
 				zc_error(&diag, NULL, "unknown target `%s'", word + 9);
 				return 2;
@@ -554,6 +554,7 @@ usage(void)
 	fprintf(stderr, "          [--as-needed] [--no-as-needed] [--push-state] [--pop-state] [-Bstatic] [-Bdynamic]\n");
 	fprintf(stderr, "          [--no-undefined] [--fatal-warnings] [-O level] [-v] [--version]\n");
 	fprintf(stderr, "          [-T script] [-nostdlib]\n");
+	fprintf(stderr, "          [--wrap symbol]...\n");
 }
 
 /* Tells whether a word turns the default library directory off: 1 or 0. */
@@ -611,7 +612,8 @@ takes_next_word(
 		"-o", "-m", "-z", "-h", "-R", "-e", "-u", "-l", "-O", "--library",
 		"-dynamic-linker", "--dynamic-linker", "-soname", "--soname", "-rpath", "--rpath", "-rpath-link", "--rpath-link",
 		"-hash-style", "--hash-style", "-version-script", "--version-script",
-		"-export-dynamic-symbol-list", "--export-dynamic-symbol-list", "-Map", "--Map", "-entry", "--entry", "-undefined", "--undefined"
+		"-export-dynamic-symbol-list", "--export-dynamic-symbol-list", "-Map", "--Map", "-entry", "--entry", "-undefined", "--undefined",
+		"-wrap", "--wrap"
 	};
 	size_t index;
 	int differs;

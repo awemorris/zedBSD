@@ -514,7 +514,7 @@ static int a64_vec_parse_lane(struct as_ctx *ctx, struct as_lexer *lex, unsigned
 static int a64_vec_is_general(const struct a64_asm_operand *operand, unsigned size);
 static int a64_vec_put_element(uint32_t *word, const struct a64_asm_operand *operand, unsigned n);
 static int a64_vec_parse_list(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
-static int a64_vec_parse_listed(struct as_ctx *ctx, struct as_lexer *lex, unsigned *number, unsigned *t);
+static int a64_vec_parse_listed(struct as_ctx *ctx, struct as_lexer *lex, unsigned *number, unsigned *t, int *upper_arr);
 static void a64_vec_put_imm8(uint32_t *word, unsigned imm8);
 static int a64_vec_parse_msl(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 static void a64_vec_put_load_lane(uint32_t *word, const struct a64_asm_operand *operand, unsigned n);
@@ -1351,12 +1351,14 @@ a64_vec_parse_list(
 	unsigned lane;
 	unsigned t;
 	unsigned next_t;
+	int upper_arr;
+	int next_upper;
 	int accepted;
 	int status;
 
 	/* The caller has seen the '{'. */
 	as_lex_next(lex, &token);
-	status = a64_vec_parse_listed(ctx, lex, &first, &t);
+	status = a64_vec_parse_listed(ctx, lex, &first, &t, &upper_arr);
 	if (status != 0)
 		return -1;
 	count = 1;
@@ -1364,10 +1366,10 @@ a64_vec_parse_list(
 	/* A range names its first and last register; otherwise the registers are listed with commas. */
 	accepted = as_lex_accept(lex, '-');
 	if (accepted) {
-		status = a64_vec_parse_listed(ctx, lex, &number, &next_t);
+		status = a64_vec_parse_listed(ctx, lex, &number, &next_t, &next_upper);
 		if (status != 0)
 			return -1;
-		if (next_t != t) {
+		if (next_t != t || next_upper != upper_arr) {
 			zc_error(as_diag(ctx), as_location(ctx), "the registers of a list must have one arrangement");
 			return -1;
 		}
@@ -1381,10 +1383,10 @@ a64_vec_parse_list(
 			accepted = as_lex_accept(lex, ',');
 			if (!accepted)
 				break;
-			status = a64_vec_parse_listed(ctx, lex, &number, &next_t);
+			status = a64_vec_parse_listed(ctx, lex, &number, &next_t, &next_upper);
 			if (status != 0)
 				return -1;
-			if (next_t != t) {
+			if (next_t != t || next_upper != upper_arr) {
 				zc_error(as_diag(ctx), as_location(ctx), "the registers of a list must have one arrangement");
 				return -1;
 			}
@@ -1436,9 +1438,11 @@ a64_vec_parse_listed(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	unsigned *number,
-	unsigned *t)
+	unsigned *t,
+	int *upper_arr)
 {
 	struct as_token token;
+	char last_char;
 	int found;
 	int status;
 
@@ -1453,6 +1457,12 @@ a64_vec_parse_listed(
 		zc_error(as_diag(ctx), as_location(ctx), "expected a vector register in the list");
 		return -1;
 	}
+
+	/* Records whether the arrangement letter is uppercase so mixed-case lists are refused. */
+	last_char = token.text[token.length - 1U];
+	*upper_arr = 0;
+	if (last_char >= 'A' && last_char <= 'Z')
+		*upper_arr = 1;
 
 	/* Succeeded: the register of the list. */
 	return 0;
