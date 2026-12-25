@@ -8,7 +8,8 @@ set -u
 cd "$(dirname -- "$0")/.."
 root=$(pwd)
 browser=${BROWSER:-$root/build/browser-linux/bin/browser}
-work=${1:-$root/build/tmp/browser-xml-doctype-entity}
+mkdir -p "$root/build/tmp" || exit 1
+work=${1:-$(mktemp -d "$root/build/tmp/browser-xml-doctype-entity.XXXXXX")}
 [ -x "$browser" ] || { echo "browser-xml-doctype-entity-host-test: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
 
@@ -42,6 +43,41 @@ T('entity cycle rejected', function () {
 T('entity expansion cap', function () {
   var d = xp('<!DOCTYPE r [<!ENTITY a "0123456789"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;"><!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;"><!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;"><!ENTITY e "&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;">]><r>&e;</r>');
   return d.getElementsByTagName('parsererror').length;
+});
+T('entity empty nested cap', function () {
+  var decls = ['<!ENTITY e0 "">'];
+  for (var i = 1; i <= 9; i++) {
+    var prev = '&e' + (i - 1) + ';';
+    decls.push('<!ENTITY e' + i + ' "' + prev.repeat(10) + '">');
+  }
+  var d = xp('<!DOCTYPE r [' + decls.join('') + ']><r>&e9;</r>');
+  return d.getElementsByTagName('parsererror').length;
+});
+T('entity markup element', function () {
+  var d = xp('<!DOCTYPE r [<!ENTITY e "<b>x</b>y">]><r>&e;</r>');
+  var r = d.documentElement;
+  return [r.childNodes.length, r.firstChild.nodeName, r.firstChild.textContent, r.lastChild.data].join('|');
+});
+T('entity charref markup and comment', function () {
+  var d = xp('<!DOCTYPE r [<!ENTITY e "&#60;b/>"><!ENTITY c "<!--hi-->">]><r>&e;&c;</r>');
+  var r = d.documentElement;
+  return [r.childNodes.length, r.firstChild.nodeName, r.lastChild.nodeType, r.lastChild.data].join('|');
+});
+T('entity unclosed rejected', function () {
+  var d = xp('<!DOCTYPE r [<!ENTITY u "<b>">]><r>&u;</b></r>');
+  return d.getElementsByTagName('parsererror').length;
+});
+T('entity lt in attr rejected', function () {
+  var d = xp('<!DOCTYPE r [<!ENTITY a "&#60;">]><r k="&a;"/>');
+  return d.getElementsByTagName('parsererror').length;
+});
+T('partial before start-tag error', function () {
+  var d1 = xp('<r><a>1</a><b k="&z;"></b></r>'), r1 = d1.documentElement;
+  var d2 = xp('<r><p:a/></r>'), r2 = d2.documentElement;
+  return [
+    r1.nodeName, r1.childNodes.length, r1.firstChild.nodeName, r1.childNodes[1].nodeName, r1.childNodes[1].textContent,
+    r2.nodeName, r2.childNodes.length, r2.firstChild.nodeName
+  ].join('|');
 });
 T('entity external ignored', function () {
   var d = xp('<!DOCTYPE r [<!ENTITY ext SYSTEM "file:///etc/passwd">]><r>&ext;</r>');
@@ -84,6 +120,12 @@ cat > "$work/expected" <<'EXPECTED'
 @@ entity nested and first wins = "[ok]"
 @@ entity cycle rejected = 1
 @@ entity expansion cap = 1
+@@ entity empty nested cap = 1
+@@ entity markup element = "2|b|x|y"
+@@ entity charref markup and comment = "2|b|8|hi"
+@@ entity unclosed rejected = 1
+@@ entity lt in attr rejected = 1
+@@ partial before start-tag error = "r|2|parsererror|a|1|r|1|parsererror"
 @@ entity external ignored = 1
 @@ bad partial root = "a||1|2|parsererror"
 @@ bad no root = "html|http://www.w3.org/1999/xhtml|1|1|body"

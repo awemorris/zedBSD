@@ -15,9 +15,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Internal DOCTYPE node kind shared with xml/parser.c without changing xml.h. */
-#define XML_DOCTYPE	(XML_PI + 1)
-
 /* One conversion roots its owning Document, pending node and temporary native name/value strings. */
 struct xml_projection {
 	struct vm_heap *heap;

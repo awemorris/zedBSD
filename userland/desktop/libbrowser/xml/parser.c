@@ -20,11 +20,11 @@
 #define XML_ATTRIBUTES_MAX	1024U
 /* A prefix is looked for in the declarations in scope, so their number is bounded too. */
 #define XML_DECLARATIONS_MAX	256U
-/* Internal DOCTYPE node kind shared with xml/dom.c without changing xml.h. */
-#define XML_DOCTYPE		(XML_PI + 1)
-/* Total expanded UTF-16 units and nesting depth allowed for internal general entities. */
+/* Total expanded UTF-16 units, expansion count, nesting depth, and hash buckets for internal general entities. */
 #define XML_ENTITY_EXPAND_MAX	65536U
+#define XML_ENTITY_EXPANSIONS_MAX 4096U
 #define XML_ENTITY_DEPTH_MAX	32U
+#define XML_ENTITY_BUCKETS	256U
 
 /* One general entity declared in the document's internal DTD subset. */
 struct xml_entity {
@@ -38,15 +38,18 @@ struct xml_entity {
 struct xml_parser {
 	struct xml_document *document;
 	struct xml_node *open;
+	struct xml_node *entity_floor;
 	size_t offset;
 	unsigned depth;
+	unsigned entity_depth;
 	int root_seen;
 	struct xml_units doctype;
 	int doctype_seen;
 	int xhtml_nbsp;
 	unsigned flags;
-	struct xml_entity *entities;
+	struct xml_entity *entity_buckets[XML_ENTITY_BUCKETS];
 	size_t entity_expanded;
+	size_t entity_expansions;
 };
 
 static int xml_decode(struct wb_units *units, const unsigned char *bytes, size_t length);
@@ -63,11 +66,14 @@ static int xml_ascii(struct xml_units units, const char *text, int fold);
 static int xml_literal(struct xml_document *document, const char *text, struct xml_units *units);
 static int xml_copy(struct xml_document *document, const struct wb_units *input, struct xml_units *units);
 static int xml_name(struct xml_parser *parser, struct xml_units *name, struct xml_units *prefix, struct xml_units *local);
-static int xml_reference(struct xml_parser *parser, struct wb_units *units);
+static int xml_reference(struct xml_parser *parser, struct wb_units *units, int in_attr, struct xml_entity **deferred);
+static unsigned xml_entity_hash(struct xml_units name);
 static struct xml_entity *xml_entity_find(const struct xml_parser *parser, struct xml_units name);
-static int xml_entity_expand(struct xml_parser *parser, struct xml_entity *entity, struct wb_units *units, unsigned depth);
+static int xml_entity_expand_attr(struct xml_parser *parser, struct xml_entity *entity, struct wb_units *units, unsigned depth);
+static int xml_entity_parse_content(struct xml_parser *parser, struct xml_entity *entity);
 static int xml_entity_value(struct xml_parser *parser, struct xml_units *value);
 static int xml_internal_subset(struct xml_parser *parser);
+static void xml_node_detach_last(struct xml_node *parent, struct xml_node *node);
 static int xml_value(struct xml_parser *parser, struct xml_units *value, int declaration);
 static int xml_node_create(struct xml_parser *parser, int type, struct xml_node **out);
 static int xml_attribute_read(struct xml_parser *parser, struct xml_node *node);
@@ -160,7 +166,11 @@ xml_document_parse_flags(
 	if (status != 0) {
 		error->offset = parser.offset;
 		error->status = status;
-		xml_document_destroy(made);
+		if ((flags & XML_PARSE_PARTIAL) != 0U && status != ENOMEM) {
+			*document = made;
+		} else {
+			xml_document_destroy(made);
+		}
 		return status;
 	}
 
@@ -690,13 +700,16 @@ xml_name(
 	return 0;
 }
 
-/* Expands only actual predefined or legal numeric XML references into an owning temporary value. */
+/* Expands predefined/numeric XML references, or general entities (inline for attributes, deferred for content markup). */
 static int
 xml_reference(
 	struct xml_parser *parser,
-	struct wb_units *units)
+	struct wb_units *units,
+	int in_attr,
+	struct xml_entity **deferred)
 {
 	struct xml_units name;
+	struct xml_entity *entity;
 	const uint16_t *input;
 	size_t length;
 	size_t start;
@@ -710,6 +723,8 @@ xml_reference(
 	int status;
 
 	/* The caller points at an actual ampersand in character data or an attribute value. */
+	if (deferred != NULL)
+		*deferred = NULL;
 	input = parser->document->input.data;
 	length = parser->document->input.length;
 	parser->offset++;
@@ -761,7 +776,7 @@ xml_reference(
 		if (!legal)
 			return EINVAL;
 	} else {
-		/* Named references must match exactly one of XML's five predefined entities. */
+		/* Named references match predefined entities, XHTML nbsp, or declared internal general entities. */
 		start = parser->offset;
 		while (parser->offset < length && input[parser->offset] != ';')
 			parser->offset++;
@@ -789,13 +804,15 @@ xml_reference(
 		if (matched)
 			point = 0xa0U;
 		if (point == 0) {
-			struct xml_entity *entity;
-
 			entity = xml_entity_find(parser, name);
 			if (entity == NULL)
 				return EINVAL;
 			parser->offset++;
-			status = xml_entity_expand(parser, entity, units, 0U);
+			if (!in_attr && deferred != NULL) {
+				*deferred = entity;
+				return 0;
+			}
+			status = xml_entity_expand_attr(parser, entity, units, 0U);
 			return status;
 		}
 	}
@@ -808,17 +825,34 @@ xml_reference(
 	return status;
 }
 
-/* Looks up a declared internal general entity by exact name. */
+/* Computes a hash bucket for an entity name. */
+static unsigned
+xml_entity_hash(
+	struct xml_units name)
+{
+	unsigned hash;
+	size_t index;
+
+	hash = 2166136261U;
+	for (index = 0; index < name.length; index++) {
+		hash ^= name.data[index];
+		hash *= 16777619U;
+	}
+	return hash % XML_ENTITY_BUCKETS;
+}
+
+/* Looks up a declared internal general entity by exact name in O(1) average time. */
 static struct xml_entity *
 xml_entity_find(
 	const struct xml_parser *parser,
 	struct xml_units name)
 {
 	struct xml_entity *entity;
+	unsigned bucket;
 	int same;
 
-	/* First declaration wins in XML 1.0, and the list preserves declaration order. */
-	for (entity = parser->entities; entity != NULL; entity = entity->next) {
+	bucket = xml_entity_hash(name);
+	for (entity = parser->entity_buckets[bucket]; entity != NULL; entity = entity->next) {
 		same = xml_equal(entity->name, name);
 		if (same)
 			return entity;
@@ -826,9 +860,9 @@ xml_entity_find(
 	return NULL;
 }
 
-/* Expands an internal general entity's replacement text, rejecting cycles and excessive growth. */
+/* Expands an internal general entity inside an attribute value, rejecting cycles, '<', and budget overflow. */
 static int
-xml_entity_expand(
+xml_entity_expand_attr(
 	struct xml_parser *parser,
 	struct xml_entity *entity,
 	struct wb_units *units,
@@ -847,16 +881,23 @@ xml_entity_expand(
 	int digits;
 	int status;
 
-	/* Rejects self-references, mutual cycles, and excessive nesting depth. */
+	/* Rejects self-references, mutual cycles, excessive nesting, and excessive expansion count. */
 	if (entity->expanding || depth >= XML_ENTITY_DEPTH_MAX)
 		return EINVAL;
+	if (parser->entity_expansions >= XML_ENTITY_EXPANSIONS_MAX)
+		return EOVERFLOW;
+	parser->entity_expansions++;
 	entity->expanding = 1;
 	data = entity->value.data;
 	length = entity->value.length;
 	status = 0;
 
-	/* Copies literal characters and expands nested entity references within the expansion budget. */
+	/* Copies literal characters (rejecting '<') and expands nested entity references within budget. */
 	for (index = 0; index < length && status == 0; ) {
+		if (data[index] == '<') {
+			status = EINVAL;
+			break;
+		}
 		if (data[index] != '&') {
 			if (parser->entity_expanded >= XML_ENTITY_EXPAND_MAX) {
 				status = EOVERFLOW;
@@ -950,9 +991,92 @@ xml_entity_expand(
 			status = EINVAL;
 			break;
 		}
-		status = xml_entity_expand(parser, nested, units, depth + 1U);
+		status = xml_entity_expand_attr(parser, nested, units, depth + 1U);
 	}
 	entity->expanding = 0;
+	return status;
+}
+
+/* Parses an internal general entity's replacement text as XML content (XML 1.0 4.4.2 Included). */
+static int
+xml_entity_parse_content(
+	struct xml_parser *parser,
+	struct xml_entity *entity)
+{
+	struct wb_units saved_input;
+	struct xml_node *saved_floor;
+	struct xml_node *entry_open;
+	size_t saved_offset;
+	int matched;
+	int status;
+
+	/* Enforces cycle detection, nesting depth, expansion count, and total expanded unit budgets. */
+	if (entity->expanding || parser->entity_depth >= XML_ENTITY_DEPTH_MAX)
+		return EINVAL;
+	if (parser->entity_expansions >= XML_ENTITY_EXPANSIONS_MAX)
+		return EOVERFLOW;
+	if (entity->value.length > XML_ENTITY_EXPAND_MAX - parser->entity_expanded)
+		return EOVERFLOW;
+	parser->entity_expansions++;
+	parser->entity_expanded += entity->value.length;
+
+	/* Temporarily points the parser's input view at the arena-owned entity replacement text. */
+	saved_input = parser->document->input;
+	saved_offset = parser->offset;
+	saved_floor = parser->entity_floor;
+	entry_open = parser->open;
+
+	parser->document->input.data = (uint16_t *)entity->value.data;
+	parser->document->input.length = entity->value.length;
+	parser->offset = 0;
+	parser->entity_floor = entry_open;
+	parser->entity_depth++;
+	entity->expanding = 1;
+
+	/* Parses content markup inside the entity; any element opened here must close before EOF. */
+	status = 0;
+	while (status == 0 && parser->offset < parser->document->input.length) {
+		if (parser->document->input.data[parser->offset] != '<') {
+			status = xml_text(parser);
+			continue;
+		}
+		matched = xml_at(parser, "<!--");
+		if (matched) {
+			parser->offset += 4U;
+			status = xml_delimited(parser, XML_COMMENT, "-->");
+			continue;
+		}
+		matched = xml_at(parser, "<![CDATA[");
+		if (matched) {
+			parser->offset += 9U;
+			status = xml_delimited(parser, XML_CDATA, "]]>");
+			continue;
+		}
+		matched = xml_at(parser, "<?");
+		if (matched) {
+			status = xml_instruction(parser);
+			continue;
+		}
+		matched = xml_at(parser, "</");
+		if (matched) {
+			status = xml_end(parser);
+			continue;
+		}
+		matched = xml_at(parser, "<!");
+		if (matched) {
+			status = EINVAL;
+			break;
+		}
+		status = xml_start(parser);
+	}
+	if (status == 0 && parser->open != entry_open)
+		status = EINVAL;
+
+	entity->expanding = 0;
+	parser->entity_depth--;
+	parser->entity_floor = saved_floor;
+	parser->document->input = saved_input;
+	parser->offset = saved_offset;
 	return status;
 }
 
@@ -1007,7 +1131,7 @@ xml_value(
 			}
 
 			/* Expand the actual reference before committing immutable attribute data. */
-			status = xml_reference(parser, &units);
+			status = xml_reference(parser, &units, 1, NULL);
 		} else {
 			/* Only literal whitespace is replaced with a space in ordinary attribute values. */
 			parser->offset++;
@@ -1304,10 +1428,12 @@ xml_start(
 		return status;
 	status = xml_name(parser, &node->name, &node->prefix, &node->local);
 	if (status != 0)
-		return status;
+		goto fail;
 	if (parser->open->type == XML_DOCUMENT && parser->doctype_seen &&
-	    !xml_equal(node->name, parser->doctype))
-		return EINVAL;
+	    !xml_equal(node->name, parser->doctype)) {
+		status = EINVAL;
+		goto fail;
+	}
 	self_closing = 0;
 	ending = 0;
 
@@ -1330,19 +1456,23 @@ xml_start(
 		}
 
 		/* Another attribute requires actual separating XML whitespace. */
-		if (parser->offset == before_space)
-			return EINVAL;
+		if (parser->offset == before_space) {
+			status = EINVAL;
+			goto fail;
+		}
 		status = xml_attribute_read(parser, node);
 		if (status != 0)
-			return status;
+			goto fail;
 	}
 
 	/* EOF cannot substitute for a required actual markup terminator. */
-	if (!ending)
-		return EINVAL;
+	if (!ending) {
+		status = EINVAL;
+		goto fail;
+	}
 	status = xml_namespaces(parser, node);
 	if (status != 0)
-		return status;
+		goto fail;
 
 	/* The current element's namespace declarations affect only its actual descendant scope. */
 	if (parser->open->type == XML_DOCUMENT)
@@ -1354,6 +1484,32 @@ xml_start(
 
 	/* Succeeded: this complete real tag contributes exactly one stable native element. */
 	return 0;
+
+fail:
+	xml_node_detach_last(parser->open, node);
+	return status;
+}
+
+/* Detaches the last-appended child from parent when a start tag fails to complete. */
+static void
+xml_node_detach_last(
+	struct xml_node *parent,
+	struct xml_node *node)
+{
+	struct xml_node *walk;
+
+	if (parent->first_child == node) {
+		parent->first_child = NULL;
+		parent->last_child = NULL;
+		return;
+	}
+	for (walk = parent->first_child; walk != NULL; walk = walk->next) {
+		if (walk->next == node) {
+			walk->next = NULL;
+			parent->last_child = walk;
+			return;
+		}
+	}
 }
 
 /* Closes only a matching actual qualified element name, preserving XML's case sensitivity. */
@@ -1368,8 +1524,8 @@ xml_end(
 	int ending;
 	int status;
 
-	/* Closing tags cannot close the native document record itself. */
-	if (parser->open->type != XML_ELEMENT)
+	/* Closing tags cannot close the native document record or escape an active entity boundary. */
+	if (parser->open->type != XML_ELEMENT || parser->open == parser->entity_floor)
 		return EINVAL;
 	parser->offset += 2U;
 	status = xml_name(parser, &name, &prefix, &local);
@@ -1435,7 +1591,20 @@ xml_text(
 
 		/* Reference syntax is interpreted only in ordinary XML character and attribute data. */
 		if (unit == '&') {
-			status = xml_reference(parser, &units);
+			struct xml_entity *deferred;
+
+			deferred = NULL;
+			status = xml_reference(parser, &units, 0, &deferred);
+			if (status == 0 && deferred != NULL) {
+				if (units.length > 0U) {
+					status = xml_node_create(parser, XML_TEXT, &node);
+					if (status == 0)
+						status = xml_copy(parser->document, &units, &node->value);
+					units.length = 0;
+				}
+				if (status == 0)
+					status = xml_entity_parse_content(parser, deferred);
+			}
 		} else {
 			parser->offset++;
 			status = wb_units_append(&units, &unit, 1U);
@@ -1447,10 +1616,11 @@ xml_text(
 	}
 
 	/* Only complete accepted character data contributes a native Text record. */
-	if (status == 0)
+	if (status == 0 && units.length > 0U) {
 		status = xml_node_create(parser, XML_TEXT, &node);
-	if (status == 0)
-		status = xml_copy(parser->document, &units, &node->value);
+		if (status == 0)
+			status = xml_copy(parser->document, &units, &node->value);
+	}
 	wb_units_release(&units);
 
 	/* Succeeded or failed: normal processing never retains a temporary growable value. */
@@ -1856,10 +2026,10 @@ xml_internal_subset(
 	struct xml_units local;
 	struct xml_units value;
 	struct xml_entity *entity;
-	struct xml_entity **tail;
 	const uint16_t *input;
 	size_t length;
 	uint16_t quote;
+	unsigned bucket;
 	int param;
 	int public_id;
 	int status;
@@ -1867,9 +2037,6 @@ xml_internal_subset(
 	input = parser->document->input.data;
 	length = parser->document->input.length;
 	parser->offset++;
-	tail = &parser->entities;
-	while (*tail != NULL)
-		tail = &(*tail)->next;
 	while (parser->offset < length) {
 		xml_skip_space(parser);
 		if (parser->offset >= length)
@@ -1933,12 +2100,12 @@ xml_internal_subset(
 					entity = wb_arena_alloc(&parser->document->arena, sizeof(*entity));
 					if (entity == NULL)
 						return ENOMEM;
-					entity->next = NULL;
+					bucket = xml_entity_hash(name);
+					entity->next = parser->entity_buckets[bucket];
 					entity->name = name;
 					entity->value = value;
 					entity->expanding = 0;
-					*tail = entity;
-					tail = &entity->next;
+					parser->entity_buckets[bucket] = entity;
 				}
 				continue;
 			}
