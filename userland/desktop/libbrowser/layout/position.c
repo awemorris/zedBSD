@@ -176,6 +176,8 @@ static int position_fits(const struct layout_box *box, const struct position_blo
 static int position_aligned(int alignment);
 static int position_physical(int alignment, int rtl);
 static int position_self_aligned(int alignment);
+static int position_static_self_x(const struct layout_box *box, const struct css_style *own, layout_unit frame, layout_unit area_width, layout_unit *x);
+static int position_static_self_y(const struct layout_box *box, const struct css_style *own, layout_unit *y);
 static layout_unit position_align(int alignment, int safe, int rtl, layout_unit start, layout_unit end, layout_unit margin_start, layout_unit margin_end, layout_unit size, layout_unit low, layout_unit high);
 static int position_auto_margins(const struct css_style *style, struct layout_box *box, int across, layout_unit room, int rtl);
 static uint32_t position_try_key(const struct css_style *style);
@@ -4039,6 +4041,8 @@ position_place_once(
 		x = box->static_x -
 		    (box->static_x_from_right ? box->static_x_area_width : 0) +
 		    box->margin[CSS_LEFT] + free_width / 2;
+	} else if (position_static_self_x(box, own, frame, area_width, &x)) {
+		/* Self-alignment within a block container's static-position rectangle. */
 	} else if (box->static_x_from_right) {
 		/* A Grid inline-start edge needs the width that was just measured. */
 		x = box->static_x - box->margin[CSS_RIGHT] - (box->width + frame);
@@ -4095,6 +4099,8 @@ placed_x:
 		if (free_height < 0 && (!box->static_unsafe || box->static_y_safe))
 			free_height = 0;
 		y = box->static_y + box->margin[CSS_TOP] + free_height / 2;
+	} else if (position_static_self_y(box, own, &y)) {
+		/* Self-alignment within a zero-height block static-position rectangle. */
 	} else {
 		y = box->static_y + box->margin[CSS_TOP];
 	}
@@ -4170,6 +4176,137 @@ position_self_aligned(
 {
 	return alignment != CSS_ALIGN_AUTO && alignment != CSS_ALIGN_NORMAL && alignment != CSS_ALIGN_STRETCH &&
 	    alignment != CSS_ALIGN_ANCHOR_CENTER;
+}
+
+/* Aligns an auto-inset box horizontally within its block parent's static-position rectangle. */
+static int
+position_static_self_x(
+	const struct layout_box *box,
+	const struct css_style *own,
+	layout_unit frame,
+	layout_unit area_width,
+	layout_unit *x)
+{
+	const struct layout_box *parent;
+	layout_unit static_width;
+	layout_unit static_left;
+	layout_unit free_width;
+	int align;
+	int parent_rtl;
+	int self_rtl;
+	int safe;
+
+	/* Only horizontal block static positions, not top-layer or flex/grid children. */
+	if (layout_in_top_layer(box))
+		return 0;
+	if (!position_self_aligned(own->justify_self))
+		return 0;
+	parent = box->parent;
+	while (parent != NULL && parent->kind == LAYOUT_INLINE)
+		parent = parent->parent;
+	if (parent != NULL) {
+		if (parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			return 0;
+		if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID)
+			return 0;
+	}
+
+	/* Resolves logical alignment against the parent's direction (or the box's own for self-start/self-end). */
+	parent_rtl = parent != NULL && parent->style->direction == CSS_DIRECTION_RTL;
+	self_rtl = own->direction == CSS_DIRECTION_RTL;
+	if (own->justify_self == CSS_ALIGN_SELF_START || own->justify_self == CSS_ALIGN_SELF_END)
+		align = position_physical(own->justify_self, self_rtl);
+	else
+		align = position_physical(own->justify_self, parent_rtl);
+
+	/* The block static-position rectangle is as wide as the parent block's content box. */
+	static_width = parent != NULL ? parent->width : area_width;
+	static_left = box->static_x - (box->static_x_from_right ? static_width : 0);
+	free_width = static_width - box->margin[CSS_LEFT] - (box->width + frame) - box->margin[CSS_RIGHT];
+	safe = (own->flex_keywords & 0x1000u) != 0;
+
+	/* Places the box at the center, right, or left of the static-position rectangle. */
+	if (align == CSS_ALIGN_CENTER) {
+		if (free_width < 0 && safe)
+			*x = parent_rtl ? static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame) : static_left + box->margin[CSS_LEFT];
+		else
+			*x = static_left + box->margin[CSS_LEFT] + free_width / 2;
+		return 1;
+	}
+	if (align == CSS_ALIGN_RIGHT) {
+		if (free_width < 0 && safe && !parent_rtl)
+			*x = static_left + box->margin[CSS_LEFT];
+		else
+			*x = static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame);
+		return 1;
+	}
+	if (align == CSS_ALIGN_LEFT) {
+		if (free_width < 0 && safe && parent_rtl)
+			*x = static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame);
+		else
+			*x = static_left + box->margin[CSS_LEFT];
+		return 1;
+	}
+
+	/* Succeeded: alignment does not move the box from its static position. */
+	return 0;
+}
+
+/* Aligns an auto-inset box vertically within its zero-height block static-position rectangle. */
+static int
+position_static_self_y(
+	const struct layout_box *box,
+	const struct css_style *own,
+	layout_unit *y)
+{
+	const struct layout_box *parent;
+	layout_unit outer_height;
+	layout_unit free_height;
+	int safe;
+
+	/* Only horizontal block static positions, not top-layer or flex/grid children. */
+	if (layout_in_top_layer(box))
+		return 0;
+	if (!position_self_aligned(own->align_self))
+		return 0;
+	parent = box->parent;
+	while (parent != NULL && parent->kind == LAYOUT_INLINE)
+		parent = parent->parent;
+	if (parent != NULL) {
+		if (parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			return 0;
+		if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID)
+			return 0;
+	}
+
+	/* The block static-position rectangle has height zero at static_y. */
+	outer_height = position_outer_height(box);
+	free_height = -box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
+	safe = (own->flex_keywords & 128u) != 0;
+
+	/* Places the box centered on, above, or below the static position. */
+	if (own->align_self == CSS_ALIGN_CENTER) {
+		if (free_height < 0 && safe)
+			free_height = 0;
+		*y = box->static_y + box->margin[CSS_TOP] + free_height / 2;
+		return 1;
+	}
+	if (position_aligned(own->align_self)) {
+		if (free_height < 0 && safe)
+			*y = box->static_y + box->margin[CSS_TOP];
+		else
+			*y = box->static_y - box->margin[CSS_BOTTOM] - outer_height;
+		return 1;
+	}
+	if (own->align_self == CSS_ALIGN_START || own->align_self == CSS_ALIGN_SELF_START || own->align_self == CSS_ALIGN_FLEX_START) {
+		*y = box->static_y + box->margin[CSS_TOP];
+		return 1;
+	}
+
+	/* Succeeded: alignment does not move the box from its static position. */
+	return 0;
 }
 
 /*
