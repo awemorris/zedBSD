@@ -1180,6 +1180,27 @@ test_reported_errors(
 	check(error == 0 && issued_count[18] == 1U && issued_count[17] == 0,
 	      "reported: a read of the last blocks is not failed for reading ahead");
 
+	/* So may a write that ends there, in the answer to the stop or in the status after it. */
+	report(12U, 0x80000000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 4U, 4U, data, &bio);
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 0,
+	      "reported: a write of the last blocks is not failed for the block after them");
+	report(13U, 0x80000000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 4U, 4U, data, &bio);
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 0,
+	      "reported: nor when the status after the write tells of it");
+
+	/* Another error there still fails the run, and so does the bit anywhere else. */
+	report(12U, 0x80080000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 4U, 4U, data, &bio);
+	check(error == 0 && issued_count[24] == 4U, "reported: another error at the end is not missed");
+	report(12U, 0x80000000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 5U, 4U, data, &bio);
+	check(error == 0 && issued_count[24] == 4U, "reported: the bit before the end fails the run");
+	report(13U, 0x80000000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 1U, 1U, data, &bio);
+	check(error == 0 && issued_count[24] == 2U, "reported: the bit fails a single block, which has no block after it in the run");
+
 	/* A controller that does not keep the stop's answer leaves older bits, which are not taken for one. */
 	report(0, 0, 0, 0);
 	leave_card_working();
@@ -1916,10 +1937,20 @@ test_flipped_capacity(
 	      "flipped capacity: a card given up is not written");
 	leave_card_working();
 
-	/* A new card whose answer is flipped is refused, and comes up at the next look. */
+	/* A new card whose answer is flipped once or twice comes up at the same look. */
 	card_flipped_answers = 1U;
 	error = drv_sdhci_reattach(0, &disk);
-	check(error == EIO && disk == NULL, "flipped capacity: a new card is refused");
+	check(error == 0 && disk == &fake_disk, "flipped capacity: a new card comes up after one flipped answer");
+	leave_card_working();
+	card_flipped_answers = 2U;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "flipped capacity: and after two");
+	leave_card_working();
+
+	/* One that is flipped at every try of a look is refused, and comes up at the next look. */
+	card_flipped_answers = 3U;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == EIO && disk == NULL && card_flipped_answers == 0, "flipped capacity: a new card is refused after three");
 	error = drv_sdhci_reattach(0, &disk);
 	check(error == 0 && disk == &fake_disk, "flipped capacity: and comes up at the next look");
 }
@@ -1946,9 +1977,9 @@ test_standard_capacity(
 	insert_card(5U, 3U);
 
 	/* A flipped answer is refused. */
-	card_flipped_answers = 1U;
+	card_flipped_answers = 3U;
 	error = drv_sdhci_reattach(0, &disk);
-	check(error == EIO && disk == NULL, "standard capacity: a flipped answer is refused");
+	check(error == EIO && disk == NULL, "standard capacity: a flipped answer at every try is refused");
 
 	/* The card's own answer brings it up. */
 	error = drv_sdhci_reattach(0, &disk);

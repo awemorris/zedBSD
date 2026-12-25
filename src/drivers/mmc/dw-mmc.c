@@ -294,6 +294,10 @@
  * transfer to stop sets the latter at the CMD12 of a recovery; neither
  * fails a transfer.  A locked card and the erase and CSD bits are not of a
  * transfer either.
+ *
+ * Unlike the source, which never looks at the out-of-range bit of a run
+ * without a length told in advance, a run is failed for it unless the run
+ * ends at the end of the card: there it only tells of the block after.
  */
 #define SD_CARD_OUT_OF_RANGE		0x80000000U
 #define SD_CARD_ERRORS			(SD_CARD_OUT_OF_RANGE | 0x40000000U | 0x20000000U | \
@@ -382,8 +386,8 @@
  * How many times one run is tried, with a recovery between the tries, and
  * how many times one recovery is tried before the card is taken as gone.
  * A run of several blocks that fails every try is then moved a block at a
- * time, each block with its own tries (BUG-343: a data CRC error now and
- * then must not reach the file system).
+ * time, each block with its own tries: a data CRC error now and then must
+ * not reach the file system.
  *
  * Value referenced: Linux v6.12 drivers/mmc/core/block.c (MMC_MAX_RETRIES
  * 5, and a failed multiple-block read retried a sector at a time).
@@ -1038,22 +1042,33 @@ static int
 bring_up_card(
 	struct dw_mmc_unit *unit)
 {
+	unsigned attempt;
 	int quiet;
 	int error;
 
 	/* Keeps whether this is a silent look at the slot, which ends once the card has answered. */
 	quiet = unit->quiet;
 
-	/* Resets the controller and powers the card with its clock at 400 kHz. */
-	error = setup_controller(unit, &unit->config);
-	if (error != 0) {
-		if (!quiet)
-			kern_logf("dw-mmc: controller %u unusable (%d)\n", unit->config.unit, error);
-		return error;
+	/* Tries the card again after an answer that one bad bit can spoil. */
+	for (attempt = 1;; attempt++) {
+		/* Resets the controller and powers the card with its clock at 400 kHz. */
+		error = setup_controller(unit, &unit->config);
+		if (error != 0) {
+			if (!quiet)
+				kern_logf("dw-mmc: controller %u unusable (%d)\n", unit->config.unit, error);
+			return error;
+		}
+
+		/* Brings the card from the idle state to the transfer state. */
+		error = start_card(unit);
+		if (error != EIO || attempt == DW_MMC_RECOVER_TRIES)
+			break;
+
+		/* Forgets what the failed try learned. */
+		forget_card(unit);
 	}
 
-	/* Brings the card from the idle state to the transfer state. */
-	error = start_card(unit);
+	/* A card that never came up is reported. */
 	if (error != 0) {
 		if (!quiet) {
 			kern_logf("dw-mmc: card in slot %u unusable (%d, status %x)\n",
@@ -2783,8 +2798,14 @@ decode_csd(
 	by_block = 0;
 	if (structure != 0)
 		by_block = 1;
-	if (unit->card.high_capacity != by_block)
+	if (unit->card.high_capacity != by_block) {
+		if (!unit->quiet) {
+			kern_logf("dw-mmc: the card's capacity bit (%d) does not match its CSD version (%u)\n",
+				  (int)unit->card.high_capacity,
+				  (unsigned)unit->card.csd_version);
+		}
 		return EIO;
+	}
 
 	/* Succeeded: the capacity is known. */
 	return 0;
@@ -3289,10 +3310,10 @@ transfer_run(
 	if (error != 0)
 		return error;
 
-	/* Looks at the stop's answer; a read that ends at the end of the card may report the block after it. */
+	/* Looks at the stop's answer; a run that ends at the end of the card may report the block after it. */
+	ignored = 0;
 	if (command.auto_stop) {
-		ignored = 0;
-		if (!write && block + count == unit->card.block_count)
+		if (block + count == unit->card.block_count)
 			ignored = SD_CARD_OUT_OF_RANGE;
 		error = check_stop_status(unit, command.stop_response, ignored);
 		if (error != 0)
@@ -3304,7 +3325,7 @@ transfer_run(
 		error = wait_card_ready(unit, &errors);
 		if (error != 0)
 			return error;
-		error = check_card_status(unit, errors, 0);
+		error = check_card_status(unit, errors, ignored);
 		if (error != 0)
 			return error;
 	}
