@@ -18,7 +18,9 @@
 
 #include "kern/vm-phys.h"
 #include "kern/atomic.h"
+#include "kern/clock.h"
 #include "kern/irq.h"
+#include "kern/klog.h"
 #include "kern/thread.h"
 #include "kern/vm-commit.h"
 #include "vm-commit-logic.h"
@@ -26,6 +28,9 @@
 #include <uapi/errno.h>
 #include <stddef.h>
 #include <stdint.h>
+
+/* The log of a refused kernel allocation is written at most once in this many milliseconds. */
+#define PHYS_REFUSAL_LOG_INTERVAL_MS	1000ULL
 
 /*
  * The reserve the kernel has always kept, in pages, once it has been
@@ -53,6 +58,15 @@ static struct vm_phys_book phys_book;
 static uint64_t phys_freed_pages;
 static atomic_uint_t phys_lock;
 
+/*
+ * When a refused kernel allocation was last logged, whether one has been,
+ * and how many have been refused since then without a line of their own.
+ * Guarded by phys_lock; they are kept for the life of the kernel.
+ */
+static uint64_t phys_refusal_log_ms;
+static int phys_refusal_logged;
+static unsigned phys_refusal_unlogged;
+
 /* Takes the lock with interrupts off; reports whether they were on. */
 static bool phys_lock_enter(void);
 
@@ -67,6 +81,9 @@ static void phys_note_shortage(enum vm_phys_floor floor, size_t pages, uint64_t 
 
 /* Names the architecture the kernel is built for, as the table arithmetic knows it. */
 static enum vm_pt_arch phys_arch(void);
+
+/* Logs a refused kernel allocation, at most once a second. */
+static void phys_report_refusal(int floor_refused, size_t pages);
 
 /*
  * Reports the reserve of free pages a user frame may not take.
@@ -279,13 +296,19 @@ vm_phys_kernel_take(
 
 	/* Counts the pages, which the limits may refuse. */
 	error = vm_commit_pin(VM_COMMIT_PIN_KERNEL, pages);
-	if (error != 0)
+	if (error != 0) {
+		/* The books' limits refused: say so, or nothing tells which refusal a caller saw. */
+		phys_report_refusal(0, pages);
 		return ENOMEM;
+	}
 
 	/* Claims them against the kernel floor, and takes the count back when it is refused. */
 	error = vm_phys_take(pages, VM_PHYS_FLOOR_KERNEL);
 	if (error != 0) {
 		vm_commit_unpin(VM_COMMIT_PIN_KERNEL, pages);
+
+		/* The free memory is below the kernel's floor: say so, after the count is taken back. */
+		phys_report_refusal(1, pages);
 		return ENOMEM;
 	}
 
@@ -436,6 +459,76 @@ phys_note_shortage(
 	thread->vm_last_shortage.floor = floor;
 	thread->vm_last_shortage.pages = pages;
 	thread->vm_last_shortage.freed_mark = freed_mark;
+}
+
+/*
+ * Logs a refused kernel allocation, at most once a second.
+ *
+ * A kernel allocation is refused from under any lock and from an interrupt,
+ * so only kern_logf() is used, which neither allocates nor sleeps and takes
+ * neither the lock of the books nor the lock of the free memory.  Both are
+ * free when the line is written.
+ */
+static void
+phys_report_refusal(
+	int floor_refused,
+	size_t pages)
+{
+	struct vm_commit_stats stats;
+	struct hal_memstat memory;
+	const char *reason;
+	uint64_t now;
+	uint64_t pinned_room;
+	uint64_t available;
+	unsigned unlogged;
+	bool enabled;
+	int log;
+
+	/* Decides whether this refusal gets a line, and counts it when it does not. */
+	enabled = phys_lock_enter();
+	now = kern_ticks_to_ms(clock_ticks());
+	log = 1;
+	if (phys_refusal_logged && now - phys_refusal_log_ms < PHYS_REFUSAL_LOG_INTERVAL_MS)
+		log = 0;
+	unlogged = 0;
+	if (log) {
+		unlogged = phys_refusal_unlogged;
+		phys_refusal_unlogged = 0;
+		phys_refusal_logged = 1;
+		phys_refusal_log_ms = now;
+	} else {
+		phys_refusal_unlogged++;
+	}
+	phys_lock_leave(enabled);
+	if (!log)
+		return;
+
+	/* Reads the books and the free memory for the line. */
+	vm_commit_get_stats(&stats);
+	hal_get_memstat(&memory);
+
+	/* Names the refusal: the floor, or the limit of the books that the pages pass. */
+	pinned_room = vm_commit_available_pages(stats.pinned_limit_pages,
+	    stats.root_reserve_p_pages, 0, stats.pinned_used_pages);
+	if (floor_refused) {
+		reason = "floor";
+	} else if ((uint64_t)pages > pinned_room) {
+		reason = "commit P";
+	} else {
+		reason = "commit T";
+	}
+
+	/* Says what was refused, what the books still give an ordinary user, and the free memory. */
+	available = vm_commit_available_pages(stats.limit_pages,
+	    stats.root_reserve_t_pages,
+	    stats.used_pages - stats.lock_anon_pages,
+	    stats.pinned_used_pages);
+	kern_logf("kern: kernel memory refused (%s): %u pages; available=%llu free=%llu KiB (%u more)\n",
+	    reason,
+	    (unsigned)pages,
+	    (unsigned long long)(available * VM_COMMIT_PAGE_SIZE / 1024U),
+	    (unsigned long long)(memory.physical_free / 1024U),
+	    unlogged);
 }
 
 /*

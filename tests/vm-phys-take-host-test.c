@@ -12,8 +12,9 @@
  * into this file, so the book of the free memory, the lock around it, the
  * floors and the helpers of the kernel's own allocations run as they are
  * built.  Only what they call outside those files is replaced: the HAL's
- * memory statistics and its calls that take memory, the commit books' pin
- * and unpin, the current thread and the interrupt state.
+ * memory statistics and its calls that take memory, the commit books' pin,
+ * unpin and statistics, the clock, the log, the current thread and the
+ * interrupt state.
  *
  * It checks that a claim is refused below its floor and accepted at it, that
  * claims running at the same time see each other, that a claim is ended by
@@ -28,7 +29,10 @@
  * of maps (fault-around's window) claims once at its first map and settles
  * once at its end, also when the HAL fails in its midst, and claims for each
  * map in a build with VM_SPACE_MAP_RUN_PER_PAGE (sparcv9); a debug build
- * stops a run's map of more than a page or outside the run's block.
+ * stops a run's map of more than a page or outside the run's block.  A
+ * refused kernel allocation writes one line that names the refusal (the
+ * floor, or the pinned or the total limit of the books), at most once a
+ * second, with the count of the refusals that got no line.
  *
  * Build and run through tests/vm-phys-take-host-test.sh.  The last line is
  * "vm-phys-take-host-test: PASS".
@@ -39,6 +43,7 @@
 #include <kern/vm-phys-hal.h>
 
 int printf(const char *, ...);
+int strcmp(const char *, const char *);
 void abort(void);
 
 #define CHECK(condition)						\
@@ -72,6 +77,14 @@ static uint64_t stub_pinned;
 static int stub_pin_refuses;
 static unsigned stub_pin_calls;
 static unsigned stub_unpin_calls;
+static struct vm_commit_stats stub_stats;
+static uint64_t stub_ticks;
+static unsigned stub_log_lines;
+static const char *stub_log_reason;
+static unsigned stub_log_pages;
+static unsigned long long stub_log_available;
+static unsigned long long stub_log_free;
+static unsigned stub_log_more;
 
 /* What the HAL calls did. */
 static unsigned stub_map_calls;
@@ -174,6 +187,49 @@ vm_commit_unpin(
 	stub_pinned -= pages;
 }
 
+void
+vm_commit_get_stats(
+	struct vm_commit_stats *output)
+{
+	/* The books are read outside the lock of the free memory. */
+	CHECK(atomic_load_acquire(&phys_lock) == 0U);
+	*output = stub_stats;
+}
+
+uint64_t
+clock_ticks(void)
+{
+	return stub_ticks;
+}
+
+/* One tick is a millisecond here. */
+uint64_t
+kern_ticks_to_ms(
+	uint64_t ticks)
+{
+	return ticks;
+}
+
+void
+kern_logf(
+	const char *format,
+	...)
+{
+	__builtin_va_list arguments;
+
+	/* The line is written outside the lock of the free memory. */
+	CHECK(atomic_load_acquire(&phys_lock) == 0U);
+	CHECK(strcmp(format, "kern: kernel memory refused (%s): %u pages; available=%llu free=%llu KiB (%u more)\n") == 0);
+	__builtin_va_start(arguments, format);
+	stub_log_reason = __builtin_va_arg(arguments, const char *);
+	stub_log_pages = __builtin_va_arg(arguments, unsigned);
+	stub_log_available = __builtin_va_arg(arguments, unsigned long long);
+	stub_log_free = __builtin_va_arg(arguments, unsigned long long);
+	stub_log_more = __builtin_va_arg(arguments, unsigned);
+	__builtin_va_end(arguments);
+	stub_log_lines++;
+}
+
 int
 hal_space_map(
 	hal_space_t space,
@@ -265,6 +321,18 @@ reset(
 	stub_inflight_seen = 0;
 	kern_memset(&test_thread, 0, sizeof(test_thread));
 	stub_thread = &test_thread;
+
+	phys_refusal_log_ms = 0;
+	phys_refusal_logged = 0;
+	phys_refusal_unlogged = 0;
+	kern_memset(&stub_stats, 0, sizeof(stub_stats));
+	stub_ticks = 0;
+	stub_log_lines = 0;
+	stub_log_reason = NULL;
+	stub_log_pages = 0;
+	stub_log_available = 0;
+	stub_log_free = 0;
+	stub_log_more = 0;
 }
 
 /* The floors: the frame floor is the larger of the old reserve and the published one, the kernel floor is its own, a token has none. */
@@ -560,6 +628,75 @@ test_kernel_helpers(void)
 	CHECK(stub_unpin_calls == 1);
 }
 
+/*
+ * Books of 1000 pages with a superuser's share of 100: 150 pages of the
+ * anonymous side (200 reserved, 50 of them locked) and 300 pinned are held,
+ * so an ordinary user has 450 pages left, and of the pinned limit of 800
+ * with a share of 40, 460.
+ */
+static void
+set_stats(void)
+{
+	stub_stats.limit_pages = 1000;
+	stub_stats.root_reserve_t_pages = 100;
+	stub_stats.used_pages = 200;
+	stub_stats.lock_anon_pages = 50;
+	stub_stats.pinned_used_pages = 300;
+	stub_stats.pinned_limit_pages = 800;
+	stub_stats.root_reserve_p_pages = 40;
+}
+
+/* A refused kernel allocation says why, at most once a second, and how many were not said. */
+static void
+test_refusal_report(void)
+{
+	/* The books refuse, with room left in the pinned limit: the total limit is what refused. */
+	reset(805);
+	set_stats();
+	stub_pin_refuses = 1;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 1U);
+	CHECK(strcmp(stub_log_reason, "commit T") == 0);
+	CHECK(stub_log_pages == 5U);
+	CHECK(stub_log_available == 450U * 4U);
+	CHECK(stub_log_free == 805U * 4U);
+	CHECK(stub_log_more == 0U);
+	CHECK(stub_irq_depth == 0U);
+
+	/* Within the second no line is written and the refusals are counted. */
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	stub_ticks = 999;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 1U);
+
+	/* At the second the next one is written with their count, and the count starts again. */
+	stub_ticks = 1000;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 2U);
+	CHECK(stub_log_more == 2U);
+	stub_ticks = 2000;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 3U);
+	CHECK(stub_log_more == 0U);
+
+	/* A request past the room of the pinned limit (460 pages) names it. */
+	stub_ticks = 3000;
+	CHECK(vm_phys_kernel_take(461) == ENOMEM);
+	CHECK(strcmp(stub_log_reason, "commit P") == 0);
+	stub_ticks = 4000;
+	CHECK(vm_phys_kernel_take(460) == ENOMEM);
+	CHECK(strcmp(stub_log_reason, "commit T") == 0);
+
+	/* The floor's refusal names the floor, after the count is taken back. */
+	reset(805);
+	set_stats();
+	CHECK(vm_phys_kernel_take(6) == ENOMEM);
+	CHECK(stub_unpin_calls == 1U);
+	CHECK(stub_log_lines == 1U);
+	CHECK(strcmp(stub_log_reason, "floor") == 0);
+	CHECK(stub_log_pages == 6U);
+}
+
 /* The pages the HAL may take to map a range and the pages a fork must have taken for a run are those of the table arithmetic. */
 static void
 test_map_pages(void)
@@ -822,6 +959,7 @@ main(void)
 	test_pair_sequence();
 	test_shortage_note();
 	test_kernel_helpers();
+	test_refusal_report();
 	test_map_pages();
 	test_hal_wrappers();
 	test_map_run();

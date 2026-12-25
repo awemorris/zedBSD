@@ -148,6 +148,38 @@ vm_commit_unpin(
 	(void)pages;
 }
 
+/*
+ * The statistics, the clock and the log that phys.c uses to report a refused
+ * kernel allocation.  The pass refuses none; they are here for the link.
+ */
+void
+vm_commit_get_stats(
+	struct vm_commit_stats *output)
+{
+	(void)output;
+}
+
+uint64_t
+clock_ticks(void)
+{
+	return 0;
+}
+
+uint64_t
+kern_ticks_to_ms(
+	uint64_t ticks)
+{
+	return ticks;
+}
+
+void
+kern_logf(
+	const char *format,
+	...)
+{
+	(void)format;
+}
+
 bool
 hal_irq_disable(void)
 {
