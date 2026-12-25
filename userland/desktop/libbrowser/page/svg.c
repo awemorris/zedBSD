@@ -5031,6 +5031,7 @@ svg_style_clip(
 	style->fill_ref[0] = '\0';
 	style->fill_opacity = 1.0f;
 	style->opacity = 1.0f;
+	style->rule = style->clip_rule;
 	style->stroke_none = 1;
 }
 
@@ -6668,7 +6669,7 @@ svg_css_of(
 	int error;
 
 	*kept = NULL;
-	if (run->css == NULL || run->scratch == NULL || run->clip_count > run->mask_count)
+	if (run->css == NULL || run->scratch == NULL)
 		return NULL;
 	if (run->use_count > run->use_styled) {
 		if (parent == NULL)
@@ -9672,16 +9673,20 @@ svg_draw_clipped(
 	struct svg_style plain;
 	struct svg_matrix content;
 	struct svg_matrix unit;
+	struct svg_matrix local;
+	const struct css_style *clip_computed;
+	const struct css_style *clip_kept;
+	struct css_style *clip_copy;
 	float box[4];
 	float region[4];
 	const float *covered;
 	int regional;
 	int boxed;
+	int clip_boxed;
 	unsigned long cost;
 	int allowed;
 	int masks;
 	int styled;
-	int hidden;
 	int error;
 
 	/* Clip paths and masks nested too deep draw nothing. */
@@ -9693,6 +9698,13 @@ svg_draw_clipped(
 	 * would cover is drawn whole, still clipped, rather than not at all.
 	 */
 	masks = svg_name_is(clip, "mask");
+	clip_boxed = 0;
+	if (!masks && svg_mask_boxed(clip, "clipPathUnits", 0)) {
+		boxed = svg_reference_box(element, style->font_size, box);
+		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
+			return 0;
+		clip_boxed = 1;
+	}
 	if (masks) {
 		cost = (inner != NULL ? 4UL : 2UL) * (unsigned long)canvas->width * (unsigned long)canvas->height;
 		if (cost > SVG_LAYER_PIXELS_MAX ||
@@ -9759,12 +9771,24 @@ svg_draw_clipped(
 		canvas->run->clips[canvas->run->clip_count++] = clip;
 		canvas->run->mask_count += masks;
 		styled = canvas->run->use_styled;
-		if (masks) {
-			canvas->run->use_styled = canvas->run->use_count;
-			svg_content_start(canvas->run, clip, &plain);
-		} else {
-			hidden = 0;
-			svg_style_read(clip, &plain, &hidden, 0);
+		canvas->run->use_styled = canvas->run->use_count;
+		svg_content_start(canvas->run, clip, &plain);
+		if (!masks) {
+			clip_copy = NULL;
+			clip_kept = NULL;
+			clip_computed = plain.css != NULL ? plain.css : svg_css_of(canvas->run, clip, NULL, &clip_copy, &clip_kept);
+			if (svg_transform_of(clip, clip_computed, plain.font_size, &local))
+				svg_matrix_multiply(&content, &content, &local);
+			free(clip_copy);
+			if (clip_boxed) {
+				unit.a = box[2];
+				unit.b = 0.0f;
+				unit.c = 0.0f;
+				unit.d = box[3];
+				unit.e = box[0];
+				unit.f = box[1];
+				svg_matrix_multiply(&content, &content, &unit);
+			}
 			svg_style_clip(canvas->run, &plain);
 		}
 		error = svg_walk(&mask, &clip->node, &content, &plain, depth + 1);
