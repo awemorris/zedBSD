@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks outermost <svg> sizing for invalid width/height attributes (falling
-# back to 100% of the containing block) and zero width with a viewBox.
+# back to 100% of the containing block) and zero width with a viewBox, and
+# replaced items sized by a percentage in a vertical grid.
 # Last line: browser-svg-invalid-attr-size-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-invalid-attr-size-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -31,6 +32,8 @@ cat > "$work/page.html" <<'PAGE'
 <div style="width:400px;height:200px"><svg id="css_w_auto" width="abc" height="20" style="width:auto"></svg></div>
 <div style="width:400px;height:200px"><svg id="css_h_auto" width="30" height="auto" style="height:auto"></svg></div>
 <div style="display:inline-grid;width:200px;height:100px;writing-mode:vertical-rl;align-items:center"><svg id="vrl_pct" width="%" viewBox="0 0 2 1"></svg></div>
+<div style="display:inline-grid;width:200px;height:100px;writing-mode:vertical-rl"><canvas id="vrl_canvas" width="40" height="20" style="width:50%"></canvas></div>
+<div style="display:inline-grid;height:90px;writing-mode:vertical-lr"><img id="vrl_img" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/%3E" style="width:100%;height:auto"></div>
 <svg id="dyn_w" width="50" height="10"></svg>
 <svg id="dyn_vb" viewBox="0 0 2 1" width="50"></svg>
 <script>
@@ -41,7 +44,7 @@ function box(id) {
 onload = function () {
 	['w_abc','w_empty','w_comma','w_pct','vb_zero','h_abc_def',
 	 'ctrl_none','ctrl_50','ctrl_neg','ctrl_h_auto','ctrl_vb_50',
-	 'ctrl_neg_pct','ctrl_h_neg_pct','css_w_auto','css_h_auto','vrl_pct'].forEach(function (id) {
+	 'ctrl_neg_pct','ctrl_h_neg_pct','css_w_auto','css_h_auto','vrl_pct','vrl_canvas','vrl_img'].forEach(function (id) {
 		console.log('SIZE ' + id + ' ' + box(id));
 	});
 	var dw = document.getElementById('dyn_w');
@@ -77,6 +80,8 @@ SIZE ctrl_h_neg_pct 30x150
 SIZE css_w_auto 300x20
 SIZE css_h_auto 30x150
 SIZE vrl_pct 200x100
+SIZE vrl_canvas 100x50
+SIZE vrl_img 40x20
 SIZE dyn_w_before 50x10
 SIZE dyn_vb_before 50x25
 SIZE dyn_w_after 800x10

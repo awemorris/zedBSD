@@ -29,6 +29,8 @@ cat > "$work/page.html" <<'PAGE'
 <div class="c" id="c_bt"><button class="a" id="bt" style="justify-self:end;align-self:center;padding:0;border:0"></button></div>
 <div class="c" id="c_sv"><svg class="a" id="sv" style="justify-self:center;align-self:end"></svg></div>
 <div class="c" id="c_inflow">abc <div class="a" id="inflow" style="justify-self:safe center"></div></div>
+<div class="c" id="c_bt2"><div>q</div><div class="a" id="bt2" style="justify-self:safe end;align-self:safe end"></div> def</div>
+<div class="c" id="c_bb"><div>q</div><div class="a" id="bb" style="justify-self:end;align-self:end"></div><div>r</div></div>
 <div class="c" id="c_d"><div class="a" id="d" style="justify-self:start;align-self:start"></div></div>
 <script>
 function pos(cid, id) {
@@ -39,7 +41,8 @@ function pos(cid, id) {
 onload = function () {
 	[['c_jc','jc'],['c_je','je'],['c_jr','jr'],['c_ac','ac'],['c_ae','ae'],
 	 ['c_in','in'],['c_l','l'],['c_g','g'],['c_sp','sp'],['c_bt','bt'],
-	 ['c_sv','sv'],['c_inflow','inflow']].forEach(function (pair) {
+	 ['c_sv','sv'],['c_inflow','inflow'],
+	 ['c_bt2','bt2'],['c_bb','bb']].forEach(function (pair) {
 		console.log('POS ' + pair[1] + ' ' + pos(pair[0], pair[1]));
 	});
 	console.log('POS d_before ' + pos('c_d', 'd'));
@@ -68,6 +71,8 @@ POS sp 0,0
 POS bt 0,0
 POS sv 0,0
 POS inflow 0,20
+POS bt2 0,20
+POS bb 180,10
 POS d_before 0,0
 POS d_after 90,-10
 EXPECTED

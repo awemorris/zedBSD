@@ -4186,6 +4186,7 @@ position_static_self_block(
 	const struct css_style *own)
 {
 	const struct layout_box *parent;
+	const struct layout_box *next;
 
 	/* Top-layer boxes and originally inline-level boxes do not use a block static-position rectangle. */
 	if (layout_in_top_layer(box))
@@ -4207,6 +4208,15 @@ position_static_self_block(
 		if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 		    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID)
 			return 0;
+	}
+
+	/* Nor is a box right before inline content that follows a block: it stands at the start of that content's lines. */
+	for (next = box->next; next != NULL; next = next->next) {
+		if (next->out_of_flow || next->floating != CSS_FLOAT_NONE)
+			continue;
+		if (next->kind == LAYOUT_ANONYMOUS_BLOCK && next->children_inline)
+			return 0;
+		break;
 	}
 
 	/* Succeeded: horizontal block static-position rectangle. */
@@ -4232,9 +4242,9 @@ position_static_self_x(
 	int safe;
 
 	/* Only horizontal block static positions, not inline-level boxes, inline flow, top-layer, or flex/grid children. */
-	if (!position_static_self_block(box, own))
-		return 0;
 	if (!position_self_aligned(own->justify_self))
+		return 0;
+	if (!position_static_self_block(box, own))
 		return 0;
 	parent = box->parent;
 
@@ -4291,9 +4301,9 @@ position_static_self_y(
 	int safe;
 
 	/* Only horizontal block static positions, not inline-level boxes, inline flow, top-layer, or flex/grid children. */
-	if (!position_static_self_block(box, own))
-		return 0;
 	if (!position_self_aligned(own->align_self))
+		return 0;
+	if (!position_static_self_block(box, own))
 		return 0;
 
 	/* The block static-position rectangle has height zero at static_y. */

@@ -4752,6 +4752,7 @@ grid_relay_item(
 	layout_unit content;
 	layout_unit ratio_width;
 	layout_unit ratio_height;
+	layout_unit swap;
 	layout_unit minimum;
 	layout_unit minimum_height;
 	layout_unit maximum_height;
@@ -4839,11 +4840,15 @@ grid_relay_item(
 		ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
 		ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
 	}
+
+	/* The columns and rows of a vertical grid are turned, and so are the two sides of the item's own size. */
 	if (item->physical_style != NULL && item->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
-		layout_unit swap = ratio_width;
+		swap = ratio_width;
 		ratio_width = ratio_height;
 		ratio_height = swap;
 	}
+
+	/* How the item is aligned along the row. */
 	justify = own->justify_self;
 	if (justify == CSS_ALIGN_AUTO && item->parent != NULL)
 		justify = item->parent->style->justify_items;
