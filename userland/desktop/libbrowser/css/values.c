@@ -13717,6 +13717,9 @@ values_calc_arguments(
 			memset(&calc->sums[made], 0, sizeof(calc->sums[made]));
 			calc->sums[made].px = term.number;
 		} else {
+			/* A ratio is a number: with an operation around it, it cannot be told from a length. */
+			if (term.sum.is_ratio && operation != CSS_CALC_SUM)
+				return EINVAL;
 			calc->sums[made] = term.sum;
 		}
 

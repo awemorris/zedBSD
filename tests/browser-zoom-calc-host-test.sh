@@ -55,6 +55,10 @@ for (var i = 0; i < cases.length; i++) {
 	check(cases[i][0], got, want);
 }
 
+/* A length over a length is a number: no length property takes it, alone or in a max() with a length. */
+check('width ratio', CSS.supports('width', 'calc(1em / 1px)'), false);
+check('width max of a ratio', CSS.supports('width', 'max(1em / 1px, 2px)'), false);
+
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
 </body>

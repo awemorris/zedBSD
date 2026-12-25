@@ -51,10 +51,19 @@ var cases = [
 	['button', 'display:inline;position:absolute', 'block'],
 	['button', 'display:unset', 'inline-block'],
 	['button', 'display:initial', 'inline-block'],
-	['button', 'appearance:none;display:inline', 'inline']
+	['button', 'appearance:none;display:inline', 'inline'],
+	['button', 'display:inline-table', 'inline-block'],
+	['button', 'display:ruby', 'ruby'],
+	['input type=checkbox', 'display:inline', 'inline-block'],
+	['input type=file', 'display:inline', 'inline'],
+	['input type=image', 'display:inline', 'inline'],
+	['input type=image', 'display:table-row', 'table-row']
 ];
 for (var i = 0; i < cases.length; i++) {
-	var e = document.createElement(cases[i][0]);
+	var words = cases[i][0].split(' type=');
+	var e = document.createElement(words[0]);
+	if (words[1])
+		e.type = words[1];
 	e.style.cssText = cases[i][1];
 	e.textContent = 'x';
 	document.body.append(e);

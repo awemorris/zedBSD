@@ -3219,7 +3219,7 @@ box_first_line(
 	return error;
 }
 
-/* Keeps the ::marker style of a list item when a ::marker rule applies to it. */
+/* Keeps the ::marker style of a list item that a ::marker rule applies to; without one the marker takes the item's own style. */
 static int
 box_marker_pseudo(
 	struct layout_tree *tree,
@@ -3231,7 +3231,8 @@ box_marker_pseudo(
 	struct css_style *kept;
 	int error;
 
-	if (element == NULL || box->style->display != CSS_DISPLAY_LIST_ITEM)
+	if (element == NULL || box->style->display != CSS_DISPLAY_LIST_ITEM ||
+	    (box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_MARKER)) == 0)
 		return 0;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
@@ -3243,6 +3244,8 @@ box_marker_pseudo(
 			error = ENOMEM;
 		} else {
 			memcpy(kept, style, sizeof(*kept));
+
+			/* The marker reads its font and color alone, and the tree must not point at the engine's shared values. */
 			kept->columns = NULL;
 			kept->column_count = 0;
 			kept->rows = NULL;

@@ -8979,6 +8979,18 @@ page_paint_color_patchable(
 	if (box->first_line_style != NULL || box->fragmented)
 		return 0;
 
+	/* A marker has the color of its list item (or of its ::marker), which is not the box's when the box only carries it. */
+	if (box->marker_style != NULL)
+		return 0;
+	if (box->marker_length != 0 && element_box->style->display != CSS_DISPLAY_LIST_ITEM)
+		return 0;
+
+	/* A list item of blocks may have its marker in the lines of one below it, which the walk of its own lines does not reach. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM && box->style->list_style != CSS_LIST_NONE &&
+	    !box->children_inline && box->marker_length == 0 &&
+	    (box->first_child == NULL || box->first_child->marker_length == 0 || box->first_child->kind != LAYOUT_ANONYMOUS_BLOCK))
+		return 0;
+
 	/* The lines its text is in, and the anonymous blocks in it. */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {

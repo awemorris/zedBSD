@@ -7157,12 +7157,14 @@ cascade_compute(
 			style->display = CSS_DISPLAY_NONE;
 	}
 
-	/* A form control with native appearance computes inline and table-internal displays to inline-block and list-item to block. */
+	/* A form control with native appearance computes inline and table-internal displays to inline-block and list-item to block (not a file or an image input, nor a ruby). */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
-	    style->appearance != CSS_APPEARANCE_NONE &&
-	    (element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_INPUT ||
+	    style->appearance != CSS_APPEARANCE_NONE && style->ruby == CSS_RUBY_NONE &&
+	    (element->tag == DOM_TAG_BUTTON ||
+	     (element->tag == DOM_TAG_INPUT && dom_input_type(element) != DOM_INPUT_FILE && dom_input_type(element) != DOM_INPUT_IMAGE) ||
 	     element->tag == DOM_TAG_SELECT || element->tag == DOM_TAG_TEXTAREA)) {
 		if (style->display == CSS_DISPLAY_INLINE ||
+		    style->display == CSS_DISPLAY_INLINE_TABLE ||
 		    style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
 		    style->display == CSS_DISPLAY_TABLE_ROW ||
 		    style->display == CSS_DISPLAY_TABLE_CELL ||
@@ -9452,7 +9454,7 @@ cascade_cell_table(
 	return (const struct dom_element *)parent;
 }
 
-/* Appends an HTML pixel-length attribute such as cellpadding; unparseable values map to 0px and trailing percent signs are ignored. */
+/* Appends an HTML pixel-length attribute such as cellpadding; an empty value makes none, one without a number is 0px, and what follows the integer is ignored. */
 static int
 cascade_hint_pixel_length(
 	struct wb_units *units,
@@ -9474,7 +9476,12 @@ cascade_hint_pixel_length(
 		index++;
 	}
 
-	/* Collects the leading decimal digits. */
+	if (index == value->length)
+		return 0;
+
+	/* Collects the leading decimal digits, after a plus sign. */
+	if (vm_string_at(value, index) == '+')
+		index++;
 	first = index;
 	while (index < value->length) {
 		unit = vm_string_at(value, index);
@@ -9483,19 +9490,6 @@ cascade_hint_pixel_length(
 		index++;
 	}
 	last = index;
-
-	/* Accepts an optional fractional part when digits follow the decimal point. */
-	if (last > first && index < value->length && vm_string_at(value, index) == '.') {
-		index++;
-		while (index < value->length) {
-			unit = vm_string_at(value, index);
-			if (unit < '0' || unit > '9')
-				break;
-			index++;
-		}
-		if (index > last + 1U)
-			last = index;
-	}
 
 	/* Writes the declaration in pixels, using 0px when no leading digits were present. */
 	error = cascade_hint_ascii(units, property);
@@ -14380,9 +14374,8 @@ cascade_candidate_matches(
 		return matches;
 	}
 
-	/* Only the element's own styling looks at the others, to see which pseudo-elements it has (a marker makes no box). */
-	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER ||
-	    pseudo == CSS_PSEUDO_ELEMENT_MARKER)
+	/* Only the element's own styling looks at the others, to see which pseudo-elements it has. */
+	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER)
 		return 0;
 
 	/* Only a slider has a thumb and a track: a rule for any element's must not mark the others. */
@@ -31054,6 +31047,8 @@ cascade_attribute_reaches(
 	    vm_string_equal_ascii(attribute, "disabled"))
 		return 1;
 	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
+		return 1;
+	if (element->tag == DOM_TAG_TABLE && vm_string_equal_ascii(attribute, "cellpadding"))
 		return 1;
 	if (element->tag == DOM_TAG_SELECT && (vm_string_equal_ascii(attribute, "size") || vm_string_equal_ascii(attribute, "multiple")))
 		return 1;

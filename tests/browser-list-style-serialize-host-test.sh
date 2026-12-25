@@ -60,6 +60,10 @@ for (var i = 0; i < bgCases.length; i++) {
 	check('bg-' + i, e.style.background, bgCases[i][1]);
 }
 
+var paren = document.createElement('p');
+paren.style.listStyle = '"(" url(a.png) inside';
+check('string with a parenthesis', paren.style.listStyle, 'inside url("a.png") "("');
+
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
 </body>

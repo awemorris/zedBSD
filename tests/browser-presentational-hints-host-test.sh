@@ -61,6 +61,22 @@ for (var i = 0; i < cellCases.length; i++) {
 	check('cell-' + cellCases[i][0], s.paddingTop + ' ' + s.paddingLeft + ' ' + s.borderTopWidth + ' ' + s.borderTopStyle, cellCases[i][1]);
 }
 
+/* A change of cellpadding after the first style reaches the table's own cells alone. */
+var pt = add('<table cellpadding=7><tr><td>a<table><tr><td>b</table></table>').firstChild;
+function pads() {
+	return [].map.call(pt.querySelectorAll('td'), function (c) { return getComputedStyle(c).paddingLeft; }).join(' ');
+}
+check('cellpadding-first', pads(), '7px 1px');
+var padCases = [['12', '12px 1px'], [' 4 ', '4px 1px'], ['+5', '5px 1px'], ['1.5', '1px 1px'], ['-3', '0px 1px'], ['', '1px 1px']];
+for (var i = 0; i < padCases.length; i++) {
+	pt.setAttribute('cellpadding', padCases[i][0]);
+	check('cellpadding-set-' + padCases[i][0], pads(), padCases[i][1]);
+}
+pt.setAttribute('cellpadding', '9');
+pads();
+pt.removeAttribute('cellpadding');
+check('cellpadding-removed', pads(), '1px 1px');
+
 var tableCases = [
 	['t0', '1px outset 2px separate'],
 	['t7', '0px none 3px separate'],

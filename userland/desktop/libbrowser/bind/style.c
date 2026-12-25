@@ -7519,6 +7519,10 @@ style_list_style_is_image(
 {
 	size_t at;
 
+	/* A string is a type, whatever it holds. */
+	if (length != 0U && (units[0] == '"' || units[0] == '\''))
+		return 0;
+
 	/* Only function-like values other than symbols() are images here. */
 	if (length >= 8U && style_units_is(units, 8U, "symbols("))
 		return 0;
