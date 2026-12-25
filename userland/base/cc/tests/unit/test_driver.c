@@ -1235,7 +1235,10 @@ test_frame_limit_option(void)
 		{ "--sysroot=/s -Werror=frame-larger-than=64 a.c", 1, 64, 1 },
 		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wframe-larger-than=128 -Wno-error a.c", 1, 128, 1 },
 		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wno-frame-larger-than a.c", 0, 0, 0 },
-		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wno-frame-larger-than= -Wframe-larger-than=8 a.c", 1, 8, 0 }
+		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wno-frame-larger-than= -Wframe-larger-than=8 a.c", 1, 8, 0 },
+		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wno-error=frame-larger-than a.c", 1, 64, 0 },
+		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wno-error=frame-larger-than= a.c", 1, 64, 0 },
+		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wno-error=frame-larger-than -Werror=frame-larger-than=32 a.c", 1, 32, 1 }
 	};
 	static const char *const refused[] = {
 		"--sysroot=/s -Wframe-larger-than= a.c",
@@ -1266,6 +1269,9 @@ test_frame_limit_option(void)
 	/* A value that is not a number of bytes is refused, and so is the option without one. */
 	for (index = 0; index < ZC_COUNTOF(refused); index++)
 		expect_usage_error(CCD_UTILITY_CC, refused[index], "bad value");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -Wframe-larger-than=abc a.c", "-Wframe-larger-than=");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -Werror=frame-larger-than=abc a.c", "-Werror=frame-larger-than=");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -Wno-frame-larger-than=5 a.c", "does not take a value");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -Wframe-larger-than a.c", "needs a number");
 }
 
@@ -5871,7 +5877,9 @@ test_frame_limit_warning_end_to_end(void)
 		"! \"$CC\" -c -o we.o -Werror -Wframe-larger-than=$((n - 1)) wa.c 2> wa.err && grep -q 'error:' wa.err && test ! -e we.o",
 		"\"$CC\" -c -o wb.o -Werror=frame-larger-than=$n wb.c 2> wb.err && grep -q 'warning:' wb.err && ! grep -q 'error:' wb.err",
 		"! \"$CC\" -c -o we.o -Werror=frame-larger-than=$((n - 1)) wb.c 2> wb.err && grep -q 'error: large:' wb.err && grep -q 'warning:' wb.err && test ! -e we.o",
-		"! \"$CC\" -c -o we.o -Werror=frame-larger-than=$((n - 1)) -Wno-error -Wno-error=frame-larger-than wa.c 2> wa.err && grep -q 'error: large:' wa.err",
+		"! \"$CC\" -c -o we.o -Werror=frame-larger-than=$((n - 1)) -Wno-error wa.c 2> wa.err && grep -q 'error: large:' wa.err",
+		"\"$CC\" -c -o wa.o -Werror=frame-larger-than=$((n - 1)) -Wno-error=frame-larger-than wa.c 2> wa.err && grep -q 'warning: large:' wa.err && ! grep -q 'error:' wa.err",
+		"\"$CC\" -c -o wa.o -Werror=frame-larger-than=$((n - 1)) -Wno-error=frame-larger-than= wa.c 2> wa.err && grep -q 'warning: large:' wa.err && ! grep -q 'error:' wa.err",
 		"\"$CC\" -c -o wa.o -Werror=frame-larger-than=$((n - 1)) -Wframe-larger-than=$n wa.c 2> wa.err && test ! -s wa.err",
 		"\"$CC\" -c -o wa.o -Werror=frame-larger-than=0 -Wno-frame-larger-than= wa.c 2> wa.err && test ! -s wa.err"
 	};

@@ -154,7 +154,7 @@ struct ccd_options {
 	int data_sections;		/* -fdata-sections last (not cancelled by a later -fno-data-sections): each object has a section of its own; 0 by default */
 	int has_frame_limit;		/* -Wframe-larger-than= last (not cancelled by a later -Wno-frame-larger-than); 0 by default */
 	uint64_t frame_limit;		/* its value in bytes, when has_frame_limit */
-	int frame_limit_is_error;	/* -Werror=frame-larger-than= was given and not cancelled by a later -Wno-frame-larger-than; 0 by default */
+	int frame_limit_is_error;	/* -Werror=frame-larger-than= was given and not cancelled by a later -Wno-frame-larger-than or -Wno-error=frame-larger-than; 0 by default */
 	const char *lto_word;		/* the last -flto or -flto=, which the command cannot do and warns about; NULL when none was given or a later -fno-lto took it back */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */
