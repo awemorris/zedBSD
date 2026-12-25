@@ -33,10 +33,13 @@
 #define STYLE_CONTEXT_GROWTH_TOTAL_MAX	(32ULL * 1024ULL * 1024ULL)
 #define STYLE_CONTEXT_GROWTH_TOTAL_MIN	(1ULL * 1024ULL * 1024ULL)
 
-/* One Window owns this C cache; its sheets lend storage to the engine. */
+/* One Window owns this C cache; the engine holds the sheets it was made with. */
 struct bind_style_context {
 	struct css_engine *engine;
-	struct wb_vector sheets;
+	/* The window whose table of parsed sheets the cascade takes them from. */
+	struct bind_window *window;
+	/* Set for a cascade made to verify: it takes sheets from the window's table and puts none there. */
+	int verification;
 	uint32_t generation;
 	uint32_t sheets_generation;
 	/* The sheets of its links still on their way when it was made: it is made again when one of them comes. */
@@ -44,6 +47,8 @@ struct bind_style_context {
 	struct vm_heap *heap;
 	struct net_url base;
 	int has_base;
+	/* The base URL written out without its fragment (empty without one): what the links resolve against and the shared sheets are told apart by. */
+	struct wb_buffer base_text;
 	/* The color schemes the Document's color-scheme meta asked for when it was last read (CSS_COLOR_SCHEME_ bits, 0: none). */
 	unsigned scheme_bits;
 	/* The Document it was made of (compared only). */
@@ -86,7 +91,7 @@ struct style_context_args {
 	int contained;
 };
 
-static int style_context_create(struct bind_window *window, uint32_t sheets, struct bind_style_context **made);
+static int style_context_create(struct bind_window *window, uint32_t sheets, int verification, struct bind_style_context **made);
 static void style_context_tell(struct bind_window *window, struct bind_style_context *context);
 static void style_context_told(const struct bind_style_context *old, const char *why, int64_t from_us);
 static void style_context_destroy(struct bind_style_context *context);
@@ -99,6 +104,12 @@ static int style_context_gather(struct bind_style_context *context, struct bind_
 static int style_context_adopted(struct bind_style_context *context, struct dom_node *root);
 static int style_context_add(struct bind_style_context *context, struct dom_element *element);
 static int style_context_media(struct bind_style_context *context, struct dom_element *element, const struct css_media **media);
+static int style_context_sheet(struct bind_style_context *context, struct dom_element *element, struct wb_units *units, struct css_sheet **sheet, int *mine);
+static struct css_sheet *style_context_shared_find(const struct bind_style_context *context, uint32_t hash, const struct wb_units *units);
+static int style_context_shared_keep(struct bind_style_context *context, uint32_t hash, struct wb_units *units, struct css_sheet *sheet);
+static void style_context_shared_free(struct bind_shared_sheet *shared);
+static void style_context_shared_trim(struct bind_window *window);
+static void style_context_shared_release(struct bind_window *window);
 
 /*
  * Supplies active child styling to the Page host's synchronous layout observation.
@@ -202,7 +213,7 @@ bind_style_context_engine(
 	if (why != NULL) {
 		/* Makes the replacement without disturbing the current C cache. */
 		started = wb_stats_now_us();
-		error = style_context_create(window, sheets, &context);
+		error = style_context_create(window, sheets, 0, &context);
 		if (error != 0)
 			return error;
 		wb_stats_add(WB_STAT_STYLE_FRAME_ENGINES_COUNT, 1);
@@ -219,6 +230,9 @@ bind_style_context_engine(
 		/* It goes now, unless a caller still reads the styles it computed from it. */
 		if (window->style_holds == 0U)
 			style_context_retired_release(window);
+
+		/* The parsed sheets no cascade holds any more go with it (those of a retired one stay until it does). */
+		style_context_shared_trim(window);
 
 		/* A kept engine is told what each change reaches and what leaves the tree; the marks made before it are of no use to it. */
 		if (window->host.keep_styles) {
@@ -310,7 +324,7 @@ bind_window_child_styles_fresh(
 
 	/* A cascade made from nothing, with the sheets as they are now. */
 	sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
-	error = style_context_create(window, sheets, &context);
+	error = style_context_create(window, sheets, 1, &context);
 	if (error != 0)
 		return error;
 	style_context_tell(window, context);
@@ -326,7 +340,7 @@ void
 bind_window_child_styles_discard(
 	struct bind_style_context *holder)
 {
-	/* The engine goes with the sheets it borrows. */
+	/* The engine lets go of the sheets it holds. */
 	style_context_destroy(holder);
 }
 
@@ -339,6 +353,7 @@ static int
 style_context_create(
 	struct bind_window *window,
 	uint32_t sheets,
+	int verification,
 	struct bind_style_context **made)
 {
 	struct bind_style_context *context;
@@ -350,9 +365,11 @@ style_context_create(
 	if (context == NULL)
 		return ENOMEM;
 
-	/* The vector owns parsed sheets after their successful insertion. */
-	wb_vector_init(&context->sheets, sizeof(struct css_sheet *));
+	/* The window it is made for, whose table of parsed sheets it takes them from. */
+	context->window = window;
+	context->verification = verification;
 	wb_vector_init(&context->waits.numbers, sizeof(uint32_t));
+	wb_buffer_init(&context->base_text);
 	context->document = window->document;
 	context->generation = window->document->generation;
 	context->sheets_generation = sheets;
@@ -376,6 +393,11 @@ style_context_create(
 	if (error == 0) {
 		context->has_base = 1;
 		css_engine_set_url_resolver(context->engine, style_context_resolve_url, context);
+		error = net_url_serialize(&context->base, 1, &context->base_text);
+		if (error != 0) {
+			style_context_destroy(context);
+			return error;
+		}
 	}
 
 	/* Collects this Document's author sheets in connected tree order. */
@@ -1056,6 +1078,7 @@ bind_style_context_release(
 	style_context_destroy(window->style_context);
 	window->style_context = NULL;
 	style_context_retired_release(window);
+	style_context_shared_release(window);
 	css_engine_destroy(window->query_css);
 	window->query_css = NULL;
 
@@ -1103,14 +1126,11 @@ style_context_retired_release(
 	}
 }
 
-/* Releases engine caches before the parsed sheets whose storage they borrow. */
+/* Releases a cache: its engine lets go of the sheets it holds. */
 static void
 style_context_destroy(
 	struct bind_style_context *context)
 {
-	struct css_sheet *sheet;
-	size_t index;
-
 	/* Partial construction may not have allocated a context yet. */
 	if (context == NULL)
 		return;
@@ -1119,20 +1139,14 @@ style_context_destroy(
 	if (context->growth != 0)
 		(void)portable_atomic_sub_fetch(&style_context_growth_total, context->growth, PORTABLE_RELAXED);
 
-	/* Destroys borrowed references before their sheet arenas disappear. */
+	/* Destroying the engine reads C storage, never DOM cells. */
 	css_engine_destroy(context->engine);
-
-	/* Parsed sheet destruction reads C storage, never DOM cells. */
-	for (index = 0; index < context->sheets.count; index++) {
-		sheet = *(struct css_sheet **)wb_vector_at(&context->sheets, index);
-		css_sheet_destroy(sheet);
-	}
 
 	if (context->has_base)
 		net_url_release(&context->base);
 
-	/* Discards the owning vector and the cache itself. */
-	wb_vector_release(&context->sheets);
+	/* Discards the base's text, the waits and the cache itself. */
+	wb_buffer_release(&context->base_text);
 	wb_vector_release(&context->waits.numbers);
 	free(context);
 
@@ -1152,15 +1166,11 @@ style_context_gather(
 	struct dom_node *root;
 	struct dom_node *walk;
 	struct dom_element *element;
-	struct wb_buffer text;
 	size_t index;
 	int error;
 
-	/* The document's base URL, the links' hrefs resolve against it. */
+	/* The walk goes on while nothing fails. */
 	error = 0;
-	wb_buffer_init(&text);
-	if (context->has_base)
-		error = net_url_serialize(&context->base, 1, &text);
 
 	/* Walks only the active Document tree and the shadow trees in it, excluding detached and template trees. */
 	root = &window->document->node;
@@ -1185,8 +1195,8 @@ style_context_gather(
 				if (bind_style_type_css(element))
 					error = style_context_add(context, element);
 			} else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK &&
-			    window->host.link_sheet != NULL && text.length != 0)
-				error = window->host.link_sheet(window->host.context, context->engine, element, wb_buffer_string(&text), &context->waits);
+			    window->host.link_sheet != NULL && context->base_text.length != 0)
+				error = window->host.link_sheet(window->host.context, context->engine, element, wb_buffer_string(&context->base_text), &context->waits);
 
 			/* The element's shadow tree comes before its children. */
 			if (element->shadow_root != NULL) {
@@ -1205,7 +1215,6 @@ style_context_gather(
 		error = css_engine_add_parsed(context->engine, *(struct css_sheet **)wb_vector_at(&window->registered_sheets, index), NULL, 0);
 
 	/* Every author sheet is ready, or the error that stopped the walk. */
-	wb_buffer_release(&text);
 	return error;
 }
 
@@ -1239,7 +1248,7 @@ style_context_adopted(
 	return 0;
 }
 
-/* Parses one style element and lends its sheet to the context's engine. */
+/* Adds one style element's sheet to the context's engine, parsed now or before. */
 static int
 style_context_add(
 	struct bind_style_context *context,
@@ -1249,6 +1258,7 @@ style_context_add(
 	struct css_sheet *sheet;
 	const struct css_media *media;
 	size_t first;
+	int mine;
 	int error;
 
 	/* Primary and managed-child rendering share the actual native inline source association. */
@@ -1259,12 +1269,68 @@ style_context_add(
 		return error;
 	}
 
-	/* A non-memory parse failure contributes an empty sheet, as on primary pages. */
-	sheet = NULL;
-	error = css_sheet_create(&sheet, element->node.document->heap, units.data, units.length);
-	if (error != 0) {
-		wb_units_release(&units);
+	/* The sheet of that text: none for a text that cannot be parsed, which contributes no author rules. */
+	error = style_context_sheet(context, element, &units, &sheet, &mine);
+	wb_units_release(&units);
+	if (error != 0)
+		return error;
+
+	/* Nothing to add. */
+	if (sheet == NULL)
+		return 0;
+
+	/* Parses the style element's media attribute into engine-owned storage. */
+	error = style_context_media(context, element, &media);
+
+	/* Adds the author sheet after all preceding sheets in tree order; the engine holds it. */
+	first = css_engine_sheet_count(context->engine);
+	if (error == 0)
+		error = css_engine_add_parsed(context->engine, sheet, &media, 1U);
+
+	/* A sheet the table did not take is let go here, whether the engine holds it or not. */
+	if (mine)
 		css_sheet_destroy(sheet);
+	if (error != 0)
+		return error;
+
+	/* Its selectors stay in the tree of the element, whose parent is the root of its implicit @scope. */
+	css_engine_set_owner_from(context->engine, first, element);
+
+	/* Succeeded: this sheet participates under its media list. */
+	return 0;
+}
+
+/*
+ * The parsed sheet of a text for this cascade's base URL (*sheet, NULL for a text that cannot be parsed): the one the window's
+ * table has, or a new one, parsed and resolved.  A new one goes into the table (which takes the text) and is the table's;
+ * a verifying cascade keeps none, and then the holder is the caller's (*mine).
+ */
+static int
+style_context_sheet(
+	struct bind_style_context *context,
+	struct dom_element *element,
+	struct wb_units *units,
+	struct css_sheet **sheet,
+	int *mine)
+{
+	struct css_sheet *made;
+	uint32_t hash;
+	int error;
+
+	/* A sheet parsed before from the same text against the same base. */
+	*mine = 0;
+	hash = wb_hash_units(units->data, units->length);
+	*sheet = style_context_shared_find(context, hash, units);
+	if (*sheet != NULL)
+		return 0;
+
+	/* A new one; a verification's parses are not counted. */
+	if (!context->verification)
+		wb_stats_add(WB_STAT_STYLE_FRAME_SHEETS_COUNT, 1);
+	made = NULL;
+	error = css_sheet_create(&made, element->node.document->heap, units->data, units->length);
+	if (error != 0) {
+		css_sheet_destroy(made);
 
 		/* Allocation failure must prevent publication of an incomplete cascade. */
 		if (error == ENOMEM)
@@ -1274,41 +1340,153 @@ style_context_add(
 		return 0;
 	}
 
-	/* The parsed sheet owns its source data independently of this temporary buffer. */
-	wb_units_release(&units);
-
 	/* Its url() values name what the document's base URL says, not the page's. */
 	if (context->has_base) {
-		error = css_sheet_resolve_urls(sheet, style_context_resolve_url, context);
+		error = css_sheet_resolve_urls(made, style_context_resolve_url, context);
 		if (error != 0) {
-			css_sheet_destroy(sheet);
+			css_sheet_destroy(made);
 			return error;
 		}
 	}
 
-	/* Transfers ownership before the engine starts borrowing the parsed sheet. */
-	error = wb_vector_push(&context->sheets, &sheet);
-	if (error != 0) {
-		css_sheet_destroy(sheet);
-		return error;
+	/* The table takes it, or a verification's stays the caller's. */
+	if (context->verification) {
+		*mine = 1;
+	} else {
+		error = style_context_shared_keep(context, hash, units, made);
+		if (error != 0) {
+			css_sheet_destroy(made);
+			return error;
+		}
 	}
 
-	/* Parses the style element's media attribute into engine-owned storage. */
-	error = style_context_media(context, element, &media);
-	if (error != 0)
-		return error;
-
-	/* Adds the author sheet after all preceding sheets in tree order. */
-	first = css_engine_sheet_count(context->engine);
-	error = css_engine_add_parsed(context->engine, sheet, &media, 1U);
-	if (error != 0)
-		return error;
-
-	/* Its selectors stay in the tree of the element, whose parent is the root of its implicit @scope. */
-	css_engine_set_owner_from(context->engine, first, element);
-
-	/* Succeeded: this sheet participates under its media list. */
+	/* Succeeded: the sheet is ready to add. */
+	*sheet = made;
 	return 0;
+}
+
+/* The sheet of the window's table parsed from the same text against the same base URL, or NULL. */
+static struct css_sheet *
+style_context_shared_find(
+	const struct bind_style_context *context,
+	uint32_t hash,
+	const struct wb_units *units)
+{
+	const struct bind_shared_sheet *shared;
+	const char *base;
+	size_t index;
+	int differs;
+
+	/* Without a base URL the url() values stand as written. */
+	base = context->has_base ? wb_buffer_string(&context->base_text) : NULL;
+	shared = context->window->shared_sheets.items;
+	for (index = 0; index < context->window->shared_sheets.count; index++) {
+		if (shared[index].hash != hash || shared[index].length != units->length)
+			continue;
+
+		/* The URLs of the sheet were resolved against the same base. */
+		if ((shared[index].base == NULL) != (base == NULL))
+			continue;
+		if (base != NULL && strcmp(shared[index].base, base) != 0)
+			continue;
+
+		/* The same hash and length: the texts themselves decide. */
+		differs = 0;
+		if (units->length != 0)
+			differs = memcmp(shared[index].text, units->data, units->length * sizeof(uint16_t));
+		if (differs != 0)
+			continue;
+		return shared[index].sheet;
+	}
+
+	/* Succeeded: none was parsed from this text. */
+	return NULL;
+}
+
+/* Puts a sheet into the window's table, which takes its holder and the units of its text.  On an error both stay the caller's. */
+static int
+style_context_shared_keep(
+	struct bind_style_context *context,
+	uint32_t hash,
+	struct wb_units *units,
+	struct css_sheet *sheet)
+{
+	struct bind_shared_sheet shared;
+	int error;
+
+	/* The base URL the sheet was resolved against, if it has one. */
+	memset(&shared, 0, sizeof(shared));
+	if (context->has_base) {
+		shared.base = strdup(wb_buffer_string(&context->base_text));
+		if (shared.base == NULL)
+			return ENOMEM;
+	}
+
+	/* The entry, which takes the text. */
+	shared.hash = hash;
+	shared.text = units->data;
+	shared.length = units->length;
+	shared.sheet = sheet;
+	error = wb_vector_push(&context->window->shared_sheets, &shared);
+	if (error != 0) {
+		free(shared.base);
+		return ENOMEM;
+	}
+	wb_units_init(units);
+
+	/* Succeeded: the sheet is found by its text from now on. */
+	return 0;
+}
+
+/* Lets one entry of the table of parsed sheets go. */
+static void
+style_context_shared_free(
+	struct bind_shared_sheet *shared)
+{
+	/* The table's holder of the sheet, then what it is found by. */
+	css_sheet_destroy(shared->sheet);
+	free(shared->text);
+	free(shared->base);
+}
+
+/* Lets go of the parsed sheets no cascade holds any more: those only the window's table holds. */
+static void
+style_context_shared_trim(
+	struct bind_window *window)
+{
+	struct bind_shared_sheet *shared;
+	size_t index;
+	size_t kept;
+	unsigned holds;
+
+	/* The entries still in use move down over those that go. */
+	shared = window->shared_sheets.items;
+	kept = 0;
+	for (index = 0; index < window->shared_sheets.count; index++) {
+		holds = css_sheet_holds(shared[index].sheet);
+		if (holds == 1U) {
+			style_context_shared_free(&shared[index]);
+			continue;
+		}
+		shared[kept] = shared[index];
+		kept++;
+	}
+	window->shared_sheets.count = kept;
+}
+
+/* Lets every parsed sheet of the window go (its cascades are destroyed first); the table stays empty and may be filled again. */
+static void
+style_context_shared_release(
+	struct bind_window *window)
+{
+	struct bind_shared_sheet *shared;
+	size_t index;
+
+	/* Each entry, then the table itself. */
+	shared = window->shared_sheets.items;
+	for (index = 0; index < window->shared_sheets.count; index++)
+		style_context_shared_free(&shared[index]);
+	wb_vector_release(&window->shared_sheets);
 }
 
 /* Parses a style element's media text, with absence meaning all media. */

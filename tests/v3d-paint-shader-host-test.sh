@@ -18,7 +18,7 @@ PAINT=$ROOT/userland/desktop/libbrowser/paint
 COMPILER=$ROOT/src/drivers/gpu/videocore/compiler
 
 # The generated headers whose shaders are compiled, one path each (a header of other shaders is added here).
-HEADERS="$PAINT/shaders.h"
+HEADERS="$PAINT/shaders.h $PAINT/video-shaders.h"
 mkdir -p "$WORK/spv"
 
 # The modules of the headers, and each fragment shader's vertex shaders.
