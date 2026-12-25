@@ -11,10 +11,13 @@
  * browser does: File (Close, Quit), Edit (Copy, Paste), View (Reload, Full
  * Screen), Go (Back, Forward) and Help (About).
  *
- * Only Close and Quit carry a shortcut (Ctrl+W and Ctrl+Q, which the shell
- * takes from the page anyway): a shortcut of a menu is taken by the
- * compositor, or by Windows' window, before the page, so a page that carries
- * out its own Ctrl+C, Ctrl+V or Ctrl+R keeps them.
+ * Close, Quit and Full Screen carry a shortcut (Ctrl+W, Ctrl+Q and F11): a
+ * shortcut of a menu is taken by the compositor, or by Windows' window,
+ * before the page, so the other items have none and a page that carries out
+ * its own Ctrl+C, Ctrl+V or Ctrl+R keeps them.  F11 is the way back from full
+ * screen on Windows; a compositor that takes it for that itself (as zedBSD's
+ * does) takes it before the menu, so it is carried out once.  F10 is the
+ * compositor's in a window with a menu: it opens the first menu.
  *
  * Back, Forward and Reload are the titlebar's own actions, so that their
  * greyed state is shared with its controls (titlebar.c tells it, and
@@ -49,6 +52,9 @@
 #define MENU_FORWARD		41U
 #define MENU_ABOUT		50U
 
+/* The keysym of F11, the shortcut of Full Screen. */
+#define MENU_KEY_F11		0xffc8U
+
 /* The menu's table: the titlebar's actions for Back, Forward and Reload, and the menu's own for the rest. */
 static const struct kl_menu_entry menu_items[] = {
 	{ MENU_FILE, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -59,7 +65,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_PASTE, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Paste", SHELL_MENU_ACTION + SHELL_MENU_PASTE, KL_MENU_ROLE_PASTE, 0U, 0U },
 	{ MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_RELOAD, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Reload", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_RELOAD, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ MENU_FULLSCREEN, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Full Screen", SHELL_MENU_ACTION + SHELL_MENU_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, 0U },
+	{ MENU_FULLSCREEN, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Full Screen", SHELL_MENU_ACTION + SHELL_MENU_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, MENU_KEY_F11 },
 	{ MENU_GO, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Go", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_BACK, MENU_GO, KL_MENU_ITEM_NORMAL, "Back", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_BACK, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FORWARD, MENU_GO, KL_MENU_ITEM_NORMAL, "Forward", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_FORWARD, KL_MENU_ROLE_NONE, 0U, 0U },

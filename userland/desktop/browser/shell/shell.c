@@ -2933,7 +2933,8 @@ shell_string(
  * and range, whether it has a touch-action, the answers it gave for the
  * fingers, their events and the time, places the scroll and the overscroll
  * they set, and gives the view the events they made for the page.  With no
- * finger down and nothing gliding there is nothing to do.
+ * finger down and nothing gliding there is nothing to do.  While a card
+ * shows (prompt.c), the fingers go to the card, not to the page.
  */
 static void
 shell_touch_round(
@@ -3001,10 +3002,18 @@ shell_touch_round(
 	if (gesture != 0U && browser_view_scroll_target(state->view, gesture, &target))
 		shell_touch_range(&state->touch, target.low_x, target.high_x, target.low_y, target.high_y);
 
+	/* A card that shows takes over the fingers the page has. */
+	shell_prompt_take_fingers(&state->prompt, &state->touch);
+
 	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
 	modifiers = shell_key_modifiers(state->window.modifiers);
 	for (index = 0; index < state->window.touch_count; index++) {
+		/* The card's fingers are the card's: the page sees none of them. */
 		input = &state->window.touches[index];
+		taken = shell_prompt_touch(&state->prompt, state->view, &state->render, input, shell_clock());
+		if (taken)
+			continue;
+
 		if (input->type == SHELL_TOUCH_PAD && largest_y <= 0.0) {
 			error = browser_view_wheel(state->view, (float)state->window.pointer_x, (float)state->window.pointer_y,
 			    input->x, input->y, modifiers);

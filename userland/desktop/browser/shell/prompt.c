@@ -20,7 +20,10 @@
  * frame (shell_render_overlay).  While the card shows, the pointer's input
  * over the content goes to it (the rest is dropped, as under a dialog) and
  * the keys but Enter and Esc to the shell's shortcuts only; the titlebar,
- * the window's size and the drawing go on.
+ * the window's size and the drawing go on.  Fingers are the card's as well
+ * (shell_prompt_touch): the first one presses and lifts as the pointer's
+ * button, the rest is dropped, and the fingers the page had when the card
+ * came are taken away (shell_prompt_take_fingers).
  *
  * The words are English keys of libkeiland's translations (domain
  * "browser"), read in the desktop's language; where the translations are
@@ -103,6 +106,8 @@ static void prompt_compose(struct shell_prompt *prompt);
 static void prompt_layout(struct shell_prompt *prompt);
 static enum prompt_choice prompt_draw(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 static void prompt_about_line(const struct shell_prompt *prompt);
+static void prompt_finger(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, int type, int pressed,
+    uint64_t now_ms);
 static void prompt_name(struct browser_view *view, char *name, size_t size);
 static const char *prompt_tr(enum prompt_text text);
 static void prompt_fill(char *out, size_t size, const char *pattern, const char *first, const char *second);
@@ -327,6 +332,88 @@ shell_prompt_input(
 }
 
 /*
+ * Takes over the fingers the page has when a card shows: they end as taken
+ * away (the page is told pointercancel once, and a later lift taps nothing).
+ */
+void
+shell_prompt_take_fingers(
+	struct shell_prompt *prompt,
+	struct shell_touch *touch)
+{
+	struct shell_touch_event cancel;
+
+	/* Only a card takes them, and only fingers the gestures still follow or that wait for an answer. */
+	if (!prompt->shown || (touch->followed == 0U && !touch->lifted))
+		return;
+
+	/* The same end as the compositor taking the fingers. */
+	memset(&cancel, 0, sizeof(cancel));
+	cancel.type = SHELL_TOUCH_CANCEL;
+	cancel.id = -1;
+	cancel.arrival = shell_touch_clock();
+	shell_touch_event(touch, &cancel);
+}
+
+/*
+ * Takes one touch input while a card shows: the first finger on it presses
+ * and lifts as the pointer's primary button does, at the place it touched;
+ * other fingers, moves and the touch pad's scrolling are dropped.
+ *
+ * Returns 1 when the input was the card's (the page must not see it), 0 when
+ * the fingers' round goes on with it: no card shows, or a touch pad's fingers
+ * lift, which ends a scroll begun before the card.
+ */
+int
+shell_prompt_touch(
+	struct shell_prompt *prompt,
+	struct browser_view *view,
+	struct shell_render *render,
+	const struct shell_touch_event *event,
+	uint64_t now_ms)
+{
+	/* No card, nothing taken. */
+	if (!prompt->shown)
+		return 0;
+
+	/* Each kind of touch. */
+	switch (event->type) {
+	case SHELL_TOUCH_DOWN:
+		/* Only the first finger presses. */
+		if (prompt->finger_down)
+			break;
+		prompt->finger_down = 1;
+		prompt->finger = event->id;
+		prompt->finger_x = event->x;
+		prompt->finger_y = event->y;
+		prompt_finger(prompt, view, render, SHELL_EVENT_MOTION, 0, now_ms);
+		prompt_finger(prompt, view, render, SHELL_EVENT_BUTTON, 1, now_ms);
+		break;
+	case SHELL_TOUCH_UP:
+		/* The finger that presses lets go; the others were never the card's. */
+		if (!prompt->finger_down || event->id != prompt->finger)
+			break;
+		prompt->finger_down = 0;
+		prompt_finger(prompt, view, render, SHELL_EVENT_BUTTON, 0, now_ms);
+		break;
+	case SHELL_TOUCH_CANCEL:
+		/* The compositor took the fingers: nothing is clicked. */
+		if (!prompt->finger_down)
+			break;
+		prompt->finger_down = 0;
+		prompt_finger(prompt, view, render, SHELL_EVENT_LEAVE, 0, now_ms);
+		break;
+	case SHELL_TOUCH_PAD_STOP:
+		/* The touch pad's fingers lift: the scroller hears it, as it began before the card. */
+		return 0;
+	default:
+		break;
+	}
+
+	/* Succeeded: the input was the card's. */
+	return 1;
+}
+
+/*
  * Shows the About card in the window: what the program is, its version, the
  * commit it was built from and, where the system says, the system.  Nothing
  * happens while a card shows (the question comes first) or without a font.
@@ -480,6 +567,7 @@ prompt_hide(
 		return;
 	prompt->shown = 0;
 	prompt->moving = 0;
+	prompt->finger_down = 0;
 	shell_render_overlay(render, NULL, 0U, 0U);
 
 	/* The About card's line. */
@@ -739,6 +827,28 @@ prompt_draw(
 
 	/* Succeeded: what was clicked, if anything. */
 	return choice;
+}
+
+/* Gives the card the pointer's input at the place of its finger: a move, the primary button, or the pointer's leave. */
+static void
+prompt_finger(
+	struct shell_prompt *prompt,
+	struct browser_view *view,
+	struct shell_render *render,
+	int type,
+	int pressed,
+	uint64_t now_ms)
+{
+	struct shell_event event;
+
+	/* The pointer's event at the finger's place. */
+	memset(&event, 0, sizeof(event));
+	event.type = type;
+	event.x = (int)prompt->finger_x;
+	event.y = (int)prompt->finger_y;
+	event.button = SHELL_BUTTON_LEFT;
+	event.pressed = pressed;
+	(void)shell_prompt_input(prompt, view, render, &event, now_ms);
 }
 
 /* Writes the line the tests read of the About card: the card and its button in the window, in its pixels. */

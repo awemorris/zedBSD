@@ -126,7 +126,7 @@ test_find(
 	return context;
 }
 
-/* The menu's table: only Close and Quit have shortcuts, and Back, Forward and Reload are the titlebar's actions. */
+/* The menu's table: only Close, Quit and Full Screen have shortcuts, and Back, Forward and Reload are the titlebar's actions. */
 static void
 test_table(void)
 {
@@ -155,13 +155,15 @@ test_table(void)
 				test_check(entry->keysym == 'w' && entry->modifiers == KL_MENU_CTRL, "Close is Ctrl+W");
 			else if (entry->action == 0x202U)
 				test_check(entry->keysym == 'q' && entry->modifiers == KL_MENU_CTRL, "Quit is Ctrl+Q");
+			else if (entry->action == 0x205U)
+				test_check(entry->keysym == 0xffc8U && entry->modifiers == 0U, "Full Screen is F11");
 			else
 				test_check(0, "no other item has a shortcut");
 		}
 		if (entry->action == 0x101U || entry->action == 0x102U || entry->action == 0x103U)
 			shared++;
 	}
-	test_check(shortcuts == 2U, "two shortcuts");
+	test_check(shortcuts == 3U, "three shortcuts");
 	test_check(shared == 3U, "Back, Forward and Reload are the titlebar's actions");
 
 	/* The check of Full Screen: told once, then only when it changes. */

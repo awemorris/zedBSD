@@ -497,6 +497,10 @@ struct shell_render {
  * The same card is the About card (about set, while it shows): the lines
  * about the program (about.c) with one button, OK.  The question about a
  * page takes its place when it is needed.
+ *
+ * finger_down says a finger presses the card as the pointer's button does:
+ * finger is its wl_touch id, finger_x and finger_y (window pixels) where it
+ * touched, which is where it lifts.
  */
 struct shell_prompt {
 	struct shell_unresponsive rule;
@@ -530,6 +534,10 @@ struct shell_prompt {
 	int about;
 	char about_lines[SHELL_ABOUT_LINES][SHELL_ABOUT_LINE];
 	unsigned about_count;
+	int finger_down;
+	int32_t finger;
+	float finger_x;
+	float finger_y;
 };
 
 /*
@@ -881,6 +889,9 @@ void shell_prompt_resize(struct shell_prompt *prompt, struct shell_render *rende
 void shell_prompt_redraw(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 void shell_prompt_about(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 void shell_prompt_language(struct shell_prompt *prompt, struct shell_render *render);
+void shell_prompt_take_fingers(struct shell_prompt *prompt, struct shell_touch *touch);
+int shell_prompt_touch(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render,
+    const struct shell_touch_event *event, uint64_t now_ms);
 void shell_prompt_close(struct shell_prompt *prompt);
 
 /* The diagnostic clock of the window's thread (latency.c). */
