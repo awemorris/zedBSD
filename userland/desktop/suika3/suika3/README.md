@@ -1569,7 +1569,7 @@ released under the permissive `ZLib License`.
 
 ```
 Suika3
-Copyright (c) 2026 Awe Morris / SCHOLA SUIKAE
+Copyright (C) 2026 Awe Morris
 ```
 
 The full license is available at [LICENSE](LICENSE) and [NOTICE](NOTICE).

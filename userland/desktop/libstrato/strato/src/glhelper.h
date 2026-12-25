@@ -15,8 +15,7 @@
 /*-
  * SPDX-License-Identifier: Zlib
  *
- * Copyright (c) 2025-2026 Awe Morris
- * Copyright (c) 1996-2024 Keiichi Tabata
+ * Copyright (C) 1996-2026 Awe Morris
  *
  * This software is provided 'as-is', without any express or implied
  * warranty. In no event will the authors be held liable for any damages
