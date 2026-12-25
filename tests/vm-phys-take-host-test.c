@@ -31,8 +31,8 @@
  * map in a build with VM_SPACE_MAP_RUN_PER_PAGE (sparcv9); a debug build
  * stops a run's map of more than a page or outside the run's block.  A
  * refused kernel allocation writes one line that names the refusal (the
- * floor, or the pinned or the total limit of the books), at most once a
- * second, with the count of the refusals that got no line.
+ * floor, or the pinned or the total limit of the books), less often while
+ * the refusals go on, with the count of those that got no line.
  *
  * Build and run through tests/vm-phys-take-host-test.sh.  The last line is
  * "vm-phys-take-host-test: PASS".
@@ -80,7 +80,7 @@ static unsigned stub_unpin_calls;
 static struct vm_commit_stats stub_stats;
 static uint64_t stub_ticks;
 static unsigned stub_log_lines;
-static const char *stub_log_reason;
+static char stub_log_reason[16];
 static unsigned stub_log_pages;
 static unsigned long long stub_log_available;
 static unsigned long long stub_log_free;
@@ -210,24 +210,29 @@ kern_ticks_to_ms(
 	return ticks;
 }
 
-void
-kern_logf(
-	const char *format,
-	...)
+int
+kern_log_write_unblocked(
+	const char *bytes,
+	size_t length)
 {
-	__builtin_va_list arguments;
+	char text[256];
+	int fields;
+	int used;
 
 	/* The line is written outside the lock of the free memory. */
 	CHECK(atomic_load_acquire(&phys_lock) == 0U);
-	CHECK(strcmp(format, "kern: kernel memory refused (%s): %u pages; available=%llu free=%llu KiB (%u more)\n") == 0);
-	__builtin_va_start(arguments, format);
-	stub_log_reason = __builtin_va_arg(arguments, const char *);
-	stub_log_pages = __builtin_va_arg(arguments, unsigned);
-	stub_log_available = __builtin_va_arg(arguments, unsigned long long);
-	stub_log_free = __builtin_va_arg(arguments, unsigned long long);
-	stub_log_more = __builtin_va_arg(arguments, unsigned);
-	__builtin_va_end(arguments);
+
+	/* It is one whole line, whose figures are kept for the test. */
+	CHECK(length > 0 && length < sizeof(text));
+	memcpy(text, bytes, length);
+	text[length] = '\0';
+	used = 0;
+	fields = sscanf(text, "kern: kernel memory refused (%15[^)]): %u pages; available=%llu free=%llu KiB (%u more)%n",
+	    stub_log_reason, &stub_log_pages, &stub_log_available, &stub_log_free, &stub_log_more, &used);
+	CHECK(fields == 5);
+	CHECK((size_t)used + 1U == length && text[used] == '\n');
 	stub_log_lines++;
+	return 0;
 }
 
 int
@@ -323,12 +328,12 @@ reset(
 	stub_thread = &test_thread;
 
 	phys_refusal_log_ms = 0;
-	phys_refusal_logged = 0;
+	phys_refusal_gap_ms = 0;
 	phys_refusal_unlogged = 0;
 	kern_memset(&stub_stats, 0, sizeof(stub_stats));
 	stub_ticks = 0;
 	stub_log_lines = 0;
-	stub_log_reason = NULL;
+	stub_log_reason[0] = '\0';
 	stub_log_pages = 0;
 	stub_log_available = 0;
 	stub_log_free = 0;
@@ -647,7 +652,7 @@ set_stats(void)
 	stub_stats.root_reserve_p_pages = 40;
 }
 
-/* A refused kernel allocation says why, at most once a second, and how many were not said. */
+/* A refused kernel allocation says why, less often while the refusals go on, and how many were not said. */
 static void
 test_refusal_report(void)
 {
@@ -675,16 +680,47 @@ test_refusal_report(void)
 	CHECK(vm_phys_kernel_take(5) == ENOMEM);
 	CHECK(stub_log_lines == 2U);
 	CHECK(stub_log_more == 2U);
-	stub_ticks = 2000;
+
+	/* The next gap is ten seconds, and every later one a minute. */
+	stub_ticks = 10999;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 2U);
+	stub_ticks = 11000;
 	CHECK(vm_phys_kernel_take(5) == ENOMEM);
 	CHECK(stub_log_lines == 3U);
+	CHECK(stub_log_more == 1U);
+	stub_ticks = 70999;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 3U);
+	stub_ticks = 71000;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 4U);
+	stub_ticks = 130999;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 4U);
+
+	/* A line two minutes after the one before starts again at a second; one just short of that does not. */
+	stub_ticks = 190999;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 5U);
+	stub_ticks = 191999;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 5U);
+	stub_ticks = 310999;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 6U);
+	stub_ticks = 311999;
+	CHECK(vm_phys_kernel_take(5) == ENOMEM);
+	CHECK(stub_log_lines == 7U);
 	CHECK(stub_log_more == 0U);
 
 	/* A request past the room of the pinned limit (460 pages) names it. */
-	stub_ticks = 3000;
+	reset(805);
+	set_stats();
+	stub_pin_refuses = 1;
 	CHECK(vm_phys_kernel_take(461) == ENOMEM);
 	CHECK(strcmp(stub_log_reason, "commit P") == 0);
-	stub_ticks = 4000;
+	stub_ticks = 1000;
 	CHECK(vm_phys_kernel_take(460) == ENOMEM);
 	CHECK(strcmp(stub_log_reason, "commit T") == 0);
 

@@ -181,8 +181,12 @@ struct vm_commit_limits {
 	uint64_t kernel_share;
 };
 
-/* The most pages a pin may have and still draw on the kernel's share of T. */
-#define VM_COMMIT_SMALL_PIN_PAGES	16U
+/*
+ * The most pages a pin may have and still draw on the kernel's share of T:
+ * the 16 pages of a request of 64 KiB, the size of the largest command a
+ * GPU driver copies in, and the page that the allocator's header adds.
+ */
+#define VM_COMMIT_SMALL_PIN_PAGES	17U
 
 /* The answer of a limit check. */
 enum vm_commit_check {

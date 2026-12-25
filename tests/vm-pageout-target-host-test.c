@@ -172,12 +172,14 @@ kern_ticks_to_ms(
 	return ticks;
 }
 
-void
-kern_logf(
-	const char *format,
-	...)
+int
+kern_log_write_unblocked(
+	const char *bytes,
+	size_t length)
 {
-	(void)format;
+	(void)bytes;
+	(void)length;
+	return 0;
 }
 
 bool

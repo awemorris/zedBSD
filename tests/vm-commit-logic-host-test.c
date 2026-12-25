@@ -783,24 +783,25 @@ test_kernel_share(void)
 	check_u64("share user anon past line refused", refused, 1);
 	check_u64("share priv anon past line", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, line + 1, 0, 0, &refused), VM_COMMIT_CHECK_OK);
 
-	/* A pin of up to 16 pages takes from the share, a larger one does not. */
+	/* A pin of up to 17 pages, a request of 64 KiB with its header, takes from the share, a larger one does not. */
 	check_u64("share of 0 pages", vm_commit_pin_share(&limits, 0), 0);
-	check_u64("share of 16 pages", vm_commit_pin_share(&limits, 16), 0);
-	check_u64("share of 17 pages", vm_commit_pin_share(&limits, 17), 8192);
-	check_u64("share small pin", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 0, 0, 16, vm_commit_pin_share(&limits, 16), &refused), VM_COMMIT_CHECK_OK);
-	check_u64("share large pin", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 0, 0, 17, vm_commit_pin_share(&limits, 17), &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("share of 17 pages", vm_commit_pin_share(&limits, 17), 0);
+	check_u64("share of 18 pages", vm_commit_pin_share(&limits, 18), 8192);
+	check_u64("share of a 64 KiB request", vm_commit_pin_share(&limits, vm_kmalloc_charge_pages(65536, 64, 0).pages), 0);
+	check_u64("share small pin", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 0, 0, 17, vm_commit_pin_share(&limits, 17), &refused), VM_COMMIT_CHECK_OK);
+	check_u64("share large pin", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 0, 0, 18, vm_commit_pin_share(&limits, 18), &refused), VM_COMMIT_CHECK_OVER_T);
 	check_u64("share large pin refused", refused, 1);
 	check_u64("share priv small pin", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, line, 0, 0, 16, 0, &refused), VM_COMMIT_CHECK_OK);
-	check_u64("share priv large pin", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, line, 0, 0, 17, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("share priv large pin", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, line, 0, 0, 18, 0, &refused), VM_COMMIT_CHECK_OK);
 
 	/* A large pin that leaves the whole share free is accepted: it is held where user memory is. */
-	check_u64("share large pin below line", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line - 17, 0, 0, 17, vm_commit_pin_share(&limits, 17), &refused), VM_COMMIT_CHECK_OK);
+	check_u64("share large pin below line", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line - 18, 0, 0, 18, vm_commit_pin_share(&limits, 18), &refused), VM_COMMIT_CHECK_OK);
 
 	/* The small pins end where the superuser's share begins. */
 	check_u64("share used by small pins", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 8192 - 16, 0, 16, 0, &refused), VM_COMMIT_CHECK_OK);
 	check_u64("share spent", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 8192, 0, 1, 0, &refused), VM_COMMIT_CHECK_OVER_T);
 
-	/* The pinned book through the same rule. */
+	/* What a user is shown as left is the line of a user's memory. */
 	check_u64("share user available", vm_commit_available_pages(limits.t_limit, limits.root_t + limits.kernel_share, 0, 0), line);
 
 	/* A swap removal is judged by all of T, not by a user's line. */

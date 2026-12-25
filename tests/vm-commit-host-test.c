@@ -21,7 +21,7 @@
  * a second start and a swap that does not match the backend are refused,
  * that an ordinary user stops short of the limits by the reserve of the
  * superuser and the superuser and the kernel do not, that a user's
- * anonymous memory and pins of more than 16 pages also leave the kernel's
+ * anonymous memory and pins of more than 17 pages also leave the kernel's
  * share free while smaller pins draw on it, which rows of the rule
  * for who is asking decide, that the metadata pools charge the larger of
  * the reservation and the slabs and count a slab beyond it, that a thread's
@@ -284,6 +284,16 @@ kern_ticks_to_ms(
 	uint64_t ticks)
 {
 	return ticks;
+}
+
+int
+kern_log_write_unblocked(
+	const char *bytes,
+	size_t length)
+{
+	(void)bytes;
+	(void)length;
+	return 0;
 }
 
 void
@@ -583,13 +593,15 @@ test_limits_by_actor(void)
 	CHECK(stats.used_pages == user_room);
 	CHECK(stats.user_refused == 1);
 
-	/* A pin of more than 16 pages is held to the same line as user memory. */
-	CHECK(vm_commit_pin(VM_COMMIT_PIN_PIN, 17) == ENOMEM);
+	/* A pin of more than 17 pages is held to the same line as user memory. */
+	CHECK(vm_commit_pin(VM_COMMIT_PIN_PIN, 18) == ENOMEM);
 	vm_commit_get_stats(&stats);
 	CHECK(stats.user_refused == 2);
 	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_PIN] == 0);
 
-	/* Pins of up to 16 pages draw on the kernel's share, until it is spent. */
+	/* Pins of up to 17 pages draw on the kernel's share, until it is spent. */
+	CHECK(vm_commit_pin(VM_COMMIT_PIN_PIN, 17) == 0);
+	vm_commit_unpin(VM_COMMIT_PIN_PIN, 17);
 	small_pins = share / 16;
 	for (index = 0; index < small_pins; index++)
 		CHECK(vm_commit_pin(VM_COMMIT_PIN_PIN, 16) == 0);
