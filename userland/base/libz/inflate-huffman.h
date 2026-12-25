@@ -102,13 +102,13 @@ int inflate_huffman_build(struct inflate_huffman *table, const unsigned char *le
 /*
  * Looks up the symbol whose code starts the held bits.
  *
- * The low held_count bits of held, 0 to 32 of them, are stream bits, and bit
+ * The low reservoir_fill bits of reservoir, 0 to 32 of them, are stream bits, and bit
  * 0 is the first of the stream (RFC 1951, 3.1.1).  The bits above them may
  * hold anything.  Neither the table nor the input is changed.
  *
  * Returns INFLATE_HUFFMAN_FOUND and writes *symbol (0 to 287) and
  * *code_length (1 to 15); the caller then consumes that many bits.  Returns
- * INFLATE_HUFFMAN_SHORT, only while held_count is below 15, when more bits
+ * INFLATE_HUFFMAN_SHORT, only while reservoir_fill is below 15, when more bits
  * are needed to decide.  Returns INFLATE_HUFFMAN_NO_CODE, only with 15 bits
  * or more, when no code matches.  Nothing is written unless the result is
  * INFLATE_HUFFMAN_FOUND.
@@ -116,8 +116,8 @@ int inflate_huffman_build(struct inflate_huffman *table, const unsigned char *le
 static inline enum inflate_huffman_result
 inflate_huffman_find(
 	const struct inflate_huffman *table,
-	uint32_t held,
-	unsigned int held_count,
+	uint32_t reservoir,
+	unsigned int reservoir_fill,
 	unsigned int *symbol,
 	unsigned int *code_length)
 {
@@ -128,7 +128,7 @@ inflate_huffman_find(
 	unsigned int length;
 
 	/* Reads the first-stage cell that the low bits of the input select. */
-	index = held & (((uint32_t)1 << table->first_bits) - 1);
+	index = reservoir & (((uint32_t)1 << table->first_bits) - 1);
 	cell = table->cells[index];
 
 	/* A code longer than the first stage is found through a link. */
@@ -136,7 +136,7 @@ inflate_huffman_find(
 		/* Reads the cell of the section that the following bits select. */
 		offset = (cell & ~INFLATE_HUFFMAN_CELL_LINK) >> INFLATE_HUFFMAN_CELL_OFFSET_SHIFT;
 		width = cell & INFLATE_HUFFMAN_CELL_WIDTH_MASK;
-		index = (held >> table->first_bits) & (((uint32_t)1 << width) - 1);
+		index = (reservoir >> table->first_bits) & (((uint32_t)1 << width) - 1);
 		cell = table->cells[offset + index];
 	}
 
@@ -146,7 +146,7 @@ inflate_huffman_find(
 	/* An empty cell proves a bad stream only when no bit past the input chose it. */
 	if (length == 0) {
 		/* Some of the bits that could choose the cell have not arrived. */
-		if (held_count < INFLATE_HUFFMAN_CODE_BITS)
+		if (reservoir_fill < INFLATE_HUFFMAN_CODE_BITS)
 			return INFLATE_HUFFMAN_SHORT;
 
 		/* Reports that no code matches the input. */
@@ -154,7 +154,7 @@ inflate_huffman_find(
 	}
 
 	/* A code that reaches past the input is not decided yet. */
-	if (length > held_count)
+	if (length > reservoir_fill)
 		return INFLATE_HUFFMAN_SHORT;
 
 	/* Hands over the symbol and the number of bits its code takes. */
