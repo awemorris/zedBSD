@@ -161,6 +161,7 @@ struct vm_jit_config {
 	uint32_t step_hist;		/* BROWSER_JIT_STEP_HIST */
 	uint32_t call_far;		/* BROWSER_JIT_CALL_FAR (tests): no call of the code goes straight to its function */
 	uint32_t time;			/* BROWSER_JIT_TIME */
+	uint64_t opt_c;			/* BROWSER_JIT_OPT_C (tests): bit n, the typed operation VM_JIT_IR_CHECK_INT32 + n is done by its C function */
 	uint32_t island_reach;		/* how far a cold path may be from its branch, in bytes (tests; no name of the environment; 0: the machine's) */
 	char dump[VM_JIT_DUMP_MAX];	/* BROWSER_JIT_DUMP ("" none) */
 };

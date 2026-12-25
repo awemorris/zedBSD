@@ -113,6 +113,7 @@ point has one version.
 | `BROWSER_JIT_STRESS_EXIT=N[,seed]` | Compile about one instruction in N as an exit to the interpreter, and refuse one entry into machine code in N. In a version, force about one typed operation in N to leave; a version given up for these exits is made again with other ones, and the ninth has none. |
 | `BROWSER_JIT_OPT_ASSUME=0\|1\|2` | For a number's instruction with no type record, assume nothing (0, the default), int32 operands and results (1) or numbers (2). |
 | `BROWSER_JIT_CALL_FAR=1` | Emit the far form of calls of C functions. |
+| `BROWSER_JIT_OPT_C=all\|name,...` | In a version, do the typed operations named (all of them) by their C functions, not by machine code. The names are those of the intermediate code's dump (`add_int32`); an unknown or empty name leaves the set empty. |
 | `BROWSER_JIT_IR_ONLY=1` | Build the intermediate code of hot units; make no machine code. |
 | `BROWSER_JIT_IR_ONLY=2` | Make no machine code; at each loop head, overwrite the registers the liveness analysis calls dead with a poison value. |
 | `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1` or in mode 2, check every flow and graph built; in mode 2, also count an exit of an operation that added nothing to the type record. |
@@ -148,6 +149,7 @@ names that begin with `js.jit.`.
 | `vm/jit/ir-mode.c` | The modes of `BROWSER_JIT_IR_ONLY`. |
 | `vm/jit/ir-dump.c` | A flow and a graph as text. |
 | `vm/jit/typed.c`, `typed.h` | The typed operations: a table and a C function for each. The specialization and the verifier read the operands and the result of each from the table. |
+| `vm/jit/typed-direct.c` | The typed operations as machine code, which a version has in place of the call of the C function. |
 | `vm/jit/opt.h`, `opt-slots.c` | Where a specialized graph's values are held in machine code, and the plan of every move and exit. |
 | `vm/jit/opt-lower.c` | The machine code of a version, from a graph and its plan. |
 | `vm/jit/opt-leave.c` | `vm_jit_leave`, where a version's values go back into the frame. |

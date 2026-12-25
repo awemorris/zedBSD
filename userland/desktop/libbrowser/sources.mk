@@ -78,6 +78,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/ir-mode.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-type.c \
 	$(LIBBROWSER_DIR)/vm/jit/typed.c \
+	$(LIBBROWSER_DIR)/vm/jit/typed-direct.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-slots.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-leave.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-lower.c \
