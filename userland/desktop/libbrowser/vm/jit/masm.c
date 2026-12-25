@@ -313,6 +313,24 @@ vm_masm_put8(
 	m->size++;
 }
 
+#ifndef VM_MASM_UNWIND
+
+/*
+ * Writes nothing: the system unwinds a stack through a unit by no data of the
+ * unit's.
+ */
+uint32_t
+vm_masm_unwind(
+	struct vm_masm *m)
+{
+	(void)m;
+
+	/* No data, so no offset of it. */
+	return 0;
+}
+
+#endif
+
 /*
  * Writes a word of 32 bits, the low byte first.
  */

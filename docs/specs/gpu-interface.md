@@ -46,7 +46,7 @@ the stream; zedBSD's own commands start at a separate number
 | [`gpu-scanout.h`](../../include/uapi/gpu-scanout.h) | Node roles, scanout routes, placement; requests 30, 31, 33. |
 | [`gpu-job.h`](../../include/uapi/gpu-job.h) | `GPU_CAP_JOB*`; requests 34 to 38, 49, 50. |
 | [`gpu-op.h`](../../include/uapi/gpu-op.h) | Command numbers of the stream. Defines no ioctl. |
-| [`sysctl.h`](../../include/uapi/sysctl.h) | `HW_GPU_ATTACHING`, `HW_GPU_START`, `HW_GPUTELEMETRY`, `HW_GPU_STAGES`. |
+| [`sysctl.h`](../../include/uapi/sysctl.h) | `HW_GPU_ATTACHING`, `HW_GPU_START`, `HW_GPUTELEMETRY`, `HW_GPU_STAGES`, `HW_GPU_V3D_POOL`. |
 
 Every request number uses ioctl group `G`, built by [`<uapi/ioctl.h>`](../../include/uapi/ioctl.h)
 from direction, argument size, group and number. The kernel compares the whole
@@ -494,6 +494,7 @@ privilege; a write to a read-only variable fails with `EPERM`.
 | `hw.gpu.start` | `uint64_t` | Read: devices a driver holds back for a start root asks for. Write 1 (superuser only) starts them. |
 | `hw.gputelemetry` | header plus entries, read-only | Per-GPU work counters. |
 | `hw.gpu.powervr.stages` | string, at most 256 bytes, read-only | How far the PowerVR driver has come since boot; `ENOENT` without the driver. |
+| `hw.gpu.v3d.pool` | string, at most 128 bytes, read-only | The Raspberry Pi GPU driver's buffer pool: size, taken now, most ever taken and longest free run, in KiB; `ENOENT` without the driver or before it has started its engine. |
 
 `hw.gpu.attaching` is how the graphical login decides how long to wait for the
 display: while it is nonzero `sessiond` keeps looking for `/dev/gpu0` (for at

@@ -653,6 +653,28 @@ environment variable `LIBVULKAN_COMPAT_WSI` can force the choice: `shm` or
 compositor builds for Linux and FreeBSD, where the compositor offers
 `zwp_linux_dmabuf_v1` and a hardware GPU keeps to the DMA-BUF path.
 
+## Text of Indic scripts
+
+Devanagari and Bengali text is drawn with the desktop's Noto Sans Devanagari
+and Noto Sans Bengali (`keiland-devanagari.ttf`, `keiland-bengali.ttf`, looked
+in after every other font, by libtruetype's script table). The desktop does not
+shape: only the order of the vowel signs written after their consonant and drawn
+before it is changed, by one table in libtruetype (`indic.c`,
+`truetype_indic_order`). The two Bengali signs drawn on both sides of their
+consonant (U+09CB, U+09CC) are drawn as their two parts. The sign goes right
+before the consonant before it (and its nukta), so a conjunct keeps its virama
+(hasanta, halant) visible and drawn as separate letters. There is no reph, no
+half form, no ya-phala or ra-phala and no dotted circle. A mark stands where its
+glyph's own outline puts it (GPOS is not read), so the Bengali font stays a 2.x
+release, whose marks are drawn that way.
+
+It applies to the browser's page text, its canvas and SVG text (libbrowser
+`text/shape.c`), where a caret, a selection and a line break still move by
+grapheme cluster, and to the text of libkeiland (`ui/text.c`): widths, drawing
+and cutting (`kl_text_break`, which finds where a line ends, still measures the
+characters one by one). The terminal, the text editor and the compositor's
+titlebar draw the characters in the order written.
+
 ## libbrowser: ruby in the line layout
 
 The Browser App's engine, `libbrowser`, lays out ruby

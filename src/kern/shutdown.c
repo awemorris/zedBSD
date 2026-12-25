@@ -11,15 +11,21 @@
  * The first caller flushes the disks and quiesces the network, USB, and PCI
  * layers in dependency order; every later caller waits until that
  * preparation has finished.
+ *
+ * A volume whose writes keep failing holds a preparation only for the limit
+ * kern/shutdown-limit.h gives it, and no volume keeps another from being
+ * written or a disk from being flushed.
  */
 
 #include "kern/system-device.h"
+#include "kern/buf.h"
 #include "kern/disk.h"
 #include "kern/atomic.h"
 #include "kern/sched.h"
 #include "kern/readahead.h"
 #include "kern/klog.h"
 #include "kern/platform.h"
+#include "kern/shutdown-limit.h"
 #include <uapi/errno.h>
 
 /*
@@ -43,6 +49,7 @@ extern int readahead_trim(void) __attribute__((weak));
 static atomic_uint_t shutdown_preparation_state;
 static struct readahead_boundary shutdown_readahead;
 
+static int shutdown_volumes(void);
 static void shutdown_readers_restore(void);
 static void shutdown_disks_flush(void);
 static int shutdown_disk_flushable(const struct disk *disk);
@@ -72,60 +79,17 @@ system_shutdown_prepare(
 		sched_yield();
 	}
 
-	/* Joins speculative readers before VM durability barriers or device teardown. */
-	if (readahead_boundary_begin != NULL) {
-		if (readahead_boundary_end == NULL) {
-			atomic_store_release(&shutdown_preparation_state, 0);
-			return EOPNOTSUPP;
-		}
+	/* Writes the volumes out, charging those whose writes fail. */
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	error = shutdown_volumes();
+	shutdown_limit_end();
 
-		error = readahead_boundary_begin(&shutdown_readahead, NULL);
-		if (error != 0) {
-			kern_logf("shutdown: the speculative readers could not be stopped (error %d)\n",
-				  error);
-			atomic_store_release(&shutdown_preparation_state, 0);
-			return error;
-		}
-	}
-
-	/* Drops the pages read ahead, which a shutdown has no use for. */
-	if (readahead_trim != NULL) {
-		error = readahead_trim();
-		if (error != 0) {
-			kern_logf("shutdown: the read-ahead pages could not be dropped (error %d)\n",
-				  error);
-			shutdown_readers_restore();
-			return error;
-		}
-	}
-
-	/* Keeps every device alive if admission closure or writeback fails. */
-	if (writeback_shutdown_begin != NULL) {
-		if (writeback_shutdown_finish == NULL) {
-			shutdown_readers_restore();
-			return EOPNOTSUPP;
-		}
-
-		error = writeback_shutdown_begin();
-		if (error != 0) {
-			kern_logf("shutdown: the writeback could not be closed (error %d)\n",
-				  error);
-			shutdown_readers_restore();
-			return error;
-		}
-	}
-
-	/* Writes every mounted volume out; a failure keeps the devices alive for a retry. */
-	if (mount_sync_final != NULL) {
-		error = mount_sync_final();
-		if (error != 0) {
-			kern_logf("shutdown: the volumes could not be synced (error %d); the devices stay up for a retry\n",
-				  error);
-			if (writeback_shutdown_finish != NULL)
-				writeback_shutdown_finish(0);
-			shutdown_readers_restore();
-			return error;
-		}
+	/* A failure keeps the devices alive for a retry. */
+	if (error != 0) {
+		if (writeback_shutdown_finish != NULL)
+			writeback_shutdown_finish(0);
+		shutdown_readers_restore();
+		return error;
 	}
 
 	/* Ends the writeback; from here on the volumes are on disk. */
@@ -183,6 +147,76 @@ system_shutdown_prepare(
 	return 0;
 }
 
+/*
+ * Stops what writes behind the shutdown's back and writes every volume out,
+ * from the read-ahead boundary to the last sync of the mounts.
+ *
+ * The volumes are written even when a step before that failed, so that each of
+ * them gets its data out and its time counted at every try; the first failure
+ * is reported.  The caller ends the writeback (writeback_shutdown_finish(),
+ * which is harmless when the writeback was never closed) and, after a
+ * failure, lets the readers go again.
+ */
+static int
+shutdown_volumes(
+	void)
+{
+	int first_error;
+	int error;
+
+	/* Refuses a kernel that could close something and not open it again. */
+	if (readahead_boundary_begin != NULL && readahead_boundary_end == NULL)
+		return EOPNOTSUPP;
+	if (writeback_shutdown_begin != NULL && writeback_shutdown_finish == NULL)
+		return EOPNOTSUPP;
+	first_error = 0;
+
+	/* Joins speculative readers before VM durability barriers or device teardown. */
+	if (readahead_boundary_begin != NULL) {
+		first_error = readahead_boundary_begin(&shutdown_readahead, NULL);
+		if (first_error != 0) {
+			kern_logf("shutdown: the speculative readers could not be stopped (error %d)\n",
+				  first_error);
+		}
+	}
+
+	/* Drops the pages read ahead, which a shutdown has no use for. */
+	if (first_error == 0 && readahead_trim != NULL) {
+		first_error = readahead_trim();
+		if (first_error != 0) {
+			kern_logf("shutdown: the read-ahead pages could not be dropped (error %d)\n",
+				  first_error);
+		}
+	}
+
+	/* Closes the writeback and drains it. */
+	if (first_error == 0 && writeback_shutdown_begin != NULL) {
+		first_error = writeback_shutdown_begin();
+		if (first_error != 0) {
+			kern_logf("shutdown: the writeback could not be closed (error %d)\n",
+				  first_error);
+		}
+	}
+
+	/* Writes every mounted volume out. */
+	if (mount_sync_final != NULL) {
+		error = mount_sync_final();
+		if (error != 0) {
+			kern_logf("shutdown: the volumes could not be synced (error %d); the devices stay up for a retry\n",
+				  error);
+			if (first_error == 0)
+				first_error = error;
+		}
+	}
+
+	/* Reports the first failure. */
+	if (first_error != 0)
+		return first_error;
+
+	/* Succeeded: every volume is written out or given up. */
+	return 0;
+}
+
 /* Reopens speculative admission only when shutdown preparation remains retryable. */
 static void
 shutdown_readers_restore(
@@ -198,8 +232,11 @@ shutdown_readers_restore(
  * Writes back and flushes the cache of every whole physical disk.
  *
  * The disks still serve requests here, so each flush is an ordinary barrier
- * through its driver.  A failure is logged and the other disks still flush;
- * the shutdown goes on, as the drivers' own shutdown flush does.
+ * through its driver.  A disk whose lines could not all be written is flushed
+ * all the same, so that what a given-up volume left dirty does not keep what
+ * the disk's other volumes wrote in its cache.  A failure is logged and the
+ * other disks still flush; the shutdown goes on, as the drivers' own shutdown
+ * flush does.
  */
 static void
 shutdown_disks_flush(
@@ -208,6 +245,7 @@ shutdown_disks_flush(
 	struct disk *disk;
 	unsigned index;
 	int flushable;
+	int flush_error;
 	int error;
 
 	/* Visits the live disks in registration order. */
@@ -220,7 +258,11 @@ shutdown_disks_flush(
 		 */
 		flushable = shutdown_disk_flushable(disk);
 		if (flushable) {
-			error = disk_sync(disk);
+			/* Writes its lines back, and flushes even where some could not be. */
+			error = buf_sync(disk);
+			flush_error = bio_flush(disk);
+			if (error == 0)
+				error = flush_error;
 			if (error != 0 && error != ENXIO)
 				kern_logf("shutdown: %s: the disk could not be flushed (error %d)\n",
 					  disk->d_name,

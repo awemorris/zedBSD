@@ -416,11 +416,23 @@ hal_cpu_notify_mask(
 }
 
 /*
- * Takes the software interrupt: clears it, then serves every reason set,
- * until no reason is left.
+ * Takes the software interrupt: clears it, then serves a tick that is due
+ * and every reason set, until neither is left.
  *
- * The pending bit is cleared before the reasons are read, so a reason set
- * after the read raises the interrupt again rather than being lost.
+ * The pending bit is cleared before the reasons and the deadline are read,
+ * so a reason or a tick that comes after the read raises the interrupt
+ * again rather than being lost.
+ *
+ * A firmware that cannot write the supervisor timer interrupt raises the
+ * tick as this same interrupt, so the deadline is looked at here.  The
+ * tick is served before the notification, because both handlers may switch
+ * tasks and not return to this pass until the task is chosen again, perhaps
+ * on another hart.  Looking at the deadline only after the notification
+ * would lose the tick at such a switch, since the pending bit is already
+ * clear and the firmware has stopped its timer.  For the same reason a
+ * notification taken along with a due tick is handed back and the interrupt
+ * raised again, so that whatever task takes interrupts next serves it,
+ * rather than it waiting until this task runs again.
  */
 void
 riscv64_smp_take_ipi(
@@ -428,19 +440,37 @@ riscv64_smp_take_ipi(
 {
 	struct riscv64_percpu *cpu;
 	unsigned long reasons;
+	bool due;
 
-	/* Serves the reasons until a pass finds none. */
+	/* Serves until a pass finds no tick due and no reason set. */
 	cpu = riscv64_percpu_current();
 	for (;;) {
 		/* Clears the pending bit, then takes every reason set so far. */
 		riscv64_clear_sip(RISCV64_SIE_SSIE);
 		reasons = __atomic_exchange_n(&cpu->ipi_reasons, 0UL, __ATOMIC_ACQ_REL);
-		if (reasons == 0)
-			return;
 
 		/* Another hart panicked: this one stops where it is. */
 		if ((reasons & RISCV64_IPI_STOP) != 0)
 			hal_cpu_park();
+
+		/* Serves a due tick first, keeping a notification for the next pass. */
+		due = riscv64_clock_due();
+		if (due) {
+			/* Hands the notification back before the tick can switch tasks. */
+			if ((reasons & RISCV64_IPI_NOTIFY) != 0) {
+				(void)__atomic_fetch_or(&cpu->ipi_reasons, RISCV64_IPI_NOTIFY, __ATOMIC_RELEASE);
+				riscv64_set_sip(RISCV64_SIE_SSIE);
+			}
+
+			/* Runs the tick, after which this task may be on another hart. */
+			riscv64_clock_interrupt();
+			cpu = riscv64_percpu_current();
+			continue;
+		}
+
+		/* Nothing is left to serve. */
+		if (reasons == 0)
+			return;
 
 		/*
 		 * Another hart asks this one to look for work.  The interrupt
@@ -468,8 +498,7 @@ hal_cpu_idle(
 {
 	/* Waits, takes what woke the hart, and leaves with interrupts off. */
 	riscv64_wfi();
-	riscv64_set_sstatus(RISCV64_SSTATUS_SIE);
-	riscv64_clear_sstatus(RISCV64_SSTATUS_SIE);
+	riscv64_take_pending();
 }
 
 /*

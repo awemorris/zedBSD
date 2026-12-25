@@ -146,7 +146,8 @@ typedef int (VM_JIT_ABI *vm_jit_entry)(struct interpreter *run, vm_value *regist
  */
 struct vm_jit_baseline {
 	unsigned char *code;		/* in the region: the prologue at offset 0 */
-	size_t size;
+	size_t size;			/* the unwind data after the code included */
+	uint32_t unwind;		/* where the code ends and its unwind data begin (vm_masm_unwind); 0 when all of it is code */
 	vm_jit_entry entry;		/* code as the entry's function */
 	uint32_t *pcmap;		/* word_count entries: (offset << VM_JIT_PC_SHIFT) | marks at an instruction's head, 0 elsewhere */
 	uint32_t word_count;
@@ -195,6 +196,7 @@ struct vm_jit_bl {
 	uint32_t islands;		/* the islands written among the instructions */
 	uint32_t stress;		/* config.stress_exit (0 off) and its seed */
 	uint32_t stress_seed;
+	uint32_t unwind;		/* vm_masm_unwind's, once the code is written */
 	uint8_t no_fuse;		/* a comparison does not jump on through the conditional jump after it (the optimizing compiler's) */
 	const struct vm_jit_feedback *feedback;	/* the unit's table to record into, or NULL when the code records nothing */
 };

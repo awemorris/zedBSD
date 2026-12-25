@@ -496,7 +496,7 @@ test_unit_fields(void)
 
 	/* One item with every field and one with only the required ones. */
 	error = test_read_text(&table,
-			       "name=JPEG parts\nversion=3.1.0\nlicense=IJG\nwww=https://libjpeg-turbo.org/\nnote=This software is based in part on the work of the Independent JPEG Group.\nfiles=  LICENSE  \n\nname=Bare\nlicense=MIT\nfiles=\n",
+			       "name=WebP parts\nversion=1.5.0\nlicense=BSD-3-Clause\nwww=https://chromium.googlesource.com/webm/libwebp\nnote=The values and decoding steps were taken from libwebp.\nfiles=  LICENSE  \n\nname=Bare\nlicense=MIT\nfiles=\n",
 			       entries, 4);
 	test_check(error == 0, "fields: read");
 	test_check(table.indexed == 1, "fields: indexed");
@@ -504,15 +504,15 @@ test_unit_fields(void)
 	test_check(table.dropped_count == 0, "fields: nothing dropped");
 	if (table.item_count == 2) {
 		item = &table.items[0];
-		compared = strcmp(item->name, "JPEG parts");
+		compared = strcmp(item->name, "WebP parts");
 		test_check(compared == 0, "fields: name");
-		compared = strcmp(item->version, "3.1.0");
+		compared = strcmp(item->version, "1.5.0");
 		test_check(compared == 0, "fields: version");
-		compared = strcmp(item->license, "IJG");
+		compared = strcmp(item->license, "BSD-3-Clause");
 		test_check(compared == 0, "fields: license");
-		compared = strcmp(item->www, "https://libjpeg-turbo.org/");
+		compared = strcmp(item->www, "https://chromium.googlesource.com/webm/libwebp");
 		test_check(compared == 0, "fields: www");
-		compared = strcmp(item->note, "This software is based in part on the work of the Independent JPEG Group.");
+		compared = strcmp(item->note, "The values and decoding steps were taken from libwebp.");
 		test_check(compared == 0, "fields: note");
 		test_check(item->file_count == 1, "fields: spaces around one name");
 		item = &table.items[1];

@@ -111,6 +111,16 @@ struct vm_jit_ir_dead;
 #define VM_JIT_FAIL_COMMIT_SHORT	3U	/* a commit, with ENOMEM (transient) */
 #define VM_JIT_FAIL_SEAL_SHORT		4U	/* a seal, with ENOMEM (transient) */
 #define VM_JIT_FAIL_DECOMMIT_SHORT	5U	/* a decommit (flush, release), with ENOMEM (transient) */
+#define VM_JIT_FAIL_UNWIND_OPEN		6U	/* the table of the units' unwind data, with ENOTSUP (lasting) */
+#define VM_JIT_FAIL_UNWIND_ADD_SHORT	7U	/* a unit's entry in it, with ENOMEM (transient) */
+#define VM_JIT_FAIL_UNWIND_RESET	8U	/* the entries after the next flush, with ENOTSUP (lasting) */
+
+/*
+ * What vm_jit_place takes in the place of the offset of a unit's unwind data
+ * (vm_masm_unwind) for code that has none: code that neither moves the stack
+ * pointer nor calls, through which a stack is unwound without any.
+ */
+#define VM_JIT_UNWIND_LEAF		UINT32_MAX
 
 /* The configuration of the compilers, from the environment. */
 struct vm_jit_config {
@@ -251,6 +261,8 @@ struct vm_jit_region {
 	int relay_far;			/* and whether it has the far form */
 	uint32_t relay_count;		/* and its entries */
 	int reserved_near;		/* whether the reservation lies within the calls' reach of the engine's code */
+	struct wb_os_code_unwind *unwind;	/* the reservation's table of the units' unwind data (NULL where the system needs none) */
+	int unwind_closed;		/* the tests' failure of the table after a flush: it takes no entry */
 };
 
 /* The heap's part (struct vm_heap's jit). */
@@ -340,6 +352,7 @@ int vm_jit_region_seal_due(const struct vm_jit_region *region, uint64_t now_ns, 
 int vm_jit_region_should_flush(const struct vm_jit_region *region, uint64_t now_ns);
 int vm_jit_region_flush(struct vm_jit_region *region, int why, uint64_t now_ns);
 void vm_jit_region_note_dead(struct vm_jit_region *region, size_t bytes);
+int vm_jit_region_unwind(struct vm_jit_region *region, const void *place, size_t size, uint32_t unwind);
 int vm_jit_region_release(struct vm_jit_region *region, int force, uint64_t now_ns);
 void vm_jit_region_stamp(struct vm_jit_region *region, uint64_t now_ns);
 
@@ -347,7 +360,7 @@ void vm_jit_region_stamp(struct vm_jit_region *region, uint64_t now_ns);
 int vm_jit_may_place(struct vm_heap *heap);
 void vm_jit_region_release_unused(struct vm_jit_region *region);
 int vm_jit_prepare(struct vm_heap *heap);
-int vm_jit_place(struct vm_heap *heap, const void *bytes, size_t size, size_t align, const struct vm_jit_calls *calls, void **place);
+int vm_jit_place(struct vm_heap *heap, const void *bytes, size_t size, size_t align, const struct vm_jit_calls *calls, uint32_t unwind, void **place);
 int vm_jit_seal(struct vm_heap *heap, int urgent);
 void vm_jit_note_unsealed(struct vm_heap *heap);
 void vm_jit_disable(struct vm_heap *heap);

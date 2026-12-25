@@ -166,6 +166,7 @@ dump_deep_box(
 	struct wb_buffer *out)
 {
 	const struct layout_memo *memo;
+	const struct layout_memo_entry *entry;
 	const struct layout_box *child;
 	const struct layout_kept_width *kept;
 	const struct css_length *sizes;
@@ -186,16 +187,19 @@ dump_deep_box(
 		wb_buffer_append_string(out, " memo -");
 	} else {
 		/* The pass, counted from the tree's first; a record made in another tree (grafted from it) tells only that. */
-		wb_buffer_printf(out, " memo valid %d", memo->valid);
+		wb_buffer_printf(out, " memo current %d entries %d", memo->current, memo->count);
 		if (memo->epoch / 4U == tree->serial)
 			wb_buffer_printf(out, " pass %lld", (long long)(memo->epoch - tree->serial * 4U));
 		else
 			wb_buffer_append_string(out, " pass other");
-		wb_buffer_printf(out, " context %016llx h %d mt %d mb %d measured %d neutral %d", (unsigned long long)memo->context, memo->height, memo->margin_top, memo->margin_bottom,
-		    memo->measured, memo->neutral);
-		wb_buffer_printf(out, " lead %d stale %d applied %d", memo->lead_valid, memo->stale, memo->applied != NULL);
-		wb_buffer_printf(out, " out %d %d base %d %d %u", memo->out.width, memo->out.height, memo->out.first_baseline,
-		    memo->out.last_baseline, memo->out.baselines);
+		wb_buffer_printf(out, " lead %d stale %d applied %d", memo->lead != NULL, memo->stale, memo->applied != NULL);
+		entry = memo->last;
+		if (entry != NULL) {
+			wb_buffer_printf(out, " context %016llx h %d mt %d mb %d measured %d neutral %d hollow %d", (unsigned long long)entry->context, entry->out.height,
+			    entry->out.margin[CSS_TOP], entry->out.margin[CSS_BOTTOM], entry->measured, entry->neutral, entry->hollow);
+			wb_buffer_printf(out, " out %d %d base %d %d %u", entry->out.width, entry->out.height, entry->out.first_baseline,
+			    entry->out.last_baseline, entry->out.baselines);
+		}
 	}
 
 	/* The kept measurements, and what the min-content one was made under. */

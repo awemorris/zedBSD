@@ -6,215 +6,300 @@
  */
 
 /*
- * inflate: the decompression of libz.  A deflate stream (RFC 1951)
- * -- stored, fixed-Huffman and dynamic-Huffman blocks -- in a zlib wrapper
- * (RFC 1950, its Adler-32 checked) or raw.
+ * inflate: the decompression of libz, for zlib streams (RFC 1950) and raw
+ * deflate (RFC 1951).
  *
- * It is a resumable state machine.  Whatever amount of input and room for
- * output a call is given, inflate() decodes as far as they allow, keeps
- * its place in the stream in the state, and goes on from there at the next
- * call, so the memory it needs does not depend on the size of the stream:
- * the state, the 32 KiB window of the last bytes it produced (RFC 1951
- * 3.2.5 limits a distance to 32768) and the Huffman tables of the block it
- * is in.  inflate() allocates nothing; the window is allocated when the
- * stream is initialized.
+ * The stream is read in pieces (the wrapper, a block's head, one item of a
+ * code description, one element of a block's content, the trailer).  A piece
+ * consumes no bit until all the bits it needs are held: when they are not, one
+ * byte of input is taken and the piece is read again from its start, so no
+ * half-read value is kept in the state and a stream may be split anywhere.
  *
- * The bits of the input, least significant first (RFC 1951 3.1.1), are
- * gathered in a 32-bit holder.  A byte is taken from next_in only when
- * the bits a step needs are not already in the holder, and a byte taken is
- * never given back (it stays in the holder for the next call).  So no
- * byte after the end of the stream is ever taken, and at Z_STREAM_END
- * next_in and avail_in designate the first byte after the stream (as zlib
- * documents for inflate), which is what a gzip reader needs to find the
- * trailer and the next member.
+ * Output is first made in an area of this state's own, a straight array that
+ * holds the last 32 KiB of output followed by room for new bytes.  Literals,
+ * copies and stored bytes all just append to it, and the one difference
+ * between what has been made and what has been handed out to the caller is the
+ * whole of the pending output.
  *
- * Work that needs no room for output is done even when avail_out is 0: the
- * end of a block, the header of the next one and the zlib trailer.  A
- * caller whose output buffer is exactly the size of the data (uncompress)
- * therefore reaches the end of the stream.
- *
- * Return values: Z_STREAM_END once the stream is complete (at every call
- * after that too), Z_DATA_ERROR for an invalid stream (at every call after
- * that too), Z_OK if the call took input or produced output, and
- * Z_BUF_ERROR if it could do neither (as zlib documents for inflate).  The
- * flush argument does not change that.
- *
- * It is written to be read, not to be fast.
+ * The content of a block has two readers.  The fast one decodes ordinary
+ * elements from the input ahead of it and stops, without consuming, at
+ * anything else; the careful one reads the same place again, one byte at a
+ * time, and is the only one that refuses a stream.
  */
 
 #include <zlib/zlib.h>
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* The longest Huffman code, and how many literal/length and distance codes there are. */
-#define INFLATE_MAX_BITS	15
-#define INFLATE_LITERALS	288
-#define INFLATE_DISTANCES	30
-#define INFLATE_CODE_LENGTHS	19
+#include "inflate-huffman.h"
 
-/* The window: the last 32768 bytes produced, the farthest a distance reaches (RFC 1951 3.2.5). */
-#define INFLATE_WINDOW_SIZE	32768U
-#define INFLATE_WINDOW_MASK	32767U
+/* The farthest a copy reaches back (RFC 1951, 3.2.5). */
+#define INFLATE_HISTORY		32768u
 
-/* The room the code lengths of a dynamic block take (RFC 1951 3.2.7: at most 286 + 30). */
-#define INFLATE_LENGTHS_MAX	320
+/* The room after the history for new output before the area is moved. */
+#define INFLATE_FRESH		32768u
+
+/* The longest copy (RFC 1951, 3.2.5). */
+#define INFLATE_COPY_MAX	258u
+
+/* The unit in which a copy is made, and the room past the area's end for it. */
+#define INFLATE_CHUNK		16u
+
+/* The most bytes of the area that are output, and the size of the array. */
+#define INFLATE_AREA_END	(INFLATE_HISTORY + INFLATE_FRESH)
+#define INFLATE_AREA_SIZE	(INFLATE_AREA_END + INFLATE_CHUNK)
+
+/* The most code lengths a block describes: 286 literal/length and 32 distance. */
+#define INFLATE_LENGTHS_MAX	318u
+
+/* The symbols of the code that describes code lengths (RFC 1951, 3.2.7). */
+#define INFLATE_LENGTH_CODES	19u
 
 /*
- * Where the decoder is in the stream.  Each mode is one step of RFC 1951
- * or RFC 1950; a step that cannot finish for want of input or output
- * leaves the mode as it is.
+ * The most bits one element of a block takes: a 15-bit length code with 5
+ * extra bits and a 15-bit distance code with 13 (RFC 1951, 3.2.5 to 3.2.7).
  */
-enum inflate_mode {
-	INFLATE_MODE_HEAD,
-	INFLATE_MODE_BLOCK,
-	INFLATE_MODE_STORED_LEN,
-	INFLATE_MODE_STORED_NLEN,
-	INFLATE_MODE_STORED_COPY,
-	INFLATE_MODE_TABLE,
-	INFLATE_MODE_LENLENS,
-	INFLATE_MODE_CODELENS,
-	INFLATE_MODE_REPEAT,
-	INFLATE_MODE_SYMBOL,
-	INFLATE_MODE_LENEXT,
-	INFLATE_MODE_DIST,
-	INFLATE_MODE_DISTEXT,
-	INFLATE_MODE_COPY,
-	INFLATE_MODE_LITERAL,
-	INFLATE_MODE_CHECK,
-	INFLATE_MODE_DONE,
-	INFLATE_MODE_BAD
+#define INFLATE_ELEMENT_BITS	48u
+
+/* The number of entries of the table of complaints, which starts at 1. */
+#define INFLATE_FAULTS		17
+
+/* What the stream expects next. */
+enum inflate_phase {
+	INFLATE_PHASE_WRAPPER,
+	INFLATE_PHASE_BLOCK,
+	INFLATE_PHASE_LENGTH_CODE,
+	INFLATE_PHASE_LENGTHS,
+	INFLATE_PHASE_STORED,
+	INFLATE_PHASE_CODED,
+	INFLATE_PHASE_TRAILER,
+	INFLATE_PHASE_END,
+	INFLATE_PHASE_BROKEN
 };
 
-/* What a step reports to the loop of inflate(). */
-#define INFLATE_STEP_CONTINUE	0
-#define INFLATE_STEP_INPUT	1
-#define INFLATE_STEP_OUTPUT	2
-#define INFLATE_STEP_END	3
-#define INFLATE_STEP_ERROR	4
+/* What one piece of work on the current phase came to. */
+enum inflate_step {
+	/* The stream moved forward and can be worked on again. */
+	INFLATE_ADVANCED,
 
-/* What decoding one Huffman symbol reports. */
-#define INFLATE_DECODE_SYMBOL	0
-#define INFLATE_DECODE_INPUT	1
-#define INFLATE_DECODE_BAD	2
+	/* Nothing more can be done in this call. */
+	INFLATE_BLOCKED
+};
 
-/* What building a Huffman code reports. */
-#define INFLATE_BUILD_OK	0
-#define INFLATE_BUILD_BAD	1
+/* The reasons a stream is refused; each number indexes its complaint. */
+enum inflate_fault {
+	INFLATE_FAULT_HEADER = 1,
+	INFLATE_FAULT_METHOD,
+	INFLATE_FAULT_WINDOW,
+	INFLATE_FAULT_DICTIONARY,
+	INFLATE_FAULT_BLOCK_TYPE,
+	INFLATE_FAULT_STORED_LENGTH,
+	INFLATE_FAULT_CODE_COUNT,
+	INFLATE_FAULT_LENGTH_CODE,
+	INFLATE_FAULT_NO_END,
+	INFLATE_FAULT_CODE_LENGTHS,
+	INFLATE_FAULT_REPEAT,
+	INFLATE_FAULT_LENGTH_SYMBOL,
+	INFLATE_FAULT_DISTANCE_SYMBOL,
+	INFLATE_FAULT_DISTANCE,
+	INFLATE_FAULT_CHECK,
+	INFLATE_FAULT_FIXED_TABLE
+};
 
-/*
- * A canonical Huffman code: how many codes each length has, and the
- * symbols in the order of their codes.
- */
-struct inflate_huffman {
-	unsigned short counts[INFLATE_MAX_BITS + 1];
-	unsigned short symbols[INFLATE_LITERALS];
+/* What reading one element of a block's content found. */
+enum inflate_element_kind {
+	/* The held bits do not decide the element yet. */
+	INFLATE_ELEMENT_SHORT,
+
+	/* A byte of output. */
+	INFLATE_ELEMENT_LITERAL,
+
+	/* A length and a distance to copy from the output already made. */
+	INFLATE_ELEMENT_COPY,
+
+	/* The end of the block. */
+	INFLATE_ELEMENT_END_OF_BLOCK,
+
+	/* A code that stands for no byte or length. */
+	INFLATE_ELEMENT_NO_LENGTH,
+
+	/* A code that stands for no distance. */
+	INFLATE_ELEMENT_NO_DISTANCE
+};
+
+/* The values that one group of extra bits of a length or distance code covers. */
+struct inflate_range {
+	uint16_t first;
+	unsigned char extra;
+};
+
+/* One element of a block's content, as read from held bits and not yet consumed. */
+struct inflate_element {
+	/* The bits the whole element takes. */
+	unsigned int used;
+
+	/* The byte of a literal. */
+	unsigned int literal;
+
+	/* The length and the distance of a copy. */
+	unsigned int length;
+	unsigned int distance;
 };
 
 /*
- * The state of one stream, from its initialization to inflateEnd.
+ * The state of one stream, which lives from inflateInit2_ to inflateEnd.
  *
- * It holds the place in the stream (the mode and what the mode is in the
- * middle of), the bits taken from the input but not used yet, the window,
- * and the Huffman tables of the block being decoded.  It is the only
- * memory the stream keeps between calls.
+ * reservoir keeps the bits taken from the input and not yet consumed, the next
+ * bit of the stream in bit 0 and zero above reservoir_fill.  Between two attempts
+ * at a piece of the stream at most 7 bits are held, because a byte is taken only
+ * when the bits already held do not decide the piece, and so is partly used by
+ * it.
+ *
+ * area[0 .. made) is the output immediately before the current position, of
+ * which area[0 .. given) has been handed to the caller.  given <= made <=
+ * INFLATE_AREA_END, and the stream is read further only when given == made.
+ * made is also the greatest distance a copy may reach: it is the whole output
+ * until the area is moved, and at least 32768 afterwards, which no distance
+ * exceeds.
  */
 struct internal_state {
-	int wrapped;
-	int mode;
-	int last;
-	uint32_t hold;
-	unsigned bits;
-	unsigned char *window;
-	unsigned window_next;
-	unsigned window_filled;
-	unsigned stored_left;
-	struct inflate_huffman literals;
-	struct inflate_huffman distances;
-	struct inflate_huffman lengths_code;
+	enum inflate_phase phase;
+
+	/* Nonzero for a stream with the zlib wrapper; set once. */
+	int zlib_framed;
+
+	/* Nonzero when the current block is the last of the stream. */
+	int final_block;
+
+	/* The bits taken and not consumed. */
+	uint64_t reservoir;
+	unsigned int reservoir_fill;
+
+	/* The bytes left of the current stored block. */
+	uint32_t stored_left;
+
+	/* The numbers of codes of the description being read. */
+	unsigned int literal_count;
+	unsigned int distance_count;
+	unsigned int length_code_count;
+
+	/* The code lengths decided so far, literal/length ones first. */
+	unsigned int described;
 	unsigned char lengths[INFLATE_LENGTHS_MAX];
-	unsigned literal_count;
-	unsigned distance_count;
-	unsigned code_count;
-	unsigned index;
-	unsigned repeat_symbol;
-	unsigned length;
-	unsigned distance;
-	unsigned literal;
-	uint32_t expected;
-	unsigned mark_avail_out;
+
+	/* The tables of a described block. */
+	struct inflate_huffman length_table;
+	struct inflate_huffman literal_table;
+	struct inflate_huffman distance_table;
+
+	/* The tables of a fixed block, built at the first one and kept. */
+	struct inflate_huffman fixed_literal_table;
+	struct inflate_huffman fixed_distance_table;
+	int fixed_ready;
+
+	/* The tables of the block being decoded. */
+	const struct inflate_huffman *literals;
+	const struct inflate_huffman *distances;
+
+	/* The Adler-32 of the output handed out; 1 for a raw stream. */
+	uLong output_adler;
+
+	/* The reason of a refusal, NULL while the stream is good. */
+	const char *complaint;
+
+	/* The output made and handed out, and the area that holds it. */
+	size_t made;
+	size_t given;
+	unsigned char area[INFLATE_AREA_SIZE];
 };
 
-/* The base lengths and their extra bits of the length codes 257 to 285 (RFC 1951 3.2.5). */
-static const unsigned short inflate_length_base[29] = {
-	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-	35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
-};
-static const unsigned char inflate_length_extra[29] = {
-	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-	3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
-};
-
-/* The base distances and their extra bits of the distance codes 0 to 29 (RFC 1951 3.2.5). */
-static const unsigned short inflate_distance_base[30] = {
-	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-	257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
-};
-static const unsigned char inflate_distance_extra[30] = {
-	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-	7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+/*
+ * The lengths of the codes 257 to 285 (RFC 1951, 3.2.5): the first length of
+ * each and how many extra bits follow the code.
+ */
+static const struct inflate_range inflate_length_ranges[29] = {
+	{ 3, 0 }, { 4, 0 }, { 5, 0 }, { 6, 0 }, { 7, 0 }, { 8, 0 }, { 9, 0 }, { 10, 0 },
+	{ 11, 1 }, { 13, 1 }, { 15, 1 }, { 17, 1 }, { 19, 2 }, { 23, 2 }, { 27, 2 }, { 31, 2 },
+	{ 35, 3 }, { 43, 3 }, { 51, 3 }, { 59, 3 }, { 67, 4 }, { 83, 4 }, { 99, 4 }, { 115, 4 },
+	{ 131, 5 }, { 163, 5 }, { 195, 5 }, { 227, 5 }, { 258, 0 }
 };
 
-/* The order the code lengths' code lengths come in (RFC 1951 3.2.7). */
-static const unsigned char inflate_order[INFLATE_CODE_LENGTHS] = {
+/*
+ * The distances of the codes 0 to 29 (RFC 1951, 3.2.5): the first distance of
+ * each and how many extra bits follow the code.
+ */
+static const struct inflate_range inflate_distance_ranges[30] = {
+	{ 1, 0 }, { 2, 0 }, { 3, 0 }, { 4, 0 }, { 5, 1 }, { 7, 1 }, { 9, 2 }, { 13, 2 },
+	{ 17, 3 }, { 25, 3 }, { 33, 4 }, { 49, 4 }, { 65, 5 }, { 97, 5 }, { 129, 6 }, { 193, 6 },
+	{ 257, 7 }, { 385, 7 }, { 513, 8 }, { 769, 8 }, { 1025, 9 }, { 1537, 9 }, { 2049, 10 }, { 3073, 10 },
+	{ 4097, 11 }, { 6145, 11 }, { 8193, 12 }, { 12289, 12 }, { 16385, 13 }, { 24577, 13 }
+};
+
+/* The order in which the lengths of the length code are stored (RFC 1951, 3.2.7). */
+static const unsigned char inflate_length_order[INFLATE_LENGTH_CODES] = {
 	16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
 };
 
-static int inflate_setup(z_streamp strm, int windowBits);
-static void inflate_restart(z_streamp strm, struct internal_state *state);
-static void inflate_account(z_streamp strm, struct internal_state *state);
-static int inflate_step(z_streamp strm, struct internal_state *state);
-static int inflate_fail(z_streamp strm, struct internal_state *state, const char *message);
-static int inflate_pull(z_streamp strm, struct internal_state *state);
-static int inflate_need(z_streamp strm, struct internal_state *state, unsigned count);
-static uint32_t inflate_take(struct internal_state *state, unsigned count);
-static void inflate_emit(z_streamp strm, struct internal_state *state, unsigned char byte);
-static int inflate_decode(z_streamp strm, struct internal_state *state, const struct inflate_huffman *huffman, unsigned *symbol);
-static int inflate_build(struct inflate_huffman *huffman, const unsigned char *lengths, unsigned count, int incomplete_ok);
-static int inflate_step_head(z_streamp strm, struct internal_state *state);
-static int inflate_step_block(z_streamp strm, struct internal_state *state);
-static int inflate_step_stored_len(z_streamp strm, struct internal_state *state);
-static int inflate_step_stored_nlen(z_streamp strm, struct internal_state *state);
-static int inflate_step_stored_copy(z_streamp strm, struct internal_state *state);
-static int inflate_step_table(z_streamp strm, struct internal_state *state);
-static int inflate_step_lenlens(z_streamp strm, struct internal_state *state);
-static int inflate_step_codelens(z_streamp strm, struct internal_state *state);
-static int inflate_step_repeat(z_streamp strm, struct internal_state *state);
-static int inflate_step_symbol(z_streamp strm, struct internal_state *state);
-static int inflate_step_lenext(z_streamp strm, struct internal_state *state);
-static int inflate_step_dist(z_streamp strm, struct internal_state *state);
-static int inflate_step_distext(z_streamp strm, struct internal_state *state);
-static int inflate_step_copy(z_streamp strm, struct internal_state *state);
-static int inflate_step_literal(z_streamp strm, struct internal_state *state);
-static int inflate_step_check(z_streamp strm, struct internal_state *state);
-static int inflate_fixed_tables(struct internal_state *state);
-static int inflate_dynamic_tables(struct internal_state *state);
-static int inflate_block_end(struct internal_state *state);
+/*
+ * The message of each refusal, indexed by enum inflate_fault.  It is the
+ * message strm->msg points at, so it lives as long as the library.
+ */
+static const char *const inflate_complaints[INFLATE_FAULTS] = {
+	NULL,
+	"the first two bytes are not a valid zlib header",
+	"the data is compressed by a method other than deflate",
+	"the header asks for a larger window than zlib allows",
+	"the data needs a preset dictionary, which is not supported",
+	"a compressed block is of the reserved type",
+	"an uncompressed block has a length that contradicts itself",
+	"a block declares more literal and length codes than exist",
+	"the table that describes a block's code lengths is broken",
+	"a block has no code to mark where it ends",
+	"the code lengths of a block do not make a usable code",
+	"a run of repeated code lengths has no start or is too long",
+	"the data holds a code that stands for no byte or length",
+	"the data holds a code that stands for no distance",
+	"a copy reaches back to before the start of the data",
+	"the checksum does not match, so the data is damaged",
+	"internal error: the fixed code tables could not be built"
+};
+
+static void start_stream(z_streamp strm, struct internal_state *state);
+static int take_byte(z_streamp strm, struct internal_state *state);
+static int top_up_reservoir(z_streamp strm, struct internal_state *state, unsigned int count);
+static void spend_reservoir(struct internal_state *state, unsigned int count);
+static void hand_out(z_streamp strm, struct internal_state *state);
+static void make_room(struct internal_state *state);
+static void refuse(struct internal_state *state, enum inflate_fault fault);
+static enum inflate_step work_on_phase(z_streamp strm, struct internal_state *state);
+static enum inflate_step read_wrapper(z_streamp strm, struct internal_state *state);
+static enum inflate_step read_block_head(z_streamp strm, struct internal_state *state);
+static enum inflate_step read_length_code(z_streamp strm, struct internal_state *state);
+static enum inflate_step read_lengths(z_streamp strm, struct internal_state *state);
+static enum inflate_step copy_stored(z_streamp strm, struct internal_state *state);
+static enum inflate_step decode_coded(z_streamp strm, struct internal_state *state);
+static enum inflate_step read_trailer(z_streamp strm, struct internal_state *state);
+static size_t decode_run(z_streamp strm, struct internal_state *state);
+static int use_fixed_codes(struct internal_state *state);
+static int use_described_codes(struct internal_state *state);
+static int may_leave_unused(const unsigned char *lengths, unsigned int count);
+static void end_block(struct internal_state *state);
 
 /*
- * Reports the version of the library that was loaded.
+ * Reports the version of the library.
  */
 const char *
-zlibVersion(
-	void)
+zlibVersion(void)
 {
-	/* The version zlib's interface is named by. */
+	/* The version the header names the interface by. */
 	return ZLIB_VERSION;
 }
 
 /*
- * Starts decompressing a zlib stream.
+ * Sets up a stream for decompression of a zlib stream.
  */
 int
 inflateInit_(
@@ -224,20 +309,21 @@ inflateInit_(
 {
 	int error;
 
-	/* The zlib wrapper, with the largest window. */
+	/* The largest window with the zlib wrapper. */
 	error = inflateInit2_(strm, MAX_WBITS, version, stream_size);
 	if (error != Z_OK)
 		return error;
 
-	/* Succeeded. */
+	/* Succeeded: the stream is ready. */
 	return Z_OK;
 }
 
 /*
- * Starts decompressing a stream: zlib-wrapped for windowBits 8 to 15 (and
- * 0), raw deflate for -8 to -15.  The gzip wrapper (windowBits + 16) is
- * not read.  The window is always the largest one (32 KiB), which decodes
- * any stream.
+ * Sets up a stream for decompression with a window size that also selects the
+ * wrapper.
+ *
+ * windowBits 0 and 8 to 15 read a zlib stream, -8 to -15 raw deflate; the
+ * window is 32 KiB either way.
  */
 int
 inflateInit2_(
@@ -246,18 +332,50 @@ inflateInit2_(
 	const char *version,
 	int stream_size)
 {
-	int error;
+	struct internal_state *state;
+	int accepted;
 
-	/* A caller built against another stream layout, or with no stream. */
-	if (version == NULL || version[0] != ZLIB_VERSION[0] || stream_size != (int)sizeof(z_stream))
+	/* Refuses a caller built for another interface, without touching the stream. */
+	if (version == NULL)
 		return Z_VERSION_ERROR;
+	if (version[0] != ZLIB_VERSION[0])
+		return Z_VERSION_ERROR;
+	if (stream_size != (int)sizeof(z_stream))
+		return Z_VERSION_ERROR;
+
+	/* Refuses a missing stream. */
 	if (strm == NULL)
 		return Z_STREAM_ERROR;
 
-	/* The state for the wrapper asked for. */
-	error = inflate_setup(strm, windowBits);
-	if (error != Z_OK)
-		return error;
+	/* Refuses a window size that asks for no format this library reads. */
+	accepted = 0;
+	if (windowBits == 0)
+		accepted = 1;
+	else if (windowBits >= 8 && windowBits <= 15)
+		accepted = 1;
+	else if (windowBits >= -15 && windowBits <= -8)
+		accepted = 1;
+	if (accepted == 0) {
+		strm->state = NULL;
+		return Z_STREAM_ERROR;
+	}
+
+	/* Takes all the memory the stream will use; the area needs no clearing. */
+	state = malloc(sizeof(*state));
+	if (state == NULL) {
+		strm->state = NULL;
+		return Z_MEM_ERROR;
+	}
+
+	/* The wrapper is fixed now, and the fixed tables are not built yet. */
+	state->zlib_framed = 0;
+	if (windowBits >= 0)
+		state->zlib_framed = 1;
+	state->fixed_ready = 0;
+
+	/* Puts the stream at its beginning. */
+	strm->state = state;
+	start_stream(strm, state);
 
 	/* Succeeded: the stream is ready for input. */
 	return Z_OK;
@@ -266,12 +384,10 @@ inflateInit2_(
 /*
  * Decompresses as much as the input and the room for output allow.
  *
- * Input is taken a byte at a time and only when a step needs it, so at
- * Z_STREAM_END next_in and avail_in designate what follows the stream.
- * Returns Z_STREAM_END once the stream is complete, Z_DATA_ERROR for an
- * invalid stream, Z_OK if input was taken or output was produced, and
- * Z_BUF_ERROR if neither happened (more input or more room is needed).
- * Z_STREAM_ERROR is returned for a stream that was not set up.
+ * flush does not change what is done.  The results are those of zlib:
+ * Z_STREAM_END at the end of the stream, Z_DATA_ERROR for a broken one (with
+ * strm->msg set), Z_OK when input was taken or output given, and Z_BUF_ERROR
+ * when neither was.
  */
 int
 inflate(
@@ -279,92 +395,120 @@ inflate(
 	int flush)
 {
 	struct internal_state *state;
-	unsigned input_before;
-	unsigned output_before;
-	int step;
+	enum inflate_step step;
+	uInt entry_in;
+	uInt entry_out;
 
-	/* The flush value does not change what is decoded. */
 	(void)flush;
 
-	/* A stream that was set up. */
-	if (strm == NULL || strm->state == NULL)
+	/* Refuses a stream that was not set up and buffers that are missing. */
+	if (strm == NULL)
 		return Z_STREAM_ERROR;
+	if (strm->state == NULL)
+		return Z_STREAM_ERROR;
+	if (strm->avail_in > 0 && strm->next_in == NULL)
+		return Z_STREAM_ERROR;
+	if (strm->avail_out > 0 && strm->next_out == NULL)
+		return Z_STREAM_ERROR;
+
+	/* Remembers what was offered, to tell afterwards whether anything moved. */
 	state = strm->state;
+	entry_in = strm->avail_in;
+	entry_out = strm->avail_out;
 
-	/* Where this call starts, to tell whether it made progress. */
-	input_before = strm->avail_in;
-	output_before = strm->avail_out;
-	state->mark_avail_out = strm->avail_out;
+	/*
+	 * Hands out what is made and reads on only when nothing is pending, so that
+	 * the area never runs ahead of the caller by more than one element or run.
+	 */
+	for (;;) {
+		/* Output that does not fit waits for the next call. */
+		hand_out(strm, state);
+		if (state->given < state->made)
+			break;
 
-	/* Steps until the stream ends, is invalid, or wants input or room for output. */
-	do {
-		step = inflate_step(strm, state);
-	} while (step == INFLATE_STEP_CONTINUE);
+		/* One piece of the stream; the finished and the broken stream do nothing. */
+		step = work_on_phase(strm, state);
+		if (step == INFLATE_BLOCKED)
+			break;
+	}
 
-	/* Counts the output of this call in the totals and in the Adler-32. */
-	inflate_account(strm, state);
-
-	/* The stream is complete, at this call or an earlier one. */
-	if (step == INFLATE_STEP_END)
+	/* The end of the stream is reported at every call from now on. */
+	if (state->phase == INFLATE_PHASE_END)
 		return Z_STREAM_END;
 
-	/* The stream is invalid. */
-	if (step == INFLATE_STEP_ERROR)
+	/* A broken stream stays broken, and says why each time. */
+	if (state->phase == INFLATE_PHASE_BROKEN) {
+		strm->msg = state->complaint;
 		return Z_DATA_ERROR;
+	}
 
-	/* Progress was made: more input or more room is wanted for the rest. */
-	if (strm->avail_in != input_before || strm->avail_out != output_before)
+	/* Input was taken. */
+	if (strm->avail_in != entry_in)
 		return Z_OK;
 
-	/* Nothing could be done. */
+	/* Output was given. */
+	if (strm->avail_out != entry_out)
+		return Z_OK;
+
+	/* Nothing moved: more input or more room is needed. */
 	return Z_BUF_ERROR;
 }
 
 /*
- * Frees a stream's state.
+ * Ends a stream and releases its memory.
  */
 int
 inflateEnd(
 	z_streamp strm)
 {
-	/* A stream that was set up. */
-	if (strm == NULL || strm->state == NULL)
+	/* Refuses a stream that was not set up. */
+	if (strm == NULL)
+		return Z_STREAM_ERROR;
+	if (strm->state == NULL)
 		return Z_STREAM_ERROR;
 
-	/* The window, then the state. */
-	free(strm->state->window);
+	/* Releases the one block of memory the stream holds. */
 	free(strm->state);
 	strm->state = NULL;
 
-	/* Succeeded. */
+	/* Succeeded: the stream holds nothing. */
 	return Z_OK;
 }
 
 /*
- * Starts the stream again, keeping its wrapper and its window.
+ * Puts a stream back at its beginning, keeping its wrapper and memory.
  */
 int
 inflateReset(
 	z_streamp strm)
 {
-	struct internal_state *state;
-
-	/* A stream that was set up. */
-	if (strm == NULL || strm->state == NULL)
+	/* Refuses a stream that was not set up. */
+	if (strm == NULL)
 		return Z_STREAM_ERROR;
-	state = strm->state;
+	if (strm->state == NULL)
+		return Z_STREAM_ERROR;
 
-	/* Nothing taken, nothing decoded. */
-	inflate_restart(strm, state);
+	/* Forgets everything of the stream that was read. */
+	start_stream(strm, strm->state);
 
-	/* Succeeded. */
+	/* Succeeded: the next input starts a new stream. */
 	return Z_OK;
 }
 
 /*
- * Decompresses a whole zlib stream into a buffer of a size, which it
- * changes to the size decompressed.  Returns Z_OK, Z_BUF_ERROR when the
- * buffer is too small or the source is short, Z_DATA_ERROR or Z_MEM_ERROR.
+ * Decompresses one whole zlib stream from a buffer into another.
+ *
+ * *destLen is the room and becomes the length written.  Returns Z_OK,
+ * Z_BUF_ERROR when the room or the input ends too early, Z_DATA_ERROR for a
+ * broken stream, Z_MEM_ERROR or Z_STREAM_ERROR.  Lengths beyond what a uInt
+ * holds are given to inflate() in pieces.
+ *
+ * The caller's lengths are uLong and what a stream has left is uInt, so the
+ * input and the room for output are each cut into pieces, and only the side
+ * that has used its piece up is given the next one.  inflate() is called as
+ * long as it returns Z_OK, and the total written is reported.
+ *
+ * Procedure referenced: zlib 1.3.1, uncompr.c (uncompress2)
  */
 int
 uncompress(
@@ -374,1035 +518,1161 @@ uncompress(
 	uLong sourceLen)
 {
 	z_stream stream;
-	int result;
+	uLong in_left;
+	uLong out_left;
+	uInt piece;
 	int error;
 
-	/* The stream over the source. */
-	memset(&stream, 0, sizeof(stream));
-	error = inflateInit(&stream);
-	if (error != Z_OK)
-		return error;
-	stream.next_in = source;
-	stream.avail_in = (uInt)sourceLen;
-	stream.next_out = dest;
-	stream.avail_out = (uInt)*destLen;
+	/* Refuses missing buffers. */
+	if (destLen == NULL)
+		return Z_STREAM_ERROR;
+	if (sourceLen > 0 && source == NULL)
+		return Z_STREAM_ERROR;
+	if (*destLen > 0 && dest == NULL)
+		return Z_STREAM_ERROR;
 
-	/* All of it at once. */
-	result = inflate(&stream, Z_FINISH);
+	/* Sets up a stream over the two buffers. */
+	memset(&stream, 0, sizeof(stream));
+	error = inflateInit_(&stream, ZLIB_VERSION, (int)sizeof(stream));
+	if (error != Z_OK) {
+		*destLen = 0;
+		return error;
+	}
+
+	/* The buffers are contiguous, so inflate() advances through them. */
+	stream.next_in = source;
+	stream.next_out = dest;
+	in_left = sourceLen;
+	out_left = *destLen;
+
+	/* Hands over the buffers in pieces until inflate() cannot go on. */
+	for (;;) {
+		/* The next piece of the input, when the last one is used up. */
+		if (stream.avail_in == 0) {
+			piece = (uInt)in_left;
+			if ((uLong)piece != in_left)
+				piece = UINT_MAX;
+			stream.avail_in = piece;
+			in_left -= piece;
+		}
+
+		/* The next piece of the room, when the last one is full. */
+		if (stream.avail_out == 0) {
+			piece = (uInt)out_left;
+			if ((uLong)piece != out_left)
+				piece = UINT_MAX;
+			stream.avail_out = piece;
+			out_left -= piece;
+		}
+
+		/* Decompresses with both pieces. */
+		error = inflate(&stream, Z_NO_FLUSH);
+		if (error != Z_OK)
+			break;
+	}
+
+	/* Reports the length written, whatever the outcome, and releases the stream. */
 	*destLen = stream.total_out;
 	(void)inflateEnd(&stream);
 
-	/* A stream that did not fit, or was short or broken. */
-	if (result == Z_OK)
-		return Z_BUF_ERROR;
-	if (result != Z_STREAM_END)
-		return result;
+	/* A stream that did not end is the answer of the last call. */
+	if (error != Z_STREAM_END)
+		return error;
 
-	/* Succeeded. */
+	/* Succeeded: the whole stream is in dest. */
 	return Z_OK;
 }
 
-/* Allocates a stream's state and window for a wrapper (windowBits as inflateInit2 takes it). */
-static int
-inflate_setup(
-	z_streamp strm,
-	int windowBits)
-{
-	struct internal_state *state;
-	int wrapped;
-
-	/* The wrapper: zlib (0, or 8 to 15) or raw (-8 to -15). */
-	if (windowBits == 0 || (windowBits >= 8 && windowBits <= 15)) {
-		wrapped = 1;
-	} else if (windowBits >= -15 && windowBits <= -8) {
-		wrapped = 0;
-	} else {
-		return Z_STREAM_ERROR;
-	}
-
-	/* The state. */
-	state = calloc(1, sizeof(*state));
-	if (state == NULL)
-		return Z_MEM_ERROR;
-	state->wrapped = wrapped;
-
-	/* The window, the same size whatever the stream's size. */
-	state->window = malloc(INFLATE_WINDOW_SIZE);
-	if (state->window == NULL) {
-		free(state);
-		return Z_MEM_ERROR;
-	}
-
-	/* The stream starts empty. */
-	strm->state = state;
-	inflate_restart(strm, state);
-
-	/* Succeeded. */
-	return Z_OK;
-}
-
-/* Puts a stream back at its start: no bits held, an empty window, the Adler-32 at its first value. */
+/* Puts every part of the state that one stream changes back to its beginning. */
 static void
-inflate_restart(
+start_stream(
 	z_streamp strm,
 	struct internal_state *state)
 {
-	/* The first thing in the stream: the zlib header, or a block. */
-	if (state->wrapped)
-		state->mode = INFLATE_MODE_HEAD;
-	else
-		state->mode = INFLATE_MODE_BLOCK;
+	/* A raw stream starts with a block, a wrapped one with its two bytes. */
+	state->phase = INFLATE_PHASE_BLOCK;
+	if (state->zlib_framed != 0)
+		state->phase = INFLATE_PHASE_WRAPPER;
 
-	/* Nothing taken from the input, nothing in the window. */
-	state->last = 0;
-	state->hold = 0;
-	state->bits = 0;
-	state->window_next = 0;
-	state->window_filled = 0;
-	state->expected = 0;
+	/* No bits are held and nothing is being read. */
+	state->final_block = 0;
+	state->reservoir = 0;
+	state->reservoir_fill = 0;
+	state->stored_left = 0;
+	state->literal_count = 0;
+	state->distance_count = 0;
+	state->length_code_count = 0;
+	state->described = 0;
+	state->literals = NULL;
+	state->distances = NULL;
+	state->output_adler = 1;
+	state->complaint = NULL;
 
-	/* The stream's totals and message. */
+	/* The area holds no output. */
+	state->made = 0;
+	state->given = 0;
+
+	/* The counts and results the caller sees. */
 	strm->total_in = 0;
 	strm->total_out = 0;
 	strm->msg = NULL;
 	strm->adler = 1;
 }
 
-/*
- * Counts the output produced since the last count in total_out and, for a
- * zlib stream, in the Adler-32 (RFC 1950 8.2).
- */
-static void
-inflate_account(
+/* Takes one byte of input into the held bits, if there is one. */
+static int
+take_byte(
 	z_streamp strm,
 	struct internal_state *state)
 {
-	unsigned produced;
-
-	/* Nothing to count when no byte was produced. */
-	produced = state->mark_avail_out - strm->avail_out;
-	if (produced == 0U)
-		return;
-
-	/* The bytes just produced lie right below next_out. */
-	strm->total_out += produced;
-	if (state->wrapped)
-		strm->adler = adler32(strm->adler, strm->next_out - produced, produced);
-	state->mark_avail_out = strm->avail_out;
-}
-
-/* Runs the step of the stream's mode. */
-static int
-inflate_step(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	int step;
-
-	/* The step of the mode the stream is in. */
-	switch (state->mode) {
-	case INFLATE_MODE_HEAD:
-		step = inflate_step_head(strm, state);
-		break;
-	case INFLATE_MODE_BLOCK:
-		step = inflate_step_block(strm, state);
-		break;
-	case INFLATE_MODE_STORED_LEN:
-		step = inflate_step_stored_len(strm, state);
-		break;
-	case INFLATE_MODE_STORED_NLEN:
-		step = inflate_step_stored_nlen(strm, state);
-		break;
-	case INFLATE_MODE_STORED_COPY:
-		step = inflate_step_stored_copy(strm, state);
-		break;
-	case INFLATE_MODE_TABLE:
-		step = inflate_step_table(strm, state);
-		break;
-	case INFLATE_MODE_LENLENS:
-		step = inflate_step_lenlens(strm, state);
-		break;
-	case INFLATE_MODE_CODELENS:
-		step = inflate_step_codelens(strm, state);
-		break;
-	case INFLATE_MODE_REPEAT:
-		step = inflate_step_repeat(strm, state);
-		break;
-	case INFLATE_MODE_SYMBOL:
-		step = inflate_step_symbol(strm, state);
-		break;
-	case INFLATE_MODE_LENEXT:
-		step = inflate_step_lenext(strm, state);
-		break;
-	case INFLATE_MODE_DIST:
-		step = inflate_step_dist(strm, state);
-		break;
-	case INFLATE_MODE_DISTEXT:
-		step = inflate_step_distext(strm, state);
-		break;
-	case INFLATE_MODE_COPY:
-		step = inflate_step_copy(strm, state);
-		break;
-	case INFLATE_MODE_LITERAL:
-		step = inflate_step_literal(strm, state);
-		break;
-	case INFLATE_MODE_CHECK:
-		step = inflate_step_check(strm, state);
-		break;
-	case INFLATE_MODE_DONE:
-		step = INFLATE_STEP_END;
-		break;
-	default:
-		step = INFLATE_STEP_ERROR;
-		break;
-	}
-
-	/* What the step reports. */
-	return step;
-}
-
-/* Marks the stream invalid, with a message, for this call and every later one. */
-static int
-inflate_fail(
-	z_streamp strm,
-	struct internal_state *state,
-	const char *message)
-{
-	/* The stream stays invalid: later calls report the same error. */
-	state->mode = INFLATE_MODE_BAD;
-	strm->msg = message;
-
-	/* Reports the error to the loop. */
-	return INFLATE_STEP_ERROR;
-}
-
-/* Takes one byte of input into the bit holder; 0 when there is none. */
-static int
-inflate_pull(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	/* No input: the caller waits for more. */
-	if (strm->avail_in == 0U)
+	/* Nothing to take. */
+	if (strm->avail_in == 0)
 		return 0;
 
-	/* The byte goes above the bits already held (the holder is filled from its low end). */
-	state->hold |= (uint32_t)*strm->next_in << state->bits;
-	state->bits += 8U;
+	/*
+	 * A stream bit is packed from the low end of each byte (RFC 1951, 3.1.1),
+	 * so a byte goes above the bits already held.
+	 */
+	state->reservoir |= (uint64_t)*strm->next_in << state->reservoir_fill;
+	state->reservoir_fill += 8;
 	strm->next_in++;
 	strm->avail_in--;
 	strm->total_in++;
 
-	/* A byte was taken. */
+	/* Succeeded: eight more bits are held. */
 	return 1;
 }
 
-/* Makes sure the holder has a number of bits (16 at most), taking input bytes only as needed; 0 when the input ends first. */
+/* Takes bytes until at least count bits are held, and tells whether they are. */
 static int
-inflate_need(
+top_up_reservoir(
 	z_streamp strm,
 	struct internal_state *state,
-	unsigned count)
+	unsigned int count)
 {
-	int pulled;
+	int taken;
 
-	/* A byte at a time, until there are enough bits. */
-	while (state->bits < count) {
-		pulled = inflate_pull(strm, state);
-		if (!pulled)
+	/*
+	 * Byte by byte, so that no byte past the piece is taken.  The bytes taken
+	 * stay held for the next call when the input ends.
+	 */
+	while (state->reservoir_fill < count) {
+		taken = take_byte(strm, state);
+		if (taken == 0)
 			return 0;
 	}
 
-	/* They are there. */
+	/* Succeeded: the bits are held. */
 	return 1;
 }
 
-/* Takes bits out of the holder (inflate_need made sure of them), least significant first. */
-static uint32_t
-inflate_take(
-	struct internal_state *state,
-	unsigned count)
-{
-	uint32_t value;
-
-	/* The low bits, then the rest moved down. */
-	value = state->hold & ((1U << count) - 1U);
-	state->hold >>= count;
-	state->bits -= count;
-
-	/* The bits taken. */
-	return value;
-}
-
-/* Writes a byte to the output and the window; the caller made sure there is room. */
+/* Consumes the low count bits held, at most 63 of them. */
 static void
-inflate_emit(
-	z_streamp strm,
+spend_reservoir(
 	struct internal_state *state,
-	unsigned char byte)
+	unsigned int count)
 {
-	/* The byte goes to the caller's buffer. */
-	*strm->next_out = byte;
-	strm->next_out++;
-	strm->avail_out--;
+	/* The following bits move down to the low end. */
+	state->reservoir >>= count;
+	state->reservoir_fill -= count;
+}
 
-	/* It also becomes the newest byte of the window a later distance may reach back to. */
-	state->window[state->window_next] = byte;
-	state->window_next = (state->window_next + 1U) & INFLATE_WINDOW_MASK;
-	if (state->window_filled < INFLATE_WINDOW_SIZE)
-		state->window_filled++;
+/* Copies pending output into the caller's room and sums it. */
+static void
+hand_out(
+	z_streamp strm,
+	struct internal_state *state)
+{
+	size_t count;
+
+	/* The smaller of what is pending and what fits. */
+	count = state->made - state->given;
+	if (count > strm->avail_out)
+		count = strm->avail_out;
+
+	/* With nothing to copy, the pointers are left alone. */
+	if (count == 0)
+		return;
+
+	/* Gives the bytes to the caller. */
+	memcpy(strm->next_out, state->area + state->given, count);
+
+	/* The trailer of a zlib stream checks the output up to here (RFC 1950, 2.2). */
+	if (state->zlib_framed != 0) {
+		state->output_adler = adler32(state->output_adler, state->area + state->given, (uInt)count);
+		strm->adler = state->output_adler;
+	}
+
+	/* The bytes are no longer pending. */
+	state->given += count;
+	strm->next_out += count;
+	strm->avail_out -= (uInt)count;
+	strm->total_out += count;
 }
 
 /*
- * Decodes one symbol of a canonical Huffman code (RFC 1951 3.2.2) by
- * looking at the bits without using them: the first bit read is the most
- * significant of the code, and a code of each length is tried.  A byte is
- * taken from the input only when a longer code needs one.  When the input
- * ends first, nothing is used up and the decoding starts again at the
- * next call.
+ * Makes room in the area for one element.  Called only with nothing pending,
+ * so only the history needs to be kept.
  */
-static int
-inflate_decode(
-	z_streamp strm,
-	struct internal_state *state,
-	const struct inflate_huffman *huffman,
-	unsigned *symbol)
+static void
+make_room(
+	struct internal_state *state)
 {
-	int pulled;
-	int code;
-	int first;
-	int index;
-	int count;
-	unsigned length;
+	/* There is room for the longest copy already. */
+	if (INFLATE_AREA_END - state->made >= INFLATE_COPY_MAX)
+		return;
 
-	/* The code grows a bit at a time until it is one of its length's. */
-	code = 0;
-	first = 0;
-	index = 0;
-	for (length = 1; length <= INFLATE_MAX_BITS; length++) {
-		/* The bit this length adds, taken from the input when it is not held yet. */
-		if (state->bits < length) {
-			pulled = inflate_pull(strm, state);
-			if (!pulled)
-				return INFLATE_DECODE_INPUT;
-		}
-		code |= (int)((state->hold >> (length - 1U)) & 1U);
+	/* Moves the history to the front; no distance reaches farther back. */
+	memmove(state->area, state->area + state->made - INFLATE_HISTORY, INFLATE_HISTORY);
+	state->made = INFLATE_HISTORY;
+	state->given = INFLATE_HISTORY;
+}
 
-		/* A code of this length: its bits are used up now. */
-		count = huffman->counts[length];
-		if (code - first < count) {
-			*symbol = huffman->symbols[index + (code - first)];
-			state->hold >>= length;
-			state->bits -= length;
-			return INFLATE_DECODE_SYMBOL;
-		}
+/* Marks the stream broken for the given reason. */
+static void
+refuse(
+	struct internal_state *state,
+	enum inflate_fault fault)
+{
+	/* Every later call reports the same. */
+	state->phase = INFLATE_PHASE_BROKEN;
+	state->complaint = inflate_complaints[fault];
+}
 
-		/* Past this length's codes: one more bit. */
-		index += count;
-		first += count;
-		first <<= 1;
-		code <<= 1;
+/* Does one piece of work that the current phase asks for. */
+static enum inflate_step
+work_on_phase(
+	z_streamp strm,
+	struct internal_state *state)
+{
+	enum inflate_step step;
+
+	/* The finished and the broken stream have nothing to do. */
+	step = INFLATE_BLOCKED;
+
+	/* Reads what the phase expects. */
+	switch (state->phase) {
+	case INFLATE_PHASE_WRAPPER:
+		step = read_wrapper(strm, state);
+		break;
+	case INFLATE_PHASE_BLOCK:
+		step = read_block_head(strm, state);
+		break;
+	case INFLATE_PHASE_LENGTH_CODE:
+		step = read_length_code(strm, state);
+		break;
+	case INFLATE_PHASE_LENGTHS:
+		step = read_lengths(strm, state);
+		break;
+	case INFLATE_PHASE_STORED:
+		step = copy_stored(strm, state);
+		break;
+	case INFLATE_PHASE_CODED:
+		step = decode_coded(strm, state);
+		break;
+	case INFLATE_PHASE_TRAILER:
+		step = read_trailer(strm, state);
+		break;
+	case INFLATE_PHASE_END:
+		break;
+	case INFLATE_PHASE_BROKEN:
+		break;
 	}
 
-	/* No code matched. */
-	return INFLATE_DECODE_BAD;
+	/* Reports whether more work can follow. */
+	return step;
+}
+
+/* Reads and checks the two bytes of the zlib wrapper (RFC 1950, 2.2). */
+static enum inflate_step
+read_wrapper(
+	z_streamp strm,
+	struct internal_state *state)
+{
+	unsigned int method;
+	unsigned int flags;
+	int topped_up;
+
+	/* Takes the two bytes: CMF, then FLG. */
+	topped_up = top_up_reservoir(strm, state, 16);
+	if (topped_up == 0)
+		return INFLATE_BLOCKED;
+
+	/* CMF, the compression method and window, is the first byte; FLG the second. */
+	method = (unsigned int)(state->reservoir & 0xffu);
+	flags = (unsigned int)((state->reservoir >> 8) & 0xffu);
+
+	/* FCHECK makes the pair, CMF first, a multiple of 31. */
+	if ((method * 256u + flags) % 31u != 0) {
+		refuse(state, INFLATE_FAULT_HEADER);
+		return INFLATE_BLOCKED;
+	}
+
+	/* CM is the low nibble of CMF, and 8 means deflate. */
+	if ((method & 0x0fu) != 8u) {
+		refuse(state, INFLATE_FAULT_METHOD);
+		return INFLATE_BLOCKED;
+	}
+
+	/* CINFO is the high nibble, and 7 means the largest window, 32 KiB. */
+	if ((method >> 4) > 7u) {
+		refuse(state, INFLATE_FAULT_WINDOW);
+		return INFLATE_BLOCKED;
+	}
+
+	/* FDICT announces a preset dictionary, which is not supported. */
+	if ((flags & 0x20u) != 0) {
+		refuse(state, INFLATE_FAULT_DICTIONARY);
+		return INFLATE_BLOCKED;
+	}
+
+	/* The wrapper is consumed. */
+	spend_reservoir(state, 16);
+	state->phase = INFLATE_PHASE_BLOCK;
+
+	/* Succeeded: the first block follows. */
+	return INFLATE_ADVANCED;
 }
 
 /*
- * Builds a canonical Huffman code from its symbols' code lengths (0 for
- * a symbol not used).  A code with more codes than its lengths allow is
- * refused; one with fewer only where incomplete_ok (the distance code may
- * have a single code).
+ * Reads the head of a block: its last-block bit and type, the lengths of a
+ * stored block, and the code counts of a described one (RFC 1951, 3.2.3,
+ * 3.2.4 and 3.2.7).
  */
-static int
-inflate_build(
-	struct inflate_huffman *huffman,
-	const unsigned char *lengths,
-	unsigned count,
-	int incomplete_ok)
-{
-	unsigned short offsets[INFLATE_MAX_BITS + 1];
-	unsigned symbol;
-	unsigned length;
-	int left;
-
-	/* How many codes each length has. */
-	memset(huffman->counts, 0, sizeof(huffman->counts));
-	for (symbol = 0; symbol < count; symbol++)
-		huffman->counts[lengths[symbol]]++;
-
-	/* No code at all is only a distance code's (a block of literals only). */
-	if (huffman->counts[0] == count) {
-		if (!incomplete_ok)
-			return INFLATE_BUILD_BAD;
-		return INFLATE_BUILD_OK;
-	}
-
-	/* Not more codes than the lengths leave room for. */
-	left = 1;
-	for (length = 1; length <= INFLATE_MAX_BITS; length++) {
-		left <<= 1;
-		left -= huffman->counts[length];
-		if (left < 0)
-			return INFLATE_BUILD_BAD;
-	}
-
-	/* A code with room left over, only where allowed. */
-	if (left > 0 && !incomplete_ok)
-		return INFLATE_BUILD_BAD;
-
-	/* Where each length's symbols start in the table. */
-	offsets[1] = 0;
-	for (length = 1; length < INFLATE_MAX_BITS; length++)
-		offsets[length + 1] = (unsigned short)(offsets[length] + huffman->counts[length]);
-
-	/* The symbols by length, then in their order. */
-	for (symbol = 0; symbol < count; symbol++) {
-		if (lengths[symbol] != 0U) {
-			huffman->symbols[offsets[lengths[symbol]]] = (unsigned short)symbol;
-			offsets[lengths[symbol]]++;
-		}
-	}
-
-	/* Succeeded. */
-	return INFLATE_BUILD_OK;
-}
-
-/* Reads the zlib header (RFC 1950 2.2): deflate, a window of 32 KiB at most, a check that divides by 31, no dictionary. */
-static int
-inflate_step_head(
+static enum inflate_step
+read_block_head(
 	z_streamp strm,
 	struct internal_state *state)
 {
-	int have;
-	uint32_t method;
-	uint32_t flags;
-	uint32_t header;
-
-	/* The two bytes of the header. */
-	have = inflate_need(strm, state, 16U);
-	if (!have)
-		return INFLATE_STEP_INPUT;
-	method = inflate_take(state, 8U);
-	flags = inflate_take(state, 8U);
-	header = (method << 8) | flags;
-
-	/* The check bits make the header a multiple of 31. */
-	if (header % 31U != 0U)
-		return inflate_fail(strm, state, "incorrect header check");
-
-	/* Only deflate (method 8) is defined. */
-	if ((method & 0x0fU) != 8U)
-		return inflate_fail(strm, state, "unknown compression method");
-
-	/* A window larger than 32 KiB cannot be what deflate writes. */
-	if ((method >> 4) > 7U)
-		return inflate_fail(strm, state, "invalid window size");
-
-	/* A preset dictionary is not supported. */
-	if ((flags & 0x20U) != 0U)
-		return inflate_fail(strm, state, "preset dictionary not supported");
-
-	/* The first block follows. */
-	state->mode = INFLATE_MODE_BLOCK;
-
-	/* Goes on with the first block. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Reads a block's header: whether it is the last, and its type (RFC 1951 3.2.3). */
-static int
-inflate_step_block(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	int have;
-	int built;
-	uint32_t type;
-	unsigned skip;
-
-	/* The three bits of the header. */
-	have = inflate_need(strm, state, 3U);
-	if (!have)
-		return INFLATE_STEP_INPUT;
-	state->last = (int)inflate_take(state, 1U);
-	type = inflate_take(state, 2U);
-
-	/* The block by its type: stored, fixed or dynamic Huffman codes. */
-	if (type == 0U) {
-		/* A stored block starts at the next byte boundary: the rest of this byte is dropped. */
-		skip = state->bits & 7U;
-		(void)inflate_take(state, skip);
-		state->mode = INFLATE_MODE_STORED_LEN;
-	} else if (type == 1U) {
-		built = inflate_fixed_tables(state);
-		if (built != INFLATE_BUILD_OK)
-			return inflate_fail(strm, state, "invalid fixed code");
-		state->mode = INFLATE_MODE_SYMBOL;
-	} else if (type == 2U) {
-		state->mode = INFLATE_MODE_TABLE;
-	} else {
-		return inflate_fail(strm, state, "invalid block type");
-	}
-
-	/* Goes on with the block. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Reads the length of a stored block (RFC 1951 3.2.4). */
-static int
-inflate_step_stored_len(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	int have;
-
-	/* Its two bytes. */
-	have = inflate_need(strm, state, 16U);
-	if (!have)
-		return INFLATE_STEP_INPUT;
-	state->stored_left = inflate_take(state, 16U);
-	state->mode = INFLATE_MODE_STORED_NLEN;
-
-	/* Goes on with the complement. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Reads the complement of the length of a stored block, which must match it. */
-static int
-inflate_step_stored_nlen(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	int have;
+	unsigned int final_block;
+	unsigned int type;
+	unsigned int padding;
+	uint32_t length;
 	uint32_t complement;
+	int topped_up;
+	int failed;
 
-	/* Its two bytes. */
-	have = inflate_need(strm, state, 16U);
-	if (!have)
-		return INFLATE_STEP_INPUT;
-	complement = inflate_take(state, 16U);
+	/* Looks at the three bits every block starts with, without consuming them. */
+	topped_up = top_up_reservoir(strm, state, 3);
+	if (topped_up == 0)
+		return INFLATE_BLOCKED;
 
-	/* The two must be complements of each other. */
-	if ((state->stored_left ^ 0xffffU) != complement)
-		return inflate_fail(strm, state, "invalid stored block lengths");
-	state->mode = INFLATE_MODE_STORED_COPY;
+	/* BFINAL marks the last block; BTYPE, above it, tells how it is coded. */
+	final_block = (unsigned int)(state->reservoir & 1u);
+	type = (unsigned int)((state->reservoir >> 1) & 3u);
 
-	/* Goes on with the bytes. */
-	return INFLATE_STEP_CONTINUE;
+	/* The fourth type is reserved. */
+	if (type == 3u) {
+		refuse(state, INFLATE_FAULT_BLOCK_TYPE);
+		return INFLATE_BLOCKED;
+	}
+
+	/*
+	 * A stored block: its two lengths start at the next byte boundary, which
+	 * lies (bits held - 3) mod 8 bits ahead, whatever bytes are still to come.
+	 */
+	if (type == 0u) {
+		/* Takes the padding and the 32 bits of the lengths together. */
+		padding = (state->reservoir_fill - 3u) & 7u;
+		topped_up = top_up_reservoir(strm, state, 3u + padding + 32u);
+		if (topped_up == 0)
+			return INFLATE_BLOCKED;
+
+		/* LEN and NLEN, each with its low byte first; NLEN is the complement. */
+		spend_reservoir(state, 3u + padding);
+		length = (uint32_t)(state->reservoir & 0xffffu);
+		complement = (uint32_t)((state->reservoir >> 16) & 0xffffu);
+		if ((length ^ complement) != 0xffffu) {
+			refuse(state, INFLATE_FAULT_STORED_LENGTH);
+			return INFLATE_BLOCKED;
+		}
+
+		/* The head is consumed, and an empty block ends at once. */
+		spend_reservoir(state, 32);
+		state->final_block = (int)final_block;
+		if (length == 0) {
+			end_block(state);
+			return INFLATE_ADVANCED;
+		}
+
+		/* Its bytes follow. */
+		state->stored_left = length;
+		state->phase = INFLATE_PHASE_STORED;
+		return INFLATE_ADVANCED;
+	}
+
+	/* A block with the fixed codes of 3.2.6. */
+	if (type == 1u) {
+		/* The three bits are all of its head. */
+		spend_reservoir(state, 3);
+		state->final_block = (int)final_block;
+
+		/* Selects the fixed tables, building them the first time. */
+		failed = use_fixed_codes(state);
+		if (failed != 0) {
+			refuse(state, INFLATE_FAULT_FIXED_TABLE);
+			return INFLATE_BLOCKED;
+		}
+
+		/* Its content follows. */
+		state->phase = INFLATE_PHASE_CODED;
+		return INFLATE_ADVANCED;
+	}
+
+	/* A described block: HLIT, HDIST and HCLEN follow the three bits. */
+	topped_up = top_up_reservoir(strm, state, 17);
+	if (topped_up == 0)
+		return INFLATE_BLOCKED;
+
+	/* The numbers of literal/length, distance and length-code codes. */
+	state->literal_count = (unsigned int)((state->reservoir >> 3) & 31u) + 257u;
+	state->distance_count = (unsigned int)((state->reservoir >> 8) & 31u) + 1u;
+	state->length_code_count = (unsigned int)((state->reservoir >> 13) & 15u) + 4u;
+
+	/* The literal/length alphabet ends at 285; 32 distance codes are accepted. */
+	if (state->literal_count > 286u) {
+		refuse(state, INFLATE_FAULT_CODE_COUNT);
+		return INFLATE_BLOCKED;
+	}
+
+	/* The head is consumed; no length is decided yet. */
+	spend_reservoir(state, 17);
+	state->described = 0;
+	state->final_block = (int)final_block;
+	state->phase = INFLATE_PHASE_LENGTH_CODE;
+
+	/* Succeeded: the lengths of the length code follow. */
+	return INFLATE_ADVANCED;
 }
 
-/* Copies the bytes of a stored block from the input to the output and the window. */
-static int
-inflate_step_stored_copy(
+/* Reads the 3-bit lengths of the length code and builds its table (RFC 1951, 3.2.7). */
+static enum inflate_step
+read_length_code(
 	z_streamp strm,
 	struct internal_state *state)
 {
-	unsigned count;
-	unsigned room;
-	unsigned first;
-	int step;
+	unsigned char lengths[INFLATE_LENGTH_CODES];
+	unsigned int index;
+	int topped_up;
+	int failed;
 
-	/* The block is whole: the next one, or the end of the stream. */
-	if (state->stored_left == 0U) {
-		step = inflate_block_end(state);
-		return step;
+	/* Takes all the lengths at once; there are at most 57 bits of them. */
+	topped_up = top_up_reservoir(strm, state, 3u * state->length_code_count);
+	if (topped_up == 0)
+		return INFLATE_BLOCKED;
+
+	/* The lengths that are not stored are zero. */
+	memset(lengths, 0, sizeof(lengths));
+
+	/* Puts each stored length at its place in the alphabet. */
+	for (index = 0; index < state->length_code_count; index++) {
+		lengths[inflate_length_order[index]] = (unsigned char)(state->reservoir & 7u);
+		spend_reservoir(state, 3);
 	}
 
-	/* As much as the input has and the output has room for. */
+	/* The code that describes the other codes must be complete. */
+	failed = inflate_huffman_build(&state->length_table, lengths, INFLATE_LENGTH_CODES, 0);
+	if (failed != 0) {
+		refuse(state, INFLATE_FAULT_LENGTH_CODE);
+		return INFLATE_BLOCKED;
+	}
+
+	/* The table is ready for the items of the two alphabets. */
+	state->phase = INFLATE_PHASE_LENGTHS;
+
+	/* Succeeded: the lengths of the two alphabets follow. */
+	return INFLATE_ADVANCED;
+}
+
+/*
+ * Reads one item of the code lengths of the two alphabets (RFC 1951, 3.2.7),
+ * and builds the block's tables once all are known.
+ */
+static enum inflate_step
+read_lengths(
+	z_streamp strm,
+	struct internal_state *state)
+{
+	enum inflate_huffman_result found;
+	unsigned int symbol;
+	unsigned int code_length;
+	unsigned int extra;
+	unsigned int base;
+	unsigned int repeat;
+	unsigned int value;
+	unsigned int total;
+	unsigned int index;
+	int taken;
+	int fault;
+
+	/* Reads the item, taking a byte and reading it again until it is complete. */
+	extra = 0;
+	base = 1;
+	for (;;) {
+		/* Looks up the symbol of the item. */
+		found = inflate_huffman_find(&state->length_table,
+					     (uint32_t)state->reservoir,
+					     state->reservoir_fill,
+					     &symbol,
+					     &code_length);
+		if (found == INFLATE_HUFFMAN_NO_CODE) {
+			refuse(state, INFLATE_FAULT_LENGTH_CODE);
+			return INFLATE_BLOCKED;
+		}
+
+		/* A found symbol needs its extra bits too. */
+		if (found == INFLATE_HUFFMAN_FOUND) {
+			/* 16 repeats the last length, 17 and 18 repeat zero. */
+			if (symbol < 16u) {
+				extra = 0;
+				base = 1;
+			} else if (symbol == 16u) {
+				/* There is no last length to repeat at the start. */
+				if (state->described == 0) {
+					refuse(state, INFLATE_FAULT_REPEAT);
+					return INFLATE_BLOCKED;
+				}
+
+				extra = 2;
+				base = 3;
+			} else if (symbol == 17u) {
+				extra = 3;
+				base = 3;
+			} else {
+				extra = 7;
+				base = 11;
+			}
+
+			/* The whole item is held. */
+			if (state->reservoir_fill >= code_length + extra)
+				break;
+		}
+
+		/* The item is not complete yet. */
+		taken = take_byte(strm, state);
+		if (taken == 0)
+			return INFLATE_BLOCKED;
+	}
+
+	/* Consumes the code and the extra bits, which count the repeats. */
+	spend_reservoir(state, code_length);
+	repeat = base + (unsigned int)(state->reservoir & ((1u << extra) - 1u));
+	spend_reservoir(state, extra);
+
+	/* The length that is written. */
+	value = 0;
+	if (symbol < 16u)
+		value = symbol;
+	else if (symbol == 16u)
+		value = state->lengths[state->described - 1u];
+
+	/* A run may cross from the literal/length lengths into the distance ones, but not past the end. */
+	total = state->literal_count + state->distance_count;
+	if (repeat > total - state->described) {
+		refuse(state, INFLATE_FAULT_REPEAT);
+		return INFLATE_BLOCKED;
+	}
+
+	/* Writes the run. */
+	for (index = 0; index < repeat; index++) {
+		state->lengths[state->described] = (unsigned char)value;
+		state->described++;
+	}
+
+	/* More items follow. */
+	if (state->described < total)
+		return INFLATE_ADVANCED;
+
+	/* Builds the tables of the block now that every length is known. */
+	fault = use_described_codes(state);
+	if (fault != 0) {
+		refuse(state, (enum inflate_fault)fault);
+		return INFLATE_BLOCKED;
+	}
+
+	/* The block's content can be decoded now. */
+	state->phase = INFLATE_PHASE_CODED;
+
+	/* Succeeded: the content of the block follows. */
+	return INFLATE_ADVANCED;
+}
+
+/* Copies bytes of a stored block from the input into the area. */
+static enum inflate_step
+copy_stored(
+	z_streamp strm,
+	struct internal_state *state)
+{
+	size_t count;
+
+	/* Keeps room in the area for at least one byte. */
+	make_room(state);
+
+	/*
+	 * No more than the block, the input, the room in the area and the caller's
+	 * room, so that input is not taken for output that cannot be given.
+	 */
 	count = state->stored_left;
 	if (count > strm->avail_in)
 		count = strm->avail_in;
 	if (count > strm->avail_out)
 		count = strm->avail_out;
+	if (count > INFLATE_AREA_END - state->made)
+		count = INFLATE_AREA_END - state->made;
+	if (count == 0)
+		return INFLATE_BLOCKED;
 
-	/* A piece is at most the window, so that one copy into the window wraps at most once. */
-	if (count > INFLATE_WINDOW_SIZE)
-		count = INFLATE_WINDOW_SIZE;
-
-	/* Nothing can move: more input or more room is wanted. */
-	if (count == 0U) {
-		if (strm->avail_in == 0U)
-			return INFLATE_STEP_INPUT;
-		return INFLATE_STEP_OUTPUT;
-	}
-
-	/* The bytes to the output. */
-	memcpy(strm->next_out, strm->next_in, count);
-
-	/* The same bytes to the window, which may wrap around its end. */
-	room = INFLATE_WINDOW_SIZE - state->window_next;
-	first = count;
-	if (first > room)
-		first = room;
-	memcpy(state->window + state->window_next, strm->next_in, first);
-	if (count > first)
-		memcpy(state->window, strm->next_in + first, count - first);
-	state->window_next = (state->window_next + count) & INFLATE_WINDOW_MASK;
-	state->window_filled += count;
-	if (state->window_filled > INFLATE_WINDOW_SIZE)
-		state->window_filled = INFLATE_WINDOW_SIZE;
-
-	/* The input and the output have moved on. */
+	/* Moves the bytes from the input to the area. */
+	memcpy(state->area + state->made, strm->next_in, count);
+	state->made += count;
 	strm->next_in += count;
-	strm->avail_in -= count;
+	strm->avail_in -= (uInt)count;
 	strm->total_in += count;
-	strm->next_out += count;
-	strm->avail_out -= count;
-	state->stored_left -= count;
+	state->stored_left -= (uint32_t)count;
 
-	/* Goes on with the rest of the block. */
-	return INFLATE_STEP_CONTINUE;
-}
+	/* The last byte of the block ends it. */
+	if (state->stored_left == 0)
+		end_block(state);
 
-/* Reads how many literal/length, distance and code-length codes a dynamic block has (RFC 1951 3.2.7). */
-static int
-inflate_step_table(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	int have;
-
-	/* The 14 bits of counts. */
-	have = inflate_need(strm, state, 14U);
-	if (!have)
-		return INFLATE_STEP_INPUT;
-	state->literal_count = inflate_take(state, 5U) + 257U;
-	state->distance_count = inflate_take(state, 5U) + 1U;
-	state->code_count = inflate_take(state, 4U) + 4U;
-
-	/* Codes 286 and 287, and distance codes 30 and 31, never occur. */
-	if (state->literal_count > 286U || state->distance_count > INFLATE_DISTANCES)
-		return inflate_fail(strm, state, "too many length or distance symbols");
-
-	/* The code lengths' code lengths come next, all zero until read. */
-	memset(state->lengths, 0, sizeof(state->lengths));
-	state->index = 0;
-	state->mode = INFLATE_MODE_LENLENS;
-
-	/* Goes on with them. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Reads the lengths of the code that the literal/length and distance code lengths are written in, three bits each. */
-static int
-inflate_step_lenlens(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	int have;
-	int built;
-
-	/* Each length, in the order of RFC 1951 3.2.7. */
-	while (state->index < state->code_count) {
-		have = inflate_need(strm, state, 3U);
-		if (!have)
-			return INFLATE_STEP_INPUT;
-		state->lengths[inflate_order[state->index]] = (unsigned char)inflate_take(state, 3U);
-		state->index++;
-	}
-
-	/* That code. */
-	built = inflate_build(&state->lengths_code, state->lengths, INFLATE_CODE_LENGTHS, 0);
-	if (built != INFLATE_BUILD_OK)
-		return inflate_fail(strm, state, "invalid code lengths set");
-
-	/* The lengths of the literal/length and distance codes come next. */
-	state->index = 0;
-	state->mode = INFLATE_MODE_CODELENS;
-
-	/* Goes on with them. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Reads the code lengths of the literal/length and distance codes, one symbol of the code-length code at a time. */
-static int
-inflate_step_codelens(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	unsigned symbol;
-	unsigned total;
-	int decoded;
-	int built;
-
-	/* Each symbol until all the lengths are known. */
-	total = state->literal_count + state->distance_count;
-	while (state->index < total) {
-		decoded = inflate_decode(strm, state, &state->lengths_code, &symbol);
-		if (decoded == INFLATE_DECODE_INPUT)
-			return INFLATE_STEP_INPUT;
-		if (decoded == INFLATE_DECODE_BAD)
-			return inflate_fail(strm, state, "invalid code lengths set");
-
-		/* A symbol of 16 or more is a repeat, whose count is in extra bits that come next. */
-		if (symbol >= 16U) {
-			state->repeat_symbol = symbol;
-			state->mode = INFLATE_MODE_REPEAT;
-			return INFLATE_STEP_CONTINUE;
-		}
-
-		/* A length as it is. */
-		state->lengths[state->index] = (unsigned char)symbol;
-		state->index++;
-	}
-
-	/* A block must be able to end: the end-of-block code (256) needs a length. */
-	if (state->lengths[256] == 0U)
-		return inflate_fail(strm, state, "invalid code -- missing end-of-block");
-
-	/* The two codes of the block. */
-	built = inflate_dynamic_tables(state);
-	if (built != INFLATE_BUILD_OK)
-		return inflate_fail(strm, state, "invalid literal/lengths or distances set");
-	state->mode = INFLATE_MODE_SYMBOL;
-
-	/* Goes on with the block's data. */
-	return INFLATE_STEP_CONTINUE;
+	/* Succeeded: bytes were copied. */
+	return INFLATE_ADVANCED;
 }
 
 /*
- * Reads the extra bits of a repeat and applies it: the previous length 3
- * to 6 times (16), or zero 3 to 10 (17) or 11 to 138 times (18).
+ * Reads one element of a block's content from held bits without consuming
+ * anything (RFC 1951, 3.2.5 and 3.2.6).
+ *
+ * The low bit_count bits of bits are stream bits, bit 0 first.  With at least
+ * INFLATE_ELEMENT_BITS of them the element is always decided.
  */
-static int
-inflate_step_repeat(
-	z_streamp strm,
-	struct internal_state *state)
+static inline enum inflate_element_kind
+read_element(
+	const struct inflate_huffman *literals,
+	const struct inflate_huffman *distances,
+	uint64_t bits,
+	unsigned int bit_count,
+	struct inflate_element *element)
 {
-	int have;
-	unsigned total;
-	unsigned repeat;
-	unsigned extra;
-	unsigned least;
-	unsigned char previous;
+	enum inflate_huffman_result found;
+	const struct inflate_range *range;
+	unsigned int available;
+	unsigned int symbol;
+	unsigned int code_length;
+	unsigned int used;
 
-	/* The extra bits and the least count of the repeat's kind; 16 repeats the previous length, so it needs one. */
-	previous = 0;
-	if (state->repeat_symbol == 16U) {
-		if (state->index == 0U)
-			return inflate_fail(strm, state, "invalid bit length repeat");
-		previous = state->lengths[state->index - 1U];
-		extra = 2U;
-		least = 3U;
-	} else if (state->repeat_symbol == 17U) {
-		extra = 3U;
-		least = 3U;
-	} else {
-		extra = 7U;
-		least = 11U;
+	/* Looks up the literal/length code, which the table reads from 32 bits. */
+	available = bit_count;
+	if (available > 32u)
+		available = 32u;
+	found = inflate_huffman_find(literals, (uint32_t)bits, available, &symbol, &code_length);
+	if (found == INFLATE_HUFFMAN_SHORT)
+		return INFLATE_ELEMENT_SHORT;
+	if (found == INFLATE_HUFFMAN_NO_CODE)
+		return INFLATE_ELEMENT_NO_LENGTH;
+	used = code_length;
+	element->used = used;
+
+	/* A value below 256 is a byte of output. */
+	if (symbol < 256u) {
+		element->literal = symbol;
+		return INFLATE_ELEMENT_LITERAL;
 	}
 
-	/* The extra bits. */
-	have = inflate_need(strm, state, extra);
-	if (!have)
-		return INFLATE_STEP_INPUT;
-	repeat = least + inflate_take(state, extra);
+	/* 256 ends the block. */
+	if (symbol == 256u)
+		return INFLATE_ELEMENT_END_OF_BLOCK;
 
-	/* The repeat must stay inside the lengths. */
-	total = state->literal_count + state->distance_count;
-	if (state->index + repeat > total)
-		return inflate_fail(strm, state, "invalid bit length repeat");
+	/* 286 and 287 take part in the code but stand for no length. */
+	if (symbol > 285u)
+		return INFLATE_ELEMENT_NO_LENGTH;
 
-	/* The length, repeated. */
-	while (repeat > 0U) {
-		state->lengths[state->index] = previous;
-		state->index++;
-		repeat--;
-	}
-	state->mode = INFLATE_MODE_CODELENS;
-
-	/* Goes on with the next length. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Decodes a literal/length symbol of a block's data (RFC 1951 3.2.5). */
-static int
-inflate_step_symbol(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	unsigned symbol;
-	int decoded;
-	int step;
-
-	/* The symbol. */
-	decoded = inflate_decode(strm, state, &state->literals, &symbol);
-	if (decoded == INFLATE_DECODE_INPUT)
-		return INFLATE_STEP_INPUT;
-	if (decoded == INFLATE_DECODE_BAD)
-		return inflate_fail(strm, state, "invalid literal/length code");
-
-	/* The end of the block needs no room for output. */
-	if (symbol == 256U) {
-		step = inflate_block_end(state);
-		return step;
-	}
-
-	/* A literal byte: written now, or kept until there is room. */
-	if (symbol < 256U) {
-		state->literal = symbol;
-		state->mode = INFLATE_MODE_LITERAL;
-		return INFLATE_STEP_CONTINUE;
-	}
-
-	/* The codes 286 and 287 never occur. */
-	symbol -= 257U;
-	if (symbol >= 29U)
-		return inflate_fail(strm, state, "invalid literal/length code");
-
-	/* A length: its extra bits come next. */
-	state->length = symbol;
-	state->mode = INFLATE_MODE_LENEXT;
-
-	/* Goes on with the extra bits. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Reads the extra bits of a length code, which gives the length of a match. */
-static int
-inflate_step_lenext(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	int have;
-	unsigned extra;
-
-	/* The extra bits of the length code kept in state->length. */
-	extra = inflate_length_extra[state->length];
-	have = inflate_need(strm, state, extra);
-	if (!have)
-		return INFLATE_STEP_INPUT;
-	state->length = inflate_length_base[state->length] + inflate_take(state, extra);
+	/* The extra bits of the length, least significant first. */
+	range = &inflate_length_ranges[symbol - 257u];
+	if (bit_count - used < range->extra)
+		return INFLATE_ELEMENT_SHORT;
+	element->length = range->first + ((unsigned int)(bits >> used) & ((1u << range->extra) - 1u));
+	used += range->extra;
 
 	/* The distance code follows. */
-	state->mode = INFLATE_MODE_DIST;
+	available = bit_count - used;
+	if (available > 32u)
+		available = 32u;
+	found = inflate_huffman_find(distances, (uint32_t)(bits >> used), available, &symbol, &code_length);
+	if (found == INFLATE_HUFFMAN_SHORT)
+		return INFLATE_ELEMENT_SHORT;
+	if (found == INFLATE_HUFFMAN_NO_CODE)
+		return INFLATE_ELEMENT_NO_DISTANCE;
+	used += code_length;
 
-	/* Goes on with the distance. */
-	return INFLATE_STEP_CONTINUE;
-}
+	/* 30 and 31 stand for no distance. */
+	if (symbol > 29u)
+		return INFLATE_ELEMENT_NO_DISTANCE;
 
-/* Decodes the distance code of a match. */
-static int
-inflate_step_dist(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	unsigned symbol;
-	int decoded;
+	/* The extra bits of the distance. */
+	range = &inflate_distance_ranges[symbol];
+	if (bit_count - used < range->extra)
+		return INFLATE_ELEMENT_SHORT;
+	element->distance = range->first + ((unsigned int)(bits >> used) & ((1u << range->extra) - 1u));
+	used += range->extra;
+	element->used = used;
 
-	/* The symbol. */
-	decoded = inflate_decode(strm, state, &state->distances, &symbol);
-	if (decoded == INFLATE_DECODE_INPUT)
-		return INFLATE_STEP_INPUT;
-	if (decoded == INFLATE_DECODE_BAD)
-		return inflate_fail(strm, state, "invalid distance code");
-
-	/* The codes 30 and 31 never occur. */
-	if (symbol >= INFLATE_DISTANCES)
-		return inflate_fail(strm, state, "invalid distance code");
-
-	/* A distance code: its extra bits come next. */
-	state->distance = symbol;
-	state->mode = INFLATE_MODE_DISTEXT;
-
-	/* Goes on with the extra bits. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Reads the extra bits of a distance code, which gives how far back a match reaches. */
-static int
-inflate_step_distext(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	int have;
-	unsigned extra;
-
-	/* The extra bits of the distance code kept in state->distance. */
-	extra = inflate_distance_extra[state->distance];
-	have = inflate_need(strm, state, extra);
-	if (!have)
-		return INFLATE_STEP_INPUT;
-	state->distance = inflate_distance_base[state->distance] + inflate_take(state, extra);
-
-	/* A match cannot reach back beyond what has been produced (and the window still holds). */
-	if (state->distance > state->window_filled)
-		return inflate_fail(strm, state, "invalid distance too far back");
-	state->mode = INFLATE_MODE_COPY;
-
-	/* Goes on with the copy. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Copies a match from the window to the output, as far as there is room; the copy may overlap itself, so one byte at a time. */
-static int
-inflate_step_copy(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	unsigned count;
-	unsigned from;
-	unsigned char byte;
-
-	/* A match that is done: the next symbol needs no room for output. */
-	if (state->length == 0U) {
-		state->mode = INFLATE_MODE_SYMBOL;
-		return INFLATE_STEP_CONTINUE;
-	}
-
-	/* No room: the match waits. */
-	if (strm->avail_out == 0U)
-		return INFLATE_STEP_OUTPUT;
-
-	/* As much of the match as fits. */
-	count = state->length;
-	if (count > strm->avail_out)
-		count = strm->avail_out;
-	state->length -= count;
-
-	/* Each byte, from the distance back in the window. */
-	while (count > 0U) {
-		from = (state->window_next - state->distance) & INFLATE_WINDOW_MASK;
-		byte = state->window[from];
-		inflate_emit(strm, state, byte);
-		count--;
-	}
-
-	/* Goes on: the rest of the match, or the next symbol. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Writes the literal byte that waited for room. */
-static int
-inflate_step_literal(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	/* No room: the byte waits. */
-	if (strm->avail_out == 0U)
-		return INFLATE_STEP_OUTPUT;
-
-	/* The byte, then the next symbol. */
-	inflate_emit(strm, state, (unsigned char)state->literal);
-	state->mode = INFLATE_MODE_SYMBOL;
-
-	/* Goes on with the next symbol. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Reads the zlib trailer (RFC 1950 2.2): the Adler-32 of the output, most significant byte first, from a byte boundary. */
-static int
-inflate_step_check(
-	z_streamp strm,
-	struct internal_state *state)
-{
-	int have;
-
-	/* The four bytes, one at a time (the counter is state->index). */
-	while (state->index < 4U) {
-		have = inflate_need(strm, state, 8U);
-		if (!have)
-			return INFLATE_STEP_INPUT;
-		state->expected = (state->expected << 8) | inflate_take(state, 8U);
-		state->index++;
-	}
-
-	/* The Adler-32 up to the last byte of output must be counted before it is compared. */
-	inflate_account(strm, state);
-	if ((uint32_t)strm->adler != state->expected)
-		return inflate_fail(strm, state, "incorrect data check");
-
-	/* The stream is complete and checked. */
-	state->mode = INFLATE_MODE_DONE;
-
-	/* Goes on: the next step reports the end. */
-	return INFLATE_STEP_CONTINUE;
-}
-
-/* Builds the fixed codes (RFC 1951 3.2.6). */
-static int
-inflate_fixed_tables(
-	struct internal_state *state)
-{
-	unsigned index;
-	int built;
-
-	/* The literal/length code: 8, 9, 7 and 8 bits over its four ranges. */
-	for (index = 0; index < 144U; index++)
-		state->lengths[index] = 8;
-	for (; index < 256U; index++)
-		state->lengths[index] = 9;
-	for (; index < 280U; index++)
-		state->lengths[index] = 7;
-	for (; index < INFLATE_LITERALS; index++)
-		state->lengths[index] = 8;
-	built = inflate_build(&state->literals, state->lengths, INFLATE_LITERALS, 0);
-	if (built != INFLATE_BUILD_OK)
-		return built;
-
-	/* The distance code: 5 bits each. */
-	for (index = 0; index < INFLATE_DISTANCES; index++)
-		state->lengths[index] = 5;
-	built = inflate_build(&state->distances, state->lengths, INFLATE_DISTANCES, 1);
-	if (built != INFLATE_BUILD_OK)
-		return built;
-
-	/* Succeeded. */
-	return INFLATE_BUILD_OK;
-}
-
-/* Builds the literal/length and distance codes of a dynamic block from the lengths just read. */
-static int
-inflate_dynamic_tables(
-	struct internal_state *state)
-{
-	int built;
-
-	/* The literal/length code. */
-	built = inflate_build(&state->literals, state->lengths, state->literal_count, 0);
-	if (built != INFLATE_BUILD_OK)
-		return built;
-
-	/* The distance code, which may have a single code or none. */
-	built = inflate_build(&state->distances, state->lengths + state->literal_count, state->distance_count, 1);
-	if (built != INFLATE_BUILD_OK)
-		return built;
-
-	/* Succeeded. */
-	return INFLATE_BUILD_OK;
+	/* Succeeded: a whole copy is held. */
+	return INFLATE_ELEMENT_COPY;
 }
 
 /*
- * Leaves a block that has ended: the next block follows, or after the
- * last one the zlib trailer (from the next byte boundary, so the rest of
- * the byte is dropped) or the end of a raw stream.
+ * Appends a copy of length bytes from distance bytes back to the area, where
+ * made bytes are already there.  distance is 1 to made, and made + length is at
+ * most INFLATE_AREA_END; up to INFLATE_CHUNK - 1 bytes past made + length may
+ * be written.
  */
-static int
-inflate_block_end(
+static inline void
+append_copy(
+	unsigned char *area,
+	size_t made,
+	size_t distance,
+	size_t length)
+{
+	size_t far_distance;
+	size_t head;
+	size_t at;
+	size_t end;
+
+	/*
+	 * The output repeats every distance bytes, so a multiple of the distance
+	 * holds the same bytes; the smallest one of at least a chunk keeps the
+	 * chunk copies below from overlapping.
+	 */
+	far_distance = distance;
+	while (far_distance < INFLATE_CHUNK)
+		far_distance += distance;
+
+	/*
+	 * The first bytes, until the far distance lies within the output, one at a
+	 * time from one distance back.
+	 */
+	head = far_distance - distance;
+	if (head > length)
+		head = length;
+	for (at = made; at < made + head; at++)
+		area[at] = area[at - distance];
+
+	/* The rest a chunk at a time, from bytes already written. */
+	end = made + length;
+	for (; at < end; at += INFLATE_CHUNK)
+		memcpy(area + at, area + at - far_distance, INFLATE_CHUNK);
+}
+
+/* Reads eight bytes as a little-endian number, whatever the byte order of the machine. */
+static inline uint64_t
+load_bits(
+	const unsigned char *bytes)
+{
+	uint64_t value;
+
+	/* The first byte goes to the low end, as the bits of the stream do. */
+	value = (uint64_t)bytes[0];
+	value |= (uint64_t)bytes[1] << 8;
+	value |= (uint64_t)bytes[2] << 16;
+	value |= (uint64_t)bytes[3] << 24;
+	value |= (uint64_t)bytes[4] << 32;
+	value |= (uint64_t)bytes[5] << 40;
+	value |= (uint64_t)bytes[6] << 48;
+	value |= (uint64_t)bytes[7] << 56;
+
+	/* The eight bytes as one number. */
+	return value;
+}
+
+/*
+ * Reads one element of a block's content and puts its output in the area; when
+ * there is enough input and room, many ordinary ones at once.
+ */
+static enum inflate_step
+decode_coded(
+	z_streamp strm,
 	struct internal_state *state)
 {
-	unsigned skip;
+	struct inflate_element element;
+	enum inflate_element_kind kind;
+	size_t decoded;
+	int taken;
+	int fast;
 
-	/* Another block follows a block that is not the last. */
-	if (!state->last) {
-		state->mode = INFLATE_MODE_BLOCK;
-		return INFLATE_STEP_CONTINUE;
+	/* Keeps room in the area for one element of any length. */
+	make_room(state);
+
+	/*
+	 * The fast reader needs eight bytes ahead of it, room for output, and no
+	 * more than 7 bits held.
+	 */
+	fast = 0;
+	if (state->reservoir_fill <= 7 && strm->avail_in >= 8 && strm->avail_out >= 1)
+		fast = 1;
+	if (fast != 0) {
+		/* Whatever it stops at is read again by the careful reader below. */
+		decoded = decode_run(strm, state);
+		if (decoded != 0)
+			return INFLATE_ADVANCED;
 	}
 
-	/* A raw stream ends with its last block. */
-	if (!state->wrapped) {
-		state->mode = INFLATE_MODE_DONE;
-		return INFLATE_STEP_CONTINUE;
+	/* Reads the element, taking a byte and reading it again until it is complete. */
+	for (;;) {
+		kind = read_element(state->literals,
+				    state->distances,
+				    state->reservoir,
+				    state->reservoir_fill,
+				    &element);
+		if (kind != INFLATE_ELEMENT_SHORT)
+			break;
+
+		/* The element is not complete yet. */
+		taken = take_byte(strm, state);
+		if (taken == 0)
+			return INFLATE_BLOCKED;
 	}
 
-	/* The trailer starts at a byte boundary: the rest of the byte is dropped. */
-	skip = state->bits & 7U;
-	(void)inflate_take(state, skip);
-	state->index = 0;
-	state->expected = 0;
-	state->mode = INFLATE_MODE_CHECK;
+	/* Puts the element's output in the area, or ends or refuses the block. */
+	switch (kind) {
+	case INFLATE_ELEMENT_LITERAL:
+		spend_reservoir(state, element.used);
+		state->area[state->made] = (unsigned char)element.literal;
+		state->made++;
+		break;
+	case INFLATE_ELEMENT_COPY:
+		/* A copy must not reach to before the first byte of the output. */
+		if (element.distance > state->made) {
+			refuse(state, INFLATE_FAULT_DISTANCE);
+			return INFLATE_BLOCKED;
+		}
 
-	/* Goes on with the trailer. */
-	return INFLATE_STEP_CONTINUE;
+		spend_reservoir(state, element.used);
+		append_copy(state->area, state->made, element.distance, element.length);
+		state->made += element.length;
+		break;
+	case INFLATE_ELEMENT_END_OF_BLOCK:
+		spend_reservoir(state, element.used);
+		end_block(state);
+		break;
+	case INFLATE_ELEMENT_NO_LENGTH:
+		refuse(state, INFLATE_FAULT_LENGTH_SYMBOL);
+		return INFLATE_BLOCKED;
+	case INFLATE_ELEMENT_NO_DISTANCE:
+		refuse(state, INFLATE_FAULT_DISTANCE_SYMBOL);
+		return INFLATE_BLOCKED;
+	case INFLATE_ELEMENT_SHORT:
+		break;
+	}
+
+	/* Succeeded: the element was consumed. */
+	return INFLATE_ADVANCED;
+}
+
+/*
+ * Decodes ordinary elements straight from the input ahead, stopping without
+ * consuming at anything else: the end of the block, a broken code, a copy that
+ * reaches too far, a full area or caller's room, or too little input ahead.
+ * Returns the number of elements decoded.
+ *
+ * It needs no more than 7 bits held and 8 bytes of input, and nothing pending.
+ * It looks at bytes of input without taking them; at the end it takes exactly
+ * those whose bits it consumed, so the state left is the one the careful
+ * reader would have left at the same place.
+ */
+static size_t
+decode_run(
+	z_streamp strm,
+	struct internal_state *state)
+{
+	struct inflate_element element;
+	enum inflate_element_kind kind;
+	const unsigned char *input;
+	uint64_t word;
+	unsigned int carried_count;
+	unsigned int valid;
+	unsigned int leftover_count;
+	size_t consumed;
+	size_t past;
+	size_t index;
+	size_t taken;
+	size_t made;
+	size_t limit;
+	size_t room;
+	size_t decoded;
+
+	/* The output may grow only as far as it can all be handed out. */
+	made = state->made;
+	room = INFLATE_AREA_END - made;
+	if (room > strm->avail_out)
+		room = strm->avail_out;
+	limit = made + room;
+
+	/*
+	 * The word starts with the held bits, followed by the input.  The top bits
+	 * of the eighth byte do not fit and are read again later.
+	 */
+	input = strm->next_in;
+	carried_count = state->reservoir_fill;
+	word = load_bits(input);
+	word = state->reservoir | (word << carried_count);
+	valid = 64;
+
+	/*
+	 * consumed counts the bits used.  Each element makes at least one byte of
+	 * the area, so it stays far below what a size_t holds.
+	 */
+	consumed = 0;
+	decoded = 0;
+	for (;;) {
+		/* Loads the word again when it may not hold a whole element. */
+		if (valid < INFLATE_ELEMENT_BITS) {
+			/*
+			 * The first load held 64 bits, so more than 16 have been used since,
+			 * which is past the bits that were held.
+			 */
+			past = consumed - carried_count;
+			index = past >> 3;
+			if (index + 8 > strm->avail_in)
+				break;
+			word = load_bits(input + index) >> (past & 7u);
+			valid = 64u - (unsigned int)(past & 7u);
+		}
+
+		/* Reads one element, which the valid bits always decide. */
+		kind = read_element(state->literals, state->distances, word, valid, &element);
+
+		/* Only literals and copies that fit are taken here. */
+		if (kind == INFLATE_ELEMENT_LITERAL) {
+			if (made == limit)
+				break;
+			state->area[made] = (unsigned char)element.literal;
+			made++;
+		} else if (kind == INFLATE_ELEMENT_COPY) {
+			if (element.distance > made)
+				break;
+			if (element.length > limit - made)
+				break;
+			append_copy(state->area, made, element.distance, element.length);
+			made += element.length;
+		} else {
+			break;
+		}
+
+		/* The element is consumed. */
+		word >>= element.used;
+		valid -= element.used;
+		consumed += element.used;
+		decoded++;
+	}
+
+	/*
+	 * Takes the input bytes whose bits were consumed,
+	 * ceil((consumed - carried_count) / 8)
+	 * of them, and holds what is left of the last one (at most 7 bits).
+	 */
+	state->made = made;
+	if (consumed <= carried_count) {
+		state->reservoir >>= consumed;
+		state->reservoir_fill = carried_count - (unsigned int)consumed;
+		return decoded;
+	}
+
+	past = consumed - carried_count;
+	taken = (past + 7) >> 3;
+	leftover_count = (unsigned int)(taken * 8 - past);
+	state->reservoir = 0;
+	if (leftover_count != 0)
+		state->reservoir = input[taken - 1] >> (8u - leftover_count);
+	state->reservoir_fill = leftover_count;
+	strm->next_in += taken;
+	strm->avail_in -= (uInt)taken;
+	strm->total_in += taken;
+
+	/* Succeeded: the elements are in the area. */
+	return decoded;
+}
+
+/*
+ * Reads the Adler-32 that ends a zlib stream and compares it with the one of
+ * the output (RFC 1950, 2.2).
+ */
+static enum inflate_step
+read_trailer(
+	z_streamp strm,
+	struct internal_state *state)
+{
+	unsigned int padding;
+	uint32_t stored;
+	int topped_up;
+
+	/* The checksum starts at the next byte boundary. */
+	padding = state->reservoir_fill & 7u;
+	topped_up = top_up_reservoir(strm, state, padding + 32u);
+	if (topped_up == 0)
+		return INFLATE_BLOCKED;
+
+	/* The rest of the last block's byte is skipped. */
+	spend_reservoir(state, padding);
+
+	/* The four bytes are stored with the most significant one first. */
+	stored = (uint32_t)(state->reservoir & 0xffu) << 24;
+	stored |= (uint32_t)((state->reservoir >> 8) & 0xffu) << 16;
+	stored |= (uint32_t)((state->reservoir >> 16) & 0xffu) << 8;
+	stored |= (uint32_t)((state->reservoir >> 24) & 0xffu);
+	spend_reservoir(state, 32);
+
+	/* All the output has been handed out and summed by now. */
+	if (stored != (uint32_t)state->output_adler) {
+		refuse(state, INFLATE_FAULT_CHECK);
+		return INFLATE_BLOCKED;
+	}
+
+	/* The stream ends here. */
+	state->phase = INFLATE_PHASE_END;
+
+	/* Succeeded: the stream is complete. */
+	return INFLATE_ADVANCED;
+}
+
+/* Selects the fixed codes of RFC 1951, 3.2.6, building their tables once. */
+static int
+use_fixed_codes(
+	struct internal_state *state)
+{
+	unsigned char lengths[INFLATE_HUFFMAN_SYMBOLS];
+	unsigned int symbol;
+	int failed;
+
+	/* Builds the tables the first time they are wanted. */
+	if (state->fixed_ready == 0) {
+		/* Literal/length codes: 8 bits to 143, 9 to 255, 7 to 279, 8 to 287. */
+		for (symbol = 0; symbol < 288u; symbol++) {
+			if (symbol < 144u)
+				lengths[symbol] = 8;
+			else if (symbol < 256u)
+				lengths[symbol] = 9;
+			else if (symbol < 280u)
+				lengths[symbol] = 7;
+			else
+				lengths[symbol] = 8;
+		}
+
+		/* The complete literal/length code. */
+		failed = inflate_huffman_build(&state->fixed_literal_table, lengths, 288, 0);
+		if (failed != 0)
+			return -1;
+
+		/* The 32 distance codes of 5 bits each. */
+		for (symbol = 0; symbol < 32u; symbol++)
+			lengths[symbol] = 5;
+
+		/* The complete distance code. */
+		failed = inflate_huffman_build(&state->fixed_distance_table, lengths, 32, 0);
+		if (failed != 0)
+			return -1;
+
+		state->fixed_ready = 1;
+	}
+
+	/* The block reads through the fixed tables. */
+	state->literals = &state->fixed_literal_table;
+	state->distances = &state->fixed_distance_table;
+
+	/* Succeeded: the block decodes with the fixed tables. */
+	return 0;
+}
+
+/*
+ * Builds the tables of a described block from the code lengths read, and
+ * returns zero or the reason the lengths are refused.
+ */
+static int
+use_described_codes(
+	struct internal_state *state)
+{
+	const unsigned char *distance_lengths;
+	int allow_unused;
+	int failed;
+
+	/* A block without an end-of-block code could never end. */
+	if (state->lengths[256] == 0)
+		return INFLATE_FAULT_NO_END;
+
+	/* The literal/length code. */
+	allow_unused = may_leave_unused(state->lengths, state->literal_count);
+	failed = inflate_huffman_build(&state->literal_table, state->lengths, state->literal_count, allow_unused);
+	if (failed != 0)
+		return INFLATE_FAULT_CODE_LENGTHS;
+
+	/* The distance code, whose lengths follow the literal/length ones. */
+	distance_lengths = state->lengths + state->literal_count;
+	allow_unused = may_leave_unused(distance_lengths, state->distance_count);
+	failed = inflate_huffman_build(&state->distance_table, distance_lengths, state->distance_count, allow_unused);
+	if (failed != 0)
+		return INFLATE_FAULT_CODE_LENGTHS;
+
+	/* The block reads through its own tables. */
+	state->literals = &state->literal_table;
+	state->distances = &state->distance_table;
+
+	/* Succeeded: both tables are built. */
+	return 0;
+}
+
+/*
+ * Tells whether a code may leave bit patterns unused: only when it has no
+ * symbol, or one symbol of one bit (RFC 1951, 3.2.7).
+ */
+static int
+may_leave_unused(
+	const unsigned char *lengths,
+	unsigned int count)
+{
+	unsigned int symbol;
+	unsigned int used;
+	unsigned int one_bit;
+
+	/* Counts the symbols that have a code, and those of one bit. */
+	used = 0;
+	one_bit = 0;
+	for (symbol = 0; symbol < count; symbol++) {
+		if (lengths[symbol] != 0)
+			used++;
+		if (lengths[symbol] == 1)
+			one_bit++;
+	}
+
+	/* A code with no symbol at all. */
+	if (used == 0)
+		return 1;
+
+	/* A code with a single symbol of one bit. */
+	if (used == 1 && one_bit == 1)
+		return 1;
+
+	/* Any other code must use every pattern. */
+	return 0;
+}
+
+/* Moves to what follows a finished block. */
+static void
+end_block(
+	struct internal_state *state)
+{
+	/* Another block follows. */
+	if (state->final_block == 0) {
+		state->phase = INFLATE_PHASE_BLOCK;
+		return;
+	}
+
+	/* A zlib stream ends with its checksum. */
+	if (state->zlib_framed != 0) {
+		state->phase = INFLATE_PHASE_TRAILER;
+		return;
+	}
+
+	/* A raw stream is done; the bits of its last byte are not wanted. */
+	state->reservoir = 0;
+	state->reservoir_fill = 0;
+	state->phase = INFLATE_PHASE_END;
 }

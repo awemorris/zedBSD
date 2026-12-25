@@ -81,8 +81,17 @@ struct bcm2712_display {
 	struct kern_boot_framebuffer screen;
 	bool screen_known;
 
-	/* The register layout: C0 (0x53) or D0 (0x54), and where channel 0's block starts and how far apart the blocks are. */
+	/*
+	 * The register layout: C0 (0x53) or D0 (0x54), whether the colour
+	 * conversion tables NV12 pictures use were loaded with BT.709 limited
+	 * range, and where channel 0's block starts and how far apart the
+	 * blocks are.
+	 */
 	uint32_t version;
+	bool colour_bt709;
+
+	/* The firmware did not give the core clock at attach, and a rate is assumed. */
+	bool core_hz_assumed;
 	uint32_t channel_base;
 	uint32_t channel_stride;
 

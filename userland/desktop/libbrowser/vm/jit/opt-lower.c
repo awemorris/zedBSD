@@ -104,7 +104,9 @@ static void opt_lower_release(struct opt_lower *lower);
  *
  * Returns 0 with made holding the code and what it needs, not yet placed, or
  * an error with made holding nothing: ENOTSUP for a unit the compilers do not
- * take, compilers that are off or an instruction with no function; ENOMEM;
+ * take (among them one vm_jit_ir_refusal gives a reason for, such as one with
+ * handlers, a generator or an async function), compilers that are off or an
+ * instruction with no function; ENOMEM;
  * E2BIG for code or a branch too far; EINVAL for a graph or a plan that is
  * not the unit's or breaks a rule of the code.
  */
@@ -126,6 +128,10 @@ vm_jit_opt_lower(
 	error = vm_jit_bl_refused(heap, code);
 	if (error != 0)
 		return error;
+
+	/* A unit no graph is made of, such as one with handlers, has no version either. */
+	if (vm_jit_ir_refusal(code, UINT32_MAX) != 0U)
+		return ENOTSUP;
 
 	/* The states a graph keeps are those of a graph made with types, of this unit. */
 	if (graph->specialized == 0U || graph->flow->code != code)
@@ -396,6 +402,9 @@ opt_lower_emit(
 	vm_jit_bl_emit_enter(bl, lower->plan->slot_count, lower->bare);
 	opt_lower_stubs(lower);
 	opt_lower_exits(lower);
+
+	/* What the system unwinds the version's frame by. */
+	bl->unwind = vm_masm_unwind(m);
 
 	/* The branches to their labels. */
 	error = vm_masm_finish(m);
@@ -860,6 +869,7 @@ opt_lower_writes(
 {
 	const struct vm_jit_opt_convert *convert;
 	const struct vm_jit_opt_move *move;
+	const struct vm_jit_typed *typed;
 	struct vm_masm *m;
 	size_t start;
 	uint32_t index;
@@ -874,7 +884,14 @@ opt_lower_writes(
 
 	/* The conversions, which call functions, before any move. */
 	for (index = 0; index < writes->convert_count; index++) {
+		/* A conversion is a typed operation of one operand that never leaves. */
 		convert = wb_vector_at(&lower->plan->converts, writes->first_convert + index);
+		typed = vm_jit_typed_op(convert->operation);
+		if (typed == NULL || typed->leaves != 0U || typed->operands != 1U) {
+			vm_masm_fail(m, EINVAL);
+			return;
+		}
+
 		start = opt_lower_open(lower);
 		vm_masm_load_local(m, VM_MASM_T0, convert->from);
 		vm_masm_mov_imm32(m, VM_MASM_T1, 0);
@@ -1128,11 +1145,12 @@ opt_lower_take(
 {
 	struct vm_masm *m;
 
-	/* The code and its entry. */
+	/* The code, its entry and its unwind data. */
 	m = &lower->bl.masm;
 	made->bytes = m->bytes;
 	made->size = m->size;
 	made->entry = lower->entry;
+	made->unwind = lower->bl.unwind;
 	m->bytes = NULL;
 
 	/* The constant table. */

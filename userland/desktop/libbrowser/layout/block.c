@@ -50,7 +50,6 @@ struct block_room {
 static layout_unit block_resolve(const struct css_length *length, layout_unit containing_width);
 static void block_width(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int unlimited, layout_unit least);
 static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
-static struct layout_box *block_rendered_legend(const struct layout_box *box);
 static int block_layout_legend(struct layout_tree *tree, struct layout_box *box, struct layout_box *legend);
 static void block_place_legend(struct layout_box *box, struct layout_box *legend);
 static int block_children(struct layout_tree *tree, struct layout_box *box);
@@ -142,8 +141,10 @@ layout_block_beside(
 	/* What a flex container remembers of this box, and of the boxes it is in, no longer holds. */
 	layout_memo_touch(tree, box);
 
-	/* A box laid out has not what a flex container put back from a layout of an earlier tree. */
+	/* A box laid out has not what a flex container put back from a layout of an earlier tree, or answered from its record. */
 	box->replayed = 0;
+	box->sized = 0;
+	box->hollow = 0;
 
 	/* A measuring layout invalidates any previous layout record. */
 	if (tree->measuring != 0)
@@ -369,7 +370,7 @@ layout_block_beside(
 
 	/* A fieldset's rendered legend is laid out apart, and is not there for the content. */
 	error = 0;
-	legend = block_rendered_legend(box);
+	legend = layout_rendered_legend(box);
 	if (legend != NULL) {
 		error = block_layout_legend(tree, box, legend);
 		legend->out_of_flow = 1;
@@ -462,8 +463,8 @@ layout_block_beside(
 }
 
 /* Finds a fieldset's rendered legend: its first legend child in the flow, wherever it is among its children (NULL for none). */
-static struct layout_box *
-block_rendered_legend(
+struct layout_box *
+layout_rendered_legend(
 	const struct layout_box *box)
 {
 	struct layout_box *child;
@@ -1001,7 +1002,7 @@ block_is_rendered_legend(
 		return 0;
 
 	/* Another legend of the fieldset may be the one, or the parent is no fieldset. */
-	legend = block_rendered_legend(box->parent);
+	legend = layout_rendered_legend(box->parent);
 	if (legend != box)
 		return 0;
 

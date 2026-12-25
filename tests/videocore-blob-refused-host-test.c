@@ -16,13 +16,14 @@
  *
  * It checks:
  *   - a refused allocation and a refused import each name their step, the
- *     size rounded to pages, the flags, the resource count and the Vulkan
- *     memory held;
+ *     size rounded to pages, the flags, the resource count, the Vulkan
+ *     memory held and the buffer pool's figures;
  *   - errors other than "no memory" and "no space", and success, log
  *     nothing;
  *   - a second refusal within five seconds logs nothing and the next line
  *     carries how many were left out;
- *   - without a counter only the first 32 refusals log.
+ *   - without a counter only the first 32 refusals log;
+ *   - a shortage gives the idle views back and is asked for once more.
  *
  * Build and run:
  *   sh tests/videocore-blob-refused-host-test.sh [WORKDIR]
@@ -60,6 +61,12 @@ static struct bcm2711_render_session session;
 static int allocate_error;
 static int map_error;
 static int calloc_fails;
+
+/* What giving the idle views back does, and how often each was asked. */
+static int drain_error;
+static int drain_helps;
+static unsigned drain_calls;
+static unsigned allocate_calls;
 
 /* The counter, and whether there is one. */
 static uint64_t counter_value;
@@ -104,11 +111,37 @@ bcm2711_blob_allocate(
 	(void)placement;
 
 	/* A refusal leaves no buffer. */
+	allocate_calls++;
 	if (allocate_error != 0)
 		return allocate_error;
 
 	*buffer = (struct bcm2711_buffer *)&device;
 	return 0;
+}
+
+/* Gives the idle views back: the device keeps none, and the memory may then suffice. */
+int
+bcm2711_native_storage_drain(
+	struct bcm2711_v3d_space *space)
+{
+	drain_calls++;
+	space->cache_bytes = 0;
+	if (drain_error != 0)
+		return drain_error;
+	if (drain_helps)
+		allocate_error = 0;
+	return 0;
+}
+
+/* The buffer pool's figures: 256 MiB, 64 MiB of it taken, 96 MiB at most, 128 MiB in one run. */
+void
+bcm2711_buffer_pool_state(
+	struct bcm2711_buffer_pool_state *state)
+{
+	state->bytes = 256ULL * 1024ULL * 1024ULL;
+	state->used = 64ULL * 1024ULL * 1024ULL;
+	state->peak = 96ULL * 1024ULL * 1024ULL;
+	state->longest = 128ULL * 1024ULL * 1024ULL;
 }
 
 /* No request here names a Vulkan allocation. */
@@ -317,6 +350,47 @@ main(void)
 		FAIL("error %d", error);
 	expect_quiet();
 
+	/* A shortage with idle views held gives them back and asks once more; a success then logs nothing. */
+	reset_state();
+	allocate_error = ENOMEM;
+	device.space.cache_bytes = 4096;
+	drain_helps = 1;
+	error = allocate(5);
+	if (error != 0 || drain_calls != 1U || allocate_calls != 2U)
+		FAIL("error %d drains %u calls %u", error, drain_calls, allocate_calls);
+	expect_quiet();
+
+	/* A second shortage is the answer, told once. */
+	reset_state();
+	allocate_error = ENOMEM;
+	device.space.snapshot_bytes = 4096;
+	error = allocate(5);
+	if (error != ENOMEM || drain_calls != 1U || allocate_calls != 2U)
+		FAIL("error %d drains %u calls %u", error, drain_calls, allocate_calls);
+	expect_line("allocation", ENOMEM, 5, 0);
+
+	/* A drain that failed is the answer, without another try. */
+	reset_state();
+	allocate_error = ENOMEM;
+	device.space.cache_bytes = 4096;
+	drain_error = ENOTSUP;
+	error = allocate(5);
+	if (error != ENOTSUP || drain_calls != 1U || allocate_calls != 1U)
+		FAIL("error %d drains %u calls %u", error, drain_calls, allocate_calls);
+	expect_quiet();
+
+	/* Another refusal, or nothing idle, drains nothing. */
+	reset_state();
+	allocate_error = EINVAL;
+	device.space.cache_bytes = 4096;
+	allocate(5);
+	device.space.cache_bytes = 0;
+	allocate_error = ENOMEM;
+	allocate(5);
+	if (drain_calls != 0U || allocate_calls != 2U)
+		FAIL("drains %u calls %u", drain_calls, allocate_calls);
+	expect_line("allocation", ENOMEM, 5, 0);
+
 	/* Without a counter the first 32 refusals log and the rest do not. */
 	reset_state();
 	counter_present = 0;
@@ -343,6 +417,12 @@ reset_state(void)
 	allocate_error = 0;
 	map_error = 0;
 	calloc_fails = 0;
+	drain_error = 0;
+	drain_helps = 0;
+	drain_calls = 0;
+	allocate_calls = 0;
+	device.space.cache_bytes = 0;
+	device.space.snapshot_bytes = 0;
 	counter_present = 1;
 	counter_value = 1000;
 	line_count = 0;
@@ -392,7 +472,7 @@ expect_line(
 
 	/* 270 MiB held is 276480 KiB. */
 	snprintf(wanted, sizeof(wanted),
-	    "v3d: blob refused at %s (%d): kib=7140 flags=5 resources=%u/128 memory_kib=276480 (%u more not shown)\n",
+	    "v3d: blob refused at %s (%d): kib=7140 flags=5 resources=%u/128 memory_kib=276480 pool_kib=262144 used_kib=65536 peak_kib=98304 longest_kib=131072 (%u more not shown)\n",
 	    stage, error, resources, hidden);
 	if (line_count != 1U)
 		FAIL("%u lines, wanted one: %s", line_count, wanted);

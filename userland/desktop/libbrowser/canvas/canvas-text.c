@@ -69,6 +69,7 @@ struct canvas_placed {
 static int canvas_spacing_of(struct text_system *system, const struct text_font *font, const struct canvas_spacing *spacing, double *pixels);
 static int canvas_spacer_start(struct canvas_spacer *spacer, const struct canvas_state *state, struct text_system *system, const struct text_font *font);
 static double canvas_spacing_after(struct canvas_spacer *spacer, const uint32_t *points, size_t count, size_t index);
+static size_t canvas_text_room(const uint32_t *code_points, size_t count);
 static int canvas_invisible(uint32_t code_point);
 static void canvas_text_anchor(const struct canvas_state *state, int rtl, double ascent, double descent, double width, double *shift, double *offset);
 static double canvas_text_baseline(const struct vec_matrix *matrix, double baseline);
@@ -210,6 +211,28 @@ canvas_spacing_after(
 	return space;
 }
 
+/*
+ * Counts the glyphs a text of count code points can be placed as at most:
+ * one for each, and one more for each Bengali vowel sign drawn on both sides
+ * of its consonant (text_shape_room).
+ */
+static size_t
+canvas_text_room(
+	const uint32_t *code_points,
+	size_t count)
+{
+	size_t room;
+	size_t index;
+
+	/* A sign on both sides adds one. */
+	room = count;
+	for (index = 0; index < count; index++) {
+		if (code_points[index] == 0x09cbU || code_points[index] == 0x09ccU)
+			room++;
+	}
+	return room;
+}
+
 /* Tells whether a code point is one that only controls the text around it and shows nothing of its own. */
 static int
 canvas_invisible(
@@ -322,9 +345,9 @@ canvas_measure(
 		return error;
 
 	/* The glyphs, and where each stands along the line. */
-	if (count >= SIZE_MAX / sizeof(*placed))
+	if (count >= SIZE_MAX / 2U / sizeof(*placed))
 		return ENOMEM;
-	placed = malloc((count + 1U) * sizeof(*placed));
+	placed = malloc((canvas_text_room(code_points, count) + 1U) * sizeof(*placed));
 	if (placed == NULL)
 		return ENOMEM;
 	error = canvas_text_place(&spacer, system, font, code_points, count, placed, &glyphs, &width);
@@ -574,9 +597,9 @@ canvas_draw_text(
 		return error == ENOMEM ? ENOMEM : 0;
 
 	/* The glyphs, and where each stands along the line. */
-	if (count > SIZE_MAX / sizeof(*placed))
+	if (count > SIZE_MAX / 2U / sizeof(*placed))
 		return ENOMEM;
-	placed = malloc(count * sizeof(*placed));
+	placed = malloc(canvas_text_room(code_points, count) * sizeof(*placed));
 	if (placed == NULL)
 		return ENOMEM;
 	error = canvas_text_place(&spacer, system, font, code_points, count, placed, &glyphs, &pen);
@@ -654,8 +677,8 @@ canvas_text_baseline(
  * with the context's spacing: a walk over the text gives an emoji sequence
  * as one glyph and a ligature of the font's as one glyph for the characters
  * it covers, except that no ligature is formed while a letterSpacing keeps
- * the letters apart.  placed has room for count glyphs; *glyphs is how many
- * were used and *width the text's advance.  Returns 0, ENOMEM, or an error of
+ * the letters apart.  placed has room for canvas_text_room glyphs; *glyphs is
+ * how many were used and *width the text's advance.  Returns 0, ENOMEM, or an error of
  * the font.
  */
 static int
@@ -710,13 +733,24 @@ canvas_text_place(
 		if (more <= 0)
 			break;
 		end = shaped.offset + shaped.units;
-		error = text_glyph(system, font, shaped.code_point, 0, &placed[used].glyph);
+
+		/* It and those drawn for the same characters (a sign after its consonant), before the spacing after them. */
+		for (;;) {
+			error = text_glyph(system, font, shaped.code_point, 0, &placed[used].glyph);
+			if (error != 0)
+				break;
+			placed[used].code_point = shaped.code_point;
+			placed[used].pen = pen;
+			pen += (double)placed[used].glyph.advance_units / 64.0;
+			used++;
+			if (!shaped.tail)
+				break;
+			more = text_shape_next(&walk, &shaped);
+			if (more <= 0)
+				break;
+		}
 		if (error != 0)
 			break;
-		placed[used].code_point = shaped.code_point;
-		placed[used].pen = pen;
-		pen += (double)placed[used].glyph.advance_units / 64.0;
-		used++;
 
 		/* The characters covered, a code point past U+FFFF taking two units. */
 		while (index < count && offset < end) {
