@@ -19151,41 +19151,32 @@ values_shape_basic(
 		has_rule = 0;
 		has_round = 0;
 
-		/* Optional fill-rule and/or round <length> before the first comma. */
+		/* Optional fill-rule, then optional round <length>, followed by a comma. */
 		while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
-		while (index < arg_count && args[index].type != CSS_TOKEN_COMMA) {
-			if (args[index].type == CSS_TOKEN_WHITESPACE) {
+		if (index < arg_count && args[index].type == CSS_TOKEN_IDENT &&
+		    (css_ident_equal(&args[index], "nonzero") || css_ident_equal(&args[index], "evenodd"))) {
+			shape->evenodd = css_ident_equal(&args[index], "evenodd");
+			has_rule = 1;
+			index++;
+			while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
 				index++;
-				continue;
-			}
-			if (args[index].type == CSS_TOKEN_IDENT &&
-			    (css_ident_equal(&args[index], "nonzero") || css_ident_equal(&args[index], "evenodd"))) {
-				if (has_rule)
-					return EINVAL;
-				shape->evenodd = css_ident_equal(&args[index], "evenodd");
-				has_rule = 1;
+		}
+		if (index < arg_count && args[index].type == CSS_TOKEN_IDENT && css_ident_equal(&args[index], "round")) {
+			index++;
+			while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
 				index++;
-				continue;
-			}
-			if (args[index].type == CSS_TOKEN_IDENT && css_ident_equal(&args[index], "round")) {
-				if (has_round)
-					return EINVAL;
-				index++;
-				while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
-					index++;
-				if (index >= arg_count || args[index].type == CSS_TOKEN_COMMA)
-					return EINVAL;
-				span = values_function_length(&args[index], arg_count - index);
-				error = values_shape_length(parse, &args[index], span, 0, &shape->round[0][0]);
-				if (error != 0)
-					return error;
-				shape->rounded = 1;
-				has_round = 1;
-				index += span;
-				continue;
-			}
-			break;
+			if (index >= arg_count || args[index].type == CSS_TOKEN_COMMA)
+				return EINVAL;
+			span = values_function_length(&args[index], arg_count - index);
+			error = values_shape_length(parse, &args[index], span, 0, &shape->round[0][0]);
+			if (error != 0)
+				return error;
+			if (args[index].type == CSS_TOKEN_PERCENTAGE)
+				return EINVAL;
+			shape->rounded = 1;
+			has_round = 1;
+			index += span;
 		}
 		if (has_rule || has_round) {
 			while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)

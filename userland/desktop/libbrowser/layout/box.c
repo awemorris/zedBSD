@@ -138,7 +138,7 @@ static void box_relative_offset(const struct layout_box *box, layout_unit *dx, l
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
 static void box_transform_reference(const struct layout_box *box, layout_unit *offset_x, layout_unit *offset_y, layout_unit *width, layout_unit *height);
-static void box_transform_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
+static void box_transform_offset(struct layout_box *box, layout_unit x, layout_unit y, layout_unit *dx, layout_unit *dy);
 static void box_piece_place(const struct layout_box *block, struct layout_line *line, const struct layout_fragment *fragment);
 static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int box_transform_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
@@ -895,7 +895,7 @@ box_unskip_within(
 	/* Where holder is: its relative offset is in holder's place, and its transform's translation moves the root as it moved holder. */
 	dx = 0;
 	dy = 0;
-	box_transform_offset(root, &dx, &dy);
+	box_transform_offset(root, root->x, root->y, &dx, &dy);
 	root->x = 0;
 	root->y = 0;
 	layout_absolute(root, holder->x - dx, holder->y - dy);
@@ -1181,7 +1181,7 @@ layout_absolute(
 		box_relative_offset(box, &dx, &dy);
 		box->transform_dx = 0;
 		box->transform_dy = 0;
-		box_transform_offset(box, &box->transform_dx, &box->transform_dy);
+		box_transform_offset(box, box->x + x + dx, box->y + y + dy, &box->transform_dx, &box->transform_dy);
 		layout_reuse_shift(box, x + dx + box->transform_dx, y + dy + box->transform_dy);
 		return;
 	}
@@ -1190,7 +1190,7 @@ layout_absolute(
 	box_relative_offset(box, &dx, &dy);
 	box->transform_dx = 0;
 	box->transform_dy = 0;
-	box_transform_offset(box, &box->transform_dx, &box->transform_dy);
+	box_transform_offset(box, box->x + x + dx, box->y + y + dy, &box->transform_dx, &box->transform_dy);
 	box->x += x + dx + box->transform_dx;
 	box->y += y + dy + box->transform_dy;
 
@@ -1409,10 +1409,14 @@ layout_z_index_applies(
  */
 static int
 box_linear_part(
+	const struct layout_box *box,
 	const struct css_style *style,
 	struct css_matrix *matrix)
 {
-	css_transform_own_matrix(style, 0.0f, 0.0f, matrix);
+	const struct css_matrix *offset;
+
+	offset = box != NULL && box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+	css_transform_own_matrix_moved(style, 0.0f, 0.0f, offset, matrix);
 	return fabsf(matrix->a - 1.0f) >= 1e-5f || fabsf(matrix->d - 1.0f) >= 1e-5f || fabsf(matrix->b) >= 1e-5f || fabsf(matrix->c) >= 1e-5f;
 }
 
@@ -1437,7 +1441,7 @@ layout_paint_map(
 	/* A block, or a replaced piece of a line (which has its place too), whose transform has a linear part. */
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK && box->kind != LAYOUT_REPLACED)
 		return 0;
-	if (!box_linear_part(box->style, &matrix))
+	if (!box_linear_part(box, box->style, &matrix))
 		return 0;
 	out->a = matrix.a;
 	out->b = matrix.b;
@@ -1507,7 +1511,7 @@ layout_paints_effect(
 	int masked;
 
 	/* A transform with a linear part. */
-	if (box_linear_part(box->style, &matrix))
+	if (box_linear_part(box, box->style, &matrix))
 		return 1;
 
 	/* A filter (the root's is not applied), a clip-path, a clip: rect() of a positioned box. */
@@ -1561,7 +1565,8 @@ box_makes_context(
 	if (box->kind == LAYOUT_INLINE) {
 		if (box->split_part == 3)
 			return 0;
-		if (box_positioned_inline(box) && (style->transform_set || style->transform_own != 0))
+		if (box_positioned_inline(box) && (style->transform_set || style->transform_own != 0 ||
+		    (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL)))
 			return 1;
 		masked = css_style_masked(style);
 		return style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
@@ -5208,6 +5213,13 @@ box_new(
 	box->style = own;
 	box->writable = (unsigned char)writable;
 	box->born = tree->serial;
+	if (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL) {
+		box->motion = wb_arena_zalloc(&tree->arena, sizeof(*box->motion));
+		if (box->motion == NULL)
+			return NULL;
+		box->motion->view_width = layout_to_px(tree->viewport_width);
+		box->motion->view_height = layout_to_px(tree->viewport_height);
+	}
 	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		tree->vertical_seen = 1;
 	if (kind == LAYOUT_TEXT && style->text_transform != CSS_TEXT_TRANSFORM_NONE)
@@ -5483,6 +5495,10 @@ box_transform_patchable(
 	int before;
 	int moved_before;
 
+	/* A box with an offset-path before or after requires a full layout pass. */
+	if (box->style->offset_path != NULL || from->offset_path != NULL)
+		return 0;
+
 	/* A block with a transform before and after, not the root, nor a piece of a line; an element's, or a ::before's or ::after's. */
 	if (box->kind != LAYOUT_BLOCK || box->atomic || box->parent == NULL)
 		return 0;
@@ -5495,8 +5511,8 @@ box_transform_patchable(
 
 	/* A box with something inside keeps whether its transform has a linear part, which decides how that is painted. */
 	if (box->first_child != NULL || box->lines != NULL) {
-		turns = box_linear_part(box->style, &matrix);
-		turned = box_linear_part(from, &matrix);
+		turns = box_linear_part(box, box->style, &matrix);
+		turned = box_linear_part(NULL, from, &matrix);
 		if (turns != turned)
 			return 0;
 	}
@@ -5594,7 +5610,7 @@ box_transform_translation(
 	base.style = style;
 	*dx = 0;
 	*dy = 0;
-	box_transform_offset(&base, dx, dy);
+	box_transform_offset(&base, base.x, base.y, dx, dy);
 }
 
 /*
@@ -5644,7 +5660,7 @@ box_transform_place(
 
 	dx = 0;
 	dy = 0;
-	box_transform_offset(box, &dx, &dy);
+	box_transform_offset(box, box->x, box->y, &dx, &dy);
 	*moved_x = dx - box->transform_dx;
 	*moved_y = dy - box->transform_dy;
 	box->transform_dx = dx;
@@ -7530,11 +7546,14 @@ box_transform_reference(
  */
 static void
 box_transform_offset(
-	const struct layout_box *box,
+	struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
 	layout_unit *dx,
 	layout_unit *dy)
 {
 	struct css_matrix matrix;
+	const struct css_matrix *offset;
 	layout_unit offset_x;
 	layout_unit offset_y;
 	layout_unit ref_width;
@@ -7543,14 +7562,17 @@ box_transform_offset(
 	/* Only a block-level box or an atomic one is transformed. */
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
-	if (box->style->transform_op_count == 0 && box->style->transform_own == 0)
+	if (box->style->transform_op_count == 0 && box->style->transform_own == 0 && box->motion == NULL)
 		return;
+	if (box->motion != NULL)
+		layout_motion_place(box, x, y);
 
 	/* Resolves the reference box according to transform-box. */
 	box_transform_reference(box, &offset_x, &offset_y, &ref_width, &ref_height);
 
 	/* The matrix's translation moves the box; the linear part acts about transform-origin, once the box has moved. */
-	css_transform_own_matrix(box->style, layout_to_px(ref_width), layout_to_px(ref_height), &matrix);
+	offset = box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+	css_transform_own_matrix_moved(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, &matrix);
 	*dx += layout_from_px(matrix.e);
 	*dy += layout_from_px(matrix.f);
 }
@@ -7623,7 +7645,7 @@ box_inline_relative(
 			if (line->fragments[at].box->kind == LAYOUT_REPLACED) {
 				moved_x = 0;
 				moved_y = 0;
-				box_transform_offset(line->fragments[at].box, &moved_x, &moved_y);
+				box_transform_offset(line->fragments[at].box, line->fragments[at].box->x, line->fragments[at].box->y, &moved_x, &moved_y);
 				line->fragments[at].box->transform_dx = moved_x;
 				line->fragments[at].box->transform_dy = moved_y;
 
