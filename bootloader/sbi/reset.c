@@ -40,15 +40,14 @@
 /* How long the SD controller is held in reset and given to leave it. */
 #define RESET_PULSE_US			10U
 
-/* The longest hart 0 waits for the others to leave, as a fraction of a second. */
-#define RESET_WAIT_DIVISOR		10U
+/* The longest hart 0 waits for the others to leave. */
+#define RESET_WAIT_US			100000U
 
 /*
- * How long a failed hart 0 is given to come to its wait for the reset: 100
- * pauses of a millisecond.
+ * The longest a failed hart 0 is waited for while it says why: with a console
+ * that takes no byte, each costs 10 ms before it is dropped.
  */
-#define RESET_FAILED_PAUSES		100U
-#define RESET_FAILED_PAUSE_US		1000U
+#define RESET_FAILED_WAIT_US		2000000U
 
 /*
  * Nonzero once a hart has taken charge of a reset: later callers only wait to
@@ -83,8 +82,8 @@ sbi_reset_supported(
 
 /*
  * Carries out a supported reset type and does not return.  Where the reboot
- * needs a hart 0 that has stopped for good, it says so and returns the
- * failure to report, with the machine as it was.
+ * needs a hart 0 that is not there or has stopped for good, it says so and
+ * returns the failure to report, with the machine as it was.
  */
 long
 sbi_reset(
@@ -115,7 +114,7 @@ sbi_reset(
 	/* Hart 0 alone takes the boot ROM through the reboot. */
 	reachable = first_hart_reachable();
 	if (!reachable) {
-		sbi_uart_puts("SBI: reset: hart 0 has stopped for good; no reboot\n");
+		sbi_uart_puts("SBI: reset: hart 0 cannot take it; no reboot\n");
 
 		/* No hart was asked to leave. */
 		return SBI_ERR_FAILED;
@@ -193,37 +192,55 @@ sbi_reset_depart(
 }
 
 /*
- * Tells whether hart 0 can still take a reset request: a hart 0 that failed
- * must come to its wait for the reset within a while, or it has stopped for
- * good on the way of saying why.
+ * Tells whether hart 0 can take a reset request: it must have arrived, and a
+ * hart 0 that failed must come to its wait for the reset.
  */
 static int
 first_hart_reachable(
 	void)
 {
 	const struct sbi_hart *record;
+	struct sbi_wait wait;
 	uint32_t flags;
-	uint32_t pause;
+	int over;
 
-	/* A hart 0 that has not failed answers. */
+	/* A hart 0 that never came has nobody to take the reset. */
 	record = sbi_hart_record(0);
 	flags = __atomic_load_n(&record->flags, __ATOMIC_ACQUIRE);
+	if ((flags & SBI_HART_ARRIVED) == 0)
+		return 0;
+
+	/* A hart 0 that has not failed answers. */
 	if ((flags & SBI_HART_FAILED) == 0)
 		return 1;
 
-	/* A failed one may still be saying why. */
-	for (pause = 0; pause < RESET_FAILED_PAUSES; pause++) {
-		/* Looks whether it has come to its wait. */
+	/*
+	 * A failed one may still be saying why, slowly on a console that is
+	 * stuck.  It is waited for until it waits for a reset or has halted;
+	 * when the time is up, or the counter stands still, it is taken to have
+	 * halted on the way.
+	 */
+	sbi_timer_wait_begin(&wait, RESET_FAILED_WAIT_US);
+	for (;;) {
 		flags = __atomic_load_n(&record->flags, __ATOMIC_ACQUIRE);
-		if ((flags & SBI_HART_WAITS_RESET) != 0)
+		if ((flags & (SBI_HART_WAITS_RESET | SBI_HART_HALTED)) != 0)
 			break;
 
-		/* Lets it go on for a while. */
-		sbi_timer_wait_us(RESET_FAILED_PAUSE_US);
+		/* Gives up on it. */
+		over = sbi_timer_wait_over(&wait);
+		if (over)
+			break;
+
+		/* Another hart may be waiting for this one meanwhile. */
+		sbi_hart_serve();
 	}
 
-	/* It never came: it stopped on the way. */
-	if (pause == RESET_FAILED_PAUSES)
+	/* A hart that halted takes nothing more. */
+	if ((flags & SBI_HART_HALTED) != 0)
+		return 0;
+
+	/* Nor did one that never came to its wait. */
+	if ((flags & SBI_HART_WAITS_RESET) == 0)
 		return 0;
 
 	/* Succeeded: it waits for the request. */
@@ -259,17 +276,16 @@ static void
 wait_for_departures(
 	void)
 {
-	uint64_t deadline;
-	uint64_t now;
+	struct sbi_wait wait;
 	uint32_t others;
 	uint32_t remaining;
 	uint32_t hart;
 	uint32_t flags;
+	int over;
 
-	/* Takes every hart but hart 0, and the time to give up at. */
+	/* Takes every hart but hart 0, and starts the time they are given. */
 	others = arrived_harts() & ~1U;
-	now = sbi_timer_now();
-	deadline = now + sbi_machine.timebase / RESET_WAIT_DIVISOR;
+	sbi_timer_wait_begin(&wait, RESET_WAIT_US);
 
 	/* Polls the departed flags of the others. */
 	for (;;) {
@@ -285,13 +301,13 @@ wait_for_departures(
 		if (remaining == 0)
 			return;
 
-		/* Gives up when the time is up. */
-		now = sbi_timer_now();
-		if (now >= deadline)
+		/* Gives up when the time is up, or the counter stands still. */
+		over = sbi_timer_wait_over(&wait);
+		if (over)
 			break;
 	}
 
-	/* Tells the console which harts are still here. */
+	/* Names the harts still here; the reboot goes on without them. */
 	sbi_uart_puts("SBI: reset: harts that did not leave ");
 	sbi_uart_puthex(remaining);
 	sbi_uart_puts("\n");

@@ -18,8 +18,8 @@
 
 #include "sbi.h"
 
-/* How long the boot hart waits for the other harts to arrive, as a fraction of a second. */
-#define MAIN_ARRIVAL_DIVISOR		10U
+/* How long the boot hart waits for the other harts to arrive. */
+#define MAIN_ARRIVAL_US			100000U
 
 /*
  * The bounds the linker script gives: .bss, which the boot hart clears, and
@@ -405,14 +405,14 @@ collect_harts(
 	uint64_t boot)
 {
 	volatile uint64_t *mailbox;
-	uint64_t deadline;
-	uint64_t now;
+	struct sbi_wait wait;
 	uint32_t hart;
 	uint32_t waiting;
 	uint32_t state;
 	uint32_t expected;
 	uint32_t called;
 	int usable;
+	int over;
 
 	/* Calls each mailbox hart: its argument, then the entry, then an interrupt to wake it. */
 	called = 0;
@@ -446,9 +446,11 @@ collect_harts(
 		called |= 1U << hart;
 	}
 
-	/* Waits until none is absent, or the time is up. */
-	now = sbi_timer_now();
-	deadline = now + sbi_machine.timebase / MAIN_ARRIVAL_DIVISOR;
+	/*
+	 * Waits until none is absent, or the time is up or the counter stands
+	 * still; a hart still absent is then closed out and the boot goes on.
+	 */
+	sbi_timer_wait_begin(&wait, MAIN_ARRIVAL_US);
 	for (;;) {
 		/* Looks for a hart still to come. */
 		waiting = 0;
@@ -462,9 +464,9 @@ collect_harts(
 		if (!waiting)
 			break;
 
-		/* Gives up when the time is up. */
-		now = sbi_timer_now();
-		if (now >= deadline)
+		/* Gives up on the rest. */
+		over = sbi_timer_wait_over(&wait);
+		if (over)
 			break;
 	}
 
@@ -493,11 +495,22 @@ collect_harts(
 	__asm__ volatile("fence rw, rw" : : : "memory");
 }
 
-/* Stops the calling hart with no interrupt left to wake it. */
+/*
+ * Stops the calling hart with no interrupt left to wake it, and says so in
+ * its record, so that no hart waits for it to take a reset.
+ */
 static void
 halt_for_good(
 	void)
 {
+	struct sbi_hart *record;
+	uint64_t hart;
+
+	/* Marks the hart's own record. */
+	hart = sbi_hart_current();
+	record = sbi_hart_record(hart);
+	__atomic_fetch_or(&record->flags, SBI_HART_HALTED, __ATOMIC_ACQ_REL);
+
 	/* No interrupt wakes it again. */
 	SBI_CSR_WRITE(SBI_CSR_MIE, 0);
 
