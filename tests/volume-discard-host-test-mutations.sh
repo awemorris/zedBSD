@@ -84,7 +84,9 @@ if ! run_test unmutated close-discards-ranges left-slow left-timeout left-nomem 
     line-discard line-discard-pinned line-discard-edge-start \
     line-discard-edge-end line-discard-edge-pinned line-discard-edge-stale-pin \
     line-discard-edge-gone line-discard-edge-bad-read line-discard-busy \
-    line-discard-counts; then
+    line-discard-counts left-revoked left-revoked-during left-revoked-backing \
+    left-not-live left-edge left-again left-busy-many left-probe-once \
+    line-discard-edge-both line-discard-keep-count line-discard-neighbours; then
 	echo "the unmutated copy does not pass (see $WORK/unmutated.log)"
 	exit 1
 fi
@@ -207,6 +209,54 @@ mutate wait-only-new $B 's/\Qif (record != 0 && (flags & BUF_ERROR) != 0) {\E/if
 # A journal that goes without a commit lets its pinned lines go.
 mutate close-unpins $U 's/\Qif (!commit && j3->active && j3->ranges != NULL) {\E/if (0 && !commit && j3->active && j3->ranges != NULL) {/' \
     close-discards-ranges
+# The lines of a disk that takes no I/O are not found to give up.
+mutate discard-range-live $B 's/(buf_discard_dirty\(\n\tstruct disk.*?error = )disk_left_range\(/${1}disk_cache_range(/s' \
+    left-revoked left-revoked-backing left-not-live
+# What waits on such a disk is not counted.
+mutate untried-range-live $B 's/(last\.ended = BUF_LEFT_GONE;\n\t\t)error = disk_left_range\(/${1}error = disk_cache_range(/' \
+    left-revoked left-not-live
+# Such a disk is written to.
+mutate unusable-written $B 's/\Qlast.ended = BUF_LEFT_GONE;\E(\n\t\terror)/last.ended = 0;$1/' \
+    left-revoked left-not-live
+# Such a disk is read.
+mutate unusable-read $B 's/\Qif (disk_cache_range(disk, &io_leaf, &io_start, &io_end) == 0)\E/if (disk_cache_range(disk, &io_leaf, &io_start, &io_end) == 0 || 1)/' \
+    left-revoked-backing left-not-live
+# The writes take the neighbour's blocks of a line.
+mutate own-not-range $B 's/\Qreturn waiting & bits;\E/return waiting & (bits | ~bits);/' \
+    left-edge
+# The writes do not begin at the head of the first line.
+mutate pass-no-head $B 's#\Qafter -= after % (KERN_PAGE_SIZE / leaf->d_block_size);\E#;#' \
+    left-edge
+# The marks of an earlier try stay.
+mutate tried-kept $B 's/^\t\tbuffer->b_flags &= ~BUF_TRIED;\n//m' \
+    left-again
+# A medium that went during a write is not looked at.
+mutate status-not-looked $B 's/\Qstatus != 0) {\E(\n\t\tlast->ended)/(status != 0 && 0)) {$1/' \
+    left-revoked-during
+# Refusals for memory ask the disk.
+mutate nomem-probed $B 's/\Qerror != ENOMEM && error != EBUSY && \E/error != EBUSY && /' \
+    left-busy-many
+# Refusals as busy ask the disk.
+mutate busy-probed $B 's/\Qerror != EBUSY && \E//' \
+    left-busy-many
+# The disk is asked after a write worked.
+mutate probe-after-written $B 's/\Q && !last->written)\E/)/' \
+    left-probe-once
+# The disk is asked again after every later failure.
+mutate probe-again $B 's/\Qlast->failed_lines == LAST_WRITE_PROBE_LINES\E/last->failed_lines >= LAST_WRITE_PROBE_LINES/' \
+    left-probe-once
+# A read that fails is not told to the next line.
+mutate read-fail-not-ended $B 's/\Qleft->ended = BUF_LEFT_TIME;\E/;/' \
+    line-discard-edge-both
+# A line with none of the range's blocks loses its counted failures.
+mutate count-cleared $B 's/\Qif (lost != 0) {\E/if (1) {/' \
+    line-discard-keep-count
+# The offsets down the partitions are not added.
+mutate offset-missing $B 's/\Qstart += leaf->d_parent_offset;\E/;/' \
+    line-discard-neighbours
+# Only the offset of the last level counts.
+mutate offset-last-only $B 's/\Qstart += leaf->d_parent_offset;\E/start = leaf->d_parent_offset;/' \
+    line-discard-neighbours
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

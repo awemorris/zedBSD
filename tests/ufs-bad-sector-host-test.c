@@ -132,6 +132,17 @@
  *   line-discard-edge-bad-read  a failed read ends the reading
  *   line-discard-busy  a held line is waited for last
  *   line-discard-counts  the disk's counts are forgotten
+ *   left-revoked  a medium already gone takes no write and is given up
+ *   left-revoked-during  the same for one that goes during the writes
+ *   left-revoked-backing  the same for a medium lost behind the disk
+ *   left-not-live  the same for a partition that is no longer live
+ *   left-edge  a shared line's writes take the partition's own blocks
+ *   left-again  later writes try a line that failed again
+ *   left-busy-many  refusals for memory or as busy do not ask the disk
+ *   left-probe-once  the disk is asked once, and not after a write worked
+ *   line-discard-edge-both  one failed read ends the reading of both ends
+ *   line-discard-keep-count  a neighbour's counted failures stay
+ *   line-discard-neighbours  the lines of the others stay and are written
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -248,6 +259,21 @@ static void scenario_line_discard_edge_gone(void);
 static void scenario_line_discard_edge_bad_read(void);
 static void scenario_line_discard_busy(void);
 static void scenario_line_discard_counts(void);
+static void scenario_left_revoked(void);
+static void scenario_left_revoked_during(void);
+static void scenario_left_revoked_backing(void);
+static void scenario_left_not_live(void);
+static void scenario_left_edge(void);
+static void scenario_left_again(void);
+static void scenario_left_busy_many(void);
+static void scenario_left_probe_once(void);
+static void scenario_line_discard_edge_both(void);
+static void scenario_line_discard_keep_count(void);
+static void scenario_line_discard_neighbours(void);
+static void line_image(struct disk *disk, uint64_t block, uint8_t *data);
+static void given_up_lost(struct disk *disk, struct buf_left *left, uint64_t dirty);
+static void nothing_later(void);
+static void lose_medium_now(void);
 static void short_of_memory(uint64_t journal);
 static void failing_syncs(void);
 static void stopped_ends(void);
@@ -414,7 +440,18 @@ static const struct scenario scenarios[] = {
 	{ "line-discard-edge-gone", scenario_line_discard_edge_gone },
 	{ "line-discard-edge-bad-read", scenario_line_discard_edge_bad_read },
 	{ "line-discard-busy", scenario_line_discard_busy },
-	{ "line-discard-counts", scenario_line_discard_counts }
+	{ "line-discard-counts", scenario_line_discard_counts },
+	{ "left-revoked", scenario_left_revoked },
+	{ "left-revoked-during", scenario_left_revoked_during },
+	{ "left-revoked-backing", scenario_left_revoked_backing },
+	{ "left-not-live", scenario_left_not_live },
+	{ "left-edge", scenario_left_edge },
+	{ "left-again", scenario_left_again },
+	{ "left-busy-many", scenario_left_busy_many },
+	{ "left-probe-once", scenario_left_probe_once },
+	{ "line-discard-edge-both", scenario_line_discard_edge_both },
+	{ "line-discard-keep-count", scenario_line_discard_keep_count },
+	{ "line-discard-neighbours", scenario_line_discard_neighbours }
 };
 
 /*
@@ -4093,4 +4130,459 @@ scenario_line_discard_counts(void)
 	ANSWER(buf_discard_dirty(volume_disk, &left), 0);
 	CHECK(volume_disk->d_flush_failures == 0);
 	CHECK(volume_disk->d_sync_suspect == 0 && volume_disk->d_sync_resume == 0);
+}
+
+/* The lines of a disk that takes no I/O are given up, and nothing is asked of it. */
+static void
+given_up_lost(
+	struct disk *disk,
+	struct buf_left *left,
+	uint64_t dirty)
+{
+	unsigned writes;
+	unsigned reads;
+
+	writes = write_requests;
+	reads = read_requests;
+	ANSWER(buf_discard_dirty(disk, left), 0);
+	CHECK(dirty_bytes() == dirty);
+	CHECK(write_requests == writes && read_requests == reads);
+}
+
+/* Nothing that was given up is written afterwards. */
+static void
+nothing_later(void)
+{
+	unsigned writes;
+
+	writes = write_requests;
+	pass_time(10000);
+	flusher_pass();
+	CHECK(write_requests == writes);
+}
+
+/* A medium already gone takes no write, and what waits for it is counted and given up. */
+static void
+scenario_left_revoked(void)
+{
+	struct buf_left left;
+	uint64_t clean;
+	unsigned count;
+	unsigned flushed;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	clean = dirty_bytes();
+	dirty_lines(TEST_LINE, 3);
+	dirty_whole(left_line(5), 5, 9);
+	disk_media_revoke(volume_disk);
+	count = write_requests;
+	flushed = flushes;
+
+	buf_write_left(volume_disk, BUF_LAST_WRITE_MS, &left);
+	CHECK(write_requests == count && flushes == flushed);
+	CHECK(left.ended == BUF_LEFT_GONE && left.failed == 0);
+	CHECK(left.untried == (3U + TEST_LINE_BLOCKS) * TEST_SECTOR);
+	given_up_lost(volume_disk, &left, clean);
+	CHECK(left.metadata == 3U * TEST_SECTOR && left.content == TEST_LINE_BLOCKS * TEST_SECTOR);
+	nothing_later();
+	CHECK(buf_discard_media(volume_disk) == 0);
+	CHECK(dirty_bytes() == clean);
+}
+
+/* The medium goes during the first write. */
+static void
+lose_medium_now(void)
+{
+	disk_media_revoke(volume_disk);
+	write_error = EIO;
+}
+
+static void
+scenario_left_revoked_during(void)
+{
+	struct buf_left left;
+	uint64_t clean;
+	unsigned count;
+	unsigned flushed;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	clean = dirty_bytes();
+	dirty_lines(TEST_LINE, 10);
+	during_write = lose_medium_now;
+	count = write_requests;
+	flushed = flushes;
+
+	buf_write_left(volume_disk, BUF_LAST_WRITE_MS, &left);
+	CHECK(write_requests - count == 1 && flushes == flushed);
+	CHECK(left.ended == BUF_LEFT_GONE && left.failed == 1);
+	CHECK(left.untried == 9U * TEST_SECTOR);
+	given_up_lost(volume_disk, &left, clean);
+	CHECK(left.metadata == 10U * TEST_SECTOR);
+	nothing_later();
+	CHECK(buf_discard_media(volume_disk) == 0);
+	CHECK(dirty_bytes() == clean);
+}
+
+/* The medium behind the disk is gone, as under a file on a lost disk. */
+static void
+scenario_left_revoked_backing(void)
+{
+	struct buf_left left;
+	struct disk *backing;
+	struct disk *own;
+	struct disk *other;
+	uint64_t clean;
+	unsigned count;
+
+	backing = disk_alloc();
+	CHECK(backing != NULL);
+	kern_strcpy(backing->d_name, "sdb");
+	backing->d_block_size = TEST_SECTOR;
+	backing->d_block_count = 1000;
+	backing->d_max_transfer_blocks = 128;
+	backing->d_ops = volume_disk->d_ops;
+	CHECK(disk_create(backing) == 0);
+	volume_disk->d_media_backing = backing;
+	edge_disks(1, &own, &other);
+	clean = dirty_bytes();
+	put_on(own, 1, 0, 31);
+	put_on(other, 801, 0, 32);
+	disk_media_revoke(backing);
+	count = write_requests;
+
+	buf_write_left(own, BUF_LAST_WRITE_MS, &left);
+	CHECK(write_requests == count && left.ended == BUF_LEFT_GONE);
+	CHECK(left.untried == TEST_SECTOR);
+
+	/* A record that tells of no failure still has nothing read. */
+	kern_memset(&left, 0, sizeof(left));
+	given_up_lost(own, &left, clean + TEST_LINE_BLOCKS * TEST_SECTOR);
+	CHECK(left.ended == 0 && left.metadata == TEST_SECTOR);
+	given_up_lost(other, &left, clean);
+	CHECK(left.ended == 0);
+	nothing_later();
+	CHECK(buf_discard_media(volume_disk) == EINVAL);
+	CHECK(dirty_bytes() == clean);
+}
+
+/*
+ * A partition that is no longer live takes no write and no read, and its
+ * blocks are counted and given up; the neighbour in the line writes its own.
+ */
+static void
+scenario_left_not_live(void)
+{
+	struct buf_left left;
+	struct disk *own;
+	struct disk *other;
+	uint64_t clean;
+	uint8_t original;
+	unsigned state;
+	unsigned count;
+
+	edge_disks(1, &own, &other);
+	clean = dirty_bytes();
+	original = image_byte(805);
+	put_on(own, 1, 0, 31);
+	put_on(other, 801, 0, 32);
+
+	/* Any state but the live one it has. */
+	state = own->d_state;
+	own->d_state = state + 1U;
+	count = write_requests;
+
+	buf_write_left(own, BUF_LAST_WRITE_MS, &left);
+	CHECK(write_requests == count && left.ended == BUF_LEFT_GONE && left.failed == 0);
+	CHECK(left.untried == TEST_SECTOR);
+	kern_memset(&left, 0, sizeof(left));
+	given_up_lost(own, &left, clean + TEST_LINE_BLOCKS * TEST_SECTOR);
+	CHECK(left.ended == 0 && left.metadata == TEST_SECTOR);
+	own->d_state = state;
+
+	CHECK(sync_of(other) == 0);
+	CHECK(image_byte(801) == 32 && image_byte(805) == original);
+	CHECK(dirty_bytes() == clean);
+}
+
+/* A line as it is in the cache. */
+static void
+line_image(
+	struct disk *disk,
+	uint64_t block,
+	uint8_t *data)
+{
+	struct buf *buffer;
+
+	CHECK(buf_get(disk, block, &buffer) == 0);
+	kern_memcpy(data, buffer->b_data, TEST_LINE_BLOCKS * TEST_SECTOR);
+	buf_release(buffer);
+}
+
+/*
+ * A partition of a partition is given up alone: the dirty lines of the
+ * partitions beside it, those it shares a line with too, and of another disk
+ * stay as they are and are written later.
+ */
+static void
+scenario_line_discard_neighbours(void)
+{
+	static uint8_t before[6][TEST_LINE_BLOCKS * TEST_SECTOR];
+	static uint8_t now[TEST_LINE_BLOCKS * TEST_SECTOR];
+	static const uint64_t lines[4] = { 720, 800, 904, 952 };
+	struct buf_left left;
+	struct disk *middle;
+	struct disk *own;
+	struct disk *other;
+	struct disk *after;
+	struct disk *elsewhere;
+	uint64_t clean;
+	uint8_t original;
+	uint8_t original_after;
+	unsigned state;
+	unsigned n;
+
+	/* The partition given up begins two levels down, at 804, and ends at 905. */
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	middle = partition("sda1", 100, 1000);
+	own = disk_alloc();
+	CHECK(own != NULL);
+	kern_strcpy(own->d_name, "sda1p1");
+	own->d_block_size = TEST_SECTOR;
+	own->d_block_count = 101;
+	own->d_max_transfer_blocks = 128;
+	own->d_ops = volume_disk->d_ops;
+	own->d_parent = middle;
+	own->d_parent_offset = 704;
+	CHECK(disk_create(own) == 0);
+	own->d_flags |= DISK_WRITE_CACHED;
+	other = partition("sda2", 0, 804);
+	after = partition("sda3", 905, 99);
+
+	/* Another disk, dirty at the same block numbers. */
+	elsewhere = disk_alloc();
+	CHECK(elsewhere != NULL);
+	kern_strcpy(elsewhere->d_name, "sdb");
+	elsewhere->d_block_size = TEST_SECTOR;
+	elsewhere->d_block_count = 2000;
+	elsewhere->d_max_transfer_blocks = 128;
+	elsewhere->d_ops = volume_disk->d_ops;
+	CHECK(disk_create(elsewhere) == 0);
+	elsewhere->d_flags |= DISK_WRITE_CACHED;
+
+	clean = dirty_bytes();
+	original = image_byte(805);
+	original_after = image_byte(904);
+	put_on(own, 1, 0, 31);
+	put_on(own, 16, 0, 33);
+	put_on(own, 100, 0, 36);
+	put_on(other, 720, 0, 41);
+	put_on(other, 801, 0, 32);
+	put_on(after, 0, 0, 42);
+	put_on(after, 47, 0, 43);
+	put_on(elsewhere, 805, 0, 51);
+	put_on(elsewhere, 820, 0, 52);
+	for (n = 0; n < 4; n++)
+		line_image(volume_disk, lines[n], before[n]);
+	line_image(elsewhere, 800, before[4]);
+	line_image(elsewhere, 816, before[5]);
+
+	state = own->d_state;
+	own->d_state = state + 1U;
+	kern_memset(&left, 0, sizeof(left));
+	given_up_lost(own, &left, clean + 6U * TEST_LINE_BLOCKS * TEST_SECTOR);
+	CHECK(left.metadata == 3U * TEST_SECTOR);
+	own->d_state = state;
+
+	/* Not a byte of the others changed. */
+	line_image(volume_disk, 720, now);
+	CHECK(kern_memcmp(now, before[0], sizeof(now)) == 0);
+	line_image(volume_disk, 952, now);
+	CHECK(kern_memcmp(now, before[3], sizeof(now)) == 0);
+	line_image(volume_disk, 800, now);
+	CHECK(kern_memcmp(now, before[1], 4U * TEST_SECTOR) == 0);
+	line_image(volume_disk, 904, now);
+	CHECK(kern_memcmp(now + TEST_SECTOR, before[2] + TEST_SECTOR, sizeof(now) - TEST_SECTOR) == 0);
+	line_image(elsewhere, 800, now);
+	CHECK(kern_memcmp(now, before[4], sizeof(now)) == 0);
+	line_image(elsewhere, 816, now);
+	CHECK(kern_memcmp(now, before[5], sizeof(now)) == 0);
+	CHECK(image_byte(805) == original && image_byte(904) == original_after);
+
+	/* They are written later, and what was given up never is. */
+	CHECK(sync_of(elsewhere) == 0);
+	CHECK(image_byte(805) == 51 && image_byte(820) == 52);
+	CHECK(sync_of(other) == 0 && sync_of(after) == 0);
+	CHECK(image_byte(720) == 41 && image_byte(801) == 32);
+	CHECK(image_byte(905) == 42 && image_byte(952) == 43);
+	CHECK(image_byte(904) == original_after);
+	CHECK(dirty_bytes() == clean);
+}
+
+/* The writes of a partition that shares a line take its own blocks alone. */
+static void
+scenario_left_edge(void)
+{
+	struct buf_left left;
+	struct disk *own;
+	struct disk *other;
+	uint8_t original;
+	unsigned count;
+
+	edge_disks(1, &own, &other);
+	original = image_byte(801);
+	put_on(own, 1, 0, 31);
+	put_on(other, 801, 0, 32);
+	count = write_requests;
+
+	buf_write_left(own, BUF_LAST_WRITE_MS, &left);
+	CHECK(write_requests - count == 1 && write_log[count % TEST_WRITE_LOG] == 805);
+	CHECK(image_byte(805) == 31 && image_byte(801) == original);
+	CHECK(left.ended == 0 && left.failed == 0);
+	CHECK(sync_of(other) == 0);
+	CHECK(image_byte(801) == 32);
+}
+
+/* A line that failed is tried again by the writes that come later. */
+static void
+scenario_left_again(void)
+{
+	struct buf_left left;
+	uint64_t clean;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	clean = dirty_bytes();
+	dirty_lines(TEST_LINE, 2);
+	bad(left_line(0), 1);
+
+	buf_write_left(volume_disk, BUF_LAST_WRITE_MS, &left);
+	CHECK(left.failed == 1 && image_byte(left_line(1)) == 2);
+	bad(left_line(0), 0);
+
+	buf_write_left(volume_disk, BUF_LAST_WRITE_MS, &left);
+	CHECK(left.failed == 0 && left.ended == 0 && image_byte(left_line(0)) == 1);
+	given_up(volume_disk, &left, clean);
+	CHECK(left.metadata == 0);
+}
+
+/* Lines refused for want of memory, or as busy, do not ask the disk whether it is there. */
+static void
+scenario_left_busy_many(void)
+{
+	static const int refusals[2] = { ENOMEM, EBUSY };
+	struct buf_left left;
+	uint64_t clean;
+	unsigned reads;
+	unsigned form;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (form = 0; form < 2; form++) {
+		clean = dirty_bytes();
+		dirty_lines(left_line(form * 100U), 40);
+		write_error = refusals[form];
+		reads = read_requests;
+
+		buf_write_left(volume_disk, BUF_LAST_WRITE_MS, &left);
+		CHECK(read_requests == reads && left.ended == 0);
+		write_error = 0;
+		given_up(volume_disk, &left, clean);
+	}
+}
+
+/*
+ * The disk is asked once when many lines fail with nothing written, and not
+ * at all once a write has worked.
+ */
+static void
+scenario_left_probe_once(void)
+{
+	struct buf_left left;
+	uint64_t clean;
+	unsigned reads;
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	clean = dirty_bytes();
+	dirty_lines(TEST_LINE, 40);
+	for (n = 0; n < 40; n++)
+		bad(left_line(n), 1);
+	reads = read_requests;
+
+	buf_write_left(volume_disk, BUF_LAST_WRITE_MS, &left);
+	CHECK(read_requests - reads == 1 && left.ended == 0);
+	given_up(volume_disk, &left, clean);
+
+	dirty_lines(left_line(100), 12);
+	for (n = 101; n < 112; n++)
+		bad(left_line(n), 1);
+	read_error = EIO;
+	reads = read_requests;
+
+	buf_write_left(volume_disk, BUF_LAST_WRITE_MS, &left);
+	CHECK(read_requests == reads && left.ended == 0 && left.failed == 11);
+	CHECK(image_byte(left_line(100)) == 1);
+	read_error = 0;
+	given_up(volume_disk, &left, clean);
+}
+
+/* A read that fails at one end of a partition is not tried at its other end. */
+static void
+scenario_line_discard_edge_both(void)
+{
+	struct buf_left left;
+	struct disk *own;
+	struct disk *before;
+	struct disk *after;
+	uint8_t first;
+	uint8_t second;
+	unsigned reads;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	own = partition("sda1", 804, 40);
+	before = partition("sda2", 0, 804);
+	after = partition("sda3", 844, 100);
+	first = image_byte(805);
+	second = image_byte(841);
+	put_on(own, 1, 0, 31);
+	put_on(own, 37, 0, 33);
+	put_on(before, 801, 0, 32);
+	put_on(after, 1, 0, 34);
+	kern_memset(&left, 0, sizeof(left));
+	read_error = EIO;
+	reads = read_requests;
+
+	ANSWER(buf_discard_dirty(own, &left), 0);
+	CHECK(read_requests - reads == 1 && left.ended == BUF_LEFT_TIME);
+	read_error = 0;
+	CHECK(sync_of(before) == 0 && sync_of(after) == 0);
+	CHECK(image_byte(801) == 32 && image_byte(845) == 34);
+	CHECK(image_byte(805) == first && image_byte(841) == second);
+}
+
+/* A line whose dirty blocks are all the neighbour's keeps the failures counted for them. */
+static void
+scenario_line_discard_keep_count(void)
+{
+	struct buf_left left;
+	struct disk *own;
+	struct disk *other;
+	struct buf *buffer;
+	unsigned failures[2];
+
+	edge_disks(1, &own, &other);
+	put_on(other, 801, 0, 32);
+	bad(801, 1);
+	CHECK(sync_of(other) == EIO);
+	CHECK(buf_get(volume_disk, 800, &buffer) == 0);
+	failures[0] = buffer->b_failures[0];
+	failures[1] = buffer->b_failures[1];
+	buf_release(buffer);
+	CHECK(failures[0] + failures[1] != 0);
+
+	kern_memset(&left, 0, sizeof(left));
+	ANSWER(buf_discard_dirty(own, &left), 0);
+	CHECK(buf_get(volume_disk, 800, &buffer) == 0);
+	CHECK(buffer->b_failures[0] == failures[0] && buffer->b_failures[1] == failures[1]);
+	buf_release(buffer);
+	bad(801, 0);
+	CHECK(sync_of(other) == 0);
 }
