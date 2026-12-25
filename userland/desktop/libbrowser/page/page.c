@@ -9234,10 +9234,6 @@ page_transitions_drop_tree(
 			element->animation_left = 1U;
 			element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 
-			/* An element that leaves the document leaves the top layer, with no event. */
-			element->popover_open = 0;
-			element->dialog_modal = 0;
-			element->fullscreen = 0;
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U);
 		}

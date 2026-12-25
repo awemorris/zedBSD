@@ -114,6 +114,7 @@ static struct dom_node *change_svg_children_picture(struct dom_node *node);
 static int change_is_inert(const struct dom_node *parent, const struct dom_node *child);
 static int change_has_svg(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
+static void change_leave_top_layer(struct dom_node *root, unsigned depth);
 static void change_recount(struct dom_node *node, unsigned was);
 static void change_count(struct dom_node *parent, unsigned bits, int up);
 static void change_count_step(uint16_t *count, int up);
@@ -550,9 +551,12 @@ change_record(
 			dom_lookup_named_seen(document);
 	}
 
-	/* A subtree that went out of the document: the style engine drops what it kept for it (past the limit too, so that it never keeps an element that left). */
-	if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL && document->change_removed != NULL)
-		document->change_removed(document->change_scope_context, child);
+	/* A subtree that went out of the document leaves the top layer (popover, modal dialog, fullscreen), and the style engine drops what it kept for it. */
+	if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL) {
+		change_leave_top_layer(child, 0U);
+		if (document->change_removed != NULL)
+			document->change_removed(document->change_scope_context, child);
+	}
 
 	/* A node with no box and no part in any selector going in or out: the document's generations above are all that change. */
 	if (kind == DOM_CHANGE_CHILDREN && child != NULL && change_is_inert(node, child)) {
@@ -2100,4 +2104,37 @@ change_count_step(
 		(*count)++;
 	else if (*count != 0U)
 		(*count)--;
+}
+
+/* Clears top-layer state (popover, modal dialog, fullscreen) for a subtree removed from its document, including shadow trees. */
+static void
+change_leave_top_layer(
+	struct dom_node *root,
+	unsigned depth)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	/* Walks every element in the removed subtree and recurses into shadow roots. */
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			element->popover_open = 0;
+			element->dialog_modal = 0;
+			element->fullscreen = 0;
+			if (element->shadow_root != NULL && depth < 64U)
+				change_leave_top_layer(element->shadow_root, depth + 1U);
+		}
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			node = NULL;
+		else
+			node = node->next;
+	}
 }
