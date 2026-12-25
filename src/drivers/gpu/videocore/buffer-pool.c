@@ -79,6 +79,13 @@ static struct {
 	uint32_t map[POOL_WORDS];
 } pool;
 
+/*
+ * The KiB the renderer's texture snapshots hold, wherever their runs came
+ * from.  The renderer stores it after each change and hw.gpu.v3d.pool reads
+ * it, without a lock; 0 until the first snapshot.
+ */
+static atomic_uint_t snapshot_kib;
+
 static size_t pool_text(char *text, size_t capacity);
 static uint64_t pool_wanted(void);
 static uint32_t pool_longest(void);
@@ -286,6 +293,17 @@ bcm2711_buffer_pool_state(
 	return;
 }
 
+/*
+ * Records the bytes the renderer's texture snapshots hold.
+ */
+void
+bcm2711_buffer_pool_snapshots(
+	uint64_t bytes)
+{
+	/* Published in KiB for a reader that takes no lock. */
+	atomic_store_release(&snapshot_kib, (unsigned)(bytes / 1024U));
+}
+
 /* Writes the text of hw.gpu.v3d.pool, every size in KiB. */
 static size_t
 pool_text(
@@ -297,11 +315,12 @@ pool_text(
 
 	/* Reads the figures at one instant, then formats them. */
 	bcm2711_buffer_pool_state(&state);
-	length = kern_snprintf(text, capacity, "pool_kib=%llu used_kib=%llu peak_kib=%llu longest_kib=%llu",
+	length = kern_snprintf(text, capacity, "pool_kib=%llu used_kib=%llu peak_kib=%llu longest_kib=%llu snapshot_kib=%u",
 	    (unsigned long long)(state.bytes / 1024U),
 	    (unsigned long long)(state.used / 1024U),
 	    (unsigned long long)(state.peak / 1024U),
-	    (unsigned long long)(state.longest / 1024U));
+	    (unsigned long long)(state.longest / 1024U),
+	    atomic_load_acquire(&snapshot_kib));
 
 	/* A formatting failure leaves an empty text. */
 	if (length < 0)

@@ -11,6 +11,7 @@
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
+#include "drivers/gpu/videocore/native-storage.h"
 #include "drivers/gpu/videocore/render-device.h"
 #include "drivers/gpu/videocore/vk/vulkan-memory.h"
 
@@ -371,6 +372,7 @@ release_memory(
 	struct bcm2711_render_device *controller;
 	struct bcm2711_buffer *run;
 	int error;
+	int pruned;
 	int parent_error;
 
 	/* The last declaration that holds a run returns the run's charge, before the view (and with it the run) may go. */
@@ -389,8 +391,14 @@ release_memory(
 
 	/* GPU retirement precedes host metadata retirement. */
 	error = 0;
-	if (memory->view != NULL)
+	if (memory->view != NULL) {
 		error = bcm2711_v3d_memory_release(&controller->space, memory->view);
+
+		/* The copies made of a run nothing else holds now go with it. */
+		pruned = bcm2711_native_snapshot_prune(&controller->space);
+		if (error == 0)
+			error = pruned;
+	}
 
 	/* A declaration that never had a run returns its own charge. */
 	budget_return(controller, memory->charged);
