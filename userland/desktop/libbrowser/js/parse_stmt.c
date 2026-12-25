@@ -513,6 +513,7 @@ stmt_if(
 {
 	struct js_node *node;
 	int labeled_function;
+	int generator;
 
 	/* The test. */
 	node = js_node_new(parser, JS_NODE_IF);
@@ -524,6 +525,9 @@ stmt_if(
 	/* The consequent. */
 	js_next_regexp(parser);
 	if (parser->lexer.token.keyword == JS_W_FUNCTION && !parser->context.strict) {
+		generator = stmt_next_is(parser, JS_P_STAR);
+		if (generator)
+			js_fail(parser, "a generator declaration cannot be an if branch");
 		node->second = js_node_new(parser, JS_NODE_BLOCK);
 		node->second->first = stmt_function_declaration(parser, 0);
 	} else {
@@ -538,6 +542,9 @@ stmt_if(
 		js_next(parser);
 		js_next_regexp(parser);
 		if (parser->lexer.token.keyword == JS_W_FUNCTION && !parser->context.strict) {
+			generator = stmt_next_is(parser, JS_P_STAR);
+			if (generator)
+				js_fail(parser, "a generator declaration cannot be an if branch");
 			node->third = js_node_new(parser, JS_NODE_BLOCK);
 			node->third->first = stmt_function_declaration(parser, 0);
 		} else {
@@ -1008,6 +1015,7 @@ stmt_labeled(
 	struct js_label *label;
 	struct js_label *outer;
 	int same;
+	int generator;
 
 	/* The label, which must not repeat one in force. */
 	node = js_node_new(parser, JS_NODE_LABELED);
@@ -1036,10 +1044,13 @@ stmt_labeled(
 	label->outer = parser->context.labels;
 	parser->context.labels = label;
 
-	/* The body (a function declaration only in sloppy code). */
+	/* The body (a function declaration only in sloppy code, never a generator). */
 	if (parser->lexer.token.keyword == JS_W_FUNCTION) {
 		if (parser->context.strict)
 			js_fail(parser, "a labeled function declaration in strict code");
+		generator = stmt_next_is(parser, JS_P_STAR);
+		if (generator)
+			js_fail(parser, "a generator declaration cannot be labeled");
 		node->fourth = stmt_function_declaration(parser, 0);
 	} else {
 		node->fourth = stmt_statement(parser);
