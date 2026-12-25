@@ -629,12 +629,15 @@ static int svg_outline_of(const struct dom_element *element, const struct svg_ma
 static int svg_draw_use(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_target(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_needs_layer(const struct dom_element *element, const struct svg_style *style);
-static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct dom_element *clip, const struct dom_element *mask, const struct svg_matrix *matrix, struct svg_style *style, float inherited, int depth);
+static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct dom_element *clip, const struct css_shape *clip_shape, const struct dom_element *mask, const struct svg_matrix *matrix, struct svg_style *style, float inherited, int depth);
 static int svg_draw_node(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_cover(struct svg_canvas *canvas, const struct svg_style *style);
 static float svg_cover_share(const struct svg_canvas *whole, const struct svg_canvas *shapes, size_t index);
 static uint32_t svg_cover_texel(const float *pixel);
-static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, const struct dom_element *inner, float opacity, int depth);
+static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, const struct dom_element *inner, const struct css_shape *inner_shape, float opacity, int depth);
+static int svg_draw_shape_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_shape *clip_shape, float opacity, int depth);
+static float svg_shape_css_length(const struct css_length *length, float reference, float zoom);
+static int svg_clip_shape_build(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, const struct css_shape *spec, const struct svg_matrix *matrix, struct svg_shape *out, enum svg_rule *rule);
 static int svg_clip_content(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, float font_size, int depth);
 static const struct dom_element *svg_effect_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, const char *name, const char *kind);
 static const char *svg_style_declaration(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
@@ -1651,7 +1654,9 @@ svg_walk(
 					mask = NULL;
 			}
 		}
-		error = svg_draw_faded(canvas, element, NULL, clip, mask, &matrix, &style, inherited->opacity, depth);
+		error = svg_draw_faded(canvas, element, NULL, clip,
+		    (clip == NULL && computed != NULL && computed->clip_url == NULL) ? computed->clip_shape : NULL,
+		    mask, &matrix, &style, inherited->opacity, depth);
 		if (error != 0)
 			break;
 	}
@@ -6986,6 +6991,11 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->fill_url, sizeof(computed->fill_url));
 	hash = svg_hash_bytes(hash, &computed->stroke_url, sizeof(computed->stroke_url));
 	hash = svg_hash_bytes(hash, &computed->clip_url, sizeof(computed->clip_url));
+	hash = svg_hash_bytes(hash, &computed->clip_shape, sizeof(computed->clip_shape));
+	if (computed->clip_shape != NULL) {
+		hash = svg_hash_bytes(hash, &computed->clip_shape->kind, sizeof(computed->clip_shape->kind));
+		hash = svg_hash_bytes(hash, &computed->clip_shape->box, sizeof(computed->clip_shape->box));
+	}
 	hash = svg_hash_bytes(hash, &computed->mask_image, sizeof(computed->mask_image));
 	hash = svg_hash_bytes(hash, &computed->fill_opacity, sizeof(computed->fill_opacity));
 	hash = svg_hash_bytes(hash, &computed->stroke_opacity, sizeof(computed->stroke_opacity));
@@ -9949,6 +9959,242 @@ svg_clip_content(
 	return error;
 }
 
+/* Resolves a CSS basic-shape length against an SVG user-space reference size. */
+static float
+svg_shape_css_length(
+	const struct css_length *length,
+	float reference,
+	float zoom)
+{
+	if (css_length_relative(length))
+		return length->value * reference / 100.0f + length->offset / zoom;
+	return (length->value + length->offset) / zoom;
+}
+
+/* Builds an SVG clip outline from a CSS basic shape (circle, ellipse, inset, polygon, path, or geometry box). */
+static int
+svg_clip_shape_build(
+	struct svg_run *run,
+	const struct dom_element *element,
+	const struct svg_style *style,
+	const struct css_shape *spec,
+	const struct svg_matrix *matrix,
+	struct svg_shape *out,
+	enum svg_rule *rule)
+{
+	float box[4];
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float ref_w;
+	float ref_h;
+	float cx;
+	float cy;
+	float rx;
+	float ry;
+	float x;
+	float y;
+	float w;
+	float h;
+	float corner_x[4];
+	float corner_y[4];
+	float scale;
+	float sum;
+	float half;
+	float zoom;
+	unsigned index;
+	int boxed;
+	int error;
+
+	*rule = SVG_NONZERO;
+	if (spec == NULL)
+		return 0;
+
+	/* Reference box: view-box is viewport; fill/content/padding-box is fill bbox; default/border/stroke-box is stroke bbox. */
+	if (spec->box == CSS_SHAPE_VIEW_BOX) {
+		box[0] = 0.0f;
+		box[1] = 0.0f;
+		box[2] = svg_view_width;
+		box[3] = svg_view_height;
+		boxed = box[2] > 0.0f && box[3] > 0.0f;
+	} else {
+		boxed = svg_reference_box(run, element, style->font_size, box);
+		if (boxed &&
+		    spec->box != CSS_SHAPE_FILL_BOX &&
+		    spec->box != CSS_SHAPE_CONTENT_BOX &&
+		    spec->box != CSS_SHAPE_PADDING_BOX &&
+		    !style->stroke_none && style->stroke_width > 0.0f) {
+			half = style->stroke_width * 0.5f;
+			box[0] -= half;
+			box[1] -= half;
+			box[2] += style->stroke_width;
+			box[3] += style->stroke_width;
+		}
+	}
+	if (!boxed)
+		return 0;
+
+	left = box[0];
+	top = box[1];
+	ref_w = fmaxf(box[2], 0.0f);
+	ref_h = fmaxf(box[3], 0.0f);
+	right = left + ref_w;
+	bottom = top + ref_h;
+	zoom = style->image_zoom > 0.0f ? style->image_zoom : 1.0f;
+
+	switch (spec->kind) {
+	case CSS_SHAPE_CIRCLE:
+	case CSS_SHAPE_ELLIPSE:
+		cx = svg_shape_css_length(&spec->at[0], ref_w, zoom);
+		cy = svg_shape_css_length(&spec->at[1], ref_h, zoom);
+		cx = spec->at_end[0] ? right - cx : left + cx;
+		cy = spec->at_end[1] ? bottom - cy : top + cy;
+		if (spec->kind == CSS_SHAPE_CIRCLE) {
+			if (spec->radius_keyword[0] == CSS_SHAPE_CLOSEST)
+				rx = fminf(fminf(fabsf(cx - left), fabsf(right - cx)), fminf(fabsf(cy - top), fabsf(bottom - cy)));
+			else if (spec->radius_keyword[0] == CSS_SHAPE_FARTHEST)
+				rx = fmaxf(fmaxf(fabsf(cx - left), fabsf(right - cx)), fmaxf(fabsf(cy - top), fabsf(bottom - cy)));
+			else
+				rx = svg_shape_css_length(&spec->radius[0], sqrtf((ref_w * ref_w + ref_h * ref_h) / 2.0f), zoom);
+			ry = rx;
+		} else {
+			if (spec->radius_keyword[0] == CSS_SHAPE_CLOSEST)
+				rx = fminf(fabsf(cx - left), fabsf(right - cx));
+			else if (spec->radius_keyword[0] == CSS_SHAPE_FARTHEST)
+				rx = fmaxf(fabsf(cx - left), fabsf(right - cx));
+			else
+				rx = svg_shape_css_length(&spec->radius[0], ref_w, zoom);
+			if (spec->radius_keyword[1] == CSS_SHAPE_CLOSEST)
+				ry = fminf(fabsf(cy - top), fabsf(bottom - cy));
+			else if (spec->radius_keyword[1] == CSS_SHAPE_FARTHEST)
+				ry = fmaxf(fabsf(cy - top), fabsf(bottom - cy));
+			else
+				ry = svg_shape_css_length(&spec->radius[1], ref_h, zoom);
+		}
+		if (rx <= 0.0f || ry <= 0.0f)
+			return 0;
+		return svg_shape_ellipse(out, matrix, cx, cy, rx, ry);
+	case CSS_SHAPE_INSET:
+		x = left + svg_shape_css_length(&spec->inset[CSS_LEFT], ref_w, zoom);
+		y = top + svg_shape_css_length(&spec->inset[CSS_TOP], ref_h, zoom);
+		w = fmaxf(right - svg_shape_css_length(&spec->inset[CSS_RIGHT], ref_w, zoom) - x, 0.0f);
+		h = fmaxf(bottom - svg_shape_css_length(&spec->inset[CSS_BOTTOM], ref_h, zoom) - y, 0.0f);
+		if (w <= 0.0f || h <= 0.0f)
+			return 0;
+		if (!spec->rounded)
+			return svg_shape_rect(out, matrix, x, y, w, h, 0.0f, 0.0f);
+		for (index = 0; index < 4U; index++) {
+			corner_x[index] = fmaxf(svg_shape_css_length(&spec->round[index][0], w, zoom), 0.0f);
+			corner_y[index] = fmaxf(svg_shape_css_length(&spec->round[index][1], h, zoom), 0.0f);
+			if (corner_x[index] == 0.0f || corner_y[index] == 0.0f) {
+				corner_x[index] = 0.0f;
+				corner_y[index] = 0.0f;
+			}
+		}
+		scale = 1.0f;
+		sum = corner_x[0] + corner_x[1];
+		if (sum > w && sum > 0.0f)
+			scale = fminf(scale, w / sum);
+		sum = corner_x[3] + corner_x[2];
+		if (sum > w && sum > 0.0f)
+			scale = fminf(scale, w / sum);
+		sum = corner_y[0] + corner_y[3];
+		if (sum > h && sum > 0.0f)
+			scale = fminf(scale, h / sum);
+		sum = corner_y[1] + corner_y[2];
+		if (sum > h && sum > 0.0f)
+			scale = fminf(scale, h / sum);
+		for (index = 0; index < 4U; index++) {
+			corner_x[index] *= scale;
+			corner_y[index] *= scale;
+		}
+		error = svg_shape_point(out, matrix, x + corner_x[0], y, SVG_POINT_BEGIN);
+		if (error == 0)
+			error = svg_shape_point(out, matrix, x + w - corner_x[1], y, 0);
+		if (error == 0 && corner_x[1] > 0.0f && corner_y[1] > 0.0f)
+			error = svg_shape_arc(out, matrix, x + w - corner_x[1], y, corner_x[1], corner_y[1], 0.0f, 0, 1, x + w, y + corner_y[1]);
+		if (error == 0)
+			error = svg_shape_point(out, matrix, x + w, y + h - corner_y[2], 0);
+		if (error == 0 && corner_x[2] > 0.0f && corner_y[2] > 0.0f)
+			error = svg_shape_arc(out, matrix, x + w, y + h - corner_y[2], corner_x[2], corner_y[2], 0.0f, 0, 1, x + w - corner_x[2], y + h);
+		if (error == 0)
+			error = svg_shape_point(out, matrix, x + corner_x[3], y + h, 0);
+		if (error == 0 && corner_x[3] > 0.0f && corner_y[3] > 0.0f)
+			error = svg_shape_arc(out, matrix, x + corner_x[3], y + h, corner_x[3], corner_y[3], 0.0f, 0, 1, x, y + h - corner_y[3]);
+		if (error == 0)
+			error = svg_shape_point(out, matrix, x, y + corner_y[0], 0);
+		if (error == 0 && corner_x[0] > 0.0f && corner_y[0] > 0.0f)
+			error = svg_shape_arc(out, matrix, x, y + corner_y[0], corner_x[0], corner_y[0], 0.0f, 0, 1, x + corner_x[0], y);
+		if (error == 0 && out->count > 0U)
+			out->points[out->count - 1U].closed = 1;
+		return error;
+	case CSS_SHAPE_BOX:
+		if (ref_w <= 0.0f || ref_h <= 0.0f)
+			return 0;
+		return svg_shape_rect(out, matrix, left, top, ref_w, ref_h, 0.0f, 0.0f);
+	case CSS_SHAPE_POLYGON:
+		*rule = spec->evenodd ? SVG_EVENODD : SVG_NONZERO;
+		error = 0;
+		for (index = 0; index < spec->point_count && error == 0; index++) {
+			x = left + svg_shape_css_length(&spec->points[index][0], ref_w, zoom);
+			y = top + svg_shape_css_length(&spec->points[index][1], ref_h, zoom);
+			error = svg_shape_point(out, matrix, x, y, index == 0U ? SVG_POINT_BEGIN : 0);
+		}
+		if (error == 0 && out->count >= 3U)
+			out->points[out->count - 1U].closed = 1;
+		return error;
+	case CSS_SHAPE_PATH:
+		*rule = spec->evenodd ? SVG_EVENODD : SVG_NONZERO;
+		if (spec->path_data == NULL)
+			return 0;
+		return svg_shape_path(out, matrix, spec->path_data);
+	default:
+		return 0;
+	}
+}
+
+/* Draws an element clipped by a CSS basic shape. */
+static int
+svg_draw_shape_clipped(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style,
+	const struct css_shape *clip_shape,
+	float opacity,
+	int depth)
+{
+	struct svg_canvas layer;
+	struct svg_canvas mask;
+	struct svg_shape shape;
+	enum svg_rule rule;
+	int error;
+
+	if (!svg_layers_allowed(canvas, 2))
+		return 0;
+	error = canvas->sink->apart(&layer, canvas);
+	if (error != 0)
+		return error;
+	error = canvas->sink->apart(&mask, canvas);
+	if (error != 0) {
+		canvas->sink->drop(&layer);
+		return error;
+	}
+	error = svg_draw_node(&layer, element, matrix, style, depth);
+	memset(&shape, 0, sizeof(shape));
+	if (error == 0)
+		error = svg_clip_shape_build(canvas->run, element, style, clip_shape, matrix, &shape, &rule);
+	if (error == 0 && shape.count > 0U)
+		error = svg_fill(&mask, &shape, 0xffffffffU, 1.0f, rule);
+	free(shape.points);
+	if (error == 0)
+		error = canvas->sink->join(canvas, &layer, &mask, opacity);
+	canvas->sink->drop(&layer);
+	canvas->sink->drop(&mask);
+	return error;
+}
+
 /*
  * Draws an element through a clip path or a mask: the element is drawn on a
  * canvas of its own (through inner, its clip path, when it has both), the clip
@@ -9964,6 +10210,7 @@ svg_draw_clipped(
 	const struct svg_style *style,
 	const struct dom_element *clip,
 	const struct dom_element *inner,
+	const struct css_shape *inner_shape,
 	float opacity,
 	int depth)
 {
@@ -9998,11 +10245,13 @@ svg_draw_clipped(
 			return 0;
 	}
 	if (masks) {
-		cost = (inner != NULL ? 4UL : 2UL) * (unsigned long)canvas->width * (unsigned long)canvas->height;
+		cost = (inner != NULL || inner_shape != NULL ? 4UL : 2UL) * (unsigned long)canvas->width * (unsigned long)canvas->height;
 		if (cost > SVG_LAYER_PIXELS_MAX ||
 		    canvas->run->layer_pixels > SVG_LAYER_PIXELS_MAX - cost) {
 			if (inner != NULL)
-				return svg_draw_clipped(canvas, element, matrix, style, inner, NULL, opacity, depth);
+				return svg_draw_clipped(canvas, element, matrix, style, inner, NULL, NULL, opacity, depth);
+			if (inner_shape != NULL)
+				return svg_draw_shape_clipped(canvas, element, matrix, style, inner_shape, opacity, depth);
 			plain = *style;
 			plain.opacity *= opacity;
 			return svg_draw_node(canvas, element, matrix, &plain, depth);
@@ -10024,7 +10273,9 @@ svg_draw_clipped(
 
 	/* What is covered, under its own clip path first when there is a mask over it. */
 	if (inner != NULL)
-		error = svg_draw_clipped(&layer, element, matrix, style, inner, NULL, 1.0f, depth);
+		error = svg_draw_clipped(&layer, element, matrix, style, inner, NULL, NULL, 1.0f, depth);
+	else if (inner_shape != NULL)
+		error = svg_draw_shape_clipped(&layer, element, matrix, style, inner_shape, 1.0f, depth);
 	else
 		error = svg_draw_node(&layer, element, matrix, style, depth);
 
@@ -10476,7 +10727,18 @@ svg_draw_use(
 	placed = moved;
 	if (svg_transform_of(target, computed, own.font_size, &local))
 		svg_matrix_multiply(&placed, &moved, &local);
-	error = hidden ? 0 : svg_draw_faded(canvas, target, element, NULL, NULL, &placed, &own, style->opacity, depth + 1);
+	if (!hidden) {
+		const struct dom_element *target_clip;
+		const struct dom_element *target_mask;
+		const struct css_shape *target_shape;
+
+		target_clip = svg_effect_of(canvas->run, target, computed, "clip-path", "clipPath");
+		target_mask = canvas->run->clip_count > canvas->run->mask_count ? NULL : svg_effect_of(canvas->run, target, computed, "mask", "mask");
+		target_shape = (target_clip == NULL && computed != NULL && computed->clip_url == NULL) ? computed->clip_shape : NULL;
+		error = svg_draw_faded(canvas, target, element, target_clip, target_shape, target_mask, &placed, &own, style->opacity, depth + 1);
+	} else {
+		error = 0;
+	}
 	canvas->run->use_count--;
 	free(copy);
 	return error;
@@ -10524,6 +10786,7 @@ svg_draw_faded(
 	const struct dom_element *element,
 	const struct dom_element *use,
 	const struct dom_element *clip,
+	const struct css_shape *clip_shape,
 	const struct dom_element *mask,
 	const struct svg_matrix *matrix,
 	struct svg_style *style,
@@ -10544,13 +10807,19 @@ svg_draw_faded(
 	if (mask != NULL) {
 		/* The clip path, then the mask, then the opacity. */
 		style->opacity = 1.0f;
-		return svg_draw_clipped(canvas, element, matrix, style, mask, clip, opacity, depth);
+		return svg_draw_clipped(canvas, element, matrix, style, mask, clip, clip_shape, opacity, depth);
 	}
 
 	/* A clip path alone, then the opacity. */
 	if (clip != NULL) {
 		style->opacity = 1.0f;
-		return svg_draw_clipped(canvas, element, matrix, style, clip, NULL, opacity, depth);
+		return svg_draw_clipped(canvas, element, matrix, style, clip, NULL, NULL, opacity, depth);
+	}
+
+	/* A basic-shape clip-path, then the opacity. */
+	if (clip_shape != NULL) {
+		style->opacity = 1.0f;
+		return svg_draw_shape_clipped(canvas, element, matrix, style, clip_shape, opacity, depth);
 	}
 	/* Fades take at most half the picture's budget of layers, which keeps the rest for clips. */
 	if (opacity < 1.0f && canvas->run->fades < SVG_FADE_DEPTH && svg_needs_layer(element, style) &&
