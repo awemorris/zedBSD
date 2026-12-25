@@ -199,7 +199,7 @@ static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t 
 static void page_small_code(struct vm_heap *heap);
 static void page_heap_pressure(void *context);
 static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
-static void page_trace_boxes(struct vm_heap *heap, const struct layout_box *box, int depth);
+static void page_trace_boxes(struct vm_heap *heap, const struct layout_box **pending, const struct layout_box *box, unsigned depth);
 static void page_trace(struct vm_heap *heap, void *context);
 static void page_record_url(struct page *page);
 static void page_leave_heap(struct page *page);
@@ -642,22 +642,40 @@ page_trace_slot(
 		vm_heap_visit(heap, slot);
 }
 
-/* Marks the nodes of a box, the boxes after it and all below them; by value, so none of them moves. */
+/*
+ * Marks the nodes of a box, the boxes after it and all below them; by value, so none of them moves.  pending holds the boxes
+ * to go on with, depth of them from the callers.  A box's parent is not followed: one taken by a newer tree names a box there.
+ */
 static void
 page_trace_boxes(
 	struct vm_heap *heap,
+	const struct layout_box **pending,
 	const struct layout_box *box,
-	int depth)
+	unsigned depth)
 {
-	/* A tree deeper than the layout builds to has no more. */
-	if (depth > LAYOUT_DEPTH_MAX)
-		return;
+	const struct layout_box *child;
+	const struct layout_box *next;
+	unsigned base;
 
-	/* Each box's node, then those of the boxes in it. */
-	for (; box != NULL; box = box->next) {
+	/* Each box's node, then the boxes in it, then the ones after it. */
+	base = depth;
+	while (box != NULL) {
 		if (box->node != NULL)
 			vm_heap_mark(heap, &box->node->cell);
-		page_trace_boxes(heap, box->first_child, depth + 1);
+		child = box->first_child;
+		next = box->next;
+		if (child != NULL && next != NULL) {
+			if (depth < PAGE_TRACE_DEPTH) {
+				pending[depth++] = next;
+			} else {
+				/* Deeper than any layout is known to be: the stack takes the rest, and no box is left out. */
+				page_trace_boxes(heap, pending, child, depth);
+				child = NULL;
+			}
+		}
+		box = child != NULL ? child : next;
+		if (box == NULL && depth > base)
+			box = pending[--depth];
 	}
 }
 
@@ -729,12 +747,14 @@ page_trace(
 
 	/*
 	 * The nodes of the page's layout, and of the one before it while a new one is made: the input and the caret look for
-	 * places in the tree that stands also after a script took nodes out of the document, until the next layout.
+	 * places in the tree that stands also after a script took nodes out of the document, until the next layout.  While
+	 * the document has the shape the layout was made of, it holds them all itself.  (A previous tree some boxes were taken
+	 * from has not all of its own any more: it is not read again, and goes even when the new layout fails.)
 	 */
-	if (page->laid_out)
-		page_trace_boxes(heap, page->layout.root, 0);
+	if (page->laid_out && page->laid_out_shape != page->document->shape_generation)
+		page_trace_boxes(heap, page->trace_pending, page->layout.root, 0U);
 	if (page->previous_laid_out)
-		page_trace_boxes(heap, page->previous_layout.root, 0);
+		page_trace_boxes(heap, page->trace_pending, page->previous_layout.root, 0U);
 }
 
 /*
@@ -2645,6 +2665,7 @@ page_layout_run(
 	int patched;
 	int gated;
 	int frames_moved;
+	uint32_t shape;
 
 	/* A failed rebuild must leave the generations of the prior complete layout's images and judged elements intact. */
 	old_laid_out_images = page->laid_out_images;
@@ -2859,6 +2880,7 @@ page_layout_run(
 
 	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
 	page->motions_none = 0;
+	shape = page->document->shape_generation;
 	started = wb_stats_now_us();
 	error = page_lend(page, page_layout_work, &args);
 	wb_stats_add(WB_STAT_LAYOUT_US, wb_stats_now_us() - started);
@@ -2881,6 +2903,7 @@ page_layout_run(
 	page_child_tree_settle(page);
 
 	/* Only a complete layout advances observable generation and geometry caches. */
+	page->laid_out_shape = shape;
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
 	page_frames_fonts_unpainted(page, page->document, &page->layout);
@@ -3954,7 +3977,7 @@ page_svg_references_mark(
 
 /*
  * Collects the elements of the boxes a tree lists for their masks, sorted by address (a pseudo-element's box has its
- * element's).  A tree keeps no node alive, so the addresses are only compared with those of nodes of the document.
+ * element's).  The addresses are only compared with those of nodes of the document.
  */
 static int
 page_mask_owners(
