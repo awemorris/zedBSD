@@ -25,6 +25,8 @@
  * directory could not zero is passed over, and costs one failed call.
  *
  *   fat-data           a bad whole sector of a file
+ *   fat-lines-thrice   a shutdown writes every line of lines that fail three times
+ *   fat-files-thrice   the same for files whose pages fail three times
  *   fat-tail           a bad last, partial sector of a file
  *   fat-shared         a bad sector of a file beside a directory in one line
  *   fat-stale-through  a new file over bad sectors, with old bytes all around
@@ -74,7 +76,18 @@
 /* The sector where the data of the volume begins, past the tables. */
 #define TEST_DATA_SECTOR	2018U
 
+/* A sector far past every file of the scenarios. */
+#define TEST_FREE_SECTOR	100000U
+
+/* The files of fat-files-thrice, of one page each. */
+#define TEST_PAGE_FILES		40U
+#define TEST_PAGE_BYTES		4096U
+
 static void scenario_fat_data(void);
+static void scenario_fat_lines_thrice(void);
+static void scenario_fat_files_thrice(void);
+static unsigned shutdown_until_done(void);
+static void write_dirty_pages(void);
 static void scenario_fat_tail(void);
 static void scenario_fat_shared(void);
 static void scenario_fat_stale_through(void);
@@ -130,9 +143,15 @@ static struct file *stopped_files[TEST_STOPPED_FILES];
 /* Whether the pass over the pages fsynced those files. */
 static unsigned stopped_fsyncs_run;
 
+/* The files of fat-files-thrice and whether each still has its page to write. */
+static struct file *page_files[TEST_PAGE_FILES];
+static unsigned char page_dirty[TEST_PAGE_FILES];
+
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
 	{ "fat-data", scenario_fat_data },
+	{ "fat-lines-thrice", scenario_fat_lines_thrice },
+	{ "fat-files-thrice", scenario_fat_files_thrice },
 	{ "fat-tail", scenario_fat_tail },
 	{ "fat-shared", scenario_fat_shared },
 	{ "fat-stale-through", scenario_fat_stale_through },
@@ -1322,4 +1341,132 @@ scenario_fat_stopped_fsync(void)
 	fail_cost = 0;
 	for (n = 0; n < TEST_STOPPED_FILES; n++)
 		fat_done(stopped_files[n]);
+}
+
+/*
+ * Plays init: one preparation after another until one passes, 5 seconds apart
+ * for 12, then a minute apart.  Answers how many there were.
+ */
+static unsigned
+shutdown_until_done(void)
+{
+	unsigned tries;
+
+	for (tries = 1; tries < 100; tries++) {
+		if (system_shutdown_prepare() == 0)
+			break;
+		pass_time(kern_ms_to_ticks(tries <= 12 ? 5000 : 60000));
+	}
+	printf("%u preparations\n", tries);
+	return tries;
+}
+
+/*
+ * Lines of the cache left dirty by writes that failed, one sector of each
+ * failing three times: the shutdown goes on until every line is written.
+ */
+static void
+scenario_fat_lines_thrice(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	uint64_t at;
+	unsigned tries;
+	unsigned n;
+
+	volume_mount();
+	ANSWER(mount_sync_all(), 0);
+	kern_memset(data, 0x5c, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	fail_cost = kern_ms_to_ticks(6000);
+	for (n = 0; n < 20U; n++) {
+		at = TEST_FREE_SECTOR + (uint64_t)n * 4U * TEST_LINE_BLOCKS;
+		bad(at, 4);
+		ANSWER(disk_write_context(volume_disk, at, 1, data, &context), EIO);
+	}
+
+	tries = shutdown_until_done();
+	CHECK(tries == 10);
+	for (n = 0; n < 20U; n++)
+		CHECK(image[(TEST_FREE_SECTOR + (uint64_t)n * 4U * TEST_LINE_BLOCKS) * TEST_SECTOR] == 0x5c);
+	CHECK(!volume->m_shutdown.gave_up && stops_said == 0);
+}
+
+/* The pages of the volume's files still to be written. */
+uint64_t
+vm_object_mount_dirty_pages(
+	struct mount *mount)
+{
+	uint64_t left;
+	unsigned n;
+
+	left = 0;
+	if (mount != volume)
+		return left;
+	for (n = 0; n < TEST_PAGE_FILES; n++)
+		left += page_dirty[n];
+	return left;
+}
+
+/* Writes the dirty pages of the files, as the pass over a mount's pages does. */
+static void
+write_dirty_pages(void)
+{
+	unsigned n;
+	int error;
+	int barrier;
+
+	pages_error = 0;
+	for (n = 0; n < TEST_PAGE_FILES; n++) {
+		if (!page_dirty[n])
+			continue;
+		error = fat_put(page_files[n], TEST_PAGE_BYTES, 0xb2);
+		if (error == 0)
+			page_dirty[n] = 0;
+		barrier = page_files[n]->f_ops->fsync(page_files[n]);
+		if (error == 0)
+			error = barrier;
+		if (pages_error == 0)
+			pages_error = error;
+		if (shutdown_limit_file(volume, error))
+			return;
+	}
+}
+
+/*
+ * Forty files of one page, a sector of each failing three times: the shutdown
+ * goes on until every page is written.
+ */
+static void
+scenario_fat_files_thrice(void)
+{
+	static uint64_t at[TEST_PAGE_FILES];
+	char name[16] = "f00.dat";
+	unsigned tries;
+	unsigned n;
+
+	volume_mount();
+	for (n = 0; n < TEST_PAGE_FILES; n++) {
+		name[1] = (char)('0' + n / 10U);
+		name[2] = (char)('0' + n % 10U);
+		page_files[n] = fat_open(name, 1);
+		CHECK(fat_put(page_files[n], TEST_PAGE_BYTES, 0xa1) == 0);
+		ANSWER(mount_sync_all(), 0);
+		at[n] = fat_find(0xa1) + 3U;
+		CHECK(fat_put(page_files[n], TEST_PAGE_BYTES, 0xa3) == 0);
+		ANSWER(mount_sync_all(), 0);
+	}
+	for (n = 0; n < TEST_PAGE_FILES; n++) {
+		bad(at[n], 4);
+		page_dirty[n] = 1;
+	}
+	in_pages = write_dirty_pages;
+	pages_stay = 1;
+	fail_cost = kern_ms_to_ticks(1000);
+
+	tries = shutdown_until_done();
+	CHECK(tries < 100);
+	for (n = 0; n < TEST_PAGE_FILES; n++)
+		CHECK(!page_dirty[n] && image[at[n] * TEST_SECTOR] == 0xb2);
+	CHECK(!volume->m_shutdown.gave_up && stops_said == 0);
 }

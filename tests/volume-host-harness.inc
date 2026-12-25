@@ -139,6 +139,8 @@ static void (*during_wait)(void);
 
 /* What happens while a sync writes the volume's pages the next time (NULL: nothing). */
 static void (*in_pages)(void);
+static int pages_stay;		/* runs it in every page phase, not once */
+static int pages_error;		/* what the page phase answers */
 
 /* Whether a sync is to run while the next line about a stop is logged. */
 static int sync_in_log;
@@ -185,8 +187,9 @@ static uint64_t ticks;
 static char path_buffer[KERN_PATH_BUFFER_BYTES];
 
 /*
- * The bad sectors, by their block on volume_disk; the errno a request for
- * one gets; whether a read of one fails as well; and how many ticks a failed
+ * The bad sectors, by their block on volume_disk, 1 for one bad for ever and
+ * more for one that fails that number of requests less one; the errno a request
+ * for one gets; whether a read of one fails as well; and how many ticks a failed
  * write takes.
  */
 static uint8_t bad_sectors[TEST_BAD_SECTORS];
@@ -388,8 +391,16 @@ touches_bad(
 	/* Looks at each of the request's sectors the table covers. */
 	for (index = 0; index < bio->b_block_count; index++) {
 		sector = bio->b_mapped_block - partition_shift + index;
-		if (sector < TEST_BAD_SECTORS && bad_sectors[sector] != 0)
-			return 1;
+		if (sector >= TEST_BAD_SECTORS || bad_sectors[sector] == 0)
+			continue;
+
+		/* The first one met counts the request, if it is bad only so often. */
+		if (bad_sectors[sector] > 1) {
+			bad_sectors[sector]--;
+			if (bad_sectors[sector] == 1)
+				bad_sectors[sector] = 0;
+		}
+		return 1;
 	}
 
 	/* None of them. */
@@ -574,9 +585,10 @@ vm_object_sync_mount_buffer(
 	run = in_pages;
 	if (mountp != volume || run == NULL)
 		return 0;
-	in_pages = NULL;
+	if (!pages_stay)
+		in_pages = NULL;
 	run();
-	return 0;
+	return pages_error;
 }
 
 /*

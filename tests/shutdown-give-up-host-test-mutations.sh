@@ -31,6 +31,7 @@ MOUNT=src/kern/vfs/mount.c
 SHUTDOWN=src/kern/shutdown.c
 WRITEBACK=src/kern/block/writeback.c
 OBJECTS=src/kern/vm/object-sync.c
+BUF_LAYER=src/kern/block/buf.c
 DISK_LAYER=src/kern/block/disk.c
 survived=0
 n=0
@@ -40,7 +41,7 @@ mkdir -p "$TREE/src/kern/vfs" "$TREE/src/kern/block" "$TREE/src/kern/vm"
 cp -R "$ROOT/include" "$TREE/include"
 for file in "$LIMIT" "$MOUNT" "$SHUTDOWN" "$WRITEBACK" "$OBJECTS" \
     src/kern/vm/object-internal.h src/kern/vm/reclaim-internal.h \
-    src/kern/block/io.c src/kern/block/disk.c; do
+    src/kern/block/io.c src/kern/block/disk.c src/kern/block/buf.c; do
 	cp "$ROOT/$file" "$TREE/$file"
 done
 
@@ -109,6 +110,37 @@ mutate_disk() {
 	cp "$ROOT/$DISK_LAYER" "$TREE/$DISK_LAYER"
 }
 
+# mutate_bad ID SUITE FILE PERL-EXPRESSION SCENARIO: applies the expression to
+# the copy of FILE (the limit or the buffer cache), and expects SCENARIO of
+# tests/SUITE-bad-sector-host-test.c to fail.
+mutate_bad() {
+	id=$1
+	suite=$2
+	file=$3
+	scenario=$5
+	n=$((n + 1))
+	perl -0pi -e "$4" "$TREE/$file"
+	if cmp -s "$ROOT/$file" "$TREE/$file"; then
+		echo "$id: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	LIMIT_C=$TREE/$LIMIT BUF=$TREE/$BUF_LAYER \
+	    sh "$ROOT/tests/$suite-bad-sector-host-test.sh" "$WORK/$id" "$scenario" >"$WORK/$id.log" 2>&1
+	if grep -q "^BUILD FAILED" "$WORK/$id.log"; then
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+	elif grep -q "^$scenario: FAIL" "$WORK/$id.log"; then
+		echo "$id: KILLED ($scenario)"
+	else
+		echo "$id: SURVIVED"
+		survived=$((survived + 1))
+	fi
+
+	# Puts the copy back for the next mutation.
+	cp "$ROOT/$file" "$TREE/$file"
+}
+
 run_test base || {
 	echo "unmutated sources fail"
 	cat "$WORK/base.log"
@@ -122,7 +154,7 @@ mutate no-final-after-failure "$SHUTDOWN" 's/if \(mount_sync_final != NULL\) \{/
 mutate progress-or-equal "$LIMIT" 's/left < limit->least/left <= limit->least/' \
     pass:quick-failure pass:quick-flush pass:progress pass:no-stop pass:late-reads pass:long-gaps
 # What the volume wrote since is not looked at.
-mutate progress-ignored "$LIMIT" 's/if \(left < limit->least\)/if (limit->failed == 0)/' \
+mutate progress-ignored "$LIMIT" 's/if \(left < limit->least \|\| lines < limit->least_lines\)/if (limit->failed == 0)/' \
     pass:progress pass:writing-again-kept pass:each-once-slow pass:each-once pass:each-once-few \
     pass:advanced-then-broken objects:each-once objects:advanced-then-broken
 # A gap counts however long it is.
@@ -201,6 +233,24 @@ mutate success-not-accounted "$LIMIT" 's/\t(\/\* Success or not[^\n]*\n)\tcounte
 mutate counted-after-give-up "$LIMIT" 's/(\tif \(limit->gave_up\) \{\n)\t\tpending = 0;\n/$1\t\tlimit->failing += pending;\n\t\tpending = 0;\n/' \
     pass:passing-then-broken objects:passing-then-broken
 # The disk layer reports no request.
+# The lines of the buffer cache are not looked at.
+mutate lines-not-counted "$LIMIT" 's/lines = buf_dirty_lines\(mount->m_disk\);/lines = 0;/' \
+    pass:lines-after-pages objects:lines-after-pages
+mutate_bad lines-not-counted-ufs ufs "$LIMIT" 's/lines = buf_dirty_lines\(mount->m_disk\);/lines = 0;/' lines-once
+mutate_bad lines-not-counted-fat fat "$LIMIT" 's/lines = buf_dirty_lines\(mount->m_disk\);/lines = 0;/' \
+    fat-lines-thrice
+# As many lines as before count as fewer.
+mutate lines-or-equal "$LIMIT" 's/lines < limit->least_lines/lines <= limit->least_lines/' \
+    pass:lines-in-turn pass:quick-failure pass:no-stop
+# The lines are not counted anew when fewer pages are left.
+mutate lines-kept-past-pages "$LIMIT" 's/limit->least_lines = lines;\n\t\tlimit->advanced/if (lines < limit->least_lines)\n\t\t\tlimit->least_lines = lines;\n\t\tlimit->advanced/' \
+    pass:lines-after-pages
+# The fewest lines follow every count.
+mutate lines-follow "$LIMIT" 's/\n\tif \(limit->advanced != round_number\)/\n\tlimit->least_lines = lines;\n\tif (limit->advanced != round_number)/' \
+    pass:lines-in-turn
+# The lines of the whole disk are counted, a neighbour's too.
+mutate_bad lines-of-the-leaf ufs "$BUF_LAYER" 's/if \(buffer->b_block \+ buffer->b_block_count <= start\)\n\t\t\tcontinue;\n\t\tif \(buffer->b_block >= end\)\n\t\t\tcontinue;\n\t\tcount\+\+;/count++;/' \
+    lines-of-the-range
 mutate_disk bio-not-reported 's/shutdown_limit_request\(bio->b_submitted, error\);\n/;\n/'
 # The disk layer reports only the failed ones.
 mutate_disk bio-success-not-reported 's/if \(shutdown_limit_request != NULL\)/if (error != 0 \&\& shutdown_limit_request != NULL)/'
@@ -288,7 +338,7 @@ mutate rest-keeps-failing "$LIMIT" 's/limit->failing = 0;\n\t\treturn JUDGED_RES
 mutate rest-walks-on "$LIMIT" 's/return JUDGED_REST;/return 0;/' \
     pass:advanced-then-broken objects:advanced-then-broken
 # The first failure counts as progress.
-mutate first-advances "$LIMIT" 's/(limit->least = left;\n)\t\treturn 0;\n/$1\t\tlimit->advanced = round_number;\n/' \
+mutate first-advances "$LIMIT" 's/(limit->least_lines = lines;\n)\t\treturn 0;\n/$1\t\tlimit->advanced = round_number;\n/' \
     pass:slow-recovery pass:slow-recovery-flush pass:short-slow-recovery pass:told-once pass:long-single
 # A volume that wrote on is taken as written.
 mutate rest-is-written "$LIMIT" 's/over == JUDGED_GIVEN_UP/over != 0/' \

@@ -62,6 +62,8 @@ struct shutdown_limit {
 	uint64_t waiting;
 	/* The fewest pages it had left at a failure, those given up included. */
 	uint64_t least;
+	/* The fewest dirty lines its disk had since it had that few pages. */
+	uint64_t least_lines;
 	/* The pages it had given up before the first preparation. */
 	uint64_t dropped_before;
 	/* The limit, in milliseconds, its time was counted against. */

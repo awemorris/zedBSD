@@ -57,6 +57,10 @@
  *   short-slow-recovery slow-recovery with a limit of 60 s: given up the same,
  *                       although the disk comes back
  *   short-recovered     a long request that ends in success, limit 60 s
+ *   lines-in-turn       a count of lines that goes down and up again is no progress
+ *   lines-after-pages   the lines are counted anew once fewer pages are left
+ *   dead-times-one-6    one file that times out for ever is given up: 6 s a failure
+ *                       (also -30 and -90, and dead-times-40-* with 40 files)
  *   short-after-long    a long limit leaves nothing to a short one
  *   short-after-long-stuck  and nothing to one that writes nothing at all
  *   recovered-kept      recovered flushes do not give up a volume where nothing failed since
@@ -195,6 +199,7 @@ struct volume {
 	uint64_t foreign_ms;	/* how long another thread's failing request takes after it */
 	unsigned parallel;	/* how many bad pages are written at the same time */
 	unsigned alongside;	/* requests that succeed, a second apart, before a bad page's ends */
+	unsigned lines;		/* the dirty lines the buffer cache says the disk has */
 	int flush_error;
 	uint64_t flush_ms;
 	int flush_recovers;	/* the failed flush is made good within the same sync */
@@ -1573,6 +1578,114 @@ flush_after_progress(void)
 	CHECK(volumes[TEST_ONE].stops == 0 && told == 0);
 }
 
+/*
+ * A flush that fails at once for ever, with lines that go from 4 to 5 and back:
+ * none of it is progress, so the 13th preparation gives the volume up.
+ */
+static void
+lines_in_turn(void)
+{
+	unsigned tries;
+
+	add(TEST_ONE, "one", 0);
+	volumes[TEST_ONE].flush_error = EIO;
+	for (tries = 1; tries <= 20; tries++) {
+		volumes[TEST_ONE].lines = tries % 2U != 0 ? 4U : 5U;
+		if (system_shutdown_prepare() == 0)
+			break;
+		now_ms += 5000;
+	}
+
+	CHECK(tries == 13);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+/*
+ * The second preparation writes the pages while the lines grow, so the lines
+ * are counted from there: the third, with fewer of them, is still progress,
+ * and the fourth, with as many, is not.
+ */
+static void
+lines_after_pages(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 5, 1);
+	volumes[TEST_ONE].page[0].once = 1;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].lines = 1;
+	CHECK(system_shutdown_prepare() == EIO);
+
+	now_ms += 5000;
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	volumes[TEST_ONE].flush_ms = 70000;
+	volumes[TEST_ONE].lines = 10;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(!GAVE_UP(TEST_ONE) && dirty(TEST_ONE) == 0);
+
+	now_ms += 5000;
+	volumes[TEST_ONE].lines = 5;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(!GAVE_UP(TEST_ONE));
+
+	now_ms += 5000;
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+/* So many files that all time out for ever: given up after so many seconds. */
+static void
+dead_files(
+	unsigned count,
+	uint64_t ms,
+	unsigned seconds)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, count, count);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = ms;
+
+	(void)shut_down(0);
+
+	CHECK((now_ms - first_prepare_ms) / 1000U == seconds);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+static void
+dead_times_one_6(void)
+{
+	dead_files(1, 6000, 61);
+}
+
+static void
+dead_times_one_30(void)
+{
+	dead_files(1, 30000, 65);
+}
+
+static void
+dead_times_one_90(void)
+{
+	dead_files(1, 90000, 90);
+}
+
+static void
+dead_times_40_6(void)
+{
+	dead_files(40, 6000, 65);
+}
+
+static void
+dead_times_40_30(void)
+{
+	dead_files(40, 30000, 65);
+}
+
+static void
+dead_times_40_90(void)
+{
+	dead_files(40, 90000, 90);
+}
+
 /* A scenario by name, and whether it runs over the kernel's page write-back too. */
 struct scenario {
 	const char *name;
@@ -1609,6 +1722,14 @@ static const struct scenario scenarios[] = {
 	{ "short-revoked-late", short_revoked_late, 1 },
 	{ "short-slow-recovery", short_slow_recovery, 1 },
 	{ "short-recovered", short_recovered, 1 },
+	{ "lines-in-turn", lines_in_turn, 1 },
+	{ "lines-after-pages", lines_after_pages, 1 },
+	{ "dead-times-one-6", dead_times_one_6, 1 },
+	{ "dead-times-one-30", dead_times_one_30, 1 },
+	{ "dead-times-one-90", dead_times_one_90, 1 },
+	{ "dead-times-40-6", dead_times_40_6, 1 },
+	{ "dead-times-40-30", dead_times_40_30, 1 },
+	{ "dead-times-40-90", dead_times_40_90, 1 },
 	{ "short-after-long", short_after_long, 1 },
 	{ "short-after-long-stuck", short_after_long_stuck, 1 },
 	{ "recovered-kept", recovered_kept, 1 },
@@ -1884,6 +2005,15 @@ shut_down(
 	printf("the shutdown took %u tries and %llu ms\n", tries,
 	       (unsigned long long)(now_ms - first_prepare_ms));
 	return tries;
+}
+
+/* A disk's dirty lines of the buffer cache, as many as the scenario says. */
+uint64_t
+buf_dirty_lines(
+	struct disk *disk)
+{
+	CHECK(disk >= disks && disk < disks + TEST_DISKS);
+	return volumes[disk - disks].lines;
 }
 
 /* The disk a mount is on. */

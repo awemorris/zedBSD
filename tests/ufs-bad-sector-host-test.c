@@ -104,6 +104,13 @@
  *   stop-slow         tries of a slow disk are spaced from the end of the last one
  *   line-shutdown-limit  a shutdown gives up a volume whose flush times out for ever
  *   line-shutdown-bio  a shutdown is charged the time of failures, not of successes beside them
+ *   lines-once         a shutdown writes every line of lines that each fail once
+ *   lines-once-many    the same with three times as many
+ *   lines-dead         lines that time out for ever are given up: 6 s a failure
+ *   lines-dead-30      the same, 30 s a failure
+ *   lines-dead-90      the same, 90 s a failure
+ *   lines-dead-content  the same for lines of files that fail with EIO
+ *   lines-of-the-range  the count of a disk's dirty lines leaves a neighbour's out
  *   close-discards-ranges  a journal that goes without a commit writes nothing of its changes
  *   left-slow  slow bad lines ahead of a good one
  *   left-timeout  lines that time out stop nothing behind them
@@ -220,6 +227,18 @@ static void scenario_stop_refused(void);
 static void scenario_stop_slow(void);
 static void scenario_line_shutdown_limit(void);
 static void scenario_line_shutdown_bio(void);
+static void scenario_lines_once(void);
+static void scenario_lines_once_many(void);
+static void scenario_lines_dead(void);
+static void scenario_lines_dead_30(void);
+static void scenario_lines_dead_90(void);
+static void scenario_lines_dead_content(void);
+static void scenario_lines_of_the_range(void);
+static uint64_t spread_line(unsigned n);
+static void leave_bad_lines(unsigned count, uint64_t owner, int times);
+static unsigned shutdown_until_done(void);
+static void lines_pass_once(unsigned count, unsigned tries_expected);
+static void lines_given_up(uint64_t owner, unsigned cost_ms, unsigned tries_expected, unsigned seconds);
 static void scenario_close_discards_ranges(void);
 static void scenario_left_slow(void);
 static void scenario_left_timeout(void);
@@ -387,6 +406,13 @@ static const struct scenario scenarios[] = {
 	{ "stop-slow", scenario_stop_slow },
 	{ "line-shutdown-limit", scenario_line_shutdown_limit },
 	{ "line-shutdown-bio", scenario_line_shutdown_bio },
+	{ "lines-once", scenario_lines_once },
+	{ "lines-once-many", scenario_lines_once_many },
+	{ "lines-dead", scenario_lines_dead },
+	{ "lines-dead-30", scenario_lines_dead_30 },
+	{ "lines-dead-90", scenario_lines_dead_90 },
+	{ "lines-dead-content", scenario_lines_dead_content },
+	{ "lines-of-the-range", scenario_lines_of_the_range },
 	{ "close-discards-ranges", scenario_close_discards_ranges },
 	{ "left-slow", scenario_left_slow },
 	{ "left-timeout", scenario_left_timeout },
@@ -3198,6 +3224,162 @@ scenario_line_shutdown_bio(void)
 	CHECK(shutdown_limit_file(volume, ETIMEDOUT) == 1);
 	CHECK(volume->m_shutdown.failing - before < 100);
 	shutdown_limit_end();
+}
+
+/* The block where line n of the lines spread four apart begins. */
+static uint64_t
+spread_line(
+	unsigned n)
+{
+	return TEST_LINE + (uint64_t)n * 4U * TEST_LINE_BLOCKS;
+}
+
+/* Leaves lines of the cache dirty, each with one sector bad for so many times. */
+static void
+leave_bad_lines(
+	unsigned count,
+	uint64_t owner,
+	int times)
+{
+	unsigned n;
+	uint64_t at;
+
+	for (n = 0; n < count; n++) {
+		at = spread_line(n);
+		put_block(at, owner, 7);
+		bad(at, times);
+	}
+}
+
+/*
+ * Plays init: one preparation after another until one passes, 5 seconds apart
+ * for 12, then a minute apart.  Answers how many there were.
+ */
+static unsigned
+shutdown_until_done(void)
+{
+	unsigned tries;
+
+	for (tries = 1; tries < 100; tries++) {
+		if (system_shutdown_prepare() == 0)
+			break;
+		pass_time(kern_ms_to_ticks(tries <= 12 ? 5000 : 60000));
+	}
+	printf("%u preparations\n", tries);
+	return tries;
+}
+
+/* Lines that each fail once, after 6 seconds: every one is written. */
+static void
+lines_pass_once(
+	unsigned count,
+	unsigned tries_expected)
+{
+	unsigned n;
+	unsigned tries;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	leave_bad_lines(count, 0, 2);
+	fail_cost = kern_ms_to_ticks(6000);
+
+	tries = shutdown_until_done();
+	CHECK(tries == tries_expected);
+	for (n = 0; n < count; n++)
+		CHECK(image_byte(spread_line(n)) == 7);
+	CHECK(!volume->m_shutdown.gave_up && stops_said == 0);
+}
+
+static void
+scenario_lines_once(void)
+{
+	lines_pass_once(20, 11);
+}
+
+static void
+scenario_lines_once_many(void)
+{
+	lines_pass_once(60, 31);
+}
+
+/* Forty lines that fail for ever: the volume is given up. */
+static void
+lines_given_up(
+	uint64_t owner,
+	unsigned cost_ms,
+	unsigned tries_expected,
+	unsigned seconds)
+{
+	uint64_t began;
+	uint64_t spent;
+	unsigned tries;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	leave_bad_lines(40, owner, 1);
+	bad_errno = owner == 0 ? ETIMEDOUT : EIO;
+	fail_cost = kern_ms_to_ticks(cost_ms);
+
+	began = ticks;
+	tries = shutdown_until_done();
+	spent = kern_ticks_to_ms(ticks - began);
+	printf("%llu ms\n", (unsigned long long)spent);
+	CHECK(tries == tries_expected);
+	CHECK(spent / 1000U == seconds);
+	CHECK(volume->m_shutdown.gave_up && stops_said == 1);
+}
+
+static void
+scenario_lines_dead(void)
+{
+	lines_given_up(0, 6000, 6, 67);
+}
+
+static void
+scenario_lines_dead_30(void)
+{
+	lines_given_up(0, 30000, 2, 95);
+}
+
+static void
+scenario_lines_dead_90(void)
+{
+	lines_given_up(0, 90000, 1, 180);
+}
+
+static void
+scenario_lines_dead_content(void)
+{
+	lines_given_up(99, 6000, 4, 75);
+}
+
+/*
+ * Two partitions of one disk, each with dirty lines: a partition's count has
+ * its own lines alone, and the disk's has both.
+ */
+static void
+scenario_lines_of_the_range(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	struct disk *first;
+	struct disk *second;
+	unsigned n;
+
+	first = partition("sda1", 1024, 1024);
+	second = partition("sda2", 2048, 1024);
+	kern_memset(data, 7, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	for (n = 0; n < 3; n++)
+		CHECK(disk_write_context(first, (uint64_t)n * 4U * TEST_LINE_BLOCKS, 1, data, &context) == 0);
+	for (n = 0; n < 5; n++)
+		CHECK(disk_write_context(second, (uint64_t)n * 4U * TEST_LINE_BLOCKS, 1, data, &context) == 0);
+
+	CHECK(buf_dirty_lines(first) == 3);
+	CHECK(buf_dirty_lines(second) == 5);
+	CHECK(buf_dirty_lines(volume_disk) == 8);
+	ANSWER(buf_sync(volume_disk), 0);
+	CHECK(buf_dirty_lines(volume_disk) == 0);
 }
 
 /* Forgets the mounts and mounts the volume again, as after a reboot. */

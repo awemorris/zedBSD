@@ -29,15 +29,15 @@
  * ENOMEM too.
  *
  * A volume is judged after its sync, and after each file that failed.  A volume
- * that reaches the limit is given up only if it left no fewer pages in this
+ * that reaches the limit is given up only if it did not advance in this
  * preparation.  One that did starts its time again, and the rest of its files
  * wait for the next preparation: files that fail once each and pass at the
  * next try are all written, however many they are.
  *
- * Only the dirty pages of files, with those given up, tell that a volume
- * writes on.  The lines of the buffer cache (metadata, the small ends of
- * files) are not counted, so a volume that only writes those is taken as
- * writing nothing more.
+ * Progress is fewer dirty pages of files, those given up included, or as few
+ * with fewer dirty lines of the buffer cache; when the pages reach a new
+ * least, the lines are counted from there.  A line written and dirtied over
+ * again is no progress.
  *
  * A preparation that lasts is said on the screen by a thread made for it, so
  * that nobody takes the machine as stopped and turns it off: 5 s after it
@@ -65,11 +65,13 @@
 /*
  * The parts a kernel may be built without.
  *
- * A kernel without threads measures nothing, and one without the page
- * write-back counts no dirty page; every call site tests the symbol first.
+ * A kernel without threads measures nothing, one without the page write-back
+ * counts no dirty page, and one without the buffer cache no dirty line; every
+ * call site tests the symbol first.
  */
 extern struct thread *thread_current(void) __attribute__((weak));
 extern uint64_t vm_object_mount_dirty_pages(struct mount *) __attribute__((weak));
+extern uint64_t buf_dirty_lines(struct disk *) __attribute__((weak));
 
 /*
  * The thread that prepares the shutdown, NULL while none does.
@@ -538,8 +540,8 @@ preparing(
 
 /*
  * Charges a volume what failed since the last look.  Past its time, it starts
- * again with a volume that left fewer pages in this preparation, and gives up
- * one that did not.
+ * again with a volume that advanced in this preparation, and gives up one that
+ * did not.
  */
 static int
 judge(
@@ -587,7 +589,7 @@ judge(
 
 /*
  * Counts what a volume has left to write, with what it gave up, and tells
- * whether it left fewer pages in this preparation; its waiting ends if so.
+ * whether it advanced in this preparation; its waiting ends if so.
  */
 static int
 note_progress(
@@ -595,21 +597,30 @@ note_progress(
 	struct shutdown_limit *limit)
 {
 	uint64_t left;
+	uint64_t lines;
 
 	/* What it gave up is still not written. */
 	left = atomic_u64_load_acquire(&mount->m_pages_dropped) - limit->dropped_before;
 	if (vm_object_mount_dirty_pages != NULL)
 		left += vm_object_mount_dirty_pages(mount);
 
+	/* The lines of the buffer cache still to be written. */
+	lines = 0;
+	if (buf_dirty_lines != NULL && mount->m_disk != NULL)
+		lines = buf_dirty_lines(mount->m_disk);
+
 	/* The first failure only notes what is left; there is nothing to compare it with. */
 	if (limit->failed == 0) {
 		limit->least = left;
+		limit->least_lines = lines;
 		return 0;
 	}
 
-	/* Fewer than ever before: it advanced in this preparation. */
-	if (left < limit->least) {
-		limit->least = left;
+	/* Fewer pages than ever before, or fewer lines since: it advanced in this preparation. */
+	if (left < limit->least || lines < limit->least_lines) {
+		if (left < limit->least)
+			limit->least = left;
+		limit->least_lines = lines;
 		limit->advanced = round_number;
 	}
 	if (limit->advanced != round_number)

@@ -19,6 +19,7 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 TREE=${TREE:-$ROOT}
 BUF=${BUF:-$TREE/src/kern/block/buf.c}
+LIMIT_C=${LIMIT_C:-$TREE/src/kern/vfs/shutdown-limit.c}
 DISK=${DISK:-$TREE/src/kern/block/disk.c}
 UFS=${UFS:-$TREE/src/kern/fs/ufs.c}
 OBJECT_IO=${OBJECT_IO:-$TREE/src/kern/vm/object-io.c}
@@ -75,7 +76,7 @@ if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     "$TREE/src/kern/block/io.c" "$TREE/src/kern/vfs/mount.c" \
     "$TREE/src/kern/vfs/inode.c" "$TREE/src/kern/vfs/file.c" \
     "$TREE/src/kern/vfs/namecache.c" "$TREE/src/kern/vfs/quota.c" \
-    "$TREE/src/kern/shutdown.c" "$TREE/src/kern/vfs/shutdown-limit.c" \
+    "$TREE/src/kern/shutdown.c" "$LIMIT_C" \
     "$ROOT/tests/ufs-bad-sector-host-test.c" \
     -o "$WORK/test" >"$WORK/build.log" 2>&1; then
 	echo "BUILD FAILED (see $WORK/build.log)"
