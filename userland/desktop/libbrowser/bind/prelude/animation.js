@@ -1515,7 +1515,7 @@
       }
       return shownText(prop, value);
     }
-    // ---- registered custom properties (CSS.registerProperty and @property): an unset one reads as its initial value.
+    // ---- registered custom properties (CSS.registerProperty): the engine keeps the registrations; the names are noted to refuse a second one.
     var registered = {};
     function domError(message, name) { return new DOMException(message, name); }
     var SYNTAX_RE = /^\*$|^\s*(<[a-z-]+>[+#]?|[A-Za-z_][\w-]*)(\s*\|\s*(<[a-z-]+>[+#]?|[A-Za-z_][\w-]*))*\s*$/;
@@ -1540,31 +1540,8 @@
         if (OBJECT_HAS_OWN(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
         if (typeof native.registerProperty === 'function' && !native.registerProperty(name, syntax, inherits, initial === null ? undefined : initial))
           throw domError('The initial value does not match the syntax', 'SyntaxError');
-        registered[name] = { syntax: syntax, inherits: inherits, initial: initial };
+        registered[name] = true;
       });
-    }
-    function findPropertyRule(rules, name) {
-      var j, rule, found;
-      for (j = rules.length - 1; j >= 0; j--) {
-        rule = rules[j];
-        if (!rule) continue;
-        if (rule.type === 0 && rule.constructor && rule.constructor.name === 'CSSPropertyRule' && rule.name === name) return rule;
-        if (rule.cssRules && rule.type !== 7) {
-          found = findPropertyRule(rule.cssRules, name);
-          if (found) return found;
-        }
-      }
-      return null;
-    }
-    function initialOfRegistered(name) {
-      var sheets = document.styleSheets, i, rule, rules, value;
-      for (i = sheets.length - 1; i >= 0; i--) {
-        try { rules = sheets[i].cssRules; } catch (e) { continue; }
-        rule = findPropertyRule(rules, name);
-        if (rule) { value = rule.initialValue; return value === null ? null : value.trim(); }
-      }
-      if (OBJECT_HAS_OWN(registered, name)) return registered[name].initial;
-      return null;
     }
     var nativeGetComputedStyle = g.getComputedStyle;
     if (typeof nativeGetComputedStyle === 'function') {
@@ -1584,14 +1561,8 @@
                 if (getPropertyValue !== null) return getPropertyValue;
                 return (getPropertyValue = function (name) {
                   var n = String(name).toLowerCase(), v;
-                  if (n.charAt(0) === '-' && n.charAt(1) === '-') {
-                    v = target.getPropertyValue(name);
-                    if (v === '') {
-                      v = initialOfRegistered(String(name));
-                      if (v === null) v = '';
-                    }
-                    return v;
-                  }
+                  // The engine's cascade gives a registered custom property its initial value where the element has none.
+                  if (n.charAt(0) === '-' && n.charAt(1) === '-') return target.getPropertyValue(name);
                   v = target.getPropertyValue(n);
                   return ANIMATED_KEY[n] !== undefined ? animatedValue(element, n, v, target) : v;
                 });
