@@ -18,9 +18,10 @@ that a root is never made with one.  The examples of tests/license-index/
 are read by both.
 
 A fault is a line "PATH: reason" and the exit status 1: a directory with no
-index or an unusable one, a wrong line or item, a license expression that
-is not SPDX's, a text that is named but cannot be shown, and a file,
-directory or link that no item names.  A key the manual does not list and
+index or an unusable one, a wrong line or item, a license line that does not
+follow the grammar of SPDX's expressions (whether an identifier is on SPDX's
+list is not looked at), a text that is named but cannot be shown or is empty,
+and a file, directory or link that no item names.  A key the manual does not list and
 a value with spaces at either end are warnings, which do not fail.  A file
 directly under licenses/ is a fault too.
 """
@@ -180,7 +181,7 @@ def read_blocks(lines, faults):
     return blocks
 
 
-def check_item(block, kinds, faults, named):
+def check_item(block, kinds, empty, faults, named):
     """Checks one item.  named collects the files that the items name."""
     where = f"{INDEX_NAME} item at line {block['line']}"
     values = {}
@@ -217,6 +218,8 @@ def check_item(block, kinds, faults, named):
                 faults.errors.append(f"{where} names {shown(name)}, which is not there")
             elif kinds[name] != "file":
                 faults.errors.append(f"{where} names {shown(name)}, which cannot be shown ({kinds[name]})")
+            elif key == "files" and name in empty:
+                faults.errors.append(f"{where} names {shown(name)}, which is empty")
             given.add(name)
 
 
@@ -229,6 +232,7 @@ def check_directory(path):
         faults.errors.append(f"cannot be read: {error.strerror}")
         return faults
     kinds = {name: kind_of(os.path.join(path, name)) for name in names}
+    empty = {name for name in names if kinds[name] == "file" and os.lstat(os.path.join(path, name)).st_size == 0}
 
     lines = index_lines(path, kinds, faults)
     if lines is None:
@@ -242,7 +246,7 @@ def check_directory(path):
 
     named = set()
     for block in blocks:
-        check_item(block, kinds, faults, named)
+        check_item(block, kinds, empty, faults, named)
 
     for name in sorted(names):
         if name != INDEX_NAME and name not in named:
@@ -288,6 +292,8 @@ def main():
         for error in faults.errors:
             print(f"rootfs-licenses: {where}: {error}", file=sys.stderr)
             failed = 1
+    if failed:
+        print("rootfs-licenses: see licenses(5) for the form of the index", file=sys.stderr)
     return failed
 
 

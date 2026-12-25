@@ -126,10 +126,14 @@ def roots(work):
     write(os.path.join(root, "usr/share/licenses/extra-file/LICENSE"), "text\n")
     write(os.path.join(root, "usr/share/licenses/extra-file/stray"), "text\n")
     write(os.path.join(root, "usr/share/licenses/README"), "text\n")
+    write(os.path.join(root, "usr/share/licenses/empty-text/+LICENSE"), good)
+    write(os.path.join(root, "usr/share/licenses/empty-text/LICENSE"), "")
     status, output = run(root)
     expect(status == 1, "root-bad passes")
     for want in ("/usr/share/licenses/bare: no index", "/usr/share/licenses/extra-file: stray is named by no item",
-                 "/usr/share/licenses/README: is not a directory"):
+                 "/usr/share/licenses/README: is not a directory",
+                 "/usr/share/licenses/empty-text: +LICENSE item at line 1 names LICENSE, which is empty",
+                 "see licenses(5)"):
         expect(want in output, f"root-bad does not report {want}: {output}")
     print("ok   roots")
 
