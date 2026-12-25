@@ -141,6 +141,10 @@ static size_t completed_bytes;
 /* The disk the driver last told as gone, or NULL. */
 static struct disk *gone_disk;
 
+/* The disks taken and not given back, and whether publishing one fails. */
+static int live_disks;
+static int create_fails;
+
 /* How many checks failed. */
 static int failures;
 
@@ -502,8 +506,9 @@ void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (voi
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
 void mutex_lock(struct mutex *mutex) { (void)mutex; }
 void mutex_unlock(struct mutex *mutex) { (void)mutex; }
-struct disk *disk_alloc(void) { return calloc(1, sizeof(struct disk)); }
-int disk_create(struct disk *disk) { (void)disk; return 0; }
+struct disk *disk_alloc(void) { live_disks++; return calloc(1, sizeof(struct disk)); }
+int disk_create(struct disk *disk) { (void)disk; return create_fails ? ENOSPC : 0; }
+int disk_destroy(struct disk *disk) { live_disks--; free(disk); return 0; }
 void disk_set_stats_kind(struct disk *disk, uint32_t kind) { (void)disk; (void)kind; }
 void disk_media_gone(struct disk *disk) { gone_disk = disk; }
 void bio_complete(struct bio *bio, int error, size_t transferred) { (void)bio; completed_error = error; completed_bytes = transferred; }
@@ -694,6 +699,13 @@ check_driver(
 	error = attach(0, &disk);
 	check(error == EIO && disk == NULL, "a version 2 card said to be addressed by byte is refused");
 	check(find_sent(7, 0, 0) == NULL, "the refused card is not selected");
+
+	/* A disk that cannot be published is given back. */
+	reset_model(1);
+	create_fails = 1;
+	error = attach(0, &disk);
+	create_fails = 0;
+	check(error == ENOSPC && disk == NULL && live_disks == 0, "a disk that cannot be published is given back");
 
 	reset_model(1);
 	error = attach(0, &disk);

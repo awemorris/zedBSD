@@ -2200,15 +2200,15 @@ publish_disk(
 	struct disk *disk;
 	int error;
 
-	/* Allocates the disk. */
-	disk = disk_alloc();
-	if (disk == NULL)
-		return ENOMEM;
-
 	/* Prepares the lock that serializes the commands. */
 	error = mutex_init(&unit->lock, LOCK_RANK_DISK, "meson-mmc");
 	if (error != 0)
 		return error;
+
+	/* Allocates the disk. */
+	disk = disk_alloc();
+	if (disk == NULL)
+		return ENOMEM;
 
 	/* Names the disk mmcblk<unit>; the unit number is one digit. */
 	disk->d_name[0] = 'm';
@@ -2231,10 +2231,12 @@ publish_disk(
 	/* hw.diskstats lists the card as an SD/MMC disk. */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_SDMMC);
 
-	/* Publishes the disk. */
+	/* Publishes the disk; a disk that could not be published is given back. */
 	error = disk_create(disk);
-	if (error != 0)
+	if (error != 0) {
+		(void)disk_destroy(disk);
 		return error;
+	}
 
 	/* Succeeded: the card is a published disk. */
 	unit->disk = disk;
