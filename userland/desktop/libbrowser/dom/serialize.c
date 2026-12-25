@@ -43,6 +43,7 @@ static int serialize_escaped(const struct vm_string *string, int attribute, stru
 static int serialize_units(const uint16_t *units, size_t length, int attribute, struct wb_units *out);
 static int serialize_ascii(const char *ascii, struct wb_units *out);
 static int serialize_string(const struct vm_string *string, struct wb_units *out);
+static int serialize_is_lowercase(const struct vm_string *name);
 static int serialize_is_raw_text(const struct dom_node *parent, int scripting);
 
 /*
@@ -104,8 +105,13 @@ int
 dom_element_is_void(
 	const struct dom_element *element)
 {
-	/* Only HTML elements are void. */
+	int lowercase;
+
+	/* Only lowercase HTML elements are void; serialization compares local names case-sensitively. */
 	if (element->ns != DOM_NS_HTML)
+		return 0;
+	lowercase = serialize_is_lowercase(element->local_name);
+	if (!lowercase)
 		return 0;
 
 	/* Chooses by the tag. */
@@ -732,6 +738,27 @@ serialize_string(
 	return 0;
 }
 
+/* Tells whether a local name contains no ASCII uppercase letters. */
+static int
+serialize_is_lowercase(
+	const struct vm_string *name)
+{
+	size_t index;
+	uint16_t unit;
+
+	/* Rejects a missing name or any ASCII uppercase letter. */
+	if (name == NULL)
+		return 0;
+	for (index = 0U; index < name->length; index++) {
+		unit = vm_string_at(name, index);
+		if (unit >= 'A' && unit <= 'Z')
+			return 0;
+	}
+
+	/* Reports that the name has no uppercase ASCII letters. */
+	return 1;
+}
+
 /* Tells whether a node's text children are written raw (the node is an element whose content is raw text). */
 static int
 serialize_is_raw_text(
@@ -739,14 +766,18 @@ serialize_is_raw_text(
 	int scripting)
 {
 	const struct dom_element *element;
+	int lowercase;
 
 	/* Only HTML elements have raw text. */
 	if (parent->type != DOM_ELEMENT)
 		return 0;
 
-	/* Checks the element namespace before choosing raw-text rules. */
+	/* Checks the element namespace and exact lowercase local name before choosing raw-text rules. */
 	element = (const struct dom_element *)parent;
 	if (element->ns != DOM_NS_HTML)
+		return 0;
+	lowercase = serialize_is_lowercase(element->local_name);
+	if (!lowercase)
 		return 0;
 
 	/* Chooses by the tag. */
