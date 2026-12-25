@@ -1686,6 +1686,12 @@ object_destroy_now(
 
 /*
  * Keeps an unmapped object in the registry until its writeback succeeds.
+ *
+ * The caller holds the registry lock.  error is the failure of the write-back
+ * that just ended, or 0 when it wrote everything it took: a writer that dirties
+ * the object again before it is settled leaves work, not a failure.  Only a
+ * failure is recorded, because fsync() and sync() report a recorded one.  The
+ * RETAINED_WRITEBACK flag alone brings the next background pass back.
  */
 void
 vm_object_retain(
@@ -1698,21 +1704,16 @@ vm_object_retain(
 	if (object->mapping_count != 0)
 		HAL_FATAL("retaining referenced VM object");
 
-	/* Names a reason when the caller had none. */
-	if (error == 0) {
-		if (vm_object_has_busy_pages(object))
-			error = EBUSY;
-		else
-			error = EIO;
+	/* Records the failure, if there was one. */
+	if (error != 0) {
+		irq = spin_lock_irqsave(&object->lock);
+
+		vm_object_record_writeback_error_locked(object, error);
+
+		spin_unlock_irqrestore(&object->lock, irq);
 	}
 
-	/* Records the failure and marks the object as retained. */
-	irq = spin_lock_irqsave(&object->lock);
-
-	vm_object_record_writeback_error_locked(object, error);
-
-	spin_unlock_irqrestore(&object->lock, irq);
-
+	/* Marks the object, so that a later pass looks at it again. */
 	object->flags |= VM_OBJECT_RETAINED_WRITEBACK;
 }
 
@@ -1746,12 +1747,13 @@ vm_object_cache_retainable(
  * The caller's sync counts one operation and holds one reference.  The
  * object stays in the cache, leaves the registry, or is retained.  An object
  * with the release mark is not retained for what is still left to write back:
- * the end of this sync's operation queues it for the reaper, and recording a
- * failure on an object that did not fail would hide it from that queue.  A
- * busy object, and one without the mark, is retained as before, because
- * nobody else looks at them again.  A writer handle that the cache takes over
- * is stored in *writer, which the caller closes.  Returns 1 when the object
- * left the registry, and the caller then drops the registry's reference.
+ * the end of this sync's operation queues it for the reaper, and the retained
+ * flag would hide it from that queue.  A busy object, and one without the
+ * mark, is retained, because only the background passes look at them again.
+ * No failure is recorded for one whose write-back succeeded.  A writer handle
+ * that the cache takes over is stored in *writer, which the caller closes.
+ * Returns 1 when the object left the registry, and the caller then drops the
+ * registry's reference.
  */
 static int
 object_sync_settle_locked(
