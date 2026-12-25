@@ -261,6 +261,7 @@ static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, 
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_post_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned first, struct bind_post **post, int *refused);
 static int prelude_form_type(const char *type);
+static int prelude_header_line(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
@@ -10309,6 +10310,90 @@ prelude_sync_send(
 }
 
 /*
+ * headerLine(name, value): one line, "name: value" and its end, of the headers
+ * of a script's request.  A TypeError when either is no string, the name is no
+ * token or the value has a CR, LF or NUL: once the lines are one string, a line
+ * a value added could not be told from another.
+ */
+static int
+prelude_header_line(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer name;
+	struct wb_buffer value;
+	struct wb_buffer line;
+	struct vm_string *string;
+	size_t at;
+	int has_name;
+	int has_value;
+	int good;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The buffers, with neither string read yet. */
+	wb_buffer_init(&name);
+	wb_buffer_init(&value);
+	wb_buffer_init(&line);
+	has_name = 0;
+	has_value = 0;
+
+	/* The two strings as UTF-8. */
+	status = prelude_utf8_argument(args, count, 0, &name, &has_name);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 1, &value, &has_value);
+
+	/* The name is a token; every byte of its length is looked at, so that a NUL does not end the look. */
+	if (status == 0) {
+		good = has_name && name.length != 0;
+		for (at = 0; good && at < name.length; at++)
+			good = prelude_token_byte(name.data[at]);
+		if (!good)
+			status = vm_throw_type_error(realm, "Invalid header name.");
+	}
+
+	/* The value has nothing that ends a line, or the string. */
+	if (status == 0) {
+		good = has_value;
+		for (at = 0; good && at < value.length; at++)
+			good = value.data[at] != '\r' && value.data[at] != '\n' && value.data[at] != '\0';
+		if (!good)
+			status = vm_throw_type_error(realm, "Invalid header value.");
+	}
+
+	/* The line, as the string the prelude joins with the others. */
+	if (status == 0)
+		status = wb_buffer_append(&line, name.data, name.length);
+	if (status == 0)
+		status = wb_buffer_append_string(&line, ": ");
+	if (status == 0 && value.length != 0)
+		status = wb_buffer_append(&line, value.data, value.length);
+	if (status == 0)
+		status = wb_buffer_append_string(&line, "\r\n");
+	if (status == 0) {
+		string = vm_string_from_utf8(realm->heap, wb_buffer_string(&line), line.length);
+		if (string == NULL)
+			status = ENOMEM;
+		else
+			*result = vm_value_cell(string);
+	}
+	wb_buffer_release(&name);
+	wb_buffer_release(&value);
+	wb_buffer_release(&line);
+
+	/* Reports why there is no line. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the line. */
+	return 0;
+}
+
+/*
  * decode(buffer): the text of an ArrayBuffer, typed array or DataView read as UTF-8, less one byte order mark at its
  * start.  A sequence that is not UTF-8 reads as U+FFFD.  Another value throws a TypeError.
  */
@@ -11442,6 +11527,10 @@ bind_install_prelude(
 	status = js_builtin_function(realm, "syncSend", 4, prelude_sync_send, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "syncSend", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "headerLine", 2, prelude_header_line, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "headerLine", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "decode", 1, prelude_decode, NULL, &function);
 	if (status == 0)

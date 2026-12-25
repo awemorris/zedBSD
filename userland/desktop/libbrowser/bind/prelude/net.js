@@ -13,6 +13,8 @@
 // cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
 // decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped),
+// headerLine(name, value) makes one line of a request's headers and throws a TypeError for a name or a value that would
+// make more than one,
 // decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML
 // declaration, when the label names none) as [text, encodingNumber], and
 // parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).
@@ -288,8 +290,9 @@
   def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);
   tag(Headers, 'Headers');
   function headerLines(headers) {
-    var out = '';
-    headers._list.forEach(function (p) { out += p[0] + ': ' + p[1] + '\r\n'; });
+    var list = headers._list, out = '', i, p;
+    // Each line is made by the native, which refuses one that would read as two once they are joined.
+    for (i = 0; i < list.length; i++) { p = list[i]; out += native.headerLine(p[0], p[1]); }
     return out;
   }
   function parseHeaderLines(text) {
@@ -1520,7 +1523,7 @@
       fire(this, 'loadend', length, this._contentLength);
     }
     send(body = undefined) {
-      var self = this, b, headers, got, id;
+      var self = this, b, headers, lines, got, id;
       if (this._state !== 1 || this._sent) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
       if (this._method === 'GET' || this._method === 'HEAD') body = null;
       b = extractBody(body);
@@ -1528,6 +1531,8 @@
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
       if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();
+      // The lines are made before the request counts as sent: a line the native refuses is thrown out of send().
+      lines = headerLines(headers);
       this._sent = true;
       // An asynchronous request with a body tells of its upload.  A handler may end the request, or open and send another.
       this._uploadLength = this._async && b.src !== null ? sentLength(b.src) : -1;
@@ -1545,7 +1550,7 @@
       if (!this._async) {
         // A web resource is requested with its method, headers and body, and its status and headers are reported.
         if (native.syncSend && isWebURL(this._url, g.location.href)) {
-          got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
+          got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);
           return;
@@ -1567,7 +1572,7 @@
           fire(self, 'loadend');
         }, this._timeout);
       }
-      id = this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {
+      id = this._id = startRequest(this._method, this._url, lines, b.src, function (error, status, finalUrl, lines, buffer) {
         self._finish(error, status, finalUrl, lines, buffer);
       }, this._withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, undefined, function (kind, a, b, c) {
         // A script that ended or began another request in a handler hears no more of this one.

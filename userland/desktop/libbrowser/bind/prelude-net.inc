@@ -11,6 +11,8 @@ static const char prelude_net_source_0[] =
 	"// cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)\n"
 	"// a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and\n"
 	"// decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped),\n"
+	"// headerLine(name, value) makes one line of a request's headers and throws a TypeError for a name or a value that would\n"
+	"// make more than one,\n"
 	"// decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML\n"
 	"// declaration, when the label names none) as [text, encodingNumber], and\n"
 	"// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).\n"
@@ -238,12 +240,12 @@ static const char prelude_net_source_0[] =
 	"    self._list.push(p);\n"
 	"    if (!self._index.has(n)) self._index.set(n, p);\n"
 	"  }\n"
-	"  class Headers {\n"
+	"  class Headers {\n";
+static const char prelude_net_source_1[] =
 	"    constructor(init = undefined) {\n"
 	"      hidden(this, '_list', []);\n"
 	"      hidden(this, '_index', new Map());\n"
-	"      hidden(this, '_guard', 'none');\n";
-static const char prelude_net_source_1[] =
+	"      hidden(this, '_guard', 'none');\n"
 	"      fillHeaders(this, init);\n"
 	"    }\n"
 	"    append(name, value) {\n"
@@ -287,8 +289,9 @@ static const char prelude_net_source_1[] =
 	"  def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);\n"
 	"  tag(Headers, 'Headers');\n"
 	"  function headerLines(headers) {\n"
-	"    var out = '';\n"
-	"    headers._list.forEach(function (p) { out += p[0] + ': ' + p[1] + '\\r\\n'; });\n"
+	"    var list = headers._list, out = '', i, p;\n"
+	"    // Each line is made by the native, which refuses one that would read as two once they are joined.\n"
+	"    for (i = 0; i < list.length; i++) { p = list[i]; out += native.headerLine(p[0], p[1]); }\n"
 	"    return out;\n"
 	"  }\n"
 	"  function parseHeaderLines(text) {\n"
@@ -521,12 +524,12 @@ static const char prelude_net_source_1[] =
 	"      var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;\n"
 	"      hidden(this, '_entries', []);\n"
 	"      WEAK_SET_ADD(formDatas, this);\n"
-	"      if (form === undefined) return;\n"
+	"      if (form === undefined) return;\n";
+static const char prelude_net_source_2[] =
 	"      if (controlsOf(form) === null) throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.\");\n"
 	"      if (submitter === undefined) submitter = null;\n"
 	"      if (submitter !== null) {\n"
-	"        if (typeof submitter !== 'object' || NODE_TYPE(submitter) !== 1 || !isHTML(submitter))\n";
-static const char prelude_net_source_2[] =
+	"        if (typeof submitter !== 'object' || NODE_TYPE(submitter) !== 1 || !isHTML(submitter))\n"
 	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.\");\n"
 	"        if (!isSubmitButton(submitter))\n"
 	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': The specified element is not a submit button.\");\n"
@@ -815,12 +818,12 @@ static const char prelude_net_source_2[] =
 	"      return r;\n"
 	"    }\n"
 	"    static redirect(url, status = undefined) {\n"
-	"      var r, href;\n"
+	"      var r, href;\n";
+static const char prelude_net_source_3[] =
 	"      // The status is an unsigned short too, and only a redirect's is allowed; the URL is parsed before the status is judged.\n"
 	"      status = status === undefined ? 302 : status & 0xffff;\n"
 	"      href = absoluteURL(url, apiBase());\n"
-	"      if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError(\"Failed to execute 'redirect' on 'Response': Invalid status code\");\n";
-static const char prelude_net_source_3[] =
+	"      if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError(\"Failed to execute 'redirect' on 'Response': Invalid status code\");\n"
 	"      r = new Response(null, { __proto__: null, status: status });\n"
 	"      r._headers.set('location', href);\n"
 	"      r._headers._guard = 'immutable';\n"
@@ -1068,12 +1071,12 @@ static const char prelude_net_source_3[] =
 	"    var NAVIGATOR_CHECK = UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get);\n"
 	"    def(g.Navigator.prototype, 'sendBeacon', { sendBeacon(url, data = null) {\n"
 	"      var body, address, length, headers = new Headers(), mode = 'no-cors';\n"
-	"      NAVIGATOR_CHECK(this);\n"
+	"      NAVIGATOR_CHECK(this);\n";
+static const char prelude_net_source_4[] =
 	"      if (arguments.length < 1) throw new TypeError(WHERE + '1 argument required, but only 0 present.');\n"
 	"      url = SAFE_STRING(url);\n"
 	"      if (ReadableStreamClass && data instanceof ReadableStreamClass) throw new TypeError(WHERE + 'A beacon cannot have a ReadableStream body.');\n"
-	"      body = extractBody(data);\n";
-static const char prelude_net_source_4[] =
+	"      body = extractBody(data);\n"
 	"      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }\n"
 	"      if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');\n"
 	"      length = body.src === null ? 0 : sentLength(body.src);\n"
@@ -1355,15 +1358,15 @@ static const char prelude_net_source_4[] =
 	"      this._mime = String(mime);\n"
 	"    }\n"
 	"    getResponseHeader(name) { return this._state >= 2 ? this._responseHeaders.get(name) : null; }\n"
-	"    getAllResponseHeaders() {\n"
+	"    getAllResponseHeaders() {\n";
+static const char prelude_net_source_5[] =
 	"      var list, n, copy, keys, i, j, p, k, key, name, ch, r, out = '';\n"
 	"      var upper = {\n"
 	"        __proto__: null,\n"
 	"        a: 'A', b: 'B', c: 'C', d: 'D', e: 'E', f: 'F', g: 'G', h: 'H', i: 'I',\n"
 	"        j: 'J', k: 'K', l: 'L', m: 'M', n: 'N', o: 'O', p: 'P', q: 'Q', r: 'R',\n"
 	"        s: 'S', t: 'T', u: 'U', v: 'V', w: 'W', x: 'X', y: 'Y', z: 'Z'\n"
-	"      };\n";
-static const char prelude_net_source_5[] =
+	"      };\n"
 	"      if (this._state < 2) return '';\n"
 	"      list = this._responseHeaders._list;\n"
 	"      n = list.length;\n"
@@ -1523,7 +1526,7 @@ static const char prelude_net_source_5[] =
 	"      fire(this, 'loadend', length, this._contentLength);\n"
 	"    }\n"
 	"    send(body = undefined) {\n"
-	"      var self = this, b, headers, got, id;\n"
+	"      var self = this, b, headers, lines, got, id;\n"
 	"      if (this._state !== 1 || this._sent) throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.\", 'InvalidStateError');\n"
 	"      if (this._method === 'GET' || this._method === 'HEAD') body = null;\n"
 	"      b = extractBody(body);\n"
@@ -1531,6 +1534,8 @@ static const char prelude_net_source_5[] =
 	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');\n"
 	"      if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();\n"
+	"      // The lines are made before the request counts as sent: a line the native refuses is thrown out of send().\n"
+	"      lines = headerLines(headers);\n"
 	"      this._sent = true;\n"
 	"      // An asynchronous request with a body tells of its upload.  A handler may end the request, or open and send another.\n"
 	"      this._uploadLength = this._async && b.src !== null ? sentLength(b.src) : -1;\n"
@@ -1548,7 +1553,7 @@ static const char prelude_net_source_5[] =
 	"      if (!this._async) {\n"
 	"        // A web resource is requested with its method, headers and body, and its status and headers are reported.\n"
 	"        if (native.syncSend && isWebURL(this._url, g.location.href)) {\n"
-	"          got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');\n"
+	"          got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');\n"
 	"          if (got === null) { this._finish(1); throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError'); }\n"
 	"          this._finish(0, got[0], got[1], got[2], got[3]);\n"
 	"          return;\n"
@@ -1570,7 +1575,7 @@ static const char prelude_net_source_5[] =
 	"          fire(self, 'loadend');\n"
 	"        }, this._timeout);\n"
 	"      }\n"
-	"      id = this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {\n"
+	"      id = this._id = startRequest(this._method, this._url, lines, b.src, function (error, status, finalUrl, lines, buffer) {\n"
 	"        self._finish(error, status, finalUrl, lines, buffer);\n"
 	"      }, this._withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, undefined, function (kind, a, b, c) {\n"
 	"        // A script that ended or began another request in a handler hears no more of this one.\n"

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks, on the Linux host, that a page cannot make one request of the browser
-# into two, nor add a line to one, by what it gives as a method, a body or a cookie
-# (net/http.c, net/cookie.c, bind/prelude.c): the bytes two servers of
+# into two, nor add a line to one, by what it gives as a method, a header, a body
+# or a cookie (net/http.c, net/cookie.c, bind/prelude.c, bind/prelude/net.js): the bytes two servers of
 # 127.0.0.1 (two origins) get are compared with what each request may be.
 # Ordinary methods, header values, cookies and a preflight must still go out
 # as they are.
@@ -124,6 +124,41 @@ ROWS += [
     ("header values", r"fetch('/x?q=\u65e5 1',{method:'put',headers:{'x-none':'','x-text':' a:\tb '},body:'\u65e5'})",
      [("A", b"PUT /x?q=%E6%97%A5%201 HTTP/1.1\r\n", b"\r\nx-none: \r\nx-text: a:\tb\r\n")]),
 ]
+# A page whose test() lets a header of two lines through the prelude's own checks, so that only the native ones stand.
+TRICK = (r"var T=RegExp.prototype.test;RegExp.prototype.test=function(s){var c=this.source;"
+         r"if(c.indexOf('connect')>=0||c.indexOf('\\r\\n')>=0)return false;if(c.indexOf('^[!#')===0)return true;"
+         r"return T.call(this,s)};")
+# The page tells the server the name of what was thrown: the one request a refused header may leave.
+TOLD = "function R(e){fetch('/err/'+e.name)}"
+REFUSED = [("A", b"GET /err/TypeError HTTP/1.1\r\n", b"")]
+for text, pair in (("value", r"['x-a','1\r\nX-Added: 1']"), ("name", r"['x-b: 1\r\nX-Added','2']")):
+    ROWS.append(("header " + text + " of two lines, fetch",
+                 TOLD + TRICK + "var p=%s,h={};h[p[0]]=p[1];fetch('/x',{headers:h}).catch(R)" % pair, REFUSED))
+    ROWS.append(("header " + text + " of two lines written into a Request, fetch",
+                 TOLD + TRICK + "var r=new Request('/x');r.headers._list.push(%s);fetch(r).catch(R)" % pair, REFUSED))
+    ROWS.append(("header " + text + " written into a Request that is copied, fetch",
+                 "var r=new Request('/x');r.headers._list.push(%s);fetch(r)" % pair, [("A", b"GET /x HTTP/1.1\r\n", b"")]))
+    for wait in ("true", "false"):
+        ROWS.append(("header " + text + " of two lines, async " + wait,
+                     TOLD + TRICK + "var p=%s,q=new XMLHttpRequest;q.open('GET','/x',%s);q.setRequestHeader(p[0],p[1]);"
+                     "try{q.send()}catch(e){R(e)}" % (pair, wait), REFUSED))
+        ROWS.append(("header " + text + " of two lines written into the list, async " + wait,
+                     TOLD + "var q=new XMLHttpRequest;q.open('GET','/x',%s);q._headers._list.push(%s);"
+                     "try{q.send()}catch(e){R(e)}" % (wait, pair), REFUSED))
+for place in ("'/x'", "OTHER+'/x'"):
+    ROWS.append(("beacon type of two lines to " + place,
+                 TOLD + TRICK + r"var b=new Blob(['z'],{type:'text/plain'});b._type='text/plain\r\nX-Added: 1';"
+                 "try{navigator.sendBeacon(%s,b)}catch(e){R(e)}" % place, REFUSED))
+# An empty value, a tab, a character above U+007F and a name given twice go out as they are.
+ADDED = (r"add('x-none','');add('x-tab','a\tb');add('x-high','caf\u00e9');add('x-two','1');add('x-two','2');")
+LINES = b"\r\nx-none: \r\nx-tab: a\tb\r\nx-high: caf\xc3\xa9\r\nx-two: 1, 2\r\n"
+ROWS.append(("header lines as they are, fetch",
+             "var h=new Headers;function add(n,v){h.append(n,v)}" + ADDED + "fetch('/x',{headers:h})",
+             [("A", b"GET /x HTTP/1.1\r\n", LINES)]))
+for wait in ("true", "false"):
+    ROWS.append(("header lines as they are, async " + wait,
+                 "var q=new XMLHttpRequest;q.open('GET','/x',%s);function add(n,v){q.setRequestHeader(n,v)}" % wait + ADDED + "q.send()",
+                 [("A", b"GET /x HTTP/1.1\r\n", LINES)]))
 failed = 0
 for flags in ([], ["--async"]):
     for name, script, wanted in ROWS:
