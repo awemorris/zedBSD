@@ -129,6 +129,7 @@ DRAW_IMAGE_ALPHA(
 #if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT)
         hal_pixel_t * RESTRICT src_ptr;
         hal_pixel_t * RESTRICT dst_ptr;
+        const uint8_t *fade;
         uint8_t src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
         uint32_t src_pix, dst_pix;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
@@ -147,11 +148,14 @@ DRAW_IMAGE_ALPHA(
         src_line_inc = sw - width;
         dst_line_inc = dw - width;
 
+        /* How much each source alpha covers when faded by the alpha argument. */
+        fade = alphatable[alpha];
+
         for(y = 0; y < height; y++) {
                 for(x = 0; x < width; x++) {
-                        /* Get the source pixel value and its alpha. */
+                        /* Get the source pixel value and its faded alpha. */
                         src_pix = *src_ptr++;
-                        src_a = (uint8_t)hal_get_pixel_a(src_pix);
+                        src_a = fade[hal_get_pixel_a(src_pix)];
 
                         /*
                          * Only a partly covered pixel needs blending.  A clear
@@ -267,6 +271,7 @@ DRAW_IMAGE_GLYPH(
 #if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT)
         hal_pixel_t * RESTRICT src_ptr;
         hal_pixel_t * RESTRICT dst_ptr;
+        const uint8_t *fade;
         uint8_t src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a, rest;
         uint32_t src_pix, dst_pix, alpha_i;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
@@ -285,11 +290,14 @@ DRAW_IMAGE_GLYPH(
         src_line_inc = sw - width;
         dst_line_inc = dw - width;
 
+        /* How much each source alpha covers when faded by the alpha argument. */
+        fade = alphatable[alpha];
+
         for(y = 0; y < height; y++) {
                 for(x = 0; x < width; x++) {
-                        /* Get the source pixel value and its alpha. */
+                        /* Get the source pixel value and its faded alpha. */
                         src_pix = *src_ptr++;
-                        src_a = (uint8_t)hal_get_pixel_a(src_pix);
+                        src_a = fade[hal_get_pixel_a(src_pix)];
 
                         /*
                          * Only a partly covered pixel needs blending.  A clear
