@@ -569,6 +569,8 @@ static void m68k_size_text(enum m68k_size size, const char **suffix, unsigned *b
  *
  * The comment character is '|' (a '#' is an immediate).
  */
+static int m68k_as_is_tls_reloc(uint32_t type);
+
 const struct as_target_ops m68k_as_target_ops = {
 	&zc_target_m68k,
 	"|",
@@ -579,8 +581,40 @@ const struct as_target_ops m68k_as_target_ops = {
 	m68k_as_data_reloc,
 	m68k_as_fill_code,
 	0,
-	NULL
+	NULL,
+	m68k_as_is_tls_reloc
 };
+
+/* Tells whether an m68k relocation type requires its target symbol to have type STT_TLS. */
+static int
+m68k_as_is_tls_reloc(
+	uint32_t type)
+{
+	/* TLS relocations on m68k. */
+	switch (type) {
+	case ZC_R_68K_TLS_GD32:
+	case ZC_R_68K_TLS_GD16:
+	case ZC_R_68K_TLS_GD8:
+	case ZC_R_68K_TLS_LDM32:
+	case ZC_R_68K_TLS_LDM16:
+	case ZC_R_68K_TLS_LDM8:
+	case ZC_R_68K_TLS_LDO32:
+	case ZC_R_68K_TLS_LDO16:
+	case ZC_R_68K_TLS_LDO8:
+	case ZC_R_68K_TLS_IE32:
+	case ZC_R_68K_TLS_IE16:
+	case ZC_R_68K_TLS_IE8:
+	case ZC_R_68K_TLS_LE32:
+	case ZC_R_68K_TLS_LE16:
+	case ZC_R_68K_TLS_LE8:
+	case ZC_R_68K_TLS_DTPMOD32:
+	case ZC_R_68K_TLS_DTPREL32:
+	case ZC_R_68K_TLS_TPREL32:
+		return 1;
+	default:
+		return 0;
+	}
+}
 
 /*
  * Encodes one parsed instruction.

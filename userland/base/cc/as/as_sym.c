@@ -1763,6 +1763,8 @@ as_emit_one_symbol(
 	uint32_t section;
 	uint64_t value;
 	uint32_t symbol_index;
+	unsigned type;
+	int in_tls;
 
 	/* An undefined symbol has no section and no value. */
 	section = ZC_OBJ_UNDEF;
@@ -1772,8 +1774,14 @@ as_emit_one_symbol(
 		value = symbol->value;
 	}
 
+	/* A symbol defined in an SHF_TLS section always has type STT_TLS, overriding any explicit .type. */
+	type = symbol->type;
+	in_tls = as_symbol_in_section_with(ctx, symbol, ZC_SHF_TLS);
+	if (in_tls != 0 && type != ZC_STT_SECTION)
+		type = ZC_STT_TLS;
+
 	/* Adds the symbol and fills in the visibility, which the adder leaves at the default. */
-	symbol_index = zc_obj_add_symbol(ctx->obj, symbol->name, binding, symbol->type, section, value, symbol->size);
+	symbol_index = zc_obj_add_symbol(ctx->obj, symbol->name, binding, type, section, value, symbol->size);
 	written = zc_obj_symbol_at(ctx->obj, symbol_index);
 	written->visibility = symbol->visibility;
 	written->other = symbol->other;
@@ -2011,6 +2019,19 @@ as_emit_relocation(
 	uint32_t symbol,
 	int64_t addend)
 {
+	struct zc_obj_symbol *target_sym;
+	int is_tls;
+
+	/* A TLS relocation marks its non-section target symbol as STT_TLS. */
+	if (symbol != 0 && ctx->ops->is_tls_reloc != NULL) {
+		is_tls = ctx->ops->is_tls_reloc(fixup->reloc_type);
+		if (is_tls != 0) {
+			target_sym = zc_obj_symbol_at(ctx->obj, symbol);
+			if (target_sym->type != ZC_STT_SECTION)
+				target_sym->type = ZC_STT_TLS;
+		}
+	}
+
 	/* The relocation sits at the fixup's offset and has the type its encoder chose. */
 	zc_obj_add_reloc(ctx->obj, section, fixup->offset, fixup->reloc_type, symbol, addend);
 }

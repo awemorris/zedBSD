@@ -1186,6 +1186,8 @@ static const char *const i386_segment_names[6] = {
 	"es", "cs", "ss", "ds", "fs", "gs"
 };
 
+static int i386_as_is_tls_reloc(uint32_t type);
+
 /*
  * The assembler part of i386.
  */
@@ -1199,8 +1201,45 @@ const struct as_target_ops i386_as_target_ops = {
 	i386_as_data_reloc,
 	i386_as_fill_code,
 	1,
-	i386_as_fill_code_at
+	i386_as_fill_code_at,
+	i386_as_is_tls_reloc
 };
+
+/* Tells whether an i386 relocation type requires its target symbol to have type STT_TLS. */
+static int
+i386_as_is_tls_reloc(
+	uint32_t type)
+{
+	/* TLS relocations on i386 (excludes GOT32/GOTOFF and plain data relocations). */
+	switch (type) {
+	case ZC_R_386_TLS_TPOFF:
+	case ZC_R_386_TLS_IE:
+	case ZC_R_386_TLS_GOTIE:
+	case ZC_R_386_TLS_LE:
+	case ZC_R_386_TLS_GD:
+	case ZC_R_386_TLS_LDM:
+	case ZC_R_386_TLS_GD_32:
+	case ZC_R_386_TLS_GD_PUSH:
+	case ZC_R_386_TLS_GD_CALL:
+	case ZC_R_386_TLS_GD_POP:
+	case ZC_R_386_TLS_LDM_32:
+	case ZC_R_386_TLS_LDM_PUSH:
+	case ZC_R_386_TLS_LDM_CALL:
+	case ZC_R_386_TLS_LDM_POP:
+	case ZC_R_386_TLS_LDO_32:
+	case ZC_R_386_TLS_IE_32:
+	case ZC_R_386_TLS_LE_32:
+	case ZC_R_386_TLS_DTPMOD32:
+	case ZC_R_386_TLS_DTPOFF32:
+	case ZC_R_386_TLS_TPOFF32:
+	case ZC_R_386_TLS_GOTDESC:
+	case ZC_R_386_TLS_DESC_CALL:
+	case ZC_R_386_TLS_DESC:
+		return 1;
+	default:
+		return 0;
+	}
+}
 
 /*
  * Encodes one parsed instruction.
