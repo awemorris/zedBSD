@@ -7,6 +7,39 @@
     if (typeof g.HTMLElement !== 'function' || 'innerText' in g.HTMLElement.prototype) return;
     var replaceChildren = g.Element.prototype.replaceChildren;
     var ELEMENT_HAS_ATTRIBUTE = UNCURRY(g.Element.prototype.hasAttribute);
+    var SHADOW_ROOTS = new SAFE_WEAK_MAP();
+    var ATTACH_SHADOW = g.Element && typeof g.Element.prototype.attachShadow === 'function' ? UNCURRY(g.Element.prototype.attachShadow) : null;
+    var SHADOW_ROOT_DESC = g.Element ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'shadowRoot') : null;
+    var SHADOW_ROOT_GET = SHADOW_ROOT_DESC && SHADOW_ROOT_DESC.get ? UNCURRY(SHADOW_ROOT_DESC.get) : null;
+    var SLOT_ASSIGNED = g.HTMLSlotElement && typeof g.HTMLSlotElement.prototype.assignedNodes === 'function' ? UNCURRY(g.HTMLSlotElement.prototype.assignedNodes) : null;
+    if (ATTACH_SHADOW) {
+      def(g.Element.prototype, 'attachShadow', function attachShadow(init) {
+        var sr = ATTACH_SHADOW(this, init);
+        WEAK_MAP_SET(SHADOW_ROOTS, this, sr);
+        return sr;
+      });
+    }
+    var shadowRootOf = function (element) {
+      var sr = WEAK_MAP_GET(SHADOW_ROOTS, element);
+      if (sr !== undefined) return sr;
+      return SHADOW_ROOT_GET ? SHADOW_ROOT_GET(element) : null;
+    };
+    var slottedSet = function (sr) {
+      var set = new SAFE_SET(), stack = [], cur, i, nodes;
+      if (!SLOT_ASSIGNED) return set;
+      for (cur = sr.firstChild; cur; cur = cur.nextSibling) stack[stack.length] = cur;
+      while (stack.length > 0) {
+        cur = stack[stack.length - 1];
+        stack.length--;
+        if (NODE_KIND(cur) !== 1) continue;
+        if (cur.localName === 'slot' && cur.namespaceURI === HTML_NS) {
+          nodes = SLOT_ASSIGNED(cur, { __proto__: null, flatten: true });
+          for (i = 0; i < nodes.length; i++) SET_ADD(set, nodes[i]);
+        }
+        for (cur = cur.firstChild; cur; cur = cur.nextSibling) stack[stack.length] = cur;
+      }
+      return set;
+    };
     var HTML_NS = 'http://www.w3.org/1999/xhtml';
     var isClosedDetails = function (element) {
       return element.localName === 'details' && element.namespaceURI === HTML_NS && !ELEMENT_HAS_ATTRIBUTE(element, 'open');
@@ -109,8 +142,16 @@
         }
         return;
       }
+      var sr = NODE_KIND(node) === 1 ? shadowRootOf(node) : null;
+      var slotted = sr ? slottedSet(sr) : null;
       var c = limits && limits.path.get(node) || node.firstChild;
-      for (; c && !(limits && limits.done); c = c.nextSibling) collect(c, items, cache, limits);
+      for (; c && !(limits && limits.done); c = c.nextSibling) {
+        if (slotted && !SET_HAS(slotted, c)) {
+          if (limits && c === limits.stop) { limits.done = true; break; }
+          continue;
+        }
+        collect(c, items, cache, limits);
+      }
     };
     // Collects the items of the node: strings of text, and numbers for the required line breaks between blocks (limits: null for innerText).
     var collect = function (node, items, cache, limits) {
@@ -140,11 +181,13 @@
       style = styleOf(node, cache);
       d = style.display;
       name = node.localName;
+      var openCount, closeCount;
       if (d === 'none' || (limits && name === 'select' /* a selection takes nothing of it */)) return;
-      count = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
-      if (count) items.push(count);
+      openCount = (name === 'p' && !limits) ? 2 : (blockLevel[d] === 1 ? 1 : 0);
+      closeCount = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
+      if (openCount) items.push(openCount);
       if (limits && isInertElement(node)) {
-        if (count) items.push(count);
+        if (closeCount) items.push(closeCount);
         return;
       }
       // A line break the page keeps from being selected is no character of a selection either.
@@ -153,7 +196,7 @@
       if (limits && limits.done) return;
       if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\t', collapsible: false });
       if (d === 'table-row' && rowFollows(node, cache)) items.push({ text: '\n', collapsible: false });
-      if (count) items.push(count);
+      if (closeCount) items.push(closeCount);
     };
     // Whether an element forms a line/block boundary for rendered whitespace collapsing.
     var isBlockBoundary = function (element, cache) {
