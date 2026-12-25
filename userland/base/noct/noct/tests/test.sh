@@ -34,6 +34,7 @@ Main suites:
   webapp           Web application framework tests.
   process          Process API tests.
   mmap [build-dir] FileUtil mmap and Packed native-finalizer tests.
+  gc [build-dir]   Garbage collector tests; see NOCT_ENABLE_GC_CHECK.
   parallel-analysis Target-neutral loop fact/classification tests.
   accel-plan [dir] Target-neutral accelerator compiler-plan tests.
   accel-rewrite [dir] Transactional accelerator HIR rewrite tests.
@@ -106,6 +107,7 @@ httpserver)      run_script 17-httpserver/run-test.sh "$@" ;;
 webapp)          run_script 18-webapp/run-test.sh "$@" ;;
 process)         run_script 19-process/run-test.sh "$@" ;;
 mmap)            run_script 20-fileutil-mmap/run-test.sh "$@" ;;
+gc)              run_script 21-gc/run-test.sh "$@" ;;
 parallel-analysis) run_script 09-parallel-analysis/run-test.sh "$@" ;;
 accel-plan)      run_script run-plan-accel.sh "$@" ;;
 accel-rewrite)   run_script run-rewrite-accel.sh "$@" ;;

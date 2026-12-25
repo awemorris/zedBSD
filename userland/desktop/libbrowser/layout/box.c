@@ -364,9 +364,11 @@ box_build_tree(
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_LAID_COUNT, (int64_t)tree->memo_laid);
 	tree->memo_same = 0;
 	tree->memo_measured = 0;
 	tree->memo_stretch = 0;
+	tree->memo_laid = 0;
 	if (error != 0) {
 		layout_par_close(tree);
 		return error;
@@ -392,13 +394,17 @@ box_build_tree(
 	error = layout_position(tree);
 	tree->memo_on = 0;
 	layout_par_close(tree);
+	if (error == 0)
+		layout_flex_memo_check(tree->root);
 	second = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_LAID_COUNT, (int64_t)tree->memo_laid);
 	tree->memo_same = 0;
 	tree->memo_measured = 0;
 	tree->memo_stretch = 0;
+	tree->memo_laid = 0;
 	if (error != 0)
 		return error;
 
@@ -898,6 +904,7 @@ box_unskip_within(
 	tree->memo_on = 0;
 	if (error != 0)
 		return error;
+	layout_flex_memo_check(root);
 	error = layout_scroll_apply(tree);
 	if (error != 0)
 		return error;
@@ -5841,7 +5848,7 @@ layout_box_patch_paint(
 	for (up = box; up != NULL; up = up->parent) {
 		up->reuse_recorded = 0;
 		if (up->memo != NULL)
-			up->memo->valid = 0;
+			up->memo->current = 0;
 	}
 
 	/* What a box left out of the document's height holds may have come into view. */

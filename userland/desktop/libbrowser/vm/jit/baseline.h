@@ -146,7 +146,8 @@ typedef int (VM_JIT_ABI *vm_jit_entry)(struct interpreter *run, vm_value *regist
  */
 struct vm_jit_baseline {
 	unsigned char *code;		/* in the region: the prologue at offset 0 */
-	size_t size;
+	size_t size;			/* the unwind data after the code included */
+	uint32_t unwind;		/* where the code ends and its unwind data begin (vm_masm_unwind); 0 when all of it is code */
 	vm_jit_entry entry;		/* code as the entry's function */
 	uint32_t *pcmap;		/* word_count entries: (offset << VM_JIT_PC_SHIFT) | marks at an instruction's head, 0 elsewhere */
 	uint32_t word_count;
@@ -195,6 +196,7 @@ struct vm_jit_bl {
 	uint32_t islands;		/* the islands written among the instructions */
 	uint32_t stress;		/* config.stress_exit (0 off) and its seed */
 	uint32_t stress_seed;
+	uint32_t unwind;		/* vm_masm_unwind's, once the code is written */
 	uint8_t no_fuse;		/* a comparison does not jump on through the conditional jump after it (the optimizing compiler's) */
 	const struct vm_jit_feedback *feedback;	/* the unit's table to record into, or NULL when the code records nothing */
 };
@@ -247,6 +249,10 @@ uint32_t vm_jit_bl_const(struct vm_jit_bl *bl, uint64_t value);
 void vm_jit_bl_set_pc(struct vm_jit_bl *bl, uint32_t pc);
 void vm_jit_bl_load(struct vm_jit_bl *bl, enum vm_masm_reg dst, uint32_t index);
 void vm_jit_bl_store(struct vm_jit_bl *bl, enum vm_masm_reg src, uint32_t index);
+/* Reads the unit's constant at index into dst when the code runs. */
+void vm_jit_bl_load_constant(struct vm_jit_bl *bl, enum vm_masm_reg dst, uint32_t index);
+/* Goes to stop when the running task is asked to end; T0 is lost. */
+void vm_jit_bl_branch_terminate(struct vm_jit_bl *bl, vm_masm_label stop);
 void vm_jit_bl_box_int32(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_reg src);
 void vm_jit_bl_box_double(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_freg src);
 void vm_jit_bl_unbox_double(struct vm_jit_bl *bl, enum vm_masm_freg dst, enum vm_masm_reg value, enum vm_masm_reg scratch);

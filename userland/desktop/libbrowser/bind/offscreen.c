@@ -519,7 +519,7 @@ offscreen_transfer(
 	}
 
 	/* The picture off the context; a size too large for pixels has none. */
-	status = bind_canvas_offscreen_take(offscreen, &taken, &origin_clean);
+	status = bind_canvas_offscreen_take(realm->heap, offscreen, &taken, &origin_clean);
 	if (status == ENOMEM)
 		return status;
 	if (status != 0) {

@@ -205,6 +205,7 @@ vm_jit_baseline_compile(
 
 	/* The map and the constant table go to it. */
 	made->size = bl.masm.size;
+	made->unwind = bl.unwind;
 	made->pcmap = bl.pcmap;
 	made->word_count = bl.word_count;
 	made->consts = bl.consts;
@@ -595,6 +596,40 @@ vm_jit_bl_store(
 {
 	/* The frame is a root itself, so there is no barrier. */
 	vm_masm_store64(&bl->masm, src, VM_MASM_REGS, (int32_t)(index * 8U));
+}
+
+/*
+ * Reads the unit's constant at index into dst when the code runs: the
+ * collector may have moved the constant's cell since the compile.
+ */
+void
+vm_jit_bl_load_constant(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg dst,
+	uint32_t index)
+{
+	/* The unit's constants, then the one named. */
+	vm_masm_load64(&bl->masm, dst, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_CONSTANTS * 8U));
+	vm_masm_load64(&bl->masm, dst, dst, (int32_t)(index * 8U));
+}
+
+/*
+ * Goes to stop when the running task is asked to end, as the heap's agent of
+ * the moment says (another page's may be set later).  T0 is lost.
+ */
+void
+vm_jit_bl_branch_terminate(
+	struct vm_jit_bl *bl,
+	vm_masm_label stop)
+{
+	struct vm_masm *m;
+
+	/* The heap, its agent, the request. */
+	m = &bl->masm;
+	vm_masm_load64(m, VM_MASM_T0, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_HEAP * 8U));
+	vm_masm_load64(m, VM_MASM_T0, VM_MASM_T0, (int32_t)offsetof(struct vm_heap, agent));
+	vm_masm_load32u(m, VM_MASM_T0, VM_MASM_T0, (int32_t)offsetof(struct vm_agent, terminate));
+	vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_T0, 0, stop);
 }
 
 /* Writes the int32 value of the low 32 bits of src into dst. */
@@ -1201,7 +1236,7 @@ jit_bl_arg_imm(
 	arg->value = (int64_t)value;
 }
 
-/* Writes the unit's machine code: the entry, every instruction, the cold paths left and the exits. */
+/* Writes the unit's machine code: the entry, every instruction, the cold paths left, the exits and the unwind data. */
 static void
 jit_bl_emit(
 	struct vm_jit_bl *bl)
@@ -1234,6 +1269,9 @@ jit_bl_emit(
 	vm_masm_bind(&bl->masm, bl->exit_step);
 	vm_masm_mov_imm32(&bl->masm, VM_MASM_RET, INTERPRETER_STEP);
 	vm_masm_epilogue(&bl->masm, bl->exit);
+
+	/* What the system unwinds the unit's frame by. */
+	bl->unwind = vm_masm_unwind(&bl->masm);
 }
 
 /*
@@ -1749,7 +1787,7 @@ jit_bl_install(
 		calls.far_call = 1;
 
 	/* Its place in the region, with the calls linked to it. */
-	error = vm_jit_place(heap, bytes, size, JIT_BL_ALIGN, &calls, &place);
+	error = vm_jit_place(heap, bytes, size, JIT_BL_ALIGN, &calls, baseline->unwind, &place);
 	free(bytes);
 	free(baseline->sites);
 	baseline->sites = NULL;

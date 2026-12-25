@@ -30,7 +30,7 @@
 #define WEBPC_VP8L_COLOR_TABLE_SIZE	256U
 
 /*
- * Gives DIV_ROUND_UP(size, 1 << bits) (RFC 9649 3.5.1), for size 1 or
+ * Gives size / (1 << bits) rounded up (RFC 9649 3.5.1), for size 1 or
  * more and bits 0..9.
  */
 unsigned webpc_vp8l_subsample(unsigned size, unsigned bits);
@@ -42,17 +42,17 @@ unsigned webpc_vp8l_subsample(unsigned size, unsigned bits);
  * webpc_vp8l_subsample(width, size_bits) pixels a row, size_bits 2..9;
  * the mode of pixel (x, y) is the green of modes[(y >> size_bits) *
  * modes_width + (x >> size_bits)] taken modulo 16, and the modes 14 and 15
- * (which RFC 9649 does not define) predict as mode 0 does, as libwebp
- * reads them.
+ * (which RFC 9649 does not define) predict as mode 0 does.
  *
- * The predictions are Table 2's, per channel, with Average2 the floor of
- * the mean, Select as the RFC writes it (L when pL < pT, else T), and
- * ClampAddSubtractHalf(a, b) = Clamp(a + (a - b) / 2) with C's division
- * (rounding toward zero, as the RFC's code divides).  The border rules
- * override the mode: pixel (0, 0) is predicted 0xff000000, the rest of
- * the top row from L, the rest of the left column from T; for the
- * rightmost column TR is the leftmost pixel of the current row.  The
- * residual is added per channel modulo 256.
+ * The predictions are Table 2's, per channel: an average is the floor of the
+ * mean; the selecting mode gives L when the estimate L + T - TL is strictly
+ * nearer to L than to T (the distances summed over the channels), else T;
+ * and the add-subtract-half of a and b is a + (a - b) / 2 clamped, with C's
+ * division (rounding toward zero, as the RFC's code divides).  The border
+ * rules override the mode: pixel (0, 0) is predicted 0xff000000, the rest of
+ * the top row from L, the rest of the left column from T; for the rightmost
+ * column TR is the leftmost pixel of the current row.  The residual is added
+ * per channel modulo 256.
  */
 void webpc_vp8l_inverse_predictor(uint32_t *pixels, unsigned width, unsigned height, const uint32_t *modes,
 	unsigned size_bits);

@@ -356,6 +356,7 @@ struct view_front {
  */
 static PORTABLE_THREAD_LOCAL struct view_front *front_current;
 
+static void front_video_redraw(void *context);
 static void front_run(void *argument);
 static void front_enter(void *context);
 static void front_loop(struct view_front *front);
@@ -2046,15 +2047,41 @@ view_front_unit_end(
 
 /*
  * Wakes the drawing for a new scene of a frame of another agent (from
- * its thread): the latest committed frame is drawn again with it.
+ * its thread) or a new picture of a video (from the presenter's): the
+ * latest committed frame is drawn again with it.  Before the first
+ * committed frame nothing is woken, since a drawing then has nothing to
+ * draw; that frame's own wake shows what came before it.
  */
 void
 view_front_wake_drawing(
 	struct view_front *front)
 {
-	/* The program's drawing thread. */
-	if (front != NULL && front->options.frame_wake != NULL)
-		front->options.frame_wake(front->options.frame_wake_context);
+	int committed;
+
+	/* The program has no drawing thread to wake. */
+	if (front == NULL || front->options.frame_wake == NULL)
+		return;
+
+	/* Whether there is a frame to draw again. */
+	wb_mutex_lock(&front->lock);
+
+	committed = front->latest != NULL;
+
+	wb_mutex_unlock(&front->lock);
+	if (!committed)
+		return;
+
+	/* The program's drawing thread, with no lock of the front held. */
+	front->options.frame_wake(front->options.frame_wake_context);
+}
+
+/* The board of videos' call for a picture that came (context is the front), on the presenter's thread. */
+static void
+front_video_redraw(
+	void *context)
+{
+	/* The latest committed frame is drawn again, when there is one. */
+	view_front_wake_drawing(context);
 }
 
 /*
@@ -2103,7 +2130,7 @@ front_run(
 
 			/* The presenter thread of the view's videos (a view whose presenter could not start has its pages take the pictures themselves); the program draws again when it leaves a picture. */
 			if (view_video_of(view) != NULL) {
-				view_video_set_redraw(view_video_of(view), front->options.frame_wake, front->options.frame_wake_context);
+				view_video_set_redraw(view_video_of(view), front_video_redraw, front);
 				(void)view_presenter_start(view_video_of(view), &front->presenter);
 			}
 			view_frames_set_view(front->frames, view);

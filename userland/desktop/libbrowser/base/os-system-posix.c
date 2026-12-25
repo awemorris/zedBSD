@@ -599,6 +599,57 @@ wb_os_code_entry(
 }
 
 /*
+ * Makes no table: nothing here unwinds a stack by one the program registers.
+ */
+int
+wb_os_code_unwind_open(
+	void *base,
+	size_t size,
+	struct wb_os_code_unwind **table)
+{
+	/* Refuses a call that names no block or no place for the table. */
+	if (base == NULL || size == 0 || table == NULL)
+		return EINVAL;
+
+	/* Succeeded: the block needs no table. */
+	*table = NULL;
+	return 0;
+}
+
+/* Adds nothing: there is no table. */
+int
+wb_os_code_unwind_add(
+	struct wb_os_code_unwind *table,
+	size_t begin,
+	size_t end,
+	size_t info)
+{
+	(void)table;
+	(void)begin;
+	(void)end;
+	(void)info;
+
+	/* Succeeded: the function needs no entry. */
+	return 0;
+}
+
+/* Forgets nothing: there is no table. */
+void
+wb_os_code_unwind_reset(
+	struct wb_os_code_unwind *table)
+{
+	(void)table;
+}
+
+/* Gives nothing back: there is no table. */
+void
+wb_os_code_unwind_close(
+	struct wb_os_code_unwind *table)
+{
+	(void)table;
+}
+
+/*
  * Fills bytes with random bytes from the system's random device.
  *
  * Short reads and interrupted reads are retried; there is no fallback to a

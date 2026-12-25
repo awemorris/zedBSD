@@ -84,6 +84,9 @@ static const struct expected of_expected[] = {
 static const struct expected last_expected[] = {
 	{ 0x0041U, TRUETYPE_SCRIPT_NONE },
 	{ 0x00a0U, TRUETYPE_SCRIPT_LATIN },
+	{ 0x0915U, TRUETYPE_SCRIPT_DEVANAGARI },
+	{ 0x0964U, TRUETYPE_SCRIPT_DEVANAGARI },
+	{ 0x0995U, TRUETYPE_SCRIPT_BENGALI },
 	{ 0x0c85U, TRUETYPE_SCRIPT_KANNADA },
 	{ 0x0e3fU, TRUETYPE_SCRIPT_THAI },
 	{ 0x0f40U, TRUETYPE_SCRIPT_TIBETAN },
@@ -108,7 +111,9 @@ static const char *const names_expected[] = {
 	"keiland-yi.ttf",
 	"keiland-kannada.ttf",
 	"keiland-canadian.ttf",
-	"keiland-tibetan.ttf"
+	"keiland-tibetan.ttf",
+	"keiland-devanagari.ttf",
+	"keiland-bengali.ttf"
 };
 
 int

@@ -199,6 +199,7 @@ enum wb_stat {
 	WB_STAT_LAYOUT_MEMO_SAME_COUNT,
 	WB_STAT_LAYOUT_MEMO_MEASURED_COUNT,
 	WB_STAT_LAYOUT_MEMO_STRETCH_COUNT,
+	WB_STAT_LAYOUT_MEMO_LAID_COUNT,
 	WB_STAT_LAYOUT_FORK_GROUPS_COUNT,
 	WB_STAT_LAYOUT_FORK_TASKS_COUNT,
 	WB_STAT_LAYOUT_FORK_HEIGHT_MAX,
@@ -347,6 +348,20 @@ enum wb_stat {
 	WB_STAT_STYLE_FRAME_ENGINES_COUNT,
 	/* The sheets parsed for the documents of frames; one kept from before is not parsed again. */
 	WB_STAT_STYLE_FRAME_SHEETS_COUNT,
+	/* The style engines made for the pages' own documents (not the ones a verification makes). */
+	WB_STAT_STYLE_PAGE_ENGINES_COUNT,
+	/* The times shadow trees' sheets were taken out of and put in a kept engine, and the times one was made again instead, by why. */
+	WB_STAT_STYLE_SHADOW_SWAPS_COUNT,
+	WB_STAT_STYLE_SHADOW_KEYFRAMES_COUNT,
+	WB_STAT_STYLE_SHADOW_FONT_FACE_COUNT,
+	WB_STAT_STYLE_SHADOW_PROPERTY_COUNT,
+	WB_STAT_STYLE_SHADOW_LAYER_COUNT,
+	WB_STAT_STYLE_SHADOW_POSITION_TRY_COUNT,
+	WB_STAT_STYLE_SHADOW_IMPORT_COUNT,
+	WB_STAT_STYLE_SHADOW_COUNTERS_COUNT,
+	WB_STAT_STYLE_SHADOW_LINK_COUNT,
+	WB_STAT_STYLE_SHADOW_ORDER_COUNT,
+	WB_STAT_STYLE_SHADOW_DEPTH_COUNT,
 	/* The canvases' records of drawing: those started, those drawn into pixels again, the quads recorded and the bytes the records hold now. */
 	WB_STAT_CANVAS_RECORDS_COUNT,
 	WB_STAT_CANVAS_SETTLES_COUNT,

@@ -794,6 +794,8 @@ static int rv_patch_call(struct as_ctx *ctx, unsigned char *place, int64_t value
 static int rv_patch_data(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
 static int rv_patch_field(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
 static int rv_directive_option(struct as_ctx *ctx, struct as_lexer *lex);
+static int rv_arch_item_adds_c(const char *text, size_t length, int sign);
+static int rv_extension_at(const char *text, size_t length, size_t position);
 
 /*
  * Splits value into the steps that build it in a register: returns 1..8.
@@ -1130,7 +1132,8 @@ rv_as_modifier(
 /*
  * Handles .option, .attribute, .half and .dword; 0 for others.
  *
- * Neither relaxation nor compression is ever done, so the options are accepted and ignored, and the
+ * Neither relaxation nor compression is ever done, so the options are accepted and ignored (when the
+ * architecture has no compressed instructions, an option that turns them on is refused), and the
  * attributes (a section the linker does not read) are accepted and dropped.
  */
 static int
@@ -3704,7 +3707,8 @@ rv_patch_field(
 
 /*
  * Reads the argument of .option: the names that are accepted and ignored because no relaxation and no compression is
- * done, and because every instruction the encoder knows is accepted whatever extensions arch names.
+ * done, and because every instruction the encoder knows is accepted whatever extensions arch names.  When the
+ * architecture has no compressed instructions, rvc and an arch item that adds them are refused.
  */
 static int
 rv_directive_option(
@@ -3717,9 +3721,14 @@ rv_directive_option(
 	struct as_token token;
 	char name[RV_NAME_MAX];
 	unsigned index;
+	unsigned flags;
 	int different;
 	int known;
 	int status;
+	int no_compressed;
+	int reads_arch;
+	int adds;
+	int sign;
 
 	/* The name of the option. */
 	status = as_lex_next(lex, &token);
@@ -3746,15 +3755,137 @@ rv_directive_option(
 		return -1;
 	}
 
-	/* Reads the rest of the statement. */
+	/* Without compressed instructions, rvc and the items of arch are judged. */
+	flags = as_text_flags(ctx);
+	no_compressed = 0;
+	if ((flags & AS_TEXT_NO_COMPRESSED) != 0)
+		no_compressed = 1;
+	different = strcmp(name, "rvc");
+	if (different == 0 && no_compressed != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "compressed instructions are not allowed by the architecture");
+		return -1;
+	}
+	different = strcmp(name, "arch");
+	reads_arch = 0;
+	if (different == 0)
+		reads_arch = no_compressed;
+
+	/* Reads the rest of the statement, noting the + or - before each item of arch. */
+	sign = 0;
 	for (;;) {
 		status = as_lex_next(lex, &token);
 		if (status != 0)
 			return -1;
 		if (token.kind == AS_TOK_END)
 			break;
+		if (reads_arch == 0)
+			continue;
+
+		/* A sign belongs to the next name, a comma ends the item. */
+		if (token.kind == AS_TOK_PUNCT) {
+			sign = 0;
+			if (token.punct == '+' || token.punct == '-')
+				sign = token.punct;
+			continue;
+		}
+
+		/* A name that adds compressed instructions is refused. */
+		if (token.kind == AS_TOK_NAME) {
+			adds = rv_arch_item_adds_c(token.text, token.length, sign);
+			if (adds != 0) {
+				zc_error(as_diag(ctx), as_location(ctx), "compressed instructions are not allowed by the architecture");
+				return -1;
+			}
+		}
+		sign = 0;
 	}
 
 	/* Succeeded: the option is accepted and ignored. */
+	return 0;
+}
+
+/*
+ * Tells whether an item of .option arch adds compressed instructions: an
+ * extension added with "+" that is c or starts with zc, or a full ISA string
+ * (which starts with rv) that includes one: 1 or 0.
+ */
+static int
+rv_arch_item_adds_c(
+	const char *text,
+	size_t length,
+	int sign)
+{
+	size_t position;
+	int has_c;
+
+	/* "-" takes an extension away. */
+	if (sign == '-')
+		return 0;
+
+	/* "+" adds one extension. */
+	if (sign == '+') {
+		has_c = rv_extension_at(text, length, 0);
+		return has_c;
+	}
+
+	/* A full ISA string: rv, the width, the base letter, the single letters, then the multi-letter names. */
+	if (length < 3 ||
+	    text[0] != 'r' ||
+	    text[1] != 'v')
+		return 0;
+	position = 2;
+	while (position < length && text[position] >= '0' && text[position] <= '9')
+		position++;
+	position++;
+
+	/* The single letters, with their versions, up to the first multi-letter name. */
+	while (position < length &&
+	       text[position] != 'z' &&
+	       text[position] != 's' &&
+	       text[position] != 'x' &&
+	       text[position] != '_') {
+		if (text[position] == 'c')
+			return 1;
+		position++;
+	}
+
+	/* Each name after that, at the start and after each "_", which may also be a single letter with its version. */
+	while (position < length) {
+		has_c = rv_extension_at(text, length, position);
+		if (has_c != 0)
+			return 1;
+		while (position < length && text[position] != '_')
+			position++;
+		position++;
+	}
+
+	/* No compressed instruction is named. */
+	return 0;
+}
+
+/* Tells whether the extension name at position is c (with or without a version) or starts with zc: 1 or 0. */
+static int
+rv_extension_at(
+	const char *text,
+	size_t length,
+	size_t position)
+{
+	/* The single letter c, alone or followed by its version. */
+	if (position < length && text[position] == 'c') {
+		if (position + 1 == length)
+			return 1;
+		if (text[position + 1] >= '0' && text[position + 1] <= '9')
+			return 1;
+		if (text[position + 1] == '_')
+			return 1;
+	}
+
+	/* The multi-letter extensions of compressed instructions. */
+	if (position + 1 < length &&
+	    text[position] == 'z' &&
+	    text[position + 1] == 'c')
+		return 1;
+
+	/* Another extension. */
 	return 0;
 }

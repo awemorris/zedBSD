@@ -196,7 +196,7 @@ main(
 	/* Reads the command line; a mistake ends the run with the usage. */
 	error = parse_options(&server, count, arguments);
 	if (error != 0) {
-		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--keyboard-blur] [--glass [--solid]] [--bar|--no-bar] [--open-home] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--headless [--rdp-fd=N]] [--render-device=TEXT] [--scanout-device=TEXT [--scanout-mode=scaled|exact]] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
+		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--no-overlay] [--keyboard-blur] [--glass [--solid]] [--bar|--no-bar] [--open-home] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--headless [--rdp-fd=N]] [--render-device=TEXT] [--scanout-device=TEXT [--scanout-mode=scaled|exact]] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
 		return 2;
 	}
 
@@ -828,6 +828,13 @@ parse_options(
 		match = strcmp(argument, "--no-layer-cache");
 		if (match == 0) {
 			server->layer_cache_off = 1U;
+			continue;
+		}
+
+		/* Every video composed, none shown on the output's overlay plane. */
+		match = strcmp(argument, "--no-overlay");
+		if (match == 0) {
+			server->overlay_off = 1U;
 			continue;
 		}
 

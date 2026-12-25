@@ -39,6 +39,8 @@ FONTS = [
     ("TRUETYPE_SCRIPT_MATH", "noto-sans-math/NotoSansMath-Regular.ttf"),
     ("TRUETYPE_SCRIPT_LATIN", "noto-sans/NotoSans-Regular.ttf"),
     ("TRUETYPE_SCRIPT_YI", "noto-sans-yi/NotoSansYi-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_DEVANAGARI", "noto-sans-devanagari/NotoSansDevanagari-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_BENGALI", "noto-sans-bengali/NotoSansBengali-Regular.ttf"),
     ("TRUETYPE_SCRIPT_KANNADA", "noto-sans-kannada/NotoSansKannada-Regular.ttf"),
     ("TRUETYPE_SCRIPT_CANADIAN", "noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf"),
     ("TRUETYPE_SCRIPT_TIBETAN", "noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"),

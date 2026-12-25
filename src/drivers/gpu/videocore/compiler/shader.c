@@ -20,8 +20,9 @@
 /* The shared frontend admits this finite ID space; private metadata occupies one heap byte per ID. */
 #define GRAPHICS_MODULE_IDS 65536U
 
-/* The records a program starts with room for; the list doubles as the lowering records more. */
+/* The records a program starts with room for, and the most the list grows by at once. */
 #define RECORDED_OPS_START 256U
+#define RECORDED_OPS_STEP 1024U
 
 static int preflight_declaration(const uint32_t *instruction, uint32_t count, uint8_t *levels, uint32_t bound, uint32_t model, const char **reason);
 static int compile_program(struct bcm2711_shader_compiler *compiler);
@@ -1294,26 +1295,36 @@ reserve_op(
 {
 	struct bcm2711_shader_op *grown;
 	uint32_t capacity;
+	uint32_t added;
 
 	/* Capacity refusal cannot expose a truncated successful program. */
 	if (compiler->op_count == compiler->code_capacity)
 		return E2BIG;
+
+	/* The list still has room. */
 	if (compiler->op_count < compiler->op_capacity)
 		return 0;
 
-	/* Doubles the list, up to the bound. */
-	capacity = RECORDED_OPS_START;
-	if (compiler->op_capacity != 0)
-		capacity = compiler->op_capacity * 2U;
+	/* Doubles a short list and lengthens a long one by a fixed step, up to the bound. */
+	added = compiler->op_capacity;
+	if (added < RECORDED_OPS_START)
+		added = RECORDED_OPS_START;
+	if (added > RECORDED_OPS_STEP)
+		added = RECORDED_OPS_STEP;
+	capacity = compiler->op_capacity + added;
 	if (capacity > compiler->code_capacity)
 		capacity = compiler->code_capacity;
+
+	/* Both lists exist until the records have moved; the reason tells this refusal from a lack of registers. */
 	grown = kern_calloc(capacity, sizeof(*grown));
 	if (grown == NULL)
-		return ENOMEM;
+		return bcm2711_shader_fail(compiler, ENOMEM, "no memory for the recorded operations");
 
 	/* The records move to the new list. */
 	if (compiler->ops != NULL)
 		kern_memcpy(grown, compiler->ops, compiler->op_count * sizeof(*grown));
+
+	/* The old list retires. */
 	kern_free(compiler->ops);
 	compiler->ops = grown;
 	compiler->op_capacity = capacity;

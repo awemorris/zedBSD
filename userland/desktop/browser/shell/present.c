@@ -25,6 +25,7 @@
  */
 
 #include "shell/internal.h"
+#include "../../libbrowser/base/os-error.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -45,6 +46,7 @@
 
 
 static void present_fail_parse(struct shell_present *present);
+static VkResult present_view_error(struct shell_present *present, struct browser_view *view, int status, const char *operation);
 static VkResult present_device(struct shell_present *present);
 static VkResult present_swapchain(struct shell_present *present, uint32_t width, uint32_t height, VkSwapchainKHR old);
 static VkResult present_targets(struct shell_present *present);
@@ -75,7 +77,6 @@ shell_present_open(
 	VkInstanceCreateInfo instance;
 	VkSemaphoreCreateInfo semaphore;
 	struct browser_gpu gpu;
-	struct browser_gpu_failure failure;
 	const char *const *extensions;
 	const char *names[PRESENT_EXTENSIONS_MAX];
 	uint32_t extension_count;
@@ -166,13 +167,8 @@ shell_present_open(
 	/* The view's renderer for the swapchain's images, made before the first frame (a GPU that cannot draw is known now, and the window is drawn with the CPU instead). */
 	status = browser_view_prepare_gpu(view, present->format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 	if (status != 0) {
-		browser_view_gpu_failure(view, &failure);
-		present->operation = "browser_view_prepare_gpu";
-		if (status == EIO && failure.operation != NULL)
-			present->operation = failure.operation;
-		if (status == EIO)
-			return failure.result;
-		return VK_ERROR_INITIALIZATION_FAILED;
+		error = present_view_error(present, view, status, "browser_view_prepare_gpu");
+		return error;
 	}
 
 	/* Succeeded: pages can be shown. */
@@ -310,7 +306,6 @@ shell_present_frame(
 {
 	VkCommandBufferBeginInfo begin;
 	struct browser_target target;
-	struct browser_gpu_failure failure;
 	VkSwapchainPresentFenceInfoEXT fences;
 	VkPipelineStageFlags stage;
 	VkPresentInfoKHR info;
@@ -375,13 +370,8 @@ shell_present_frame(
 		target.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	status = browser_view_render(view, &target, present->command, serial);
 	if (status != 0) {
-		browser_view_gpu_failure(view, &failure);
-		present->operation = "browser_view_render";
-		if (failure.operation != NULL)
-			present->operation = failure.operation;
-		if (status == EIO)
-			return failure.result;
-		return VK_ERROR_INITIALIZATION_FAILED;
+		error = present_view_error(present, view, status, "browser_view_render");
+		return error;
 	}
 
 	/* Whether this drawing's scroll differs from the one of the frame submitted last. */
@@ -527,6 +517,40 @@ shell_present_close(
 
 	/* Nothing is owned any more. */
 	memset(present, 0, sizeof(*present));
+}
+
+/*
+ * Turns the error a call into the view gave (status, nonzero) into the
+ * presenter's result, and names what failed: the Vulkan call the view kept
+ * for EIO, the view's own call for the rest.  The host's memory running out
+ * is told as Vulkan tells it, so that the callers wait for memory; any other
+ * error is said here, since a result cannot tell it.
+ */
+static VkResult
+present_view_error(
+	struct shell_present *present,
+	struct browser_view *view,
+	int status,
+	const char *operation)
+{
+	struct browser_gpu_failure failure;
+
+	/* A Vulkan call failed: the one the view kept. */
+	present->operation = operation;
+	if (status == EIO) {
+		browser_view_gpu_failure(view, &failure);
+		if (failure.operation != NULL)
+			present->operation = failure.operation;
+		return failure.result;
+	}
+
+	/* The host's memory ran out. */
+	if (status == ENOMEM)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+	/* Anything else, with its reason. */
+	fprintf(stderr, "browser: %s: %s\n", operation, wb_os_error_text(status));
+	return VK_ERROR_INITIALIZATION_FAILED;
 }
 
 /*

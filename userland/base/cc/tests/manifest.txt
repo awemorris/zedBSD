@@ -428,6 +428,7 @@ tests/run-host.sh
 tests/run-omp.sh
 tests/run-prog.sh
 tests/run-uefi-sweep.sh
+tests/rvcscan.c
 tests/rvdec.c
 tests/rvdec.h
 tests/selfhost-sources.txt
@@ -614,6 +615,7 @@ tests/unit/test_rv_enc.c
 tests/unit/test_rv_fp.c
 tests/unit/test_rv_frame.c
 tests/unit/test_rv_isel.c
+tests/unit/test_rvcscan.c
 tests/unit/test_urun_printf.c
 tests/unit/test_urun_sys.c
 tests/unit/test_x64_abi.c

@@ -1884,7 +1884,7 @@ overlay_caps_query(
 	server->overlay_caps_ask = 0U;
 	server->overlay_caps_valid = 1U;
 	server->overlay_supported = 0U;
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS || server->overlay_off != 0U)
 		return;
 	if (caps.formats != 0U)
 		server->overlay_supported = 1U;
