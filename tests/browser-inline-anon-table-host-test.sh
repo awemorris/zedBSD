@@ -73,6 +73,14 @@ r = layout('<span>' + A + '<span id=e class=c>B</span> <span id=f class=c>D</spa
 check('twocells', fmt(r.boxes.x) === '0,0,30' && fmt(r.boxes.e) === '30,0,40' && fmt(r.boxes.f) === '70,0,40' && fmt(r.boxes.y) === '110,0,30' && r.h === 20,
 	JSON.stringify(r));
 
+r = layout('<span><span id=e class=c>B</span> ' + Z + '</span>');
+check('space-after-dropped', fmt(r.boxes.e) === '0,0,40' && fmt(r.boxes.y) === '40,0,30' && r.h === 20,
+	JSON.stringify(r));
+
+r = layout('<span><span id=e class=c>B</span></span> ' + Z);
+check('space-after-parent-kept', fmt(r.boxes.e) === '0,0,40' && r.boxes.y.l > 40 && r.h === 20,
+	JSON.stringify(r));
+
 r = layout('<span>' + A + '<span id=e class=k>B</span>' + Z + '</span>');
 check('caption', r.boxes.x.l === 0 && r.boxes.e.l === 30 && r.boxes.y.l === 30 + r.boxes.e.w && r.boxes.e.w > 0 && r.boxes.e.w < 40,
 	JSON.stringify(r));

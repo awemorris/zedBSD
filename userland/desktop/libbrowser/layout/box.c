@@ -7002,9 +7002,11 @@ box_wrap_tables(
 		part = box_is_table_part(child);
 		whitespace = box_is_whitespace(child);
 
-		/* Whitespace between two table parts stays in the run; trailing whitespace stays outside. */
+		/* Whitespace between two table parts stays in the run; what follows the last one does too in an inline parent, and stays outside in a block. */
 		more_part = 0;
-		if (!part && whitespace && table != NULL) {
+		if (!part && whitespace && table != NULL && box->kind == LAYOUT_INLINE) {
+			more_part = 1;
+		} else if (!part && whitespace && table != NULL) {
 			for (scan = next; scan != NULL; scan = scan->next) {
 				if (!box_is_whitespace(scan)) {
 					more_part = box_is_table_part(scan);
@@ -7013,7 +7015,7 @@ box_wrap_tables(
 			}
 		}
 
-		/* A part starts or continues a table; whitespace between parts stays with it. */
+		/* A part starts or continues a table, and so does the whitespace that stays in the run. */
 		if (part || more_part) {
 			if (table == NULL) {
 				table = box_anonymous_of(tree, box, table_display);

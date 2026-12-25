@@ -23966,7 +23966,6 @@ cascade_animation_group(
 	}
 }
 
-/* Whether a keyframe sets a group of cascade_animation_others; with apply, applies its declarations of it to a style. */
 /* Applies one keyframe declaration, resolving revert to the user-agent origin and revert-layer to the underlying style. */
 static void
 cascade_animation_apply_decl(
@@ -24007,6 +24006,7 @@ cascade_animation_apply_decl(
 	cascade_apply(engine, style, parent, declaration);
 }
 
+/* Whether a keyframe sets a group of cascade_animation_others; with apply, applies its declarations of it to a style. */
 static int
 cascade_animation_group_frame(
 	struct css_engine *engine,
