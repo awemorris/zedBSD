@@ -78,6 +78,7 @@ static uint64_t output_members(const struct fixture *fixture, const char *name);
 static void test_unused_code(void);
 static void test_roots(void);
 static void test_references(void);
+static void test_retain_same_name(void);
 static void test_groups(void);
 static void test_bounds(void);
 static void test_exports(void);
@@ -114,6 +115,7 @@ main(
 	test_unused_code();
 	test_roots();
 	test_references();
+	test_retain_same_name();
 	test_groups();
 	test_bounds();
 	test_exports();
@@ -678,6 +680,56 @@ test_references(
 	CHECK_I64(removed(&fixture, 2, noted), 1);
 	stop(&fixture);
 	free_objects(objects, 2);
+}
+
+/* Two sections of one name, one retained and one not: only the retained one stays by itself; a __start_ reference and KEEP hold both. */
+static void
+test_retain_same_name(
+	void)
+{
+	static const char script[] =
+		"ENTRY(_start)\n"
+		"SECTIONS {\n"
+		" .text 0x1000 : { *(.text.*) }\n"
+		" vec : { KEEP(*(vec)) }\n"
+		"}\n";
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	uint32_t entry;
+	uint32_t retained;
+	uint32_t plain;
+
+	/* _start and the two sections vec, which nothing refers to. */
+	objects[0] = new_object();
+	entry = add_code(objects[0], ".text._start", "_start");
+	retained = add_section(objects[0], "vec", ZC_SHT_PROGBITS, DATA | RETAIN, 4, 4);
+	plain = add_section(objects[0], "vec", ZC_SHT_PROGBITS, DATA, 4, 4);
+
+	/* The flag keeps its own section, not the other of the name. */
+	start(&fixture, LK_OUTPUT_EXEC, NULL);
+	CHECK_I64(run(&fixture, objects, 1), 0);
+	CHECK_I64(removed(&fixture, 1, retained), 0);
+	CHECK_I64(removed(&fixture, 1, plain), 1);
+	CHECK_U64(output_members(&fixture, "vec"), 1);
+	stop(&fixture);
+
+	/* KEEP holds every section of the name. */
+	start(&fixture, LK_OUTPUT_EXEC, script);
+	CHECK_I64(run(&fixture, objects, 1), 0);
+	CHECK_I64(removed(&fixture, 1, retained), 0);
+	CHECK_I64(removed(&fixture, 1, plain), 0);
+	CHECK_U64(output_members(&fixture, "vec"), 2);
+	stop(&fixture);
+
+	/* A reference to the start of the name holds both, which become one output section. */
+	add_address(objects[0], entry, 8, "__start_vec");
+	start(&fixture, LK_OUTPUT_EXEC, NULL);
+	CHECK_I64(run(&fixture, objects, 1), 0);
+	CHECK_I64(removed(&fixture, 1, retained), 0);
+	CHECK_I64(removed(&fixture, 1, plain), 0);
+	CHECK_U64(output_members(&fixture, "vec"), 2);
+	stop(&fixture);
+	free_objects(objects, 1);
 }
 
 /* One member of a group brings the others, but not the debugging information in it. */

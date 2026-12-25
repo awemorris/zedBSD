@@ -1362,6 +1362,48 @@ test_link_order(void)
 	release_object(objects[1]);
 }
 
+/* A retained section and one that is not, of one name, stay two sections in the output of -r, each joined with its own kind. */
+static void
+test_retain_same_name(void)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_section *section;
+	char message[TEXT_MAX];
+	uint32_t index;
+	unsigned retained;
+	unsigned plain;
+	int status;
+	int different;
+
+	/* Each object has both kinds of the section foo. */
+	objects[0] = assemble("\t.section foo,\"aw\"\n\t.byte 1\n\t.section foo,\"awR\"\n\t.byte 2\n");
+	objects[1] = assemble("\t.section foo,\"awR\"\n\t.byte 3\n\t.section foo,\"aw\"\n\t.byte 4\n");
+	status = link_relocatable(objects, 2, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object(output_path, &joined), 0);
+
+	/* The output has one foo of each kind, with two bytes. */
+	retained = 0;
+	plain = 0;
+	for (index = 1; index < joined.sections.count; index++) {
+		section = zc_obj_section_at(&joined, index);
+		different = strcmp(section->name, "foo");
+		if (different != 0)
+			continue;
+		CHECK_U64(section->size, 2);
+		if ((section->flags & ZC_SHF_GNU_RETAIN) != 0)
+			retained++;
+		else
+			plain++;
+	}
+	CHECK_U64(retained, 1);
+	CHECK_U64(plain, 1);
+	zc_obj_free(&joined);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
 /* -Map with -r is an error, and no file is written. */
 static void
 test_map_with_relocatable(void)
@@ -2355,6 +2397,7 @@ main(void)
 	test_dropped_section_rel();
 	test_attributes();
 	test_link_order();
+	test_retain_same_name();
 	test_compressed();
 	test_compressed_rel();
 	test_inflate_and_expand();
