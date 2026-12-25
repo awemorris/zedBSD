@@ -621,6 +621,24 @@ layer_frame_discard(
 }
 
 /*
+ * Marks one picture the frame being staged reserved as drawn incomplete (an
+ * item inside it was drawn without what it asks for): it is not kept as the
+ * picture of its key, whether or not the frame is submitted.
+ */
+void
+layer_discard(
+	struct paint_gpu *gpu,
+	size_t index)
+{
+	struct paint_gpu_layer *layer;
+
+	/* The picture named, when the frame reserved it. */
+	layer = wb_vector_at(&gpu->layers->table, index);
+	if (layer->state == LAYER_RESERVED)
+		layer->discard = 1;
+}
+
+/*
  * Tells the pool how the frame that was staged ended (paint_gpu_frame_done):
  * submitted, its reserved pictures are drawn (they hold the pictures of their
  * keys, unless the frame drew them incomplete); not submitted (the frame failed
@@ -881,8 +899,8 @@ layer_pipelines(
 	/* The composition's pipeline: no picture is drawn without it. */
 	error = layer_pipeline(gpu, layers, vertex, composite, 0, &layers->composite);
 
-	/* The blur's is made after, and without it a group that blurs is drawn apart: the pictures stay. */
-	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_blur_frag, sizeof(paint_blur_frag), &blur) == VK_SUCCESS) {
+	/* The blur's is made after, and without it (or when a test asks for none) a group that blurs is drawn apart: the pictures stay. */
+	if (error == VK_SUCCESS && gpu->draw_mode != PAINT_DRAW_NO_BLUR && paint_gpu_module(gpu, paint_blur_frag, sizeof(paint_blur_frag), &blur) == VK_SUCCESS) {
 		if (layer_pipeline(gpu, layers, vertex, blur, 0, &layers->blur) == VK_SUCCESS)
 			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 		else

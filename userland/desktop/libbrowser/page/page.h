@@ -21,6 +21,7 @@
 #define PAGE_MOVED_MAX		64U
 
 #include "bind/bind.h"
+#include "bind/style-trees.h"
 #include "css/css.h"
 #include "dom/dom.h"
 #include "html/html.h"
@@ -681,6 +682,8 @@ struct page_heap {
 	struct wb_vector pages;
 	int owed;
 	int leaving;
+	/* The collections the heap runs for the memory of its pictures, for every page in it. */
+	struct bind_canvas_reclaim canvas_reclaim;
 };
 
 /* How a composition in an editing host ends (page_editing_end): by the input method itself, by the page (which the input method hears of), or without events. */
@@ -978,6 +981,9 @@ struct page {
 	/* How many times the sheets were gathered, and the count the layout was made with (a gathering outside a layout makes it stale). */
 	uint32_t gathered;
 	uint32_t laid_out_gathered;
+	/* The shadow trees whose sheets page->css has, and whether it is not known to have just those (it is then made again for a change of them). */
+	struct bind_style_trees style_trees;
+	int style_trees_stale;
 	/* What the cache of style and layout did for this page (page_cache_report). */
 	struct page_cache_counts cache;
 	/*
@@ -1206,6 +1212,8 @@ struct page {
 	uint32_t painted_canvas;
 	/* The canvases that keep a spare picture, for page_set_time to let those no longer drawn go. */
 	struct canvas_spares *canvas_spares;
+	/* The collections a heap of the page's own runs for the memory of its pictures (a shared heap keeps its own). */
+	struct bind_canvas_reclaim canvas_reclaim;
 	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (a frame's page: when its parent's list has a hole for it). */
 	struct view_video *video;
 	int video_layers;
@@ -1561,7 +1569,8 @@ struct page_prefetched *page_preload_take(struct page *page, const char *locatio
 
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
-int page_sheets_add(struct page *page);
+int page_sheets_add(struct page *page, struct bind_style_trees *trees);
+void page_sheets_sync(struct page *page, const char **why);
 int page_word_in(const struct vm_string *list, const char *word);
 /* Resolves the urls of a sheet a script made for an element against the base of the element's epoch. */
 int page_sheets_resolve_for_element(struct page *page, const struct dom_element *element, struct css_sheet *sheet);

@@ -31,6 +31,7 @@ n=0
 mkdir -p "$TREE/src/kern/vfs" "$TREE/src/kern/block"
 cp -R "$ROOT/include" "$TREE/include"
 cp "$ROOT/src/kern/shutdown.c" "$TREE/src/kern/shutdown.c"
+cp "$ROOT/src/kern/vfs/shutdown-limit.c" "$TREE/src/kern/vfs/shutdown-limit.c"
 cp "$ROOT/$MOUNT" "$TREE/$MOUNT"
 cp "$ROOT/$WRITEBACK" "$TREE/$WRITEBACK"
 cp "$ROOT/src/kern/block/io.c" "$TREE/src/kern/block/io.c"
@@ -95,7 +96,7 @@ mutate drain-forgives "$WRITEBACK" 's/(media_error = disk_media_status\(policies
 # No worker is kept for the pages of a lost medium.
 mutate never-stranded "$WRITEBACK" 's/stranded = worker_stranded\(&workers\[index\]\);/stranded = worker_stranded(\&workers[index]) * 0;/' lost-writeback
 # A worker is kept for dirty pages whether its medium is there or not.
-mutate stranded-any-medium "$WRITEBACK" 's/if \(media_error == 0\)\n\t\treturn 0;/if (media_error == -1)\n\t\treturn 0;/' kept-dirty
+mutate stranded-any-medium "$WRITEBACK" 's/if \(media_error == 0 && !worker->gave_up\)\n\t\treturn 0;/if (media_error == -1 && !worker->gave_up)\n\t\treturn 0;/' kept-dirty
 # Every worker is kept.
 mutate always-stranded "$WRITEBACK" 's/stranded = worker_stranded\(&workers\[index\]\);/stranded = worker_stranded(\&workers[index]) * 0 + 1;/' disposed disposed-lost
 

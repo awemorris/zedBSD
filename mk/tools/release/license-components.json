@@ -80,6 +80,7 @@
     "userland/desktop/libbrowser/base/encoding-table.c",
     "userland/desktop/libbrowser/html/entities-table.c",
     "userland/desktop/libbrowser/js/unicode-props",
+    "userland/desktop/libbrowser/text/arabic-table.c",
     "userland/desktop/libbrowser/text/grapheme-table.c",
     "userland/desktop/libbrowser/text/orientation-table.c"
    ],
@@ -102,44 +103,6 @@
    "note": "dictionary.c holds the static dictionary and the word transformations of RFC 7932 (Appendices A and B), made from its text; brotli.c's short tables of the format's codes and of its context classes give the values of sections 3.5, 5, 6 and 7.1."
   },
   {
-   "id": "libjpeg-ijg",
-   "name": "JPEG decoding parts and messages (from libjpeg-turbo, Independent JPEG Group)",
-   "when": "program:libjpeg",
-   "license": "IJG",
-   "upstream": "libjpeg-turbo",
-   "version": "3.1.0",
-   "notices": [
-    "/usr/share/licenses/libjpeg/README.ijg",
-    "/usr/share/licenses/libjpeg/LICENSE.md",
-    "/usr/share/licenses/libjpeg/NOTICE"
-   ],
-   "paths": [
-    "userland/desktop/libjpeg/idct.c",
-    "userland/desktop/libjpeg/huffman.c",
-    "userland/desktop/libjpeg/decompress.c",
-    "userland/desktop/libjpeg/error.c"
-   ],
-   "note": "The inverse DCT, the refinement of progressive AC coefficients, the fancy upsampling, the colour tables and the messages follow libjpeg-turbo 3.1.0. NOTICE holds the statement the IJG license asks for in the documentation of a binary."
-  },
-  {
-   "id": "libwebp-values",
-   "name": "WebP decoding values and steps (from libwebp)",
-   "when": "program:libwebp",
-   "license": "BSD-3-Clause",
-   "upstream": "libwebp (Google)",
-   "version": "1.5.0",
-   "notices": [
-    "/usr/share/licenses/libwebp/libwebp-COPYING",
-    "/usr/share/licenses/libwebp/libwebp-PATENTS"
-   ],
-   "paths": [
-    "userland/desktop/libwebp/output.c",
-    "userland/desktop/libwebp/decode.c",
-    "userland/desktop/libwebp/riff.c"
-   ],
-   "note": "Values and decoding steps taken from libwebp 1.5.0, each named where it is used; the decoder itself is written for zedBSD."
-  },
-  {
    "id": "keiland-fonts",
    "name": "Desktop fonts (Mahora, JetBrains Mono, Droid Sans Fallback, VL Gothic, Noto Sans and Serif, Gothic A1)",
    "when": "program:wayland",
@@ -151,6 +114,7 @@
     "/usr/share/licenses/keiland-fonts/JetBrainsMono-OFL.txt",
     "/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt",
     "/usr/share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansArabic-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansHebrew-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansThai-OFL.txt",
     "/usr/share/licenses/keiland-fonts/GothicA1-OFL.txt",
@@ -159,6 +123,8 @@
     "/usr/share/licenses/keiland-fonts/NotoSansMath-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSans-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansYi-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansDevanagari-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansBengali-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansKannada-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt"
@@ -441,7 +407,7 @@
    "id": "amlogic-s7d-bootloader",
    "name": "ODROID-C5 bootloader (Amlogic S905X5M boot stages BL2-BL32 and Hardkernel's U-Boot)",
    "when": "program:amlogic-s7d-bootloader",
-   "license": "LicenseRef-amlogic-boot-stages (only for use on the ODROID-C5) AND GPL-2.0-or-later (U-Boot)",
+   "license": "LicenseRef-amlogic-boot-stages (only for use on the ODROID-C5) AND GPL-2.0-only (U-Boot)",
    "upstream": "Hardkernel's official ODROID-C5 image ubuntu-22.04-gnome-desktop-odroidc5-20260610-bsp-boot.img.xz, kept in the zedBSD firmware repository",
    "version": "odroidc5-20260610",
    "notices": [

@@ -37,10 +37,10 @@
 #define HEADER_QINDEX_GUARD		256
 
 /* Forward declarations of the static functions. */
-static int32_t header_clamp_q(int32_t q);
+static int32_t header_table_index(int32_t q);
 static int32_t header_read_optional_signed(struct webpc_bool *first, unsigned bits);
 static void header_read_segmentation(struct webpc_bool *first, struct webpc_vp8_segmentation *segmentation);
-static void header_read_filter(struct webpc_bool *first, struct webpc_vp8_filter_header *filter);
+static void header_read_filter(struct webpc_bool *first, struct webpc_vp8_smoothing *filter);
 static void header_read_quant(struct webpc_bool *first, struct webpc_vp8_header *header);
 static void header_read_coeff_probs(struct webpc_bool *first, struct webpc_vp8_header *header);
 static int header_read_partitions(struct webpc_vp8_header *header, const uint8_t *rest, size_t rest_size);
@@ -129,7 +129,7 @@ webpc_vp8_read_tag(
  *
  * Procedure referenced: RFC 6386 (November 2011) sections 9.2 to 9.6, 9.9,
  * 9.11 and 19.2 (the order of the key frame header), and section 20.4
- * (decode_frame, the order of the partitions and the dequantization).
+ * (the order of the partitions and the dequantization).
  */
 int
 webpc_vp8_read_header(
@@ -179,11 +179,11 @@ webpc_vp8_read_header(
 
 	/* Reads mb_no_coeff_skip and, when it is set, prob_skip_false. */
 	literal = webpc_bool_literal(first, 1U);
-	header->skip_enabled = (int)literal;
-	header->skip_prob = 0U;
-	if (header->skip_enabled != 0) {
+	header->sends_absence_flag = (int)literal;
+	header->coefficient_chance = 0U;
+	if (header->sends_absence_flag != 0) {
 		literal = webpc_bool_literal(first, 8U);
-		header->skip_prob = (unsigned)literal;
+		header->coefficient_chance = (unsigned)literal;
 	}
 
 	/* A header that read past the first partition's end was cut short. */
@@ -205,17 +205,17 @@ webpc_vp8_read_header(
 
 /*
  * Builds one segment's dequantization factors from its quantizer index q
- * (any value, not clamped by itself) and the five deltas of header (RFC
- * 6386 14.1 and 20.4 dequant_init): y1 DC from q + dq_y1_dc, y1 AC from q,
- * y2 from q + dq_y2_dc and q + dq_y2_ac, uv from q + dq_uv_dc and q +
- * dq_uv_ac; each index is clamped to 0..127 and looked up (dc_q for the DC
- * factors, ac_q for the AC ones); then y2[0] is doubled, y2[1] is
- * multiplied by 155 and divided by 100 and raised to 8 when below, and
- * uv[0] is lowered to 132 when above.
+ * (any value, not clamped by itself) and the five deltas of header (RFC 6386
+ * 14.1 and 20.4): y1 DC from q + luma_dc_offset, y1 AC from q, y2 from q +
+ * second_order_dc_offset and q + second_order_ac_offset, uv from q +
+ * chroma_dc_offset and q + chroma_ac_offset; each index is clamped to 0..127
+ * and looked up (webpc_vp8_dc_q for DC, webpc_vp8_ac_q for AC); then y2[0]
+ * is doubled, y2[1] is multiplied by 155 and divided by 100 and raised to 8
+ * when below, and uv[0] is lowered to 132 when above.
  *
  * Procedure referenced: RFC 6386 (November 2011) section 14.1 (the
  * dequantization indices and the adjusted Y2 and chroma factors) and
- * section 20.4 (dequant_init).
+ * section 20.4.
  */
 void
 webpc_vp8_dequant_build(
@@ -238,15 +238,15 @@ webpc_vp8_dequant_build(
 		q = -HEADER_QINDEX_GUARD;
 
 	/* Clamps each index to the range of the lookup tables. */
-	y1_dc_index = header_clamp_q(q + header->dq_y1_dc);
-	y2_dc_index = header_clamp_q(q + header->dq_y2_dc);
-	y2_ac_index = header_clamp_q(q + header->dq_y2_ac);
-	uv_dc_index = header_clamp_q(q + header->dq_uv_dc);
-	uv_ac_index = header_clamp_q(q + header->dq_uv_ac);
+	y1_dc_index = header_table_index(q + header->luma_dc_offset);
+	y2_dc_index = header_table_index(q + header->second_order_dc_offset);
+	y2_ac_index = header_table_index(q + header->second_order_ac_offset);
+	uv_dc_index = header_table_index(q + header->chroma_dc_offset);
+	uv_ac_index = header_table_index(q + header->chroma_ac_offset);
 
 	/* Looks up the factors of the Y plane; its AC index is q itself. */
 	out->y1[0] = (int32_t)webpc_vp8_dc_q[y1_dc_index];
-	y1_ac_index = header_clamp_q(q);
+	y1_ac_index = header_table_index(q);
 	out->y1[1] = (int32_t)webpc_vp8_ac_q[y1_ac_index];
 
 	/* Looks up the Y2 factors: the DC one is doubled, the AC one scaled by 155/100 with a floor of 8. */
@@ -265,7 +265,7 @@ webpc_vp8_dequant_build(
 
 /* Clamps a quantizer index to 0..127 (RFC 6386 14.1). */
 static int32_t
-header_clamp_q(
+header_table_index(
 	int32_t q)
 {
 	/* Limits the index to the lookup tables' first and last entries. */
@@ -305,7 +305,7 @@ header_read_optional_signed(
 
 /*
  * Reads segmentation_enabled and update_segmentation() (RFC 6386 9.3,
- * 19.2); the values start from the reference decoder's key frame state.
+ * 19.2); the values start as a key frame's do (vp8-header.h).
  */
 static void
 header_read_segmentation(
@@ -317,9 +317,9 @@ header_read_segmentation(
 
 	/* A key frame starts from no segmentation, no values and unsent probabilities. */
 	memset(segmentation, 0, sizeof(*segmentation));
-	segmentation->tree_probs[0] = 255U;
-	segmentation->tree_probs[1] = 255U;
-	segmentation->tree_probs[2] = 255U;
+	segmentation->id_probabilities[0] = 255U;
+	segmentation->id_probabilities[1] = 255U;
+	segmentation->id_probabilities[2] = 255U;
 
 	/* Reads segmentation_enabled; the rest is only sent when it is set. */
 	literal = webpc_bool_literal(first, 1U);
@@ -329,12 +329,12 @@ header_read_segmentation(
 
 	/* Reads whether the segment map and the segment values are updated. */
 	literal = webpc_bool_literal(first, 1U);
-	segmentation->update_map = (int)literal;
+	segmentation->sends_region_index = (int)literal;
 	literal = webpc_bool_literal(first, 1U);
-	segmentation->update_data = (int)literal;
+	segmentation->features_sent = (int)literal;
 
 	/* Reads the segment values: the mode, then four quantizers and four filter levels. */
-	if (segmentation->update_data != 0) {
+	if (segmentation->features_sent != 0) {
 		literal = webpc_bool_literal(first, 1U);
 		segmentation->absolute = (int)literal;
 
@@ -348,14 +348,14 @@ header_read_segmentation(
 	}
 
 	/* Reads the probabilities of the segment id tree: a flag and 8 bits each, 255 when unsent. */
-	if (segmentation->update_map != 0) {
+	if (segmentation->sends_region_index != 0) {
 		for (index = 0U; index < 3U; index++) {
 			literal = webpc_bool_literal(first, 1U);
 
 			/* A set flag is followed by the probability itself. */
 			if (literal != 0U) {
 				literal = webpc_bool_literal(first, 8U);
-				segmentation->tree_probs[index] = (uint8_t)literal;
+				segmentation->id_probabilities[index] = (uint8_t)literal;
 			}
 		}
 	}
@@ -368,7 +368,7 @@ header_read_segmentation(
 static void
 header_read_filter(
 	struct webpc_bool *first,
-	struct webpc_vp8_filter_header *filter)
+	struct webpc_vp8_smoothing *filter)
 {
 	uint32_t literal;
 	unsigned index;
@@ -378,16 +378,16 @@ header_read_filter(
 
 	/* Reads the filter type, level and sharpness. */
 	literal = webpc_bool_literal(first, 1U);
-	filter->simple = (int)literal;
+	filter->uses_lightweight_kernel = (int)literal;
 	literal = webpc_bool_literal(first, 6U);
-	filter->level = (int)literal;
+	filter->base_strength = (int)literal;
 	literal = webpc_bool_literal(first, 3U);
-	filter->sharpness = (int)literal;
+	filter->detail_preservation = (int)literal;
 
 	/* Reads loop_filter_adj_enable; the deltas only follow when it is set. */
 	literal = webpc_bool_literal(first, 1U);
-	filter->deltas_enabled = (int)literal;
-	if (filter->deltas_enabled == 0)
+	filter->adjusts_by_block_kind = (int)literal;
+	if (filter->adjusts_by_block_kind == 0)
 		return;
 
 	/* Reads mode_ref_lf_delta_update; the values only follow when it is set. */
@@ -397,9 +397,9 @@ header_read_filter(
 
 	/* Reads the four reference frame deltas, then the four mode deltas: 6 bits and a sign each. */
 	for (index = 0U; index < 4U; index++)
-		filter->ref_delta[index] = header_read_optional_signed(first, 6U);
+		filter->reference_adjustment[index] = header_read_optional_signed(first, 6U);
 	for (index = 0U; index < 4U; index++)
-		filter->mode_delta[index] = header_read_optional_signed(first, 6U);
+		filter->mode_adjustment[index] = header_read_optional_signed(first, 6U);
 }
 
 /* Reads quant_indices(): y_ac_qi and the five optional deltas (RFC 6386 9.6, 19.2). */
@@ -412,14 +412,14 @@ header_read_quant(
 
 	/* Reads the base index, which is also the Y AC index. */
 	literal = webpc_bool_literal(first, 7U);
-	header->base_q = (int32_t)literal;
+	header->primary_step_index = (int32_t)literal;
 
 	/* Reads the deltas in the order of the format: 4 bits and a sign each, 0 when absent. */
-	header->dq_y1_dc = header_read_optional_signed(first, 4U);
-	header->dq_y2_dc = header_read_optional_signed(first, 4U);
-	header->dq_y2_ac = header_read_optional_signed(first, 4U);
-	header->dq_uv_dc = header_read_optional_signed(first, 4U);
-	header->dq_uv_ac = header_read_optional_signed(first, 4U);
+	header->luma_dc_offset = header_read_optional_signed(first, 4U);
+	header->second_order_dc_offset = header_read_optional_signed(first, 4U);
+	header->second_order_ac_offset = header_read_optional_signed(first, 4U);
+	header->chroma_dc_offset = header_read_optional_signed(first, 4U);
+	header->chroma_ac_offset = header_read_optional_signed(first, 4U);
 }
 
 /*
@@ -463,13 +463,14 @@ header_read_coeff_probs(
 }
 
 /*
- * Splits the data after the first partition into the token partitions: the
- * table of 3 byte little-endian sizes of all but the last, then the
- * partitions (RFC 6386 9.5).  A size that passes the end is cut to what is
- * left; the last partition takes the rest and must not be empty.
+ * Splits what follows the first partition (rest, rest_size bytes) into the
+ * token partitions: a table of partition_count - 1 sizes of 3 bytes, then
+ * the partitions.  Where each partition starts is worked out first, from
+ * the sizes added up and held at the end of the data; the last partition
+ * takes what remains and must not be empty.  ENOBUFS when the table does
+ * not fit or the last partition is empty.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 9.5 and section
- * 20.4 (decode_and_init_token_partitions).
+ * Procedure referenced: RFC 6386 (November 2011) section 9.5.
  */
 static int
 header_read_partitions(
@@ -477,53 +478,49 @@ header_read_partitions(
 	const uint8_t *rest,
 	size_t rest_size)
 {
-	const uint8_t *cursor;
+	size_t bounds[WEBPC_VP8_TOKEN_STREAMS_LIMIT + 1U];
 	size_t table_size;
-	size_t remaining;
-	size_t part_size;
-	unsigned last;
+	size_t length;
+	size_t left;
+	unsigned count;
 	unsigned index;
 
-	/* The table of sizes must fit in what follows the first partition. */
-	last = header->partition_count - 1U;
-	table_size = (size_t)HEADER_PARTITION_ENTRY * (size_t)last;
-	if (rest_size < table_size)
+	/* The size table comes first and must lie inside the data. */
+	count = header->partition_count;
+	table_size = (size_t)(count - 1U) * HEADER_PARTITION_ENTRY;
+	if (table_size > rest_size)
 		return ENOBUFS;
 
-	/* The partitions start after the table; what is left of the data is theirs. */
-	cursor = rest + table_size;
-	remaining = rest_size - table_size;
-
-	/* Cuts each partition but the last at its size, or at the end of the data. */
-	for (index = 0U; index < last; index++) {
-		part_size = (size_t)webpc_le24(rest + (size_t)HEADER_PARTITION_ENTRY * (size_t)index);
-
-		/* A size that passes the end of the data is cut to what is left. */
-		if (part_size > remaining)
-			part_size = remaining;
-
-		/* Places the partition and moves past it. */
-		header->partitions[index] = cursor;
-		header->partition_sizes[index] = part_size;
-		cursor += part_size;
-		remaining -= part_size;
+	/* The first partition starts after the table, the others each where the one before ends. */
+	bounds[0] = table_size;
+	for (index = 0U; index + 1U < count; index++) {
+		length = webpc_le24(rest + (size_t)index * HEADER_PARTITION_ENTRY);
+		left = rest_size - bounds[index];
+		if (length > left)
+			length = left;
+		bounds[index + 1U] = bounds[index] + length;
 	}
 
-	/* The last partition takes the rest and cannot be empty. */
-	if (remaining == 0U)
+	/* The last partition ends where the data does. */
+	bounds[count] = rest_size;
+	if (bounds[count - 1U] == rest_size)
 		return ENOBUFS;
-	header->partitions[last] = cursor;
-	header->partition_sizes[last] = remaining;
 
-	/* Succeeded: every partition is placed. */
+	/* Gives each partition its place and size. */
+	for (index = 0U; index < count; index++) {
+		header->partitions[index] = rest + bounds[index];
+		header->partition_sizes[index] = bounds[index + 1U] - bounds[index];
+	}
+
+	/* Succeeded: the partitions are in header. */
 	return 0;
 }
 
 /*
- * Builds the dequantization factors of the four segments: from base_q when
- * segmentation is off, otherwise from each segment's quantizer, as it is
- * (absolute) or added to base_q (delta); the index is not clamped here
- * (RFC 6386 20.4 dequant_init).
+ * Builds the dequantization factors of the four segments: from
+ * primary_step_index when segmentation is off, otherwise from each segment's
+ * quantizer, as it is (absolute) or added to primary_step_index (delta); the
+ * index is not clamped here (RFC 6386 20.4).
  */
 static void
 header_build_dequant(
@@ -534,13 +531,13 @@ header_build_dequant(
 
 	/* Builds the factors of each segment. */
 	for (index = 0U; index < WEBPC_VP8_SEGMENTS; index++) {
-		q = header->base_q;
+		q = header->primary_step_index;
 		if (header->segmentation.enabled != 0) {
 			/* The segment's quantizer replaces the base index or is added to it. */
 			if (header->segmentation.absolute != 0)
 				q = header->segmentation.quantizer[index];
 			else
-				q = header->base_q + header->segmentation.quantizer[index];
+				q = header->primary_step_index + header->segmentation.quantizer[index];
 		}
 
 		/* Builds this segment's factors. */

@@ -210,7 +210,7 @@ test_existing_rows(void)
 		CHECK(table[index]->rel_objects == 0);
 		CHECK_U64(table[index]->size_type, ZC_CT_LONG);
 		CHECK_U64(table[index]->default_features, 0);
-		CHECK_U64(table[index]->allowed_features, table[index]->arch == ZC_ARCH_RISCV64 ? ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY : table[index]->arch == ZC_ARCH_X86_64 ? ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_LONG_DOUBLE_64 : ZC_FEAT_GENERAL_REGS_ONLY);
+		CHECK_U64(table[index]->allowed_features, table[index]->arch == ZC_ARCH_RISCV64 ? ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_RISCV_NO_C : table[index]->arch == ZC_ARCH_X86_64 ? ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_LONG_DOUBLE_64 : ZC_FEAT_GENERAL_REGS_ONLY);
 		CHECK_I64(table[index]->atomic_align_to_size, 1);
 	}
 }

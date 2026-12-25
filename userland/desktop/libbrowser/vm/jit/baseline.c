@@ -205,6 +205,7 @@ vm_jit_baseline_compile(
 
 	/* The map and the constant table go to it. */
 	made->size = bl.masm.size;
+	made->unwind = bl.unwind;
 	made->pcmap = bl.pcmap;
 	made->word_count = bl.word_count;
 	made->consts = bl.consts;
@@ -1235,7 +1236,7 @@ jit_bl_arg_imm(
 	arg->value = (int64_t)value;
 }
 
-/* Writes the unit's machine code: the entry, every instruction, the cold paths left and the exits. */
+/* Writes the unit's machine code: the entry, every instruction, the cold paths left, the exits and the unwind data. */
 static void
 jit_bl_emit(
 	struct vm_jit_bl *bl)
@@ -1268,6 +1269,9 @@ jit_bl_emit(
 	vm_masm_bind(&bl->masm, bl->exit_step);
 	vm_masm_mov_imm32(&bl->masm, VM_MASM_RET, INTERPRETER_STEP);
 	vm_masm_epilogue(&bl->masm, bl->exit);
+
+	/* What the system unwinds the unit's frame by. */
+	bl->unwind = vm_masm_unwind(&bl->masm);
 }
 
 /*
@@ -1783,7 +1787,7 @@ jit_bl_install(
 		calls.far_call = 1;
 
 	/* Its place in the region, with the calls linked to it. */
-	error = vm_jit_place(heap, bytes, size, JIT_BL_ALIGN, &calls, &place);
+	error = vm_jit_place(heap, bytes, size, JIT_BL_ALIGN, &calls, baseline->unwind, &place);
 	free(bytes);
 	free(baseline->sites);
 	baseline->sites = NULL;

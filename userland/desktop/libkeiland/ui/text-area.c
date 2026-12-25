@@ -34,6 +34,8 @@
 
 #include "internal.h"
 
+#include <truetype/truetype.h>
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -901,8 +903,9 @@ area_lay_out(
 			if (at >= length || text[at] == '\n')
 				break;
 
-			/* The character's width; one past the width wraps (never the line's first). */
+			/* The character's width, with its Devanagari or Bengali signs; one past the width wraps (never the line's first). */
 			next = area_next(text, length, at);
+			next = truetype_indic_signs(text, length, next);
 			advance = kl_text_width(style->text, text + at, next - at, AREA_TEXT, 0);
 			if (x + advance > width && at > start)
 				break;

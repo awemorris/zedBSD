@@ -35,6 +35,7 @@
 #define CANVAS_RECORD_WAIT_MAX		63U
 #define CANVAS_RECORD_CALM		64U
 
+static int canvas_create_pixels(struct canvas_surface *surface, struct img_bitmap *bitmap, int width, int height);
 static void canvas_fill_black(struct canvas_surface *surface);
 static void canvas_state_clear(struct canvas_surface *surface);
 static int canvas_make_pixels(struct canvas_surface *surface);
@@ -147,6 +148,43 @@ canvas_surface_release(
 	surface->spares = NULL;
 	surface->width = 0;
 	surface->height = 0;
+}
+
+/* Gives the bytes a bitmap's pixels take, 0 for one without pixels (pixels held more than once count for each holder). */
+size_t
+canvas_picture_bytes(
+	const struct img_bitmap *bitmap)
+{
+	size_t bytes;
+
+	/* A bitmap without pixels of its own. */
+	if (bitmap->pixels == NULL)
+		return 0;
+
+	/* Four bytes a pixel. */
+	bytes = (size_t)bitmap->width * (size_t)bitmap->height * sizeof(uint32_t);
+	return bytes;
+}
+
+/* Gives the bytes a surface's pictures take: its pixels, its spare and the record in place of pixels. */
+size_t
+canvas_surface_bytes(
+	const struct canvas_surface *surface)
+{
+	size_t bytes;
+	size_t spare;
+
+	/* The picture, and the pixels kept to be drawn into again. */
+	bytes = canvas_picture_bytes(&surface->bitmap);
+	spare = canvas_picture_bytes(&surface->spare);
+	bytes += spare;
+
+	/* The record of the drawing. */
+	if (surface->log != NULL)
+		bytes += surface->log->bytes;
+
+	/* Succeeded: all of them. */
+	return bytes;
 }
 
 /* Lets go of a clip a state had: the region goes with the last that holds it. */
@@ -599,7 +637,7 @@ canvas_settle(
 		return 0;
 
 	/* The record drawn into new pixels. */
-	error = img_bitmap_create(&fresh, surface->bitmap.width, surface->bitmap.height);
+	error = canvas_create_pixels(surface, &fresh, surface->bitmap.width, surface->bitmap.height);
 	if (error != 0)
 		return error;
 	out.pixels = fresh.pixels;
@@ -981,7 +1019,7 @@ canvas_take(
 	}
 
 	/* New pixels, the picture copied unless the drawing sets them all. */
-	error = img_bitmap_create(&fresh, surface->bitmap.width, surface->bitmap.height);
+	error = canvas_create_pixels(surface, &fresh, surface->bitmap.width, surface->bitmap.height);
 	if (error != 0)
 		return error;
 	if (!whole)
@@ -1324,6 +1362,45 @@ canvas_write(
 	}
 }
 
+/*
+ * Makes new pixels for a surface as img_bitmap_create does.  When memory is
+ * short the surface's reclaim, if it has one, is asked for some, and the
+ * pixels are tried once more when it says so.
+ */
+static int
+canvas_create_pixels(
+	struct canvas_surface *surface,
+	struct img_bitmap *bitmap,
+	int width,
+	int height)
+{
+	int again;
+	int error;
+
+	/* The first try. */
+	error = img_bitmap_create(bitmap, width, height);
+	if (error != ENOMEM)
+		return error;
+
+	/* Nobody to ask for memory. */
+	if (surface->reclaim == NULL)
+		return error;
+
+	/* What it can give back, when it has anything to give. */
+	again = surface->reclaim(surface->reclaim_context);
+	if (!again)
+		return error;
+
+	/* The second try, and the maker told how it went. */
+	error = img_bitmap_create(bitmap, width, height);
+	surface->retried(surface->reclaim_context, error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pixels are there. */
+	return 0;
+}
+
 /* Fills every pixel of a surface with opaque black. */
 static void
 canvas_fill_black(
@@ -1365,7 +1442,7 @@ canvas_make_pixels(
 	}
 
 	/* New pixels of the canvas's size. */
-	error = img_bitmap_create(&surface->bitmap, surface->width, surface->height);
+	error = canvas_create_pixels(surface, &surface->bitmap, surface->width, surface->height);
 	if (error != 0)
 		return error;
 	if (surface->opaque)

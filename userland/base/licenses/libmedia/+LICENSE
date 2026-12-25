@@ -1,0 +1,4 @@
+# The compiler's NEON header, whose inline code is part of libmedia on arm64.
+name=LLVM NEON intrinsics (arm_neon.h)
+license=MIT
+files=arm_neon-LICENSE

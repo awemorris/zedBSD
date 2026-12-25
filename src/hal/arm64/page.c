@@ -14,13 +14,18 @@
  * address to a device: it searches from the bottom of RAM up to the
  * caller's limit.  hal_pmem_alloc() serves memory only the CPUs touch, so
  * once the kernel's final tables are live it searches RAM above the first
- * GiB first and falls back to the whole of RAM.  This leaves the first GiB,
- * the only RAM that the Raspberry Pi's V3D, display and firmware mailbox
- * reach, to the allocations that need it, rather than to kernel, user and
- * page-cache pages.  Before the final tables are live, every allocation
- * comes from the bottom, because locore.S's boot tables map only the first
- * GiB and the page-table pages a board allocates then are written through
- * that map.
+ * GiB first, then the first GiB from its top down, and last for a run that
+ * lies across the GiB's end.  This leaves the first GiB, the only RAM that
+ * the Raspberry Pi's V3D, display and firmware mailbox reach, to the
+ * allocations that need it, rather than to kernel, user and page-cache
+ * pages.  Before the final tables are live, every allocation comes from the
+ * bottom, because locore.S's boot tables map only the first GiB and the
+ * page-table pages a board allocates then are written through that map.
+ *
+ * Each of these searches remembers where it need not look again; those
+ * positions and the bitmaps are guarded by pmem_lock, which holds off
+ * interrupts, so the searches pass occupied stretches a bitmap word at a
+ * time.
  */
 
 #include <hal/hal.h>
@@ -70,8 +75,9 @@ static uint32_t allocated_pages;
 static uint32_t first_free_candidate;
 
 /*
- * Guards the bitmaps, the counters and the cursor after boot, when any CPU
- * may allocate or free.  Zero when free.
+ * Guards the bitmaps, the counters and the three search positions
+ * (first_free_candidate, first_free_high_candidate and low_free_end) after
+ * boot, when any CPU may allocate or free.  Zero when free.
  */
 static volatile unsigned pmem_lock;
 
@@ -94,6 +100,14 @@ static uint32_t limited_left_out;
 static uint32_t first_free_high_candidate;
 
 /*
+ * All pages from this one up to PMEM_HIGH_FIRST_BASE are occupied, so that
+ * the search down the first GiB does not start at its top every time.  Each
+ * such search first lowers it to just above the highest free page, and
+ * freeing a page there raises it.  Kept under pmem_lock.
+ */
+static uint32_t low_free_end;
+
+/*
  * Nonzero once the boot CPU runs on the kernel's final tables, which map
  * all of RAM.  Until then hal_pmem_alloc() takes pages from the bottom,
  * inside the boot map.  Written once by the boot CPU, before the
@@ -102,7 +116,10 @@ static uint32_t first_free_high_candidate;
 static volatile unsigned pmem_tables_live;
 
 static int alloc_ram(size_t size, size_t alignment, uint32_t floor, hal_physaddr_t max_paddr, size_t boundary, hal_physaddr_t *block);
+static int alloc_low_down(size_t size, size_t alignment, hal_physaddr_t *block);
+static int alloc_across(size_t size, size_t alignment, hal_physaddr_t *block);
 static void check_boot_reach(hal_physaddr_t block, size_t size);
+static uint32_t free_end(uint32_t end);
 static uint32_t next_free(uint32_t page, uint32_t end);
 static uint32_t next_occupied(uint32_t page, uint32_t end);
 static void claim_run(uint32_t first, uint32_t count);
@@ -186,6 +203,7 @@ arm64_page_init(void)
 	/* The first allocation skips the reserved prefix once, after boot reservations. */
 	first_free_candidate = 1;
 	first_free_high_candidate = PMEM_HIGH_FIRST_PAGE;
+	low_free_end = PMEM_HIGH_FIRST_PAGE;
 	hal_printf("hal: memory map is ready: %llu MiB total, %llu MiB free\n",
 	    (uint64_t)phys_pages * ARM64_PAGE_SIZE / (1024 * 1024),
 	    ((uint64_t)phys_pages - reserved_pages) * ARM64_PAGE_SIZE / (1024 * 1024));
@@ -320,6 +338,121 @@ alloc_ram(
 	return HAL_OK;
 }
 
+/* Claims the highest fitting run of the first GiB; the caller holds pmem_lock and alloc_ram() has checked the request. */
+static int
+alloc_low_down(
+	size_t size,
+	size_t alignment,
+	hal_physaddr_t *block)
+{
+	uint32_t need, align_pages, start, end, occupied;
+
+	/* Rounds the request as alloc_ram() does. */
+	need = (uint32_t)((size + ARM64_PAGE_SIZE - 1) / ARM64_PAGE_SIZE);
+	align_pages = (uint32_t)(alignment / ARM64_PAGE_SIZE);
+
+	/* Drops the remembered end to the highest free page, whatever the request's length. */
+	low_free_end = free_end(low_free_end);
+
+	/* Moves the run down until it holds no occupied page; page 0 is always reserved. */
+	start = 0;
+	end = low_free_end;
+	while (end > need) {
+		/* The highest aligned run that ends at or below the end. */
+		start = end - need;
+		start -= start % align_pages;
+
+		/* The run fits when it holds no occupied page. */
+		occupied = next_occupied(start, start + need);
+		if (occupied == start + need)
+			break;
+
+		/* No run may hold the occupied page, so the next one ends at or below the free page next under it. */
+		end = free_end(occupied);
+	}
+
+	/* Reports exhaustion when no run remains. */
+	if (end <= need)
+		return HAL_ERR_NOMEM;
+
+	/* Succeeded: the run is claimed and accounted for. */
+	claim_run(start, need);
+	allocated_pages += need;
+	*block = (hal_physaddr_t)start * ARM64_PAGE_SIZE;
+	return HAL_OK;
+}
+
+/*
+ * Claims the lowest fitting run that lies across the first GiB's end; the
+ * caller holds pmem_lock, alloc_ram() has checked the request, and no run
+ * that lies wholly on one side of the end fits.
+ */
+static int
+alloc_across(
+	size_t size,
+	size_t alignment,
+	hal_physaddr_t *block)
+{
+	uint32_t need, floor;
+	uint64_t window_end;
+	hal_physaddr_t last;
+	int error;
+
+	/* Rounds the request as alloc_ram() does. */
+	need = (uint32_t)((size + ARM64_PAGE_SIZE - 1) / ARM64_PAGE_SIZE);
+
+	/* One page cannot lie on both sides. */
+	if (need <= 1U)
+		return HAL_ERR_NOMEM;
+
+	/* A run holding pages on both sides lies within need - 1 pages of the end, so only that window is searched. */
+	floor = 0;
+	if (need <= PMEM_HIGH_FIRST_PAGE)
+		floor = PMEM_HIGH_FIRST_PAGE - need + 1U;
+	window_end = (uint64_t)PMEM_HIGH_FIRST_PAGE + need - 1U;
+	last = (hal_physaddr_t)(window_end * ARM64_PAGE_SIZE - 1U);
+	error = alloc_ram(size, alignment, floor, last, 0, block);
+
+	/* Reports that no run across the end fits. */
+	if (error != HAL_OK)
+		return error;
+
+	/* Succeeded: the run is claimed and accounted for. */
+	return HAL_OK;
+}
+
+/*
+ * Finds the highest free page below end and reports the number of the page
+ * after it, or 0 when every page below end is occupied; whole occupied words
+ * are skipped at once.
+ */
+static uint32_t
+free_end(
+	uint32_t end)
+{
+	uint32_t word;
+	uint32_t base;
+
+	/* No page lies below page 0. */
+	if (end == 0)
+		return 0;
+
+	/* Bits at and above the end count as occupied in the word that holds the page below it. */
+	base = (end - 1U) & ~31U;
+	word = page_bitmap[base >> 5] | ~(UINT32_MAX >> (31U - ((end - 1U) & 31U)));
+
+	/* Skips whole occupied words down to page 0. */
+	while (word == UINT32_MAX) {
+		if (base == 0)
+			return 0;
+		base -= 32U;
+		word = page_bitmap[base >> 5];
+	}
+
+	/* Succeeded: the page after the highest clear bit. */
+	return base + 32U - (uint32_t)__builtin_clz(~word);
+}
+
 /* Finds the lowest free page in [page, end), or end; whole occupied words are skipped at once. */
 static uint32_t
 next_free(
@@ -445,7 +578,7 @@ free_ram(
 	hal_physaddr_t *block,
 	size_t size)
 {
-	uint32_t first, count, i;
+	uint32_t first, count, i, high_first, low_end;
 	uint64_t state;
 
 	/* Rejects an empty or misaligned release. */
@@ -478,9 +611,23 @@ free_ram(
 	if (first < first_free_candidate)
 		first_free_candidate = first;
 
-	/* The search above the first GiB must revisit them too. */
-	if (first >= PMEM_HIGH_FIRST_PAGE && first < first_free_high_candidate)
-		first_free_high_candidate = first;
+	/* The search above the first GiB must revisit them too, also the upper pages of a run that starts below the GiB's end. */
+	if (first + count > PMEM_HIGH_FIRST_PAGE) {
+		high_first = first;
+		if (high_first < PMEM_HIGH_FIRST_PAGE)
+			high_first = PMEM_HIGH_FIRST_PAGE;
+		if (high_first < first_free_high_candidate)
+			first_free_high_candidate = high_first;
+	}
+
+	/* The search down the first GiB must revisit them as well, up to the GiB's end at most. */
+	if (first < PMEM_HIGH_FIRST_PAGE) {
+		low_end = first + count;
+		if (low_end > PMEM_HIGH_FIRST_PAGE)
+			low_end = PMEM_HIGH_FIRST_PAGE;
+		if (low_end > low_free_end)
+			low_free_end = low_end;
+	}
 	arm64_irq_restore(state);
 
 	/* Clears the caller address so a double free is visible. */
@@ -506,20 +653,30 @@ hal_pmem_alloc(
 	if (alignment == 0)
 		alignment = ARM64_PAGE_SIZE;
 
+	/* Refuses a size or an alignment larger than RAM, whose page number may not fit the searches' 32 bits. */
+	if (req_size > (size_t)phys_pages * ARM64_PAGE_SIZE ||
+	    alignment > (size_t)phys_pages * ARM64_PAGE_SIZE)
+		return HAL_ERR_NOMEM;
+
 	/* Allocates with no reachability or boundary constraint. */
 	enabled = arm64_spin_lock(&pmem_lock);
 
-	/*
-	 * Looks above the first GiB first, so that the first GiB stays for
-	 * devices, but only once the final tables map that RAM.
-	 */
-	error = HAL_ERR_NOMEM;
-	if (pmem_tables_live)
+	/* RAM above the first GiB is usable only once the final tables map it. */
+	if (pmem_tables_live) {
+		/* Looks above the first GiB first, so that the first GiB stays for devices. */
 		error = alloc_ram(req_size, alignment, PMEM_HIGH_FIRST_PAGE, UINT64_MAX, 0, block);
 
-	/* Looks anywhere from the bottom when the high RAM held no fitting run or is not mapped yet. */
-	if (error == HAL_ERR_NOMEM)
+		/* Then takes the top of the first GiB, away from the devices' runs at its bottom. */
+		if (error == HAL_ERR_NOMEM)
+			error = alloc_low_down(req_size, alignment, block);
+
+		/* Looks last for a run across the GiB's end, the only kind not looked for yet. */
+		if (error == HAL_ERR_NOMEM)
+			error = alloc_across(req_size, alignment, block);
+	} else {
+		/* Only the boot map is there yet, so takes the lowest fitting run. */
 		error = alloc_ram(req_size, alignment, 0, UINT64_MAX, 0, block);
+	}
 
 	arm64_spin_unlock(&pmem_lock, enabled);
 
@@ -553,6 +710,11 @@ hal_pmem_alloc_limited(
 	alignment = req_align;
 	if (alignment == 0)
 		alignment = ARM64_PAGE_SIZE;
+
+	/* Refuses a size or an alignment larger than RAM, whose page number may not fit the searches' 32 bits. */
+	if (req_size > (size_t)phys_pages * ARM64_PAGE_SIZE ||
+	    alignment > (size_t)phys_pages * ARM64_PAGE_SIZE)
+		return HAL_ERR_NOMEM;
 
 	/* Applies the caller's reachability and boundary constraints. */
 	enabled = arm64_spin_lock(&pmem_lock);

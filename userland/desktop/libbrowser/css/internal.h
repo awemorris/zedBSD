@@ -481,6 +481,9 @@ enum css_property {
 	CSS_PROP_BREAK_AFTER,
 	CSS_PROP_BREAK_INSIDE,
 	CSS_PROP_TEXT_OVERFLOW,
+	/* -webkit-line-clamp: none or a count of lines; -webkit-box-orient: the way a legacy box stacks. */
+	CSS_PROP_LINE_CLAMP,
+	CSS_PROP_BOX_ORIENT,
 	CSS_PROP_WORD_BREAK,
 	CSS_PROP_OVERFLOW_WRAP,
 	CSS_PROP_RUBY_POSITION,

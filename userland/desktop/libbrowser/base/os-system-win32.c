@@ -50,6 +50,46 @@
 /* The pages a hint for a reservation near an address is a multiple of (a multiple of the allocation granularity). */
 #define OS_CODE_GRANULE_PAGES	64U
 
+/* The machine whose functions a table of the program's describes to the system's unwinder. */
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
+#define OS_CODE_UNWIND		1
+#endif
+
+#ifdef OS_CODE_UNWIND
+
+/* The fewest bytes of a block one entry of its table stands for, which bounds the entries. */
+#define OS_UNWIND_FUNCTION_MIN	64U
+
+/* The alignment of a function's unwind data. */
+#define OS_UNWIND_ALIGN		4U
+
+/*
+ * The system's functions of the tables that grow, looked up by name so that
+ * neither the headers' version nor a library to link matters.
+ * Values referenced: Microsoft, Win32 API reference
+ * (RtlAddGrowableFunctionTable, RtlGrowFunctionTable,
+ * RtlDeleteGrowableFunctionTable; winnt.h, exported by ntdll.dll).
+ */
+typedef DWORD (NTAPI *os_unwind_add)(PVOID *table, PRUNTIME_FUNCTION entries, DWORD count, DWORD capacity, ULONG_PTR begin, ULONG_PTR end);
+typedef VOID (NTAPI *os_unwind_grow)(PVOID table, DWORD count);
+typedef VOID (NTAPI *os_unwind_delete)(PVOID table);
+
+/* A block's table: the entries, in address space of their own that is committed as they come, and the system's handle of it. */
+struct wb_os_code_unwind {
+	os_unwind_add add;
+	os_unwind_grow grow;
+	os_unwind_delete remove;
+	void *handle;			/* the system's; NULL when it would not take the table again (closed to adds) */
+	unsigned char *base;		/* the block */
+	size_t size;
+	RUNTIME_FUNCTION *entries;	/* capacity of them reserved */
+	size_t committed;		/* their bytes that are committed */
+	DWORD capacity;
+	DWORD count;			/* the entries the system was told of */
+};
+
+#endif
+
 /*
  * Allocates memory whose address is a multiple of alignment.
  *
@@ -514,6 +554,281 @@ wb_os_code_entry(
 	/* The function at the address. */
 	return function;
 }
+
+#ifdef OS_CODE_UNWIND
+
+/* Gives a function of ntdll by its name, or NULL. */
+static wb_os_function
+os_unwind_function(
+	const char *name)
+{
+	HMODULE module;
+	FARPROC address;
+
+	/* The library every process has. */
+	module = GetModuleHandleW(L"ntdll.dll");
+	if (module == NULL)
+		return NULL;
+
+	/* The function, in the layer's function type. */
+	address = GetProcAddress(module, name);
+	return (wb_os_function)address;
+}
+
+/*
+ * Commits the first bytes of a table's entries up to size: 0, or ENOMEM.
+ */
+static int
+os_unwind_commit(
+	struct wb_os_code_unwind *table,
+	size_t size)
+{
+	size_t page;
+	size_t end;
+	void *memory;
+
+	/* There already. */
+	if (size <= table->committed)
+		return 0;
+
+	/* Whole pages up to the last byte. */
+	page = os_page_size();
+	end = (size + page - 1U) / page * page;
+	memory = VirtualAlloc((unsigned char *)table->entries + table->committed, end - table->committed, MEM_COMMIT, PAGE_READWRITE);
+	if (memory == NULL)
+		return ENOMEM;
+	table->committed = end;
+
+	/* Succeeded: the bytes may be written. */
+	return 0;
+}
+
+/* Gives the system a table with no entry: 0; ENOMEM; or ENOTSUP for any other refusal. */
+static int
+os_unwind_register(
+	struct wb_os_code_unwind *table)
+{
+	ULONG_PTR begin;
+	PVOID handle;
+	DWORD status;
+
+	/* The entries' memory, for all of the block. */
+	begin = (ULONG_PTR)table->base;
+	handle = NULL;
+	status = table->add(&handle, table->entries, 0, table->capacity, begin, begin + table->size);
+	if (status == (DWORD)STATUS_NO_MEMORY)
+		return ENOMEM;
+	if (status != 0 || handle == NULL)
+		return ENOTSUP;
+	table->handle = handle;
+	table->count = 0;
+
+	/* Succeeded: the system knows the table. */
+	return 0;
+}
+
+/*
+ * Makes the table of a block of code memory.
+ *
+ * The address space for the most entries the block can need is reserved now,
+ * so that the table never moves: a table that is replaced has a moment
+ * without the entry of a function that runs.
+ */
+int
+wb_os_code_unwind_open(
+	void *base,
+	size_t size,
+	struct wb_os_code_unwind **table)
+{
+	struct wb_os_code_unwind *made;
+	size_t capacity;
+	int error;
+
+	/* Refuses a call that names no place for the table. */
+	if (table == NULL)
+		return EINVAL;
+	*table = NULL;
+
+	/* Refuses no block, and one an entry's 32 bits do not reach the end of. */
+	if (base == NULL || size == 0 || size > (size_t)UINT32_MAX)
+		return EINVAL;
+
+	/* The table, with the system's functions: a system without them can take no code. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->base = base;
+	made->size = size;
+	made->add = (os_unwind_add)os_unwind_function("RtlAddGrowableFunctionTable");
+	made->grow = (os_unwind_grow)os_unwind_function("RtlGrowFunctionTable");
+	made->remove = (os_unwind_delete)os_unwind_function("RtlDeleteGrowableFunctionTable");
+	if (made->add == NULL || made->grow == NULL || made->remove == NULL) {
+		free(made);
+		return ENOTSUP;
+	}
+
+	/* The entries' address space, with the first page of it usable, for the system is given its address. */
+	capacity = size / OS_UNWIND_FUNCTION_MIN + 1U;
+	made->capacity = (DWORD)capacity;
+	made->entries = VirtualAlloc(NULL, capacity * sizeof(*made->entries), MEM_RESERVE, PAGE_READWRITE);
+	if (made->entries == NULL) {
+		free(made);
+		return ENOMEM;
+	}
+	error = os_unwind_commit(made, sizeof(*made->entries));
+	if (error == 0)
+		error = os_unwind_register(made);
+	if (error != 0) {
+		(void)VirtualFree(made->entries, 0, MEM_RELEASE);
+		free(made);
+		return error;
+	}
+
+	/* Succeeded: the table has no entry yet. */
+	*table = made;
+	return 0;
+}
+
+/*
+ * Adds a function's entry: the entry is written, and then the system is told
+ * that there is one more.
+ */
+int
+wb_os_code_unwind_add(
+	struct wb_os_code_unwind *table,
+	size_t begin,
+	size_t end,
+	size_t info)
+{
+	RUNTIME_FUNCTION *entry;
+	int error;
+
+	/* No table was made for the block. */
+	if (table == NULL)
+		return EINVAL;
+
+	/* The system would not take the table again. */
+	if (table->handle == NULL)
+		return ENOTSUP;
+
+	/* Refuses offsets out of order or out of the block, and data that is not aligned. */
+	if (begin >= end || end > table->size || info >= table->size || info % OS_UNWIND_ALIGN != 0)
+		return EINVAL;
+
+	/* The entries are in the order of the functions, none in another. */
+	if (table->count != 0 && begin < table->entries[table->count - 1U].EndAddress)
+		return EINVAL;
+
+	/* Room for one more. */
+	if (table->count == table->capacity)
+		return ENOMEM;
+	error = os_unwind_commit(table, ((size_t)table->count + 1U) * sizeof(*entry));
+	if (error != 0)
+		return error;
+
+	/* The entry, before the system may read it. */
+	entry = &table->entries[table->count];
+	entry->BeginAddress = (DWORD)begin;
+	entry->EndAddress = (DWORD)end;
+	entry->UnwindData = (DWORD)info;
+	table->count++;
+	table->grow(table->handle, table->count);
+
+	/* Succeeded: the system unwinds the function. */
+	return 0;
+}
+
+/*
+ * Forgets every entry of a table: the system's record of it goes, and a new
+ * one with no entry comes in its place, over the same memory.
+ */
+void
+wb_os_code_unwind_reset(
+	struct wb_os_code_unwind *table)
+{
+	/* No table, or one that is closed to adds: that stays. */
+	if (table == NULL || table->handle == NULL)
+		return;
+
+	/* The system's record goes before the entries may be written again. */
+	table->remove(table->handle);
+	table->handle = NULL;
+	table->count = 0;
+
+	/* A new one; a failure leaves none, and the adds are refused. */
+	(void)os_unwind_register(table);
+}
+
+/* Gives a table back, the system's record of it first. */
+void
+wb_os_code_unwind_close(
+	struct wb_os_code_unwind *table)
+{
+	/* No table was made. */
+	if (table == NULL)
+		return;
+
+	/* The system's record, then the entries' memory. */
+	if (table->handle != NULL)
+		table->remove(table->handle);
+	(void)VirtualFree(table->entries, 0, MEM_RELEASE);
+	free(table);
+}
+
+#else
+
+/*
+ * Makes no table: the compilers write no code for this machine.
+ */
+int
+wb_os_code_unwind_open(
+	void *base,
+	size_t size,
+	struct wb_os_code_unwind **table)
+{
+	/* Refuses a call that names no block or no place for the table. */
+	if (base == NULL || size == 0 || table == NULL)
+		return EINVAL;
+
+	/* Succeeded: the block has no table. */
+	*table = NULL;
+	return 0;
+}
+
+/* Adds nothing: there is no table. */
+int
+wb_os_code_unwind_add(
+	struct wb_os_code_unwind *table,
+	size_t begin,
+	size_t end,
+	size_t info)
+{
+	(void)table;
+	(void)begin;
+	(void)end;
+	(void)info;
+
+	/* Succeeded: there is nothing to add to. */
+	return 0;
+}
+
+/* Forgets nothing: there is no table. */
+void
+wb_os_code_unwind_reset(
+	struct wb_os_code_unwind *table)
+{
+	(void)table;
+}
+
+/* Gives nothing back: there is no table. */
+void
+wb_os_code_unwind_close(
+	struct wb_os_code_unwind *table)
+{
+	(void)table;
+}
+
+#endif
 
 /*
  * Fills bytes with random bytes from the system's preferred generator.

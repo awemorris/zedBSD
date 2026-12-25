@@ -64,6 +64,7 @@ override RTL8822B_FIRMWARE_MANIFEST := userland/firmware/rtl8822b/rtl8822b-firmw
 override RTL8822B_FIRMWARE_DATA := \
 	/lib/firmware/rtw88/rtw8822b_fw.bin=$(RTL8822B_FIRMWARE_CACHE_BLOB) \
 	/usr/share/licenses/rtl8822b-firmware/LICENCE.rtlwifi_firmware.txt=$(RTL8822B_FIRMWARE_CACHE_LICENSE) \
+	/usr/share/licenses/rtl8822b-firmware/+LICENSE=userland/base/licenses/rtl8822b-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/rtl8822b-firmware.manifest=$(RTL8822B_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

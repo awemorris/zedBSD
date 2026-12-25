@@ -640,8 +640,14 @@ With
 (1) the call returns when the new state has been adopted.
 It fails with
 .B ENOSPC
-when the planes would exceed the output's bandwidth or the overlay limits, and
-with
+when the planes would exceed the output's bandwidth or the overlay limits, with
+.B EAGAIN
+when a fence has not been taken by its driver, or when the output cannot record
+the state for now (nothing changed; the same call a refresh later may succeed,
+after a
+.I signal_fd
+fence, which the failed call has signaled with the error, is reset),
+and with
 .B ETIMEDOUT
 when adoption did not come, after which the images stay borrowed by the output
 and later commits of the lease fail with
@@ -651,6 +657,15 @@ until the lease is released.
 .B GPU_DISPLAY_OVERLAY_INFO
 Return the size limits, scaling abilities and formats of an overlay plane for
 the output's current mode.
+The answer is for that plane; with
+.B GPU_DISPLAY_OVERLAY_SCALE_NV12_ONLY
+(16) the plane scales an NV12 picture only, and shows other formats at their
+own size.
+An NV12 overlay on the early Raspberry Pi 5 boards (HVS version C0) has not
+been verified on real hardware; where a video is shown wrong there, the Keiland
+compositor's
+.B \-\-no\-overlay
+composes it again.
 .TP
 .B GPU_DISPLAY_FENCE, GPU_DISPLAY_FENCE_CANCEL
 Register a fence that the kernel signals on the next topology change

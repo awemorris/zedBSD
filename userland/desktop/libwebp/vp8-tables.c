@@ -17,7 +17,7 @@
  * The luma mode tree of key frames: "0" is B_PRED; "100" DC_PRED, "101"
  * V_PRED, "110" H_PRED, "111" TM_PRED.
  *
- * Values referenced: RFC 6386 (November 2011) section 11.2 kf_ymode_tree.
+ * Values referenced: RFC 6386 (November 2011) section 11.2.
  */
 const int8_t webpc_vp8_kf_ymode_tree[8] = {
 	-4, 2,		/* root: B_PRED, or the pair at 2 */
@@ -30,7 +30,7 @@ const int8_t webpc_vp8_kf_ymode_tree[8] = {
  * The chroma mode tree: "0" is DC_PRED, "10" V_PRED, "110" H_PRED, "111"
  * TM_PRED.
  *
- * Values referenced: RFC 6386 (November 2011) section 11.2 uv_mode_tree.
+ * Values referenced: RFC 6386 (November 2011) section 11.2.
  */
 const int8_t webpc_vp8_uv_mode_tree[6] = {
 	0, 2,		/* DC_PRED, or the pair at 2 */
@@ -42,7 +42,7 @@ const int8_t webpc_vp8_uv_mode_tree[6] = {
  * The subblock mode tree; the leaves are the WEBPC_VP8_B_* numbers (DC 0,
  * TM 1, VE 2, HE 3, LD 4, RD 5, VR 6, VL 7, HD 8, HU 9).
  *
- * Values referenced: RFC 6386 (November 2011) section 11.2 bmode_tree.
+ * Values referenced: RFC 6386 (November 2011) section 11.2.
  */
 const int8_t webpc_vp8_bmode_tree[18] = {
 	0, 2,		/* B_DC_PRED, or the pair at 2 */
@@ -59,8 +59,7 @@ const int8_t webpc_vp8_bmode_tree[18] = {
 /*
  * The segment id tree: two bits, the first picking the pair of ids.
  *
- * Values referenced: RFC 6386 (November 2011) section 9.3
- * mb_segment_tree.
+ * Values referenced: RFC 6386 (November 2011) section 9.3.
  */
 const int8_t webpc_vp8_segment_tree[6] = {
 	2, 4,		/* the pairs at 2 and 4 */
@@ -73,7 +72,7 @@ const int8_t webpc_vp8_segment_tree[6] = {
  * the values, 5 to 10 the categories, 11 the end of block).  Read from
  * entry 2 it skips the end-of-block branch.
  *
- * Values referenced: RFC 6386 (November 2011) section 13.2 coeff_tree.
+ * Values referenced: RFC 6386 (November 2011) section 13.2.
  */
 const int8_t webpc_vp8_coeff_tree[22] = {
 	-11, 2,		/* end of block, or the pair at 2 */
@@ -92,15 +91,14 @@ const int8_t webpc_vp8_coeff_tree[22] = {
 /*
  * The fixed luma mode probabilities of key frames, one per tree pair.
  *
- * Values referenced: RFC 6386 (November 2011) section 11.2 kf_ymode_prob.
+ * Values referenced: RFC 6386 (November 2011) section 11.2.
  */
 const uint8_t webpc_vp8_kf_ymode_prob[4] = { 145, 156, 163, 128 };
 
 /*
  * The fixed chroma mode probabilities of key frames.
  *
- * Values referenced: RFC 6386 (November 2011) section 11.4
- * kf_uv_mode_prob.
+ * Values referenced: RFC 6386 (November 2011) section 11.4.
  */
 const uint8_t webpc_vp8_kf_uv_mode_prob[3] = { 142, 114, 183 };
 
@@ -109,7 +107,7 @@ const uint8_t webpc_vp8_kf_uv_mode_prob[3] = { 142, 114, 183 };
  * the subblock above, then of the subblock on the left, then by the tree
  * pair.
  *
- * Values referenced: RFC 6386 (November 2011) section 11.5 kf_bmode_prob.
+ * Values referenced: RFC 6386 (November 2011) section 11.5.
  */
 const uint8_t webpc_vp8_kf_bmode_prob[WEBPC_VP8_BMODES][WEBPC_VP8_BMODES][WEBPC_VP8_BMODES - 1] = {
 	{
@@ -238,8 +236,7 @@ const uint8_t webpc_vp8_kf_bmode_prob[WEBPC_VP8_BMODES][WEBPC_VP8_BMODES][WEBPC_
  * The default token probabilities a key frame starts from, indexed by
  * block type, band, context and tree node.
  *
- * Values referenced: RFC 6386 (November 2011) section 13.5
- * default_coeff_probs.
+ * Values referenced: RFC 6386 (November 2011) section 13.5.
  */
 const uint8_t webpc_vp8_coeff_default[WEBPC_VP8_COEFF_TYPES][WEBPC_VP8_COEFF_BANDS][WEBPC_VP8_COEFF_CONTEXTS]
 	[WEBPC_VP8_COEFF_NODES] = {
@@ -417,8 +414,7 @@ const uint8_t webpc_vp8_coeff_default[WEBPC_VP8_COEFF_TYPES][WEBPC_VP8_COEFF_BAN
  * The probabilities that each token probability is updated in a frame
  * header, indexed like the defaults.
  *
- * Values referenced: RFC 6386 (November 2011) section 13.4
- * coeff_update_probs.
+ * Values referenced: RFC 6386 (November 2011) section 13.4.
  */
 const uint8_t webpc_vp8_coeff_update[WEBPC_VP8_COEFF_TYPES][WEBPC_VP8_COEFF_BANDS][WEBPC_VP8_COEFF_CONTEXTS]
 	[WEBPC_VP8_COEFF_NODES] = {
@@ -596,14 +592,14 @@ const uint8_t webpc_vp8_coeff_update[WEBPC_VP8_COEFF_TYPES][WEBPC_VP8_COEFF_BAND
  * The band of each coefficient position; the 17th entry is the position
  * after the last, so a lookup one past is defined.
  *
- * Values referenced: RFC 6386 (November 2011) section 13.3 coeff_bands.
+ * Values referenced: RFC 6386 (November 2011) section 13.3.
  */
 const uint8_t webpc_vp8_coeff_bands[17] = { 0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0 };
 
 /*
  * The zig-zag scan: the raster position of the n-th coefficient read.
  *
- * Values referenced: RFC 6386 (November 2011) section 20.16 zigzag.
+ * Values referenced: RFC 6386 (November 2011) section 20.16.
  */
 const uint8_t webpc_vp8_zigzag[16] = { 0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15 };
 
@@ -611,8 +607,7 @@ const uint8_t webpc_vp8_zigzag[16] = { 0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7,
  * The probabilities of the extra bits of the categories DCT_CAT1 to
  * DCT_CAT6, most significant bit first, each row ended by 0.
  *
- * Values referenced: RFC 6386 (November 2011) section 13.2 Pcat1 to
- * Pcat6.
+ * Values referenced: RFC 6386 (November 2011) section 13.2.
  */
 const uint8_t webpc_vp8_cat_probs[6][12] = {
 	{ 159, 0 },
@@ -628,15 +623,15 @@ const uint8_t webpc_vp8_cat_probs[6][12] = {
  * where the literal tokens DCT_0 to DCT_4 end and each spans 2 to the
  * power of its extra bits.
  *
- * Values referenced: RFC 6386 (November 2011) section 13.2 dct_cat1 to
- * dct_cat6 (the base of each range).
+ * Values referenced: RFC 6386 (November 2011) section 13.2 (the base of
+ * each range).
  */
 const uint16_t webpc_vp8_cat_base[6] = { 5, 7, 11, 19, 35, 67 };
 
 /*
  * The DC quantizer step of each quantizer index.
  *
- * Values referenced: RFC 6386 (November 2011) section 14.1 dc_qlookup.
+ * Values referenced: RFC 6386 (November 2011) section 14.1.
  */
 const uint16_t webpc_vp8_dc_q[WEBPC_VP8_QINDEX_RANGE] = {
 	4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15,
@@ -654,7 +649,7 @@ const uint16_t webpc_vp8_dc_q[WEBPC_VP8_QINDEX_RANGE] = {
 /*
  * The AC quantizer step of each quantizer index.
  *
- * Values referenced: RFC 6386 (November 2011) section 14.1 ac_qlookup.
+ * Values referenced: RFC 6386 (November 2011) section 14.1.
  */
 const uint16_t webpc_vp8_ac_q[WEBPC_VP8_QINDEX_RANGE] = {
 	4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,

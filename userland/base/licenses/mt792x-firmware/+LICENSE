@@ -1,0 +1,6 @@
+# Firmware of linux-firmware.
+name=MediaTek MT792x Wi-Fi firmware
+version=20260410
+license=LicenseRef-mediatek-firmware
+www=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+files=LICENCE.mediatek

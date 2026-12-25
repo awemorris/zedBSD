@@ -3766,6 +3766,11 @@ expr_bigint(
 		digits[count++] = (char)node->text[index];
 	}
 	error = vm_bigint_from_digits(fc->compiler->realm->heap, digits, count, radix, 0, &value);
+	if (error == VM_TERMINATED) {
+		/* The task was asked to end: the compile stops with that, not as out of memory. */
+		fc->compiler->status = VM_TERMINATED;
+		longjmp(fc->compiler->failure, 1);
+	}
 	if (error != 0)
 		js_compile_out_of_memory(fc->compiler);
 	js_load_value(fc, target, value);

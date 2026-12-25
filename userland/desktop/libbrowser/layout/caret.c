@@ -210,6 +210,43 @@ caret_turn(
 	return fragment->width - advance;
 }
 
+/*
+ * Starts a walk over a fragment's glyphs.  Where the fragment's text is a part
+ * of its box's text (a word, or a piece of one cut at a line's end), the walk
+ * goes over the box's text from there, so that an Arabic letter takes the form
+ * its neighbours in the box give it, as the line breaking measured it; else
+ * over the fragment's text.  Returns the unit the walk's offsets are counted
+ * from.
+ */
+size_t
+layout_fragment_shape(
+	struct text_shape_walk *walk,
+	struct text_system *system,
+	const struct layout_fragment *fragment)
+{
+	const struct layout_box *box;
+	const uint16_t *text;
+	size_t length;
+	size_t base;
+
+	/* The fragment's own text, unless it lies where the box's text has it. */
+	box = fragment->box;
+	text = fragment->text;
+	length = fragment->length;
+	base = 0;
+	if (fragment->unit != SIZE_MAX &&
+	    box->text != NULL &&
+	    fragment->unit <= box->text_length &&
+	    fragment->length <= box->text_length - fragment->unit &&
+	    fragment->text == box->text + fragment->unit) {
+		text = box->text;
+		length = box->text_length;
+		base = fragment->unit;
+	}
+	text_shape_begin(walk, system, &fragment->font, text, length, base, base + fragment->length, 0);
+	return base;
+}
+
 /* Measures the advance of the first count units of a fragment's text as the paint places them (a tab as eight spaces). */
 static layout_unit
 caret_advance(
@@ -224,6 +261,8 @@ caret_advance(
 	layout_unit letter;
 	layout_unit word;
 	size_t sequence;
+	size_t base;
+	size_t offset;
 	int kind;
 	int more;
 
@@ -238,14 +277,15 @@ caret_advance(
 	 * at its first unit); a count inside an emoji's sequence is at the
 	 * sequence's left.
 	 */
-	text_shape_begin(&walk, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	base = layout_fragment_shape(&walk, tree->text, fragment);
 	for (more = text_shape_next(&walk, &shaped);
-	     more > 0 && shaped.offset < count;
+	     more > 0 && shaped.offset - base < count;
 	     more = text_shape_next(&walk, &shaped)) {
 		/* A sequence the count is inside of, drawn by one picture or several, is not passed. */
 		if (shaped.starts) {
-			kind = text_emoji_sequence(fragment->text, fragment->length, shaped.offset, &sequence);
-			if (kind != TEXT_EMOJI_NONE && shaped.offset + sequence > count)
+			offset = shaped.offset - base;
+			kind = text_emoji_sequence(fragment->text, fragment->length, offset, &sequence);
+			if (kind != TEXT_EMOJI_NONE && offset + sequence > count)
 				break;
 		}
 
@@ -903,6 +943,7 @@ caret_pick_text(
 	layout_unit word;
 	size_t position;
 	size_t covered;
+	size_t base;
 	int more;
 
 	*node = fragment->box->node;
@@ -928,11 +969,11 @@ caret_pick_text(
 	word = layout_word_spacing(fragment->box->style);
 	pen = 0;
 	position = 0;
-	text_shape_begin(&walk, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	base = layout_fragment_shape(&walk, tree->text, fragment);
 	more = text_shape_next(&walk, &shaped);
 	while (more > 0) {
 		/* The cluster's room: its glyphs up to the one that starts the next (the characters a ligature covers take none). */
-		position = shaped.offset;
+		position = shaped.offset - base;
 		advance = 0;
 		covered = 0;
 		do {

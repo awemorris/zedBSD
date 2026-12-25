@@ -1,0 +1,106 @@
+# The fonts of the desktop.
+name=Mahora
+license=Zlib
+files=Mahora-LICENSE.txt
+
+name=JetBrains Mono
+version=2.305
+license=OFL-1.1
+www=https://github.com/JetBrains/JetBrainsMono
+files=JetBrainsMono-OFL.txt
+
+name=Droid Sans Fallback
+version=1.00c
+license=Apache-2.0
+www=https://android.googlesource.com/platform/frameworks/base/
+files=DroidSansFallback-LICENSE.txt
+
+name=VL Gothic
+version=2.121
+license=mplus AND BSD-3-Clause AND LicenseRef-Sazanami
+www=https://osdn.net/projects/vlgothic/releases/
+files=VL-Gothic-LICENSE.txt
+
+name=Noto Sans Arabic
+version=2.013
+license=OFL-1.1
+www=https://github.com/notofonts/arabic
+files=NotoSansArabic-OFL.txt
+
+name=Noto Sans Hebrew
+version=3.001
+license=OFL-1.1
+www=https://github.com/notofonts/hebrew
+files=NotoSansHebrew-OFL.txt
+
+name=Noto Sans Thai
+version=2.002
+license=OFL-1.1
+www=https://github.com/notofonts/thai
+files=NotoSansThai-OFL.txt
+
+name=Gothic A1
+version=2.50
+license=OFL-1.1
+www=https://github.com/google/fonts
+files=GothicA1-OFL.txt
+
+name=Noto Sans Symbols 2
+version=2.008
+license=OFL-1.1
+www=https://github.com/notofonts/symbols
+files=NotoSansSymbols2-OFL.txt
+
+name=Noto Sans Symbols
+version=2.003
+license=OFL-1.1
+www=https://github.com/notofonts/symbols
+files=NotoSansSymbols-OFL.txt
+
+name=Noto Sans Math
+version=3.000
+license=OFL-1.1
+www=https://github.com/notofonts/math
+files=NotoSansMath-OFL.txt
+
+name=Noto Sans
+version=2.015
+license=OFL-1.1
+www=https://github.com/notofonts/latin-greek-cyrillic
+files=NotoSans-OFL.txt
+
+name=Noto Sans Yi
+version=2.002
+license=OFL-1.1
+www=https://github.com/notofonts/yi
+files=NotoSansYi-OFL.txt
+
+name=Noto Sans Devanagari
+version=2.007
+license=OFL-1.1
+www=https://github.com/notofonts/devanagari
+files=NotoSansDevanagari-OFL.txt
+
+name=Noto Sans Bengali
+version=2.003
+license=OFL-1.1
+www=https://github.com/notofonts/bengali
+files=NotoSansBengali-OFL.txt
+
+name=Noto Sans Kannada
+version=2.006
+license=OFL-1.1
+www=https://github.com/notofonts/kannada
+files=NotoSansKannada-OFL.txt
+
+name=Noto Sans Canadian Aboriginal
+version=2.004
+license=OFL-1.1
+www=https://github.com/notofonts/canadian-aboriginal
+files=NotoSansCanadianAboriginal-OFL.txt
+
+name=Noto Serif Tibetan
+version=2.103
+license=OFL-1.1
+www=https://github.com/notofonts/tibetan
+files=NotoSerifTibetan-OFL.txt

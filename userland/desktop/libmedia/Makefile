@@ -18,7 +18,8 @@ endif
 endif
 
 # <arm_neon.h> carries its own permission notice, which goes into the image with the code that includes it.
-LIBMEDIA_IMAGE_DATA := $(if $(LIBMEDIA_NEON_INCLUDE),/usr/share/licenses/libmedia/arm_neon-LICENSE=userland/desktop/libmedia/arm_neon-LICENSE)
+LIBMEDIA_IMAGE_DATA := $(if $(LIBMEDIA_NEON_INCLUDE),/usr/share/licenses/libmedia/arm_neon-LICENSE=userland/desktop/libmedia/arm_neon-LICENSE \
+	/usr/share/licenses/libmedia/+LICENSE=userland/base/licenses/libmedia/+LICENSE)
 
 $(eval $(call USERLAND_PACKAGE,libmedia,libmedia,x86_64,n,library,$(LIBMEDIA_SOURCES),y,desktop,desktop/libmedia,,,shared-library,$(LIBMEDIA_IMAGE_DATA),,usr/lib))
 

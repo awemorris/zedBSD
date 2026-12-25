@@ -285,6 +285,8 @@ enum computed_property {
 	COMPUTED_WILL_CHANGE,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
+	COMPUTED_LINE_CLAMP,
+	COMPUTED_BOX_ORIENT,
 	COMPUTED_TAB_SIZE,
 
 	/* The physical scroll-margin and scroll-padding, four sides each (top, right, bottom, left). */
@@ -473,6 +475,7 @@ static int computed_length(const struct css_length *length, struct wb_units *out
 static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
 static int computed_integer(int value, struct wb_units *out);
+static int computed_line_clamp(int count, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
 static int computed_keyed_color(uint32_t color, int current, struct wb_units *out);
 static int computed_paint(const struct vm_string *url, int fallback, int kind, uint32_t color, uint32_t current, struct wb_units *out);
@@ -510,7 +513,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "line-break", "auto" },
 	{ "text-align-last", "auto" },
 	{ "white-space-collapse", "collapse" },
-	{ "-webkit-line-clamp", "none" },
 	{ "text-size-adjust", "auto" },
 	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
@@ -758,6 +760,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "break-inside", COMPUTED_BREAK_INSIDE },
 	{ "orphans", COMPUTED_ORPHANS },
 	{ "widows", COMPUTED_WIDOWS },
+	{ "-webkit-line-clamp", COMPUTED_LINE_CLAMP },
+	{ "-webkit-box-orient", COMPUTED_BOX_ORIENT },
 	{ "tab-size", COMPUTED_TAB_SIZE },
 	{ "flex-direction", COMPUTED_FLEX_DIRECTION },
 	{ "flex-wrap", COMPUTED_FLEX_WRAP },
@@ -995,8 +999,9 @@ static const char *const computed_cursors[] = {
 /* The resolved CSS2 transform names follow the native computed keyword enum. */
 static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase" };
 
-/* The names of text-overflow, word-break and overflow-wrap, by their enums in css.h. */
+/* The names of text-overflow, -webkit-box-orient, word-break and overflow-wrap, by their enums in css.h. */
 static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
+static const char *const computed_box_orients[] = { "horizontal", "vertical" };
 static const char *const computed_word_breaks[] = { "normal", "break-all", "keep-all", "break-word", "auto-phrase" };
 static const char *const computed_overflow_wraps[] = { "normal", "break-word", "anywhere" };
 
@@ -4389,7 +4394,12 @@ computed_write_keyword(
 	/* Chooses by the property. */
 	switch (property) {
 	case COMPUTED_DISPLAY:
-		if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_BLOCK)
+		/* A -webkit-box that clamps shows flow-root or inline-block; one that does not keeps its name. */
+		if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_BLOCK)
+			error = computed_ascii("-webkit-box", out);
+		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_INLINE_BLOCK)
+			error = computed_ascii("-webkit-inline-box", out);
+		else if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_BLOCK)
 			error = computed_ascii("block ruby", out);
 		else if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_INLINE)
 			error = computed_ascii("ruby", out);
@@ -4959,6 +4969,12 @@ computed_write_keyword(
 		break;
 	case COMPUTED_WIDOWS:
 		error = computed_integer(style->widows, out);
+		break;
+	case COMPUTED_LINE_CLAMP:
+		error = computed_line_clamp(style->line_clamp, out);
+		break;
+	case COMPUTED_BOX_ORIENT:
+		error = computed_name(computed_box_orients, 2, style->box_orient, out);
 		break;
 	case COMPUTED_TAB_SIZE:
 		error = computed_length(&style->tab_size, out);
@@ -8390,6 +8406,32 @@ computed_integer(
 
 	/* Succeeded: the text. */
 	return computed_ascii(text, out);
+}
+
+/* Writes -webkit-line-clamp: none, or its count of lines, a large one in exponent form as other browsers write it. */
+static int
+computed_line_clamp(
+	int count,
+	struct wb_units *out)
+{
+	char text[32];
+	int error;
+
+	/* No clamp. */
+	if (count == 0) {
+		error = computed_ascii("none", out);
+		return error;
+	}
+
+	/* A count of a million or more is written with six significant digits. */
+	if (count >= 1000000)
+		snprintf(text, sizeof(text), "%.6g", (double)count);
+	else
+		snprintf(text, sizeof(text), "%d", count);
+
+	/* Succeeded: the text. */
+	error = computed_ascii(text, out);
+	return error;
 }
 
 /* Writes a color that may have been currentcolor: the keyword when a transition's key is being written and it was, else the color. */

@@ -1412,6 +1412,7 @@ static int cascade_author_decorates(const struct css_style *style, const struct 
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static void cascade_blockify_part(struct css_style *style);
 static void cascade_inlinify(struct css_style *style);
+static void cascade_clamp_box(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
@@ -2032,9 +2033,13 @@ cascade_trees_group(
 			unscoped++;
 			continue;
 		}
+
+		/* The tree's place in the table, or a free one. */
 		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
 		while (made[place].count != 0 && made[place].scope != sheets[index].scope)
 			place = (place + 1U) & (size - 1U);
+
+		/* One sheet more of the tree. */
 		made[place].scope = sheets[index].scope;
 		made[place].count++;
 	}
@@ -2054,9 +2059,13 @@ cascade_trees_group(
 			unscoped++;
 			continue;
 		}
+
+		/* The tree's place, made in the first pass. */
 		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
 		while (made[place].scope != sheets[index].scope || made[place].count == 0)
 			place = (place + 1U) & (size - 1U);
+
+		/* The number goes at the end of the tree's list. */
 		list[made[place].start + made[place].filled] = index;
 		made[place].filled++;
 	}
@@ -2282,6 +2291,7 @@ cascade_numbers_move(
 	/* The @property rules name their sheet's place. */
 	registrations = engine->registry.items;
 	for (index = 0; index < engine->registry.count; index++) {
+		/* One of the moved sheet's. */
 		if (registrations[index].sheet == from)
 			registrations[index].sheet = to;
 	}
@@ -2289,6 +2299,7 @@ cascade_numbers_move(
 	/* A sheet with layers names the first place added since it. */
 	layered = engine->layered.items;
 	for (index = 0; index < engine->layered.count; index++) {
+		/* One at the moved place. */
 		if (layered[index].place == from)
 			layered[index].place = to;
 	}
@@ -2315,8 +2326,12 @@ css_engine_remove_scopes(
 	/* The lanes read the list. */
 	if (engine->lanes_open != 0U)
 		return EBUSY;
+
+	/* So does a shared engine. */
 	if (engine->lanes_lock != NULL)
 		return EBUSY;
+
+	/* No tree to take out. */
 	if (count == 0)
 		return 0;
 
@@ -2327,8 +2342,11 @@ css_engine_remove_scopes(
 
 	/* Marks the trees whose sheets go (the document's own never do). */
 	for (index = 0; index < count; index++) {
+		/* The document's own sheets stay. */
 		if (scopes[index] == NULL)
 			continue;
+
+		/* A tree with no sheets has nothing to take out. */
 		tree = cascade_trees_find(engine, scopes[index]);
 		if (tree != NULL)
 			engine->trees[tree - engine->trees].removing = 1;
@@ -2339,20 +2357,26 @@ css_engine_remove_scopes(
 	total = engine->sheets.count;
 	kept = 0;
 	for (index = 0; index < total; index++) {
+		/* The numbers of the sheet follow it to its new place. */
 		if (kept != index)
 			cascade_numbers_move(engine, index, kept);
 
 		/* A tree's sheet goes; the others close up. */
 		removed = 0;
 		if (sheets[index].scope != NULL) {
+			/* Whether its tree was marked. */
 			tree = cascade_trees_find(engine, sheets[index].scope);
 			if (tree != NULL && tree->removing)
 				removed = 1;
 		}
+
+		/* A removed sheet is let go and leaves no place. */
 		if (removed) {
 			cascade_held_drop(engine, sheets[index].sheet);
 			continue;
 		}
+
+		/* A sheet kept takes the next place. */
 		sheets[kept] = sheets[index];
 		kept++;
 	}
@@ -2360,6 +2384,8 @@ css_engine_remove_scopes(
 	/* A place past the last sheet. */
 	if (kept != total)
 		cascade_numbers_move(engine, total, kept);
+
+	/* The list is as long as what was kept. */
 	engine->sheets.count = kept;
 
 	/* What was made of the list is made again, and no style is shared with one made of it. */
@@ -2551,6 +2577,7 @@ css_engine_add_layered(
 		engine->share_epoch++;
 		error = wb_vector_push(&engine->sheets, &entry);
 	}
+
 	/* Its @property rules; a sheet they could not be noted of leaves the list again. */
 	if (error == 0) {
 		error = cascade_registry_add(engine);
@@ -4401,6 +4428,10 @@ css_style_display(
 	if (style->display_root)
 		display |= CSS_DISPLAY_ROOT;
 
+	/* A -webkit-box, whether or not its line clamp applies. */
+	if (style->legacy_box != CSS_LEGACY_BOX_NONE)
+		display |= CSS_DISPLAY_LEGACY_BOX;
+
 	/* A ruby container, or an annotation. */
 	if (style->ruby == CSS_RUBY_CONTAINER)
 		display |= CSS_DISPLAY_RUBY;
@@ -4420,12 +4451,17 @@ css_style_display_set(
 	int display)
 {
 	/* The display without the flags. */
-	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT);
+	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT | CSS_DISPLAY_LEGACY_BOX);
 
 	/* Whether its inner type is flow-root. */
 	style->display_root = 0;
 	if ((display & CSS_DISPLAY_ROOT) != 0)
 		style->display_root = 1;
+
+	/* Whether it is -webkit-box (the line clamp is decided once the other properties are known). */
+	style->legacy_box = CSS_LEGACY_BOX_NONE;
+	if ((display & CSS_DISPLAY_LEGACY_BOX) != 0)
+		style->legacy_box = CSS_LEGACY_BOX_PLAIN;
 
 	/* Whether it is a ruby container, or an annotation. */
 	style->ruby = CSS_RUBY_NONE;
@@ -7057,6 +7093,9 @@ cascade_compute(
 	    style->position != CSS_POSITION_ABSOLUTE && style->position != CSS_POSITION_FIXED)
 		cascade_inlinify(style);
 
+	/* A vertical -webkit-box with a line clamp shows only its first lines. */
+	cascade_clamp_box(style);
+
 	/* A progress bar or a meter that would be an inline box is an inline block (unless its appearance is none), and one with no box of its own is not shown. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
@@ -7196,6 +7235,27 @@ cascade_inlinify(
 	default:
 		break;
 	}
+}
+
+/* Makes a vertical -webkit-box with a line clamp one that clamps: a block then has a formatting context of its own. */
+static void
+cascade_clamp_box(
+	struct css_style *style)
+{
+	/* Only a -webkit-box stacked vertically with a count of lines clamps. */
+	if (style->legacy_box != CSS_LEGACY_BOX_PLAIN)
+		return;
+	if (style->box_orient != CSS_BOX_ORIENT_VERTICAL)
+		return;
+	if (style->line_clamp <= 0)
+		return;
+
+	/* A block or an inline block, as -webkit-box and -webkit-inline-box are. */
+	if (style->display != CSS_DISPLAY_BLOCK && style->display != CSS_DISPLAY_INLINE_BLOCK)
+		return;
+	style->legacy_box = CSS_LEGACY_BOX_CLAMPS;
+	if (style->display == CSS_DISPLAY_BLOCK)
+		style->display_root = 1;
 }
 
 /*
@@ -20948,6 +21008,16 @@ cascade_apply(
 	case CSS_PROP_TEXT_OVERFLOW:
 		style->text_overflow = value->keyword;
 		break;
+	case CSS_PROP_BOX_ORIENT:
+		style->box_orient = value->keyword;
+		break;
+	case CSS_PROP_LINE_CLAMP:
+		/* The largest count rounds up as a float, so it is held at the largest int. */
+		if (value->number >= 2147483647.0f)
+			style->line_clamp = INT_MAX;
+		else
+			style->line_clamp = (int)value->number;
+		break;
 	case CSS_PROP_APPEARANCE:
 		style->appearance = value->keyword;
 		break;
@@ -21470,6 +21540,10 @@ cascade_inherit(
 		style->display = parent->display;
 		style->display_root = parent->display_root;
 		style->ruby = parent->ruby;
+		/* A parent that clamps shows flow-root, so only a -webkit-box that does not passes on. */
+		style->legacy_box = CSS_LEGACY_BOX_NONE;
+		if (parent->legacy_box == CSS_LEGACY_BOX_PLAIN)
+			style->legacy_box = CSS_LEGACY_BOX_PLAIN;
 		break;
 	case CSS_PROP_POSITION:
 		style->position = parent->position;
@@ -22190,6 +22264,12 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		style->text_overflow = parent->text_overflow;
+		break;
+	case CSS_PROP_BOX_ORIENT:
+		style->box_orient = parent->box_orient;
+		break;
+	case CSS_PROP_LINE_CLAMP:
+		style->line_clamp = parent->line_clamp;
 		break;
 	case CSS_PROP_APPEARANCE:
 		style->appearance = parent->appearance;

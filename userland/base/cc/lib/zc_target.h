@@ -85,6 +85,7 @@ struct zc_target {
 #define ZC_FEAT_M68K_881	0x0040U	/* a 68881/68882 coprocessor with a 68030 */
 #define ZC_FEAT_GENERAL_REGS_ONLY	0x0080U	/* no floating-point or vector register (-mgeneral-regs-only) */
 #define ZC_FEAT_LONG_DOUBLE_64	0x0100U	/* x86_64: long double is binary64, the same as double (-mlong-double-64) */
+#define ZC_FEAT_RISCV_NO_C	0x0200U	/* riscv64: no compressed instruction (-march without c, or a CPU that has none) */
 
 /*
  * The targets.  Each is an object of its own, so that constant tables
