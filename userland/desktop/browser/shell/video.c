@@ -652,10 +652,10 @@ video_place(
 	video->seen_us = kl_clock_us();
 	changed = !video->shown || !video_same(&place, &video->place);
 
-	/* A compositor that told no format since it refused a picture: a hole of another size, or another decoder's pictures, ask for a surface made again. */
+	/* A compositor that told no format since it refused a picture: a picture for a hole of another size, or of another decoder, asks for a surface made again (without one the surface would stay empty). */
 	area = (uint64_t)place.width * (uint64_t)place.height;
-	if (video->used && video->area != 0U && portable_atomic_load(&video->lost, PORTABLE_ACQUIRE)) {
-		if ((have && video->have_identity && identity != video->identity) ||
+	if (have && video->used && video->area != 0U && portable_atomic_load(&video->lost, PORTABLE_ACQUIRE)) {
+		if ((video->have_identity && identity != video->identity) ||
 		    area * VIDEO_RESET_DENOMINATOR >= video->area * VIDEO_RESET_NUMERATOR ||
 		    video->area * VIDEO_RESET_DENOMINATOR >= area * VIDEO_RESET_NUMERATOR) {
 			error = kl_video_reset(video->kl);
@@ -664,7 +664,8 @@ video_place(
 			changed = 1;
 		}
 	}
-	video->area = area;
+	if (have || area == 0U)
+		video->area = area;
 	if (have) {
 		video->identity = identity;
 		video->have_identity = 1;

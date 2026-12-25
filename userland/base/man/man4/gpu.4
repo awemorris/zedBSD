@@ -662,7 +662,10 @@ The answer is for that plane; with
 (16) the plane scales an NV12 picture only, and shows other formats at their
 own size.
 An NV12 overlay on the early Raspberry Pi 5 boards (HVS version C0) has not
-been verified on real hardware.
+been verified on real hardware; where a video is shown wrong there, the Keiland
+compositor's
+.B \-\-no\-overlay
+composes it again.
 .TP
 .B GPU_DISPLAY_FENCE, GPU_DISPLAY_FENCE_CANCEL
 Register a fence that the kernel signals on the next topology change

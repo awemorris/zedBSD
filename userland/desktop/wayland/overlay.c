@@ -1465,10 +1465,15 @@ overlay_picture_blocked(
 		server->overlay_lost_handle = 0U;
 	}
 
-	/* The part of the picture and the scaling the plane takes. */
+	/*
+	 * The part of the picture and the scaling the plane takes.  The plane
+	 * reads NV12's chroma a pair of columns and rows at a time, so a part
+	 * of an odd place or size cannot be shown.
+	 */
 	buf_w = buffer->import->width;
 	buf_h = buffer->import->height;
 	if (picture->src_w < 2U || picture->src_h < 2U ||
+	    ((picture->src_x | picture->src_y | picture->src_w | picture->src_h) & 1U) != 0U ||
 	    picture->src_x + picture->src_w > buf_w ||
 	    picture->src_y + picture->src_h > buf_h ||
 	    picture->src_w > server->overlay_max_src_w ||
