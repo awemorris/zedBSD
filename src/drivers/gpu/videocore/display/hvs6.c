@@ -43,6 +43,7 @@
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/display/hvs6.h"
+#include "drivers/gpu/videocore/display/hvs6-planes.h"
 #include "drivers/gpu/videocore/v3d71-private.h"
 #include "drivers/platform/rpi5/rpi5-firmware.h"
 
@@ -125,7 +126,8 @@ static int switch_list(struct bcm2712_display *display, uint32_t head, uint32_t 
 static bool valve_service(void *owner);
 static uint64_t median_frame(const uint64_t *counters);
 static void log_colour_state(const struct bcm2712_display *display);
-static void load_colour_tables(const struct bcm2712_display *display);
+static void load_colour_tables(struct bcm2712_display *display);
+static void load_colour_tables_c0(struct bcm2712_display *display);
 static bool device_vblank_service(void *owner);
 
 /*
@@ -539,8 +541,11 @@ bcm2712_display_attach_device(
 	/* The compositor's clock stays the firmware's: its rate is both the floor and the ceiling. */
 	rate = 0;
 	error = drv_rpi5_firmware_clock_get(0x00030002U, 4U, &rate);
-	if (error != 0 || rate == 0)
+	display->core_hz_assumed = false;
+	if (error != 0 || rate == 0) {
 		rate = 500000000U;
+		display->core_hz_assumed = true;
+	}
 	display->base.console_core_hz = rate;
 	display->base.max_core_hz = rate;
 	display->attach_control0 = kern_mmio_read32(display->base.compositor.mapped + bcm2712_display_register_offset(display, BCM2712_HVS_CTRL0));
@@ -903,10 +908,17 @@ log_colour_state(
 		values[index] = kern_mmio_read32(hvs + block + channel_words[index]);
 	values[3] = kern_mmio_read32(hvs + 0x008U);
 	values[4] = kern_mmio_read32(hvs + 0x00cU);
-	kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x %08x lbm %u ubm %u\n",
-		  display->version, display->channel, values[0], values[1], values[2], values[3], values[4]);
 
-	/* C0 keeps its colour conversion elsewhere, which the overlays do not read. */
+	/* C0's background is one word, D0's two (C0's next word is its list pointer). */
+	if (display->version == HVS_VERSION_D0) {
+		kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x %08x lbm %u ubm %u\n",
+			  display->version, display->channel, values[0], values[1], values[2], values[3], values[4]);
+	} else {
+		kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x lbm %u ubm %u\n",
+			  display->version, display->channel, values[0], values[1], values[3], values[4]);
+	}
+
+	/* C0 keeps its colour conversion elsewhere; only D0's state is logged here. */
 	if (display->version != HVS_VERSION_D0)
 		return;
 
@@ -921,17 +933,17 @@ log_colour_state(
 }
 
 /*
- * Loads D0's eight colour-conversion tables with BT.709 limited range
- * (every table the same, whatever number a plane names), when the firmware
- * left the first one empty: an NV12 overlay is converted through them.
- * The console's RGB plane does not use them.
+ * Loads the colour-conversion tables with BT.709 limited range (every table
+ * the same, whatever number a plane names), over whatever the firmware left:
+ * an NV12 overlay is converted through them.  Here D0's eight; C0's are
+ * load_colour_tables_c0's.  The console's RGB plane does not use them.
  *
  * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_hvs.c
  * (vc6_hvs_hw_init, the D0 branch: the words of each table).
  */
 static void
 load_colour_tables(
-	const struct bcm2712_display *display)
+	struct bcm2712_display *display)
 {
 	static const uint32_t words[10][2] = {
 		{ 0x00U, 0x1f002566U }, { 0x04U, 0x00003994U }, { 0x08U, 0xfff00000U },
@@ -941,15 +953,15 @@ load_colour_tables(
 	volatile uint8_t *hvs;
 	uint32_t table;
 	uint32_t index;
-	uint32_t loaded;
 
-	/* Only D0 has the tables here, and only an empty first table is loaded. */
+	/* C0 keeps its tables elsewhere. */
+	if (display->version == HVS_VERSION_C0) {
+		load_colour_tables_c0(display);
+		return;
+	}
 	if (display->version != HVS_VERSION_D0)
 		return;
 	hvs = display->base.compositor.mapped;
-	loaded = kern_mmio_read32(hvs + 0x200U + 0x0cU);
-	if (loaded != 0)
-		return;
 
 	/* Each table's ten words. */
 	for (table = 0; table < 8U; table++) {
@@ -958,7 +970,52 @@ load_colour_tables(
 			kern_mmio_write32(hvs + 0x200U + table * 0x40U + words[index][0], words[index][1]);
 	}
 	kern_io_write_barrier();
+	display->colour_bt709 = true;
 	kern_logf("hvs6: colour-conversion tables loaded (BT.709 limited)\n");
+}
+
+/*
+ * Loads C0's six colour-conversion tables with BT.709 limited range (a
+ * table's place is its number: the space, plus three for full range).  The
+ * driver shows nothing but BT.709 limited, so every table holds it, as D0's
+ * do.  They are written over whatever the firmware left; a register window
+ * that does not reach them all leaves them, and no NV12 is shown.
+ *
+ * Values referenced: Linux v7.2 drivers/gpu/drm/vc4/vc4_hvs.c
+ * (CFC1_N_NL_CSC_CTRL, CFC1_N_MA_CSC_COEFF_C00 to C24, the BT.709 limited
+ * range entry of csc_coeffs).
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/vc4/vc4_hvs.c
+ * (vc6_hvs_hw_init, the C0 branch).
+ */
+static void
+load_colour_tables_c0(
+	struct bcm2712_display *display)
+{
+	volatile uint8_t *hvs;
+	uint64_t end;
+	uint32_t table;
+	uint32_t base;
+	uint32_t index;
+
+	/* The register window must reach the last table's last coefficient. */
+	end = HVS6_C0_TABLE_BASE + (HVS6_C0_TABLE_COUNT - 1U) * HVS6_C0_TABLE_STRIDE + HVS6_C0_TABLE_COEFFICIENTS + 15U * 4U;
+	if (display->base.compositor.size < end) {
+		kern_logf("hvs6: register window %llx too small for the C0 colour tables, NV12 off\n",
+			  (unsigned long long)display->base.compositor.size);
+		return;
+	}
+	hvs = display->base.compositor.mapped;
+
+	/* Each table's coefficients, then its control. */
+	for (table = 0; table < HVS6_C0_TABLE_COUNT; table++) {
+		base = HVS6_C0_TABLE_BASE + table * HVS6_C0_TABLE_STRIDE;
+		for (index = 0; index < 15U; index++)
+			kern_mmio_write32(hvs + base + HVS6_C0_TABLE_COEFFICIENTS + index * 4U, hvs6_c0_bt709[index]);
+		kern_mmio_write32(hvs + base, HVS6_C0_TABLE_ENABLE);
+	}
+	kern_io_write_barrier();
+	display->colour_bt709 = true;
+	kern_logf("hvs6: C0 colour-conversion tables loaded (BT.709 limited)\n");
 }
 
 /*

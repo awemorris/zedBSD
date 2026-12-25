@@ -197,8 +197,11 @@ bcm2711_display_flip_attach(
 	 * the primary; a vertically scaled overlay's line buffer holds 2048
 	 * pixels, so a source is no wider than that when it may scale.
 	 */
-	display->overlay_formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
-	display->overlay_scaling = GPU_DISPLAY_OVERLAY_SCALE_UP | GPU_DISPLAY_OVERLAY_SCALE_DOWN_X | GPU_DISPLAY_OVERLAY_SCALE_DOWN_Y;
+	for (index = 0; index < BCM2711_FLIP_OVERLAYS; index++) {
+		/* Both overlays of the Pi 4's HVS are alike. */
+		display->overlay_formats[index] = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
+		display->overlay_scaling[index] = GPU_DISPLAY_OVERLAY_SCALE_UP | GPU_DISPLAY_OVERLAY_SCALE_DOWN_X | GPU_DISPLAY_OVERLAY_SCALE_DOWN_Y;
+	}
 	display->overlay_max_src_width = 2048U;
 	display->overlay_below = false;
 

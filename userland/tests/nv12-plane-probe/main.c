@@ -56,13 +56,30 @@
  *
  *   nv12-plane-probe --scale=SWxSH:DWxDH+X+Y [--no-picture] [--load=N]
  *       [--seconds=N] [--node=/dev/gpuN]
+ *
+ * With --pictures the plane is shown to a person instead: a set of named
+ * pictures, each with a line saying what to look for.  The primary has a
+ * frame around the hole, RGB swatches of the card's bar colours next to the
+ * bars and a half-white band; the card below (BT.709 limited) has the
+ * colour bars, 1-pixel patterns, a mark in each corner, a 1-pixel white and
+ * black ring at its edge and a moving line; anything outside the source
+ * rectangle is pink, which must never show.  A line on standard input moves
+ * on: an empty one to the next picture, "b" back, "q" ends, a name jumps to
+ * it.  --hold-ms=N moves on by itself after N milliseconds instead.
+ * --picture=NAME shows one picture, --list prints the names and what to
+ * look for.
+ *
+ *   nv12-plane-probe --pictures | --picture=NAME | --list
+ *       [--hold-ms=N] [--node=/dev/gpuN]
  */
 
 #include <uapi/gpu.h>
 #include <uapi/gpu-display.h>
+#include <uapi/gpu-scanout.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +120,14 @@
 /* How much longer than asked a load process may run, should the parent be gone. */
 #define PROBE_LOAD_SPARE_S	60U
 
+/* The frames of a picture's moving line, how long each shows, and how long a picture stays with no input. */
+#define PROBE_FRAMES		8U
+#define PROBE_FRAME_MS		100U
+#define PROBE_EOF_HOLD_MS	5000U
+
+/* The corner mark's side. */
+#define PROBE_MARK		48U
+
 /* The BT.709 limited-range 75% colour bars (Y, Cb, Cr): white, yellow, cyan, green, magenta, red, blue, black. */
 static const unsigned char probe_bars[8][3] = {
 	{ 180U, 128U, 128U }, { 168U, 44U, 136U }, { 145U, 147U, 44U }, { 133U, 63U, 52U },
@@ -131,6 +156,36 @@ struct probe_load {
 };
 
 /*
+ * One picture shown to a person: its buffer (rows, their pitch and the
+ * CbCr rows' offset), the source rectangle of the card inside it, the
+ * destination, and what to look for.  band2 adds half-clear colour patches
+ * over the card.
+ */
+struct probe_view {
+	const char *name;
+	uint32_t width;
+	uint32_t height;
+	uint32_t pitch;
+	uint32_t chroma_offset;
+	uint32_t src_x;
+	uint32_t src_y;
+	uint32_t src_width;
+	uint32_t src_height;
+	uint32_t dst_x;
+	uint32_t dst_y;
+	uint32_t dst_width;
+	uint32_t dst_height;
+	int band2;
+	const char *look;
+};
+
+/* One frame of a picture: its blob, written by the CPU, and the scanout import shown. */
+struct probe_frame {
+	uint64_t blob;
+	uint64_t scanout;
+};
+
+/*
  * The display, the lease, the plane serials and the images the cases use:
  * the hole the primary leaves (where an overlay shows), the picture's size,
  * and, for the scaled measurement, whether a picture is shown, the load
@@ -156,6 +211,44 @@ struct probe_state {
 	int picture;
 	unsigned loads;
 	unsigned seconds;
+	int shown;
+	int held;
+	int input_ended;
+	const char *only;
+};
+
+/*
+ * The pictures of --pictures, on a 1920x1080 output: the shapes of the
+ * scaled measurement, then one that crops the source of a buffer with a
+ * pitch wider than its rows and CbCr rows away from the Y rows, enlarged,
+ * under half-clear patches.
+ */
+static const struct probe_view probe_views[] = {
+	{ "A", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 0U, 0U, 1920U, 1080U, 0,
+	  "own size, whole screen: bars equal the swatches, 1-px patterns crisp, the four marks and the rings at the screen edges" },
+	{ "B", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 107U, 60U, 1706U, 960U, 0,
+	  "shrunk to 1706x960: fills the frame with no gap, marks in the four corners, swatches equal the bars" },
+	{ "C", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 320U, 180U, 1280U, 720U, 0,
+	  "shrunk to two thirds: no gap to the white frame, marks in the corners, no pink" },
+	{ "U", 1280U, 720U, 1280U, 1280U * 720U, 0U, 0U, 1280U, 720U, 0U, 0U, 1920U, 1080U, 0,
+	  "enlarged to the whole screen: marks and rings at the screen edges, colours as the swatches" },
+	{ "T1", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 320U, 180U, 1278U, 718U, 0,
+	  "just under two thirds: no gap, marks in the corners, colours as the swatches" },
+	{ "T2", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 480U, 270U, 960U, 540U, 0,
+	  "half size: no gap, no tearing of the moving line, colours as the swatches" },
+	{ "T3", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 640U, 360U, 640U, 360U, 0,
+	  "a third: fills the frame, marks in the corners" },
+	{ "M", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 0U, 180U, 1920U, 720U, 0,
+	  "full width, two thirds height: no gap above or below, rings at the left and right screen edges" },
+	{ "X", 1920U, 1080U, 1920U, 1920U * 1080U, 0U, 0U, 1920U, 1080U, 640U, 0U, 640U, 1080U, 0,
+	  "a third of the width, full height: no gap left or right, rings at the top and bottom edges" },
+	{ "mix", 1536U, 800U, 2048U, 2048U * 816U, 128U, 64U, 1280U, 720U, 160U, 90U, 1600U, 900U, 1,
+	  "a crop of a wider buffer with CbCr rows apart: upright, four marks, no pink; white, red and green patches half through" }
+};
+
+/* The RGB values of the card's 75% bars, the primary's swatches (BGRA). */
+static const uint32_t probe_swatches[8] = {
+	0xffbfbfbfU, 0xffbfbf00U, 0xff00bfbfU, 0xff00bf00U, 0xffbf00bfU, 0xffbf0000U, 0xff0000bfU, 0xff000000U
 };
 
 /* The checks that failed. */
@@ -182,6 +275,20 @@ static unsigned probe_load_start(struct probe_state *state, struct probe_load *l
 static void probe_load_run(struct probe_load *load, unsigned index, uint64_t deadline_us);
 static void probe_load_stop(struct probe_load *load, const pid_t *children, unsigned count);
 static uint64_t probe_load_bytes(const struct probe_load *load);
+static int probe_blob(struct probe_state *state, uint64_t bytes, uint32_t flags, uint64_t *handle);
+static void probe_list_views(void);
+static void probe_show_views(struct probe_state *state);
+static int probe_view_named(const char *name, unsigned *index);
+static int probe_view_show(struct probe_state *state, const struct probe_view *view, struct probe_image *page, struct probe_frame *frames);
+static void probe_view_hide(struct probe_state *state, struct probe_frame *frames);
+static int probe_view_page(struct probe_state *state, const struct probe_view *view, struct probe_image *page);
+static int probe_view_frames(struct probe_state *state, const struct probe_view *view, struct probe_frame *frames);
+static void probe_card(unsigned char *data, const struct probe_view *view, unsigned frame);
+static void probe_card_sample(const struct probe_view *view, uint32_t x, uint32_t y, unsigned frame, unsigned char *sample);
+static int probe_export(struct probe_state *state, const struct probe_view *view, uint64_t blob, uint64_t bytes, uint64_t *scanout);
+static void probe_destroy(struct probe_state *state, uint64_t handle);
+static int probe_view_commit(struct probe_state *state, const struct probe_view *view, const struct probe_image *page, uint64_t scanout);
+static int probe_view_wait(struct probe_state *state, const struct probe_view *view, const struct probe_frame *frames, unsigned *index);
 static void probe_sleep_ms(unsigned milliseconds);
 static uint64_t probe_now_us(void);
 
@@ -206,7 +313,6 @@ main(
 	/* The node, how long each case holds the screen, and the measurement's shape. */
 	memset(&state, 0, sizeof(state));
 	node = NULL;
-	state.hold_ms = 3000U;
 	state.hole_x = PROBE_HOLE_X;
 	state.hole_y = PROBE_HOLE_Y;
 	state.hole_width = PROBE_HOLE_W;
@@ -215,6 +321,7 @@ main(
 	state.source_height = PROBE_HOLE_H;
 	state.picture = 1;
 	state.seconds = PROBE_SECONDS;
+	state.hold_ms = 0U;
 	for (index = 1; index < (unsigned)argc; index++) {
 		/* One option. */
 		error = 0;
@@ -222,6 +329,15 @@ main(
 			node = argv[index] + 7;
 		} else if (strncmp(argv[index], "--hold-ms=", 10) == 0) {
 			state.hold_ms = (unsigned)strtoul(argv[index] + 10, NULL, 10);
+			state.held = 1;
+		} else if (strcmp(argv[index], "--pictures") == 0) {
+			state.shown = 1;
+		} else if (strncmp(argv[index], "--picture=", 10) == 0) {
+			state.shown = 1;
+			state.only = argv[index] + 10;
+		} else if (strcmp(argv[index], "--list") == 0) {
+			probe_list_views();
+			return 0;
 		} else if (strncmp(argv[index], "--scale=", 8) == 0) {
 			state.scale = 1;
 			error = probe_shape(&state, argv[index] + 8);
@@ -238,10 +354,15 @@ main(
 		/* An option unknown or misshapen, or too many loads, ends the run. */
 		if (error != 0 || state.loads > PROBE_LOADS_MAX) {
 			fprintf(stderr, "usage: nv12-plane-probe [--node=/dev/gpuN] [--hold-ms=N] "
-				"[--scale=SWxSH:DWxDH+X+Y [--no-picture] [--load=N] [--seconds=N]]\n");
+				"[--scale=SWxSH:DWxDH+X+Y [--no-picture] [--load=N] [--seconds=N]] "
+				"[--pictures | --picture=NAME | --list]\n");
 			return 2;
 		}
 	}
+
+	/* The fixed cases hold each screen for three seconds unless told otherwise. */
+	if (!state.held && !state.shown)
+		state.hold_ms = 3000U;
 
 	/* The display with overlays: the node named, or the first node that has one. */
 	error = ENODEV;
@@ -292,8 +413,10 @@ main(
 	}
 	state.lease = claim.lease;
 
-	/* The scaled measurement, or the fixed cases. */
-	if (state.scale) {
+	/* The pictures for a person, the scaled measurement, or the fixed cases. */
+	if (state.shown) {
+		probe_show_views(&state);
+	} else if (state.scale) {
 		probe_scale(&state);
 	} else {
 		/* The images: two primaries, two pictures, and pictures with rows of 8160 and 8192 bytes. */
@@ -360,10 +483,13 @@ probe_open(
 	if ((state->info.flags & GPU_DISPLAY_HAS_OVERLAYS) == 0U || state->info.plane_count < 3U)
 		return ENOTSUP;
 	edge = 4U;
-	if (state->scale)
+	if (state->scale || state->shown)
 		edge = 0U;
 	if (state->info.current_width < state->hole_x + state->hole_width + edge ||
 	    state->info.current_height < state->hole_y + state->hole_height + edge)
+		return ENOTSUP;
+	if (state->shown &&
+	    (state->info.current_width < 1920U || state->info.current_height < 1080U))
 		return ENOTSUP;
 
 	/* Succeeded: the display is chosen. */
@@ -397,9 +523,9 @@ probe_create(
 	uint32_t format,
 	struct probe_image *image)
 {
-	struct gpu_blob_create create;
 	uint64_t bytes;
-	int status;
+	uint64_t handle;
+	int error;
 
 	/* The rows, and an NV12 picture's CbCr rows after them, on whole pages. */
 	bytes = (uint64_t)pitch * height;
@@ -408,21 +534,42 @@ probe_create(
 	bytes = (bytes + 4095U) & ~(uint64_t)4095U;
 
 	/* The storage. */
-	memset(&create, 0, sizeof(create));
-	create.version = GPU_ABI_VERSION;
-	create.size = sizeof(create);
-	create.bytes = bytes;
-	create.flags = GPU_BLOB_MAPPABLE;
-	status = ioctl(state->fd, GPU_BLOB_CREATE, &create);
-	if (status != 0)
-		return errno;
+	error = probe_blob(state, bytes, GPU_BLOB_MAPPABLE, &handle);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the image's handle and layout. */
-	image->handle = create.handle;
+	image->handle = handle;
 	image->width = width;
 	image->height = height;
 	image->pitch = pitch;
 	image->format = format;
+	return 0;
+}
+
+/* Makes one blob of the node. */
+static int
+probe_blob(
+	struct probe_state *state,
+	uint64_t bytes,
+	uint32_t flags,
+	uint64_t *handle)
+{
+	struct gpu_blob_create create;
+	int status;
+
+	/* The storage. */
+	memset(&create, 0, sizeof(create));
+	create.version = GPU_ABI_VERSION;
+	create.size = sizeof(create);
+	create.bytes = bytes;
+	create.flags = flags;
+	status = ioctl(state->fd, GPU_BLOB_CREATE, &create);
+	if (status != 0)
+		return errno;
+
+	/* Succeeded: the blob's handle. */
+	*handle = create.handle;
 	return 0;
 }
 
@@ -1264,6 +1411,591 @@ probe_load_bytes(
 
 	/* Succeeded: the sum. */
 	return total;
+}
+
+/* Prints the pictures' names and what to look for. */
+static void
+probe_list_views(
+	void)
+{
+	unsigned index;
+
+	/* One line a picture. */
+	for (index = 0; index < sizeof(probe_views) / sizeof(probe_views[0]); index++)
+		printf("%s: %s\n", probe_views[index].name, probe_views[index].look);
+}
+
+/*
+ * Shows the pictures one after another (or the one named), each until a
+ * line on standard input, or its hold time, moves on.
+ */
+static void
+probe_show_views(
+	struct probe_state *state)
+{
+	struct probe_image pages[2];
+	struct probe_frame frames[PROBE_FRAMES];
+	const struct probe_view *view;
+	unsigned count;
+	unsigned index;
+	unsigned shown;
+	int error;
+
+	/* Two primaries as large as the output, written in turn while the other shows. */
+	count = sizeof(probe_views) / sizeof(probe_views[0]);
+	memset(pages, 0, sizeof(pages));
+	error = probe_create(state, state->info.current_width, state->info.current_height, state->info.current_width * 4U, GPU_PIXEL_BGRA8888, &pages[0]);
+	if (error == 0)
+		error = probe_create(state, state->info.current_width, state->info.current_height, state->info.current_width * 4U, GPU_PIXEL_BGRA8888, &pages[1]);
+	probe_check(error == 0, "pictures: primaries", error, 0);
+	if (error != 0)
+		return;
+
+	/* The first picture, or the one named. */
+	index = 0;
+	if (state->only != NULL) {
+		error = probe_view_named(state->only, &index);
+		probe_check(error == 0, "pictures: the name", error, 0);
+		if (error != 0)
+			return;
+	}
+
+	/* Picture after picture, until past the last one or asked to end. */
+	shown = 0;
+	while (index < count) {
+		/* Its name and what to look for, then the picture itself. */
+		view = &probe_views[index];
+		printf("PICTURE %u/%u %s: %s\n", index + 1U, count, view->name, view->look);
+		fflush(stdout);
+		error = probe_view_show(state, view, &pages[shown % 2U], frames);
+		probe_check(error == 0, "picture shown", error, (long long)index);
+		shown++;
+		if (error != 0) {
+			probe_view_hide(state, frames);
+			return;
+		}
+
+		/* Animates until moved on, then hides the picture; one picture alone ends here. */
+		error = probe_view_wait(state, view, frames, &index);
+		probe_view_hide(state, frames);
+		if (error != 0 || state->only != NULL)
+			break;
+	}
+}
+
+/* Finds a picture by its name; returns 0 or ENOENT. */
+static int
+probe_view_named(
+	const char *name,
+	unsigned *index)
+{
+	unsigned each;
+
+	/* The first picture of that name. */
+	for (each = 0; each < sizeof(probe_views) / sizeof(probe_views[0]); each++) {
+		/* A match names it. */
+		if (strcmp(probe_views[each].name, name) == 0) {
+			*index = each;
+			return 0;
+		}
+	}
+
+	/* No picture has the name. */
+	return ENOENT;
+}
+
+/* Draws the primary and the frames of one picture and shows the first one. */
+static int
+probe_view_show(
+	struct probe_state *state,
+	const struct probe_view *view,
+	struct probe_image *page,
+	struct probe_frame *frames)
+{
+	int error;
+
+	/* The primary with its frame, swatches and band, then the card's frames. */
+	memset(frames, 0, sizeof(struct probe_frame) * PROBE_FRAMES);
+	error = probe_view_page(state, view, page);
+	if (error != 0)
+		return error;
+	error = probe_view_frames(state, view, frames);
+	if (error != 0)
+		return error;
+
+	/* Both together, waited for. */
+	error = probe_view_commit(state, view, page, frames[0].scanout);
+	if (error != 0)
+		return error;
+
+	/* Once more with no new image: a kernel that measures the planes' timing does so then. */
+	error = probe_view_commit(state, view, NULL, 0U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is on the screen. */
+	return 0;
+}
+
+/* Hides the overlay, keeping the primary, and lets the frames go. */
+static void
+probe_view_hide(
+	struct probe_state *state,
+	struct probe_frame *frames)
+{
+	struct gpu_display_commit commit;
+	unsigned frame;
+	int error;
+
+	/* The primary as it is and no overlay, waited for, so that no frame is scanned out. */
+	memset(&commit, 0, sizeof(commit));
+	commit.flags = GPU_DISPLAY_COMMIT_WAIT;
+	probe_plane(state, &commit.planes[0], 0U, NULL, GPU_DISPLAY_PLANE_SHOWN);
+	probe_plane(state, &commit.planes[1], 1U, NULL, 0U);
+	error = probe_commit(state, &commit, 2U);
+	if (error != 0)
+		printf("PICTURE error hide errno=%d\n", error);
+
+	/* Each frame's import and blob. */
+	for (frame = 0; frame < PROBE_FRAMES; frame++) {
+		probe_destroy(state, frames[frame].scanout);
+		probe_destroy(state, frames[frame].blob);
+		frames[frame].scanout = 0;
+		frames[frame].blob = 0;
+	}
+}
+
+/*
+ * Draws a picture's primary: the slate output with the white frame around
+ * the destination, the hole, the RGB swatches just below the card's bars, a
+ * half-white band under them and, for the patches picture, half-clear red
+ * and green over the lower part.
+ */
+static int
+probe_view_page(
+	struct probe_state *state,
+	const struct probe_view *view,
+	struct probe_image *page)
+{
+	uint32_t *pixels;
+	uint32_t width;
+	uint32_t height;
+	uint32_t colour;
+	uint32_t x;
+	uint32_t y;
+	uint32_t column;
+	uint32_t row;
+	int error;
+
+	/* Each pixel: slate, the frame, or inside the hole what covers the card there. */
+	width = state->info.current_width;
+	height = state->info.current_height;
+	pixels = malloc((size_t)width * height * 4U);
+	if (pixels == NULL)
+		return ENOMEM;
+	for (y = 0U; y < height; y++) {
+		for (x = 0U; x < width; x++) {
+			/* The frame just outside the destination, on the slate. */
+			colour = PROBE_SLATE;
+			if (x + 4U >= view->dst_x && x < view->dst_x + view->dst_width + 4U &&
+			    y + 4U >= view->dst_y && y < view->dst_y + view->dst_height + 4U)
+				colour = PROBE_WHITE;
+			if (x >= view->dst_x && x < view->dst_x + view->dst_width &&
+			    y >= view->dst_y && y < view->dst_y + view->dst_height) {
+				/* In the hole, in sixteenths of its height. */
+				colour = 0U;
+				column = (x - view->dst_x) * 8U / view->dst_width;
+				row = (y - view->dst_y) * 16U / view->dst_height;
+				if (row == 7U || row == 8U)
+					colour = probe_swatches[column];
+				if (row == 9U)
+					colour = PROBE_BAND;
+				if (view->band2 && row >= 10U && row < 13U && column >= 1U && column < 3U)
+					colour = 0x80800000U;
+				if (view->band2 && row >= 10U && row < 13U && column >= 5U && column < 7U)
+					colour = 0x80008000U;
+			}
+			pixels[(size_t)y * width + x] = colour;
+		}
+	}
+	error = probe_write(state, page->handle, (const unsigned char *)pixels, (uint64_t)width * height * 4U);
+	free(pixels);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the primary holds its picture. */
+	return 0;
+}
+
+/* Makes the frames of a picture: each blob written with the card and imported for scanout. */
+static int
+probe_view_frames(
+	struct probe_state *state,
+	const struct probe_view *view,
+	struct probe_frame *frames)
+{
+	unsigned char *data;
+	uint64_t bytes;
+	unsigned frame;
+	int error;
+
+	/* The bytes of one buffer: the Y rows, any gap, the CbCr rows, on whole pages. */
+	bytes = (uint64_t)view->chroma_offset + (uint64_t)view->pitch * (view->height / 2U);
+	bytes = (bytes + 4095U) & ~(uint64_t)4095U;
+	data = calloc(1U, (size_t)bytes);
+	if (data == NULL)
+		return ENOMEM;
+
+	/* Each frame: a shareable blob, the card with its line, the scanout import. */
+	error = 0;
+	for (frame = 0; frame < PROBE_FRAMES && error == 0; frame++) {
+		error = probe_blob(state, bytes, GPU_BLOB_MAPPABLE | GPU_BLOB_SHAREABLE, &frames[frame].blob);
+		if (error != 0)
+			break;
+		probe_card(data, view, frame);
+		error = probe_write(state, frames[frame].blob, data, bytes);
+		if (error == 0)
+			error = probe_export(state, view, frames[frame].blob, bytes, &frames[frame].scanout);
+	}
+	free(data);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frames are ready. */
+	return 0;
+}
+
+/* Fills a buffer with a picture's card (and pink outside the source rectangle) with the line of a frame. */
+static void
+probe_card(
+	unsigned char *data,
+	const struct probe_view *view,
+	unsigned frame)
+{
+	unsigned char sample[3];
+	uint32_t x;
+	uint32_t y;
+
+	/* The whole buffer pink, gap and pitch padding included. */
+	memset(data, 78, view->chroma_offset);
+	for (y = 0U; y < view->height / 2U; y++) {
+		for (x = 0U; x + 1U < view->pitch; x += 2U) {
+			data[view->chroma_offset + (size_t)y * view->pitch + x] = 214U;
+			data[view->chroma_offset + (size_t)y * view->pitch + x + 1U] = 230U;
+		}
+	}
+
+	/* The card inside the source rectangle: a Y sample a pixel, a CbCr pair a 2x2 block. */
+	for (y = 0U; y < view->src_height; y++) {
+		for (x = 0U; x < view->src_width; x++) {
+			probe_card_sample(view, x, y, frame, sample);
+			data[(size_t)(view->src_y + y) * view->pitch + view->src_x + x] = sample[0];
+			if ((x & 1U) == 0U && (y & 1U) == 0U) {
+				data[view->chroma_offset + (size_t)((view->src_y + y) / 2U) * view->pitch + view->src_x + x] = sample[1];
+				data[view->chroma_offset + (size_t)((view->src_y + y) / 2U) * view->pitch + view->src_x + x + 1U] = sample[2];
+			}
+		}
+	}
+}
+
+/*
+ * The card's sample at a place of the source rectangle: the colour bars in
+ * the upper part, the 1-pixel patterns (vertical lines, horizontal lines, a
+ * checker), the moving line below them, the corner marks and the white and
+ * black ring at the edge.
+ */
+static void
+probe_card_sample(
+	const struct probe_view *view,
+	uint32_t x,
+	uint32_t y,
+	unsigned frame,
+	unsigned char *sample)
+{
+	uint32_t width;
+	uint32_t height;
+	uint32_t bar;
+	uint32_t row;
+	uint32_t third;
+	uint32_t line;
+	uint32_t edge;
+	uint32_t bit;
+
+	/* Mid grey, neutral chroma. */
+	width = view->src_width;
+	height = view->src_height;
+	sample[0] = 96U;
+	sample[1] = 128U;
+	sample[2] = 128U;
+
+	/* The bars in the sixteenths 1 to 6, the swatches' columns. */
+	row = y * 16U / height;
+	if (row >= 1U && row < 7U) {
+		bar = x * 8U / width;
+		sample[0] = probe_bars[bar][0];
+		sample[1] = probe_bars[bar][1];
+		sample[2] = probe_bars[bar][2];
+	}
+
+	/* The 1-pixel patterns in the sixteenths 10 to 12, one kind a third. */
+	if (row >= 10U && row < 13U) {
+		third = x * 3U / width;
+		bit = x & 1U;
+		if (third == 1U)
+			bit = y & 1U;
+		if (third == 2U)
+			bit = (x ^ y) & 1U;
+		sample[0] = 16U;
+		if (bit != 0U)
+			sample[0] = 235U;
+	}
+
+	/* The moving line in the sixteenths 13 and 14. */
+	line = width / 16U + frame * (width / PROBE_FRAMES);
+	if (row >= 13U && row < 15U && x >= line && x < line + 8U)
+		sample[0] = 235U;
+
+	/* The corner marks: red, green, blue and white. */
+	if (x < PROBE_MARK && y < PROBE_MARK) {
+		sample[0] = 63U;
+		sample[1] = 102U;
+		sample[2] = 240U;
+	} else if (x >= width - PROBE_MARK && y < PROBE_MARK) {
+		sample[0] = 173U;
+		sample[1] = 42U;
+		sample[2] = 26U;
+	} else if (x < PROBE_MARK && y >= height - PROBE_MARK) {
+		sample[0] = 32U;
+		sample[1] = 240U;
+		sample[2] = 118U;
+	} else if (x >= width - PROBE_MARK && y >= height - PROBE_MARK) {
+		sample[0] = 235U;
+		sample[1] = 128U;
+		sample[2] = 128U;
+	}
+
+	/* The ring: the outermost pixel white, the next one black. */
+	edge = x;
+	if (y < edge)
+		edge = y;
+	if (width - 1U - x < edge)
+		edge = width - 1U - x;
+	if (height - 1U - y < edge)
+		edge = height - 1U - y;
+	if (edge == 0U)
+		sample[0] = 235U;
+	if (edge == 1U)
+		sample[0] = 16U;
+}
+
+/* Exports a blob as a linear NV12 picture (BT.709, limited) and imports it for scanout. */
+static int
+probe_export(
+	struct probe_state *state,
+	const struct probe_view *view,
+	uint64_t blob,
+	uint64_t bytes,
+	uint64_t *scanout)
+{
+	struct gpu_resource_export export_request;
+	struct gpu_resource_import import_request;
+	int status;
+	int error;
+
+	/* The capability carrying the picture's description. */
+	memset(&export_request, 0, sizeof(export_request));
+	export_request.version = GPU_ABI_VERSION;
+	export_request.size = sizeof(export_request);
+	export_request.handle = blob;
+	export_request.flags = GPU_HANDLE_CLOEXEC;
+	export_request.fd = -1;
+	export_request.image.version = GPU_ABI_VERSION;
+	export_request.image.size = sizeof(export_request.image);
+	export_request.image.width = view->width;
+	export_request.image.height = view->height;
+	export_request.image.format = GPU_PIXEL_NV12;
+	export_request.image.stride = view->pitch;
+	export_request.image.allocation_bytes = bytes;
+	export_request.image.usage = 1U;
+	export_request.image.tiling = GPU_IMAGE_LINEAR;
+	export_request.image.layout_parameter = (view->chroma_offset >> GPU_IMAGE_NV12_UV_OFFSET_SHIFT) |
+	    (GPU_IMAGE_NV12_BT709 << GPU_IMAGE_NV12_COLORSPACE_SHIFT);
+	status = ioctl(state->fd, GPU_RESOURCE_EXPORT, &export_request);
+	if (status != 0)
+		return errno;
+
+	/* The import the display shows. */
+	memset(&import_request, 0, sizeof(import_request));
+	import_request.version = GPU_ABI_VERSION;
+	import_request.size = sizeof(import_request);
+	import_request.fd = export_request.fd;
+	import_request.flags = GPU_IMPORT_SCANOUT;
+	status = ioctl(state->fd, GPU_RESOURCE_IMPORT, &import_request);
+	error = errno;
+	close(export_request.fd);
+	if (status != 0)
+		return error;
+
+	/* Succeeded: the imported handle. */
+	*scanout = import_request.handle;
+	return 0;
+}
+
+/* Gives back one resource of the node (none for 0). */
+static void
+probe_destroy(
+	struct probe_state *state,
+	uint64_t handle)
+{
+	struct gpu_resource_destroy destroy;
+	int status;
+
+	/* Nothing was made. */
+	if (handle == 0U)
+		return;
+
+	/* The handle goes. */
+	memset(&destroy, 0, sizeof(destroy));
+	destroy.version = GPU_ABI_VERSION;
+	destroy.size = sizeof(destroy);
+	destroy.handle = handle;
+	status = ioctl(state->fd, GPU_RESOURCE_DESTROY, &destroy);
+	if (status != 0)
+		printf("PICTURE error destroy errno=%d\n", errno);
+}
+
+/*
+ * Shows one frame of a picture below the primary (and the primary's new
+ * drawing when page is named); a zero scanout keeps the frame shown.
+ */
+static int
+probe_view_commit(
+	struct probe_state *state,
+	const struct probe_view *view,
+	const struct probe_image *page,
+	uint64_t scanout)
+{
+	struct gpu_display_commit commit;
+	struct gpu_display_plane_state *plane;
+	const struct probe_image *shown;
+	struct probe_image image;
+	int error;
+
+	/* The primary, with its new drawing when page is named. */
+	memset(&commit, 0, sizeof(commit));
+	commit.flags = GPU_DISPLAY_COMMIT_WAIT;
+	probe_plane(state, &commit.planes[0], 0U, page, GPU_DISPLAY_PLANE_SHOWN);
+
+	/* The frame below it, from the source rectangle to the destination. */
+	memset(&image, 0, sizeof(image));
+	image.handle = scanout;
+	image.width = view->width;
+	image.height = view->height;
+	image.pitch = view->pitch;
+	image.format = GPU_PIXEL_NV12;
+	shown = &image;
+	if (scanout == 0U)
+		shown = NULL;
+	plane = &commit.planes[1];
+	probe_plane(state, plane, 1U, shown, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_BELOW);
+	plane->src_x = view->src_x;
+	plane->src_y = view->src_y;
+	plane->src_width = view->src_width;
+	plane->src_height = view->src_height;
+	plane->dst_x = view->dst_x;
+	plane->dst_y = view->dst_y;
+	plane->dst_width = view->dst_width;
+	plane->dst_height = view->dst_height;
+
+	/* Both at once. */
+	error = probe_commit(state, &commit, 2U);
+	if (error != 0)
+		printf("PICTURE error commit errno=%d\n", error);
+
+	/* Succeeded or refused, as the commit answered. */
+	return error;
+}
+
+/*
+ * Turns the frames until a line or the hold time moves on, and sets the
+ * next picture's index (past the last one to end); returns 0 or the errno
+ * of a refused frame.
+ */
+static int
+probe_view_wait(
+	struct probe_state *state,
+	const struct probe_view *view,
+	const struct probe_frame *frames,
+	unsigned *index)
+{
+	struct pollfd input;
+	char line[64];
+	unsigned count;
+	unsigned frame;
+	uint64_t start;
+	uint64_t hold_us;
+	ssize_t length;
+	int ready;
+	int error;
+
+	/* The frames in turn until moved on. */
+	count = sizeof(probe_views) / sizeof(probe_views[0]);
+	start = probe_now_us();
+	frame = 0;
+	for (;;) {
+		/* The hold time, when one was given or no more input comes. */
+		hold_us = (uint64_t)state->hold_ms * 1000U;
+		if (hold_us == 0U && state->input_ended)
+			hold_us = (uint64_t)PROBE_EOF_HOLD_MS * 1000U;
+		if (hold_us != 0U && probe_now_us() - start >= hold_us)
+			break;
+
+		/* A line, for at most one frame's time. */
+		input.fd = 0;
+		input.events = POLLIN;
+		input.revents = 0;
+		ready = 0;
+		if (state->input_ended) {
+			probe_sleep_ms(PROBE_FRAME_MS);
+		} else {
+			ready = poll(&input, 1U, (int)PROBE_FRAME_MS);
+		}
+		if (ready > 0) {
+			length = read(0, line, sizeof(line) - 1U);
+			if (length <= 0) {
+				state->input_ended = 1;
+				continue;
+			}
+			while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == '\r'))
+				length--;
+			line[length] = '\0';
+
+			/* "q" ends, "b" goes back, a name jumps, anything else goes on. */
+			if (strcmp(line, "q") == 0) {
+				*index = count;
+				return 0;
+			}
+			if (strcmp(line, "b") == 0) {
+				if (*index > 0U)
+					(*index)--;
+				return 0;
+			}
+			error = probe_view_named(line, index);
+			if (error == 0)
+				return 0;
+			break;
+		}
+
+		/* The next frame. */
+		frame = (frame + 1U) % PROBE_FRAMES;
+		error = probe_view_commit(state, view, NULL, frames[frame].scanout);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: on to the next picture. */
+	(*index)++;
+	return 0;
 }
 
 /* Sleeps for a number of milliseconds. */

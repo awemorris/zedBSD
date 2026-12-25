@@ -56,6 +56,9 @@ The opacity of the windows, 0 to 100.
 \fB\-\-keyboard\-blur\fR, \fB\-\-log\-frames\fR, \fB\-\-no\-layer\-cache\fR
 Options for the development of the compositor. \fB\-\-log\-frames\fR writes a line for each frame, key and touch; which key was pressed, and where on the on\-screen keyboard it was touched, are left out of them unless \fBKL_LOG_TEXT\fR is \fB1\fR.
 .TP
+\fB\-\-no\-overlay\fR
+Show no video on the display's overlay plane: every video is drawn into the frame. For a display whose overlay shows pictures wrongly, such as the Raspberry Pi 5's early boards (BCM2712 C0), where the overlay has not been verified on real hardware. Add it to the compositor's line in \fB/etc/keiland/session\fR.
+.TP
 \fB\-\-headless\fR, \fB\-\-rdp\-fd=\fR\fIn\fR
 Run with no display, for the remote desktop of \fBrdpd\fR, which gives the descriptor of its connection.
 .TP
