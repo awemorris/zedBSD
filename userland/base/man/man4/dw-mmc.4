@@ -92,6 +92,13 @@ taken as gone: the disk is closed, every later request fails with
 .BR ENXIO ,
 and a mount of the disk can only be released by force.
 .PP
+The card also reports errors in its status, such as a block that it could not
+program, which the controller does not see.
+A run whose command, stop or status query after a write reports such an error
+is tried again like any other failed run, and fails with
+.B EIO
+when it keeps failing.
+.PP
 When the slot had a card at the boot, the kernel watches it once the root file
 system is mounted.
 When the card detect pin read that card as in, the pin is read every second,
@@ -155,6 +162,9 @@ The controller and the card, logged when the disk is published.
 .TP
 .B dw-mmc: %s of %u blocks at %llu failed (%d, status %x), try %u (errors %llu)
 A run failed.
+.TP
+.B dw-mmc: the card reported an error (card status %08x)
+The status of the card named an error of the run; the run failed.
 .TP
 .B dw-mmc: %s of %u blocks at %llu moved a block at a time (errors %llu, split runs %llu)
 .TP

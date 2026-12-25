@@ -166,6 +166,22 @@ static uint32_t response_leftover;
 static int card_high_capacity = 1;
 static unsigned card_flipped_answers;
 
+/*
+ * Errors the card reports in its status: the command whose answer carries
+ * them (12 for the automatic CMD12), the bits, how many answers to that
+ * command come before without them, and how many carry them.
+ */
+static uint32_t report_index;
+static uint32_t report_bits;
+static unsigned report_after;
+static unsigned report_remaining;
+
+/* Whether the card is still programming when a write's data has crossed the bus. */
+static int card_programs;
+
+/* Whether the controller leaves the answer to the automatic CMD12 out of its registers. */
+static int stop_answer_lost;
+
 /* The request the driver is serving, or NULL. */
 static struct bio *served_bio;
 
@@ -248,6 +264,7 @@ static void fake_command(uint32_t index, uint32_t argument);
 static int card_answers(uint32_t index, uint32_t argument);
 static void insert_card(uint32_t serial, uint32_t maker);
 static void leave_card_working(void);
+static uint32_t reported_errors(uint32_t index);
 static void fake_next_block(void);
 static void fake_block_done(void);
 static void fake_buffer_write(uint32_t value);
@@ -280,6 +297,8 @@ static void test_reinitialize_errors(void);
 static void test_quiet_reattach(void);
 static void test_flipped_capacity(void);
 static void test_standard_capacity(void);
+static void test_reported_errors(void);
+static void report(uint32_t index, uint32_t bits, unsigned after, unsigned count);
 static void pack_csd(const uint8_t csd[CSD_BYTES], uint32_t response[CSD_WORDS]);
 static void make_csd_v1(uint32_t device_size, uint32_t multiplier, uint32_t block_length, uint32_t response[CSD_WORDS]);
 static void make_csd_v2(uint32_t device_size, uint32_t response[CSD_WORDS]);
@@ -370,6 +389,9 @@ main(
 	/* Runs the tests of how the card is addressed. */
 	test_flipped_capacity();
 	test_standard_capacity();
+
+	/* Runs the tests of the errors the card reports in its status. */
+	test_reported_errors();
 
 	/* Reports the failed checks. */
 	if (failures != 0) {
@@ -749,6 +771,7 @@ fake_command(
 	case 13U:
 		/* CMD13: the state, and a card still programming finishes now. */
 		response = (card_state << CARD_STATE_SHIFT) | CARD_READY_FOR_DATA;
+		response |= reported_errors(13U);
 		if (card_state == CARD_STATE_PROGRAM)
 			card_state = CARD_STATE_TRANSFER;
 		break;
@@ -779,7 +802,7 @@ fake_command(
 			card_state = CARD_STATE_RECEIVE;
 		fake_status |= INT_CMD_COMPLETE;
 		fake_next_block();
-		fake_registers[REG_RESPONSE0 / 4U] = 0x00000900U;
+		fake_registers[REG_RESPONSE0 / 4U] = 0x00000900U | reported_errors(index);
 		return;
 	default:
 		break;
@@ -848,6 +871,26 @@ leave_card_working(
 	gone_count = 0;
 }
 
+/* Gives the error bits the next answer to a command carries, which a card reports once. */
+static uint32_t
+reported_errors(
+	uint32_t index)
+{
+	/* The errors belong to another command, or have all been reported. */
+	if (index != report_index || report_remaining == 0)
+		return 0;
+
+	/* Some answers come before the one with the errors. */
+	if (report_after != 0) {
+		report_after--;
+		return 0;
+	}
+
+	/* Reports the errors. */
+	report_remaining--;
+	return report_bits;
+}
+
 /* Readies the buffer for the next block of the run, or injects the fault. */
 static void
 fake_next_block(
@@ -893,9 +936,18 @@ fake_block_done(
 
 	/* The run is over; the controller stops it with CMD12 when told to. */
 	data_active = 0;
-	if (data_auto_stop)
+	if (data_auto_stop) {
 		log_command(12U, 0, 0, 0, 1);
+		if (!stop_answer_lost) {
+			fake_registers[REG_RESPONSE0 / 4U + 3U] =
+				(card_state << CARD_STATE_SHIFT) | CARD_READY_FOR_DATA | reported_errors(12U);
+		}
+	}
+
+	/* A written card may go on programming until it has been asked once. */
 	card_state = CARD_STATE_TRANSFER;
+	if (data_write && card_programs)
+		card_state = CARD_STATE_PROGRAM;
 	fake_status |= INT_TRANSFER_COMPLETE;
 }
 
@@ -1031,6 +1083,91 @@ submit(
 	return bio->error;
 }
 
+/* Has the card report errors in the answers to a command, and forgets the last test's commands. */
+static void
+report(
+	uint32_t index,
+	uint32_t bits,
+	unsigned after,
+	unsigned count)
+{
+	report_index = index;
+	report_bits = bits;
+	report_after = after;
+	report_remaining = count;
+	reset_log();
+}
+
+/*
+ * An error the card reports in its status fails the write that caused it,
+ * whichever answer carries it, and the write is tried again; what is not an
+ * error of the transfer changes nothing.
+ */
+static void
+test_reported_errors(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct bio bio;
+	int error;
+
+	leave_card_working();
+	fill_pattern(data, 4U, 31U);
+
+	/* A single write: the error in the status asked after it, and in the command's own answer. */
+	report(13U, 0x00080000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	check(error == 0 && issued_count[24] == 2U, "reported: a block the card could not write is written again");
+	report(24U, 0x40000000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	check(error == 0 && issued_count[24] == 2U, "reported: a refused write command is sent again");
+
+	/* An error that never goes away fails the request, and the card is kept. */
+	report(13U, 0x00200000U, 0, 1000U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	report_remaining = 0;
+	check(error != 0 && bio.transferred == 0, "reported: a block that is never written fails the request");
+	check(issued_count[24] == SD_TRANSFER_ATTEMPTS && sdhci_units[0].failed == 0,
+	      "reported: after its tries, with the card kept");
+
+	/* A run: the error in the answer to the automatic CMD12. */
+	report(12U, 0x00080000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 4U, data, &bio);
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 4U,
+	      "reported: a run whose stop reports an error is written a block at a time");
+	report(12U, 0x04000000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 4U, data, &bio);
+	check(error == 0 && issued_count[24] == 4U, "reported: so is a run that met a protected block");
+
+	/* A card still programming: the error comes with the answer after the programming. */
+	card_programs = 1;
+	report(13U, 0x00080000U, 1U, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	card_programs = 0;
+	check(error == 0 && issued_count[24] == 2U, "reported: an error after the programming is not missed");
+
+	/* The bits about the previous command are no error of the write. */
+	report(13U, 0x00c00000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	check(error == 0 && issued_count[24] == 1U, "reported: the bits of an earlier command do not fail a write");
+
+	/* A read that ends at the end of the card may report the block after it. */
+	report(12U, 0x80000000U, 0, 1U);
+	error = submit(BIO_READ, CARD_BLOCKS - 4U, 4U, data, &bio);
+	check(error == 0 && issued_count[18] == 1U && issued_count[17] == 0,
+	      "reported: a read of the last blocks is not failed for reading ahead");
+
+	/* A controller that does not keep the stop's answer leaves older bits, which are not taken for one. */
+	report(0, 0, 0, 0);
+	leave_card_working();
+	reset_log();
+	stop_answer_lost = 1;
+	error = submit(BIO_WRITE, 40U, 4U, data, &bio);
+	stop_answer_lost = 0;
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 0,
+	      "reported: a stop without an answer does not fail the run");
+}
+
 /* A 128-block write is one CMD25 with the count and the automatic CMD12. */
 static void
 test_write_run(
@@ -1048,7 +1185,7 @@ test_write_run(
 	check(bio.transferred == sizeof(data), "write run: every byte is reported moved");
 
 	/* The commands: CMD25 for the whole run, then the controller's CMD12. */
-	check(command_count == 2U, "write run: two commands");
+	check(command_count == 3U, "write run: three commands");
 	check(command_log[0].index == 25U, "write run: CMD25");
 	check(command_log[0].argument == 100U, "write run: at block 100");
 	check(command_log[0].count == 128U, "write run: block count 128");
@@ -1056,6 +1193,7 @@ test_write_run(
 	      "write run: multiple blocks, counted, stopped by the automatic CMD12");
 	check(command_log[1].index == 12U && command_log[1].automatic,
 	      "write run: the controller's CMD12 ends it");
+	check(command_log[2].index == 13U, "write run: the card's status is asked");
 
 	/* The card holds what was written. */
 	check(memcmp(card_data + 100U * 512U, data, sizeof(data)) == 0,
@@ -1107,7 +1245,7 @@ test_single_block(
 	reset_log();
 	error = submit(BIO_WRITE, 5U, 1U, data, &bio);
 	check(error == 0, "single write: the request succeeds");
-	check(command_count == 1U, "single write: one command");
+	check(command_count == 2U && command_log[1].index == 13U, "single write: one command and the status");
 	check(command_log[0].index == 24U, "single write: CMD24");
 	check(command_log[0].mode == 0, "single write: no multiple-block bits");
 
@@ -1143,12 +1281,12 @@ test_long_request(
 	check(error == 0, "long write: the request succeeds");
 
 	/* The runs: 128 blocks, then the 72 left. */
-	check(command_count == 4U, "long write: two runs, each with its CMD12");
+	check(command_count == 6U, "long write: two runs, each with its CMD12 and the status");
 	check(command_log[0].index == 25U && command_log[0].argument == 400U &&
 	      command_log[0].count == 128U,
 	      "long write: the first run is 128 blocks at block 400");
-	check(command_log[2].index == 25U && command_log[2].argument == 528U &&
-	      command_log[2].count == 72U,
+	check(command_log[3].index == 25U && command_log[3].argument == 528U &&
+	      command_log[3].count == 72U,
 	      "long write: the second run is 72 blocks at block 528");
 	check(memcmp(card_data + 400U * 512U, data, sizeof(data)) == 0,
 	      "long write: the card holds the data");

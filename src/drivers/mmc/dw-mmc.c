@@ -64,6 +64,7 @@
 #define DW_MMC_ARGUMENT			0x028U
 #define DW_MMC_COMMAND			0x02cU
 #define DW_MMC_RESPONSE0		0x030U
+#define DW_MMC_RESPONSE1		0x034U
 #define DW_MMC_RAW_STATUS		0x044U
 #define DW_MMC_STATUS			0x048U
 #define DW_MMC_FIFO_THRESHOLD		0x04cU
@@ -279,6 +280,31 @@
 #define SD_OCR_3V3			0x00300000U
 #define SD_CARD_READY_FOR_DATA		0x00000100U
 #define SD_BUS_WIDTH_4_ARGUMENT		2U
+
+/*
+ * The error bits of the card status that fail a read or a write.
+ *
+ * Values referenced: Linux v7.2 include/linux/mmc/mmc.h (R1_OUT_OF_RANGE,
+ * R1_ADDRESS_ERROR, R1_BLOCK_LEN_ERROR, R1_WP_VIOLATION,
+ * R1_CARD_ECC_FAILED, R1_CC_ERROR, R1_ERROR) and drivers/mmc/core/block.c
+ * (CMD_ERRORS: which of them a transfer looks at).
+ *
+ * A CRC error of the command or an illegal command (0x00800000 and
+ * 0x00400000) tells of the command before this one, and a card with no
+ * transfer to stop sets the latter at the CMD12 of a recovery; neither
+ * fails a transfer.  A locked card and the erase and CSD bits are not of a
+ * transfer either.
+ */
+#define SD_CARD_OUT_OF_RANGE		0x80000000U
+#define SD_CARD_ERRORS			(SD_CARD_OUT_OF_RANGE | 0x40000000U | 0x20000000U | \
+					 0x04000000U | 0x00200000U | 0x00100000U | 0x00080000U)
+
+/* The card's state in the status: transfer, sending data, and receiving data. */
+#define SD_CARD_STATE_SHIFT		9U
+#define SD_CARD_STATE_MASK		0xfU
+#define SD_CARD_STATE_TRANSFER		4U
+#define SD_CARD_STATE_DATA		5U
+#define SD_CARD_STATE_RECEIVE		6U
 
 /*
  * The interface condition the driver asks: the supply voltage is in the
@@ -506,6 +532,9 @@ struct dw_mmc_command {
 
 	/* The response, word 0 holding bits 31:0. */
 	uint32_t response[4];
+
+	/* The answer the controller kept of its own stop, with auto_stop. */
+	uint32_t stop_response;
 };
 
 /*
@@ -702,9 +731,11 @@ static int select_card(struct dw_mmc_unit *unit);
 static int configure_bus(struct dw_mmc_unit *unit);
 static int read_scr(struct dw_mmc_unit *unit, uint32_t *specification, uint32_t *bus_widths);
 static int switch_high_speed(struct dw_mmc_unit *unit, int *switched);
-static int wait_card_ready(struct dw_mmc_unit *unit);
+static int wait_card_ready(struct dw_mmc_unit *unit, uint32_t *errors);
 static void note_card_wait(struct dw_mmc_unit *unit, uint64_t begin);
 static void report_slow_request(struct dw_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint64_t begin);
+static int check_card_status(struct dw_mmc_unit *unit, uint32_t status, uint32_t ignored);
+static int check_stop_status(struct dw_mmc_unit *unit, uint32_t status, uint32_t ignored);
 static int transfer_run(struct dw_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int transfer_run_recovering(struct dw_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int transfer_run_tries(struct dw_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
@@ -2108,6 +2139,10 @@ send_command(
 			return error;
 	}
 
+	/* Keeps the card's answer to the controller's stop, which it put in the second response word. */
+	if (command->auto_stop)
+		command->stop_response = read_register(unit, DW_MMC_RESPONSE1);
+
 	/* A command that leaves the card busy is done once the card lets the line go. */
 	if (command->response_kind == DW_MMC_RESPONSE_BUSY) {
 		error = wait_data_idle(unit, DW_MMC_BUSY_WAIT_US);
@@ -2480,6 +2515,7 @@ prepare_command(
 	/* Clears the response. */
 	for (word = 0; word < 4U; word++)
 		command->response[word] = 0;
+	command->stop_response = 0;
 }
 
 /*
@@ -3000,8 +3036,12 @@ switch_high_speed(
 }
 
 /*
- * Asks the card for its status until it is ready for data, which a write
- * reaches once the card has programmed the blocks.
+ * Asks the card for its status until it is back in the transfer state and
+ * ready for data, which a write reaches once the card has programmed the
+ * blocks.
+ *
+ * The error bits of every answer are gathered in errors, since the card
+ * reports each once.
  *
  * Procedure referenced: OpenBSD sys/dev/sdmmc/sdmmc_mem.c, master
  * 859883f17cb8e20088fece5398547e4264ad30b3 (sdmmc_mem_read_block_subr,
@@ -3009,15 +3049,20 @@ switch_high_speed(
  */
 static int
 wait_card_ready(
-	struct dw_mmc_unit *unit)
+	struct dw_mmc_unit *unit,
+	uint32_t *errors)
 {
 	struct dw_mmc_command command;
 	uint64_t deadline;
 	uint64_t begin;
 	uint64_t frequency;
+	uint32_t state;
 	bool counted;
 	int passed;
 	int error;
+
+	/* No answer has reported an error yet. */
+	*errors = 0;
 
 	/* Sets how long the card may take to program the blocks. */
 	error = start_deadline(DW_MMC_BUSY_WAIT_US, &deadline);
@@ -3027,7 +3072,7 @@ wait_card_ready(
 	/* Notes when the wait began, for the time the card kept the thread. */
 	counted = kern_rtc_read_counter(&begin, &frequency);
 
-	/* Repeats the status query until the card is ready for data. */
+	/* Repeats the status query until the card is ready for data in the transfer state. */
 	for (;;) {
 		/* Asks the card for its status. */
 		prepare_command(&command, SD_SEND_STATUS, unit->card.rca << 16, DW_MMC_RESPONSE_SHORT);
@@ -3035,8 +3080,12 @@ wait_card_ready(
 		if (error != 0)
 			break;
 
-		/* A card ready for data has finished the last command's work. */
-		if ((command.response[0] & SD_CARD_READY_FOR_DATA) != 0)
+		/* Keeps what this answer reports; the card clears the bits it has told. */
+		*errors |= command.response[0] & SD_CARD_ERRORS;
+
+		/* A card ready for data in the transfer state has finished the last command's work. */
+		state = (command.response[0] >> SD_CARD_STATE_SHIFT) & SD_CARD_STATE_MASK;
+		if ((command.response[0] & SD_CARD_READY_FOR_DATA) != 0 && state == SD_CARD_STATE_TRANSFER)
 			break;
 
 		/* A card that stays busy is given up on. */
@@ -3090,8 +3139,76 @@ note_card_wait(
 }
 
 /*
+ * Fails a transfer when a card status reports an error of it, other than
+ * the bits the caller passes over.
+ *
+ * The card clears a bit once it has reported it, so an answer that is not
+ * looked at loses the error.  last_status, the controller's raw status of
+ * the last failure, is cleared: nothing was wrong on the bus, and a stale
+ * value would have the recovery adapt the bus for it.
+ */
+static int
+check_card_status(
+	struct dw_mmc_unit *unit,
+	uint32_t status,
+	uint32_t ignored)
+{
+	uint32_t errors;
+
+	/* Keeps the error bits that count for this answer. */
+	errors = status & SD_CARD_ERRORS & ~ignored;
+	if (errors == 0)
+		return 0;
+
+	/* Says what the card reported. */
+	unit->last_status = 0;
+	kern_logf("dw-mmc: the card reported an error (card status %08x)\n", status);
+
+	/* Failed: the card could not do what was asked. */
+	return EIO;
+}
+
+/*
+ * Checks the answer the controller kept of its automatic stop.
+ *
+ * Only a card that was sending or receiving when it took the stop answers
+ * it with the data or the receive state.  A controller that keeps no answer
+ * there leaves the last long response in the register, bits 63:32 of the
+ * CSD, whose upper bits are the card's size and would look like errors.
+ * The place of the state holds bits 5:2 of the CSD's sector size there:
+ * always 15 for a version 2 CSD, and 15, 7 or 0 for the usual sizes of a
+ * version 1 CSD, never the data or the receive state.  That is also why the
+ * programming state, 7, is not taken for an answer.
+ */
+static int
+check_stop_status(
+	struct dw_mmc_unit *unit,
+	uint32_t status,
+	uint32_t ignored)
+{
+	uint32_t state;
+	int error;
+
+	/* Passes over a register that holds no answer of a transfer. */
+	state = (status >> SD_CARD_STATE_SHIFT) & SD_CARD_STATE_MASK;
+	if (state != SD_CARD_STATE_DATA && state != SD_CARD_STATE_RECEIVE)
+		return 0;
+
+	/* Looks at the errors of the answer. */
+	error = check_card_status(unit, status, ignored);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the stop reported no error. */
+	return 0;
+}
+
+/*
  * Moves one run of blocks with one command: CMD17 or CMD24 for a single
  * block, CMD18 or CMD25 with the controller's automatic stop for more.
+ *
+ * The card's answers are looked at for the errors it reports: the
+ * command's, the stop's, and after a write every status query's.
  */
 static int
 transfer_run(
@@ -3104,6 +3221,8 @@ transfer_run(
 	struct dw_mmc_command command;
 	uint64_t address;
 	uint32_t index;
+	uint32_t ignored;
+	uint32_t errors;
 	int error;
 
 	/* Counts the command that moves the run, whatever its try. */
@@ -3143,9 +3262,27 @@ transfer_run(
 	if (error != 0)
 		return error;
 
-	/* A write is done once the card has programmed the blocks. */
+	/* The card's answer to the command says when it refused it. */
+	error = check_card_status(unit, command.response[0], 0);
+	if (error != 0)
+		return error;
+
+	/* Looks at the stop's answer; a read that ends at the end of the card may report the block after it. */
+	if (command.auto_stop) {
+		ignored = 0;
+		if (!write && block + count == unit->card.block_count)
+			ignored = SD_CARD_OUT_OF_RANGE;
+		error = check_stop_status(unit, command.stop_response, ignored);
+		if (error != 0)
+			return error;
+	}
+
+	/* A write is done once the card has programmed the blocks without reporting an error. */
 	if (write) {
-		error = wait_card_ready(unit);
+		error = wait_card_ready(unit, &errors);
+		if (error != 0)
+			return error;
+		error = check_card_status(unit, errors, 0);
 		if (error != 0)
 			return error;
 	}
@@ -3352,6 +3489,7 @@ recover_card(
 	struct dw_mmc_unit *unit)
 {
 	struct dw_mmc_command command;
+	uint32_t errors;
 	int error;
 
 	/*
@@ -3375,9 +3513,12 @@ recover_card(
 	(void)send_command(unit, &command);
 
 	/* Waits until the card is ready for data again. */
-	error = wait_card_ready(unit);
+	error = wait_card_ready(unit, &errors);
 	if (error != 0)
 		return error;
+
+	/* The errors the answers report belong to the failed command and are dropped. */
+	(void)errors;
 
 	/* Succeeded: the card is back in the transfer state. */
 	return 0;

@@ -21,6 +21,7 @@
  *
  *   meson-mmc-host-test driver
  *   meson-mmc-host-test version1
+ *   meson-mmc-host-test reported
  *   meson-mmc-host-test glue odroid-c5.dtb
  */
 
@@ -108,6 +109,15 @@ struct model {
 
 	/* Answers to ACMD41 whose capacity bit arrives flipped; that answer has no CRC. */
 	int flipped_answers;
+
+	/* Errors the card reports: in the answers to which command, the bits, after how many answers, how often. */
+	uint32_t report_index;
+	uint32_t report_bits;
+	unsigned report_after;
+	unsigned report_remaining;
+
+	/* How many status queries find the card programming with room for data. */
+	unsigned programming;
 
 	/* What happened. */
 	struct sent log[512];
@@ -217,6 +227,28 @@ card_status(
 	void)
 {
 	return (4U << 9) | 0x100U;
+}
+
+/* The status the card answers a command with, with the errors it has to report. */
+static uint32_t
+reported_status(
+	uint32_t index)
+{
+	uint32_t status;
+
+	status = card_status();
+	if (index == 13 && card.programming > 0) {
+		card.programming--;
+		status = (7U << 9) | 0x100U;
+	}
+	if (index != card.report_index || card.report_remaining == 0)
+		return status;
+	if (card.report_after > 0) {
+		card.report_after--;
+		return status;
+	}
+	card.report_remaining--;
+	return status | card.report_bits;
 }
 
 /* How many bytes the command's data phase moves. */
@@ -348,7 +380,7 @@ run_command(
 	case 16:
 	case 12:
 	case 13:
-		finish(S_END, card_status());
+		finish(S_END, reported_status(index));
 		return;
 	case 6:
 		memset(dma, 0, 64);
@@ -376,7 +408,7 @@ run_command(
 			memcpy(dma, card.memory + (size_t)block * 512U, bytes);
 		else
 			memcpy(card.memory + (size_t)block * 512U, dma, bytes);
-		finish(S_END, card_status());
+		finish(S_END, reported_status(index));
 		return;
 	default:
 		finish(S_RESP_TIMEOUT, 0);
@@ -803,6 +835,86 @@ check_driver(
 	check(error != 0 && card.sent_count == 0, "a card put in later gets no command of the old disk");
 }
 
+/* Counts the commands of an index in the log. */
+static unsigned
+count_sent(
+	uint32_t index)
+{
+	unsigned count;
+
+	count = 0;
+	while (find_sent(index, 0, count) != NULL)
+		count++;
+	return count;
+}
+
+/* Has the card report errors in the answers to a command, and clears the log. */
+static void
+report(
+	uint32_t index,
+	uint32_t bits,
+	unsigned after,
+	unsigned count)
+{
+	card.report_index = index;
+	card.report_bits = bits;
+	card.report_after = after;
+	card.report_remaining = count;
+	card.sent_count = 0;
+}
+
+/* Checks that an error the card reports in its status fails the transfer that caused it. */
+static void
+check_reported(
+	void)
+{
+	struct disk *disk;
+	uint8_t data[4U * 512U];
+	int error;
+
+	reset_model(1);
+	error = attach(0, &disk);
+	check(error == 0, "reported: the card attaches");
+	if (error != 0)
+		return;
+	memset(data, 0x3c, sizeof(data));
+
+	report(13, 0x00080000U, 0, 1);
+	error = submit(disk, BIO_WRITE, 40, 1, data);
+	check(error == 0 && count_sent(24) == 2U, "reported: a block the card could not write is written again");
+	report(24, 0x40000000U, 0, 1);
+	error = submit(disk, BIO_WRITE, 40, 1, data);
+	check(error == 0 && count_sent(24) == 2U, "reported: a refused write command is sent again");
+	report(12, 0x00200000U, 0, 1);
+	error = submit(disk, BIO_WRITE, 40, 4, data);
+	check(error == 0 && count_sent(25) == 2U, "reported: a run whose stop reports an error is written again");
+	report(12, 0x80000000U, 0, 1);
+	error = submit(disk, BIO_WRITE, CARD_BLOCKS - 4U, 4, data);
+	check(error == 0 && count_sent(25) == 2U, "reported: a write past the end is an error at the end, too");
+	card.programming = 1;
+	report(13, 0x00080000U, 1, 1);
+	error = submit(disk, BIO_WRITE, 40, 1, data);
+	check(error == 0 && count_sent(24) == 2U, "reported: an error after the programming is not missed");
+	report(13, 0x00c00000U, 0, 1);
+	error = submit(disk, BIO_WRITE, 40, 1, data);
+	check(error == 0 && count_sent(24) == 1U, "reported: the bits of an earlier command do not fail a write");
+
+	report(12, 0x00200000U, 0, 1);
+	error = submit(disk, BIO_READ, 40, 4, data);
+	check(error == 0 && count_sent(18) == 2U, "reported: a run the card could not correct is read again");
+	report(12, 0x80000000U, 0, 1);
+	error = submit(disk, BIO_READ, CARD_BLOCKS - 4U, 4, data);
+	check(error == 0 && count_sent(18) == 1U, "reported: a read of the last blocks is not failed for reading ahead");
+
+	report(13, 0x00080000U, 0, 100000);
+	error = submit(disk, BIO_WRITE, 40, 1, data);
+	card.report_remaining = 0;
+	check(error != 0 && completed_bytes == 0, "reported: a block that is never written fails the request");
+	check(gone_disk == NULL, "reported: and the card is kept");
+	error = submit(disk, BIO_WRITE, 40, 1, data);
+	check(error == 0, "reported: a later write goes through");
+}
+
 /* Checks a version 1 card, which does not answer CMD8 and is addressed by byte. */
 static void
 check_version1(
@@ -918,10 +1030,12 @@ main(
 		check_driver();
 	} else if (argc >= 2 && strcmp(argv[1], "version1") == 0) {
 		check_version1();
+	} else if (argc >= 2 && strcmp(argv[1], "reported") == 0) {
+		check_reported();
 	} else if (argc >= 3 && strcmp(argv[1], "glue") == 0) {
 		check_glue(argv[2]);
 	} else {
-		fprintf(stderr, "usage: %s driver | version1 | glue TREE\n", argv[0]);
+		fprintf(stderr, "usage: %s driver | version1 | reported | glue TREE\n", argv[0]);
 		return 2;
 	}
 	printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);
