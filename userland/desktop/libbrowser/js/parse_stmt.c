@@ -50,6 +50,7 @@ static struct js_node *stmt_import_attributes(struct js_parser *parser);
 static int stmt_is_lexical(struct js_parser *parser);
 static int stmt_next_is(struct js_parser *parser, int punctuator);
 static int stmt_is_async_function(struct js_parser *parser);
+static int stmt_is_labeled_function(const struct js_node *node);
 static struct js_node *stmt_binding_array(struct js_parser *parser);
 static struct js_node *stmt_binding_object(struct js_parser *parser);
 static struct js_node *stmt_binding_element(struct js_parser *parser);
@@ -511,6 +512,7 @@ stmt_if(
 	struct js_parser *parser)
 {
 	struct js_node *node;
+	int labeled_function;
 
 	/* The test. */
 	node = js_node_new(parser, JS_NODE_IF);
@@ -526,6 +528,9 @@ stmt_if(
 		node->second->first = stmt_function_declaration(parser, 0);
 	} else {
 		node->second = stmt_statement(parser);
+		labeled_function = stmt_is_labeled_function(node->second);
+		if (labeled_function)
+			js_fail_at(parser, node->second->line, node->second->column, "a labeled function declaration cannot be an if branch");
 	}
 
 	/* The alternate. */
@@ -537,6 +542,9 @@ stmt_if(
 			node->third->first = stmt_function_declaration(parser, 0);
 		} else {
 			node->third = stmt_statement(parser);
+			labeled_function = stmt_is_labeled_function(node->third);
+			if (labeled_function)
+				js_fail_at(parser, node->third->line, node->third->column, "a labeled function declaration cannot be an if branch");
 		}
 	}
 
@@ -703,6 +711,7 @@ stmt_loop_body(
 {
 	struct js_node *body;
 	int in_iteration;
+	int labeled_function;
 
 	/* The body counts as inside a loop. */
 	in_iteration = parser->context.in_iteration;
@@ -712,6 +721,11 @@ stmt_loop_body(
 		js_fail(parser, "a declaration cannot be a loop's body");
 	body = stmt_statement(parser);
 	parser->context.in_iteration = in_iteration;
+
+	/* A labeled function declaration cannot be a loop's body. */
+	labeled_function = stmt_is_labeled_function(body);
+	if (labeled_function)
+		js_fail_at(parser, body->line, body->column, "a labeled function declaration cannot be a loop's body");
 
 	/* Succeeded: the body. */
 	return body;
@@ -836,6 +850,7 @@ stmt_with(
 	struct js_parser *parser)
 {
 	struct js_node *node;
+	int labeled_function;
 
 	/* Not in strict code. */
 	if (parser->context.strict)
@@ -851,6 +866,11 @@ stmt_with(
 	if (parser->lexer.token.keyword == JS_W_FUNCTION || parser->lexer.token.keyword == JS_W_CLASS)
 		js_fail(parser, "a declaration cannot be with's body");
 	node->fourth = stmt_statement(parser);
+
+	/* A labeled function declaration cannot be with's body. */
+	labeled_function = stmt_is_labeled_function(node->fourth);
+	if (labeled_function)
+		js_fail_at(parser, node->fourth->line, node->fourth->column, "a labeled function declaration cannot be with's body");
 
 	/* Succeeded: the with. */
 	return node;
@@ -1030,6 +1050,27 @@ stmt_labeled(
 
 	/* Succeeded: the labeled statement. */
 	return node;
+}
+
+/* Tells whether a statement is a labeled function declaration (through any chain of labels). */
+static int
+stmt_is_labeled_function(
+	const struct js_node *node)
+{
+	/* Must start with at least one label. */
+	if (node == NULL || node->kind != JS_NODE_LABELED)
+		return 0;
+
+	/* Follows any nested labels to their body. */
+	while (node != NULL && node->kind == JS_NODE_LABELED)
+		node = node->fourth;
+
+	/* Reports whether the labeled body is a function declaration. */
+	if (node != NULL && node->kind == JS_NODE_FUNCTION_DECLARATION)
+		return 1;
+
+	/* Not a labeled function. */
+	return 0;
 }
 
 /* Parses an expression statement (which cannot start like a declaration or an object). */
