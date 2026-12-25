@@ -988,6 +988,74 @@ test_main_target_option(void)
 }
 
 /*
+ * Misaligned instructions are errors on arm64 (4 bytes) and riscv64 (2 bytes
+ * with compressed instructions, 4 without), while re-aligned code, riscv64 at
+ * offset 2 with compressed instructions, and x86_64 at offset 1 succeed.
+ */
+static void
+test_instruction_alignment(void)
+{
+	struct run_result result;
+	const char *words[6];
+	char input_path[PATH_MAX_TEST];
+	char output_path[PATH_MAX_TEST];
+
+	/* arm64: offset 1 and offset 2 must fail. */
+	work_write("align_b1.s", "\t.text\n\t.byte 1\n\tnop\n");
+	work_write("align_b2.s", "\t.text\n\t.short 1\n\tnop\n");
+	work_write("align_ok.s", "\t.text\n\t.byte 1\n\t.balign 4, 0\n\tnop\n");
+	work_path(output_path, sizeof(output_path), "align_out.o");
+
+	work_path(input_path, sizeof(input_path), "align_b1.s");
+	words[0] = "--target=arm64";
+	words[1] = "-o";
+	words[2] = output_path;
+	words[3] = input_path;
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "not aligned to 4 bytes"));
+	zc_buf_free(&result.messages);
+
+	work_path(input_path, sizeof(input_path), "align_b2.s");
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "not aligned to 4 bytes"));
+	zc_buf_free(&result.messages);
+
+	/* riscv64 with compressed instructions: offset 1 fails, offset 2 succeeds (Guard 2). */
+	words[0] = "--target=riscv64";
+	work_path(input_path, sizeof(input_path), "align_b1.s");
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "not aligned to 2 bytes"));
+	zc_buf_free(&result.messages);
+
+	work_path(input_path, sizeof(input_path), "align_b2.s");
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	/* Guard 1: data followed by .balign 4 succeeds on both arm64 and riscv64. */
+	work_path(input_path, sizeof(input_path), "align_ok.s");
+	words[0] = "--target=arm64";
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	words[0] = "--target=riscv64";
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	/* Guard 3: x86_64 allows instructions at offset 1. */
+	words[0] = "--target=x86_64";
+	work_path(input_path, sizeof(input_path), "align_b1.s");
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1003,6 +1071,7 @@ main(void)
 	test_main_bad_option_status_2();
 	test_main_error_status_1_no_output();
 	test_main_target_option();
+	test_instruction_alignment();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_main");
