@@ -162,6 +162,8 @@ static int form_delete_around(struct dom_element *element, uint32_t before, uint
 static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
 static int form_line_at(struct text_system *text, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, size_t *first, size_t *last);
+static int form_paint_selection(struct paint_list *list, const struct layout_tree *tree, struct dom_element *element);
+static int form_paint_selected_line(struct paint_list *list, const struct dom_control *control, const struct layout_box *box, const struct layout_text_lines *lines, const struct layout_text_line *row, size_t start, size_t end, layout_unit top, layout_unit space);
 static void form_textarea_reveal(struct page *page, struct dom_element *element);
 static int form_range_move_of(struct page *page, const struct dom_element *element, const char *key);
 static int form_range_step(struct page *page, struct dom_element *element, int move, int *changed);
@@ -803,7 +805,8 @@ page_caret_to_end(
 /*
  * Adds the caret of the focused text control to the display list just made,
  * while the view has its program's focus: a one pixel line where the
- * display list placed it.
+ * display list placed it, or, when text is selected in the control, the
+ * highlight of the selection in its place.
  */
 int
 page_paint_caret(
@@ -816,7 +819,8 @@ page_paint_caret(
 /*
  * Adds the caret of the focused text control to a display list just made
  * of a document laid out in a tree, when the control is of that document
- * and the view has its program's focus.
+ * and the view has its program's focus; a selection in it is highlighted in
+ * place of the caret.
  */
 int
 page_paint_caret_in(
@@ -831,16 +835,51 @@ page_paint_caret_in(
 	size_t first;
 	uint32_t pin;
 	struct paint_around around;
+	int holds;
+	int disabled;
+	int seen;
+	int types;
 	int error;
 
-	/* A caret only in a focused text control of the document, while the view has the focus. */
+	/* Only while the view has the focus. */
 	if (!page->window_focused)
 		return 0;
-	element = form_editable(page);
+
+	/* The focused text control of the document: a read-only one shows its selection too, a disabled one nothing. */
+	element = page_focused_element(page);
 	if (element == NULL || element->control == NULL || element->node.document != document)
+		return 0;
+	holds = form_holds_text(element);
+	if (!holds)
+		return 0;
+	disabled = form_disabled(element);
+	if (disabled)
 		return 0;
 	control = element->control;
 	if (!control->drawn)
+		return 0;
+
+	/* Nothing is drawn over a control that is not seen (one drawn before keeps drawn set). */
+	box = layout_box_of(tree, &element->node);
+	if (box != NULL) {
+		seen = page_box_seen(box);
+		if (!seen)
+			return 0;
+	}
+
+	/* A selection is highlighted in place of the caret (not while text is composed, which takes it out). */
+	if (control->caret != control->anchor && control->preedit.length == 0) {
+		error = form_paint_selection(list, tree, element);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the selection is drawn. */
+		return 0;
+	}
+
+	/* A caret only where typing goes (a read-only control has none). */
+	types = form_types(element);
+	if (!types)
 		return 0;
 
 	/* A textarea's caret on a line out of its content box (scrolled away, or below what it shows) is not drawn, as that line is not. */
@@ -849,7 +888,6 @@ page_paint_caret_in(
 		return 0;
 
 	/* Cut as the control's content is: by the clipping boxes around it and its own padding box. */
-	box = layout_box_of(tree, &element->node);
 	error = paint_around_begin(list, tree, box, 1, &around);
 	if (error != 0)
 		return error;
@@ -3234,6 +3272,225 @@ form_line_at(
 	/* Below the last line. */
 	*first = layout_shown_source(shown, shown->text.length);
 	*last = *first;
+	return 0;
+}
+
+/*
+ * Highlights the selected text of a control, line by line where its display
+ * list put the lines, cut to its content box; nothing for an empty selection.
+ */
+static int
+form_paint_selection(
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	struct dom_element *element)
+{
+	struct dom_control *control;
+	const struct layout_box *box;
+	struct wb_units value;
+	struct layout_shown shown;
+	struct layout_text_lines lines;
+	struct layout_text_line row;
+	struct text_glyph glyph;
+	struct text_metrics metrics;
+	struct paint_around around;
+	layout_unit line;
+	layout_unit ascent;
+	layout_unit top;
+	layout_unit space;
+	size_t start;
+	size_t end;
+	size_t index;
+	size_t first;
+	uint32_t pin;
+	int backward;
+	int found;
+	int error;
+
+	/* The control's box, without which nothing is drawn. */
+	control = element->control;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL)
+		return 0;
+
+	/* The value, the selection in it, and the text shown with where the selection is in that. */
+	wb_units_init(&value);
+	layout_shown_init(&shown);
+	start = 0;
+	end = 0;
+	error = dom_control_value(element, &value);
+	if (error == 0) {
+		dom_control_selection(control, value.length, &start, &end, &backward);
+		error = layout_shown_transform(box->style->text_transform, value.data, value.length, &shown);
+	}
+	wb_units_release(&value);
+	if (error != 0) {
+		layout_shown_release(&shown);
+		return error;
+	}
+
+	/* The selection's ends in the text shown. */
+	start = layout_shown_unit(&shown, start);
+	end = layout_shown_unit(&shown, end);
+
+	/* A password shows a bullet for each unit, as it is drawn. */
+	if (box->control == DOM_CONTROL_PASSWORD) {
+		for (index = 0; index < shown.text.length; index++)
+			shown.text.data[index] = 0x2022U;
+	}
+
+	/* Nothing is selected in the text shown. */
+	if (end <= start) {
+		layout_shown_release(&shown);
+		return 0;
+	}
+
+	/* The lines as they are drawn, and the width of a space, which a selected line feed takes. */
+	layout_text_lines_begin(&lines, tree->text, box->style, control->content_width, shown.text.data, shown.text.length);
+	error = text_glyph(tree->text, &lines.font, 0x20U, 0, &glyph);
+	if (error != 0) {
+		layout_shown_release(&shown);
+		return error;
+	}
+	space = (layout_unit)glyph.advance_units;
+
+	/* Cut as the control's content is: by the clipping boxes around it and its own padding box. */
+	error = paint_around_begin(list, tree, box, 1, &around);
+	if (error != 0) {
+		layout_shown_release(&shown);
+		return error;
+	}
+
+	/* A field has one line, where its caret is drawn; a textarea's are walked down from its content box's top. */
+	first = list->items.count;
+	if (box->control != DOM_CONTROL_TEXTAREA) {
+		row.start = 0;
+		row.end = shown.text.length;
+		row.soft = 0;
+		error = form_paint_selected_line(list, control, box, &lines, &row, start, end, control->caret_top, space);
+	} else {
+		/* The first line's top, as the display list places it. */
+		error = layout_control_line(tree->text, box->style, &line, &ascent);
+		if (error == 0)
+			error = text_font_metrics(tree->text, &lines.font, &metrics);
+		top = 0;
+		if (error == 0) {
+			top = control->content_y - layout_from_px((float)(element->scroll_y * box->style->zoom_base)) + ascent -
+			    (layout_unit)metrics.ascent * LAYOUT_UNIT;
+		}
+
+		/* Each line until the selection or the content box is past; the ones above the box are not measured. */
+		while (error == 0) {
+			error = layout_text_lines_next(&lines, &row, &found);
+			if (error != 0 || !found)
+				break;
+			if (top >= control->content_y + control->content_height || row.start >= end)
+				break;
+			if (top + control->caret_height > control->content_y)
+				error = form_paint_selected_line(list, control, box, &lines, &row, start, end, top, space);
+			top += line;
+		}
+	}
+	layout_shown_release(&shown);
+	if (error != 0)
+		return error;
+
+	/* The highlight moves as the box of its control does, and the clips end. */
+	pin = layout_pin_of(tree, box);
+	paint_pin_items(list, first, pin);
+	error = paint_around_end(list, &around, pin);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is highlighted. */
+	return 0;
+}
+
+/*
+ * Highlights what of a line of a control's text is selected (from start to
+ * end of the text), and the room of a space past its end when the line feed
+ * that ends it is selected; top is the line's.
+ */
+static int
+form_paint_selected_line(
+	struct paint_list *list,
+	const struct dom_control *control,
+	const struct layout_box *box,
+	const struct layout_text_lines *lines,
+	const struct layout_text_line *row,
+	size_t start,
+	size_t end,
+	layout_unit top,
+	layout_unit space)
+{
+	struct layout_units_walk walk;
+	layout_unit from_x;
+	layout_unit to_x;
+	layout_unit left;
+	layout_unit right;
+	layout_unit upper;
+	layout_unit lower;
+	layout_unit edge;
+	size_t from;
+	size_t to;
+	int broken;
+	int error;
+
+	/* The part of the line selected. */
+	from = start;
+	if (from < row->start)
+		from = row->start;
+	to = end;
+	if (to > row->end)
+		to = row->end;
+
+	/* A line that a line feed ends shows that feed as selected, even when the line is empty. */
+	broken = 0;
+	if (!row->soft && row->end < lines->length && start <= row->end && end > row->end)
+		broken = 1;
+
+	/* Nothing of the line is selected. */
+	if (from > to)
+		return 0;
+	if (from == to && !broken)
+		return 0;
+
+	/* Where the part starts and ends from the line's start, its letters joined as they are drawn. */
+	layout_units_begin(&walk, lines->text, &lines->font, lines->units, lines->length, row->start, row->end);
+	error = layout_units_to(&walk, from, &from_x);
+	if (error != 0)
+		return error;
+	error = layout_units_to(&walk, to, &to_x);
+	if (error != 0)
+		return error;
+	if (broken)
+		to_x += space;
+
+	/* On the page, where the text is drawn scrolled. */
+	left = control->content_x - control->scroll_x + from_x;
+	right = control->content_x - control->scroll_x + to_x;
+
+	/* Cut at the content box, past which a long line's text would reach into the padding. */
+	edge = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	if (left < edge)
+		left = edge;
+	if (right > edge + control->content_width)
+		right = edge + control->content_width;
+	upper = top;
+	if (upper < control->content_y)
+		upper = control->content_y;
+	lower = top + control->caret_height;
+	if (lower > control->content_y + control->content_height)
+		lower = control->content_y + control->content_height;
+	if (right <= left || lower <= upper)
+		return 0;
+
+	/* The highlight, over the text as a page's selection is. */
+	error = paint_add_rect(list, left, upper, right - left, lower - upper, PAGE_SELECTION_COLOR);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the line's selected part is highlighted. */
 	return 0;
 }
 

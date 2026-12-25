@@ -2,9 +2,9 @@
 # Checks on the Linux host that the caret and a click in an <input> or a <textarea> stand where the letters are
 # drawn, for Arabic text whose letters take their forms from their neighbours.  Each page is compared with the page
 # that writes the presentation forms themselves (joined by hand from the Unicode charts), which needs no
-# neighbours: the drawn text, the caret's place (the last 1px by 40px rectangle of the display list), the place a
-# click picks and a textarea's scroll width.  A lam and alef are one glyph, and a caret between them stands at its
-# middle.
+# neighbours: the drawn text, the caret's place (the last 1px by 40px rectangle of the display list), the ends of a
+# selection's highlight (which is drawn in place of the caret), the place a click picks and a textarea's scroll
+# width.  A lam and alef are one glyph, and a caret between them stands at its middle.
 # Last line: browser-control-caret-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-control-caret-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -51,11 +51,9 @@ def run(body, script, *args):
         print("the browser exits %d: %s" % (result.returncode, result.stderr[-800:]))
     return result.stdout + result.stderr
 
-# Where the caret stands (x, y) when the selection is set, and the text lines drawn.
-def caret(body, start, end=None, direction="none"):
-    if end is None:
-        end = start
-    output = run(body, 'e.focus();e.setSelectionRange(%d,%d,"%s")' % (start, end, direction), "--dump=paint")
+# Where the caret stands (x, y) at a place, and the text lines drawn.
+def caret(body, place):
+    output = run(body, 'e.focus();e.setSelectionRange(%d,%d)' % (place, place), "--dump=paint")
     rects = re.findall(r"^rect (-?[\d.]+) (-?[\d.]+) 1\.00 40\.00 ", output, re.M)
     texts = re.findall(r'^text .*"(.*)"$', output, re.M)
     if not rects:
@@ -90,12 +88,12 @@ for k in range(9):
         bad.append(k)
 check(not bad, "a field's caret stands at each drawn boundary (differ at %s)" % bad)
 
-# A selection's moving end carries the caret.
-forward = caret(letters, 2, 5, "forward")
-backward = caret(letters, 2, 5, "backward")
-check(near(forward[0], drawn[5][0]) and near(backward[0], drawn[2][0]),
-      "the caret of a selection stands at its moving end (%s %s, %s %s)"
-      % (forward[0], drawn[5][0], backward[0], drawn[2][0]))
+# A selection is highlighted from one drawn boundary to the other.
+output = run(letters, 'e.focus();e.setSelectionRange(2,5)', "--dump=paint")
+spans = [(float(x), float(x) + float(w))
+         for x, w in re.findall(r"^rect (-?[\d.]+) -?[\d.]+ (-?[\d.]+) 40\.00 #59338fff", output, re.M)]
+check(len(spans) == 1 and near(spans[0][0], drawn[2][0]) and near(spans[0][1], drawn[5][0]),
+      "a selection's highlight ends at the drawn boundaries (%s, drawn %s %s)" % (spans, drawn[2][0], drawn[5][0]))
 
 # A click at a drawn boundary picks it.
 bad = []

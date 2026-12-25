@@ -1797,6 +1797,12 @@ void page_selecting_forget(struct page *page);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);
 
+/* The highlight of selected text (0xAARRGGBB, drawn over it). */
+#define PAGE_SELECTION_COLOR	0x59338fffU
+
+/* Whether what a box holds is seen, so that a highlight or a caret may be drawn over it (editing.c). */
+int page_box_seen(const struct layout_box *box);
+
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);
 size_t page_word_before(const struct wb_units *units, size_t offset);
