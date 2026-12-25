@@ -33,7 +33,9 @@ static int make_subject(struct zed_rx_subject *subject, int cflags, const char *
 static int find_leftmost(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, enum zed_rx_find find, size_t *start, size_t *end, zed_rx_code *before);
 static int match_without_search(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch);
 static int resolve_spans(struct zed_rx_context *context, int settled, size_t nmatch, regmatch_t *pmatch);
-static int match_with_search(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch);
+static int match_with_search(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch, int force_search);
+static int match_line(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch, size_t *start, zed_rx_code *before);
+static int match_walk(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch, size_t start, size_t end, int *decided);
 static int match_in_parts(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch, size_t limit, size_t *from, zed_rx_code *before);
 static int match_window(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch, size_t to, size_t *from, zed_rx_code *before, size_t *count, size_t *passed);
 static size_t part_end(const struct zed_rx_subject *subject, size_t from, size_t count);
@@ -64,7 +66,7 @@ __zed_rx_match(
 
 	/* A back reference needs the search; the tests can ask for it without one. */
 	if (compiled->tree.has_backref != 0 || force_search != 0) {
-		status = match_with_search(compiled, subject, nmatch, pmatch);
+		status = match_with_search(compiled, subject, nmatch, pmatch, force_search);
 	} else {
 		status = match_without_search(compiled, subject, nmatch, pmatch);
 	}
@@ -218,6 +220,16 @@ compile_pattern(
 	if (status != REG_OK)
 		return status;
 
+	/* Makes the table that divides a match into its groups, when groups are few and can be asked for. */
+	if (compiled->tree.group_count >= 1 && compiled->tree.group_count <= ZED_RX_WALK_GROUPS_MAX && compiled->tree.has_backref == 0 && (compiled->cflags & REG_NOSUB) == 0) {
+		status = __zed_rx_walk_make(&compiled->walk, &compiled->scan, &compiled->pool);
+		if (status != REG_OK)
+			return status;
+	}
+
+	/* Lays out an expression with back references that is one straight line. */
+	__zed_rx_chain_make(&compiled->chain, &compiled->tree, &compiled->pool, &compiled->scan);
+
 	/* Succeeded: the expression is compiled. */
 	return REG_OK;
 }
@@ -228,6 +240,7 @@ compiled_destroy(
 	struct zed_rx_compiled *compiled)
 {
 	/* Frees the table, the programs and the tree, then what held them. */
+	__zed_rx_walk_free(&compiled->walk);
 	__zed_rx_scan_free(&compiled->scan);
 	__zed_rx_pool_free(&compiled->pool);
 	__zed_rx_tree_free(&compiled->tree);
@@ -349,6 +362,7 @@ match_without_search(
 	size_t window_end;
 	int need_spans;
 	int settled;
+	int decided;
 	int status;
 
 	/* Asks the scan for no more than the answer needs. */
@@ -385,6 +399,15 @@ match_without_search(
 	if (need_spans == 0 && settled != 0) {
 		store_whole(pmatch, nmatch, start, end);
 		return REG_OK;
+	}
+
+	/* A match with a known end that can be divided in one way only needs no resolver. */
+	if (settled != 0 && compiled->walk.count != 0) {
+		status = match_walk(compiled, subject, nmatch, pmatch, start, end, &decided);
+		if (status != REG_OK)
+			return status;
+		if (decided != 0)
+			return REG_OK;
 	}
 
 	/* The end of an open match is looked for in short parts of the subject first. */
@@ -482,7 +505,8 @@ match_with_search(
 	const struct zed_rx_compiled *compiled,
 	const struct zed_rx_subject *subject,
 	size_t nmatch,
-	regmatch_t *pmatch)
+	regmatch_t *pmatch,
+	int force_search)
 {
 	zed_rx_code before;
 	size_t start;
@@ -496,6 +520,13 @@ match_with_search(
 	if (status != REG_OK)
 		return status;
 
+	/* A straight line with back references is matched as one, unless the search is asked for. */
+	if (force_search == 0 && compiled->chain.count != 0) {
+		status = match_line(compiled, subject, nmatch, pmatch, &start, &before);
+		if (status != ZED_RX_SEARCH_LONG)
+			return status;
+	}
+
 	/* Looks in short parts from there; start and before move past the text where no match begins. */
 	status = match_in_parts(compiled, subject, nmatch, pmatch, (size_t)-1, &start, &before);
 
@@ -508,6 +539,109 @@ match_with_search(
 		return status;
 
 	/* Succeeded: the match is stored. */
+	return REG_OK;
+}
+
+/*
+ * Matches the straight line of an expression with back references from *start
+ * on and stores pmatch.  When the line costs too much, answers
+ * ZED_RX_SEARCH_LONG with *start the start still to be tried and *before the
+ * character before it.
+ */
+static int
+match_line(
+	const struct zed_rx_compiled *compiled,
+	const struct zed_rx_subject *subject,
+	size_t nmatch,
+	regmatch_t *pmatch,
+	size_t *start,
+	zed_rx_code *before)
+{
+	size_t group_start[ZED_RX_CHAIN_GROUPS_MAX + 1];
+	size_t group_end[ZED_RX_CHAIN_GROUPS_MAX + 1];
+	size_t from;
+	size_t at;
+	size_t end;
+	size_t i;
+	int want;
+	int status;
+
+	/* Asks for no more than the answer needs. */
+	want = ZED_RX_WANT_GROUPS;
+	if (nmatch == 0) {
+		want = ZED_RX_WANT_ANY;
+	} else if (nmatch == 1 || compiled->tree.group_count == 0) {
+		want = ZED_RX_WANT_RANGE;
+	}
+
+	/* Tries the starts one after another. */
+	from = *start;
+	status = __zed_rx_chain_run(&compiled->chain, &compiled->scan, &compiled->pool, compiled->tree.set, (compiled->cflags & REG_ICASE) != 0, subject, &from, want, &at, &end, group_start, group_end);
+	if (status == ZED_RX_SEARCH_LONG) {
+		*start = from;
+		*before = subject->before_start;
+		if (from != subject->start)
+			(void)__zed_rx_decode_before(subject->bytes, subject->start, from, before);
+		return status;
+	}
+	if (status != REG_OK)
+		return status;
+
+	/* Stores the match, then each group that took part and that the caller has room for. */
+	if (nmatch == 0)
+		return REG_OK;
+	store_whole(pmatch, nmatch, at, end);
+	if (want == ZED_RX_WANT_GROUPS) {
+		for (i = 1; i < nmatch && i <= compiled->tree.group_count; i++) {
+			if (group_end[i] != ZED_RX_UNSET) {
+				pmatch[i].rm_so = (regoff_t)group_start[i];
+				pmatch[i].rm_eo = (regoff_t)group_end[i];
+			}
+		}
+	}
+
+	/* Succeeded: the match is stored. */
+	return REG_OK;
+}
+
+/*
+ * Divides the match from start to end with the walk table and stores pmatch,
+ * or stores 0 in decided when there may be more than one way.
+ */
+static int
+match_walk(
+	const struct zed_rx_compiled *compiled,
+	const struct zed_rx_subject *subject,
+	size_t nmatch,
+	regmatch_t *pmatch,
+	size_t start,
+	size_t end,
+	int *decided)
+{
+	size_t group_start[ZED_RX_WALK_GROUPS_MAX + 1];
+	size_t group_end[ZED_RX_WALK_GROUPS_MAX + 1];
+	size_t group_count;
+	size_t i;
+	int status;
+
+	/* Walks the match. */
+	group_count = compiled->tree.group_count;
+	status = __zed_rx_walk_run(&compiled->walk, &compiled->scan, &compiled->pool, compiled->tree.set, subject, start, end, group_start, group_end, group_count, decided);
+	if (status != REG_OK)
+		return status;
+	if (*decided == 0)
+		return REG_OK;
+
+	/* Stores the match, then each group that took part and that the caller has room for. */
+	store_whole(pmatch, nmatch, start, end);
+	for (i = 1; i < nmatch && i <= group_count; i++) {
+		if (group_end[i] != ZED_RX_UNSET) {
+			pmatch[i].rm_so = (regoff_t)group_start[i];
+			pmatch[i].rm_eo = (regoff_t)group_end[i];
+		}
+	}
+
+	/* Succeeded: the groups are stored. */
 	return REG_OK;
 }
 
