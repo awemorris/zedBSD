@@ -7131,7 +7131,8 @@ compose_op_fence_reset(
 /*
  * Takes the failure of an opening not proven yet (a move's or a trial's),
  * from a present or an acquire: 1 when the opening takes it (the display or
- * the mode goes back), 0 when the failure is handled as any other.
+ * the mode goes back), 0 when the failure is handled as any other (as when
+ * no mode is left for a trial to open).
  */
 static int
 compose_opening_refused(
@@ -7140,6 +7141,7 @@ compose_opening_refused(
 	enum kwl_output_next next)
 {
 	struct kwl_compose *compose;
+	int busy;
 
 	/* Only a failure of the display: it cannot be shown, or the device was lost over it. */
 	if (next != KWL_OUTPUT_REOPEN && result != VK_ERROR_DEVICE_LOST)
@@ -7157,7 +7159,15 @@ compose_opening_refused(
 	if (compose->resolution_proving) {
 		compose->resolution_proving = 0U;
 		kwl_output_resolution_presented(server, 0);
-		return 1;
+
+		/*
+		 * The next mode's opening takes the failure's place.  When the
+		 * old mode could not be shown either the trial is over and
+		 * nothing opens: the failure is then handled as any other.
+		 */
+		busy = kwl_display_busy(server);
+		if (busy || compose->resolution.state != KWL_RESOLUTION_IDLE)
+			return 1;
 	}
 
 	/* Nothing else is being proven. */

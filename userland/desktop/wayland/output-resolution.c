@@ -628,9 +628,11 @@ output_resolution_do(
 	if ((step->what & KWL_RESOLUTION_DO_OPEN) != 0U)
 		output_resolution_open(server, &step->open);
 
-	/* A trial over has no client of its own. */
-	if (trial->state == KWL_RESOLUTION_IDLE)
+	/* A trial over has no client of its own, and no opening left to prove. */
+	if (trial->state == KWL_RESOLUTION_IDLE) {
 		output_resolution.owner = NULL;
+		compose->resolution_proving = 0U;
+	}
 
 	/* Everyone sees the new state; the timer follows it. */
 	output_resolution_arm(server);
