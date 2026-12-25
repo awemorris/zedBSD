@@ -3180,6 +3180,12 @@ retry:
 		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) apart.  The frame is not drawn again from its record, as a later frame may have the room. */
 		gpu->replay_blocked = 1;
 		gpu_layer_fallback(keep, outcome);
+
+		/* Inside a picture, a group drawn flat for lack of room leaves the pictures around it not to be kept. */
+		if (*outcome == GPU_LAYER_FLAT && stager->depth > 0) {
+			wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+			gpu_levels_discard(stager);
+		}
 		return 0;
 	}
 
@@ -4509,10 +4515,9 @@ gpu_group_held(
  * Stages a group drawn apart by the CPU renderer (one of the page that holds a backdrop filter, which works on the
  * pixels drawn before it; a masked group; one whose picture cannot be had) and puts it, on the page or in a
  * picture, as an image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the
- * page up to it drawn
- * again by the CPU renderer inside its rectangle, filtered, as an opaque image.  The same pixels as an earlier frame's
- * get the same serial, so the atlas keeps them, and a group whose key is that of a picture the GPU still holds is not
- * drawn again.
+ * page up to it drawn again by the CPU renderer inside its rectangle, filtered, as an opaque image.  The same pixels
+ * as an earlier frame's get the same serial, so the atlas keeps them, and a group whose key is that of a picture the
+ * GPU still holds is not drawn again.
  */
 static int
 gpu_stage_group(
@@ -4675,7 +4680,11 @@ gpu_stage_inside(
 	struct paint_scroll still;
 	struct paint_list shifted;
 	struct paint_item item;
+	struct paint_video_state *video;
+	struct paint_video_planes planes;
+	const struct img_bitmap *picture;
 	size_t index;
+	int given;
 	int error;
 
 	/* The group's items from the picture's top left, where nothing scrolls. */
@@ -4693,6 +4702,17 @@ gpu_stage_inside(
 		if (item.kind == PAINT_GROUP) {
 			item.map_x -= level->shift_x;
 			item.map_y -= level->shift_y;
+		}
+
+		/* A video the planes give but the CPU has no picture of is drawn black: this frame's pictures are not kept. */
+		video = level->video;
+		if (item.kind == PAINT_VIDEO && item.layer != 0U && video != NULL && video->planes != NULL) {
+			given = video->planes(video->picture_context, item.layer, &planes);
+			picture = NULL;
+			if (given)
+				picture = paint_video_picture(&item, 0, video);
+			if (given && picture == NULL)
+				stager->gpu->image_missing = 1;
 		}
 		error = wb_vector_push(&shifted.items, &item);
 	}

@@ -781,7 +781,9 @@ them or of their passes in a frame, too large, or no memory for them) is drawn
 by the CPU alone in the same way, inside the pictures around it. When the CPU's
 picture has no memory either, or the group blends, its items are drawn without
 the filter or the blend, and the pictures around them are not kept: the next
-frame draws them again.
+frame draws them again.  A group with no filter that has no picture is drawn as
+its items are, not turned and not blended; inside a picture, when room in the
+frame was lacking, the pictures around it are not kept either.
 
 ### Checking the shaders and the drawing
 
