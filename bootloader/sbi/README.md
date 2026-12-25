@@ -39,9 +39,12 @@ The firmware adds a memory reservation of 0x80000000 to 0x80200000 to the
 tree.  `link.ld` refuses an image that reaches the tree's place.
 
 On a hart with two PMP entries or more, the first megabyte, the firmware's
-own, is closed to the supervisor and user.  Without PMP they can read and
-write it; the machine's tree should then mark it `no-map` under
-`/reserved-memory`, so that the kernel keeps away from it.
+own, is closed to the supervisor and user, and the rest is open: every
+address, or on the Moonphaser SoC the 64 GiB of its physical addresses, above
+which an access faults.  Without two entries they can read and write the
+firmware, which it says on the console as it boots; the machine's tree should
+then mark it `no-map` under `/reserved-memory`, so that the kernel keeps away
+from it.
 
 ## Harts
 
