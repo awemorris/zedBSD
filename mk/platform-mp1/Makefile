@@ -32,6 +32,7 @@ include mk/platform-mp1/firmware.mk
 include mk/platform-mp1/bootloader.mk
 include mk/platform-mp1/programs.mk
 include mk/platform-mp1/rootfs.mk
+include mk/platform-mp1/image.mk
 
 # Rebuild tracking: objects follow their flags and headers.  It refers to
 # the object lists and the flags the files above define, so it comes last.
