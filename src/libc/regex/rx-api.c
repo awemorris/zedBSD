@@ -30,7 +30,7 @@
 static int compile_pattern(struct zed_rx_compiled *compiled, const char *pattern);
 static void compiled_destroy(struct zed_rx_compiled *compiled);
 static int make_subject(struct zed_rx_subject *subject, int cflags, const char *string, size_t nmatch, const regmatch_t *pmatch, int eflags);
-static zed_rx_code previous_character(const char *bytes, size_t position);
+static int find_leftmost(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, enum zed_rx_find find, size_t *start, size_t *end, zed_rx_code *before);
 static int match_without_search(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch);
 static int resolve_spans(struct zed_rx_context *context, int settled, size_t nmatch, regmatch_t *pmatch);
 static int match_with_search(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch);
@@ -213,6 +213,11 @@ compile_pattern(
 	if (status != REG_OK)
 		return status;
 
+	/* Makes the table that the scan of the forward program uses. */
+	status = __zed_rx_scan_make(&compiled->scan, &compiled->pool, compiled->tree.set, (compiled->cflags & REG_NEWLINE) != 0);
+	if (status != REG_OK)
+		return status;
+
 	/* Succeeded: the expression is compiled. */
 	return REG_OK;
 }
@@ -222,7 +227,8 @@ static void
 compiled_destroy(
 	struct zed_rx_compiled *compiled)
 {
-	/* Frees the programs and the tree, then what held them. */
+	/* Frees the table, the programs and the tree, then what held them. */
+	__zed_rx_scan_free(&compiled->scan);
 	__zed_rx_pool_free(&compiled->pool);
 	__zed_rx_tree_free(&compiled->tree);
 	free(compiled);
@@ -285,49 +291,38 @@ make_subject(
 	/* A range that goes on from a line already begun has a character before it, which the word assertions look at. */
 	subject->before_start = ZED_RX_CODE_NONE;
 	if ((eflags & REG_STARTEND) != 0 && (eflags & REG_NOTBOL) != 0 && start > 0)
-		subject->before_start = previous_character(string, start);
+		(void)__zed_rx_decode_before(string, 0, start, &subject->before_start);
 
 	/* Succeeded: the subject is described. */
 	return REG_OK;
 }
 
 /*
- * Reads the character that ends just before position (position > 0), without
- * reading anything before the start of the string.
+ * Finds the leftmost match of the forward program from the subject's start,
+ * with the table of the expression when it has one.
  */
-static zed_rx_code
-previous_character(
-	const char *bytes,
-	size_t position)
+static int
+find_leftmost(
+	const struct zed_rx_compiled *compiled,
+	const struct zed_rx_subject *subject,
+	enum zed_rx_find find,
+	size_t *start,
+	size_t *end,
+	zed_rx_code *before)
 {
-	zed_rx_code code;
-	size_t longest;
-	size_t width;
-	size_t size;
-	unsigned char last;
+	int status;
 
-	/* A byte below 0x80 is a character of its own. */
-	last = (unsigned char)bytes[position - 1];
-	if (last < 0x80U)
-		return (zed_rx_code)last;
-
-	/* A character is at most MB_CUR_MAX bytes, and no more than lie before. */
-	longest = (size_t)MB_CUR_MAX;
-	if (longest > position)
-		longest = position;
-
-	/* Looks for a character of two bytes or more that ends exactly at position. */
-	for (width = longest; width >= 2; width--) {
-		size = __zed_rx_decode(bytes + position - width, width, &code);
-		if (size == width)
-			return code;
+	/* A table that was made scans faster; without one the program is followed. */
+	if (compiled->scan.place != NULL) {
+		status = __zed_rx_scan_run(&compiled->scan, &compiled->pool, compiled->tree.set, subject, find, start, end, before);
+	} else {
+		status = __zed_rx_leftmost(&compiled->pool, ZED_RX_FORWARD, compiled->tree.set, subject, subject->start, find, start, end, before);
 	}
+	if (status != REG_OK)
+		return status;
 
-	/* The last byte alone is a character of a one-byte locale, or else a byte that begins none. */
-	(void)__zed_rx_decode(bytes + position - 1, 1, &code);
-
-	/* Succeeded: the character before position. */
-	return code;
+	/* Succeeded: the leftmost match is stored. */
+	return REG_OK;
 }
 
 /*
@@ -368,7 +363,7 @@ match_without_search(
 	}
 
 	/* Finds where the leftmost match begins. */
-	status = __zed_rx_leftmost(&compiled->pool, ZED_RX_FORWARD, compiled->tree.set, subject, subject->start, find, &start, &end, &before);
+	status = find_leftmost(compiled, subject, find, &start, &end, &before);
 	if (status != REG_OK)
 		return status;
 
@@ -497,7 +492,7 @@ match_with_search(
 	int status;
 
 	/* Finds the first position where a match could begin, with the back references as any string. */
-	status = __zed_rx_leftmost(&compiled->pool, ZED_RX_FORWARD, compiled->tree.set, subject, subject->start, ZED_RX_FIND_START, &start, &end, &before);
+	status = find_leftmost(compiled, subject, ZED_RX_FIND_START, &start, &end, &before);
 	if (status != REG_OK)
 		return status;
 

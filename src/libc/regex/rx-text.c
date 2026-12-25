@@ -121,6 +121,52 @@ __zed_rx_window_free(struct zed_rx_window *window)
 }
 
 /*
+ * Reads the character that ends just before a position.
+ *
+ * A character of more than one byte can only be read from its start, so the
+ * longest start the locale allows is tried first; a byte that ends no such
+ * character is a character of one byte, or a byte that begins none.  No byte
+ * before floor is read.
+ */
+size_t
+__zed_rx_decode_before(
+	const char *bytes,
+	size_t floor,
+	size_t position,
+	zed_rx_code *code)
+{
+	size_t longest;
+	size_t width;
+	size_t size;
+	unsigned char last;
+
+	/* A byte below 0x80 is a character of its own. */
+	last = (unsigned char)bytes[position - 1];
+	if (last < 0x80U) {
+		*code = (zed_rx_code)last;
+		return 1;
+	}
+
+	/* A character is at most MB_CUR_MAX bytes, and none may begin before the floor. */
+	longest = (size_t)MB_CUR_MAX;
+	if (longest > position - floor)
+		longest = position - floor;
+
+	/* Looks for a character of two bytes or more that ends exactly at the position. */
+	for (width = longest; width >= 2; width--) {
+		size = __zed_rx_decode(bytes + position - width, width, code);
+		if (size == width)
+			return width;
+	}
+
+	/* The last byte alone is a character of a one-byte locale, or else a byte that begins none. */
+	(void)__zed_rx_decode(bytes + position - 1, 1, code);
+
+	/* Succeeded: one byte makes the character. */
+	return 1;
+}
+
+/*
  * Tells whether an assertion holds between two characters.
  *
  * Either character may be ZED_RX_CODE_NONE, which stands for the edge of the
