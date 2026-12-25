@@ -1437,6 +1437,12 @@ test_cpu_options(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -march=rv64gc --target riscv64 a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -mcpu=cortex-a72 --target arm64 a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=generic-rv64 -march=rv64gc -march=rv64imafdc a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=sukuna a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mtune=sukuna a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64g -mcpu=sukuna a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=sukuna -mabi=lp64 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc -march=rv64g -mcpu=sukuna a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=sukuna -mcpu=sifive-u74 -march=rv64gc a.c");
 
 	/* Values the code does not run on, or that are not of the target at all. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=rv64gc a.c", "architecture");
@@ -1484,6 +1490,10 @@ test_cpu_options(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a -march=rv64gc a.c", "architecture");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc -march=rv64ima a.c", "extensions");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=sifive-u74 -mcpu=nosuch a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc -mcpu=sukuna a.c", "-march=rv64gc has the compressed instructions, which -mcpu=sukuna does not run");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=sukuna -march=rv64gc a.c", "-march=rv64gc has the compressed instructions, which -mcpu=sukuna does not run");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64imafd_zca -mcpu=sukuna a.c", "compressed instructions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=sukuna a.c", "CPU");
 
 	/* The message names the option, the value and the target. */
 	session_start(&session, CCD_UTILITY_CC);
@@ -1515,6 +1525,54 @@ test_cpu_options(void)
 	CHECK(session.options.target == &zc_target_riscv64);
 	CHECK_U64(session.options.features, 0);
 	session_stop(&session);
+}
+
+/* Checks that a command line leaves exactly the features of a riscv64 compile. */
+static void
+expect_riscv64_features(
+	const char *words,
+	unsigned features)
+{
+	struct session session;
+	char line[512];
+	int status;
+
+	/* The words after the sysroot and the target. */
+	snprintf(line, sizeof(line), "--sysroot=/s --target riscv64 %s a.c", words);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, line);
+	CHECK_I64(status, 0);
+	if (session.options.features != features)
+		printf("  the features of `%s'\n", words);
+	CHECK_U64(session.options.features, features);
+	session_stop(&session);
+}
+
+/* Checks which riscv64 command lines keep the compressed instructions out. */
+static void
+test_riscv64_compressed_choice(void)
+{
+	/* The last -march= decides: c, or a name that starts with zc, allows them. */
+	expect_riscv64_features("-march=rv64g", ZC_FEAT_RISCV_NO_C);
+	expect_riscv64_features("-march=rv64gc", 0);
+	expect_riscv64_features("-march=rv64imafd_zca", 0);
+	expect_riscv64_features("-march=rv64gzicsr", ZC_FEAT_RISCV_NO_C);
+	expect_riscv64_features("-march=rv64gzcb", 0);
+	expect_riscv64_features("-march=rv64g_zicsr", ZC_FEAT_RISCV_NO_C);
+	expect_riscv64_features("-march=rv64g -march=rv64gc", 0);
+	expect_riscv64_features("-march=rv64gc -march=rv64g", ZC_FEAT_RISCV_NO_C);
+	expect_riscv64_features("-march=rv64i2p1mafd", ZC_FEAT_RISCV_NO_C);
+	expect_riscv64_features("-march=rv64imafd2p0c2p0", 0);
+
+	/* Without -march= the last -mcpu= decides; without either they are allowed. */
+	expect_riscv64_features("", 0);
+	expect_riscv64_features("-mcpu=sukuna", ZC_FEAT_RISCV_NO_C);
+	expect_riscv64_features("-mcpu=sifive-u74", 0);
+	expect_riscv64_features("-mcpu=sukuna -mcpu=sifive-u74", 0);
+	expect_riscv64_features("-mcpu=sifive-u74 -mcpu=sukuna", ZC_FEAT_RISCV_NO_C);
+	expect_riscv64_features("-mtune=sukuna", 0);
+	expect_riscv64_features("-march=rv64g -mcpu=sifive-u74", ZC_FEAT_RISCV_NO_C);
+	expect_riscv64_features("-mcpu=sukuna -mabi=lp64", ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_RISCV_NO_C);
 }
 
 /* Checks the defaults of c89 and the difference between it and cc. */
@@ -6959,6 +7017,7 @@ main(void)
 	test_optimization_levels();
 	test_zcc_options();
 	test_cpu_options();
+	test_riscv64_compressed_choice();
 	test_c89_defaults();
 	test_std_c99_c17_accepted();
 	test_ansi_refused_by_later_utilities();
