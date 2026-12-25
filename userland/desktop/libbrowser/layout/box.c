@@ -4928,6 +4928,7 @@ box_build_child(
 	struct layout_box *text_box;
 	struct layout_box *target;
 	uint16_t saved[8];
+	uint16_t *units;
 	size_t saved_length;
 	int64_t started;
 	int error;
@@ -4972,7 +4973,13 @@ box_build_child(
 	text_box = box_new(tree, LAYOUT_TEXT, child, style, LAYOUT_WRITABLE_NO);
 	if (text_box == NULL)
 		return ENOMEM;
-	text_box->text = text->data.data;
+
+	/* The characters are copied into the tree's arena: the tree is read after a script changed the node's, until the next layout. */
+	units = wb_arena_alloc(&tree->arena, text->data.length * sizeof(uint16_t));
+	if (units == NULL)
+		return ENOMEM;
+	memcpy(units, text->data.data, text->data.length * sizeof(uint16_t));
+	text_box->text = units;
 	text_box->text_length = text->data.length;
 	box_append(box, text_box);
 	if (tree->construct_profile)

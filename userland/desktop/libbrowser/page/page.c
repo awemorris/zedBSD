@@ -199,6 +199,7 @@ static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t 
 static void page_small_code(struct vm_heap *heap);
 static void page_heap_pressure(void *context);
 static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
+static void page_trace_boxes(struct vm_heap *heap, const struct layout_box *box, int depth);
 static void page_trace(struct vm_heap *heap, void *context);
 static void page_record_url(struct page *page);
 static void page_leave_heap(struct page *page);
@@ -641,7 +642,26 @@ page_trace_slot(
 		vm_heap_visit(heap, slot);
 }
 
-/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates, the frames' documents laid out and the elements whose sheet's event waits. */
+/* Marks the nodes of a box, the boxes after it and all below them; by value, so none of them moves. */
+static void
+page_trace_boxes(
+	struct vm_heap *heap,
+	const struct layout_box *box,
+	int depth)
+{
+	/* A tree deeper than the layout builds to has no more. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+
+	/* Each box's node, then those of the boxes in it. */
+	for (; box != NULL; box = box->next) {
+		if (box->node != NULL)
+			vm_heap_mark(heap, &box->node->cell);
+		page_trace_boxes(heap, box->first_child, depth + 1);
+	}
+}
+
+/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates, the frames' documents laid out, the elements whose sheet's event waits and the layout's nodes. */
 static void
 page_trace(
 	struct vm_heap *heap,
@@ -706,6 +726,15 @@ page_trace(
 	events = page->link_events.items;
 	for (index = 0; index < page->link_events.count; index++)
 		page_trace_slot(heap, (struct vm_cell **)&events[index].element);
+
+	/*
+	 * The nodes of the page's layout, and of the one before it while a new one is made: the input and the caret look for
+	 * places in the tree that stands also after a script took nodes out of the document, until the next layout.
+	 */
+	if (page->laid_out)
+		page_trace_boxes(heap, page->layout.root, 0);
+	if (page->previous_laid_out)
+		page_trace_boxes(heap, page->previous_layout.root, 0);
 }
 
 /*
