@@ -4291,6 +4291,9 @@ front_open_copy(
 	}
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
+	copy->popup = request->popup;
+	copy->width = request->width;
+	copy->height = request->height;
 	return copy;
 }
 

@@ -257,6 +257,14 @@ struct paint_gpu {
 	/* Whether the list of the frame is the page's turned about the target (the caller sets it; such a frame is not compared with the one before). */
 	int turned;
 
+	/*
+	 * The rows of the target above the page (0 when the page fills it), which the caller sets before the frame is
+	 * recorded; and the row the drawing of the pass being recorded starts at: that number for the page's passes, 0 for
+	 * a picture's own (paint_gpu_scissor adds it).  What the renderer draws is otherwise counted from the page's top.
+	 */
+	uint32_t origin_y;
+	uint32_t pass_origin_y;
+
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
 };

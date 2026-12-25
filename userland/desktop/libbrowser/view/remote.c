@@ -291,6 +291,9 @@ struct remote_up {
 	size_t body_length;
 	unsigned sandbox;
 	int noopener;
+	int popup;
+	unsigned width;
+	unsigned height;
 };
 
 /*
@@ -3242,6 +3245,9 @@ child_open(
 	up.kind = REMOTE_UP_OPEN;
 	up.target = BIND_REMOTE_TOP;
 	up.noopener = request->noopener;
+	up.popup = request->popup;
+	up.width = request->width;
+	up.height = request->height;
 	up.sandbox = own.sandbox;
 	up.referrer_policy = request->referrer_policy;
 	bind_tape_init(&up.tape);
@@ -3315,6 +3321,9 @@ remote_deliver_open(
 	request.body_length = up->body_length;
 	request.sandbox = up->sandbox;
 	request.noopener = up->noopener;
+	request.popup = up->popup;
+	request.width = up->width;
+	request.height = up->height;
 	request.referrer_policy = up->referrer_policy;
 	return bind_window_request_open(window, &request);
 }

@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		11
+#define BROWSER_API_VERSION		12
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -616,6 +616,14 @@ struct browser_authenticator_result {
  *   copy of the asking view's sessionStorage of opener_origin (the options'
  *   session_source and session_origin), as a window with an opener is born
  *   with one.
+ * - popup: nonzero when window.open's features ask for a popup window, as
+ *   HTML's check for one reads them (noopener and noreferrer, taken out
+ *   first, ask for none); 0 for a link or a form.  A program that shows more
+ *   than one page in a window shows such a window in one of its own.
+ * - width, height: the size of the page the features ask for (width or
+ *   innerWidth, height or innerHeight), in CSS pixels; 0 where they ask for
+ *   none.
+ * (BROWSER_API_VERSION 12: the request gained popup, width and height.)
  */
 struct browser_open_request {
 	const char *url;
@@ -628,6 +636,9 @@ struct browser_open_request {
 	const char *content_type;
 	unsigned sandbox;
 	int noopener;
+	int popup;
+	unsigned width;
+	unsigned height;
 };
 
 /* What the clipboard callback is asked (struct browser_clipboard_request's operation). */
@@ -789,6 +800,16 @@ struct browser_gpu {
  * backdrop-filter is drawn on the GPU when the image can be copied out of
  * (VK_IMAGE_USAGE_TRANSFER_SRC_BIT), and by the CPU when it cannot.
  * (BROWSER_API_VERSION 8: the target gained usage.)
+ *
+ * width and height are the whole image's.  The page is drawn below its top
+ * offset_y rows, in the height - offset_y rows left (the size the program
+ * gives the view), and those offset_y rows are only cleared with the page's
+ * background, for the program to paint over.  0 draws the page over the
+ * whole image; offset_y must be less than height (EINVAL).  The places the
+ * view tells of (the caret, a video's hole, a picture's place) and those it
+ * is given (the pointer) stay the page's, from its top left: the program
+ * adds or takes away offset_y.  (BROWSER_API_VERSION 12: the target gained
+ * offset_y.)
  */
 struct browser_target {
 	VkImage image;
@@ -798,6 +819,7 @@ struct browser_target {
 	uint32_t width;
 	uint32_t height;
 	VkImageUsageFlags usage;
+	uint32_t offset_y;
 };
 
 /* Why a Vulkan call of the engine failed: the call (or the step) and what it returned. */
