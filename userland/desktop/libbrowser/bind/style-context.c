@@ -44,6 +44,15 @@ struct style_context_tree {
 	unsigned wide;
 };
 
+/*
+ * A place in the order a walk adds sheets in: the style or link element and the root of its tree (element NULL: the sheets the
+ * root adopted, at its end).  Both are compared only, never read.
+ */
+struct style_context_place {
+	const struct dom_node *root;
+	const struct dom_element *element;
+};
+
 /* The shadow trees of a cascade, a table of open addressing by their roots (capacity places, a power of two; count taken). */
 struct style_context_trees {
 	struct style_context_tree *entries;
@@ -73,6 +82,8 @@ struct style_context_gathering {
 	struct style_context_trees *trees;
 	/* The sheets of the changed trees (struct style_context_pending), when before is set. */
 	struct wb_vector pending;
+	/* Every place a sheet is added in, in order (struct style_context_place). */
+	struct wb_vector order;
 	/* The tree being walked (the document's node, or a shadow root), and whether its sheets are collected. */
 	struct dom_node *root;
 	int take;
@@ -103,6 +114,8 @@ struct bind_style_context {
 	uint64_t growth;
 	/* The shadow trees whose sheets the engine has, with their stamps. */
 	struct style_context_trees trees;
+	/* The order of the sheets that reach past their trees (style_context_order). */
+	uint64_t order;
 	/* Set while the engine's sheets are changed, and left set when a change failed: the cascade is then made again. */
 	int stale;
 	/* The next of the window's retired ones (style_retired). */
@@ -156,6 +169,8 @@ static int style_context_gather(struct style_context_gathering *gathering);
 static int style_context_enter(struct style_context_gathering *gathering, struct dom_node *root);
 static int style_context_element(struct style_context_gathering *gathering, struct dom_element *element);
 static int style_context_adopted(struct style_context_gathering *gathering);
+static int style_context_place(struct style_context_gathering *gathering, const struct dom_element *element);
+static uint64_t style_context_order(const struct style_context_gathering *gathering);
 static int style_context_add(struct style_context_gathering *gathering, struct dom_element *element, struct dom_node *scope);
 static int style_context_put(struct bind_style_context *context, const struct style_context_pending *pending);
 static void style_context_note_wide(struct style_context_gathering *gathering, unsigned wide);
@@ -475,8 +490,12 @@ style_context_create(
 	gathering.window = window;
 	gathering.trees = &context->trees;
 	wb_vector_init(&gathering.pending, sizeof(struct style_context_pending));
+	wb_vector_init(&gathering.order, sizeof(struct style_context_place));
 	error = style_context_gather(&gathering);
+	if (error == 0)
+		context->order = style_context_order(&gathering);
 	wb_vector_release(&gathering.pending);
+	wb_vector_release(&gathering.order);
 	if (error != 0) {
 		style_context_destroy(context);
 		return error;
@@ -1261,7 +1280,9 @@ style_context_sync(
 	gathering.before = &context->trees;
 	gathering.trees = &now;
 	wb_vector_init(&gathering.pending, sizeof(struct style_context_pending));
+	wb_vector_init(&gathering.order, sizeof(struct style_context_place));
 	style_context_sync_trees(&gathering, why);
+	wb_vector_release(&gathering.order);
 
 	/* The sheets collected are let go (the engine holds those it took in). */
 	pending = gathering.pending.items;
@@ -1342,7 +1363,17 @@ style_context_sync_trees(
 		return;
 	}
 
-	/* Takes the old sheets out, then puts the new ones after the rest (only the order inside one tree counts). */
+	/*
+	 * The order of the sheets that reach past their trees counts across trees (the last registration or name wins): one that
+	 * changed, by a tree moved, is not kept by taking sheets in and out.
+	 */
+	if (style_context_order(gathering) != gathering->context->order) {
+		wb_vector_release(&gone);
+		*why = "shadow:order";
+		return;
+	}
+
+	/* Takes the old sheets out, then puts the new ones after the rest (else only the order inside one tree counts). */
 	gathering->context->stale = 1;
 	error = css_engine_remove_scopes(gathering->context->engine, gone.items, gone.count);
 	wb_vector_release(&gone);
@@ -1409,7 +1440,9 @@ style_context_gather(
 	while (error == 0) {
 		/* The end of a tree: the sheets it adopted come last, and a shadow tree's walk goes on after its host. */
 		if (walk == NULL) {
-			if (gathering->take)
+			if (dom_adopted_sheets(gathering->root) != NULL)
+				error = style_context_place(gathering, NULL);
+			if (error == 0 && gathering->take)
 				error = style_context_adopted(gathering);
 			element = dom_shadow_host(gathering->root);
 			if (error != 0 || element == NULL)
@@ -1445,6 +1478,62 @@ style_context_gather(
 
 	/* Every author sheet is ready, or the error that stopped the walk. */
 	return error;
+}
+
+/* Notes a place a sheet is added in, in the tree being walked (element NULL: the sheets its root adopted). */
+static int
+style_context_place(
+	struct style_context_gathering *gathering,
+	const struct dom_element *element)
+{
+	struct style_context_place place;
+	int error;
+
+	/* The walk's order. */
+	place.root = gathering->root;
+	place.element = element;
+	error = wb_vector_push(&gathering->order, &place);
+	return error;
+}
+
+/*
+ * A value of the order of the sheets that reach past their trees among themselves and among the document's: a hash of the
+ * places of the document's tree and of the shadow trees with a CSS_SHEET_WIDE_* bit, or 0 when no tree has one.
+ */
+static uint64_t
+style_context_order(
+	const struct style_context_gathering *gathering)
+{
+	const struct style_context_place *places;
+	const struct style_context_tree *tree;
+	const struct style_context_trees *trees;
+	uint64_t order;
+	size_t index;
+	int wide;
+
+	/* With no such tree, the order of the sheets counts inside each tree alone. */
+	trees = gathering->trees;
+	wide = 0;
+	for (index = 0; index < trees->capacity; index++) {
+		if (trees->entries[index].root != NULL && trees->entries[index].wide != 0U)
+			wide = 1;
+	}
+	if (!wide)
+		return 0ULL;
+
+	/* FNV-1a over the places that count, each tree's found once its sheets have been read. */
+	order = 14695981039346656037ULL;
+	places = gathering->order.items;
+	for (index = 0; index < gathering->order.count; index++) {
+		tree = style_context_trees_find(trees, places[index].root);
+		if (tree != NULL && tree->wide == 0U)
+			continue;
+		order = (order ^ (uint64_t)(uintptr_t)places[index].root) * 1099511628211ULL;
+		order = (order ^ (uint64_t)(uintptr_t)places[index].element) * 1099511628211ULL;
+	}
+
+	/* Succeeded: a value never taken for no order. */
+	return order | 1ULL;
 }
 
 /*
@@ -1498,26 +1587,35 @@ style_context_element(
 	struct dom_element *element)
 {
 	struct bind_window *window;
+	int style;
+	int link;
 	int css;
 	int error;
+
+	/* HTML style elements and SVG style elements, and HTML links, are where sheets are. */
+	style = (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) ||
+	    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "style"));
+	link = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK;
+	if (!style && !link)
+		return 0;
+
+	/* Its place in the order, whether or not its tree is collected. */
+	error = style_context_place(gathering, element);
+	if (error != 0)
+		return error;
 
 	/* A tree left as it is. */
 	if (!gathering->take)
 		return 0;
 
-	/* HTML style elements and SVG style elements contribute author sheets (only when their type is CSS). */
-	if ((element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) ||
-	    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "style"))) {
+	/* A style element contributes an author sheet only when its type is CSS. */
+	if (style) {
 		css = bind_style_type_css(element);
 		if (!css)
 			return 0;
 		error = style_context_add(gathering, element, NULL);
 		return error;
 	}
-
-	/* The rest but HTML links have no sheet. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_LINK)
-		return 0;
 
 	/* A tree with a link is not taken in or out alone: the sheet may not be there yet, or never come. */
 	style_context_note_wide(gathering, CSS_SHEET_WIDE_LINK);
