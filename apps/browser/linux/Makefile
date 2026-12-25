@@ -120,10 +120,6 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansCanadianAb
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt,userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,userland/desktop/fonts/noto-color-emoji/LICENSE.txt))
 
-# The license and the patent grant of Google's libwebp, whose values and steps the WebP decoder follows.
-$(eval $(call KEILAND_LINUX_DATA,share/licenses/libwebp/libwebp-COPYING,userland/desktop/libwebp/libwebp-COPYING))
-$(eval $(call KEILAND_LINUX_DATA,share/licenses/libwebp/libwebp-PATENTS,userland/desktop/libwebp/libwebp-PATENTS))
-
 # The license of libbrotli's parts from RFC 7932.
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/libbrotli/RFC7932-BSD-2-Clause,userland/desktop/libbrotli/RFC7932-BSD-2-Clause))
 
@@ -213,7 +209,6 @@ MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	NotoSansKannada-OFL.txt NotoSansCanadianAboriginal-OFL.txt NotoSerifTibetan-OFL.txt) \
 	$(MIKUSCAPE_LINUX_BUILD)/share/licenses/noto-color-emoji/OFL-1.1.txt
 MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/, \
-	libwebp/libwebp-COPYING libwebp/libwebp-PATENTS \
 	libbrotli/RFC7932-BSD-2-Clause \
 	$(MIKUSCAPE_LINUX_NEON_LICENSE))
 

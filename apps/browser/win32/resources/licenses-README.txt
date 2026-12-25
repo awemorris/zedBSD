@@ -76,8 +76,3 @@ arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
     The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264
     decoder (libmedia of this project): the permission notice of that
     header.
-
-libwebp-COPYING.txt, libwebp-PATENTS.txt
-    The WebP decoder (libwebp of this project) takes values and decoding
-    steps from Google's libwebp 1.5.0: the BSD 3-Clause License, and the
-    patent grant that goes with that library.
