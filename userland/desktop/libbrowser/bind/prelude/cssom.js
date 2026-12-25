@@ -34,7 +34,15 @@
     var NATIVE_DECL_CSSTEXT_SET = NATIVE_DECL_CSSTEXT_DESC && NATIVE_DECL_CSSTEXT_DESC.set ? UNCURRY(NATIVE_DECL_CSSTEXT_DESC.set) : null;
     var NATIVE_DECL_LENGTH_DESC = CSS_DECL_PROTO ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CSS_DECL_PROTO, 'length') : null;
     var NATIVE_DECL_LENGTH_GET = NATIVE_DECL_LENGTH_DESC && NATIVE_DECL_LENGTH_DESC.get ? UNCURRY(NATIVE_DECL_LENGTH_DESC.get) : null;
+    var NATIVE_EL_MATCHES = g.Element && typeof g.Element.prototype.matches === 'function' ? UNCURRY(g.Element.prototype.matches) : null;
     var PAGE_ONLY_DESCS = { __proto__: null, size: 1, marks: 1, bleed: 1, 'page-orientation': 1 };
+    var NESTED_AT = { __proto__: null, media: 1, supports: 1, container: 1, scope: 1, 'starting-style': 1 };
+    var BLOCK_AT = {
+      __proto__: null,
+      media: 1, supports: 1, container: 1, scope: 1, 'starting-style': 1, layer: 1,
+      'font-face': 1, keyframes: 1, '-webkit-keyframes': 1, page: 1, property: 1,
+      'counter-style': 1, 'position-try': 1, 'view-transition': 1
+    };
     var DOC_CREATE_ELEMENT = g.Document && typeof g.Document.prototype.createElement === 'function' ? UNCURRY(g.Document.prototype.createElement) : null;
     var EL_STYLE_DESC = g.HTMLElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLElement.prototype, 'style') : null;
     var EL_STYLE_GET = EL_STYLE_DESC && EL_STYLE_DESC.get ? UNCURRY(EL_STYLE_DESC.get) : null;
@@ -237,23 +245,38 @@
     // The items of a block: declaration runs and nested rules, in order.
     function parseItems(body) {
       var items = [], i = 0, n = body.length, j, end, run = null;
-      function flush() { if (run !== null) { items.push({ decls: run }); run = null; } }
+      function flush() { if (run !== null) { ARR_PUSH(items, { decls: run }); run = null; } }
       while (i < n) {
-        while (i < n && (body[i] === ';' || /\s/.test(body[i]))) i++;
+        while (i < n && (body[i] === ';' || RE_TEST(/\s/, body[i]))) i++;
         if (i >= n) break;
+        if (body[i] === '}') { i++; continue; }
         j = scanTo(body, i, '{;}');
-        if (j < 0) { run = (run === null ? '' : run + ';') + body.slice(i); break; }
-        if (body[j] === '{' && !/^--[^:]*:/.test(body.slice(i, j))) {
+        if (j < 0) {
+          if (body[i] === '@') {
+            flush();
+            ARR_PUSH(items, { rule: STR_SLICE(body, i) });
+          } else {
+            run = (run === null ? '' : run + ';') + STR_SLICE(body, i);
+          }
+          break;
+        }
+        if (body[j] === '{' && !RE_TEST(/^--[^:]*:/, STR_SLICE(body, i, j))) {
           flush();
           end = matchBlock(body, j);
-          items.push({ rule: body.slice(i, end + 1) });
+          ARR_PUSH(items, { rule: STR_SLICE(body, i, end + 1) });
           i = end + 1;
         } else if (body[j] === '{') {
           end = matchBlock(body, j);
-          run = (run === null ? '' : run + ';') + body.slice(i, end + 1);
+          run = (run === null ? '' : run + ';') + STR_SLICE(body, i, end + 1);
           i = end + 1;
+        } else if (body[j] === ';' && body[i] === '@') {
+          flush();
+          ARR_PUSH(items, { rule: STR_SLICE(body, i, j + 1) });
+          i = j + 1;
+        } else if (body[j] === '}') {
+          i = j + 1;
         } else {
-          run = (run === null ? '' : run + ';') + body.slice(i, j);
+          run = (run === null ? '' : run + ';') + STR_SLICE(body, i, j);
           i = j + 1;
         }
       }
@@ -342,11 +365,56 @@
       }
       return trim(out);
     }
+    // Whether a selector part contains an unquoted nesting selector '&'.
+    function hasNestingAmp(s) {
+      var i = 0, c;
+      while (i < s.length) {
+        c = s[i];
+        if (c === '\\') { i += 2; continue; }
+        if (c === '"' || c === "'") { i = skipString(s, i); continue; }
+        if (c === '&') return true;
+        i++;
+      }
+      return false;
+    }
+    // Replaces unquoted '&' with '*' so the engine's selector parser can validate a nested selector.
+    function replaceNestingAmp(s) {
+      var out = '', i = 0, c, e;
+      while (i < s.length) {
+        c = s[i];
+        if (c === '\\') { out += STR_SLICE(s, i, i + 2); i += 2; continue; }
+        if (c === '"' || c === "'") { e = skipString(s, i); out += STR_SLICE(s, i, e); i = e; continue; }
+        out += c === '&' ? '*' : c;
+        i++;
+      }
+      return out;
+    }
+    // Validates a selector string using the engine's own selector parser.
+    function validSelector(sel, inStyle) {
+      var test = trim(sel);
+      if (test === '') return false;
+      if (inStyle) test = replaceNestingAmp(relative(selector(test), { _kind: 'style', _parent: null }));
+      if (!scratchProbe) scratchProbe = DOC_CREATE_ELEMENT ? DOC_CREATE_ELEMENT(document, 'div') : document.createElement('div');
+      try {
+        if (NATIVE_EL_MATCHES) NATIVE_EL_MATCHES(scratchProbe, test);
+        else scratchProbe.matches(test);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
     // A nested rule's relative selectors are shown with their implicit nesting selector.
     function relative(text, parent) {
+      var out = [], pos = 0, comma, part;
       while (parent && parent._kind !== 'style' && parent._kind !== 'scope') parent = parent._parent;
       if (!parent || parent._kind === 'scope') return text;
-      return text.split(', ').map(function (part) { return /^[>+~]/.test(part) ? '& ' + part : part; }).join(', ');
+      while (pos <= text.length) {
+        comma = scanTo(text, pos, ',');
+        part = trim(comma < 0 ? STR_SLICE(text, pos) : STR_SLICE(text, pos, comma));
+        pos = comma < 0 ? text.length + 1 : comma + 1;
+        ARR_PUSH(out, hasNestingAmp(part) ? part : '& ' + part);
+      }
+      return ARR_JOIN(out, ', ');
     }
     // Inside parentheses: a selector list for the functional pseudo-classes, the text as written for an argument like 2n+1 or a name.
     function selectorInner(inner, before) {
@@ -448,15 +516,58 @@
         return this._list;
       }
       insertRule(text, index = undefined) {
-        var n = this._children.length, parsed, rule;
+        var n = this._children.length, inStyle = false, p = this, r, j, end, rule;
         index = index === undefined ? 0 : index >>> 0;
-        if (index > n) throw new DOMException('The index is outside the rule list.', 'IndexSizeError');
-        text = String(text);
-        parsed = parseItems(text);
-        if (parsed.length !== 1 || !parsed[0].rule && !parsed[0].decls) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
-        rule = parsed[0].rule ? makeRule(parsed[0].rule, this._sheet, this) : null;
-        if (!rule || droppedRule(rule)) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
-        this._children.splice(index, 0, rule);
+        if (index > n) throw new SAFE_DOM_EXCEPTION('The index is outside the rule list.', 'IndexSizeError');
+        text = trim(SAFE_STRING(text));
+        if (text === '' || text[0] === '}') throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+        while (p) { if (p._kind === 'style') inStyle = true; p = p._parent; }
+        if (text[0] === '@') {
+          j = scanTo(text, 0, '{;}');
+          if (j >= 0 && text[j] === '}') throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+          if (j >= 0 && text[j] === '{') {
+            end = matchBlock(text, j);
+            if (end < text.length && trim(STR_SLICE(text, end + 1)) !== '')
+              throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+          } else if (j >= 0 && text[j] === ';') {
+            if (trim(STR_SLICE(text, j + 1)) !== '')
+              throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+          }
+          r = parseRule(text);
+          if (r.at === 'import' || r.at === 'namespace')
+            throw new SAFE_DOM_EXCEPTION('Cannot insert this rule here.', 'HierarchyRequestError');
+          if (inStyle) {
+            if (NESTED_AT[r.at]) {
+              if (r.body === null) throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+            } else if (r.at === 'layer' && r.body === null) {
+              throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+            } else if (BLOCK_AT[r.at]) {
+              throw new SAFE_DOM_EXCEPTION('Cannot insert this rule here.', 'HierarchyRequestError');
+            } else {
+              throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+            }
+          } else {
+            if (!(r.at === 'layer' && r.body === null) && (!BLOCK_AT[r.at] || r.body === null))
+              throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+          }
+          rule = makeRule(text, this._sheet, this);
+          if (droppedRule(rule)) throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+        } else {
+          j = scanTo(text, 0, '{;}');
+          if (j >= 0 && text[j] === '{') {
+            end = matchBlock(text, j);
+            if (end < text.length && trim(STR_SLICE(text, end + 1)) !== '')
+              throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+            if (!validSelector(STR_SLICE(text, 0, j), inStyle))
+              throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+            rule = makeRule(text, this._sheet, this);
+          } else {
+            if (!inStyle || scanTo(text, 0, '}') >= 0 || rawDecls(text).length === 0)
+              throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
+            rule = makeDecls(text, this._sheet, this);
+          }
+        }
+        ARR_SPLICE(this._children, index, 0, rule);
         this._commit();
         return index;
       }
@@ -1155,17 +1266,30 @@
         seenRule = false;
         var inStyle = false, p = rule;
         while (p) { if (p._kind === 'style') inStyle = true; p = p._parent; }
-        if (C === CSSScopeRule) hidden(rule, '_scope', scopePair(r.prelude));
+        if (C === CSSScopeRule) {
+          var sp = scopePair(r.prelude);
+          if (inStyle) {
+            if (sp[0] !== null) sp[0] = relative(sp[0], parent);
+            if (sp[1] !== null) sp[1] = relative(sp[1], parent);
+          }
+          hidden(rule, '_scope', sp);
+        }
         for (i = 0; i < items.length; i++) {
           if (items[i].rule) {
             seenRule = true;
             child = makeRule(items[i].rule, sheet, rule);
-            if (!droppedRule(child)) rule._children.push(child);
+            if (inStyle) {
+              if (child._kind !== 'style' && !NESTED_AT[child._kind]) continue;
+              if (child._kind === 'style' && !validSelector(child._prelude, true)) continue;
+            } else {
+              if (child.constructor === CSSRule || child._kind === 'import' || child._kind === 'namespace') continue;
+            }
+            if (!droppedRule(child)) ARR_PUSH(rule._children, child);
           } else if (C === CSSStyleRule && !seenRule) {
             own = items[i].decls;
             scratchStyle(rule, own);
           } else if (C === CSSStyleRule || C === CSSScopeRule || inStyle) {
-            rule._children.push(makeDecls(items[i].decls, sheet, rule));
+            ARR_PUSH(rule._children, makeDecls(items[i].decls, sheet, rule));
           }
         }
         if (C === CSSStyleRule && rule._declText === undefined) scratchStyle(rule, '');
@@ -1223,10 +1347,13 @@
       switch (kind) {
         case 'nested-declarations': return declsText(rule);
         case 'style':
-          parts = [];
-          if (declsText(rule) !== '') parts.push(declsText(rule));
-          for (i = 0; i < rule._children.length; i++) parts.push(rule._children[i].cssText);
-          return rule._prelude + ' { ' + (parts.length ? parts.join(' ') + ' ' : '') + '}';
+          if (rule._children.length > 0) {
+            inner = '';
+            if (declsText(rule) !== '') inner += '  ' + declsText(rule) + '\n';
+            for (i = 0; i < rule._children.length; i++) inner += '  ' + rule._children[i].cssText + '\n';
+            return rule._prelude + ' {\n' + inner + '}';
+          }
+          return rule._prelude + ' { ' + (declsText(rule) !== '' ? declsText(rule) + ' ' : '') + '}';
         case 'keyframe': return rule._prelude + ' { ' + (declsText(rule) !== '' ? declsText(rule) + ' ' : '') + '}';
         case 'position-try': return '@position-try ' + rule._prelude + ' { ' + (rule._tryDecls.cssText !== '' ? rule._tryDecls.cssText + ' ' : '') + '}';
         case 'page':
