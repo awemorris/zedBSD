@@ -56,6 +56,7 @@ static void mark_script_roots(struct lk_gc *gc);
 static void mark_matched(struct lk_gc *gc, const struct lk_statement *statement);
 static void mark_kept_sections(struct lk_gc *gc);
 static int is_kept_section(const struct lk_input_section *input);
+static int is_array_section_name(const char *name);
 static void mark_name(struct lk_gc *gc, const char *name);
 static void mark_symbol(struct lk_gc *gc, const struct lk_symbol *symbol);
 static void mark_bounded(struct lk_gc *gc, const char *name);
@@ -278,11 +279,17 @@ is_kept_section(
 	const struct zc_obj_section *section;
 	size_t index;
 	int status;
+	int is_array;
 
-	/* The tables of start-up and termination functions are run without being named. */
+	/* The tables of start-up and termination functions are run without being named, including when typed as PROGBITS. */
 	section = input->section;
 	if (section->type == ZC_SHT_PREINIT_ARRAY || section->type == ZC_SHT_INIT_ARRAY || section->type == ZC_SHT_FINI_ARRAY)
 		return 1;
+	if (section->type == ZC_SHT_PROGBITS) {
+		is_array = is_array_section_name(section->name);
+		if (is_array != 0)
+			return 1;
+	}
 
 	/* The producer asks for the section to stay. */
 	if ((section->flags & LK_SHF_GNU_RETAIN) != 0)
@@ -304,6 +311,32 @@ is_kept_section(
 		return 1;
 
 	/* It stays only when something reaches it. */
+	return 0;
+}
+
+/* Tells whether name is .preinit_array, .init_array or .fini_array, with or without a dotted suffix: 1 or 0. */
+static int
+is_array_section_name(
+	const char *name)
+{
+	int differs;
+
+	/* .preinit_array or .preinit_array.* */
+	differs = strncmp(name, ".preinit_array", 14U);
+	if (differs == 0 && (name[14] == '\0' || name[14] == '.'))
+		return 1;
+
+	/* .init_array or .init_array.* */
+	differs = strncmp(name, ".init_array", 11U);
+	if (differs == 0 && (name[11] == '\0' || name[11] == '.'))
+		return 1;
+
+	/* .fini_array or .fini_array.* */
+	differs = strncmp(name, ".fini_array", 11U);
+	if (differs == 0 && (name[11] == '\0' || name[11] == '.'))
+		return 1;
+
+	/* Not an array section name. */
 	return 0;
 }
 

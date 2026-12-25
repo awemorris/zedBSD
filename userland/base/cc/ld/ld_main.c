@@ -553,7 +553,8 @@ usage(void)
 	fprintf(stderr, "          [-r] [--whole-archive] [--no-whole-archive] [-Map file] [--export-dynamic-symbol-list file]\n");
 	fprintf(stderr, "          [--as-needed] [--no-as-needed] [--push-state] [--pop-state] [-Bstatic] [-Bdynamic]\n");
 	fprintf(stderr, "          [--no-undefined] [--fatal-warnings] [-O level] [-v] [--version]\n");
-	fprintf(stderr, "          [--wrap symbol]... [-T script] [-nostdlib]\n");
+	fprintf(stderr, "          [-T script] [-nostdlib]\n");
+	fprintf(stderr, "          [--wrap symbol]...\n");
 }
 
 /* Tells whether a word turns the default library directory off: 1 or 0. */
