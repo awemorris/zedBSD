@@ -1407,6 +1407,7 @@ static int cascade_required(const struct dom_element *element, int *required);
 static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static void cascade_gauge_size(const struct dom_element *element, struct css_style *style, const struct cascade_match *matches, size_t count);
+static int cascade_auto_direction_control(const struct dom_element *element);
 static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
@@ -8440,9 +8441,44 @@ cascade_text_direction(
 	return CASCADE_DIR_NONE;
 }
 
+/* Tells whether an element is an auto-directionality form-associated element. */
+static int
+cascade_auto_direction_control(
+	const struct dom_element *element)
+{
+	int type;
+
+	/* Only HTML textarea and specific input states determine auto direction from their value. */
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_TEXTAREA)
+		return 1;
+	if (element->tag != DOM_TAG_INPUT)
+		return 0;
+
+	/* Checks whether the input state belongs to the HTML auto-directionality list. */
+	type = dom_input_type(element);
+	switch (type) {
+	case DOM_INPUT_HIDDEN:
+	case DOM_INPUT_TEXT:
+	case DOM_INPUT_SEARCH:
+	case DOM_INPUT_TEL:
+	case DOM_INPUT_URL:
+	case DOM_INPUT_EMAIL:
+	case DOM_INPUT_PASSWORD:
+	case DOM_INPUT_SUBMIT:
+	case DOM_INPUT_RESET:
+	case DOM_INPUT_BUTTON:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 /*
- * The direction an element with an auto direction takes: that of the first strong character of its text, the text of the elements
- * with a direction of their own and of the script, style and textarea elements left out; left to right when there is none.
+ * The direction an element with an auto direction takes: the current value of an auto-directionality form-associated element,
+ * or otherwise the first strong character of its text, the text of the elements with a direction of their own and of the
+ * script, style and textarea elements left out; left to right when there is none.
  */
 static int
 cascade_auto_direction(
@@ -8450,7 +8486,26 @@ cascade_auto_direction(
 {
 	const struct dom_node *root;
 	const struct dom_node *node;
+	struct wb_units value;
+	int is_control;
+	int error;
 	int direction;
+
+	/* Reads the control's current value for auto-directionality form-associated elements. */
+	is_control = cascade_auto_direction_control(element);
+	if (is_control) {
+		wb_units_init(&value);
+		error = dom_control_value((struct dom_element *)element, &value);
+		direction = CASCADE_DIR_NONE;
+		if (error == 0 && value.length != 0)
+			direction = cascade_text_direction(&value);
+		wb_units_release(&value);
+		if (direction != CASCADE_DIR_NONE)
+			return direction;
+
+		/* Empty values and values with no strong characters default to left to right. */
+		return CASCADE_DIR_LTR;
+	}
 
 	root = &element->node;
 	node = root->first_child;
@@ -16342,6 +16397,11 @@ css_engine_change_scope(
 		else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "dir")) &&
 		    element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
 			cascade_auto_direction_mark((struct dom_element *)element->node.parent, dirsub);
+		else if (cascade_auto_direction_control(element) && cascade_dir_state(element) == CASCADE_DIR_AUTO &&
+		    (kind == DOM_CHANGE_STATE ||
+		     (kind == DOM_CHANGE_ATTRIBUTE &&
+		      (attribute == NULL || vm_string_equal_ascii(attribute, "value") || vm_string_equal_ascii(attribute, "type")))))
+			dom_changes_mark_style(&element->node, dirsub ? DOM_CHANGED_STYLE_SUBTREE : DOM_CHANGED_STYLE);
 	}
 
 	/* Told before anything else is, so that no early answer leaves it out. */
@@ -30700,6 +30760,7 @@ cascade_attribute_pseudos(
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "value", ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_DIR) |
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
 		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
 		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
