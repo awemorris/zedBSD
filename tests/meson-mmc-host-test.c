@@ -895,6 +895,10 @@ check_reported(
 	report(13, 0x00080000U, 1, 1);
 	error = submit(disk, BIO_WRITE, 40, 1, data);
 	check(error == 0 && count_sent(24) == 2U, "reported: an error after the programming is not missed");
+	card.programming = 1;
+	report(13, 0x00080000U, 0, 1);
+	error = submit(disk, BIO_WRITE, 40, 1, data);
+	check(error == 0 && count_sent(24) == 2U, "reported: an error during the programming is not missed");
 	report(13, 0x00c00000U, 0, 1);
 	error = submit(disk, BIO_WRITE, 40, 1, data);
 	check(error == 0 && count_sent(24) == 1U, "reported: the bits of an earlier command do not fail a write");

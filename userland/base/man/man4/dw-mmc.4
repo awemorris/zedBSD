@@ -86,7 +86,8 @@ between the tries.
 A run of several blocks that never moves is moved again one block at a time,
 each block with its own tries.
 A block that fails every try is tried at half the card clock, repeatedly, until
-it moves or the clock would fall below 5 MHz.
+it moves or the clock would fall below 5 MHz, unless the card itself reported an
+error for it (see below).
 A card that cannot be brought back to the transfer state in three attempts is
 taken as gone: the disk is closed, every later request fails with
 .BR ENXIO ,
@@ -98,6 +99,8 @@ A run whose command, stop or status query after a write reports such an error
 is tried again like any other failed run, and fails with
 .B EIO
 when it keeps failing.
+The card clock is not lowered for such an error: the bus was not at fault, so a
+slower clock does not cure it.
 .PP
 When the slot had a card at the boot, the kernel watches it once the root file
 system is mounted.

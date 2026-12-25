@@ -653,6 +653,13 @@ struct dw_mmc_unit {
 	/* The raw interrupt status the last failed wait saw, for the failure report. */
 	uint32_t last_status;
 
+	/*
+	 * Nonzero when the last try of a run failed because the card reported
+	 * an error in its status, which a slower card clock does not cure.
+	 * Cleared as each command of a run starts.  Under the lock.
+	 */
+	int card_refused;
+
 	/* Failed tries and runs that moved only a block at a time, since the attach, for the log. */
 	uint64_t errors;
 	uint64_t split_runs;
@@ -3145,7 +3152,8 @@ note_card_wait(
  * The card clears a bit once it has reported it, so an answer that is not
  * looked at loses the error.  last_status, the controller's raw status of
  * the last failure, is cleared: nothing was wrong on the bus, and a stale
- * value would have the recovery adapt the bus for it.
+ * value would have the recovery adapt the bus for it.  card_refused is set,
+ * so that the card clock is not lowered for it either.
  */
 static int
 check_card_status(
@@ -3160,8 +3168,9 @@ check_card_status(
 	if (errors == 0)
 		return 0;
 
-	/* Says what the card reported. */
+	/* Says what the card reported, and that the bus was not at fault. */
 	unit->last_status = 0;
+	unit->card_refused = 1;
 	kern_logf("dw-mmc: the card reported an error (card status %08x)\n", status);
 
 	/* Failed: the card could not do what was asked. */
@@ -3227,6 +3236,9 @@ transfer_run(
 
 	/* Counts the command that moves the run, whatever its try. */
 	unit->run_tries++;
+
+	/* The card has refused nothing of this command yet. */
+	unit->card_refused = 0;
 
 	/* A high-capacity card is addressed by block, an older card by byte. */
 	address = block;
@@ -3314,7 +3326,7 @@ transfer_run_recovering(
 	if (error == 0 || unit->failed)
 		return error;
 
-	/* A single block that never moved has had its tries; only a slower clock is left. */
+	/* A single block that never moved has had its tries; only a slower clock is left, if it can help. */
 	if (count == 1U) {
 		error = transfer_block_slowing(unit, write, block, data, 1);
 		if (error != 0)
@@ -3344,7 +3356,9 @@ transfer_run_recovering(
  * says it has had them), then, while it still fails, its tries again at
  * half the card clock each time, down to DW_MMC_SLOWEST_HZ: a block that
  * fails every try must not reach the file system as an error while a
- * slower card could still move it.
+ * slower card could still move it.  A block that the card refused with an
+ * error in its status ends with that error at once: the bus was not at
+ * fault, and the whole card would stay slow for nothing.
  *
  * Returns 0, or the errno of the block's last try.
  */
@@ -3366,6 +3380,10 @@ transfer_block_slowing(
 
 	/* Halves the clock and tries the block again while it fails and the clock can still go down. */
 	while (error != 0 && !unit->failed) {
+		/* A slower clock does not cure what the card reported. */
+		if (unit->card_refused)
+			break;
+
 		/* A clock that cannot go down further ends the tries with the block's error. */
 		slowed = slow_card_clock(unit);
 		if (slowed != 0)
@@ -3433,13 +3451,16 @@ transfer_run_tries(
 {
 	unsigned attempt;
 	int recovered;
+	int refused;
 	int error;
 
 	/* Tries the run, recovering the card between the tries. */
 	error = EIO;
+	refused = 0;
 	for (attempt = 0; attempt < DW_MMC_RUN_TRIES; attempt++) {
 		/* Moves the run; a run that moved ends the tries. */
 		error = transfer_run(unit, write, block, count, data);
+		refused = unit->card_refused;
 		if (error == 0)
 			break;
 
@@ -3470,6 +3491,9 @@ transfer_run_tries(
 			}
 		}
 	}
+
+	/* The reads of a phase tuning are not tries of the run: the last try's mark stands. */
+	unit->card_refused = refused;
 
 	/* Reports why the run did not move. */
 	if (error != 0)

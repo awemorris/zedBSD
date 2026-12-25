@@ -1146,6 +1146,13 @@ test_reported_errors(
 	card_programs = 0;
 	check(error == 0 && issued_count[24] == 2U, "reported: an error after the programming is not missed");
 
+	/* The error comes with the answer given while the card still programs. */
+	card_programs = 1;
+	report(13U, 0x00080000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	card_programs = 0;
+	check(error == 0 && issued_count[24] == 2U, "reported: an error during the programming is not missed");
+
 	/* The bits about the previous command are no error of the write. */
 	report(13U, 0x00c00000U, 0, 1U);
 	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
@@ -1166,6 +1173,15 @@ test_reported_errors(
 	stop_answer_lost = 0;
 	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 0,
 	      "reported: a stop without an answer does not fail the run");
+
+	/* Nor is another value left in that register taken for one: its state is programming, under error bits. */
+	report(0, 0, 0, 0);
+	stop_answer_lost = 1;
+	fake_registers[REG_RESPONSE0 / 4U + 3U] = 0xffff0e00U;
+	error = submit(BIO_WRITE, 40U, 4U, data, &bio);
+	stop_answer_lost = 0;
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 0,
+	      "reported: a register that holds no answer does not fail the run");
 }
 
 /* A 128-block write is one CMD25 with the count and the automatic CMD12. */
