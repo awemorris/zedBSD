@@ -40,6 +40,7 @@
 
 #include <errno.h>
 #include <string.h>
+#include <time.h>
 
 /* The images asked of a swapchain, and the most it may have. */
 #define VKRENDER_IMAGES		3U
@@ -106,6 +107,9 @@ struct vkrender {
 
 	/* Set once a suboptimal swapchain has been made again. */
 	int suboptimal_done;
+
+	/* What became of the last frame. */
+	struct vkrender_frame frame;
 };
 
 /* The one renderer of the process. */
@@ -124,6 +128,7 @@ static int wait_frame(void);
 static int record_clear(uint32_t image);
 static int submit_frame(uint32_t image);
 static int present_frame(uint32_t image);
+static uint64_t clock_us(void);
 
 /*
  * Makes the Vulkan objects for the caller's surface.
@@ -322,17 +327,26 @@ int
 vulkan_end(void)
 {
 	VkResult result;
+	uint64_t before;
 	uint32_t image;
 	int error;
+
+	/* The frame is dropped until it is presented. */
+	memset(&render.frame, 0, sizeof(render.frame));
+	render.frame.outcome = VKRENDER_DROPPED;
 
 	/* A surface of no size has no swapchain and shows nothing. */
 	if (render.swapchain == VK_NULL_HANDLE)
 		return 0;
 
 	/* The image to draw into; a frame the compositor has no image for is dropped. */
+	before = clock_us();
 	result = vkAcquireNextImageKHR(render.device, render.swapchain, VKRENDER_ACQUIRE_TIMEOUT, render.acquired, VK_NULL_HANDLE, &image);
-	if (result == VK_TIMEOUT || result == VK_NOT_READY)
+	render.frame.acquire_us = (uint32_t)(clock_us() - before);
+	if (result == VK_TIMEOUT || result == VK_NOT_READY) {
+		render.frame.timed_out = true;
 		return 0;
+	}
 
 	/* A swapchain the surface has moved past is made again before the next frame. */
 	if (result == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -359,6 +373,16 @@ vulkan_end(void)
 
 	/* Succeeded: the frame is on its way to the screen. */
 	return 0;
+}
+
+/*
+ * Tells what became of the frame the last vulkan_end() ended.
+ */
+void
+vulkan_frame_report(
+	struct vkrender_frame *report)
+{
+	*report = render.frame;
 }
 
 /*
@@ -1253,6 +1277,7 @@ present_frame(
 {
 	VkPresentInfoKHR info;
 	VkResult result;
+	uint64_t before;
 
 	memset(&info, 0, sizeof(info));
 	info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -1261,7 +1286,9 @@ present_frame(
 	info.swapchainCount = 1U;
 	info.pSwapchains = &render.swapchain;
 	info.pImageIndices = &image;
+	before = clock_us();
 	result = vkQueuePresentKHR(render.queue, &info);
+	render.frame.present_us = (uint32_t)(clock_us() - before);
 
 	/* A chain the surface has moved past is made again before the next frame. */
 	if (result == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -1269,8 +1296,9 @@ present_frame(
 		return 0;
 	}
 
-	/* A suboptimal chain is made again once. */
+	/* A suboptimal chain is made again once; the image was shown. */
 	if (result == VK_SUBOPTIMAL_KHR) {
+		render.frame.outcome = VKRENDER_SHOWN;
 		if (render.suboptimal_done == 0) {
 			render.suboptimal_done = 1;
 			render.stale = 1;
@@ -1281,6 +1309,20 @@ present_frame(
 	if (result != VK_SUCCESS)
 		return EIO;
 
+	render.frame.outcome = VKRENDER_SHOWN;
+
 	/* Succeeded: the image is on its way to the screen. */
 	return 0;
+}
+
+/* Returns the monotonic clock in microseconds. */
+static uint64_t
+clock_us(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	/* The time in microseconds. */
+	return (uint64_t)now.tv_sec * 1000000U + (uint64_t)(now.tv_nsec / 1000);
 }
