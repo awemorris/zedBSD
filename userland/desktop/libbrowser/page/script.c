@@ -6644,8 +6644,12 @@ page_page_transition(
 		page->showing = 1;
 	}
 
-	/* What an input method was composing in a page put in the kept ones goes into the value: no input method goes on with it when the page comes back. */
+	/*
+	 * A page put in the kept ones hears no release, so its drags end.  What an input method was composing goes into the value:
+	 * no input method goes on with it when the page comes back.
+	 */
 	if (not_hide == 0 && persisted) {
+		page_selecting_forget(page);
 		element = page_focused_element(page);
 		error = page_compose_commit(page, element);
 		if (error != 0)
@@ -6862,10 +6866,12 @@ page_set_time(
 	/* The scripts prepared on a parse thread by now, as if they had come now. */
 	page_scripts_prepared(page);
 
-	/* The timers due by then, and the step of a list box's scroll under a drag. */
+	/* The timers due by then, and the steps of a list box's scroll and of a text control's selection under a drag. */
 	error = bind_run_timers(page->window);
 	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
 		error = page_list_box_scroll(page);
+	if (error == 0 && page->text_drag.due != 0.0 && page->text_drag.due <= page->now)
+		error = page_text_scroll(page);
 	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
 		page_scroll_shown_expire(page);
 	if (error != 0)
@@ -6955,6 +6961,12 @@ page_next_timer(
 	/* The next step of a list box's scroll under a drag. */
 	if (page->list_scroll_due != 0.0 && (!found || page->list_scroll_due < *due)) {
 		*due = page->list_scroll_due;
+		found = 1;
+	}
+
+	/* The next step of a text control's selection under a drag held outside it. */
+	if (page->text_drag.due != 0.0 && (!found || page->text_drag.due < *due)) {
+		*due = page->text_drag.due;
 		found = 1;
 	}
 

@@ -10765,7 +10765,8 @@ view_selecting_release(
 	int error;
 
 	/* Only the main button's release of a press that drags. */
-	if (pressed || button != BROWSER_BUTTON_PRIMARY || view->page == NULL || view->page->selecting.node == NULL)
+	if (pressed || button != BROWSER_BUTTON_PRIMARY || view->page == NULL ||
+	    (view->page->selecting.node == NULL && view->page->text_drag.element == NULL))
 		return 0;
 
 	/* The selection where the release is, in the boxes the click left. */
