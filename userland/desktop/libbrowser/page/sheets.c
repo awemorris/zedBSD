@@ -208,6 +208,7 @@ static int sheets_take_ahead(struct page *page, struct page_sheet *entry, const 
 static int sheets_resolve_sheet(struct page *page, struct page_sheet *entry);
 static int sheets_parse_prepared(struct page *page, struct page_sheet *entry, struct page_sheet_job *job);
 static int sheets_css_mime(const struct wb_buffer *content_type);
+static int sheets_css_mime_headers(const char *headers, size_t headers_length, const struct wb_buffer *content_type);
 static void sheets_fetch_imports(struct page *page, struct page_sheet *entry);
 static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
@@ -1922,7 +1923,7 @@ sheets_arrived(
 	if (error == 0 && !nosniff && entry->page->document->content == DOM_CONTENT_HTML &&
 	    entry->page->document->quirks != DOM_QUIRKS &&
 	    response->content_type.length != 0 &&
-	    !sheets_css_mime(&response->content_type))
+	    !sheets_css_mime_headers((const char *)response->headers.data, response->headers.length, &response->content_type))
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_parse(entry->page, entry, response->body.data, response->body.length);
@@ -2024,7 +2025,8 @@ sheets_take_ahead(
 	/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
 	nosniff = page_policy_nosniff((const char *)ahead->headers.data, ahead->headers.length);
 	if (error == 0 && !nosniff && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
-	    ahead->mime.length != 0 && !sheets_css_mime(&ahead->mime))
+	    ahead->mime.length != 0 &&
+	    !sheets_css_mime_headers((const char *)ahead->headers.data, ahead->headers.length, &ahead->mime))
 		error = EINVAL;
 	if (error != 0)
 		return error;
@@ -2184,41 +2186,200 @@ page_sheet_job_drop(
 		wb_job_drop(&job->job);
 }
 
-/* Checks the MIME essence of an HTTP stylesheet response. */
+/* Tells whether a byte is an HTTP token code point (Fetch / RFC 9110). */
+static int
+sheets_http_token_byte(
+	unsigned char byte)
+{
+	if ((byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z'))
+		return 1;
+	switch (byte) {
+	case '!': case '#': case '$': case '%': case '&': case '\'':
+	case '*': case '+': case '-': case '.': case '^': case '_':
+	case '`': case '|': case '~':
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether a byte is HTTP whitespace. */
+static int
+sheets_http_space(
+	unsigned char byte)
+{
+	return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n';
+}
+
+/* Compares a byte slice case-insensitively with a lowercase ASCII string. */
+static int
+sheets_ascii_equal_lower(
+	const unsigned char *bytes,
+	size_t length,
+	const char *lower)
+{
+	size_t index;
+	unsigned char byte;
+
+	for (index = 0; index < length; index++) {
+		if (lower[index] == '\0')
+			return 0;
+		byte = bytes[index];
+		if (byte >= 'A' && byte <= 'Z')
+			byte = (unsigned char)(byte + ('a' - 'A'));
+		if (byte != (unsigned char)lower[index])
+			return 0;
+	}
+	return lower[length] == '\0';
+}
+
+/* Parses one candidate MIME type value; returns 1 if valid and not wildcard, setting *is_css. */
+static int
+sheets_mime_parse_one(
+	const unsigned char *bytes,
+	size_t start,
+	size_t end,
+	int *is_css)
+{
+	size_t slash;
+	size_t sub_end;
+	size_t index;
+
+	while (start < end && sheets_http_space(bytes[start]))
+		start++;
+	while (end > start && sheets_http_space(bytes[end - 1]))
+		end--;
+	if (start == end)
+		return 0;
+
+	/* Type before '/'. */
+	slash = start;
+	while (slash < end && bytes[slash] != '/') {
+		if (!sheets_http_token_byte(bytes[slash]))
+			return 0;
+		slash++;
+	}
+	if (slash == start || slash >= end)
+		return 0;
+
+	/* Subtype after '/', up to ';' or end, without trailing HTTP whitespace. */
+	sub_end = slash + 1;
+	while (sub_end < end && bytes[sub_end] != ';')
+		sub_end++;
+	while (sub_end > slash + 1 && sheets_http_space(bytes[sub_end - 1]))
+		sub_end--;
+	if (sub_end == slash + 1)
+		return 0;
+	for (index = slash + 1; index < sub_end; index++) {
+		if (!sheets_http_token_byte(bytes[index]))
+			return 0;
+	}
+
+	/* Ignore the wildcard essence. */
+	if (slash - start == 1 && bytes[start] == '*' &&
+	    sub_end - (slash + 1) == 1 && bytes[slash + 1] == '*')
+		return 0;
+
+	*is_css = sheets_ascii_equal_lower(bytes + start, slash - start, "text") &&
+	    sheets_ascii_equal_lower(bytes + slash + 1, sub_end - (slash + 1), "css");
+	return 1;
+}
+
+/* Scans one Content-Type header value, splitting on commas outside double quotes. */
+static void
+sheets_mime_scan_value(
+	const unsigned char *bytes,
+	size_t length,
+	int *has_mime,
+	int *last_is_css)
+{
+	size_t start;
+	size_t index;
+	int quoted;
+	int escaped;
+	int is_css;
+
+	start = 0;
+	quoted = 0;
+	escaped = 0;
+	for (index = 0; index <= length; index++) {
+		if (index < length) {
+			if (escaped) {
+				escaped = 0;
+				continue;
+			}
+			if (quoted && bytes[index] == '\\') {
+				escaped = 1;
+				continue;
+			}
+			if (bytes[index] == '"') {
+				quoted = !quoted;
+				continue;
+			}
+			if (quoted || bytes[index] != ',')
+				continue;
+		}
+		if (sheets_mime_parse_one(bytes, start, index, &is_css)) {
+			*has_mime = 1;
+			*last_is_css = is_css;
+		}
+		start = index + 1;
+	}
+}
+
+/* Checks the extracted MIME essence of an HTTP stylesheet Content-Type value. */
 static int
 sheets_css_mime(
 	const struct wb_buffer *content_type)
 {
-	static const char css_mime[] = "text/css";
-	const unsigned char *bytes;
-	size_t start;
-	size_t end;
-	size_t index;
-	unsigned char byte;
+	int has_mime;
+	int last_is_css;
 
-	bytes = content_type->data;
-	start = 0;
-	end = content_type->length;
-	while (start < end && (bytes[start] == ' ' || bytes[start] == '\t'))
-		start++;
-	for (index = start; index < end; index++) {
-		if (bytes[index] == ';') {
-			end = index;
-			break;
+	has_mime = 0;
+	last_is_css = 0;
+	sheets_mime_scan_value(content_type->data, content_type->length, &has_mime, &last_is_css);
+	return has_mime && last_is_css;
+}
+
+/* Extracts the MIME type across all Content-Type header lines (Fetch extract a MIME type). */
+static int
+sheets_css_mime_headers(
+	const char *headers,
+	size_t headers_length,
+	const struct wb_buffer *content_type)
+{
+	const unsigned char *bytes;
+	size_t line_start;
+	size_t line_end;
+	size_t colon;
+	int seen_header;
+	int has_mime;
+	int last_is_css;
+
+	if (headers == NULL || headers_length == 0)
+		return sheets_css_mime(content_type);
+	bytes = (const unsigned char *)headers;
+	seen_header = 0;
+	has_mime = 0;
+	last_is_css = 0;
+	line_start = 0;
+	while (line_start < headers_length) {
+		line_end = line_start;
+		while (line_end < headers_length && bytes[line_end] != '\n')
+			line_end++;
+		colon = line_start;
+		while (colon < line_end && bytes[colon] != ':')
+			colon++;
+		if (colon < line_end &&
+		    sheets_ascii_equal_lower(bytes + line_start, colon - line_start, "content-type")) {
+			seen_header = 1;
+			sheets_mime_scan_value(bytes + colon + 1, line_end - (colon + 1), &has_mime, &last_is_css);
 		}
+		line_start = line_end < headers_length ? line_end + 1 : headers_length;
 	}
-	while (end > start && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t'))
-		end--;
-	if (end - start != sizeof(css_mime) - 1)
-		return 0;
-	for (index = 0; index < sizeof(css_mime) - 1; index++) {
-		byte = bytes[start + index];
-		if (byte >= 'A' && byte <= 'Z')
-			byte += 'a' - 'A';
-		if (byte != css_mime[index])
-			return 0;
-	}
-	return 1;
+	if (!seen_header)
+		return sheets_css_mime(content_type);
+	return has_mime && last_is_css;
 }
 
 /*
