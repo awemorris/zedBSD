@@ -1,0 +1,460 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The inside of the heap of vm/cell.h: where its cells are, what its
+ * collector keeps, and the functions its files give one another.  Only the
+ * files of that heap (vm/heap-*.c) include it.
+ *
+ * The engine does not use this heap yet; its files are compiled and tested by
+ * themselves (vm/cell.h).
+ *
+ * The heap has four kinds of places.  The young region is one range of
+ * addresses: the nursery, where cells are made, and two halves for the ones a
+ * copy found reached, of which one is in use.  The tenured cells are in
+ * chunks, one after the other with the free pieces between them.  A large
+ * cell is an allocation of its own.  The fixed cells are in blocks of one
+ * size each, and a big one is by itself.
+ *
+ * A struct vm_heap of a program that has this heap begins with a struct
+ * heap_space; the functions that C code calls are given the one and use the
+ * other.  A heap is used by one thread at a time, so nothing here is locked.
+ */
+
+#ifndef KEILAND_BROWSER_VM_HEAP_SPACE_H
+#define KEILAND_BROWSER_VM_HEAP_SPACE_H
+
+#include "vm/cell.h"
+
+/* The smallest cell: a header. */
+#define HEAP_CELL_MIN		16U
+
+/* The smallest free piece on a list: a header and a link. */
+#define HEAP_PIECE_MIN		24U
+
+/* The bytes of a large cell that one mark stands for. */
+#define HEAP_CARD		512U
+
+/* The most a size from which cells are large may be: the last list of pieces begins there. */
+#define HEAP_LARGE_MOST		32768U
+
+/* A block of fixed cells, which begins at a multiple of its size. */
+#define HEAP_FIXED_BLOCK	65536U
+
+/* The largest fixed cell in a block; a larger one is allocated by itself. */
+#define HEAP_FIXED_MOST		8192U
+
+/* The sizes the fixed cells in blocks have. */
+#define HEAP_FIXED_CLASSES	28U
+
+/*
+ * The lists of free pieces: one for each size up to 504 bytes (size / 8 is
+ * its number; the first three are never used), then four for each power of
+ * two, and the last from HEAP_LARGE_MOST on.
+ */
+#define HEAP_PIECE_EXACT	64U
+#define HEAP_PIECE_LISTS	(HEAP_PIECE_EXACT + 25U)
+
+/* Why a collection of the old cells is wanted: a chain of stale objects is long. */
+#define HEAP_DUE_FOLLOW		0x1U
+
+/* The heap is past the size it was to grow to. */
+#define HEAP_DUE_SIZE		0x2U
+
+/* Bodies nothing reaches are kept, for the last collection was not to free them. */
+#define HEAP_DUE_BODY		0x4U
+
+/* heap_tenure_take: for a cell a copy moves there, which may use the spare chunks and never fails. */
+#define HEAP_TAKE_SPARE		0x1U
+
+/* The bytes from the start of a large cell's record to the cell, which begins at a multiple of 8. */
+#define HEAP_LARGE_BEGIN	((sizeof(struct heap_large) + 15U) & ~(size_t)15U)
+
+/* What a walk of the collector does with the slots it is given. */
+enum heap_phase {
+	/* Copies the young cells, and writes their new addresses. */
+	HEAP_PHASE_COPY,
+	/* Marks what is reached. */
+	HEAP_PHASE_MARK,
+	/* Hands each slot to the visitor's check. */
+	HEAP_PHASE_CHECK
+};
+
+/*
+ * The sizes of a heap, in bytes.  A zero in what heap_space_create is given
+ * takes the default.  graduate_bytes is one half.  A cell of large_bytes or
+ * more is large; one copied tenure_age times is tenured by the next copy.
+ */
+struct heap_config {
+	size_t nursery_bytes;
+	size_t graduate_bytes;
+	size_t chunk_bytes;
+	size_t large_bytes;
+	/* The least use at which the old cells are collected. */
+	size_t old_floor_bytes;
+	/* The use past which the heap asks for less, and somewhat above which it refuses. */
+	size_t limit_bytes;
+	unsigned tenure_age;
+};
+
+/*
+ * What the heap asks of its user, each with context.
+ *
+ * roots visits the roots that are in no table of the heap.  due says whether
+ * a collection is wanted at the next place that may free fixed cells.
+ * pressure drops caches, and reports whether it dropped any.  may_release
+ * reports whether fixed cells may be freed now.
+ */
+struct heap_hooks {
+	void *context;
+	void (*roots)(struct vm_visitor *visitor, void *context);
+	void (*due)(void *context, int raise);
+	int (*pressure)(void *context);
+	int (*may_release)(void *context);
+};
+
+/*
+ * The modes that look for errors, all 0 in ordinary use.
+ */
+struct heap_modes {
+	/* Copies at every allocation of this many, whatever the ages of the cells. */
+	unsigned move;
+	/* Checks the heap around each collection: 1 ends the program at an error, 2 reports it and goes on. */
+	unsigned verify;
+	/* Frees the fixed cells at every place of this many that may, and keeps them poisoned for a while. */
+	unsigned bodies;
+	/* The request for memory that fails, counted from 1. */
+	uint64_t fail;
+	/* Fills what is freed, moved or not written yet. */
+	unsigned poison;
+};
+
+/*
+ * A free place among the tenured cells: a header whose type is NULL, and the
+ * next piece of its list.  A place of 16 bytes has the header alone and is on
+ * no list.
+ */
+struct heap_piece {
+	struct vm_cell cell;
+	struct heap_piece *next;
+};
+
+/*
+ * A piece of the tenured region: this record, and the cells one after the
+ * other up to its end, free places included.
+ *
+ * live is the bytes in it that the last sweep found in use; a chunk no sweep
+ * has looked at since it was opened counts as full.
+ */
+struct heap_chunk {
+	struct heap_chunk *next;
+	struct heap_chunk *previous;
+	/* The size of the chunk, the record included. */
+	size_t bytes;
+	size_t live;
+	uint64_t reserved[4];
+};
+
+/*
+ * A large cell: this record, the cell (HEAP_LARGE_BEGIN from here), and one
+ * mark for every HEAP_CARD bytes of the cell, which says that a young cell
+ * may be referred to from them.
+ */
+struct heap_large {
+	struct heap_large *next;
+	struct heap_large *previous;
+	unsigned char *marks;
+	size_t mark_count;
+	/* The size of the allocation: the record, the cell and the marks. */
+	size_t bytes;
+	uint64_t reserved;
+};
+
+/*
+ * A block of fixed cells of one size (HEAP_FIXED_BLOCK bytes).
+ */
+struct heap_block {
+	struct heap_block *next;
+	struct heap_block *previous;
+	/* The blocks of its size with a free cell. */
+	struct heap_block *free_next;
+	struct heap_block *free_previous;
+	uint32_t cell_bytes;
+	uint32_t count;
+	uint32_t used;
+	/* Where the cells begin. */
+	uint32_t first;
+	/* The first free cell; they are linked by index plus 1 in the size of their headers. */
+	uint32_t free_head;
+	uint32_t reserved;
+};
+
+/*
+ * The record before a fixed cell that is too big for a block.
+ */
+struct heap_fixed_large {
+	struct heap_fixed_large *next;
+	struct heap_fixed_large *previous;
+	size_t bytes;
+	uint64_t reserved;
+};
+
+/* A list of addresses, which doubles its memory as it grows; an empty one may have none. */
+struct heap_list {
+	void **items;
+	size_t count;
+	size_t capacity;
+};
+
+/*
+ * A walk of the collector over slots.
+ */
+struct vm_visitor {
+	struct vm_heap *heap;
+	/* The cell that is visited, for an owned body its object; NULL for a root. */
+	struct vm_cell *owner;
+	enum heap_phase phase;
+	/* While copying: a slot visited since this was cleared refers to a young cell. */
+	int young;
+	/* HEAP_PHASE_CHECK: given each slot, or each fixed cell, with context. */
+	void (*check)(struct vm_visitor *visitor, const vm_value *slot, const void *fixed);
+	void *context;
+};
+
+/* What the collections did, for the statistics and the tests. */
+struct heap_counts {
+	uint64_t copies;
+	uint64_t olds;
+	uint64_t copied_bytes;
+	uint64_t promoted_bytes;
+	uint64_t freed_fixed;
+	uint64_t follows;
+	/* The bodies nothing reaches that the last collection kept, and the most bytes there were of them. */
+	size_t held_count;
+	size_t held_bytes;
+	size_t held_most;
+	size_t finalized;
+};
+
+/* Finds the values that wait for a key, while the old cells are marked (vm/heap-weak.c). */
+struct heap_index;
+
+/*
+ * A heap.
+ */
+struct heap_space {
+	/* What the inline functions of vm/cell.h read; it must stay first. */
+	struct vm_heap_head head;
+	struct heap_config config;
+	struct heap_hooks hooks;
+	struct heap_modes modes;
+	struct heap_counts counts;
+
+	/* The young region: the nursery, then the two halves. */
+	unsigned char *young;
+	size_t young_bytes;
+	/* The end of the nursery, whatever head.nursery_end says. */
+	unsigned char *nursery_limit;
+	unsigned char *graduate[2];
+	/* Which half is in use, and the end of the cells in it. */
+	unsigned graduate_used;
+	unsigned char *graduate_end;
+	/* While copying: the free part of the other half, and the first cell there not visited yet. */
+	unsigned char *to_next;
+	unsigned char *to_end;
+	unsigned char *to_scan;
+	/* While copying: the old places of the cells that were tenured and are not visited yet. */
+	struct vm_cell *promoted;
+
+	/* The chunks of the tenured cells, and whole free ones that only a copy uses. */
+	struct heap_chunk *chunks;
+	struct heap_chunk *spare;
+	size_t spare_count;
+	size_t spare_wanted;
+	/* The free pieces, and a bit for each list that has one. */
+	struct heap_piece *pieces[HEAP_PIECE_LISTS];
+	uint64_t piece_bits[2];
+	struct heap_large *larges;
+
+	/* The fixed cells. */
+	struct heap_block *blocks;
+	struct heap_block *block_free[HEAP_FIXED_CLASSES];
+	struct heap_fixed_large *fixed_larges;
+	/* The freed cells that are kept poisoned (modes.bodies). */
+	struct heap_list quarantine;
+
+	/* The bytes in use, headers and records included, and those outside the heap that it keeps. */
+	size_t tenure_used;
+	size_t large_used;
+	size_t fixed_used;
+	size_t external_used;
+	/* The use at which the old cells are collected next, and at which the limit is looked at next. */
+	size_t soft;
+	size_t limit_next;
+
+	/* The roots: the slots of vm_pin_global, the functions of vm_root_add, and the most pins there were. */
+	struct heap_list globals;
+	struct wb_vector roots;
+	size_t pin_peak;
+
+	/* The remember set, and the one a copy works through; the two change places. */
+	struct heap_list remembered;
+	struct heap_list remembered_before;
+	/* A cell could not be listed: the next copy visits every cell that is not young. */
+	int remember_all;
+
+	/* The tables with ephemerons this collection has reached. */
+	struct vm_cell *weak_tables;
+	/* The weak slots (struct vm_weak): the first weak_young of them may refer to young cells. */
+	struct heap_list weaks;
+	size_t weak_young;
+	/* The owned bodies whose object is young, and the places promised for more (vm_native_room). */
+	struct heap_list owned;
+	size_t owned_room;
+	/* The bodies every collection visits. */
+	struct heap_list always;
+
+	/* The COLOR and SCANNED bits a cell that was reached and visited has now. */
+	uint32_t color;
+	/* The marked cells that are not visited yet, and whether one found no room there. */
+	struct heap_list stack;
+	int stack_overflowed;
+	struct heap_index *index;
+
+	/* Why a collection is wanted (HEAP_DUE_). */
+	unsigned due;
+	/* The stretches of code in which nothing may collect. */
+	unsigned no_gc;
+	/* While the heap is lent to another thread, an allocation never collects. */
+	unsigned lent;
+	int collecting;
+	/* The requests for memory so far, of which modes.fail names one. */
+	uint64_t allocations;
+};
+
+/* The cells after a record begin at a multiple of 8, whatever the size of an address. */
+_Static_assert(sizeof(struct heap_chunk) % 8U == 0U, "the first cell of a chunk begins at a multiple of 8");
+_Static_assert(HEAP_LARGE_BEGIN % 8U == 0U, "a large cell begins at a multiple of 8");
+_Static_assert(HEAP_LARGE_MOST == 1U << 15 && HEAP_PIECE_EXACT * 8U == 1U << 9, "four lists for each power of two between the two");
+_Static_assert(HEAP_PIECE_LISTS <= 128U, "a bit for each list of pieces");
+_Static_assert(sizeof(struct heap_piece) <= HEAP_PIECE_MIN, "the smallest piece on a list holds its link");
+_Static_assert(sizeof(void *) != 8U || sizeof(struct heap_piece) == 24U, "a piece is a header and a link");
+_Static_assert(sizeof(void *) != 8U || sizeof(struct heap_large) % 16U == 0U, "a large cell follows its record");
+
+/* vm/heap-space.c */
+int heap_space_create(struct heap_space *space, const struct heap_config *config, const struct heap_hooks *hooks);
+void heap_space_destroy(struct heap_space *space);
+void heap_modes_read(struct heap_modes *modes);
+void heap_external(struct heap_space *space, ptrdiff_t bytes);
+void heap_due_raise(struct heap_space *space, unsigned reason);
+void heap_due_clear(struct heap_space *space, unsigned reasons);
+void heap_collect(struct heap_space *space, int old, int release);
+void heap_turn_end(struct heap_space *space, int release, int64_t wait_us);
+void heap_soft_set(struct heap_space *space);
+
+/* vm/heap-region.c, where nothing collects. */
+int heap_fail_now(struct heap_space *space);
+void *heap_memory_take(struct heap_space *space, size_t bytes);
+int heap_region_create(struct heap_space *space);
+void heap_region_destroy(struct heap_space *space);
+void *heap_tenure_take(struct heap_space *space, size_t bytes, unsigned flags);
+void heap_piece_give(struct heap_space *space, unsigned char *first, size_t bytes);
+void heap_pieces_reset(struct heap_space *space);
+int heap_spare_fill(struct heap_space *space);
+void heap_chunks_trim(struct heap_space *space);
+void *heap_large_take(struct heap_space *space, size_t bytes);
+void heap_large_give(struct heap_space *space, struct heap_large *large);
+struct heap_large *heap_large_of(struct vm_cell *cell);
+
+/* vm/heap-fixed.c, where nothing collects. */
+void *heap_fixed_take(struct heap_space *space, size_t bytes);
+void heap_fixed_give(struct heap_space *space, struct vm_cell *cell);
+void heap_fixed_each(struct heap_space *space, void (*each)(struct heap_space *space, struct vm_cell *cell, void *context), void *context);
+void heap_quarantine_turn(struct heap_space *space);
+void heap_fixed_destroy(struct heap_space *space);
+
+/* vm/heap-native.c */
+void heap_native_finalize(struct heap_space *space, struct vm_native *native);
+void heap_owned_settle(struct heap_space *space, int copied);
+
+/* vm/heap-root.c */
+int heap_root_create(struct heap_space *space);
+void heap_root_destroy(struct heap_space *space);
+void heap_roots_visit(struct vm_visitor *visitor);
+int heap_list_push(struct heap_space *space, struct heap_list *list, void *item);
+void heap_list_release(struct heap_list *list);
+void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_cell *made);
+
+/* vm/heap-copy.c */
+int heap_copy(struct heap_space *space);
+void heap_copy_value(struct vm_visitor *visitor, vm_value *slot);
+int heap_copy_drain(struct vm_visitor *visitor);
+
+/* vm/heap-old.c */
+void heap_old(struct heap_space *space, int release);
+void heap_mark_value(struct vm_visitor *visitor, vm_value *slot);
+void heap_mark_fixed(struct vm_visitor *visitor, struct vm_cell *cell);
+void heap_mark_drain(struct vm_visitor *visitor);
+
+/* vm/heap-weak.c */
+void heap_weak_reached(struct heap_space *space, struct vm_cell *table);
+void heap_weak_copied(struct vm_visitor *visitor);
+void heap_weak_marked(struct vm_visitor *visitor);
+void heap_weak_settle(struct heap_space *space);
+void heap_index_fire(struct vm_visitor *visitor, struct vm_cell *key);
+
+/* vm/heap-verify.c */
+void heap_verify(struct heap_space *space, const char *when);
+void heap_poison(void *memory, size_t bytes);
+void heap_unpoison(void *memory, size_t bytes);
+
+/* Reports the space of a heap, which begins with it. */
+static __inline struct heap_space *
+heap_space_of(
+	struct vm_heap *heap)
+{
+	/* The space begins the structure. */
+	return (struct heap_space *)(void *)heap;
+}
+
+/* Reports the first cell of a chunk, or the free place there. */
+static __inline struct vm_cell *
+heap_chunk_first(
+	struct heap_chunk *chunk)
+{
+	/* The cells follow the record. */
+	return (struct vm_cell *)(void *)((unsigned char *)chunk + sizeof(struct heap_chunk));
+}
+
+/* Reports the cell of a large cell's record. */
+static __inline struct vm_cell *
+heap_large_cell(
+	struct heap_large *large)
+{
+	/* The cell follows the record. */
+	return (struct vm_cell *)(void *)((unsigned char *)large + HEAP_LARGE_BEGIN);
+}
+
+/* Tells whether the marking that runs, or ran last, reached a cell. */
+static __inline int
+heap_is_marked(
+	const struct heap_space *space,
+	const struct vm_cell *cell)
+{
+	/* Its color is the heap's. */
+	if (((cell->gc ^ space->color) & VM_GC_COLOR) == 0U)
+		return 1;
+
+	/* A cell that is never freed counts as reached. */
+	if ((cell->gc & VM_GC_PERMANENT) != 0U)
+		return 1;
+
+	/* Nothing reached it. */
+	return 0;
+}
+
+#endif
