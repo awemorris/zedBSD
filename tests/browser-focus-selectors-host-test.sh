@@ -110,7 +110,7 @@ got = run("shadow",
     'k.focus();one();k.blur();one();k2.focus();two();k2.blur();two();$("sl").focus();three();'
     'pp.focus();say("part "+host(pp));pp.blur();say("part "+host(pp));')
 expect("the states of shadow trees", got, [
-    "one o:W h:FW k:FW 95", "one  11", "two n:FW n2:FW k2:FW 55", "two  00", "slot sh:W w:W slt:W sl:FW 5",
+    "one o:W h:FW k:FVW 95", "one  11", "two n:FW n2:FW k2:FVW 55", "two  00", "slot sh:W w:W slt:W sl:FVW 5",
     "part 6", "part 0"])
 
 # C: the summary a details makes for itself focuses the details as a whole only; a tabindex makes it an element.
@@ -146,8 +146,8 @@ got = run("gone", '',
     '$("b").focus();say("moved "+st())}];'
     'function next(){var f=steps.shift();if(f){f();requestAnimationFrame(function(){setTimeout(next,100)})}}next();')
 expect("removed, hidden and disabled elements, and a listener that moves the focus", got, [
-    "k body:W p:W q:W k:FW", "removed ", "later ", "k2 body:W r:W k2:FW", "hidden ", "i body:W s:W i:FVW",
-    "disabled ", "blur body:W", "moved body:W v:W c:FW"])
+    "k body:W p:W q:W k:FVW", "removed ", "later ", "k2 body:W r:W k2:FVW", "hidden ", "i body:W s:W i:FVW",
+    "disabled ", "blur body:W", "moved body:W v:W c:FVW"])
 
 # F: the focus in an iframe of the same origin changes its document only.
 got = run("frame", '',
@@ -156,7 +156,7 @@ got = run("frame", '',
     'window.onload=function(){var d=$("fr").contentDocument,x=d.getElementById("x");'
     'function st(){return S(all("body fr a"))+" / "+S([["ib",d.body],["x",x]])}'
     '$("a").focus();say("a "+st());x.focus();say("x "+st());$("a").focus();say("a "+st())}')
-expect("the focus in an iframe", got, ["a body:W a:FW / ", "x  / ib:W x:FW", "a body:W a:FW / "])
+expect("the focus in an iframe", got, ["a body:W a:FVW / ", "x  / ib:W x:FVW", "a body:W a:FVW / "])
 
 # G: the states in :has(), :not(), a sibling combinator and a nested rule.
 got = run("has",
@@ -183,7 +183,55 @@ got = run("thumb",
 expect("::-webkit-slider-thumb:focus does not match the thumb of a focused range",
        [[line for line in got if line.startswith("console: ")],
         sum(1 for line in got if line.endswith(" #ff010203")), sum(1 for line in got if line.endswith(" #ffc80000"))],
-       [["console: r:FW true"], 1, 0])
+       [["console: r:FVW true"], 1, 0])
+
+# I: the ring of :focus-visible.  Each control stands on a line of 30px, 100px wide.
+CONTROLS = ('<input id=tx><input id=da type=date><input id=ro readonly value=ro><select id=se><option>1</select>'
+            '<input id=co type=color><input id=rg type=range><input id=ck type=checkbox><button id=bt>b</button>'
+            '<label id=lb for=ck>lab</label><button id=b2>c</button><div id=pl>plain</div>')
+RING = 'body>*{position:absolute;left:0;width:100px;height:30px;margin:0;box-sizing:border-box;overflow:hidden}' + "".join(
+    "body>*:nth-child(%d){top:%dpx}" % (n + 1, n * 30) for n in range(11))
+NAMES = ["tx", "da", "ro", "se", "co", "rg", "ck", "bt", "lb", "b2", "pl"]
+# The focused element and its letters, told after the mouse is let go and after each key.
+TELL = ('function now(){var e=document.activeElement;return e.id+" "+T(e)}'
+        'document.addEventListener("mouseup",function(){setTimeout(function(){say("mouse "+now())},0)});'
+        'document.addEventListener("keyup",function(){say("key "+now())},true);')
+
+
+def place(name):
+    return (50, NAMES.index(name) * 30 + 15)
+
+
+def ring(name, script, click=None, keys=()):
+    return run(name, RING, CONTROLS, TELL + script, click=click, keys=keys)
+
+
+expect("a script's focus() as the page loads shows the ring", ring("load", '$("bt").focus();say(now())'), ["bt FVW"])
+expect("a button the mouse pressed shows none, until a key", ring("press", '', click=place("bt"), keys=["a"]),
+       ["mouse bt FW", "key bt FVW"])
+expect("the same element pressed again keeps its ring", ring("again", '$("bt").focus();', click=place("bt")),
+       ["mouse bt FVW"])
+expect("a script's focus() after a press of the mouse shows none",
+       ring("after", 'document.addEventListener("click",function(){$("b2").focus();say("script "+now())});',
+            click=place("bt")), ["script b2 FW", "mouse b2 FW"])
+expect("and after a press and blur()",
+       ring("blurred", 'document.addEventListener("mouseup",function(){setTimeout(function(){$("bt").blur();'
+            '$("b2").focus();say("script "+now())},0)});', click=place("bt")), ["mouse bt FW", "script b2 FW"])
+expect("a press where nothing is focused changes nothing",
+       ring("nothing", 'document.addEventListener("mouseup",function(){setTimeout(function(){'
+            '$("b2").focus();say("script "+now())},0)});', click=place("pl")), ["mouse body ", "script b2 FVW"])
+expect("focusVisible false shows none, a key neither",
+       ring("hidden", '$("bt").focus({focusVisible:false});say(now());', keys=["a"]), ["bt FW", "key bt FW"])
+expect("focusVisible true shows it after the mouse",
+       ring("shown", 'document.addEventListener("click",function(){$("b2").focus({focusVisible:true})});',
+            click=place("bt")), ["mouse b2 FVW"])
+for name, letters in (("tx", "FVW"), ("da", "FVW"), ("ro", "FVW"), ("se", "FVW"), ("co", "FW"), ("rg", "FW"),
+                      ("ck", "FW")):
+    expect("a press on %s" % name, ring("press-" + name, '', click=place(name)), ["mouse %s %s" % (name, letters)])
+expect("a label the mouse pressed focuses without a ring", ring("label", '', click=place("lb")), ["mouse ck FW"])
+expect("label.click() focuses as a script does", ring("labelclick", '$("lb").click();say(now())'), ["ck FVW"])
+expect("a script's focus() of a text field shows none after focusVisible false",
+       ring("field", '$("tx").focus({focusVisible:false});say(now());', keys=["a"]), ["tx FW", "key tx FW"])
 
 print("browser-focus-selectors-host-test: " + ("FAIL" if failures else "PASS"))
 sys.exit(1 if failures else 0)

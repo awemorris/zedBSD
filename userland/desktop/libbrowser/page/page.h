@@ -350,8 +350,11 @@ struct page_cache_counts {
  * is called before the focus moves to something in the page, for the frame to
  * take the focus from the other frames.
  * focus_visible says the
- * keyboard moved it there, so its ring is drawn while window_focused says
- * the view has the focus of its program.  focus_generation counts the
+ * focused element shows the focus (:focus-visible), so its ring is drawn while
+ * window_focused says the view has the focus of its program: a control that
+ * takes text or a select always does, one the keyboard reached too, one the
+ * mouse pressed does not, and one a script focused does unless the mouse was
+ * the last to move the focus.  focus_generation counts the
  * changes of the three, and painted_focus is its value when the display
  * list was made, so a change paints the page again without a new layout.
  *
@@ -1182,6 +1185,10 @@ struct page {
 	/* Whether a box of the page's layout, or of an iframe's it shows, has a touch-action other than auto or is a slider's (set when the layouts are built). */
 	int touch_actions_used;
 	int focus_visible;
+	/* Whether the last thing that moved the focus was a press of the mouse, after which a script's focus() shows no ring (a key clears it). */
+	int focus_from_mouse;
+	/* Whether the focused element got the focus with focus({focusVisible: false}), so that a key does not show its ring. */
+	int focus_ring_off;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
 	int space_armed;
 	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
