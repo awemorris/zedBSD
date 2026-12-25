@@ -1500,7 +1500,7 @@ static int cascade_paint_color(struct css_engine *engine, struct dom_element *el
 static int cascade_is_link(const struct css_engine *engine, const struct dom_element *element);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
-static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
+static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
 static int cascade_type_folds(const struct dom_element *element);
 static int cascade_names_exact(const struct dom_element *element);
@@ -1535,7 +1535,7 @@ static unsigned cascade_name_finish(struct css_engine *engine, struct dom_elemen
 static int cascade_attribute_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static int cascade_state_scope(struct css_engine *engine, struct dom_element *element, unsigned features, unsigned *scope);
 static int cascade_pseudos_scope(struct css_engine *engine, struct dom_element *element, uint64_t pseudos, unsigned features, unsigned *scope);
-static int cascade_attribute_value_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
+static int cascade_attribute_value_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_attribute_reaches(const struct dom_element *element, const struct vm_string *attribute);
 static uint64_t cascade_attribute_pseudos(const struct vm_string *attribute);
 static int cascade_folded_atom(struct css_engine *engine, const struct vm_string *string, struct vm_string **atom);
@@ -15716,7 +15716,7 @@ cascade_simple_matches(
 		insensitive = simple->case_insensitive;
 		if (!simple->case_sensitive && html_type)
 			insensitive = 1;
-		return cascade_attribute_matches(attribute->value, simple, insensitive, html_type);
+		return cascade_attribute_matches(attribute->value, simple, insensitive);
 	case CSS_SIMPLE_PSEUDO_CLASS:
 		matches = cascade_pseudo_class(engine, element, simple);
 		return matches;
@@ -16747,8 +16747,7 @@ static int
 cascade_attribute_matches(
 	const struct vm_string *value,
 	const struct css_simple *simple,
-	int insensitive,
-	int html_type)
+	int insensitive)
 {
 	const struct vm_string *wanted;
 	size_t start;
@@ -16756,8 +16755,6 @@ cascade_attribute_matches(
 	size_t length;
 	uint16_t a;
 	uint16_t b;
-
-	(void)html_type;
 
 	/* Existence alone. */
 	if (simple->match == CSS_MATCH_EXISTS)
@@ -19390,7 +19387,7 @@ cascade_has_lead_may_match(
 			if (simple->kind != CSS_SIMPLE_ATTRIBUTE || simple->match != CSS_MATCH_EQUAL || simple->any_namespace)
 				continue;
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->name);
-			if (attribute != NULL && !cascade_attribute_matches(attribute->value, simple, 1, 0))
+			if (attribute != NULL && !cascade_attribute_matches(attribute->value, simple, 1))
 				matches = 0;
 		}
 		if (matches)
@@ -20916,7 +20913,7 @@ cascade_attribute_folded(
 			continue;
 
 		/* A foreign element's values keep their case unless the i flag says otherwise. */
-		if (cascade_attribute_matches(attribute->value, simple, simple->case_insensitive, 0))
+		if (cascade_attribute_matches(attribute->value, simple, simple->case_insensitive))
 			return 1;
 	}
 
@@ -20957,7 +20954,7 @@ cascade_attribute_any(
 		insensitive = simple->case_insensitive;
 		if (!simple->case_sensitive && html_type)
 			insensitive = 1;
-		if (cascade_attribute_matches(attribute->value, simple, insensitive, html_type))
+		if (cascade_attribute_matches(attribute->value, simple, insensitive))
 			return 1;
 	}
 
@@ -31679,12 +31676,12 @@ cascade_name_scope(
 			for (sense = 0; sense < 2; sense++) {
 				/* Its answer before (none: the attribute was not there). */
 				before = 0;
-				if (old_value != dom_attribute_absent && cascade_attribute_matches(old_value, test->simple, sense, 0))
+				if (old_value != dom_attribute_absent && cascade_attribute_matches(old_value, test->simple, sense))
 					before = 1;
 
 				/* Its answer after (none: the attribute is not there). */
 				now = 0;
-				if (record != NULL && cascade_attribute_matches(record->value, test->simple, sense, 0))
+				if (record != NULL && cascade_attribute_matches(record->value, test->simple, sense))
 					now = 1;
 
 				/* An answer that changed counts at its position. */
@@ -31803,7 +31800,6 @@ cascade_attribute_scope(
 	size_t index;
 	int deep;
 	int sense;
-	int html_type;
 	int changed;
 
 	/* What reaches other elements than by their selectors. */
@@ -31861,10 +31857,9 @@ cascade_attribute_scope(
 		for (at = 0; bucket != NULL && at < bucket->count; at++) {
 			test = &entry->sheet->positions.tests[bucket->start + at];
 			changed = old_value == NULL;
-			for (sense = 0; !changed && sense < 4; sense++) {
-				html_type = sense >> 1;
-				if (cascade_attribute_value_matches(old_value, test->simple, sense & 1, html_type) !=
-				    cascade_attribute_value_matches(now_value, test->simple, sense & 1, html_type))
+			for (sense = 0; !changed && sense < 2; sense++) {
+				if (cascade_attribute_value_matches(old_value, test->simple, sense) !=
+				    cascade_attribute_value_matches(now_value, test->simple, sense))
 					changed = 1;
 			}
 			if (changed)
@@ -32121,12 +32116,11 @@ static int
 cascade_attribute_value_matches(
 	const struct vm_string *value,
 	const struct css_simple *simple,
-	int insensitive,
-	int html_type)
+	int insensitive)
 {
 	if (value == NULL || value == dom_attribute_absent)
 		return 0;
-	return cascade_attribute_matches(value, simple, insensitive, html_type);
+	return cascade_attribute_matches(value, simple, insensitive);
 }
 
 /*
