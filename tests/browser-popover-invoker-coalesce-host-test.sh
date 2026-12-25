@@ -90,7 +90,34 @@ var log = [];
 	check('form-type-button', pp.matches(':popover-open') === true, 'type=button');
 	pp.hidePopover(); await wait(); log.splice(0);
 
-	// 7. Prototype tamper safety.
+	// 7. A reset button of a form only resets it; an invoker in a shadow tree works; the popover the source is in stays open.
+	var box = document.createElement('div');
+	document.body.appendChild(box);
+	box.innerHTML = '<form><button type=reset id=rb popovertarget=m1></button></form><div id=host></div>' +
+		'<div popover=manual id=m1></div><div popover id=a1><button id=ab popovertarget=a2></button></div><div popover id=a2></div>';
+	rb.click();
+	check('neg-form-reset', !m1.matches(':popover-open'), 'reset');
+	var root = host.attachShadow({ mode: 'open' });
+	root.innerHTML = '<button popovertarget=s1><b>x</b></button><div popover=manual id=s1></div>';
+	root.querySelector('b').click();
+	check('shadow-invoker', root.getElementById('s1').matches(':popover-open'), 'shadow');
+	a1.showPopover();
+	ab.click();
+	check('nested-by-source', a1.matches(':popover-open') && a2.matches(':popover-open'), a1.matches(':popover-open') + ',' + a2.matches(':popover-open'));
+	a1.hidePopover();
+	check('nested-closes', !a2.matches(':popover-open'), 'a2');
+
+	// 8. The attribute changed or removed after an element was set as the target.
+	ab.popoverTargetElement = m1;
+	var t1 = ab.popoverTargetElement === m1;
+	ab.setAttribute('popovertarget', 'none');
+	var t2 = ab.popoverTargetElement === null;
+	ab.popoverTargetElement = m1;
+	ab.removeAttribute('popovertarget');
+	check('target-element', t1 && t2 && ab.popoverTargetElement === null, t1 + ',' + t2 + ',' + ab.popoverTargetElement);
+	box.remove();
+
+	// 9. Prototype tamper safety.
 	var origGetAttr = Element.prototype.getAttribute;
 	var origLower = String.prototype.toLowerCase;
 	Element.prototype.getAttribute = function () { throw new Error('tampered getAttribute'); };

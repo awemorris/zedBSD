@@ -26,6 +26,7 @@
     var BUTTON_FORM_GET = BUTTON_FORM_DESC && BUTTON_FORM_DESC.get ? UNCURRY(BUTTON_FORM_DESC.get) : null;
     var INPUT_FORM_DESC = g.HTMLInputElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'form') : null;
     var INPUT_FORM_GET = INPUT_FORM_DESC && INPUT_FORM_DESC.get ? UNCURRY(INPUT_FORM_DESC.get) : null;
+    var EVENT_PATH = UNCURRY(SAFE_EVENT.prototype.composedPath);
     var listed = [];     // the auto and hint popovers shown, in the order they were (one that left the document may be in it still)
     var PENDING_TOGGLE = new SAFE_WEAK_MAP();
     var TARGET_ELEM = new SAFE_WEAK_MAP();
@@ -91,6 +92,10 @@
       for (index = 0; index < closing.length; index++) close(closing[index], null);
     }
     closePopovers = function (element) { closeAbove(function (popover) { return within(popover, element); }, function () { return true; }); };
+    // The test of the popovers that stay when element is shown from source: those that either of them is in.
+    function around(element, source) {
+      return function (popover) { return within(popover, element) || (source && within(popover, source)); };
+    }
     function showWithSource(element, source) {
       var type = kind(element);
       need(element);
@@ -98,8 +103,8 @@
       if (!element.isConnected) throw new SAFE_DOM_EXCEPTION('The element is not connected.', 'InvalidStateError');
       if (ELEMENT_MATCHES(element, ':fullscreen')) throw new SAFE_DOM_EXCEPTION('Invalid on fullscreen elements.', 'InvalidStateError');
       if (!EVENT_TARGET_DISPATCH(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'closed', newState: 'open', source: source || null, cancelable: true }))) return;
-      if (type === 'auto') closePopovers(element);
-      if (type === 'hint') closeAbove(function (popover) { return within(popover, element); }, function (popover) { return kind(popover) === 'hint'; });
+      if (type === 'auto') closeAbove(around(element, source), function () { return true; });
+      if (type === 'hint') closeAbove(around(element, source), function (popover) { return kind(popover) === 'hint'; });
       // The listeners of those events may have opened it, or taken it away.
       if (open(element) || !element.isConnected || kind(element) !== type) return;
       native.setPopover(element, true);
@@ -118,8 +123,10 @@
     }
     function targetOf(invoker) {
       var ref = WEAK_MAP_GET(TARGET_ELEM, invoker), id, root;
-      if (ref !== undefined) return ref && NODE_ROOT(ref) === NODE_ROOT(invoker) ? ref : null;
       id = ELEMENT_GET_ATTRIBUTE(invoker, 'popovertarget');
+      // An element set as the target holds until the attribute it left empty is changed or removed.
+      if (ref !== undefined && id === '') return ref && NODE_ROOT(ref) === NODE_ROOT(invoker) ? ref : null;
+      if (ref !== undefined) WEAK_MAP_DELETE(TARGET_ELEM, invoker);
       if (id === null || id === '') return null;
       root = NODE_ROOT(invoker);
       return root && typeof root.getElementById === 'function' ? root.getElementById(id) : null;
@@ -142,8 +149,8 @@
             WEAK_MAP_DELETE(TARGET_ELEM, this);
             ELEMENT_REMOVE_ATTRIBUTE(this, 'popovertarget');
           } else if (v instanceof g.Element) {
-            WEAK_MAP_SET(TARGET_ELEM, this, v);
             ELEMENT_SET_ATTRIBUTE(this, 'popovertarget', '');
+            WEAK_MAP_SET(TARGET_ELEM, this, v);
           } else {
             throw new SAFE_TYPE_ERROR("Failed to set the 'popoverTargetElement' property: value is not an Element.");
           }
@@ -161,10 +168,14 @@
     installInvokerProps(g.HTMLInputElement && g.HTMLInputElement.prototype);
     // Popover target attribute activation on un-canceled clicks of enabled non-submit buttons.
     EVENT_TARGET_ADD(g, 'click', function (e) {
-      var el, name, type, form, target, action;
+      var path, index, el, name, type, form, target, action;
       if (e.defaultPrevented) return;
-      for (el = e.target; el && NODE_KIND(el) === 1; el = NODE_PARENT(el)) {
-        if (el.namespaceURI !== HTML_NS) continue;
+      path = EVENT_PATH(e);
+      for (index = 0; index < path.length; index++) {
+        el = path[index];
+        // The document is the last node of a path that ends at the window.
+        if (NODE_KIND(el) === 9) return;
+        if (NODE_KIND(el) !== 1 || el.namespaceURI !== HTML_NS) continue;
         name = el.localName;
         if (name !== 'button' && name !== 'input') continue;
         if (ELEMENT_HAS_ATTRIBUTE(el, 'disabled') || ELEMENT_MATCHES(el, ':disabled')) return;
@@ -172,7 +183,7 @@
         type = type === null ? '' : STRING_TO_LOWER_CASE(type);
         if (name === 'button') {
           form = BUTTON_FORM_GET ? BUTTON_FORM_GET(el) : el.form;
-          if (type !== 'button' && type !== 'reset' && form !== null) return;
+          if (type !== 'button' && form !== null) return;
         } else {
           if (type !== 'button' && type !== 'submit' && type !== 'reset' && type !== 'image') return;
           form = INPUT_FORM_GET ? INPUT_FORM_GET(el) : el.form;
