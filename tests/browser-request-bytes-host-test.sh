@@ -26,6 +26,8 @@ import threading
 BROWSER = sys.argv[1]
 ALLOW = (b"Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: *\r\n"
          b"Access-Control-Allow-Headers: *\r\n")
+# A header of a response whose value is beyond U+00FF once the browser has read it.
+NAMED = 'Content-Disposition: attachment; filename="\u65e5\u672c.txt"\r\n'.encode()
 LOCK = threading.Lock()
 PAGE = [b""]
 SEEN = []
@@ -55,8 +57,9 @@ def answer(name, connection):
         page = data.startswith(b"GET / ")
         refused = data.startswith(b"OPTIONS /deny")
         body = PAGE[0] if page else b"ok"
+        extra = NAMED if data.startswith(b"GET /named ") else b""
         try:
-            connection.sendall((b"HTTP/1.1 403 No\r\n" if refused else b"HTTP/1.1 200 OK\r\n" + ALLOW) +
+            connection.sendall((b"HTTP/1.1 403 No\r\n" if refused else b"HTTP/1.1 200 OK\r\n" + ALLOW + extra) +
                                b"Content-Type: text/html\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
         except OSError:
             pass
@@ -159,6 +162,29 @@ for wait in ("true", "false"):
     ROWS.append(("header lines as they are, async " + wait,
                  "var q=new XMLHttpRequest;q.open('GET','/x',%s);function add(n,v){q.setRequestHeader(n,v)}" % wait + ADDED + "q.send()",
                  [("A", b"GET /x HTTP/1.1\r\n", LINES)]))
+# A value with a character above U+00FF is no header value: each way a page gives one throws a TypeError.
+WAYS = ("var v='\\u0100',r=[];[function(){new Headers().append('x-a',v)},function(){new Headers().set('x-a',v)},"
+        "function(){new Headers({'x-a':v})},function(){new Request('/x',{headers:{'x-a':v}})},"
+        "function(){new Response('',{headers:{'x-a':v}})},"
+        "function(){var q=new XMLHttpRequest;q.open('GET','/x');q.setRequestHeader('x-a',v)},"
+        "function(){new Request('/x',{headers:{cookie:v}})}].forEach(function(f){try{f();r.push('taken')}catch(e){r.push(e.name)}});"
+        "fetch('/got/'+r.join(','))")
+ROWS.append(("header value above U+00FF", WAYS,
+             [("A", b"GET /got/" + b",".join([b"TypeError"] * 7) + b" HTTP/1.1\r\n", b"")]))
+ROWS.append(("header value U+00FF", r"fetch('/x',{headers:{'x-ff':'\u00ff'}})",
+             [("A", b"GET /x HTTP/1.1\r\n", b"\r\nx-ff: \xc3\xbf\r\n")]))
+# A response's own header keeps its characters, also when the page copies its headers.
+NAME = b"attachment%3B%20filename%3D%22%E6%97%A5%E6%9C%AC.txt%22"
+ROWS.append(("response header above U+00FF, fetch",
+             "fetch('/named').then(function(r){var h=r.headers,n='content-disposition';fetch('/got/'+encodeURIComponent("
+             "[h.get(n),new Headers(h).get(n),new Request('/x',{headers:h}).headers.get(n),new Response('',{headers:h}).headers.get(n)]"
+             ".join('|')))})",
+             [("A", b"GET /named HTTP/1.1\r\n", b""), ("A", b"GET /got/" + b"%7C".join([NAME] * 4) + b" HTTP/1.1\r\n", b"")]))
+for wait in ("true", "false"):
+    ROWS.append(("response header above U+00FF, async " + wait,
+                 "var q=new XMLHttpRequest;q.open('GET','/named',%s);q.onload=function(){fetch('/got/'+encodeURIComponent("
+                 "q.getResponseHeader('content-disposition')))};q.send()" % wait,
+                 [("A", b"GET /named HTTP/1.1\r\n", b""), ("A", b"GET /got/" + NAME + b" HTTP/1.1\r\n", b"")]))
 failed = 0
 for flags in ([], ["--async"]):
     for name, script, wanted in ROWS:

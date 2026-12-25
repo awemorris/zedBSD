@@ -46,6 +46,8 @@
   var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
   var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
       EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
+  var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);
+  function REGEXP_TEST(re, s) { return REGEXP_EXEC(re, s) !== null; }
   // The event handlers (onload and the like) of XMLHttpRequest and FileReader, by object and type: each is { f: the function,
   // t: native.incumbent() of the script that set it, l: the listener that calls f with that script's realm as the incumbent (HTML's
   // callback context) }. The listener is added where the handler was first set, so it runs in its place among the other listeners;
@@ -187,6 +189,13 @@
     if (/[\0\r\n]/.test(value)) throw new TypeError("Failed to execute on 'Headers': Invalid value");
     return value;
   }
+  // A header's value a page gives is bytes (WebIDL's ByteString): a character above U+00FF is none, and a TypeError.  What
+  // comes from the network is not held to this (its text is kept as it was read), so normValue does not look.
+  function byteString(value) {
+    value = SAFE_STRING(value);
+    if (REGEXP_TEST(/[^\x00-\xff]/, value)) throw new SAFE_TYPE_ERROR('String contains non ISO-8859-1 code point.');
+    return value;
+  }
   // A forbidden request-header (Fetch) is never sent for a script: the headers of a Request ignore it.
   var FORBIDDEN = ['accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method', 'connection',
     'content-length', 'cookie', 'cookie2', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te', 'trailer',
@@ -200,11 +209,11 @@
   function fillHeaders(self, init) {
     if (init === undefined || init === null) return;
     if (init instanceof Headers) {
-      // A guarded object takes the entries through append, which drops the forbidden ones and (here) any a Headers object
+      // A guarded object takes the entries as append does, which drops the forbidden ones and (here) any a Headers object
       // would refuse; an unguarded one copies them as they are.
       init._list.forEach(function (p) {
         if (self._guard === 'none') { headersPush(self, p[0], p[1]); return; }
-        try { self.append(p[0], p[1]); } catch (e) { /* an entry the Headers object refuses is dropped */ }
+        try { headersAppend(self, normName(p[0]), normValue(p[1])); } catch (e) { /* an entry the Headers object refuses is dropped */ }
       });
       return;
     }
@@ -242,6 +251,16 @@
     self._list.push(p);
     if (!self._index.has(n)) self._index.set(n, p);
   }
+  // What append does once the name and the value are converted; the headers that come from the network are taken here too.
+  function headersAppend(self, n, v) {
+    var p;
+    if (!headersWrite(self, 'append', n)) return;
+    if (self._guard === 'request' && forbiddenHeader(n, v)) return;
+    p = self._index.get(n);
+    if (self._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
+    if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
+    headersPush(self, n, v);
+  }
   class Headers {
     constructor(init = undefined) {
       hidden(this, '_list', []);
@@ -250,13 +269,8 @@
       fillHeaders(this, init);
     }
     append(name, value) {
-      var n = normName(name), v = normValue(value), p;
-      if (!headersWrite(this, 'append', n)) return;
-      if (this._guard === 'request' && forbiddenHeader(n, v)) return;
-      p = this._index.get(n);
-      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
-      if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
-      headersPush(this, n, v);
+      var n = normName(name), v = normValue(byteString(value));
+      headersAppend(this, n, v);
     }
     delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; if (this._guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
     get(name) {
@@ -269,7 +283,7 @@
     getSetCookie() { return this._list.filter(function (p) { return p[0] === 'set-cookie'; }).map(function (p) { return p[1]; }); }
     has(name) { return this.get(name) !== null; }
     set(name, value) {
-      var n = normName(name), v = normValue(value), i, p = [n, v], found = false, out = [];
+      var n = normName(name), v = normValue(byteString(value)), i, p = [n, v], found = false, out = [];
       if (!headersWrite(this, 'set', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
       if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
@@ -300,7 +314,7 @@
     String(text || '').split('\n').forEach(function (line) {
       var i = line.indexOf(':');
       if (i <= 0) return;
-      try { h.append(line.slice(0, i), line.slice(i + 1)); } catch (e) { /* a header the Headers object refuses is dropped */ }
+      try { headersAppend(h, normName(line.slice(0, i)), normValue(line.slice(i + 1))); } catch (e) { /* a header the Headers object refuses is dropped */ }
     });
     return h;
   }
@@ -385,7 +399,7 @@
     var d = C ? Object.getOwnPropertyDescriptor(C.prototype, name) : undefined;
     return d && typeof d.value === 'function' ? UNCURRY(d.value) : function () { return null; };
   }
-  var STRING_LOWER = UNCURRY(String.prototype.toLowerCase), SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError;
+  var STRING_LOWER = UNCURRY(String.prototype.toLowerCase);
   var SAFE_DOM_EXCEPTION = g.DOMException, SAFE_UINT8_ARRAY = Uint8Array, DATE_NOW = Date.now, OBJECT_CREATE = Object.create;
   var WEAK_SET_HAS, WEAK_SET_ADD, SAFE_WEAK_SET = WeakSet;
   WEAK_SET_HAS = UNCURRY(WeakSet.prototype.has);
@@ -1347,7 +1361,7 @@
     }
     setRequestHeader(name, value) {
       if (this._state !== 1 || this._sent) throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
-      var n = normName(name), v = normValue(value);
+      var n = normName(name), v = normValue(byteString(value));
       if (forbiddenHeader(n, v)) return;
       this._headers.append(n, v);
     }
