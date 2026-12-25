@@ -6,9 +6,8 @@
 set -eu
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 SRC="$ROOT/src/libc/semaphore.c"
-WORK="$ROOT/build/tmp/semaphore-mutations"
-rm -rf "$WORK"
-mkdir -p "$WORK"
+mkdir -p "$ROOT/build/tmp"
+WORK=$(mktemp -d "$ROOT/build/tmp/semaphore-mutations.XXXXXX")
 
 # Verifies clean source passes first.
 out=$(sh "$ROOT/tests/semaphore-host-test.sh" "$SRC" "$WORK/clean" 2>&1) || {
