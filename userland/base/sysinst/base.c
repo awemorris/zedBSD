@@ -158,6 +158,7 @@ static int base_plan(const struct base_job *jobs, int packages);
 static void base_tarball_path(const char *name, const char *suffix, char *path, size_t size);
 static int base_prepare(int root_fd, const struct release_config *config, struct base_job *jobs, struct base_stage *stage, int *downloaded);
 static void base_release(int root_fd, struct base_job *jobs, struct base_stage *stage, int downloaded);
+static int base_root_sync(int root_fd);
 static int base_write_out(int root_fd);
 static int base_place_rootfs(int root_fd, const struct base_job *job, const struct base_stage *stage);
 static int base_place_kernel(int root_fd, const struct base_job *job);
@@ -626,6 +627,23 @@ su_base_upgrade(
 		fprintf(stderr, "sysinst: %s: %s\n", su_root(), strerror(error));
 		return 1;
 	}
+
+	/*
+	 * A failure from before the upgrade is told to this descriptor once and
+	 * is taken here, where nothing has been changed; a root file system
+	 * that fails again takes no upgrade.
+	 */
+	if (!request->dry_run) {
+		error = base_root_sync(root_fd);
+		if (error != 0)
+			error = base_root_sync(root_fd);
+		if (error != 0) {
+			fprintf(stderr, "sysinst: the root file system cannot be written: %s\n", strerror(error));
+			syslog(LOG_ERR, "sysinst: the root file system cannot be written: %s", strerror(error));
+			close(root_fd);
+			return 1;
+		}
+	}
 	error = base_ensure_dirs(root_fd);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: cannot create work dirs: %s\n", strerror(error));
@@ -686,19 +704,31 @@ su_base_upgrade(
 		}
 	}
 
-	/* Puts the root file system in place, then the kernel. */
+	/*
+	 * Puts the root file system in place, then the kernel.  A part that is
+	 * in place and could not be written out counts as placed, and ends the
+	 * upgrade in part.
+	 */
 	if (jobs[BASE_JOB_ROOTFS].wanted) {
 		status = base_place_rootfs(root_fd, &jobs[BASE_JOB_ROOTFS], &stage);
-		if (status != 0) {
+		if (status == SU_EXIT_PARTIAL) {
+			failed = 1;
+		} else if (status != 0) {
 			base_release(root_fd, jobs, &stage, downloaded);
 			close(root_fd);
 			return 1;
 		}
 		placed_rootfs = 1;
 	}
-	if (jobs[BASE_JOB_KERNEL].wanted) {
+	if (jobs[BASE_JOB_KERNEL].wanted && failed) {
+		/* A disk that has just failed is not given a new kernel. */
+		printf("WARN the kernel was not upgraded\n");
+	} else if (jobs[BASE_JOB_KERNEL].wanted) {
 		status = base_place_kernel(root_fd, &jobs[BASE_JOB_KERNEL]);
-		if (status != 0) {
+		if (status == SU_EXIT_PARTIAL) {
+			placed_kernel = 1;
+			failed = 1;
+		} else if (status != 0) {
 			failed = 1;
 		} else {
 			placed_kernel = 1;
@@ -805,9 +835,9 @@ su_base_after(
 	if (placed) {
 		printf("Upgrade complete. Please reboot to run the new kernel.\n");
 		printf("DONE reboot-required\n");
-	} else if (!packages_failed && changed > 0U) {
+	} else if (!failed && !packages_failed && changed > 0U) {
 		printf("DONE upgraded\n");
-	} else if (!packages_failed) {
+	} else if (!failed && !packages_failed) {
 		printf("DONE up-to-date\n");
 	}
 	fflush(stdout);
@@ -1991,6 +2021,25 @@ base_release(
 }
 
 /*
+ * Asks the root file system for what it could not write.  One that has no such
+ * request answers that nothing failed.  Returns 0 or an errno value.
+ */
+static int
+base_root_sync(
+	int root_fd)
+{
+	int status;
+
+	/* Its own answer. */
+	status = fsync(root_fd);
+	if (status != 0 && errno != EINVAL && errno != EOPNOTSUPP)
+		return errno;
+
+	/* Succeeded: the root file system is on the disk. */
+	return 0;
+}
+
+/*
  * Writes out what a step changed.  The root file system answers for itself,
  * and a failure of it fails the step: its names may be the old ones after the
  * next start.  A failure of another file system, which may have nothing to do
@@ -2003,7 +2052,6 @@ base_write_out(
 	int root_fd)
 {
 	int error;
-	int status;
 
 	/* Every file system; this sync() leaves its error in errno. */
 	errno = 0;
@@ -2015,9 +2063,8 @@ base_write_out(
 	}
 
 	/* The root file system, for its own answer. */
-	status = fsync(root_fd);
-	if (status != 0) {
-		error = errno;
+	error = base_root_sync(root_fd);
+	if (error != 0) {
 		fprintf(stderr, "sysinst: the root file system could not be written out: %s\n", strerror(error));
 		syslog(LOG_ERR, "sysinst: the root file system could not be written out: %s", strerror(error));
 		return error;
@@ -2030,7 +2077,9 @@ base_write_out(
 /*
  * Puts the staged units in their places and records the release the root file
  * system is of.  The kernel keeps its own record before that, so that it stays
- * known as the release it came from.  Reports its step.  Returns 0 or 1.
+ * known as the release it came from.  Reports its step.  Returns 0, 1 when it
+ * failed, or SU_EXIT_PARTIAL when the units are in their places and could not
+ * be written out.
  */
 static int
 base_place_rootfs(
@@ -2066,7 +2115,7 @@ base_place_rootfs(
 	/* Everything is written out before the upgrade is told to have worked. */
 	error = base_write_out(root_fd);
 	if (error != 0)
-		return 1;
+		return SU_EXIT_PARTIAL;
 
 	/* Succeeded: the root file system is upgraded. */
 	return 0;
@@ -2079,7 +2128,8 @@ base_place_rootfs(
  * kernel.old, unless it has never been started (the mark of an unstarted
  * kernel is there): then the backup, which is the last kernel known to start,
  * stays.  A kernel that is replaced is marked as not started.  Reports its
- * step.  Returns 0 or 1.
+ * step.  Returns 0, 1 when it failed, or SU_EXIT_PARTIAL when the kernel is in
+ * place and could not be written out.
  */
 static int
 base_place_kernel(
@@ -2143,7 +2193,7 @@ base_place_kernel(
 	/* The kernel and its records are written out. */
 	error = base_write_out(root_fd);
 	if (error != 0)
-		return 1;
+		return SU_EXIT_PARTIAL;
 
 	/* Succeeded: the kernel is upgraded. */
 	return 0;
