@@ -34,10 +34,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The defaults of the environment's values. */
-#define JIT_DEFAULT_BASELINE		8U
+/*
+ * The defaults of the environment's values.  Most functions of a page run a
+ * few times only, and their code would cost more memory and time than it
+ * saves, so a function is compiled at its hundredth call.  A loop's
+ * iterations count for more than their share of it: one call that stays in a
+ * loop is compiled after about 800 of them.
+ */
+#define JIT_DEFAULT_BASELINE		100U
 #define JIT_DEFAULT_OPT			1000U
-#define JIT_DEFAULT_LOOP_WEIGHT		100U
+#define JIT_DEFAULT_LOOP_WEIGHT		8U
 #define JIT_DEFAULT_MAX_WORDS		20000U
 #define JIT_DEFAULT_OPT_MAX_WORDS	4000U
 #define JIT_DEFAULT_VERSIONS		2U
