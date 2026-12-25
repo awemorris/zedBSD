@@ -130,9 +130,9 @@ with the usual tools.
     mp1-stage.py install --stage1 stage1.bin --stage2 stage2.sealed card.img
     mp1-stage.py check card.img
 
-`install` needs an image with a GPT or an MBR whose partitions start at block
-2048 or later; a GPT's entries must not lie over the loader, and a damaged
-primary GPT must be repaired first.  It writes the two copies of stage 2,
+`install` needs an image with a GPT or an MBR that names partitions, all
+starting at block 2048 or later; a GPT's entries must not lie over the loader,
+and a damaged primary GPT must be repaired first.  It writes the two copies of stage 2,
 stage 1, the copy of the header and the first 28 bytes of block 0, in that
 order and only where they differ.  If it is interrupted, run it again.  The
 order protects only what is written in that order: a card that was cut off

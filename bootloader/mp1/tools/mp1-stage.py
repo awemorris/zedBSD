@@ -10,8 +10,8 @@
       Writes OUT: the flat stage 2 image IN with its 64-byte header filled in.
   mp1-stage.py install --stage1 S1 --stage2 S2 IMAGE
       Writes the two stages into the card image IMAGE (a regular file with a
-      GPT or an MBR whose partitions start at block 2048 or later).  Blocks
-      that already hold what would be written are left alone.
+      GPT or an MBR that names partitions, all starting at block 2048 or
+      later).  Blocks that already hold what would be written are left alone.
   mp1-stage.py check IMAGE
       Checks IMAGE the way the boot ROM and stage 1 would, and reports the
       copy of the header and the partition table.
@@ -81,6 +81,15 @@ GPT_ENTRY_MIN = 128
 GPT_ENTRY_MAX = 4096
 GPT_COUNT_MAX = 4096
 GPT_TABLE_MAX = 1024 * 1024
+
+# What the loader asks of a GPT beyond that (bootloader/common/gpt-read.c):
+# the blocks left for the entries before the usable ones, the attribute bits
+# that must be zero (3 to 47), the used entries it takes and the last block
+# an SD command can name.
+GPT_TABLE_MIN_ROOM = 32
+GPT_RESERVED_ATTRIBUTES = 0x0000FFFFFFFFFFF8
+GPT_USED_MAX = 16
+LBA_32_MAX = 0xFFFFFFFF
 
 
 class ToolError(Exception):
@@ -244,8 +253,12 @@ def partition_problem(read, size):
         return "block 0 has no MBR signature"
     entries = [mbr[446 + 16 * index:462 + 16 * index] for index in range(4)]
 
-    # An MBR without a protective entry is the disk's table itself.
+    # An MBR without a protective entry is the disk's table itself.  A block
+    # with the signature but no partition may be the start of a file system
+    # that covers the whole disk, which must not be written over.
     if all(entry[4] != MBR_PROTECTIVE for entry in entries):
+        if all(entry[4] == 0 for entry in entries):
+            return "block 0 names no partition"
         for entry in entries:
             start = struct.unpack_from("<I", entry, 8)[0]
             if entry[4] != 0 and start < PARTITION_LBA:
@@ -264,6 +277,92 @@ def partition_problem(read, size):
     if gpt.table_lba < LOADER_END and table_end > LOADER_LBA:
         return "the GPT's entries lie over the loader's blocks"
     return None
+
+
+def loader_problem(read, size):
+    """Returns why the loader would not take a disk's primary GPT, or None.
+
+    The checks are those of bootloader/common/gpt-read.c that partition_problem()
+    does not make.  It is called for a disk whose partition_problem() is None.
+    """
+    mbr = read(0, BLOCK)
+    records = [mbr[446 + 16 * index:462 + 16 * index] for index in range(4)]
+    protective = [record for record in records if record[4] == MBR_PROTECTIVE]
+    if not protective:
+        return None
+    if len(protective) != 1:
+        return "block 0 has more than one protective entry"
+    start, blocks = struct.unpack_from("<2I", protective[0], 8)
+    if protective[0][0] != 0 or start != 1 or blocks == 0:
+        return "the protective entry is bootable, does not start at block 1 or has no size"
+
+    header = read(BLOCK, BLOCK)
+    gpt = read_gpt(read, size, 1)
+    if struct.unpack_from("<I", header, 20)[0] != 0 or header[GPT_HEADER_MIN:] != bytes(BLOCK - GPT_HEADER_MIN):
+        return "the GPT header's reserved bytes are not zero"
+    if gpt.disk_guid == bytes(16):
+        return "the disk has no GUID"
+
+    table_blocks = (len(gpt.table) + BLOCK - 1) // BLOCK
+    if gpt.first_usable < 2 or gpt.first_usable > gpt.last_usable:
+        return "the usable blocks are empty or start too early"
+    if gpt.table_lba < 2 or gpt.first_usable - gpt.table_lba < max(table_blocks, GPT_TABLE_MIN_ROOM):
+        return "the GPT's entries do not lie between the header and the usable blocks"
+    if gpt.alternate <= gpt.last_usable:
+        return "the backup GPT is inside the usable blocks"
+    if gpt.table_lba + table_blocks > LBA_32_MAX + 1:
+        return "the GPT's entries lie past the block numbers of an SD card"
+    return entries_problem(gpt)
+
+
+def entries_problem(gpt):
+    """Returns why the loader would not take a GPT's entries, or None."""
+    used = []
+    for offset in range(0, len(gpt.table), gpt.entry_bytes):
+        entry = gpt.table[offset:offset + gpt.entry_bytes]
+        number = offset // gpt.entry_bytes + 1
+        if entry[128:] != bytes(len(entry) - 128):
+            return "entry %d has bytes after its 128" % number
+        if entry[:16] == bytes(16):
+            continue
+
+        guid = entry[16:32]
+        first, last, attributes = struct.unpack_from("<3Q", entry, 32)
+        if guid == bytes(16):
+            return "entry %d has no GUID" % number
+        if attributes & GPT_RESERVED_ATTRIBUTES:
+            return "entry %d has a reserved attribute" % number
+        if first < gpt.first_usable or last > gpt.last_usable or first > last:
+            return "entry %d is not inside the usable blocks" % number
+
+        # The name is UTF-16 up to its first zero unit.
+        units = struct.unpack_from("<36H", entry, 56)
+        length = units.index(0) if 0 in units else len(units)
+        try:
+            entry[56:56 + 2 * length].decode("utf-16-le")
+        except UnicodeDecodeError:
+            return "entry %d has a name that is not UTF-16" % number
+
+        if len(used) == GPT_USED_MAX:
+            return "more than %d entries are used" % GPT_USED_MAX
+        for other_number, other_guid, other_first, other_last in used:
+            if guid == other_guid:
+                return "entries %d and %d have one GUID" % (other_number, number)
+            if first <= other_last and other_first <= last:
+                return "entries %d and %d overlap" % (other_number, number)
+        used.append((number, guid, first, last))
+    return None
+
+
+def table_problem(read, size):
+    """Returns what check says of the partition table, or None when it is good."""
+    problem = partition_problem(read, size)
+    if problem is not None:
+        return problem
+    problem = loader_problem(read, size)
+    if problem is not None:
+        return "the loader does not take the primary GPT: " + problem
+    return backup_problem(read, size)
 
 
 def backup_problem(read, size):
@@ -390,9 +489,7 @@ def check(image):
 
             stream.seek(HEADER_COPY_LBA * BLOCK)
             copy = stream.read(BLOCK)
-            table = partition_problem(read, size)
-            if table is None:
-                table = backup_problem(read, size)
+            table = table_problem(read, size)
     except OSError as error:
         raise ToolError("%s: %s" % (image, error.strerror))
 

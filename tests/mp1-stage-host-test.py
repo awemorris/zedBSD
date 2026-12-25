@@ -457,9 +457,19 @@ def test_install(work, stage1_path, stage1_elf, sealed):
     bare = bytearray(mbr_image())
     bare[446 + 4] = 0xEE
     bare[446 + 8:446 + 12] = struct.pack("<I", 1)
+    # A file system over the whole disk, or a card with only the signature:
+    # block 0 ends with 55 AA and its table names no partition.
+    whole = bytearray(mbr_image())
+    whole[0:446] = (b"\xeb\x58\x90mkfs.fat" + bytes(range(256)) + bytes(256))[:446]
+    whole[446:510] = bytes(64)
+    bare_signature = bytearray(mbr_image())
+    bare_signature[0:510] = bytes(510)
+    unnamed = "block 0 names no partition"
     damaged = "the primary GPT is damaged; repair it first"
     over = "the GPT's entries lie over the loader's blocks"
     tables = [
+        ("a FAT32 volume over the whole disk", bytes(whole), unnamed),
+        ("only the MBR signature", bytes(bare_signature), unnamed),
         ("a damaged GPT header", patched(gpt_image(), BLOCK + 56, b"\x00"), damaged),
         ("a damaged GPT table", patched(gpt_image(), 2 * BLOCK + 40, b"\x00\x09"), damaged),
         ("a protective entry without a GPT", bytes(bare), damaged),
@@ -524,12 +534,18 @@ def check_installed(label, before, after, stage1, stage2):
     expect(after[2016 * BLOCK:] == before[2016 * BLOCK:], "install: %s: blocks from 2016 on changed" % label)
 
 
-def test_order(work, stage1_path, sealed):
-    """The slot holding a good stage 2 is written last, block 0 last of all, and only what differs."""
+def load_tool():
+    """Loads mp1-stage.py as a module."""
     spec = importlib.util.spec_from_file_location("mp1_stage", TOOL)
     module = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode = True
     spec.loader.exec_module(module)
+    return module
+
+
+def test_order(work, stage1_path, sealed):
+    """The slot holding a good stage 2 is written last, block 0 last of all, and only what differs."""
+    module = load_tool()
     written = []
     original = module.write_at
 
@@ -623,6 +639,240 @@ def test_check(work, image_path, sealed):
                "check: both %s: %d %r %r" % (reason, status, output, error))
 
 
+# The loader's GPT reader on the host: what it makes of a card image.
+LOADER_PROGRAM = r"""
+#include <stdint.h>
+#include <stdio.h>
+
+#include "bootloader/common/gpt-read.h"
+
+static FILE *card;
+
+static int read_card(void *context, uint64_t lba, uint32_t blocks, void *buffer)
+{
+	(void)context;
+	if (lba > 0x7fffffffULL || fseek(card, (long)(lba * 512U), SEEK_SET) != 0)
+		return 1;
+	return fread(buffer, 512U, blocks, card) == blocks ? 0 : 1;
+}
+
+int main(int argc, char **argv)
+{
+	static struct zbl_gpt gpt;
+	static uint32_t block[128];
+	enum zbl_fat32_result result;
+
+	if (argc != 2)
+		return 2;
+	card = fopen(argv[1], "rb");
+	if (card == NULL || read_card(NULL, 0U, 1U, block) != 0)
+		return 2;
+	if (!zbl_gpt_present((const uint8_t *)block)) {
+		puts("no GPT");
+		return 0;
+	}
+	result = zbl_gpt_open(&gpt, (const uint8_t *)block, read_card, NULL);
+	if (result != ZBL_FAT32_OK)
+		puts("refused");
+	else
+		puts(gpt.backup != 0U ? "backup" : "primary");
+	return 0;
+}
+"""
+
+# Where the two copies of gpt_image()'s GPT lie.
+BACKUP_HEADER = IMAGE_BLOCKS - 1
+BACKUP_TABLE = IMAGE_BLOCKS - 1 - GPT_TABLE_BLOCKS
+
+
+def reseal(card, lba):
+    """Computes the checksums of the header at block lba and of its table."""
+    header = bytearray(card[lba * BLOCK:(lba + 1) * BLOCK])
+    size = struct.unpack_from("<I", header, 12)[0]
+    table_lba, count, entry_bytes = struct.unpack_from("<QII", header, 72)
+    struct.pack_into("<I", header, 88, zlib.crc32(card[table_lba * BLOCK:table_lba * BLOCK + count * entry_bytes]))
+    header[16:20] = bytes(4)
+    struct.pack_into("<I", header, 16, zlib.crc32(header[:size]))
+    card[lba * BLOCK:(lba + 1) * BLOCK] = header
+
+
+def header_set(card, offset, data, copies=(1, BACKUP_HEADER)):
+    """Changes bytes of the headers of the named copies."""
+    for lba in copies:
+        card[lba * BLOCK + offset:lba * BLOCK + offset + len(data)] = data
+
+
+def entry_set(card, index, offset, data):
+    """Changes bytes of an entry of 128 bytes in both tables."""
+    for table in (2, BACKUP_TABLE):
+        at = table * BLOCK + 128 * index + offset
+        card[at:at + len(data)] = data
+
+
+# The card with two partitions, built once: its marked blocks take a while.
+TWO_PARTITIONS = []
+
+
+def two_partitions():
+    """Returns a card with a FAT32 and another partition."""
+    if not TWO_PARTITIONS:
+        TWO_PARTITIONS.append(gpt_image(partitions=((2048, 2559, TYPE_BASIC_DATA), (2560, 3071, TYPE_OTHER))))
+    return bytearray(TWO_PARTITIONS[0])
+
+
+def many_partitions(count):
+    """Returns a card with count partitions of 64 blocks."""
+    return bytearray(gpt_image(partitions=tuple((2048 + 64 * index, 2048 + 64 * index + 63, TYPE_BASIC_DATA)
+                                                for index in range(count))))
+
+
+def wide_entries(tail):
+    """Returns a card whose tables hold 64 entries of 256 bytes, the first
+    with tail after its 128."""
+    card = two_partitions()
+    for table in (2, BACKUP_TABLE):
+        old = card[table * BLOCK:(table + GPT_TABLE_BLOCKS) * BLOCK]
+        new = bytearray(GPT_TABLE_BLOCKS * BLOCK)
+        for index in range(2):
+            new[256 * index:256 * index + 128] = old[128 * index:128 * index + 128]
+        new[128:128 + len(tail)] = tail
+        card[table * BLOCK:(table + GPT_TABLE_BLOCKS) * BLOCK] = new
+    header_set(card, 80, struct.pack("<II", 64, 256))
+    return card
+
+
+def agreement_cases():
+    """Returns (label, card, what the loader makes of it): "primary", "backup"
+    or "refused", by the rules of the GPT reader."""
+    cases = [("as made", two_partitions(), "primary")]
+
+    def case(label, expected, change, card=None, copies=(1, BACKUP_HEADER)):
+        card = two_partitions() if card is None else card
+        change(card)
+        for lba in copies:
+            reseal(card, lba)
+        cases.append((label, card, expected))
+
+    def block0(offset, data):
+        def change(card):
+            card[offset:offset + len(data)] = data
+        return change
+
+    def header(offset, data, copies=(1, BACKUP_HEADER)):
+        return lambda card: header_set(card, offset, data, copies)
+
+    def entry(index, offset, data):
+        return lambda card: entry_set(card, index, offset, data)
+
+    def nothing(card):
+        return None
+
+    case("two protective entries", "refused", block0(446 + 16, bytes([0, 0, 0, 0, 0xEE, 0, 0, 0, 1, 0, 0, 0, 9])))
+    case("a bootable protective entry", "refused", block0(446, b"\x80"))
+    case("a protective entry at block 2", "refused", block0(446 + 8, struct.pack("<I", 2)))
+    case("a protective entry of no size", "refused", block0(446 + 12, bytes(4)))
+    case("no disk GUID", "refused", header(56, bytes(16)))
+    case("a reserved field", "refused", header(20, struct.pack("<I", 1)))
+    case("a byte after the header's fields", "refused", header(100, b"\x01"))
+    case("overlapping entries", "refused", entry(1, 32, struct.pack("<Q", 2559)))
+    case("one GUID twice", "refused", entry(1, 16, bytes([1] * 16)))
+    case("attribute bit 3", "refused", entry(0, 48, struct.pack("<Q", 8)))
+    case("attribute bit 47", "refused", entry(0, 48, struct.pack("<Q", 1 << 47)))
+    case("the other attribute bits", "primary", entry(0, 48, struct.pack("<Q", 7 | 1 << 60 | 1 << 63)))
+    case("a used entry without a GUID", "refused", entry(1, 16, bytes(16)))
+    case("an entry past the usable blocks", "refused", entry(1, 40, struct.pack("<Q", IMAGE_BLOCKS - 33)))
+    case("an entry that ends before it starts", "refused", entry(1, 32, struct.pack("<Q", 3072)))
+    case("a lone high surrogate", "refused", entry(0, 56, b"\x00\xd8\x00\x00"))
+    case("a lone low surrogate", "refused", entry(0, 56, b"\x00\xdc"))
+    case("a surrogate pair", "primary", entry(0, 56, b"\x00\xd8\x00\xdc"))
+    case("a high surrogate last", "refused", entry(0, 56, "a".encode("utf-16-le") * 35 + b"\x00\xd8"))
+    case("16 used entries", "primary", nothing, many_partitions(16))
+    case("17 used entries", "refused", nothing, many_partitions(17))
+    case("entries of 256 bytes", "primary", nothing, wide_entries(b""))
+    case("a byte after an entry's 128", "refused", nothing, wide_entries(b"\x01"))
+    case("first usable 33", "backup", header(40, struct.pack("<Q", 33)))
+    case("first usable above last", "refused", header(40, struct.pack("<Q", 4063)))
+    case("an alternate inside the usable blocks", "backup", header(32, struct.pack("<Q", 3000), (1,)), copies=(1,))
+    case("an alternate of 1", "backup", header(32, struct.pack("<Q", 1), (1,)), copies=(1,))
+    return cases
+
+
+def random_change(generator, card):
+    """Makes one change to both copies, near what the loader checks."""
+    index = generator.randrange(2)
+    pick = generator.randrange(12)
+    if pick == 0:
+        header_set(card, 20, struct.pack("<I", generator.choice((0, 1))))
+    elif pick == 1:
+        header_set(card, 56, generator.choice((bytes(16), bytes([9] * 16))))
+    elif pick == 2:
+        header_set(card, 40, struct.pack("<Q", generator.choice((2, 33, 34, 2048, 2049))))
+    elif pick == 3:
+        header_set(card, 48, struct.pack("<Q", generator.choice((3000, 3071, 4062, 4063))))
+    elif pick == 4:
+        header_set(card, generator.randrange(92, 512), bytes([generator.choice((0, 0, 1))]))
+    elif pick == 5:
+        entry_set(card, index, 16, generator.choice((bytes(16), bytes([1] * 16), bytes([2] * 16), bytes([3] * 16))))
+    elif pick == 6:
+        entry_set(card, index, 32, struct.pack("<Q", generator.choice((2047, 2048, 2560, 3071, 3072, 4062))))
+    elif pick == 7:
+        entry_set(card, index, 40, struct.pack("<Q", generator.choice((2048, 2559, 3071, 4062, 4063))))
+    elif pick == 8:
+        entry_set(card, index, 48, struct.pack("<Q", 1 << generator.randrange(64)))
+    elif pick == 9:
+        entry_set(card, index, 56 + 2 * generator.randrange(3),
+                  struct.pack("<H", generator.choice((0, 0x61, 0xD800, 0xDC00))))
+    elif pick == 10:
+        card[446 + generator.choice((0, 8, 12, 16 + 4, 16 + 8, 16 + 12))] = generator.choice((0, 1, 2, 0x80, 0xEE))
+    else:
+        entry_set(card, index, 0, generator.choice((bytes(16), TYPE_BASIC_DATA, TYPE_OTHER)))
+
+
+def test_agreement(work):
+    """A card check calls good is one the loader takes by its primary GPT."""
+    directory = os.path.join(work, "agreement")
+    os.makedirs(directory, exist_ok=True)
+    source = os.path.join(directory, "loader.c")
+    write(source, LOADER_PROGRAM.encode())
+    program = os.path.join(directory, "loader")
+    if not run(["cc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all", "-I", ROOT, source,
+                os.path.join(ROOT, "bootloader", "common", "gpt-read.c"), "-o", program], "build the loader's reader"):
+        return
+    module = load_tool()
+    path = os.path.join(directory, "card.img")
+
+    def both(card):
+        write(path, bytes(card))
+        said = module.table_problem(lambda offset, length: bytes(card[offset:offset + length]), len(card))
+        result = subprocess.run([program, path], capture_output=True, text=True, timeout=60)
+        expect(result.returncode == 0, "the loader's reader: %d %s" % (result.returncode, result.stderr))
+        return said, result.stdout.strip()
+
+    for label, card, expected in agreement_cases():
+        said, loader = both(card)
+        expect(loader == expected, "agreement: %s: the loader says %s" % (label, loader))
+        expect((said is None) == (expected == "primary"), "agreement: %s: check says %s" % (label, said))
+
+    generator = random.Random(488)
+    good = 0
+    bad = 0
+    for number in range(600):
+        card = two_partitions()
+        for _ in range(generator.randrange(1, 3)):
+            random_change(generator, card)
+        for lba in (1, BACKUP_HEADER):
+            reseal(card, lba)
+        said, loader = both(card)
+        if said is None:
+            good += 1
+            expect(loader == "primary", "agreement: random %d: check ok, the loader says %s" % (number, loader))
+        else:
+            bad += 1
+    expect(good >= 100 and bad >= 100, "agreement: random cards: %d good, %d bad" % (good, bad))
+    print("agreement: %d random cards good, %d not" % (good, bad))
+
+
 def main():
     """Runs the whole test."""
     if len(sys.argv) > 1:
@@ -654,6 +904,7 @@ def main():
         image = test_install(part, stages["stage1"][1], stages["stage1"][0], sealed)
         test_order(part, stages["stage1"][1], sealed)
         test_check(part, image, sealed)
+    test_agreement(work)
 
     print("%d checks, %d failed" % (checks, len(failures)))
     print("FAIL" if failures else "PASS")

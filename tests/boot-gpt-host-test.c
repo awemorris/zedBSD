@@ -564,8 +564,12 @@ run_loader(
 	loader_reads = 0;
 	out->opened = zbl_gpt_open(&gpt, (const uint8_t *)block, loader_read, NULL);
 	out->reads = loader_reads;
-	if (out->opened != ZBL_FAT32_OK)
+	if (out->opened != ZBL_FAT32_OK) {
+		/* A table that was not opened has no partition to give. */
+		result = zbl_gpt_next_fat(&gpt, &first, &blocks);
+		expect(result == ZBL_FAT32_NO_PARTITION, "a walk after a failed open", zbl_fat32_result_name(result));
 		return;
+	}
 	out->backup = (int)gpt.backup;
 
 	for (;;) {
@@ -840,6 +844,7 @@ test_header_fields(void)
 		{"header size 513", 12, 4, 513},
 		{"reserved", 20, 4, 1},
 		{"self", 24, 8, 3},
+		{"self past 2^32", 24, 8, 0x100000001ULL},
 		{"disk guid zero", 56, 0, 0},
 		{"byte 93", 93, 1, 1},
 		{"byte 511", 511, 1, 1},

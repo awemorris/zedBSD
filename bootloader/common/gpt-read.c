@@ -220,6 +220,7 @@ zbl_gpt_open(
 	gpt->read = read;
 	gpt->context = context;
 	gpt->cached = 0U;
+	gpt->entry_count = 0U;
 	gpt->next = 0U;
 	gpt->backup = 0U;
 	gpt->used_count = 0U;
@@ -519,6 +520,7 @@ check_copy(
 	if (!valid)
 		return ZBL_FAT32_BAD_GPT;
 
+	/* The header's alternate block may be believed from here on. */
 	*ranged = 1;
 
 	/* Reads the table, checking its checksum and entries. */

@@ -179,6 +179,8 @@ static void test_tree(void);
 static void test_tree_ends(void);
 static void test_gpt_copies(void);
 static void test_gpt_candidates(void);
+static void long_root_and_bad_fat(struct disk *disk, uint64_t first);
+static void move_entry(struct disk *disk, unsigned from, unsigned to);
 static void expect_load(struct disk *disk, const char *label);
 static void expect_skipped(const struct run *run, unsigned index, uint64_t first, uint32_t led, const char *what, const char *how, const char *label);
 static uint32_t tree_cell(const uint8_t *tree, size_t at);
@@ -791,6 +793,10 @@ put64(
 /* Blocks of the card that cannot be read, none when they are all ones. */
 static uint64_t unreadable[2] = {UINT64_MAX, UINT64_MAX};
 
+/* A block that can be read once and no more, and whether it has been. */
+static uint64_t once_readable = UINT64_MAX;
+static int once_read;
+
 /* Takes blocks from the image, fails a chosen read, and notes what was read. */
 static int
 test_read(
@@ -818,6 +824,13 @@ test_read(
 	/* Refuses blocks outside the card. */
 	if (lba > run->disk->blocks || blocks > run->disk->blocks - lba)
 		return 1;
+
+	/* Refuses the block that was good once, from its second read on. */
+	if (once_readable >= lba && once_readable - lba < blocks) {
+		if (once_read)
+			return 1;
+		once_read = 1;
+	}
 
 	/* Refuses the blocks that cannot be read. */
 	for (index = 0; index < 2U; index++) {
@@ -1809,6 +1822,67 @@ expect_skipped(
 	expect(same, label, message);
 }
 
+/* Moves an entry of both tables of a composed disk, and seals them again. */
+static void
+move_entry(
+	struct disk *disk,
+	unsigned from,
+	unsigned to)
+{
+	uint64_t tables[2];
+	uint8_t *table;
+	unsigned index;
+
+	tables[0] = 2U;
+	tables[1] = disk->blocks - 1U - GPT_TABLE_BLOCKS;
+	for (index = 0; index < 2U; index++) {
+		table = disk->data + (size_t)tables[index] * BLOCK;
+		memcpy(table + to * 128U, table + from * 128U, 128U);
+		memset(table + from * 128U, 0, 128U);
+	}
+	gpt_seal(disk, 1);
+	gpt_seal(disk, disk->blocks - 1U);
+}
+
+/*
+ * Gives a volume a root directory of two clusters without zedbsd.cfg, so that
+ * looking for it reads the FAT, and marks every other cluster of the FAT's
+ * first block bad.
+ */
+static void
+long_root_and_bad_fat(
+	struct disk *disk,
+	uint64_t first)
+{
+	struct volume volume;
+	uint8_t *root;
+	uint32_t second;
+	uint32_t cluster;
+	uint32_t offset;
+	uint32_t bytes;
+
+	volume_open_at(&volume, disk, first);
+	entry_find(&volume, "zedbsd.cfg")[0] = 0xe5;
+
+	/* A free cluster for the rest of the root. */
+	for (second = 3U; fat_get(&volume, second) != 0U; second++)
+		;
+
+	/* The first cluster is full, so that a search goes on to the second. */
+	root = cluster_at(&volume, volume.root);
+	bytes = volume.cluster_sectors * BLOCK;
+	for (offset = 0; offset < bytes; offset += 32U) {
+		if (root[offset] == 0U)
+			root[offset] = 0xe5;
+	}
+	memset(cluster_at(&volume, second), 0, bytes);
+
+	for (cluster = 3U; cluster < BLOCK / 4U; cluster++)
+		fat_set(&volume, cluster, 0x0ffffff7U);
+	fat_set(&volume, volume.root, second);
+	fat_set(&volume, second, 0x0fffffffU);
+}
+
 /* The GPT's two copies: the backup when the primary is damaged, neither when both are. */
 static void
 test_gpt_copies(void)
@@ -1930,6 +2004,31 @@ test_gpt_candidates(void)
 	expect_skipped(&run, 2, 141312U, 0xC2, "FAT32", "not a FAT32 volume", "five bad partitions");
 	expect_skipped(&run, 3, 210944U, 0xC2, "FAT32", "bad FAT32 boot sector", "five bad partitions");
 	run_end(&run);
+	disk_close(&disk);
+
+	/*
+	 * A volume whose FAT is not the next one's: its root takes two clusters
+	 * and has no configuration.  The next volume is read by its own FAT.
+	 */
+	compose(&disk, 2);
+	long_root_and_bad_fat(&disk, slot_first(0));
+	expect_load(&disk, "another FAT first");
+	disk_close(&disk);
+
+	/*
+	 * A bad candidate, then one in the table's second block, which can no
+	 * longer be read: the card's error, not the first candidate's reason.
+	 */
+	compose(&disk, 2);
+	break_sector_size(&disk, slot_first(0));
+	move_entry(&disk, 1U, 4U);
+	expect_load(&disk, "a candidate in the second block of the table");
+	once_readable = 3U;
+	once_read = 0;
+	run_load(&run, &disk, 0);
+	expect_failure(&run, 0xC1, "partition table", "read error", "the table cannot be read further");
+	run_end(&run);
+	once_readable = UINT64_MAX;
 	disk_close(&disk);
 
 	/* The first one cannot be read and the other is bad: the card's error. */
@@ -2467,6 +2566,13 @@ test_console_gpt(
 	snprintf(expected, sizeof(expected), "%.*sloader: the primary GPT is damaged, using the backup\n%s",
 		 (int)(strlen(good) - strlen(starting)), good, starting);
 	expect(ended == 2 && strcmp(console, expected) == 0, "console: backup GPT", console);
+	console_release();
+
+	/* A damaged primary and no configuration: the backup is still said. */
+	remove_configuration(&disk, PARTITION_LBA);
+	console_run(&disk, record);
+	console_expect("loader: the primary GPT is damaged, using the backup\n"
+		       "loader: /zedbsd.cfg: not found\n", 0xC3, "console: backup GPT and no zedbsd.cfg");
 	console_release();
 
 	/* Both damaged. */
