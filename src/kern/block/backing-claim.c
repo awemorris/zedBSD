@@ -13,6 +13,11 @@
  * about to mutate.  The registry rejects a mutation that would alias a live
  * claim, so a backing object cannot change underneath its owner, and it
  * rejects a claim that would alias a mutation already in flight.
+ *
+ * A reserved mutation is recorded in the guard its caller holds, and the
+ * registry is the list of those records under claim_lock.  A reservation
+ * therefore needs no memory and no slot: the number that may be in flight at
+ * once has no limit of its own, and none is refused for lack of room.
  */
 
 #include <kern/backing-claim.h>
@@ -29,20 +34,6 @@
 #include <uapi/errno.h>
 
 #define BACKING_CLAIM_MAX 16U
-#define BACKING_MUTATION_MAX 64U
-
-struct backing_object_key {
-	struct disk *leaf;
-	uint64_t volume_first;
-	uint64_t volume_last;
-	uint64_t object;
-};
-
-struct backing_range {
-	struct disk *leaf;
-	uint64_t first;
-	uint64_t last;
-};
 
 struct backing_claim {
 	refcount_t refs;
@@ -64,24 +55,11 @@ struct claim_metadata {
 	unsigned capacity;
 };
 
-struct backing_mutation {
-	struct backing_object_key key;
-	struct backing_range range;
-	struct backing_range filesystem_volume;
-	const struct backing_claim *owner;
-	const void *execution;
-	uint64_t generation;
-	unsigned key_valid;
-	unsigned range_valid;
-	unsigned filesystem_volume_valid;
-	unsigned filesystem;
-	unsigned used;
-};
-
 extern int vm_object_backing_busy(const struct backing_claim *) __attribute__((weak));
 
 static struct backing_claim *claims[BACKING_CLAIM_MAX];
-static struct backing_mutation mutations[BACKING_MUTATION_MAX];
+/* The reservations in flight, newest first, in the guards of their callers. */
+static struct backing_mutation_guard *mutation_list;
 static uint64_t mutation_generation;
 
 static struct spinlock claim_lock = {
@@ -176,6 +154,7 @@ backing_claim_prepare_inode(
 {
 	struct backing_claim *claim;
 	struct backing_claim *existing;
+	const struct backing_mutation_guard *mutation;
 	struct backing_range volume;
 	struct backing_range br;
 	unsigned i;
@@ -249,21 +228,18 @@ backing_claim_prepare_inode(
 	}
 
 	/* Rejects every reserved mutation that aliases the file or volume. */
-	for (i = 0; i < BACKING_MUTATION_MAX; i++) {
-		if (!mutations[i].used)
-			continue;
-
+	for (mutation = mutation_list; mutation != NULL; mutation = mutation->next) {
 		/* A keyed mutation of the same file conflicts. */
-		if (mutations[i].key_valid &&
-		    key_equal(&claim->key, &mutations[i].key)) {
+		if (mutation->key_valid &&
+		    key_equal(&claim->key, &mutation->key)) {
 			error = EBUSY;
 			goto out_locked;
 		}
 
 		/* A raw mutation inside the volume conflicts. */
-		if (!mutations[i].key_valid &&
-		    mutations[i].range_valid &&
-		    range_overlap(&volume, &mutations[i].range)) {
+		if (!mutation->key_valid &&
+		    mutation->range_valid &&
+		    range_overlap(&volume, &mutation->range)) {
 			error = EBUSY;
 			goto out_locked;
 		}
@@ -380,6 +356,7 @@ finalize_claim(struct backing_claim *claim, struct file *file,
 {
 	struct backing_range *ranges;
 	struct backing_claim *existing;
+	const struct backing_mutation_guard *mutation;
 	struct claim_metadata metadata;
 	unsigned data_count;
 	unsigned metadata_count;
@@ -482,15 +459,13 @@ finalize_claim(struct backing_claim *claim, struct file *file,
 	}
 
 	/* Rejects an extent that overlaps a reserved raw mutation. */
-	for (i = 0; i < BACKING_MUTATION_MAX; i++) {
-		if (!mutations[i].used ||
-		    mutations[i].key_valid ||
-		    !mutations[i].range_valid)
+	for (mutation = mutation_list; mutation != NULL; mutation = mutation->next) {
+		if (mutation->key_valid || !mutation->range_valid)
 			continue;
 
 		/* Refuses an extent a reserved raw mutation already covers. */
 		for (j = 0; j < count; j++) {
-			if (range_overlap(&ranges[j], &mutations[i].range)) {
+			if (range_overlap(&ranges[j], &mutation->range)) {
 				error = EBUSY;
 				goto out_locked;
 			}
@@ -536,6 +511,7 @@ backing_claim_prepare_disk(
 {
 	struct backing_claim *claim;
 	struct backing_claim *existing;
+	const struct backing_mutation_guard *mutation;
 	struct backing_range volume;
 	unsigned i;
 	unsigned j;
@@ -606,10 +582,9 @@ backing_claim_prepare_disk(
 	}
 
 	/* Rejects every reserved mutation that overlaps the range. */
-	for (i = 0; i < BACKING_MUTATION_MAX; i++) {
-		if (mutations[i].used &&
-		    mutations[i].range_valid &&
-		    range_overlap(&claim->ranges[0], &mutations[i].range)) {
+	for (mutation = mutation_list; mutation != NULL; mutation = mutation->next) {
+		if (mutation->range_valid &&
+		    range_overlap(&claim->ranges[0], &mutation->range)) {
 			error = EBUSY;
 			goto out_locked;
 		}
@@ -739,6 +714,9 @@ backing_mutation_begin_inode_claimed(
 	if (guard == NULL)
 		return EINVAL;
 
+	/* Leaves the guard inactive if the reservation is refused. */
+	guard->active = 0;
+
 	/* Resolves the canonical identity of the backing file. */
 	error = inode_key(inode, &key);
 
@@ -782,6 +760,13 @@ backing_mutation_begin_disk(
 	struct backing_range range;
 	int error;
 
+	/* Rejects a missing guard. */
+	if (guard == NULL)
+		return EINVAL;
+
+	/* Leaves the guard inactive if the reservation is refused. */
+	guard->active = 0;
+
 	/* Canonicalizes the range. */
 	error = canonical_range(disk, block, count, &range);
 	if (error != 0)
@@ -809,6 +794,13 @@ backing_mutation_begin_retired_disk(
 	struct backing_mutation_guard *guard)
 {
 	struct backing_range range;
+
+	/* Rejects a missing guard. */
+	if (guard == NULL)
+		return EINVAL;
+
+	/* Leaves the guard inactive if the reservation is refused. */
+	guard->active = 0;
 
 	/* Only a whole device whose media is gone may be reserved this way. */
 	if (disk == NULL || disk->d_parent != NULL || disk->d_block_count == 0 ||
@@ -839,6 +831,13 @@ backing_mutation_begin_disk_filesystem(
 	struct backing_range volume;
 	int error;
 
+	/* Rejects a missing guard. */
+	if (guard == NULL)
+		return EINVAL;
+
+	/* Leaves the guard inactive if the reservation is refused. */
+	guard->active = 0;
+
 	/* Canonicalizes the range. */
 	error = canonical_range(disk, block, count, &range);
 	if (error != 0)
@@ -863,8 +862,9 @@ backing_mutation_begin_disk_filesystem(
 /*
  * Releases a mutation reservation.
  *
- * The slot is cleared only while it still carries this guard's generation,
- * so a stale guard can never release a later reservation.
+ * The record is taken out of the list and cleared.  Whether it is active is
+ * judged under the lock, so that ending a reservation a second time, or
+ * ending one that a refused or unneeded begin left inactive, does nothing.
  */
 void
 backing_mutation_end(
@@ -872,24 +872,29 @@ backing_mutation_end(
 {
 	unsigned long irq;
 
-	/* Ignores a missing or inactive guard. */
-	if (guard == NULL ||
-	    !guard->active ||
-	    guard->slot >= BACKING_MUTATION_MAX)
+	/* Ignores a missing guard. */
+	if (guard == NULL)
 		return;
 
-	/* Clears the slot that still belongs to this guard. */
 	irq = spin_lock_irqsave(&claim_lock);
 
-	if (mutations[guard->slot].used &&
-	    mutations[guard->slot].generation == guard->generation) {
-		kern_memset(&mutations[guard->slot], 0, sizeof(mutations[guard->slot]));
+	/* Takes an active record out of the list. */
+	if (guard->active) {
+		/* Joins the neighbor before it, or the head, to the one after it. */
+		if (guard->previous != NULL)
+			guard->previous->next = guard->next;
+		else
+			mutation_list = guard->next;
+
+		/* Joins the neighbor after it back to the one before it. */
+		if (guard->next != NULL)
+			guard->next->previous = guard->previous;
+
+		/* The record is its owner's alone again. */
+		kern_memset(guard, 0, sizeof(*guard));
 	}
 
 	spin_unlock_irqrestore(&claim_lock, irq);
-
-	/* Deactivates the guard. */
-	kern_memset(guard, 0, sizeof(*guard));
 }
 
 /*
@@ -1387,8 +1392,8 @@ claim_insert(
 }
 
 /*
- * Reserves one mutation slot after checking it against every claim and
- * every reservation already in flight.
+ * Reserves one mutation after checking it against every claim and every
+ * reservation already in flight, and records it in the caller's guard.
  */
 static int
 mutation_reserve(
@@ -1400,14 +1405,14 @@ mutation_reserve(
 	struct backing_mutation_guard *guard)
 {
 	const struct backing_claim *effective_owner;
-	const struct backing_mutation *inherited;
+	const struct backing_mutation_guard *inherited;
+	const struct backing_mutation_guard *mutation;
 	const void *execution;
 	struct backing_claim *claim;
 	struct backing_range effective_volume;
 	struct backing_range volume;
 	struct backing_range br;
 	uint64_t selected_generation;
-	unsigned free_slot;
 	unsigned i;
 	unsigned j;
 	unsigned long irq;
@@ -1420,7 +1425,6 @@ mutation_reserve(
 	effective_owner = owner;
 	inherited = NULL;
 	execution = current_execution();
-	free_slot = BACKING_MUTATION_MAX;
 	effective_filesystem = filesystem;
 	effective_volume_valid = filesystem_volume != NULL;
 	owner_registered = 0;
@@ -1445,19 +1449,18 @@ mutation_reserve(
 	 * it runs on the same thread.
 	 */
 	if (range != NULL && !filesystem && owner == NULL) {
-		for (i = 0; i < BACKING_MUTATION_MAX; i++) {
-			if (!mutations[i].used ||
-			    !mutations[i].filesystem ||
-			    !mutations[i].range_valid ||
-			    mutations[i].execution != execution)
+		for (mutation = mutation_list; mutation != NULL; mutation = mutation->next) {
+			if (!mutation->filesystem ||
+			    !mutation->range_valid ||
+			    mutation->execution != execution)
 				continue;
-			if (!range_overlap(&mutations[i].range, range))
+			if (!range_overlap(&mutation->range, range))
 				continue;
 			if (inherited != NULL &&
-			    mutations[i].generation <= inherited->generation)
+			    mutation->generation <= inherited->generation)
 				continue;
 
-			inherited = &mutations[i];
+			inherited = mutation;
 		}
 	}
 
@@ -1483,24 +1486,23 @@ mutation_reserve(
 		selected_generation = 0;
 
 		/* Selects the newest owned keyed mutation on the same volume. */
-		for (i = 0; i < BACKING_MUTATION_MAX; i++) {
-			if (!mutations[i].used ||
-			    !mutations[i].key_valid ||
-			    mutations[i].execution != execution ||
-			    mutations[i].owner == NULL)
+		for (mutation = mutation_list; mutation != NULL; mutation = mutation->next) {
+			if (!mutation->key_valid ||
+			    mutation->execution != execution ||
+			    mutation->owner == NULL)
 				continue;
 
 			/* Keeps the newest mutation of the same volume. */
-			br.leaf = mutations[i].key.leaf;
-			br.first = mutations[i].key.volume_first;
-			br.last = mutations[i].key.volume_last;
+			br.leaf = mutation->key.leaf;
+			br.first = mutation->key.volume_first;
+			br.last = mutation->key.volume_last;
 			if (!range_equal(&br, &effective_volume))
 				continue;
-			if (mutations[i].generation <= selected_generation)
+			if (mutation->generation <= selected_generation)
 				continue;
 
-			effective_owner = mutations[i].owner;
-			selected_generation = mutations[i].generation;
+			effective_owner = mutation->owner;
+			selected_generation = mutation->generation;
 		}
 	}
 
@@ -1620,48 +1622,37 @@ mutation_reserve(
 		}
 	}
 
-	/* Finds a free reservation slot. */
-	for (i = 0; i < BACKING_MUTATION_MAX; i++) {
-		if (!mutations[i].used) {
-			free_slot = i;
-			break;
-		}
-	}
-
-	if (free_slot == BACKING_MUTATION_MAX) {
-		error = EAGAIN;
-		goto out;
-	}
-
 	/* Records the effective ownership of the reservation. */
-	mutations[free_slot].used = 1;
-	mutations[free_slot].owner = effective_owner;
-	mutations[free_slot].execution = execution;
-	mutations[free_slot].filesystem = effective_filesystem;
+	guard->owner = effective_owner;
+	guard->execution = execution;
+	guard->filesystem = effective_filesystem;
 	if (effective_volume_valid) {
-		mutations[free_slot].filesystem_volume = effective_volume;
-		mutations[free_slot].filesystem_volume_valid = 1;
+		guard->filesystem_volume = effective_volume;
+		guard->filesystem_volume_valid = 1;
 	}
 
-	/* Assigns a nonzero generation so a stale guard cannot match. */
-	mutations[free_slot].generation = ++mutation_generation;
-	if (mutations[free_slot].generation == 0)
-		mutations[free_slot].generation = ++mutation_generation;
+	/* Assigns a nonzero generation, by which the newest reservation is told. */
+	guard->generation = ++mutation_generation;
+	if (guard->generation == 0)
+		guard->generation = ++mutation_generation;
 
 	/* Records the mutated object or range. */
 	if (key != NULL) {
-		mutations[free_slot].key = *key;
-		mutations[free_slot].key_valid = 1;
-		mutations[free_slot].range = key_volume(key);
-		mutations[free_slot].range_valid = 1;
+		guard->key = *key;
+		guard->key_valid = 1;
+		guard->range = key_volume(key);
+		guard->range_valid = 1;
 	} else if (range != NULL) {
-		mutations[free_slot].range = *range;
-		mutations[free_slot].range_valid = 1;
+		guard->range = *range;
+		guard->range_valid = 1;
 	}
 
-	/* Hands the slot to the guard. */
-	guard->slot = free_slot;
-	guard->generation = mutations[free_slot].generation;
+	/* Puts the record at the head of the list. */
+	guard->previous = NULL;
+	guard->next = mutation_list;
+	if (mutation_list != NULL)
+		mutation_list->previous = guard;
+	mutation_list = guard;
 	guard->active = 1;
 
 out:
