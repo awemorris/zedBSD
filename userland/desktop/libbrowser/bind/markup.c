@@ -24,6 +24,7 @@
 #include "xml/dom.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 /*
@@ -355,7 +356,8 @@ bind_outer_html_set(
 	if (parent == NULL)
 		return 0;
 	if (parent->type == DOM_DOCUMENT) {
-		status = bind_throw_dom(realm, "NoModificationAllowedError", "The element's parent is the document.");
+		status = bind_throw_dom(realm, "NoModificationAllowedError",
+		    "Failed to set the 'outerHTML' property on 'Element': This element's parent is a Document, which may not be modified.");
 		return status;
 	}
 
@@ -421,7 +423,8 @@ bind_insert_adjacent_html(
 	if (position == MARKUP_BEFORE_BEGIN || position == MARKUP_AFTER_END) {
 		place = element->node.parent;
 		if (place == NULL || place->type == DOM_DOCUMENT) {
-			status = bind_throw_dom(realm, "NoModificationAllowedError", "The element has no parent.");
+			status = bind_throw_dom(realm, "NoModificationAllowedError",
+			    "Failed to execute 'insertAdjacentHTML' on 'Element': The element has no parent.");
 			return status;
 		}
 	}
@@ -1169,7 +1172,35 @@ markup_position(
 	}
 
 	/* No position. */
-	status = bind_throw_dom(realm, "SyntaxError", "The position is one of 'beforebegin', 'afterbegin', 'beforeend' and 'afterend', and another was given.");
+	{
+		struct wb_units units;
+		struct wb_buffer utf8;
+		char word_buf[64];
+		char message[256];
+		size_t length;
+
+		word_buf[0] = '\0';
+		wb_units_init(&units);
+		wb_buffer_init(&utf8);
+		if (vm_string_append_units(word, &units) == 0 &&
+		    wb_units_to_utf8(units.data, units.length, &utf8) == 0 &&
+		    utf8.length > 0U) {
+			length = utf8.length;
+			if (length >= sizeof(word_buf)) {
+				length = sizeof(word_buf) - 1U;
+				while (length > 0U && (utf8.data[length] & 0xC0U) == 0x80U)
+					length--;
+			}
+			memcpy(word_buf, utf8.data, length);
+			word_buf[length] = '\0';
+		}
+		wb_buffer_release(&utf8);
+		wb_units_release(&units);
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'insertAdjacentHTML' on 'Element': The value provided ('%s') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.",
+		    word_buf);
+		status = bind_throw_dom(realm, "SyntaxError", message);
+	}
 	return status;
 }
 

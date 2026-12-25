@@ -364,7 +364,8 @@ bind_remove_attribute_node(
 
 	/* Only an Attr of this element can be taken off it. */
 	if (attr->owner != element) {
-		status = bind_throw_dom(realm, "NotFoundError", "The attribute is not on this element.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.");
 		return status;
 	}
 

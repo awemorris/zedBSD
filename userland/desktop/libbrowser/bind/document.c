@@ -66,6 +66,7 @@ static int document_create_cdata_section(struct vm_realm *realm, vm_value this_v
 static int document_create_processing_instruction(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_made(struct vm_realm *realm, struct dom_document *document, struct dom_node *node, vm_value *result);
 static int document_require(struct vm_realm *realm, const char *operation, unsigned required, unsigned count);
+static void document_utf8_bounded(const struct vm_string *string, char *out, size_t capacity);
 static int document_refuse_data(struct vm_realm *realm, const char *operation, const char *before, const struct vm_string *text, const char *after);
 static int document_last_modified(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *document_color_body(struct dom_document *document);
@@ -306,7 +307,16 @@ bind_validate_and_extract(
 	/* A nonempty prefix cannot be bound to a missing namespace. */
 	ns = document_namespace_id(uri);
 	if (prefix != NULL && ns == DOM_NS_NONE) {
-		status = bind_throw_dom(realm, "NamespaceError", "A prefix requires a namespace.");
+		char uri_buf[96];
+		char name_buf[96];
+		char message[320];
+
+		document_utf8_bounded(uri, uri_buf, sizeof(uri_buf));
+		document_utf8_bounded(qualified, name_buf, sizeof(name_buf));
+		snprintf(message, sizeof(message),
+		    "Failed to execute '%s' on 'Document': The namespace URI provided ('%s') is not valid for the qualified name provided ('%s').",
+		    attribute ? "createAttributeNS" : "createElementNS", uri_buf, name_buf);
+		status = bind_throw_dom(realm, "NamespaceError", message);
 		return status;
 	}
 
@@ -317,7 +327,16 @@ bind_validate_and_extract(
 
 	/* A reserved XML prefix cannot name any unrelated namespace. */
 	if (xml_prefix && ns != DOM_NS_XML) {
-		status = bind_throw_dom(realm, "NamespaceError", "The xml prefix requires the XML namespace.");
+		char uri_buf[96];
+		char name_buf[96];
+		char message[320];
+
+		document_utf8_bounded(uri, uri_buf, sizeof(uri_buf));
+		document_utf8_bounded(qualified, name_buf, sizeof(name_buf));
+		snprintf(message, sizeof(message),
+		    "Failed to execute '%s' on 'Document': The namespace URI provided ('%s') is not valid for the qualified name provided ('%s').",
+		    attribute ? "createAttributeNS" : "createElementNS", uri_buf, name_buf);
+		status = bind_throw_dom(realm, "NamespaceError", message);
 		return status;
 	}
 
@@ -331,13 +350,31 @@ bind_validate_and_extract(
 
 	/* Namespace declarations cannot be represented in an unrelated namespace. */
 	if (xmlns_name && ns != DOM_NS_XMLNS) {
-		status = bind_throw_dom(realm, "NamespaceError", "The xmlns name requires the XMLNS namespace.");
+		char uri_buf[96];
+		char name_buf[96];
+		char message[320];
+
+		document_utf8_bounded(uri, uri_buf, sizeof(uri_buf));
+		document_utf8_bounded(qualified, name_buf, sizeof(name_buf));
+		snprintf(message, sizeof(message),
+		    "Failed to execute '%s' on 'Document': The namespace URI provided ('%s') is not valid for the qualified name provided ('%s').",
+		    attribute ? "createAttributeNS" : "createElementNS", uri_buf, name_buf);
+		status = bind_throw_dom(realm, "NamespaceError", message);
 		return status;
 	}
 
 	/* The XMLNS namespace is reserved exclusively for xmlns names. */
 	if (ns == DOM_NS_XMLNS && !xmlns_name) {
-		status = bind_throw_dom(realm, "NamespaceError", "The XMLNS namespace requires the xmlns name.");
+		char uri_buf[96];
+		char name_buf[96];
+		char message[320];
+
+		document_utf8_bounded(uri, uri_buf, sizeof(uri_buf));
+		document_utf8_bounded(qualified, name_buf, sizeof(name_buf));
+		snprintf(message, sizeof(message),
+		    "Failed to execute '%s' on 'Document': The namespace URI provided ('%s') is not valid for the qualified name provided ('%s').",
+		    attribute ? "createAttributeNS" : "createElementNS", uri_buf, name_buf);
+		status = bind_throw_dom(realm, "NamespaceError", message);
 		return status;
 	}
 
@@ -2603,7 +2640,14 @@ document_create_element(
 	/* Rejects malformed local names before allocating or publishing any node. */
 	valid = document_element_name_valid(name);
 	if (!valid) {
-		status = bind_throw_dom(realm, "InvalidCharacterError", "No element can be given that tag name.");
+		char name_buf[96];
+		char message[224];
+
+		document_utf8_bounded(name, name_buf, sizeof(name_buf));
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'createElement' on 'Document': The tag name provided ('%s') is not a valid name.",
+		    name_buf);
+		status = bind_throw_dom(realm, "InvalidCharacterError", message);
 		return status;
 	}
 
@@ -2654,11 +2698,15 @@ document_import_node(
 	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
+	status = document_require(realm, "adoptNode", 1U, count);
+	if (status != 0)
+		return status;
 	status = bind_argument_node(realm, js_argument(args, count, 0), &node);
 	if (status != 0)
 		return status;
 	if (node->type == DOM_DOCUMENT || dom_shadow_of(node) != NULL) {
-		status = bind_throw_dom(realm, "NotSupportedError", "The node to be imported is a document or a shadow root.");
+		status = bind_throw_dom(realm, "NotSupportedError",
+		    "Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported.");
 		return status;
 	}
 
@@ -2713,6 +2761,9 @@ document_adopt_node(
 
 	/* The document and the node, which is neither a document nor a shadow root. */
 	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = document_require(realm, "adoptNode", 1U, count);
 	if (status != 0)
 		return status;
 	status = bind_argument_node(realm, js_argument(args, count, 0), &node);
@@ -2884,7 +2935,14 @@ document_create_attribute(
 	/* A name the syntax cannot carry makes no attribute. */
 	valid = bind_attribute_local_name_valid(name);
 	if (!valid) {
-		status = bind_throw_dom(realm, "InvalidCharacterError", "The attribute name is not a valid name.");
+		char name_buf[96];
+		char message[224];
+
+		document_utf8_bounded(name, name_buf, sizeof(name_buf));
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'createAttribute' on 'Document': The localName provided ('%s') contains an invalid character.",
+		    name_buf);
+		status = bind_throw_dom(realm, "InvalidCharacterError", message);
 		return status;
 	}
 
@@ -3195,7 +3253,16 @@ document_create_comment(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_document *document;
 	int status;
+
+	/* Requires the comment data argument before creating the node. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = document_require(realm, "createComment", 1U, count);
+	if (status != 0)
+		return status;
 
 	/* A comment of the document. */
 	status = document_create_character_data(realm, this_value, DOM_COMMENT, args, count, result);
@@ -3277,7 +3344,7 @@ document_create_cdata_section(
 	/* An HTML document has no CDATA sections. */
 	if (document->content == DOM_CONTENT_HTML) {
 		status = bind_throw_dom(realm, "NotSupportedError",
-		    "Failed to execute 'createCDATASection' on 'Document': An HTML document has no CDATA sections.");
+		    "Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents.");
 		return status;
 	}
 
@@ -3423,6 +3490,40 @@ document_create_made(
 }
 
 /* Throws the TypeError of an operation of Document that was called with too few arguments. */
+/* Copies a VM string as UTF-8 into a fixed buffer, stopping on a whole UTF-8 character boundary. */
+static void
+document_utf8_bounded(
+	const struct vm_string *string,
+	char *out,
+	size_t capacity)
+{
+	struct wb_units units;
+	struct wb_buffer utf8;
+	size_t length;
+
+	if (capacity == 0U)
+		return;
+	out[0] = '\0';
+	if (string == NULL || string->length == 0U)
+		return;
+	wb_units_init(&units);
+	wb_buffer_init(&utf8);
+	if (vm_string_append_units(string, &units) == 0 &&
+	    wb_units_to_utf8(units.data, units.length, &utf8) == 0 &&
+	    utf8.length > 0U) {
+		length = utf8.length;
+		if (length >= capacity) {
+			length = capacity - 1U;
+			while (length > 0U && (utf8.data[length] & 0xC0U) == 0x80U)
+				length--;
+		}
+		memcpy(out, utf8.data, length);
+		out[length] = '\0';
+	}
+	wb_buffer_release(&utf8);
+	wb_units_release(&units);
+}
+
 static int
 document_require(
 	struct vm_realm *realm,

@@ -13,6 +13,7 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 static int text_split(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -213,7 +214,12 @@ bind_split_text(
 	/* Current characters determine bounds after the public method's reentrant conversion. */
 	text = (struct dom_character_data *)node;
 	if (offset > text->data.length) {
-		status = bind_throw_dom(realm, "IndexSizeError", "The Text split offset exceeds its length.");
+		char message[160];
+
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'splitText' on 'Text': The offset %u is larger than the Text node's length.",
+		    (unsigned)offset);
+		status = bind_throw_dom(realm, "IndexSizeError", message);
 		text_unroot(realm->heap, roots, 2);
 		return status;
 	}
@@ -689,7 +695,12 @@ text_replace_checked(
 
 	/* Conversions may have changed the node, so the bounds are those of now. */
 	if (offset > text->data.length) {
-		status = bind_throw_dom(realm, "IndexSizeError", "The offset exceeds the length of the data.");
+		char message[160];
+
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'substringData' on 'CharacterData': The offset %u is greater than the node's length (%lu).",
+		    (unsigned)offset, (unsigned long)text->data.length);
+		status = bind_throw_dom(realm, "IndexSizeError", message);
 		return status;
 	}
 
@@ -880,7 +891,12 @@ text_substring_data(
 
 	/* Conversions may have changed the node, so the bounds are those of now. */
 	if (offset > text->data.length) {
-		status = bind_throw_dom(realm, "IndexSizeError", "The offset exceeds the length of the data.");
+		char message[160];
+
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'substringData' on 'CharacterData': The offset %u is greater than the node's length (%lu).",
+		    (unsigned)offset, (unsigned long)text->data.length);
+		status = bind_throw_dom(realm, "IndexSizeError", message);
 		return status;
 	}
 

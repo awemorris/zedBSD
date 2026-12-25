@@ -1671,9 +1671,15 @@ node_append_child(
 	status = bind_this_node(realm, this_value, &parent);
 	if (status != 0)
 		return status;
-	status = bind_argument_node(realm, js_argument(args, count, 0), &child);
-	if (status != 0)
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'appendChild' on 'Node': 1 argument required, but only 0 present.");
 		return status;
+	}
+	child = bind_node_of(args[0]);
+	if (child == NULL) {
+		status = vm_throw_type_error(realm, "Failed to execute 'appendChild' on 'Node': parameter 1 is not of type 'Node'.");
+		return status;
+	}
 
 	/* The insertion at the end. */
 	status = bind_insert(realm, parent, child, NULL);
@@ -1704,9 +1710,20 @@ node_insert_before(
 	status = bind_this_node(realm, this_value, &parent);
 	if (status != 0)
 		return status;
-	status = bind_argument_node(realm, js_argument(args, count, 0), &child);
-	if (status != 0)
+	if (count < 2U) {
+		char message[128];
+
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'insertBefore' on 'Node': 2 arguments required, but only %u present.",
+		    count);
+		status = vm_throw_type_error(realm, message);
 		return status;
+	}
+	child = bind_node_of(args[0]);
+	if (child == NULL) {
+		status = vm_throw_type_error(realm, "Failed to execute 'insertBefore' on 'Node': parameter 1 is not of type 'Node'.");
+		return status;
+	}
 
 	/* The reference child: null (or undefined) is the end. */
 	reference = NULL;
@@ -1745,13 +1762,20 @@ node_remove_child(
 	status = bind_this_node(realm, this_value, &parent);
 	if (status != 0)
 		return status;
-	status = bind_argument_node(realm, js_argument(args, count, 0), &child);
-	if (status != 0)
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'removeChild' on 'Node': 1 argument required, but only 0 present.");
 		return status;
+	}
+	child = bind_node_of(args[0]);
+	if (child == NULL) {
+		status = vm_throw_type_error(realm, "Failed to execute 'removeChild' on 'Node': parameter 1 is not of type 'Node'.");
+		return status;
+	}
 
 	/* It must be the parent's child. */
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be removed, and the node given is not one.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node.");
 		return status;
 	}
 
@@ -1760,7 +1784,8 @@ node_remove_child(
 	if (status != 0)
 		return status;
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be removed, and the node given is not one.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node.");
 		return status;
 	}
 
@@ -1802,7 +1827,8 @@ node_replace_child(
 
 	/* The child must be the parent's. */
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be replaced, and the node given is not one.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'replaceChild' on 'Node': The node to be replaced is not a child of this node.");
 		return status;
 	}
 
@@ -1824,7 +1850,8 @@ node_replace_child(
 	if (status != 0)
 		return status;
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be replaced, and the node given is not one.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'replaceChild' on 'Node': The node to be replaced is not a child of this node.");
 		return status;
 	}
 

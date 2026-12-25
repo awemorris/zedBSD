@@ -109,13 +109,15 @@ insertion_validate(
 	/* Cycles, also through a shadow host or a template, are refused before testing whether the reference belongs to the parent. */
 	ancestor = dom_is_host_including_inclusive_ancestor(node, parent);
 	if (ancestor) {
-		error = bind_throw_dom(realm, "HierarchyRequestError", "The new child contains the parent.");
+		error = bind_throw_dom(realm, "HierarchyRequestError",
+		    "Failed to execute 'appendChild' on 'Node': The new child element contains the parent.");
 		return error;
 	}
 
 	/* A foreign reference cannot identify an insertion position. */
 	if (reference != NULL && reference->parent != parent) {
-		error = bind_throw_dom(realm, "NotFoundError", "The insertion reference is not a child of the parent.");
+		error = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
 		return error;
 	}
 
