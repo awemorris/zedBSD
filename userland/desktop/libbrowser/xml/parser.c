@@ -50,6 +50,7 @@ struct xml_parser {
 	struct xml_entity *entity_buckets[XML_ENTITY_BUCKETS];
 	size_t entity_expanded;
 	size_t entity_expansions;
+	struct wb_units text_buf;
 };
 
 static int xml_decode(struct wb_units *units, const unsigned char *bytes, size_t length);
@@ -81,6 +82,7 @@ static int xml_namespace_lookup(struct xml_parser *parser, struct xml_node *node
 static int xml_namespaces(struct xml_parser *parser, struct xml_node *node);
 static int xml_start(struct xml_parser *parser);
 static int xml_end(struct xml_parser *parser);
+static int xml_text_flush(struct xml_parser *parser);
 static int xml_text(struct xml_parser *parser);
 static int xml_delimited(struct xml_parser *parser, int type, const char *ending);
 static int xml_instruction(struct xml_parser *parser);
@@ -162,17 +164,24 @@ xml_document_parse_flags(
 	parser.document = made;
 	parser.open = &made->node;
 	parser.flags = flags;
+	wb_units_init(&parser.text_buf);
 	status = xml_parse_tree(&parser);
 	if (status != 0) {
-		error->offset = parser.offset;
-		error->status = status;
 		if ((flags & XML_PARSE_PARTIAL) != 0U && status != ENOMEM) {
+			(void)xml_text_flush(&parser);
+			wb_units_release(&parser.text_buf);
+			error->offset = parser.offset;
+			error->status = status;
 			*document = made;
 		} else {
+			wb_units_release(&parser.text_buf);
+			error->offset = parser.offset;
+			error->status = status;
 			xml_document_destroy(made);
 		}
 		return status;
 	}
+	wb_units_release(&parser.text_buf);
 
 	/* Succeeded: every input byte, matching tag and namespace constraint was accepted before publication. */
 	*document = made;
@@ -1166,6 +1175,14 @@ xml_node_create(
 {
 	struct xml_node *made;
 	struct xml_node *parent;
+	int status;
+
+	/* Any accumulated character data precedes a new markup node under the current element. */
+	if (type != XML_TEXT && parser->text_buf.length > 0U) {
+		status = xml_text_flush(parser);
+		if (status != 0)
+			return status;
+	}
 
 	/* Native node and attribute records share one finite allocation bound. */
 	*out = NULL;
@@ -1539,6 +1556,11 @@ xml_end(
 	if (!same)
 		return EINVAL;
 
+	/* Flushes any accumulated text into this element before returning to its parent. */
+	status = xml_text_flush(parser);
+	if (status != 0)
+		return status;
+
 	/* Namespace scope returns to the actual parent only after a complete matching end tag. */
 	parser->offset++;
 	parser->open = parser->open->parent;
@@ -1548,13 +1570,28 @@ xml_end(
 	return 0;
 }
 
-/* Emits genuine character data while rejecting references or non-whitespace outside the root. */
+/* Flushes any accumulated character data into one Text node under the current open element. */
+static int
+xml_text_flush(
+	struct xml_parser *parser)
+{
+	struct xml_node *node;
+	int status;
+
+	if (parser->text_buf.length == 0U)
+		return 0;
+	status = xml_node_create(parser, XML_TEXT, &node);
+	if (status == 0)
+		status = xml_copy(parser->document, &parser->text_buf, &node->value);
+	parser->text_buf.length = 0;
+	return status;
+}
+
+/* Accumulates character data into parser->text_buf so adjacent entity text coalesces in O(N). */
 static int
 xml_text(
 	struct xml_parser *parser)
 {
-	struct wb_units units;
-	struct xml_node *node;
 	uint16_t unit;
 	int space;
 	int forbidden;
@@ -1576,8 +1613,7 @@ xml_text(
 		return 0;
 	}
 
-	/* Actual element character data expands references into independently owned immutable values. */
-	wb_units_init(&units);
+	/* Actual element character data appends directly into the parser's shared text buffer. */
 	status = 0;
 	while (parser->offset < parser->document->input.length) {
 		unit = parser->document->input.data[parser->offset];
@@ -1594,20 +1630,12 @@ xml_text(
 			struct xml_entity *deferred;
 
 			deferred = NULL;
-			status = xml_reference(parser, &units, 0, &deferred);
-			if (status == 0 && deferred != NULL) {
-				if (units.length > 0U) {
-					status = xml_node_create(parser, XML_TEXT, &node);
-					if (status == 0)
-						status = xml_copy(parser->document, &units, &node->value);
-					units.length = 0;
-				}
-				if (status == 0)
-					status = xml_entity_parse_content(parser, deferred);
-			}
+			status = xml_reference(parser, &parser->text_buf, 0, &deferred);
+			if (status == 0 && deferred != NULL)
+				status = xml_entity_parse_content(parser, deferred);
 		} else {
 			parser->offset++;
-			status = wb_units_append(&units, &unit, 1U);
+			status = wb_units_append(&parser->text_buf, &unit, 1U);
 		}
 
 		/* A failed data operation stops normal processing immediately. */
@@ -1615,15 +1643,7 @@ xml_text(
 			break;
 	}
 
-	/* Only complete accepted character data contributes a native Text record. */
-	if (status == 0 && units.length > 0U) {
-		status = xml_node_create(parser, XML_TEXT, &node);
-		if (status == 0)
-			status = xml_copy(parser->document, &units, &node->value);
-	}
-	wb_units_release(&units);
-
-	/* Succeeded or failed: normal processing never retains a temporary growable value. */
+	/* Succeeded or failed: pending text stays buffered until markup or element end flushes it. */
 	return status;
 }
 
