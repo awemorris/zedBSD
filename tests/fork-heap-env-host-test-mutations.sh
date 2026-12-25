@@ -42,15 +42,31 @@ run_mutant() {
 
 # M1: Do not acquire heap_lock in __pthread_fork_prepare.
 run_mutant "M1" "prepare skips heap_lock" \
-	's/word_lock\(&environment_lock\);\n\tword_lock\(&heap_lock\);/word_lock(\&environment_lock);\n\t\/* heap_lock omitted *\//'
+	's/(word_lock\(&environment_lock\);\n)\t\tword_lock\(&heap_lock\);\n/$1/'
 
 # M2: Reverse lock order in prepare (heap_lock before environment_lock).
 run_mutant "M2" "prepare reverses heap and environment lock order" \
-	's/word_lock\(&environment_lock\);\n\tword_lock\(&heap_lock\);/word_lock(\&heap_lock);\n\tword_lock(\&environment_lock);/'
+	's/word_lock\(&environment_lock\);\n\t\tword_lock\(&heap_lock\);/word_lock(&heap_lock);\n\t\tword_lock(&environment_lock);/'
 
 # M3: Parent forgets to unlock heap_lock.
 run_mutant "M3" "parent forgets to release heap_lock" \
-	's/word_unlock\(&heap_lock\);\n\tword_unlock\(&environment_lock\);/\/* heap_lock unlock omitted *\/\n\tword_unlock(\&environment_lock);/'
+	's/word_unlock\(&heap_lock\);\n(\t\tword_unlock\(&environment_lock\);)/$1/'
+
+# M4: A process without threads takes the locks too.
+run_mutant "M4" "prepare takes the locks without threads" \
+	's/atfork_heap_held = __atomic_load_n\(&threads_created, __ATOMIC_ACQUIRE\);/atfork_heap_held = __atomic_load_n(&threads_created, __ATOMIC_ACQUIRE) | 1U;/'
+
+# M5: The parent gives back locks that prepare did not take.
+run_mutant "M5" "parent always releases" \
+	's/if \(atfork_heap_held != 0\) \{\n\t\tword_unlock/if (atfork_heap_held != 0 || 1) {\n\t\tword_unlock/'
+
+# M6, M7: The child leaves a lock held.
+run_mutant "M6" "child keeps heap_lock" 's/\n\theap_lock = 0;//'
+run_mutant "M7" "child keeps environment_lock" 's/\n\tenvironment_lock = 0;//'
+
+# M8: The child frees the heap lock only after the loader hook.
+run_mutant "M8" "child frees heap_lock after the loader hook" \
+	's/\n\theap_lock = 0;(.*?RTLD_CALL\(fork_child\)\(\);)/$1\n\theap_lock = 0;/s'
 
 if [ "$failed" -ne 0 ]; then
 	echo "fork-heap-env-host-test-mutations: FAIL ($failed)"

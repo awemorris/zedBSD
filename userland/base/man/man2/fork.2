@@ -36,6 +36,17 @@ runs the handlers registered with
 .BR pthread_atfork ,
 and holds the library's internal locks across the copy, so the child can
 continue to use the library.
+In a program with more than one thread, a signal handler must not call
+.BR fork :
+if the signal interrupted
+.BR malloc (3)
+or
+.BR setenv (3),
+the call would wait for a lock that its own thread holds.
+Such a handler calls
+.B _Fork
+instead.
+.PP
 .B _Fork
 does none of this.
 It only creates the process, and after it the child may call only

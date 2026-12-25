@@ -86,6 +86,8 @@ static volatile uint32_t system_lock;
 static struct atfork_handler atfork_handlers[ATFORK_MAX];
 static unsigned atfork_count;
 static unsigned atfork_active_count;
+static unsigned atfork_heap_held;
+static volatile uint32_t threads_created = 1U;
 static struct pthread_tcb main_tcb;
 static struct pthread_tcb *tcb_list;
 
@@ -157,6 +159,7 @@ static void cb_atfork_child(void);
 static int test_stress_concurrent_forks(unsigned fork_count);
 static int test_atfork_and_failed_fork(void);
 static int test_guards_and_lock_order(void);
+static int test_single_thread_handler_fork(void);
 static int run_benchmark(void);
 
 #define RTLD_CALL(name) (__rtld_##name)
@@ -950,6 +953,52 @@ test_guards_and_lock_order(
 	return 0;
 }
 
+/*
+ * A process that never created a thread forks while it holds both locks, as a
+ * signal handler that interrupted malloc() under setenv() does.  The fork must
+ * not wait for them, the parent must leave them held and the child must find
+ * them free.
+ */
+static int
+test_single_thread_handler_fork(
+	void)
+{
+	pid_t pid;
+	int status;
+	int failures;
+
+	failures = 0;
+	atfork_count = 0;
+	threads_created = 0;
+	environment_lock = 1U;
+	heap_lock = 1U;
+
+	/* A fork that waits for its own lock ends the test here. */
+	(void)alarm(10U);
+	pid = zb_fork();
+	if (pid == 0)
+		_exit(heap_lock == 0U && environment_lock == 0U && system_lock == 0U ? 0 : 1);
+	(void)alarm(0U);
+	(void)waitpid(pid, &status, 0);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		fprintf(stderr, "FAIL single: child found a lock held (status=%d)\n", status);
+		failures = 1;
+	}
+
+	/* A failed fork leaves them as they were too. */
+	(void)zb_fork_failing();
+	if (heap_lock != 1U || environment_lock != 1U || system_lock != 0U || atfork_lock != 0U) {
+		fprintf(stderr, "FAIL single: parent changed the locks (heap=%u env=%u sys=%u atfork=%u)\n",
+			heap_lock, environment_lock, system_lock, atfork_lock);
+		failures = 1;
+	}
+
+	environment_lock = 0;
+	heap_lock = 0;
+	threads_created = 1U;
+	return failures;
+}
+
 /* Test 3: single-thread fork latency + other thread malloc wait during 512 MiB heap fork. */
 static int
 run_benchmark(
@@ -1048,6 +1097,7 @@ main(
 	failures = 0;
 	failures += test_guards_and_lock_order();
 	failures += test_atfork_and_failed_fork();
+	failures += test_single_thread_handler_fork();
 	failures += test_stress_concurrent_forks(forks);
 
 	if (failures != 0) {
