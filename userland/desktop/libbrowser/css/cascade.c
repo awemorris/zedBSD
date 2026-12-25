@@ -632,6 +632,9 @@ struct cascade_work {
 	const struct dom_node *apply_tree;
 	/* While the animations are applied: the properties an !important declaration sets, by cascade_animation_key (NULL: none). */
 	const unsigned char *animation_held;
+	/* While the animations are applied: the sorted matches of the element being styled, for revert in keyframes. */
+	const struct cascade_match *animation_matches;
+	size_t animation_match_count;
 	/* The custom property declarations the animations of the element being styled show now (the cascade is computed again with them), and whether that second computation runs. */
 	const struct css_declaration *anim_customs[CASCADE_ANIM_CUSTOMS];
 	int anim_custom_count;
@@ -1177,6 +1180,31 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 	{ NULL, NULL }
 };
 
+/* A <ul>'s legacy type attribute. */
+static const struct cascade_hint_keyword cascade_ul_type[] = {
+	{ "disc", "list-style-type:disc;" },
+	{ "circle", "list-style-type:circle;" },
+	{ "square", "list-style-type:square;" },
+	{ "none", "list-style-type:none;" },
+	{ NULL, NULL }
+};
+
+/* An <ol>'s legacy type attribute (only decimal is supported here). */
+static const struct cascade_hint_keyword cascade_ol_type[] = {
+	{ "1", "list-style-type:decimal;" },
+	{ NULL, NULL }
+};
+
+/* An <li>'s legacy type attribute. */
+static const struct cascade_hint_keyword cascade_li_type[] = {
+	{ "1", "list-style-type:decimal;" },
+	{ "disc", "list-style-type:disc;" },
+	{ "circle", "list-style-type:circle;" },
+	{ "square", "list-style-type:square;" },
+	{ "none", "list-style-type:none;" },
+	{ NULL, NULL }
+};
+
 /* How the bare numbers of an SVG presentation attribute are read: as the CSS parser reads them, as one length in pixels, or as transform-origin's lengths in pixels. */
 #define CASCADE_SVG_VALUE	0
 #define CASCADE_SVG_LENGTH	1
@@ -1227,6 +1255,9 @@ static int cascade_svg_default(struct css_engine *engine, const struct dom_eleme
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_pixel_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_font_size(struct wb_units *units, const struct vm_string *value);
+static const struct dom_element *cascade_cell_table(const struct dom_element *element);
 static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
 static int cascade_svg_transform_has_units(const char *text);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -1407,11 +1438,13 @@ static int cascade_required(const struct dom_element *element, int *required);
 static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static void cascade_gauge_size(const struct dom_element *element, struct css_style *style, const struct cascade_match *matches, size_t count);
+static int cascade_auto_direction_control(const struct dom_element *element);
 static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static void cascade_blockify_part(struct css_style *style);
 static void cascade_inlinify(struct css_style *style);
+static void cascade_clamp_box(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
@@ -1583,6 +1616,7 @@ static int cascade_animation_group(int property);
 static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
+static void cascade_animation_apply_decl(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
 static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
 static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
@@ -2032,9 +2066,13 @@ cascade_trees_group(
 			unscoped++;
 			continue;
 		}
+
+		/* The tree's place in the table, or a free one. */
 		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
 		while (made[place].count != 0 && made[place].scope != sheets[index].scope)
 			place = (place + 1U) & (size - 1U);
+
+		/* One sheet more of the tree. */
 		made[place].scope = sheets[index].scope;
 		made[place].count++;
 	}
@@ -2054,9 +2092,13 @@ cascade_trees_group(
 			unscoped++;
 			continue;
 		}
+
+		/* The tree's place, made in the first pass. */
 		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
 		while (made[place].scope != sheets[index].scope || made[place].count == 0)
 			place = (place + 1U) & (size - 1U);
+
+		/* The number goes at the end of the tree's list. */
 		list[made[place].start + made[place].filled] = index;
 		made[place].filled++;
 	}
@@ -2282,6 +2324,7 @@ cascade_numbers_move(
 	/* The @property rules name their sheet's place. */
 	registrations = engine->registry.items;
 	for (index = 0; index < engine->registry.count; index++) {
+		/* One of the moved sheet's. */
 		if (registrations[index].sheet == from)
 			registrations[index].sheet = to;
 	}
@@ -2289,6 +2332,7 @@ cascade_numbers_move(
 	/* A sheet with layers names the first place added since it. */
 	layered = engine->layered.items;
 	for (index = 0; index < engine->layered.count; index++) {
+		/* One at the moved place. */
 		if (layered[index].place == from)
 			layered[index].place = to;
 	}
@@ -2315,8 +2359,12 @@ css_engine_remove_scopes(
 	/* The lanes read the list. */
 	if (engine->lanes_open != 0U)
 		return EBUSY;
+
+	/* So does a shared engine. */
 	if (engine->lanes_lock != NULL)
 		return EBUSY;
+
+	/* No tree to take out. */
 	if (count == 0)
 		return 0;
 
@@ -2327,8 +2375,11 @@ css_engine_remove_scopes(
 
 	/* Marks the trees whose sheets go (the document's own never do). */
 	for (index = 0; index < count; index++) {
+		/* The document's own sheets stay. */
 		if (scopes[index] == NULL)
 			continue;
+
+		/* A tree with no sheets has nothing to take out. */
 		tree = cascade_trees_find(engine, scopes[index]);
 		if (tree != NULL)
 			engine->trees[tree - engine->trees].removing = 1;
@@ -2339,20 +2390,26 @@ css_engine_remove_scopes(
 	total = engine->sheets.count;
 	kept = 0;
 	for (index = 0; index < total; index++) {
+		/* The numbers of the sheet follow it to its new place. */
 		if (kept != index)
 			cascade_numbers_move(engine, index, kept);
 
 		/* A tree's sheet goes; the others close up. */
 		removed = 0;
 		if (sheets[index].scope != NULL) {
+			/* Whether its tree was marked. */
 			tree = cascade_trees_find(engine, sheets[index].scope);
 			if (tree != NULL && tree->removing)
 				removed = 1;
 		}
+
+		/* A removed sheet is let go and leaves no place. */
 		if (removed) {
 			cascade_held_drop(engine, sheets[index].sheet);
 			continue;
 		}
+
+		/* A sheet kept takes the next place. */
 		sheets[kept] = sheets[index];
 		kept++;
 	}
@@ -2360,6 +2417,8 @@ css_engine_remove_scopes(
 	/* A place past the last sheet. */
 	if (kept != total)
 		cascade_numbers_move(engine, total, kept);
+
+	/* The list is as long as what was kept. */
 	engine->sheets.count = kept;
 
 	/* What was made of the list is made again, and no style is shared with one made of it. */
@@ -2551,6 +2610,7 @@ css_engine_add_layered(
 		engine->share_epoch++;
 		error = wb_vector_push(&engine->sheets, &entry);
 	}
+
 	/* Its @property rules; a sheet they could not be noted of leaves the list again. */
 	if (error == 0) {
 		error = cascade_registry_add(engine);
@@ -4401,6 +4461,10 @@ css_style_display(
 	if (style->display_root)
 		display |= CSS_DISPLAY_ROOT;
 
+	/* A -webkit-box, whether or not its line clamp applies. */
+	if (style->legacy_box != CSS_LEGACY_BOX_NONE)
+		display |= CSS_DISPLAY_LEGACY_BOX;
+
 	/* A ruby container, or an annotation. */
 	if (style->ruby == CSS_RUBY_CONTAINER)
 		display |= CSS_DISPLAY_RUBY;
@@ -4420,12 +4484,17 @@ css_style_display_set(
 	int display)
 {
 	/* The display without the flags. */
-	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT);
+	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT | CSS_DISPLAY_LEGACY_BOX);
 
 	/* Whether its inner type is flow-root. */
 	style->display_root = 0;
 	if ((display & CSS_DISPLAY_ROOT) != 0)
 		style->display_root = 1;
+
+	/* Whether it is -webkit-box (the line clamp is decided once the other properties are known). */
+	style->legacy_box = CSS_LEGACY_BOX_NONE;
+	if ((display & CSS_DISPLAY_LEGACY_BOX) != 0)
+		style->legacy_box = CSS_LEGACY_BOX_PLAIN;
 
 	/* Whether it is a ruby container, or an annotation. */
 	style->ruby = CSS_RUBY_NONE;
@@ -6460,6 +6529,9 @@ cascade_compute(
 	float root_zoom;
 	float root_line;
 	float root_line_had;
+	struct css_length zoom_ratio;
+	float basis_zoom;
+	float zoom_factor;
 	uint64_t mark;
 	uint64_t now;
 	size_t index;
@@ -6647,9 +6719,21 @@ cascade_compute(
 	/* The zoom: the winning declaration's factor, and the product with the ancestors'. */
 	engine->work.zoom_rel = 1.0f;
 	for (index = 0; index < list.count; index++) {
-		if (matches[index].declaration->property == CSS_PROP_ZOOM &&
-		    matches[index].declaration->value.kind != CSS_VALUE_INHERIT && matches[index].declaration->value.number > 0.0f)
+		if (matches[index].declaration->property != CSS_PROP_ZOOM ||
+		    matches[index].declaration->value.kind == CSS_VALUE_INHERIT)
+			continue;
+		if (matches[index].declaration->value.kind == CSS_VALUE_LENGTH &&
+		    matches[index].declaration->value.unit == CSS_DUNIT_CALC &&
+		    matches[index].declaration->value.calc != NULL) {
+			basis_zoom = parent != NULL ? parent->zoom_eff : engine->base_zoom;
+			engine->work.zoom_eff = basis_zoom;
+			zoom_ratio = cascade_calc_top(engine, matches[index].declaration->value.calc, style->font_size, 0.0f);
+			zoom_factor = basis_zoom != 0.0f ? zoom_ratio.value / basis_zoom : zoom_ratio.value;
+			if (!isnan(zoom_factor) && zoom_factor > 0.0f)
+				engine->work.zoom_rel = zoom_factor;
+		} else if (matches[index].declaration->value.number > 0.0f) {
 			engine->work.zoom_rel = matches[index].declaration->value.number;
+		}
 	}
 	engine->work.zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->work.zoom_rel;
 	style->zoom_eff = engine->work.zoom_eff;
@@ -6927,10 +7011,6 @@ cascade_compute(
 	if (((1 << pseudo) & CASCADE_PSEUDO_VALUE) != 0)
 		cascade_gauge_size(element, style, matches, list.count);
 
-	/* The lists are no longer needed. */
-	wb_vector_release(&list);
-	wb_arena_release(&scratch);
-
 	/* A side of no style (none or hidden) has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
 		style->border_width_cascaded[side] = style->border_width[side];
@@ -6949,6 +7029,8 @@ cascade_compute(
 	/* The opacity and filters an @keyframes animation gives; the style keeps which properties the animations leave. */
 	memcpy(style->animation_held, held, sizeof(held));
 	engine->work.animation_held = any_held ? held : NULL;
+	engine->work.animation_matches = matches;
+	engine->work.animation_match_count = list.count;
 
 	/*
 	 * The animations start from the size the element shows without them (when the cascade is made again, the one the motions left)
@@ -6963,6 +7045,12 @@ cascade_compute(
 	cascade_animation(engine, element, style, parent, pseudo);
 	engine->work.font_parent_shown = 0;
 	engine->work.animation_held = NULL;
+	engine->work.animation_matches = NULL;
+	engine->work.animation_match_count = 0U;
+
+	/* The match list and scratch arena are no longer needed. */
+	wb_vector_release(&list);
+	wb_arena_release(&scratch);
 
 	/*
 	 * A size an animation gives is the one shown and the one the transitions compare (it follows the size the parent shows); without
@@ -7057,6 +7145,9 @@ cascade_compute(
 	    style->position != CSS_POSITION_ABSOLUTE && style->position != CSS_POSITION_FIXED)
 		cascade_inlinify(style);
 
+	/* A vertical -webkit-box with a line clamp shows only its first lines. */
+	cascade_clamp_box(style);
+
 	/* A progress bar or a meter that would be an inline box is an inline block (unless its appearance is none), and one with no box of its own is not shown. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
@@ -7064,6 +7155,32 @@ cascade_compute(
 			style->display = CSS_DISPLAY_INLINE_BLOCK;
 		else if (style->display == CSS_DISPLAY_CONTENTS)
 			style->display = CSS_DISPLAY_NONE;
+	}
+
+	/* A form control with native appearance computes inline and table-internal displays to inline-block and list-item to block (not a file or an image input, nor a ruby). */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
+	    style->appearance != CSS_APPEARANCE_NONE && style->ruby == CSS_RUBY_NONE &&
+	    (element->tag == DOM_TAG_BUTTON ||
+	     (element->tag == DOM_TAG_INPUT && dom_input_type(element) != DOM_INPUT_FILE && dom_input_type(element) != DOM_INPUT_IMAGE) ||
+	     element->tag == DOM_TAG_SELECT || element->tag == DOM_TAG_TEXTAREA)) {
+		if (style->display == CSS_DISPLAY_INLINE ||
+		    style->display == CSS_DISPLAY_INLINE_TABLE ||
+		    style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
+		    style->display == CSS_DISPLAY_TABLE_ROW ||
+		    style->display == CSS_DISPLAY_TABLE_CELL ||
+		    style->display == CSS_DISPLAY_TABLE_COLUMN ||
+		    style->display == CSS_DISPLAY_TABLE_CAPTION)
+			style->display = CSS_DISPLAY_INLINE_BLOCK;
+		else if (style->display == CSS_DISPLAY_LIST_ITEM)
+			style->display = CSS_DISPLAY_BLOCK;
+	}
+
+	/* A textarea's visible overflow computes to auto on each axis. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA) {
+		if (style->overflow_x == CSS_OVERFLOW_VISIBLE)
+			style->overflow_x = CSS_OVERFLOW_AUTO;
+		if (style->overflow_y == CSS_OVERFLOW_VISIBLE)
+			style->overflow_y = CSS_OVERFLOW_AUTO;
 	}
 
 	/* A horizontal cell of a vertical table is not laid out in a flow of its own (the table lays its cells out in its own). */
@@ -7196,6 +7313,27 @@ cascade_inlinify(
 	default:
 		break;
 	}
+}
+
+/* Makes a vertical -webkit-box with a line clamp one that clamps: a block then has a formatting context of its own. */
+static void
+cascade_clamp_box(
+	struct css_style *style)
+{
+	/* Only a -webkit-box stacked vertically with a count of lines clamps. */
+	if (style->legacy_box != CSS_LEGACY_BOX_PLAIN)
+		return;
+	if (style->box_orient != CSS_BOX_ORIENT_VERTICAL)
+		return;
+	if (style->line_clamp <= 0)
+		return;
+
+	/* A block or an inline block, as -webkit-box and -webkit-inline-box are. */
+	if (style->display != CSS_DISPLAY_BLOCK && style->display != CSS_DISPLAY_INLINE_BLOCK)
+		return;
+	style->legacy_box = CSS_LEGACY_BOX_CLAMPS;
+	if (style->display == CSS_DISPLAY_BLOCK)
+		style->display_root = 1;
 }
 
 /*
@@ -8380,9 +8518,44 @@ cascade_text_direction(
 	return CASCADE_DIR_NONE;
 }
 
+/* Tells whether an element is an auto-directionality form-associated element. */
+static int
+cascade_auto_direction_control(
+	const struct dom_element *element)
+{
+	int type;
+
+	/* Only HTML textarea and specific input states determine auto direction from their value. */
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_TEXTAREA)
+		return 1;
+	if (element->tag != DOM_TAG_INPUT)
+		return 0;
+
+	/* Checks whether the input state belongs to the HTML auto-directionality list. */
+	type = dom_input_type(element);
+	switch (type) {
+	case DOM_INPUT_HIDDEN:
+	case DOM_INPUT_TEXT:
+	case DOM_INPUT_SEARCH:
+	case DOM_INPUT_TEL:
+	case DOM_INPUT_URL:
+	case DOM_INPUT_EMAIL:
+	case DOM_INPUT_PASSWORD:
+	case DOM_INPUT_SUBMIT:
+	case DOM_INPUT_RESET:
+	case DOM_INPUT_BUTTON:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 /*
- * The direction an element with an auto direction takes: that of the first strong character of its text, the text of the elements
- * with a direction of their own and of the script, style and textarea elements left out; left to right when there is none.
+ * The direction an element with an auto direction takes: the current value of an auto-directionality form-associated element,
+ * or otherwise the first strong character of its text, the text of the elements with a direction of their own and of the
+ * script, style and textarea elements left out; left to right when there is none.
  */
 static int
 cascade_auto_direction(
@@ -8390,7 +8563,26 @@ cascade_auto_direction(
 {
 	const struct dom_node *root;
 	const struct dom_node *node;
+	struct wb_units value;
+	int is_control;
+	int error;
 	int direction;
+
+	/* Reads the control's current value for auto-directionality form-associated elements. */
+	is_control = cascade_auto_direction_control(element);
+	if (is_control) {
+		wb_units_init(&value);
+		error = dom_control_value((struct dom_element *)element, &value);
+		direction = CASCADE_DIR_NONE;
+		if (error == 0 && value.length != 0)
+			direction = cascade_text_direction(&value);
+		wb_units_release(&value);
+		if (direction != CASCADE_DIR_NONE)
+			return direction;
+
+		/* Empty values and values with no strong characters default to left to right. */
+		return CASCADE_DIR_LTR;
+	}
 
 	root = &element->node;
 	node = root->first_child;
@@ -8605,6 +8797,7 @@ cascade_presentational(
 	struct wb_arena *scratch)
 {
 	const struct vm_string *value;
+	const struct dom_element *owner_table;
 	struct wb_units units;
 	int table;
 	int cell;
@@ -8667,6 +8860,16 @@ cascade_presentational(
 			error = cascade_hint_length(&units, "border-spacing", value);
 	}
 
+	/* cellpadding on a table sets the padding of its own cells, not those of nested tables. */
+	if (error == 0 && cell) {
+		owner_table = cascade_cell_table(element);
+		if (owner_table != NULL) {
+			value = dom_attribute_ascii(owner_table, "cellpadding");
+			if (value != NULL)
+				error = cascade_hint_pixel_length(&units, "padding", value);
+		}
+	}
+
 	/* border is the width of the table's border: a pixel when it gives no number. */
 	if (error == 0 && table) {
 		value = dom_attribute_ascii(element, "border");
@@ -8696,6 +8899,25 @@ cascade_presentational(
 	value = cascade_html_attribute(element, "color");
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
+
+	/* Legacy font size and face map to font-size and font-family. */
+	value = cascade_html_attribute(element, "size");
+	if (error == 0 && font && value != NULL)
+		error = cascade_hint_font_size(&units, value);
+	value = cascade_html_attribute(element, "face");
+	if (error == 0 && font && value != NULL)
+		error = cascade_hint_value(&units, "font-family", value);
+
+	/* Legacy list type attributes map to list-style-type. */
+	value = cascade_html_attribute(element, "type");
+	if (error == 0 && value != NULL) {
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_UL))
+			error = cascade_hint_keywords(&units, value, cascade_ul_type);
+		else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OL))
+			error = cascade_hint_keywords(&units, value, cascade_ol_type);
+		else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI))
+			error = cascade_hint_keywords(&units, value, cascade_li_type);
+	}
 
 	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor, stop and overflow attributes are presentation attributes: declarations of specificity zero (found in one pass over its attributes, made in the table's order). */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
@@ -9205,6 +9427,158 @@ cascade_hint_length(
 		error = cascade_hint_ascii(units, "px;");
 
 	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/* Finds the HTML table that directly owns a td or th cell, or NULL if none. */
+static const struct dom_element *
+cascade_cell_table(
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+
+	/* A cell belongs to a table through its parent row and an optional row group. */
+	parent = element->node.parent;
+	if (parent == NULL || !dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TR))
+		return NULL;
+	parent = parent->parent;
+	if (parent != NULL &&
+	    (dom_element_is(parent, DOM_NS_HTML, DOM_TAG_THEAD) ||
+	     dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TBODY) ||
+	     dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TFOOT)))
+		parent = parent->parent;
+	if (parent == NULL || !dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TABLE))
+		return NULL;
+
+	/* Returns the owning table element. */
+	return (const struct dom_element *)parent;
+}
+
+/* Appends an HTML pixel-length attribute such as cellpadding; an empty value makes none, one without a number is 0px, and what follows the integer is ignored. */
+static int
+cascade_hint_pixel_length(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		index++;
+	}
+
+	if (index == value->length)
+		return 0;
+
+	/* Collects the leading decimal digits, after a plus sign. */
+	if (vm_string_at(value, index) == '+')
+		index++;
+	first = index;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		index++;
+	}
+	last = index;
+
+	/* Writes the declaration in pixels, using 0px when no leading digits were present. */
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	if (error == 0 && last == first) {
+		error = cascade_hint_ascii(units, "0px;");
+		return error;
+	}
+	for (index = first; index < last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
+
+	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/* Appends a font-size keyword declaration parsed from a legacy <font size> attribute. */
+static int
+cascade_hint_font_size(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	static const char *const sizes[7] = {
+		"font-size:x-small;",
+		"font-size:small;",
+		"font-size:medium;",
+		"font-size:large;",
+		"font-size:x-large;",
+		"font-size:xx-large;",
+		"font-size:xxx-large;"
+	};
+	size_t index;
+	uint16_t unit;
+	int mode;
+	int number;
+	int digits;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		index++;
+	}
+	if (index == value->length)
+		return 0;
+
+	/* Reads an optional relative sign. */
+	mode = 0;
+	unit = vm_string_at(value, index);
+	if (unit == '+') {
+		mode = 1;
+		index++;
+	} else if (unit == '-') {
+		mode = -1;
+		index++;
+	}
+
+	/* Reads the leading decimal digits; missing digits produce no hint. */
+	number = 0;
+	digits = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (number < 100)
+			number = number * 10 + (int)(unit - '0');
+		index++;
+	}
+	if (!digits)
+		return 0;
+
+	/* Applies relative offsets to the base size 3 and clamps to the 1..7 scale. */
+	if (mode > 0)
+		number = 3 + number;
+	else if (mode < 0)
+		number = 3 - number;
+	if (number < 1)
+		number = 1;
+	if (number > 7)
+		number = 7;
+
+	/* Writes the mapped CSS absolute font-size keyword. */
+	error = cascade_hint_ascii(units, sizes[number - 1]);
 	return error;
 }
 
@@ -13214,7 +13588,7 @@ cascade_calc_sum_pixels(
 		   cascade_calc_term(sum->vmax, vmax / 100.0f);
 	pixels = cascade_calc_term(sum->px, engine->work.zoom_eff) +
 		 cascade_calc_term(sum->em, font_size) +
-		 cascade_calc_term(sum->ex, font_size * 0.5f) +
+		 cascade_calc_term(sum->ex, font_size * CSS_FONT_EX_RATIO) +
 		 cascade_calc_term(sum->rem, engine->root_font_size / engine->root_zoom * engine->work.zoom_eff) +
 		 cascade_calc_term(sum->lh, engine->work.line_px) +
 		 cascade_calc_term(sum->rlh, engine->root_line_px / engine->root_zoom * engine->work.zoom_eff) +
@@ -14000,9 +14374,8 @@ cascade_candidate_matches(
 		return matches;
 	}
 
-	/* Only the element's own styling looks at the others, to see which pseudo-elements it has (a marker makes no box). */
-	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER ||
-	    pseudo == CSS_PSEUDO_ELEMENT_MARKER)
+	/* Only the element's own styling looks at the others, to see which pseudo-elements it has. */
+	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER)
 		return 0;
 
 	/* Only a slider has a thumb and a track: a rule for any element's must not mark the others. */
@@ -14239,6 +14612,11 @@ cascade_compound_matches(
 		scope = cascade_tree_scope(element);
 		if (scope != engine->work.sheet_scope && (engine->work.sheet_scope == NULL || dom_shadow_host(engine->work.sheet_scope) != element))
 			return 0;
+
+		/* A bare pseudo-element without :host does not match the featureless shadow host. */
+		if (engine->work.sheet_scope != NULL && dom_shadow_host(engine->work.sheet_scope) == element &&
+		    compound->count > 0 && compound->simples[0].kind == CSS_SIMPLE_PSEUDO_ELEMENT)
+			return 0;
 	}
 
 	/* Every simple selector must match. */
@@ -14305,12 +14683,13 @@ cascade_simple_matches(
 	int html_type;
 	int error;
 
-	/* The host of the sheet's tree is featureless: only :host, :scope and the lists that hold them can match it. */
+	/* The host of the sheet's tree is featureless: only :host, :scope, the lists that hold them, and their pseudo-elements can match it. */
 	if (!engine->work.scope_any && engine->work.sheet_scope != NULL && element != engine->work.scope_bypass &&
 	    dom_shadow_host(engine->work.sheet_scope) == element) {
-		if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS)
+		if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS && simple->kind != CSS_SIMPLE_PSEUDO_ELEMENT)
 			return 0;
-		if (simple->pseudo != CSS_PSEUDO_HOST && simple->pseudo != CSS_PSEUDO_HOST_FN && simple->pseudo != CSS_PSEUDO_HOST_CONTEXT &&
+		if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS &&
+		    simple->pseudo != CSS_PSEUDO_HOST && simple->pseudo != CSS_PSEUDO_HOST_FN && simple->pseudo != CSS_PSEUDO_HOST_CONTEXT &&
 		    simple->pseudo != CSS_PSEUDO_SCOPE && simple->pseudo != CSS_PSEUDO_SCOPE_NEST && simple->pseudo != CSS_PSEUDO_IS)
 			return 0;
 	}
@@ -16282,6 +16661,11 @@ css_engine_change_scope(
 		else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "dir")) &&
 		    element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
 			cascade_auto_direction_mark((struct dom_element *)element->node.parent, dirsub);
+		else if (cascade_auto_direction_control(element) && cascade_dir_state(element) == CASCADE_DIR_AUTO &&
+		    (kind == DOM_CHANGE_STATE ||
+		     (kind == DOM_CHANGE_ATTRIBUTE &&
+		      (attribute == NULL || vm_string_equal_ascii(attribute, "value") || vm_string_equal_ascii(attribute, "type")))))
+			dom_changes_mark_style(&element->node, dirsub ? DOM_CHANGED_STYLE_SUBTREE : DOM_CHANGED_STYLE);
 	}
 
 	/* Told before anything else is, so that no early answer leaves it out. */
@@ -18829,7 +19213,7 @@ cascade_share_hint_named(
 	const struct dom_element *element,
 	const struct dom_attribute *attribute)
 {
-	static const char *const names[] = { "width", "height", "border", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const names[] = { "width", "height", "border", "cellspacing", "cellpadding", "align", "valign", "bgcolor", "color", "clear", "nowrap", "size", "face", "type" };
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 
@@ -20441,7 +20825,7 @@ cascade_apply(
 		style->view_transition_class = value->keyword == 2 ? value->ident : NULL;
 		break;
 	case CSS_PROP_ZOOM:
-		style->zoom = value->number;
+		style->zoom = value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_CALC ? engine->work.zoom_rel : value->number;
 		break;
 	case CSS_PROP_ANIMATION_NAME:
 	case CSS_PROP_ANIMATION_DURATION:
@@ -20661,6 +21045,10 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_NUMBER) {
 			style->line_height.unit = CSS_UNIT_NUMBER;
 			style->line_height.value = value->number;
+			if (!isfinite(style->line_height.value))
+				style->line_height.value = style->line_height.value < 0.0f ? 0.0f : FLT_MAX;
+			else if (style->line_height.value < 0.0f)
+				style->line_height.value = 0.0f;
 		} else {
 			/*
 			 * The root's rlh is the line height of the initial font (in the root's zoom, which rlh is divided by), not
@@ -20947,6 +21335,16 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		style->text_overflow = value->keyword;
+		break;
+	case CSS_PROP_BOX_ORIENT:
+		style->box_orient = value->keyword;
+		break;
+	case CSS_PROP_LINE_CLAMP:
+		/* The largest count rounds up as a float, so it is held at the largest int. */
+		if (value->number >= 2147483647.0f)
+			style->line_clamp = INT_MAX;
+		else
+			style->line_clamp = (int)value->number;
 		break;
 	case CSS_PROP_APPEARANCE:
 		style->appearance = value->keyword;
@@ -21470,6 +21868,10 @@ cascade_inherit(
 		style->display = parent->display;
 		style->display_root = parent->display_root;
 		style->ruby = parent->ruby;
+		/* A parent that clamps shows flow-root, so only a -webkit-box that does not passes on. */
+		style->legacy_box = CSS_LEGACY_BOX_NONE;
+		if (parent->legacy_box == CSS_LEGACY_BOX_PLAIN)
+			style->legacy_box = CSS_LEGACY_BOX_PLAIN;
 		break;
 	case CSS_PROP_POSITION:
 		style->position = parent->position;
@@ -22190,6 +22592,12 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		style->text_overflow = parent->text_overflow;
+		break;
+	case CSS_PROP_BOX_ORIENT:
+		style->box_orient = parent->box_orient;
+		break;
+	case CSS_PROP_LINE_CLAMP:
+		style->line_clamp = parent->line_clamp;
 		break;
 	case CSS_PROP_APPEARANCE:
 		style->appearance = parent->appearance;
@@ -23029,7 +23437,7 @@ cascade_animation_opacity(
 				continue;
 			given = 1;
 			*scratch = *style;
-			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+			cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
 			if (cascade_animation_composite(animation, frame) != 0)
 				scratch->opacity += style->opacity;
 			if (frame->offset <= progress && frame->offset >= from_offset) {
@@ -23149,7 +23557,7 @@ cascade_animation_frame(
 		if (!has)
 			*out = *style;
 		has = 1;
-		cascade_apply(engine, out, parent, &frame->declarations[declaration]);
+		cascade_animation_apply_decl(engine, out, parent, &frame->declarations[declaration]);
 	}
 	composite = has ? cascade_animation_composite(animation, frame) : 0;
 	if (composite != 0 && channel < 0)
@@ -23800,6 +24208,46 @@ cascade_animation_group(
 	}
 }
 
+/* Applies one keyframe declaration, resolving revert to the user-agent origin and revert-layer to the underlying style. */
+static void
+cascade_animation_apply_decl(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_declaration *declaration)
+{
+	const struct cascade_match *matches;
+	size_t count;
+	size_t index;
+	int target;
+	int property;
+
+	/* revert-layer rolls back the animation origin to the underlying cascaded style already in style. */
+	if (declaration->value.kind == CSS_VALUE_UNSET && declaration->value.keyword == 2)
+		return;
+
+	/* revert rolls back both animation and author origins to the user-agent origin (or unset when none applies). */
+	if (declaration->value.kind == CSS_VALUE_UNSET && declaration->value.keyword == 1) {
+		cascade_apply(engine, style, parent, declaration);
+		matches = engine->work.animation_matches;
+		count = engine->work.animation_match_count;
+		if (matches == NULL || count == 0U)
+			return;
+		target = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+		for (index = 0U; index < count; index++) {
+			if (matches[index].rank != RANK_USER_AGENT)
+				continue;
+			property = cascade_margin_property(matches[index].declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+			if (property == target)
+				cascade_apply(engine, style, parent, matches[index].declaration);
+		}
+		return;
+	}
+
+	/* Ordinary declaration or unset applies directly. */
+	cascade_apply(engine, style, parent, declaration);
+}
+
 /* Whether a keyframe sets a group of cascade_animation_others; with apply, applies its declarations of it to a style. */
 static int
 cascade_animation_group_frame(
@@ -23820,7 +24268,7 @@ cascade_animation_group_frame(
 		has = 1;
 		if (!apply)
 			return 1;
-		cascade_apply(engine, style, parent, &frame->declarations[declaration]);
+		cascade_animation_apply_decl(engine, style, parent, &frame->declarations[declaration]);
 	}
 	return has;
 }
@@ -23856,6 +24304,11 @@ cascade_color_mix(
 			value = 255.0f;
 		out |= (uint32_t)(value + 0.5f) << shift;
 	}
+
+	/* Avoids colliding with the currentcolor sentinel on a mixed transparent color. */
+	out = css_color_avoid_sentinel(out);
+
+	/* Reports the mixed color. */
 	return out;
 }
 
@@ -25265,7 +25718,7 @@ cascade_animation_one(
 				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, style, property))
 					continue;
 				*scratch = *style;
-				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
 				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
 					from_offset = frame->offset;
 					found_from = 1;
@@ -25325,7 +25778,7 @@ cascade_animation_one(
 				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, style, property))
 					continue;
 				*scratch = *style;
-				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
 				from_tracks = pass == 0 ? scratch->columns : scratch->rows;
 				to_tracks = from_tracks;
 				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
@@ -28438,7 +28891,7 @@ cascade_anchor_resolve(
 	vmax = engine->viewport_width > engine->viewport_height ? engine->viewport_width : engine->viewport_height;
 
 	memset(&resolved, 0, sizeof(resolved));
-	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * 0.5f + expr->rem * rem +
+	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * CSS_FONT_EX_RATIO + expr->rem * rem +
 	    expr->lh * engine->work.line_px + expr->rlh * engine->root_line_px / engine->root_zoom * zoom +
 	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height + expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
 	axes = 0U;
@@ -28870,6 +29323,8 @@ cascade_nonnegative(
 
 	if (length.unit == CSS_UNIT_PX && length.value < 0.0f)
 		length.value = 0.0f;
+	if (length.unit == CSS_UNIT_PERCENT && length.offset == 0.0f && length.value < 0.0f)
+		length.value = 0.0f;
 	return length;
 }
 
@@ -28972,7 +29427,16 @@ cascade_length_resolve(
 		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_EX:
-		length.value = value->number * font_size * 0.5f;
+		length.value = value->number * font_size * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_REX:
+		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_CAP:
+		length.value = value->number * font_size * CSS_FONT_CAP_RATIO;
+		break;
+	case CSS_DUNIT_RCAP:
+		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_CAP_RATIO;
 		break;
 	case CSS_DUNIT_LH:
 		length.value = value->number * engine->work.line_px;
@@ -30584,6 +31048,8 @@ cascade_attribute_reaches(
 		return 1;
 	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
 		return 1;
+	if (element->tag == DOM_TAG_TABLE && vm_string_equal_ascii(attribute, "cellpadding"))
+		return 1;
 	if (element->tag == DOM_TAG_SELECT && (vm_string_equal_ascii(attribute, "size") || vm_string_equal_ascii(attribute, "multiple")))
 		return 1;
 	return 0;
@@ -30620,6 +31086,7 @@ cascade_attribute_pseudos(
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "value", ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_DIR) |
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
 		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
 		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },

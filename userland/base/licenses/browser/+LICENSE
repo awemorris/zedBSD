@@ -1,0 +1,20 @@
+# The tables compiled into the browser engine.
+name=WHATWG HTML named character references
+license=BSD-3-Clause
+www=https://html.spec.whatwg.org/
+files=WHATWG-entities
+
+name=WHATWG Encoding Standard tables
+license=BSD-3-Clause
+www=https://encoding.spec.whatwg.org/
+files=WHATWG-encoding
+
+name=Unicode data
+license=Unicode-3.0
+www=https://www.unicode.org/
+files=Unicode-License-V3
+
+name=Public Suffix List
+license=MPL-2.0
+www=https://publicsuffix.org/
+files=Public-Suffix-List-MPL-2.0

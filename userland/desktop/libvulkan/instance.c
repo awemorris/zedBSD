@@ -1434,9 +1434,11 @@ physical_load(
 		if (physical->memory.memoryTypes[index].heapIndex >= physical->memory.memoryHeapCount)
 			return VK_ERROR_INCOMPATIBLE_DRIVER;
 
-		/* Noncoherent host cache operations have no supported pinned renderer dispatch. */
+#ifndef VULKAN_NONCOHERENT_FLUSH
+		/* Without a way to flush the CPU's caches, a noncoherent type is not the host's to see. */
 		if (!(*flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
 			*flags &= ~(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+#endif
 
 		/* Counts actual standard host-visible coherent and device-local choices. */
 		if ((*flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))

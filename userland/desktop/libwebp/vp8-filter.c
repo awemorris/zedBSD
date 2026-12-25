@@ -39,35 +39,39 @@ static int filter_absolute(int value);
 static int filter_simple_passes(const uint8_t *segment, ptrdiff_t across, int limit);
 static int filter_interior_passes(const uint8_t *segment, ptrdiff_t across, int interior);
 static int filter_high_variance(const uint8_t *segment, ptrdiff_t across, int threshold);
-static int filter_adjust_common(uint8_t *segment, ptrdiff_t across, int outer_taps);
+static int filter_edge_value(int p1, int p0, int q0, int q1, int outer_taps);
+static int filter_q_amount(int edge_value);
+static int filter_p_amount(int edge_value);
+static int filter_move_edge(uint8_t *segment, ptrdiff_t across, int outer_taps);
 static void filter_adjust_wide(uint8_t *segment, ptrdiff_t across);
-static void filter_params_fill(int level, int sharpness, struct webpc_vp8_filter_params *params);
-static void filter_macroblock_simple(uint8_t *y, ptrdiff_t y_stride, unsigned mb_x, unsigned mb_y, const struct webpc_vp8_filter_params *params, int filter_inner);
-static void filter_macroblock_normal(uint8_t *y, uint8_t *u, uint8_t *v, ptrdiff_t y_stride, ptrdiff_t uv_stride, unsigned mb_x, unsigned mb_y, const struct webpc_vp8_filter_params *params, int filter_inner);
+static void thresholds_from_strength(int block_strength, int detail_preservation, struct webpc_vp8_thresholds *params);
+static void filter_macroblock_simple(uint8_t *y, ptrdiff_t y_stride, unsigned grid_column, unsigned grid_row, const struct webpc_vp8_thresholds *params, int includes_inner_boundaries);
+static void filter_macroblock_normal(uint8_t *y, uint8_t *u, uint8_t *v, ptrdiff_t y_stride, ptrdiff_t uv_stride, unsigned grid_column, unsigned grid_row, const struct webpc_vp8_thresholds *params, int includes_inner_boundaries);
 
 /*
  * Works out a key-frame macroblock's controls: the level starts as the
  * header's, is replaced by (absolute) or added to (delta) the segment's
  * filter_level when segmentation is enabled, and is clamped to 0..63; when
- * deltas_enabled, ref_delta[0] (intra frame) is added, and mode_delta[0]
- * too for a B_PRED macroblock, and it is clamped to 0..63 again.
+ * adjusts_by_block_kind, reference_adjustment[0] (intra frame) is added, and
+ * mode_adjustment[0] too for a B_PRED macroblock, and it is clamped to 0..63
+ * again.
  *
  * Procedure referenced: RFC 6386 (November 2011) sections 15.4 and 20.6
- * (calculate_filter_parameters; the reference decoder's clamp between the
- * segment and the deltas is the one that holds).
+ * (the reference decoder's clamp between the segment and the deltas is the
+ * one that holds).
  *
  * A segment above 3 with segmentation enabled has no value to use; the
  * macroblock gets level 0, which is not filtered.
  */
 void
-webpc_vp8_filter_params(
+webpc_vp8_derive_thresholds(
 	const struct webpc_vp8_header *header,
-	unsigned segment,
+	unsigned region_index,
 	int b_pred,
-	struct webpc_vp8_filter_params *params)
+	struct webpc_vp8_thresholds *params)
 {
-	int level;
-	int sharpness;
+	int block_strength;
+	int detail_preservation;
 
 	/* Without a place to put the controls there is nothing to do. */
 	if (params == NULL)
@@ -75,15 +79,15 @@ webpc_vp8_filter_params(
 
 	/* Without a header the macroblock is not filtered. */
 	if (header == NULL) {
-		filter_params_fill(0, 0, params);
+		thresholds_from_strength(0, 0, params);
 		return;
 	}
 
 	/* The sharpness is kept to the 3 bits the header has. */
-	sharpness = filter_clamp_range(header->filter.sharpness, 0, FILTER_SHARPNESS_MAX);
+	detail_preservation = filter_clamp_range(header->filter.detail_preservation, 0, FILTER_SHARPNESS_MAX);
 
 	/* The level the whole frame starts from. */
-	level = header->filter.level;
+	block_strength = header->filter.base_strength;
 
 	/*
 	 * Segmentation overrides the level of the macroblock's segment, or
@@ -92,39 +96,39 @@ webpc_vp8_filter_params(
 	 */
 	if (header->segmentation.enabled != 0) {
 		/* A segment number the frame cannot have leaves the macroblock unfiltered. */
-		if (segment >= WEBPC_VP8_SEGMENTS) {
-			filter_params_fill(0, sharpness, params);
+		if (region_index >= WEBPC_VP8_SEGMENTS) {
+			thresholds_from_strength(0, detail_preservation, params);
 			return;
 		}
 
 		/* An absolute segment replaces the level; a relative one adjusts it. */
 		if (header->segmentation.absolute != 0)
-			level = header->segmentation.filter_level[segment];
+			block_strength = header->segmentation.filter_level[region_index];
 		else
-			level = filter_add(level, header->segmentation.filter_level[segment]);
+			block_strength = filter_add(block_strength, header->segmentation.filter_level[region_index]);
 	}
 
 	/* The first clamp, before the deltas are added. */
-	level = filter_clamp_range(level, 0, FILTER_LEVEL_MAX);
+	block_strength = filter_clamp_range(block_strength, 0, FILTER_LEVEL_MAX);
 
 	/*
 	 * The deltas of the frame header: an intra frame's reference delta
 	 * for every macroblock, and the first mode delta for a macroblock
 	 * predicted subblock by subblock.
 	 */
-	if (header->filter.deltas_enabled != 0) {
-		level = filter_add(level, header->filter.ref_delta[0]);
+	if (header->filter.adjusts_by_block_kind != 0) {
+		block_strength = filter_add(block_strength, header->filter.reference_adjustment[0]);
 
 		/* A macroblock predicted subblock by subblock adds the mode delta too. */
 		if (b_pred != 0)
-			level = filter_add(level, header->filter.mode_delta[0]);
+			block_strength = filter_add(block_strength, header->filter.mode_adjustment[0]);
 	}
 
 	/* The second clamp: the level the macroblock is filtered with. */
-	level = filter_clamp_range(level, 0, FILTER_LEVEL_MAX);
+	block_strength = filter_clamp_range(block_strength, 0, FILTER_LEVEL_MAX);
 
 	/* The other controls follow from the level. */
-	filter_params_fill(level, sharpness, params);
+	thresholds_from_strength(block_strength, detail_preservation, params);
 }
 
 /*
@@ -133,12 +137,10 @@ webpc_vp8_filter_params(
  * at edge - across, and so on; the next segment is along further.  A
  * segment is filtered when |p0 - q0| * 2 + (|p1 - q1| >> 1) <= limit.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.2
- * (simple_segment, common_adjust) and 20.6 (filter_v_edge_simple,
- * filter_h_edge_simple, filter_common).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.2 and 20.6.
  */
 void
-webpc_vp8_filter_simple_edge(
+webpc_vp8_smooth_boundary_lightweight(
 	uint8_t *edge,
 	ptrdiff_t across,
 	ptrdiff_t along,
@@ -163,7 +165,7 @@ webpc_vp8_filter_simple_edge(
 			continue;
 
 		/* The simple filter always uses the outer taps. */
-		filter_adjust_common(segment, across, 1);
+		filter_move_edge(segment, across, 1);
 	}
 }
 
@@ -175,12 +177,10 @@ webpc_vp8_filter_simple_edge(
  * high edge variance only p0 and q0 change; otherwise the weights 27, 18
  * and 9 change p2..q2.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3
- * (filter_yes, hev, MBfilter) and 20.6 (filter_mb_v_edge,
- * filter_mb_h_edge, filter_mb_edge).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 void
-webpc_vp8_filter_mb_edge(
+webpc_vp8_smooth_outer_boundary(
 	uint8_t *edge,
 	ptrdiff_t across,
 	ptrdiff_t along,
@@ -215,7 +215,7 @@ webpc_vp8_filter_mb_edge(
 		/* High edge variance means only the two pixels at the edge may move. */
 		variance = filter_high_variance(segment, across, hev);
 		if (variance != 0) {
-			filter_adjust_common(segment, across, 1);
+			filter_move_edge(segment, across, 1);
 			continue;
 		}
 
@@ -227,16 +227,14 @@ webpc_vp8_filter_mb_edge(
 /*
  * Filters count segments straddling a subblock edge with the normal
  * filter: limit is the subblock edge limit itself; the tests as
- * webpc_vp8_filter_mb_edge; then the common adjustment, using the outer
+ * webpc_vp8_smooth_outer_boundary; then the common adjustment, using the outer
  * taps only with high edge variance, and without it also p1 and q1 change
  * by (f1 + 1) >> 1, where f1 is the amount q0 moved.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3
- * (subblock_filter) and 20.6 (filter_subblock_v_edge,
- * filter_subblock_h_edge, filter_common).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 void
-webpc_vp8_filter_sub_edge(
+webpc_vp8_smooth_inner_boundary(
 	uint8_t *edge,
 	ptrdiff_t across,
 	ptrdiff_t along,
@@ -274,7 +272,7 @@ webpc_vp8_filter_sub_edge(
 
 		/* The two edge pixels move; the outer taps count only with high edge variance. */
 		variance = filter_high_variance(segment, across, hev);
-		moved = filter_adjust_common(segment, across, variance);
+		moved = filter_move_edge(segment, across, variance);
 
 		/* With high edge variance the pixels one step in stay as they are. */
 		if (variance != 0)
@@ -290,16 +288,16 @@ webpc_vp8_filter_sub_edge(
 }
 
 /*
- * Filters one macroblock of a frame whose every macroblock is
- * reconstructed (the four steps, in order): y, u and v point at the
- * macroblock's top-left pixel in each plane.  Nothing is done when the
- * level is 0.  The left edge is filtered only when mb_x > 0, the top one
- * only when mb_y > 0, the subblock edges only when filter_inner.  simple
- * selects the simple filter, which filters luma only.
+ * Filters one macroblock of a frame whose every macroblock is reconstructed
+ * (the four steps, in order): y, u and v point at the macroblock's top-left
+ * pixel in each plane.  Nothing is done when the level is 0.  The left edge
+ * is filtered only when grid_column > 0, the top one only when grid_row > 0,
+ * the subblock edges only when includes_inner_boundaries.
+ * uses_lightweight_kernel selects the simple filter, which filters luma
+ * only.
  *
  * Procedure referenced: RFC 6386 (November 2011) sections 15.1 (the
- * four steps and the skip of the inner edges) and 20.6 (filter_row_normal,
- * filter_row_simple).
+ * four steps and the skip of the inner edges) and 20.6.
  */
 void
 webpc_vp8_filter_macroblock(
@@ -308,11 +306,11 @@ webpc_vp8_filter_macroblock(
 	uint8_t *v,
 	ptrdiff_t y_stride,
 	ptrdiff_t uv_stride,
-	unsigned mb_x,
-	unsigned mb_y,
-	const struct webpc_vp8_filter_params *params,
-	int simple,
-	int filter_inner)
+	unsigned grid_column,
+	unsigned grid_row,
+	const struct webpc_vp8_thresholds *params,
+	int uses_lightweight_kernel,
+	int includes_inner_boundaries)
 {
 	/* Without pixels or controls there is nothing to filter. */
 	if (y == NULL)
@@ -321,12 +319,12 @@ webpc_vp8_filter_macroblock(
 		return;
 
 	/* A level of 0 means the macroblock is skipped entirely. */
-	if (params->level == 0)
+	if (params->block_strength == 0)
 		return;
 
 	/* The simple filter touches luma only. */
-	if (simple != 0) {
-		filter_macroblock_simple(y, y_stride, mb_x, mb_y, params, filter_inner);
+	if (uses_lightweight_kernel != 0) {
+		filter_macroblock_simple(y, y_stride, grid_column, grid_row, params, includes_inner_boundaries);
 		return;
 	}
 
@@ -335,7 +333,7 @@ webpc_vp8_filter_macroblock(
 		return;
 	if (v == NULL)
 		return;
-	filter_macroblock_normal(y, u, v, y_stride, uv_stride, mb_x, mb_y, params, filter_inner);
+	filter_macroblock_normal(y, u, v, y_stride, uv_stride, grid_column, grid_row, params, includes_inner_boundaries);
 }
 
 /*
@@ -422,8 +420,7 @@ filter_absolute(
  * Tells whether the four pixels straddling the edge are close enough to
  * filter: |p0 - q0| * 2 + (|p1 - q1| >> 1) <= limit.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.2
- * (simple_segment) and 20.6 (simple_threshold).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.2 and 20.6.
  */
 static int
 filter_simple_passes(
@@ -456,8 +453,7 @@ filter_simple_passes(
  * Tells whether the pixels on each side of the edge are smooth: no
  * difference between neighbours within p3..p0 or q0..q3 is above interior.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3
- * (filter_yes) and 20.6 (normal_threshold).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 static int
 filter_interior_passes(
@@ -499,8 +495,7 @@ filter_interior_passes(
  * Tells whether the edge has high edge variance: |p1 - p0| or |q1 - q0|
  * is above the threshold.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3 (hev) and
- * 20.6 (high_edge_variance).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 static int
 filter_high_variance(
@@ -535,16 +530,83 @@ filter_high_variance(
 }
 
 /*
- * Moves p0 and q0 of one segment toward each other and gives the amount q0
- * moved (the format's f1, which the subblock filter halves for p1 and q1).
- * The outer taps (p1 - q1) are part of the difference only when outer_taps
- * is not 0.
+ * Gives the value the two edge pixels move by, before rounding: three times
+ * the step across the edge, plus (with outer_taps) the clamped difference
+ * of the outer pixels, the whole clamped to the signed 8-bit range.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.2
- * (common_adjust) and 20.6 (filter_common).
+ * Procedure referenced: RFC 6386 (November 2011) section 15.2.
  */
 static int
-filter_adjust_common(
+filter_edge_value(
+	int p1,
+	int p0,
+	int q0,
+	int q1,
+	int outer_taps)
+{
+	int sum;
+	int result;
+
+	/* The step across the edge, three times. */
+	sum = 3 * (q0 - p0);
+
+	/* The outer pixels' difference, itself clamped, is added when asked for. */
+	if (outer_taps != 0)
+		sum += filter_clamp_signed8(p1 - q1);
+
+	/* The value the edge pixels move by. */
+	result = filter_clamp_signed8(sum);
+	return result;
+}
+
+/*
+ * Gives how far q0 moves down: the edge value rounded at a half up, over 8.
+ *
+ * Procedure referenced: RFC 6386 (November 2011) section 15.2 (the +4
+ * rounding).
+ */
+static int
+filter_q_amount(
+	int edge_value)
+{
+	int rounded;
+	int amount;
+
+	/* Adds 4, clamps, and takes the floor of an eighth. */
+	rounded = filter_clamp_signed8(edge_value + 4);
+	amount = webpc_asr(rounded, 3);
+	return amount;
+}
+
+/*
+ * Gives how far p0 moves up: the edge value rounded at a half down, over 8.
+ *
+ * Procedure referenced: RFC 6386 (November 2011) section 15.2 (the +3
+ * rounding).
+ */
+static int
+filter_p_amount(
+	int edge_value)
+{
+	int rounded;
+	int amount;
+
+	/* Adds 3, clamps, and takes the floor of an eighth. */
+	rounded = filter_clamp_signed8(edge_value + 3);
+	amount = webpc_asr(rounded, 3);
+	return amount;
+}
+
+/*
+ * Moves the two pixels at the edge (p0 before it, q0 at segment) toward
+ * each other and returns how far q0 moved, which the subblock filter uses
+ * for the pixels one step further in.
+ *
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.2 and 15.3
+ * (the adjustment common to the filters).
+ */
+static int
+filter_move_edge(
 	uint8_t *segment,
 	ptrdiff_t across,
 	int outer_taps)
@@ -553,9 +615,9 @@ filter_adjust_common(
 	int p0;
 	int q0;
 	int q1;
-	int difference;
-	int amount_q;
-	int amount_p;
+	int edge_value;
+	int q_amount;
+	int p_amount;
 
 	/* The four pixels nearest the edge. */
 	p1 = segment[-2 * across];
@@ -563,26 +625,17 @@ filter_adjust_common(
 	q0 = segment[0];
 	q1 = segment[across];
 
-	/* About twice the edge difference with the outer taps, three times it without. */
-	difference = 3 * (q0 - p0);
-	if (outer_taps != 0)
-		difference += filter_clamp_signed8(p1 - q1);
-	difference = filter_clamp_signed8(difference);
+	/* The amounts for each side, from the same edge value. */
+	edge_value = filter_edge_value(p1, p0, q0, q1, outer_taps);
+	q_amount = filter_q_amount(edge_value);
+	p_amount = filter_p_amount(edge_value);
 
-	/*
-	 * The amount q0 moves is the difference over 8 rounded up from a
-	 * half; p0 moves by that amount rounded the other way, so a half
-	 * is shared by the two.
-	 */
-	amount_q = webpc_asr(filter_clamp_signed8(difference + 4), 3);
-	amount_p = webpc_asr(filter_clamp_signed8(difference + 3), 3);
+	/* The two pixels move toward each other, kept within a pixel's range. */
+	segment[0] = (uint8_t)webpc_clamp255(q0 - q_amount);
+	segment[-across] = (uint8_t)webpc_clamp255(p0 + p_amount);
 
-	/* The two edge pixels move toward each other, held to a pixel's range. */
-	segment[-across] = (uint8_t)webpc_clamp255(p0 + amount_p);
-	segment[0] = (uint8_t)webpc_clamp255(q0 - amount_q);
-
-	/* Succeeded: how far q0 moved. */
-	return amount_q;
+	/* How far q0 moved. */
+	return q_amount;
 }
 
 /*
@@ -590,8 +643,7 @@ filter_adjust_common(
  * 27, 18 and 9 parts in about 128 of the edge difference, the nearest pair
  * the most.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.3 (MBfilter)
- * and 20.6 (filter_mb_edge).
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.3 and 20.6.
  */
 static void
 filter_adjust_wide(
@@ -632,30 +684,30 @@ filter_adjust_wide(
  *
  * Procedure referenced: RFC 6386 (November 2011) section 15.4 (the
  * interior limit, the high edge variance threshold and the two edge
- * limits for a key frame) and 20.6 (calculate_filter_parameters).
+ * limits for a key frame) and 20.6.
  */
 static void
-filter_params_fill(
-	int level,
-	int sharpness,
-	struct webpc_vp8_filter_params *params)
+thresholds_from_strength(
+	int block_strength,
+	int detail_preservation,
+	struct webpc_vp8_thresholds *params)
 {
 	int interior;
 	int hev;
 	int cap;
 
 	/* The interior limit starts at the level. */
-	interior = level;
+	interior = block_strength;
 
 	/* Sharpness narrows it: shifted down, and held at most 9 - sharpness. */
-	if (sharpness != 0) {
-		if (sharpness > 4)
+	if (detail_preservation != 0) {
+		if (detail_preservation > 4)
 			interior = webpc_asr(interior, 2);
 		else
 			interior = webpc_asr(interior, 1);
 
 		/* The limit is held at most 9 less the sharpness. */
-		cap = 9 - sharpness;
+		cap = 9 - detail_preservation;
 		if (interior > cap)
 			interior = cap;
 	}
@@ -666,66 +718,67 @@ filter_params_fill(
 
 	/* A key frame's high edge variance threshold steps up at levels 15 and 40. */
 	hev = 0;
-	if (level >= 40)
+	if (block_strength >= 40)
 		hev = 2;
-	else if (level >= 15)
+	else if (block_strength >= 15)
 		hev = 1;
 
 	/* The controls, with the two edge limits the interior limit adds to. */
-	params->level = level;
+	params->block_strength = block_strength;
 	params->interior = interior;
 	params->hev = hev;
-	params->mb_limit = (level + 2) * 2 + interior;
-	params->sub_limit = level * 2 + interior;
+	params->outer_ceiling = (block_strength + 2) * 2 + interior;
+	params->inner_ceiling = block_strength * 2 + interior;
 }
 
 /*
  * Filters one macroblock's luma with the simple filter: the four steps of
- * the order, with the subblock edges only when filter_inner.
+ * the order, with the subblock edges only when includes_inner_boundaries.
  */
 static void
 filter_macroblock_simple(
 	uint8_t *y,
 	ptrdiff_t y_stride,
-	unsigned mb_x,
-	unsigned mb_y,
-	const struct webpc_vp8_filter_params *params,
-	int filter_inner)
+	unsigned grid_column,
+	unsigned grid_row,
+	const struct webpc_vp8_thresholds *params,
+	int includes_inner_boundaries)
 {
 	int offset;
 
 	/* Step 1: the left macroblock edge, unless the macroblock is in the first column. */
-	if (mb_x > 0)
-		webpc_vp8_filter_simple_edge(y, 1, y_stride, 16, params->mb_limit);
+	if (grid_column > 0)
+		webpc_vp8_smooth_boundary_lightweight(y, 1, y_stride, 16, params->outer_ceiling);
 
 	/* Step 2: the three vertical subblock edges of luma. */
-	if (filter_inner != 0) {
+	if (includes_inner_boundaries != 0) {
 		/* The edges at 4, 8 and 12 pixels from the left. */
 		for (offset = 4; offset < 16; offset += 4)
-			webpc_vp8_filter_simple_edge(y + offset, 1, y_stride, 16, params->sub_limit);
+			webpc_vp8_smooth_boundary_lightweight(y + offset, 1, y_stride, 16, params->inner_ceiling);
 	}
 
 	/* Step 3: the top macroblock edge, unless the macroblock is in the first row. */
-	if (mb_y > 0)
-		webpc_vp8_filter_simple_edge(y, y_stride, 1, 16, params->mb_limit);
+	if (grid_row > 0)
+		webpc_vp8_smooth_boundary_lightweight(y, y_stride, 1, 16, params->outer_ceiling);
 
 	/* Step 4: the three horizontal subblock edges of luma. */
-	if (filter_inner != 0) {
+	if (includes_inner_boundaries != 0) {
 		/* The edges at 4, 8 and 12 rows from the top. */
 		for (offset = 4; offset < 16; offset += 4) {
-			webpc_vp8_filter_simple_edge(
+			webpc_vp8_smooth_boundary_lightweight(
 				y + offset * y_stride,
 				y_stride,
 				1,
 				16,
-				params->sub_limit);
+				params->inner_ceiling);
 		}
 	}
 }
 
 /*
  * Filters one macroblock's three planes with the normal filter: the four
- * steps of the order, with the subblock edges only when filter_inner.
+ * steps of the order, with the subblock edges only when
+ * includes_inner_boundaries.
  */
 static void
 filter_macroblock_normal(
@@ -734,75 +787,75 @@ filter_macroblock_normal(
 	uint8_t *v,
 	ptrdiff_t y_stride,
 	ptrdiff_t uv_stride,
-	unsigned mb_x,
-	unsigned mb_y,
-	const struct webpc_vp8_filter_params *params,
-	int filter_inner)
+	unsigned grid_column,
+	unsigned grid_row,
+	const struct webpc_vp8_thresholds *params,
+	int includes_inner_boundaries)
 {
 	int offset;
 
 	/* Step 1: the left macroblock edge of the three planes, unless in the first column. */
-	if (mb_x > 0) {
-		webpc_vp8_filter_mb_edge(y, 1, y_stride, 16, params->mb_limit, params->interior, params->hev);
-		webpc_vp8_filter_mb_edge(u, 1, uv_stride, 8, params->mb_limit, params->interior, params->hev);
-		webpc_vp8_filter_mb_edge(v, 1, uv_stride, 8, params->mb_limit, params->interior, params->hev);
+	if (grid_column > 0) {
+		webpc_vp8_smooth_outer_boundary(y, 1, y_stride, 16, params->outer_ceiling, params->interior, params->hev);
+		webpc_vp8_smooth_outer_boundary(u, 1, uv_stride, 8, params->outer_ceiling, params->interior, params->hev);
+		webpc_vp8_smooth_outer_boundary(v, 1, uv_stride, 8, params->outer_ceiling, params->interior, params->hev);
 	}
 
 	/* Step 2: the vertical subblock edges: three in luma, the middle one in each chroma plane. */
-	if (filter_inner != 0) {
+	if (includes_inner_boundaries != 0) {
 		/* The luma edges at 4, 8 and 12 pixels from the left. */
 		for (offset = 4; offset < 16; offset += 4) {
-			webpc_vp8_filter_sub_edge(
+			webpc_vp8_smooth_inner_boundary(
 				y + offset,
 				1,
 				y_stride,
 				16,
-				params->sub_limit,
+				params->inner_ceiling,
 				params->interior,
 				params->hev);
 		}
 
 		/* The middle vertical edge of each chroma plane. */
-		webpc_vp8_filter_sub_edge(u + 4, 1, uv_stride, 8, params->sub_limit, params->interior, params->hev);
-		webpc_vp8_filter_sub_edge(v + 4, 1, uv_stride, 8, params->sub_limit, params->interior, params->hev);
+		webpc_vp8_smooth_inner_boundary(u + 4, 1, uv_stride, 8, params->inner_ceiling, params->interior, params->hev);
+		webpc_vp8_smooth_inner_boundary(v + 4, 1, uv_stride, 8, params->inner_ceiling, params->interior, params->hev);
 	}
 
 	/* Step 3: the top macroblock edge of the three planes, unless in the first row. */
-	if (mb_y > 0) {
-		webpc_vp8_filter_mb_edge(y, y_stride, 1, 16, params->mb_limit, params->interior, params->hev);
-		webpc_vp8_filter_mb_edge(u, uv_stride, 1, 8, params->mb_limit, params->interior, params->hev);
-		webpc_vp8_filter_mb_edge(v, uv_stride, 1, 8, params->mb_limit, params->interior, params->hev);
+	if (grid_row > 0) {
+		webpc_vp8_smooth_outer_boundary(y, y_stride, 1, 16, params->outer_ceiling, params->interior, params->hev);
+		webpc_vp8_smooth_outer_boundary(u, uv_stride, 1, 8, params->outer_ceiling, params->interior, params->hev);
+		webpc_vp8_smooth_outer_boundary(v, uv_stride, 1, 8, params->outer_ceiling, params->interior, params->hev);
 	}
 
 	/* Step 4: the horizontal subblock edges, as step 2 for the rows. */
-	if (filter_inner != 0) {
+	if (includes_inner_boundaries != 0) {
 		/* The luma edges at 4, 8 and 12 rows from the top. */
 		for (offset = 4; offset < 16; offset += 4) {
-			webpc_vp8_filter_sub_edge(
+			webpc_vp8_smooth_inner_boundary(
 				y + offset * y_stride,
 				y_stride,
 				1,
 				16,
-				params->sub_limit,
+				params->inner_ceiling,
 				params->interior,
 				params->hev);
 		}
 
 		/* The middle horizontal edge of each chroma plane. */
-		webpc_vp8_filter_sub_edge(
+		webpc_vp8_smooth_inner_boundary(
 			u + 4 * uv_stride,
 			uv_stride,
 			1,
 			8,
-			params->sub_limit,
+			params->inner_ceiling,
 			params->interior,
 			params->hev);
-		webpc_vp8_filter_sub_edge(
+		webpc_vp8_smooth_inner_boundary(
 			v + 4 * uv_stride,
 			uv_stride,
 			1,
 			8,
-			params->sub_limit,
+			params->inner_ceiling,
 			params->interior,
 			params->hev);
 	}

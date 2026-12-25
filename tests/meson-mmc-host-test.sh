@@ -23,3 +23,4 @@ cc -std=gnu99 -O2 -Wall -Wextra -Werror \
 
 "$out/meson-mmc-host-test" driver
 "$out/meson-mmc-host-test" version1
+"$out/meson-mmc-host-test" reported

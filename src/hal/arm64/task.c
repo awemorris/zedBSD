@@ -648,6 +648,13 @@ hal_task_context_switch(
 		HAL_FATAL("arm64 HAL task resumed on wrong CPU");
 
 	/*
+	 * Completes the maintenance the departing task issued on this CPU before
+	 * it can run elsewhere: a DSB waits only for the cache maintenance of the
+	 * PE that executes it, so the task's own barrier on another CPU would not.
+	 */
+	__asm__ volatile("dsb ish" ::: "memory");
+
+	/*
 	 * Records the departing task for arm64_task_finish_switch(), which the
 	 * arriving context runs once it is off the departing task's stack.
 	 */

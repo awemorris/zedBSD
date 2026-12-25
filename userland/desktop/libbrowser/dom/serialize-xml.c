@@ -15,6 +15,10 @@
  * An element is written with the prefix its namespace has in scope, or with
  * the declarations it needs.  Nothing is checked: a comment, a CDATA section
  * or a processing instruction is written as it is.
+ *
+ * A tree is walked through its parent and sibling links, and what an end tag
+ * needs waits in a list of the open elements, so that the depth of the tree
+ * costs no stack.
  */
 
 #include "dom/dom.h"
@@ -56,20 +60,35 @@ struct xml_default {
 };
 
 /*
+ * One element whose end tag is still to be written, kept while its
+ * descendants are: the prefix its start tag took, the default namespace its
+ * children inherit and the number of declarations in scope outside it.
+ */
+struct xml_open {
+	struct xml_prefix prefix;
+	struct xml_space inherited;
+	size_t mark;
+};
+
+/*
  * The state of one serialization: where it writes, the prefix declarations
- * in scope (innermost last) and the number of the next made prefix, which
- * only grows over the whole tree.
+ * in scope (innermost last), the open elements (innermost last) and the
+ * number of the next made prefix, which only grows over the whole tree.
  */
 struct xml_writer {
 	struct wb_units *out;
 	struct wb_vector bindings;
+	struct wb_vector open;
 	unsigned next_prefix;
 };
 
 static int xml_node(struct xml_writer *writer, const struct dom_node *node, const struct xml_space *inherited);
 static int xml_children(struct xml_writer *writer, const struct dom_node *node, const struct xml_space *inherited);
+static int xml_tree(struct xml_writer *writer, const struct dom_node *root, const struct xml_space *inherited);
+static const struct dom_node *xml_parent(const struct dom_node *node, const struct dom_node *root);
 static const struct dom_node *xml_content(const struct dom_node *node);
 static int xml_element(struct xml_writer *writer, const struct dom_element *element, const struct xml_space *inherited);
+static int xml_end(struct xml_writer *writer, const struct dom_element *element);
 static int xml_start_tag(struct xml_writer *writer, const struct dom_element *element, const struct xml_space *space, const struct xml_space *inherited, const struct xml_default *declared, struct xml_prefix *prefix, struct xml_space *child, int *drop_default);
 static int xml_declarations(struct xml_writer *writer, const struct dom_element *element, struct xml_default *declared);
 static int xml_element_declares(const struct dom_element *element, const struct vm_string *prefix);
@@ -116,18 +135,20 @@ dom_serialize_xml(
 	writer.out = out;
 	writer.next_prefix = 1U;
 	wb_vector_init(&writer.bindings, sizeof(struct xml_binding));
+	wb_vector_init(&writer.open, sizeof(struct xml_open));
 	inherited.ns = DOM_NS_NONE;
 	inherited.uri = NULL;
 
 	/* The node with its descendants, or its children alone. */
 	if (self) {
-		error = xml_node(&writer, node, &inherited);
+		error = xml_tree(&writer, node, &inherited);
 	} else {
 		error = xml_children(&writer, xml_content(node), &inherited);
 	}
 
-	/* The declarations are dropped whether the writing failed or not. */
+	/* The declarations and the open elements are dropped whether the writing failed or not. */
 	wb_vector_release(&writer.bindings);
+	wb_vector_release(&writer.open);
 	if (error != 0)
 		return error;
 
@@ -135,7 +156,7 @@ dom_serialize_xml(
 	return 0;
 }
 
-/* Writes one node of any kind. */
+/* Writes what one node of any kind has before its children. */
 static int
 xml_node(
 	struct xml_writer *writer,
@@ -153,7 +174,7 @@ xml_node(
 		if (error != 0)
 			return error;
 
-		/* Succeeded: the element and its descendants are written. */
+		/* Succeeded: the element is written, or open for its children. */
 		return 0;
 	case DOM_TEXT:
 		/* A text node is escaped wherever it is, inside script and style too. */
@@ -257,16 +278,11 @@ xml_node(
 		break;
 	}
 
-	/* A document or a fragment is its children. */
-	error = xml_children(writer, node, inherited);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the node is written. */
+	/* Succeeded: a document or a fragment is only its children and has no markup of its own. */
 	return 0;
 }
 
-/* Writes each child of a node. */
+/* Writes each child of a node with its descendants. */
 static int
 xml_children(
 	struct xml_writer *writer,
@@ -278,13 +294,99 @@ xml_children(
 
 	/* In order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = xml_node(writer, child, inherited);
+		error = xml_tree(writer, child, inherited);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: every child is written. */
 	return 0;
+}
+
+/*
+ * Writes a node and its descendants in document order, walking the tree
+ * through its links, which no script changes while it is written.
+ */
+static int
+xml_tree(
+	struct xml_writer *writer,
+	const struct dom_node *root,
+	const struct xml_space *inherited)
+{
+	const struct dom_node *node;
+	const struct dom_node *content;
+	const struct xml_open *innermost;
+	struct xml_space space;
+	int error;
+
+	/* Each node from the root on, until the root is ended. */
+	node = root;
+	while (node != NULL) {
+		/* A node inherits what the innermost open element gives, copied before the list can move. */
+		space = *inherited;
+		if (writer->open.count > 0) {
+			innermost = wb_vector_at(&writer->open, writer->open.count - 1U);
+			space = innermost->inherited;
+		}
+
+		/* Writes the markup that precedes the node's children. */
+		error = xml_node(writer, node, &space);
+		if (error != 0)
+			return error;
+
+		/* Goes down to the children, or to a template's contents. */
+		content = xml_content(node);
+		if (content->first_child != NULL) {
+			node = content->first_child;
+			continue;
+		}
+
+		/* Ends each ancestor whose last child was written, up to the root. */
+		while (node != root && node->next == NULL) {
+			node = xml_parent(node, root);
+			if (node->type == DOM_ELEMENT) {
+				error = xml_end(writer, (const struct dom_element *)node);
+				if (error != 0)
+					return error;
+			}
+		}
+
+		/* The walk ends with its root, whatever follows the root; else the sibling is next. */
+		if (node == root) {
+			node = NULL;
+		} else {
+			node = node->next;
+		}
+	}
+
+	/* Succeeded: the root and its descendants are written. */
+	return 0;
+}
+
+/*
+ * Reports the node that a walk returns to after a node's last sibling: the
+ * parent, or the template of the contents the node is in.
+ */
+static const struct dom_node *
+xml_parent(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
+	const struct dom_node *parent;
+	const struct dom_element *host;
+
+	/* A walk that began at a fragment ends there, not at its host. */
+	parent = node->parent;
+	if (parent == root)
+		return parent;
+
+	/* Contents the walk went into from their template lead back to it. */
+	host = dom_fragment_host(parent);
+	if (host != NULL)
+		return &host->node;
+
+	/* Any other parent is a node of the tree. */
+	return parent;
 }
 
 /* Reports the node whose children a node is written with: a template's contents, else itself. */
@@ -307,7 +409,10 @@ xml_content(
 	return node;
 }
 
-/* Writes an element: its start tag, its children and its end tag. */
+/*
+ * Writes an element's start tag, and ends an element without children; one
+ * with children is left open for the walk to end.
+ */
 static int
 xml_element(
 	struct xml_writer *writer,
@@ -319,6 +424,7 @@ xml_element(
 	struct xml_space child;
 	struct xml_default declared;
 	struct xml_prefix prefix;
+	struct xml_open opened;
 	size_t mark;
 	int drop_default;
 	int is_void;
@@ -388,10 +494,32 @@ xml_element(
 	if (error != 0)
 		return error;
 
-	/* The children, or a template's contents. */
-	error = xml_children(writer, content, &child);
+	/* Keeps what the end tag and the children need until the walk comes back. */
+	opened.prefix = prefix;
+	opened.inherited = child;
+	opened.mark = mark;
+	error = wb_vector_push(&writer->open, &opened);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the element is open. */
+	return 0;
+}
+
+/* Writes the end tag of the innermost open element, which is the one given. */
+static int
+xml_end(
+	struct xml_writer *writer,
+	const struct dom_element *element)
+{
+	const struct xml_open *innermost;
+	struct xml_open opened;
+	int error;
+
+	/* Takes the element's record off the list. */
+	innermost = wb_vector_at(&writer->open, writer->open.count - 1U);
+	opened = *innermost;
+	wb_vector_pop(&writer->open);
 
 	/* Opens the end tag. */
 	error = xml_ascii(writer, "</");
@@ -399,7 +527,7 @@ xml_element(
 		return error;
 
 	/* The end tag takes the name the start tag took. */
-	error = xml_name(writer, &prefix, element->local_name);
+	error = xml_name(writer, &opened.prefix, element->local_name);
 	if (error != 0)
 		return error;
 
@@ -409,10 +537,10 @@ xml_element(
 		return error;
 
 	/* The element's declarations end with it. */
-	while (writer->bindings.count > mark)
+	while (writer->bindings.count > opened.mark)
 		wb_vector_pop(&writer->bindings);
 
-	/* Succeeded: the element is written. */
+	/* Succeeded: the element is ended. */
 	return 0;
 }
 
@@ -1323,10 +1451,12 @@ xml_escaped(
 		start = index + 1U;
 	}
 
-	/* Appends the final unchanged run. */
-	error = wb_units_append(writer->out, units + start, length - start);
-	if (error != 0)
-		return error;
+	/* Appends the final unchanged run, if any (no characters may come without an address). */
+	if (start < length) {
+		error = wb_units_append(writer->out, units + start, length - start);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the units are written. */
 	return 0;

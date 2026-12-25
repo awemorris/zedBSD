@@ -31,6 +31,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -285,6 +286,8 @@ enum computed_property {
 	COMPUTED_WILL_CHANGE,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
+	COMPUTED_LINE_CLAMP,
+	COMPUTED_BOX_ORIENT,
 	COMPUTED_TAB_SIZE,
 
 	/* The physical scroll-margin and scroll-padding, four sides each (top, right, bottom, left). */
@@ -473,6 +476,7 @@ static int computed_length(const struct css_length *length, struct wb_units *out
 static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
 static int computed_integer(int value, struct wb_units *out);
+static int computed_line_clamp(int count, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
 static int computed_keyed_color(uint32_t color, int current, struct wb_units *out);
 static int computed_paint(const struct vm_string *url, int fallback, int kind, uint32_t color, uint32_t current, struct wb_units *out);
@@ -510,7 +514,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "line-break", "auto" },
 	{ "text-align-last", "auto" },
 	{ "white-space-collapse", "collapse" },
-	{ "-webkit-line-clamp", "none" },
 	{ "text-size-adjust", "auto" },
 	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
@@ -758,6 +761,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "break-inside", COMPUTED_BREAK_INSIDE },
 	{ "orphans", COMPUTED_ORPHANS },
 	{ "widows", COMPUTED_WIDOWS },
+	{ "-webkit-line-clamp", COMPUTED_LINE_CLAMP },
+	{ "-webkit-box-orient", COMPUTED_BOX_ORIENT },
 	{ "tab-size", COMPUTED_TAB_SIZE },
 	{ "flex-direction", COMPUTED_FLEX_DIRECTION },
 	{ "flex-wrap", COMPUTED_FLEX_WRAP },
@@ -995,8 +1000,9 @@ static const char *const computed_cursors[] = {
 /* The resolved CSS2 transform names follow the native computed keyword enum. */
 static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase" };
 
-/* The names of text-overflow, word-break and overflow-wrap, by their enums in css.h. */
+/* The names of text-overflow, -webkit-box-orient, word-break and overflow-wrap, by their enums in css.h. */
 static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
+static const char *const computed_box_orients[] = { "horizontal", "vertical" };
 static const char *const computed_word_breaks[] = { "normal", "break-all", "keep-all", "break-word", "auto-phrase" };
 static const char *const computed_overflow_wraps[] = { "normal", "break-word", "anywhere" };
 
@@ -1066,9 +1072,11 @@ computed_units_ascii(
 }
 
 /*
- * Reads getComputedStyle's pseudo-element argument: 0 when it is none or one not told apart here, ::before, ::after,
- * ::first-letter or ::first-line (CSS_PSEUDO_ELEMENT_*, also with one colon), ::marker, a view transition
- * pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) with its name (NULL for *), or -1 when it does not parse as one.
+ * Reads getComputedStyle's pseudo-element argument: 0 when it is none, does not
+ * start with a colon, or is a known pseudo-element not told apart here;
+ * ::before, ::after, ::first-letter or ::first-line (also with one colon),
+ * ::marker, ::backdrop, a view transition pseudo-element with its name (NULL
+ * for *), or -1 when it starts with a colon and does not parse as a known one.
  */
 static int
 computed_pseudo_of(
@@ -1076,6 +1084,13 @@ computed_pseudo_of(
 	vm_value argument,
 	struct vm_string **name)
 {
+	static const char *const other_pseudos[] = {
+		"placeholder", "selection", "file-selector-button", "details-content",
+		"grammar-error", "spelling-error", "target-text", "cue",
+		"picker-icon", "checkmark", "scroll-marker", "scroll-marker-group",
+		"column", "search-text", "interest-button", "permission-icon",
+		NULL
+	};
 	struct vm_string *string;
 	uint16_t units[128];
 	char word[64];
@@ -1083,9 +1098,12 @@ computed_pseudo_of(
 	size_t index;
 	size_t start;
 	size_t used;
+	size_t known;
 	int pseudo;
 	int status;
+	uint16_t ch;
 
+	/* Missing, null, empty, or non-colon arguments refer to the element itself. */
 	*name = NULL;
 	if (argument == VM_VALUE_UNDEFINED || argument == VM_VALUE_NULL)
 		return 0;
@@ -1095,51 +1113,81 @@ computed_pseudo_of(
 	length = string->length;
 	if (length == 0)
 		return 0;
+	if (vm_string_at(string, 0) != ':')
+		return 0;
 	if (length > 127U)
 		return -1;
 	for (index = 0; index < length; index++)
 		units[index] = vm_string_at(string, index);
-	index = 0;
-	while (index < length && units[index] == ' ')
-		index++;
-	if (index + 1U >= length || units[index] != ':' || units[index + 1U] != ':') {
-		if (index + 6U == length && units[index] == ':' && units[index + 1U] == 'a' && units[index + 2U] == 'f' &&
-		    units[index + 3U] == 't' && units[index + 4U] == 'e' && units[index + 5U] == 'r')
-			return CSS_PSEUDO_ELEMENT_AFTER;
-		if (index + 7U == length && units[index] == ':' && units[index + 1U] == 'b' && units[index + 2U] == 'e' &&
-		    units[index + 3U] == 'f' && units[index + 4U] == 'o' && units[index + 5U] == 'r' && units[index + 6U] == 'e')
-			return CSS_PSEUDO_ELEMENT_BEFORE;
-		if (index + 11U == length && units[index] == ':' &&
-		    computed_units_ascii(units + index + 1U, 10U, "first-line"))
-			return CSS_PSEUDO_ELEMENT_FIRST_LINE;
-		if (index + 13U == length && units[index] == ':' &&
-		    computed_units_ascii(units + index + 1U, 12U, "first-letter"))
-			return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
-		return units[index] == ':' ? 0 : -1;
+
+	/* The pseudo-element's name is ASCII case-insensitive; what is in its parentheses is not. */
+	for (index = 0; index < length && units[index] != '('; index++) {
+		if (units[index] >= 'A' && units[index] <= 'Z')
+			units[index] = (uint16_t)(units[index] + ('a' - 'A'));
 	}
-	index += 2U;
+
+	/* Single-colon form accepts only the four legacy CSS2 pseudo-elements. */
+	if (length < 2U || units[1] != ':') {
+		if (length == 6U && computed_units_ascii(units + 1U, 5U, "after"))
+			return CSS_PSEUDO_ELEMENT_AFTER;
+		if (length == 7U && computed_units_ascii(units + 1U, 6U, "before"))
+			return CSS_PSEUDO_ELEMENT_BEFORE;
+		if (length == 11U && computed_units_ascii(units + 1U, 10U, "first-line"))
+			return CSS_PSEUDO_ELEMENT_FIRST_LINE;
+		if (length == 13U && computed_units_ascii(units + 1U, 12U, "first-letter"))
+			return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
+		return -1;
+	}
+
+	/* Reads the double-colon pseudo-element name. */
+	index = 2U;
 	used = 0;
-	while (index < length && units[index] != '(' && units[index] != ' ' && used < sizeof(word) - 1U)
-		word[used++] = (char)units[index++];
+	while (index < length && units[index] != '(' && used < sizeof(word) - 1U) {
+		ch = units[index];
+		if (!(ch >= 'a' && ch <= 'z') && !(ch >= '0' && ch <= '9') && ch != '-')
+			return -1;
+		word[used++] = (char)ch;
+		index++;
+	}
 	word[used] = '\0';
-	if (strcmp(word, "before") == 0)
-		return CSS_PSEUDO_ELEMENT_BEFORE;
-	if (strcmp(word, "after") == 0)
-		return CSS_PSEUDO_ELEMENT_AFTER;
-	if (strcmp(word, "first-line") == 0)
-		return CSS_PSEUDO_ELEMENT_FIRST_LINE;
-	if (strcmp(word, "first-letter") == 0)
-		return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
-	if (strcmp(word, "marker") == 0)
-		return CSS_PSEUDO_ELEMENT_MARKER;
-	if (strcmp(word, "backdrop") == 0)
-		return CSS_PSEUDO_ELEMENT_BACKDROP;
-	if (strncmp(word, "view-transition", 15) != 0)
+	if (used == 0)
+		return -1;
+
+	/* Non-functional pseudo-elements must consume the whole argument. */
+	if (index == length) {
+		if (strcmp(word, "before") == 0)
+			return CSS_PSEUDO_ELEMENT_BEFORE;
+		if (strcmp(word, "after") == 0)
+			return CSS_PSEUDO_ELEMENT_AFTER;
+		if (strcmp(word, "first-line") == 0)
+			return CSS_PSEUDO_ELEMENT_FIRST_LINE;
+		if (strcmp(word, "first-letter") == 0)
+			return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
+		if (strcmp(word, "marker") == 0)
+			return CSS_PSEUDO_ELEMENT_MARKER;
+		if (strcmp(word, "backdrop") == 0)
+			return CSS_PSEUDO_ELEMENT_BACKDROP;
+		if (strcmp(word, "view-transition") == 0)
+			return CSS_PSEUDO_ELEMENT_VT_ROOT;
+		if (strncmp(word, "-webkit-", 8) == 0 && word[8] != '\0')
+			return 0;
+		for (known = 0; other_pseudos[known] != NULL; known++) {
+			if (strcmp(word, other_pseudos[known]) == 0)
+				return 0;
+		}
+		return -1;
+	}
+
+	/* The functional ones known but not told apart here, with something in their parentheses. */
+	if (strcmp(word, "highlight") == 0 || strcmp(word, "picker") == 0 || strcmp(word, "scroll-button") == 0) {
+		if (length < index + 3U || units[index] != '(' || units[length - 1U] != ')')
+			return -1;
 		return 0;
+	}
+
+	/* The other functional pseudo-elements are view-transition selectors with a name. */
 	pseudo = 0;
-	if (strcmp(word, "view-transition") == 0)
-		pseudo = CSS_PSEUDO_ELEMENT_VT_ROOT;
-	else if (strcmp(word, "view-transition-group") == 0)
+	if (strcmp(word, "view-transition-group") == 0)
 		pseudo = CSS_PSEUDO_ELEMENT_VT_GROUP;
 	else if (strcmp(word, "view-transition-image-pair") == 0)
 		pseudo = CSS_PSEUDO_ELEMENT_VT_PAIR;
@@ -1149,10 +1197,6 @@ computed_pseudo_of(
 		pseudo = CSS_PSEUDO_ELEMENT_VT_NEW;
 	else
 		return -1;
-	while (index < length && units[index] == ' ')
-		index++;
-	if (pseudo == CSS_PSEUDO_ELEMENT_VT_ROOT)
-		return index == length ? pseudo : -1;
 	if (index >= length || units[index] != '(')
 		return -1;
 	index++;
@@ -1173,9 +1217,11 @@ computed_pseudo_of(
 	if (index >= length || units[index] != ')')
 		return -1;
 	index++;
-	while (index < length && units[index] == ' ')
-		index++;
-	return index == length ? pseudo : -1;
+	if (index != length)
+		return -1;
+
+	/* Succeeded: the functional view-transition pseudo-element. */
+	return pseudo;
 }
 
 /*
@@ -1782,6 +1828,10 @@ bind_computed_length(
 {
 	const struct bind_window *window;
 
+	/* An invalid or unknown pseudo-element has an empty declaration. */
+	if (computed_pseudo < 0)
+		return 0;
+
 	/* An element connected to a document shown in a window. */
 	if (element == NULL || !dom_is_connected(&element->node))
 		return 0;
@@ -1828,9 +1878,12 @@ computed_name_at(
 	if (name != NULL)
 		*name = NULL;
 	ref = (struct computed_ref *)vm_value_as_cell(declaration->internal);
+	if (ref->pseudo < 0)
+		return 0;
 	node = bind_node_of(ref->element);
 	if (node == NULL || node->document == NULL)
 		return 0;
+	computed_pseudo = ref->pseudo;
 	if (index >= bind_computed_length((const struct dom_element *)node))
 		return 0;
 	text = bind_computed_name(index);
@@ -1851,8 +1904,11 @@ computed_listed(
 {
 	struct computed_ref *ref;
 
-	/* Its element's. */
+	/* Its element's, or empty for an invalid pseudo-element. */
 	ref = (struct computed_ref *)vm_value_as_cell(declaration->internal);
+	if (ref->pseudo < 0)
+		return 0;
+	computed_pseudo = ref->pseudo;
 	return bind_computed_length((const struct dom_element *)bind_node_of(ref->element));
 }
 
@@ -4389,7 +4445,12 @@ computed_write_keyword(
 	/* Chooses by the property. */
 	switch (property) {
 	case COMPUTED_DISPLAY:
-		if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_BLOCK)
+		/* A -webkit-box that clamps shows flow-root or inline-block; one that does not keeps its name. */
+		if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_BLOCK)
+			error = computed_ascii("-webkit-box", out);
+		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_INLINE_BLOCK)
+			error = computed_ascii("-webkit-inline-box", out);
+		else if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_BLOCK)
 			error = computed_ascii("block ruby", out);
 		else if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_INLINE)
 			error = computed_ascii("ruby", out);
@@ -4818,9 +4879,14 @@ computed_write_keyword(
 		error = computed_write_font_family(style, out);
 		break;
 	case COMPUTED_LINE_HEIGHT:
-		/* A number is that many times the font size. */
+		/* A number is that many times the font size, clamped to a finite float maximum. */
 		if (style->line_height.unit == CSS_UNIT_NUMBER) {
-			error = computed_pixels(style->line_height.value * style->font_size, out);
+			double pixels;
+
+			pixels = (double)style->line_height.value * (double)style->font_size;
+			if (!isfinite(pixels) || pixels > (double)FLT_MAX * (double)computed_zoom)
+				pixels = (double)FLT_MAX * (double)computed_zoom;
+			error = computed_pixels(pixels, out);
 		} else {
 			error = computed_length(&style->line_height, out);
 		}
@@ -4959,6 +5025,12 @@ computed_write_keyword(
 		break;
 	case COMPUTED_WIDOWS:
 		error = computed_integer(style->widows, out);
+		break;
+	case COMPUTED_LINE_CLAMP:
+		error = computed_line_clamp(style->line_clamp, out);
+		break;
+	case COMPUTED_BOX_ORIENT:
+		error = computed_name(computed_box_orients, 2, style->box_orient, out);
 		break;
 	case COMPUTED_TAB_SIZE:
 		error = computed_length(&style->tab_size, out);
@@ -5256,9 +5328,9 @@ computed_write_keyword(
 		error = computed_write_scale(style, out);
 		break;
 	case COMPUTED_APPEARANCE:
-		/* auto (and the theme's other keywords, which draw as it) only matters for a control: any other element is none. */
-		error = computed_ascii(style->appearance != CSS_APPEARANCE_NONE && computed_owner != NULL && computed_control(computed_owner) ?
-		    "auto" : "none", out);
+		/* auto (and the theme's other keywords, which draw as it) only matters for a control itself, not its pseudo-elements. */
+		error = computed_ascii(computed_pseudo == 0 && style->appearance != CSS_APPEARANCE_NONE && computed_owner != NULL &&
+		    computed_control(computed_owner) ? "auto" : "none", out);
 		break;
 	case COMPUTED_ASPECT_RATIO:
 		/* The ratio is kept as width over height, so it is written over 1. */
@@ -8390,6 +8462,32 @@ computed_integer(
 
 	/* Succeeded: the text. */
 	return computed_ascii(text, out);
+}
+
+/* Writes -webkit-line-clamp: none, or its count of lines, a large one in exponent form as other browsers write it. */
+static int
+computed_line_clamp(
+	int count,
+	struct wb_units *out)
+{
+	char text[32];
+	int error;
+
+	/* No clamp. */
+	if (count == 0) {
+		error = computed_ascii("none", out);
+		return error;
+	}
+
+	/* A count of a million or more is written with six significant digits. */
+	if (count >= 1000000)
+		snprintf(text, sizeof(text), "%.6g", (double)count);
+	else
+		snprintf(text, sizeof(text), "%d", count);
+
+	/* Succeeded: the text. */
+	error = computed_ascii(text, out);
+	return error;
 }
 
 /* Writes a color that may have been currentcolor: the keyword when a transition's key is being written and it was, else the color. */

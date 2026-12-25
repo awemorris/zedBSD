@@ -219,7 +219,7 @@ bcm2711_vulkan_barrier_run(
 			continue;
 		resource = entry->object->payload;
 
-		/* Each retained resource still resolves to coherent live native backing before any layout state changes. */
+		/* Each retained resource still resolves to live native backing before any layout state changes. */
 		offset = 0;
 		bytes = resource->bytes;
 		if (entry->object->kind == I915_VK_OBJ_BUFFER) {
@@ -229,12 +229,13 @@ bcm2711_vulkan_barrier_run(
 				bytes = resource->bytes - offset;
 		}
 
-		/* Native output visibility and host publication both require the exact Normal uncached mapping contract. */
+		/*
+		 * The backing holds the mapping contract: everything the GPU writes
+		 * is non-cacheable, and only a sampled picture may be cached.
+		 */
 		error = bcm2711_vulkan_resource_backing(resource, offset, bytes, &view, &address, &cpu);
 		if (error != 0)
 			return error;
-		if (!view->buffer->uncached)
-			return EIO;
 
 		/* Image source layout is FIFO state, not a recording-time guess before preceding passes or transitions execute. */
 		if (entry->object->kind != I915_VK_OBJ_IMAGE || entry->before == VK_IMAGE_LAYOUT_UNDEFINED)
@@ -250,7 +251,12 @@ bcm2711_vulkan_barrier_run(
 		}
 	}
 
-	/* Normal uncached RAM needs no data-cache maintenance; the worker already waits for whole native completion and GPU cache retirement. */
+	/*
+	 * Nothing the GPU writes is cached, so no data-cache maintenance is due:
+	 * the client cleans a cached picture itself (vkFlushMappedMemoryRanges),
+	 * and the worker already waits for whole native completion and GPU cache
+	 * retirement.
+	 */
 	kern_io_read_barrier();
 	kern_io_write_barrier();
 

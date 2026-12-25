@@ -861,6 +861,8 @@ struct bind_listener {
 	/* The option passive: 0 for false, 1 for true (a passive listener's preventDefault does nothing); a call that gave none has the DOM's default (bind_default_passive). */
 	int passive;
 	uint32_t generation;
+	/* Monotonic sequence assigned when this listener was added to its list. */
+	uint64_t sequence;
 	struct vm_realm *incumbent;
 	/* The signal of the option signal, whose abort takes the listener away (NULL for none). */
 	struct bind_abort *signal;
@@ -899,6 +901,8 @@ struct bind_image_bitmap {
 	int origin_clean;
 	/* Set once the picture was released (close, or a transfer). */
 	int detached;
+	/* The bytes of the picture the heap was told of (bind_external_tell). */
+	size_t told;
 };
 
 /*
@@ -915,6 +919,8 @@ struct bind_listeners {
 	struct bind_listener *items;
 	size_t count;
 	size_t capacity;
+	/* Next monotonic sequence stamped on a listener added to this list. */
+	uint64_t next_sequence;
 };
 
 /* How many values of the members of the surface table's interfaces an event holds (surface-event.c); EVENT_SLOTS of gen-surface.py. */
@@ -1961,10 +1967,22 @@ int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_object_url_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the canvas natives (canvasReset, canvasRead, ...) to the object the prelude is given (canvas.c). */
 int bind_canvas_natives(struct vm_realm *realm, struct vm_object *natives);
+/*
+ * Tells the heap the bytes a cell's pictures take outside it (now), where it
+ * was told *told of them before, and keeps the new count in *told.  A cell
+ * that lets go of its pictures tells 0, in its finalizer too (canvas.c).
+ */
+void bind_external_tell(struct vm_heap *heap, size_t *told, size_t now);
+/* Collects for pixels that cannot be had, unless a failed try before rests it; a canvas surface's reclaim (context: struct bind_canvas_reclaim) (canvas.c). */
+int bind_reclaim(void *context);
+/* Takes how the try after bind_reclaim went; a canvas surface's retried (canvas.c). */
+void bind_reclaim_retried(void *context, int error);
+/* Tells whether an allocation that failed with error is to be tried once more, after a collection when it was short of memory (canvas.c). */
+int bind_reclaim_retry(struct bind_canvas_reclaim *record, int error);
 struct bind_image_bitmap *bind_image_bitmap_of(vm_value value);
 int bind_image_bitmap_make(struct vm_realm *realm, struct img_bitmap *taken, int origin_clean, vm_value *result);
 int bind_image_bitmap_clone(struct vm_realm *realm, const struct bind_image_bitmap *image, vm_value *result);
-void bind_image_bitmap_detach(struct bind_image_bitmap *image);
+void bind_image_bitmap_detach(struct vm_heap *heap, struct bind_image_bitmap *image);
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);

@@ -21,6 +21,10 @@ riscv64_clock_interrupt(
 	void);
 
 bool
+riscv64_clock_due(
+	void);
+
+bool
 riscv64_clock_ticked(
 	void);
 

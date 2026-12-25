@@ -23,10 +23,9 @@
  * what the slots of a shadow tree are given, or of its root's children, is
  * recorded on the hosts: the style of the tree's own host's whole subtree
  * (without a style engine, the outermost host's), and the layout of the
- * outermost host.  The paint bit is
- * not set in a shadow tree (the layout bit stands for it).  A change of a
- * tree that is not in the document is not recorded at all (its nodes get
- * their bits when they are inserted).
+ * outermost host.  The paint bit is not set in a shadow tree (the layout bit
+ * stands for it).  A change of a tree that is not in the document is not
+ * recorded at all (its nodes get their bits when they are inserted).
  * A bit that is no longer needed may stay set (it only makes the next pass
  * look at more); a bit that is needed is never missing.
  *
@@ -115,6 +114,7 @@ static struct dom_node *change_svg_children_picture(struct dom_node *node);
 static int change_is_inert(const struct dom_node *parent, const struct dom_node *child);
 static int change_has_svg(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
+static void change_leave_top_layer(struct dom_node *root, unsigned depth);
 static void change_recount(struct dom_node *node, unsigned was);
 static void change_count(struct dom_node *parent, unsigned bits, int up);
 static void change_count_step(uint16_t *count, int up);
@@ -419,10 +419,14 @@ change_record(
 	if (kind == DOM_CHANGE_SHADOW_SHEETS) {
 		anchor = change_anchor(node, &connected);
 		change_shadow_set(node, anchor, connected);
+
+		/* Out of the document, only what is quiet is counted. */
 		if (connected)
 			document->change_count++;
 		else
 			document->quiet_generation++;
+
+		/* Nothing else is told for a set of sheets. */
 		return;
 	}
 
@@ -547,9 +551,12 @@ change_record(
 			dom_lookup_named_seen(document);
 	}
 
-	/* A subtree that went out of the document: the style engine drops what it kept for it (past the limit too, so that it never keeps an element that left). */
-	if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL && document->change_removed != NULL)
-		document->change_removed(document->change_scope_context, child);
+	/* A subtree that went out of the document leaves the top layer (popover, modal dialog, fullscreen), drops scroll offsets, and the style engine drops what it kept for it. */
+	if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL) {
+		change_leave_top_layer(child, 0U);
+		if (document->change_removed != NULL)
+			document->change_removed(document->change_scope_context, child);
+	}
 
 	/* A node with no box and no part in any selector going in or out: the document's generations above are all that change. */
 	if (kind == DOM_CHANGE_CHILDREN && child != NULL && change_is_inert(node, child)) {
@@ -577,6 +584,8 @@ change_record(
 		styled = anchor;
 		if (document->change_scope != NULL)
 			styled = &dom_shadow_of(dom_tree_root(node))->host->node;
+
+		/* The styles and the layout that are computed again. */
 		change_mark(styled, DOM_CHANGED_STYLE_SUBTREE);
 		change_mark(anchor, DOM_CHANGED_LAYOUT);
 		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL)
@@ -866,6 +875,8 @@ dom_change_needs_sheets(
 	/* Either the document's own sheets or a shadow tree's. */
 	if (document->change_sheets != 0U)
 		return 1;
+
+	/* A shadow tree's. */
 	if (document->change_shadow_sheets != 0U)
 		return 1;
 
@@ -884,6 +895,8 @@ dom_change_needs_every_sheet(
 	/* Succeeded: whether the flag stands. */
 	if (document->change_sheets != 0U)
 		return 1;
+
+	/* Succeeded: the document's own set stands. */
 	return 0;
 }
 
@@ -1608,9 +1621,14 @@ change_has_sheet(
 	/* Its shadow tree, whose sheets are the ones it adopted and its style elements'. */
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
+
+		/* A host's shadow tree. */
 		if (element->shadow_root != NULL) {
+			/* The sheets it adopted. */
 			if (dom_adopted_sheets(element->shadow_root) != NULL)
 				found |= CHANGE_SHEET_BELOW;
+
+			/* The sheets of its nodes, which are below this one. */
 			below = change_has_sheet(element->shadow_root, depth + 1U);
 			if (below != 0U)
 				found |= CHANGE_SHEET_BELOW | (below & CHANGE_SHEET_DEEP);
@@ -1619,8 +1637,11 @@ change_has_sheet(
 
 	/* Its children, until both places are known to have some. */
 	for (child = node->first_child; child != NULL; child = child->next) {
+		/* Both are known. */
 		if ((found & (CHANGE_SHEET_HERE | CHANGE_SHEET_BELOW)) == (CHANGE_SHEET_HERE | CHANGE_SHEET_BELOW))
 			break;
+
+		/* The child's. */
 		found |= change_has_sheet(child, depth + 1U);
 	}
 
@@ -1647,10 +1668,16 @@ change_record_sheets(
 	document = node->document;
 	if (kind == DOM_CHANGE_CHILDREN) {
 		found = 0U;
+
+		/* The sheets the child brings. */
 		if (child != NULL)
 			found = change_has_sheet(child, 0U);
+
+		/* A style element whose own text changed. */
 		if (change_is_sheet(node))
 			found |= CHANGE_SHEET_HERE;
+
+		/* The tree of the node has a change of sheets. */
 		if ((found & CHANGE_SHEET_HERE) != 0U)
 			change_sheet_in(node, anchor, connected);
 
@@ -1661,13 +1688,18 @@ change_record_sheets(
 		/* Too deep to tell: every sheet is collected again. */
 		if (connected && (found & CHANGE_SHEET_DEEP) != 0U)
 			document->change_sheets = 1;
+
+		/* The children are all there is to tell. */
 		return;
 	}
 
 	/* The text of a style element. */
 	if (kind == DOM_CHANGE_TEXT) {
+		/* Only a text in an element with a sheet counts. */
 		if (node->parent != NULL && change_is_sheet(node->parent))
 			change_sheet_in(node->parent, anchor, connected);
+
+		/* A text brings nothing else. */
 		return;
 	}
 
@@ -2072,4 +2104,41 @@ change_count_step(
 		(*count)++;
 	else if (*count != 0U)
 		(*count)--;
+}
+
+/* Clears top-layer state (popover, modal dialog, fullscreen) and scroll offsets for a subtree removed from its document, including shadow trees. */
+static void
+change_leave_top_layer(
+	struct dom_node *root,
+	unsigned depth)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	/* Walks every element in the removed subtree and recurses into shadow roots. */
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			element->popover_open = 0;
+			element->dialog_modal = 0;
+			element->fullscreen = 0;
+			element->scroll_x = 0.0;
+			element->scroll_y = 0.0;
+			if (element->control != NULL)
+				element->control->scroll_x = 0;
+			if (element->shadow_root != NULL && depth < 64U)
+				change_leave_top_layer(element->shadow_root, depth + 1U);
+		}
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			node = NULL;
+		else
+			node = node->next;
+	}
 }

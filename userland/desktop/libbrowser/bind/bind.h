@@ -678,6 +678,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_POPOVER	5
 /* Or a window's focus(): its document has the focus, of which the element is only the root. */
 #define BIND_FOCUS_WINDOW	6
+/* Or the focus() a label's click of the mouse gives its control, which counts as a press of the mouse and shows no ring. */
+#define BIND_FOCUS_MOUSE	7
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -773,6 +775,19 @@ struct bind_worker_calls {
 	int (*url_get)(void *context, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
 };
 
+/*
+ * What a heap remembers of collecting it for memory of pixels (canvas.c's
+ * bind_reclaim), one for all the windows in the heap: after a collection that
+ * did not bring enough back, no other is run for the pixels until a while has
+ * passed.
+ */
+struct bind_canvas_reclaim {
+	struct vm_heap *heap;
+	/* The monotonic time before which no collection is run (0: none waits), and how long the last one took, in nanoseconds. */
+	uint64_t rest_until_ns;
+	uint64_t took_ns;
+};
+
 struct bind_host {
 	void *context;
 	/* The origin the window's document runs with from the moment its script can first run (NULL: one no one shares until told); read only while the window is made. */
@@ -792,6 +807,12 @@ struct bind_host {
 	int (*cookie_get)(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 	int (*cookie_set)(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 	struct css_engine *(*selector_engine)(void *context);
+	/*
+	 * Brings the states of the user's doings on the elements (hover and the focus's) up to what the page shows now, before a
+	 * script's selector list that asks them is matched; nothing of the tree changes and no event runs (NULL: the host keeps
+	 * no such states).
+	 */
+	void (*user_states_settle)(void *context);
 	/* Whether the program opens new windows for the page's requests (context is the page's; NULL: it does not). */
 	int (*window_opener)(void *context);
 	/* Whether the program can make its window fullscreen for the page's requests (context is the page's; NULL: it cannot). */
@@ -948,6 +969,8 @@ struct bind_host {
 	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
 	/* The list a canvas is put on while it keeps a spare picture, which the page sweeps (NULL: none). */
 	struct canvas_spares *canvas_spares;
+	/* The record of the collections the window's heap runs for the pictures' memory (NULL: none are run). */
+	struct bind_canvas_reclaim *canvas_reclaim;
 	/*
 	 * The picture an element gives a canvas to draw (an <img>): its decoded bitmap, or NULL when it has none to draw now
 	 * (not loaded yet, or no source).  *flags is set to BIND_PICTURE_BROKEN for an image that failed to load, and
@@ -1023,11 +1046,11 @@ struct bind_host {
 	 * document the focus is in), or NULL (the body stands for it).  The element is not retargeted: one in a shadow
 	 * tree is given as it is, and the binding retargets it against the document or shadow root asked about.
 	 * focus does what an element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring
-	 * shows) or its blur() (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a
-	 * dialog or a popover that was just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it,
-	 * which settles the document's autofocus), or into the element's document as its window's focus() does
-	 * (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be focused; the events run before focus
-	 * returns.
+	 * shows), what a label's click of the mouse does (BIND_FOCUS_MOUSE) or its blur() (BIND_FOCUS_BLUR: the focus
+	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
+	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
+	 * document as its window's focus() does (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be
+	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
@@ -1234,6 +1257,8 @@ int bind_origin_of_url(const struct net_url *url, struct bind_origin *origin);
 int bind_origin_same(const struct bind_origin *a, const struct bind_origin *b);
 /* Tells whether a URL (an absolute path, or any URL) is of an origin's own: a data: or blob: URL, a local file of the file profile, or a web URL of the tuple. */
 int bind_origin_owns_url(const struct bind_origin *origin, const char *url);
+/* Tells whether a response is of an origin's own: its URL is, and no redirect on the way changed origin (origin_changes, net_response's count). */
+int bind_origin_owns_response(const struct bind_origin *origin, const char *url, int origin_changes);
 /* The origin of a window's document. */
 const struct bind_origin *bind_window_origin(const struct bind_window *window);
 /* Gives a window's document its origin (before its first script runs). */
@@ -1522,10 +1547,18 @@ uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
-/* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
-int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted);
+/*
+ * What the page may be told of the errors of a script fetched from a URL: what its URL says (told when the URL is of
+ * the document's origin), all of them (its CORS judgement let the document's origin read it), or nothing (its fetch
+ * went by way of another origin).
+ */
+#define BIND_SCRIPT_BY_URL 0
+#define BIND_SCRIPT_READABLE 1
+#define BIND_SCRIPT_MUTED 2
+/* Runs a classic script fetched from url (resolved, absolute); disclosure (a BIND_SCRIPT_*) says whether its errors are muted for the page. */
+int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted, int disclosure);
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
-int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted);
+int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_checkpoint(struct bind_window *window);
 void bind_window_terminated(struct bind_window *window);
 int bind_callback_status(struct bind_window *window, int status, const char *name);
@@ -1687,6 +1720,10 @@ int bind_click_pre_activate(struct bind_click_state *state, struct dom_element *
 int bind_click_post_activate(struct bind_window *window, struct bind_click_state *state, int canceled);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int user, int *canceled);
 int bind_input_sanitize(const struct dom_element *element, struct wb_units *units);
+/* What bind_text_selection_tell tells a text control of: select, when something is selected, and selectionchange (html-input.c). */
+#define BIND_TEXT_TELL_SELECT	0x1U
+#define BIND_TEXT_TELL_CHANGED	0x2U
+int bind_text_selection_tell(struct bind_window *window, struct dom_element *element, unsigned what);
 /* Judges the pattern and the URL of a control for the style engine's :valid and :invalid (control-check.c; css_engine_set_control_check). */
 int bind_control_check(void *context, struct dom_element *element, unsigned *flags);
 int bind_reset_form(struct bind_window *window, struct dom_element *form, int *canceled);

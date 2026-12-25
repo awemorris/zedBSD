@@ -97,6 +97,8 @@ struct bcm2711_vulkan_native_draw_chunk {
 	struct bcm2711_vulkan_native_draw draws[BCM2711_VULKAN_DRAW_CHUNK];
 };
 
+_Static_assert(sizeof(struct bcm2711_vulkan_native_draw_chunk) <= 64U * 1024U, "a draw chunk is a run that fragmented memory still has");
+
 static int allocate_storage(struct bcm2711_vulkan_native_draw *draw, uint64_t bytes, uint64_t available, const struct bcm2711_shader_binary *program, unsigned fill, struct bcm2711_native_storage **storage);
 static struct bcm2711_vulkan_native_draw *pool_take(struct bcm2711_vulkan_native_draw_pool *pool);
 static int upload_take(struct bcm2711_vulkan_native_draw *draw, uint64_t bytes, uint64_t available, uint8_t **cpu, uint32_t *gpu);
@@ -647,7 +649,7 @@ prepare_texture(
 	return 0;
 }
 
-/* Stages one actual coherent source and encodes copied sampling choices without borrowing a public descriptor object. */
+/* Stages one actual source and encodes copied sampling choices without borrowing a public descriptor object. */
 static int
 prepare_texture_image(
 	struct bcm2711_vulkan_native_draw *draw,
@@ -687,7 +689,7 @@ prepare_texture_image(
 	if (layers > 1U)
 		span += (uint64_t)(layers - 1U) * texture_source->layer_stride;
 
-	/* Complete coherent logical raster storage is read only at execution, after previous GPU writes become visible. */
+	/* The complete logical raster storage is read only at execution: after previous GPU writes become visible, or the client's flush of a cached picture. */
 	image = texture_source->image;
 	error = bcm2711_vulkan_resource_backing(image, texture_source->offset, span, &source_view, &address, &cpu);
 	if (error != 0)
@@ -780,7 +782,7 @@ prepare_texture_image(
 		/*
 		 * The texture formatting unit converts at GPU speed when the pass
 		 * runs (each layer by the same jobs, moved); the CPU reads the
-		 * uncached raster of each layer only when it cannot.
+		 * raster of each layer, through its alias, only when it cannot.
 		 */
 		error = ENOTSUP;
 		if (draw->space->native->hardware.tfu_uif_ready)

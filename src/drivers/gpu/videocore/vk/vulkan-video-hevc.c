@@ -1331,13 +1331,19 @@ session_bind(
 		if (reader->error != 0 || video == NULL)
 			continue;
 
-		/* The binding must be the session's, unbound, of whole memory large enough. */
+		/*
+		 * The binding must be the session's, unbound, of whole memory large
+		 * enough.  The video block writes the pictures, so only the coherent
+		 * type may hold them: its write would not be seen under the lines of
+		 * a cached run.
+		 */
 		bound = bcm2711_vulkan_object_find(session, I915_VK_OBJ_MEMORY, memory_id);
 		memory = NULL;
 		if (bound != NULL)
 			memory = bound->payload;
 		if (index >= video->pictures || video->picture[index].memory != NULL || memory == NULL ||
-		    offset != 0U || memory->bytes < video->picture_bytes) {
+		    offset != 0U || memory->bytes < video->picture_bytes ||
+		    memory->memory_type != BCM2711_VULKAN_MEMORY_COHERENT) {
 			result = VK_ERROR_INITIALIZATION_FAILED;
 			continue;
 		}
@@ -3487,8 +3493,12 @@ run_decode(
 
 	/* Takes the controller mutex back. */
 	closed = bcm2711_render_window_close(controller);
-	if (closed != 0)
+	if (closed != 0) {
+		/* A block that stopped is free, whatever the close reported. */
+		if (state != BCM2712_HEVC_RUNNING)
+			video_running.command = NULL;
 		return closed;
+	}
 
 	/* Still running: the next step looks again, until the decode's time is over. */
 	if (state == BCM2712_HEVC_RUNNING) {
@@ -3773,6 +3783,8 @@ picture_address(
 	memory = video->picture[index].memory->payload;
 	view = memory->view;
 	if (view == NULL || view->quarantined || view->buffer->bytes < video->picture_bytes)
+		return EIO;
+	if (!view->buffer->uncached)
 		return EIO;
 
 	/* Succeeded: its start on the bus and in the V3D's space. */

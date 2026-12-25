@@ -733,7 +733,7 @@ static void check_case_init(struct masm_check_case *c, enum masm_check_op op, ui
 static int check_add(struct masm_check *check, struct masm_check_case *c);
 static int check_put(struct masm_check *check, struct masm_check_case *c);
 static int check_put_inner(struct masm_check *check);
-static int check_place(struct masm_check *check, struct vm_jit_region *region, struct vm_masm *m, void **place);
+static int check_place(struct masm_check *check, struct vm_jit_region *region, struct vm_masm *m, int unit, void **place);
 static void check_callees(const struct masm_check *check, uint64_t *addresses);
 static uint64_t check_address(uint32_t number);
 static void check_reach(struct vm_masm *m, const struct vm_jit_region *region);
@@ -953,7 +953,7 @@ check_put_guard(
 	/* The code, put and sealed with nothing under test beside it. */
 	vm_masm_init(&m, CHECK_UNIT_MAX);
 	check_write_guard(&m, check->kept);
-	error = check_place(check, &check->guard_region, &m, &check->guard);
+	error = check_place(check, &check->guard_region, &m, 0, &check->guard);
 #if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
 	if (error == 0)
 		error = check_put_homes(check);
@@ -1315,7 +1315,7 @@ check_put_homes(
 			continue;
 		vm_masm_init(&m, CHECK_UNIT_MAX);
 		check_write_home(&m, functions[number]);
-		error = check_place(check, &check->guard_region, &m, &stub);
+		error = check_place(check, &check->guard_region, &m, 0, &stub);
 		if (error != 0)
 			return error;
 		check_homes[number] = (uint64_t)(uintptr_t)stub;
@@ -1764,7 +1764,7 @@ check_enter_unit(
 		vm_masm_store64(&m, VM_MASM_CONSTS, VM_MASM_REGS, 8);
 		vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS);
 		vm_masm_epilogue(&m, exit);
-		error = check_place(check, &check->region, &m, &unit);
+		error = check_place(check, &check->region, &m, 1, &unit);
 		if (error != 0)
 			return check_fail_error(check, error);
 
@@ -1799,7 +1799,7 @@ check_enter_unit(
 		vm_masm_enter_unit(&m);
 		vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS_WRONG);
 		vm_masm_epilogue(&m, exit);
-		error = check_place(check, &check->region, &m, &c.place);
+		error = check_place(check, &check->region, &m, 1, &c.place);
 		if (error == 0)
 			error = vm_jit_region_seal(&check->region, 1, CHECK_NOW);
 		if (error != 0)
@@ -2897,7 +2897,7 @@ check_put(
 	vm_masm_epilogue(&m, exit);
 
 	/* The code in the region. */
-	error = check_place(check, &check->region, &m, &c->place);
+	error = check_place(check, &check->region, &m, 1, &c->place);
 	if (error != 0)
 		return error;
 
@@ -2938,7 +2938,7 @@ check_put_inner(
 	vm_masm_epilogue(&m, exit);
 
 	/* The code in the region. */
-	error = check_place(check, &check->region, &m, &check->inner);
+	error = check_place(check, &check->region, &m, 1, &check->inner);
 	if (error != 0)
 		return error;
 
@@ -2948,13 +2948,16 @@ check_put_inner(
 
 /*
  * Finishes a function's code, puts it in a region, links its calls and gives
- * the assembler back: 0, or an errno value.
+ * the assembler back: 0, or an errno value.  A unit, whose code is of the
+ * assembler's entry and exit, is made known to the system's unwinder; the
+ * guard and the stubs are not, for nothing unwinds a stack through them.
  */
 static int
 check_place(
 	struct masm_check *check,
 	struct vm_jit_region *region,
 	struct vm_masm *m,
+	int unit,
 	void **place)
 {
 	uint64_t addresses[CHECK_CALLEES];
@@ -2962,8 +2965,15 @@ check_place(
 	void *relay;
 	uint64_t at;
 	size_t relay_size;
+	size_t size;
+	uint32_t unwind;
 	int use_far;
 	int error;
+
+	/* What the system unwinds a unit's frame by, as every compiler writes it. */
+	unwind = VM_JIT_UNWIND_LEAF;
+	if (unit != 0)
+		unwind = vm_masm_unwind(m);
 
 	/* The labels. */
 	error = vm_masm_finish(m);
@@ -3003,7 +3013,12 @@ check_place(
 	}
 
 	/* The code is the region's now, or nowhere. */
+	size = m->size;
 	vm_masm_release(m);
+
+	/* The unit's entry in the region's table. */
+	if (error == 0)
+		error = vm_jit_region_unwind(region, *place, size, unwind);
 
 	/* Tells why the code is not there. */
 	if (error != 0)

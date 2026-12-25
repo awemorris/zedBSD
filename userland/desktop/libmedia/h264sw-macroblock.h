@@ -20,7 +20,7 @@
  * fields of the current struct h264sw_mb entry that the contexts of the
  * following elements and macroblocks read: slice, kind, cbp,
  * transform_8x8, qp, chroma_pred_mode, direct, total_coeff, coded_flags,
- * mvd, motion.intra, and motion.ref_idx of the partitions whose ref_idx
+ * mvd, motion->intra, and motion->ref_idx of the partitions whose ref_idx
  * is sent or inferred (-1 for an unused list; the direct quadrants are
  * filled later by the reconstruction).  The reconstruction
  * (h264sw-recon.h) writes the rest.
@@ -41,7 +41,8 @@ struct h264sw_slice_ctx;
  * for CABAC the engine started (h264sw_cabac_start); qp is SliceQPY.
  * Starting at first_mb_in_slice, for each macroblock: sets mb_addr;
  * refuses (EINVAL) an address whose entry already belongs to a slice
- * (overlapping or repeated slices); resets the entry with
+ * (overlapping or repeated slices); points the entry's motion at the
+ * address's record in picture->frame->motion and resets both with
  * h264sw_mb_reset( entry, slice_num ); clears the per-macroblock state
  * of the slice context (decoded_4x4 0, direct.spatial_ready 0); finds
  * its neighbours (h264sw_mb_neighbours); reads its skip indication;

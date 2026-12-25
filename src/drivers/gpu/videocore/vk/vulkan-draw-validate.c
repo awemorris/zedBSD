@@ -580,7 +580,7 @@ validate_texture(
 	    (descriptor->image_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL || !bcm2711_vulkan_depth_format(image->format)))
 		return EINVAL;
 
-	/* A complete single-level raster image remains in current coherent native storage until the eventual job's owner retires. */
+	/* A complete single-level raster image remains in current native storage, cached only for a cached picture, until the eventual job's owner retires. */
 	error = bcm2711_vulkan_resource_backing(image, 0, image->bytes, &view, &address, &cpu);
 	if (error != 0)
 		return error;

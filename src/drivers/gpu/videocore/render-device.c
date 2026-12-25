@@ -18,6 +18,7 @@
 #include <uapi/sysctl.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
+#include "drivers/gpu/videocore/buffer-pool.h"
 #include "drivers/gpu/videocore/render-device.h"
 #include "drivers/gpu/videocore/render-runtime.h"
 #include "drivers/gpu/videocore/share.h"
@@ -433,6 +434,7 @@ render_destroy(
 	struct bcm2711_render_session *session;
 	struct bcm2711_render_resource *resource;
 	struct bcm2711_render_resource **position;
+	int pruned;
 	int error;
 
 	/* Common resource pins exclude concurrent access to this exact descriptor. */
@@ -455,6 +457,11 @@ render_destroy(
 	*position = resource->next;
 	session->count--;
 	error = bcm2711_v3d_memory_release(&controller->space, resource->view);
+
+	/* The copies made of a run nothing else holds now go with it. */
+	pruned = bcm2711_native_snapshot_prune(&controller->space);
+	if (error == 0)
+		error = pruned;
 
 	mutex_unlock(&controller->mutex);
 
@@ -577,6 +584,7 @@ render_export(
 	struct bcm2711_render_device *controller;
 	struct bcm2711_render_resource *resource;
 	struct bcm2711_shared *shared;
+	bool matches;
 	int error;
 
 	/* Only a shareable blob can create an independently owned allocation capability. */
@@ -587,6 +595,13 @@ render_export(
 	    !resource->blob ||
 	    !resource->shareable)
 		return ENOTSUP;
+
+	/* A described memory type must name the run's CPU mapping, or an importer would be handed a wrong one. */
+	if (image != NULL) {
+		matches = bcm2711_vulkan_memory_type_matches(resource->view->buffer, image->memory_type);
+		if (!matches)
+			return EINVAL;
+	}
 	mutex_lock(&controller->mutex);
 
 	error = bcm2711_shared_create(resource->view->buffer, image, &shared);
@@ -827,6 +842,7 @@ allocate_resource(
 	bool mappable;
 	bool shareable;
 	bool ready;
+	bool drained;
 	int error;
 
 	/* A complete allocation never exceeds the public resource extent or count. */
@@ -843,10 +859,19 @@ allocate_resource(
 	}
 
 	/* Acquires one source reference before creating the session's independent native view. */
-	if (request->blob_id != 0)
-		error = bcm2711_vulkan_memory_blob(session->vulkan, request, placement, &buffer);
-	else
-		error = bcm2711_blob_allocate(request, placement, &buffer);
+	for (drained = false;; drained = true) {
+		if (request->blob_id != 0)
+			error = bcm2711_vulkan_memory_blob(session->vulkan, request, placement, &buffer);
+		else
+			error = bcm2711_blob_allocate(request, placement, &buffer);
+		if (error != ENOMEM || drained || controller->space.snapshot_bytes + controller->space.cache_bytes == 0)
+			break;
+
+		/* Without a run for it, the idle snapshots and views give theirs back, and it is asked for once more. */
+		error = bcm2711_native_storage_drain(&controller->space);
+		if (error != 0)
+			break;
+	}
 	if (error != 0) {
 		/* A lazy Vulkan backing map can fail after native translation publication became uncertain. */
 		ready = render_ready(controller);
@@ -941,9 +966,9 @@ import_buffer(
 
 /*
  * Logs a blob allocation that ran out of memory (ENOMEM) or room (ENOSPC), at
- * most once in RENDER_REFUSAL_GAP_NS; the next line carries how many were left
- * out.  Other errors come from the caller's arguments and stay quiet.  The
- * caller holds the controller mutex.
+ * most once in RENDER_REFUSAL_GAP_NS; the line says what the buffer pool held,
+ * and the next one carries how many were left out.  Other errors come from the
+ * caller's arguments and stay quiet.  The caller holds the controller mutex.
  */
 static void
 blob_refused(
@@ -956,6 +981,7 @@ blob_refused(
 	uint64_t now;
 	uint64_t kib;
 	uint64_t held;
+	struct bcm2711_buffer_pool_state pool;
 	bool due;
 
 	/* Only a shortage is worth a line. */
@@ -981,8 +1007,9 @@ blob_refused(
 	/* The size rounded to pages, as the allocator's own line gives it. */
 	kib = (request->bytes + 4095U) / 4096U * 4U;
 	held = atomic_u64_load_acquire(&controller->vulkan_memory_bytes);
+	bcm2711_buffer_pool_state(&pool);
 	kern_logf(
-		"v3d: blob refused at %s (%d): kib=%llu flags=%x resources=%u/%u memory_kib=%llu (%u more not shown)\n",
+		"v3d: blob refused at %s (%d): kib=%llu flags=%x resources=%u/%u memory_kib=%llu pool_kib=%llu used_kib=%llu peak_kib=%llu longest_kib=%llu (%u more not shown)\n",
 		stage,
 		error,
 		(unsigned long long)kib,
@@ -990,6 +1017,10 @@ blob_refused(
 		session->count,
 		RENDER_RESOURCE_COUNT,
 		(unsigned long long)(held / 1024U),
+		(unsigned long long)(pool.bytes / 1024U),
+		(unsigned long long)(pool.used / 1024U),
+		(unsigned long long)(pool.peak / 1024U),
+		(unsigned long long)(pool.longest / 1024U),
 		controller->blob_refused_hidden);
 
 	/* This line has told of the ones left out. */

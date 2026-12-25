@@ -45,7 +45,7 @@ struct webpc_lbits {
 void webpc_lbits_init(struct webpc_lbits *reader, const uint8_t *data, size_t size);
 
 /*
- * Reads bits (0..WEBPC_LBITS_MAX) bits as RFC 9649's ReadBits(bits): the
+ * Reads bits (0..WEBPC_LBITS_MAX) bits as RFC 9649 section 3.2 has it: the
  * first bit read is bit 0 of the result.  0 bits gives 0 and consumes
  * nothing.  A bit past the end reads as 0 and sets consumed_end.
  */

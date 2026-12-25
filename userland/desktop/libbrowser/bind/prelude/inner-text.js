@@ -19,7 +19,7 @@
     var rowGroup = { 'table-row-group': 1, 'table-header-group': 1, 'table-footer-group': 1 };
     var styleOf = function (element, cache) {
       var s = cache.get(element);
-      if (s === undefined) { s = g.getComputedStyle(element); cache.set(element, s); }
+      if (s === undefined) { s = GET_COMPUTED_STYLE(element); cache.set(element, s); }
       return s;
     };
     // What these elements hold is for a browser without them (or is a control's value): none of it has a box.
@@ -115,9 +115,146 @@
       if (d === 'table-row' && rowFollows(node, cache)) items.push({ text: '\n', collapsible: false });
       if (count) items.push(count);
     };
+    // Whether an element forms a line/block boundary for rendered whitespace collapsing.
+    var isBlockBoundary = function (element, cache) {
+      var d = styleOf(element, cache).display;
+      return element.localName === 'p' || blockLevel[d] === 1 || d === 'table-row' || d === 'table-cell' || rowGroup[d] === 1;
+    };
+    // Classifies the trailing character of a text slice for leading-space collapsing:
+    // 1 = non-space rendered char (keep following space), -1 = line break or collapsible space (drop following space), 0 = empty/invisible.
+    var textBeforeState = function (node, endOffset, cache) {
+      var parent = node.parentNode, style, ws, slice, ch;
+      if (endOffset <= 0) return 0;
+      if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else return 0; }
+      style = styleOf(parent, cache);
+      if (style.visibility !== 'visible') return 0;
+      slice = node.data.slice(0, endOffset);
+      if (slice.length === 0) return 0;
+      ch = slice.charAt(slice.length - 1);
+      ws = style.whiteSpace;
+      if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') return ch === '\n' ? -1 : 1;
+      if (ws === 'pre-line') return (ch === '\n' || /[ \t\f\r]/.test(ch)) ? -1 : 1;
+      return /[ \t\n\r\f]/.test(ch) ? -1 : 1;
+    };
+    // Classifies a text slice after a selection end for trailing-space collapsing:
+    // 1 = non-space rendered char follows on the same line (keep trailing space), -1 = line break follows (drop), 0 = only collapsible spaces/invisible.
+    var textAfterState = function (node, startOffset, cache) {
+      var parent = node.parentNode, style, ws, slice, i, ch;
+      if (startOffset >= node.data.length) return 0;
+      if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else return 0; }
+      style = styleOf(parent, cache);
+      if (style.visibility !== 'visible') return 0;
+      slice = node.data.slice(startOffset);
+      if (slice.length === 0) return 0;
+      ws = style.whiteSpace;
+      if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') return slice.charAt(0) === '\n' ? -1 : 1;
+      if (ws === 'pre-line') {
+        for (i = 0; i < slice.length; i++) {
+          ch = slice.charAt(i);
+          if (ch === '\n') return -1;
+          if (!/[ \t\f\r]/.test(ch)) return 1;
+        }
+        return 0;
+      }
+      return /[^ \t\n\r\f]/.test(slice) ? 1 : 0;
+    };
+    // Whether rendered non-space content immediately precedes (sn, so) on the same line (so a leading space in the selection is rendered).
+    var hasRenderedBefore = function (sn, so, cache) {
+      var cur, st, d, p;
+      if (sn.nodeType === 3 || sn.nodeType === 4) {
+        st = textBeforeState(sn, so, cache);
+        if (st !== 0) return st > 0;
+        cur = sn;
+      } else if (sn.nodeType === 1 || sn.nodeType === 9 || sn.nodeType === 11) {
+        if (so > 0) {
+          cur = sn.childNodes[so - 1];
+        } else {
+          if (sn.nodeType === 1 && isBlockBoundary(sn, cache)) return false;
+          cur = sn;
+        }
+      } else {
+        return false;
+      }
+      // Step backward in tree order within the enclosing block.
+      if (cur === sn) {
+        for (;;) {
+          if (cur.previousSibling) { cur = cur.previousSibling; break; }
+          p = NODE_PARENT(cur);
+          if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+          cur = p;
+        }
+      }
+      while (cur) {
+        if (cur.nodeType === 3 || cur.nodeType === 4) {
+          st = textBeforeState(cur, cur.data.length, cache);
+          if (st !== 0) return st > 0;
+        } else if (cur.nodeType === 1) {
+          d = styleOf(cur, cache).display;
+          if (d !== 'none') {
+            if (isBlockBoundary(cur, cache)) return false;
+            if (cur.localName === 'br' && cur.namespaceURI === 'http://www.w3.org/1999/xhtml') return false;
+            if (!childrenHidden(cur) && cur.lastChild) { cur = cur.lastChild; continue; }
+          }
+        }
+        for (;;) {
+          if (cur.previousSibling) { cur = cur.previousSibling; break; }
+          p = NODE_PARENT(cur);
+          if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+          cur = p;
+        }
+      }
+      return false;
+    };
+    // Whether rendered non-space content follows (en, eo) on the same line (so a trailing space in the selection is rendered).
+    var hasRenderedAfter = function (en, eo, cache) {
+      var cur, st, d, p;
+      if (en.nodeType === 3 || en.nodeType === 4) {
+        st = textAfterState(en, eo, cache);
+        if (st !== 0) return st > 0;
+        cur = en;
+      } else if (en.nodeType === 1 || en.nodeType === 9 || en.nodeType === 11) {
+        if (eo < en.childNodes.length) {
+          cur = en.childNodes[eo];
+        } else {
+          if (en.nodeType === 1 && isBlockBoundary(en, cache)) return false;
+          cur = en;
+        }
+      } else {
+        return false;
+      }
+      // Step forward in tree order within the enclosing block.
+      if (cur === en) {
+        for (;;) {
+          if (cur.nextSibling) { cur = cur.nextSibling; break; }
+          p = NODE_PARENT(cur);
+          if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+          cur = p;
+        }
+      }
+      while (cur) {
+        if (cur.nodeType === 3 || cur.nodeType === 4) {
+          st = textAfterState(cur, 0, cache);
+          if (st !== 0) return st > 0;
+        } else if (cur.nodeType === 1) {
+          d = styleOf(cur, cache).display;
+          if (d !== 'none') {
+            if (isBlockBoundary(cur, cache)) return false;
+            if (cur.localName === 'br' && cur.namespaceURI === 'http://www.w3.org/1999/xhtml') return false;
+            if (!childrenHidden(cur) && cur.firstChild) { cur = cur.firstChild; continue; }
+          }
+        }
+        for (;;) {
+          if (cur.nextSibling) { cur = cur.nextSibling; break; }
+          p = NODE_PARENT(cur);
+          if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+          cur = p;
+        }
+      }
+      return false;
+    };
     // The rendered text of the element: the items joined, the breaks at the ends dropped and the others as the most that are asked.
     var renderedText = function (element, limits) {
-      var cache = new Map(), items = [], out = '', pending = 0, trailing = false, i, item;
+      var cache = new Map(), items = [], out = '', pending = 0, trailing = false, i, item, keepLead;
       if (!isRendered(element, cache)) return limits ? '' : element.textContent;
       if (!childrenHidden(element)) collectChildren(element, items, cache, limits);
       for (i = 0; i < items.length; i++) {
@@ -127,7 +264,10 @@
           continue;
         }
         var text = item.text;
-        if (item.collapsible && text.charAt(0) === ' ' && (out === '' || trailing || pending > 0 || out.charAt(out.length - 1) === '\n')) text = text.slice(1);
+        if (item.collapsible && text.charAt(0) === ' ') {
+          keepLead = limits && out === '' && pending === 0 && hasRenderedBefore(limits.startNode, limits.startOffset, cache);
+          if (!keepLead && (out === '' || trailing || pending > 0 || out.charAt(out.length - 1) === '\n')) text = text.slice(1);
+        }
         if (text === '') continue;
         if (pending > 0 && out !== '') {
           if (trailing) out = out.slice(0, -1);
@@ -139,7 +279,7 @@
         out += text;
         trailing = item.collapsible && text.charAt(text.length - 1) === ' ';
       }
-      if (trailing) out = out.slice(0, -1);
+      if (trailing && !(limits && pending === 0 && hasRenderedAfter(limits.endNode, limits.endOffset, cache))) out = out.slice(0, -1);
       return out;
     };
     // The text of a selection's range as it is rendered (Selection.toString() and what a copy takes).

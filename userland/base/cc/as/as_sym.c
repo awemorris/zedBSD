@@ -1611,6 +1611,8 @@ as_emit_symbols(
 	struct as_ctx *ctx)
 {
 	struct as_symbol *symbol;
+	const struct as_code_map *map;
+	const char *map_name;
 	size_t index;
 	uint32_t section_count;
 	uint32_t symbol_index;
@@ -1631,6 +1633,17 @@ as_emit_symbols(
 			continue;
 		symbol_index = zc_obj_add_symbol(ctx->obj, "", ZC_STB_LOCAL, ZC_STT_SECTION, (uint32_t)index, 0, 0);
 		ctx->section_symbols[index] = symbol_index;
+	}
+
+	/* Writes the mapping symbols of the code sections, in the order their regions were written. */
+	for (index = 0;
+	     index < ctx->code_maps.count;
+	     index++) {
+		map = zc_vec_at(&ctx->code_maps, index);
+		map_name = "$d";
+		if (map->is_code != 0)
+			map_name = "$x";
+		zc_obj_add_symbol(ctx->obj, map_name, ZC_STB_LOCAL, ZC_STT_NOTYPE, map->section, map->offset, 0);
 	}
 
 	/* Writes the local symbols, and the temporary ones a relocation needs by name. */

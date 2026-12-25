@@ -75,6 +75,7 @@ override BRCMBT_FIRMWARE_DATA := \
 	$(BRCMBT_FIRMWARE_DIR)/BCM4345C0.hcd=$(BRCMBT_FIRMWARE_CACHE_DIR)/BCM4345C0.hcd \
 	$(BRCMBT_FIRMWARE_LICENSE_DIR)/LICENCE.cypress=$(BRCMBT_FIRMWARE_CACHE_DIR)/LICENCE.cypress \
 	$(BRCMBT_FIRMWARE_LICENSE_DIR)/bluez-firmware.copyright=$(BRCMBT_FIRMWARE_CACHE_DIR)/copyright \
+	$(BRCMBT_FIRMWARE_LICENSE_DIR)/+LICENSE=userland/base/licenses/brcmbt-firmware/+LICENSE \
 	/usr/share/zedbsd/packages/brcmbt-firmware.manifest=$(BRCMBT_FIRMWARE_MANIFEST)
 
 # The license the first fetch asks about (userland/firmware/zedbsd-firmware.mk).

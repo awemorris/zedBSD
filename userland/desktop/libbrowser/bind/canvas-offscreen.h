@@ -52,7 +52,7 @@ int bind_canvas_offscreen_context(struct vm_realm *realm, struct canvas_offscree
 void bind_canvas_offscreen_resized(struct vm_realm *realm, struct canvas_offscreen *offscreen);
 
 /* The picture of an OffscreenCanvas with a context, taken off it, and whether it may be read (canvas.c). */
-int bind_canvas_offscreen_take(struct canvas_offscreen *offscreen, struct img_bitmap *taken, int *origin_clean);
+int bind_canvas_offscreen_take(struct vm_heap *heap, struct canvas_offscreen *offscreen, struct img_bitmap *taken, int *origin_clean);
 
 /* A new OffscreenCanvas of the same size, and the old one left without a size (structuredClone's transfer; offscreen.c). */
 int bind_canvas_offscreen_clone(struct vm_realm *realm, const struct canvas_offscreen *offscreen, vm_value *result);

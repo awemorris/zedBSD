@@ -877,6 +877,9 @@ bind_listeners_add(
 		position = listeners->count;
 	memmove(&listeners->items[position + 1U], &listeners->items[position], (listeners->count - position) * sizeof(listeners->items[0]));
 	listeners->items[position] = *listener;
+	/* Stamps this entry with a fresh sequence so an active dispatch recognizes re-added listeners. */
+	listeners->items[position].sequence = listeners->next_sequence;
+	listeners->next_sequence++;
 	bind_listener_barrier(heap, listeners, listener);
 	listeners->count++;
 
@@ -5520,6 +5523,7 @@ event_invoke(
 	vm_value returned;
 	size_t index;
 	size_t found;
+	uint64_t cutoff;
 	uint32_t item;
 	int capture;
 	int handler;
@@ -5554,6 +5558,8 @@ event_invoke(
 		return 0;
 	if (status != 0)
 		return status;
+	/* Any listener added (or removed and re-added) from this point on gets a sequence >= cutoff and is skipped here. */
+	cutoff = listeners->next_sequence;
 	own_type = event->type;
 	event->type = type;
 	vm_heap_barrier(window->realm->heap, &event->cell, type);
@@ -5602,12 +5608,36 @@ event_invoke(
 			handler = 1;
 
 		/* A listener removed by an earlier one does not run; a once listener is removed before it runs. */
-		status = bind_listeners_of(window, current, 0, &listeners);
-		if (status != 0)
-			goto cleanup;
-		present = bind_listeners_find(listeners, event->type, callback, capture, handler, &found);
-		if (!present)
-			continue;
+		if (handler) {
+			/* An event handler invokes the current value in its slot, compiling an updated attribute if needed. */
+			status = bind_handler_prepare(window, current, event->type);
+			if (status != 0)
+				goto cleanup;
+			status = bind_listeners_of(window, current, 0, &listeners);
+			if (status != 0)
+				goto cleanup;
+			present = bind_listeners_find_handler(listeners, event->type, &found);
+			if (!present)
+				continue;
+
+			/* A handler cleared and re-added during this invocation does not run in it. */
+			if (listeners->items[found].sequence >= cutoff)
+				continue;
+			callback = listeners->items[found].callback;
+			if (callback == VM_VALUE_NULL)
+				continue;
+		} else {
+			status = bind_listeners_of(window, current, 0, &listeners);
+			if (status != 0)
+				goto cleanup;
+			present = bind_listeners_find(listeners, event->type, callback, capture, handler, &found);
+			if (!present)
+				continue;
+
+			/* A listener removed and added again during this invocation does not run in it. */
+			if (listeners->items[found].sequence >= cutoff)
+				continue;
+		}
 		incumbent = listeners->items[found].incumbent;
 		passive = listeners->items[found].passive == 1;
 		if (listeners->items[found].once)

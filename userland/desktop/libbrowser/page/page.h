@@ -21,6 +21,7 @@
 #define PAGE_MOVED_MAX		64U
 
 #include "bind/bind.h"
+#include "bind/style-trees.h"
 #include "css/css.h"
 #include "dom/dom.h"
 #include "html/html.h"
@@ -349,8 +350,11 @@ struct page_cache_counts {
  * is called before the focus moves to something in the page, for the frame to
  * take the focus from the other frames.
  * focus_visible says the
- * keyboard moved it there, so its ring is drawn while window_focused says
- * the view has the focus of its program.  focus_generation counts the
+ * focused element shows the focus (:focus-visible), so its ring is drawn while
+ * window_focused says the view has the focus of its program: a control that
+ * takes text or a select always does, one the keyboard reached too, one the
+ * mouse pressed does not, and one a script focused does unless the mouse was
+ * the last to move the focus.  focus_generation counts the
  * changes of the three, and painted_focus is its value when the display
  * list was made, so a change paints the page again without a new layout.
  *
@@ -681,6 +685,8 @@ struct page_heap {
 	struct wb_vector pages;
 	int owed;
 	int leaving;
+	/* The collections the heap runs for the memory of its pictures, for every page in it. */
+	struct bind_canvas_reclaim canvas_reclaim;
 };
 
 /* How a composition in an editing host ends (page_editing_end): by the input method itself, by the page (which the input method hears of), or without events. */
@@ -978,6 +984,9 @@ struct page {
 	/* How many times the sheets were gathered, and the count the layout was made with (a gathering outside a layout makes it stale). */
 	uint32_t gathered;
 	uint32_t laid_out_gathered;
+	/* The shadow trees whose sheets page->css has, and whether it is not known to have just those (it is then made again for a change of them). */
+	struct bind_style_trees style_trees;
+	int style_trees_stale;
 	/* What the cache of style and layout did for this page (page_cache_report). */
 	struct page_cache_counts cache;
 	/*
@@ -1139,6 +1148,13 @@ struct page {
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	/* The elements around the mouse's place, which :hover matches. */
 	struct page_user_chain hover;
+	/* The elements around the focused one, itself first, which :focus-within matches (the states of the focus are given to them). */
+	struct page_user_chain focus_within;
+	/* The element the focus is on its way to while the one before hears that it lost it (a root of the heap; NULL: none). */
+	struct dom_element *focus_coming;
+	/* The focus_generation, and the generation of the focused element's document, focus_within was made of. */
+	uint32_t focus_told;
+	uint32_t focus_told_tree;
 	/*
 	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
 	 * the selection differs from the press's), the option a shift press, a shift key or the drag extends from, and the
@@ -1169,6 +1185,12 @@ struct page {
 	/* Whether a box of the page's layout, or of an iframe's it shows, has a touch-action other than auto or is a slider's (set when the layouts are built). */
 	int touch_actions_used;
 	int focus_visible;
+	/* Whether a script's focus() shows no ring: a press of the mouse that moves the focus sets it from focus_by_mouse, a key that is no shortcut clears it. */
+	int focus_from_mouse;
+	/* Whether an element last got the focus from the mouse (a press or a label's click) rather than from Tab; 0 before either. */
+	int focus_by_mouse;
+	/* Whether the focused element got the focus with focus({focusVisible: false}), so that a key does not show its ring. */
+	int focus_ring_off;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
 	int space_armed;
 	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
@@ -1206,6 +1228,8 @@ struct page {
 	uint32_t painted_canvas;
 	/* The canvases that keep a spare picture, for page_set_time to let those no longer drawn go. */
 	struct canvas_spares *canvas_spares;
+	/* The collections a heap of the page's own runs for the memory of its pictures (a shared heap keeps its own). */
+	struct bind_canvas_reclaim canvas_reclaim;
 	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (a frame's page: when its parent's list has a hole for it). */
 	struct view_video *video;
 	int video_layers;
@@ -1514,6 +1538,8 @@ int page_integrity_matches(const char *metadata, const unsigned char *data, size
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
+/* Queues an external classic script on the page's script queue (script.c). */
+int page_script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
 /* Runs a window's deferred scripts and parser-inserted modules, in document order, once its document is parsed (script.c). */
 int page_deferred_run(struct page *page, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
@@ -1561,7 +1587,8 @@ struct page_prefetched *page_preload_take(struct page *page, const char *locatio
 
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
-int page_sheets_add(struct page *page);
+int page_sheets_add(struct page *page, struct bind_style_trees *trees);
+void page_sheets_sync(struct page *page, const char **why);
 int page_word_in(const struct vm_string *list, const char *word);
 /* Resolves the urls of a sheet a script made for an element against the base of the element's epoch. */
 int page_sheets_resolve_for_element(struct page *page, const struct dom_element *element, struct css_sheet *sheet);
@@ -1652,6 +1679,13 @@ void page_pointer_put_away(struct page *page);
 void page_hover_set(struct page *page, struct dom_node *target);
 /* Drops the elements the page no longer shows from its chains, and their states. */
 void page_user_sweep(struct page *page);
+/*
+ * Gives the states of the focus to the elements around the focused one (NULL: none), and takes them from the ones that had them:
+ * :focus-within to all of them, :focus to it and the hosts of the shadow trees it is in (whole; not when it only stands for a part
+ * of it), and :focus-visible to it (visible).  While none is focused, the elements around both the one before and the one the
+ * focus goes to (coming, NULL: none) keep :focus-within.
+ */
+void page_focus_set(struct page *page, struct dom_element *focused, int whole, int visible, struct dom_element *coming);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 int page_touch_actions_find(const struct layout_tree *tree);
@@ -1700,6 +1734,8 @@ int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+/* Before the styles are looked at: the states of the focus follow what left the page or moved in it since they were given. */
+void page_focus_settle(struct page *page);
 int page_focus_frame(struct page *page, struct dom_element *element);
 int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);
@@ -1740,6 +1776,7 @@ int page_editing_key(struct page *page, const char *key, const char *text, unsig
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
 int page_place_caret(struct page *page, int x, int y);
 int page_caret_to_end(struct page *page);
+int page_text_enter(struct page *page);
 int page_paint_caret(struct page *page);
 int page_paint_caret_in(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
@@ -1787,6 +1824,12 @@ int page_selecting_release(struct page *page, const struct page_pointer *pointer
 void page_selecting_forget(struct page *page);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);
+
+/* The highlight of selected text (0xAARRGGBB, drawn over it). */
+#define PAGE_SELECTION_COLOR	0x59338fffU
+
+/* Whether what a box holds is seen, so that a highlight or a caret may be drawn over it (editing.c). */
+int page_box_seen(const struct layout_box *box);
 
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);
@@ -1880,6 +1923,7 @@ void page_set_scroll(struct page *page, double x, double y, int user);
 
 /* The geometry and the selectors of scripts (geometry.c). */
 struct css_engine *page_selector_engine(void *context);
+void page_user_states_settle(void *context);
 int page_grid_tracks(void *context, struct dom_node *node, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_node_scroll_box(void *context, struct dom_node *node, struct bind_box *box);
@@ -2379,10 +2423,10 @@ int page_url_own_origin(const struct page *page, const char *url);
 /* Records a fetch the page's own document made in its window's resource timeline (network.c). */
 struct net_timing;
 struct net_request;
-void page_resource_timing(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, int blocking);
-void page_resource_timing_request(struct page *page, const char *initiator, const char *location, struct net_request *request, int blocking);
+void page_resource_timing(struct page *page, const char *initiator, const char *location, const char *final_url, int origin_changes, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, int blocking);
+void page_resource_timing_request(struct page *page, const char *initiator, const char *location, int crossed, struct net_request *request, int blocking);
 void page_navigation_timing(struct bind_window *window, const char *location, int status, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, const char *type);
-void page_resource_timing_sync(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, int64_t begun_us, int blocking);
+void page_resource_timing_sync(struct page *page, const char *initiator, const char *location, const char *final_url, int origin_changes, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, int64_t begun_us, int blocking);
 int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);
 int page_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
@@ -2417,7 +2461,8 @@ int page_fetch(struct net_cookie_jar *jar, const char *base, const char *href, s
 /* Fresh response storage receives owned metadata/body, or an empty response on failure. */
 int page_fetch_response(struct net_cookie_jar *jar, const char *base, const char *href, struct net_response *response);
 int page_fetch_now(struct page *page, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
-int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
+int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status,
+    int *origin_changes);
 int page_fetch_response_now(struct page *page, const char *location, int kind, struct net_response *response);
 /* The same with a method, headers and body (send; NULL is a plain GET), for a synchronous XMLHttpRequest. */
 int page_send_response_now(struct page *page, const char *location, int kind, const struct net_send *send, struct net_response *response);
@@ -2425,6 +2470,8 @@ int page_send_response_now(struct page *page, const char *location, int kind, co
 int page_script_cors_fill(const char *origin, int cors, const char *location, struct wb_buffer *header, struct net_send *send);
 /* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
+/* What the page may be told of a classic script's errors (a BIND_SCRIPT_*): cors its CORS mode, location where it was fetched from, origin_changes net_response's count. */
+int page_script_disclosure(int cors, const char *location, int origin_changes);
 /* The Blob of an object URL (blob:...) as a classic script's response: its bytes, the URL, its type and the status. */
 int page_script_fetch_blob(struct page *page, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */

@@ -15,6 +15,7 @@
 
 #include "internal.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,14 +24,14 @@
  * methods come first so that cinfo->mem points at them.
  */
 struct jpeg_compat_memory {
-	struct jpeg_memory_mgr pub;
+	struct jpeg_memory_mgr methods;
 	struct jpeg_decomp_master master;
 };
 
-static void *jpeg_compat_alloc_small(j_common_ptr cinfo, int pool_id, size_t sizeofobject);
-static JSAMPARRAY jpeg_compat_alloc_sarray(j_common_ptr cinfo, int pool_id, JDIMENSION samplesperrow, JDIMENSION numrows);
-static JBLOCKARRAY jpeg_compat_alloc_barray(j_common_ptr cinfo, int pool_id, JDIMENSION blocksperrow, JDIMENSION numrows);
-static void jpeg_compat_free_pool(j_common_ptr cinfo, int pool_id);
+static void *jpeg_compat_alloc_small(j_common_ptr cinfo, int pool, size_t byte_count);
+static JSAMPARRAY jpeg_compat_alloc_sarray(j_common_ptr cinfo, int pool, JDIMENSION row_width, JDIMENSION height_in_rows);
+static JBLOCKARRAY jpeg_compat_alloc_barray(j_common_ptr cinfo, int pool, JDIMENSION span_in_blocks, JDIMENSION height_in_rows);
+static void jpeg_compat_free_pool(j_common_ptr cinfo, int pool);
 static void jpeg_compat_self_destruct(j_common_ptr cinfo);
 static struct jpeg_decomp_master *jpeg_compat_master(j_common_ptr cinfo);
 
@@ -39,7 +40,7 @@ static struct jpeg_decomp_master *jpeg_compat_master(j_common_ptr cinfo);
  * for a decompression object, cinfo->master).  Fails through error_exit.
  */
 void
-jpeg_compat_memory_init(
+jpeg_compat_build_object_state(
 	j_common_ptr cinfo)
 {
 	struct jpeg_compat_memory *memory;
@@ -47,20 +48,20 @@ jpeg_compat_memory_init(
 	/* The manager and the state, zeroed. */
 	memory = calloc(1, sizeof(*memory));
 	if (memory == NULL)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 0, 0);
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
 
 	/* The methods. */
-	memory->pub.alloc_small = jpeg_compat_alloc_small;
-	memory->pub.alloc_large = jpeg_compat_alloc_small;
-	memory->pub.alloc_sarray = jpeg_compat_alloc_sarray;
-	memory->pub.alloc_barray = jpeg_compat_alloc_barray;
-	memory->pub.free_pool = jpeg_compat_free_pool;
-	memory->pub.self_destruct = jpeg_compat_self_destruct;
-	memory->pub.max_memory_to_use = 0;
-	memory->pub.max_alloc_chunk = 1000000000L;
+	memory->methods.alloc_small = jpeg_compat_alloc_small;
+	memory->methods.alloc_large = jpeg_compat_alloc_small;
+	memory->methods.alloc_sarray = jpeg_compat_alloc_sarray;
+	memory->methods.alloc_barray = jpeg_compat_alloc_barray;
+	memory->methods.free_pool = jpeg_compat_free_pool;
+	memory->methods.self_destruct = jpeg_compat_self_destruct;
+	memory->methods.max_memory_to_use = 0;
+	memory->methods.max_alloc_chunk = LONG_MAX;
 
 	/* The object holds both. */
-	cinfo->mem = &memory->pub;
+	cinfo->mem = &memory->methods;
 	if (cinfo->is_decompressor)
 		((j_decompress_ptr)cinfo)->master = &memory->master;
 }
@@ -80,67 +81,116 @@ jpeg_compat_alloc(
 }
 
 /*
- * Ends an object: frees everything it allocated, then the manager.
+ * Ends an object: every byte of memory it holds is given back.
+ *
+ * The memory manager's own self_destruct does this for both pools and for the
+ * manager.  Afterwards mem is NULL and global_state is 0, and err and client_data
+ * are unchanged; the structure may be used to make a new object.
+ *
+ * An object whose mem is NULL holds nothing, because making it failed or because
+ * it was ended before, and is left as it is.  Any other state is allowed, even
+ * the middle of a call that is reporting an error.  For that reason nothing here
+ * can fail, and no function of the data source is called: the source may be what
+ * failed.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jcomapi.c,
+ * jpeg_destroy().
  */
 void
 jpeg_destroy(
 	j_common_ptr cinfo)
 {
-	/* The pools and the manager, when there are any. */
-	if (cinfo->mem != NULL)
-		cinfo->mem->self_destruct(cinfo);
+	/* There is nothing to give back. */
+	if (cinfo->mem == NULL)
+		return;
+
+	/* Gives back the pools and the manager, through the manager's own member. */
+	(*cinfo->mem->self_destruct)(cinfo);
+
+	/* The object is unusable until it is made again. */
 	cinfo->mem = NULL;
-	cinfo->global_state = 0;
+	cinfo->global_state = JPEG_STATE_UNUSABLE;
 }
 
 /*
- * Abandons the image in progress: frees what the image allocated and
- * makes the object ready for another jpeg_read_header.
+ * Drops the current image, finished or not, and keeps the object.
+ *
+ * The memory manager's free_pool empties JPOOL_IMAGE.  marker_list and every
+ * other pointer into that pool becomes NULL, and global_state becomes the one of
+ * a new object, in which jpeg_read_header may be called.
+ *
+ * Things that outlive an image are not touched: the error manager, client_data,
+ * the data source and its position, what jpeg_save_markers asked for, and the
+ * quantization and Huffman tables, which a later image may rely on (ITU-T T.81
+ * (09/92) B.2.4).
+ *
+ * An object whose mem is NULL is left as it is and stays unusable.  Any other
+ * state is allowed, nothing here can fail, and a second call changes nothing.
+ *
+ * The code follows the steps written above.  The same procedure is also
+ * found in libjpeg-turbo 3.1.0 (based on the Independent JPEG Group's
+ * software), src/jcomapi.c,
+ * jpeg_abort().
  */
 void
 jpeg_abort(
 	j_common_ptr cinfo)
 {
 	j_decompress_ptr decompress;
+	struct jpeg_decomp_master *master;
+	int index;
 
-	/* Nothing was made. */
+	/* An object that was never made or was ended has no image. */
 	if (cinfo->mem == NULL)
 		return;
 
-	/* The image's pool, and the object back at its start. */
-	cinfo->mem->free_pool(cinfo, JPOOL_IMAGE);
-	cinfo->global_state = JPEG_STATE_START;
+	/* Gives back everything that lives only as long as an image. */
+	(*cinfo->mem->free_pool)(cinfo, JPOOL_IMAGE);
+
+	/* Forgets the pointers into what was given back. */
 	if (cinfo->is_decompressor) {
 		decompress = (j_decompress_ptr)cinfo;
 		decompress->marker_list = NULL;
+		master = decompress->master;
+		master->newest_saved_marker = NULL;
+		for (index = 0; index < JPEG_COMPONENTS_MAX; index++) {
+			master->planes[index].samples = NULL;
+			master->planes[index].coefficients = NULL;
+			master->upsampled[index] = NULL;
+		}
 	}
+
+	/* A header can be read again. */
+	cinfo->global_state = JPEG_STATE_CREATED;
 }
 
 /* Allocates an object in a pool. */
 static void *
 jpeg_compat_alloc_small(
 	j_common_ptr cinfo,
-	int pool_id,
-	size_t sizeofobject)
+	int pool,
+	size_t byte_count)
 {
 	struct jpeg_decomp_master *master;
 	struct jpeg_pool_block *block;
 	size_t header;
 
 	/* A pool that does not exist, or a size that cannot be added to the block's header. */
-	if (pool_id < 0 || pool_id >= JPOOL_NUMPOOLS)
-		jpeg_compat_fail_number(cinfo, JERR_BAD_STATE, pool_id, 0);
+	if (pool < 0 || pool >= JPOOL_NUMPOOLS)
+		jpeg_compat_fail_number(cinfo, ZJPEG_NOTICE_API_ORDER, pool, 0);
 	header = offsetof(struct jpeg_pool_block, align);
-	if (sizeofobject > SIZE_MAX - header)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 1, 0);
+	if (byte_count > SIZE_MAX - header)
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
 
 	/* The block, at the front of its pool. */
-	block = malloc(header + sizeofobject);
+	block = malloc(header + byte_count);
 	if (block == NULL)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 2, 0);
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
 	master = jpeg_compat_master(cinfo);
-	block->next = master->pools[pool_id];
-	master->pools[pool_id] = block;
+	block->next = master->pools[pool];
+	master->pools[pool] = block;
 
 	/* Succeeded: the caller's bytes follow the header. */
 	return &block->align;
@@ -150,23 +200,23 @@ jpeg_compat_alloc_small(
 static JSAMPARRAY
 jpeg_compat_alloc_sarray(
 	j_common_ptr cinfo,
-	int pool_id,
-	JDIMENSION samplesperrow,
-	JDIMENSION numrows)
+	int pool,
+	JDIMENSION row_width,
+	JDIMENSION height_in_rows)
 {
 	JSAMPARRAY rows;
 	JSAMPLE *samples;
 	JDIMENSION row;
 
 	/* The pointers and the samples. */
-	if (numrows != 0 && samplesperrow > SIZE_MAX / numrows)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 3, 0);
-	rows = jpeg_compat_alloc_small(cinfo, pool_id, (size_t)numrows * sizeof(JSAMPROW));
-	samples = jpeg_compat_alloc_small(cinfo, pool_id, (size_t)samplesperrow * numrows);
+	if (height_in_rows != 0 && row_width > SIZE_MAX / height_in_rows)
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
+	rows = jpeg_compat_alloc_small(cinfo, pool, (size_t)height_in_rows * sizeof(JSAMPROW));
+	samples = jpeg_compat_alloc_small(cinfo, pool, (size_t)row_width * height_in_rows);
 
 	/* Each pointer to its row. */
-	for (row = 0; row < numrows; row++)
-		rows[row] = samples + (size_t)row * samplesperrow;
+	for (row = 0; row < height_in_rows; row++)
+		rows[row] = samples + (size_t)row * row_width;
 
 	/* Succeeded: the rows. */
 	return rows;
@@ -176,23 +226,23 @@ jpeg_compat_alloc_sarray(
 static JBLOCKARRAY
 jpeg_compat_alloc_barray(
 	j_common_ptr cinfo,
-	int pool_id,
-	JDIMENSION blocksperrow,
-	JDIMENSION numrows)
+	int pool,
+	JDIMENSION span_in_blocks,
+	JDIMENSION height_in_rows)
 {
 	JBLOCKARRAY rows;
 	JBLOCKROW blocks;
 	JDIMENSION row;
 
 	/* The pointers and the blocks. */
-	if (numrows != 0 && blocksperrow > SIZE_MAX / sizeof(JBLOCK) / numrows)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 4, 0);
-	rows = jpeg_compat_alloc_small(cinfo, pool_id, (size_t)numrows * sizeof(JBLOCKROW));
-	blocks = jpeg_compat_alloc_small(cinfo, pool_id, (size_t)blocksperrow * numrows * sizeof(JBLOCK));
+	if (height_in_rows != 0 && span_in_blocks > SIZE_MAX / sizeof(JBLOCK) / height_in_rows)
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
+	rows = jpeg_compat_alloc_small(cinfo, pool, (size_t)height_in_rows * sizeof(JBLOCKROW));
+	blocks = jpeg_compat_alloc_small(cinfo, pool, (size_t)span_in_blocks * height_in_rows * sizeof(JBLOCK));
 
 	/* Each pointer to its row. */
-	for (row = 0; row < numrows; row++)
-		rows[row] = blocks + (size_t)row * blocksperrow;
+	for (row = 0; row < height_in_rows; row++)
+		rows[row] = blocks + (size_t)row * span_in_blocks;
 
 	/* Succeeded: the rows. */
 	return rows;
@@ -202,25 +252,25 @@ jpeg_compat_alloc_barray(
 static void
 jpeg_compat_free_pool(
 	j_common_ptr cinfo,
-	int pool_id)
+	int pool)
 {
 	struct jpeg_decomp_master *master;
 	struct jpeg_pool_block *block;
 	struct jpeg_pool_block *next;
-	int pool;
+	int index;
 
 	/* The pools freed: the one named, or both for the permanent one. */
-	if (pool_id < 0 || pool_id >= JPOOL_NUMPOOLS)
+	if (pool < 0 || pool >= JPOOL_NUMPOOLS)
 		return;
 	master = jpeg_compat_master(cinfo);
-	for (pool = pool_id; pool < JPOOL_NUMPOOLS; pool++) {
-		for (block = master->pools[pool]; block != NULL; block = next) {
+	for (index = pool; index < JPOOL_NUMPOOLS; index++) {
+		for (block = master->pools[index]; block != NULL; block = next) {
 			next = block->next;
 			free(block);
 		}
 
 		/* The pool is empty. */
-		master->pools[pool] = NULL;
+		master->pools[index] = NULL;
 	}
 }
 

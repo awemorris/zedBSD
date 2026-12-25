@@ -130,12 +130,9 @@ MUTATIONS = [
     ("S31", SYNC, "retry_writeback) && first_error == 0) {",
      "retry_writeback)) {",
      "a pass that failed asks for the barrier"),
-    ("S32", SYNC, " &&\n\t    object->writeback_error == EROFS)",
-     ")",
-     "a barrier that stops the volume is not told of"),
-    ("S33", SYNC, "if (object->writeback_error == 0 || error == EROFS)",
-     "if (object->writeback_error == 0)",
-     "a volume that stopped after another failure keeps its syncs failing for ever"),
+    ("S32", SYNC, "object->writeback_error != 0)\n\t\tgiven_up = 1;",
+     "object->writeback_error == EROFS)\n\t\tgiven_up = 1;",
+     "a stopped volume keeps the mount's sync failing for another old failure"),
     ("S34", SYNC, "error = run_barrier(object, file);",
      "error = run_barrier(object, file);\n\tsettling = object->unsettled;",
      "an msync() notes what its barrier covers after the barrier"),
@@ -300,6 +297,9 @@ MUTATIONS = [
     ("S87", SYNC, "!(partly && (error == ENOSPC || error == EDQUOT))",
      "!partly",
      "a pass goes on past a batch with no mark of a failure, and cleans it"),
+    ("S88", SYNC, " &&\n\t\t\t\t    (object->flags & VM_OBJECT_RETAINED_WRITEBACK) == 0)",
+     ")",
+     "a background pass leaves a retained object with nothing dirty"),
 ]
 
 bad = 0

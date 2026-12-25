@@ -15,8 +15,11 @@
 /* Finite CPU snapshots are bounded independently of the primary's one-MiB recording storage and future GPU backing. */
 #define VULKAN_PREPARED_BYTES (8U * 1024U * 1024U)
 
-/* Events one chunk of a prepared graph holds. */
-#define PREPARED_EVENT_CHUNK 64U
+/*
+ * Events one chunk of a prepared graph holds.  A chunk is one physically
+ * contiguous run, kept under 64 KiB so that fragmented memory still has it.
+ */
+#define PREPARED_EVENT_CHUNK 16U
 
 /* One chunk of a prepared graph's events, in preparation order, the first used of them. */
 struct bcm2711_vulkan_prepared_chunk {
@@ -24,6 +27,8 @@ struct bcm2711_vulkan_prepared_chunk {
 	uint32_t used;
 	struct bcm2711_vulkan_prepared_event events[PREPARED_EVENT_CHUNK];
 };
+
+_Static_assert(sizeof(struct bcm2711_vulkan_prepared_chunk) <= 64U * 1024U, "an event chunk is a run that fragmented memory still has");
 
 static int prepare_event(void *payload, const struct bcm2711_vulkan_draw_state *state, const struct bcm2711_vulkan_record *record);
 static int build_prepared(struct bcm2711_vulkan_prepared *prepared);

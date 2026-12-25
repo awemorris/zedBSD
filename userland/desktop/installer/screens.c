@@ -2227,7 +2227,7 @@ screen_done(
 	y = top + 64 + SCREEN_GAP;
 	if (entry) {
 		(void)kl_tr_format(words, sizeof(words),
-				   kl_tr("{1} was added to the firmware's boot menu, at the end of its boot order. Restart; if another system starts first, choose {1} in the firmware's boot menu."),
+				   kl_tr("{1} was added to the firmware's boot menu, first in its boot order. Restart to start {1}; to start another system, choose it in the firmware's boot menu."),
 				   app->os_name, (const char *)NULL);
 	} else if (zedbsd) {
 		(void)kl_tr_format(words, sizeof(words),

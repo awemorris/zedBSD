@@ -6,8 +6,8 @@
  */
 
 /*
- * The words of a text for the keys that edit word by word (Control with
- * Backspace or Delete).  A word is a run of letters, digits and underscores
+ * The words of a text for the keys that edit or move word by word (Control
+ * with Backspace, Delete or an arrow along the line).  A word is a run of letters, digits and underscores
  * (with an apostrophe between letters and a point or comma between digits),
  * a run of one script of Japanese or Chinese text, or a run of anything else
  * that is no white space.  A step goes over the white space it meets first,
@@ -171,6 +171,8 @@ word_class_of(
 
 	/* The marks that go on the character before them, and the joiners. */
 	if (code_point >= 0x300U && code_point <= 0x36fU)
+		return WORD_EXTEND;
+	if (code_point >= 0x20d0U && code_point <= 0x20ffU)
 		return WORD_EXTEND;
 	if (code_point >= 0xfe00U && code_point <= 0xfe0fU)
 		return WORD_EXTEND;

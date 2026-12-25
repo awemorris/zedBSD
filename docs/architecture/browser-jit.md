@@ -34,9 +34,15 @@ The rule everything else serves: **with the compiler on, a script gives the
 same result as with it off.** The interpreter defines what each instruction
 means; the machine code may only be another way of doing it.
 
-The machine code uses the interpreter's frame and keeps no value of its own
-between instructions, so a run can leave it, and enter it again, at the start
-of any instruction.
+The baseline compiler's code uses the interpreter's frame and keeps no value
+of its own between instructions, so a run can leave it, and enter it again, at
+the start of any instruction.
+
+In mode 2 the **optimizing compiler** adds, on top of the baseline code,
+**versions** of a unit's hot entry points: machine code made from a graph of
+the function, typed where the types say so (see [The optimizing
+compiler](#the-optimizing-compiler)). A version keeps typed values in its own
+frame and writes them back into the interpreter's frame where it leaves.
 
 ## Turning it on
 
@@ -47,16 +53,25 @@ otherwise.
 |---|---|
 | unset or `0` | The interpreter only. |
 | `1` | Units that run often get baseline code. |
-| `2` | Meant to add the optimizing compiler; today it behaves as `1`. |
+| `2` | As `1`, and hot functions and loops get optimized versions. No type record is read yet, so a version has typed code only with `BROWSER_JIT_OPT_ASSUME`. |
 
 There is no build option. The target decides, at compile time, whether there
 is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
-zedBSD and on Linux (not Android), arm64 on zedBSD and riscv64 on zedBSD.
-Every other target runs the interpreter whatever the variables say, and so
-does the browser on Windows; the one program there that has the compilers is
-the test program `script-core` of the CMake build for x64, which defines
-`VM_MASM_ARCH` itself. `vm_jit_supported()` also asks the operating system layer
-whether it can give executable memory.
+zedBSD, on Linux (not Android) and on Windows, arm64 on zedBSD and riscv64 on
+zedBSD. Every other target runs the interpreter whatever the variables say.
+`vm_jit_supported()` also asks the operating system layer whether it can give
+executable memory.
+
+On Windows each unit's frame is registered with the system's unwinder (see
+[Code memory](#code-memory)), but this has only been checked under a compatible
+implementation of the system, not yet on Windows itself. If a registration
+there were wrong, a structured exception that has to pass script code could not
+be relied on: the system would read words of those frames as return addresses,
+and it might run a handler that has nothing to do with the exception, return to
+a damaged caller, or end the process. A script chooses some of those words, so
+a page could influence which handler runs. Until this paragraph is gone, set
+`BROWSER_JIT` on Windows only to test the compiler, and only with pages you
+trust.
 
 The variables are read once per process, and each heap copies the result
 when it is made. A value that cannot be read is ignored, and a number out of
@@ -76,25 +91,30 @@ heap's configuration directly with `vm_jit_heap_set_config`.
 | `BROWSER_JIT_SEAL_MISSES` | 512 | Attempts to run unsealed code after which it is sealed. |
 | `BROWSER_JIT_FLUSH_GAP_MS` | 1000 | Shortest time between flushes of a full region; it grows when flushes repeat. |
 
-`BROWSER_JIT_OPT`, `BROWSER_JIT_VERSIONS` and `BROWSER_JIT_DEOPT_MAX` are
-read and kept for the optimizing compiler. They do not change how anything
-runs now (`BROWSER_JIT_OPT` only moves a point the measurement reports).
+| Variable (mode 2) | Default | Meaning |
+|---|---|---|
+| `BROWSER_JIT_OPT` | 1000 | Calls (of `BROWSER_JIT_LOOP_WEIGHT` loop iterations each) that an entry point counts before its version is made. |
+| `BROWSER_JIT_DEOPT_MAX` | 8 | Exits for a value of the wrong kind after which a version is given up and made again. |
+
+`BROWSER_JIT_VERSIONS` is read and kept for the optimizing compiler; an entry
+point has one version.
 
 ### Variables for testing and looking inside
 
 | Variable | Meaning |
 |---|---|
 | `BROWSER_JIT_EAGER=1` | Compile a unit at its first call. |
-| `BROWSER_JIT_STRESS_EXIT=N[,seed]` | Compile about one instruction in N as an exit to the interpreter, and refuse one entry into machine code in N. |
+| `BROWSER_JIT_STRESS_EXIT=N[,seed]` | Compile about one instruction in N as an exit to the interpreter, and refuse one entry into machine code in N. In a version, force about one typed operation in N to leave; a version given up for these exits is made again with other ones, and the ninth has none. |
+| `BROWSER_JIT_OPT_ASSUME=0\|1\|2` | For a number's instruction with no type record, assume nothing (0, the default), int32 operands and results (1) or numbers (2). |
 | `BROWSER_JIT_CALL_FAR=1` | Emit the far form of calls of C functions. |
 | `BROWSER_JIT_IR_ONLY=1` | Build the intermediate code of hot units; make no machine code. |
 | `BROWSER_JIT_IR_ONLY=2` | Make no machine code; at each loop head, overwrite the registers the liveness analysis calls dead with a poison value. |
-| `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1`, check every flow and graph built. |
+| `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1` or in mode 2, check every flow and graph built. |
 | `BROWSER_JIT_DUMP=dir` | Write the machine code of each unit, with a text listing and a `perf` map, into `dir`; with `BROWSER_JIT_IR_ONLY=1`, the intermediate code as text. |
 | `BROWSER_JIT_MEASURE=1` | Only count what the compilers would be offered; compile nothing. |
 | `BROWSER_JIT_STEP_HIST=1` | Count, per opcode, the exits to the interpreter and the calls of instruction functions; printed to standard error when the heap is released. |
 | `BROWSER_JIT_TIME=1` | Time the compilations. |
-| `BROWSER_JIT_REGION_FAIL` | Make a code memory operation fail, for tests. |
+| `BROWSER_JIT_REGION_FAIL` | Make a code memory operation fail, for tests (`VM_JIT_FAIL_*` in `jit.h`). The values 6 to 8 are failures of the system's unwind table and do nothing in a build without one (`VM_MASM_UNWIND` not defined). |
 
 The counters of the compilers appear among the engine's statistics under
 names that begin with `js.jit.`.
@@ -122,6 +142,10 @@ names that begin with `js.jit.`.
 | `vm/jit/ir-mode.c` | The modes of `BROWSER_JIT_IR_ONLY`. |
 | `vm/jit/ir-dump.c` | A flow and a graph as text. |
 | `vm/jit/typed.c`, `typed.h` | The typed operations: a table and a C function for each. The specialization and the verifier read the operands and the result of each from the table. |
+| `vm/jit/opt.h`, `opt-slots.c` | Where a specialized graph's values are held in machine code, and the plan of every move and exit. |
+| `vm/jit/opt-lower.c` | The machine code of a version, from a graph and its plan. |
+| `vm/jit/opt-leave.c` | `vm_jit_leave`, where a version's values go back into the frame. |
+| `vm/jit/opt-run.c` | When a version is made, where it is entered, and what its exits do to it. |
 | `vm/interpreter.c`, `interpreter-run.h` | The interpreter, the function that runs each instruction on the machine code's behalf, and what the two share. |
 | `vm/arith.h` | Number operations shared by C code. |
 | `base/os-system.h` | The operating system calls for code memory (`wb_os_code_*`). |
@@ -219,8 +243,16 @@ the Microsoft convention two rules:
   gives the whole frame back wherever the locals have moved `rsp` to.
 - A unit holds no `jmp` with a 32-bit displacement that leaves the unit, none
   that goes back to the unit's first byte, and no `jmp` to a register with a
-  REX.W prefix: the unwinder reads all three as the end of an exit. Code leaves
-  a unit by a call, or by `jmp rax` without that prefix.
+  REX.W prefix: the unwinder reads all three as the end of an exit. Nor does a
+  unit hold a `jmp` through memory. Code leaves a unit by a call, or by
+  `jmp rax` without that prefix. A unit that broke this would be unwound as if
+  its frame were gone already, whatever is registered for it.
+
+The data that describes the entry (`vm_masm_unwind`) is the same 20 bytes for
+every unit. It has to be: machine code goes on from one unit into another
+within the frame the first one built, and the unwinder reads the data of the
+unit it finds the code in. An entry that pushes another register therefore
+changes for all units at once, with the data.
 
 ### The dispatcher
 
@@ -394,15 +426,53 @@ running (the outermost exit of the interpreter, or idle time), because a
 frame further down the C stack may be inside the code. So a unit's code stays
 in place while any script runs, even after the unit is collected.
 
+On Windows the system unwinds a stack by tables: to deliver a structured
+exception, and to show a stack in a debugger or a crash report. A region has
+one such table, for all of its address range, and it follows the code:
+
+- Whatever writes a unit calls `vm_masm_unwind` after the exit. It puts the
+  data that describes the unit's frame after the code, in the same pages, and
+  its offset goes to `vm_jit_place` with the code. An offset of 0 means that
+  the writer forgot, and nothing is placed. Code that neither moves the stack
+  pointer nor calls (a relay of calls, the self-test's constants) passes
+  `VM_JIT_UNWIND_LEAF` and needs no entry.
+- The unit's entry is added after its calls are linked and before the code is
+  sealed, so no code runs without one. If there is no memory for the entry, the
+  unit is not used and the region waits as for any shortage.
+- A flush drops the pages and then all entries; releasing the region gives the
+  table back before the address range.
+- A system that cannot take a table, or not take it again after a flush, has
+  the compiler turned off for the heap.
+
+Code that wants the whole stack walks it with `RtlLookupFunctionEntry` and
+`RtlVirtualUnwind`, as the delivery of an exception does.
+`RtlCaptureStackBackTrace` gives the frames of the machine code under Wine but
+not all of them on Windows, though the walk goes through them there. Its
+documentation does not say that it reads the tables a program adds; that of
+the tables says that they serve stack backtraces, and does not name it. Nothing
+here depends on it.
+
+The operating system calls are `wb_os_code_unwind_*`; elsewhere they do nothing
+and `vm_masm_unwind` writes nothing.
+
+The table brings an exception to the right handler and gives that handler's
+function its registers back. It does not repair the engine: `run->pc`, the
+nesting depth and the collector's pins are left as they were in the middle of
+the script. So **nothing may leave the machine code's frames but a return**:
+
+- C code called from machine code never uses `longjmp` over its frames.
+- A heap whose machine code an exception has passed runs no more script. The
+  embedder destroys it.
+
 A failure that will not go away (no permission for executable memory) turns
 the compiler off for the heap and advances the generation. A passing shortage
 of memory only blocks the region for a time.
 
 ## Intermediate code and the verifier
 
-The intermediate code is the input prepared for an optimizing compiler. The
-engine builds graphs only with `BROWSER_JIT_IR_ONLY=1`; they are checked if
-asked, counted and thrown away.
+The intermediate code is the input of the optimizing compiler. The engine
+builds graphs for the versions of mode 2 and, with `BROWSER_JIT_IR_ONLY=1`,
+to check and count them; then they are thrown away.
 
 - A **flow** is a unit's basic blocks, their order and the registers alive
   between them. It depends on the code alone.
@@ -428,9 +498,9 @@ instructions (direct `eval`, scope lookup by name and the like) are refused.
 to be (`struct vm_jit_ir_types`): for each instruction the bits of
 `enum vm_jit_ir_seen` (an operand was an int32, another number or no number;
 a result of int32s was no int32), and what to assume of an instruction with
-no record. **The engine records no types**: its only call of the builder
-(`ir-mode.c`) passes `NULL`, so the specialized graphs described here are
-made by tests alone.
+no record. **No type record is read yet**: the versions give the builder the
+assumption alone (`BROWSER_JIT_OPT_ASSUME`), and `ir-mode.c` passes `NULL`,
+so with the default assumption no specialized graph is made.
 
 With a record, `ir-type.c` turns an arithmetic, bit, comparison or equality
 instruction on numbers alone, and `!` of its results, into **typed
@@ -442,7 +512,8 @@ double, other mixes stay boxed, and a check on a typed phi is folded away or
 becomes a conversion. A typed node that nothing needs is taken out, but never
 a check of a boxed value for being unused: leaving there lets the interpreter
 run the value's conversion (`valueOf` and the like). Each typed operation has
-a C function in `typed.c` that says what it means; none has machine code yet.
+a C function in `typed.c` that says what it means, and which a version's code
+calls.
 
 ### The verifier
 
@@ -457,6 +528,44 @@ opcode table, so neither sees a mistake in the table itself. A violation is
 counted, and the first one is printed to standard error. Two rules of the
 list are checked by nothing yet: a pointer into a cell stays in its block, and
 a slot is touched only under a shape guard.
+
+## The optimizing compiler
+
+In mode 2, a unit whose baseline code is sealed counts down its budget on.
+The first time it runs out, the unit only gets a budget
+(`BROWSER_JIT_OPT` x `BROWSER_JIT_LOOP_WEIGHT`). After that, each time it runs
+out, the **entry point** it ran out at (the unit's first instruction for a
+call, a loop head else) gets a row, at most eight a unit, the first ones that
+came. The row is charged what the unit counted since the last time, and when
+it has counted `BROWSER_JIT_OPT` calls, a **version** is made: the graph of
+that entry, specialized, its plan (`opt-slots.c`) and its machine code
+(`opt-lower.c`), placed in the same code region as the baseline code.
+
+The dispatcher enters a row's version once it is sealed, at calls, loop heads
+and returns alike; every other instruction runs in the baseline code.
+
+**Leaving.** Where a typed operation cannot take its operands (or at a loop
+head, when the script is to stop), a version calls `vm_jit_leave`, which
+writes its values back into the frame and returns `INTERPRETER_STEP`: the
+interpreter runs that instruction. After `BROWSER_JIT_DEOPT_MAX` such exits a
+version is given up, and the entry point counts again, twice as long each
+time; after the third rebuild it gets no more. A unit the compiler does not
+take (handlers, a generator, too long) is never looked at again, an entry
+whose graph is too large is refused, and a shortage of memory only makes the
+row wait longer.
+
+**Lifetime.** A version that is given up is only taken out of its row: a frame
+further out may still be in it (a getter can run the same function again). Its
+code and tables stay until the code region drops its contents (a flush) or the
+unit dies.
+
+**Progress.** Every budget a unit with versions is given is at least 1. An exit
+leaves the interpreter at the instruction; a loop head with a budget of 1 runs
+through it before it can count out again, so a version that keeps leaving at
+its first loop head (a script being asked to stop) still lets the script go on.
+
+The counters `js.jit.opt.*` say what the versions did; with them,
+`js.jit.hot.count` and `js.jit.osr.count` count only units with no rows.
 
 ## Rules to keep
 
@@ -554,6 +663,7 @@ Correct means the same output, exceptions and side effects as with
 | with `BROWSER_JIT_CALL_FAR=1` | The far form of calls. |
 | `BROWSER_JIT_IR_ONLY=1 BROWSER_JIT_VERIFY_IR=1` | Flows and unspecialized graphs against the verifier. |
 | `BROWSER_JIT_IR_ONLY=2` | That no register called dead at a loop head is read. |
+| `BROWSER_JIT=2 BROWSER_JIT_BASELINE=1 BROWSER_JIT_OPT=3 BROWSER_JIT_LOOP_WEIGHT=1 BROWSER_JIT_SEAL_BYTES=0 BROWSER_JIT_VERIFY_IR=1` | Versions made at once, their graphs checked; add `BROWSER_JIT_OPT_ASSUME=1` or `2` for typed code and its exits, and `BROWSER_JIT_STRESS_EXIT=7` for forced ones. |
 
 Combine them with the collector's stress variables (`VM_GC_MOVE`,
 `VM_GC_VERIFY` and their relatives) when a change touches values or objects.

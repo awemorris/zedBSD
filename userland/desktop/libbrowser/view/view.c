@@ -5347,14 +5347,16 @@ view_render_gpu(
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
 	error = view_render_text(view, drawing.faces, drawing.adjust, commit->page_serial, &changed);
+
+	/* A renderer's atlas holds the glyphs of the faces that changed, also when this drawing goes no further (the next one is not told of the change). */
+	if (changed && view->gpu_open)
+		paint_gpu_forget_glyphs(&view->gpu);
 	if (error == 0)
 		error = view_gpu_ready(view, target);
 
 	/* The frame recorded last has finished (the caller waited for it): the pictures of groups it drew are there to find when it was submitted, and given up when it was not. */
 	if (error == 0)
 		view_gpu_frame_done(view);
-	if (error == 0 && changed)
-		paint_gpu_forget_glyphs(&view->gpu);
 	if (error == 0)
 		error = view_framebuffer(view, target, &framebuffer);
 	if (error != 0) {
@@ -8870,7 +8872,7 @@ view_prefetch_record(
 	initiator = "link";
 	if (script->late != PAGE_SCAN_PRELOAD && script->kind == NET_FETCH_SCRIPT)
 		initiator = "script";
-	page_resource_timing(page, initiator, script->location, script->final_url, script->status, (const char *)script->headers.data,
+	page_resource_timing(page, initiator, script->location, script->final_url, script->origin_changes, script->status, (const char *)script->headers.data,
 	    script->headers.length, (const char *)script->mime.data, script->mime.length, script->bytes.length, &script->timing, script->late == 0);
 }
 

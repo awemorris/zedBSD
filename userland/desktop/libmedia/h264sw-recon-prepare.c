@@ -131,7 +131,7 @@ h264sw_recon_prepare(
 	if (ctx->concealed > concealed_before)
 		ctx->concealed = concealed_before + 1U;
 
-	/* Records where the macroblock is and what its samples are made with. */
+	/* Records where the macroblock is and what its samples are made with; the motion, final now, is in the frame. */
 	mb = ctx->n.current;
 	job->mb = mb;
 	job->addr = ctx->n.addr;
@@ -271,7 +271,7 @@ recon_prepare_pcm(
 
 	/* Records the motion of an intra macroblock, and that every block counts as having coefficients for the deblocking filter. */
 	mb = ctx->n.current;
-	mb->motion.intra = 1;
+	mb->motion->intra = 1;
 	mb->nonzero = (uint16_t)RECON_NONZERO_ALL;
 
 	/* Succeeded: the macroblock's work is recorded. */
@@ -290,7 +290,7 @@ recon_prepare_intra(
 
 	/* An intra macroblock uses no reference list. */
 	mb = ctx->n.current;
-	mb->motion.intra = 1;
+	mb->motion->intra = 1;
 
 	/* Finds the neighbouring macroblocks the prediction may read. */
 	job->neighbours = (uint8_t)h264sw_intra_neighbours(ctx);
@@ -544,8 +544,8 @@ recon_prepare_quadrant(
 
 	/* Takes the reference index of each list from the quadrant. */
 	mb = ctx->n.current;
-	ref_idx[0] = mb->motion.ref_idx[0][quadrant];
-	ref_idx[1] = mb->motion.ref_idx[1][quadrant];
+	ref_idx[0] = mb->motion->ref_idx[0][quadrant];
+	ref_idx[1] = mb->motion->ref_idx[1][quadrant];
 
 	/* Refuses a quadrant that predicts from no list. */
 	if (ref_idx[0] < 0 && ref_idx[1] < 0)
@@ -659,7 +659,7 @@ recon_motion_pskip(
 	unsigned quadrant;
 
 	/* Takes the motion record of the macroblock being written. */
-	motion = &ctx->n.current->motion;
+	motion = ctx->n.current->motion;
 
 	/* Refuses a slice whose list 0 has no first entry to predict from. */
 	if (ctx->lists.count[0] == 0U)
@@ -884,7 +884,7 @@ recon_vector(
 	unsigned quadrant;
 
 	/* Takes the motion record of the macroblock being written. */
-	motion = &ctx->n.current->motion;
+	motion = ctx->n.current->motion;
 
 	/* Refuses a reference index outside the list or naming no frame. */
 	if (ref_idx < 0)
@@ -948,6 +948,7 @@ recon_uniform(
 	unsigned y,
 	unsigned size)
 {
+	const struct h264sw_motion *motion;
 	unsigned first;
 	unsigned first_quadrant;
 	unsigned blk;
@@ -961,16 +962,17 @@ recon_uniform(
 	first_quadrant = 2U * (y / 8U) + x / 8U;
 
 	/* Compares each block of the square with the first. */
+	motion = mb->motion;
 	for (block_y = y; block_y < y + size; block_y += 4U) {
 		for (block_x = x; block_x < x + size; block_x += 4U) {
 			blk = h264sw_blk4x4_at(block_x, block_y);
 			quadrant = 2U * (block_y / 8U) + block_x / 8U;
 			for (list = 0; list < 2U; list++) {
-				if (mb->motion.mv[list][blk][0] != mb->motion.mv[list][first][0])
+				if (motion->mv[list][blk][0] != motion->mv[list][first][0])
 					return 0;
-				if (mb->motion.mv[list][blk][1] != mb->motion.mv[list][first][1])
+				if (motion->mv[list][blk][1] != motion->mv[list][first][1])
 					return 0;
-				if (mb->motion.ref_idx[list][quadrant] != mb->motion.ref_idx[list][first_quadrant])
+				if (motion->ref_idx[list][quadrant] != motion->ref_idx[list][first_quadrant])
 					return 0;
 			}
 		}

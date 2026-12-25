@@ -14,6 +14,7 @@
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/buffer.h"
+#include "drivers/gpu/videocore/buffer-pool.h"
 
 /* Bounds storage descriptions independently of available physical memory. */
 #define BUFFER_MAX_BYTES (256ULL * 1024U * 1024U)
@@ -24,6 +25,9 @@ static uint64_t buffer_identities;
 /* Architectures without Normal non-cacheable RAM cannot satisfy coherent allocations. */
 extern int kern_pmem_map_uncached(const struct kern_pmem *run, void **mapped) __attribute__((weak));
 extern int kern_pmem_unmap_uncached(void *mapped, size_t size) __attribute__((weak));
+
+static int place_run(size_t rounded, size_t alignment, uint64_t limit, struct bcm2711_buffer *buffer);
+static int retire_run(struct bcm2711_buffer *buffer);
 
 /*
  * Allocates a page-rounded contiguous run satisfying a device's address limit.
@@ -55,7 +59,7 @@ bcm2711_buffer_create(
 		return ENOMEM;
 
 	/* Allocates under the native placement contract, without a bus-address alias. */
-	error = kern_pmem_alloc_limited(rounded, alignment, limit, 0, &buffer->memory);
+	error = place_run(rounded, alignment, limit, buffer);
 	if (error != 0) {
 		kern_free(buffer);
 		return error;
@@ -69,7 +73,7 @@ bcm2711_buffer_create(
 	     (buffer->memory.paddr > limit ||
 	      rounded - 1U > limit - buffer->memory.paddr))) {
 		/* No device has seen this malformed placement, so physical retirement is safe. */
-		released = kern_pmem_free(&buffer->memory);
+		released = retire_run(buffer);
 		if (released != 0) {
 			kern_logf("bcm2711: retained invalid placement (%d)\n", released);
 			return ENOTSUP;
@@ -83,7 +87,7 @@ bcm2711_buffer_create(
 	/* A successful allocation must supply a usable CPU view of the whole run. */
 	buffer->address = kern_pmem_to_kernel(buffer->memory.paddr);
 	if (buffer->address == NULL) {
-		released = kern_pmem_free(&buffer->memory);
+		released = retire_run(buffer);
 		if (released != 0) {
 			/* Preserves the descriptor of a run the allocator refused to retire. */
 			kern_logf("bcm2711: unmapped allocation release failed %d\n", released);
@@ -209,8 +213,8 @@ bcm2711_buffer_release(
 		buffer->address = NULL;
 	}
 
-	/* Only the final stopped owner may return the physical run to the allocator. */
-	error = kern_pmem_free(&buffer->memory);
+	/* Only the final stopped owner may return the physical run to where it came from. */
+	error = retire_run(buffer);
 	if (error != 0) {
 		kern_logf("bcm2711: retained failed physical release %d\n", error);
 		return;
@@ -221,4 +225,60 @@ bcm2711_buffer_release(
 
 	/* Succeeded: the last retired allocation no longer owns CPU or physical storage. */
 	return;
+}
+
+/*
+ * Places a new run: from the kernel's allocator first, and from the driver's
+ * pool only when the allocator has no run for it, so that the pool stays
+ * free for the placements made after low RAM has broken up.  When neither
+ * has one, the allocator's answer is returned.
+ */
+static int
+place_run(
+	size_t rounded,
+	size_t alignment,
+	uint64_t limit,
+	struct bcm2711_buffer *buffer)
+{
+	int error;
+	int pooled;
+
+	/* Takes the run from the kernel's allocator. */
+	error = kern_pmem_alloc_limited(rounded, alignment, limit, 0, &buffer->memory);
+	if (error == 0)
+		return 0;
+
+	/* Any other refusal is not a shortage the pool can answer. */
+	if (error != ENOMEM)
+		return error;
+
+	/* Takes it from the pool instead; a pool without room leaves the first answer. */
+	pooled = bcm2711_buffer_pool_take(rounded, alignment, limit, &buffer->memory);
+	if (pooled != 0)
+		return error;
+	buffer->pooled = true;
+
+	/* Succeeded: the run is the pool's. */
+	return 0;
+}
+
+/* Returns a run to its source; a pool's run never reaches the kernel's allocator. */
+static int
+retire_run(
+	struct bcm2711_buffer *buffer)
+{
+	int error;
+
+	/* The pool takes back its own units, the allocator the rest. */
+	if (buffer->pooled)
+		error = bcm2711_buffer_pool_give(&buffer->memory);
+	else
+		error = kern_pmem_free(&buffer->memory);
+
+	/* Reports why the run was kept. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the run is returned. */
+	return 0;
 }

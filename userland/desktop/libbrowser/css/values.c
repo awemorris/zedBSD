@@ -433,6 +433,8 @@ static const struct values_name values_names[] = {
 	{ "page-break-after", CSS_PROP_BREAK_AFTER },
 	{ "page-break-inside", CSS_PROP_BREAK_INSIDE },
 	{ "text-overflow", CSS_PROP_TEXT_OVERFLOW },
+	{ "-webkit-line-clamp", CSS_PROP_LINE_CLAMP },
+	{ "-webkit-box-orient", CSS_PROP_BOX_ORIENT },
 	{ "appearance", CSS_PROP_APPEARANCE },
 	{ "-webkit-appearance", CSS_PROP_APPEARANCE },
 	{ "word-break", CSS_PROP_WORD_BREAK },
@@ -771,8 +773,8 @@ static const struct values_keyword values_display[] = {
 	{ "inline-flex", CSS_DISPLAY_INLINE_FLEX },
 	{ "-webkit-flex", CSS_DISPLAY_FLEX },
 	{ "-webkit-inline-flex", CSS_DISPLAY_INLINE_FLEX },
-	{ "-webkit-box", CSS_DISPLAY_BLOCK },
-	{ "-webkit-inline-box", CSS_DISPLAY_INLINE_BLOCK },
+	{ "-webkit-box", CSS_DISPLAY_BLOCK | CSS_DISPLAY_LEGACY_BOX },
+	{ "-webkit-inline-box", CSS_DISPLAY_INLINE_BLOCK | CSS_DISPLAY_LEGACY_BOX },
 	{ "grid", CSS_DISPLAY_GRID },
 	{ "inline-grid", CSS_DISPLAY_INLINE_GRID },
 	{ "flow", CSS_DISPLAY_BLOCK },
@@ -1284,6 +1286,15 @@ static const struct values_keyword values_text_overflow[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of -webkit-box-orient: a horizontal or vertical stack, or the axis of the writing. */
+static const struct values_keyword values_box_orient[] = {
+	{ "horizontal", CSS_BOX_ORIENT_HORIZONTAL },
+	{ "vertical", CSS_BOX_ORIENT_VERTICAL },
+	{ "inline-axis", CSS_BOX_ORIENT_HORIZONTAL },
+	{ "block-axis", CSS_BOX_ORIENT_VERTICAL },
+	{ NULL, 0 }
+};
+
 /* The keywords of appearance: none, or a theme's drawing (every other keyword draws a control as auto does). */
 static const struct values_keyword values_appearance[] = {
 	{ "none", CSS_APPEARANCE_NONE },
@@ -1570,6 +1581,10 @@ static const struct values_keyword values_units[] = {
 	{ "rem", CSS_DUNIT_REM },
 	{ "ex", CSS_DUNIT_EX },
 	{ "ch", CSS_DUNIT_EX },
+	{ "rex", CSS_DUNIT_REX },
+	{ "rch", CSS_DUNIT_REX },
+	{ "cap", CSS_DUNIT_CAP },
+	{ "rcap", CSS_DUNIT_RCAP },
 	/* The advance of an ideograph is taken as an em, as when a font does not have one. */
 	{ "ic", CSS_DUNIT_EM },
 	{ "ric", CSS_DUNIT_REM },
@@ -1915,6 +1930,8 @@ static int values_calc_sum(struct wb_arena *arena, const struct css_token *token
 static int values_calc_product(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_value(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static void values_calc_scale(struct css_calc_sum *sum, float factor);
+static int values_calc_sum_has_length(const struct css_calc_sum *sum);
+static int values_calc_sum_only_px(const struct css_calc_sum *sum);
 static float values_calc_times(float field, float factor, int *held);
 static int values_calc_add(struct wb_arena *arena, struct css_calc_sum *sum, const struct css_calc_sum *other, float sign);
 static int values_calc_has_percent(const struct css_calc *calc);
@@ -2900,7 +2917,7 @@ values_hex_color(
 		*color = 0xff000000U | value;
 		return 0;
 	case 8:
-		*color = (value << 24) | (value >> 8);
+		*color = css_color_avoid_sentinel((value << 24) | (value >> 8));
 		return 0;
 	default:
 		return EINVAL;
@@ -4115,204 +4132,6 @@ filter_append(
 	return 0;
 }
 
-/* Whether a filter argument token is a length or a number (not a color). */
-static int
-filter_number_like(
-	const char *text,
-	size_t length)
-{
-	char first;
-
-	if (length == 0)
-		return 0;
-	first = text[0];
-	return (first >= '0' && first <= '9') || first == '.' || first == '+' || first == '-';
-}
-
-/*
- * Writes a filter list in the canonical form the specified value serializes to: a bare zero gets its unit (blur's
- * length, hue-rotate's angle, a drop-shadow's lengths), a drop-shadow's color comes first (a hex color as rgb() or
- * rgba()), and the amount of grayscale(), invert(), opacity() and sepia() is limited to one (100%).  The other functions
- * and anything that is not a function are kept as written.
- */
-int
-css_filter_canonical(
-	const struct vm_string *name,
-	const struct vm_string *value,
-	struct wb_units *out,
-	int *handled)
-{
-	char text[2048];
-	char piece[256];
-	struct wb_units units;
-	size_t length;
-	size_t index;
-	size_t start;
-	size_t end;
-	size_t inner;
-	size_t depth;
-	size_t at;
-	size_t token_start;
-	size_t used;
-	size_t colors;
-	char color[128];
-	char lengths[128];
-	uint16_t hex[8];
-	uint32_t rgba;
-	int first;
-	int error;
-	double amount;
-	char *stop;
-
-	*handled = 0;
-	if (!vm_string_equal_ascii(name, "backdrop-filter") && !vm_string_equal_ascii(name, "-webkit-backdrop-filter") &&
-	    !vm_string_equal_ascii(name, "filter") && !vm_string_equal_ascii(name, "-webkit-filter"))
-		return 0;
-
-	/* The value as ASCII. */
-	wb_units_init(&units);
-	error = vm_string_append_units(value, &units);
-	if (error != 0) {
-		wb_units_release(&units);
-		return error;
-	}
-	if (units.length == 0 || units.length >= sizeof(text)) {
-		wb_units_release(&units);
-		return 0;
-	}
-	for (index = 0; index < units.length; index++) {
-		if (units.data[index] >= 0x80U) {
-			wb_units_release(&units);
-			return 0;
-		}
-		text[index] = (char)units.data[index];
-	}
-	length = units.length;
-	text[length] = '\0';
-	wb_units_release(&units);
-
-	/* Each function, or other piece, in order. */
-	first = 1;
-	index = 0;
-	error = 0;
-	while (index < length && error == 0) {
-		while (index < length && (text[index] == ' ' || text[index] == '\t' || text[index] == '\n'))
-			index++;
-		if (index >= length)
-			break;
-		start = index;
-		depth = 0;
-		inner = 0;
-		while (index < length && (depth > 0 || (text[index] != ' ' && text[index] != '\t' && text[index] != '\n'))) {
-			if (text[index] == '(') {
-				if (depth == 0)
-					inner = index;
-				depth++;
-			} else if (text[index] == ')' && depth > 0) {
-				depth--;
-			}
-			index++;
-		}
-		end = index;
-		if (!first)
-			error = filter_append(out, " ", 1U);
-		first = 0;
-
-		/* A piece that is not a function with an argument list. */
-		if (error != 0)
-			break;
-		if (inner == 0 || text[end - 1U] != ')' || end - start >= sizeof(piece)) {
-			error = filter_append(out, text + start, end - start);
-			continue;
-		}
-
-		/* The function's name and its argument text. */
-		memcpy(piece, text + inner + 1U, end - 1U - (inner + 1U));
-		piece[end - 1U - (inner + 1U)] = '\0';
-		at = 0;
-		while (piece[at] == ' ')
-			at++;
-		used = strlen(piece);
-		while (used > at && piece[used - 1U] == ' ')
-			used--;
-		piece[used] = '\0';
-		error = filter_append(out, text + start, inner - start + 1U);
-		if (error != 0)
-			break;
-		if (inner - start == 4U && strncmp(text + start, "blur", 4) == 0 && strcmp(piece + at, "0") == 0) {
-			error = filter_append(out, "0px", 3U);
-		} else if (inner - start == 10U && strncmp(text + start, "hue-rotate", 10) == 0 && strcmp(piece + at, "0") == 0) {
-			error = filter_append(out, "0deg", 4U);
-		} else if ((inner - start == 9U && strncmp(text + start, "grayscale", 9) == 0) ||
-		    (inner - start == 6U && strncmp(text + start, "invert", 6) == 0) ||
-		    (inner - start == 7U && strncmp(text + start, "opacity", 7) == 0) ||
-		    (inner - start == 5U && strncmp(text + start, "sepia", 5) == 0)) {
-			amount = strtod(piece + at, &stop);
-			if (stop != piece + at && strcmp(stop, "%") == 0 && amount > 100.0)
-				error = filter_append(out, "100%", 4U);
-			else if (stop != piece + at && *stop == '\0' && amount > 1.0)
-				error = filter_append(out, "1", 1U);
-			else
-				error = filter_append(out, piece + at, strlen(piece + at));
-		} else if (inner - start == 11U && strncmp(text + start, "drop-shadow", 11) == 0) {
-			/* The color first, then the lengths (a bare zero with its unit). */
-			color[0] = '\0';
-			lengths[0] = '\0';
-			colors = 0;
-			token_start = at;
-			depth = 0;
-			for (used = at; ; used++) {
-				if (piece[used] == '(')
-					depth++;
-				else if (piece[used] == ')' && depth > 0)
-					depth--;
-				if (piece[used] != '\0' && (depth > 0 || piece[used] != ' '))
-					continue;
-				if (used > token_start) {
-					if (filter_number_like(piece + token_start, used - token_start)) {
-						if (strlen(lengths) + used - token_start + 5U < sizeof(lengths)) {
-							if (lengths[0] != '\0')
-								strcat(lengths, " ");
-							if (used - token_start == 1U && piece[token_start] == '0')
-								strcat(lengths, "0px");
-							else
-								strncat(lengths, piece + token_start, used - token_start);
-						}
-					} else if (colors == 0 && used - token_start < sizeof(color)) {
-						memcpy(color, piece + token_start, used - token_start);
-						color[used - token_start] = '\0';
-						colors = 1;
-					}
-				}
-				if (piece[used] == '\0')
-					break;
-				token_start = used + 1U;
-			}
-			if (colors != 0 && color[0] == '#' && strlen(color) <= sizeof(hex) / sizeof(hex[0]) + 1U) {
-				/* A hex color as rgb() or rgba(). */
-				for (used = 1; color[used] != '\0'; used++)
-					hex[used - 1U] = (uint16_t)(unsigned char)color[used];
-				if (values_hex_color(hex, used - 1U, &rgba) == 0)
-					values_color_text(rgba, color, sizeof(color));
-			}
-			if (colors != 0) {
-				error = filter_append(out, color, strlen(color));
-				if (error == 0 && lengths[0] != '\0')
-					error = filter_append(out, " ", 1U);
-			}
-			if (error == 0)
-				error = filter_append(out, lengths, strlen(lengths));
-		} else {
-			error = filter_append(out, piece + at, strlen(piece + at));
-		}
-		if (error == 0)
-			error = filter_append(out, ")", 1U);
-	}
-	if (error == 0)
-		*handled = 1;
-	return error;
-}
-
 /* Appends the source text of tokens (from the first's start to the last's end) to a unit buffer. */
 static int
 shadow_append_source(
@@ -4359,6 +4178,189 @@ shadow_append_dimension(
 			unit = (uint16_t)(unit - 'A' + 'a');
 		error = wb_units_append(out, &unit, 1U);
 	}
+	return error;
+}
+
+/*
+ * Writes a filter list in the canonical form the specified value serializes to: a bare zero gets its unit (blur's
+ * length, hue-rotate's angle, a drop-shadow's lengths), a drop-shadow's color comes first (a hex color as rgb() or
+ * rgba(), an identifier unescaped), and the amount of grayscale(), invert(), opacity() and sepia() is limited to one
+ * (100%).  The other functions and anything that is not a function are kept as written.
+ */
+int
+css_filter_canonical(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_arena arena;
+	struct wb_units units;
+	struct wb_units lengths;
+	struct css_token *tokens;
+	const struct css_token *token;
+	const struct css_token *arg;
+	const struct css_token *color_first;
+	const struct css_token *color_last;
+	char color_text[64];
+	uint32_t rgba;
+	size_t count;
+	size_t index;
+	size_t used;
+	size_t arg_start;
+	size_t arg_end;
+	size_t arg_index;
+	size_t sub_used;
+	int colors;
+	int is_length;
+	int first;
+	int error;
+
+	*handled = 0;
+	if (!vm_string_equal_ascii(name, "backdrop-filter") && !vm_string_equal_ascii(name, "-webkit-backdrop-filter") &&
+	    !vm_string_equal_ascii(name, "filter") && !vm_string_equal_ascii(name, "-webkit-filter"))
+		return 0;
+
+	/* Tokenizes the filter value with the CSS tokenizer so escapes and functions are handled uniformly. */
+	wb_units_init(&units);
+	wb_units_init(&lengths);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+	if (count == 0U)
+		goto done;
+
+	/* Canonicalizes each filter function or standalone token in order. */
+	first = 1;
+	index = 0;
+	while (index < count && error == 0) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (!first)
+			error = filter_append(out, " ", 1U);
+		first = 0;
+		if (error != 0)
+			break;
+		token = &tokens[index];
+		if (token->type != CSS_TOKEN_FUNCTION) {
+			error = shadow_append_source(out, units.data, token, token);
+			index++;
+			continue;
+		}
+		used = values_function_length(token, count - index);
+		if (used < 2U || tokens[index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN) {
+			error = shadow_append_source(out, units.data, token, &tokens[count - 1U]);
+			break;
+		}
+
+		/* Trims whitespace around the function's argument tokens. */
+		arg_start = index + 1U;
+		arg_end = index + used - 1U;
+		while (arg_start < arg_end && tokens[arg_start].type == CSS_TOKEN_WHITESPACE)
+			arg_start++;
+		while (arg_end > arg_start && tokens[arg_end - 1U].type == CSS_TOKEN_WHITESPACE)
+			arg_end--;
+
+		/* Writes the function name and opening parenthesis. */
+		error = wb_units_append(out, token->text, token->length);
+		if (error == 0)
+			error = filter_append(out, "(", 1U);
+		if (error != 0)
+			break;
+
+		/* Formats the arguments according to the filter function. */
+		if (css_ident_equal(token, "blur") && arg_end == arg_start + 1U &&
+		    tokens[arg_start].type == CSS_TOKEN_NUMBER && tokens[arg_start].number == 0.0) {
+			error = filter_append(out, "0px", 3U);
+		} else if (css_ident_equal(token, "hue-rotate") && arg_end == arg_start + 1U &&
+		    tokens[arg_start].type == CSS_TOKEN_NUMBER && tokens[arg_start].number == 0.0) {
+			error = filter_append(out, "0deg", 4U);
+		} else if (css_ident_equal(token, "grayscale") || css_ident_equal(token, "invert") ||
+		    css_ident_equal(token, "opacity") || css_ident_equal(token, "sepia")) {
+			if (arg_end == arg_start + 1U && tokens[arg_start].type == CSS_TOKEN_PERCENTAGE &&
+			    tokens[arg_start].number > 100.0)
+				error = filter_append(out, "100%", 4U);
+			else if (arg_end == arg_start + 1U && tokens[arg_start].type == CSS_TOKEN_NUMBER &&
+			    tokens[arg_start].number > 1.0)
+				error = filter_append(out, "1", 1U);
+			else if (arg_start < arg_end)
+				error = shadow_append_source(out, units.data, &tokens[arg_start], &tokens[arg_end - 1U]);
+		} else if (css_ident_equal(token, "drop-shadow")) {
+			/* Reorders drop-shadow arguments with the color first and lengths after. */
+			lengths.length = 0;
+			colors = 0;
+			color_first = NULL;
+			color_last = NULL;
+			for (arg_index = arg_start; arg_index < arg_end && error == 0; ) {
+				arg = &tokens[arg_index];
+				if (arg->type == CSS_TOKEN_WHITESPACE) {
+					arg_index++;
+					continue;
+				}
+				sub_used = 1U;
+				is_length = 0;
+				if ((arg->type == CSS_TOKEN_NUMBER && arg->number == 0.0) ||
+				    arg->type == CSS_TOKEN_DIMENSION) {
+					is_length = 1;
+				} else if (arg->type == CSS_TOKEN_FUNCTION) {
+					sub_used = values_function_length(arg, arg_end - arg_index);
+					if (sub_used == 0U)
+						sub_used = arg_end - arg_index;
+					is_length = css_ident_equal(arg, "calc") || css_ident_equal(arg, "min") ||
+					    css_ident_equal(arg, "max") || css_ident_equal(arg, "clamp");
+				}
+				if (is_length) {
+					if (lengths.length != 0U)
+						error = filter_append(&lengths, " ", 1U);
+					if (error == 0 && arg->type == CSS_TOKEN_NUMBER)
+						error = filter_append(&lengths, "0px", 3U);
+					else if (error == 0 && arg->type == CSS_TOKEN_DIMENSION)
+						error = shadow_append_dimension(&lengths, arg);
+					else if (error == 0)
+						error = shadow_append_source(&lengths, units.data, arg, arg + sub_used - 1U);
+				} else if (colors == 0) {
+					color_first = arg;
+					color_last = arg + sub_used - 1U;
+					colors = 1;
+				}
+				arg_index += sub_used;
+			}
+			if (error == 0 && colors != 0) {
+				if (color_first == color_last && color_first->type == CSS_TOKEN_HASH &&
+				    css_parse_color(color_first, 1U, &rgba) == 0) {
+					values_color_text(rgba, color_text, sizeof(color_text));
+					error = filter_append(out, color_text, strlen(color_text));
+				} else if (color_first == color_last && color_first->type == CSS_TOKEN_IDENT) {
+					error = wb_units_append(out, color_first->text, color_first->length);
+				} else {
+					error = shadow_append_source(out, units.data, color_first, color_last);
+				}
+				if (error == 0 && lengths.length != 0U)
+					error = filter_append(out, " ", 1U);
+			}
+			if (error == 0 && lengths.length != 0U)
+				error = wb_units_append(out, lengths.data, lengths.length);
+		} else if (arg_start < arg_end) {
+			error = shadow_append_source(out, units.data, &tokens[arg_start], &tokens[arg_end - 1U]);
+		}
+		if (error == 0)
+			error = filter_append(out, ")", 1U);
+		index += used;
+	}
+	if (error == 0)
+		*handled = 1;
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&lengths);
+	wb_units_release(&units);
 	return error;
 }
 
@@ -7503,7 +7505,7 @@ values_single(
 	if ((property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
 	     property == CSS_PROP_FONT_WEIGHT || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
 	     property == CSS_PROP_STROKE_MITERLIMIT || property == CSS_PROP_SHAPE_IMAGE_THRESHOLD ||
-	     property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) &&
+	     property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS || property == CSS_PROP_LINE_CLAMP) &&
 	    count > 1 && tokens[0].type == CSS_TOKEN_FUNCTION) {
 		if (values_fixed_calc(tokens, count, &fixed) != 0)
 			return EINVAL;
@@ -7512,9 +7514,10 @@ values_single(
 		else if (fixed.type != VALUES_FIXED_NUMBER)
 			return EINVAL;
 		if (property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
-		    property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS)
+		    property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS || property == CSS_PROP_LINE_CLAMP)
 			fixed.value = floor(fixed.value + 0.5);
-		if ((property == CSS_PROP_COLUMN_COUNT || property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) && fixed.value < 1.0f)
+		if ((property == CSS_PROP_COLUMN_COUNT || property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS ||
+		     property == CSS_PROP_LINE_CLAMP) && fixed.value < 1.0f)
 			fixed.value = 1.0f;
 		if (property == CSS_PROP_COLUMN_COUNT && fixed.value > 65535.0f)
 			fixed.value = 65535.0f;
@@ -7628,14 +7631,17 @@ values_single(
 
 	/* zoom: normal, a number or a percentage that is not negative (zero means normal). */
 	if (property == CSS_PROP_ZOOM) {
-		/* A calculation of numbers, or of percentages. */
+		/* A calculation of numbers, percentages, or a length-over-length ratio. */
 		if (count > 1 && tokens[0].type == CSS_TOKEN_FUNCTION) {
 			error = values_calc(parse, property, tokens, count, value);
 			if (error != 0)
 				return error;
 			if (value->kind != CSS_VALUE_NUMBER) {
-				if (value->kind != CSS_VALUE_LENGTH || value->unit != CSS_DUNIT_CALC || value->calc->count != 1 ||
-				    value->calc->sums[0].px != 0.0f || !value->calc->sums[0].has_percent)
+				if (value->kind != CSS_VALUE_LENGTH || value->unit != CSS_DUNIT_CALC || value->calc->count != 1)
+					return EINVAL;
+				if (value->calc->sums[0].is_ratio)
+					return 0;
+				if (!value->calc->sums[0].has_percent || values_calc_sum_has_length(&value->calc->sums[0]))
 					return EINVAL;
 				value->number = value->calc->sums[0].percent / 100.0f;
 				value->kind = CSS_VALUE_NUMBER;
@@ -7646,9 +7652,7 @@ values_single(
 				else if (isinf(value->number))
 					value->number = value->number < 0 ? -FLT_MAX : FLT_MAX;
 			}
-			if (value->number < 0)
-				return EINVAL;
-			if (value->number == 0.0f)
+			if (value->number <= 0.0f)
 				value->number = 1.0f;
 			return 0;
 		}
@@ -8815,6 +8819,9 @@ values_single(
 	case CSS_PROP_TEXT_OVERFLOW:
 		table = values_text_overflow;
 		break;
+	case CSS_PROP_BOX_ORIENT:
+		table = values_box_orient;
+		break;
 	case CSS_PROP_APPEARANCE:
 		table = values_appearance;
 		break;
@@ -9061,6 +9068,23 @@ values_single(
 			return EINVAL;
 		value->kind = CSS_VALUE_NUMBER;
 		value->number = tokens[0].number > 32767 ? 32767.0f : (float)tokens[0].number;
+		return 0;
+	}
+
+	/* -webkit-line-clamp: none (0) or a positive integer, held at the most other browsers keep (2147483647). */
+	if (property == CSS_PROP_LINE_CLAMP) {
+		if (css_ident_equal(&tokens[0], "none")) {
+			value->kind = CSS_VALUE_NUMBER;
+			value->number = 0;
+			return 0;
+		}
+		if (tokens[0].type != CSS_TOKEN_NUMBER || !tokens[0].integer || tokens[0].number < 1)
+			return EINVAL;
+		value->kind = CSS_VALUE_NUMBER;
+		if (tokens[0].number > 2147483647)
+			value->number = 2147483647.0f;
+		else
+			value->number = (float)tokens[0].number;
 		return 0;
 	}
 
@@ -10042,10 +10066,10 @@ values_rgb_function(
 		channels[3] = 0;
 	if (channels[3] > 1)
 		channels[3] = 1;
-	*color = (uint32_t)(channels[3] * 255.0 + 0.5) << 24 |
+	*color = css_color_avoid_sentinel((uint32_t)(channels[3] * 255.0 + 0.5) << 24 |
 	    (uint32_t)(channels[0] + 0.5) << 16 |
 	    (uint32_t)(channels[1] + 0.5) << 8 |
-	    (uint32_t)(channels[2] + 0.5);
+	    (uint32_t)(channels[2] + 0.5));
 
 	/* Succeeded: the color is packed. */
 	return 0;
@@ -10204,10 +10228,10 @@ values_hsl_function(
 		red = chroma;
 		blue = secondary;
 	}
-	*color = (uint32_t)(alpha * 255.0 + 0.5) << 24 |
+	*color = css_color_avoid_sentinel((uint32_t)(alpha * 255.0 + 0.5) << 24 |
 	    (uint32_t)((red + offset) * 255.0 + 0.5) << 16 |
 	    (uint32_t)((green + offset) * 255.0 + 0.5) << 8 |
-	    (uint32_t)((blue + offset) * 255.0 + 0.5);
+	    (uint32_t)((blue + offset) * 255.0 + 0.5));
 	return 0;
 }
 
@@ -11204,10 +11228,6 @@ values_time_token(
 	}
 	if (token->type == CSS_TOKEN_DIMENSION && css_units_equal_ascii(token->text, token->length, "ms")) {
 		*seconds = (float)(token->number / 1000.0);
-		return 1;
-	}
-	if (token->type == CSS_TOKEN_NUMBER && token->number == 0) {
-		*seconds = 0.0f;
 		return 1;
 	}
 	return 0;
@@ -13636,6 +13656,10 @@ values_calc(
 		return 0;
 	}
 
+	/* A length-over-length ratio is a number, not a length. */
+	if (calc.count == 1 && calc.sums[0].is_ratio && property != CSS_PROP_ZOOM)
+		return EINVAL;
+
 	/* The calculation is kept in the arena. */
 	kept = wb_arena_alloc(parse->arena, sizeof(*kept));
 	if (kept == NULL)
@@ -13693,6 +13717,9 @@ values_calc_arguments(
 			memset(&calc->sums[made], 0, sizeof(calc->sums[made]));
 			calc->sums[made].px = term.number;
 		} else {
+			/* A ratio is a number: with an operation around it, it cannot be told from a length. */
+			if (term.sum.is_ratio && operation != CSS_CALC_SUM)
+				return EINVAL;
 			calc->sums[made] = term.sum;
 		}
 
@@ -13795,6 +13822,10 @@ values_calc_sum(
 			continue;
 		}
 
+		/* A ratio is a number and cannot be added to a length. */
+		if (term->sum.is_ratio != right.sum.is_ratio)
+			return EINVAL;
+
 		/* Two lengths, each of which may hold a min(), max() or clamp(). */
 		error = values_calc_add(arena, &term->sum, &right.sum, sign);
 		if (error != 0)
@@ -13841,10 +13872,25 @@ values_calc_product(
 		if (error != 0)
 			return error;
 
-		/* Division is by a number; by zero it multiplies by an infinity of the zero's sign (zero by zero is NaN). */
+		/* Division is by a number, or a length divided by a pure px length to form a unitless ratio. */
 		if (divide) {
-			if (!right.is_number)
-				return EINVAL;
+			if (!right.is_number) {
+				if (term->is_number || term->sum.has_percent || term->sum.is_ratio ||
+				    right.sum.has_percent || right.sum.is_ratio || !values_calc_sum_only_px(&right.sum))
+					return EINVAL;
+				if (right.sum.px != 0.0f)
+					factor = 1.0f / right.sum.px;
+				else
+					factor = signbit(right.sum.px) != 0 ? -INFINITY : INFINITY;
+				if (values_calc_sum_only_px(&term->sum)) {
+					term->is_number = 1;
+					term->number = right.sum.px != 0.0f ? term->sum.px / right.sum.px : term->sum.px * factor;
+				} else {
+					values_calc_scale(&term->sum, factor);
+					term->sum.is_ratio = 1;
+				}
+				continue;
+			}
 			if (right.number != 0)
 				factor = 1.0f / right.number;
 			else
@@ -14062,6 +14108,15 @@ css_calc_unit(
 	case CSS_DUNIT_EX:
 		sum->ex += number;
 		break;
+	case CSS_DUNIT_REX:
+		sum->rem += number * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_CAP:
+		sum->em += number * CSS_FONT_CAP_RATIO;
+		break;
+	case CSS_DUNIT_RCAP:
+		sum->rem += number * CSS_FONT_CAP_RATIO;
+		break;
 	case CSS_DUNIT_REM:
 		sum->rem += number;
 		break;
@@ -14103,6 +14158,32 @@ css_calc_unit(
 
 	/* Succeeded: the length is in the sum. */
 	return 0;
+}
+
+/* Tells whether a calc sum contains any length term or nested calc. */
+static int
+values_calc_sum_has_length(
+	const struct css_calc_sum *sum)
+{
+	if (sum->px != 0.0f || sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
+	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
+	    sum->vmin != 0.0f || sum->vmax != 0.0f || sum->cqw != 0.0f || sum->cqh != 0.0f ||
+	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
+		return 1;
+	return 0;
+}
+
+/* Tells whether a calc sum has only a px component and no relative lengths or nested calc. */
+static int
+values_calc_sum_only_px(
+	const struct css_calc_sum *sum)
+{
+	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
+	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
+	    sum->vmin != 0.0f || sum->vmax != 0.0f || sum->cqw != 0.0f || sum->cqh != 0.0f ||
+	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
+		return 0;
+	return 1;
 }
 
 /*
@@ -22267,7 +22348,16 @@ values_computed_unit(
 		*px = number * metrics->font_size;
 		return 1;
 	case CSS_DUNIT_EX:
-		*px = number * metrics->font_size * 0.5;
+		*px = number * metrics->font_size * (double)CSS_FONT_EX_RATIO;
+		return 1;
+	case CSS_DUNIT_REX:
+		*px = number * metrics->root_font_size * (double)CSS_FONT_EX_RATIO;
+		return 1;
+	case CSS_DUNIT_CAP:
+		*px = number * metrics->font_size * (double)CSS_FONT_CAP_RATIO;
+		return 1;
+	case CSS_DUNIT_RCAP:
+		*px = number * metrics->root_font_size * (double)CSS_FONT_CAP_RATIO;
 		return 1;
 	case CSS_DUNIT_REM:
 		*px = number * metrics->root_font_size;
@@ -22319,7 +22409,8 @@ values_computed_sum(
 			return 0;
 		small = fmin(metrics->viewport_width, metrics->viewport_height);
 		large = fmax(metrics->viewport_width, metrics->viewport_height);
-		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * 0.5 + (double)sum->rem * metrics->root_font_size +
+		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * (double)CSS_FONT_EX_RATIO +
+		    (double)sum->rem * metrics->root_font_size +
 		    (double)sum->vw * metrics->viewport_width / 100.0 + (double)sum->vh * metrics->viewport_height / 100.0 +
 		    (double)sum->vmin * small / 100.0 + (double)sum->vmax * large / 100.0;
 	}

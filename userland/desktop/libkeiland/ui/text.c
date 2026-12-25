@@ -17,7 +17,9 @@
  * bitmaps.  A bold glyph without a bold face is the regular one's outline
  * widened as a vector by libtruetype (truetype_set_bold), drawn
  * with the same anti-aliasing as a regular one.  There is no kerning and no shaping:
- * file names and labels are set one character after another.
+ * file names and labels are set one character after another, except that a
+ * Devanagari or Bengali vowel sign written after its consonant and drawn before
+ * it is drawn there (truetype_indic_order).
  *
  * A character neither font has is looked for in the colour emoji font
  * (KL_TEXT_EMOJI, opened the first time one is drawn) and
@@ -90,6 +92,7 @@
 _Static_assert(KL_TEXT_FACES >= TEXT_FACE_SCRIPT + TRUETYPE_SCRIPTS, "struct kl_text has a face for each script");
 _Static_assert(KL_TEXT_FACES <= 32, "a face's number fits the 5 bits of a glyph's key");
 
+static unsigned text_next(const char *string, size_t length, size_t *index, uint32_t *points);
 static int text_face_open(struct kl_text_face *face, const char *path);
 static const struct kl_glyph *text_glyph(struct kl_text *text, uint32_t codepoint, unsigned pixels, int bold);
 static struct kl_glyph *text_slot(struct kl_text *text, uint32_t key);
@@ -280,7 +283,9 @@ kl_text_width(
 	int bold)
 {
 	const struct kl_glyph *glyph;
-	uint32_t codepoint;
+	uint32_t points[TRUETYPE_INDIC_GLYPHS];
+	unsigned count;
+	unsigned at;
 	size_t index;
 	int width;
 
@@ -288,10 +293,12 @@ kl_text_width(
 	width = 0;
 	index = 0;
 	while (index < length) {
-		codepoint = kl_utf8_next(string, length, &index);
-		glyph = text_glyph(text, codepoint, pixels, bold);
-		if (glyph != NULL)
-			width += glyph->advance;
+		count = text_next(string, length, &index, points);
+		for (at = 0; at < count; at++) {
+			glyph = text_glyph(text, points[at], pixels, bold);
+			if (glyph != NULL)
+				width += glyph->advance;
+		}
 	}
 
 	/* Reports the sum of the advances. */
@@ -317,7 +324,9 @@ kl_text_draw(
 {
 	const struct kl_glyph *glyph;
 	struct kl_image image;
-	uint32_t codepoint;
+	uint32_t points[TRUETYPE_INDIC_GLYPHS];
+	unsigned count;
+	unsigned at;
 	size_t index;
 	int clip_top;
 	int clip_bottom;
@@ -338,9 +347,16 @@ kl_text_draw(
 	/* Each character at the pen, which then moves by its advance. */
 	pen = x;
 	index = 0;
-	while (index < length) {
-		codepoint = kl_utf8_next(string, length, &index);
-		glyph = text_glyph(text, codepoint, pixels, bold);
+	count = 0;
+	at = 0;
+	while (index < length || at < count) {
+		/* The next characters drawn together are read once those before are drawn. */
+		if (at >= count) {
+			count = text_next(string, length, &index, points);
+			at = 0;
+		}
+		glyph = text_glyph(text, points[at], pixels, bold);
+		at++;
 		if (glyph == NULL)
 			continue;
 
@@ -419,10 +435,9 @@ kl_text_fit(
 	char *out,
 	size_t size)
 {
-	const struct kl_glyph *glyph;
-	uint32_t codepoint;
 	size_t length;
 	size_t index;
+	size_t start;
 	size_t kept;
 	size_t mark_length;
 	const char *mark;
@@ -449,10 +464,11 @@ kl_text_fit(
 	kept = 0;
 	index = 0;
 	while (index < length) {
-		codepoint = kl_utf8_next(string, length, &index);
-		glyph = text_glyph(text, codepoint, pixels, bold);
-		if (glyph != NULL)
-			used += glyph->advance;
+		/* A character and the signs drawn with it are kept or cut together. */
+		start = index;
+		(void)kl_utf8_next(string, length, &index);
+		index = truetype_indic_signs(string, length, index);
+		used += kl_text_width(text, string + start, index - start, pixels, bold);
 
 		/* The character that would cross the width is where the cut goes. */
 		if (used + ellipsis > width)
@@ -521,7 +537,8 @@ text_ellipsis(
 /*
  * Finds where a string's first line ends when it is set in a width: after
  * the last space, dash, underscore or dot that fits, or after the last
- * character that fits when there is none.  Returns the byte length of the
+ * character that fits when there is none.  A character and the Devanagari or
+ * Bengali signs after it stay on one line.  Returns the byte length of the
  * first line (the whole string when it fits).
  */
 size_t
@@ -532,16 +549,16 @@ kl_text_break(
 	int bold,
 	int width)
 {
-	const struct kl_glyph *glyph;
 	uint32_t codepoint;
 	size_t length;
 	size_t index;
+	size_t start;
 	size_t fits;
 	size_t breakable;
 	size_t spaced;
 	int used;
 
-	/* Each character until the width is crossed. */
+	/* Each character, with its signs, until the width is crossed. */
 	length = strlen(string);
 	used = 0;
 	fits = 0;
@@ -549,10 +566,10 @@ kl_text_break(
 	spaced = 0;
 	index = 0;
 	while (index < length) {
+		start = index;
 		codepoint = kl_utf8_next(string, length, &index);
-		glyph = text_glyph(text, codepoint, pixels, bold);
-		if (glyph != NULL)
-			used += glyph->advance;
+		index = truetype_indic_signs(string, length, index);
+		used += kl_text_width(text, string + start, index - start, pixels, bold);
 
 		/* The first character past the width ends the line. */
 		if (used > width)
@@ -583,7 +600,7 @@ kl_text_break(
 	if (fits == 0) {
 		index = 0;
 		(void)kl_utf8_next(string, length, &index);
-		return index;
+		return truetype_indic_signs(string, length, index);
 	}
 
 	/* Reports the break after the last character that fits. */
@@ -633,7 +650,7 @@ kl_utf8_next(
 	}
 
 	/* A character cut off by the end of the string is not one. */
-	if (*index + count >= length + 1U) {
+	if (*index + count >= length) {
 		*index += 1U;
 		return TEXT_REPLACEMENT;
 	}
@@ -660,6 +677,53 @@ kl_utf8_next(
 	/* Succeeded: the character, and the index past it. */
 	*index += count + 1U;
 	return value;
+}
+
+/*
+ * Reads the characters at *index of a UTF-8 string that are drawn together and
+ * moves *index past them: one character, or a Devanagari or Bengali syllable
+ * whose vowel sign is drawn before its consonant.  Writes the code points to
+ * draw, in the order drawn, to points (TRUETYPE_INDIC_GLYPHS long) and
+ * returns their count.
+ */
+static unsigned
+text_next(
+	const char *string,
+	size_t length,
+	size_t *index,
+	uint32_t *points)
+{
+	uint32_t characters[TRUETYPE_INDIC_READ];
+	size_t ends[TRUETYPE_INDIC_READ];
+	size_t at;
+	unsigned count;
+	unsigned ordered;
+	unsigned covered;
+
+	/* One character; only one of the two scripts may start a syllable drawn in another order. */
+	characters[0] = kl_utf8_next(string, length, index);
+	points[0] = characters[0];
+	if (characters[0] < 0x0915U)
+		return 1U;
+	if (characters[0] > 0x09f1U)
+		return 1U;
+
+	/* The ones after it, and where each ends. */
+	at = *index;
+	ends[0] = at;
+	for (count = 1U; count < TRUETYPE_INDIC_READ; count++) {
+		if (at >= length)
+			break;
+		characters[count] = kl_utf8_next(string, length, &at);
+		ends[count] = at;
+	}
+
+	/* The order drawn, when a sign there goes first; the characters it stands for are then read. */
+	ordered = truetype_indic_order(characters, count, points, &covered);
+	if (ordered == 0U)
+		return 1U;
+	*index = ends[covered - 1U];
+	return ordered;
 }
 
 /* Reads a font file into memory and opens its face. */
@@ -1065,7 +1129,9 @@ text_draw_scaled(
 {
 	const struct kl_glyph *glyph;
 	struct kl_image image;
-	uint32_t codepoint;
+	uint32_t points[TRUETYPE_INDIC_GLYPHS];
+	unsigned count;
+	unsigned at;
 	size_t index;
 	unsigned size;
 	float factor;
@@ -1094,9 +1160,16 @@ text_draw_scaled(
 	/* Each character at the pen, which then moves by its advance. */
 	pen = origin;
 	index = 0;
-	while (index < length) {
-		codepoint = kl_utf8_next(string, length, &index);
-		glyph = text_glyph(text, codepoint, size, bold);
+	count = 0;
+	at = 0;
+	while (index < length || at < count) {
+		/* The next characters drawn together are read once those before are drawn. */
+		if (at >= count) {
+			count = text_next(string, length, &index, points);
+			at = 0;
+		}
+		glyph = text_glyph(text, points[at], size, bold);
+		at++;
 		if (glyph == NULL)
 			continue;
 

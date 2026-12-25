@@ -1,6 +1,6 @@
 .TH KERN_GPU_START_OPS_SET 9
 .SH NAME
-kern_gpu_start_ops_set, kern_gpu_stages_set \- supply the data behind two GPU leaves of the sysctl table
+kern_gpu_start_ops_set, kern_gpu_stages_set, kern_gpu_pool_set \- supply the data behind three GPU leaves of the sysctl table
 .SH SYNOPSIS
 .nf
 .B #include <kern/sysctl.h>
@@ -12,17 +12,26 @@ kern_gpu_start_ops_set, kern_gpu_stages_set \- supply the data behind two GPU le
 .PP
 .B #define KERN_GPU_STAGES_MAX 256U
 .B typedef size_t (*kern_gpu_stages_read_t)(char *text, size_t capacity);
+.B #define KERN_GPU_POOL_MAX 128U
+.B typedef size_t (*kern_gpu_pool_read_t)(char *text, size_t capacity);
 .PP
 .BI "void kern_gpu_start_ops_set(const struct kern_gpu_start_ops *" ops ");"
 .BI "void kern_gpu_stages_set(kern_gpu_stages_read_t " read ");"
+.BI "void kern_gpu_pool_set(kern_gpu_pool_read_t " read ");"
 .fi
 .SH DESCRIPTION
-Two leaves of the table that
+Three leaves of the table that
 .BR kern_sysctl (9)
 serves get their value from a driver.
-The driver gives the kernel what the leaf needs once, while it registers.
-Both functions are called once, on the boot thread, before user space runs, so
-that a sysctl call never sees the pointer change.
+The driver gives the kernel what the leaf needs once.
+.B kern_gpu_start_ops_set
+and
+.B kern_gpu_stages_set
+are called while the driver registers, on the boot thread, before user space
+runs, so that a sysctl call never sees the pointer change.
+.B kern_gpu_pool_set
+is called when the driver starts its engine, which may be later; the kernel
+publishes the pointer with release order for that case.
 .SS hw.gpu.start
 Some drivers can hold their devices at boot until the superuser asks for them
 to be started (the driver for Intel graphics, when it is given the boot
@@ -75,8 +84,22 @@ Without a function the leaf does not exist for the caller:
 .B kern_sysctl
 returns
 .BR ENOENT .
+.SS hw.gpu.v3d.pool
+.B kern_gpu_pool_set
+installs the function
+.I read
+behind the read-only leaf
+.BR hw.gpu.v3d.pool ,
+a text with what the VideoCore driver's buffer pool holds.
+The function takes and returns the same as the one of
+.BR hw.gpu.powervr.stages ;
+the text is at most
+.B KERN_GPU_POOL_MAX
+bytes with its NUL.
+It may be called as soon as it is installed, so it must depend only on what it
+publishes itself.
 .SH RETURN VALUES
-Neither function returns a value.
+None of the functions returns a value.
 .SH SEE ALSO
 .BR kern_sysctl (9),
 .BR kern_gpu_attach_begin (9),

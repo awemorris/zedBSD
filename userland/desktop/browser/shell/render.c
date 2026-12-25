@@ -734,7 +734,7 @@ render_gpu(
 	if (need) {
 		result = shell_present_resize(present, render->view, round->width, round->height);
 		if (result == VK_SUCCESS) {
-			render_gpu_found(render);
+			render->gpu_retry_us = 0U;
 			remade = 1;
 		} else if (shell_present_memory_error(result)) {
 			render_gpu_lost(render, present, round, result);
@@ -821,6 +821,9 @@ render_gpu(
 	/* The page's animation frames run on the present. */
 	browser_view_presented(render->view, serial);
 
+	/* The memory lasted for a whole frame: the wait before a swapchain's next try starts over. */
+	render_gpu_found(render);
+
 	/* The frame is counted for the statistics, with the time the fences cost. */
 	shell_render_presented(render, 0U);
 
@@ -883,7 +886,7 @@ render_gpu_lost(
 	}
 }
 
-/* A swapchain was made: the wait and the one line start over. */
+/* A frame was presented: the wait and the one line start over (a swapchain alone may have no memory left to draw into it). */
 static void
 render_gpu_found(
 	struct shell_render *render)

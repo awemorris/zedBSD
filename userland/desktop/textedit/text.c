@@ -59,7 +59,7 @@
 #define TEXT_FACE_FALLBACK	1
 #define TEXT_FACE_EMOJI		2
 
-_Static_assert(TE_TEXT_FACES <= 16, "a face's number fits the 4 bits of a glyph's key");
+_Static_assert(TE_TEXT_FACES <= 32, "a face's number fits the 5 bits of a glyph's key");
 
 static int text_face_open(struct te_text_face *face, const char *path);
 static const struct te_glyph *text_glyph(struct te_text *text, uint32_t codepoint, unsigned pixels, int bold);
@@ -619,11 +619,11 @@ text_glyph(
 	if (glyph_index == 0U)
 		glyph_index = text_script_find(text, truetype_script_last(codepoint), codepoint, &face_index);
 
-	/* The key: glyph (16 bits), size (7), face (4) and weight (1), with the top bit set (zero marks an empty slot). */
+	/* The key: glyph (16 bits), size (7), face (5) and weight (1), with the top bit set (zero marks an empty slot). */
 	weight = 0U;
 	if (bold != 0)
 		weight = 1U;
-	key = (glyph_index & 0xffffU) | ((uint32_t)pixels << 16) | ((uint32_t)face_index << 23) | (weight << 27) | 0x80000000U;
+	key = (glyph_index & 0xffffU) | ((uint32_t)pixels << 16) | ((uint32_t)face_index << 23) | (weight << 28) | 0x80000000U;
 
 	/* A glyph drawn before is in its slot. */
 	glyph = text_slot(text, key);

@@ -107,6 +107,7 @@ static int mark_at_wait;
 
 /* The reaper's wakeup, and what the stub write-back and discard did. */
 static unsigned retire_notify_calls;
+static unsigned record_calls;
 static unsigned sync_inode_calls;
 static int sync_cleans;
 static int sync_runs_end;
@@ -229,7 +230,7 @@ vm_object_sync_range_internal(struct vm_object *object, off_t offset,
 	return 0;
 }
 void vm_object_record_writeback_error_locked(struct vm_object *object, int error)
-{ object->writeback_error = error; }
+{ object->writeback_error = error; record_calls++; }
 /*
  * Counts the operation and the reference that a sync takes when it looks the
  * object up (sync_inode_flags does this before it writes anything back).
@@ -409,6 +410,7 @@ reset(void)
 	sync_object = NULL;
 	discard_inode_calls = 0;
 	retire_notify_calls = 0;
+	record_calls = 0;
 	object_retire_list = NULL;
 	object_sync_list = NULL;
 	vm_object_set_retire_notify(count_retire_notify, NULL);
@@ -1831,7 +1833,7 @@ test_reaper_sync_still_dirty(void)
 	CHECK(vm_object_retire_pending() == 0);
 }
 
-/* R19: a marked object that is busy at the sync's end is retained with EBUSY, as before. */
+/* R19: a marked object that is busy at the sync's end is retained, and no failure is recorded. */
 static void
 test_sync_overlap_busy(void)
 {
@@ -1847,7 +1849,8 @@ test_sync_overlap_busy(void)
 	vm_object_sync_inode_end(object, 0);
 	CHECK(retire_notify_calls == 0);
 	CHECK(freed_objects == 0);
-	CHECK(object->writeback_error == EBUSY);
+	CHECK(object->writeback_error == 0);
+	CHECK(record_calls == 0);
 	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0);
 	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
 	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
@@ -1921,14 +1924,18 @@ test_sync_overlap_real_failure(void)
 	}
 }
 
-/* R22: an object without the mark is retained when the sync leaves it dirty, as before. */
+/*
+ * R22: an object without the mark that a writer dirtied again before the end
+ * of a successful sync is retained without a failure, and the next sync that
+ * leaves it clean takes it out.
+ */
 static void
 test_sync_unmarked_retained(void)
 {
 	struct vm_object *object;
 
 	reset();
-	object = make_object(VM_OBJECT_RETAINED_WRITEBACK, 0);
+	object = make_object(0, 0);
 	object->mapping_count = 0;
 	object->refs.value--;
 	begin_sync(object);
@@ -1936,9 +1943,75 @@ test_sync_unmarked_retained(void)
 	vm_object_sync_inode_end(object, 0);
 	CHECK(retire_notify_calls == 0);
 	CHECK(freed_objects == 0);
-	CHECK(object->writeback_error == EIO);
+	CHECK(object->writeback_error == 0);
+	CHECK(record_calls == 0);
 	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
 	CHECK(refcount_load(&object->refs) == 1);
+
+	/* The next sync leaves it clean: it goes, still without a failure. */
+	begin_sync(object);
+	stub_dirty = 0;
+	vm_object_sync_inode_end(object, 0);
+	CHECK(freed_objects == 1);
+	CHECK(object_count == 0);
+	CHECK(record_calls == 0);
+}
+
+/* R22b: the same with a cache reference: the flag goes with the next clean sync, and the object stays. */
+static void
+test_sync_cached_retained(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 0);
+	object->mapping_count = 0;
+	object->refs.value--;
+	begin_sync(object);
+	stub_dirty = 1;
+	vm_object_sync_inode_end(object, 0);
+	CHECK(object->writeback_error == 0);
+	CHECK(record_calls == 0);
+	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0);
+
+	begin_sync(object);
+	stub_dirty = 0;
+	vm_object_sync_inode_end(object, 0);
+	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) == 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK(freed_objects == 0);
+	CHECK(refcount_load(&object->refs) == 1);
+}
+
+/*
+ * R22c: a failure that did happen is recorded once on an object without the
+ * mark, and a later sync that succeeds but leaves the object dirty neither
+ * loses it nor records it again.
+ */
+static void
+test_sync_real_failure_kept(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 0);
+	object->mapping_count = 0;
+	object->refs.value--;
+	begin_sync(object);
+	stub_dirty = 1;
+	vm_object_sync_inode_end(object, EIO);
+	CHECK(object->writeback_error == EIO);
+	CHECK(record_calls == 1);
+	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0);
+
+	begin_sync(object);
+	vm_object_sync_inode_end(object, 0);
+	CHECK(object->writeback_error == EIO);
+	CHECK(record_calls == 1);
+	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
 }
 
 /* R23: the other branches of the end of a sync keep their behaviour after the move. */
@@ -2647,6 +2720,8 @@ main(void)
 	test_idle_end_with_work();
 	test_sync_overlap_real_failure();
 	test_sync_unmarked_retained();
+	test_sync_cached_retained();
+	test_sync_real_failure_kept();
 	test_sync_end_branches();
 	test_idle_put_cached_no_walk();
 	test_idle_put_unlinked_no_walk();

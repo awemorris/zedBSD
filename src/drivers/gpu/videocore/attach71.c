@@ -35,6 +35,7 @@
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2712-gpu.h"
+#include "drivers/gpu/videocore/buffer-pool.h"
 #include "drivers/gpu/videocore/display/hvs6.h"
 #if CONFIG_DRIVER_RPI5_GPU
 #include "drivers/gpu/videocore/hevc-decoder.h"
@@ -251,6 +252,9 @@ start_engine(void)
 		kern_logf("v3d: render registration failed (%d)\n", error);
 		return error;
 	}
+
+	/* Sets aside the low RAM later placements fall back to, now that the engine can use it. */
+	bcm2711_buffer_pool_start();
 
 	/* A display failure is the start's result. */
 	if (display_error != 0)

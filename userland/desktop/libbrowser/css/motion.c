@@ -52,6 +52,7 @@
 
 #include "css/css.h"
 #include "css/intern.h"
+#include "css/internal.h"
 #include "css/turn-pace.h"
 #include "base/os-time.h"
 
@@ -1778,6 +1779,11 @@ motion_mix_color(
 		value = (value + ((float)((b >> shift) & 0xffU) * alpha_b - value) * t) / alpha;
 		out |= (uint32_t)(fminf(255.0f, fmaxf(0.0f, value)) + 0.5f) << shift;
 	}
+
+	/* Avoids colliding with the currentcolor sentinel on a mixed transparent color. */
+	out = css_color_avoid_sentinel(out);
+
+	/* Reports the mixed color. */
 	return out;
 }
 

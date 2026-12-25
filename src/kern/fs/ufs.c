@@ -1376,6 +1376,7 @@ static int ufs_buf_write_pinned(struct ufs_mount_state *ms, struct disk *disk, u
 static int ufs_buf_unpin(struct disk *disk, uint64_t sector, uint32_t count, uint64_t pin, unsigned *kept);
 static int ufs_buf_writeback_range(struct disk *disk, uint64_t sector, uint32_t count);
 static int ufs_buf_writeback_cached(struct disk *disk, uint64_t sector, uint32_t count);
+static int ufs_write_beneath(struct disk *disk, uint64_t sector, uint32_t count, void *data);
 static uint32_t ufs_buf_prefetch(struct disk *disk, uint64_t sector, uint32_t count);
 static int ufs_sync(struct mount *mountp);
 static int ufs_sync_volume(struct mount *mountp, int tell_content);
@@ -3928,6 +3929,39 @@ ufs_buf_writeback_cached(
 		return error;
 
 	/* Succeeded: the lines are on their way to the device. */
+	return 0;
+}
+
+/*
+ * Writes a run of sectors beneath the buffer cache as the filesystem.  The
+ * volume may hold a claimed file (a swap file, a loop image), and a write
+ * that is not marked as the filesystem's is then refused all over the volume.
+ */
+static int
+ufs_write_beneath(
+	struct disk *disk,
+	uint64_t sector,
+	uint32_t count,
+	void *data)
+{
+	struct backing_mutation_guard guard;
+	uint64_t block;
+	uint32_t blocks;
+	int error;
+
+	/* Admits the write as the filesystem's; the device's own guard takes that over. */
+	ufs_sector_blocks(disk, sector, count, &block, &blocks);
+	error = backing_mutation_begin_disk_filesystem(disk, block, blocks, &guard);
+	if (error != 0)
+		return error;
+	error = disk_sector_transfer(disk, sector, count, data, 1, 1, NULL);
+	backing_mutation_end(&guard);
+
+	/* Reports why the run could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the run is on the device. */
 	return 0;
 }
 
@@ -7707,6 +7741,14 @@ ufs_data_map(
 	if (ms == NULL || !ms->page_io)
 		return EOPNOTSUPP;
 
+	/*
+	 * A volume that takes no write refuses the page cache's write-backs and
+	 * allocations too, and says so before it says its maps are refused.
+	 */
+	if (!ms->writable &&
+	    (how == INODE_DATA_ALLOCATE || how == INODE_DATA_WRITEBACK))
+		return EROFS;
+
 	/* A volume whose journal was discarded after a stop maps nothing (j3_discard). */
 	if (ms->j3.read_poisoned)
 		return EIO;
@@ -7721,12 +7763,9 @@ ufs_data_map(
 		return 0;
 	}
 
+	/* Refuses a kind of mapping nothing here knows. */
 	if (how != INODE_DATA_READ && how != INODE_DATA_WRITEBACK)
 		return EOPNOTSUPP;
-
-	/* Refuses to write back to a volume that takes no write. */
-	if (how == INODE_DATA_WRITEBACK && !ms->writable)
-		return EROFS;
 
 	/* Rejects a run that is not a regular file's, or not on a sector, or past the end. */
 	if (extent == NULL || inode->i_type != INODE_REG || offset < 0 ||
@@ -12235,8 +12274,8 @@ truncate_tail_direct(
 
 	/* Writes that page and the rest of the block back. */
 	io_stats_record(IO_UFS_CONTENT_WRITE, super->bsize - start);
-	error = disk_sector_transfer(mountp->m_disk, sector + start / UFS_SECTOR_SIZE,
-	    (super->bsize - start) / UFS_SECTOR_SIZE, block + start, 1, 1, NULL);
+	error = ufs_write_beneath(mountp->m_disk, sector + start / UFS_SECTOR_SIZE,
+	    (super->bsize - start) / UFS_SECTOR_SIZE, block + start);
 	if (error != 0)
 		return error;
 
@@ -25436,6 +25475,7 @@ j3_zero_batch_start(
 	uint64_t sector,
 	uint32_t count)
 {
+	struct backing_mutation_guard guard;
 	struct disk *disk;
 	uint64_t block;
 	uint32_t blocks;
@@ -25467,13 +25507,23 @@ j3_zero_batch_start(
 		if (batch->error != 0)
 			return batch->error;
 
-		/* A piece of whole disk blocks goes as a request of its own. */
+		/*
+		 * A piece of whole disk blocks goes as a request of its own,
+		 * started as the filesystem's write.  The transfer's guard takes
+		 * that over as it is made, and is held until the transfer is
+		 * finished, so this one ends once the piece is started.
+		 */
 		error = EINVAL;
 		if (per_block != 0 &&
 		    (sector + done) % per_block == 0 &&
 		    amount % per_block == 0) {
-			error = disk_transfer_data_start(&batch->transfer[batch->started], disk, BIO_WRITE,
-			    (sector + done) / per_block, amount / per_block, j3->ordered_zero, NULL, NULL);
+			error = backing_mutation_begin_disk_filesystem(disk, (sector + done) / per_block,
+			    amount / per_block, &guard);
+			if (error == 0) {
+				error = disk_transfer_data_start(&batch->transfer[batch->started], disk, BIO_WRITE,
+				    (sector + done) / per_block, amount / per_block, j3->ordered_zero, NULL, NULL);
+				backing_mutation_end(&guard);
+			}
 		}
 		if (error == 0) {
 			batch->started++;
@@ -25481,7 +25531,7 @@ j3_zero_batch_start(
 		}
 
 		/* Any other piece is written and waited for at once. */
-		error = disk_sector_transfer(disk, sector + done, amount, j3->ordered_zero, 1, 1, NULL);
+		error = ufs_write_beneath(disk, sector + done, amount, j3->ordered_zero);
 		if (error != 0)
 			return error;
 	}
@@ -25686,7 +25736,7 @@ j3_ordered_zero(
 		if (amount > J3_ORDERED_ZERO_BYTES / UFS_SECTOR_SIZE)
 			amount = J3_ORDERED_ZERO_BYTES / UFS_SECTOR_SIZE;
 		io_stats_record(IO_UFS_WRITE, (uint64_t)amount * UFS_SECTOR_SIZE);
-		error = disk_sector_transfer(mountp->m_disk, sector + done, amount, j3->ordered_zero, 1, 1, NULL);
+		error = ufs_write_beneath(mountp->m_disk, sector + done, amount, j3->ordered_zero);
 		if (error != 0)
 			return error;
 	}
@@ -26455,9 +26505,6 @@ j3_home_direct(
 	const struct ufs_j3_range *range,
 	uint64_t cursor)
 {
-	struct backing_mutation_guard guard;
-	uint64_t guard_block;
-	uint32_t guard_count;
 	uint32_t done;
 	uint32_t amount;
 	int error;
@@ -26474,15 +26521,8 @@ j3_home_direct(
 		if (error != 0)
 			return error;
 
-		/* Writes it home as the filesystem, beneath the cache, the way a delayed write-back does. */
-		ufs_sector_blocks(mountp->m_disk, range->lba + done, amount, &guard_block, &guard_count);
-		error = backing_mutation_begin_disk_filesystem(mountp->m_disk, guard_block, guard_count, &guard);
-		if (error != 0)
-			return error;
-		error = disk_sector_transfer(mountp->m_disk, range->lba + done, amount, j3->closed_staging, 1, 1, NULL);
-		backing_mutation_end(&guard);
-
-		/* Reports why the chunk could not be written. */
+		/* Writes it home beneath the cache, the way a delayed write-back does. */
+		error = ufs_write_beneath(mountp->m_disk, range->lba + done, amount, j3->closed_staging);
 		if (error != 0)
 			return error;
 	}

@@ -37,8 +37,11 @@
  * wherever the locals have moved rsp to.  And no unit holds a jmp with a
  * rel32 that leaves the unit or goes back to its first byte, nor a jmp to a
  * register with REX.W: the system's unwinder reads those three as the end of
- * an exit.  Code leaves a unit by a call, or by jmp rax without REX.W
- * (vm_masm_enter_unit).
+ * an exit; nor does a unit hold a jmp through memory.  Code leaves a unit by
+ * a call, or by jmp rax without REX.W (vm_masm_enter_unit).  The unwind data after the code (vm_masm_unwind) says
+ * what the entry pushes and takes, the same for every unit: machine code may
+ * go on from one unit into another within the frame the first one built, so an
+ * entry that changes changes for all of them, with the data.
  */
 
 #include "masm.h"
@@ -88,6 +91,13 @@
 
 /* The bytes of the entry's code up to the end of the mov that sets rbp, in the Microsoft convention. */
 #define X86_WIN64_PROLOG_BYTES	15U
+
+/* The bytes of the frame below the pushed registers, which the unwind data names, in the Microsoft convention. */
+#define X86_WIN64_FRAME_BYTES	48U
+
+/* The alignment of the unwind data, and the byte the code is filled with up to it (int3). */
+#define X86_UNWIND_ALIGN	4U
+#define X86_UNWIND_FILL		0xccU
 
 /* No index register in a memory operand. */
 #define X86_NO_INDEX		(-1)
@@ -146,6 +156,30 @@ static const unsigned char x86_saved[] = {
 	X86_R13,
 	X86_R14
 };
+
+#ifdef VM_MASM_UNWIND
+/*
+ * What tells the system how to give back the frame of a unit: the operations
+ * of the entry from the last to the first, each with the offset of the
+ * instruction after it.
+ * Values referenced: Microsoft, x64 exception handling (UNWIND_INFO: version 1
+ * and no flags, the entry's size, the count of codes, the frame register and
+ * its offset; UNWIND_CODE: the offset, then the operation in the low 4 bits
+ * and its value in the high ones; UWOP_PUSH_NONVOL 0, UWOP_ALLOC_SMALL 2 of
+ * 8 * value + 8 bytes, UWOP_SET_FPREG 3; an even number of codes).
+ */
+static const unsigned char x86_unwind[VM_MASM_UNWIND_BYTES] = {
+	0x01U, X86_WIN64_PROLOG_BYTES, 7U, X86_RBP,
+	15U, 0x03U,					/* mov rbp, rsp */
+	12U, (((X86_WIN64_FRAME_BYTES - 8U) / 8U) << 4) | 2U,	/* sub rsp, 48 */
+	8U, X86_R14 << 4,				/* push r14 */
+	6U, X86_R13 << 4,				/* push r13 */
+	4U, X86_R12 << 4,				/* push r12 */
+	2U, X86_RBX << 4,				/* push rbx */
+	1U, X86_RBP << 4,				/* push rbp */
+	0U, 0U						/* no operation: the codes are even in number */
+};
+#endif
 
 #if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
 /* The shadow space and the scratch slots, with no place for an argument on the stack. */
@@ -357,6 +391,38 @@ vm_masm_epilogue(
 	x86_pop(m, X86_RBP);
 	vm_masm_put8(m, 0xc3U);
 }
+
+#ifdef VM_MASM_UNWIND
+
+/*
+ * Writes the unwind data of a unit after its code, aligned, and gives its
+ * offset.
+ */
+uint32_t
+vm_masm_unwind(
+	struct vm_masm *m)
+{
+	uint32_t offset;
+	unsigned frame;
+	size_t i;
+
+	/* The data says one frame: a unit whose entry took another would be unwound wrong. */
+	frame = x86_frame_bytes(m->saved);
+	if (frame != X86_WIN64_FRAME_BYTES)
+		vm_masm_fail(m, EINVAL);
+
+	/* The code, filled up to the data's alignment. */
+	while (vm_masm_offset(m) % X86_UNWIND_ALIGN != 0U && m->error == 0)
+		vm_masm_put8(m, X86_UNWIND_FILL);
+
+	/* The data. */
+	offset = (uint32_t)vm_masm_offset(m);
+	for (i = 0; i < sizeof(x86_unwind); i++)
+		vm_masm_put8(m, x86_unwind[i]);
+	return offset;
+}
+
+#endif
 
 /*
  * Copies a register's 64 bits to another (nothing when they are the same).
