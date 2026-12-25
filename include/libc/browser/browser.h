@@ -1270,6 +1270,24 @@ enum browser_color_scheme {
 void browser_view_set_color_scheme(struct browser_view *view, enum browser_color_scheme scheme);
 
 /*
+ * Tells the view whether its page can be seen: a view is visible when it
+ * is made.  A hidden view (a tab behind another, say) goes on loading,
+ * running its scripts and playing sound, and still calls the title, URL
+ * and load callbacks; it commits no new frame, its document.visibilityState
+ * is "hidden", it runs no animation frame, and, unless its media is heard,
+ * its scripts' timers run at most once a second (and so do its idle
+ * callbacks and the events of its animations and transitions).  Shown
+ * again it commits a frame at once.  The same value again does nothing.  A
+ * program that calls browser_view_settle or browser_view_draw_pixels on a
+ * hidden view still gets a frame of the page as it is, except for the
+ * frames of other origins in it: those are not committed anew while the view
+ * is hidden, and show what they showed last (nothing, when they were loaded
+ * hidden).  The view's options and BROWSER_API_VERSION are unchanged (a call
+ * added).
+ */
+void browser_view_set_visible(struct browser_view *view, int visible);
+
+/*
  * The size of the screen the view is on, in CSS pixels, which the pages'
  * screen object and their device-width and device-height media queries
  * see: the program tells it when it knows it and again when it changes;
