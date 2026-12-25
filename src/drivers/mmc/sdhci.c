@@ -1112,6 +1112,7 @@ controller_init(
 	uint8_t host_control;
 	uint8_t pending;
 	unsigned misses;
+	int by_block;
 	int different;
 	int passed;
 	int error;
@@ -1319,6 +1320,19 @@ controller_init(
 			  (unsigned)structure,
 			  (unsigned long long)unit->card.block_count);
 	}
+
+	/*
+	 * Refuses a card whose CSD does not confirm how it is addressed.  A
+	 * version 1 CSD belongs to a card addressed by byte and a later one to
+	 * a card addressed by block.  The operating conditions say the same,
+	 * but arrive without a CRC, and a wrong choice would write every block
+	 * to another place on the card.
+	 */
+	by_block = 0;
+	if (structure != CSD_STRUCTURE_VERSION_1)
+		by_block = 1;
+	if (unit->card.high_capacity != by_block)
+		return EIO;
 
 	/* Selects the card, which moves it to the transfer state. */
 	error = command(unit, 7, unit->card.rca << 16, CMD_RESP_BUSY | CMD_CRC | CMD_INDEX, NULL);
@@ -1748,6 +1762,9 @@ transfer_blocks(
 	if (unit->card.high_capacity) {
 		argument = (uint32_t)block;
 	} else {
+		/* A byte address past what the argument can name is refused, too. */
+		if (block > 0xffffffffULL / SD_BLOCK_BYTES)
+			return EINVAL;
 		argument = (uint32_t)(block * SD_BLOCK_BYTES);
 	}
 

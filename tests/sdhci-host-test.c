@@ -12,7 +12,8 @@
  * and a run that fails is recovered (CMD13, CMD12) and moved again one block
  * at a time.  It also checks the clock divisor a controller older than
  * version 3.00 is limited to, and the card size the driver takes from the
- * CSD of either version, with an unknown version left without a size.
+ * CSD of either version, with an unknown version left without a size, and
+ * that the CSD confirms whether the card is addressed by block or by byte.
  *
  * The build copies the driver with its include lines removed, and this file
  * includes that copy after the driver's own header and the few kernel types
@@ -157,6 +158,14 @@ static uint32_t card_address;
  */
 static uint32_t response_leftover;
 
+/*
+ * Whether the card is a high-capacity one, addressed by block, and how many
+ * of its next answers to ACMD41 say the opposite, as a bit does that was
+ * changed on the way: that answer has no CRC.
+ */
+static int card_high_capacity = 1;
+static unsigned card_flipped_answers;
+
 /* The request the driver is serving, or NULL. */
 static struct bio *served_bio;
 
@@ -269,6 +278,8 @@ static void test_check_answers(void);
 static void test_check_gone(void);
 static void test_reinitialize_errors(void);
 static void test_quiet_reattach(void);
+static void test_flipped_capacity(void);
+static void test_standard_capacity(void);
 static void pack_csd(const uint8_t csd[CSD_BYTES], uint32_t response[CSD_WORDS]);
 static void make_csd_v1(uint32_t device_size, uint32_t multiplier, uint32_t block_length, uint32_t response[CSD_WORDS]);
 static void make_csd_v2(uint32_t device_size, uint32_t response[CSD_WORDS]);
@@ -355,6 +366,10 @@ main(
 	test_check_gone();
 	test_reinitialize_errors();
 	test_quiet_reattach();
+
+	/* Runs the tests of how the card is addressed. */
+	test_flipped_capacity();
+	test_standard_capacity();
 
 	/* Reports the failed checks. */
 	if (failures != 0) {
@@ -693,9 +708,16 @@ fake_command(
 		response = 0x00000120U;
 		break;
 	case 41U:
-		/* ACMD41: powered up, high capacity. */
-		if (application)
-			response = 0xc0ff8000U;
+		/* ACMD41: powered up, with the capacity bit, which may arrive flipped. */
+		if (application) {
+			response = 0x80ff8000U;
+			if (card_high_capacity)
+				response |= OCR_HIGH_CAPACITY;
+			if (card_flipped_answers != 0) {
+				card_flipped_answers--;
+				response ^= OCR_HIGH_CAPACITY;
+			}
+		}
 		break;
 	case 0U:
 		/* CMD0 takes the card back to the idle state, without an address. */
@@ -743,6 +765,8 @@ fake_command(
 		data_active = 1;
 		data_write = index == 24U || index == 25U;
 		data_block = argument;
+		if (!card_high_capacity)
+			data_block = argument / 512U;
 		data_count = 1;
 		if (index == 18U || index == 25U)
 			data_count = count;
@@ -1670,6 +1694,115 @@ test_quiet_reattach(
 	check(error == 0 && disk == &fake_disk, "quiet: a card put in is a new disk");
 	check(log_lines == 0, "quiet: nothing is written");
 	check(sdhci_units[0].quiet == 0, "quiet: the unit speaks again afterwards");
+}
+
+/*
+ * A capacity bit that arrives flipped while the card is initialized again
+ * must not change where a write lands: the CSD does not confirm it, so the
+ * card is initialized once more, or given up when it never agrees.
+ */
+static void
+test_flipped_capacity(
+	void)
+{
+	static uint8_t data[512U];
+	static uint8_t before[512U];
+	struct disk *disk;
+	struct bio bio;
+	unsigned index;
+	int error;
+
+	/* Brings up a high-capacity card, and takes its address away. */
+	insert_card(1U, 3U);
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0, "flipped capacity: the card comes up");
+	insert_card(1U, 3U);
+
+	/* One flipped answer in the recovery: the block still lands in its place, and nowhere else. */
+	fill_pattern(data, 1U, 21U);
+	memcpy(before, card_data + 512U * 512U, sizeof(before));
+	reset_log();
+	card_flipped_answers = 1U;
+	error = submit(BIO_WRITE, 1U, 1U, data, &bio);
+	check(card_flipped_answers == 0, "flipped capacity: the flipped answer was given");
+	check(error == 0, "flipped capacity: the write succeeds after another initialization");
+	check(memcmp(card_data + 1U * 512U, data, sizeof(data)) == 0,
+	      "flipped capacity: the block is in its place");
+	check(memcmp(card_data + 512U * 512U, before, sizeof(before)) == 0,
+	      "flipped capacity: the block at the byte address is untouched");
+	for (index = 0; index < command_count; index++) {
+		if (command_log[index].index == 24U && command_log[index].argument != 1U)
+			check(0, "flipped capacity: no write goes to another address");
+	}
+
+	/* Answers that never agree with the CSD give the card up without a write. */
+	insert_card(1U, 3U);
+	reset_log();
+	card_flipped_answers = 1000U;
+	error = submit(BIO_WRITE, 1U, 1U, data, &bio);
+	card_flipped_answers = 0;
+	check(error != 0 && sdhci_units[0].failed != 0, "flipped capacity: a card that never agrees is given up");
+	check(memcmp(card_data + 512U * 512U, before, sizeof(before)) == 0,
+	      "flipped capacity: a card given up is not written");
+	leave_card_working();
+
+	/* A new card whose answer is flipped is refused, and comes up at the next look. */
+	card_flipped_answers = 1U;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == EIO && disk == NULL, "flipped capacity: a new card is refused");
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "flipped capacity: and comes up at the next look");
+}
+
+/*
+ * A standard-capacity card has a version 1 CSD and is addressed by byte; an
+ * answer that calls it a high-capacity card is refused, and so is a block
+ * whose byte address does not fit in the argument.
+ */
+static void
+test_standard_capacity(
+	void)
+{
+	static uint8_t data[512U];
+	uint32_t saved_csd[CSD_WORDS];
+	struct disk *disk;
+	struct bio bio;
+	int error;
+
+	/* Puts in a 2 GiB standard-capacity card. */
+	memcpy(saved_csd, card_csd, sizeof(saved_csd));
+	make_csd_v1(4095U, 7U, 10U, card_csd);
+	card_high_capacity = 0;
+	insert_card(5U, 3U);
+
+	/* A flipped answer is refused. */
+	card_flipped_answers = 1U;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == EIO && disk == NULL, "standard capacity: a flipped answer is refused");
+
+	/* The card's own answer brings it up. */
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "standard capacity: the card comes up");
+	check(fake_disk.d_block_count == 4194304U, "standard capacity: with the size of its CSD");
+	fill_pattern(data, 1U, 22U);
+	reset_log();
+	error = submit(BIO_WRITE, 3U, 1U, data, &bio);
+	check(error == 0 && command_log[0].index == 24U && command_log[0].argument == 3U * 512U,
+	      "standard capacity: a write names the byte");
+	check(memcmp(card_data + 3U * 512U, data, sizeof(data)) == 0,
+	      "standard capacity: the block is in its place");
+
+	/* The block 4 GiB and 512 bytes in would wrap around to block 1. */
+	reset_log();
+	error = submit(BIO_WRITE, 0x800001U, 1U, data, &bio);
+	check(error != 0 && issued_count[24] == 0, "standard capacity: an address past 4 GiB is refused");
+
+	/* Puts the first card back. */
+	memcpy(card_csd, saved_csd, sizeof(saved_csd));
+	card_high_capacity = 1;
+	insert_card(1U, 3U);
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0, "standard capacity: the high-capacity card comes up again");
 }
 
 /*

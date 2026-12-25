@@ -2702,6 +2702,7 @@ decode_csd(
 	uint32_t multiplier;
 	uint32_t length_shift;
 	uint64_t bytes;
+	int by_block;
 
 	/* Reads the CSD's version and the card's command classes. */
 	structure = response_bits(csd, SD_CSD_VERSION_BIT, 2U);
@@ -2727,6 +2728,19 @@ decode_csd(
 
 	/* Refuses a card without capacity. */
 	if (unit->card.block_count == 0)
+		return EIO;
+
+	/*
+	 * Refuses a card whose CSD does not confirm how it is addressed.  A
+	 * version 1 CSD belongs to a card addressed by byte and a version 2
+	 * CSD to one addressed by block.  The operating conditions say the
+	 * same, but arrive without a CRC, and a wrong choice would write
+	 * every block to another place on the card.
+	 */
+	by_block = 0;
+	if (structure != 0)
+		by_block = 1;
+	if (unit->card.high_capacity != by_block)
 		return EIO;
 
 	/* Succeeded: the capacity is known. */

@@ -106,6 +106,9 @@ struct model {
 	int crc_errors;
 	int removed;
 
+	/* Answers to ACMD41 whose capacity bit arrives flipped; that answer has no CRC. */
+	int flipped_answers;
+
 	/* What happened. */
 	struct sent log[512];
 	unsigned sent_count;
@@ -240,6 +243,7 @@ run_command(
 	uint32_t bytes;
 	uint32_t address;
 	uint32_t block;
+	uint32_t ocr;
 	uint8_t *dma;
 	int app;
 
@@ -284,7 +288,14 @@ run_command(
 				finish(S_END, 0x00ff8000U);
 				return;
 			}
-			finish(S_END, 0x80ff8000U | (card.high_capacity ? 0x40000000U : 0));
+			ocr = 0x80ff8000U;
+			if (card.high_capacity)
+				ocr |= 0x40000000U;
+			if (card.flipped_answers > 0) {
+				card.flipped_answers--;
+				ocr ^= 0x40000000U;
+			}
+			finish(S_END, ocr);
 			return;
 		case 51:
 			memcpy(dma, card.scr, 8);
@@ -677,6 +688,13 @@ check_driver(
 	int same;
 	int error;
 
+	/* A capacity bit the CSD does not confirm: the card is refused before it is selected. */
+	reset_model(1);
+	card.flipped_answers = 1;
+	error = attach(0, &disk);
+	check(error == EIO && disk == NULL, "a version 2 card said to be addressed by byte is refused");
+	check(find_sent(7, 0, 0) == NULL, "the refused card is not selected");
+
 	reset_model(1);
 	error = attach(0, &disk);
 	check(error == 0, "a version 2 card attaches");
@@ -783,6 +801,11 @@ check_version1(
 	struct disk *disk;
 	uint8_t data[512];
 	int error;
+
+	reset_model(0);
+	card.flipped_answers = 1;
+	error = attach(1, &disk);
+	check(error == EIO && disk == NULL, "a version 1 card said to be addressed by block is refused");
 
 	reset_model(0);
 	error = attach(1, &disk);
