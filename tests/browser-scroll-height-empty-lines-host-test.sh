@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks scrollHeight includes trailing empty lines from preserved newlines and
-# <br> elements (including inside contenteditable and overflow:visible children),
+# <br> elements of the box that scrolls (also a contenteditable one), not those of
+# a child or of a box that does not scroll,
 # while a single trailing <br>/newline or empty block adds no extra height.
 # Last line: browser-scroll-height-empty-lines-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-scroll-height-empty-lines-host-test.sh [WORK_DIR]
@@ -28,6 +29,7 @@ body{margin:0;font:16px/20px M}
 <div id="br" style="width:100px;height:60px;overflow:auto">a<br><br><br><br><br></div>
 <div id="br_ce" contenteditable style="width:100px;height:20px;overflow:auto">a<br><br></div>
 <div id="vis" style="width:100px;height:60px;overflow:auto"><div style="height:20px;overflow:visible">a<br><br><br><br><br></div></div>
+<div id="noscroll" style="width:100px;height:20px;white-space:pre-wrap">a<br><br><br></div>
 <div id="pre1" style="width:100px;height:20px;overflow:auto;white-space:pre">a
 </div>
 <div id="br1" style="width:100px;height:20px;overflow:auto">a<br></div>
@@ -37,7 +39,7 @@ body{margin:0;font:16px/20px M}
 function sh(id) { return document.getElementById(id).scrollHeight; }
 document.fonts.load('16px M').then(function () {
 	setTimeout(function () {
-		['pre','br','br_ce','vis','pre1','br1','empty'].forEach(function (id) {
+		['pre','br','br_ce','vis','noscroll','pre1','br1','empty'].forEach(function (id) {
 			console.log('SH ' + id + ' ' + sh(id));
 		});
 		console.log('SH dyn_before ' + sh('dyn'));
@@ -54,7 +56,8 @@ cat > "$work/expected" <<'EXPECTED'
 SH pre 100
 SH br 100
 SH br_ce 40
-SH vis 100
+SH vis 60
+SH noscroll 20
 SH pre1 20
 SH br1 20
 SH empty 60

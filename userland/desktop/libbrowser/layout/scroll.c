@@ -700,7 +700,7 @@ scroll_lines_overflow(
 		line = &box->lines[index];
 
 		/* An empty line box (such as a preserved newline or <br>) still occupies its line height in the scrolling area. */
-		if (line->height > 0) {
+		if (unmoved && line->height > 0) {
 			if (box->vertical_inline) {
 				x0 = origin_x + line->y;
 				y0 = origin_y + line->left;
