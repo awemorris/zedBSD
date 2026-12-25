@@ -183,6 +183,9 @@ mutate begin-waits "$WRITEBACK" 's/\tacquired = mutex_trylock\(&policy_control\)
 # So does the end of a shutdown that never closed the writeback.
 mutate finish-waits "$WRITEBACK" 's/\tif \(atomic_load_acquire\(&policy_shutdown\) != 1\)\n\t\treturn;\n\tmutex_lock\(&policy_control\);/\tmutex_lock(\&policy_control);\n\tif (atomic_load_acquire(\&policy_shutdown) != 1) {\n\t\tmutex_unlock(\&policy_control);\n\t\treturn;\n\t}/' \
     pass:unmount-in-sync objects:unmount-in-sync
+# A shutdown refused because of an unmount keeps the policy.
+mutate begin-keeps-policy "$WRITEBACK" 's/(if \(workers\[index\]\.unmount != NULL\) \{\n)\t\t\tmutex_unlock\(&policy_control\);\n(\t\t\treturn EBUSY;\n\t\t\}\n\t\}\n\n\tatomic_store_release\(&policy_shutdown, 1\))/$1$2/' \
+    pass:unmount-in-sync objects:unmount-in-sync
 
 # A volume is judged between two files although nothing failed since the last look.
 mutate judged-without-failure "$LIMIT" 's/if \(!limit->gave_up && pending == 0\)/if (!limit->gave_up \&\& pending == 0 \&\& limit == NULL)/' \

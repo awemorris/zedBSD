@@ -612,7 +612,10 @@ unmount_stuck(void)
 	CHECK(system_shutdown_prepare() == 0);
 }
 
-/* An unmount that writes its volume holds the policy: the shutdown does not wait for it and writes the others. */
+/*
+ * An unmount that writes its volume holds the policy: the shutdown does not wait for it and writes the others.
+ * Only the mutex of the policy is watched, not the locks of the file system that the unmount holds.
+ */
 static void
 unmount_in_sync(void)
 {
@@ -634,8 +637,14 @@ unmount_in_sync(void)
 
 	/* The unmount has let go of the policy, and once it ends the shutdown passes. */
 	CHECK(control_held == NULL);
+
+	/* A shutdown refused because of the token leaves the policy free too. */
+	CHECK(system_shutdown_prepare() == EBUSY);
+	CHECK(control_held == NULL);
+
 	writeback_unmount_finish(&token, 0);
 	CHECK(system_shutdown_prepare() == 0);
+	CHECK(control_held == NULL);
 }
 
 /* A preparation that another thread makes while the first one is in a flush. */
@@ -1885,6 +1894,19 @@ mutex_unlock(
 		control_held = NULL;
 }
 
+int
+mutex_trylock(
+	struct mutex *mutex)
+{
+	if (!watch_control)
+		return 1;
+	if (mutex == control_held)
+		return 0;
+	if (control_held == NULL)
+		control_held = mutex;
+	return 1;
+}
+
 /* The small services of the kernel, which do nothing here. */
 void disk_ref(struct disk *disk) { if (disk != NULL) refcount_get(&disk->d_refs); }
 void disk_release(struct disk *disk) { if (disk != NULL) (void)refcount_put_not_last(&disk->d_refs); }
@@ -1919,7 +1941,6 @@ unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (void)lock; (void)enabled; }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
 int mutex_owned(struct mutex *mutex) { (void)mutex; return 0; }
-int mutex_trylock(struct mutex *mutex) { return mutex != control_held; }
 void waitq_init(struct wait_queue *queue, const char *name) { (void)queue; (void)name; }
 uint64_t waitq_sequence(const struct wait_queue *queue) { (void)queue; return 0; }
 void waitq_wake_all(struct wait_queue *queue) { (void)queue; }
