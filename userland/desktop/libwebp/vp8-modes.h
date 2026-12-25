@@ -37,7 +37,7 @@ struct webpc_vp8_modes {
  * Reads one macroblock's header from the first partition (RFC 6386 19.3
  * macroblock_header for a key frame, 10, 11.1 to 11.5):
  *
- *   - segment_id with mb_segment_tree and the header's tree_probs when
+ *   - segment_id with mb_segment_tree and the header's id_probabilities when
  *     segmentation's update_map is set;
  *   - mb_skip_coeff with skip_prob when skip_enabled;
  *   - the luma mode with kf_ymode_tree and kf_ymode_prob;

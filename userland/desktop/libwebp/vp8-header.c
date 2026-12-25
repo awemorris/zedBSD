@@ -37,7 +37,7 @@
 #define HEADER_QINDEX_GUARD		256
 
 /* Forward declarations of the static functions. */
-static int32_t header_clamp_q(int32_t q);
+static int32_t header_table_index(int32_t q);
 static int32_t header_read_optional_signed(struct webpc_bool *first, unsigned bits);
 static void header_read_segmentation(struct webpc_bool *first, struct webpc_vp8_segmentation *segmentation);
 static void header_read_filter(struct webpc_bool *first, struct webpc_vp8_filter_header *filter);
@@ -205,13 +205,13 @@ webpc_vp8_read_header(
 
 /*
  * Builds one segment's dequantization factors from its quantizer index q
- * (any value, not clamped by itself) and the five deltas of header (RFC
- * 6386 14.1 and 20.4 dequant_init): y1 DC from q + dq_y1_dc, y1 AC from q,
- * y2 from q + dq_y2_dc and q + dq_y2_ac, uv from q + dq_uv_dc and q +
- * dq_uv_ac; each index is clamped to 0..127 and looked up (dc_q for the DC
- * factors, ac_q for the AC ones); then y2[0] is doubled, y2[1] is
- * multiplied by 155 and divided by 100 and raised to 8 when below, and
- * uv[0] is lowered to 132 when above.
+ * (any value, not clamped by itself) and the five deltas of header (RFC 6386
+ * 14.1 and 20.4 dequant_init): y1 DC from q + luma_dc_offset, y1 AC from q,
+ * y2 from q + second_order_dc_offset and q + second_order_ac_offset, uv from
+ * q + chroma_dc_offset and q + chroma_ac_offset; each index is clamped to
+ * 0..127 and looked up (dc_q for the DC factors, ac_q for the AC ones); then
+ * y2[0] is doubled, y2[1] is multiplied by 155 and divided by 100 and raised
+ * to 8 when below, and uv[0] is lowered to 132 when above.
  *
  * Procedure referenced: RFC 6386 (November 2011) section 14.1 (the
  * dequantization indices and the adjusted Y2 and chroma factors) and
@@ -238,15 +238,15 @@ webpc_vp8_dequant_build(
 		q = -HEADER_QINDEX_GUARD;
 
 	/* Clamps each index to the range of the lookup tables. */
-	y1_dc_index = header_clamp_q(q + header->dq_y1_dc);
-	y2_dc_index = header_clamp_q(q + header->dq_y2_dc);
-	y2_ac_index = header_clamp_q(q + header->dq_y2_ac);
-	uv_dc_index = header_clamp_q(q + header->dq_uv_dc);
-	uv_ac_index = header_clamp_q(q + header->dq_uv_ac);
+	y1_dc_index = header_table_index(q + header->luma_dc_offset);
+	y2_dc_index = header_table_index(q + header->second_order_dc_offset);
+	y2_ac_index = header_table_index(q + header->second_order_ac_offset);
+	uv_dc_index = header_table_index(q + header->chroma_dc_offset);
+	uv_ac_index = header_table_index(q + header->chroma_ac_offset);
 
 	/* Looks up the factors of the Y plane; its AC index is q itself. */
 	out->y1[0] = (int32_t)webpc_vp8_dc_q[y1_dc_index];
-	y1_ac_index = header_clamp_q(q);
+	y1_ac_index = header_table_index(q);
 	out->y1[1] = (int32_t)webpc_vp8_ac_q[y1_ac_index];
 
 	/* Looks up the Y2 factors: the DC one is doubled, the AC one scaled by 155/100 with a floor of 8. */
@@ -265,7 +265,7 @@ webpc_vp8_dequant_build(
 
 /* Clamps a quantizer index to 0..127 (RFC 6386 14.1). */
 static int32_t
-header_clamp_q(
+header_table_index(
 	int32_t q)
 {
 	/* Limits the index to the lookup tables' first and last entries. */
@@ -317,9 +317,9 @@ header_read_segmentation(
 
 	/* A key frame starts from no segmentation, no values and unsent probabilities. */
 	memset(segmentation, 0, sizeof(*segmentation));
-	segmentation->tree_probs[0] = 255U;
-	segmentation->tree_probs[1] = 255U;
-	segmentation->tree_probs[2] = 255U;
+	segmentation->id_probabilities[0] = 255U;
+	segmentation->id_probabilities[1] = 255U;
+	segmentation->id_probabilities[2] = 255U;
 
 	/* Reads segmentation_enabled; the rest is only sent when it is set. */
 	literal = webpc_bool_literal(first, 1U);
@@ -331,10 +331,10 @@ header_read_segmentation(
 	literal = webpc_bool_literal(first, 1U);
 	segmentation->update_map = (int)literal;
 	literal = webpc_bool_literal(first, 1U);
-	segmentation->update_data = (int)literal;
+	segmentation->features_sent = (int)literal;
 
 	/* Reads the segment values: the mode, then four quantizers and four filter levels. */
-	if (segmentation->update_data != 0) {
+	if (segmentation->features_sent != 0) {
 		literal = webpc_bool_literal(first, 1U);
 		segmentation->absolute = (int)literal;
 
@@ -355,7 +355,7 @@ header_read_segmentation(
 			/* A set flag is followed by the probability itself. */
 			if (literal != 0U) {
 				literal = webpc_bool_literal(first, 8U);
-				segmentation->tree_probs[index] = (uint8_t)literal;
+				segmentation->id_probabilities[index] = (uint8_t)literal;
 			}
 		}
 	}
@@ -397,9 +397,9 @@ header_read_filter(
 
 	/* Reads the four reference frame deltas, then the four mode deltas: 6 bits and a sign each. */
 	for (index = 0U; index < 4U; index++)
-		filter->ref_delta[index] = header_read_optional_signed(first, 6U);
+		filter->reference_adjustment[index] = header_read_optional_signed(first, 6U);
 	for (index = 0U; index < 4U; index++)
-		filter->mode_delta[index] = header_read_optional_signed(first, 6U);
+		filter->mode_adjustment[index] = header_read_optional_signed(first, 6U);
 }
 
 /* Reads quant_indices(): y_ac_qi and the five optional deltas (RFC 6386 9.6, 19.2). */
@@ -415,11 +415,11 @@ header_read_quant(
 	header->base_q = (int32_t)literal;
 
 	/* Reads the deltas in the order of the format: 4 bits and a sign each, 0 when absent. */
-	header->dq_y1_dc = header_read_optional_signed(first, 4U);
-	header->dq_y2_dc = header_read_optional_signed(first, 4U);
-	header->dq_y2_ac = header_read_optional_signed(first, 4U);
-	header->dq_uv_dc = header_read_optional_signed(first, 4U);
-	header->dq_uv_ac = header_read_optional_signed(first, 4U);
+	header->luma_dc_offset = header_read_optional_signed(first, 4U);
+	header->second_order_dc_offset = header_read_optional_signed(first, 4U);
+	header->second_order_ac_offset = header_read_optional_signed(first, 4U);
+	header->chroma_dc_offset = header_read_optional_signed(first, 4U);
+	header->chroma_ac_offset = header_read_optional_signed(first, 4U);
 }
 
 /*

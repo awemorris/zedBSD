@@ -52,8 +52,9 @@ static void filter_macroblock_normal(uint8_t *y, uint8_t *u, uint8_t *v, ptrdiff
  * Works out a key-frame macroblock's controls: the level starts as the
  * header's, is replaced by (absolute) or added to (delta) the segment's
  * filter_level when segmentation is enabled, and is clamped to 0..63; when
- * deltas_enabled, ref_delta[0] (intra frame) is added, and mode_delta[0]
- * too for a B_PRED macroblock, and it is clamped to 0..63 again.
+ * deltas_enabled, reference_adjustment[0] (intra frame) is added, and
+ * mode_adjustment[0] too for a B_PRED macroblock, and it is clamped to 0..63
+ * again.
  *
  * Procedure referenced: RFC 6386 (November 2011) sections 15.4 and 20.6
  * (calculate_filter_parameters; the reference decoder's clamp between the
@@ -116,11 +117,11 @@ webpc_vp8_filter_params(
 	 * predicted subblock by subblock.
 	 */
 	if (header->filter.deltas_enabled != 0) {
-		level = filter_add(level, header->filter.ref_delta[0]);
+		level = filter_add(level, header->filter.reference_adjustment[0]);
 
 		/* A macroblock predicted subblock by subblock adds the mode delta too. */
 		if (b_pred != 0)
-			level = filter_add(level, header->filter.mode_delta[0]);
+			level = filter_add(level, header->filter.mode_adjustment[0]);
 	}
 
 	/* The second clamp: the level the macroblock is filtered with. */

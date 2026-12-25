@@ -115,7 +115,7 @@ modes_read_bpred(
 /*
  * Reads one macroblock's header from the first partition (RFC 6386 19.3
  * macroblock_header for a key frame, 10, 11.1 to 11.5): - segment_id with
- * mb_segment_tree and the header's tree_probs when segmentation's update_map
+ * mb_segment_tree and the header's id_probabilities when segmentation's update_map
  * is set; - mb_skip_coeff with skip_prob when skip_enabled; - the luma mode
  * with kf_ymode_tree and kf_ymode_prob; - for B_PRED, the 16 subblock modes
  * in raster order, each with bmode_tree and kf_bmode_prob[A][L], A the mode
@@ -147,7 +147,7 @@ webpc_vp8_read_modes(
 
 	/* Reads the segment when the frame updates the map. */
 	if (header->segmentation.update_map != 0) {
-		value = webpc_bool_tree(first, webpc_vp8_segment_tree, header->segmentation.tree_probs, 0U);
+		value = webpc_bool_tree(first, webpc_vp8_segment_tree, header->segmentation.id_probabilities, 0U);
 		modes->segment = (unsigned)value;
 	}
 

@@ -31,8 +31,8 @@
 static void predict_fill(uint8_t *dst, unsigned size, unsigned value);
 static void predict_dc(unsigned size, const struct webpc_vp8_edges *edges, uint8_t *dst, ptrdiff_t stride);
 static void predict_tm(unsigned size, const struct webpc_vp8_edges *edges, uint8_t *dst, ptrdiff_t stride);
-static int predict_avg2(int first, int second);
-static int predict_avg3(int first, int second, int third);
+static int predict_midpoint(int first, int second);
+static int predict_centre_weighted(int first, int second, int third);
 static int predict_smooth2(const uint8_t *edge, int index);
 static int predict_smooth3(const uint8_t *edge, int index);
 static int predict_at_half(const uint8_t *edge, int half);
@@ -305,10 +305,10 @@ predict_tm(
 /*
  * Averages two pixels, rounding half up.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 12.3 (avg2).
+ * Procedure referenced: RFC 6386 (November 2011) section 12.3.
  */
 static int
-predict_avg2(
+predict_midpoint(
 	int first,
 	int second)
 {
@@ -320,10 +320,10 @@ predict_avg2(
  * Averages three pixels with the middle one counted twice, rounding half
  * up.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 12.3 (avg3).
+ * Procedure referenced: RFC 6386 (November 2011) section 12.3.
  */
 static int
-predict_avg3(
+predict_centre_weighted(
 	int first,
 	int second,
 	int third)
@@ -344,7 +344,7 @@ predict_smooth2(
 	int result;
 
 	/* Averages the two neighbours along the edge line. */
-	result = predict_avg2(edge[index], edge[index + 1]);
+	result = predict_midpoint(edge[index], edge[index + 1]);
 
 	/* Reports the synthetic pixel between them. */
 	return result;
@@ -362,7 +362,7 @@ predict_smooth3(
 	int result;
 
 	/* Weights the pixel by the one before and the one after. */
-	result = predict_avg3(edge[index - 1], edge[index], edge[index + 1]);
+	result = predict_centre_weighted(edge[index - 1], edge[index], edge[index + 1]);
 
 	/* Reports the smoothed pixel. */
 	return result;
@@ -476,7 +476,7 @@ predict_sub_he(
 	}
 
 	/* The bottom row has no pixel below it, so its own pixel stands in for it. */
-	value = predict_avg3(edge[1], edge[0], edge[0]);
+	value = predict_centre_weighted(edge[1], edge[0], edge[0]);
 	for (column = 0; column < 4; column++) {
 		pixels[3][column] = (uint8_t)value;
 	}
@@ -506,7 +506,7 @@ predict_sub_ld(
 				value = predict_smooth3(edge, PREDICT_EDGE_ABOVE_FIRST + row + column + 1);
 			} else {
 				/* The last pixel's right neighbour does not exist, so above[7] repeats. */
-				value = predict_avg3(
+				value = predict_centre_weighted(
 				    edge[PREDICT_EDGE_ABOVE_FIRST + 6],
 				    edge[PREDICT_EDGE_ABOVE_FIRST + 7],
 				    edge[PREDICT_EDGE_ABOVE_FIRST + 7]);
@@ -698,7 +698,7 @@ predict_sub_hu(
 				value = predict_at_half(edge, half);
 			} else if (half == 0) {
 				/* On the bottom pixel, which has no neighbour below. */
-				value = predict_avg3(edge[1], edge[PREDICT_EDGE_LEFT_LAST], edge[PREDICT_EDGE_LEFT_LAST]);
+				value = predict_centre_weighted(edge[1], edge[PREDICT_EDGE_LEFT_LAST], edge[PREDICT_EDGE_LEFT_LAST]);
 			} else {
 				/* Below the column: the bottom pixel. */
 				value = edge[PREDICT_EDGE_LEFT_LAST];

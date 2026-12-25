@@ -39,8 +39,8 @@ struct webpc_vp8_filter_params {
  * the header's, is replaced by (absolute) or added to (delta) the
  * segment's filter_level when segmentation is enabled, and is clamped to
  * 0..63 (before the deltas, as well as after them); when deltas_enabled,
- * ref_delta[0] (intra frame) is added, and
- * mode_delta[0] too for a B_PRED macroblock (b_pred 1), and it is clamped
+ * reference_adjustment[0] (intra frame) is added, and
+ * mode_adjustment[0] too for a B_PRED macroblock (b_pred 1), and it is clamped
  * to 0..63 again.  interior is the level shifted right by 2 (sharpness
  * above 4) or 1 (sharpness 1..4), at most 9 - sharpness, and at least 1;
  * with sharpness 0 it is the level, at least 1.  hev is 2 for a level of

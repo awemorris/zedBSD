@@ -16,10 +16,10 @@
 #include <string.h>
 
 /* The size of the RIFF header: "RIFF", File Size and "WEBP" (RFC 9649 2.4). */
-#define RIFF_HEADER_SIZE		12U
+#define FILE_OPENING_SIZE		12U
 
 /* The size of a chunk's header: its FourCC and its payload size (RFC 9649 2.3). */
-#define CHUNK_HEADER_SIZE		8U
+#define CHUNK_OPENING_SIZE		8U
 
 /* The payload size of the VP8X chunk (RFC 9649 2.7, Figure 7). */
 #define VP8X_PAYLOAD_SIZE		10U
@@ -219,7 +219,7 @@ webpc_riff_parse(
 	memset(&facts, 0, sizeof(facts));
 
 	/* Too few bytes for a RIFF header say nothing yet. */
-	if (size < RIFF_HEADER_SIZE)
+	if (size < FILE_OPENING_SIZE)
 		return ENOBUFS;
 
 	/* Reads the chunks of a RIFF file, or takes the data as a bitstream without one. */
@@ -298,7 +298,7 @@ riff_open(
 	reader->size = size;
 	if (reader->size > reader->end)
 		reader->size = reader->end;
-	reader->next = RIFF_HEADER_SIZE;
+	reader->next = FILE_OPENING_SIZE;
 
 	/* Succeeded: the reader is at the first chunk. */
 	return 0;
@@ -347,13 +347,13 @@ riff_read_chunk(
 
 	/* The header must lie within the file. */
 	in_file = reader->end - reader->next;
-	if (in_file < CHUNK_HEADER_SIZE)
+	if (in_file < CHUNK_OPENING_SIZE)
 		return;
 	chunk->header_in_file = 1;
 
 	/* And within the data. */
 	present = reader->size - reader->next;
-	if (present < CHUNK_HEADER_SIZE)
+	if (present < CHUNK_OPENING_SIZE)
 		return;
 	chunk->header_held = 1;
 
@@ -361,10 +361,10 @@ riff_read_chunk(
 	header = reader->data + reader->next;
 	chunk->kind = riff_kind_of(header);
 	chunk->declared = webpc_le32(header + 4);
-	chunk->payload = header + CHUNK_HEADER_SIZE;
+	chunk->payload = header + CHUNK_OPENING_SIZE;
 
 	/* Compares the size with what the file has left. */
-	in_file -= CHUNK_HEADER_SIZE;
+	in_file -= CHUNK_OPENING_SIZE;
 	if (chunk->declared <= WEBPC_CHUNK_SIZE_MAX && chunk->declared <= in_file)
 		chunk->payload_in_file = 1;
 
@@ -373,7 +373,7 @@ riff_read_chunk(
 		chunk->padding_in_file = 1;
 
 	/* Counts the payload bytes the data holds. */
-	present -= CHUNK_HEADER_SIZE;
+	present -= CHUNK_OPENING_SIZE;
 	chunk->behind = present;
 	chunk->held = chunk->declared;
 	if (chunk->held > present)
@@ -552,11 +552,11 @@ riff_skip_chunk(
 	size_t in_file;
 
 	/* The bytes from this header to the next; the chunk, padding and all, lies within the file. */
-	length = CHUNK_HEADER_SIZE + chunk->declared + (chunk->declared & 1U);
+	length = CHUNK_OPENING_SIZE + chunk->declared + (chunk->declared & 1U);
 
 	/* With no room in the file for another header, more data cannot help. */
 	in_file = reader->end - reader->next;
-	if (in_file - length < CHUNK_HEADER_SIZE)
+	if (in_file - length < CHUNK_OPENING_SIZE)
 		return RIFF_STOP_FILE_END;
 
 	/* The next header is past the data. */
@@ -599,7 +599,7 @@ riff_take_headerless(
 	if (kind == RIFF_CHUNK_VP8X) {
 		facts->stop = RIFF_STOP_BROKEN;
 		declared = webpc_le32(data + 4);
-		if (declared == VP8X_PAYLOAD_SIZE && size < CHUNK_HEADER_SIZE + VP8X_PAYLOAD_SIZE)
+		if (declared == VP8X_PAYLOAD_SIZE && size < CHUNK_OPENING_SIZE + VP8X_PAYLOAD_SIZE)
 			facts->stop = RIFF_STOP_DATA_END;
 		return;
 	}
@@ -613,16 +613,16 @@ riff_take_headerless(
 		}
 
 		/* Counts the stream's bytes present. */
-		held = size - CHUNK_HEADER_SIZE;
+		held = size - CHUNK_OPENING_SIZE;
 		if (held > declared)
 			held = declared;
 
 		/* Records the chunk as the bitstream found. */
 		facts->image_kind = kind;
-		facts->image = data + CHUNK_HEADER_SIZE;
+		facts->image = data + CHUNK_OPENING_SIZE;
 		facts->image_declared = declared;
 		facts->image_held = held;
-		facts->image_behind = size - CHUNK_HEADER_SIZE;
+		facts->image_behind = size - CHUNK_OPENING_SIZE;
 		facts->stop = RIFF_STOP_IMAGE;
 		return;
 	}

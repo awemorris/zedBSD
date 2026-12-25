@@ -30,30 +30,30 @@
 
 /*
  * The segmentation (RFC 6386 9.3, 19.2 update_segmentation).  enabled,
- * update_map and update_data are the flags as read (the latter two 0 when
+ * update_map and features_sent are the flags as read (the latter two 0 when
  * not enabled); absolute is segment_feature_mode (1 absolute values, 0
  * deltas); quantizer and filter_level the per-segment values (0 when not
- * sent); tree_probs the segment id probabilities (255 when not sent).
+ * sent); id_probabilities the segment id probabilities (255 when not sent).
  *
  * A key frame starts with absolute 0 (deltas) and every value 0 (RFC 6386
- * 20.4), so a frame with segmentation enabled but update_data 0 decodes
+ * 20.4), so a frame with segmentation enabled but features_sent 0 decodes
  * every segment with the frame's own quantizer and filter level.
  */
 struct webpc_vp8_segmentation {
 	int enabled;
 	int update_map;
-	int update_data;
+	int features_sent;
 	int absolute;
 	int32_t quantizer[WEBPC_VP8_SEGMENTS];
 	int32_t filter_level[WEBPC_VP8_SEGMENTS];
-	uint8_t tree_probs[3];
+	uint8_t id_probabilities[3];
 };
 
 /*
  * The loop filter controls (RFC 6386 9.4, 19.2): simple is filter_type
  * (1 the simple filter, 0 the normal one), level loop_filter_level
  * (0..63), sharpness sharpness_level (0..7), deltas_enabled
- * loop_filter_adj_enable, ref_delta and mode_delta the four deltas each
+ * loop_filter_adj_enable, reference_adjustment and mode_adjustment the four deltas each
  * (0 when never sent; the values a key frame sends replace them).
  */
 struct webpc_vp8_filter_header {
@@ -61,8 +61,8 @@ struct webpc_vp8_filter_header {
 	int level;
 	int sharpness;
 	int deltas_enabled;
-	int32_t ref_delta[4];
-	int32_t mode_delta[4];
+	int32_t reference_adjustment[4];
+	int32_t mode_adjustment[4];
 };
 
 /*
@@ -96,7 +96,7 @@ struct webpc_vp8_dequant {
  *                     As above.
  *   partition_count   1, 2, 4 or 8; partitions and partition_sizes the
  *                     token partitions (9.5).
- *   base_q, dq_*      y_ac_qi and the five deltas (9.6, 0 when not sent).
+ *   base_q, *_offset      y_ac_qi and the five deltas (9.6, 0 when not sent).
  *   dequant           The factors of each segment (all four filled; the
  *                     same when segmentation is off).
  *   coeff_probs       The token probabilities after the updates (9.9,
@@ -119,11 +119,11 @@ struct webpc_vp8_header {
 	const uint8_t *partitions[WEBPC_VP8_PARTITIONS_MAX];
 	size_t partition_sizes[WEBPC_VP8_PARTITIONS_MAX];
 	int32_t base_q;
-	int32_t dq_y1_dc;
-	int32_t dq_y2_dc;
-	int32_t dq_y2_ac;
-	int32_t dq_uv_dc;
-	int32_t dq_uv_ac;
+	int32_t luma_dc_offset;
+	int32_t second_order_dc_offset;
+	int32_t second_order_ac_offset;
+	int32_t chroma_dc_offset;
+	int32_t chroma_ac_offset;
 	struct webpc_vp8_dequant dequant[WEBPC_VP8_SEGMENTS];
 	uint8_t coeff_probs[WEBPC_VP8_COEFF_TYPES][WEBPC_VP8_COEFF_BANDS][WEBPC_VP8_COEFF_CONTEXTS][WEBPC_VP8_COEFF_NODES];
 	int skip_enabled;
@@ -170,11 +170,12 @@ int webpc_vp8_read_header(const uint8_t *data, size_t size, struct webpc_vp8_hea
 /*
  * Builds one segment's dequantization factors from its quantizer index q
  * (any value, not clamped by itself) and the five deltas of header (RFC
- * 6386 14.1 and 20.4 dequant_init): y1 DC from q + dq_y1_dc, y1 AC from q,
- * y2 from q + dq_y2_dc and q + dq_y2_ac, uv from q + dq_uv_dc and q +
- * dq_uv_ac; each index is clamped to 0..127 and looked up (dc_q for the DC
- * factors, ac_q for the AC ones); then y2[0] is doubled, y2[1] is
- * multiplied by 155 and divided by 100 and raised to 8 when below, and
+ * 6386 14.1 and 20.4 dequant_init): y1 DC from q + luma_dc_offset, y1 AC
+ * from q, y2 from q + second_order_dc_offset and q +
+ * second_order_ac_offset, uv from q + chroma_dc_offset and q +
+ * chroma_ac_offset; each index is clamped to 0..127 and looked up (dc_q
+ * for the DC factors, ac_q for the AC ones); then y2[0] is doubled, y2[1]
+ * is multiplied by 155 and divided by 100 and raised to 8 when below, and
  * uv[0] is lowered to 132 when above.
  */
 void webpc_vp8_dequant_build(int32_t q, const struct webpc_vp8_header *header, struct webpc_vp8_dequant *out);

@@ -52,16 +52,14 @@ struct webpc_yuv_view {
 };
 
 /*
- * Converts one pixel's Y', Cb (u) and Cr (v), each 0..255, to rgb[0..2]
- * (red, green, blue).  With mul(x, k) = (x * k) >> 8 and clip(t) = 0 below
- * 0, 255 when t >> 6 is above 255, else t >> 6:
- *
- *   red   = clip(mul(y, 19077) + mul(v, 26149) - 14234)
- *   green = clip(mul(y, 19077) - mul(u, 6419) - mul(v, 13320) + 8708)
- *   blue  = clip(mul(y, 19077) + mul(u, 33050) - 17685)
- *
- * The constants are BT.601's limited-range coefficients in 14-bit fixed
- * point with the offsets of 16 and 128 folded in.
+ * Converts one pixel from luma and colour differences to red, green and
+ * blue.  y, u (Cb) and v (Cr) are each 0..255 and are read in the limited
+ * range of ITU-R BT.601: luma from 16 to 235, the differences from 16 to
+ * 240 around 128.  rgb[0], rgb[1] and rgb[2] receive red, green and blue
+ * over the full range 0..255.  The arithmetic is in fixed point: the sum
+ * for a component is rounded when it is brought to a whole number, and a
+ * result below 0 or above 255 is held at that bound, whatever the inputs.
+ * The derivation is in output.c.
  */
 void webpc_output_yuv_pixel(unsigned y, unsigned u, unsigned v, uint8_t rgb[3]);
 

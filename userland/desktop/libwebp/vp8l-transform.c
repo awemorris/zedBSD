@@ -24,6 +24,9 @@
 #define EVEN_BYTES		0x00ff00ffU
 #define ODD_BYTES		0xff00ff00U
 
+/* How many pixels add_green takes in one run. */
+#define ADD_GREEN_RUN		32U
+
 /* The mode (0..15) of the predictor block that pixel (x, y) is in. */
 static unsigned predictor_mode(const uint32_t *modes, unsigned modes_width, unsigned size_bits, unsigned x, unsigned y);
 
@@ -47,6 +50,7 @@ static uint32_t clamp_add_subtract_half(uint32_t first, uint32_t second);
 
 /* The colour transform delta of RFC 9649 3.5.2 for the unsigned bytes t and c. */
 static int color_delta(unsigned t, unsigned c);
+static uint32_t restore_from_green(uint32_t pixel);
 
 /*
  * Gives DIV_ROUND_UP(size, 1 << bits) (RFC 9649 3.5.1), for size 1 or more
@@ -227,33 +231,31 @@ webpc_vp8l_inverse_color(
 }
 
 /*
- * Undoes the subtract-green transform (RFC 9649 3.5.3) over count pixels:
- * red and blue each get green added modulo 256.
+ * Adds green back to red and blue, undoing the subtract green transform
+ * (RFC 9649 3.5.3).
+ *
+ * Each of the count pixels is 0xAARRGGBB.  Red and blue become their sum
+ * with green, modulo 256; alpha and green stay.  No pixel depends on
+ * another, so they are taken in runs of a fixed length, which a compiler
+ * can turn into vector instructions.
  */
 void
 webpc_vp8l_add_green(
 	uint32_t *pixels,
 	size_t count)
 {
-	size_t index;
-	uint32_t pixel;
-	uint32_t green;
-	uint32_t red_blue;
+	size_t done;
+	size_t i;
 
-	/*
-	 * Adds green to the red and blue of each pixel.  The two sums are
-	 * made in the 16-bit lanes of one word, each lane wide enough that a
-	 * sum cannot carry into its neighbour, and the lanes are masked back
-	 * to 8 bits.
-	 */
-	for (index = 0U;
-	     index < count;
-	     index++) {
-		pixel = pixels[index];
-		green = (pixel >> 8) & 0xffU;
-		red_blue = ((pixel & EVEN_BYTES) + green * 0x00010001U) & EVEN_BYTES;
-		pixels[index] = (pixel & ODD_BYTES) | red_blue;
+	/* Restores the whole runs. */
+	for (done = 0U; count - done >= ADD_GREEN_RUN; done += ADD_GREEN_RUN) {
+		for (i = 0U; i < ADD_GREEN_RUN; i++)
+			pixels[done + i] = restore_from_green(pixels[done + i]);
 	}
+
+	/* Restores the pixels left over. */
+	for (i = done; i < count; i++)
+		pixels[i] = restore_from_green(pixels[i]);
 }
 
 /*
@@ -620,4 +622,25 @@ color_delta(
 
 	/* Reports the delta, of which the caller keeps the low 8 bits. */
 	return delta;
+}
+
+/* Adds a pixel's green to its red and its blue, each modulo 256. */
+static uint32_t
+restore_from_green(
+	uint32_t pixel)
+{
+	uint32_t green;
+	uint32_t restored;
+
+	green = (pixel >> 8) & 0xffU;
+
+	/* Alpha and green stay as they are. */
+	restored = pixel & 0xff00ff00U;
+
+	/* Each sum is made where its channel lies, and what carries out of the byte is dropped. */
+	restored |= (pixel + green) & 0x000000ffU;
+	restored |= (pixel + (green << 16)) & 0x00ff0000U;
+
+	/* Reports the pixel as it was before the transform. */
+	return restored;
 }
