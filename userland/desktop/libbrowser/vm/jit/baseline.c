@@ -70,10 +70,6 @@
 /* The bits of the double 1.0. */
 #define JIT_BL_ONE_BITS			0x3FF0000000000000ULL
 
-/*
- * What a frame's pc has for the dispatcher.  Nothing is counted or changed
- * when it is asked: who asks counts what it does with the answer.
- */
 /* The machine code the dispatcher enters at the frame's pc: a version's, or the unit's baseline code. */
 struct jit_bl_target {
 	const void *code;			/* where to go on */
@@ -82,6 +78,10 @@ struct jit_bl_target {
 	struct vm_jit_opt *version;		/* the version entered, or NULL for the baseline code */
 };
 
+/*
+ * What a frame's pc has for the dispatcher.  Nothing is counted or changed
+ * when it is asked: who asks counts what it does with the answer.
+ */
 enum jit_bl_at {
 	JIT_BL_AT_NOTHING,	/* no machine code of this generation: the interpreter's */
 	JIT_BL_AT_DROPPED,	/* it went with a flush */
@@ -1967,7 +1967,6 @@ jit_bl_installed(
 	}
 
 	/* In mode 2 the unit's versions go on from here; in mode 1 the unit is as high as it goes. */
-	rows = state->versions != NULL && state->versions->count != 0U;
 	if (jit->mode == VM_JIT_MODE_OPT)
 		vm_jit_opt_hot(heap, code, state, why, pc);
 	else
@@ -1975,7 +1974,12 @@ jit_bl_installed(
 	if (why != VM_JIT_HOT_LOOP)
 		return VM_JIT_HOT_GO_ON;
 
-	/* The loop's head goes on in the machine code. */
+	/*
+	 * The loop's head goes on in the machine code.  A unit with no row of
+	 * versions moves into the machine code for the first time (a unit with
+	 * rows did before, and goes on in it at each hot).
+	 */
+	rows = state->versions != NULL && state->versions->count != 0U;
 	if (!rows) {
 		jit->counts.osr++;
 		jit->counts.dirty = 1;

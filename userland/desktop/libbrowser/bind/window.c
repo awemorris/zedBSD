@@ -49,6 +49,7 @@
 /* The nanoseconds in the finest step a script reads of the time: a tenth of a millisecond. */
 #define WINDOW_CLOCK_GRAIN_NS	100000U
 
+static int window_visibility_update(struct bind_window *window, int leaving);
 static struct bind_window *window_top(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -862,6 +863,45 @@ bind_window_follow_page_clock(
 		window->clock_origin = bind_epoch_milliseconds() - now;
 }
 
+/*
+ * Brings the visibility state of the window's document up to what its page
+ * and its view say (it is hidden when either says so) and, when it changed,
+ * records it and fires visibilitychange at the document (bubbling, not
+ * cancelable).  With leaving, the document is hidden because it is unloaded,
+ * after its pagehide, so it opens no new stream (document.open, or a write
+ * that would open one) while it hears that.  Its performance entry is made
+ * before the event, which comes even when the entry cannot be made.  Returns
+ * what firing the event returns (0 when nothing changed).
+ */
+static int
+window_visibility_update(
+	struct bind_window *window,
+	int leaving)
+{
+	int canceled;
+	int hidden;
+	int status;
+
+	/* Hidden by either reason. */
+	hidden = 0;
+	if (window->page_hidden || window->background)
+		hidden = 1;
+
+	/* Nothing changes: no event. */
+	if (window->hidden == hidden)
+		return 0;
+
+	/* The state changes, and the document hears it. */
+	window->hidden = hidden;
+	(void)bind_performance_visibility(window, hidden);
+	if (hidden && leaving)
+		window->unload_depth++;
+	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
+	if (hidden && leaving)
+		window->unload_depth--;
+	return status;
+}
+
 /* Reports the top-level window of a window's frames (the window itself when it is not a frame's), within the depth the frames go to. */
 static struct bind_window *
 window_top(
@@ -969,40 +1009,58 @@ bind_window_set_unloading(
 }
 
 /*
- * Sets the visibility state of the window's document and fires
- * visibilitychange at it when the state changes.  Returns what firing the
- * event returns (0 when nothing changed).
+ * Records that the window's page is left (hidden nonzero) or shown again,
+ * and fires visibilitychange at its document when its visibility state
+ * changes.  Returns what firing the event returns (0 when nothing changed).
  */
 int
 bind_window_set_hidden(
 	struct bind_window *window,
 	int hidden)
 {
-	int canceled;
 	int status;
 
 	/* The flag is 0 or 1. */
-	hidden = hidden != 0;
+	window->page_hidden = hidden != 0;
 
-	/* Nothing changes: no event. */
-	if (window->hidden == hidden)
-		return 0;
-
-	/*
-	 * The state changes, and the document hears it (bubbling, not
-	 * cancelable).  A document is hidden only as it is unloaded, after its
-	 * pagehide, so it opens no new stream (document.open, or a write that
-	 * would open one) while it hears that.  Its performance entry is made
-	 * before the event, which comes even when the entry cannot be made.
-	 */
-	window->hidden = hidden;
-	(void)bind_performance_visibility(window, hidden);
-	if (hidden)
-		window->unload_depth++;
-	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
-	if (hidden)
-		window->unload_depth--;
+	/* A page that is left opens no new stream while its document hears of it. */
+	status = window_visibility_update(window, window->page_hidden);
 	return status;
+}
+
+/*
+ * Records that the view showing the window's page is not seen (background
+ * nonzero) or is seen again, and fires visibilitychange at its document when
+ * its visibility state changes.  Returns what firing the event returns (0
+ * when nothing changed).
+ */
+int
+bind_window_set_background(
+	struct bind_window *window,
+	int background)
+{
+	int status;
+
+	/* The flag is 0 or 1. */
+	window->background = background != 0;
+
+	/* The page is not left: its document may open a new stream while it hears of it. */
+	status = window_visibility_update(window, 0);
+	return status;
+}
+
+/*
+ * Records that a window just made shows a page that is not seen: its
+ * document is born hidden.  No event fires, as nothing has heard of the
+ * other state.
+ */
+void
+bind_window_start_background(
+	struct bind_window *window)
+{
+	/* Both flags from the start. */
+	window->background = 1;
+	window->hidden = 1;
 }
 
 /*

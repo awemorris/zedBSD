@@ -6,7 +6,7 @@
  */
 
 /*
- * The entry of stage 2 and its trap entry.
+ * The entry of stage 2, its trap entry and its entry into the SBI firmware.
  *
  * The image starts with 64 bytes of zeros where tools/mp1-stage.py seals the
  * header.  Stage 1 enters _start on hart 0 in M mode with the address of the
@@ -59,3 +59,21 @@ trap_entry:
 	csrr	a2, 0x343		/* mtval */
 	call	mp1_trap
 	j	halt
+
+/*
+ * void mp1_enter_firmware(uint64_t firmware, uint64_t device_tree)
+ *
+ * The firmware takes the hart's id from mhartid and the tree's address in a1;
+ * a0 and a2 are given as zero.  The loader's trap vector stays until the
+ * firmware sets its own, and interrupts have been off since _start.
+ */
+	.globl	mp1_enter_firmware
+	.balign	4
+mp1_enter_firmware:
+	/* The firmware, the kernel and the tree were written as data. */
+	fence	rw, rw
+	fence.i
+	mv	t0, a0
+	li	a0, 0
+	li	a2, 0
+	jr	t0

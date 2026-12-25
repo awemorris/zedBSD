@@ -13,9 +13,11 @@
  * The record is a byte for each kind, stored as 1 and never read by the
  * machine code.  The baseline compiler writes the bytes on the paths of its
  * templates (only in mode 2), the instructions' own functions of such a unit
- * write them from their operands before they run, and the dispatcher writes
- * them for an instruction the code left to the step.  An instruction that
- * never ran has all its bytes 0.
+ * write them from their operands before they run, the dispatcher writes them
+ * for an instruction the code left to the step, and a version's exit writes
+ * result_double when an operation gave no int32.  An instruction that never
+ * ran has all its bytes 0.  A version is made from a copy of the record taken
+ * when its graph is built.
  *
  * The table belongs to the unit's state of the compilers (struct
  * vm_jit_code's feedback) and is made when the unit is first compiled with
@@ -58,7 +60,7 @@ struct vm_jit_fb_arith {
 	uint8_t string;			/* not written */
 	uint8_t other;			/* an operand was no number (and STRICT_EQ's template: not two int32s) */
 	uint8_t overflow;		/* not written */
-	uint8_t result_double;		/* int32 operands whose result was no int32 (MOD's -0 and NaN are not written) */
+	uint8_t result_double;		/* int32 operands whose result was no int32 (MOD's -0 and NaN are not written by a template; a version's exit writes it too) */
 	uint8_t reserved[2];
 };
 
@@ -80,5 +82,15 @@ uint32_t vm_jit_feedback_slot(const struct vm_jit_feedback *feedback, uint32_t p
 
 /* Records what the operands of the instruction at run->pc are in the running frame, before it runs (feedback.c). */
 void vm_jit_feedback_note(struct interpreter *run);
+
+/*
+ * Copies what each instruction of the unit was seen to work on into seen
+ * (word_count entries), as VM_JIT_IR_SEEN_* bits (ir.h): 0 for a word with no
+ * slot and for an instruction that never ran (feedback.c).
+ */
+void vm_jit_feedback_seen(const struct vm_jit_feedback *feedback, uint8_t *seen);
+
+/* Records that the instruction at pc gave a result of int32s that was no int32, when it has a slot (feedback.c). */
+void vm_jit_feedback_result(struct vm_jit_feedback *feedback, uint32_t pc);
 
 #endif

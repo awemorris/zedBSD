@@ -34,10 +34,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The defaults of the environment's values. */
-#define JIT_DEFAULT_BASELINE		8U
+/*
+ * The defaults of the environment's values.  Most functions of a page run a
+ * few times only, and their code would cost more memory and time than it
+ * saves, so a function is compiled at its hundredth call.  A loop's
+ * iterations count for more than their share of it: one call that stays in a
+ * loop is compiled after about 800 of them.
+ */
+#define JIT_DEFAULT_BASELINE		100U
 #define JIT_DEFAULT_OPT			1000U
-#define JIT_DEFAULT_LOOP_WEIGHT		100U
+#define JIT_DEFAULT_LOOP_WEIGHT		8U
 #define JIT_DEFAULT_MAX_WORDS		20000U
 #define JIT_DEFAULT_OPT_MAX_WORDS	4000U
 #define JIT_DEFAULT_VERSIONS		2U
@@ -677,6 +683,7 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_BUG_COUNT, counts->opt_refuse_bug);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_EXITS_COUNT, counts->opt_refuse_exits);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_RETRY_COUNT, counts->opt_retry);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_BYTES, counts->opt_bytes);
 
 	/* The most of one graph is a largest value, not a sum. */
 	if (counts->ir_unwalked_max != 0U)

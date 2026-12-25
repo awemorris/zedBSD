@@ -139,6 +139,7 @@ struct shell_render;
 struct shell_latency;
 struct shell_video;
 struct shell_clipboard;
+struct shell_tab;
 
 /* How many layers one frame of the page tells of (the view keeps this many). */
 #define SHELL_VIDEO_LAYERS	8U
@@ -376,7 +377,9 @@ struct shell_cpu_frame {
  * view, kui, present (NULL for the CPU's way), wake and wake_context are
  * set before the thread starts and only read after.  thread is the
  * window's thread's.  Everything from stop on is under lock; changed is
- * broadcast whenever one of them changes:
+ * broadcast whenever one of them changes.  tab is under lock too: the tab
+ * whose view's frames are drawn (NULL for none; shell_render_select), which
+ * a view's frame_wake compares on the view's threads.
  *
  * - stop: the window's thread asked the drawing thread to end; ended: it did.
  * - committed: the view committed a frame since the last drawing;
@@ -441,6 +444,7 @@ struct shell_render {
 	int made;
 	struct kl_mutex lock;
 	struct kl_cond changed;
+	const struct shell_tab *tab;
 	int stop;
 	int ended;
 	int committed;
@@ -877,7 +881,8 @@ void shell_present_close(struct shell_present *present, struct browser_view *vie
 
 /* The drawing thread (render.c). */
 int shell_render_init(struct shell_render *render);
-void shell_render_frame_wake(void *context);
+void shell_render_select(struct shell_render *render, const struct shell_tab *tab);
+void shell_render_frame_wake(struct shell_render *render, const struct shell_tab *tab);
 int shell_render_start(struct shell_render *render, struct browser_view *view, struct kl_window *kui, struct shell_present *present,
     void (*wake)(void *context), void *wake_context);
 void shell_render_resize(struct shell_render *render, uint32_t width, uint32_t height, int configure, uint32_t serial);

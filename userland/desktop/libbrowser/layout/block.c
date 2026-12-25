@@ -55,7 +55,7 @@ static void block_place_legend(struct layout_box *box, struct layout_box *legend
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static void block_rises(struct layout_box *box, layout_unit top);
 static layout_unit block_outer_height(const struct layout_box *box);
-static int block_content(struct layout_tree *tree, struct layout_box *box);
+static int block_content(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_ratio_floor(const struct layout_tree *tree, const struct layout_box *box);
 static int block_ratio_minimum(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *least);
@@ -482,7 +482,7 @@ layout_block_beside(
 
 	/* The content; a formatting context of its own holds its floats too. */
 	if (error == 0)
-		error = block_content(tree, box);
+		error = block_content(tree, box, containing_width);
 	if (legend != NULL)
 		legend->out_of_flow = 0;
 
@@ -1289,7 +1289,8 @@ layout_auto_margins(
 static int
 block_content(
 	struct layout_tree *tree,
-	struct layout_box *box)
+	struct layout_box *box,
+	layout_unit containing_width)
 {
 	struct layout_clamp clamp;
 	struct layout_clamp *outer;
@@ -1327,7 +1328,7 @@ block_content(
 	} else if (box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
 		error = layout_grid(tree, box);
 	} else if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) {
-		error = layout_table(tree, box);
+		error = layout_table(tree, box, containing_width);
 	} else if (layout_multicol_wanted(box)) {
 		error = block_columns(tree, box);
 	} else if (box->children_inline) {

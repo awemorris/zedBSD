@@ -3876,6 +3876,8 @@ grid_column_item_contribution(
 			own->height.value = layout_to_px(rows);
 			own->height.offset = 0;
 			own->height.unit = CSS_UNIT_PX;
+			item->table_wrapper_height = own->display == CSS_DISPLAY_TABLE ||
+			    own->display == CSS_DISPLAY_INLINE_TABLE;
 		}
 	}
 
@@ -3900,6 +3902,7 @@ grid_column_item_contribution(
 		if (error == 0)
 			layout_box_model(item, 0);
 	}
+	item->table_wrapper_height = 0;
 	own->height = saved_height;
 	if (error != 0)
 		return error;
@@ -4886,7 +4889,12 @@ grid_relay_item(
 	own->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
 	own->margin[CSS_RIGHT].value = layout_to_px(item->margin[CSS_RIGHT]);
 	own->margin[CSS_RIGHT].offset = 0;
+
+	/* A stretched auto-height table receives the grid area's wrapper height (captions included). */
+	item->table_wrapper_height = !limited && saved.height.unit == CSS_UNIT_AUTO &&
+	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
 	error = layout_block(tree, item, width);
+	item->table_wrapper_height = 0;
 	own->box_sizing = saved.box_sizing;
 	own->width = saved.width;
 	own->min_width = saved.min_width;

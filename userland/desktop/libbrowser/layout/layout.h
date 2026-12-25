@@ -1978,7 +1978,7 @@ void layout_sides_physical(const layout_unit logical[4], int mode, layout_unit p
 int position_area_mode(const struct css_style *style);
 int layout_logical_wanted(const struct layout_tree *tree, const struct layout_box *box);
 int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
-int layout_table(struct layout_tree *tree, struct layout_box *box);
+int layout_table(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
 int layout_table_span(const struct dom_element *element, const char *name);

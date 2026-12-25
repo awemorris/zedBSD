@@ -9,15 +9,20 @@
  * The type feedback of numbers (feedback.h): the making and the end of a code
  * unit's table, and the record the C side writes from the operands of an
  * instruction.  Nothing here makes a cell, so a record may be written at any
- * point of the machine code's way to an instruction's own function.
+ * point of the machine code's way to an instruction's own function.  The
+ * optimizing compiler reads the record through a copy (vm_jit_feedback_seen),
+ * and a version's exit adds what its own operation saw
+ * (vm_jit_feedback_result).
  */
 
 #include "vm/jit/feedback.h"
+#include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
 
+#include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -175,6 +180,67 @@ vm_jit_feedback_note(
 	operands = feedback_operands(op[0]);
 	for (index = 0; index < operands; index++)
 		feedback_note_value(slot, registers[op[2U + index]]);
+}
+
+/*
+ * Copies what each instruction of the unit was seen to work on into seen, one
+ * byte of VM_JIT_IR_SEEN_* bits for each of the unit's words.  A word with no
+ * slot, and a slot no operand was recorded in, give 0.
+ */
+void
+vm_jit_feedback_seen(
+	const struct vm_jit_feedback *feedback,
+	uint8_t *seen)
+{
+	const struct vm_jit_fb_arith *slot;
+	uint32_t place;
+	uint32_t pc;
+	uint32_t bits;
+
+	assert(feedback != NULL);
+	assert(seen != NULL);
+
+	/* Each word of the unit, by the slot the instruction there has. */
+	for (pc = 0; pc < feedback->word_count; pc++) {
+		/* A word with no slot has nothing recorded. */
+		seen[pc] = 0;
+		place = feedback->index[pc];
+		if (place == VM_JIT_FEEDBACK_NONE)
+			continue;
+
+		/* The kinds the bytes of the slot say were seen. */
+		slot = &feedback->slots[place];
+		bits = 0;
+		if (slot->int32 != 0U)
+			bits |= VM_JIT_IR_SEEN_INT32;
+		if (slot->double_ != 0U)
+			bits |= VM_JIT_IR_SEEN_DOUBLE;
+		if (slot->other != 0U)
+			bits |= VM_JIT_IR_SEEN_OTHER;
+		if (slot->result_double != 0U)
+			bits |= VM_JIT_IR_SEEN_RESULT_DOUBLE;
+		seen[pc] = (uint8_t)bits;
+	}
+}
+
+/*
+ * Records that the instruction at pc gave a result of int32s that was no
+ * int32.  A table that is none, and an instruction with no slot, are left.
+ */
+void
+vm_jit_feedback_result(
+	struct vm_jit_feedback *feedback,
+	uint32_t pc)
+{
+	uint32_t place;
+
+	/* The instruction's slot. */
+	place = vm_jit_feedback_slot(feedback, pc);
+	if (place == VM_JIT_FEEDBACK_NONE)
+		return;
+
+	/* The answer was a number no int32 holds. */
+	feedback->slots[place].result_double = 1;
 }
 
 /* Gives how many operands an instruction records after its destination: 2, 1, or 0 for one that records none. */

@@ -143,7 +143,7 @@ states, events, output = keys(page, script, ["Tab", "Tab", "Tab", "ArrowDown", "
 expect("Tab selects a field's value, a read-only one's too", [states[0], states[1], states[5], states[6], states[7]],
     ["i 0-5 f", "p 0-11 f", "t 2-4 f", "r 0-2 f", "x 0-4 f"])
 values = [line[2:] for line in output.splitlines() if line.startswith("V ")]
-expect("a number's value is selected, and Down does not move in it", values[3:5], ["12345", "7"])
+expect("a number's value is selected, and Down steps it and places the caret at the end", values[3:5], ["12344", "123447"])
 expect("Tab into a field tells of its selection", events[0], BOTH)
 
 # Tab selects before the field hears of the focus, so what its focus listener does stays.
