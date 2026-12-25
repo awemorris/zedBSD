@@ -1387,7 +1387,7 @@ se_ref_idx_cond(
 		return 0;
 
 	/* A list the partition does not use has a reference index of -1, and 0 is the value that does not count. */
-	if (mb_n->motion.ref_idx[list][quadrant] <= 0)
+	if (mb_n->motion->ref_idx[list][quadrant] <= 0)
 		return 0;
 
 	/* Succeeded: the neighbouring partition uses the list with a reference index above 0. */
