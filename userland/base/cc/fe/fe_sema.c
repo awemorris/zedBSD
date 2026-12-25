@@ -2007,7 +2007,7 @@ sema_constant(
 
 		/* long long is an extension of the dialect, which -pedantic asks to be reported once. */
 		if ((expr->int_type == FE_ICT_LLONG || expr->int_type == FE_ICT_ULLONG) && ctx->options->standard == FE_STD_C89)
-			fe_extension(ctx, &expr->loc, 0, FE_EXT_LONG_LONG, "a long long integer constant");
+			fe_extension(ctx, &expr->loc, expr->from_system_header, FE_EXT_LONG_LONG, "a long long integer constant");
 
 		break;
 

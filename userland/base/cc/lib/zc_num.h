@@ -143,8 +143,9 @@ enum zc_fp_class {
  *
  * A FINITE value is (-1)^negative * significand * 2^(exponent - 127), the
  * significand being 128 bits with its top bit set: exponent is the weight
- * of the leading bit.  ZERO and INFINITE carry only the sign; NAN is a
- * quiet NaN without payload.
+ * of the leading bit.  ZERO and INFINITE carry only the sign.  NAN carries
+ * the sign in negative, 0 (quiet) or 1 (signaling) in exponent, and the
+ * right-aligned payload in significand_high and significand_low.
  */
 struct zc_fp {
 	enum zc_fp_class kind;
@@ -263,8 +264,8 @@ void zc_fp_encode(const struct zc_fp *value, enum zc_fp_format format, unsigned 
 /*
  * Reads the object bytes of a value in format.
  *
- * NaN payloads are dropped; x87 forms that are not normal, subnormal,
- * zero, infinity or NaN are read as NaN.
+ * NaN sign, quiet/signaling bit, and payload are preserved; x87 forms that
+ * are not normal, subnormal, zero, infinity or NaN are read as quiet NaN.
  */
 void zc_fp_decode(const unsigned char bytes[16], enum zc_fp_format format, struct zc_fp *value);
 

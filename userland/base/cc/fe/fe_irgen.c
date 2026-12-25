@@ -275,6 +275,7 @@ fe_irgen_symbol(
 
 	target->weak = entity->attrs.weak;
 	target->keep = entity->attrs.used;
+	target->retain = entity->attrs.retain;
 	target->thread_local = entity->is_thread_local;
 	target->section = entity->attrs.section;
 	if (entity->attrs.has_visibility != 0)

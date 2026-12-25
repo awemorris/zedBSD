@@ -321,7 +321,7 @@ test_dir_section_flags_types(void)
 	expect_section(&result, ".t1", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 0);
 	expect_section(&result, ".empty", ZC_SHT_PROGBITS, 0, 0);
 	expect_section(&result, ".quoted", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 0);
-	expect_section(&result, ".r", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 0);
+	expect_section(&result, ".r", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_GNU_RETAIN, 0);
 	expect_section(&result, ".pp", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 0);
 	run_free(&result);
 

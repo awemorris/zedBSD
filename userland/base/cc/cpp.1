@@ -1309,6 +1309,11 @@ with the variable parameter
 does not join: when a call gives no argument for it, the comma is dropped, and
 otherwise the comma stays and the arguments follow it as written, to be
 expanded when the result is read again.
+When another
+.B ##
+follows
+.IR name ,
+both operators paste as usual.
 A call gives no argument when it ends before the variable parameter, and also
 when the variable parameter is the only one and nothing stands in the
 parentheses, unless

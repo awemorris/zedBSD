@@ -332,6 +332,15 @@ fe_attr_apply(
 
 		allowed = check_place(attr, place);
 		if (allowed == 0) {
+			/* At file scope, [[deprecated]]; and [[maybe_unused]]; are ignored with a warning like GCC. */
+			if (place == FE_AP_ATTRIBUTE_DECLARATION &&
+			    ctx->function == NULL &&
+			    (attr->kind == FE_ATTR_DEPRECATED ||
+			     attr->kind == FE_ATTR_MAYBE_UNUSED)) {
+				zc_warning(ctx->diag, &attr->loc, "'%s' attribute ignored", attr->name);
+				continue;
+			}
+
 			zc_error(ctx->diag, &attr->loc, "'%s' attribute cannot be applied here", attr->name);
 			failed = 1;
 			continue;
@@ -451,6 +460,7 @@ parse_one_attribute(
 	int has_colons;
 	int has_clause;
 	int is_unsupported;
+	int noop;
 	int status;
 
 	/* An attribute token is an identifier; a keyword that has the form of one counts as one (C23 6.7.13.2p3). */
@@ -544,8 +554,15 @@ parse_one_attribute(
 	if (prefix != NULL) {
 		attr->kind = FE_ATTR_PREFIXED;
 		is_unsupported = fe_builtin_prefixed_attribute_unsupported(ctx, prefix, gnu_name);
-		if (is_unsupported != 0)
+		if (is_unsupported != 0) {
+			noop = fe_builtin_attribute_is_harmless_noop(ctx, gnu_name);
+			if (noop == 1)
+				return 0;
+
 			zc_error(ctx->diag, &loc, "attribute '%s' is not supported", name);
+			if (noop != 0)
+				return 0;
+		}
 
 		if (has_clause != 0) {
 			status = skip_balanced_tokens(ctx);
@@ -908,20 +925,31 @@ static int
 accept_scope(
 	struct fe_ctx *ctx)
 {
+	const struct fe_token *first_tok;
+	const struct fe_token *second_tok;
 	int first;
 	int second;
 
-	/* The punctuator of C23. */
+	/* The punctuator of C23: in C23, two separated colons are not '::'. */
 	first = token_is_punct(ctx, 0, FE_P_COLONCOLON);
 	if (first != 0) {
 		fe_advance(&ctx->lexer);
 		return 1;
 	}
 
-	/* The two colons of the earlier editions. */
+	if (ctx->options->standard >= FE_STD_C23)
+		return 0;
+
+	/* The two adjacent colons of the earlier editions (separated ": :" is rejected). */
 	first = token_is_punct(ctx, 0, FE_P_COLON);
 	second = token_is_punct(ctx, 1, FE_P_COLON);
 	if (first == 0 || second == 0)
+		return 0;
+
+	first_tok = fe_peek(&ctx->lexer, 0);
+	second_tok = fe_peek(&ctx->lexer, 1);
+	if (second_tok->loc.line != first_tok->loc.line ||
+	    second_tok->loc.column != first_tok->loc.column + 1)
 		return 0;
 
 	fe_advance(&ctx->lexer);
