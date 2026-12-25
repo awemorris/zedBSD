@@ -26,6 +26,7 @@ body{margin:0;font:16px/20px M}
 <div class="c" id="c4" style="display:grid;width:300px;height:100px"><div id="g2" style="writing-mode:vertical-rl;margin:auto">ab</div></div>
 <div class="c" id="c5" style="writing-mode:vertical-rl;width:300px;height:200px"><div id="vp" style="writing-mode:horizontal-tb;margin:10%;width:20px;height:10px"></div></div>
 <div class="c" id="c6" style="width:300px;height:200px"><div id="dyn" style="writing-mode:vertical-rl;margin:10%;width:20px;height:10px"></div></div>
+<div class="c" id="c7" style="writing-mode:vertical-rl;width:300px;height:100px"><div id="av" style="position:absolute;writing-mode:vertical-lr;margin:0 10%;right:0;width:20px;height:10px"></div></div>
 <script>
 function r1(x) { return Math.round(x * 10) / 10; }
 function box(cid, id) {
@@ -40,6 +41,7 @@ document.fonts.load('16px M').then(function () {
 		console.log('VM g1 ' + box('c3','g1'));
 		console.log('VM g2 ' + box('c4','g2'));
 		console.log('VM vp ' + box('c5','vp'));
+		console.log('VM av ' + box('c7','av'));
 		console.log('VM dyn_before ' + box('c6','dyn'));
 		document.getElementById('c6').style.width = '400px';
 		console.log('VM dyn_after ' + box('c6','dyn'));
@@ -56,6 +58,7 @@ VM f1 30,30,20,40
 VM g1 30,30,240,40
 VM g2 140,40.4,20,19.3
 VM vp 260,20,20,10
+VM av 270,0,20,10
 VM dyn_before 30,0,20,10
 VM dyn_after 40,0,20,10
 EXPECTED

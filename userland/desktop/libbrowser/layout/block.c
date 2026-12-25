@@ -261,14 +261,25 @@ layout_block_beside(
 	wanted = layout_logical_wanted(tree, box);
 	if (wanted) {
 		struct css_length saved_margin[4];
+		const struct layout_box *containing;
 		layout_unit margin_basis;
 		int margin_saved;
+		int vertical;
 		int side;
 
-		/* Percentage margins resolve against the containing block's inline size, not the child's. */
+		/*
+		 * Percentage margins resolve against the containing block's inline size, not the child's.  A box out of the
+		 * flow of a vertical containing block is given the room across the lines, which is not that size: its own
+		 * placement resolves its margins.
+		 */
 		margin_saved = 0;
 		margin_basis = containing_width >= LAYOUT_MEASURE_ROOM ? 0 : containing_width;
-		for (side = 0; side < 4; side++) {
+		vertical = 0;
+		if (box->out_of_flow) {
+			containing = layout_containing_box(box);
+			vertical = containing != NULL && containing->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		}
+		for (side = 0; side < 4 && !vertical; side++) {
 			if (css_length_relative(&box->style->margin[side])) {
 				margin_saved = 1;
 				break;
