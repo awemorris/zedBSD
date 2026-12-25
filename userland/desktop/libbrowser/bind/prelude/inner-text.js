@@ -99,10 +99,16 @@
       }
       return true;
     };
-    var sibling = function (element, wanted, cache) {
+    var cellUnselectable = function (element, cache, limits) {
+      return !!limits && styleOf(element, cache).userSelect === 'none' && !isEditable(element);
+    };
+    var sibling = function (element, wanted, cache, limits) {
       for (var s = element.nextElementSibling; s; s = s.nextElementSibling) {
         var d = styleOf(s, cache).display;
-        if (wanted[d] === 1) return true;
+        if (wanted[d] === 1) {
+          if (wanted === cellOnly && cellUnselectable(s, cache, limits)) continue;
+          return true;
+        }
         if (wanted === rowOnly && rowGroup[d] === 1) {
           for (var r = s.firstElementChild; r; r = r.nextElementSibling) if (styleOf(r, cache).display === 'table-row') return true;
         }
@@ -190,12 +196,36 @@
         if (closeCount) items.push(closeCount);
         return;
       }
+      if (d === 'table-cell' && cellUnselectable(node, cache, limits)) return;
+      var rowStart = d === 'table-row' && limits ? items.length : -1;
       // A line break the page keeps from being selected is no character of a selection either.
       if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && !(limits && style.userSelect === 'none' && !isEditable(node))) items.push({ text: '\n', collapsible: false });
       if (!childrenHidden(node)) collectChildren(node, items, cache, limits);
       if (limits && limits.done) return;
-      if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\t', collapsible: false });
-      if (d === 'table-row' && rowFollows(node, cache)) items.push({ text: '\n', collapsible: false });
+      if (d === 'table-cell' && sibling(node, cellOnly, cache, limits)) items.push({ text: '\t', collapsible: false });
+      if (d === 'table-row') {
+        if (limits) {
+          var ri, hasContent = false, firstContent = rowStart;
+          for (ri = rowStart; ri < items.length; ri++) {
+            if (typeof items[ri] !== 'number' && items[ri].text !== '\t' && items[ri].text !== '') {
+              if (!hasContent) firstContent = ri;
+              hasContent = true;
+            }
+          }
+          if (!hasContent) {
+            items.length = rowStart;
+          } else {
+            if (firstContent > rowStart) {
+              var drop = firstContent - rowStart;
+              for (ri = rowStart; ri < items.length - drop; ri++) items[ri] = items[ri + drop];
+              items.length -= drop;
+            }
+            if (rowFollows(node, cache)) items.push(1);
+          }
+        } else if (rowFollows(node, cache)) {
+          items.push({ text: '\n', collapsible: false });
+        }
+      }
       if (closeCount) items.push(closeCount);
     };
     // Whether an element forms a line/block boundary for rendered whitespace collapsing.
