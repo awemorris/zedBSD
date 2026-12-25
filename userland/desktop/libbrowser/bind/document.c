@@ -67,6 +67,7 @@ static int document_create_processing_instruction(struct vm_realm *realm, vm_val
 static int document_create_made(struct vm_realm *realm, struct dom_document *document, struct dom_node *node, vm_value *result);
 static int document_require(struct vm_realm *realm, const char *operation, unsigned required, unsigned count);
 static void document_utf8_bounded(const struct vm_string *string, char *out, size_t capacity);
+static int document_script_type_classic(const struct vm_string *value, int prefix_text);
 static int document_refuse_data(struct vm_realm *realm, const char *operation, const char *before, const struct vm_string *text, const char *after);
 static int document_last_modified(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *document_color_body(struct dom_document *document);
@@ -499,6 +500,82 @@ bind_run_inline_script(
  * Executes the inline classic text as bind_run_inline_script does, the
  * text starting on line and in column (1-based) of the parser's input.
  */
+/* Tells whether a script type or language value matches a classic JavaScript MIME type essence. */
+static int
+document_script_type_classic(
+	const struct vm_string *value,
+	int prefix_text)
+{
+	static const char *const types[] = {
+		"application/ecmascript",
+		"application/javascript",
+		"application/x-ecmascript",
+		"application/x-javascript",
+		"text/ecmascript",
+		"text/javascript",
+		"text/javascript1.0",
+		"text/javascript1.1",
+		"text/javascript1.2",
+		"text/javascript1.3",
+		"text/javascript1.4",
+		"text/javascript1.5",
+		"text/jscript",
+		"text/livescript",
+		"text/x-ecmascript",
+		"text/x-javascript",
+		NULL
+	};
+	char folded[40];
+	size_t start;
+	size_t end;
+	size_t out_len;
+	size_t index;
+	uint16_t unit;
+
+	/* Strips leading and trailing ASCII whitespace for type attributes (not language). */
+	start = 0;
+	end = value->length;
+	if (!prefix_text) {
+		while (start < end) {
+			unit = vm_string_at(value, start);
+			if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\f' && unit != '\r')
+				break;
+			start++;
+		}
+		while (end > start) {
+			unit = vm_string_at(value, end - 1U);
+			if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\f' && unit != '\r')
+				break;
+			end--;
+		}
+	}
+
+	/* Folds ASCII uppercase letters and prepends "text/" for legacy language attributes. */
+	out_len = 0;
+	if (prefix_text) {
+		memcpy(folded, "text/", 5U);
+		out_len = 5U;
+	}
+	if (end - start + out_len >= sizeof(folded))
+		return 0;
+	for (index = start; index < end; index++) {
+		unit = vm_string_at(value, index);
+		if (unit > 0x7fU)
+			return 0;
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + ('a' - 'A'));
+		folded[out_len++] = (char)unit;
+	}
+	folded[out_len] = '\0';
+
+	/* Matches against the standard JavaScript MIME type essence table. */
+	for (index = 0; types[index] != NULL; index++) {
+		if (strcmp(folded, types[index]) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 int
 bind_run_inline_script_at(
 	struct bind_window *window,
@@ -507,49 +584,59 @@ bind_run_inline_script_at(
 	uint32_t column)
 {
 	struct dom_attribute *attribute;
+	struct dom_attribute *type_attr;
+	struct dom_attribute *lang_attr;
 	struct dom_node *child;
 	struct dom_character_data *data;
 	struct wb_units text;
 	struct bind_script_scope scope;
 	size_t index;
 	int runs;
-	int same;
+	int nomodule;
 	int allowed;
 	int trusted;
 	int status;
 
-	/* Mark parser preparation once, while treating external source as separate loading work. */
-	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-
-	/* The parser gives an SVG script only when it names a file, which is not this text path's work. */
-	if (script->ns == DOM_NS_SVG)
+	/* Already-started scripts do not run again. */
+	if ((script->node.flags & DOM_NODE_SCRIPT_STARTED) != 0)
 		return 0;
 
-	/* Its type attribute may say it is not a classic script. */
-	runs = 1;
+	/* The parser gives an SVG script only when it names a file, which is not this text path's work. */
+	if (script->ns == DOM_NS_SVG) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
+	/* Inspects src, type, language, and nomodule attributes. */
+	type_attr = NULL;
+	lang_attr = NULL;
+	nomodule = 0;
 	for (index = 0; index < script->attribute_count; index++) {
 		attribute = &script->attributes[index];
 		if (attribute->ns != DOM_NS_NONE)
 			continue;
-		same = vm_string_equal_ascii(attribute->name, "src");
-		if (same)
+		if (vm_string_equal_ascii(attribute->name, "src")) {
+			script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 			return 0;
-		same = vm_string_equal_ascii(attribute->name, "type");
-		if (!same || attribute->value->length == 0)
-			continue;
-
-		/* Supported classic MIME names are checked independently before parsing source. */
-		runs = vm_string_equal_ascii(attribute->value, "text/javascript");
-		if (!runs)
-			runs = vm_string_equal_ascii(attribute->value, "application/javascript");
-		if (!runs)
-			runs = vm_string_equal_ascii(attribute->value, "text/ecmascript");
-		if (!runs)
-			runs = vm_string_equal_ascii(attribute->value, "application/ecmascript");
+		}
+		if (vm_string_equal_ascii(attribute->name, "type"))
+			type_attr = attribute;
+		else if (vm_string_equal_ascii(attribute->name, "language"))
+			lang_attr = attribute;
+		else if (vm_string_equal_ascii(attribute->name, "nomodule"))
+			nomodule = 1;
 	}
 
-	/* Modules and nonclassic data do not execute in this child parser subset. */
-	if (!runs)
+	/* Evaluates classic script eligibility per HTML Standard prepare-the-script-element. */
+	runs = 1;
+	if (type_attr != NULL) {
+		if (type_attr->value->length != 0)
+			runs = document_script_type_classic(type_attr->value, 0);
+	} else if (lang_attr != NULL) {
+		if (lang_attr->value->length != 0)
+			runs = document_script_type_classic(lang_attr->value, 1);
+	}
+	if (!runs || nomodule)
 		return 0;
 
 	/* Copy only native text children before script execution can mutate the element. */
@@ -564,11 +651,19 @@ bind_run_inline_script_at(
 			break;
 	}
 
+	/* Empty inline scripts are not marked started so later text insertion can execute them. */
+	if (status != 0 || text.length == 0) {
+		wb_units_release(&text);
+		return status;
+	}
+
+	/* Marks the script started only when it actually prepares to execute. */
+	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+
 	/* The actual child interpreter supplies native document globals and nested insertion writes. */
 	allowed = 1;
 	trusted = 0;
-	if (status == 0)
-		status = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
+	status = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
 	if (status == 0 && allowed)
 		status = bind_window_enter_script(window, script, &scope);
 	if (status == 0 && allowed) {
