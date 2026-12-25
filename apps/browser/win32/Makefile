@@ -277,9 +277,7 @@ MIKUSCAPE_LICENSES = \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	RFC7932-BSD-2-Clause.txt=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
-	$(if $(filter aarch64,$(WIN32_ARCH)),arm_neon-LICENSE.txt=userland/desktop/libmedia/arm_neon-LICENSE) \
-	libwebp-COPYING.txt=userland/desktop/libwebp/libwebp-COPYING \
-	libwebp-PATENTS.txt=userland/desktop/libwebp/libwebp-PATENTS
+	$(if $(filter aarch64,$(WIN32_ARCH)),arm_neon-LICENSE.txt=userland/desktop/libmedia/arm_neon-LICENSE)
 MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
 # What an earlier build of the directory left in share/licenses that the list no longer has (dist removes it).

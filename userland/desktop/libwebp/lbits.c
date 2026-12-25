@@ -41,7 +41,7 @@ webpc_lbits_init(
 }
 
 /*
- * Reads bits (0..WEBPC_LBITS_MAX) bits as RFC 9649's ReadBits(bits): the
+ * Reads bits (0..WEBPC_LBITS_MAX) bits as RFC 9649 section 3.2 has it: the
  * first bit read is bit 0 of the result.
  */
 uint32_t
@@ -56,7 +56,7 @@ webpc_lbits_read(
 	lbits_refill(reader, bits);
 
 	/*
-	 * Procedure referenced: RFC 9649 3.2 (ReadBits: the bits of each byte
+	 * Procedure referenced: RFC 9649 3.2 (the bits of each byte
 	 * from the least significant, the first bit read being bit 0 of the
 	 * result).
 	 *

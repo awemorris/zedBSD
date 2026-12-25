@@ -369,6 +369,7 @@ void layer_frame_done(struct paint_gpu *gpu, int submitted);
 void layer_forget_text(struct paint_gpu *gpu);
 void layer_forget_all(struct paint_gpu *gpu);
 void layer_frame_discard(struct paint_gpu *gpu);
+void layer_discard(struct paint_gpu *gpu, size_t index);
 void layer_frame_reset(struct paint_gpu *gpu);
 VkResult layer_stage(struct paint_gpu *gpu);
 void layer_record(struct paint_gpu *gpu, VkCommandBuffer commands);

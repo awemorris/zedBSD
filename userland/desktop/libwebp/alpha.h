@@ -24,15 +24,15 @@
 
 /*
  * Decodes an ALPH chunk's payload (payload, size bytes: the header byte,
- * then the alpha bitstream; size 0 or 1 is EINVAL, as libwebp has it) into alpha (the caller's width *
- * height bytes, rows top to bottom, width a row; width and height are the
- * image's, each 1..WEBPC_VP8_SIDE_MAX).
+ * then the alpha bitstream; size 0 or 1 is EINVAL, there being no
+ * bitstream) into alpha (the caller's width * height bytes, rows top to
+ * bottom, width a row; width and height are the image's, each
+ * 1..WEBPC_VP8_SIDE_MAX).
  *
  * The header byte (most significant bits first): Rsv (2 bits, ignored),
  * pre-processing P (2 bits, informative, ignored, whatever its value: RFC
- * 9649 lets decoders ignore it; libwebp refuses Rsv not 0 and P above 1,
- * which no encoder writes), filtering method F (2
- * bits), compression method C (2 bits).  C 0: the bitstream is width *
+ * 9649 lets decoders ignore it), filtering method F (2 bits), compression
+ * method C (2 bits).  C 0: the bitstream is width *
  * height raw values (fewer bytes is EINVAL; more are ignored).  C 1: it
  * is a lossless image-stream of width by height pixels
  * (webpc_vp8l_decode_stream), whose green channel is the alpha.  C 2 or 3

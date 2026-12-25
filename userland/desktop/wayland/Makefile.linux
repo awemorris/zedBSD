@@ -5,6 +5,10 @@
 
 # keiland-linux-sync: only userland/desktop/wayland/shot-none.c (the zedBSD Makefile picks shot.c or shot-none.c by ZEDBSD_TEST_SCREEN_CAPTURE)
 # keiland-linux-sync: skip userland/desktop/wayland/shot.c (the zedBSD test images' screen capture, Linux builds shot-none.c)
+# keiland-linux-sync: skip userland/base/libpasskey/os-zedbsd.c (the calls to zedBSD, Linux builds os-linux.c)
+# keiland-linux-sync: skip userland/base/libpasskey/transport-nfc.c (a card reader, Linux builds os-no-card.c)
+# keiland-linux-sync: only userland/base/libpasskey/os-linux.c (the calls to Linux)
+# keiland-linux-sync: only userland/base/libpasskey/os-no-card.c (no card reader is reached on Linux)
 
 # The network display and the RDP headless session (netdisp.c, rdp-headless.c) take their keys and
 # digests from libcrypto, compiled in (its sources.mk; the build copies its <crypto/...>

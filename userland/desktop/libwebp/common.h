@@ -54,8 +54,8 @@
  * those of RFC 9649 (WebP Image Format, November 2024) for the container,
  * the lossless format and the alpha chunk, and of RFC 6386 (VP8 Data
  * Format and Decoding Guide, November 2011) for the lossy format.  Where
- * RFC 6386's narrative and its reference decoder (its section 20) differ,
- * the reference decoder is correct (RFC 6386 section 1).
+ * RFC 6386's narrative and its program listings differ, its section 1 says
+ * which of them holds.
  */
 
 /*
@@ -80,6 +80,12 @@
 
 /* The largest File Size of the RIFF header (RFC 9649 2.4: 2^32 minus 10). */
 #define WEBPC_RIFF_SIZE_MAX		0xfffffff6U
+
+/*
+ * The bytes a lossless stream's header takes: the signature and the 32 bits
+ * after it (RFC 9649 3.4).
+ */
+#define WEBPC_LOSSLESS_PREAMBLE_BYTES	5U
 
 /*
  * The most prefix-code table entries one lossless image (with its
@@ -113,9 +119,9 @@ int webpc_clamp255(int value);
 int32_t webpc_asr(int32_t value, unsigned shift);
 
 /*
- * Wraps value to the 16-bit two's complement range -32768..32767, as RFC
- * 6386's reference decoder stores a coefficient in a short: the result is
- * value plus or minus a multiple of 65536.
+ * Wraps value to the 16-bit two's complement range -32768..32767, the width
+ * a coefficient of the lossy format is held in: the result is value plus or
+ * minus a multiple of 65536.
  */
 int32_t webpc_wrap16(int32_t value);
 

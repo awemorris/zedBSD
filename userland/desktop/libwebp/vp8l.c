@@ -63,7 +63,7 @@ struct vp8l_transform {
 static int decode_body(struct webpc_lbits *reader, unsigned width, unsigned height, uint32_t *pixels, struct vp8l_transform *transforms, unsigned *transform_count);
 
 /* Reads the data of one transform of the given type from the stream. */
-static int read_transform(struct webpc_lbits *reader, unsigned type, unsigned *current_width, unsigned height, struct vp8l_transform *transform);
+static int parse_decorrelation_step(struct webpc_lbits *reader, unsigned type, unsigned *current_width, unsigned height, struct vp8l_transform *transform);
 
 /* Reads the colour table of a colour indexing transform and sums its deltas. */
 static int read_color_table(struct webpc_lbits *reader, struct vp8l_transform *transform, unsigned *current_width);
@@ -90,7 +90,7 @@ webpc_vp8l_read_header(
 	unsigned version;
 
 	/* Refuses a stream too short to hold the header. */
-	if (size < WEBPC_VP8L_HEADER_SIZE)
+	if (size < WEBPC_LOSSLESS_PREAMBLE_BYTES)
 		return ENOBUFS;
 
 	/* Refuses a missing buffer or output that a stream of this size must have. */
@@ -163,8 +163,8 @@ webpc_vp8l_decode(
 
 	/* Decodes the image-stream that follows the header. */
 	error = webpc_vp8l_decode_stream(
-		data + WEBPC_VP8L_HEADER_SIZE,
-		size - WEBPC_VP8L_HEADER_SIZE,
+		data + WEBPC_LOSSLESS_PREAMBLE_BYTES,
+		size - WEBPC_LOSSLESS_PREAMBLE_BYTES,
 		header.width,
 		header.height,
 		array);
@@ -286,7 +286,7 @@ decode_body(
 		(*transform_count)++;
 
 		/* Reads the data of this transform into that record. */
-		error = read_transform(reader, type, &current_width, height, &transforms[index]);
+		error = parse_decorrelation_step(reader, type, &current_width, height, &transforms[index]);
 		if (error != 0)
 			return error;
 	}
@@ -312,7 +312,7 @@ decode_body(
  * allocated, and the caller frees it either way.
  */
 static int
-read_transform(
+parse_decorrelation_step(
 	struct webpc_lbits *reader,
 	unsigned type,
 	unsigned *current_width,
