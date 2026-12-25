@@ -1000,14 +1000,19 @@ load_colour_tables_c0(
 	struct bcm2712_display *display)
 {
 	volatile uint8_t *hvs;
+	uint64_t end;
 	uint32_t table;
 	uint32_t base;
 	uint32_t index;
 	uint32_t value;
 
-	/* The register window must reach the last table. */
-	if (display->base.compositor.size < HVS6_C0_TABLE_BASE + HVS6_C0_TABLE_COUNT * HVS6_C0_TABLE_STRIDE)
+	/* The register window must reach the last table's last coefficient. */
+	end = HVS6_C0_TABLE_BASE + (HVS6_C0_TABLE_COUNT - 1U) * HVS6_C0_TABLE_STRIDE + HVS6_C0_TABLE_COEFFICIENTS + 15U * 4U;
+	if (display->base.compositor.size < end) {
+		kern_logf("hvs6: register window %llx too small for the C0 colour tables, NV12 off\n",
+			  (unsigned long long)display->base.compositor.size);
 		return;
+	}
 	hvs = display->base.compositor.mapped;
 
 	/* What the firmware loaded stays, compared with BT.709. */
