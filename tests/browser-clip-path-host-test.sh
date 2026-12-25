@@ -9,7 +9,7 @@
 set -u
 cd "$(dirname -- "$0")/.."
 root=$(pwd)
-browser=${BROWSER:-$root/build/ws074-host/plain/browser}
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
 font=${FONT:-/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf}
 mkdir -p "$root/build/tmp" || exit 1
 work=${1:-$(mktemp -d "$root/build/tmp/browser-clip-path.XXXXXX")}
