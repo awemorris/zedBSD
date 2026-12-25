@@ -1207,6 +1207,7 @@ struct layout_tree {
 	struct layout_counter *counters;
 	size_t counter_count;
 	size_t counter_capacity;
+	size_t counter_floor;
 	int quote_depth;
 	/* The number the list item built last took (its list-item counter's value), for its marker. */
 	int list_value;
