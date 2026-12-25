@@ -59,8 +59,8 @@
  * one.
  *
  * vm/vm.h includes this file at its end, after vm/gc.h; the bodies are in
- * vm/object.c and vm/core.c.  The two makers of bytecode functions and
- * environments are declared in vm/bytecode.h.
+ * vm/object.c, vm/access.c and vm/core.c.  The two makers of bytecode
+ * functions and environments are declared in vm/bytecode.h.
  */
 
 #ifndef KEILAND_BROWSER_VM_CORE_H
@@ -142,6 +142,12 @@ int vm_property_find_own(const vm_value *object, vm_key key, struct vm_property 
 int vm_property_find(const vm_value *object, vm_key key, struct vm_property *property);
 /* Finds the attributes alone of a property of an object's own, and makes no value made later. */
 int vm_property_own_attributes(const vm_value *object, vm_key key, uint32_t *attributes);
+/*
+ * Reads a property of an object's own as a descriptor, which is empty when
+ * there is none.  The descriptor is the caller's variable; its values are
+ * where they are then, as the one in property above.
+ */
+int vm_property_own_descriptor(const vm_value *object, vm_key key, struct vm_descriptor *descriptor);
 /* Reads a property of an object or of its prototypes as it is kept: a data property's value, the pair of an accessor, or undefined; 0 or a failure. */
 int vm_property_read(const vm_value *object, vm_key key, vm_value *value);
 
@@ -519,6 +525,84 @@ vm_accessor_create(
 
 	/* Succeeded: the caller has the pair. */
 	return vm_accessor_of(made);
+}
+
+/* Reads a property of any value. */
+static __inline int
+vm_get(
+	struct vm_realm *realm,
+	vm_value base,
+	vm_value key,
+	vm_value *result)
+{
+	int status;
+
+	/* A getter runs with base as its this. */
+	status = vm_property_get(realm, &base, key, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the property's value, or undefined. */
+	return 0;
+}
+
+/* Reads a property of base with another value as the this of a getter. */
+static __inline int
+vm_get_receiver(
+	struct vm_realm *realm,
+	vm_value base,
+	vm_value key,
+	vm_value receiver,
+	vm_value *result)
+{
+	int status;
+
+	/* The property is looked for from base on, and read for receiver. */
+	status = vm_property_get_as(realm, &base, key, &receiver, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the property's value, or undefined. */
+	return 0;
+}
+
+/* Reads a method of a value: undefined when it is undefined or null, a TypeError when it is anything else that cannot be called. */
+static __inline int
+vm_get_method(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value key,
+	vm_value *method)
+{
+	int status;
+
+	/* Reads the property and checks what it holds. */
+	status = vm_method_get(realm, &value, key, method);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has a function or undefined. */
+	return 0;
+}
+
+/* Reads an object's own property as a descriptor: 1, 0 when there is none, or a failure. */
+static __inline int
+vm_get_own_descriptor(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_descriptor *descriptor)
+{
+	vm_value owner;
+	int found;
+
+	/* The object is this frame's while it is looked at. */
+	owner = vm_value_cell(object);
+	found = vm_property_own_descriptor(&owner, key, descriptor);
+	if (found < 0)
+		return found;
+
+	/* Succeeded: reports whether the object has the property. */
+	return found;
 }
 #endif
 

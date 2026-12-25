@@ -83,11 +83,11 @@ struct access_descriptor_roots {
 
 static void access_for_in_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void access_for_in_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static int access_string_property(struct vm_realm *realm, struct vm_string *string, vm_value key, vm_value *result, int *found);
+static int access_string_property(struct vm_realm *realm, vm_value string, vm_key key, vm_value *result, int *found);
 static int access_refuse(struct vm_realm *realm, int strict, const char *message);
 static struct vm_object *access_primitive_prototype(struct vm_realm *realm, vm_value value);
-static PORTABLE_NOINLINE struct vm_object *access_string_holder(struct vm_realm *realm, vm_value base, vm_value key);
-static vm_value access_data_property(struct vm_object *object, vm_value key);
+static PORTABLE_NOINLINE struct vm_object *access_string_holder(struct vm_realm *realm, vm_value base, vm_key key);
+static vm_value access_data_property(struct vm_object *object, vm_key key);
 static int access_key_name(struct vm_realm *realm, vm_value key, struct wb_buffer *name, int *named);
 static int access_error_name(struct vm_realm *realm, struct vm_object *error_object, struct wb_buffer *name);
 static int access_constructor_name(struct vm_realm *realm, struct vm_function *constructor, struct wb_buffer *name, int *named);
@@ -131,11 +131,12 @@ static void access_descriptor_trace(struct vm_heap *heap, void *context);
 static int access_descriptor_field(struct vm_realm *realm, vm_value object, unsigned which, uint32_t flag, struct vm_descriptor *descriptor, vm_value *value);
 static int access_descriptor_put(struct vm_realm *realm, struct vm_object *object, unsigned which, vm_value value);
 static void access_read_trace(struct vm_heap *heap, void *context);
-static int access_get_receiver(struct vm_realm *realm, vm_value base, vm_value key, vm_value receiver, vm_value *result);
-static int access_get_plain(vm_value base, vm_value key, vm_value *result);
+static PORTABLE_NOINLINE int access_get_general(struct vm_realm *realm, vm_value base, vm_key key, vm_value *result);
+static int access_get_receiver(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result);
+static int access_get_plain(vm_value base, vm_key key, vm_value *result);
 static int access_has_property(struct vm_realm *realm, struct vm_object *object, vm_value key, int *found);
 static int access_proxy_has(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, int *found);
-static int access_proxy_get(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, vm_value receiver, vm_value *result);
+static int access_proxy_get(struct vm_realm *realm, struct vm_proxy *proxy, vm_key key, const vm_value *receiver, vm_value *result);
 
 /*
  * Appends actual own property keys through realm-aware Proxy handling with complete native ownership.
@@ -393,21 +394,21 @@ vm_is_array(
 }
 
 /*
- * Gets a property of any value: an object's through its chain (calling an
+ * Reads a property of any value: an object's through its chain (calling an
  * accessor's getter), a string's length and characters; reading from
  * undefined or null throws.
  */
 int
-vm_get(
+vm_property_get(
 	struct vm_realm *realm,
-	vm_value base,
-	vm_value key,
+	const vm_value *base,
+	vm_key key,
 	vm_value *result)
 {
 	int status;
 
 	/* Ordinary property access uses its base as the initial receiver. */
-	status = vm_get_receiver(realm, base, key, base, result);
+	status = vm_property_get_as(realm, base, key, base, result);
 	if (status != 0)
 		return status;
 
@@ -416,54 +417,42 @@ vm_get(
 }
 
 /*
- * Gets a property while retaining the receiver through prototypes and Proxy fallback.
- * Explicit roots support direct native callers and getter-driven collection.
+ * Reads a property while retaining the receiver through prototypes and Proxy fallback.
+ * The result may be the slot of the base or of the receiver, so nothing is
+ * written there before both have been read for the last time.
  */
 int
-vm_get_receiver(
+vm_property_get_as(
 	struct vm_realm *realm,
-	vm_value base,
-	vm_value key,
-	vm_value receiver,
+	const vm_value *base,
+	vm_key key,
+	const vm_value *receiver,
 	vm_value *result)
 {
-	struct access_read_roots roots;
+	int is_object;
 	int status;
 
 	/* Count native property recursion independently of interpreter call frames. */
-	*result = VM_VALUE_UNDEFINED;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
+		*result = VM_VALUE_UNDEFINED;
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
 		return status;
 	}
 
-	/* A data property of plain objects calls no script and allocates nothing, so it needs no tracer. */
-	if (vm_value_is_object(base) && access_get_plain(base, key, result))
+	/* A data property of plain objects calls no script and allocates nothing. */
+	is_object = vm_value_is_object(*base);
+	if (is_object && access_get_plain(*base, key, result))
 		return 0;
 
 	/* This native frame owns one property-operation depth until it returns. */
 	realm->property_depth++;
-
-	/* One native tracer retains the complete input graph before a getter can collect. */
-	roots.realm = realm;
-	roots.base = base;
-	roots.key = key;
-	roots.receiver = receiver;
-	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
+	status = access_get_receiver(realm, base, key, receiver, result);
+	realm->property_depth--;
 	if (status != 0) {
-		/* No tracer was acquired, but this attempted property operation still owns one depth count. */
-		realm->property_depth--;
+		/* A failed read has no value. */
+		*result = VM_VALUE_UNDEFINED;
 		return status;
 	}
-
-	/* The original receiver remains rooted through every getter and nested fallback. */
-	status = access_get_receiver(realm, base, key, receiver, result);
-	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
-
-	/* Retire the operation count on both normal and abrupt completion. */
-	realm->property_depth--;
-	if (status != 0)
-		return status;
 
 	/* Succeeded: the result belongs to the completed property access. */
 	return 0;
@@ -634,7 +623,7 @@ static PORTABLE_NOINLINE struct vm_object *
 access_string_holder(
 	struct vm_realm *realm,
 	vm_value base,
-	vm_value key)
+	vm_key key)
 {
 	uint32_t index;
 
@@ -721,6 +710,29 @@ access_get_global_fill(
 	return access_get_global_own(cache, object, receiver, result);
 }
 
+/* Reads a property for an instruction whose entry does not have it, with the base in a slot. */
+static PORTABLE_NOINLINE int
+access_get_general(
+	struct vm_realm *realm,
+	vm_value base,
+	vm_key key,
+	vm_value *result)
+{
+	size_t mark;
+	int status;
+
+	/* A getter or a trap may run. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &base);
+	status = vm_property_get(realm, &base, key, result);
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the property's value, or undefined. */
+	return 0;
+}
+
 /*
  * Gets a property for the get_prop instruction at a word offset of a code
  * unit: the data property an earlier read found, when the receiver and the
@@ -736,7 +748,7 @@ vm_get_cached(
 	struct vm_code *code,
 	uint32_t offset,
 	vm_value base,
-	vm_value key,
+	vm_key key,
 	vm_value *result)
 {
 	struct vm_inline_cache *cache;
@@ -749,7 +761,7 @@ vm_get_cached(
 	if (!vm_value_is_object(base) || realm->property_depth >= ACCESS_RECURSION_MAX) {
 		object = access_string_holder(realm, base, key);
 		if (object == NULL) {
-			status = vm_get(realm, base, key, result);
+			status = access_get_general(realm, base, key, result);
 			return status;
 		}
 	} else {
@@ -777,7 +789,7 @@ vm_get_cached(
 		if (cache->depth == ACCESS_GET_DEPTH_GLOBAL_OWN && access_global_plain(object)) {
 			if (access_get_global_own(cache, object, base, result))
 				return 0;
-			status = vm_get(realm, base, key, result);
+			status = access_get_general(realm, base, key, result);
 			return status;
 		}
 	}
@@ -792,7 +804,7 @@ miss:
 		return 0;
 
 	/* A Proxy, a native view or an accessor is on the chain. */
-	status = vm_get(realm, base, key, result);
+	status = access_get_general(realm, base, key, result);
 	return status;
 }
 
@@ -1171,18 +1183,17 @@ vm_global_ic_flush(
  * a TypeError for anything else that cannot be called.
  */
 int
-vm_get_method(
+vm_method_get(
 	struct vm_realm *realm,
-	vm_value value,
-	vm_value key,
+	const vm_value *value,
+	vm_key key,
 	vm_value *method)
 {
 	int callable;
 	int status;
 
 	/* The property. */
-	*method = VM_VALUE_UNDEFINED;
-	status = vm_get(realm, value, key, method);
+	status = vm_property_get(realm, value, key, method);
 	if (status != 0)
 		return status;
 
@@ -1394,13 +1405,10 @@ int
 vm_delete(
 	struct vm_realm *realm,
 	vm_value base,
-	vm_value key,
+	vm_key key,
 	int strict,
 	vm_value *result)
 {
-	struct vm_object *object;
-	struct vm_string *string;
-	vm_value ignored;
 	int is_string;
 	int is_object;
 	int found;
@@ -1420,8 +1428,7 @@ vm_delete(
 		is_string = vm_value_is_string(base);
 		found = 0;
 		if (is_string) {
-			string = (struct vm_string *)vm_value_as_cell(base);
-			status = access_string_property(realm, string, key, &ignored, &found);
+			status = access_string_property(realm, base, key, result, &found);
 			if (status != 0)
 				return status;
 		}
@@ -1438,8 +1445,7 @@ vm_delete(
 	}
 
 	/* An object's own property, unless it is not configurable. */
-	object = (struct vm_object *)vm_value_as_cell(base);
-	status = vm_delete_property(realm, object, key, &deleted);
+	status = vm_delete_property(realm, vm_object_of(base), key, &deleted);
 	if (status != 0)
 		return status;
 	if (!deleted) {
@@ -2282,7 +2288,7 @@ access_descriptor_of(
 	descriptor->attributes = property->attributes & (VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	descriptor->has = VM_HAS_ENUMERABLE | VM_HAS_CONFIGURABLE;
 	if ((property->attributes & VM_PROPERTY_ACCESSOR) != 0U) {
-		accessor = (struct vm_accessor *)vm_value_as_cell(*property->value);
+		accessor = vm_accessor_of(*property->value);
 		descriptor->getter = accessor->getter;
 		descriptor->setter = accessor->setter;
 		descriptor->has |= VM_HAS_GET | VM_HAS_SET;
@@ -2295,12 +2301,12 @@ access_descriptor_of(
 
 /*
  * Reads an object's own property as a descriptor; reports whether it has
- * one.
+ * one, or a failure as vm_property_find_own does.
  */
 int
-vm_get_own_descriptor(
-	struct vm_object *object,
-	vm_value key,
+vm_property_own_descriptor(
+	const vm_value *object,
+	vm_key key,
 	struct vm_descriptor *descriptor)
 {
 	struct vm_property property;
@@ -2308,7 +2314,7 @@ vm_get_own_descriptor(
 
 	/* The own property. */
 	memset(descriptor, 0, sizeof(*descriptor));
-	found = vm_object_get_own(object, key, &property);
+	found = vm_property_find_own(object, key, &property);
 	if (found < 0)
 		return found;
 
@@ -3193,39 +3199,39 @@ access_for_in_finalize(
 	wb_vector_release(&state->visited);
 }
 
-/* Reads a string's own property: its length, or a character by index; found says whether it has the key. */
+/* Reads a string's own property: its length, or a character by index; found says whether it has the key, and only then is there a result. */
 static int
 access_string_property(
 	struct vm_realm *realm,
-	struct vm_string *string,
-	vm_value key,
+	vm_value string,
+	vm_key key,
 	vm_value *result,
 	int *found)
 {
-	struct vm_string *character;
-	vm_value length_key;
+	const struct vm_text *text;
+	vm_key length_key;
 	uint32_t index;
 	uint16_t unit;
 	int is_index;
+	int error;
 
 	/* The length (the heap's common key). */
 	*found = 0;
-	*result = VM_VALUE_UNDEFINED;
+	text = vm_text_of(string);
 	length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
 	if (key == length_key) {
-		*result = vm_value_int32((int32_t)string->length);
+		*result = vm_value_int32((int32_t)vm_text_length(text));
 		*found = 1;
 		return 0;
 	}
 
 	/* A character is a one-unit string. */
 	is_index = vm_value_is_array_index(key, &index);
-	if (is_index && index < string->length) {
-		unit = vm_string_at(string, index);
-		character = vm_string_from_unit(realm->heap, unit);
-		if (character == NULL)
-			return ENOMEM;
-		*result = vm_value_cell(character);
+	if (is_index && index < vm_text_length(text)) {
+		unit = vm_text_at(text, index);
+		error = vm_string_new_unit(realm->heap, unit, result);
+		if (error != 0)
+			return error;
 		*found = 1;
 	}
 
@@ -4056,7 +4062,7 @@ access_append_units(
 static vm_value
 access_data_property(
 	struct vm_object *object,
-	vm_value key)
+	vm_key key)
 {
 	struct vm_property property;
 	struct vm_object *holder;
@@ -4097,7 +4103,7 @@ access_data_property(
 static int
 access_get_plain(
 	vm_value base,
-	vm_value key,
+	vm_key key,
 	vm_value *result)
 {
 	struct vm_property property;
@@ -4130,18 +4136,20 @@ access_get_plain(
 	return 1;
 }
 
-/* Looks up a value using the receiver established by the original access operation. */
+/* Looks up a value using the receiver established by the original access operation; every input is a slot, which the result may be too. */
 static int
 access_get_receiver(
 	struct vm_realm *realm,
-	vm_value base,
-	vm_value key,
-	vm_value receiver,
+	const vm_value *base,
+	vm_key key,
+	const vm_value *receiver,
 	vm_value *result)
 {
 	struct vm_property property;
-	struct vm_accessor *accessor;
 	struct vm_object *holder;
+	vm_value owner;
+	vm_value callee;
+	size_t mark;
 	int is_object;
 	int is_string;
 	int found;
@@ -4149,16 +4157,15 @@ access_get_receiver(
 	int status;
 
 	/* undefined and null have no properties. */
-	*result = VM_VALUE_UNDEFINED;
-	if (base == VM_VALUE_UNDEFINED || base == VM_VALUE_NULL) {
-		status = vm_throw_nullish_access(realm, base, key, 0);
+	if (*base == VM_VALUE_UNDEFINED || *base == VM_VALUE_NULL) {
+		status = vm_throw_nullish_access(realm, *base, key, 0);
 		return status;
 	}
 
 	/* A string's own length and characters. */
-	is_string = vm_value_is_string(base);
+	is_string = vm_value_is_string(*base);
 	if (is_string) {
-		status = access_string_property(realm, (struct vm_string *)vm_value_as_cell(base), key, result, &found);
+		status = access_string_property(realm, *base, key, result, &found);
 		if (status != 0)
 			return status;
 		if (found)
@@ -4166,67 +4173,77 @@ access_get_receiver(
 	}
 
 	/* An object's chain, or a primitive's prototype's (the realm has none before its built-ins). */
-	is_object = vm_value_is_object(base);
-	holder = NULL;
+	is_object = vm_value_is_object(*base);
 	if (is_object) {
-		holder = (struct vm_object *)vm_value_as_cell(base);
+		owner = *base;
 	} else {
-		holder = access_primitive_prototype(realm, base);
+		owner = vm_value_cell(access_primitive_prototype(realm, *base));
 	}
 
-	/* Nothing to look in. */
-	if (holder == NULL)
-		return 0;
+	/* The object the lookup is at is read again after each step, and a getter outlives its property. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &owner);
+	vm_pin_local(realm->heap, &callee);
 
 	/* Walk ordinary descriptors until a realm-aware Proxy needs its actual Get operation. */
+	status = 0;
 	found = 0;
-	while (holder != NULL) {
+	while (owner != VM_VALUE_EMPTY) {
+		holder = vm_object_of(owner);
 		if (holder->kind == VM_KIND_PROXY) {
+			/* A Proxy owns the rest of the property lookup. */
 			status = access_proxy_get(realm, (struct vm_proxy *)holder, key, receiver, result);
-			if (status != 0)
-				return status;
-
-			/* Succeeded: a Proxy owns the rest of the property lookup. */
-			return 0;
+			goto cleanup;
 		}
 
 		/* An ordinary or native own property; a value made later is made, which may run the built-ins written in the language (no page script) and collect. */
-		found = vm_object_get_own(holder, key, &property);
-		if (found < 0)
-			return vm_lookup_status(found);
+		found = vm_property_find_own(&owner, key, &property);
+		if (found < 0) {
+			status = vm_lookup_status(found);
+			goto cleanup;
+		}
+
+		/* The nearest object of the chain that has the key answers. */
 		if (found)
 			break;
 
 		/* A typed array answers canonical numeric keys itself: an invalid index is undefined, with no prototype lookup. */
+		holder = vm_object_of(owner);
 		status = vm_object_lookup_ends(holder, key, &ends);
 		if (status != 0)
-			return status;
+			goto cleanup;
 		if (ends)
-			return 0;
-		holder = holder->prototype;
+			break;
+		owner = vm_value_cell(holder->prototype);
 	}
 
-	/* A missing descriptor follows the absence path after errors have been excluded. */
-	if (!found)
-		return 0;
+	/* A missing property reads undefined. */
+	if (!found) {
+		*result = VM_VALUE_UNDEFINED;
+		goto cleanup;
+	}
 
 	/* A data property's value. */
 	if ((property.attributes & VM_PROPERTY_ACCESSOR) == 0U) {
 		*result = *property.value;
-		return 0;
+		goto cleanup;
 	}
 
 	/* An accessor's getter, called with the original receiver as this (no getter reads undefined). */
-	accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
-	if (accessor->getter == VM_VALUE_UNDEFINED)
-		return 0;
-	if (access_fixed_getter(accessor->getter, receiver, result))
-		return 0;
-	status = vm_call(realm, accessor->getter, receiver, NULL, 0, result);
+	callee = vm_accessor_of(*property.value)->getter;
+	if (callee == VM_VALUE_UNDEFINED) {
+		*result = VM_VALUE_UNDEFINED;
+	} else if (!access_fixed_getter(callee, *receiver, result)) {
+		status = vm_function_call(realm, &callee, receiver, NULL, 0, result);
+	}
+
+cleanup:
+	/* The value read is in the caller's slot. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the getter's result. */
+	/* Succeeded: the property's value, or the getter's result. */
 	return 0;
 }
 
@@ -4235,23 +4252,20 @@ static int
 access_proxy_get(
 	struct vm_realm *realm,
 	struct vm_proxy *proxy,
-	vm_value key,
-	vm_value receiver,
+	vm_key key,
+	const vm_value *receiver,
 	vm_value *result)
 {
-	struct vm_cell *roots[8];
 	struct vm_descriptor descriptor;
 	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
-	vm_value trap_key;
 	vm_value args[3];
 	vm_value produced;
-	vm_value method_key;
+	vm_key method_key;
 	unsigned index;
-	unsigned registered;
-	int is_cell;
+	size_t mark;
 	int is_symbol;
 	int found;
 	int equal;
@@ -4260,35 +4274,16 @@ access_proxy_get(
 	/* Snapshot target and handler before any script can revoke the Proxy. */
 	target = proxy->target;
 	handler = proxy->handler;
-	roots[0] = NULL;
-	if (realm->managed)
-		roots[0] = &realm->cell;
-	roots[1] = &proxy->object.cell;
-	roots[2] = NULL;
-	is_cell = vm_value_is_cell(target);
-	if (is_cell)
-		roots[2] = vm_value_as_cell(target);
-	roots[3] = NULL;
-	is_cell = vm_value_is_cell(handler);
-	if (is_cell)
-		roots[3] = vm_value_as_cell(handler);
-	roots[4] = NULL;
-	is_cell = vm_value_is_cell(receiver);
-	if (is_cell)
-		roots[4] = vm_value_as_cell(receiver);
-	roots[5] = NULL;
-	is_cell = vm_value_is_cell(key);
-	if (is_cell)
-		roots[5] = vm_value_as_cell(key);
-	roots[6] = NULL;
-	roots[7] = NULL;
-	registered = 0;
-	for (index = 0; index < 8U; index++) {
-		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &handler);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &produced);
+	memset(&descriptor, 0, sizeof(descriptor));
+	vm_pin_descriptor(realm->heap, &descriptor);
+	for (index = 0; index < 3U; index++)
+		args[index] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, args, 3U);
 
 	/* A revoked Proxy fails before consulting the handler. */
 	if (target == VM_VALUE_NULL) {
@@ -4304,39 +4299,33 @@ access_proxy_get(
 	}
 
 	/* Resolve the current get trap through ordinary method lookup. */
-	status = vm_get_method(realm, handler, method_key, &method);
+	status = vm_method_get(realm, &handler, method_key, &method);
 	if (status != 0)
 		goto cleanup;
 	if (method == VM_VALUE_UNDEFINED) {
-		status = vm_get_receiver(realm, target, key, receiver, result);
+		status = vm_property_get_as(realm, &target, key, receiver, result);
 		goto cleanup;
 	}
 
-	/* A trap getter may have returned a function retained only by this native frame. */
-	roots[6] = vm_value_as_cell(method);
-	trap_key = key;
+	/* The trap sees an internal integer key as the string it is. */
+	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
 		status = vm_to_string(realm, key, &string);
 		if (status != 0)
 			goto cleanup;
-		trap_key = vm_value_cell(string);
-		roots[5] = &string->cell;
+		args[1] = vm_value_cell(string);
 	}
 
 	/* A property trap receives the actual target, a string or symbol key, and the original receiver. */
 	args[0] = target;
-	args[1] = trap_key;
-	args[2] = receiver;
-	status = vm_call(realm, method, handler, args, 3, &produced);
+	args[2] = *receiver;
+	status = vm_function_call(realm, &method, &handler, args, 3, &produced);
 	if (status != 0)
 		goto cleanup;
-	is_cell = vm_value_is_cell(produced);
-	if (is_cell)
-		roots[7] = vm_value_as_cell(produced);
 
 	/* Invariants use the original target even if the trap revoked its Proxy. */
-	status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(target), key, &descriptor, &found);
+	status = vm_get_own_property(realm, vm_object_of(target), key, &descriptor, &found);
 	if (status != 0)
 		goto cleanup;
 
@@ -4364,13 +4353,8 @@ access_proxy_get(
 	status = 0;
 
 cleanup:
-	/* Keep no registrations referring to expired C stack slots. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve an abrupt outcome after releasing this frame's ownership. */
+	/* Nothing of the operation is read any more. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 

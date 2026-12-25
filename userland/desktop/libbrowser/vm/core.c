@@ -7,7 +7,8 @@
 
 /*
  * The calls C code makes on values it holds in slots (vm/core.h), as far as
- * their bodies are not in the files of what they work on (vm/object.c).
+ * their bodies are not in the files of what they work on (vm/object.c and
+ * vm/access.c).
  *
  * Each reads what it needs from its inputs' slots and hands the values on,
  * so that a result in the slot of an input takes nothing from the call: the
@@ -17,71 +18,6 @@
 #include "vm/bytecode.h"
 
 #include <errno.h>
-
-/*
- * Reads a property of any value.
- */
-int
-vm_property_get(
-	struct vm_realm *realm,
-	const vm_value *base,
-	vm_key key,
-	vm_value *result)
-{
-	int status;
-
-	/* A getter runs with base as its this. */
-	status = vm_get(realm, *base, key, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has the property's value, or undefined. */
-	return 0;
-}
-
-/*
- * Reads a property of base with another value as the this of a getter.
- */
-int
-vm_property_get_as(
-	struct vm_realm *realm,
-	const vm_value *base,
-	vm_key key,
-	const vm_value *receiver,
-	vm_value *result)
-{
-	int status;
-
-	/* The property is looked for from base on, and read for receiver. */
-	status = vm_get_receiver(realm, *base, key, *receiver, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has the property's value, or undefined. */
-	return 0;
-}
-
-/*
- * Reads a method of a value: undefined when it is undefined or null, a
- * TypeError when it is anything else that cannot be called.
- */
-int
-vm_method_get(
-	struct vm_realm *realm,
-	const vm_value *value,
-	vm_key key,
-	vm_value *method)
-{
-	int status;
-
-	/* Reads the property and checks what it holds. */
-	status = vm_get_method(realm, *value, key, method);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has a function or undefined. */
-	return 0;
-}
 
 /*
  * Writes a property of any value as a sloppy assignment does.
