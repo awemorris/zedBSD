@@ -22499,7 +22499,7 @@ cascade_apply(
 		    cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_OPACITY:
-		style->opacity = value->number;
+		style->opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_BACKDROP_FILTER:
 		cascade_filters(engine, style, value, &style->backdrop_filters, &style->backdrop_filter_count);
@@ -22559,10 +22559,10 @@ cascade_apply(
 		}
 		break;
 	case CSS_PROP_FILL_OPACITY:
-		style->fill_opacity = value->number;
+		style->fill_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_STROKE_OPACITY:
-		style->stroke_opacity = value->number;
+		style->stroke_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_STROKE_MITERLIMIT:
 		style->stroke_miterlimit = value->number;
@@ -22571,13 +22571,13 @@ cascade_apply(
 		style->stop_color = value->color;
 		break;
 	case CSS_PROP_STOP_OPACITY:
-		style->stop_opacity = value->number;
+		style->stop_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_FLOOD_COLOR:
 		style->flood_color = value->color;
 		break;
 	case CSS_PROP_FLOOD_OPACITY:
-		style->flood_opacity = value->number;
+		style->flood_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_LIGHTING_COLOR:
 		style->lighting_color = value->color;
@@ -24488,8 +24488,12 @@ cascade_animation_opacity(
 			if (frame->declarations[declaration].property != CSS_PROP_OPACITY || cascade_animation_held(engine, style, CSS_PROP_OPACITY))
 				continue;
 			given = 1;
-			*scratch = *style;
-			cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
+			if (frame->declarations[declaration].value.kind == CSS_VALUE_NUMBER) {
+				scratch->opacity = frame->declarations[declaration].value.number;
+			} else {
+				*scratch = *style;
+				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
+			}
 			if (cascade_animation_composite(animation, frame) != 0)
 				scratch->opacity += style->opacity;
 			if (frame->offset <= progress && frame->offset >= from_offset) {
