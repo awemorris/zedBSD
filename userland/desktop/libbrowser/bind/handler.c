@@ -1189,7 +1189,6 @@ handler_compile(
 	vm_value *handler)
 {
 	static const char head[] = "(function (";
-	static const char head_named[] = "(function on";
 	static const char tail[] = ") {\n";
 	static const char suffix[] = "\n})";
 	const char *parameters;
@@ -1218,9 +1217,11 @@ handler_compile(
 	if (!allowed)
 		return 0;
 
-	/* The parameters the target's handler is called with: SVG elements use evt, HTML elements use event. */
+	/* The parameters the target's handler is called with: an SVG element's names its event evt. */
 	is_svg = node != NULL && node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG;
-	parameters = is_svg ? "evt" : "event";
+	parameters = "event";
+	if (is_svg)
+		parameters = "evt";
 	if (node == NULL && vm_string_equal_ascii(type, "error"))
 		parameters = "event, source, lineno, colno, error";
 
@@ -1228,17 +1229,8 @@ handler_compile(
 	*handler = VM_VALUE_NULL;
 	wb_units_init(&units);
 	status = 0;
-	if (is_svg) {
-		for (index = 0; status == 0 && head_named[index] != '\0'; index++)
-			status = wb_units_append_code_point(&units, (unsigned char)head_named[index]);
-		for (index = 0; status == 0 && index < type->length; index++)
-			status = wb_units_append_code_point(&units, handler_lower_unit(vm_string_at(type, index)));
-		if (status == 0)
-			status = wb_units_append_code_point(&units, '(');
-	} else {
-		for (index = 0; status == 0 && head[index] != '\0'; index++)
-			status = wb_units_append_code_point(&units, (unsigned char)head[index]);
-	}
+	for (index = 0; status == 0 && head[index] != '\0'; index++)
+		status = wb_units_append_code_point(&units, (unsigned char)head[index]);
 	for (index = 0; status == 0 && parameters[index] != '\0'; index++)
 		status = wb_units_append_code_point(&units, (unsigned char)parameters[index]);
 	for (index = 0; status == 0 && tail[index] != '\0'; index++)

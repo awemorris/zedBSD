@@ -1120,6 +1120,12 @@ computed_pseudo_of(
 	for (index = 0; index < length; index++)
 		units[index] = vm_string_at(string, index);
 
+	/* The pseudo-element's name is ASCII case-insensitive; what is in its parentheses is not. */
+	for (index = 0; index < length && units[index] != '('; index++) {
+		if (units[index] >= 'A' && units[index] <= 'Z')
+			units[index] = (uint16_t)(units[index] + ('a' - 'A'));
+	}
+
 	/* Single-colon form accepts only the four legacy CSS2 pseudo-elements. */
 	if (length < 2U || units[1] != ':') {
 		if (length == 6U && computed_units_ascii(units + 1U, 5U, "after"))
@@ -1133,18 +1139,14 @@ computed_pseudo_of(
 		return -1;
 	}
 
-	/* Reads the double-colon pseudo-element name in ASCII lowercase. */
+	/* Reads the double-colon pseudo-element name. */
 	index = 2U;
 	used = 0;
 	while (index < length && units[index] != '(' && used < sizeof(word) - 1U) {
 		ch = units[index];
-		if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-') {
-			word[used++] = (char)ch;
-		} else if (ch >= 'A' && ch <= 'Z') {
-			word[used++] = (char)(ch + ('a' - 'A'));
-		} else {
+		if (!(ch >= 'a' && ch <= 'z') && !(ch >= '0' && ch <= '9') && ch != '-')
 			return -1;
-		}
+		word[used++] = (char)ch;
 		index++;
 	}
 	word[used] = '\0';
@@ -1176,7 +1178,14 @@ computed_pseudo_of(
 		return -1;
 	}
 
-	/* Functional pseudo-elements are view-transition selectors with a name. */
+	/* The functional ones known but not told apart here, with something in their parentheses. */
+	if (strcmp(word, "highlight") == 0 || strcmp(word, "picker") == 0 || strcmp(word, "scroll-button") == 0) {
+		if (length < index + 3U || units[index] != '(' || units[length - 1U] != ')')
+			return -1;
+		return 0;
+	}
+
+	/* The other functional pseudo-elements are view-transition selectors with a name. */
 	pseudo = 0;
 	if (strcmp(word, "view-transition-group") == 0)
 		pseudo = CSS_PSEUDO_ELEMENT_VT_GROUP;

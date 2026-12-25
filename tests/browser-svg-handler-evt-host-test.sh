@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks that SVG element event handler content attributes compile with
-# parameter name `evt` and `function on<type>(evt) { ... }` toString(), while
-# resolving `event` via window.event and leaving HTML element handlers unchanged
+# parameter name `evt`, while resolving `event` via window.event, keeping the
+# attribute's name the element's own and leaving HTML element handlers unchanged
 # (HTML Standard section 8.1.7.1.1, SVG 2 section 15.5).
 # Last line: browser-svg-handler-evt-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-handler-evt-host-test.sh [WORK_DIR]
@@ -20,13 +20,18 @@ cat > "$work/test.html" <<'HTML'
 const C = (...a) => console.log('CHK', ...a);
 const H = h => { const d = document.createElement('div'); d.innerHTML = h; document.body.append(d); return d; };
 
-// SVG element handler: evt parameter, window.event accessible, toString starts with "function onclick(evt) {"
-const sv = H('<svg><g onclick="console.log(\'CHK\',\'svg\',typeof evt,typeof event,evt===event,arguments.callee.toString().split(\'\\n\')[0])"></g></svg>').querySelector('g');
+// SVG element handler: evt parameter, window.event accessible
+const sv = H('<svg><g onclick="console.log(\'CHK\',\'svg\',typeof evt,typeof event,evt===event)"></g></svg>').querySelector('g');
 sv.dispatchEvent(new Event('click'));
 
 // HTML element handler: event parameter unchanged, evt is undefined
-const ht = H('<div onclick="console.log(\'CHK\',\'html\',typeof evt,typeof event,arguments.callee.toString().split(\'\\n\')[0])"></div>').firstChild;
+const ht = H('<div onclick="console.log(\'CHK\',\'html\',typeof evt,typeof event)"></div>').firstChild;
 ht.dispatchEvent(new Event('click'));
+
+// The attribute's name inside the handler is the element's own property, which it may clear.
+const sn = H('<svg><g onclick="onclick=null"></g></svg>').querySelector('g');
+sn.dispatchEvent(new Event('click'));
+C('name', String(sn.onclick));
 </script>
 HTML
 
@@ -46,8 +51,9 @@ with open(sys.argv[1], 'r', encoding='utf-8', errors='replace') as f:
 			got.append(line[i:].strip())
 
 want = [
-	'CHK svg object object true function onclick(evt) {',
-	'CHK html undefined object function (event) {',
+	'CHK svg object object true',
+	'CHK html undefined object',
+	'CHK name null',
 ]
 if got == want:
 	sys.exit(0)
