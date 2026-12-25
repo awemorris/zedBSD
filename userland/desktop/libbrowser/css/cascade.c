@@ -1284,6 +1284,10 @@ static int cascade_presentational(struct css_engine *engine, struct dom_element 
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_pixel_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_cellspacing(struct wb_units *units, const struct vm_string *value);
+static int cascade_parse_table_border(const struct vm_string *value);
+static int cascade_table_has_bordercolor(const struct dom_element *table);
+static int cascade_hint_uint(struct wb_units *units, const char *property, unsigned int number);
 static int cascade_hint_font_size(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_hr_size(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_pixels(const struct vm_string *value);
@@ -9034,6 +9038,9 @@ cascade_presentational(
 	int row;
 	int row_group;
 	int font;
+	int img;
+	int border_w;
+	int has_color;
 	int visited;
 	const struct vm_string *svg_values[CASCADE_SVG_HINT_COUNT];
 	size_t index;
@@ -9052,6 +9059,7 @@ cascade_presentational(
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TBODY) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TFOOT);
 	font = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FONT);
+	img = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
 
 	/* The embedded content whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
 	dimension = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) ||
@@ -9076,30 +9084,64 @@ cascade_presentational(
 			error = cascade_hint_length(&units, "height", value);
 	}
 
-	/* cellspacing becomes the table's border spacing. */
+	/* cellspacing becomes the table's border spacing when it parses as a non-negative integer. */
 	if (error == 0 && table) {
 		value = dom_attribute_ascii(element, "cellspacing");
 		if (value != NULL)
-			error = cascade_hint_length(&units, "border-spacing", value);
+			error = cascade_hint_cellspacing(&units, value);
 	}
 
-	/* cellpadding on a table sets the padding of its own cells, not those of nested tables. */
+	/* bordercolor on a table sets its border color and switches legacy borders to solid. */
+	if (error == 0 && table) {
+		value = dom_attribute_ascii(element, "bordercolor");
+		if (value != NULL && value->length > 0U)
+			error = cascade_hint_color(&units, "border-color", value);
+	}
+
+	/* cellpadding and border on a table map onto its own cells, not those of nested tables. */
 	if (error == 0 && cell) {
 		owner_table = cascade_cell_table(element);
 		if (owner_table != NULL) {
 			value = dom_attribute_ascii(owner_table, "cellpadding");
 			if (value != NULL)
 				error = cascade_hint_pixel_length(&units, "padding", value);
+			if (error == 0) {
+				border_w = cascade_parse_table_border(dom_attribute_ascii(owner_table, "border"));
+				if (border_w > 0) {
+					has_color = cascade_table_has_bordercolor(owner_table);
+					if (has_color)
+						error = cascade_hint_ascii(&units, "border-width:1px;border-style:solid;border-color:inherit;");
+					else
+						error = cascade_hint_ascii(&units, "border-width:1px;border-style:inset;border-color:inherit;");
+				}
+			}
 		}
 	}
 
-	/* border is the width of the table's border: a pixel when it gives no number. */
+	/* border on a table sets its border width and outset (or solid with bordercolor) style when positive. */
 	if (error == 0 && table) {
+		border_w = cascade_parse_table_border(dom_attribute_ascii(element, "border"));
+		if (border_w > 0) {
+			has_color = cascade_table_has_bordercolor(element);
+			error = cascade_hint_uint(&units, "border-width", (unsigned int)border_w);
+			if (error == 0) {
+				if (has_color)
+					error = cascade_hint_ascii(&units, "border-style:solid;");
+				else
+					error = cascade_hint_ascii(&units, "border-style:outset;");
+			}
+		} else if (border_w == 0) {
+			error = cascade_hint_ascii(&units, "border-width:0px;");
+		}
+	}
+
+	/* border on an img sets solid borders with the parsed pixel width (0px when empty or invalid). */
+	if (error == 0 && img) {
 		value = dom_attribute_ascii(element, "border");
 		if (value != NULL) {
-			error = cascade_hint_ascii(&units, "border-width:1px;");
+			error = cascade_hint_ascii(&units, "border-width:0px;border-style:solid;");
 			if (error == 0)
-				error = cascade_hint_length(&units, "border-width", value);
+				error = cascade_hint_pixel_length(&units, "border-width", value);
 		}
 	}
 
@@ -9809,6 +9851,161 @@ cascade_hint_pixel_length(
 
 	/* Reports whether the declaration was written. */
 	return error;
+}
+
+/* Appends a pixel-length declaration from a non-negative integer value. */
+static int
+cascade_hint_uint(
+	struct wb_units *units,
+	const char *property,
+	unsigned int number)
+{
+	char digits[32];
+	size_t count;
+	int error;
+
+	/* Formats the integer into base-ten ASCII digits. */
+	count = 0;
+	do {
+		digits[count] = (char)('0' + (number % 10U));
+		number /= 10U;
+		count++;
+	} while (number > 0U && count < sizeof(digits));
+
+	/* Emits the property name, digits in big-endian order, and px unit. */
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	while (count > 0U && error == 0) {
+		count--;
+		error = wb_units_append_code_point(units, (uint16_t)digits[count]);
+	}
+	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
+
+	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/*
+ * Appends border-spacing from a table's cellspacing attribute: accepts only
+ * optional ASCII whitespace around base-ten digits (no sign, fraction, or unit).
+ */
+static int
+cascade_hint_cellspacing(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (!cascade_hint_white(unit))
+			break;
+		index++;
+	}
+
+	/* Collects base-ten digits; rejects empty or signed values. */
+	first = index;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		index++;
+	}
+	last = index;
+	if (last == first)
+		return 0;
+
+	/* Rejects trailing non-whitespace characters such as decimals or units. */
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (!cascade_hint_white(unit))
+			return 0;
+		index++;
+	}
+
+	/* Writes the border-spacing declaration in pixels. */
+	error = cascade_hint_ascii(units, "border-spacing:");
+	for (index = first; index < last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
+
+	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/*
+ * Parses a table's border attribute as an HTML non-negative pixel integer:
+ * returns -1 when absent, 1 when present without leading digits (empty,
+ * negative, or non-numeric), and the parsed non-negative integer otherwise.
+ */
+static int
+cascade_parse_table_border(
+	const struct vm_string *value)
+{
+	size_t index;
+	uint16_t unit;
+	unsigned int number;
+	int digits;
+
+	/* Absent attribute produces no border hint. */
+	if (value == NULL)
+		return -1;
+
+	/* Skips leading ASCII whitespace and an optional plus sign. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (!cascade_hint_white(unit))
+			break;
+		index++;
+	}
+	if (index < value->length && vm_string_at(value, index) == '+')
+		index++;
+
+	/* Collects leading base-ten digits, saturating at a safe pixel bound. */
+	number = 0;
+	digits = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (number < 1000000U)
+			number = number * 10U + (unsigned int)(unit - '0');
+		index++;
+	}
+
+	/* Present without digits defaults to 1px. */
+	if (!digits)
+		return 1;
+
+	/* Succeeded: reports the parsed pixel width. */
+	return (int)number;
+}
+
+/* Reports whether a table carries a non-empty bordercolor attribute. */
+static int
+cascade_table_has_bordercolor(
+	const struct dom_element *table)
+{
+	const struct vm_string *value;
+
+	/* Reads the bordercolor attribute; empty values do not activate solid borders. */
+	value = dom_attribute_ascii(table, "bordercolor");
+	if (value == NULL || value->length == 0U)
+		return 0;
+
+	/* Succeeded: non-empty bordercolor is present. */
+	return 1;
 }
 
 /* Appends a font-size keyword declaration parsed from a legacy <font size> attribute. */
@@ -19856,7 +20053,7 @@ cascade_share_hint_named(
 	const struct dom_attribute *attribute)
 {
 	static const char *const names[] = {
-		"width", "height", "border", "cellspacing", "cellpadding", "align", "valign",
+		"width", "height", "border", "bordercolor", "cellspacing", "cellpadding", "align", "valign",
 		"bgcolor", "color", "clear", "nowrap", "size", "face", "type", "noshade",
 		"text", "background", "link", "vlink", "alink",
 		"topmargin", "leftmargin", "marginwidth", "marginheight"
@@ -31771,7 +31968,10 @@ cascade_attribute_reaches(
 		return 1;
 	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
 		return 1;
-	if (element->tag == DOM_TAG_TABLE && vm_string_equal_ascii(attribute, "cellpadding"))
+	if (element->tag == DOM_TAG_TABLE &&
+	    (vm_string_equal_ascii(attribute, "cellpadding") ||
+	     vm_string_equal_ascii(attribute, "border") ||
+	     vm_string_equal_ascii(attribute, "bordercolor")))
 		return 1;
 	if (element->tag == DOM_TAG_SELECT && (vm_string_equal_ascii(attribute, "size") || vm_string_equal_ascii(attribute, "multiple")))
 		return 1;
