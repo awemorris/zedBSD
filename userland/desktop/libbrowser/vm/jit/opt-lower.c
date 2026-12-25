@@ -77,6 +77,7 @@ static void opt_lower_block(struct opt_lower *lower, uint32_t block);
 static void opt_lower_node(struct opt_lower *lower, uint32_t block, uint32_t node);
 static void opt_lower_generic(struct opt_lower *lower, const struct vm_jit_ir_node *made);
 static void opt_lower_step(struct opt_lower *lower, uint32_t pc);
+static void opt_lower_spend_budget(struct opt_lower *lower);
 static void opt_lower_typed(struct opt_lower *lower, uint32_t node, const struct vm_jit_typed *typed);
 static void opt_lower_loop(struct opt_lower *lower, uint32_t node);
 static void opt_lower_branch(struct opt_lower *lower, uint32_t block, uint32_t node);
@@ -462,6 +463,7 @@ opt_lower_node(
 {
 	const struct vm_jit_ir_node *made;
 	const struct vm_jit_typed *typed;
+	size_t start;
 
 	/* A typed operation, whatever its op. */
 	made = &lower->graph->nodes[node];
@@ -500,7 +502,15 @@ opt_lower_node(
 		break;
 	case VM_JIT_IR_CALL:
 	case VM_JIT_IR_CONSTRUCT:
-		/* A callee in a frame of its own leaves by the exit with RET, which goes on in its code. */
+		/*
+		 * A callee in a frame of its own leaves by the exit with RET,
+		 * which goes on in its code.  The caller goes on after it in
+		 * its baseline code, so its budget is spent first: the next
+		 * loop's head it comes to enters a version again.
+		 */
+		start = opt_lower_open(lower);
+		opt_lower_spend_budget(lower);
+		opt_lower_close(lower, start);
 		opt_lower_step(lower, made->pc);
 		break;
 	case VM_JIT_IR_JUMP:
@@ -521,6 +531,23 @@ opt_lower_node(
 		vm_masm_fail(&lower->bl.masm, EINVAL);
 		break;
 	}
+}
+
+/*
+ * Writes a budget of 0 into the unit the run is in, so that the head of a
+ * loop the unit comes to next in its baseline code looks for a version.
+ */
+static void
+opt_lower_spend_budget(
+	struct opt_lower *lower)
+{
+	struct vm_masm *m;
+
+	/* As the loop head's template reads and writes it. */
+	m = &lower->bl.masm;
+	vm_masm_load64(m, VM_MASM_T1, VM_MASM_RUN, (int32_t)offsetof(struct interpreter, code));
+	vm_masm_mov_imm32(m, VM_MASM_T2, 0);
+	vm_masm_store32(m, VM_MASM_T2, VM_MASM_T1, (int32_t)offsetof(struct vm_code, jit_budget));
 }
 
 /*

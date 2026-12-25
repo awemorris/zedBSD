@@ -602,12 +602,17 @@ unit dies.
 **Budgets.** A unit with a sealed version at a loop head has a budget of 1, so
 that a run of the loop in the baseline code moves into it at its next head. A
 unit whose sealed versions are all calls' keeps a row's budget: the dispatcher
-enters those itself and no hot is needed.
+enters those itself and no hot is needed. A version spends the unit's budget
+(sets it to 0) before a call, which leaves it for the baseline code once the
+callee returns, and so does a counted exit: the next loop head there enters the
+version again instead of running a round of the loop first.
 
-**Progress.** Every budget a unit with versions is given is at least 1. An exit
-leaves the interpreter at the instruction; a loop head with a budget of 1 runs
-through it before it can count out again, so a version that keeps leaving at
-its first loop head (a script being asked to stop) still lets the script go on.
+**Progress.** Every budget the hot gives a unit with versions is at least 1.
+An exit leaves the interpreter at the instruction; a loop head with a budget of
+1 runs through it before it can count out again, so a version that keeps leaving
+at its first loop head (a script being asked to stop) still lets the script go
+on. The budget of 0 is written only outside the hot and not at a loop's head,
+and the hot the next head goes to gives 1 or more again.
 
 The counters `js.jit.opt.*` say what the versions did (`js.jit.opt.bytes` is
 the machine code of every version placed, `js.jit.opt.held.bytes` that of the

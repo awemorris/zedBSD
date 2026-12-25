@@ -465,6 +465,20 @@ vm_jit_opt_left(
 	outcome = vm_jit_opt_exited(&rules, state->versions, version, record);
 	opt_run_note_exit(&jit->counts, outcome, record->why == VM_JIT_OPT_WHY_STRESS);
 
+	/*
+	 * A counted exit goes on in the baseline code: the unit's budget is spent,
+	 * so that the next loop's head there enters the version again rather than
+	 * running a round of the loop first.  It cannot keep the unit from going on:
+	 * 0 is put only here and before a call, neither of them in the hot of the
+	 * unit nor at a loop's head, and the hot the next head goes to gives a
+	 * budget of 1 or more.
+	 */
+	if (outcome == VM_JIT_OPT_EXIT_COUNTED) {
+		run->code->jit_budget = 0;
+		state->versions->given = 0;
+		return;
+	}
+
 	/* A version given up: its code is dead, and the unit's budget follows the rows. */
 	if (outcome != VM_JIT_OPT_EXIT_REBUILD && outcome != VM_JIT_OPT_EXIT_REFUSED)
 		return;
