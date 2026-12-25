@@ -2698,8 +2698,9 @@ position_side_margin(
 		return fixed;
 	}
 
-	/* In a right-to-left box the left margin took the room the box left over: its own value counts. */
-	if (side == CSS_LEFT && box->style->direction == CSS_DIRECTION_RTL && child->floating == CSS_FLOAT_NONE && !child->atomic &&
+	/* In a right-to-left box the left margin took the room the box left over, and in one of a -webkit- alignment either may have: its own value counts. */
+	if ((box->style->text_align_webkit || (side == CSS_LEFT && box->style->direction == CSS_DIRECTION_RTL)) &&
+	    child->floating == CSS_FLOAT_NONE && !child->atomic &&
 	    box->style->display != CSS_DISPLAY_FLEX && box->style->display != CSS_DISPLAY_INLINE_FLEX &&
 	    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID) {
 		fixed = 0;
