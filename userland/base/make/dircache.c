@@ -155,7 +155,7 @@ dircache_setup_glob(
  * Forgets every cached directory.
  *
  * Called whenever something outside the cache may have changed the files:
- * a command started or ended, or make touched a target.
+ * a command started or ended, make touched a target, or $(file) wrote one.
  */
 void
 dircache_flush(
