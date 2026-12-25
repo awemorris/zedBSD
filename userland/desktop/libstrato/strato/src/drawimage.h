@@ -31,12 +31,12 @@
 #include <strato/strato.h>
 #include <assert.h>
 
-#include "pixelslot.h"
-
 /*
- * The code has three layers: one pixel (blend_*), one line (*_row) and the
- * drawing functions, which check the arguments and call a line function for
- * each line.  The colour slots are named by position (pixelslot.h).
+ * The blending loops below take the three colour slots of a pixel value
+ * straight from bits 16-23, 8-15 and 0-7, and put them back the same way.
+ * Which slot holds red depends on the pixel order of the backend, but every
+ * slot is blended alike, so the loops never have to ask and stay free of
+ * branches on it.
  *
  * The source and destination of a call must be different images (the pointers
  * are RESTRICT, and only an assert looks).
@@ -76,9 +76,6 @@ void scanline_conversion_2(float x1, float y1, float tx1, float ty1,
                            float x4, float y4, float tx4, float ty4,
                            int lines);
 
-/* How many pixels of a line are gathered in a buffer on the stack. */
-#define DRAW_SPAN_PIXELS        256
-
 /* Put an alpha or a threshold into a byte. */
 static INLINE int
 clamp_byte(
@@ -109,471 +106,6 @@ is_usable_quad(
                is_usable_coordinate(x4) && is_usable_coordinate(y4);
 }
 
-/*
- * One pixel.  All the colour arithmetic is here, and the product of the source,
- * the product of the destination and their sum are kept apart so that the
- * rounding stays the same with any compiler.
- */
-
-/* Source over destination; cover is the weight of the source. */
-static INLINE hal_pixel_t
-blend_over(
-        hal_pixel_t dst,
-        hal_pixel_t src,
-        float cover,
-        uint32_t alpha)
-{
-        float rest, src_top, src_middle, src_bottom, dst_top, dst_middle, dst_bottom;
-
-        rest = 1.0f - cover;
-        src_top = cover * (float)pixel_slot_top(src);
-        src_middle = cover * (float)pixel_slot_middle(src);
-        src_bottom = cover * (float)pixel_slot_bottom(src);
-        dst_top = rest * (float)pixel_slot_top(dst);
-        dst_middle = rest * (float)pixel_slot_middle(dst);
-        dst_bottom = rest * (float)pixel_slot_bottom(dst);
-
-        return pixel_from_slots(alpha,
-                                (uint32_t)(src_top + dst_top),
-                                (uint32_t)(src_middle + dst_middle),
-                                (uint32_t)(src_bottom + dst_bottom));
-}
-
-#if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT)
-/* The same with cover in 0 to 255, through the table. */
-static INLINE hal_pixel_t
-blend_over_table(
-        hal_pixel_t dst,
-        hal_pixel_t src,
-        uint32_t cover,
-        uint32_t alpha)
-{
-        uint32_t rest, src_top, src_middle, src_bottom, dst_top, dst_middle, dst_bottom;
-
-        rest = 255 - cover;
-        src_top = alphatable[cover][pixel_slot_top(src)];
-        src_middle = alphatable[cover][pixel_slot_middle(src)];
-        src_bottom = alphatable[cover][pixel_slot_bottom(src)];
-        dst_top = alphatable[rest][pixel_slot_top(dst)];
-        dst_middle = alphatable[rest][pixel_slot_middle(dst)];
-        dst_bottom = alphatable[rest][pixel_slot_bottom(dst)];
-
-        return pixel_from_slots(alpha,
-                                src_top + dst_top,
-                                src_middle + dst_middle,
-                                src_bottom + dst_bottom);
-}
-#endif
-
-/* Half of the source over the destination, with the alpha made opaque. */
-static INLINE hal_pixel_t
-blend_dim(
-        hal_pixel_t dst,
-        hal_pixel_t src,
-        float cover)
-{
-        float rest, src_top, src_middle, src_bottom, dst_top, dst_middle, dst_bottom;
-
-        rest = 1.0f - cover;
-        src_top = cover * 0.5f * (float)pixel_slot_top(src);
-        src_middle = cover * 0.5f * (float)pixel_slot_middle(src);
-        src_bottom = cover * 0.5f * (float)pixel_slot_bottom(src);
-        dst_top = rest * (float)pixel_slot_top(dst);
-        dst_middle = rest * (float)pixel_slot_middle(dst);
-        dst_bottom = rest * (float)pixel_slot_bottom(dst);
-
-        return pixel_from_slots(0xff,
-                                (uint32_t)(src_top + dst_top),
-                                (uint32_t)(src_middle + dst_middle),
-                                (uint32_t)(src_bottom + dst_bottom));
-}
-
-/* Add the covered part of the source, saturating. */
-static INLINE hal_pixel_t
-blend_add(
-        hal_pixel_t dst,
-        hal_pixel_t src,
-        float cover)
-{
-        uint32_t top, middle, bottom;
-
-        top = (uint32_t)(cover * (float)pixel_slot_top(src)) + pixel_slot_top(dst);
-        middle = (uint32_t)(cover * (float)pixel_slot_middle(src)) + pixel_slot_middle(dst);
-        bottom = (uint32_t)(cover * (float)pixel_slot_bottom(src)) + pixel_slot_bottom(dst);
-        if (top > 255)
-                top = 255;
-        if (middle > 255)
-                middle = 255;
-        if (bottom > 255)
-                bottom = 255;
-
-        return pixel_from_slots(0xff, top, middle, bottom);
-}
-
-/* Subtract the covered part of the source, saturating. */
-static INLINE hal_pixel_t
-blend_sub(
-        hal_pixel_t dst,
-        hal_pixel_t src,
-        float cover)
-{
-        uint32_t top, middle, bottom;
-
-        /* A result below zero wraps far above 255. */
-        top = pixel_slot_top(dst) - (uint32_t)(cover * (float)pixel_slot_top(src));
-        middle = pixel_slot_middle(dst) - (uint32_t)(cover * (float)pixel_slot_middle(src));
-        bottom = pixel_slot_bottom(dst) - (uint32_t)(cover * (float)pixel_slot_bottom(src));
-        if (top > 255)
-                top = 0;
-        if (middle > 255)
-                middle = 0;
-        if (bottom > 255)
-                bottom = 0;
-
-        return pixel_from_slots(0xff, top, middle, bottom);
-}
-
-/* Two sources, weighted weight and 1 - weight, over the destination. */
-static INLINE hal_pixel_t
-blend_cross(
-        hal_pixel_t dst,
-        hal_pixel_t a,
-        hal_pixel_t b,
-        float weight)
-{
-        float a_cover, b_cover, rest;
-        float src_top, src_middle, src_bottom, dst_top, dst_middle, dst_bottom;
-
-        a_cover = weight * ((float)hal_get_pixel_a(a) / 255.0f);
-        b_cover = (1.0f - weight) * ((float)hal_get_pixel_a(b) / 255.0f);
-        rest = 1.0f - (a_cover + b_cover);
-
-        src_top = a_cover * (float)pixel_slot_top(a) + b_cover * (float)pixel_slot_top(b);
-        src_middle = a_cover * (float)pixel_slot_middle(a) + b_cover * (float)pixel_slot_middle(b);
-        src_bottom = a_cover * (float)pixel_slot_bottom(a) + b_cover * (float)pixel_slot_bottom(b);
-        dst_top = rest * (float)pixel_slot_top(dst);
-        dst_middle = rest * (float)pixel_slot_middle(dst);
-        dst_bottom = rest * (float)pixel_slot_bottom(dst);
-
-        return pixel_from_slots(0xff,
-                                (uint32_t)(src_top + dst_top),
-                                (uint32_t)(src_middle + dst_middle),
-                                (uint32_t)(src_bottom + dst_bottom));
-}
-
-/*
- * One line.  The count and the alpha come by value and the pointers are
- * RESTRICT, so that the compiler can vectorize the loops.
- */
-
-static void
-copy_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT src,
-        int count)
-{
-        int x;
-
-        for (x = 0; x < count; x++)
-                dst[x] = src[x];
-}
-
-static void
-over_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT src,
-        int count,
-        int alpha)
-{
-#if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT)
-        uint32_t cover;
-        int x;
-
-        /* The integer blend does not apply the alpha argument. */
-        (void)alpha;
-
-        for (x = 0; x < count; x++) {
-                cover = hal_get_pixel_a(src[x]);
-
-                /*
-                 * Only a partly covered pixel needs blending.  A clear one
-                 * leaves the destination alone, and an opaque one is already
-                 * the result, its alpha being 255.
-                 */
-                if (cover == 0)
-                        continue;
-                if (cover == 255) {
-                        dst[x] = src[x];
-                        continue;
-                }
-
-                dst[x] = blend_over_table(dst[x], src[x], cover, 0xff);
-        }
-#else
-        float a, cover;
-        int x;
-
-        a = (float)alpha / 255.0f;
-        for (x = 0; x < count; x++) {
-                cover = a * ((float)hal_get_pixel_a(src[x]) / 255.0f);
-                dst[x] = blend_over(dst[x], src[x], cover, 0xff);
-        }
-#endif
-}
-
-/* Color emoji, and glyph images outside the integer targets. */
-static void
-emoji_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT src,
-        int count,
-        int alpha)
-{
-        float a, cover;
-        uint32_t out_alpha;
-        int x;
-
-        a = (float)alpha / 255.0f;
-        for (x = 0; x < count; x++) {
-                cover = a * ((float)hal_get_pixel_a(src[x]) / 255.0f);
-                out_alpha = cover > 1.0f - cover ? (uint32_t)(cover * 255.0f) : hal_get_pixel_a(dst[x]);
-                dst[x] = blend_over(dst[x], src[x], cover, out_alpha);
-        }
-}
-
-static void
-glyph_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT src,
-        int count,
-        int alpha)
-{
-#if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT)
-        uint32_t cover, dst_alpha;
-        int x;
-
-        /* The integer blend does not apply the alpha argument. */
-        (void)alpha;
-
-        for (x = 0; x < count; x++) {
-                cover = hal_get_pixel_a(src[x]);
-                if (cover == 0)
-                        continue;
-                if (cover == 255) {
-                        dst[x] = src[x];
-                        continue;
-                }
-
-                /* The result is as opaque as the more opaque of the two. */
-                dst_alpha = hal_get_pixel_a(dst[x]);
-                dst[x] = blend_over_table(dst[x], src[x], cover, cover > dst_alpha ? cover : dst_alpha);
-        }
-#else
-        emoji_row(dst, src, count, alpha);
-#endif
-}
-
-static void
-dim_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT src,
-        int count,
-        int alpha)
-{
-        float a;
-        int x;
-
-        a = (float)alpha / 255.0f;
-        for (x = 0; x < count; x++)
-                dst[x] = blend_dim(dst[x], src[x], a * ((float)hal_get_pixel_a(src[x]) / 255.0f));
-}
-
-static void
-add_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT src,
-        int count,
-        int alpha)
-{
-        float a;
-        int x;
-
-        a = (float)alpha / 255.0f;
-        for (x = 0; x < count; x++)
-                dst[x] = blend_add(dst[x], src[x], a * ((float)hal_get_pixel_a(src[x]) / 255.0f));
-}
-
-static void
-sub_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT src,
-        int count,
-        int alpha)
-{
-        float a;
-        int x;
-
-        a = (float)alpha / 255.0f;
-        for (x = 0; x < count; x++)
-                dst[x] = blend_sub(dst[x], src[x], a * ((float)hal_get_pixel_a(src[x]) / 255.0f));
-}
-
-/* Copy the source where the rule image is at or below the threshold. */
-static void
-rule_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT src,
-        const hal_pixel_t * RESTRICT rule,
-        int count,
-        int threshold)
-{
-        int x;
-
-        for (x = 0; x < count; x++)
-                if (hal_get_pixel_b(rule[x]) <= (unsigned char)threshold)
-                        dst[x] = src[x];
-}
-
-/* Fade the source in, earlier where the rule image is darker. */
-static void
-melt_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT src,
-        const hal_pixel_t * RESTRICT rule,
-        int count,
-        int threshold)
-{
-        float cover, rule_a;
-        int x;
-
-        for (x = 0; x < count; x++) {
-                rule_a = (float)hal_get_pixel_b(rule[x]) / 255.0f;
-                cover = 2.0f * ((float)threshold / 255.0f) - rule_a;
-                cover = cover < 0 ? 0 : cover;
-                cover = cover > 1.0f ? 1.0f : cover;
-                dst[x] = blend_over(dst[x], src[x], cover, 0xff);
-        }
-}
-
-static void
-cross_row(
-        hal_pixel_t * RESTRICT dst,
-        const hal_pixel_t * RESTRICT a,
-        const hal_pixel_t * RESTRICT b,
-        int count,
-        int alpha)
-{
-        float weight;
-        int x;
-
-        weight = (float)alpha / 255.0f;
-        for (x = 0; x < count; x++)
-                dst[x] = blend_cross(dst[x], a[x], b[x], weight);
-}
-
-/*
- * Rectangles.
- */
-
-/* The part of a 2D drawing left after clipping. */
-struct draw_rect {
-        hal_pixel_t *dst;       /* First pixel of the first line. */
-        const hal_pixel_t *src;
-        int dst_stride;
-        int src_stride;
-        int width;
-        int height;
-};
-
-/* Clip a rectangle.  Returns false when nothing is to be drawn. */
-static bool
-open_rect(
-        struct draw_rect *rect,
-        struct hal_image *dst_image,
-        int dst_left,
-        int dst_top,
-        struct hal_image *src_image,
-        int width,
-        int height,
-        int src_left,
-        int src_top,
-        int alpha)
-{
-        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
-                return false;
-
-        rect->dst_stride = dst_image->width;
-        rect->src_stride = src_image->width;
-        rect->dst = dst_image->pixels + rect->dst_stride * dst_top + dst_left;
-        rect->src = src_image->pixels + rect->src_stride * src_top + src_left;
-        rect->width = width;
-        rect->height = height;
-
-        return true;
-}
-
-/* The area that the rule drawings cover: the smallest of the three images. */
-static void
-rule_extent(
-        const struct hal_image *dst_image,
-        const struct hal_image *src_image,
-        const struct hal_image *rule_image,
-        int *width,
-        int *height)
-{
-        int w, h;
-
-        assert(dst_image != NULL);
-        assert(src_image != NULL);
-        assert(rule_image != NULL);
-
-        w = dst_image->width;
-        if (src_image->width < w)
-                w = src_image->width;
-        if (rule_image->width < w)
-                w = rule_image->width;
-
-        h = dst_image->height;
-        if (src_image->height < h)
-                h = src_image->height;
-        if (rule_image->height < h)
-                h = rule_image->height;
-
-        *width = w;
-        *height = h;
-}
-
-/* Fill out with the pixels of line y from x on, and 0 outside the image. */
-static void
-fetch_line(
-        hal_pixel_t * RESTRICT out,
-        const struct hal_image *image,
-        int x,
-        int y,
-        int count)
-{
-        const hal_pixel_t *line;
-        int i, first, last;
-
-        for (i = 0; i < count; i++)
-                out[i] = 0;
-        if (y < 0 || y >= image->height)
-                return;
-
-        first = x < 0 ? -x : 0;
-        last = image->width - x;
-        if (last > count)
-                last = count;
-        line = image->pixels + image->width * y;
-        for (i = first; i < last; i++)
-                out[i] = line[x + i];
-}
-
-/*
- * The drawing functions.
- */
-
-/* Copy a rectangle, alpha included. */
 void
 DRAW_IMAGE_COPY(
         struct hal_image *dst_image,
@@ -585,22 +117,28 @@ DRAW_IMAGE_COPY(
         int src_left,
         int src_top)
 {
-        struct draw_rect rect;
-        int y;
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        int x, y, sw, dw;
 
-        if (!open_rect(&rect, dst_image, dst_left, dst_top, src_image, width, height, src_left, src_top, 255))
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, 255))
                 return;
 
-        for (y = 0; y < rect.height; y++) {
-                copy_row(rect.dst, rect.src, rect.width);
-                rect.dst += rect.dst_stride;
-                rect.src += rect.src_stride;
+        sw = src_image->width;
+        dw = dst_image->width;
+        src_ptr = src_image->pixels + sw * src_top + src_left;
+        dst_ptr = dst_image->pixels + dw * dst_top + dst_left;
+
+        for(y = 0; y < height; y++) {
+                for(x = 0; x < width; x++)
+                        *(dst_ptr + x) = *(src_ptr + x);
+                src_ptr += sw;
+                dst_ptr += dw;
         }
 
         hal_notify_image_update(dst_image);
 }
 
-/* Blend a rectangle over the destination; the result is opaque. */
 void
 DRAW_IMAGE_ALPHA(
         struct hal_image *dst_image,
@@ -613,23 +151,126 @@ DRAW_IMAGE_ALPHA(
         int src_top,
         int alpha)
 {
-        struct draw_rect rect;
-        int y;
+#if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT)
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        uint8_t src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
+        uint32_t src_pix, dst_pix;
+        int src_line_inc, dst_line_inc, x, y, sw, dw;
 
         alpha = clamp_byte(alpha);
-        if (!open_rect(&rect, dst_image, dst_left, dst_top, src_image, width, height, src_left, src_top, alpha))
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
-        for (y = 0; y < rect.height; y++) {
-                over_row(rect.dst, rect.src, rect.width, alpha);
-                rect.dst += rect.dst_stride;
-                rect.src += rect.src_stride;
+        sw = src_image->width;
+        dw = dst_image->width;
+        src_ptr = src_image->pixels + sw * src_top + src_left;
+        dst_ptr = dst_image->pixels + dw * dst_top + dst_left;
+        src_line_inc = sw - width;
+        dst_line_inc = dw - width;
+
+        for(y = 0; y < height; y++) {
+                for(x = 0; x < width; x++) {
+                        /* Get the source pixel value and its alpha. */
+                        src_pix = *src_ptr++;
+                        src_a = (uint8_t)hal_get_pixel_a(src_pix);
+
+                        /*
+                         * Only a partly covered pixel needs blending.  A clear
+                         * one leaves the destination alone, and an opaque one is
+                         * already the result, its alpha being 255.
+                         */
+                        switch (src_a) {
+                        case 0:
+                                dst_ptr++;
+                                continue;
+                        case 255:
+                                *dst_ptr++ = src_pix;
+                                continue;
+                        default:
+                                break;
+                        }
+
+                        /* Only a blended pixel reads what is there already. */
+                        dst_pix = *dst_ptr;
+
+                        /* The destination keeps what the source leaves uncovered. */
+                        dst_a = 255 - src_a;
+
+                        /* Multiply the alpha value and the source pixel value. */
+                        src_r = alphatable[src_a][(src_pix >> 16) & 0xff];
+                        src_g = alphatable[src_a][(src_pix >> 8) & 0xff];
+                        src_b = alphatable[src_a][src_pix & 0xff];
+
+                        /* Multiply the alpha value and the destination pixel value. */
+                        dst_r = alphatable[dst_a][(dst_pix >> 16) & 0xff];
+                        dst_g = alphatable[dst_a][(dst_pix >> 8) & 0xff];
+                        dst_b = alphatable[dst_a][dst_pix & 0xff];
+
+                        /* Store to the destination. */
+                        *dst_ptr++ = 0xff000000 |
+                                     ((uint32_t)(src_r + dst_r) << 16) |
+                                     ((uint32_t)(src_g + dst_g) << 8) |
+                                     (uint32_t)(src_b + dst_b);
+                }
+                src_ptr += src_line_inc;
+                dst_ptr += dst_line_inc;
         }
 
         hal_notify_image_update(dst_image);
+#else
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        float a, src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
+        uint32_t src_pix, dst_pix;
+        int src_line_inc, dst_line_inc, x, y, sw, dw;
+
+        alpha = clamp_byte(alpha);
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
+                return;
+
+        sw = src_image->width;
+        dw = dst_image->width;
+        src_ptr = src_image->pixels + sw * src_top + src_left;
+        dst_ptr = dst_image->pixels + dw * dst_top + dst_left;
+        src_line_inc = sw - width;
+        dst_line_inc = dw - width;
+        a = (float)alpha / 255.0f;
+
+        for(y = 0; y < height; y++) {
+                for(x = 0; x < width; x++) {
+                        /* Get the source and destination pixel values. */
+                        src_pix = *src_ptr++;
+                        dst_pix = *dst_ptr;
+
+                        /* Calc alpha values. */
+                        src_a = a * ((float)hal_get_pixel_a(src_pix) / 255.0f);
+                        dst_a = 1.0f - src_a;
+
+                        /* Multiply the alpha value and the source pixel value. */
+                        src_r = src_a * (float)((src_pix >> 16) & 0xff);
+                        src_g = src_a * (float)((src_pix >> 8) & 0xff);
+                        src_b = src_a * (float)(src_pix & 0xff);
+
+                        /* Multiply the alpha value and the destination pixel value. */
+                        dst_r = dst_a * (float)((dst_pix >> 16) & 0xff);
+                        dst_g = dst_a * (float)((dst_pix >> 8) & 0xff);
+                        dst_b = dst_a * (float)(dst_pix & 0xff);
+
+                        /* Store to the destination. */
+                        *dst_ptr++ = 0xff000000 |
+                                     ((uint32_t)(src_r + dst_r) << 16) |
+                                     ((uint32_t)(src_g + dst_g) << 8) |
+                                     (uint32_t)(src_b + dst_b);
+                }
+                src_ptr += src_line_inc;
+                dst_ptr += dst_line_inc;
+        }
+
+        hal_notify_image_update(dst_image);
+#endif
 }
 
-/* Blend a glyph image, keeping the more opaque alpha. */
 void
 DRAW_IMAGE_GLYPH(
         struct hal_image *dst_image,
@@ -642,23 +283,133 @@ DRAW_IMAGE_GLYPH(
         int src_top,
         int alpha)
 {
-        struct draw_rect rect;
-        int y;
+#if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT)
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        uint8_t src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a, rest;
+        uint32_t src_pix, dst_pix, alpha_i;
+        int src_line_inc, dst_line_inc, x, y, sw, dw;
 
         alpha = clamp_byte(alpha);
-        if (!open_rect(&rect, dst_image, dst_left, dst_top, src_image, width, height, src_left, src_top, alpha))
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
-        for (y = 0; y < rect.height; y++) {
-                glyph_row(rect.dst, rect.src, rect.width, alpha);
-                rect.dst += rect.dst_stride;
-                rect.src += rect.src_stride;
+        sw = src_image->width;
+        dw = dst_image->width;
+        src_ptr = src_image->pixels + sw * src_top + src_left;
+        dst_ptr = dst_image->pixels + dw * dst_top + dst_left;
+        src_line_inc = sw - width;
+        dst_line_inc = dw - width;
+
+        for(y = 0; y < height; y++) {
+                for(x = 0; x < width; x++) {
+                        /* Get the source pixel value and its alpha. */
+                        src_pix = *src_ptr++;
+                        src_a = (uint8_t)hal_get_pixel_a(src_pix);
+
+                        /*
+                         * Only a partly covered pixel needs blending.  A clear
+                         * one leaves the destination alone, and an opaque one is
+                         * already the result, its alpha being 255.
+                         */
+                        switch (src_a) {
+                        case 0:
+                                dst_ptr++;
+                                continue;
+                        case 255:
+                                *dst_ptr++ = src_pix;
+                                continue;
+                        default:
+                                break;
+                        }
+
+                        /* Only a blended pixel reads what is there already. */
+                        dst_pix = *dst_ptr;
+
+                        /* The destination keeps what the source leaves uncovered. */
+                        rest = 255 - src_a;
+
+                        /* Multiply the alpha value and the source pixel value. */
+                        src_r = alphatable[src_a][(src_pix >> 16) & 0xff];
+                        src_g = alphatable[src_a][(src_pix >> 8) & 0xff];
+                        src_b = alphatable[src_a][src_pix & 0xff];
+
+                        /* Multiply the alpha value and the destination pixel value. */
+                        dst_r = alphatable[rest][(dst_pix >> 16) & 0xff];
+                        dst_g = alphatable[rest][(dst_pix >> 8) & 0xff];
+                        dst_b = alphatable[rest][dst_pix & 0xff];
+
+                        /* The result is as opaque as the more opaque of the two. */
+                        dst_a = hal_get_pixel_a(dst_pix);
+                        alpha_i = src_a > dst_a ? src_a : dst_a;
+
+                        /* Store to the destination. */
+                        *dst_ptr++ = (alpha_i << 24) |
+                                     ((uint32_t)(src_r + dst_r) << 16) |
+                                     ((uint32_t)(src_g + dst_g) << 8) |
+                                     (uint32_t)(src_b + dst_b);
+                }
+                src_ptr += src_line_inc;
+                dst_ptr += dst_line_inc;
         }
 
         hal_notify_image_update(dst_image);
+#else
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        float a, src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
+        uint32_t src_pix, dst_pix, dst_a_i, alpha_i;
+        int src_line_inc, dst_line_inc, x, y, sw, dw;
+
+        alpha = clamp_byte(alpha);
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
+                return;
+
+        sw = src_image->width;
+        dw = dst_image->width;
+        src_ptr = src_image->pixels + sw * src_top + src_left;
+        dst_ptr = dst_image->pixels + dw * dst_top + dst_left;
+        src_line_inc = sw - width;
+        dst_line_inc = dw - width;
+        a = (float)alpha / 255.0f;
+
+        for(y = 0; y < height; y++) {
+                for(x = 0; x < width; x++) {
+                        /* Get the source and destination pixel values. */
+                        src_pix = *src_ptr++;
+                        dst_pix = *dst_ptr;
+
+                        /* Calc alpha values. */
+                        src_a = a * ((float)hal_get_pixel_a(src_pix) / 255.0f);
+                        dst_a = 1.0f - src_a;
+
+                        /* Multiply the alpha value and the source pixel value. */
+                        src_r = src_a * (float)((src_pix >> 16) & 0xff);
+                        src_g = src_a * (float)((src_pix >> 8) & 0xff);
+                        src_b = src_a * (float)(src_pix & 0xff);
+
+                        /* Multiply the alpha value and the destination pixel value. */
+                        dst_r = dst_a * (float)((dst_pix >> 16) & 0xff);
+                        dst_g = dst_a * (float)((dst_pix >> 8) & 0xff);
+                        dst_b = dst_a * (float)(dst_pix & 0xff);
+                        dst_a_i = hal_get_pixel_a(dst_pix);
+
+                        alpha_i = src_a > dst_a ? (uint32_t)(src_a * 255.0f) : dst_a_i;
+
+                        /* Store to the destination. */
+                        *dst_ptr++ = (alpha_i << 24) |
+                                     ((uint32_t)(src_r + dst_r) << 16) |
+                                     ((uint32_t)(src_g + dst_g) << 8) |
+                                     (uint32_t)(src_b + dst_b);
+                }
+                src_ptr += src_line_inc;
+                dst_ptr += dst_line_inc;
+        }
+
+        hal_notify_image_update(dst_image);
+#endif
 }
 
-/* Blend a color emoji image. */
 void
 DRAW_IMAGE_EMOJI(
         struct hal_image *dst_image,
@@ -671,23 +422,55 @@ DRAW_IMAGE_EMOJI(
         int src_top,
         int alpha)
 {
-        struct draw_rect rect;
-        int y;
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        float a, src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
+        uint32_t src_pix, dst_pix, dst_a_i, alpha_i;
+        int src_line_inc, dst_line_inc, x, y, sw, dw;
 
         alpha = clamp_byte(alpha);
-        if (!open_rect(&rect, dst_image, dst_left, dst_top, src_image, width, height, src_left, src_top, alpha))
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
-        for (y = 0; y < rect.height; y++) {
-                emoji_row(rect.dst, rect.src, rect.width, alpha);
-                rect.dst += rect.dst_stride;
-                rect.src += rect.src_stride;
+        sw = src_image->width;
+        dw = dst_image->width;
+        src_ptr = src_image->pixels + sw * src_top + src_left;
+        dst_ptr = dst_image->pixels + dw * dst_top + dst_left;
+        src_line_inc = sw - width;
+        dst_line_inc = dw - width;
+        a = (float)alpha / 255.0f;
+
+        for(y = 0; y < height; y++) {
+                for(x = 0; x < width; x++) {
+                        src_pix = *src_ptr++;
+                        dst_pix = *dst_ptr;
+
+                        src_a = a * ((float)hal_get_pixel_a(src_pix) / 255.0f);
+                        dst_a = 1.0f - src_a;
+
+                        src_r = src_a * (float)((src_pix >> 16) & 0xff);
+                        src_g = src_a * (float)((src_pix >> 8) & 0xff);
+                        src_b = src_a * (float)(src_pix & 0xff);
+
+                        dst_r = dst_a * (float)((dst_pix >> 16) & 0xff);
+                        dst_g = dst_a * (float)((dst_pix >> 8) & 0xff);
+                        dst_b = dst_a * (float)(dst_pix & 0xff);
+                        dst_a_i = hal_get_pixel_a(dst_pix);
+
+                        alpha_i = src_a > dst_a ? (uint32_t)(src_a * 255.0f) : dst_a_i;
+
+                        *dst_ptr++ = (alpha_i << 24) |
+                                     ((uint32_t)(src_r + dst_r) << 16) |
+                                     ((uint32_t)(src_g + dst_g) << 8) |
+                                     (uint32_t)(src_b + dst_b);
+                }
+                src_ptr += src_line_inc;
+                dst_ptr += dst_line_inc;
         }
 
         hal_notify_image_update(dst_image);
 }
 
-/* Add a rectangle to the destination. */
 void
 DRAW_IMAGE_ADD(
         struct hal_image *dst_image,
@@ -700,23 +483,69 @@ DRAW_IMAGE_ADD(
         int src_top,
         int alpha)
 {
-        struct draw_rect rect;
-        int y;
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        float a, src_a;
+        uint32_t src_pix, src_r, src_g, src_b;
+        uint32_t dst_pix, dst_r, dst_g, dst_b;
+        uint32_t add_r, add_g, add_b;
+        int src_line_inc, dst_line_inc, x, y, sw, dw;
 
         alpha = clamp_byte(alpha);
-        if (!open_rect(&rect, dst_image, dst_left, dst_top, src_image, width, height, src_left, src_top, alpha))
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
-        for (y = 0; y < rect.height; y++) {
-                add_row(rect.dst, rect.src, rect.width, alpha);
-                rect.dst += rect.dst_stride;
-                rect.src += rect.src_stride;
+        sw = src_image->width;
+        dw = dst_image->width;
+        src_ptr = src_image->pixels + sw * src_top + src_left;
+        dst_ptr = dst_image->pixels + dw * dst_top + dst_left;
+        src_line_inc = sw - width;
+        dst_line_inc = dw - width;
+        a = (float)alpha / 255.0f;
+
+        for(y = 0; y < height; y++) {
+                for(x = 0; x < width; x++) {
+                        /* Get the source and destination pixel values. */
+                        src_pix = *src_ptr++;
+                        dst_pix = *dst_ptr;
+
+                        /* Calc alpha values. */
+                        src_a = a * ((float)hal_get_pixel_a(src_pix) / 255.0f);
+
+                        /* Multiply the alpha value and the source pixel value. */
+                        src_r = (uint32_t)(src_a * (float)((src_pix >> 16) & 0xff));
+                        src_g = (uint32_t)(src_a * (float)((src_pix >> 8) & 0xff));
+                        src_b = (uint32_t)(src_a * (float)(src_pix & 0xff));
+
+                        /* Multiply the alpha value and the destination pixel value. */
+                        dst_r = (dst_pix >> 16) & 0xff;
+                        dst_g = (dst_pix >> 8) & 0xff;
+                        dst_b = dst_pix & 0xff;
+
+                        /* Add with saturation. */
+                        add_r = src_r + dst_r;
+                        if (add_r > 255)
+                                add_r = 255;
+                        add_g = src_g + dst_g;
+                        if (add_g > 255)
+                                add_g = 255;
+                        add_b = src_b + dst_b;
+                        if (add_b > 255)
+                                add_b = 255;
+
+                        /* Store to the destination. */
+                        *dst_ptr++ = 0xff000000 |
+                                     (add_r << 16) |
+                                     (add_g << 8) |
+                                     add_b;
+                }
+                src_ptr += src_line_inc;
+                dst_ptr += dst_line_inc;
         }
 
         hal_notify_image_update(dst_image);
 }
 
-/* Subtract a rectangle from the destination. */
 void
 DRAW_IMAGE_SUB(
         struct hal_image *dst_image,
@@ -729,23 +558,69 @@ DRAW_IMAGE_SUB(
         int src_top,
         int alpha)
 {
-        struct draw_rect rect;
-        int y;
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        float a, src_a;
+        uint32_t src_pix, src_r, src_g, src_b;
+        uint32_t dst_pix, dst_r, dst_g, dst_b;
+        uint32_t add_r, add_g, add_b;
+        int src_line_inc, dst_line_inc, x, y, sw, dw;
 
         alpha = clamp_byte(alpha);
-        if (!open_rect(&rect, dst_image, dst_left, dst_top, src_image, width, height, src_left, src_top, alpha))
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
-        for (y = 0; y < rect.height; y++) {
-                sub_row(rect.dst, rect.src, rect.width, alpha);
-                rect.dst += rect.dst_stride;
-                rect.src += rect.src_stride;
+        sw = src_image->width;
+        dw = dst_image->width;
+        src_ptr = src_image->pixels + sw * src_top + src_left;
+        dst_ptr = dst_image->pixels + dw * dst_top + dst_left;
+        src_line_inc = sw - width;
+        dst_line_inc = dw - width;
+        a = (float)alpha / 255.0f;
+
+        for(y = 0; y < height; y++) {
+                for(x = 0; x < width; x++) {
+                        /* Get the source and destination pixel values. */
+                        src_pix = *src_ptr++;
+                        dst_pix = *dst_ptr;
+
+                        /* Calc alpha values. */
+                        src_a = a * ((float)hal_get_pixel_a(src_pix) / 255.0f);
+
+                        /* Multiply the alpha value and the source pixel value. */
+                        src_r = (uint32_t)(src_a * (float)((src_pix >> 16) & 0xff));
+                        src_g = (uint32_t)(src_a * (float)((src_pix >> 8) & 0xff));
+                        src_b = (uint32_t)(src_a * (float)(src_pix & 0xff));
+
+                        /* Multiply the alpha value and the destination pixel value. */
+                        dst_r = (dst_pix >> 16) & 0xff;
+                        dst_g = (dst_pix >> 8) & 0xff;
+                        dst_b = dst_pix & 0xff;
+
+                        /* Add with saturation. */
+                        add_r = dst_r - src_r;
+                        if (add_r > 255)
+                                add_r = 0;
+                        add_g = dst_g - src_g;
+                        if (add_g > 255)
+                                add_g = 0;
+                        add_b = dst_b - src_b;
+                        if (add_b > 255)
+                                add_b = 0;
+
+                        /* Store to the destination. */
+                        *dst_ptr++ = 0xff000000 |
+                                     (add_r << 16) |
+                                     (add_g << 8) |
+                                     add_b;
+                }
+                src_ptr += src_line_inc;
+                dst_ptr += dst_line_inc;
         }
 
         hal_notify_image_update(dst_image);
 }
 
-/* Blend a darkened rectangle over the destination. */
 void
 DRAW_IMAGE_DIM(
         struct hal_image *dst_image,
@@ -758,23 +633,56 @@ DRAW_IMAGE_DIM(
         int src_top,
         int alpha)
 {
-        struct draw_rect rect;
-        int y;
+        hal_pixel_t * RESTRICT src_ptr, * RESTRICT dst_ptr;
+        float a, src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
+        uint32_t src_pix, dst_pix;
+        int src_line_inc, dst_line_inc, x, y, sw, dw;
 
         alpha = clamp_byte(alpha);
-        if (!open_rect(&rect, dst_image, dst_left, dst_top, src_image, width, height, src_left, src_top, alpha))
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
-        for (y = 0; y < rect.height; y++) {
-                dim_row(rect.dst, rect.src, rect.width, alpha);
-                rect.dst += rect.dst_stride;
-                rect.src += rect.src_stride;
+        sw = src_image->width;
+        dw = dst_image->width;
+        src_ptr = src_image->pixels + sw * src_top + src_left;
+        dst_ptr = dst_image->pixels + dw * dst_top + dst_left;
+        src_line_inc = sw - width;
+        dst_line_inc = dw - width;
+        a = (float)alpha / 255.0f;
+
+        for(y = 0; y < height; y++) {
+                for(x = 0; x < width; x++) {
+                        /* Get the source and destination pixel values. */
+                        src_pix = *src_ptr++;
+                        dst_pix = *dst_ptr;
+
+                        /* Calc alpha values. */
+                        src_a = a * ((float)hal_get_pixel_a(src_pix) / 255.0f);
+                        dst_a = 1.0f - src_a;
+
+                        /* Multiply 0.5 x alpha value and the source pixel value. */
+                        src_r = src_a * 0.5f * (float)((src_pix >> 16) & 0xff);
+                        src_g = src_a * 0.5f * (float)((src_pix >> 8) & 0xff);
+                        src_b = src_a * 0.5f * (float)(src_pix & 0xff);
+
+                        /* Multiply the alpha value and the destination pixel value. */
+                        dst_r = dst_a * (float)((dst_pix >> 16) & 0xff);
+                        dst_g = dst_a * (float)((dst_pix >> 8) & 0xff);
+                        dst_b = dst_a * (float)(dst_pix & 0xff);
+
+                        /* Store to the destination. */
+                        *dst_ptr++ = 0xff000000 |
+                                     ((uint32_t)(src_r + dst_r) << 16) |
+                                     ((uint32_t)(src_g + dst_g) << 8) |
+                                     (uint32_t)(src_b + dst_b);
+                }
+                src_ptr += src_line_inc;
+                dst_ptr += dst_line_inc;
         }
 
         hal_notify_image_update(dst_image);
 }
 
-/* Show the source where the rule image is at or below the threshold. */
 void
 DRAW_IMAGE_RULE(
         struct hal_image *dst_image,
@@ -782,26 +690,53 @@ DRAW_IMAGE_RULE(
         struct hal_image *rule_image,
         int threshold)
 {
-        hal_pixel_t *dst_ptr, *src_ptr, *rule_ptr;
-        int y, w, h;
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        hal_pixel_t * RESTRICT rule_ptr;
+        int x, y, dw, sw, rw, w, dh, sh, rh, h;
 
-        rule_extent(dst_image, src_image, rule_image, &w, &h);
+        assert(dst_image != NULL);
+        assert(src_image != NULL);
+        assert(rule_image != NULL);
+
+        /* Calc the width. */
+        dw = dst_image->width;
+        sw = src_image->width;
+        rw = rule_image->width;
+        w = dw;
+        if (sw < w)
+                w = sw;
+        if (rw < w)
+                w = rw;
+        
+        /* Calc the height. */
+        dh = dst_image->height;
+        sh = src_image->height;
+        rh = rule_image->height;
+        h = dh;
+        if (sh < h)
+                h = sh;
+        if (rh < h)
+                h = rh;
+
         threshold = clamp_byte(threshold);
 
+        /* Draw. */
         dst_ptr = dst_image->pixels;
         src_ptr = src_image->pixels;
         rule_ptr = rule_image->pixels;
         for (y = 0; y < h; y++) {
-                rule_row(dst_ptr, src_ptr, rule_ptr, w, threshold);
-                dst_ptr += dst_image->width;
-                src_ptr += src_image->width;
-                rule_ptr += rule_image->width;
+                for (x = 0; x < w; x++)
+                        if (hal_get_pixel_b(*(rule_ptr + x)) <= (unsigned char)threshold)
+                                *(dst_ptr + x) = *(src_ptr + x);
+                dst_ptr += dw;
+                src_ptr += sw;
+                rule_ptr += rw;
         }
 
         hal_notify_image_update(dst_image);
 }
 
-/* Fade to the source in the order of the rule image. */
 void
 DRAW_IMAGE_MELT(
         struct hal_image *dst_image,
@@ -809,20 +744,80 @@ DRAW_IMAGE_MELT(
         struct hal_image *rule_image,
         int threshold)
 {
-        hal_pixel_t *dst_ptr, *src_ptr, *rule_ptr;
-        int y, w, h;
+        hal_pixel_t * RESTRICT src_ptr;
+        hal_pixel_t * RESTRICT dst_ptr;
+        hal_pixel_t * RESTRICT rule_ptr;
+        hal_pixel_t src_pix, dst_pix, rule_pix;
+        float src_a, src_r, src_g, src_b, dst_a, dst_r, dst_g, dst_b, rule_a;
+        int x, y, dw, sw, rw, w, dh, sh, rh, h;
 
-        rule_extent(dst_image, src_image, rule_image, &w, &h);
+        assert(dst_image != NULL);
+        assert(src_image != NULL);
+        assert(rule_image != NULL);
+
+        /* Calc the width. */
+        dw = dst_image->width;
+        sw = src_image->width;
+        rw = rule_image->width;
+        w = dw;
+        if (sw < w)
+                w = sw;
+        if (rw < w)
+                w = rw;
+        
+        /* Calc the height. */
+        dh = dst_image->height;
+        sh = src_image->height;
+        rh = rule_image->height;
+        h = dh;
+        if (sh < h)
+                h = sh;
+        if (rh < h)
+                h = rh;
+
         threshold = clamp_byte(threshold);
 
+        /* Draw. */
         dst_ptr = dst_image->pixels;
         src_ptr = src_image->pixels;
         rule_ptr = rule_image->pixels;
         for (y = 0; y < h; y++) {
-                melt_row(dst_ptr, src_ptr, rule_ptr, w, threshold);
-                dst_ptr += dst_image->width;
-                src_ptr += src_image->width;
-                rule_ptr += rule_image->width;
+                for (x = 0; x < w; x++) {
+                        /* Get a source pixel. */
+                        src_pix = src_ptr[x];
+
+                        /* Get a destination pixel. */
+                        dst_pix = dst_ptr[x];
+
+                        /* Get a rule pixel. */
+                        rule_pix = rule_ptr[x];
+
+                        /* Calc alpha. */
+                        rule_a = (float)hal_get_pixel_b(rule_pix) / 255.0f;
+                        src_a = 2.0f * ((float)threshold / 255.0f) - rule_a;
+                        src_a = src_a < 0 ? 0 : src_a;
+                        src_a = src_a > 1.0f ? 1.0f : src_a;
+                        dst_a = 1.0f - src_a;
+
+                        /* Multiply alpha. */
+                        src_r = src_a * (float)((src_pix >> 16) & 0xff);
+                        src_g = src_a * (float)((src_pix >> 8) & 0xff);
+                        src_b = src_a * (float)(src_pix & 0xff);
+
+                        /* Multiply the alpha value and the destination pixel value. */
+                        dst_r = dst_a * (float)((dst_pix >> 16) & 0xff);
+                        dst_g = dst_a * (float)((dst_pix >> 8) & 0xff);
+                        dst_b = dst_a * (float)(dst_pix & 0xff);
+
+                        /* Store to the destination. */
+                        dst_ptr[x] = 0xff000000 |
+                                     ((uint32_t)(src_r + dst_r) << 16) |
+                                     ((uint32_t)(src_g + dst_g) << 8) |
+                                     (uint32_t)(src_b + dst_b);
+                }
+                dst_ptr += dw;
+                src_ptr += sw;
+                rule_ptr += rw;
         }
 
         hal_notify_image_update(dst_image);
@@ -1382,7 +1377,6 @@ DRAW_IMAGE_3D_DIM(
         hal_notify_image_update(dst_image);
 }
 
-/* Blend two sources, weighted alpha and 255 - alpha, over the whole destination. */
 void
 DRAW_IMAGE_CROSS(
         struct hal_image *dst_image,
@@ -1394,20 +1388,64 @@ DRAW_IMAGE_CROSS(
         int src2_top,
         int alpha)
 {
-        hal_pixel_t line1[DRAW_SPAN_PIXELS];
-        hal_pixel_t line2[DRAW_SPAN_PIXELS];
-        int x, y, count;
+        int x, y;
+        float alpha_f;
 
-        alpha = clamp_byte(alpha);
+        alpha_f = (float)clamp_byte(alpha) / 255.0f;
 
-        for (y = 0; y < dst_image->height; y++) {
-                for (x = 0; x < dst_image->width; x += DRAW_SPAN_PIXELS) {
-                        count = dst_image->width - x;
-                        if (count > DRAW_SPAN_PIXELS)
-                                count = DRAW_SPAN_PIXELS;
-                        fetch_line(line1, src1_image, x - src1_left, y - src1_top, count);
-                        fetch_line(line2, src2_image, x - src2_left, y - src2_top, count);
-                        cross_row(dst_image->pixels + dst_image->width * y + x, line1, line2, count, alpha);
+        for(y = 0; y < dst_image->height; y++) {
+                int src1_y, src2_y;
+
+                src1_y = y - src1_top;
+                src2_y = y - src2_top;
+
+                for(x = 0; x < dst_image->width; x++) {
+                        hal_pixel_t src1_pix, src2_pix, dst_pix;
+                        float src_r, src_g, src_b;
+                        float dst_r, dst_g, dst_b;
+                        float src1_a, src2_a, dst_a;
+                        int src1_x, src2_x;
+
+                        src1_x = x - src1_left;
+                        src2_x = x - src2_left;
+
+                        /* Get the source and destination pixel values. */
+                        if (src1_x >= 0 && src1_x < src1_image->width &&
+                            src1_y >= 0 && src1_y < src1_image->height)
+                                src1_pix = src1_image->pixels[src1_y * src1_image->width + src1_x];
+                        else
+                                src1_pix = 0;
+                        if (src2_x >= 0 && src2_x < src2_image->width &&
+                            src2_y >= 0 && src2_y < src2_image->height)
+                                src2_pix = src2_image->pixels[src2_y * src2_image->width + src2_x];
+                        else
+                                src2_pix = 0;
+                        dst_pix = dst_image->pixels[y * dst_image->width + x];
+
+                        /* Calc alpha values. */
+                        src1_a = alpha_f * ((float)hal_get_pixel_a(src1_pix) / 255.0f);
+                        src2_a = (1.0f - alpha_f) * ((float)hal_get_pixel_a(src2_pix) / 255.0f);
+                        dst_a = 1.0f - (src1_a + src2_a);
+
+                        /* Multiply the alpha value and the source pixel value. */
+                        src_r = src1_a * (float)((src1_pix >> 16) & 0xff) +
+                                src2_a * (float)((src2_pix >> 16) & 0xff);
+                        src_g = src1_a * (float)((src1_pix >> 8) & 0xff) +
+                                src2_a * (float)((src2_pix >> 8) & 0xff);
+                        src_b = src1_a * (float)(src1_pix & 0xff) +
+                                src2_a * (float)(src2_pix & 0xff);
+
+                        /* Multiply the alpha value and the destination pixel value. */
+                        dst_r = dst_a * (float)((dst_pix >> 16) & 0xff);
+                        dst_g = dst_a * (float)((dst_pix >> 8) & 0xff);
+                        dst_b = dst_a * (float)(dst_pix & 0xff);
+
+                        /* Store to the destination. */
+                        dst_image->pixels[y * dst_image->width + x] =
+                                0xff000000 |
+                                ((uint32_t)(src_r + dst_r) << 16) |
+                                ((uint32_t)(src_g + dst_g) << 8) |
+                                (uint32_t)(src_b + dst_b);
                 }
         }
 

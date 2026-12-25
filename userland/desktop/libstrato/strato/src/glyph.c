@@ -29,8 +29,6 @@
 
 #include <strato/strato.h>
 
-#include "pixelslot.h"
-
 #include <ctype.h>
 #include <assert.h>
 
@@ -910,11 +908,10 @@ draw_glyph_func(
 	hal_pixel_t color)
 {
 	unsigned char *src_ptr, src_pix;
-	hal_pixel_t *dst_ptr;
-	uint32_t src_top, src_middle, src_bottom, src_a;
-	uint32_t dst_pix, dst_top, dst_middle, dst_bottom, dst_a;
-	uint32_t pix_top, pix_middle, pix_bottom, pix_a;
-	uint32_t color_top, color_middle, color_bottom;
+	hal_pixel_t *dst_ptr, src_r, src_g, src_b, src_a;
+	uint32_t dst_pix, dst_r, dst_g, dst_b, dst_a;
+	uint32_t pix_r, pix_g, pix_b, pix_a;
+	uint32_t color_r, color_g, color_b;
 	int image_real_x, image_real_y;
 	int font_real_x, font_real_y;
 	int font_real_width, font_real_height;
@@ -953,9 +950,9 @@ draw_glyph_func(
 		font_real_height -= (image_real_y + font_real_height) - image_height;
 
 	/* Draw. */
-	color_top = pixel_slot_top(color);
-	color_middle = pixel_slot_middle(color);
-	color_bottom = pixel_slot_bottom(color);
+	color_r = (color >> 16) & 0xff;
+	color_g = (color >> 8) & 0xff;
+	color_b = color & 0xff;
 	dst_ptr = image + image_real_y * image_width + image_real_x;
 	src_ptr = font + font_real_y * font_width + font_real_x;
 	for (py = font_real_y; py < font_real_y + font_real_height; py++) {
@@ -964,51 +961,52 @@ draw_glyph_func(
 			dst_pix = *dst_ptr;
 
 			src_a = src_pix;
-			src_top = color_top;
-			src_middle = color_middle;
-			src_bottom = color_bottom;
+			src_r = color_r;
+			src_g = color_g;
+			src_b = color_b;
 
-			dst_a = hal_get_pixel_a(dst_pix);
-			dst_top = pixel_slot_top(dst_pix);
-			dst_middle = pixel_slot_middle(dst_pix);
-			dst_bottom = pixel_slot_bottom(dst_pix);
+			dst_a = dst_pix >> 24;
+			dst_r = (dst_pix >> 16) & 0xff;
+			dst_g = (dst_pix >> 8) & 0xff;
+			dst_b = dst_pix & 0xff;
 
 			if (src_a == 0) {
 				pix_a = dst_a;
-				pix_top = dst_top;
-				pix_middle = dst_middle;
-				pix_bottom = dst_bottom;
+				pix_r = dst_r;
+				pix_g = dst_g;
+				pix_b = dst_b;
 			} else if (dst_a == 0) {
 				pix_a = src_a;
-				pix_top = src_top;
-				pix_middle = src_middle;
-				pix_bottom = src_bottom;
+				pix_r = src_r;
+				pix_g = src_g;
+				pix_b = src_b;
 			} else {
 				pix_a = src_a > dst_a ? src_a : dst_a;
-				pix_top = (uint32_t)(
+				pix_r = (uint32_t)(
 					    (
-						(((float)src_top / 255.0f) * ((float)src_a / 255.0f)) +
-						(((float)dst_top / 255.0f) * (1.0f - (float)src_a / 255.0f))
+						(((float)src_r / 255.0f) * ((float)src_a / 255.0f)) +
+						(((float)dst_r / 255.0f) * (1.0f - (float)src_a / 255.0f))
 					    ) * 255.0f
 					);
-				pix_middle = (uint32_t)(
+				pix_g = (uint32_t)(
 					    (
-						(((float)src_middle / 255.0f) * ((float)src_a / 255.0f)) +
-						(((float)dst_middle / 255.0f) * (1.0f - (float)src_a / 255.0f))
+						(((float)src_g / 255.0f) * ((float)src_a / 255.0f)) +
+						(((float)dst_g / 255.0f) * (1.0f - (float)src_a / 255.0f))
 					    ) * 255.0f
 					);
-				pix_bottom = (uint32_t)(
+				pix_b = (uint32_t)(
 					    (
-						(((float)src_bottom / 255.0f) * ((float)src_a / 255.0f)) +
-						(((float)dst_bottom / 255.0f) * (1.0f - (float)src_a / 255.0f))
+						(((float)src_b / 255.0f) * ((float)src_a / 255.0f)) +
+						(((float)dst_b / 255.0f) * (1.0f - (float)src_a / 255.0f))
 					    ) * 255.0f
 					);
 			}
 
-			*dst_ptr++ = pixel_from_slots(pix_a & 0xff,
-						      pix_top & 0xff,
-						      pix_middle & 0xff,
-						      pix_bottom & 0xff);
+			*dst_ptr++ =
+				((pix_a & 0xff) << 24) |
+				((pix_r & 0xff) << 16) |
+				((pix_g & 0xff) << 8) |
+				(pix_b & 0xff);
 		}
 		dst_ptr += image_width - font_real_width;
 		src_ptr += font_width - font_real_width;
