@@ -654,7 +654,7 @@ kl_utf8_next(
 	}
 
 	/* A character cut off by the end of the string is not one. */
-	if (*index + count >= length + 1U) {
+	if (*index + count >= length) {
 		*index += 1U;
 		return TEXT_REPLACEMENT;
 	}
