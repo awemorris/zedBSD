@@ -1574,7 +1574,7 @@ int vm_bigint_from_double(struct vm_heap *heap, double number, vm_value *result)
 int vm_bigint_from_int64(struct vm_heap *heap, int64_t value, vm_value *result);
 int vm_bigint_from_digits(struct vm_heap *heap, const char *digits, size_t length, int radix, int negative, vm_value *result);
 int vm_bigint_from_text(struct vm_heap *heap, const char *text, size_t length, vm_value *result);
-int vm_bigint_to_text(const struct vm_bigint *big, int radix, struct wb_buffer *out);
+int vm_bigint_to_text(struct vm_heap *heap, const struct vm_bigint *big, int radix, struct wb_buffer *out);
 double vm_bigint_to_double(const struct vm_bigint *big);
 int vm_bigint_is_zero(const struct vm_bigint *big);
 int vm_bigint_compare(const struct vm_bigint *a, const struct vm_bigint *b);
