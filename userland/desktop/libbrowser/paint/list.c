@@ -510,6 +510,8 @@ static const struct layout_box *list_block_turn(const struct list_walk *walk, co
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
 static int list_fit_prefix(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit room, int least, size_t *units, layout_unit *width);
 static void list_line_ellipsis(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, layout_unit left, layout_unit top);
+static layout_unit list_ellipsis_from_right(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, layout_unit left, layout_unit top);
+static void list_ellipsis_mark(struct list_walk *walk, const struct layout_box *box, const struct layout_line *line, layout_unit x, layout_unit baseline);
 static void list_inline_decoration(struct list_walk *walk, const struct layout_box *block, size_t line_index, size_t item, layout_unit left,
     layout_unit baseline, int outline);
 static layout_unit list_inline_span(const struct layout_decoration *decoration);
@@ -4942,7 +4944,6 @@ list_line_ellipsis(
 {
 	const struct layout_fragment *fragment;
 	struct layout_fragment cut;
-	struct layout_fragment mark;
 	layout_unit limit;
 	layout_unit end;
 	layout_unit width;
@@ -4951,6 +4952,15 @@ list_line_ellipsis(
 	int any;
 	int crossed;
 	int error;
+
+	/* A line that ends at its left is painted from its right, the ellipsis left of what is painted. */
+	if (line->ellipsis == LAYOUT_ELLIPSIS_LEFT) {
+		end = list_ellipsis_from_right(walk, box, layer, depth, line, left, top) - line->ellipsis_width;
+		if (walk->error != 0)
+			return;
+		list_ellipsis_mark(walk, box, line, left + line->left + end, top + line->y + line->baseline);
+		return;
+	}
 
 	/* The ellipsis stands where the content ends, and the content stops where it would no longer leave room for it. */
 	limit = line->ellipsis_edge - line->ellipsis_width;
@@ -5013,7 +5023,119 @@ list_line_ellipsis(
 		}
 	}
 
-	/* The ellipsis, in the block's font and colour, and with its underline and shadow. */
+	/* The ellipsis, after what is painted. */
+	list_ellipsis_mark(walk, box, line, left + line->left + end, top + line->y + line->baseline);
+}
+
+/*
+ * Adds the text of a right-to-left line that ends with an ellipsis at its
+ * left: the pieces from the right that stay clear of the room for it, and
+ * the front (the right side) of the right-to-left text that is cut by it.
+ * Left-to-right text or an inline block that is cut is painted, whole, only
+ * when nothing else is.  Returns where what is painted starts, in the line's
+ * coordinates.
+ */
+static layout_unit
+list_ellipsis_from_right(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_box *layer,
+	int depth,
+	const struct layout_line *line,
+	layout_unit left,
+	layout_unit top)
+{
+	const struct layout_fragment *fragment;
+	struct layout_fragment cut;
+	layout_unit limit;
+	layout_unit start;
+	layout_unit width;
+	size_t item;
+	size_t units;
+	int any;
+	int crossed;
+	int error;
+
+	/* The content stops where it would no longer leave room for the ellipsis at its left. */
+	limit = line->ellipsis_edge + line->ellipsis_width;
+
+	/* With nothing painted the ellipsis stands at the right end of the content. */
+	start = 0;
+	for (item = line->fragment_count; item > 0; item--) {
+		fragment = &line->fragments[item - 1U];
+		if (box->marker_length != 0 && fragment->text == box->marker)
+			continue;
+		start = fragment->x + fragment->width;
+		break;
+	}
+	any = 0;
+	crossed = 0;
+
+	/* The fragments from the right: the ones that fit, the one that is cut, and none after it. */
+	for (item = line->fragment_count; item > 0; item--) {
+		fragment = &line->fragments[item - 1U];
+		if (list_vt_inline_left_out(walk, fragment->box, box))
+			continue;
+
+		/* A list item's marker hangs outside the line's content. */
+		if (box->marker_length != 0 && fragment->text == box->marker) {
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
+			continue;
+		}
+		if (crossed)
+			continue;
+
+		/* What starts after the room for the ellipsis is painted whole. */
+		if (fragment->x >= limit) {
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
+			start = fragment->x;
+			if (!fragment->edge)
+				any = 1;
+			continue;
+		}
+
+		/* The first that does not: right-to-left text keeps its front part, at its right. */
+		crossed = 1;
+		if (!fragment->box->atomic && fragment->box->kind == LAYOUT_TEXT && fragment->edge == 0 && (fragment->level & 1) != 0) {
+			error = list_fit_prefix(walk, fragment, fragment->x + fragment->width - limit, !any, &units, &width);
+			if (error != 0) {
+				walk->error = error;
+				break;
+			}
+			if (units != 0) {
+				cut = *fragment;
+				cut.x = fragment->x + fragment->width - width;
+				cut.length = units;
+				cut.width = width;
+				cut.hyphen = 0;
+				list_line_fragment(walk, box, layer, depth, line, &cut, left, top);
+				start = cut.x;
+				any = 1;
+			}
+		} else if (fragment->edge == 0 && !any) {
+			/* Anything else that starts the line is kept whole (the block's clip cuts it). */
+			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
+			start = fragment->x;
+			any = 1;
+		}
+	}
+
+	/* Succeeded: the ellipsis goes left of this. */
+	return start;
+}
+
+/* Adds the ellipsis of a line, in the block's font and colour, and with its underline and shadow. */
+static void
+list_ellipsis_mark(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_line *line,
+	layout_unit x,
+	layout_unit baseline)
+{
+	struct layout_fragment mark;
+
+	/* The ellipsis is a fragment of its own. */
 	memset(&mark, 0, sizeof(mark));
 	mark.box = (struct layout_box *)box;
 	mark.text = list_ellipsis;
@@ -5022,7 +5144,7 @@ list_line_ellipsis(
 	mark.color = line->ellipsis_color;
 	mark.underline = box->style->underline & CSS_DECORATION_UNDERLINE;
 	mark.width = line->ellipsis_width;
-	list_fragment(walk, &mark, left + line->left + end, top + line->y + line->baseline, 0);
+	list_fragment(walk, &mark, x, baseline, 0);
 }
 
 /*
@@ -5082,7 +5204,7 @@ list_lines(
 		line = &box->lines[index];
 
 		/* A horizontal line that ends with an ellipsis is painted whole with the block, the positioned inline boxes on it too. */
-		whole = line->ellipsis == LAYOUT_ELLIPSIS_RIGHT && !box->vertical_inline;
+		whole = line->ellipsis != 0 && !box->vertical_inline;
 		if (whole && list_block_turn(walk, box) != NULL)
 			continue;
 
@@ -5125,7 +5247,7 @@ list_lines(
 	/* The inline boxes' outlines go over all the lines' text: one closed outline around each line's span of a box. */
 	for (index = from; index < to; index++) {
 		line = &box->lines[index];
-		whole = line->ellipsis == LAYOUT_ELLIPSIS_RIGHT && !box->vertical_inline;
+		whole = line->ellipsis != 0 && !box->vertical_inline;
 		if (whole && list_block_turn(walk, box) != NULL)
 			continue;
 		for (item = 0; item < line->decoration_count; item++) {

@@ -134,7 +134,8 @@ console.log('VALUE unprefixed ' + CSS.supports('line-clamp', '2') + ' ' + CSS.su
 </script>
 PAGE
 
-# The page of ellipses: each box is 100 pixels below the one before, its second line a "b" at the left.
+# The page of ellipses: each box is 100 pixels below the one before, its second line a "b" at the line's start (the last
+# three boxes are right to left).
 cat > "$work/marks.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><title>clamp ellipsis</title>
 <style>
@@ -147,6 +148,9 @@ body{margin:0;background:#fff;color:#000}
 <div class="c" style="top:300px">a<br>b</div>
 <div class="c" style="top:400px">a<br>b<br><span style="float:right;width:60px;height:10px"></span></div>
 <div class="c" style="top:500px"><div style="margin-bottom:8px">a<br>b</div><div style="position:absolute"></div></div>
+<div class="c" style="top:600px;direction:rtl">a<br>b<br>c</div>
+<div class="c" style="top:700px;direction:rtl">a<br>b</div>
+<div class="c" style="top:800px;direction:rtl;white-space:pre">a<br>שלום עולם שלום עולם שלום עולם שלום עולם<br>c</div>
 PAGE
 
 # The heights, against Chromium's.
@@ -186,8 +190,9 @@ if ! diff "$work/values.expected" "$work/values.got"; then
 	failed=1
 fi
 
-# The ellipses: ink right of the "b" of the second line, where a box is cut, and none where it is not.
-timeout 60 "$browser" --render --width=300 --height=600 --output="$work/marks.ppm" "$work/marks.html" > "$work/marks.out" 2>&1
+# The ellipses: ink after the "b" of the second line (to its left in a right-to-left box), where a box is cut, and none
+# where it is not.  A right-to-left line that does not fit ends in the low dots at the box's left edge.
+timeout 60 "$browser" --render --width=300 --height=900 --output="$work/marks.ppm" "$work/marks.html" > "$work/marks.out" 2>&1
 timeout 60 /usr/bin/python3 -I - "$work/marks.ppm" <<'PY' > "$work/marks.got"
 import sys
 
@@ -195,16 +200,27 @@ data = open(sys.argv[1], 'rb').read()
 header = data.split(b'\n', 3)
 width, height = (int(number) for number in header[1].split())
 pixels = header[3]
+
+def inked(left, right, top, bottom):
+    for y in range(top, bottom):
+        for x in range(left, right):
+            if pixels[(y * width + x) * 3] < 160:
+                return True
+    return False
+
 for name, top in (('over', 0), ('blocks', 100), ('empty-after', 200), ('exact', 300), ('float-only', 400), ('abs-after', 500)):
-    ink = 0
-    for y in range(top + 20, top + 40):
-        for x in range(12, 45):
-            at = (y * width + x) * 3
-            if pixels[at] < 160:
-                ink += 1
-    print(name, 'ink' if ink > 0 else 'blank')
+    print(name, 'ink' if inked(12, 45, top + 20, top + 40) else 'blank')
+for name, top in (('rtl-over', 600), ('rtl-exact', 700)):
+    print(name, 'ink' if inked(150, 188, top + 20, top + 40) else 'blank')
+
+# The long line: dots (ink only low on the line) at the left edge, its text to their right.
+top = 800
+print('rtl-cut-upper', 'ink' if inked(0, 8, top + 20, top + 30) else 'blank')
+print('rtl-cut-lower', 'ink' if inked(0, 8, top + 30, top + 40) else 'blank')
+print('rtl-cut-text', 'ink' if inked(100, 200, top + 20, top + 40) else 'blank')
 PY
-printf '%s\n' 'over ink' 'blocks ink' 'empty-after ink' 'exact blank' 'float-only blank' 'abs-after blank' > "$work/marks.expected"
+printf '%s\n' 'over ink' 'blocks ink' 'empty-after ink' 'exact blank' 'float-only blank' 'abs-after blank' \
+	'rtl-over ink' 'rtl-exact blank' 'rtl-cut-upper blank' 'rtl-cut-lower ink' 'rtl-cut-text ink' > "$work/marks.expected"
 if ! diff "$work/marks.expected" "$work/marks.got"; then
 	echo "browser-line-clamp-host-test: ellipses differ"
 	failed=1

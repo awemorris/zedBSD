@@ -4523,6 +4523,13 @@ inline_set_ellipsis(
 	line->ellipsis_width = (layout_unit)glyph.advance_units;
 	line->ellipsis_color = style->paint_color;
 
+	/* A right-to-left line ends at its left, where the room's left side is. */
+	if (box->style->direction == CSS_DIRECTION_RTL) {
+		line->ellipsis_edge = line_left - line->left;
+		line->ellipsis = LAYOUT_ELLIPSIS_LEFT;
+		return 0;
+	}
+
 	/* An overflowing left-to-right line starts at the line's left, so its end edge is the room's right side. */
 	line->ellipsis_edge = line_left + line_width - line->left;
 	line->ellipsis = LAYOUT_ELLIPSIS_RIGHT;
@@ -4621,12 +4628,12 @@ inline_clamp_mark(
 	struct layout_line *line,
 	const struct layout_clamp *clamp)
 {
+	layout_unit start;
+	size_t index;
 	int error;
 
-	/* Only a horizontal left-to-right line takes it. */
+	/* Only a horizontal line takes it. */
 	if (box->physical_style != NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-		return 0;
-	if (box->style->direction != CSS_DIRECTION_LTR)
 		return 0;
 
 	/* The ellipsis, at the end edge. */
@@ -4634,9 +4641,27 @@ inline_clamp_mark(
 	if (error != 0)
 		return error;
 
-	/* A line with room for it after its content keeps all of it (the edge is then past the content). */
-	if (clamp->content + line->ellipsis_width <= clamp->line_width && clamp->content + line->ellipsis_width > line->ellipsis_edge)
-		line->ellipsis_edge = clamp->content + line->ellipsis_width;
+	/* A line without room for it after its content stops its content where the ellipsis begins. */
+	if (clamp->content + line->ellipsis_width > clamp->line_width)
+		return 0;
+
+	/* A left-to-right line with room keeps all of its content: the edge is then past it. */
+	if (line->ellipsis == LAYOUT_ELLIPSIS_RIGHT) {
+		if (clamp->content + line->ellipsis_width > line->ellipsis_edge)
+			line->ellipsis_edge = clamp->content + line->ellipsis_width;
+		return 0;
+	}
+
+	/* A right-to-left one does too: the edge is left of its leftmost piece (a list marker is no content). */
+	start = 0;
+	for (index = 0; index < line->fragment_count; index++) {
+		if (box->marker_length != 0 && line->fragments[index].text == box->marker)
+			continue;
+		start = line->fragments[index].x;
+		break;
+	}
+	if (start - line->ellipsis_width < line->ellipsis_edge)
+		line->ellipsis_edge = start - line->ellipsis_width;
 
 	/* Succeeded: the line is marked. */
 	return 0;
