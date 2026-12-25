@@ -144,6 +144,11 @@
 /* The rounds of weak cells a collection runs before it indexes the ephemerons it waits on. */
 #define HEAP_WEAK_ROUNDS	2U
 
+/* What vm_heap_add_weak does with a cell: puts it in the list, or, while the marked cells are walked because the list had no memory, has it visited or cleared at once. */
+#define HEAP_WEAK_LIST		0
+#define HEAP_WEAK_VISIT		1
+#define HEAP_WEAK_CLEAR		2
+
 /* The references gained by one cell that the check of the barrier looks at. */
 #define HEAP_GAINED_MAX		64U
 
@@ -252,7 +257,11 @@ static void heap_move_marked(struct vm_heap *heap);
 static int heap_movable(const struct vm_heap *heap, const struct vm_cell *cell);
 static struct vm_cell *heap_take_cell(struct vm_heap *heap, unsigned size_class, unsigned eager);
 static void heap_fix_roots(struct vm_heap *heap);
-static void heap_fix_live(struct vm_heap *heap);
+static size_t heap_trace_queued(struct vm_heap *heap);
+static int heap_trace_lost(struct vm_heap *heap);
+static int heap_trace_live(struct vm_heap *heap);
+static int heap_trace_block(struct vm_heap *heap, struct vm_block *block);
+static int heap_trace_again(struct vm_heap *heap, struct vm_cell *cell);
 static void heap_poison_moved(struct vm_heap *heap);
 static void heap_poison_dead(struct vm_heap *heap);
 static void heap_poison_cell(struct vm_heap *heap, struct vm_cell *cell, size_t size);
@@ -365,6 +374,16 @@ vm_heap_create(
 
 	/* The compilers' part, before anything can fail (a failure destroys the heap as it is). */
 	vm_jit_heap_init(created);
+
+	/* The mark stack, made now so that no collection is without one. */
+	created->mark_items = malloc(HEAP_MARK_STACK_MIN * sizeof(*created->mark_items));
+	if (created->mark_items == NULL) {
+		vm_heap_destroy(created);
+		return ENOMEM;
+	}
+
+	/* How many cells it has room for. */
+	created->mark_capacity = HEAP_MARK_STACK_MIN;
 
 	/* The tables of the slots C code keeps its values in. */
 	error = heap_pins_create(created);
@@ -972,7 +991,7 @@ vm_heap_collect(
 		heap_move_marked(heap);
 		heap->head.gc_phase = VM_GC_PHASE_FIX;
 		heap_fix_roots(heap);
-		heap_fix_live(heap);
+		(void)heap_trace_live(heap);
 		heap->head.gc_phase = VM_GC_PHASE_NONE;
 		heap_poison_moved(heap);
 		if (heap->move_dead != 0U)
@@ -1512,14 +1531,24 @@ vm_heap_add_weak(
 	if (!heap->minor && heap->pool_count != 0U)
 		heap_remember(heap, cell);
 
-	/* Keeps the cell for the rounds after the drain; a collector without memory cannot go on. */
+	/* In a walk that stands for the list, the cell's turn is now. */
+	if (heap->weak_walk != HEAP_WEAK_LIST) {
+		if (heap->weak_walk == HEAP_WEAK_VISIT) {
+			type->visit(heap, cell);
+		} else {
+			type->clear(heap, cell);
+		}
+		return;
+	}
+
+	/* Keeps the cell for the rounds after the drain; once one is refused memory, walks find all of them (heap_settle_weak). */
+	if (heap->weak_lost)
+		return;
 	entry.cell = cell;
 	entry.type = type;
 	error = wb_vector_push(&heap->weak, &entry);
-	if (error != 0) {
-		fprintf(stderr, "browser: out of memory while collecting\n");
-		abort();
-	}
+	if (error != 0)
+		heap->weak_lost = 1;
 }
 
 /*
@@ -3388,18 +3417,117 @@ heap_scan_fake_frame(
 #endif
 
 /*
+ * Doubles the room of the mark stack for a cell that was just marked.
+ * Reports 0 without memory: the cell's block, or the large cell, is then
+ * chained for heap_drain, which finds the cell by its mark.  Once refused, no
+ * more is asked for until the weak cells are settled, as each refusal may
+ * take the system long.
+ */
+int
+heap_mark_grow(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct vm_cell **items;
+	struct vm_block *block;
+	struct vm_large *large;
+
+	/* Asks for the larger stack, and keeps the one there is when it is refused. */
+	if (!heap->mark_full) {
+		items = realloc(heap->mark_items, heap->mark_capacity * 2U * sizeof(*items));
+		if (items != NULL) {
+			heap->mark_items = items;
+			heap->mark_capacity *= 2U;
+			return 1;
+		}
+		heap->mark_full = 1;
+	}
+
+	/* The drain is to look for the cell in its block, which is chained once. */
+	block = heap_block_of(heap, (uintptr_t)cell);
+	if (block != NULL) {
+		if (!block->lost) {
+			block->lost = 1;
+			block->lost_next = heap->lost_blocks;
+			heap->lost_blocks = block;
+		}
+		return 0;
+	}
+
+	/* A large cell is marked once, so it is not chained yet. */
+	large = heap_large_of(heap, (uintptr_t)cell);
+	large->lost_next = heap->lost_large;
+	heap->lost_large = large;
+	return 0;
+}
+
+/*
  * Traces the marked cells until no cell waits.
+ *
+ * When cells were marked without room on the stack, the marked cells of
+ * their blocks are traced again (heap_trace_lost), which allocates nothing.
  */
 void
 heap_drain(
 	struct vm_heap *heap)
 {
+	/* Traces what is on the stack, then what found no room there. */
+	(void)heap_trace_queued(heap);
+	(void)heap_trace_lost(heap);
+}
+
+/*
+ * Traces the cells that were marked without room on the mark stack, and what
+ * they reach, until none is left; reports whether there was one.
+ *
+ * Which cells of a block they are is not known, so all its marked cells are
+ * traced again.  A block leaves the chain before that and joins it again when
+ * another of its cells finds no room meanwhile.  A cell is marked once, so
+ * this ends, and the other blocks are not looked at: a block is traced again
+ * at most as many times as it has cells, however long the heap's lists are.
+ */
+static int
+heap_trace_lost(
+	struct vm_heap *heap)
+{
+	struct vm_block *block;
+	struct vm_large *large;
+	int marked;
+
+	/* The blocks first, then a large cell, which may bring blocks again. */
+	marked = 0;
+	for (;;) {
+		block = heap->lost_blocks;
+		large = heap->lost_large;
+		if (block != NULL) {
+			heap->lost_blocks = block->lost_next;
+			block->lost = 0;
+			(void)heap_trace_block(heap, block);
+		} else if (large != NULL) {
+			heap->lost_large = large->lost_next;
+			(void)heap_trace_again(heap, heap_large_cell(large));
+		} else {
+			break;
+		}
+		marked = 1;
+	}
+	return marked;
+}
+
+/* Traces the cells on the mark stack, and those they reach, until it is empty; reports how many it traced. */
+static size_t
+heap_trace_queued(
+	struct vm_heap *heap)
+{
 	struct vm_cell *cell;
+	size_t traced;
 
 	/* Takes the most recently marked cell and lets its type mark what it refers to. */
 	heap->tracing = NULL;
+	traced = 0;
 	while (heap->mark_count > 0) {
 		cell = heap->mark_items[--heap->mark_count];
+		traced++;
 
 		/* Marks the values of the ephemerons that waited for this cell as their key. */
 		if (heap->ephemeron_indexing)
@@ -3412,6 +3540,7 @@ heap_drain(
 		}
 	}
 	heap->tracing = NULL;
+	return traced;
 }
 
 /*
@@ -3425,7 +3554,12 @@ heap_drain(
  * drain then marks each value as its key is traced, which takes time
  * proportional to the cells and the entries.  When the cells that remain
  * have been settled, each drops what its unmarked keys held, before the sweep
- * frees them.
+ * frees them.  Without memory for the list of them, every marked cell is
+ * traced again for each of these steps, which hands them over once more.
+ *
+ * A cell may be handed over, and so visited and cleared, more than once: by a
+ * tracer and by its own trace, and by its trace again when the mark stack had
+ * no memory.  The second time finds nothing unmarked left to drop.
  */
 void
 heap_settle_weak(
@@ -3436,11 +3570,12 @@ heap_settle_weak(
 	size_t first;
 	unsigned rounds;
 	int was_indexing;
+	int marked;
 
-	/* Runs the rounds; the cells before first have been visited since the index was started. */
+	/* Runs the rounds, unless the list is not whole; the cells before first have been visited since the index was started. */
 	first = 0;
 	rounds = 0;
-	for (;;) {
+	while (!heap->weak_lost) {
 		/* Lets each cell not visited yet mark the values of its marked keys. */
 		was_indexing = heap->ephemeron_indexing;
 		for (index = first; index < heap->weak.count; index++) {
@@ -3475,12 +3610,36 @@ heap_settle_weak(
 	/* The index has done its work. */
 	heap_ephemeron_release(heap);
 
+	/*
+	 * Without the list, a walk has the weak cells visited, with the index
+	 * from its start: every entry whose key is unmarked waits for it then, so
+	 * one walk is enough.  Without memory for the index, walks go on until
+	 * one marks nothing.  One more has the cells cleared.
+	 */
+	if (heap->weak_lost) {
+		wb_vector_clear(&heap->weak);
+		heap->weak_walk = HEAP_WEAK_VISIT;
+		heap->ephemeron_indexing = 1;
+		do {
+			marked = heap_trace_live(heap);
+		} while (marked && !heap->ephemeron_indexing);
+		heap_ephemeron_release(heap);
+		heap->weak_walk = HEAP_WEAK_CLEAR;
+		(void)heap_trace_live(heap);
+		heap->weak_walk = HEAP_WEAK_LIST;
+	}
+
 	/* Drops what the keys that stayed unmarked held. */
 	for (index = 0; index < heap->weak.count; index++) {
 		entry = wb_vector_at(&heap->weak, index);
 		entry->type->clear(heap, entry->cell);
 	}
 	wb_vector_clear(&heap->weak);
+
+	/* No marked cell is left untraced, and the next collection may have the memory. */
+	assert(heap->lost_blocks == NULL && heap->lost_large == NULL);
+	heap->mark_full = 0;
+	heap->weak_lost = 0;
 }
 
 /*
@@ -3533,15 +3692,15 @@ heap_ephemeron_grow(
 	if (entries == NULL)
 		return 0;
 	heap->ephemerons = entries;
-	heap->ephemeron_capacity = capacity;
 
-	/* Allocates the chains' heads. */
+	/* Allocates the chains' heads, without which the entries' room is not counted. */
 	heads = malloc(bucket_count * sizeof(*heads));
 	if (heads == NULL)
 		return 0;
 	free(heap->ephemeron_heads);
 	heap->ephemeron_heads = heads;
 	heap->ephemeron_bucket_count = bucket_count;
+	heap->ephemeron_capacity = capacity;
 
 	/* Empties every chain. */
 	for (index = 0; index < bucket_count; index++)
@@ -3748,11 +3907,12 @@ heap_sweep_blocks(
 			heap_dirty_block(heap, block);
 	}
 
-	/* A freed block must leave the address set; a set that cannot be rebuilt is fatal. */
+	/* A freed block must leave the address set.  The set held more blocks than are left, so it never asks for memory here. */
 	if (freed_block) {
 		error = heap_rebuild_block_set(heap);
 		if (error != 0) {
-			fprintf(stderr, "browser: out of memory while collecting\n");
+			fprintf(stderr, "browser: gc: out of memory for the block set after a sweep (%lu bytes)\n",
+			    (unsigned long)(heap->block_set_capacity * 2U * sizeof(*heap->block_set)));
 			abort();
 		}
 	}
@@ -3884,10 +4044,11 @@ heap_release_empty(
 		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)VM_BLOCK_SIZE);
 	}
 
-	/* The set must forget them; a set that cannot be rebuilt is fatal. */
+	/* The set must forget them.  It held more blocks than are left, so it never asks for memory here. */
 	error = heap_rebuild_block_set(heap);
 	if (error != 0) {
-		fprintf(stderr, "browser: out of memory while collecting\n");
+		fprintf(stderr, "browser: gc: out of memory for the block set after the empty blocks went (%lu bytes)\n",
+		    (unsigned long)(heap->block_set_capacity * 2U * sizeof(*heap->block_set)));
 		abort();
 	}
 }
@@ -4311,9 +4472,12 @@ heap_move_marked(
 				forwarded->to = to;
 				heap_clear_bit(block->marked, index);
 				block->live--;
+
+				/* Only the test of moving comes here: the program ends when the list has no memory. */
 				error = wb_vector_push(&heap->moved, &cell);
 				if (error != 0) {
-					fprintf(stderr, "browser: out of memory while collecting\n");
+					fprintf(stderr, "browser: gc: out of memory for the list of moved cells (%lu and more items of %lu bytes)\n",
+					    (unsigned long)heap->moved.count + 1U, (unsigned long)heap->moved.item_size);
 					abort();
 				}
 				heap->moved_cells++;
@@ -4351,21 +4515,38 @@ heap_fix_roots(
 	heap->tracing_tracer = NULL;
 }
 
-/* Fixes the slots of every live cell: each marked cell of the blocks (the copies too) and each marked large cell is traced again. */
-static void
-heap_fix_live(
+/*
+ * Traces every marked cell again: to fix the slots of the live cells (the
+ * copies too) when some moved, or to find the weak ones when their list had no
+ * memory.  Reports whether that marked a cell that was to be traced.
+ *
+ * What a minor collection marks is young: the old cells, whose marks are the
+ * last major collection's, count only as its roots.  A tracer may hand over a
+ * weak cell that nothing marked, so a walk for those begins with the roots.
+ */
+static int
+heap_trace_live(
 	struct vm_heap *heap)
 {
 	struct vm_block *block;
-	struct vm_cell *cell;
-	uint32_t index;
-	uint32_t at;
-	unsigned live;
-	unsigned bit;
 	size_t item;
+	int marked;
+	int more;
+
+	/* The roots, for the weak cells. */
+	if (heap->weak_walk != HEAP_WEAK_LIST) {
+		if (heap->minor) {
+			heap_minor_roots(heap, 0);
+		} else {
+			heap_mark_root_set(heap);
+		}
+	}
+	marked = heap_trace_queued(heap) != 0;
 
 	/* The small cells: the old blocks', then the young ones' (a cell that stayed young may hold a moved cell). */
 	block = heap->blocks;
+	if (heap->minor)
+		block = NULL;
 	item = 0;
 	for (;;) {
 		if (block == NULL) {
@@ -4376,31 +4557,85 @@ heap_fix_live(
 			block = heap_pool_block(heap, (uint32_t)item);
 			item++;
 		}
-		for (at = 0; at < (block->cell_count + 7U) / 8U; at++) {
-			live = (unsigned)block->allocated[at] & (unsigned)block->marked[at] & 0xFFU;
-			for (bit = 0; live != 0U && bit < 8U; bit++) {
-				if ((live & (1U << bit)) == 0U)
-					continue;
-				index = at * 8U + bit;
-				cell = (struct vm_cell *)heap_block_cell(block, index);
-				if (cell->type != NULL && cell->type->trace != NULL) {
-					heap->tracing = cell;
-					cell->type->trace(heap, cell);
-				}
-			}
-		}
+		more = heap_trace_block(heap, block);
+		if (more)
+			marked = 1;
 		block = block->role == VM_ROLE_OLD ? block->next : NULL;
 	}
 
 	/* The large cells. */
-	for (item = 0; item < heap->large_count; item++) {
-		cell = heap_large_cell(heap->large[item]);
-		if (heap->large[item]->marked && cell->type != NULL && cell->type->trace != NULL) {
-			heap->tracing = cell;
-			cell->type->trace(heap, cell);
+	for (item = 0; !heap->minor && item < heap->large_count; item++) {
+		if (!heap->large[item]->marked)
+			continue;
+		more = heap_trace_again(heap, heap_large_cell(heap->large[item]));
+		if (more)
+			marked = 1;
+	}
+
+	/* The cells the mark stack had no room for. */
+	more = heap_trace_lost(heap);
+	if (more)
+		marked = 1;
+	return marked;
+}
+
+/* Traces every marked cell of a block again; reports whether that marked a cell that was to be traced. */
+static int
+heap_trace_block(
+	struct vm_heap *heap,
+	struct vm_block *block)
+{
+	uint32_t index;
+	uint32_t at;
+	unsigned live;
+	unsigned bit;
+	int marked;
+	int more;
+
+	/* The cells whose bits are set, those marked meanwhile too (which does no harm). */
+	marked = 0;
+	for (at = 0; at < (block->cell_count + 7U) / 8U; at++) {
+		live = (unsigned)block->allocated[at] & (unsigned)block->marked[at] & 0xFFU;
+		for (bit = 0; live != 0U && bit < 8U; bit++) {
+			if ((live & (1U << bit)) == 0U)
+				continue;
+			index = at * 8U + bit;
+			more = heap_trace_again(heap, (struct vm_cell *)heap_block_cell(block, index));
+			if (more)
+				marked = 1;
 		}
 	}
-	heap->tracing = NULL;
+	return marked;
+}
+
+/*
+ * Traces a marked cell and what that marks.  Reports whether a cell was
+ * marked that was to be traced.
+ *
+ * While the weak cells are visited without an index, that is done until it
+ * marks no more: a table whose values lead to its other keys has more to mark
+ * each time, and would take a walk over the heap for each of them otherwise.
+ */
+static int
+heap_trace_again(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	size_t traced;
+	int marked;
+
+	/* The cell itself is the one that is always traced. */
+	marked = 0;
+	for (;;) {
+		heap_queue_cell(heap, cell);
+		traced = heap_trace_queued(heap);
+		if (traced <= 1U)
+			break;
+		marked = 1;
+		if (heap->weak_walk != HEAP_WEAK_VISIT || heap->ephemeron_indexing)
+			break;
+	}
+	return marked;
 }
 
 /*
@@ -6029,7 +6264,8 @@ heap_minor_target(
 		heap->premature_bytes += block->cell_size;
 	error = wb_vector_push(&heap->promoted, &to);
 	if (error != 0) {
-		fprintf(stderr, "browser: out of memory while collecting\n");
+		fprintf(stderr, "browser: gc: out of memory for the list of cells made old (%lu and more items of %lu bytes)\n",
+		    (unsigned long)heap->promoted.count + 1U, (unsigned long)heap->promoted.item_size);
 		abort();
 	}
 

@@ -191,6 +191,7 @@ enum computed_property {
 	COMPUTED_TRANSFORM_BOX,
 	COMPUTED_ISOLATION,
 	COMPUTED_OVERLAY,
+	COMPUTED_OUTLINE,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -782,6 +783,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "order", COMPUTED_ORDER },
 	{ "row-gap", COMPUTED_ROW_GAP },
 	{ "column-gap", COMPUTED_COLUMN_GAP },
+	{ "outline", COMPUTED_OUTLINE },
 	{ "outline-width", COMPUTED_OUTLINE_WIDTH },
 	{ "outline-style", COMPUTED_OUTLINE_STYLE },
 	{ "outline-color", COMPUTED_OUTLINE_COLOR },
@@ -914,7 +916,7 @@ static const char *const computed_positions[] = { "static", "relative", "absolut
 static const char *const computed_floats[] = { "none", "left", "right", "both" };
 
 /* The names of visibility. */
-static const char *const computed_visibilities[] = { "visible", "hidden" };
+static const char *const computed_visibilities[] = { "visible", "hidden", "collapse" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
 static const char *const computed_pointer_events[] = { "auto", "none" };
@@ -4088,6 +4090,7 @@ computed_hash_fields(
 			break;
 		case COMPUTED_VISIBILITY:
 			value = computed_hash_bytes(value, &style->visibility, sizeof(style->visibility));
+			value = computed_hash_bytes(value, &style->visibility_collapse, sizeof(style->visibility_collapse));
 			break;
 		case COMPUTED_BOX_SHADOW:
 			value = computed_hash_shadows(value, style->shadows, style->shadow_count, style->current_shadows);
@@ -4482,7 +4485,7 @@ computed_write_keyword(
 		error = computed_name(computed_floats, 4, style->clear, out);
 		break;
 	case COMPUTED_VISIBILITY:
-		error = computed_name(computed_visibilities, 2, style->visibility, out);
+		error = computed_name(computed_visibilities, 3, style->visibility_collapse != 0 ? 2 : style->visibility, out);
 		break;
 	case COMPUTED_OVERFLOW:
 		error = computed_write_overflow(style, out);
@@ -5294,12 +5297,30 @@ computed_write_keyword(
 	case COMPUTED_COLUMN_GAP:
 		error = computed_length(&style->column_gap, out);
 		break;
+	case COMPUTED_OUTLINE:
+		error = computed_color(style->outline_color, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0) {
+			if (style->outline_style_auto)
+				error = computed_ascii("auto", out);
+			else
+				error = computed_name(computed_border_styles, 10, style->outline_style, out);
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(style->outline_width_cascaded, out);
+		break;
 	case COMPUTED_OUTLINE_WIDTH:
 		/* An outline of no style draws nothing, but its width is still the one the cascade gave (a border's is not, above). */
 		error = computed_pixels(style->outline_width_cascaded, out);
 		break;
 	case COMPUTED_OUTLINE_STYLE:
-		error = computed_name(computed_border_styles, 10, style->outline_style, out);
+		if (style->outline_style_auto)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_name(computed_border_styles, 10, style->outline_style, out);
 		break;
 	case COMPUTED_OUTLINE_COLOR:
 		error = computed_color(style->outline_color, out);

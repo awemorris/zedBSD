@@ -433,7 +433,7 @@ vm_pin_grow(
 	offset = heap->head.pin_committed * sizeof(struct vm_pin_entry);
 	error = wb_os_commit(heap->head.pins, offset, offset);
 	if (error != 0) {
-		fprintf(stderr, "browser: out of memory for the values pinned by the running functions\n");
+		fprintf(stderr, "browser: out of memory for the values pinned by the running functions (%lu bytes)\n", (unsigned long)offset);
 		abort();
 	}
 	heap->head.pin_committed *= 2U;

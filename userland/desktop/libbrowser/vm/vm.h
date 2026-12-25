@@ -543,7 +543,9 @@ typedef int (*vm_reactions)(struct vm_realm *realm, void *context, int deferred)
  * keys, before the sweep frees them.  A collection that moved cells then
  * calls update, which visits every key and value the cell still holds
  * (vm_heap_visit_value), so that a moved one is found at its new address.
- * None of them may allocate in the heap.
+ * None of them may allocate in the heap.  Without memory for a list of the
+ * cells handed over, the heap has the traces and the tracers hand them over
+ * again and again, and calls visit or clear within vm_heap_add_weak.
  */
 struct vm_weak_type {
 	void (*visit)(struct vm_heap *heap, struct vm_cell *cell);

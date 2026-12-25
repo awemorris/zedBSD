@@ -125,11 +125,11 @@
 #define SBI_COUNTEREN_ALL		0x7
 
 /*
- * A PMP entry that covers every address with read, write and execute: the
- * address register all ones and the configuration NAPOT with R, W and X.
- * The pair of entries puts before it an entry of NAPOT with no permission;
- * the entry with the lower number wins, and machine mode passes both, as
- * neither is locked.
+ * The configuration of a PMP entry that opens the range its address register
+ * names: NAPOT with R, W and X.  The pair of entries puts before it an entry
+ * of NAPOT with no permission; the entry with the lower number wins, and
+ * machine mode passes both, as neither is locked.  An address no entry covers
+ * is closed to the supervisor and user.
  *
  * Values referenced: Privileged Architecture 1.12, section 3.7.1 (the
  * pmpcfg fields, the NAPOT encoding and the priority of the entries).
