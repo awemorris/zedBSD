@@ -105,31 +105,31 @@ struct webpc_container {
  * - A payload size above WEBPC_CHUNK_SIZE_MAX, chunks that do not fit in
  *   File Size, a File Size without room for a chunk, and a canvas of 2^32
  *   pixels or more are EINVAL.
- * - A VP8X chunk without a RIFF header is EINVAL once its 18 bytes are
- *   there, and ENOBUFS before that.
- * - In a RIFF file without a VP8X chunk, a bitstream chunk whose size is too
- *   small for its frame header (10 bytes lossy, 5 lossless) is ENOBUFS with
- *   complete 0 and EINVAL with complete 1.
- * - In an extended file a lossless bitstream chunk of an odd size needs its
- *   padding byte: inside File Size, and in the data once the data holds the
- *   whole payload.  Without it the file is EINVAL.
- * - A lossy one needs that byte inside File Size for decoding only (complete
- *   1: EINVAL).  A file without a VP8X chunk decodes without that byte.
- * - Another chunk of an odd size that is passed over (before the bitstream,
- *   or in a file without one) needs its padding byte inside File Size, or the
- *   file is EINVAL.  When File Size has no room for a further chunk, so that
- *   no bitstream can follow, the data must also hold that byte once it holds
- *   the whole payload, or the file is EINVAL.
+ * - A VP8X chunk without a RIFF header is ENOBUFS while its size field says
+ *   10 and fewer than its 18 bytes are there; else it is EINVAL.
+ * - A bitstream chunk whose size is too small for its frame header (10 bytes
+ *   lossy, 5 lossless) is EINVAL in an extended file.  Elsewhere (a RIFF file
+ *   without VP8X, or a chunk without a RIFF header) the header is looked for
+ *   in the bytes behind the chunk header, whatever the size says, but not
+ *   past File Size + 8.  With too few of them the file is ENOBUFS for
+ *   complete 0 and EINVAL for complete 1.  With enough, a lossy chunk is
+ *   EINVAL; a right lossless header describes the image (complete 0
+ *   succeeds), and complete 1 is ENOBUFS while the data is shorter than File
+ *   Size + 8, EINVAL else.
+ * - In an extended file a chunk of an odd size, passed over or the bitstream,
+ *   needs its padding byte inside File Size, or the file is EINVAL.  Only
+ *   File Size is judged: a padding byte the data does not hold yet never
+ *   makes the file EINVAL, so a file arriving in parts is not broken at one
+ *   length only.  A file without a VP8X chunk may leave that byte out.
  * - A frame header the decoder cannot show (not a key frame, not shown, a
  *   version above 3, a size of 0, a first partition size not below the
  *   frame's length) and a lossless header with another version are EINVAL.
  *   Whether the first partition fits behind the frame's header is left to the
  *   decoder.
  * - With complete 0, a whole VP8X chunk and not yet the bitstream's first
- *   bytes is a success, whether it is the data or File Size that ends there
- *   (unless a padding byte is missing as above): the canvas, the flags, what
- *   else is known, bitstream NULL.  With complete 1 the same file is ENOBUFS,
- *   in both cases.
+ *   bytes is a success, whether it is the data or File Size that ends there:
+ *   the canvas, the flags, what else is known, bitstream NULL.  With complete
+ *   1 the same file is ENOBUFS, in both cases.
  * - With complete 1, data shorter than the bitstream chunk, or than File
  *   Size + 8, is ENOBUFS even when the bitstream itself is whole; so is an
  *   animation whose data is shorter than File Size + 8.

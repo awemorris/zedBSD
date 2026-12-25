@@ -117,11 +117,15 @@ struct riff_chunk {
 	int padding_in_file;
 	int padding_held;
 
-	/* What it is, the payload, the size field and the payload bytes present. */
+	/*
+	 * What it is, the payload, the size field, the payload bytes present,
+	 * and all the bytes present behind the header whatever the size says.
+	 */
 	enum riff_kind kind;
 	const uint8_t *payload;
 	size_t declared;
 	size_t held;
+	size_t behind;
 };
 
 /*
@@ -130,9 +134,6 @@ struct riff_chunk {
  */
 struct riff_facts {
 	enum riff_stop stop;
-
-	/* The data starts with a RIFF header. */
-	int riff;
 
 	/* The data ends before the end File Size gives (a RIFF file only). */
 	int data_short;
@@ -147,18 +148,15 @@ struct riff_facts {
 	const uint8_t *alpha;
 	size_t alpha_size;
 
-	/* The bitstream, when stop is RIFF_STOP_IMAGE. */
+	/*
+	 * The bitstream, when stop is RIFF_STOP_IMAGE.  image_behind counts the
+	 * bytes present from its start, past its chunk's size too.
+	 */
 	enum riff_kind image_kind;
 	const uint8_t *image;
 	size_t image_declared;
 	size_t image_held;
-
-	/*
-	 * File Size leaves out the padding byte the bitstream's chunk needs;
-	 * the data holds its whole payload but ends before that byte.
-	 */
-	int image_unpadded;
-	int image_padding_cut;
+	size_t image_behind;
 };
 
 /*
@@ -231,8 +229,7 @@ webpc_riff_parse(
 		if (error != 0)
 			return error;
 
-		/* Notes the header, and a file that is not all here. */
-		facts.riff = 1;
+		/* Notes a file that is not all here. */
 		if (reader.size < reader.end)
 			facts.data_short = 1;
 
@@ -377,6 +374,7 @@ riff_read_chunk(
 
 	/* Counts the payload bytes the data holds. */
 	present -= CHUNK_HEADER_SIZE;
+	chunk->behind = present;
 	chunk->held = chunk->declared;
 	if (chunk->held > present)
 		chunk->held = present;
@@ -425,7 +423,8 @@ riff_kind_of(
  * Procedure referenced: RFC 9649 2.5 and 2.6 (in a simple file the VP8 or
  * VP8L chunk follows the file header at once), 2.7 and 2.7.1 (the VP8X
  * chunk comes first, the chunks that rebuild the image are in order, unknown
- * chunks are passed over).
+ * chunks are passed over) and 2.3 (the byte of padding behind a payload of
+ * an odd size belongs to the chunk).
  */
 static enum riff_stop
 riff_take_chunk(
@@ -454,6 +453,14 @@ riff_take_chunk(
 	if (!chunk->payload_in_file)
 		return RIFF_STOP_BROKEN;
 
+	/*
+	 * In an extended file, the only one with a chunk behind the first, File
+	 * Size counts the padding too.  Only File Size is asked: a file that is
+	 * still arriving must not look broken at some of its lengths.
+	 */
+	if (!first && !chunk->padding_in_file)
+		return RIFF_STOP_BROKEN;
+
 	/* Takes what this kind of chunk tells. */
 	switch (chunk->kind) {
 	case RIFF_CHUNK_VP8X:
@@ -476,10 +483,7 @@ riff_take_chunk(
 		facts->image = chunk->payload;
 		facts->image_declared = chunk->declared;
 		facts->image_held = chunk->held;
-		if (!chunk->padding_in_file)
-			facts->image_unpadded = 1;
-		if (chunk->payload_held && !chunk->padding_held)
-			facts->image_padding_cut = 1;
+		facts->image_behind = chunk->behind;
 		return RIFF_STOP_IMAGE;
 	default:
 		break;
@@ -534,11 +538,10 @@ riff_take_vp8x(
 
 /*
  * Moves the cursor to the chunk after a passed one, or reports why there is
- * none to read, or that the passed one is broken.  Only an extended file has
- * chunks that are passed.
+ * none to read.
  *
  * Procedure referenced: RFC 9649 2.3 (a payload of an odd size is followed
- * by one byte of padding, which belongs to the chunk).
+ * by one byte of padding).
  */
 static enum riff_stop
 riff_skip_chunk(
@@ -548,24 +551,13 @@ riff_skip_chunk(
 	size_t length;
 	size_t in_file;
 
-	/* The bytes from this header to the next; the sum fits since the payload fits the file. */
+	/* The bytes from this header to the next; the chunk, padding and all, lies within the file. */
 	length = CHUNK_HEADER_SIZE + chunk->declared + (chunk->declared & 1U);
-
-	/* File Size must count the padding. */
-	if (!chunk->padding_in_file)
-		return RIFF_STOP_BROKEN;
 
 	/* With no room in the file for another header, more data cannot help. */
 	in_file = reader->end - reader->next;
-	if (in_file - length < CHUNK_HEADER_SIZE) {
-		/*
-		 * No bitstream can follow, so this chunk ends what the file
-		 * holds: data that has its payload must have its padding.
-		 */
-		if (chunk->payload_held && !chunk->padding_held)
-			return RIFF_STOP_BROKEN;
+	if (in_file - length < CHUNK_HEADER_SIZE)
 		return RIFF_STOP_FILE_END;
-	}
 
 	/* The next header is past the data. */
 	if (length > reader->size - reader->next)
@@ -600,10 +592,14 @@ riff_take_headerless(
 	/* Looks for a chunk header in front. */
 	kind = riff_kind_of(data);
 
-	/* An extended header needs the RIFF header around it; until its chunk is all there, more is asked for. */
+	/*
+	 * An extended header needs the RIFF header around it.  While one of the
+	 * right size is not all there, more is asked for.
+	 */
 	if (kind == RIFF_CHUNK_VP8X) {
 		facts->stop = RIFF_STOP_BROKEN;
-		if (size < CHUNK_HEADER_SIZE + VP8X_PAYLOAD_SIZE)
+		declared = webpc_le32(data + 4);
+		if (declared == VP8X_PAYLOAD_SIZE && size < CHUNK_HEADER_SIZE + VP8X_PAYLOAD_SIZE)
 			facts->stop = RIFF_STOP_DATA_END;
 		return;
 	}
@@ -626,6 +622,7 @@ riff_take_headerless(
 		facts->image = data + CHUNK_HEADER_SIZE;
 		facts->image_declared = declared;
 		facts->image_held = held;
+		facts->image_behind = size - CHUNK_HEADER_SIZE;
 		facts->stop = RIFF_STOP_IMAGE;
 		return;
 	}
@@ -639,6 +636,7 @@ riff_take_headerless(
 	facts->image = data;
 	facts->image_declared = size;
 	facts->image_held = size;
+	facts->image_behind = size;
 	facts->stop = RIFF_STOP_IMAGE;
 }
 
@@ -710,6 +708,7 @@ riff_decide_image(
 {
 	struct riff_frame frame;
 	size_t needed;
+	size_t readable;
 	int lossless;
 	int valid;
 
@@ -724,28 +723,28 @@ riff_decide_image(
 	}
 
 	/*
-	 * An extended file's lossless chunk comes with its padding (RFC 9649
-	 * 2.3): one that File Size does not count, or that the data ends right
-	 * before, breaks the file even for its features.
+	 * A chunk whose size cannot hold the frame header breaks an extended
+	 * file.  Elsewhere the header is still looked for in the bytes behind
+	 * the chunk header: without all of it the features only ask for more.
+	 * A lossy frame is then too short to be shown; a lossless header
+	 * describes the image, and only a decoding refuses it (below).
 	 */
-	if (lossless && facts->extended) {
-		if (facts->image_unpadded || facts->image_padding_cut)
+	readable = facts->image_held;
+	if (facts->image_declared < needed) {
+		if (facts->extended)
+			return EINVAL;
+		readable = facts->image_behind;
+		if (readable < needed) {
+			if (!complete)
+				return ENOBUFS;
+			return EINVAL;
+		}
+		if (!lossless)
 			return EINVAL;
 	}
 
 	/* Without the first bytes nothing more can be read. */
-	if (facts->image_held < needed) {
-		/*
-		 * A bitstream too short by its own size never gets them.  In a
-		 * RIFF file without VP8X the features only say that there is
-		 * not enough; a decoding refuses the file.
-		 */
-		if (facts->image_declared < needed) {
-			if (facts->riff && !facts->extended && !complete)
-				return ENOBUFS;
-			return EINVAL;
-		}
-
+	if (readable < needed) {
 		/* A file still arriving is described by its VP8X chunk. */
 		if (facts->extended && !complete)
 			return 0;
@@ -778,14 +777,14 @@ riff_decide_image(
 
 	/* Decoding needs every byte of the bitstream, and of the file that holds it. */
 	if (complete) {
-		/* An extended file's lossy chunk lies in File Size with its padding too (RFC 9649 2.3). */
-		if (facts->extended && facts->image_unpadded)
-			return EINVAL;
-
 		if (facts->image_held < facts->image_declared)
 			return ENOBUFS;
 		if (facts->data_short)
 			return ENOBUFS;
+
+		/* A lossless chunk too short for its header holds no image. */
+		if (facts->image_declared < needed)
+			return EINVAL;
 	}
 
 	/* Succeeded: the bitstream is described. */
