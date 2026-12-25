@@ -139,6 +139,26 @@ check_order(
 	kl_canvas_release(&canvas);
 }
 
+/* A cut string ends between syllables, never between a consonant and a sign after it. */
+static void
+check_fit(
+	struct kl_text *text)
+{
+	static const char kaa[] = BENGALI_KA BENGALI_AA BENGALI_KA BENGALI_AA BENGALI_KA BENGALI_AA BENGALI_KA BENGALI_AA;
+	char out[64];
+	size_t length;
+	int ellipsis;
+	int room;
+
+	/* Room for the first syllable, the ellipsis and the second consonant: the second goes whole. */
+	ellipsis = width_of(text, "\xe2\x80\xa6");
+	room = width_of(text, BENGALI_KA BENGALI_AA) + ellipsis + width_of(text, BENGALI_KA);
+	CHECK(width_of(text, kaa) > room);
+	length = kl_text_fit(text, kaa, SIZE, 0, room, out, sizeof(out));
+	CHECK(length == 9U);
+	CHECK(memcmp(out, kaa, 6U) == 0);
+}
+
 /* A line breaks between syllables, never between a consonant and its signs. */
 static void
 check_break(
@@ -260,6 +280,7 @@ main(void)
 	}
 
 	check_order(&text);
+	check_fit(&text);
 	check_break(&text);
 	check_whole();
 	check_cut(&text);

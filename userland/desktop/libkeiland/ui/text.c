@@ -435,12 +435,9 @@ kl_text_fit(
 	char *out,
 	size_t size)
 {
-	const struct kl_glyph *glyph;
-	uint32_t points[TRUETYPE_INDIC_GLYPHS];
-	unsigned count;
-	unsigned at;
 	size_t length;
 	size_t index;
+	size_t start;
 	size_t kept;
 	size_t mark_length;
 	const char *mark;
@@ -467,13 +464,11 @@ kl_text_fit(
 	kept = 0;
 	index = 0;
 	while (index < length) {
-		/* The characters drawn together are kept or cut together. */
-		count = text_next(string, length, &index, points);
-		for (at = 0; at < count; at++) {
-			glyph = text_glyph(text, points[at], pixels, bold);
-			if (glyph != NULL)
-				used += glyph->advance;
-		}
+		/* A character and the signs drawn with it are kept or cut together. */
+		start = index;
+		(void)kl_utf8_next(string, length, &index);
+		index = truetype_indic_signs(string, length, index);
+		used += kl_text_width(text, string + start, index - start, pixels, bold);
 
 		/* The character that would cross the width is where the cut goes. */
 		if (used + ellipsis > width)
