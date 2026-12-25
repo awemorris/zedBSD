@@ -2122,7 +2122,7 @@ js_parse_property_definition(
 		js_fail_at(parser, key->line, key->column, "a reserved word cannot be a shorthand property");
 	if (key->word == JS_W_YIELD && (parser->context.in_generator || parser->context.strict))
 		js_fail_at(parser, key->line, key->column, "yield cannot be a shorthand property here");
-	if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module))
+	if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module || parser->context.in_static_block))
 		js_fail_at(parser, key->line, key->column, "await cannot be a shorthand property here");
 	property->flags |= JS_FLAG_SHORTHAND;
 	value = js_node_new(parser, JS_NODE_IDENTIFIER);

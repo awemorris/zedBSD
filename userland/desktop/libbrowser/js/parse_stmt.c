@@ -1876,6 +1876,10 @@ stmt_binding_object(
 			reserved = js_word_is_reserved(key->text, key->text_length, parser->context.strict);
 			if (reserved)
 				js_fail_at(parser, key->line, key->column, "a reserved word cannot be bound");
+			if (key->word == JS_W_YIELD && (parser->context.in_generator || parser->context.strict))
+				js_fail_at(parser, key->line, key->column, "yield cannot be bound here");
+			if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module || parser->context.in_static_block))
+				js_fail_at(parser, key->line, key->column, "await cannot be bound here");
 			js_check_binding_name(parser, key);
 			target = js_node_new(parser, JS_NODE_IDENTIFIER);
 			*target = *key;
