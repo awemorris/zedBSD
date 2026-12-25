@@ -131,8 +131,11 @@ h264sw_recon_prepare(
 	if (ctx->concealed > concealed_before)
 		ctx->concealed = concealed_before + 1U;
 
-	/* Records where the macroblock is and what its samples are made with. */
+	/* Copies the motion, which is final now, into the frame, for the direct prediction of later pictures (8.4.1.2). */
 	mb = ctx->n.current;
+	ctx->picture->frame->motion[ctx->n.addr] = mb->motion;
+
+	/* Records where the macroblock is and what its samples are made with. */
 	job->mb = mb;
 	job->addr = ctx->n.addr;
 	job->x = ctx->n.x;

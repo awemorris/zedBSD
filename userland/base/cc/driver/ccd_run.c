@@ -821,6 +821,7 @@ assemble_text(
 	const char *text;
 	int warnings_suppressed;
 	int warnings_are_errors;
+	unsigned text_flags;
 	int status;
 
 	/* An empty text has no bytes to point at. */
@@ -841,9 +842,16 @@ assemble_text(
 	/* The e_flags of the object name the floating-point ABI the features ask for. */
 	target = zc_target_for_features(options->target, options->features);
 
+	/* What the compiler asks of its text: near branches when the pass that shortens them is off, and no compressed instruction when the architecture has none. */
+	text_flags = 0U;
+	if (near_branches != 0)
+		text_flags |= AS_TEXT_NEAR_BRANCHES;
+	if ((options->features & ZC_FEAT_RISCV_NO_C) != 0)
+		text_flags |= AS_TEXT_NO_COMPRESSED;
+
 	/* Assembles it for the target, with .incbin searching the -I directories; the object is freed again when the assembler reported errors. */
 	zc_obj_init(obj, target);
-	status = as_assemble_compiled(name, text, assembly->length, target, (const char *const *)options->include_dirs.items, options->include_dirs.count, near_branches, obj, diag);
+	status = as_assemble_compiled(name, text, assembly->length, target, (const char *const *)options->include_dirs.items, options->include_dirs.count, text_flags, obj, diag);
 
 	/* The compiler's own warnings of the next operand are not the assembler's. */
 	diag->warnings_suppressed = warnings_suppressed;

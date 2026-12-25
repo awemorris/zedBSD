@@ -66,6 +66,40 @@ fi
 $NOCT --ansic -O3 "$work/f32.c" 10-simd/f32.noct
 test -s "$work/f32.c"
 
+echo 'Local variable limit tests:'
+
+# A function may use 127 slots.  One more is refused in every mode, with the
+# name of the function, whether or not the body needs a temporary slot.
+for type in '' ': int'; do
+    for count in 127 128 129 300; do
+        awk -v n="$count" -v type="$type" 'BEGIN {
+            print "func wide() {"
+            for (i = 0; i < n; i++)
+                printf "    var v%d%s = %d;\n", i, type, i
+            printf "    return v%d;\n}\n", n - 1
+            print "func main() {\n    print(wide());\n}"
+        }' > "$work/wide.noct"
+        for option in '-j0 -O0' '-j0 -O2' '-j -O0' '-j -O2' \
+                      --compile "--ansic -O0 $work/wide.c" \
+                      "--ansic -O2 $work/wide.c"; do
+            status=0
+            # shellcheck disable=SC2086
+            LC_ALL=C $NOCT $option "$work/wide.noct" \
+                > "$work/wide.out" 2>&1 ||
+                status=$?
+            if [ "$count" -eq 127 ]; then
+                test "$status" -eq 0
+                case "$option" in
+                -j*) test "$(cat "$work/wide.out")" = 126 ;;
+                esac
+            else
+                test "$status" -eq 1
+                grep -q 'wide(): Too many local variables' "$work/wide.out"
+            fi
+        done
+    done
+done
+
 # -j is eager: even a once-called entry point is compiled while registering.
 NOCT_JIT_DEBUG=1 $NOCT -j -O0 10-simd/f32.noct \
     > "$work/out" 2> "$work/jit-debug"
@@ -105,6 +139,27 @@ for option in --disable-jit --force-jit --jit-threshold=0 \
         exit 1
     fi
 done
+
+echo 'CLI GC option tests:'
+
+# A program that keeps more live data than the tenure space can hold, but
+# less than the nursery.  A zero large-object threshold sends all of it to
+# the tenure space and runs out of memory.
+cat > "$work/gc.noct" <<'EOF'
+func main() {
+    var a = [];
+    for (i in 0..2000) a[i] = "item" + i;
+    print(a[1999]);
+}
+EOF
+printf 'item1999\n' > "$work/gc.expected"
+
+"$NOCT" -j0 --gc-graduate-size=131072 "$work/gc.noct" > "$work/gc.out"
+diff "$work/gc.expected" "$work/gc.out"
+
+"$NOCT" -j0 --gc-nursery-size=4194304 --gc-tenure-size=65536 \
+    --gc-lop-threshold=1048576 "$work/gc.noct" > "$work/gc.out"
+diff "$work/gc.expected" "$work/gc.out"
 
 echo 'CLI accelerator option tests:'
 

@@ -85,6 +85,8 @@ static void opt_lower_goto(struct opt_lower *lower, uint32_t block, uint32_t edg
 static uint32_t opt_lower_taken(const struct opt_lower *lower, uint32_t block);
 static vm_masm_label opt_lower_target(struct opt_lower *lower, uint32_t block, uint32_t edge);
 static void opt_lower_writes(struct opt_lower *lower, const struct vm_jit_opt_writes *writes);
+static int opt_lower_forced(const struct opt_lower *lower, uint32_t exit);
+static int opt_lower_within(size_t items, uint32_t first, uint32_t count);
 static void opt_lower_load(struct opt_lower *lower, enum vm_masm_reg reg, const struct vm_jit_opt_place *place);
 static void opt_lower_store(struct opt_lower *lower, const struct vm_jit_opt_place *place);
 static void opt_lower_stubs(struct opt_lower *lower);
@@ -127,6 +129,10 @@ vm_jit_opt_lower(
 
 	/* The states a graph keeps are those of a graph made with types, of this unit. */
 	if (graph->specialized == 0U || graph->flow->code != code)
+		return EINVAL;
+
+	/* The plan's tables by node and by block are of this graph's. */
+	if (plan->node_count != graph->node_count || plan->block_count != graph->block_count)
 		return EINVAL;
 
 	/* The region the code goes to, which decides the form of its calls. */
@@ -575,6 +581,7 @@ opt_lower_typed(
 	const struct vm_jit_opt_node *planned;
 	const struct vm_jit_opt_place *place;
 	struct vm_masm *m;
+	vm_masm_label out;
 	size_t start;
 	uint32_t slot;
 
@@ -583,6 +590,7 @@ opt_lower_typed(
 	planned = &lower->plan->nodes[node];
 	slot = lower->plan->slot[node];
 	if (planned->operand_count != typed->operands ||
+	    !opt_lower_within(lower->plan->operands.count, planned->first_operand, planned->operand_count) ||
 	    slot == VM_JIT_OPT_NONE ||
 	    (typed->leaves != 0U && planned->exit == VM_JIT_OPT_NONE)) {
 		vm_masm_fail(m, EINVAL);
@@ -600,10 +608,15 @@ opt_lower_typed(
 		vm_masm_mov_imm32(m, VM_MASM_T1, 0);
 	}
 
-	/* The function, and the exit when it leaves. */
+	/* The function, and the exit when it leaves, or always when the exit is forced. */
 	opt_lower_call(lower, lower->graph->nodes[node].op, slot);
-	if (planned->exit != VM_JIT_OPT_NONE)
-		vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_RET, 0, opt_lower_out(lower, planned->exit));
+	if (planned->exit != VM_JIT_OPT_NONE) {
+		out = opt_lower_out(lower, planned->exit);
+		if (opt_lower_forced(lower, planned->exit))
+			vm_masm_jump(m, out);
+		else
+			vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_RET, 0, out);
+	}
 	opt_lower_close(lower, start);
 }
 
@@ -617,18 +630,18 @@ opt_lower_loop(
 	struct opt_lower *lower,
 	uint32_t node)
 {
-	struct vm_masm *m;
 	vm_masm_label out;
 	size_t start;
+	uint32_t exit;
 
-	/* The exit, then the request, through the heap's agent of the moment. */
-	m = &lower->bl.masm;
-	out = opt_lower_out(lower, lower->plan->nodes[node].exit);
+	/* The request, or the exit alone when it is forced. */
+	exit = lower->plan->nodes[node].exit;
+	out = opt_lower_out(lower, exit);
 	start = opt_lower_open(lower);
-	vm_masm_load64(m, VM_MASM_T0, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_HEAP * 8U));
-	vm_masm_load64(m, VM_MASM_T0, VM_MASM_T0, (int32_t)offsetof(struct vm_heap, agent));
-	vm_masm_load32u(m, VM_MASM_T0, VM_MASM_T0, (int32_t)offsetof(struct vm_agent, terminate));
-	vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_T0, 0, out);
+	if (opt_lower_forced(lower, exit))
+		vm_masm_jump(&lower->bl.masm, out);
+	else
+		vm_jit_bl_branch_terminate(&lower->bl, out);
 	opt_lower_close(lower, start);
 }
 
@@ -651,11 +664,14 @@ opt_lower_branch(
 	uint32_t truth;
 	uint32_t taken;
 
-	/* Its one operand, and two ways on. */
+	/* Its one operand, and two ways on, at the end of its block (which gives the branch its edge). */
 	m = &lower->bl.masm;
 	made = &lower->graph->nodes[node];
 	planned = &lower->plan->nodes[node];
-	if (planned->operand_count != 1U || lower->graph->blocks[block].succ_count != 2U) {
+	if (planned->operand_count != 1U ||
+	    !opt_lower_within(lower->plan->operands.count, planned->first_operand, planned->operand_count) ||
+	    lower->graph->blocks[block].succ_count != 2U ||
+	    lower->graph->blocks[block].last != node) {
 		vm_masm_fail(m, EINVAL);
 		return;
 	}
@@ -740,6 +756,7 @@ opt_lower_next(
 	pc = lower->graph->nodes[node].pc;
 	op = &bl->words[pc];
 	if (lower->graph->blocks[block].succ_count != 2U ||
+	    lower->graph->blocks[block].last != node ||
 	    (op[0] != VM_OP_FOR_IN_NEXT && op[0] != VM_OP_FOR_OF_NEXT)) {
 		vm_masm_fail(&bl->masm, EINVAL);
 		return;
@@ -847,8 +864,15 @@ opt_lower_writes(
 	size_t start;
 	uint32_t index;
 
-	/* The conversions, which call functions, before any move. */
+	/* A list within the plan's conversions and moves. */
 	m = &lower->bl.masm;
+	if (!opt_lower_within(lower->plan->converts.count, writes->first_convert, writes->convert_count) ||
+	    !opt_lower_within(lower->plan->moves.count, writes->first_move, writes->move_count)) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* The conversions, which call functions, before any move. */
 	for (index = 0; index < writes->convert_count; index++) {
 		convert = wb_vector_at(&lower->plan->converts, writes->first_convert + index);
 		start = opt_lower_open(lower);
@@ -866,6 +890,41 @@ opt_lower_writes(
 		opt_lower_store(lower, &move->to);
 		opt_lower_close(lower, start);
 	}
+}
+
+/* Tells whether an exit's record is forced. */
+static int
+opt_lower_forced(
+	const struct opt_lower *lower,
+	uint32_t exit)
+{
+	/* A number that is no exit is refused by its label, not here. */
+	if (exit >= lower->version->exit_count)
+		return 0;
+
+	/* The record's mark. */
+	if (lower->version->exits[exit].forced != 0U)
+		return 1;
+
+	/* Not forced. */
+	return 0;
+}
+
+/* Tells whether the count items from first are all within a table of items. */
+static int
+opt_lower_within(
+	size_t items,
+	uint32_t first,
+	uint32_t count)
+{
+	/* The first of them, then the rest from there. */
+	if (first > items)
+		return 0;
+	if (count > items - first)
+		return 0;
+
+	/* All within. */
+	return 1;
 }
 
 /* Writes the read of a place's 64 bits into a register; it loses no other. */
@@ -893,9 +952,8 @@ opt_lower_load(
 		vm_masm_mov_imm(m, reg, (int64_t)place->bits);
 		break;
 	case VM_JIT_OPT_PLACE_POOL:
-		/* The unit's constant, read when the code runs: it may be a cell that moved. */
-		vm_masm_load64(m, reg, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_CONSTANTS * 8U));
-		vm_masm_load64(m, reg, reg, (int32_t)(place->where * 8U));
+		/* The unit's constant, read when the code runs. */
+		vm_jit_bl_load_constant(&lower->bl, reg, place->where);
 		break;
 	default:
 		vm_masm_fail(m, EINVAL);

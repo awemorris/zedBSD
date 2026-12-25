@@ -21,7 +21,8 @@
 # "run-host: FAIL (F failed)".  "all" runs every test except the deferred
 # ones (none at present).  The test tools (elfdump, irrun, ccrun, gen-expr)
 # are built for named tests as for "all", so that a test that reads an
-# object through them does not skip.
+# object through them does not skip.  rvcscan (the scanner for compressed
+# instructions of riscv64) is built beside them, on its own.
 #
 
 set -u
@@ -122,6 +123,7 @@ build_tools() {
 		$compiler $flags -o "$outdir/bin/$tool" "$script_dir/$tool.c" "$outdir/libzcc.a" || return 1
 	done
 	$compiler $flags -o "$outdir/bin/elfdump" "$script_dir/elfdump.c" || return 1
+	$compiler $flags -o "$outdir/bin/rvcscan" "$script_dir/rvcscan.c" || return 1
 	for decoder in x64dec a64dec rvdec x64run i386dec ppcdec m68kdec; do
 		$compiler $flags -c "$script_dir/$decoder.c" -o "$outdir/obj/tests_$decoder.o" || return 1
 	done
