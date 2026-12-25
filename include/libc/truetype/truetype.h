@@ -58,11 +58,13 @@ enum truetype_script {
 	TRUETYPE_SCRIPT_YI,
 	TRUETYPE_SCRIPT_KANNADA,
 	TRUETYPE_SCRIPT_CANADIAN,
-	TRUETYPE_SCRIPT_TIBETAN
+	TRUETYPE_SCRIPT_TIBETAN,
+	TRUETYPE_SCRIPT_DEVANAGARI,
+	TRUETYPE_SCRIPT_BENGALI
 };
 
 /* How many scripts follow TRUETYPE_SCRIPT_NONE. */
-#define TRUETYPE_SCRIPTS 12
+#define TRUETYPE_SCRIPTS 14
 
 /*
  * Where one glyph sits and how far the pen moves after it.
@@ -328,6 +330,20 @@ enum truetype_script truetype_script_last(uint32_t code_point);
  * for TRUETYPE_SCRIPT_NONE.  A font that is not installed is left out.
  */
 const char *truetype_script_font(enum truetype_script script);
+
+/* The most characters truetype_indic_order looks at, and the most code points it gives to draw. */
+#define TRUETYPE_INDIC_READ	3U
+#define TRUETYPE_INDIC_GLYPHS	4U
+
+/*
+ * The order in which Devanagari and Bengali draw the characters at a place of
+ * a text, when a vowel sign there is drawn before its consonant: writes to
+ * order (TRUETYPE_INDIC_GLYPHS long) the code points to draw for the count
+ * characters from that place, the first *covered of which they stand for, and
+ * returns how many code points; 0, writing nothing, when no reordering starts
+ * there (indic.c).
+ */
+unsigned truetype_indic_order(const uint32_t *code_points, unsigned count, uint32_t *order, unsigned *covered);
 
 /*
  * One axis of a variable font (the fvar table): its tag, the four letters

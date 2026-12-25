@@ -62,6 +62,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/sleep-rules.c \
 	userland/desktop/wayland/sleep.c \
 	userland/desktop/wayland/output-switch.c \
+	userland/desktop/wayland/output-fault.c \
 	userland/desktop/wayland/heads.c \
 	userland/desktop/wayland/plane.c \
 	userland/desktop/wayland/surface-outputs.c \
@@ -227,6 +228,8 @@ KEILAND_FONT_DATA := \
 	/usr/share/fonts/keiland-math.ttf=userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf \
 	/usr/share/fonts/keiland-latin.ttf=userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf \
 	/usr/share/fonts/keiland-yi.ttf=userland/desktop/fonts/noto-sans-yi/NotoSansYi-Regular.ttf \
+	/usr/share/fonts/keiland-devanagari.ttf=userland/desktop/fonts/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf \
+	/usr/share/fonts/keiland-bengali.ttf=userland/desktop/fonts/noto-sans-bengali/NotoSansBengali-Regular.ttf \
 	/usr/share/fonts/keiland-kannada.ttf=userland/desktop/fonts/noto-sans-kannada/NotoSansKannada-Regular.ttf \
 	/usr/share/fonts/keiland-canadian.ttf=userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf \
 	/usr/share/fonts/keiland-tibetan.ttf=userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf \
@@ -242,6 +245,8 @@ KEILAND_FONT_DATA := \
 	/usr/share/licenses/keiland-fonts/NotoSansMath-OFL.txt=userland/desktop/fonts/noto-sans-math/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/NotoSans-OFL.txt=userland/desktop/fonts/noto-sans/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/NotoSansYi-OFL.txt=userland/desktop/fonts/noto-sans-yi/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansDevanagari-OFL.txt=userland/desktop/fonts/noto-sans-devanagari/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/NotoSansBengali-OFL.txt=userland/desktop/fonts/noto-sans-bengali/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/NotoSansKannada-OFL.txt=userland/desktop/fonts/noto-sans-kannada/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt=userland/desktop/fonts/noto-sans-canadian-aboriginal/LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt=userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt

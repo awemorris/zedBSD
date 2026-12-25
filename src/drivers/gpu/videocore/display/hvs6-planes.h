@@ -24,6 +24,7 @@
 #define KERN_DRIVERS_GPU_BCM2711_DISPLAY_HVS6_PLANES_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* The formats a plane's image may have: RGB32 in either byte order, and two-plane NV12. */
@@ -58,6 +59,9 @@
 /* The widest NV12 row an overlay's pixel memory holds, in bytes. */
 #define HVS6_NV12_PITCH_MAX		8160U
 
+/* The rows of a picture read for one output row when it is shrunk as far as a compositor does. */
+#define HVS6_NV12_ROWS			3U
+
 /*
  * How one axis of one channel is scaled: not at all, by the polyphase
  * filter, or by the trapezoid filter.
@@ -79,8 +83,6 @@
 #define HVS6_WORD_FIXED_ALPHA		0x000c0000U
 #define HVS6_WORD_UNITY			0x00008000U
 #define HVS6_WORD_YUV420_2PLANE		9U
-#define HVS6_WORD_CSC			0x00080000U
-#define HVS6_WORD_CONVERSION_SHIFT	20U
 #define HVS6_WORD_PREMULTIPLIED		0x20000000U
 #define HVS6_WORD_ALPHA_OPAQUE		0x0000fff0U
 #define HVS6_WORD_CONTEXT		0xc0c0c0c0U
@@ -103,6 +105,56 @@
  */
 #define HVS6_UPM_NV12_LUMA		((763U << 16) | (28U << 10))
 #define HVS6_UPM_NV12_CHROMA		((827U << 16) | (31U << 10))
+
+/*
+ * The words of a plane that differ between the HVS's versions.  csc_enable
+ * and conversion_shift are an NV12 plane's colour-conversion bit and table
+ * field in the alpha word.  A plane without alpha of its own has its alpha
+ * fixed by opaque_control in the control word (D0) or by opaque_alpha in
+ * the alpha word (C0, alpha mode fixed); nv12_alpha is the alpha word an
+ * NV12 plane starts from.  Planes with premultiplied per-pixel alpha are
+ * alike on both.
+ *
+ * Values referenced: Linux v7.2 drivers/gpu/drm/vc4/vc4_regs.h
+ * (SCALER6C_CTL2_CSC_ENABLE, SCALER6C_CTL2_BRCM_CFC_CONTROL_MASK,
+ * SCALER6D_CTL2_CSC_ENABLE, SCALER6D_CTL2_BRCM_CFC_CONTROL_MASK,
+ * SCALER6D_CTL0_ALPHA_MASK_FIXED, SCALER5_CTL2_ALPHA_MODE_FIXED,
+ * SCALER5_CTL2_ALPHA_PREMULT).
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/vc4/vc4_plane.c
+ * (vc4_hvs6_get_alpha_mask_mode, vc4_hvs5_get_alpha_blend_mode,
+ * vc6_plane_get_csc_mode).
+ */
+struct hvs6_version_words {
+	uint32_t version;
+	uint32_t csc_enable;
+	uint32_t conversion_shift;
+	uint32_t opaque_control;
+	uint32_t opaque_alpha;
+	uint32_t nv12_alpha;
+};
+
+/*
+ * C0's colour-conversion tables: six blocks, the table's number (the space,
+ * plus three for full range) its place, each with its control word (bit 15
+ * turns it on) and, from 8 bytes in, three rows of five coefficients; and
+ * the BT.709 limited range coefficients (row by row: Y, Cb, Cr, unused,
+ * offset), which every table holds.
+ *
+ * Values referenced: Linux v7.2 drivers/gpu/drm/vc4/vc4_hvs.c
+ * (CFC1_N_NL_CSC_CTRL, CFC1_N_MA_CSC_COEFF_C00 to C24, the BT.709 limited
+ * range entry of csc_coeffs).
+ */
+#define HVS6_C0_TABLE_BASE		0xa000U
+#define HVS6_C0_TABLE_STRIDE		0x3000U
+#define HVS6_C0_TABLE_COUNT		6U
+#define HVS6_C0_TABLE_COEFFICIENTS	0x08U
+#define HVS6_C0_TABLE_ENABLE		0x8000U
+
+static const uint32_t hvs6_c0_bt709[15] = {
+	0x004a8542U, 0x00000000U, 0x0072bc44U, 0x00000000U, 0xff83f312U,
+	0x004a8542U, 0xfff25a22U, 0xffdde4d0U, 0x00000000U, 0x00267064U,
+	0x004a8542U, 0x00873197U, 0x00000000U, 0x00000000U, 0xff6f7dc0U
+};
 
 /*
  * One overlay as a list shows it: an image (physical is its first byte,
@@ -138,6 +190,7 @@ struct hvs6_plane_places {
 	uint32_t rgb_memory[HVS6_OVERLAYS];
 	uint32_t line_buffer;
 	uint32_t filter;
+	const struct hvs6_version_words *layout;
 };
 
 /*
@@ -165,11 +218,94 @@ static inline uint32_t hvs6_channel_words(bool chroma, uint32_t source_width, ui
 static inline uint32_t hvs6_nv12_line_buffer_words(uint32_t src_width);
 static inline uint32_t hvs6_nv12_conversion(uint32_t colour, bool full_range);
 static inline uint32_t hvs6_rgb_overlay_words(const struct hvs6_overlay *overlay, uint32_t memory, uint32_t *words);
+static inline const struct hvs6_version_words *hvs6_version_words(uint32_t version);
+static inline bool hvs6_nv12_fits(uint32_t width, uint32_t height, uint32_t refresh_millihz, uint64_t budget, uint32_t core_hz);
+static inline bool hvs6_nv12_load_fits(uint64_t unscaled_pixels, uint32_t dst_width, uint32_t dst_height, uint32_t refresh_millihz, uint32_t core_hz);
 static inline uint32_t hvs6_nv12_overlay_words(const struct hvs6_overlay *overlay, const struct hvs6_plane_places *places, uint32_t *words);
 static inline uint32_t hvs6_overlay_words(const struct hvs6_overlay *overlay, uint32_t index, const struct hvs6_plane_places *places, uint32_t *words);
 static inline bool hvs6_below_shown(const struct hvs6_overlay *overlays, uint32_t count);
 static inline void hvs6_filter_words(uint32_t *words);
 static inline uint32_t hvs6_list_stack(const struct hvs6_list_parts *parts, uint32_t *words);
+
+/* Names the plane words of an HVS version, NULL for an unknown version. */
+static inline const struct hvs6_version_words *
+hvs6_version_words(
+	uint32_t version)
+{
+	static const struct hvs6_version_words versions[] = {
+		{ 0x53U, 0x02000000U, 16U, 0U, 0x40000000U, 0x40000000U },
+		{ 0x54U, 0x00080000U, 20U, 0x000c0000U, 0U, 0x20000000U }
+	};
+	uint32_t index;
+
+	/* The row of that version. */
+	for (index = 0; index < sizeof(versions) / sizeof(versions[0]); index++) {
+		/* A match names it. */
+		if (versions[index].version == version)
+			return &versions[index];
+	}
+
+	/* The version is unknown. */
+	return NULL;
+}
+
+/*
+ * Tells whether an output of a size and refresh rate can show a page and a
+ * 1920x1080 NV12 picture below it at any size: the bytes read a second
+ * within the budget, and the HVS's cycles within its clock
+ * (hvs6_nv12_load_fits).  The bytes count the picture read three rows for
+ * each output row, the most a compositor shrinks it vertically; the cycles
+ * a picture over the whole output.  Measured only at 1920x1080 60 Hz; other
+ * modes are not measured.
+ */
+static inline bool
+hvs6_nv12_fits(
+	uint32_t width,
+	uint32_t height,
+	uint32_t refresh_millihz,
+	uint64_t budget,
+	uint32_t core_hz)
+{
+	uint64_t pixels;
+	uint64_t bytes;
+
+	/* The page's four bytes a pixel and the picture's one and a half, its rows read three times. */
+	pixels = (uint64_t)width * height;
+	bytes = pixels * 4U + 1920ULL * 1080U * 3U / 2U * HVS6_NV12_ROWS;
+	if (bytes * refresh_millihz / 1000U > budget)
+		return false;
+
+	/* The page unscaled, the picture filling the output. */
+	return hvs6_nv12_load_fits(pixels, width, height, refresh_millihz, core_hz);
+}
+
+/*
+ * Tells whether the HVS's clock keeps up with planes that show an NV12
+ * picture, at the output's refresh rate.  The cycles count the output's
+ * pixels of each plane: a cycle for every four of the unscaled planes (given
+ * as unscaled_pixels) and one for every pixel of the picture, whose CbCr
+ * half is always filtered, so that both halves go at the scaled rate.
+ *
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/vc4/vc4_plane.c
+ * (vc4_plane_calc_load: two pixels a cycle for each format plane of a plane
+ * that scales either half, four otherwise).
+ */
+static inline bool
+hvs6_nv12_load_fits(
+	uint64_t unscaled_pixels,
+	uint32_t dst_width,
+	uint32_t dst_height,
+	uint32_t refresh_millihz,
+	uint32_t core_hz)
+{
+	uint64_t cycles;
+
+	/* The unscaled planes, then the picture. */
+	cycles = unscaled_pixels / 4U + (uint64_t)dst_width * dst_height;
+
+	/* Succeeded: whether the clock gives that many cycles a second. */
+	return cycles * refresh_millihz / 1000U <= core_hz;
+}
 
 /*
  * Encodes the polyphase step of an NV12 picture's CbCr channel: the source
@@ -396,6 +532,10 @@ hvs6_nv12_line_buffer_words(
  * producer names one, and the compositor's own composition shows it as
  * BT.709), BT.709 or BT.2020 as named, the full-range tables three on.
  *
+ * The driver loads every table with BT.709 limited range, so it refuses a
+ * full-range or BT.2020 picture before this is asked (the other numbers
+ * are those of Linux's tables).
+ *
  * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_plane.c
  * (vc6_plane_get_csc_mode: the tables 0 to 5).
  */
@@ -515,7 +655,7 @@ hvs6_nv12_overlay_words(
 
 	/* The position and the alpha with the conversion. */
 	words[1] = (overlay->dst_y << 16) | overlay->dst_x;
-	words[2] = HVS6_WORD_PREMULTIPLIED | HVS6_WORD_CSC | (conversion << HVS6_WORD_CONVERSION_SHIFT) | HVS6_WORD_ALPHA_OPAQUE;
+	words[2] = places->layout->nv12_alpha | places->layout->csc_enable | (conversion << places->layout->conversion_shift) | HVS6_WORD_ALPHA_OPAQUE;
 	count = 3U;
 
 	/* A scaled plane names its destination size before the source size. */
@@ -570,7 +710,7 @@ hvs6_nv12_overlay_words(
 	}
 
 	/* The control word, now that the length is known. */
-	control = HVS6_WORD_VALID | (count << HVS6_WORD_NEXT_SHIFT) | HVS6_WORD_FIXED_ALPHA | HVS6_WORD_YUV420_2PLANE;
+	control = HVS6_WORD_VALID | (count << HVS6_WORD_NEXT_SHIFT) | places->layout->opaque_control | HVS6_WORD_YUV420_2PLANE;
 	control |= hvs6_method(chroma_across, chroma_down) << HVS6_WORD_CHROMA_METHOD_SHIFT;
 	control |= hvs6_method(luma_across, luma_down) << HVS6_WORD_LUMA_METHOD_SHIFT;
 	if (unity)
@@ -593,6 +733,10 @@ hvs6_overlay_words(
 
 	/* A hidden overlay adds no plane. */
 	if (!overlay->shown)
+		return 0;
+
+	/* A picture of an unknown version adds no plane. */
+	if (overlay->format == HVS6_FORMAT_NV12 && places->layout == NULL)
 		return 0;
 
 	/* An NV12 picture, or an RGB32 image with the overlay's own pixel memory. */

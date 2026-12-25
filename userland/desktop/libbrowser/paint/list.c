@@ -5778,6 +5778,7 @@ list_fragment(
 	layout_unit word;
 	size_t count;
 	size_t at;
+	size_t room;
 	float opacity;
 	float width;
 	uint32_t decoration;
@@ -5812,13 +5813,14 @@ list_fragment(
 		return;
 	}
 
-	/* There are at most as many glyphs as UTF-16 units, and the hyphen; a piece at a right-to-left level keeps their ends too. */
+	/* The glyphs the walk can give, and the hyphen; a piece at a right-to-left level keeps their ends too. */
 	glyphs = NULL;
 	ends = NULL;
 	if (fragment->length != 0) {
-		glyphs = wb_arena_alloc(&walk->list->arena, (fragment->length + fragment->hyphen) * sizeof(struct paint_glyph));
+		room = text_shape_room(fragment->text, fragment->length);
+		glyphs = wb_arena_alloc(&walk->list->arena, (room + fragment->hyphen) * sizeof(struct paint_glyph));
 		if (((fragment->level & 1) != 0) && !vertical)
-			ends = wb_arena_alloc(&walk->list->arena, fragment->length * sizeof(layout_unit));
+			ends = wb_arena_alloc(&walk->list->arena, room * sizeof(layout_unit));
 		if (glyphs == NULL || (((fragment->level & 1) != 0) && !vertical && ends == NULL)) {
 			walk->error = ENOMEM;
 			return;
@@ -8947,8 +8949,8 @@ list_text_run(
 	if (walk->error != 0 || length == 0)
 		return;
 
-	/* There are at most as many glyphs as UTF-16 units. */
-	glyphs = wb_arena_alloc(&walk->list->arena, length * sizeof(struct paint_glyph));
+	/* The glyphs the walk can give. */
+	glyphs = wb_arena_alloc(&walk->list->arena, text_shape_room(units, length) * sizeof(struct paint_glyph));
 	if (glyphs == NULL) {
 		walk->error = ENOMEM;
 		return;

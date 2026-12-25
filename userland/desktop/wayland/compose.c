@@ -6375,6 +6375,7 @@ compose_message(
 	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
+	enum kwl_output_next next;
 	int lost;
 
 	/* By what it says. */
@@ -6403,9 +6404,10 @@ compose_message(
 		if (message->number == compose->want_number)
 			compose->want_kind = KWL_RENDER_NONE;
 
-		/* The display went (unplugged, or another generation): no frame until the output moves. */
+		/* The display went (unplugged, or another generation) or refused the frame: no frame until the output opens again. */
 		result = message->result;
-		if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
+		next = kwl_output_after(&compose->fault, result, compose->output_lost, kwl_milliseconds(), server->refresh);
+		if (next == KWL_OUTPUT_REOPEN) {
 			if (!compose->output_lost) {
 				printf("KWL OUTPUT lost operation=acquire result=%d\n", (int)result);
 				compose->output_lost = 1U;
@@ -6953,6 +6955,7 @@ compose_frame_presented(
 	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
+	enum kwl_output_next next;
 	int lost;
 
 	/* The render thread's times of the frame (KWL LAT). */
@@ -6972,10 +6975,8 @@ compose_frame_presented(
 	 * compositor ending.
 	 */
 	result = outcome->present_result;
-	if (compose->switch_proving &&
-	    (result == VK_ERROR_SURFACE_LOST_KHR ||
-	     result == VK_ERROR_OUT_OF_DATE_KHR ||
-	     result == VK_ERROR_DEVICE_LOST)) {
+	next = kwl_output_after(&compose->fault, result, compose->output_lost, kwl_milliseconds(), server->refresh);
+	if (compose->switch_proving && (next == KWL_OUTPUT_REOPEN || result == VK_ERROR_DEVICE_LOST)) {
 		printf("KWL OUTPUT switch unshown name=%s result=%d\n", compose->display_name, (int)result);
 		compose->switch_proving = 0U;
 		compose->switch_failed = 1U;
@@ -6984,6 +6985,7 @@ compose_frame_presented(
 			kwl_output_follow_later(server);
 		}
 		result = VK_SUCCESS;
+		next = KWL_OUTPUT_GOES_ON;
 	}
 
 	/*
@@ -6993,9 +6995,10 @@ compose_frame_presented(
 	 */
 	if (compose->resolution_proving) {
 		compose->resolution_proving = 0U;
-		if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
+		if (next == KWL_OUTPUT_REOPEN) {
 			kwl_output_resolution_presented(server, 0);
 			result = VK_SUCCESS;
+			next = KWL_OUTPUT_GOES_ON;
 		} else if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
 			kwl_output_resolution_presented(server, 1);
 		}
@@ -7007,8 +7010,8 @@ compose_frame_presented(
 		kwl_displays_move_settled(server, 0);
 	}
 
-	/* The display went: the output moves. */
-	if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
+	/* The display went or refused the frame: the output is opened again. */
+	if (next == KWL_OUTPUT_REOPEN) {
 		printf("KWL OUTPUT lost operation=present result=%d\n", (int)result);
 		if (!compose->output_lost) {
 			compose->output_lost = 1U;

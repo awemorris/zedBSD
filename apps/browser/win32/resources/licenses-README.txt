@@ -34,15 +34,17 @@ NotoColorEmoji-OFL.txt
 
 NotoSansHebrew-OFL.txt, NotoSansThai-OFL.txt, GothicA1-OFL.txt,
 NotoSansSymbols2-OFL.txt, NotoSansSymbols-OFL.txt, NotoSansMath-OFL.txt,
-NotoSans-OFL.txt, NotoSansYi-OFL.txt, NotoSansKannada-OFL.txt,
+NotoSans-OFL.txt, NotoSansYi-OFL.txt, NotoSansDevanagari-OFL.txt,
+NotoSansBengali-OFL.txt, NotoSansKannada-OFL.txt,
 NotoSansCanadianAboriginal-OFL.txt, NotoSerifTibetan-OFL.txt
     The fonts of other scripts and of signs (share/fonts/keiland-hebrew.ttf,
     keiland-thai.ttf, keiland-hangul.ttf, keiland-symbols2.ttf,
     keiland-symbols.ttf, keiland-math.ttf, keiland-latin.ttf,
-    keiland-yi.ttf, keiland-kannada.ttf, keiland-canadian.ttf and
-    keiland-tibetan.ttf): Noto Sans Hebrew, Thai, Symbols 2, Symbols, Math,
-    Noto Sans, Yi, Kannada, Canadian Aboriginal and Noto Serif Tibetan of
-    the Noto Project Authors, and Gothic A1 of HanYang I&C: the SIL Open
+    keiland-yi.ttf, keiland-devanagari.ttf, keiland-bengali.ttf,
+    keiland-kannada.ttf, keiland-canadian.ttf and keiland-tibetan.ttf):
+    Noto Sans Hebrew, Thai, Symbols 2, Symbols, Math, Noto Sans, Yi,
+    Devanagari, Bengali, Kannada, Canadian Aboriginal and Noto Serif Tibetan
+    of the Noto Project Authors, and Gothic A1 of HanYang I&C: the SIL Open
     Font License 1.1.
 
 WHATWG-entities.txt
@@ -76,15 +78,3 @@ arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
     The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264
     decoder (libmedia of this project): the permission notice of that
     header.
-
-libjpeg-README.ijg.txt, libjpeg-LICENSE.md.txt
-    This software is based in part on the work of the Independent JPEG Group.
-    The JPEG decoder (libjpeg of this project) takes parts from
-    libjpeg-turbo 3.1.0, which comes from that group's software: the
-    Independent JPEG Group's license, and the description of
-    libjpeg-turbo's licenses.
-
-libwebp-COPYING.txt, libwebp-PATENTS.txt
-    The WebP decoder (libwebp of this project) takes values and decoding
-    steps from Google's libwebp 1.5.0: the BSD 3-Clause License, and the
-    patent grant that goes with that library.
