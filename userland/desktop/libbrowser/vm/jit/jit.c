@@ -155,11 +155,11 @@ void
 vm_jit_config_default(
 	struct vm_jit_config *config)
 {
-	/* Nothing on, no directory to dump into. */
+	/* No switch on, no directory to dump into. */
 	memset(config, 0, sizeof(*config));
 
 	/* When the compilers look at a unit. */
-	config->mode = VM_JIT_MODE_OFF;
+	config->mode = VM_JIT_MODE_DEFAULT;
 	config->baseline_calls = JIT_DEFAULT_BASELINE;
 	config->opt_calls = JIT_DEFAULT_OPT;
 	config->loop_weight = JIT_DEFAULT_LOOP_WEIGHT;
@@ -677,6 +677,7 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_BUG_COUNT, counts->opt_refuse_bug);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_EXITS_COUNT, counts->opt_refuse_exits);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_RETRY_COUNT, counts->opt_retry);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_BYTES, counts->opt_bytes);
 
 	/* The most of one graph is a largest value, not a sum. */
 	if (counts->ir_unwalked_max != 0U)

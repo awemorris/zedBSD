@@ -20,6 +20,7 @@ from it.
 | PC-98 (i386) | NEC BIOS | `pc98/` (four stages) | PC-98 handoff, from the loader |
 | Raspberry Pi 4 (arm64) | Pi boot firmware | none | the device tree |
 | riscv64 virt | OpenSBI | none | the device tree |
+| riscv64 Moonphaser SoC v1 | boot ROM, then the SBI firmware of `sbi/` | `mp1/` (two stages) | the device tree |
 | riscv64 VisionFive 2 | (planned) | (planned) | (planned) |
 | riscv32 virt | OpenSBI | none | the device tree |
 | ppc32 mac99 | OpenBIOS | none | Open Firmware client calls |
@@ -32,15 +33,16 @@ from it.
 `common/`, `include/` and `bios/` hold the parts the x86 loaders share: the
 boot-key override, the memory map, the FAT directory search, the logo, and
 the disk and handoff layouts.  The BIOS loaders also build the
-configuration parser of `uefi/` (`zedbsd-config.c`).  `tests/` holds small
+configuration parser of `uefi/` (`zedbsd-config.c`), as stage 2 of `mp1/`
+does.  `tests/` holds small
 ELF test kernels that the BIOS loader tests boot instead of `vmunix`.
 `common/fdt-walk.c` is the walk of a flattened device tree that the riscv64
-machine-mode firmware in `sbi/` uses.
+machine-mode firmware in `sbi/` and stage 2 of `mp1/` use.
 
 `common/fat32-read.c` is a read-only FAT32 reader for a loader that takes its
 files from the first FAT32 partition of an MBR disk.  It refuses a file whose
 cluster chain is longer than its size needs, which copying the file again
-repairs.
+repairs.  Stage 2 of `mp1/` uses it.
 
 amd64 PC/AT
 -----------

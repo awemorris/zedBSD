@@ -62,6 +62,23 @@
 #define MP1_PARTITION_LBA		2048U
 #define MP1_BLOCK_BYTES			512U
 
+/*
+ * Where stage 2 puts the system, and the most bytes each part may take.  The
+ * firmware takes the first MiB of the memory, the device tree the half MiB
+ * after it less 4 KiB that the firmware may add to it, the kernel begins at
+ * 2 MiB, and the ramdisk ends below the loader at 0xBF000000.  The kernel's
+ * file has no limit of its own, because it carries its symbols; the memory it
+ * takes is bounded by the check of its ELF headers (16 MiB).
+ */
+#define MP1_SBI_ADDRESS			0x80000000ULL
+#define MP1_SBI_MAX_BYTES		1048576U
+#define MP1_DEVICE_TREE_ADDRESS		0x80100000ULL
+#define MP1_DEVICE_TREE_MAX_BYTES	520192U
+#define MP1_KERNEL_ADDRESS		0x80200000ULL
+#define MP1_RAMDISK_ADDRESS		0x88000000ULL
+#define MP1_RAMDISK_MAX_BYTES		922746880U
+#define MP1_CONFIG_MAX_BYTES		4096U
+
 /* The memory the two stages use. */
 #define MP1_RECORD_ADDRESS		0xBF010000UL
 #define MP1_STAGE2_LOAD			0xBF020000UL
@@ -214,10 +231,11 @@ void mp1_uart_put_hex(uint64_t value, uint32_t digits);
 /* The checksum of the stage 2 image (crc32.c). */
 uint32_t mp1_crc32(const void *data, size_t bytes);
 
-/* Stopping (stop.c); none of these returns. */
+/* Stopping (stop.c); only mp1_stop_begin() returns. */
 void mp1_wait(void) __attribute__((noreturn));
 void mp1_halt(uint32_t led) __attribute__((noreturn));
 void mp1_stop(uint32_t led, const char *what, const char *how) __attribute__((noreturn));
+void mp1_stop_begin(uint32_t led);	/* returns; the caller writes its line and calls mp1_wait() */
 void mp1_trap(uint64_t cause, uint64_t pc, uint64_t value) __attribute__((noreturn));
 
 /* The SD card (sd.c); mp1_sd_read has the shape of the file system reader's block read. */

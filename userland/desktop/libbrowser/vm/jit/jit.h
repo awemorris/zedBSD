@@ -45,6 +45,18 @@ struct vm_jit_ir_dead;
 #define VM_JIT_MODE_BASELINE	1U	/* up to the baseline compiler */
 #define VM_JIT_MODE_OPT		2U	/* up to the optimizing compiler */
 
+/*
+ * The mode without BROWSER_JIT: the baseline compiler on x86_64, arm64 and
+ * riscv64 zedBSD and on x86_64 Linux, the interpreter on every other target.
+ */
+#if defined(__ZEDBSD__) && (defined(__x86_64__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64))
+#define VM_JIT_MODE_DEFAULT	VM_JIT_MODE_BASELINE
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(__x86_64__)
+#define VM_JIT_MODE_DEFAULT	VM_JIT_MODE_BASELINE
+#else
+#define VM_JIT_MODE_DEFAULT	VM_JIT_MODE_OFF
+#endif
+
 /* The limits of the values the environment may give. */
 #define VM_JIT_CALLS_MAX	(1U << 20)	/* BROWSER_JIT_BASELINE, BROWSER_JIT_OPT */
 #define VM_JIT_WEIGHT_MAX	(1U << 20)	/* BROWSER_JIT_LOOP_WEIGHT */
@@ -66,10 +78,11 @@ struct vm_jit_ir_dead;
 #define VM_JIT_FLUSH_STREAK_MAX	6U
 
 /*
- * The default of BROWSER_JIT_SEAL_MISSES: the times the dispatcher may find
- * a unit's machine code put but not yet sealed, and run the interpreter for
- * it, before it has the region sealed whole (vm_jit_note_unsealed).  The
- * environment may give 1 to VM_JIT_CALLS_MAX.
+ * The default of BROWSER_JIT_SEAL_MISSES: the times a unit's machine code may
+ * be found put but not yet sealed (the dispatcher running the interpreter for
+ * baseline code, a hot at a call for a version) before the region is sealed
+ * whole (vm_jit_note_unsealed).  The environment may give 1 to
+ * VM_JIT_CALLS_MAX.
  */
 #define VM_JIT_SEAL_MISSES	512U
 
@@ -242,6 +255,7 @@ struct vm_jit_counts {
 	uint64_t opt_refuse_bug;	/* and whose compile failed as it is not to */
 	uint64_t opt_refuse_exits;	/* instructions whose versions exited too often */
 	uint64_t opt_retry;		/* compiles put off: no memory, a full or a blocked region */
+	uint64_t opt_bytes;		/* machine code of versions placed */
 };
 
 /*

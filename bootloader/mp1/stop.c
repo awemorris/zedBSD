@@ -70,6 +70,22 @@ mp1_stop(
 }
 
 /*
+ * Starts a report whose line the caller writes: it shows the code on the LEDs
+ * and marks a report as under way, so that an exception while the line goes
+ * out stops silently.  The caller writes the line and calls mp1_wait().
+ */
+void
+mp1_stop_begin(
+	uint32_t led)
+{
+	/* An exception while this line goes out must not report on top of it. */
+	stop_reporting = 1;
+
+	/* The code goes out first, in case the console is what fails. */
+	stop_show(led);
+}
+
+/*
  * Reports an exception and stops; the trap entry of either stage calls this.
  */
 void

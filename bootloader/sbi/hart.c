@@ -30,6 +30,9 @@
 #define HART_PAGE_SHIFT			12
 #define HART_FENCE_MAX_PAGES		64U
 
+/* How long a target is given to take its request once a holder has failed. */
+#define HART_FENCE_TAKE_US		100000U
+
 /*
  * The one remote fence in progress.  Only the holder of hart_fence_lock
  * writes it, before it raises the targets; the targets read it until they
@@ -66,6 +69,7 @@ static uint32_t hart_fence_abandoned;
 
 static void describe_fence(unsigned kind, uint64_t start, uint64_t size, uint64_t asid);
 static void apply_fence(void);
+static void wait_for_takes(uint32_t targets);
 static uint32_t failed_harts(void);
 static void raise_software(uint64_t hart);
 static void clear_software(uint64_t hart);
@@ -491,6 +495,15 @@ sbi_hart_fence(
 		sbi_hart_serve();
 	}
 
+	/*
+	 * After a holder failed, a target's run of that holder's request may
+	 * clear its bit before it has taken this one: each is waited for until
+	 * it has taken this one too, after which it flushes before it returns to
+	 * the supervisor.
+	 */
+	if (abandoned)
+		wait_for_takes(targets);
+
 	/* The record is free for the next fence. */
 	__atomic_store_n(&hart_fence_lock, 0U, __ATOMIC_RELEASE);
 }
@@ -661,6 +674,49 @@ apply_fence(
 
 		/* Steps to the next page. */
 		address += 1U << HART_PAGE_SHIFT;
+	}
+}
+
+/*
+ * Waits until each target has taken its fence request or has failed, serving
+ * the requests made meanwhile.  The wait ends after a while, or where the
+ * counter stands still, so that a target that takes nothing cannot hold the
+ * caller.
+ */
+static void
+wait_for_takes(
+	uint32_t targets)
+{
+	struct sbi_wait wait;
+	uint32_t untaken;
+	uint32_t requests;
+	uint32_t failed;
+	uint32_t hart;
+	int over;
+
+	/* Polls the targets' requests until none still holds a fence. */
+	sbi_timer_wait_begin(&wait, HART_FENCE_TAKE_US);
+	for (;;) {
+		/* Looks for a target that has not taken it. */
+		untaken = 0;
+		for (hart = 0; hart < SBI_HART_MAX; hart++) {
+			requests = __atomic_load_n(&hart_records[hart].requests, __ATOMIC_ACQUIRE);
+			if ((targets & (1U << hart)) != 0 && (requests & SBI_REQUEST_FENCE) != 0)
+				untaken |= 1U << hart;
+		}
+
+		/* A failed hart will take nothing. */
+		failed = failed_harts();
+		if ((untaken & ~failed) == 0)
+			break;
+
+		/* Gives up when the time is up. */
+		over = sbi_timer_wait_over(&wait);
+		if (over)
+			break;
+
+		/* A target may be waiting for this hart. */
+		sbi_hart_serve();
 	}
 }
 
