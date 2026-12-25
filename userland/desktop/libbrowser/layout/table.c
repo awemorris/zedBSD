@@ -146,7 +146,8 @@ static layout_unit table_frame_down(const struct layout_box *box);
 int
 layout_table(
 	struct layout_tree *tree,
-	struct layout_box *box)
+	struct layout_box *box,
+	layout_unit containing_width)
 {
 	struct table_state state;
 	struct layout_box *child;
@@ -163,6 +164,7 @@ layout_table(
 	layout_unit rows_start;
 	layout_unit caption_least;
 	layout_unit frame;
+	layout_unit min_limit;
 	layout_unit least;
 	layout_unit total;
 	layout_unit sizing;
@@ -273,13 +275,30 @@ layout_table(
 		else
 			caption_least = 0;
 
-		/* An auto table is as wide as it wants (at most the room), and never narrower than its columns' least or its captions'. */
+		/* Resolves the table's min-width as a content width floor; percentages resolve to zero under an indefinite containing width. */
+		min_limit = 0;
+		if (box->style->min_width.unit == CSS_UNIT_PX) {
+			min_limit = layout_from_px(box->style->min_width.value);
+		} else if (css_length_relative(&box->style->min_width)) {
+			if (containing_width >= LAYOUT_MEASURE_ROOM)
+				min_limit = layout_length_percent(0, &box->style->min_width);
+			else
+				min_limit = layout_length_percent(containing_width, &box->style->min_width);
+		}
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && min_limit > 0)
+			min_limit -= frame;
+		if (min_limit < 0)
+			min_limit = 0;
+
+		/* An auto table is as wide as it wants (at most the room), and never narrower than its min-width, columns' least or captions'. */
 		box->grid_content = table_wanted(&state, spacing, sum_most);
 		if (box->grid_content < caption_least)
 			box->grid_content = caption_least;
 		used = box->width;
 		if (box->style->width.unit == CSS_UNIT_AUTO && used > box->grid_content)
 			used = box->grid_content;
+		if (used < min_limit)
+			used = min_limit;
 		if (used < sum_least)
 			used = sum_least;
 		if (box->style->width.unit == CSS_UNIT_AUTO && used < caption_least && caption_least <= box->width)
@@ -858,14 +877,14 @@ table_cell_widths(
 			*least = content;
 	}
 
-	/* A width of its own in pixels is both (at least the narrowest). */
+	/* A width of its own in pixels sets the column's preferred width without raising its minimum. */
 	if (width.unit == CSS_UNIT_PX) {
 		content = layout_from_px(width.value);
 		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
 			content += frame;
-		if (content > *least)
-			*least = content;
-		*most = *least;
+		if (content < *least)
+			content = *least;
+		*most = content;
 		*fixed = 1;
 	}
 
