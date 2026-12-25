@@ -1421,6 +1421,7 @@ int bind_window_frames_page_transition(struct bind_window *window, int show, int
 int bind_window_frames_set_hidden(struct bind_window *window, int hidden);
 /* Records that the view is seen or not at the documents of the frames below the window's document (each before its own frames'). */
 int bind_window_frames_set_background(struct bind_window *window, int background);
+void bind_window_mark_background(struct bind_window *window, int background);
 /* What a running script replaced as document.currentScript (bind_window_enter_script); both are kept alive until bind_window_leave_script. */
 struct bind_script_scope {
 	struct vm_cell *saved;

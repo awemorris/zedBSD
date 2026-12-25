@@ -1247,6 +1247,8 @@ struct page {
 	uint32_t painted_focus;
 	/* The media (media.c): struct page_media *, the pictures that came, and their count when painted. */
 	struct wb_vector media;
+	/* When a media of the page was last heard (microseconds, monotonic), 0 before any was. */
+	int64_t media_sounded_us;
 	/* The document's shape_generation at the last walk for new media, which met no iframe (media_walked: it still holds while the two agree). */
 	uint32_t media_walked_shape;
 	int media_walked;

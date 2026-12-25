@@ -5531,6 +5531,10 @@ remote_yield(
 	if (wanted || remote->own == NULL)
 		return wanted;
 
+	/* A view that is not seen draws nothing: no frame's chance or change ends the round. */
+	if (remote->own->background)
+		return 0;
+
 	/* An animation frame whose chance came. */
 	presents = remote_presents(remote);
 	due = presents != remote->presents_seen || (remote->frame_tick_ns != 0 && wb_os_monotonic_ns() >= remote->frame_tick_ns);

@@ -5394,6 +5394,10 @@ prelude_callback_natives(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setOwnTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setOwnPageTimer", 2, bind_set_own_page_timer, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setOwnPageTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "clearOwnTimer", 1, bind_clear_own_timer, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "clearOwnTimer", vm_value_cell(function), JS_BUILTIN_METHOD);

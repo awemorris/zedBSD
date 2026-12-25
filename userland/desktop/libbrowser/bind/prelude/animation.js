@@ -201,7 +201,7 @@
         if (this._state !== 'running' || this._hold !== null) return;
         left = this._total() - this.currentTime;
         if (!isFinite(left)) return;
-        this._timer = SET_TIMEOUT(function () { self._finish(); }, Math.max(0, left));
+        this._timer = SET_PAGE_TIMEOUT(function () { self._finish(); }, Math.max(0, left));
       }
       _finish() {
         if (this._state === 'finished' || this._state === 'idle') return;
