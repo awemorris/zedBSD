@@ -3231,7 +3231,7 @@ loader_finish(
 
 	/* A response that cannot be believed is not parsed, and no cookie of it is kept. */
 	if (ended == NET_HTTP_ENDED_REFUSED) {
-		wb_buffer_clear(&request->raw);
+		wb_buffer_release(&request->raw);
 		wb_buffer_release(&url_text);
 		wb_buffer_release(&location);
 		return EPROTO;
@@ -3239,7 +3239,9 @@ loader_finish(
 
 	/* The response, parsed from its bytes (its cookies kept, unless they were as its header lines came). */
 	error = net_http_parse_response(request->cookies_off || request->cookies_kept ? NULL : request->loader->cookies, &request->url, request->cookie_context, &request->raw, &request->response, &location);
-	wb_buffer_clear(&request->raw);
+
+	/* The bytes as they came are of no more use, and their memory goes back: the request may be kept for long. */
+	wb_buffer_release(&request->raw);
 
 	/* A body that was handed over decoded cannot end as it came: what was handed over is its prefix. */
 	if (error == 0 && request->response.undecoded && request->decode.handed != 0)
@@ -3682,6 +3684,10 @@ loader_retire(
 	/* Already on it. */
 	if (request->retired)
 		return;
+
+	/* What came of a response that did not end is of no use (a connection of HTTP/2 counts it as long as the request is on it). */
+	if (request->link == NULL)
+		wb_buffer_release(&request->raw);
 
 	/* At the end of the list, in the order the requests ended. */
 	loader = request->loader;
