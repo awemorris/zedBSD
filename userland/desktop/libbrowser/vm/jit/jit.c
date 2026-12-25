@@ -107,8 +107,7 @@ static void jit_measure_reach(const struct vm_jit_config *config, struct vm_jit_
  * Tells whether this build can run machine code from code memory: x86_64 on
  * zedBSD, Linux (not Android) and Windows, and riscv64 and arm64 on zedBSD,
  * where the system layer can give that memory.  It does not tell that the
- * compilers write code here, which is vm_masm_supported's answer: the macro
- * assembler has no Win64 ABI yet, so that Windows runs the interpreter.
+ * compilers write code here, which is vm_masm_supported's answer.
  */
 int
 vm_jit_supported(void)
@@ -714,15 +713,15 @@ jit_parse_number(
 	uint64_t *number)
 {
 	char *stop;
-	unsigned long converted;
+	unsigned long long converted;
 
-	/* A digit first: strtoul would take a sign and spaces. */
+	/* A digit first: strtoull would take a sign and spaces. */
 	if (text[0] < '0' || text[0] > '9')
 		return EINVAL;
 
 	/* The digits. */
 	errno = 0;
-	converted = strtoul(text, &stop, 10);
+	converted = strtoull(text, &stop, 10);
 	*number = (uint64_t)converted;
 	if (errno == ERANGE)
 		*number = UINT64_MAX;

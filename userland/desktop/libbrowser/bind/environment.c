@@ -2010,10 +2010,9 @@ environment_clone_detach(
 	unsigned count,
 	vm_value *result)
 {
-	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
-	js_typed_detach(js_argument(args, count, 0));
+	js_typed_detach(realm->heap, js_argument(args, count, 0));
 	return 0;
 }
 

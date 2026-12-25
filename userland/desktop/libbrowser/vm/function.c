@@ -1564,11 +1564,17 @@ function_default_prototype(
 
 /*
  * What a running native invocation keeps by value: the callee and new.target
- * it set aside, and its arguments.  The arguments may be registers of the
- * calling frame, slots the collector may move a cell out of, while a native
- * may have copied them into C memory that no scan sees (Function.prototype.bind
- * copies them into a calloc'd list before it allocates); marking them by value
- * keeps every argument where it is until the native returns.
+ * it set aside, its arguments and its result.  The arguments may be registers
+ * of the calling frame, slots the collector may move a cell out of, while a
+ * native may have copied them into C memory that no scan sees
+ * (Function.prototype.bind copies them into a calloc'd list before it
+ * allocates); marking them by value keeps every argument where it is until the
+ * native returns.
+ *
+ * A native may make its result in the slot it is given and let what runs
+ * meanwhile collect.  The slot is its caller's, and may be where nothing else
+ * looks (an element of a list in C memory that is not counted yet): what is
+ * in it is kept from here, by value, for as long as the native runs.
  */
 struct function_invocation {
 	vm_value saved[2];
@@ -1628,12 +1634,13 @@ function_run_native(
 	if (realm->running != NULL)
 		frame.base = vm_running_base(realm);
 
-	/* Retains suspended callee and new.target edges before temporarily replacing them, and pins the arguments. */
+	/* Retains suspended callee and new.target edges before temporarily replacing them, and pins the arguments and the result, none yet. */
+	*result = VM_VALUE_UNDEFINED;
 	invocation.saved[0] = realm->callee;
 	invocation.saved[1] = realm->new_target;
 	invocation.args = args;
 	invocation.count = count;
-	invocation.result = NULL;
+	invocation.result = result;
 	queued = realm->heap->reactions_queued;
 	status = vm_heap_add_tracer_fast(realm->heap, function_invocation_trace, &invocation);
 	if (status != 0)
@@ -1662,6 +1669,8 @@ function_run_native(
 	realm->heap->native_depth--;
 	realm->natives = frame.outer;
 	if (status != 0) {
+		/* What a failed native left in the slot is no result. */
+		invocation.result = NULL;
 		realm->callee = invocation.saved[0];
 		realm->new_target = invocation.saved[1];
 		if (realm->heap->reactions_queued != queued && realm->heap->reactions != NULL)
@@ -1672,10 +1681,8 @@ function_run_native(
 	/* Lets the suspended outer native observe its original invocation again. */
 	realm->callee = invocation.saved[0];
 	realm->new_target = invocation.saved[1];
-	if (realm->heap->reactions_queued != queued && realm->heap->reactions != NULL) {
-		invocation.result = result;
+	if (realm->heap->reactions_queued != queued && realm->heap->reactions != NULL)
 		status = realm->heap->reactions(realm, realm->heap->reactions_context, 0);
-	}
 
 cleanup:
 	/* Suspended state returns to the realm before temporary roots are released. */

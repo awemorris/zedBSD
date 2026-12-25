@@ -58,7 +58,7 @@ int js_typed_random_fill(vm_value value);
 /* IEEE 754 binary16 (Float16Array, DataView's getFloat16, Math.f16round). */
 double js_half_to_double(uint16_t half);
 uint16_t js_double_to_half(double number);
-void js_typed_detach(vm_value value);
+void js_typed_detach(struct vm_heap *heap, vm_value value);
 int js_typed_detached(vm_value value);
 int js_typed_view_detached(vm_value value);
 /* A typed array's own length, after which it returns 1 (0 for any other value). */

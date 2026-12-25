@@ -83,6 +83,7 @@ static void test_first_match(void);
 static void test_file_patterns(void);
 static void test_linker_file(void);
 static void test_orphans(void);
+static void test_orphans_of_one_name(void);
 static void test_orphan_kinds(void);
 static void test_output_flags(void);
 static void test_group(void);
@@ -124,6 +125,7 @@ main(
 	test_file_patterns();
 	test_linker_file();
 	test_orphans();
+	test_orphans_of_one_name();
 	test_orphan_kinds();
 	test_output_flags();
 	test_group();
@@ -955,6 +957,33 @@ test_orphans(
 	check_orders("SECTIONS { . = 0x1000; x = .; }\n", object, ".,x,.text,.got,.data");
 	objects[0] = object;
 	free_objects(objects, 1);
+}
+
+/* Two orphan input sections of one name join one output section. */
+static void
+test_orphans_of_one_name(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[2];
+	char text[256];
+	int status;
+
+	/* Each of the two objects has its own .tx. */
+	objects[0] = new_object(&zc_target_x86_64);
+	add_code(objects[0], ".text");
+	add_code(objects[0], ".tx");
+	objects[1] = new_object(&zc_target_x86_64);
+	add_code(objects[1], ".tx");
+	start(&fixture, "SECTIONS { .text : { *(.text) } }\n");
+	status = run(&fixture, objects, NULL, 2, STAGE_ASSIGN);
+	CHECK_I64(status, 0);
+	statements_text(&fixture, text);
+	CHECK_STR(text, ".text,.tx,.got");
+	members_text(&fixture, ".tx", text);
+	CHECK_STR(text, "a.o(.tx),b.o(.tx)");
+	stop(&fixture);
+	free_objects(objects, 2);
 }
 
 /* An orphan follows the nearest kind the script has, and a section without members is of no kind. */

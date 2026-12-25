@@ -318,6 +318,15 @@ addresses and load addresses, the program headers, the script's symbols and its
 `_GLOBAL_OFFSET_TABLE_` and `__start_`/`__stop_` there. The other script it
 reads is a version script (`--version-script`), described next.
 
+**Unused sections.** With `--gc-sections` the linker leaves out every input
+section that nothing reaches from the roots (the entry, `-u`, the exported
+definitions, the start-up and termination tables, `SHF_GNU_RETAIN`, and with a
+script `KEEP` and the names its expressions use), following relocations,
+section groups and `__start_`/`__stop_` references (`ld_gc.c`). It runs before
+the sections are placed; with a script, after the input descriptions have taken
+their sections, so that `KEEP` and `/DISCARD/` apply. Without the option the
+output is the same as before.
+
 **Symbol versions.** A version script says, with lists of names and shell
 patterns after `global:` and `local:`, which defined names a shared object
 exports and which are bound inside it. A script with one node without a name
@@ -877,8 +886,8 @@ for the points that concern a user of the compiler.
   have the same one.
 - The linker reads only part of the linker script language: no `MEMORY`,
   `INCLUDE`, `SORT`, data statements, fill expressions or segments other than
-  `PT_LOAD`, and a script lays out a static executable only. It has no garbage
-  collection of sections and no `DT_GNU_HASH`. Options that ask for what the
+  `PT_LOAD`, and a script lays out a static executable only. It has no
+  `DT_GNU_HASH`. Options that ask for what the
   output always does are accepted and ignored.
 - m68k has no dynamic link, and i386, ppc32 and ppc64 link statically unless
   `-pie` or `-shared` is given.
