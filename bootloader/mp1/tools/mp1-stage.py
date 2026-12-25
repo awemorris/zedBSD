@@ -1,0 +1,285 @@
+#!/usr/bin/python3
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+"""Puts the Moonphaser SoC v1 boot loader on a card image.
+
+  mp1-stage.py seal IN OUT
+      Writes OUT: the flat stage 2 image IN with its 64-byte header filled in.
+  mp1-stage.py install --stage1 S1 --stage2 S2 IMAGE
+      Writes the two stages into the card image IMAGE (a regular file with an
+      MBR whose first partition starts at block 2048 or later).
+  mp1-stage.py check IMAGE
+      Checks IMAGE the way the boot ROM and stage 1 would.
+
+Errors are one line on the standard error and exit status 1.
+"""
+
+import argparse
+import os
+import stat
+import struct
+import sys
+import zlib
+
+# The card is made of 512-byte blocks.
+BLOCK = 512
+
+# The header of the boot ROM, "MPBT": the first 28 bytes of block 0.
+MPBT_MAGIC = 0x5442504D
+MPBT_BYTES = 28
+STAGE1_START_LBA = 0
+STAGE1_SECTORS = 32
+STAGE1_LOAD = 0xBF000000
+STAGE1_ENTRY = 0xBF000200
+
+# The DDR the ROM accepts a load inside.
+ROM_DDR_BASE = 0x80000000
+ROM_DDR_END = 0xC0000000
+ROM_MAX_SECTORS = (ROM_DDR_END - ROM_DDR_BASE) // BLOCK
+
+# Stage 1 is blocks 1 to 31.
+STAGE1_LBA = 1
+STAGE1_MAX = 31 * BLOCK
+
+# Stage 2 and its copy.
+STAGE2_LBA = 32
+STAGE2_COPY_LBA = 1024
+STAGE2_MAX = 507904
+STAGE2_MAGIC = 0x3253504D
+STAGE2_VERSION = 1
+STAGE2_HEADER = 64
+STAGE2_LOAD = 0xBF020000
+
+# The first block a partition may use.
+PARTITION_LBA = 2048
+
+
+class ToolError(Exception):
+    """A failure that is reported as one line."""
+
+
+class Parser(argparse.ArgumentParser):
+    """A parser whose usage errors are one line with status 1, like the rest."""
+
+    def error(self, message):
+        raise ToolError(message)
+
+
+def read_input(path, limit, what):
+    """Reads a whole input file, refusing one larger than limit before reading it."""
+    try:
+        with open(path, "rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if size > limit:
+                raise ToolError("%s: %s is %d bytes, at most %d" % (path, what, size, limit))
+            data = stream.read(limit + 1)
+    except OSError as error:
+        raise ToolError("%s: %s" % (path, error.strerror))
+    if len(data) > limit:
+        raise ToolError("%s: %s is larger than %d bytes" % (path, what, limit))
+    return data
+
+
+def open_for_writing(path, flags):
+    """Opens a file that will be written, which must be a regular file."""
+    try:
+        if os.path.exists(path) and not stat.S_ISREG(os.stat(path).st_mode):
+            raise ToolError("%s: not a regular file, not written" % path)
+        descriptor = os.open(path, flags | os.O_NONBLOCK, 0o644)
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            os.close(descriptor)
+            raise ToolError("%s: not a regular file, not written" % path)
+    except OSError as error:
+        raise ToolError("%s: %s" % (path, error.strerror))
+    return descriptor
+
+
+def write_at(descriptor, offset, data):
+    """Writes all of data at offset."""
+    while data:
+        count = os.pwrite(descriptor, data, offset)
+        data = data[count:]
+        offset += count
+
+
+def stage2_problem(data):
+    """Returns why the stage 2 image at the start of data is bad, or None.
+
+    The order of the checks is the one stage 1 uses.
+    """
+    if len(data) < STAGE2_HEADER:
+        return "bad header checksum"
+    magic, version, size, entry, load_low, load_high, payload_crc = struct.unpack_from("<7I", data, 0)
+    header_crc = struct.unpack_from("<I", data, 60)[0]
+    if zlib.crc32(data[:60]) != header_crc:
+        return "bad header checksum"
+    if magic != STAGE2_MAGIC:
+        return "bad magic"
+    if version != STAGE2_VERSION:
+        return "unknown version"
+    if size <= STAGE2_HEADER or size > STAGE2_MAX:
+        return "bad size"
+    if entry < STAGE2_HEADER or entry % 4 != 0 or entry >= size:
+        return "bad entry"
+    if load_low != STAGE2_LOAD or load_high != 0:
+        return "bad load address"
+    if len(data) < size:
+        return "image ends before its size"
+    if zlib.crc32(data[STAGE2_HEADER:size]) != payload_crc:
+        return "bad image checksum"
+    return None
+
+
+def seal(source, target):
+    """Writes target: source with its header filled in."""
+    data = read_input(source, STAGE2_MAX, "stage 2 image")
+    if len(data) <= STAGE2_HEADER:
+        raise ToolError("%s: stage 2 image is only %d bytes" % (source, len(data)))
+
+    # The place of the header must be empty, or hold a header from before.
+    head = data[:STAGE2_HEADER]
+    if head != bytes(STAGE2_HEADER) and struct.unpack_from("<I", head, 0)[0] != STAGE2_MAGIC:
+        raise ToolError("%s: its first %d bytes are not the header's place" % (source, STAGE2_HEADER))
+
+    header = struct.pack("<7I", STAGE2_MAGIC, STAGE2_VERSION, len(data), STAGE2_HEADER,
+                         STAGE2_LOAD, 0, zlib.crc32(data[STAGE2_HEADER:]))
+    header += bytes(60 - len(header))
+    header += struct.pack("<I", zlib.crc32(header))
+
+    descriptor = open_for_writing(target, os.O_WRONLY | os.O_CREAT)
+    try:
+        os.ftruncate(descriptor, 0)
+        write_at(descriptor, 0, header + data[STAGE2_HEADER:])
+    finally:
+        os.close(descriptor)
+
+
+def check_partitions(mbr, image):
+    """Refuses an image whose first partition starts before block 2048."""
+    if mbr[510:512] != b"\x55\xaa":
+        raise ToolError("%s: block 0 has no MBR signature" % image)
+    for index in range(4):
+        entry = 446 + 16 * index
+        kind = mbr[entry + 4]
+        start = struct.unpack_from("<I", mbr, entry + 8)[0]
+        if kind != 0 and start < PARTITION_LBA:
+            raise ToolError("%s: a partition starts at block %d, before block %d" % (image, start, PARTITION_LBA))
+
+
+def install(stage1_path, stage2_path, image):
+    """Writes the two stages into the image."""
+    stage1 = read_input(stage1_path, STAGE1_MAX, "stage 1 image")
+    if not stage1:
+        raise ToolError("%s: stage 1 image is empty" % stage1_path)
+    stage2 = read_input(stage2_path, STAGE2_MAX, "stage 2 image")
+    problem = stage2_problem(stage2)
+    if problem is not None:
+        raise ToolError("%s: %s" % (stage2_path, problem))
+
+    descriptor = open_for_writing(image, os.O_RDWR)
+    try:
+        if os.fstat(descriptor).st_size < PARTITION_LBA * BLOCK:
+            raise ToolError("%s: the image is smaller than %d blocks" % (image, PARTITION_LBA))
+        check_partitions(os.pread(descriptor, BLOCK, 0), image)
+
+        # Everything has been checked; write the copy, stage 2, stage 1, then block 0.
+        stage2_blocks = stage2 + bytes(-len(stage2) % BLOCK)
+        for lba in (STAGE2_COPY_LBA, STAGE2_LBA):
+            write_at(descriptor, lba * BLOCK, stage2_blocks)
+            os.fsync(descriptor)
+        write_at(descriptor, STAGE1_LBA * BLOCK, stage1 + bytes(STAGE1_MAX - len(stage1)))
+        os.fsync(descriptor)
+
+        # Only the ROM's header changes in block 0; the MBR stays.
+        header = struct.pack("<7I", MPBT_MAGIC, STAGE1_START_LBA, STAGE1_SECTORS,
+                             STAGE1_LOAD, 0, STAGE1_ENTRY, 0)
+        write_at(descriptor, 0, header)
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def rom_problem(block0):
+    """Returns why the boot ROM would not start the image's block 0, or None."""
+    if len(block0) < MPBT_BYTES:
+        return "the image has no block 0"
+    magic, start_lba, sectors, load_low, load_high, entry_low, entry_high = struct.unpack_from("<7I", block0, 0)
+    if magic != MPBT_MAGIC:
+        return "no MPBT header"
+    load = load_low | load_high << 32
+    entry = entry_low | entry_high << 32
+    if sectors == 0 or sectors > ROM_MAX_SECTORS:
+        return "bad sector count %d" % sectors
+    if load % 4 != 0 or entry % 4 != 0:
+        return "load or entry not aligned"
+    if load < ROM_DDR_BASE or load >= ROM_DDR_END or load + sectors * BLOCK > ROM_DDR_END:
+        return "load outside the DDR"
+    if entry < load or entry >= load + sectors * BLOCK:
+        return "entry outside the loaded blocks"
+
+    # The values that make the ROM run stage 1 of this layout.
+    if start_lba != STAGE1_START_LBA or sectors != STAGE1_SECTORS:
+        return "does not load blocks 0 to 31"
+    if load != STAGE1_LOAD or entry != STAGE1_ENTRY:
+        return "does not enter stage 1"
+    return None
+
+
+def check(image):
+    """Checks the image and prints what each part holds."""
+    try:
+        with open(image, "rb") as stream:
+            block0 = stream.read(BLOCK)
+            rom = rom_problem(block0)
+            if rom is not None:
+                raise ToolError("%s: ROM: %s" % (image, rom))
+            stream.seek(0, os.SEEK_END)
+            if stream.tell() < STAGE1_SECTORS * BLOCK:
+                raise ToolError("%s: ROM: the image ends inside stage 1" % image)
+
+            problems = []
+            for lba in (STAGE2_LBA, STAGE2_COPY_LBA):
+                stream.seek(lba * BLOCK)
+                problems.append(stage2_problem(stream.read(STAGE2_MAX)))
+    except OSError as error:
+        raise ToolError("%s: %s" % (image, error.strerror))
+
+    print("MPBT: ok")
+    for lba, problem in zip((STAGE2_LBA, STAGE2_COPY_LBA), problems):
+        print("stage 2 at block %d: %s" % (lba, "ok" if problem is None else problem))
+    if problems[0] is not None and problems[1] is not None:
+        raise ToolError("%s: stage 2: %s; copy: %s" % (image, problems[0], problems[1]))
+
+
+def main(arguments):
+    """Runs one command and returns the exit status."""
+    parser = Parser(prog="mp1-stage.py")
+    commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
+    sealing = commands.add_parser("seal")
+    sealing.add_argument("source")
+    sealing.add_argument("target")
+    installing = commands.add_parser("install")
+    installing.add_argument("--stage1", required=True)
+    installing.add_argument("--stage2", required=True)
+    installing.add_argument("image")
+    checking = commands.add_parser("check")
+    checking.add_argument("image")
+    try:
+        options = parser.parse_args(arguments)
+        if options.command == "seal":
+            seal(options.source, options.target)
+        elif options.command == "install":
+            install(options.stage1, options.stage2, options.image)
+        else:
+            check(options.image)
+    except (ToolError, OSError) as error:
+        print("mp1-stage: %s" % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
