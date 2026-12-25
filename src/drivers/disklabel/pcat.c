@@ -103,24 +103,13 @@ pcat_auto_scan(
 	if (kern_memcmp(block, "EFI PART", 8U) == 0)
 		has_gpt_signature = 1;
 
-	/* Handles the gpt signature condition. */
-	if (!has_gpt_signature) {
-		/* Checks the disk read result. */
-		if (disk_read(disk, disk->d_block_count - 1U, 1U, block) != 0) {
-			error = -EIO;
-			goto out;
-		}
-
-		/* Handles the memcmp condition. */
-		if (kern_memcmp(block, "EFI PART", 8U) == 0)
-			has_gpt_signature = 1;
-	}
-
 	kern_free(block);
 
 	/*
-	 * Any EE entry or GPT header signature is GPT evidence.  Once selected,
-	 * strict GPT rejection is final and must never fall back to legacy MBR.
+	 * A GPT header at block 1 is GPT evidence even without an EE entry.
+	 * Once selected, strict GPT rejection is final and must never fall back
+	 * to legacy MBR.  The last block is not looked at: a disk that held a
+	 * GPT before keeps its backup header there under a new MBR.
 	 */
 	if (has_gpt_signature) {
 		/* Computes the function result. */
