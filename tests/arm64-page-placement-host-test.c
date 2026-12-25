@@ -244,6 +244,21 @@ hal_irq_enable(void)
 }
 
 /*
+ * Stands for the machine's counter, which only spaces the refusal lines.
+ */
+bool
+hal_rtc_read_counter(
+	uint64_t *value,
+	uint64_t *freq_hz)
+{
+	(void)value;
+	(void)freq_hz;
+
+	/* A machine without one. */
+	return false;
+}
+
+/*
  * Stands for the stall watch a spinning CPU looks at.
  */
 void
