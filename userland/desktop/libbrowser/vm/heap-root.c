@@ -23,13 +23,15 @@
  * looked at: a cell that only a variable without a pin refers to is dead.
  *
  * A pin cannot fail: a caller has no way out that would not hold the value
- * unknown to the collector.  A table that cannot grow ends the program,
- * which only a recursion no check of the C stack stopped comes to.
+ * unknown to the collector.  A table that cannot grow ends the program.  So
+ * that a want of memory does not come to that, the allocations that go the
+ * long way, which may fail, have it grow while half of it is free
+ * (heap_pins_ready).
  *
  * The remember set is a list of the cells that are not young and may refer to
  * young ones, each once, which its REMEMBERED bit says.  Entering it cannot
  * fail either: without memory for the list, remember_all has the next copy
- * visit every cell that is not young.
+ * look at every cell that is not young for the bit.
  */
 
 #include "vm/heap-space.h"
@@ -44,7 +46,7 @@
 
 /* The most entries of the table of pins, and how many are committed with the heap. */
 #define ROOT_PINS_MAX		((size_t)1024U * 1024U)
-#define ROOT_PINS_FIRST		((size_t)256U)
+#define ROOT_PINS_FIRST		((size_t)4096U)
 
 /* The bytes after the last entry that are never committed: a page of any system. */
 #define ROOT_PINS_GUARD		((size_t)64U * 1024U)
@@ -161,8 +163,8 @@ heap_root_destroy(
  * slots, the structures that visit their own, and what the heap's user
  * visits.
  *
- * A copy also visits the bodies that every collection visits, for no store in
- * one is told of; it leaves out the functions that visit fixed cells alone.
+ * A copy also visits the bodies of the list always, for no store in one is
+ * told of; it leaves out the functions that visit fixed cells alone.
  */
 void
 heap_roots_visit(
@@ -317,12 +319,6 @@ vm_heap_remember(
 	const vm_value *slot)
 {
 	int marks;
-	int young;
-
-	/* A copy visits a young cell whole when it is reached. */
-	young = vm_cell_is_young(heap, owner);
-	assert(!young);
-	(void)young;
 
 	/* Of a large cell the next copy visits the marked parts alone. */
 	marks = heap_has_marks(owner);
@@ -346,6 +342,12 @@ heap_remember_cell(
 	struct vm_cell *cell)
 {
 	int error;
+	int young;
+
+	/* A copy visits a young cell when it is reached, and moves it, which a list does not follow. */
+	young = vm_cell_is_young((struct vm_heap *)(void *)space, cell);
+	assert(!young);
+	(void)young;
 
 	/* The list has it, or the whole heap is walked. */
 	if ((cell->gc & VM_GC_REMEMBERED) != 0U)
@@ -563,6 +565,43 @@ vm_pin_grow(
 		fprintf(stderr, "browser: out of memory for the values pinned by the running functions\n");
 		abort();
 	}
+
+	/* The stack may grow to twice its height. */
+	head->pin_committed *= 2U;
+}
+
+/*
+ * Commits as many entries of the table of pins again when more than half of
+ * them are in use, where that may still fail: then the table stays as it is.
+ */
+void
+heap_pins_ready(
+	struct heap_space *space)
+{
+	struct vm_heap_head *head;
+	size_t offset;
+	int fail;
+	int error;
+
+	/* Half of it does for the functions that are entered until this is asked again, as a rule. */
+	head = &space->head;
+	if (head->pin_count <= head->pin_committed / 2U)
+		return;
+
+	/* The whole table is there. */
+	if (head->pin_committed >= ROOT_PINS_MAX)
+		return;
+
+	/* A request a test has fail does not reach the system. */
+	fail = heap_fail_now(space);
+	if (fail)
+		return;
+
+	/* The entries after those committed. */
+	offset = head->pin_committed * sizeof(struct vm_pin_entry);
+	error = wb_os_commit(head->pins, offset, offset);
+	if (error != 0)
+		return;
 
 	/* The stack may grow to twice its height. */
 	head->pin_committed *= 2U;

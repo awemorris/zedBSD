@@ -22,13 +22,19 @@
  * piece, and the rest goes back to the list of its size.
  *
  * A collection that copies cannot stop half way for want of memory, so the
- * chunks it may need are there before it begins: the spare ones.  The first
- * copy takes them as it begins (heap_spare_fill), so that a heap that never
- * fills its nursery does without; one that gets too few does not begin.
- * Their number follows from this: a copy opens a chunk only when no piece is large
- * enough, which every piece of large_bytes is, so of each chunk it opened
- * before the last one less than large_bytes is left.  All it may tenure is
- * what the nursery and one half hold.
+ * chunks it may need are there before it begins: the spare ones.  Each copy
+ * takes those it lacks as it begins (heap_spare_fill), and one that gets too
+ * few does not begin.  Their number follows from what is young: a copy opens
+ * a chunk only when no piece is large enough, which every piece of
+ * large_bytes is, so of each chunk it opened before the last one less than
+ * large_bytes is left.  All it may tenure is what is in the nursery and in
+ * the half in use then, and less when a marking has just told how much of
+ * that is reached.  What fits the other half as a whole needs no chunk at
+ * all, for the cells may stay young once more.
+ *
+ * Spare chunks are memory all the same: where there is no other, a cell is
+ * made in one, or they go back to the system for a large cell
+ * (vm/heap-space.c).
  */
 
 #include "vm/heap-space.h"
@@ -104,8 +110,7 @@ heap_memory_take(
 }
 
 /*
- * Makes the young region, for the sizes in config, and reckons the spare
- * chunks a copy needs, of which none is taken yet.
+ * Makes the young region, for the sizes in config.  There is no chunk yet.
  *
  * The sizes are rounded up to what the heap can use, and are left so.  The
  * nursery is closed: head.nursery_end is its beginning, and the caller opens
@@ -120,7 +125,6 @@ heap_region_create(
 	struct heap_config *config;
 	void *memory;
 	size_t bytes;
-	size_t room;
 	int error;
 
 	/* Settles the sizes. */
@@ -150,11 +154,6 @@ heap_region_create(
 	space->head.nursery_next = space->young;
 	space->head.nursery_end = space->young;
 
-	/* The chunks a copy may need, by what is surely used of each (see the top of the file). */
-	room = config->chunk_bytes - sizeof(struct heap_chunk) - config->large_bytes;
-	bytes = config->nursery_bytes + config->graduate_bytes;
-	space->spare_wanted = (bytes + room - 1U) / room;
-
 	/* Succeeded: the region is empty. */
 	return 0;
 }
@@ -174,10 +173,8 @@ heap_region_destroy(
 
 	/* The chunks, in use and spare, and with them the pieces in them. */
 	region_chunks_release(space->chunks);
-	region_chunks_release(space->spare);
 	space->chunks = NULL;
-	space->spare = NULL;
-	space->spare_count = 0;
+	heap_spare_release(space);
 	space->tenure_used = 0;
 	heap_pieces_reset(space);
 
@@ -324,23 +321,53 @@ heap_pieces_reset(
 }
 
 /*
- * Takes the spare chunks that are missing, before a copy: all of them before
- * the first.
+ * Takes the spare chunks that a copy which begins now may need and lacks.
  *
- * Returns 0, or ENOMEM: then a copy must not begin, and what was taken stays
- * for the next try.
+ * The number follows from the bytes of the young cells: all of them, or those
+ * a marking has just found reached (young_live), which is used once and then
+ * forgotten.  Returns 0, or ENOMEM: then the copy must not begin, and what was
+ * taken stays for the next try.  *stay says that a chunk was refused, but that
+ * all of the young cells fit the other half: the copy puts them all there,
+ * and tenures none.
  */
 int
 heap_spare_fill(
-	struct heap_space *space)
+	struct heap_space *space,
+	int *stay)
 {
 	struct heap_chunk *chunk;
+	size_t young;
+	size_t room;
 
-	/* One chunk after the other, until a copy cannot run out of them. */
+	/* What may be young and reached: the cells in the nursery and in the half in use. */
+	*stay = 0;
+	young = (size_t)(space->head.nursery_next - space->young);
+	young += (size_t)(space->graduate_end - space->graduate[space->graduate_used]);
+
+	/* A marking that no code of the program ran after knows it better. */
+	if (space->young_counted) {
+		assert(space->young_live <= young);
+		young = space->young_live;
+		space->young_counted = 0;
+	}
+
+	/* The chunks for them, by what is surely used of each (see the top of the file). */
+	room = space->config.chunk_bytes - sizeof(struct heap_chunk) - space->config.large_bytes;
+	space->spare_wanted = (young + room - 1U) / room;
+
+	/* One chunk after the other, until the copy cannot run out of them. */
 	while (space->spare_count < space->spare_wanted) {
 		chunk = region_chunk_new(space);
-		if (chunk == NULL)
+		if (chunk == NULL) {
+			/* The cells need none when all of them stay young. */
+			if (young <= space->config.graduate_bytes) {
+				*stay = 1;
+				return 0;
+			}
+
+			/* They may not all fit. */
 			return ENOMEM;
+		}
 
 		/* The spare ones are linked by next alone. */
 		chunk->next = space->spare;
@@ -348,8 +375,22 @@ heap_spare_fill(
 		space->spare_count++;
 	}
 
-	/* Succeeded: a copy may begin. */
+	/* Succeeded: the copy may begin. */
 	return 0;
+}
+
+/*
+ * Gives the spare chunks back to the system, for memory that is needed more.
+ * The next copy asks for its own again.
+ */
+void
+heap_spare_release(
+	struct heap_space *space)
+{
+	/* No cell is in them. */
+	region_chunks_release(space->spare);
+	space->spare = NULL;
+	space->spare_count = 0;
 }
 
 /*

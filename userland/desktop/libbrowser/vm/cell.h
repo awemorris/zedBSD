@@ -102,7 +102,7 @@ struct vm_weak_table_type;
 /* The flags of a class of bodies: the body dies with its object. */
 #define VM_NATIVE_OWNED		0x1U
 
-/* Every collection visits the body, whether it is reached or not. */
+/* Every copy of the young cells visits the body, reached or not, for no store in it is told of; whether it lives is decided by the marking. */
 #define VM_NATIVE_ALWAYS	0x2U
 
 /* vm_root_add: the visitor has only fixed cells (vm_visit_fixed), which a collection of the young cells need not see. */

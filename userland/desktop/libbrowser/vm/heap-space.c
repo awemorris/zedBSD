@@ -21,8 +21,15 @@
  * copy needs its spare chunks before it begins; where there is no memory for
  * them, the cell is made among the tenured ones, and so it is where nothing
  * may collect.  Only when there is no place there either are the old cells
- * collected, and only when that helps nothing does the allocation fail; the
- * heap is whole then, and the next one may succeed.
+ * collected, which also tells how much of the young ones is reached, so that
+ * a copy may begin with less.  The last place is a spare chunk.  When that is
+ * not there either the allocation fails; the heap is whole then, and the next
+ * one may succeed.
+ *
+ * A heap that is out of memory must not spend its time collecting.  A copy
+ * that did not begin is not tried again before some more has been made, and
+ * the old cells are not collected again before a fair part of the heap has
+ * been made or asked for, unless the last time emptied the nursery.
  *
  * A cell that is not made in the nursery is in the remember set from the
  * start, for its maker fills it without telling of each store.
@@ -47,6 +54,12 @@
 #define SPACE_LIMIT		((size_t)1024U * 1024U * 1024U)
 #define SPACE_TENURE_AGE	2U
 
+/* What is made elsewhere after a copy that found no memory, before another is tried. */
+#define SPACE_COPY_WAIT		((size_t)64U * 1024U)
+
+/* The old cells are collected again for want of memory after this part of the heap was made: one in so many bytes. */
+#define SPACE_SHORT_PART	32U
+
 /* The largest number VM_GC_YOUNG takes, in KiB: 1 GiB. */
 #define SPACE_KIB_MOST		((uint64_t)1024U * 1024U)
 
@@ -59,8 +72,13 @@ static void space_finalize(struct heap_space *space, struct vm_cell *cell, void 
 static PORTABLE_ALWAYS_INLINE struct vm_cell *space_new_next(struct heap_space *space, const struct vm_cell_type *type, size_t bytes);
 static struct vm_cell *space_new_slow(struct heap_space *space, const struct vm_cell_type *type, size_t bytes);
 static int space_may_collect(const struct heap_space *space);
+static int space_collect(struct heap_space *space, int old, int release);
+static void space_short_collect(struct heap_space *space, size_t bytes, int small);
+static int space_short_worth(const struct heap_space *space, int small);
+static void space_short_count(struct heap_space *space, size_t bytes);
 static int space_fits(const struct heap_space *space, size_t bytes);
 static struct vm_cell *space_place(struct heap_space *space, size_t bytes);
+static struct vm_cell *space_place_last(struct heap_space *space, size_t bytes, int small);
 static void space_unwritten(struct vm_cell *cell);
 static void space_nursery_open(struct heap_space *space);
 
@@ -95,6 +113,15 @@ heap_space_create(
 
 	/* The places of the cells. */
 	error = heap_region_create(space);
+	if (error == EINVAL) {
+		fprintf(stderr, "browser: gc: a nursery of %lu bytes, halves of %lu and chunks of %lu do not go with large cells from %lu on\n",
+			(unsigned long)space->config.nursery_bytes,
+			(unsigned long)space->config.graduate_bytes,
+			(unsigned long)space->config.chunk_bytes,
+			(unsigned long)space->config.large_bytes);
+	}
+
+	/* Without them there is no heap. */
 	if (error != 0) {
 		heap_space_destroy(space);
 		return error;
@@ -214,42 +241,17 @@ heap_collect(
 	int old,
 	int release)
 {
-	uint64_t began;
 	int error;
 
-	assert(space->no_gc == 0U);
-	assert(space->lent == 0U);
-	assert(!space->collecting);
+	assert(!space->young_counted);
 
-	/* From here on an allocation is an error: a visit or a finalize has made it. */
-	space->collecting = 1;
+	/* The program goes on after it, and what a marking counted is not so any more then. */
+	error = space_collect(space, old, release);
+	space->young_counted = 0;
 
-	/* What the program did since the last collection. */
-	if (space->modes.verify != 0U)
-		heap_verify(space, "before a collection");
-
-	/* Collects, and counts it and the time it took. */
-	began = wb_os_monotonic_ns();
-	if (old) {
-		heap_old(space, release);
-		space->counts.olds++;
-		space->counts.old_time += wb_os_monotonic_ns() - began;
-	} else {
-		error = heap_copy(space);
-		space->counts.copy_time += wb_os_monotonic_ns() - began;
-
-		/* One that did not begin is none. */
-		if (error == 0)
-			space->counts.copies++;
-	}
-
-	/* What the collection did. */
-	if (space->modes.verify != 0U)
-		heap_verify(space, "after a collection");
-
-	/* The cells are made where the collection left the nursery. */
-	space->collecting = 0;
-	space_nursery_open(space);
+	/* The next want of memory begins anew: this one was not for any, or emptied the nursery. */
+	if (old || error == 0)
+		space->short_of = 0;
 }
 
 /*
@@ -487,6 +489,7 @@ space_new_next(
 
 	/* A visit or a finalize makes no cell. */
 	assert(!space->collecting);
+	assert(!space->young_counted);
 	assert(bytes >= HEAP_CELL_MIN);
 
 	/* The room and the least large size are multiples of 8, so that the size does as it is given. */
@@ -513,7 +516,8 @@ space_new_next(
  *
  * It asks for memory in this order, and stops at the first that has a place:
  * the nursery (or, for a large cell, the C library), the nursery after a
- * copy, the tenured cells, and all of them after the old cells were collected.
+ * copy, the tenured cells, all of them after the old cells were collected,
+ * and the spare chunks.
  */
 static struct vm_cell *
 space_new_slow(
@@ -525,6 +529,7 @@ space_new_slow(
 	int may_collect;
 	int small;
 	int fits;
+	int worth;
 	int young;
 	int fail;
 
@@ -538,13 +543,23 @@ space_new_slow(
 	if (bytes < space->config.large_bytes)
 		small = 1;
 
+	/* No collection makes a place for a size the header cannot say. */
+	if ((uint64_t)bytes / 8U > (uint64_t)UINT32_MAX)
+		return NULL;
+
 	/* A test may have the allocation itself fail, wherever its place would be. */
 	fail = heap_fail_now(space);
 	if (fail)
 		return NULL;
 
-	/* The test of moving collects at an allocation of any size, but not where the program may not. */
+	/* Nothing is collected where the program may not; elsewhere the test of moving does at an allocation of any size. */
 	may_collect = space_may_collect(space);
+
+	/* The table of pins grows here, where a refusal ends nothing, and is not asked for each time while there is no memory. */
+	if (space->copy_wait == 0U)
+		heap_pins_ready(space);
+
+	/* The test of moving. */
 	if (may_collect && space->modes.move != 0U) {
 		space->move_count++;
 		if (space->move_count >= space->modes.move) {
@@ -553,26 +568,36 @@ space_new_slow(
 		}
 	}
 
-	/* A full nursery is emptied by a copy. */
+	/* A full nursery is emptied by a copy, unless one has just found too little memory. */
 	fits = space_fits(space, bytes);
-	if (small && !fits && may_collect)
+	if (small && !fits && may_collect && space->copy_wait == 0U)
 		heap_collect(space, 0, 0);
 
-	/* Takes the place there is; only without any are the old cells collected, and what that freed may let a copy begin. */
+	/* Takes the place there is; only without any are the old cells collected. */
 	cell = space_place(space, bytes);
 	if (cell == NULL && may_collect) {
-		heap_collect(space, 1, 0);
-		fits = space_fits(space, bytes);
-		if (small && !fits)
-			heap_collect(space, 0, 0);
-
-		/* The last try. */
-		cell = space_place(space, bytes);
+		worth = space_short_worth(space, small);
+		if (worth) {
+			space_short_collect(space, bytes, small);
+			cell = space_place(space, bytes);
+		}
 	}
 
-	/* There is no memory, and nothing was changed. */
+	/* What is kept for a copy is memory too. */
 	if (cell == NULL)
+		cell = space_place_last(space, bytes, small);
+
+	/* There is none, and the heap is whole; what was asked for counts no more than a cell that is not large. */
+	if (cell == NULL) {
+		space->counts.cells_refused++;
+		if (small)
+			space_short_count(space, bytes);
+		else
+			space_short_count(space, space->config.large_bytes);
+
+		/* The caller goes on without the cell. */
 		return NULL;
+	}
 
 	/* The header has its size, and says whether the cell is large. */
 	cell->type = type;
@@ -582,6 +607,10 @@ space_new_slow(
 	young = vm_cell_is_young((struct vm_heap *)(void *)space, cell);
 	if (!young && (type->flags & VM_CELL_LEAF) == 0U)
 		heap_remember_cell(space, cell);
+
+	/* What is made outside the nursery brings the next try of a collection nearer. */
+	if (!young)
+		space_short_count(space, bytes);
 
 	/* A slot the maker forgets is found by the next marking. */
 	if (space->modes.poison != 0U)
@@ -606,6 +635,147 @@ space_may_collect(
 
 	/* Every cell in use is in a slot the heap knows. */
 	return 1;
+}
+
+/*
+ * Runs a collection, as heap_collect does, for a caller that may run another
+ * right after it: what a marking counted (young_counted) stays for that one.
+ *
+ * Returns 0, or ENOMEM for a copy that did not begin.
+ */
+static int
+space_collect(
+	struct heap_space *space,
+	int old,
+	int release)
+{
+	uint64_t began;
+	int error;
+
+	assert(space->no_gc == 0U);
+	assert(space->lent == 0U);
+	assert(!space->collecting);
+
+	/* From here on an allocation is an error: a visit or a finalize has made it. */
+	space->collecting = 1;
+
+	/* What the program did since the last collection. */
+	if (space->modes.verify != 0U)
+		heap_verify(space, "before a collection");
+
+	/* Collects, and counts it and the time it took. */
+	began = wb_os_monotonic_ns();
+	error = 0;
+	if (old) {
+		heap_old(space, release);
+		space->counts.olds++;
+		space->counts.old_time += wb_os_monotonic_ns() - began;
+
+		/* A copy may find what it freed. */
+		space->copy_wait = 0;
+	} else {
+		error = heap_copy(space);
+		space->counts.copy_time += wb_os_monotonic_ns() - began;
+
+		/* One that did not begin is none, and is not tried again at once. */
+		if (error == 0) {
+			space->counts.copies++;
+			space->copy_wait = 0;
+		} else {
+			space->counts.copies_refused++;
+			space->copy_wait = SPACE_COPY_WAIT;
+		}
+	}
+
+	/* What the collection did. */
+	if (space->modes.verify != 0U)
+		heap_verify(space, "after a collection");
+
+	/* The cells are made where the collection left the nursery. */
+	space->collecting = 0;
+	space_nursery_open(space);
+	return error;
+}
+
+/* Collects the old cells for want of memory for a cell of bytes bytes, and then, for a small one, the young ones with what that has told of them. */
+static void
+space_short_collect(
+	struct heap_space *space,
+	size_t bytes,
+	int small)
+{
+	int fits;
+
+	/* What the marking counted is for the copy that follows it at once. */
+	(void)space_collect(space, 1, 0);
+	fits = space_fits(space, bytes);
+	if (small && !fits)
+		(void)space_collect(space, 0, 0);
+
+	/* The program goes on, and the count is not so any more. */
+	space->young_counted = 0;
+
+	/* What is made from here on tells whether to do it again. */
+	space->short_since = 0;
+
+	/* A large cell is not made in the nursery, whatever became of that. */
+	if (!small) {
+		space->short_of |= HEAP_SHORT_LARGE;
+		return;
+	}
+
+	/* A nursery that is empty again is worth it every time; else there is nothing for a large cell either. */
+	fits = space_fits(space, bytes);
+	if (fits)
+		space->short_of = 0;
+	else
+		space->short_of = HEAP_SHORT_SMALL | HEAP_SHORT_LARGE;
+}
+
+/* Tells whether to collect the old cells for want of memory for a cell, small or large: not when that did not help and little was made since. */
+static int
+space_short_worth(
+	const struct heap_space *space,
+	int small)
+{
+	uint64_t used;
+	unsigned kind;
+
+	/* It was not done for such a cell yet, or it helped. */
+	kind = HEAP_SHORT_LARGE;
+	if (small)
+		kind = HEAP_SHORT_SMALL;
+
+	/* What was made since matters only then. */
+	if ((space->short_of & kind) == 0U)
+		return 1;
+
+	/* What it would look at, the young cells included. */
+	used = (uint64_t)space->tenure_used + space->large_used + space->fixed_used;
+	used += (uint64_t)(space->head.nursery_next - space->young);
+
+	/* A fair part of that was made since, or asked for in vain. */
+	if (space->short_since >= used / SPACE_SHORT_PART)
+		return 1;
+
+	/* It would find what it found. */
+	return 0;
+}
+
+/* Counts bytes that were made outside the nursery, or asked for in vain. */
+static void
+space_short_count(
+	struct heap_space *space,
+	size_t bytes)
+{
+	/* Until the old cells may be collected again for want of memory. */
+	space->short_since += bytes;
+
+	/* Until a copy may be tried again. */
+	if (space->copy_wait > bytes)
+		space->copy_wait -= bytes;
+	else
+		space->copy_wait = 0;
 }
 
 /* Tells whether the nursery has room for bytes bytes, closed or not. */
@@ -670,6 +840,39 @@ space_place(
 		return NULL;
 
 	/* Succeeded: the place has its size already, which may be 8 bytes more. */
+	cell->gc = 0;
+	return cell;
+}
+
+/*
+ * Takes the last place for a cell of bytes bytes: a small one in a spare
+ * chunk, a large one with the memory of all of them.  The next copy has to
+ * find others, or to do without.
+ *
+ * The header is as space_place leaves it.  Returns NULL when there is no
+ * memory.
+ */
+static struct vm_cell *
+space_place_last(
+	struct heap_space *space,
+	size_t bytes,
+	int small)
+{
+	struct vm_cell *cell;
+
+	/* The heap keeps none. */
+	if (space->spare == NULL)
+		return NULL;
+
+	/* The C library gets it from the system, like the chunks. */
+	if (!small) {
+		heap_spare_release(space);
+		cell = heap_large_take(space, bytes);
+		return cell;
+	}
+
+	/* One is there, so that this does not fail; the rest of it is for the cells that follow. */
+	cell = heap_tenure_take(space, bytes, HEAP_TAKE_SPARE);
 	cell->gc = 0;
 	return cell;
 }
