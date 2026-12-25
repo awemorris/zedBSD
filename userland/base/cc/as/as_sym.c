@@ -2022,12 +2022,12 @@ as_emit_relocation(
 	struct zc_obj_symbol *target_sym;
 	int is_tls;
 
-	/* A TLS relocation marks its non-section target symbol as STT_TLS. */
+	/* A TLS relocation marks an undefined non-section target symbol as STT_TLS; defined SHF_TLS symbols are marked in as_emit_one_symbol, while defined non-TLS symbols stay non-TLS so ld rejects the mismatch. */
 	if (symbol != 0 && ctx->ops->is_tls_reloc != NULL) {
 		is_tls = ctx->ops->is_tls_reloc(fixup->reloc_type);
 		if (is_tls != 0) {
 			target_sym = zc_obj_symbol_at(ctx->obj, symbol);
-			if (target_sym->type != ZC_STT_SECTION)
+			if (target_sym->section == ZC_OBJ_UNDEF && target_sym->type != ZC_STT_SECTION)
 				target_sym->type = ZC_STT_TLS;
 		}
 	}

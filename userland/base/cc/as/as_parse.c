@@ -1563,8 +1563,10 @@ as_check_instruction_place(
 	uint64_t alignment;
 	uint64_t offset;
 
-	/* Checks arm64 (4 bytes) and riscv64 (2 bytes with compressed instructions, 4 without). */
+	/* Checks arm64 (4 bytes) and riscv64 (2 bytes with compressed instructions, 4 without) when using the real target ops. */
 	if (ctx->target->arch != ZC_ARCH_ARM64 && ctx->target->arch != ZC_ARCH_RISCV64)
+		return;
+	if (ctx->ops != as_target_ops_for(ctx->target->arch))
 		return;
 
 	/* An instruction must begin on a multiple of the architecture's instruction alignment. */
