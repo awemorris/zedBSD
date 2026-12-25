@@ -1,0 +1,6 @@
+# Firmware of linux-firmware.
+name=Intel Wi-Fi firmware
+license=LicenseRef-iwlwifi-firmware
+www=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+files=LICENCE.iwlwifi_firmware
+extra=WHENCE WHENCE-20261124
