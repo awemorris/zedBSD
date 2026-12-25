@@ -5556,6 +5556,253 @@ shape_write_function(
 
 static int shape_canonical(const char *fallback, const struct vm_string *value, const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
 
+/* Canonicalizes animation-timing-function steps(), rotate axis shorthands, and font-family quoting. */
+int
+css_value_canonical(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	static const char *const generics[] = {
+		"serif", "sans-serif", "monospace", "cursive", "fantasy",
+		"system-ui", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "math", "fangsong"
+	};
+	struct wb_arena arena;
+	struct wb_units units;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	size_t at;
+	size_t used;
+	int is_timing;
+	int is_rotate;
+	int is_family;
+	int error;
+
+	*handled = 0;
+	is_timing = vm_string_equal_ascii(name, "animation-timing-function") ||
+	    vm_string_equal_ascii(name, "transition-timing-function");
+	is_rotate = vm_string_equal_ascii(name, "rotate");
+	is_family = vm_string_equal_ascii(name, "font-family");
+	if (!is_timing && !is_rotate && !is_family)
+		return 0;
+
+	wb_units_init(&units);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+		    css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if")))
+			goto done;
+	}
+
+	if (is_timing) {
+		size_t cursor;
+		int changed;
+
+		cursor = 0;
+		changed = 0;
+		for (index = 0; error == 0 && index < count; index++) {
+			size_t a;
+			size_t b;
+			size_t c;
+
+			if (tokens[index].type != CSS_TOKEN_FUNCTION || !css_ident_equal(&tokens[index], "steps"))
+				continue;
+			used = values_function_length(&tokens[index], count - index);
+			if (tokens[index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+				continue;
+			a = index + 1U;
+			while (a < index + used - 1U && tokens[a].type == CSS_TOKEN_WHITESPACE)
+				a++;
+			b = a + 1U;
+			while (b < index + used - 1U && tokens[b].type == CSS_TOKEN_WHITESPACE)
+				b++;
+			if (b >= index + used - 1U || tokens[b].type != CSS_TOKEN_COMMA)
+				continue;
+			c = b + 1U;
+			while (c < index + used - 1U && tokens[c].type == CSS_TOKEN_WHITESPACE)
+				c++;
+			if (c >= index + used - 1U || tokens[c].type != CSS_TOKEN_IDENT ||
+			    (!css_ident_equal(&tokens[c], "end") && !css_ident_equal(&tokens[c], "jump-end")))
+				continue;
+			at = c + 1U;
+			while (at < index + used - 1U && tokens[at].type == CSS_TOKEN_WHITESPACE)
+				at++;
+			if (at != index + used - 1U)
+				continue;
+			error = wb_units_append(out, units.data + cursor, tokens[index].source_start - cursor);
+			if (error == 0)
+				error = shape_put(out, "steps(");
+			if (error == 0)
+				error = wb_units_append(out, units.data + tokens[a].source_start,
+				    tokens[a].source_end - tokens[a].source_start);
+			if (error == 0)
+				error = shape_put(out, ")");
+			cursor = tokens[index + used - 1U].source_end;
+			changed = 1;
+			index += used - 1U;
+		}
+		if (error == 0 && changed) {
+			error = wb_units_append(out, units.data + cursor, units.length - cursor);
+			if (error == 0)
+				*handled = 1;
+		}
+		goto done;
+	}
+
+	if (is_rotate) {
+		size_t parts[5];
+		size_t nparts;
+
+		nparts = 0;
+		for (index = 0; index < count; index++) {
+			if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (nparts >= 5U)
+				goto done;
+			parts[nparts++] = index;
+		}
+		if (nparts == 2U && tokens[parts[0]].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[parts[0]], "z")) {
+			error = wb_units_append(out, units.data + tokens[parts[1]].source_start,
+			    tokens[parts[1]].source_end - tokens[parts[1]].source_start);
+			if (error == 0)
+				*handled = 1;
+		} else if (nparts == 4U && tokens[parts[0]].type == CSS_TOKEN_NUMBER &&
+		    tokens[parts[1]].type == CSS_TOKEN_NUMBER && tokens[parts[2]].type == CSS_TOKEN_NUMBER) {
+			double x;
+			double y;
+			double z;
+
+			x = tokens[parts[0]].number;
+			y = tokens[parts[1]].number;
+			z = tokens[parts[2]].number;
+			if (x == 1.0 && y == 0.0 && z == 0.0) {
+				error = shape_put(out, "x ");
+			} else if (x == 0.0 && y == 1.0 && z == 0.0) {
+				error = shape_put(out, "y ");
+			} else if (x == 0.0 && y == 0.0 && z == 1.0) {
+				error = 0;
+			} else {
+				goto done;
+			}
+			if (error == 0)
+				error = wb_units_append(out, units.data + tokens[parts[3]].source_start,
+				    tokens[parts[3]].source_end - tokens[parts[3]].source_start);
+			if (error == 0)
+				*handled = 1;
+		}
+		goto done;
+	}
+
+	/* font-family: quote multi-word unquoted names, unescape single idents, preserve quoted strings. */
+	if (is_family) {
+		int families;
+
+		families = 0;
+		index = 0;
+		while (error == 0 && index < count) {
+			size_t idents;
+			size_t first;
+			size_t end;
+
+			while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+				index++;
+			if (index >= count)
+				goto done;
+			if (families > 0) {
+				error = shape_put(out, ", ");
+				if (error != 0)
+					goto done;
+			}
+			if (tokens[index].type == CSS_TOKEN_STRING) {
+				error = shape_put(out, "\"");
+				for (at = 0; error == 0 && at < tokens[index].length; at++) {
+					uint16_t u;
+
+					u = tokens[index].text[at];
+					if (u == '"' || u == '\\')
+						error = shape_put(out, "\\");
+					if (error == 0)
+						error = wb_units_append(out, &u, 1U);
+				}
+				if (error == 0)
+					error = shape_put(out, "\"");
+				index++;
+			} else if (tokens[index].type == CSS_TOKEN_IDENT) {
+				first = index;
+				idents = 0;
+				end = index;
+				while (index < count && tokens[index].type != CSS_TOKEN_COMMA) {
+					if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+						index++;
+						continue;
+					}
+					if (tokens[index].type != CSS_TOKEN_IDENT)
+						goto done;
+					idents++;
+					end = index + 1U;
+					index++;
+				}
+				if (idents == 1U) {
+					const char *gen;
+
+					gen = NULL;
+					for (at = 0; at < sizeof(generics) / sizeof(generics[0]); at++) {
+						if (css_ident_equal(&tokens[first], generics[at])) {
+							gen = generics[at];
+							break;
+						}
+					}
+					if (gen != NULL)
+						error = shape_put(out, gen);
+					else
+						error = wb_units_append(out, tokens[first].text, tokens[first].length);
+				} else {
+					error = shape_put(out, "\"");
+					for (at = first; error == 0 && at < end; at++) {
+						if (tokens[at].type != CSS_TOKEN_IDENT)
+							continue;
+						if (at > first)
+							error = shape_put(out, " ");
+						if (error == 0)
+							error = wb_units_append(out, tokens[at].text, tokens[at].length);
+					}
+					if (error == 0)
+						error = shape_put(out, "\"");
+				}
+			} else {
+				goto done;
+			}
+			while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+				index++;
+			if (index < count) {
+				if (tokens[index].type != CSS_TOKEN_COMMA)
+					goto done;
+				index++;
+				if (index >= count)
+					goto done;
+			}
+			families++;
+		}
+		if (error == 0 && families > 0)
+			*handled = 1;
+	}
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&units);
+	return error;
+}
+
 /*
  * Writes a clip-path or shape-outside value in the canonical form its specified value serializes to: a basic shape
  * (circle(), ellipse(), inset(), polygon(), shape()) then a reference box (left out when it is the property's default), the

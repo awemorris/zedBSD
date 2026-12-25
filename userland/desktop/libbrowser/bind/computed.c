@@ -193,6 +193,7 @@ enum computed_property {
 	COMPUTED_OVERLAY,
 	COMPUTED_OUTLINE,
 	COMPUTED_PLACE_ITEMS,
+	COMPUTED_FONT,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -728,6 +729,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "backdrop-filter", COMPUTED_BACKDROP_FILTER },
 	{ "filter", COMPUTED_FILTER },
 	{ "z-index", COMPUTED_Z_INDEX },
+	{ "font", COMPUTED_FONT },
 	{ "font-size", COMPUTED_FONT_SIZE },
 	{ "font-weight", COMPUTED_FONT_WEIGHT },
 	{ "font-style", COMPUTED_FONT_STYLE },
@@ -4876,6 +4878,40 @@ computed_write_keyword(
 			error = computed_integer(style->z_index, out);
 		}
 
+		break;
+	case COMPUTED_FONT:
+		error = 0;
+		if (style->font_style == CSS_FONT_STYLE_ITALIC)
+			error = computed_ascii("italic ", out);
+		else if (style->font_style == CSS_FONT_STYLE_OBLIQUE)
+			error = computed_ascii("oblique ", out);
+		else if (style->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE) {
+			error = computed_ascii("oblique ", out);
+			if (error == 0)
+				error = computed_number(style->font_oblique, out);
+			if (error == 0)
+				error = computed_ascii("deg ", out);
+		}
+		if (error == 0 && style->font_weight != 400) {
+			error = computed_number(style->font_weight, out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+		}
+		if (error == 0)
+			error = computed_pixels(style->font_size, out);
+		if (error == 0 && style->line_height.unit != CSS_UNIT_NORMAL && style->line_height.unit != CSS_UNIT_AUTO) {
+			error = computed_ascii(" / ", out);
+			if (error == 0) {
+				if (style->line_height.unit == CSS_UNIT_NUMBER)
+					error = computed_pixels((double)style->line_height.value * (double)style->font_size, out);
+				else
+					error = computed_length(&style->line_height, out);
+			}
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_write_font_family(style, out);
 		break;
 	case COMPUTED_FONT_SIZE:
 		error = computed_pixels(style->font_size, out);

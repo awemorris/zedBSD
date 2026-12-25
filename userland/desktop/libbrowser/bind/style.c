@@ -299,6 +299,7 @@ static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_opacity(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_misc(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -3455,6 +3456,31 @@ style_canonical_legacy(
 	return 0;
 }
 
+/* Canonicalizes timing-function steps(), rotate axis shorthands, and font-family quoting. */
+static int
+style_canonical_misc(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	wb_units_init(&canonical);
+	handled = 0;
+	status = css_value_canonical(name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
 static int
 style_canonical_value(
 	struct vm_realm *realm,
@@ -3482,6 +3508,7 @@ style_canonical_value(
 		style_canonical_list_style,
 		style_canonical_opacity,
 		style_canonical_legacy,
+		style_canonical_misc,
 	};
 	struct vm_cell *root;
 	size_t index;
