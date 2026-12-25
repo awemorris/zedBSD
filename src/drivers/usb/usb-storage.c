@@ -1106,6 +1106,7 @@ bot_command_sense_locked(
 	unsigned reset_done = 0, ua_retried = 0, mode_retried = 0;
 	uint8_t retry_cdb[16];
 	int command_failed, error;
+	int lost;
 	uint64_t now = clock_ticks();
 
 	/* Handles the cdb availability. */
@@ -1164,6 +1165,17 @@ bot_command_sense_locked(
 
 		/* Handles the disk availability. */
 		action = drv_usb_scsi_recovery_action(sense);
+
+		/* Any command may tell that a write to the published medium was lost. */
+		if (storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE) {
+			lost = drv_usb_scsi_record_lost_write(sense, &storage->flush_error);
+			if (lost) {
+				kern_logf("usb-storage: %s: the device lost a write it had taken (sense=%02x/%02x/%02x): the disk refuses writes until its medium is published again\n",
+					  storage->disk->d_name, sense->key, sense->asc, sense->ascq);
+			}
+		}
+
+		/* Changed parameters are read again, and the command is sent once more. */
 		if (action == DRV_USB_SCSI_RECOVERY_MODE &&
 		    storage->disk != NULL && mode_retried == 0) {
 			mode_retried = 1;
@@ -1699,6 +1711,7 @@ storage_submit(
 	int tracing;
 	int error;
 	int gone;
+	int kept;
 
 	kern_memset(&sense, 0, sizeof(sense));
 
@@ -1736,12 +1749,13 @@ storage_submit(
 			error = bot_command_sense_locked(storage, command,
 							 sizeof(command), NULL,
 							 0, 0, &sense, NULL, 1);
+			kept = storage->flush_error;
 			drv_usb_scsi_record_flush_result(storage->flush_policy,
 							 error,
 							 &storage->flush_error);
 
 			/* Says once why the disk takes no more writes. */
-			if (storage->flush_error != 0) {
+			if (kept == 0 && storage->flush_error != 0) {
 				/* A medium that is gone takes nothing anyway. */
 				gone = disk_media_status(disk);
 				if (gone == 0) {

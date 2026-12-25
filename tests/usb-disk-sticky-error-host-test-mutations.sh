@@ -88,15 +88,44 @@ mutate refused-raw "$SCSI" 's/(if \(sticky_error == 0\)\n\t\treturn 0;\n\n[^\n]*
 mutate refused-zero "$SCSI" 's/(if \(sticky_error == 0\)\n\t\treturn 0;\n\n[^\n]*\n\t)return EROFS;/$1return 0;/' \
     bot:timed-out-flush uas:timed-out-flush uas:timed-out-write bot:other-error uas:other-error bot:refusal uas:refusal uas:lost-transport
 # A failed UAS write is not remembered.
-mutate forget-write "$UAS" 's/(owner->flush_error == 0\) \{\n)\t\towner->flush_error = error;\n/$1/' \
-    uas:timed-out-write
+mutate forget-write "$UAS" 's/(\} else \{\n)\t\t\towner->flush_error = error;\n(\t\t\tuas_log_refusal\(disk, error\);\n\t\t\}\n\t\}\n\ndone:)/$1$2/' \
+    uas:timed-out-write uas:uncertain-write uas:attention-write
+# A bad sector makes the UAS disk refuse as well.
+mutate remember-bad-sector "$UAS" 's/return 1;/return 0;/' uas:bad-sector
+# The descriptor format of a sense is not taken for a current error.
+mutate fixed-only "$UAS" 's/sense->response_code != 0x70U && sense->response_code != 0x72U/sense->response_code != 0x70U/' \
+    uas:bad-sector
+# A deferred error is taken for one of the command's own blocks.
+mutate accept-deferred "$UAS" 's/if \(sense->response_code != 0x70U && sense->response_code != 0x72U\)\n\t\treturn 0;\n//' \
+    uas:uncertain-write
+mutate accept-deferred-fixed "$UAS" 's/if \(sense->response_code != 0x70U && /if (sense->response_code != 0x70U \&\& sense->response_code != 0x71U \&\& /' \
+    uas:uncertain-write
+mutate accept-deferred-descriptor "$UAS" 's/(sense->response_code != 0x70U && sense->response_code != 0x72U)\)/$1 \&\& sense->response_code != 0x73U)/' \
+    uas:uncertain-write
+# Another sense key is taken for a bad sector.
+for key in 04 05 07 0b; do
+	mutate "accept-key-$key" "$UAS" "s/if \\(sense->key != 0x03U\\)/if (sense->key != 0x03U \\&\\& sense->key != 0x${key}U)/" \
+	    uas:uncertain-write
+done
+mutate accept-attention "$UAS" 's/if \(sense->key != 0x03U\)/if (sense->key != 0x03U \&\& sense->key != 0x06U)/' \
+    uas:attention-write
+# A failure without a sense is taken for a bad sector.
+mutate accept-no-sense "$UAS" 's/if \(!sense->valid\)\n\t\treturn 0;/if (!sense->valid)\n\t\treturn 1;/' \
+    uas:uncertain-write uas:timed-out-write
+# The sense of an answer that is no CHECK CONDITION is believed.
+mutate sense-of-any-status "$UAS" 's/if \(result->status == 2\)\n/if (result->status != 0)\n/' uas:uncertain-write
+# A flush that meets a bad sector is forgiven.
+mutate forgive-flush "$UAS" 's/(\t\t\t)(drv_usb_scsi_record_flush_result\()/$1if (!uas_write_failed_alone(\&sense))\n$1\t$2/' \
+    uas:bad-sector-flush
+# A bad sector is not named in the log.
+mutate silent-bad-sector "$UAS" 's/the medium did not take a write/a write failed/' uas:bad-sector
 # The UAS transport is brought back before a remembered failure is looked at.
 mutate recover-first "$UAS" 's/(\t\/\*\n\t \* A disk that could not prove.*?goto done;\n\t\}\n\n)(\tif \(owner->transport\.stopped\) \{\n.*?\n\t\t\}\n\t\}\n)/$2$1/s' \
     uas:lost-transport
 # The request that met the timeout answers EIO as well.
-mutate answer-eio-uas "$UAS" 's/(owner->flush_error = error;\n\t\tuas_log_refusal\(disk, error\);\n)(\t\}\n\ndone:)/$1\t\tif (error == ETIMEDOUT)\n\t\t\terror = EIO;\n$2/' \
+mutate answer-eio-uas "$UAS" 's/(owner->flush_error = error;\n\t\t\tuas_log_refusal\(disk, error\);\n)(\t\t\}\n\t\}\n\ndone:)/$1\t\tif (error == ETIMEDOUT)\n\t\t\terror = EIO;\n$2/' \
     uas:timed-out-write
-mutate answer-eio-bot "$BOT" 's/([ \t]+&storage->flush_error\);\n)/$1\t\t\tif (error == ETIMEDOUT)\n\t\t\t\terror = EIO;\n/' \
+mutate answer-eio-bot "$BOT" 's/(\n\t+ *&storage->flush_error\);\n)/$1\t\t\tif (error == ETIMEDOUT)\n\t\t\t\terror = EIO;\n/' \
     bot:timed-out-flush bot:new-medium
 # A new medium keeps the failure of the old one.
 mutate keep-over-medium-bot "$BOT" 's/\tstorage->flush_error = 0;\n//' bot:new-medium
@@ -109,6 +138,53 @@ mutate said-gone-bot "$BOT" 's/if \(gone == 0\) \{\n(\t+kern_logf\("usb-storage)
 # A failed read is remembered too.
 mutate remember-read "$UAS" 's/error != 0 && bio->b_op == BIO_WRITE && owner/error != 0 \&\& owner/' \
     uas:timed-out-read
+# A deferred error in one of its formats is not seen.
+mutate miss-lost-fixed "$SCSI" 's/(static inline int\ndrv_usb_scsi_record_lost_write.*?)sense->response_code != 0x71U && /$1/s' \
+    bot:lost-write uas:lost-write
+mutate miss-lost-descriptor "$SCSI" 's/ && sense->response_code != 0x73U//' bot:lost-write uas:lost-write
+# A current error is taken for a deferred one.
+mutate lost-current-fixed "$SCSI" 's/ && sense->response_code != 0x73U/ && sense->response_code != 0x73U \&\& sense->response_code != 0x70U/' \
+    bot:nothing-lost uas:nothing-lost
+mutate lost-current-descriptor "$SCSI" 's/ && sense->response_code != 0x73U/ && sense->response_code != 0x73U \&\& sense->response_code != 0x72U/' \
+    bot:nothing-lost uas:nothing-lost
+# A write that was saved after all counts as lost.
+mutate lost-recovered "$SCSI" 's/sense->key == 0x01U \|\| //' bot:nothing-lost uas:nothing-lost
+# The driver does not look at the sense.
+mutate blind-uas "$UAS" 's/if \(owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (0)/' \
+    uas:lost-write uas:lost-recovery
+mutate blind-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (0)/' bot:lost-write
+# What the probe is told before the disk is published counts too.
+mutate before-uas "$UAS" 's/if \(owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (action == DRV_USB_SCSI_RECOVERY_NONE)/' \
+    uas:lost-before
+mutate before-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (action == DRV_USB_SCSI_RECOVERY_NONE)/' \
+    bot:lost-before
+# The line is logged for a disk that is closed at once.
+mutate said-attention-uas "$UAS" 's/if \(owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (owner->disk != NULL)/' \
+    uas:lost-attention
+mutate said-attention-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (storage->disk != NULL)/' \
+    bot:lost-attention
+# A flush that brings a deferred error is logged twice.
+mutate said-twice-uas "$UAS" 's/if \(kept == 0 && owner/if (kept >= 0 \&\& owner/' uas:lost-write
+mutate said-twice-bot "$BOT" 's/if \(kept == 0 && storage/if (kept >= 0 \&\& storage/' bot:lost-write
+# A read, a write or a flush of a published disk gets the short limit.
+mutate short-read "$UAS" 's/\tcase 0x88:\n//' uas:time-limits
+mutate short-write "$UAS" 's/\tcase 0x8a:\n\t\treturn UAS_RW_TIMEOUT_MS;/\tcase 0x8a:\n\t\treturn UAS_COMMAND_TIMEOUT_MS;/' uas:time-limits
+mutate short-flush "$UAS" 's/UAS_FLUSH_TIMEOUT_MS 60000U/UAS_FLUSH_TIMEOUT_MS 5000U/' uas:time-limits
+# The commands before the disk is published get the long limits too.
+mutate long-before-publish "$UAS" 's/if \(owner->disk == NULL\)\n\t\treturn UAS_COMMAND_TIMEOUT_MS;/if (owner == NULL)\n\t\treturn UAS_COMMAND_TIMEOUT_MS;/' \
+    uas:time-limits
+# A block named below or just above the write is taken as its own.
+mutate block-no-lower "$UAS" 's/\(block < lba \|\|\n\t+ *block - lba >= count\)/(block >= lba + count)/' uas:named-block
+mutate block-upper-off "$UAS" 's/block - lba >= count/block - lba > count/' uas:named-block
+# A field that is not said to be valid is believed, in either format.
+mutate block-fixed-valid "$UAS" 's/\t\tif \(\(sense\[0\] & 0x80U\) == 0\)\n\t\t\treturn 0;\n//' uas:named-block
+mutate block-desc-valid "$UAS" 's/\tif \(\(sense\[offset \+ 2U\] & 0x80U\) == 0\)\n\t\treturn 0;\n//' uas:named-block
+# Only the first descriptor of a sense is looked at.
+mutate block-first-only "$UAS" 's/if \(sense\[offset\] == 0x00U\)\n\t\t\tbreak;/break;/' uas:named-block
+# A descriptor that the sense cuts short is read.
+mutate block-cut-read "$UAS" 's/\t\tif \(size > end - offset\)\n\t\t\treturn 0;\n//' uas:named-block
+# A flush goes on after a recovery that told of a lost write.
+mutate trust-recovery "$UAS" 's/if \(owner->flush_error != 0 && bio->b_op != BIO_READ\)/if (0)/' uas:lost-recovery
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then

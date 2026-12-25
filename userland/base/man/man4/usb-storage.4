@@ -43,7 +43,9 @@ When none of this holds, or the medium is write protected, the disk is
 published read-only.
 .PP
 When a cache flush fails, the driver cannot tell what reached the medium.
-The flush returns the error it met, and every later write and flush of the disk
+The same holds when the device tells, with any later command, that it lost a
+write that had succeeded (a deferred error).
+The flush or that command returns the error it met, and every later write and flush of the disk
 fails with
 .BR EROFS ,
 so that a file system on it stops writing, until the disk is published again:
@@ -104,6 +106,12 @@ Writes and flushes fail with
 from now on.
 Once the driver has marked the medium as gone the message is not logged; a disk
 that is pulled out may still log it before that.
+.TP
+.BI "usb-storage: sd" X ": the device lost a write it had taken (sense=" k/a/q "): the disk refuses writes until its medium is published again"
+The device told so with a later command.
+Writes and flushes fail with
+.B EROFS
+from now on.
 .TP
 .BI "usb-storage: sd" X " op=" oo " lba=" l " blocks=" n " error=" e " sense=" k/a/q
 A read or write command failed.
