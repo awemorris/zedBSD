@@ -1270,7 +1270,7 @@ void vm_heap_pretenure_end(struct vm_heap *heap);
  * garbage waits, and the cells of a small heap are traced less often.
  */
 #define VM_HEAP_LEAST_SMALL		((size_t)8U * 1024U * 1024U)
-#define VM_HEAP_LEAST_LARGE		((size_t)32U * 1024U * 1024U)
+#define VM_HEAP_LEAST_LARGE		((size_t)16U * 1024U * 1024U)
 void vm_heap_set_least(struct vm_heap *heap, size_t bytes);
 
 /*
