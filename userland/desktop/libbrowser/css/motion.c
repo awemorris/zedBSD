@@ -150,6 +150,8 @@ enum motion_field_kind {
 	MOTION_FIELD_COLUMN_WIDTH,
 	MOTION_FIELD_RADIUS,
 	MOTION_FIELD_LAYER_POS,
+	MOTION_FIELD_LAYER_SIZE,
+	MOTION_FIELD_MASK_REPEAT,
 	MOTION_FIELD_ORIGIN,
 	MOTION_FIELD_VISIBILITY,
 	MOTION_FIELD_KEYWORD,
@@ -226,8 +228,11 @@ static const struct motion_field motion_fields[] = {
 	{ "border-bottom-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_LEFT },
 	{ "-webkit-mask-position-x", "mask mask-position -webkit-mask -webkit-mask-position mask-position-x", MOTION_FIELD_LAYER_POS, 0 },
 	{ "-webkit-mask-position-y", "mask mask-position -webkit-mask -webkit-mask-position mask-position-y", MOTION_FIELD_LAYER_POS, 1 },
+	{ "mask-size", "mask -webkit-mask -webkit-mask-size", MOTION_FIELD_LAYER_SIZE, 0 },
+	{ "mask-repeat", "mask -webkit-mask -webkit-mask-repeat", MOTION_FIELD_MASK_REPEAT, 0 },
 	{ "background-position-x", "background background-position", MOTION_FIELD_LAYER_POS, 2 },
 	{ "background-position-y", "background background-position", MOTION_FIELD_LAYER_POS, 3 },
+	{ "background-size", "background", MOTION_FIELD_LAYER_SIZE, 1 },
 	{ "object-position", "", MOTION_FIELD_ORIGIN, 0 },
 	{ "transform-origin", "", MOTION_FIELD_ORIGIN, 1 },
 	{ "perspective-origin", "", MOTION_FIELD_ORIGIN, 2 },
@@ -329,6 +334,7 @@ motion_field_edges(
 	case MOTION_FIELD_CLIP:
 		return 4;
 	case MOTION_FIELD_RADIUS:
+	case MOTION_FIELD_LAYER_SIZE:
 	case MOTION_FIELD_ORIGIN:
 		return 2;
 	default:
@@ -1177,6 +1183,35 @@ motion_get(
 						value->length = style->background_position[field->side - 2];
 				}
 				break;
+			case MOTION_FIELD_LAYER_SIZE:
+				/* Single-layer mask-size or background-size (keyword plus width and height); -1 marks multi-layer. */
+				if (field->side == 0) {
+					if (style->mask_more != NULL) {
+						value->keyword = -1;
+					} else {
+						value->keyword = style->mask_size_keyword;
+						value->edges[0] = style->mask_size[0];
+						value->edges[1] = style->mask_size[1];
+					}
+				} else {
+					if (style->background_more != NULL) {
+						value->keyword = -1;
+					} else {
+						value->keyword = style->background_size_keyword;
+						value->edges[0] = style->background_size[0];
+						value->edges[1] = style->background_size[1];
+					}
+				}
+				break;
+			case MOTION_FIELD_MASK_REPEAT:
+				/* Discrete single-layer mask-repeat; multi-layer masks keep repeat in mask_more. */
+				if (style->mask_more != NULL) {
+					value->keyword = -1;
+				} else {
+					value->whole = (double)style->mask_repeat_axes;
+					value->keyword = 1;
+				}
+				break;
 			case MOTION_FIELD_ORIGIN:
 				/* Two-axis position/origin, plus the z offset for transform-origin. */
 				if (field->side == 0) {
@@ -1509,6 +1544,28 @@ motion_put(
 				else
 					style->background_position[field->side - 2] = value->length;
 				break;
+			case MOTION_FIELD_LAYER_SIZE:
+				if (value->keyword < 0)
+					break;
+				if (field->side == 0) {
+					style->mask_size_keyword = value->keyword;
+					style->mask_size[0] = value->edges[0];
+					style->mask_size[1] = value->edges[1];
+				} else {
+					style->background_size_keyword = value->keyword;
+					style->background_size[0] = value->edges[0];
+					style->background_size[1] = value->edges[1];
+				}
+				break;
+			case MOTION_FIELD_MASK_REPEAT:
+				if (value->keyword < 0)
+					break;
+				side = (int)value->whole;
+				style->mask_repeat_axes = side;
+				style->mask_repeat = (CSS_REPEAT_AXES_X(side) != CSS_REPEAT_AXIS_NO_REPEAT) ?
+				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
+				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
+				break;
 			case MOTION_FIELD_ORIGIN:
 				if (field->side == 0) {
 					style->object_position[0] = value->edges[0];
@@ -1743,6 +1800,13 @@ motion_interpolable(
 		/* A single-layer mask or background position axis moves between mixable lengths. */
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS)
 			return motion_mixable_length(&a->length) && motion_mixable_length(&b->length);
+		/* Single-layer mask-size and background-size mix only when both are lengths and matching axes are auto or mixable. */
+		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_LAYER_SIZE && index < 2; index++) {
+			if (a->edges[index].unit == CSS_UNIT_AUTO && b->edges[index].unit == CSS_UNIT_AUTO)
+				continue;
+			if (!motion_mixable_length(&a->edges[index]) || !motion_mixable_length(&b->edges[index]))
+				return 0;
+		}
 		/* Origins and object-position move when both axes are mixable lengths. */
 		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_ORIGIN && index < 2; index++) {
 			if (!motion_mixable_length(&a->edges[index]) || !motion_mixable_length(&b->edges[index]))
@@ -2461,6 +2525,22 @@ motion_mix(
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
 			out->length = motion_mix_length(&a->length, &b->length, t, holder);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_SIZE) {
+			/* Each axis mixes as a nonnegative length, while paired auto axes stay auto. */
+			out->keyword = CSS_BACKGROUND_SIZE_LENGTHS;
+			for (index = 0; index < 2; index++) {
+				if (a->edges[index].unit == CSS_UNIT_AUTO && b->edges[index].unit == CSS_UNIT_AUTO) {
+					out->edges[index] = a->edges[index];
+					continue;
+				}
+				out->edges[index] = motion_mix_length_kept(&a->edges[index], &b->edges[index], t, 1, holder);
+				if (out->edges[index].value < 0.0f &&
+				    (out->edges[index].unit == CSS_UNIT_PX ||
+				     (out->edges[index].unit == CSS_UNIT_PERCENT && out->edges[index].offset == 0.0f)))
+					out->edges[index].value = 0.0f;
+			}
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN) {
@@ -3185,7 +3265,10 @@ motion_channel_apply(
 			from = channel->last;
 		smooth = motion_interpolable(kind, &from, &base);
 		if (eligible && !ticked && item->duration >= 0.0 && item->duration + item->delay > 0.0 && channel->moved &&
-		    (smooth || item->discrete) && (run == NULL || !motion_equal(kind, &from, &base))) {
+		    (smooth || (item->discrete && motion_field_kind(kind) != MOTION_FIELD_LAYER_SIZE &&
+		     motion_field_kind(kind) != MOTION_FIELD_LAYER_POS &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)))) &&
+		    (run == NULL || !motion_equal(kind, &from, &base))) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL)
 				return ENOMEM;
