@@ -53,6 +53,13 @@
   var ECMA_PROMISE_REJECT = UNCURRY(Promise.reject);
   var ECMA_REGEXP = RegExp;
   var ECMA_MATH = Math;
+  var ECMA_BIGINT = BigInt;
+  var ECMA_BIGINT_TO_STRING = UNCURRY(BigInt.prototype.toString);
+  var ECMA_F64 = new Float64Array(1);
+  var ECMA_U32 = new Uint32Array(ECMA_F64.buffer);
+  ECMA_F64[0] = 1.0;
+  var ECMA_HI = ECMA_U32[1] === 0x3FF00000 ? 1 : 0;
+  var ECMA_LO = 1 - ECMA_HI;
 
   function ecmaRequireObjectCoercible(v) {
     if (v === null || v === undefined) throw new ECMA_TYPE_ERROR('Cannot convert undefined or null to object');
@@ -378,4 +385,102 @@
         return value;
       }
     }.getOrInsertComputed);
+  }
+
+  function ecmaBigIntBitLength(n) {
+    var hex = ECMA_BIGINT_TO_STRING(n, 16);
+    var top = ECMA_STRING_CHAR_CODE_AT(hex, 0);
+    var d = top <= 0x39 ? top - 0x30 : top - 0x61 + 10;
+    var lead = d >= 8 ? 4 : d >= 4 ? 3 : d >= 2 ? 2 : 1;
+    return (hex.length - 1) * 4 + lead;
+  }
+
+  function ecmaNumberToScaledBigInt(x) {
+    ECMA_F64[0] = x;
+    var hi = ECMA_U32[ECMA_HI];
+    var lo = ECMA_U32[ECMA_LO];
+    var neg = (hi & 0x80000000) !== 0;
+    var exp = (hi >>> 20) & 0x7FF;
+    var fracHi = hi & 0xFFFFF;
+    var mant;
+    if (exp === 0) {
+      mant = (ECMA_BIGINT(fracHi) << 32n) | ECMA_BIGINT(lo);
+    } else {
+      mant = ((ECMA_BIGINT(fracHi | 0x100000) << 32n) | ECMA_BIGINT(lo)) << ECMA_BIGINT(exp - 1);
+    }
+    return neg ? -mant : mant;
+  }
+
+  function ecmaScaledBigIntToNumber(total) {
+    if (total === 0n) return 0;
+    var neg = total < 0n;
+    var abs = neg ? -total : total;
+    var bits = ecmaBigIntBitLength(abs);
+    if (bits <= 52) {
+      ECMA_U32[ECMA_HI] = (neg ? 0x80000000 : 0) | ECMA_NUMBER(abs >> 32n);
+      ECMA_U32[ECMA_LO] = ECMA_NUMBER(abs & 0xFFFFFFFFn);
+      return ECMA_F64[0];
+    }
+    var shift = bits - 53;
+    var q = abs >> ECMA_BIGINT(shift);
+    if (shift > 0) {
+      var shiftBig = ECMA_BIGINT(shift);
+      var rem = abs - (q << shiftBig);
+      var half = 1n << ECMA_BIGINT(shift - 1);
+      if (rem > half || (rem === half && (q & 1n) === 1n)) {
+        q += 1n;
+        if (q === 0x20000000000000n) {
+          q = 0x10000000000000n;
+          bits += 1;
+        }
+      }
+    }
+    var exp = bits - 52;
+    if (exp >= 2047) return neg ? -Infinity : Infinity;
+    var frac = q - 0x10000000000000n;
+    ECMA_U32[ECMA_HI] = (neg ? 0x80000000 : 0) | (exp << 20) | ECMA_NUMBER(frac >> 32n);
+    ECMA_U32[ECMA_LO] = ECMA_NUMBER(frac & 0xFFFFFFFFn);
+    return ECMA_F64[0];
+  }
+
+  // Math.sumPrecise ( items )
+  if (!ECMA_MATH.sumPrecise) {
+    hidden(ECMA_MATH, 'sumPrecise', {
+      sumPrecise(items) {
+        ecmaRequireObjectCoercible(items);
+        var record = ecmaGetIterator(items);
+        var state = 0; // 0: MINUS_ZERO, 1: FINITE, 2: PLUS_INF, 3: MINUS_INF, 4: NAN
+        var total = 0n;
+        for (;;) {
+          var step = ecmaIteratorStep(record);
+          if (step.done) break;
+          var x = step.value;
+          if (typeof x !== 'number') {
+            var err = new ECMA_TYPE_ERROR('Math.sumPrecise requires numbers');
+            ecmaIteratorClose(record.iterator, true);
+            throw err;
+          }
+          if (state === 4) continue;
+          if (ECMA_NUMBER_IS_NAN(x)) {
+            state = 4;
+          } else if (x === Infinity) {
+            state = state === 3 ? 4 : 2;
+          } else if (x === -Infinity) {
+            state = state === 2 ? 4 : 3;
+          } else if (state === 2 || state === 3) {
+            continue;
+          } else if (x === 0) {
+            if (1 / x > 0 && state === 0) state = 1;
+          } else {
+            state = 1;
+            total += ecmaNumberToScaledBigInt(x);
+          }
+        }
+        if (state === 0) return -0;
+        if (state === 4) return NaN;
+        if (state === 2) return Infinity;
+        if (state === 3) return -Infinity;
+        return ecmaScaledBigIntToNumber(total);
+      }
+    }.sumPrecise);
   }
