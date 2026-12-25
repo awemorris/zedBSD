@@ -940,6 +940,7 @@ void shell_keys_open(struct shell_keys *keys, struct kl_app *app);
 void shell_keys_start(struct shell_keys *keys, struct kl_window *window, struct browser_view *view, const struct browser_authenticator_request *request);
 void shell_keys_round(struct shell_keys *keys);
 void shell_keys_close(struct shell_keys *keys);
+void shell_keys_abort(struct shell_keys *keys);
 void shell_keys_drop(struct shell_keys *keys, const struct browser_view *view);
 enum browser_authenticator_status shell_keys_status(unsigned error);
 
@@ -947,6 +948,7 @@ enum browser_authenticator_status shell_keys_status(unsigned error);
 int shell_clipboard_ask(struct shell_clipboard *clipboard, struct kl_window *window, struct browser_view *view, const struct browser_clipboard_request *request);
 void shell_clipboard_paste(struct shell_clipboard *clipboard, struct kl_window *window, int32_t number, int code);
 void shell_clipboard_close(struct shell_clipboard *clipboard, struct kl_window *window);
+void shell_clipboard_fail(struct shell_clipboard *clipboard, struct kl_window *window);
 void shell_clipboard_drop(struct shell_clipboard *clipboard, struct kl_window *window, const struct browser_view *view);
 
 /* The CPU presenter (present-cpu.c). */

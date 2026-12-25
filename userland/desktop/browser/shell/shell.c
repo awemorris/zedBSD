@@ -77,6 +77,13 @@
 #define SHELL_GPU_RETRY_MIN_MS	100U
 #define SHELL_GPU_RETRY_MAX_MS	400U
 
+/* What shell_held_forget forgets of what is kept as held: the keys, the page's buttons, the row's, and the fingers. */
+#define SHELL_FORGET_KEYS		0x01U
+#define SHELL_FORGET_PAGE_BUTTONS	0x02U
+#define SHELL_FORGET_ROW_BUTTONS	0x04U
+#define SHELL_FORGET_FINGERS		0x08U
+#define SHELL_FORGET_ALL		0x0fU
+
 /* How long the compositor has to make the window fullscreen, or to leave it, before the page is told it did not, in milliseconds. */
 #define SHELL_FULLSCREEN_WAIT_MS	2000U
 
@@ -279,6 +286,7 @@ struct shell_state {
 	struct shell_tab_row row;
 	int switching;
 	struct shell_tab *switch_next;
+	struct shell_tab *close_next;
 	int focused;
 	uint32_t held_keys[SHELL_HELD_KEYS];
 	unsigned held_count;
@@ -294,6 +302,9 @@ struct shell_state {
 	unsigned row_finger_count;
 	int row_finger_x;
 	int row_finger_y;
+	int32_t finger_ids[SHELL_TOUCH_FINGERS];
+	uint32_t finger_tops[SHELL_TOUCH_FINGERS];
+	unsigned finger_count;
 };
 
 /*
@@ -400,6 +411,8 @@ static void shell_tab_leave(struct shell_state *state);
 static void shell_tab_enter(struct shell_state *state, struct shell_tab *tab);
 static void shell_tab_end_fullscreen(struct shell_state *state);
 static void shell_page_release(struct shell_state *state);
+static void shell_held_forget(struct shell_state *state, unsigned what);
+static uint32_t shell_finger_top(struct shell_state *state, const struct shell_touch_event *input);
 static void shell_touch_end(struct shell_state *state);
 static void shell_touch_start(struct shell_state *state);
 static unsigned shell_tab_index(const struct shell_state *state, const struct shell_tab *tab);
@@ -408,6 +421,7 @@ static void shell_tab_label(struct shell_tab *tab, const char *title, const char
 static void shell_row_sync(struct shell_state *state);
 static uint32_t shell_content_top(struct shell_state *state, uint32_t height);
 static void shell_row_update(struct shell_state *state);
+static uint32_t shell_row_prepare(struct shell_state *state, uint32_t top);
 static void shell_row_draw(struct shell_state *state);
 static int shell_row_at(const struct shell_state *state, int y);
 static int shell_row_button(struct shell_state *state, const struct shell_event *event);
@@ -434,6 +448,7 @@ static void shell_fullscreen_leave(struct shell_state *state);
 static int shell_fullscreen_round(struct shell_state *state, uint64_t now);
 static void shell_fullscreen_tell(struct shell_state *state, enum browser_fullscreen told);
 static int shell_surface_open(struct shell_state *state, const struct shell_options *options);
+static VkResult shell_present_retried(struct shell_state *state, struct browser_view *view, int opening);
 static int shell_surface_fallback(struct shell_state *state);
 static int shell_surface_cpu(struct shell_state *state);
 static int shell_window_up(struct shell_state *state, const struct shell_options *options, unsigned present);
@@ -796,7 +811,7 @@ shell_tab_create(
 		}
 	}
 
-	/* The view, hidden from the network until it is loaded. */
+	/* The view; its page is asked for by the caller. */
 	error = browser_view_create(&view_options, &tab->view);
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot start the network: %s\n", wb_os_error_text(error));
@@ -809,7 +824,7 @@ shell_tab_create(
 	for (link = &state->tabs; *link != NULL; link = &(*link)->next)
 		;
 
-	/* Linked last. */
+	/* The new tab goes at the list's end. */
 	*link = tab;
 	state->tab_count++;
 	*made = tab;
@@ -845,6 +860,10 @@ shell_tab_destroy(
 	/* The window no longer shows it, and its list forgets it. */
 	if (state->switch_next == tab)
 		state->switch_next = NULL;
+
+	/* Nor does a close of it wait any more. */
+	if (state->close_next == tab)
+		state->close_next = NULL;
 
 	/* A front tab destroyed with its window shows nothing. */
 	if (state->tab == tab)
@@ -982,6 +1001,10 @@ shell_tab_open(
 	/* Laid out at the window's size below the row before its page is asked for. */
 	(void)browser_view_resize_scaled(tab->view, state->width, state->height - shell_content_top(state, state->height),
 	    shell_view_scale(state->window.scale));
+
+	/* Its screen and colors before its page's first script runs. */
+	browser_view_set_screen(tab->view, (unsigned)state->window.screen_width, (unsigned)state->window.screen_height);
+	(void)shell_view_scheme(tab->view);
 	error = shell_tab_load(tab, open);
 	if (error != 0) {
 		shell_tab_destroy(tab);
@@ -1013,6 +1036,10 @@ shell_tab_new(
 		fflush(stdout);
 		return;
 	}
+
+	/* A window that was lost on the way has no field. */
+	if (state->window.closed)
+		return;
 
 	/* The location's field takes the keys (none without a titlebar). */
 	error = shell_titlebar_edit_location(&state->titlebar);
@@ -1055,13 +1082,19 @@ shell_tab_close(
 		return;
 	}
 
+	/* One asked for while the tabs switch waits for the switch's end. */
+	if (state->switching) {
+		state->close_next = tab;
+		return;
+	}
+
 	/* The front tab's neighbor is shown before it goes (the window always shows a tab). */
 	if (tab == state->tab) {
 		index = shell_tab_index(state, tab);
 		index = shell_tabs_after_close(state->tab_count, index);
 		neighbor = shell_tab_at(state, index);
 		shell_tab_switch(state, neighbor);
-		if (state->tab == tab)
+		if (state->tab == tab || state->window.closed)
 			return;
 	}
 
@@ -1087,15 +1120,17 @@ shell_tab_switch(
 	struct shell_state *state,
 	struct shell_tab *tab)
 {
+	struct shell_tab *closing;
+
 	/* One asked for while another runs waits for its end. */
 	if (state->switching) {
 		state->switch_next = tab;
 		return;
 	}
 
-	/* The switch, and any asked for meanwhile. */
+	/* The switch, and any asked for meanwhile (none once the window is lost). */
 	state->switching = 1;
-	while (tab != NULL && tab != state->tab) {
+	while (tab != NULL && tab != state->tab && !state->window.closed) {
 		state->switch_next = NULL;
 		shell_tab_leave(state);
 		shell_tab_enter(state, tab);
@@ -1105,6 +1140,12 @@ shell_tab_switch(
 	/* Succeeded: no switch is under way. */
 	state->switching = 0;
 	state->switch_next = NULL;
+
+	/* A close asked for meanwhile, now that no tab is leaving or entering. */
+	closing = state->close_next;
+	state->close_next = NULL;
+	if (closing != NULL && !state->window.closed)
+		shell_tab_close(state, closing);
 }
 
 /*
@@ -1136,8 +1177,9 @@ shell_tab_leave(
 	kl_window_text_input(state->window.kui, 0);
 	shell_window_drop_text(&state->window);
 
-	/* The drawing stops before what it draws with changes. */
+	/* The drawing stops before what it draws with changes; texts that came meanwhile are this page's too. */
 	shell_render_stop(&state->render, shell_pump, state->program);
+	shell_window_drop_text(&state->window);
 
 	/* The video and the pictures of it the CPU's frames hold, the GPU, the keyboard; then no more frames. */
 	shell_render_video_release(&state->render);
@@ -1190,7 +1232,7 @@ shell_tab_enter(
 	/* The GPU lent to it; one that cannot draw it leaves the window to the CPU. */
 	fell = 0;
 	if (!state->use_cpu) {
-		result = shell_present_attach(&state->present, view);
+		result = shell_present_retried(state, view, 0);
 		if (result != VK_SUCCESS) {
 			fprintf(stderr, "browser: cannot draw with the GPU: %s failed (%d): drawing with the CPU\n", state->present.operation,
 			    (int)result);
@@ -1268,7 +1310,11 @@ shell_tab_end_fullscreen(
 	shell_fullscreen_tell(state, told);
 }
 
-/* Lets go of what is held on the front page: its keys, the pointer's buttons, the pointer itself, and composed text. */
+/*
+ * Lets go of what is held on the front page: its keys, the pointer's
+ * buttons, the pointer itself, and composed text.  A press under way is
+ * given up, not let go: nothing is clicked, and Space presses nothing.
+ */
 static void
 shell_page_release(
 	struct shell_state *state)
@@ -1277,39 +1323,122 @@ shell_page_release(
 	struct shell_key_names names;
 	uint32_t modifiers;
 	unsigned index;
-	int button;
+	int pressing;
+	int differs;
 
-	/* The keys held, let go. */
+	/* The keys held, let go, but Space, whose release would press the button it armed. */
 	view = state->tab->view;
 	modifiers = shell_key_modifiers(state->window.modifiers);
+	pressing = state->held_buttons != 0U;
 	for (index = 0U; index < state->held_count; index++) {
 		shell_key_names(state->held_keys[index], state->window.modifiers, "", &names);
+		differs = strcmp(names.key, " ");
+		if (differs == 0) {
+			pressing = 1;
+			continue;
+		}
+
+		/* Its release. */
 		(void)browser_view_key(view, names.key, names.code, names.text, 0, 0, modifiers);
 	}
 
-	/* None is held any more. */
-	state->held_count = 0U;
-
-	/* The buttons held, let go at the pointer, which then leaves. */
-	for (button = 0; button < SHELL_DOM_BUTTONS; button++) {
-		if ((state->held_buttons & (1U << button)) == 0U)
-			continue;
-
-		/* Let go at the pointer's place in the page. */
-		(void)browser_view_pointer_button(view, (float)state->window.pointer_x, (float)(state->window.pointer_y - (int)state->top),
-		    button, 0, modifiers);
-	}
+	/* A button or Space held is given up with no click. */
+	if (pressing)
+		(void)browser_view_cancel_press(view);
 
 	/* None is held any more, and the pointer leaves. */
-	state->held_buttons = 0U;
+	shell_held_forget(state, SHELL_FORGET_KEYS | SHELL_FORGET_PAGE_BUTTONS);
 	(void)browser_view_pointer_leave(view);
 
 	/* The text an input method composes, dropped. */
 	if (state->composing)
 		(void)browser_view_compose(view, "", -1, -1);
 
-	/* Succeeded: nothing is composed. */
+	/* Nothing is composed any more. */
 	state->composing = 0;
+}
+
+/*
+ * Forgets what is kept as held, telling no page: the keys, the page's
+ * buttons, the row's (with its press and its hover), and the fingers'
+ * places, on the row and the page (what: SHELL_FORGET_*).
+ */
+static void
+shell_held_forget(
+	struct shell_state *state,
+	unsigned what)
+{
+	/* The keys. */
+	if ((what & SHELL_FORGET_KEYS) != 0U)
+		state->held_count = 0U;
+
+	/* The buttons held on the page. */
+	if ((what & SHELL_FORGET_PAGE_BUTTONS) != 0U)
+		state->held_buttons = 0U;
+
+	/* The buttons held on the row, and the row under the pointer. */
+	if ((what & SHELL_FORGET_ROW_BUTTONS) != 0U) {
+		state->row_buttons = 0U;
+		state->pointer_on_row = 0;
+		shell_tabs_cancel(&state->row);
+		shell_tabs_leave(&state->row);
+	}
+
+	/* The fingers on the row, and where each went down. */
+	if ((what & SHELL_FORGET_FINGERS) != 0U) {
+		state->row_finger_count = 0U;
+		state->finger_count = 0U;
+		shell_tabs_cancel(&state->row);
+	}
+}
+
+/*
+ * Gives the rows above the page for a finger's event: the ones there were as
+ * it went down, so that a row that comes or goes meanwhile does not move it.
+ */
+static uint32_t
+shell_finger_top(
+	struct shell_state *state,
+	const struct shell_touch_event *input)
+{
+	uint32_t top;
+	unsigned place;
+
+	/* Which finger it is, if one kept. */
+	for (place = 0U; place < state->finger_count; place++) {
+		if (state->finger_ids[place] == input->id)
+			break;
+	}
+
+	/* A finger down keeps the rows of now (one more than are kept takes them as they are). */
+	if (input->type == SHELL_TOUCH_DOWN) {
+		if (place == SHELL_TOUCH_FINGERS)
+			return state->top;
+
+		/* A new finger takes the next place. */
+		if (place == state->finger_count)
+			state->finger_count++;
+
+		/* Its rows, as it goes down. */
+		state->finger_ids[place] = input->id;
+		state->finger_tops[place] = state->top;
+		return state->top;
+	}
+
+	/* A finger not kept is placed by the rows of now. */
+	if (place == state->finger_count)
+		return state->top;
+
+	/* Its rows; a lifted one is forgotten. */
+	top = state->finger_tops[place];
+	if (input->type == SHELL_TOUCH_UP) {
+		state->finger_count--;
+		state->finger_ids[place] = state->finger_ids[state->finger_count];
+		state->finger_tops[place] = state->finger_tops[state->finger_count];
+	}
+
+	/* Succeeded: the finger's rows. */
+	return top;
 }
 
 /* Takes the fingers from the front page (as if the compositor took them) and ends the gestures. */
@@ -1347,9 +1476,10 @@ shell_touch_start(
 		fflush(stdout);
 	}
 
-	/* The page's own moves of its scroll are counted from now. */
+	/* The page's own moves of its scroll are counted from now; the fingers queued, and the places kept, go. */
 	state->touch_held = browser_view_scroll_held(state->tab->view);
 	state->window.touch_count = 0U;
+	shell_held_forget(state, SHELL_FORGET_FINGERS);
 }
 
 /* Gives the place of a tab in its window's row, from the left (0 for one not there). */
@@ -1478,6 +1608,10 @@ shell_row_update(
 	uint32_t top;
 	int status;
 
+	/* A window that was lost has no rows. */
+	if (state->window.closed)
+		return;
+
 	/* The same rows as the page was laid out below: the row alone, when it changed. */
 	top = shell_content_top(state, state->height);
 	if (top == state->top) {
@@ -1496,8 +1630,6 @@ static void
 shell_row_draw(
 	struct shell_state *state)
 {
-	const uint32_t *pixels;
-
 	/* No row: the drawing thread's picture of one goes, once. */
 	if (state->top == 0U) {
 		if (state->row_sent)
@@ -1508,19 +1640,49 @@ shell_row_draw(
 		return;
 	}
 
-	/* The row at the window's width and scale, drawn when it changed or the drawing thread has none. */
+	/* The row at the window's width and scale. */
+	(void)shell_row_prepare(state, state->top);
+}
+
+/*
+ * Draws the row at the window's width and scale for rows above the page
+ * (none for 0), and gives the drawing thread its picture when it changed or
+ * the thread has none.  Returns the rows to lay the page out below: top, or
+ * the rows there were when there was no memory for the picture, so that the
+ * page and the input go with what shows.
+ */
+static uint32_t
+shell_row_prepare(
+	struct shell_state *state,
+	uint32_t top)
+{
+	const uint32_t *pixels;
+
+	/* No row is drawn. */
+	if (top == 0U)
+		return 0U;
+
+	/* The row's size; a thread with none takes it anew. */
 	shell_tabs_resize(&state->row, state->width, state->window.scale);
 	if (!state->row_sent)
 		shell_tabs_redraw(&state->row);
 
 	/* Unchanged, or no memory for it: the drawing thread keeps what it has. */
 	pixels = shell_tabs_draw(&state->row);
-	if (pixels == NULL)
-		return;
+	if (pixels == NULL) {
+		if (state->row.changed)
+			return state->top;
+
+		/* Nothing new to show: the rows asked for. */
+		return top;
+	}
 
 	/* The new picture, told to the drawing thread. */
 	shell_render_strip(&state->render, pixels, state->row.width, state->row.height);
 	state->row_sent = 1;
+
+	/* Succeeded: the row shows. */
+	return top;
 }
 
 /* Whether a height of the window is on the row of tabs. */
@@ -1859,7 +2021,7 @@ shell_loop(
 		/* The script of input: what is due now, and when it looks again. */
 		if (program->autopilot != NULL) {
 			target = shell_autopilot_window(program);
-			if (target != NULL) {
+			if (target != NULL && !target->window.closed) {
 				due = shell_autopilot_round(program->autopilot, &target->window, target->tab->view, kl_clock_us(), program->next_id, &requests);
 
 				/* The picture of the window the script asked for. */
@@ -1883,6 +2045,10 @@ shell_loop(
 		/* The pages' running tasks, looked at for the question about a page that does not respond (after every input this round gave the views, the script's too, so that none waits unseen), and the time left to the next line of the counters. */
 		pending = 0;
 		for (state = program->windows; state != NULL; state = state->next) {
+			if (state->window.closed)
+				continue;
+
+			/* Its question's and counters' times, and whether input waits. */
 			shell_timeout_min(&timeout, shell_prompt_round(&state->prompt, state->tab->view, &state->render, shell_clock()));
 			shell_timeout_min(&timeout, state->stats_due);
 			if (shell_window_pending(&state->window))
@@ -1910,7 +2076,7 @@ shell_loop(
 			shell_window_after(state);
 
 		/* A sign-in code that came by mail, offered or typed (the titlebar declared again shows the state again). */
-		if (program->mail_window != NULL) {
+		if (program->mail_window != NULL && !program->mail_window->window.closed) {
 			changed = shell_mail_round(&program->mail, program->mail_window->tab->view, &program->mail_window->titlebar, shell_clock());
 			if (changed)
 				shell_show_state(program->mail_window);
@@ -1939,8 +2105,8 @@ shell_window_after(
 	int fullscreen;
 	int taken;
 
-	/* Hands the view the inputs that arrived. */
-	for (;;) {
+	/* Hands the view the inputs that arrived (none more once the window is lost). */
+	while (!state->window.closed) {
 		taken = shell_window_take(&state->window, &event);
 		if (!taken)
 			break;
@@ -1948,7 +2114,7 @@ shell_window_after(
 	}
 
 	/* And what was done with the titlebar. */
-	for (;;) {
+	while (!state->window.closed) {
 		taken = shell_titlebar_take(&state->titlebar, &titlebar_event);
 		if (!taken)
 			break;
@@ -1956,19 +2122,25 @@ shell_window_after(
 	}
 
 	/* And what was chosen in the menu. */
-	for (;;) {
+	while (!state->window.closed) {
 		taken = shell_menu_take(&state->menu, &item);
 		if (!taken)
 			break;
 		shell_menu_input(state, item);
 	}
 
+	/* A window that could not be made again is taken down by the loop. */
+	if (state->window.closed)
+		return;
+
 	/* The menu's check of Full Screen follows the window. */
 	fullscreen = kl_window_fullscreen(state->window.kui);
 	shell_menu_refresh(&state->menu, fullscreen);
 
-	/* The fingers: the scroll they move and the clicks they make. */
+	/* The fingers: the scroll they move and the clicks they make (which may switch or close tabs). */
 	shell_touch_round(state);
+	if (state->window.closed)
+		return;
 
 	/* What the views published since: their state and their callbacks (which change no list of tabs); then how far the front load has come, in the location's box. */
 	for (tab = state->tabs; tab != NULL; tab = tab->next)
@@ -2386,6 +2558,7 @@ shell_resize_view(
 
 	/* The view at the frames' size less the row of tabs, its CSS pixel the window's scale of them. */
 	top = shell_content_top(state, state->height);
+	top = shell_row_prepare(state, top);
 	error = browser_view_resize_scaled(state->tab->view, state->width, state->height - top, shell_view_scale(state->window.scale));
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot lay out the page: %s\n", wb_os_error_text(error));
@@ -2725,7 +2898,12 @@ shell_input(
 		shell_key(state, event);
 		break;
 	case SHELL_EVENT_FOCUS:
+		/* The releases of the keys held do not come to a window without the keyboard. */
 		state->focused = event->pressed;
+		if (!event->pressed)
+			shell_held_forget(state, SHELL_FORGET_KEYS);
+
+		/* The page hears of the focus. */
 		error = browser_view_focus(state->tab->view, event->pressed);
 		break;
 	case SHELL_EVENT_TEXT_COMMIT:
@@ -2960,6 +3138,7 @@ shell_shortcut(
 	struct shell_state *state,
 	const struct shell_event *event)
 {
+	uint32_t others;
 	int error;
 	int step;
 
@@ -2986,8 +3165,9 @@ shell_shortcut(
 	if ((event->modifiers & SHELL_MOD_CTRL) == 0U)
 		return 0;
 
-	/* The keys that open a tab and close the front one, when pressed (a held key repeats neither). */
-	if (event->key == SHELL_KEY_T) {
+	/* The keys that open a tab (Control alone) and close the front one, when pressed (a held key repeats neither). */
+	others = event->modifiers & (SHELL_MOD_SHIFT | SHELL_MOD_ALT | SHELL_MOD_META);
+	if (event->key == SHELL_KEY_T && others == 0U) {
 		if (event->pressed && !event->repeat)
 			shell_tab_new(state);
 
@@ -3572,7 +3752,6 @@ shell_surface_open(
 {
 	VkResult result;
 	unsigned present;
-	unsigned wait;
 	int status;
 
 	/* The window for the way asked for. */
@@ -3599,17 +3778,7 @@ shell_surface_open(
 
 	/* The Vulkan presenter in the window. */
 	if (!options->no_gpu) {
-		result = shell_present_open(&state->present, &state->window, state->tab->view, !options->no_video_layer);
-
-		/* Out of memory, which may pass: what was made goes, and it is opened again after a wait, twice as long each time. */
-		for (wait = SHELL_GPU_RETRY_MIN_MS; wait <= SHELL_GPU_RETRY_MAX_MS; wait *= 2U) {
-			if (!shell_present_memory_error(result))
-				break;
-			fprintf(stderr, "browser: no memory to draw with the GPU: %s failed (%d): tried again in %u ms\n", state->present.operation, (int)result, wait);
-			shell_present_close(&state->present, state->tab->view);
-			kl_thread_sleep(wait);
-			result = shell_present_open(&state->present, &state->window, state->tab->view, !options->no_video_layer);
-		}
+		result = shell_present_retried(state, state->tab->view, 1);
 		if (result == VK_SUCCESS) {
 			state->width = state->present.extent.width;
 			state->height = state->present.extent.height;
@@ -3626,6 +3795,46 @@ shell_surface_open(
 	/* The CPU presenter's memory. */
 	status = shell_surface_cpu(state);
 	return status;
+}
+
+/*
+ * Opens the window's Vulkan for a view (opening), or lends it to the view.
+ * Out of memory, which may pass: what was made for it goes, and it is tried
+ * again after a wait, twice as long each time.  Returns the last result.
+ */
+static VkResult
+shell_present_retried(
+	struct shell_state *state,
+	struct browser_view *view,
+	int opening)
+{
+	VkResult result;
+	unsigned wait;
+
+	/* Each try, until one succeeds or fails for another reason, or the waits are used up. */
+	for (wait = SHELL_GPU_RETRY_MIN_MS; ; wait *= 2U) {
+		if (opening)
+			result = shell_present_open(&state->present, &state->window, view, !state->program->options.no_video_layer);
+		else
+			result = shell_present_attach(&state->present, view);
+
+		/* Done unless the memory may come back and waits are left. */
+		if (!shell_present_memory_error(result) || wait > SHELL_GPU_RETRY_MAX_MS)
+			break;
+
+		/* What was made goes, and it is tried again after the wait. */
+		fprintf(stderr, "browser: no memory to draw with the GPU: %s failed (%d): tried again in %u ms\n", state->present.operation, (int)result, wait);
+		if (opening)
+			shell_present_close(&state->present, view);
+		else
+			shell_present_detach(&state->present, view);
+
+		/* The wait before the next try. */
+		kl_thread_sleep(wait);
+	}
+
+	/* Reports the last try's result. */
+	return result;
 }
 
 /*
@@ -3647,7 +3856,11 @@ shell_surface_fallback(
 	shell_present_close(&state->present, state->tab->view);
 	shell_menu_close(&state->menu);
 	shell_titlebar_close(&state->titlebar);
-	shell_clipboard_close(&state->clipboard, state->window.kui);
+
+	/* The pages' requests that wait on this window are answered, as cancelled, and what was held on it is forgotten. */
+	shell_keys_abort(&state->keys);
+	shell_clipboard_fail(&state->clipboard, state->window.kui);
+	shell_held_forget(state, SHELL_FORGET_ALL);
 	shell_window_drop(&state->window);
 
 	/* A window of shared memory in its place. */
@@ -3786,18 +3999,25 @@ shell_resize_live(
 	struct shell_state *state;
 	uint32_t top;
 
-	/* The view lays the page out at the size less the row, at the scale the window has now (a command queued for its thread). */
+	/* The GPU's way draws at the new size (the CPU's takes its frames' later). */
 	state = data;
 	state->window.scale = kl_window_scale(state->window.kui);
+	if (!state->use_cpu) {
+		state->width = width;
+		state->height = height;
+	}
+
+	/* The view lays the page out at the size less the row, at the scale the window has now (a command queued for its thread). */
 	top = shell_content_top(state, height);
+	top = shell_row_prepare(state, top);
 	(void)browser_view_resize_scaled(state->tab->view, width, height - top, shell_view_scale(state->window.scale));
 	state->top = top;
 
 	/* The drawing thread draws at it, with the question's card placed in it. */
 	if (state->use_cpu)
 		return;
-	state->width = width;
-	state->height = height;
+
+	/* The row and the frames at the new size. */
 	shell_row_draw(state);
 	shell_render_resize(&state->render, width, height, 0, 0U);
 	shell_prompt_resize(&state->prompt, &state->render, width, height, state->window.scale, shell_clock());
@@ -4347,10 +4567,14 @@ shell_touch_round(
 			continue;
 		}
 
-		/* A finger's place in the page, below the row (a touch pad's move is a distance). */
+		/* A finger's place in the page, below the rows it went down with (a touch pad's move is a distance). */
 		local = *input;
 		if (local.type == SHELL_TOUCH_DOWN || local.type == SHELL_TOUCH_MOTION || local.type == SHELL_TOUCH_UP)
-			local.y -= (float)state->top;
+			local.y -= (float)shell_finger_top(state, input);
+
+		/* A cancel takes every finger. */
+		if (local.type == SHELL_TOUCH_CANCEL)
+			state->finger_count = 0U;
 
 		/* Given in the page's place. */
 		shell_touch_event(&state->touch, &local);
@@ -4535,6 +4759,9 @@ shell_drag_image(
 		fflush(stdout);
 		return;
 	}
+
+	/* The drag has the pointer now: the release of its button does not come to the window. */
+	shell_held_forget(state, SHELL_FORGET_PAGE_BUTTONS | SHELL_FORGET_ROW_BUTTONS);
 
 	/* The PNG, shrunk, filled in. */
 	png = NULL;

@@ -1408,6 +1408,7 @@ struct page_pointer {
 #define PAGE_POINTER_PRESS 1
 #define PAGE_POINTER_RELEASE 2
 #define PAGE_POINTER_LEAVE 3
+#define PAGE_POINTER_CANCEL 4
 
 /* What a finger did, for page_pointer_touch (the numbers of BROWSER_TOUCH_*, which the view passes on). */
 #define PAGE_TOUCH_DOWN 0

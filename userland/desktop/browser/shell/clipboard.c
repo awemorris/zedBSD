@@ -154,6 +154,31 @@ shell_clipboard_close(
 }
 
 /*
+ * Lets every paste under way go and answers its view's read as failed: the
+ * window goes, and another takes its place.
+ */
+void
+shell_clipboard_fail(
+	struct shell_clipboard *clipboard,
+	struct kl_window *window)
+{
+	size_t index;
+
+	/* Each read that waits, its place freed before the answer. */
+	for (index = 0U;
+	     index < SHELL_CLIPBOARD_READS;
+	     index++) {
+		if (!clipboard->reads[index].used)
+			continue;
+
+		/* Its place freed, the window's read ended, and the view answered. */
+		clipboard->reads[index].used = 0;
+		kl_window_paste_end(window, clipboard->reads[index].number);
+		(void)browser_view_clipboard_answer(clipboard->reads[index].view, clipboard->reads[index].id, ECANCELED, NULL, 0U);
+	}
+}
+
+/*
  * Lets go the pastes of one view's reads, with no answer: the view is going
  * away and the window stays.
  */

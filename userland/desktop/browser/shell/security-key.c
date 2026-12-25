@@ -204,6 +204,26 @@ shell_keys_close(
 }
 
 /*
+ * Stops every operation that is left and answers its page that it was not
+ * allowed (cancelled): the window it was asked over goes, and another takes
+ * its place.
+ */
+void
+shell_keys_abort(
+	struct shell_keys *keys)
+{
+	size_t index;
+
+	/* Each operation that runs. */
+	for (index = 0U;
+	     index < SHELL_KEYS_MAX;
+	     index++) {
+		if (keys->requests[index].used)
+			shell_keys_answer(&keys->requests[index], KL_SECURITY_KEY_ERROR_NOT_ALLOWED);
+	}
+}
+
+/*
  * Stops the operations of one view, with no answer: the view is going away
  * and the window stays.
  */
