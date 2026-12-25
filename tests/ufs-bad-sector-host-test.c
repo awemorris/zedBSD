@@ -32,6 +32,8 @@
  *   flush-slow        slow bad lines end a pass after the time for failures
  *   flush-younger     of two lines that failed, the younger heals and is written
  *   flush-skip-disk   a failure that says nothing of the bytes skips the disk
+ *   flush-other-disk  a disk past the time for failures does not hold another
+ *   flush-other-failed  another disk's failed line keeps its place then
  *   spacing           a failure counts five seconds after the last counted one
  *   line-budget       slow bad metadata lines and a good one behind them
  *   edge-adjacent     the good blocks next to a bad one are written
@@ -120,6 +122,8 @@ static void scenario_flush_many(void);
 static void scenario_flush_slow(void);
 static void scenario_flush_younger(void);
 static void scenario_flush_skip_disk(void);
+static void scenario_flush_other_disk(void);
+static void scenario_flush_other_failed(void);
 static void scenario_spacing(void);
 static void scenario_line_budget(void);
 static void scenario_edge_adjacent(void);
@@ -234,6 +238,8 @@ static const struct scenario scenarios[] = {
 	{ "flush-slow", scenario_flush_slow },
 	{ "flush-younger", scenario_flush_younger },
 	{ "flush-skip-disk", scenario_flush_skip_disk },
+	{ "flush-other-disk", scenario_flush_other_disk },
+	{ "flush-other-failed", scenario_flush_other_failed },
 	{ "spacing", scenario_spacing },
 	{ "line-budget", scenario_line_budget },
 	{ "edge-adjacent", scenario_edge_adjacent },
@@ -634,6 +640,105 @@ scenario_flush_skip_disk(void)
 	CHECK(write_log[(before + 2) % TEST_WRITE_LOG] == TEST_LINE);
 	CHECK(image_byte(TEST_LINE + TEST_LINE_BLOCKS) == 2);
 	CHECK(image_byte(TEST_LINE + 2 * TEST_LINE_BLOCKS) == 3);
+}
+
+/*
+ * Bad lines that take a second each use the time for failures of a pass: the
+ * next failure leaves their disk, and the pass still writes the line of a
+ * second disk dirtied after them.
+ */
+static void
+scenario_flush_other_disk(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	struct disk *other;
+	uint64_t far;
+	unsigned n;
+	unsigned before;
+
+	/* A second disk, whose one line lands in the image past those of the first. */
+	other = disk_alloc();
+	CHECK(other != NULL);
+	kern_strcpy(other->d_name, "sdb");
+	other->d_block_size = TEST_SECTOR;
+	other->d_block_count = image_bytes / TEST_SECTOR;
+	other->d_max_transfer_blocks = 128;
+	other->d_ops = &image_ops;
+	CHECK(disk_create(other) == 0);
+	other->d_flags |= DISK_WRITE_CACHED;
+
+	/* Twenty bad lines and a good one on the first disk, then the other's. */
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n <= 20; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+		if (n < 20)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+	far = TEST_LINE + 40 * TEST_LINE_BLOCKS;
+	kern_memset(data, 77, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	CHECK(disk_write_context(other, far, 1, data, &context) == 0);
+	fail_cost = 1000;
+
+	/* Ten failures of the first disk and then the line of the second. */
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 11);
+	CHECK(image_byte(far) == 77);
+	CHECK(image_byte(TEST_LINE + 20 * TEST_LINE_BLOCKS) == 0);
+}
+
+/*
+ * The failed line of a disk that the pass did not leave keeps its place when
+ * the failed lines of the disk it left go behind: the next pass tries it
+ * first.
+ */
+static void
+scenario_flush_other_failed(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	struct disk *other;
+	uint64_t far;
+	unsigned n;
+	unsigned before;
+
+	other = disk_alloc();
+	CHECK(other != NULL);
+	kern_strcpy(other->d_name, "sdb");
+	other->d_block_size = TEST_SECTOR;
+	other->d_block_count = image_bytes / TEST_SECTOR;
+	other->d_max_transfer_blocks = 128;
+	other->d_ops = &image_ops;
+	CHECK(disk_create(other) == 0);
+	other->d_flags |= DISK_WRITE_CACHED;
+
+	/* The second disk's bad line first, then the first disk's lines. */
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	far = TEST_LINE + 40 * TEST_LINE_BLOCKS;
+	kern_memset(data, 77, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	CHECK(disk_write_context(other, far, 1, data, &context) == 0);
+	bad(far, 1);
+	for (n = 0; n <= 20; n++) {
+		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+		if (n < 20)
+			bad(TEST_LINE + n * TEST_LINE_BLOCKS, 1);
+	}
+	fail_cost = 1000;
+
+	/* One failure of the second disk and nine of the first fill the time. */
+	pass_time(5000);
+	before = write_requests;
+	flusher_pass();
+	CHECK(write_requests == before + 10);
+
+	before = write_requests;
+	pass_time(5000);
+	flusher_pass();
+	CHECK(write_log[before % TEST_WRITE_LOG] == far);
 }
 
 /*

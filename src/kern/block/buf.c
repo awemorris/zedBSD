@@ -117,7 +117,10 @@
 #define BUF_FLUSH_LEAVES	8U
 #define BUF_FLUSH_PASS_MAX	65536U
 
-/* The time the failing lines may take of one sync, in all its steps, or of one pass of the flusher. */
+/*
+ * The time the failing lines may take of one sync, in all its steps, or of
+ * one pass of the flusher before a disk that fails again is left for it.
+ */
 #define BUF_SYNC_FAILING_MS	10000U
 
 /*
@@ -627,7 +630,7 @@ static struct buf *dirty_next(struct disk *leaf, uint64_t after, uint64_t end);
 static int pass_line(struct buf_pass *pass, struct buf *buffer);
 static void dirty_clear(struct buf *buffer);
 static void dirty_requeue(struct buf *buffer);
-static void dirty_requeue_listed(const struct buf *buffer);
+static void dirty_requeue_failed(struct disk *const *skipped, unsigned count);
 static void dirty_requeue_locked(struct buf *buffer);
 static void dirty_unlink_locked(struct buf *buffer);
 static struct buf *dirty_reference(struct disk *disk, uint64_t start, uint64_t end, int reclaim);
@@ -4714,25 +4717,44 @@ dirty_requeue(
 }
 
 /*
- * Moves a buffer to the end of the global list as dirty_requeue() does, when
- * it is still on the list.  The caller holds no reference, so the pointer
- * only names it: nothing is read through it before it is found on the list.
+ * Moves every buffer of the count skipped physical disks whose last write
+ * failed to the end of the global list, keeping their order, so that they go
+ * behind the buffers of those disks not tried yet.  It walks the whole list
+ * once with the index guard held, so a pass calls it only when it skipped a
+ * disk.
  */
 static void
-dirty_requeue_listed(
-	const struct buf *buffer)
+dirty_requeue_failed(
+	struct disk *const *skipped,
+	unsigned count)
 {
 	struct buf *listed;
+	struct buf *next;
+	struct buf *last;
+	struct disk *leaf;
 	unsigned long irq;
+	unsigned index;
 
-	/* Looks from the end, near which the caller left it. */
 	irq = spin_lock_irqsave(&dirty_index_lock);
 
-	for (listed = dirty_tail; listed != NULL; listed = listed->b_dirty_previous) {
-		if (listed == buffer) {
-			dirty_requeue_locked(listed);
-			break;
+	/* Stops at the tail of now; the buffers moved past it are not met again. */
+	last = dirty_tail;
+	for (listed = dirty_head; listed != NULL; listed = next) {
+		next = listed->b_dirty_next;
+
+		/* The failure flag is read without the buffer's lock: it only orders. */
+		if ((listed->b_flags & BUF_ERROR) != 0) {
+			leaf = readahead_leaf(listed->b_disk);
+			for (index = 0; index < count; index++) {
+				if (skipped[index] == leaf) {
+					dirty_requeue_locked(listed);
+					break;
+				}
+			}
 		}
+
+		if (listed == last)
+			break;
 	}
 
 	spin_unlock_irqrestore(&dirty_index_lock, irq);
@@ -5992,9 +6014,13 @@ oldest_aged(
  *
  * The global dirty list is in the order buffers became dirty, so the pass
  * stops at the first younger one.  A buffer whose write fails goes to the
- * end of the list and the pass goes on, until the failed writes have taken
- * BUF_SYNC_FAILING_MS.  An error that says nothing of the bytes skips the
- * rest of that physical disk for the pass.  Returns the first failure.
+ * end of the list and the pass goes on.  An error that says nothing of the
+ * bytes skips the rest of that physical disk for the pass.  Once the failed
+ * writes of the pass have taken BUF_SYNC_FAILING_MS, any further failure
+ * skips its disk the same way, so that the lines of the other disks are
+ * still written.  After a pass that skipped a disk, that disk's failed lines
+ * go behind its lines not tried, which the next pass so takes first.
+ * Returns the first failure.
  */
 static int
 flush_aged(
@@ -6002,7 +6028,6 @@ flush_aged(
 {
 	struct disk *leaves[BUF_FLUSH_LEAVES];
 	struct disk *skipped[BUF_FLUSH_LEAVES];
-	const struct buf *failed[BUF_FLUSH_LEAVES];
 	struct buf *candidate;
 	unsigned long irq;
 	uint64_t began;
@@ -6070,28 +6095,23 @@ flush_aged(
 
 		/*
 		 * The other buffers of a disk that fails for no reason of the
-		 * bytes would meet the same.  The failed one is remembered, to
-		 * go behind them once the pass has met them.
+		 * bytes would meet the same, and a disk that still fails after
+		 * the time for failures is left for this pass.
 		 */
-		if (error != EIO && error != EFBIG) {
+		if ((error != EIO && error != EFBIG) || failing >= budget) {
 			if (skips == BUF_FLUSH_LEAVES) {
 				buf_release(candidate);
 				break;
 			}
 			skipped[skips] = readahead_leaf(candidate->b_disk);
-			failed[skips] = candidate;
 			skips++;
 		}
 		buf_release(candidate);
-
-		/* Writes that keep failing do not hold the flusher for ever. */
-		if (failing >= budget)
-			break;
 	}
 
-	/* Puts each buffer that skipped its disk behind the ones skipped. */
-	for (index = 0; index < skips; index++)
-		dirty_requeue_listed(failed[index]);
+	/* A skipped disk's failed lines go behind its lines not tried. */
+	if (skips != 0)
+		dirty_requeue_failed(skipped, skips);
 
 	/* Makes the written buffers durable on each device. */
 	for (index = 0; index < count; index++)
