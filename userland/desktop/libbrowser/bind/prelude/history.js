@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
+  // Captured HTMLDialogElement.prototype.close for dialog form submission (set by dialog.js).
+  var SUBMIT_DIALOG_CLOSE = null;
+
   // ---- Session history: History, Location's navigation and the Navigation API
   // (https://html.spec.whatwg.org/multipage/nav-history-apis.html).  Every entry is of this document: a navigation to
   // another document fires its navigate event and, unless a listener intercepts it, is not carried out here.
@@ -248,7 +251,7 @@
         if (!(init.destination instanceof NavigationDestination)) {
           throw new TypeError("Failed to construct 'NavigateEvent': required member destination is not a NavigationDestination.");
         }
-        if (!(init.signal instanceof AbortSignal)) throw new TypeError("Failed to construct 'NavigateEvent': required member signal is not an AbortSignal.");
+        if (!IS_SIGNAL(init.signal)) throw new TypeError("Failed to construct 'NavigateEvent': required member signal is not an AbortSignal.");
         super(type, init);
         this.#i = {
           navigationType: init.navigationType === undefined ? 'push' : enumValue(init.navigationType, TYPES, 'NavigationType'),
@@ -2048,6 +2051,10 @@
     var SUBMIT_UNCURRY = Function.prototype.bind.bind(Function.prototype.call);
     var SUBMIT_GET_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.getAttribute), SUBMIT_HAS_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.hasAttribute);
     var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);
+    var SUBMIT_PARENT_NODE = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get);
+    var SUBMIT_NODE_TYPE = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get);
+    var SUBMIT_LOCAL_NAME = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Element.prototype, 'localName').get);
+    var SUBMIT_NAMESPACE_URI = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI').get);
     var SUBMIT_LOWER = SUBMIT_UNCURRY(String.prototype.toLowerCase), SUBMIT_STRING = String;
     var SUBMIT_REPLACE = SUBMIT_UNCURRY(String.prototype.replace);
     var SUBMIT_INDEX_OF = SUBMIT_UNCURRY(String.prototype.indexOf), SUBMIT_SLICE = SUBMIT_UNCURRY(String.prototype.slice);
@@ -2095,7 +2102,20 @@
       action = attr('formaction', 'action');
       method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
       target = native.elementTarget(form, submitter);
-      if (!SUBMIT_IS_CONNECTED(form) || method === 'dialog') return;
+      if (!SUBMIT_IS_CONNECTED(form)) return;
+      if (method === 'dialog') {
+        var dialog = SUBMIT_PARENT_NODE(form);
+        while (dialog) {
+          if (SUBMIT_NODE_TYPE(dialog) === 1 && SUBMIT_LOCAL_NAME(dialog) === 'dialog' && SUBMIT_NAMESPACE_URI(dialog) === 'http://www.w3.org/1999/xhtml') break;
+          dialog = SUBMIT_PARENT_NODE(dialog);
+        }
+        if (!dialog || !SUBMIT_HAS_ATTRIBUTE(dialog, 'open') || !SUBMIT_DIALOG_CLOSE) return;
+        if (submitter && SUBMIT_HAS_ATTRIBUTE(submitter, 'value'))
+          SUBMIT_DIALOG_CLOSE(dialog, SUBMIT_GET_ATTRIBUTE(submitter, 'value'));
+        else
+          SUBMIT_DIALOG_CLOSE(dialog);
+        return;
+      }
       u = resolveURL(action === null || action === '' ? docURL() : action);
       if (u === null) return;
       if (native.sandboxFlags() & SANDBOX_FORMS) {

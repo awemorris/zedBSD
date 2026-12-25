@@ -1193,7 +1193,13 @@ scroll_overflow_below(
 	layout_unit y0;
 	layout_unit x1;
 	layout_unit y1;
+	unsigned contain;
 	unsigned axes;
+
+	/* Overflow of a layout-contained box is ink overflow and does not enlarge an ancestor's scrollable area. */
+	contain = layout_containment(box);
+	if ((contain & 2U) != 0U)
+		return;
 
 	/* Nothing cuts it. */
 	axes = layout_clip_area(box, &area);

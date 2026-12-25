@@ -172,6 +172,8 @@ word_class_of(
 	/* The marks that go on the character before them, and the joiners. */
 	if (code_point >= 0x300U && code_point <= 0x36fU)
 		return WORD_EXTEND;
+	if (code_point >= 0x20d0U && code_point <= 0x20ffU)
+		return WORD_EXTEND;
 	if (code_point >= 0xfe00U && code_point <= 0xfe0fU)
 		return WORD_EXTEND;
 	if (code_point == 0x200cU || code_point == 0x200dU || code_point == 0x3099U || code_point == 0x309aU)

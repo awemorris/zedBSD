@@ -3678,7 +3678,7 @@ canvas_text_setup(
 	if (*system == NULL)
 		return 0;
 
-	/* The text as code points. */
+	/* The text as scalar value code points (USVString replaces lone surrogates with U+FFFD). */
 	*points = malloc((units->length + 1U) * sizeof(**points));
 	if (*points == NULL)
 		return ENOMEM;
@@ -3687,6 +3687,8 @@ canvas_text_setup(
 		if (code >= 0xd800U && code < 0xdc00U && index + 1U < units->length && units->data[index + 1U] >= 0xdc00U && units->data[index + 1U] < 0xe000U) {
 			code = 0x10000U + ((code - 0xd800U) << 10) + (units->data[index + 1U] - 0xdc00U);
 			index++;
+		} else if (code >= 0xd800U && code < 0xe000U) {
+			code = WB_REPLACEMENT;
 		}
 		if (code == '\t' || code == '\n' || code == '\f' || code == '\r')
 			code = ' ';

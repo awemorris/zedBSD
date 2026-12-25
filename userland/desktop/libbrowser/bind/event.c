@@ -877,6 +877,9 @@ bind_listeners_add(
 		position = listeners->count;
 	memmove(&listeners->items[position + 1U], &listeners->items[position], (listeners->count - position) * sizeof(listeners->items[0]));
 	listeners->items[position] = *listener;
+	/* Stamps this entry with a fresh sequence so an active dispatch recognizes re-added listeners. */
+	listeners->items[position].sequence = listeners->next_sequence;
+	listeners->next_sequence++;
 	bind_listener_barrier(heap, listeners, listener);
 	listeners->count++;
 
@@ -5520,6 +5523,7 @@ event_invoke(
 	vm_value returned;
 	size_t index;
 	size_t found;
+	uint64_t cutoff;
 	uint32_t item;
 	int capture;
 	int handler;
@@ -5554,6 +5558,8 @@ event_invoke(
 		return 0;
 	if (status != 0)
 		return status;
+	/* Any listener added (or removed and re-added) from this point on gets a sequence >= cutoff and is skipped here. */
+	cutoff = listeners->next_sequence;
 	own_type = event->type;
 	event->type = type;
 	vm_heap_barrier(window->realm->heap, &event->cell, type);
@@ -5607,6 +5613,10 @@ event_invoke(
 			goto cleanup;
 		present = bind_listeners_find(listeners, event->type, callback, capture, handler, &found);
 		if (!present)
+			continue;
+
+		/* A listener removed and added again during this invocation does not run in it. */
+		if (listeners->items[found].sequence >= cutoff)
 			continue;
 		incumbent = listeners->items[found].incumbent;
 		passive = listeners->items[found].passive == 1;

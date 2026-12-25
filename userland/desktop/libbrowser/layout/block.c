@@ -1928,10 +1928,10 @@ block_children(
 
 		/*
 		 * An empty block's margins collapse through it into the margin carried on; the root of a formatting context
-		 * keeps its margins apart, as one with content does, and so does a block with such a child.
+		 * keeps its margins apart, as one with content or a line box does, and so does a block with such a child.
 		 */
 		empty = 0;
-		if (!own_context && !child->margins_apart && child->height == 0 &&
+		if (!own_context && !child->margins_apart && child->line_count == 0 && child->height == 0 &&
 		    child->border[CSS_TOP] == 0 && child->border[CSS_BOTTOM] == 0 &&
 		    child->padding[CSS_TOP] == 0 && child->padding[CSS_BOTTOM] == 0)
 			empty = 1;
