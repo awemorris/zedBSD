@@ -33,7 +33,8 @@
 /*
  * The one remote fence in progress.  Only the holder of hart_fence_lock
  * writes it, before it raises the targets; the targets read it until they
- * clear their bit of hart_fence_pending.
+ * clear their bit of hart_fence_pending.  Once a holder has failed, the record
+ * is neither written nor read again (hart_fence_abandoned).
  */
 struct hart_fence {
 	unsigned kind;		/* a SBI_FENCE_ value */
@@ -47,12 +48,21 @@ struct hart_fence {
 static struct sbi_hart hart_records[SBI_HART_MAX];
 
 /*
- * The lock that lets one hart at a time run a remote fence, the fence it
- * runs, and a bit per hart that has not yet run it.
+ * The lock that lets one hart at a time run a remote fence (0: free, else the
+ * holder's number plus 1), the fence it runs, and a bit per hart that has not
+ * yet run it.
  */
 static uint32_t hart_fence_lock;
 static struct hart_fence hart_fence_request;
 static uint32_t hart_fence_pending;
+
+/*
+ * Set once a hart gave up the fence lock on its way to stop: its targets may
+ * still be running its fence, so the record cannot be written under them, and
+ * from then every fence flushes everything.  It lives in .bss, which a restart
+ * clears.
+ */
+static uint32_t hart_fence_abandoned;
 
 static void describe_fence(unsigned kind, uint64_t start, uint64_t size, uint64_t asid);
 static void apply_fence(void);
@@ -150,6 +160,10 @@ sbi_hart_enter(
 	sbi_pending_change(0, SBI_MIP_SSIP | SBI_MIP_STIP);
 	sbi_timer_quiet(hart);
 	record->scounteren = 0;
+
+	/* A real scounteren, which the last run may have opened, is closed too. */
+	if (record->has_scounteren)
+		SBI_CSR_WRITE(SBI_CSR_SCOUNTEREN, 0);
 
 	/* Declares the hart started, then forgets what it cached before. */
 	__atomic_store_n(&record->state, SBI_HSM_STARTED, __ATOMIC_SEQ_CST);
@@ -435,22 +449,29 @@ sbi_hart_fence(
 	uint32_t held;
 	uint32_t pending;
 	uint32_t failed;
+	uint32_t abandoned;
+	int taken;
 
 	/* Finds which hart is asking. */
 	self = sbi_hart_current();
 
 	/* Takes the fence record, serving requests while another holds it. */
 	for (;;) {
-		held = __atomic_exchange_n(&hart_fence_lock, 1U, __ATOMIC_ACQ_REL);
-		if (held == 0)
+		held = 0;
+		taken = __atomic_compare_exchange_n(&hart_fence_lock, &held, (uint32_t)self + 1U, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+		if (taken)
 			break;
 
 		/* The holder may be waiting for this hart. */
 		sbi_hart_serve();
 	}
 
-	/* Describes the fence, then asks the running harts other than this one. */
-	describe_fence(kind, start, size, asid);
+	/* Describes the fence, unless the record was given up. */
+	abandoned = __atomic_load_n(&hart_fence_abandoned, __ATOMIC_ACQUIRE);
+	if (!abandoned)
+		describe_fence(kind, start, size, asid);
+
+	/* Asks the running harts other than this one. */
 	targets = sbi_hart_running_set(set) & ~(1U << self);
 	__atomic_store_n(&hart_fence_pending, targets, __ATOMIC_RELEASE);
 	sbi_hart_send(targets, SBI_REQUEST_FENCE);
@@ -471,6 +492,28 @@ sbi_hart_fence(
 	}
 
 	/* The record is free for the next fence. */
+	__atomic_store_n(&hart_fence_lock, 0U, __ATOMIC_RELEASE);
+}
+
+/*
+ * Gives up the fence lock if the calling hart holds it, as a hart that fails
+ * will not come back to release it, and gives up the record with it.
+ */
+void
+sbi_hart_release_fence(
+	void)
+{
+	uint64_t self;
+	uint32_t held;
+
+	/* Only this hart can free a lock that holds its number. */
+	self = sbi_hart_current();
+	held = __atomic_load_n(&hart_fence_lock, __ATOMIC_RELAXED);
+	if (held != (uint32_t)self + 1U)
+		return;
+
+	/* The record is marked before the lock is free, so that the next holder sees it. */
+	__atomic_store_n(&hart_fence_abandoned, 1U, __ATOMIC_RELEASE);
 	__atomic_store_n(&hart_fence_lock, 0U, __ATOMIC_RELEASE);
 }
 
@@ -516,6 +559,9 @@ sbi_hart_wait_closed(
 	self = sbi_hart_current();
 	record = &hart_records[self];
 
+	/* A hart that must reach this one for a reboot can see that it will. */
+	__atomic_fetch_or(&record->flags, SBI_HART_WAITS_RESET, __ATOMIC_ACQ_REL);
+
 	/* Sleeps until asked, and leaves only for a reset. */
 	for (;;) {
 		bits = take_requests(record);
@@ -538,9 +584,9 @@ describe_fence(
 	uint64_t end;
 	uint64_t pages;
 
-	/* The kind and the address space are taken as given. */
+	/* The kind is taken as given, the address space cut to the bits it has. */
 	hart_fence_request.kind = kind;
-	hart_fence_request.asid = asid;
+	hart_fence_request.asid = asid & SBI_SATP_ASID_MASK;
 
 	/*
 	 * The whole space for a size of zero or of all ones (the specification's
@@ -573,6 +619,16 @@ apply_fence(
 {
 	uint64_t address;
 	uint64_t index;
+	uint32_t abandoned;
+
+	/* A record given up is not read: everything is flushed. */
+	abandoned = __atomic_load_n(&hart_fence_abandoned, __ATOMIC_ACQUIRE);
+	if (abandoned) {
+		__asm__ volatile("fence.i\n\tsfence.vma" : : : "memory");
+
+		/* Every kind of fence is covered. */
+		return;
+	}
 
 	/* An instruction fence covers the whole hart. */
 	if (hart_fence_request.kind == SBI_FENCE_I) {

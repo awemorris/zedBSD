@@ -15,13 +15,17 @@ the machine has no other SBI implementation.
 | RFENCE | remote_fence_i, remote_sfence_vma, remote_sfence_vma_asid |
 | HSM | hart_start, hart_stop, hart_get_status |
 | SRST | system_reset |
-| DBCN | write, read (always 0 bytes), write_byte |
+| DBCN | write (at most 32 bytes a call), read (always 0 bytes), write_byte |
 
 Legacy calls and every other extension report "not supported".
 
 It also stands in for registers a hart lacks: reads of `time` (user mode
 under `scounteren.TM`) and a shadow `scounteren`.  Every other illegal
-instruction goes to the supervisor's own trap vector.
+instruction goes to the supervisor's own trap vector.  Misaligned loads and
+stores are not emulated: their traps go to the supervisor.
+
+Where the hart has `menvcfg`, the supervisor may run `cbo.clean` and
+`cbo.flush`, and `cbo.inval`, which is carried out as a flush.
 
 ## Memory
 
@@ -34,14 +38,21 @@ instruction goes to the supervisor's own trap vector.
 The firmware adds a memory reservation of 0x80000000 to 0x80200000 to the
 tree.  `link.ld` refuses an image that reaches the tree's place.
 
+On a hart with two PMP entries or more, the first megabyte, the firmware's
+own, is closed to the supervisor and user.  Without PMP they can read and
+write it; the machine's tree should then mark it `no-map` under
+`/reserved-memory`, so that the kernel keeps away from it.
+
 ## Harts
 
 A loader may start every hart at once at 0x80000000 with the tree in a1: one
 wins a lottery and boots, the others wait.  A hart whose cpu node has
 `enable-method = "spin-table"` is called through its `cpu-release-addr`: the
 firmware writes 0 to the second word there, then its entry to the first, and
-raises the hart's software interrupt.  Harts 8 and above sleep.  A hart that
-does not arrive within 100 ms is left out.
+raises the hart's software interrupt.  The address must be on an 8-byte
+boundary and outside the firmware's two megabytes, or the hart is not called.
+Harts 8 and above sleep.  A hart that does not arrive within 100 ms is left
+out.
 
 A hart asks another by setting bits in the other's record and raising its
 software interrupt; while a hart waits in the firmware it serves the requests
@@ -50,7 +61,11 @@ made to it.
 A hart that traps inside the firmware, or meets an error it cannot go past,
 says why once and stops; a trap on the way of saying it stops the hart without
 a word.  Such a hart takes no further request but a reset, and `hart_start` of
-it reports "failed".
+it reports "failed".  A second trap while it prints gives the console up: from
+then the firmware prints nothing and the debug console calls report "failed".
+A hart that stops while it holds a remote fence gives it up, and from then
+every remote fence flushes everything.  Where a reboot needs a hart 0 that
+never arrived or has stopped for good, `system_reset` reports "failed".
 
 ## Machines
 

@@ -11,41 +11,13 @@
  * The firmware checks the tree's header and reservation list, copies it,
  * adds the reservation of its own memory, and reads the few facts it needs:
  * the memory, the UART, the CLINT, the time base, the harts and the reset
- * devices.  Every access stays inside the blocks the header describes, so a
- * damaged tree is refused rather than read past.  The code is pure and also
- * runs in the host tests.
+ * devices.  The walk itself is bootloader/common/fdt-walk, which stays
+ * inside the blocks the header describes.  The code is pure and also runs in
+ * the host tests.
  */
 
+#include "../common/fdt-walk.h"
 #include "sbi.h"
-
-/*
- * The header's words and the structure block's tokens.
- *
- * Values referenced: Devicetree Specification v0.4, section 5.2 (the
- * header), section 5.3 (the memory reservation block) and section 5.4.1
- * (the structure block's tokens).
- */
-#define DTB_MAGIC			0xd00dfeedU
-#define DTB_HEADER_BYTES		40U
-#define DTB_HEADER_MAGIC		0U
-#define DTB_HEADER_TOTALSIZE		4U
-#define DTB_HEADER_OFF_STRUCT		8U
-#define DTB_HEADER_OFF_STRINGS		12U
-#define DTB_HEADER_OFF_RESERVE		16U
-#define DTB_HEADER_VERSION		20U
-#define DTB_HEADER_LAST_COMPATIBLE	24U
-#define DTB_HEADER_SIZE_STRINGS		32U
-#define DTB_HEADER_SIZE_STRUCT		36U
-#define DTB_VERSION_SIZED		17U
-#define DTB_RESERVE_BYTES		16U
-#define DTB_TOKEN_BEGIN_NODE		1U
-#define DTB_TOKEN_END_NODE		2U
-#define DTB_TOKEN_PROP			3U
-#define DTB_TOKEN_NOP			4U
-#define DTB_TOKEN_END			9U
-
-/* The deepest node the reader follows, the root being at depth 0. */
-#define DTB_MAX_DEPTH			16U
 
 /* The longest node path the reader compares, with its NUL. */
 #define DTB_PATH_BYTES			256U
@@ -80,47 +52,17 @@ enum dtb_slot {
 };
 
 /*
- * One token of the structure block, as dtb_next() reads it.
- */
-struct dtb_token {
-	uint32_t kind;			/* a DTB_TOKEN_ value */
-	const char *name;		/* a node's or property's name */
-	const uint8_t *value;		/* a property's value */
-	uint32_t length;		/* the property's value's bytes */
-};
-
-/*
- * A place in the structure block, with the blocks it may read.
- */
-struct dtb_cursor {
-	const uint8_t *structure;
-	const uint8_t *strings;
-	uint32_t structure_bytes;
-	uint32_t strings_bytes;
-	uint32_t offset;
-};
-
-/*
- * One property a node has, or a null value when it lacks it.
- */
-struct dtb_property {
-	const uint8_t *value;
-	uint32_t length;
-};
-
-/*
- * A node the reader is inside: its path's length and the properties that
- * matter.  The node is judged when it ends; what it gives its children (the
- * cell counts and translation) is decided when the first child begins,
- * since every property precedes the children.
+ * A node the reader is inside: the properties that matter.  The node is
+ * judged when it ends; what it gives its children (the cell counts and
+ * translation) is decided when the first child begins, since every property
+ * precedes the children.
  */
 struct dtb_node {
-	uint32_t path_length;		/* bytes of the path without its NUL */
 	uint32_t address_cells;		/* what this node gives its children */
 	uint32_t size_cells;
 	int translatable;		/* 1: a child's reg is a processor address */
 	int name_is_cpus;		/* 1: the /cpus node */
-	struct dtb_property properties[DTB_SLOT_COUNT];
+	struct zbl_fdt_property properties[DTB_SLOT_COUNT];
 };
 
 /* The names of the properties kept, one per slot. */
@@ -146,13 +88,15 @@ static const char *const dtb_property_names[DTB_SLOT_COUNT] = {
  * Only the boot hart scans, before any other hart runs, so one array serves
  * and keeps the walk's stack use small.
  */
-static struct dtb_node dtb_nodes[DTB_MAX_DEPTH];
+static struct dtb_node dtb_nodes[ZBL_FDT_MAX_DEPTH];
 
 /*
- * The path of the innermost open node, NUL-terminated, and the path
- * /chosen's stdout-path names (empty: none).  Both belong to the scan.
+ * The path of the innermost open node, NUL-terminated, with its buffer, and
+ * the path /chosen's stdout-path names (empty: none).  All belong to the
+ * scan.
  */
-static char dtb_path[DTB_PATH_BYTES];
+static struct zbl_fdt_path dtb_path;
+static char dtb_path_text[DTB_PATH_BYTES];
 static char dtb_console_path[DTB_PATH_BYTES];
 
 /*
@@ -169,21 +113,10 @@ static struct sbi_machine dtb_first_uart;
  */
 static int dtb_console_foreign;
 
-static int dtb_next(struct dtb_cursor *cursor, struct dtb_token *token);
-static void dtb_open_cursor(const uint8_t *tree, struct dtb_cursor *cursor);
-static uint32_t dtb_be32(const uint8_t *bytes);
-static uint64_t dtb_be64(const uint8_t *bytes);
-static void dtb_put_be32(uint8_t *bytes, uint32_t number);
-static void dtb_put_be64(uint8_t *bytes, uint64_t number);
-static int dtb_name_is(const char *name, const char *wanted);
-static int dtb_node_name_is(const char *name, const char *wanted);
-static void dtb_path_enter(uint32_t depth, const char *name);
-static void dtb_path_leave(uint32_t depth);
 static void dtb_pass_on(uint32_t depth);
-static int dtb_find_property(const uint8_t *tree, const char *path, const char *property, struct dtb_property *found);
 static void dtb_find_console(const uint8_t *tree);
-static uint32_t dtb_cell_count(const struct dtb_property *property, uint32_t fallback);
-static uint32_t dtb_cell(const struct dtb_property *property, uint32_t fallback);
+static uint32_t dtb_cell_count(const struct zbl_fdt_property *property, uint32_t fallback);
+static uint32_t dtb_cell(const struct zbl_fdt_property *property, uint32_t fallback);
 static int dtb_enabled(const struct dtb_node *node);
 static int dtb_compatible(const struct dtb_node *node, const char *wanted);
 static int dtb_reg(const struct dtb_node *node, const struct dtb_node *parent, uint32_t index, uint64_t *base, uint64_t *size);
@@ -196,84 +129,17 @@ static void dtb_clear_node(struct dtb_node *node);
 /*
  * Accepts a tree whose header, blocks and reservation list lie within limit
  * bytes.
- *
- * Procedure referenced: Devicetree Specification v0.4, sections 5.2 and
- * 5.3 (the header's offsets and the reservation list ended by a zero entry).
  */
 int
 sbi_dtb_check(
 	const void *blob,
 	size_t limit)
 {
-	const uint8_t *tree;
-	uint32_t magic;
-	uint32_t total;
-	uint32_t version;
-	uint32_t compatible;
-	uint32_t structure_offset;
-	uint32_t structure_bytes;
-	uint32_t strings_offset;
-	uint32_t strings_bytes;
-	uint32_t reserve_offset;
-	uint64_t base;
-	uint64_t size;
-	uint64_t offset;
+	int status;
 
-	/* Refuses what cannot hold a header. */
-	tree = blob;
-	if (tree == NULL || limit < DTB_HEADER_BYTES)
-		return SBI_DTB_BAD;
-
-	/* Refuses what is not a tree, or one larger than the bytes given. */
-	magic = dtb_be32(tree + DTB_HEADER_MAGIC);
-	total = dtb_be32(tree + DTB_HEADER_TOTALSIZE);
-	if (magic != DTB_MAGIC)
-		return SBI_DTB_BAD;
-
-	/* The size must hold the header and stay within the bytes given. */
-	if (total < DTB_HEADER_BYTES || total > limit)
-		return SBI_DTB_BAD;
-
-	/* Refuses a format whose header does not size its blocks, or a later one. */
-	version = dtb_be32(tree + DTB_HEADER_VERSION);
-	compatible = dtb_be32(tree + DTB_HEADER_LAST_COMPATIBLE);
-	if (version < DTB_VERSION_SIZED || compatible > DTB_VERSION_SIZED)
-		return SBI_DTB_BAD;
-
-	/* Refuses a structure block that is misaligned or leaves the tree. */
-	structure_offset = dtb_be32(tree + DTB_HEADER_OFF_STRUCT);
-	structure_bytes = dtb_be32(tree + DTB_HEADER_SIZE_STRUCT);
-	if ((structure_offset & 3U) != 0 || (structure_bytes & 3U) != 0)
-		return SBI_DTB_BAD;
-
-	/* It lies after the header and ends inside the tree. */
-	if (structure_offset < DTB_HEADER_BYTES || (uint64_t)structure_offset + structure_bytes > total)
-		return SBI_DTB_BAD;
-
-	/* Refuses a strings block that leaves the tree. */
-	strings_offset = dtb_be32(tree + DTB_HEADER_OFF_STRINGS);
-	strings_bytes = dtb_be32(tree + DTB_HEADER_SIZE_STRINGS);
-	if (strings_offset < DTB_HEADER_BYTES || (uint64_t)strings_offset + strings_bytes > total)
-		return SBI_DTB_BAD;
-
-	/* Walks the reservation list, which must end with its zero entry inside the tree. */
-	reserve_offset = dtb_be32(tree + DTB_HEADER_OFF_RESERVE);
-	if ((reserve_offset & 7U) != 0 || reserve_offset < DTB_HEADER_BYTES)
-		return SBI_DTB_BAD;
-
-	/* Looks for the zero entry. */
-	for (offset = reserve_offset;
-	     offset + DTB_RESERVE_BYTES <= total;
-	     offset += DTB_RESERVE_BYTES) {
-		/* The zero entry ends the list, and the tree is good. */
-		base = dtb_be64(tree + offset);
-		size = dtb_be64(tree + offset + 8U);
-		if (base == 0 && size == 0)
-			break;
-	}
-
-	/* The list ran off the tree without its end. */
-	if (offset + DTB_RESERVE_BYTES > total)
+	/* The shared check decides; its refusal is the firmware's bad tree. */
+	status = zbl_fdt_check(blob, limit);
+	if (status != ZBL_FDT_OK)
 		return SBI_DTB_BAD;
 
 	/* Succeeded: the tree is sound. */
@@ -304,7 +170,7 @@ sbi_dtb_move(
 		return status;
 
 	/* Copies in the direction that keeps an overlapping source intact. */
-	total = dtb_be32(from + DTB_HEADER_TOTALSIZE);
+	total = zbl_fdt_be32(from + ZBL_FDT_HEADER_TOTALSIZE);
 	if (to < from) {
 		for (index = 0; index < total; index++)
 			to[index] = from[index];
@@ -354,13 +220,13 @@ sbi_dtb_reserve(
 		return status;
 
 	/* Finds the zero entry, stopping early if the range is there already. */
-	total = dtb_be32(tree + DTB_HEADER_TOTALSIZE);
-	reserve_offset = dtb_be32(tree + DTB_HEADER_OFF_RESERVE);
+	total = zbl_fdt_be32(tree + ZBL_FDT_HEADER_TOTALSIZE);
+	reserve_offset = zbl_fdt_be32(tree + ZBL_FDT_HEADER_OFF_RESERVE);
 	position = reserve_offset;
 	for (;;) {
 		/* Takes the next entry of the list, which the check proved ends. */
-		entry_base = dtb_be64(tree + position);
-		entry_size = dtb_be64(tree + position + 8U);
+		entry_base = zbl_fdt_be64(tree + position);
+		entry_size = zbl_fdt_be64(tree + position + 8U);
 		if (entry_base == 0 && entry_size == 0)
 			break;
 
@@ -369,45 +235,45 @@ sbi_dtb_reserve(
 			return SBI_DTB_OK;
 
 		/* Steps to the next entry. */
-		position += DTB_RESERVE_BYTES;
+		position += ZBL_FDT_RESERVE_BYTES;
 	}
 
 	/* Refuses a tree with no room for one more entry. */
-	if ((uint64_t)total + DTB_RESERVE_BYTES > capacity)
+	if ((uint64_t)total + ZBL_FDT_RESERVE_BYTES > capacity)
 		return SBI_DTB_NO_SPACE;
 
 	/* Refuses a tree whose blocks overlap the list it is about to move. */
-	structure_offset = dtb_be32(tree + DTB_HEADER_OFF_STRUCT);
-	structure_bytes = dtb_be32(tree + DTB_HEADER_SIZE_STRUCT);
-	strings_offset = dtb_be32(tree + DTB_HEADER_OFF_STRINGS);
-	strings_bytes = dtb_be32(tree + DTB_HEADER_SIZE_STRINGS);
-	if (structure_offset < position + DTB_RESERVE_BYTES &&
+	structure_offset = zbl_fdt_be32(tree + ZBL_FDT_HEADER_OFF_STRUCT);
+	structure_bytes = zbl_fdt_be32(tree + ZBL_FDT_HEADER_SIZE_STRUCT);
+	strings_offset = zbl_fdt_be32(tree + ZBL_FDT_HEADER_OFF_STRINGS);
+	strings_bytes = zbl_fdt_be32(tree + ZBL_FDT_HEADER_SIZE_STRINGS);
+	if (structure_offset < position + ZBL_FDT_RESERVE_BYTES &&
 	    (uint64_t)structure_offset + structure_bytes > reserve_offset)
 		return SBI_DTB_BAD;
 
 	/* The strings block must not overlap it either. */
-	if (strings_offset < position + DTB_RESERVE_BYTES &&
+	if (strings_offset < position + ZBL_FDT_RESERVE_BYTES &&
 	    (uint64_t)strings_offset + strings_bytes > reserve_offset)
 		return SBI_DTB_BAD;
 
 	/* Moves everything from the zero entry on up by one entry. */
 	for (index = total; index > position; index--)
-		tree[index + DTB_RESERVE_BYTES - 1U] = tree[index - 1U];
+		tree[index + ZBL_FDT_RESERVE_BYTES - 1U] = tree[index - 1U];
 
 	/* Writes the new entry where the zero entry was. */
-	dtb_put_be64(tree + position, base);
-	dtb_put_be64(tree + position + 8U, size);
+	zbl_fdt_put_be64(tree + position, base);
+	zbl_fdt_put_be64(tree + position + 8U, size);
 
 	/* The structure block moved if it lay after the new entry. */
 	if (structure_offset >= position)
-		dtb_put_be32(tree + DTB_HEADER_OFF_STRUCT, structure_offset + DTB_RESERVE_BYTES);
+		zbl_fdt_put_be32(tree + ZBL_FDT_HEADER_OFF_STRUCT, structure_offset + ZBL_FDT_RESERVE_BYTES);
 
 	/* The strings block moved likewise. */
 	if (strings_offset >= position)
-		dtb_put_be32(tree + DTB_HEADER_OFF_STRINGS, strings_offset + DTB_RESERVE_BYTES);
+		zbl_fdt_put_be32(tree + ZBL_FDT_HEADER_OFF_STRINGS, strings_offset + ZBL_FDT_RESERVE_BYTES);
 
 	/* The tree grew by one entry. */
-	dtb_put_be32(tree + DTB_HEADER_TOTALSIZE, total + DTB_RESERVE_BYTES);
+	zbl_fdt_put_be32(tree + ZBL_FDT_HEADER_TOTALSIZE, total + ZBL_FDT_RESERVE_BYTES);
 
 	/* Succeeded: the range is reserved. */
 	return SBI_DTB_OK;
@@ -431,8 +297,8 @@ sbi_dtb_scan(
 	struct sbi_machine *machine)
 {
 	const uint8_t *tree;
-	struct dtb_cursor cursor;
-	struct dtb_token token;
+	struct zbl_fdt_cursor cursor;
+	struct zbl_fdt_token token;
 	uint32_t depth;
 	uint32_t index;
 	int status;
@@ -458,6 +324,10 @@ sbi_dtb_scan(
 	dtb_first_uart.uart_base = 0;
 	dtb_console_foreign = 0;
 
+	/* The walks keep their paths in the scan's buffer. */
+	dtb_path.text = dtb_path_text;
+	dtb_path.bytes = DTB_PATH_BYTES;
+
 	/* Refuses a tree whose header does not hold up. */
 	status = sbi_dtb_check(blob, SBI_DTB_CAPACITY);
 	if (status != SBI_DTB_OK)
@@ -467,24 +337,24 @@ sbi_dtb_scan(
 	dtb_find_console(tree);
 
 	/* Walks every node, keeping what each says until it ends. */
-	dtb_open_cursor(tree, &cursor);
+	zbl_fdt_open_cursor(tree, &cursor);
 	depth = 0;
 	result = SBI_DTB_OK;
 	for (;;) {
 		/* Takes the next token, refusing a damaged block. */
-		status = dtb_next(&cursor, &token);
-		if (status != SBI_DTB_OK)
-			return status;
+		status = zbl_fdt_next(&cursor, &token);
+		if (status != ZBL_FDT_OK)
+			return SBI_DTB_BAD;
 
 		/* The end token closes the walk. */
-		if (token.kind == DTB_TOKEN_END)
+		if (token.kind == ZBL_FDT_TOKEN_END)
 			break;
 
 		/* Follows the token's kind. */
 		switch (token.kind) {
-		case DTB_TOKEN_BEGIN_NODE:
+		case ZBL_FDT_TOKEN_BEGIN_NODE:
 			/* Refuses a tree deeper than the reader follows. */
-			if (depth >= DTB_MAX_DEPTH)
+			if (depth >= ZBL_FDT_MAX_DEPTH)
 				return SBI_DTB_BAD;
 
 			/* The parent has all its properties: settle what it gives its children. */
@@ -493,16 +363,16 @@ sbi_dtb_scan(
 
 			/* Opens the node's record and extends the path with its name. */
 			dtb_clear_node(&dtb_nodes[depth]);
-			dtb_path_enter(depth, token.name);
+			zbl_fdt_path_enter(&dtb_path, depth, token.name);
 
 			/* /cpus is remembered by its name, for its children are processors. */
 			if (depth == 1)
-				dtb_nodes[depth].name_is_cpus = dtb_node_name_is(token.name, "cpus");
+				dtb_nodes[depth].name_is_cpus = zbl_fdt_node_name_is(token.name, "cpus");
 
 			/* The walk is inside the node now. */
 			depth++;
 			break;
-		case DTB_TOKEN_END_NODE:
+		case ZBL_FDT_TOKEN_END_NODE:
 			/* Refuses an end with no node open. */
 			if (depth == 0)
 				return SBI_DTB_BAD;
@@ -514,9 +384,9 @@ sbi_dtb_scan(
 				result = status;
 
 			/* The path is the parent's again. */
-			dtb_path_leave(depth);
+			zbl_fdt_path_leave(&dtb_path, depth);
 			break;
-		case DTB_TOKEN_PROP:
+		case ZBL_FDT_TOKEN_PROP:
 			/* Refuses a property outside every node. */
 			if (depth == 0)
 				return SBI_DTB_BAD;
@@ -557,271 +427,6 @@ sbi_dtb_scan(
 }
 
 /*
- * Reads the next token of the structure block, refusing one that leaves the
- * block or names a string that does.
- */
-static int
-dtb_next(
-	struct dtb_cursor *cursor,
-	struct dtb_token *token)
-{
-	uint32_t kind;
-	uint32_t remaining;
-	uint32_t length;
-	uint32_t name_offset;
-	uint32_t index;
-	uint64_t next;
-
-	/* Skips the placeholders until a token that carries something. */
-	for (;;) {
-		/* Refuses a block that ends without its end token. */
-		if (cursor->structure_bytes - cursor->offset < 4U)
-			return SBI_DTB_BAD;
-
-		/* Takes the token. */
-		kind = dtb_be32(cursor->structure + cursor->offset);
-		cursor->offset += 4U;
-		if (kind != DTB_TOKEN_NOP)
-			break;
-	}
-
-	/* A token has no name and no value until one is read. */
-	token->kind = kind;
-	token->name = NULL;
-	token->value = NULL;
-	token->length = 0;
-	remaining = cursor->structure_bytes - cursor->offset;
-
-	/* Reads what follows the token. */
-	switch (kind) {
-	case DTB_TOKEN_BEGIN_NODE:
-		/* Finds the name's NUL within the block. */
-		for (index = 0; index < remaining; index++) {
-			if (cursor->structure[cursor->offset + index] == 0)
-				break;
-		}
-
-		/* A name with no end in the block is damage. */
-		if (index == remaining)
-			return SBI_DTB_BAD;
-
-		/* Steps past the name and its padding. */
-		token->name = (const char *)(cursor->structure + cursor->offset);
-		next = ((uint64_t)cursor->offset + index + 1U + 3U) & ~(uint64_t)3U;
-		if (next > cursor->structure_bytes)
-			return SBI_DTB_BAD;
-
-		/* The next token starts there. */
-		cursor->offset = (uint32_t)next;
-		break;
-	case DTB_TOKEN_PROP:
-		/* Refuses a property header or value that runs off the block. */
-		if (remaining < 8U)
-			return SBI_DTB_BAD;
-
-		/* The value's length and the name's place come first. */
-		length = dtb_be32(cursor->structure + cursor->offset);
-		name_offset = dtb_be32(cursor->structure + cursor->offset + 4U);
-		if (length > remaining - 8U)
-			return SBI_DTB_BAD;
-
-		/* Finds the name's NUL within the strings block. */
-		if (name_offset >= cursor->strings_bytes)
-			return SBI_DTB_BAD;
-
-		/* Looks for the name's end. */
-		for (index = name_offset; index < cursor->strings_bytes; index++) {
-			if (cursor->strings[index] == 0)
-				break;
-		}
-
-		/* A name with no end in the block is damage. */
-		if (index == cursor->strings_bytes)
-			return SBI_DTB_BAD;
-
-		/* Steps past the value and its padding. */
-		token->name = (const char *)(cursor->strings + name_offset);
-		token->value = cursor->structure + cursor->offset + 8U;
-		token->length = length;
-		next = ((uint64_t)cursor->offset + 8U + length + 3U) & ~(uint64_t)3U;
-		if (next > cursor->structure_bytes)
-			return SBI_DTB_BAD;
-
-		/* The next token starts there. */
-		cursor->offset = (uint32_t)next;
-		break;
-	case DTB_TOKEN_END_NODE:
-	case DTB_TOKEN_END:
-		break;
-	default:
-		/* The format has no other token. */
-		return SBI_DTB_BAD;
-	}
-
-	/* Succeeded: the token is read. */
-	return SBI_DTB_OK;
-}
-
-/* Puts a cursor at the start of a checked tree's structure block. */
-static void
-dtb_open_cursor(
-	const uint8_t *tree,
-	struct dtb_cursor *cursor)
-{
-	/* The blocks the header names, which the check proved lie in the tree. */
-	cursor->structure = tree + dtb_be32(tree + DTB_HEADER_OFF_STRUCT);
-	cursor->structure_bytes = dtb_be32(tree + DTB_HEADER_SIZE_STRUCT);
-	cursor->strings = tree + dtb_be32(tree + DTB_HEADER_OFF_STRINGS);
-	cursor->strings_bytes = dtb_be32(tree + DTB_HEADER_SIZE_STRINGS);
-	cursor->offset = 0;
-}
-
-/* Reads a big-endian 32-bit cell. */
-static uint32_t
-dtb_be32(
-	const uint8_t *bytes)
-{
-	uint32_t number;
-
-	/* Assembles the cell most significant byte first. */
-	number = (uint32_t)bytes[0] << 24;
-	number |= (uint32_t)bytes[1] << 16;
-	number |= (uint32_t)bytes[2] << 8;
-	number |= (uint32_t)bytes[3];
-
-	/* Succeeded: the cell's value. */
-	return number;
-}
-
-/* Reads a big-endian 64-bit value of two cells. */
-static uint64_t
-dtb_be64(
-	const uint8_t *bytes)
-{
-	uint64_t high;
-	uint64_t low;
-
-	/* Takes the high cell, then the low one. */
-	high = dtb_be32(bytes);
-	low = dtb_be32(bytes + 4U);
-
-	/* Succeeded: the two cells joined. */
-	return (high << 32) | low;
-}
-
-/* Writes a big-endian 32-bit cell. */
-static void
-dtb_put_be32(
-	uint8_t *bytes,
-	uint32_t number)
-{
-	/* Stores the most significant byte first. */
-	bytes[0] = (uint8_t)(number >> 24);
-	bytes[1] = (uint8_t)(number >> 16);
-	bytes[2] = (uint8_t)(number >> 8);
-	bytes[3] = (uint8_t)number;
-}
-
-/* Writes a big-endian 64-bit value. */
-static void
-dtb_put_be64(
-	uint8_t *bytes,
-	uint64_t number)
-{
-	/* Stores the high cell, then the low one. */
-	dtb_put_be32(bytes, (uint32_t)(number >> 32));
-	dtb_put_be32(bytes + 4U, (uint32_t)number);
-}
-
-/* Tells whether a NUL-terminated string is the wanted one. */
-static int
-dtb_name_is(
-	const char *name,
-	const char *wanted)
-{
-	uint32_t index;
-
-	/* Compares up to the end of the wanted string. */
-	for (index = 0; wanted[index] != '\0'; index++) {
-		if (name[index] != wanted[index])
-			return 0;
-	}
-
-	/* The name must end here too. */
-	if (name[index] != '\0')
-		return 0;
-
-	/* Succeeded: the two are equal. */
-	return 1;
-}
-
-/* Tells whether a node's name, without its unit address, is the wanted one. */
-static int
-dtb_node_name_is(
-	const char *name,
-	const char *wanted)
-{
-	uint32_t index;
-
-	/* Compares up to the end of the wanted name. */
-	for (index = 0; wanted[index] != '\0'; index++) {
-		if (name[index] != wanted[index])
-			return 0;
-	}
-
-	/* The name ends here, or its unit address begins. */
-	if (name[index] != '\0' && name[index] != '@')
-		return 0;
-
-	/* Succeeded: the node has the name. */
-	return 1;
-}
-
-/* Opens the node at depth, appending its name to the path of its parent; the root's path is empty. */
-static void
-dtb_path_enter(
-	uint32_t depth,
-	const char *name)
-{
-	uint32_t length;
-	uint32_t index;
-
-	/* The root adds nothing. */
-	length = 0;
-	if (depth > 0) {
-		length = dtb_nodes[depth - 1U].path_length;
-
-		/* A path too long to keep stops growing; no console path is that long. */
-		if (length + 1U < DTB_PATH_BYTES) {
-			dtb_path[length] = '/';
-			length++;
-		}
-
-		/* Appends as much of the name as fits. */
-		for (index = 0;
-		     name[index] != '\0' && length + 1U < DTB_PATH_BYTES;
-		     index++) {
-			dtb_path[length] = name[index];
-			length++;
-		}
-	}
-
-	/* Terminates the path and keeps its length for the children. */
-	dtb_path[length] = '\0';
-	dtb_nodes[depth].path_length = length;
-}
-
-/* Returns the path to the parent of the node that ended at depth. */
-static void
-dtb_path_leave(
-	uint32_t depth)
-{
-	/* The root has no parent to return to. */
-	if (depth > 0)
-		dtb_path[dtb_nodes[depth - 1U].path_length] = '\0';
-}
-
-/*
  * Decides what the node at depth gives its children: the cell counts, and
  * whether their addresses are processor addresses.
  *
@@ -855,84 +460,6 @@ dtb_pass_on(
 }
 
 /*
- * Finds a property of the node at the path; found gets a null value when the
- * node or the property is absent.  The result is 0 only for a damaged tree.
- */
-static int
-dtb_find_property(
-	const uint8_t *tree,
-	const char *path,
-	const char *property,
-	struct dtb_property *found)
-{
-	struct dtb_cursor cursor;
-	struct dtb_token token;
-	uint32_t depth;
-	int status;
-	int same;
-
-	/* Nothing is found yet. */
-	found->value = NULL;
-	found->length = 0;
-
-	/* Walks the tree, keeping the path of the node it is in. */
-	dtb_open_cursor(tree, &cursor);
-	depth = 0;
-	for (;;) {
-		/* Takes the next token. */
-		status = dtb_next(&cursor, &token);
-		if (status != SBI_DTB_OK)
-			return 0;
-
-		/* The end token closes the walk. */
-		if (token.kind == DTB_TOKEN_END)
-			break;
-
-		/* A node begins: one too deep to follow ends the search. */
-		if (token.kind == DTB_TOKEN_BEGIN_NODE) {
-			if (depth >= DTB_MAX_DEPTH)
-				return 0;
-
-			/* Extends the path with the node's name. */
-			dtb_path_enter(depth, token.name);
-			depth++;
-			continue;
-		}
-
-		/* A node ends: its parent's path returns. */
-		if (token.kind == DTB_TOKEN_END_NODE) {
-			if (depth == 0)
-				return 0;
-
-			/* Takes the node's name off the path. */
-			depth--;
-			dtb_path_leave(depth);
-			continue;
-		}
-
-		/* A property outside every node is damage. */
-		if (depth == 0)
-			return 0;
-
-		/* The wanted property of the wanted node ends the search. */
-		same = dtb_name_is(dtb_path, path);
-		if (!same)
-			continue;
-
-		/* The node's other properties are passed over. */
-		same = dtb_name_is(token.name, property);
-		if (same) {
-			found->value = token.value;
-			found->length = token.length;
-			break;
-		}
-	}
-
-	/* Succeeded: the walk was sound. */
-	return 1;
-}
-
-/*
  * Copies the node path /chosen's stdout-path names to dtb_console_path,
  * following an alias, or leaves it empty.
  *
@@ -943,7 +470,7 @@ static void
 dtb_find_console(
 	const uint8_t *tree)
 {
-	struct dtb_property property;
+	struct zbl_fdt_property property;
 	char name[DTB_PATH_BYTES];
 	uint32_t length;
 	uint32_t index;
@@ -953,7 +480,7 @@ dtb_find_console(
 	dtb_console_path[0] = '\0';
 
 	/* Reads /chosen's stdout-path. */
-	sound = dtb_find_property(tree, "/chosen", "stdout-path", &property);
+	sound = zbl_fdt_find_property(tree, "/chosen", "stdout-path", &dtb_path, &property);
 	if (!sound || property.value == NULL)
 		return;
 
@@ -974,7 +501,7 @@ dtb_find_console(
 
 	/* A name that is not a path is an alias, whose value is the path. */
 	if (name[0] != '/') {
-		sound = dtb_find_property(tree, "/aliases", name, &property);
+		sound = zbl_fdt_find_property(tree, "/aliases", name, &dtb_path, &property);
 		if (!sound || property.value == NULL)
 			return;
 
@@ -999,7 +526,7 @@ dtb_find_console(
 /* Reads a cell count, the fallback standing for an absent or odd one. */
 static uint32_t
 dtb_cell_count(
-	const struct dtb_property *property,
+	const struct zbl_fdt_property *property,
 	uint32_t fallback)
 {
 	uint32_t count;
@@ -1016,7 +543,7 @@ dtb_cell_count(
 /* Reads a one-cell property, or gives the fallback. */
 static uint32_t
 dtb_cell(
-	const struct dtb_property *property,
+	const struct zbl_fdt_property *property,
 	uint32_t fallback)
 {
 	uint32_t number;
@@ -1026,7 +553,7 @@ dtb_cell(
 		return fallback;
 
 	/* Reads the one cell. */
-	number = dtb_be32(property->value);
+	number = zbl_fdt_be32(property->value);
 
 	/* Succeeded: its first cell. */
 	return number;
@@ -1048,9 +575,9 @@ dtb_enabled(
 	status = (const char *)node->properties[DTB_SLOT_STATUS].value;
 	okay = 0;
 	if (node->properties[DTB_SLOT_STATUS].length == 5U)
-		okay = dtb_name_is(status, "okay");
+		okay = zbl_fdt_name_is(status, "okay");
 	else if (node->properties[DTB_SLOT_STATUS].length == 3U)
-		okay = dtb_name_is(status, "ok");
+		okay = zbl_fdt_name_is(status, "ok");
 
 	/* Anything else disables it. */
 	return okay;
@@ -1141,7 +668,7 @@ dtb_reg(
 	/* Joins the address's cells. */
 	number = 0;
 	for (cell = 0; cell < address_cells; cell++)
-		number = (number << 32) | dtb_be32(node->properties[DTB_SLOT_REG].value + offset + cell * 4U);
+		number = (number << 32) | zbl_fdt_be32(node->properties[DTB_SLOT_REG].value + offset + cell * 4U);
 
 	/* Hands the address to the caller. */
 	*base = number;
@@ -1149,7 +676,7 @@ dtb_reg(
 	/* Joins the size's cells, none meaning no size. */
 	number = 0;
 	for (cell = 0; cell < size_cells; cell++)
-		number = (number << 32) | dtb_be32(node->properties[DTB_SLOT_REG].value + offset + (address_cells + cell) * 4U);
+		number = (number << 32) | zbl_fdt_be32(node->properties[DTB_SLOT_REG].value + offset + (address_cells + cell) * 4U);
 
 	/* Hands the size to the caller. */
 	*size = number;
@@ -1171,7 +698,7 @@ dtb_record_property(
 
 	/* Keeps the value in the slot of its name; other properties say nothing the firmware needs. */
 	for (slot = 0; slot < DTB_SLOT_COUNT; slot++) {
-		same = dtb_name_is(name, dtb_property_names[slot]);
+		same = zbl_fdt_name_is(name, dtb_property_names[slot]);
 		if (same) {
 			node->properties[slot].value = value;
 			node->properties[slot].length = length;
@@ -1206,9 +733,9 @@ dtb_evaluate(
 	if (node->name_is_cpus) {
 		timebase = 0;
 		if (node->properties[DTB_SLOT_TIMEBASE].value != NULL && node->properties[DTB_SLOT_TIMEBASE].length == 4U)
-			timebase = dtb_be32(node->properties[DTB_SLOT_TIMEBASE].value);
+			timebase = zbl_fdt_be32(node->properties[DTB_SLOT_TIMEBASE].value);
 		else if (node->properties[DTB_SLOT_TIMEBASE].value != NULL && node->properties[DTB_SLOT_TIMEBASE].length == 8U)
-			timebase = dtb_be64(node->properties[DTB_SLOT_TIMEBASE].value);
+			timebase = zbl_fdt_be64(node->properties[DTB_SLOT_TIMEBASE].value);
 
 		/* Keeps it when it fits. */
 		if (timebase <= 0xffffffffULL)
@@ -1257,7 +784,7 @@ dtb_evaluate_cpu(
 	/* Only a node that calls itself a cpu is one. */
 	is_cpu = 0;
 	if (node->properties[DTB_SLOT_DEVICE_TYPE].value != NULL && node->properties[DTB_SLOT_DEVICE_TYPE].length == 4U)
-		is_cpu = dtb_name_is((const char *)node->properties[DTB_SLOT_DEVICE_TYPE].value, "cpu");
+		is_cpu = zbl_fdt_name_is((const char *)node->properties[DTB_SLOT_DEVICE_TYPE].value, "cpu");
 
 	/* A disabled processor is not counted either. */
 	enabled = dtb_enabled(node);
@@ -1275,13 +802,13 @@ dtb_evaluate_cpu(
 	/* A spin-table hart waits for the address at its release address. */
 	spin_table = 0;
 	if (node->properties[DTB_SLOT_ENABLE_METHOD].value != NULL && node->properties[DTB_SLOT_ENABLE_METHOD].length == 11U)
-		spin_table = dtb_name_is((const char *)node->properties[DTB_SLOT_ENABLE_METHOD].value, "spin-table");
+		spin_table = zbl_fdt_name_is((const char *)node->properties[DTB_SLOT_ENABLE_METHOD].value, "spin-table");
 
 	/* Keeps its release address, a 64-bit value. */
 	if (spin_table &&
 	    node->properties[DTB_SLOT_RELEASE_ADDRESS].value != NULL &&
 	    node->properties[DTB_SLOT_RELEASE_ADDRESS].length == 8U)
-		machine->release_address[hart] = dtb_be64(node->properties[DTB_SLOT_RELEASE_ADDRESS].value);
+		machine->release_address[hart] = zbl_fdt_be64(node->properties[DTB_SLOT_RELEASE_ADDRESS].value);
 
 	/* Succeeded: the hart is counted. */
 	return SBI_DTB_OK;
@@ -1319,7 +846,7 @@ dtb_evaluate_device(
 	/* The memory that holds the firmware, from whichever bank node has it. */
 	memory = 0;
 	if (node->properties[DTB_SLOT_DEVICE_TYPE].value != NULL && node->properties[DTB_SLOT_DEVICE_TYPE].length == 7U)
-		memory = dtb_name_is((const char *)node->properties[DTB_SLOT_DEVICE_TYPE].value, "memory");
+		memory = zbl_fdt_name_is((const char *)node->properties[DTB_SLOT_DEVICE_TYPE].value, "memory");
 
 	/* A memory node holds no device. */
 	if (memory) {
@@ -1346,7 +873,7 @@ dtb_evaluate_device(
 	uart = dtb_compatible(node, "ns16550a");
 	console = 0;
 	if (dtb_console_path[0] != '\0')
-		console = dtb_name_is(dtb_path, dtb_console_path);
+		console = zbl_fdt_name_is(dtb_path.text, dtb_console_path);
 
 	/* A console that is no 16550 is not touched as one. */
 	if (console && !uart) {
@@ -1414,7 +941,7 @@ dtb_evaluate_device(
 	if (sysregs) {
 		machine->sysregs_base = base;
 		if (node->properties[DTB_SLOT_RESET_VECTOR].value != NULL && node->properties[DTB_SLOT_RESET_VECTOR].length == 8U)
-			machine->reset_vector = dtb_be64(node->properties[DTB_SLOT_RESET_VECTOR].value);
+			machine->reset_vector = zbl_fdt_be64(node->properties[DTB_SLOT_RESET_VECTOR].value);
 	}
 
 	/* Succeeded: the node is recorded. */
@@ -1429,7 +956,6 @@ dtb_clear_node(
 	uint32_t slot;
 
 	/* The cell counts its children get unless it says otherwise. */
-	node->path_length = 0;
 	node->address_cells = DTB_ADDRESS_CELLS_DEFAULT;
 	node->size_cells = DTB_SIZE_CELLS_DEFAULT;
 	node->translatable = 0;

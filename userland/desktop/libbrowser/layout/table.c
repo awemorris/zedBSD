@@ -118,7 +118,10 @@ static int table_span(const struct layout_box *cell, const char *name);
 static int table_measure(struct layout_tree *tree, struct layout_box *box, struct table_state *state);
 static int table_cell_widths(struct layout_tree *tree, struct layout_box *cell, layout_unit containing, layout_unit *least, layout_unit *most, int *fixed, float *percent);
 static layout_unit table_wanted(const struct table_state *state, layout_unit spacing, layout_unit sum_most);
-static void table_spread(layout_unit *widths, const int *fixed, int first, int span, layout_unit spacing, layout_unit wanted);
+static int table_compare_spans(const void *left, const void *right);
+static void table_spread_percent(struct table_state *state, int first, int span, float percent);
+static void table_spread_min(struct table_state *state, int first, int span, layout_unit wanted);
+static void table_spread_max(struct table_state *state, int first, int span, layout_unit wanted);
 static int table_given(const struct layout_table_column *item, struct css_length *width);
 static void table_auto_widths(struct layout_box *box, struct table_state *state);
 static void table_columns(struct table_state *state, layout_unit room);
@@ -154,8 +157,12 @@ layout_table(
 	layout_unit containing;
 	layout_unit cursor;
 	layout_unit captions;
+	layout_unit top_captions;
+	layout_unit bottom_captions;
+	layout_unit outer_width;
 	layout_unit rows_start;
 	layout_unit caption_least;
+	layout_unit frame;
 	layout_unit least;
 	layout_unit total;
 	layout_unit sizing;
@@ -244,7 +251,7 @@ layout_table(
 			sum_most += state.most[column];
 		}
 
-		/* The widest caption's narrowest width: the table is at least as wide. */
+		/* The widest caption's narrowest width: the table's border box is at least as wide. */
 		caption_least = 0;
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
@@ -258,6 +265,13 @@ layout_table(
 			if (least > caption_least)
 				caption_least = least;
 		}
+
+		/* Converts the caption minimum from border-box width to table content width. */
+		frame = table_frame(box);
+		if (caption_least > frame)
+			caption_least -= frame;
+		else
+			caption_least = 0;
 
 		/* An auto table is as wide as it wants (at most the room), and never narrower than its columns' least or its captions'. */
 		box->grid_content = table_wanted(&state, spacing, sum_most);
@@ -296,23 +310,24 @@ layout_table(
 		table_columns(&state, used - spacing);
 	}
 
-	/* The captions above the rows (those of caption-side: bottom are laid out for their height, and placed below the rows). */
+	/* Captions span the table's border box and sit outside its border and padding. */
+	outer_width = used + table_frame(box);
 	cursor = 0;
 	captions = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
 			continue;
-		error = layout_block(tree, child, used);
+		error = layout_block(tree, child, outer_width);
 		if (error != 0)
 			break;
 		captions += child->margin[CSS_TOP] + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
-		if (child->style->caption_side != 0) {
+		if (child->style->caption_side != 0)
 			continue;
-		}
-		child->x = child->margin[CSS_LEFT];
-		child->y = cursor + child->margin[CSS_TOP];
-		cursor = child->y + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
+		child->x = child->margin[CSS_LEFT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT];
+		child->y = cursor + child->margin[CSS_TOP] - box->border[CSS_TOP] - box->padding[CSS_TOP];
+		cursor += child->margin[CSS_TOP] + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
 	}
+	top_captions = cursor;
 
 	/* A height of the table is the least its rows fill: the rows share what the captions leave. */
 	total = -1;
@@ -338,16 +353,20 @@ layout_table(
 		cursor = rows_start + total;
 	table_place_groups(box, state.edge_x, used, cursor);
 
-	/* The captions below the rows. */
+	/* The captions below the table's bottom border and padding. */
+	bottom_captions = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION || child->style->caption_side == 0)
 			continue;
-		child->x = child->margin[CSS_LEFT];
-		child->y = cursor + child->margin[CSS_TOP];
-		cursor = child->y + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
+		child->x = child->margin[CSS_LEFT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT];
+		child->y = cursor + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] + child->margin[CSS_TOP];
+		cursor += child->margin[CSS_TOP] + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
+		bottom_captions += child->margin[CSS_TOP] + table_frame_down(child) + child->height + child->margin[CSS_BOTTOM];
 	}
 
 	/* Succeeded: the table is as tall as its captions, rows and spacing. */
+	box->table_caption_top = top_captions;
+	box->table_caption_bottom = bottom_captions;
 	box->height = cursor;
 	return 0;
 }
@@ -674,8 +693,9 @@ table_span(
 /*
  * Measures each column's narrowest and widest: the one-column cells'
  * min-content and max-content widths (a width of its own in pixels counts
- * as both, and fixes the column), then the spanning cells widening their
- * columns equally.
+ * as both, and fixes the column), then the spanning cells in order of
+ * increasing span distributing percentage widths and excess min/max widths
+ * across their columns in proportion to each column's max-content width.
  */
 static int
 table_measure(
@@ -684,60 +704,99 @@ table_measure(
 	struct table_state *state)
 {
 	struct table_cell *cell;
+	struct table_cell **spans;
+	size_t span_count;
+	size_t index;
+	size_t pos;
 	layout_unit narrow;
 	layout_unit wide;
-	size_t index;
 	float percent;
 	int column;
 	int fixed;
-	int pass;
 	int error;
 
-	/* The one-column cells first, then the spanning ones. */
-	for (pass = 0; pass < 2; pass++) {
-		for (index = 0; index < state->cells.count; index++) {
-			cell = wb_vector_at(&state->cells, index);
-			if (pass == 0 && cell->span != 1)
-				continue;
-			if (pass == 1 && cell->span == 1)
-				continue;
-			if (cell->column + cell->span > state->columns)
-				continue;
-
-			/* The cell's two widths. */
-			error = table_cell_widths(tree, cell->box, box->width, &narrow, &wide, &fixed, &percent);
-			if (error != 0)
-				return error;
-
-			/*
-			 * One column takes them (a column of a width in pixels is at most
-			 * the widest of those widths, at least its narrowest); spanned
-			 * columns widen to hold them.
-			 */
-			column = cell->column;
-			if (cell->span == 1) {
-				if (narrow > state->least[column])
-					state->least[column] = narrow;
-				if (fixed && (!state->fixed[column] || wide > state->most[column]))
-					state->most[column] = wide;
-				else if (!fixed && !state->fixed[column] && wide > state->most[column])
-					state->most[column] = wide;
-				if (fixed)
-					state->fixed[column] = 1;
-				if (percent > state->percent[column])
-					state->percent[column] = percent;
-			} else {
-				table_spread(state->least, state->fixed, column, cell->span, state->across, narrow);
-				table_spread(state->most, state->fixed, column, cell->span, state->across, wide);
-			}
+	/* Measures every one-column cell first to establish each column's base widths. */
+	span_count = 0;
+	for (index = 0; index < state->cells.count; index++) {
+		cell = wb_vector_at(&state->cells, index);
+		if (cell->column + cell->span > state->columns)
+			continue;
+		if (cell->span != 1) {
+			span_count++;
+			continue;
 		}
+
+		/* Measures the one-column cell's min-content, max-content, fixed and percentage widths. */
+		error = table_cell_widths(tree, cell->box, box->width, &narrow, &wide, &fixed, &percent);
+		if (error != 0)
+			return error;
+
+		/* Updates the column's constraints from this cell. */
+		column = cell->column;
+		if (narrow > state->least[column])
+			state->least[column] = narrow;
+		if (fixed && (!state->fixed[column] || wide > state->most[column]))
+			state->most[column] = wide;
+		else if (!fixed && !state->fixed[column] && wide > state->most[column])
+			state->most[column] = wide;
+		if (fixed)
+			state->fixed[column] = 1;
+		if (percent > state->percent[column])
+			state->percent[column] = percent;
 	}
 
-	/* No column is wider at its least than at its most. */
+	/* Ensures no column is wider at its least than at its most before spanning cells run. */
 	for (column = 0; column < state->columns; column++) {
 		if (state->most[column] < state->least[column])
 			state->most[column] = state->least[column];
 	}
+
+	/* Returns immediately when the table has no spanning cells. */
+	if (span_count == 0U)
+		return 0;
+
+	/* Collects the spanning cells so they can be ordered by span length. */
+	spans = malloc(span_count * sizeof(*spans));
+	if (spans == NULL)
+		return ENOMEM;
+
+	pos = 0;
+	for (index = 0; index < state->cells.count; index++) {
+		cell = wb_vector_at(&state->cells, index);
+		if (cell->span == 1 || cell->column + cell->span > state->columns)
+			continue;
+		spans[pos] = cell;
+		pos++;
+	}
+
+	/* The shorter spans first, those of one length in the document's order. */
+	qsort(spans, span_count, sizeof(*spans), table_compare_spans);
+
+	/* Distributes each spanning cell's percentage, min-content and max-content widths across its columns. */
+	for (index = 0; index < span_count; index++) {
+		cell = spans[index];
+		error = table_cell_widths(tree, cell->box, box->width, &narrow, &wide, &fixed, &percent);
+		if (error != 0) {
+			free(spans);
+			return error;
+		}
+
+		/* Applies percentage width, then excess min-content and max-content widths. */
+		column = cell->column;
+		if (percent > 0.0f)
+			table_spread_percent(state, column, cell->span, percent);
+		table_spread_min(state, column, cell->span, narrow);
+		table_spread_max(state, column, cell->span, wide);
+
+		/* Keeps each spanned column's max-content width at least its min-content width. */
+		for (pos = (size_t)column; pos < (size_t)(column + cell->span); pos++) {
+			if (state->most[pos] < state->least[pos])
+				state->most[pos] = state->least[pos];
+		}
+	}
+
+	/* Releases the temporary span order array. */
+	free(spans);
 
 	/* Succeeded: the columns are measured. */
 	return 0;
@@ -790,6 +849,15 @@ table_cell_widths(
 		return error;
 	*least = content + frame;
 
+	/* A minimum width in pixels raises the narrowest width (and the widest via the clamp below). */
+	if (style->min_width.unit == CSS_UNIT_PX) {
+		content = layout_from_px(style->min_width.value);
+		if (cell->style->box_sizing != CSS_BOX_SIZING_BORDER)
+			content += frame;
+		if (content > *least)
+			*least = content;
+	}
+
 	/* A width of its own in pixels is both (at least the narrowest). */
 	if (width.unit == CSS_UNIT_PX) {
 		content = layout_from_px(width.value);
@@ -816,44 +884,335 @@ table_cell_widths(
 	return 0;
 }
 
+/* Orders two spanning cells (pointers into the table's cells) by their spans, then as they are in the document. */
+static int
+table_compare_spans(
+	const void *left,
+	const void *right)
+{
+	const struct table_cell *first;
+	const struct table_cell *second;
+
+	/* The spans, then the places in the vector. */
+	first = *(struct table_cell *const *)left;
+	second = *(struct table_cell *const *)right;
+	if (first->span != second->span)
+		return first->span < second->span ? -1 : 1;
+	if (first == second)
+		return 0;
+	return first < second ? -1 : 1;
+}
+
 /*
- * Widens spanned columns equally so that they and the spacing between them
- * hold a width: those of no width in pixels, else all of them.
+ * Distributes a spanning cell's excess percentage width across the
+ * non-percentage columns in its span in proportion to their max-content
+ * widths (or equally when none has a positive max-content width).
  */
 static void
-table_spread(
-	layout_unit *widths,
-	const int *fixed,
+table_spread_percent(
+	struct table_state *state,
 	int first,
 	int span,
-	layout_unit spacing,
+	float percent)
+{
+	layout_unit sum_most;
+	float existing;
+	float remaining;
+	int non_percent;
+	int column;
+
+	/* Sums existing percentages and max-content widths of non-percentage columns in the span. */
+	existing = 0.0f;
+	sum_most = 0;
+	non_percent = 0;
+	for (column = first; column < first + span; column++) {
+		if (state->percent[column] > 0.0f) {
+			existing += state->percent[column];
+		} else {
+			sum_most += state->most[column];
+			non_percent++;
+		}
+	}
+
+	/* Stops when existing percentages already cover the cell or no column can receive the remainder. */
+	remaining = percent - existing;
+	if (remaining <= 0.0f || non_percent == 0)
+		return;
+
+	/* Assigns each non-percentage column its share of the remaining percentage. */
+	for (column = first; column < first + span; column++) {
+		if (state->percent[column] > 0.0f)
+			continue;
+		if (sum_most > 0) {
+			state->percent[column] = remaining * (float)state->most[column] / (float)sum_most;
+		} else {
+			state->percent[column] = remaining / (float)non_percent;
+		}
+	}
+}
+
+/*
+ * Distributes a spanning cell's excess min-content width across its columns:
+ * first reducing excess by what spanned percentage columns will absorb when
+ * non-percentage columns are present, then growing each column's min-content
+ * toward its max-content width before expanding beyond max-content in
+ * proportion to max-content width (unconstrained columns first, then fixed,
+ * then all spanned columns).
+ */
+static void
+table_spread_min(
+	struct table_state *state,
+	int first,
+	int span,
 	layout_unit wanted)
 {
+	layout_unit spacing;
 	layout_unit have;
+	layout_unit excess;
+	layout_unit pct_have;
+	layout_unit pct_need;
+	layout_unit room;
+	layout_unit give;
+	layout_unit given;
 	layout_unit share;
+	layout_unit weight_sum;
+	float pct_sum;
+	int auto_count;
+	int fixed_count;
+	int target_kind;
+	int target_count;
+	int last;
 	int column;
-	int count;
-	int all;
+	int pass;
 
-	/* What the columns hold now, and how many take what is missing. */
-	have = spacing * (layout_unit)(span - 1);
-	count = 0;
+	/* Computes current min-content coverage and classifies the spanned columns. */
+	spacing = state->across * (layout_unit)(span - 1);
+	have = spacing;
+	pct_have = 0;
+	pct_sum = 0.0f;
+	auto_count = 0;
+	fixed_count = 0;
 	for (column = first; column < first + span; column++) {
-		have += widths[column];
-		if (!fixed[column])
-			count++;
+		have += state->least[column];
+		if (state->percent[column] > 0.0f) {
+			pct_have += state->least[column];
+			pct_sum += state->percent[column];
+		} else if (state->fixed[column]) {
+			fixed_count++;
+		} else {
+			auto_count++;
+		}
 	}
+
+	/* Returns when the spanned columns already hold the spanning cell's min-content width. */
 	if (have >= wanted)
 		return;
-	all = count == 0;
-	if (all)
-		count = span;
+	excess = wanted - have;
 
-	/* Each takes an equal part of what is missing. */
-	share = (wanted - have + count - 1) / count;
+	/* Subtracts the extra width that percentage columns will take when non-percentage columns exist. */
+	if (pct_sum > 0.0f && (auto_count > 0 || fixed_count > 0)) {
+		if (pct_sum > 1.0f)
+			pct_sum = 1.0f;
+		pct_need = (layout_unit)((float)(wanted - spacing) * pct_sum);
+		if (pct_need > pct_have)
+			excess -= pct_need - pct_have;
+		if (excess <= 0)
+			return;
+	}
+
+	/* First grows min-content up to max-content without inflating column max-content widths (auto, then fixed). */
+	for (pass = 0; pass < 2 && excess > 0; pass++) {
+		room = 0;
+		last = -1;
+		for (column = first; column < first + span; column++) {
+			if (state->percent[column] > 0.0f)
+				continue;
+			if (pass == 0 && state->fixed[column])
+				continue;
+			if (pass == 1 && !state->fixed[column])
+				continue;
+			if (state->most[column] > state->least[column]) {
+				room += state->most[column] - state->least[column];
+				last = column;
+			}
+		}
+		if (room <= 0)
+			continue;
+
+		/* Distributes up to the available min-to-max slack proportionally. */
+		give = excess < room ? excess : room;
+		given = 0;
+		for (column = first; column < first + span; column++) {
+			if (state->percent[column] > 0.0f)
+				continue;
+			if (pass == 0 && state->fixed[column])
+				continue;
+			if (pass == 1 && !state->fixed[column])
+				continue;
+			if (state->most[column] <= state->least[column])
+				continue;
+			if (column == last) {
+				share = give - given;
+			} else {
+				share = (layout_unit)((float)give * (float)(state->most[column] - state->least[column]) / (float)room);
+			}
+			state->least[column] += share;
+			given += share;
+		}
+		excess -= give;
+	}
+
+	/* Stops when min-to-max slack absorbed all excess. */
+	if (excess <= 0)
+		return;
+
+	/* Selects the priority group for remaining excess: auto, else fixed, else all columns. */
+	if (auto_count > 0) {
+		target_kind = 0;
+		target_count = auto_count;
+	} else if (fixed_count > 0) {
+		target_kind = 1;
+		target_count = fixed_count;
+	} else {
+		target_kind = 2;
+		target_count = span;
+	}
+
+	/* Sums max-content weights for the selected group. */
+	weight_sum = 0;
+	last = first;
 	for (column = first; column < first + span; column++) {
-		if (all || !fixed[column])
-			widths[column] += share;
+		if (target_kind == 0 && (state->percent[column] > 0.0f || state->fixed[column]))
+			continue;
+		if (target_kind == 1 && (state->percent[column] > 0.0f || !state->fixed[column]))
+			continue;
+		weight_sum += state->most[column];
+		last = column;
+	}
+
+	/* Distributes remaining excess proportionally to max-content width (or equally when all are zero). */
+	given = 0;
+	for (column = first; column < first + span; column++) {
+		if (target_kind == 0 && (state->percent[column] > 0.0f || state->fixed[column]))
+			continue;
+		if (target_kind == 1 && (state->percent[column] > 0.0f || !state->fixed[column]))
+			continue;
+		if (column == last) {
+			share = excess - given;
+		} else if (weight_sum > 0) {
+			share = (layout_unit)((float)excess * (float)state->most[column] / (float)weight_sum);
+		} else {
+			share = excess / target_count;
+		}
+		state->least[column] += share;
+		given += share;
+	}
+}
+
+/*
+ * Distributes a spanning cell's excess max-content width across its columns
+ * in proportion to their max-content widths (unconstrained columns first,
+ * then fixed, then all spanned columns), accounting for percentage columns
+ * when non-percentage columns are present.
+ */
+static void
+table_spread_max(
+	struct table_state *state,
+	int first,
+	int span,
+	layout_unit wanted)
+{
+	layout_unit spacing;
+	layout_unit have;
+	layout_unit excess;
+	layout_unit pct_have;
+	layout_unit pct_need;
+	layout_unit weight_sum;
+	layout_unit given;
+	layout_unit share;
+	float pct_sum;
+	int auto_count;
+	int fixed_count;
+	int target_kind;
+	int target_count;
+	int last;
+	int column;
+
+	/* Computes current max-content coverage and classifies the spanned columns. */
+	spacing = state->across * (layout_unit)(span - 1);
+	have = spacing;
+	pct_have = 0;
+	pct_sum = 0.0f;
+	auto_count = 0;
+	fixed_count = 0;
+	for (column = first; column < first + span; column++) {
+		have += state->most[column];
+		if (state->percent[column] > 0.0f) {
+			pct_have += state->most[column];
+			pct_sum += state->percent[column];
+		} else if (state->fixed[column]) {
+			fixed_count++;
+		} else {
+			auto_count++;
+		}
+	}
+
+	/* Returns when the spanned columns already hold the spanning cell's max-content width. */
+	if (have >= wanted)
+		return;
+	excess = wanted - have;
+
+	/* Subtracts the extra width that percentage columns will take when non-percentage columns exist. */
+	if (pct_sum > 0.0f && (auto_count > 0 || fixed_count > 0)) {
+		if (pct_sum > 1.0f)
+			pct_sum = 1.0f;
+		pct_need = (layout_unit)((float)(wanted - spacing) * pct_sum);
+		if (pct_need > pct_have)
+			excess -= pct_need - pct_have;
+		if (excess <= 0)
+			return;
+	}
+
+	/* Selects the priority group: auto, else fixed, else all columns. */
+	if (auto_count > 0) {
+		target_kind = 0;
+		target_count = auto_count;
+	} else if (fixed_count > 0) {
+		target_kind = 1;
+		target_count = fixed_count;
+	} else {
+		target_kind = 2;
+		target_count = span;
+	}
+
+	/* Sums max-content weights for the selected group. */
+	weight_sum = 0;
+	last = first;
+	for (column = first; column < first + span; column++) {
+		if (target_kind == 0 && (state->percent[column] > 0.0f || state->fixed[column]))
+			continue;
+		if (target_kind == 1 && (state->percent[column] > 0.0f || !state->fixed[column]))
+			continue;
+		weight_sum += state->most[column];
+		last = column;
+	}
+
+	/* Distributes excess max-content width proportionally to max-content width (or equally when all are zero). */
+	given = 0;
+	for (column = first; column < first + span; column++) {
+		if (target_kind == 0 && (state->percent[column] > 0.0f || state->fixed[column]))
+			continue;
+		if (target_kind == 1 && (state->percent[column] > 0.0f || !state->fixed[column]))
+			continue;
+		if (column == last) {
+			share = excess - given;
+		} else if (weight_sum > 0) {
+			share = (layout_unit)((float)excess * (float)state->most[column] / (float)weight_sum);
+		} else {
+			share = excess / target_count;
+		}
+		state->most[column] += share;
+		given += share;
 	}
 }
 

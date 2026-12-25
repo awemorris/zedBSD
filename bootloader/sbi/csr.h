@@ -35,6 +35,7 @@
 #define SBI_CSR_MIE			0x304
 #define SBI_CSR_MTVEC			0x305
 #define SBI_CSR_MCOUNTEREN		0x306
+#define SBI_CSR_MENVCFG			0x30a
 #define SBI_CSR_MSCRATCH		0x340
 #define SBI_CSR_MEPC			0x341
 #define SBI_CSR_MCAUSE			0x342
@@ -42,6 +43,7 @@
 #define SBI_CSR_MIP			0x344
 #define SBI_CSR_PMPCFG0			0x3a0
 #define SBI_CSR_PMPADDR0		0x3b0
+#define SBI_CSR_PMPADDR1		0x3b1
 #define SBI_CSR_TIME			0xc01
 #define SBI_CSR_MVENDORID		0xf11
 #define SBI_CSR_MARCHID			0xf12
@@ -125,11 +127,31 @@
 /*
  * A PMP entry that covers every address with read, write and execute: the
  * address register all ones and the configuration NAPOT with R, W and X.
+ * The pair of entries puts before it an entry of NAPOT with no permission;
+ * the entry with the lower number wins, and machine mode passes both, as
+ * neither is locked.
  *
  * Values referenced: Privileged Architecture 1.12, section 3.7.1 (the
- * pmpcfg fields and the NAPOT encoding).
+ * pmpcfg fields, the NAPOT encoding and the priority of the entries).
  */
 #define SBI_PMPCFG_ALL			0x1f
+#define SBI_PMPCFG_CLOSED_THEN_ALL	0x1f18
+#define SBI_PMPCFG_PAIR_MASK		0xffff
+
+/*
+ * The cache-block fields of menvcfg: the value of CBIE that makes cbo.inval
+ * below machine mode a flush, and CBCFE, which lets cbo.clean and cbo.flush
+ * run there.
+ *
+ * Values referenced: RISC-V Base Cache Management Operation ISA Extensions
+ * 1.0, section 2.5 (the envcfg controls).
+ */
+#define SBI_ENVCFG_CBIE_MASK		0x30
+#define SBI_ENVCFG_CBIE_FLUSH		0x10
+#define SBI_ENVCFG_CBCFE		0x40
+
+/* The bits of an address space identifier in Sv39. */
+#define SBI_SATP_ASID_MASK		0xffff
 
 /*
  * The satp fields and the Sv39 page table.
