@@ -2804,7 +2804,7 @@ images_fetch_as(
 		error = net_http_fetch_send(page_cookies(page), image->location, with, &response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0 && image->timing_own)
-			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&response.url), response.status,
+			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&response.url), response.origin_changes, response.status,
 			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
 			    response.content_type.length, response.body.length, begun, 0);
 
@@ -2830,7 +2830,7 @@ images_fetch_as(
 		begun = wb_stats_now_us();
 		error = page_fetch(page_cookies(page), page->base, image->location, &bytes, &final);
 		if (error == 0 && image->timing_own && !blob && strncmp(image->location, "data:", 5U) != 0)
-			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&final), 200, NULL, 0, NULL, 0, bytes.length, begun, 0);
+			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&final), 0, 200, NULL, 0, NULL, 0, bytes.length, begun, 0);
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
@@ -3824,7 +3824,7 @@ images_arrived(
 	error = net_request_error(request);
 	response = net_request_response(request);
 	if (image->timing_own)
-		page_resource_timing_request(image->page, image->initiator, image->location, request, 0);
+		page_resource_timing_request(image->page, image->initiator, image->location, 0, request, 0);
 
 	/* A governed picture whose redirects went elsewhere is judged by where they went, or were stopped. */
 	if (image->governed != 0) {

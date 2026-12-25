@@ -1111,6 +1111,7 @@ page_resource_timing(
 	const char *initiator,
 	const char *location,
 	const char *final_url,
+	int origin_changes,
 	int status,
 	const char *headers,
 	size_t headers_length,
@@ -1132,8 +1133,10 @@ page_resource_timing(
 	resource.initiator = initiator;
 	resource.render_blocking = blocking;
 
-	/* The page's own origin sees all; another's only what its response lets it. */
-	resource.timing_allowed = page_url_own_origin(page, location);
+	/* The page's own origin sees all; another's, and a fetch that went by way of another, only what its response lets it. */
+	resource.timing_allowed = 0;
+	if (origin_changes == 0)
+		resource.timing_allowed = page_url_own_origin(page, location);
 	if (resource.timing_allowed && final_url != NULL && final_url[0] != '\0')
 		resource.timing_allowed = page_url_own_origin(page, final_url);
 	if (!resource.timing_allowed)
@@ -1201,11 +1204,13 @@ page_resource_timing_request(
 	struct page *page,
 	const char *initiator,
 	const char *location,
+	int crossed,
 	struct net_request *request,
 	int blocking)
 {
 	const struct net_response *response;
 	struct net_timing timing;
+	int origin_changes;
 
 	/* Only a response is recorded. */
 	if (request == NULL || net_request_error(request) != 0)
@@ -1214,7 +1219,12 @@ page_resource_timing_request(
 	if (response == NULL)
 		return;
 	net_request_timing(request, &timing);
-	page_resource_timing(page, initiator, location, wb_buffer_string(&response->url), response->status,
+
+	/* A fetch made hop by hop has left its origin before this request (crossed), which the response does not count. */
+	origin_changes = response->origin_changes;
+	if (crossed)
+		origin_changes++;
+	page_resource_timing(page, initiator, location, wb_buffer_string(&response->url), origin_changes, response->status,
 	    (const char *)response->headers.data, response->headers.length,
 	    (const char *)response->content_type.data, response->content_type.length,
 	    response->body.length, &timing, blocking);
@@ -1230,6 +1240,7 @@ page_resource_timing_sync(
 	const char *initiator,
 	const char *location,
 	const char *final_url,
+	int origin_changes,
 	int status,
 	const char *headers,
 	size_t headers_length,
@@ -1246,7 +1257,7 @@ page_resource_timing_sync(
 	timing.begun_us = begun_us;
 	timing.finished_us = wb_stats_now_us();
 	timing.protocol = 1;
-	page_resource_timing(page, initiator, location, final_url, status, headers, headers_length, mime, mime_length, body_length, &timing, blocking);
+	page_resource_timing(page, initiator, location, final_url, origin_changes, status, headers, headers_length, mime, mime_length, body_length, &timing, blocking);
 }
 
 /*

@@ -8872,7 +8872,7 @@ view_prefetch_record(
 	initiator = "link";
 	if (script->late != PAGE_SCAN_PRELOAD && script->kind == NET_FETCH_SCRIPT)
 		initiator = "script";
-	page_resource_timing(page, initiator, script->location, script->final_url, script->status, (const char *)script->headers.data,
+	page_resource_timing(page, initiator, script->location, script->final_url, script->origin_changes, script->status, (const char *)script->headers.data,
 	    script->headers.length, (const char *)script->mime.data, script->mime.length, script->bytes.length, &script->timing, script->late == 0);
 }
 

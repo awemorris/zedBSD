@@ -1488,7 +1488,7 @@ sheets_external(
 		error = net_http_fetch_send(page_cookies(page), entry->location, with, &response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0 && (entry->window == NULL || entry->window == page->window))
-			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&response.url), response.status,
+			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&response.url), response.origin_changes, response.status,
 			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
 			    response.content_type.length, response.body.length, begun, entry->blocking);
 		if (error == 0)
@@ -1522,7 +1522,7 @@ sheets_external(
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, &final_url);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0 && (entry->window == NULL || entry->window == page->window))
-			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 200,
+			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 0, 200,
 			    NULL, 0, NULL, 0, bytes.length, begun, entry->blocking);
 		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, 0, NULL, 0);
 		wb_buffer_release(&final_url);
@@ -1899,7 +1899,7 @@ sheets_arrived(
 
 	/* The page's own document sees the fetch in its resource timeline (a frame's sheet is its frame's). */
 	if (entry->top || entry->preload)
-		page_resource_timing_request(entry->page, entry->initiator, entry->location, request, entry->blocking);
+		page_resource_timing_request(entry->page, entry->initiator, entry->location, 0, request, entry->blocking);
 
 	/* Where it came from is kept before its rules can be seen. */
 	sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,

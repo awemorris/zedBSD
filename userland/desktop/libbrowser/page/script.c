@@ -4141,7 +4141,7 @@ script_fetch_arrived(
 
 	/* The last response of the request is a resource of the page's own document. */
 	if (entry->timing_own)
-		page_resource_timing_request(entry->page, "fetch", entry->hop.first, request, 0);
+		page_resource_timing_request(entry->page, "fetch", entry->hop.first, entry->hop.tainted, request, 0);
 	response_status = 0;
 	response_url = NULL;
 	headers = "";
@@ -5736,7 +5736,7 @@ script_prepare_external(
 				error = EPERM;
 		}
 		if (error == 0 && remote && window == page->window)
-			page_resource_timing_sync(page, "script", entry->location, wb_buffer_string(&final), status, NULL, 0,
+			page_resource_timing_sync(page, "script", entry->location, wb_buffer_string(&final), entry->origin_changes, status, NULL, 0,
 			    (const char *)content_type.data, content_type.length, bytes.length, begun,
 			    dom_attribute_ascii(script, "async") == NULL && dom_attribute_ascii(script, "defer") == NULL);
 		if (error == 0 && (status < 200 || status > 299))
@@ -6190,7 +6190,7 @@ script_arrived(
 
 	/* A script of the page's own document is a resource of it; one the parser waits for blocks rendering. */
 	if (script_entry_window(entry) == entry->page->window)
-		page_resource_timing_request(entry->page, "script", entry->location, request,
+		page_resource_timing_request(entry->page, "script", entry->location, 0, request,
 		    !entry->delays_load && dom_attribute_ascii(entry->element, "async") == NULL && dom_attribute_ascii(entry->element, "defer") == NULL);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
