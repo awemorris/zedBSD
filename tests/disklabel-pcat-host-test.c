@@ -279,10 +279,12 @@ main(void)
 	unreadable = 1U;
 	expect("GPT with an unreadable primary header", 1, "2048 4096");
 
-	/* A GPT header at block 1 without the EE entry is still refused. */
+	/* A new MBR in block 0 alone: the old header and entries stay behind it. */
 	make_gpt();
+	memset(image, 0, BLOCK);
 	mbr_entry(0U, 0x0cU, 2048U, 4096U);
-	expect("GPT header without the EE entry", -EINVAL, "");
+	mbr_entry(1U, 0x83U, 6144U, 2048U);
+	expect("MBR over an old GPT header at block 1", 4, mbr_blocks);
 
 	if (failures != 0U) {
 		printf("disklabel-pcat: FAIL (%u)\n", failures);

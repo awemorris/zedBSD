@@ -10,7 +10,6 @@
  */
 
 #include <drivers/disklabel/disklabel.h>
-#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 #include <drivers/kapi/kmem.h>
@@ -39,7 +38,6 @@ pcat_auto_scan(
 	uint8_t *block;
 	unsigned slot;
 	int has_protective = 0;
-	int has_gpt_signature = 0;
 	int error;
 
 	(void)scheme;
@@ -93,33 +91,13 @@ pcat_auto_scan(
 		return function_result;
 	}
 
-	/* Checks the disk read result. */
-	if (disk->d_block_count <= 1U || disk_read(disk, 1U, 1U, block) != 0) {
-		error = -EIO;
-		goto out;
-	}
-
-	/* Handles the memcmp condition. */
-	if (kern_memcmp(block, "EFI PART", 8U) == 0)
-		has_gpt_signature = 1;
-
 	kern_free(block);
 
 	/*
-	 * A GPT header at block 1 is GPT evidence even without an EE entry.
-	 * Once selected, strict GPT rejection is final and must never fall back
-	 * to legacy MBR.  The last block is not looked at: a disk that held a
-	 * GPT before keeps its backup header there under a new MBR.
+	 * Without an EE entry the disk is not GPT, whatever its other blocks
+	 * hold: a disk that held a GPT before keeps the old headers under a
+	 * new MBR.
 	 */
-	if (has_gpt_signature) {
-		/* Computes the function result. */
-		function_result = drv_partition_scheme_gpt.scan(
-			&drv_partition_scheme_gpt, disk, entries, capacity);
-
-		/* Returns the computed result. */
-		return function_result;
-	}
-
 	/* Computes the function result. */
 	function_result = drv_partition_scheme_mbr.scan(
 		&drv_partition_scheme_mbr, disk, entries, capacity);
