@@ -7591,15 +7591,20 @@ list_control(
 		height = bottom - top;
 	}
 
+	/* Outer box shadows go under the control box. */
+	list_shadows(walk, box, 0);
+
 	/* A checkbox or a radio button is drawn as the platform draws one. */
 	if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
 		list_check(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
 	/* So is a slider, in place of its own background and borders. */
 	if (box->control == DOM_CONTROL_RANGE && box->style->appearance != CSS_APPEARANCE_NONE) {
 		list_range_clipped(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
@@ -7623,6 +7628,9 @@ list_control(
 	area.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	area.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
 	list_background_image(walk, box, &area, &painting, NULL);
+
+	/* Inset box shadows go over the background and under the borders and text. */
+	list_inset_shadows(walk, box, 0);
 
 	/* The platform's one pixel frame, or the style's borders. */
 	native = list_control_native(box);
