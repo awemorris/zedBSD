@@ -81,6 +81,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/opt-slots.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-leave.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-lower.c \
+	$(LIBBROWSER_DIR)/vm/jit/opt-run.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-number.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
