@@ -542,7 +542,11 @@ that entry, specialized, its plan (`opt-slots.c`) and its machine code
 (`opt-lower.c`), placed in the same code region as the baseline code.
 
 The dispatcher enters a row's version once it is sealed, at calls, loop heads
-and returns alike; every other instruction runs in the baseline code.
+and returns alike; every other instruction runs in the baseline code. A
+version that waits for its seal is looked after when its unit's budget runs
+out again: at a loop head the region is sealed at once, at a call it counts as
+a miss of unsealed code, as the dispatcher counts one for baseline code, so
+that `BROWSER_JIT_SEAL_MISSES` of them seal the region.
 
 **Leaving.** Where a typed operation cannot take its operands (or at a loop
 head, when the script is to stop), a version calls `vm_jit_leave`, which

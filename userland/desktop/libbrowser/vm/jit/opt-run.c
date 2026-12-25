@@ -91,7 +91,7 @@ static void opt_run_violated(struct vm_jit_heap *jit, const struct vm_jit_ir_rep
 static void opt_run_stress(const struct vm_jit_config *config, const struct vm_jit_ir *graph, struct vm_jit_opt_plan *plan,
 			   const struct vm_jit_opt_entry *row, uint8_t *stress);
 static uint32_t opt_run_mix(uint32_t seed, uint32_t pc, uint32_t op, uint32_t builds);
-static void opt_run_seal(struct vm_heap *heap, struct vm_jit_versions *versions, uint32_t pc);
+static void opt_run_await_seal(struct vm_heap *heap, struct vm_jit_versions *versions, uint32_t pc, unsigned why);
 
 #endif
 
@@ -473,12 +473,12 @@ vm_jit_opt_hot(
 		state->versions = versions;
 	}
 
-	/* The row's count, its version when due, and the seal a loop's head waits for. */
+	/* The row's count, its version when due, and the seal a version that is placed waits for. */
 	row = vm_jit_opt_count(&rules, versions, pc, why);
 	if (row != NULL)
 		opt_run_make(heap, code, state, &rules, row, why);
-	else if (why == VM_JIT_HOT_LOOP)
-		opt_run_seal(heap, versions, pc);
+	else
+		opt_run_await_seal(heap, versions, pc, why);
 	opt_run_budget(jit, code, state);
 }
 
@@ -1044,12 +1044,19 @@ opt_run_mix(
 	return mixed * OPT_RUN_MIX + builds;
 }
 
-/* Has the region sealed whole when a loop's head waits for the seal of its row's version. */
+/*
+ * Looks after the seal of the version pc's row waits for.  A loop's head has
+ * the region sealed whole at once.  A hot at a call counts a miss of unsealed
+ * code, as the dispatcher counts one for baseline code (enough of them seal
+ * the region): a function with no loop would else not enter its version
+ * before the region is sealed for another reason.
+ */
 static void
-opt_run_seal(
+opt_run_await_seal(
 	struct vm_heap *heap,
 	struct vm_jit_versions *versions,
-	uint32_t pc)
+	uint32_t pc,
+	unsigned why)
 {
 	struct vm_jit_opt_entry *row;
 	int sealed;
@@ -1058,8 +1065,14 @@ opt_run_seal(
 	if (row == NULL || row->state != VM_JIT_OPT_READY || row->version->sealed != 0U)
 		return;
 	sealed = vm_jit_region_sealed(&heap->jit.region, row->version->code, row->version->size);
-	if (!sealed)
+	if (sealed)
+		return;
+
+	/* At once for a loop, which waits in the interpreter; counted else. */
+	if (why == VM_JIT_HOT_LOOP)
 		(void)vm_jit_seal(heap, 1);
+	else
+		vm_jit_note_unsealed(heap);
 }
 
 #endif

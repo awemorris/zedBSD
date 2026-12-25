@@ -66,10 +66,11 @@ struct vm_jit_ir_dead;
 #define VM_JIT_FLUSH_STREAK_MAX	6U
 
 /*
- * The default of BROWSER_JIT_SEAL_MISSES: the times the dispatcher may find
- * a unit's machine code put but not yet sealed, and run the interpreter for
- * it, before it has the region sealed whole (vm_jit_note_unsealed).  The
- * environment may give 1 to VM_JIT_CALLS_MAX.
+ * The default of BROWSER_JIT_SEAL_MISSES: the times a unit's machine code may
+ * be found put but not yet sealed (the dispatcher running the interpreter for
+ * baseline code, a hot at a call for a version) before the region is sealed
+ * whole (vm_jit_note_unsealed).  The environment may give 1 to
+ * VM_JIT_CALLS_MAX.
  */
 #define VM_JIT_SEAL_MISSES	512U
 
