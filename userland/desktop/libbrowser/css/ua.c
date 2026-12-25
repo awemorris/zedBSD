@@ -113,7 +113,7 @@ const char css_user_agent_sheet[] =
 	"bdo, bdo[dir] { unicode-bidi: isolate-override; }\n"
 	"[contenteditable] { overflow-wrap: break-word; }\n"
 	"[contenteditable=plaintext-only i] { white-space: pre-wrap !important; }\n"
-	"hr { border: 1px inset gray; margin-block-start: 0.5em; margin-block-end: 0.5em; }\n"
+	"hr { color: gray; border-style: inset; border-width: 1px; margin-block-start: 0.5em; margin-block-end: 0.5em; margin-inline-start: auto; margin-inline-end: auto; overflow: hidden; unicode-bidi: isolate; }\n"
 	"td, th { padding: 1px; }\n"
 	"th { text-align: center; }\n"
 	"mark { background-color: yellow; color: black; }\n"
