@@ -1581,6 +1581,10 @@ static const struct values_keyword values_units[] = {
 	{ "rem", CSS_DUNIT_REM },
 	{ "ex", CSS_DUNIT_EX },
 	{ "ch", CSS_DUNIT_EX },
+	{ "rex", CSS_DUNIT_REX },
+	{ "rch", CSS_DUNIT_REX },
+	{ "cap", CSS_DUNIT_CAP },
+	{ "rcap", CSS_DUNIT_RCAP },
 	/* The advance of an ideograph is taken as an em, as when a font does not have one. */
 	{ "ic", CSS_DUNIT_EM },
 	{ "ric", CSS_DUNIT_REM },
@@ -14094,6 +14098,15 @@ css_calc_unit(
 	case CSS_DUNIT_EX:
 		sum->ex += number;
 		break;
+	case CSS_DUNIT_REX:
+		sum->rem += number * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_CAP:
+		sum->em += number * CSS_FONT_CAP_RATIO;
+		break;
+	case CSS_DUNIT_RCAP:
+		sum->rem += number * CSS_FONT_CAP_RATIO;
+		break;
 	case CSS_DUNIT_REM:
 		sum->rem += number;
 		break;
@@ -22299,7 +22312,16 @@ values_computed_unit(
 		*px = number * metrics->font_size;
 		return 1;
 	case CSS_DUNIT_EX:
-		*px = number * metrics->font_size * 0.5;
+		*px = number * metrics->font_size * (double)CSS_FONT_EX_RATIO;
+		return 1;
+	case CSS_DUNIT_REX:
+		*px = number * metrics->root_font_size * (double)CSS_FONT_EX_RATIO;
+		return 1;
+	case CSS_DUNIT_CAP:
+		*px = number * metrics->font_size * (double)CSS_FONT_CAP_RATIO;
+		return 1;
+	case CSS_DUNIT_RCAP:
+		*px = number * metrics->root_font_size * (double)CSS_FONT_CAP_RATIO;
 		return 1;
 	case CSS_DUNIT_REM:
 		*px = number * metrics->root_font_size;
@@ -22351,7 +22373,8 @@ values_computed_sum(
 			return 0;
 		small = fmin(metrics->viewport_width, metrics->viewport_height);
 		large = fmax(metrics->viewport_width, metrics->viewport_height);
-		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * 0.5 + (double)sum->rem * metrics->root_font_size +
+		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * (double)CSS_FONT_EX_RATIO +
+		    (double)sum->rem * metrics->root_font_size +
 		    (double)sum->vw * metrics->viewport_width / 100.0 + (double)sum->vh * metrics->viewport_height / 100.0 +
 		    (double)sum->vmin * small / 100.0 + (double)sum->vmax * large / 100.0;
 	}
