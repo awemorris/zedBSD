@@ -2549,8 +2549,9 @@ check_overlay(
  * the CbCr rows after the Y rows and inside the image's bytes; a source of
  * even place and size, at least FLIP_NV12_MIN on each axis, so a CbCr pair
  * is never split; and a CbCr line that fits the overlay's part of the line
- * buffer.  ENOSPC on an HVS version whose words are not known, and for a
- * full-range or BT.2020 picture, whose conversion is not loaded.
+ * buffer.  ENOSPC on an HVS version whose words are not known, on an HVS
+ * whose colour table is not BT.709 limited, and for a full-range or BT.2020
+ * picture, whose conversion is not loaded.
  */
 static int
 check_picture(
@@ -2571,7 +2572,7 @@ check_picture(
 	/* A version whose words are known, and a picture the loaded conversion shows right. */
 	hvs6 = (const struct bcm2712_display *)(const void *)display;
 	layout = hvs6_version_words(hvs6->version);
-	if (layout == NULL)
+	if (layout == NULL || !hvs6->colour_bt709)
 		return ENOSPC;
 	if (overlay->full_range || overlay->colour == HVS6_COLOUR_BT2020)
 		return ENOSPC;
