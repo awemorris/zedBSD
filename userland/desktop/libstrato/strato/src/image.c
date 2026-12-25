@@ -1485,6 +1485,40 @@ wrap_aligned_free(
  * PNG
  */
 
+#if defined(HAL_USE_OWN_PNG)
+
+/*
+ * The tree's own PNG reader and writer are not joined yet: no image is read
+ * and none is written.
+ */
+bool
+hal_create_image_with_png(
+	const uint8_t *data,
+	size_t size,
+	struct hal_image **img)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(size);
+
+	*img = NULL;
+	hal_log_error("PNG is not supported yet.");
+	return false;
+}
+
+bool
+hal_write_image(
+	struct hal_image *image,
+	struct hal_wfile *wf)
+{
+	UNUSED_PARAMETER(image);
+	UNUSED_PARAMETER(wf);
+
+	hal_log_error("Writing PNG is not supported yet.");
+	return false;
+}
+
+#else
+
 #define PNG_DEBUG 3
 #if defined(HAL_TARGET_WASM) || \
     defined(HAL_TARGET_ANDROID) || \
@@ -1770,6 +1804,8 @@ png_user_flush_data(
 	UNUSED_PARAMETER(png_ptr);
 }
 	
+#endif /* defined(HAL_USE_OWN_PNG) */
+
 /*
  * JPEG
  */
@@ -1779,7 +1815,8 @@ png_user_flush_data(
 #if defined(HAL_TARGET_WASM) || \
     (defined(HAL_TARGET_MACOS) && defined(HAL_USE_EXTDLL)) || \
     (defined(HAL_TARGET_POSIX) && defined(HAL_USE_EXTDLL)) || \
-    defined(HAL_USE_QT)
+    defined(HAL_USE_QT) || \
+    defined(HAL_USE_OWN_JPEG)
 #include <jpeglib.h>
 #else
 #include <jpeg/jpeglib.h>
