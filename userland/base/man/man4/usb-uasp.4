@@ -64,6 +64,11 @@ the medium is inserted again, or the device is attached again.
 A device that keeps written data in its cache may report a bad sector only at
 the flush, which is such a failure.
 .PP
+A write may take up to 30 seconds and a flush up to 60, since a disk may try a
+bad sector for that long.
+While such a disk still has failing writes to give up, an unmount or a shutdown
+can take several minutes.
+.PP
 For a device that reports a removable medium, a thread of the driver looks at
 the device once a second to follow the medium.
 .SH FILES

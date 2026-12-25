@@ -225,6 +225,9 @@ static int sense_refusal;
 
 /* How often the driver said in the log that a disk refuses writes, and that a write met a bad medium. */
 static unsigned refusals_said;
+
+/* How often the driver took back that the earlier writes are on the medium. */
+static unsigned proofs_forgotten;
 static unsigned bad_writes_said;
 
 /* The disks published one after the other, and how many there were. */
@@ -553,10 +556,14 @@ scenario_lost_write(void)
 			/* Starts as a disk published anew. */
 			device_state.flush_error = 0;
 			refusals_said = 0;
+			proofs_forgotten = 0;
 
 			/* The command that brings the error was not carried out. */
 			error = bring(opcodes[opcode], &lost[index]);
 			CHECK(error == EIO);
+
+			/* A sync with nothing new to write has to ask the disk again. */
+			CHECK(proofs_forgotten == 1U);
 
 			/* No flush succeeds any more, and the log says so once. */
 			error = request(BIO_FLUSH);
@@ -594,6 +601,7 @@ scenario_nothing_lost(void)
 			error = bring(opcodes[opcode], &kept[index]);
 			CHECK(error == EIO);
 			CHECK(device_state.flush_error == 0);
+			CHECK(proofs_forgotten == 0U);
 
 			/* Writes and flushes go on. */
 			error = request(BIO_WRITE);
@@ -1347,7 +1355,8 @@ void
 disk_persistence_forget(
 	struct disk *disk)
 {
-	(void)disk;
+	if (disk != NULL)
+		proofs_forgotten++;
 }
 
 void
