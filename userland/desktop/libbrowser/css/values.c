@@ -19172,7 +19172,7 @@ values_shape_basic(
 			error = values_shape_length(parse, &args[index], span, 0, &shape->round[0][0]);
 			if (error != 0)
 				return error;
-			if (shape->round[0][0].unit == CSS_UNIT_PERCENT)
+			if (args[index].type == CSS_TOKEN_PERCENTAGE)
 				return EINVAL;
 			shape->rounded = 1;
 			has_round = 1;
