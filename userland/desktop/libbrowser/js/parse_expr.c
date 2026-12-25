@@ -656,6 +656,7 @@ expr_assignment_cover(
 {
 	struct js_node *target;
 	struct js_node *assign;
+	struct js_node *place;
 	struct js_token *token;
 	uint32_t start;
 	int outer;
@@ -697,6 +698,18 @@ expr_assignment_cover(
 		parser->cover_pending = outer;
 	} else {
 		expr_check_simple_target(parser, target, 0);
+	}
+
+	/* Logical assignments never accept a call as a target, even in sloppy code or in parentheses. */
+	if (op == JS_P_AND_ASSIGN || op == JS_P_OR_ASSIGN || op == JS_P_NULLISH_ASSIGN) {
+		/* Unwraps parentheses around the target. */
+		place = target;
+		while (place->kind == JS_NODE_PARENTHESIZED)
+			place = place->first;
+
+		/* Refuses a call target. */
+		if (place->kind == JS_NODE_CALL)
+			js_fail_at(parser, place->line, place->column, "invalid assignment target");
 	}
 
 	/* The assignment (at its operator, where V8 reports a write that fails) and its value. */
