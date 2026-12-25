@@ -115,6 +115,15 @@ run_ar(
 	deterministic = 1;
 	argi = 1;
 
+	/* Writes the version and exits when --version is requested. */
+	if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
+		printf("ar (" ZEDBSD_OS_NAME ") 1.0\n");
+		output_status = command_finish_output(0);
+
+		/* Reports whether the version was written. */
+		return output_status;
+	}
+
 	/* Validates the command-line arguments. */
 	if (argc < 3) {
 		usage();
